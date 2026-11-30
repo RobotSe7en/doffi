@@ -52,9 +52,13 @@ export function composeWordContextualSpacing(
   }
   const style = (node: HTMLElement): string =>
     node.dataset.wordStyle ?? (/^h[1-6]$/.test(node.localName) ? node.localName : "");
-  for (const paragraph of paragraphs) {
-    const active =
-      view.getComputedStyle(paragraph).getPropertyValue("--word-contextual-spacing").trim() === "1";
+  const activeFlags = paragraphs.map(
+    (paragraph) =>
+      view.getComputedStyle(paragraph).getPropertyValue("--word-contextual-spacing").trim() === "1",
+  );
+  for (let index = 0; index < paragraphs.length; index++) {
+    const paragraph = paragraphs[index]!,
+      active = activeFlags[index]!;
     let original = originals.get(paragraph);
     if (!active && !original) continue;
     if (!original) {

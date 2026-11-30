@@ -1,6 +1,7 @@
-import { defaultTreeAdapter } from "parse5";
+import { defaultTreeAdapter, parseFragment } from "parse5";
 import type { DocumentNode, TextOffsetMapping } from "../runtime.js";
 import type { DocumentContentOperation } from "../contracts/operations.js";
+import { annotationNodes } from "../session/anchors.js";
 import { wordScriptRole } from "../word-script.js";
 import type { WordScriptRole } from "../word-script.js";
 import { parseHtml } from "./html.js";
@@ -9,19 +10,29 @@ import { serializeHtmlOuter } from "./html-parser.js";
 import { encode } from "./package.js";
 import { snapshotWithText } from "./state.js";
 import type { DocumentState } from "./state.js";
-import { isTextBoundary } from "./text.js";
+import { isTextBoundary, textPositions } from "./text.js";
 import { checkLimit, freeze } from "./validation.js";
 
 type Replacement = Extract<DocumentContentOperation, { op: "replaceText" }>;
+interface OffsetShift {
+  readonly originalEnd: number;
+  readonly delta: number;
+}
 interface Run {
   readonly node: DocumentNode;
   readonly original: DocumentNode;
+  readonly directText: string;
   readonly htmlStart: number;
   readonly bytes: Uint8Array;
   readonly lineage: readonly string[];
   readonly start: number;
   readonly delta: number;
+  readonly slotDeltas: ReadonlyMap<number, OffsetShift>;
+  readonly shifts: readonly OffsetShift[];
 }
+const inlineLeafTags = new Set(["span", "p", "strong", "em", "u", "s", "sub", "sup"]);
+const inlineChildTags = new Set(["span", "strong", "em", "u", "s", "sub", "sup"]);
+const forbiddenWordAttr = /^data-word-(?:native|drawing|control|field|link|bookmark|comment|tab|break|paragraph-mark|reset|note|equation)/;
 interface TextRevision {
   readonly structure: ParsedHtml;
   readonly runs: ReadonlyMap<string, Run>;
@@ -43,26 +54,31 @@ export function replaceTextLeaf(
   operation: Replacement,
 ): { state: DocumentState; textEdits: readonly TextOffsetMapping[] } | undefined {
   const { metadata, manifest, annotations } = state.snapshot, word = metadata.word;
-  if (annotations.length || (!word && !metadata.presentation) ||
-    word && (word.trackChanges || word.fields.length || word.revisions.length || word.bookmarks.length)) return;
+  if ((!word && !metadata.presentation) ||
+    word && (word.trackChanges || (word.protection?.enforcement && word.protection.edit !== "none"))) return;
   const { nodeId, from, to, expectedText, text } = operation;
   if (expectedText === text || /[\u0000-\u001f\u007f-\u009f\ud800-\udfff\ufdd0-\ufdef]/u.test(text) ||
     [...text].some(character => (character.codePointAt(0)! & 0xffff) >= 0xfffe)) return;
   const previous = revisions.get(state.html), structure = previous?.structure ?? state.html;
   const original = structure.getNode(nodeId), active = previous?.runs.get(nodeId)?.node ?? original;
-  if (!original || !active || !["span", "p", "strong", "em", "u", "s", "sub", "sup"].includes(active.tagName) ||
-    active.childNodeIds.length || !active.text || structure.directText(nodeId) !== original.text ||
+  if (!original || !active || !inlineLeafTags.has(active.tagName) ||
+    !active.text ||
     !isTextBoundary(active.text, from) || !isTextBoundary(active.text, to) ||
     to < from || active.text.slice(from, to) !== expectedText) return;
+  const hasChildren = active.childNodeIds.length > 0;
+  if (!hasChildren && structure.directText(nodeId) !== original.text) return;
+  // Keep patched runs pairwise-disjoint so baseHtml splicing never overlaps.
+  if (previous?.ancestors.has(nodeId)) return;
 
   const ancestors = new Set(previous?.ancestors), lineage: string[] = [];
   let main = false, slide = false, block = false, scripted = false;
   let script: WordScriptRole | undefined;
   for (let id: string | null = nodeId; id !== null;) {
+    if (id !== nodeId && previous?.runs.has(id)) return;
     const node: Omit<DocumentNode, "text" | "html"> = structure.peekNode(id)!;
     const attrs = node.attributes;
     if (["ins", "del"].includes(node.tagName) ||
-      Object.keys(attrs).some(name => /^data-word-(?:native|drawing|control|field|link|bookmark|comment|tab|break|paragraph-mark|reset|note|equation)/.test(name))) return;
+      Object.keys(attrs).some(name => forbiddenWordAttr.test(name))) return;
     if (attrs["data-office-field"] !== undefined || attrs["data-office-link"] !== undefined) return;
     if (attrs["data-office-kind"] === "slide") slide = true;
     if (attrs["data-office-story"] !== undefined) {
@@ -79,19 +95,99 @@ export function replaceTextLeaf(
   }
   const role = script ?? "ascii";
   if (!(main || slide) || !block || scripted && [...text].some(character => wordScriptRole(character, role) !== role)) return;
+  const checkedIds = new Set(lineage);
+  if (hasChildren) {
+    const queue = [...active.childNodeIds];
+    let visited = 0;
+    while (queue.length) {
+      if (++visited > 64) return;
+      const descId = queue.pop()!;
+      const desc = structure.peekNode(descId);
+      if (!desc || !inlineChildTags.has(desc.tagName)) return;
+      const descAttrs = desc.attributes;
+      if (Object.keys(descAttrs).some(name => forbiddenWordAttr.test(name)) ||
+        descAttrs["data-office-field"] !== undefined || descAttrs["data-office-link"] !== undefined ||
+        descAttrs["data-office-kind"] !== undefined) return;
+      checkedIds.add(descId);
+      for (const childId of desc.childNodeIds) queue.push(childId);
+    }
+  }
+  if (annotations.length) {
+    for (const annotation of annotations) {
+      if (annotationNodes(annotation).some((id) => checkedIds.has(id))) return;
+    }
+  }
+  if (word) {
+    if (word.fields.some((field) =>
+      checkedIds.has(field.nodeId) ||
+      (field.endNodeId !== undefined && checkedIds.has(field.endNodeId)) ||
+      (field.resultNodeIds?.some((id) => checkedIds.has(id)) ?? false),
+    )) return;
+    if (word.revisions.some((rev) => checkedIds.has(rev.nodeId))) return;
+    if (word.bookmarks.some((bm) => checkedIds.has(bm.startNodeId) || checkedIds.has(bm.endNodeId))) return;
+    if (word.controls?.some((ctrl) => checkedIds.has(ctrl.nodeId))) return;
+  }
   if (metadata.presentation && (active.attributes["data-office-kind"] !== undefined ||
-    metadata.presentation.hyperlinks.some(link => lineage.includes(link.nodeId)) ||
+    metadata.presentation.hyperlinks.some(link => checkedIds.has(link.nodeId)) ||
     metadata.presentation.objects.some(object => object.kind === "connector" &&
-      (lineage.includes(object.startNodeId ?? "") || lineage.includes(object.endNodeId ?? ""))))) return;
+      (checkedIds.has(object.startNodeId ?? "") || checkedIds.has(object.endNodeId ?? ""))))) return;
   const replacement = active.text.slice(0, from) + text + active.text.slice(to);
   if (!replacement) return;
 
-  const oldText = serializeHtmlOuter(defaultTreeAdapter.createTextNode(active.text));
-  const closing = "</" + active.tagName + ">";
-  if (!active.html.endsWith(oldText + closing)) return;
-  const escaped = serializeHtmlOuter(defaultTreeAdapter.createTextNode(replacement));
-  const nodeHtml = active.html.slice(0, -(oldText.length + closing.length)) + escaped + closing;
   const previousRun = previous?.runs.get(nodeId);
+  const startOffset = structure.textOffset(nodeId)!;
+  let nodeHtml: string;
+  let nextDirectText: string;
+  let slotDeltas: Map<number, OffsetShift>;
+  if (!hasChildren) {
+    const oldText = serializeHtmlOuter(defaultTreeAdapter.createTextNode(active.text));
+    const closing = "</" + active.tagName + ">";
+    if (!active.html.endsWith(oldText + closing)) return;
+    const escaped = serializeHtmlOuter(defaultTreeAdapter.createTextNode(replacement));
+    nodeHtml = active.html.slice(0, -(oldText.length + closing.length)) + escaped + closing;
+    nextDirectText = replacement;
+    slotDeltas = new Map([[0, { originalEnd: startOffset + original.text.length, delta: replacement.length - original.text.length }]]);
+  } else {
+    const fragment = parseFragment(active.html);
+    if (fragment.childNodes.length !== 1) return;
+    const rootEl = fragment.childNodes[0]!;
+    if (!("tagName" in rootEl) || rootEl.tagName !== active.tagName) return;
+    const positions = textPositions(rootEl);
+    if (positions.get(rootEl)?.to !== active.text.length) return;
+    let slotIndex = -1;
+    let slotNode: { nodeName: "#text"; value: string } | undefined;
+    let slotFrom = 0;
+    for (let i = 0; i < rootEl.childNodes.length; i++) {
+      const child = rootEl.childNodes[i]!;
+      if (child.nodeName !== "#text" || !("value" in child)) continue;
+      const pos = positions.get(child)!;
+      if (pos.from <= from && to <= pos.to) {
+        slotIndex = i;
+        slotNode = child as { nodeName: "#text"; value: string };
+        slotFrom = pos.from;
+        break;
+      }
+    }
+    if (slotIndex < 0 || !slotNode || !slotNode.value.length) return;
+    const localFrom = from - slotFrom, localTo = to - slotFrom;
+    const oldSlotText = slotNode.value;
+    const nextSlotText = oldSlotText.slice(0, localFrom) + text + oldSlotText.slice(localTo);
+    if (!nextSlotText) return;
+    slotDeltas = new Map(previousRun?.slotDeltas);
+    let priorDelta = 0;
+    for (const [idx, shift] of slotDeltas) if (idx < slotIndex) priorDelta += shift.delta;
+    const prevSlotDelta = slotDeltas.get(slotIndex)?.delta ?? 0;
+    const origSlotLen = oldSlotText.length - prevSlotDelta;
+    if (origSlotLen <= 0) return;
+    const origEnd = startOffset + (slotFrom - priorDelta) + origSlotLen;
+    slotNode.value = nextSlotText;
+    nodeHtml = serializeHtmlOuter(rootEl);
+    nextDirectText = rootEl.childNodes
+      .filter((c): c is typeof c & { value: string } => c.nodeName === "#text" && "value" in c)
+      .map((c) => c.value)
+      .join("");
+    slotDeltas.set(slotIndex, { originalEnd: origEnd, delta: prevSlotDelta + (text.length - (to - from)) });
+  }
   const baseHtml = structure.html, htmlStart = previousRun?.htmlStart ?? baseHtml.indexOf(original.html);
   // An authored HTML comment can quote the complete markup of this leaf.
   // Ambiguous serialized positions require the ordinary structural editor.
@@ -104,10 +200,14 @@ export function replaceTextLeaf(
   for (const file of files.values()) size += file.length;
   checkLimit(size - sharedBytes + byteLength, state.limits.maxPackageBytes, "maxPackageBytes", "the edited package");
 
-  const runs = new Map(previous?.runs), startOffset = structure.textOffset(nodeId)!;
+  const runs = new Map(previous?.runs);
   const offsetAt = (offset: number, values: ReadonlyMap<string, Run>): number => {
     let result = offset;
-    for (const run of values.values()) if (run.start < offset) result += run.delta;
+    for (const run of values.values()) {
+      for (const shift of run.shifts) {
+        if (shift.originalEnd <= offset) result += shift.delta;
+      }
+    }
     return result;
   };
   const documentOffset = offsetAt(startOffset, runs);
@@ -116,7 +216,8 @@ export function replaceTextLeaf(
     return { nodeId: id, from: documentOffset - baseOffset + from, to: documentOffset - baseOffset + to, insertedLength: text.length };
   });
   const node = freeze({ ...active, text: replacement, html: nodeHtml });
-  runs.set(nodeId, { node, original, htmlStart, bytes, lineage, start: startOffset, delta: replacement.length - original.text.length });
+  const shifts = [...slotDeltas.values()];
+  runs.set(nodeId, { node, original, directText: nextDirectText, htmlStart, bytes, lineage, start: startOffset, delta: replacement.length - original.text.length, slotDeltas, shifts });
   const ordered = [...runs.values()].sort((a, b) => a.htmlStart - b.htmlStart);
   const source = (): string => {
     const parts: string[] = [];
@@ -132,27 +233,66 @@ export function replaceTextLeaf(
   // Ordinary typing, node inspection and comparisons use the retained leaves.
   let parsed: ParsedHtml | undefined;
   const parse = () => parsed ??= parseHtml(source(), manifest, files, state.limits, { nodes: 0 });
+  const ancestorViews = new Map<string, DocumentNode>();
   function getNode(id: string): DocumentNode | undefined {
     const patched = runs.get(id);
     if (patched) return patched.node;
     const entry = structure.getNode(id);
     if (!entry || !ancestors.has(id)) return entry;
-    const start = structure.textOffset(id)!;
-    let nodeHtml = entry.html, nodeText = entry.text;
-    for (let index = ordered.length - 1; index >= 0; index--) {
-      const run = ordered[index]!;
-      if (!run.lineage.includes(id)) continue;
-      const relativeHtml = entry.html.indexOf(run.original.html), relativeText = run.start - start;
-      nodeHtml = nodeHtml.slice(0, relativeHtml) + run.node.html + nodeHtml.slice(relativeHtml + run.original.html.length);
-      nodeText = nodeText.slice(0, relativeText) + run.node.text + nodeText.slice(relativeText + run.original.text.length);
-    }
-    return freeze({ ...entry, html: nodeHtml, text: nodeText });
+    const cached = ancestorViews.get(id);
+    if (cached) return cached;
+    let nodeHtml: string | undefined;
+    let nodeText: string | undefined;
+    const view: DocumentNode = Object.freeze({
+      nodeId: entry.nodeId,
+      tagName: entry.tagName,
+      attributes: entry.attributes,
+      parentNodeId: entry.parentNodeId,
+      childNodeIds: entry.childNodeIds,
+      get text() {
+        if (nodeText === undefined) {
+          const start = structure.textOffset(id)!;
+          let value = entry.text;
+          for (let index = ordered.length - 1; index >= 0; index--) {
+            const run = ordered[index]!;
+            if (!run.lineage.includes(id)) continue;
+            const relativeText = run.start - start;
+            value =
+              value.slice(0, relativeText) +
+              run.node.text +
+              value.slice(relativeText + run.original.text.length);
+          }
+          nodeText = value;
+        }
+        return nodeText;
+      },
+      get html() {
+        if (nodeHtml === undefined) {
+          const base = entry.html;
+          let value = base;
+          for (let index = ordered.length - 1; index >= 0; index--) {
+            const run = ordered[index]!;
+            if (!run.lineage.includes(id)) continue;
+            const relativeHtml = base.indexOf(run.original.html);
+            value =
+              value.slice(0, relativeHtml) +
+              run.node.html +
+              value.slice(relativeHtml + run.original.html.length);
+          }
+          nodeHtml = value;
+        }
+        return nodeHtml;
+      },
+    });
+    ancestorViews.set(id, view);
+    return view;
   }
   const next: ParsedHtml = {
     ...structure,
+    cloneTree: undefined,
     get html() { return source(); },
     getNode,
-    directText: id => runs.get(id)?.node.text ?? structure.directText(id),
+    directText: id => runs.get(id)?.directText ?? structure.directText(id),
     signature: id => runs.has(id) ? parse().signature(id) : structure.signature(id),
     textLength(id) {
       const length = structure.textLength(id);

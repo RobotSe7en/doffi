@@ -229,6 +229,17 @@ describe("ZIP validation before path normalization or full decompression", () =>
       .toThrow(expect.toSatisfy(error("ResourceLimitExceeded")));
   });
 
+  test("adaptive DEFLATE chunking inflates multi-chunk entries accurately and still stops bombs near the byte cap", () => {
+    const payload = new Uint8Array(256 * 1024);
+    for (let i = 0; i < payload.length; i++) payload[i] = (i * 31 + (i >> 7)) & 0xff;
+    const valid = rawZip([{ name: "payload.bin", data: payload, method: 8 }]);
+    expect(readDocumentZip(valid, { limits: { maxFileBytes: 512 * 1024, maxPackageBytes: 512 * 1024 } }).get("payload.bin"))
+      .toEqual(payload);
+    const bomb = rawZip([{ name: "bomb", data: new Uint8Array(4 * 1024 * 1024), method: 8, size: 1 }]);
+    expect(() => readDocumentZip(bomb, { limits: { maxFileBytes: 64 * 1024, maxPackageBytes: 128 * 1024 } }))
+      .toThrow(expect.toSatisfy(error("ResourceLimitExceeded")));
+  });
+
   test("checks compressed bytes, entry count including directories, per-file and total expanded bytes", () => {
     const archive = rawZip([{ name: "a", data: new Uint8Array(5) }, { name: "b", data: new Uint8Array(5) }]);
     for (const options of [

@@ -1,5 +1,5 @@
 import { DEFAULT_DOCUMENT_READ_LIMITS, DocumentError, SourceStyleResolver } from "@doffi/core";
-import type { SourceStyleNode } from "@doffi/core";
+import type { ContentDocumentModel, SourceStyleNode } from "@doffi/core";
 
 const decorationKeys = [
   "text-decoration",
@@ -44,6 +44,42 @@ export function createSourceStyleResolver(
     );
   compiled.set(document, { css, resolver });
   return resolver;
+}
+const modelStylesCache = new WeakMap<
+  readonly { readonly path: string; readonly css: string }[],
+  SourceStyleResolver
+>();
+/** Reuse compiled source stylesheets across compositors sharing the same model styles. */
+export function createModelSourceStyleResolver(model: ContentDocumentModel): SourceStyleResolver {
+  const styles = model.snapshot().styles;
+  let resolver = modelStylesCache.get(styles);
+  if (!resolver) {
+    resolver = new SourceStyleResolver(
+      styles.map((sheet) => sheet.css),
+      DEFAULT_DOCUMENT_READ_LIMITS,
+    );
+    modelStylesCache.set(styles, resolver);
+  }
+  return resolver.fork();
+}
+/** Memoize source node ancestry so SourceStyleResolver hits its WeakMap cache. */
+export function createModelNodeProjector(
+  model: ContentDocumentModel,
+): (id: string) => SourceStyleNode {
+  const projected = new Map<string, SourceStyleNode>();
+  const project = (id: string): SourceStyleNode => {
+    let result = projected.get(id);
+    if (result) return result;
+    const node = model.getNode(id)!;
+    result = {
+      tag: node.tagName,
+      attrs: node.attributes,
+      parent: node.parentNodeId ? project(node.parentNodeId) : undefined,
+    };
+    projected.set(id, result);
+    return result;
+  };
+  return project;
 }
 export function sourceStyleProjection(
   element: HTMLElement,

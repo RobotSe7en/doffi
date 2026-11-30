@@ -6,10 +6,13 @@ const selectionCursor = "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.or
 /** Word's left selection bar uses rendered lines, including soft wraps. It
  * changes the native selection only; input/history retain their existing owner. */
 export function bindWordLineSelection(frame: Document, root: HTMLElement, options: { signal: AbortSignal; enabled(): boolean; ignored(node: Node): boolean; layout(): DocumentRenderReport | undefined; setup(): Readonly<PageSetup>; changed(): void }): void {
+  // A text box owns its own input area. Its leading text is never the page's
+  // left selection bar, regardless of the box's position or inner margins.
+  if (root.dataset.officeStory === 'textBox' || root.dataset.sdkWordTextStory) return;
   const cursorStyle = frame.createElement('style'); cursorStyle.textContent = `html[data-doffi-line-cursor],html[data-doffi-line-cursor] *{cursor:${selectionCursor}!important}`; frame.head.append(cursorStyle);
   const clearCursor = (): void => { frame.documentElement.removeAttribute('data-doffi-line-cursor'); };
   frame.documentElement.addEventListener('mouseleave', clearCursor, { signal: options.signal });
-  let dragging: Range | undefined, pressed = false, scheduled: number | undefined, latest: { x: number; y: number } | undefined;
+  let dragging: Range | undefined, dragUnit: 'line' | 'paragraph' | 'document' = 'line', anchorBlock: HTMLElement | undefined, pressed = false, scheduled: number | undefined, latest: { x: number; y: number } | undefined;
   function margin(x: number, y: number, extending = false): number | undefined {
     if (!options.enabled()) return;
     const box = root.getBoundingClientRect(), report = options.layout(), page = report?.layout === 'pages' ? report.pages.find(page => y >= box.top + page.rect.y * 4 / 3 && y < box.top + (page.rect.y + page.rect.height) * 4 / 3) : undefined;
@@ -18,16 +21,41 @@ export function bindWordLineSelection(frame: Document, root: HTMLElement, option
     if (!extending && (x < left || x >= content - 3)) return;
     return content;
   }
-  function line(x: number, y: number, extending = false): { range: Range; block: HTMLElement } | undefined {
-    const content = margin(x, y, extending); if (content === undefined) return;
+  function blockAtY(content: number, y: number): HTMLElement | undefined {
     const caret = frame.caretPositionFromPoint?.(content + 2, y), native = caret ? undefined : frame.caretRangeFromPoint?.(content + 2, y);
     const node = caret?.offsetNode ?? native?.startContainer, offset = caret?.offset ?? native?.startOffset;
-    if (!node || offset === undefined || !root.contains(node) || options.ignored(node)) return;
-    const element = node.nodeType === 1 ? node as HTMLElement : node.parentElement, block = element?.closest<HTMLElement>(blocks);
-    if (!block || !root.contains(block) || block.closest('td,th')) return;
+    if (node && offset !== undefined && root.contains(node) && !options.ignored(node)) {
+      const element = node.nodeType === 1 ? node as HTMLElement : node.parentElement, hit = element?.closest<HTMLElement>(blocks);
+      if (hit && root.contains(hit) && !hit.closest('td,th')) {
+        const rect = hit.getBoundingClientRect();
+        if (rect.height > 0 && y >= rect.top - 2 && y <= rect.bottom + 2) return hit;
+      }
+    }
+    let best: HTMLElement | undefined;
+    for (const candidate of root.querySelectorAll<HTMLElement>(blocks)) {
+      if (options.ignored(candidate) || candidate.closest('td,th')) continue;
+      const rect = candidate.getBoundingClientRect();
+      if (rect.height <= 0 || y < rect.top || y > rect.bottom) continue;
+      if (!best || best.contains(candidate)) best = candidate;
+    }
+    return best;
+  }
+  function line(x: number, y: number, extending = false): { range: Range; block: HTMLElement } | undefined {
+    const content = margin(x, y, extending); if (content === undefined) return;
+    const block = blockAtY(content, y);
+    if (!block) return;
     const all = frame.createRange(); all.selectNodeContents(block);
     const rects = [...all.getClientRects()].filter(rect => rect.width && rect.height);
-    const band = rects.find(rect => y >= rect.top && y < rect.bottom) ?? rects.find(rect => y >= rect.top - 3 && y < rect.bottom + 3);
+    if (!rects.length) return;
+    let band = rects.find(rect => y >= rect.top && y < rect.bottom);
+    if (!band) {
+      let best: DOMRect | undefined, bestDist = Infinity;
+      for (const rect of rects) {
+        const dist = y < rect.top ? rect.top - y : y > rect.bottom ? y - rect.bottom : 0;
+        if (dist < bestDist) { bestDist = dist; best = rect; }
+      }
+      if (best && bestDist <= Math.max(12, best.height * 0.75)) band = best;
+    }
     if (!band) return;
     const walker = frame.createTreeWalker(block, 4), result = frame.createRange(); let text: Node | null, found = false;
     while ((text = walker.nextNode())) {
@@ -48,8 +76,9 @@ export function bindWordLineSelection(frame: Document, root: HTMLElement, option
     if (event.button !== 0) return;
     const selected = line(event.clientX, event.clientY); if (!selected) return;
     event.preventDefault(); event.stopImmediatePropagation(); pressed = true;
-    if (event.detail >= 3 || event.ctrlKey || event.metaKey) selected.range.selectNodeContents(root);
-    else if (event.detail === 2) selected.range.selectNodeContents(selected.block);
+    if (event.detail >= 3 || event.ctrlKey || event.metaKey) { dragUnit = 'document'; anchorBlock = undefined; selected.range.selectNodeContents(root); }
+    else if (event.detail === 2) { dragUnit = 'paragraph'; anchorBlock = selected.block; selected.range.selectNodeContents(selected.block); }
+    else { dragUnit = 'line'; anchorBlock = undefined; }
     if (event.shiftKey) {
       const native = frame.getSelection(); if (native?.anchorNode && root.contains(native.anchorNode)) {
         const anchor = frame.createRange(); anchor.setStart(native.anchorNode, native.anchorOffset); anchor.collapse(true);
@@ -59,8 +88,18 @@ export function bindWordLineSelection(frame: Document, root: HTMLElement, option
     dragging = selected.range.cloneRange(); select(selected.range);
   }, { signal: options.signal });
   function extend(): void {
-    if (!dragging || !pressed || !latest) return;
+    if (!dragging || !pressed || !latest || dragUnit === 'document') return;
     const selected = line(latest.x, latest.y, true); if (!selected) return;
+    if (dragUnit === 'paragraph') {
+      if (selected.block === anchorBlock) return;
+      const blockRange = frame.createRange();
+      blockRange.selectNodeContents(selected.block);
+      const range = dragging.cloneRange();
+      if (blockRange.compareBoundaryPoints(0, dragging) < 0) range.setStart(blockRange.startContainer, blockRange.startOffset);
+      else range.setEnd(blockRange.endContainer, blockRange.endOffset);
+      select(range);
+      return;
+    }
     const range = dragging.cloneRange();
     if (selected.range.compareBoundaryPoints(0, dragging) < 0) range.setStart(selected.range.startContainer, selected.range.startOffset);
     else range.setEnd(selected.range.endContainer, selected.range.endOffset);
@@ -73,7 +112,7 @@ export function bindWordLineSelection(frame: Document, root: HTMLElement, option
     event.preventDefault(); latest = { x: event.clientX, y: event.clientY };
     if (scheduled === undefined) scheduled = frame.defaultView!.requestAnimationFrame(() => { scheduled = undefined; extend(); });
   }, { signal: options.signal });
-  frame.addEventListener('mouseup', () => { extend(); if (pressed) options.changed(); pressed = false; dragging = undefined; latest = undefined; }, { signal: options.signal });
+  frame.addEventListener('mouseup', () => { extend(); if (pressed) options.changed(); pressed = false; dragging = undefined; anchorBlock = undefined; dragUnit = 'line'; latest = undefined; }, { signal: options.signal });
   frame.addEventListener('dblclick', event => { if (margin(event.clientX, event.clientY) !== undefined) event.preventDefault(); }, { signal: options.signal });
   frame.addEventListener('click', event => { if (line(event.clientX, event.clientY)) event.preventDefault(); }, { signal: options.signal });
   options.signal.addEventListener('abort', () => { clearCursor(); cursorStyle.remove(); if (scheduled !== undefined) frame.defaultView!.cancelAnimationFrame(scheduled); }, { once: true });

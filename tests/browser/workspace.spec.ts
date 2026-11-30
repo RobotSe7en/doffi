@@ -8,6 +8,36 @@ import { openDocument } from "@doffi/core";
 import { importPptx, readDocumentZip } from "@doffi/office";
 import { body as nativeBody, mutateDocx } from "../../packages/office/tests/regression-fixtures.js";
 import type {} from "./fixtures/interaction-host.js";
+import { wordProducerDrawingFixture } from "../../packages/office/tests/word-producer-drawing-fixture.js";
+
+test("Word shape selection exposes its contextual format tab and edits text on the page", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("doffi:editing", "preview"));
+  await page.goto("/");
+  await page.getByLabel("打开文件", { exact: true }).setInputFiles({
+    name: "contextual-shape.docx", mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", buffer: Buffer.from(wordProducerDrawingFixture({ scale: 90 })),
+  });
+  await page.getByRole("button", { name: "编辑正文", exact: true }).click();
+  const frame = page.frameLocator('iframe[title="正文编辑"]'), object = frame.locator('.sdk-word-floating-layer [data-word-drawing="textBox"]');
+  await expect(page.getByRole("tab", { name: "形状格式", exact: true })).toHaveCount(0);
+  await object.click({ position: { x: 15, y: 15 } });
+  await expect(page.getByRole("region", { name: "绘图设置", exact: true })).toHaveCount(0);
+  await page.getByRole("tab", { name: "形状格式", exact: true }).click();
+  await expect(page.getByRole("tabpanel", { name: "形状格式", exact: true })).toBeVisible();
+  const paper = await frame.locator(".sdk-paper").first().boundingBox();
+  await page.getByRole("button", { name: "大小和位置", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "形状格式", exact: true })).toBeVisible();
+  expect((await frame.locator(".sdk-paper").first().boundingBox())!.y).toBeCloseTo(paper!.y, 1);
+  await page.getByRole("button", { name: "关闭绘图设置", exact: true }).click();
+  await page.getByRole("button", { name: "编辑文字", exact: true }).click();
+  const editor = object.locator("[data-office-editor]");
+  await expect(editor).toBeVisible();
+  await expect(page.getByText("正在编辑辅助内容", { exact: false })).toHaveCount(0);
+  await expect(page.getByRole("tab", { name: "形状格式", exact: true })).toBeVisible();
+  await editor.press("Escape");
+  await frame.locator('td p').filter({ hasText: "中文排版" }).first().click({ position: { x: 4, y: 4 } });
+  await expect(page.getByRole("tab", { name: "形状格式", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("tab", { name: "开始", exact: true })).toHaveAttribute("aria-selected", "true");
+});
 
 async function report(page: Page): Promise<void> {
   await page.addInitScript(() => { localStorage.setItem("doffi:library", "open"); localStorage.setItem("doffi:editing", "preview"); });
@@ -27,6 +57,28 @@ async function selectText(page: Page, from = 2, to = 8): Promise<void> {
     await page.getByRole('button', { name: '新建批注', exact: true }).click();
   }
 }
+
+test("Word preview exposes find, heading navigation and statistics without entering editing", async ({ page }) => {
+  await report(page);
+  const before = await page.locator(".office-app").getAttribute("data-revision");
+  await page.getByRole("button", { name: "查找", exact: true }).click();
+  const find = page.getByRole("region", { name: "全文查找", exact: true });
+  await find.getByRole("searchbox", { name: "查找内容" }).fill("第三季度");
+  await find.getByRole("button", { name: "下一处", exact: true }).click();
+  await expect(find).toContainText("处匹配 · 第 1 处");
+  await expect(page.locator('iframe[title="正文编辑"]')).toHaveCount(0);
+  await find.getByRole("button", { name: "关闭导航", exact: true }).click();
+  await page.getByRole("tab", { name: "视图", exact: true }).click();
+  await page.getByRole("button", { name: "导航窗格", exact: true }).click();
+  await expect(page.getByRole("region", { name: "文档导航", exact: true })).toBeVisible();
+  await page.getByRole("tab", { name: "审阅", exact: true }).click();
+  await page.getByRole("button", { name: "字数统计", exact: true }).click();
+  await expect(page.getByRole("region", { name: "字数统计", exact: true })).toContainText("字符数");
+  await expect(page.locator(".office-app")).toHaveAttribute("data-revision", before!);
+  await page.getByRole("button", { name: "编辑正文", exact: true }).click();
+  await expect(page.locator('iframe[title="正文编辑"]')).toBeVisible();
+  await expect(page.getByRole("region", { name: "字数统计", exact: true })).toBeHidden();
+});
 
 test("Word preview and editing load Playground web fonts and keep the native font names", async ({ page }, info) => {
   const manifest = new URL("../../fonts/local/sources.json", import.meta.url);
@@ -787,4 +839,547 @@ test('Excel workspace opens its native modal above hidden SDK panels and formula
   await input.fill('cancelled'); await page.getByRole('button', { name: '取消单元格输入', exact: true }).click(); await expect(input).toHaveValue('42');
   await expect(page.locator('.office-app')).toHaveAttribute('data-revision', '2');
   const footer = (await page.locator('.doffi-office-statusbar').boundingBox())!; expect(footer.y + footer.height).toBeLessThanOrEqual(1001);
+});
+
+test('Word editing commits mixed-script and Chinese IME input accurately with undo and DOCX round-trip', async ({ page, browserName }, info) => {
+  const errors: string[] = [];
+  page.on('pageerror', (err) => errors.push(String(err)));
+  const bytes = mutateDocx('01-text-numbering.docx', {
+    'word/document.xml': (source) => nativeBody(
+      source,
+      '<w:p><w:r><w:t>第1段。测试中文排版。</w:t></w:r></w:p>' +
+      '<w:p><w:bookmarkStart w:id="0" w:name="_GoBack"/><w:bookmarkEnd w:id="0"/><w:r><w:t>第二段保留书签。</w:t></w:r></w:p>',
+    ),
+  });
+  await page.addInitScript(() => localStorage.setItem('doffi:editing', 'edit'));
+  await page.goto('/');
+  await page.getByLabel('打开文件', { exact: true }).setInputFiles({
+    name: 'ime-mixed-script.docx',
+    mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    buffer: Buffer.from(bytes),
+  });
+  const frame = page.frameLocator('iframe[title="正文编辑"]');
+  const firstPara = frame.locator('article p[data-node-id]').first();
+  await expect(firstPara).toBeVisible();
+  await firstPara.click({ position: { x: 40, y: 10 } });
+  // Type ASCII into a Chinese run (mixed-script single-paragraph patch), then commit two Chinese IME phrases.
+  await page.keyboard.type('XYZ');
+  await expect(firstPara).toContainText('XYZ');
+  if (browserName === 'chromium') {
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Input.imeSetComposition', { text: 'nihao', selectionStart: 5, selectionEnd: 5 });
+    await cdp.send('Input.insertText', { text: '你好世界' });
+    await cdp.send('Input.imeSetComposition', { text: 'liuchang', selectionStart: 8, selectionEnd: 8 });
+    await cdp.send('Input.insertText', { text: '流畅输入' });
+    await cdp.detach();
+  } else {
+    await page.keyboard.insertText('你好世界');
+    await page.keyboard.insertText('流畅输入');
+  }
+  await expect(firstPara).toContainText('XYZ');
+  await expect(firstPara).toContainText('你好世界');
+  await expect(firstPara).toContainText('流畅输入');
+  await expect(page.getByRole('alert')).toHaveCount(0);
+
+  // Undo the second Chinese phrase and verify exact rollback, then redo.
+  await page.getByRole('button', { name: '撤销', exact: true }).click();
+  await expect(firstPara).not.toContainText('流畅输入');
+  await expect(firstPara).toContainText('你好世界');
+  await page.getByRole('button', { name: '重做', exact: true }).click();
+  await expect(firstPara).toContainText('流畅输入');
+
+  // Export to DOCX and reopen to verify persisted mixed-script Chinese+English text.
+  await page.getByRole('button', { name: '文件菜单', exact: true }).click();
+  await page.getByRole('menuitem', { name: '文件和导出…', exact: true }).click();
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: '导出 DOCX', exact: true }).click();
+  const outPath = info.outputPath('ime-mixed-roundtrip.docx');
+  await (await download).saveAs(outPath);
+  await page.getByLabel('打开文件', { exact: true }).filter({ visible: false }).setInputFiles(outPath);
+  await expect(page.getByRole('heading', { name: 'ime-mixed-roundtrip.docx', exact: true })).toBeVisible();
+  await expect(frame.locator('article p[data-node-id]').first()).toContainText('你好世界');
+  await expect(frame.locator('article p[data-node-id]').first()).toContainText('流畅输入');
+  await expect(frame.locator('article p[data-node-id]').first()).toContainText('XYZ');
+  expect(errors).toEqual([]);
+});
+
+test('Word mixed Chinese/English input and Enter preserve paragraph font, line-height and flat script nesting', async ({ page, browserName }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (err) => errors.push(String(err)));
+  const bytes = mutateDocx('01-text-numbering.docx', {
+    'word/document.xml': (source) => nativeBody(
+      source,
+      '<w:p><w:pPr><w:spacing w:line="348" w:lineRule="auto"/><w:ind w:firstLine="480"/></w:pPr>' +
+        '<w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:eastAsia="SimSun"/><w:sz w:val="24"/></w:rPr>' +
+        '<w:t>本项目围绕大模型本地化部署建设国产化算力底座。</w:t></w:r></w:p>' +
+      '<w:p><w:pPr><w:spacing w:line="348" w:lineRule="auto"/><w:rPr><w:rFonts w:ascii="Times New Roman" w:eastAsia="SimHei"/><w:b/><w:sz w:val="28"/></w:rPr></w:pPr>' +
+        '<w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:eastAsia="SimSun"/><w:sz w:val="24"/></w:rPr>' +
+        '<w:t>含段落标记字体的正文段落测试。</w:t></w:r></w:p>',
+    ),
+  });
+  await page.addInitScript(() => localStorage.setItem('doffi:editing', 'edit'));
+  await page.goto('/');
+  await page.getByLabel('打开文件', { exact: true }).setInputFiles({
+    name: 'mixed-style-parity.docx',
+    mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    buffer: Buffer.from(bytes),
+  });
+  const frame = page.frameLocator('iframe[title="正文编辑"]');
+  const firstPara = frame.locator('article p[data-node-id]').first();
+  await expect(firstPara).toBeVisible();
+
+  const readStyle = async (loc: ReturnType<typeof frame.locator>) =>
+    loc.evaluate((el) => {
+      const p = el as HTMLElement;
+      const cs = getComputedStyle(p);
+      let cjk: { fontFamily: string; fontSize: string; lineHeight: string } | null = null;
+      let maxScriptDepth = 0;
+      const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (!node.textContent) continue;
+        let depth = 0;
+        for (let cur = node.parentElement; cur && cur !== p; cur = cur.parentElement) {
+          if (cur.hasAttribute('data-word-script') && !cur.hasAttribute('data-sdk-word-script-view')) depth++;
+        }
+        if (depth > maxScriptDepth) maxScriptDepth = depth;
+        if (!cjk && /[\u4e00-\u9fff]/.test(node.textContent)) {
+          const rcs = getComputedStyle(node.parentElement!);
+          cjk = { fontFamily: rcs.fontFamily, fontSize: rcs.fontSize, lineHeight: rcs.lineHeight };
+        }
+      }
+      return {
+        fontFamily: cs.fontFamily,
+        fontSize: cs.fontSize,
+        lineHeight: cs.lineHeight,
+        textIndent: cs.textIndent,
+        cjk,
+        maxScriptDepth,
+      };
+    });
+
+  const beforeFirst = await readStyle(firstPara);
+  expect(beforeFirst.cjk).not.toBeNull();
+
+  await firstPara.click({ position: { x: 60, y: 12 } });
+  const commitCjk = async (pinyin: string, text: string) => {
+    if (browserName === 'chromium') {
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send('Input.imeSetComposition', { text: pinyin, selectionStart: pinyin.length, selectionEnd: pinyin.length });
+      await cdp.send('Input.insertText', { text });
+      await cdp.detach();
+    } else {
+      await page.keyboard.insertText(text);
+    }
+  };
+
+  // Repeatedly alternate English and Chinese to verify zero style drift and bounded script nesting.
+  await page.keyboard.type('GPU');
+  await commitCjk('suanli', '算力');
+  await page.keyboard.type('25G');
+  await commitCjk('jiaohuanji', '交换机');
+  await page.keyboard.type('DeepSeek');
+  await commitCjk('manxueban', '满血版');
+
+  // Verify immediately after local paragraph composition (before idle reflow)
+  const afterImmediate = await readStyle(firstPara);
+  expect(afterImmediate.fontFamily).toBe(beforeFirst.fontFamily);
+  expect(afterImmediate.fontSize).toBe(beforeFirst.fontSize);
+  expect(afterImmediate.lineHeight).toBe(beforeFirst.lineHeight);
+  expect(afterImmediate.textIndent).toBe(beforeFirst.textIndent);
+  expect(afterImmediate.cjk).toEqual(beforeFirst.cjk);
+  expect(afterImmediate.maxScriptDepth).toBeLessThanOrEqual(2);
+
+  // Press Enter and enter mixed Chinese/English on the new paragraph.
+  await page.keyboard.press('Enter');
+  await commitCjk('xinduan', '新段');
+  await page.keyboard.type('ABC');
+  await commitCjk('ceshi', '测试');
+
+  // Wait past idle reflow debounce and verify style parity on both original and newly split paragraph.
+  await page.waitForTimeout(450);
+  const afterIdle = await readStyle(firstPara);
+  expect(afterIdle.fontFamily).toBe(beforeFirst.fontFamily);
+  expect(afterIdle.fontSize).toBe(beforeFirst.fontSize);
+  expect(afterIdle.lineHeight).toBe(beforeFirst.lineHeight);
+  expect(afterIdle.cjk).toEqual(beforeFirst.cjk);
+  expect(afterIdle.maxScriptDepth).toBeLessThanOrEqual(2);
+
+  const secondPara = frame.locator('article p[data-node-id]').nth(1);
+  await expect(secondPara).toContainText('新段');
+  await expect(secondPara).toContainText('ABC');
+  await expect(secondPara).toContainText('测试');
+  const secondStyle = await readStyle(secondPara);
+  expect(secondStyle.cjk).toEqual(beforeFirst.cjk);
+
+  // Also verify paragraph with distinct paragraph-mark font preserves style across mixed-script edits.
+  const markPara = frame.locator('article p[data-node-id]').nth(2);
+  const beforeMark = await readStyle(markPara);
+  await markPara.click({ position: { x: 40, y: 12 } });
+  await page.keyboard.type('AI');
+  await commitCjk('moxing', '模型');
+  await page.waitForTimeout(450);
+  const afterMark = await readStyle(markPara);
+  expect(afterMark.fontFamily).toBe(beforeMark.fontFamily);
+  expect(afterMark.fontSize).toBe(beforeMark.fontSize);
+  expect(afterMark.lineHeight).toBe(beforeMark.lineHeight);
+  expect(afterMark.cjk).toEqual(beforeMark.cjk);
+
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test('Word local bold/color formatting and Undo/Redo preserve surrounding paragraph style and survive DOCX round-trip', async ({ page }, info) => {
+  const errors: string[] = [];
+  page.on('pageerror', (err) => errors.push(String(err)));
+  const bytes = mutateDocx('01-text-numbering.docx', {
+    'word/document.xml': (source) => nativeBody(
+      source,
+      '<w:p><w:pPr><w:spacing w:line="348" w:lineRule="auto"/></w:pPr>' +
+        '<w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:eastAsia="SimSun"/><w:sz w:val="24"/></w:rPr>' +
+        '<w:t>本项目建设高性能国产算力平台。第二句保留原始样式。</w:t></w:r></w:p>',
+    ),
+  });
+  await page.addInitScript(() => localStorage.setItem('doffi:editing', 'edit'));
+  await page.goto('/');
+  await page.getByLabel('打开文件', { exact: true }).setInputFiles({
+    name: 'local-format-undo.docx',
+    mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    buffer: Buffer.from(bytes),
+  });
+  const frame = page.frameLocator('iframe[title="正文编辑"]');
+  const firstPara = frame.locator('article p[data-node-id]').first();
+  await expect(firstPara).toBeVisible();
+
+  const inspectPara = async () =>
+    firstPara.evaluate((el) => {
+      const pcs = getComputedStyle(el);
+      const runs: { text: string; fontFamily: string; fontWeight: string; color: string; lineHeight: string }[] = [];
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (!node.textContent) continue;
+        const rcs = getComputedStyle(node.parentElement!);
+        runs.push({
+          text: node.textContent,
+          fontFamily: rcs.fontFamily,
+          fontWeight: rcs.fontWeight,
+          color: rcs.color,
+          lineHeight: rcs.lineHeight,
+        });
+      }
+      return { fontFamily: pcs.fontFamily, lineHeight: pcs.lineHeight, runs };
+    });
+
+  const baseline = await inspectPara();
+  expect(baseline.runs[0]!.fontWeight).toBe('400');
+
+  // Select first 4 characters ("本项目建") using Shift+ArrowRight inside the paragraph.
+  await firstPara.click({ position: { x: 4, y: 12 } });
+  await page.keyboard.press('Home');
+  for (let i = 0; i < 4; i++) await page.keyboard.press('Shift+ArrowRight');
+  await page.keyboard.press('Meta+b');
+  await expect(page.locator('.office-app')).toHaveAttribute('data-revision', '1');
+
+  const afterBold = await inspectPara();
+  expect(afterBold.lineHeight).toBe(baseline.lineHeight);
+  const boldRun = afterBold.runs.find((r) => r.text.includes('本项目'));
+  const plainRun = afterBold.runs.find((r) => r.text.includes('第二句'));
+  expect(boldRun?.fontWeight).toBe('700');
+  expect(plainRun?.fontWeight).toBe('400');
+  expect(plainRun?.fontFamily).toBe(baseline.runs[0]!.fontFamily);
+  expect(plainRun?.lineHeight).toBe(baseline.runs[0]!.lineHeight);
+
+  // Undo & Redo bold formatting locally without resetting surrounding style.
+  await page.getByRole('button', { name: '撤销', exact: true }).click();
+  await expect(page.locator('.office-app')).toHaveAttribute('data-revision', '2');
+  const afterUndo = await inspectPara();
+  expect(afterUndo.runs.every((r) => r.fontWeight === '400')).toBe(true);
+  expect(afterUndo.lineHeight).toBe(baseline.lineHeight);
+
+  await page.getByRole('button', { name: '重做', exact: true }).click();
+  await expect(page.locator('.office-app')).toHaveAttribute('data-revision', '3');
+  const afterRedo = await inspectPara();
+  expect(afterRedo.runs.find((r) => r.text.includes('本项目'))?.fontWeight).toBe('700');
+
+  // Paragraph-level style changes (alignment) must not be skipped on Undo by single-paragraph DOM patching.
+  await page.getByRole('button', { name: '居中', exact: true }).click();
+  await expect(firstPara).toHaveCSS('text-align', 'center');
+  await page.getByRole('button', { name: '撤销', exact: true }).click();
+  await expect(firstPara).not.toHaveCSS('text-align', 'center');
+
+  // Verify DOCX export & reopen retains the bold span and unbolded tail.
+  await page.getByRole('button', { name: '文件菜单', exact: true }).click();
+  await page.getByRole('menuitem', { name: '文件和导出…', exact: true }).click();
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: '导出 DOCX', exact: true }).click();
+  const outPath = info.outputPath('local-format-roundtrip.docx');
+  await (await download).saveAs(outPath);
+  await page.getByLabel('打开文件', { exact: true }).filter({ visible: false }).setInputFiles(outPath);
+  await expect(page.getByRole('heading', { name: 'local-format-roundtrip.docx', exact: true })).toBeVisible();
+  const reopened = await inspectPara();
+  expect(reopened.runs.find((r) => r.text.includes('本项目'))?.fontWeight).toBe('700');
+  expect(reopened.runs.find((r) => r.text.includes('第二句'))?.fontWeight).toBe('400');
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test('Word font-size/font-family live preview commits cleanly and paragraph selection never leaks into the following heading', async ({ page }, info) => {
+  const errors: string[] = [];
+  page.on('pageerror', (err) => errors.push(String(err)));
+  const bytes = mutateDocx('01-text-numbering.docx', {
+    'word/document.xml': (source) => nativeBody(
+      source,
+      '<w:p><w:pPr><w:spacing w:line="348" w:lineRule="auto"/><w:ind w:firstLine="480"/></w:pPr>' +
+        '<w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:eastAsia="SimSun"/><w:sz w:val="24"/></w:rPr>' +
+        '<w:t>第一段正文测试内容：包含中英文 mixed 600 人并发与首行缩进，用于验证双击左侧选段及字号预览提交。</w:t></w:r></w:p>' +
+      '<w:p><w:pPr><w:pStyle w:val="Heading1"/><w:spacing w:before="220" w:after="140"/></w:pPr>' +
+        '<w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:eastAsia="SimSun"/><w:sz w:val="32"/><w:b/></w:rPr>' +
+        '<w:t>下方二级标题</w:t></w:r></w:p>',
+    ),
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.addInitScript(() => localStorage.setItem('doffi:editing', 'edit'));
+  await page.goto('/');
+  await page.getByLabel('打开文件', { exact: true }).setInputFiles({
+    name: 'font-size-live-preview.docx',
+    mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    buffer: Buffer.from(bytes),
+  });
+  const iframeEl = page.locator('iframe[title="正文编辑"]');
+  const frame = page.frameLocator('iframe[title="正文编辑"]');
+  const bodyPara = frame.locator('article p[data-node-id]').first();
+  const headingBelow = frame.locator('article h1[data-node-id], article h2[data-node-id], article p[data-node-id]').filter({ hasText: '下方二级标题' }).first();
+  await expect(bodyPara).toBeVisible();
+  await expect(headingBelow).toBeVisible();
+
+  const textFontSize = (loc: import('@playwright/test').Locator) =>
+    loc.evaluate((el) => {
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      const sizes = new Set<string>();
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+        if (n.textContent?.trim()) sizes.add(getComputedStyle(n.parentElement!).fontSize);
+      }
+      return [...sizes];
+    });
+  const headingBeforeSizes = await textFontSize(headingBelow);
+
+  // 1. Double-click left margin near top leading of the indented body paragraph (+ tiny 2px mouse jitter).
+  const frameBox = (await iframeEl.boundingBox())!;
+  const coords = await bodyPara.evaluate((p) => {
+    const r = p.getBoundingClientRect();
+    const paper = document.querySelector('.sdk-paper')!.getBoundingClientRect();
+    return { x: (paper.left + r.left) / 2, y: r.top + 3, fullText: p.textContent ?? '' };
+  });
+  await page.mouse.move(frameBox.x + coords.x, frameBox.y + coords.y);
+  await page.mouse.down({ clickCount: 1 });
+  await page.mouse.up({ clickCount: 1 });
+  await page.mouse.down({ clickCount: 2 });
+  await page.mouse.move(frameBox.x + coords.x, frameBox.y + coords.y + 2);
+  await page.mouse.up({ clickCount: 2 });
+  expect(await bodyPara.evaluate(() => document.getSelection()!.toString())).toBe(coords.fullText);
+
+  // 2. Open 字号 dropdown, hover 小二 (18pt = 24px), verify live preview affects ONLY bodyPara,
+  //    does NOT pollute the combobox input value, and confirming 小二 actually commits!
+  const sizeInput = page.getByRole('group', { name: '字体', exact: true }).getByRole('combobox', { name: '字号', exact: true });
+  await expect(sizeInput).toHaveValue('小四');
+  await page.getByRole('button', { name: '展开字号', exact: true }).click();
+  const optXiaoEr = page.getByRole('listbox', { name: '字号选项', exact: true }).getByRole('option', { name: '小二', exact: true });
+  await optXiaoEr.hover();
+  await page.waitForTimeout(150);
+  expect(await textFontSize(bodyPara)).toEqual(['24px']);
+  expect(await textFontSize(headingBelow)).toEqual(headingBeforeSizes);
+  await expect(sizeInput).toHaveValue('小四');
+
+  await optXiaoEr.click();
+  await expect(page.locator('.office-app')).toHaveAttribute('data-revision', '1');
+  await expect(sizeInput).toHaveValue('小二');
+  expect(await textFontSize(bodyPara)).toEqual(['24px']);
+  expect(await textFontSize(headingBelow)).toEqual(headingBeforeSizes);
+
+  // 3. Hover a non-aliased numeric size (20pt) and confirm — must also commit cleanly.
+  await page.getByRole('button', { name: '展开字号', exact: true }).click();
+  const opt20 = page.getByRole('listbox', { name: '字号选项', exact: true }).getByRole('option', { name: '20', exact: true });
+  await opt20.hover();
+  await page.waitForTimeout(120);
+  await opt20.click();
+  await expect(page.locator('.office-app')).toHaveAttribute('data-revision', '2');
+  await expect(sizeInput).toHaveValue('20');
+  expect((await textFontSize(bodyPara)).every((s) => Math.abs(parseFloat(s) - 26.6667) < 0.2)).toBe(true);
+  expect(await textFontSize(headingBelow)).toEqual(headingBeforeSizes);
+
+  // 4. Native triple-click on bodyPara (whose Range end often sits at offset 0 of headingBelow):
+  //    hovering 初号 live preview and clicking 居中 must NOT affect headingBelow.
+  await bodyPara.click({ clickCount: 3, position: { x: 80, y: 14 } });
+  await page.getByRole('button', { name: '展开字号', exact: true }).click();
+  const optChuHao = page.getByRole('listbox', { name: '字号选项', exact: true }).getByRole('option', { name: '初号', exact: true });
+  await optChuHao.hover();
+  await page.waitForTimeout(120);
+  expect(await textFontSize(headingBelow)).toEqual(headingBeforeSizes);
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: '居中', exact: true }).click();
+  await expect(bodyPara).toHaveCSS('text-align', 'center');
+  await expect(headingBelow).not.toHaveCSS('text-align', 'center');
+
+  // 5. DOCX export & reopen preserves the committed 20pt on bodyPara and original size on headingBelow.
+  await page.getByRole('button', { name: '文件菜单', exact: true }).click();
+  await page.getByRole('menuitem', { name: '文件和导出…', exact: true }).click();
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: '导出 DOCX', exact: true }).click();
+  const outPath = info.outputPath('font-size-live-preview-roundtrip.docx');
+  await (await download).saveAs(outPath);
+  await page.getByLabel('打开文件', { exact: true }).filter({ visible: false }).setInputFiles(outPath);
+  await expect(page.getByRole('heading', { name: 'font-size-live-preview-roundtrip.docx', exact: true })).toBeVisible();
+  expect((await textFontSize(bodyPara)).every((s) => Math.abs(parseFloat(s) - 26.6667) < 0.2)).toBe(true);
+  expect(await textFontSize(headingBelow)).toEqual(headingBeforeSizes);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test('Word partial-selection font-size and multi-font sweep live preview stay scoped to selected text and survive DOCX round-trip', async ({ page }, info) => {
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  const bytes = mutateDocx('01-text-numbering.docx', {
+    'word/document.xml': (source) => nativeBody(
+      source,
+      '<w:p><w:pPr><w:spacing w:line="348" w:lineRule="auto"/></w:pPr>' +
+        '<w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:eastAsia="SimSun"/><w:sz w:val="24"/></w:rPr>' +
+        '<w:t>大模型核心技术部署方案说明</w:t></w:r></w:p>',
+    ),
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.addInitScript(() => localStorage.setItem('doffi:editing', 'edit'));
+  await page.goto('/');
+  await page.getByLabel('打开文件', { exact: true }).setInputFiles({
+    name: 'partial-live-preview.docx',
+    mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    buffer: Buffer.from(bytes),
+  });
+  const frame = page.frameLocator('iframe[title="正文编辑"]');
+  const para = frame.locator('article p[data-node-id]').first();
+  await expect(para).toBeVisible();
+
+  const textRuns = () =>
+    para.evaluate((p) => {
+      const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+      const out: { text: string; size: string; font: string; preview: boolean }[] = [];
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+        const text = n.textContent ?? '';
+        if (!text) continue;
+        const el = n.parentElement!;
+        const cs = getComputedStyle(el);
+        out.push({
+          text,
+          size: cs.fontSize,
+          font: cs.fontFamily,
+          preview: Boolean(el.closest('[data-sdk-live-preview-run]')),
+        });
+      }
+      return out;
+    });
+
+  // Select ONLY the middle 4 characters "核心技术" (offsets 3..7), leaving "大模型" and "部署方案说明" unselected.
+  await para.evaluate((p) => {
+    const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+    const t = walker.nextNode() as Text;
+    const range = document.createRange();
+    range.setStart(t, 3);
+    range.setEnd(t, 7);
+    const sel = document.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(range);
+  });
+  await page.waitForTimeout(100);
+  const initialFont = (await textRuns())[0]!.font;
+
+  // 1. Font-size live preview: hovering 小二 (24px) and 初号 (56px) must ONLY change "核心技术", leaving siblings at 16px.
+  await page.getByRole('button', { name: '展开字号', exact: true }).click();
+  const sizeList = page.getByRole('listbox', { name: '字号选项', exact: true });
+  await sizeList.getByRole('option', { name: '小二', exact: true }).hover();
+  await page.waitForTimeout(80);
+  await expect(sizeList).toBeVisible();
+  let runs = await textRuns();
+  expect(runs.filter((r) => r.preview).map((r) => r.text).join('')).toBe('核心技术');
+  expect(runs.filter((r) => r.preview).every((r) => r.size === '24px')).toBe(true);
+  expect(runs.filter((r) => !r.preview).map((r) => r.text).join('')).toBe('大模型部署方案说明');
+  expect(runs.filter((r) => !r.preview).every((r) => r.size === '16px')).toBe(true);
+  await expect(page.locator('.office-app')).toHaveAttribute('data-revision', '0');
+
+  await sizeList.getByRole('option', { name: '初号', exact: true }).hover();
+  await page.waitForTimeout(80);
+  runs = await textRuns();
+  expect(runs.filter((r) => r.preview).every((r) => r.size === '56px')).toBe(true);
+  expect(runs.filter((r) => !r.preview).every((r) => r.size === '16px')).toBe(true);
+
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(80);
+  expect(await frame.locator('[data-sdk-live-preview-run]').count()).toBe(0);
+  expect(await para.evaluate(() => document.getSelection()!.toString())).toBe('核心技术');
+
+  // 2. Font-family live preview: sweeping across 8 fonts must keep dropdown open, preview ONLY "核心技术",
+  //    and keep updating the resolved font-family across every hovered font.
+  await page.getByRole('button', { name: '展开字体', exact: true }).click();
+  const fontList = page.getByRole('listbox', { name: '字体选项', exact: true });
+  await expect(fontList).toBeVisible();
+  const observedFonts: string[] = [];
+  for (const name of ['等线', '宋体', '黑体', '楷体', '仿宋', '微软雅黑', 'LXGW WenKai', '楷体']) {
+    const option = fontList.getByRole('option', { name, exact: true }).first();
+    await option.scrollIntoViewIfNeeded();
+    await option.hover();
+    await page.waitForTimeout(90);
+    await expect(fontList).toBeVisible();
+    runs = await textRuns();
+    expect(runs.filter((r) => r.preview).map((r) => r.text).join('')).toBe('核心技术');
+    expect(runs.filter((r) => !r.preview).every((r) => r.font === initialFont)).toBe(true);
+    observedFonts.push(runs.find((r) => r.preview)!.font);
+  }
+  expect(new Set(observedFonts).size).toBeGreaterThanOrEqual(6);
+  expect(observedFonts.at(-1)).toMatch(/KaiTi|楷体|Doffi Kai SC/i);
+
+  // Confirm 楷体 and verify zero live-preview leftovers and only "核心技术" changed.
+  await fontList.getByRole('option', { name: '楷体', exact: true }).first().click();
+  await expect(page.locator('.office-app')).toHaveAttribute('data-revision', '1');
+  expect(await frame.locator('[data-sdk-live-preview-run]').count()).toBe(0);
+  expect(await frame.locator('style[data-sdk-live-preview]').count()).toBe(0);
+  runs = await textRuns();
+  expect(runs.find((r) => r.text === '核心技术')?.font).toMatch(/KaiTi|楷体|Doffi Kai SC/i);
+  expect(runs.find((r) => r.text === '大模型')?.font).toBe(initialFont);
+  expect(runs.find((r) => r.text === '部署方案说明')?.font).toBe(initialFont);
+
+  // Confirm 小二 (24px) on the same partial selection.
+  await page.getByRole('button', { name: '展开字号', exact: true }).click();
+  const optXiaoEr = page.getByRole('listbox', { name: '字号选项', exact: true }).getByRole('option', { name: '小二', exact: true });
+  await optXiaoEr.hover();
+  await optXiaoEr.click();
+  await expect(page.locator('.office-app')).toHaveAttribute('data-revision', '2');
+  runs = await textRuns();
+  expect(runs.find((r) => r.text === '核心技术')?.size).toBe('24px');
+  expect(runs.find((r) => r.text === '大模型')?.size).toBe('16px');
+  expect(runs.find((r) => r.text === '部署方案说明')?.size).toBe('16px');
+
+  // 3. Collapsed caret + Style Gallery hover still previews the whole paragraph (scope: "paragraph").
+  await para.click({ position: { x: 12, y: 12 } });
+  const heading1Btn = page.locator('.style-gallery > button', { hasText: '标题 1' }).first();
+  await heading1Btn.hover();
+  await page.waitForTimeout(80);
+  expect(await para.evaluate((p) => getComputedStyle(p).fontWeight)).toBe('700');
+  await expect(page.locator('.office-app')).toHaveAttribute('data-revision', '2');
+  await page.mouse.move(10, 10);
+  await page.waitForTimeout(80);
+  expect(await frame.locator('style[data-sdk-live-preview]').count()).toBe(0);
+
+  // 4. DOCX export & reopen preserves the partial-selection 24px + 楷体 formatting.
+  await page.getByRole('button', { name: '文件菜单', exact: true }).click();
+  await page.getByRole('menuitem', { name: '文件和导出…', exact: true }).click();
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: '导出 DOCX', exact: true }).click();
+  const outPath = info.outputPath('partial-live-preview-roundtrip.docx');
+  await (await download).saveAs(outPath);
+  await page.getByLabel('打开文件', { exact: true }).filter({ visible: false }).setInputFiles(outPath);
+  await expect(page.getByRole('heading', { name: 'partial-live-preview-roundtrip.docx', exact: true })).toBeVisible();
+  runs = await textRuns();
+  expect(runs.find((r) => r.text === '核心技术')?.size).toBe('24px');
+  expect(runs.find((r) => r.text === '核心技术')?.font).toMatch(/KaiTi|楷体|Doffi Kai SC/i);
+  expect(runs.find((r) => r.text === '大模型')?.size).toBe('16px');
+  expect(runs.find((r) => r.text === '部署方案说明')?.size).toBe('16px');
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  expect(errors).toEqual([]);
 });

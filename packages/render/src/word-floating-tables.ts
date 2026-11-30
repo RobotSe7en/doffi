@@ -6,14 +6,11 @@ import {
 } from "./column-regions.js";
 import type { WordFloatingPlacement } from "./word-floating-placement.js";
 import { needsWordTableLineExclusion } from "./word-center-wrap.js";
-import {
-  SourceStyleResolver,
-  resolveSourceCssLength,
-  DEFAULT_DOCUMENT_READ_LIMITS,
-} from "@doffi/core";
-import type { ContentDocumentModel, SourceStyleNode } from "@doffi/core";
+import { resolveSourceCssLength } from "@doffi/core";
+import type { ContentDocumentModel, SourceStyleResolver } from "@doffi/core";
 import { DocumentError } from "@doffi/core";
 import type { LayoutDiagnostic, RenderLimits, RenderedPage } from "./contracts.js";
+import { createModelNodeProjector, createModelSourceStyleResolver } from "./source-style-probe.js";
 import { markViewNode, ownViewStyle } from "./view-nodes.js";
 const align = (
   value: string | undefined,
@@ -60,14 +57,7 @@ export function composeWordFloatingTables(
       css: Record<string, string>;
       width: number;
     }[] = [],
-    project = (id: string): SourceStyleNode => {
-      const node = model.getNode(id)!;
-      return {
-        tag: node.tagName,
-        attrs: node.attributes,
-        parent: node.parentNodeId ? project(node.parentNodeId) : undefined,
-      };
-    };
+    project = createModelNodeProjector(model);
   let resolver: SourceStyleResolver | undefined;
   let nodeCount = document.querySelectorAll("*").length;
   const amount = (css: Record<string, string>, key: string): number =>
@@ -78,7 +68,7 @@ export function composeWordFloatingTables(
   for (const table of document.querySelectorAll<HTMLTableElement>("table[data-node-id]")) {
     const id = table.dataset.nodeId!;
     if (!word?.tables.some((info) => info.nodeId === id)) continue;
-    resolver ??= new SourceStyleResolver(snapshot.styles.map((sheet) => sheet.css), DEFAULT_DOCUMENT_READ_LIMITS);
+    resolver ??= createModelSourceStyleResolver(model);
     const css = resolver.get(project(id));
     if (
       css["--word-table-floating"] !== "1" ||

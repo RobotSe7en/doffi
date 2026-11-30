@@ -32,9 +32,16 @@ interface Compound {
   root: boolean;
 }
 type Specificity = readonly [number, number, number];
+interface CompiledDeclaration {
+  readonly property: string;
+  readonly value: string;
+  readonly important: boolean;
+  readonly isCustom: boolean;
+  readonly hasVar: boolean;
+}
 interface Rule {
   compounds: Compound[];
-  declarations: Declaration[];
+  declarations: readonly CompiledDeclaration[];
   specificity: Specificity;
   order: number;
   key: string;
@@ -53,6 +60,57 @@ interface DeclarationEntry extends Entry {
   rule: CascadeRule;
 }
 type CascadeRule = Pick<Rule, "declarations" | "specificity" | "order"> & { fallback?: boolean };
+const varSyntax = /var\s*\(/i;
+function containsVarReference(value: string): boolean {
+  return value.includes("\\") || varSyntax.test(value);
+}
+function compileDeclarations(nodes: readonly Declaration[]): CompiledDeclaration[] {
+  return nodes.map((declaration) => {
+    const decoded = ident.decode(declaration.property);
+    const property = decoded.startsWith("--") ? decoded : decoded.toLowerCase();
+    const value = generate(declaration.value);
+    return {
+      property,
+      value,
+      important: Boolean(declaration.important),
+      isCustom: property.startsWith("--"),
+      hasVar: containsVarReference(value),
+    };
+  });
+}
+const validPropertyCache = new Map<string, boolean>();
+function isValidCssPropertyValue(property: string, value: string): boolean {
+  const key = property + "\0" + value;
+  const known = validPropertyCache.get(key);
+  if (known !== undefined) return known;
+  const ok = !lexer.matchProperty(property, value).error;
+  if (validPropertyCache.size >= 8192) validPropertyCache.clear();
+  validPropertyCache.set(key, ok);
+  return ok;
+}
+const fallbackRuleCache = new Map<string, readonly CompiledDeclaration[]>();
+function compileFallbackDeclarations(
+  map: Css,
+  validateInvalid = false,
+): readonly CompiledDeclaration[] {
+  const keys = Object.keys(map);
+  if (!keys.length) return [];
+  const source = keys.map((name) => name + ":" + map[name]).join(";");
+  const cached = fallbackRuleCache.get(source);
+  if (cached) return cached;
+  const ast = parse(source, { context: "declarationList", parseCustomProperty: true });
+  if (ast.type !== "DeclarationList") {
+    if (validateInvalid)
+      throw new DocumentError("ExportFailed", "Native style defaults are invalid.");
+    return [];
+  }
+  const compiled = compileDeclarations(
+    ast.children.toArray().filter((item): item is Declaration => item.type === "Declaration"),
+  );
+  if (fallbackRuleCache.size >= 2048) fallbackRuleCache.clear();
+  fallbackRuleCache.set(source, compiled);
+  return compiled;
+}
 const inherited = new Set([
   "color",
   "font-family",
@@ -121,6 +179,70 @@ const initial: Css = {
 function valueString(nodes: CssNode[]): string {
   return generate({ type: "Value", children: new List<CssNode>().fromArray(nodes) });
 }
+const SIMPLE_VAR_NAME = /^--[A-Za-z0-9_-]+$/;
+const VAR_PREFIX_BOUNDARY = /[A-Za-z0-9_-]/;
+function tryResolveSimpleCssVariables(
+  value: string,
+  get: (name: string) => string | undefined,
+  depth: number,
+  maximum: number,
+): { ok: true; value: string | undefined } | { ok: false } {
+  if (
+    value.includes("\\") ||
+    value.includes("/*") ||
+    value.includes('"') ||
+    value.includes("'") ||
+    /var\s+\(/i.test(value)
+  )
+    return { ok: false };
+  const lower = value.toLowerCase();
+  let cursor = 0,
+    size = value.length,
+    output = "",
+    matched = false;
+  while (cursor < value.length) {
+    const start = lower.indexOf("var(", cursor);
+    if (start < 0) break;
+    if (
+      start > 0 &&
+      (VAR_PREFIX_BOUNDARY.test(value[start - 1]!) || value.charCodeAt(start - 1) > 127)
+    )
+      return { ok: false };
+    let paren = 1,
+      comma = -1,
+      i = start + 4;
+    for (; i < value.length && paren > 0; i++) {
+      const ch = value[i]!;
+      if (ch === "(") paren++;
+      else if (ch === ")") paren--;
+      else if (ch === "," && paren === 1 && comma < 0) comma = i;
+    }
+    if (paren !== 0) return { ok: false };
+    const end = i - 1;
+    const rawName = value.slice(start + 4, comma >= 0 ? comma : end);
+    if (!SIMPLE_VAR_NAME.test(rawName)) return { ok: false };
+    let replacement = get(rawName);
+    if (replacement === undefined) {
+      if (comma < 0) return { ok: true, value: undefined };
+      const fallback = value.slice(comma + 1, end).trim();
+      if (!fallback) return { ok: false };
+      replacement = resolveSourceCssVariables(fallback, get, depth + 1, maximum);
+      if (replacement === undefined) return { ok: true, value: undefined };
+    }
+    if (replacement === "" && (start > 0 || end + 1 < value.length)) return { ok: false };
+    size += replacement.length;
+    if (size > maximum)
+      throw new DocumentError(
+        "ResourceLimitExceeded",
+        "Expanded CSS exceeds the Office value budget.",
+      );
+    output += value.slice(cursor, start) + replacement;
+    cursor = end + 1;
+    matched = true;
+  }
+  if (!matched) return { ok: false };
+  return { ok: true, value: output + value.slice(cursor) };
+}
 /** Resolve CSS variables as values, never by executing CSS or JavaScript. */
 export function resolveSourceCssVariables(
   value: string,
@@ -139,6 +261,9 @@ export function resolveSourceCssVariables(
       "ResourceLimitExceeded",
       "Expanded CSS exceeds the Office value budget.",
     );
+  if (!containsVarReference(value)) return value;
+  const fast = tryResolveSimpleCssVariables(value, get, depth, maximum);
+  if (fast.ok) return fast.value;
   const ast = parse(value, { context: "value", parseCustomProperty: true });
   let valid = true;
   walk(ast, function (node, item, list) {
@@ -227,7 +352,21 @@ function tokens(value: string): string[] {
   const ast = parse(value, { context: "value", parseCustomProperty: true });
   return ast.type === "Value" ? ast.children.toArray().map((node) => generate(node)) : [];
 }
-export function expandSourceCssProperty(property: string, value: string): [string, string][] {
+const expandedShorthands = new Set([
+  "margin",
+  "padding",
+  "border",
+  "border-top",
+  "border-right",
+  "border-bottom",
+  "border-left",
+  "border-width",
+  "border-style",
+  "border-color",
+  "text-decoration",
+]);
+const expandedCache = new Map<string, readonly (readonly [string, string])[]>();
+function expandSourceCssPropertyUncached(property: string, value: string): [string, string][] {
   if (
     ["inherit", "initial", "unset", "revert"].includes(value) &&
     (/^(margin|padding|border(?:-(?:width|style|color|top|right|bottom|left))?)$/.test(property) ||
@@ -292,6 +431,19 @@ export function expandSourceCssProperty(property: string, value: string): [strin
   }
   return [[property, value]];
 }
+export function expandSourceCssProperty(property: string, value: string): [string, string][] {
+  if (!expandedShorthands.has(property)) return [[property, value]];
+  const key = property + "\0" + value;
+  const cached = expandedCache.get(key);
+  if (cached) return cached.map(([name, item]) => [name, item]);
+  const expanded = expandSourceCssPropertyUncached(property, value);
+  if (expandedCache.size >= 4096) expandedCache.clear();
+  expandedCache.set(
+    key,
+    expanded.map(([name, item]) => [name, item] as const),
+  );
+  return expanded;
+}
 function higher(next: Entry, previous: Entry | undefined): boolean {
   if (!previous) return true;
   if (next.important !== previous.important) return next.important;
@@ -351,24 +503,30 @@ export class SourceStyleResolver {
             "UnsupportedFeature",
             "Only validated source styles can be compiled to Office.",
           );
-        const declarations = item.block.children
+        const rawDeclarations = item.block.children
           .toArray()
           .filter((node): node is Declaration => node.type === "Declaration");
+        const compiledDeclarations = compileDeclarations(rawDeclarations);
         for (const choice of item.prelude.children) {
           if (choice.type !== "Selector") continue;
           const compiled = selector(choice),
             description = generate(choice);
           const revisionDisplay =
             [".word-main ins", ".word-main del"].includes(description) &&
-            declarations.every((decl) => {
-              const value = generate(decl.value).toLowerCase();
+            compiledDeclarations.every((decl) => {
+              const value = decl.value.toLowerCase();
               return (
                 (decl.property === "color" && ["#006400", "#a00000"].includes(value)) ||
                 (decl.property === "text-decoration" &&
                   ["underline", "line-through"].includes(value))
               );
             });
-          const rule = { ...compiled, declarations, order: order++, revisionDisplay };
+          const rule = {
+            ...compiled,
+            declarations: compiledDeclarations,
+            order: order++,
+            revisionDisplay,
+          };
           const list = indexed.get(rule.key) ?? [];
           list.push(rule);
           indexed.set(rule.key, list);
@@ -479,7 +637,11 @@ export class SourceStyleResolver {
         });
         if (ast.type === "DeclarationList") {
           const rule: CascadeRule = {
-            declarations: ast.children.toArray().filter((item): item is Declaration => item.type === "Declaration"),
+            declarations: compileDeclarations(
+              ast.children
+                .toArray()
+                .filter((item): item is Declaration => item.type === "Declaration"),
+            ),
             specificity: [1, 0, 0],
             order: Number.MAX_SAFE_INTEGER,
           };
@@ -523,53 +685,31 @@ export class SourceStyleResolver {
     options: Pick<SourceStyleResolverOptions, "combineDecorations"> = {},
   ): Css {
     const parent = node.parent ? this.get(node.parent) : this.initial;
-    const ast = parse(
-      Object.entries(defaults)
-        .map(([name, value]) => name + ":" + value)
-        .join(";"),
-      { context: "declarationList", parseCustomProperty: true },
-    );
-    if (ast.type !== "DeclarationList")
-      throw new DocumentError("ExportFailed", "Native style defaults are invalid.");
-    const entries = this.entries(node),
-      baseAst = parse(
-        Object.entries(initialDefaults)
-          .map(([name, value]) => name + ":" + value)
-          .join(";"),
-        { context: "declarationList", parseCustomProperty: true },
-      );
-    if (baseAst.type === "DeclarationList")
+    const defaultDeclarations = compileFallbackDeclarations(defaults, true);
+    const entries = this.entries(node);
+    const initialDeclarations = compileFallbackDeclarations(initialDefaults);
+    if (initialDeclarations.length)
       entries.unshift({
-        declarations: baseAst.children
-          .toArray()
-          .filter((n): n is Declaration => n.type === "Declaration"),
+        declarations: initialDeclarations,
         specificity: [0, 0, 0],
         order: -1,
         fallback: true,
       });
-    const nativeAst = parse(
-      Object.entries(nativeDefaults)
-        .map(([name, value]) => name + ":" + value)
-        .join(";"),
-      { context: "declarationList", parseCustomProperty: true },
-    );
-    if (nativeAst.type === "DeclarationList")
+    const nativeDeclarations = compileFallbackDeclarations(nativeDefaults);
+    if (nativeDeclarations.length)
       entries.unshift({
-        declarations: nativeAst.children
-          .toArray()
-          .filter((n): n is Declaration => n.type === "Declaration"),
+        declarations: nativeDeclarations,
         specificity: [0, 0, 1],
         order: -2,
         fallback: true,
       });
-    entries.push({
-      declarations: ast.children
-        .toArray()
-        .filter((n): n is Declaration => n.type === "Declaration"),
-      specificity: [0, 0, 1],
-      order: Number.MAX_SAFE_INTEGER - 1,
-      fallback: true,
-    });
+    if (defaultDeclarations.length)
+      entries.push({
+        declarations: defaultDeclarations,
+        specificity: [0, 0, 1],
+        order: Number.MAX_SAFE_INTEGER - 1,
+        fallback: true,
+      });
     const declared = this.declarations(entries);
     this.declarationCache.set(node, declared);
     this.specifiedCache.set(
@@ -603,14 +743,12 @@ export class SourceStyleResolver {
     for (const rule of [...rules].sort((a, b) => a.order - b.order))
       for (const declaration of rule.declarations) {
         this.step();
-        const decoded = ident.decode(declaration.property),
-          property = decoded.startsWith("--") ? decoded : decoded.toLowerCase(),
-          raw = generate(declaration.value);
+        const { property, value: raw } = declaration;
         // A variable shorthand has not been substituted yet. Keep its origin for
         // editing/no-op checks instead of pretending that var() is only a color.
-        const keys = property.startsWith("--")
+        const keys = declaration.isCustom
           ? [[property, raw]]
-          : /\bvar\(/i.test(raw) &&
+          : declaration.hasVar &&
               expandSourceCssProperty(property, "initial").some(([key]) => key !== property)
             ? expandSourceCssProperty(property, "initial").map(([key]) => [key, raw])
             : expandSourceCssProperty(property, raw);
@@ -619,7 +757,7 @@ export class SourceStyleResolver {
             value: value!,
             property,
             sourceValue: raw,
-            important: Boolean(declaration.important),
+            important: declaration.important,
             specificity: rule.specificity,
             order: serial++,
             fallback: Boolean(rule.fallback),
@@ -776,16 +914,13 @@ export class SourceStyleResolver {
         rule.compounds[0]!.classes.every((value) => value === name)
       )
         for (const declaration of rule.declarations)
-          for (const [key] of expandSourceCssProperty(
-            declaration.property,
-            generate(declaration.value),
-          ))
+          for (const [key] of expandSourceCssProperty(declaration.property, declaration.value))
             keys.add(key);
     return [...keys];
   }
   private compute(
     parent: Css,
-    rules: readonly { declarations: Declaration[]; specificity: Specificity; order: number }[],
+    rules: readonly CascadeRule[],
     node?: SourceStyleNode,
     combineDecorations = this.combineDecorations,
   ): Css {
@@ -853,99 +988,104 @@ export class SourceStyleResolver {
       if (["td", "th"].includes(node.tag)) result["vertical-align"] = "top";
     }
     let serial = 0;
-    for (const rule of [...rules].sort((a, b) => a.order - b.order))
+    const orderedRules = rules.length > 1 ? [...rules].sort((a, b) => a.order - b.order) : rules;
+    for (const rule of orderedRules)
       for (const declaration of rule.declarations) {
         this.step();
-        const decoded = ident.decode(declaration.property),
-          name = decoded.startsWith("--") ? decoded : decoded.toLowerCase(),
-          entry = {
-            value: generate(declaration.value),
-            important: Boolean(declaration.important),
+        if (declaration.isCustom) {
+          const entry = {
+            value: declaration.value,
+            important: declaration.important,
             specificity: rule.specificity,
             order: serial++,
           };
-        if (name.startsWith("--") && higher(entry, custom.get(name))) custom.set(name, entry);
+          if (higher(entry, custom.get(declaration.property))) custom.set(declaration.property, entry);
+        }
       }
-    const cycles = new Set<string>(),
-      visited = new Set<string>(),
-      path: string[] = [];
-    const dependencies = (name: string): void => {
-      const start = path.indexOf(name);
-      if (start >= 0) {
-        for (const member of path.slice(start)) cycles.add(member);
-        return;
+    if (custom.size > 0) {
+      const cycles = new Set<string>(),
+        visited = new Set<string>(),
+        path: string[] = [];
+      const dependencies = (name: string): void => {
+        const start = path.indexOf(name);
+        if (start >= 0) {
+          for (const member of path.slice(start)) cycles.add(member);
+          return;
+        }
+        if (visited.has(name) || !custom.has(name)) return;
+        if (path.length >= this.limits.maxDepth)
+          throw new DocumentError(
+            "ResourceLimitExceeded",
+            "CSS variable graph exceeds its depth budget.",
+          );
+        path.push(name);
+        const rawCustom = custom.get(name)!.value;
+        this.step();
+        if (containsVarReference(rawCustom)) {
+          walk(parse(rawCustom, { context: "value", parseCustomProperty: true }), (item) => {
+            this.step();
+            if (
+              item.type === "Function" &&
+              ident.decode(item.name).toLowerCase() === "var" &&
+              item.children.first?.type === "Identifier"
+            )
+              dependencies(ident.decode(item.children.first.name));
+          });
+        }
+        path.pop();
+        visited.add(name);
+      };
+      for (const name of custom.keys()) dependencies(name);
+      const memo = new Map<string, string | undefined>(),
+        resolving = new Set<string>();
+      const variable = (name: string): string | undefined => {
+        if (memo.has(name)) return memo.get(name);
+        if (cycles.has(name)) return undefined;
+        if (resolving.has(name)) return undefined;
+        if (resolving.size >= this.limits.maxDepth)
+          throw new DocumentError(
+            "ResourceLimitExceeded",
+            "CSS variable resolution exceeds its depth budget.",
+          );
+        const local = custom.get(name);
+        if (!local) return parent[name];
+        resolving.add(name);
+        const value = ["inherit", "unset"].includes(local.value)
+          ? parent[name]
+          : local.value === "initial"
+            ? undefined
+            : resolveSourceCssVariables(local.value, variable, 0, this.limits.maxFileBytes);
+        resolving.delete(name);
+        memo.set(name, value);
+        return value;
+      };
+      for (const name of custom.keys()) {
+        const value = variable(name);
+        if (value === undefined) delete result[name];
+        else result[name] = value;
       }
-      if (visited.has(name) || !custom.has(name)) return;
-      if (path.length >= this.limits.maxDepth)
-        throw new DocumentError(
-          "ResourceLimitExceeded",
-          "CSS variable graph exceeds its depth budget.",
-        );
-      path.push(name);
-      walk(
-        parse(custom.get(name)!.value, { context: "value", parseCustomProperty: true }),
-        (item) => {
-          this.step();
-          if (
-            item.type === "Function" &&
-            ident.decode(item.name).toLowerCase() === "var" &&
-            item.children.first?.type === "Identifier"
-          )
-            dependencies(ident.decode(item.children.first.name));
-        },
-      );
-      path.pop();
-      visited.add(name);
-    };
-    for (const name of custom.keys()) dependencies(name);
-    const memo = new Map<string, string | undefined>(),
-      resolving = new Set<string>();
-    const variable = (name: string): string | undefined => {
-      if (memo.has(name)) return memo.get(name);
-      if (cycles.has(name)) return undefined;
-      if (resolving.has(name)) return undefined;
-      if (resolving.size >= this.limits.maxDepth)
-        throw new DocumentError(
-          "ResourceLimitExceeded",
-          "CSS variable resolution exceeds its depth budget.",
-        );
-      const local = custom.get(name);
-      if (!local) return parent[name];
-      resolving.add(name);
-      const value = ["inherit", "unset"].includes(local.value)
-        ? parent[name]
-        : local.value === "initial"
-          ? undefined
-          : resolveSourceCssVariables(local.value, variable, 0, this.limits.maxFileBytes);
-      resolving.delete(name);
-      memo.set(name, value);
-      return value;
-    };
-    for (const name of custom.keys()) {
-      const value = variable(name);
-      if (value === undefined) delete result[name];
-      else result[name] = value;
     }
-    for (const rule of [...rules].sort((a, b) => a.order - b.order))
+    for (const rule of orderedRules)
       for (const declaration of rule.declarations) {
-        const decoded = ident.decode(declaration.property),
-          property = decoded.startsWith("--") ? decoded : decoded.toLowerCase();
-        if (property.startsWith("--")) continue;
-        const resolved = resolveSourceCssVariables(
-          generate(declaration.value),
-          (name) => result[name],
-          0,
-          this.limits.maxFileBytes,
-        );
+        const { property } = declaration;
+        if (declaration.isCustom) continue;
+        const resolved = declaration.hasVar
+          ? resolveSourceCssVariables(
+              declaration.value,
+              (name) => result[name],
+              0,
+              this.limits.maxFileBytes,
+            )
+          : declaration.value;
         const value =
-          resolved !== undefined && !lexer.matchProperty(property, resolved).error
+          resolved !== undefined && isValidCssPropertyValue(property, resolved)
             ? resolved
             : undefined;
         // Invalid-at-computed-value declarations still win cascade and compute to unset.
         for (const [name, expanded] of expandSourceCssProperty(property, value ?? "unset")) {
           const entry = {
             value: expanded,
-            important: Boolean(declaration.important),
+            important: declaration.important,
             specificity: rule.specificity,
             order: serial++,
           };
@@ -959,7 +1099,7 @@ export class SourceStyleResolver {
       else if (value === "initial" || value === "unset" || value === "revert")
         result[name] = this.initial[name] ?? "initial";
       else
-        result[name] = lexer.matchProperty(name, value).error
+        result[name] = !isValidCssPropertyValue(name, value)
           ? inherited.has(name)
             ? (parent[name] ?? this.initial[name] ?? "initial")
             : (this.initial[name] ?? "initial")

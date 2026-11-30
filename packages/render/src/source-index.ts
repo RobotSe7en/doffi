@@ -18,6 +18,7 @@ interface Token {
   readonly owner: HTMLElement;
 }
 const blocks = "p,h1,h2,h3,h4,h5,h6,li,td,th";
+const blockTagSet = new Set(["P", "H1", "H2", "H3", "H4", "H5", "H6", "LI", "TD", "TH"]);
 const hitTargets = blocks + ",img,table,[data-word-drawing]";
 
 function boundary(text: string, offset: number): boolean {
@@ -169,13 +170,19 @@ export class PreviewSource {
   }
   private index(documentRoot: HTMLElement): void {
     let offset = 0;
-    const visit = (node: Node): void => {
+    const visit = (node: Node, blockOwner?: HTMLElement, identifiedOwner?: HTMLElement): void => {
       if (viewNodeRole(node) === "remove") return;
       const from = offset;
       const element = node.nodeType === 1 ? (node as HTMLElement) : undefined;
-      const atomic = element?.matches(
-        'br,img,[data-word-tab],[data-word-drawing]:not([data-word-drawing="group"]),[data-word-note-reference],[data-word-equation]',
-      );
+      const atomic =
+        element !== undefined &&
+        (element.tagName === "BR" ||
+          element.tagName === "IMG" ||
+          element.hasAttribute("data-word-tab") ||
+          (element.hasAttribute("data-word-drawing") &&
+            element.getAttribute("data-word-drawing") !== "group") ||
+          element.hasAttribute("data-word-note-reference") ||
+          element.hasAttribute("data-word-equation"));
       const text =
         node.nodeType === 3
           ? (node.nodeValue ?? "")
@@ -188,15 +195,19 @@ export class PreviewSource {
             : undefined;
       if (text !== undefined) {
         offset += text.length;
-        const parent = element ?? node.parentElement!;
-        const owner = parent.closest<HTMLElement>(blocks);
+        const curBlock = element && blockTagSet.has(element.tagName) ? element : blockOwner;
         // An un-identified paragraph cannot occur in a validated package.
-        const identified = owner?.hasAttribute("data-node-id")
-          ? owner
-          : parent.closest<HTMLElement>("[data-node-id]")!;
+        const identified =
+          (curBlock?.hasAttribute("data-node-id")
+            ? curBlock
+            : element?.hasAttribute("data-node-id")
+              ? element
+              : identifiedOwner) ?? (element ?? node.parentElement!).closest<HTMLElement>("[data-node-id]")!;
         this.tokens.push({ node, text, from, to: offset, owner: identified });
       } else {
-        for (const child of node.childNodes) visit(child);
+        const nextBlock = element && blockTagSet.has(element.tagName) ? element : blockOwner;
+        const nextIdentified = element?.hasAttribute("data-node-id") ? element : identifiedOwner;
+        for (const child of node.childNodes) visit(child, nextBlock, nextIdentified);
       }
       if (element?.dataset.nodeId)
         this.elements.set(element.dataset.nodeId, { element, from, to: offset });

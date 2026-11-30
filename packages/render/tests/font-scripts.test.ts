@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { officeFontSegments } from "../src/font-scripts.js";
+import { resolveWordWebFontPreview, type WordWebFont } from "../src/fonts.js";
 
 describe("shared Office font script segmentation", () => {
   it("retains supplementary characters, IVS, combining marks and exact UTF-16 offsets", () => {
@@ -25,5 +26,37 @@ describe("shared Office font script segmentation", () => {
       { role: 'ascii', text: 'quote', from: 1, to: 6 },
       { role: 'h-ansi', text: '”—', from: 6, to: 8 },
     ]);
+  });
+});
+
+describe("resolveWordWebFontPreview", () => {
+  const noopLoad = async () => new ArrayBuffer(0);
+  const sampleFonts: readonly WordWebFont[] = [
+    { family: "Doffi Kai SC", aliases: ["楷体", "LXGW WenKai"], fallbackOnly: true, load: noopLoad },
+    { family: "Doffi Fangsong SC", aliases: ["仿宋"], fallbackOnly: true, load: noopLoad },
+    { family: "KaiTi", aliases: ["楷体", "华文楷体"], weight: "400", style: "normal", equivalentAliases: true, load: noopLoad },
+    { family: "FangSong", aliases: ["仿宋"], weight: "400", style: "normal", equivalentAliases: true, load: noopLoad },
+    { family: "Microsoft YaHei", aliases: ["微软雅黑"], weight: "700", style: "normal", equivalentAliases: true, load: noopLoad },
+    { family: "Microsoft YaHei", aliases: ["微软雅黑"], weight: "400", style: "normal", equivalentAliases: true, load: noopLoad },
+  ];
+
+  it("maps Chinese aliases to the hosted primary family and picks only the single regular face", () => {
+    const kai = resolveWordWebFontPreview(sampleFonts, '"楷体"');
+    expect(kai.stack).toBe('"KaiTi","楷体"');
+    expect(kai.faces.map((f) => `${f.family}:${f.weight}`)).toEqual(["KaiTi:400"]);
+
+    const yahei = resolveWordWebFontPreview(sampleFonts, "微软雅黑");
+    expect(yahei.stack).toBe('"Microsoft YaHei","微软雅黑"');
+    expect(yahei.faces.map((f) => `${f.family}:${f.weight}`)).toEqual(["Microsoft YaHei:400"]);
+  });
+
+  it("falls back to fallbackOnly faces and CJK heuristics for unhosted font names", () => {
+    const wenkai = resolveWordWebFontPreview(sampleFonts, "LXGW WenKai");
+    expect(wenkai.stack).toBe('"LXGW WenKai","Doffi Kai SC"');
+    expect(wenkai.faces.map((f) => f.family)).toEqual(["Doffi Kai SC"]);
+
+    const fandolFang = resolveWordWebFontPreview(sampleFonts, "FandolFang");
+    expect(fandolFang.stack).toBe('"FandolFang","FangSong"');
+    expect(fandolFang.faces.map((f) => f.family)).toEqual(["FangSong"]);
   });
 });

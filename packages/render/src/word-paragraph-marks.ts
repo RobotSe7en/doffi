@@ -3,8 +3,12 @@ import { createSourceStyleResolver } from "./source-style-probe.js";
 import { ownViewAttribute, ownViewStyle } from "./view-nodes.js";
 /** Empty lines and formatting symbols use their authored paragraph-mark run.
  * The paragraph's source paragraph formatting remains unchanged. */
-export function composeWordParagraphMarks(document: Document, model: ContentDocumentModel): void {
-  const markers = [...document.querySelectorAll<HTMLElement>('[data-word-paragraph-mark="true"]')];
+export function composeWordParagraphMarks(
+  document: Document,
+  model: ContentDocumentModel,
+  scope?: ParentNode,
+): void {
+  const markers = [...(scope ?? document).querySelectorAll<HTMLElement>('[data-word-paragraph-mark="true"]')];
   if (!markers.length) return;
   const resolver = createSourceStyleResolver(document),
     cache = new Map<string, SourceStyleNode>(),

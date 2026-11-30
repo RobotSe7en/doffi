@@ -1,4 +1,5 @@
-import { ownViewStyle } from "./view-nodes.js";
+import { ownViewStyle, ownViewAttribute } from "./view-nodes.js";
+import { wordFontHasHan } from "./word-font-probe.js";
 
 /** Preserve the native multiplier for section grids after resolving it to pixels. */
 export const wordAutoLineMultipliers: WeakMap<HTMLElement, number> = new WeakMap();
@@ -64,11 +65,14 @@ function applyParagraphMarkFont(paragraph: HTMLElement, mark: HTMLElement, view:
 }
 
 export function composeWordAutoLineSpacing(document: Document, scope: ParentNode): void {
-  const paragraphs = scope.querySelectorAll<HTMLElement>('[data-word-line-rule="auto"]');
+  const view = document.defaultView!;
+  const paragraphs: HTMLElement[] = [
+    ...(scope instanceof view.HTMLElement && scope.matches('[data-word-line-rule="auto"]') ? [scope] : []),
+    ...scope.querySelectorAll<HTMLElement>('[data-word-line-rule="auto"]'),
+  ];
   if (!paragraphs.length) return;
 
-  const view = document.defaultView!,
-    context = document.createElement("canvas").getContext("2d"),
+  const context = document.createElement("canvas").getContext("2d"),
     probe = document.createElement("span"),
     linux = view.navigator.platform.startsWith("Linux"),
     heights = new Map<string, number>();
@@ -82,37 +86,49 @@ export function composeWordAutoLineSpacing(document: Document, scope: ParentNode
       known = heights.get(key);
     if (known !== undefined) return known;
 
+    // A CJK face retains its native line metrics for Latin text too.
+    const sampleSize = 4096;
+    const cjkFace = context && wordFontHasHan(document, context, css);
+    if (context) context.font = `${fontStyle} ${fontWeight} ${sampleSize}px ${fontFamily}`;
+    const latin = context?.measureText("M"), han = context?.measureText("汉");
     let height: number;
-    if (eastAsian) {
+    if (eastAsian || cjkFace) {
       // Measure at a larger size to avoid rounding before scaling to the
       // authored size. Linux's Noto Sans CJK SC bounds already supply the
       // leading measured in the fixed native reference.
-      const sampleSize = 256;
-      if (context) context.font = `${fontStyle} ${fontWeight} ${sampleSize}px ${fontFamily}`;
-      const metrics = context?.measureText("汉"),
+      const metrics = eastAsian ? han : latin,
         measured = (metrics?.fontBoundingBoxAscent ?? 0) + (metrics?.fontBoundingBoxDescent ?? 0);
       const includesLeading = linux && measured > 0 && /^"?Noto Sans CJK SC"?(?:,|$)/i.test(fontFamily);
       height = (measured > 0 ? measured / sampleSize : 1) * size * (includesLeading ? 1 : 1.3);
     } else {
       if (!probe.isConnected) document.body.append(probe);
-      Object.assign(probe.style, { fontFamily, fontSize, fontWeight, fontStyle });
-      height = Math.max(probe.getBoundingClientRect().height, size * 1.15);
+      Object.assign(probe.style, { fontFamily, fontSize: sampleSize + "px", fontWeight, fontStyle });
+      height = Math.max(probe.getBoundingClientRect().height / sampleSize * size, size * 1.15);
     }
     heights.set(key, height);
     return height;
   };
 
+  // Apply paragraph-mark font overrides first (rare), then batch read -> write all
+  // auto line-heights to eliminate interleaved style recalculations across paragraphs.
+  const multipliers: [HTMLElement, number][] = [];
   for (const paragraph of paragraphs) {
-    const multiple = autoLineMultiplier(paragraph, view);
+    const multiple = wordAutoLineMultipliers.get(paragraph) ?? autoLineMultiplier(paragraph, view);
     if (!Number.isFinite(multiple) || multiple <= 0) continue;
-    wordAutoLineMultipliers.set(paragraph, multiple);
+    multipliers.push([paragraph, multiple]);
+  }
+  for (const [paragraph] of multipliers) {
     const mark = paragraph.querySelector<HTMLElement>(':scope > [data-word-paragraph-mark="true"]');
     if (mark) applyParagraphMarkFont(paragraph, mark, view);
-    const nodes = [paragraph, ...paragraph.querySelectorAll<HTMLElement>("[data-word-script]")];
+  }
+  const lineHeightWrites: [HTMLElement, string][] = [];
+  const zeroLineHeightRuns: HTMLElement[] = [];
+  for (const [paragraph, multiple] of multipliers) {
+    wordAutoLineMultipliers.set(paragraph, multiple);
+    const nodes = [paragraph, ...paragraph.querySelectorAll<HTMLElement>("[data-word-run],[data-word-script]")];
     for (const node of nodes) {
       const height = single(view.getComputedStyle(node), node.dataset.wordScript === "eastAsia");
-      ownViewStyle(node, "line-height");
-      node.style.lineHeight = height * multiple + "px";
+      lineHeightWrites.push([node, height * multiple + "px"]);
     }
     // A run containing only line breaks contributes no glyph box. The
     // paragraph strut still supplies the height of a genuinely blank line.
@@ -122,9 +138,20 @@ export function composeWordAutoLineSpacing(document: Document, scope: ParentNode
         ![...run.children].every((child) => child.matches("br:not([data-word-break])"))
       )
         continue;
-      ownViewStyle(run, "line-height");
-      run.style.lineHeight = "0";
+      zeroLineHeightRuns.push(run);
     }
+  }
+  for (const [paragraph, multiple] of multipliers) {
+    ownViewAttribute(paragraph, "data-sdk-word-auto-line-multiple");
+    paragraph.dataset.sdkWordAutoLineMultiple = String(multiple);
+  }
+  for (const [node, value] of lineHeightWrites) {
+    ownViewStyle(node, "line-height");
+    node.style.lineHeight = value;
+  }
+  for (const run of zeroLineHeightRuns) {
+    ownViewStyle(run, "line-height");
+    run.style.lineHeight = "0";
   }
   probe.remove();
 }

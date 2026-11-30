@@ -1,25 +1,17 @@
-import { SourceStyleResolver, DEFAULT_DOCUMENT_READ_LIMITS } from "@doffi/core";
-import type { ContentDocumentModel, SourceStyleNode } from "@doffi/core";
+import type { ContentDocumentModel } from "@doffi/core";
+import { createModelNodeProjector, createModelSourceStyleResolver } from "./source-style-probe.js";
 import { ownViewStyle, ownViewAttribute } from "./view-nodes.js";
+import { wordTablePropertyResolver } from "./word-table-properties.js";
 
 /** bidiVisual mirrors table geometry and logical sides, while paragraphs keep
  * their own writing direction and UTF-16 order. All changes are view-owned. */
 export function composeWordTableBidi(document: Document, model: ContentDocumentModel): void {
   const word = model.snapshot().metadata.word;
   if (!word?.tables.length) return;
-  const css = new SourceStyleResolver(
-      model.snapshot().styles.map((sheet) => sheet.css),
-      DEFAULT_DOCUMENT_READ_LIMITS,
-    ),
+  const css = createModelSourceStyleResolver(model),
     view = document.defaultView!,
-    project = (id: string): SourceStyleNode => {
-      const node = model.getNode(id)!;
-      return {
-        tag: node.tagName,
-        attrs: node.attributes,
-        parent: node.parentNodeId ? project(node.parentNodeId) : undefined,
-      };
-    };
+    project = createModelNodeProjector(model);
+  const effective = wordTablePropertyResolver(model);
   const tables = [...document.querySelectorAll<HTMLTableElement>("table")].flatMap((table) => {
     const id = table.dataset.nodeId;
     if (!id || !word.tables.some((item) => item.nodeId === id)) return [];
@@ -27,7 +19,7 @@ export function composeWordTableBidi(document: Document, model: ContentDocumentM
       bidi =
         css.specified(source)["--word-table-bidi"] !== undefined &&
         css.get(source)["--word-table-bidi"] === "1",
-      computed = css.get(source);
+      computed = effective(table);
     return [
       {
         table,

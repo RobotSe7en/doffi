@@ -44,10 +44,16 @@ function* extractSteps(bytes: Uint8Array, entry: ZipEntry, limits: DocumentReadL
       result.set(chunk, written - chunk.length);
       crc = updateCrc32(chunk, crc);
     });
-    // Feed bounded compressed chunks; forged sizes cannot trigger an unbounded full inflate.
+    // Feed bounded compressed chunks; worst-case DEFLATE ratio is 1032:1 so
+    // scaling down near maxFileBytes prevents unbounded full-inflate zip bombs
+    // while avoiding tens of thousands of tiny 128-byte pushes on normal files.
     if (!compressed.length) invalidZip();
-    for (let cursor = 0; cursor < compressed.length; cursor += 128) {
-      inflater.push(compressed.subarray(cursor, cursor + 128), cursor + 128 >= compressed.length);
+    for (let cursor = 0; cursor < compressed.length; ) {
+      const remaining = Math.max(0, limits.maxFileBytes - written);
+      const step = Math.max(128, Math.min(16384, Math.floor(remaining / 1032)));
+      const next = Math.min(compressed.length, cursor + step);
+      inflater.push(compressed.subarray(cursor, next), next >= compressed.length);
+      cursor = next;
       yield written;
     }
     if (written !== entry.size) invalidZip();

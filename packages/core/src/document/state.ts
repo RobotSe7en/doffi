@@ -2,6 +2,7 @@ import { parseContract } from "../schema-registry.js";
 import type { DocumentPackage, DocumentReadLimits, ContentDocumentSnapshot } from "../runtime.js";
 import { normalizeCss } from "./css.js";
 import { parseHtml } from "./html.js";
+import type { ParsedHtml } from "./html.js";
 import { validateAssets } from "./assets.js";
 import { validateWord } from "./word.js";
 import { validatePresentation } from "./presentation.js";
@@ -37,10 +38,28 @@ export function snapshotWithText(
   return Object.freeze({ manifest, get html() { return html.html; }, styles, metadata, annotations });
 }
 
+export interface PreParsedHtml {
+  readonly html: ParsedHtml;
+  readonly cssNodes: number;
+}
+
+function sameLimits(left: DocumentReadLimits, right: DocumentReadLimits): boolean {
+  return (
+    left === right ||
+    (left.maxFiles === right.maxFiles &&
+      left.maxPackageBytes === right.maxPackageBytes &&
+      left.maxFileBytes === right.maxFileBytes &&
+      left.maxNodes === right.maxNodes &&
+      left.maxDepth === right.maxDepth &&
+      left.maxCssNodes === right.maxCssNodes)
+  );
+}
+
 export function buildDocumentState(
   input: DocumentPackage,
   limits: DocumentReadLimits,
   previous?: DocumentState,
+  preParsed?: PreParsedHtml,
 ): DocumentState {
   const files = new Map(input);
   const manifest = readManifest(files);
@@ -53,20 +72,34 @@ export function buildDocumentState(
     return !old || old.sha256 !== asset.sha256 || old.mimeType !== asset.mimeType ||
       files.get(asset.path) !== previous!.files.get(asset.path);
   }), files);
-  const parsedMetadata = parseContract("document-metadata", readJson(files, manifest.metadata));
+  const reuseMetadata =
+    previous !== undefined &&
+    sameLimits(previous.limits, limits) &&
+    manifest.metadata === previous.snapshot.manifest.metadata &&
+    files.get(manifest.metadata) === previous.files.get(manifest.metadata);
+  const parsedMetadata = reuseMetadata
+    ? previous.snapshot.metadata
+    : parseContract("document-metadata", readJson(files, manifest.metadata));
   if ("workbook" in parsedMetadata) invalid("Manifest kind and metadata kind must match.");
-  const metadata: ContentDocumentMetadata = parsedMetadata;
+  const metadata = parsedMetadata as ContentDocumentMetadata;
   if ((manifest.kind === "presentation") !== (metadata.presentation !== undefined))
     invalid("Manifest kind and metadata kind must match.");
-  const annotations = parseContract("annotations", readJson(files, manifest.annotations));
+  const reuseAnnotations =
+    previous !== undefined &&
+    sameLimits(previous.limits, limits) &&
+    manifest.annotations === previous.snapshot.manifest.annotations &&
+    files.get(manifest.annotations) === previous.files.get(manifest.annotations);
+  const annotations = reuseAnnotations
+    ? (previous.snapshot.annotations as ReturnType<typeof parseContract<"annotations">>)
+    : parseContract("annotations", readJson(files, manifest.annotations));
   const cssBudget = { nodes: 0 };
   const oldStyles = new Map(previous?.snapshot.styles.map(style => [style.path, style]));
   const stylesheetNodes = new Map<string, number>();
   const reusedStyles = new Set<string>();
-  const styles = manifest.styles.map(path => {
+  const mappedStyles = manifest.styles.map(path => {
     const old = oldStyles.get(path);
     // Only the owner can supply the identical private stylesheet bytes and limits.
-    if (old && previous!.limits === limits && files.get(path) === previous!.files.get(path)) {
+    if (old && sameLimits(previous!.limits, limits) && files.get(path) === previous!.files.get(path)) {
       const nodes = previous!.stylesheetNodes.get(path)!;
       stylesheetNodes.set(path, nodes);
       checkLimit(cssBudget.nodes += nodes, limits.maxCssNodes, "maxCssNodes", "CSS");
@@ -78,7 +111,28 @@ export function buildDocumentState(
     stylesheetNodes.set(path, cssBudget.nodes - before);
     return { path, css };
   });
-  const html = parseHtml(readText(files, manifest.entrypoint), manifest, files, limits, cssBudget);
+  const styles =
+    previous &&
+    reusedStyles.size === manifest.styles.length &&
+    mappedStyles.length === previous.snapshot.styles.length &&
+    mappedStyles.every((style, index) => style === previous.snapshot.styles[index])
+      ? previous.snapshot.styles
+      : mappedStyles;
+  const entrypointSource = readText(files, manifest.entrypoint);
+  let html: ParsedHtml;
+  if (
+    preParsed &&
+    previous &&
+    sameLimits(previous.limits, limits) &&
+    files.size === previous.files.size &&
+    files.get("manifest.json") === previous.files.get("manifest.json") &&
+    preParsed.html.html === entrypointSource
+  ) {
+    checkLimit(cssBudget.nodes += preParsed.cssNodes, limits.maxCssNodes, "maxCssNodes", "inline CSS");
+    html = preParsed.html;
+  } else {
+    html = parseHtml(entrypointSource, manifest, files, limits, cssBudget);
+  }
 
   if (metadata.presentation === undefined) {
     const sectionIds = new Set<string>();
@@ -104,10 +158,37 @@ export function buildDocumentState(
     metadata,
     annotations,
   });
-  files.set("manifest.json", encode(JSON.stringify(manifest, null, 2) + "\n"));
-  files.set(manifest.entrypoint, encode(snapshot.html));
-  files.set(manifest.metadata, encode(JSON.stringify(metadata, null, 2) + "\n"));
-  files.set(manifest.annotations, encode(JSON.stringify(annotations, null, 2) + "\n"));
+  const reuseEncoded = (path: string, encoded: Uint8Array): Uint8Array => {
+    const prev = previous?.files.get(path);
+    if (prev && prev.byteLength === encoded.byteLength) {
+      let same = true;
+      for (let i = 0; i < prev.byteLength; i++) {
+        if (prev[i] !== encoded[i]) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return prev;
+    }
+    return encoded;
+  };
+  files.set("manifest.json", reuseEncoded("manifest.json", encode(JSON.stringify(manifest, null, 2) + "\n")));
+  const existingEntry = files.get(manifest.entrypoint);
+  const canReuseEntry =
+    existingEntry !== undefined &&
+    snapshot.html === entrypointSource &&
+    !(existingEntry[0] === 0xef && existingEntry[1] === 0xbb && existingEntry[2] === 0xbf);
+  files.set(
+    manifest.entrypoint,
+    reuseEncoded(manifest.entrypoint, canReuseEntry ? existingEntry : encode(snapshot.html)),
+  );
+  if (!reuseMetadata)
+    files.set(manifest.metadata, reuseEncoded(manifest.metadata, encode(JSON.stringify(metadata, null, 2) + "\n")));
+  if (!reuseAnnotations)
+    files.set(
+      manifest.annotations,
+      reuseEncoded(manifest.annotations, encode(JSON.stringify(annotations, null, 2) + "\n")),
+    );
   for (const style of styles) if (!reusedStyles.has(style.path)) files.set(style.path, encode(style.css));
   let total = 0;
   for (const [path, bytes] of files) {

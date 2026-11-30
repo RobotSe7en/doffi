@@ -1,6 +1,7 @@
-import { SourceStyleResolver, DEFAULT_DOCUMENT_READ_LIMITS } from "@doffi/core";
-import type { ContentDocumentModel, SourceStyleNode } from "@doffi/core";
+import type { ContentDocumentModel } from "@doffi/core";
+import { createModelNodeProjector, createModelSourceStyleResolver } from "./source-style-probe.js";
 import { ownViewStyle } from "./view-nodes.js";
+import { wordTablePropertyResolver } from "./word-table-properties.js";
 
 // Word expects the native preferred table width to fit a signed short in twips.
 const maxNativeWidthPt = 32767 / 20;
@@ -150,23 +151,14 @@ export function composeWordTableSpacing(document: Document, model: ContentDocume
     legacy = mode === 11 || mode === 12 || mode === 14,
     view = document.defaultView!;
   if (!tables.size) return;
-  const css = new SourceStyleResolver(
-      snapshot.styles.map((sheet) => sheet.css),
-      DEFAULT_DOCUMENT_READ_LIMITS,
-    ),
-    project = (id: string): SourceStyleNode => {
-      const node = model.getNode(id)!;
-      return {
-        tag: node.tagName,
-        attrs: node.attributes,
-        parent: node.parentNodeId ? project(node.parentNodeId) : undefined,
-      };
-    };
+  const css = createModelSourceStyleResolver(model),
+    project = createModelNodeProjector(model);
+  const effective = wordTablePropertyResolver(model);
   for (const table of document.querySelectorAll<HTMLTableElement>("table")) {
     const id = table.dataset.nodeId,
       info = id ? tables.get(id) : undefined;
     if (!id || !info) continue;
-    const computed = css.get(project(id)),
+    const computed = effective(table),
       spacing = computed["--word-table-cell-spacing"],
       fixed = computed["table-layout"] === "fixed",
       width = computed.width,

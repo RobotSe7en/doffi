@@ -13,11 +13,13 @@ export function composeWordLanguages(
   document: Document,
   model: ContentDocumentModel,
   limits: Readonly<RenderLimits>,
+  scope?: HTMLElement,
 ): void {
   if (!model.snapshot().metadata.word) return;
-  for (const node of document.querySelectorAll<HTMLElement>("[data-sdk-word-script-view]"))
+  const root: ParentNode = scope ?? document;
+  for (const node of root.querySelectorAll<HTMLElement>("[data-sdk-word-script-view]"))
     if (viewNodeRole(node) === "unwrap") node.replaceWith(...node.childNodes);
-  const walker = document.createTreeWalker(document.body, 4),
+  const walker = document.createTreeWalker(scope ?? document.body, 4),
     texts: Text[] = [];
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     const parent = node.parentElement;
@@ -29,32 +31,60 @@ export function composeWordLanguages(
     )
       texts.push(node as Text);
   }
-  let count = document.querySelectorAll("*").length;
+  let count = scope ? 0 : document.querySelectorAll("*").length;
+  const view = document.defaultView!;
+  // Phase 1 (READ ONLY): Read computed script/language properties before any DOM replacement
+  // so large documents incur a single style calculation instead of N forced recalcs.
+  const parentProps = new Map<
+    HTMLElement,
+    {
+      preserveWords: boolean;
+      hinted: boolean;
+      chinese: boolean;
+      sameChineseFamily: boolean;
+      csSize: string;
+      csBold: string;
+      csItalic: string;
+      active: boolean;
+    }
+  >();
+  const replacements: [Text, DocumentFragment][] = [];
   for (const text of texts) {
-    const parent = text.parentElement!,
-      css = document.defaultView!.getComputedStyle(parent);
-    const preserveWords =
-      css.getPropertyValue("--word-kinsoku").trim() === "0" &&
-      css.getPropertyValue("--word-word-wrap").trim() !== "0";
-    const hinted = css.getPropertyValue("--word-font-hint").trim() === "eastAsia",
-      eastAsianLanguage = css.getPropertyValue("--word-language-eastAsia").trim(),
-      chinese = /^["']?zh(?:[-"']|$)/i.test(eastAsianLanguage),
-      eastAsianFamily = css.getPropertyValue("--word-font-eastAsia").trim(),
-      // When both roles name the Chinese face, a substitute may expose
-      // separate proportional and full-width forms of the same punctuation.
-      sameChineseFamily =
-        chinese && eastAsianFamily !== "" &&
-        eastAsianFamily === css.getPropertyValue("--word-font-hAnsi").trim();
-    if (
-      !preserveWords &&
-      !["ascii", "hAnsi", "eastAsia", "cs"].some((role) =>
-        css.getPropertyValue("--word-font-" + role).trim(),
-      ) &&
-      !["val", "eastAsia", "bidi"].some((role) =>
-        css.getPropertyValue("--word-language-" + role).trim(),
-      )
-    )
-      continue;
+    const parent = text.parentElement!;
+    let info = parentProps.get(parent);
+    if (!info) {
+      const css = view.getComputedStyle(parent);
+      const preserveWords =
+        css.getPropertyValue("--word-kinsoku").trim() === "0" &&
+        css.getPropertyValue("--word-word-wrap").trim() !== "0";
+      const hinted = css.getPropertyValue("--word-font-hint").trim() === "eastAsia",
+        eastAsianLanguage = css.getPropertyValue("--word-language-eastAsia").trim(),
+        chinese = /^["']?zh(?:[-"']|$)/i.test(eastAsianLanguage),
+        eastAsianFamily = css.getPropertyValue("--word-font-eastAsia").trim(),
+        sameChineseFamily =
+          chinese && eastAsianFamily !== "" &&
+          eastAsianFamily === css.getPropertyValue("--word-font-hAnsi").trim();
+      const active =
+        preserveWords ||
+        ["ascii", "hAnsi", "eastAsia", "cs"].some((role) =>
+          css.getPropertyValue("--word-font-" + role).trim(),
+        ) ||
+        ["val", "eastAsia", "bidi"].some((role) =>
+          css.getPropertyValue("--word-language-" + role).trim(),
+        );
+      info = {
+        preserveWords,
+        hinted,
+        chinese,
+        sameChineseFamily,
+        csSize: css.getPropertyValue("--word-font-size-cs").trim(),
+        csBold: css.getPropertyValue("--word-bold-cs").trim(),
+        csItalic: css.getPropertyValue("--word-italic-cs").trim(),
+        active,
+      };
+      parentProps.set(parent, info);
+    }
+    if (!info.active) continue;
     let role: WordScriptRole | undefined,
       fullWidth = false,
       part = "";
@@ -72,14 +102,11 @@ export function composeWordLanguages(
       span.style.fontFamily = "var(--word-font-" + role + ",var(--word-font-ascii,inherit))";
       if (fullWidth) span.style.fontVariantEastAsian = "full-width";
       if (role === "cs") {
-        const size = css.getPropertyValue("--word-font-size-cs").trim(),
-          bold = css.getPropertyValue("--word-bold-cs").trim(),
-          italic = css.getPropertyValue("--word-italic-cs").trim();
-        if (size) span.style.fontSize = size;
-        if (bold) span.style.fontWeight = bold === "1" ? "700" : "400";
-        if (italic) span.style.fontStyle = italic === "1" ? "italic" : "normal";
+        if (info!.csSize) span.style.fontSize = info!.csSize;
+        if (info!.csBold) span.style.fontWeight = info!.csBold === "1" ? "700" : "400";
+        if (info!.csItalic) span.style.fontStyle = info!.csItalic === "1" ? "italic" : "normal";
       }
-      if (preserveWords && role !== "eastAsia") span.style.lineBreak = "auto";
+      if (info!.preserveWords && role !== "eastAsia") span.style.lineBreak = "auto";
       span.textContent = part;
       fragment.append(span);
       part = "";
@@ -87,11 +114,11 @@ export function composeWordLanguages(
     for (const character of text.data) {
       const base = wordScriptRole(character, role),
         useHint =
-          hinted && base === "hAnsi" &&
-          (eastAsianHint.test(character) || (chinese && chineseHint.test(character))),
+          info.hinted && base === "hAnsi" &&
+          (eastAsianHint.test(character) || (info.chinese && chineseHint.test(character))),
         next = useHint ? "eastAsia" : base,
         width =
-          (useHint || (sameChineseFamily && base === "hAnsi")) &&
+          (useHint || (info.sameChineseFamily && base === "hAnsi")) &&
           /[\u2000-\u206f]/u.test(character) && /\p{P}/u.test(character);
       if (next !== role || width !== fullWidth) {
         append();
@@ -101,12 +128,18 @@ export function composeWordLanguages(
       part += character;
     }
     append();
-    text.replaceWith(fragment);
+    replacements.push([text, fragment]);
   }
-  for (const node of document.querySelectorAll<HTMLElement>(
-    "[data-node-id],[data-sdk-word-script-view]",
-  )) {
-    const css = document.defaultView!.getComputedStyle(node),
+  // Phase 2 (WRITE ONLY): Commit all script spans in one pass.
+  for (const [text, fragment] of replacements) text.replaceWith(fragment);
+  // Batch read -> write for lang attributes as well.
+  const langWrites: [HTMLElement, string][] = [];
+  const langSelector = "[data-node-id],[data-sdk-word-script-view]";
+  const langTargets: HTMLElement[] = scope
+    ? [...(scope.matches(langSelector) ? [scope] : []), ...scope.querySelectorAll<HTMLElement>(langSelector)]
+    : [...document.querySelectorAll<HTMLElement>(langSelector)];
+  for (const node of langTargets) {
+    const css = view.getComputedStyle(node),
       role =
         node.dataset.wordScript === "eastAsia"
           ? "eastAsia"
@@ -126,6 +159,9 @@ export function composeWordLanguages(
       }
     else if (/^'[^']*'$/.test(raw)) language = raw.slice(1, -1);
     if (!language || /[\u0000-\u0020\u007f]/.test(language)) continue;
+    langWrites.push([node, language]);
+  }
+  for (const [node, language] of langWrites) {
     ownViewAttribute(node, "lang");
     node.lang = language;
   }

@@ -41,6 +41,7 @@ export class FontProbeCache {
   }
   available(family: string, create: () => boolean): boolean { return this.read("a:" + family, create); }
   glyph(key: string, create: () => number): number { return this.read("g:" + key, create); }
+  missing(key: string, create: () => boolean): boolean { return this.read("m:" + key, create); }
   canvas(create: () => CanvasRenderingContext2D): CanvasRenderingContext2D {
     return this.context ??= create();
   }
