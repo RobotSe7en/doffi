@@ -67,6 +67,7 @@ import {
 } from "@doffi/core";
 import type {
   ContentDocumentModel,
+  ContentDocumentSnapshot,
   DocumentEditingSession,
   DocumentSelection,
   ReconciledTextEdit,
@@ -80,6 +81,9 @@ import { bindWordTableResize } from "./word-table-resize.js";
 import { createWordWatermarkControls } from "./word-watermark-controls.js";
 import {
   PreviewSource,
+  hasUnloadedWordWebFonts,
+  loadWordWebFonts,
+  resolveWordWebFontPreview,
   sourceSelectionText,
   stripClipboardIdentities,
   DEFAULT_RENDER_LIMITS,
@@ -339,7 +343,7 @@ export type DocumentTextCommand =
       readonly type: "word";
       readonly action: "livePreview";
       readonly properties: Readonly<Record<string, string>> | null;
-      readonly scope?: "run" | "theme";
+      readonly scope?: "run" | "paragraph" | "theme";
       readonly themeColors?: Readonly<Record<string, string | undefined>>;
     }
   | {
@@ -500,7 +504,9 @@ export function mountDocumentTextEditor(
     compositionRevision: number | undefined;
   let root: HTMLElement | undefined,
     frame: Document | undefined,
-    revision = session.snapshot().manifest.revision;
+    revision = session.snapshot().manifest.revision,
+    renderedSnapshot: ContentDocumentSnapshot = initial,
+    sourceDirty = false;
   let projection = new SourceProjection(),
     proofs: ReconciledTextEdit[] = [],
     pending: InputStep | undefined;
@@ -640,7 +646,7 @@ export function mountDocumentTextEditor(
       }
       let operations: import("@doffi/core").DocumentOperation[] = [];
       if (style.kind === "character" && range) {
-        const anchor = new PreviewSource(frame!, viewModel()).textAnchor(range, session);
+        const anchor = currentSource().textAnchor(range, session);
         if (anchor?.kind === "text" || anchor?.kind === "text-set")
           operations = (anchor.kind === "text" ? [anchor] : anchor.ranges).map((item) => ({
             op: "applyWordCharacterStyle",
@@ -783,23 +789,237 @@ export function mountDocumentTextEditor(
   let shortcutCopiedFormat:
     | { run: Record<string, string>; paragraph: Record<string, string> }
     | undefined;
+  interface LivePreviewTextWrap {
+    readonly originalText: Text;
+    readonly originalData: string;
+    readonly wrapper: HTMLSpanElement;
+    readonly leadingText: Text | undefined;
+    readonly trailingText: Text | undefined;
+  }
   let livePreviewStyle: HTMLStyleElement | undefined;
+  let livePreviewScope: "run" | "paragraph" | "theme" | undefined;
+  let livePreviewMeasurementPaused = false;
+  let livePreviewWraps: LivePreviewTextWrap[] = [];
+  let livePreviewOriginalSelection:
+    | {
+        readonly anchorNode: Node;
+        readonly anchorOffset: number;
+        readonly focusNode: Node;
+        readonly focusOffset: number;
+      }
+    | undefined;
+  let livePreviewSavedBookmark: SelectionBookmark | undefined;
+  let livePreviewSuppressSelectionChange = false;
+  let livePreviewFontTimer: number | undefined;
+  let livePreviewFontGeneration = 0;
   let tabStopDialog: ReturnType<typeof createOfficeDialog> | undefined;
   let tabStopController: AbortController | undefined;
 
+  const suppressPreviewSelectionEvent = (): void => {
+    livePreviewSuppressSelectionChange = true;
+    const view = frame?.defaultView ?? document.defaultView;
+    if (view) {
+      view.setTimeout(() => {
+        livePreviewSuppressSelectionChange = false;
+      }, 0);
+    } else {
+      livePreviewSuppressSelectionChange = false;
+    }
+  };
+  const unwrapLivePreviewRuns = (): void => {
+    if (!livePreviewWraps.length) {
+      livePreviewOriginalSelection = undefined;
+      livePreviewSavedBookmark = undefined;
+      return;
+    }
+    const wraps = livePreviewWraps;
+    livePreviewWraps = [];
+    const origSel = livePreviewOriginalSelection;
+    const origBookmark = livePreviewSavedBookmark;
+    livePreviewOriginalSelection = undefined;
+    livePreviewSavedBookmark = undefined;
+    livePreviewSuppressSelectionChange = true;
+    for (let i = wraps.length - 1; i >= 0; i--) {
+      const item = wraps[i]!;
+      if (item.wrapper.parentNode) {
+        item.wrapper.parentNode.insertBefore(item.originalText, item.wrapper);
+        item.wrapper.remove();
+      }
+      item.leadingText?.remove();
+      item.trailingText?.remove();
+      if (item.originalText.data !== item.originalData) {
+        item.originalText.data = item.originalData;
+      }
+    }
+    if (frame && root) {
+      const sel = frame.getSelection();
+      if (
+        sel &&
+        origSel &&
+        origSel.anchorNode.isConnected &&
+        origSel.focusNode.isConnected &&
+        root.contains(origSel.anchorNode) &&
+        root.contains(origSel.focusNode)
+      ) {
+        try {
+          sel.setBaseAndExtent(
+            origSel.anchorNode,
+            origSel.anchorOffset,
+            origSel.focusNode,
+            origSel.focusOffset,
+          );
+        } catch {
+          restoreBookmark(root, origBookmark, projection.ignored);
+        }
+      } else if (origBookmark) {
+        restoreBookmark(root, origBookmark, projection.ignored);
+      }
+    }
+    suppressPreviewSelectionEvent();
+  };
+  const ensureLivePreviewRunWraps = (): boolean => {
+    if (livePreviewWraps.length > 0) return true;
+    if (!frame || !root) return false;
+    let range = selectedRange();
+    if (!range && savedSelection) {
+      livePreviewSuppressSelectionChange = true;
+      restoreBookmark(root, savedSelection, projection.ignored);
+      suppressPreviewSelectionEvent();
+      range = selectedRange();
+    }
+    if (!range || range.collapsed) return false;
+    const slices: { text: Text; from: number; to: number }[] = [];
+    const collect = (node: Node): void => {
+      if (node.nodeType !== 3) return;
+      const text = node as Text;
+      const parentEl = text.parentElement;
+      if (
+        !text.data.length ||
+        !parentEl ||
+        parentEl.matches("table,thead,tbody,tfoot,tr,colgroup,ul,ol") ||
+        !root!.contains(text) ||
+        projection.ignored(text) ||
+        !range!.intersectsNode(text)
+      )
+        return;
+      const from = range!.startContainer === text ? range!.startOffset : 0;
+      const to = range!.endContainer === text ? range!.endOffset : text.data.length;
+      if (from < to) slices.push({ text, from, to });
+    };
+    const common = range.commonAncestorContainer;
+    if (common.nodeType === 3) {
+      collect(common);
+    } else {
+      const walker = frame.createTreeWalker(common, 4);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) collect(node);
+    }
+    if (!slices.length) return false;
+    const sel = frame.getSelection();
+    const isBackward = Boolean(
+      sel?.anchorNode &&
+        (sel.anchorNode !== range.startContainer || sel.anchorOffset !== range.startOffset),
+    );
+    livePreviewOriginalSelection =
+      sel?.anchorNode && sel.focusNode
+        ? {
+            anchorNode: sel.anchorNode,
+            anchorOffset: sel.anchorOffset,
+            focusNode: sel.focusNode,
+            focusOffset: sel.focusOffset,
+          }
+        : undefined;
+    livePreviewSavedBookmark = bookmark(root, projection.ignored) ?? savedSelection;
+    livePreviewSuppressSelectionChange = true;
+    for (const { text, from, to } of slices) {
+      const parent = text.parentNode;
+      if (!parent) continue;
+      const originalData = text.data;
+      const wrapper = frame.createElement("span");
+      wrapper.setAttribute("data-sdk-live-preview-run", "true");
+      projection.markWrapper(wrapper);
+      parent.insertBefore(wrapper, text);
+      let leadingText: Text | undefined;
+      let trailingText: Text | undefined;
+      if (from > 0) {
+        leadingText = frame.createTextNode(originalData.slice(0, from));
+        parent.insertBefore(leadingText, wrapper);
+      }
+      if (to < originalData.length) {
+        trailingText = frame.createTextNode(originalData.slice(to));
+        parent.insertBefore(trailingText, wrapper.nextSibling);
+      }
+      if (from > 0 || to < originalData.length) text.data = originalData.slice(from, to);
+      wrapper.append(text);
+      livePreviewWraps.push({ originalText: text, originalData, wrapper, leadingText, trailingText });
+    }
+    if (sel && livePreviewWraps.length) {
+      const first = livePreviewWraps[0]!.originalText;
+      const last = livePreviewWraps.at(-1)!.originalText;
+      try {
+        if (isBackward) sel.setBaseAndExtent(last, last.data.length, first, 0);
+        else sel.setBaseAndExtent(first, 0, last, last.data.length);
+      } catch {
+        /* Keep visual preview even if selection endpoints cannot be set. */
+      }
+    }
+    suppressPreviewSelectionEvent();
+    return livePreviewWraps.length > 0;
+  };
   const clearLivePreview = (): void => {
+    livePreviewFontGeneration++;
+    if (livePreviewFontTimer !== undefined) {
+      document.defaultView?.clearTimeout(livePreviewFontTimer);
+      livePreviewFontTimer = undefined;
+    }
     livePreviewStyle?.remove();
     livePreviewStyle = undefined;
+    livePreviewScope = undefined;
+    unwrapLivePreviewRuns();
+    if (livePreviewMeasurementPaused) {
+      livePreviewMeasurementPaused = false;
+      if (!pendingLocalHeights.size && reflowTimer === undefined) preview.pauseMeasurement?.(false);
+    }
   };
   const applyLivePreview = (
     properties: Readonly<Record<string, string>> | null,
-    scope: "run" | "theme" = "run",
+    scope: "run" | "paragraph" | "theme" = "run",
     themeColors?: Readonly<Record<string, string | undefined>>,
   ): void => {
-    clearLivePreview();
-    if (!frame || !root || !properties) return;
-    const style = frame.createElement("style");
-    style.dataset.sdkLivePreview = "true";
+    if (!frame || !root || !properties) {
+      clearLivePreview();
+      return;
+    }
+    if (livePreviewScope && livePreviewScope !== scope) {
+      clearLivePreview();
+    }
+    livePreviewFontGeneration++;
+    if (livePreviewFontTimer !== undefined) {
+      document.defaultView?.clearTimeout(livePreviewFontTimer);
+      livePreviewFontTimer = undefined;
+    }
+    const effectiveProperties: Record<string, string> = { ...properties };
+    if (effectiveProperties["font-family"] && options.wordWebFonts?.length) {
+      const resolved = resolveWordWebFontPreview(
+        options.wordWebFonts,
+        effectiveProperties["font-family"],
+      );
+      effectiveProperties["font-family"] = resolved.stack;
+      for (const role of ["ascii", "hAnsi", "eastAsia", "cs"]) {
+        if (effectiveProperties["--word-font-" + role] !== undefined) {
+          effectiveProperties["--word-font-" + role] = resolved.stack;
+        }
+      }
+      if (resolved.faces.length && hasUnloadedWordWebFonts(frame, resolved.faces)) {
+        const expectedGen = livePreviewFontGeneration;
+        const targetFrame = frame;
+        const facesToLoad = resolved.faces;
+        livePreviewFontTimer = document.defaultView?.setTimeout(() => {
+          livePreviewFontTimer = undefined;
+          if (disposed || expectedGen !== livePreviewFontGeneration) return;
+          void loadWordWebFonts(targetFrame, facesToLoad).catch(() => {});
+        }, 50);
+      }
+    }
     const rules: string[] = [];
     if (scope === "theme") {
       if (themeColors) {
@@ -815,10 +1035,22 @@ export function mountDocumentTextEditor(
           });
         if (vars.length) rules.push(`[data-office-kind="document"]{${vars.join(";")}}`);
       }
-      const decls = Object.entries(properties)
+      const decls = Object.entries(effectiveProperties)
         .map(([k, v]) => `${k}:${v}!important`)
         .join(";");
       if (decls) rules.push(`h1,h2,h3,p{${decls}}`);
+    } else if (scope === "run" && !multiSelection.size) {
+      if (!ensureLivePreviewRunWraps()) {
+        clearLivePreview();
+        return;
+      }
+      const declsList = Object.entries(effectiveProperties).map(([k, v]) => `${k}:${v}!important`);
+      if (effectiveProperties["font-size"] && !effectiveProperties["line-height"]) {
+        declsList.push("line-height:normal!important");
+      }
+      if (declsList.length) {
+        rules.push(`[data-sdk-live-preview-run],[data-sdk-live-preview-run] *{${declsList.join(";")}}`);
+      }
     } else {
       const activeParas = selectedParagraphs(false)
         .map((p) => p.dataset.nodeId)
@@ -835,7 +1067,7 @@ export function mountDocumentTextEditor(
           : fallbackId
             ? [fallbackId]
             : [];
-      const decls = Object.entries(properties)
+      const decls = Object.entries(effectiveProperties)
         .map(([k, v]) => `${k}:${v}!important`)
         .join(";");
       if (decls && targetIds.length) {
@@ -845,10 +1077,22 @@ export function mountDocumentTextEditor(
         rules.push(`${selector}{${decls}}`);
       }
     }
-    if (!rules.length) return;
-    style.textContent = rules.join("\n");
-    frame.head.append(style);
-    livePreviewStyle = style;
+    if (!rules.length) {
+      clearLivePreview();
+      return;
+    }
+    if (!livePreviewMeasurementPaused) {
+      livePreviewMeasurementPaused = true;
+      preview.pauseMeasurement?.(true);
+    }
+    if (!livePreviewStyle || !livePreviewStyle.isConnected) {
+      const style = frame.createElement("style");
+      style.dataset.sdkLivePreview = "true";
+      frame.head.append(style);
+      livePreviewStyle = style;
+    }
+    livePreviewScope = scope;
+    livePreviewStyle.textContent = rules.join("\n");
   };
 
   const openTabStopsDialog = (): void => {
@@ -1250,7 +1494,10 @@ export function mountDocumentTextEditor(
         !!activeStoryId && "textStoryId" in item && item.textStoryId === activeStoryId);
     if (!root || composing || disposed) return { enabled: false };
     const range = selectedRange();
+    const hadLivePreview = Boolean(livePreviewStyle && !livePreviewStyle.disabled);
+    if (hadLivePreview && livePreviewStyle) livePreviewStyle.disabled = true;
     const base = readTextFormat(root, range, typingStyles, projection.ignored);
+    if (hadLivePreview && livePreviewStyle) livePreviewStyle.disabled = false;
     const section = snap.metadata.sections?.find((s) => s.rootNodeId === currentSection()) ?? snap.metadata.sections?.[0];
     const secSetup = section?.pageSetup ?? snap.metadata.pageSetup;
     const focusEl = range
@@ -1365,8 +1612,84 @@ export function mountDocumentTextEditor(
     selection.removeAllRanges();
     selection.addRange(range);
   };
+  function currentSource(): PreviewSource {
+    const existing = preview.source();
+    if (existing) {
+      if (sourceDirty) {
+        existing.reindex();
+        sourceDirty = false;
+      }
+      return existing;
+    }
+    return new PreviewSource(frame!, viewModel());
+  }
+  const localPatchExcludeSelector =
+    ".sdk-number-marker,.sdk-word-run-decoration,ins,del,img,svg,canvas,[data-word-drawing],[data-word-field],[data-word-field-end],[data-word-equation],[data-word-note-reference],[data-word-tab],[data-word-ruby],[data-word-content-control],[data-word-native-object],[data-word-bookmark],[data-word-move-range],[data-doffi-asset],[data-asset-path]";
+  const runDecorationHtmlPattern =
+    /--word-(?:dstrike|run-border|underline-style|text-|ea-|fit-text|opentype-|run-native-|drop-cap)/;
+  function tryPatchSingleParagraph(
+    block: HTMLElement,
+    nextSnapshot: ContentDocumentSnapshot,
+    restoreSelectionBookmark?: SelectionBookmark,
+  ): boolean {
+    if (
+      !root ||
+      !frame ||
+      !block.isConnected ||
+      !preview.reflow ||
+      !preview.composeParagraph ||
+      activeStoryId ||
+      revisionDisplay !== "all" ||
+      showMarks ||
+      block.classList.contains("sdk-word-run-decoration") ||
+      block.closest(
+        "del,ins,[data-word-drawing],[data-word-field],[data-word-equation],[data-word-content-control],[data-word-native-object]",
+      ) ||
+      block.querySelector(localPatchExcludeSelector)
+    )
+      return false;
+    const blockId = block.dataset.nodeId;
+    const nextNode = blockId ? session.getNode(blockId) : undefined;
+    if (!nextNode || runDecorationHtmlPattern.test(nextNode.html)) return false;
+    const parsed = new DOMParser()
+      .parseFromString(nextNode.html, "text/html")
+      .body.firstElementChild as HTMLElement | null;
+    if (
+      !parsed ||
+      parsed.localName !== block.localName ||
+      parsed.querySelector(localPatchExcludeSelector)
+    )
+      return false;
+    const authoredBefore = projection.shell(block);
+    if (
+      !authoredBefore ||
+      authoredBefore.localName !== parsed.localName ||
+      authoredBefore.attributes.length !== parsed.attributes.length
+    )
+      return false;
+    for (const attr of Array.from(parsed.attributes)) {
+      if (authoredBefore.getAttribute(attr.name) !== attr.value) return false;
+    }
+    const hadGap = Boolean(block.querySelector(".sdk-page-gap"));
+    const beforeHeight = pendingLocalHeights.get(block) ?? block.getBoundingClientRect().height;
+    const imported = frame.importNode(parsed, true) as HTMLElement;
+    block.replaceChildren(...imported.childNodes);
+    preview.composeParagraph(block, parsed, viewModel());
+    projection.capture(block, parsed);
+    if (restoreSelectionBookmark) restoreBookmark(root, restoreSelectionBookmark, projection.ignored);
+    savedSelection = bookmark(root, projection.ignored);
+    sourceDirty = true;
+    pendingParagraphPatch = true;
+    renderedSnapshot = nextSnapshot;
+    revision = nextSnapshot.manifest.revision;
+    error.hidden = true;
+    scheduleReflow(block, hadGap ? -1 : beforeHeight);
+    notifyFormat();
+    return true;
+  }
   function refresh(selection = savedSelection, focus = true): void {
     if (!root || !frame || disposed) return;
+    clearLivePreview();
     clearLocalReflowState();
     const renderedModel = viewModel();
     const source = rootElement(sourceDocument());
@@ -1377,7 +1700,9 @@ export function mountDocumentTextEditor(
       root = rootElement(frame);
       projection = new SourceProjection();
       activate(source);
-      revision = session.snapshot().manifest.revision;
+      renderedSnapshot = renderedModel.snapshot();
+      revision = renderedSnapshot.manifest.revision;
+      sourceDirty = false;
       proofs = [];
       pending = undefined;
       typingStyles.clear();
@@ -1404,7 +1729,7 @@ export function mountDocumentTextEditor(
     pendingLocalHeights.clear();
     pendingParagraphPatch = false;
     delete element.dataset.layoutPending;
-    preview.pauseMeasurement?.(false);
+    if (!livePreviewMeasurementPaused) preview.pauseMeasurement?.(false);
   }
   function flushLayout(forceFull = false): void {
     if (composing || !root || !frame || disposed) return;
@@ -1437,6 +1762,7 @@ export function mountDocumentTextEditor(
     }
     if (preview.reflow) {
       preview.reflow(viewModel());
+      sourceDirty = false;
       savedSelection = bookmark(root, projection.ignored);
       return;
     }
@@ -1572,6 +1898,8 @@ export function mountDocumentTextEditor(
         committing = true;
         const result = session.commit(candidate);
         revision = result.revision;
+        renderedSnapshot = session.snapshot();
+        sourceDirty = true;
         if (!alreadyInView) leaf.replaceData(from, to - from, text);
         select(leaf, from + text.length);
         savedSelection = bookmark(root!, projection.ignored);
@@ -1609,6 +1937,8 @@ export function mountDocumentTextEditor(
       committing = true;
       const result = session.commit(candidate);
       revision = result.revision;
+      renderedSnapshot = session.snapshot();
+      sourceDirty = true;
       const imported = frame!.importNode(parsedParagraph, true) as HTMLElement;
       paragraph.replaceChildren(...imported.childNodes);
       preview.composeParagraph?.(paragraph, parsedParagraph, viewModel());
@@ -1733,6 +2063,8 @@ export function mountDocumentTextEditor(
         const [caretNode, caretOff] = caretAt(block, caretOffset, projection.ignored);
         select(caretNode, caretOff);
         savedSelection = bookmark(root, projection.ignored);
+        renderedSnapshot = session.snapshot();
+        sourceDirty = true;
         pendingParagraphPatch = true;
         scheduleReflow(block, hadGap ? -1 : beforeHeight);
       } else {
@@ -1859,6 +2191,8 @@ export function mountDocumentTextEditor(
           projection.capture(importedNext, parsedNext);
           select(...caretAt(importedNext, 0, projection.ignored));
           savedSelection = bookmark(root, projection.ignored);
+          renderedSnapshot = session.snapshot();
+          sourceDirty = true;
           pendingParagraphPatch = true;
           scheduleReflow(importedNext, 0);
           return true;
@@ -2234,23 +2568,34 @@ export function mountDocumentTextEditor(
     const selection = bookmark(root, projection.ignored),
       snapshot = session.snapshot();
     if (snapshot.metadata.word) {
-      const anchor = new PreviewSource(frame!, viewModel()).textAnchor(range, session);
+      const anchor = currentSource().textAnchor(range, session);
       if (!anchor || (anchor.kind !== "text" && anchor.kind !== "text-set"))
         throw new DocumentError("InvalidOperation", "请选择可格式化的正文。");
-      const ranges = anchor.kind === "text" ? [anchor] : anchor.ranges,
-        candidate = session.prepare({
-          protocolVersion: 1,
-          documentId: snapshot.manifest.documentId,
-          baseRevision: snapshot.manifest.revision,
-          operations: ranges.map((item) => ({
-            op: "formatWordText",
-            nodeId: item.nodeId,
-            from: item.from,
-            to: item.to,
-            expectedText: item.quote,
-            properties: Object.fromEntries(properties),
-          })),
-        });
+      const ranges = anchor.kind === "text" ? [anchor] : anchor.ranges;
+      const decorationTriggerProp =
+        /^(?:font-family|--word-font-|--word-dstrike|--word-run-border|--word-underline-style|--word-text-|--word-ea-|--word-fit-text|--word-opentype-|--word-run-native-)/;
+      const localBlock =
+        ranges.length === 1 &&
+        ![...properties.keys()].some((key) => decorationTriggerProp.test(key))
+          ? simpleLocalBlock(range)
+          : undefined;
+      const candidate = session.prepare({
+        protocolVersion: 1,
+        documentId: snapshot.manifest.documentId,
+        baseRevision: snapshot.manifest.revision,
+        operations: ranges.map((item) => ({
+          op: "formatWordText",
+          nodeId: item.nodeId,
+          from: item.from,
+          to: item.to,
+          expectedText: item.quote,
+          properties: Object.fromEntries(properties),
+        })),
+      });
+      const canPatch =
+        Boolean(localBlock) &&
+        candidate.preview.styles === snapshot.styles &&
+        candidate.preview.metadata === snapshot.metadata;
       committing = true;
       try {
         session.commit(candidate);
@@ -2260,6 +2605,8 @@ export function mountDocumentTextEditor(
       } finally {
         committing = false;
       }
+      if (canPatch && localBlock && tryPatchSingleParagraph(localBlock, session.snapshot(), selection))
+        return;
       refresh(selection);
       return;
     }
@@ -2311,13 +2658,14 @@ export function mountDocumentTextEditor(
   toolbar.append(size);
   function align(alignment: "left" | "center" | "right" | "justify"): void {
     if (!root || composing) return;
+    if (livePreviewStyle || livePreviewWraps.length) clearLivePreview();
     ensureBodyEditable();
     root.focus();
     if (!selectedRange()) restoreBookmark(root, savedSelection, projection.ignored);
     const range = selectedRange();
     if (!range) return;
     const nodes = [...root.querySelectorAll<HTMLElement>(blockSelector)].filter(
-      (node) => range.intersectsNode(node) && node.dataset.nodeId,
+      (node) => node.dataset.nodeId && rangeTouchesBlock(range, node),
     );
     if (!nodes.length) return;
     savedSelection = bookmark(root, projection.ignored);
@@ -2709,6 +3057,27 @@ export function mountDocumentTextEditor(
     }
     shadow.insertBefore(panel, stage);
   }
+  function rangeTouchesBlock(range: Range, node: HTMLElement): boolean {
+    if (!range.intersectsNode(node)) return false;
+    if (range.collapsed) return true;
+    const startsInside = node.contains(range.startContainer);
+    const endsInside = node.contains(range.endContainer);
+    if (
+      endsInside &&
+      !startsInside &&
+      offsetAt(node, range.endContainer, range.endOffset, projection.ignored) === 0
+    )
+      return false;
+    if (startsInside && !endsInside) {
+      const length = sourceText(node, projection.ignored).length;
+      if (
+        length > 0 &&
+        offsetAt(node, range.startContainer, range.startOffset, projection.ignored) >= length
+      )
+        return false;
+    }
+    return true;
+  }
   function selectedParagraphs(focus = true): HTMLElement[] {
     if (!root) return [];
     if (focus) {
@@ -2726,11 +3095,14 @@ export function mountDocumentTextEditor(
       return paragraph?.dataset.nodeId ? [paragraph] : [];
     }
     return [...root.querySelectorAll<HTMLElement>("p,h1,h2,h3,h4,h5,h6,li")].filter(
-      (node) => node.dataset.nodeId && range.intersectsNode(node),
+      (node) => node.dataset.nodeId && rangeTouchesBlock(range, node),
     );
   }
   function wordCommand(command: Extract<DocumentTextCommand, { type: "word" }>): void {
     if (!root || composing) return;
+    if (command.action !== "livePreview" && (livePreviewStyle || livePreviewWraps.length)) {
+      clearLivePreview();
+    }
     const readOnlyAllowed = [
       "find",
       "goTo",
@@ -3658,7 +4030,7 @@ export function mountDocumentTextEditor(
         if (from === to) return;
         targetRanges.push({ nodeId: paragraph.dataset.nodeId, from, to });
       } else {
-        const anchor = new PreviewSource(frame!, viewModel()).textAnchor(range, session);
+        const anchor = currentSource().textAnchor(range, session);
         if (!anchor || !(anchor.kind === "text" || anchor.kind === "text-set")) return;
         for (const item of anchor.kind === "text" ? [anchor] : anchor.ranges)
           if (item.to > item.from)
@@ -3751,7 +4123,7 @@ export function mountDocumentTextEditor(
         notifyFormat();
         return;
       }
-      const anchor = new PreviewSource(frame!, viewModel()).textAnchor(range, session);
+      const anchor = currentSource().textAnchor(range, session);
       if (!anchor || !(anchor.kind === "text" || anchor.kind === "text-set")) return;
       const snapshot = session.snapshot(),
         ranges = anchor.kind === "text" ? [anchor] : anchor.ranges;
@@ -4098,6 +4470,7 @@ export function mountDocumentTextEditor(
     const pasteMode = pendingPasteMode ?? "keepSource";
     pendingPasteMode = undefined;
     if (!event.clipboardData || composing || !root) return;
+    if (livePreviewStyle || livePreviewWraps.length) clearLivePreview();
     try {
       ensureBodyEditable();
     } catch (reason) {
@@ -4425,6 +4798,7 @@ export function mountDocumentTextEditor(
     if (!root || !frame || !event.clipboardData) return;
     event.preventDefault();
     if (composing) return;
+    if (livePreviewStyle || livePreviewWraps.length) clearLivePreview();
     if (multiSelection.size > 0) {
       const combined = multiSelection.plainText(session);
       if (combined) {
@@ -4672,6 +5046,7 @@ export function mountDocumentTextEditor(
   }
   function keydown(event: KeyboardEvent): void {
     if (!root || composing) return;
+    if (livePreviewStyle || livePreviewWraps.length) clearLivePreview();
     if (event.key === "Escape") {
       if (multiSelection.size > 0) {
         event.preventDefault();
@@ -4948,6 +5323,7 @@ export function mountDocumentTextEditor(
   }
   function beforeinput(event: InputEvent): void {
     if (!root) return;
+    if (livePreviewStyle || livePreviewWraps.length) clearLivePreview();
     if (isBodyProtected()) {
       event.preventDefault();
       try {
@@ -5356,6 +5732,7 @@ export function mountDocumentTextEditor(
     root.addEventListener(
       "pointerdown",
       (event) => {
+        if (livePreviewStyle || livePreviewWraps.length) clearLivePreview();
         if (!event.ctrlKey && !event.metaKey && multiSelection.size > 0) {
           multiSelection.clear();
           notifyFormat();
@@ -5401,6 +5778,7 @@ export function mountDocumentTextEditor(
     root.addEventListener(
       "compositionstart",
       () => {
+        if (livePreviewStyle || livePreviewWraps.length) clearLivePreview();
         composing = true;
         compositionRevision = revision;
         const selected = selectedRange(), target = selected && localRange(selected);
@@ -5500,8 +5878,118 @@ export function mountDocumentTextEditor(
       { signal: viewControls.signal },
     );
   }
+  function tryLocalSubscriptionUpdate(affectedNodeIds: readonly string[]): boolean {
+    if (
+      !root ||
+      !frame ||
+      !preview.reflow ||
+      !preview.composeParagraph ||
+      activeStoryId ||
+      revisionDisplay !== "all" ||
+      showMarks ||
+      wordMetadata().word?.trackChanges ||
+      !affectedNodeIds.length
+    )
+      return false;
+    const nextSnapshot = session.snapshot();
+    if (
+      nextSnapshot.styles !== renderedSnapshot.styles ||
+      nextSnapshot.metadata !== renderedSnapshot.metadata ||
+      nextSnapshot.annotations.length !== renderedSnapshot.annotations.length
+    )
+      return false;
+    let targetBlock: HTMLElement | undefined;
+    let rootAncestors: Set<string> | undefined;
+    const ancestorEls: HTMLElement[] = [];
+    const blockMatch = "p,h1,h2,h3,h4,h5,h6";
+    for (const id of affectedNodeIds) {
+      const existingEl: HTMLElement | null =
+        id === root.dataset.nodeId
+          ? root
+          : root.querySelector<HTMLElement>('[data-node-id="' + CSS.escape(id) + '"]');
+      if (existingEl) {
+        const matchedBlock: HTMLElement | null = existingEl.closest<HTMLElement>(blockMatch);
+        if (matchedBlock && root.contains(matchedBlock) && matchedBlock !== root) {
+          if (!matchedBlock.dataset.nodeId) return false;
+          if (!targetBlock) targetBlock = matchedBlock;
+          else if (targetBlock !== matchedBlock) return false;
+        } else {
+          ancestorEls.push(existingEl);
+        }
+        continue;
+      }
+      if (!rootAncestors) {
+        rootAncestors = new Set<string>();
+        for (
+          let cur: string | null | undefined = root.dataset.nodeId
+            ? session.getNode(root.dataset.nodeId)?.parentNodeId
+            : null;
+          cur;
+          cur = session.getNode(cur)?.parentNodeId ?? null
+        )
+          rootAncestors.add(cur);
+      }
+      if (rootAncestors.has(id)) continue;
+      let found: HTMLElement | undefined;
+      for (
+        let cur: string | null | undefined = session.getNode(id)?.parentNodeId;
+        cur;
+        cur = session.getNode(cur)?.parentNodeId ?? null
+      ) {
+        const ancestor: HTMLElement | null =
+          cur === root.dataset.nodeId
+            ? root
+            : root.querySelector<HTMLElement>('[data-node-id="' + CSS.escape(cur) + '"]');
+        if (ancestor) {
+          const matchedBlock: HTMLElement | null = ancestor.closest<HTMLElement>(blockMatch);
+          if (matchedBlock && root.contains(matchedBlock) && matchedBlock !== root) found = matchedBlock;
+          break;
+        }
+      }
+      if (!found || !found.dataset.nodeId) return false;
+      if (!targetBlock) targetBlock = found;
+      else if (targetBlock !== found) return false;
+    }
+    if (!targetBlock || !targetBlock.dataset.nodeId || !session.getNode(targetBlock.dataset.nodeId))
+      return false;
+    for (const el of ancestorEls) {
+      if (el === targetBlock || !el.contains(targetBlock)) return false;
+      const elId = el.dataset.nodeId;
+      const nextAncestor = elId ? session.getNode(elId) : undefined;
+      const shell = projection.shell(el);
+      if (!nextAncestor || !shell) return false;
+      const nextAttrs = nextAncestor.attributes;
+      const nextKeys = Object.keys(nextAttrs);
+      if (shell.attributes.length !== nextKeys.length) return false;
+      for (const key of nextKeys) {
+        if (shell.getAttribute(key) !== nextAttrs[key]) return false;
+      }
+    }
+    if (nextSnapshot.annotations.length > 0) {
+      const ids = new Set<string>(affectedNodeIds);
+      if (targetBlock.dataset.nodeId) ids.add(targetBlock.dataset.nodeId);
+      for (const desc of targetBlock.querySelectorAll<HTMLElement>("[data-node-id]")) {
+        if (desc.dataset.nodeId) ids.add(desc.dataset.nodeId);
+      }
+      const touchesTarget = (annotation: (typeof nextSnapshot.annotations)[number]): boolean => {
+        const anchor = annotation.anchor;
+        return (
+          ("nodeId" in anchor && ids.has(anchor.nodeId)) ||
+          (anchor.kind === "text-set" && anchor.ranges.some((item) => ids.has(item.nodeId)))
+        );
+      };
+      if (renderedSnapshot.annotations.some(touchesTarget) || nextSnapshot.annotations.some(touchesTarget))
+        return false;
+    }
+    const sel = bookmark(root, projection.ignored) ?? savedSelection;
+    return tryPatchSingleParagraph(targetBlock, nextSnapshot, sel);
+  }
   const unsubscribe = session.subscribe((event) => {
-    if (event.type !== "error" && !committing && !disposed && !composing) refresh();
+    if (event.type !== "error" && !committing && !disposed && !composing) {
+      if (event.type === "documentChanged" && tryLocalSubscriptionUpdate(event.affectedNodeIds))
+        return;
+      refresh();
+    }
   });
   let fontRefreshPending = false;
   function refreshFonts(): void {
@@ -5567,6 +6055,7 @@ export function mountDocumentTextEditor(
       root = rootElement(frame);
       const source = rootElement(new DOMParser().parseFromString(initial.html, "text/html"));
       activate(source);
+      renderedSnapshot = initial;
       if (revision !== session.snapshot().manifest.revision) refresh();
       if (options.appearance === "workspace" && !bookmark(root, projection.ignored)) {
         select(...caretAt(root, 0, projection.ignored));
@@ -5577,7 +6066,8 @@ export function mountDocumentTextEditor(
       frame.addEventListener(
         "selectionchange",
         () => {
-          if (composing || committing) return;
+          if (composing || committing || livePreviewWraps.length > 0 || livePreviewSuppressSelectionChange)
+            return;
           if (root) {
             const next = bookmark(root, projection.ignored);
             if (typingAnchor && next && JSON.stringify(next) !== typingAnchor) {
@@ -5632,7 +6122,7 @@ export function mountDocumentTextEditor(
     selection() {
       const range = selectedRange();
       if (!frame || !range || range.collapsed || composing || disposed) return undefined;
-      const anchor = new PreviewSource(frame, viewModel()).textAnchor(range, session);
+      const anchor = currentSource().textAnchor(range, session);
       if (!anchor) return undefined;
       const manifest = session.snapshot().manifest;
       return { documentId: manifest.documentId, baseRevision: manifest.revision, anchor };
@@ -5695,12 +6185,16 @@ export function mountDocumentTextEditor(
         ["left", "center", "right", "justify"].includes(command.value)
       )
         align(command.value);
-      else if (command?.type === "word") wordCommand(command);
+      else if (command?.type === "word") {
+        wordCommand(command);
+        if (command.action === "livePreview") return;
+      }
       else throw new DocumentError("InvalidOperation", "未知正文格式命令。");
       notifyFormat();
     },
     dispose: () => {
       if (disposed) return;
+      clearLivePreview();
       disposed = true;
       if (reflowTimer !== undefined) document.defaultView!.clearTimeout(reflowTimer);
       localComposition?.observer.disconnect();

@@ -729,8 +729,24 @@ export function mountDocumentInteraction(
     restoreZoomAnchor(stage, plane, zoom, anchor);
   }
 
+  function hasActiveRegion(): boolean {
+    if (selection?.anchor.kind === "region") return true;
+    return session
+      .getAnnotations()
+      .some((annotation) => annotation.status !== "needs_reanchor" && annotation.anchor.kind === "region");
+  }
+  function ensureLayoutKey(): string {
+    if (!layoutKey && source) layoutKey = source.layoutKey();
+    return layoutKey;
+  }
+
   function invalidateRegions(): void {
     if (!source || disposed) return;
+    if (!hasActiveRegion()) {
+      layoutKey = "";
+      highlight();
+      return;
+    }
     const next = source.layoutKey();
     layoutKey = next;
     if (selection?.anchor.kind === "region" && selection.anchor.layoutKey !== next)
@@ -759,7 +775,7 @@ export function mountDocumentInteraction(
     const frame = preview!.element.contentDocument!,
       view = frame.defaultView!;
     source = preview!.source()!;
-    layoutKey = source.layoutKey();
+    layoutKey = hasActiveRegion() ? source.layoutKey() : "";
     source.root.style.userSelect = mode === "text" ? "text" : "none";
     const listeners = new AbortController();
     const signal = listeners.signal;
@@ -887,7 +903,7 @@ export function mountDocumentInteraction(
         width: Math.abs(end.x - start.x),
         height: Math.abs(end.y - start.y),
       };
-      if (rect.width > 1 && rect.height > 1) setSelection(source!.region(rect, layoutKey));
+      if (rect.width > 1 && rect.height > 1) setSelection(source!.region(rect, ensureLayoutKey()));
     };
     frame.addEventListener("pointermove", move, { signal });
     frame.addEventListener(

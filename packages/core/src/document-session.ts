@@ -82,6 +82,32 @@ function invalid(message: string): never {
   throw new DocumentError("InvalidOperation", message);
 }
 
+function samePlainValue(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (left === null || right === null || typeof left !== "object" || typeof right !== "object")
+    return false;
+  if (Array.isArray(left) || Array.isArray(right)) {
+    if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length)
+      return false;
+    for (let i = 0; i < left.length; i++) {
+      if (!samePlainValue(left[i], right[i])) return false;
+    }
+    return true;
+  }
+  const a = left as Record<string, unknown>;
+  const b = right as Record<string, unknown>;
+  for (const key of Object.keys(a)) {
+    if (a[key] === undefined) continue;
+    if (!Object.hasOwn(b, key) || b[key] === undefined || !samePlainValue(a[key], b[key]))
+      return false;
+  }
+  for (const key of Object.keys(b)) {
+    if (b[key] !== undefined && (!Object.hasOwn(a, key) || a[key] === undefined))
+      return false;
+  }
+  return true;
+}
+
 /** Remove definitions only when their complete source object was deleted. Partial damage fails validation. */
 function updateWordMetadata(
   metadata: ContentDocumentMetadata,
@@ -716,8 +742,10 @@ export function createDocumentSession(
             annotation.status = "resolved";
         }
     }
-    files.set(base.snapshot.manifest.metadata, encode(JSON.stringify(metadata)));
-    files.set(base.snapshot.manifest.annotations, encode(JSON.stringify(annotations)));
+    if (!samePlainValue(metadata, resources.state.snapshot.metadata))
+      files.set(base.snapshot.manifest.metadata, encode(JSON.stringify(metadata)));
+    if (!samePlainValue(annotations, resources.state.snapshot.annotations))
+      files.set(base.snapshot.manifest.annotations, encode(JSON.stringify(annotations)));
     const preParsed =
       parsedFromVerified && parsed === parsedEdit
         ? { html: parsed, cssNodes: parsedCssNodes }

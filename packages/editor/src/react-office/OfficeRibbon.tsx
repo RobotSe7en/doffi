@@ -7,7 +7,7 @@ import type { ReactNode, ReactElement } from "react";
 import type { DocumentTextCommand, EditorCommandState, TextFormatState, WordPageZoomMode } from "../index.js";
 import { OfficeIcon as Icon } from "./icons.js";
 import { officeRibbonStyles } from "./styles.js";
-import { loadWordWebFonts } from "@doffi/render";
+import { loadWordWebFonts, resolveWordWebFontPreview } from "@doffi/render";
 import type { WordWebFont } from "@doffi/render";
 import { officeSizeLabel, officeSizePresets, wordSizeNames } from "./font-presets.js";
 
@@ -231,9 +231,17 @@ export function OfficeRibbon({
       .catch(() => {});
   };
 
-  const previewRun = (properties: Readonly<Record<string, string>> | null) => {
+  const previewFontTimerRef = useRef<number | undefined>(undefined);
+  useEffect(() => () => {
+    window.clearTimeout(previewFontTimerRef.current);
+  }, []);
+
+  const previewRun = (
+    properties: Readonly<Record<string, string>> | null,
+    scope: "run" | "paragraph" = "run",
+  ) => {
     if (!word || !canFormat) return;
-    wordCommand({ type: "word", action: "livePreview", scope: "run", properties });
+    wordCommand({ type: "word", action: "livePreview", scope, properties });
   };
   const styleGalleryItems = (() => {
     const accent = format.themeColors?.[4] ?? "#2f5496";
@@ -448,12 +456,20 @@ export function OfficeRibbon({
                   : "西文与系统字体"
           }
           previewFamily={(name) => {
-            const face = webFonts?.find(font => !font.fallbackOnly && [font.family, ...font.aliases].some(alias => alias.toLowerCase() === name.toLowerCase()));
-            return face?.family ?? name;
+            if (!webFonts?.length) return name;
+            return resolveWordWebFontPreview(webFonts, name).faces[0]?.family ?? name;
           }}
           preview={(name) => {
-            loadOsFontsOnDemand();
-            if (webFonts?.length) void loadWordWebFonts(document, webFonts, new Set([name.toLowerCase()]));
+            window.clearTimeout(previewFontTimerRef.current);
+            if (webFonts?.length) {
+              const { faces } = resolveWordWebFontPreview(webFonts, name);
+              if (faces.length) {
+                previewFontTimerRef.current = window.setTimeout(() => {
+                  previewFontTimerRef.current = undefined;
+                  void loadWordWebFonts(document, faces).catch(() => {});
+                }, 60);
+              }
+            }
             const quoted = JSON.stringify(name);
             previewRun({
               "font-family": quoted,
@@ -463,8 +479,14 @@ export function OfficeRibbon({
               "--word-font-cs": quoted,
             });
           }}
-          onPreviewEnd={() => previewRun(null)}
+          onPreviewEnd={() => {
+            window.clearTimeout(previewFontTimerRef.current);
+            previewFontTimerRef.current = undefined;
+            previewRun(null);
+          }}
           commit={(value) => {
+            window.clearTimeout(previewFontTimerRef.current);
+            previewFontTimerRef.current = undefined;
             previewRun(null);
             if (!value || value.length > 256) return "请输入有效的字体名称。";
             setRecentFonts(current => [value, ...current.filter(name => name !== value)].slice(0, 6));
@@ -976,7 +998,7 @@ export function OfficeRibbon({
                   aria-label={item.label}
                   aria-pressed={activeStyleId === item.id}
                   onMouseDown={(event) => event.preventDefault()}
-                  onPointerEnter={() => previewRun(item.preview)}
+                  onPointerEnter={() => previewRun(item.preview, "paragraph")}
                   onClick={() => {
                     previewRun(null);
                     wordCommand({ type: "word", action: "style", styleId: item.id });
@@ -998,7 +1020,7 @@ export function OfficeRibbon({
                       type="button"
                       aria-label={item.label}
                       aria-checked={activeStyleId === item.id}
-                      onPointerEnter={() => previewRun(item.preview)}
+                      onPointerEnter={() => previewRun(item.preview, "paragraph")}
                       onClick={() => {
                         previewRun(null);
                         wordCommand({ type: "word", action: "style", styleId: item.id });

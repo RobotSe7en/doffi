@@ -36,8 +36,8 @@ export function OfficeComboBox({ label, value, options, disabled, commit, hint, 
   useEffect(() => { if (!open) previewEndRef.current?.(); }, [open]);
   useEffect(() => { if (open && active >= 0) holder.current?.querySelector('[role=listbox] [aria-selected=true]')?.scrollIntoView({ block: 'nearest' }); }, [active, open]);
   const choices = options.filter(option => !dirty.current || option.toLowerCase().includes(draft.toLowerCase()));
-  function apply(next = draft): boolean | Promise<void> {
-    if (!dirty.current && next === value) { setOpen(false); return true; }
+  function apply(next = draft, force = false): boolean | Promise<void> {
+    if (!force && !dirty.current && next === value) { setOpen(false); return true; }
     dirty.current = false;
     const result = commit(next.trim()); if (typeof result === 'string') { dirty.current = true; setError(result); return false; }
     setDraft(displayValue?.(next.trim()) ?? next.trim()); setError(''); setOpen(false); setActive(-1);
@@ -53,7 +53,7 @@ export function OfficeComboBox({ label, value, options, disabled, commit, hint, 
       onKeyDown={event => {
         if (event.nativeEvent.isComposing) return;
         if (event.key === 'Escape') { event.preventDefault(); dirty.current = false; setDraft(value); setError(''); setOpen(false); setActive(-1); }
-        else if (event.key === 'Enter') { event.preventDefault(); apply(open && active >= 0 ? choices[active]! : draft); }
+        else if (event.key === 'Enter') { event.preventDefault(); apply(open && active >= 0 ? choices[active]! : draft, open && active >= 0); }
         else if (event.key === 'Tab') {
           const fields = [...document.querySelectorAll<HTMLElement>('button,input,select,textarea,a[href],[tabindex]')].filter(node => node.tabIndex >= 0 && !node.matches(':disabled') && !node.closest('[role=listbox]') && node.getClientRects().length);
           const next = fields[fields.indexOf(event.currentTarget) + (event.shiftKey ? -1 : 1)]; if (!next) return;
@@ -71,7 +71,7 @@ export function OfficeComboBox({ label, value, options, disabled, commit, hint, 
         {section && (!index || section(option) !== section(choices[index - 1]!)) && <div className="office-option-section">{section(option)}</div>}
         <button type="button" role="option" tabIndex={-1} id={optionsId + '-' + index} aria-selected={index === active || active < 0 && option === value}
           style={previewFamily ? { fontFamily: JSON.stringify(previewFamily(option)) + ',sans-serif' } : undefined}
-          onPointerEnter={() => preview?.(option)} onMouseDown={event => event.preventDefault()} onClick={() => apply(option)}>{option}</button>
+          onPointerEnter={() => preview?.(option)} onMouseDown={event => event.preventDefault()} onClick={() => apply(option, true)}>{option}</button>
       </Fragment>)}
       {!choices.length && <span>按 Enter 应用输入的{label}</span>}
       {more && <button type="button" className="office-combo-more" onMouseDown={event => event.preventDefault()} onClick={() => { setOpen(false); more.run(); }}>{more.label}</button>}

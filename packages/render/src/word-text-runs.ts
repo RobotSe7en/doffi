@@ -11,6 +11,7 @@ export function composeWordTextRuns(
   document: Document,
   model: ContentDocumentModel,
   limits: Readonly<RenderLimits>,
+  scope?: HTMLElement,
 ): void {
   if (!model.snapshot().metadata.word) return;
   const revisions = new Map(
@@ -28,11 +29,18 @@ export function composeWordTextRuns(
   const hasWordsUnderline =
     snapshot.html.includes("--word-underline-style") ||
     snapshot.styles.some((style) => style.css.includes("--word-underline-style"));
+  const resetSelector =
+    '[data-word-reset-text="true"],[data-word-current-format="true"],[data-word-run-overlay="true"],ins,del';
+  const matchesReset = (node: HTMLElement): boolean =>
+    node.hasAttribute("data-word-reset-text") ||
+    node.hasAttribute("data-word-current-format") ||
+    node.hasAttribute("data-word-run-overlay") ||
+    node.localName === "ins" ||
+    node.localName === "del";
   const paragraphs = new Set(
     [
-      ...document.querySelectorAll<HTMLElement>(
-        '[data-word-reset-text="true"],[data-word-current-format="true"],[data-word-run-overlay="true"],ins,del',
-      ),
+      ...(scope && matchesReset(scope) ? [scope] : []),
+      ...(scope ?? document).querySelectorAll<HTMLElement>(resetSelector),
     ].flatMap((node) => {
       if (["ins", "del"].includes(node.localName) && !revisions.has(node.dataset.nodeId ?? ""))
         return [];
@@ -42,7 +50,12 @@ export function composeWordTextRuns(
   );
   if (hasWordsUnderline) {
     const view = document.defaultView!;
-    for (const candidate of document.querySelectorAll<HTMLElement>("p,h1,h2,h3,h4,h5,h6")) {
+    const candidates: HTMLElement[] = scope
+      ? scope.matches("p,h1,h2,h3,h4,h5,h6")
+        ? [scope]
+        : []
+      : [...document.querySelectorAll<HTMLElement>("p,h1,h2,h3,h4,h5,h6")];
+    for (const candidate of candidates) {
       if (paragraphs.has(candidate)) continue;
       if (
         view.getComputedStyle(candidate).getPropertyValue("--word-underline-style").trim() ===
@@ -90,7 +103,7 @@ export function composeWordTextRuns(
   ];
   const paint: { text: Text; values: Record<string, string>; review?: string | undefined }[] = [],
     containers = new Set<HTMLElement>();
-  let count = document.querySelectorAll("*").length;
+  let count = scope ? 0 : document.querySelectorAll("*").length;
   for (const paragraph of paragraphs) {
     const walker = document.createTreeWalker(paragraph, 4);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {

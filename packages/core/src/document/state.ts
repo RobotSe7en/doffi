@@ -72,17 +72,31 @@ export function buildDocumentState(
     return !old || old.sha256 !== asset.sha256 || old.mimeType !== asset.mimeType ||
       files.get(asset.path) !== previous!.files.get(asset.path);
   }), files);
-  const parsedMetadata = parseContract("document-metadata", readJson(files, manifest.metadata));
+  const reuseMetadata =
+    previous !== undefined &&
+    sameLimits(previous.limits, limits) &&
+    manifest.metadata === previous.snapshot.manifest.metadata &&
+    files.get(manifest.metadata) === previous.files.get(manifest.metadata);
+  const parsedMetadata = reuseMetadata
+    ? previous.snapshot.metadata
+    : parseContract("document-metadata", readJson(files, manifest.metadata));
   if ("workbook" in parsedMetadata) invalid("Manifest kind and metadata kind must match.");
-  const metadata: ContentDocumentMetadata = parsedMetadata;
+  const metadata = parsedMetadata as ContentDocumentMetadata;
   if ((manifest.kind === "presentation") !== (metadata.presentation !== undefined))
     invalid("Manifest kind and metadata kind must match.");
-  const annotations = parseContract("annotations", readJson(files, manifest.annotations));
+  const reuseAnnotations =
+    previous !== undefined &&
+    sameLimits(previous.limits, limits) &&
+    manifest.annotations === previous.snapshot.manifest.annotations &&
+    files.get(manifest.annotations) === previous.files.get(manifest.annotations);
+  const annotations = reuseAnnotations
+    ? (previous.snapshot.annotations as ReturnType<typeof parseContract<"annotations">>)
+    : parseContract("annotations", readJson(files, manifest.annotations));
   const cssBudget = { nodes: 0 };
   const oldStyles = new Map(previous?.snapshot.styles.map(style => [style.path, style]));
   const stylesheetNodes = new Map<string, number>();
   const reusedStyles = new Set<string>();
-  const styles = manifest.styles.map(path => {
+  const mappedStyles = manifest.styles.map(path => {
     const old = oldStyles.get(path);
     // Only the owner can supply the identical private stylesheet bytes and limits.
     if (old && sameLimits(previous!.limits, limits) && files.get(path) === previous!.files.get(path)) {
@@ -97,6 +111,13 @@ export function buildDocumentState(
     stylesheetNodes.set(path, cssBudget.nodes - before);
     return { path, css };
   });
+  const styles =
+    previous &&
+    reusedStyles.size === manifest.styles.length &&
+    mappedStyles.length === previous.snapshot.styles.length &&
+    mappedStyles.every((style, index) => style === previous.snapshot.styles[index])
+      ? previous.snapshot.styles
+      : mappedStyles;
   const entrypointSource = readText(files, manifest.entrypoint);
   let html: ParsedHtml;
   if (
@@ -161,11 +182,13 @@ export function buildDocumentState(
     manifest.entrypoint,
     reuseEncoded(manifest.entrypoint, canReuseEntry ? existingEntry : encode(snapshot.html)),
   );
-  files.set(manifest.metadata, reuseEncoded(manifest.metadata, encode(JSON.stringify(metadata, null, 2) + "\n")));
-  files.set(
-    manifest.annotations,
-    reuseEncoded(manifest.annotations, encode(JSON.stringify(annotations, null, 2) + "\n")),
-  );
+  if (!reuseMetadata)
+    files.set(manifest.metadata, reuseEncoded(manifest.metadata, encode(JSON.stringify(metadata, null, 2) + "\n")));
+  if (!reuseAnnotations)
+    files.set(
+      manifest.annotations,
+      reuseEncoded(manifest.annotations, encode(JSON.stringify(annotations, null, 2) + "\n")),
+    );
   for (const style of styles) if (!reusedStyles.has(style.path)) files.set(style.path, encode(style.css));
   let total = 0;
   for (const [path, bytes] of files) {

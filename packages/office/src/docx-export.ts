@@ -184,6 +184,7 @@ class Exporter {
   private readonly flowStyles = new WeakMap<SourceElement, Css>();
   private readonly visibility = new WeakMap<SourceNode, boolean>();
   private readonly emittedText = new WeakSet<SourceNode>();
+  private readonly nativeRunOwnerIds: ReadonlySet<string>;
   constructor(
     document: ContentDocumentModel,
     private readonly limits: DocumentReadLimits,
@@ -195,6 +196,11 @@ class Exporter {
     this.snapshot = { ...snapshot, metadata: snapshot.metadata };
     this.tree = parseSource(this.snapshot.html, limits);
     const word = this.snapshot.metadata.word;
+    this.nativeRunOwnerIds = new Set(
+      (word?.nativeContent?.fragments ?? [])
+        .filter((fragment) => fragment.ownerName === "r" && fragment.nodeId)
+        .map((fragment) => fragment.nodeId!),
+    );
     for (const item of word?.conditionalFormats ?? [])
       this.conditionalFormats.set(item.nodeId, item.format);
     for (const table of word?.tables ?? [])
@@ -598,16 +604,11 @@ class Exporter {
     return this.snapshot.metadata.word?.nativeContent ? nativeMarker(nodeId) : "";
   }
   private nativeRunOwner(node: SourceNode): string | undefined {
+    if (!this.nativeRunOwnerIds.size) return undefined;
     for (let current: SourceNode | undefined = node; current; current = current.parent)
       if (element(current)) {
         const id = current.attrs["data-node-id"];
-        if (
-          id &&
-          this.snapshot.metadata.word?.nativeContent?.fragments.some(
-            (f) => f.nodeId === id && f.ownerName === "r",
-          )
-        )
-          return id;
+        if (id && this.nativeRunOwnerIds.has(id)) return id;
       }
     return undefined;
   }

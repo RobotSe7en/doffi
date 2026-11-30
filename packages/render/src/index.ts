@@ -45,7 +45,13 @@ export type {
   WorkbookReadTransportOptions,
 } from "./workbook/read-transport.js";
 export { transportConfig as resolveWorkbookReadTransportOptions } from "./workbook/read-transport.js";
-export { resolvePreviewFonts, collectDocumentFontNames, loadWordWebFonts } from "./fonts.js";
+export {
+  resolvePreviewFonts,
+  collectDocumentFontNames,
+  hasUnloadedWordWebFonts,
+  loadWordWebFonts,
+  resolveWordWebFontPreview,
+} from "./fonts.js";
 export type { FontResolution, WordWebFont } from "./fonts.js";
 export { PreviewSource } from "./source-index.js";
 export { getWordRowHeightInset } from "./word-row-heights.js";

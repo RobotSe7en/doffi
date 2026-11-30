@@ -854,6 +854,7 @@ export function mountPreview(
         "font-size",
         "font-weight",
         "font-style",
+        "text-decoration-line",
         "line-height",
         "min-height",
         "text-autospace",
@@ -865,6 +866,7 @@ export function mountPreview(
         if (authoredVal) paragraph.style.setProperty(prop, authoredVal, authoredPri);
         else paragraph.style.removeProperty(prop);
       }
+      composeWordTextRuns(frame, model, limits, paragraph);
       composeWordParagraphMarks(frame, model, paragraph);
       composeWordLanguages(frame, model, limits, paragraph);
       resolvePreviewFontsInScope(

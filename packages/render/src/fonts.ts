@@ -20,6 +20,7 @@ type HostedWordFont = Pick<WordWebFont, "family" | "equivalentAliases" | "fallba
 export type HostedWordFonts = ReadonlyMap<string, string | HostedWordFont>;
 
 const loadedDefinitions = new WeakMap<Document, Set<WordWebFont>>();
+const loadingDefinitions = new WeakMap<Document, Map<WordWebFont, Promise<void>>>();
 const loadedAliases = new WeakMap<Document, Map<string, HostedWordFont>>();
 
 function extractCssFontNames(css: string, into: Set<string>): void {
@@ -117,6 +118,68 @@ export function hasUnloadedWordWebFonts(
   return selected.some((definition) => !seen?.has(definition));
 }
 
+/** Resolve a single font choice to a CSS preview font-family stack and its minimal regular hosted face. */
+export function resolveWordWebFontPreview(
+  fonts: readonly WordWebFont[],
+  requestedName: string,
+): { readonly stack: string; readonly faces: readonly WordWebFont[] } {
+  const trimmed = requestedName.trim().replace(/^['"]|['"]$/g, "");
+  if (!trimmed) return { stack: requestedName, faces: [] };
+  const lower = trimmed.toLowerCase();
+  const pickRegular = (list: readonly WordWebFont[]): readonly WordWebFont[] => {
+    const regular = list.find(
+      (item) =>
+        (!item.weight || item.weight === "400" || item.weight === "normal") &&
+        (!item.style || item.style === "normal"),
+    );
+    return regular ? [regular] : list.length ? [list[0]!] : [];
+  };
+  const direct = fonts.filter((definition) =>
+    [definition.family, ...definition.aliases].some((alias) => alias.toLowerCase() === lower),
+  );
+  const primary = direct.filter((definition) => !definition.fallbackOnly);
+  if (primary.length) {
+    const faces = pickRegular(primary);
+    const family = faces[0]!.family;
+    const stack =
+      family.toLowerCase() === lower
+        ? JSON.stringify(trimmed)
+        : `${JSON.stringify(family)},${JSON.stringify(trimmed)}`;
+    return { stack, faces };
+  }
+  const fallbackDirect = direct.filter((definition) => definition.fallbackOnly);
+  if (fallbackDirect.length) {
+    const faces = pickRegular(fallbackDirect);
+    return { stack: `${JSON.stringify(trimmed)},${JSON.stringify(faces[0]!.family)}`, faces };
+  }
+  const byCategory = (
+    preferred: readonly string[],
+    fallbackFamily: string,
+  ): readonly WordWebFont[] => {
+    for (const candidate of preferred) {
+      const hits = fonts.filter(
+        (definition) =>
+          !definition.fallbackOnly &&
+          [definition.family, ...definition.aliases].some((alias) => alias.toLowerCase() === candidate),
+      );
+      if (hits.length) return pickRegular(hits);
+    }
+    return pickRegular(fonts.filter((definition) => definition.family.toLowerCase() === fallbackFamily));
+  };
+  let heuristic: readonly WordWebFont[] = [];
+  if (/仿宋|fangsong|fandolfang/i.test(trimmed))
+    heuristic = byCategory(["fangsong"], "doffi fangsong sc");
+  else if (/楷|kaiti|simkai|wenkai|fandolkai/i.test(trimmed))
+    heuristic = byCategory(["kaiti"], "doffi kai sc");
+  else if (/宋|明|simsun|nsimsun|fandolsong/i.test(trimmed))
+    heuristic = byCategory(["simsun"], "doffi serif sc");
+  else if (/黑|雅黑|等线|simhei|yahei|dengxian|fandolhei/i.test(trimmed))
+    heuristic = byCategory(["simhei", "microsoft yahei"], "doffi sans sc");
+  if (heuristic.length)
+    return { stack: `${JSON.stringify(trimmed)},${JSON.stringify(heuristic[0]!.family)}`, faces: heuristic };
+  return { stack: JSON.stringify(trimmed), faces: [] };
+}
+
 export async function loadWordWebFonts(
   document: Document,
   fonts: readonly WordWebFont[],
@@ -124,27 +187,38 @@ export async function loadWordWebFonts(
 ): Promise<HostedWordFonts> {
   let seen = loadedDefinitions.get(document);
   if (!seen) { seen = new Set(); loadedDefinitions.set(document, seen); }
+  let inFlight = loadingDefinitions.get(document);
+  if (!inFlight) { inFlight = new Map(); loadingDefinitions.set(document, inFlight); }
   let aliases = loadedAliases.get(document);
   if (!aliases) { aliases = new Map(); loadedAliases.set(document, aliases); }
   const pending = selectWordWebFonts(fonts, requested).filter((definition) => !seen!.has(definition));
-  const loaded = await Promise.allSettled(pending.map(async (definition) => {
-    const face = new document.defaultView!.FontFace(definition.family, await definition.load(), {
-      weight: definition.weight ?? "normal",
-      style: definition.style ?? "normal",
-    });
-    await face.load();
-    return { definition, face };
-  }));
-  for (const result of loaded) {
-    if (result.status !== "fulfilled") continue;
-    const { definition, face } = result.value;
-    seen.add(definition);
-    document.fonts.add(face);
-    for (const name of [definition.family, ...definition.aliases]) {
-      const key = name.toLowerCase();
-      if (!definition.fallbackOnly || !aliases.has(key)) aliases.set(key, definition);
-    }
-  }
+  await Promise.allSettled(
+    pending.map((definition) => {
+      const existing = inFlight!.get(definition);
+      if (existing) return existing;
+      const task = (async () => {
+        const view = document.defaultView;
+        if (!view) return;
+        const face = new view.FontFace(definition.family, await definition.load(), {
+          weight: definition.weight ?? "normal",
+          style: definition.style ?? "normal",
+        });
+        await face.load();
+        if (!seen!.has(definition)) {
+          seen!.add(definition);
+          document.fonts.add(face);
+          for (const name of [definition.family, ...definition.aliases]) {
+            const key = name.toLowerCase();
+            if (!definition.fallbackOnly || !aliases!.has(key)) aliases!.set(key, definition);
+          }
+        }
+      })().finally(() => {
+        inFlight!.delete(definition);
+      });
+      inFlight!.set(definition, task);
+      return task;
+    }),
+  );
   return aliases;
 }
 const generic = new Set([
@@ -344,18 +418,38 @@ export function resolvePreviewFontsInScope(document: Document, scope: ParentNode
   // A local raster comparison also catches the generic missing-glyph box. This
   // is a preview diagnostic, not a promise of platform-independent font coverage.
   const hashes = new Map<string, number>();
-  const widths = new Map<string, number>();
+  const metricsCache = new Map<string, {
+    width: number;
+    left: number;
+    right: number;
+    ascent: number;
+    descent: number;
+    hasBox: boolean;
+  }>();
   const unavailableAudits = new Set<string>();
   const auditedCharacters = new Set<string>();
-  const glyphWidth = (font: string, character: string): number => {
+  const glyphMetrics = (font: string, character: string) => {
     const key = font + "\0w\0" + character;
-    const cached = widths.get(key);
+    const cached = metricsCache.get(key);
     if (cached !== undefined) return cached;
     const ctx = probe();
     ctx.font = "20px " + font;
-    const w = ctx.measureText(character).width;
-    widths.set(key, w);
-    return w;
+    const m = ctx.measureText(character);
+    const hasBox =
+      Number.isFinite(m.actualBoundingBoxLeft) &&
+      Number.isFinite(m.actualBoundingBoxRight) &&
+      Number.isFinite(m.actualBoundingBoxAscent) &&
+      Number.isFinite(m.actualBoundingBoxDescent);
+    const value = {
+      width: m.width,
+      left: hasBox ? m.actualBoundingBoxLeft : 0,
+      right: hasBox ? m.actualBoundingBoxRight : 0,
+      ascent: hasBox ? m.actualBoundingBoxAscent : 0,
+      descent: hasBox ? m.actualBoundingBoxDescent : 0,
+      hasBox,
+    };
+    metricsCache.set(key, value);
+    return value;
   };
   const glyphHash = (font: string, character: string, small = false): number => {
     const key = font + "\0" + character + (small ? "\0small" : "");
@@ -375,21 +469,34 @@ export function resolvePreviewFontsInScope(document: Document, scope: ParentNode
     const hash = probes ? probes.glyph(key, measure) : measure(); hashes.set(key, hash); return hash;
   };
   const missingGlyph = (font: string, character: string): boolean => {
-    const supplementary = glyphHash(font, "\u{10ffff}"), bmp = glyphHash(font, "\uffff");
-    if (supplementary === bmp) {
-      const bmpW = glyphWidth(font, "\uffff");
-      if (bmpW > 0 && Math.abs(glyphWidth(font, character) - bmpW) > 0.25) return false;
-      return glyphHash(font, character) === bmp;
-    }
+    const measure = (): boolean => {
+      const supplementary = glyphHash(font, "\u{10ffff}"), bmp = glyphHash(font, "\uffff");
+      if (supplementary === bmp) {
+        const bmpM = glyphMetrics(font, "\uffff");
+        const charM = glyphMetrics(font, character);
+        if (bmpM.width > 0 && Math.abs(charM.width - bmpM.width) > 0.25) return false;
+        if (
+          bmpM.hasBox &&
+          charM.hasBox &&
+          (Math.abs(charM.left - bmpM.left) > 0.25 ||
+            Math.abs(charM.right - bmpM.right) > 0.25 ||
+            Math.abs(charM.ascent - bmpM.ascent) > 0.25 ||
+            Math.abs(charM.descent - bmpM.descent) > 0.25)
+        )
+          return false;
+        return glyphHash(font, character) === bmp;
+      }
 
-    // Some engines put the code point inside their missing-glyph box. At a
-    // small size they draw only the border. Compare two controls from the same
-    // Unicode range so the box has the same width, and require visible ink.
-    const [first, second] = character.length === 2 ? ["\u{10fffe}", "\u{10ffff}"] : ["\ufffe", "\uffff"];
-    const outline = glyphHash(font, first, true);
-    return outline === glyphHash(font, second, true) &&
-      outline !== glyphHash(font, "", true) &&
-      outline === glyphHash(font, character, true);
+      // Some engines put the code point inside their missing-glyph box. At a
+      // small size they draw only the border. Compare two controls from the same
+      // Unicode range so the box has the same width, and require visible ink.
+      const [first, second] = character.length === 2 ? ["\u{10fffe}", "\u{10ffff}"] : ["\ufffe", "\uffff"];
+      const outline = glyphHash(font, first, true);
+      return outline === glyphHash(font, second, true) &&
+        outline !== glyphHash(font, "", true) &&
+        outline === glyphHash(font, character, true);
+    };
+    return probes ? probes.missing(font + "\0" + character, measure) : measure();
   };
   for (const node of nodes) {
     if (!node.matches('[data-word-script="eastAsia"],[data-office-script="east-asia"],.sdk-number-marker,.sdk-ppt-marker'))

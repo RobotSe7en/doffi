@@ -118,3 +118,70 @@ test("source declaration matching bounds patch bytes and nesting before reparsin
   expect(() => styles.hasSpecified(target, { width: "calc(".repeat(25) + "1pt" + ")".repeat(25) })).toThrowError(expect.objectContaining({ code: "ResourceLimitExceeded" }));
   expect(() => styles.hasSpecified(target, { color: "red;color:blue" })).toThrowError(expect.objectContaining({ code: "InvalidOperation" }));
 });
+
+test("cached property expansion, variable fast path (including CSS escapes), and repeated fallbacks remain exact and unaliased", () => {
+  // Shorthand caching must return independent arrays (no shared mutation across queries).
+  const styles = new SourceStyleResolver(
+    [".box{margin:1pt 2pt;border:1pt solid #112233;--v:#445566;color:var(--v)}"],
+    limits,
+  );
+  const first = styles.classStyle("box");
+  const second = styles.classStyle("box");
+  expect(first).toEqual(second);
+  expect(first).toMatchObject({
+    "margin-top": "1pt",
+    "margin-right": "2pt",
+    "border-top-width": "1pt",
+    "border-top-style": "solid",
+    "border-top-color": "#112233",
+    color: "#445566",
+  });
+
+  // Escaped \76ar(...) must still expand through CSS parser instead of hitting fast path.
+  const lookup = (name: string) => (name === "--a" ? "12pt" : undefined);
+  expect(resolveSourceCssVariables("10pt", lookup)).toBe("10pt");
+  expect(resolveSourceCssVariables("\\76 ar(--a)", lookup)).toBe("12pt");
+
+  // Repeated withFallback calls with empty and non-empty defaults keep specificity and caching intact.
+  const span = node("span", { class: "box" });
+  const plain = node("span");
+  expect(styles.withFallback(span, {}, {}, { "font-weight": "bold" })["font-weight"]).toBe("bold");
+  expect(styles.withFallback(span, { color: "#778899" }).color).toBe("#445566");
+  expect(styles.withFallback(plain, { color: "#778899" }).color).toBe("#778899");
+  expect(styles.withFallback(plain, { color: "#778899" }).color).toBe("#778899");
+});
+
+test("resolveSourceCssVariables fast-path matches nested fallbacks, multi-var expressions, prefixes, and size budgets", () => {
+  const fontChain = "var(--word-font-eastAsia,var(--word-font-ascii,var(--word-font-hAnsi,inherit)))";
+  expect(
+    resolveSourceCssVariables(fontChain, (name) =>
+      name === "--word-font-eastAsia" ? "宋体" : undefined,
+    ),
+  ).toBe("宋体");
+  expect(
+    resolveSourceCssVariables(fontChain, (name) =>
+      name === "--word-font-ascii" ? "Calibri" : undefined,
+    ),
+  ).toBe("Calibri");
+  expect(
+    resolveSourceCssVariables(fontChain, (name) =>
+      name === "--word-font-hAnsi" ? '"Noto Sans CJK SC",serif' : undefined,
+    ),
+  ).toBe('"Noto Sans CJK SC",serif');
+  expect(resolveSourceCssVariables(fontChain, () => undefined)).toBe("inherit");
+  expect(resolveSourceCssVariables("var(--missing)", () => undefined)).toBeUndefined();
+  expect(
+    resolveSourceCssVariables("1px solid var(--c, #000)", () => undefined),
+  ).toBe("1px solid #000");
+  expect(
+    resolveSourceCssVariables("var(--a) var(--b)", (name) =>
+      name === "--a" ? "1pt" : name === "--b" ? "2pt" : undefined,
+    ),
+  ).toBe("1pt 2pt");
+  expect(
+    resolveSourceCssVariables("my-var(--a)", (name) => (name === "--a" ? "9pt" : undefined)),
+  ).toBe("my-var(--a)");
+  expect(() =>
+    resolveSourceCssVariables("var(--big)", () => "x".repeat(50), 0, 32),
+  ).toThrowError(expect.objectContaining({ code: "ResourceLimitExceeded" }));
+});

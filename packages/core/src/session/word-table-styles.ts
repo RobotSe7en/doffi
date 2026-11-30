@@ -50,13 +50,18 @@ export function refreshWordTableStyles(
       properties: Record<string, string>;
       weight: number;
     }[] = [];
+  const projected = new Map<string, SourceStyleNode>();
   const project = (id: string): SourceStyleNode => {
+    let cached = projected.get(id);
+    if (cached) return cached;
     const node = source.peekNode(id)!;
-    return {
+    cached = {
       tag: node.tagName,
       attrs: node.attributes,
       parent: node.parentNodeId ? project(node.parentNodeId) : undefined,
     };
+    projected.set(id, cached);
+    return cached;
   };
   for (const info of word.tables) {
     if (!ids.has(info.nodeId)) continue;
@@ -284,7 +289,7 @@ export function wordTableStyleTargets(
 ): Set<string> {
   const ids = new Set<string>();
   for (const operation of operations) {
-    if (!operation.nodeId) continue;
+    if (!operation.nodeId || operation.op === "replaceText") continue;
     if (
       [
         "setWordStyle",

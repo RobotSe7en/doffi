@@ -180,9 +180,11 @@ test("replaceText fast leaf path works on unrelated paragraphs and mixed-script 
       baseRevision: s.snapshot().manifest.revision,
       operations,
     });
-    const sameMeta = candidate.preview.metadata === s.snapshot().metadata;
+    const fastPath =
+      candidate.preview.metadata === s.snapshot().metadata &&
+      candidate.preview.annotations === s.snapshot().annotations;
     s.commit(candidate);
-    return sameMeta;
+    return fastPath;
   };
   // Create a native-style Word run with eastAsia script + a second paragraph with a bookmark and comment.
   apply([
@@ -253,4 +255,73 @@ test("replaceText fast leaf path works on unrelated paragraphs and mixed-script 
   s.undo();
   s.undo();
   expect(s.getNode(firstRunId)!.text).toBe("中文ABC段落");
+});
+
+test("replaceText inside a styled Word table cell preserves table styles without rewriting styles.css", () => {
+  const s = create();
+  s.commit(
+    s.prepare({
+      protocolVersion: 1,
+      documentId: "word-edits",
+      baseRevision: s.snapshot().manifest.revision,
+      operations: [
+        {
+          op: "insertWordTable",
+          nodeId: "paragraph-1",
+          position: "after",
+          rows: 2,
+          columns: 2,
+          width: 400,
+        },
+      ],
+    }),
+  );
+  const tableId = s.snapshot().metadata.word!.tables[0]!.nodeId;
+  const tbodyId = s.getNode(tableId)!.childNodeIds.find((id) => s.getNode(id)!.tagName !== "colgroup")!;
+  const rowId = s.getNode(tbodyId)!.tagName === "tr" ? tbodyId : s.getNode(tbodyId)!.childNodeIds[0]!;
+  const cellId = s.getNode(rowId)!.childNodeIds[0]!;
+  const cellParaId = s.getNode(cellId)!.childNodeIds[0]!;
+  s.commit(
+    s.prepare({
+      protocolVersion: 1,
+      documentId: "word-edits",
+      baseRevision: s.snapshot().manifest.revision,
+      operations: [
+        {
+          op: "insertFragment",
+          nodeId: cellParaId,
+          position: "start",
+          html: '<span data-word-run="true"><span data-word-script="eastAsia">表格内容</span></span>',
+        },
+      ],
+    }),
+  );
+  const runId = s.getNode(cellParaId)!.childNodeIds[0]!;
+  const leafId = s.getNode(runId)!.childNodeIds[0]!;
+  const stylesBefore = s.snapshot().styles;
+  const metadataBefore = s.snapshot().metadata;
+  const cellClassBefore = s.getNode(cellId)!.attributes.class;
+
+  // Both same-script and mixed-script replaceText keep styles & metadata snapshot references and table classes intact.
+  const sameScriptCand = s.prepare({
+    protocolVersion: 1,
+    documentId: "word-edits",
+    baseRevision: s.snapshot().manifest.revision,
+    operations: [{ op: "replaceText", nodeId: leafId, from: 2, to: 2, expectedText: "", text: "测试" }],
+  });
+  expect(sameScriptCand.preview.styles).toBe(stylesBefore);
+  expect(sameScriptCand.preview.metadata).toBe(metadataBefore);
+  s.commit(sameScriptCand);
+
+  const mixedCand = s.prepare({
+    protocolVersion: 1,
+    documentId: "word-edits",
+    baseRevision: s.snapshot().manifest.revision,
+    operations: [{ op: "replaceText", nodeId: leafId, from: 2, to: 2, expectedText: "", text: "GPU" }],
+  });
+  expect(mixedCand.preview.styles).toBe(stylesBefore);
+  expect(mixedCand.preview.metadata).toBe(metadataBefore);
+  s.commit(mixedCand);
+  expect(s.getNode(cellId)!.attributes.class).toBe(cellClassBefore);
+  expect(s.getNode(cellParaId)!.text).toBe("表格GPU测试内容");
 });
