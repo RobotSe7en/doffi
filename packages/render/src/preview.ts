@@ -6,7 +6,7 @@ import { wordFloatingPlacement } from "./word-floating-placement.js";
 import { composeWordTextRuns } from "./word-text-runs.js";
 import { composeWordRunDecorations } from "./word-run-decorations.js";
 import { composeWordLanguages } from "./word-languages.js";
-import { composeWordTypography } from "./word-typography.js";
+import { composeWordTypography, syncWordTypographySnapshot } from "./word-typography.js";
 import { wordPunctuationLayout } from "./word-punctuation.js";
 import { wordRunWidthLayout } from "./word-run-width.js";
 import { wordTabLayout } from "./word-tabs.js";
@@ -24,7 +24,14 @@ import { composeWordParagraphMarks } from "./word-paragraph-marks.js";
 import { composeWordNative } from "./word-native.js";
 import { composeWordControls } from "./word-controls.js";
 import { captureContentModel, DocumentError } from "@doffi/core";
-import { collectDocumentFontNames, hasUnloadedWordWebFonts, loadWordWebFonts, resolvePreviewDefaultFont, resolvePreviewFonts } from "./fonts.js";
+import {
+  collectDocumentFontNames,
+  hasUnloadedWordWebFonts,
+  loadWordWebFonts,
+  resolvePreviewDefaultFont,
+  resolvePreviewFonts,
+  resolvePreviewFontsInScope,
+} from "./fonts.js";
 import type { FontResolution, HostedWordFonts, WordWebFont } from "./fonts.js";
 import { FontProbeCache } from "./font-probe-cache.js";
 import type { DeepReadonly, ContentDocumentModel, WordMetadata } from "@doffi/core";
@@ -353,6 +360,9 @@ export function mountPreview(
 ): DocumentPreview & {
   source(): PreviewSource | undefined;
   pauseMeasurement?(paused: boolean): void;
+  syncTextModel?(next: ContentDocumentModel): void;
+  composeParagraph?(paragraph: HTMLElement, rawParagraph: HTMLElement, next: ContentDocumentModel): void;
+  reflow?(next: ContentDocumentModel): void;
   showCanvasSlide?(slideId: string, active?: boolean): boolean;
 } {
   if (input.snapshot().manifest.kind === "presentation")
@@ -824,6 +834,67 @@ export function mountPreview(
     fonts: () => fontReport,
     source: () => source,
     pauseMeasurement(paused) { measurementPaused = paused; },
+    syncTextModel(next) {
+      if (disposed || !loaded) return;
+      const incoming = captureContentModel(next, "document");
+      model = incoming;
+      prepared = { ...prepared, model: incoming };
+      report = Object.freeze({ ...report, revision: incoming.snapshot().manifest.revision });
+      if (iframe.contentDocument) syncWordTypographySnapshot(iframe.contentDocument, model);
+    },
+    composeParagraph(paragraph, rawParagraph, next) {
+      if (disposed || !loaded || !iframe.contentDocument || !paragraph.isConnected) return;
+      const frame = iframe.contentDocument;
+      const incoming = captureContentModel(next, "document");
+      model = incoming;
+      prepared = { ...prepared, model: incoming };
+      report = Object.freeze({ ...report, revision: incoming.snapshot().manifest.revision });
+      for (const prop of [
+        "font-family",
+        "font-size",
+        "font-weight",
+        "font-style",
+        "line-height",
+        "min-height",
+        "text-autospace",
+        "line-break",
+        "word-break",
+      ]) {
+        const authoredVal = rawParagraph.style.getPropertyValue(prop);
+        const authoredPri = rawParagraph.style.getPropertyPriority(prop);
+        if (authoredVal) paragraph.style.setProperty(prop, authoredVal, authoredPri);
+        else paragraph.style.removeProperty(prop);
+      }
+      composeWordParagraphMarks(frame, model, paragraph);
+      composeWordLanguages(frame, model, limits, paragraph);
+      resolvePreviewFontsInScope(
+        frame,
+        paragraph,
+        "[data-node-id],[data-sdk-word-script-view]",
+        fontProbes,
+        hostedFonts,
+      );
+      composeWordTypography(frame, model, limits, paragraph);
+      composeWordAutoLineSpacing(frame, paragraph);
+      if (!paragraph.textContent && !paragraph.querySelector("br,img,[data-word-tab]")) {
+        paragraph.append(markViewNode(frame.createElement("br")));
+      }
+      projection?.capture(paragraph, rawParagraph);
+    },
+    reflow(next) {
+      if (disposed || !loaded || !iframe.contentDocument) return;
+      const incoming = captureContentModel(next, "document");
+      model = incoming;
+      prepared = { ...prepared, model: incoming };
+      source?.reindex();
+      const wasPaused = measurementPaused;
+      measurementPaused = false;
+      try {
+        measure();
+      } finally {
+        measurementPaused = wasPaused;
+      }
+    },
     layout: () => report,
     update(next) {
       if (disposed) throw new DocumentError("InvalidOperation", "The renderer has been disposed.");

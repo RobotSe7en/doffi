@@ -1,5 +1,6 @@
-import { DEFAULT_DOCUMENT_READ_LIMITS, resolveSourceCssLength, SourceStyleResolver } from "@doffi/core";
-import type { ContentDocumentModel, SourceStyleNode } from "@doffi/core";
+import { resolveSourceCssLength } from "@doffi/core";
+import type { ContentDocumentModel } from "@doffi/core";
+import { createModelNodeProjector, createModelSourceStyleResolver } from "./source-style-probe.js";
 import { ownViewStyle } from "./view-nodes.js";
 const rowInsets = new WeakMap<HTMLTableRowElement, number>();
 /** Physical points added to the editable native height on this composed row. */
@@ -14,12 +15,9 @@ export function composeWordRowHeights(document: Document, model: ContentDocument
   const snapshot = model.snapshot(), exact = new Map<HTMLTableRowElement, number>();
   if (!snapshot.metadata.word) return exact;
   const view = document.defaultView!,
-    resolver = new SourceStyleResolver(snapshot.styles.map(sheet => sheet.css), DEFAULT_DOCUMENT_READ_LIMITS),
+    resolver = createModelSourceStyleResolver(model),
     cache = new WeakMap<HTMLElement, Readonly<Record<string, string>>>(),
-    project = (id: string): SourceStyleNode => {
-      const node = model.getNode(id)!;
-      return { tag: node.tagName, attrs: node.attributes, parent: node.parentNodeId ? project(node.parentNodeId) : undefined };
-    },
+    project = createModelNodeProjector(model),
     css = (node: HTMLElement) => {
       const known = cache.get(node);
       if (known) return known;

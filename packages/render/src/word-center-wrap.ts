@@ -4,14 +4,13 @@ import { wordDrawingLayoutInCell } from "./word-drawing-position.js";
 import { wordWrapIntervals, wordWrapPoints } from "./word-wrap-geometry.js";
 import type { WrapPoint } from "./word-wrap-geometry.js";
 import {
-  DEFAULT_DOCUMENT_READ_LIMITS,
   DocumentError,
-  SourceStyleResolver,
   isDocumentTextBoundary,
   resolveSourceCssLength,
 } from "@doffi/core";
-import type { ContentDocumentModel, DeepReadonly, SourceStyleNode, WordDrawing } from "@doffi/core";
+import type { ContentDocumentModel, DeepReadonly, SourceStyleResolver, WordDrawing } from "@doffi/core";
 import type { RenderLimits, RenderedPage } from "./contracts.js";
+import { createModelNodeProjector, createModelSourceStyleResolver } from "./source-style-probe.js";
 import {
   hideFromViewSelection,
   isMeasuredViewContent,
@@ -82,17 +81,10 @@ export function wordCenterWrap(
       .map((item) => [item.nodeId, item]),
   );
   let resolver: SourceStyleResolver | undefined;
-  const project = (id: string): SourceStyleNode => {
-    const node = model.getNode(id)!;
-    return {
-      tag: node.tagName,
-      attrs: node.attributes,
-      parent: node.parentNodeId ? project(node.parentNodeId) : undefined,
-    };
-  };
+  const project = createModelNodeProjector(model);
   const tables = new Map(
     snapshot.metadata.word?.tables.flatMap((info) => {
-      resolver ??= new SourceStyleResolver(snapshot.styles.map((sheet) => sheet.css), DEFAULT_DOCUMENT_READ_LIMITS);
+      resolver ??= createModelSourceStyleResolver(model);
       const css = resolver.get(project(info.nodeId));
       return css["--word-table-floating"] === "1" && inFlow(info.nodeId)
         ? [[info.nodeId, css] as const]

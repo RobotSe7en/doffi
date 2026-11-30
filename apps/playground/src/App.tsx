@@ -14,7 +14,8 @@ import type {
   PageSetup,
   WordTheme,
 } from "@doffi/core";
-import { importDocx, importPptx, DEFAULT_MAX_ZIP_BYTES, writeDocumentZip } from "@doffi/office";
+import { importDocx, DEFAULT_MAX_ZIP_BYTES, writeDocumentZip } from "@doffi/office";
+import { importOfficeInWorker } from "./open-docx.js";
 import type { DocxExportReport, OfficeImportProgress, PptxExportReport, XlsxExportProgress } from "@doffi/office";
 import { loadStoredWordDefaultTemplate } from "@doffi/editor";
 import type {
@@ -182,7 +183,15 @@ export function App() {
       sessionRef.current = undefined;
       return;
     }
-    const session = sessions.current.get(model) ?? createDocumentSession(model);
+    const session =
+      sessions.current.get(model) ??
+      createDocumentSession(model, {
+        sessionLimits: {
+          maxHistorySteps: 500,
+          maxHistoryBytes: 512 * 1024 * 1024,
+          maxCandidateBytes: 256 * 1024 * 1024,
+        },
+      });
     sessions.current.set(model, session);
     sessionRef.current = session;
     setSession(session);
@@ -384,7 +393,8 @@ export function App() {
         if (diagnose) captureId = await retainDocx(value, controller.signal);
         if (controller.signal.aborted || current !== generation.current) return;
         phaseStarted = performance.now();
-        const files = importDocx(value, { documentId: createOpaqueId() });
+        const files = await importOfficeInWorker(value, "docx", createOpaqueId(), createOpaqueId(), controller.signal);
+        if (controller.signal.aborted || current !== generation.current) return;
         docxPhase = "open-document";
         phaseStarted = performance.now();
         next = openDocument(files, { kind: "document" });
@@ -403,9 +413,10 @@ export function App() {
                 if (activeDocument.current === next) setError(error.message);
               },
             })
-          : openDocument(importPptx(value, { documentId: createOpaqueId(), mode: "compatible" }), {
-              kind: "presentation",
-            });
+          : openDocument(
+              await importOfficeInWorker(value, "pptx", createOpaqueId(), createOpaqueId(), controller.signal),
+              { kind: "presentation" },
+            );
       }
       if (current === generation.current && !controller.signal.aborted) {
         if (next.kind === "workbook") {

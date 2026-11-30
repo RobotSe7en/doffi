@@ -1,5 +1,5 @@
-import { SourceStyleResolver, DEFAULT_DOCUMENT_READ_LIMITS } from "@doffi/core";
-import type { ContentDocumentModel, SourceStyleNode } from "@doffi/core";
+import type { ContentDocumentModel } from "@doffi/core";
+import { createModelNodeProjector, createModelSourceStyleResolver } from "./source-style-probe.js";
 import { ownViewStyle, ownViewAttribute } from "./view-nodes.js";
 import { wordTablePropertyResolver } from "./word-table-properties.js";
 
@@ -8,19 +8,9 @@ import { wordTablePropertyResolver } from "./word-table-properties.js";
 export function composeWordTableBidi(document: Document, model: ContentDocumentModel): void {
   const word = model.snapshot().metadata.word;
   if (!word?.tables.length) return;
-  const css = new SourceStyleResolver(
-      model.snapshot().styles.map((sheet) => sheet.css),
-      DEFAULT_DOCUMENT_READ_LIMITS,
-    ),
+  const css = createModelSourceStyleResolver(model),
     view = document.defaultView!,
-    project = (id: string): SourceStyleNode => {
-      const node = model.getNode(id)!;
-      return {
-        tag: node.tagName,
-        attrs: node.attributes,
-        parent: node.parentNodeId ? project(node.parentNodeId) : undefined,
-      };
-    };
+    project = createModelNodeProjector(model);
   const effective = wordTablePropertyResolver(model);
   const tables = [...document.querySelectorAll<HTMLTableElement>("table")].flatMap((table) => {
     const id = table.dataset.nodeId;

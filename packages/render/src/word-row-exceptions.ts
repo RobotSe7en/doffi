@@ -1,11 +1,7 @@
-import {
-  DEFAULT_DOCUMENT_READ_LIMITS,
-  DocumentError,
-  SourceStyleResolver,
-  wordRowExceptionProperties,
-} from "@doffi/core";
-import type { ContentDocumentModel, SourceStyleNode } from "@doffi/core";
+import { DocumentError, wordRowExceptionProperties } from "@doffi/core";
+import type { ContentDocumentModel } from "@doffi/core";
 import type { RenderLimits } from "./contracts.js";
+import { createModelNodeProjector, createModelSourceStyleResolver } from "./source-style-probe.js";
 import { markViewNode, ownViewStyle } from "./view-nodes.js";
 const leadingInsets = new WeakMap<HTMLTableElement, number>();
 export function wordRowGeometryProperties(css: Readonly<Record<string, string>>): Record<string, string> {
@@ -23,18 +19,8 @@ export function composeWordRowExceptions(
   const snapshot = model.snapshot();
   if (!snapshot.metadata.word?.tables.length) return;
   if ((snapshot.metadata.word.compatibilityMode ?? 12) >= 15) return;
-  const resolver = new SourceStyleResolver(
-    snapshot.styles.map((sheet) => sheet.css),
-    DEFAULT_DOCUMENT_READ_LIMITS,
-  );
-  const project = (id: string): SourceStyleNode => {
-    const node = model.getNode(id)!;
-    return {
-      tag: node.tagName,
-      attrs: node.attributes,
-      parent: node.parentNodeId ? project(node.parentNodeId) : undefined,
-    };
-  };
+  const resolver = createModelSourceStyleResolver(model);
+  const project = createModelNodeProjector(model);
   let count = document.querySelectorAll("*").length;
   for (const table of document.querySelectorAll<HTMLTableElement>("table[data-node-id]")) {
     const info = snapshot.metadata.word?.tables.find(

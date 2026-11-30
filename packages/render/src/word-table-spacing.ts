@@ -1,5 +1,5 @@
-import { SourceStyleResolver, DEFAULT_DOCUMENT_READ_LIMITS } from "@doffi/core";
-import type { ContentDocumentModel, SourceStyleNode } from "@doffi/core";
+import type { ContentDocumentModel } from "@doffi/core";
+import { createModelNodeProjector, createModelSourceStyleResolver } from "./source-style-probe.js";
 import { ownViewStyle } from "./view-nodes.js";
 import { wordTablePropertyResolver } from "./word-table-properties.js";
 
@@ -151,18 +151,8 @@ export function composeWordTableSpacing(document: Document, model: ContentDocume
     legacy = mode === 11 || mode === 12 || mode === 14,
     view = document.defaultView!;
   if (!tables.size) return;
-  const css = new SourceStyleResolver(
-      snapshot.styles.map((sheet) => sheet.css),
-      DEFAULT_DOCUMENT_READ_LIMITS,
-    ),
-    project = (id: string): SourceStyleNode => {
-      const node = model.getNode(id)!;
-      return {
-        tag: node.tagName,
-        attrs: node.attributes,
-        parent: node.parentNodeId ? project(node.parentNodeId) : undefined,
-      };
-    };
+  const css = createModelSourceStyleResolver(model),
+    project = createModelNodeProjector(model);
   const effective = wordTablePropertyResolver(model);
   for (const table of document.querySelectorAll<HTMLTableElement>("table")) {
     const id = table.dataset.nodeId,

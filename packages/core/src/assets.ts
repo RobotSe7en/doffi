@@ -2,7 +2,7 @@ import type { AssetDescriptor } from "./contracts/document.js";
 import { DocumentError } from "./errors.js";
 import type { AssetProvider, DocumentPackage, OpenDocumentOptions } from "./runtime.js";
 import { parseContract } from "./schema-registry.js";
-import { assetDigest, validateAsset, validateAssets } from "./document/assets.js";
+import { assetDigest, validateAsset, validateAssetFormat, validateAssets } from "./document/assets.js";
 import { readManifest } from "./document/manifest.js";
 import { copyPackage } from "./document/package.js";
 import { checkLimit, freeze, invalid, readLimits } from "./document/validation.js";
@@ -11,7 +11,7 @@ import { checkLimit, freeze, invalid, readLimits } from "./document/validation.j
 export function createAssetDescriptor(path: string, mimeType: string, bytes: Uint8Array): AssetDescriptor {
   if (!(bytes instanceof Uint8Array)) invalid("Resource contents must be bytes.");
   const asset = parseContract("asset-descriptor", { path, mimeType, sha256: assetDigest(bytes) });
-  validateAsset(asset, bytes);
+  validateAssetFormat(asset, bytes);
   return freeze(asset);
 }
 

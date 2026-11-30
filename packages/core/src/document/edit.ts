@@ -146,6 +146,8 @@ export class DocumentEdit {
   private readonly tree: Tree.Document;
   private readonly baseIds: ReadonlySet<string>;
   private createdNodes = 0;
+  private cachedHtml: string | undefined;
+  private verified?: { readonly source: string; readonly parsed: ParsedHtml; readonly cssNodes: number };
   readonly textEdits: TextOffsetMapping[] = [];
   readonly textTransfers: TextRangeTransfer[] = [];
   readonly replacedTextNodes = new Set<string>();
@@ -156,11 +158,13 @@ export class DocumentEdit {
     private readonly limits: DocumentReadLimits,
     private readonly allocate: () => string,
   ) {
-    this.tree = parseHtmlTree(state.snapshot.html, limits, supportedTags);
+    this.tree = state.html.cloneTree?.() ?? parseHtmlTree(state.snapshot.html, limits, supportedTags);
     this.baseIds = new Set(state.html.nodeIds());
+    this.cachedHtml = state.snapshot.html;
   }
 
   private index(): Map<string, Element> {
+    this.cachedHtml = undefined;
     const index = new Map<string, Element>();
     visit(this.tree, (node) => {
       if (isElement(node)) {
@@ -1391,23 +1395,37 @@ export class DocumentEdit {
     target: Element,
     operation: Extract<DocumentContentOperation, { op: "reconcileFragment" }>,
   ): void {
-    const before = parseHtml(
-      this.html(),
-      this.state.snapshot.manifest,
-      this.state.files,
-      this.limits,
-      { nodes: 0 },
-    );
+    const nodeText = (root: Tree.Node): string => {
+      const parts: string[] = [];
+      const stack: Tree.Node[] = [root];
+      while (stack.length) {
+        const current = stack.pop()!;
+        if (current.nodeName === "#text" && "value" in current) parts.push(current.value);
+        else if (isElement(current) && current.tagName === "br") parts.push("\n");
+        else if (isElement(current) && current.tagName === "img") parts.push("\ufffc");
+        else if ("childNodes" in current) {
+          for (let index = current.childNodes.length - 1; index >= 0; index--)
+            stack.push(current.childNodes[index]!);
+        }
+      }
+      return parts.join("");
+    };
     const allowed = new Map<string, Element>();
+    const beforeTexts = new Map<string, string>();
     visit(target, (node) => {
       if (isElement(node)) {
         const id = attr(node, "data-node-id");
-        if (id) allowed.set(id, node);
+        if (id) {
+          allowed.set(id, node);
+          beforeTexts.set(id, nodeText(node));
+        }
       }
     });
+    const targetBeforeText = nodeText(target);
     const fragment = parseHtmlFragment(operation.html, target, this.limits, bodyTags),
       seen = new Set<string>();
     const cssBudget = { nodes: 0 };
+    const inlineStyles = new Map<string, string>();
     visit(fragment, (node) => {
       if (!isElement(node)) return;
       const id = attr(node, "data-node-id");
@@ -1438,8 +1456,17 @@ export class DocumentEdit {
         }
       } else setAttribute(node, "data-node-id", this.allocate());
       const style = attr(node, "style");
-      if (style !== undefined)
-        setAttribute(node, "style", normalizeCss(style, "declarationList", this.limits, cssBudget));
+      if (style !== undefined) {
+        const cached = inlineStyles.get(style);
+        if (cached !== undefined) {
+          checkLimit(++cssBudget.nodes, this.limits.maxCssNodes, "maxCssNodes", "inline CSS");
+          setAttribute(node, "style", cached);
+        } else {
+          const normalized = normalizeCss(style, "declarationList", this.limits, cssBudget);
+          inlineStyles.set(style, normalized);
+          setAttribute(node, "style", normalized);
+        }
+      }
     });
     const proofs = new Map<
       string,
@@ -1449,7 +1476,7 @@ export class DocumentEdit {
       if (!allowed.has(edit.nodeId) || !this.baseIds.has(edit.nodeId))
         fail("Text mapping proof targets must belong to the base target subtree.");
       const proof = proofs.get(edit.nodeId) ?? {
-        value: before.getNode(edit.nodeId)!.text,
+        value: beforeTexts.get(edit.nodeId)!,
         edits: [],
         inserted: [],
       };
@@ -1554,17 +1581,18 @@ export class DocumentEdit {
         adapter.insertBefore(node.parentNode, this.text(node.value.slice(cursor)), node);
       adapter.detachNode(node);
     }
-    const after = parseHtml(
-      this.html(),
-      this.state.snapshot.manifest,
-      this.state.files,
-      this.limits,
-      { nodes: 0 },
-    );
+    const afterTexts = new Map<string, string>();
+    visit(target, (node) => {
+      if (isElement(node)) {
+        const id = attr(node, "data-node-id");
+        if (id && allowed.has(id)) afterTexts.set(id, nodeText(node));
+      }
+    });
+    const targetAfterText = nodeText(target);
     for (const [id] of allowed) {
-      if (!after.hasNode(id)) continue;
-      const previous = before.getNode(id)!.text,
-        next = after.getNode(id)!.text,
+      const next = afterTexts.get(id);
+      if (next === undefined) continue;
+      const previous = beforeTexts.get(id)!,
         proof = proofs.get(id);
       if (proof && proof.value !== next)
         fail("Reconciled text mapping proof differs from the final source text.");
@@ -1579,10 +1607,11 @@ export class DocumentEdit {
         if (proof.edits.length) this.structuralTextNodes.add(id);
       } else if (previous !== next) this.replacedTextNodes.add(id);
     }
-    for (const parent of ancestors(target).slice(1)) {
-      const id = attr(parent, "data-node-id");
-      if (id && before.getNode(id)?.text !== after.getNode(id)?.text)
-        this.replacedTextNodes.add(id);
+    if (targetBeforeText !== targetAfterText) {
+      for (const parent of ancestors(target).slice(1)) {
+        const id = attr(parent, "data-node-id");
+        if (id) this.replacedTextNodes.add(id);
+      }
     }
   }
 
@@ -1660,18 +1689,24 @@ export class DocumentEdit {
           fail("Fragments must remain inside the document root.");
         const fragment = parseHtmlFragment(operation.html, parent, this.limits, bodyTags);
         const cssBudget = { nodes: 0 };
+        const inlineStyles = new Map<string, string>();
         visit(fragment, (node) => {
           if (isElement(node)) {
             if (attr(node, "data-node-id") !== undefined)
               fail("Fragment node identities must be allocated by the core.");
             setAttribute(node, "data-node-id", this.allocate());
             const style = attr(node, "style");
-            if (style !== undefined)
-              setAttribute(
-                node,
-                "style",
-                normalizeCss(style, "declarationList", this.limits, cssBudget),
-              );
+            if (style !== undefined) {
+              const cached = inlineStyles.get(style);
+              if (cached !== undefined) {
+                checkLimit(++cssBudget.nodes, this.limits.maxCssNodes, "maxCssNodes", "inline CSS");
+                setAttribute(node, "style", cached);
+              } else {
+                const normalized = normalizeCss(style, "declarationList", this.limits, cssBudget);
+                inlineStyles.set(style, normalized);
+                setAttribute(node, "style", normalized);
+              }
+            }
           }
         });
         const reference =
@@ -1720,15 +1755,20 @@ export class DocumentEdit {
     checkLimit(source.length, this.limits.maxFileBytes);
     checkLimit(encode(source).byteLength, this.limits.maxFileBytes);
     // Catch browser tree correction instead of silently moving or dropping inserted content.
-    if (
-      parseHtml(source, this.state.snapshot.manifest, this.state.files, this.limits, { nodes: 0 })
-        .html !== source
-    ) {
+    const cssBudget = { nodes: 0 };
+    const parsed = parseHtml(source, this.state.snapshot.manifest, this.state.files, this.limits, cssBudget);
+    if (parsed.html !== source) {
       fail("The operation produces an unstable HTML structure.");
     }
+    this.verified = { source, parsed, cssNodes: cssBudget.nodes };
+    this.cachedHtml = source;
+  }
+
+  verifiedHtml(source: string): { readonly parsed: ParsedHtml; readonly cssNodes: number } | undefined {
+    return this.verified?.source === source ? this.verified : undefined;
   }
 
   html(): string {
-    return serializeHtmlTree(this.tree);
+    return (this.cachedHtml ??= serializeHtmlTree(this.tree));
   }
 }

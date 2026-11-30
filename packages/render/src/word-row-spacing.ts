@@ -1,6 +1,7 @@
-import { SourceStyleResolver, DEFAULT_DOCUMENT_READ_LIMITS, DocumentError } from "@doffi/core";
-import type { ContentDocumentModel, SourceStyleNode } from "@doffi/core";
+import { DocumentError } from "@doffi/core";
+import type { ContentDocumentModel } from "@doffi/core";
 import type { RenderLimits } from "./contracts.js";
+import { createModelNodeProjector, createModelSourceStyleResolver } from "./source-style-probe.js";
 import { markViewNode, ownViewStyle } from "./view-nodes.js";
 export interface WordRowSpacingView {
   readonly base: number;
@@ -17,19 +18,9 @@ export function composeWordRowSpacing(
     known = new Set(snapshot.metadata.word?.tables.map((table) => table.nodeId)),
     result = new Map<string, WordRowSpacingView>();
   if (!known.size) return result;
-  const css = new SourceStyleResolver(
-      snapshot.styles.map((sheet) => sheet.css),
-      DEFAULT_DOCUMENT_READ_LIMITS,
-    ),
+  const css = createModelSourceStyleResolver(model),
     view = document.defaultView!,
-    project = (id: string): SourceStyleNode => {
-      const node = model.getNode(id)!;
-      return {
-        tag: node.tagName,
-        attrs: node.attributes,
-        parent: node.parentNodeId ? project(node.parentNodeId) : undefined,
-      };
-    };
+    project = createModelNodeProjector(model);
   let count = document.querySelectorAll("*").length;
   const pixels = (raw: string, row: HTMLElement): number => {
     const match = /^([\d.]+)(pt|px|in|cm|mm|pc|pi|em|rem)?$/.exec(raw);

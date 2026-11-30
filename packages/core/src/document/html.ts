@@ -12,7 +12,7 @@ import type { CssBudget } from "./css.js";
 import { parseHtmlTree, serializeHtmlOuter, serializeHtmlTree } from "./html-parser.js";
 import { validateImageAsset } from "./assets.js";
 import { resolveReference } from "./package.js";
-import { checkLimit, freeze, invalid, unsupported } from "./validation.js";
+import { checkLimit, invalid, unsupported } from "./validation.js";
 import { textPositions } from "./text.js";
 
 type Element = DefaultTreeAdapterTypes.Element;
@@ -101,6 +101,46 @@ export interface ParsedHtml {
   textScope(nodeId: string, from: number, to: number): string | undefined;
   isContainer(nodeId: string): boolean;
   signature(nodeId: string): string | undefined;
+  cloneTree?: (() => DefaultTreeAdapterTypes.Document) | undefined;
+}
+
+function cloneParse5Node(
+  node: DefaultTreeAdapterTypes.ChildNode,
+  parent: DefaultTreeAdapterTypes.ParentNode,
+): DefaultTreeAdapterTypes.ChildNode {
+  if ("tagName" in node) {
+    const childNodes: DefaultTreeAdapterTypes.ChildNode[] = [];
+    const out: DefaultTreeAdapterTypes.Element = {
+      nodeName: node.nodeName,
+      tagName: node.tagName,
+      attrs: node.attrs.map((a) => ({ name: a.name, value: a.value })),
+      namespaceURI: node.namespaceURI,
+      childNodes,
+      parentNode: parent,
+    };
+    for (const child of node.childNodes) childNodes.push(cloneParse5Node(child, out));
+    return out;
+  }
+  if (node.nodeName === "#text" && "value" in node) {
+    return { nodeName: "#text", value: node.value, parentNode: parent };
+  }
+  if (node.nodeName === "#comment" && "data" in node) {
+    return { nodeName: "#comment", data: node.data, parentNode: parent };
+  }
+  return { ...node, parentNode: parent };
+}
+
+function cloneParse5Document(
+  tree: DefaultTreeAdapterTypes.Document,
+): DefaultTreeAdapterTypes.Document {
+  const childNodes: DefaultTreeAdapterTypes.ChildNode[] = [];
+  const out: DefaultTreeAdapterTypes.Document = {
+    nodeName: "#document",
+    mode: tree.mode,
+    childNodes,
+  };
+  for (const child of tree.childNodes) childNodes.push(cloneParse5Node(child, out));
+  return out;
 }
 
 /** The same scriptless HTML boundary serves document bodies and bounded
@@ -145,7 +185,15 @@ export function parseHtml(
     }
     const index = new Map<
       string,
-      { element: Element; parentId: string | null; children: string[]; signature?: string }
+      {
+        element: Element;
+        parentId: string | null;
+        children: string[];
+        signature?: string;
+        text?: string;
+        html?: string;
+        view?: DocumentNode;
+      }
     >();
     const domIds = new Set<string>();
     const stylePaths: string[] = [];
@@ -403,18 +451,27 @@ export function parseHtml(
       getNode: (nodeId) => {
         const entry = index.get(nodeId);
         if (!entry) return undefined;
-        return freeze({
+        if (entry.view) return entry.view;
+        const attributes = Object.freeze(
+          Object.fromEntries(entry.element.attrs.map((attr) => [attr.name, attr.value])),
+        );
+        const childNodeIds = Object.freeze([...entry.children]);
+        const view: DocumentNode = Object.freeze({
           nodeId,
           tagName: entry.element.tagName,
-          attributes: Object.fromEntries(
-            entry.element.attrs.map((attr) => [attr.name, attr.value]),
-          ),
+          attributes,
           parentNodeId: entry.parentId,
-          childNodeIds: [...entry.children],
-          text: textContent(entry.element),
-          html: serializeHtmlOuter(entry.element),
+          childNodeIds,
+          get text() {
+            return (entry.text ??= textContent(entry.element));
+          },
+          get html() {
+            return (entry.html ??= serializeHtmlOuter(entry.element));
+          },
         });
+        return (entry.view = view);
       },
+      cloneTree: () => cloneParse5Document(tree),
     };
   } catch (error) {
     if (error instanceof DocumentError) throw error;

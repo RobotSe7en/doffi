@@ -400,4 +400,62 @@ describe("isolated document transactions and history", () => {
     s.dispose(); s.dispose();
     failure(() => s.snapshot()); failure(() => s.commit(candidate)); failure(() => s.serialize());
   });
+
+  test("transaction size bounds actual JSON UTF-8 bytes and reconcileFragment caches repeated inline styles", () => {
+    // A payload whose character length * 6 exceeds maxTransactionBytes but whose real JSON UTF-8 size fits must succeed.
+    const body = Array.from(
+      { length: 40 },
+      (_, i) => `<p data-node-id="p${i}"><span data-node-id="s${i}" style="font-family:Calibri;font-size:12pt;color:#222222">段落${i}</span></p>`,
+    ).join("");
+    const s = session(body, { limits: { maxCssNodes: 220 }, sessionLimits: { maxTransactionBytes: 12_000 } });
+    const rootId = s.snapshot().metadata.sections![0]!.rootNodeId;
+    const html = body.replace("段落0", "段落0已编辑");
+    expect(html.length * 6).toBeGreaterThan(12_000);
+    const candidate = prepare(s, [{
+      op: "reconcileFragment",
+      nodeId: rootId,
+      html,
+      textEdits: [
+        { nodeId: "p0", from: 3, to: 3, expectedText: "", text: "已编辑" },
+        { nodeId: "s0", from: 3, to: 3, expectedText: "", text: "已编辑" },
+      ],
+    }]);
+    s.commit(candidate);
+    expect(s.getNode("p0")!.text).toBe("段落0已编辑");
+
+    // A payload whose real JSON UTF-8 size exceeds maxTransactionBytes must still fail cleanly.
+    const tight = session(body, { sessionLimits: { maxTransactionBytes: 2_000 } });
+    failure(() => prepare(tight, [{ op: "reconcileFragment", nodeId: rootId, html, textEdits: [] }]), "ResourceLimitExceeded");
+  });
+
+  test("lazy getNode views stay frozen and unchanged metadata buffers are shared across history", () => {
+    const body =
+      '<p data-node-id="p0"><span data-node-id="r0" data-word-run="true">' +
+      '<span data-node-id="s0" data-word-script="eastAsia">中文段落</span></span></p>';
+    const s = session(body);
+    const p0 = s.getNode("p0")!;
+    expect(Object.isFrozen(p0)).toBe(true);
+    expect(Object.isFrozen(p0.attributes)).toBe(true);
+    expect(Object.isFrozen(p0.childNodeIds)).toBe(true);
+    expect(Object.keys(p0).sort()).toEqual(["attributes", "childNodeIds", "html", "nodeId", "parentNodeId", "tagName", "text"]);
+    expect(p0.text).toBe("中文段落");
+    expect(p0.html).toContain('data-node-id="s0"');
+    expect(JSON.parse(JSON.stringify(p0)).text).toBe("中文段落");
+
+    // Fast same-script edit (TextRevision) also yields frozen lazy ancestor views.
+    s.commit(prepare(s, [{ op: "replaceText", nodeId: "s0", from: 2, to: 2, expectedText: "", text: "测试" }]));
+    const p0AfterLeaf = s.getNode("p0")!;
+    expect(Object.isFrozen(p0AfterLeaf)).toBe(true);
+    expect(p0AfterLeaf.text).toBe("中文测试段落");
+    expect(p0AfterLeaf.html).toContain("中文测试段落");
+
+    // Mixed-script structural edits share unchanged metadata/annotations/styles buffers in history.
+    s.commit(prepare(s, [{ op: "replaceText", nodeId: "s0", from: 2, to: 2, expectedText: "", text: "GPU" }]));
+    const bytesAfterOne = s.history().retainedBytes;
+    const htmlBytes = new TextEncoder().encode(s.snapshot().html).byteLength;
+    s.commit(prepare(s, [{ op: "replaceText", nodeId: "s0", from: 0, to: 0, expectedText: "", text: "AI" }]));
+    const delta = s.history().retainedBytes - bytesAfterOne;
+    // Only the new entrypoint HTML + tiny manifest revision bump are newly retained (metadata/styles are shared).
+    expect(delta).toBeLessThan(htmlBytes + 1024);
+  });
 });

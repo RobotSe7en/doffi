@@ -1,19 +1,14 @@
-import {
-  DEFAULT_DOCUMENT_READ_LIMITS, SourceStyleResolver, wordEffectiveTableProperties, wordRowExceptionKey,
-} from "@doffi/core";
-import type { ContentDocumentModel, SourceStyleNode } from "@doffi/core";
+import { wordEffectiveTableProperties, wordRowExceptionKey } from "@doffi/core";
+import type { ContentDocumentModel } from "@doffi/core";
+import { createModelNodeProjector, createModelSourceStyleResolver } from "./source-style-probe.js";
 import { ownViewStyle } from "./view-nodes.js";
 
 /** Resolve from the current source, including structural edits to the first
  * row. These properties are projections, never authoritative table edits. */
 export function wordTablePropertyResolver(model: ContentDocumentModel): (table: HTMLTableElement) => Record<string, string> {
   const snapshot = model.snapshot(),
-    resolver = new SourceStyleResolver(snapshot.styles.map(sheet => sheet.css), DEFAULT_DOCUMENT_READ_LIMITS),
-    project = (id: string): SourceStyleNode => {
-      const node = model.getNode(id)!;
-      return { tag: node.tagName, attrs: node.attributes,
-        parent: node.parentNodeId ? project(node.parentNodeId) : undefined };
-    };
+    resolver = createModelSourceStyleResolver(model),
+    project = createModelNodeProjector(model);
   return table => {
     const node = project(table.dataset.nodeId!), css = { ...resolver.get(node) };
     if (resolver.specified(node)["--word-table-indent-origin"] === undefined)

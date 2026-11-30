@@ -170,3 +170,87 @@ test("reset formatting resolves authored defaults and keeps partial ranges, Unic
   expect(getWordTextDefaults(s, "paragraph-1")["font-size"]).toBe("12pt");
   expect(s.getNode("paragraph-1")!.text).toBe("A禰󠄀😀Z");
 });
+
+test("replaceText fast leaf path works on unrelated paragraphs and mixed-script runs alongside bookmarks and comments", () => {
+  const s = create();
+  const apply = (operations: DocumentOperation[]) => {
+    const candidate = s.prepare({
+      protocolVersion: 1,
+      documentId: "word-edits",
+      baseRevision: s.snapshot().manifest.revision,
+      operations,
+    });
+    const sameMeta = candidate.preview.metadata === s.snapshot().metadata;
+    s.commit(candidate);
+    return sameMeta;
+  };
+  // Create a native-style Word run with eastAsia script + a second paragraph with a bookmark and comment.
+  apply([
+    {
+      op: "insertFragment",
+      nodeId: "paragraph-1",
+      position: "start",
+      html: '<span data-word-run="true"><span data-word-script="eastAsia">中文段落</span></span>',
+    },
+    { op: "insertFragment", nodeId: "paragraph-1", position: "after", html: "<p>带批注与书签的段落</p>" },
+  ]);
+  const parent = s.getNode(s.getNode("paragraph-1")!.parentNodeId!)!;
+  const secondId = parent.childNodeIds[1]!;
+  apply([
+    { op: "insertWordBookmark", nodeId: secondId, from: 0, to: 4, expectedText: "带批注与", name: "GoBack" },
+    {
+      op: "addAnnotation",
+      annotation: {
+        annotationId: "c1",
+        documentId: "word-edits",
+        baseRevision: s.snapshot().manifest.revision,
+        status: "open",
+        anchor: { kind: "text", nodeId: secondId, from: 0, to: 3, quote: "带批注" },
+        instruction: "保留批注",
+      },
+    },
+  ]);
+  // Insert ASCII inside the eastAsia run so it gains a nested child script span.
+  const runWrapperId = s.getNode("paragraph-1")!.childNodeIds[0]!;
+  const firstRunId = s.getNode(runWrapperId)!.childNodeIds[0]!;
+  apply([{ op: "replaceText", nodeId: firstRunId, from: 2, to: 2, expectedText: "", text: "ABC" }]);
+  const mixedRun = s.getNode(firstRunId)!;
+  expect(mixedRun.text).toBe("中文ABC段落");
+  expect(mixedRun.childNodeIds.length).toBe(1);
+
+  // Editing direct Chinese text BEFORE and AFTER the nested ASCII span uses the fast leaf path
+  // (reusing snapshot.metadata) despite bookmarks and annotations elsewhere in the document.
+  expect(apply([{ op: "replaceText", nodeId: firstRunId, from: 2, to: 2, expectedText: "", text: "你好" }])).toBe(true);
+  expect(apply([{ op: "replaceText", nodeId: firstRunId, from: 9, to: 9, expectedText: "", text: "世界" }])).toBe(true);
+  expect(s.getNode(firstRunId)!.text).toBe("中文你好ABC段落世界");
+  expect(s.getNode("paragraph-1")!.text).toBe("中文你好ABC段落世界");
+
+  // Materialized package round-trip and undo/redo match the fast path exactly.
+  const reopened = openDocument(s.serialize(), { kind: "document" });
+  expect(reopened.getNode(firstRunId)!.text).toBe("中文你好ABC段落世界");
+  expect(reopened.getNode(secondId)!.text).toBe("带批注与书签的段落");
+  expect(reopened.snapshot().annotations[0]!.anchor).toEqual({
+    kind: "text",
+    nodeId: secondId,
+    from: 0,
+    to: 3,
+    quote: "带批注",
+  });
+
+  // Editing directly inside the annotated/bookmarked paragraph falls back safely and maps anchors.
+  const annotatedTextId = s.getNode(secondId)!.childNodeIds.find((id) => s.getNode(id)!.text.includes("带批注")) ?? secondId;
+  expect(apply([{ op: "replaceText", nodeId: annotatedTextId, from: 0, to: 0, expectedText: "", text: "前缀" }])).toBe(false);
+  expect(s.getNode(secondId)!.text).toBe("前缀带批注与书签的段落");
+  expect(s.snapshot().annotations[0]!.anchor).toEqual({
+    kind: "text",
+    nodeId: secondId,
+    from: 2,
+    to: 5,
+    quote: "带批注",
+  });
+
+  s.undo();
+  s.undo();
+  s.undo();
+  expect(s.getNode(firstRunId)!.text).toBe("中文ABC段落");
+});

@@ -514,6 +514,13 @@ export function mountDocumentTextEditor(
     observer: MutationObserver;
     outside: boolean;
   } | undefined;
+  let localBlockComposition: {
+    block: HTMLElement;
+    beforeHeight: number;
+    step: InputStep;
+    observer: MutationObserver;
+    outside: boolean;
+  } | undefined;
   let pendingCut: { token: string; cutId: string; revision: number; html: string } | undefined;
   const typingStyles = new Map<string, string>();
   let typingAnchor: string | undefined;
@@ -1360,10 +1367,7 @@ export function mountDocumentTextEditor(
   };
   function refresh(selection = savedSelection, focus = true): void {
     if (!root || !frame || disposed) return;
-    if (reflowTimer !== undefined) document.defaultView!.clearTimeout(reflowTimer);
-    reflowTimer = undefined;
-    delete element.dataset.layoutPending;
-    preview.pauseMeasurement?.(false);
+    clearLocalReflowState();
     const renderedModel = viewModel();
     const source = rootElement(sourceDocument());
     viewControls.abort();
@@ -1392,67 +1396,479 @@ export function mountDocumentTextEditor(
     savedSelection = bookmark(root, projection.ignored);
     notifyFormat();
   }
-  function flushLayout(): void {
-    if (reflowTimer !== undefined && !composing) refresh(bookmark(root!, projection.ignored));
+  const pendingLocalHeights = new Map<HTMLElement, number>();
+  let pendingParagraphPatch = false;
+  function clearLocalReflowState(): void {
+    if (reflowTimer !== undefined) document.defaultView!.clearTimeout(reflowTimer);
+    reflowTimer = undefined;
+    pendingLocalHeights.clear();
+    pendingParagraphPatch = false;
+    delete element.dataset.layoutPending;
+    preview.pauseMeasurement?.(false);
   }
-  function scheduleReflow(): void {
+  function flushLayout(forceFull = false): void {
+    if (composing || !root || !frame || disposed) return;
+    if (reflowTimer === undefined && !pendingParagraphPatch && !pendingLocalHeights.size) return;
+    const needsFull = forceFull && pendingParagraphPatch;
+    let heightChanged = false;
+    for (const [paragraph, beforeHeight] of pendingLocalHeights) {
+      if (
+        !paragraph.isConnected ||
+        paragraph.querySelector(".sdk-page-gap") ||
+        Math.abs(paragraph.getBoundingClientRect().height - beforeHeight) >= 0.5
+      ) {
+        heightChanged = true;
+        break;
+      }
+    }
+    const hadPending = reflowTimer !== undefined || pendingLocalHeights.size > 0 || pendingParagraphPatch;
+    if (needsFull) {
+      clearLocalReflowState();
+      refresh(bookmark(root, projection.ignored));
+      return;
+    }
+    const keepPatchFlag = pendingParagraphPatch;
+    clearLocalReflowState();
+    if (!hadPending) return;
+    if (keepPatchFlag) pendingParagraphPatch = true;
+    if (!heightChanged && preview.syncTextModel) {
+      preview.syncTextModel(viewModel());
+      return;
+    }
+    if (preview.reflow) {
+      preview.reflow(viewModel());
+      savedSelection = bookmark(root, projection.ignored);
+      return;
+    }
+    refresh(bookmark(root, projection.ignored));
+  }
+  function scheduleReflow(paragraph?: HTMLElement, beforeHeight?: number): void {
     const host = document.defaultView!;
+    if (paragraph && beforeHeight !== undefined && !pendingLocalHeights.has(paragraph)) {
+      pendingLocalHeights.set(paragraph, beforeHeight);
+    }
     preview.pauseMeasurement?.(true);
     element.dataset.layoutPending = "true";
     if (reflowTimer !== undefined) host.clearTimeout(reflowTimer);
+    const delay = preview.layout().pages.length >= 16 ? 900 : 260;
     reflowTimer = host.setTimeout(() => {
       if (composing) scheduleReflow();
-      else flushLayout();
-    }, 220);
+      else flushLayout(false);
+    }, delay);
   }
 
   function localRange(range: Range) {
-    if (!root || (preview.layout().pages.length < 32 && initial.html.length < 256_000) ||
-      activeStoryId || revisionDisplay !== "all" || showMarks || typingStyles.size ||
-      session.snapshot().annotations.length || wordMetadata().word?.trackChanges) return;
+    if (!root || activeStoryId || revisionDisplay !== "all" || showMarks || typingStyles.size ||
+      wordMetadata().word?.trackChanges) return;
     const node = range.startContainer;
     if (node.nodeType !== 3 || node !== range.endContainer || projection.ignored(node)) return;
     const leaf = node as Text, owner = leaf.parentElement?.closest<HTMLElement>("[data-node-id]");
     const paragraph = owner?.closest<HTMLElement>("p,h1,h2,h3,h4,h5,h6");
-    if (!owner || !paragraph || paragraph.closest("del,ins,[data-word-drawing],[data-word-field]")) return;
+    if (!owner || !paragraph || !paragraph.dataset.nodeId || paragraph.closest("del,ins,[data-word-drawing],[data-word-field]")) return;
     const source = session.getNode(owner.dataset.nodeId!);
-    if (!source || source.childNodeIds.length || source.text !== sourceText(owner, projection.ignored)) return;
+    if (!source) return;
+    if (source.childNodeIds.length) {
+      if (!owner.matches("span,p,h1,h2,h3,h4,h5,h6,strong,em,u,s,sub,sup") ||
+        owner.querySelector("del,ins,[data-word-drawing],[data-word-field],[data-word-equation],[data-word-note-reference],[data-word-control],[data-word-native-object],[data-word-tab],[data-word-break],.sdk-page-gap,.sdk-number-marker"))
+        return;
+    }
+    const annotations = session.snapshot().annotations;
+    if (annotations.length) {
+      const ids = new Set<string>([owner.dataset.nodeId!, paragraph.dataset.nodeId!]);
+      if (source.childNodeIds.length) {
+        for (const desc of owner.querySelectorAll<HTMLElement>("[data-node-id]")) {
+          if (desc.dataset.nodeId) ids.add(desc.dataset.nodeId);
+        }
+      }
+      for (let el = paragraph.parentElement; el && root.contains(el); el = el.parentElement) {
+        if (el.dataset.nodeId) ids.add(el.dataset.nodeId);
+      }
+      for (const annotation of annotations) {
+        const anchor = annotation.anchor;
+        if (
+          ("nodeId" in anchor && ids.has(anchor.nodeId)) ||
+          (anchor.kind === "text-set" && anchor.ranges.some((item) => ids.has(item.nodeId)))
+        )
+          return;
+      }
+    }
+    if (source.text !== sourceText(owner, projection.ignored)) return;
     const offset = offsetAt(owner, leaf, 0, projection.ignored);
-    return { leaf, source, offset, from: range.startOffset, to: range.endOffset };
+    return { leaf, owner, paragraph, source, offset, from: range.startOffset, to: range.endOffset };
   }
   type LocalRange = NonNullable<ReturnType<typeof localRange>>;
   function commitLocalText(target: LocalRange, text: string, alreadyInView = false): boolean {
-    const { leaf, source, offset, from, to } = target;
-    if (!leaf.isConnected || /[\r\n\t]/u.test(text)) return false;
-    const script = leaf.parentElement?.closest<HTMLElement>("[data-word-script]")?.dataset.wordScript;
-    if (script === "ascii" || script === "eastAsia" || script === "hAnsi" || script === "cs") {
-      if ([...text].some(character => wordScriptRole(character, script) !== script)) return false;
-    }
+    const { leaf, owner, paragraph, source, offset, from, to } = target;
+    if (!leaf.isConnected || !paragraph.isConnected || /[\r\n\t]/u.test(text)) return false;
+    const rawScript = leaf.parentElement?.closest<HTMLElement>("[data-word-script]")?.dataset.wordScript;
+    const script = rawScript ?? (leaf.parentElement?.closest<HTMLElement>("[data-word-run]") ? "ascii" : undefined);
+    const scriptMismatch =
+      (script === "ascii" || script === "eastAsia" || script === "hAnsi" || script === "cs") &&
+      [...text].some((character) => wordScriptRole(character, script) !== script);
     const start = offset + from, end = offset + to;
     const expectedText = source.text.slice(start, end);
     if (expectedText === text) return false;
     const snapshot = session.snapshot();
     if (revision !== snapshot.manifest.revision || source.text !== session.getNode(source.nodeId)?.text)
       return false;
+    let opNodeId = source.nodeId;
+    let opStart = start;
+    let opEnd = end;
+    if (
+      scriptMismatch &&
+      from === to &&
+      text.length > 0 &&
+      (start === 0 || start === source.text.length) &&
+      owner.tagName === "SPAN" &&
+      owner.hasAttribute("data-word-script") &&
+      !owner.hasAttribute("data-word-run") &&
+      Object.entries(source.attributes).every(
+        ([k, v]) =>
+          k === "data-node-id" ||
+          k === "data-word-script" ||
+          (k === "style" && /^font-family\s*:\s*[^;]+;?\s*$/i.test(v.trim())),
+      )
+    ) {
+      const parentOwner = owner.parentElement?.closest<HTMLElement>("[data-node-id]");
+      const parentSource =
+        parentOwner && parentOwner !== owner && paragraph.contains(parentOwner)
+          ? session.getNode(parentOwner.dataset.nodeId!)
+          : undefined;
+      if (parentSource) {
+        const parentRawScript = parentOwner!.closest<HTMLElement>("[data-word-script]")?.dataset.wordScript;
+        const parentScript =
+          parentRawScript ?? (parentOwner!.closest<HTMLElement>("[data-word-run]") ? "ascii" : undefined);
+        if (
+          (parentScript === "ascii" ||
+            parentScript === "eastAsia" ||
+            parentScript === "hAnsi" ||
+            parentScript === "cs") &&
+          [...text].every((character) => wordScriptRole(character, parentScript) === parentScript)
+        ) {
+          const parentViewText = sourceText(parentOwner!, projection.ignored);
+          const expectedLen = parentSource.text.length + (alreadyInView ? text.length : 0);
+          if (parentViewText.length === expectedLen) {
+            const parentOffset = offsetAt(parentOwner!, leaf, from, projection.ignored);
+            if (parentOffset >= 0 && parentOffset <= parentSource.text.length) {
+              opNodeId = parentSource.nodeId;
+              opStart = parentOffset;
+              opEnd = parentOffset;
+            }
+          }
+        }
+      }
+    }
+    const beforeHeight = pendingLocalHeights.get(paragraph) ?? paragraph.getBoundingClientRect().height;
+    const paragraphId = paragraph.dataset.nodeId!;
     let candidate: ReturnType<typeof session.prepare> | undefined;
     try {
       candidate = session.prepare({
         protocolVersion: 1, documentId: snapshot.manifest.documentId, baseRevision: revision,
-        operations: [{ op: "replaceText", nodeId: source.nodeId, from: start, to: end, expectedText, text }],
+        operations: [{ op: "replaceText", nodeId: opNodeId, from: opStart, to: opEnd, expectedText, text }],
       });
       const next = candidate.model.getNode(source.nodeId);
-      if (!next || next.childNodeIds.length || candidate.preview.metadata !== snapshot.metadata) {
+      // Fast same-script leaf / direct-text edit: zero DOM rebuild, O(1) text leaf update.
+      if (!scriptMismatch && next && next.childNodeIds.length === source.childNodeIds.length && candidate.preview.metadata === snapshot.metadata) {
+        committing = true;
+        const result = session.commit(candidate);
+        revision = result.revision;
+        if (!alreadyInView) leaf.replaceData(from, to - from, text);
+        select(leaf, from + text.length);
+        savedSelection = bookmark(root!, projection.ignored);
+        error.hidden = true;
+        scheduleReflow(paragraph, beforeHeight);
+        return true;
+      }
+      // Fast mixed-script single-paragraph edit (e.g. typing Chinese inside an ASCII run
+      // or mixed Chinese+digits): commit atomic replaceText and patch ONLY this paragraph
+      // in place instead of tearing down and re-paginating the entire document.
+      const prevMeta = snapshot.metadata, nextMeta = candidate.preview.metadata;
+      const metaUnchanged =
+        nextMeta === prevMeta ||
+        ((nextMeta.sections?.length ?? 0) === (prevMeta.sections?.length ?? 0) &&
+          (nextMeta.word?.tables.length ?? 0) === (prevMeta.word?.tables.length ?? 0) &&
+          (nextMeta.word?.fields.length ?? 0) === (prevMeta.word?.fields.length ?? 0) &&
+          (nextMeta.word?.revisions.length ?? 0) === (prevMeta.word?.revisions.length ?? 0));
+      const nextParagraph = metaUnchanged ? candidate.model.getNode(paragraphId) : undefined;
+      if (
+        !nextParagraph ||
+        paragraph.querySelector(
+          '.sdk-number-marker,[data-word-drawing],[data-word-field],[data-word-equation],[data-word-note-reference],[data-word-tab],[data-word-reset-text="true"],[data-word-current-format="true"],[data-word-run-overlay="true"],[data-word-ruby]',
+        )
+      ) {
         session.discard(candidate);
         return false;
       }
+      const hadGap = Boolean(paragraph.querySelector(".sdk-page-gap"));
+      const parsedParagraph = new DOMParser().parseFromString(nextParagraph.html, "text/html").body.firstElementChild as HTMLElement | null;
+      if (!parsedParagraph) {
+        session.discard(candidate);
+        return false;
+      }
+      const paraOffsetBefore = offsetAt(paragraph, leaf, from, projection.ignored);
       committing = true;
       const result = session.commit(candidate);
       revision = result.revision;
-      if (!alreadyInView) leaf.replaceData(from, to - from, text);
-      select(leaf, from + text.length);
+      const imported = frame!.importNode(parsedParagraph, true) as HTMLElement;
+      paragraph.replaceChildren(...imported.childNodes);
+      preview.composeParagraph?.(paragraph, parsedParagraph, viewModel());
+      projection.capture(paragraph, parsedParagraph);
+      const targetCaretOffset = paraOffsetBefore + text.length;
+      const [caretNode, caretOff] = caretAt(paragraph, targetCaretOffset, projection.ignored);
+      select(caretNode, caretOff);
       savedSelection = bookmark(root!, projection.ignored);
       error.hidden = true;
-      scheduleReflow();
+      pendingParagraphPatch = true;
+      scheduleReflow(paragraph, hadGap ? -1 : beforeHeight);
+      return true;
+    } catch (reason) {
+      if (candidate) {
+        try { session.discard(candidate); } catch { /* The candidate may have been consumed. */ }
+      }
+      refresh();
+      report(reason);
+      return true;
+    } finally {
+      committing = false;
+    }
+  }
+  const protectedLocalSelector =
+    "ins,del,img,[data-word-field],[data-word-field-end],[data-word-content-control],[data-word-native-object],[data-word-drawing],[data-word-equation],[data-word-note-reference],[data-word-bookmark],[data-word-move-range]";
+  function simpleLocalBlock(range: Range): HTMLElement | undefined {
+    if (!root || activeStoryId || revisionDisplay !== "all" || showMarks || wordMetadata().word?.trackChanges) return;
+    const startParent =
+      range.startContainer.nodeType === 1 ? (range.startContainer as Element) : range.startContainer.parentElement;
+    const endParent =
+      range.endContainer.nodeType === 1 ? (range.endContainer as Element) : range.endContainer.parentElement;
+    const startBlock = startParent?.closest<HTMLElement>(blockSelector);
+    const endBlock = endParent?.closest<HTMLElement>(blockSelector);
+    if (!startBlock || startBlock !== endBlock || startBlock === root || !startBlock.matches("p,h1,h2,h3,h4,h5,h6")) return;
+    const blockId = startBlock.dataset.nodeId;
+    if (!blockId || !session.getNode(blockId)) return;
+    if (startBlock.closest("del,ins,[data-word-drawing],[data-word-field],[data-word-equation],[data-word-content-control],[data-word-native-object]"))
+      return;
+    if (startBlock.querySelector(protectedLocalSelector)) return;
+    const ids = new Set<string>([blockId]);
+    for (const desc of startBlock.querySelectorAll<HTMLElement>("[data-node-id]")) {
+      if (desc.dataset.nodeId) ids.add(desc.dataset.nodeId);
+    }
+    const snapshot = session.snapshot();
+    for (const annotation of snapshot.annotations) {
+      const anchor = annotation.anchor;
+      if (
+        ("nodeId" in anchor && ids.has(anchor.nodeId)) ||
+        (anchor.kind === "text-set" && anchor.ranges.some((item) => ids.has(item.nodeId)))
+      )
+        return;
+    }
+    const word = snapshot.metadata.word;
+    if (word) {
+      if (word.fields.some((f) => ids.has(f.nodeId) || (f.endNodeId !== undefined && ids.has(f.endNodeId)) || (f.resultNodeIds?.some((id) => ids.has(id)) ?? false))) return;
+      if (word.revisions.some((r) => ids.has(r.nodeId))) return;
+      if (word.bookmarks.some((b) => ids.has(b.startNodeId) || ids.has(b.endNodeId))) return;
+      if (word.controls?.some((c) => ids.has(c.nodeId))) return;
+    }
+    return startBlock;
+  }
+  function filterNormalizedProofs(serialized: HTMLElement, edits: readonly ReconciledTextEdit[]): ReconciledTextEdit[] {
+    const values = new Map<string, string>();
+    for (const edit of edits) {
+      const previous = values.get(edit.nodeId) ?? session.getNode(edit.nodeId)?.text;
+      if (previous === undefined) continue;
+      values.set(edit.nodeId, previous.slice(0, edit.from) + edit.text + previous.slice(edit.to));
+    }
+    const changed = new Set(
+      [...values]
+        .filter(([id, value]) => {
+          const node =
+            id === serialized.dataset.nodeId
+              ? serialized
+              : serialized.querySelector('[data-node-id="' + CSS.escape(id) + '"]');
+          return node && sourceText(node, () => false) !== value;
+        })
+        .map(([id]) => id),
+    );
+    return edits.filter((edit) => !changed.has(edit.nodeId));
+  }
+  function commitLocalBlockReconcile(
+    block: HTMLElement,
+    step: InputStep,
+    beforeHeight: number,
+  ): boolean {
+    if (!root || !frame || !block.isConnected) return false;
+    const blockId = block.dataset.nodeId!;
+    const snapshot = session.snapshot();
+    if (revision !== snapshot.manifest.revision) return false;
+    const hadGap = Boolean(block.querySelector(".sdk-page-gap"));
+    const selected = frame.getSelection();
+    const caretOffset =
+      selected?.anchorNode && block.contains(selected.anchorNode)
+        ? offsetAt(block, selected.anchorNode, selected.anchorOffset, projection.ignored)
+        : sourceText(block, projection.ignored).length;
+    const serialized = projection.serialize(block);
+    const rawEdits = inputProofs(block, step, projection.ignored).filter((edit) => Boolean(session.getNode(edit.nodeId)));
+    const textEdits = filterNormalizedProofs(serialized, rawEdits);
+    let candidate: ReturnType<typeof session.prepare> | undefined;
+    try {
+      candidate = session.prepare({
+        protocolVersion: 1,
+        documentId: snapshot.manifest.documentId,
+        baseRevision: revision,
+        operations: [{ op: "reconcileFragment", nodeId: blockId, html: serialized.innerHTML, textEdits }],
+      });
+      const nextBlock = candidate.model.getNode(blockId);
+      const parsed = nextBlock
+        ? (new DOMParser().parseFromString(nextBlock.html, "text/html").body.firstElementChild as HTMLElement | null)
+        : null;
+      committing = true;
+      const result = session.commit(candidate);
+      revision = result.revision;
+      error.hidden = true;
+      compositionRevision = undefined;
+      if (parsed && preview.reflow) {
+        const imported = frame.importNode(parsed, true) as HTMLElement;
+        block.replaceChildren(...imported.childNodes);
+        preview.composeParagraph?.(block, parsed, viewModel());
+        projection.capture(block, parsed);
+        const [caretNode, caretOff] = caretAt(block, caretOffset, projection.ignored);
+        select(caretNode, caretOff);
+        savedSelection = bookmark(root, projection.ignored);
+        pendingParagraphPatch = true;
+        scheduleReflow(block, hadGap ? -1 : beforeHeight);
+      } else {
+        refresh({ anchor: { nodeId: blockId, path: [], offset: caretOffset }, focus: { nodeId: blockId, path: [], offset: caretOffset } });
+      }
+      return true;
+    } catch (reason) {
+      if (candidate) {
+        try { session.discard(candidate); } catch { /* The candidate may have been consumed. */ }
+      }
+      refresh();
+      report(reason);
+      return true;
+    } finally {
+      committing = false;
+    }
+  }
+  function commitLocalBlockMutation(range: Range, action: () => void): boolean {
+    if (!root || composing || disposed || proofs.length) return false;
+    const block = simpleLocalBlock(range);
+    if (!block) return false;
+    const beforeHeight = pendingLocalHeights.get(block) ?? block.getBoundingClientRect().height;
+    const step = inputStep(block, range, projection.ignored);
+    try {
+      action();
+      return commitLocalBlockReconcile(block, step, beforeHeight);
+    } catch (reason) {
+      refresh();
+      report(reason);
+      return true;
+    }
+  }
+  function commitLocalParagraphBreak(range: Range): boolean {
+    if (!root || !frame || composing || disposed || proofs.length) return false;
+    const block = simpleLocalBlock(range);
+    if (!block) return false;
+    // Empty list item exit modifies block's own attributes (numbering/margins), so use root flush.
+    if (block.dataset.wordNumbering && !sourceText(block, projection.ignored).trim()) return false;
+    const blockId = block.dataset.nodeId!;
+    const snapshot = session.snapshot();
+    if (revision !== snapshot.manifest.revision) return false;
+    const baseNode = session.getNode(blockId);
+    const parentNodeId = baseNode?.parentNodeId;
+    if (!baseNode || !parentNodeId) return false;
+    const hasNumbering = Boolean(block.dataset.wordNumbering);
+    const beforeSerializedHtml = projection.serialize(block).innerHTML;
+    const step = inputStep(block, range, projection.ignored);
+    const beforeBlockLen = sourceText(block, projection.ignored).length;
+    const moved: InputStep = { ...step, to: Math.max(step.to, beforeBlockLen) };
+    let candidate: ReturnType<typeof session.prepare> | undefined;
+    try {
+      paragraphBreak(range);
+      const next = block.nextElementSibling as HTMLElement | null;
+      if (!next || next.dataset.nodeId) {
+        refresh();
+        return false;
+      }
+      const serializedBlock = projection.serialize(block);
+      const serializedNext = projection.serialize(next);
+      // Strip any cloned source node identities in the newly inserted paragraph so core allocates fresh IDs.
+      serializedNext.removeAttribute("data-node-id");
+      for (const el of serializedNext.querySelectorAll("[data-node-id]")) el.removeAttribute("data-node-id");
+      const sampleRun = serializedBlock.querySelector('[data-word-run="true"]');
+      if (sampleRun && !serializedNext.querySelector("[data-word-run]")) {
+        const wrapper = document.createElement("span");
+        for (const name of ["data-word-run", "class", "style"]) {
+          const attribute = sampleRun.getAttribute(name);
+          if (attribute) wrapper.setAttribute(name, attribute);
+        }
+        const word = snapshot.metadata.word;
+        const style = word?.styles.find((item) => item.styleId === serializedBlock.getAttribute("data-word-style"));
+        const following = word?.styles.find((item) => item.styleId === style?.nextStyleId && item.kind === "paragraph");
+        if (following) {
+          if (style?.runCssClass) wrapper.classList.remove(style.runCssClass);
+          if (following.runCssClass) wrapper.classList.add(following.runCssClass);
+        }
+        wrapper.append(...serializedNext.childNodes);
+        serializedNext.append(wrapper);
+      }
+      const blockChanged = serializedBlock.innerHTML !== beforeSerializedHtml;
+      const operations: DocumentOperation[] = [];
+      if (blockChanged) {
+        const rawEdits = inputProofs(block, moved, projection.ignored).filter((edit) => Boolean(session.getNode(edit.nodeId)));
+        const textEdits = filterNormalizedProofs(serializedBlock, rawEdits);
+        operations.push({ op: "reconcileFragment", nodeId: blockId, html: serializedBlock.innerHTML, textEdits });
+      }
+      operations.push({ op: "insertFragment", nodeId: blockId, position: "after", html: serializedNext.outerHTML });
+      candidate = session.prepare({
+        protocolVersion: 1,
+        documentId: snapshot.manifest.documentId,
+        baseRevision: revision,
+        operations,
+      });
+      const parentAfter = candidate.model.getNode(parentNodeId);
+      const blockIdx = parentAfter ? parentAfter.childNodeIds.indexOf(blockId) : -1;
+      const nextId = blockIdx >= 0 ? parentAfter!.childNodeIds[blockIdx + 1] : undefined;
+      const blockNode = candidate.model.getNode(blockId);
+      const nextNode = nextId ? candidate.model.getNode(nextId) : undefined;
+      committing = true;
+      const result = session.commit(candidate);
+      revision = result.revision;
+      error.hidden = true;
+      compositionRevision = undefined;
+      const canPatchInPlace =
+        !hasNumbering &&
+        !next.dataset.wordNumbering &&
+        Boolean(blockNode && nextNode && preview.reflow);
+      if (canPatchInPlace) {
+        const parsedNext = new DOMParser().parseFromString(nextNode!.html, "text/html").body.firstElementChild as HTMLElement | null;
+        const parsedBlock = blockChanged
+          ? (new DOMParser().parseFromString(blockNode!.html, "text/html").body.firstElementChild as HTMLElement | null)
+          : null;
+        if (parsedNext) {
+          const nextModel = viewModel();
+          if (parsedBlock) {
+            const importedBlock = frame.importNode(parsedBlock, true) as HTMLElement;
+            block.replaceChildren(...importedBlock.childNodes);
+            preview.composeParagraph?.(block, parsedBlock, nextModel);
+            projection.capture(block, parsedBlock);
+          }
+          const importedNext = frame.importNode(parsedNext, true) as HTMLElement;
+          next.replaceWith(importedNext);
+          preview.composeParagraph?.(importedNext, parsedNext, nextModel);
+          projection.capture(importedNext, parsedNext);
+          select(...caretAt(importedNext, 0, projection.ignored));
+          savedSelection = bookmark(root, projection.ignored);
+          pendingParagraphPatch = true;
+          scheduleReflow(importedNext, 0);
+          return true;
+        }
+      }
+      refresh(
+        nextId
+          ? { anchor: { nodeId: nextId, path: [], offset: 0 }, focus: { nodeId: nextId, path: [], offset: 0 } }
+          : bookmark(root, projection.ignored),
+      );
       return true;
     } catch (reason) {
       if (candidate) {
@@ -4463,6 +4879,8 @@ export function mountDocumentTextEditor(
         report(reason);
         return;
       }
+      if (!event.shiftKey && commitLocalParagraphBreak(range)) return;
+      if (event.shiftKey && commitLocalBlockMutation(range, () => lineBreak(range))) return;
       mutate(
         range,
         () => (event.shiftKey ? lineBreak(range) : paragraphBreak(range)),
@@ -4570,6 +4988,14 @@ export function mountDocumentTextEditor(
           localComposition.outside = true;
         return;
       }
+      if (localBlockComposition) {
+        if (
+          !localBlockComposition.block.contains(range.startContainer) ||
+          !localBlockComposition.block.contains(range.endContainer)
+        )
+          localBlockComposition.outside = true;
+        return;
+      }
       pending = inputStep(root, range, projection.ignored);
       wholeStoryReplacement ||=
         pending.from === 0 &&
@@ -4590,7 +5016,7 @@ export function mountDocumentTextEditor(
     if (["insertText", "insertReplacementText"].includes(event.inputType)) {
       const local = localRange(range);
       if (local && commitLocalText(local, event.data ?? "")) return;
-      mutate(range, () => {
+      const insertAction = () => {
         let content: Node = frame!.createTextNode(event.data ?? "");
         if (typingStyles.size) {
           const span = frame!.createElement("span");
@@ -4599,22 +5025,26 @@ export function mountDocumentTextEditor(
           content = span;
         }
         insert(range!, content);
-      });
+      };
+      if (commitLocalBlockMutation(range, insertAction)) return;
+      mutate(range, insertAction);
     } else if (event.inputType.startsWith("delete")) {
       if (range.collapsed) range = deletionRange(range, event.inputType);
       const local = localRange(range);
       if (local && commitLocalText(local, "")) return;
-      mutate(range, () => {
+      const deleteAction = () => {
         deleteRange(range!);
         select(range!.startContainer, range!.startOffset);
-      });
-    } else if (["insertParagraph", "insertLineBreak"].includes(event.inputType))
-      mutate(
-        range,
-        () => (event.inputType === "insertParagraph" ? paragraphBreak(range!) : lineBreak(range!)),
-        event.inputType === "insertParagraph",
-      );
-    else
+      };
+      if (commitLocalBlockMutation(range, deleteAction)) return;
+      mutate(range, deleteAction);
+    } else if (event.inputType === "insertParagraph") {
+      if (commitLocalParagraphBreak(range)) return;
+      mutate(range, () => paragraphBreak(range!), true);
+    } else if (event.inputType === "insertLineBreak") {
+      if (commitLocalBlockMutation(range, () => lineBreak(range!))) return;
+      mutate(range, () => lineBreak(range!), false);
+    } else
       report(new DocumentError("UnsupportedFeature", "当前不支持此输入操作：" + event.inputType));
   }
   function updateMarks(): void {
@@ -4979,10 +5409,28 @@ export function mountDocumentTextEditor(
             if (records.some(record => record.type !== "characterData" || record.target !== target.leaf) && localComposition)
               localComposition.outside = true;
           });
-          observer.observe(root!, { subtree: true, childList: true, characterData: true });
+          observer.observe(target.paragraph, { subtree: true, childList: true, characterData: true });
           localComposition = { target, observer, value: target.leaf.data, outside: false };
+        } else {
+          const block = !typingStyles.size && !proofs.length && selected ? simpleLocalBlock(selected) : undefined;
+          if (block && selected) {
+            const beforeHeight = pendingLocalHeights.get(block) ?? block.getBoundingClientRect().height;
+            const observer = new MutationObserver(records => {
+              if (records.some(record => !block.contains(record.target)) && localBlockComposition)
+                localBlockComposition.outside = true;
+            });
+            if (block.parentElement) observer.observe(block.parentElement, { childList: true });
+            localBlockComposition = {
+              block,
+              beforeHeight,
+              step: inputStep(block, selected, projection.ignored),
+              observer,
+              outside: false,
+            };
+          } else {
+            notifyFormat();
+          }
         }
-        notifyFormat();
       },
       { signal: viewControls.signal },
     );
@@ -5000,11 +5448,37 @@ export function mountDocumentTextEditor(
             local.observer.disconnect();
             const { target, value } = local;
             const current = target.leaf.data, tail = value.slice(target.to);
-            if (!local.outside && !unexpected && current.startsWith(value.slice(0, target.from)) &&
-              current.endsWith(tail) && target.from + tail.length <= current.length &&
+            if (
+              !local.outside &&
+              !unexpected &&
+              current.startsWith(value.slice(0, target.from)) &&
+              current.endsWith(tail) &&
+              target.from + tail.length <= current.length &&
+              revision === session.snapshot().manifest.revision
+            ) {
+              const committed = current.slice(target.from, current.length - tail.length);
+              if (committed === value.slice(target.from, target.to)) {
+                compositionRevision = undefined;
+                return;
+              }
+              if (commitLocalText(target, committed, true)) {
+                compositionRevision = undefined;
+                return;
+              }
+            }
+          }
+          const localBlock = localBlockComposition;
+          localBlockComposition = undefined;
+          if (localBlock) {
+            const unexpected = localBlock.observer.takeRecords().some(record => !localBlock.block.contains(record.target));
+            localBlock.observer.disconnect();
+            if (
+              !localBlock.outside &&
+              !unexpected &&
+              localBlock.block.isConnected &&
               revision === session.snapshot().manifest.revision &&
-              commitLocalText(target, current.slice(target.from, current.length - tail.length), true)) {
-              compositionRevision = undefined;
+              commitLocalBlockReconcile(localBlock.block, localBlock.step, localBlock.beforeHeight)
+            ) {
               return;
             }
           }
@@ -5103,9 +5577,10 @@ export function mountDocumentTextEditor(
       frame.addEventListener(
         "selectionchange",
         () => {
+          if (composing || committing) return;
           if (root) {
             const next = bookmark(root, projection.ignored);
-            if (!composing && typingAnchor && next && JSON.stringify(next) !== typingAnchor) {
+            if (typingAnchor && next && JSON.stringify(next) !== typingAnchor) {
               typingStyles.clear();
               typingAnchor = undefined;
             }
@@ -5125,7 +5600,7 @@ export function mountDocumentTextEditor(
     ready,
     async settled() {
       await ready;
-      flushLayout();
+      flushLayout(true);
       const result = await preview.settled();
       resizePlane();
       return result;
@@ -5135,7 +5610,7 @@ export function mountDocumentTextEditor(
     fitPage,
     async goToPage(page) {
       await ready;
-      flushLayout();
+      flushLayout(true);
       const report = await preview.settled();
       resizePlane();
       scrollToWordPage(stage, preview.element, report, page, zoom);
@@ -5150,7 +5625,7 @@ export function mountDocumentTextEditor(
       }
     },
     printDocument() {
-      flushLayout();
+      flushLayout(true);
       return preview.printDocument();
     },
     editStory,
@@ -5229,6 +5704,7 @@ export function mountDocumentTextEditor(
       disposed = true;
       if (reflowTimer !== undefined) document.defaultView!.clearTimeout(reflowTimer);
       localComposition?.observer.disconnect();
+      localBlockComposition?.observer.disconnect();
       geometryObserver.disconnect();
       unsubscribe();
       controls.abort();

@@ -840,3 +840,190 @@ test('Excel workspace opens its native modal above hidden SDK panels and formula
   await expect(page.locator('.office-app')).toHaveAttribute('data-revision', '2');
   const footer = (await page.locator('.doffi-office-statusbar').boundingBox())!; expect(footer.y + footer.height).toBeLessThanOrEqual(1001);
 });
+
+test('Word editing commits mixed-script and Chinese IME input accurately with undo and DOCX round-trip', async ({ page, browserName }, info) => {
+  const errors: string[] = [];
+  page.on('pageerror', (err) => errors.push(String(err)));
+  const bytes = mutateDocx('01-text-numbering.docx', {
+    'word/document.xml': (source) => nativeBody(
+      source,
+      '<w:p><w:r><w:t>第1段。测试中文排版。</w:t></w:r></w:p>' +
+      '<w:p><w:bookmarkStart w:id="0" w:name="_GoBack"/><w:bookmarkEnd w:id="0"/><w:r><w:t>第二段保留书签。</w:t></w:r></w:p>',
+    ),
+  });
+  await page.addInitScript(() => localStorage.setItem('doffi:editing', 'edit'));
+  await page.goto('/');
+  await page.getByLabel('打开文件', { exact: true }).setInputFiles({
+    name: 'ime-mixed-script.docx',
+    mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    buffer: Buffer.from(bytes),
+  });
+  const frame = page.frameLocator('iframe[title="正文编辑"]');
+  const firstPara = frame.locator('article p[data-node-id]').first();
+  await expect(firstPara).toBeVisible();
+  await firstPara.click({ position: { x: 40, y: 10 } });
+  // Type ASCII into a Chinese run (mixed-script single-paragraph patch), then commit two Chinese IME phrases.
+  await page.keyboard.type('XYZ');
+  await expect(firstPara).toContainText('XYZ');
+  if (browserName === 'chromium') {
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Input.imeSetComposition', { text: 'nihao', selectionStart: 5, selectionEnd: 5 });
+    await cdp.send('Input.insertText', { text: '你好世界' });
+    await cdp.send('Input.imeSetComposition', { text: 'liuchang', selectionStart: 8, selectionEnd: 8 });
+    await cdp.send('Input.insertText', { text: '流畅输入' });
+    await cdp.detach();
+  } else {
+    await page.keyboard.insertText('你好世界');
+    await page.keyboard.insertText('流畅输入');
+  }
+  await expect(firstPara).toContainText('XYZ');
+  await expect(firstPara).toContainText('你好世界');
+  await expect(firstPara).toContainText('流畅输入');
+  await expect(page.getByRole('alert')).toHaveCount(0);
+
+  // Undo the second Chinese phrase and verify exact rollback, then redo.
+  await page.getByRole('button', { name: '撤销', exact: true }).click();
+  await expect(firstPara).not.toContainText('流畅输入');
+  await expect(firstPara).toContainText('你好世界');
+  await page.getByRole('button', { name: '重做', exact: true }).click();
+  await expect(firstPara).toContainText('流畅输入');
+
+  // Export to DOCX and reopen to verify persisted mixed-script Chinese+English text.
+  await page.getByRole('button', { name: '文件菜单', exact: true }).click();
+  await page.getByRole('menuitem', { name: '文件和导出…', exact: true }).click();
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: '导出 DOCX', exact: true }).click();
+  const outPath = info.outputPath('ime-mixed-roundtrip.docx');
+  await (await download).saveAs(outPath);
+  await page.getByLabel('打开文件', { exact: true }).filter({ visible: false }).setInputFiles(outPath);
+  await expect(page.getByRole('heading', { name: 'ime-mixed-roundtrip.docx', exact: true })).toBeVisible();
+  await expect(frame.locator('article p[data-node-id]').first()).toContainText('你好世界');
+  await expect(frame.locator('article p[data-node-id]').first()).toContainText('流畅输入');
+  await expect(frame.locator('article p[data-node-id]').first()).toContainText('XYZ');
+  expect(errors).toEqual([]);
+});
+
+test('Word mixed Chinese/English input and Enter preserve paragraph font, line-height and flat script nesting', async ({ page, browserName }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (err) => errors.push(String(err)));
+  const bytes = mutateDocx('01-text-numbering.docx', {
+    'word/document.xml': (source) => nativeBody(
+      source,
+      '<w:p><w:pPr><w:spacing w:line="348" w:lineRule="auto"/><w:ind w:firstLine="480"/></w:pPr>' +
+        '<w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:eastAsia="SimSun"/><w:sz w:val="24"/></w:rPr>' +
+        '<w:t>本项目围绕大模型本地化部署建设国产化算力底座。</w:t></w:r></w:p>' +
+      '<w:p><w:pPr><w:spacing w:line="348" w:lineRule="auto"/><w:rPr><w:rFonts w:ascii="Times New Roman" w:eastAsia="SimHei"/><w:b/><w:sz w:val="28"/></w:rPr></w:pPr>' +
+        '<w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:eastAsia="SimSun"/><w:sz w:val="24"/></w:rPr>' +
+        '<w:t>含段落标记字体的正文段落测试。</w:t></w:r></w:p>',
+    ),
+  });
+  await page.addInitScript(() => localStorage.setItem('doffi:editing', 'edit'));
+  await page.goto('/');
+  await page.getByLabel('打开文件', { exact: true }).setInputFiles({
+    name: 'mixed-style-parity.docx',
+    mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    buffer: Buffer.from(bytes),
+  });
+  const frame = page.frameLocator('iframe[title="正文编辑"]');
+  const firstPara = frame.locator('article p[data-node-id]').first();
+  await expect(firstPara).toBeVisible();
+
+  const readStyle = async (loc: ReturnType<typeof frame.locator>) =>
+    loc.evaluate((el) => {
+      const p = el as HTMLElement;
+      const cs = getComputedStyle(p);
+      let cjk: { fontFamily: string; fontSize: string; lineHeight: string } | null = null;
+      let maxScriptDepth = 0;
+      const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (!node.textContent) continue;
+        let depth = 0;
+        for (let cur = node.parentElement; cur && cur !== p; cur = cur.parentElement) {
+          if (cur.hasAttribute('data-word-script') && !cur.hasAttribute('data-sdk-word-script-view')) depth++;
+        }
+        if (depth > maxScriptDepth) maxScriptDepth = depth;
+        if (!cjk && /[\u4e00-\u9fff]/.test(node.textContent)) {
+          const rcs = getComputedStyle(node.parentElement!);
+          cjk = { fontFamily: rcs.fontFamily, fontSize: rcs.fontSize, lineHeight: rcs.lineHeight };
+        }
+      }
+      return {
+        fontFamily: cs.fontFamily,
+        fontSize: cs.fontSize,
+        lineHeight: cs.lineHeight,
+        textIndent: cs.textIndent,
+        cjk,
+        maxScriptDepth,
+      };
+    });
+
+  const beforeFirst = await readStyle(firstPara);
+  expect(beforeFirst.cjk).not.toBeNull();
+
+  await firstPara.click({ position: { x: 60, y: 12 } });
+  const commitCjk = async (pinyin: string, text: string) => {
+    if (browserName === 'chromium') {
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send('Input.imeSetComposition', { text: pinyin, selectionStart: pinyin.length, selectionEnd: pinyin.length });
+      await cdp.send('Input.insertText', { text });
+      await cdp.detach();
+    } else {
+      await page.keyboard.insertText(text);
+    }
+  };
+
+  // Repeatedly alternate English and Chinese to verify zero style drift and bounded script nesting.
+  await page.keyboard.type('GPU');
+  await commitCjk('suanli', '算力');
+  await page.keyboard.type('25G');
+  await commitCjk('jiaohuanji', '交换机');
+  await page.keyboard.type('DeepSeek');
+  await commitCjk('manxueban', '满血版');
+
+  // Verify immediately after local paragraph composition (before idle reflow)
+  const afterImmediate = await readStyle(firstPara);
+  expect(afterImmediate.fontFamily).toBe(beforeFirst.fontFamily);
+  expect(afterImmediate.fontSize).toBe(beforeFirst.fontSize);
+  expect(afterImmediate.lineHeight).toBe(beforeFirst.lineHeight);
+  expect(afterImmediate.textIndent).toBe(beforeFirst.textIndent);
+  expect(afterImmediate.cjk).toEqual(beforeFirst.cjk);
+  expect(afterImmediate.maxScriptDepth).toBeLessThanOrEqual(2);
+
+  // Press Enter and enter mixed Chinese/English on the new paragraph.
+  await page.keyboard.press('Enter');
+  await commitCjk('xinduan', '新段');
+  await page.keyboard.type('ABC');
+  await commitCjk('ceshi', '测试');
+
+  // Wait past idle reflow debounce and verify style parity on both original and newly split paragraph.
+  await page.waitForTimeout(450);
+  const afterIdle = await readStyle(firstPara);
+  expect(afterIdle.fontFamily).toBe(beforeFirst.fontFamily);
+  expect(afterIdle.fontSize).toBe(beforeFirst.fontSize);
+  expect(afterIdle.lineHeight).toBe(beforeFirst.lineHeight);
+  expect(afterIdle.cjk).toEqual(beforeFirst.cjk);
+  expect(afterIdle.maxScriptDepth).toBeLessThanOrEqual(2);
+
+  const secondPara = frame.locator('article p[data-node-id]').nth(1);
+  await expect(secondPara).toContainText('新段');
+  await expect(secondPara).toContainText('ABC');
+  await expect(secondPara).toContainText('测试');
+  const secondStyle = await readStyle(secondPara);
+  expect(secondStyle.cjk).toEqual(beforeFirst.cjk);
+
+  // Also verify paragraph with distinct paragraph-mark font preserves style across mixed-script edits.
+  const markPara = frame.locator('article p[data-node-id]').nth(2);
+  const beforeMark = await readStyle(markPara);
+  await markPara.click({ position: { x: 40, y: 12 } });
+  await page.keyboard.type('AI');
+  await commitCjk('moxing', '模型');
+  await page.waitForTimeout(450);
+  const afterMark = await readStyle(markPara);
+  expect(afterMark.fontFamily).toBe(beforeMark.fontFamily);
+  expect(afterMark.fontSize).toBe(beforeMark.fontSize);
+  expect(afterMark.lineHeight).toBe(beforeMark.lineHeight);
+  expect(afterMark.cjk).toEqual(beforeMark.cjk);
+
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  expect(errors).toEqual([]);
+});

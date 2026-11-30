@@ -97,14 +97,18 @@ export function assetDigest(bytes: Uint8Array): string {
   return bytesToHex(sha256(bytes));
 }
 
-export function validateAsset(asset: DeepReadonly<AssetDescriptor>, bytes: Uint8Array): void {
-  if (assetDigest(bytes) !== asset.sha256)
-    invalid("A package resource does not match its declared SHA-256 digest.");
+export function validateAssetFormat(asset: DeepReadonly<AssetDescriptor>, bytes: Uint8Array): void {
   if (
     ["image/png", "image/jpeg", "image/webp"].includes(asset.mimeType) &&
     imageMimeType(bytes) !== asset.mimeType
   )
     invalid("An image does not match its declared raster format.");
+}
+
+export function validateAsset(asset: DeepReadonly<AssetDescriptor>, bytes: Uint8Array): void {
+  if (assetDigest(bytes) !== asset.sha256)
+    invalid("A package resource does not match its declared SHA-256 digest.");
+  validateAssetFormat(asset, bytes);
 }
 
 export function validateAssets(

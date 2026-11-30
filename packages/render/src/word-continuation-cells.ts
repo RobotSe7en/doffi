@@ -1,12 +1,8 @@
 import { wordRowExceptionBounds, wordRowGeometryProperties } from "./word-row-exceptions.js";
-import {
-  SourceStyleResolver,
-  DEFAULT_DOCUMENT_READ_LIMITS,
-  DocumentError,
-  wordTableCellProperties,
-} from "@doffi/core";
-import type { ContentDocumentModel, SourceStyleNode } from "@doffi/core";
+import { DocumentError, wordTableCellProperties } from "@doffi/core";
+import type { ContentDocumentModel } from "@doffi/core";
 import type { RenderLimits } from "./contracts.js";
+import { createModelNodeProjector, createModelSourceStyleResolver } from "./source-style-probe.js";
 import { markViewNode, ownViewStyle } from "./view-nodes.js";
 import type { WordRowSpacingView } from "./word-row-spacing.js";
 
@@ -22,24 +18,9 @@ export function composeWordContinuationCells(
     word = snapshot.metadata.word,
     tables = word?.tables ?? [];
   if (!tables.length) return () => {};
-  const css = new SourceStyleResolver(
-      snapshot.styles.map((sheet) => sheet.css),
-      DEFAULT_DOCUMENT_READ_LIMITS,
-    ),
-    projected = new Map<string, SourceStyleNode>(),
-    sides = ["top", "right", "bottom", "left"] as const;
-  const project = (id: string): SourceStyleNode => {
-    let result = projected.get(id);
-    if (result) return result;
-    const node = model.getNode(id)!;
-    result = {
-      tag: node.tagName,
-      attrs: node.attributes,
-      parent: node.parentNodeId ? project(node.parentNodeId) : undefined,
-    };
-    projected.set(id, result);
-    return result;
-  };
+  const css = createModelSourceStyleResolver(model),
+    sides = ["top", "right", "bottom", "left"] as const,
+    project = createModelNodeProjector(model);
   const layers = new WeakMap<HTMLTableCellElement, HTMLElement[]>();
   return () => {
     let count = document.querySelectorAll("*").length;

@@ -70,7 +70,7 @@ import { mergeWordMovedClipboardComments } from "./session/word-content-comments
 import { validateWordCandidate } from "./session/word-interaction.js";
 import { updateWordDrawingConnectors } from "./word-drawing.js";
 import { copyContentAsset } from "./document/assets.js";
-import { contentModel, registerContentSource } from "./document/model-source.js";
+import { contentModel, contentSource, registerContentSource } from "./document/model-source.js";
 import { PresentationStyleEdit } from "./session/presentation-styles.js";
 export { DEFAULT_INTERACTION_LIMITS } from "./session/interaction.js";
 
@@ -174,7 +174,15 @@ export function createDocumentSession(
   if (document.kind === "workbook") return createWorkbookSession(document, options);
   const limits = readLimits(options.limits),
     budgets = sessionLimits(options.sessionLimits);
-  const initial = buildDocumentState(copyPackage(document.serialize(), limits), limits);
+  const existing = contentSource(document);
+  const initial =
+    existing &&
+    existing.snapshot.manifest.kind === document.kind &&
+    (Object.keys(limits) as (keyof typeof limits)[]).every(
+      (key) => existing.limits[key] <= limits[key],
+    )
+      ? existing
+      : buildDocumentState(copyPackage(document.serialize(), limits), limits);
   const boundary = createSessionLifecycle(
     initial,
     {
@@ -259,18 +267,35 @@ export function createDocumentSession(
       if (isPresentationOperation(operation)) validatePresentationTargets(base, operation);
     }
     const resources = stageResources(base, options, limits);
+    const clonePlain = <T>(value: T): T => {
+      if (value === null || typeof value !== "object") return value;
+      if (Array.isArray(value)) return value.map((item) => clonePlain(item)) as unknown as T;
+      const copy: Record<string, unknown> = {};
+      for (const [key, item] of Object.entries(value)) copy[key] = clonePlain(item);
+      return copy as T;
+    };
     const edit = new DocumentEdit(resources.state, limits, allocate);
-    let annotations = parseContract("annotations", base.snapshot.annotations);
-    const parsedMetadata = parseContract("document-metadata", base.snapshot.metadata);
+    let annotations: Annotation[] = clonePlain(base.snapshot.annotations) as Annotation[];
+    const parsedMetadata = clonePlain(base.snapshot.metadata) as ContentDocumentMetadata;
     if ("workbook" in parsedMetadata) invalid("Content operations require Word or PPT metadata.");
     const metadata: ContentDocumentMetadata = parsedMetadata;
     const files = materializeDocumentFiles(resources.state);
     const styles = new PresentationStyleEdit(files, base.snapshot.manifest.styles, limits);
-    let parsedSource = resources.state.snapshot.html, parsedEdit = resources.state.html;
+    let parsedSource = resources.state.snapshot.html, parsedEdit = resources.state.html, parsedCssNodes = 0, parsedFromVerified = false;
     const parseEdited = (): ParsedHtml => {
       const source = edit.html();
       if (source !== parsedSource) {
-        parsedEdit = parseHtml(source, resources.state.snapshot.manifest, files, limits, { nodes: 0 });
+        const hit = edit.verifiedHtml(source);
+        if (hit && files.size === resources.state.files.size && files.get("manifest.json") === resources.state.files.get("manifest.json")) {
+          parsedEdit = hit.parsed;
+          parsedCssNodes = hit.cssNodes;
+          parsedFromVerified = true;
+        } else {
+          const budget = { nodes: 0 };
+          parsedEdit = parseHtml(source, resources.state.snapshot.manifest, files, limits, budget);
+          parsedCssNodes = budget.nodes;
+          parsedFromVerified = true;
+        }
         parsedSource = source;
       }
       return parsedEdit;
@@ -693,7 +718,11 @@ export function createDocumentSession(
     }
     files.set(base.snapshot.manifest.metadata, encode(JSON.stringify(metadata)));
     files.set(base.snapshot.manifest.annotations, encode(JSON.stringify(annotations)));
-    const next = buildDocumentState(files, limits, resources.state);
+    const preParsed =
+      parsedFromVerified && parsed === parsedEdit
+        ? { html: parsed, cssNodes: parsedCssNodes }
+        : undefined;
+    const next = buildDocumentState(files, limits, resources.state, preParsed);
     return {
       state: next,
       diff: compareStates(base, next, edit.textEdits, edit.textTransfers),

@@ -318,10 +318,11 @@ export function pageFlow(
     // This scan only reads geometry. Page-relative bounds stay fixed until
     // the caller inserts the next fragment spacer.
     let flowTop: number | undefined;
+    const blockTop = element.getBoundingClientRect().top;
     if (exactHeight) {
       const css = view.getComputedStyle(element);
       fragmentStarts.push(
-        element.getBoundingClientRect().top + parseFloat(css.paddingTop) + parseFloat(css.borderTopWidth),
+        blockTop + parseFloat(css.paddingTop) + parseFloat(css.borderTopWidth),
         ...fragmentGaps.map((gap) => gap.getBoundingClientRect().bottom),
       );
       fragmentStarts.reverse();
@@ -401,7 +402,6 @@ export function pageFlow(
           lineBottom = fragmentTop === undefined
             ? rect.bottom + Math.max(0, height - rect.height) / 2
             : lineTop + exactHeight;
-        const blockTop = element.getBoundingClientRect().top;
         const topFits =
           lineTop >= pageStart + inset - 5 ||
           (blockTop >= pageStart + inset - 5 && current === page(blockTop, flowTop));
@@ -457,11 +457,23 @@ export function pageFlow(
       while (target < limits.maxPages && box.height > available(target) - inset) target++;
       before(element, target, inset);
     }
-    for (
-      let line = overflow(element, inset, exactHeight, fragmentGaps);
-      line;
-      line = overflow(element, inset, exactHeight, fragmentGaps)
-    ) {
+    const flowTop = origin(),
+      pageStart = start(current, flowTop),
+      pageEnd = pageStart + available(current),
+      approxLineHeight = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.4 || 20,
+      fitsSinglePage =
+        !exactHeight &&
+        box.top >= pageStart + inset - 0.5 &&
+        box.bottom + Math.max(4, approxLineHeight * 0.5) <= pageEnd &&
+        !element.querySelector(
+          "br[data-word-break=page],br[data-word-break=column],[data-word-drawing],[data-word-note-reference]",
+        );
+    if (!fitsSinglePage) {
+      for (
+        let line = overflow(element, inset, exactHeight, fragmentGaps);
+        line;
+        line = overflow(element, inset, exactHeight, fragmentGaps)
+      ) {
       if (
         !splitRow &&
         line.targetPage === undefined &&
@@ -529,11 +541,13 @@ export function pageFlow(
             gap.style.height = gapHeight + target - first.top + "px";
         }
       }
+      }
     }
-    const after = element.getBoundingClientRect();
+    const after = fitsSinglePage ? box : element.getBoundingClientRect();
     ensure(
-      page(Math.max(after.top, after.bottom - 0.5)),
+      fitsSinglePage ? current : page(Math.max(after.top, after.bottom - 0.5)),
       after.bottom + Math.max(0, parseFloat(style.marginBottom) || 0),
+      flowTop,
     );
   }
   function cellBlocks(cell: HTMLTableCellElement): HTMLElement[] {
