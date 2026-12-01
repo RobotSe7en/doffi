@@ -241,12 +241,14 @@ export function createWordTemplateControls(
       : undefined;
     const blockTags = new Set(["p", "h1", "h2", "h3", "h4", "h5", "h6"]);
     if (sectionRoot) {
-      const queue = [sectionRoot];
-      for (let i = 0; i < queue.length; i++) {
-        const node = session.getNode(queue[i]!);
+      const stack = [sectionRoot];
+      while (stack.length) {
+        const node = session.getNode(stack.pop()!);
         if (!node) continue;
         if (blockTags.has(node.tagName)) return node.nodeId;
-        for (const childId of node.childNodeIds) queue.push(childId);
+        for (let i = node.childNodeIds.length - 1; i >= 0; i--) {
+          stack.push(node.childNodeIds[i]!);
+        }
       }
     }
     throw new DocumentError("InvalidOperation", "未找到正文首段。");

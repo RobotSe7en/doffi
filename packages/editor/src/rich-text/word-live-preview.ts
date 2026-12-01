@@ -209,7 +209,7 @@ export function createWordLivePreview(host: WordLivePreviewHost): WordLivePrevie
             focusOffset: sel.focusOffset,
           }
         : undefined;
-    savedBookmark = bookmark(root, projection.ignored) ?? hostSaved;
+    savedBookmark = bookmark(root, projection.ignored, { includePath: true }) ?? hostSaved;
     suppressSelectionChange = true;
     for (const { text, from, to } of slices) {
       const parent = text.parentNode;

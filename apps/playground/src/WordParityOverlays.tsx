@@ -221,8 +221,8 @@ export function SplitDocumentPane({
   onClose(): void;
 }): ReactElement {
   const hostRef = useRef<HTMLDivElement>(null);
-  const previewRef = useRef<{ update(next: ContentDocumentModel): void; dispose(): void } | undefined>(undefined);
   const mountedRevisionRef = useRef<number | undefined>(undefined);
+  const scheduleUpdateRef = useRef<(() => void) | undefined>(undefined);
 
   useEffect(() => {
     const el = hostRef.current;
@@ -232,22 +232,63 @@ export function SplitDocumentPane({
       layout: "pages",
       wordWebFonts,
     });
-    previewRef.current = preview;
+    let disposed = false;
+    let ready = false;
+    let pendingUpdate = false;
+    let updateRaf: number | undefined;
+    let usingTimeout = false;
+
+    const cancelPendingTimer = (): void => {
+      if (updateRaf === undefined) return;
+      if (usingTimeout) clearTimeout(updateRaf);
+      else cancelAnimationFrame(updateRaf);
+      updateRaf = undefined;
+    };
+
+    const scheduleUpdate = (): void => {
+      if (disposed) return;
+      pendingUpdate = true;
+      if (!ready || updateRaf !== undefined) return;
+      const run = () => {
+        updateRaf = undefined;
+        if (disposed || !ready || !pendingUpdate) return;
+        pendingUpdate = false;
+        mountedRevisionRef.current = model.snapshot().manifest.revision;
+        preview.update(model as ContentDocumentModel);
+      };
+      if (typeof requestAnimationFrame === "function") {
+        usingTimeout = false;
+        updateRaf = requestAnimationFrame(run);
+      } else {
+        usingTimeout = true;
+        updateRaf = setTimeout(run, 0) as unknown as number;
+      }
+    };
+
     mountedRevisionRef.current = model.snapshot().manifest.revision;
+    scheduleUpdateRef.current = scheduleUpdate;
+    void preview.ready
+      .then(() => {
+        if (disposed) return;
+        ready = true;
+        if (pendingUpdate) scheduleUpdate();
+      })
+      .catch(() => {});
+
     const unsubscribe =
       "subscribe" in model && typeof model.subscribe === "function"
         ? model.subscribe((event) => {
-            if (event.type !== "error") {
-              mountedRevisionRef.current = model.snapshot().manifest.revision;
-              preview.update(model);
-            }
+            if (event.type !== "error") scheduleUpdate();
           })
         : undefined;
+
     return () => {
-      unsubscribe?.();
-      if (previewRef.current === preview) {
-        previewRef.current = undefined;
+      disposed = true;
+      cancelPendingTimer();
+      if (scheduleUpdateRef.current === scheduleUpdate) {
+        scheduleUpdateRef.current = undefined;
       }
+      unsubscribe?.();
       preview.dispose();
     };
   }, [model]);
@@ -255,7 +296,7 @@ export function SplitDocumentPane({
   useEffect(() => {
     if (revision === undefined || mountedRevisionRef.current === revision) return;
     mountedRevisionRef.current = revision;
-    previewRef.current?.update(model);
+    scheduleUpdateRef.current?.();
   }, [model, revision]);
 
   return (

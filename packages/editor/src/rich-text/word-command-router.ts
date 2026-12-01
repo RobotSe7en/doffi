@@ -1010,7 +1010,7 @@ export function createWordCommandRouter(host: WordCommandRouterHost): WordComman
     if (command.action === "paragraphMark") {
       const paragraphs = host.selectedParagraphs();
       if (!paragraphs.length) throw new DocumentError("InvalidOperation", "请先选择正文段落。");
-      host.setSavedSelection(bookmark(root, projection.ignored));
+      host.setSavedSelection(bookmark(root, projection.ignored, { includePath: true }));
       commitWord(
         paragraphs.map((paragraph) => ({
           op: "formatWordParagraphMark",
@@ -1192,7 +1192,7 @@ export function createWordCommandRouter(host: WordCommandRouterHost): WordComman
     if (command.action === "changeCase") {
       const range = host.selectedRange();
       if (!range) return;
-      host.setSavedSelection(bookmark(root, projection.ignored));
+      host.setSavedSelection(bookmark(root, projection.ignored, { includePath: true }));
       const transform = (text: string): string => {
         if (command.mode === "lower") return text.toLocaleLowerCase();
         if (command.mode === "upper") return text.toLocaleUpperCase();
@@ -1327,7 +1327,7 @@ export function createWordCommandRouter(host: WordCommandRouterHost): WordComman
       const paragraph = host.selectedParagraphs()[0],
         range = host.selectedRange();
       if (!paragraph || !range) return;
-      const saved = bookmark(root, projection.ignored);
+      const saved = bookmark(root, projection.ignored, { includePath: true });
       host.setSavedSelection(saved);
       if (range.collapsed) {
         typingStyles.clear();
@@ -1357,7 +1357,7 @@ export function createWordCommandRouter(host: WordCommandRouterHost): WordComman
 
     const paragraphs = host.selectedParagraphs();
     if (!paragraphs.length) return;
-    host.setSavedSelection(bookmark(root, projection.ignored));
+    host.setSavedSelection(bookmark(root, projection.ignored, { includePath: true }));
     const snapshot = session.snapshot();
     const operations: DocumentOperation[] = [];
     const documentRoot = docRootId();
@@ -1660,7 +1660,7 @@ export function createWordCommandRouter(host: WordCommandRouterHost): WordComman
     }
     if (!operations.length) return;
     const documentRootId = getDocumentRootId(session);
-    host.setSavedSelection(root ? bookmark(root, host.getProjection().ignored) : undefined);
+    host.setSavedSelection(root ? bookmark(root, host.getProjection().ignored, { includePath: true }) : undefined);
     commitWordOperations(session, [
       ...[...definitions.values()].map((definition) => ({
         op: "setWordNumbering" as const,

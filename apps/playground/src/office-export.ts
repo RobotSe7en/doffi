@@ -39,23 +39,24 @@ export type OfficeExportWorkerResponse =
   | { readonly taskId: string; readonly ok: false; readonly error: DocumentErrorData };
 
 let sharedWorker: Worker | undefined;
-let busyTaskId: string | undefined;
+let activeJob: { readonly worker: Worker; cancel: (reason: Error) => void } | undefined;
 
-function resetWorker(terminate: boolean): void {
-  const worker = sharedWorker;
-  if (!worker) return;
+function resetWorker(worker: Worker, terminate: boolean): void {
   worker.onmessage = null;
   worker.onerror = null;
   worker.onmessageerror = null;
   if (terminate) {
     worker.terminate();
-    sharedWorker = undefined;
+    if (sharedWorker === worker) sharedWorker = undefined;
   }
 }
 
 export function disposeOfficeExportWorker(): void {
-  busyTaskId = undefined;
-  resetWorker(true);
+  if (activeJob) {
+    activeJob.cancel(new DocumentError("OperationCancelled", "已取消导出。"));
+    return;
+  }
+  if (sharedWorker) resetWorker(sharedWorker, true);
 }
 
 function getOrCreateWorker(): Worker {
@@ -86,36 +87,36 @@ function runOfficeExport(
       signal.reason instanceof Error ? signal.reason : new Error(labels.cancelFallback),
     );
   }
-  if (busyTaskId !== undefined) {
+  if (activeJob !== undefined) {
     return Promise.reject(new DocumentError("InvalidOperation", "已有导出任务正在进行。"));
   }
-  busyTaskId = taskId;
   return new Promise((resolve, reject) => {
     const worker = getOrCreateWorker();
     let settled = false;
     const finish = (terminateWorker: boolean): void => {
       if (settled) return;
       settled = true;
-      if (busyTaskId === taskId) busyTaskId = undefined;
+      if (activeJob?.worker === worker) activeJob = undefined;
       clearTimeout(timer);
-      signal.removeEventListener("abort", cancel);
-      resetWorker(terminateWorker);
+      signal.removeEventListener("abort", onAbort);
+      resetWorker(worker, terminateWorker);
     };
-    const cancel = (): void => {
+    const cancel = (reason: Error): void => {
       finish(true);
-      reject(signal.reason instanceof Error ? signal.reason : new Error(labels.cancelFallback));
+      reject(reason);
     };
+    const onAbort = (): void => {
+      cancel(signal.reason instanceof Error ? signal.reason : new Error(labels.cancelFallback));
+    };
+    activeJob = { worker, cancel };
     const timer = setTimeout(() => {
-      finish(true);
-      reject(new Error(`${labels.title} 导出超时，请重试。`));
+      cancel(new Error(`${labels.title} 导出超时，请重试。`));
     }, 30_000);
     worker.onerror = () => {
-      finish(true);
-      reject(new Error(`无法生成 ${labels.title}，请重试。`));
+      cancel(new Error(`无法生成 ${labels.title}，请重试。`));
     };
     worker.onmessageerror = () => {
-      finish(true);
-      reject(new Error(`${labels.title} 导出结果无法读取。`));
+      cancel(new Error(`${labels.title} 导出结果无法读取。`));
     };
     worker.onmessage = (event: MessageEvent<OfficeExportWorkerResponse>) => {
       finish(false);
@@ -139,9 +140,9 @@ function runOfficeExport(
         reject(reason);
       }
     };
-    signal.addEventListener("abort", cancel, { once: true });
+    signal.addEventListener("abort", onAbort, { once: true });
     if (signal.aborted) {
-      cancel();
+      onAbort();
       return;
     }
     try {

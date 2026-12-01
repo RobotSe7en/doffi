@@ -963,6 +963,7 @@ export function mountPresentationEditor(
   const pendingThumbs = new Map<string, HTMLButtonElement>();
   let thumbnailDirtyIds: Set<string> | "all" = "all";
   let thumbnailScheduled = false;
+  let thumbnailTimer: number | undefined;
   let thumbnailGeneration = 0;
   let slideListKey = "";
   let previewResizeRaf: number | undefined;
@@ -1062,10 +1063,18 @@ export function mountPresentationEditor(
     thumb.replaceChildren(thumbnail);
     thumbnailResize.observe(thumb);
   }
+  function clearPendingThumbnailTimer(): void {
+    if (thumbnailTimer !== undefined) {
+      document.defaultView?.clearTimeout(thumbnailTimer);
+      thumbnailTimer = undefined;
+    }
+    thumbnailScheduled = false;
+  }
   function schedulePendingThumbnails(expectedGen: number): void {
-    if (thumbnailScheduled || !pendingThumbs.size) return;
+    if (disposed || expectedGen !== thumbnailGeneration || thumbnailScheduled || !pendingThumbs.size) return;
     thumbnailScheduled = true;
-    document.defaultView!.setTimeout(() => {
+    thumbnailTimer = document.defaultView!.setTimeout(() => {
+      thumbnailTimer = undefined;
       thumbnailScheduled = false;
       if (disposed || expectedGen !== thumbnailGeneration) return;
       const next = pendingThumbs.entries().next().value;
@@ -1086,6 +1095,7 @@ export function mountPresentationEditor(
   }
   function refreshThumbnails(): void {
     if (definitionSurface || !previewLoaded) {
+      clearPendingThumbnailTimer();
       thumbnailObserver?.disconnect();
       thumbnailObserver = undefined;
       thumbnailResize.disconnect();
@@ -1112,6 +1122,7 @@ export function mountPresentationEditor(
       }
       return;
     }
+    clearPendingThumbnailTimer();
     thumbnailObserver?.disconnect();
     thumbnailResize.disconnect();
     thumbFrames.clear();
@@ -2087,6 +2098,7 @@ export function mountPresentationEditor(
       controller.abort();
       navControls.abort();
       frameControls?.abort();
+      clearPendingThumbnailTimer();
       thumbnailObserver?.disconnect();
       thumbnailResize.disconnect();
       previewResize.disconnect();

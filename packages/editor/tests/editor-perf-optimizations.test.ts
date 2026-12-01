@@ -7,8 +7,9 @@ import {
 import type { ContentDocumentModel } from "@doffi/core";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { readTextFormat } from "../src/text-format-state.js";
-import { bookmark } from "../src/rich-text/dom.js";
+import { bookmark, restoreBookmark } from "../src/rich-text/dom.js";
 import { createWordFindPanel, MAX_WORD_FIND_RENDER_ITEMS, WORD_FIND_DEBOUNCE_MS } from "../src/rich-text/word-find-panel.js";
+import { manifestAssetsEqual } from "../src/interaction.js";
 import { getDocumentRootId } from "../src/word-dialog-kit.js";
 import { buildWordTableGrid, locateWordCellGrid } from "../src/table-grid.js";
 import { ensureOfficeStyle } from "../src/react-office/style-inject.js";
@@ -57,6 +58,13 @@ class FakeNode {
   contains(other: FakeNode | null): boolean {
     for (let cur = other; cur; cur = cur.parentNode) {
       if (cur === this) return true;
+    }
+    return false;
+  }
+
+  get isConnected(): boolean {
+    for (let cur: FakeNode | null = this; cur; cur = cur.parentNode) {
+      if (cur === this.ownerDocument.root || cur === this.ownerDocument.head) return true;
     }
     return false;
   }
@@ -162,6 +170,16 @@ class FakeElement extends FakeNode {
 
   hasAttribute(name: string): boolean {
     return this.attributes.has(name);
+  }
+
+  removeAttribute(name: string): void {
+    this.attributes.delete(name);
+    if (name.startsWith("data-")) {
+      const camel = name
+        .slice(5)
+        .replace(/-([a-z])/g, (_, ch: string) => ch.toUpperCase());
+      delete this.dataset[camel];
+    }
   }
 
   append(...nodes: Array<FakeNode | string>): void {
@@ -382,6 +400,7 @@ class FakeDocument {
     ranges: FakeRange[];
     removeAllRanges(): void;
     addRange(range: FakeRange): void;
+    setBaseAndExtent(a: FakeNode, ao: number, f: FakeNode, fo: number): void;
   };
   defaultView: {
     getComputedStyle(el: FakeElement): CSSStyleDeclaration;
@@ -410,6 +429,13 @@ class FakeDocument {
         state.focusNode = range.endContainer;
         state.focusOffset = range.endOffset;
         state.isCollapsed = range.collapsed;
+      },
+      setBaseAndExtent(a: FakeNode, ao: number, f: FakeNode, fo: number) {
+        state.anchorNode = a;
+        state.anchorOffset = ao;
+        state.focusNode = f;
+        state.focusOffset = fo;
+        state.isCollapsed = a === f && ao === fo;
       },
     };
     this.selectionState = state;
@@ -607,60 +633,108 @@ describe("editor performance and correctness optimizations", () => {
     expect(mixed.alignment).toBeUndefined();
   });
 
-  test("bookmark skips sibling scans when data-node-id is present and reuses collapsed caret", () => {
-    const doc = new FakeDocument(() => ({}));
-    let siblingScans = 0;
+  test("bookmark skips full sibling walk on fast path, preserves path on includePath, and avoids duplicate nodeId splits", () => {
+    const originalCss = globalThis.CSS;
+    Object.defineProperty(globalThis, "CSS", {
+      configurable: true,
+      value: { escape: (s: string) => s },
+    });
+    try {
+      const doc = new FakeDocument(() => ({}));
+      let earlierSiblingScans = 0;
 
-    const p1 = doc.createElement("p");
-    p1.setAttribute("data-node-id", "p-1");
-    p1.onSiblingScan = () => {
-      siblingScans++;
-    };
-    const t1 = doc.createTextNode("Hello world");
-    p1.append(t1);
-    doc.root.append(p1);
+      const p0 = doc.createElement("p");
+      p0.setAttribute("data-node-id", "p-0");
+      p0.onSiblingScan = () => {
+        earlierSiblingScans++;
+      };
+      const p1 = doc.createElement("p");
+      p1.setAttribute("data-node-id", "p-1");
+      p1.onSiblingScan = () => {
+        earlierSiblingScans++;
+      };
+      const p2 = doc.createElement("p");
+      p2.setAttribute("data-node-id", "p-2");
+      const t2 = doc.createTextNode("Hello world");
+      p2.append(t2);
+      doc.root.append(p0, p1, p2);
 
-    doc.selectionState.anchorNode = t1;
-    doc.selectionState.anchorOffset = 5;
-    doc.selectionState.focusNode = t1;
-    doc.selectionState.focusOffset = 5;
-    doc.selectionState.isCollapsed = true;
+      doc.selectionState.anchorNode = t2;
+      doc.selectionState.anchorOffset = 5;
+      doc.selectionState.focusNode = t2;
+      doc.selectionState.focusOffset = 5;
+      doc.selectionState.isCollapsed = true;
 
-    const bm = bookmark(doc.root as unknown as HTMLElement, () => false);
-    expect(bm).toBeDefined();
-    expect(bm!.anchor).toBe(bm!.focus);
-    expect(bm!.anchor.nodeId).toBe("p-1");
-    expect(bm!.anchor.path).toEqual([]);
-    expect(bm!.anchor.offset).toBe(5);
-    expect(siblingScans).toBe(0);
+      const bm = bookmark(doc.root as unknown as HTMLElement, () => false);
+      expect(bm).toBeDefined();
+      expect(bm!.anchor).toBe(bm!.focus);
+      expect(bm!.anchor.nodeId).toBe("p-2");
+      expect(bm!.anchor.path).toEqual([]);
+      expect(bm!.anchor.offset).toBe(5);
+      // Earlier siblings were not traversed at all.
+      expect(earlierSiblingScans).toBe(0);
 
-    // Fallback path computation when data-node-id is absent computes ordinals cleanly.
-    const wrapper = doc.createElement("div");
-    const ignoredPrev = doc.createElement("span");
-    ignoredPrev.setAttribute("data-ignore", "1");
-    const realPrev = doc.createElement("p");
-    const targetP = doc.createElement("p");
-    const t2 = doc.createTextNode("abc");
-    targetP.append(t2);
-    wrapper.append(ignoredPrev, realPrev, targetP);
-    doc.root.append(wrapper);
+      // includePath retains structural fallback path so restoreBookmark still targets p2 if nodeId is gone.
+      const bmWithPath = bookmark(doc.root as unknown as HTMLElement, () => false, {
+        includePath: true,
+      });
+      expect(bmWithPath!.anchor.nodeId).toBe("p-2");
+      expect(bmWithPath!.anchor.path).toEqual([2]);
+      p2.removeAttribute("data-node-id");
+      doc.selectionState.setBaseAndExtent(doc.root, 0, doc.root, 0);
+      restoreBookmark(doc.root as unknown as HTMLElement, bmWithPath, () => false);
+      expect(doc.selectionState.anchorNode).toBe(t2);
+      expect(doc.selectionState.anchorOffset).toBe(5);
 
-    doc.selectionState.anchorNode = t2;
-    doc.selectionState.anchorOffset = 2;
-    doc.selectionState.focusNode = t2;
-    doc.selectionState.focusOffset = 2;
-    doc.selectionState.isCollapsed = true;
+      // Duplicate data-node-id (both adjacent p-1 and non-adjacent p-0) falls back to structural path.
+      p2.setAttribute("data-node-id", "p-1");
+      const adjacentSplit = bookmark(doc.root as unknown as HTMLElement, () => false, {
+        includePath: true,
+      });
+      expect(adjacentSplit!.anchor.nodeId).toBeUndefined();
+      expect(adjacentSplit!.anchor.path).toEqual([2]);
 
-    const bmNoId = bookmark(
-      doc.root as unknown as HTMLElement,
-      (n) => n instanceof FakeElement && n.hasAttribute("data-ignore"),
-    );
-    expect(bmNoId!.anchor.nodeId).toBeUndefined();
-    expect(bmNoId!.anchor.path).toEqual([1, 1]);
-    expect(bmNoId!.anchor.offset).toBe(2);
+      p2.setAttribute("data-node-id", "p-0");
+      const nonAdjacentSplit = bookmark(doc.root as unknown as HTMLElement, () => false, {
+        includePath: true,
+      });
+      expect(nonAdjacentSplit!.anchor.nodeId).toBeUndefined();
+      expect(nonAdjacentSplit!.anchor.path).toEqual([2]);
+      doc.selectionState.setBaseAndExtent(doc.root, 0, doc.root, 0);
+      restoreBookmark(doc.root as unknown as HTMLElement, nonAdjacentSplit, () => false);
+      expect(doc.selectionState.anchorNode).toBe(t2);
+      expect(doc.selectionState.anchorOffset).toBe(5);
+
+      // Fallback path computation when data-node-id is absent computes ordinals cleanly.
+      const wrapper = doc.createElement("div");
+      const ignoredPrev = doc.createElement("span");
+      ignoredPrev.setAttribute("data-ignore", "1");
+      const realPrev = doc.createElement("p");
+      const targetP = doc.createElement("p");
+      const t3 = doc.createTextNode("abc");
+      targetP.append(t3);
+      wrapper.append(ignoredPrev, realPrev, targetP);
+      doc.root.append(wrapper);
+
+      doc.selectionState.anchorNode = t3;
+      doc.selectionState.anchorOffset = 2;
+      doc.selectionState.focusNode = t3;
+      doc.selectionState.focusOffset = 2;
+      doc.selectionState.isCollapsed = true;
+
+      const bmNoId = bookmark(
+        doc.root as unknown as HTMLElement,
+        (n) => n instanceof FakeElement && n.hasAttribute("data-ignore"),
+      );
+      expect(bmNoId!.anchor.nodeId).toBeUndefined();
+      expect(bmNoId!.anchor.path).toEqual([3, 1]);
+      expect(bmNoId!.anchor.offset).toBe(2);
+    } finally {
+      Object.defineProperty(globalThis, "CSS", { configurable: true, value: originalCss });
+    }
   });
 
-  test("getDocumentRootId resolves root in O(1) without DOMParser and caches per snapshot", () => {
+  test("getDocumentRootId resolves root in O(1), ignores comments/head/style, and caches per snapshot", () => {
     const model = openDocument(createWordDocument({ documentId: "root-id-test" }), {
       kind: "document",
     });
@@ -669,11 +743,14 @@ describe("editor performance and correctness optimizations", () => {
     // Repeat call hits snapshot cache.
     expect(getDocumentRootId(model)).toBe(rootId);
 
-    // Snapshot-only fallback handles reversed attribute order without getNode/DOMParser.
+    // Snapshot-only fallback ignores fake attributes inside comments, <head>, and <style>.
     const stubModel = {
       snapshot: () =>
         ({
-          html: '<article data-node-id="doc-root-42" data-office-kind="document"><p>Hi</p></article>',
+          html:
+            '<!-- <article data-office-kind="document" data-node-id="fake-comment"></article> -->' +
+            '<head><style>/* <article data-node-id="fake-style" data-office-kind="document"> */</style></head>' +
+            '<body><article data-node-id="doc-root-42" data-office-kind="document"><p>Hi</p></article></body>',
           metadata: {},
         }) as unknown as ReturnType<ContentDocumentModel["snapshot"]>,
     };
@@ -778,7 +855,6 @@ describe("editor performance and correctness optimizations", () => {
       queryInput.dispatchEvent("input");
 
       // Before debounce expires, no results rendered yet.
-      expect(shadow.querySelector("p") === null || true).toBe(true);
       const countButtons = (): number => {
         let total = 0;
         const count = (el: FakeElement) => {
@@ -837,10 +913,19 @@ describe("editor performance and correctness optimizations", () => {
     await vi.advanceTimersByTimeAsync(100);
     expect(read).toHaveBeenCalledTimes(1);
 
+    // Calling data() within the debounce window immediately triggers the pending read instead of waiting.
+    clipboard.prepare(makeSel(3));
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(() => clipboard.data(makeSel(3))).toThrowError(/剪贴板内容正在准备/);
+    await Promise.resolve();
+    expect(read).toHaveBeenCalledTimes(2);
+    await clipboard.settled();
+    expect(clipboard.data(makeSel(3)).text).toContain('"row":3');
+
     clipboard.dispose();
   });
 
-  test("ensureOfficeStyle deduplicates style injection per Document head", () => {
+  test("ensureOfficeStyle deduplicates style injection and re-injects if removed", () => {
     const doc = new FakeDocument(() => ({}));
     const target = doc.createElement("div");
     doc.root.append(target);
@@ -849,7 +934,7 @@ describe("editor performance and correctness optimizations", () => {
     ensureOfficeStyle(target as unknown as HTMLElement, "office-ribbon", ".a{}");
     ensureOfficeStyle(target as unknown as HTMLElement, "office-chrome", ".b{}");
 
-    const styles = doc.head.childNodes.filter(
+    let styles = doc.head.childNodes.filter(
       (n): n is FakeElement => n instanceof FakeElement && n.localName === "style",
     );
     expect(styles.length).toBe(2);
@@ -857,6 +942,23 @@ describe("editor performance and correctness optimizations", () => {
       "office-ribbon",
       "office-chrome",
     ]);
+
+    // Removing the injected <style> causes ensureOfficeStyle to re-inject cleanly.
+    styles[0]!.remove();
+    ensureOfficeStyle(target as unknown as HTMLElement, "office-ribbon", ".a{}");
+    styles = doc.head.childNodes.filter(
+      (n): n is FakeElement => n instanceof FakeElement && n.localName === "style",
+    );
+    expect(styles.length).toBe(2);
+  });
+
+  test("manifestAssetsEqual compares asset descriptors by value across manifest re-parses", () => {
+    const base = [
+      { path: "assets/img1.png", sha256: "abc", mimeType: "image/png" },
+    ];
+    expect(manifestAssetsEqual(base, [{ path: "assets/img1.png", sha256: "abc", mimeType: "image/png" }])).toBe(true);
+    expect(manifestAssetsEqual(base, [])).toBe(false);
+    expect(manifestAssetsEqual(base, [{ path: "assets/img1.png", sha256: "def", mimeType: "image/png" }])).toBe(false);
   });
 
   test("createWorkbookAuxiliaryPanels skips refreshing closed details panels until opened", () => {

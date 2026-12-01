@@ -95,10 +95,15 @@ export class WorkbookSystemClipboard {
     }
   }
 
+  flush(): void {
+    this.current?.flushNow?.();
+  }
+
   data(selection: DocumentSelection): WorkbookClipboardData {
     const entry = this.current;
     if (!entry || entry.key !== JSON.stringify(selection) || entry.abort.signal.aborted)
       throw new DocumentError("RevisionConflict", "Clipboard selection belongs to a previous source.");
+    entry.flushNow?.();
     if (entry.error) throw entry.error;
     if (!entry.data)
       throw new DocumentError("InvalidOperation", "剪贴板内容正在准备，请稍后重试复制。");

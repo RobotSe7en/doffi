@@ -582,9 +582,10 @@ function mountWorkbookDirectEditor(container: HTMLElement, session: WorkbookSess
   }, { signal: events.signal });
   ui.find.addEventListener("keydown", event => { if (event.key === "Enter") { event.preventDefault(); void runInteraction(() => search()); } }, { signal: events.signal });
   ui.element.addEventListener("keydown", event => {
+    if (event.ctrlKey || event.metaKey) systemClipboard.flush();
     if (!(event.ctrlKey || event.metaKey) || event.altKey || event.isComposing || !["f", "h"].includes(event.key.toLowerCase())) return;
     event.preventDefault(); if (!commandAbort) { ui.find.focus(); ui.find.select(); }
-  }, { signal: events.signal });
+  }, { signal: events.signal, capture: true });
   for (const type of ["input", "keydown", "keyup", "select", "mouseup", "compositionstart", "compositionend"]) ui.input.addEventListener(type, controls, { signal: events.signal });
   ui.mode.addEventListener("change", () => { try { input.setMode(ui.mode.value as WorkbookTextInputMode); binding.refresh(); controls(); } catch (error) { report(error); } }, { signal: events.signal });
   ui.acceptInput.addEventListener("click", () => { void runInteraction(async () => { await binding.apply(); }); }, { signal: events.signal });

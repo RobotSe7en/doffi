@@ -494,7 +494,10 @@ export function mountWorkbookRemoteEditor(container: HTMLElement, client: Workbo
   auxiliaryPanels.registerCommands(commandRegistry, ui, formatState, () => !!source && !commandAbort);
   for (const field of [ui.find, ui.findField, ui.findScope, ui.matchCase, ui.entireCell]) for (const type of ["input", "change"]) field.addEventListener(type, () => { found = undefined; findSelectionScope.current = undefined; controls(); }, { signal: events.signal });
   ui.find.addEventListener("keydown", event => { if (event.key === "Enter") { event.preventDefault(); void runInteraction(() => search()); } }, { signal: events.signal });
-  ui.element.addEventListener("keydown", event => { if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.isComposing && ["f", "h"].includes(event.key.toLowerCase())) { event.preventDefault(); if (!commandAbort) { ui.find.focus(); ui.find.select(); } } }, { signal: events.signal });
+  ui.element.addEventListener("keydown", event => {
+    if (event.ctrlKey || event.metaKey) systemClipboard.flush();
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.isComposing && ["f", "h"].includes(event.key.toLowerCase())) { event.preventDefault(); if (!commandAbort) { ui.find.focus(); ui.find.select(); } }
+  }, { signal: events.signal, capture: true });
   ui.mode.addEventListener("change", () => { try { input.setMode(ui.mode.value as WorkbookTextInputMode); binding.refresh(); controls(); } catch (error) { report(error); } }, { signal: events.signal });
   ui.acceptInput.addEventListener("click", () => { void runInteraction(async () => { await binding.apply(); }); }, { signal: events.signal });
   ui.discardInput.addEventListener("click", () => { void runInteraction(async () => { await cancelInput(); }); }, { signal: events.signal });

@@ -1199,7 +1199,7 @@ export function mountDocumentTextEditor(
     preview.composeParagraph(block, parsed, viewModel());
     projection.capture(block, parsed);
     if (restoreSelectionBookmark) restoreBookmark(root, restoreSelectionBookmark, projection.ignored);
-    savedSelection = bookmark(root, projection.ignored);
+    savedSelection = bookmark(root, projection.ignored, { includePath: true });
     sourceDirty = true;
     pendingParagraphPatch = true;
     renderedSnapshot = nextSnapshot;
@@ -1240,7 +1240,7 @@ export function mountDocumentTextEditor(
     if (focus) root.focus({ preventScroll: true });
     restoreBookmark(root, selection, projection.ignored);
     if (!focus && active instanceof HTMLElement) active.focus({ preventScroll: true });
-    savedSelection = bookmark(root, projection.ignored);
+    savedSelection = bookmark(root, projection.ignored, { includePath: true });
     notifyFormat();
   }
   const pendingLocalHeights = new Map<HTMLElement, number>();
@@ -1271,7 +1271,7 @@ export function mountDocumentTextEditor(
     const hadPending = reflowTimer !== undefined || pendingLocalHeights.size > 0 || pendingParagraphPatch;
     if (needsFull) {
       clearLocalReflowState();
-      refresh(bookmark(root, projection.ignored));
+      refresh(bookmark(root, projection.ignored, { includePath: true }));
       return;
     }
     const keepPatchFlag = pendingParagraphPatch;
@@ -1285,10 +1285,10 @@ export function mountDocumentTextEditor(
     if (preview.reflow) {
       preview.reflow(viewModel());
       sourceDirty = false;
-      savedSelection = bookmark(root, projection.ignored);
+      savedSelection = bookmark(root, projection.ignored, { includePath: true });
       return;
     }
-    refresh(bookmark(root, projection.ignored));
+    refresh(bookmark(root, projection.ignored, { includePath: true }));
   }
   function scheduleReflow(paragraph?: HTMLElement, beforeHeight?: number): void {
     const host = document.defaultView!;
@@ -1584,7 +1584,7 @@ export function mountDocumentTextEditor(
         projection.capture(block, parsed);
         const [caretNode, caretOff] = caretAt(block, caretOffset, projection.ignored);
         select(caretNode, caretOff);
-        savedSelection = bookmark(root, projection.ignored);
+        savedSelection = bookmark(root, projection.ignored, { includePath: true });
         renderedSnapshot = session.snapshot();
         sourceDirty = true;
         pendingParagraphPatch = true;
@@ -1712,7 +1712,7 @@ export function mountDocumentTextEditor(
           preview.composeParagraph?.(importedNext, parsedNext, nextModel);
           projection.capture(importedNext, parsedNext);
           select(...caretAt(importedNext, 0, projection.ignored));
-          savedSelection = bookmark(root, projection.ignored);
+          savedSelection = bookmark(root, projection.ignored, { includePath: true });
           renderedSnapshot = session.snapshot();
           sourceDirty = true;
           pendingParagraphPatch = true;
@@ -1723,7 +1723,7 @@ export function mountDocumentTextEditor(
       refresh(
         nextId
           ? { anchor: { nodeId: nextId, path: [], offset: 0 }, focus: { nodeId: nextId, path: [], offset: 0 } }
-          : bookmark(root, projection.ignored),
+          : bookmark(root, projection.ignored, { includePath: true }),
       );
       return true;
     } catch (reason) {
@@ -1854,7 +1854,7 @@ export function mountDocumentTextEditor(
     prefix: readonly DocumentOperation[] = [],
   ): void {
     if (!root || disposed || composing) return;
-    let selection = bookmark(root, projection.ignored);
+    let selection = bookmark(root, projection.ignored, { includePath: true });
     try {
       const baseRevision = compositionRevision ?? revision;
       if (baseRevision !== session.snapshot().manifest.revision)
@@ -2113,7 +2113,7 @@ export function mountDocumentTextEditor(
       notifyFormat();
       return;
     }
-    const selection = bookmark(root, projection.ignored),
+    const selection = bookmark(root, projection.ignored, { includePath: true }),
       snapshot = session.snapshot();
     if (snapshot.metadata.word) {
       const anchor = currentSource().textAnchor(range, session);
@@ -2216,7 +2216,7 @@ export function mountDocumentTextEditor(
       (node) => node.dataset.nodeId && rangeTouchesBlock(range, node),
     );
     if (!nodes.length) return;
-    savedSelection = bookmark(root, projection.ignored);
+    savedSelection = bookmark(root, projection.ignored, { includePath: true });
     const candidate = session.prepare({
       protocolVersion: 1,
       documentId: session.snapshot().manifest.documentId,
@@ -2373,9 +2373,11 @@ export function mountDocumentTextEditor(
   ] as const)
     button(label, () => align(alignment));
   button("撤销输入", () => {
+    if (root) savedSelection = bookmark(root, projection.ignored, { includePath: true }) ?? savedSelection;
     session.undo();
   });
   button("重做输入", () => {
+    if (root) savedSelection = bookmark(root, projection.ignored, { includePath: true }) ?? savedSelection;
     session.redo();
   });
 
@@ -2603,6 +2605,7 @@ export function mountDocumentTextEditor(
       event.preventDefault();
       try {
         if (key === "z" || key === "y") {
+          if (root) savedSelection = bookmark(root, projection.ignored, { includePath: true }) ?? savedSelection;
           if (event.shiftKey || key === "y") session.redo();
           else session.undo();
         } else if (["e", "l", "r", "j"].includes(key))
@@ -2769,6 +2772,7 @@ export function mountDocumentTextEditor(
     event.preventDefault();
     if (event.inputType === "historyUndo" || event.inputType === "historyRedo") {
       try {
+        if (root) savedSelection = bookmark(root, projection.ignored, { includePath: true }) ?? savedSelection;
         if (event.inputType === "historyUndo") session.undo();
         else session.redo();
       } catch (reason) {
@@ -3374,11 +3378,14 @@ export function mountDocumentTextEditor(
       if (renderedSnapshot.annotations.some(touchesTarget) || nextSnapshot.annotations.some(touchesTarget))
         return false;
     }
-    const sel = bookmark(root, projection.ignored) ?? savedSelection;
+    const sel = bookmark(root, projection.ignored, { includePath: true }) ?? savedSelection;
     return tryPatchSingleParagraph(targetBlock, nextSnapshot, sel);
   }
   const unsubscribe = session.subscribe((event) => {
     if (event.type !== "error" && !committing && !disposed && !composing) {
+      if (root) {
+        savedSelection = bookmark(root, projection.ignored, { includePath: true }) ?? savedSelection;
+      }
       if (event.type === "documentChanged" && tryLocalSubscriptionUpdate(event.affectedNodeIds))
         return;
       refresh();
@@ -3391,7 +3398,7 @@ export function mountDocumentTextEditor(
     if (composing) return;
     fontRefreshPending = false;
     const styles = new Map(typingStyles), anchor = typingAnchor;
-    refresh(bookmark(root, projection.ignored) ?? savedSelection, document.activeElement === preview.element);
+    refresh(bookmark(root, projection.ignored, { includePath: true }) ?? savedSelection, document.activeElement === preview.element);
     for (const [property, value] of styles) typingStyles.set(property, value);
     typingAnchor = anchor;
     notifyFormat();

@@ -70,6 +70,26 @@ export interface DocumentInteractionView {
   dispose(): void;
 }
 
+export function manifestAssetsEqual(
+  a: ContentDocumentSnapshot["manifest"]["assets"],
+  b: ContentDocumentSnapshot["manifest"]["assets"],
+): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const left = a[i]!;
+    const right = b[i]!;
+    if (
+      left.path !== right.path ||
+      left.sha256 !== right.sha256 ||
+      left.mimeType !== right.mimeType
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 const statusLabels = {
   open: "待处理",
   resolved: "已处理",
@@ -193,7 +213,9 @@ export function mountDocumentInteraction(
   let frameCleanup: (() => void) | undefined;
   let generation = 0,
     updateQueued = false,
-    suspended = false;
+    suspended = false,
+    needsContentCheckOnResume = false,
+    showGridlines = Boolean(options.showGridlines);
   let renderedRevision = -1;
   let renderedContent:
     | {
@@ -447,11 +469,11 @@ export function mountDocumentInteraction(
         ? annotation.replies
             .map(
               (r) =>
-                `${r.replyId}:${r.author?.name ?? ""}:${r.date ?? ""}:${r.bodyNodeId ? (session.getNode(r.bodyNodeId)?.text ?? "") : (r.instruction ?? "")}`,
+                `${r.replyId}:${r.author?.name ?? ""}:${r.date ?? ""}:${r.bodyNodeId ?? ""}:${r.bodyNodeId ? (session.getNode(r.bodyNodeId)?.text ?? "") : (r.instruction ?? "")}`,
             )
             .join(",")
         : "";
-      out += `${annotation.annotationId}\x1f${annotation.status}\x1f${draftState}\x1f${quote}\x1f${text}\x1f${replySummary}\x1e`;
+      out += `${annotation.annotationId}\x1f${annotation.status}\x1f${annotation.author?.name ?? ""}\x1f${annotation.date ?? ""}\x1f${annotation.bodyNodeId ?? ""}\x1f${annotation.instruction !== undefined ? "1" : "0"}\x1f${draftState}\x1f${quote}\x1f${JSON.stringify(annotation.anchor)}\x1f${text}\x1f${replySummary}\x1e`;
     }
     return out;
   }
@@ -1067,7 +1089,16 @@ export function mountDocumentInteraction(
       if (resizeQueued !== undefined) document.defaultView!.cancelAnimationFrame(resizeQueued);
     };
     setZoom(zoom);
+    applyShowGridlines();
     attempt(invalidateRegions);
+  }
+  function applyShowGridlines(): void {
+    const doc = preview?.element.contentDocument;
+    if (!doc) return;
+    for (const paper of doc.querySelectorAll<HTMLElement>(".sdk-paper")) {
+      if (showGridlines) paper.dataset.sdkGridlines = "true";
+      else delete paper.dataset.sdkGridlines;
+    }
   }
   function keydown(event: KeyboardEvent): void {
     const target = event.composedPath()[0] as HTMLElement;
@@ -1111,11 +1142,12 @@ export function mountDocumentInteraction(
       snapshot.html !== renderedContent.html ||
       snapshot.styles !== renderedContent.styles ||
       snapshot.metadata !== renderedContent.metadata ||
-      snapshot.manifest.assets !== renderedContent.assets
+      !manifestAssetsEqual(snapshot.manifest.assets, renderedContent.assets)
     );
   }
   function render(): void {
     needsVisibleRender = !stage.clientWidth;
+    needsContentCheckOnResume = false;
     const current = ++generation;
     frameCleanup?.();
     frameCleanup = undefined;
@@ -1128,7 +1160,7 @@ export function mountDocumentInteraction(
     const snap = session.snapshot();
     renderedRevision = snap.manifest.revision;
     renderedContent = captureContent(snap);
-    preview = mountPreview(plane, session, options);
+    preview = mountPreview(plane, session, { ...options, showGridlines });
     ready = preview.ready.then(() => {
       if (disposed || generation !== current) return;
       connect();
@@ -1147,7 +1179,7 @@ export function mountDocumentInteraction(
           if (snap.manifest.revision !== renderedRevision) {
             if (selection) setSelection(undefined);
             renderedRevision = snap.manifest.revision;
-            if (contentChanged(snap)) needsVisibleRender = true;
+            needsContentCheckOnResume = true;
           }
           if (workspace) updatePanel();
           return;
@@ -1175,8 +1207,12 @@ export function mountDocumentInteraction(
         if (snap.manifest.revision !== renderedRevision) {
           if (selection) setSelection(undefined);
           renderedRevision = snap.manifest.revision;
+          needsContentCheckOnResume = true;
         }
-        if (contentChanged(snap)) needsVisibleRender = true;
+        if (needsContentCheckOnResume) {
+          needsContentCheckOnResume = false;
+          if (!needsVisibleRender && contentChanged(snap)) needsVisibleRender = true;
+        }
         updatePanel();
         readingControls.refresh();
         if (needsVisibleRender && stage.clientWidth) render();
@@ -1226,12 +1262,8 @@ export function mountDocumentInteraction(
       scrollToWordPage(stage, preview!.element, report, page, zoom);
     },
     setShowGridlines(visible) {
-      const doc = preview?.element.contentDocument;
-      if (!doc) return;
-      for (const paper of doc.querySelectorAll<HTMLElement>(".sdk-paper")) {
-        if (visible) paper.dataset.sdkGridlines = "true";
-        else delete paper.dataset.sdkGridlines;
-      }
+      showGridlines = visible;
+      applyShowGridlines();
     },
     printDocument() {
       if (!preview) throw new DocumentError("InvalidOperation", "请等待文档预览就绪。");

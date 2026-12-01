@@ -161,7 +161,15 @@ function elementPath(root: HTMLElement, target: HTMLElement, ignored: IgnoreNode
   return path;
 }
 
-export function bookmark(root: HTMLElement, ignored: IgnoreNode): SelectionBookmark | undefined {
+export interface BookmarkOptions {
+  readonly includePath?: boolean;
+}
+
+export function bookmark(
+  root: HTMLElement,
+  ignored: IgnoreNode,
+  options?: BookmarkOptions,
+): SelectionBookmark | undefined {
   const selected = root.ownerDocument.getSelection();
   if (
     !selected?.anchorNode ||
@@ -174,9 +182,21 @@ export function bookmark(root: HTMLElement, ignored: IgnoreNode): SelectionBookm
     const parent = node.nodeType === 1 ? (node as Element) : node.parentElement;
     const block = parent?.closest<HTMLElement>(blockSelector),
       target = block && root.contains(block) ? block : root;
-    const nodeId = target.dataset.nodeId;
-    // Skip O(siblings) path computation when a stable source nodeId already identifies the block.
-    const path = nodeId ? [] : elementPath(root, target, ignored);
+    let nodeId = target.dataset.nodeId;
+    if (nodeId) {
+      // Detect split/cloned live DOM fragments sharing the same data-node-id so restoreBookmark
+      // targets the actual fragment via structural path instead of jumping to the first match.
+      const prevEl = target.previousElementSibling as HTMLElement | null;
+      if (prevEl?.dataset?.nodeId === nodeId) {
+        nodeId = undefined;
+      } else if (options?.includePath && typeof CSS !== "undefined" && typeof CSS.escape === "function") {
+        const first = root.querySelector<HTMLElement>('[data-node-id="' + CSS.escape(nodeId) + '"]');
+        if (first && first !== target) nodeId = undefined;
+      }
+    }
+    // Skip O(siblings) path traversal on fast selectionchange/typing paths when a unique nodeId exists;
+    // structural, reconcile, and undo paths pass { includePath: true } to preserve fallback coordinates.
+    const path = !nodeId || options?.includePath ? elementPath(root, target, ignored) : [];
     return {
       ...(nodeId ? { nodeId } : {}),
       path,

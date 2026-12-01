@@ -10,9 +10,79 @@ import { createOfficeDialog } from "./office-dialog.js";
 
 const rootIdCache = new WeakMap<object, string>();
 
-const DOCUMENT_KIND_TAG_RE = /<([a-z][a-z0-9-]*)\b([^>]*\bdata-office-kind="document"[^>]*)>/i;
-const ARTICLE_TAG_RE = /<article\b([^>]*)>/i;
-const NODE_ID_ATTR_RE = /\bdata-node-id="([^"]+)"/;
+const TAG_NAME_RE = /^([a-z][a-z0-9-]*)\b/i;
+const OFFICE_DOC_KIND_RE = /\bdata-office-kind\s*=\s*(?:"document"|'document')/i;
+const NODE_ID_ATTR_RE = /\bdata-node-id\s*=\s*(?:"([^"]+)"|'([^']+)')/;
+
+function findTagEnd(html: string, start: number): number {
+  let quote = "";
+  for (let i = start; i < html.length; i++) {
+    const ch = html[i]!;
+    if (quote) {
+      if (ch === quote) quote = "";
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === ">") {
+      return i;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Scan opening HTML tags in prefix order while skipping comments, `<head>`,
+ * `<style>`, and `<script>` blocks so fake markup inside comments or CSS
+ * cannot shadow the true document root node.
+ */
+function scanDocumentRootTagId(html: string): string | undefined {
+  let articleFallback: string | undefined;
+  let pos = 0;
+  while (pos < html.length) {
+    const lt = html.indexOf("<", pos);
+    if (lt === -1) break;
+    if (html.startsWith("<!--", lt)) {
+      const end = html.indexOf("-->", lt + 4);
+      if (end === -1) break;
+      pos = end + 3;
+      continue;
+    }
+    if (html[lt + 1] === "/" || html[lt + 1] === "!" || html[lt + 1] === "?") {
+      const end = html.indexOf(">", lt + 2);
+      if (end === -1) break;
+      pos = end + 1;
+      continue;
+    }
+    const gt = findTagEnd(html, lt + 1);
+    if (gt === -1) break;
+    const rawTag = html.slice(lt + 1, gt);
+    const nameMatch = TAG_NAME_RE.exec(rawTag);
+    const tagName = nameMatch?.[1]?.toLowerCase();
+    if (tagName === "head" || tagName === "style" || tagName === "script") {
+      if (!rawTag.endsWith("/")) {
+        const lower = html.toLowerCase();
+        const closeIdx = lower.indexOf("</" + tagName, gt + 1);
+        if (closeIdx === -1) break;
+        const closeEnd = html.indexOf(">", closeIdx + 2 + tagName.length);
+        pos = closeEnd === -1 ? html.length : closeEnd + 1;
+        continue;
+      }
+      pos = gt + 1;
+      continue;
+    }
+    const attrs = rawTag.slice(nameMatch ? nameMatch[0].length : 0);
+    if (OFFICE_DOC_KIND_RE.test(attrs)) {
+      const idMatch = NODE_ID_ATTR_RE.exec(attrs);
+      const id = idMatch?.[1] ?? idMatch?.[2];
+      if (id) return id;
+    } else if (!articleFallback && tagName === "article") {
+      const idMatch = NODE_ID_ATTR_RE.exec(attrs);
+      const id = idMatch?.[1] ?? idMatch?.[2];
+      if (id) articleFallback = id;
+    }
+    pos = gt + 1;
+  }
+  return articleFallback;
+}
 
 /**
  * Resolve the root document element's `data-node-id` in O(1) without parsing
@@ -44,19 +114,12 @@ export function getDocumentRootId(
     }
   }
 
-  // Fast path 2: scan opening root tag in snapshot.html without full DOM construction.
+  // Fast path 2: scan opening root tag outside comments/head/style without full DOM construction.
   const html = snapshot.html;
-  const docTag = DOCUMENT_KIND_TAG_RE.exec(html);
-  const fromDocTag = docTag ? NODE_ID_ATTR_RE.exec(docTag[2]!)?.[1] : undefined;
-  if (fromDocTag) {
-    rootIdCache.set(snapshot, fromDocTag);
-    return fromDocTag;
-  }
-  const articleTag = ARTICLE_TAG_RE.exec(html);
-  const fromArticle = articleTag ? NODE_ID_ATTR_RE.exec(articleTag[1]!)?.[1] : undefined;
-  if (fromArticle) {
-    rootIdCache.set(snapshot, fromArticle);
-    return fromArticle;
+  const scanned = scanDocumentRootTagId(html);
+  if (scanned) {
+    rootIdCache.set(snapshot, scanned);
+    return scanned;
   }
 
   // Fallback for non-standard markup in browser environments.

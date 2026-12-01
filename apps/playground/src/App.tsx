@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   createWordDocument,
   createPresentation,
@@ -148,7 +148,7 @@ export function App() {
   const fileInput = useRef<HTMLInputElement>(null);
   const [model, setModel] = useState<DocumentModel>();
   const [workbook, setWorkbook] = useState<HostedWorkbook>();
-  const [, refreshWorkbookMetadata] = useState(0);
+  const [workbookTick, refreshWorkbookMetadata] = useState(0);
   const [candidate, setCandidate] = useState<WorkbookCandidate>();
   const [progress, setProgress] = useState<OfficeImportProgress>();
   const loadRef = useRef<AbortController>(undefined);
@@ -197,17 +197,47 @@ export function App() {
     revision: number;
   }>(undefined);
 
-  function syncMainSessionAttributes(
-    documentId: string,
-    revision: number,
-    annotationCount: number,
+  function syncMainAttributes(
+    info:
+      | {
+          readonly documentId: string;
+          readonly revision: number;
+          readonly annotationCount: number;
+          readonly sheetCount?: number | undefined;
+        }
+      | undefined,
   ): void {
     const main = mainRef.current;
     if (!main) return;
-    main.setAttribute("data-document-id", documentId);
-    main.setAttribute("data-revision", String(revision));
-    main.setAttribute("data-annotation-count", String(annotationCount));
+    if (!info) {
+      main.removeAttribute("data-document-id");
+      main.removeAttribute("data-revision");
+      main.removeAttribute("data-annotation-count");
+      main.removeAttribute("data-sheet-count");
+      return;
+    }
+    main.setAttribute("data-document-id", info.documentId);
+    main.setAttribute("data-revision", String(info.revision));
+    main.setAttribute("data-annotation-count", String(info.annotationCount));
+    if (info.sheetCount !== undefined) main.setAttribute("data-sheet-count", String(info.sheetCount));
+    else main.removeAttribute("data-sheet-count");
   }
+
+  useLayoutEffect(() => {
+    if (workbook) {
+      const snap = workbook.snapshot();
+      syncMainAttributes({
+        documentId: snap.manifest.documentId,
+        revision: snap.manifest.revision,
+        annotationCount: snap.annotations.length,
+        sheetCount: snap.metadata.workbook.sheets.length,
+      });
+    } else if (sessionMetaRef.current) {
+      syncMainAttributes(sessionMetaRef.current);
+    } else {
+      syncMainAttributes(undefined);
+    }
+  }, [workbook, workbookTick, model, docMeta]);
 
   function clearPageCountTimer(): void {
     if (pageCountTimerRef.current !== undefined) {
@@ -301,11 +331,11 @@ export function App() {
       canUndo: initialHistory.undoSteps > 0,
       canRedo: initialHistory.redoSteps > 0,
     });
-    syncMainSessionAttributes(
-      initialSnap.manifest.documentId,
-      initialSnap.manifest.revision,
-      initialSnap.annotations.length,
-    );
+    syncMainAttributes({
+      documentId: initialSnap.manifest.documentId,
+      revision: initialSnap.manifest.revision,
+      annotationCount: initialSnap.annotations.length,
+    });
     const unsubscribe = nextSession.subscribe((event) => {
       if (event.type === "error") return;
       const snap = nextSession.snapshot();
@@ -318,7 +348,11 @@ export function App() {
         revision,
         annotationCount,
       };
-      syncMainSessionAttributes(snap.manifest.documentId, revision, annotationCount);
+      syncMainAttributes({
+        documentId: snap.manifest.documentId,
+        revision,
+        annotationCount,
+      });
       const nextMeta: ActiveDocumentMeta = {
         documentId: snap.manifest.documentId,
         isPresentation: initialPres,
@@ -908,7 +942,6 @@ export function App() {
       }
     }
   }
-  const workbookSnap = workbook ? workbook.snapshot() : undefined;
   const workbookOutputDisabled = !workbook || workbook.disposed || workbook.pendingInput || Boolean(exporting);
   const visibleWorkbookReport = workbookReport && workbook && !workbook.disposed
     && workbook.session.state().revision === workbookReport.report.revision ? workbookReport : undefined;
@@ -1751,12 +1784,6 @@ export function App() {
     <main
       ref={mainRef}
       data-office-tab={officeTab}
-      data-revision={workbookSnap?.manifest.revision ?? sessionMetaRef.current?.revision}
-      data-annotation-count={
-        workbookSnap?.annotations.length ?? sessionMetaRef.current?.annotationCount
-      }
-      data-sheet-count={workbookSnap?.metadata.workbook.sheets.length}
-      data-document-id={workbookSnap?.manifest.documentId ?? docMeta?.documentId}
       data-loading={loading}
       className={
         "office-app" +

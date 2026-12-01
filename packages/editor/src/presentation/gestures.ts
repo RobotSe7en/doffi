@@ -115,10 +115,8 @@ export function bindObjectGestures(frame: Document, host: ObjectGestureHost): Ob
             const dx = rect.left - cachedMatrix.rectLeft;
             const dy = rect.top - cachedMatrix.rectTop;
             if (Math.abs(dx) < 0.001 && Math.abs(dy) < 0.001) return cachedMatrix.matrix;
-            const adjusted = new frame.defaultView!.DOMMatrix(cachedMatrix.matrix.toString());
-            adjusted.e += dx;
-            adjusted.f += dy;
-            return adjusted;
+            const m = cachedMatrix.matrix;
+            return new frame.defaultView!.DOMMatrix([m.a, m.b, m.c, m.d, m.e + dx, m.f + dy]);
         }
         const m = matrix(node, coordinateScale);
         cachedMatrix = {

@@ -1,9 +1,9 @@
 import { useLayoutEffect } from "react";
 import type { RefObject } from "react";
 
-const injectedByRoot = new WeakMap<Node, Set<string>>();
+const injectedByRoot = new WeakMap<Node, Map<string, HTMLStyleElement>>();
 
-/** Inject a named stylesheet at most once per Document or ShadowRoot. */
+/** Inject a named stylesheet at most once per connected Document or ShadowRoot. */
 export function ensureOfficeStyle(
   target: HTMLElement | null,
   styleId: string,
@@ -15,21 +15,27 @@ export function ensureOfficeStyle(
   const isShadow = typeof ShadowRoot !== "undefined" && rootNode instanceof ShadowRoot;
   const container: Node = isShadow ? rootNode : doc;
   let seen = injectedByRoot.get(container);
-  if (seen?.has(styleId)) return;
+  const cached = seen?.get(styleId);
+  if (cached?.isConnected) return;
   const selector = `style[data-doffi-style="${styleId}"]`;
-  const existing = isShadow ? rootNode.querySelector(selector) : doc.head?.querySelector(selector);
-  if (!existing) {
-    const style = doc.createElement("style");
-    style.setAttribute("data-doffi-style", styleId);
-    style.textContent = css;
-    if (isShadow) rootNode.prepend(style);
-    else doc.head?.append(style);
+  const existing = (isShadow ? rootNode : doc.head)?.querySelector<HTMLStyleElement>(selector);
+  let styleElement: HTMLStyleElement;
+  if (existing) {
+    styleElement = existing;
+  } else {
+    const parent = isShadow ? rootNode : doc.head;
+    if (!parent) return;
+    styleElement = doc.createElement("style");
+    styleElement.setAttribute("data-doffi-style", styleId);
+    styleElement.textContent = css;
+    if (isShadow) rootNode.prepend(styleElement);
+    else parent.append(styleElement);
   }
   if (!seen) {
-    seen = new Set<string>();
+    seen = new Map<string, HTMLStyleElement>();
     injectedByRoot.set(container, seen);
   }
-  seen.add(styleId);
+  seen.set(styleId, styleElement);
 }
 
 export function useOfficeStyle(

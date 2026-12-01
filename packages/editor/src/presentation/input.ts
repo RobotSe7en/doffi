@@ -131,7 +131,7 @@ export function bindPresentationInput(host: PresentationInputHost): Presentation
     const range = (): Range | undefined => { const selection = frame.getSelection(); if (!selection?.rangeCount)
         return; const value = selection.getRangeAt(0); return editable.contains(value.startContainer) && editable.contains(value.endContainer) ? value.cloneRange() : undefined; };
     const select = (node: Node, offset: number): void => { const value = frame.createRange(); value.setStart(node, offset); value.collapse(true); const selection = frame.getSelection()!; selection.removeAllRanges(); selection.addRange(value); };
-    const remember = (): SelectionBookmark | undefined => { saved = bookmark(root, projection.ignored) ?? saved; host.save(saved); return saved; };
+    const remember = (): SelectionBookmark | undefined => { saved = bookmark(root, projection.ignored, { includePath: true }) ?? saved; host.save(saved); return saved; };
     const restore = (value: SelectionBookmark | undefined): void => {
         editable.focus();
         restoreBookmark(root, value, projection.ignored);
