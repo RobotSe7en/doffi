@@ -366,8 +366,16 @@ type ParseOutcome =
   | { readonly ok: false; readonly issues: z.ZodIssue[]; readonly insideArray: boolean };
 
 function prefixIssues(path: readonly PropertyKey[], issues: readonly z.ZodIssue[]): z.ZodIssue[] {
-  if (!path.length) return [...issues];
-  return issues.map((issue) => ({ ...issue, path: [...path, ...issue.path] }));
+  return issues.map((issue) => {
+    const existing = Array.isArray(issue.path) ? issue.path : [];
+    const code = typeof issue.code === "string" ? issue.code : "custom";
+    if (!path.length && Array.isArray(issue.path) && typeof issue.code === "string") return issue;
+    return {
+      ...issue,
+      code,
+      path: path.length ? [...path, ...existing] : existing,
+    } as z.ZodIssue;
+  });
 }
 
 function runCheckList(
