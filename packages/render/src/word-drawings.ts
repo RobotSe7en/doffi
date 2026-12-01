@@ -13,7 +13,7 @@ import type { RenderLimits, RenderedPage, LayoutDiagnostic } from "./contracts.j
 import { createDrawingGeometryView } from "./drawing-geometry.js";
 import { cloneViewTree } from "./view-clone.js";
 import { markViewNode, ownViewAttribute, ownViewStyle } from "./view-nodes.js";
-import { numeric, property, resolvedColor } from "./presentation/appearance.js";
+import { numeric, property, resolvedColor } from "./drawing/appearance.js";
 
 const style = (node: HTMLElement, values: Readonly<Record<string, string>>): void => {
   ownViewStyle(node, ...Object.keys(values));
@@ -39,10 +39,23 @@ export function composeWordDrawings(
   ): (() => void) | undefined;
 } {
   const metadata = model.snapshot().metadata,
-    sections = new Map(metadata.sections?.map((section) => [section.sectionId, section])),
-    word = metadata.word,
+    word = metadata.word;
+  if (!word?.drawings?.length) {
+    return {
+      diagnostics: Object.freeze([]),
+      active: false,
+      changed: false,
+      reset() {},
+      measure() {
+        return undefined;
+      },
+    };
+  }
+  const sections = new Map(metadata.sections?.map((section) => [section.sectionId, section])),
     view = document.defaultView!,
-    definitions = new Map((word?.drawings ?? []).map((item) => [item.nodeId, item])),
+    definitions = new Map(word.drawings.map((item) => [item.nodeId, item])),
+    storyById = new Map(word.stories.map((story) => [story.storyId, story])),
+    storyByRootId = new Map(word.stories.map((story) => [story.rootNodeId, story])),
     byId = new Map(
       [...document.querySelectorAll<HTMLElement>("[data-node-id]")].map((node) => [
         node.dataset.nodeId!,
@@ -81,7 +94,7 @@ export function composeWordDrawings(
     if (composed.has(item.nodeId)) return;
     composed.add(item.nodeId);
     if ("textStoryId" in item && item.textStoryId) {
-      const story = word!.stories.find((story) => story.storyId === item.textStoryId)!,
+      const story = storyById.get(item.textStoryId)!,
         root = byId.get(story.rootNodeId)!;
       for (const child of definitions.values())
         if (root.contains(byId.get(child.nodeId) ?? null)) compose(child);
@@ -225,7 +238,7 @@ export function composeWordDrawings(
       node.append(svg);
       account(svg);
       if ("textStoryId" in item && item.textStoryId) {
-        const story = word!.stories.find((story) => story.storyId === item.textStoryId)!,
+        const story = storyById.get(item.textStoryId)!,
           original = byId.get(story.rootNodeId)!;
         const text = markViewNode(document.createElement("span")),
           body = item.text ?? {},
@@ -366,6 +379,7 @@ export function composeWordDrawings(
       if (!storiesOnly) auxiliaryChanged = false;
       storyDiagnostics = [];
       const origin = root.getBoundingClientRect(),
+        pageById = new Map(pages.map((page) => [page.pageId, page])),
         headerInstances = new Map<string, HTMLElement[]>();
       for (const instance of document.querySelectorAll<HTMLElement>(
         ".sdk-paper [data-sdk-word-object]",
@@ -377,9 +391,7 @@ export function composeWordDrawings(
       }
       for (const { definition: item, frame } of storiesOnly ? [] : auxiliaryFloats) {
         const storyRoot = frame.closest<HTMLElement>("[data-office-story]"),
-          storyId = word?.stories.find(
-            (story) => story.rootNodeId === storyRoot?.dataset.nodeId,
-          )?.storyId,
+          storyId = storyRoot?.dataset.nodeId ? storyByRootId.get(storyRoot.dataset.nodeId)?.storyId : undefined,
           owner = metadata.sections?.find(
             (section) =>
               storyId &&
@@ -402,9 +414,8 @@ export function composeWordDrawings(
         )
           auxiliaryChanged = true;
         for (const instance of headerInstances.get(item.nodeId) ?? []) {
-          const page = pages.find(
-            (page) => page.pageId === instance.closest<HTMLElement>(".sdk-paper")?.dataset.pageId,
-          );
+          const paperId = instance.closest<HTMLElement>(".sdk-paper")?.dataset.pageId,
+            page = paperId ? pageById.get(paperId) : undefined;
           if (page)
             resize(instance, item, wordDrawingSize(item, page, sections.get(page.sectionId)));
         }
@@ -438,7 +449,7 @@ export function composeWordDrawings(
         for (const { frame, paragraph, anchor, paper } of instances) {
           const a = anchor.getBoundingClientRect(),
             page = paper
-              ? pages.find((page) => page.pageId === paper.dataset.pageId)
+              ? (paper.dataset.pageId ? pageById.get(paper.dataset.pageId) : undefined)
               : pages.find(
                   (page) =>
                     (a.top - origin.top) * 0.75 >= page.rect.y &&

@@ -2,7 +2,7 @@ import { DocumentError } from "@doffi/core";
 import type { DeepReadonly, DrawingTextProperties, WorkbookChart, WorkbookObject } from "@doffi/core";
 import { markViewNode } from "../view-nodes.js";
 import { workbookRichTextFonts } from "./text-fonts.js";
-import { createSourceStyleResolver, sourceStyleProjection } from "../source-style-probe.js";
+import { createDomStyleProjector, createSourceStyleResolver } from "../source-style-probe.js";
 
 export interface WorkbookDrawingTextProjection {
   readonly node: Text;
@@ -66,10 +66,11 @@ function createTextBody(source: HTMLElement, nodeId: string, maxNodes: number, p
   if (elements.length > maxNodes) throw new DocumentError("ResourceLimitExceeded", "Drawing text exceeds its source node budget.");
   const explicit = elements.some(element => { const value = view.getComputedStyle(element).getPropertyValue(reset).trim().toLowerCase(); return value !== "" && value !== "none"; });
   const resolver = explicit ? createSourceStyleResolver(document) : undefined;
+  const projectStyle = resolver ? createDomStyleProjector(true) : undefined;
   const decoration = new WeakMap<HTMLElement, Readonly<Record<string, string>>>();
   const effective = (original: HTMLElement): Readonly<Record<string, string>> => {
     let value = decoration.get(original);
-    if (!value) { value = resolver!.get(sourceStyleProjection(original, true)); decoration.set(original, value); }
+    if (!value) { value = resolver!.get(projectStyle!(original)); decoration.set(original, value); }
     return value;
   };
   root.dataset.officeView = "workbook-drawing-text"; root.dataset.sourceNodeId = nodeId;

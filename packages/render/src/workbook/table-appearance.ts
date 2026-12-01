@@ -8,7 +8,7 @@ import { workbookBuiltinTableStyle } from "./table-styles.js";
 import type { WorkbookBuiltinTableColor, WorkbookBuiltinTableDifferential } from "./table-style-types.js";
 import { WorkbookStyleLayers, workbookStyleDifferences } from "./style-layers.js";
 import type { WorkbookStyleProperties } from "./style-layers.js";
-import type { WorkbookSourceCell } from "./cell-source.js";
+import type { WorkbookSourceCell } from "./cell-format.js";
 
 type Range = DeepReadonly<WorkbookRange>;
 type Table = DeepReadonly<WorkbookTable>;

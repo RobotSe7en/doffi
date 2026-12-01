@@ -1,5 +1,5 @@
 import { DocumentError } from "@doffi/core";
-import { property, resolvedColor } from "../presentation/appearance.js";
+import { property, resolvedColor } from "../drawing/appearance.js";
 import type { WorkbookDrawingOrientation } from "./drawing-view.js";
 
 export interface WorkbookDrawingShadow {

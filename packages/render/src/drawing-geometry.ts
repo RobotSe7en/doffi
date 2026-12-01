@@ -1,7 +1,7 @@
 import { DocumentError } from "@doffi/core";
 import type { PresentationPresetGeometry } from "@doffi/core";
-import { addArrows, strokeAttributes, svgFill } from "./presentation/appearance.js";
-import { svgElement, svgPath } from "./presentation/svg.js";
+import { addArrows, strokeAttributes, svgFill } from "./drawing/appearance.js";
+import { svgElement, svgPath } from "./drawing/svg.js";
 import { markViewNode } from "./view-nodes.js";
 import type { DrawingGradientOrientation } from "./drawing-gradient.js";
 

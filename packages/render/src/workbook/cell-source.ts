@@ -2,13 +2,13 @@ import { DocumentError } from "@doffi/core";
 import type { WorkbookCell, WorkbookRuleReadResponse, WorkbookSnapshot } from "@doffi/core";
 import { markViewNode } from "../view-nodes.js";
 import { workbookCellFormat } from "./cell-format.js";
-import type { WorkbookCellFormat } from "./cell-format.js";
+import type { WorkbookSourceCell } from "./cell-format.js";
+export type { WorkbookSourceCell } from "./cell-format.js";
 import type { WorkbookWindowFrame } from "./window-loader.js";
 import { WorkbookTableAppearance } from "./table-appearance.js";
 import { WorkbookConditionalAppearance } from "./conditional-appearance.js";
 import { checkedPlainWorkbookAttributes, checkWorkbookCellSource, workbookCellSourceAttributes } from "./plain-cell-source.js";
 
-export interface WorkbookSourceCell { readonly element: HTMLTableCellElement; readonly format: WorkbookCellFormat }
 const runAttributes = new Set(["class"]), noAttributes = new Set<string>();
 
 /** A window-only source projection for browser CSS/font measurement. Keep the

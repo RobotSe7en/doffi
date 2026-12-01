@@ -2,7 +2,8 @@ import { DocumentError } from "@doffi/core";
 import type { DeepReadonly, WorkbookChart, WorkbookDisplayFormat, WorkbookNumberFormatter } from "@doffi/core";
 import type { BasicChartLayout, BasicChartRect, BasicChartText } from "../chart.js";
 import type { FontResolution } from "../contracts.js";
-import { cssStringValue, property } from "../presentation/appearance.js";
+import { cssStringValue, property } from "../drawing/appearance.js";
+import { sharedMeasureContext } from "../measure-canvas.js";
 import { chartAxisPlacement, chartValueScale, chartAxisTicks } from "../chart-axis.js";
 import { chartLegendPlan } from "../chart-label-layout.js";
 import { createWorkbookChartView } from "./chart-view.js";
@@ -45,7 +46,7 @@ export function layoutWorkbookChart(scope: HTMLElement, source: HTMLElement, cha
     category.className = chart.categoryAxisCssClass ?? ""; value.className = chart.valueAxisCssClass ?? ""; legend.className = chart.legendCssClass ?? ""; scope.append(category, value, legend); source.append(scope);
     try {
       const scale = binding.data.series.some(series => !series.hidden) ? chartValueScale(chart, binding.data.series) : { minimum: 0, maximum: 1, unit: 1 };
-      const categoryStyle = view.getComputedStyle(category), valueStyle = view.getComputedStyle(value), legendStyle = view.getComputedStyle(legend), context = document.createElement("canvas").getContext("2d")!;
+      const categoryStyle = view.getComputedStyle(category), valueStyle = view.getComputedStyle(value), legendStyle = view.getComputedStyle(legend), context = sharedMeasureContext(document)!;
       const textSize = (text: BasicChartText, style: CSSStyleDeclaration): { width: number; height: number } => {
         context.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
         const factor = Number(property(style, "--office-text-font-scale", "1"));
@@ -119,7 +120,7 @@ export function layoutWorkbookChart(scope: HTMLElement, source: HTMLElement, cha
   const seriesIndexes = new Map(binding.data.series.map((series, index) => [series.seriesId, index]));
   function format(value: number, definition?: WorkbookDisplayFormat, style?: CSSStyleDeclaration, availableWidth = widthPt / 4): BasicChartText {
     const display = formatter.format(value, definition, style ? { availableWidth, measure(text) {
-      measureContext ??= document.createElement("canvas").getContext("2d")!;
+      measureContext ??= sharedMeasureContext(document)!;
       measureContext.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
       return (measureContext.measureText(text).width + Math.max(0, [...text].length - 1) * (parseFloat(style.letterSpacing) || 0)) * .75 * Number(property(style, "--office-text-font-scale", "1"));
     } } : undefined);

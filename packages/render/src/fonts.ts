@@ -1,7 +1,33 @@
 import type { FontResolution } from "./contracts.js";
 import type { FontProbeCache } from "./font-probe-cache.js";
+import { FNV1A_OFFSET, fnv1aStep, fnv1aUint32 } from "./fnv1a.js";
 import { ownViewStyle } from "./view-nodes.js";
 export type { FontResolution } from "./contracts.js";
+
+type CjkFontCategory = "fangsong" | "kai" | "serif" | "sans";
+
+/** Classify a requested font name into its canonical CJK fallback category. */
+function classifyCjkFontCategory(name: string, includeFandol = false): CjkFontCategory | undefined {
+  if (includeFandol ? /仿宋|fangsong|fandolfang/i.test(name) : /仿宋|fangsong/i.test(name)) return "fangsong";
+  if (includeFandol ? /楷|kaiti|simkai|wenkai|fandolkai/i.test(name) : /楷|kaiti|simkai/i.test(name)) return "kai";
+  if (includeFandol ? /宋|明|simsun|nsimsun|fandolsong/i.test(name) : /宋|明|simsun|nsimsun|ming|mincho|serif/i.test(name)) return "serif";
+  if (includeFandol && /黑|雅黑|等线|simhei|yahei|dengxian|fandolhei/i.test(name)) return "sans";
+  return undefined;
+}
+
+const CJK_HOSTED_PREFERENCES: Readonly<Record<CjkFontCategory, { readonly preferred: readonly string[]; readonly fallback: string }>> = {
+  fangsong: { preferred: ["fangsong"], fallback: "doffi fangsong sc" },
+  kai: { preferred: ["kaiti"], fallback: "doffi kai sc" },
+  serif: { preferred: ["simsun"], fallback: "doffi serif sc" },
+  sans: { preferred: ["simhei", "microsoft yahei"], fallback: "doffi sans sc" },
+};
+
+const CJK_SYSTEM_CANDIDATES: Readonly<Record<CjkFontCategory, readonly string[]>> = {
+  fangsong: ["FandolFang", "STFangsong", "Noto Serif CJK SC", "serif"],
+  kai: ["FandolKai", "LXGW WenKai", "Kaiti SC", "STKaiti", "Noto Serif CJK SC", "serif"],
+  serif: ["Noto Serif CJK SC", "FandolSong", "Songti SC", "STSong", "Noto Sans CJK SC", "serif"],
+  sans: ["Noto Sans CJK SC", "PingFang SC", "Noto Serif CJK SC", "sans-serif"],
+};
 
 /** Font bytes supplied by an application, independent of the document package. */
 export interface WordWebFont {
@@ -20,6 +46,7 @@ type HostedWordFont = Pick<WordWebFont, "family" | "equivalentAliases" | "fallba
 export type HostedWordFonts = ReadonlyMap<string, string | HostedWordFont>;
 
 const loadedDefinitions = new WeakMap<Document, Set<WordWebFont>>();
+const loadedFaces = new WeakMap<Document, Set<FontFace>>();
 const loadingDefinitions = new WeakMap<Document, Map<WordWebFont, Promise<void>>>();
 const loadedAliases = new WeakMap<Document, Map<string, HostedWordFont>>();
 
@@ -86,9 +113,10 @@ function selectWordWebFonts(fonts: readonly WordWebFont[], requested?: ReadonlyS
   let needFangsong = false, needKai = false, needSerif = false, needSans = false;
   for (const name of requested) {
     if (addDirect(name)) continue;
-    if (/仿宋|fangsong/i.test(name)) needFangsong = true;
-    else if (/楷|kaiti|simkai/i.test(name)) needKai = true;
-    else if (/宋|明|simsun|nsimsun|ming|mincho|serif/i.test(name)) needSerif = true;
+    const category = classifyCjkFontCategory(name);
+    if (category === "fangsong") needFangsong = true;
+    else if (category === "kai") needKai = true;
+    else if (category === "serif") needSerif = true;
     else needSans = true;
   }
   const addCategory = (preferred: readonly string[], fallback: string): void => {
@@ -98,9 +126,9 @@ function selectWordWebFonts(fonts: readonly WordWebFont[], requested?: ReadonlyS
     }
     addDirect(fallback);
   };
-  if (needFangsong) addCategory(["fangsong"], "doffi fangsong sc");
-  if (needKai) addCategory(["kaiti"], "doffi kai sc");
-  if (needSerif) addCategory(["simsun"], "doffi serif sc");
+  if (needFangsong) addCategory(CJK_HOSTED_PREFERENCES.fangsong.preferred, CJK_HOSTED_PREFERENCES.fangsong.fallback);
+  if (needKai) addCategory(CJK_HOSTED_PREFERENCES.kai.preferred, CJK_HOSTED_PREFERENCES.kai.fallback);
+  if (needSerif) addCategory(CJK_HOSTED_PREFERENCES.serif.preferred, CJK_HOSTED_PREFERENCES.serif.fallback);
   if (needSans) {
     addCategory(["microsoft yahei", "dengxian"], "doffi sans sc");
     addCategory(["calibri", "aptos"], "doffi sans sc");
@@ -166,18 +194,28 @@ export function resolveWordWebFontPreview(
     }
     return pickRegular(fonts.filter((definition) => definition.family.toLowerCase() === fallbackFamily));
   };
-  let heuristic: readonly WordWebFont[] = [];
-  if (/仿宋|fangsong|fandolfang/i.test(trimmed))
-    heuristic = byCategory(["fangsong"], "doffi fangsong sc");
-  else if (/楷|kaiti|simkai|wenkai|fandolkai/i.test(trimmed))
-    heuristic = byCategory(["kaiti"], "doffi kai sc");
-  else if (/宋|明|simsun|nsimsun|fandolsong/i.test(trimmed))
-    heuristic = byCategory(["simsun"], "doffi serif sc");
-  else if (/黑|雅黑|等线|simhei|yahei|dengxian|fandolhei/i.test(trimmed))
-    heuristic = byCategory(["simhei", "microsoft yahei"], "doffi sans sc");
+  const category = classifyCjkFontCategory(trimmed, true);
+  const heuristic: readonly WordWebFont[] = category
+    ? byCategory(CJK_HOSTED_PREFERENCES[category].preferred, CJK_HOSTED_PREFERENCES[category].fallback)
+    : [];
   if (heuristic.length)
     return { stack: `${JSON.stringify(trimmed)},${JSON.stringify(heuristic[0]!.family)}`, faces: heuristic };
   return { stack: JSON.stringify(trimmed), faces: [] };
+}
+
+export function reuseLoadedWordWebFonts(
+  sourceDocument: Document,
+  targetDocument: Document,
+): FontFace[] {
+  const faces = loadedFaces.get(sourceDocument);
+  if (!faces?.size || !targetDocument.fonts) return [];
+  const added: FontFace[] = [];
+  for (const face of faces) {
+    if (face.status !== "loaded") continue;
+    targetDocument.fonts.add(face);
+    added.push(face);
+  }
+  return added;
 }
 
 export async function loadWordWebFonts(
@@ -187,6 +225,8 @@ export async function loadWordWebFonts(
 ): Promise<HostedWordFonts> {
   let seen = loadedDefinitions.get(document);
   if (!seen) { seen = new Set(); loadedDefinitions.set(document, seen); }
+  let faces = loadedFaces.get(document);
+  if (!faces) { faces = new Set(); loadedFaces.set(document, faces); }
   let inFlight = loadingDefinitions.get(document);
   if (!inFlight) { inFlight = new Map(); loadingDefinitions.set(document, inFlight); }
   let aliases = loadedAliases.get(document);
@@ -206,6 +246,7 @@ export async function loadWordWebFonts(
         await face.load();
         if (!seen!.has(definition)) {
           seen!.add(definition);
+          faces!.add(face);
           document.fonts.add(face);
           for (const name of [definition.family, ...definition.aliases]) {
             const key = name.toLowerCase();
@@ -364,28 +405,20 @@ export function resolvePreviewFontsInScope(document: Document, scope: ParentNode
     const preferred = configured?.fallbackOnly && available(first) ? undefined : configured;
     let rendered = preferred?.family ?? requested.find(available);
     if (!rendered) {
-      const isFangsong = /仿宋|FangSong/i.test(first),
-        isKai = /楷|KaiTi|SimKai/i.test(first),
-        isSerif = /宋|明|SimSun|NSimSun|Ming|Mincho|Serif/i.test(first),
+      const category = classifyCjkFontCategory(first) ?? "sans",
         isLatinScript = (node.dataset.officeScript === "ascii"
           || node.dataset.officeScript === "h-ansi"
           || node.dataset.wordScript === "ascii"
           || node.dataset.wordScript === "hAnsi")
           && !hasEastAsiaSibling(node.parentElement);
-      const candidates = isFangsong
-        ? ["FandolFang", "STFangsong", "Noto Serif CJK SC", "serif"]
-        : isKai
-          ? ["FandolKai", "LXGW WenKai", "Kaiti SC", "STKaiti", "Noto Serif CJK SC", "serif"]
-          : isSerif
-            ? ["Noto Serif CJK SC", "FandolSong", "Songti SC", "STSong", "Noto Sans CJK SC", "serif"]
-            : ["Noto Sans CJK SC", "PingFang SC", "Noto Serif CJK SC", "sans-serif"];
+      const candidates = CJK_SYSTEM_CANDIDATES[category];
       rendered =
         hostedFallback(
-          isFangsong
+          category === "fangsong"
             ? ["FangSong"]
-            : isKai
+            : category === "kai"
               ? ["KaiTi"]
-              : isSerif
+              : category === "serif"
                 ? ["SimSun"]
                 : isLatinScript
                   ? ["Calibri", "Aptos", "Arial", "Microsoft YaHei", "DengXian"]
@@ -462,9 +495,9 @@ export function resolvePreviewFontsInScope(document: Document, scope: ParentNode
       ctx.font = (small ? "8px " : "20px ") + font;
       ctx.fillText(character, small ? 2 : 6, small ? 18 : 24);
       const pixels = ctx.getImageData(0, 0, extent, extent).data;
-      let hash = 2166136261;
-      for (let i = 3; i < pixels.length; i += 4) hash = Math.imul(hash ^ pixels[i]!, 16777619);
-      return hash >>> 0;
+      let hash = FNV1A_OFFSET;
+      for (let i = 3; i < pixels.length; i += 4) hash = fnv1aStep(hash, pixels[i]!);
+      return fnv1aUint32(hash);
     };
     const hash = probes ? probes.glyph(key, measure) : measure(); hashes.set(key, hash); return hash;
   };

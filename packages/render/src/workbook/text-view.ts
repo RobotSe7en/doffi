@@ -4,7 +4,7 @@ import { markViewNode } from "../view-nodes.js";
 import type { WorkbookSourceCell } from "./cell-source.js";
 import { workbookTextFonts } from "./text-fonts.js";
 import { copyWorkbookTextStyle, decorateWorkbookText } from "./text-style.js";
-import { createSourceStyleResolver, sourceStyleProjection } from "../source-style-probe.js";
+import { createDomStyleProjector, createSourceStyleResolver } from "../source-style-probe.js";
 
 export interface WorkbookTextProjection { readonly node: Text; readonly from: number; readonly to: number }
 export interface WorkbookTextView {
@@ -27,12 +27,13 @@ export function createWorkbookTextView(source: WorkbookSourceCell, maxNodes = 50
     const value = view.getComputedStyle(node).getPropertyValue("--office-font-decoration-reset").trim(); return !!value && value !== "none";
   });
   const resolver = resets ? sourceStyles?.() ?? createSourceStyleResolver(document) : undefined;
+  const projectStyle = resolver ? createDomStyleProjector(true) : undefined;
   let nodes = 1, offset = 0, runIndex = 0;
   const account = (amount: number): void => { nodes += amount; if (nodes > maxNodes) throw new DocumentError("ResourceLimitExceeded", "Workbook text display exceeds its node budget."); };
   const append = (original: HTMLElement, target: HTMLElement, depth: number): void => {
     if (depth > 16) throw new DocumentError("ResourceLimitExceeded", "Workbook text display exceeds its nesting budget.");
     const computed = copyWorkbookTextStyle(original, target, original !== element);
-    const paint = resolver?.get(sourceStyleProjection(original, true));
+    const paint = resolver?.get(projectStyle!(original));
     if (resolver) target.style.textDecorationLine = "none";
     for (const child of original.childNodes) {
       if (child.nodeType === 3) {

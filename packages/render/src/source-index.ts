@@ -1,6 +1,7 @@
-import { DocumentError } from "@doffi/core";
+import { DocumentError, isDocumentTextBoundary } from "@doffi/core";
 import type { Anchor, DeepReadonly, ContentDocumentModel, Rectangle, TextRange } from "@doffi/core";
 import type { RenderedPage } from "./contracts.js";
+import { FNV1A_OFFSET, fnv1aString, fnv1aUint32 } from "./fnv1a.js";
 import { viewNodeRole } from "./view-nodes.js";
 import { wordRowVisibleRect } from "./word-table-layout.js";
 import { floatingTableFragments } from "./column-regions.js";
@@ -21,19 +22,6 @@ const blocks = "p,h1,h2,h3,h4,h5,h6,li,td,th";
 const blockTagSet = new Set(["P", "H1", "H2", "H3", "H4", "H5", "H6", "LI", "TD", "TH"]);
 const hitTargets = blocks + ",img,table,[data-word-drawing]";
 
-function boundary(text: string, offset: number): boolean {
-  const before = text.charCodeAt(offset - 1),
-    after = text.charCodeAt(offset),
-    code = text.codePointAt(offset);
-  return (
-    !(before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff) &&
-    !(
-      offset > 0 &&
-      code !== undefined &&
-      ((code >= 0xfe00 && code <= 0xfe0f) || (code >= 0xe0100 && code <= 0xe01ef))
-    )
-  );
-}
 function intersects(a: Rectangle, b: Rectangle): boolean {
   return a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
 }
@@ -136,9 +124,19 @@ export class PreviewSource {
     this.fieldScopes.set(nodeId, display);
     const entry = this.elements.get(nodeId);
     if (!entry) return;
-    for (const token of this.tokens)
-      if (token.from >= entry.from && token.to <= entry.to && entry.element.contains(token.node))
+    let lo = 0,
+      hi = this.tokens.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (this.tokens[mid]!.from < entry.from) lo = mid + 1;
+      else hi = mid;
+    }
+    for (let index = lo; index < this.tokens.length; index++) {
+      const token = this.tokens[index]!;
+      if (token.from > entry.to) break;
+      if (token.to <= entry.to && entry.element.contains(token.node))
         this.fieldViews.set(token.node, display);
+    }
   }
 
   constructor(document: Document, model: ContentDocumentModel) {
@@ -333,8 +331,8 @@ export class PreviewSource {
       const display = this.fieldViews.get(token.node);
       if (
         !this.contains(token.node) ||
-        !this.visible(token, true) ||
-        !range.intersectsNode(display ?? token.node)
+        !range.intersectsNode(display ?? token.node) ||
+        !this.visible(token, true)
       )
         continue;
       const from =
@@ -355,7 +353,7 @@ export class PreviewSource {
         text = model.getNode(nodeId)!.text;
         ownerTexts.set(nodeId, text);
       }
-      if (!boundary(text, start) || !boundary(text, end))
+      if (!isDocumentTextBoundary(text, start) || !isDocumentTextBoundary(text, end))
         throw new DocumentError(
           "InvalidOperation",
           "选择不能拆开 UTF-16 代理对或字符的变体选择符。",
@@ -500,16 +498,29 @@ export class PreviewSource {
       if (!source) return [];
       const start = source.from + range.from,
         end = source.from + range.to;
-      return [
-        ...this.instanceTextRectangles(range.nodeId, range.from, range.to),
-        ...this.tokens.flatMap((token) => {
-          if (token.to <= start || token.from >= end || !this.visible(token)) return [];
-          return this.tokenRectangles(
+      const tokenRects: DOMRect[] = [];
+      let lo = 0,
+        hi = this.tokens.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (this.tokens[mid]!.to <= start) lo = mid + 1;
+        else hi = mid;
+      }
+      for (let index = lo; index < this.tokens.length; index++) {
+        const token = this.tokens[index]!;
+        if (token.from >= end) break;
+        if (!this.visible(token)) continue;
+        tokenRects.push(
+          ...this.tokenRectangles(
             token,
             Math.max(0, start - token.from),
             Math.min(token.text.length, end - token.from),
-          );
-        }),
+          ),
+        );
+      }
+      return [
+        ...this.instanceTextRectangles(range.nodeId, range.from, range.to),
+        ...tokenRects,
       ];
     });
   }
@@ -520,10 +531,9 @@ export class PreviewSource {
       const element = this.elements.get(surfaceId)?.element;
       if (!element)
         throw new DocumentError("InvalidOperation", "The source layout surface is missing.");
-      let hash = 2166136261;
+      let hash = FNV1A_OFFSET;
       const add = (value: unknown): void => {
-        const text = JSON.stringify(value);
-        for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 16777619);
+        hash = fnv1aString(hash, JSON.stringify(value));
       };
       const rootStyle = this.document.defaultView!.getComputedStyle(element);
       add([rootStyle.width, rootStyle.height]);
@@ -586,14 +596,13 @@ export class PreviewSource {
           style.letterSpacing,
         ]);
       }
-      return "slide-v1-" + (hash >>> 0).toString(16);
+      return "slide-v1-" + fnv1aUint32(hash).toString(16);
     }
     const view = this.document.defaultView!;
     const surface = this.root.getBoundingClientRect();
-    let hash = 2166136261;
+    let hash = FNV1A_OFFSET;
     const add = (value: string): void => {
-      for (let index = 0; index < value.length; index++)
-        hash = Math.imul(hash ^ value.charCodeAt(index), 16777619);
+      hash = fnv1aString(hash, value);
     };
     const prefix = this.pages.length ? "pages-v1" : "continuous-v1";
     add(prefix);
@@ -630,6 +639,6 @@ export class PreviewSource {
           ]),
         );
     }
-    return prefix + "-" + (hash >>> 0).toString(16);
+    return prefix + "-" + fnv1aUint32(hash).toString(16);
   }
 }

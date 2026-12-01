@@ -7,10 +7,10 @@ import {
   chartAxisPlacement,
   chartCategoryAxis,
 } from "./chart-axis.js";
-import { svgElement } from "./presentation/svg.js";
+import { svgElement } from "./drawing/svg.js";
 import { appendChartMarker } from "./chart-marker.js";
 import { markViewNode } from "./view-nodes.js";
-import { cssStringValue } from "./presentation/appearance.js";
+import { cssStringValue } from "./drawing/appearance.js";
 import { officeFontSegments } from "./font-scripts.js";
 /** Word adapters use the same scalar, tick and marker primitives as PPT and
  * workbook charts; only the extended Word plot families are composed here. */

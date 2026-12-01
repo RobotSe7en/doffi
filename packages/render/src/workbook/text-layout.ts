@@ -2,6 +2,7 @@ import { DocumentError } from "@doffi/core";
 import type { WorkbookValue } from "@doffi/core";
 import type { FontResolution } from "../contracts.js";
 import { resolvePreviewFontsInScope } from "../fonts.js";
+import { sharedMeasureContext } from "../measure-canvas.js";
 import type { FontProbeCache } from "../font-probe-cache.js";
 import { markViewNode } from "../view-nodes.js";
 import type { WorkbookSourceCell } from "./cell-source.js";
@@ -102,7 +103,7 @@ export function layoutWorkbookTexts(scope: HTMLElement, inputs: readonly Workboo
     let usedFallbackLineMetrics = false;
     if (prepared.some(item => item.alignment.stacked)) {
       if (++nodes > maxNodes) throw new DocumentError("ResourceLimitExceeded", "Worksheet font measurement exceeds its node budget.");
-      const context = document.createElement("canvas").getContext("2d");
+      const context = sharedMeasureContext(document);
       for (const item of prepared.filter(item => item.alignment.stacked)) {
         const styles = [item.textView.element, ...item.textView.element.querySelectorAll<HTMLElement>("[data-office-text-style],[data-office-script]")].map(node => {
           const computed = view.getComputedStyle(node);

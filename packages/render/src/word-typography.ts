@@ -2,6 +2,7 @@ import { DocumentError } from "@doffi/core";
 import type { ContentDocumentModel } from "@doffi/core";
 import type { RenderLimits } from "./contracts.js";
 import { markViewNode, measureViewContent, ownViewStyle, viewNodeRole } from "./view-nodes.js";
+import { sharedMeasureContext } from "./measure-canvas.js";
 
 type Kind = "eastAsia" | "letter" | "number" | "other";
 const composed = new WeakMap<Document, { root: Element; snapshot: unknown; visibility: string }>();
@@ -90,7 +91,7 @@ export function composeWordTypography(
   const sections = new Map(
       snapshot.metadata.sections?.map((section) => [section.rootNodeId, section]),
     ),
-    context = document.createElement("canvas").getContext("2d")!,
+    context = sharedMeasureContext(document)!,
     pitches = new Map<string, number>();
   const pitch = (css: CSSStyleDeclaration): number => {
     const font = `${css.fontStyle} ${css.fontWeight} ${css.fontSize} ${css.fontFamily}`;

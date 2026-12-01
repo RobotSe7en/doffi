@@ -4,9 +4,9 @@ import {
   WordNativeFragmentCollectionSchema,
 } from "@doffi/core";
 import type { ContentDocumentModel, WordContentSemantics, WordNativeContent } from "@doffi/core";
-import type { WordClipboardFormat } from "./word-clipboard-format.js";
 import { ClipboardNativeXml, nativeBindingKey } from "./word-clipboard-native-xml.js";
 import { WORD_CLIPBOARD_BYTES } from "./word-clipboard-constants.js";
+import type { WordClipboardResource } from "./word-clipboard-constants.js";
 
 /** Copy selected atoms, bound residual properties and their explicit OPC closure. */
 export function copyWordClipboardNative(
@@ -15,7 +15,7 @@ export function copyWordClipboardNative(
   styleIds: ReadonlySet<string> = new Set(),
 ): {
   nativeContent?: WordContentSemantics["nativeContent"];
-  resources: NonNullable<WordClipboardFormat["resources"]>;
+  resources: WordClipboardResource[];
 } {
   const snapshot = model.snapshot(),
     native = snapshot.metadata.word?.nativeContent,
@@ -24,7 +24,7 @@ export function copyWordClipboardNative(
         [...root.querySelectorAll<HTMLElement>("[data-node-id]")].map((n) => n.dataset.nodeId!),
       ),
     ),
-    resources: NonNullable<WordClipboardFormat["resources"]> = [];
+    resources: WordClipboardResource[] = [];
   if ((!nodes.size && !styleIds.size) || !native) return { resources };
   let files: ReturnType<ContentDocumentModel["serialize"]> | undefined,
     total = 0;

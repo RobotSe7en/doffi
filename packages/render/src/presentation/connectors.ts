@@ -1,7 +1,7 @@
 import { evaluatePresentationCustomGeometry, evaluatePresentationPreset, readPresentationGeometry } from "@doffi/core";
 import type { DeepReadonly, PresentationObject } from "@doffi/core";
 import { markViewNode } from "../view-nodes.js";
-import { svgElement } from "./svg.js";
+import { svgElement } from "../drawing/svg.js";
 
 type Connector = DeepReadonly<Extract<PresentationObject, { kind: "connector" }>>;
 /** Endpoint bindings are resolved after all objects, independently of z-order.

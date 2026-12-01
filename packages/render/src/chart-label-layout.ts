@@ -1,7 +1,7 @@
 import { DocumentError } from "@doffi/core";
 import type { BasicChartScene } from "./chart.js";
 import { chartTextCarrier } from "./chart-text-decoration.js";
-import { svgElement } from "./presentation/svg.js";
+import { svgElement } from "./drawing/svg.js";
 
 export function chartLegendPlan(sizes: readonly { readonly width: number; readonly height: number }[], limit: number, horizontal: boolean): { readonly width: number; readonly height: number; readonly entries: readonly { readonly x: number; readonly y: number }[] } {
   if (!Number.isFinite(limit) || limit <= 0 || sizes.some(size => ![size.width, size.height].every(value => Number.isFinite(value) && value >= 0))) throw new DocumentError("ResourceLimitExceeded", "Chart legend dimensions exceed finite layout geometry.");

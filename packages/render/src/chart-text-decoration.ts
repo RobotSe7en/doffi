@@ -1,10 +1,9 @@
 import { DocumentError } from "@doffi/core";
-import type { BasicChartScene } from "./chart.js";
+import type { BasicChartScene } from "./chart-types.js";
+export type { ChartTextDecoration } from "./chart-types.js";
 import { markViewNode } from "./view-nodes.js";
-import { svgElement } from "./presentation/svg.js";
+import { svgElement } from "./drawing/svg.js";
 import { MAX_CHART_PAINT_EXTENT } from "./chart-clipping.js";
-
-export interface ChartTextDecoration { readonly node: SVGTextElement; readonly line: string; readonly style: string; readonly color: string; readonly size: number }
 const carriers = new WeakMap<SVGGraphicsElement, SVGGraphicsElement>();
 export function chartTextCarrier(node: SVGGraphicsElement): SVGGraphicsElement { return carriers.get(node) ?? node; }
 export function ensureChartTextCarrier(node: SVGTextElement, account: (amount: number) => void): SVGGraphicsElement {
