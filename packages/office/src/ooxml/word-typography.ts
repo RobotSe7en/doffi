@@ -1,6 +1,6 @@
 import { WordTypographySchema } from "@doffi/core";
 import type { DeepReadonly, WordTypography } from "@doffi/core";
-import { empty, value } from "../export/xml.js";
+import { empty, value } from "./xml-escape.js";
 import { attr, child, check, fail, on } from "./xml.js";
 import type { XmlNode } from "./xml.js";
 

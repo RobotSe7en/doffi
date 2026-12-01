@@ -8,7 +8,7 @@ import type { SourceNode, SourceElement } from "./export/source.js";
 import { element } from "./export/source.js";
 import type { ExportCss } from "./export/css.js";
 import type { ExportStyles } from "./export/styles.js";
-import type { Css } from "./ooxml/styles.js";
+import type { Css } from "./ooxml/html-utils.js";
 import { attributes, empty, value, orderedProperties } from "./export/xml.js";
 import {
   rowProperties,

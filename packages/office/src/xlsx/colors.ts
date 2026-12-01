@@ -1,7 +1,7 @@
 import { DEFAULT_WORKBOOK_INDEXED_COLORS } from "@doffi/core";
 import { check, elements, fail, S, unsupported } from "../ooxml/xml.js";
 import type { XmlNode } from "../ooxml/xml.js";
-import type { Css } from "../ooxml/styles.js";
+import type { Css } from "../ooxml/html-utils.js";
 import { attributes, boolean, integer, number, one, value } from "./values.js";
 
 export const themeSlots: readonly string[] = ["lt1", "dk1", "lt2", "dk2", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6", "hlink", "folHlink"];

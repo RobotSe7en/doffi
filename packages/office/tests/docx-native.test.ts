@@ -870,6 +870,27 @@ test("property compatibility alternatives stay native properties instead of beco
   }
 });
 
+test("compact native fragment serialization omits unreferenced root namespaces while preserving required prefixes", () => {
+  const doc = mutateDocx("01-text-numbering.docx", {
+    "word/document.xml": (source) =>
+      body(
+        source,
+        '<w:p w:rsidR="00123456"><w:pPr><w:jc w:val="left"/><w:keepNext w:val="1"/></w:pPr><w:r><w:t>正文</w:t></w:r></w:p>',
+      ).replace(
+        "<w:document ",
+        '<w:document xmlns:unusedext="urn:unused-extension" ',
+      ),
+  });
+  const imported = importDocx(doc, { documentId: "compact-fragments" });
+  const fragmentsRaw = strFromU8(imported.get("assets/native-fragments.json")!);
+  expect(fragmentsRaw).toContain("00123456");
+  expect(fragmentsRaw).not.toContain("urn:unused-extension");
+  expect(fragmentsRaw).not.toContain("drawingml/2006/picture");
+  const model = openDocument(imported, { kind: "document" });
+  const exported = exportDocx(model).bytes;
+  expect(strFromU8(unzipSync(exported)["word/document.xml"]!)).toContain('rsidR="00123456"');
+});
+
 test("VML type references and OLE shape aliases follow renumbered native identities", () => {
   let bytes = fixture(
     '<w:p><w:r><w:object xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office"><v:shapetype id="_x0000_t75" o:spt="75"/><v:shape id="PictureName" o:spid="_x0000_s1025" type="#_x0000_t75"/><o:OLEObject ShapeID="_x0000_s1025"/></w:object></w:r></w:p>',
@@ -908,5 +929,154 @@ test("valid numeric fitText is preserved instead of being rejected as a malforme
   expect(mainText(model)).toContain("宽度");
   expect(strFromU8(unzipSync(exportDocx(model).bytes)["word/document.xml"]!)).toMatch(
     /<w:fitText[^>]*w:val="2000"/,
+  );
+});
+
+test("newly added user comment on property-only native DOCX strips transient dn:comment-reference marker", () => {
+  const doc = mutateDocx("01-text-numbering.docx", {
+    "word/document.xml": (source) =>
+      body(
+        source,
+        '<w:p w:rsidR="00123456"><w:r><w:t>批注段落</w:t></w:r></w:p>',
+      ),
+  });
+  const imported = openDocument(importDocx(doc, { documentId: "prop-plus-comment" }), {
+    kind: "document",
+  });
+  expect(imported.snapshot().metadata.word?.nativeContent?.fragments.every((f) => f.kind === "property")).toBe(true);
+  const paragraphId = [...imported.snapshot().html.matchAll(/<p[^>]*data-node-id="([^"]+)"/g)].find(
+    (m) => imported.getNode(m[1]!)?.text.includes("批注段落"),
+  )![1]!;
+  const session = createDocumentSession(imported);
+  try {
+    session.commit(
+      session.prepare({
+        protocolVersion: 1,
+        documentId: "prop-plus-comment",
+        baseRevision: 0,
+        operations: [
+          {
+            op: "addAnnotation",
+            annotation: {
+              annotationId: "user-comment",
+              documentId: "prop-plus-comment",
+              baseRevision: 0,
+              status: "open",
+              anchor: { kind: "node", nodeId: paragraphId },
+              instruction: "新增用户批注",
+            },
+          },
+        ],
+      }),
+    );
+    const { bytes, report } = exportDocx(session);
+    expect(report.unexportedAnnotations).toEqual([]);
+    const documentXml = strFromU8(unzipSync(bytes)["word/document.xml"]!);
+    expect(documentXml).not.toContain("urn:doffi:transient:native");
+    expect(documentXml).not.toContain("comment-reference");
+    expect(documentXml).not.toContain("doffiXml");
+    expect(documentXml).toContain('rsidR="00123456"');
+    const reopened = openDocument(importDocx(bytes, { documentId: "reopen-comment" }), {
+      kind: "document",
+    });
+    expect(reopened.snapshot().annotations).toHaveLength(1);
+    expect(reopened.getNode(reopened.snapshot().annotations[0]!.bodyNodeId!)!.text).toBe("新增用户批注");
+  } finally {
+    session.dispose();
+  }
+});
+
+test("annotations inside a header textBox survive export despite out-of-order story DOM offsets", () => {
+  const doc = mutateDocx("04-styles-sections.docx", {
+    "word/document.xml": (source) => {
+      const section = source.match(/<w:sectPr>[\s\S]*?<\/w:sectPr>/)![0];
+      return body(source, '<w:p><w:pPr>' + section + '</w:pPr><w:r><w:t>正文</w:t></w:r></w:p>');
+    },
+    "word/header1.xml": () =>
+      '<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ' +
+      'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" ' +
+      'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' +
+      'xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">' +
+      '<w:p><w:r><w:drawing><wp:inline><wp:extent cx="1800000" cy="900000"/><wp:docPr id="1" name="HeaderBox"/>' +
+      '<a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">' +
+      '<wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1800000" cy="900000"/></a:xfrm>' +
+      '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr>' +
+      '<wps:txbx><w:txbxContent><w:p><w:r><w:t>页眉文本框</w:t></w:r></w:p></w:txbxContent></wps:txbx>' +
+      '<wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p></w:hdr>',
+  });
+  const imported = openDocument(importDocx(doc, { documentId: "header-textbox-comment" }), {
+    kind: "document",
+  });
+  const stories = imported.snapshot().metadata.word!.stories;
+  const headerStoryIndex = stories.findIndex((s) => s.kind === "header");
+  const textBoxStory = stories.find((s) => s.kind === "textBox")!;
+  const textBoxStoryIndex = stories.indexOf(textBoxStory);
+  expect(headerStoryIndex).toBeGreaterThan(-1);
+  expect(textBoxStoryIndex).toBeGreaterThan(headerStoryIndex);
+  const textBoxParagraphId = [...imported.snapshot().html.matchAll(/<p[^>]*data-node-id="([^"]+)"/g)].find(
+    (m) => imported.getNode(m[1]!)?.text.includes("页眉文本框"),
+  )![1]!;
+  const session = createDocumentSession(imported);
+  try {
+    session.commit(
+      session.prepare({
+        protocolVersion: 1,
+        documentId: "header-textbox-comment",
+        baseRevision: 0,
+        operations: [
+          {
+            op: "addAnnotation",
+            annotation: {
+              annotationId: "hdr-box-ann",
+              documentId: "header-textbox-comment",
+              baseRevision: 0,
+              status: "open",
+              anchor: { kind: "node", nodeId: textBoxParagraphId },
+              instruction: "页眉文本框批注",
+            },
+          },
+        ],
+      }),
+    );
+    const { bytes, report } = exportDocx(session);
+    expect(report.unexportedAnnotations).toEqual([]);
+    expect(report.exportedAnnotationIds).toEqual(["hdr-box-ann"]);
+    const headerXml = strFromU8(unzipSync(bytes)["word/header1.xml"]!);
+    expect(headerXml).toContain("commentRangeStart");
+    expect(strFromU8(unzipSync(bytes)["word/comments.xml"]!)).toContain("页眉文本框批注");
+  } finally {
+    session.dispose();
+  }
+});
+
+test("exportDocx includes pre-parsed XML nodes in restoreDocxNative maxNodes budget", () => {
+  const plainDoc = mutateDocx("01-text-numbering.docx", {
+    "word/document.xml": (source) =>
+      body(source, "<w:p><w:r><w:t>预算测试</w:t></w:r></w:p>"),
+  });
+  const nativeDoc = mutateDocx("01-text-numbering.docx", {
+    "word/document.xml": (source) =>
+      body(
+        source,
+        '<w:p><w:pPr><w:pPrChange w:id="1" w:author="A"><w:pPr><w:tabs>' +
+          Array.from({ length: 40 }, (_, i) => `<w:tab w:val="left" w:pos="${(i + 1) * 120}"/>`).join("") +
+          "</w:tabs></w:pPr></w:pPrChange></w:pPr><w:r><w:t>预算测试</w:t></w:r></w:p>",
+      ),
+  });
+  const plainModel = openDocument(importDocx(plainDoc, { documentId: "plain-budget" }), { kind: "document" });
+  const nativeModel = openDocument(importDocx(nativeDoc, { documentId: "native-budget" }), { kind: "document" });
+  const baseline = exportDocx(plainModel);
+  let generatedOnlyNodes = 0;
+  for (const [name, data] of Object.entries(unzipSync(baseline.bytes))) {
+    if (name.endsWith(".xml") || name.endsWith(".rels")) {
+      const parser = new SaxesParser({ xmlns: true });
+      parser.on("opentag", () => { generatedOnlyNodes++; });
+      parser.on("text", () => { generatedOnlyNodes++; });
+      parser.write(strFromU8(data)).close();
+    }
+  }
+  expect(exportDocx(plainModel, { limits: { maxNodes: generatedOnlyNodes } }).bytes.byteLength).toBeGreaterThan(0);
+  expect(() => exportDocx(nativeModel, { limits: { maxNodes: generatedOnlyNodes } })).toThrowError(
+    expect.objectContaining({ code: "ResourceLimitExceeded" }),
   );
 });

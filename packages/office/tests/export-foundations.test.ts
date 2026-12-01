@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 import { DEFAULT_DOCUMENT_READ_LIMITS } from "@doffi/core";
 import { ExportCss } from "../src/export/css.js";
+import { cssString, rgba } from "../src/export/drawing-values.js";
 import { parseSource } from "../src/export/source.js";
 import { color, fontName, length } from "../src/export/values.js";
 import { escapeXml, XmlParts } from "../src/export/xml.js";
@@ -54,4 +55,20 @@ test("variable expansion has a bound before a repeated dependency graph grows ex
   const declarations = ['--v0:"A"', ...Array.from({ length: 20 }, (_, index) => '--v' + (index + 1) + ':var(--v' + index + ') var(--v' + index + ')')].join(';');
   const styles = new ExportCss(['p{' + declarations + ';font-family:var(--v20)}'], { ...limits, maxFileBytes: 2000 });
   expect(() => styles.get(tree.byId.get("p")!)).toThrowError(expect.objectContaining({ code: "ResourceLimitExceeded" }));
+});
+test("drawing value fast paths preserve currentcolor/transparent, hex casing and cssString newlines", () => {
+  expect(rgba("currentcolor", "transparent")).toEqual({ rgb: "000000", alpha: 0 });
+  expect(rgba("  currentColor ", " currentColor ")).toEqual({ rgb: "000000", alpha: 1 });
+  expect(rgba("  #AbC  ")).toEqual({ rgb: "aabbcc", alpha: 1 });
+  expect(rgba("#aBcDeF")).toEqual({ rgb: "abcdef", alpha: 1 });
+  expect(rgba("#f0a8")).toEqual({ rgb: "ff00aa", alpha: 0x88 / 255 });
+  expect(rgba("#11223344")).toEqual({ rgb: "112233", alpha: 0x44 / 255 });
+  expect(cssString('"plain text"')).toBe("plain text");
+  expect(cssString("'single quoted'")).toBe("single quoted");
+  expect(cssString('"a\\nb"')).toBe("anb");
+  expect(cssString('"a\\0a b"')).toBe("a\nb");
+  expect(() => cssString('"a\nb"')).toThrow();
+  expect(() => cssString("'a\rb'")).toThrow();
+  expect(() => cssString('"a\fb"')).toThrow();
+  expect(cssString("Arial")).toBe("Arial");
 });

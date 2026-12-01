@@ -50,11 +50,19 @@ export class ExportAnnotations {
     word?: DeepReadonly<WordMetadata>,
   ) {
     this.native = !!word?.nativeContent;
-    const durableIds = new Set(
-      (word?.comments ?? [])
-        .flatMap((binding) => [binding, ...binding.replies])
-        .flatMap((item) => (item.durableId ? [item.durableId.toUpperCase()] : [])),
-    );
+    if (annotations.length === 0) return;
+    const bindingsByAnnotationId = new Map<
+      string,
+      DeepReadonly<NonNullable<WordMetadata["comments"]>[number]>
+    >();
+    const durableIds = new Set<string>();
+    for (const binding of word?.comments ?? []) {
+      bindingsByAnnotationId.set(binding.annotationId, binding);
+      if (binding.durableId) durableIds.add(binding.durableId.toUpperCase());
+      for (const reply of binding.replies) {
+        if (reply.durableId) durableIds.add(reply.durableId.toUpperCase());
+      }
+    }
     let nextDurable = 1;
     const durable = (original?: string): string => {
       if (original) return original.toUpperCase();
@@ -63,7 +71,8 @@ export class ExportAnnotations {
       durableIds.add(id);
       return id;
     };
-    const leaves: SourceNode[] = [];
+    const storyLeaves = new Map<SourceElement, SourceNode[]>();
+    const storyByRoot = new Set(stories);
     let work = 0;
     const step = (): void => {
       if (++work > maximumWork)
@@ -79,37 +88,73 @@ export class ExportAnnotations {
       }
       return false;
     };
+    const storyOf = (node: SourceNode): SourceElement | undefined => {
+      for (let current: SourceNode | undefined = node; current; current = current.parent) {
+        step();
+        if (element(current) && storyByRoot.has(current)) return current;
+      }
+      return undefined;
+    };
+    let currentLeaves: SourceNode[] = [];
     const visit = (node: SourceNode): void => {
       if (!element(node)) {
-        if (emitted(node)) leaves.push(node);
+        if (emitted(node)) currentLeaves.push(node);
       } else if (
-        ["img", "br"].includes(node.tag) ||
+        node.tag === "img" ||
+        node.tag === "br" ||
         node.attrs["data-word-drawing"] ||
         node.attrs["data-word-native-object"] ||
         node.attrs["data-word-note-reference"] ||
         node.attrs["data-word-equation"]
       )
-        leaves.push(node);
-      else node.children.forEach(visit);
+        currentLeaves.push(node);
+      else for (let i = 0; i < node.children.length; i++) visit(node.children[i]!);
     };
-    stories.forEach(visit);
+    for (let i = 0; i < stories.length; i++) {
+      const story = stories[i]!;
+      if (storyLeaves.has(story)) continue;
+      currentLeaves = [];
+      visit(story);
+      storyLeaves.set(story, currentLeaves);
+    }
+    // Binary search first leaf index whose `to >= target` within a single story's pre-order sequence.
+    const lowerBoundTo = (leaves: readonly SourceNode[], target: number): number => {
+      let lo = 0,
+        hi = leaves.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (leaves[mid]!.to < target) lo = mid + 1;
+        else hi = mid;
+      }
+      return lo;
+    };
     const range = (id: string, from?: number, to?: number): Range | undefined => {
       const node = tree.byId.get(id);
       if (!node) return;
-      const story = stories.find((story) => contains(story, node));
+      const story = storyOf(node);
       if (!story || story.attrs["data-office-story"] === "comment") return;
+      const leaves = storyLeaves.get(story) ?? [];
       const begin = node.from + (from ?? 0),
         end = node.from + (to ?? node.to - node.from);
-      const candidates = leaves.filter((leaf) => {
+      const candidates: SourceNode[] = [];
+      for (let i = lowerBoundTo(leaves, begin); i < leaves.length; i++) {
+        const leaf = leaves[i]!;
+        if (leaf.from >= end) break;
         step();
-        return contains(node, leaf) && leaf.to > begin && leaf.from < end;
-      });
+        if (leaf.to > begin && leaf.from < end && contains(node, leaf)) candidates.push(leaf);
+      }
       if (!candidates.length) {
         if (begin !== end) return;
-        const point = leaves.find((leaf) => {
+        let point: SourceNode | undefined;
+        for (let i = lowerBoundTo(leaves, begin); i < leaves.length; i++) {
+          const leaf = leaves[i]!;
+          if (leaf.from > begin) break;
           step();
-          return contains(node, leaf) && leaf.from <= begin && leaf.to >= begin;
-        });
+          if (leaf.from <= begin && leaf.to >= begin && contains(node, leaf)) {
+            point = leaf;
+            break;
+          }
+        }
         if (point)
           return {
             start: { node: point, offset: begin - point.from },
@@ -186,15 +231,22 @@ export class ExportAnnotations {
       let last = sorted[0]?.last ?? 0;
       if (!reason)
         for (const item of sorted.slice(1)) {
-          if (
-            item.first > last &&
-            leaves.some((leaf) => {
+          if (item.first > last) {
+            const storyLeavesList = storyLeaves.get(item.story) ?? [];
+            let disjoint = false;
+            for (let i = lowerBoundTo(storyLeavesList, last); i < storyLeavesList.length; i++) {
+              const leaf = storyLeavesList[i]!;
+              if (leaf.from >= item.first) break;
               step();
-              return contains(item.story, leaf) && leaf.from < item.first && leaf.to > last;
-            })
-          ) {
-            reason = "disjoint";
-            break;
+              if (leaf.from < item.first && leaf.to > last) {
+                disjoint = true;
+                break;
+              }
+            }
+            if (disjoint) {
+              reason = "disjoint";
+              break;
+            }
           }
           last = Math.max(last, item.last);
         }
@@ -204,9 +256,7 @@ export class ExportAnnotations {
       }
       const id = String(this.messages.length),
         paragraphId = (this.messages.length + 1).toString(16).padStart(8, "0").toUpperCase(),
-        binding = word?.comments?.find(
-          (binding) => binding.annotationId === annotation.annotationId,
-        );
+        binding = bindingsByAnnotationId.get(annotation.annotationId);
       const root: ExportComment = {
         id,
         annotation,

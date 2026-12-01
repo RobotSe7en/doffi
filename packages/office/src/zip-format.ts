@@ -1,5 +1,6 @@
 import { DocumentError, PackagePathSchema } from "@doffi/core";
 import type { DocumentReadLimits } from "@doffi/core";
+import { decodeUtf8 } from "./ooxml/codecs.js";
 
 export interface ZipEntry {
   readonly path: string;
@@ -33,20 +34,23 @@ export function crc32(bytes: Uint8Array): number {
 }
 export function updateCrc32(bytes: Uint8Array, initial: number): number {
   let value = initial;
-  for (const byte of bytes) value = (value >>> 8) ^ crcTable[(value ^ byte) & 255]!;
+  const table = crcTable;
+  for (let i = 0, len = bytes.length; i < len; i++) {
+    value = (value >>> 8) ^ table[(value ^ bytes[i]!) & 255]!;
+  }
   return value >>> 0;
 }
 
-const codecs = globalThis as unknown as {
-  TextDecoder: new (label: string, options: { fatal: boolean; ignoreBOM: boolean }) => { decode(bytes: Uint8Array): string };
-};
-
 function decodeName(bytes: Uint8Array, flags: number): string {
   // Do not guess an OS code page. ASCII and explicitly marked UTF-8 are portable.
-  if (!(flags & 0x800) && bytes.some((byte) => byte >= 128)) unsupportedZip();
+  if (!(flags & 0x800)) {
+    for (let i = 0, len = bytes.length; i < len; i++) {
+      if (bytes[i]! >= 128) unsupportedZip();
+    }
+  }
   try {
     // A leading U+FEFF is part of a filename, not a text-file encoding marker.
-    return new codecs.TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+    return decodeUtf8(bytes, { ignoreBOM: true });
   } catch (error) {
     if (error instanceof DocumentError) throw error;
     return invalidZip();

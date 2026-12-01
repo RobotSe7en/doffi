@@ -102,12 +102,54 @@ export const paragraphKeys: readonly string[] = [
     ["width", "style", "color"].map((part) => "border-" + side + "-" + part),
   ),
 ];
-export const pick = (css: Css, keys: readonly string[]): Css =>
-  Object.fromEntries(Object.entries(css).filter(([key]) => keys.includes(key)));
-export const difference = (css: Css, expected: Css, keys: readonly string[]): Css =>
-  Object.fromEntries(
-    Object.entries(css).filter(([key, val]) => keys.includes(key) && val !== expected[key]),
-  );
+export const pick = (css: Css, keys: readonly string[]): Css => {
+  const out: Record<string, string> = {};
+  for (let i = 0, len = keys.length; i < len; i++) {
+    const key = keys[i]!;
+    const val = css[key];
+    if (val !== undefined) out[key] = val;
+  }
+  return out;
+};
+export const difference = (css: Css, expected: Css, keys: readonly string[]): Css => {
+  const out: Record<string, string> = {};
+  for (let i = 0, len = keys.length; i < len; i++) {
+    const key = keys[i]!;
+    const val = css[key];
+    if (val !== undefined && val !== expected[key]) out[key] = val;
+  }
+  return out;
+};
+
+const runFontNames = ["ascii", "hAnsi", "eastAsia", "cs"] as const;
+const runToggleEntries = [
+  ["font-weight", "b", "bold"],
+  ["font-style", "i", "italic"],
+  ["text-transform", "caps", "uppercase"],
+  ["font-variant", "smallCaps", "small-caps"],
+] as const;
+const runCsToggleEntries = [
+  ["--word-bold-cs", "bCs"],
+  ["--word-italic-cs", "iCs"],
+] as const;
+const highlightColors: Readonly<Record<string, string>> = {
+  ffff00: "yellow",
+  "00ff00": "green",
+  "00ffff": "cyan",
+  ff00ff: "magenta",
+  "0000ff": "blue",
+  ff0000: "red",
+  "000080": "darkBlue",
+  "008080": "darkCyan",
+  "008000": "darkGreen",
+  "800080": "darkMagenta",
+  "800000": "darkRed",
+  "808000": "darkYellow",
+  "808080": "darkGray",
+  c0c0c0: "lightGray",
+  "000000": "black",
+  ffffff: "white",
+};
 export function unsupported(message: string): never {
   throw new DocumentError("UnsupportedFeature", message);
 }
@@ -156,19 +198,29 @@ export function runProperties(css: Css, inherited: Css = {}, style = false, role
   let out = "";
   const fonts: Record<string, string> = {};
   const hint = css["--word-font-hint"];
-  for (const name of ["ascii", "hAnsi", "eastAsia", "cs"]) {
+  let hasFonts = false;
+  for (const name of runFontNames) {
     const raw = css["--word-font-" + name];
-    if (raw) fonts["w:" + name] = fontName(raw);
+    if (raw) {
+      fonts["w:" + name] = fontName(raw);
+      hasFonts = true;
+    }
   }
   if (css["font-family"]) {
     const name = fontName(css["font-family"]);
-    if (role) fonts["w:" + role] = name;
-    else if (!Object.keys(fonts).length)
-      for (const key of ["ascii", "hAnsi", "eastAsia", "cs"]) fonts["w:" + key] = name;
+    if (role) {
+      fonts["w:" + role] = name;
+      hasFonts = true;
+    } else if (!hasFonts) {
+      for (const key of runFontNames) fonts["w:" + key] = name;
+      hasFonts = true;
+    }
   }
   if (hint !== undefined) {
-    if (!["default", "eastAsia", "cs"].includes(hint)) unsupported("Invalid native run font hint.");
+    if (hint !== "default" && hint !== "eastAsia" && hint !== "cs")
+      unsupported("Invalid native run font hint.");
     fonts["w:hint"] = hint;
+    hasFonts = true;
   }
   for (const name of passiveWordRunBooleans) {
     const raw = css[passiveWordRunCss(name)];
@@ -205,27 +257,20 @@ export function runProperties(css: Css, inherited: Css = {}, style = false, role
   }
   if (css["--word-run-snap-to-grid"] !== undefined)
     out += toggle("snapToGrid", css["--word-run-snap-to-grid"] === "1");
-  if (Object.keys(fonts).length) out += empty("w:rFonts", fonts);
-  for (const [prop, name, active] of [
-    ["font-weight", "b", "bold"],
-    ["font-style", "i", "italic"],
-    ["text-transform", "caps", "uppercase"],
-    ["font-variant", "smallCaps", "small-caps"],
-  ]) {
-    if (css[prop!] === undefined) continue;
-    const enabled = prop === "font-weight" ? bold(css[prop!]) : css[prop!] === active;
-    if (prop === "font-style" && !["normal", "italic"].includes(css[prop!]!))
+  if (hasFonts) out += empty("w:rFonts", fonts);
+  for (const [prop, name, active] of runToggleEntries) {
+    const currentVal = css[prop];
+    if (currentVal === undefined) continue;
+    const enabled = prop === "font-weight" ? bold(currentVal) : currentVal === active;
+    if (prop === "font-style" && currentVal !== "normal" && currentVal !== "italic")
       unsupported("Oblique fonts cannot be expressed by the supported DOCX profile.");
-    if (prop === "text-transform" && !["none", "uppercase"].includes(css[prop!]!))
+    if (prop === "text-transform" && currentVal !== "none" && currentVal !== "uppercase")
       unsupported("This text transform cannot be expressed by the supported DOCX profile.");
-    const previous = prop === "font-weight" ? bold(inherited[prop!]) : inherited[prop!] === active;
-    if (!style || enabled !== previous) out += toggle(name!, style || enabled);
+    const previous = prop === "font-weight" ? bold(inherited[prop]) : inherited[prop] === active;
+    if (!style || enabled !== previous) out += toggle(name, style || enabled);
   }
-  for (const [prop, name] of [
-    ["--word-bold-cs", "bCs"],
-    ["--word-italic-cs", "iCs"],
-  ])
-    if (css[prop!] !== undefined) out += toggle(name!, css[prop!] === "1");
+  for (const [prop, name] of runCsToggleEntries)
+    if (css[prop] !== undefined) out += toggle(name, css[prop] === "1");
   let emittedDstrike = false;
   if (css["--word-dstrike"] !== undefined) {
     if (css["--word-dstrike"] !== "0" && css["--word-dstrike"] !== "1")
@@ -281,24 +326,7 @@ export function runProperties(css: Css, inherited: Css = {}, style = false, role
     out += value("szCs", nativeInteger(points(css["--word-font-size-cs"], css), 2, 1));
   const background = css["background-color"],
     base = css["--word-run-shading"];
-  const highlights: Record<string, string> = {
-    ffff00: "yellow",
-    "00ff00": "green",
-    "00ffff": "cyan",
-    ff00ff: "magenta",
-    "0000ff": "blue",
-    ff0000: "red",
-    "000080": "darkBlue",
-    "008080": "darkCyan",
-    "008000": "darkGreen",
-    "800080": "darkMagenta",
-    "800000": "darkRed",
-    "808000": "darkYellow",
-    "808080": "darkGray",
-    c0c0c0: "lightGray",
-    "000000": "black",
-    ffffff: "white",
-  };
+  const highlights = highlightColors;
   const fill = background !== undefined ? color(background, css.color) : undefined,
     baseFill = base ? color(base, css.color) : undefined;
   if (

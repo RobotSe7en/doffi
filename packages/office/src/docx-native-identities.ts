@@ -1,6 +1,6 @@
 import { DocumentError } from "@doffi/core";
 import type { DeepReadonly, WordMetadata } from "@doffi/core";
-import { WP, A, PIC } from "./ooxml/xml.js";
+import { WP, A, PIC, setXmlAttr } from "./ooxml/xml.js";
 import type { XmlNode } from "./ooxml/xml.js";
 import { NativeWordIdentities } from "./docx-native-word-identities.js";
 const VML = "urn:schemas-microsoft-com:vml",
@@ -99,8 +99,8 @@ export class NativeDrawingIdentities {
         }
         const alias = node.attrs.get(O + " spid");
         if (alias) this.vml.set(origin.part + "\n" + alias, value);
-        (node.attrs as Map<string, string>).set(" id", value);
-        if (alias) (node.attrs as Map<string, string>).set(O + " spid", value);
+        setXmlAttr(node, " id", value);
+        if (alias) setXmlAttr(node, O + " spid", value);
       }
       if (origin && type && id !== undefined && (type === "frame" || id !== "0")) {
         const key = origin.part + "\n" + (type === "object" ? origin.scope + "\n" : "") + id,
@@ -110,7 +110,7 @@ export class NativeDrawingIdentities {
           value = this.allocate();
           map.set(key, value);
         }
-        (node.attrs as Map<string, string>).set(" id", value);
+        setXmlAttr(node, " id", value);
       }
       for (const child of node.content) if (typeof child !== "string") definitions(child);
     };
@@ -123,11 +123,11 @@ export class NativeDrawingIdentities {
         for (const [key, value] of node.attrs) {
           if (node.uri === VML && key === " type" && value.startsWith("#")) {
             const target = this.vml.get(origin.part + "\n" + value.slice(1));
-            if (target) (node.attrs as Map<string, string>).set(key, "#" + target);
+            if (target) setXmlAttr(node, key, "#" + target);
           }
           if (node.uri === O && node.name === "OLEObject" && key === " ShapeID") {
             const target = this.vml.get(origin.part + "\n" + value);
-            if (target) (node.attrs as Map<string, string>).set(key, target);
+            if (target) setXmlAttr(node, key, target);
           }
         }
       }
@@ -136,7 +136,7 @@ export class NativeDrawingIdentities {
           frame = this.frames.get(origin.part + "\n" + id),
           object = this.objects.get(origin.part + "\n" + id),
           target = group ? (local ?? object ?? frame) : (frame ?? local ?? object);
-        if (target !== undefined) (node.attrs as Map<string, string>).set(" id", target);
+        if (target !== undefined) setXmlAttr(node, " id", target);
       }
       for (const child of node.content) if (typeof child !== "string") references(child, group);
     };

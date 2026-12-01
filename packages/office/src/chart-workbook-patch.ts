@@ -1,7 +1,10 @@
 import { DocumentError, copyWorkbookFormula } from "@doffi/core";
 import type { DocumentReadLimits } from "@doffi/core";
+import { columnName, MAX_WORKSHEET_COLUMNS, MAX_WORKSHEET_ROWS, parseA1Address1Based } from "./ooxml/a1.js";
+import { encodeUtf8 } from "./ooxml/codecs.js";
+import { relationshipPartPath } from "./ooxml/opc-paths.js";
 import { openOpc } from "./ooxml/package.js";
-import { R, S, attr, child, elements, text } from "./ooxml/xml.js";
+import { R, S, attr, child, deleteXmlAttr, elements, setXmlAttr, text } from "./ooxml/xml.js";
 import type { XmlNode } from "./ooxml/xml.js";
 import { serializeXml } from "./ooxml/serialize.js";
 import { writeOpcZip } from "./document-zip.js";
@@ -17,21 +20,13 @@ function address(raw: string): {
   row: number;
   column: number;
 } {
-  const match = /^\$?([A-Z]{1,3})\$?([1-9][0-9]*)$/i.exec(raw);
-  if (!match) error("A chart data binding requires an A1 cell range.");
-  let column = 0;
-  for (const character of match![1]!.toUpperCase())
-    column = column * 26 + character.charCodeAt(0) - 64;
-  const row = Number(match![2]);
-  if (column > 16384 || row > 1048576) error("A chart data range exceeds worksheet dimensions.");
-  return { row, column };
+  const parsed = parseA1Address1Based(raw);
+  if (!parsed) error("A chart data binding requires an A1 cell range.");
+  if (parsed!.column > MAX_WORKSHEET_COLUMNS || parsed!.row > MAX_WORKSHEET_ROWS)
+    error("A chart data range exceeds worksheet dimensions.");
+  return parsed!;
 }
-function column(value: number): string {
-  let result = "";
-  for (; value; value = Math.floor((value - 1) / 26))
-    result = String.fromCharCode(65 + ((value - 1) % 26)) + result;
-  return result;
-}
+const column = (value: number): string => columnName(value - 1);
 /** Edits only chart-bound cells in the original embedded package. Other cells,
  * formulas, styles, named ranges and workbook parts retain their source bytes. */
 export class ChartWorkbookPatch {
@@ -81,7 +76,7 @@ export class ChartWorkbookPatch {
       if (!Number.isSafeInteger(r) || r <= previous || r > 1048576)
         error("Native chart worksheet rows require ordered valid positions.");
       previous = r;
-      (row.attrs as Map<string, string>).set(" r", String(r));
+      setXmlAttr(row, " r", String(r));
       rows.set(r, row);
       const cells = new Map<string, XmlNode>();
       let columnIndex = 0;
@@ -92,7 +87,7 @@ export class ChartWorkbookPatch {
           error("Native chart cells require ordered valid positions.");
         columnIndex = position.column;
         const ref = column(columnIndex) + r;
-        (cell.attrs as Map<string, string>).set(" r", ref);
+        setXmlAttr(cell, " r", ref);
         cells.set(ref, cell);
         const formula = child(cell, "f", S);
         if (attr(formula, "t", "") === "shared") {
@@ -134,7 +129,7 @@ export class ChartWorkbookPatch {
       });
     for (const item of expanded) {
       const node = child(item.cell, "f", S)!;
-      for (const name of ["t", "si", "ref"]) (node.attrs as Map<string, string>).delete(" " + name);
+      for (const name of ["t", "si", "ref"]) deleteXmlAttr(node, " " + name);
       node.content.splice(0, node.content.length, item.formula);
     }
     this.sharedGroups.get(root)!.delete(id);
@@ -280,7 +275,7 @@ export class ChartWorkbookPatch {
             !(samePoint ? ["v", "is"] : ["f", "v", "is"]).includes(node.name),
         ),
       );
-      (cell.attrs as Map<string, string>).delete(" t");
+      deleteXmlAttr(cell, " t");
       const value = values[index];
       const make = (name: string, content: (XmlNode | string)[]): XmlNode => ({
         uri: S,
@@ -291,9 +286,10 @@ export class ChartWorkbookPatch {
         part: range.sheet,
       });
       if (typeof value === "string") {
-        (cell.attrs as Map<string, string>).set(" t", "inlineStr");
+        setXmlAttr(cell, " t", "inlineStr");
         const token = make("t", [value]);
-        (token.attrs as Map<string, string>).set(
+        setXmlAttr(
+          token,
           "http://www.w3.org/XML/1998/namespace space",
           "preserve",
         );
@@ -317,7 +313,7 @@ export class ChartWorkbookPatch {
         cellSet = new Set(cells),
         other = row.content.filter((node) => !cellSet.has(node as XmlNode));
       row.content.splice(0, row.content.length, ...cells, ...other);
-      (row.attrs as Map<string, string>).delete(" spans");
+      deleteXmlAttr(row, " spans");
     }
     const ordered = [...rows].sort((a, b) => a[0] - b[0]).map(([, row]) => row),
       rowSet = new Set(ordered);
@@ -396,12 +392,7 @@ export class ChartWorkbookPatch {
         const relation = [...this.opc.relationships(this.workbookPart).values()].find(
             (relation) => relation.target === chain,
           ),
-          slash = this.workbookPart.lastIndexOf("/"),
-          path =
-            this.workbookPart.slice(0, slash + 1) +
-            "_rels/" +
-            this.workbookPart.slice(slash + 1) +
-            ".rels";
+          path = relationshipPartPath(this.workbookPart);
         if (relation && files.has(path)) {
           const root = this.opc.read(path);
           root.content.splice(
@@ -454,16 +445,11 @@ export class ChartWorkbookPatch {
         ["forceFullCalc", "1"],
         ["calcId", "0"],
       ])
-        (calc.attrs as Map<string, string>).set(" " + key, value!);
+        setXmlAttr(calc, " " + key, value!);
       this.changed.set(this.workbookPart, this.workbook);
     }
-    const codecs = globalThis as unknown as {
-      TextEncoder: new () => {
-        encode(text: string): Uint8Array;
-      };
-    };
     for (const [path, root] of this.changed)
-      files.set(path, new codecs.TextEncoder().encode(serializeXml(root)));
+      files.set(path, encodeUtf8(serializeXml(root)));
     this.sharedBudget.nodes += this.opc.xmlBudget.nodes;
     if (this.sharedBudget.nodes > this.limits.maxNodes)
       throw new DocumentError(

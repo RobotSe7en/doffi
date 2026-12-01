@@ -1,6 +1,6 @@
 import { C, check, checkAttributes, elements, fail, unsupported } from "../ooxml/xml.js";
 import type { XmlNode } from "../ooxml/xml.js";
-import type { Css } from "../ooxml/styles.js";
+import type { Css } from "../ooxml/html-utils.js";
 
 /** Office infers crossesAt from the perpendicular axis (MS-OI29500
  * §2.1.1447). The selected basic profile has one category/value axis pair. */

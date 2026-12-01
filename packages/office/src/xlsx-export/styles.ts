@@ -46,6 +46,7 @@ export class WorkbookStylesWriter {
   private readonly normalRaw: SourceStyleMap;
   private readonly normalCss: SourceStyleMap;
 
+  private readonly tableStyleNameById: ReadonlyMap<string, string>;
   private readonly reportedFormats = new Set<string>();
   readonly reportFormatLoss = (message: string): void => {
     if (!this.reportedFormats.has(message)) {
@@ -92,6 +93,7 @@ export class WorkbookStylesWriter {
       while (existing.has(name.toUpperCase())) name = "Normal " + suffix++;
       this.names = [...this.names, empty("cellStyle", { name, xfId: this.normal, builtinId: 0 })];
     }
+    this.tableStyleNameById = new Map((workbook.tableStyles ?? []).map(item => [item.styleId, item.name]));
     this.cells.add(this.format(this.normalRaw, this.normalCss, normalFormat, this.normal));
   }
 
@@ -113,7 +115,7 @@ export class WorkbookStylesWriter {
     });
   }
   cell(cssClass: string, formatId?: string): number {
-    const key = JSON.stringify([cssClass, formatId]), known = this.cellIndices.get(key);
+    const key = cssClass + "\0" + (formatId ?? "\u0001"), known = this.cellIndices.get(key);
     if (known !== undefined) return known;
     const binding = cssClass.split(/\s+/).map(name => this.bindings.get(name)).find(Boolean);
     const node = this.projection(cssClass);
@@ -126,7 +128,7 @@ export class WorkbookStylesWriter {
 
   differential(cssClass?: string, formatId?: string): number | undefined {
     if (!cssClass && !formatId) return undefined;
-    const key = JSON.stringify([cssClass, formatId]), previous = this.dxfIndices.get(key);
+    const key = (cssClass ?? "\u0001") + "\0" + (formatId ?? "\u0001"), previous = this.dxfIndices.get(key);
     if (previous !== undefined) return previous;
     const raw = cssClass ? this.raw(cssClass) : {}, computed = cssClass ? this.css(cssClass) : {};
     // Differential appearance writes only declarations of the rule. Theme
@@ -153,7 +155,7 @@ export class WorkbookStylesWriter {
   }
 
   tableName(style: DeepReadonly<WorkbookTableStyleReference> | undefined): string | undefined {
-    return style?.kind === "builtin" ? style.name : this.snapshot.metadata.workbook.tableStyles?.find(item => item.styleId === style?.styleId)?.name;
+    return style?.kind === "builtin" ? style.name : style ? this.tableStyleNameById.get(style.styleId) : undefined;
   }
   write(opc: OutputOpc): void {
     const { workbook } = this.snapshot.metadata;

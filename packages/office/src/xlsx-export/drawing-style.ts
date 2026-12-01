@@ -5,7 +5,7 @@ import type { OutputOpc } from "../export/opc.js";
 import { children, element as isElement } from "../export/source.js";
 import type { SourceElement, SourceNode } from "../export/source.js";
 import { empty } from "../export/xml.js";
-import { paragraphProperties, runProperties } from "../pptx-export/text.js";
+import { paragraphProperties, runProperties } from "../drawingml/text-export.js";
 import { emu } from "./anchors.js";
 import type { WorkbookStylesWriter } from "./styles.js";
 import { bool, element, textElement } from "./xml.js";

@@ -6,6 +6,7 @@ import {
 import type { DocumentPackage, DocumentReadLimits } from "@doffi/core";
 import { readDocumentZip } from "../document-zip.js";
 import type { DocumentZipOptions } from "../document-zip.js";
+import { relationshipPartPath } from "./opc-paths.js";
 import { PKG, attr, elements, fail, xml } from "./xml.js";
 import type { XmlBudget, XmlNode } from "./xml.js";
 
@@ -141,10 +142,7 @@ export function openOpcFiles(
   const relationships = (part: string): ReadonlyMap<string, Relationship> => {
     const cached = relationCache.get(part);
     if (cached) return cached;
-    const split = part.lastIndexOf("/");
-    const path = part
-      ? part.slice(0, split + 1) + "_rels/" + part.slice(split + 1) + ".rels"
-      : "_rels/.rels";
+    const path = relationshipPartPath(part);
     const result = new Map<string, Relationship>();
     if (files.has(path)) {
       const root = read(path);

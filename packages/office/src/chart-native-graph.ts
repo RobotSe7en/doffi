@@ -1,7 +1,8 @@
 import { DocumentError } from "@doffi/core";
 import type { DeepReadonly, DocumentPackage, DocumentReadLimits, WordChart } from "@doffi/core";
 import type { OpcPackage } from "./ooxml/package.js";
-import { R, xml } from "./ooxml/xml.js";
+import { encodeUtf8 } from "./ooxml/codecs.js";
+import { R, setXmlAttr, xml } from "./ooxml/xml.js";
 import type { XmlNode, XmlBudget } from "./ooxml/xml.js";
 import { serializeXml } from "./ooxml/serialize.js";
 import type { OutputOpc } from "./export/opc.js";
@@ -78,11 +79,6 @@ export function writeChartGraph(
     mapping.set(relation.id, id);
     mappings.set(relation.sourcePart, mapping);
   }
-  const codecs = globalThis as unknown as {
-    TextEncoder: new () => {
-      encode(text: string): Uint8Array;
-    };
-  };
   for (const part of graph.parts) {
     let bytes = overrides.get(part.sourcePart) ?? source.get(part.assetPath);
     if (!bytes)
@@ -99,12 +95,12 @@ export function writeChartGraph(
                 "ExportFailed",
                 "A native chart relationship is unavailable.",
               );
-            (node.attrs as Map<string, string>).set(key, mapped);
+            setXmlAttr(node, key, mapped);
           }
         for (const child of node.content) if (typeof child !== "string") rewrite(child);
       };
       rewrite(root);
-      bytes = new codecs.TextEncoder().encode(serializeXml(root));
+      bytes = encodeUtf8(serializeXml(root));
     }
     opc.binary(paths.get(part.sourcePart)!, part.contentType, bytes);
   }

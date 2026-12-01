@@ -1,6 +1,7 @@
 import { createWorkbook, DocumentError, openDocument } from "@doffi/core";
 import type { DocumentPackage, WorkbookDocumentMetadata, WorkbookManifest } from "@doffi/core";
 import { ImportControl } from "./import-control.js";
+import { decodeUtf8 } from "./ooxml/codecs.js";
 import { utf8Bytes } from "./xlsx/chunks.js";
 import { mapWorkbookComments } from "./xlsx/comment-mapping.js";
 import { WorkbookContent } from "./xlsx/content.js";
@@ -60,8 +61,7 @@ export async function importXlsx(bytes: Uint8Array, input: XlsxImportOptions): P
   if (Object.keys(input).some(key => !["documentId", "limits", "workbookLimits", "nativeLimits", "signal", "onProgress"].includes(key)))
     throw new DocumentError("InvalidOperation", "Unsupported XLSX import options.");
   const limits = xlsxLimits(input), control = new ImportControl(input); control.check();
-  const decoder = new (globalThis as unknown as { TextDecoder: new () => { decode(value: Uint8Array): string } }).TextDecoder();
-  const manifest = JSON.parse(decoder.decode(createWorkbook({ documentId: input.documentId }).get("manifest.json")!)) as WorkbookManifest;
+  const manifest = JSON.parse(decodeUtf8(createWorkbook({ documentId: input.documentId }).get("manifest.json")!)) as WorkbookManifest;
   // Freeze limit copies and capture control hooks before native ZIP yields.
   const options: XlsxReadOptions = { limits: limits.source, workbookLimits: limits.workbook, nativeLimits: limits.native, ...control.options };
   try {

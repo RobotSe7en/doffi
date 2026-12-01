@@ -23,8 +23,8 @@ import {
 } from "./ooxml/xml.js";
 import { fill, outline, effects, paint, onlyColor } from "./drawingml/styles.js";
 import { integer, points } from "./drawingml/values.js";
-import { declarations } from "./ooxml/styles.js";
-import type { Css } from "./ooxml/styles.js";
+import { declarations } from "./ooxml/html-utils.js";
+import type { Css } from "./ooxml/html-utils.js";
 export const WPS = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape",
   WPG = "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup";
 const WP14 = "http://schemas.microsoft.com/office/word/2010/wordprocessingDrawing";

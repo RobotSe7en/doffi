@@ -12,6 +12,8 @@ export interface SharedStrings {
   readonly size: number;
   get(index: number, node: XmlNode): RichString;
   validateReferences(): void;
+  snapshotReferences?(): number;
+  restoreReferences?(count: number): void;
 }
 const XML = "http://www.w3.org/XML/1998/namespace";
 export function spreadsheetStringText(node: XmlNode): string {
@@ -86,5 +88,7 @@ export async function readSharedStrings(bytes: Uint8Array | undefined, part: str
     validateReferences(): void {
       if (declaredCount !== undefined && references !== declaredCount) fail({ part, name: "sst" }, "Shared string reference count is inconsistent.");
     },
+    snapshotReferences(): number { return references; },
+    restoreReferences(count: number): void { references = count; },
   });
 }

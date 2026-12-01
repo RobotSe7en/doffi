@@ -1,5 +1,5 @@
 import type { WorkbookNoteBox, WorkbookNoteBoxDifference } from "@doffi/core";
-import type { Css } from "../ooxml/styles.js";
+import type { Css } from "../ooxml/html-utils.js";
 import { check, elements, fail, S, unsupported } from "../ooxml/xml.js";
 import type { XmlNode } from "../ooxml/xml.js";
 import type { OpcPackage } from "../ooxml/package.js";

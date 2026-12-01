@@ -3,8 +3,9 @@ import { wordCompatibilityKey, wordCompatibilityNames } from "./ooxml/word-compa
 import { wordTypographySettings } from "./ooxml/word-typography.js";
 import { createAssetDescriptor, DocumentError } from "@doffi/core";
 import type { ContentDocumentManifest, WordMetadata } from "@doffi/core";
+import { encodeUtf8 } from "./ooxml/codecs.js";
 import type { OpcPackage } from "./ooxml/package.js";
-import { W, R, MC, WP, unsupportedSource, xml } from "./ooxml/xml.js";
+import { W, R, MC, WP, deleteXmlAttr, unsupportedSource, xml } from "./ooxml/xml.js";
 import type { XmlNode, UnsupportedXmlSource } from "./ooxml/xml.js";
 import { serializeXml } from "./ooxml/serialize.js";
 import {
@@ -513,7 +514,7 @@ export class DocxNativeImport {
           label: "原生属性 " + target.name,
           id: "native-" + ++this.serial,
         });
-        (target.attrs as Map<string, string>).delete(info.attribute);
+        deleteXmlAttr(target, info.attribute);
       } else {
         const parent = this.parents.get(target);
         if (!parent || parent.content.indexOf(target) < 0) return false;
@@ -763,10 +764,20 @@ export class DocxNativeImport {
 
     const native: Native = { mainPart: this.main, fragments: [], parts: [], relationships: [] },
       customXml = indexNativeCustomXml(this.original, this.main);
-    const encoder = new (
-        globalThis as unknown as { TextEncoder: new () => { encode(text: string): Uint8Array } }
-      ).TextEncoder(),
-      parts = new Set<string>();
+    const customXmlByPart = new Map<string, { storeItemId: string; propertiesPart: string }>();
+    for (const item of customXml.values()) customXmlByPart.set(item.sourcePart, item);
+    const parts = new Set<string>();
+    const seenRelationships = new Set<string>();
+    const addRelationship = (
+      sourcePart: string,
+      rel: { id: string; type: string; target: string; external: boolean },
+      root?: true,
+    ): void => {
+      const key = sourcePart + "\n" + rel.id;
+      if (seenRelationships.has(key)) return;
+      seenRelationships.add(key);
+      native.relationships.push({ sourcePart, ...rel, ...(root ? { root: true } : {}) });
+    };
     const add = (bytes: Uint8Array, mime: string): string => {
       const path =
         "assets/native-" +
@@ -778,8 +789,7 @@ export class DocxNativeImport {
     };
     const relationships = (sourcePart: string): void => {
       for (const rel of this.original.relationships(sourcePart).values()) {
-        if (!native.relationships.some((r) => r.sourcePart === sourcePart && r.id === rel.id))
-          native.relationships.push({ sourcePart, ...rel });
+        addRelationship(sourcePart, rel);
         if (!rel.external) part(rel.target);
       }
     };
@@ -807,7 +817,7 @@ export class DocxNativeImport {
       const type = this.original.contentType(sourcePart) ?? "application/octet-stream";
       if (/(?:\/|\+)xml(?:;|$)/i.test(type) || sourcePart.endsWith(".xml"))
         this.original.read(sourcePart);
-      const binding = [...customXml.values()].find((item) => item.sourcePart === sourcePart);
+      const binding = customXmlByPart.get(sourcePart);
       native.parts.push({
         sourcePart,
         assetPath: add(bytes, type),
@@ -953,7 +963,7 @@ export class DocxNativeImport {
         );
       const assetPath = fragmentAssetPath,
         cached = item.kind !== "property" ? preview(item.original) : undefined;
-      fragmentXml.push([item.id, serializeXml(item.original)]);
+      fragmentXml.push([item.id, serializeXml(item.original, undefined, undefined, { pruneUnusedNamespaces: true })]);
       native.fragments.push({
         nativeId: item.id,
         ...(item.styleRegion ? { styleRegion: item.styleRegion } : {}),
@@ -1047,8 +1057,7 @@ export class DocxNativeImport {
                 "A native fragment refers to a missing relationship.",
               );
             if (!binding.relationshipIds!.includes(id)) binding.relationshipIds!.push(id);
-            if (!native.relationships.some((r) => r.sourcePart === node.part && r.id === rel.id))
-              native.relationships.push({ sourcePart: node.part, ...rel });
+            addRelationship(node.part, rel);
             if (!rel.external) part(rel.target);
           }
         for (const child of node.content) if (typeof child !== "string") visit(child);
@@ -1077,7 +1086,7 @@ export class DocxNativeImport {
           "A preserved native range is unpaired or repeated.",
         );
     if (fragmentXml.length) {
-      const bytes = encoder.encode(
+      const bytes = encodeUtf8(
         JSON.stringify({
           format: "doffi-word-native-fragments",
           version: 1,
@@ -1090,8 +1099,7 @@ export class DocxNativeImport {
     for (const rel of this.original.relationships(this.main).values()) {
       const short = rel.type.slice(rel.type.lastIndexOf("/") + 1);
       if (!generatedRelationships.has(short)) {
-        if (!native.relationships.some((r) => r.sourcePart === this.main && r.id === rel.id))
-          native.relationships.push({ sourcePart: this.main, ...rel, root: true });
+        addRelationship(this.main, rel, true);
         if (!rel.external) part(rel.target);
       }
     }

@@ -1,9 +1,11 @@
 import { readFileSync } from "node:fs";
 import { crc32, deflateRawSync } from "node:zlib";
 import { describe, expect, test } from "vitest";
-import { DocumentError, openDocument, parseContract } from "@doffi/core";
+import { DEFAULT_DOCUMENT_READ_LIMITS, DocumentError, openDocument, parseContract } from "@doffi/core";
 import type { DocumentErrorCode } from "@doffi/core";
 import { DEFAULT_MAX_ZIP_BYTES, readDocumentZip, writeDocumentZip, writeDocumentZipAsync } from "@doffi/office";
+import { writeOpcZip } from "../src/document-zip.js";
+import { inspectZip } from "../src/zip-format.js";
 
 const encoder = new TextEncoder();
 function files(): Map<string, Uint8Array> {
@@ -280,5 +282,28 @@ describe("ZIP validation before path normalization or full decompression", () =>
     const multiVolume = archive.slice();
     new DataView(multiVolume.buffer).setUint16(multiVolume.length - 18, 1, true);
     expect(() => readDocumentZip(multiVolume)).toThrow(expect.toSatisfy(error("UnsupportedFeature")));
+  });
+
+  test("uses ZIP STORE (method 0) for already-compressed media and DEFLATE (method 8) for text/XML", () => {
+    const input = files();
+    const archive = writeDocumentZip(input);
+    const entries = new Map(inspectZip(archive, DEFAULT_DOCUMENT_READ_LIMITS).map((e) => [e.path, e]));
+    expect(entries.get("assets/sample.png")?.method).toBe(0);
+    expect(entries.get("assets/sample.jpg")?.method).toBe(0);
+    expect(entries.get("assets/sample.webp")?.method).toBe(0);
+    expect(entries.get("manifest.json")?.method).toBe(8);
+    expect(entries.get("content.html")?.method).toBe(8);
+    expect(entries.get("styles.css")?.method).toBe(8);
+    const decoded = readDocumentZip(archive);
+    expect(decoded.get("assets/sample.png")).toEqual(input.get("assets/sample.png"));
+    expect(() => openDocument(decoded)).not.toThrow();
+
+    const opcArchive = writeOpcZip(new Map([
+      ["ppt/embeddings/ole1.xlsx", new Uint8Array([80, 75, 5, 6, 0, 0])],
+      ["ppt/presentation.xml", encoder.encode("<p:presentation/>")],
+    ]));
+    const opcEntries = new Map(inspectZip(opcArchive, DEFAULT_DOCUMENT_READ_LIMITS).map((e) => [e.path, e]));
+    expect(opcEntries.get("ppt/embeddings/ole1.xlsx")?.method).toBe(0);
+    expect(opcEntries.get("ppt/presentation.xml")?.method).toBe(8);
   });
 });

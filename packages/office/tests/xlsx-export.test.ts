@@ -229,6 +229,23 @@ describe("editable native XLSX export", () => {
     }
     await expect(exportXlsx(model, { nativeLimits: { maxZipBytes: 100 } })).rejects.toMatchObject({ code: "ResourceLimitExceeded" });
     await expect(exportXlsx(model, { nativeLimits: { maxFiles: 2 } })).rejects.toMatchObject({ code: "ResourceLimitExceeded" });
+    await expect(exportXlsx(model, { workbookLimits: { maxCells: 1 } })).rejects.toMatchObject({ code: "ResourceLimitExceeded" });
+    const relaxedPackage = new Map(createWorkbook({ documentId: "relaxed-export-limits" }));
+    const relaxedManifest = JSON.parse(new TextDecoder().decode(relaxedPackage.get("manifest.json")!)) as {
+      styles: string[];
+      [key: string]: unknown;
+    };
+    const emptyCss = new TextEncoder().encode("");
+    for (let i = 0; i < 1025; i++) {
+      const path = `styles/extra-${i}.css`;
+      relaxedManifest.styles.push(path);
+      relaxedPackage.set(path, emptyCss);
+    }
+    relaxedPackage.set("manifest.json", new TextEncoder().encode(JSON.stringify(relaxedManifest)));
+    const relaxedModel = openDocument(relaxedPackage, { kind: "workbook", limits: { maxFiles: 2048 } });
+    await expect(exportXlsx(relaxedModel)).rejects.toMatchObject({ code: "ResourceLimitExceeded" });
+    const relaxedExport = await exportXlsx(relaxedModel, { limits: { maxFiles: 2048 } });
+    expect(relaxedExport.bytes.byteLength).toBeGreaterThan(0);
     const session = createDocumentSession(model);
     try {
       await expect(exportXlsx(session, { onProgress(progress) {

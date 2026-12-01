@@ -1,4 +1,4 @@
-import { W, MC } from "./ooxml/xml.js";
+import { W, MC, deleteXmlAttr, setXmlAttr } from "./ooxml/xml.js";
 import type { XmlNode } from "./ooxml/xml.js";
 
 export type CommentControl = "commentRangeStart" | "commentRangeEnd" | "commentReference";
@@ -78,7 +78,7 @@ export class NativeWordComments {
           parent.content.splice(index, 1);
           continue;
         }
-        (node.attrs as Map<string, string>).set(W + " id", binding.id);
+        setXmlAttr(node, W + " id", binding.id);
         this.originals.add(node);
         this.suppressed.add(binding.id + "\n" + kind);
         if (
@@ -110,9 +110,7 @@ export class NativeWordComments {
         else {
           visit(node, scope);
           if (node.attrs.has("urn:doffi:transient:native comment-reference")) {
-            (node.attrs as Map<string, string>).delete(
-              "urn:doffi:transient:native comment-reference",
-            );
+            deleteXmlAttr(node, "urn:doffi:transient:native comment-reference");
             if (!node.content.length) parent.content.splice(index, 1);
           }
         }
