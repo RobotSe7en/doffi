@@ -71,7 +71,7 @@ export class ExportAnnotations {
       durableIds.add(id);
       return id;
     };
-    const leaves: SourceNode[] = [];
+    const storyLeaves = new Map<SourceElement, SourceNode[]>();
     const storyByRoot = new Set(stories);
     let work = 0;
     const step = (): void => {
@@ -95,9 +95,10 @@ export class ExportAnnotations {
       }
       return undefined;
     };
+    let currentLeaves: SourceNode[] = [];
     const visit = (node: SourceNode): void => {
       if (!element(node)) {
-        if (emitted(node)) leaves.push(node);
+        if (emitted(node)) currentLeaves.push(node);
       } else if (
         node.tag === "img" ||
         node.tag === "br" ||
@@ -106,12 +107,18 @@ export class ExportAnnotations {
         node.attrs["data-word-note-reference"] ||
         node.attrs["data-word-equation"]
       )
-        leaves.push(node);
+        currentLeaves.push(node);
       else for (let i = 0; i < node.children.length; i++) visit(node.children[i]!);
     };
-    for (let i = 0; i < stories.length; i++) visit(stories[i]!);
-    // Binary search first leaf index whose `to >= target` (leaves are in pre-order offset sequence).
-    const lowerBoundTo = (target: number): number => {
+    for (let i = 0; i < stories.length; i++) {
+      const story = stories[i]!;
+      if (storyLeaves.has(story)) continue;
+      currentLeaves = [];
+      visit(story);
+      storyLeaves.set(story, currentLeaves);
+    }
+    // Binary search first leaf index whose `to >= target` within a single story's pre-order sequence.
+    const lowerBoundTo = (leaves: readonly SourceNode[], target: number): number => {
       let lo = 0,
         hi = leaves.length;
       while (lo < hi) {
@@ -126,10 +133,11 @@ export class ExportAnnotations {
       if (!node) return;
       const story = storyOf(node);
       if (!story || story.attrs["data-office-story"] === "comment") return;
+      const leaves = storyLeaves.get(story) ?? [];
       const begin = node.from + (from ?? 0),
         end = node.from + (to ?? node.to - node.from);
       const candidates: SourceNode[] = [];
-      for (let i = lowerBoundTo(begin); i < leaves.length; i++) {
+      for (let i = lowerBoundTo(leaves, begin); i < leaves.length; i++) {
         const leaf = leaves[i]!;
         if (leaf.from >= end) break;
         step();
@@ -138,7 +146,7 @@ export class ExportAnnotations {
       if (!candidates.length) {
         if (begin !== end) return;
         let point: SourceNode | undefined;
-        for (let i = lowerBoundTo(begin); i < leaves.length; i++) {
+        for (let i = lowerBoundTo(leaves, begin); i < leaves.length; i++) {
           const leaf = leaves[i]!;
           if (leaf.from > begin) break;
           step();
@@ -224,12 +232,13 @@ export class ExportAnnotations {
       if (!reason)
         for (const item of sorted.slice(1)) {
           if (item.first > last) {
+            const storyLeavesList = storyLeaves.get(item.story) ?? [];
             let disjoint = false;
-            for (let i = lowerBoundTo(last); i < leaves.length; i++) {
-              const leaf = leaves[i]!;
+            for (let i = lowerBoundTo(storyLeavesList, last); i < storyLeavesList.length; i++) {
+              const leaf = storyLeavesList[i]!;
               if (leaf.from >= item.first) break;
               step();
-              if (leaf.from < item.first && leaf.to > last && contains(item.story, leaf)) {
+              if (leaf.from < item.first && leaf.to > last) {
                 disjoint = true;
                 break;
               }

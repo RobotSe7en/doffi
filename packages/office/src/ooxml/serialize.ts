@@ -19,7 +19,7 @@ function collectAttributePrefixRefs(
   refs: Set<string>,
 ): void {
   if (
-    (uri === MC && (local === "Ignorable" || local === "ProcessContent" || local === "MustUnderstand")) ||
+    (uri === MC && (local === "Ignorable" || local === "MustUnderstand")) ||
     (uri === "" && local === "Requires")
   ) {
     for (const token of value.split(/\s+/)) {

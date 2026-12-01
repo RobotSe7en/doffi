@@ -68,14 +68,21 @@ test("zero-copy XmlNode attributes and namespaces enforce copy-on-write safety",
   expect(b.namespaces).toBe(root.namespaces);
 });
 
-test("pruneUnusedNamespaces strips unused inherited bindings while keeping QName and mc:Ignorable aliases", () => {
+test("pruneUnusedNamespaces strips unused inherited bindings while keeping QName and MC value-only aliases", () => {
   const root = xml(
     strToU8(
       '<w:p xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ' +
-        'xmlns:wp="urn:unused-wp" xmlns:pic="urn:unused-pic" ' +
+        'xmlns:wp="urn:unused-wp" xmlns:pic="urn:unused-pic" xmlns:unused="urn:unused-only" ' +
         'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" ' +
-        'xmlns:ext="urn:ext" xmlns:q="urn:qname" mc:Ignorable="ext" w:rsidR="00AA1122">' +
-        '<w:r ext:flag="1" q:type="q:Item"/>' +
+        'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" ' +
+        'xmlns:ignOnly="urn:ign-only" xmlns:muOnly="urn:mu-only" ' +
+        'xmlns:reqOnly="urn:req-only" xmlns:pc1="urn:pc-1" xmlns:pc2="urn:pc-2" ' +
+        'xmlns:qOnly="urn:qname-only" ' +
+        'mc:Ignorable="ignOnly" mc:MustUnderstand="muOnly" mc:ProcessContent="pc1:elem pc2:*" ' +
+        'w:rsidR="00AA1122">' +
+        '<mc:AlternateContent><mc:Choice Requires="reqOnly">' +
+        '<w:r xsi:type="qOnly:Item"/>' +
+        "</mc:Choice></mc:AlternateContent>" +
         "</w:p>",
     ),
     "prune.xml",
@@ -85,11 +92,29 @@ test("pruneUnusedNamespaces strips unused inherited bindings while keeping QName
   const serialized = serializeXml(root, undefined, undefined, { pruneUnusedNamespaces: true });
   expect(serialized).not.toContain("urn:unused-wp");
   expect(serialized).not.toContain("urn:unused-pic");
-  expect(serialized).toContain('mc:Ignorable="ext"');
+  expect(serialized).not.toContain("urn:unused-only");
+  expect(serialized).toContain('mc:Ignorable="ignOnly"');
+  expect(serialized).toContain('mc:MustUnderstand="muOnly"');
+  expect(serialized).toContain('mc:ProcessContent="pc1:elem pc2:*"');
+  expect(serialized).toContain('Requires="reqOnly"');
+  expect(serialized).toContain('xsi:type="qOnly:Item"');
   expect(serialized).toContain('w:rsidR="00AA1122"');
-  expect(serialized).toContain('xmlns:ext="urn:ext"');
-  expect(serialized).toContain('xmlns:q="urn:qname"');
+  for (const [alias, uri] of [
+    ["ignOnly", "urn:ign-only"],
+    ["muOnly", "urn:mu-only"],
+    ["reqOnly", "urn:req-only"],
+    ["pc1", "urn:pc-1"],
+    ["pc2", "urn:pc-2"],
+    ["qOnly", "urn:qname-only"],
+  ]) {
+    expect(serialized).toContain(`xmlns:${alias}="${uri}"`);
+  }
   const reparsed = xml(strToU8(serialized), "reparsed.xml", DEFAULT_DOCUMENT_READ_LIMITS, { nodes: 0 });
-  expect(reparsed.namespaces.ext).toBe("urn:ext");
-  expect(reparsed.namespaces.q).toBe("urn:qname");
+  expect(reparsed.namespaces.ignOnly).toBe("urn:ign-only");
+  expect(reparsed.namespaces.muOnly).toBe("urn:mu-only");
+  expect(reparsed.namespaces.reqOnly).toBe("urn:req-only");
+  expect(reparsed.namespaces.pc1).toBe("urn:pc-1");
+  expect(reparsed.namespaces.pc2).toBe("urn:pc-2");
+  expect(reparsed.namespaces.qOnly).toBe("urn:qname-only");
+  expect(reparsed.namespaces.unused).toBeUndefined();
 });

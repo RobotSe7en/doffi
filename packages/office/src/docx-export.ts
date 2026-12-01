@@ -2201,7 +2201,7 @@ class Exporter {
   }
   write(): {
     files: ReadonlyMap<string, Uint8Array>;
-    parsedXml?: ReadonlyMap<string, XmlNode>;
+    parsedXml?: ReadonlyMap<string, { readonly root: XmlNode; readonly nodes: number }>;
     report: DocxExportReport;
     nativeComments: readonly NativeCommentBinding[];
   } {
@@ -2326,11 +2326,15 @@ class Exporter {
     writeDocxPackageProperties(this.opc, this.snapshot);
     this.opc.finish();
     const budget = { nodes: 0 };
-    const parsedXml = this.hasNative ? new Map<string, XmlNode>() : undefined;
+    const parsedXml = this.hasNative
+      ? new Map<string, { readonly root: XmlNode; readonly nodes: number }>()
+      : undefined;
     for (const [path, bytes] of this.opc.parts.files) {
       if (path.endsWith(".xml")) {
         if (parsedXml && path !== "[Content_Types].xml") {
-          parsedXml.set(path, xml(bytes, path, this.limits, budget));
+          const before = budget.nodes;
+          const root = xml(bytes, path, this.limits, budget);
+          parsedXml.set(path, { root, nodes: budget.nodes - before });
         } else {
           validateXml(bytes, path, this.limits, budget);
         }

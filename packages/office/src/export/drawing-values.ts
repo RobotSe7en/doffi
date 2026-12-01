@@ -48,7 +48,14 @@ export function cssString(value: string): string {
     const first = value.charCodeAt(0);
     if ((first === 34 || first === 39) && value.charCodeAt(len - 1) === first) {
       const inner = value.slice(1, len - 1);
-      if (!inner.includes("\\") && !inner.includes(value[0]!)) return inner;
+      if (
+        !inner.includes("\\") &&
+        !inner.includes(value[0]!) &&
+        !inner.includes("\n") &&
+        !inner.includes("\r") &&
+        !inner.includes("\f")
+      )
+        return inner;
     }
   }
   const ast = parse(value, { context: "value" });
@@ -67,12 +74,11 @@ export function rgba(
   alpha: number;
 } {
   let source = value.trim();
-  const lower = source.toLowerCase();
-  if (lower === "currentcolor") {
-    source = current.toLowerCase() === "currentcolor" ? "#000000" : current.trim();
-  } else if (lower === "transparent") {
-    return { rgb: "000000", alpha: 0 };
+  if (source.toLowerCase() === "currentcolor") {
+    const trimmedCurrent = current.trim();
+    source = trimmedCurrent.toLowerCase() === "currentcolor" ? "#000000" : trimmedCurrent;
   }
+  if (source.toLowerCase() === "transparent") return { rgb: "000000", alpha: 0 };
   if (source.charCodeAt(0) === 35 /* # */) {
     const m6 = hex6.exec(source);
     if (m6) return { rgb: m6[1]!.toLowerCase(), alpha: 1 };

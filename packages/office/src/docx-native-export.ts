@@ -33,8 +33,6 @@ import type { XmlNode } from "./ooxml/xml.js";
 import { serializeXml } from "./ooxml/serialize.js";
 import { declaration, escapeXml } from "./export/xml.js";
 export const NATIVE_MARKER = "urn:doffi:transient:native";
-export const nativeMarker = (nodeId: string | undefined): string =>
-  nodeId ? ' xmlns:dn="' + NATIVE_MARKER + '" dn:node="' + escapeXml(nodeId) + '"' : "";
 const CT = "http://schemas.openxmlformats.org/package/2006/content-types";
 const relPath = relationshipPartPath;
 function name(node: XmlNode): string {
@@ -66,7 +64,7 @@ export function restoreDocxNative(
   commentBindings: readonly NativeCommentBinding[] = [],
   unexportedNativeRevisionIds: string[] = [],
   sourceFilesInput?: ReadonlyMap<string, Uint8Array>,
-  preParsedXml?: ReadonlyMap<string, XmlNode>,
+  preParsedXml?: ReadonlyMap<string, { readonly root: XmlNode; readonly nodes: number }>,
 ): ReadonlyMap<string, Uint8Array> {
   const snapshot = model.snapshot(),
     metadata = snapshot.metadata,
@@ -161,9 +159,22 @@ export function restoreDocxNative(
   };
   const nodeParts = new Map<string, { path: string; name: string }[]>();
   const compiledNodeIds = new WeakMap<XmlNode, string>();
+  const commentReferenceParts = new Set<string>();
   for (const [path, bytes] of files)
     if (path.endsWith(".xml") && path !== "[Content_Types].xml") {
-      const root = preParsedXml?.get(path) ?? read(bytes, path);
+      const preParsed = preParsedXml?.get(path);
+      let root: XmlNode;
+      if (preParsed) {
+        budget.nodes += preParsed.nodes;
+        if (budget.nodes > limits.maxNodes)
+          throw new DocumentError(
+            "ResourceLimitExceeded",
+            "XML exceeds the configured node or depth budget.",
+          );
+        root = preParsed.root;
+      } else {
+        root = read(bytes, path);
+      }
       parsed.set(path, root);
       for (const uri of Object.values(root.namespaces)) {
         if (uri === NATIVE_MARKER) {
@@ -173,6 +184,9 @@ export function restoreDocxNative(
       }
       const scan = (node: XmlNode): void => {
         if (node.attrs.size > 0) {
+          if (node.attrs.has(NATIVE_MARKER + " comment-reference")) {
+            commentReferenceParts.add(path);
+          }
           const nodeAttr = node.attrs.get(NATIVE_MARKER + " node");
           if (nodeAttr) {
             let locations = nodeParts.get(nodeAttr);
@@ -1145,20 +1159,23 @@ export function restoreDocxNative(
       }
     }
   }
-  if (hasNonPropertyFragment || commentBindings.length > 0) {
+  if (hasNonPropertyFragment || commentBindings.length > 0 || commentReferenceParts.size > 0) {
     nativeComments.removeDuplicates(parsed.values());
-    for (const [path, root] of parsed) {
-      if (
-        root.uri === W &&
-        (root.name === "document" ||
-          root.name === "hdr" ||
-          root.name === "ftr" ||
-          root.name === "footnotes" ||
-          root.name === "endnotes")
-      ) {
-        dirtyParts.add(path);
+    if (hasNonPropertyFragment || commentBindings.length > 0) {
+      for (const [path, root] of parsed) {
+        if (
+          root.uri === W &&
+          (root.name === "document" ||
+            root.name === "hdr" ||
+            root.name === "ftr" ||
+            root.name === "footnotes" ||
+            root.name === "endnotes")
+        ) {
+          dirtyParts.add(path);
+        }
       }
     }
+    for (const path of commentReferenceParts) dirtyParts.add(path);
   }
   drawingIdentities.rewrite(parsed.values());
   for (const [path, root] of parsed) {

@@ -122,6 +122,14 @@ export async function readXlsxRecords(bytes: Uint8Array, options: XlsxReadOption
           cell(node, coordinate) { chunks.append(coordinate, readCell(node, coordinate, styles, strings, shared).html); },
         })
       : pass0Root;
+    if (!needsSecondPass) {
+      await control.checkpoint({
+        phase: "worksheet",
+        completed: sheetBytes.length * 2,
+        total: sheetBytes.length * 2,
+        sheetId: source.sheetId,
+      });
+    }
     const metadata = readSheet(root, source, rows, opc, styles);
     metadata.conditionalRules = readConditionalRules(root, source.sheetId, styles);
     Object.assign(metadata, readDataValidations(root, source.sheetId));

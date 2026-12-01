@@ -1,4 +1,4 @@
-import { captureWorkbookModel, collectWorkbookFilteredRows, copyWorkbookScalarContext, createWorkbookCalculatedEvaluator, createWorkbookCalculator, DocumentError, openDocument, readWorkbookChangeImpact } from "@doffi/core";
+import { captureWorkbookModel, collectWorkbookFilteredRows, copyWorkbookScalarContext, createWorkbookCalculatedEvaluator, createWorkbookCalculator, DocumentError, openDocument } from "@doffi/core";
 import type { WorkbookCalculationResult, WorkbookModel } from "@doffi/core";
 import { writeOpcZipAsync } from "./document-zip.js";
 import { OutputOpc } from "./export/opc.js";
@@ -52,17 +52,7 @@ export async function exportXlsx(document: WorkbookModel, options: XlsxExportOpt
   };
   guard();
   if (supplied) createWorkbookCalculatedEvaluator(captured, supplied).dispose();
-  let model: WorkbookModel;
-  if (options.limits === undefined && options.workbookLimits === undefined) {
-    try {
-      readWorkbookChangeImpact(captured, captured);
-      model = captured;
-    } catch {
-      model = openDocument(captured.serialize(), { kind: "workbook", limits: limits.source, workbookLimits: limits.workbook });
-    }
-  } else {
-    model = openDocument(captured.serialize(), { kind: "workbook", limits: limits.source, workbookLimits: limits.workbook });
-  }
+  const model = openDocument(captured.serialize(), { kind: "workbook", limits: limits.source, workbookLimits: limits.workbook });
   const snapshot = model.snapshot(), { workbook } = snapshot.metadata;
   await checkpoint({ phase: "calculate", completed: 0, total: 1 });
   let calculation: WorkbookCalculationResult | undefined = supplied;

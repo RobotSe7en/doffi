@@ -90,14 +90,18 @@ describe("asynchronous native workbook record pipeline", () => {
           "</sheetData></worksheet>",
       ),
     );
-    const phasesInOrder: number[] = [];
+    const phasesInOrder: { completed: number; total: number }[] = [];
     const inOrderRecords = await readXlsxRecords(writeOpcZip(inOrderFiles), {
-      onProgress(p) { if (p.phase === "worksheet" && p.sheetId === "sheet-1") phasesInOrder.push(p.completed); },
+      onProgress(p) {
+        if (p.phase === "worksheet" && p.sheetId === "sheet-1")
+          phasesInOrder.push({ completed: p.completed, total: p.total });
+      },
     });
     const inOrderBook = model(inOrderRecords);
     expect(inOrderBook.getCell("sheet-1", 0, 1)?.formula?.expression).toBe("=A1+1");
     expect(inOrderBook.getCell("sheet-1", 1, 1)?.formula?.expression).toBe("=(A2+1)");
-    expect(phasesInOrder.at(-1)).toBeGreaterThan(0);
+    expect(phasesInOrder.at(-1)?.total).toBeGreaterThan(0);
+    expect(phasesInOrder.at(-1)?.completed).toBe(phasesInOrder.at(-1)?.total);
 
     // Out-of-order shared formula: follower at row 1 precedes origin at row 3, after an already-emitted text cell in row 1.
     const outOfOrderFiles = new Map(base);
