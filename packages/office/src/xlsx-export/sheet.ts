@@ -13,7 +13,8 @@ import { FILTER_HIDDEN_NAMESPACE } from "../xlsx/row-filter-extension.js";
 
 type Sheet = DeepReadonly<WorkbookSheet>;
 type Scalar = DeepReadonly<WorkbookValue>;
-export const cellKey = (sheetId: string, row: number, column: number): string => JSON.stringify([sheetId, row, column]);
+export const cellKey = (sheetId: string, row: number, column: number): string =>
+  sheetId + "\0" + (row * 16384 + column);
 export interface CacheCounts { written: number; omitted: number }
 export interface SheetWriteOptions {
   readonly model: WorkbookModel;
@@ -123,9 +124,11 @@ export async function writeSheet(options: SheetWriteOptions): Promise<void> {
       hidden: hiddenByFilter ? 1 : bool(dimension?.hidden), s: format, customFormat: format === undefined ? undefined : 1 });
     const solelyFiltered = hiddenByFilter && !(dimension?.hidden ?? sheet.defaultRowsHidden) && dimension?.heightPt !== 0;
     if (!current.done && row === current.value[0]!.row) {
-      part.add("<row" + rowAttributes + ">");
-      for (const cell of current.value) part.add(cellXml(cell, options));
-      part.add((solelyFiltered ? filterHiddenRow : "") + "</row>");
+      const cells = current.value;
+      let rowXml = "<row" + rowAttributes + ">";
+      for (let i = 0, len = cells.length; i < len; i++) rowXml += cellXml(cells[i]!, options);
+      rowXml += (solelyFiltered ? filterHiddenRow : "") + "</row>";
+      part.add(rowXml);
       current = rows.next();
     } else part.add(solelyFiltered ? "<row" + rowAttributes + ">" + filterHiddenRow + "</row>" : "<row" + rowAttributes + "/>");
     if (dimension) dimensionRow = row < dimension.to ? row + 1 : sheet.rowDimensions[++index]?.from ?? Infinity;

@@ -1,30 +1,90 @@
 import type { XmlNode } from "./xml.js";
-import { escapeXml } from "../export/xml.js";
+import { MC } from "./xml.js";
+import { escapeXml, escapeXmlAttr } from "./xml-escape.js";
+
 const XML = "http://www.w3.org/XML/1998/namespace";
 const XMLNS = "http://www.w3.org/2000/xmlns/";
+const TRANSIENT_URI = "urn:doffi:transient:native";
+const qnamePrefixPattern = /[A-Za-z_][\w.-]*(?=:)/g;
+
+export interface SerializeXmlOptions {
+  /** Omit inherited xmlns:* aliases not referenced by any element, attribute, or QName/MC value in the subtree. */
+  readonly pruneUnusedNamespaces?: boolean;
+}
+
+function collectAttributePrefixRefs(
+  uri: string,
+  local: string,
+  value: string,
+  refs: Set<string>,
+): void {
+  if (
+    (uri === MC && (local === "Ignorable" || local === "ProcessContent" || local === "MustUnderstand")) ||
+    (uri === "" && local === "Requires")
+  ) {
+    for (const token of value.split(/\s+/)) {
+      if (token) refs.add(token);
+    }
+    return;
+  }
+  if (value.includes(":")) {
+    qnamePrefixPattern.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = qnamePrefixPattern.exec(value)) !== null) {
+      refs.add(match[0]);
+    }
+  }
+}
+
 /** Serialize expanded names with explicit bindings, including detached native fragments. */
 export function serializeXml(
   root: XmlNode,
   mapAttribute: (uri: string, name: string, value: string) => string = (_u, _n, v) => v,
   defaultElementNamespace?: string,
+  options?: SerializeXmlOptions,
 ): string {
-  const prefixes = new Map<string, string>([[XML, "xml"]]),
-    reserved = new Set<string>(["xml"]),
-    bindings = new Map<string, Set<string>>(),
-    aliases = new Map<string, string[]>();
+  const pruneUnused = options?.pruneUnusedNamespaces === true;
+  const prefixes = new Map<string, string>([[XML, "xml"]]);
+  const usedPrefixNames = new Set<string>(["xml"]);
+  const reserved = new Set<string>(["xml"]);
+  const bindings = new Map<string, Set<string>>();
+  const aliases = new Map<string, string[]>();
+  const seenNamespaces = new Set<Readonly<Record<string, string>>>();
+  const referencedPrefixes = pruneUnused ? new Set<string>() : undefined;
+
   const reserve = (node: XmlNode): void => {
-    for (const [name, uri] of Object.entries(node.namespaces)) {
-      reserved.add(name);
-      const values = bindings.get(name) ?? new Set<string>();
-      values.add(uri);
-      bindings.set(name, values);
-      const names = aliases.get(uri) ?? [];
-      if (name && !names.includes(name)) names.push(name);
-      aliases.set(uri, names);
+    const ns = node.namespaces;
+    if (!seenNamespaces.has(ns)) {
+      seenNamespaces.add(ns);
+      for (const name in ns) {
+        if (!Object.prototype.hasOwnProperty.call(ns, name)) continue;
+        const uri = ns[name]!;
+        reserved.add(name);
+        let values = bindings.get(name);
+        if (!values) {
+          values = new Set<string>();
+          bindings.set(name, values);
+        }
+        values.add(uri);
+        if (name) {
+          let names = aliases.get(uri);
+          if (!names) {
+            names = [name];
+            aliases.set(uri, names);
+          } else if (!names.includes(name)) {
+            names.push(name);
+          }
+        }
+      }
     }
-    for (const child of node.content) if (typeof child !== "string") reserve(child);
+    const content = node.content;
+    for (let i = 0, len = content.length; i < len; i++) {
+      const child = content[i]!;
+      if (typeof child !== "string") reserve(child);
+    }
   };
   reserve(root);
+
   let serial = 0;
   const prefix = (uri: string): string => {
     if (!uri) return "";
@@ -33,7 +93,16 @@ export function serializeXml(
       // A globally unambiguous existing alias is safe for expanded names and
       // QName-valued attributes. Reusing it also keeps repeated native round
       // trips from accumulating a fresh namespace declaration on every pass.
-      value = aliases.get(uri)?.find((name) => name !== "xml" && bindings.get(name)?.size === 1);
+      const candidates = aliases.get(uri);
+      if (candidates) {
+        for (let i = 0; i < candidates.length; i++) {
+          const candidate = candidates[i]!;
+          if (candidate !== "xml" && bindings.get(candidate)?.size === 1) {
+            value = candidate;
+            break;
+          }
+        }
+      }
       if (!value) {
         do {
           value = "doffiXml" + ++serial;
@@ -41,76 +110,110 @@ export function serializeXml(
         reserved.add(value);
       }
       prefixes.set(uri, value);
+      usedPrefixNames.add(value);
     }
     return value + ":";
   };
+
   const collect = (node: XmlNode): void => {
     if (node.uri !== defaultElementNamespace) prefix(node.uri);
-    for (const key of node.attrs.keys()) {
-      const split = key.lastIndexOf(" ");
-      const uri = key.slice(0, split);
-      if (uri !== XMLNS) prefix(uri);
+    if (node.attrs.size > 0) {
+      for (const [key, value] of node.attrs) {
+        const split = key.lastIndexOf(" ");
+        const uri = key.slice(0, split);
+        if (uri !== XMLNS) {
+          prefix(uri);
+          if (referencedPrefixes) {
+            collectAttributePrefixRefs(uri, key.slice(split + 1), value, referencedPrefixes);
+          }
+        }
+      }
     }
-    for (const item of node.content) if (typeof item !== "string") collect(item);
+    const content = node.content;
+    for (let i = 0, len = content.length; i < len; i++) {
+      const item = content[i]!;
+      if (typeof item !== "string") collect(item);
+    }
   };
   collect(root);
+
+  const out: string[] = [];
+  const rootScope = new Map<string, string>();
   const write = (
     node: XmlNode,
     top: boolean,
-    inherited: ReadonlyMap<string, string> = new Map(),
-  ): string => {
-    const scope = new Map(inherited);
+    inherited: ReadonlyMap<string, string>,
+    parentNs: Readonly<Record<string, string>> | undefined,
+  ): void => {
+    let scope: ReadonlyMap<string, string> = inherited;
+    let writableScope: Map<string, string> | undefined;
+    const ensureScope = (): Map<string, string> => {
+      if (!writableScope) {
+        writableScope = new Map(inherited);
+        scope = writableScope;
+      }
+      return writableScope;
+    };
+
     const name = (node.uri === defaultElementNamespace ? "" : prefix(node.uri)) + node.name;
-    let out = "<" + name;
-    if (top)
-      for (const [uri, p] of prefixes)
+    out.push("<", name);
+    if (top) {
+      const s = ensureScope();
+      for (const [uri, p] of prefixes) {
         if (uri !== XML) {
-          out += " xmlns:" + p + '="' + escapeXml(uri) + '"';
-          scope.set(p, uri);
+          out.push(" xmlns:", p, '="', escapeXml(uri), '"');
+          s.set(p, uri);
         }
-    const defaultUri = node.uri === defaultElementNamespace ? defaultElementNamespace
-      : defaultElementNamespace && !node.uri ? "" : node.namespaces[""];
+      }
+    }
+    const defaultUri =
+      node.uri === defaultElementNamespace
+        ? defaultElementNamespace
+        : defaultElementNamespace && !node.uri
+          ? ""
+          : node.namespaces[""];
     if (defaultUri !== undefined && scope.get("") !== defaultUri) {
-      out += ' xmlns="' + escapeXml(defaultUri) + '"';
-      scope.set("", defaultUri);
+      out.push(' xmlns="', escapeXml(defaultUri), '"');
+      ensureScope().set("", defaultUri);
     }
     // Preserve aliases used in mc:Ignorable and other QName-valued attributes.
-    for (const [p, uri] of Object.entries(node.namespaces))
-      if (
-        p &&
-        p !== "xml" &&
-        uri !== "urn:doffi:transient:native" &&
-        ![...prefixes.values()].includes(p) &&
-        scope.get(p) !== uri
-      ) {
-        out += " xmlns:" + p + '="' + escapeXml(uri) + '"';
-        scope.set(p, uri);
+    if (top || node.namespaces !== parentNs) {
+      const ns = node.namespaces;
+      for (const p in ns) {
+        if (!Object.prototype.hasOwnProperty.call(ns, p)) continue;
+        const uri = ns[p]!;
+        if (
+          p &&
+          p !== "xml" &&
+          uri !== TRANSIENT_URI &&
+          !usedPrefixNames.has(p) &&
+          (!referencedPrefixes || referencedPrefixes.has(p)) &&
+          scope.get(p) !== uri
+        ) {
+          out.push(" xmlns:", p, '="', escapeXml(uri), '"');
+          ensureScope().set(p, uri);
+        }
       }
-    for (const [key, value] of node.attrs) {
-      const split = key.lastIndexOf(" "),
-        uri = key.slice(0, split),
-        local = key.slice(split + 1);
-      if (uri === XMLNS) continue;
-      out +=
-        " " +
-        prefix(uri) +
-        local +
-        '="' +
-        escapeXml(mapAttribute(uri, local, value))
-          .replace(/\n/g, "&#10;")
-          .replace(/\t/g, "&#9;") +
-        '"';
     }
-    return (
-      out +
-      ">" +
-      node.content
-        .map((item) => (typeof item === "string" ? escapeXml(item) : write(item, false, scope)))
-        .join("") +
-      "</" +
-      name +
-      ">"
-    );
+    if (node.attrs.size > 0) {
+      for (const [key, value] of node.attrs) {
+        const split = key.lastIndexOf(" ");
+        const uri = key.slice(0, split);
+        if (uri === XMLNS) continue;
+        const local = key.slice(split + 1);
+        out.push(" ", prefix(uri), local, '="', escapeXmlAttr(mapAttribute(uri, local, value)), '"');
+      }
+    }
+    out.push(">");
+    const content = node.content;
+    for (let i = 0, len = content.length; i < len; i++) {
+      const item = content[i]!;
+      if (typeof item === "string") out.push(escapeXml(item));
+      else write(item, false, scope, node.namespaces);
+    }
+    out.push("</", name, ">");
   };
-  return write(root, true);
+
+  write(root, true, rootScope, undefined);
+  return out.join("");
 }

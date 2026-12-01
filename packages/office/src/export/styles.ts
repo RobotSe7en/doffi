@@ -1,5 +1,6 @@
 import { DocumentError } from "@doffi/core";
 import type { DeepReadonly, DocumentReadLimits, WordMetadata } from "@doffi/core";
+import { encodeUtf8 } from "../ooxml/codecs.js";
 import { variables } from "./css.js";
 import type { Css, ExportCss } from "./css.js";
 import { DocxStyles } from "../ooxml/styles.js";
@@ -27,6 +28,7 @@ import {
 import { contentType } from "./opc.js";
 import type { OutputOpc } from "./opc.js";
 
+const paragraphKeySet = new Set(paragraphKeys);
 type Style = DeepReadonly<WordMetadata["styles"][number]>;
 export interface HtmlNumbering {
   readonly id: string;
@@ -48,6 +50,7 @@ export class ExportStyles {
   private readonly properties = new Map<string, { source: string; node: XmlNode }>();
   private readonly propertyBudget = { nodes: 0 };
   private readonly reader: DocxStyles;
+  private readonly defaultParagraphStyle: Style | undefined;
   constructor(
     readonly css: ExportCss,
     readonly word: DeepReadonly<WordMetadata> | undefined,
@@ -57,6 +60,12 @@ export class ExportStyles {
   ) {
     this.definitions = new Map(word?.styles.map((style) => [style.styleId, style]) ?? []);
     this.ids = new Map([...this.definitions.keys()].map((id) => [id, id]));
+    const hasDefaultParagraph = word?.styles.some((item) => item.kind === "paragraph" && item.default) ?? false;
+    this.defaultParagraphStyle = word?.styles.find(
+      (style) =>
+        style.kind === "paragraph" &&
+        (style.default ?? (style.styleId === "Normal" && !hasDefaultParagraph)),
+    );
     const special = runKeys.filter(
       (key) => key === "background-color" || key.startsWith("text-decoration"),
     );
@@ -102,7 +111,7 @@ export class ExportStyles {
     return cssClass
       ? pick(
           this.css.classStyle(cssClass, this.defaults),
-          this.css.classKeys(cssClass).filter((key) => paragraphKeys.includes(key)),
+          this.css.classKeys(cssClass).filter((key) => paragraphKeySet.has(key)),
         )
       : {};
   }
@@ -138,25 +147,14 @@ export class ExportStyles {
     return id ? this.definitions.get(id) : undefined;
   }
   private paragraphStyle(id: string | undefined): Style | undefined {
-    return (
-      this.style(id) ??
-      (!id
-        ? [...this.definitions.values()].find(
-            (style) =>
-              style.kind === "paragraph" &&
-              (style.default ??
-                (style.styleId === "Normal" &&
-                  !this.word?.styles.some((item) => item.kind === "paragraph" && item.default))),
-          )
-        : undefined)
-    );
+    return id ? this.style(id) : this.defaultParagraphStyle;
   }
   paragraphContext(id: string | undefined): Css {
     const style = this.paragraphStyle(id);
     return { ...this.css.emptyStyle(), ...(style ? this.nativeValues(style).p : {}) };
   }
   runContext(paragraph: string | undefined, character?: string): Css {
-    const key = JSON.stringify([paragraph ?? null, character ?? null]),
+    const key = (paragraph ?? "\u0001") + "\0" + (character ?? "\u0001"),
       known = this.contexts.get(key);
     if (known) return known;
     const paragraphStyle = this.paragraphStyle(paragraph);
@@ -192,11 +190,8 @@ export class ExportStyles {
       style.components?.r ? {} : parent,
       style.kind !== "table",
     );
-    const encoder = new (
-      globalThis as unknown as { TextEncoder: new () => { encode(value: string): Uint8Array } }
-    ).TextEncoder();
     const node = xml(
-      encoder.encode(declaration + "<w:rPr" + namespaces + ">" + source + "</w:rPr>"),
+      encodeUtf8(declaration + "<w:rPr" + namespaces + ">" + source + "</w:rPr>"),
       "generated-style-properties",
       this.limits,
       this.propertyBudget,
@@ -210,10 +205,12 @@ export class ExportStyles {
       ...inherited,
       ...this.reader.run(this.runSource(style).node, { ...inherited }, style.kind !== "table"),
     };
-    for (const [key, raw] of Object.entries(result))
+    for (const key in result) {
+      const raw = result[key]!;
       if (!key.startsWith("--") && raw.includes("var("))
         result[key] =
           variables(raw, (name) => result[name], 0, this.limits.maxFileBytes) ?? inherited[key]!;
+    }
     return result;
   }
   private component(name: string, parent: Css = this.defaults): Css {

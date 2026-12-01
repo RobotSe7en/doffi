@@ -2,7 +2,7 @@ import { PresentationPresetSchema } from "@doffi/core";
 import type { PresentationObject } from "@doffi/core";
 import { A, attr, C, check, checkAttributes, child, elements, fail, MC, P, R, unsupported } from "../ooxml/xml.js";
 import type { XmlNode } from "../ooxml/xml.js";
-import type { Css } from "../ooxml/styles.js";
+import type { Css } from "../ooxml/html-utils.js";
 import { bool, Context, integer, points, unsigned, value } from "./context.js";
 import type { Html, Surface } from "./context.js";
 import { colorMap, effects, fill, onlyColor, outline, paint } from "./styles.js";

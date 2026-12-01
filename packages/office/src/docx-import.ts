@@ -35,6 +35,7 @@ import type {
   WordTableEmptyParagraph,
 } from "@doffi/core";
 import type { DocumentZipOptions } from "./document-zip.js";
+import { encodeUtf8 } from "./ooxml/codecs.js";
 import { openOpc } from "./ooxml/package.js";
 import type { OpcPackage } from "./ooxml/package.js";
 import {
@@ -487,7 +488,7 @@ class Importer {
     }
     return result;
   }
-  import(): DocumentPackage {
+  import(): { files: DocumentPackage; preserved: DocxImportReport["preserved"] } {
     const source = this.opc.read(this.main);
     this.native?.bind(source, this.root.attrs);
     if (source.uri !== W || source.name !== "document")
@@ -634,9 +635,9 @@ class Importer {
       this.styles.stylesheet();
     mainStory.attrs.class = "word-main";
 
-    this.put("manifest.json", JSON.stringify(manifest, null, 2));
-    this.put("metadata.json", JSON.stringify(metadata, null, 2));
-    this.put("annotations.json", JSON.stringify(annotations, null, 2));
+    this.put("manifest.json", JSON.stringify(manifest));
+    this.put("metadata.json", JSON.stringify(metadata));
+    this.put("annotations.json", JSON.stringify(annotations));
     this.put("styles.css", css);
     this.put(
       "content.html",
@@ -646,13 +647,17 @@ class Importer {
         serialize(this.root) +
         "</body></html>",
     );
-    return openDocument(this.files, { limits: this.opc.limits }).serialize();
+    const model = openDocument(this.files, { limits: this.opc.limits });
+    return {
+      files: model.serialize(),
+      preserved: (model.snapshot().metadata.word?.nativeContent?.fragments ?? []).map(
+        ({ nativeId, nodeId, kind, label }) =>
+          Object.freeze({ nativeId, ...(nodeId ? { nodeId } : {}), kind, label }),
+      ),
+    };
   }
   private put(path: string, value: string): void {
-    const codecs = globalThis as unknown as {
-      TextEncoder: new () => { encode(value: string): Uint8Array };
-    };
-    this.files.set(path, new codecs.TextEncoder().encode(value));
+    this.files.set(path, encodeUtf8(value));
   }
   private registerImage(part: string, source: XmlNode): string {
     let path = this.assetSources.get(part);
@@ -775,10 +780,11 @@ class Importer {
     const numbering = this.styles.paragraphNumbering(source, properties, styleId),
       numbered = numbering !== undefined && numbering.id !== "0",
       tabs = child(properties, "tabs"),
-      stops = mergeTabs(
-        mergeTabs(style.tabs ?? this.styles.defaults.tabs, numbering?.tabs),
-        tabs,
-      );
+      baseTabs = style.tabs ?? this.styles.defaults.tabs ?? [],
+      stops =
+        numbering?.tabs || tabs
+          ? mergeTabs(numbering?.tabs ? mergeTabs(baseTabs, numbering.tabs) : baseTabs, tabs)
+          : baseTabs;
     if (numbered || stops.length || tabs || this.hasTab(source))
       this.word.tabs.push({
         paragraphNodeId: this.id(paragraph),
@@ -846,10 +852,14 @@ class Importer {
     return paragraph;
   }
   private hasTab(source: XmlNode): boolean {
-    return source.content.some(
-      (item) =>
-        typeof item !== "string" && ((item.uri === W && item.name === "tab") || this.hasTab(item)),
-    );
+    const content = source.content;
+    for (let i = 0, len = content.length; i < len; i++) {
+      const item = content[i]!;
+      if (typeof item !== "string" && ((item.uri === W && item.name === "tab") || this.hasTab(item))) {
+        return true;
+      }
+    }
+    return false;
   }
   private fieldFlags(source: XmlNode): Pick<WordMetadata["fields"][number], "locked" | "dirty"> {
     const result: Pick<WordMetadata["fields"][number], "locked" | "dirty"> = {};
@@ -1921,14 +1931,21 @@ class Importer {
     const properties = child(source, "tblPr");
     const styleId = attr(child(properties, "tblStyle"), "val") ?? this.styles.defaultTable;
     const style = this.styles.get(styleId);
+    const resolvedTableStyle = resolveWordTableStyle(
+      this.word,
+      this.styles.readComponent,
+      styleId,
+      [],
+    ).table;
+    const directTableCss = this.styles.table(properties);
     const tableCss: Css = {
       "margin-left": "0pt",
       ...style.table,
-      ...resolveWordTableStyle(this.word, this.styles.readComponent, styleId, []).table,
-      ...this.styles.table(properties),
+      ...resolvedTableStyle,
+      ...directTableCss,
     };
     const table = this.make("table", {
-      style: declarations(this.styles.table(properties)),
+      style: declarations(directTableCss),
       ...(styleId ? { "data-word-style": styleId, class: this.styles.styleClass(styleId) } : {}),
     });
     const gridSource = child(source, "tblGrid");
@@ -1945,7 +1962,8 @@ class Importer {
     const look = child(properties, "tblLook");
     const rawLook = attr(look, "val");
     if (rawLook && !/^[0-9a-f]{1,4}$/i.test(rawLook)) fail(look!, "A table look mask is invalid.");
-    const mask = tableLookMask(look) ?? this.styles.tableSetting(styleId, "tableLookMask") ?? 0;
+    const ownMask = tableLookMask(look);
+    const mask = ownMask ?? this.styles.tableSetting(styleId, "tableLookMask") ?? 0;
     const tableInfo = this.word.tables[this.word.tables.length - 1]!;
     this.context(
       table,
@@ -1953,12 +1971,12 @@ class Importer {
       {
         "margin-left": "0pt",
         ...style.table,
-        ...resolveWordTableStyle(this.word, this.styles.readComponent, styleId, []).table,
+        ...resolvedTableStyle,
       },
       tableInfo,
     );
-    const ownMask = tableLookMask(look);
     if (ownMask !== undefined) tableInfo.lookMask = ownMask;
+    const tableCellMargins = this.styles.margins(child(properties, "tblCellMar"));
     for (const [name, key] of [
       ["tblStyleRowBandSize", "rowBandSize"],
       ["tblStyleColBandSize", "columnBandSize"],
@@ -1975,22 +1993,23 @@ class Importer {
       const exceptionCss = this.styles.rowException(exceptions);
       const rowProperties = child(row, "trPr");
       const rowCss = this.styles.row(rowProperties);
+      const tblHeader = child(rowProperties, "tblHeader");
+      const isHeaderRow = on(tblHeader);
       const htmlRow = this.make("tr", {
         ...readWordRowGapWidths(rowProperties),
         style: declarations(rowCss),
-        ...(child(rowProperties, "tblHeader")
-          ? { "data-word-repeat-header": on(child(rowProperties, "tblHeader")) ? "true" : "false" }
-          : {}),
+        ...(tblHeader ? { "data-word-repeat-header": isHeaderRow ? "true" : "false" } : {}),
       });
       if (Object.keys(exceptionCss).length) {
         const name = "word-row-exception-" + this.styles.css.length;
         this.styles.css.push("." + name + "{" + declarations(exceptionCss) + "}");
         htmlRow.attrs.class = name;
       }
+      const rowExceptionProps = wordRowExceptionProperties(exceptionCss);
       const rowMask =
-        wordRowExceptionProperties(exceptionCss)["look-mask"] === undefined
+        rowExceptionProps["look-mask"] === undefined
           ? mask
-          : Number(wordRowExceptionProperties(exceptionCss)["look-mask"]);
+          : Number(rowExceptionProps["look-mask"]);
       const rowRegions = wordTableRowRegions(
         rowIndex,
         rows.length,
@@ -2135,11 +2154,21 @@ class Importer {
             inner["border-top"] = "var(--word-border-inside-h)";
           if (tableCss["--word-border-inside-v"] && column > 0)
             inner["border-left"] = "var(--word-border-inside-v)";
-          const htmlCell = this.make(on(child(rowProperties, "tblHeader")) ? "th" : "td", {
+          const htmlCell = this.make(isHeaderRow ? "th" : "td", {
             style: declarations(cellCss),
             ...(span > 1 ? { colspan: String(span) } : {}),
           });
           bindWordConditionalFormat(this.word, props, this.id(htmlCell));
+          const exceptionCellCss = wordRowExceptionCellProperties(
+            rowExceptionProps,
+            column,
+            span,
+            grid.length,
+          );
+          const exceptionCellPadding: Css = {};
+          for (const key in exceptionCellCss) {
+            if (key.startsWith("padding-")) exceptionCellPadding[key] = exceptionCellCss[key]!;
+          }
           this.context(
             htmlCell,
             "cell",
@@ -2147,26 +2176,12 @@ class Importer {
               "padding-left": "0pt",
               "padding-right": "0pt",
               ...inner,
-              ...wordRowExceptionCellProperties(
-                wordRowExceptionProperties(exceptionCss),
-                column,
-                span,
-                grid.length,
-              ),
+              ...exceptionCellCss,
               ...style.cell,
               ...conditional.cell,
               ...rowCell,
-              ...this.styles.margins(child(properties, "tblCellMar")),
-              ...Object.fromEntries(
-                Object.entries(
-                  wordRowExceptionCellProperties(
-                    wordRowExceptionProperties(exceptionCss),
-                    column,
-                    span,
-                    grid.length,
-                  ),
-                ).filter(([key]) => key.startsWith("padding-")),
-              ),
+              ...tableCellMargins,
+              ...exceptionCellPadding,
             },
             tableInfo,
           );
@@ -2304,8 +2319,10 @@ class Importer {
   }
 }
 
-/** Import authorized DOCX bytes to the one persistent HTML document source. */
-export function importDocx(bytes: Uint8Array, options: DocxImportOptions): DocumentPackage {
+function importDocxInternal(
+  bytes: Uint8Array,
+  options: DocxImportOptions,
+): { files: DocumentPackage; preserved: DocxImportReport["preserved"] } {
   if (!options || typeof options.documentId !== "string" || !options.documentId)
     throw new DocumentError(
       "InvalidDocument",
@@ -2346,6 +2363,11 @@ export function importDocx(bytes: Uint8Array, options: DocxImportOptions): Docum
   }
 }
 
+/** Import authorized DOCX bytes to the one persistent HTML document source. */
+export function importDocx(bytes: Uint8Array, options: DocxImportOptions): DocumentPackage {
+  return importDocxInternal(bytes, options).files;
+}
+
 export interface DocxImportReport {
   readonly documentId: string;
   readonly preserved: readonly {
@@ -2364,15 +2386,7 @@ export function importDocxWithReport(
   bytes: Uint8Array,
   options: DocxImportOptions,
 ): DocxImportResult {
-  const files = importDocx(bytes, options),
-    model = openDocument(files, {
-      kind: "document",
-      ...(options.limits ? { limits: options.limits } : {}),
-    });
-  const preserved = (model.snapshot().metadata.word?.nativeContent?.fragments ?? []).map(
-    ({ nativeId, nodeId, kind, label }) =>
-      Object.freeze({ nativeId, ...(nodeId ? { nodeId } : {}), kind, label }),
-  );
+  const { files, preserved } = importDocxInternal(bytes, options);
   return Object.freeze({
     files,
     report: Object.freeze({ documentId: options.documentId, preserved: Object.freeze(preserved) }),

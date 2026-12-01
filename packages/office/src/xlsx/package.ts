@@ -1,9 +1,18 @@
 import { createAssetDescriptor, DocumentError } from "@doffi/core";
+import type { DocumentReadLimits } from "@doffi/core";
 import type { OpcPackage } from "../ooxml/package.js";
+import { relationshipSourcePart } from "../ooxml/opc-paths.js";
 import { attr, check, elements, fail, PKG, R, S } from "../ooxml/xml.js";
-import type { XlsxRecords } from "./read.js";
+import type { XmlNode } from "../ooxml/xml.js";
 import type { WorkbookDrawings } from "./drawing.js";
 import { attributes, one } from "./values.js";
+
+export interface XlsxCoverageRecords {
+  readonly opc: OpcPackage;
+  readonly native: { readonly part: string; readonly sheets: readonly { readonly part: string }[] };
+  readonly sheets: readonly { readonly source: { readonly part: string }; readonly root: XmlNode }[];
+  readonly limits: { readonly source: DocumentReadLimits };
+}
 
 const prefix = "application/vnd.openxmlformats-officedocument.";
 const roles = new Map<string, string>([
@@ -24,12 +33,6 @@ const allowed: Readonly<Record<string, readonly string[]>> = {
   drawing: [R + "/image", R + "/chart", R + "/hyperlink"],
   chart: [R + "/hyperlink"],
 };
-function relationshipSource(path: string): string | undefined {
-  if (path === "_rels/.rels") return "";
-  const match = /^(.*\/)?_rels\/([^/]+)\.rels$/.exec(path);
-  return match ? (match[1] ?? "") + match[2]! : undefined;
-}
-
 /** Audit every container entry and relationship, including otherwise unused
  * metadata. Feature adapters still have to consume each allowed semantic part. */
 export function auditXlsxPackage(opc: OpcPackage): void {
@@ -39,7 +42,7 @@ export function auditXlsxPackage(opc: OpcPackage): void {
   const fileRoles = new Map<string, string>(), relationshipFiles = new Set<string>();
   for (const path of opc.files.keys()) {
     if (path === "[Content_Types].xml") continue;
-    const source = relationshipSource(path);
+    const source = relationshipSourcePart(path);
     if (source !== undefined) {
       if (source && !opc.files.has(source)) fail({ part: path, name: "Relationships" }, "A relationship part has no owning source part.");
       if (opc.contentType(path) !== "application/vnd.openxmlformats-package.relationships+xml") fail({ part: path, name: "Relationships" }, "A relationship part has an invalid content type.");
@@ -58,7 +61,7 @@ export function auditXlsxPackage(opc: OpcPackage): void {
   }
   const graph = new Map<string, string[]>();
   for (const path of relationshipFiles) {
-    const source = relationshipSource(path)!, root = opc.read(path);
+    const source = relationshipSourcePart(path)!, root = opc.read(path);
     attributes(root, []); check(root, ["Relationship"], PKG);
     for (const node of elements(root, undefined, PKG)) { attributes(node, ["Id", "Type", "Target", "TargetMode"]); check(node, [], PKG); }
     const role = source ? fileRoles.get(source) : "root", permitted = allowed[role ?? ""] ?? [], edges: string[] = [];
@@ -82,7 +85,7 @@ export function auditXlsxPackage(opc: OpcPackage): void {
 
 /** A relationship's presence is not evidence that its feature was mapped.
  * Invoke only after the record, comment and drawing adapters all succeeded. */
-export function auditXlsxPartCoverage(records: XlsxRecords, drawings: WorkbookDrawings): void {
+export function auditXlsxPartCoverage(records: XlsxCoverageRecords, drawings: WorkbookDrawings): void {
   const { opc, native } = records, consumed = new Set([native.part, ...native.sheets.map(sheet => sheet.part), ...drawings.parts, ...drawings.charts.parts]);
   const related = (owner: string, type: string): void => { const part = opc.related(owner, type); if (part) consumed.add(part); };
   for (const type of ["styles", "sharedStrings", "theme", "calcChain", "person"]) related(native.part, type);
@@ -103,7 +106,7 @@ export function auditXlsxPartCoverage(records: XlsxRecords, drawings: WorkbookDr
     if (bytes.byteLength > records.limits.source.maxFileBytes) throw new DocumentError("ResourceLimitExceeded", "The native thumbnail exceeds its resource budget.");
     createAssetDescriptor(thumbnail, opc.contentType(thumbnail)!, bytes); consumed.add(thumbnail);
   }
-  for (const part of opc.files.keys()) if (part !== "[Content_Types].xml" && relationshipSource(part) === undefined && !consumed.has(part)) {
+  for (const part of opc.files.keys()) if (part !== "[Content_Types].xml" && relationshipSourcePart(part) === undefined && !consumed.has(part)) {
     fail({ part, name: "part" }, "A native workbook part has no consumed source feature.");
   }
 }

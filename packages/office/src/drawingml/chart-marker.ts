@@ -1,7 +1,7 @@
 import type { ChartAppearance } from "@doffi/core";
 import { C, check, checkAttributes, child, elements, fail, unsupported } from "../ooxml/xml.js";
 import type { XmlNode } from "../ooxml/xml.js";
-import type { Css } from "../ooxml/styles.js";
+import type { Css } from "../ooxml/html-utils.js";
 import { appearance, decimal, val } from "./chart-style.js";
 
 /** MS-OI29500 §2.1.1495: preserve this legacy flag without using it to

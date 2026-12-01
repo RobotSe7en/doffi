@@ -1,4 +1,4 @@
-import type { Css } from "../ooxml/styles.js";
+import type { Css } from "../ooxml/html-utils.js";
 import { A, check, elements, fail, unsupported } from "../ooxml/xml.js";
 import type { XmlNode } from "../ooxml/xml.js";
 import type { OpcPackage } from "../ooxml/package.js";

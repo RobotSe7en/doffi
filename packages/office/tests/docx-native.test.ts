@@ -870,6 +870,27 @@ test("property compatibility alternatives stay native properties instead of beco
   }
 });
 
+test("compact native fragment serialization omits unreferenced root namespaces while preserving required prefixes", () => {
+  const doc = mutateDocx("01-text-numbering.docx", {
+    "word/document.xml": (source) =>
+      body(
+        source,
+        '<w:p w:rsidR="00123456"><w:pPr><w:jc w:val="left"/><w:keepNext w:val="1"/></w:pPr><w:r><w:t>正文</w:t></w:r></w:p>',
+      ).replace(
+        "<w:document ",
+        '<w:document xmlns:unusedext="urn:unused-extension" ',
+      ),
+  });
+  const imported = importDocx(doc, { documentId: "compact-fragments" });
+  const fragmentsRaw = strFromU8(imported.get("assets/native-fragments.json")!);
+  expect(fragmentsRaw).toContain("00123456");
+  expect(fragmentsRaw).not.toContain("urn:unused-extension");
+  expect(fragmentsRaw).not.toContain("drawingml/2006/picture");
+  const model = openDocument(imported, { kind: "document" });
+  const exported = exportDocx(model).bytes;
+  expect(strFromU8(unzipSync(exported)["word/document.xml"]!)).toContain('rsidR="00123456"');
+});
+
 test("VML type references and OLE shape aliases follow renumbered native identities", () => {
   let bytes = fixture(
     '<w:p><w:r><w:object xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office"><v:shapetype id="_x0000_t75" o:spt="75"/><v:shape id="PictureName" o:spid="_x0000_s1025" type="#_x0000_t75"/><o:OLEObject ShapeID="_x0000_s1025"/></w:object></w:r></w:p>',

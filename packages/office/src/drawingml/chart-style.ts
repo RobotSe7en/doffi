@@ -1,7 +1,7 @@
 import type { ChartAppearance } from "@doffi/core";
 import { A, C, check, child, elements, fail, text, unsupported } from "../ooxml/xml.js";
 import type { XmlNode } from "../ooxml/xml.js";
-import type { Css } from "../ooxml/styles.js";
+import type { Css } from "../ooxml/html-utils.js";
 import { bool, value } from "./values.js";
 import { effects, fill, outline } from "./styles.js";
 import { paragraphProperties, runProperties } from "./text.js";

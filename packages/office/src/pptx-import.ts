@@ -5,7 +5,7 @@ import { openOpc } from "./ooxml/package.js";
 import type { OpcPackage } from "./ooxml/package.js";
 import { A, attr, check, checkAttributes, child, elements, fail, P, R, text, unsupported } from "./ooxml/xml.js";
 import type { XmlNode } from "./ooxml/xml.js";
-import { escapeHtml } from "./ooxml/styles.js";
+import { escapeHtml } from "./ooxml/html-utils.js";
 import { bool, Context, encode, integer, points, serialize, unsigned, value } from "./pptx/context.js";
 import type { Html, Surface } from "./pptx/context.js";
 import { compatible, Drawings } from "./pptx/drawing.js";
@@ -110,6 +110,8 @@ class Importer {
     }
     if (!seenSlides.size) fail(source, "A presentation must contain at least one slide.");
     const seenMasters = new Set<string>(), nativeMasters = new Set<number>(), nativeLayouts = new Set<number>();
+    const layoutIds = new Set<string>();
+    const notesMasterIds = new Set<string>();
     for (const entry of elements(child(source, "sldMasterIdLst", P), "sldMasterId", P)) {
       const path = context.relation(this.main, attr(entry, "id", R), "slideMaster").target;
       const nativeId = unsigned(entry, "id", 2147483648);
@@ -143,6 +145,7 @@ class Importer {
         const layoutId = context.id("layout"), layout = this.createSurface(layoutPath, "layout", layoutId, themeId, layoutSource);
         const name = value(child(layoutSource, "cSld", P), "name");
         metadata.layouts.push({ layoutId, rootNodeId: layout.root.attrs["data-node-id"]!, masterId: id, ...(name !== undefined ? { name } : {}), showMasterShapes: bool(layoutSource, "showMasterSp", true) });
+        layoutIds.add(layoutId);
         this.drawings.surface(layout);
       }
     }
@@ -155,11 +158,20 @@ class Importer {
       const surface = this.createSurface(path, "notes-master", id, themeId, native), textStyle = id + "-text-style";
       importTextStyle(context, child(native, "notesStyle", P), textStyle);
       metadata.notesMasters.push({ notesMasterId: id, rootNodeId: surface.root.attrs["data-node-id"]!, themeId, ...(child(native, "notesStyle", P) ? { textStyle } : {}) });
+      notesMasterIds.add(id);
       this.drawings.surface(surface);
     }
+    let nextBodyObjectIndex = metadata.objects.length;
+    const bodyObjectIds = new Set<string>();
+    const syncBodyObjects = (): void => {
+      while (nextBodyObjectIndex < metadata.objects.length) {
+        const obj = metadata.objects[nextBodyObjectIndex++]!;
+        if (obj.placeholder?.type === "body") bodyObjectIds.add(obj.nodeId);
+      }
+    };
     for (const [path, id] of context.slidePaths) {
       const layout = context.surfaces.get(context.related(path, "slideLayout")!);
-      if (!layout || !metadata.layouts.some(item => item.layoutId === layout.id)) fail(source, "A slide refers to a layout outside its declared masters.");
+      if (!layout || !layoutIds.has(layout.id)) fail(source, "A slide refers to a layout outside its declared masters.");
       const slideSource = this.readSurface(path, "slide", "sld", ["transition", "timing"]);
       const slide = this.createSurface(path, "slide", id, layout.themeId, slideSource), name = value(child(slideSource, "cSld", P), "name");
       slide.layoutId = layout.id;
@@ -172,13 +184,20 @@ class Importer {
         if (context.surfaces.has(notesPath) || context.related(notesPath, "slide") !== path) fail(slideSource, "A notes part has duplicate or conflicting slide ownership.");
         const native = this.readSurface(notesPath, "notesSlide", "notes", []);
         const masterPath = context.related(notesPath, "notesMaster", false), master = masterPath ? context.surfaces.get(masterPath) : undefined;
-        if (masterPath && (!master || !metadata.notesMasters.some(m => m.notesMasterId === master.id))) fail(native, "A notes master is outside the declared definitions.");
+        if (masterPath && (!master || !notesMasterIds.has(master.id))) fail(native, "A notes master is outside the declared definitions.");
         const notesId = context.id("notes"), notes = this.createSurface(notesPath, "notes", notesId, master?.themeId ?? slide.themeId, native);
         notes.root.attrs["data-office-show-master-shapes"] = String(bool(native, "showMasterSp", true));
         this.drawings.surface(notes);
-        const body = metadata.objects.filter(o => o.placeholder?.type === "body" && notes.root.children.some(n => typeof n !== "string" && n.attrs["data-node-id"] === o.nodeId));
+        syncBodyObjects();
+        const body: string[] = [];
+        for (const n of notes.root.children) {
+          if (typeof n !== "string") {
+            const nodeId = n.attrs["data-node-id"];
+            if (nodeId && bodyObjectIds.has(nodeId)) body.push(nodeId);
+          }
+        }
         if (body.length > 1) unsupported(native, "Multiple notes text bodies are not supported.");
-        metadata.stories.push({ storyId: notesId, rootNodeId: notes.root.attrs["data-node-id"]!, kind: "notes", slideId: id, ...(master ? { notesMasterId: master.id } : {}), ...(body[0] ? { bodyNodeId: body[0].nodeId } : {}) });
+        metadata.stories.push({ storyId: notesId, rootNodeId: notes.root.attrs["data-node-id"]!, kind: "notes", slideId: id, ...(master ? { notesMasterId: master.id } : {}), ...(body[0] ? { bodyNodeId: body[0] } : {}) });
       }
     }
     this.drawings.finish();

@@ -1,8 +1,11 @@
 import type { NativeCommentBinding } from "./docx-native-comments.js";
 import { writeWordEmptyContinuation } from "./docx-table-continuation.js";
 import { writeWordRowGapWidths } from "./docx-row-gaps.js";
-import { wordCompatibilityNames, wordCompatibilityUri } from "./ooxml/word-compatibility.js";
-import { writeWordTypography } from "./ooxml/word-typography.js";
+import {
+  writeDocxPackageProperties,
+  writeDocxSettings,
+  writeDocxTheme,
+} from "./docx-export-parts.js";
 import { writeWordConditionalFormat } from "./docx-conditional-format.js";
 import { ExportWordRevisions } from "./docx-revisions-export.js";
 import { writeWordPageBorders } from "./docx-page-borders.js";
@@ -12,7 +15,12 @@ import { WordChartWriter } from "./docx-chart-export.js";
 import { writeWordControlProperties } from "./docx-control.js";
 import { writeNoteOptions } from "./docx-note-options.js";
 import { writeWordMath } from "./docx-math.js";
-import { DEFAULT_DOCUMENT_READ_LIMITS, DocumentError, openDocument } from "@doffi/core";
+import {
+  DEFAULT_DOCUMENT_READ_LIMITS,
+  DocumentError,
+  captureContentModel,
+  openDocument,
+} from "@doffi/core";
 import type {
   DeepReadonly,
   ContentDocumentModel,
@@ -27,7 +35,8 @@ import type {
 } from "@doffi/core";
 import type { DocumentZipOptions } from "./document-zip.js";
 import { writeOpcZip } from "./document-zip.js";
-import { xml } from "./ooxml/xml.js";
+import { validateXml, xml } from "./ooxml/xml.js";
+import type { XmlNode } from "./ooxml/xml.js";
 import { ExportAnnotations } from "./export/annotations.js";
 import type { ExportComment, UnexportedAnnotation } from "./export/annotations.js";
 import { ExportCss } from "./export/css.js";
@@ -64,7 +73,18 @@ import {
 } from "./export/xml.js";
 
 import { writeWordDrawing } from "./docx-drawing-export.js";
-import { nativeMarker, nativeObjectMarker, restoreDocxNative } from "./docx-native-export.js";
+import { NATIVE_MARKER, nativeObjectMarker, restoreDocxNative } from "./docx-native-export.js";
+
+const PARAGRAPH_MARK_RUN_EXCLUDED = new Set([
+  "background-color",
+  "vertical-align",
+  "letter-spacing",
+  "--word-run-shading",
+  "--word-kerning-threshold",
+]);
+const PARAGRAPH_MARK_RUN_KEYS: readonly string[] = runKeys.filter(
+  (key) => !key.startsWith("text-decoration") && !PARAGRAPH_MARK_RUN_EXCLUDED.has(key),
+);
 
 export interface DocxExportOptions extends DocumentZipOptions {}
 export interface DocxExportReport {
@@ -184,23 +204,90 @@ class Exporter {
   private readonly flowStyles = new WeakMap<SourceElement, Css>();
   private readonly visibility = new WeakMap<SourceNode, boolean>();
   private readonly emittedText = new WeakSet<SourceNode>();
+  private readonly hasNative: boolean;
+  private readonly dnNs: string;
+  private readonly nativeMarkedIds: ReadonlySet<string>;
   private readonly nativeRunOwnerIds: ReadonlySet<string>;
+  private readonly tabsByParagraph: ReadonlyMap<string, DeepReadonly<WordMetadata["tabs"][number]>>;
+  private readonly controlsByNodeId: ReadonlyMap<
+    string,
+    DeepReadonly<NonNullable<WordMetadata["controls"]>[number]>
+  >;
+  private readonly equationsByNodeId: ReadonlyMap<
+    string,
+    DeepReadonly<NonNullable<WordMetadata["equations"]>[number]>
+  >;
+  private readonly noteRefsByNodeId: ReadonlyMap<
+    string,
+    DeepReadonly<NonNullable<WordMetadata["noteReferences"]>[number]>
+  >;
+  private readonly notesById: ReadonlyMap<
+    string,
+    DeepReadonly<NonNullable<WordMetadata["notes"]>[number]>
+  >;
+  private readonly storiesById: ReadonlyMap<string, DeepReadonly<WordMetadata["stories"][number]>>;
+  private readonly assetsByPath: ReadonlyMap<
+    string,
+    DeepReadonly<ContentDocumentSnapshot["manifest"]["assets"][number]>
+  >;
+  private readonly tablesByNodeId: ReadonlyMap<string, DeepReadonly<WordMetadata["tables"][number]>>;
+  private readonly continuationFormatsByTable = new Map<
+    string,
+    Map<
+      string,
+      DeepReadonly<NonNullable<WordMetadata["tables"][number]["continuationFormats"]>[number]>
+    >
+  >();
   constructor(
     document: ContentDocumentModel,
     private readonly limits: DocumentReadLimits,
+    files?: DocumentPackage,
   ) {
     const snapshot = document.snapshot();
     if (snapshot.metadata.presentation !== undefined)
       unsupported("PPT sources cannot be exported as DOCX.");
-    this.files = document.serialize();
+    this.files = files ?? (snapshot.manifest.assets.length > 0 ? document.serialize() : new Map());
     this.snapshot = { ...snapshot, metadata: snapshot.metadata };
     this.tree = parseSource(this.snapshot.html, limits);
     const word = this.snapshot.metadata.word;
-    this.nativeRunOwnerIds = new Set(
-      (word?.nativeContent?.fragments ?? [])
-        .filter((fragment) => fragment.ownerName === "r" && fragment.nodeId)
-        .map((fragment) => fragment.nodeId!),
-    );
+    this.hasNative = Boolean(word?.nativeContent);
+    this.dnNs = this.hasNative ? ' xmlns:dn="' + NATIVE_MARKER + '"' : "";
+    const marked = new Set<string>();
+    const runOwners = new Set<string>();
+    if (word?.nativeContent) {
+      for (const fragment of word.nativeContent.fragments) {
+        if (fragment.nodeId) {
+          marked.add(fragment.nodeId);
+          if (fragment.ownerName === "r") runOwners.add(fragment.nodeId);
+        }
+      }
+      for (const section of snapshot.metadata.sections) {
+        marked.add(section.rootNodeId);
+      }
+    }
+    this.nativeMarkedIds = marked;
+    this.nativeRunOwnerIds = runOwners;
+    this.tabsByParagraph = new Map((word?.tabs ?? []).map((tab) => [tab.paragraphNodeId, tab]));
+    this.controlsByNodeId = new Map((word?.controls ?? []).map((c) => [c.nodeId, c]));
+    this.equationsByNodeId = new Map((word?.equations ?? []).map((e) => [e.nodeId, e]));
+    this.noteRefsByNodeId = new Map((word?.noteReferences ?? []).map((r) => [r.nodeId, r]));
+    this.notesById = new Map((word?.notes ?? []).map((n) => [n.noteId, n]));
+    this.storiesById = new Map((word?.stories ?? []).map((s) => [s.storyId, s]));
+    this.assetsByPath = new Map(snapshot.manifest.assets.map((a) => [a.path, a]));
+    this.tablesByNodeId = new Map((word?.tables ?? []).map((t) => [t.nodeId, t]));
+    for (const table of word?.tables ?? []) {
+      if (table.continuationFormats?.length) {
+        const byCell = new Map<
+          string,
+          DeepReadonly<NonNullable<WordMetadata["tables"][number]["continuationFormats"]>[number]>
+        >();
+        for (const item of table.continuationFormats) {
+          const k = item.row + ":" + item.column;
+          if (!byCell.has(k)) byCell.set(k, item);
+        }
+        this.continuationFormatsByTable.set(table.nodeId, byCell);
+      }
+    }
     for (const item of word?.conditionalFormats ?? [])
       this.conditionalFormats.set(item.nodeId, item.format);
     for (const table of word?.tables ?? [])
@@ -601,7 +688,9 @@ class Exporter {
     return r || changes ? "<w:rPr>" + r + changes + "</w:rPr>" : "";
   }
   private nativeMark(nodeId: string | undefined): string {
-    return this.snapshot.metadata.word?.nativeContent ? nativeMarker(nodeId) : "";
+    return nodeId && this.nativeMarkedIds.has(nodeId)
+      ? ' dn:node="' + escapeXml(nodeId) + '"'
+      : "";
   }
   private nativeRunOwner(node: SourceNode): string | undefined {
     if (!this.nativeRunOwnerIds.size) return undefined;
@@ -780,9 +869,7 @@ class Exporter {
       );
       return;
     }
-    const control = this.snapshot.metadata.word?.controls?.find(
-      (control) => control.nodeId === node.attrs["data-node-id"],
-    );
+    const control = this.controlsByNodeId.get(node.attrs["data-node-id"] ?? "");
     if (control) {
       this.add(this.annotations.at(node, 0));
       this.add(
@@ -869,9 +956,7 @@ class Exporter {
       return;
     }
     if (node.attrs["data-word-equation"]) {
-      const equation = this.snapshot.metadata.word?.equations?.find(
-        (equation) => equation.nodeId === id,
-      );
+      const equation = this.equationsByNodeId.get(id);
       if (!equation) unsupported("The equation definition is missing.");
       this.add(this.annotations.at(node, 0));
       this.add(writeWordMath(equation));
@@ -879,12 +964,8 @@ class Exporter {
       return;
     }
     if (node.attrs["data-word-note-reference"]) {
-      const reference = this.snapshot.metadata.word?.noteReferences?.find(
-          (reference) => reference.nodeId === id,
-        ),
-        note = this.snapshot.metadata.word?.notes?.find(
-          (note) => note.noteId === reference?.noteId,
-        );
+      const reference = this.noteRefsByNodeId.get(id),
+        note = reference ? this.notesById.get(reference.noteId) : undefined;
       if (!reference || !note) unsupported("A note reference is missing its source definition.");
       this.add(this.annotations.at(node, 0));
       this.add(
@@ -910,9 +991,7 @@ class Exporter {
     }
     if (node.attrs["data-word-note-number"]) {
       const note = this.snapshot.metadata.word?.notes?.find((note) => {
-        const story = this.snapshot.metadata.word!.stories.find(
-          (story) => story.storyId === note.storyId,
-        );
+        const story = this.storiesById.get(note.storyId);
         return !!story && contains(this.tree.byId.get(story.rootNodeId)!, node);
       });
       if (!note) unsupported("A note number requires its note story.");
@@ -1208,7 +1287,7 @@ class Exporter {
     return this.embedMediaAsset(src, this.part);
   }
   private embedMediaAsset(src: string, targetPart: string): string {
-    const descriptor = this.snapshot.manifest.assets.find((asset) => asset.path === src);
+    const descriptor = this.assetsByPath.get(src);
     if (!descriptor)
       throw new DocumentError("AssetUnavailable", "An exported image resource is missing.");
     let path = this.media.get(src);
@@ -1227,7 +1306,7 @@ class Exporter {
     return this.opc.relate(targetPart, "image", path.slice(5));
   }
   private captureStory(storyId: string, width: number): string {
-    const story = this.snapshot.metadata.word!.stories.find((story) => story.storyId === storyId)!;
+    const story = this.storiesById.get(storyId)!;
     const output = this.output,
       chunks: string[] = [];
     let length = 0;
@@ -1515,7 +1594,7 @@ class Exporter {
       },
       this.width,
     );
-    const tabs = this.snapshot.metadata.word?.tabs.find((tab) => tab.paragraphNodeId === id);
+    const tabs = this.tabsByParagraph.get(id);
     if (tabs?.stops.length)
       props +=
         "<w:tabs>" +
@@ -1537,20 +1616,7 @@ class Exporter {
       markContext = this.styleContext(node, this.styles.runContext(style, markStyle), "paragraph");
     const markProperties = mark
       ? this.runDifference(this.css.get(mark), markContext)
-      : pick(
-          this.runDifference(css, markContext),
-          runKeys.filter(
-            (key) =>
-              key !== "background-color" &&
-              !key.startsWith("text-decoration") &&
-              ![
-                "vertical-align",
-                "letter-spacing",
-                "--word-run-shading",
-                "--word-kerning-threshold",
-              ].includes(key),
-          ),
-        );
+      : pick(this.runDifference(css, markContext), PARAGRAPH_MARK_RUN_KEYS);
     const markRevisions = this.paragraphRevision(id),
       markHistory = mark ? this.review.run(mark, markContext) : "";
     if (mark || Object.keys(markProperties).length || markRevisions || markHistory)
@@ -1707,9 +1773,7 @@ class Exporter {
         node.attrs["data-word-content-control"] &&
         node.attrs["data-word-content-control"] !== "toc"
       ) {
-        const control = this.snapshot.metadata.word?.controls?.find(
-          (control) => control.nodeId === node.attrs["data-node-id"],
-        );
+        const control = this.controlsByNodeId.get(node.attrs["data-node-id"] ?? "");
         if (!control) unsupported("The content control definition is missing.");
         this.add(
           "<w:sdt" +
@@ -1778,10 +1842,10 @@ class Exporter {
     }
   }
   private table(node: SourceElement): void {
+    const tableNodeId = node.attrs["data-node-id"] ?? "";
     const css = this.css.get(node),
-      info = this.snapshot.metadata.word?.tables.find(
-        (table) => table.nodeId === node.attrs["data-node-id"],
-      ),
+      info = this.tablesByNodeId.get(tableNodeId),
+      continuationMap = this.continuationFormatsByTable.get(tableNodeId),
       rows = tableRows(node);
     const style = node.attrs["data-word-style"];
     interface Cell {
@@ -1933,9 +1997,7 @@ class Exporter {
       for (const cell of cells) {
         if (cell.node.attrs["data-word-grid-gap"]) continue;
         const continuation = cell.continuation
-          ? info?.continuationFormats?.find(
-              (item) => item.row === index && item.column === cell.column,
-            )
+          ? continuationMap?.get(index + ":" + cell.column)
           : undefined;
         const cellCss = this.css.get(cell.node),
           continuationClass = continuation?.cellCssClass,
@@ -2139,6 +2201,7 @@ class Exporter {
   }
   write(): {
     files: ReadonlyMap<string, Uint8Array>;
+    parsedXml?: ReadonlyMap<string, XmlNode>;
     report: DocxExportReport;
     nativeComments: readonly NativeCommentBinding[];
   } {
@@ -2174,6 +2237,7 @@ class Exporter {
       )
     )
       unsupported("Nested native section roots cannot be exported.");
+    const sectionByRoot = new Map(sections.map((s) => [s.root, s]));
     let current = sections[0]!;
     const collect = (node: SourceNode): void => {
       if (!element(node)) {
@@ -2181,7 +2245,7 @@ class Exporter {
         return;
       }
       if (node.attrs["data-office-story"] && node.attrs["data-office-story"] !== "main") return;
-      const section = sections.find((section) => section.root === node);
+      const section = sectionByRoot.get(node);
       if (section) {
         current = section;
         current.nodes.push(node);
@@ -2202,6 +2266,7 @@ class Exporter {
       declaration +
         "<w:document" +
         namespaces +
+        this.dnNs +
         this.nativeMark(this.tree.root.attrs["data-node-id"]) +
         ' xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="w14">' +
         (pageBg ? empty("w:background", { "w:color": pageBg.toUpperCase() }) : "") +
@@ -2217,17 +2282,20 @@ class Exporter {
     this.add(this.sectionProperties(sections.at(-1)!.section) + "</w:body></w:document>");
     this.output.finish();
     if (this.fieldStack.length) unsupported("The main story has an unclosed field.");
+    const sectionByAuxStory = new Map<string, DeepReadonly<DocumentSection>>();
+    for (const section of this.snapshot.metadata.sections) {
+      for (const id of Object.values(section.headers ?? {})) {
+        if (id && !sectionByAuxStory.has(id)) sectionByAuxStory.set(id, section);
+      }
+      for (const id of Object.values(section.footers ?? {})) {
+        if (id && !sectionByAuxStory.has(id)) sectionByAuxStory.set(id, section);
+      }
+    }
     for (const story of this.snapshot.metadata.word?.stories ?? []) {
       const info = this.auxiliary.get(story.storyId);
       if (!info) continue;
       this.withStory(info.path, () => {
-        const section =
-          this.snapshot.metadata.sections.find((section) =>
-            [
-              ...Object.values(section.headers ?? {}),
-              ...Object.values(section.footers ?? {}),
-            ].includes(story.storyId),
-          ) ?? this.snapshot.metadata.sections[0]!;
+        const section = sectionByAuxStory.get(story.storyId) ?? this.snapshot.metadata.sections[0]!;
         this.width = this.sectionTextWidth(section, false);
         this.output = this.opc.part(info.path, contentType(info.kind));
         const tag = info.kind === "header" ? "hdr" : "ftr";
@@ -2236,6 +2304,7 @@ class Exporter {
             "<w:" +
             tag +
             namespaces +
+            this.dnNs +
             ' xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="w14"' +
             this.nativeMark(story.rootNodeId) +
             ">",
@@ -2252,56 +2321,27 @@ class Exporter {
       this.embedMediaAsset(assetPath, part),
     );
     writeWordBibliography(this.opc, this.snapshot.metadata.word?.bibliography);
-    this.writeTheme();
-    this.writeSettings();
-    const core = this.opc.part(
-      "docProps/core.xml",
-      "application/vnd.openxmlformats-package.core-properties+xml",
-    );
-    const props = this.snapshot.metadata.word?.properties;
-    core.add(
-      declaration +
-        '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>' +
-        escapeXml(this.snapshot.metadata.title ?? "") +
-        "</dc:title>" +
-        (props?.subject ? "<dc:subject>" + escapeXml(props.subject) + "</dc:subject>" : "") +
-        (props?.creator ? "<dc:creator>" + escapeXml(props.creator) + "</dc:creator>" : "") +
-        (props?.keywords ? "<cp:keywords>" + escapeXml(props.keywords) + "</cp:keywords>" : "") +
-        (props?.description
-          ? "<dc:description>" + escapeXml(props.description) + "</dc:description>"
-          : "") +
-        (props?.category ? "<cp:category>" + escapeXml(props.category) + "</cp:category>" : "") +
-        "</cp:coreProperties>",
-    );
-    core.finish();
-    const templateName = this.snapshot.metadata.word?.template?.name;
-    if (templateName) {
-      const app = this.opc.part(
-        "docProps/app.xml",
-        "application/vnd.openxmlformats-officedocument.extended-properties+xml",
-      );
-      app.add(
-        declaration +
-          '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"><Template>' +
-          escapeXml(templateName) +
-          "</Template><Application>doffi</Application></Properties>",
-      );
-      app.finish();
-      this.opc.relate("", "extended-properties", "docProps/app.xml");
-    }
-    this.opc.relate("", "officeDocument", "word/document.xml");
-    this.opc.relate(
-      "",
-      "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties",
-      "docProps/core.xml",
-    );
+    writeDocxTheme(this.opc, this.snapshot);
+    writeDocxSettings(this.opc, this.snapshot, (kind) => this.noteSettings(kind));
+    writeDocxPackageProperties(this.opc, this.snapshot);
     this.opc.finish();
     const budget = { nodes: 0 };
-    for (const [path, bytes] of this.opc.parts.files)
-      if (path.endsWith(".xml") || path.endsWith(".rels")) xml(bytes, path, this.limits, budget);
+    const parsedXml = this.hasNative ? new Map<string, XmlNode>() : undefined;
+    for (const [path, bytes] of this.opc.parts.files) {
+      if (path.endsWith(".xml")) {
+        if (parsedXml && path !== "[Content_Types].xml") {
+          parsedXml.set(path, xml(bytes, path, this.limits, budget));
+        } else {
+          validateXml(bytes, path, this.limits, budget);
+        }
+      } else if (path.endsWith(".rels")) {
+        validateXml(bytes, path, this.limits, budget);
+      }
+    }
     return {
       nativeComments: this.annotations.nativeBindings,
       files: this.opc.parts.files,
+      ...(parsedXml ? { parsedXml } : {}),
       report: Object.freeze({
         documentId: this.snapshot.manifest.documentId,
         revision: this.snapshot.manifest.revision,
@@ -2330,6 +2370,7 @@ class Exporter {
             kind +
             "s" +
             namespaces +
+            this.dnNs +
             ' xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="w14">',
         );
         for (const [type, id, tag] of [
@@ -2348,9 +2389,7 @@ class Exporter {
                 ">",
             );
         for (const note of notes) {
-          const story = this.snapshot.metadata.word!.stories.find(
-            (story) => story.storyId === note.storyId,
-          )!;
+          const story = this.storiesById.get(note.storyId)!;
           this.add(
             "<w:" +
               kind +
@@ -2390,6 +2429,7 @@ class Exporter {
         declaration +
           "<w:comments" +
           namespaces +
+          this.dnNs +
           ' xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="w14">',
       );
       for (const message of messages) {
@@ -2444,7 +2484,9 @@ class Exporter {
           prefix +
           '="' +
           ns +
-          '">' +
+          '"' +
+          this.dnNs +
+          ">" +
           items +
           "</" +
           prefix +
@@ -2568,7 +2610,9 @@ class Exporter {
       .join("");
     if (!items) return;
     const out = this.opc.part("word/people.xml", contentType("people"));
-    out.add(declaration + '<w15:people xmlns:w15="' + W15 + '">' + items + "</w15:people>");
+    out.add(
+      declaration + '<w15:people xmlns:w15="' + W15 + '"' + this.dnNs + ">" + items + "</w15:people>",
+    );
     out.finish();
     this.opc.relate(
       "word/document.xml",
@@ -2597,148 +2641,6 @@ class Exporter {
         : [],
     );
   }
-  private writeTheme(): void {
-    const word = this.snapshot.metadata.word;
-    const theme = word?.theme;
-    if (!theme) return;
-    if (
-      word?.nativeContent?.relationships.some((rel) => rel.root && rel.type.endsWith("/theme"))
-    )
-      return;
-    const defaults: Record<string, string> = {
-      dk1: "000000",
-      lt1: "FFFFFF",
-      dk2: "44546A",
-      lt2: "E7E6E6",
-      accent1: "4472C4",
-      accent2: "ED7D31",
-      accent3: "A5A5A5",
-      accent4: "FFC000",
-      accent5: "5B9BD5",
-      accent6: "70AD47",
-      hlink: "0563C1",
-      folHlink: "954F72",
-    };
-    const colors = { ...defaults, ...(theme.colors ?? {}) };
-    const colorOrder = [
-      "dk1",
-      "lt1",
-      "dk2",
-      "lt2",
-      "accent1",
-      "accent2",
-      "accent3",
-      "accent4",
-      "accent5",
-      "accent6",
-      "hlink",
-      "folHlink",
-    ] as const;
-    const clrXml = colorOrder
-      .map((role) => `<a:${role}><a:srgbClr val="${(colors[role] ?? defaults[role]!).toUpperCase()}"/></a:${role}>`)
-      .join("");
-    const majorLatin = escapeXml(theme.majorLatin ?? "Calibri Light");
-    const minorLatin = escapeXml(theme.minorLatin ?? "Calibri");
-    const majorEa = escapeXml(theme.majorEastAsia ?? "等线 Light");
-    const minorEa = escapeXml(theme.minorEastAsia ?? "等线");
-    const out = this.opc.part(
-      "word/theme/theme1.xml",
-      "application/vnd.openxmlformats-officedocument.theme+xml",
-    );
-    out.add(
-      declaration +
-        `<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="${escapeXml(theme.name ?? "Office 主题")}">` +
-        `<a:themeElements>` +
-        `<a:clrScheme name="${escapeXml(theme.colorSchemeName ?? "Office")}">${clrXml}</a:clrScheme>` +
-        `<a:fontScheme name="${escapeXml(theme.fontSchemeName ?? "Office")}">` +
-        `<a:majorFont><a:latin typeface="${majorLatin}"/><a:ea typeface="${majorEa}"/><a:cs typeface=""/>` +
-        `<a:font script="Hans" typeface="${majorEa}"/></a:majorFont>` +
-        `<a:minorFont><a:latin typeface="${minorLatin}"/><a:ea typeface="${minorEa}"/><a:cs typeface=""/>` +
-        `<a:font script="Hans" typeface="${minorEa}"/></a:minorFont>` +
-        `</a:fontScheme>` +
-        `<a:fmtScheme name="Office">` +
-        `<a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst>` +
-        `<a:lnStyleLst><a:ln w="6350"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln><a:ln w="12700"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln><a:ln w="19050"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln></a:lnStyleLst>` +
-        `<a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst>` +
-        `<a:bgFillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:bgFillStyleLst>` +
-        `</a:fmtScheme>` +
-        `</a:themeElements></a:theme>`,
-    );
-    out.finish();
-    this.opc.relate("word/document.xml", "theme", "theme/theme1.xml");
-  }
-  private writeSettings(): void {
-    const out = this.opc.part("word/settings.xml", contentType("settings")),
-      tabs = this.snapshot.metadata.word?.tabs ?? [],
-      intervals = new Set(tabs.map((tab) => tab.defaultInterval)),
-      word = this.snapshot.metadata.word,
-      compatibility = wordCompatibilityNames
-        .filter((name) => word?.[name] !== undefined)
-        .map((name) => value(name, word![name] ? 1 : 0))
-        .join("") +
-        (word?.compatibilityMode === undefined
-          ? ""
-          : `<w:compatSetting w:name="compatibilityMode" w:uri="${wordCompatibilityUri}" w:val="${word.compatibilityMode}"/>`);
-    if (intervals.size > 1) unsupported("DOCX has one document-wide default tab interval.");
-    const sections = this.snapshot.metadata.sections;
-    if (
-      sections.some((section) => section.gutterPosition === "top" && section.gutter) &&
-      sections.some((section) => section.gutterPosition !== "top" && section.gutter)
-    )
-      unsupported(
-        "DOCX gutterAtTop is document-wide; nonzero top and side gutters cannot be mixed.",
-      );
-    const attachedTemplateXml = word?.template?.target
-      ? empty("w:attachedTemplate", {
-          "r:id": this.opc.relate("word/settings.xml", "attachedTemplate", word.template.target, true),
-        })
-      : "";
-    out.add(
-      declaration +
-        "<w:settings" +
-        namespaces +
-        ">" +
-        orderedProperties(
-          "settings",
-          (word?.pageBackground?.color ? value("displayBackgroundShape", 1) : "") +
-            (word?.protection && word.protection.edit !== "none"
-              ? empty("w:documentProtection", {
-                  "w:edit": word.protection.edit,
-                  "w:enforcement": word.protection.enforcement ? 1 : 0,
-                })
-              : "") +
-            attachedTemplateXml +
-            (word?.template?.linkStyles ? value("linkStyles", 1) : "") +
-            value(
-              "bordersDoNotSurroundHeader",
-              this.snapshot.metadata.word?.bordersDoNotSurroundHeader ? 1 : 0,
-            ) +
-            value(
-              "bordersDoNotSurroundFooter",
-              this.snapshot.metadata.word?.bordersDoNotSurroundFooter ? 1 : 0,
-            ) +
-            value("mirrorMargins", this.snapshot.metadata.word?.mirrorMargins ? 1 : 0) +
-            value("evenAndOddHeaders", this.snapshot.metadata.word?.evenAndOddHeaders ? 1 : 0) +
-            value("defaultTabStop", nativeInteger(tabs[0]?.defaultInterval ?? 36, 20, 1)) +
-            value("autoHyphenation", this.snapshot.metadata.word?.automaticHyphenation ? 1 : 0) +
-            value("trackRevisions", this.snapshot.metadata.word?.trackChanges ? 1 : 0) +
-            value(
-              "gutterAtTop",
-              sections.some((section) => section.gutterPosition === "top" && section.gutter)
-                ? 1
-                : 0,
-            ) +
-            value("updateFields", 0) +
-            writeWordTypography(this.snapshot.metadata.word?.typography) +
-            this.noteSettings("footnote") +
-            this.noteSettings("endnote") +
-            (compatibility ? "<w:compat>" + compatibility + "</w:compat>" : ""),
-        ) +
-        "</w:settings>",
-    );
-    out.finish();
-    this.opc.relate("word/document.xml", "settings", "settings.xml");
-  }
 }
 /** Generate a native, editable DOCX exclusively from the current validated HTML
  * package. No original Office bytes, DOM, filesystem or network is consulted. */
@@ -2746,11 +2648,15 @@ export function exportDocx(
   document: ContentDocumentModel,
   options: DocxExportOptions = {},
 ): DocxExportResult {
-  const model = openDocument(document.serialize(), { ...options, kind: "document" }),
-    limits = { ...DEFAULT_DOCUMENT_READ_LIMITS, ...options.limits };
-  if (model.snapshot().manifest.kind !== "document")
+  const model = options.limits
+      ? openDocument(document.serialize(), { ...options, kind: "document" })
+      : captureContentModel(document, "document"),
+    limits = { ...DEFAULT_DOCUMENT_READ_LIMITS, ...options.limits },
+    snapshot = model.snapshot();
+  if (snapshot.manifest.kind !== "document")
     throw new DocumentError("UnsupportedFormat", "DOCX export requires a Word document package.");
-  const output = new Exporter(model, limits).write(),
+  const sourceFiles = snapshot.manifest.assets.length > 0 ? model.serialize() : new Map<string, Uint8Array>();
+  const output = new Exporter(model, limits, sourceFiles).write(),
     unexportedNativeRevisionIds: string[] = [],
     nativeFiles = restoreDocxNative(
       model,
@@ -2758,6 +2664,8 @@ export function exportDocx(
       limits,
       output.nativeComments,
       unexportedNativeRevisionIds,
+      sourceFiles,
+      output.parsedXml,
     );
   return Object.freeze({
     bytes: writeOpcZip(nativeFiles, options),
@@ -2767,9 +2675,7 @@ export function exportDocx(
         ? { unexportedNativeRevisionIds: Object.freeze(unexportedNativeRevisionIds) }
         : {}),
       preservedNativeIds: Object.freeze(
-        model
-          .snapshot()
-          .metadata.word?.nativeContent?.fragments.map((fragment) => fragment.nativeId) ?? [],
+        snapshot.metadata.word?.nativeContent?.fragments.map((fragment) => fragment.nativeId) ?? [],
       ),
     }),
   });

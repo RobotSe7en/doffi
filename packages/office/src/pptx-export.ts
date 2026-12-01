@@ -1,11 +1,12 @@
-import { DEFAULT_DOCUMENT_READ_LIMITS, DocumentError, openDocument } from "@doffi/core";
+import { DEFAULT_DOCUMENT_READ_LIMITS, DocumentError, captureContentModel, openDocument } from "@doffi/core";
 import type { ContentDocumentModel } from "@doffi/core";
 import { writeOpcZip } from "./document-zip.js";
 import { attributes, declaration, empty, escapeXml } from "./export/xml.js";
-import { xml } from "./ooxml/xml.js";
+import { validateXml } from "./ooxml/xml.js";
 import { PresentationChartWriter } from "./pptx-export/chart.js";
 import { PresentationCommentWriter } from "./pptx-export/comments.js";
 import { mainPart, nativeNamespaces, pmlType, PresentationExportContext, relativePart } from "./pptx-export/context.js";
+import type { NativeSurface } from "./pptx-export/context.js";
 import { PresentationDrawingWriter } from "./pptx-export/drawing.js";
 import { PresentationTextWriter } from "./pptx-export/text.js";
 import { background, colorMap, textStyle, writeThemes } from "./pptx-export/themes.js";
@@ -17,19 +18,66 @@ export type { PptxExportOptions, PptxExportReport, PptxExportResult, PptxAnnotat
 export function exportPptx(document: ContentDocumentModel, options: PptxExportOptions = {}): PptxExportResult {
     if (options.commentFormat !== undefined && !["preserve", "modern", "classic"].includes(options.commentFormat))
         throw new DocumentError("InvalidOperation", "Unknown native PPTX comment format.");
-    const model = openDocument(document.serialize(), { ...options, kind: "presentation" }), limits = { ...DEFAULT_DOCUMENT_READ_LIMITS, ...options.limits };
-    if (model.snapshot().manifest.kind !== "presentation")
+    const model = options.limits
+        ? openDocument(document.serialize(), { ...options, kind: "presentation" })
+        : captureContentModel(document, "presentation");
+    const limits = { ...DEFAULT_DOCUMENT_READ_LIMITS, ...options.limits };
+    const snapshot = model.snapshot();
+    if (snapshot.manifest.kind !== "presentation")
         throw new DocumentError("UnsupportedFormat", "PPTX export requires a presentation package.");
-    const retained = model.snapshot().metadata.presentation?.nativePreview;
+    const retained = snapshot.metadata.presentation?.nativePreview;
     if (retained?.length)
         throw new DocumentError("UnsupportedFeature", "Native PPTX export would lose preserved preview-only definitions.", retained.map(({ part, feature }) => ({ code: "UnsupportedFeature", path: [part, feature], message: "This native fragment is retained in the document package." })));
-    const ctx = new PresentationExportContext(model, limits, options), text = new PresentationTextWriter(ctx), charts = new PresentationChartWriter(ctx, text), drawings = new PresentationDrawingWriter(ctx, text, (object, node, surface) => charts.write(object, node, surface)), comments = new PresentationCommentWriter(ctx, text);
+    const sourceFiles = snapshot.manifest.assets.length > 0 ? model.serialize() : new Map<string, Uint8Array>();
+    const ctx = new PresentationExportContext(model, limits, options, sourceFiles), text = new PresentationTextWriter(ctx), charts = new PresentationChartWriter(ctx, text), drawings = new PresentationDrawingWriter(ctx, text, (object, node, surface) => charts.write(object, node, surface)), comments = new PresentationCommentWriter(ctx, text);
     const content = new Map(ctx.surfaces.map(surface => { const fill = background(ctx, surface); ctx.checkGenerated(fill); return [surface.part, fill + drawings.tree(surface)] as const; }));
     comments.write();
     ctx.checkGenerated("");
-    const slides = ctx.surfaces.filter(surface => surface.kind === "slide"), masters = ctx.surfaces.filter(surface => surface.kind === "master"), notesMasters = ctx.surfaces.filter(surface => surface.kind === "notes-master");
+    const slides: NativeSurface[] = [], masters: NativeSurface[] = [], notesMasters: NativeSurface[] = [];
+    const masterSurfaceById = new Map<string, NativeSurface>();
+    const layoutSurfaceById = new Map<string, NativeSurface>();
+    const slideSurfaceById = new Map<string, NativeSurface>();
+    const notesMasterSurfaceById = new Map<string, NativeSurface>();
+    const layoutsByMasterId = new Map<string, NativeSurface[]>();
+    const notesSurfaceByStoryId = new Map<string, NativeSurface>();
     for (const surface of ctx.surfaces) {
-        const slide = ctx.p.slides.find(slide => slide.slideId === surface.definitionId), layout = surface.kind === "layout" ? surface.layout : undefined, story = ctx.p.stories.find(story => story.storyId === surface.definitionId), tag = ({ slide: "sld", master: "sldMaster", layout: "sldLayout", "notes-master": "notesMaster", notes: "notes" }[surface.kind]), attrs: Record<string, string | number | undefined> = {};
+        if (surface.kind === "slide") {
+            slides.push(surface);
+            slideSurfaceById.set(surface.definitionId, surface);
+        } else if (surface.kind === "master") {
+            masters.push(surface);
+            masterSurfaceById.set(surface.definitionId, surface);
+        } else if (surface.kind === "notes-master") {
+            notesMasters.push(surface);
+            notesMasterSurfaceById.set(surface.definitionId, surface);
+        } else if (surface.kind === "layout") {
+            layoutSurfaceById.set(surface.definitionId, surface);
+            const masterId = surface.master?.masterId;
+            if (masterId) {
+                let list = layoutsByMasterId.get(masterId);
+                if (!list) { list = []; layoutsByMasterId.set(masterId, list); }
+                list.push(surface);
+            }
+        } else if (surface.kind === "notes") {
+            notesSurfaceByStoryId.set(surface.definitionId, surface);
+        }
+    }
+    const slidesById = new Map(ctx.p.slides.map(slide => [slide.slideId, slide]));
+    const storiesById = new Map(ctx.p.stories.map(story => [story.storyId, story]));
+    const layoutIndexById = new Map(ctx.p.layouts.map((layout, idx) => [layout.layoutId, idx]));
+    const notesSurfaceBySlideId = new Map<string, NativeSurface>();
+    for (const story of ctx.p.stories) {
+        if (story.kind === "notes" && story.slideId && !notesSurfaceBySlideId.has(story.slideId)) {
+            const surface = notesSurfaceByStoryId.get(story.storyId);
+            if (surface) notesSurfaceBySlideId.set(story.slideId, surface);
+        }
+    }
+    for (const surface of ctx.surfaces) {
+        const slide = surface.kind === "slide" ? slidesById.get(surface.definitionId) : undefined;
+        const layout = surface.kind === "layout" ? surface.layout : undefined;
+        const story = surface.kind === "notes" ? storiesById.get(surface.definitionId) : undefined;
+        const tag = ({ slide: "sld", master: "sldMaster", layout: "sldLayout", "notes-master": "notesMaster", notes: "notes" }[surface.kind]);
+        const attrs: Record<string, string | number | undefined> = {};
         if (slide) {
             attrs.show = slide.hidden ? 0 : 1;
             attrs.showMasterSp = slide.showMasterShapes === false ? 0 : 1;
@@ -46,34 +94,37 @@ export function exportPptx(document: ContentDocumentModel, options: PptxExportOp
         if (surface.kind === "master") {
             ctx.opc.relate(surface.part, "theme", relativePart(surface.part, ctx.themePart(surface.themeId)));
             part.add("<p:sldLayoutIdLst>");
-            for (const child of ctx.surfaces.filter(child => child.kind === "layout" && child.master?.masterId === surface.definitionId))
-                part.add(empty("p:sldLayoutId", { id: 2147483649 + ctx.p.layouts.findIndex(layout => layout.layoutId === child.definitionId), "r:id": ctx.opc.relate(surface.part, "slideLayout", relativePart(surface.part, child.part)) }));
+            for (const child of layoutsByMasterId.get(surface.definitionId) ?? [])
+                part.add(empty("p:sldLayoutId", { id: 2147483649 + layoutIndexById.get(child.definitionId)!, "r:id": ctx.opc.relate(surface.part, "slideLayout", relativePart(surface.part, child.part)) }));
             part.add("</p:sldLayoutIdLst>");
         }
         else if (surface.kind === "layout")
-            ctx.opc.relate(surface.part, "slideMaster", relativePart(surface.part, masters.find(master => master.definitionId === surface.master!.masterId)!.part));
+            ctx.opc.relate(surface.part, "slideMaster", relativePart(surface.part, masterSurfaceById.get(surface.master!.masterId)!.part));
         else if (surface.kind === "slide") {
-            ctx.opc.relate(surface.part, "slideLayout", relativePart(surface.part, ctx.surfaces.find(layout => layout.kind === "layout" && layout.definitionId === slide!.layoutId)!.part));
-            const notes = ctx.surfaces.find(notes => notes.kind === "notes" && ctx.p.stories.some(story => story.storyId === notes.definitionId && story.kind === "notes" && story.slideId === slide!.slideId));
+            ctx.opc.relate(surface.part, "slideLayout", relativePart(surface.part, layoutSurfaceById.get(slide!.layoutId)!.part));
+            const notes = notesSurfaceBySlideId.get(slide!.slideId);
             if (notes)
                 ctx.opc.relate(surface.part, "notesSlide", relativePart(surface.part, notes.part));
         }
         else if (surface.kind === "notes-master")
             ctx.opc.relate(surface.part, "theme", relativePart(surface.part, ctx.themePart(surface.themeId)));
         else if (story?.kind === "notes") {
-            const owner = slides.find(slide => slide.definitionId === story.slideId)!;
+            const owner = slideSurfaceById.get(story.slideId)!;
             ctx.opc.relate(surface.part, "slide", relativePart(surface.part, owner.part));
             if (story.notesMasterId) {
-                const master = notesMasters.find(master => master.definitionId === story.notesMasterId)!;
+                const master = notesMasterSurfaceById.get(story.notesMasterId)!;
                 ctx.opc.relate(surface.part, "notesMaster", relativePart(surface.part, master.part));
             }
         }
-        if (["master", "layout", "notes-master"].includes(surface.kind)) {
+        if (surface.kind === "master" || surface.kind === "layout" || surface.kind === "notes-master") {
             const hf: Record<string, number> = {};
-            for (const [key, name] of [["hdr", "header"], ["ftr", "footer"], ["dt", "date"], ["sldNum", "slide-number"]])
-                if (surface.node.attrs["data-office-show-" + name] !== undefined)
-                    hf[key!] = surface.node.attrs["data-office-show-" + name] === "true" ? 1 : 0;
-            if (Object.keys(hf).length)
+            let hasHf = false;
+            for (const [key, name] of [["hdr", "header"], ["ftr", "footer"], ["dt", "date"], ["sldNum", "slide-number"]] as const)
+                if (surface.node.attrs["data-office-show-" + name] !== undefined) {
+                    hf[key] = surface.node.attrs["data-office-show-" + name] === "true" ? 1 : 0;
+                    hasHf = true;
+                }
+            if (hasHf)
                 part.add(empty("p:hf", hf));
         }
         if (surface.kind === "master")
@@ -108,6 +159,6 @@ export function exportPptx(document: ContentDocumentModel, options: PptxExportOp
     ctx.opc.finish();
     for (const [path, bytes] of ctx.opc.parts.files)
         if (path.endsWith(".xml") || path.endsWith(".rels"))
-            xml(bytes, path, limits, ctx.xmlBudget);
+            validateXml(bytes, path, limits, ctx.xmlBudget);
     return Object.freeze({ bytes: writeOpcZip(ctx.opc.parts.files, options), report: Object.freeze({ documentId: ctx.snapshot.manifest.documentId, revision: ctx.snapshot.manifest.revision, exportedAnnotationIds: Object.freeze(ctx.exportedAnnotationIds), unexportedAnnotations: Object.freeze(ctx.unexportedAnnotations.map(item => Object.freeze(item))), annotationLosses: Object.freeze(ctx.annotationLosses.map(item => Object.freeze(item))) }) });
 }

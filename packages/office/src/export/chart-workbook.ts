@@ -5,7 +5,8 @@ import { writeOpcZip } from "../document-zip.js";
 import { OutputOpc } from "../export/opc.js";
 import { attributes, declaration, empty, escapeXml, XmlParts } from "../export/xml.js";
 import type { XmlPartBudget } from "../export/xml.js";
-import { R, S, xml } from "../ooxml/xml.js";
+import { columnName } from "../ooxml/a1.js";
+import { R, S, validateXml } from "../ooxml/xml.js";
 import type { XmlBudget } from "../ooxml/xml.js";
 export interface ExportedConstantWorkbook {
   readonly bytes: Uint8Array;
@@ -16,12 +17,7 @@ export interface ExportedConstantWorkbook {
     readonly valueFormula?: string;
   }[];
 }
-function column(index: number): string {
-  let result = "";
-  for (let value = index + 1; value; value = Math.floor((value - 1) / 26))
-    result = String.fromCharCode(65 + ((value - 1) % 26)) + result;
-  return result;
-}
+const column = columnName;
 /** A bounded, first-party constant table, derived from the current data set.
  * The enclosing PPT and every embedded workbook share both output and XML quotas. */
 export function exportConstantWorkbook(
@@ -90,7 +86,7 @@ export function exportConstantWorkbook(
   opc.relate("", "officeDocument", "xl/workbook.xml");
   opc.finish();
   for (const [path, bytes] of opc.parts.files)
-    xml(bytes, "embedded-workbook/" + path, limits, xmlBudget);
+    validateXml(bytes, "embedded-workbook/" + path, limits, xmlBudget);
   const formula = (col: string, from: number, to: number): string =>
     "'Data'!$" + col + "$" + from + (from === to ? "" : ":$" + col + "$" + to);
   return {

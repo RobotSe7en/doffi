@@ -1,8 +1,10 @@
 import { DocumentError } from "@doffi/core";
 import type { WorkbookCoordinate, WorkbookRange } from "@doffi/core";
-import { attr, elements, fail, S, text, unsupported } from "../ooxml/xml.js";
+import { MAX_WORKSHEET_COLUMNS, MAX_WORKSHEET_ROWS, parseA1Address1Based } from "../ooxml/a1.js";
+import { encodeUtf8 } from "../ooxml/codecs.js";
+import { escapeHtml } from "../ooxml/html-utils.js";
+import { attr, fail, S, text, unsupported } from "../ooxml/xml.js";
 import type { XmlNode } from "../ooxml/xml.js";
-import { escapeHtml } from "../ooxml/styles.js";
 
 export const value = (node: XmlNode | undefined, name: string): string | undefined => attr(node, name, "");
 export function boolean(node: XmlNode | undefined, name: string, fallback = false): boolean {
@@ -28,23 +30,33 @@ export function integer(node: XmlNode, name: string, minimum = 0, maximum = 0xff
   return result;
 }
 export function one(node: XmlNode | undefined, name: string, uri: string = S): XmlNode | undefined {
-  const found = elements(node, name, uri); if (found.length > 1) fail(node!, "A singleton SpreadsheetML element is duplicated.");
-  return found[0];
+  if (!node) return undefined;
+  const content = node.content;
+  let found: XmlNode | undefined;
+  for (let i = 0, len = content.length; i < len; i++) {
+    const item = content[i]!;
+    if (typeof item !== "string" && item.uri === uri && item.name === name) {
+      if (found !== undefined) fail(node, "A singleton SpreadsheetML element is duplicated.");
+      found = item;
+    }
+  }
+  return found;
 }
 export function attributes(node: XmlNode, names: readonly string[], namespace = ""): void {
-  for (const [key] of node.attrs) {
+  if (node.attrs.size === 0) return;
+  const prefix = namespace + " ";
+  const prefixLen = prefix.length;
+  for (const key of node.attrs.keys()) {
     if (key.startsWith("http://www.w3.org/2000/xmlns/ ")) continue;
-    if (!names.includes(key.slice(namespace.length + 1)) || !key.startsWith(namespace + " ")) unsupported(node, "This SpreadsheetML attribute is not supported.");
+    if (!key.startsWith(prefix) || !names.includes(key.slice(prefixLen)))
+      unsupported(node, "This SpreadsheetML attribute is not supported.");
   }
 }
 export function address(source: string, node: Pick<XmlNode, "part" | "name">): WorkbookCoordinate {
-  const match = /^\$?([A-Za-z]{1,3})\$?([1-9]\d*)$/.exec(source);
-  if (!match) fail(node, "Invalid worksheet cell address.");
-  let column = 0;
-  for (const character of match[1]!.toUpperCase()) column = column * 26 + character.charCodeAt(0) - 64;
-  const row = Number(match[2]);
-  if (row > 1_048_576 || column > 16_384) fail(node, "Worksheet address exceeds native bounds.");
-  return { row: row - 1, column: column - 1 };
+  const parsed = parseA1Address1Based(source);
+  if (!parsed) fail(node, "Invalid worksheet cell address.");
+  if (parsed.row > MAX_WORKSHEET_ROWS || parsed.column > MAX_WORKSHEET_COLUMNS) fail(node, "Worksheet address exceeds native bounds.");
+  return { row: parsed.row - 1, column: parsed.column - 1 };
 }
 export function range(source: string, node: Pick<XmlNode, "part" | "name">): WorkbookRange {
   const parts = source.split(":"); if (parts.length > 2) fail(node, "Invalid worksheet range.");
@@ -67,6 +79,6 @@ export function spreadsheetText(source: string, node: XmlNode, maximum = 32767):
   return decoded;
 }
 /** Preserve carriage returns through HTML parsing rather than normalizing them. */
-export const textHtml = (source: string): string => escapeHtml(source).replaceAll("\r", "&#13;");
+export const textHtml = (source: string): string => escapeHtml(source);
 export const nativeText = (node: XmlNode, maximum = 32767): string => spreadsheetText(text(node), node, maximum);
-export const encode = (source: string): Uint8Array => new (globalThis as unknown as { TextEncoder: new () => { encode(value: string): Uint8Array } }).TextEncoder().encode(source);
+export const encode = (source: string): Uint8Array => encodeUtf8(source);

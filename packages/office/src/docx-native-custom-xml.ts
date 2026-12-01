@@ -1,5 +1,6 @@
 import { DocumentError, createAssetDescriptor } from "@doffi/core";
 import type { WordNativeContent } from "@doffi/core";
+import { encodeUtf8 } from "./ooxml/codecs.js";
 import type { OpcPackage } from "./ooxml/package.js";
 import { W } from "./ooxml/xml.js";
 import type { XmlNode } from "./ooxml/xml.js";
@@ -73,10 +74,7 @@ export function nativeSemanticReferences(root: XmlNode): {
 /** An unresolved copied binding stays unresolved instead of accidentally
  * acquiring a same-named receiver item. The result is stable for this source. */
 export function isolatedStoreItemId(scope: string, id: string): string {
-  const Encoder = (
-      globalThis as unknown as { TextEncoder: new () => { encode(s: string): Uint8Array } }
-    ).TextEncoder,
-    bytes = new Encoder().encode(scope + "\n" + bindingKey(id)),
+  const bytes = encodeUtf8(scope + "\n" + bindingKey(id)),
     hash = createAssetDescriptor("assets/binding.bin", "application/octet-stream", bytes).sha256;
   return (
     "{" +

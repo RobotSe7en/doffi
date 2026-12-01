@@ -6,7 +6,7 @@ import { openOpcFiles } from "../ooxml/package.js";
 import type { OpcPackage } from "../ooxml/package.js";
 import { fail } from "../ooxml/xml.js";
 import type { XmlNode } from "../ooxml/xml.js";
-import { cellFormula, readCell } from "./cell.js";
+import { cellFormula, readCell, readCellSinglePass } from "./cell.js";
 import { WorkbookChunks } from "./chunks.js";
 import { xlsxLimits } from "./options.js";
 import type { XlsxReadOptions } from "./options.js";
@@ -85,11 +85,29 @@ export async function readXlsxRecords(bytes: Uint8Array, options: XlsxReadOption
     const rows: RowDimension[] = [], shared = createSharedWorkbookFormulas(limits.workbook.maxFormulas, limits.workbook.maxFormulaKeyCodeUnits);
     const scan = { limits: limits.xml, budget, maxRetainedNodes: limits.native.maxRetainedNodes, control, sheetId: source.sheetId };
     const sheetBytes = files.get(source.part)!;
-    await scanWorksheet(sheetBytes, source.part, { ...scan, pass: 0,
+    const definedShared = new Set<number>();
+    let needsSecondPass = false;
+    chunks.startSheet(source.sheetId);
+    const chunkMark = chunks.mark();
+    const stringRefMark = strings.snapshotReferences?.() ?? 0;
+    const pass0Root = await scanWorksheet(sheetBytes, source.part, { ...scan, pass: 0,
       cell(node, coordinate) {
-        if (++cells > limits.workbook.maxCells || one(node, "f") && ++formulas > limits.workbook.maxFormulas) throw new DocumentError("ResourceLimitExceeded", "Native cells or formulas exceed their cumulative workbook budget.");
-        cellFormula(node, coordinate, shared, 0);
-        if (one(node, "f")) calculationChain.formula(source.nativeId, coordinate);
+        const hasFormula = one(node, "f") !== undefined;
+        if (++cells > limits.workbook.maxCells || (hasFormula && ++formulas > limits.workbook.maxFormulas))
+          throw new DocumentError("ResourceLimitExceeded", "Native cells or formulas exceed their cumulative workbook budget.");
+        if (hasFormula) calculationChain.formula(source.nativeId, coordinate);
+        if (needsSecondPass) {
+          cellFormula(node, coordinate, shared, 0);
+          return;
+        }
+        const cell = readCellSinglePass(node, coordinate, styles, strings, shared, definedShared);
+        if (cell === undefined) {
+          needsSecondPass = true;
+          chunks.rollbackSheet(chunkMark);
+          strings.restoreReferences?.(stringRefMark);
+          return;
+        }
+        chunks.append(coordinate, cell.html);
       },
       row(node, row, filterHidden) {
         const dimension = rowDimension(node, row, styles);
@@ -99,10 +117,11 @@ export async function readXlsxRecords(bytes: Uint8Array, options: XlsxReadOption
         }
       },
     });
-    chunks.startSheet(source.sheetId);
-    const root = await scanWorksheet(sheetBytes, source.part, { ...scan, pass: 1,
-      cell(node, coordinate) { chunks.append(coordinate, readCell(node, coordinate, styles, strings, shared).html); },
-    });
+    const root = needsSecondPass
+      ? await scanWorksheet(sheetBytes, source.part, { ...scan, pass: 1,
+          cell(node, coordinate) { chunks.append(coordinate, readCell(node, coordinate, styles, strings, shared).html); },
+        })
+      : pass0Root;
     const metadata = readSheet(root, source, rows, opc, styles);
     metadata.conditionalRules = readConditionalRules(root, source.sheetId, styles);
     Object.assign(metadata, readDataValidations(root, source.sheetId));

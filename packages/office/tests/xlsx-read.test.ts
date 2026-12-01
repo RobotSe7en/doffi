@@ -75,4 +75,48 @@ describe("asynchronous native workbook record pipeline", () => {
     files.set(part, encoder.encode(decoder.decode(files.get(part)!).replace('t="s"><v>0</v>', 't="s"><v>99999</v>')));
     await expect(readXlsxRecords(writeOpcZip(files))).rejects.toMatchObject({ code: "InvalidDocument" });
   });
+
+  it("streams in-order sheets in a single pass and rolls back cleanly for out-of-order shared formulas", async () => {
+    const base = readDocumentZip(source("04-formulas-names"));
+    // Build a worksheet containing a pre-origin shared follower (B2 before C2 origin) and a second in-order sheet.
+    const inOrderFiles = new Map(base);
+    inOrderFiles.set(
+      "xl/worksheets/sheet1.xml",
+      encoder.encode(
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+          '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>' +
+          '<row r="1"><c r="A1"><v>10</v></c><c r="B1"><f t="shared" ref="B1:B2" si="0">A1+1</f><v>11</v></c></row>' +
+          '<row r="2"><c r="A2"><v>20</v></c><c r="B2"><f t="shared" si="0"/><v>21</v></c></row>' +
+          "</sheetData></worksheet>",
+      ),
+    );
+    const phasesInOrder: number[] = [];
+    const inOrderRecords = await readXlsxRecords(writeOpcZip(inOrderFiles), {
+      onProgress(p) { if (p.phase === "worksheet" && p.sheetId === "sheet-1") phasesInOrder.push(p.completed); },
+    });
+    const inOrderBook = model(inOrderRecords);
+    expect(inOrderBook.getCell("sheet-1", 0, 1)?.formula?.expression).toBe("=A1+1");
+    expect(inOrderBook.getCell("sheet-1", 1, 1)?.formula?.expression).toBe("=(A2+1)");
+    expect(phasesInOrder.at(-1)).toBeGreaterThan(0);
+
+    // Out-of-order shared formula: follower at row 1 precedes origin at row 3, after an already-emitted text cell in row 1.
+    const outOfOrderFiles = new Map(base);
+    outOfOrderFiles.set(
+      "xl/worksheets/sheet1.xml",
+      encoder.encode(
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+          '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>' +
+          '<row r="1"><c r="A1" t="inlineStr"><is><t>alpha</t></is></c><c r="B1"><f t="shared" si="0"/><v>11</v></c></row>' +
+          '<row r="2"><c r="A2"><v>20</v></c><c r="B2"><f t="shared" ref="B1:B3" si="0">A2*2</f><v>40</v></c></row>' +
+          '<row r="3"><c r="A3"><v>30</v></c><c r="B3"><f t="shared" si="0"/><v>60</v></c></row>' +
+          "</sheetData></worksheet>",
+      ),
+    );
+    const outOfOrderRecords = await readXlsxRecords(writeOpcZip(outOfOrderFiles));
+    const outOfOrderBook = model(outOfOrderRecords);
+    expect(outOfOrderBook.getCell("sheet-1", 0, 0)?.value).toEqual({ type: "text", value: "alpha" });
+    expect(outOfOrderBook.getCell("sheet-1", 0, 1)?.formula?.expression).toBe("=(A1*2)");
+    expect(outOfOrderBook.getCell("sheet-1", 1, 1)?.formula?.expression).toBe("=A2*2");
+    expect(outOfOrderBook.getCell("sheet-1", 2, 1)?.formula?.expression).toBe("=(A3*2)");
+  });
 });

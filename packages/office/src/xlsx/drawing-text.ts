@@ -3,7 +3,7 @@ import { A, check, elements, fail, unsupported } from "../ooxml/xml.js";
 import type { XmlNode } from "../ooxml/xml.js";
 import type { Html } from "../drawingml/html.js";
 import { importText, paragraphProperties, runProperties, textBodyProperties } from "../drawingml/text.js";
-import type { Css } from "../ooxml/styles.js";
+import type { Css } from "../ooxml/html-utils.js";
 import { attributes, boolean, integer, one, value } from "./values.js";
 import { validateDrawingColor, validateDrawingFill, validateDrawingLine } from "./drawing-style.js";
 import type { WorkbookContent } from "./content.js";

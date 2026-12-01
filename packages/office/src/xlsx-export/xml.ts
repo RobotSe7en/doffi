@@ -1,6 +1,9 @@
 import type { WorkbookCoordinate, WorkbookRange } from "@doffi/core";
 import { attributes, escapeXml } from "../export/xml.js";
+import { columnName, formatA1Coordinate } from "../ooxml/a1.js";
 import { R, S } from "../ooxml/xml.js";
+
+export { columnName };
 
 export const sheetNamespaces: string = ' xmlns="' + S + '" xmlns:r="' + R + '"';
 export const workbookPart = "xl/workbook.xml";
@@ -19,15 +22,8 @@ export const stringText = (content: string): string =>
   element("t", escapeXml(xstring(content)), { "xml:space": "preserve" });
 export const formulaText = (expression: string): string => escapeXml(expression.slice(1));
 
-export function columnName(column: number): string {
-  let label = "";
-  for (let index = column + 1; index > 0; index = Math.floor((index - 1) / 26))
-    label = String.fromCharCode(65 + (index - 1) % 26) + label;
-  return label;
-}
 export function address(cell: WorkbookCoordinate, absolute = false): string {
-  const marker = absolute ? "$" : "";
-  return marker + columnName(cell.column) + marker + (cell.row + 1);
+  return formatA1Coordinate(cell.row, cell.column, absolute);
 }
 export function rangeRef(range: WorkbookRange, absolute = false): string {
   const from = address(range.from, absolute), to = address(range.to, absolute);

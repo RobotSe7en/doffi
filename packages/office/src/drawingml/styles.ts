@@ -1,7 +1,7 @@
 import { DocumentError, drawingColorTransformNames, drawingColorTransformMaximum, maxDrawingColorTransforms } from "@doffi/core";
 import { A, check, child, elements, fail, unsupported } from "../ooxml/xml.js";
 import type { XmlNode } from "../ooxml/xml.js";
-import type { Css } from "../ooxml/styles.js";
+import type { Css } from "../ooxml/html-utils.js";
 import { bool, fontName, integer, points, value } from "./values.js";
 
 export const themeColorRoles: readonly string[] = ["dk1", "lt1", "dk2", "lt2", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6", "hlink", "folHlink"];

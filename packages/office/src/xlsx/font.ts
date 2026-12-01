@@ -1,6 +1,6 @@
 import { check, fail, S, unsupported } from "../ooxml/xml.js";
 import type { XmlNode } from "../ooxml/xml.js";
-import type { Css } from "../ooxml/styles.js";
+import type { Css } from "../ooxml/html-utils.js";
 import { cssFontName } from "../ooxml/css-values.js";
 import { attributes, boolean, integer, number, one, spreadsheetText, value } from "./values.js";
 import { colorDeclarations } from "./colors.js";

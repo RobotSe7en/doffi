@@ -1,5 +1,5 @@
 import { lexer } from "css-tree";
-import type { Css } from "../ooxml/styles.js";
+import type { Css } from "../ooxml/html-utils.js";
 import { attr, check, fail, unsupported } from "../ooxml/xml.js";
 import type { XmlNode } from "../ooxml/xml.js";
 import { one, value } from "./values.js";
