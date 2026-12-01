@@ -7,14 +7,8 @@ import type { ParsedHtml } from "../document/html.js";
 function fail(message: string): never {
   throw new DocumentError("InvalidOperation", message);
 }
-const escape = (text: string): string =>
-  text
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replace(/\r\n?/g, "\n")
-    .replaceAll("\n", "<br>");
+import { escapeHtmlLines } from "../internal/html-utils.js";
+const escape = escapeHtmlLines;
 const symbol = (control: WordControl): string =>
   String.fromCharCode(
     control.checked ? (control.checkedSymbol ?? 0x2612) : (control.uncheckedSymbol ?? 0x2610),

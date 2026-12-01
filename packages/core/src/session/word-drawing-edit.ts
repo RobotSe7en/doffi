@@ -11,14 +11,8 @@ import { local, multiply, point } from "./presentation-geometry.js";
 function fail(message: string): never {
   throw new DocumentError("InvalidOperation", message);
 }
-const escape = (text: string): string =>
-  text
-    .replaceAll("&", "&amp;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replace(/\r\n?/g, "\n")
-    .replaceAll("\n", "<br>");
+import { escapeHtmlLines } from "../internal/html-utils.js";
+const escape = escapeHtmlLines;
 export const isWordDrawingOperation: (operation: {
   readonly op: string;
 }) => operation is WordDrawingOperation = (operation): operation is WordDrawingOperation =>

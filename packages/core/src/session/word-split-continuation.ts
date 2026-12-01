@@ -9,8 +9,8 @@ import type { SourceStyleEdit } from "./source-styles.js";
 
 type Cell = { id: string; row: number; column: number; rows: number; columns: number };
 type Continuation = NonNullable<WordMetadata["tables"][number]["continuationFormats"]>[number];
-const escape = (text: string): string =>
-  text.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;");
+import { escapeHtml } from "../internal/html-utils.js";
+const escape = escapeHtml;
 const attributes = (values: Record<string, string | undefined>): string =>
   Object.entries(values)
     .flatMap(([key, value]) =>

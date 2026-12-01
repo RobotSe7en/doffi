@@ -107,7 +107,7 @@ export function applyWordComment(
 export function pruneWordComments(
   word: WordMetadata,
   annotations: readonly Annotation[],
-  edit: DocumentEdit,
+  edit: DocumentEdit | (() => DocumentEdit),
   parse: () => ParsedHtml,
 ): void {
   const kept = new Set(
@@ -118,7 +118,7 @@ export function pruneWordComments(
     source = parse();
   for (const story of word.stories)
     if (story.kind === "comment" && !kept.has(story.rootNodeId) && source.hasNode(story.rootNodeId))
-      edit.removeSource(story.rootNodeId);
+      (typeof edit === "function" ? edit() : edit).removeSource(story.rootNodeId);
   const byId = new Map(annotations.map((annotation) => [annotation.annotationId, annotation]));
   if (word.comments)
     word.comments = word.comments.filter((binding) => {

@@ -1,5 +1,5 @@
-import { fork, generate, ident, lexer, walk } from "css-tree";
-import type { CssNode, Declaration } from "css-tree";
+import { fork, generate, ident, lexer, List, walk } from "css-tree";
+import type { CssNode, Declaration, ListItem } from "css-tree";
 import type { DocumentReadLimits } from "../runtime.js";
 import { DocumentError } from "../errors.js";
 import { checkLimit, invalid, unsupported } from "./validation.js";
@@ -127,6 +127,23 @@ const parseBoundedCss = (() => {
   };
 })();
 
+const validPropertyCache = new Map<string, boolean>();
+
+export function isValidCssPropertyValue(
+  property: string,
+  value: string,
+  valueNode?: Declaration["value"],
+): boolean {
+  const normalized = property.toLowerCase();
+  const key = normalized + "\0" + value;
+  const known = validPropertyCache.get(key);
+  if (known !== undefined) return known;
+  const ok = !lexer.matchProperty(normalized, valueNode ?? value).error;
+  if (validPropertyCache.size >= 8192) validPropertyCache.clear();
+  validPropertyCache.set(key, ok);
+  return ok;
+}
+
 function validateDeclaration(node: Declaration): void {
   const property = ident.decode(node.property);
   if (property === "--") invalid("A CSS custom property must have a name.");
@@ -157,10 +174,75 @@ function validateDeclaration(node: Declaration): void {
   if (
     !property.startsWith("--") &&
     !hasVariable &&
-    lexer.matchProperty(property, node.value).error
+    !isValidCssPropertyValue(property, generate(node.value), node.value)
   ) {
     invalid("A CSS declaration value does not match its property.");
   }
+}
+
+function validateCssAst(ast: CssNode, limits: DocumentReadLimits, budget: CssBudget): void {
+  let depth = 0;
+  walk(ast, {
+    enter(node: CssNode) {
+      checkLimit(++budget.nodes, limits.maxCssNodes, "maxCssNodes", "CSS");
+      checkLimit(++depth, limits.maxDepth, "maxDepth", "CSS");
+      switch (node.type) {
+        case "Atrule":
+        case "IdSelector":
+        case "PseudoElementSelector":
+          unsupported("The CSS rule or selector is outside the supported style set.");
+          break;
+        case "Raw":
+        case "Url":
+          invalid("CSS contains unparsed content or a resource reference.");
+          break;
+        case "TypeSelector":
+          if (!/^[a-z][a-z0-9-]*$/i.test(ident.decode(node.name)))
+            unsupported("The CSS type selector is not supported.");
+          break;
+        case "Combinator":
+          if (node.name !== " ") unsupported("Only descendant CSS combinators are supported.");
+          break;
+        case "PseudoClassSelector":
+          if (ident.decode(node.name).toLowerCase() !== "root" || node.children !== null) {
+            unsupported("Only the :root CSS pseudo-class is supported.");
+          }
+          break;
+        case "AttributeSelector":
+          if (
+            !/^data-[a-z0-9-]+$/.test(ident.decode(node.name.name)) ||
+            (node.matcher !== null && node.matcher !== "=") ||
+            node.flags !== null
+          ) {
+            unsupported(
+              "Only document data-attribute presence and equality selectors are supported.",
+            );
+          }
+          break;
+        case "Declaration":
+          validateDeclaration(node);
+          break;
+        case "Rule":
+          if (node.prelude?.type !== "SelectorList")
+            unsupported("Only ordinary CSS style rules are supported.");
+          if (node.block.children.some((child) => child.type !== "Declaration")) {
+            unsupported("Nested CSS rules are not supported.");
+          }
+          break;
+        case "StyleSheet":
+          if (node.children.some((child) => child.type !== "Rule"))
+            unsupported("Only CSS style rules are supported.");
+          break;
+        case "DeclarationList":
+          if (node.children.some((child) => child.type !== "Declaration"))
+            invalid("An inline style must contain only declarations.");
+          break;
+      }
+    },
+    leave() {
+      depth--;
+    },
+  });
 }
 
 /** Parse and validate without resolving the cascade or materializing computed styles. */
@@ -172,68 +254,7 @@ export function normalizeCss(
 ): string {
   try {
     const ast = parseBoundedCss(source, context, limits, budget);
-    let depth = 0;
-    walk(ast, {
-      enter(node: CssNode) {
-        checkLimit(++budget.nodes, limits.maxCssNodes, "maxCssNodes", "CSS");
-        checkLimit(++depth, limits.maxDepth, "maxDepth", "CSS");
-        switch (node.type) {
-          case "Atrule":
-          case "IdSelector":
-          case "PseudoElementSelector":
-            unsupported("The CSS rule or selector is outside the supported style set.");
-            break;
-          case "Raw":
-          case "Url":
-            invalid("CSS contains unparsed content or a resource reference.");
-            break;
-          case "TypeSelector":
-            if (!/^[a-z][a-z0-9-]*$/i.test(ident.decode(node.name)))
-              unsupported("The CSS type selector is not supported.");
-            break;
-          case "Combinator":
-            if (node.name !== " ") unsupported("Only descendant CSS combinators are supported.");
-            break;
-          case "PseudoClassSelector":
-            if (ident.decode(node.name).toLowerCase() !== "root" || node.children !== null) {
-              unsupported("Only the :root CSS pseudo-class is supported.");
-            }
-            break;
-          case "AttributeSelector":
-            if (
-              !/^data-[a-z0-9-]+$/.test(ident.decode(node.name.name)) ||
-              (node.matcher !== null && node.matcher !== "=") ||
-              node.flags !== null
-            ) {
-              unsupported(
-                "Only document data-attribute presence and equality selectors are supported.",
-              );
-            }
-            break;
-          case "Declaration":
-            validateDeclaration(node);
-            break;
-          case "Rule":
-            if (node.prelude?.type !== "SelectorList")
-              unsupported("Only ordinary CSS style rules are supported.");
-            if (node.block.children.some((child) => child.type !== "Declaration")) {
-              unsupported("Nested CSS rules are not supported.");
-            }
-            break;
-          case "StyleSheet":
-            if (node.children.some((child) => child.type !== "Rule"))
-              unsupported("Only CSS style rules are supported.");
-            break;
-          case "DeclarationList":
-            if (node.children.some((child) => child.type !== "Declaration"))
-              invalid("An inline style must contain only declarations.");
-            break;
-        }
-      },
-      leave() {
-        depth--;
-      },
-    });
+    validateCssAst(ast, limits, budget);
     return generate(ast);
   } catch (error) {
     if (error instanceof DocumentError) throw error;
@@ -259,43 +280,81 @@ export function removeInlineStyle(
   });
   return normalizeCss(generate(ast), "declarationList", limits, { nodes: 0 });
 }
+
+const VALID_PROPERTY_NAME = /^(?:--[a-zA-Z0-9_-]+|[a-zA-Z][a-zA-Z-]*)$/;
+
+export function setInlineStyles(
+  source: string,
+  entries: readonly (readonly [string, string])[],
+  limits: DocumentReadLimits,
+): string {
+  if (!entries.length) {
+    return source ? normalizeCss(source, "declarationList", limits, { nodes: 0 }) : "";
+  }
+  const ast: CssNode = source
+    ? parseBoundedCss(source, "declarationList", limits, { nodes: 0 })
+    : { type: "DeclarationList", children: new List<CssNode>() };
+  if (ast.type !== "DeclarationList")
+    throw new DocumentError("InvalidOperation", "The inline style is invalid.");
+  const existingByName = new Map<string, ListItem<CssNode>[]>();
+  ast.children.forEach((node, item) => {
+    if (node.type !== "Declaration") return;
+    const key = ident.decode(node.property);
+    const normalizedKey = key.startsWith("--") ? key : key.toLowerCase();
+    let list = existingByName.get(normalizedKey);
+    if (!list) {
+      list = [];
+      existingByName.set(normalizedKey, list);
+    }
+    list.push(item);
+  });
+  for (let i = 0; i < entries.length; i++) {
+    const [property, value] = entries[i]!;
+    if (!VALID_PROPERTY_NAME.test(property)) {
+      throw new DocumentError(
+        "InvalidOperation",
+        "A style operation requires one CSS property name.",
+      );
+    }
+    const name = property.startsWith("--") ? property : property.toLowerCase();
+    let incoming: CssNode;
+    try {
+      const budget = { nodes: 0 };
+      incoming = parseBoundedCss(name + ":" + value, "declarationList", limits, budget);
+      validateCssAst(incoming, limits, budget);
+    } catch (error) {
+      if (error instanceof DocumentError) throw error;
+      invalid("The CSS source could not be parsed or validated.");
+    }
+    if (
+      incoming.type !== "DeclarationList" ||
+      incoming.children.size !== 1 ||
+      incoming.children.first?.type !== "Declaration" ||
+      incoming.children.first.property !== name
+    ) {
+      throw new DocumentError(
+        "InvalidOperation",
+        "A style operation must contain exactly one declaration.",
+      );
+    }
+    const declaration = incoming.children.first;
+    // Append after existing shorthands so the explicitly set longhand takes effect.
+    const prior = existingByName.get(name);
+    if (prior) {
+      for (let j = 0; j < prior.length; j++) ast.children.remove(prior[j]!);
+    }
+    const appended = ast.children.createItem(declaration);
+    ast.children.append(appended);
+    existingByName.set(name, [appended]);
+  }
+  return normalizeCss(generate(ast), "declarationList", limits, { nodes: 0 });
+}
+
 export function setInlineStyle(
   source: string,
   property: string,
   value: string,
   limits: DocumentReadLimits,
 ): string {
-  if (!/^(?:--[a-zA-Z0-9_-]+|[a-zA-Z][a-zA-Z-]*)$/.test(property)) {
-    throw new DocumentError(
-      "InvalidOperation",
-      "A style operation requires one CSS property name.",
-    );
-  }
-  const name = property.startsWith("--") ? property : property.toLowerCase();
-  const normalized = normalizeCss(name + ":" + value, "declarationList", limits, { nodes: 0 });
-  const incoming = parseBoundedCss(normalized, "declarationList", limits, { nodes: 0 });
-  if (
-    incoming.type !== "DeclarationList" ||
-    incoming.children.size !== 1 ||
-    incoming.children.first?.type !== "Declaration" ||
-    incoming.children.first.property !== name
-  ) {
-    throw new DocumentError(
-      "InvalidOperation",
-      "A style operation must contain exactly one declaration.",
-    );
-  }
-  const ast = parseBoundedCss(source, "declarationList", limits, { nodes: 0 });
-  if (ast.type !== "DeclarationList")
-    throw new DocumentError("InvalidOperation", "The inline style is invalid.");
-  const declaration = incoming.children.first;
-  // Append after existing shorthands so the explicitly set longhand takes effect.
-  ast.children.forEach((node, item, list) => {
-    if (node.type !== "Declaration") return;
-    const existing = ident.decode(node.property);
-    if ((existing.startsWith("--") ? existing : existing.toLowerCase()) !== name) return;
-    list.remove(item);
-  });
-  ast.children.appendData(declaration);
-  return normalizeCss(generate(ast), "declarationList", limits, { nodes: 0 });
+  return setInlineStyles(source, [[property, value]], limits);
 }

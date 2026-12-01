@@ -7,6 +7,7 @@ import { normalizeCss, setInlineStyle, removeInlineStyle } from "./css.js";
 import { setDrawingInlineStyle } from "./drawing-css.js";
 import { styleSourceText } from "./text-style.js";
 import type { SourceTextRange, SourceTextStyleChange } from "./text-style.js";
+import { SourceStyleResolver } from "./source-css.js";
 import { bodyTags, parseHtml, supportedTags } from "./html.js";
 import {
   parseHtmlFragment,
@@ -20,6 +21,12 @@ import type { DocumentPackage } from "../runtime.js";
 import { checkLimit } from "./validation.js";
 import { isTextBoundary, textPositions } from "./text.js";
 import { wordScriptRole } from "../word-script.js";
+import {
+  htmlAttr as attr,
+  isHtmlElement as isElement,
+  setHtmlAttr as setAttribute,
+  visitHtmlTree as visit,
+} from "../internal/html-utils.js";
 
 type Element = Tree.Element;
 type Node = Tree.Node;
@@ -39,8 +46,6 @@ const blocks = new Set([
   "td",
   "th",
 ]);
-const isElement = (node: Node): node is Element => "tagName" in node;
-const attr = (node: Element, name: string) => node.attrs.find((item) => item.name === name)?.value;
 function fail(message: string): never {
   throw new DocumentError("InvalidOperation", message);
 }
@@ -59,24 +64,6 @@ export interface EditableHtmlSource {
     };
   };
   readonly html: ParsedHtml;
-}
-
-function setAttribute(node: Element, name: string, value: string): void {
-  const existing = node.attrs.find((item) => item.name === name);
-  if (existing) existing.value = value;
-  else node.attrs.push({ name, value });
-}
-
-function visit(root: Node, callback: (node: Node) => void): void {
-  const stack = [root];
-  while (stack.length) {
-    const node = stack.pop()!;
-    callback(node);
-    if ("childNodes" in node) {
-      for (let index = node.childNodes.length - 1; index >= 0; index--)
-        stack.push(node.childNodes[index]!);
-    }
-  }
 }
 
 function ancestors(node: Node): Element[] {
@@ -147,6 +134,12 @@ export class DocumentEdit {
   private readonly baseIds: ReadonlySet<string>;
   private createdNodes = 0;
   private cachedHtml: string | undefined;
+  private nodeIndex: Map<string, Element> | undefined;
+  private styleCache?: {
+    readonly bytes: readonly (Uint8Array | undefined)[];
+    readonly css: readonly string[];
+    resolver?: SourceStyleResolver;
+  };
   private verified?: { readonly source: string; readonly parsed: ParsedHtml; readonly cssNodes: number };
   readonly textEdits: TextOffsetMapping[] = [];
   readonly textTransfers: TextRangeTransfer[] = [];
@@ -163,31 +156,79 @@ export class DocumentEdit {
     this.cachedHtml = state.snapshot.html;
   }
 
-  private index(): Map<string, Element> {
+  private ensureIndex(): Map<string, Element> {
+    if (!this.nodeIndex) {
+      const index = new Map<string, Element>();
+      visit(this.tree, (node) => {
+        if (isElement(node)) {
+          const id = attr(node, "data-node-id");
+          if (id !== undefined) index.set(id, node);
+        }
+      });
+      this.nodeIndex = index;
+    }
+    return this.nodeIndex;
+  }
+
+  private invalidateHtml(): void {
     this.cachedHtml = undefined;
-    const index = new Map<string, Element>();
-    visit(this.tree, (node) => {
+  }
+
+  private indexSubtree(root: Node): void {
+    const index = this.nodeIndex;
+    if (!index) return;
+    visit(root, (node) => {
       if (isElement(node)) {
         const id = attr(node, "data-node-id");
         if (id !== undefined) index.set(id, node);
       }
     });
-    return index;
+  }
+
+  private unindexSubtree(root: Node): void {
+    const index = this.nodeIndex;
+    if (!index) return;
+    visit(root, (node) => {
+      if (isElement(node)) {
+        const id = attr(node, "data-node-id");
+        if (id !== undefined && index.get(id) === node) index.delete(id);
+      }
+    });
+  }
+
+  private stylesheetContext(): { readonly css: readonly string[]; readonly resolver: SourceStyleResolver } {
+    const paths = this.state.snapshot.manifest.styles;
+    let cached = this.styleCache;
+    if (
+      !cached ||
+      cached.bytes.length !== paths.length ||
+      !paths.every((path, idx) => this.state.files.get(path) === cached!.bytes[idx])
+    ) {
+      const bytes = paths.map((path) => this.state.files.get(path));
+      const css = bytes.map((buf) => decodeText(buf!));
+      cached = { bytes, css };
+      this.styleCache = cached;
+    }
+    const baseResolver = (cached.resolver ??= new SourceStyleResolver(cached.css, this.limits));
+    return { css: cached.css, resolver: baseResolver.fork() };
   }
 
   /** Private format adapters write typed source attributes, never renderer DOM. */
   attributes(nodeId: string, values: Readonly<Record<string, string | undefined>>): void {
-    const target = this.index().get(nodeId);
+    const target = this.ensureIndex().get(nodeId);
     if (!target) fail("The format operation targets a missing source node.");
+    this.invalidateHtml();
     for (const [name, value] of Object.entries(values)) {
       if (value === undefined) target.attrs = target.attrs.filter((item) => item.name !== name);
       else setAttribute(target, name, value);
     }
+    if ("data-node-id" in values) this.nodeIndex = undefined;
   }
 
   renameSource(nodeId: string, tag: string): void {
-    const node = this.index().get(nodeId);
+    const node = this.ensureIndex().get(nodeId);
     if (!node || !bodyTags.has(tag)) fail("A source rename requires a supported existing node.");
+    this.invalidateHtml();
     node.tagName = tag;
     node.nodeName = tag;
   }
@@ -196,9 +237,10 @@ export class DocumentEdit {
    * its descendants or their transport identities. The first paragraph owns
    * the item's marker; nested lists keep their own paragraphs. */
   sourceListItemParagraph(nodeId: string): string {
-    const target = this.index().get(nodeId);
+    const target = this.ensureIndex().get(nodeId);
     if (!target || !["li", "div"].includes(target.tagName))
       fail("List content requires its existing item container.");
+    this.invalidateHtml();
     const block = (node: Child): node is Element =>
       isElement(node) && /^(?:p|h[1-6]|div|table|ul|ol)$/.test(node.tagName);
     target.attrs = target.attrs.filter((item) => item.name !== "value");
@@ -209,11 +251,13 @@ export class DocumentEdit {
     target.tagName = target.nodeName = "div";
     let pending: Child[] = [];
     const paragraph = (before?: Child): Element => {
+      const id = this.allocate();
       const created = adapter.createElement("p", target.namespaceURI, [
-        { name: "data-node-id", value: this.allocate() },
+        { name: "data-node-id", value: id },
       ]);
       if (before) adapter.insertBefore(target, created, before);
       else adapter.appendChild(target, created);
+      this.nodeIndex?.set(id, created);
       return created;
     };
     const flush = (before?: Child): void => {
@@ -259,8 +303,9 @@ export class DocumentEdit {
   }
 
   orderAttributes(nodeId: string, names: readonly string[]): void {
-    const target = this.index().get(nodeId);
+    const target = this.ensureIndex().get(nodeId);
     if (!target) fail("The format source is missing.");
+    this.invalidateHtml();
     const original = new Map(names.map((name, index) => [name, index])),
       current = new Map(target.attrs.map((attr, index) => [attr.name, index]));
     target.attrs.sort(
@@ -279,7 +324,7 @@ export class DocumentEdit {
     insertionOffset?: number,
     insertionContextNodeId?: string,
   ): { rootNodeIds: string[]; identities: ReadonlyMap<string, string> } {
-    const index = this.index(),
+    const index = this.ensureIndex(),
       container = index.get(parentId);
     let parent = container,
       before: Tree.ChildNode | undefined = beforeId === undefined ? undefined : index.get(beforeId);
@@ -419,6 +464,7 @@ export class DocumentEdit {
       textPositions(fragment).get(fragment)!.to,
       true,
     );
+    this.invalidateHtml();
     const rootNodeIds = fragment.childNodes
       .filter(isElement)
       .map((node) => attr(node, "data-node-id")!);
@@ -426,6 +472,7 @@ export class DocumentEdit {
       adapter.detachNode(child);
       if (before) adapter.insertBefore(parent, child, before);
       else adapter.appendChild(parent, child);
+      this.indexSubtree(child);
     }
     return { rootNodeIds, identities };
   }
@@ -456,7 +503,7 @@ export class DocumentEdit {
     identities: ReadonlyMap<string, string>;
     splitIdentities: ReadonlyMap<string, string>;
   } {
-    const target = this.index().get(nodeId);
+    const target = this.ensureIndex().get(nodeId);
     if (!target) fail("The inline insertion container is missing.");
     const positions = textPositions(this.tree),
       bounds = positions.get(target)!,
@@ -484,6 +531,7 @@ export class DocumentEdit {
           splitIdentities = this.splitSourceInline(attr(child, "data-node-id")!, point - area.from);
           beforeId = splitIdentities.get(attr(child, "data-node-id")!)!;
         } else if (child.nodeName === "#text" && "value" in child) {
+          this.invalidateHtml();
           const at = point - area.from,
             right = this.make("span");
           adapter.appendChild(right, this.text(child.value.slice(at)));
@@ -492,6 +540,7 @@ export class DocumentEdit {
           adapter.detachNode(child);
           if (child.value) adapter.insertBefore(target, child, right);
           beforeId = attr(right, "data-node-id")!;
+          this.nodeIndex?.set(beforeId, right);
         }
         break;
       }
@@ -499,7 +548,7 @@ export class DocumentEdit {
     return { ...this.insertSource(nodeId, source, beforeId, true), splitIdentities };
   }
   assertInlineSource(nodeId: string, source: string): void {
-    const parent = this.index().get(nodeId);
+    const parent = this.ensureIndex().get(nodeId);
     if (!parent) fail("The inline content target is missing.");
     const fragment = parseHtmlFragment(source, parent, this.limits, bodyTags);
     visit(fragment, (node) => {
@@ -555,14 +604,14 @@ export class DocumentEdit {
     parentId: string,
     beforeId?: string,
   ): { rootNodeIds: string[]; identities: ReadonlyMap<string, string> } {
-    const target = this.index().get(nodeId);
+    const target = this.ensureIndex().get(nodeId);
     if (!target) fail("The copied source is missing.");
     return this.insertSource(parentId, serializeHtmlOuter(target), beforeId, true);
   }
 
   /** A paragraph split moves the original zero-width mark to the last part. */
   moveWordParagraphMark(nodeId: string, paragraphId: string): void {
-    const index = this.index(),
+    const index = this.ensureIndex(),
       mark = index.get(nodeId),
       paragraph = index.get(paragraphId);
     if (
@@ -573,26 +622,30 @@ export class DocumentEdit {
       !/^p$|^h[1-6]$/.test(paragraph.tagName)
     )
       fail("A paragraph mark move requires an empty mark and paragraph.");
+    this.invalidateHtml();
     adapter.detachNode(mark);
     adapter.appendChild(paragraph, mark);
   }
 
   /** Internal table adapter may address parser-created row groups by core identity. */
   sourceParent(nodeId: string): string {
-    const target = this.index().get(nodeId),
+    const target = this.ensureIndex().get(nodeId),
       parent = target?.parentNode;
     if (!parent || !isElement(parent) || parent.tagName === "body")
       fail("The source parent is unavailable.");
     let id = attr(parent, "data-node-id");
     if (!id) {
+      this.invalidateHtml();
       id = this.allocate();
       setAttribute(parent, "data-node-id", id);
+      this.nodeIndex?.set(id, parent);
     }
     return id;
   }
   sourceStyle(nodeId: string, property: string, value: string | undefined): void {
-    const target = this.index().get(nodeId);
+    const target = this.ensureIndex().get(nodeId);
     if (!target) fail("The format style target is unavailable.");
+    this.invalidateHtml();
     setAttribute(
       target,
       "style",
@@ -602,8 +655,9 @@ export class DocumentEdit {
     );
   }
   sourceDrawingStyle(nodeId: string, property: string, value: string): void {
-    const target = this.index().get(nodeId);
+    const target = this.ensureIndex().get(nodeId);
     if (!target) fail("The drawing style target is unavailable.");
+    this.invalidateHtml();
     setAttribute(
       target,
       "style",
@@ -619,24 +673,29 @@ export class DocumentEdit {
     force = false,
     nativeRun = false,
   ): void {
-    const target = this.index().get(nodeId);
+    const target = this.ensureIndex().get(nodeId);
     if (!target) fail("The text format target is unavailable.");
-    const styles = this.state.snapshot.manifest.styles.map((path) =>
-      decodeText(this.state.files.get(path)!),
-    );
-    styleSourceText(
-      target,
-      range,
-      properties,
-      this.limits,
-      this.allocate,
-      styles,
-      undefined,
-      onChange,
-      preferred,
-      force,
-      nativeRun,
-    );
+    this.invalidateHtml();
+    const { css: styles, resolver } = this.stylesheetContext();
+    this.unindexSubtree(target);
+    try {
+      styleSourceText(
+        target,
+        range,
+        properties,
+        this.limits,
+        this.allocate,
+        styles,
+        undefined,
+        onChange,
+        preferred,
+        force,
+        nativeRun,
+        resolver,
+      );
+    } finally {
+      this.indexSubtree(target);
+    }
   }
   /** Split an inline property owner without changing text or moving atomic
    * content out of its owner. Only the split ancestor path receives new IDs. */
@@ -654,7 +713,8 @@ export class DocumentEdit {
     offset: number,
     paragraph: boolean,
   ): ReadonlyMap<string, string> {
-    const target = this.index().get(nodeId);
+    const index = this.ensureIndex(),
+      target = index.get(nodeId);
     if (!target || !target.parentNode || !isElement(target.parentNode))
       fail("The inline split target is unavailable.");
     const positions = textPositions(this.tree),
@@ -732,11 +792,13 @@ export class DocumentEdit {
     const right = split(target),
       parent = target.parentNode,
       sibling = parent.childNodes[parent.childNodes.indexOf(target) + 1];
+    this.invalidateHtml();
     if (sibling) adapter.insertBefore(parent, right, sibling);
     else adapter.appendChild(parent, right);
+    this.indexSubtree(right);
     {
       for (const [original, targetNodeId] of identities) {
-        const originalNode = this.index().get(original)!;
+        const originalNode = index.get(original)!;
         const range = positions.get(originalNode)!;
         this.textTransfers.push({
           nodeId: original,
@@ -748,7 +810,7 @@ export class DocumentEdit {
         });
       }
       for (const id of identities.keys()) {
-        const element = this.index().get(id)!,
+        const element = index.get(id)!,
           range = positions.get(element)!;
         if (this.baseIds.has(id) && boundary < range.to) {
           this.textEdits.push({
@@ -767,7 +829,7 @@ export class DocumentEdit {
   /** Revision containers retain source leaves and object ownership; wrapping
    * changes no UTF-16 text offsets. A wrapper is allocated for each text leaf. */
   wrapSourceText(nodeId: string, from: number, to: number, tag: "ins" | "del" | "span"): string[] {
-    const target = this.index().get(nodeId);
+    const target = this.ensureIndex().get(nodeId);
     if (!target) fail("The revision source is missing.");
     const positions = textPositions(this.tree),
       bounds = positions.get(target)!,
@@ -807,7 +869,9 @@ export class DocumentEdit {
       const parent = node.parentNode;
       if (!parent || !isElement(parent)) fail("A revision requires a source parent.");
       const wrapper = this.make(tag);
-      ids.push(attr(wrapper, "data-node-id")!);
+      const wrapperId = attr(wrapper, "data-node-id")!;
+      ids.push(wrapperId);
+      this.invalidateHtml();
       if (node.nodeName === "#text" && "value" in node) {
         const localFrom = begin - span.from,
           localTo = end - span.from;
@@ -823,14 +887,16 @@ export class DocumentEdit {
         adapter.detachNode(node);
         adapter.appendChild(wrapper, node);
       }
+      this.nodeIndex?.set(wrapperId, wrapper);
     }
     return ids;
   }
   /** New text in an empty Word paragraph inherits its mark's source run.
    * Existing inline overrides remain inside this default scope. */
   wrapWordParagraphText(nodeId: string, attributes: Readonly<Record<string, string>>): string[] {
-    const target = this.index().get(nodeId);
+    const target = this.ensureIndex().get(nodeId);
     if (!target || !/^p$|^h[1-6]$/.test(target.tagName)) fail("Run defaults require a paragraph.");
+    this.invalidateHtml();
     const result: string[] = [];
     let wrapper: Element | undefined;
     for (const child of [...target.childNodes]) {
@@ -852,7 +918,9 @@ export class DocumentEdit {
           }).map(([name, value]) => ({ name, value })),
         );
         adapter.insertBefore(target, wrapper, child);
-        result.push(attr(wrapper, "data-node-id")!);
+        const wrapperId = attr(wrapper, "data-node-id")!;
+        this.nodeIndex?.set(wrapperId, wrapper);
+        result.push(wrapperId);
       }
       adapter.detachNode(child);
       adapter.appendChild(wrapper, child);
@@ -869,37 +937,46 @@ export class DocumentEdit {
     return result;
   }
   wrapSourceParagraphContent(nodeId: string, tag: "ins" | "del"): string | undefined {
-    const target = this.index().get(nodeId);
+    const target = this.ensureIndex().get(nodeId);
     if (!target || !/^p$|^h[1-6]$/.test(target.tagName))
       fail("Revision content requires a paragraph.");
     const children = target.childNodes.filter(
       (child) => !isElement(child) || attr(child, "data-word-paragraph-mark") !== "true",
     );
     if (!children.length) return;
+    this.invalidateHtml();
     const wrapper = this.make(tag, [{ name: "data-word-run-overlay", value: "true" }]);
+    const wrapperId = attr(wrapper, "data-node-id")!;
     adapter.insertBefore(target, wrapper, children[0]!);
+    this.nodeIndex?.set(wrapperId, wrapper);
     for (const child of children) {
       adapter.detachNode(child);
       adapter.appendChild(wrapper, child);
     }
-    return attr(wrapper, "data-node-id")!;
+    return wrapperId;
   }
   previewReconciliation(
     operation: Extract<DocumentContentOperation, { op: "reconcileFragment" }>,
   ): ParsedHtml {
     const html = this.html(),
-      parsed = parseHtml(html, this.state.snapshot.manifest, this.state.files, this.limits, {
-        nodes: 0,
-      }),
+      parsed =
+        this.verifiedHtml(html)?.parsed ??
+        parseHtml(html, this.state.snapshot.manifest, this.state.files, this.limits, {
+          nodes: 0,
+        }),
       preview = new DocumentEdit(
         { ...this.state, html: parsed, snapshot: { ...this.state.snapshot, html } },
         this.limits,
         this.allocate,
       );
     preview.apply(operation);
-    return parseHtml(preview.html(), this.state.snapshot.manifest, this.state.files, this.limits, {
-      nodes: 0,
-    });
+    const previewHtml = preview.html();
+    return (
+      preview.verifiedHtml(previewHtml)?.parsed ??
+      parseHtml(previewHtml, this.state.snapshot.manifest, this.state.files, this.limits, {
+        nodes: 0,
+      })
+    );
   }
   /** A format adapter has already checked the owning source identity. */
   replaceSourceText(
@@ -911,7 +988,7 @@ export class DocumentEdit {
       readonly text: string;
     },
   ): void {
-    const target = this.index().get(nodeId);
+    const target = this.ensureIndex().get(nodeId);
     if (!target) fail("The source text target is unavailable.");
     this.replaceText(target, {
       op: "replaceText",
@@ -923,7 +1000,7 @@ export class DocumentEdit {
     });
   }
   removeSource(nodeId: string, contents = false): void {
-    const target = this.index().get(nodeId);
+    const target = this.ensureIndex().get(nodeId);
     if (
       !target ||
       !target.parentNode ||
@@ -941,11 +1018,19 @@ export class DocumentEdit {
       0,
       true,
     );
-    if (contents) for (const child of [...target.childNodes]) adapter.detachNode(child);
-    else adapter.detachNode(target);
+    this.invalidateHtml();
+    if (contents) {
+      for (const child of [...target.childNodes]) {
+        this.unindexSubtree(child);
+        adapter.detachNode(child);
+      }
+    } else {
+      this.unindexSubtree(target);
+      adapter.detachNode(target);
+    }
   }
   unwrapSource(nodeId: string): void {
-    const target = this.index().get(nodeId);
+    const target = this.ensureIndex().get(nodeId);
     if (
       !target ||
       !target.parentNode ||
@@ -953,15 +1038,17 @@ export class DocumentEdit {
       target.parentNode.tagName === "body"
     )
       fail("The document root cannot be unwrapped.");
+    this.invalidateHtml();
     const parent = target.parentNode;
     for (const child of [...target.childNodes]) {
       adapter.detachNode(child);
       adapter.insertBefore(parent, child, target);
     }
     adapter.detachNode(target);
+    if (this.nodeIndex?.get(nodeId) === target) this.nodeIndex.delete(nodeId);
   }
   mergeSourceParagraphMark(nodeId: string): void {
-    const node = this.index().get(nodeId);
+    const node = this.ensureIndex().get(nodeId);
     if (
       !node ||
       !/^p$|^h[1-6]$/.test(node.tagName) ||
@@ -1059,6 +1146,7 @@ export class DocumentEdit {
           insertedLength: 0,
         });
     }
+    this.invalidateHtml();
     const before = next.childNodes[0],
       append = (child: Tree.ChildNode): void => {
         adapter.detachNode(child);
@@ -1067,6 +1155,7 @@ export class DocumentEdit {
       };
     for (const child of [...node.childNodes]) {
       if (isElement(child) && attr(child, "data-word-paragraph-mark")) {
+        this.unindexSubtree(child);
         adapter.detachNode(child);
         continue;
       }
@@ -1076,9 +1165,14 @@ export class DocumentEdit {
       if (marker.tagName === "span") append(marker);
       else {
         for (const child of [...marker.childNodes]) append(child);
+        const markerId = attr(marker, "data-node-id");
+        if (markerId && this.nodeIndex?.get(markerId) === marker) this.nodeIndex.delete(markerId);
         adapter.detachNode(marker);
       }
     }
+    const removedNodeId = attr(node, "data-node-id");
+    if (removedNodeId && this.nodeIndex?.get(removedNodeId) === node)
+      this.nodeIndex.delete(removedNodeId);
     adapter.detachNode(node);
     for (
       let wrapper: Element | undefined = parent;
@@ -1086,6 +1180,8 @@ export class DocumentEdit {
 
     ) {
       const owner: Tree.ParentNode | null = wrapper.parentNode;
+      const wrapperId = attr(wrapper, "data-node-id");
+      if (wrapperId && this.nodeIndex?.get(wrapperId) === wrapper) this.nodeIndex.delete(wrapperId);
       adapter.detachNode(wrapper);
       wrapper = owner && isElement(owner) ? owner : undefined;
     }
@@ -1099,7 +1195,7 @@ export class DocumentEdit {
   /** Format-owned bodies accept new fragments without exposing writable source
    * identities. Equal canonical content retains the original nodes and bytes. */
   replaceSourceContent(nodeId: string, source: string): boolean {
-    const target = this.index().get(nodeId);
+    const target = this.ensureIndex().get(nodeId);
     if (!target) fail("The source body is missing.");
     const fragment = parseHtmlFragment(source, target, this.limits, bodyTags);
     visit(fragment, (node) => {
@@ -1138,7 +1234,7 @@ export class DocumentEdit {
 
   /** Structural movement preserves node identity; ancestor text anchors need exact recovery. */
   moveSource(nodeIds: readonly string[], parentId: string, beforeId?: string): void {
-    const index = this.index(),
+    const index = this.ensureIndex(),
       parent = index.get(parentId),
       before = beforeId === undefined ? undefined : index.get(beforeId);
     const targets = nodeIds.map((id) => index.get(id));
@@ -1158,6 +1254,7 @@ export class DocumentEdit {
       )
     )
       fail("A format move cannot contain cycles or nested selections.");
+    this.invalidateHtml();
     for (const target of targets)
       for (const ancestor of [...ancestors(target!).slice(1), ...ancestors(parent)]) {
         const id = attr(ancestor, "data-node-id");
@@ -1221,21 +1318,56 @@ export class DocumentEdit {
     insertedLength: number,
     structural = false,
   ): void {
-    const insertionAncestors = new Set(ancestors(parent));
-    for (const [id, element] of this.index()) {
-      if (!this.baseIds.has(id)) continue;
-      const range = positions.get(element)!;
-      const begin = Math.max(range.from, from);
-      const end = Math.min(range.to, to);
-      const length = insertionAncestors.has(element) ? insertedLength : 0;
-      if (begin < end || length) {
+    if (from >= to && !insertedLength) return;
+    const parentAncestors = ancestors(parent);
+    if (from >= to) {
+      // Pure insertion: only ancestors of `parent` change text length; iterate root-down to match pre-order.
+      for (let i = parentAncestors.length - 1; i >= 0; i--) {
+        const element = parentAncestors[i]!;
+        const id = attr(element, "data-node-id");
+        if (id === undefined || !this.baseIds.has(id)) continue;
+        const range = positions.get(element)!;
+        const begin = Math.max(range.from, from);
+        const end = Math.min(range.to, to);
         this.textEdits.push({
           nodeId: id,
           from: Math.max(0, begin - range.from),
           to: Math.max(0, end - range.from),
-          insertedLength: length,
+          insertedLength,
         });
         if (structural) this.structuralTextNodes.add(id);
+      }
+      return;
+    }
+    const insertionAncestors = insertedLength ? new Set(parentAncestors) : undefined;
+    const stack: Node[] = [this.tree];
+    while (stack.length) {
+      const node = stack.pop()!;
+      if (isElement(node)) {
+        const range = positions.get(node);
+        if (!range) continue;
+        const isInsertionAncestor = insertionAncestors?.has(node) ?? false;
+        const overlaps = range.from < to && range.to > from;
+        if (!overlaps && !isInsertionAncestor) continue;
+        const id = attr(node, "data-node-id");
+        if (id !== undefined && this.baseIds.has(id)) {
+          const begin = Math.max(range.from, from);
+          const end = Math.min(range.to, to);
+          const length = isInsertionAncestor ? insertedLength : 0;
+          if (begin < end || length) {
+            this.textEdits.push({
+              nodeId: id,
+              from: Math.max(0, begin - range.from),
+              to: Math.max(0, end - range.from),
+              insertedLength: length,
+            });
+            if (structural) this.structuralTextNodes.add(id);
+          }
+        }
+      }
+      if ("childNodes" in node) {
+        for (let index = node.childNodes.length - 1; index >= 0; index--)
+          stack.push(node.childNodes[index]!);
       }
     }
   }
@@ -1355,8 +1487,12 @@ export class DocumentEdit {
       ? positions.get(start.node)!.from + from - start.start
       : positions.get(target)!.from;
     this.recordSplice(positions, globalFrom, globalFrom + to - from, parent, text.length);
+    this.invalidateHtml();
     if (!start) {
-      for (const node of inserted) adapter.appendChild(target, node);
+      for (const node of inserted) {
+        adapter.appendChild(target, node);
+        this.indexSubtree(node);
+      }
       return;
     }
     const reference = start.node;
@@ -1366,6 +1502,7 @@ export class DocumentEdit {
       for (const node of inserted) {
         if (next) adapter.insertBefore(parent, node, next);
         else adapter.appendChild(parent, node);
+        this.indexSubtree(node);
       }
       return;
     }
@@ -1375,7 +1512,10 @@ export class DocumentEdit {
         adapter.insertBefore(parent, this.text(reference.value.slice(0, local)), reference);
       reference.value = reference.value.slice(local);
     }
-    for (const node of inserted) adapter.insertBefore(parent, node, reference);
+    for (const node of inserted) {
+      adapter.insertBefore(parent, node, reference);
+      this.indexSubtree(node);
+    }
     for (const leaf of leaves) {
       const begin = Math.max(from, leaf.start);
       const end = Math.min(to, leaf.end);
@@ -1386,7 +1526,10 @@ export class DocumentEdit {
           leaf.node === reference
             ? leaf.value.slice(end - leaf.start)
             : leaf.value.slice(0, begin - leaf.start) + leaf.value.slice(end - leaf.start);
-      } else adapter.detachNode(leaf.node);
+      } else {
+        this.unindexSubtree(leaf.node);
+        adapter.detachNode(leaf.node);
+      }
     }
   }
 
@@ -1395,33 +1538,32 @@ export class DocumentEdit {
     target: Element,
     operation: Extract<DocumentContentOperation, { op: "reconcileFragment" }>,
   ): void {
-    const nodeText = (root: Tree.Node): string => {
-      const parts: string[] = [];
-      const stack: Tree.Node[] = [root];
-      while (stack.length) {
-        const current = stack.pop()!;
-        if (current.nodeName === "#text" && "value" in current) parts.push(current.value);
-        else if (isElement(current) && current.tagName === "br") parts.push("\n");
-        else if (isElement(current) && current.tagName === "img") parts.push("\ufffc");
-        else if ("childNodes" in current) {
-          for (let index = current.childNodes.length - 1; index >= 0; index--)
-            stack.push(current.childNodes[index]!);
+    const collectTexts = (
+      root: Tree.Node,
+      filter?: ReadonlyMap<string, Element>,
+      allowedOut?: Map<string, Element>,
+    ): { readonly texts: Map<string, string>; readonly rootText: string } => {
+      const texts = new Map<string, string>();
+      const walk = (node: Tree.Node): string => {
+        if (node.nodeName === "#text" && "value" in node) return node.value;
+        if (isElement(node)) {
+          if (node.tagName === "br") return "\n";
+          if (node.tagName === "img") return "\ufffc";
+          let text = "";
+          for (let i = 0; i < node.childNodes.length; i++) text += walk(node.childNodes[i]!);
+          const id = attr(node, "data-node-id");
+          if (id) {
+            if (allowedOut) allowedOut.set(id, node);
+            if (!filter || filter.has(id)) texts.set(id, text);
+          }
+          return text;
         }
-      }
-      return parts.join("");
+        return "";
+      };
+      return { texts, rootText: walk(root) };
     };
     const allowed = new Map<string, Element>();
-    const beforeTexts = new Map<string, string>();
-    visit(target, (node) => {
-      if (isElement(node)) {
-        const id = attr(node, "data-node-id");
-        if (id) {
-          allowed.set(id, node);
-          beforeTexts.set(id, nodeText(node));
-        }
-      }
-    });
-    const targetBeforeText = nodeText(target);
+    const { texts: beforeTexts, rootText: targetBeforeText } = collectTexts(target, undefined, allowed);
     const fragment = parseHtmlFragment(operation.html, target, this.limits, bodyTags),
       seen = new Set<string>();
     const cssBudget = { nodes: 0 };
@@ -1521,74 +1663,82 @@ export class DocumentEdit {
       }
       proofs.set(edit.nodeId, proof);
     }
-    for (const child of [...target.childNodes]) adapter.detachNode(child);
+    this.invalidateHtml();
+    for (const child of [...target.childNodes]) {
+      this.unindexSubtree(child);
+      adapter.detachNode(child);
+    }
     for (const child of [...fragment.childNodes]) {
       adapter.detachNode(child);
       adapter.appendChild(target, child);
+      this.indexSubtree(child);
     }
-    const textNodes: Tree.TextNode[] = [];
-    visit(target, (node) => {
-      if (node.nodeName === "#text" && "value" in node) textNodes.push(node);
-    });
-    const positions = textPositions(this.tree);
-    for (const node of textNodes) {
-      const inherited = ancestors(node),
-        word = inherited.some(
-          (item) =>
-            attr(item, "data-word-run") !== undefined ||
-            attr(item, "data-word-script") !== undefined,
-        );
-      if (!word || !node.parentNode || !isElement(node.parentNode)) continue;
-      const existing = inherited.find((item) => {
-        const id = attr(item, "data-node-id");
-        return id !== undefined && proofs.has(id);
+    if (proofs.size > 0) {
+      const textNodes: Tree.TextNode[] = [];
+      visit(target, (node) => {
+        if (node.nodeName === "#text" && "value" in node) textNodes.push(node);
       });
-      if (!existing) continue;
-      const proof = proofs.get(attr(existing, "data-node-id")!)!,
-        offset = positions.get(node)!.from - positions.get(existing)!.from;
-      const ranges = proof.inserted
-        .map((range) => ({
-          from: Math.max(0, range.from - offset),
-          to: Math.min(node.value.length, range.to - offset),
-        }))
-        .filter((range) => range.from < range.to);
-      if (!ranges.length) continue;
-      const script =
-        inherited
-          .map((item) => attr(item, "data-word-script"))
-          .find((value) => value !== undefined) ?? "ascii";
-      if (
-        ranges.every((range) =>
-          scriptParts(node.value.slice(range.from, range.to), fontScript(script)).every(
-            (part) => part.script === script,
-          ),
-        )
-      )
-        continue;
-      let cursor = 0;
-      for (const range of ranges) {
-        if (range.from > cursor)
-          adapter.insertBefore(
-            node.parentNode,
-            this.text(node.value.slice(cursor, range.from)),
-            node,
-          );
-        for (const part of this.insertedText(node.value.slice(range.from, range.to), true, script))
-          adapter.insertBefore(node.parentNode, part, node);
-        cursor = range.to;
+      if (textNodes.length > 0) {
+        const positions = textPositions(target);
+        for (const node of textNodes) {
+          const inherited = ancestors(node),
+            word = inherited.some(
+              (item) =>
+                attr(item, "data-word-run") !== undefined ||
+                attr(item, "data-word-script") !== undefined,
+            );
+          if (!word || !node.parentNode || !isElement(node.parentNode)) continue;
+          const existing = inherited.find((item) => {
+            const id = attr(item, "data-node-id");
+            return id !== undefined && proofs.has(id);
+          });
+          if (!existing) continue;
+          const proof = proofs.get(attr(existing, "data-node-id")!)!,
+            offset = positions.get(node)!.from - positions.get(existing)!.from;
+          const ranges = proof.inserted
+            .map((range) => ({
+              from: Math.max(0, range.from - offset),
+              to: Math.min(node.value.length, range.to - offset),
+            }))
+            .filter((range) => range.from < range.to);
+          if (!ranges.length) continue;
+          const script =
+            inherited
+              .map((item) => attr(item, "data-word-script"))
+              .find((value) => value !== undefined) ?? "ascii";
+          if (
+            ranges.every((range) =>
+              scriptParts(node.value.slice(range.from, range.to), fontScript(script)).every(
+                (part) => part.script === script,
+              ),
+            )
+          )
+            continue;
+          let cursor = 0;
+          for (const range of ranges) {
+            if (range.from > cursor)
+              adapter.insertBefore(
+                node.parentNode,
+                this.text(node.value.slice(cursor, range.from)),
+                node,
+              );
+            for (const part of this.insertedText(
+              node.value.slice(range.from, range.to),
+              true,
+              script,
+            )) {
+              adapter.insertBefore(node.parentNode, part, node);
+              this.indexSubtree(part);
+            }
+            cursor = range.to;
+          }
+          if (cursor < node.value.length)
+            adapter.insertBefore(node.parentNode, this.text(node.value.slice(cursor)), node);
+          adapter.detachNode(node);
+        }
       }
-      if (cursor < node.value.length)
-        adapter.insertBefore(node.parentNode, this.text(node.value.slice(cursor)), node);
-      adapter.detachNode(node);
     }
-    const afterTexts = new Map<string, string>();
-    visit(target, (node) => {
-      if (isElement(node)) {
-        const id = attr(node, "data-node-id");
-        if (id && allowed.has(id)) afterTexts.set(id, nodeText(node));
-      }
-    });
-    const targetAfterText = nodeText(target);
+    const { texts: afterTexts, rootText: targetAfterText } = collectTexts(target, allowed);
     for (const [id] of allowed) {
       const next = afterTexts.get(id);
       if (next === undefined) continue;
@@ -1624,8 +1774,9 @@ export class DocumentEdit {
     this.createdNodes = 0;
     if (!this.baseIds.has(operation.nodeId))
       fail("Operation targets must belong to the transaction's base snapshot.");
-    const target = this.index().get(operation.nodeId);
+    const target = this.ensureIndex().get(operation.nodeId);
     if (!target) fail("An earlier operation removed the target node.");
+    let needsVerify = true;
     switch (operation.op) {
       case "replaceText":
         this.replaceText(target, operation);
@@ -1642,7 +1793,10 @@ export class DocumentEdit {
         const style = (
           this.state.snapshot.metadata.presentation ? setDrawingInlineStyle : setInlineStyle
         )(attr(target, "style") ?? "", operation.property, operation.value, this.limits);
+        checkLimit(style.length, this.limits.maxFileBytes);
+        this.invalidateHtml();
         setAttribute(target, "style", style);
+        needsVerify = false;
         break;
       }
       case "replaceAsset": {
@@ -1664,7 +1818,9 @@ export class DocumentEdit {
         const relative = [...directory.map(() => ".."), ...parts.map(encodeURIComponent)].join("/");
         if (resolveReference(relative, this.state.snapshot.manifest.entrypoint) !== asset.path)
           fail("The image path cannot be resolved.");
+        this.invalidateHtml();
         setAttribute(target, "src", relative);
+        needsVerify = false;
         break;
       }
       case "removeNode": {
@@ -1677,6 +1833,8 @@ export class DocumentEdit {
         const positions = textPositions(this.tree);
         const range = positions.get(target)!;
         this.recordSplice(positions, range.from, range.to, target.parentNode, 0, true);
+        this.invalidateHtml();
+        this.unindexSubtree(target);
         adapter.detachNode(target);
         break;
       }
@@ -1734,6 +1892,7 @@ export class DocumentEdit {
           textPositions(fragment).get(fragment)!.to,
           true,
         );
+        this.invalidateHtml();
         if (operation.op === "replaceFragment") {
           visit(target, (node) => {
             if (isElement(node)) {
@@ -1741,22 +1900,36 @@ export class DocumentEdit {
               if (id !== undefined && this.baseIds.has(id)) this.replacedTextNodes.add(id);
             }
           });
-          for (const child of [...target.childNodes]) adapter.detachNode(child);
+          for (const child of [...target.childNodes]) {
+            this.unindexSubtree(child);
+            adapter.detachNode(child);
+          }
         }
         for (const child of [...fragment.childNodes]) {
           adapter.detachNode(child);
           if (reference) adapter.insertBefore(parent, child, reference);
           else adapter.appendChild(parent, child);
+          this.indexSubtree(child);
         }
         break;
       }
     }
+    if (needsVerify) this.verifyHtml();
+  }
+
+  private verifyHtml(): void {
     const source = serializeHtmlTree(this.tree);
     checkLimit(source.length, this.limits.maxFileBytes);
     checkLimit(encode(source).byteLength, this.limits.maxFileBytes);
     // Catch browser tree correction instead of silently moving or dropping inserted content.
     const cssBudget = { nodes: 0 };
-    const parsed = parseHtml(source, this.state.snapshot.manifest, this.state.files, this.limits, cssBudget);
+    const parsed = parseHtml(
+      source,
+      this.state.snapshot.manifest,
+      this.state.files,
+      this.limits,
+      cssBudget,
+    );
     if (parsed.html !== source) {
       fail("The operation produces an unstable HTML structure.");
     }

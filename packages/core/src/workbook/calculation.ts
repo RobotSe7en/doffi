@@ -11,7 +11,7 @@ import type { ChunkIndex } from "./chunk-index.js";
 import { checkLimit, freeze } from "../document/validation.js";
 import { DocumentError } from "../errors.js";
 import { workbookCalculationChanges } from "./source-changes.js";
-import { registerWorkbookCalculation } from "./calculation-source.js";
+import { calculationCellKey as key, registerWorkbookCalculation } from "./calculation-source.js";
 
 export const WORKBOOK_CALCULATION_VERSION = "doffi-scalar-1";
 export interface WorkbookCalculationLimits {
@@ -52,7 +52,15 @@ interface Graph { readonly model: WorkbookModel; readonly namespace: string; rea
 interface CalculationSeed { readonly graph: Graph; readonly values: ReadonlyMap<string, ScalarResolved>; readonly contextKey: string; readonly localeKey: string;
   readonly expressionCodeUnits: number; readonly outputCodeUnits: number }
 const calculationSeeds = new WeakMap<WorkbookCalculationResult, CalculationSeed>();
-const key = (location: WorkbookReferenceLocation): string => JSON.stringify([location.sheetId, location.row, location.column]);
+function decimalDigits(value: number): number {
+  if (value < 10) return 1;
+  if (value < 100) return 2;
+  if (value < 1_000) return 3;
+  if (value < 10_000) return 4;
+  if (value < 100_000) return 5;
+  if (value < 1_000_000) return 6;
+  return 7;
+}
 class DependencyPending { constructor(readonly record: FormulaRecord) {} }
 
 /** A calculator retains derived results for one authorized source/provider.
@@ -101,8 +109,16 @@ export function createWorkbookCalculator(source: WorkbookModel | (() => Workbook
         }
         else {
           nextExpressionUnits = 0; nextOutputUnits = 0;
+          const sheetJsonLen = new Map<string, number>();
           for (const record of next.records.values()) {
-            const value = calculatedValues.get(record.key)!, amount = record.key.length + ("type" in value && value.type === "text" ? value.value.length : 0);
+            const loc = record.location;
+            let sLen = sheetJsonLen.get(loc.sheetId);
+            if (sLen === undefined) {
+              sLen = JSON.stringify(loc.sheetId).length;
+              sheetJsonLen.set(loc.sheetId, sLen);
+            }
+            const keyLen = 4 + sLen + decimalDigits(loc.row) + decimalDigits(loc.column);
+            const value = calculatedValues.get(record.key)!, amount = keyLen + ("type" in value && value.type === "text" ? value.value.length : 0);
             nextExpressionUnits += record.expression.length; nextOutputUnits += amount; account(amount);
           }
         }
@@ -237,7 +253,7 @@ export function createWorkbookCalculator(source: WorkbookModel | (() => Workbook
       function evaluateRecord(record: FormulaRecord): ScalarResolved {
         evaluating = record;
         try {
-          const result = evaluator.evaluate(record.expression, record.location, { ...(options.signal ? { signal: options.signal } : {}) });
+          const result = evaluator.evaluateExpression(record.ast, record.location, { ...(options.signal ? { signal: options.signal } : {}) }, record.expression.length);
           return result.kind === "value" ? result.value : { kind: "unavailable", reason: result.reason, ...(result.functionName ? { functionName: result.functionName } : {}) };
         } finally { evaluating = undefined; }
       }

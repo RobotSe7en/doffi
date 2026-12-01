@@ -1,5 +1,5 @@
 import type { PresentationOperation } from "../contracts/presentation-operations.js";
-import type { PresentationEditContext } from "./presentation-edit.js";
+import type { PresentationEditContext } from "./presentation-context.js";
 import { invalid } from "../document/validation.js";
 import { applyPresentationGeometry, presentationTransforms } from "./presentation-geometry.js";
 import { editSourceTable } from "./table-edit.js";

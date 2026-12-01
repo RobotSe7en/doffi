@@ -2,22 +2,9 @@ import type { Anchor, Annotation, TextRange } from "../contracts/annotations.js"
 import { validTextRanges } from "../document/annotations.js";
 import type { ParsedHtml } from "../document/html.js";
 import { isTextBoundary } from "../document/text.js";
-import type { DeepReadonly, TextOffsetMapping, TextRangeTransfer } from "../runtime.js";
-import { unsupported } from "../document/validation.js";
-
-export function annotationNodes(annotation: DeepReadonly<Annotation>): readonly string[] {
-  return anchorNodes(annotation.anchor);
-}
-export function anchorNodes(anchor: DeepReadonly<Anchor>): readonly string[] {
-  if (anchor.kind === "cells") unsupported("Cell anchors require a workbook editing session.");
-  return anchor.kind === "text" || anchor.kind === "node"
-    ? [anchor.nodeId]
-    : anchor.kind === "text-set"
-      ? anchor.ranges.map((range) => range.nodeId)
-      : anchor.kind === "region"
-        ? [anchor.surfaceId, ...anchor.nodeIds]
-        : anchor.nodeIds;
-}
+import type { TextOffsetMapping, TextRangeTransfer } from "../runtime.js";
+import { annotationNodes } from "../internal/anchors.js";
+export { anchorNodes, annotationNodes } from "../internal/anchors.js";
 
 function mapRange(
   range: TextRange,
@@ -130,7 +117,8 @@ export function mapAnnotations(
   explicit: ReadonlySet<string>,
   regionChanged?: (surfaceId: string, anchor: Extract<Anchor, { kind: "region" }>) => boolean,
 ): void {
-  const layoutChanged = before.html !== after.html;
+  if (!annotations.length) return;
+  const layoutChanged = before !== after && before.html !== after.html;
   const byNode = new Map<string, TextOffsetMapping[]>();
   for (const edit of edits.textEdits) {
     const items = byNode.get(edit.nodeId) ?? [];

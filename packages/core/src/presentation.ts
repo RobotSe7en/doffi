@@ -22,7 +22,8 @@ export interface CreatePresentationOptions {
   readonly documentId: string; readonly title?: string; readonly locale?: string;
   readonly size?: { readonly unit: "pt"; readonly width: number; readonly height: number };
 }
-const escape = (value: string): string => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+import { escapeHtml } from "./internal/html-utils.js";
+const escape = escapeHtml;
 /** Create a validated, isolated initial package without platform or model I/O. */
 export function createPresentation(input: CreatePresentationOptions, readOptions: OpenDocumentOptions = {}): DocumentPackage {
   const parsed = optionsSchema.safeParse(input);

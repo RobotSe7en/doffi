@@ -36,14 +36,14 @@ export function readLimits(input: Partial<DocumentReadLimits> = {}): DocumentRea
   return Object.freeze({ ...DEFAULT_DOCUMENT_READ_LIMITS, ...input });
 }
 
-const deeplyFrozen = new WeakSet<object>();
-
 export function freeze<Value>(value: Value): Value {
-  if (value !== null && typeof value === "object") {
-    if (deeplyFrozen.has(value)) return value;
-    for (const child of Object.values(value)) freeze(child);
-    Object.freeze(value);
-    deeplyFrozen.add(value);
+  if (value === null || typeof value !== "object" || Object.isFrozen(value)) return value;
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) freeze(value[i]);
+  } else {
+    for (const key in value) {
+      if (Object.hasOwn(value, key)) freeze((value as Record<string, unknown>)[key]);
+    }
   }
-  return value;
+  return Object.freeze(value);
 }

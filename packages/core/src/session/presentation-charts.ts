@@ -1,10 +1,11 @@
 import type { PresentationOperation } from "../contracts/presentation-operations.js";
 import type { PresentationChart } from "../contracts/presentation.js";
-import type { PresentationEditContext } from "./presentation-edit.js";
+import type { PresentationEditContext } from "./presentation-context.js";
 import { checkLimit, invalid } from "../document/validation.js";
 import { geometryAttributes } from "./presentation-geometry.js";
 import { allocatePresentationClass } from "./presentation-styles.js";
-const escape = (value: string): string => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+import { escapeHtml } from "../internal/html-utils.js";
+const escape = escapeHtml;
 export function chartOperation(operation: PresentationOperation): boolean { return ["insertPresentationChart", "setPresentationChart", "setPresentationChartData", "setPresentationChartStyle"].includes(operation.op); }
 export function editPresentationChart(ctx: PresentationEditContext, operation: PresentationOperation): void {
     const { p, edit } = ctx;

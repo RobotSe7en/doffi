@@ -1,7 +1,7 @@
 import { defaultTreeAdapter, parseFragment } from "parse5";
 import type { DocumentNode, TextOffsetMapping } from "../runtime.js";
 import type { DocumentContentOperation } from "../contracts/operations.js";
-import { annotationNodes } from "../session/anchors.js";
+import { annotationNodes } from "../internal/anchors.js";
 import { wordScriptRole } from "../word-script.js";
 import type { WordScriptRole } from "../word-script.js";
 import { parseHtml } from "./html.js";
@@ -39,6 +39,10 @@ interface TextRevision {
   readonly ancestors: ReadonlySet<string>;
 }
 const revisions = new WeakMap<ParsedHtml, TextRevision>();
+
+export function baseHtmlStructure(html: ParsedHtml): ParsedHtml {
+  return revisions.get(html)?.structure ?? html;
+}
 
 /** These revisions keep the entire validated structure, with only named text
  * leaves changed. Unrelated nodes and their signatures are shared. */
@@ -219,7 +223,9 @@ export function replaceTextLeaf(
   const shifts = [...slotDeltas.values()];
   runs.set(nodeId, { node, original, directText: nextDirectText, htmlStart, bytes, lineage, start: startOffset, delta: replacement.length - original.text.length, slotDeltas, shifts });
   const ordered = [...runs.values()].sort((a, b) => a.htmlStart - b.htmlStart);
+  let cachedSource: string | undefined;
   const source = (): string => {
+    if (cachedSource !== undefined) return cachedSource;
     const parts: string[] = [];
     let position = 0;
     for (const run of ordered) {
@@ -227,7 +233,7 @@ export function replaceTextLeaf(
       position = run.htmlStart + run.original.html.length;
     }
     parts.push(baseHtml.slice(position));
-    return parts.join("");
+    return (cachedSource = parts.join(""));
   };
   // Structural commands materialize this revision through the normal parser.
   // Ordinary typing, node inspection and comparisons use the retained leaves.
@@ -289,7 +295,9 @@ export function replaceTextLeaf(
   }
   const next: ParsedHtml = {
     ...structure,
+    stats: structure.stats,
     cloneTree: undefined,
+    releaseTree: undefined,
     get html() { return source(); },
     getNode,
     directText: id => runs.get(id)?.directText ?? structure.directText(id),

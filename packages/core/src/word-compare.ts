@@ -74,13 +74,7 @@ function tokenizeText(text: string): string[] {
   return text.match(/\p{Script=Han}|[A-Za-z0-9_]+|\s+|[^\s]/gu) ?? [];
 }
 
-function escapeHtml(text: string): string {
-  return text
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
-}
+import { escapeHtml } from "./internal/html-utils.js";
 
 /** Compare two Word documents and produce a validated package containing native
  * tracked insertion/deletion revisions (exportable to DOCX for Microsoft Word). */

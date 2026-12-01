@@ -1,5 +1,4 @@
 import type { WorkbookCell } from "../runtime.js";
-import { freeze } from "../document/validation.js";
 import { createUtf8TextCopy } from "../document/package.js";
 import { decodeWorkbookCell } from "./chunk-index.js";
 import type { IndexedCellSource } from "./chunk-index.js";
@@ -7,6 +6,9 @@ import type { IndexedCellSource } from "./chunk-index.js";
 /** A single immutable model owns this bounded derived LRU. Indexed source
  * bytes remain authoritative; no parse tree or implicit blank is retained. */
 interface Entry { readonly key: string; readonly cell: WorkbookCell; readonly units: number; previous?: Entry | undefined; next?: Entry | undefined }
+function cellCacheKey(sheetId: string, row: number, column: number): string {
+  return sheetId + "\0" + row + "\0" + column;
+}
 export class WorkbookCellReadCache {
   private readonly entries = new Map<string, Entry>();
   private first: Entry | undefined;
@@ -30,15 +32,18 @@ export class WorkbookCellReadCache {
     if (known !== this.last) { this.detach(known); this.append(known); }
     return known.cell;
   }
-  get(sheetId: string, row: number, column: number): WorkbookCell | undefined { return this.lookup(JSON.stringify([sheetId, row, column])); }
+  get(sheetId: string, row: number, column: number): WorkbookCell | undefined { return this.lookup(cellCacheKey(sheetId, row, column)); }
   read(sheetId: string, source: IndexedCellSource): WorkbookCell {
-    const key = JSON.stringify([sheetId, source.row, source.column]), known = this.lookup(key);
+    const key = cellCacheKey(sheetId, source.row, source.column), known = this.lookup(key);
     if (known) return known;
     // A substring may retain the entire decoded chunk in some engines. A UTF-8
     // copy detaches this already validated source slice before retaining it;
     // the decoder then also derives text/attributes from that small string.
     const html = this.copyText(source.html);
-    const cell = freeze({ sheetId, row: source.row, column: source.column, html, ...decodeWorkbookCell(html) });
+    const decoded = decodeWorkbookCell(html);
+    Object.freeze(decoded.value);
+    if (decoded.formula) Object.freeze(decoded.formula);
+    const cell: WorkbookCell = Object.freeze({ sheetId, row: source.row, column: source.column, html, ...decoded });
     const units = key.length + sheetId.length + cell.html.length + cell.text.length + (cell.value.type === "text" || cell.value.type === "error" ? cell.value.value.length : 0)
       + (cell.formula?.expression.length ?? 0) + (cell.cssClass?.length ?? 0) + (cell.formatId?.length ?? 0);
     if (units <= this.maxUnits && this.maxEntries > 0) {
