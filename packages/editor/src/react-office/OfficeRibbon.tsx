@@ -1,19 +1,55 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { WordParagraphDialog } from "./WordParagraphDialog.js";
 import { OfficeComboBox } from "./OfficeComboBox.js";
 import { OfficeMenu, OfficeColorMenu } from "./OfficeMenu.js";
 import { OfficeDialog } from "./OfficeDialog.js";
-import type { ReactNode, ReactElement } from "react";
+import type { NamedExoticComponent, ReactNode, ReactElement } from "react";
 import type { DocumentTextCommand, EditorCommandState, TextFormatState, WordPageZoomMode } from "../index.js";
 import { OfficeIcon as Icon } from "./icons.js";
 import { officeRibbonStyles } from "./styles.js";
 import { loadWordWebFonts, resolveWordWebFontPreview } from "@doffi/render";
 import type { WordWebFont } from "@doffi/render";
 import { officeSizeLabel, officeSizePresets, wordSizeNames } from "./font-presets.js";
+import { captureFormatPainterSnapshot } from "./ribbon-types.js";
+import type { OfficeActions } from "./ribbon-types.js";
+import { WordRotateMenu, WordWrapMenu } from "./ribbon-menus.js";
+import { useOfficeStyle } from "./style-inject.js";
 
-export type OfficeActions = Partial<
-  Record<string, { run(): void; disabled?: boolean; reason?: string }>
->;
+export type { OfficeActions };
+
+const TAB_KEY_TIPS: Readonly<Record<string, string>> = {
+  文件: "F",
+  开始: "H",
+  插入: "N",
+  绘图: "JI",
+  设计: "G",
+  布局: "P",
+  引用: "S",
+  邮件: "M",
+  审阅: "R",
+  视图: "W",
+  帮助: "Y",
+};
+
+const ALLOWED_PREVIEW_TABS = new Set(["开始", "文件", "审阅", "视图", "帮助"]);
+const CONTEXTUAL_ONLY_TABS = new Set(["形状格式", "图片格式", "图表设计", "表格设计", "表格布局", "页眉和页脚"]);
+const CJK_FONTS = [
+  "等线",
+  "宋体",
+  "黑体",
+  "楷体",
+  "仿宋",
+  "微软雅黑",
+  "PingFang SC",
+  "Noto Sans CJK SC",
+  "Noto Serif CJK SC",
+  "FandolSong",
+  "FandolHei",
+  "FandolKai",
+  "FandolFang",
+  "LXGW WenKai",
+] as const;
+const CJK_FONT_SET = new Set(CJK_FONTS.map((f) => f.toLowerCase()));
 const tabsByKind = {
   document: [
     "文件",
@@ -88,7 +124,7 @@ export interface OfficeRibbonProps {
 }
 
 /** Optional SDK chrome; hosts supply authorized file/export callbacks. */
-export function OfficeRibbon({
+export const OfficeRibbon: NamedExoticComponent<OfficeRibbonProps> = memo(function OfficeRibbon({
   showApplicationTabs = false,
   webFonts,
   kind,
@@ -122,24 +158,34 @@ export function OfficeRibbon({
 }: OfficeRibbonProps): ReactElement {
   const [localPageZoomMode, setLocalPageZoomMode] = useState<WordPageZoomMode>();
   const effectivePageZoomMode = onPageZoomMode ? pageZoomMode : localPageZoomMode;
-  const handlePageZoomMode = (mode: WordPageZoomMode) => {
-    if (onPageZoomMode) {
-      onPageZoomMode(mode);
-      return;
-    }
-    setLocalPageZoomMode(mode);
-    onLayout("pages");
-    onZoom(mode === "pageWidth" ? 1.25 : mode === "singlePage" ? 0.65 : 0.45);
-  };
-  const handleZoom = (value: number) => {
-    if (!onPageZoomMode) setLocalPageZoomMode(undefined);
-    onZoom(value);
-  };
-  const handleLayout = (value: "pages" | "continuous") => {
-    if (!onPageZoomMode) setLocalPageZoomMode(undefined);
-    onLayout(value);
-  };
+  const handlePageZoomMode = useCallback(
+    (nextMode: WordPageZoomMode) => {
+      if (onPageZoomMode) {
+        onPageZoomMode(nextMode);
+        return;
+      }
+      setLocalPageZoomMode(nextMode);
+      onLayout("pages");
+      onZoom(nextMode === "pageWidth" ? 1.25 : nextMode === "singlePage" ? 0.65 : 0.45);
+    },
+    [onPageZoomMode, onLayout, onZoom],
+  );
+  const handleZoom = useCallback(
+    (value: number) => {
+      if (!onPageZoomMode) setLocalPageZoomMode(undefined);
+      onZoom(value);
+    },
+    [onPageZoomMode, onZoom],
+  );
+  const handleLayout = useCallback(
+    (value: "pages" | "continuous") => {
+      if (!onPageZoomMode) setLocalPageZoomMode(undefined);
+      onLayout(value);
+    },
+    [onPageZoomMode, onLayout],
+  );
   const root = useRef<HTMLDivElement>(null), [compact, setCompact] = useState(false);
+  useOfficeStyle(root, "office-ribbon", officeRibbonStyles);
   useEffect(() => {
     const element = root.current!;
     let frame = 0;
@@ -178,20 +224,6 @@ export function OfficeRibbon({
   const [localOsFonts, setLocalOsFonts] = useState<string[]>([]);
   const [keyTips, setKeyTips] = useState(false);
   const word = kind === "document";
-
-  const TAB_KEY_TIPS: Readonly<Record<string, string>> = {
-    文件: "F",
-    开始: "H",
-    插入: "N",
-    绘图: "JI",
-    设计: "G",
-    布局: "P",
-    引用: "S",
-    邮件: "M",
-    审阅: "R",
-    视图: "W",
-    帮助: "Y",
-  };
 
   useEffect(() => {
     const nav = navigator as Navigator & {
@@ -243,9 +275,11 @@ export function OfficeRibbon({
     if (!word || !canFormat) return;
     wordCommand({ type: "word", action: "livePreview", scope, properties });
   };
-  const styleGalleryItems = (() => {
-    const accent = format.themeColors?.[4] ?? "#2f5496";
-    const sub = format.themeColors?.[3] ?? "#595959";
+  const accentColor = format.themeColors?.[4] ?? "#2f5496";
+  const subColor = format.themeColors?.[3] ?? "#595959";
+  const styleGalleryItems = useMemo(() => {
+    const accent = accentColor;
+    const sub = subColor;
     const builtIns: readonly {
       readonly id: string;
       readonly label: string;
@@ -277,34 +311,47 @@ export function OfficeRibbon({
         preview: { "font-weight": "600", color: accent },
       })),
     ];
-  })();
+  }, [accentColor, subColor, customStyles]);
   const activeStyleId = format.paragraphStyleId || "Normal";
   const wordCommand = (value: Extract<DocumentTextCommand, { type: "word" }>) =>
     onTextCommand(value);
 
-  const preview = mode === "preview",
-    allowedPreviewTabs = ["开始", "文件", "审阅", "视图", "帮助"];
+  const preview = mode === "preview";
   const shapeSelected = word && !preview && !!format.drawingKind && ["shape", "textBox", "connector", "group"].includes(format.drawingKind);
   const imageSelected = word && !preview && format.drawingKind === "image";
   const chartSelected = word && !preview && format.drawingKind === "chart";
   const tableSelected = word && !preview && Boolean(format.inTable);
   const headerFooterSelected = word && !preview && (format.storyKind === "header" || format.storyKind === "footer");
-  const contextualTabs = [
-    ...(shapeSelected ? ["形状格式"] : []),
-    ...(imageSelected ? ["图片格式"] : []),
-    ...(chartSelected ? ["图表设计"] : []),
-    ...(tableSelected ? ["表格设计", "表格布局"] : []),
-    ...(headerFooterSelected ? ["页眉和页脚"] : []),
-  ];
-  const contextualOnly = ["形状格式", "图片格式", "图表设计", "表格设计", "表格布局", "页眉和页脚"];
+  const contextualTabs = useMemo(
+    () => [
+      ...(shapeSelected ? ["形状格式"] : []),
+      ...(imageSelected ? ["图片格式"] : []),
+      ...(chartSelected ? ["图表设计"] : []),
+      ...(tableSelected ? ["表格设计", "表格布局"] : []),
+      ...(headerFooterSelected ? ["页眉和页脚"] : []),
+    ],
+    [shapeSelected, imageSelected, chartSelected, tableSelected, headerFooterSelected],
+  );
   const tab =
-    (preview && !allowedPreviewTabs.includes(requestedTab)) ||
-    (contextualOnly.includes(requestedTab) && !contextualTabs.includes(requestedTab))
+    (preview && !ALLOWED_PREVIEW_TABS.has(requestedTab)) ||
+    (CONTEXTUAL_ONLY_TABS.has(requestedTab) && !contextualTabs.includes(requestedTab))
       ? "开始"
       : requestedTab,
     collapsed = preview && tab === "开始";
-  const tabs = [...tabsByKind[kind].filter(name => showApplicationTabs || name !== "文件" && name !== "帮助"), ...contextualTabs],
-    states = new Map(commands.map((command) => [command.id, command]));
+  const tabs = useMemo(
+    () => [
+      ...tabsByKind[kind].filter((name) => showApplicationTabs || (name !== "文件" && name !== "帮助")),
+      ...contextualTabs,
+    ],
+    [kind, showApplicationTabs, contextualTabs],
+  );
+  const states = useMemo(() => new Map(commands.map((cmd) => [cmd.id, cmd])), [commands]);
+  const keyTipsRef = useRef(keyTips);
+  keyTipsRef.current = keyTips;
+  const tabsRef = useRef(tabs);
+  tabsRef.current = tabs;
+  const onTabRef = useRef(onTab);
+  onTabRef.current = onTab;
   useEffect(() => {
     if (!word) return;
     let altAlone = false;
@@ -314,17 +361,17 @@ export function OfficeRibbon({
         return;
       }
       altAlone = false;
-      if (!keyTips) return;
+      if (!keyTipsRef.current) return;
       if (event.key === "Escape") {
         event.preventDefault();
         setKeyTips(false);
         return;
       }
       const upper = event.key.toUpperCase();
-      const matchedTab = tabs.find((name) => TAB_KEY_TIPS[name] === upper);
+      const matchedTab = tabsRef.current.find((name) => TAB_KEY_TIPS[name] === upper);
       if (matchedTab) {
         event.preventDefault();
-        onTab(matchedTab);
+        onTabRef.current(matchedTab);
         setKeyTips(false);
       } else {
         setKeyTips(false);
@@ -342,7 +389,7 @@ export function OfficeRibbon({
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
     };
-  }, [word, keyTips, tabs, onTab]);
+  }, [word]);
   const canFormat = !preview && format.enabled && !busy;
   const command = (id: string, label: string, icon: Glyph, large = false) => {
     const native = states.get(id),
@@ -369,59 +416,56 @@ export function OfficeRibbon({
       run={() => onTextCommand({ type: "toggle", property })}
     />
   );
-  const rawThemeFonts = [
-    format.wordState?.themeMajorEastAsia,
-    format.wordState?.themeMinorEastAsia,
-    format.wordState?.themeMajorLatin,
-    format.wordState?.themeMinorLatin,
-  ].filter((v): v is string => Boolean(v));
-  const themeFontList = [
-    ...new Set(rawThemeFonts.length ? rawThemeFonts : word ? ["等线", "Calibri"] : []),
-  ];
-  const cjkFonts = [
-    "等线",
-    "宋体",
-    "黑体",
-    "楷体",
-    "仿宋",
-    "微软雅黑",
-    "PingFang SC",
-    "Noto Sans CJK SC",
-    "Noto Serif CJK SC",
-    "FandolSong",
-    "FandolHei",
-    "FandolKai",
-    "FandolFang",
-    "LXGW WenKai",
-  ];
-  const cjkFontSet = new Set(cjkFonts.map((f) => f.toLowerCase()));
-  const families = [
-    ...new Set(
+  const themeMajorEastAsia = format.wordState?.themeMajorEastAsia;
+  const themeMinorEastAsia = format.wordState?.themeMinorEastAsia;
+  const themeMajorLatin = format.wordState?.themeMajorLatin;
+  const themeMinorLatin = format.wordState?.themeMinorLatin;
+  const themeFontList = useMemo(() => {
+    const raw = [
+      themeMajorEastAsia,
+      themeMinorEastAsia,
+      themeMajorLatin,
+      themeMinorLatin,
+    ].filter((v): v is string => Boolean(v));
+    return [...new Set(raw.length ? raw : word ? ["等线", "Calibri"] : [])];
+  }, [themeMajorEastAsia, themeMinorEastAsia, themeMajorLatin, themeMinorLatin, word]);
+  const activeFontName = fontName(format.fontFamily);
+  const families = useMemo(
+    () => [
+      ...new Set(
+        [
+          ...themeFontList,
+          ...recentFonts,
+          activeFontName,
+          ...CJK_FONTS,
+          ...(webFonts
+            ?.filter((font) => !font.fallbackOnly)
+            .flatMap((font) => [font.family, ...font.aliases]) ?? []),
+          "Arial",
+          "Calibri",
+          "Aptos",
+          "Times New Roman",
+          "Georgia",
+          "Liberation Serif",
+          "Liberation Sans",
+          "Liberation Mono",
+          ...localOsFonts,
+        ].filter(Boolean),
+      ),
+    ],
+    [themeFontList, recentFonts, activeFontName, webFonts, localOsFonts],
+  );
+  const sizes = useMemo(
+    () =>
       [
-        ...themeFontList,
-        ...recentFonts,
-        fontName(format.fontFamily),
-        ...cjkFonts,
-        ...(webFonts?.filter(font => !font.fallbackOnly).flatMap(font => [font.family, ...font.aliases]) ?? []),
-        "Arial",
-        "Calibri",
-        "Aptos",
-        "Times New Roman",
-        "Georgia",
-        "Liberation Serif",
-        "Liberation Sans",
-        "Liberation Mono",
-        ...localOsFonts,
-      ].filter(Boolean),
-    ),
-  ];
-  const sizes = [
-    ...new Set([
-      ...officeSizePresets[kind],
-      ...(format.fontSize ? [format.fontSize] : []),
-    ]),
-  ].sort((a, b) => a - b);
-  const fontGroup = (
+        ...new Set([
+          ...officeSizePresets[kind],
+          ...(format.fontSize ? [format.fontSize] : []),
+        ]),
+      ].sort((a, b) => a - b),
+    [kind, format.fontSize],
+  );
+  const renderFontGroup = () => (
     <Group
       title="字体"
       className="font-group"
@@ -451,7 +495,7 @@ export function OfficeRibbon({
               ? "主题字体"
               : recentFonts.includes(name)
                 ? "最近使用的字体"
-                : cjkFontSet.has(name.toLowerCase())
+                : CJK_FONT_SET.has(name.toLowerCase())
                   ? "常用中文字体"
                   : "西文与系统字体"
           }
@@ -730,7 +774,7 @@ export function OfficeRibbon({
       </div>
     </Group>
   );
-  const paragraph = (
+  const renderParagraph = () => (
     <Group
       title={kind === "workbook" ? "对齐方式" : "段落"}
       className="paragraph-group"
@@ -814,7 +858,7 @@ export function OfficeRibbon({
       </div>
     </Group>
   );
-  const workbookAlignment = <Group title="对齐方式" className="workbook-alignment">
+  const renderWorkbookAlignment = () => <Group title="对齐方式" className="workbook-alignment">
     <div className="workbook-alignment-left"><div className="ribbon-icon-row">
       {command("verticalTop", "顶端对齐", "verticalTop")}{command("verticalCenter", "垂直居中", "verticalCenter")}{command("verticalBottom", "底端对齐", "verticalBottom")}
       <OfficeMenu label="方向" icon={<Icon name="textDirection" size={17} />} disabled={!canFormat}>{close => <button role="menuitem" onClick={() => { onCommand("formatCells"); close(); }}>设置单元格对齐方式…</button>}</OfficeMenu>
@@ -827,7 +871,7 @@ export function OfficeRibbon({
       </OfficeMenu>
     </div>
   </Group>;
-  const clipboard = (
+  const renderClipboard = () => (
     <Group title="剪贴板" className="clipboard-group">
       {word ? (
         <OfficeMenu
@@ -861,38 +905,8 @@ export function OfficeRibbon({
           onDoubleClick={
             word
               ? () => {
-                  const charProps = format.characterProperties ?? {};
-                  const paraProps = format.paragraphProperties ?? {};
-                  const run: Record<string, string> = {
-                    "font-weight": format.bold ? "700" : "400",
-                    "font-style": format.italic ? "italic" : "normal",
-                    "text-decoration-line":
-                      [
-                        format.underline ? "underline" : "",
-                        format.strikethrough ? "line-through" : "",
-                      ]
-                        .filter(Boolean)
-                        .join(" ") || "none",
-                    ...(format.fontSize ? { "font-size": format.fontSize + "pt" } : {}),
-                    ...(format.fontFamily ? { "font-family": format.fontFamily } : {}),
-                    ...(format.color ? { color: format.color } : {}),
-                    ...(format.backgroundColor && format.backgroundColor !== "rgba(0, 0, 0, 0)"
-                      ? { "background-color": format.backgroundColor }
-                      : {}),
-                    ...(format.verticalAlign && ["sub", "super", "baseline"].includes(format.verticalAlign)
-                      ? { "vertical-align": format.verticalAlign }
-                      : {}),
-                    ...(charProps["text-decoration-style"] ? { "text-decoration-style": charProps["text-decoration-style"] } : {}),
-                    ...(charProps["text-decoration-color"] ? { "text-decoration-color": charProps["text-decoration-color"] } : {}),
-                    ...(charProps["--word-underline-style"] ? { "--word-underline-style": charProps["--word-underline-style"] } : {}),
-                    ...(charProps["--word-dstrike"] ? { "--word-dstrike": charProps["--word-dstrike"] } : {}),
-                    ...(charProps["--word-run-border"] ? { "--word-run-border": charProps["--word-run-border"] } : {}),
-                  };
-                  const paragraph: Record<string, string> = {};
-                  for (const key of ["text-align", "line-height", "--word-line-rule", "margin-left", "margin-right", "text-indent", "margin-top", "margin-bottom"]) {
-                    if (paraProps[key]) paragraph[key] = paraProps[key]!;
-                  }
-                  setPaint({ run, paragraph, sticky: true });
+                  const captured = captureFormatPainterSnapshot(format);
+                  setPaint({ ...captured, sticky: true });
                 }
               : undefined
           }
@@ -908,38 +922,8 @@ export function OfficeRibbon({
                     });
                     if (!paint.sticky) setPaint(undefined);
                   } else {
-                    const charProps = format.characterProperties ?? {};
-                    const paraProps = format.paragraphProperties ?? {};
-                    const run: Record<string, string> = {
-                      "font-weight": format.bold ? "700" : "400",
-                      "font-style": format.italic ? "italic" : "normal",
-                      "text-decoration-line":
-                        [
-                          format.underline ? "underline" : "",
-                          format.strikethrough ? "line-through" : "",
-                        ]
-                          .filter(Boolean)
-                          .join(" ") || "none",
-                      ...(format.fontSize ? { "font-size": format.fontSize + "pt" } : {}),
-                      ...(format.fontFamily ? { "font-family": format.fontFamily } : {}),
-                      ...(format.color ? { color: format.color } : {}),
-                      ...(format.backgroundColor && format.backgroundColor !== "rgba(0, 0, 0, 0)"
-                        ? { "background-color": format.backgroundColor }
-                        : {}),
-                      ...(format.verticalAlign && ["sub", "super", "baseline"].includes(format.verticalAlign)
-                        ? { "vertical-align": format.verticalAlign }
-                        : {}),
-                      ...(charProps["text-decoration-style"] ? { "text-decoration-style": charProps["text-decoration-style"] } : {}),
-                      ...(charProps["text-decoration-color"] ? { "text-decoration-color": charProps["text-decoration-color"] } : {}),
-                      ...(charProps["--word-underline-style"] ? { "--word-underline-style": charProps["--word-underline-style"] } : {}),
-                      ...(charProps["--word-dstrike"] ? { "--word-dstrike": charProps["--word-dstrike"] } : {}),
-                      ...(charProps["--word-run-border"] ? { "--word-run-border": charProps["--word-run-border"] } : {}),
-                    };
-                    const paragraph: Record<string, string> = {};
-                    for (const key of ["text-align", "line-height", "--word-line-rule", "margin-left", "margin-right", "text-indent", "margin-top", "margin-bottom"]) {
-                      if (paraProps[key]) paragraph[key] = paraProps[key]!;
-                    }
-                    setPaint({ run, paragraph, sticky: false });
+                    const captured = captureFormatPainterSnapshot(format);
+                    setPaint({ ...captured, sticky: false });
                   }
                 }
               : undefined
@@ -974,7 +958,7 @@ export function OfficeRibbon({
   else if (tab === "开始")
     content = (
       <>
-        {clipboard}
+        {renderClipboard()}
         {kind === "presentation" && (
           <Group title="幻灯片">
             {command("newSlide", "新建幻灯片", "newSlide", true)}
@@ -984,8 +968,8 @@ export function OfficeRibbon({
             </div>
           </Group>
         )}
-        {fontGroup}
-        {kind === "workbook" ? workbookAlignment : paragraph}
+        {renderFontGroup()}
+        {kind === "workbook" ? renderWorkbookAlignment() : renderParagraph()}
         {kind === "document" && (
           <Group title="样式" className="styles-group">
             <div className="style-gallery" onPointerLeave={() => previewRun(null)}>
@@ -1093,31 +1077,10 @@ export function OfficeRibbon({
     pageZoomMode={effectivePageZoomMode} onPageZoomMode={word ? handlePageZoomMode : undefined} draftMode={draftMode} onDraftMode={onDraftMode} focusMode={focusMode} onFocusMode={onFocusMode}
     showGridlines={showGridlines} onToggleGridlines={onToggleGridlines} immersiveReader={immersiveReader} onToggleImmersiveReader={onToggleImmersiveReader} splitWindow={splitWindow} onToggleSplitWindow={onToggleSplitWindow} />;
   const renderWrapMenu = (menuLabel: string) => (
-    <OfficeMenu label={menuLabel} icon={<Icon name="arrange" size={17} />} disabled={!canFormat}>
-      {close => <>
-        <button role="menuitem" type="button" onClick={() => { wordCommand({ type: "word", action: "setDrawingWrap", mode: "inline" }); close(); }}>嵌入型</button>
-        <button role="menuitem" type="button" onClick={() => { wordCommand({ type: "word", action: "setDrawingWrap", mode: "floating", wrap: "square", behindText: false }); close(); }}>四周型环绕</button>
-        <button role="menuitem" type="button" onClick={() => { wordCommand({ type: "word", action: "setDrawingWrap", mode: "floating", wrap: "tight", behindText: false }); close(); }}>紧密型环绕</button>
-        <button role="menuitem" type="button" onClick={() => { wordCommand({ type: "word", action: "setDrawingWrap", mode: "floating", wrap: "through", behindText: false }); close(); }}>穿越型环绕</button>
-        <button role="menuitem" type="button" onClick={() => { wordCommand({ type: "word", action: "setDrawingWrap", mode: "floating", wrap: "topAndBottom", behindText: false }); close(); }}>上下型环绕</button>
-        <button role="menuitem" type="button" onClick={() => { wordCommand({ type: "word", action: "setDrawingWrap", mode: "floating", wrap: "none", behindText: true }); close(); }}>衬于文字下方</button>
-        <button role="menuitem" type="button" onClick={() => { wordCommand({ type: "word", action: "setDrawingWrap", mode: "floating", wrap: "none", behindText: false }); close(); }}>浮于文字上方</button>
-        <div className="office-menu-divider" />
-        <button role="menuitem" type="button" onClick={() => { wordCommand({ type: "word", action: "drawingSettings" }); close(); }}>其他布局选项…</button>
-      </>}
-    </OfficeMenu>
+    <WordWrapMenu label={menuLabel} disabled={!canFormat} onWordCommand={wordCommand} />
   );
   const renderRotateMenu = () => (
-    <OfficeMenu label="旋转" icon={<Icon name="refresh" size={17} />} disabled={!canFormat}>
-      {close => <>
-        <button role="menuitem" type="button" onClick={() => { wordCommand({ type: "word", action: "transformDrawing", mode: "rotateRight" }); close(); }}>向右旋转 90°</button>
-        <button role="menuitem" type="button" onClick={() => { wordCommand({ type: "word", action: "transformDrawing", mode: "rotateLeft" }); close(); }}>向左旋转 90°</button>
-        <button role="menuitem" type="button" onClick={() => { wordCommand({ type: "word", action: "transformDrawing", mode: "flipV" }); close(); }}>垂直翻转</button>
-        <button role="menuitem" type="button" onClick={() => { wordCommand({ type: "word", action: "transformDrawing", mode: "flipH" }); close(); }}>水平翻转</button>
-        <div className="office-menu-divider" />
-        <button role="menuitem" type="button" onClick={() => { wordCommand({ type: "word", action: "drawingSettings" }); close(); }}>其他旋转选项…</button>
-      </>}
-    </OfficeMenu>
+    <WordRotateMenu disabled={!canFormat} onWordCommand={wordCommand} />
   );
   if (tab === "形状格式" && shapeSelected) content = <>
     <Group title="插入形状"><Tool label="形状" icon="shapes" large disabled={!canFormat} run={() => wordCommand({ type: "word", action: "insertShape" })} /></Group>
@@ -1309,14 +1272,13 @@ export function OfficeRibbon({
   </>;
   return (
     <div ref={root} data-compact={compact} className="doffi-office-ribbon office-ribbon" data-kind={kind} data-mode={mode} data-collapsed={collapsed}>
-      <style>{officeRibbonStyles}</style>
       <div className="office-tabs" role="tablist" aria-label="Office 功能区">
         {tabs.map((name) => (
           <button
             key={name}
             id={id + "-tab-" + name}
             role="tab"
-            disabled={preview && !allowedPreviewTabs.includes(name)}
+            disabled={preview && !ALLOWED_PREVIEW_TABS.has(name)}
             aria-selected={tab === name}
             aria-controls={panelId}
             tabIndex={tab === name || !tabs.includes(tab) && name === "开始" ? 0 : -1}
@@ -1326,7 +1288,7 @@ export function OfficeRibbon({
               if (direction || event.key === "Home" || event.key === "End") {
                 event.preventDefault();
                 const availableTabs = preview
-                  ? tabs.filter((name) => allowedPreviewTabs.includes(name))
+                  ? tabs.filter((name) => ALLOWED_PREVIEW_TABS.has(name))
                   : tabs;
                 const next =
                   event.key === "Home"
@@ -1399,4 +1361,4 @@ export function OfficeRibbon({
       </div>
     </div>
   );
-}
+});

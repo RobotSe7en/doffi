@@ -1,7 +1,7 @@
 import type { TextFormatState } from "../text-format-state.js";
 import { createWorkbookFormatUi } from "./format-ui.js";
 import { workspaceControls } from "../workspace.js";
-interface WorkbookEditorUi {
+export interface WorkbookEditorUi {
   readonly element: HTMLDivElement; readonly tools: HTMLDivElement; readonly input: HTMLTextAreaElement; readonly address: HTMLInputElement;
   readonly acceptInput: HTMLButtonElement; readonly discardInput: HTMLButtonElement; readonly mode: HTMLSelectElement; readonly preview: HTMLDivElement; readonly status: HTMLParagraphElement; readonly error: HTMLParagraphElement;
   readonly find: HTMLInputElement; readonly replacement: HTMLInputElement; readonly findField: HTMLSelectElement; readonly findScope: HTMLSelectElement;

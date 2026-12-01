@@ -11,6 +11,7 @@ export interface ObjectGestureHost {
     error(error: unknown): void;
 }
 export interface ObjectGestures {
+    setSource(source: PreviewSource): void;
     paint(): void;
     cancel(): void;
     dispose(): void;
@@ -57,19 +58,89 @@ function point(frame: Document, x: number, y: number, matrix: DOMMatrix): DOMPoi
 function equal(a: Readonly<PresentationGeometry>, b: Readonly<PresentationGeometry>): boolean {
     return Math.abs(a.x - b.x) < 1e-8 && Math.abs(a.y - b.y) < 1e-8 && Math.abs(a.width - b.width) < 1e-8 && Math.abs(a.height - b.height) < 1e-8 && Math.abs((a.rotation - b.rotation) % 360) < 1e-8 && a.flipH === b.flipH && a.flipV === b.flipV;
 }
-/** Gestures draw disposable outlines and commit one complete transaction at pointer-up. */
+/** Gestures draw reusable outlines and commit one complete transaction at pointer-up. */
 export function bindObjectGestures(frame: Document, host: ObjectGestureHost): ObjectGestures {
-    const controller = new AbortController(), overlays: HTMLElement[] = [];
+    const controller = new AbortController();
+    const boxPool: HTMLDivElement[] = [];
+    const handlePool: HTMLDivElement[] = [];
+    let currentSource = host.source;
     let drag: Drag | undefined, disposed = false;
-    const remove = (): void => { for (const node of overlays)
-        node.remove(); overlays.length = 0; };
-    const element = (id: string): HTMLElement | undefined => host.source.elements.get(id)?.element;
-    const overlay = (css: string): HTMLDivElement => { const node = frame.createElement("div"); node.dataset.sdkPptSelection = ""; node.style.cssText = "all:initial!important;position:fixed!important;box-sizing:border-box!important;z-index:2147483646!important;" + css; frame.documentElement.append(node); overlays.push(node); return node; };
+    let paintRaf: number | undefined;
+    let cachedMatrix: {
+        node: HTMLElement;
+        coordinateScale: number;
+        revision: number;
+        rectLeft: number;
+        rectTop: number;
+        rectWidth: number;
+        rectHeight: number;
+        matrix: DOMMatrix;
+    } | undefined;
+    const hideAll = (): void => {
+        for (const node of boxPool)
+            node.style.display = "none";
+        for (const node of handlePool)
+            node.style.display = "none";
+    };
+    const removeAll = (): void => {
+        for (const node of boxPool)
+            node.remove();
+        for (const node of handlePool)
+            node.remove();
+        boxPool.length = 0;
+        handlePool.length = 0;
+    };
+    const element = (id: string): HTMLElement | undefined => currentSource.elements.get(id)?.element;
+    const acquireOverlay = (pool: HTMLDivElement[], index: number, css: string): HTMLDivElement => {
+        let node = pool[index];
+        if (!node || !node.isConnected) {
+            node = frame.createElement("div");
+            node.dataset.sdkPptSelection = "";
+            frame.documentElement.append(node);
+            pool[index] = node;
+        }
+        node.style.cssText = "all:initial!important;position:fixed!important;box-sizing:border-box!important;z-index:2147483646!important;" + css;
+        return node;
+    };
+    const measureMatrix = (node: HTMLElement, coordinateScale: number, rect: DOMRect): DOMMatrix => {
+        const rev = host.session.snapshot().manifest.revision;
+        if (
+            cachedMatrix &&
+            cachedMatrix.node === node &&
+            cachedMatrix.coordinateScale === coordinateScale &&
+            cachedMatrix.revision === rev &&
+            Math.abs(rect.width - cachedMatrix.rectWidth) < 0.01 &&
+            Math.abs(rect.height - cachedMatrix.rectHeight) < 0.01
+        ) {
+            const dx = rect.left - cachedMatrix.rectLeft;
+            const dy = rect.top - cachedMatrix.rectTop;
+            if (Math.abs(dx) < 0.001 && Math.abs(dy) < 0.001) return cachedMatrix.matrix;
+            const adjusted = new frame.defaultView!.DOMMatrix(cachedMatrix.matrix.toString());
+            adjusted.e += dx;
+            adjusted.f += dy;
+            return adjusted;
+        }
+        const m = matrix(node, coordinateScale);
+        cachedMatrix = {
+            node,
+            coordinateScale,
+            revision: rev,
+            rectLeft: rect.left,
+            rectTop: rect.top,
+            rectWidth: rect.width,
+            rectHeight: rect.height,
+            matrix: m,
+        };
+        return m;
+    };
     const paint = (): void => {
-        remove();
-        if (disposed || !host.current())
+        if (disposed || !host.current()) {
+            hideAll();
             return;
+        }
         const ids = host.selected();
+        let boxCount = 0;
+        let handleCount = 0;
         for (const id of ids) {
             const node = element(id);
             if (!node)
@@ -81,20 +152,24 @@ export function bindObjectGestures(frame: Document, host: ObjectGestureHost): Ob
                 width: number;
                 height: number;
             };
+            let domRect: DOMRect | undefined;
             if (g && item) {
                 const m = transformed(g, item.parent), points = [[0, 0], [g.width, 0], [0, g.height], [g.width, g.height]].map(([x, y]) => point(frame, x!, y!, m));
                 const left = Math.min(...points.map(p => p.x)), top = Math.min(...points.map(p => p.y));
                 box = { left, top, width: Math.max(...points.map(p => p.x)) - left, height: Math.max(...points.map(p => p.y)) - top };
             }
-            else
-                box = node.getBoundingClientRect();
-            overlay(`pointer-events:none!important;border:2px ${drag ? "dashed" : "solid"} #245aa5!important;background:${drag ? "rgba(36,90,165,.08)" : "transparent"}!important;left:${box.left}px!important;top:${box.top}px!important;width:${Math.max(box.width, 2)}px!important;height:${Math.max(box.height, 2)}px!important;`);
+            else {
+                domRect = node.getBoundingClientRect();
+                box = domRect;
+            }
+            acquireOverlay(boxPool, boxCount++, `pointer-events:none!important;border:2px ${drag ? "dashed" : "solid"} #245aa5!important;background:${drag ? "rgba(36,90,165,.08)" : "transparent"}!important;left:${box.left}px!important;top:${box.top}px!important;width:${Math.max(box.width, 2)}px!important;height:${Math.max(box.height, 2)}px!important;`);
             if (ids.length === 1 && !drag) {
                 const coordinateScale = Number(node.dataset.sdkPptCoordinateScale ?? 1);
                 const original = resolvePresentationGeometry(host.session, id), style = frame.defaultView!.getComputedStyle(node), auto = node.getAttribute("data-sdk-text-auto-fit") === "shape", width = parseFloat(style.width) * .75 / coordinateScale, height = parseFloat(style.height) * .75 / coordinateScale;
-                const g = auto ? { ...original, width: Math.abs(width - original.width) * coordinateScale > .02 ? width : original.width, height: Math.abs(height - original.height) * coordinateScale > .02 ? height : original.height } : original, m = matrix(node, coordinateScale);
-                for (const [kind, x, y] of [["resize", g.width, g.height], ["rotate", g.width / 2, -24 / coordinateScale]] as const) {
-                    const p = point(frame, x, y, m), handle = overlay(`pointer-events:auto!important;cursor:${kind === "resize" ? "nwse-resize" : "grab"}!important;left:${p.x - 5}px!important;top:${p.y - 5}px!important;width:10px!important;height:10px!important;background:white!important;border:2px solid #245aa5!important;border-radius:${kind === "rotate" ? "50%" : "0"}!important;`);
+                const geom = auto ? { ...original, width: Math.abs(width - original.width) * coordinateScale > .02 ? width : original.width, height: Math.abs(height - original.height) * coordinateScale > .02 ? height : original.height } : original;
+                const m = measureMatrix(node, coordinateScale, domRect ?? node.getBoundingClientRect());
+                for (const [kind, x, y] of [["resize", geom.width, geom.height], ["rotate", geom.width / 2, -24 / coordinateScale]] as const) {
+                    const p = point(frame, x, y, m), handle = acquireOverlay(handlePool, handleCount++, `pointer-events:auto!important;cursor:${kind === "resize" ? "nwse-resize" : "grab"}!important;left:${p.x - 5}px!important;top:${p.y - 5}px!important;width:10px!important;height:10px!important;background:white!important;border:2px solid #245aa5!important;border-radius:${kind === "rotate" ? "50%" : "0"}!important;`);
                     handle.dataset.sdkPptHandle = kind;
                     handle.dataset.sdkPptObject = id;
                     handle.setAttribute("role", "button");
@@ -102,8 +177,31 @@ export function bindObjectGestures(frame: Document, host: ObjectGestureHost): Ob
                 }
             }
         }
+        for (let i = boxCount; i < boxPool.length; i++)
+            boxPool[i]!.style.display = "none";
+        for (let i = handleCount; i < handlePool.length; i++)
+            handlePool[i]!.style.display = "none";
+    };
+    const schedulePaint = (): void => {
+        if (disposed || paintRaf !== undefined) return;
+        const view = frame.defaultView;
+        if (view?.requestAnimationFrame) {
+            paintRaf = view.requestAnimationFrame(() => {
+                paintRaf = undefined;
+                paint();
+            });
+        } else {
+            paint();
+        }
+    };
+    const clearScheduledPaint = (): void => {
+        if (paintRaf !== undefined) {
+            frame.defaultView?.cancelAnimationFrame(paintRaf);
+            paintRaf = undefined;
+        }
     };
     const cancel = (): void => {
+        clearScheduledPaint();
         const previous = drag;
         drag = undefined;
         if (previous)
@@ -191,7 +289,7 @@ export function bindObjectGestures(frame: Document, host: ObjectGestureHost): Ob
             drag.next.set(item.id, next);
         }
         event.preventDefault();
-        paint();
+        schedulePaint();
     };
     const end = (event: PointerEvent): void => {
         if (!drag || event.pointerId !== drag.pointerId)
@@ -227,8 +325,24 @@ export function bindObjectGestures(frame: Document, host: ObjectGestureHost): Ob
     frame.addEventListener("lostpointercapture", event => { if (drag?.pointerId === event.pointerId)
         cancel(); }, { signal: controller.signal });
     frame.defaultView!.addEventListener("blur", cancel, { signal: controller.signal });
-    frame.defaultView!.addEventListener("resize", paint, { signal: controller.signal });
-    frame.addEventListener("scroll", paint, { signal: controller.signal });
-    return { paint, cancel, dispose() { if (disposed)
-            return; disposed = true; drag = undefined; controller.abort(); remove(); } };
+    frame.defaultView!.addEventListener("resize", () => { cachedMatrix = undefined; schedulePaint(); }, { signal: controller.signal });
+    frame.addEventListener("scroll", schedulePaint, { signal: controller.signal, passive: true });
+    return {
+        setSource(nextSource) {
+            currentSource = nextSource;
+            cachedMatrix = undefined;
+        },
+        paint,
+        cancel,
+        dispose() {
+            if (disposed)
+                return;
+            disposed = true;
+            clearScheduledPaint();
+            cachedMatrix = undefined;
+            drag = undefined;
+            controller.abort();
+            removeAll();
+        },
+    };
 }

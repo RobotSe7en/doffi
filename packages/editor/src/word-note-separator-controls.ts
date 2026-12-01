@@ -1,4 +1,5 @@
 import type { DocumentEditingSession, DocumentOperation } from "@doffi/core";
+import { getDocumentRootId } from "./word-dialog-kit.js";
 export function wordNoteSeparatorControls(
   panel: HTMLElement,
   session: DocumentEditingSession,
@@ -52,13 +53,10 @@ export function wordNoteSeparatorControls(
   type.addEventListener("change", load);
   load();
   const set = (content?: string): void => {
-    const root = new DOMParser()
-      .parseFromString(session.snapshot().html, "text/html")
-      .querySelector<HTMLElement>('[data-office-kind="document"]')!.dataset.nodeId!;
     apply([
       {
         op: "setWordNoteSeparator",
-        nodeId: root,
+        nodeId: getDocumentRootId(session),
         kind: kind.value as "footnote" | "endnote",
         type: type.value as "separator" | "continuationSeparator" | "continuationNotice",
         ...(content !== undefined ? { text: content } : {}),

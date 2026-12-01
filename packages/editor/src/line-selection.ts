@@ -12,10 +12,18 @@ export function bindWordLineSelection(frame: Document, root: HTMLElement, option
   const cursorStyle = frame.createElement('style'); cursorStyle.textContent = `html[data-doffi-line-cursor],html[data-doffi-line-cursor] *{cursor:${selectionCursor}!important}`; frame.head.append(cursorStyle);
   const clearCursor = (): void => { frame.documentElement.removeAttribute('data-doffi-line-cursor'); };
   frame.documentElement.addEventListener('mouseleave', clearCursor, { signal: options.signal });
-  let dragging: Range | undefined, dragUnit: 'line' | 'paragraph' | 'document' = 'line', anchorBlock: HTMLElement | undefined, pressed = false, scheduled: number | undefined, latest: { x: number; y: number } | undefined;
-  function margin(x: number, y: number, extending = false): number | undefined {
+  let dragging: Range | undefined, dragUnit: 'line' | 'paragraph' | 'document' = 'line', anchorBlock: HTMLElement | undefined, pressed = false, scheduled: number | undefined, hoverScheduled: number | undefined, latest: { x: number; y: number } | undefined, hoverPoint: { x: number; y: number } | undefined, cursorActive = false;
+  let cachedRootRect: DOMRect | undefined;
+  const invalidateRect = (): void => { cachedRootRect = undefined; };
+  frame.defaultView?.addEventListener('scroll', invalidateRect, { signal: options.signal, passive: true });
+  frame.defaultView?.addEventListener('resize', invalidateRect, { signal: options.signal, passive: true });
+  function rootRect(fresh = false): DOMRect {
+    if (fresh || !cachedRootRect) cachedRootRect = root.getBoundingClientRect();
+    return cachedRootRect;
+  }
+  function margin(x: number, y: number, extending = false, fresh = false): number | undefined {
     if (!options.enabled()) return;
-    const box = root.getBoundingClientRect(), report = options.layout(), page = report?.layout === 'pages' ? report.pages.find(page => y >= box.top + page.rect.y * 4 / 3 && y < box.top + (page.rect.y + page.rect.height) * 4 / 3) : undefined;
+    const box = rootRect(fresh), report = options.layout(), page = report?.layout === 'pages' ? report.pages.find(page => y >= box.top + page.rect.y * 4 / 3 && y < box.top + (page.rect.y + page.rect.height) * 4 / 3) : undefined;
     if (report?.layout === 'pages' && (!page || page.blank)) return;
     const setup = page?.setup ?? options.setup(), left = box.left + (page?.rect.x ?? 0) * 4 / 3, content = left + setup.margins.left * 4 / 3;
     if (!extending && (x < left || x >= content - 3)) return;
@@ -41,7 +49,7 @@ export function bindWordLineSelection(frame: Document, root: HTMLElement, option
     return best;
   }
   function line(x: number, y: number, extending = false): { range: Range; block: HTMLElement } | undefined {
-    const content = margin(x, y, extending); if (content === undefined) return;
+    const content = margin(x, y, extending, true); if (content === undefined) return;
     const block = blockAtY(content, y);
     if (!block) return;
     const all = frame.createRange(); all.selectNodeContents(block);
@@ -105,15 +113,26 @@ export function bindWordLineSelection(frame: Document, root: HTMLElement, option
     else range.setEnd(selected.range.endContainer, selected.range.endOffset);
     select(range);
   }
+  const updateHoverCursor = (): void => {
+    hoverScheduled = undefined;
+    if (!hoverPoint) return;
+    const inside = margin(hoverPoint.x, hoverPoint.y, false, true) !== undefined;
+    if (inside !== cursorActive) {
+      cursorActive = inside;
+      frame.documentElement.toggleAttribute('data-doffi-line-cursor', inside);
+    }
+  };
   frame.addEventListener('mousemove', event => {
-    const inside = margin(event.clientX, event.clientY) !== undefined;
-    frame.documentElement.toggleAttribute('data-doffi-line-cursor', inside);
+    hoverPoint = { x: event.clientX, y: event.clientY };
+    if (hoverScheduled === undefined) {
+      hoverScheduled = frame.defaultView!.requestAnimationFrame(updateHoverCursor);
+    }
     if (!dragging || !pressed || !event.buttons) return;
     event.preventDefault(); latest = { x: event.clientX, y: event.clientY };
     if (scheduled === undefined) scheduled = frame.defaultView!.requestAnimationFrame(() => { scheduled = undefined; extend(); });
   }, { signal: options.signal });
   frame.addEventListener('mouseup', () => { extend(); if (pressed) options.changed(); pressed = false; dragging = undefined; anchorBlock = undefined; dragUnit = 'line'; latest = undefined; }, { signal: options.signal });
-  frame.addEventListener('dblclick', event => { if (margin(event.clientX, event.clientY) !== undefined) event.preventDefault(); }, { signal: options.signal });
-  frame.addEventListener('click', event => { if (line(event.clientX, event.clientY)) event.preventDefault(); }, { signal: options.signal });
-  options.signal.addEventListener('abort', () => { clearCursor(); cursorStyle.remove(); if (scheduled !== undefined) frame.defaultView!.cancelAnimationFrame(scheduled); }, { once: true });
+  frame.addEventListener('dblclick', event => { if (margin(event.clientX, event.clientY, false, true) !== undefined) event.preventDefault(); }, { signal: options.signal });
+  frame.addEventListener('click', event => { if (margin(event.clientX, event.clientY, false, true) !== undefined && line(event.clientX, event.clientY)) event.preventDefault(); }, { signal: options.signal });
+  options.signal.addEventListener('abort', () => { clearCursor(); cursorActive = false; cursorStyle.remove(); if (scheduled !== undefined) frame.defaultView!.cancelAnimationFrame(scheduled); if (hoverScheduled !== undefined) frame.defaultView!.cancelAnimationFrame(hoverScheduled); }, { once: true });
 }

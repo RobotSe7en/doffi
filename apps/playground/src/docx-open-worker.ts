@@ -1,5 +1,6 @@
 import { DocumentError } from "@doffi/core";
 import { importDocx, importPptx } from "@doffi/office";
+import { toOwnedTransferBytes } from "./byte-transfer.js";
 import type { OfficeOpenRequest, OfficeOpenResponse } from "./open-docx.js";
 
 const scope = globalThis as unknown as {
@@ -14,12 +15,13 @@ scope.onmessage = (event) => {
       kind === "docx"
         ? importDocx(bytes, { documentId })
         : importPptx(bytes, { documentId, mode: "compatible" });
+    const seen = new Set<ArrayBuffer>();
     const entries = [...files].map(
-      ([path, value]) => [path, new Uint8Array(value)] as [string, Uint8Array<ArrayBuffer>],
+      ([path, value]) => [path, toOwnedTransferBytes(value, seen)] as [string, Uint8Array<ArrayBuffer>],
     );
     scope.postMessage(
       { taskId, ok: true, files: entries },
-      entries.map(([, value]) => value.buffer),
+      [...seen],
     );
   } catch (reason) {
     const error =

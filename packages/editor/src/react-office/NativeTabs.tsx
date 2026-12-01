@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
-import type { ReactElement, ReactNode } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
+import type { NamedExoticComponent, ReactElement, ReactNode } from "react";
 import type { DocumentTextCommand, EditorCommandState, TextFormatState, WordPageZoomMode } from "../index.js";
-import type { OfficeActions } from "./OfficeRibbon.js";
+import type { OfficeActions } from "./ribbon-types.js";
+import { WordRotateMenu, WordWrapMenu } from "./ribbon-menus.js";
 import { Group, Tool } from "./ribbon-controls.js";
 import type { Glyph } from "./ribbon-controls.js";
 import { OfficeColorMenu, OfficeMenu } from "./OfficeMenu.js";
@@ -222,7 +223,7 @@ const excel: Readonly<Record<string, readonly Section[]>> = {
   自动化: [["Office 脚本", ["新脚本", "file"], ["查看脚本", "file"], gallery(["取消隐藏所有行和列", "冻结所选内容", "从所选内容中创建子表", "空行计数"])]] ,
 };
 
-export function NativeOfficeTabs({ kind, tab, commands, actions, canFormat, busy, format, onCommand, onTextCommand, onLayout, onZoom, paragraph, borders, layout, zoom, enableWorkbookZoom, pageZoomMode, onPageZoomMode, draftMode, onDraftMode, focusMode, onFocusMode, showGridlines, onToggleGridlines, immersiveReader, onToggleImmersiveReader, splitWindow, onToggleSplitWindow }: {
+export interface NativeOfficeTabsProps {
   kind: "document" | "presentation" | "workbook"; tab: string; commands: readonly EditorCommandState[]; actions: OfficeActions; canFormat: boolean; busy: boolean;
   format?: TextFormatState | undefined;
   onCommand(id: string): void; onTextCommand(command: DocumentTextCommand): void | Promise<void>; onLayout(value: "pages" | "continuous"): void; onZoom(value: number): void;
@@ -234,9 +235,11 @@ export function NativeOfficeTabs({ kind, tab, commands, actions, canFormat, busy
   showGridlines?: boolean | undefined; onToggleGridlines?: (() => void) | undefined;
   immersiveReader?: boolean | undefined; onToggleImmersiveReader?: (() => void) | undefined;
   splitWindow?: boolean | undefined; onToggleSplitWindow?: (() => void) | undefined;
-}): ReactElement {
+}
+
+export const NativeOfficeTabs: NamedExoticComponent<NativeOfficeTabsProps> = memo(function NativeOfficeTabs({ kind, tab, commands, actions, canFormat, busy, format, onCommand, onTextCommand, onLayout, onZoom, paragraph, borders, layout, zoom, enableWorkbookZoom, pageZoomMode, onPageZoomMode, draftMode, onDraftMode, focusMode, onFocusMode, showGridlines, onToggleGridlines, immersiveReader, onToggleImmersiveReader, splitWindow, onToggleSplitWindow }: NativeOfficeTabsProps): ReactElement {
   const [tableHover, setTableHover] = useState<readonly [number, number]>([0, 0]);
-  const states = new Map(commands.map(command => [command.id, command]));
+  const states = useMemo(() => new Map(commands.map(command => [command.id, command])), [commands]);
   const invoke = (key: string): (() => void) | undefined => {
     if (key.startsWith("w:")) return canFormat || kind === "document" && !busy && ["w:find", "w:goTo", "w:outline", "w:wordCount", "w:protection"].includes(key) ? () => onTextCommand({ type: "word", action: key.slice(2) } as DocumentTextCommand) : undefined;
     if (key === "view:pages" || key === "view:continuous") return !busy ? () => { onDraftMode?.(false); onLayout(key.slice(5) as "pages" | "continuous"); } : undefined;
@@ -400,29 +403,8 @@ export function NativeOfficeTabs({ kind, tab, commands, actions, canFormat, busy
         ))}
       </>}
     </OfficeMenu>;
-    if (command === "wordWrapMenu") return <OfficeMenu key={key} label={label} icon={<Icon name={icon} size={32} />} large disabled={!canFormat}>
-      {close => <>
-        <button role="menuitem" type="button" onClick={() => { onTextCommand({ type: "word", action: "setDrawingWrap", mode: "inline" }); close(); }}>嵌入型</button>
-        <button role="menuitem" type="button" onClick={() => { onTextCommand({ type: "word", action: "setDrawingWrap", mode: "floating", wrap: "square", behindText: false }); close(); }}>四周型环绕</button>
-        <button role="menuitem" type="button" onClick={() => { onTextCommand({ type: "word", action: "setDrawingWrap", mode: "floating", wrap: "tight", behindText: false }); close(); }}>紧密型环绕</button>
-        <button role="menuitem" type="button" onClick={() => { onTextCommand({ type: "word", action: "setDrawingWrap", mode: "floating", wrap: "through", behindText: false }); close(); }}>穿越型环绕</button>
-        <button role="menuitem" type="button" onClick={() => { onTextCommand({ type: "word", action: "setDrawingWrap", mode: "floating", wrap: "topAndBottom", behindText: false }); close(); }}>上下型环绕</button>
-        <button role="menuitem" type="button" onClick={() => { onTextCommand({ type: "word", action: "setDrawingWrap", mode: "floating", wrap: "none", behindText: true }); close(); }}>衬于文字下方</button>
-        <button role="menuitem" type="button" onClick={() => { onTextCommand({ type: "word", action: "setDrawingWrap", mode: "floating", wrap: "none", behindText: false }); close(); }}>浮于文字上方</button>
-        <div className="office-menu-divider" />
-        <button role="menuitem" type="button" onClick={() => { onTextCommand({ type: "word", action: "drawingSettings" }); close(); }}>其他布局选项…</button>
-      </>}
-    </OfficeMenu>;
-    if (command === "wordRotateMenu") return <OfficeMenu key={key} label={label} icon={<Icon name={icon} size={17} />} disabled={!canFormat}>
-      {close => <>
-        <button role="menuitem" type="button" onClick={() => { onTextCommand({ type: "word", action: "transformDrawing", mode: "rotateRight" }); close(); }}>向右旋转 90°</button>
-        <button role="menuitem" type="button" onClick={() => { onTextCommand({ type: "word", action: "transformDrawing", mode: "rotateLeft" }); close(); }}>向左旋转 90°</button>
-        <button role="menuitem" type="button" onClick={() => { onTextCommand({ type: "word", action: "transformDrawing", mode: "flipV" }); close(); }}>垂直翻转</button>
-        <button role="menuitem" type="button" onClick={() => { onTextCommand({ type: "word", action: "transformDrawing", mode: "flipH" }); close(); }}>水平翻转</button>
-        <div className="office-menu-divider" />
-        <button role="menuitem" type="button" onClick={() => { onTextCommand({ type: "word", action: "drawingSettings" }); close(); }}>其他旋转选项…</button>
-      </>}
-    </OfficeMenu>;
+    if (command === "wordWrapMenu") return <WordWrapMenu key={key} label={label} icon={icon} large disabled={!canFormat} onWordCommand={onTextCommand} />;
+    if (command === "wordRotateMenu") return <WordRotateMenu key={key} label={label} icon={icon} disabled={!canFormat} onWordCommand={onTextCommand} />;
     if (command === "wordBibStyleMenu") return <OfficeMenu key={key} label={label} icon={<Icon name={icon} size={17} />} disabled={!canFormat}>
       {close => <>{([
         ["APA", "APA (第 7 版)"],
@@ -627,4 +609,4 @@ export function NativeOfficeTabs({ kind, tab, commands, actions, canFormat, busy
   })}</Group>)}{tab === "审阅" && actions.objectSelection && <Group title="选择"><OfficeMenu label="选择" icon={<Icon name="cursor" size={32} />} large disabled={busy}>
     {close => <>{[["textSelection", "文字选择"], ["objectSelection", "对象选择"], ["regionSelection", "矩形框选"]].map(([id, label]) => <button role="menuitem" key={id} disabled={!invoke(id!)} onClick={() => { invoke(id!)?.(); close(); }}>{label}</button>)}</>}
   </OfficeMenu></Group>}</>;
-}
+});

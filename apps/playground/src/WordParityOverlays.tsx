@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactElement } from "react";
-import { compareWordDocuments, openDocument } from "@doffi/core";
-import type { ContentDocumentModel, DocumentSnapshot } from "@doffi/core";
-import { importDocx } from "@doffi/office";
+import { compareWordDocuments, createOpaqueId, openDocument } from "@doffi/core";
+import type { ContentDocumentModel, DocumentSession, DocumentSnapshot } from "@doffi/core";
+import { DEFAULT_MAX_ZIP_BYTES } from "@doffi/office";
 import { mountDocumentPreview } from "@doffi/editor";
 import { OfficeDialog } from "@doffi/editor/react";
+import { importOfficeInWorker } from "./open-docx.js";
 import { wordWebFonts } from "./word-web-fonts.js";
 
 /** Print a measured Word/PPT print projection through the native browser print dialog. */
@@ -39,13 +40,19 @@ export function printHtmlDocument(printDoc: Document): void {
   }, 80);
 }
 
+function snapshotHtml(snapshot: DocumentSnapshot | undefined): string {
+  return snapshot && "html" in snapshot ? snapshot.html : "";
+}
+
 /** Immersive Reader overlay matching Word's Column Width, Page Color, Text Spacing, and Line Focus. */
 export function ImmersiveReaderOverlay({
+  session,
   snapshot,
   title,
   onClose,
 }: {
-  snapshot: DocumentSnapshot;
+  session?: DocumentSession;
+  snapshot?: DocumentSnapshot;
   title: string;
   onClose(): void;
 }): ReactElement {
@@ -54,6 +61,19 @@ export function ImmersiveReaderOverlay({
   const [spacing, setSpacing] = useState<number>(1.85);
   const [focusLines, setFocusLines] = useState<0 | 1 | 3 | 5>(0);
   const [focusIndex, setFocusIndex] = useState(0);
+  const [sessionHtml, setSessionHtml] = useState<string>(() =>
+    session ? snapshotHtml(session.snapshot()) : snapshotHtml(snapshot),
+  );
+
+  useEffect(() => {
+    if (!session) return;
+    setSessionHtml(snapshotHtml(session.snapshot()));
+    return session.subscribe((event) => {
+      if (event.type !== "error") {
+        setSessionHtml(snapshotHtml(session.snapshot()));
+      }
+    });
+  }, [session]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -70,14 +90,17 @@ export function ImmersiveReaderOverlay({
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose, focusLines]);
 
-  const html = "html" in snapshot ? snapshot.html : "";
-  const parsed = new DOMParser().parseFromString(html, "text/html");
-  const main =
-    parsed.querySelector('[data-office-story="main"]') ??
-    parsed.querySelector('[data-office-kind="document"]');
-  const blocks = [...(main?.querySelectorAll("p,h1,h2,h3,h4,h5,h6,li") ?? [])]
-    .map((el) => ({ tag: el.tagName.toLowerCase(), text: el.textContent?.trim() ?? "" }))
-    .filter((b) => b.text.length > 0);
+  const html = session ? sessionHtml : snapshotHtml(snapshot);
+  const blocks = useMemo(() => {
+    if (!html) return [];
+    const parsed = new DOMParser().parseFromString(html, "text/html");
+    const main =
+      parsed.querySelector('[data-office-story="main"]') ??
+      parsed.querySelector('[data-office-kind="document"]');
+    return [...(main?.querySelectorAll("p,h1,h2,h3,h4,h5,h6,li") ?? [])]
+      .map((el) => ({ tag: el.tagName.toLowerCase(), text: el.textContent?.trim() ?? "" }))
+      .filter((b) => b.text.length > 0);
+  }, [html]);
 
   const clampedFocus = blocks.length ? Math.min(focusIndex, blocks.length - 1) : 0;
   const maxWidth = width === "narrow" ? 540 : width === "moderate" ? 720 : 940;
@@ -193,20 +216,46 @@ export function SplitDocumentPane({
   revision,
   onClose,
 }: {
-  model: ContentDocumentModel;
-  revision: number;
+  model: ContentDocumentModel | DocumentSession;
+  revision?: number;
   onClose(): void;
 }): ReactElement {
   const hostRef = useRef<HTMLDivElement>(null);
+  const previewRef = useRef<{ update(next: ContentDocumentModel): void; dispose(): void } | undefined>(undefined);
+  const mountedRevisionRef = useRef<number | undefined>(undefined);
+
   useEffect(() => {
     const el = hostRef.current;
     if (!el) return;
-    const preview = mountDocumentPreview(el, model, {
+    const preview = mountDocumentPreview(el, model as ContentDocumentModel, {
       title: "拆分窗口对照视图",
       layout: "pages",
       wordWebFonts,
     });
-    return () => preview.dispose();
+    previewRef.current = preview;
+    mountedRevisionRef.current = model.snapshot().manifest.revision;
+    const unsubscribe =
+      "subscribe" in model && typeof model.subscribe === "function"
+        ? model.subscribe((event) => {
+            if (event.type !== "error") {
+              mountedRevisionRef.current = model.snapshot().manifest.revision;
+              preview.update(model);
+            }
+          })
+        : undefined;
+    return () => {
+      unsubscribe?.();
+      if (previewRef.current === preview) {
+        previewRef.current = undefined;
+      }
+      preview.dispose();
+    };
+  }, [model]);
+
+  useEffect(() => {
+    if (revision === undefined || mountedRevisionRef.current === revision) return;
+    mountedRevisionRef.current = revision;
+    previewRef.current?.update(model);
   }, [model, revision]);
 
   return (
@@ -259,19 +308,42 @@ export function WordCompareDialog({
   const [author, setAuthor] = useState("文档比较");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const abortRef = useRef<AbortController | undefined>(undefined);
+
+  useEffect(
+    () => () => {
+      abortRef.current?.abort();
+      abortRef.current = undefined;
+    },
+    [],
+  );
 
   async function runCompare(): Promise<void> {
     if (!file) {
       setError("请选择要比较的修订版 DOCX 文件。");
       return;
     }
+    if (file.size > DEFAULT_MAX_ZIP_BYTES) {
+      setError("修订版 DOCX 超过 64 MiB，无法比较。");
+      return;
+    }
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     setBusy(true);
     setError("");
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
-      const revised = openDocument(importDocx(bytes, { documentId: "compare-revised" }), {
-        kind: "document",
-      });
+      if (controller.signal.aborted) return;
+      const pkg = await importOfficeInWorker(
+        bytes,
+        "docx",
+        createOpaqueId(),
+        "compare-revised",
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
+      const revised = openDocument(pkg, { kind: "document" });
       const diffPkg = compareWordDocuments(currentModel, revised, {
         title: `${currentName} vs ${file.name}`,
         author: author.trim() || "文档比较",
@@ -280,9 +352,14 @@ export function WordCompareDialog({
       onResult(resultModel, `比较结果 · ${currentName} ↔ ${file.name}`);
       onClose();
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "文档比较失败。");
+      if (!controller.signal.aborted) {
+        setError(reason instanceof Error ? reason.message : "文档比较失败。");
+      }
     } finally {
-      setBusy(false);
+      if (abortRef.current === controller) {
+        abortRef.current = undefined;
+        setBusy(false);
+      }
     }
   }
 

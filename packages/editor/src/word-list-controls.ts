@@ -7,6 +7,7 @@ import type {
 } from "@doffi/core";
 import { wordImageResource } from "./word-image-resource.js";
 import { createWordDockedPane, replaceSameSideDock } from "./word-pane-chrome.js";
+import { getDocumentRootId } from "./word-dialog-kit.js";
 
 const BUILTIN_PIC_BULLETS: readonly (readonly [string, string, (ctx: CanvasRenderingContext2D) => void])[] = [
   [
@@ -410,15 +411,12 @@ export function createWordListControls(
           if (legalNumbering.checked) nextLevel.isLgl = true;
           else delete nextLevel.isLgl;
           levels[selectedLevel] = nextLevel;
-          const root = new DOMParser()
-            .parseFromString(session.snapshot().html, "text/html")
-            .querySelector<HTMLElement>('[data-office-kind="document"]')!;
           apply(
             numberingId,
             [
               {
                 op: "setWordNumbering",
-                nodeId: root.dataset.nodeId!,
+                nodeId: getDocumentRootId(session),
                 numberingId,
                 ...(original ? { copyFromNumberingId: original } : {}),
                 levels,

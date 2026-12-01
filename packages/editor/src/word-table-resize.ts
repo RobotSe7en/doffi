@@ -1,12 +1,9 @@
 import { DocumentError } from "@doffi/core";
 import type { DocumentEditingSession } from "@doffi/core";
 import { getWordRowHeightInset } from "@doffi/render";
-interface TableCell {
-  row: number;
-  column: number;
-  rows: number;
-  columns: number;
-}
+import { buildWordTableGrid } from "./table-grid.js";
+import type { WordTableGrid } from "./table-grid.js";
+
 /** Guides live outside the input root. One completed gesture commits one typed
  * table edit, with the same tracking, conflicts and undo as the property panel. */
 export function bindWordTableResize(
@@ -20,55 +17,55 @@ export function bindWordTableResize(
     guides: HTMLButtonElement[] = [];
   let active: HTMLElement | undefined,
     dragging = false;
+  let cachedGrid: { revision: number; tableId: string; grid: WordTableGrid } | undefined;
   const clear = (): void => {
     for (const guide of guides.splice(0)) guide.remove();
     active = undefined;
   };
   signal.addEventListener("abort", clear, { once: true });
+  function getTableGrid(tableId: string, revision: number): WordTableGrid | undefined {
+    if (cachedGrid && cachedGrid.revision === revision && cachedGrid.tableId === tableId) {
+      return cachedGrid.grid;
+    }
+    const grid = buildWordTableGrid(session, tableId);
+    if (grid) cachedGrid = { revision, tableId, grid };
+    return grid;
+  }
   function show(cell: HTMLElement): void {
     clear();
     active = cell;
     const table = cell.closest<HTMLTableElement>("table"),
-      info = session
-        .snapshot()
-        .metadata.word?.tables.find((item) => item.nodeId === table?.dataset.nodeId);
+      snapshot = session.snapshot(),
+      info = snapshot.metadata.word?.tables.find((item) => item.nodeId === table?.dataset.nodeId);
     if (!table || !info) return;
-    const source = session.getNode(info.nodeId)!,
-      rows = source.childNodeIds.flatMap((id) => {
-        const node = session.getNode(id)!;
-        return node.tagName === "tr"
-          ? [id]
-          : node.childNodeIds.filter((id) => session.getNode(id)!.tagName === "tr");
-      }),
-      occupied: string[][] = Array.from({ length: rows.length }, () => []),
-      cells = new Map<string, TableCell>();
-    for (const [row, rowId] of rows.entries())
-      for (const id of session.getNode(rowId)!.childNodeIds) {
-        const node = session.getNode(id)!;
-        if (!["td", "th"].includes(node.tagName)) continue;
-        let column = 0;
-        while (occupied[row]![column]) column++;
-        const height = Number(node.attributes.rowspan ?? 1) || rows.length - row,
-          width = Number(node.attributes.colspan ?? 1);
-        cells.set(id, { row, column, rows: height, columns: width });
-        for (let y = row; y < row + height; y++)
-          for (let x = column; x < column + width; x++) occupied[y]![x] = id;
-      }
-    const selection = cells.get(cell.dataset.nodeId!);
-    if (!selection) return;
+    const tableGrid = getTableGrid(info.nodeId, snapshot.manifest.revision);
+    const selection = tableGrid?.cells.get(cell.dataset.nodeId!);
+    if (!tableGrid || !selection) return;
     const rect = cell.getBoundingClientRect(),
       grid = [...info.grid],
       column = selection.column + selection.columns - 1,
       row = selection.row + selection.rows - 1,
-      ratio = grid.reduce((a, b) => a + b, 0) / table.getBoundingClientRect().width,
       bidi = table.dataset.sdkWordTableBidi === "true";
-    const heights = rows.map((id) => {
-      const element = root.querySelector<HTMLTableRowElement>(
-        '[data-node-id="' + view.CSS.escape(id) + '"]',
+    // Measure table width and row height lazily only when an actual drag or key resize starts,
+    // avoiding O(rows) querySelector + getBoundingClientRect layout thrashing on cell hover.
+    const measureRatio = (): number =>
+      grid.reduce((a, b) => a + b, 0) / Math.max(1, table.getBoundingClientRect().width);
+    const measureRowHeight = (): number => {
+      const rowId = tableGrid.rowIds[row];
+      const element = rowId
+        ? root.querySelector<HTMLTableRowElement>('[data-node-id="' + view.CSS.escape(rowId) + '"]')
+        : null;
+      return Math.max(
+        1,
+        element ? element.getBoundingClientRect().height * 0.75 - getWordRowHeightInset(element) : 20,
       );
-      return Math.max(1, element ? element.getBoundingClientRect().height * 0.75 - getWordRowHeightInset(element) : 20);
-    });
-    const commit = (axis: "column" | "row", delta: number, baseRevision: number): void => {
+    };
+    const commit = (
+      axis: "column" | "row",
+      delta: number,
+      baseRevision: number,
+      initialRowHeight?: number,
+    ): void => {
       if (Math.abs(delta) < 0.01) return;
       try {
         const snapshot = session.snapshot();
@@ -78,14 +75,14 @@ export function bindWordTableResize(
         const change =
           axis === "column"
             ? { kind: "resize" as const, grid: [...grid] }
-            : { kind: "resize" as const, rowIndex: row, rowHeight: heights[row]! };
+            : { kind: "resize" as const, rowIndex: row, rowHeight: initialRowHeight ?? measureRowHeight() };
         if ("grid" in change) {
           const minimum = Math.min(6, grid[column]!, grid[column + 1] ?? 6),
             maximum = column + 1 < grid.length ? grid[column + 1]! - minimum : Infinity,
             amount = Math.max(minimum - grid[column]!, Math.min(maximum, delta));
           change.grid[column]! += amount;
           if (column + 1 < grid.length) change.grid[column + 1]! -= amount;
-        } else change.rowHeight = Math.max(1, heights[row]! + delta);
+        } else change.rowHeight = Math.max(1, change.rowHeight + delta);
         session.commit(
           session.prepare({
             protocolVersion: 1,
@@ -137,12 +134,14 @@ export function bindWordTableResize(
           guide.setPointerCapture(event.pointerId);
           const start = axis === "column" ? event.clientX : event.clientY,
             baseRevision = session.snapshot().manifest.revision;
+          const ratio = axis === "column" ? measureRatio() : 0.75;
+          const initialRowHeight = axis === "row" ? measureRowHeight() : undefined;
           let delta = 0;
           const property = axis === "column" ? "left" : "top",
             initial = parseFloat(guide.style[property]);
           const move = (next: PointerEvent): void => {
             const distance = (axis === "column" ? next.clientX : next.clientY) - start;
-            delta = Math.round(distance * (axis === "column" ? ratio : 0.75) * 4) / 4;
+            delta = Math.round(distance * ratio * 4) / 4;
             guide.style[property] = initial + distance + "px";
           };
           const end = (): void => {
@@ -152,7 +151,7 @@ export function bindWordTableResize(
             guide.removeEventListener("keydown", escape);
             dragging = false;
             guide.style[property] = initial + "px";
-            commit(axis, delta, baseRevision);
+            commit(axis, delta, baseRevision, initialRowHeight);
           };
           const cancel = (): void => {
             delta = 0;

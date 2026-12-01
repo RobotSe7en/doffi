@@ -1,33 +1,8 @@
 import { DocumentError, type DocumentEditingSession, type DocumentOperation } from "@doffi/core";
+import { locateWordCellGrid } from "./table-grid.js";
+import { commitWordOperations } from "./word-dialog-kit.js";
 
 export type WordTableToolMode = "off" | "draw" | "erase";
-
-function locateCellGrid(
-  session: DocumentEditingSession,
-  tableId: string,
-  cellId: string,
-): { row: number; column: number; rows: number; columns: number } | undefined {
-  const table = session.getNode(tableId);
-  if (!table) return undefined;
-  const rowIds = table.childNodeIds.flatMap((id) => {
-    const node = session.getNode(id)!;
-    return node.tagName === "tr" ? [id] : node.childNodeIds;
-  });
-  const occupied: string[][] = Array.from({ length: rowIds.length }, () => []);
-  for (let r = 0; r < rowIds.length; r++) {
-    for (const id of session.getNode(rowIds[r]!)!.childNodeIds) {
-      const cell = session.getNode(id)!;
-      let c = 0;
-      while (occupied[r]![c]) c++;
-      const rows = Number(cell.attributes.rowspan ?? 1) || rowIds.length - r;
-      const columns = Number(cell.attributes.colspan ?? 1);
-      for (let y = r; y < r + rows; y++)
-        for (let x = c; x < c + columns; x++) occupied[y]![x] = id;
-      if (id === cellId) return { row: r, column: c, rows, columns };
-    }
-  }
-  return undefined;
-}
 
 /** Interactive Word Draw Table & Border Eraser canvas modes. All geometry
  * overlays are view-only; every table edit commits through one core transaction. */
@@ -52,15 +27,7 @@ export function createWordDrawTableController(
   };
 
   const commit = (operations: DocumentOperation[]) => {
-    const snapshot = session.snapshot();
-    session.commit(
-      session.prepare({
-        protocolVersion: 1,
-        documentId: snapshot.manifest.documentId,
-        baseRevision: snapshot.manifest.revision,
-        operations,
-      }),
-    );
+    commitWordOperations(session, operations);
   };
 
   function setMode(next: WordTableToolMode): void {
@@ -174,7 +141,7 @@ export function createWordDrawTableController(
             if (state.startCell && state.startTable) {
               const tableId = state.startTable.dataset.nodeId!;
               const cellId = state.startCell.dataset.nodeId!;
-              const grid = locateCellGrid(session, tableId, cellId);
+              const grid = locateWordCellGrid(session, tableId, cellId);
               if (!grid) return;
               if (dx > 16 && dx >= dy) {
                 // Horizontal draw stroke inside a cell splits it vertically into 2 rows (Word Draw Table line)
@@ -236,8 +203,8 @@ export function createWordDrawTableController(
               endCell !== state.startCell
             ) {
               const tableId = state.startTable.dataset.nodeId!;
-              const a = locateCellGrid(session, tableId, state.startCell.dataset.nodeId!);
-              const b = locateCellGrid(session, tableId, endCell.dataset.nodeId!);
+              const a = locateWordCellGrid(session, tableId, state.startCell.dataset.nodeId!);
+              const b = locateWordCellGrid(session, tableId, endCell.dataset.nodeId!);
               if (a && b) {
                 const topRow = Math.min(a.row, b.row);
                 const leftCol = Math.min(a.column, b.column);

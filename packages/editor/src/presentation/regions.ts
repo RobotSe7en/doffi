@@ -12,6 +12,7 @@ export interface RegionHost {
     stale(value: boolean): void;
 }
 export interface PresentationRegions {
+    setSource(source: PreviewSource): void;
     paint(): void;
     cancel(): void;
     dispose(): void;
@@ -19,6 +20,7 @@ export interface PresentationRegions {
 /** All outlines are outside the source tree and leave no source or history state. */
 export function bindPresentationRegions(frame: Document, host: RegionHost): PresentationRegions {
     const controls = new AbortController(), overlays: HTMLElement[] = [];
+    let currentSource = host.source;
     let drag: {
         surface: HTMLElement;
         pointerId: number;
@@ -53,26 +55,26 @@ export function bindPresentationRegions(frame: Document, host: RegionHost): Pres
         for (const annotation of host.session.getAnnotations())
             if (annotation.status !== "needs_reanchor") {
                 // Definition views hide slide canvases; measure them again after returning.
-                if (annotation.anchor.kind === "region" && !host.source.elements.get(annotation.anchor.surfaceId)?.element.getClientRects().length)
+                if (annotation.anchor.kind === "region" && !currentSource.elements.get(annotation.anchor.surfaceId)?.element.getClientRects().length)
                     continue;
                 let changed = false;
                 if (annotation.anchor.kind === "region" && !isPresentationCommentPoint(annotation.anchor)) {
                     const id = annotation.anchor.surfaceId;
                     let key = keys.get(id);
                     if (!key) {
-                        key = host.source.layoutKey(id);
+                        key = currentSource.layoutKey(id);
                         keys.set(id, key);
                     }
                     changed = annotation.anchor.layoutKey !== key;
                 }
                 stale ||= changed;
                 if (host.focus() === annotation.annotationId)
-                    for (const rect of host.source.rectangles(annotation.anchor))
+                    for (const rect of currentSource.rectangles(annotation.anchor))
                         draw(rect, "#a15b00", changed);
             }
         const anchor = host.selected();
         if (anchor?.kind === "region")
-            for (const rect of host.source.rectangles(anchor))
+            for (const rect of currentSource.rectangles(anchor))
                 draw(rect, "#245aa5");
         if (drag) {
             const box = drag.surface.getBoundingClientRect(), r = drag.rect;
@@ -94,7 +96,7 @@ export function bindPresentationRegions(frame: Document, host: RegionHost): Pres
         if (!host.enabled() || event.button !== 0)
             return;
         const target = event.target as Element | null, surface = target?.closest<HTMLElement>('[data-office-kind="slide"][data-node-id]');
-        if (!surface || host.source.elements.get(surface.dataset.nodeId!)?.element !== surface)
+        if (!surface || currentSource.elements.get(surface.dataset.nodeId!)?.element !== surface)
             return;
         event.preventDefault();
         const box = surface.getBoundingClientRect(), x = Math.min(box.width, Math.max(0, event.clientX - box.left)) * .75, y = Math.min(box.height, Math.max(0, event.clientY - box.top)) * .75;
@@ -117,7 +119,7 @@ export function bindPresentationRegions(frame: Document, host: RegionHost): Pres
         if (old.revision !== host.session.snapshot().manifest.revision || old.rect.width < 1 || old.rect.height < 1)
             return;
         try {
-            host.select(host.source.slideRegion(old.surface.dataset.nodeId!, old.rect));
+            host.select(currentSource.slideRegion(old.surface.dataset.nodeId!, old.rect));
         }
         catch (error) {
             host.error(error);
@@ -132,14 +134,37 @@ export function bindPresentationRegions(frame: Document, host: RegionHost): Pres
         if (event.key === "Escape")
             cancel();
     }, { signal: controls.signal });
+    let paintRaf: number | undefined;
+    const schedulePaint = (): void => {
+        if (disposed || paintRaf !== undefined) return;
+        const view = frame.defaultView;
+        if (view?.requestAnimationFrame) {
+            paintRaf = view.requestAnimationFrame(() => {
+                paintRaf = undefined;
+                paint();
+            });
+        } else {
+            paint();
+        }
+    };
     frame.defaultView!.addEventListener("blur", cancel, { signal: controls.signal });
-    frame.defaultView!.addEventListener("resize", paint, { signal: controls.signal });
-    frame.addEventListener("scroll", paint, { capture: true, signal: controls.signal });
+    frame.defaultView!.addEventListener("resize", schedulePaint, { signal: controls.signal });
+    frame.addEventListener("scroll", schedulePaint, { capture: true, signal: controls.signal, passive: true });
     paint();
-    return { paint, cancel, dispose() {
+    return {
+        setSource(nextSource) {
+            currentSource = nextSource;
+        },
+        paint,
+        cancel,
+        dispose() {
             if (disposed)
                 return;
             disposed = true;
+            if (paintRaf !== undefined) {
+                frame.defaultView?.cancelAnimationFrame(paintRaf);
+                paintRaf = undefined;
+            }
             controls.abort();
             const old = drag;
             drag = undefined;
@@ -149,5 +174,6 @@ export function bindPresentationRegions(frame: Document, host: RegionHost): Pres
                 }
                 catch { /* Already released. */ }
             clear();
-        } };
+        },
+    };
 }

@@ -31,14 +31,7 @@ import { workspaceControls } from "./workspace.js";
 import { mountWorkbookWorkbench } from "./workbook/workbench.js";
 import type { WorkbookWorkbenchOptions, WorkbookWorkbenchView } from "./workbook/workbench.js";
 import type { WorkbookSessionConnection } from "./workbook/session-transport.js";
-
-function immutable<Value>(value: Value): Value {
-  if (value && typeof value === "object") {
-    for (const child of Object.values(value)) immutable(child);
-    Object.freeze(value);
-  }
-  return value;
-}
+import { immutable } from "./immutable.js";
 
 export type DocumentWorkbenchEvent =
   | { readonly type: "selectionChanged"; readonly selection: DocumentSelection | undefined }
@@ -210,6 +203,7 @@ function mountContentWorkbench(
   let textEditor: DocumentTextEditor | undefined;
   const selected = new Map<string, boolean>();
   let importControl: HTMLButtonElement | undefined;
+  let lastChoicesKey: string | undefined;
 
   function ensureActive(): void {
     if (disposed) throw new DocumentError("InvalidOperation", "The workbench has been disposed.");
@@ -327,9 +321,11 @@ function mountContentWorkbench(
       editingHost.hidden = true;
       interactionHost.hidden = false;
       delete element.dataset.editing;
+      interaction.setSuspended?.(false);
       interaction.setZoom(zoom);
       if (edit) edit.textContent = "编辑正文";
     } else {
+      interaction.setSuspended?.(true);
       textEditor = mountDocumentTextEditor(editingHost, session, {
         ...(options.onFormatStateChange
           ? { onFormatStateChange: options.onFormatStateChange }
@@ -380,40 +376,42 @@ function mountContentWorkbench(
   }
   function update(): void {
     if (disposed) return;
-    choiceController.abort();
-    choiceController = new AbortController();
-    choices.replaceChildren();
     const annotations = session
       .getAnnotations()
       .filter((annotation) => annotation.status === "open");
-    for (const id of selected.keys())
-      if (!annotations.some((annotation) => annotation.annotationId === id)) selected.delete(id);
-    for (const annotation of annotations) {
-      if (!selected.has(annotation.annotationId)) selected.set(annotation.annotationId, true);
-      const label = document.createElement("label"),
-        checkbox = document.createElement("input");
-      checkbox.type = "checkbox";
-      checkbox.checked = selected.get(annotation.annotationId)!;
-      checkbox.value = annotation.annotationId;
-      checkbox.setAttribute(
-        "aria-label",
-        "提交批注：" + (annotation.instruction ?? session.getNode(annotation.bodyNodeId!)!.text),
-      );
-      checkbox.addEventListener(
-        "change",
-        () => {
-          selected.set(annotation.annotationId, checkbox.checked);
-          updateButtons();
-        },
-        { signal: choiceController.signal },
-      );
-      label.append(
-        checkbox,
-        document.createTextNode(
-          annotation.instruction ?? session.getNode(annotation.bodyNodeId!)!.text,
-        ),
-      );
-      choices.append(label);
+    const nextChoicesKey = annotations
+      .map(
+        (annotation) =>
+          `${annotation.annotationId}\x1f${annotation.instruction ?? session.getNode(annotation.bodyNodeId!)?.text ?? ""}`,
+      )
+      .join("\x1e");
+    if (nextChoicesKey !== lastChoicesKey) {
+      lastChoicesKey = nextChoicesKey;
+      choiceController.abort();
+      choiceController = new AbortController();
+      choices.replaceChildren();
+      for (const id of selected.keys())
+        if (!annotations.some((annotation) => annotation.annotationId === id)) selected.delete(id);
+      for (const annotation of annotations) {
+        if (!selected.has(annotation.annotationId)) selected.set(annotation.annotationId, true);
+        const text = annotation.instruction ?? session.getNode(annotation.bodyNodeId!)!.text;
+        const label = document.createElement("label"),
+          checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.checked = selected.get(annotation.annotationId)!;
+        checkbox.value = annotation.annotationId;
+        checkbox.setAttribute("aria-label", "提交批注：" + text);
+        checkbox.addEventListener(
+          "change",
+          () => {
+            selected.set(annotation.annotationId, checkbox.checked);
+            updateButtons();
+          },
+          { signal: choiceController.signal },
+        );
+        label.append(checkbox, document.createTextNode(text));
+        choices.append(label);
+      }
     }
     if (activeRequest && activeRequest.baseRevision !== session.snapshot().manifest.revision)
       status.textContent = "请求已过期，可保留查看；请基于当前修订重新生成请求。";
