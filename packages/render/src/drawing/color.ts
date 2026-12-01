@@ -11,7 +11,7 @@ const colorContexts = new WeakMap<Document, CanvasRenderingContext2D>();
 
 const hex3 = /^#([0-9a-f])([0-9a-f])([0-9a-f])([0-9a-f])?$/i;
 const hex6 = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})?$/i;
-const rgbRe = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/i;
+const rgbRe = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*(\d+(?:\.\d+)?|\.\d+))?\s*\)$/i;
 
 /** Fast-path parser for canonical #rgb/#rgba/#rrggbb/#rrggbbaa and rgb()/rgba().
  * Avoids touching an HTMLCanvasElement for the vast majority of Office colors. */

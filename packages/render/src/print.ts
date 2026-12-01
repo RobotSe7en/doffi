@@ -1,6 +1,23 @@
 import { DocumentError } from "@doffi/core";
 import type { RenderedPage, RenderLimits } from "./contracts.js";
+import { extractCssSelectors, stripCssCommentsAndStrings } from "./css-selectors.js";
 import { safeStyleText } from "./preview-package.js";
+
+function readStyleText(style: HTMLStyleElement): string {
+  const hasCssom = Boolean(style.sheet && style.sheet.cssRules.length > 0);
+  return hasCssom
+    ? safeStyleText([...style.sheet!.cssRules].map((rule) => rule.cssText).join("\n"))
+    : (style.textContent ?? "");
+}
+
+function isSdkChromeStyle(style: HTMLStyleElement, rawText: string): boolean {
+  return (
+    style.hasAttribute("data-sdk-layout-style") ||
+    style.hasAttribute("data-sdk-frame-style") ||
+    style.hasAttribute("data-sdk-word-frame-font") ||
+    /\.sdk-page-group\s*\{/.test(rawText)
+  );
+}
 
 function copyHead(document: Document, output: Document): string {
   output.head.replaceWith(output.importNode(document.head, true));
@@ -11,20 +28,28 @@ function copyHead(document: Document, output: Document): string {
   // inheritance rules when moving a view into the isolated print document.
   for (const [index, style] of source.entries()) {
     const hasCssom = Boolean(style.sheet && style.sheet.cssRules.length > 0);
-    const rawText = hasCssom
-      ? safeStyleText([...style.sheet!.cssRules].map((rule) => rule.cssText).join("\n"))
-      : (style.textContent ?? "");
+    const rawText = readStyleText(style);
     if (hasCssom) target[index]!.textContent = rawText;
-    // Skip SDK pagination chrome when scanning user CSS for structural/counter selectors.
-    if (rawText && !rawText.includes(".sdk-page-group{")) cssParts.push(rawText);
+    // Skip SDK pagination/frame chrome when scanning user CSS for structural/counter selectors.
+    if (rawText && !isSdkChromeStyle(style, rawText)) cssParts.push(rawText);
   }
   return cssParts.join("\n");
+}
+
+function collectBodyStyleText(document: Document): string {
+  const parts: string[] = [];
+  for (const style of document.body.querySelectorAll("style")) {
+    const rawText = readStyleText(style);
+    if (rawText && !isSdkChromeStyle(style, rawText)) parts.push(rawText);
+  }
+  return parts.join("\n");
 }
 
 interface PrintBlockChild {
   readonly element: HTMLElement;
   readonly rect: DOMRect;
   readonly marginTop: number;
+  readonly marginBottom: number;
   readonly pinned: boolean;
   readonly nested: PrintBlockContainer | null;
 }
@@ -33,6 +58,9 @@ interface PrintBlockContainer {
   readonly element: HTMLElement;
   readonly contentTop: number;
   readonly contentHeight: number;
+  readonly rectHeight: number;
+  readonly borderBox: boolean;
+  readonly existingMinHeight: number;
   readonly prunable: boolean;
   readonly children: readonly PrintBlockChild[];
 }
@@ -46,13 +74,152 @@ interface PrintPageGroup {
   readonly flow: PrintBlockContainer | null;
 }
 
-const STRUCTURAL_CSS =
-  /:(?:first|last|only|nth)-(?:child|of-type|last-child|last-of-type)|counter-(?:reset|increment|set)|counters?\(|(?:\s|\))[+~](?!=)/i;
+const SELECTOR_STRUCTURAL_CSS =
+  /:(?:first|last|only|nth)-(?:child|of-type|last-child|last-of-type)|:empty|:has\(|[+~](?!=)/i;
+const DECLARATION_STRUCTURAL_CSS = /counter-(?:reset|increment|set)|counters?\(/i;
+const STYLESHEET_FLOAT_OR_POS_CSS =
+  /\b(?:float\s*:\s*(?!none\b|inherit\b|initial\b|unset\b)|position\s*:\s*(?:absolute|fixed))/i;
+const PINNED_ELEMENT_SELECTOR =
+  ".sdk-word-drop-cap,[data-sdk-word-drop-cap],[data-sdk-word-object],[data-sdk-word-anchor],.sdk-word-floating-table";
+const PINNED_DESCENDANT_SELECTOR =
+  "ol,ul,style,.sdk-word-drop-cap,[data-sdk-word-drop-cap],[data-sdk-word-object],[data-sdk-word-anchor],.sdk-word-floating-table,[style*='counter-'],[style*='float'],[style*='position'],[style*='transform']";
+const NON_COLLAPSING_TAGS = new Set([
+  "IMG",
+  "SVG",
+  "CANVAS",
+  "VIDEO",
+  "INPUT",
+  "TEXTAREA",
+  "SELECT",
+  "BUTTON",
+  "HR",
+  "IFRAME",
+  "OBJECT",
+  "EMBED",
+  "TABLE",
+]);
+
+interface ElementCollapsedMargin {
+  readonly ok: boolean;
+  readonly pos: number;
+  readonly neg: number;
+  readonly selfCollapsing: boolean;
+}
+
+function measureElementCollapsedTop(
+  element: HTMLElement,
+  view: Window,
+  knownMarginTop?: number,
+  knownRect?: DOMRect,
+): ElementCollapsedMargin {
+  const cs = view.getComputedStyle(element);
+  const marginTop = knownMarginTop ?? (parseFloat(cs.marginTop) || 0);
+  if (marginTop < 0) return { ok: false, pos: 0, neg: marginTop, selfCollapsing: false };
+  const borderTop = parseFloat(cs.borderTopWidth) || 0;
+  const paddingTop = parseFloat(cs.paddingTop) || 0;
+  const display = cs.display;
+  if (display === "contents") return { ok: false, pos: 0, neg: 0, selfCollapsing: false };
+  const canCollapseInside =
+    borderTop === 0 &&
+    paddingTop === 0 &&
+    (display === "block" || display === "list-item") &&
+    (cs.overflowX === "visible" || cs.overflowX === "clip") &&
+    (cs.overflowY === "visible" || cs.overflowY === "clip") &&
+    cs.position === "static" &&
+    cs.float === "none" &&
+    !NON_COLLAPSING_TAGS.has(element.tagName);
+  if (!canCollapseInside) {
+    return { ok: true, pos: marginTop, neg: 0, selfCollapsing: false };
+  }
+  const rect = knownRect ?? element.getBoundingClientRect();
+  let pos = marginTop;
+  let neg = 0;
+  let stopped = false;
+  for (const node of element.childNodes) {
+    if (node.nodeType === 3) {
+      if (node.textContent && /[^\t\n\f\r ]/.test(node.textContent)) {
+        stopped = true;
+        break;
+      }
+      continue;
+    }
+    if (node.nodeType !== 1) continue;
+    const child = node as HTMLElement;
+    const chStyle = view.getComputedStyle(child);
+    if (
+      chStyle.display === "none" ||
+      chStyle.float !== "none" ||
+      chStyle.position === "absolute" ||
+      chStyle.position === "fixed"
+    )
+      continue;
+    if (chStyle.display === "inline" || chStyle.display.startsWith("inline-")) {
+      if (chStyle.display === "inline" && child.querySelector("div,p,h1,h2,h3,h4,h5,h6,ul,ol,table,blockquote,section,article")) {
+        return { ok: false, pos: 0, neg: 0, selfCollapsing: false };
+      }
+      const chRect = child.getBoundingClientRect();
+      if (
+        chRect.height > 0 ||
+        Boolean(child.querySelector("br,img,svg,canvas,input,button,select,textarea,hr,table")) ||
+        /[^\t\n\f\r ]/.test(child.textContent ?? "")
+      ) {
+        stopped = true;
+        break;
+      }
+      continue;
+    }
+    const chRect = child.getBoundingClientRect();
+    const sub = measureElementCollapsedTop(child, view, undefined, chRect);
+    if (!sub.ok) return { ok: false, pos: 0, neg: 0, selfCollapsing: false };
+    pos = Math.max(pos, sub.pos);
+    neg = Math.min(neg, sub.neg);
+    if (!sub.selfCollapsing) {
+      stopped = true;
+      break;
+    }
+    const chBottom = parseFloat(chStyle.marginBottom) || 0;
+    if (chBottom < 0) return { ok: false, pos: 0, neg: chBottom, selfCollapsing: false };
+    pos = Math.max(pos, chBottom);
+  }
+  const borderBottom = parseFloat(cs.borderBottomWidth) || 0;
+  const paddingBottom = parseFloat(cs.paddingBottom) || 0;
+  const selfCollapsing =
+    !stopped && rect.height === 0 && borderBottom === 0 && paddingBottom === 0;
+  return { ok: true, pos, neg, selfCollapsing };
+}
+
+function resolveEffectiveMarginTop(
+  children: readonly PrintBlockChild[],
+  startIndex: number,
+  view: Window,
+): number | null {
+  let pos = 0;
+  for (let i = startIndex; i < children.length; i++) {
+    const child = children[i]!;
+    const res = measureElementCollapsedTop(child.element, view, child.marginTop, child.rect);
+    if (!res.ok || res.neg < 0) return null;
+    pos = Math.max(pos, res.pos);
+    if (!res.selfCollapsing) return pos;
+    if (child.marginBottom < 0) return null;
+    pos = Math.max(pos, child.marginBottom);
+  }
+  return pos;
+}
+
+function hasComputedDescendantFloatOrPos(element: HTMLElement, view: Window): boolean {
+  for (const desc of element.querySelectorAll<HTMLElement>("*")) {
+    const dcs = view.getComputedStyle(desc);
+    if (dcs.float !== "none" || (dcs.position !== "static" && dcs.position !== "relative"))
+      return true;
+  }
+  return false;
+}
 
 function measureBlockContainer(
   container: HTMLElement,
   view: Window,
   allowPruning: boolean,
+  checkStylesheetDescendantFloats: boolean,
 ): PrintBlockContainer {
   const containerRect = container.getBoundingClientRect();
   const containerStyle = view.getComputedStyle(container);
@@ -65,17 +232,37 @@ function measureBlockContainer(
     0,
     containerRect.height - borderTop - paddingTop - borderBottom - paddingBottom,
   );
+  const borderBox = containerStyle.boxSizing === "border-box";
+  const existingMinHeight = parseFloat(containerStyle.minHeight) || 0;
   if (
     !allowPruning ||
     containerRect.height <= 0 ||
     containerStyle.display !== "flow-root" ||
     container.querySelector(".sdk-column-exclusion,.sdk-column-separator,[data-sdk-column]")
   ) {
-    return { element: container, contentTop, contentHeight, prunable: false, children: [] };
+    return {
+      element: container,
+      contentTop,
+      contentHeight,
+      rectHeight: containerRect.height,
+      borderBox,
+      existingMinHeight,
+      prunable: false,
+      children: [],
+    };
   }
   for (const node of container.childNodes) {
     if (node.nodeType === 3 && node.textContent && node.textContent.trim().length > 0) {
-      return { element: container, contentTop, contentHeight, prunable: false, children: [] };
+      return {
+        element: container,
+        contentTop,
+        contentHeight,
+        rectHeight: containerRect.height,
+        borderBox,
+        existingMinHeight,
+        prunable: false,
+        children: [],
+      };
     }
   }
   const children: PrintBlockChild[] = [];
@@ -87,7 +274,7 @@ function measureBlockContainer(
     const cs = view.getComputedStyle(element);
     const marginTop = parseFloat(cs.marginTop) || 0;
     const marginBottom = parseFloat(cs.marginBottom) || 0;
-    const pinned =
+    const ownPinned =
       cs.position !== "static" ||
       cs.float !== "none" ||
       cs.transform !== "none" ||
@@ -95,20 +282,26 @@ function measureBlockContainer(
       marginBottom < 0 ||
       element.tagName === "OL" ||
       element.tagName === "UL" ||
+      element.tagName === "STYLE" ||
       (cs.counterReset !== "" && cs.counterReset !== "none") ||
       (cs.counterIncrement !== "" && cs.counterIncrement !== "none") ||
-      Boolean(
-        element.querySelector("[data-sdk-word-object],[data-sdk-word-anchor],.sdk-word-floating-table"),
-      );
+      element.matches(PINNED_ELEMENT_SELECTOR);
+    const hasPinnedDescendant =
+      Boolean(element.querySelector(PINNED_DESCENDANT_SELECTOR)) ||
+      (checkStylesheetDescendantFloats && hasComputedDescendantFloatOrPos(element, view));
+    const pinned = ownPinned || hasPinnedDescendant;
     const isNestedSection =
-      !pinned &&
+      !ownPinned &&
       cs.display === "flow-root" &&
       (element.classList.contains("sdk-section") || element.dataset.sdkViewNode === "unwrap");
-    const nested = isNestedSection ? measureBlockContainer(element, view, allowPruning) : null;
+    const nested = isNestedSection
+      ? measureBlockContainer(element, view, allowPruning, checkStylesheetDescendantFloats)
+      : null;
     children.push({
       element,
       rect,
       marginTop,
+      marginBottom,
       pinned,
       nested: nested?.prunable ? nested : null,
     });
@@ -117,6 +310,9 @@ function measureBlockContainer(
     element: container,
     contentTop,
     contentHeight,
+    rectHeight: containerRect.height,
+    borderBox,
+    existingMinHeight,
     prunable: hasLaidOutChild && children.length > 0,
     children,
   };
@@ -130,6 +326,7 @@ function makePrintSpacer(output: Document, heightPx: number): HTMLElement {
 
 function clonePrunedContainer(
   output: Document,
+  view: Window,
   info: PrintBlockContainer,
   minY: number,
   maxY: number,
@@ -162,22 +359,33 @@ function clonePrunedContainer(
     if (child.pinned || child.rect.top <= maxY) break;
     lastKeep--;
   }
-  if (firstKeep > 0) {
+  let spacerHeight = 0;
+  while (firstKeep > 0) {
     const kept = children[firstKeep]!;
-    const spacerHeight = kept.rect.top - kept.marginTop - info.contentTop;
-    if (spacerHeight >= -0.25) {
-      if (spacerHeight > 0) {
-        clone.append(makePrintSpacer(output, spacerHeight));
-        account(1);
+    const effectiveTopMargin = resolveEffectiveMarginTop(children, firstKeep, view);
+    if (effectiveTopMargin !== null) {
+      const candidate = kept.rect.top - effectiveTopMargin - info.contentTop;
+      if (candidate >= -0.25) {
+        spacerHeight = Math.max(0, candidate);
+        break;
       }
-    } else {
-      firstKeep = 0;
+    }
+    firstKeep--;
+  }
+  if (firstKeep > 0 && spacerHeight > 0) {
+    clone.append(makePrintSpacer(output, spacerHeight));
+    account(1);
+  }
+  if (lastKeep < children.length - 1) {
+    const targetMinHeight = info.borderBox ? info.rectHeight : info.contentHeight;
+    if (targetMinHeight > 0 && targetMinHeight > info.existingMinHeight) {
+      clone.style.minHeight = `${targetMinHeight}px`;
     }
   }
   for (let index = firstKeep; index <= lastKeep; index++) {
     const child = children[index]!;
     if (child.nested && (child.rect.top < minY || child.rect.bottom > maxY)) {
-      clone.append(clonePrunedContainer(output, child.nested, minY, maxY, account));
+      clone.append(clonePrunedContainer(output, view, child.nested, minY, maxY, account));
     } else {
       const imported = output.importNode(child.element, true);
       account(imported.querySelectorAll("*").length + 1);
@@ -224,6 +432,10 @@ export function createPrintDocument(
   }
   const output = document.implementation.createHTMLDocument("");
   const headCss = copyHead(document, output);
+  const bodyCss = collectBodyStyleText(document);
+  const userCss = bodyCss ? `${headCss}\n${bodyCss}` : headCss;
+  const userSelectors = extractCssSelectors(userCss);
+  const userCssStripped = stripCssCommentsAndStrings(userCss);
   output.body.replaceChildren();
   const papersById = new Map<string, HTMLElement>();
   for (const paper of document.querySelectorAll<HTMLElement>(".sdk-paper[data-page-id]")) {
@@ -241,7 +453,12 @@ export function createPrintDocument(
     }
     list.push(border);
   }
-  const allowBlockPruning = canPruneLayout && !STRUCTURAL_CSS.test(headCss);
+  const allowBlockPruning =
+    canPruneLayout &&
+    !SELECTOR_STRUCTURAL_CSS.test(userSelectors) &&
+    !DECLARATION_STRUCTURAL_CSS.test(userCssStripped);
+  const checkStylesheetDescendantFloats =
+    allowBlockPruning && STYLESHEET_FLOAT_OR_POS_CSS.test(userCssStripped);
   const groupInfoByElement = new Map<HTMLElement, PrintPageGroup>();
   const hiddenChildren = new Set<HTMLElement>();
   const isHiddenAuxiliary = (element: HTMLElement): boolean => {
@@ -282,7 +499,14 @@ export function createPrintDocument(
           width: child.style.width || cs.width,
           marginCss: `${cs.marginTop} ${cs.marginRight} ${cs.marginBottom} ${cs.marginLeft}`,
           marginBottom: cs.marginBottom,
-          flow: flowElement ? measureBlockContainer(flowElement, view, allowBlockPruning) : null,
+          flow: flowElement
+            ? measureBlockContainer(
+                flowElement,
+                view,
+                allowBlockPruning,
+                checkStylesheetDescendantFloats,
+              )
+            : null,
         });
       } else if (isHiddenAuxiliary(child)) {
         hiddenChildren.add(child);
@@ -314,7 +538,7 @@ export function createPrintDocument(
       if (repeatPageId && repeatPageId !== page.pageId) continue;
       const group = groupInfoByElement.get(child);
       if (group) {
-        if (group.rect.height > 0 && group.rect.bottom < minY) {
+        if (group.rect.height > 0 && group.rect.bottom < minY && !group.element.querySelector("style")) {
           const spacer = output.createElement("div");
           spacer.className = "sdk-page-group";
           spacer.style.cssText = `width:${group.width};height:${group.rect.height}px;margin:${group.marginCss};box-sizing:border-box`;
@@ -322,13 +546,14 @@ export function createPrintDocument(
           account(1);
           continue;
         }
-        if (group.rect.height > 0 && group.rect.top > maxY && i > lastGroupIndex) continue;
+        if (group.rect.height > 0 && group.rect.top > maxY && i > lastGroupIndex && !group.element.querySelector("style"))
+          continue;
         const clonedGroup = output.importNode(group.element, false);
         clonedGroup.style.marginBottom = group.marginBottom;
         account(1);
         for (const groupChild of group.element.children) {
           if (group.flow && groupChild === group.flow.element) {
-            clonedGroup.append(clonePrunedContainer(output, group.flow, minY, maxY, account));
+            clonedGroup.append(clonePrunedContainer(output, view, group.flow, minY, maxY, account));
           } else {
             const imported = output.importNode(groupChild, true);
             account(imported.querySelectorAll("*").length + 1);

@@ -28,9 +28,25 @@ export function mountPresentationPreview(container: HTMLElement, input: ContentD
   };
   let prepared = prepare(input), canvas: PresentationCanvas | undefined, projection: SourceProjection | undefined, fonts: readonly FontResolution[] = [], hostedFonts: HostedWordFonts | undefined;
   let disposed = false, loaded = false, composing = false, layoutClean = false, generation = 0, observer: ResizeObserver | undefined, scheduled: number | undefined;
-  let measuredBodyWidth = -1;
+  let measuredBodyWidth = -1, measuredFontEpoch = -1;
   let editingSlide = options.presentationEditingSlideId;
   const fontSelector = "[data-node-id],[data-office-script],.sdk-ppt-marker";
+  function watchFonts(fonts: FontFaceSet | undefined): { readonly ready: boolean; readonly epoch: number } {
+    if (!fonts || typeof (fonts as unknown as Iterable<unknown>)[Symbol.iterator] !== "function") {
+      return { ready: fonts?.status !== "loading", epoch: measuredFontEpoch };
+    }
+    return fontProbes.watch(fonts);
+  }
+  function fontsStale(fonts: FontFaceSet | undefined): boolean {
+    const state = watchFonts(fonts);
+    return !state.ready || state.epoch !== measuredFontEpoch;
+  }
+  function imagesReady(document: Document): boolean {
+    for (const image of document.images) {
+      if (!image.complete || !image.naturalWidth) return false;
+    }
+    return true;
+  }
   function addScopeFonts(document: Document, scopes: readonly HTMLElement[]): void {
     const results = new Map(fonts.map(font => [font.requestedFamily + "\0" + font.selectedFamily, font]));
     for (const scope of scopes) for (const font of resolvePreviewFontsInScope(document, scope, fontSelector, fontProbes, hostedFonts)) {
@@ -54,7 +70,11 @@ export function mountPresentationPreview(container: HTMLElement, input: ContentD
     if (frame.style.height !== height) frame.style.height = height;
   }
   function measure(syncHeight = true): void {
-    if (disposed || !canvas || composing) return;
+    if (disposed || !canvas) return;
+    if (composing) {
+      layoutClean = false;
+      return;
+    }
     const document = frame.contentDocument!;
     const visibility = document.head.querySelector<HTMLStyleElement>("[data-sdk-slide-visibility]");
     const restoreVisibility = !!visibility && !visibility.disabled;
@@ -71,12 +91,16 @@ export function mountPresentationPreview(container: HTMLElement, input: ContentD
     const slides=measured.pages.flatMap(page=>{const slide=byId.get(page.pageId);return slide?[Object.freeze({slideId:slide.slideId,rootNodeId:slide.rootNodeId,index:page.index,hidden:slide.hidden??false,rect:page.rect})]:[];});
     report = Object.freeze({ kind:"presentation",slides:Object.freeze(slides), documentId: snapshot.manifest.documentId, revision: snapshot.manifest.revision, layout: "pages", ...measured, fields: canvas.fields, fonts });
     measuredBodyWidth = document.body.clientWidth;
-    layoutClean = true;
+    const fontState = watchFonts(document.fonts);
+    measuredFontEpoch = fontState.epoch;
+    layoutClean = fontState.ready && document.fonts?.status !== "loading" && imagesReady(document);
     if (!syncHeight) return;
     syncFrameHeight();
   }
   function render(): void {
     observer?.disconnect();
+    measuredBodyWidth = -1;
+    measuredFontEpoch = -1;
     layoutClean = false;
     const document = frame.contentDocument!;
     const defaultFont = resolvePreviewDefaultFont(document, "'Noto Sans CJK SC',sans-serif", hostedFonts, fontProbes);
@@ -99,7 +123,11 @@ export function mountPresentationPreview(container: HTMLElement, input: ContentD
         scheduled = undefined;
         const currentDocument = frame.contentDocument;
         if (!currentDocument) return;
-        if (layoutClean && currentDocument.body.clientWidth === measuredBodyWidth) {
+        if (
+          layoutClean &&
+          currentDocument.body.clientWidth === measuredBodyWidth &&
+          !fontsStale(currentDocument.fonts)
+        ) {
           syncFrameHeight();
           return;
         }
@@ -160,7 +188,10 @@ export function mountPresentationPreview(container: HTMLElement, input: ContentD
           void loadWordWebFonts(document, options.wordWebFonts, requested).then(next => {
             if (disposed || expected !== generation) return;
             hostedFonts = next;
-            if (options.onFontsReady) options.onFontsReady();
+            if (options.onFontsReady) {
+              layoutClean = false;
+              options.onFontsReady();
+            }
             else replace(prepared);
           }).catch(() => {});
         }
@@ -168,9 +199,17 @@ export function mountPresentationPreview(container: HTMLElement, input: ContentD
     },
     async settled() {
       const expected = generation; const current = (): void => { if (disposed || expected !== generation) throw new DocumentError("InvalidOperation", "The pending render was disposed or replaced."); };
-      await ready; current(); await frame.contentDocument!.fonts.ready; current();
-      const decodedImages = await waitForPreviewImages(frame.contentDocument!); current();
-      if (!layoutClean || decodedImages) measure();
+      await ready; current();
+      const document = frame.contentDocument!;
+      await document.fonts.ready; current();
+      const decodedImages = await waitForPreviewImages(document); current();
+      if (
+        !layoutClean ||
+        decodedImages ||
+        document.body.clientWidth !== measuredBodyWidth ||
+        fontsStale(document.fonts)
+      )
+        measure();
       return report;
     },
     printDocument() {
@@ -191,7 +230,12 @@ export function mountPresentationPreview(container: HTMLElement, input: ContentD
             layoutClean = false;
           }
         }
-        if (!layoutClean) measure(false);
+        if (
+          !layoutClean ||
+          document.body.clientWidth !== measuredBodyWidth ||
+          fontsStale(document.fonts)
+        )
+          measure(false);
         return createPrintDocument(document, canvas.source.root, report.pages, limits);
       } finally {
         if (restoreVisibility) visibility.disabled = false;

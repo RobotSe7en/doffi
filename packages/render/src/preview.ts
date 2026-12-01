@@ -34,6 +34,7 @@ import {
 } from "./fonts.js";
 import type { FontResolution, HostedWordFonts } from "./fonts.js";
 import { FontProbeCache } from "./font-probe-cache.js";
+import { FNV1A_OFFSET, fnv1aStep, fnv1aString, fnv1aUint32 } from "./fnv1a.js";
 import type { DeepReadonly, ContentDocumentModel, WordMetadata } from "@doffi/core";
 import { PreviewSource } from "./source-index.js";
 import { renderLimits } from "./contracts.js";
@@ -237,6 +238,7 @@ function prepareDocument(
   style.textContent = safeStyleText(snapshot.styles.map((item) => item.css).join("\n"));
   parsed.head.append(style);
   const frameStyle = parsed.createElement("style");
+  frameStyle.setAttribute("data-sdk-frame-style", "");
   const setup = snapshot.metadata.pageSetup;
   const pageBg = snapshot.metadata.word?.pageBackground?.color
     ? "#" + snapshot.metadata.word.pageBackground.color
@@ -385,6 +387,7 @@ export function mountPreview(
     scheduled: number | undefined,
     observer: ResizeObserver | undefined;
   let measuredGeometry: string | undefined;
+  let measuredFontEpoch = -1;
   let measureImage = false;
   let measurementPaused = false;
   let report: DocumentRenderReport = Object.freeze({
@@ -417,6 +420,32 @@ export function mountPreview(
     resolveReady = resolve;
     rejectReady = reject;
   });
+  function watchFonts(fonts: FontFaceSet | undefined): { readonly ready: boolean; readonly epoch: number } {
+    if (!fonts || typeof (fonts as unknown as Iterable<unknown>)[Symbol.iterator] !== "function") {
+      return { ready: fonts?.status !== "loading", epoch: measuredFontEpoch };
+    }
+    return fontProbes.watch(fonts);
+  }
+  function fontsStale(fonts: FontFaceSet | undefined): boolean {
+    const state = watchFonts(fonts);
+    return !state.ready || state.epoch !== measuredFontEpoch;
+  }
+  function imagesReady(frame: Document): boolean {
+    for (const image of frame.images) {
+      if (!image.complete || !image.naturalWidth) return false;
+    }
+    return true;
+  }
+  function headStyleSignature(frame: Document): string {
+    const styles = frame.head.querySelectorAll("style");
+    let hash = FNV1A_OFFSET;
+    for (const style of styles) {
+      hash = fnv1aStep(hash, style.disabled ? 1 : 0);
+      hash = fnv1aString(hash, style.textContent ?? "");
+      hash = fnv1aStep(hash, 0);
+    }
+    return `${styles.length}:${fnv1aUint32(hash)}`;
+  }
   function geometry(): string {
     const frame = iframe.contentDocument!, body = frame.body.getBoundingClientRect();
     return [
@@ -426,6 +455,9 @@ export function mountPreview(
       body.width,
       body.height,
       frame.documentElement.dataset.wordReviewView ?? "",
+      source?.root.hasAttribute("data-doffi-show-marks") ? "1" : "0",
+      frame.documentElement.dataset.wordGridlines ?? "",
+      headStyleSignature(frame),
     ].join(",");
   }
   function fitHeight(): void {
@@ -437,6 +469,7 @@ export function mountPreview(
   }
   function scheduleMeasure(image = false): void {
     if (disposed) return;
+    if (image) layoutClean = false;
     measureImage ||= image;
     if (scheduled !== undefined) return;
     scheduled = hostDocument.defaultView!.requestAnimationFrame(() => {
@@ -445,18 +478,22 @@ export function mountPreview(
       measureImage = false;
       // ResizeObserver delivers an initial notification for each new body.
       // A completed layout of identical dimensions and review view already includes it.
-      if (forced || !layoutClean || measuredGeometry !== geometry())
+      if (
+        forced ||
+        !layoutClean ||
+        measuredGeometry !== geometry() ||
+        fontsStale(iframe.contentDocument?.fonts)
+      )
         measure();
     });
   }
   function measure(freshRender = false): void {
-    if (disposed || !source || measurementPaused) return;
-    // A display:none host has no usable geometry. Keep the last accepted
-    // layout instead of removing page gaps and measuring zero-sized lines.
-    if (!iframe.clientWidth || !iframe.clientHeight) return;
-    // IME owns temporary DOM until compositionend; splitting its text node would
-    // invalidate the operating system's composition target.
-    if (composing) return;
+    if (disposed || !source) return;
+    // A display:none host, paused observer, or active IME composition has no stable layout.
+    if (measurementPaused || !iframe.clientWidth || !iframe.clientHeight || composing) {
+      layoutClean = false;
+      return;
+    }
     const restoreSelection = retainFlowSelection(source.root, projection?.ignored);
     runWidths?.reset();
     if (!freshRender) {
@@ -622,11 +659,15 @@ export function mountPreview(
       fonts: fontReport,
     });
     fitHeight();
-    layoutClean = true;
+    const frame = iframe.contentDocument!;
+    const fontState = watchFonts(frame.fonts);
+    measuredFontEpoch = fontState.epoch;
+    layoutClean = fontState.ready && frame.fonts?.status !== "loading" && imagesReady(frame);
   }
   function render(): void {
     const frame = iframe.contentDocument!;
     measuredGeometry = undefined;
+    measuredFontEpoch = -1;
     layoutClean = false;
     const frameFont = frame.head.querySelector<HTMLStyleElement>("style[data-sdk-word-frame-font]")!;
     frameFont.textContent = "body{font-family:" + defaultFont(wordFrameFont) + "}";
@@ -761,7 +802,7 @@ export function mountPreview(
       if (measuredGeometry !== undefined) fitHeight();
     }
     for (const image of frame.images)
-      if (!image.complete)
+      if (!image.complete || !image.naturalWidth)
         image.addEventListener("load", () => { if (image.isConnected) scheduleMeasure(true); }, { once: true });
     observer?.disconnect();
     observer = new ResizeObserver(() => scheduleMeasure());
@@ -910,6 +951,7 @@ export function mountPreview(
               hostedFonts = resolved;
               defaultFonts.clear();
               if (options.onFontsReady) {
+                layoutClean = false;
                 options.onFontsReady();
                 return;
               }
@@ -942,7 +984,13 @@ export function mountPreview(
       current();
       const decodedImages = await waitForPreviewImages(frame);
       current();
-      if (!layoutClean || decodedImages || measuredGeometry !== geometry()) measure();
+      if (
+        !layoutClean ||
+        decodedImages ||
+        measuredGeometry !== geometry() ||
+        fontsStale(frame.fonts)
+      )
+        measure();
       return report;
     },
     printDocument() {
@@ -950,8 +998,9 @@ export function mountPreview(
         throw new DocumentError("InvalidOperation", "The renderer is not ready for printing.");
       if (report.layout !== "pages")
         throw new DocumentError("InvalidOperation", "PDF printing requires pages layout.");
-      if (!layoutClean || measuredGeometry !== geometry()) measure();
-      return createPrintDocument(iframe.contentDocument!, source.root, report.pages, limits);
+      const frame = iframe.contentDocument!;
+      if (!layoutClean || measuredGeometry !== geometry() || fontsStale(frame.fonts)) measure();
+      return createPrintDocument(frame, source.root, report.pages, limits);
     },
     dispose() {
       if (disposed) return;

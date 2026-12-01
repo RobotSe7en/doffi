@@ -31,9 +31,28 @@ vi.mock("../src/print.js", () => ({
   createPrintDocument: spies.createPrintDocument,
 }));
 
+const createdDocs: Record<string, unknown>[] = [];
+const mockFontsState = {
+  hasUnloaded: false,
+  faces: [] as {
+    family: string;
+    style: string;
+    weight: string;
+    stretch: string;
+    unicodeRange: string;
+    featureSettings: string;
+    variationSettings: string;
+    ascentOverride: string;
+    descentOverride: string;
+    lineGapOverride: string;
+    display: string;
+    status: string;
+  }[],
+};
+
 vi.mock("../src/fonts.js", () => ({
   collectDocumentFontNames: () => new Set<string>(),
-  hasUnloadedWordWebFonts: () => false,
+  hasUnloadedWordWebFonts: () => mockFontsState.hasUnloaded,
   loadWordWebFonts: async () => new Map(),
   resolvePreviewDefaultFont: (_doc: unknown, stack: string) => stack,
   resolvePreviewFonts: () => [],
@@ -171,11 +190,33 @@ const resizeCallbacks: ResizeObserverCallback[] = [];
 function createFakeNode(tag = "div") {
   const listeners = new Map<string, (() => void)[]>();
   const styleProps = new Map<string, string>();
+  const attrs = new Map<string, string>();
+  const children: Record<string, unknown>[] = [];
+  const detach = (child: Record<string, unknown>) => {
+    const parent = child.parentElement as Record<string, unknown> | null;
+    if (parent && Array.isArray(parent.children)) {
+      const idx = parent.children.indexOf(child);
+      if (idx >= 0) parent.children.splice(idx, 1);
+    }
+    child.parentElement = null;
+  };
   const node: Record<string, unknown> = {
     nodeType: 1,
     tagName: tag.toUpperCase(),
     localName: tag.toLowerCase(),
-    dataset: {},
+    dataset: new Proxy({} as Record<string, string | undefined>, {
+      get: (_t, prop: string) => attrs.get("data-" + prop.replace(/[A-Z]/g, (m) => "-" + m.toLowerCase())),
+      set: (_t, prop: string, val: string | undefined) => {
+        const k = "data-" + prop.replace(/[A-Z]/g, (m) => "-" + m.toLowerCase());
+        if (val === undefined) attrs.delete(k);
+        else attrs.set(k, String(val));
+        return true;
+      },
+      deleteProperty: (_t, prop: string) => {
+        attrs.delete("data-" + prop.replace(/[A-Z]/g, (m) => "-" + m.toLowerCase()));
+        return true;
+      },
+    }),
     style: new Proxy(
       {
         cssText: "",
@@ -205,29 +246,95 @@ function createFakeNode(tag = "div") {
       },
     ),
     classList: { add() {}, remove() {}, contains: () => false },
-    children: [],
-    childNodes: [],
+    children,
+    childNodes: children,
     images: [],
     isConnected: true,
     clientWidth: 800,
     clientHeight: 600,
     scrollHeight: 600,
+    textContent: "",
     outerHTML: "<html/>",
     parentElement: null,
-    append() {},
-    prepend() {},
-    insertBefore() {},
-    after() {},
-    remove() {},
-    replaceWith() {},
-    replaceChildren() {},
-    setAttribute() {},
-    removeAttribute() {},
-    getAttribute: () => null,
-    hasAttribute: () => false,
+    append(...items: Record<string, unknown>[]) {
+      for (const item of items) {
+        if (item && typeof item === "object") {
+          detach(item);
+          item.parentElement = node;
+          children.push(item);
+        }
+      }
+    },
+    prepend(...items: Record<string, unknown>[]) {
+      for (const item of [...items].reverse()) {
+        if (item && typeof item === "object") {
+          detach(item);
+          item.parentElement = node;
+          children.unshift(item);
+        }
+      }
+    },
+    insertBefore(item: Record<string, unknown>, ref: Record<string, unknown> | null) {
+      detach(item);
+      item.parentElement = node;
+      const idx = ref ? children.indexOf(ref) : -1;
+      if (idx >= 0) children.splice(idx, 0, item);
+      else children.push(item);
+    },
+    after(...items: Record<string, unknown>[]) {
+      const parent = node.parentElement as Record<string, unknown> | null;
+      if (!parent || !Array.isArray(parent.children)) return;
+      const idx = parent.children.indexOf(node);
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i]!;
+        detach(item);
+        item.parentElement = parent;
+        parent.children.splice(idx + 1 + i, 0, item);
+      }
+    },
+    remove() {
+      detach(node);
+    },
+    replaceWith(next: Record<string, unknown>) {
+      const parent = node.parentElement as Record<string, unknown> | null;
+      if (!parent || !Array.isArray(parent.children)) return;
+      const idx = parent.children.indexOf(node);
+      if (idx >= 0) {
+        detach(next);
+        next.parentElement = parent;
+        parent.children[idx] = next;
+        node.parentElement = null;
+      }
+    },
+    replaceChildren(...items: Record<string, unknown>[]) {
+      for (const child of [...children]) detach(child);
+      (node.append as (...args: Record<string, unknown>[]) => void)(...items);
+    },
+    setAttribute(name: string, val: string) {
+      attrs.set(name.toLowerCase(), String(val));
+    },
+    removeAttribute(name: string) {
+      attrs.delete(name.toLowerCase());
+    },
+    getAttribute: (name: string) => attrs.get(name.toLowerCase()) ?? null,
+    hasAttribute: (name: string) => attrs.has(name.toLowerCase()),
     matches: () => false,
-    querySelector: () => createFakeNode("style"),
-    querySelectorAll: () => [],
+    querySelector(sel: string) {
+      if (sel === "style") return children.find((c) => c.localName === "style") ?? createFakeNode("style");
+      const attrM = /\[([a-z0-9-]+)\]/.exec(sel);
+      if (attrM) {
+        const attr = attrM[1]!.toLowerCase();
+        const found = children.find((c) => (c.hasAttribute as (a: string) => boolean)(attr));
+        if (found) return found;
+        if (sel.includes("data-sdk-word-frame-font")) return createFakeNode("style");
+        return null;
+      }
+      return children.find((c) => c.localName === sel) ?? createFakeNode("style");
+    },
+    querySelectorAll(sel: string) {
+      if (sel === "style") return children.filter((c) => c.localName === "style");
+      return [];
+    },
     getBoundingClientRect: () => ({ left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600 }),
     addEventListener(type: string, cb: () => void) {
       const list = listeners.get(type) ?? [];
@@ -252,9 +359,19 @@ function createFakeDomDocument() {
   doc.documentElement = createFakeNode("html");
   (doc.documentElement as Record<string, unknown>).outerHTML = "<html/>";
   doc.images = [];
-  doc.fonts = { ready: Promise.resolve() };
+  doc.fonts = {
+    ready: Promise.resolve(),
+    status: "loaded",
+    get size() {
+      return mockFontsState.faces.length;
+    },
+    *[Symbol.iterator]() {
+      for (const face of mockFontsState.faces) yield face;
+    },
+  };
   doc.createElement = (tag: string) => createFakeNode(tag);
   doc.importNode = (n: unknown) => n;
+  createdDocs.push(doc);
   return doc;
 }
 
@@ -297,6 +414,9 @@ describe("preview & presentation dirty-flag measure() skip", () => {
   afterEach(() => {
     rafQueue.length = 0;
     resizeCallbacks.length = 0;
+    createdDocs.length = 0;
+    mockFontsState.hasUnloaded = false;
+    mockFontsState.faces.length = 0;
     vi.clearAllMocks();
     globalThis.DOMParser = originalGlobals.DOMParser;
     globalThis.ResizeObserver = originalGlobals.ResizeObserver;
@@ -359,7 +479,91 @@ describe("preview & presentation dirty-flag measure() skip", () => {
     view.printDocument();
     expect(spies.wordPaginateMeasure).toHaveBeenCalledTimes(3);
 
+    // 6. Toggling data-doffi-show-marks invalidates geometry() -> settled() re-measures
+    view.source()!.root.setAttribute("data-doffi-show-marks", "");
+    await view.settled();
+    expect(spies.wordPaginateMeasure).toHaveBeenCalledTimes(4);
+
+    // 7. Appending a review <style> into frame.head invalidates geometry() -> settled() re-measures
+    const frameDoc = (view.element as unknown as { contentDocument: Record<string, unknown> }).contentDocument;
+    const reviewStyle = (frameDoc.createElement as (t: string) => Record<string, unknown>)("style");
+    reviewStyle.textContent = '[data-sdk-word-deleted]{display:none!important}';
+    (frameDoc.head as { append(n: unknown): void }).append(reviewStyle);
+    await view.settled();
+    expect(spies.wordPaginateMeasure).toHaveBeenCalledTimes(5);
+
+    // 8. Late FontFace epoch change invalidates layoutClean even if geometry matches
+    mockFontsState.faces.push({
+      family: "LateFont",
+      style: "normal",
+      weight: "400",
+      stretch: "normal",
+      unicodeRange: "U+0-FFFF",
+      featureSettings: "normal",
+      variationSettings: "normal",
+      ascentOverride: "normal",
+      descentOverride: "normal",
+      lineGapOverride: "normal",
+      display: "auto",
+      status: "loaded",
+    });
+    await view.settled();
+    expect(spies.wordPaginateMeasure).toHaveBeenCalledTimes(6);
+
+    // 9. Paused measurement + geometry invalidation during rAF leaves layoutClean = false after resume
+    view.pauseMeasurement!(true);
+    const prevWidth = (view.element as unknown as { clientWidth: number }).clientWidth;
+    (view.element as unknown as { clientWidth: number }).clientWidth = 0; // zero viewport -> measure() returns early
+    for (const cb of resizeCallbacks) cb([], {} as ResizeObserver);
+    while (rafQueue.length) rafQueue.shift()!(0);
+    expect(spies.wordPaginateMeasure).toHaveBeenCalledTimes(6);
+    (view.element as unknown as { clientWidth: number }).clientWidth = prevWidth;
+    view.pauseMeasurement!(false);
+    await view.settled(); // geometry matches again, but layoutClean stayed false -> re-measures!
+    expect(spies.wordPaginateMeasure).toHaveBeenCalledTimes(7);
+
+    // 10. Incomplete image during measure() leaves layoutClean = false until complete && naturalWidth > 0
+    const pendingImg = {
+      complete: false,
+      naturalWidth: 0,
+      isConnected: true,
+      addEventListener() {},
+    };
+    (frameDoc.images as unknown[]).push(pendingImg);
+    view.syncTextModel!(model); // dirty -> triggers measure() while pendingImg is incomplete
+    await view.settled();
+    expect(spies.wordPaginateMeasure).toHaveBeenCalledTimes(8);
+    pendingImg.complete = true;
+    pendingImg.naturalWidth = 120;
+    // waitForPreviewImages mock still returns false, yet layoutClean stayed false -> re-measures!
+    await view.settled();
+    expect(spies.wordPaginateMeasure).toHaveBeenCalledTimes(9);
+    await view.settled(); // now genuinely clean -> skipped
+    expect(spies.wordPaginateMeasure).toHaveBeenCalledTimes(9);
+
+    // 11. options.onFontsReady on update() invalidates layoutClean
     view.dispose();
+    vi.clearAllMocks();
+    let onFontsReadyCalls = 0;
+    const hostedView = mountPreview(createHostContainer(), model, {
+      wordWebFonts: [{ family: "Hosted", aliases: [], load: async () => new ArrayBuffer(0) }],
+      onFontsReady: () => {
+        onFontsReadyCalls++;
+      },
+    });
+    (hostedView.element as unknown as { dispatch(t: string): void }).dispatch("load");
+    await hostedView.ready;
+    expect(spies.wordPaginateMeasure).toHaveBeenCalledTimes(1);
+    mockFontsState.hasUnloaded = true;
+    hostedView.update(model);
+    expect(spies.wordPaginateMeasure).toHaveBeenCalledTimes(2);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(onFontsReadyCalls).toBe(1);
+    await hostedView.settled();
+    expect(spies.wordPaginateMeasure).toHaveBeenCalledTimes(3);
+
+    hostedView.dispose();
   });
 
   it("mountPresentationPreview skips redundant canvas.measure() across ResizeObserver, settled(), and printDocument()", async () => {
@@ -390,13 +594,74 @@ describe("preview & presentation dirty-flag measure() skip", () => {
     await view.settled();
     expect(spies.pptCanvasMeasure).toHaveBeenCalledTimes(2);
 
-    // 5. showCanvasSlide only triggers re-measure if ensureSlide actually added a new slide
+    // 5. Body clientWidth change invalidates settled() and printDocument()
+    const pptDoc = (view.element as unknown as { contentDocument: { body: { clientWidth: number }; images: unknown[] } }).contentDocument;
+    pptDoc.body.clientWidth = 1024;
+    await view.settled();
+    expect(spies.pptCanvasMeasure).toHaveBeenCalledTimes(3);
+    pptDoc.body.clientWidth = 1280;
+    view.printDocument();
+    expect(spies.pptCanvasMeasure).toHaveBeenCalledTimes(4);
+
+    // 6. Late font epoch change & incomplete images force re-measure
+    mockFontsState.faces.push({
+      family: "PptLateFont",
+      style: "normal",
+      weight: "400",
+      stretch: "normal",
+      unicodeRange: "U+0-FFFF",
+      featureSettings: "normal",
+      variationSettings: "normal",
+      ascentOverride: "normal",
+      descentOverride: "normal",
+      lineGapOverride: "normal",
+      display: "auto",
+      status: "loaded",
+    });
+    await view.settled();
+    expect(spies.pptCanvasMeasure).toHaveBeenCalledTimes(5);
+
+    const img = { complete: false, naturalWidth: 0 };
+    pptDoc.images.push(img);
+    pptDoc.body.clientWidth = 1440; // dirty -> measure() runs while img is incomplete -> layoutClean stays false
+    await view.settled();
+    expect(spies.pptCanvasMeasure).toHaveBeenCalledTimes(6);
+    img.complete = true;
+    img.naturalWidth = 50;
+    await view.settled(); // image finished before waitForPreviewImages() -> still re-measures once
+    expect(spies.pptCanvasMeasure).toHaveBeenCalledTimes(7);
+    await view.settled(); // now clean -> skipped
+    expect(spies.pptCanvasMeasure).toHaveBeenCalledTimes(7);
+
+    // 7. showCanvasSlide only triggers re-measure if ensureSlide actually added a new slide
     spies.pptEnsureSlide.mockReturnValueOnce(false);
     expect(view.showCanvasSlide("slide-1")).toBe(false);
-    expect(spies.pptCanvasMeasure).toHaveBeenCalledTimes(2);
+    expect(spies.pptCanvasMeasure).toHaveBeenCalledTimes(7);
 
-    // Wait: showCanvasSlide is guarded by editingSlide option; test with presentationEditingSlideId
+    // 8. options.onFontsReady invalidates layoutClean on presentation update()
     view.dispose();
+    vi.clearAllMocks();
+    let pptFontsReady = 0;
+    const hostedPpt = mountPresentationPreview(createHostContainer(), model, {
+      wordWebFonts: [{ family: "HostedPpt", aliases: [], load: async () => new ArrayBuffer(0) }],
+      onFontsReady: () => {
+        pptFontsReady++;
+      },
+    });
+    (hostedPpt.element as unknown as { dispatch(t: string): void }).dispatch("load");
+    await hostedPpt.ready;
+    expect(spies.pptCanvasMeasure).toHaveBeenCalledTimes(1);
+    mockFontsState.hasUnloaded = true;
+    hostedPpt.update(model);
+    expect(spies.pptCanvasMeasure).toHaveBeenCalledTimes(2);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(pptFontsReady).toBe(1);
+    await hostedPpt.settled();
+    expect(spies.pptCanvasMeasure).toHaveBeenCalledTimes(3);
+    hostedPpt.dispose();
+
+    // 9. presentationEditingSlideId + printDocument
     vi.clearAllMocks();
     const editView = mountPresentationPreview(createHostContainer(), model, {
       presentationEditingSlideId: "slide-1",

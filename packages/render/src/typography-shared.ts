@@ -27,8 +27,10 @@ export function detectUnitlessLineHeight(
   }
   const css = computed ?? view.getComputedStyle(node);
   const size = parseFloat(css.fontSize);
-  const height = parseFloat(css.lineHeight);
+  const rawLineHeight = css.lineHeight.trim();
+  const height = parseFloat(rawLineHeight);
   if (!(size > 0) || !Number.isFinite(height)) return undefined;
+  if (/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(rawLineHeight)) return Number(rawLineHeight);
   const inline = Number(node.style.lineHeight);
   if (inline > 0 && Math.abs(height - size * inline) < tolerance) return inline;
   const before = node.style.getPropertyValue("font-size");

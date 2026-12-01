@@ -399,7 +399,8 @@ export function wordCenterWrap(
           reserve();
           const story = floatingStory(p),
             insideFloatingTable = Boolean(p.closest(".sdk-word-floating-table")),
-            cell = p.closest<HTMLElement>("td,th")?.dataset.nodeId;
+            cellElement = p.closest<HTMLElement>("td,th"),
+            cell = cellElement?.dataset.nodeId;
           if (
             p.closest("[data-sdk-word-object]") ||
             (!story &&
@@ -539,7 +540,7 @@ export function wordCenterWrap(
                       if (aligned.has(p)) {
                         unalign(p);
                         markChange(story);
-                        startParagraphIndex = fragmented ? 0 : pIndex;
+                        startParagraphIndex = fragmented || Boolean(cellElement) ? 0 : pIndex;
                         return find();
                       }
                       // Keep an ordinary Latin word together when it fits a side.
@@ -614,7 +615,7 @@ export function wordCenterWrap(
                           word.replaceWith(fragment);
                           longWords.add(wrapper);
                           markChange(story);
-                          startParagraphIndex = fragmented ? 0 : pIndex;
+                          startParagraphIndex = fragmented || Boolean(cellElement) ? 0 : pIndex;
                           return find();
                         }
                       }
@@ -630,7 +631,7 @@ export function wordCenterWrap(
                         : at === first
                           ? boundary.left
                           : boundary.right;
-                      startParagraphIndex = fragmented ? 0 : pIndex;
+                      startParagraphIndex = fragmented || Boolean(cellElement) ? 0 : pIndex;
                       return { text, at, x, line, p, bounds, obstacle, rtl };
                     }
                     at = end;

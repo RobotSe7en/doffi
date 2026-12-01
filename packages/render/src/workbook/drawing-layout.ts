@@ -97,10 +97,9 @@ export async function layoutWorkbookDrawings(surface: Pick<WorkbookSurface, "sou
     const ordered = objects.map(object => ({ object, source: projection.get(object.nodeId)! }))
       .sort((a, b) => a.source === b.source ? 0 : a.source.compareDocumentPosition(b.source) & view.Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
     const imagePaths = new Map(projection.assets.map(asset => [asset.nodeId, asset.path]));
-    // Batch shape/text-box text layouts into bounded passes so font resolution
-    // and DOM measurement run once per batch instead of once per object.
+    // Batch shape/text-box text layouts into bounded chunks, projecting each chunk
+    // immediately so off-screen objects never consume retained node budgets.
     const visibleCandidates: { readonly index: number; readonly object: DeepReadonly<WorkbookObject>; readonly source: HTMLElement; readonly orientation: WorkbookDrawingOrientation; readonly rect: WorkbookRect }[] = [];
-    const textLayouts = new Map<number, WorkbookDrawingTextLayout>();
     for (const [index, { object, source }] of ordered.entries()) {
       await checkpoint(index);
       const orientation = workbookDrawingOrientation(source); if (orientation.hidden) continue;
@@ -109,58 +108,64 @@ export async function layoutWorkbookDrawings(surface: Pick<WorkbookSurface, "sou
       textUnits(source.textContent ?? "");
       visibleCandidates.push({ index, object, source, orientation, rect });
     }
-    {
-      let batch: { readonly index: number; readonly input: { readonly source: HTMLElement; readonly object: DeepReadonly<WorkbookObject>; readonly text: ReturnType<typeof createWorkbookDrawingText>; readonly widthPt: number; readonly heightPt: number } }[] = [];
-      let batchNodes = 1, batchRetained = 0;
-      const flush = (): void => {
-        if (!batch.length) return;
-        const measured = layoutWorkbookDrawingTexts(surface.view, batch.map(item => item.input), { maxNodes: Math.max(1, remaining() - batchRetained), maxExtentPt: limits.maxExtentPt }, surface.fontProbes);
+    type Candidate = (typeof visibleCandidates)[number];
+    type TextInput = { readonly source: HTMLElement; readonly object: DeepReadonly<WorkbookObject>; readonly text: ReturnType<typeof createWorkbookDrawingText>; readonly widthPt: number; readonly heightPt: number };
+    let chunk: { readonly candidate: Candidate; readonly input?: TextInput }[] = [];
+    let batchNodes = 1;
+    let textCount = 0;
+    const flushChunk = async (): Promise<void> => {
+      if (!chunk.length) return;
+      const textItems = chunk.filter((entry): entry is { readonly candidate: Candidate; readonly input: TextInput } => entry.input !== undefined);
+      const textLayouts = new Map<number, WorkbookDrawingTextLayout>();
+      if (textItems.length) {
+        const measured = layoutWorkbookDrawingTexts(surface.view, textItems.map(item => item.input), { maxNodes: Math.max(1, remaining()), maxExtentPt: limits.maxExtentPt }, surface.fontProbes);
         fonts.push(...measured.fonts); usedFallbackLineMetrics ||= measured.usedFallbackLineMetrics;
-        for (let i = 0; i < batch.length; i++) {
-          const result = measured.objects[i]!;
-          textLayouts.set(batch[i]!.index, result);
-          batchRetained += result.nodes;
-        }
-        batch = []; batchNodes = 1;
-      };
-      for (const candidate of visibleCandidates) {
-        if (candidate.object.kind !== "geometry" && candidate.object.kind !== "text") continue;
-        const available = Math.max(1, remaining() - batchRetained);
-        const text = createWorkbookDrawingText(candidate.source, candidate.object, available);
-        if (batch.length && batchNodes + text.nodes + 1 > available) flush();
-        batchNodes += text.nodes + 1;
-        batch.push({ index: candidate.index, input: { source: candidate.source, object: candidate.object, text, widthPt: candidate.rect.width, heightPt: candidate.rect.height } });
+        for (let i = 0; i < textItems.length; i++) textLayouts.set(textItems[i]!.candidate.index, measured.objects[i]!);
       }
-      flush();
-    }
+      for (const { candidate } of chunk) {
+        await checkpoint(candidate.index);
+        const { object, source, orientation } = candidate;
+        let rect = candidate.rect;
+        const text = textLayouts.get(candidate.index);
+        if (text) rect = { ...rect, width: text.widthPt, height: text.heightPt };
+        const style = view.getComputedStyle(source), stroke = strokeAttributes(document, style, "--office-line", object.kind === "geometry" && object.preset === "line" ? "#000000" : "none");
+        const width = Number(stroke["stroke-width"]), miter = Number(stroke["stroke-miterlimit"]);
+        if (![width, miter].every(value => Number.isFinite(value) && value >= 0)) throw new DocumentError("InvalidDocument", "A worksheet outline has invalid bounds.");
+        const outline = stroke.stroke === "none" ? 0 : width * Math.max(6, miter);
+        const painted = text?.paintBounds ?? { x: 0, y: 0, width: rect.width, height: rect.height };
+        const outset = Math.max(-painted.x, -painted.y, painted.x + painted.width - rect.width, painted.y + painted.height - rect.height, outline);
+        if (!Number.isFinite(outset) || outset > limits.maxExtentPt) throw new DocumentError("ResourceLimitExceeded", "Worksheet painted bounds exceed their extent budget.");
+        const paintWidth = Math.max(rect.width + outline, painted.x + painted.width) - Math.min(-outline, painted.x);
+        const paintHeight = Math.max(rect.height + outline, painted.y + painted.height) - Math.min(-outline, painted.y);
+        const shadow = workbookDrawingShadow(source, orientation, paintWidth, paintHeight, { maxRasterPixels: Number.MAX_SAFE_INTEGER });
+        const parts = Object.freeze(projectWorkbookDrawing(rect, orientation.rotationDegrees, frame.layout, outset + shadow.outsetPt)
+          .map(part => Object.freeze({ ...part, rect: Object.freeze(part.rect), clip: Object.freeze(part.clip) })));
+        if (!parts.length) continue;
+        if (prepared.length >= limits.maxObjects) throw new DocumentError("ResourceLimitExceeded", "The worksheet window exceeds its visible-object budget.");
+        shadowPixels += shadow.rasterPixels * parts.length;
+        if (shadow.rasterPixels > limits.maxObjectShadowPixels || !Number.isSafeInteger(shadowPixels) || shadowPixels > limits.maxShadowPixels) throw new DocumentError("ResourceLimitExceeded", "Worksheet object shadows exceed the window raster budget.");
+        if (text) { retained += text.nodes; remaining(); if (text.overflow) diagnostics.push({ code: "drawing-text-overflow", nodeId: object.nodeId }); }
+        if (shadow.approximateBlur) diagnostics.push({ code: "approximate-shadow", nodeId: object.nodeId });
+        const imagePath = object.kind === "image" ? imagePaths.get((source.firstElementChild as HTMLElement).dataset.nodeId!) : undefined;
+        if (object.kind === "image" && !imagePath) throw new DocumentError("InvalidDocument", "A worksheet image has no declared source resource.");
+        prepared.push({ object, source, style, rect, orientation, parts, shadow, ...(text ? { text } : {}), ...(imagePath ? { imagePath } : {}) });
+      }
+      chunk = []; batchNodes = 1; textCount = 0;
+    };
     for (const candidate of visibleCandidates) {
       await checkpoint(candidate.index);
-      const { object, source, orientation } = candidate;
-      let rect = candidate.rect;
-      const text = textLayouts.get(candidate.index);
-      if (text) rect = { ...rect, width: text.widthPt, height: text.heightPt };
-      const style = view.getComputedStyle(source), stroke = strokeAttributes(document, style, "--office-line", object.kind === "geometry" && object.preset === "line" ? "#000000" : "none");
-      const width = Number(stroke["stroke-width"]), miter = Number(stroke["stroke-miterlimit"]);
-      if (![width, miter].every(value => Number.isFinite(value) && value >= 0)) throw new DocumentError("InvalidDocument", "A worksheet outline has invalid bounds.");
-      const outline = stroke.stroke === "none" ? 0 : width * Math.max(6, miter);
-      const painted = text?.paintBounds ?? { x: 0, y: 0, width: rect.width, height: rect.height };
-      const outset = Math.max(-painted.x, -painted.y, painted.x + painted.width - rect.width, painted.y + painted.height - rect.height, outline);
-      if (!Number.isFinite(outset) || outset > limits.maxExtentPt) throw new DocumentError("ResourceLimitExceeded", "Worksheet painted bounds exceed their extent budget.");
-      const paintWidth = Math.max(rect.width + outline, painted.x + painted.width) - Math.min(-outline, painted.x);
-      const paintHeight = Math.max(rect.height + outline, painted.y + painted.height) - Math.min(-outline, painted.y);
-      const shadow = workbookDrawingShadow(source, orientation, paintWidth, paintHeight, { maxRasterPixels: Number.MAX_SAFE_INTEGER });
-      const parts = Object.freeze(projectWorkbookDrawing(rect, orientation.rotationDegrees, frame.layout, outset + shadow.outsetPt)
-        .map(part => Object.freeze({ ...part, rect: Object.freeze(part.rect), clip: Object.freeze(part.clip) })));
-      if (!parts.length) continue;
-      if (prepared.length >= limits.maxObjects) throw new DocumentError("ResourceLimitExceeded", "The worksheet window exceeds its visible-object budget.");
-      shadowPixels += shadow.rasterPixels * parts.length;
-      if (shadow.rasterPixels > limits.maxObjectShadowPixels || !Number.isSafeInteger(shadowPixels) || shadowPixels > limits.maxShadowPixels) throw new DocumentError("ResourceLimitExceeded", "Worksheet object shadows exceed the window raster budget.");
-      if (text) { retained += text.nodes; remaining(); if (text.overflow) diagnostics.push({ code: "drawing-text-overflow", nodeId: object.nodeId }); }
-      if (shadow.approximateBlur) diagnostics.push({ code: "approximate-shadow", nodeId: object.nodeId });
-      const imagePath = object.kind === "image" ? imagePaths.get((source.firstElementChild as HTMLElement).dataset.nodeId!) : undefined;
-      if (object.kind === "image" && !imagePath) throw new DocumentError("InvalidDocument", "A worksheet image has no declared source resource.");
-      prepared.push({ object, source, style, rect, orientation, parts, shadow, ...(text ? { text } : {}), ...(imagePath ? { imagePath } : {}) });
+      if (candidate.object.kind === "geometry" || candidate.object.kind === "text") {
+        const available = remaining();
+        const text = createWorkbookDrawingText(candidate.source, candidate.object, available);
+        if ((textCount > 0 && batchNodes + text.nodes + 1 > available) || chunk.length >= 16) await flushChunk();
+        batchNodes += text.nodes + 1; textCount++;
+        chunk.push({ candidate, input: { source: candidate.source, object: candidate.object, text, widthPt: candidate.rect.width, heightPt: candidate.rect.height } });
+      } else {
+        if (chunk.length >= 16) await flushChunk();
+        chunk.push({ candidate });
+      }
     }
+    await flushChunk();
     const chartIds = prepared.flatMap(item => item.object.kind === "chart" ? [item.object.chartId] : []);
     let bindings: readonly WorkbookChartBinding[] = [];
     if (chartIds.length) {

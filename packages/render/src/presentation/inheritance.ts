@@ -1,4 +1,5 @@
 import { DocumentError } from "@doffi/core";
+import { extractCssSelectors } from "../css-selectors.js";
 import { detectUnitlessLineHeight } from "../typography-shared.js";
 import { markViewNode, ownViewAttribute } from "../view-nodes.js";
 
@@ -20,25 +21,29 @@ export class PresentationInheritance {
   private bytes = 0;
   private readonly names: readonly string[];
   private readonly canMemoize: boolean;
-  private readonly referencedDataAttrs: readonly string[];
+  private readonly referencedAttrs: readonly string[];
   private readonly referencedNodeIds: ReadonlySet<string>;
   private readonly emittedRules = new Map<string, { readonly key: string; readonly serial: number }>();
   private readonly resolvedCache = new Map<string, ReadonlyMap<string, string>>();
   constructor(private readonly document: Document, sourceCss: string, private readonly budget: number) {
     this.names = [...new Set([...ordinary, ...sourceCss.matchAll(/(--office-[a-zA-Z0-9-]+)\s*:/g)].map(item => typeof item === "string" ? item : item[1]!))];
-    const selectorOnly = sourceCss
-      .replace(/\/\*[\s\S]*?\*\//g, "")
-      .replace(/\{[^{}]*\}/g, "")
-      .replace(/\{[^{}]*\}/g, "");
-    this.canMemoize = !/:(?:first|last|only|nth)-|[+~](?!=)/i.test(selectorOnly);
-    const dataAttrs = new Set<string>(["data-office-kind"]);
-    for (const match of sourceCss.matchAll(/\[(data-[a-z0-9-]+)/gi)) {
+    const selectorsNoStrings = extractCssSelectors(sourceCss, false);
+    const selectorsWithStrings = extractCssSelectors(sourceCss, true);
+    this.canMemoize = !/:(?:first|last|only|nth)-|:empty|:has\(|[+~](?!=)/i.test(selectorsNoStrings);
+    const attrs = new Set<string>(["data-office-kind"]);
+    for (const match of selectorsNoStrings.matchAll(/\[\s*([a-zA-Z_:][a-zA-Z0-9_.:-]*)/g)) {
       const attr = match[1]!.toLowerCase();
-      if (attr !== "data-node-id" && attr !== "data-sdk-style-key") dataAttrs.add(attr);
+      if (attr !== "id" && attr !== "class" && attr !== "style" && attr !== "data-sdk-style-key" && attr !== "data-node-id") {
+        attrs.add(attr);
+      }
     }
-    this.referencedDataAttrs = [...dataAttrs];
+    for (const match of selectorsNoStrings.matchAll(/\[\s*data-node-id([^\]]*)\]/gi)) {
+      const rest = match[1]!.trim();
+      if (!/^=\s*(?:""|''|[^\s\]"']+)$/.test(rest)) attrs.add("data-node-id");
+    }
+    this.referencedAttrs = [...attrs];
     const nodeIds = new Set<string>();
-    for (const match of sourceCss.matchAll(/data-node-id\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s\]]+))/gi)) {
+    for (const match of selectorsWithStrings.matchAll(/\[\s*data-node-id\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s\]"']+))\s*\]/gi)) {
       const id = match[1] ?? match[2] ?? match[3];
       if (id) nodeIds.add(id);
     }
@@ -54,13 +59,22 @@ export class PresentationInheritance {
   private ancestorContextKey(parent: HTMLElement): string {
     const parts: string[] = [];
     for (let current: HTMLElement | null = parent; current && current.tagName !== "HTML"; current = current.parentElement) {
-      let segment = current.tagName + "|" + current.id + "|" + current.className + "|" + (current.getAttribute("style") ?? "") + "|" + (current.getAttribute("data-sdk-style-key") ?? "");
-      for (const attr of this.referencedDataAttrs) {
+      let segment =
+        current.tagName +
+        "\x1e" +
+        current.id +
+        "\x1e" +
+        current.className +
+        "\x1e" +
+        (current.getAttribute("style") ?? "") +
+        "\x1e" +
+        (current.getAttribute("data-sdk-style-key") ?? "");
+      for (const attr of this.referencedAttrs) {
         const val = current.getAttribute(attr);
-        if (val !== null) segment += "|" + attr + "=" + val;
+        if (val !== null) segment += "\x1e" + attr + "=" + val;
       }
       const nodeId = current.getAttribute("data-node-id");
-      if (nodeId && this.referencedNodeIds.has(nodeId)) segment += "|id=" + nodeId;
+      if (nodeId && this.referencedNodeIds.has(nodeId)) segment += "\x1eid=" + nodeId;
       parts.push(segment);
     }
     return parts.join("\x1f");
@@ -101,9 +115,16 @@ export class PresentationInheritance {
     const parent = node.parentElement!;
     let cacheKey: string | undefined;
     if (this.canMemoize) {
-      const protoSig = prototypes.map(prototype =>
-        prototype.className + "\x1e" + (prototype.getAttribute("style") ?? "") + "\x1e" + (prototype.getAttribute("data-office-kind") ?? ""),
-      ).join("\x1d");
+      const protoSig = prototypes.map(prototype => {
+        const hasKind = prototype.hasAttribute("data-office-kind");
+        return (
+          prototype.className +
+          "\x1e" +
+          (prototype.getAttribute("style") ?? "") +
+          "\x1e" +
+          (hasKind ? "1:" + (prototype.getAttribute("data-office-kind") ?? "") : "0")
+        );
+      }).join("\x1d");
       const initSig = initial.size ? [...initial.entries()].map(([k, v]) => k + "=" + v).join("\x1e") : "";
       cacheKey = node.tagName + "\0" + this.ancestorContextKey(parent) + "\0" + protoSig + "\0" + initSig;
       const hit = this.resolvedCache.get(cacheKey);

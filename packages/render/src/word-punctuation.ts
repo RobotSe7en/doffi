@@ -2,6 +2,7 @@ import { DocumentError } from "@doffi/core";
 import type { DeepReadonly, WordMetadata } from "@doffi/core";
 import type { RenderLimits } from "./contracts.js";
 import { HANGING_CLOSING_PUNCTUATION } from "./typography-shared.js";
+import { stripCssCommentsAndStrings } from "./css-selectors.js";
 import { isMeasuredViewContent, markViewNode, viewNodeRole } from "./view-nodes.js";
 
 const paragraphSelector = "p,h1,h2,h3,h4,h5,h6";
@@ -455,7 +456,48 @@ export function wordPunctuationLayout(
       return cached;
     };
     const ancestorSafeCache = new WeakMap<Element, boolean>();
-    const containerFloatFreeCache = new WeakMap<Element, boolean>();
+    const bfcCache = new WeakMap<Element, Element | null>();
+    const bfcFloatFreeCache = new WeakMap<Element, boolean>();
+    const floatHintSelector =
+      ".sdk-word-drop-cap,[data-sdk-word-drop-cap],[data-sdk-word-object],.sdk-word-floating-table,[style*='float'],[style*='position']";
+    const isFloatElement = (el: Element): boolean =>
+      el.classList.contains("sdk-word-drop-cap") ||
+      el.classList.contains("sdk-word-floating-table") ||
+      el.hasAttribute("data-sdk-word-drop-cap") ||
+      el.hasAttribute("data-sdk-word-object");
+    const hasElementFloatOrPos = (el: Element): boolean => {
+      if (isFloatElement(el)) return true;
+      const css = styleOf(el);
+      return css.cssFloat !== "none" || (css.position !== "static" && css.position !== "relative");
+    };
+    const isBfcBoundary = (css: CSSStyleDeclaration): boolean =>
+      css.display === "flow-root" ||
+      /flex|grid|table|inline-block|inline-flex|inline-grid/.test(css.display) ||
+      (css.overflowX !== "visible" && css.overflowX !== "clip") ||
+      (css.overflowY !== "visible" && css.overflowY !== "clip");
+    let stylesheetMayFloat = false;
+    for (const style of document.querySelectorAll("style")) {
+      if (
+        style.hasAttribute("data-sdk-layout-style") ||
+        style.hasAttribute("data-sdk-frame-style") ||
+        style.hasAttribute("data-sdk-word-frame-font") ||
+        style.hasAttribute("data-sdk-input")
+      )
+        continue;
+      const raw =
+        style.sheet && style.sheet.cssRules.length > 0
+          ? [...style.sheet.cssRules].map((rule) => rule.cssText).join("\n")
+          : (style.textContent ?? "");
+      if (
+        raw &&
+        /\b(?:float\s*:\s*(?!none\b|inherit\b|initial\b|unset\b)|position\s*:\s*(?:absolute|fixed))/i.test(
+          stripCssCommentsAndStrings(raw),
+        )
+      ) {
+        stylesheetMayFloat = true;
+        break;
+      }
+    }
     const isContainerIndependent = (node: Element): boolean => {
       let cached = ancestorSafeCache.get(node);
       if (cached !== undefined) return cached;
@@ -473,18 +515,47 @@ export function wordPunctuationLayout(
       ancestorSafeCache.set(node, result);
       return result;
     };
-    const isContainerFloatFree = (container: Element): boolean => {
-      let cached = containerFloatFreeCache.get(container);
+    const nearestBfcAncestor = (node: Element): Element | null => {
+      if (bfcCache.has(node)) return bfcCache.get(node)!;
+      let result: Element | null = null;
+      if (isContainerIndependent(node)) {
+        const css = styleOf(node);
+        if (node === root || isBfcBoundary(css)) result = node;
+        else if (node.parentElement) result = nearestBfcAncestor(node.parentElement);
+      }
+      bfcCache.set(node, result);
+      return result;
+    };
+    const hasNestedBfcBetween = (descendant: Element, bfc: Element): boolean => {
+      for (let cur = descendant.parentElement; cur && cur !== bfc; cur = cur.parentElement) {
+        if (cur.tagName === "TABLE" || isBfcBoundary(styleOf(cur))) return true;
+      }
+      return false;
+    };
+    const scanSubtreeForFloats = (node: Element): boolean => {
+      for (const child of node.children) {
+        if (hasElementFloatOrPos(child)) return true;
+        if (child.tagName === "TABLE" || isBfcBoundary(styleOf(child))) continue;
+        if (scanSubtreeForFloats(child)) return true;
+      }
+      return false;
+    };
+    const isBfcFloatFree = (bfc: Element): boolean => {
+      let cached = bfcFloatFreeCache.get(bfc);
       if (cached !== undefined) return cached;
       let ok = true;
-      for (const child of container.children) {
-        const css = styleOf(child);
-        if (css.cssFloat !== "none" || (css.position !== "static" && css.position !== "relative")) {
-          ok = false;
-          break;
+      if (stylesheetMayFloat) {
+        ok = !scanSubtreeForFloats(bfc);
+      } else {
+        for (const match of bfc.querySelectorAll(floatHintSelector)) {
+          if (!hasElementFloatOrPos(match)) continue;
+          if (!hasNestedBfcBetween(match, bfc)) {
+            ok = false;
+            break;
+          }
         }
       }
-      containerFloatFreeCache.set(container, ok);
+      bfcFloatFreeCache.set(bfc, ok);
       return ok;
     };
     const isParagraphBatchable = (paragraph: HTMLElement, css: CSSStyleDeclaration): boolean => {
@@ -503,7 +574,8 @@ export function wordPunctuationLayout(
       if (paragraph.querySelector(".sdk-word-drop-cap,[data-sdk-word-object]")) return false;
       const parent = paragraph.parentElement;
       if (!parent) return false;
-      return isContainerIndependent(parent) && isContainerFloatFree(parent);
+      const bfc = nearestBfcAncestor(parent);
+      return bfc !== null && isBfcFloatFree(bfc);
     };
     // Phase 1 (READ ONLY): Read visibility, computed styles, and glyphs for all
     // paragraphs before writing any punctuation overlays so large documents
