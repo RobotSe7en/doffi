@@ -8,7 +8,12 @@ import {
   type WordTemplate,
   type WordTheme,
 } from "@doffi/core";
-import { createOfficeDialog } from "./office-dialog.js";
+import {
+  commitWordOperations,
+  createWordDialogHost,
+  escapeHtml,
+  getDocumentRootId,
+} from "./word-dialog-kit.js";
 import type { WordParitySelection } from "./word-parity-controls.js";
 
 export const WORD_DEFAULT_TEMPLATE_STORAGE_KEY = "doffi.word.defaultTemplate.v1";
@@ -197,14 +202,6 @@ const BUILTIN_QUICK_PARTS: readonly WordBuildingBlock[] = [
   },
 ];
 
-function escapeHtml(value: string): string {
-  return value
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
-}
-
 export function createWordTemplateControls(
   parent: ShadowRoot,
   before: HTMLElement,
@@ -229,84 +226,32 @@ export function createWordTemplateControls(
   dispose(): void;
 } {
   const document = before.ownerDocument;
-  let activeDialog: ReturnType<typeof createOfficeDialog> | undefined;
-  let controller: AbortController | undefined;
-
-  const close = (): void => {
-    controller?.abort();
-    controller = undefined;
-    activeDialog?.close();
-    activeDialog?.dialog.remove();
-    activeDialog = undefined;
-  };
-
+  const dialogHost = createWordDialogHost(parent, before, callbacks.onError);
+  const close = (): void => dialogHost.close();
   const commit = (operations: DocumentOperation[]): void => {
-    const snapshot = session.snapshot();
-    session.commit(
-      session.prepare({
-        protocolVersion: 1,
-        documentId: snapshot.manifest.documentId,
-        baseRevision: snapshot.manifest.revision,
-        operations,
-      }),
-    );
+    commitWordOperations(session, operations);
   };
-
-  const documentRootId = (): string =>
-    new DOMParser()
-      .parseFromString(session.snapshot().html, "text/html")
-      .querySelector<HTMLElement>('[data-office-kind="document"]')!.dataset.nodeId!;
-
-  const showDialog = (title: string, width = "540px") => {
-    close();
-    controller = new AbortController();
-    const ui = createOfficeDialog(document, title);
-    ui.dialog.style.width = width;
-    ui.content.style.minHeight = "0";
-    activeDialog = ui;
-    parent.insertBefore(ui.dialog, before);
-    ui.dialog.addEventListener(
-      "cancel",
-      (event) => {
-        event.preventDefault();
-        close();
-      },
-      { signal: controller.signal },
-    );
-    const addButton = (label: string, run: () => void, primary = false) => {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.textContent = label;
-      if (primary) btn.className = "primary";
-      btn.addEventListener(
-        "click",
-        () => {
-          try {
-            run();
-          } catch (error) {
-            ui.error(error);
-            callbacks.onError(error);
-          }
-        },
-        { signal: controller!.signal },
-      );
-      ui.footer.append(btn);
-      return btn;
-    };
-    return { ui, signal: controller.signal, addButton };
-  };
+  const documentRootId = (): string => getDocumentRootId(session);
+  const showDialog = (title: string, width = "540px") => dialogHost.showDialog(title, width);
 
   function firstBodyParagraphId(): string {
     const meta = session.snapshot().metadata;
-    const sectionRoot = !meta.presentation ? meta.sections[0]?.rootNodeId : undefined;
-    const doc = new DOMParser().parseFromString(session.snapshot().html, "text/html");
-    const scope = sectionRoot
-      ? doc.querySelector<HTMLElement>(`[data-node-id="${CSS.escape(sectionRoot)}"]`)
-      : doc.querySelector<HTMLElement>('[data-office-story="main"]');
-    const first = scope?.querySelector<HTMLElement>("p,h1,h2,h3,h4,h5,h6");
-    if (!first?.dataset.nodeId)
-      throw new DocumentError("InvalidOperation", "未找到正文首段。");
-    return first.dataset.nodeId;
+    const sectionRoot = !meta.presentation
+      ? (meta.sections[0]?.rootNodeId ?? meta.word?.stories.find((s) => s.kind === "main")?.rootNodeId)
+      : undefined;
+    const blockTags = new Set(["p", "h1", "h2", "h3", "h4", "h5", "h6"]);
+    if (sectionRoot) {
+      const stack = [sectionRoot];
+      while (stack.length) {
+        const node = session.getNode(stack.pop()!);
+        if (!node) continue;
+        if (blockTags.has(node.tagName)) return node.nodeId;
+        for (let i = node.childNodeIds.length - 1; i >= 0; i--) {
+          stack.push(node.childNodeIds[i]!);
+        }
+      }
+    }
+    throw new DocumentError("InvalidOperation", "未找到正文首段。");
   }
 
   function removeCoverPage(): void {

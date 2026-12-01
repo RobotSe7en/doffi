@@ -18,7 +18,12 @@ export function createWordReadingControls(
   let panel: HTMLElement | undefined, controller: AbortController | undefined;
   let refresh: (() => void) | undefined;
   let resultControls: AbortController | undefined;
+  let searchTimer: number | undefined;
   const close = (): void => {
+    if (searchTimer !== undefined) {
+      document.defaultView?.clearTimeout(searchTimer);
+      searchTimer = undefined;
+    }
     resultControls?.abort();
     controller?.abort();
     panel?.remove();
@@ -124,8 +129,26 @@ export function createWordReadingControls(
           item.className = "word-style-item";
         }
       };
+      let lastQueryKey = "";
+      const scheduleSearch = () => {
+        if (searchTimer !== undefined) document.defaultView?.clearTimeout(searchTimer);
+        searchTimer = document.defaultView?.setTimeout(() => {
+          searchTimer = undefined;
+          refresh?.();
+        }, 150);
+      };
+      const flushSearch = () => {
+        if (searchTimer !== undefined) {
+          document.defaultView?.clearTimeout(searchTimer);
+          searchTimer = undefined;
+          refresh?.();
+          return;
+        }
+        const key = `${query.value}\0${matchCase.checked}\0${wholeWord.checked}`;
+        if (revision !== model.snapshot().manifest.revision || key !== lastQueryKey) refresh?.();
+      };
       const next = (direction: number) => {
-        if (revision !== model.snapshot().manifest.revision) refresh?.();
+        flushSearch();
         if (matches.length)
           select(
             current < 0
@@ -135,7 +158,12 @@ export function createWordReadingControls(
               : (current + direction + matches.length) % matches.length,
           );
       };
-      query.addEventListener("input", () => refresh?.(), { signal });
+      const rawRefresh = refresh;
+      refresh = () => {
+        lastQueryKey = `${query.value}\0${matchCase.checked}\0${wholeWord.checked}`;
+        rawRefresh?.();
+      };
+      query.addEventListener("input", scheduleSearch, { signal });
       for (const input of [matchCase, wholeWord])
         input.addEventListener("change", () => refresh?.(), { signal });
       query.addEventListener(

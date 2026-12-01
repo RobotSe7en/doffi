@@ -79,7 +79,7 @@ export function PresentationEditor(props:PresentationEditorProps):ReactElement {
     try{latest.current.onViewChange?.(view);}catch(error){view.dispose();throw error;}
     void view.ready.catch(()=>{/* The mounted editor forwards rendering errors through onError. */});
     return()=>{view.dispose();latest.current.onViewChange?.(undefined);};
-  },[props.session,props.title,props.layout,props.limits,props.wordWebFonts,props.presentationSurfaceId,props.appearance]);
+  },[props.session,props.title,props.layout,props.limits,props.wordWebFonts,props.presentationSurfaceId,props.appearance,props.annotationTrigger]);
   return createElement("div",{ref:container,className:props.className});
 }
 
@@ -92,6 +92,7 @@ export interface DocumentWorkbenchProps extends DocumentWorkbenchOptions {
 /** Optional React entry; ordinary JavaScript consumers need no React installation. */
 export function DocumentWorkbench(props: DocumentWorkbenchProps): ReactElement {
   const container = useRef<HTMLDivElement>(null), latest = useRef(props);
+  const viewRef = useRef<DocumentWorkbenchView | undefined>(undefined);
   latest.current = props;
   const hasSubmission = Boolean(props.onSubmitAnnotations);
   const hasImportTemplate = Boolean(props.onImportTemplateFile);
@@ -104,7 +105,7 @@ export function DocumentWorkbench(props: DocumentWorkbenchProps): ReactElement {
       ...(props.title ? { title: props.title } : {}),
       ...(props.layout ? { layout: props.layout } : {}),
       ...(props.draft ? { draft: props.draft } : {}),
-      ...(props.showGridlines ? { showGridlines: props.showGridlines } : {}),
+      ...(latest.current.showGridlines ? { showGridlines: latest.current.showGridlines } : {}),
       ...(props.limits ? { limits: props.limits } : {}),
       ...(props.wordWebFonts ? { wordWebFonts: props.wordWebFonts } : {}),
       ...(props.supportedOperations ? { supportedOperations: props.supportedOperations } : {}),
@@ -117,12 +118,22 @@ export function DocumentWorkbench(props: DocumentWorkbenchProps): ReactElement {
       onError: (error) => latest.current.onError?.(error),
       onEvent: (event) => latest.current.onEvent?.(event),
     };
-    const view=mountDocumentWorkbench(container.current,props.session,workbenchOptions);
-    latest.current.onViewChange?.(view);
+    const view = mountDocumentWorkbench(container.current, props.session, workbenchOptions);
+    viewRef.current = view;
+    try {
+      latest.current.onViewChange?.(view);
+    } catch (error) {
+      viewRef.current = undefined;
+      view.dispose();
+      throw error;
+    }
     let active = true;
     void view.ready.catch((error: unknown) => { if (active) latest.current.onError?.(error instanceof Error ? error : new Error("Preview failed.")); });
-    return () => { active = false; view.dispose(); latest.current.onViewChange?.(undefined); };
+    return () => { active = false; viewRef.current = undefined; view.dispose(); latest.current.onViewChange?.(undefined); };
   }, [props.session, props.title, props.layout, props.draft, props.limits, props.wordWebFonts, props.supportedOperations, props.contextLimits, props.editable, props.appearance, props.annotationTrigger, hasSubmission, hasImportTemplate]);
+  useEffect(() => {
+    viewRef.current?.setShowGridlines(Boolean(props.showGridlines));
+  }, [props.showGridlines]);
   return createElement("div", { ref: container, className: props.className });
 }
 

@@ -1,6 +1,7 @@
 import { DocumentError } from "@doffi/core";
 import type { DocumentEditingSession, DocumentOperation } from "@doffi/core";
-import { createOfficeDialog } from "./office-dialog.js";
+import { buildWordTableGrid } from "./table-grid.js";
+import { commitWordOperations, createWordDialogHost, escapeHtml } from "./word-dialog-kit.js";
 
 export type WordTableQuickAction =
   | "insertRowAbove"
@@ -22,13 +23,6 @@ export interface WordToolsSelection {
   readonly cellId?: string;
   readonly caret?: { readonly nodeId: string; readonly offset: number };
 }
-
-const escapeHtml = (value: string): string =>
-  value
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
 
 function parseSortableValue(raw: string, type: "text" | "number" | "date"): number | string {
   const trimmed = raw.replace(/\uFFFC/g, "").trim();
@@ -59,32 +53,19 @@ function compareValues(
 
 function tableGeometry(session: DocumentEditingSession, tableId: string) {
   const table = session.getNode(tableId);
-  if (!table) throw new DocumentError("InvalidOperation", "当前表格不存在。");
+  const grid = table ? buildWordTableGrid(session, tableId) : undefined;
+  if (!table || !grid) throw new DocumentError("InvalidOperation", "当前表格不存在。");
   const rowContainerId =
     table.childNodeIds.length === 1 && session.getNode(table.childNodeIds[0]!)?.tagName === "tbody"
       ? table.childNodeIds[0]!
       : tableId;
-  const rowIds = table.childNodeIds.flatMap((id) => {
-    const node = session.getNode(id)!;
-    return node.tagName === "tr" ? [id] : node.childNodeIds;
-  });
   const cells: { id: string; row: number; column: number; rows: number; columns: number }[] = [];
-  const occupied: string[][] = Array.from({ length: rowIds.length }, () => []);
   let columnCount = 0;
-  for (const [r, rowId] of rowIds.entries()) {
-    for (const cellId of session.getNode(rowId)!.childNodeIds) {
-      const cell = session.getNode(cellId)!;
-      let c = 0;
-      while (occupied[r]![c]) c++;
-      const rows = Number(cell.attributes.rowspan ?? 1) || rowIds.length - r;
-      const columns = Number(cell.attributes.colspan ?? 1);
-      cells.push({ id: cellId, row: r, column: c, rows, columns });
-      for (let y = r; y < r + rows; y++)
-        for (let x = c; x < c + columns; x++) occupied[y]![x] = cellId;
-      columnCount = Math.max(columnCount, c + columns);
-    }
+  for (const [id, slot] of grid.cells) {
+    cells.push({ id, ...slot });
+    columnCount = Math.max(columnCount, slot.column + slot.columns);
   }
-  return { rowContainerId, rowIds, cells, columnCount };
+  return { rowContainerId, rowIds: [...grid.rowIds], cells, columnCount };
 }
 
 /** Word general-purpose tools: Sort, Text<->Table conversion, Blank Page, Date/Time, and quick table ops. */
@@ -113,59 +94,12 @@ export function createWordToolsControls(
   dispose(): void;
 } {
   const document = before.ownerDocument;
-  let activeDialog: ReturnType<typeof createOfficeDialog> | undefined;
-  let controller: AbortController | undefined;
-
-  const close = (): void => {
-    controller?.abort();
-    controller = undefined;
-    activeDialog?.close();
-    activeDialog?.dialog.remove();
-    activeDialog = undefined;
-  };
-
+  const dialogHost = createWordDialogHost(parent, before, onError);
+  const close = (): void => dialogHost.close();
   const commit = (operations: DocumentOperation[]): void => {
-    const snapshot = session.snapshot();
-    session.commit(
-      session.prepare({
-        protocolVersion: 1,
-        documentId: snapshot.manifest.documentId,
-        baseRevision: snapshot.manifest.revision,
-        operations,
-      }),
-    );
+    commitWordOperations(session, operations);
   };
-
-  const showDialog = (title: string) => {
-    close();
-    controller = new AbortController();
-    const ui = createOfficeDialog(document, title);
-    ui.dialog.style.width = "420px";
-    ui.content.style.minHeight = "0";
-    activeDialog = ui;
-    parent.insertBefore(ui.dialog, before);
-    ui.dialog.addEventListener("cancel", (event) => {
-      event.preventDefault();
-      close();
-    }, { signal: controller.signal });
-    const addButton = (label: string, run: () => void, primary = false) => {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.textContent = label;
-      if (primary) btn.className = "primary";
-      btn.addEventListener("click", () => {
-        try {
-          run();
-        } catch (error) {
-          ui.error(error);
-          onError(error);
-        }
-      }, { signal: controller!.signal });
-      ui.footer.append(btn);
-      return btn;
-    };
-    return { ui, signal: controller.signal, addButton };
-  };
+  const showDialog = (title: string) => dialogHost.showDialog(title, "420px");
 
   function openSort(): void {
     const sel = readSelection();

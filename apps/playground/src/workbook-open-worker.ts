@@ -2,6 +2,7 @@ import { createDocumentSession, DocumentError, openDocument } from "@doffi/core"
 import type { WorkbookSession } from "@doffi/core";
 import { importXlsx, readDocumentZip } from "@doffi/office";
 import { serveWorkbookSession } from "@doffi/editor";
+import { toOwnedTransferBytes } from "./byte-transfer.js";
 import type { WorkbookOpenRequest, WorkbookOpenResponse } from "./open-workbook.js";
 import { runWorkbookOutput } from "./workbook-output.js";
 import type { CancelWorkbookOutput, WorkbookOutputRequest, WorkbookOutputResponse } from "./workbook-output.js";
@@ -25,7 +26,7 @@ function exportWorkbook(current: WorkbookSession, request: WorkbookOutputRequest
         scope.postMessage({ taskId, kind: "output-progress", progress });
       });
       if (!controller.signal.aborted) {
-        const bytes = result.bytes.buffer instanceof ArrayBuffer ? result.bytes : new Uint8Array(result.bytes);
+        const bytes = toOwnedTransferBytes(result.bytes);
         scope.postMessage({ taskId, kind: "output", result: { ...result, bytes } }, [bytes.buffer]);
       }
     } catch (reason) {
@@ -58,8 +59,9 @@ scope.onmessage = event => {
         serveWorkbookSession(request.port, session);
       }
       else {
-        const entries = [...files].map(([path, value]) => [path, new Uint8Array(value)] as [string, Uint8Array<ArrayBuffer>]);
-        scope.postMessage({ taskId: request.taskId, kind: "content", files: entries }, entries.map(([, value]) => value.buffer));
+        const seen = new Set<ArrayBuffer>();
+        const entries = [...files].map(([path, value]) => [path, toOwnedTransferBytes(value, seen)] as [string, Uint8Array<ArrayBuffer>]);
+        scope.postMessage({ taskId: request.taskId, kind: "content", files: entries }, [...seen]);
         request.port.close();
       }
     } catch (reason) {

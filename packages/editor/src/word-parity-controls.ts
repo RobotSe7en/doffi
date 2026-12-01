@@ -1,8 +1,15 @@
 import { DocumentError, WORD_ART_PAGE_BORDER_STYLES, getWordOutline } from "@doffi/core";
 import type { DocumentEditingSession, DocumentOperation, WordPageBorders } from "@doffi/core";
 import { evaluateWordTableFormula } from "@doffi/render";
-import { createOfficeDialog } from "./office-dialog.js";
 import { createWordDockedPane, replaceSameSideDock } from "./word-pane-chrome.js";
+import {
+  commitWordOperations,
+  createWordDialogHost,
+  getDocumentRootId,
+  makeDialogCheckbox,
+  makeDialogInput,
+  makeDialogSelect,
+} from "./word-dialog-kit.js";
 import type { WordPasteMode } from "./clipboard-command.js";
 
 const ART_BORDER_LABELS: readonly (readonly [string, string])[] = [
@@ -76,117 +83,31 @@ export function createWordParityControls(
   dispose(): void;
 } {
   const document = before.ownerDocument;
-  let activeDialog: ReturnType<typeof createOfficeDialog> | undefined;
   let activePanel: HTMLElement | undefined;
   let controller: AbortController | undefined;
 
-  const close = (): void => {
+  const dialogHost = createWordDialogHost(parent, before, callbacks.onError, () => {
     controller?.abort();
     controller = undefined;
-    activeDialog?.close();
-    activeDialog?.dialog.remove();
-    activeDialog = undefined;
     activePanel?.remove();
     activePanel = undefined;
-  };
-
+  });
+  const close = (): void => dialogHost.close();
   const commit = (operations: DocumentOperation[]): void => {
-    const snapshot = session.snapshot();
-    session.commit(
-      session.prepare({
-        protocolVersion: 1,
-        documentId: snapshot.manifest.documentId,
-        baseRevision: snapshot.manifest.revision,
-        operations,
-      }),
-    );
+    commitWordOperations(session, operations);
   };
-
-  const documentRootId = (): string =>
-    new DOMParser()
-      .parseFromString(session.snapshot().html, "text/html")
-      .querySelector<HTMLElement>('[data-office-kind="document"]')!.dataset.nodeId!;
-
-  const showDialog = (title: string, width = "480px") => {
-    close();
-    controller = new AbortController();
-    const ui = createOfficeDialog(document, title);
-    ui.dialog.style.width = width;
-    ui.content.style.minHeight = "0";
-    activeDialog = ui;
-    parent.insertBefore(ui.dialog, before);
-    ui.dialog.addEventListener(
-      "cancel",
-      (event) => {
-        event.preventDefault();
-        close();
-      },
-      { signal: controller.signal },
-    );
-    const addButton = (label: string, run: () => void, primary = false) => {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.textContent = label;
-      if (primary) btn.className = "primary";
-      btn.addEventListener(
-        "click",
-        () => {
-          try {
-            run();
-          } catch (error) {
-            ui.error(error);
-            callbacks.onError(error);
-          }
-        },
-        { signal: controller!.signal },
-      );
-      ui.footer.append(btn);
-      return btn;
-    };
-    return { ui, signal: controller.signal, addButton };
-  };
-
+  const documentRootId = (): string => getDocumentRootId(session);
+  const showDialog = (title: string, width = "480px") => dialogHost.showDialog(title, width);
   const makeSelect = (
     labelText: string,
     options: readonly (readonly [string, string])[],
     initial: string,
     ariaLabel = labelText,
-  ) => {
-    const label = document.createElement("label");
-    label.textContent = labelText;
-    const select = document.createElement("select");
-    select.setAttribute("aria-label", ariaLabel);
-    for (const [val, text] of options) {
-      const opt = document.createElement("option");
-      opt.value = val;
-      opt.textContent = text;
-      select.append(opt);
-    }
-    select.value = initial;
-    label.append(select);
-    return { label, select };
-  };
-
-  const makeInput = (labelText: string, value: string, type = "text", ariaLabel = labelText) => {
-    const label = document.createElement("label");
-    label.textContent = labelText;
-    const input = document.createElement("input");
-    input.type = type;
-    input.value = value;
-    input.setAttribute("aria-label", ariaLabel);
-    label.append(input);
-    return { label, input };
-  };
-
-  const makeCheckbox = (labelText: string, checked: boolean, ariaLabel = labelText) => {
-    const label = document.createElement("label");
-    const input = document.createElement("input");
-    input.type = "checkbox";
-    input.checked = checked;
-    input.setAttribute("aria-label", ariaLabel);
-    label.append(input, labelText);
-    return { label, input };
-  };
+  ) => makeDialogSelect(document, labelText, options, initial, ariaLabel);
+  const makeInput = (labelText: string, value: string, type = "text", ariaLabel = labelText) =>
+    makeDialogInput(document, labelText, value, type, ariaLabel);
+  const makeCheckbox = (labelText: string, checked: boolean, ariaLabel = labelText) =>
+    makeDialogCheckbox(document, labelText, checked, ariaLabel);
 
   function openPageBorders(): void {
     const sel = readSelection();
@@ -780,11 +701,19 @@ export function createWordParityControls(
       const fmt = formatSelect.select.value ? ` \\# "${formatSelect.select.value}"` : "";
       return ` ${expr}${fmt} `;
     };
+    let cachedFormulaCell: { revision: number; cell: HTMLElement | null } | undefined;
     const evaluatePreview = (): string => {
-      const doc = new DOMParser().parseFromString(session.snapshot().html, "text/html");
-      const cellEl = doc.querySelector<HTMLElement>(`[data-node-id="${CSS.escape(sel.cellId!)}"]`);
-      if (!cellEl) return "0";
-      return evaluateWordTableFormula(computeInstruction(), cellEl) ?? "0";
+      const rev = session.snapshot().manifest.revision;
+      if (!cachedFormulaCell || cachedFormulaCell.revision !== rev) {
+        const tableHtml = sel.tableId ? session.getNode(sel.tableId)?.html : undefined;
+        const doc = new DOMParser().parseFromString(tableHtml ?? session.snapshot().html, "text/html");
+        cachedFormulaCell = {
+          revision: rev,
+          cell: doc.querySelector<HTMLElement>(`[data-node-id="${CSS.escape(sel.cellId!)}"]`),
+        };
+      }
+      if (!cachedFormulaCell.cell) return "0";
+      return evaluateWordTableFormula(computeInstruction(), cachedFormulaCell.cell) ?? "0";
     };
     const syncResult = () => {
       resultPreview.textContent = "实时计算结果：" + evaluatePreview();

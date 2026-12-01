@@ -3,6 +3,7 @@ import type { DocumentErrorData, WorkbookScalarContext, WorkbookSession } from "
 import { exportXlsx, writeDocumentZipAsync } from "@doffi/office";
 import type { XlsxExportProgress, XlsxExportReport } from "@doffi/office";
 import type { ConversionRequestV1, ConversionResponseV1, WorkbookPrintReport, WorkbookPrintSettings } from "@doffi/render/contracts";
+import { base64ToBytes, bytesToBase64 } from "./base64.js";
 
 export type WorkbookOutputOptions = { readonly format: "zip" }
   | { readonly format: "xlsx"; readonly context: WorkbookScalarContext }
@@ -24,13 +25,6 @@ export type WorkbookOutputResponse =
   | { readonly taskId: string; readonly kind: "output-progress"; readonly progress: XlsxExportProgress }
   | { readonly taskId: string; readonly kind: "output-error"; readonly error: DocumentErrorData };
 export type CancelWorkbookOutput = { readonly kind: "cancel-export"; readonly taskId: string };
-
-function base64(bytes: Uint8Array): string {
-  let value = "";
-  for (let offset = 0; offset < bytes.length; offset += 32768)
-    value += String.fromCharCode(...bytes.subarray(offset, offset + 32768));
-  return btoa(value);
-}
 
 export async function runWorkbookOutput(
   session: WorkbookSession,
@@ -57,7 +51,7 @@ export async function runWorkbookOutput(
   const { format, print, pageIndex } = options;
   const conversion: ConversionRequestV1 = {
     protocolVersion: 1, taskId, format,
-    input: { format: "document-package-zip", documentId, bytesBase64: base64(bytes) },
+    input: { format: "document-package-zip", documentId, bytesBase64: bytesToBase64(bytes) },
     options: { workbook: print, ...(pageIndex === undefined ? {} : { pageIndex }) },
   };
   const response = await fetch(new URL("/__doffi/convert", globalThis.location.origin), {
@@ -79,7 +73,5 @@ export async function runWorkbookOutput(
     || output.report?.kind !== "workbook" || !Array.isArray(output.report.pages)
     || output.report.documentId !== documentId || output.report.revision !== revision)
     throw new DocumentError("ExportFailed", "工作簿打印结果与当前请求不匹配。");
-  const binary = atob(output.bytesBase64), rendered = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index++) rendered[index] = binary.charCodeAt(index);
-  return { bytes: rendered, mimeType: output.mimeType, report: output.report };
+  return { bytes: base64ToBytes(output.bytesBase64), mimeType: output.mimeType, report: output.report };
 }

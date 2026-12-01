@@ -92,16 +92,28 @@ export function mountWorkbookWorkbench(container: HTMLElement, session: Workbook
     if (captionHtml !== html) { captionHtml = html; const template = document.createElement("template"); template.innerHTML = html; captionNodes = new Map([...template.content.querySelectorAll("[data-node-id]")].map(node => [node.getAttribute("data-node-id")!, node.textContent ?? ""])); }
     return captionNodes.get(annotation.bodyNodeId!) ?? "工作簿批注";
   }
+  let lastChoicesKey: string | undefined;
+  let lastTablesKey: string | undefined;
+  let lastObjectsKey: string | undefined;
   function update(): void {
     if (disposed || !sourceSnapshot) return;
     if ("kind" in session) sourceSnapshot = session.snapshot();
-    choiceEvents.abort(); choiceEvents = new window!.AbortController(); choices.replaceChildren();
     const annotations = sourceSnapshot.annotations.filter(annotation => annotation.status === "open" && annotation.baseRevision === sourceSnapshot!.manifest.revision);
-    for (const id of selected.keys()) if (!annotations.some(annotation => annotation.annotationId === id)) selected.delete(id);
-    for (const annotation of annotations) { if (!selected.has(annotation.annotationId)) selected.set(annotation.annotationId, true); const label = document.createElement("label"), checkbox = document.createElement("input"), text = caption(annotation); checkbox.type = "checkbox"; checkbox.checked = selected.get(annotation.annotationId)!; checkbox.value = annotation.annotationId; checkbox.setAttribute("aria-label", "提交工作簿批注：" + text); checkbox.addEventListener("change", () => { selected.set(annotation.annotationId, checkbox.checked); buttons(); }, { signal: choiceEvents.signal }); label.append(checkbox, text); choices.append(label); }
-    function list(control: HTMLSelectElement, entries: readonly (readonly [string, string])[]) { const retained = new Set([...control.selectedOptions].map(option => option.value)); control.replaceChildren(); for (const [id, title] of entries) { const option = document.createElement("option"); option.value = id; option.textContent = title; option.selected = retained.has(id); control.append(option); } }
-    list(tables, sourceSnapshot.metadata.workbook.sheets.flatMap(sheet => (sheet.tables ?? []).map(table => [table.tableId, sheet.name + " · " + table.name] as const)));
-    list(objects, (sourceSnapshot.metadata.workbook.objects ?? []).map((object, index) => [object.nodeId, object.name ?? ({ text: "文本框", geometry: "形状", image: "图片", chart: "图表" }[object.kind] + " " + (index + 1))] as const));
+    const choicesKey = annotations.map(a => `${a.annotationId}\x1f${caption(a)}`).join("\x1e");
+    if (choicesKey !== lastChoicesKey) {
+      lastChoicesKey = choicesKey;
+      choiceEvents.abort(); choiceEvents = new window!.AbortController(); choices.replaceChildren();
+      for (const id of selected.keys()) if (!annotations.some(annotation => annotation.annotationId === id)) selected.delete(id);
+      for (const annotation of annotations) { if (!selected.has(annotation.annotationId)) selected.set(annotation.annotationId, true); const label = document.createElement("label"), checkbox = document.createElement("input"), text = caption(annotation); checkbox.type = "checkbox"; checkbox.checked = selected.get(annotation.annotationId)!; checkbox.value = annotation.annotationId; checkbox.setAttribute("aria-label", "提交工作簿批注：" + text); checkbox.addEventListener("change", () => { selected.set(annotation.annotationId, checkbox.checked); buttons(); }, { signal: choiceEvents.signal }); label.append(checkbox, text); choices.append(label); }
+    }
+    function list(control: HTMLSelectElement, entries: readonly (readonly [string, string])[], prevKey: string | undefined): string {
+      const nextKey = entries.map(([id, title]) => `${id}\x1f${title}`).join("\x1e");
+      if (nextKey === prevKey) return nextKey;
+      const retained = new Set([...control.selectedOptions].map(option => option.value)); control.replaceChildren(); for (const [id, title] of entries) { const option = document.createElement("option"); option.value = id; option.textContent = title; option.selected = retained.has(id); control.append(option); }
+      return nextKey;
+    }
+    lastTablesKey = list(tables, sourceSnapshot.metadata.workbook.sheets.flatMap(sheet => (sheet.tables ?? []).map(table => [table.tableId, sheet.name + " · " + table.name] as const)), lastTablesKey);
+    lastObjectsKey = list(objects, (sourceSnapshot.metadata.workbook.objects ?? []).map((object, index) => [object.nodeId, object.name ?? ({ text: "文本框", geometry: "形状", image: "图片", chart: "图表" }[object.kind] + " " + (index + 1))] as const), lastObjectsKey);
     if (activeRequest && activeRequest.baseRevision !== state().revision) status.textContent = "请求已过期，请基于当前修订重新生成。"; buttons();
   }
   function chosenScope(ids: readonly string[], override?: DeepReadonly<WorkbookInteractionScope>): DeepReadonly<WorkbookInteractionScope> {

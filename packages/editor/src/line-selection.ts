@@ -10,9 +10,17 @@ export function bindWordLineSelection(frame: Document, root: HTMLElement, option
   // left selection bar, regardless of the box's position or inner margins.
   if (root.dataset.officeStory === 'textBox' || root.dataset.sdkWordTextStory) return;
   const cursorStyle = frame.createElement('style'); cursorStyle.textContent = `html[data-doffi-line-cursor],html[data-doffi-line-cursor] *{cursor:${selectionCursor}!important}`; frame.head.append(cursorStyle);
-  const clearCursor = (): void => { frame.documentElement.removeAttribute('data-doffi-line-cursor'); };
+  let dragging: Range | undefined, dragUnit: 'line' | 'paragraph' | 'document' = 'line', anchorBlock: HTMLElement | undefined, pressed = false, scheduled: number | undefined, hoverScheduled: number | undefined, latest: { x: number; y: number } | undefined, hoverPoint: { x: number; y: number } | undefined, cursorActive = false;
+  const clearCursor = (): void => {
+    cursorActive = false;
+    hoverPoint = undefined;
+    if (hoverScheduled !== undefined) {
+      frame.defaultView!.cancelAnimationFrame(hoverScheduled);
+      hoverScheduled = undefined;
+    }
+    frame.documentElement.removeAttribute('data-doffi-line-cursor');
+  };
   frame.documentElement.addEventListener('mouseleave', clearCursor, { signal: options.signal });
-  let dragging: Range | undefined, dragUnit: 'line' | 'paragraph' | 'document' = 'line', anchorBlock: HTMLElement | undefined, pressed = false, scheduled: number | undefined, latest: { x: number; y: number } | undefined;
   function margin(x: number, y: number, extending = false): number | undefined {
     if (!options.enabled()) return;
     const box = root.getBoundingClientRect(), report = options.layout(), page = report?.layout === 'pages' ? report.pages.find(page => y >= box.top + page.rect.y * 4 / 3 && y < box.top + (page.rect.y + page.rect.height) * 4 / 3) : undefined;
@@ -105,15 +113,26 @@ export function bindWordLineSelection(frame: Document, root: HTMLElement, option
     else range.setEnd(selected.range.endContainer, selected.range.endOffset);
     select(range);
   }
+  const updateHoverCursor = (): void => {
+    hoverScheduled = undefined;
+    if (!hoverPoint) return;
+    const inside = margin(hoverPoint.x, hoverPoint.y, false) !== undefined;
+    if (inside !== cursorActive) {
+      cursorActive = inside;
+      frame.documentElement.toggleAttribute('data-doffi-line-cursor', inside);
+    }
+  };
   frame.addEventListener('mousemove', event => {
-    const inside = margin(event.clientX, event.clientY) !== undefined;
-    frame.documentElement.toggleAttribute('data-doffi-line-cursor', inside);
+    hoverPoint = { x: event.clientX, y: event.clientY };
+    if (hoverScheduled === undefined) {
+      hoverScheduled = frame.defaultView!.requestAnimationFrame(updateHoverCursor);
+    }
     if (!dragging || !pressed || !event.buttons) return;
     event.preventDefault(); latest = { x: event.clientX, y: event.clientY };
     if (scheduled === undefined) scheduled = frame.defaultView!.requestAnimationFrame(() => { scheduled = undefined; extend(); });
   }, { signal: options.signal });
   frame.addEventListener('mouseup', () => { extend(); if (pressed) options.changed(); pressed = false; dragging = undefined; anchorBlock = undefined; dragUnit = 'line'; latest = undefined; }, { signal: options.signal });
-  frame.addEventListener('dblclick', event => { if (margin(event.clientX, event.clientY) !== undefined) event.preventDefault(); }, { signal: options.signal });
-  frame.addEventListener('click', event => { if (line(event.clientX, event.clientY)) event.preventDefault(); }, { signal: options.signal });
+  frame.addEventListener('dblclick', event => { if (margin(event.clientX, event.clientY, false) !== undefined) event.preventDefault(); }, { signal: options.signal });
+  frame.addEventListener('click', event => { if (margin(event.clientX, event.clientY, false) !== undefined && line(event.clientX, event.clientY)) event.preventDefault(); }, { signal: options.signal });
   options.signal.addEventListener('abort', () => { clearCursor(); cursorStyle.remove(); if (scheduled !== undefined) frame.defaultView!.cancelAnimationFrame(scheduled); }, { once: true });
 }

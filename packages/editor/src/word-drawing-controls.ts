@@ -1373,7 +1373,25 @@ export function createWordDrawingControls(
           baseRevision = session.snapshot().manifest.revision;
         let dx = 0,
           dy = 0;
+        const pointerId = event.pointerId;
+        try {
+          handle.setPointerCapture(pointerId);
+        } catch {
+          /* Synthetic pointer events in tests may not support capture. */
+        }
+        const dragControls = new AbortController();
+        const cleanupDrag = (): void => {
+          dragControls.abort();
+          try {
+            if (handle.hasPointerCapture(pointerId)) handle.releasePointerCapture(pointerId);
+          } catch {
+            /* Capture may already be released. */
+          }
+          handle.style.removeProperty("translate");
+          handle.style.removeProperty("outline");
+        };
         const move = (next: PointerEvent): void => {
+          if (next.pointerId !== pointerId) return;
           dx = (next.clientX - sx) * 0.75;
           dy = (next.clientY - sy) * 0.75;
           handle.style.outline = "2px dashed #2563eb";
@@ -1384,11 +1402,19 @@ export function createWordDrawingControls(
             handle.style.height = Math.max(0.5, measured.height + dy) + "pt";
           }
         };
-        const end = (): void => {
-          root.ownerDocument.removeEventListener("pointermove", move);
-          root.ownerDocument.removeEventListener("pointerup", end);
-          handle.style.removeProperty("translate");
-          handle.style.removeProperty("outline");
+        const cancel = (): void => {
+          cleanupDrag();
+          if (resize) {
+            const measured = initial.find((object) => object.nodeId === item.nodeId)?.geometry;
+            if (measured) {
+              handle.style.width = measured.width + "pt";
+              handle.style.height = measured.height + "pt";
+            }
+          }
+        };
+        const end = (next: PointerEvent): void => {
+          if (next.pointerId !== pointerId) return;
+          cleanupDrag();
           if (Math.abs(dx) + Math.abs(dy) > 1)
             attempt(() => {
               if (session.snapshot().manifest.revision !== baseRevision)
@@ -1435,8 +1461,11 @@ export function createWordDrawingControls(
             });
           if (paneOpen) updateSelectionPane?.();
         };
-        root.ownerDocument.addEventListener("pointermove", move, { signal });
-        root.ownerDocument.addEventListener("pointerup", end, { once: true, signal });
+        signal.addEventListener("abort", cleanupDrag, { once: true, signal: dragControls.signal });
+        root.ownerDocument.addEventListener("pointermove", move, { signal: dragControls.signal });
+        root.ownerDocument.addEventListener("pointerup", end, { signal: dragControls.signal });
+        root.ownerDocument.addEventListener("pointercancel", cancel, { signal: dragControls.signal });
+        handle.addEventListener("lostpointercapture", cancel, { signal: dragControls.signal });
       },
       { signal, capture: true },
     );
@@ -1517,7 +1546,7 @@ export function createWordDrawingControls(
     root.addEventListener(
       "click",
       (event) => {
-        if (!(event.target as Element).closest("[data-sdk-word-object]")) {
+        if (selected.length && !(event.target as Element).closest("[data-sdk-word-object]")) {
           selected = [];
           paint();
         }

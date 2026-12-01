@@ -943,6 +943,7 @@ export function mountPresentationEditor(
   const windowedSlides = p().slides.length >= 24;
   function refreshFonts(): void {
     const focused = document.activeElement;
+    thumbnailDirtyIds = "all";
     refresh();
     if (focused instanceof HTMLElement && focused !== preview.element)
       focused.focus({ preventScroll: true });
@@ -953,12 +954,33 @@ export function mountPresentationEditor(
     ...(windowedSlides && !definitionSurface ? { presentationEditingSlideId: active } : {}),
   });
   preview.element.dataset.sdkPresentationCanvas = "";
-  let slideVisibility: HTMLStyleElement | undefined, thumbnailObserver: IntersectionObserver | undefined;
+  let slideVisibility: HTMLStyleElement | undefined,
+    thumbnailObserver: IntersectionObserver | undefined,
+    boundFrame: Document | undefined;
   const thumbFrames = new Map<string, HTMLIFrameElement>();
   const slideButtons = new Map<string, HTMLButtonElement>();
+  const visibleThumbs = new Set<string>();
+  const pendingThumbs = new Map<string, HTMLButtonElement>();
+  let thumbnailDirtyIds: Set<string> | "all" = "all";
+  let thumbnailScheduled = false;
+  let thumbnailTimer: number | undefined;
+  let thumbnailGeneration = 0;
   let slideListKey = "";
+  let previewResizeRaf: number | undefined;
+  let lastZoomHeight = -1;
+  let lastZoomScrollWidth = -1;
   const previewResize = new ResizeObserver(() => {
-    if (!disposed && previewLoaded) plane.style.height = preview.element.offsetHeight * zoom + "px";
+    if (disposed || !previewLoaded || previewResizeRaf !== undefined) return;
+    const view = document.defaultView;
+    const update = () => {
+      previewResizeRaf = undefined;
+      if (!disposed && previewLoaded) {
+        const nextHeight = preview.element.offsetHeight * zoom + "px";
+        if (plane.style.height !== nextHeight) plane.style.height = nextHeight;
+      }
+    };
+    if (view?.requestAnimationFrame) previewResizeRaf = view.requestAnimationFrame(update);
+    else update();
   });
   previewResize.observe(preview.element);
   function showCurrentSlide(resetScroll = false): void {
@@ -991,73 +1013,152 @@ export function mountPresentationEditor(
       if (frame) frame.style.transform = `scale(${entry.contentRect.width / (p().size.width * 4 / 3)})`;
     }
   });
+  function mountSlideThumbnail(
+    button: HTMLButtonElement,
+    id: string,
+    slides: ReadonlyMap<string, string>,
+    shared: {
+      source?: ReturnType<typeof presentationThumbnailSource> | undefined;
+      fonts?: ReturnType<typeof collectDocumentFontNames> | undefined;
+    },
+  ): void {
+    const rootId = slides.get(id);
+    if (!rootId) return;
+    const existing = thumbFrames.get(id);
+    if (existing) {
+      existing.remove();
+      thumbFrames.delete(id);
+    }
+    if (windowedSlides && preview.showCanvasSlide?.(id, false)) shared.source = undefined;
+    const source = preview.source()?.elements.get(rootId)?.element;
+    if (!source) return;
+    shared.source ??= presentationThumbnailSource(source.ownerDocument);
+    const thumb = button.firstElementChild!,
+      thumbnail = document.createElement("iframe");
+    thumbnail.setAttribute("sandbox", "allow-same-origin");
+    thumbnail.setAttribute("aria-hidden", "true");
+    thumbnail.tabIndex = -1;
+    thumbnail.title = "幻灯片缩略图";
+    const width = (p().size.width * 4) / 3,
+      height = (p().size.height * 4) / 3;
+    thumbnail.style.cssText = `width:${width}px;height:${height}px;transform-origin:0 0;transform:scale(${thumb.getBoundingClientRect().width / width})`;
+    if (options.wordWebFonts?.length) {
+      shared.fonts ??= collectDocumentFontNames(session.snapshot());
+      const requestedFonts = shared.fonts;
+      thumbnail.addEventListener(
+        "load",
+        () => {
+          if (!disposed && thumbnail.isConnected && thumbnail.contentDocument)
+            void loadWordWebFonts(
+              thumbnail.contentDocument,
+              options.wordWebFonts!,
+              requestedFonts,
+            ).catch(() => {});
+        },
+        { once: true },
+      );
+    }
+    thumbnail.srcdoc = shared.source(source);
+    thumbFrames.set(id, thumbnail);
+    thumb.replaceChildren(thumbnail);
+    thumbnailResize.observe(thumb);
+  }
+  function clearPendingThumbnailTimer(): void {
+    if (thumbnailTimer !== undefined) {
+      document.defaultView?.clearTimeout(thumbnailTimer);
+      thumbnailTimer = undefined;
+    }
+    thumbnailScheduled = false;
+  }
+  function schedulePendingThumbnails(expectedGen: number): void {
+    if (disposed || expectedGen !== thumbnailGeneration || thumbnailScheduled || !pendingThumbs.size) return;
+    thumbnailScheduled = true;
+    thumbnailTimer = document.defaultView!.setTimeout(() => {
+      thumbnailTimer = undefined;
+      thumbnailScheduled = false;
+      if (disposed || expectedGen !== thumbnailGeneration) return;
+      const next = pendingThumbs.entries().next().value;
+      if (next) {
+        const [id, button] = next;
+        pendingThumbs.delete(id);
+        if (button.isConnected && visibleThumbs.has(id)) {
+          const slides = new Map(p().slides.map((slide) => [slide.slideId, slide.rootNodeId]));
+          const shared: {
+            source?: ReturnType<typeof presentationThumbnailSource>;
+            fonts?: ReturnType<typeof collectDocumentFontNames>;
+          } = {};
+          attempt(() => mountSlideThumbnail(button, id, slides, shared), false);
+        }
+      }
+      schedulePendingThumbnails(expectedGen);
+    }, 180);
+  }
   function refreshThumbnails(): void {
+    if (definitionSurface || !previewLoaded) {
+      clearPendingThumbnailTimer();
+      thumbnailObserver?.disconnect();
+      thumbnailObserver = undefined;
+      thumbnailResize.disconnect();
+      thumbFrames.clear();
+      visibleThumbs.clear();
+      pendingThumbs.clear();
+      thumbnailDirtyIds = "all";
+      for (const node of slideButtons.values()) node.firstElementChild!.replaceChildren();
+      return;
+    }
+    const dirty = thumbnailDirtyIds;
+    thumbnailDirtyIds = new Set();
+    const slides = new Map(p().slides.map((slide) => [slide.slideId, slide.rootNodeId]));
+    const shared: {
+      source?: ReturnType<typeof presentationThumbnailSource>;
+      fonts?: ReturnType<typeof collectDocumentFontNames>;
+    } = {};
+    if (dirty !== "all" && thumbnailObserver) {
+      for (const id of dirty) {
+        if (!visibleThumbs.has(id) && !thumbFrames.has(id)) continue;
+        const button = slideButtons.get(id);
+        if (!button?.isConnected) continue;
+        attempt(() => mountSlideThumbnail(button, id, slides, shared), false);
+      }
+      return;
+    }
+    clearPendingThumbnailTimer();
     thumbnailObserver?.disconnect();
     thumbnailResize.disconnect();
     thumbFrames.clear();
+    visibleThumbs.clear();
+    pendingThumbs.clear();
     for (const node of slideButtons.values()) node.firstElementChild!.replaceChildren();
-    if (definitionSurface || !previewLoaded) return;
-    const revision = generation;
-    const slides = new Map(p().slides.map(slide => [slide.slideId, slide.rootNodeId]));
-    let thumbnailSource: ReturnType<typeof presentationThumbnailSource> | undefined;
-    let requestedFonts: ReturnType<typeof collectDocumentFontNames> | undefined;
-    const pending = new Map<string, HTMLButtonElement>();
-    let scheduled = false;
-    function createThumbnail(button: HTMLButtonElement, id: string): void {
-        const rootId = slides.get(id);
-        if (!rootId || thumbFrames.has(id)) return;
-        if (windowedSlides && preview.showCanvasSlide?.(id, false)) thumbnailSource = undefined;
-        const source = preview.source()?.elements.get(rootId)?.element;
-        if (!source) return;
-        thumbnailSource ??= presentationThumbnailSource(source.ownerDocument);
-        const thumb = button.firstElementChild!, thumbnail = document.createElement("iframe");
-        thumbnail.setAttribute("sandbox", "allow-same-origin");
-        thumbnail.setAttribute("aria-hidden", "true");
-        thumbnail.tabIndex = -1;
-        thumbnail.title = "幻灯片缩略图";
-        const width = p().size.width * 4 / 3, height = p().size.height * 4 / 3;
-        thumbnail.style.cssText = `width:${width}px;height:${height}px;transform-origin:0 0;transform:scale(${thumb.getBoundingClientRect().width / width})`;
-        if (options.wordWebFonts?.length) {
-          requestedFonts ??= collectDocumentFontNames(session.snapshot());
-          thumbnail.addEventListener("load", () => {
-            if (!disposed && thumbnail.isConnected && thumbnail.contentDocument)
-              void loadWordWebFonts(thumbnail.contentDocument, options.wordWebFonts!, requestedFonts).catch(() => {});
-          }, { once: true });
+    const expectedGen = ++thumbnailGeneration;
+    thumbnailObserver = new IntersectionObserver(
+      (entries) => {
+        const currentSlides = new Map(p().slides.map((slide) => [slide.slideId, slide.rootNodeId]));
+        const batchShared: {
+          source?: ReturnType<typeof presentationThumbnailSource>;
+          fonts?: ReturnType<typeof collectDocumentFontNames>;
+        } = {};
+        for (const entry of entries) {
+          if (disposed || expectedGen !== thumbnailGeneration || !entry.target.isConnected) continue;
+          const button = entry.target as HTMLButtonElement,
+            id = button.dataset.slideId!;
+          if (!entry.isIntersecting) {
+            visibleThumbs.delete(id);
+            pendingThumbs.delete(id);
+            thumbFrames.get(id)?.remove();
+            thumbFrames.delete(id);
+            thumbnailResize.unobserve(button.firstElementChild!);
+          } else {
+            visibleThumbs.add(id);
+            if (thumbFrames.has(id)) continue;
+            if (windowedSlides && id !== active) pendingThumbs.set(id, button);
+            // Background rendering must not dismiss a source/input error.
+            else attempt(() => mountSlideThumbnail(button, id, currentSlides, batchShared), false);
+          }
         }
-        thumbnail.srcdoc = thumbnailSource(source);
-        thumbFrames.set(id, thumbnail);
-        thumb.append(thumbnail);
-        thumbnailResize.observe(thumb);
-    }
-    function scheduleThumbnails(): void {
-      if (scheduled || !pending.size) return;
-      scheduled = true;
-      document.defaultView!.setTimeout(() => {
-        scheduled = false;
-        if (disposed || revision !== generation) return;
-        const next = pending.entries().next().value;
-        if (next) {
-          const [id, button] = next;
-          pending.delete(id);
-          if (button.isConnected) attempt(() => createThumbnail(button, id), false);
-        }
-        scheduleThumbnails();
-      }, 180);
-    }
-    thumbnailObserver = new IntersectionObserver(entries => {
-      for (const entry of entries) {
-        if (disposed || revision !== generation || !entry.target.isConnected) continue;
-        const button = entry.target as HTMLButtonElement, id = button.dataset.slideId!;
-        if (!entry.isIntersecting) {
-          pending.delete(id);
-          thumbFrames.get(id)?.remove(); thumbFrames.delete(id);
-          thumbnailResize.unobserve(button.firstElementChild!);
-        } else if (windowedSlides && id !== active) pending.set(id, button);
-        // Background rendering must not dismiss a source/input error.
-        else attempt(() => createThumbnail(button, id), false);
-      }
-      scheduleThumbnails();
-    }, { root: nav, rootMargin: "160px 0px" });
+        schedulePendingThumbnails(expectedGen);
+      },
+      { root: nav, rootMargin: "160px 0px" },
+    );
     for (const node of slideButtons.values()) thumbnailObserver.observe(node);
   }
   const definitions = createDefinitionControls(document, inspector, {
@@ -1295,8 +1396,13 @@ export function mountPresentationEditor(
     const key = JSON.stringify([p().size, slides.map(({ slideId, name, hidden }) => [slideId, name, hidden])]);
     if (key !== slideListKey) {
       slideListKey = key;
+      thumbnailDirtyIds = "all";
       thumbnailObserver?.disconnect();
+      thumbnailObserver = undefined;
+      thumbnailResize.disconnect();
       thumbFrames.clear();
+      visibleThumbs.clear();
+      pendingThumbs.clear();
       slideButtons.clear();
       slideList.replaceChildren();
       for (const [index, slide] of slides.entries()) {
@@ -1367,12 +1473,20 @@ export function mountPresentationEditor(
       (parseFloat(computed?.paddingLeft ?? "0") || 0) +
       (parseFloat(computed?.paddingRight ?? "0") || 0);
     previewHost.style.width = width + "px";
-    if (frame) width = Math.max(width, frame.documentElement.scrollWidth);
-    previewHost.style.width = width + "px";
-    previewHost.style.transform = `scale(${zoom})`;
-    previewHost.style.transformOrigin = "0 0";
-    plane.style.width = width * zoom + "px";
-    plane.style.height = preview.element.offsetHeight * zoom + "px";
+    const scrollWidth = frame ? frame.documentElement.scrollWidth : 0;
+    if (frame) width = Math.max(width, scrollWidth);
+    const widthPx = width + "px";
+    if (previewHost.style.width !== widthPx) previewHost.style.width = widthPx;
+    const transform = `scale(${zoom})`;
+    if (previewHost.style.transform !== transform) previewHost.style.transform = transform;
+    if (previewHost.style.transformOrigin !== "0 0") previewHost.style.transformOrigin = "0 0";
+    const planeWidth = width * zoom + "px";
+    const offsetHeight = preview.element.offsetHeight;
+    const planeHeight = offsetHeight * zoom + "px";
+    if (plane.style.width !== planeWidth) plane.style.width = planeWidth;
+    if (plane.style.height !== planeHeight) plane.style.height = planeHeight;
+    lastZoomHeight = offsetHeight;
+    lastZoomScrollWidth = scrollWidth;
     gestures?.paint();
     regions?.paint();
     restoreZoomAnchor(stage, plane, zoom, anchor);
@@ -1396,11 +1510,18 @@ export function mountPresentationEditor(
     draftNotes?.remove();
     draftNotes = undefined;
   };
+  const parseCanonicalNode = (nodeId: string): HTMLElement | undefined => {
+    const rawHtml = session.getNode(nodeId)?.html;
+    if (!rawHtml) return undefined;
+    return (
+      (new DOMParser().parseFromString(rawHtml, "text/html").body.firstElementChild as HTMLElement | null) ??
+      undefined
+    );
+  };
   const bindInput = (): void => {
     if (!inputScope || disposed) return;
     const source = preview.source()!,
-      frame = source.root.ownerDocument,
-      raw = new DOMParser().parseFromString(session.snapshot().html, "text/html");
+      frame = source.root.ownerDocument;
     let root: HTMLElement | undefined,
       canonical: HTMLElement | undefined,
       editable: HTMLElement | undefined,
@@ -1414,9 +1535,7 @@ export function mountPresentationEditor(
         return;
       }
       root = source.elements.get(object.nodeId)?.element;
-      canonical =
-        raw.querySelector<HTMLElement>('[data-node-id="' + CSS.escape(object.nodeId) + '"]') ??
-        undefined;
+      canonical = parseCanonicalNode(object.nodeId);
       editable =
         root?.querySelector<HTMLElement>(object.kind === "table" ? "table" : ".sdk-ppt-text") ??
         undefined;
@@ -1425,8 +1544,7 @@ export function mountPresentationEditor(
       if (story && story.kind === "notes") {
         const id = story.bodyNodeId ?? story.rootNodeId;
         root = source.instanceElements(id).find((node) => !!node.closest(".sdk-ppt-notes"));
-        canonical =
-          raw.querySelector<HTMLElement>('[data-node-id="' + CSS.escape(id) + '"]') ?? undefined;
+        canonical = parseCanonicalNode(id);
         editable = root;
         instance = true;
         root?.closest<HTMLDetailsElement>("details")?.setAttribute("open", "");
@@ -1457,8 +1575,7 @@ export function mountPresentationEditor(
         id = body?.bodyNodeId;
       if (id) {
         root = source.instanceElements(id).find((node) => !!node.closest(".sdk-ppt-comments"));
-        canonical =
-          raw.querySelector<HTMLElement>('[data-node-id="' + CSS.escape(id) + '"]') ?? undefined;
+        canonical = parseCanonicalNode(id);
         editable = root;
         instance = true;
       }
@@ -1638,69 +1755,76 @@ export function mountPresentationEditor(
   const bind = (): void => {
     if (disposed) return;
     busy = false;
-    frameControls?.abort();
-    gestures?.dispose();
-    regions?.dispose();
-    frameControls = new AbortController();
     const source = preview.source()!,
       frame = source.root.ownerDocument;
-    gestures = bindObjectGestures(frame, {
-      session,
-      source,
-      selected: () => selected,
-      select: selectObjects,
-      current: () => current() && !inputScope && !regionMode,
-      perform: (operations) => {
-        perform(operations);
-      },
-      error: report,
-    });
-    frame.addEventListener("keydown", keyboard, { signal: frameControls.signal });
-    if (workspace && options.annotationTrigger !== "command")
+    if (frame === boundFrame && gestures && regions) {
+      gestures.setSource(source);
+      regions.setSource(source);
+    } else {
+      frameControls?.abort();
+      gestures?.dispose();
+      regions?.dispose();
+      boundFrame = frame;
+      frameControls = new AbortController();
+      gestures = bindObjectGestures(frame, {
+        session,
+        source,
+        selected: () => selected,
+        select: selectObjects,
+        current: () => current() && !inputScope && !regionMode,
+        perform: (operations) => {
+          perform(operations);
+        },
+        error: report,
+      });
+      frame.addEventListener("keydown", keyboard, { signal: frameControls.signal });
+      if (workspace && options.annotationTrigger !== "command")
+        frame.addEventListener(
+          "pointerup",
+          () => {
+            if (
+              inputScope?.kind === "text" &&
+              !input?.composing() &&
+              frame.getSelection()?.isCollapsed === false
+            )
+              commentControls.selectionChanged();
+          },
+          { signal: frameControls.signal },
+        );
       frame.addEventListener(
-        "pointerup",
-        () => {
+        "dblclick",
+        (event) => {
+          const target = event.target as Element | null,
+            node = target?.closest<HTMLElement>("[data-node-id][data-office-kind]");
+          const activeSource = preview.source();
           if (
-            inputScope?.kind === "text" &&
-            !input?.composing() &&
-            frame.getSelection()?.isCollapsed === false
+            node &&
+            activeSource?.elements.get(node.dataset.nodeId!)?.element === node &&
+            ["text", "geometry", "table"].includes(node.dataset.officeKind!)
           )
-            commentControls.selectionChanged();
+            attempt(() => editText(node.dataset.nodeId));
         },
         { signal: frameControls.signal },
       );
-    frame.addEventListener(
-      "dblclick",
-      (event) => {
-        const target = event.target as Element | null,
-          node = target?.closest<HTMLElement>("[data-node-id][data-office-kind]");
-        if (
-          node &&
-          source.elements.get(node.dataset.nodeId!)?.element === node &&
-          ["text", "geometry", "table"].includes(node.dataset.officeKind!)
-        )
-          attempt(() => editText(node.dataset.nodeId));
-      },
-      { signal: frameControls.signal },
-    );
-    regions = bindPresentationRegions(frame, {
-      session,
-      source,
-      enabled: () => current() && regionMode && !definitionSurface,
-      selected: () => regionSelection,
-      focus: () => focusedAnnotation,
-      select: (anchor) => {
-        if (anchor.kind === "region") {
-          const slide = p().slides.find((s) => s.rootNodeId === anchor.surfaceId)!;
-          selectRegion(slide.slideId, anchor.rect);
-        }
-      },
-      error: report,
-      stale: (value) => {
-        regionMessage.hidden = !value;
-        regionMessage.textContent = value ? "区域布局或字体已变化，请重新选择区域定位批注。" : "";
-      },
-    });
+      regions = bindPresentationRegions(frame, {
+        session,
+        source,
+        enabled: () => current() && regionMode && !definitionSurface,
+        selected: () => regionSelection,
+        focus: () => focusedAnnotation,
+        select: (anchor) => {
+          if (anchor.kind === "region") {
+            const slide = p().slides.find((s) => s.rootNodeId === anchor.surfaceId)!;
+            selectRegion(slide.slideId, anchor.rect);
+          }
+        },
+        error: report,
+        stale: (value) => {
+          regionMessage.hidden = !value;
+          regionMessage.textContent = value ? "区域布局或字体已变化，请重新选择区域定位批注。" : "";
+        },
+      });
+    }
     bindInput();
     renderControls();
     refreshThumbnails();
@@ -1736,22 +1860,30 @@ export function mountPresentationEditor(
     regions?.cancel();
     busy = true;
     const version = ++generation;
-    renderControls();
     notify();
     try {
       preview.update(session);
       bind();
       ready = preview.settled().then(() => {
         if (version === generation && !disposed) {
-          setZoom(zoom);
-          gestures?.paint();
-          regions?.paint();
+          const frame = preview.element.contentDocument;
+          const scrollWidth = frame ? frame.documentElement.scrollWidth : 0;
+          if (
+            preview.element.offsetHeight !== lastZoomHeight ||
+            scrollWidth !== lastZoomScrollWidth
+          ) {
+            setZoom(zoom);
+          } else {
+            gestures?.paint();
+            regions?.paint();
+          }
         }
       });
       void ready.catch((reason) => {
         if (version === generation) report(reason);
       });
     } catch (reason) {
+      renderControls();
       ready = Promise.reject(reason);
       void ready.catch(report);
       report(reason);
@@ -1792,6 +1924,8 @@ export function mountPresentationEditor(
     regionSelection = undefined;
     regionMode = false;
     frameControls?.abort();
+    boundFrame = undefined;
+    thumbnailDirtyIds = "all";
     previewResize.disconnect();
     preview.dispose();
     definitionSurface = rootNodeId;
@@ -1816,6 +1950,13 @@ export function mountPresentationEditor(
   }
   const unsubscribe = session.subscribe((event) => {
     if (event.type === "documentChanged") {
+      if (event.affectedSlideIds?.length) {
+        if (thumbnailDirtyIds !== "all") {
+          for (const slideId of event.affectedSlideIds) thumbnailDirtyIds.add(slideId);
+        }
+      } else {
+        thumbnailDirtyIds = "all";
+      }
       if (
         regionSelection &&
         event.affectedSlideIds?.includes(
@@ -1823,6 +1964,7 @@ export function mountPresentationEditor(
         )
       )
         regionSelection = undefined;
+      if (input?.committing()) return;
       refresh();
     }
   });
@@ -1956,9 +2098,17 @@ export function mountPresentationEditor(
       controller.abort();
       navControls.abort();
       frameControls?.abort();
+      clearPendingThumbnailTimer();
       thumbnailObserver?.disconnect();
       thumbnailResize.disconnect();
       previewResize.disconnect();
+      if (previewResizeRaf !== undefined) {
+        document.defaultView?.cancelAnimationFrame?.(previewResizeRaf);
+        previewResizeRaf = undefined;
+      }
+      boundFrame = undefined;
+      visibleThumbs.clear();
+      pendingThumbs.clear();
       gestures?.dispose();
       regions?.dispose();
       disposeInput();

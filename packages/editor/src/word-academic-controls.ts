@@ -10,7 +10,14 @@ import {
   type WordCitationSource,
   type WordCitationSourceType,
 } from "@doffi/core";
-import { createOfficeDialog } from "./office-dialog.js";
+import {
+  commitWordOperations,
+  createWordDialogHost,
+  getDocumentRootId,
+  makeDialogCheckbox,
+  makeDialogInput,
+  makeDialogSelect,
+} from "./word-dialog-kit.js";
 import type { WordParitySelection } from "./word-parity-controls.js";
 
 const SOURCE_TYPES: readonly (readonly [WordCitationSourceType, string])[] = [
@@ -172,32 +179,11 @@ export function createWordAcademicControls(
   dispose(): void;
 } {
   const document = before.ownerDocument;
-  let activeDialog: ReturnType<typeof createOfficeDialog> | undefined;
-  let controller: AbortController | undefined;
-
-  const close = (): void => {
-    controller?.abort();
-    controller = undefined;
-    activeDialog?.close();
-    activeDialog?.dialog.remove();
-    activeDialog = undefined;
-  };
-
-  const documentRootId = (): string =>
-    new DOMParser()
-      .parseFromString(session.snapshot().html, "text/html")
-      .querySelector<HTMLElement>('[data-office-kind="document"]')!.dataset.nodeId!;
-
+  const dialogHost = createWordDialogHost(parent, before, callbacks.onError);
+  const close = (): void => dialogHost.close();
+  const documentRootId = (): string => getDocumentRootId(session);
   const commit = (operations: DocumentOperation[]): void => {
-    const snapshot = session.snapshot();
-    session.commit(
-      session.prepare({
-        protocolVersion: 1,
-        documentId: snapshot.manifest.documentId,
-        baseRevision: snapshot.manifest.revision,
-        operations,
-      }),
-    );
+    commitWordOperations(session, operations);
   };
 
   const refreshFieldsSoon = (): void => {
@@ -218,86 +204,17 @@ export function createWordAcademicControls(
     };
   };
 
-  const showDialog = (title: string, width = "540px") => {
-    close();
-    controller = new AbortController();
-    const ui = createOfficeDialog(document, title);
-    ui.dialog.style.width = width;
-    ui.content.style.minHeight = "0";
-    activeDialog = ui;
-    parent.insertBefore(ui.dialog, before);
-    ui.dialog.addEventListener(
-      "cancel",
-      (event) => {
-        event.preventDefault();
-        close();
-      },
-      { signal: controller.signal },
-    );
-    const addButton = (label: string, run: () => void, primary = false) => {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.textContent = label;
-      if (primary) btn.className = "primary";
-      btn.addEventListener(
-        "click",
-        () => {
-          try {
-            run();
-          } catch (error) {
-            ui.error(error);
-            callbacks.onError(error);
-          }
-        },
-        { signal: controller!.signal },
-      );
-      ui.footer.append(btn);
-      return btn;
-    };
-    return { ui, signal: controller.signal, addButton };
-  };
-
-  const makeInput = (labelText: string, value: string, ariaLabel = labelText, type = "text") => {
-    const label = document.createElement("label");
-    label.textContent = labelText;
-    const input = document.createElement("input");
-    input.type = type;
-    input.value = value;
-    input.setAttribute("aria-label", ariaLabel);
-    label.append(input);
-    return { label, input };
-  };
-
+  const showDialog = (title: string, width = "540px") => dialogHost.showDialog(title, width);
+  const makeInput = (labelText: string, value: string, ariaLabel = labelText, type = "text") =>
+    makeDialogInput(document, labelText, value, type, ariaLabel);
   const makeSelect = (
     labelText: string,
     options: readonly (readonly [string, string])[],
     initial: string,
     ariaLabel = labelText,
-  ) => {
-    const label = document.createElement("label");
-    label.textContent = labelText;
-    const select = document.createElement("select");
-    select.setAttribute("aria-label", ariaLabel);
-    for (const [val, text] of options) {
-      const opt = document.createElement("option");
-      opt.value = val;
-      opt.textContent = text;
-      select.append(opt);
-    }
-    select.value = initial;
-    label.append(select);
-    return { label, select };
-  };
-
-  const makeCheckbox = (labelText: string, checked: boolean, ariaLabel = labelText) => {
-    const label = document.createElement("label");
-    const input = document.createElement("input");
-    input.type = "checkbox";
-    input.checked = checked;
-    input.setAttribute("aria-label", ariaLabel);
-    label.append(input, labelText);
-    return { label, input };
-  };
+  ) => makeDialogSelect(document, labelText, options, initial, ariaLabel);
+  const makeCheckbox = (labelText: string, checked: boolean, ariaLabel = labelText) =>
+    makeDialogCheckbox(document, labelText, checked, ariaLabel);
 
   function setBibliographyStyle(style: WordBibliographyStyle): void {
     const bib = currentBibliography();

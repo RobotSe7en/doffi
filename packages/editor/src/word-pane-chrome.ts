@@ -52,6 +52,8 @@ export const wordPaneStyles = `
 @media(max-width:860px){.word-dock-pane[data-word-dock="left"],.word-dock-pane[data-word-dock="right"]{position:fixed;top:148px;bottom:28px;height:auto;max-height:none;z-index:70;box-shadow:0 8px 28px rgba(0,0,0,.18)}.word-dock-pane[data-word-dock="left"]{left:0}.word-dock-pane[data-word-dock="right"]{right:0}}
 `;
 
+const paneCloseHandlers = new WeakMap<HTMLElement, () => void>();
+
 export function createWordDockedPane(
   document: Document,
   options: {
@@ -75,6 +77,7 @@ export function createWordDockedPane(
   panel.setAttribute("role", "region");
   panel.setAttribute("aria-label", options.ariaLabel);
   if (options.width) panel.style.width = options.width;
+  paneCloseHandlers.set(panel, options.onClose);
 
   const header = document.createElement("div");
   header.className = "word-pane-header";
@@ -96,9 +99,20 @@ export function createWordDockedPane(
   return { panel, header, body, closeButton };
 }
 
-/** Close any sibling docked pane on the same side so sidebars never stack awkwardly. */
-export function replaceSameSideDock(parent: ShadowRoot, dock: "left" | "right" | "floating", keep?: HTMLElement): void {
+/** Close any sibling docked pane on the same side so sidebars never stack awkwardly
+ * and removed panes abort their listeners cleanly. */
+export function replaceSameSideDock(parent: ShadowRoot | HTMLElement, dock: "left" | "right" | "floating", keep?: HTMLElement): void {
   for (const existing of parent.querySelectorAll<HTMLElement>(`.word-dock-pane[data-word-dock="${dock}"]`)) {
-    if (existing !== keep) existing.remove();
+    if (existing === keep) continue;
+    const close = paneCloseHandlers.get(existing);
+    if (close) {
+      paneCloseHandlers.delete(existing);
+      try {
+        close();
+      } catch {
+        existing.remove();
+      }
+    }
+    if (existing.isConnected) existing.remove();
   }
 }
