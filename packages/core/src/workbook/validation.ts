@@ -1,7 +1,7 @@
 import type { DeepReadonly } from "../runtime.js";
 import type { WorkbookCoordinate, WorkbookDataValidation } from "../contracts/workbook.js";
 import type { WorkbookReferenceArea, WorkbookReferenceResult } from "./reference.js";
-import type { WorkbookRuleValue, WorkbookRuleIssue, WorkbookValidationEvaluation } from "./rule-reader.js";
+import type { WorkbookRuleValue, WorkbookRuleIssue, WorkbookValidationEvaluation } from "./rule-types.js";
 import type { ScalarValue } from "./scalar-values.js";
 import { scalarCompare, scalarToNumber, scalarToText } from "./scalar-values.js";
 import { parseFormula } from "./formula.js";

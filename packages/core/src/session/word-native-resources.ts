@@ -7,6 +7,7 @@ import { assetDigest } from "../document/assets.js";
 import { readJson, encode, resolveReference } from "../document/package.js";
 import { parseContract } from "../schema-registry.js";
 import { checkLimit, invalid } from "../document/validation.js";
+import { samePlainValue } from "../internal/plain.js";
 /** Chart templates are owned by the selected native chart graph, including
  * resources arriving through the clipboard. Deletion releases the old closure. */
 export function pruneRemovedWordChartResources(
@@ -30,7 +31,8 @@ export function pruneRemovedWordChartResources(
       for (const child of Object.values(value)) visit(child);
   };
   visit(word);
-  for (const id of source.nodeIds()) {
+  const imageIds = source.stats?.imageNodeIds ?? source.nodeIds();
+  for (const id of imageIds) {
     const node = source.peekNode(id)!;
     if (node.tagName === "img") used.add(resolveReference(node.attributes.src!, entrypoint));
   }
@@ -50,15 +52,20 @@ export function pruneRemovedWordImages(
   after: ParsedHtml,
   entrypoint: string,
 ): void {
-  const images = (source: ParsedHtml): Set<string> =>
-      new Set(
-        source.nodeIds().flatMap((id) => {
-          const node = source.peekNode(id)!;
-          return node.tagName === "img" ? [resolveReference(node.attributes.src!, entrypoint)] : [];
-        }),
-      ),
-    owned = images(before),
-    used = images(after);
+  if (before === after) return;
+  if (before.stats && !before.stats.imageNodeIds.length) return;
+  const images = (source: ParsedHtml): Set<string> => {
+    const result = new Set<string>();
+    const ids = source.stats?.imageNodeIds ?? source.nodeIds();
+    for (const id of ids) {
+      const node = source.peekNode(id)!;
+      if (node.tagName === "img") result.add(resolveReference(node.attributes.src!, entrypoint));
+    }
+    return result;
+  };
+  const owned = images(before);
+  if (!owned.size) return;
+  const used = images(after);
   if ([...owned].every((path) => used.has(path))) return;
   const visit = (value: unknown): void => {
     if (typeof value === "string") {
@@ -87,7 +94,7 @@ export function pruneWordNativeResources(
   limits: DocumentReadLimits,
 ): void {
   const native = word.nativeContent;
-  if (!native || JSON.stringify(native) === JSON.stringify(previous)) return;
+  if (!native || samePlainValue(native, previous)) return;
   const definitions = new Map(
       native.fragments.filter((f) => f.numberingKind).map((f) => [f.nativeId, f]),
     ),
@@ -248,7 +255,8 @@ export function pruneWordNativeResources(
       ])
       .concat(native.parts.map((part) => part.assetPath)),
   );
-  for (const id of source.nodeIds()) {
+  const imageIds = source.stats?.imageNodeIds ?? source.nodeIds();
+  for (const id of imageIds) {
     const node = source.peekNode(id)!;
     if (node.tagName === "img") used.add(resolveReference(node.attributes.src!, entrypoint));
   }

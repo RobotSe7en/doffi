@@ -133,7 +133,7 @@ export function indexWorkbookChunk(input: Uint8Array, position: ChunkPosition, m
   const source = decodeText(bytes);
   const plain = indexPlainChunk(source, bytes, location, validation);
   if (plain) return plain;
-  const tree = parseHtmlTree(source, { maxFiles: 1, maxPackageBytes: maxBytes, maxFileBytes: maxBytes, maxNodes: validation?.maxNodes ?? 100_000, maxDepth: Math.min(16, validation?.maxDepth ?? 16), maxCssNodes: 1 }, tags);
+  const tree = parseHtmlTree(source, { maxFiles: 1, maxPackageBytes: maxBytes, maxFileBytes: maxBytes, maxNodes: validation?.maxNodes ?? 100_000, maxDepth: Math.min(16, validation?.maxDepth ?? 16), maxCssNodes: 1 }, tags, true);
   const [html] = only(tree, ["html"]), [head, body] = only(html!, ["head", "body"]);
   attributes(html!, []); attributes(head!, []); attributes(body!, []); only(head!, []);
   const [table] = only(body!, ["table"]), tableAttrs = attributes(table!, ["data-sheet-id", "data-row", "data-column"]);
@@ -235,6 +235,18 @@ export function parseWorkbookCellElement(source: string): Element {
   const context = defaultTreeAdapter.createElement("tr", htmlNamespace.NS.HTML, []);
   const fragment = parseHtmlFragment(source, context, { maxFiles: 1, maxPackageBytes: 8 * 1024 * 1024, maxFileBytes: 8 * 1024 * 1024, maxNodes: 100_000, maxDepth: 16, maxCssNodes: 1 }, tags);
   const [cell] = only(fragment, ["td"]); return cell!;
+}
+/** Fast attribute reader for already validated cell slices; avoids Parse5 on plain cells. */
+export function parseWorkbookCellAttrs(source: string): { attrs: Record<string, string>; isEmptyBody: boolean } {
+  const plain = plainCell(source);
+  if (plain) return { attrs: { ...plain.attrs }, isEmptyBody: plain.text.length === 0 };
+  const cell = parseWorkbookCellElement(source);
+  const attrs: Record<string, string> = {};
+  for (let i = 0; i < cell.attrs.length; i++) {
+    const a = cell.attrs[i]!;
+    attrs[a.name] = a.value;
+  }
+  return { attrs, isEmptyBody: cell.childNodes.length === 0 };
 }
 /** Only used on already validated, bounded cell slices. Canonical entity-free
  * plain cells need no second HTML parse. Opening validates every source chunk. */

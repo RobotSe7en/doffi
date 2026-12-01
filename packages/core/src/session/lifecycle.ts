@@ -12,7 +12,8 @@ import type {
   TransactionReceipt,
 } from "../runtime.js";
 import { DocumentError } from "../errors.js";
-import { checkLimit, freeze, readLimits } from "../document/validation.js";
+import { checkLimit, freeze, isDeeplyFrozen, readLimits } from "../document/validation.js";
+import { samePlainValue } from "../internal/plain.js";
 import { parseContract } from "../schema-registry.js";
 import { checkTransactionSize, sessionLimits } from "./limits.js";
 import { invertWorkbookMapping } from "../workbook/range-mapping.js";
@@ -78,10 +79,11 @@ export function createSessionLifecycle<State, Model extends DocumentModel>(
   let current: State | undefined = initial,
     undo: Entry[] = [],
     redo: Entry[] = [];
-  const active = new Map<Candidate, State>(),
+  const active = new Map<Candidate, { state: State; diff: SessionDiff }>(),
     listeners = new Set<import("../runtime.js").DocumentEventListener>();
   let issued = new WeakMap<Candidate, { baseRevision: number; consumed: boolean }>();
   const reserved = new Set(adapter.identities(initial));
+  let reservedObjects = new WeakSet<object>();
   let sequence = 0,
     publishing = false,
     preparing = 0;
@@ -140,12 +142,17 @@ export function createSessionLifecycle<State, Model extends DocumentModel>(
       if (/(?:Ids?|Style|Class)$/.test(key)) reserved.add(value);
       return;
     }
+    if (value === null || typeof value !== "object") return;
+    const isFrozen = isDeeplyFrozen(value);
+    if (isFrozen && !key && reservedObjects.has(value)) return;
     if (Array.isArray(value)) {
-      for (const item of value) reserve(item, key);
+      for (let i = 0; i < value.length; i++) reserve(value[i], key);
+      if (isFrozen && !key) reservedObjects.add(value);
       return;
     }
-    if (value && typeof value === "object")
-      for (const [name, item] of Object.entries(value)) reserve(item, name);
+    if (isFrozen && reservedObjects.has(value)) return;
+    for (const [name, item] of Object.entries(value)) reserve(item, name);
+    if (isFrozen) reservedObjects.add(value);
   }
   function allocate(): string {
     let id: string;
@@ -182,8 +189,47 @@ export function createSessionLifecycle<State, Model extends DocumentModel>(
       throw new DocumentError("ResourceLimitExceeded", "The document revision is exhausted.");
     return value + 1;
   }
-  function publish(next: State, mapping: ChangeMapping): TransactionReceipt {
-    const diff = adapter.compare(state(), next, mapping);
+  function diffForCommit(before: State, after: State, preparedDiff: SessionDiff): SessionDiff {
+    const prevAnns = adapter.model(before).snapshot().annotations;
+    const nextAnns = adapter.model(after).snapshot().annotations;
+    if (prevAnns === nextAnns || (!prevAnns.length && !nextAnns.length)) {
+      return preparedDiff;
+    }
+    const prevMap = new Map(prevAnns.map((item) => [item.annotationId, item]));
+    const nextMap = new Map(nextAnns.map((item) => [item.annotationId, item]));
+    const changedAnnotationIds: string[] = [];
+    for (const [id, prev] of prevMap) {
+      const nextItem = nextMap.get(id);
+      if (!nextItem || !samePlainValue(prev, nextItem)) changedAnnotationIds.push(id);
+    }
+    for (const id of nextMap.keys()) {
+      if (!prevMap.has(id)) changedAnnotationIds.push(id);
+    }
+    let affectedSheetIds = preparedDiff.affectedSheetIds;
+    if (affectedSheetIds && changedAnnotationIds.length) {
+      const changedSet = new Set(changedAnnotationIds);
+      let sheetSet: Set<string> | undefined;
+      for (const list of [prevAnns, nextAnns]) {
+        for (const item of list) {
+          if (changedSet.has(item.annotationId) && item.anchor.kind === "cells") {
+            if (!sheetSet) sheetSet = new Set(affectedSheetIds);
+            sheetSet.add(item.anchor.sheetId);
+          }
+        }
+      }
+      if (sheetSet) affectedSheetIds = [...sheetSet];
+    }
+    return freeze({
+      ...preparedDiff,
+      changedAnnotationIds,
+      ...(affectedSheetIds ? { affectedSheetIds } : {}),
+    });
+  }
+  function publish(next: State, mapping: ChangeMapping, preparedDiff?: SessionDiff): TransactionReceipt {
+    const before = state();
+    const diff = preparedDiff
+      ? diffForCommit(before, next, preparedDiff)
+      : adapter.compare(before, next, mapping);
     current = next;
     active.clear();
     const result = receipt(diff, true),
@@ -243,16 +289,20 @@ export function createSessionLifecycle<State, Model extends DocumentModel>(
   ): Candidate {
     const model = adapter.model(prepared.state);
     checkLimit(active.size + 1, budgets.maxCandidates);
-    checkLimit(adapter.retained([...active.values(), prepared.state]), budgets.maxCandidateBytes);
+    checkLimit(
+      adapter.retained([...Array.from(active.values(), (entry) => entry.state), prepared.state]),
+      budgets.maxCandidateBytes,
+    );
+    const diff = prepared.diff ?? adapter.compare(base, prepared.state, prepared.mapping);
     const candidate = freeze({
       documentId: transaction.documentId,
       baseRevision: transaction.baseRevision,
       preview: model.snapshot(),
       model,
-      ...(prepared.diff ?? adapter.compare(base, prepared.state, prepared.mapping)),
+      ...diff,
     }) as unknown as Candidate;
     issued.set(candidate, { baseRevision: transaction.baseRevision, consumed: false });
-    active.set(candidate, prepared.state);
+    active.set(candidate, { state: prepared.state, diff });
     return candidate;
   }
   function prepareTransaction(
@@ -379,8 +429,9 @@ export function createSessionLifecycle<State, Model extends DocumentModel>(
             "RevisionConflict",
             "The candidate is based on an older document revision.",
           );
-        const prepared = active.get(candidate);
-        if (prepared === undefined) invalid("The candidate is no longer available.");
+        const activeEntry = active.get(candidate);
+        if (activeEntry === undefined) invalid("The candidate is no longer available.");
+        const prepared = activeEntry.state;
         if (adapter.same(base, prepared)) {
           record.consumed = true;
           active.delete(candidate);
@@ -393,7 +444,7 @@ export function createSessionLifecycle<State, Model extends DocumentModel>(
         record.consumed = true;
         undo = entries;
         redo = [];
-        return publish(next, candidate.mapping);
+        return publish(next, candidate.mapping, activeEntry.diff);
       }),
     discard: (candidate) =>
       execute(() => {
@@ -474,6 +525,7 @@ export function createSessionLifecycle<State, Model extends DocumentModel>(
       active.clear();
       issued = new WeakMap();
       reserved.clear();
+      reservedObjects = new WeakSet();
       listeners.clear();
     },
   };

@@ -6,7 +6,7 @@ import type { ParsedHtml } from "../document/html.js";
  * the Office adapter omits inactive controls on output. Undo restores both. */
 export function pruneWordNativeRanges(
   word: WordMetadata,
-  edit: DocumentEdit,
+  edit: DocumentEdit | (() => DocumentEdit),
   parse: () => ParsedHtml,
 ): void {
   const native = word.nativeContent;
@@ -27,6 +27,6 @@ export function pruneWordNativeRanges(
       source.hasNode(fragment.nodeId) &&
       fragment.rangeBoundaries?.every((b) => b.active === false)
     )
-      edit.removeSource(fragment.nodeId);
+      (typeof edit === "function" ? edit() : edit).removeSource(fragment.nodeId);
   }
 }

@@ -3,9 +3,11 @@ import type { WorkbookManifest } from "../contracts/document.js";
 import type { WorkbookChunkDescriptor, WorkbookRange } from "../contracts/workbook.js";
 import type { DocumentReadLimits, WorkbookCell, WorkbookModel } from "../runtime.js";
 import { assetDigest } from "../document/assets.js";
-import { decodeText, encode } from "../document/package.js";
+import { encode } from "../document/package.js";
 import { checkLimit, invalid } from "../document/validation.js";
-import { CHUNK_COLUMNS, CHUNK_ROWS, decodeWorkbookCell, indexWorkbookChunk, parseWorkbookCellElement } from "../workbook/chunk-index.js";
+import { escapeHtmlWithCr } from "../internal/html-utils.js";
+import { sameBytes, samePlainValue } from "../internal/plain.js";
+import { CHUNK_COLUMNS, CHUNK_ROWS, decodeWorkbookCell, indexWorkbookChunk, parseWorkbookCellAttrs } from "../workbook/chunk-index.js";
 import { parseFormula } from "../workbook/formula.js";
 import { createWorkbookFormulaEquivalence } from "../workbook/formula-equivalence.js";
 import { checkRange } from "../workbook/ranges.js";
@@ -19,7 +21,7 @@ function checkWorkbookUnicode(value: string): void {
 }
 export function escapeWorkbookText(value: string): string {
   checkWorkbookUnicode(value);
-  return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/\r/g, "&#13;");
+  return escapeHtmlWithCr(value);
 }
 export function rangeContains(range: WorkbookRange, row: number, column: number): boolean {
   return row >= range.from.row && row <= range.to.row && column >= range.from.column && column <= range.to.column;
@@ -55,7 +57,7 @@ export class WorkbookCellEdit {
     this.originals = workbookSource(base)!.chunks;
     this.baseSheets = new Set(base.snapshot().metadata.workbook.sheets.map(sheet => sheet.sheetId));
   }
-  private key(sheetId: string, row: number, column: number): string { return JSON.stringify([sheetId, Math.floor(row / CHUNK_ROWS), Math.floor(column / CHUNK_COLUMNS)]); }
+  private key(sheetId: string, row: number, column: number): string { return sheetId + "\0" + Math.floor(row / CHUNK_ROWS) + "\0" + Math.floor(column / CHUNK_COLUMNS); }
   private chunk(sheetId: string, row: number, column: number): EditedChunk {
     const key = this.key(sheetId, row, column), known = this.chunks.get(key); if (known) return known;
     const position = { sheetId, row: Math.floor(row / CHUNK_ROWS) * CHUNK_ROWS, column: Math.floor(column / CHUNK_COLUMNS) * CHUNK_COLUMNS };
@@ -107,7 +109,7 @@ export class WorkbookCellEdit {
     const formatId = input.formatId === undefined ? previous?.formatId : input.formatId;
     const sameStyle = (cssClass ?? undefined) === previous?.cssClass && (formatId ?? undefined) === previous?.formatId;
     if (!previous && !cssClass && !formatId && input.source.kind === "value" && input.source.value.type === "blank") return;
-    if (previous && sameStyle && (input.source.kind === "value" && !previous.formula && JSON.stringify(input.source.value) === JSON.stringify(previous.value)
+    if (previous && sameStyle && (input.source.kind === "value" && !previous.formula && samePlainValue(input.source.value, previous.value)
       || input.source.kind === "formula" && previous.formula?.expression === input.source.expression)) return;
     const attrs: Record<string, string> = { "data-column": String(input.column) };
     let html: string;
@@ -130,7 +132,7 @@ export class WorkbookCellEdit {
     const previous = this.get(sheetId, row, column);
     if (!previous?.formula || previous.formula.expression === expression) return;
     parseFormula(expression, { row, column });
-    const attrs = Object.fromEntries(parseWorkbookCellElement(previous.html).attrs.map(attr => [attr.name, attr.value]));
+    const { attrs } = parseWorkbookCellAttrs(previous.html);
     attrs["data-formula"] = expression;
     if (previous.formula.cacheState !== "unavailable") attrs["data-cache-state"] = "stale";
     this.patchAttributes(sheetId, row, column, previous, attrs, restoreReferenceSource);
@@ -138,7 +140,7 @@ export class WorkbookCellEdit {
   /** Relocates captured, validated source without converting rich text or a
    * historical formula value through the public typed-input representation. */
   relocate(cell: WorkbookCell, row: number, column: number, sheetId = cell.sheetId): void {
-    const attrs = Object.fromEntries(parseWorkbookCellElement(cell.html).attrs.map(attr => [attr.name, attr.value]));
+    const { attrs } = parseWorkbookCellAttrs(cell.html);
     attrs["data-column"] = String(column);
     if (cell.formula && cell.formula.cacheState !== "unavailable") attrs["data-cache-state"] = "stale";
     this.patchAttributes(sheetId, row, column, cell, attrs, true);
@@ -154,7 +156,7 @@ export class WorkbookCellEdit {
     let source = "<td" + Object.entries(attrs).map(([name, value]) => " " + name + '="' + escapeWorkbookText(value) + '"').join("") + ">" + body;
     const original = this.baseSheets.has(sheetId) ? this.base.getCell(sheetId, row, column) : undefined;
     if (original && body === cellTail(original.html)) {
-      const originalAttrs = Object.fromEntries(parseWorkbookCellElement(original.html).attrs.map(attr => [attr.name, attr.value]));
+      const { attrs: originalAttrs } = parseWorkbookCellAttrs(original.html);
       // A reversed structural edit can reproduce the original expression with
       // canonical parentheses or quoted sheet names. Restore its exact source
       // and cache state only when all remaining attributes and body also match.
@@ -173,10 +175,10 @@ export class WorkbookCellEdit {
     const formatId = input.formatId === undefined ? previous?.formatId : input.formatId;
     if ((cssClass ?? undefined) === previous?.cssClass && (formatId ?? undefined) === previous?.formatId) return;
     if (!previous) { this.set(sheetId, { row: input.row, column: input.column, source: { kind: "value", value: { type: "blank" } }, ...(cssClass ? { cssClass } : {}), ...(formatId ? { formatId } : {}) }); return; }
-    const root = parseWorkbookCellElement(previous.html), attrs = Object.fromEntries(root.attrs.map(attr => [attr.name, attr.value]));
+    const { attrs, isEmptyBody } = parseWorkbookCellAttrs(previous.html);
     if (cssClass) attrs.class = cssClass; else delete attrs.class;
     if (formatId) attrs["data-format-id"] = formatId; else delete attrs["data-format-id"];
-    if (previous.value.type === "blank" && !previous.formula && !cssClass && !formatId && root.childNodes.length === 0) this.store(sheetId, input.row, input.column, "", true);
+    if (previous.value.type === "blank" && !previous.formula && !cssClass && !formatId && isEmptyBody) this.store(sheetId, input.row, input.column, "", true);
     else this.patchAttributes(sheetId, input.row, input.column, previous, attrs);
   }
   private store(sheetId: string, row: number, column: number, source: string, empty: boolean): void {
@@ -225,7 +227,7 @@ export class WorkbookCellEdit {
     const bytes = encode(html + "</tbody></table></body></html>"); checkLimit(bytes.byteLength, this.limits.maxFileBytes); return bytes;
   }
   private serialized(chunk: EditedChunk): NonNullable<EditedChunk["serialized"]> {
-    const { sheetId, row, column } = chunk.descriptor, identity = JSON.stringify([sheetId, row, column]);
+    const { sheetId, row, column } = chunk.descriptor, identity = sheetId + "\0" + row + "\0" + column;
     if (chunk.serialized?.identity === identity) return chunk.serialized;
     const bytes = this.serialize(chunk.descriptor, chunk.cells);
     const sha256 = assetDigest(bytes); this.serializedDigests.set(bytes, sha256);
@@ -251,7 +253,7 @@ export class WorkbookCellEdit {
       const original = this.originals.get(chunk.descriptor.path);
       const originalCells = original?.readWindow({ ...chunk.descriptor, rows: CHUNK_ROWS, columns: CHUNK_COLUMNS });
       if (!(previous && originalCells?.length === chunk.cells.size && originalCells.every(cell => chunk.cells.get(coordinate(cell.row, cell.column)) === cell.html))
-        && !(previous && decodeText(previous) === decodeText(bytes))) { this.files.set(chunk.descriptor.path, bytes); chunk.descriptor.sha256 = sha256; }
+        && !(previous && sameBytes(previous, bytes))) { this.files.set(chunk.descriptor.path, bytes); chunk.descriptor.sha256 = sha256; }
       yield { completed: ++completed, total };
     }
   }

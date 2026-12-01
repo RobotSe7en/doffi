@@ -6,7 +6,7 @@ import { DocumentError } from "../errors.js";
 import { checkLimit } from "./validation.js";
 import { isTextBoundary } from "./text.js";
 import { drawingStyleVariable, setDrawingInlineStyle } from "./drawing-css.js";
-import { setInlineStyle } from "./css.js";
+import { setInlineStyles } from "./css.js";
 import { SourceStyleResolver } from "./source-css.js";
 import type { SourceStyleNode } from "./source-css.js";
 import { TEXT_DECORATION_RESET, textFormattingProperties } from "./text-decoration.js";
@@ -41,6 +41,7 @@ export function styleSourceText(
   preferred?: ReadonlySet<string>,
   force = false,
   nativeRun = false,
+  existingResolver?: SourceStyleResolver,
 ): void {
   properties = textFormattingProperties(properties);
   const fail: (message: string) => never = (message) => {
@@ -77,11 +78,16 @@ export function styleSourceText(
       (node) => ident.decode(node.property) === "font-family",
     ),
     familyVariable = family ? drawingStyleVariable(family.value) : undefined;
-  const requested = Object.fromEntries(
-    requestedDeclarations.map((node) => [
-      ident.decode(node.property),
-      generate(node.value) + (node.important ? "!important" : ""),
-    ]),
+  const requestedEntries: readonly (readonly [string, string])[] = requestedDeclarations.map(
+    (node) => [ident.decode(node.property), generate(node.value) + "!important"] as const,
+  );
+  const requested = Object.freeze(
+    Object.fromEntries(
+      requestedDeclarations.map((node) => [
+        ident.decode(node.property),
+        generate(node.value) + (node.important ? "!important" : ""),
+      ]),
+    ),
   );
   const variables = new Set<string>();
   for (const declaration of requestedDeclarations)
@@ -93,7 +99,7 @@ export function styleSourceText(
       )
         variables.add(ident.decode(node.children.first.name));
     });
-  const resolver = new SourceStyleResolver(styles, limits),
+  const resolver = existingResolver ?? new SourceStyleResolver(styles, limits),
     projections = new WeakMap<Tree.Element, SourceStyleNode>();
   function projection(node: Tree.Element): SourceStyleNode {
     let value = projections.get(node);
@@ -158,57 +164,41 @@ export function styleSourceText(
       "del",
       "code",
     ].includes(parent.tag);
-    const key = JSON.stringify([[...names].sort(), nativeRun && inlineParent]);
+    const key = [...names].sort().join("\0") + "\0" + (nativeRun && inlineParent ? "1" : "0");
     let style = neutralStyles.get(key);
     if (style !== undefined) return style;
-    style = "";
-    for (const name of names) style = setInlineStyle(style, name, "inherit!important", limits);
+    const entries: [string, string][] = [];
+    for (const name of names) entries.push([name, "inherit!important"]);
     if (familyVariable?.fallback)
       for (const role of ["ascii", "h-ansi", "east-asia", "complex-script"]) {
         if (familyVariable.name === "--office-font-" + role)
           for (const prefix of ["major", "minor"])
-            style = setInlineStyle(
-              style,
-              "--office-" + prefix + "-" + role,
-              "initial!important",
-              limits,
-            );
+            entries.push(["--office-" + prefix + "-" + role, "initial!important"]);
       }
-    for (const [name, value] of Object.entries({
-      "vertical-align": nativeRun ? "inherit" : "baseline",
-      "background-color": nativeRun && inlineParent ? "inherit" : "transparent",
-      margin: "0",
-      padding: "0",
-      border: "none",
-    }))
-      style = setInlineStyle(style, name, value + "!important", limits);
-    // A wrapper contributes no additional decoration. Authored ancestor paint
-    // still propagates unless the requested native edit explicitly resets it.
-    style = setInlineStyle(
-      style,
-      "text-decoration-line",
-      nativeRun ? "inherit!important" : "none!important",
-      limits,
+    entries.push(
+      ["vertical-align", (nativeRun ? "inherit" : "baseline") + "!important"],
+      ["background-color", (nativeRun && inlineParent ? "inherit" : "transparent") + "!important"],
+      ["margin", "0!important"],
+      ["padding", "0!important"],
+      ["border", "none!important"],
+      // A wrapper contributes no additional decoration. Authored ancestor paint
+      // still propagates unless the requested native edit explicitly resets it.
+      ["text-decoration-line", nativeRun ? "inherit!important" : "none!important"],
     );
     if (nativeRun)
-      for (const name of ["text-decoration-style", "text-decoration-color"])
-        style = setInlineStyle(style, name, "inherit!important", limits);
+      entries.push(
+        ["text-decoration-style", "inherit!important"],
+        ["text-decoration-color", "inherit!important"],
+      );
     // Native direct formatting changes one effective run. Repaint its single
     // inherited decoration with the current text color instead of retaining a
     // second CSS ancestor paint, which could conflict with that new color.
-    style = setInlineStyle(
-      style,
-      TEXT_DECORATION_RESET,
-      nativeRun ? "all!important" : "none!important",
-      limits,
-    );
-    for (const node of requestedDeclarations)
-      style = setInlineStyle(
-        style,
-        ident.decode(node.property),
-        generate(node.value) + "!important",
-        limits,
-      );
+    entries.push([TEXT_DECORATION_RESET, nativeRun ? "all!important" : "none!important"]);
+    for (let i = 0; i < requestedEntries.length; i++) {
+      const [prop, val] = requestedEntries[i]!;
+      entries.push([prop, val]);
+    }
+    style = setInlineStyles("", entries, limits);
     neutralStyles.set(key, style);
     return style;
   }
@@ -330,14 +320,7 @@ export function styleSourceText(
         if (!id) fail("Tracked formatting requires an identified source span.");
         onChange({ nodeId: id, previousStyle: source, from: area.from, to: area.to });
       }
-      let next = source ?? "";
-      for (const node of requestedDeclarations)
-        next = setInlineStyle(
-          next,
-          ident.decode(node.property),
-          generate(node.value) + "!important",
-          limits,
-        );
+      const next = setInlineStyles(source ?? "", requestedEntries, limits);
       if (representation) representation.write(parent, next);
       else if (attribute) attribute.value = next;
       else parent.attrs.push({ name: "style", value: next });

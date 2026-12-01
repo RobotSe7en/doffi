@@ -1,6 +1,6 @@
 import type { ChangeMapping, DocumentNodeChange, WorkbookModel, WorkbookRangeChange } from "../runtime.js";
 import { freeze, invalid } from "../document/validation.js";
-import { readonlyMap } from "../session/changes.js";
+import { readonlyMap, sameBytes, samePlainValue } from "../internal/plain.js";
 import { workbookSource } from "./source.js";
 import { CHUNK_COLUMNS, CHUNK_ROWS, decodeWorkbookCell } from "./chunk-index.js";
 
@@ -12,6 +12,15 @@ interface WorkbookSourceDiff {
   readonly changedAnnotationIds: readonly string[];
   readonly mapping: ChangeMapping;
 }
+const EMPTY_NODES_MAP = readonlyMap(new Map<string, string | null>());
+const EMPTY_WORKBOOK_DIFF: WorkbookSourceDiff = freeze({
+  changes: [],
+  affectedNodeIds: [],
+  affectedSheetIds: [],
+  changedRanges: [],
+  changedAnnotationIds: [],
+  mapping: { nodes: EMPTY_NODES_MAP, textEdits: [], workbook: [] },
+});
 const comparisons = new WeakMap<WorkbookModel, WeakMap<WorkbookModel, WorkbookSourceDiff>>();
 const calculationImpacts = new WeakMap<WorkbookSourceDiff, readonly WorkbookRangeChange[]>();
 export function workbookCalculationChanges(before: WorkbookModel, after: WorkbookModel): readonly WorkbookRangeChange[] {
@@ -23,6 +32,14 @@ export function compareWorkbooks(before: WorkbookModel, after: WorkbookModel, ma
   for (;;) { const next = steps.next(); if (next.done) return next.value ?? invalid("Workbook comparison did not complete."); }
 }
 export function* compareWorkbookSteps(before: WorkbookModel, after: WorkbookModel, mapping?: ChangeMapping): Generator<{ completed: number; total: number }, WorkbookSourceDiff | undefined> {
+  if (before === after) {
+    return mapping === undefined
+      ? EMPTY_WORKBOOK_DIFF
+      : freeze({
+          ...EMPTY_WORKBOOK_DIFF,
+          mapping: { nodes: EMPTY_NODES_MAP, textEdits: mapping.textEdits, workbook: mapping.workbook ?? [] },
+        });
+  }
   const known = comparisons.get(before)?.get(after);
   if (known) return mapping === undefined ? known : freeze({ ...known, mapping: { nodes: known.mapping.nodes, textEdits: mapping.textEdits, workbook: mapping.workbook ?? [] } });
   const previous = workbookSource(before)!, next = workbookSource(after)!;
@@ -59,28 +76,71 @@ export function* compareWorkbookSteps(before: WorkbookModel, after: WorkbookMode
     yield { completed: ++completed, total: 0 };
   }
   const a = before.snapshot(), b = after.snapshot();
-  for (const sheetId of new Set([...a.metadata.workbook.sheets, ...b.metadata.workbook.sheets].map(sheet => sheet.sheetId))) {
-    if (JSON.stringify(a.metadata.workbook.sheets.find(sheet => sheet.sheetId === sheetId)) !== JSON.stringify(b.metadata.workbook.sheets.find(sheet => sheet.sheetId === sheetId))) sheets.add(sheetId);
+  if (a.metadata !== b.metadata) {
+    const wbA = a.metadata.workbook, wbB = b.metadata.workbook;
+    const sheetsA = new Map(wbA.sheets.map(sheet => [sheet.sheetId, sheet]));
+    const sheetsB = new Map(wbB.sheets.map(sheet => [sheet.sheetId, sheet]));
+    for (const [id, sheetA] of sheetsA) {
+      if (!samePlainValue(sheetA, sheetsB.get(id))) sheets.add(id);
+    }
+    for (const id of sheetsB.keys()) {
+      if (!sheetsA.has(id)) sheets.add(id);
+    }
+    const globalsEqual = (): boolean => {
+      if (a.metadata.locale !== b.metadata.locale) return false;
+      const recA = wbA as unknown as Record<string, unknown>;
+      const recB = wbB as unknown as Record<string, unknown>;
+      for (const key of Object.keys(recA)) {
+        if (key === "sheets" || recA[key] === undefined) continue;
+        if (!Object.hasOwn(recB, key) || recB[key] === undefined || !samePlainValue(recA[key], recB[key])) return false;
+      }
+      for (const key of Object.keys(recB)) {
+        if (key === "sheets" || recB[key] === undefined) continue;
+        if (!Object.hasOwn(recA, key) || recA[key] === undefined) return false;
+      }
+      return true;
+    };
+    if (!globalsEqual() || (a.styles !== b.styles && !samePlainValue(a.styles, b.styles))) {
+      for (const sheet of wbA.sheets) sheets.add(sheet.sheetId);
+      for (const sheet of wbB.sheets) sheets.add(sheet.sheetId);
+    }
+  } else if (a.styles !== b.styles && !samePlainValue(a.styles, b.styles)) {
+    for (const sheet of a.metadata.workbook.sheets) sheets.add(sheet.sheetId);
+    for (const sheet of b.metadata.workbook.sheets) sheets.add(sheet.sheetId);
   }
-  const globals = (model: WorkbookModel): string => { const { sheets: _sheets, ...rest } = model.snapshot().metadata.workbook; return JSON.stringify(rest); };
-  if (globals(before) !== globals(after) || a.metadata.locale !== b.metadata.locale || JSON.stringify(a.styles) !== JSON.stringify(b.styles)) for (const sheet of [...a.metadata.workbook.sheets, ...b.metadata.workbook.sheets]) sheets.add(sheet.sheetId);
   const nodes = new Map<string, string | null>(), changes: DocumentNodeChange[] = [], affected = new Set<string>();
-  const contentOwners = ([[a, previous.content], [b, next.content]] as const).map(([snapshot, html]) => ({ html,
-    owners: new Map([...(snapshot.metadata.workbook.objects ?? []), ...(snapshot.metadata.workbook.stories ?? [])].map(owner => ["nodeId" in owner ? owner.nodeId : owner.rootNodeId, owner.sheetId])) }));
-  for (const id of new Set([...(previous.content?.nodeIds() ?? []), ...(next.content?.nodeIds() ?? [])])) {
-    const left = previous.content?.signature(id), right = next.content?.signature(id); if (left === right) continue;
-    changes.push({ nodeId: id, kind: left === undefined ? "added" : right === undefined ? "removed" : "modified" });
-    if (left !== undefined) nodes.set(id, right === undefined ? null : id);
-    for (const html of [previous.content, next.content]) for (let node: string | null = id; node !== null; node = html?.peekNode(node)?.parentNodeId ?? null) affected.add(node);
-    for (const { html, owners } of contentOwners) {
-      for (let node: string | null = id; node !== null; node = html?.peekNode(node)?.parentNodeId ?? null) if (owners.has(node)) { sheets.add(owners.get(node)!); break; }
+  if (previous.content !== next.content) {
+    const contentOwners = ([[a, previous.content], [b, next.content]] as const).map(([snapshot, html]) => ({ html,
+      owners: new Map([...(snapshot.metadata.workbook.objects ?? []), ...(snapshot.metadata.workbook.stories ?? [])].map(owner => ["nodeId" in owner ? owner.nodeId : owner.rootNodeId, owner.sheetId])) }));
+    for (const id of new Set([...(previous.content?.nodeIds() ?? []), ...(next.content?.nodeIds() ?? [])])) {
+      const left = previous.content?.signature(id), right = next.content?.signature(id); if (left === right) continue;
+      changes.push({ nodeId: id, kind: left === undefined ? "added" : right === undefined ? "removed" : "modified" });
+      if (left !== undefined) nodes.set(id, right === undefined ? null : id);
+      for (const html of [previous.content, next.content]) for (let node: string | null = id; node !== null; node = html?.peekNode(node)?.parentNodeId ?? null) affected.add(node);
+      for (const { html, owners } of contentOwners) {
+        for (let node: string | null = id; node !== null; node = html?.peekNode(node)?.parentNodeId ?? null) if (owners.has(node)) { sheets.add(owners.get(node)!); break; }
+      }
     }
   }
-  const leftAnnotations = new Map(a.annotations.map(item => [item.annotationId, JSON.stringify(item)]));
-  const rightAnnotations = new Map(b.annotations.map(item => [item.annotationId, JSON.stringify(item)]));
-  const changedAnnotationIds = [...new Set([...leftAnnotations.keys(), ...rightAnnotations.keys()])].filter(id => leftAnnotations.get(id) !== rightAnnotations.get(id));
-  const annotationIds = new Set(changedAnnotationIds);
-  for (const annotation of [...a.annotations, ...b.annotations]) if (annotationIds.has(annotation.annotationId) && annotation.anchor.kind === "cells") sheets.add(annotation.anchor.sheetId);
+  const changedAnnotationIds: string[] = [];
+  if (a.annotations !== b.annotations) {
+    const leftAnnotations = new Map(a.annotations.map(item => [item.annotationId, item]));
+    const rightAnnotations = new Map(b.annotations.map(item => [item.annotationId, item]));
+    for (const [id, prev] of leftAnnotations) {
+      const nextItem = rightAnnotations.get(id);
+      if (!nextItem || !samePlainValue(prev, nextItem)) {
+        changedAnnotationIds.push(id);
+        if (prev.anchor.kind === "cells") sheets.add(prev.anchor.sheetId);
+        if (nextItem?.anchor.kind === "cells") sheets.add(nextItem.anchor.sheetId);
+      }
+    }
+    for (const [id, nextItem] of rightAnnotations) {
+      if (!leftAnnotations.has(id)) {
+        changedAnnotationIds.push(id);
+        if (nextItem.anchor.kind === "cells") sheets.add(nextItem.anchor.sheetId);
+      }
+    }
+  }
   const result = freeze({ changes, affectedNodeIds: [...affected], affectedSheetIds: [...sheets], changedRanges, changedAnnotationIds,
     mapping: { nodes: readonlyMap(nodes), textEdits: mapping?.textEdits ?? [], workbook: mapping?.workbook ?? [] } });
   let values = comparisons.get(before); if (!values) { values = new WeakMap(); comparisons.set(before, values); }
@@ -96,15 +156,14 @@ function inputsDiffer(before: string, after: string): boolean {
     a.formula?.expression !== b.formula?.expression || a.formula?.cacheState !== b.formula?.cacheState;
 }
 export function sameWorkbookSource(before: WorkbookModel, after: WorkbookModel): boolean {
+  if (before === after) return true;
   return sameWorkbookFiles(before, workbookSource(after)!.files);
 }
 export function sameWorkbookFiles(before: WorkbookModel, right: import("../runtime.js").DocumentPackage): boolean {
   const left = workbookSource(before)!.files;
   if (left.size !== right.size) return false;
   for (const [path, bytes] of left) {
-    const other = right.get(path);
-    if (bytes === other) continue;
-    if (!other || bytes.byteLength !== other.byteLength || bytes.some((byte, index) => byte !== other[index])) return false;
+    if (!sameBytes(bytes, right.get(path))) return false;
   }
   return true;
 }

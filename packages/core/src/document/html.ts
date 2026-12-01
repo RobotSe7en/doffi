@@ -14,6 +14,7 @@ import { validateImageAsset } from "./assets.js";
 import { resolveReference } from "./package.js";
 import { checkLimit, invalid, unsupported } from "./validation.js";
 import { textPositions } from "./text.js";
+import { htmlAttr, htmlTextContent, isHtmlElement } from "../internal/html-utils.js";
 
 type Element = DefaultTreeAdapterTypes.Element;
 type Node = DefaultTreeAdapterTypes.Node;
@@ -65,32 +66,20 @@ const tagAttributes: Readonly<Record<string, readonly string[]>> = {
   link: ["rel", "href"],
 };
 
-function isElement(node: Node): node is Element {
-  return "tagName" in node;
-}
+const isElement = isHtmlElement;
+const attribute = htmlAttr;
+const textContent = htmlTextContent;
 
-function attribute(node: Element, name: string): string | undefined {
-  return node.attrs.find((attr) => attr.name === name)?.value;
-}
-
-function textContent(node: Node): string {
-  const parts: string[] = [];
-  const stack = [node];
-  while (stack.length) {
-    const current = stack.pop()!;
-    if (current.nodeName === "#text" && "value" in current) parts.push(current.value);
-    else if (isElement(current) && current.tagName === "br") parts.push("\n");
-    else if (isElement(current) && current.tagName === "img") parts.push("\ufffc");
-    else if ("childNodes" in current) {
-      for (let index = current.childNodes.length - 1; index >= 0; index--)
-        stack.push(current.childNodes[index]!);
-    }
-  }
-  return parts.join("");
+export interface ParsedHtmlStats {
+  readonly paragraphCount: number;
+  readonly paragraphMarkIds: readonly string[];
+  readonly resetTextIds: readonly string[];
+  readonly imageNodeIds: readonly string[];
 }
 
 export interface ParsedHtml {
   readonly html: string;
+  readonly stats?: ParsedHtmlStats | undefined;
   directText(nodeId: string): string | undefined;
   nodeIds(): readonly string[];
   peekNode(nodeId: string): Omit<DocumentNode, "text" | "html"> | undefined;
@@ -102,6 +91,7 @@ export interface ParsedHtml {
   isContainer(nodeId: string): boolean;
   signature(nodeId: string): string | undefined;
   cloneTree?: (() => DefaultTreeAdapterTypes.Document) | undefined;
+  releaseTree?: (() => void) | undefined;
 }
 
 function cloneParse5Node(
@@ -183,22 +173,25 @@ export function parseHtml(
     ) {
       invalid("The body must contain one document root container.");
     }
-    const index = new Map<
-      string,
-      {
-        element: Element;
-        parentId: string | null;
-        children: string[];
-        signature?: string;
-        text?: string;
-        html?: string;
-        view?: DocumentNode;
-      }
-    >();
+    interface HtmlIndexEntry {
+      element: Element;
+      parentId: string | null;
+      children: string[];
+      signature?: string;
+      text?: string;
+      html?: string;
+      peek?: Omit<DocumentNode, "text" | "html">;
+      view?: DocumentNode;
+    }
+    const index = new Map<string, HtmlIndexEntry>();
     const domIds = new Set<string>();
     const stylePaths: string[] = [];
     const assets = new Map(manifest.assets.map((asset) => [asset.path, asset]));
     const inlineStyles = new Map<string, string>();
+    let paragraphCount = 0;
+    const paragraphMarkIds: string[] = [];
+    const resetTextIds: string[] = [];
+    const imageNodeIds: string[] = [];
     const stack: { node: Node; depth: number; inBody: boolean; parentId: string | null }[] = [
       { node: tree, depth: 0, inBody: false, parentId: null },
     ];
@@ -284,6 +277,11 @@ export function parseHtml(
             invalid("Document node identities must be nonempty and unique.");
           index.set(nodeId, { element: node, parentId, children: [] });
           if (parentId !== null) index.get(parentId)!.children.push(nodeId);
+          if (tag === "p" || (tag.length === 2 && tag[0] === "h" && tag[1]! >= "1" && tag[1]! <= "6"))
+            paragraphCount++;
+          if (tag === "img") imageNodeIds.push(nodeId);
+          if (attribute(node, "data-word-paragraph-mark") === "true") paragraphMarkIds.push(nodeId);
+          if (attribute(node, "data-word-reset-text") === "true") resetTextIds.push(nodeId);
           childParentId = nodeId;
         }
         if (tag === "meta") {
@@ -334,9 +332,73 @@ export function parseHtml(
     ) {
       invalid("HTML stylesheet links must match the manifest order exactly.");
     }
-    let positions: ReturnType<typeof textPositions> | undefined;
-    let scopes: { from: number; to: number; scope: string }[] | undefined;
-    const inheritedScope = (element: Element): string => {
+    const serializedHtml = serializeHtmlTree(tree);
+    const stats: ParsedHtmlStats = Object.freeze({
+      paragraphCount,
+      paragraphMarkIds: Object.freeze(paragraphMarkIds),
+      resetTextIds: Object.freeze(resetTextIds),
+      imageNodeIds: Object.freeze(imageNodeIds),
+    });
+    interface LiveHtmlState {
+      tree: DefaultTreeAdapterTypes.Document;
+      root: Element;
+      index: Map<string, HtmlIndexEntry>;
+      nodeIds?: readonly string[];
+      positions?: ReturnType<typeof textPositions>;
+      scopes?: { from: number; to: number; scope: string }[];
+    }
+    let live: LiveHtmlState | undefined = { tree, root, index };
+    const ensureLive = (): LiveHtmlState => {
+      if (live) return live;
+      // Lazily rebuild the AST from already-validated canonical HTML when an
+      // older history entry is revisited (e.g. undo/redo or captured model read).
+      const rebuiltTree = parseHtmlTree(serializedHtml, limits, supportedTags);
+      const htmlEl = rebuiltTree.childNodes.find((n) => isElement(n) && n.tagName === "html") as Element;
+      const bodyEl = htmlEl.childNodes.find((n) => isElement(n) && n.tagName === "body") as Element;
+      const rootEl = bodyEl.childNodes.find(isElement)!;
+      const rebuiltIndex = new Map<string, HtmlIndexEntry>();
+      const walkStack: { node: Node; parentId: string | null }[] = [{ node: rootEl, parentId: null }];
+      while (walkStack.length) {
+        const { node: current, parentId: currentParent } = walkStack.pop()!;
+        let nextParent = currentParent;
+        if (isElement(current)) {
+          const id = attribute(current, "data-node-id");
+          if (id !== undefined) {
+            rebuiltIndex.set(id, { element: current, parentId: currentParent, children: [] });
+            if (currentParent !== null) rebuiltIndex.get(currentParent)!.children.push(id);
+            nextParent = id;
+          }
+        }
+        if ("childNodes" in current) {
+          for (let c = current.childNodes.length - 1; c >= 0; c--) {
+            walkStack.push({ node: current.childNodes[c]!, parentId: nextParent });
+          }
+        }
+      }
+      live = { tree: rebuiltTree, root: rootEl, index: rebuiltIndex };
+      return live;
+    };
+    const buildPeek = (
+      nodeId: string,
+      entry: HtmlIndexEntry,
+    ): Omit<DocumentNode, "text" | "html"> => {
+      if (entry.peek) return entry.peek;
+      const attrs: Record<string, string> = {};
+      for (let i = 0; i < entry.element.attrs.length; i++) {
+        const a = entry.element.attrs[i]!;
+        attrs[a.name] = a.value;
+      }
+      const attributes = Object.freeze(attrs);
+      const childNodeIds = Object.freeze([...entry.children]);
+      return (entry.peek = Object.freeze({
+        nodeId,
+        tagName: entry.element.tagName,
+        attributes,
+        parentNodeId: entry.parentId,
+        childNodeIds,
+      }));
+    };
+    const inheritedScope = (state: LiveHtmlState, element: Element): string => {
       for (
         let node: Node | null = element;
         node;
@@ -347,12 +409,12 @@ export function parseHtml(
           if (id !== undefined) return id;
         }
       }
-      return attribute(root, "data-node-id")!;
+      return attribute(state.root, "data-node-id")!;
     };
-    const readScopes = () => {
-      if (scopes) return scopes;
-      positions ??= textPositions(tree);
-      scopes = [];
+    const readScopes = (state: LiveHtmlState) => {
+      if (state.scopes) return state.scopes;
+      state.positions ??= textPositions(state.tree);
+      const list: { from: number; to: number; scope: string }[] = [];
       const visit = (node: Node, scope: string): void => {
         if (isElement(node) && attribute(node, "data-office-story") !== undefined)
           scope = attribute(node, "data-node-id") ?? scope;
@@ -360,26 +422,31 @@ export function parseHtml(
           node.nodeName === "#text" ||
           (isElement(node) && ["br", "img"].includes(node.tagName))
         ) {
-          const range = positions!.get(node)!;
-          if (range.from < range.to) scopes!.push({ ...range, scope });
+          const range = state.positions!.get(node)!;
+          if (range.from < range.to) list.push({ ...range, scope });
         } else if ("childNodes" in node) for (const child of node.childNodes) visit(child, scope);
       };
-      visit(root, inheritedScope(root));
-      return scopes;
+      visit(state.root, inheritedScope(state, state.root));
+      state.scopes = list;
+      return list;
     };
     return {
-      html: serializeHtmlTree(tree),
+      html: serializedHtml,
+      stats,
       directText: (nodeId) =>
-        index
-          .get(nodeId)
+        ensureLive()
+          .index.get(nodeId)
           ?.element.childNodes.filter(
             (node): node is DefaultTreeAdapterTypes.TextNode => node.nodeName === "#text",
           )
           .map((node) => node.value)
           .join(""),
-      nodeIds: () => [...index.keys()],
+      nodeIds: () => {
+        const state = ensureLive();
+        return (state.nodeIds ??= Object.freeze([...state.index.keys()]));
+      },
       signature: (nodeId) => {
-        const entry = index.get(nodeId);
+        const entry = ensureLive().index.get(nodeId);
         if (!entry) return undefined;
         if (entry.signature !== undefined) return entry.signature;
         const tokens = (node: Node): unknown => {
@@ -397,37 +464,30 @@ export function parseHtml(
         return (entry.signature = JSON.stringify([entry.parentId, tokens(entry.element)]));
       },
       peekNode: (nodeId) => {
-        const entry = index.get(nodeId);
-        return entry
-          ? {
-              nodeId,
-              tagName: entry.element.tagName,
-              attributes: Object.fromEntries(
-                entry.element.attrs.map((attr) => [attr.name, attr.value]),
-              ),
-              parentNodeId: entry.parentId,
-              childNodeIds: entry.children,
-            }
-          : undefined;
+        const entry = ensureLive().index.get(nodeId);
+        return entry ? buildPeek(nodeId, entry) : undefined;
       },
       textOffset: (nodeId) => {
-        positions ??= textPositions(tree);
-        const element = index.get(nodeId)?.element;
-        return element ? positions.get(element)?.from : undefined;
+        const state = ensureLive();
+        state.positions ??= textPositions(state.tree);
+        const element = state.index.get(nodeId)?.element;
+        return element ? state.positions.get(element)?.from : undefined;
       },
       textLength: (nodeId) => {
-        positions ??= textPositions(tree);
-        const element = index.get(nodeId)?.element,
-          bounds = element ? positions.get(element) : undefined;
+        const state = ensureLive();
+        state.positions ??= textPositions(state.tree);
+        const element = state.index.get(nodeId)?.element,
+          bounds = element ? state.positions.get(element) : undefined;
         return bounds ? bounds.to - bounds.from : undefined;
       },
       textScope: (nodeId, from, to) => {
-        const element = index.get(nodeId)?.element;
+        const state = ensureLive();
+        const element = state.index.get(nodeId)?.element;
         if (!element) return undefined;
-        const runs = readScopes();
-        const bounds = positions!.get(element)!;
+        const runs = readScopes(state);
+        const bounds = state.positions!.get(element)!;
         const offset = bounds.from;
-        if (bounds.from === bounds.to) return inheritedScope(element);
+        if (bounds.from === bounds.to) return inheritedScope(state, element);
         let low = 0;
         let high = runs.length;
         while (low < high) {
@@ -438,40 +498,50 @@ export function parseHtml(
         // Points follow the next source leaf, or the preceding leaf at this node's end.
         if (from === to) return runs[low - (offset + from === bounds.to ? 1 : 0)]?.scope;
         const scope = runs[low]?.scope;
-        for (let index = low; index < runs.length && runs[index]!.from < offset + to; index++) {
-          if (runs[index]!.scope !== scope) return undefined;
+        for (let idx = low; idx < runs.length && runs[idx]!.from < offset + to; idx++) {
+          if (runs[idx]!.scope !== scope) return undefined;
         }
         return scope;
       },
-      hasNode: (nodeId) => index.has(nodeId),
+      hasNode: (nodeId) => ensureLive().index.has(nodeId),
       isContainer: (nodeId) => {
-        const element = index.get(nodeId)?.element;
+        const element = ensureLive().index.get(nodeId)?.element;
         return element !== undefined && containers.has(element.tagName);
       },
       getNode: (nodeId) => {
-        const entry = index.get(nodeId);
+        const entry = ensureLive().index.get(nodeId);
         if (!entry) return undefined;
         if (entry.view) return entry.view;
-        const attributes = Object.freeze(
-          Object.fromEntries(entry.element.attrs.map((attr) => [attr.name, attr.value])),
-        );
-        const childNodeIds = Object.freeze([...entry.children]);
+        const peek = buildPeek(nodeId, entry);
+        let cachedText = entry.text;
+        let cachedHtml = entry.html;
         const view: DocumentNode = Object.freeze({
           nodeId,
-          tagName: entry.element.tagName,
-          attributes,
-          parentNodeId: entry.parentId,
-          childNodeIds,
+          tagName: peek.tagName,
+          attributes: peek.attributes,
+          parentNodeId: peek.parentNodeId,
+          childNodeIds: peek.childNodeIds,
           get text() {
-            return (entry.text ??= textContent(entry.element));
+            if (cachedText === undefined) {
+              const current = ensureLive().index.get(nodeId)!;
+              cachedText = current.text ??= textContent(current.element);
+            }
+            return cachedText;
           },
           get html() {
-            return (entry.html ??= serializeHtmlOuter(entry.element));
+            if (cachedHtml === undefined) {
+              const current = ensureLive().index.get(nodeId)!;
+              cachedHtml = current.html ??= serializeHtmlOuter(current.element);
+            }
+            return cachedHtml;
           },
         });
         return (entry.view = view);
       },
-      cloneTree: () => cloneParse5Document(tree),
+      cloneTree: () => cloneParse5Document(ensureLive().tree),
+      releaseTree: () => {
+        live = undefined;
+      },
     };
   } catch (error) {
     if (error instanceof DocumentError) throw error;

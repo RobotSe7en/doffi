@@ -2,10 +2,9 @@ import { parse, walk, ident } from "css-tree";
 import type { Anchor,Annotation } from "../contracts/annotations.js";
 import type { PresentationGeometry, PresentationMetadata, PresentationObject } from "../contracts/presentation.js";
 import type { AssetDescriptor } from "../contracts/document.js";
-import { PresentationGeometrySchema } from "../contracts/presentation.js";
 import type { ParsedHtml } from "./html.js";
 import type { DeepReadonly,DocumentReadLimits } from "../runtime.js";
-import { checkLimit, invalid } from "./validation.js";
+import { checkLimit, invalid, isDeeplyFrozen } from "./validation.js";
 import { evaluatePresentationCustomGeometry } from "../presentation-custom-geometry.js";
 
 const geometryNames = ["x", "y", "width", "height"] as const;
@@ -60,8 +59,51 @@ export function readPresentationGeometry(attributes: Readonly<Record<string, str
     rotation: attributes["data-office-rotation"] === undefined ? 0 : number(attributes["data-office-rotation"]),
     flipH: boolean(attributes["data-office-flip-h"]), flipV: boolean(attributes["data-office-flip-v"]),
   };
-  if (!PresentationGeometrySchema.safeParse(value).success) invalid("Presentation dimensions must be nonnegative.");
+  if (value.width < 0 || value.height < 0) invalid("Presentation dimensions must be nonnegative.");
   return value;
+}
+const sheetClassCache = new Map<string, ReadonlySet<string>>();
+const styleArrayClassCache = new WeakMap<readonly { css: string }[], ReadonlySet<string>>();
+function presentationStyleClasses(styles: readonly { css: string }[]): ReadonlySet<string> {
+  const freezeChecked = isDeeplyFrozen(styles);
+  if (freezeChecked) {
+    const cachedArray = styleArrayClassCache.get(styles);
+    if (cachedArray) return cachedArray;
+  }
+  let result: ReadonlySet<string>;
+  if (styles.length === 1) {
+    const css = styles[0]!.css;
+    let set = sheetClassCache.get(css);
+    if (!set) {
+      const built = new Set<string>();
+      walk(parse(css), (node) => {
+        if (node.type === "ClassSelector") built.add(ident.decode(node.name));
+      });
+      if (sheetClassCache.size >= 512) sheetClassCache.clear();
+      sheetClassCache.set(css, built);
+      set = built;
+    }
+    result = set;
+  } else {
+    const merged = new Set<string>();
+    for (let i = 0; i < styles.length; i++) {
+      const css = styles[i]!.css;
+      let set = sheetClassCache.get(css);
+      if (!set) {
+        const built = new Set<string>();
+        walk(parse(css), (node) => {
+          if (node.type === "ClassSelector") built.add(ident.decode(node.name));
+        });
+        if (sheetClassCache.size >= 512) sheetClassCache.clear();
+        sheetClassCache.set(css, built);
+        set = built;
+      }
+      for (const name of set) merged.add(name);
+    }
+    result = merged;
+  }
+  if (freezeChecked) styleArrayClassCache.set(styles, result);
+  return result;
 }
 function unique<Value>(values: readonly Value[], key: (value: Value) => string): Map<string, Value> {
   const result = new Map<string, Value>();
@@ -86,8 +128,7 @@ export function validatePresentation(presentation: PresentationMetadata, annotat
   for (const annotation of annotations) { work += 1 + (annotation.replies?.length ?? 0); checkLimit(work, limits.maxNodes); }
   for (const chart of presentation.charts) { work += (chart.seriesStyles?.length ?? 0) + (chart.pointStyles?.length ?? 0) + (chart.labelContents?.length ?? 0); checkLimit(work, limits.maxNodes); }
   for (const comment of presentation.comments) { work += comment.replyAuthors?.length ?? 0; checkLimit(work, limits.maxNodes); }
-  const classes = new Set<string>();
-  for (const style of styles) walk(parse(style.css), (node) => { if (node.type === "ClassSelector") classes.add(ident.decode(node.name)); });
+  const classes = presentationStyleClasses(styles);
   const themes = unique(presentation.themes, (item) => item.themeId);
   const masters = unique(presentation.masters, (item) => item.masterId);
   const layouts = unique(presentation.layouts, (item) => item.layoutId);

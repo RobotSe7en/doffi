@@ -28,6 +28,17 @@ export function validateWord(
     return map;
   };
   if (word) {
+    const assetsByPath = new Map(assets.map((asset) => [asset.path, asset]));
+    const nativeObjectsByNodeId = new Map<string, string>();
+    const nativeBlockNodes = new Set<string>();
+    const allNodeIds = html.nodeIds();
+    let orderMap: Map<string, number> | undefined;
+    const getOrder = (): Map<string, number> => {
+      if (orderMap) return orderMap;
+      orderMap = new Map<string, number>();
+      for (let i = 0; i < allNodeIds.length; i++) orderMap.set(allNodeIds[i]!, i);
+      return orderMap;
+    };
     unique(word.people ?? [], (person) => person.author);
     const annotationById = new Map(
       annotations.map((annotation) => [annotation.annotationId, annotation]),
@@ -64,8 +75,7 @@ export function validateWord(
       }
     }
     if (word.nativeContent) {
-      const native = word.nativeContent,
-        paths = new Set(assets.map((asset) => asset.path));
+      const native = word.nativeContent;
       const ids = new Set<string>(),
         parts = new Set<string>(),
         relationshipKeys = new Set(
@@ -73,7 +83,8 @@ export function validateWord(
         );
       for (const identity of native.identities ?? []) node(identity.nodeId);
       for (const fragment of native.fragments) {
-        if (ids.has(fragment.nativeId) || !paths.has(fragment.assetPath))
+        const asset = assetsByPath.get(fragment.assetPath);
+        if (ids.has(fragment.nativeId) || !asset)
           invalid("Native fragments require unique identities and declared resources.");
         ids.add(fragment.nativeId);
         if (
@@ -93,10 +104,7 @@ export function validateWord(
           invalid("A native conditional property requires its style and region owner.");
         if (
           fragment.fragmentFormat === "json" &&
-          (!fragment.fragmentKey ||
-            !assets.some(
-              (asset) => asset.path === fragment.assetPath && asset.mimeType === "application/json",
-            ))
+          (!fragment.fragmentKey || asset.mimeType !== "application/json")
         )
           invalid("A native JSON fragment requires a keyed JSON collection.");
         if (
@@ -107,28 +115,32 @@ export function validateWord(
             ))
         )
           invalid("A native fragment dependency must refer to its source-part relationship.");
-        if (
-          fragment.preview &&
-          (fragment.kind === "property" ||
-            !assets.some(
-              (asset) =>
-                asset.path === fragment.preview!.assetPath &&
-                ["image/png", "image/jpeg", "image/webp"].includes(asset.mimeType),
-            ))
-        )
-          invalid("A native preview requires a declared raster image.");
+        if (fragment.preview) {
+          const previewAsset = assetsByPath.get(fragment.preview.assetPath);
+          if (
+            fragment.kind === "property" ||
+            !previewAsset ||
+            (previewAsset.mimeType !== "image/png" &&
+              previewAsset.mimeType !== "image/jpeg" &&
+              previewAsset.mimeType !== "image/webp")
+          )
+            invalid("A native preview requires a declared raster image.");
+        }
         if (fragment.nodeId) {
           const owner = node(fragment.nodeId);
-          if (
-            fragment.kind !== "property" &&
-            (owner.attributes["data-word-native-object"] !== fragment.nativeId ||
-              html.getNode(fragment.nodeId)!.text !== (fragment.rangeBoundary ? "" : "\ufffc"))
-          )
-            invalid("Native objects require an intact atomic source placeholder.");
+          if (fragment.kind !== "property") {
+            if (
+              owner.attributes["data-word-native-object"] !== fragment.nativeId ||
+              html.getNode(fragment.nodeId)!.text !== (fragment.rangeBoundary ? "" : "\ufffc")
+            )
+              invalid("Native objects require an intact atomic source placeholder.");
+            nativeObjectsByNodeId.set(fragment.nodeId, fragment.nativeId);
+            if (fragment.kind === "block") nativeBlockNodes.add(fragment.nodeId);
+          }
         } else if (fragment.kind !== "property") invalid("Native objects must have a source node.");
       }
       for (const part of native.parts) {
-        if (parts.has(part.sourcePart) || !paths.has(part.assetPath))
+        if (parts.has(part.sourcePart) || !assetsByPath.has(part.assetPath))
           invalid("Native parts require unique paths and declared resources.");
         parts.add(part.sourcePart);
       }
@@ -150,29 +162,29 @@ export function validateWord(
         relations.add(key);
       }
     }
-    for (const id of html.nodeIds()) {
-      const nativeId = node(id).attributes["data-word-native-object"];
-      if (
-        nativeId &&
-        !word.nativeContent?.fragments.some(
-          (fragment) =>
-            fragment.nativeId === nativeId &&
-            fragment.nodeId === id &&
-            fragment.kind !== "property",
-        )
-      )
-        invalid("A native object marker requires its matching typed descriptor.");
-    }
     const stories = unique(word.stories, (item) => item.storyId);
     const storyRoots = unique(word.stories, (item) => item.rootNodeId);
-    const order = new Map(html.nodeIds().map((id, index) => [id, index]));
+    const storyCache = new Map<string, string | undefined>();
     const storyOf = (id: string): string | undefined => {
+      if (storyCache.has(id)) return storyCache.get(id);
+      const trail: string[] = [];
       let current: string | null = id;
+      let found: string | undefined;
       while (current !== null) {
-        if (storyRoots.has(current)) return current;
+        if (storyCache.has(current)) {
+          found = storyCache.get(current);
+          break;
+        }
+        if (storyRoots.has(current)) {
+          found = current;
+          break;
+        }
+        trail.push(current);
         current = node(current).parentNodeId;
       }
-      return undefined;
+      for (let i = 0; i < trail.length; i++) storyCache.set(trail[i]!, found);
+      if (current !== null && !storyCache.has(current)) storyCache.set(current, found);
+      return found;
     };
     if (word.nativeContent) {
       const native = word.nativeContent;
@@ -207,22 +219,25 @@ export function validateWord(
           rangePairs.set(boundary.rangeId, endpoints);
         }
       }
-      for (const endpoints of rangePairs.values()) {
-        if (
-          endpoints.length !== 2 ||
-          endpoints[0]!.side === endpoints[1]!.side ||
-          endpoints[0]!.story !== endpoints[1]!.story ||
-          endpoints[0]!.identity !== endpoints[1]!.identity
-        )
-          invalid("A preserved native range requires paired endpoints in one story.");
-        const start = endpoints.find((e) => e.side === "start")!,
-          end = endpoints.find((e) => e.side === "end")!;
-        if (
-          start.nodeId === end.nodeId
-            ? start.ordinal >= end.ordinal
-            : order.get(start.nodeId)! > order.get(end.nodeId)!
-        )
-          invalid("A preserved native range is reversed.");
+      if (rangePairs.size) {
+        const order = getOrder();
+        for (const endpoints of rangePairs.values()) {
+          if (
+            endpoints.length !== 2 ||
+            endpoints[0]!.side === endpoints[1]!.side ||
+            endpoints[0]!.story !== endpoints[1]!.story ||
+            endpoints[0]!.identity !== endpoints[1]!.identity
+          )
+            invalid("A preserved native range requires paired endpoints in one story.");
+          const start = endpoints.find((e) => e.side === "start")!,
+            end = endpoints.find((e) => e.side === "end")!;
+          if (
+            start.nodeId === end.nodeId
+              ? start.ordinal >= end.ordinal
+              : order.get(start.nodeId)! > order.get(end.nodeId)!
+          )
+            invalid("A preserved native range is reversed.");
+        }
       }
     }
     if (word.stories.filter((story) => story.kind === "main").length !== 1)
@@ -234,41 +249,6 @@ export function validateWord(
       for (let parent = root.parentNodeId; parent !== null; parent = node(parent).parentNodeId) {
         if (storyRoots.has(parent)) invalid("Word stories cannot be nested.");
       }
-    }
-    for (const id of html.nodeIds()) {
-      const reset = node(id).attributes["data-word-reset-text"];
-      if (reset !== undefined && (reset !== "true" || node(id).tagName !== "span"))
-        invalid("A Word text reset requires its inline source span.");
-    }
-    for (const id of html.nodeIds()) {
-      const current = node(id).attributes["data-word-current-format"];
-      if (current !== undefined && (current !== "true" || node(id).tagName !== "span"))
-        invalid("A current Word run format requires its inline source span.");
-    }
-    for (const id of html.nodeIds()) {
-      const overlay = node(id).attributes["data-word-run-overlay"];
-      if (
-        overlay !== undefined &&
-        (overlay !== "true" || !["span", "ins", "del"].includes(node(id).tagName))
-      )
-        invalid("A Word run overlay requires its inline source span or revision.");
-    }
-    const markedParagraphs = new Set<string>();
-    for (const id of html.nodeIds()) {
-      const current = node(id);
-      if (current.attributes["data-word-paragraph-mark"] === undefined) continue;
-      const parent = current.parentNodeId ? node(current.parentNodeId) : undefined;
-      if (
-        current.attributes["data-word-paragraph-mark"] !== "true" ||
-        current.tagName !== "span" ||
-        current.childNodeIds.length ||
-        html.getNode(id)!.text ||
-        !parent ||
-        !/^p$|^h[1-6]$/.test(parent.tagName) ||
-        markedParagraphs.has(parent.nodeId)
-      )
-        invalid("A paragraph mark requires one empty source span in its paragraph.");
-      markedParagraphs.add(parent.nodeId);
     }
     const drawings = unique(word.drawings ?? [], (item) => item.nodeId),
       textOwners = new Set<string>();
@@ -338,10 +318,9 @@ export function validateWord(
           if (style?.fonts?.ascii && style.fonts.hAnsi && style.fonts.ascii !== style.fonts.hAnsi)
             invalid("DrawingML chart text uses one Latin face for ASCII and high-ANSI characters.");
         if (chart.native) {
-          const paths = new Set(assets.map((asset) => asset.path)),
-            parts = new Set(chart.native.parts.map((part) => part.sourcePart));
+          const parts = new Set(chart.native.parts.map((part) => part.sourcePart));
           for (const part of chart.native.parts)
-            if (!paths.has(part.assetPath)) invalid("Native chart resources must be declared.");
+            if (!assetsByPath.has(part.assetPath)) invalid("Native chart resources must be declared.");
           if (
             parts.size !== chart.native.parts.length ||
             new Set(
@@ -378,11 +357,6 @@ export function validateWord(
       if (control.fullDate !== undefined && !Number.isFinite(Date.parse(control.fullDate)))
         invalid("The content control date is invalid.");
     }
-    for (const id of html.nodeIds()) {
-      const kind = node(id).attributes["data-word-content-control"];
-      if (kind && kind !== "toc" && !controls.has(id))
-        invalid("A content control marker requires its typed definition.");
-    }
     const equations = unique(word.equations ?? [], (equation) => equation.nodeId);
     for (const equation of equations.values()) {
       if (
@@ -398,9 +372,6 @@ export function validateWord(
       )
         invalid("An equation group requires a display math paragraph.");
     }
-    for (const id of html.nodeIds())
-      if (node(id).attributes["data-word-equation"] && !equations.has(id))
-        invalid("An equation marker requires its math definition.");
     const notes = unique(word.notes ?? [], (item) => item.noteId),
       references = unique(word.noteReferences ?? [], (item) => item.nodeId),
       noteOwners = new Set<string>();
@@ -419,6 +390,7 @@ export function validateWord(
     for (const note of notes.values())
       if (stories.get(note.storyId)?.kind !== note.kind)
         invalid("A note requires its own matching Word story.");
+    const main = word.stories.find((story) => story.kind === "main")!;
     for (const reference of references.values()) {
       const note = notes.get(reference.noteId),
         source = node(reference.nodeId);
@@ -433,24 +405,18 @@ export function validateWord(
           "A note reference requires one matching atomic marker and independently owned note.",
         );
       noteOwners.add(note.noteId);
-      const main = word.stories.find((story) => story.kind === "main")!;
       if (storyOf(reference.nodeId) !== main.rootNodeId)
         invalid("A note reference must belong to the main story.");
     }
-    for (const id of html.nodeIds())
-      if (node(id).attributes["data-word-note-reference"] && !references.has(id))
-        invalid("A note marker requires typed reference metadata.");
-    for (const id of html.nodeIds()) {
-      const marker = node(id).attributes["data-word-note-separator"];
-      if (marker && !["separator", "continuationSeparator"].includes(marker))
-        invalid("The note separator marker is invalid.");
-    }
-    const transforms = wordDrawingTransforms(word, { getNode: (id) => html.getNode(id) });
+    const transforms = drawings.size
+      ? wordDrawingTransforms(word, { getNode: (id) => html.getNode(id) })
+      : undefined;
     const parentDrawing = (id: string): string | undefined => {
       for (let parent = node(id).parentNodeId; parent; parent = node(parent).parentNodeId)
         if (drawings.has(parent)) return parent;
       return;
     };
+    const drawingTextStoriesByStoryRoot = new Map<string, string[]>();
     for (const drawing of drawings.values()) {
       const source = node(drawing.nodeId);
       if (source.attributes["data-word-drawing"] !== drawing.kind)
@@ -496,40 +462,47 @@ export function validateWord(
         )
           invalid("Drawing text requires an independently owned text box story.");
         textOwners.add(drawing.textStoryId);
+        const ownerStoryRoot = storyOf(drawing.nodeId);
+        if (ownerStoryRoot !== undefined) {
+          let list = drawingTextStoriesByStoryRoot.get(ownerStoryRoot);
+          if (!list) {
+            list = [];
+            drawingTextStoriesByStoryRoot.set(ownerStoryRoot, list);
+          }
+          list.push(drawing.textStoryId);
+        }
       }
       if (drawing.kind === "connector")
         for (const id of [drawing.connector.startNodeId, drawing.connector.endNodeId])
           if (
             id &&
             (!drawings.has(id) ||
-              !transforms.sameCanvas(drawing.nodeId, id) ||
+              !transforms!.sameCanvas(drawing.nodeId, id) ||
               storyOf(id) !== storyOf(drawing.nodeId))
           )
             invalid(
               "Connector endpoints require other floating drawings in the same source canvas.",
             );
     }
-    for (const id of html.nodeIds())
-      if (node(id).attributes["data-word-drawing"] && !drawings.has(id))
-        invalid("A drawing marker requires typed drawing metadata.");
-    const activeStories = new Set<string>(),
-      completeStories = new Set<string>();
-    const inspectStory = (id: string): void => {
-      if (activeStories.has(id)) invalid("Drawing text story references cannot be cyclic.");
-      if (completeStories.has(id)) return;
-      activeStories.add(id);
-      for (const drawing of drawings.values())
-        if (
-          storyOf(drawing.nodeId) === stories.get(id)?.rootNodeId &&
-          "textStoryId" in drawing &&
-          drawing.textStoryId
-        )
-          inspectStory(drawing.textStoryId);
-      activeStories.delete(id);
-      completeStories.add(id);
-    };
-    for (const story of word.stories) inspectStory(story.storyId);
-    const main = word.stories.find((story) => story.kind === "main")!;
+    if (drawingTextStoriesByStoryRoot.size) {
+      const activeStories = new Set<string>(),
+        completeStories = new Set<string>();
+      const inspectStory = (id: string): void => {
+        if (activeStories.has(id)) invalid("Drawing text story references cannot be cyclic.");
+        if (completeStories.has(id)) return;
+        activeStories.add(id);
+        const rootId = stories.get(id)?.rootNodeId;
+        if (rootId !== undefined) {
+          const children = drawingTextStoriesByStoryRoot.get(rootId);
+          if (children) {
+            for (let i = 0; i < children.length; i++) inspectStory(children[i]!);
+          }
+        }
+        activeStories.delete(id);
+        completeStories.add(id);
+      };
+      for (const story of word.stories) inspectStory(story.storyId);
+    }
     for (const section of metadata.sections) {
       const setup = section.pageSetup ?? metadata.pageSetup;
       if (
@@ -609,20 +582,25 @@ export function validateWord(
       }
       for (const id of chain) visited.add(id);
     }
-    const numbering = unique(word.numbering, (item) => item.numberingId);
+    unique(word.numbering, (item) => item.numberingId);
+    const numberingLevels = new Map<string, Set<number>>();
     for (const definition of word.numbering) {
       unique(definition.levels, (level) => String(level.level));
+      const levelSet = new Set<number>();
       for (const level of definition.levels) {
-        if (
-          level.pictureBulletAssetPath &&
-          !assets.some(
-            (asset) =>
-              asset.path === level.pictureBulletAssetPath &&
-              ["image/png", "image/jpeg", "image/webp"].includes(asset.mimeType),
+        levelSet.add(level.level);
+        if (level.pictureBulletAssetPath) {
+          const asset = assetsByPath.get(level.pictureBulletAssetPath);
+          if (
+            !asset ||
+            (asset.mimeType !== "image/png" &&
+              asset.mimeType !== "image/jpeg" &&
+              asset.mimeType !== "image/webp")
           )
-        )
-          invalid("A picture bullet requires a declared raster image resource.");
+            invalid("A picture bullet requires a declared raster image resource.");
+        }
       }
+      numberingLevels.set(definition.numberingId, levelSet);
     }
     if (word.bibliography) unique(word.bibliography.sources, (source) => source.tag);
     if (word.buildingBlocks) unique(word.buildingBlocks, (block) => block.id);
@@ -645,182 +623,192 @@ export function validateWord(
     const tabs = unique(word.tabs, (item) => item.paragraphNodeId);
     const bookmarks = unique(word.bookmarks, (item) => item.bookmarkId);
     unique(word.bookmarks, (item) => item.name);
-    for (const bookmark of bookmarks.values()) {
-      node(bookmark.startNodeId);
-      node(bookmark.endNodeId);
-      if (
-        storyOf(bookmark.startNodeId) !== storyOf(bookmark.endNodeId) ||
-        order.get(bookmark.startNodeId)! > order.get(bookmark.endNodeId)!
-      )
-        invalid("A bookmark range crosses stories or is reversed.");
-    }
-    for (const link of links.values()) {
-      node(link.nodeId);
-      if (link.endNodeId) {
-        node(link.endNodeId);
+    if (bookmarks.size) {
+      const order = getOrder();
+      for (const bookmark of bookmarks.values()) {
+        node(bookmark.startNodeId);
+        node(bookmark.endNodeId);
         if (
-          storyOf(link.nodeId) !== storyOf(link.endNodeId) ||
-          order.get(link.nodeId)! >= order.get(link.endNodeId)! ||
-          node(link.nodeId).attributes["data-word-link"] !== "start" ||
-          node(link.endNodeId).attributes["data-word-link"] !== "end"
+          storyOf(bookmark.startNodeId) !== storyOf(bookmark.endNodeId) ||
+          order.get(bookmark.startNodeId)! > order.get(bookmark.endNodeId)!
         )
-          invalid("A hyperlink range requires ordered markers in one story.");
-      }
-      if (!link.target && !link.bookmark) invalid("A hyperlink requires a target.");
-      if (
-        link.target &&
-        (!/^(https?:|mailto:)/i.test(link.target) || /[\u0000-\u001f\u007f]/.test(link.target))
-      )
-        invalid("A hyperlink has an unsupported or executable target.");
-      // Word permits unresolved internal anchors. They remain inert until a
-      // bookmark exists; importing one must not bind it to unrelated content.
-    }
-    const lastChild = (id: string): number => {
-      const children = node(id).childNodeIds;
-      return children.length ? lastChild(children.at(-1)!) : order.get(id)!;
-    };
-    const linkRanges = word.hyperlinks
-      .map((link) => ({
-        from: order.get(link.nodeId)!,
-        to: link.endNodeId ? order.get(link.endNodeId)! : lastChild(link.nodeId),
-      }))
-      .sort((a, b) => a.from - b.from);
-    for (let i = 1; i < linkRanges.length; i++)
-      if (linkRanges[i]!.from <= linkRanges[i - 1]!.to)
-        invalid("Hyperlink ranges cannot overlap or nest.");
-    for (const field of fields.values()) {
-      if (node(field.nodeId).attributes["data-word-field"] === undefined)
-        invalid("A field requires its source marker or container.");
-      if (
-        node(field.nodeId).attributes["data-word-field"] === "begin" &&
-        field.endNodeId === undefined
-      )
-        invalid("A complex field requires its closing marker.");
-      if (field.endNodeId !== undefined) {
-        if (
-          node(field.endNodeId).attributes["data-word-field-end"] !== field.nodeId ||
-          storyOf(field.endNodeId) !== storyOf(field.nodeId) ||
-          order.get(field.endNodeId)! < order.get(field.nodeId)!
-        )
-          invalid("A field end does not match its start.");
-      }
-      for (const id of field.resultNodeIds ?? []) {
-        node(id);
-        if (storyOf(id) !== storyOf(field.nodeId))
-          invalid("A field result crosses a story boundary.");
-      }
-      for (const nested of field.instructionFields ?? []) {
-        if (
-          !fields.has(nested.fieldNodeId) ||
-          nested.offset > field.instruction.length ||
-          nested.fieldNodeId === field.nodeId
-        )
-          invalid("A nested field instruction reference is invalid.");
+          invalid("A bookmark range crosses stories or is reversed.");
       }
     }
-    const fieldDone = new Set<string>();
-    const activeFields = new Set<string>();
-    for (const root of fields.keys()) {
-      const stack: { id: string; exit: boolean }[] = [{ id: root, exit: false }];
-      while (stack.length) {
-        const entry = stack.pop()!;
-        if (entry.exit) {
-          activeFields.delete(entry.id);
-          fieldDone.add(entry.id);
-          continue;
+    if (links.size) {
+      const order = getOrder();
+      for (const link of links.values()) {
+        node(link.nodeId);
+        if (link.endNodeId) {
+          node(link.endNodeId);
+          if (
+            storyOf(link.nodeId) !== storyOf(link.endNodeId) ||
+            order.get(link.nodeId)! >= order.get(link.endNodeId)! ||
+            node(link.nodeId).attributes["data-word-link"] !== "start" ||
+            node(link.endNodeId).attributes["data-word-link"] !== "end"
+          )
+            invalid("A hyperlink range requires ordered markers in one story.");
         }
-        if (fieldDone.has(entry.id)) continue;
-        if (activeFields.has(entry.id)) invalid("Field instruction references are cyclic.");
-        activeFields.add(entry.id);
-        stack.push({ id: entry.id, exit: true });
-        for (const nested of fields.get(entry.id)!.instructionFields ?? [])
-          stack.push({ id: nested.fieldNodeId, exit: false });
+        if (!link.target && !link.bookmark) invalid("A hyperlink requires a target.");
+        if (
+          link.target &&
+          (!/^(https?:|mailto:)/i.test(link.target) || /[\u0000-\u001f\u007f]/.test(link.target))
+        )
+          invalid("A hyperlink has an unsupported or executable target.");
+        // Word permits unresolved internal anchors. They remain inert until a
+        // bookmark exists; importing one must not bind it to unrelated content.
+      }
+      const lastChild = (id: string): number => {
+        const children = node(id).childNodeIds;
+        return children.length ? lastChild(children.at(-1)!) : order.get(id)!;
+      };
+      const linkRanges = word.hyperlinks
+        .map((link) => ({
+          from: order.get(link.nodeId)!,
+          to: link.endNodeId ? order.get(link.endNodeId)! : lastChild(link.nodeId),
+        }))
+        .sort((a, b) => a.from - b.from);
+      for (let i = 1; i < linkRanges.length; i++)
+        if (linkRanges[i]!.from <= linkRanges[i - 1]!.to)
+          invalid("Hyperlink ranges cannot overlap or nest.");
+    }
+    if (fields.size) {
+      const order = getOrder();
+      for (const field of fields.values()) {
+        if (node(field.nodeId).attributes["data-word-field"] === undefined)
+          invalid("A field requires its source marker or container.");
+        if (
+          node(field.nodeId).attributes["data-word-field"] === "begin" &&
+          field.endNodeId === undefined
+        )
+          invalid("A complex field requires its closing marker.");
+        if (field.endNodeId !== undefined) {
+          if (
+            node(field.endNodeId).attributes["data-word-field-end"] !== field.nodeId ||
+            storyOf(field.endNodeId) !== storyOf(field.nodeId) ||
+            order.get(field.endNodeId)! < order.get(field.nodeId)!
+          )
+            invalid("A field end does not match its start.");
+        }
+        for (const id of field.resultNodeIds ?? []) {
+          node(id);
+          if (storyOf(id) !== storyOf(field.nodeId))
+            invalid("A field result crosses a story boundary.");
+        }
+        for (const nested of field.instructionFields ?? []) {
+          if (
+            !fields.has(nested.fieldNodeId) ||
+            nested.offset > field.instruction.length ||
+            nested.fieldNodeId === field.nodeId
+          )
+            invalid("A nested field instruction reference is invalid.");
+        }
+      }
+      const fieldDone = new Set<string>();
+      const activeFields = new Set<string>();
+      for (const root of fields.keys()) {
+        const stack: { id: string; exit: boolean }[] = [{ id: root, exit: false }];
+        while (stack.length) {
+          const entry = stack.pop()!;
+          if (entry.exit) {
+            activeFields.delete(entry.id);
+            fieldDone.add(entry.id);
+            continue;
+          }
+          if (fieldDone.has(entry.id)) continue;
+          if (activeFields.has(entry.id)) invalid("Field instruction references are cyclic.");
+          activeFields.add(entry.id);
+          stack.push({ id: entry.id, exit: true });
+          for (const nested of fields.get(entry.id)!.instructionFields ?? [])
+            stack.push({ id: nested.fieldNodeId, exit: false });
+        }
       }
     }
     const moves = unique(word.moves ?? [], (move) => move.moveId + "\n" + move.kind),
       moveIds = new Map<string, Set<string>>();
-    for (const move of moves.values()) {
-      const kinds = moveIds.get(move.moveId) ?? new Set<string>();
-      kinds.add(move.kind);
-      moveIds.set(move.moveId, kinds);
-      const start = node(move.startNodeId),
-        end = node(move.endNodeId);
-      if (
-        start.attributes["data-word-move-range"] !== move.kind + "-start" ||
-        end.attributes["data-word-move-range"] !== move.kind + "-end" ||
-        html.getNode(move.startNodeId)!.text ||
-        html.getNode(move.endNodeId)!.text ||
-        storyOf(move.startNodeId) !== storyOf(move.endNodeId) ||
-        order.get(move.startNodeId)! > order.get(move.endNodeId)!
-      )
-        invalid("A Word move range requires ordered empty markers in one story.");
-    }
-    for (const kinds of moveIds.values())
-      if (kinds.size !== 2) invalid("A named Word move requires source and destination ranges.");
-    for (const revision of revisions.values()) {
-      const tag = node(revision.nodeId).tagName;
-      if (["moveFrom", "moveTo", "paragraphMoveFrom", "paragraphMoveTo"].includes(revision.kind)) {
-        const kind = revision.kind.endsWith("From") ? "from" : "to",
-          range = moves.get(revision.moveId + "\n" + kind);
+    if (moves.size) {
+      const order = getOrder();
+      for (const move of moves.values()) {
+        const kinds = moveIds.get(move.moveId) ?? new Set<string>();
+        kinds.add(move.kind);
+        moveIds.set(move.moveId, kinds);
+        const start = node(move.startNodeId),
+          end = node(move.endNodeId);
         if (
-          !range ||
-          storyOf(range.startNodeId) !== storyOf(revision.nodeId) ||
-          order.get(revision.nodeId)! < order.get(range.startNodeId)! ||
-          order.get(revision.nodeId)! > order.get(range.endNodeId)!
+          start.attributes["data-word-move-range"] !== move.kind + "-start" ||
+          end.attributes["data-word-move-range"] !== move.kind + "-end" ||
+          html.getNode(move.startNodeId)!.text ||
+          html.getNode(move.endNodeId)!.text ||
+          storyOf(move.startNodeId) !== storyOf(move.endNodeId) ||
+          order.get(move.startNodeId)! > order.get(move.endNodeId)!
         )
-          invalid("Moved content must belong to its named source or destination range.");
+          invalid("A Word move range requires ordered empty markers in one story.");
       }
-      if (
-        ["insert", "delete", "moveFrom", "moveTo"].includes(revision.kind) &&
-        tag !== (["insert", "moveTo"].includes(revision.kind) ? "ins" : "del")
-      )
-        invalid("A text revision requires its matching source container.");
-      if (revision.kind === "format" && (!revision.property || !revision.before))
-        invalid("A formatting revision requires its previous properties.");
-      if (
-        revision.kind === "nativeInsert" &&
-        !word.nativeContent?.fragments.some(
-          (f) => f.nodeId === revision.nodeId && f.kind === "block",
+      for (const kinds of moveIds.values())
+        if (kinds.size !== 2) invalid("A named Word move requires source and destination ranges.");
+    }
+    if (revisions.size) {
+      const sectionRootIds = new Set(metadata.sections.map((section) => section.rootNodeId));
+      const order = getOrder();
+      for (const revision of revisions.values()) {
+        const tag = node(revision.nodeId).tagName;
+        if (["moveFrom", "moveTo", "paragraphMoveFrom", "paragraphMoveTo"].includes(revision.kind)) {
+          const kind = revision.kind.endsWith("From") ? "from" : "to",
+            range = moves.get(revision.moveId + "\n" + kind);
+          if (
+            !range ||
+            storyOf(range.startNodeId) !== storyOf(revision.nodeId) ||
+            order.get(revision.nodeId)! < order.get(range.startNodeId)! ||
+            order.get(revision.nodeId)! > order.get(range.endNodeId)!
+          )
+            invalid("Moved content must belong to its named source or destination range.");
+        }
+        if (
+          ["insert", "delete", "moveFrom", "moveTo"].includes(revision.kind) &&
+          tag !== (["insert", "moveTo"].includes(revision.kind) ? "ins" : "del")
         )
-      )
-        invalid("A native insertion requires its intact block placeholder.");
-      if (
-        revision.property === "section" &&
-        (!revision.before?.section ||
-          !metadata.sections.some((section) => section.rootNodeId === revision.nodeId))
-      )
-        invalid("A section history requires its section and previous properties.");
-      if (revision.property === "tableGrid" && (tag !== "table" || !revision.before?.grid?.length))
-        invalid("A grid history requires its table and previous columns.");
-      if (revision.property === "tableException" && tag !== "tr")
-        invalid("A table exception history requires a row.");
-      const span = revision.before?.attributes?.colspan;
-      if (
-        span !== undefined &&
-        (revision.property !== "cell" ||
-          (span !== null && (!/^[1-9]\d*$/.test(span) || !Number.isSafeInteger(Number(span)))))
-      )
-        invalid("A previous column span requires a cell and a positive safe integer.");
-      for (const [kind, references] of [
-        ["header", revision.before?.section?.headers],
-        ["footer", revision.before?.section?.footers],
-      ] as const)
-        for (const id of Object.values(references ?? {}))
-          if (id && stories.get(id)?.kind !== kind)
-            invalid("A previous section refers to a missing or wrong-kind story.");
-      if (
-        (revision.kind.startsWith("paragraph") && !/^p$|^h[1-6]$/.test(tag)) ||
-        (revision.kind.startsWith("row") && tag !== "tr") ||
-        (revision.kind.startsWith("cell") && !["td", "th"].includes(tag))
-      )
-        invalid("A structural revision requires its matching Word source.");
-      if (
-        revision.before?.characterStyleId &&
-        styles.get(revision.before.characterStyleId)?.kind !== "character"
-      )
-        invalid("A previous run character style is missing.");
-      const style = revision.before?.attributes?.["data-word-style"];
-      if (style && !styles.has(style)) invalid("A previous revision style is missing.");
+          invalid("A text revision requires its matching source container.");
+        if (revision.kind === "format" && (!revision.property || !revision.before))
+          invalid("A formatting revision requires its previous properties.");
+        if (revision.kind === "nativeInsert" && !nativeBlockNodes.has(revision.nodeId))
+          invalid("A native insertion requires its intact block placeholder.");
+        if (
+          revision.property === "section" &&
+          (!revision.before?.section || !sectionRootIds.has(revision.nodeId))
+        )
+          invalid("A section history requires its section and previous properties.");
+        if (revision.property === "tableGrid" && (tag !== "table" || !revision.before?.grid?.length))
+          invalid("A grid history requires its table and previous columns.");
+        if (revision.property === "tableException" && tag !== "tr")
+          invalid("A table exception history requires a row.");
+        const span = revision.before?.attributes?.colspan;
+        if (
+          span !== undefined &&
+          (revision.property !== "cell" ||
+            (span !== null && (!/^[1-9]\d*$/.test(span) || !Number.isSafeInteger(Number(span)))))
+        )
+          invalid("A previous column span requires a cell and a positive safe integer.");
+        for (const [kind, references] of [
+          ["header", revision.before?.section?.headers],
+          ["footer", revision.before?.section?.footers],
+        ] as const)
+          for (const id of Object.values(references ?? {}))
+            if (id && stories.get(id)?.kind !== kind)
+              invalid("A previous section refers to a missing or wrong-kind story.");
+        if (
+          (revision.kind.startsWith("paragraph") && !/^p$|^h[1-6]$/.test(tag)) ||
+          (revision.kind.startsWith("row") && tag !== "tr") ||
+          (revision.kind.startsWith("cell") && !["td", "th"].includes(tag))
+        )
+          invalid("A structural revision requires its matching Word source.");
+        if (
+          revision.before?.characterStyleId &&
+          styles.get(revision.before.characterStyleId)?.kind !== "character"
+        )
+          invalid("A previous run character style is missing.");
+        const style = revision.before?.attributes?.["data-word-style"];
+        if (style && !styles.has(style)) invalid("A previous revision style is missing.");
+      }
     }
     for (const tab of tabs.values()) {
       if (!["p", "h1", "h2", "h3", "h4", "h5", "h6"].includes(node(tab.paragraphNodeId).tagName))
@@ -849,11 +837,7 @@ export function validateWord(
               invalid("An empty continuation run requires its character style.");
           if (
             paragraph.numbering &&
-            !word.numbering.some(
-              (item) =>
-                item.numberingId === paragraph.numbering!.numberingId &&
-                item.levels.some((level) => level.level === paragraph.numbering!.level),
-            )
+            !numberingLevels.get(paragraph.numbering.numberingId)?.has(paragraph.numbering.level)
           )
             invalid("An empty continuation paragraph requires its numbering level.");
         }
@@ -874,19 +858,61 @@ export function validateWord(
           invalid("A table style context has an inconsistent source kind.");
       }
     }
-    for (const id of html.nodeIds()) {
+    // Single consolidated pass over all HTML nodes for marker/attribute invariants.
+    const markedParagraphs = new Set<string>();
+    for (let i = 0; i < allNodeIds.length; i++) {
+      const id = allNodeIds[i]!;
       const current = node(id);
+      const attrs = current.attributes;
+      const tag = current.tagName;
+      const nativeId = attrs["data-word-native-object"];
+      if (nativeId && nativeObjectsByNodeId.get(id) !== nativeId)
+        invalid("A native object marker requires its matching typed descriptor.");
+      const reset = attrs["data-word-reset-text"];
+      if (reset !== undefined && (reset !== "true" || tag !== "span"))
+        invalid("A Word text reset requires its inline source span.");
+      const currentFmt = attrs["data-word-current-format"];
+      if (currentFmt !== undefined && (currentFmt !== "true" || tag !== "span"))
+        invalid("A current Word run format requires its inline source span.");
+      const overlay = attrs["data-word-run-overlay"];
+      if (overlay !== undefined && (overlay !== "true" || (tag !== "span" && tag !== "ins" && tag !== "del")))
+        invalid("A Word run overlay requires its inline source span or revision.");
+      const paragraphMark = attrs["data-word-paragraph-mark"];
+      if (paragraphMark !== undefined) {
+        const parent = current.parentNodeId ? node(current.parentNodeId) : undefined;
+        if (
+          paragraphMark !== "true" ||
+          tag !== "span" ||
+          current.childNodeIds.length ||
+          html.getNode(id)!.text ||
+          !parent ||
+          !/^p$|^h[1-6]$/.test(parent.tagName) ||
+          markedParagraphs.has(parent.nodeId)
+        )
+          invalid("A paragraph mark requires one empty source span in its paragraph.");
+        markedParagraphs.add(parent.nodeId);
+      }
+      const controlKind = attrs["data-word-content-control"];
+      if (controlKind && controlKind !== "toc" && !controls.has(id))
+        invalid("A content control marker requires its typed definition.");
+      if (attrs["data-word-equation"] && !equations.has(id))
+        invalid("An equation marker requires its math definition.");
+      if (attrs["data-word-note-reference"] && !references.has(id))
+        invalid("A note marker requires typed reference metadata.");
+      const sepMarker = attrs["data-word-note-separator"];
+      if (sepMarker && sepMarker !== "separator" && sepMarker !== "continuationSeparator")
+        invalid("The note separator marker is invalid.");
+      if (attrs["data-word-drawing"] && !drawings.has(id))
+        invalid("A drawing marker requires typed drawing metadata.");
       if (
-        current.attributes["data-word-outline-level"] !== undefined &&
-        (!/^p$|^h[1-6]$/.test(current.tagName) ||
-          !/^([0-9])$/.test(current.attributes["data-word-outline-level"]!))
+        attrs["data-word-outline-level"] !== undefined &&
+        (!/^p$|^h[1-6]$/.test(tag) || !/^([0-9])$/.test(attrs["data-word-outline-level"]!))
       )
         invalid("A paragraph outline level must be 0 through 9.");
-      const attrs = current.attributes;
       if (
         attrs["data-word-grid-gap"] !== undefined &&
-        (!["before", "after"].includes(attrs["data-word-grid-gap"]) ||
-          current.tagName !== "td" ||
+        ((attrs["data-word-grid-gap"] !== "before" && attrs["data-word-grid-gap"] !== "after") ||
+          tag !== "td" ||
           current.childNodeIds.length ||
           html.getNode(id)!.text)
       )
@@ -898,11 +924,11 @@ export function validateWord(
           type = attrs[prefix + "type"];
         if (present !== undefined || value !== undefined || type !== undefined) {
           if (
-            current.tagName !== "tr" ||
+            tag !== "tr" ||
             present !== "true" ||
             (value !== undefined &&
               !/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:mm|cm|in|pt|pc|pi|%)?$/.test(value)) ||
-            (type !== undefined && !["auto", "nil", "dxa", "pct"].includes(type))
+            (type !== undefined && type !== "auto" && type !== "nil" && type !== "dxa" && type !== "pct")
           )
             invalid("A native row omission width requires its row and valid source units.");
         }
@@ -910,7 +936,7 @@ export function validateWord(
       if (
         attrs["data-word-numbering-off"] !== undefined &&
         (attrs["data-word-numbering-off"] !== "true" ||
-          !/^p$|^h[1-6]$|^li$/.test(current.tagName) ||
+          !/^p$|^h[1-6]$|^li$/.test(tag) ||
           attrs["data-word-numbering"] !== undefined)
       )
         invalid("Explicit numbering cancellation requires an unnumbered paragraph.");
@@ -918,16 +944,14 @@ export function validateWord(
         invalid("A node refers to a missing native style.");
       if (attrs["data-word-numbering"]) {
         const level = Number(attrs["data-word-level"]);
-        if (
-          !numbering.get(attrs["data-word-numbering"])?.levels.some((item) => item.level === level)
-        )
+        if (!numberingLevels.get(attrs["data-word-numbering"])?.has(level))
           invalid("A paragraph refers to a missing numbering level.");
       }
       if (attrs["data-word-field"] !== undefined && !fields.has(id))
         invalid("A field has no semantic definition.");
       if (attrs["data-word-link"] !== undefined && !links.has(id) && !linkEnds.has(id))
         invalid("A link has no semantic definition.");
-      if (["ins", "del"].includes(current.tagName) && !revisionNodes.has(id))
+      if ((tag === "ins" || tag === "del") && !revisionNodes.has(id))
         invalid("A revision has no semantic definition.");
     }
   } else {
@@ -939,12 +963,17 @@ export function validateWord(
           !/^([0-9])$/.test(current.attributes["data-word-outline-level"]!))
       )
         invalid("A paragraph outline level must be 0 through 9.");
-      if (["ins", "del"].includes(current.tagName))
+      if (current.tagName === "ins" || current.tagName === "del")
         invalid("Native revision containers require Word metadata.");
     }
   }
   const bodyIds = new Set<string>(),
-    replyIds = new Set<string>();
+    replyIds = new Set<string>(),
+    commentStoryRoots = new Set(
+      (word?.stories ?? [])
+        .filter((story) => story.kind === "comment")
+        .map((story) => story.rootNodeId),
+    );
   for (const annotation of annotations) {
     for (const reply of annotation.replies ?? []) {
       if (replyIds.has(reply.replyId)) invalid("Word reply identities must be unique.");
@@ -954,11 +983,7 @@ export function validateWord(
       if (message.bodyNodeId !== undefined) {
         if (bodyIds.has(message.bodyNodeId)) invalid("A Word comment body has one owning message.");
         bodyIds.add(message.bodyNodeId);
-        if (
-          !word?.stories.some(
-            (story) => story.kind === "comment" && story.rootNodeId === message.bodyNodeId,
-          )
-        )
+        if (!commentStoryRoots.has(message.bodyNodeId))
           invalid("A rich annotation requires its comment story.");
       }
   }

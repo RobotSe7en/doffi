@@ -7,6 +7,7 @@ import { readPresentationGeometry, matchPresentationPlaceholder } from "../docum
 import { evaluatePresentationPreset } from "../presentation-geometry.js";
 import { evaluatePresentationCustomGeometry } from "../presentation-custom-geometry.js";
 import { invalid } from "../document/validation.js";
+import { samePlainValue } from "../internal/plain.js";
 
 export type Matrix = readonly [number, number, number, number, number, number];
 const identity: Matrix = [1, 0, 0, 1, 0, 0];
@@ -104,10 +105,29 @@ export function applyPresentationGeometry(operation: Extract<PresentationOperati
   edit.attributes(operation.nodeId, attrs);
 }
 
+const sameMatrix = (a: Matrix, b: Matrix): boolean =>
+  a[0] === b[0] && a[1] === b[1] && a[2] === b[2] && a[3] === b[3] && a[4] === b[4] && a[5] === b[5];
+
 /** Bound connector caches move with targets in the same candidate and history entry. */
-export function updatePresentationConnectors(p: PresentationMetadata, beforeMetadata: DeepReadonly<PresentationMetadata>, before: ParsedHtml, after: ParsedHtml, edit: DocumentEdit): void {
+export function updatePresentationConnectors(
+  p: PresentationMetadata,
+  beforeMetadata: DeepReadonly<PresentationMetadata>,
+  before: ParsedHtml,
+  after: ParsedHtml,
+  edit: DocumentEdit | (() => DocumentEdit),
+): void {
+  if (
+    !p.objects.some(
+      (object) =>
+        object.kind === "connector" &&
+        (object.startNodeId || object.endNodeId) &&
+        after.hasNode(object.nodeId),
+    )
+  )
+    return;
   const previous = presentationTransforms(beforeMetadata, before), next = presentationTransforms(p, after);
   const originalObjects = new Map(beforeMetadata.objects.map(object => [object.nodeId, object]));
+  const currentObjects = new Map(p.objects.map(object => [object.nodeId, object]));
   for (const object of p.objects) {
     if (object.kind !== "connector" || !after.hasNode(object.nodeId) || !object.startNodeId && !object.endNodeId) continue;
     const targets = [object.startNodeId, object.endNodeId].filter((id): id is string => id !== undefined && before.hasNode(id) && after.hasNode(id));
@@ -115,14 +135,14 @@ export function updatePresentationConnectors(p: PresentationMetadata, beforeMeta
     const bindingChanged = original?.kind !== "connector" || object.routing!==original.routing || object.startNodeId !== undefined && (object.startNodeId !== original.startNodeId || object.startSite !== original.startSite)
       || object.endNodeId !== undefined && (object.endNodeId !== original.endNodeId || object.endSite !== original.endSite);
     const changed = !before.hasNode(object.nodeId) || bindingChanged
-      || targets.some(id => JSON.stringify(originalObjects.get(id)) !== JSON.stringify(p.objects.find(o => o.nodeId === id)) || JSON.stringify(previous.world(id)) !== JSON.stringify(next.world(id)) || JSON.stringify(previous.geometry(id)) !== JSON.stringify(next.geometry(id)))
-      || JSON.stringify(previous.world(object.nodeId)) !== JSON.stringify(next.world(object.nodeId));
+      || targets.some(id => !samePlainValue(originalObjects.get(id), currentObjects.get(id)) || !sameMatrix(previous.world(id), next.world(id)) || !same(previous.geometry(id), next.geometry(id)))
+      || !sameMatrix(previous.world(object.nodeId), next.world(object.nodeId));
     if (!changed) continue;
     const g = next.geometry(object.nodeId), transform = next.world(object.nodeId), parentInverse = inverse(next.parent(object.nodeId));
     const a = point(parentInverse, object.startNodeId ? next.endpoint(object.startNodeId, object.startSite ?? 0) : point(transform, { x: 0, y: 0 }));
     const b = point(parentInverse, object.endNodeId ? next.endpoint(object.endNodeId, object.endSite ?? 0) : point(transform, { x: g.width, y: g.height }));
     const clean = (value: number): number => { if (!Number.isFinite(value)) return invalid("A connector transform exceeds finite geometry."); return Math.abs(value) < 1e-10 ? 0 : value; };
     const result: PresentationGeometry = { x: clean(Math.min(a.x, b.x)), y: clean(Math.min(a.y, b.y)), width: clean(Math.abs(b.x-a.x)), height: clean(Math.abs(b.y-a.y)), rotation: 0, flipH: b.x<a.x, flipV: b.y<a.y };
-    edit.attributes(object.nodeId, geometryAttributes(result));
+    (typeof edit === "function" ? edit() : edit).attributes(object.nodeId, geometryAttributes(result));
   }
 }

@@ -7,13 +7,8 @@ import type { ParsedHtml } from "../document/html.js";
 function fail(message: string): never {
   throw new DocumentError("InvalidOperation", message);
 }
-const escape = (text: string): string =>
-  text
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replace(/\r\n?/g, "\n")
-    .replaceAll("\n", "<br>");
+import { escapeHtmlLines } from "../internal/html-utils.js";
+const escape = escapeHtmlLines;
 export function isWordReferenceOperation(operation: {
   readonly op: string;
 }): operation is WordReferenceOperation {

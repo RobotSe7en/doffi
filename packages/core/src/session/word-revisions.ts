@@ -8,6 +8,7 @@ import type { DocumentSection } from "../contracts/word-page.js";
 import type { WordRevision, WordRevisionOperation } from "../contracts/word-revision.js";
 import type { DocumentEdit } from "../document/edit.js";
 import type { ParsedHtml } from "../document/html.js";
+import { escapeHtml } from "../internal/html-utils.js";
 import { DocumentError } from "../errors.js";
 import { isTextBoundary } from "../document/text.js";
 import type { SourceStyleEdit } from "./source-styles.js";
@@ -229,8 +230,7 @@ export function trackWordText(
       properties["font-weight"] === "bold" || Number(properties["font-weight"]) >= 600 ? "1" : "0";
   if (properties["font-style"] !== undefined && properties["--word-italic-cs"] === undefined)
     properties["--word-italic-cs"] = properties["font-style"] === "italic" ? "1" : "0";
-  const escape = (value: string): string =>
-    value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+  const escape = escapeHtml;
   const formatInserted = (id: string, from: number): void => {
     if (text && Object.keys(properties).length) {
       const changed: string[] = [];

@@ -16,7 +16,7 @@ import { WordCommentSchema, WordPersonSchema } from "./word-comment.js";
 import { WordRevisionSchema, WordMoveRangeSchema } from "./word-revision.js";
 
 import { WordTableEmptyParagraphSchema } from "./word-table-continuation.js";
-import { WordBibliographySchema } from "../word-bibliography.js";
+import { WordBibliographySchema } from "./word-bibliography.js";
 
 export const WordTableRegionSchema = z.enum([
   "wholeTable",

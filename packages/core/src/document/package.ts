@@ -9,15 +9,17 @@ const codecs = globalThis as unknown as {
   TextEncoder: new () => { encode(text: string): Uint8Array };
 };
 
+const sharedEncoder = new codecs.TextEncoder();
+const sharedDecoder = new codecs.TextDecoder("utf-8", { fatal: true });
+const sharedIgnoreBomDecoder = new codecs.TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
 export function encode(text: string): Uint8Array {
-  return new codecs.TextEncoder().encode(text);
+  return sharedEncoder.encode(text);
 }
 
-/** Detach already valid document text. Each owner gets private, non-streaming
- * codecs; copying many small cells need not create codecs for every cell. */
+/** Detach already valid document text using shared non-streaming codecs. */
 export function createUtf8TextCopy(): (text: string) => string {
-  const encoder = new codecs.TextEncoder(), decoder = new codecs.TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-  return text => decoder.decode(encoder.encode(text));
+  return (text) => sharedIgnoreBomDecoder.decode(sharedEncoder.encode(text));
 }
 
 export function copyPackage(input: DocumentPackage, limits: DocumentReadLimits): Map<string, Uint8Array> {
@@ -58,7 +60,7 @@ export function readText(files: DocumentPackage, path: string): string {
 
 export function decodeText(bytes: Uint8Array): string {
   try {
-    return new codecs.TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    return sharedDecoder.decode(bytes);
   } catch {
     return invalid("Document text files must contain valid UTF-8.");
   }
