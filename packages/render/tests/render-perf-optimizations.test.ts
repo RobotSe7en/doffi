@@ -1222,6 +1222,46 @@ describe("Word createPrintDocument multi-page pruning", () => {
     ) as unknown as FakeDocument;
     expect(cbPrinted.body.querySelectorAll(".sdk-print-page")[0]!.querySelector(".sdk-page-flow")!.style.minHeight).toBe("1976px");
 
+    // Self-collapsing empty block at firstKeep uses the following non-self-collapsing child's rect.top as anchorTop
+    const selfCollapseCase = buildCustom({ cssomSpaces: true, boxSizing: "content-box" });
+    selfCollapseCase.flow.style.cssText = "display:flow-root;padding:0;border:0";
+    selfCollapseCase.pages[1] = {
+      pageId: "p2",
+      index: 1,
+      sectionId: "s1",
+      number: 2,
+      label: "2",
+      rect: { x: 0, y: 98.25, width: 450, height: 150 },
+      setup: { unit: "pt", width: 450, height: 150, margins: { top: 0, right: 0, bottom: 0, left: 0 } },
+      blank: false,
+    };
+    const sc0 = selfCollapseCase.doc.createElement("p");
+    sc0.dataset.nodeId = "sc0";
+    sc0.style.marginBottom = "10px";
+    sc0.rect = { left: 0, top: 0, right: 500, bottom: 100, width: 500, height: 100 };
+    const sc1 = selfCollapseCase.doc.createElement("div");
+    sc1.dataset.nodeId = "sc1";
+    sc1.style.cssText = "margin-top:20px;margin-bottom:30px";
+    sc1.rect = { left: 0, top: 120, right: 500, bottom: 120, width: 500, height: 0 };
+    const sc2 = selfCollapseCase.doc.createElement("p");
+    sc2.dataset.nodeId = "sc2";
+    sc2.style.marginTop = "40px";
+    sc2.rect = { left: 0, top: 140, right: 500, bottom: 190, width: 500, height: 50 };
+    sc2.append(selfCollapseCase.doc.createTextNode("After empty"));
+    selfCollapseCase.flow.append(sc0, sc1, sc2);
+    const scPrinted = createPrintDocument(
+      selfCollapseCase.doc as unknown as Document,
+      selfCollapseCase.main as unknown as HTMLElement,
+      selfCollapseCase.pages,
+      DEFAULT_RENDER_LIMITS,
+    ) as unknown as FakeDocument;
+    const scFlow = scPrinted.body.querySelectorAll(".sdk-print-page")[1]!.querySelector(".sdk-page-flow")!;
+    expect(scFlow.querySelector('[data-node-id="sc0"]')).toBeNull();
+    expect(scFlow.querySelector('[data-node-id="sc1"]')).not.toBeNull();
+    expect(scFlow.querySelector('[data-node-id="sc2"]')).not.toBeNull();
+    // c2.rect.top (140) - max(20, 30, 40) = 100px spacer (so c2 lands at 100 + 40 = 140, not 120)
+    expect(scFlow.children[0]!.style.height).toBe("100px");
+
     // B. Descendant float inside <p> on page 1 stays pinned even if <p>'s rect ends before minY
     const floatCase = buildCustom({ cssomSpaces: true });
     const fp1 = floatCase.doc.createElement("p");

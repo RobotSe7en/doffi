@@ -190,20 +190,21 @@ function measureElementCollapsedTop(
 
 function resolveEffectiveMarginTop(
   children: readonly PrintBlockChild[],
-  startIndex: number,
+  firstKeep: number,
+  lastKeep: number,
   view: Window,
-): number | null {
+): { readonly anchorTop: number; readonly marginTop: number } | null {
   let pos = 0;
-  for (let i = startIndex; i < children.length; i++) {
+  for (let i = firstKeep; i <= lastKeep; i++) {
     const child = children[i]!;
     const res = measureElementCollapsedTop(child.element, view, child.marginTop, child.rect);
     if (!res.ok || res.neg < 0) return null;
     pos = Math.max(pos, res.pos);
-    if (!res.selfCollapsing) return pos;
+    if (!res.selfCollapsing) return { anchorTop: child.rect.top, marginTop: pos };
     if (child.marginBottom < 0) return null;
     pos = Math.max(pos, child.marginBottom);
   }
-  return pos;
+  return null;
 }
 
 function hasComputedDescendantFloatOrPos(element: HTMLElement, view: Window): boolean {
@@ -361,10 +362,9 @@ function clonePrunedContainer(
   }
   let spacerHeight = 0;
   while (firstKeep > 0) {
-    const kept = children[firstKeep]!;
-    const effectiveTopMargin = resolveEffectiveMarginTop(children, firstKeep, view);
-    if (effectiveTopMargin !== null) {
-      const candidate = kept.rect.top - effectiveTopMargin - info.contentTop;
+    const resolved = resolveEffectiveMarginTop(children, firstKeep, lastKeep, view);
+    if (resolved !== null) {
+      const candidate = resolved.anchorTop - resolved.marginTop - info.contentTop;
       if (candidate >= -0.25) {
         spacerHeight = Math.max(0, candidate);
         break;
