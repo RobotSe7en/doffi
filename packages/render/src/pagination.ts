@@ -23,48 +23,12 @@ import { ownViewStyle } from "./view-nodes.js";
 import type { PreviewSource } from "./source-index.js";
 import { applyWordGrid, wordPageSetup, facingWordPageSetup } from "./word-grid.js";
 import type { WordNoteLayout } from "./word-notes.js";
+import { pageLabel } from "./page-label.js";
+export { pageLabel };
 
 const px = (value: number): number => (value * 96) / 72;
 const pt = (value: number): number => (value * 72) / 96;
 const gutter = 18;
-export function pageLabel(value: number, format = "decimal"): string {
-  if (format === "upperLetter" || format === "lowerLetter") {
-    let label = "";
-    for (let n = value; n > 0; n = Math.floor((n - 1) / 26))
-      label = String.fromCharCode(65 + ((n - 1) % 26)) + label;
-    return format === "lowerLetter" ? label.toLowerCase() : label;
-  }
-  if (format === "upperRoman" || format === "lowerRoman") {
-    if (value > 1_000_000)
-      throw new DocumentError(
-        "ResourceLimitExceeded",
-        "Roman page numbering exceeds the rendering budget.",
-      );
-    let label = "",
-      n = value;
-    for (const [amount, letters] of [
-      [1000, "M"],
-      [900, "CM"],
-      [500, "D"],
-      [400, "CD"],
-      [100, "C"],
-      [90, "XC"],
-      [50, "L"],
-      [40, "XL"],
-      [10, "X"],
-      [9, "IX"],
-      [5, "V"],
-      [4, "IV"],
-      [1, "I"],
-    ] as const)
-      while (n >= amount) {
-        label += letters;
-        n -= amount;
-      }
-    return format === "lowerRoman" ? label.toLowerCase() : label;
-  }
-  return String(value);
-}
 interface SectionView {
   readonly definition: DeepReadonly<DocumentSection>;
   readonly element: HTMLElement;
@@ -412,11 +376,20 @@ export function paginate(
   front.className = "sdk-page-border-layer";
   front.style.cssText = "position:absolute;pointer-events:none;z-index:3";
   article.after(front);
+  const storyRootById = new Map(
+    (metadata.word?.stories ?? []).map((story) => [story.storyId, story.rootNodeId]),
+  );
   const storyTemplates = new Map(
     (metadata.word?.stories ?? []).map((story) => [
       story.rootNodeId,
       document.querySelector<HTMLElement>('[data-node-id="' + CSS.escape(story.rootNodeId) + '"]'),
     ]),
+  );
+  const drawingById = new Map(
+    (metadata.word?.drawings ?? []).map((drawing) => [drawing.nodeId, drawing]),
+  );
+  const sectionById = new Map(
+    mainSections.map((section) => [section.definition.sectionId, section.definition]),
   );
   const repeated = repeatTableHeaders(document, root, source, limits);
   let pages: readonly RenderedPage[] = [],
@@ -492,16 +465,32 @@ export function paginate(
     front.style.top = layer.style.top;
     front.style.width = layer.style.width;
     let renderNodes = document.querySelectorAll("*").length;
-    for (const group of groups) {
-      const { setup } = group,
-        starts = sectionStarts(group),
-        pitch = px(setup.height + gutter);
+    const templateNodeCount = new Map<HTMLElement, number>();
+    const paperById = new Map<string, HTMLElement>();
+    const pendingStories: {
+      readonly story: HTMLElement;
+      readonly paint: (node: HTMLElement, story: HTMLElement) => void;
+    }[] = [];
+    const groupCounts = groups.map((group) => {
       const count =
         group === groups.at(-1)
           ? Math.max(group.paginator.count, (notes?.requiredPages ?? 0) - group.startIndex)
           : group.paginator.count;
-      group.box.style.minHeight = count * setup.height + (count - 1) * gutter + "pt";
-      const box = group.box.getBoundingClientRect();
+      group.box.style.minHeight = count * group.setup.height + (count - 1) * gutter + "pt";
+      return count;
+    });
+    const groupBoxes = groups.map((group) => group.box.getBoundingClientRect());
+    const bgColor = metadata.word?.pageBackground?.color
+      ? "#" + metadata.word.pageBackground.color
+      : "white";
+    const gridlines = document.documentElement.dataset.wordGridlines === "true";
+    for (let groupIndex = 0; groupIndex < groups.length; groupIndex++) {
+      const group = groups[groupIndex]!,
+        { setup } = group,
+        starts = sectionStarts(group),
+        pitch = px(setup.height + gutter),
+        count = groupCounts[groupIndex]!,
+        box = groupBoxes[groupIndex]!;
       for (let index = 0; index < count; index++) {
         if (result.length >= limits.maxPages)
           throw new DocumentError(
@@ -547,12 +536,9 @@ export function paginate(
         paper.className = "sdk-paper";
         paper.dataset.pageId = page.pageId;
         paper.setAttribute("aria-hidden", "true");
-        const bgColor = metadata.word?.pageBackground?.color
-          ? "#" + metadata.word.pageBackground.color
-          : "white";
         paper.style.cssText = `left:${page.rect.x}pt;top:${page.rect.y}pt;width:${setup.width}pt;height:${setup.height}pt;background:${bgColor}`;
-        if (document.documentElement.dataset.wordGridlines === "true")
-          paper.dataset.sdkGridlines = "true";
+        if (gridlines) paper.dataset.sdkGridlines = "true";
+        paperById.set(page.pageId, paper);
         layer.append(paper);
         let storyPaint: HTMLElement | undefined;
         const paint = (node: HTMLElement, story: HTMLElement): void => {
@@ -580,12 +566,15 @@ export function paginate(
                 ? "even"
                 : "default";
           const reference = refs.get(definition.sectionId)?.[kind][variant];
-          const id = metadata.word?.stories.find(
-            (story) => story.storyId === reference,
-          )?.rootNodeId;
+          const id = reference ? storyRootById.get(reference) : undefined;
           const template = id ? storyTemplates.get(id) : null;
           if (!template) continue;
-          renderNodes += template.querySelectorAll("*").length + 1;
+          let countForTemplate = templateNodeCount.get(template);
+          if (countForTemplate === undefined) {
+            countForTemplate = template.querySelectorAll("*").length + 1;
+            templateNodeCount.set(template, countForTemplate);
+          }
+          renderNodes += countForTemplate;
           if (renderNodes > limits.maxNodes)
             throw new DocumentError(
               "ResourceLimitExceeded",
@@ -606,30 +595,9 @@ export function paginate(
             (kind === "headers" ? setup.margins.top : setup.margins.bottom) - distance,
           );
           story.style.cssText += `;left:${page.setup.margins.left}pt;width:${setup.width - setup.margins.left - setup.margins.right}pt;max-height:${available}pt;${kind === "headers" ? "top:" : "bottom:"}${distance}pt`;
-          paper.append(story);
           story.style.zIndex = "1";
-          punctuation.measure(story, false);
-          runWidths?.measure(story);
-          tabs?.measure(story);
-          source.registerInstances(story);
-          for (const object of [...story.querySelectorAll<HTMLElement>("[data-sdk-word-object]")]) {
-            const definition = metadata.word?.drawings?.find(
-              (drawing) => drawing.nodeId === object.dataset.sdkWordObject,
-            );
-            if (
-              definition?.layout.mode !== "floating" ||
-              object.previousElementSibling?.getAttribute("data-sdk-word-anchor") !==
-                definition.nodeId
-            )
-              continue;
-            const paragraph = object.closest<HTMLElement>("p,h1,h2,h3,h4,h5,h6");
-            if (!paragraph?.dataset.nodeId) continue;
-            object.dataset.sdkWordStoryAnchor = paragraph.dataset.nodeId;
-            object.style.zIndex = definition.layout.behindText ? "0" : "2";
-            paint(object, story);
-          }
-          for (const table of story.querySelectorAll<HTMLElement>(".sdk-word-floating-table"))
-            if (viewNodeRole(table) === "unwrap") paint(table, story);
+          paper.append(story);
+          pendingStories.push({ story, paint });
         }
         renderNodes += composeWordPageBorders(
           document,
@@ -650,18 +618,37 @@ export function paginate(
         label.className = "sdk-page-number";
         label.textContent = String(page.index + 1);
         paper.append(label);
-        layer.append(paper);
       }
     }
-    // Paint page line numbers (w:lnNumType) and section vertical alignment (w:vAlign).
-    let runningLineNumber = 1;
-    let lastSectionId = "";
-    for (let pageIdx = 0; pageIdx < result.length; pageIdx++) {
-      const page = result[pageIdx]!;
-      if (page.blank) continue;
-      const sectionDef = mainSections.find((s) => s.definition.sectionId === page.sectionId)?.definition;
-      if (!sectionDef) continue;
-      if (sectionDef.verticalAlign && sectionDef.verticalAlign !== "top" && result.length === 1) {
+    // Measure appended header/footer stories after all papers are attached.
+    for (const { story, paint } of pendingStories) {
+      punctuation.measure(story, false);
+      runWidths?.measure(story);
+      tabs?.measure(story);
+      source.registerInstances(story);
+      for (const object of [...story.querySelectorAll<HTMLElement>("[data-sdk-word-object]")]) {
+        const drawing = object.dataset.sdkWordObject
+          ? drawingById.get(object.dataset.sdkWordObject)
+          : undefined;
+        if (
+          drawing?.layout.mode !== "floating" ||
+          object.previousElementSibling?.getAttribute("data-sdk-word-anchor") !== drawing.nodeId
+        )
+          continue;
+        const paragraph = object.closest<HTMLElement>("p,h1,h2,h3,h4,h5,h6");
+        if (!paragraph?.dataset.nodeId) continue;
+        object.dataset.sdkWordStoryAnchor = paragraph.dataset.nodeId;
+        object.style.zIndex = drawing.layout.behindText ? "0" : "2";
+        paint(object, story);
+      }
+      for (const table of story.querySelectorAll<HTMLElement>(".sdk-word-floating-table"))
+        if (viewNodeRole(table) === "unwrap") paint(table, story);
+    }
+    // Paint section vertical alignment (w:vAlign) before line numbers so single-page shifts apply first.
+    if (result.length === 1 && !result[0]!.blank) {
+      const page = result[0]!;
+      const sectionDef = sectionById.get(page.sectionId);
+      if (sectionDef?.verticalAlign && sectionDef.verticalAlign !== "top") {
         const group = groups[0];
         if (group) {
           const printablePt = page.setup.height - page.setup.margins.top - page.setup.margins.bottom;
@@ -678,56 +665,105 @@ export function paginate(
           }
         }
       }
-      if (sectionDef.lineNumbers) {
-        const ln = sectionDef.lineNumbers;
-        const restart = ln.restart ?? "newPage";
-        const start = ln.start ?? 1;
-        const countBy = Math.max(1, ln.countBy ?? 1);
-        const distance = ln.distance ?? 18;
-        if (restart === "newPage" || (restart === "newSection" && page.sectionId !== lastSectionId) || !lastSectionId) {
-          runningLineNumber = start;
-        }
-        const paper = layer.querySelector<HTMLElement>(`.sdk-paper[data-page-id="${CSS.escape(page.pageId)}"]`);
-        if (paper) {
-          const topPx = surface.top + px(page.rect.y + page.setup.margins.top) - 1;
-          const bottomPx = surface.top + px(page.rect.y + page.setup.height - page.setup.margins.bottom) + 1;
-          const lineBands: { top: number; bottom: number }[] = [];
-          const range = document.createRange();
-          const walker = document.createTreeWalker(root, 4);
-          for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-            const el = n.parentElement;
-            if (
-              !n.textContent?.trim() ||
-              !el ||
-              el.closest(
-                ".sdk-auxiliary,.sdk-number-marker,.sdk-word-ruby-rt,.sdk-word-enclosed,.sdk-word-drop-cap,[data-sdk-word-drop-cap=\"drop\"],[data-sdk-word-drop-cap=\"margin\"],table",
-              )
-            )
-              continue;
-            const paraBlock = el.closest<HTMLElement>("p,h1,h2,h3,h4,h5,h6");
-            if (
-              paraBlock &&
-              document.defaultView!.getComputedStyle(paraBlock).getPropertyValue("--word-paragraph-native-suppressLineNumbers").trim() === "1"
-            )
-              continue;
-            range.selectNodeContents(n);
-            for (const rect of range.getClientRects()) {
-              if (rect.height < 2 || rect.width < 1 || rect.top < topPx || rect.bottom > bottomPx) continue;
-              const match = lineBands.find((band) => {
-                const overlap = Math.min(band.bottom, rect.bottom) - Math.max(band.top, rect.top);
-                const minH = Math.min(band.bottom - band.top, rect.bottom - rect.top);
-                return overlap > minH * 0.35;
-              });
-              if (match) {
-                match.top = Math.min(match.top, rect.top);
-                match.bottom = Math.max(match.bottom, rect.bottom);
-              } else {
-                lineBands.push({ top: rect.top, bottom: rect.bottom });
-              }
-            }
+    }
+    // Paint page line numbers (w:lnNumType) via a single document read pass bucketed by page.
+    const lineNumberTargets: {
+      readonly pageId: string;
+      readonly topPx: number;
+      readonly bottomPx: number;
+      readonly bands: { top: number; bottom: number }[];
+    }[] = [];
+    const lineNumberBandsByPage = new Map<string, { top: number; bottom: number }[]>();
+    for (const page of result) {
+      if (page.blank) continue;
+      const sectionDef = sectionById.get(page.sectionId);
+      if (!sectionDef?.lineNumbers || !paperById.has(page.pageId)) continue;
+      const bands: { top: number; bottom: number }[] = [];
+      lineNumberTargets.push({
+        pageId: page.pageId,
+        topPx: surface.top + px(page.rect.y + page.setup.margins.top) - 1,
+        bottomPx: surface.top + px(page.rect.y + page.setup.height - page.setup.margins.bottom) + 1,
+        bands,
+      });
+      lineNumberBandsByPage.set(page.pageId, bands);
+    }
+    if (lineNumberTargets.length) {
+      lineNumberTargets.sort((a, b) => a.topPx - b.topPx);
+      const suppressedParagraphs = new WeakMap<HTMLElement, boolean>();
+      const view = document.defaultView!;
+      const range = document.createRange();
+      const walker = document.createTreeWalker(root, 4);
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+        const el = n.parentElement;
+        if (
+          !n.textContent?.trim() ||
+          !el ||
+          el.closest(
+            ".sdk-auxiliary,.sdk-number-marker,.sdk-word-ruby-rt,.sdk-word-enclosed,.sdk-word-drop-cap,[data-sdk-word-drop-cap=\"drop\"],[data-sdk-word-drop-cap=\"margin\"],table",
+          )
+        )
+          continue;
+        const paraBlock = el.closest<HTMLElement>("p,h1,h2,h3,h4,h5,h6");
+        if (paraBlock) {
+          let suppressed = suppressedParagraphs.get(paraBlock);
+          if (suppressed === undefined) {
+            suppressed =
+              view
+                .getComputedStyle(paraBlock)
+                .getPropertyValue("--word-paragraph-native-suppressLineNumbers")
+                .trim() === "1";
+            suppressedParagraphs.set(paraBlock, suppressed);
           }
-          lineBands.sort((a, b) => a.top - b.top);
-          if (lineBands.length) {
+          if (suppressed) continue;
+        }
+        range.selectNodeContents(n);
+        for (const rect of range.getClientRects()) {
+          if (rect.height < 2 || rect.width < 1) continue;
+          let low = 0,
+            high = lineNumberTargets.length;
+          while (low < high) {
+            const mid = (low + high) >>> 1;
+            if (lineNumberTargets[mid]!.bottomPx < rect.bottom) low = mid + 1;
+            else high = mid;
+          }
+          const target = lineNumberTargets[low];
+          if (!target || rect.top < target.topPx || rect.bottom > target.bottomPx) continue;
+          const match = target.bands.find((band) => {
+            const overlap = Math.min(band.bottom, rect.bottom) - Math.max(band.top, rect.top);
+            const minH = Math.min(band.bottom - band.top, rect.bottom - rect.top);
+            return overlap > minH * 0.35;
+          });
+          if (match) {
+            match.top = Math.min(match.top, rect.top);
+            match.bottom = Math.max(match.bottom, rect.bottom);
+          } else {
+            target.bands.push({ top: rect.top, bottom: rect.bottom });
+          }
+        }
+      }
+      let runningLineNumber = 1;
+      let lastSectionId = "";
+      for (const page of result) {
+        if (page.blank) continue;
+        const sectionDef = sectionById.get(page.sectionId);
+        if (!sectionDef) continue;
+        if (sectionDef.lineNumbers) {
+          const ln = sectionDef.lineNumbers;
+          const restart = ln.restart ?? "newPage";
+          const start = ln.start ?? 1;
+          const countBy = Math.max(1, ln.countBy ?? 1);
+          const distance = ln.distance ?? 18;
+          if (
+            restart === "newPage" ||
+            (restart === "newSection" && page.sectionId !== lastSectionId) ||
+            !lastSectionId
+          ) {
+            runningLineNumber = start;
+          }
+          const paper = paperById.get(page.pageId);
+          const lineBands = lineNumberBandsByPage.get(page.pageId);
+          if (paper && lineBands?.length) {
+            lineBands.sort((a, b) => a.top - b.top);
             const container = markViewNode(document.createElement("div"));
             container.className = "sdk-line-numbers";
             const rightEdge = Math.max(8, page.setup.margins.left - distance);
@@ -748,8 +784,8 @@ export function paginate(
             paper.append(container);
           }
         }
+        lastSectionId = page.sectionId;
       }
-      lastSectionId = page.sectionId;
     }
     pages = Object.freeze(result);
     repeated.project(pages);

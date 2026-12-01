@@ -3,7 +3,7 @@ import type { ContentDocumentModel } from "@doffi/core";
 import type { RenderLimits } from "./contracts.js";
 import { hideFromViewSelection, markViewNode, ownViewAttribute, ownViewStyle } from "./view-nodes.js";
 
-const triggerTokens = [
+const runTriggerTokens = [
   "--word-dstrike",
   "--word-run-native-vanish",
   "--word-run-native-position",
@@ -25,11 +25,11 @@ const triggerTokens = [
   "--word-underline-style",
   "--word-run-border",
   "--word-opentype-",
-  "--word-drop-cap",
-  "--word-border-tl2br",
-  "--word-border-tr2bl",
-  "data-word-ruby",
 ] as const;
+
+const dropCapTokens = ["--word-drop-cap"] as const;
+const rubyTokens = ["data-word-ruby"] as const;
+const diagonalBorderTokens = ["--word-border-tl2br", "--word-border-tr2bl"] as const;
 
 const heavyUnderlines = new Set([
   "thick",
@@ -92,14 +92,17 @@ export function composeWordRunDecorations(
   const snapshot = model.snapshot();
   if (!snapshot.metadata.word) return;
   const word = snapshot.metadata.word;
-  const hasEnclosedField = word.fields.some((f) => /^\s*EQ\s+\\o/i.test(f.instruction));
-  const hasFeature =
-    hasEnclosedField ||
-    triggerTokens.some(
+  const hasToken = (tokens: readonly string[]): boolean =>
+    tokens.some(
       (token) =>
         snapshot.html.includes(token) || snapshot.styles.some((style) => style.css.includes(token)),
     );
-  if (!hasFeature) return;
+  const hasEnclosedField = word.fields.some((f) => /^\s*EQ\s+\\o/i.test(f.instruction));
+  const hasDropCap = hasToken(dropCapTokens);
+  const hasRuby = hasToken(rubyTokens);
+  const hasDiagonalBorder = hasToken(diagonalBorderTokens);
+  const hasRunLevel = hasToken(runTriggerTokens);
+  if (!hasEnclosedField && !hasDropCap && !hasRuby && !hasDiagonalBorder && !hasRunLevel) return;
   const view = document.defaultView!;
   const skipSelector =
     "math,[data-word-native-object]:not([data-word-native-boundary]),[data-word-note-reference],[data-word-note-number],[data-word-note-separator],[data-word-equation],[data-word-tab],.sdk-number-marker,.sdk-story-label,.sdk-word-ruby-rt";
@@ -108,114 +111,131 @@ export function composeWordRunDecorations(
   let count = document.querySelectorAll("*").length;
 
   // 1. Drop Cap paragraphs (w:framePr w:dropCap="drop"|"margin")
-  for (const para of document.querySelectorAll<HTMLElement>("p,h1,h2,h3,h4,h5,h6")) {
-    const computed = view.getComputedStyle(para);
-    const dropCap = computed.getPropertyValue("--word-drop-cap").trim();
-    if (dropCap !== "drop" && dropCap !== "margin") continue;
-    const lines = Math.max(1, Math.min(10, Number(computed.getPropertyValue("--word-drop-cap-lines").trim()) || 3));
-    const space = computed.getPropertyValue("--word-drop-cap-space").trim() || "0pt";
-    const baseSize = parseFloat(computed.fontSize) || 16;
-    const lineH = parseFloat(computed.lineHeight) || baseSize * 1.3;
-    const targetSize = Math.round(lines * lineH * 0.88 * 100) / 100;
-    const marginSpace = space === "0pt" ? "4pt" : space;
-    const visibleChars = [...(para.textContent ?? "").trim()].length;
-    ownViewAttribute(para, "data-sdk-word-drop-cap");
-    if (visibleChars <= 2) {
-      // Native Word 1-character Drop Cap frame paragraph followed by a continuation paragraph.
-      // Match the continuation paragraph's rendered line height so the cap spans the requested lines.
-      const nextEl = para.nextElementSibling as HTMLElement | null;
-      const nextComputed = nextEl ? view.getComputedStyle(nextEl) : null;
-      const nextFont = nextComputed ? parseFloat(nextComputed.fontSize) || baseSize : baseSize;
-      const rawNextLine = nextComputed ? parseFloat(nextComputed.lineHeight) || nextFont * 1.4 : lineH;
-      // composeWordAutoLineSpacing scales auto-rule CJK paragraphs by the font's natural
-      // line-spacing factor (~1.38x) later in the pipeline; account for it so the cap spans N lines.
-      const effectiveLine =
-        nextEl?.dataset.wordLineRule === "auto"
-          ? Math.max(rawNextLine * 1.38, nextFont * 1.6)
-          : rawNextLine;
-      const targetBoxHeight = Math.round(lines * effectiveLine * 0.88 * 100) / 100;
-      const finalSize = Math.round(targetBoxHeight * 0.88 * 100) / 100;
-      ownViewStyle(
-        para,
-        "float",
-        "font-size",
-        "line-height",
-        "min-height",
-        "margin-right",
-        "margin-left",
-        "margin-top",
-        "margin-bottom",
-      );
-      para.style.float = "left";
-      para.style.fontSize = finalSize + "px";
-      para.style.lineHeight = Math.round(targetBoxHeight * 0.96) + "px";
-      para.style.minHeight = targetBoxHeight + "px";
-      para.style.marginTop = "0";
-      para.style.marginBottom = "0";
-      para.style.marginRight = marginSpace;
-      if (dropCap === "margin") para.style.marginLeft = -Math.round(finalSize * 1.1) + "px";
-      para.dataset.sdkWordDropCap = dropCap;
-    } else {
-      // Full-paragraph Drop Cap authored in editor: wrap only the first grapheme in an unwrap view span
-      const walker = document.createTreeWalker(para, 4);
-      let firstText: Text | null = null;
-      for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-        const txt = n as Text;
-        if (txt.data.trim().length > 0 && !txt.parentElement?.closest(skipSelector)) {
-          firstText = txt;
-          break;
-        }
+  if (hasDropCap) {
+    interface DropCapTask {
+      readonly para: HTMLElement;
+      readonly dropCap: "drop" | "margin";
+      readonly lines: number;
+      readonly marginSpace: string;
+      readonly targetSize: number;
+      readonly visibleChars: number;
+      readonly finalSize: number;
+      readonly targetBoxHeight: number;
+    }
+    const dropCapTasks: DropCapTask[] = [];
+    for (const para of document.querySelectorAll<HTMLElement>("p,h1,h2,h3,h4,h5,h6")) {
+      const computed = view.getComputedStyle(para);
+      const dropCap = computed.getPropertyValue("--word-drop-cap").trim();
+      if (dropCap !== "drop" && dropCap !== "margin") continue;
+      const lines = Math.max(1, Math.min(10, Number(computed.getPropertyValue("--word-drop-cap-lines").trim()) || 3));
+      const space = computed.getPropertyValue("--word-drop-cap-space").trim() || "0pt";
+      const baseSize = parseFloat(computed.fontSize) || 16;
+      const lineH = parseFloat(computed.lineHeight) || baseSize * 1.3;
+      const targetSize = Math.round(lines * lineH * 0.88 * 100) / 100;
+      const marginSpace = space === "0pt" ? "4pt" : space;
+      const visibleChars = [...(para.textContent ?? "").trim()].length;
+      let targetBoxHeight = 0, finalSize = 0;
+      if (visibleChars <= 2) {
+        const nextEl = para.nextElementSibling as HTMLElement | null;
+        const nextComputed = nextEl ? view.getComputedStyle(nextEl) : null;
+        const nextFont = nextComputed ? parseFloat(nextComputed.fontSize) || baseSize : baseSize;
+        const rawNextLine = nextComputed ? parseFloat(nextComputed.lineHeight) || nextFont * 1.4 : lineH;
+        const effectiveLine =
+          nextEl?.dataset.wordLineRule === "auto"
+            ? Math.max(rawNextLine * 1.38, nextFont * 1.6)
+            : rawNextLine;
+        targetBoxHeight = Math.round(lines * effectiveLine * 0.88 * 100) / 100;
+        finalSize = Math.round(targetBoxHeight * 0.88 * 100) / 100;
       }
-      if (firstText && ++count <= limits.maxNodes) {
-        const leadingMatch = /^\s*/.exec(firstText.data);
-        const startIdx = leadingMatch ? leadingMatch[0].length : 0;
-        const firstChar = [...firstText.data.slice(startIdx)][0] ?? "";
-        if (firstChar) {
-          if (startIdx > 0) firstText = firstText.splitText(startIdx);
-          if (firstText.data.length > firstChar.length) firstText.splitText(firstChar.length);
-          const capSpan = markViewNode(document.createElement("span"), "unwrap");
-          capSpan.className = "sdk-word-drop-cap";
-          capSpan.style.cssText =
-            `float:left;font-size:${targetSize}px;line-height:0.92;margin-right:${marginSpace};` +
-            (dropCap === "margin" ? `margin-left:-${Math.round(targetSize * 1.1)}px;` : "");
-          firstText.parentNode!.insertBefore(capSpan, firstText);
-          capSpan.append(firstText);
-          para.dataset.sdkWordDropCap = dropCap + "-inline";
+      dropCapTasks.push({ para, dropCap, lines, marginSpace, targetSize, visibleChars, finalSize, targetBoxHeight });
+    }
+    for (const task of dropCapTasks) {
+      const { para, dropCap, marginSpace, targetSize, visibleChars, finalSize, targetBoxHeight } = task;
+      ownViewAttribute(para, "data-sdk-word-drop-cap");
+      if (visibleChars <= 2) {
+        ownViewStyle(
+          para,
+          "float",
+          "font-size",
+          "line-height",
+          "min-height",
+          "margin-right",
+          "margin-left",
+          "margin-top",
+          "margin-bottom",
+        );
+        para.style.float = "left";
+        para.style.fontSize = finalSize + "px";
+        para.style.lineHeight = Math.round(targetBoxHeight * 0.96) + "px";
+        para.style.minHeight = targetBoxHeight + "px";
+        para.style.marginTop = "0";
+        para.style.marginBottom = "0";
+        para.style.marginRight = marginSpace;
+        if (dropCap === "margin") para.style.marginLeft = -Math.round(finalSize * 1.1) + "px";
+        para.dataset.sdkWordDropCap = dropCap;
+      } else {
+        const walker = document.createTreeWalker(para, 4);
+        let firstText: Text | null = null;
+        for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+          const txt = n as Text;
+          if (txt.data.trim().length > 0 && !txt.parentElement?.closest(skipSelector)) {
+            firstText = txt;
+            break;
+          }
+        }
+        if (firstText && ++count <= limits.maxNodes) {
+          const leadingMatch = /^\s*/.exec(firstText.data);
+          const startIdx = leadingMatch ? leadingMatch[0].length : 0;
+          const firstChar = [...firstText.data.slice(startIdx)][0] ?? "";
+          if (firstChar) {
+            if (startIdx > 0) firstText = firstText.splitText(startIdx);
+            if (firstText.data.length > firstChar.length) firstText.splitText(firstChar.length);
+            const capSpan = markViewNode(document.createElement("span"), "unwrap");
+            capSpan.className = "sdk-word-drop-cap";
+            capSpan.style.cssText =
+              `float:left;font-size:${targetSize}px;line-height:0.92;margin-right:${marginSpace};` +
+              (dropCap === "margin" ? `margin-left:-${Math.round(targetSize * 1.1)}px;` : "");
+            firstText.parentNode!.insertBefore(capSpan, firstText);
+            capSpan.append(firstText);
+            para.dataset.sdkWordDropCap = dropCap + "-inline";
+          }
         }
       }
     }
   }
 
   // 2. Phonetic Guide / Ruby ([data-word-ruby="true"])
-  for (const rubyEl of document.querySelectorAll<HTMLElement>('[data-word-ruby="true"]')) {
-    const rubyText = rubyEl.dataset.wordRubyText;
-    if (!rubyText) continue;
-    if (++count > limits.maxNodes)
-      throw new DocumentError("ResourceLimitExceeded", "Ruby projection exceeds node budget.");
-    const align = rubyEl.dataset.wordRubyAlign ?? "distributeSpace";
-    const sizePt = Number(rubyEl.dataset.wordRubySize ?? "6") || 6;
-    const raisePt = Number(rubyEl.dataset.wordRubyRaise ?? "11") || 11;
-    ownViewStyle(rubyEl, "position", "display", "padding-top", "vertical-align");
-    rubyEl.style.position = "relative";
-    rubyEl.style.display = "inline-block";
-    rubyEl.style.paddingTop = Math.max(sizePt + 1, Math.min(raisePt * 0.5, sizePt + 2.5)) + "pt";
-    rubyEl.style.verticalAlign = "baseline";
-    const rt = markViewNode(document.createElement("span"));
-    hideFromViewSelection(rt);
-    rt.className = "sdk-word-ruby-rt";
-    rt.textContent = rubyText;
-    const justify =
-      align === "left"
-        ? "left"
-        : align === "right"
-          ? "right"
-          : align === "distributeLetter" || align === "distributeSpace"
-            ? "center"
-            : "center";
-    rt.style.cssText =
-      `position:absolute;left:0;right:0;top:1pt;font-size:${sizePt}pt;line-height:1;white-space:nowrap;text-align:${justify};pointer-events:none;user-select:none;` +
-      (align === "distributeLetter" ? "letter-spacing:0.15em;" : "");
-    rubyEl.prepend(rt);
+  if (hasRuby) {
+    for (const rubyEl of document.querySelectorAll<HTMLElement>('[data-word-ruby="true"]')) {
+      const rubyText = rubyEl.dataset.wordRubyText;
+      if (!rubyText) continue;
+      if (++count > limits.maxNodes)
+        throw new DocumentError("ResourceLimitExceeded", "Ruby projection exceeds node budget.");
+      const align = rubyEl.dataset.wordRubyAlign ?? "distributeSpace";
+      const sizePt = Number(rubyEl.dataset.wordRubySize ?? "6") || 6;
+      const raisePt = Number(rubyEl.dataset.wordRubyRaise ?? "11") || 11;
+      ownViewStyle(rubyEl, "position", "display", "padding-top", "vertical-align");
+      rubyEl.style.position = "relative";
+      rubyEl.style.display = "inline-block";
+      rubyEl.style.paddingTop = Math.max(sizePt + 1, Math.min(raisePt * 0.5, sizePt + 2.5)) + "pt";
+      rubyEl.style.verticalAlign = "baseline";
+      const rt = markViewNode(document.createElement("span"));
+      hideFromViewSelection(rt);
+      rt.className = "sdk-word-ruby-rt";
+      rt.textContent = rubyText;
+      const justify =
+        align === "left"
+          ? "left"
+          : align === "right"
+            ? "right"
+            : align === "distributeLetter" || align === "distributeSpace"
+              ? "center"
+              : "center";
+      rt.style.cssText =
+        `position:absolute;left:0;right:0;top:1pt;font-size:${sizePt}pt;line-height:1;white-space:nowrap;text-align:${justify};pointer-events:none;user-select:none;` +
+        (align === "distributeLetter" ? "letter-spacing:0.15em;" : "");
+      rubyEl.prepend(rt);
+    }
   }
 
   // 3. Enclosed Characters (EQ \o\ac(○,字) fields)
@@ -265,50 +285,63 @@ export function composeWordRunDecorations(
   }
 
   // 4. Diagonal Table Cell Borders (--word-border-tl2br, --word-border-tr2bl)
-  for (const cell of document.querySelectorAll<HTMLElement>("td,th")) {
-    const computed = view.getComputedStyle(cell);
-    const tl2br = computed.getPropertyValue("--word-border-tl2br").trim();
-    const tr2bl = computed.getPropertyValue("--word-border-tr2bl").trim();
-    const hasTl = Boolean(tl2br && !tl2br.includes("none") && !tl2br.startsWith("0"));
-    const hasTr = Boolean(tr2bl && !tr2bl.includes("none") && !tr2bl.startsWith("0"));
-    if (!hasTl && !hasTr) continue;
-    if (++count + 3 > limits.maxNodes)
-      throw new DocumentError("ResourceLimitExceeded", "Diagonal cell border exceeds node budget.");
-    ownViewStyle(cell, "position");
-    if (computed.position === "static") cell.style.position = "relative";
+  if (hasDiagonalBorder) {
+    const diagonalTasks: {
+      readonly cell: HTMLElement;
+      readonly isStatic: boolean;
+      readonly tl2br: string;
+      readonly tr2bl: string;
+      readonly hasTl: boolean;
+      readonly hasTr: boolean;
+    }[] = [];
+    for (const cell of document.querySelectorAll<HTMLElement>("td,th")) {
+      const computed = view.getComputedStyle(cell);
+      const tl2br = computed.getPropertyValue("--word-border-tl2br").trim();
+      const tr2bl = computed.getPropertyValue("--word-border-tr2bl").trim();
+      const hasTl = Boolean(tl2br && !tl2br.includes("none") && !tl2br.startsWith("0"));
+      const hasTr = Boolean(tr2bl && !tr2bl.includes("none") && !tr2bl.startsWith("0"));
+      if (!hasTl && !hasTr) continue;
+      diagonalTasks.push({ cell, isStatic: computed.position === "static", tl2br, tr2bl, hasTl, hasTr });
+    }
     const ns = "http://www.w3.org/2000/svg";
-    const svg = markViewNode(document.createElementNS(ns, "svg") as unknown as HTMLElement);
-    hideFromViewSelection(svg);
-    svg.setAttribute("class", "sdk-word-diagonal-border");
-    svg.setAttribute("preserveAspectRatio", "none");
-    svg.setAttribute("viewBox", "0 0 100 100");
-    svg.style.cssText =
-      "position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible;z-index:0";
-    const addLine = (spec: string, x1: string, y1: string, x2: string, y2: string) => {
-      const m = /^(\S+)\s+(\S+)\s+(.+)$/.exec(spec);
-      const widthPt = m ? parseFloat(m[1]!) || 0.5 : 0.5;
-      const style = m?.[2] ?? "solid";
-      const stroke = m?.[3] ?? "#000000";
-      const line = document.createElementNS(ns, "line");
-      line.setAttribute("x1", x1);
-      line.setAttribute("y1", y1);
-      line.setAttribute("x2", x2);
-      line.setAttribute("y2", y2);
-      line.setAttribute("stroke", stroke);
-      line.setAttribute("stroke-width", String(Math.max(0.75, widthPt * 1.333)));
-      line.setAttribute("vector-effect", "non-scaling-stroke");
-      if (style === "dashed") line.setAttribute("stroke-dasharray", "4,2");
-      else if (style === "dotted") line.setAttribute("stroke-dasharray", "1.5,1.5");
-      svg.append(line);
-    };
-    if (hasTl) addLine(tl2br, "0", "0", "100", "100");
-    if (hasTr) addLine(tr2bl, "100", "0", "0", "100");
-    cell.prepend(svg);
+    for (const { cell, isStatic, tl2br, tr2bl, hasTl, hasTr } of diagonalTasks) {
+      if (++count + 3 > limits.maxNodes)
+        throw new DocumentError("ResourceLimitExceeded", "Diagonal cell border exceeds node budget.");
+      ownViewStyle(cell, "position");
+      if (isStatic) cell.style.position = "relative";
+      const svg = markViewNode(document.createElementNS(ns, "svg") as unknown as HTMLElement);
+      hideFromViewSelection(svg);
+      svg.setAttribute("class", "sdk-word-diagonal-border");
+      svg.setAttribute("preserveAspectRatio", "none");
+      svg.setAttribute("viewBox", "0 0 100 100");
+      svg.style.cssText =
+        "position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible;z-index:0";
+      const addLine = (spec: string, x1: string, y1: string, x2: string, y2: string) => {
+        const m = /^(\S+)\s+(\S+)\s+(.+)$/.exec(spec);
+        const widthPt = m ? parseFloat(m[1]!) || 0.5 : 0.5;
+        const style = m?.[2] ?? "solid";
+        const stroke = m?.[3] ?? "#000000";
+        const line = document.createElementNS(ns, "line");
+        line.setAttribute("x1", x1);
+        line.setAttribute("y1", y1);
+        line.setAttribute("x2", x2);
+        line.setAttribute("y2", y2);
+        line.setAttribute("stroke", stroke);
+        line.setAttribute("stroke-width", String(Math.max(0.75, widthPt * 1.333)));
+        line.setAttribute("vector-effect", "non-scaling-stroke");
+        if (style === "dashed") line.setAttribute("stroke-dasharray", "4,2");
+        else if (style === "dotted") line.setAttribute("stroke-dasharray", "1.5,1.5");
+        svg.append(line);
+      };
+      if (hasTl) addLine(tl2br, "0", "0", "100", "100");
+      if (hasTr) addLine(tr2bl, "100", "0", "0", "100");
+      cell.prepend(svg);
+    }
   }
 
   // 5. Run-level decorations, text effects, East Asian layout, and Fit Text
-  interface WorkItem {
-    text: Text;
+  if (!hasRunLevel) return;
+  interface RunDecorationStyle {
     vanish: boolean;
     dstrike: boolean;
     position: number;
@@ -335,98 +368,112 @@ export function composeWordRunDecorations(
     features: string;
     superSub: boolean;
   }
+  interface WorkItem extends RunDecorationStyle {
+    text: Text;
+  }
 
+  const parentCache = new Map<HTMLElement, RunDecorationStyle | null>();
   const items: WorkItem[] = [];
   const walker = document.createTreeWalker(document.body, 4);
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     const text = node as Text;
     const parent = text.parentElement;
-    if (!text.data || !parent || parent.closest(skipSelector)) continue;
-    const computed = view.getComputedStyle(parent);
-    const vanish = computed.getPropertyValue("--word-run-native-vanish").trim() === "1";
-    const dstrike = computed.getPropertyValue("--word-dstrike").trim() === "1";
-    const rawPosition = computed.getPropertyValue("--word-run-native-position").trim();
-    const position = /^-?\d+$/.test(rawPosition) ? Number(rawPosition) : 0;
-    const em = computed.getPropertyValue("--word-run-native-em").trim();
-    const outline = computed.getPropertyValue("--word-run-native-outline").trim() === "1";
-    const shadow = computed.getPropertyValue("--word-run-native-shadow").trim() === "1";
-    const emboss = computed.getPropertyValue("--word-run-native-emboss").trim() === "1";
-    const imprint = computed.getPropertyValue("--word-run-native-imprint").trim() === "1";
-    const textGlow = computed.getPropertyValue("--word-text-glow").trim();
-    const textOutline = computed.getPropertyValue("--word-text-outline").trim();
-    const textShadow = computed.getPropertyValue("--word-text-shadow").trim();
-    const textReflection = computed.getPropertyValue("--word-text-reflection").trim() === "1";
-    const textGradient = computed.getPropertyValue("--word-text-fill-gradient").trim();
-    const textBevel = computed.getPropertyValue("--word-text-bevel").trim();
-    const text3d = computed.getPropertyValue("--word-text-3d").trim();
-    const eaCombine = computed.getPropertyValue("--word-ea-combine").trim();
-    const eaVert = computed.getPropertyValue("--word-ea-vert").trim();
-    const fitText = computed.getPropertyValue("--word-fit-text").trim();
-    const underlineStyle = computed.getPropertyValue("--word-underline-style").trim();
-    const border = computed.getPropertyValue("--word-run-border").trim();
-    const features = openTypeFeatures(computed);
-    const hasEm = em === "dot" || em === "comma" || em === "circle" || em === "underDot";
-    const hasBorder = Boolean(border && border !== "none");
-    const hasHeavyUnderline = heavyUnderlines.has(underlineStyle);
-    const isWordsUnderline =
-      underlineStyle === "words" && computed.textDecorationLine.includes("underline");
-    const hasEffects =
-      outline ||
-      shadow ||
-      emboss ||
-      imprint ||
-      Boolean(textGlow && textGlow !== "none") ||
-      Boolean(textOutline && textOutline !== "none") ||
-      Boolean(textShadow && textShadow !== "none") ||
-      textReflection ||
-      Boolean(textGradient && textGradient !== "none") ||
-      Boolean(textBevel && textBevel !== "none") ||
-      Boolean(text3d && text3d !== "none");
-    const hasEa =
-      Boolean(eaCombine && eaCombine !== "none") ||
-      Boolean(eaVert && eaVert !== "0") ||
-      Boolean(fitText && fitText !== "none");
-    if (
-      !vanish &&
-      !dstrike &&
-      position === 0 &&
-      !hasEm &&
-      !hasBorder &&
-      !hasHeavyUnderline &&
-      !isWordsUnderline &&
-      !features &&
-      !hasEffects &&
-      !hasEa
-    )
-      continue;
-    items.push({
-      text,
-      vanish,
-      dstrike,
-      position,
-      em: hasEm ? em : "",
-      outline,
-      shadow,
-      emboss,
-      imprint,
-      textGlow: textGlow !== "none" ? textGlow : "",
-      textOutline: textOutline !== "none" ? textOutline : "",
-      textShadow: textShadow !== "none" ? textShadow : "",
-      textReflection,
-      textGradient: textGradient !== "none" ? textGradient : "",
-      textBevel: textBevel !== "none" ? textBevel : "",
-      text3d: text3d !== "none" ? text3d : "",
-      eaCombine: eaCombine !== "none" ? eaCombine : "",
-      eaVert: eaVert !== "0" ? eaVert : "",
-      fitText: fitText !== "none" ? fitText : "",
-      underlineStyle,
-      hasUnderline: computed.textDecorationLine.includes("underline"),
-      underlineColor: computed.textDecorationColor || "currentColor",
-      hasStrike: computed.textDecorationLine.includes("line-through"),
-      border: hasBorder ? border : "",
-      features,
-      superSub: computed.verticalAlign === "super" || computed.verticalAlign === "sub",
-    });
+    if (!text.data || !parent) continue;
+    let parsed = parentCache.get(parent);
+    if (parsed === undefined) {
+      if (parent.closest(skipSelector)) {
+        parentCache.set(parent, null);
+        continue;
+      }
+      const computed = view.getComputedStyle(parent);
+      const vanish = computed.getPropertyValue("--word-run-native-vanish").trim() === "1";
+      const dstrike = computed.getPropertyValue("--word-dstrike").trim() === "1";
+      const rawPosition = computed.getPropertyValue("--word-run-native-position").trim();
+      const position = /^-?\d+$/.test(rawPosition) ? Number(rawPosition) : 0;
+      const em = computed.getPropertyValue("--word-run-native-em").trim();
+      const outline = computed.getPropertyValue("--word-run-native-outline").trim() === "1";
+      const shadow = computed.getPropertyValue("--word-run-native-shadow").trim() === "1";
+      const emboss = computed.getPropertyValue("--word-run-native-emboss").trim() === "1";
+      const imprint = computed.getPropertyValue("--word-run-native-imprint").trim() === "1";
+      const textGlow = computed.getPropertyValue("--word-text-glow").trim();
+      const textOutline = computed.getPropertyValue("--word-text-outline").trim();
+      const textShadow = computed.getPropertyValue("--word-text-shadow").trim();
+      const textReflection = computed.getPropertyValue("--word-text-reflection").trim() === "1";
+      const textGradient = computed.getPropertyValue("--word-text-fill-gradient").trim();
+      const textBevel = computed.getPropertyValue("--word-text-bevel").trim();
+      const text3d = computed.getPropertyValue("--word-text-3d").trim();
+      const eaCombine = computed.getPropertyValue("--word-ea-combine").trim();
+      const eaVert = computed.getPropertyValue("--word-ea-vert").trim();
+      const fitText = computed.getPropertyValue("--word-fit-text").trim();
+      const underlineStyle = computed.getPropertyValue("--word-underline-style").trim();
+      const border = computed.getPropertyValue("--word-run-border").trim();
+      const features = openTypeFeatures(computed);
+      const hasEm = em === "dot" || em === "comma" || em === "circle" || em === "underDot";
+      const hasBorder = Boolean(border && border !== "none");
+      const hasHeavyUnderline = heavyUnderlines.has(underlineStyle);
+      const isWordsUnderline =
+        underlineStyle === "words" && computed.textDecorationLine.includes("underline");
+      const hasEffects =
+        outline ||
+        shadow ||
+        emboss ||
+        imprint ||
+        Boolean(textGlow && textGlow !== "none") ||
+        Boolean(textOutline && textOutline !== "none") ||
+        Boolean(textShadow && textShadow !== "none") ||
+        textReflection ||
+        Boolean(textGradient && textGradient !== "none") ||
+        Boolean(textBevel && textBevel !== "none") ||
+        Boolean(text3d && text3d !== "none");
+      const hasEa =
+        Boolean(eaCombine && eaCombine !== "none") ||
+        Boolean(eaVert && eaVert !== "0") ||
+        Boolean(fitText && fitText !== "none");
+      if (
+        !vanish &&
+        !dstrike &&
+        position === 0 &&
+        !hasEm &&
+        !hasBorder &&
+        !hasHeavyUnderline &&
+        !isWordsUnderline &&
+        !features &&
+        !hasEffects &&
+        !hasEa
+      ) {
+        parsed = null;
+      } else {
+        parsed = {
+          vanish,
+          dstrike,
+          position,
+          em: hasEm ? em : "",
+          outline,
+          shadow,
+          emboss,
+          imprint,
+          textGlow: textGlow !== "none" ? textGlow : "",
+          textOutline: textOutline !== "none" ? textOutline : "",
+          textShadow: textShadow !== "none" ? textShadow : "",
+          textReflection,
+          textGradient: textGradient !== "none" ? textGradient : "",
+          textBevel: textBevel !== "none" ? textBevel : "",
+          text3d: text3d !== "none" ? text3d : "",
+          eaCombine: eaCombine !== "none" ? eaCombine : "",
+          eaVert: eaVert !== "0" ? eaVert : "",
+          fitText: fitText !== "none" ? fitText : "",
+          underlineStyle,
+          hasUnderline: computed.textDecorationLine.includes("underline"),
+          underlineColor: computed.textDecorationColor || "currentColor",
+          hasStrike: computed.textDecorationLine.includes("line-through"),
+          border: hasBorder ? border : "",
+          features,
+          superSub: computed.verticalAlign === "super" || computed.verticalAlign === "sub",
+        };
+      }
+      parentCache.set(parent, parsed);
+    }
+    if (parsed) items.push({ text, ...parsed });
   }
   if (!items.length) return;
 

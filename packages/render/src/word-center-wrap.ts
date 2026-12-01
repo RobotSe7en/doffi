@@ -11,6 +11,7 @@ import {
 import type { ContentDocumentModel, DeepReadonly, SourceStyleResolver, WordDrawing } from "@doffi/core";
 import type { RenderLimits, RenderedPage } from "./contracts.js";
 import { createModelNodeProjector, createModelSourceStyleResolver } from "./source-style-probe.js";
+import { sharedMeasureContext } from "./measure-canvas.js";
 import {
   hideFromViewSelection,
   isMeasuredViewContent,
@@ -112,8 +113,9 @@ export function wordCenterWrap(
     alignmentFillers = new Set<HTMLElement>(),
     longWords = new Set<HTMLElement>(),
     softBreaks = new Set<HTMLElement>();
-  const canvas = document.createElement("canvas"),
-    context = canvas.getContext("2d")!;
+  let measureContext: CanvasRenderingContext2D | undefined;
+  const getMeasureContext = (): CanvasRenderingContext2D =>
+    (measureContext ??= sharedMeasureContext(document)!);
   let changed = false,
     storiesChanged = false;
   const reset = () => {
@@ -175,7 +177,8 @@ export function wordCenterWrap(
           );
       };
       const obstacles: Obstacle[] = [],
-        origin = root.getBoundingClientRect();
+        origin = root.getBoundingClientRect(),
+        pageById = new Map(pages.map((page) => [page.pageId, page]));
       const add = (
         node: HTMLElement,
         id: string,
@@ -189,14 +192,17 @@ export function wordCenterWrap(
           pageId = node.closest<HTMLElement>(".sdk-word-floating-page,.sdk-paper")?.dataset.pageId,
           story = floatingStory(anchor);
         if (storiesOnly && !story) return;
-        const page = pages.find(
-          (page) =>
-            !page.blank &&
-            (pageId
-              ? page.pageId === pageId
-              : rect.top >= origin.top + page.rect.y / 0.75 - 0.5 &&
-                rect.top < origin.top + (page.rect.y + page.rect.height) / 0.75),
-        );
+        const candidateById = pageId ? pageById.get(pageId) : undefined;
+        const page = pageId
+          ? candidateById && !candidateById.blank
+            ? candidateById
+            : undefined
+          : pages.find(
+              (page) =>
+                !page.blank &&
+                rect.top >= origin.top + page.rect.y / 0.75 - 0.5 &&
+                rect.top < origin.top + (page.rect.y + page.rect.height) / 0.75,
+            );
         if (!page) return;
         const points =
           drawing && (drawing.layout.wrap === "tight" || drawing.layout.wrap === "through")
@@ -354,12 +360,13 @@ export function wordCenterWrap(
           continue;
         }
       }
+      const charProbeRange = document.createRange();
+      const textProbeRange = document.createRange();
       const charRect = (text: Text, from: number, to: number): DOMRect => {
         reserve();
-        const range = document.createRange();
-        range.setStart(text, from);
-        range.setEnd(text, to);
-        return range.getBoundingClientRect();
+        charProbeRange.setStart(text, from);
+        charProbeRange.setEnd(text, to);
+        return charProbeRange.getBoundingClientRect();
       };
       const overlaps = (
         a: { left: number; right: number; top: number; bottom: number },
@@ -369,6 +376,12 @@ export function wordCenterWrap(
         a.left < b.right - 0.25 &&
         a.bottom > b.top + 0.25 &&
         a.top < b.bottom - 0.25;
+      const allParagraphs = [
+        ...(obstacles.some((obstacle) => obstacle.story)
+          ? document.querySelectorAll<HTMLElement>("p,h1,h2,h3,h4,h5,h6")
+          : root.querySelectorAll<HTMLElement>("p,h1,h2,h3,h4,h5,h6")),
+      ];
+      let startParagraphIndex = 0;
       const find = ():
         | {
             text: Text;
@@ -381,10 +394,8 @@ export function wordCenterWrap(
             rtl: boolean;
           }
         | undefined => {
-        const paragraphs = obstacles.some((obstacle) => obstacle.story)
-          ? document.querySelectorAll<HTMLElement>("p,h1,h2,h3,h4,h5,h6")
-          : root.querySelectorAll<HTMLElement>("p,h1,h2,h3,h4,h5,h6");
-        for (const p of paragraphs) {
+        for (let pIndex = startParagraphIndex; pIndex < allParagraphs.length; pIndex++) {
+          const p = allParagraphs[pIndex]!;
           reserve();
           const story = floatingStory(p),
             insideFloatingTable = Boolean(p.closest(".sdk-word-floating-table")),
@@ -445,9 +456,8 @@ export function wordCenterWrap(
               }
             if (excluded || view.getComputedStyle(text.parentElement!).visibility !== "visible")
               continue;
-            const range = document.createRange();
-            range.selectNodeContents(text);
-            for (const line of range.getClientRects()) {
+            textProbeRange.selectNodeContents(text);
+            for (const line of textProbeRange.getClientRects()) {
               const region = columnRegion(p, line, p),
                 fragment = region?.fragment ?? region,
                 bounds = fragment ? { left: fragment.left, right: fragment.right } : paragraphBox;
@@ -529,6 +539,7 @@ export function wordCenterWrap(
                       if (aligned.has(p)) {
                         unalign(p);
                         markChange(story);
+                        startParagraphIndex = fragmented ? 0 : pIndex;
                         return find();
                       }
                       // Keep an ordinary Latin word together when it fits a side.
@@ -543,7 +554,8 @@ export function wordCenterWrap(
                           reserve();
                           end++;
                         }
-                        const font = view.getComputedStyle(text.parentElement!);
+                        const font = view.getComputedStyle(text.parentElement!),
+                          context = getMeasureContext();
                         context.font = font.font;
                         const wordWidth =
                           context.measureText(text.data.slice(start, end)).width +
@@ -602,6 +614,7 @@ export function wordCenterWrap(
                           word.replaceWith(fragment);
                           longWords.add(wrapper);
                           markChange(story);
+                          startParagraphIndex = fragmented ? 0 : pIndex;
                           return find();
                         }
                       }
@@ -617,6 +630,7 @@ export function wordCenterWrap(
                         : at === first
                           ? boundary.left
                           : boundary.right;
+                      startParagraphIndex = fragmented ? 0 : pIndex;
                       return { text, at, x, line, p, bounds, obstacle, rtl };
                     }
                     at = end;
@@ -756,9 +770,8 @@ export function wordCenterWrap(
               view.getComputedStyle(text.parentElement!).visibility !== "visible"
             )
               continue;
-            const range = document.createRange();
-            range.selectNodeContents(text);
-            for (const rect of range.getClientRects()) {
+            textProbeRange.selectNodeContents(text);
+            for (const rect of textProbeRange.getClientRects()) {
               const mid = (rect.top + rect.bottom) / 2;
               if (mid < top - 0.5 || mid > bottom + 0.5 || rect.width < 0.1) continue;
               if (rect.left >= box.right - 1) {

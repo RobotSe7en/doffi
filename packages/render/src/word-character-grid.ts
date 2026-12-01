@@ -2,6 +2,7 @@ import { DocumentError, isDocumentTextBoundary, wordScriptRole } from "@doffi/co
 import type { WordScriptRole } from "@doffi/core";
 import type { RenderLimits } from "./contracts.js";
 import { markViewNode, viewNodeRole, isMeasuredViewContent } from "./view-nodes.js";
+import { sharedMeasureContext } from "./measure-canvas.js";
 type Role = "cjk" | "latin" | "cs" | "off";
 interface Piece {
   node: Text;
@@ -21,8 +22,7 @@ export function wordCharacterGrid(
   diagnostic: (message: string) => void,
 ): { measure(): void; dispose(): void } {
   const view = document.defaultView!,
-    canvas = document.createElement("canvas"),
-    context = canvas.getContext("2d")!,
+    context = sharedMeasureContext(document)!,
     widths = new Map<string, number>(),
     segmenter = new Intl.Segmenter("und", { granularity: "grapheme" });
   let reported = false,

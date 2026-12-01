@@ -84,36 +84,56 @@ export function createModelNodeProjector(
 export function sourceStyleProjection(
   element: HTMLElement,
   includeFontValues = false,
+  cache?: WeakMap<HTMLElement, SourceStyleNode>,
 ): SourceStyleNode {
+  const cached = cache?.get(element);
+  if (cached) return cached;
   let parent: SourceStyleNode | undefined;
   const ancestors: HTMLElement[] = [];
-  for (let current: HTMLElement | null = element; current; current = current.parentElement)
+  for (let current: HTMLElement | null = element; current; current = current.parentElement) {
+    const hit = cache?.get(current);
+    if (hit) {
+      parent = hit;
+      break;
+    }
     ancestors.push(current);
-  for (const current of ancestors.reverse()) {
-    const attrs = Object.fromEntries(
-      [...current.attributes]
-        .filter((attribute) => attribute.name !== "style")
-        .map((attribute) => [attribute.name, attribute.value]),
-    );
+  }
+  for (let i = ancestors.length - 1; i >= 0; i--) {
+    const current = ancestors[i]!;
+    const attrs: Record<string, string> = {};
+    for (const attribute of current.attributes) {
+      if (attribute.name !== "style") attrs[attribute.name] = attribute.value;
+    }
     // Exclude private layout positioning. Role queries inspect decoration
     // presence; full text queries also retain inline color, size and variables.
-    const keys: readonly string[] = includeFontValues
-      ? [
-          ...decorationKeys,
-          "color",
-          "font-size",
-          ...[...current.style].filter((name) => name.startsWith("--")),
-        ]
-      : decorationKeys;
-    attrs.style = keys
-      .flatMap((name) => {
-        const value = current.style.getPropertyValue(name);
-        return value
-          ? [name + ":" + value + (current.style.getPropertyPriority(name) ? "!important" : "")]
-          : [];
-      })
-      .join(";");
+    const styleParts: string[] = [];
+    const appendProp = (name: string): void => {
+      const value = current.style.getPropertyValue(name);
+      if (value) {
+        styleParts.push(
+          name + ":" + value + (current.style.getPropertyPriority(name) ? "!important" : ""),
+        );
+      }
+    };
+    for (const name of decorationKeys) appendProp(name);
+    if (includeFontValues) {
+      appendProp("color");
+      appendProp("font-size");
+      for (const name of current.style) {
+        if (name.startsWith("--") && name !== "--office-font-decoration-reset") appendProp(name);
+      }
+    }
+    attrs.style = styleParts.join(";");
     parent = { tag: current.localName, attrs, parent };
+    cache?.set(current, parent);
   }
   return parent!;
+}
+
+/** Per-pass memoized DOM-to-SourceStyleNode projector so SourceStyleResolver hits its WeakMap cache. */
+export function createDomStyleProjector(
+  includeFontValues = false,
+): (element: HTMLElement) => SourceStyleNode {
+  const cache = new WeakMap<HTMLElement, SourceStyleNode>();
+  return (element) => sourceStyleProjection(element, includeFontValues, cache);
 }

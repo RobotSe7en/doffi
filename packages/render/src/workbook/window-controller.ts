@@ -160,7 +160,7 @@ export class WorkbookWindowController {
     const existing = this.sheets.get(sheetId);
     if (existing) return existing;
     const seed = this.measurements.get(sheetId); this.measurements.delete(sheetId);
-    const normal = measureWorkbookColumnFont(this.surface.source, this.snapshot.metadata.workbook, sheetId);
+    const normal = measureWorkbookColumnFont(this.surface.source, this.snapshot.metadata.workbook, sheetId, this.surface.fontProbes);
     const state = this.surface.fontState?.();
     const reuse = seed && state?.ready && state.epoch === seed.previous.fontEpoch && state.identity === seed.previous.fontSet
       && normal.maximumDigitWidthPx === seed.previous.normal.maximumDigitWidthPx && normal.spaceWidthPx === seed.previous.normal.spaceWidthPx

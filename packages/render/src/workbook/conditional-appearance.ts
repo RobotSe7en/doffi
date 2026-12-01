@@ -1,6 +1,6 @@
 import { createWorkbookConditionalFormatResolver, DocumentError } from "@doffi/core";
 import type { DeepReadonly, WorkbookConditionalRule, WorkbookRuleReadResponse, WorkbookSheet } from "@doffi/core";
-import type { WorkbookSourceCell } from "./cell-source.js";
+import type { WorkbookSourceCell } from "./cell-format.js";
 import { resolvedWorkbookColor } from "./color.js";
 import { WorkbookStyleLayers, workbookStylePropertyGroup } from "./style-layers.js";
 

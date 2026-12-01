@@ -2,8 +2,8 @@ import { DocumentError } from "@doffi/core";
 import type { WorkbookSnapshot } from "@doffi/core";
 import type { FontResolution } from "../contracts.js";
 import { resolvePreviewFontsInScope } from "../fonts.js";
-import { addArrows, property } from "../presentation/appearance.js";
-import { svgElement } from "../presentation/svg.js";
+import { addArrows, property } from "../drawing/appearance.js";
+import { svgElement } from "../drawing/svg.js";
 import { markViewNode } from "../view-nodes.js";
 import { createWorkbookCommentText } from "./comment-text.js";
 import type { WorkbookCommentText } from "./comment-text.js";
@@ -28,7 +28,7 @@ export interface WorkbookNoteBoxLayout {
 /** Native, visible classic notes use their selected source box. The regular
  * comment panel remains responsible for hidden notes and modern threads.
  * Every pane owns fresh text and exact UTF-16 projections; no VML reaches DOM. */
-export async function layoutWorkbookNoteBoxes(surface: Pick<WorkbookSurface, "source" | "view">, snapshot: WorkbookSnapshot,
+export async function layoutWorkbookNoteBoxes(surface: Pick<WorkbookSurface, "source" | "view" | "fontProbes">, snapshot: WorkbookSnapshot,
   frame: WorkbookWindowFrame, dimensions: { readonly rows: AxisDimensions; readonly columns: AxisDimensions },
   sources: WorkbookContentSources, signal: AbortSignal,
   limits: { readonly maxNodes: number; readonly maxSourceNodes: number; readonly maxCodeUnits: number; readonly maxExtentPt: number; readonly maxObjects: number }): Promise<WorkbookNoteBoxLayout | undefined> {
@@ -118,7 +118,7 @@ export async function layoutWorkbookNoteBoxes(surface: Pick<WorkbookSurface, "so
           // Resolve on this candidate, then detach before publication.
           const measurement = document.createElement("div"); account(1); measurement.style.cssText = "position:absolute;visibility:hidden"; measurement.append(content); surface.view.append(measurement);
           try {
-            const resolved = resolvePreviewFontsInScope(document, text.element, "[data-office-text-style],[data-office-script]"); if (!partIndex) fonts.push(...resolved);
+            const resolved = resolvePreviewFontsInScope(document, text.element, "[data-office-text-style],[data-office-script]", surface.fontProbes); if (!partIndex) fonts.push(...resolved);
             if (vertical === "justify" || vertical === "distributed") {
               const distributed = distributeWorkbookTextLines(text, Math.max(0, rect.height - inset[1]! - inset[3]!) * 4 / 3, Math.max(1, limits.maxNodes - nodes + text.nodes));
               account(distributed.text.nodes - text.nodes); text = Object.freeze({ ...text, ...distributed.text });

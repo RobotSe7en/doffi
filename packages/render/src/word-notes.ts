@@ -10,7 +10,7 @@ import type {
 import type { RenderLimits, RenderedPage } from "./contracts.js";
 import type { PreviewSource } from "./source-index.js";
 import { markViewNode, measureViewContent, ownViewAttribute, ownViewStyle } from "./view-nodes.js";
-import { pageLabel } from "./pagination.js";
+import { pageLabel } from "./page-label.js";
 import { cloneViewTree } from "./view-clone.js";
 export interface WordNoteLayout {
   attachSections(
@@ -136,9 +136,13 @@ export function composeWordNotes(
         true,
       );
   }
+  const firstReferenceByNote = new Map<string, (typeof ordered)[number]>();
+  for (const reference of ordered) {
+    if (!firstReferenceByNote.has(reference.noteId)) firstReferenceByNote.set(reference.noteId, reference);
+  }
   for (const note of definitions.values()) {
     const template = templates.get(note.storyId),
-      reference = ordered.find((reference) => reference.noteId === note.noteId);
+      reference = firstReferenceByNote.get(note.noteId);
     if (template)
       for (const node of template.querySelectorAll<HTMLElement>("[data-word-note-number]"))
         marker(
@@ -226,6 +230,10 @@ export function composeWordNotes(
         measurement.append(continued);
         cell.append(measurement);
         setContinuationHeader(header, continued);
+        generated +=
+          9 +
+          (separator ? separator.querySelectorAll("*").length + 1 : 0) +
+          (next ? next.querySelectorAll("*").length + 1 : 0);
         for (const reference of entries) {
           const note = definitions.get(reference.noteId)!,
             copy = clone(note),
@@ -236,13 +244,13 @@ export function composeWordNotes(
           row.append(cell);
           body.append(row);
           noteCopies.set(note.noteId, [copy]);
-          generated += copy.querySelectorAll("*").length + 1;
+          generated += copy.querySelectorAll("*").length + 3;
+          if (generated > limits.maxNodes)
+            throw new DocumentError(
+              "ResourceLimitExceeded",
+              "Endnotes exceed the render node budget.",
+            );
         }
-        if ((generated = document.querySelectorAll("*").length) > limits.maxNodes)
-          throw new DocumentError(
-            "ResourceLimitExceeded",
-            "Endnotes exceed the render node budget.",
-          );
         views[index]?.element.append(region);
         regions.push(region);
       }
@@ -278,14 +286,13 @@ export function composeWordNotes(
           }[]
         >(),
         nextReservations = new Map<number, number>();
-      const pageOf = (element: HTMLElement): number =>
-          Math.max(
+      const pageOf = (element: HTMLElement): number => {
+          const y = (element.getBoundingClientRect().top - origin.top) * 0.75;
+          return Math.max(
             0,
-            pages.findIndex((page) => {
-              const y = (element.getBoundingClientRect().top - origin.top) * 0.75;
-              return y >= page.rect.y && y < page.rect.y + page.rect.height;
-            }),
-          ),
+            pages.findIndex((page) => y >= page.rect.y && y < page.rect.y + page.rect.height),
+          );
+        },
         numbered = new Map<string, Counter>();
       for (const reference of ordered) {
         const note = definitions.get(reference.noteId)!,
@@ -334,17 +341,12 @@ export function composeWordNotes(
         }
         return pages[index]!;
       };
+      const probeRange = document.createRange();
       for (const reference of ordered) {
         const note = definitions.get(reference.noteId)!,
           element = source.elements.get(reference.nodeId)?.element;
         if (!element || note.kind === "endnote") continue;
-        let index = Math.max(
-          0,
-          pages.findIndex((page) => {
-            const y = (element.getBoundingClientRect().top - origin.top) * 0.75;
-            return y >= page.rect.y && y < page.rect.y + page.rect.height;
-          }),
-        );
+        let index = pageOf(element);
         if (index > (minimum.get(reference.nodeId) ?? 0)) {
           minimum.set(reference.nodeId, index);
           changed = true;
@@ -360,9 +362,8 @@ export function composeWordNotes(
           cuts: number[] = [];
         const walker = document.createTreeWalker(measurement, 4);
         for (let text = walker.nextNode(); text; text = walker.nextNode()) {
-          const range = document.createRange();
-          range.selectNodeContents(text);
-          for (const rect of range.getClientRects())
+          probeRange.selectNodeContents(text);
+          for (const rect of probeRange.getClientRects())
             if (rect.width > 0.1 && rect.height > 0.1) {
               const cut = rect.top - bounds.top;
               if (cut > 0.5) cuts.push(cut);
@@ -528,9 +529,8 @@ export function composeWordNotes(
           walker = document.createTreeWalker(region, 4);
         for (let node = walker.nextNode(); node; node = walker.nextNode()) {
           if (node.parentElement?.closest("[data-sdk-note-header-measurement]")) continue;
-          const range = document.createRange();
-          range.selectNodeContents(node);
-          for (const rect of range.getClientRects()) {
+          probeRange.selectNodeContents(node);
+          for (const rect of probeRange.getClientRects()) {
             if (rect.width < 0.1 || rect.height < 0.1) continue;
             const y = (rect.top - origin.top) * 0.75,
               index = pages.findIndex(

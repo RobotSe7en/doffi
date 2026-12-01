@@ -1,5 +1,5 @@
 import { DocumentError } from "@doffi/core";
-import { svgElement } from "../presentation/svg.js";
+import { svgElement } from "../drawing/svg.js";
 import { markViewNode } from "../view-nodes.js";
 import type { WorkbookCellFill } from "./cell-fill.js";
 import { createWorkbookFillView } from "./cell-fill-view.js";

@@ -2,7 +2,7 @@ import { DocumentError, evaluatePresentationPreset } from "@doffi/core";
 import type { DeepReadonly, WorkbookNumberFormatter, WorkbookObject, WorkbookSnapshot } from "@doffi/core";
 import type { FontResolution } from "../contracts.js";
 import { createDrawingGeometryView } from "../drawing-geometry.js";
-import { strokeAttributes } from "../presentation/appearance.js";
+import { strokeAttributes } from "../drawing/appearance.js";
 import { markViewNode } from "../view-nodes.js";
 import { prepareWorkbookAssets } from "./assets.js";
 import type { WorkbookAssetLimits, WorkbookAssetSource, WorkbookPreparedAssets } from "./assets.js";
@@ -97,17 +97,48 @@ export async function layoutWorkbookDrawings(surface: Pick<WorkbookSurface, "sou
     const ordered = objects.map(object => ({ object, source: projection.get(object.nodeId)! }))
       .sort((a, b) => a.source === b.source ? 0 : a.source.compareDocumentPosition(b.source) & view.Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
     const imagePaths = new Map(projection.assets.map(asset => [asset.nodeId, asset.path]));
+    // Batch shape/text-box text layouts into bounded passes so font resolution
+    // and DOM measurement run once per batch instead of once per object.
+    const visibleCandidates: { readonly index: number; readonly object: DeepReadonly<WorkbookObject>; readonly source: HTMLElement; readonly orientation: WorkbookDrawingOrientation; readonly rect: WorkbookRect }[] = [];
+    const textLayouts = new Map<number, WorkbookDrawingTextLayout>();
     for (const [index, { object, source }] of ordered.entries()) {
       await checkpoint(index);
       const orientation = workbookDrawingOrientation(source); if (orientation.hidden) continue;
-      let rect = workbookDrawingRect(object.anchor, dimensions), text: WorkbookDrawingTextLayout | undefined;
+      const rect = workbookDrawingRect(object.anchor, dimensions);
       if (Math.max(rect.width, rect.height) > limits.maxExtentPt) throw new DocumentError("ResourceLimitExceeded", "A worksheet object exceeds its measurable extent budget.");
       textUnits(source.textContent ?? "");
-      if (object.kind === "geometry" || object.kind === "text") {
-        const batch = layoutWorkbookDrawingTexts(surface.view, [{ source, object, text: createWorkbookDrawingText(source, object, remaining()), widthPt: rect.width, heightPt: rect.height }], { maxNodes: remaining(), maxExtentPt: limits.maxExtentPt }, surface.fontProbes);
-        text = batch.objects[0]!; rect = { ...rect, width: text.widthPt, height: text.heightPt };
-        fonts.push(...batch.fonts); usedFallbackLineMetrics ||= batch.usedFallbackLineMetrics;
+      visibleCandidates.push({ index, object, source, orientation, rect });
+    }
+    {
+      let batch: { readonly index: number; readonly input: { readonly source: HTMLElement; readonly object: DeepReadonly<WorkbookObject>; readonly text: ReturnType<typeof createWorkbookDrawingText>; readonly widthPt: number; readonly heightPt: number } }[] = [];
+      let batchNodes = 1, batchRetained = 0;
+      const flush = (): void => {
+        if (!batch.length) return;
+        const measured = layoutWorkbookDrawingTexts(surface.view, batch.map(item => item.input), { maxNodes: Math.max(1, remaining() - batchRetained), maxExtentPt: limits.maxExtentPt }, surface.fontProbes);
+        fonts.push(...measured.fonts); usedFallbackLineMetrics ||= measured.usedFallbackLineMetrics;
+        for (let i = 0; i < batch.length; i++) {
+          const result = measured.objects[i]!;
+          textLayouts.set(batch[i]!.index, result);
+          batchRetained += result.nodes;
+        }
+        batch = []; batchNodes = 1;
+      };
+      for (const candidate of visibleCandidates) {
+        if (candidate.object.kind !== "geometry" && candidate.object.kind !== "text") continue;
+        const available = Math.max(1, remaining() - batchRetained);
+        const text = createWorkbookDrawingText(candidate.source, candidate.object, available);
+        if (batch.length && batchNodes + text.nodes + 1 > available) flush();
+        batchNodes += text.nodes + 1;
+        batch.push({ index: candidate.index, input: { source: candidate.source, object: candidate.object, text, widthPt: candidate.rect.width, heightPt: candidate.rect.height } });
       }
+      flush();
+    }
+    for (const candidate of visibleCandidates) {
+      await checkpoint(candidate.index);
+      const { object, source, orientation } = candidate;
+      let rect = candidate.rect;
+      const text = textLayouts.get(candidate.index);
+      if (text) rect = { ...rect, width: text.widthPt, height: text.heightPt };
       const style = view.getComputedStyle(source), stroke = strokeAttributes(document, style, "--office-line", object.kind === "geometry" && object.preset === "line" ? "#000000" : "none");
       const width = Number(stroke["stroke-width"]), miter = Number(stroke["stroke-miterlimit"]);
       if (![width, miter].every(value => Number.isFinite(value) && value >= 0)) throw new DocumentError("InvalidDocument", "A worksheet outline has invalid bounds.");

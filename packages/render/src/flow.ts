@@ -56,7 +56,8 @@ export function pageFlow(
   };
   const canonicalSpans = new Map<HTMLTableCellElement, number>();
   let last = 0,
-    operations = 0;
+    operations = 0,
+    trackedNodes: number | undefined;
   const bottoms = new Map<number, number>();
   const origin = (): number => flow.getBoundingClientRect().top;
   const page = (y: number, top = origin()): number => Math.max(0, Math.floor((y - top + 0.25) / pitch));
@@ -94,12 +95,11 @@ export function pageFlow(
     spacer(element.parentNode!, element, start(targetPage) + inset);
   }
   function headerRows(table: HTMLTableElement): HTMLTableRowElement[] {
-    const rows = [...table.rows].filter(
-        (row) =>
-          viewNodeRole(row) !== "remove" &&
-          view.getComputedStyle(row).display !== "none" &&
-          view.getComputedStyle(row).visibility !== "collapse",
-      ),
+    const rows = [...table.rows].filter((row) => {
+        if (viewNodeRole(row) === "remove") return false;
+        const rowStyle = view.getComputedStyle(row);
+        return rowStyle.display !== "none" && rowStyle.visibility !== "collapse";
+      }),
       result: HTMLTableRowElement[] = [];
     for (const row of rows) {
       if (!wordTableRepeatHeader(row)) break;
@@ -203,7 +203,8 @@ export function pageFlow(
   function paintTableEdge(
     side: "top" | "bottom", rect: DOMRect, y: number, border: string,
   ): void {
-    if (document.getElementsByTagName("*").length >= limits.maxNodes)
+    trackedNodes ??= document.getElementsByTagName("*").length;
+    if (trackedNodes >= limits.maxNodes)
       throw new DocumentError(
         "ResourceLimitExceeded",
         "Table fragment borders exceed the rendering node budget.",
@@ -217,6 +218,7 @@ export function pageFlow(
     edge.style.cssText =
       `position:absolute;pointer-events:none;left:${rect.left - bounds.left}px;top:${y - bounds.top}px;width:${rect.width}px;height:0;border-top:${border}`;
     flow.append(edge);
+    trackedNodes++;
     tableEdges.push(edge);
   }
   function paintSplitTableEdges(): void {
@@ -247,7 +249,20 @@ export function pageFlow(
     const piece = owner.closest<HTMLElement>(".sdk-word-run-width");
     return piece && viewNodeRole(piece) === "unwrap" ? piece : null;
   };
-  function visualLines(element: HTMLElement): Line[] {
+  function resolveLineOffset(node: Text, rectTop: number): number {
+    let lo = 0,
+      hi = node.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      range.setStart(node, mid);
+      range.setEnd(node, Math.min(node.length, mid + 1));
+      if (range.getBoundingClientRect().top < rectTop - 0.5) lo = mid + 1;
+      else hi = mid;
+    }
+    if (lo && /[\udc00-\udfff]/.test(node.data[lo] ?? "")) lo--;
+    return lo;
+  }
+  function visualLines(element: HTMLElement, resolveOffsets = false): Line[] {
     const result: Line[] = [],
       walker = document.createTreeWalker(element, 5);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
@@ -288,21 +303,12 @@ export function pageFlow(
             Math.min(previous.rect.height, rect.height) / 2
         )
           continue;
-        let lo = 0,
-          hi = node.nodeType === 3 ? (node as Text).length : 0;
-        while (lo < hi) {
-          const mid = Math.floor((lo + hi) / 2);
-          range.setStart(node, mid);
-          range.setEnd(node, Math.min((node as Text).length, mid + 1));
-          if (range.getBoundingClientRect().top < rect.top - 0.5) lo = mid + 1;
-          else hi = mid;
-        }
-        if (node.nodeType === 3 && lo && /[\udc00-\udfff]/.test((node as Text).data[lo] ?? ""))
-          lo--;
         result.push({
           node: node as Text | HTMLElement,
           rect,
-          ...(node.nodeType === 3 ? { offset: lo } : {}),
+          ...(resolveOffsets && node.nodeType === 3
+            ? { offset: resolveLineOffset(node as Text, rect.top) }
+            : {}),
         });
       }
     }
@@ -498,7 +504,13 @@ export function pageFlow(
             before(element, fragmentPage + 1, inset);
             continue;
           }
-          if (cut > fragmentStart) line = lines[cut]!;
+          if (cut > fragmentStart) {
+            const chosen = lines[cut]!;
+            line =
+              chosen.node.nodeType === 3 && chosen.offset === undefined
+                ? { ...chosen, offset: resolveLineOffset(chosen.node as Text, chosen.rect.top) }
+                : chosen;
+          }
         }
       }
       const currentPage = page(line.rect.top + line.rect.height / 2);
@@ -620,16 +632,17 @@ export function pageFlow(
         "UnsupportedFeature",
         "A repeating table header exceeds the printable page height.",
       );
-    const rows = [...element.rows].filter(
-      (row) =>
-        viewNodeRole(row) !== "remove" &&
-        view.getComputedStyle(row).display !== "none" &&
-        view.getComputedStyle(row).visibility !== "collapse",
-    );
+    const rows = [...element.rows].filter((row) => {
+      if (viewNodeRole(row) === "remove") return false;
+      const rowStyle = view.getComputedStyle(row);
+      return rowStyle.display !== "none" && rowStyle.visibility !== "collapse";
+    });
     const colSpan = rows.reduce((maximum, row) =>
       Math.max(maximum, [...row.cells].reduce((sum, cell) => sum + cell.colSpan, 0)), 1);
     const activeSpans = new Set<HTMLTableCellElement>();
     const endingAt = new Map<number, HTMLTableCellElement[]>();
+    const flowTop = origin();
+    let tableTopPage = page(element.getBoundingClientRect().top, flowTop);
     for (const [ordinal, row] of rows.entries()) {
       for (const cell of endingAt.get(ordinal) ?? []) activeSpans.delete(cell);
       endingAt.delete(ordinal);
@@ -647,15 +660,15 @@ export function pageFlow(
       }
       const continuesMerge = activeSpans.size > 0;
       let box = row.getBoundingClientRect(),
-        current = page(box.top);
+        current = page(box.top, flowTop);
       const cells = [...row.cells],
         rowSpan = cells.reduce(
           (span, cell) => Math.max(span, cell.rowSpan || rows.length - ordinal),
           1,
         );
       const repeated = header.has(row),
-        inset = current > topPage(element) ? height : 0,
-        end = start(current) + available(current),
+        inset = current > tableTopPage ? height : 0,
+        end = start(current, flowTop) + available(current),
         style = view.getComputedStyle(row),
         canSplit = !repeated && rowSpan === 1 &&
           !style.breakInside.startsWith("avoid") &&
@@ -671,7 +684,7 @@ export function pageFlow(
               visualLines(cell).every(({ rect }) => rect.bottom <= end + 0.5),
           ),
         overflows = pastEdge && !strokeClipped;
-      const blocks = box.top >= start(current) + inset - 0.5 && overflows && canSplit
+      const blocks = box.top >= start(current, flowTop) + inset - 0.5 && overflows && canSplit
         ? cells.map(cellBlocks)
         : undefined;
       if (blocks && canStartRow(blocks, end)) {
@@ -692,24 +705,29 @@ export function pageFlow(
           continue;
         }
       }
+      let rowMutated = false;
       if (
         !repeated &&
         box.height <= available(current) - height &&
-        (overflows || box.top < start(current) + inset - 0.5)
+        (overflows || box.top < start(current, flowTop) + inset - 0.5)
       ) {
-        const next = box.top < start(current) + height - 0.5 ? current : current + 1;
-        if (ordinal === 0) before(element, next);
-        else rowGap(element, row, [...activeSpans], colSpan, next, height);
+        const next = box.top < start(current, flowTop) + height - 0.5 ? current : current + 1;
+        if (ordinal === 0) {
+          before(element, next);
+          tableTopPage = page(element.getBoundingClientRect().top, flowTop);
+        } else rowGap(element, row, [...activeSpans], colSpan, next, height);
         box = row.getBoundingClientRect();
-        current = page(box.top);
+        current = page(box.top, flowTop);
       }
       if (box.height <= area - height && box.height > available(current) - height) {
         let target = current + 1;
         while (target < limits.maxPages && box.height > available(target) - height) target++;
-        if (ordinal === 0) before(element, target);
-        else rowGap(element, row, [...activeSpans], colSpan, target, height);
+        if (ordinal === 0) {
+          before(element, target);
+          tableTopPage = page(element.getBoundingClientRect().top, flowTop);
+        } else rowGap(element, row, [...activeSpans], colSpan, target, height);
         box = row.getBoundingClientRect();
-        current = page(box.top);
+        current = page(box.top, flowTop);
       }
       if (box.height > available(current) - height) {
         for (const cell of row.cells) {
@@ -721,8 +739,9 @@ export function pageFlow(
           for (const block of cellBlocks(cell))
             paragraph(block, height, canSplit && !continuesMerge);
         }
+        rowMutated = true;
       }
-      const bottom = row.getBoundingClientRect().bottom;
+      const bottom = rowMutated ? row.getBoundingClientRect().bottom : box.bottom;
       if (strokeClipped && bottom > end + 0.5 && bottom <= end + 1.5)
         markTableBreak(element, current + 1);
       finishRow(element, box.top, bottom);
@@ -738,16 +757,19 @@ export function pageFlow(
     const style = view.getComputedStyle(element),
       rect = element.getBoundingClientRect();
     if (style.display === "none" || style.visibility === "collapse") return;
+    const flowTop = origin();
     const force =
       ["page", "always", "left", "right"].includes(style.breakBefore) ||
       style.pageBreakBefore === "always";
-    if (
-      force &&
-      (rect.top > start(page(rect.top)) + 0.5 ||
-        page(rect.top) % pageStride ||
-        (page(rect.top) < pageStride && (constraints?.firstPageInset ?? 0) > 0))
-    )
-      before(element, nextPhysical(page(rect.top)));
+    if (force) {
+      const rectPage = page(rect.top, flowTop);
+      if (
+        rect.top > start(rectPage, flowTop) + 0.5 ||
+        rectPage % pageStride ||
+        (rectPage < pageStride && (constraints?.firstPageInset ?? 0) > 0)
+      )
+        before(element, nextPhysical(rectPage));
+    }
     if (style.breakAfter.startsWith("avoid") || style.pageBreakAfter === "avoid") {
       let height = element.getBoundingClientRect().height,
         next = element.nextElementSibling as HTMLElement | null;
@@ -757,8 +779,8 @@ export function pageFlow(
         const nextStyle = view.getComputedStyle(next),
           box = next.getBoundingClientRect();
         if (["page", "always"].includes(nextStyle.breakBefore)) break;
-        const lines = visualLines(next),
-          lineHeight = parseFloat(nextStyle.lineHeight) || lines[0]?.rect.height || box.height;
+        const parsedLineHeight = parseFloat(nextStyle.lineHeight),
+          lineHeight = parsedLineHeight || visualLines(next)[0]?.rect.height || box.height;
         const keep =
           nextStyle.breakAfter.startsWith("avoid") || nextStyle.pageBreakAfter === "avoid";
         height += keep
@@ -770,11 +792,11 @@ export function pageFlow(
           next = next.nextElementSibling as HTMLElement | null;
       }
       const box = element.getBoundingClientRect(),
-        current = page(box.top);
+        current = page(box.top, flowTop);
       if (
         height <= available(current) &&
-        box.top > start(current) + 0.5 &&
-        box.top + height > start(current) + available(current) + 0.5
+        box.top > start(current, flowTop) + 0.5 &&
+        box.top + height > start(current, flowTop) + available(current) + 0.5
       )
         before(element, current + 1);
     }
@@ -848,6 +870,7 @@ export function pageFlow(
       flow.style.minHeight = "0";
       last = 0;
       operations = 0;
+      trackedNodes = undefined;
       blanks.clear();
       bottoms.clear();
     },
@@ -885,6 +908,7 @@ export function pageFlow(
     bottom: (index) => bottoms.get(index) ?? 0,
     project() {
       if (pitch > area) {
+        trackedNodes = undefined;
         clipTableGaps();
         paintSplitTableEdges();
       }

@@ -1,6 +1,6 @@
 import { DocumentError } from "@doffi/core";
 import type { ChartAppearance, DeepReadonly } from "@doffi/core";
-import { property } from "./presentation/appearance.js";
+import { property } from "./drawing/appearance.js";
 
 export function chartValueScale(chart: DeepReadonly<ChartAppearance>, series: readonly { readonly hidden?: boolean; readonly values: readonly (number | null)[] }[]): {
   readonly minimum: number; readonly maximum: number; readonly unit: number;

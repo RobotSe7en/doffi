@@ -1,5 +1,6 @@
-import { property } from "./appearance.js";
+import { property } from "../drawing/appearance.js";
 import { ownViewStyle } from "../view-nodes.js";
+import { sharedMeasureContext } from "../measure-canvas.js";
 
 interface NormalizedMetrics {
   readonly asc: number;
@@ -44,8 +45,7 @@ export class PresentationTypography {
     const key = `${style.fontStyle}|${style.fontWeight}|${style.fontFamily}`;
     if (this.metrics.has(key)) return this.metrics.get(key)!;
     if (this.context === undefined) {
-      const canvas = document.createElement("canvas");
-      this.context = canvas.getContext("2d");
+      this.context = sharedMeasureContext(document);
     }
     const ctx = this.context;
     if (!ctx) {
@@ -137,21 +137,28 @@ export class PresentationTypography {
     for (const [family, bucket] of buckets) {
       if (bucket.regular && !bucket.bold) singleWeight.add(family);
     }
+    // Phase 1 (READ): Inspect all script spans before mutating styles.
+    const toEnable: HTMLElement[] = [];
+    const toDisable: HTMLElement[] = [];
     for (const span of root.querySelectorAll<HTMLElement>("[data-office-script]")) {
       const style = view.getComputedStyle(span);
       const weight = Number(style.fontWeight);
       const primary = style.fontFamily.split(",")[0]?.trim().replace(/^['"]|['"]$/g, "").toLowerCase() ?? "";
       const active = Number.isFinite(weight) && weight >= 600 && singleWeight.has(primary)
         && (style.textShadow === "none" || span.dataset.sdkSyntheticBold === "true");
-      if (active) {
-        span.style.setProperty("font-synthesis-weight", "none");
-        span.style.textShadow = "0.028em 0 0 currentColor";
-        span.dataset.sdkSyntheticBold = "true";
-      } else if (span.dataset.sdkSyntheticBold === "true") {
-        span.style.removeProperty("font-synthesis-weight");
-        span.style.textShadow = "";
-        delete span.dataset.sdkSyntheticBold;
-      }
+      if (active) toEnable.push(span);
+      else if (span.dataset.sdkSyntheticBold === "true") toDisable.push(span);
+    }
+    // Phase 2 (WRITE): Apply synthetic bold changes in one pass.
+    for (const span of toEnable) {
+      span.style.setProperty("font-synthesis-weight", "none");
+      span.style.textShadow = "0.028em 0 0 currentColor";
+      span.dataset.sdkSyntheticBold = "true";
+    }
+    for (const span of toDisable) {
+      span.style.removeProperty("font-synthesis-weight");
+      span.style.textShadow = "";
+      delete span.dataset.sdkSyntheticBold;
     }
   }
 }

@@ -32,12 +32,17 @@ import {
   resolvePreviewFonts,
   resolvePreviewFontsInScope,
 } from "./fonts.js";
-import type { FontResolution, HostedWordFonts, WordWebFont } from "./fonts.js";
+import type { FontResolution, HostedWordFonts } from "./fonts.js";
 import { FontProbeCache } from "./font-probe-cache.js";
 import type { DeepReadonly, ContentDocumentModel, WordMetadata } from "@doffi/core";
 import { PreviewSource } from "./source-index.js";
 import { renderLimits } from "./contracts.js";
-import type { DocumentRenderReport, RenderLimits } from "./contracts.js";
+import type { DocumentRenderReport } from "./contracts.js";
+import type { DocumentPreview, DocumentPreviewOptions } from "./preview-types.js";
+import { createPreviewIframe, formatFontDiagnosticsNote, waitForPreviewImages } from "./preview-host.js";
+import { packagePath, safeStyleText } from "./preview-package.js";
+export type { DocumentPreview, DocumentPreviewOptions };
+export { packagePath };
 import { paginate } from "./pagination.js";
 import type { Pagination } from "./pagination.js";
 import { createPrintDocument } from "./print.js";
@@ -60,41 +65,6 @@ import type {
   WorkbookPreviewOptions,
 } from "./workbook/preview-contracts.js";
 
-export interface DocumentPreview {
-  readonly element: HTMLIFrameElement;
-  readonly ready: Promise<void>;
-  fonts(): readonly FontResolution[];
-  layout(): DocumentRenderReport;
-  update(model: ContentDocumentModel): void;
-  settled(): Promise<DocumentRenderReport>;
-  printDocument(): Document;
-  dispose(): void;
-}
-export interface DocumentPreviewOptions {
-  readonly title?: string;
-  readonly layout?: "pages" | "continuous";
-  readonly draft?: boolean;
-  readonly showGridlines?: boolean;
-  readonly limits?: Partial<RenderLimits>;
-  readonly wordWebFonts?: readonly WordWebFont[];
-  /** When provided, the input owner recomposes after new fonts load instead of
-   * the preview replacing its DOM independently of the active input binding. */
-  readonly onFontsReady?: () => void;
-  /** Read-only editing projection of a registered master/layout/notes-master root. */
-  readonly presentationSurfaceId?: string;
-  /** Compose slides on demand in a presentation editing viewport. */
-  readonly presentationEditingSlideId?: string;
-}
-
-export function packagePath(reference: string, entrypoint: string): string {
-  const parts = entrypoint.split("/").slice(0, -1);
-  for (const token of reference.split("/")) {
-    const value = decodeURIComponent(token);
-    if (value === "..") parts.pop();
-    else if (value !== ".") parts.push(value);
-  }
-  return parts.join("/");
-}
 export function decorate(
   document: Document,
   word: DeepReadonly<WordMetadata> | undefined,
@@ -115,44 +85,66 @@ export function decorate(
     const root = scope as HTMLElement;
     if (root.dataset.nodeId) byId.set(root.dataset.nodeId, root);
   }
+  const view = document.defaultView!;
+  // Phase 1: read computed styles across cells, runs, and paragraphs before writing styles.
+  const cellDirections: { cell: HTMLElement; direction: string }[] = [];
   for (const cell of scope.querySelectorAll<HTMLElement>("td,th")) {
     const direction =
       cell.dataset.wordTextDirection ||
-      document
-        .defaultView!.getComputedStyle(cell)
-        .getPropertyValue("--word-cell-text-direction")
-        .trim();
-    if (direction && direction !== "lrTb") {
-      cell.style.writingMode = "vertical-rl";
-      if (direction === "btLr") cell.style.transform = "rotate(180deg)";
-    }
+      view.getComputedStyle(cell).getPropertyValue("--word-cell-text-direction").trim();
+    if (direction && direction !== "lrTb") cellDirections.push({ cell, direction });
   }
+  const kerningWrites: { run: HTMLElement; kerning: "normal" | "none" }[] = [];
   for (const run of scope.querySelectorAll<HTMLElement>("[data-word-run]")) {
-    const computed = document.defaultView!.getComputedStyle(run);
+    const computed = view.getComputedStyle(run);
     const threshold = parseFloat(computed.getPropertyValue("--word-kerning-threshold"));
     if (Number.isFinite(threshold))
-      run.style.fontKerning =
-        (parseFloat(computed.fontSize) * 72) / 96 >= threshold ? "normal" : "none";
+      kerningWrites.push({
+        run,
+        kerning: (parseFloat(computed.fontSize) * 72) / 96 >= threshold ? "normal" : "none",
+      });
   }
+  const lineHeightWrites: { node: HTMLElement; lineHeight: string }[] = [];
+  const paragraphWrites: {
+    paragraph: HTMLElement;
+    distributed: boolean;
+    hyphens: "auto" | "manual";
+  }[] = [];
   for (const paragraph of scope.querySelectorAll<HTMLElement>("p,h1,h2,h3,h4,h5,h6")) {
-    const computed = document.defaultView!.getComputedStyle(paragraph);
+    const computed = view.getComputedStyle(paragraph);
     if (computed.getPropertyValue("--word-line-rule").trim() === "atLeast") {
       const minimum = parseFloat(computed.lineHeight) || 0;
-      for (const run of [paragraph, ...paragraph.querySelectorAll<HTMLElement>("span,strong,em")]) {
-        const size = parseFloat(document.defaultView!.getComputedStyle(run).fontSize) * 1.2;
-        if (size > minimum) run.style.lineHeight = size + "px";
+      const paraSize = parseFloat(computed.fontSize) * 1.2;
+      if (paraSize > minimum) lineHeightWrites.push({ node: paragraph, lineHeight: paraSize + "px" });
+      for (const run of paragraph.querySelectorAll<HTMLElement>("span,strong,em")) {
+        const size = parseFloat(view.getComputedStyle(run).fontSize) * 1.2;
+        if (size > minimum) lineHeightWrites.push({ node: run, lineHeight: size + "px" });
       }
     }
-    if (computed.getPropertyValue("--word-distributed").trim() === "1") {
+    paragraphWrites.push({
+      paragraph,
+      distributed: computed.getPropertyValue("--word-distributed").trim() === "1",
+      hyphens:
+        computed.getPropertyValue("--word-suppress-auto-hyphens").trim() === "1"
+          ? "manual"
+          : word.automaticHyphenation
+            ? "auto"
+            : "manual",
+    });
+  }
+  // Phase 2: apply batched style mutations.
+  for (const { cell, direction } of cellDirections) {
+    cell.style.writingMode = "vertical-rl";
+    if (direction === "btLr") cell.style.transform = "rotate(180deg)";
+  }
+  for (const { run, kerning } of kerningWrites) run.style.fontKerning = kerning;
+  for (const { node, lineHeight } of lineHeightWrites) node.style.lineHeight = lineHeight;
+  for (const { paragraph, distributed, hyphens } of paragraphWrites) {
+    if (distributed) {
       paragraph.style.textAlignLast = "justify";
       paragraph.style.textJustify = "inter-character";
     }
-    paragraph.style.hyphens =
-      computed.getPropertyValue("--word-suppress-auto-hyphens").trim() === "1"
-        ? "manual"
-        : word.automaticHyphenation
-          ? "auto"
-          : "manual";
+    paragraph.style.hyphens = hyphens;
   }
   composeWordAutoLineSpacing(document, scope);
   for (const table of word.tables) {
@@ -190,9 +182,10 @@ export function decorate(
       root.classList.add("sdk-auxiliary");
     }
   }
+  const fieldsByNodeId = new Map(word.fields.map((item) => [item.nodeId, item]));
   for (const field of word.fields) {
     for (const nested of field.instructionFields ?? []) {
-      const definition = word.fields.find((item) => item.nodeId === nested.fieldNodeId);
+      const definition = fieldsByNodeId.get(nested.fieldNodeId);
       for (const id of definition?.resultNodeIds ?? []) {
         const node = byId.get(id);
         if (node) {
@@ -241,10 +234,7 @@ function prepareDocument(
   style.setAttribute("data-sdk-source-styles", "");
   // outerHTML leaves raw style text intact. Escape the slash in HTML end tags
   // using CSS syntax, preserving the string's value and existing escapes.
-  style.textContent = snapshot.styles
-    .map((item) => item.css)
-    .join("\n")
-    .replace(/<\/style/gi, (terminator) => "<\\" + terminator.slice(1));
+  style.textContent = safeStyleText(snapshot.styles.map((item) => item.css).join("\n"));
   parsed.head.append(style);
   const frameStyle = parsed.createElement("style");
   const setup = snapshot.metadata.pageSetup;
@@ -376,10 +366,7 @@ export function mountPreview(
     hostDocument = container.ownerDocument;
   let prepared = prepareDocument(input, undefined, Boolean(options.draft)),
     model = prepared.model;
-  const iframe = hostDocument.createElement("iframe");
-  iframe.title = options.title ?? "文档只读预览";
-  iframe.setAttribute("sandbox", "allow-same-origin allow-scripts");
-  iframe.style.cssText = "width:100%;height:480px;border:0;display:block";
+  const iframe = createPreviewIframe(hostDocument, options.title ?? "文档只读预览");
   let fontReport: readonly FontResolution[] = [],
     source: PreviewSource | undefined,
     pagination: Pagination | undefined;
@@ -393,6 +380,7 @@ export function mountPreview(
   let notes: ReturnType<typeof composeWordNotes> | undefined;
   let disposed = false,
     loaded = false,
+    layoutClean = false,
     generation = 0,
     scheduled: number | undefined,
     observer: ResizeObserver | undefined;
@@ -431,7 +419,14 @@ export function mountPreview(
   });
   function geometry(): string {
     const frame = iframe.contentDocument!, body = frame.body.getBoundingClientRect();
-    return [iframe.clientWidth, iframe.clientHeight, frame.documentElement.clientWidth, body.width, body.height].join(",");
+    return [
+      iframe.clientWidth,
+      iframe.clientHeight,
+      frame.documentElement.clientWidth,
+      body.width,
+      body.height,
+      frame.documentElement.dataset.wordReviewView ?? "",
+    ].join(",");
   }
   function fitHeight(): void {
     const body = iframe.contentDocument!.body;
@@ -449,12 +444,12 @@ export function mountPreview(
       const forced = measureImage;
       measureImage = false;
       // ResizeObserver delivers an initial notification for each new body.
-      // A completed layout of identical dimensions already includes it.
-      if (forced || measuredGeometry !== geometry() || model.snapshot().metadata.word?.revisions.length)
+      // A completed layout of identical dimensions and review view already includes it.
+      if (forced || !layoutClean || measuredGeometry !== geometry())
         measure();
     });
   }
-  function measure(): void {
+  function measure(freshRender = false): void {
     if (disposed || !source || measurementPaused) return;
     // A display:none host has no usable geometry. Keep the last accepted
     // layout instead of removing page gaps and measuring zero-sized lines.
@@ -464,8 +459,10 @@ export function mountPreview(
     if (composing) return;
     const restoreSelection = retainFlowSelection(source.root, projection?.ignored);
     runWidths?.reset();
-    composeWordContextualSpacing(iframe.contentDocument!, model);
-    composeWordTypography(iframe.contentDocument!, model, limits);
+    if (!freshRender) {
+      composeWordContextualSpacing(iframe.contentDocument!, model);
+      composeWordTypography(iframe.contentDocument!, model, limits);
+    }
     centeredWrap?.reset();
     drawings?.reset();
     if (continuousPunctuation) {
@@ -486,25 +483,31 @@ export function mountPreview(
       placement.place();
       finish?.();
       const frame = iframe.contentDocument!, metadata = model.snapshot().metadata,
-        origin = root.getBoundingClientRect();
-      for (const text of frame.querySelectorAll<HTMLElement>(".sdk-word-drawing-text")) {
-        if (!text.getClientRects().length || frame.defaultView!.getComputedStyle(text).visibility !== "visible") continue;
-        const pageId = text.closest<HTMLElement>(".sdk-word-floating-page,.sdk-paper")?.dataset.pageId,
-          y = (text.getBoundingClientRect().top - origin.top) * .75,
-          page = pageId ? pages.find(page => page.pageId === pageId) : pages.find(page => y >= page.rect.y && y < page.rect.y + page.rect.height),
-          sourceId = text.closest<HTMLElement>("[data-sdk-word-object]")?.dataset.sdkWordObject;
-        let section = metadata.sections?.find(section => section.sectionId === page?.sectionId);
-        for (let node = sourceId ? model.getNode(sourceId) : undefined; node; node = node.parentNodeId ? model.getNode(node.parentNodeId) : undefined) {
-          const owner = metadata.sections?.find(section => section.rootNodeId === node!.nodeId);
-          if (owner) { section = owner; break; }
+        drawingTexts = frame.querySelectorAll<HTMLElement>(".sdk-word-drawing-text");
+      if (drawingTexts.length) {
+        const origin = root.getBoundingClientRect(),
+          pageById = new Map(pages.map((page) => [page.pageId, page])),
+          sectionById = new Map(metadata.sections?.map((section) => [section.sectionId, section])),
+          sectionByRootId = new Map(metadata.sections?.map((section) => [section.rootNodeId, section]));
+        for (const text of drawingTexts) {
+          if (!text.getClientRects().length || frame.defaultView!.getComputedStyle(text).visibility !== "visible") continue;
+          const pageId = text.closest<HTMLElement>(".sdk-word-floating-page,.sdk-paper")?.dataset.pageId,
+            y = (text.getBoundingClientRect().top - origin.top) * .75,
+            page = pageId ? pageById.get(pageId) : pages.find(page => y >= page.rect.y && y < page.rect.y + page.rect.height),
+            sourceId = text.closest<HTMLElement>("[data-sdk-word-object]")?.dataset.sdkWordObject;
+          let section = page ? sectionById.get(page.sectionId) : undefined;
+          for (let node = sourceId ? model.getNode(sourceId) : undefined; node; node = node.parentNodeId ? model.getNode(node.parentNodeId) : undefined) {
+            const owner = sectionByRootId.get(node.nodeId);
+            if (owner) { section = owner; break; }
+          }
+          if (section) {
+            // A text box is its own text scope. Its outer table/object does not
+            // suppress the line grid inherited from its physical section.
+            const grid = applyWordGrid(frame, text, section, limits, metadata.word, undefined, false);
+            grid?.measure(); grid?.dispose();
+          }
+          runWidths?.measure(text);
         }
-        if (section) {
-          // A text box is its own text scope. Its outer table/object does not
-          // suppress the line grid inherited from its physical section.
-          const grid = applyWordGrid(frame, text, section, limits, metadata.word, undefined, false);
-          grid?.measure(); grid?.dispose();
-        }
-        runWidths?.measure(text);
       }
     };
     let pages: DocumentRenderReport["pages"] = [],
@@ -619,10 +622,12 @@ export function mountPreview(
       fonts: fontReport,
     });
     fitHeight();
+    layoutClean = true;
   }
   function render(): void {
     const frame = iframe.contentDocument!;
     measuredGeometry = undefined;
+    layoutClean = false;
     const frameFont = frame.head.querySelector<HTMLStyleElement>("style[data-sdk-word-frame-font]")!;
     frameFont.textContent = "body{font-family:" + defaultFont(wordFrameFont) + "}";
     runWidths?.reset();
@@ -738,7 +743,7 @@ export function mountPreview(
       diagnostics: [],
       fonts: fontReport,
     });
-    measure();
+    measure(true);
     projection = new SourceProjection();
     const raw = new DOMParser()
       .parseFromString(snapshot.html, "text/html")
@@ -746,40 +751,12 @@ export function mountPreview(
         '[data-node-id="' + CSS.escape(source.root.dataset.nodeId!) + '"]',
       )!;
     projection.capture(source.root, raw);
-    const substitutions = fontReport.filter((item) => item.substituted),
-      missing = [...new Set(fontReport.flatMap((item) => [...item.missingCharacters]))];
-    if (
-      substitutions.length ||
-      missing.length ||
-      fontReport.some((item) => !item.glyphAuditComplete)
-    ) {
+    const noteText = formatFontDiagnosticsNote(fontReport, true);
+    if (noteText) {
       const note = frame.createElement("p");
       note.setAttribute("role", "note");
       note.style.cssText = "font:12px sans-serif;color:#694800;margin:16px auto;max-width:600px";
-      note.textContent =
-        (substitutions.length
-          ? "字体替代：" +
-            substitutions
-              .map((item) => item.requestedFamily + " → " + item.selectedFamily)
-              .join("；") +
-            "。"
-          : "") +
-        (missing.length
-          ? "缺少字形：" +
-            missing
-              .map(
-                (character) =>
-                  "U+" +
-                  character.codePointAt(0)!.toString(16).toUpperCase() +
-                  "（" +
-                  character +
-                  "）",
-              )
-              .join("、") +
-            "。"
-          : "") +
-        (fontReport.some((item) => !item.glyphAuditComplete) ? "部分字形未核验。" : "") +
-        (substitutions.length ? "断行和版式可能与原字体不同。" : "");
+      note.textContent = noteText;
       frame.body.append(note);
       if (measuredGeometry !== undefined) fitHeight();
     }
@@ -839,6 +816,7 @@ export function mountPreview(
       const incoming = captureContentModel(next, "document");
       model = incoming;
       prepared = { ...prepared, model: incoming };
+      layoutClean = false;
       report = Object.freeze({ ...report, revision: incoming.snapshot().manifest.revision });
       if (iframe.contentDocument) syncWordTypographySnapshot(iframe.contentDocument, model);
     },
@@ -848,6 +826,7 @@ export function mountPreview(
       const incoming = captureContentModel(next, "document");
       model = incoming;
       prepared = { ...prepared, model: incoming };
+      layoutClean = false;
       report = Object.freeze({ ...report, revision: incoming.snapshot().manifest.revision });
       for (const prop of [
         "font-family",
@@ -888,6 +867,7 @@ export function mountPreview(
       const incoming = captureContentModel(next, "document");
       model = incoming;
       prepared = { ...prepared, model: incoming };
+      layoutClean = false;
       source?.reindex();
       const wasPaused = measurementPaused;
       measurementPaused = false;
@@ -960,14 +940,9 @@ export function mountPreview(
       const frame = iframe.contentDocument!;
       await frame.fonts.ready;
       current();
-      await Promise.all(
-        [...frame.images].map(async (image) => {
-          if (image.complete && image.naturalWidth) return;
-          await image.decode();
-        }),
-      );
+      const decodedImages = await waitForPreviewImages(frame);
       current();
-      measure();
+      if (!layoutClean || decodedImages || measuredGeometry !== geometry()) measure();
       return report;
     },
     printDocument() {
@@ -975,7 +950,7 @@ export function mountPreview(
         throw new DocumentError("InvalidOperation", "The renderer is not ready for printing.");
       if (report.layout !== "pages")
         throw new DocumentError("InvalidOperation", "PDF printing requires pages layout.");
-      measure();
+      if (!layoutClean || measuredGeometry !== geometry()) measure();
       return createPrintDocument(iframe.contentDocument!, source.root, report.pages, limits);
     },
     dispose() {

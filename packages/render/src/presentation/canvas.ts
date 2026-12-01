@@ -3,13 +3,13 @@ import type { DeepReadonly, ContentDocumentModel, PresentationGeometry, Presenta
 import type { DocumentRenderReport, LayoutDiagnostic, LayoutFieldResult, RenderedPage, RenderLimits } from "../contracts.js";
 import { PreviewSource } from "../source-index.js";
 import { hideFromViewSelection, markViewNode, measureViewContent, ownViewAttribute, ownViewStyle } from "../view-nodes.js";
-import { numeric, property, resolvedColor, svgFill } from "./appearance.js";
+import { numeric, property, resolvedColor, svgFill } from "../drawing/appearance.js";
 import { renderChart } from "./chart.js";
-import type { BasicChartScene } from "../chart.js";
+import type { BasicChartScene } from "../chart-types.js";
 import { prepareChartTextDecorations } from "../chart-text-decoration.js";
 import { prepareChartLabelFrames } from "../chart-label-frame.js";
 import { inheritedLeading, PresentationInheritance } from "./inheritance.js";
-import { svgElement, svgPath } from "./svg.js";
+import { svgElement, svgPath } from "../drawing/svg.js";
 import { decorateLists, textTransform } from "./text.js";
 import { resolveConnector } from "./connectors.js";
 import { applyPresentationHangingPunctuation, hangingPunctuationOverhang } from "./hanging-punctuation.js";
@@ -48,6 +48,16 @@ export function composePresentation(document: Document, model: ContentDocumentMo
   styleView(root, { width: metadata.size.width + "pt" });
   const byId = new Map([...source.elements].map(([id, entry]) => [id, entry.element]));
   const objects = new Map(metadata.objects.map(o => [o.nodeId, o])), layouts = new Map(metadata.layouts.map(l => [l.layoutId, l])), masters = new Map(metadata.masters.map(m => [m.masterId, m]));
+  const slidesByRootId = new Map(metadata.slides.map(s => [s.rootNodeId, s]));
+  const slidesById = new Map(metadata.slides.map(s => [s.slideId, s]));
+  const chartsById = new Map(metadata.charts.map(c => [c.chartId, c]));
+  const dataSetsById = new Map(metadata.dataSets.map(d => [d.dataSetId, d]));
+  const themesById = new Map(metadata.themes.map(t => [t.themeId, t]));
+  const notesMastersById = new Map(metadata.notesMasters.map(m => [m.notesMasterId, m]));
+  const notesStoryBySlideId = new Map(metadata.stories.filter(s => s.kind === "notes" && s.slideId).map(s => [s.slideId!, s]));
+  const storyByRootId = new Map(metadata.stories.map(s => [s.rootNodeId, s]));
+  const commentsByAnnotationId = new Map(metadata.comments.map(c => [c.annotationId, c]));
+  const seenFieldIds = new Set<string>();
   const inheritance = new PresentationInheritance(document, snapshot.styles.map(s => s.css).join("\n"), limits.maxNodes);
   const fields: LayoutFieldResult[] = [], diagnostics: LayoutDiagnostic[] = [], typography = new PresentationTypography(), textBoxes: { node: HTMLElement; content: HTMLElement; anchor: string; fit: string; scale: number; lineReduction: number; rotated: boolean; fonts: readonly { node: HTMLElement; size: number; line: number }[]; resize(width: number, height: number): void; width: number; height: number }[] = [];
   const retainedBySlide = new Set(metadata.nativePreview?.filter(item => item.feature === "animation").map(item => item.ownerId));
@@ -70,7 +80,7 @@ export function composePresentation(document: Document, model: ContentDocumentMo
   const slides=surfaceId?[byId.get(surfaceId)!]:slideNodes;
   const size=surfaceNotesMaster?metadata.notesSize??metadata.size:metadata.size;
   if(surfaceId){for(const slide of slideNodes)styleView(slide,{display:"none"});styleView(slides[0]!,{display:"block",position:"relative",overflow:"hidden",isolation:"isolate","background-color":"white",margin:"0 0 18pt"});styleView(root,{width:size.width+"pt"});}
-  const entryFor=(node:HTMLElement):DeepReadonly<PresentationMetadata>["slides"][number]=>metadata.slides.find(s=>s.rootNodeId===node.dataset.nodeId)??{slideId:surfaceLayout?.layoutId??surfaceMaster?.masterId??surfaceNotesMaster!.notesMasterId,rootNodeId:surfaceId!,layoutId:surfaceLayout?.layoutId??metadata.layouts[0]!.layoutId};
+  const entryFor=(node:HTMLElement):DeepReadonly<PresentationMetadata>["slides"][number]=>slidesByRootId.get(node.dataset.nodeId!)??{slideId:surfaceLayout?.layoutId??surfaceMaster?.masterId??surfaceNotesMaster!.notesMasterId,rootNodeId:surfaceId!,layoutId:surfaceLayout?.layoutId??metadata.layouts[0]!.layoutId};
   const surfaceObjects = (surface: HTMLElement): HTMLElement[] => [...surface.children].filter((node): node is HTMLElement => objects.has(node.getAttribute("data-node-id") ?? ""));
   const placeholder = (surface: HTMLElement, object: ObjectDefinition, parent: "layout" | "master"): HTMLElement | undefined =>
     object.placeholder && matchPresentationPlaceholder(surfaceObjects(surface), object.placeholder, node => objects.get(node.dataset.nodeId!)!.placeholder, parent);
@@ -219,13 +229,19 @@ export function composePresentation(document: Document, model: ContentDocumentMo
       for (const width of definition.grid) { const col = document.createElement("col"); col.style.width = width / total * 100 + "%"; columns.append(col); }
       table.prepend(columns);
       styleView(table,{width:"100%",height:"100%","table-layout":"fixed"});
-      for (const cell of table.querySelectorAll<HTMLElement>("td,th")) {
-        const s = document.defaultView!.getComputedStyle(cell); if (property(s, "--office-cell-fill-kind") === "solid") styleView(cell, { "background-color": resolvedColor(document, s, "--office-cell-fill") });
-        for (const side of ["top", "right", "bottom", "left"]) if (property(s, "--office-cell-border-" + side + "-color")) styleView(cell, { ["border-" + side + "-color"]: resolvedColor(document, s, "--office-cell-border-" + side) });
-        for (const p of cell.querySelectorAll<HTMLElement>("p")) applyParagraphTypography(p);
+      const cells = [...table.querySelectorAll<HTMLElement>("td,th")];
+      const cellUpdates: { cell: HTMLElement; styles: Record<string, string> }[] = [];
+      for (const cell of cells) {
+        const s = document.defaultView!.getComputedStyle(cell);
+        const styles: Record<string, string> = {};
+        if (property(s, "--office-cell-fill-kind") === "solid") styles["background-color"] = resolvedColor(document, s, "--office-cell-fill");
+        for (const side of ["top", "right", "bottom", "left"]) if (property(s, "--office-cell-border-" + side + "-color")) styles["border-" + side + "-color"] = resolvedColor(document, s, "--office-cell-border-" + side);
+        if (Object.keys(styles).length) cellUpdates.push({ cell, styles });
       }
+      for (const { cell, styles } of cellUpdates) styleView(cell, styles);
+      for (const cell of cells) for (const p of cell.querySelectorAll<HTMLElement>("p")) applyParagraphTypography(p);
     } else if (definition.kind === "chart") {
-      const chart = metadata.charts.find(c => c.chartId === definition.chartId)!, data = metadata.dataSets.find(d => d.dataSetId === chart.dataSetId)!;
+      const chart = chartsById.get(definition.chartId)!, data = dataSetsById.get(chart.dataSetId)!;
       chartScenes.push({ scene: renderChart(node, chart, data, g.width, g.height, id, account, { rotationDegrees: g.rotation, flipH: g.flipH, flipV: g.flipV }), geometry: g });
     }
     for (const field of node.querySelectorAll<HTMLElement>('[data-office-field="slidenum"]')) {
@@ -234,7 +250,7 @@ export function composePresentation(document: Document, model: ContentDocumentMo
       const number = slideIndex + (metadata.firstSlideNumber ?? 1);
       const display = markViewNode(document.createElement("span")); display.className = "sdk-field-display"; display.textContent = String(number); measureViewContent(display); field.append(cache, display);
       source.setFieldView(field.dataset.nodeId!, display);
-      if (!fields.some(f => f.fieldNodeId === field.dataset.nodeId)) fields.push({ fieldNodeId: field.dataset.nodeId!, resultNodeIds: [field.dataset.nodeId!], value: String(number), kind: "PAGE" });
+      if (!seenFieldIds.has(field.dataset.nodeId!)) { seenFieldIds.add(field.dataset.nodeId!); fields.push({ fieldNodeId: field.dataset.nodeId!, resultNodeIds: [field.dataset.nodeId!], value: String(number), kind: "PAGE" }); }
     }
     if (definition.kind !== "chart" && definition.kind !== "group") account(node.querySelectorAll("svg *,svg,.sdk-ppt-text").length);
   };
@@ -248,7 +264,7 @@ export function composePresentation(document: Document, model: ContentDocumentMo
     const firstConnector = connectors.length;
     composed.add(slide);
     const entry=entryFor(slide),layout=surfaceId?surfaceLayout:layouts.get(entry.layoutId)!,master=surfaceMaster??(surfaceNotesMaster?{...metadata.masters[0]!,rootNodeId:surfaceNotesMaster.rootNodeId,themeId:surfaceNotesMaster.themeId,otherStyle:surfaceNotesMaster.textStyle}:masters.get(layout!.masterId)!);
-    const masterRoot = byId.get(master.rootNodeId)!, layoutRoot = layout?byId.get(layout.rootNodeId)!:masterRoot, theme = metadata.themes.find(t => t.themeId === master.themeId)!;
+    const masterRoot = byId.get(master.rootNodeId)!, layoutRoot = layout?byId.get(layout.rootNodeId)!:masterRoot, theme = themesById.get(master.themeId)!;
     ownViewAttribute(masterRoot, "class");for(const t of metadata.themes)masterRoot.classList.remove(t.cssClass);masterRoot.classList.add(theme.cssClass);
     // Base theme classes on surfaces are references. Compose them in order so a
     // master color-map override is not reset by the same base theme on each slide.
@@ -310,14 +326,14 @@ export function composePresentation(document: Document, model: ContentDocumentMo
       process(objectNode, definition, prototypes, index, master);
     }
     if (entry.hidden) { const label = markViewNode(document.createElement("span")); label.className = "sdk-ppt-hidden-label"; label.textContent = "隐藏幻灯片"; slide.append(label); }
-    const note = !surfaceId&&metadata.stories.find(story => story.kind === "notes" && story.slideId === entry.slideId);
+    const note = !surfaceId && notesStoryBySlideId.get(entry.slideId);
     if (note && note.kind === "notes") {
       const body = byId.get(note.bodyNodeId ?? note.rootNodeId)!, panel = markViewNode(document.createElement("details")), heading = document.createElement("summary");
       panel.className = "sdk-ppt-notes"; heading.textContent = "演讲者备注"; panel.append(heading);
       panel.dataset.sdkNotesSlide = entry.rootNodeId;
-      const noteRoot = byId.get(note.rootNodeId)!, noteMaster = metadata.notesMasters.find(m => m.notesMasterId === note.notesMasterId), noteMasterRoot = noteMaster && byId.get(noteMaster.rootNodeId);
+      const noteRoot = byId.get(note.rootNodeId)!, noteMaster = note.notesMasterId ? notesMastersById.get(note.notesMasterId) : undefined, noteMasterRoot = noteMaster && byId.get(noteMaster.rootNodeId);
       if (noteMaster && noteMasterRoot) {
-        const theme = metadata.themes.find(theme => theme.themeId === noteMaster.themeId)!;
+        const theme = themesById.get(noteMaster.themeId)!;
         ownViewAttribute(noteMasterRoot, "class");for(const t of metadata.themes)noteMasterRoot.classList.remove(t.cssClass);noteMasterRoot.classList.add(theme.cssClass);
         ownViewAttribute(noteRoot, "class");for(const t of metadata.themes)noteRoot.classList.remove(t.cssClass);
       }
@@ -353,14 +369,14 @@ export function composePresentation(document: Document, model: ContentDocumentMo
       const body = id && byId.get(id);
       if (!body) { parent.append(document.createTextNode(plain ?? "")); return; }
       const clone = body.cloneNode(true) as HTMLElement; clone.classList.add("sdk-ppt-rich-story"); parent.append(clone);source.registerInstances(clone);
-      const story = metadata.stories.find(story => story.rootNodeId === id), slide = metadata.slides.find(slide => slide.slideId === story?.slideId);
+      const story = storyByRootId.get(id), slide = story?.slideId ? slidesById.get(story.slideId) : undefined;
       if (modern && slide) inheritance.apply(clone, [byId.get(masters.get(layouts.get(slide.layoutId)!.masterId)!.rootNodeId)!]);
     };
     root.append(panel);
     if (windowed) fontScopes.push(panel);
     for (const comment of comments) {
       const item = document.createElement("div"); item.textContent = (comment.author?.name ?? "") + (comment.date ? " · " + comment.date : "") + " · " + statuses[comment.status] + "\n";
-      const info = metadata.comments.find(c => c.annotationId === comment.annotationId);
+      const info = commentsByAnnotationId.get(comment.annotationId);
       if (info) item.dataset.commentFormat = info.format;
       panel.append(item);
       appendBody(item, comment.bodyNodeId, comment.instruction, info?.format !== "classic");
@@ -375,28 +391,46 @@ export function composePresentation(document: Document, model: ContentDocumentMo
     const node = byId.get(link.nodeId); if (node) { ownViewAttribute(node, "data-sdk-hyperlink"); node.setAttribute("data-sdk-hyperlink", ""); }
   }
   function decorate(scope: HTMLElement): void {
-  for (const node of scope.querySelectorAll<HTMLElement>("[data-node-id]")) {
-    const style = document.defaultView!.getComputedStyle(node);
-    if (property(style, "--office-text-color")) styleView(node, { color: resolvedColor(document, style, "--office-text") });
-  }
-  // Script wrappers retain exact UTF-16 text while resolving native font roles.
-  const texts: Text[] = [], walker = document.createTreeWalker(scope, document.defaultView!.NodeFilter.SHOW_TEXT);
-  for (let n = walker.nextNode(); n; n = walker.nextNode()) if (!n.parentElement?.closest("svg,.sdk-field-display")) texts.push(n as Text);
-  for (const text of texts) {
-    const parent = text.parentElement!; if (!text.textContent) continue;
-    const paint = document.defaultView!.getComputedStyle(parent), highlight = property(paint, "--office-highlight-color");
-    const hasCjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3000-\u303f\uff00-\uffef]/u.test(text.data);
-    const nearestLang = parent.closest<HTMLElement>("[lang]")?.getAttribute("lang") ?? "";
-    const chunks = officeFontSegments(text.data, "ascii", !!property(paint, "--office-font-symbol"), hasCjk || /^(?:zh|ja|ko)\b/i.test(nearestLang));
-    account(chunks.length); const fragment = document.createDocumentFragment();
-    for (const chunk of chunks) {
-      const span = markViewNode(document.createElement("span"), "unwrap"); span.dataset.officeScript = chunk.role; span.style.fontFamily = `var(--office-font-${chunk.role},var(--office-minor-${chunk.role},${document.defaultView!.getComputedStyle(parent).fontFamily}))`;
-      if (highlight) span.style.backgroundColor = highlight;
-      span.textContent = chunk.text; fragment.append(span);
+    const view = document.defaultView!;
+    // Phase 1: read computed text colors before mutating inline styles.
+    const colorUpdates: { node: HTMLElement; color: string }[] = [];
+    for (const node of scope.querySelectorAll<HTMLElement>("[data-node-id]")) {
+      const style = view.getComputedStyle(node);
+      if (property(style, "--office-text-color")) colorUpdates.push({ node, color: resolvedColor(document, style, "--office-text") });
     }
-    text.replaceWith(fragment);
-  }
-  decorateLists(scope, account);
+    for (const { node, color } of colorUpdates) styleView(node, { color });
+    // Script wrappers retain exact UTF-16 text while resolving native font roles.
+    // Phase 2: read parent styles (cached per parent) before mutating text nodes.
+    const texts: Text[] = [], walker = document.createTreeWalker(scope, view.NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) if (!n.parentElement?.closest("svg,.sdk-field-display")) texts.push(n as Text);
+    const parentPaintCache = new Map<HTMLElement, { highlight: string; symbol: boolean; fontFamily: string; cjkLang: boolean }>();
+    const replacements: { text: Text; fragment: DocumentFragment }[] = [];
+    for (const text of texts) {
+      const parent = text.parentElement!; if (!text.textContent) continue;
+      let paintInfo = parentPaintCache.get(parent);
+      if (!paintInfo) {
+        const paint = view.getComputedStyle(parent);
+        const nearestLang = parent.closest<HTMLElement>("[lang]")?.getAttribute("lang") ?? "";
+        paintInfo = {
+          highlight: property(paint, "--office-highlight-color"),
+          symbol: !!property(paint, "--office-font-symbol"),
+          fontFamily: paint.fontFamily,
+          cjkLang: /^(?:zh|ja|ko)\b/i.test(nearestLang),
+        };
+        parentPaintCache.set(parent, paintInfo);
+      }
+      const hasCjk = paintInfo.cjkLang || /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3000-\u303f\uff00-\uffef]/u.test(text.data);
+      const chunks = officeFontSegments(text.data, "ascii", paintInfo.symbol, hasCjk);
+      account(chunks.length); const fragment = document.createDocumentFragment();
+      for (const chunk of chunks) {
+        const span = markViewNode(document.createElement("span"), "unwrap"); span.dataset.officeScript = chunk.role; span.style.fontFamily = `var(--office-font-${chunk.role},var(--office-minor-${chunk.role},${paintInfo.fontFamily}))`;
+        if (paintInfo.highlight) span.style.backgroundColor = paintInfo.highlight;
+        span.textContent = chunk.text; fragment.append(span);
+      }
+      replacements.push({ text, fragment });
+    }
+    for (const { text, fragment } of replacements) text.replaceWith(fragment);
+    decorateLists(scope, account);
   }
   for (const scope of windowed ? fontScopes : [root]) decorate(scope);
   source.reindex(); account(0);

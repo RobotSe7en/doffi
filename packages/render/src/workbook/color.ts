@@ -1,4 +1,5 @@
 import { DocumentError } from "@doffi/core";
+import { parseStrictCssColor } from "../drawing/color.js";
 
 export type WorkbookRgb = readonly [number, number, number];
 
@@ -19,7 +20,6 @@ export function tintWorkbookColor(rgb: WorkbookRgb, tint: number): WorkbookRgb {
   return Object.freeze(channels.map(channel => Math.round(Math.max(0, Math.min(1, channel + m)) * 255))) as unknown as WorkbookRgb;
 }
 
-const contexts = new WeakMap<Document, CanvasRenderingContext2D>();
 /** Resolve already-computed source CSS. The native ARGB high byte is retained
  * for export in CSS but is not an opacity for SpreadsheetML cell formatting. */
 export function resolvedWorkbookColor(document: Document, style: CSSStyleDeclaration, prefix: string): string | undefined {
@@ -32,20 +32,6 @@ export function resolvedWorkbookColor(document: Document, style: CSSStyleDeclara
 /** Normalize a computed CSS color for first-party paint layers. The caller
  * resolves contextual values such as currentColor before crossing this edge. */
 export function workbookDisplayColor(document: Document, source: string, tint = 0): string {
-  let context = contexts.get(document);
-  if (!context) {
-    const created = document.createElement("canvas").getContext("2d");
-    if (!created) throw new DocumentError("UnsupportedFeature", "This browser cannot resolve worksheet colors.");
-    context = created; contexts.set(document, created);
-  }
-  // Invalid Canvas colors leave the previous value intact. Two different
-  // sentinels distinguish a rejected value from a valid sentinel-colored input.
-  context.fillStyle = "#010203"; context.fillStyle = source; const first = context.fillStyle;
-  context.fillStyle = "#040506"; context.fillStyle = source;
-  if (first !== context.fillStyle) throw new DocumentError("InvalidDocument", "A worksheet source color cannot be resolved.");
-  const hex = /^#([0-9a-f]{6})([0-9a-f]{2})?$/i.exec(first), rgba = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/i.exec(first);
-  if (!hex && !rgba) throw new DocumentError("UnsupportedFeature", "A worksheet color requires an sRGB display value.");
-  const rgb = hex ? [0, 2, 4].map(offset => parseInt(hex[1]!.slice(offset, offset + 2), 16)) : rgba!.slice(1, 4).map(Number);
-  const alpha = hex ? hex[2] ? parseInt(hex[2], 16) / 255 : 1 : Number(rgba![4] ?? 1);
-  return `rgba(${tintWorkbookColor(rgb as unknown as WorkbookRgb, tint).join(",")},${alpha})`;
+  const { r, g, b, a } = parseStrictCssColor(document, source);
+  return `rgba(${tintWorkbookColor([r, g, b], tint).join(",")},${a})`;
 }

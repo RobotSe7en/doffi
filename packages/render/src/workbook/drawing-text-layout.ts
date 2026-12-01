@@ -6,8 +6,9 @@ import type { FontResolution } from "../contracts.js";
 import { resolvePreviewFontsInScope } from "../fonts.js";
 import { markViewNode } from "../view-nodes.js";
 import type { FontProbeCache } from "../font-probe-cache.js";
-import { property } from "../presentation/appearance.js";
-import { decorateDrawingLists } from "../presentation/text.js";
+import { property } from "../drawing/appearance.js";
+import { decorateDrawingLists } from "../drawing/lists.js";
+import { sharedMeasureContext } from "../measure-canvas.js";
 import { workbookDrawingOrientation } from "./drawing-view.js";
 import { createWorkbookChartText, createWorkbookDerivedDrawingText, workbookChartTextSource } from "./drawing-text.js";
 import type { WorkbookChartTextRole, WorkbookDrawingTextView } from "./drawing-text.js";
@@ -186,7 +187,7 @@ function layoutTextBodies<T>(scope: HTMLElement, inputs: readonly T[], limits: W
     scope.append(root);
     for (const item of prepared) decorateDrawingLists(item.text, amount => { account(amount); item.nodes += amount; });
     const fonts = [...resolvePreviewFontsInScope(document, root, "[data-office-text-style],[data-office-script],.sdk-ppt-marker", probes)];
-    const normalLines = new Map<string, number>(), lineContext = document.createElement("canvas").getContext("2d");
+    const normalLines = new Map<string, number>(), lineContext = sharedMeasureContext(document);
     let usedFallbackLineMetrics = false;
     const lineHeight = (computed: CSSStyleDeclaration): number => {
       const line = parseFloat(computed.lineHeight); if (Number.isFinite(line)) return line;

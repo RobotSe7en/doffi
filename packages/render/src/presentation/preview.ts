@@ -1,6 +1,7 @@
 import { DocumentError } from "@doffi/core";
 import type { ContentDocumentModel } from "@doffi/core";
-import type { DocumentPreview, DocumentPreviewOptions } from "../preview.js";
+import type { DocumentPreview, DocumentPreviewOptions } from "../preview-types.js";
+import { createPreviewIframe, formatFontDiagnosticsNote, waitForPreviewImages } from "../preview-host.js";
 import { renderLimits } from "../contracts.js";
 import type { PresentationRenderReport, FontResolution } from "../contracts.js";
 import { collectDocumentFontNames, hasUnloadedWordWebFonts, loadWordWebFonts, resolvePreviewDefaultFont, resolvePreviewFonts, resolvePreviewFontsInScope } from "../fonts.js";
@@ -16,7 +17,8 @@ import type { PresentationCanvas } from "./canvas.js";
 
 export function mountPresentationPreview(container: HTMLElement, input: ContentDocumentModel, options: DocumentPreviewOptions): DocumentPreview & { source(): PreviewSource | undefined; showCanvasSlide(slideId: string, active?: boolean): boolean } {
   if (options.layout === "continuous") throw new DocumentError("InvalidOperation", "Presentations use fixed pages layout.");
-  const limits = renderLimits(options.limits), host = container.ownerDocument, frame = host.createElement("iframe");
+  const limits = renderLimits(options.limits), host = container.ownerDocument;
+  const frame = createPreviewIframe(host, options.title ?? "幻灯片只读预览");
   const fontProbes = new FontProbeCache();
   const prepare = (model: ContentDocumentModel, previous?: ReturnType<typeof preparePreviewPackage>): ReturnType<typeof preparePreviewPackage> => {
     const snapshot = model.snapshot(); if (snapshot.manifest.kind !== "presentation") throw new DocumentError("UnsupportedFormat", "Use a new preview when changing the document kind.");
@@ -25,7 +27,8 @@ export function mountPresentationPreview(container: HTMLElement, input: ContentD
     return result;
   };
   let prepared = prepare(input), canvas: PresentationCanvas | undefined, projection: SourceProjection | undefined, fonts: readonly FontResolution[] = [], hostedFonts: HostedWordFonts | undefined;
-  let disposed = false, loaded = false,composing=false, generation = 0, observer: ResizeObserver | undefined, scheduled: number | undefined;
+  let disposed = false, loaded = false, composing = false, layoutClean = false, generation = 0, observer: ResizeObserver | undefined, scheduled: number | undefined;
+  let measuredBodyWidth = -1;
   let editingSlide = options.presentationEditingSlideId;
   const fontSelector = "[data-node-id],[data-office-script],.sdk-ppt-marker";
   function addScopeFonts(document: Document, scopes: readonly HTMLElement[]): void {
@@ -43,7 +46,13 @@ export function mountPresentationPreview(container: HTMLElement, input: ContentD
   let report: PresentationRenderReport = { kind:"presentation",slides:[], documentId: prepared.model.snapshot().manifest.documentId, revision: prepared.model.snapshot().manifest.revision, layout: "pages", pages: [], nodePages: {}, fields: [], fonts: [], diagnostics: [] };
   let resolve: () => void = () => {}, reject: (reason: unknown) => void = () => {};
   const ready = new Promise<void>((r, j) => { resolve = r; reject = j; });
-  frame.title = options.title ?? "幻灯片只读预览"; frame.setAttribute("sandbox", "allow-same-origin allow-scripts"); frame.style.cssText = "width:100%;height:480px;display:block;border:0";
+  function syncFrameHeight(): void {
+    const document = frame.contentDocument;
+    if (!document) return;
+    const scrollbar = Math.max(0, frame.clientHeight - document.documentElement.clientHeight);
+    const height = Math.ceil(Math.max(200, document.body.scrollHeight) + scrollbar) + "px";
+    if (frame.style.height !== height) frame.style.height = height;
+  }
   function measure(syncHeight = true): void {
     if (disposed || !canvas || composing) return;
     const document = frame.contentDocument!;
@@ -61,13 +70,14 @@ export function mountPresentationPreview(container: HTMLElement, input: ContentD
     const byId = new Map(p.slides.map(slide => [slide.slideId, slide]));
     const slides=measured.pages.flatMap(page=>{const slide=byId.get(page.pageId);return slide?[Object.freeze({slideId:slide.slideId,rootNodeId:slide.rootNodeId,index:page.index,hidden:slide.hidden??false,rect:page.rect})]:[];});
     report = Object.freeze({ kind:"presentation",slides:Object.freeze(slides), documentId: snapshot.manifest.documentId, revision: snapshot.manifest.revision, layout: "pages", ...measured, fields: canvas.fields, fonts });
+    measuredBodyWidth = document.body.clientWidth;
+    layoutClean = true;
     if (!syncHeight) return;
-    const scrollbar = Math.max(0, frame.clientHeight - document.documentElement.clientHeight);
-    const height = Math.ceil(Math.max(200, document.body.scrollHeight) + scrollbar) + "px";
-    if (frame.style.height !== height) frame.style.height = height;
+    syncFrameHeight();
   }
   function render(): void {
     observer?.disconnect();
+    layoutClean = false;
     const document = frame.contentDocument!;
     const defaultFont = resolvePreviewDefaultFont(document, "'Noto Sans CJK SC',sans-serif", hostedFonts, fontProbes);
     canvas = composePresentation(document, prepared.model, limits, options.presentationSurfaceId, editingSlide, defaultFont);
@@ -78,14 +88,24 @@ export function mountPresentationPreview(container: HTMLElement, input: ContentD
     canvas.finalizeCharts(); canvas.source.reindex();
     projection = new SourceProjection(); const raw = new DOMParser().parseFromString(prepared.model.snapshot().html, "text/html").querySelector<HTMLElement>('[data-office-kind="presentation"]')!;
     projection.capture(canvas.source.root, raw); measure();
-    const substitutions = fonts.filter(f => f.substituted), missing = [...new Set(fonts.flatMap(f => [...f.missingCharacters]))];
-    if (substitutions.length || missing.length || fonts.some(f => !f.glyphAuditComplete)) {
+    const noteText = formatFontDiagnosticsNote(fonts, false);
+    if (noteText) {
       const note = document.createElement("p"); note.setAttribute("role", "note"); note.style.cssText = "font:12px sans-serif;color:#694800";
-      note.textContent = (substitutions.length ? "字体替代：" + substitutions.map(f => f.requestedFamily + " → " + f.selectedFamily).join("；") + "。" : "") + (missing.length ? "缺少字形：" + missing.map(c => "U+" + c.codePointAt(0)!.toString(16).toUpperCase()).join("、") + "。" : "") + (fonts.some(f => !f.glyphAuditComplete) ? "部分字形未核验。" : ""); document.body.append(note); measure();
+      note.textContent = noteText; document.body.append(note); syncFrameHeight();
     }
     observer = new ResizeObserver(() => {
       if (disposed || scheduled !== undefined) return;
-      scheduled = host.defaultView!.requestAnimationFrame(() => { scheduled = undefined; measure(); });
+      scheduled = host.defaultView!.requestAnimationFrame(() => {
+        scheduled = undefined;
+        const currentDocument = frame.contentDocument;
+        if (!currentDocument) return;
+        if (layoutClean && currentDocument.body.clientWidth === measuredBodyWidth) {
+          syncFrameHeight();
+          return;
+        }
+        layoutClean = false;
+        measure();
+      });
     }); observer.observe(document.body);
   }
   function showCanvasSlide(slideId: string, active = true): boolean {
@@ -98,6 +118,7 @@ export function mountPresentationPreview(container: HTMLElement, input: ContentD
     try {
       const count = canvas.fontScopes().length;
       if (!canvas.ensureSlide(slideId)) return false;
+      layoutClean = false;
       addScopeFonts(document, canvas.fontScopes().slice(count));
       canvas.finalizeCharts();
       canvas.source.reindex();
@@ -148,7 +169,9 @@ export function mountPresentationPreview(container: HTMLElement, input: ContentD
     async settled() {
       const expected = generation; const current = (): void => { if (disposed || expected !== generation) throw new DocumentError("InvalidOperation", "The pending render was disposed or replaced."); };
       await ready; current(); await frame.contentDocument!.fonts.ready; current();
-      await Promise.all([...frame.contentDocument!.images].map(image => image.complete && image.naturalWidth ? Promise.resolve() : image.decode())); current(); measure(); return report;
+      const decodedImages = await waitForPreviewImages(frame.contentDocument!); current();
+      if (!layoutClean || decodedImages) measure();
+      return report;
     },
     printDocument() {
       if (disposed || !loaded || !canvas) throw new DocumentError("InvalidOperation", "The presentation preview is not ready for printing.");
@@ -157,14 +180,18 @@ export function mountPresentationPreview(container: HTMLElement, input: ContentD
       const restoreVisibility = !!visibility && !visibility.disabled;
       if (restoreVisibility) visibility.disabled = true;
       try {
+        let addedSlides = false;
         if (editingSlide) {
           const count = canvas.fontScopes().length;
           for (const slide of prepared.model.snapshot().metadata.presentation!.slides)
-            canvas.ensureSlide(slide.slideId);
-          addScopeFonts(document, canvas.fontScopes().slice(count));
-          canvas.finalizeCharts();
+            if (canvas.ensureSlide(slide.slideId)) addedSlides = true;
+          if (addedSlides) {
+            addScopeFonts(document, canvas.fontScopes().slice(count));
+            canvas.finalizeCharts();
+            layoutClean = false;
+          }
         }
-        measure(false);
+        if (!layoutClean) measure(false);
         return createPrintDocument(document, canvas.source.root, report.pages, limits);
       } finally {
         if (restoreVisibility) visibility.disabled = false;

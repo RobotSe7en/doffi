@@ -1,6 +1,6 @@
 import type { ChartAppearance, DeepReadonly } from "@doffi/core";
 import { DocumentError } from "@doffi/core";
-import { svgElement } from "./presentation/svg.js";
+import { svgElement } from "./drawing/svg.js";
 
 type Marker = Exclude<NonNullable<DeepReadonly<ChartAppearance>["seriesStyles"]>[number]["marker"], "auto">;
 /** ECMA-376 §21.2.3.27: dash/dot are filled rectangles; open symbols have

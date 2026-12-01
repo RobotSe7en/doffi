@@ -1,6 +1,7 @@
 import { DocumentError } from "@doffi/core";
 import type { DeepReadonly, WordMetadata } from "@doffi/core";
 import type { RenderLimits } from "./contracts.js";
+import { HANGING_CLOSING_PUNCTUATION } from "./typography-shared.js";
 import { isMeasuredViewContent, markViewNode, viewNodeRole } from "./view-nodes.js";
 
 const paragraphSelector = "p,h1,h2,h3,h4,h5,h6";
@@ -19,7 +20,7 @@ const lineRules = {
     before:
       "!%),.:;>?]}¢¨°·ˇˉ―‖’”…‰′″›℃∶、。〃〉》」』】〕〗〞︶︺︾﹀﹄﹚﹜﹞！＂％＇），．：；？］｀｜｝～￠",
     after: "$([{£¥·‘“〈《「『【〔〖〝﹙﹛﹝＄（．［｛￡￥",
-    hang: "!%),.:;>?]}¢°·ˇ’”‰′″℃∶、。〃〉》」』〗〕〞﹚﹜﹞！＂％＇），．：；？］｝￠",
+    hang: HANGING_CLOSING_PUNCTUATION,
   },
   hant: {
     before:
@@ -453,21 +454,61 @@ export function wordPunctuationLayout(
       }
       return cached;
     };
-    const hasFloatingDrawings = Boolean(word.drawings?.some((drawing) => drawing.layout.mode === "floating"));
-    const batched = singleColumn && paragraphs.length >= 16 && !word.tables.length && !hasFloatingDrawings &&
-      [root, ...root.querySelectorAll<HTMLElement>("*")].every(node => {
-        const css = styleOf(node);
-        return css.cssFloat === "none" && css.writingMode === "horizontal-tb" &&
-          (css.position === "static" || css.position === "relative") && css.transform === "none" &&
-          (css.columnCount === "auto" || css.columnCount === "1") && css.columnWidth === "auto" &&
-          !/flex|grid|table/.test(css.display) && (!node.querySelector(paragraphSelector) ||
-            css.display === "block" || css.display === "flow-root" || css.display === "contents" || css.display === "none");
-      });
+    const ancestorSafeCache = new WeakMap<Element, boolean>();
+    const containerFloatFreeCache = new WeakMap<Element, boolean>();
+    const isContainerIndependent = (node: Element): boolean => {
+      let cached = ancestorSafeCache.get(node);
+      if (cached !== undefined) return cached;
+      const css = styleOf(node);
+      const ok =
+        css.cssFloat === "none" &&
+        css.writingMode === "horizontal-tb" &&
+        (css.position === "static" || css.position === "relative") &&
+        css.transform === "none" &&
+        (css.columnCount === "auto" || css.columnCount === "1") &&
+        css.columnWidth === "auto" &&
+        !/flex|grid|table/.test(css.display) &&
+        (css.display === "block" || css.display === "flow-root" || css.display === "contents");
+      const result = ok && (node === root || !node.parentElement || isContainerIndependent(node.parentElement));
+      ancestorSafeCache.set(node, result);
+      return result;
+    };
+    const isContainerFloatFree = (container: Element): boolean => {
+      let cached = containerFloatFreeCache.get(container);
+      if (cached !== undefined) return cached;
+      let ok = true;
+      for (const child of container.children) {
+        const css = styleOf(child);
+        if (css.cssFloat !== "none" || (css.position !== "static" && css.position !== "relative")) {
+          ok = false;
+          break;
+        }
+      }
+      containerFloatFreeCache.set(container, ok);
+      return ok;
+    };
+    const isParagraphBatchable = (paragraph: HTMLElement, css: CSSStyleDeclaration): boolean => {
+      if (!singleColumn) return false;
+      if (paragraph.closest("table,.sdk-word-floating-table,[data-sdk-word-drop-cap]")) return false;
+      if (
+        css.cssFloat !== "none" ||
+        css.writingMode !== "horizontal-tb" ||
+        (css.position !== "static" && css.position !== "relative") ||
+        css.transform !== "none" ||
+        (css.columnCount !== "auto" && css.columnCount !== "1") ||
+        css.columnWidth !== "auto" ||
+        /flex|grid|table/.test(css.display)
+      )
+        return false;
+      if (paragraph.querySelector(".sdk-word-drop-cap,[data-sdk-word-object]")) return false;
+      const parent = paragraph.parentElement;
+      if (!parent) return false;
+      return isContainerIndependent(parent) && isContainerFloatFree(parent);
+    };
     // Phase 1 (READ ONLY): Read visibility, computed styles, and glyphs for all
     // paragraphs before writing any punctuation overlays so large documents
     // trigger one style calculation instead of O(N) interleaved recalculations.
     const visible = new Set(paragraphs.filter(paragraph => paragraph.getClientRects().length));
-    const tasks: Generator<LayoutPhase, void>[] = [];
     let work = 0,
       nodes = document.getElementsByTagName("*").length;
     const step = () => {
@@ -744,12 +785,31 @@ export function wordPunctuationLayout(
       toFit.push({ paragraph, css, glyphs, punctuation: punctuation.reverse() });
     }
     // Phase 3: Measure and fit hanging/leading/compressed punctuation.
-    for (const { paragraph, css, glyphs, punctuation } of toFit) {
-      const task = fitPunctuation(punctuation, glyphs, paragraph, css, range, step, batched);
-      if (batched) tasks.push(task);
-      else for (const _phase of task) { /* Preserve layout order around floats and tables. */ }
+    // Batch all independent single-column paragraphs together even when tables or
+    // floats exist elsewhere in the document; keep table/float-coupled ones sequential.
+    const batchableItems: typeof toFit = [];
+    const sequentialItems: typeof toFit = [];
+    for (const entry of toFit) {
+      if (isParagraphBatchable(entry.paragraph, entry.css)) batchableItems.push(entry);
+      else sequentialItems.push(entry);
     }
-    fitParagraphs(tasks);
+    if (batchableItems.length >= 4) {
+      const tasks = batchableItems.map(({ paragraph, css, glyphs, punctuation }) =>
+        fitPunctuation(punctuation, glyphs, paragraph, css, range, step, true),
+      );
+      fitParagraphs(tasks);
+    } else {
+      for (const { paragraph, css, glyphs, punctuation } of batchableItems) {
+        for (const _phase of fitPunctuation(punctuation, glyphs, paragraph, css, range, step, false)) {
+          /* Small batch: run directly without generator scheduler overhead. */
+        }
+      }
+    }
+    for (const { paragraph, css, glyphs, punctuation } of sequentialItems) {
+      for (const _phase of fitPunctuation(punctuation, glyphs, paragraph, css, range, step, false)) {
+        /* Preserve layout order around floats and tables. */
+      }
+    }
   }
   return { reset, measure };
 }
