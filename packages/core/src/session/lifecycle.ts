@@ -12,7 +12,7 @@ import type {
   TransactionReceipt,
 } from "../runtime.js";
 import { DocumentError } from "../errors.js";
-import { checkLimit, freeze, readLimits } from "../document/validation.js";
+import { checkLimit, freeze, isDeeplyFrozen, readLimits } from "../document/validation.js";
 import { samePlainValue } from "../internal/plain.js";
 import { parseContract } from "../schema-registry.js";
 import { checkTransactionSize, sessionLimits } from "./limits.js";
@@ -143,7 +143,7 @@ export function createSessionLifecycle<State, Model extends DocumentModel>(
       return;
     }
     if (value === null || typeof value !== "object") return;
-    const isFrozen = Object.isFrozen(value);
+    const isFrozen = isDeeplyFrozen(value);
     if (isFrozen && !key && reservedObjects.has(value)) return;
     if (Array.isArray(value)) {
       for (let i = 0; i < value.length; i++) reserve(value[i], key);

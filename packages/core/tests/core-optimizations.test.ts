@@ -1,7 +1,10 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import {
   captureContentModel,
   captureWorkbookModel,
+  contractSchemas,
+  createAssetDescriptor,
   createDocumentSession,
   createPresentation,
   createWorkbook,
@@ -15,7 +18,11 @@ import {
 import type { DocumentOperation } from "../src/index.js";
 import { setInlineStyles, setInlineStyle } from "../src/document/css.js";
 import { parseHtml } from "../src/document/html.js";
-import { freeze } from "../src/document/validation.js";
+import { freeze, isDeeplyFrozen } from "../src/document/validation.js";
+import { clonePlain } from "../src/internal/plain.js";
+import { presentationStyleImpact } from "../src/session/presentation-style-impact.js";
+import { presentationSlideFingerprints } from "../src/session/presentation.js";
+import { SourceStyleEdit } from "../src/session/source-styles.js";
 import { parseWorkbookCellAttrs } from "../src/workbook/chunk-index.js";
 
 const encode = (value: string) => new TextEncoder().encode(value);
@@ -409,5 +416,298 @@ describe("core performance & architecture regressions", () => {
 
     calculator.dispose();
     session.dispose();
+  });
+
+  test("freeze() deeply freezes shallow-frozen objects and sets deep-freeze tracking", () => {
+    const nested = { a: 1 };
+    const list = [2];
+    const shallow = Object.freeze({ nested, list });
+    expect(isDeeplyFrozen(shallow)).toBe(false);
+
+    expect(freeze(shallow)).toBe(shallow);
+    expect(isDeeplyFrozen(shallow)).toBe(true);
+    expect(Object.isFrozen(nested)).toBe(true);
+    expect(Object.isFrozen(list)).toBe(true);
+    expect(() => {
+      nested.a = 9;
+    }).toThrow(TypeError);
+    expect(() => {
+      list.push(3);
+    }).toThrow(TypeError);
+  });
+
+  test("reconcileFragment preserves data-node-id on <br> and <img> void nodes", () => {
+    const png = new Uint8Array(
+      readFileSync(new URL("../../../examples/fidelity/assets/sample.png", import.meta.url)),
+    );
+    const pkg = createWordDocument({ documentId: "reconcile-void" });
+    const manifest = JSON.parse(new TextDecoder().decode(pkg.get("manifest.json")));
+    manifest.assets = [createAssetDescriptor("assets/sample.png", "image/png", png)];
+    pkg.set("manifest.json", encode(JSON.stringify(manifest)));
+    pkg.set("assets/sample.png", png);
+
+    const session = createDocumentSession(openDocument(pkg, { kind: "document" }));
+    const commit = (operations: DocumentOperation[]) =>
+      session.commit(
+        session.prepare({
+          protocolVersion: 1,
+          documentId: "reconcile-void",
+          baseRevision: session.snapshot().manifest.revision,
+          operations,
+        }),
+      );
+
+    // 1) <br data-node-id="...">
+    commit([
+      { op: "replaceText", nodeId: "paragraph-1", from: 0, to: 0, expectedText: "", text: "A\nB" },
+    ]);
+    const brId = session.snapshot().html.match(/<br[^>]*data-node-id="(edit-[^"]+)"/)?.[1];
+    expect(brId).toBeDefined();
+    commit([
+      {
+        op: "reconcileFragment",
+        nodeId: "paragraph-1",
+        html: `A2<br data-node-id="${brId}">B2`,
+        textEdits: [{ nodeId: "paragraph-1", from: 0, to: 3, expectedText: "A\nB", text: "A2\nB2" }],
+      },
+    ]);
+    expect(session.getNode("paragraph-1")!.text).toBe("A2\nB2");
+    expect(session.getNode(brId!)?.tagName).toBe("br");
+
+    // 2) <img data-node-id="...">
+    commit([
+      { op: "insertFragment", nodeId: "paragraph-1", position: "end", html: '<img src="assets/sample.png" alt="pic">' },
+    ]);
+    const imgId = session.snapshot().html.match(/<img[^>]*data-node-id="(edit-[^"]+)"/)?.[1];
+    expect(imgId).toBeDefined();
+    commit([
+      {
+        op: "reconcileFragment",
+        nodeId: "paragraph-1",
+        html: `A2<br data-node-id="${brId}">B2<img data-node-id="${imgId}" src="assets/sample.png" alt="after">`,
+        textEdits: [],
+      },
+    ]);
+    expect(session.getNode(imgId!)?.tagName).toBe("img");
+    expect(session.getNode(imgId!)?.attributes.alt).toBe("after");
+    session.dispose();
+  });
+
+  test("DocumentEdit.apply preserves per-op budget and asset checks before subsequent removeNode", () => {
+    const png = new Uint8Array(
+      readFileSync(new URL("../../../examples/fidelity/assets/sample.png", import.meta.url)),
+    );
+    const jsonBytes = encode('{"ok":true}');
+    const pkg = createWordDocument({ documentId: "multi-op-check" });
+    const manifest = JSON.parse(new TextDecoder().decode(pkg.get("manifest.json")));
+    manifest.assets = [
+      createAssetDescriptor("assets/sample.png", "image/png", png),
+      createAssetDescriptor("assets/data.json", "application/json", jsonBytes),
+    ];
+    pkg.set("manifest.json", encode(JSON.stringify(manifest)));
+    pkg.set("assets/sample.png", png);
+    pkg.set("assets/data.json", jsonBytes);
+
+    // Non-image replaceAsset followed by removeNode still fails UnsupportedFeature on op 1.
+    const imgSession = createDocumentSession(openDocument(pkg, { kind: "document" }));
+    imgSession.commit(
+      imgSession.prepare({
+        protocolVersion: 1,
+        documentId: "multi-op-check",
+        baseRevision: 0,
+        operations: [
+          { op: "insertFragment", nodeId: "paragraph-1", position: "end", html: '<img src="assets/sample.png" alt="pic">' },
+        ],
+      }),
+    );
+    const imgId = imgSession.snapshot().html.match(/<img[^>]*data-node-id="(edit-[^"]+)"/)?.[1]!;
+    expect(() =>
+      imgSession.prepare({
+        protocolVersion: 1,
+        documentId: "multi-op-check",
+        baseRevision: 1,
+        operations: [
+          { op: "replaceAsset", nodeId: imgId, assetPath: "assets/data.json" },
+          { op: "removeNode", nodeId: imgId },
+        ],
+      }),
+    ).toThrowError(expect.objectContaining({ code: "UnsupportedFeature" }));
+    imgSession.dispose();
+
+    // Oversized setStyle followed by removeNode still fails ResourceLimitExceeded against maxFileBytes on op 1.
+    const tightSession = createDocumentSession(
+      openDocument(pkg, { kind: "document" }),
+      { limits: { maxFileBytes: 2500 } },
+    );
+    tightSession.commit(
+      tightSession.prepare({
+        protocolVersion: 1,
+        documentId: "multi-op-check",
+        baseRevision: 0,
+        operations: [
+          { op: "insertFragment", nodeId: "paragraph-1", position: "after", html: "<p>temp</p>" },
+        ],
+      }),
+    );
+    const tempId = tightSession.snapshot().html.match(/data-node-id="(edit-[^"]+)"[^>]*>temp/)?.[1]!;
+    expect(() =>
+      tightSession.prepare({
+        protocolVersion: 1,
+        documentId: "multi-op-check",
+        baseRevision: 1,
+        operations: [
+          { op: "setStyle", nodeId: tempId, property: "font-family", value: "a".repeat(2200) },
+          { op: "removeNode", nodeId: tempId },
+        ],
+      }),
+    ).toThrowError(expect.objectContaining({ code: "ResourceLimitExceeded" }));
+    tightSession.dispose();
+  });
+
+  test("parseContract matches Zod error semantics across unions, discriminatedUnions, __proto__, and optional undefined", () => {
+    // 3a: union failing before entering nested array yields invalid_union at [] (not Option 0 unrecognized_keys).
+    const badMetaInput = { workbook: { activeSheetId: "s1", sheets: [{ sheetId: "s1", name: 123 }] } };
+    const zodMeta = contractSchemas["document-metadata"].safeParse(badMetaInput);
+    expect(zodMeta.success).toBe(false);
+    try {
+      parseContract("document-metadata", badMetaInput);
+      throw new Error("Expected failure");
+    } catch (error) {
+      const err = error as DocumentError;
+      expect(err.code).toBe("InvalidDocument");
+      expect(err.details[0]?.code).toBe(zodMeta.error!.issues[0]!.code);
+      expect(err.details[0]?.path).toEqual(zodMeta.error!.issues[0]!.path);
+    }
+
+    // 3a: union inside outer array prefers later matching option's nested array error over earlier scalar mismatch.
+    const badTextSetAnnotation = {
+      annotationId: "a1",
+      documentId: "d1",
+      baseRevision: 0,
+      status: "open",
+      bodyNodeId: "comment-body",
+      anchor: { kind: "text-set", ranges: [{ nodeId: "", from: 0, to: 1, quote: "x" }] },
+    };
+    try {
+      parseContract("annotations", [badTextSetAnnotation]);
+      throw new Error("Expected failure");
+    } catch (error) {
+      const err = error as DocumentError;
+      expect(err.details[0]?.code).toBe("too_small");
+      expect(err.details[0]?.path).toEqual([0, "anchor", "ranges", 0, "nodeId"]);
+    }
+
+    // 3a: union inside outer array where all options fail on scalars yields invalid_union at [0].
+    const zodAnnEmpty = contractSchemas.annotations.safeParse([{}]);
+    expect(zodAnnEmpty.success).toBe(false);
+    try {
+      parseContract("annotations", [{}]);
+      throw new Error("Expected failure");
+    } catch (error) {
+      const err = error as DocumentError;
+      expect(err.details[0]?.code).toBe(zodAnnEmpty.error!.issues[0]!.code);
+      expect(err.details[0]?.path).toEqual(zodAnnEmpty.error!.issues[0]!.path);
+    }
+
+    // 3b: discriminatedUnion unknown discriminator preserves discriminator field in issue path.
+    const badOp = { op: "nonexistentOp" };
+    const zodOp = contractSchemas["document-operation"].safeParse(badOp);
+    expect(zodOp.success).toBe(false);
+    try {
+      parseContract("document-operation", badOp);
+      throw new Error("Expected failure");
+    } catch (error) {
+      const err = error as DocumentError;
+      expect(err.details[0]?.code).toBe("invalid_union");
+      expect(err.details[0]?.path).toEqual(zodOp.error!.issues[0]!.path);
+    }
+    const badTx = { protocolVersion: 1, documentId: "d", baseRevision: 0, operations: [badOp] };
+    const zodTx = contractSchemas["document-transaction"].safeParse(badTx);
+    expect(zodTx.success).toBe(false);
+    try {
+      parseContract("document-transaction", badTx);
+      throw new Error("Expected failure");
+    } catch (error) {
+      const err = error as DocumentError;
+      expect(err.details[0]?.path).toEqual(zodTx.error!.issues[0]!.path);
+    }
+
+    // 3c: ZodRecord and clonePlain are safe against __proto__ prototype mutation.
+    const opWithProto = {
+      op: "setWorkbookStyleClass",
+      cssClass: "c1",
+      properties: JSON.parse('{"__proto__":{"polluted":true},"color":"red"}'),
+    };
+    const zodProtoOp = contractSchemas["document-operation"].safeParse(opWithProto);
+    expect(zodProtoOp.success).toBe(true);
+    const parsedProtoOp = parseContract("document-operation", opWithProto) as {
+      properties: Record<string, unknown>;
+    };
+    expect(Object.getPrototypeOf(parsedProtoOp.properties)).toBe(Object.prototype);
+    expect(parsedProtoOp.properties).toEqual((zodProtoOp.data as { properties: Record<string, unknown> }).properties);
+
+    const clonedProto = clonePlain(JSON.parse('{"__proto__":{"polluted":true},"ok":1}') as Record<string, unknown>);
+    expect(Object.getPrototypeOf(clonedProto)).toBe(Object.prototype);
+    expect(Object.hasOwn(clonedProto, "__proto__")).toBe(true);
+    expect(clonedProto.ok).toBe(1);
+
+    // 3d: ZodObject preserves explicit own undefined optional fields and omits absent ones.
+    const docMetaBase = JSON.parse(
+      new TextDecoder().decode(createWordDocument({ documentId: "meta-undef" }).get("metadata.json")!),
+    ) as Record<string, unknown>;
+    const withOwnUndefined = { ...docMetaBase, title: undefined };
+    const zodUndef = contractSchemas["document-metadata"].safeParse(withOwnUndefined);
+    expect(zodUndef.success).toBe(true);
+    const parsedUndef = parseContract("document-metadata", withOwnUndefined);
+    expect(Object.hasOwn(parsedUndef, "title")).toBe(Object.hasOwn(zodUndef.data as object, "title"));
+    const { title: _omitted, ...docMetaWithoutTitle } = docMetaBase;
+    const parsedAbsent = parseContract("document-metadata", docMetaWithoutTitle);
+    expect(Object.hasOwn(parsedAbsent, "title")).toBe(false);
+  });
+
+  test("SourceStyleEdit.snapshot is deeply frozen and caches reject shallow-frozen inputs", () => {
+    const files = new Map<string, Uint8Array>([["styles.css", encode(".a{color:red}")]]);
+    const stylesEdit = new SourceStyleEdit(files, ["styles.css"], DEFAULT_DOCUMENT_READ_LIMITS);
+    const snap = stylesEdit.snapshot();
+    expect(Object.isFrozen(snap)).toBe(true);
+    expect(Object.isFrozen(snap[0])).toBe(true);
+    expect(isDeeplyFrozen(snap)).toBe(true);
+    expect(() => {
+      (snap[0] as { css: string }).css = "mutated";
+    }).toThrow(TypeError);
+
+    // Shallow-frozen styles array with mutable ContextStyle entry must not stay cached across mutations.
+    const mutableEntry = { path: "styles.css", css: ".a{color:red}" };
+    const shallowStyles = Object.freeze([mutableEntry]);
+    const fn1 = presentationStyleImpact(shallowStyles);
+    expect(fn1(new Set(["a"]), new Set())).toContain("red");
+    mutableEntry.css = ".a{color:blue}";
+    const fn2 = presentationStyleImpact(shallowStyles);
+    expect(fn2(new Set(["a"]), new Set())).toContain("blue");
+
+    // Shallow-frozen snapshot.styles passed to presentationSlideFingerprints must not serve stale fingerprints.
+    const pkg = createPresentation({ documentId: "ppt-shallow-cache" });
+    const model = openDocument(pkg, { kind: "presentation" });
+    const html = parseHtml(
+      model.snapshot().html,
+      model.snapshot().manifest,
+      new Map(model.serialize()),
+      DEFAULT_DOCUMENT_READ_LIMITS,
+      { nodes: 0 },
+    );
+    const slideId = model.snapshot().metadata.presentation!.slides[0]!.slideId;
+    const themeClass = model.snapshot().metadata.presentation!.themes[0]!.cssClass;
+    const styleEntry = { path: "styles.css", css: `.${themeClass}{color:#111111}` };
+    const shallowState = {
+      snapshot: {
+        ...model.snapshot(),
+        styles: Object.freeze([styleEntry]),
+      },
+      html,
+    };
+    const fp1 = presentationSlideFingerprints(shallowState).get(slideId);
+    styleEntry.css = `.${themeClass}{color:#222222}`;
+    const fp2 = presentationSlideFingerprints(shallowState).get(slideId);
+    expect(fp2).not.toBe(fp1);
   });
 });

@@ -4,7 +4,7 @@ import type { PresentationGeometry, PresentationMetadata, PresentationObject } f
 import type { AssetDescriptor } from "../contracts/document.js";
 import type { ParsedHtml } from "./html.js";
 import type { DeepReadonly,DocumentReadLimits } from "../runtime.js";
-import { checkLimit, invalid } from "./validation.js";
+import { checkLimit, invalid, isDeeplyFrozen } from "./validation.js";
 import { evaluatePresentationCustomGeometry } from "../presentation-custom-geometry.js";
 
 const geometryNames = ["x", "y", "width", "height"] as const;
@@ -65,8 +65,11 @@ export function readPresentationGeometry(attributes: Readonly<Record<string, str
 const sheetClassCache = new Map<string, ReadonlySet<string>>();
 const styleArrayClassCache = new WeakMap<readonly { css: string }[], ReadonlySet<string>>();
 function presentationStyleClasses(styles: readonly { css: string }[]): ReadonlySet<string> {
-  const cachedArray = styleArrayClassCache.get(styles);
-  if (cachedArray) return cachedArray;
+  const freezeChecked = isDeeplyFrozen(styles);
+  if (freezeChecked) {
+    const cachedArray = styleArrayClassCache.get(styles);
+    if (cachedArray) return cachedArray;
+  }
   let result: ReadonlySet<string>;
   if (styles.length === 1) {
     const css = styles[0]!.css;
@@ -99,7 +102,7 @@ function presentationStyleClasses(styles: readonly { css: string }[]): ReadonlyS
     }
     result = merged;
   }
-  if (Object.isFrozen(styles)) styleArrayClassCache.set(styles, result);
+  if (freezeChecked) styleArrayClassCache.set(styles, result);
   return result;
 }
 function unique<Value>(values: readonly Value[], key: (value: Value) => string): Map<string, Value> {

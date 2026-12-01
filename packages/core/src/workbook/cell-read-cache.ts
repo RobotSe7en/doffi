@@ -1,5 +1,6 @@
 import type { WorkbookCell } from "../runtime.js";
 import { createUtf8TextCopy } from "../document/package.js";
+import { markDeeplyFrozen } from "../document/validation.js";
 import { decodeWorkbookCell } from "./chunk-index.js";
 import type { IndexedCellSource } from "./chunk-index.js";
 
@@ -41,9 +42,10 @@ export class WorkbookCellReadCache {
     // the decoder then also derives text/attributes from that small string.
     const html = this.copyText(source.html);
     const decoded = decodeWorkbookCell(html);
-    Object.freeze(decoded.value);
-    if (decoded.formula) Object.freeze(decoded.formula);
+    markDeeplyFrozen(Object.freeze(decoded.value));
+    if (decoded.formula) markDeeplyFrozen(Object.freeze(decoded.formula));
     const cell: WorkbookCell = Object.freeze({ sheetId, row: source.row, column: source.column, html, ...decoded });
+    markDeeplyFrozen(cell);
     const units = key.length + sheetId.length + cell.html.length + cell.text.length + (cell.value.type === "text" || cell.value.type === "error" ? cell.value.value.length : 0)
       + (cell.formula?.expression.length ?? 0) + (cell.cssClass?.length ?? 0) + (cell.formatId?.length ?? 0);
     if (units <= this.maxUnits && this.maxEntries > 0) {

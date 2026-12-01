@@ -3,7 +3,7 @@ import type { CssNode, Declaration, ListItem, Rule } from "css-tree";
 import type { DocumentReadLimits } from "../runtime.js";
 import { normalizeCss, setInlineStyle, setInlineStyles } from "../document/css.js";
 import { encode, readText } from "../document/package.js";
-import { invalid } from "../document/validation.js";
+import { freeze, invalid } from "../document/validation.js";
 import { setDrawingInlineStyle } from "../document/drawing-css.js";
 import { SourceStyleResolver, expandSourceCssProperty } from "../document/source-css.js";
 import type { SourceStyleResolverOptions } from "../document/source-css.js";
@@ -14,7 +14,7 @@ import type { SourceTextRange } from "../document/text-style.js";
 /** Candidate-local CSS writes use the package's existing, bounded stylesheets. */
 export class SourceStyleEdit {
   private readonly normalizedCache = new Map<string, { readonly bytes: Uint8Array; readonly css: string }>();
-  private cachedSnapshot: { path: string; css: string }[] | undefined;
+  private cachedSnapshot: readonly { readonly path: string; readonly css: string }[] | undefined;
   private cachedResolver?: {
     readonly bytes: readonly (Uint8Array | undefined)[];
     readonly resolver: SourceStyleResolver;
@@ -194,9 +194,9 @@ export class SourceStyleEdit {
         }),
     );
   }
-  snapshot(): {
-    path: string;
-    css: string;
+  snapshot(): readonly {
+    readonly path: string;
+    readonly css: string;
   }[] {
     if (this.cachedSnapshot) {
       let valid = true;
@@ -220,8 +220,9 @@ export class SourceStyleEdit {
       if (bytes !== undefined) this.normalizedCache.set(path, { bytes, css });
       return { path, css };
     });
-    this.cachedSnapshot = result;
-    return result;
+    const frozen = freeze(result);
+    this.cachedSnapshot = frozen;
+    return frozen;
   }
   private append(css: string): void {
     const path = this.paths.at(-1);

@@ -36,8 +36,18 @@ export function readLimits(input: Partial<DocumentReadLimits> = {}): DocumentRea
   return Object.freeze({ ...DEFAULT_DOCUMENT_READ_LIMITS, ...input });
 }
 
+const deeplyFrozen = new WeakSet<object>();
+
+export function isDeeplyFrozen(value: unknown): boolean {
+  return value === null || typeof value !== "object" || deeplyFrozen.has(value);
+}
+
+export function markDeeplyFrozen(value: object): void {
+  deeplyFrozen.add(value);
+}
+
 export function freeze<Value>(value: Value): Value {
-  if (value === null || typeof value !== "object" || Object.isFrozen(value)) return value;
+  if (value === null || typeof value !== "object" || deeplyFrozen.has(value)) return value;
   if (Array.isArray(value)) {
     for (let i = 0; i < value.length; i++) freeze(value[i]);
   } else {
@@ -45,5 +55,7 @@ export function freeze<Value>(value: Value): Value {
       if (Object.hasOwn(value, key)) freeze((value as Record<string, unknown>)[key]);
     }
   }
-  return Object.freeze(value);
+  if (!Object.isFrozen(value)) Object.freeze(value);
+  deeplyFrozen.add(value);
+  return value;
 }

@@ -32,7 +32,19 @@ export function clonePlain<T>(value: T): T {
   const copy: Record<string, unknown> = {};
   for (const key of Object.keys(value)) {
     const item = (value as Record<string, unknown>)[key];
-    if (item !== undefined) copy[key] = clonePlain(item);
+    if (item !== undefined) {
+      const cloned = clonePlain(item);
+      if (key === "__proto__") {
+        Object.defineProperty(copy, key, {
+          value: cloned,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      } else {
+        copy[key] = cloned;
+      }
+    }
   }
   return copy as T;
 }

@@ -142,24 +142,96 @@ function checkEnvelope(name: ContractName, input: unknown): void {
   }
 }
 
+function setPlainProp(
+  target: Record<string, unknown>,
+  key: PropertyKey,
+  value: unknown,
+): void {
+  if (key === "__proto__") {
+    Object.defineProperty(target, key, {
+      value,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  } else {
+    (target as Record<PropertyKey, unknown>)[key] = value;
+  }
+}
+
+interface ZodCheckLike {
+  readonly _zod?: {
+    readonly def?: {
+      readonly check?: string;
+      readonly minimum?: number;
+      readonly maximum?: number;
+      readonly length?: number;
+      readonly when?: (payload: { value: unknown; issues: unknown[] }) => boolean;
+    };
+    readonly check?: (payload: { value: unknown; issues: unknown[] }) => unknown;
+  };
+}
+
+function getSchemaChecks(schema: z.core.$ZodType): readonly ZodCheckLike[] | undefined {
+  return (schema as unknown as { _zod?: { def?: { checks?: readonly ZodCheckLike[] } } })._zod?.def
+    ?.checks;
+}
+
+function hasSchemaChecks(schema: z.core.$ZodType): boolean {
+  const checks = getSchemaChecks(schema);
+  return Boolean(checks && checks.length > 0);
+}
+
 // Zod collects every array item's issues before returning. Validate arrays one
 // item at a time in a single pass, including arrays nested in objects and
 // contract variants, so invalid input cannot build an issue list proportional
 // to the array's length or read past the first invalid item.
 // Cache schema structure only; leaf subtrees without arrays delegate once to Zod.
 const arrayPaths = new WeakMap<z.core.$ZodType, boolean>();
-function hasArrayPath(schema: z.core.$ZodType): boolean {
+function hasArrayPath(schema: z.core.$ZodType, visiting = new Set<z.core.$ZodType>()): boolean {
   const known = arrayPaths.get(schema);
   if (known !== undefined) return known;
-  const found =
-    schema instanceof z.ZodArray ||
-    ((schema instanceof z.ZodOptional || schema instanceof z.ZodNullable) &&
-      hasArrayPath(schema.unwrap())) ||
-    ((schema instanceof z.ZodDiscriminatedUnion || schema instanceof z.ZodUnion) &&
-      schema.options.some((option) => hasArrayPath(option))) ||
-    (schema instanceof z.ZodObject &&
-      Object.values(schema.shape).some((child) => hasArrayPath(child as z.core.$ZodType))) ||
-    (schema instanceof z.ZodRecord && hasArrayPath(schema.valueType as z.core.$ZodType));
+  if (visiting.has(schema)) return false;
+  visiting.add(schema);
+  let found = false;
+  if (schema instanceof z.ZodArray) {
+    found = true;
+  } else if (
+    schema instanceof z.ZodOptional ||
+    schema instanceof z.ZodNullable ||
+    schema instanceof z.ZodDefault ||
+    schema instanceof z.ZodPrefault ||
+    schema instanceof z.ZodReadonly ||
+    schema instanceof z.ZodNonOptional ||
+    schema instanceof z.ZodCatch ||
+    schema instanceof z.ZodLazy
+  ) {
+    found = hasArrayPath(schema.unwrap() as z.core.$ZodType, visiting);
+  } else if (schema instanceof z.ZodPipe) {
+    const def = schema._zod.def as unknown as { in: z.core.$ZodType; out: z.core.$ZodType };
+    found = hasArrayPath(def.in, visiting) || hasArrayPath(def.out, visiting);
+  } else if (schema instanceof z.ZodTuple) {
+    const def = schema._zod.def as unknown as {
+      items: readonly z.core.$ZodType[];
+      rest?: z.core.$ZodType | null;
+    };
+    found =
+      def.items.some((item) => hasArrayPath(item, visiting)) ||
+      (def.rest ? hasArrayPath(def.rest, visiting) : false);
+  } else if (schema instanceof z.ZodIntersection) {
+    const def = schema._zod.def as unknown as { left: z.core.$ZodType; right: z.core.$ZodType };
+    found = hasArrayPath(def.left, visiting) || hasArrayPath(def.right, visiting);
+  } else if (schema instanceof z.ZodDiscriminatedUnion || schema instanceof z.ZodUnion) {
+    found = schema.options.some((option) => hasArrayPath(option, visiting));
+  } else if (schema instanceof z.ZodObject) {
+    const catchall = (schema._zod.def as unknown as { catchall?: z.core.$ZodType }).catchall;
+    found =
+      Object.values(schema.shape).some((child) => hasArrayPath(child as z.core.$ZodType, visiting)) ||
+      (catchall ? hasArrayPath(catchall, visiting) : false);
+  } else if (schema instanceof z.ZodRecord) {
+    found = hasArrayPath(schema.valueType as z.core.$ZodType, visiting);
+  }
+  visiting.delete(schema);
   arrayPaths.set(schema, found);
   return found;
 }
@@ -168,6 +240,7 @@ interface DiscriminatedDispatch {
   readonly discriminator: string;
   readonly map: ReadonlyMap<unknown, z.core.$ZodType>;
   readonly fallback: readonly z.core.$ZodType[];
+  readonly unionFallback: boolean;
 }
 const discriminatedDispatchCache = new WeakMap<z.ZodDiscriminatedUnion, DiscriminatedDispatch>();
 function getDiscriminatedDispatch(schema: z.ZodDiscriminatedUnion): DiscriminatedDispatch {
@@ -179,7 +252,11 @@ function getDiscriminatedDispatch(schema: z.ZodDiscriminatedUnion): Discriminate
   for (const option of schema.options) {
     if (option instanceof z.ZodObject) {
       const field = option.shape[discriminator];
-      const def = (field as unknown as { _zod?: { def?: { type?: string; values?: readonly unknown[]; entries?: Record<string, unknown> } } })?._zod?.def;
+      const def = (
+        field as unknown as {
+          _zod?: { def?: { type?: string; values?: readonly unknown[]; entries?: Record<string, unknown> } };
+        }
+      )?._zod?.def;
       if (def?.type === "literal" && Array.isArray(def.values)) {
         for (const value of def.values) if (!map.has(value)) map.set(value, option);
         continue;
@@ -191,7 +268,10 @@ function getDiscriminatedDispatch(schema: z.ZodDiscriminatedUnion): Discriminate
     }
     fallback.push(option);
   }
-  const dispatch: DiscriminatedDispatch = { discriminator, map, fallback };
+  const unionFallback = Boolean(
+    (schema.def as unknown as { unionFallback?: boolean }).unionFallback,
+  );
+  const dispatch: DiscriminatedDispatch = { discriminator, map, fallback, unionFallback };
   discriminatedDispatchCache.set(schema, dispatch);
   return dispatch;
 }
@@ -201,6 +281,8 @@ interface ObjectShapeMeta {
   readonly scalarIndices: readonly number[];
   readonly arrayIndices: readonly number[];
   readonly knownKeys: ReadonlySet<string>;
+  readonly catchall: z.core.$ZodType | undefined;
+  readonly catchallHasArrays: boolean;
   readonly strict: boolean;
   readonly hasChecks: boolean;
 }
@@ -215,19 +297,33 @@ function getObjectMeta(schema: z.ZodObject): ObjectShapeMeta {
   const knownKeys = new Set<string>();
   for (let i = 0; i < rawEntries.length; i++) {
     const [key, child] = rawEntries[i]!;
-    const optional = child instanceof z.ZodOptional;
+    const skipWhenAbsent = child instanceof z.ZodOptional && !hasSchemaChecks(child);
     const arr = hasArrayPath(child);
-    entries.push([key, child, optional, arr]);
+    entries.push([key, child, skipWhenAbsent, arr]);
     knownKeys.add(key);
     if (arr) arrayIndices.push(i);
     else scalarIndices.push(i);
   }
   const zodDef = (schema as unknown as {
-    _zod?: { def?: { catchall?: { _zod?: { def?: { type?: string } } }; checks?: readonly unknown[] } };
+    _zod?: { def?: { catchall?: z.core.$ZodType; checks?: readonly unknown[] } };
   })._zod?.def;
-  const strict = zodDef?.catchall?._zod?.def?.type === "never";
+  const rawCatchall = zodDef?.catchall;
+  const catchallType = (rawCatchall as unknown as { _zod?: { def?: { type?: string } } })?._zod?.def
+    ?.type;
+  const strict = catchallType === "never";
+  const catchall = rawCatchall && !strict ? rawCatchall : undefined;
+  const catchallHasArrays = Boolean(catchall && hasArrayPath(catchall));
   const hasChecks = Boolean(zodDef?.checks?.length);
-  const meta: ObjectShapeMeta = { entries, scalarIndices, arrayIndices, knownKeys, strict, hasChecks };
+  const meta: ObjectShapeMeta = {
+    entries,
+    scalarIndices,
+    arrayIndices,
+    knownKeys,
+    catchall,
+    catchallHasArrays,
+    strict,
+    hasChecks,
+  };
   objectMetaCache.set(schema, meta);
   return meta;
 }
@@ -236,7 +332,7 @@ interface ArrayBoundsMeta {
   readonly min: number | undefined;
   readonly max: number | undefined;
   readonly exact: number | undefined;
-  readonly hasOtherChecks: boolean;
+  readonly otherChecks: readonly ZodCheckLike[];
 }
 const arrayBoundsCache = new WeakMap<z.ZodArray, ArrayBoundsMeta>();
 function getArrayBounds(schema: z.ZodArray): ArrayBoundsMeta {
@@ -245,31 +341,22 @@ function getArrayBounds(schema: z.ZodArray): ArrayBoundsMeta {
   let min: number | undefined;
   let max: number | undefined;
   let exact: number | undefined;
-  let hasOtherChecks = false;
-  const checks = (
-    schema as unknown as {
-      _zod?: {
-        def?: {
-          checks?: readonly {
-            _zod?: { def?: { check?: string; minimum?: number; maximum?: number; length?: number } };
-          }[];
-        };
-      };
-    }
-  )._zod?.def?.checks;
+  const otherChecks: ZodCheckLike[] = [];
+  const checks = getSchemaChecks(schema);
   if (checks) {
     for (let i = 0; i < checks.length; i++) {
-      const def = checks[i]?._zod?.def;
+      const check = checks[i]!;
+      const def = check._zod?.def;
       if (def?.check === "min_length" && typeof def.minimum === "number")
         min = min === undefined ? def.minimum : Math.max(min, def.minimum);
       else if (def?.check === "max_length" && typeof def.maximum === "number")
         max = max === undefined ? def.maximum : Math.min(max, def.maximum);
       else if (def?.check === "length_equals" && typeof def.length === "number")
         exact = def.length;
-      else hasOtherChecks = true;
+      else otherChecks.push(check);
     }
   }
-  const meta: ArrayBoundsMeta = { min, max, exact, hasOtherChecks };
+  const meta: ArrayBoundsMeta = { min, max, exact, otherChecks };
   arrayBoundsCache.set(schema, meta);
   return meta;
 }
@@ -281,6 +368,123 @@ type ParseOutcome =
 function prefixIssues(path: readonly PropertyKey[], issues: readonly z.ZodIssue[]): z.ZodIssue[] {
   if (!path.length) return [...issues];
   return issues.map((issue) => ({ ...issue, path: [...path, ...issue.path] }));
+}
+
+function runCheckList(
+  checks: readonly ZodCheckLike[] | undefined,
+  value: unknown,
+  path: readonly PropertyKey[],
+  insideArray: boolean,
+): ParseOutcome {
+  if (!checks?.length) return { ok: true, value };
+  const payload = { value, issues: [] as z.ZodIssue[] };
+  let aborted = false;
+  for (let i = 0; i < checks.length; i++) {
+    const ch = checks[i];
+    const when = ch?._zod?.def?.when;
+    if (when) {
+      if (!when(payload)) continue;
+    } else if (aborted) {
+      continue;
+    }
+    const prevLen = payload.issues.length;
+    ch?._zod?.check?.(payload);
+    if (payload.issues.length > prevLen && !aborted) {
+      for (let j = prevLen; j < payload.issues.length; j++) {
+        if (!(payload.issues[j] as { continue?: boolean }).continue) {
+          aborted = true;
+          break;
+        }
+      }
+    }
+  }
+  if (!payload.issues.length) return { ok: true, value: payload.value };
+  return { ok: false, issues: prefixIssues(path, payload.issues), insideArray };
+}
+
+function runSchemaChecks(
+  schema: z.core.$ZodType,
+  value: unknown,
+  path: readonly PropertyKey[],
+  insideArray: boolean,
+): ParseOutcome {
+  return runCheckList(getSchemaChecks(schema), value, path, insideArray);
+}
+
+function isPlainRecordValue(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function mergeIntersectionValues(
+  a: unknown,
+  b: unknown,
+): { readonly valid: true; readonly data: unknown } | { readonly valid: false; readonly mergeErrorPath: PropertyKey[] } {
+  if (a === b) return { valid: true, data: a };
+  if (a instanceof Date && b instanceof Date && +a === +b) return { valid: true, data: a };
+  if (isPlainRecordValue(a) && isPlainRecordValue(b)) {
+    const newObj: Record<string, unknown> = {};
+    for (const key of Object.keys(a)) setPlainProp(newObj, key, a[key]);
+    for (const key of Object.keys(b)) {
+      if (Object.hasOwn(a, key)) {
+        const sharedValue = mergeIntersectionValues(a[key], b[key]);
+        if (!sharedValue.valid) {
+          return { valid: false, mergeErrorPath: [key, ...sharedValue.mergeErrorPath] };
+        }
+        setPlainProp(newObj, key, sharedValue.data);
+      } else {
+        setPlainProp(newObj, key, b[key]);
+      }
+    }
+    return { valid: true, data: newObj };
+  }
+  if (Array.isArray(a) && Array.isArray(b)) {
+    if (a.length !== b.length) return { valid: false, mergeErrorPath: [] };
+    const newArray = new Array<unknown>(a.length);
+    for (let index = 0; index < a.length; index++) {
+      const sharedValue = mergeIntersectionValues(a[index], b[index]);
+      if (!sharedValue.valid) {
+        return { valid: false, mergeErrorPath: [index, ...sharedValue.mergeErrorPath] };
+      }
+      newArray[index] = sharedValue.data;
+    }
+    return { valid: true, data: newArray };
+  }
+  return { valid: false, mergeErrorPath: [] };
+}
+
+function validateUnionOptions(
+  schema: z.ZodUnion | z.ZodDiscriminatedUnion,
+  input: unknown,
+  path: PropertyKey[],
+  inArray: boolean,
+): ParseOutcome {
+  if (schema.options.length === 1) {
+    const single = validateSinglePass(schema.options[0]!, input, path, inArray);
+    return single.ok ? runSchemaChecks(schema, single.value, path, inArray) : single;
+  }
+  let firstArrayFailure: ParseOutcome | undefined;
+  for (let i = 0; i < schema.options.length; i++) {
+    // Pass false for the nested array flag so an outer array does not cause an option's
+    // scalar/strict failure to overshadow a later option's deep nested-array error.
+    const outcome = validateSinglePass(schema.options[i]!, input, path, false);
+    if (outcome.ok) return runSchemaChecks(schema, outcome.value, path, inArray);
+    if (!firstArrayFailure && outcome.insideArray) firstArrayFailure = outcome;
+  }
+  if (firstArrayFailure) return firstArrayFailure;
+  return {
+    ok: false,
+    issues: [
+      {
+        code: "invalid_union",
+        path: [...path],
+        message: "Invalid union",
+        errors: [],
+      } as unknown as z.ZodIssue,
+    ],
+    insideArray: inArray,
+  };
 }
 
 function validateSinglePass(
@@ -295,24 +499,152 @@ function validateSinglePass(
     return { ok: false, issues: prefixIssues(path, result.error.issues), insideArray: inArray };
   }
   if (schema instanceof z.ZodOptional) {
-    if (input === undefined) return { ok: true, value: undefined };
-    return validateSinglePass(schema.unwrap(), input, path, inArray);
+    if (input === undefined) return runSchemaChecks(schema, undefined, path, inArray);
+    const inner = validateSinglePass(schema.unwrap() as z.core.$ZodType, input, path, inArray);
+    return inner.ok ? runSchemaChecks(schema, inner.value, path, inArray) : inner;
   }
   if (schema instanceof z.ZodNullable) {
-    if (input === null) return { ok: true, value: null };
-    return validateSinglePass(schema.unwrap(), input, path, inArray);
+    if (input === null) return runSchemaChecks(schema, null, path, inArray);
+    const inner = validateSinglePass(schema.unwrap() as z.core.$ZodType, input, path, inArray);
+    return inner.ok ? runSchemaChecks(schema, inner.value, path, inArray) : inner;
+  }
+  if (schema instanceof z.ZodDefault || schema instanceof z.ZodPrefault || schema instanceof z.ZodNonOptional) {
+    if (input === undefined) {
+      const result = z.safeParse(schema, undefined);
+      if (result.success) return { ok: true, value: result.data };
+      return { ok: false, issues: prefixIssues(path, result.error.issues), insideArray: inArray };
+    }
+    const inner = validateSinglePass(schema.unwrap() as z.core.$ZodType, input, path, inArray);
+    return inner.ok ? runSchemaChecks(schema, inner.value, path, inArray) : inner;
+  }
+  if (schema instanceof z.ZodReadonly) {
+    const inner = validateSinglePass(schema.unwrap() as z.core.$ZodType, input, path, inArray);
+    if (!inner.ok) return inner;
+    const frozen =
+      inner.value !== null && typeof inner.value === "object"
+        ? Object.freeze(inner.value)
+        : inner.value;
+    return runSchemaChecks(schema, frozen, path, inArray);
+  }
+  if (schema instanceof z.ZodCatch) {
+    const inner = validateSinglePass(schema.unwrap() as z.core.$ZodType, input, path, inArray);
+    if (inner.ok) {
+      const checked = runSchemaChecks(schema, inner.value, path, inArray);
+      if (checked.ok) return checked;
+    }
+    const result = z.safeParse(schema, input);
+    if (result.success) return { ok: true, value: result.data };
+    return { ok: false, issues: prefixIssues(path, result.error.issues), insideArray: inArray };
+  }
+  if (schema instanceof z.ZodPipe) {
+    const def = schema._zod.def as unknown as { in: z.core.$ZodType; out: z.core.$ZodType };
+    const first = validateSinglePass(def.in, input, path, inArray);
+    if (!first.ok) return first;
+    const second = validateSinglePass(def.out, first.value, path, inArray);
+    return second.ok ? runSchemaChecks(schema, second.value, path, inArray) : second;
+  }
+  if (schema instanceof z.ZodLazy) {
+    const inner = validateSinglePass(schema.unwrap() as z.core.$ZodType, input, path, inArray);
+    return inner.ok ? runSchemaChecks(schema, inner.value, path, inArray) : inner;
+  }
+  if (schema instanceof z.ZodIntersection) {
+    const def = schema._zod.def as unknown as { left: z.core.$ZodType; right: z.core.$ZodType };
+    const left = validateSinglePass(def.left, input, path, inArray);
+    if (!left.ok) return left;
+    const right = validateSinglePass(def.right, input, path, inArray);
+    if (!right.ok) return right;
+    const merged = mergeIntersectionValues(left.value, right.value);
+    if (!merged.valid) {
+      throw new Error(
+        `Unmergable intersection. Error path: ${JSON.stringify(merged.mergeErrorPath)}`,
+      );
+    }
+    return runSchemaChecks(schema, merged.data, path, inArray);
+  }
+  if (schema instanceof z.ZodTuple) {
+    if (!Array.isArray(input)) {
+      return {
+        ok: false,
+        issues: [
+          {
+            code: "invalid_type",
+            expected: "tuple",
+            path: [...path],
+            message: "Expected tuple",
+          } as unknown as z.ZodIssue,
+        ],
+        insideArray: inArray,
+      };
+    }
+    const def = schema._zod.def as unknown as {
+      items: readonly z.core.$ZodType[];
+      rest?: z.core.$ZodType | null;
+    };
+    const items = def.items;
+    let optStart = items.length;
+    for (let i = items.length - 1; i >= 0; i--) {
+      if ((items[i] as { _zod?: { optin?: string } })?._zod?.optin !== "optional") break;
+      optStart = i;
+    }
+    if (!def.rest) {
+      const tooBig = input.length > items.length;
+      const tooSmall = input.length < optStart;
+      if (tooBig || tooSmall) {
+        return {
+          ok: false,
+          issues: [
+            {
+              code: tooBig ? "too_big" : "too_small",
+              origin: "array",
+              ...(tooBig ? { maximum: items.length } : { minimum: items.length }),
+              path: [...path],
+              message: "Invalid tuple length",
+            } as unknown as z.ZodIssue,
+          ],
+          insideArray: inArray,
+        };
+      }
+    }
+    const out: unknown[] = [];
+    for (let i = 0; i < items.length; i++) {
+      if (i >= input.length && i >= optStart) continue;
+      path.push(i);
+      const outcome = validateSinglePass(items[i]!, input[i], path, true);
+      path.pop();
+      if (!outcome.ok) return outcome;
+      out[i] = outcome.value;
+    }
+    if (def.rest) {
+      for (let i = items.length; i < input.length; i++) {
+        path.push(i);
+        const outcome = validateSinglePass(def.rest, input[i], path, true);
+        path.pop();
+        if (!outcome.ok) return outcome;
+        out[i] = outcome.value;
+      }
+    }
+    return runSchemaChecks(schema, out, path, inArray);
   }
   if (schema instanceof z.ZodDiscriminatedUnion) {
     const data = object(input);
     if (!data) {
       return {
         ok: false,
-        issues: [{ code: "invalid_type", expected: "object", path: [...path], message: "Invalid input" } as z.ZodIssue],
+        issues: [
+          {
+            code: "invalid_type",
+            expected: "object",
+            path: [...path],
+            message: "Invalid input",
+          } as z.ZodIssue,
+        ],
         insideArray: inArray,
       };
     }
     const dispatch = getDiscriminatedDispatch(schema);
-    const discValue = data[dispatch.discriminator];
+    const discValue = Object.hasOwn(data, dispatch.discriminator)
+      ? data[dispatch.discriminator]
+      : undefined;
     let matched = dispatch.map.get(discValue);
     if (!matched && dispatch.fallback.length) {
       for (let i = 0; i < dispatch.fallback.length; i++) {
@@ -327,51 +659,47 @@ function validateSinglePass(
       }
     }
     if (!matched) {
+      if (dispatch.unionFallback) return validateUnionOptions(schema, input, path, inArray);
       return {
         ok: false,
-        issues: [{ code: "invalid_union", path: [...path], message: "Invalid union", errors: [] } as unknown as z.ZodIssue],
+        issues: [
+          {
+            code: "invalid_union",
+            path: [...path, dispatch.discriminator],
+            message: "Invalid union",
+            errors: [],
+          } as unknown as z.ZodIssue,
+        ],
         insideArray: inArray,
       };
     }
-    return validateSinglePass(matched, input, path, inArray);
+    const outcome = validateSinglePass(matched, input, path, inArray);
+    return outcome.ok ? runSchemaChecks(schema, outcome.value, path, inArray) : outcome;
   }
   if (schema instanceof z.ZodUnion) {
-    let firstArrayFailure: ParseOutcome | undefined;
-    let firstFailure: ParseOutcome | undefined;
-    for (let i = 0; i < schema.options.length; i++) {
-      const outcome = validateSinglePass(schema.options[i]!, input, path, inArray);
-      if (outcome.ok) return outcome;
-      if (!firstFailure) firstFailure = outcome;
-      if (!firstArrayFailure && outcome.insideArray) firstArrayFailure = outcome;
-    }
-    if (firstArrayFailure) return firstArrayFailure;
-    return (
-      firstFailure ?? {
-        ok: false,
-        issues: [{ code: "invalid_union", path: [...path], message: "Invalid union", errors: [] } as unknown as z.ZodIssue],
-        insideArray: inArray,
-      }
-    );
+    return validateUnionOptions(schema, input, path, inArray);
   }
   if (schema instanceof z.ZodObject) {
     const meta = getObjectMeta(schema);
-    if (meta.hasChecks) {
-      const result = z.safeParse(schema, input);
-      if (result.success) return { ok: true, value: result.data };
-      return { ok: false, issues: prefixIssues(path, result.error.issues), insideArray: inArray };
-    }
     const data = object(input);
     if (!data) {
       return {
         ok: false,
-        issues: [{ code: "invalid_type", expected: "object", path: [...path], message: "Invalid input" } as z.ZodIssue],
+        issues: [
+          {
+            code: "invalid_type",
+            expected: "object",
+            path: [...path],
+            message: "Invalid input",
+          } as z.ZodIssue,
+        ],
         insideArray: inArray,
       };
     }
     if (meta.strict) {
       let unknownKeys: string[] | undefined;
-      for (const key in data) {
-        if (Object.hasOwn(data, key) && !meta.knownKeys.has(key)) {
+      for (const key of Object.keys(data)) {
+        if (!meta.knownKeys.has(key)) {
           (unknownKeys ??= []).push(key);
         }
       }
@@ -396,39 +724,79 @@ function validateSinglePass(
     // Validate non-array fields first so non-matching union variants reject before touching arrays.
     for (let i = 0; i < meta.scalarIndices.length; i++) {
       const idx = meta.scalarIndices[i]!;
-      const [key, child, optional] = entries[idx]!;
-      const val = data[key];
-      if (val === undefined && optional) continue;
+      const [key, child, skipWhenAbsent] = entries[idx]!;
+      const hasKey = Object.hasOwn(data, key);
+      if (!hasKey && skipWhenAbsent) continue;
+      const val = hasKey ? data[key] : undefined;
       path.push(key);
       const outcome = validateSinglePass(child, val, path, inArray);
       path.pop();
       if (!outcome.ok) return outcome;
-      values[idx] = outcome.value;
-      present[idx] = 1;
+      if (outcome.value !== undefined || hasKey) {
+        values[idx] = outcome.value;
+        present[idx] = 1;
+      }
+    }
+    let catchallEntries: [string, unknown][] | undefined;
+    if (meta.catchall && !meta.catchallHasArrays) {
+      for (const key of Object.keys(data)) {
+        if (meta.knownKeys.has(key)) continue;
+        path.push(key);
+        const outcome = validateSinglePass(meta.catchall, data[key], path, inArray);
+        path.pop();
+        if (!outcome.ok) return outcome;
+        if (key !== "__proto__") (catchallEntries ??= []).push([key, outcome.value]);
+      }
     }
     for (let i = 0; i < meta.arrayIndices.length; i++) {
       const idx = meta.arrayIndices[i]!;
-      const [key, child, optional] = entries[idx]!;
-      const val = data[key];
-      if (val === undefined && optional) continue;
+      const [key, child, skipWhenAbsent] = entries[idx]!;
+      const hasKey = Object.hasOwn(data, key);
+      if (!hasKey && skipWhenAbsent) continue;
+      const val = hasKey ? data[key] : undefined;
       path.push(key);
       const outcome = validateSinglePass(child, val, path, inArray);
       path.pop();
       if (!outcome.ok) return outcome;
-      values[idx] = outcome.value;
-      present[idx] = 1;
+      if (outcome.value !== undefined || hasKey) {
+        values[idx] = outcome.value;
+        present[idx] = 1;
+      }
+    }
+    if (meta.catchall && meta.catchallHasArrays) {
+      for (const key of Object.keys(data)) {
+        if (meta.knownKeys.has(key)) continue;
+        path.push(key);
+        const outcome = validateSinglePass(meta.catchall, data[key], path, inArray);
+        path.pop();
+        if (!outcome.ok) return outcome;
+        if (key !== "__proto__") (catchallEntries ??= []).push([key, outcome.value]);
+      }
     }
     const out: Record<string, unknown> = {};
     for (let i = 0; i < entries.length; i++) {
-      if (present[i]) out[entries[i]![0]] = values[i];
+      if (present[i]) setPlainProp(out, entries[i]![0], values[i]);
     }
-    return { ok: true, value: out };
+    if (catchallEntries) {
+      for (let i = 0; i < catchallEntries.length; i++) {
+        const [key, value] = catchallEntries[i]!;
+        setPlainProp(out, key, value);
+      }
+    }
+    return meta.hasChecks ? runSchemaChecks(schema, out, path, inArray) : { ok: true, value: out };
   }
   if (schema instanceof z.ZodArray) {
     if (!Array.isArray(input)) {
       return {
         ok: false,
-        issues: [{ code: "invalid_type", expected: "array", path: [...path], message: "Expected array" } as z.ZodIssue],
+        issues: [
+          {
+            code: "invalid_type",
+            expected: "array",
+            path: [...path],
+            message: "Expected array",
+          } as z.ZodIssue,
+        ],
         insideArray: inArray,
       };
     }
@@ -485,39 +853,90 @@ function validateSinglePass(
       if (!outcome.ok) return outcome;
       out[index] = outcome.value;
     }
-    if (bounds.hasOtherChecks) {
-      const checked = z.safeParse(schema, out);
-      if (!checked.success)
-        return { ok: false, issues: prefixIssues(path, checked.error.issues), insideArray: true };
-      return { ok: true, value: checked.data };
-    }
-    return { ok: true, value: out };
+    return bounds.otherChecks.length
+      ? runCheckList(bounds.otherChecks, out, path, inArray)
+      : { ok: true, value: out };
   }
   if (schema instanceof z.ZodRecord) {
-    const data = object(input);
-    if (!data) {
+    if (!isPlainRecordValue(input)) {
       return {
         ok: false,
-        issues: [{ code: "invalid_type", expected: "record", path: [...path], message: "Expected record" } as z.ZodIssue],
+        issues: [
+          {
+            code: "invalid_type",
+            expected: "record",
+            path: [...path],
+            message: "Expected record",
+          } as z.ZodIssue,
+        ],
         insideArray: inArray,
       };
     }
     const out: Record<string, unknown> = {};
-    for (const [key, val] of Object.entries(data)) {
+    const keyValues = (schema.keyType as unknown as { _zod?: { values?: ReadonlySet<PropertyKey> } })
+      ?._zod?.values;
+    if (keyValues) {
+      const recordInput = input as Record<PropertyKey, unknown>;
+      for (const key of keyValues) {
+        if (typeof key !== "string" && typeof key !== "number" && typeof key !== "symbol") continue;
+        const hasKey = Object.hasOwn(input, key);
+        const val = hasKey ? recordInput[key] : undefined;
+        path.push(key);
+        const outcome = validateSinglePass(schema.valueType as z.core.$ZodType, val, path, inArray);
+        path.pop();
+        if (!outcome.ok) return outcome;
+        setPlainProp(out, key, outcome.value);
+      }
+      let unrecognized: string[] | undefined;
+      for (const key of Object.keys(input)) {
+        if (!keyValues.has(key)) (unrecognized ??= []).push(key);
+      }
+      if (unrecognized) {
+        return {
+          ok: false,
+          issues: [
+            {
+              code: "unrecognized_keys",
+              keys: unrecognized,
+              path: [...path],
+              message: "Unrecognized keys",
+            } as z.ZodIssue,
+          ],
+          insideArray: inArray,
+        };
+      }
+      return runSchemaChecks(schema, out, path, inArray);
+    }
+    for (const key of Object.keys(input)) {
+      if (key === "__proto__") continue;
       const keyResult = z.safeParse(schema.keyType as z.core.$ZodType, key);
       if (!keyResult.success) {
-        path.push(key);
-        const issues = prefixIssues(path, keyResult.error.issues);
-        path.pop();
-        return { ok: false, issues, insideArray: inArray };
+        return {
+          ok: false,
+          issues: [
+            {
+              code: "invalid_key",
+              origin: "record",
+              path: [...path, key],
+              issues: keyResult.error.issues,
+              message: "Invalid key",
+            } as unknown as z.ZodIssue,
+          ],
+          insideArray: inArray,
+        };
       }
       path.push(key);
-      const outcome = validateSinglePass(schema.valueType as z.core.$ZodType, val, path, inArray);
+      const outcome = validateSinglePass(
+        schema.valueType as z.core.$ZodType,
+        input[key],
+        path,
+        inArray,
+      );
       path.pop();
       if (!outcome.ok) return outcome;
-      out[keyResult.data as string] = outcome.value;
+      setPlainProp(out, keyResult.data as PropertyKey, outcome.value);
     }
-    return { ok: true, value: out };
+    return runSchemaChecks(schema, out, path, inArray);
   }
   const result = z.safeParse(schema, input);
   if (result.success) return { ok: true, value: result.data };

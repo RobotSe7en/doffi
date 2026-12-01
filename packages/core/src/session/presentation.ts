@@ -4,7 +4,7 @@ import type { ContentDocumentMetadata } from "../contracts/document.js";
 import type { DocumentState } from "../document/state.js";
 import type { ParsedHtml } from "../document/html.js";
 import type { DocumentEdit } from "../document/edit.js";
-import { invalid } from "../document/validation.js";
+import { invalid, isDeeplyFrozen } from "../document/validation.js";
 import { presentationStyleImpact } from "./presentation-style-impact.js";
 
 export function guardPresentationContent(base: DocumentState, op: DocumentContentOperation): void {
@@ -109,7 +109,8 @@ function getDeckSummary(
   const { snapshot, html } = state;
   const p = snapshot.metadata.presentation;
   if (!p) return undefined;
-  const cachedList = deckSummaryCache.get(html);
+  const cacheable = isDeeplyFrozen(snapshot.metadata) && isDeeplyFrozen(snapshot.styles);
+  const cachedList = cacheable ? deckSummaryCache.get(html) : undefined;
   if (cachedList) {
     for (let i = 0; i < cachedList.length; i++) {
       const entry = cachedList[i]!;
@@ -322,7 +323,7 @@ function getDeckSummary(
     });
   }
   const summary: DeckSummary = { shared, slides, cssImpact };
-  if (Object.isFrozen(snapshot.metadata) && Object.isFrozen(snapshot.styles)) {
+  if (cacheable) {
     const entry: CachedDeckEntry = {
       metadata: snapshot.metadata,
       styles: snapshot.styles,

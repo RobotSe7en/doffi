@@ -1,5 +1,6 @@
 import { generate, ident, parse, walk } from "css-tree";
 import type { ContextStyle } from "../contracts/interaction.js";
+import { isDeeplyFrozen } from "../document/validation.js";
 import type { DeepReadonly } from "../runtime.js";
 
 interface SelectorUse {
@@ -141,8 +142,11 @@ function matchesRule(
 export function presentationStyleImpact(
   styles: readonly DeepReadonly<ContextStyle>[],
 ): (classes: ReadonlySet<string>, ids: ReadonlySet<string>) => string {
-  const cached = arrayImpactCache.get(styles);
-  if (cached) return cached;
+  const freezeChecked = isDeeplyFrozen(styles);
+  if (freezeChecked) {
+    const cached = arrayImpactCache.get(styles);
+    if (cached) return cached;
+  }
   const compiled = compileImpact(styles);
   const { rules, alwaysIndices, byClass, byId } = compiled;
   const fn = (classes: ReadonlySet<string>, ids: ReadonlySet<string>): string => {
@@ -170,6 +174,6 @@ export function presentationStyleImpact(
     for (let i = 0; i < ordered.length; i++) out += rules[ordered[i]!]!.css;
     return out;
   };
-  arrayImpactCache.set(styles, fn);
+  if (freezeChecked) arrayImpactCache.set(styles, fn);
   return fn;
 }

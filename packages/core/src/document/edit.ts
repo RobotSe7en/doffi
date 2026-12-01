@@ -18,6 +18,7 @@ import {
 import { decodeText, encode, resolveReference } from "./package.js";
 import type { HtmlSourceDescriptor, ParsedHtml } from "./html.js";
 import type { DocumentPackage } from "../runtime.js";
+import { validateImageAsset } from "./assets.js";
 import { checkLimit } from "./validation.js";
 import { isTextBoundary, textPositions } from "./text.js";
 import { wordScriptRole } from "../word-script.js";
@@ -1547,10 +1548,12 @@ export class DocumentEdit {
       const walk = (node: Tree.Node): string => {
         if (node.nodeName === "#text" && "value" in node) return node.value;
         if (isElement(node)) {
-          if (node.tagName === "br") return "\n";
-          if (node.tagName === "img") return "\ufffc";
           let text = "";
-          for (let i = 0; i < node.childNodes.length; i++) text += walk(node.childNodes[i]!);
+          if (node.tagName === "br") text = "\n";
+          else if (node.tagName === "img") text = "\ufffc";
+          else {
+            for (let i = 0; i < node.childNodes.length; i++) text += walk(node.childNodes[i]!);
+          }
           const id = attr(node, "data-node-id");
           if (id) {
             if (allowedOut) allowedOut.set(id, node);
@@ -1776,7 +1779,6 @@ export class DocumentEdit {
       fail("Operation targets must belong to the transaction's base snapshot.");
     const target = this.ensureIndex().get(operation.nodeId);
     if (!target) fail("An earlier operation removed the target node.");
-    let needsVerify = true;
     switch (operation.op) {
       case "replaceText":
         this.replaceText(target, operation);
@@ -1796,7 +1798,6 @@ export class DocumentEdit {
         checkLimit(style.length, this.limits.maxFileBytes);
         this.invalidateHtml();
         setAttribute(target, "style", style);
-        needsVerify = false;
         break;
       }
       case "replaceAsset": {
@@ -1809,6 +1810,7 @@ export class DocumentEdit {
             "AssetUnavailable",
             "The replacement asset is not declared and available in this session.",
           );
+        validateImageAsset(asset);
         const directory = this.state.snapshot.manifest.entrypoint.split("/").slice(0, -1);
         const parts = operation.assetPath.split("/");
         while (directory.length && directory[0] === parts[0]) {
@@ -1820,7 +1822,6 @@ export class DocumentEdit {
           fail("The image path cannot be resolved.");
         this.invalidateHtml();
         setAttribute(target, "src", relative);
-        needsVerify = false;
         break;
       }
       case "removeNode": {
@@ -1914,7 +1915,7 @@ export class DocumentEdit {
         break;
       }
     }
-    if (needsVerify) this.verifyHtml();
+    this.verifyHtml();
   }
 
   private verifyHtml(): void {
