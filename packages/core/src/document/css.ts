@@ -129,7 +129,7 @@ const parseBoundedCss = (() => {
 
 const validPropertyCache = new Map<string, boolean>();
 
-export function isValidCssPropertyValue(
+function checkCssPropertyValue(
   property: string,
   value: string,
   valueNode?: Declaration["value"],
@@ -142,6 +142,10 @@ export function isValidCssPropertyValue(
   if (validPropertyCache.size >= 8192) validPropertyCache.clear();
   validPropertyCache.set(key, ok);
   return ok;
+}
+
+export function isValidCssPropertyValue(property: string, value: string): boolean {
+  return checkCssPropertyValue(property, value);
 }
 
 function validateDeclaration(node: Declaration): void {
@@ -174,7 +178,7 @@ function validateDeclaration(node: Declaration): void {
   if (
     !property.startsWith("--") &&
     !hasVariable &&
-    !isValidCssPropertyValue(property, generate(node.value), node.value)
+    !checkCssPropertyValue(property, generate(node.value), node.value)
   ) {
     invalid("A CSS declaration value does not match its property.");
   }

@@ -768,13 +768,13 @@ describe("editor performance and correctness optimizations", () => {
 
   test("buildWordTableGrid and locateWordCellGrid resolve rowspan and colspan offsets", () => {
     const nodes = new Map<string, ReturnType<ContentDocumentModel["getNode"]>>([
-      ["tbl", { nodeId: "tbl", parentNodeId: "doc", tagName: "table", attributes: {}, styles: {}, text: "", childNodeIds: ["tbody"] }],
-      ["tbody", { nodeId: "tbody", parentNodeId: "tbl", tagName: "tbody", attributes: {}, styles: {}, text: "", childNodeIds: ["r0", "r1"] }],
-      ["r0", { nodeId: "r0", parentNodeId: "tbody", tagName: "tr", attributes: {}, styles: {}, text: "", childNodeIds: ["c00", "c01"] }],
-      ["r1", { nodeId: "r1", parentNodeId: "tbody", tagName: "tr", attributes: {}, styles: {}, text: "", childNodeIds: ["c11"] }],
-      ["c00", { nodeId: "c00", parentNodeId: "r0", tagName: "td", attributes: { rowspan: "2" }, styles: {}, text: "", childNodeIds: [] }],
-      ["c01", { nodeId: "c01", parentNodeId: "r0", tagName: "td", attributes: { colspan: "2" }, styles: {}, text: "", childNodeIds: [] }],
-      ["c11", { nodeId: "c11", parentNodeId: "r1", tagName: "td", attributes: {}, styles: {}, text: "", childNodeIds: [] }],
+      ["tbl", { nodeId: "tbl", parentNodeId: "doc", tagName: "table", attributes: {}, text: "", html: "", childNodeIds: ["tbody"] }],
+      ["tbody", { nodeId: "tbody", parentNodeId: "tbl", tagName: "tbody", attributes: {}, text: "", html: "", childNodeIds: ["r0", "r1"] }],
+      ["r0", { nodeId: "r0", parentNodeId: "tbody", tagName: "tr", attributes: {}, text: "", html: "", childNodeIds: ["c00", "c01"] }],
+      ["r1", { nodeId: "r1", parentNodeId: "tbody", tagName: "tr", attributes: {}, text: "", html: "", childNodeIds: ["c11"] }],
+      ["c00", { nodeId: "c00", parentNodeId: "r0", tagName: "td", attributes: { rowspan: "2" }, text: "", html: "", childNodeIds: [] }],
+      ["c01", { nodeId: "c01", parentNodeId: "r0", tagName: "td", attributes: { colspan: "2" }, text: "", html: "", childNodeIds: [] }],
+      ["c11", { nodeId: "c11", parentNodeId: "r1", tagName: "td", attributes: {}, text: "", html: "", childNodeIds: [] }],
     ]);
     const stubModel: Pick<ContentDocumentModel, "getNode"> = {
       getNode: (id) => nodes.get(id),
@@ -798,7 +798,7 @@ describe("editor performance and correctness optimizations", () => {
     });
     const session = createDocumentSession(model);
     const snap0 = session.snapshot();
-    const pId = snap0.metadata.sections[0]!.rootNodeId;
+    const pId = snap0.metadata.sections![0]!.rootNodeId;
     const pNode = session.getNode(pId);
     const firstParaId = pNode?.childNodeIds[0] ?? pId;
     const repeated = Array.from({ length: 240 }, () => "needle").join(" ");
@@ -846,7 +846,7 @@ describe("editor performance and correctness optimizations", () => {
       });
 
       panel.open("find");
-      const queryInput = shadow.querySelector<FakeElement>('[aria-label="查找内容"]')!;
+      const queryInput = shadow.querySelector('[aria-label="查找内容"]')! as unknown as FakeElement;
       queryInput.value = "nee";
       queryInput.dispatchEvent("input");
       queryInput.value = "need";

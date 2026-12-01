@@ -13,7 +13,7 @@ import type {
 } from "../runtime.js";
 import { DocumentError } from "../errors.js";
 import { checkLimit, freeze, isDeeplyFrozen, readLimits } from "../document/validation.js";
-import { samePlainValue } from "../internal/plain.js";
+import { readonlyMap, samePlainValue } from "../internal/plain.js";
 import { parseContract } from "../schema-registry.js";
 import { checkTransactionSize, sessionLimits } from "./limits.js";
 import { invertWorkbookMapping } from "../workbook/range-mapping.js";
@@ -75,6 +75,7 @@ export function createSessionLifecycle<State, Model extends DocumentModel>(
     before: State;
     after: State;
     mapping: ChangeMapping;
+    diff: SessionDiff;
   }
   let current: State | undefined = initial,
     undo: Entry[] = [],
@@ -188,6 +189,30 @@ export function createSessionLifecycle<State, Model extends DocumentModel>(
     if (value >= Number.MAX_SAFE_INTEGER)
       throw new DocumentError("ResourceLimitExceeded", "The document revision is exhausted.");
     return value + 1;
+  }
+  function reverseDiff(diff: SessionDiff, mapping: ChangeMapping): SessionDiff {
+    const changes = diff.changes.map((item) => ({
+      nodeId: item.nodeId,
+      kind: (item.kind === "added"
+        ? "removed"
+        : item.kind === "removed"
+          ? "added"
+          : "modified") as "added" | "removed" | "modified",
+    }));
+    const nodes = new Map<string, string | null>();
+    for (let i = 0; i < changes.length; i++) {
+      const item = changes[i]!;
+      if (item.kind !== "added") nodes.set(item.nodeId, item.kind === "removed" ? null : item.nodeId);
+    }
+    return freeze({
+      changes,
+      affectedNodeIds: diff.affectedNodeIds,
+      changedAnnotationIds: diff.changedAnnotationIds,
+      mapping: Object.freeze({ ...mapping, nodes: readonlyMap(nodes) }),
+      ...(diff.affectedSlideIds ? { affectedSlideIds: diff.affectedSlideIds } : {}),
+      ...(diff.affectedSheetIds ? { affectedSheetIds: diff.affectedSheetIds } : {}),
+      ...(diff.changedRanges ? { changedRanges: diff.changedRanges } : {}),
+    });
   }
   function diffForCommit(before: State, after: State, preparedDiff: SessionDiff): SessionDiff {
     const prevAnns = adapter.model(before).snapshot().annotations;
@@ -438,7 +463,10 @@ export function createSessionLifecycle<State, Model extends DocumentModel>(
           return empty();
         }
         const next = adapter.rebase(prepared, revision()),
-          entries = [...undo, { before: base, after: next, mapping: candidate.mapping }];
+          entries = [
+            ...undo,
+            { before: base, after: next, mapping: candidate.mapping, diff: activeEntry.diff },
+          ];
         checkLimit(entries.length, budgets.maxHistorySteps);
         checkLimit(adapter.retained(historyStates(entries)), budgets.maxHistoryBytes);
         record.consumed = true;
@@ -485,7 +513,7 @@ export function createSessionLifecycle<State, Model extends DocumentModel>(
         };
         undo = undo.slice(0, -1);
         redo = [...redo, entry];
-        return publish(next, mapping);
+        return publish(next, mapping, reverseDiff(entry.diff, mapping));
       }),
     redo: () =>
       execute(() => {
@@ -494,7 +522,7 @@ export function createSessionLifecycle<State, Model extends DocumentModel>(
         const next = adapter.rebase(entry.after, revision());
         redo = redo.slice(0, -1);
         undo = [...undo, entry];
-        return publish(next, entry.mapping);
+        return publish(next, entry.mapping, entry.diff);
       }),
     history: () => {
       state();

@@ -224,13 +224,19 @@ export function createDocumentSession(
     options,
   );
   const { state, execute, prepareTransaction } = boundary;
-  let activeState = initial;
+  const WARM_HISTORY_TREES = 24;
+  const warmTrees = new Set<ParsedHtml>([baseHtmlStructure(initial.html)]);
   boundary.lifecycle.subscribe((event) => {
     if (event.type !== "documentChanged") return;
-    const next = state();
-    const prevBase = baseHtmlStructure(activeState.html);
-    if (prevBase !== baseHtmlStructure(next.html)) prevBase.releaseTree?.();
-    activeState = next;
+    const currentBase = baseHtmlStructure(state().html);
+    warmTrees.delete(currentBase);
+    warmTrees.add(currentBase);
+    while (warmTrees.size > WARM_HISTORY_TREES) {
+      const evicted = warmTrees.values().next().value;
+      if (!evicted) break;
+      warmTrees.delete(evicted);
+      evicted.releaseTree?.();
+    }
   });
   function applyAnnotation(
     operation: AnnotationOperation,
@@ -888,6 +894,19 @@ export function createDocumentSession(
       copyContentAsset(state().files, state().snapshot.manifest.assets, path, maxBytes),
     serialize: () => contentModel(state()).serialize(),
     ...boundary.lifecycle,
+    clearHistory: () => {
+      boundary.lifecycle.clearHistory();
+      const activeBase = baseHtmlStructure(state().html);
+      for (const tree of warmTrees) {
+        if (tree !== activeBase) tree.releaseTree?.();
+      }
+      warmTrees.clear();
+      warmTrees.add(activeBase);
+    },
+    dispose: () => {
+      boundary.lifecycle.dispose();
+      warmTrees.clear();
+    },
     buildInteractionRequest: buildRequest,
     prepareProposal: prepareProposalRequest,
   });
