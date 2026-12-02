@@ -364,7 +364,7 @@ export function mountPreview(
       "InvalidOperation",
       "Definition surfaces are available only for presentations.",
     );
-  const limits = renderLimits({ maxPages: 512, maxNodes: 128_000, ...options.limits }),
+  const limits = renderLimits({ maxPages: 1024, maxNodes: 300_000, ...options.limits }),
     hostDocument = container.ownerDocument;
   let prepared = prepareDocument(input, undefined, Boolean(options.draft)),
     model = prepared.model;
@@ -591,7 +591,8 @@ export function mountPreview(
       pages = pagination.measure();
       // Diagnostics need every story's exact fields and floating-object sizes.
       // Compose all pages through the same pass before detaching distant chrome.
-      pagination.materializeAll();
+      // Only floating stories require eager geometry; ordinary stories stay virtualized.
+      if (pagination.hasStoryFloats) pagination.materializeAll();
       pages = notes?.measure(pages) ?? pages;
       placeFloats(pages, source.root);
       centeredWrap?.measure(pages, source.root);
@@ -793,7 +794,11 @@ export function mountPreview(
       pagination?.contentBottom(index),
     );
     if ((options.layout ?? "pages") === "pages") {
-      pagination = paginate(frame, source, snapshot.metadata, limits, notes, runWidths, tabs);
+      pagination = paginate(frame, source, snapshot.metadata, limits, notes, runWidths, tabs, pages => {
+        fields?.repeat(pages);
+        if (tabs && fields)
+          for (const story of frame.querySelectorAll(".sdk-page-story")) tabs.measure(story);
+      });
       continuousPunctuation = undefined;
     } else
       continuousPunctuation = wordPunctuationLayout(
