@@ -105,6 +105,10 @@ class FakeElement {
     this.childNodes = [];
     this.append(...nodes);
   }
+  replaceWith(node: FakeElement): void {
+    this.parentElement!.insertBefore(node, this);
+    this.remove();
+  }
 }
 class FakeDocument {
   readonly body = new FakeElement("body", this);
@@ -157,7 +161,7 @@ const base = openDocument(createWordDocument({ documentId: "local-reconcile" }),
 function snapshot(inner: string): ContentDocumentSnapshot {
   return { ...base, html: `<article data-node-id="root"><section data-node-id="section">${inner}</section></article>` };
 }
-function harness(previous: ContentDocumentSnapshot) {
+function harness(previous: ContentDocumentSnapshot, tables = false) {
   const doc = new FakeDOMParser().parseFromString(previous.html);
   const root = doc.body.querySelector("article")!;
   const originals = new WeakMap<FakeElement, FakeElement>();
@@ -167,7 +171,9 @@ function harness(previous: ContentDocumentSnapshot) {
   });
   const composeParagraph = vi.fn((block: HTMLElement) => {
     expect((block as unknown as FakeElement).isConnected).toBe(true);
-  }), scheduleReflow = vi.fn(), refresh = vi.fn();
+  }), composeTable = vi.fn((table: HTMLTableElement) => {
+    expect((table as unknown as FakeElement).isConnected).toBe(true);
+  }), beforeHeight = vi.fn(() => 20), scheduleReflow = vi.fn(), refresh = vi.fn();
   let rendered = previous;
   const context = (next: ContentDocumentSnapshot): LocalReconcileContext => ({
     root: asElement(root), frame: doc as unknown as Document, model: modelFor(next), previous: rendered, next,
@@ -177,10 +183,10 @@ function harness(previous: ContentDocumentSnapshot) {
       ignored: node => Boolean((node as unknown as FakeChild).parentElement?.closest(".sdk-number-marker")) ||
         (node instanceof FakeElement && node.matches(".sdk-number-marker,.sdk-page-gap")),
     },
-    selection: undefined, composeParagraph, beforeHeight: () => 20, scheduleReflow,
+    selection: undefined, composeParagraph, ...(tables ? { composeTable } : {}), beforeHeight, scheduleReflow,
   });
   return {
-    root, doc, capture, composeParagraph, scheduleReflow, refresh, context,
+    root, doc, capture, composeParagraph, composeTable, beforeHeight, scheduleReflow, refresh, context,
     update(next: ContentDocumentSnapshot, ids: readonly string[]) {
       const patched = tryLocalSubscriptionUpdate(context(next), ids);
       if (patched) rendered = next; else refresh();
@@ -344,8 +350,11 @@ describe("same-parent sibling reconciliation", () => {
       session.undo(); expect(h.ids()).toEqual([a, tail]);
       expect(h.root.querySelector(`[data-node-id="${a}"]`)!.textContent).toBe("AB");
       session.redo(); expect(h.ids()).toEqual([a, split, tail]);
-      commit(session, [{ op: "reconcileFragment", nodeId: sectionId,
-        html: p(a!, "AB") + p(tail!, "tail"), textEdits: [{ nodeId: a!, from: 1, to: 1, expectedText: "", text: "B" }] }]);
+      commit(session, [
+        { op: "removeNode", nodeId: split },
+        { op: "reconcileFragment", nodeId: a!, html: "AB",
+          textEdits: [{ nodeId: a!, from: 1, to: 1, expectedText: "", text: "B" }] },
+      ]);
       expect(h.ids()).toEqual([a, tail]);
       session.undo(); expect(h.ids()).toEqual([a, split, tail]);
       session.redo(); expect(h.ids()).toEqual([a, tail]);
@@ -440,5 +449,152 @@ describe("unsafe changes fall back before DOM mutation", () => {
     const h = harness(previous);
     expect(tryLocalSubscriptionUpdate(h.context(next), ["root", "s1", "s2", "c", "d"])).toBe(false);
     expect(h.capture).not.toHaveBeenCalled();
+  });
+});
+
+describe("local Word table reconciliation", () => {
+  function tableSession(insert = true) {
+    // Local table composition requires stable stylesheets; conditional table-style
+    // regeneration is a stylesheet change and deliberately takes the full path.
+    const files = new Map(createWordDocument({ documentId: "local-table" }));
+    const metadata = JSON.parse(new TextDecoder().decode(files.get("metadata.json")!)) as ContentDocumentSnapshot["metadata"];
+    metadata.word!.styles = metadata.word!.styles.filter(style => style.styleId !== "TableGrid");
+    files.set("metadata.json", new TextEncoder().encode(JSON.stringify(metadata)));
+    let session = createDocumentSession(openDocument(files, { kind: "document" }));
+    const sectionId = session.snapshot().metadata.sections![0]!.rootNodeId;
+    commit(session, [{ op: "reconcileFragment", nodeId: sectionId, html: "<p>before</p><p>after</p>", textEdits: [] }]);
+    const first = session.getNode(sectionId)!.childNodeIds[0]!;
+    if (insert) commit(session, [{ op: "insertWordTable", nodeId: first, position: "after", rows: 2, columns: 2 }]);
+    else {
+      // Pre-existing context classes let a native insertion satisfy the strict
+      // equal-styles contract, including its Undo/Redo snapshots.
+      const manifest = session.snapshot().manifest;
+      const candidate = session.prepare({ protocolVersion: 1, documentId: manifest.documentId, baseRevision: manifest.revision,
+        operations: [{ op: "insertWordTable", nodeId: first, position: "after", rows: 2, columns: 2 }] });
+      const seeded = new Map(session.serialize());
+      for (const sheet of candidate.preview.styles) seeded.set(sheet.path, new TextEncoder().encode(sheet.css));
+      session.discard(candidate); session.dispose();
+      session = createDocumentSession(openDocument(seeded, { kind: "document" }));
+    }
+    return { session, sectionId, first };
+  }
+
+  test("inserts a native table and applies Undo/Redo at the exact sibling position without refresh", () => {
+    const { session, first, sectionId } = tableSession(false), h = harness(session.snapshot(), true);
+    const section = h.root.querySelector("section")!, originalFirst = section.firstElementChild;
+    const gap = new FakeElement("div", h.doc); gap.setAttribute("class", "sdk-page-gap");
+    section.insertBefore(gap, section.children[1]!);
+    const unsubscribe = session.subscribe(event => {
+      if (event.type === "documentChanged") h.update(session.snapshot(), event.affectedNodeIds);
+    });
+    try {
+      commit(session, [{ op: "insertWordTable", nodeId: first, position: "after", rows: 2, columns: 2 }]);
+      const tableId = session.getNode(sectionId)!.childNodeIds[1]!;
+      const sourceIds = () => h.ids().filter(id => id !== undefined);
+      expect(sourceIds()).toEqual(session.getNode(sectionId)!.childNodeIds);
+      expect(h.root.querySelector("table")!.dataset.nodeId).toBe(tableId);
+      expect(h.doc.setBaseAndExtent).toHaveBeenCalled();
+      expect(section.firstElementChild).toBe(originalFirst);
+      session.undo();
+      expect(h.root.querySelector("table")).toBeNull();
+      expect(sourceIds()).toEqual(session.getNode(sectionId)!.childNodeIds);
+      session.redo();
+      expect(h.root.querySelector("table")!.dataset.nodeId).toBe(tableId);
+      expect(sourceIds()).toEqual(session.getNode(sectionId)!.childNodeIds);
+      expect(h.composeTable).toHaveBeenCalledTimes(2);
+      expect(h.capture).toHaveBeenCalledTimes(2);
+      expect(h.scheduleReflow.mock.calls.map(([, height]) => height)).toEqual([-1, -1, -1]);
+      expect(h.refresh).not.toHaveBeenCalled();
+    } finally { unsubscribe(); session.dispose(); }
+  });
+
+  test.each(["column", "row"])("composes and captures %s resize, preserving the measured height through Undo/Redo", axis => {
+    const { session, first } = tableSession(), h = harness(session.snapshot(), true);
+    const tableId = session.snapshot().metadata.word!.tables[0]!.nodeId;
+    const oldTable = h.root.querySelector("table")!, firstParagraph = h.root.querySelector(`[data-node-id="${first}"]`)!;
+    const point = { nodeId: first, path: [], offset: 2 };
+    h.beforeHeight.mockReturnValue(76);
+    const unsubscribe = session.subscribe(event => {
+      if (event.type !== "documentChanged") return;
+      const next = session.snapshot();
+      const patched = tryLocalSubscriptionUpdate({ ...h.context(next), previous: previousSnapshot,
+        selection: { anchor: point, focus: point } }, event.affectedNodeIds);
+      expect(patched).toBe(true);
+      previousSnapshot = next;
+    });
+    let previousSnapshot = session.snapshot();
+    try {
+      commit(session, [{ op: "editWordTable", nodeId: tableId, change: axis === "column"
+        ? { kind: "resize", grid: [180, 288] } : { kind: "resize", rowIndex: 0, rowHeight: 36 } }]);
+      const updated = h.root.querySelector("table")!;
+      expect(updated).not.toBe(oldTable);
+      expect(h.beforeHeight).toHaveBeenCalledWith(oldTable);
+      expect(h.scheduleReflow).toHaveBeenLastCalledWith(updated, 76);
+      expect(h.doc.setBaseAndExtent).toHaveBeenLastCalledWith(firstParagraph.firstChild, 2, firstParagraph.firstChild, 2);
+      session.undo(); session.redo();
+      expect(h.composeTable).toHaveBeenCalledTimes(3);
+      expect(h.capture).toHaveBeenCalledTimes(3);
+      expect(h.capture.mock.invocationCallOrder.every((order, i) => order > h.composeTable.mock.invocationCallOrder[i]!)).toBe(true);
+      expect(h.scheduleReflow.mock.calls.map(([, height]) => height)).toEqual([76, 76, 76]);
+      expect(h.refresh).not.toHaveBeenCalled();
+    } finally { unsubscribe(); session.dispose(); }
+  });
+
+  const simple = (attrs = "", contents = p("cell-p", "cell")) =>
+    `<table data-node-id="table" ${attrs}><tbody data-node-id="body"><tr data-node-id="row"><td data-node-id="cell">${contents}</td></tr></tbody></table>`;
+  test.each([
+    simple('style="--word-table-floating:1"'),
+    simple('class="word-table-floating"'),
+    simple().replace('<td ', '<td rowspan="2" '),
+    simple().replace('<td ', '<td data-word-v-merge="restart" '),
+    simple("", '<span data-word-field="f">field</span>'),
+    simple("", '<span style="--word-underline-style:wave">decorated</span>'),
+    simple("", '<table data-node-id="nested"></table>'),
+    simple("", '<span class="sdk-number-marker">1.</span>'),
+    simple("", '<td data-word-grid-gap="true"></td>'),
+  ])("rejects unsafe tables before mutation: %s", html => {
+    const h = harness(snapshot(html), true), before = h.root.outerHTML;
+    expect(h.update(snapshot(html.replace('data-node-id="table"', 'data-node-id="table" lang="en"')), ["root", "section", "table"])).toBe(false);
+    expect(h.root.outerHTML).toBe(before);
+    expect(h.composeTable).not.toHaveBeenCalled();
+    expect(h.capture).not.toHaveBeenCalled();
+  });
+
+  test("rejects table annotations and unrelated metadata, styles, section or paragraph edits", () => {
+    const previous = snapshot(p("before") + simple() + '<table data-node-id="other"></table>');
+    const next = snapshot(p("before") + simple('style="width:200pt"') + '<table data-node-id="other"></table>');
+    const annotation = { annotationId: "table-comment", documentId: base.manifest.documentId, baseRevision: 0,
+      status: "open" as const, instruction: "Review", anchor: { kind: "node" as const, nodeId: "table" } };
+    const h = harness({ ...previous, annotations: [annotation] }, true);
+    expect(h.update({ ...next, annotations: [annotation] }, ["table", "section", "root"])).toBe(false);
+    expect(h.capture).not.toHaveBeenCalled();
+    const cases = [
+      { ...next, metadata: { ...next.metadata, title: "changed" } },
+      { ...next, styles: [] },
+      { ...next, metadata: { ...next.metadata, word: { ...next.metadata.word!, tables: [{ nodeId: "other", grid: [100] }] } } },
+      { ...next, metadata: { ...next.metadata, word: { ...next.metadata.word!, tables: [{ nodeId: "table", grid: [100], continuationFormats: [{ row: 1, column: 0 }] }] } } },
+      { ...next, html: next.html.replace('<section ', '<section lang="en" ') },
+      { ...next, html: next.html.replace(p("before"), p("before", "changed")) },
+    ];
+    for (const [index, after] of cases.entries()) {
+      const fresh = harness(previous, true), before = fresh.root.outerHTML;
+      expect(fresh.update(after, ["table", "section", "root", ...(index === cases.length - 1 ? ["before"] : [])])).toBe(false);
+      expect(fresh.root.outerHTML).toBe(before);
+      expect(fresh.capture).not.toHaveBeenCalled();
+    }
+  });
+
+  test("keeps the full-refresh fallback when native TableGrid operations regenerate CSS", () => {
+    const session = createDocumentSession(openDocument(createWordDocument({ documentId: "table-style-change" }), { kind: "document" }));
+    const paragraphId = session.getNode(session.snapshot().metadata.sections![0]!.rootNodeId)!.childNodeIds[0]!;
+    const h = harness(session.snapshot(), true), before = session.snapshot();
+    commit(session, [{ op: "insertWordTable", nodeId: paragraphId, position: "after", rows: 2, columns: 2 }]);
+    const tableId = session.snapshot().metadata.word!.tables[0]!.nodeId;
+    expect(session.snapshot().styles).not.toEqual(before.styles);
+    expect(h.update(session.snapshot(), ["document-root", "main-story", "section-root-1", tableId])).toBe(false);
+    expect(h.root.querySelector("table")).toBeNull();
+    expect(h.refresh).toHaveBeenCalledOnce();
+    expect(h.composeTable).not.toHaveBeenCalled();
+    session.dispose();
   });
 });
