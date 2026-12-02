@@ -2196,6 +2196,7 @@ export function App() {
           <>
             <DocumentWorkbench
               session={session}
+              initialEditing={editing}
               wordWebFonts={wordWebFonts}
               appearance="workspace"
               annotationTrigger="command"
@@ -2211,7 +2212,6 @@ export function App() {
                 workbenchRef.current = view;
                 if (view) {
                   const captureId = docxCaptures.current.get(model), started = performance.now();
-                  if (editing) void view.setEditing(true).catch((reason) => setError(reason.message));
                   void view.ready
                     .then(() => {
                       if (captureId) reportDocx(captureId, "preview", started, { annotations: session.getAnnotations().length });
