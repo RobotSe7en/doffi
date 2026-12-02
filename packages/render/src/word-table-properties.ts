@@ -25,10 +25,10 @@ function firstRowHasWidth(table: HTMLTableElement): boolean {
     .getPropertyValue(wordRowExceptionKey("width")).trim();
 }
 
-export function composeWordTableProperties(document: Document, model: ContentDocumentModel): void {
+export function composeWordTableProperties(document: Document, model: ContentDocumentModel, scope?: HTMLTableElement): void {
   const snapshot = model.snapshot(), resolve = wordTablePropertyResolver(model),
     ids = new Set(snapshot.metadata.word?.tables.map(table => table.nodeId));
-  for (const table of document.querySelectorAll<HTMLTableElement>("table[data-node-id]")) {
+  for (const table of scope ? [scope] : document.querySelectorAll<HTMLTableElement>("table[data-node-id]")) {
     if (!ids.has(table.dataset.nodeId!)) continue;
     const properties = resolve(table);
     for (const key of ["width", "table-layout", "margin-left", "margin-right", "--word-table-indent-origin"]) {

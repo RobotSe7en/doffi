@@ -5,14 +5,14 @@ import { wordTablePropertyResolver } from "./word-table-properties.js";
 
 /** bidiVisual mirrors table geometry and logical sides, while paragraphs keep
  * their own writing direction and UTF-16 order. All changes are view-owned. */
-export function composeWordTableBidi(document: Document, model: ContentDocumentModel): void {
+export function composeWordTableBidi(document: Document, model: ContentDocumentModel, scope?: HTMLTableElement): void {
   const word = model.snapshot().metadata.word;
   if (!word?.tables.length) return;
   const css = createModelSourceStyleResolver(model),
     view = document.defaultView!,
     project = createModelNodeProjector(model);
   const effective = wordTablePropertyResolver(model);
-  const tables = [...document.querySelectorAll<HTMLTableElement>("table")].flatMap((table) => {
+  const tables = (scope ? [scope] : [...document.querySelectorAll<HTMLTableElement>("table")]).flatMap((table) => {
     const id = table.dataset.nodeId;
     if (!id || !word.tables.some((item) => item.nodeId === id)) return [];
     const source = project(id),

@@ -11,7 +11,7 @@ export function getWordRowHeightInset(row: HTMLTableRowElement): number {
 /** Native trHeight is not a CSS border-box height. Word adds the largest
  * bottom cell margin to exact heights; minimum heights reserve the cell's
  * margins and horizontal strokes as well. Keep these projections view-owned. */
-export function composeWordRowHeights(document: Document, model: ContentDocumentModel): Map<HTMLTableRowElement, number> {
+export function composeWordRowHeights(document: Document, model: ContentDocumentModel, scope?: HTMLTableElement): Map<HTMLTableRowElement, number> {
   const snapshot = model.snapshot(), exact = new Map<HTMLTableRowElement, number>();
   if (!snapshot.metadata.word) return exact;
   const view = document.defaultView!,
@@ -36,7 +36,7 @@ export function composeWordRowHeights(document: Document, model: ContentDocument
       const style = values[property + "-style"] ?? view.getComputedStyle(node).getPropertyValue(property + "-style");
       return style === "none" || style === "hidden" ? 0 : length(node, values, property + "-width");
     };
-  for (const table of document.querySelectorAll<HTMLTableElement>("table[data-node-id]")) {
+  for (const table of scope ? [scope] : document.querySelectorAll<HTMLTableElement>("table[data-node-id]")) {
     const rows = [...table.rows];
     const top = rows.map(() => 0), bottom = rows.map(() => 0),
       strokes = Array<number>(rows.length + 1).fill(0),

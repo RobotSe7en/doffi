@@ -144,7 +144,7 @@ function legacyCenteredGrid(
 
 /** Native spacing is authoritative over an earlier CSS projection. Nested
  * tables resolve their own spacing instead of inheriting a browser variable. */
-export function composeWordTableSpacing(document: Document, model: ContentDocumentModel): void {
+export function composeWordTableSpacing(document: Document, model: ContentDocumentModel, scope?: HTMLTableElement): void {
   const snapshot = model.snapshot(),
     tables = new Map(snapshot.metadata.word?.tables.map((table) => [table.nodeId, table] as const)),
     mode = snapshot.metadata.word?.compatibilityMode,
@@ -154,7 +154,7 @@ export function composeWordTableSpacing(document: Document, model: ContentDocume
   const css = createModelSourceStyleResolver(model),
     project = createModelNodeProjector(model);
   const effective = wordTablePropertyResolver(model);
-  for (const table of document.querySelectorAll<HTMLTableElement>("table")) {
+  for (const table of scope ? [scope] : document.querySelectorAll<HTMLTableElement>("table")) {
     const id = table.dataset.nodeId,
       info = id ? tables.get(id) : undefined;
     if (!id || !info) continue;

@@ -354,6 +354,7 @@ export function mountPreview(
   pauseMeasurement?(paused: boolean): void;
   syncTextModel?(next: ContentDocumentModel): void;
   composeParagraph?(paragraph: HTMLElement, rawParagraph: HTMLElement, next: ContentDocumentModel): void;
+  composeTable?(table: HTMLTableElement, rawTable: HTMLTableElement, next: ContentDocumentModel): void;
   reflow?(next: ContentDocumentModel): void;
   showCanvasSlide?(slideId: string, active?: boolean): boolean;
 } {
@@ -955,6 +956,50 @@ export function mountPreview(
         paragraph.append(markViewNode(frame.createElement("br")));
       }
       projection?.capture(paragraph, rawParagraph);
+    },
+    composeTable(table, rawTable, next) {
+      if (disposed || !loaded || !iframe.contentDocument || !table.isConnected) return;
+      const frame = iframe.contentDocument;
+      const incoming = captureContentModel(next, "document");
+      model = incoming;
+      prepared = { ...prepared, model: incoming };
+      layoutClean = false;
+      report = Object.freeze({ ...report, revision: incoming.snapshot().manifest.revision });
+      composeWordTextRuns(frame, model, limits, table);
+      composeWordParagraphMarks(frame, model, table);
+      composeWordLanguages(frame, model, limits, table);
+      resolvePreviewFontsInScope(
+        frame,
+        table,
+        "[data-node-id],[data-sdk-word-script-view]",
+        fontProbes,
+        hostedFonts,
+      );
+      composeWordTypography(frame, model, limits, table);
+      for (const paragraph of table.querySelectorAll<HTMLElement>("p,h1,h2,h3,h4,h5,h6")) {
+        if (paragraph.textContent || paragraph.querySelector("br,img,[data-word-tab]")) continue;
+        const cell = paragraph.parentElement;
+        if (
+          cell?.matches("td,th") &&
+          cell.lastElementChild === paragraph &&
+          cell.style.getPropertyValue("--word-cell-hide-mark").trim() === "1" &&
+          !paragraph.querySelector(
+            "[data-word-drawing],[data-word-equation],[data-word-field],[data-word-note-reference],[data-word-native-object]:not([data-word-native-boundary])",
+          )
+        ) {
+          ownViewStyle(paragraph, "min-height", "line-height");
+          paragraph.style.minHeight = "0";
+          paragraph.style.lineHeight = "0";
+        } else paragraph.append(markViewNode(frame.createElement("br")));
+      }
+      composeWordTableProperties(frame, model, table);
+      composeWordTableSpacing(frame, model, table);
+      composeWordRowSpacing(frame, model, limits, table);
+      composeWordTableBidi(frame, model, table);
+      composeWordTableIndent(frame, model, table);
+      composeWordRowExceptions(frame, model, limits, table);
+      composeWordTableLayout(frame, limits, model, table);
+      projection?.capture(table, rawTable);
     },
     reflow(next) {
       if (disposed || !loaded || !iframe.contentDocument) return;
