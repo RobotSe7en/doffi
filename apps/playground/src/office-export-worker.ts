@@ -15,9 +15,16 @@ scope.onmessage = (event) => {
   const { taskId, kind, files } = event.data;
   void (async () => {
     try {
+      scope.postMessage({
+        taskId, kind: "progress", percent: 5,
+        label: kind === "zip" ? "正在生成文档包…" : "正在建立文档模型…",
+      });
       const pkg = new Map(files);
       if (kind === "docx") {
-        const output = exportDocx(openDocument(pkg, { kind: "document" }));
+        const model = openDocument(pkg, { kind: "document" });
+        scope.postMessage({ taskId, kind: "progress", label: "正在生成 DOCX…", percent: 20 });
+        const output = exportDocx(model);
+        scope.postMessage({ taskId, kind: "progress", label: "正在准备导出数据…", percent: 95 });
         const bytes = toOwnedTransferBytes(output.bytes);
         scope.postMessage(
           { taskId, ok: true, kind: "docx", bytes, report: output.report },
@@ -26,7 +33,10 @@ scope.onmessage = (event) => {
         return;
       }
       if (kind === "pptx") {
-        const output = exportPptx(openDocument(pkg, { kind: "presentation" }));
+        const model = openDocument(pkg, { kind: "presentation" });
+        scope.postMessage({ taskId, kind: "progress", label: "正在生成 PPTX…", percent: 20 });
+        const output = exportPptx(model);
+        scope.postMessage({ taskId, kind: "progress", label: "正在准备导出数据…", percent: 95 });
         const bytes = toOwnedTransferBytes(output.bytes);
         scope.postMessage(
           { taskId, ok: true, kind: "pptx", bytes, report: output.report },
@@ -34,7 +44,9 @@ scope.onmessage = (event) => {
         );
         return;
       }
-      const bytes = toOwnedTransferBytes(await writeDocumentZipAsync(pkg));
+      const output = await writeDocumentZipAsync(pkg);
+      scope.postMessage({ taskId, kind: "progress", label: "正在准备导出数据…", percent: 95 });
+      const bytes = toOwnedTransferBytes(output);
       scope.postMessage({ taskId, ok: true, kind: "zip", bytes }, [bytes.buffer]);
     } catch (reason) {
       const label = kind === "zip" ? "文档包" : kind.toUpperCase();
