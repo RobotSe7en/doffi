@@ -522,9 +522,12 @@ export function pageFlow(
           parent && parent !== element;
           parent = parent.parentElement
         ) {
-          const parentDisplay = view.getComputedStyle(parent).display;
+          const parentCss = view.getComputedStyle(parent),
+            parentDisplay = parentCss.display;
           if (
-            (parentDisplay !== "inline" && parentDisplay !== "contents") ||
+            (parentDisplay !== "inline" && parentDisplay !== "contents" &&
+              !(parent.classList.contains("sdk-field-display") &&
+                parentDisplay === "block" && parentCss.columnCount === "auto")) ||
             parent.matches(
               "[data-word-tab],[data-word-drawing],[data-word-note-reference],[data-word-equation],math,svg,ruby",
             )

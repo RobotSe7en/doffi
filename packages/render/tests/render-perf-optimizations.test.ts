@@ -11,6 +11,7 @@ import { wordPunctuationLayout } from "../src/word-punctuation.js";
 import { markViewNode } from "../src/view-nodes.js";
 import { PageVirtualizer } from "../src/page-virtualizer.js";
 import { DEFAULT_RENDER_LIMITS } from "../src/contracts.js";
+import { pageFlow } from "../src/flow.js";
 import type { RenderedPage } from "../src/contracts.js";
 import { SourceProjection } from "../src/projection.js";
 import { composeWordTableProperties } from "../src/word-table-properties.js";
@@ -803,6 +804,82 @@ function fakeHtml(node: FakeNode): string {
   return `<${element.localName}${element.attributes.map(({ name, value }) => ` ${name}="${value}"`).join("")}>${element.childNodes.map(fakeHtml).join("")}</${element.localName}>`;
 }
 
+describe("field display pagination", () => {
+  function fixture(entries: number, offset = 0, css = "display:block", tag = "span") {
+    const document = new FakeDocument((_element, computed) =>
+      Object.assign(computed, { breakInside: "auto", breakBefore: "auto", breakAfter: "auto" }));
+    const flow = document.createElement("div"), paragraph = document.createElement("p"),
+      display = document.createElement(tag), intro = document.createElement("span");
+    intro.style.height = offset + "px";
+    display.className = "sdk-field-display";
+    display.style.cssText = css;
+    display.textContent = "Entry\n".repeat(entries);
+    paragraph.style.lineHeight = "20px";
+    paragraph.append(display);
+    flow.append(intro, paragraph);
+    document.body.append(flow);
+    // Deterministic line geometry follows split text and inserted page spacers.
+    const height = (node: FakeNode): number => node instanceof FakeText
+      ? node.data.split("\n").filter(Boolean).length * 20
+      : parseFloat((node as FakeElement).style.height) || node.childNodes.reduce((sum, child) => sum + height(child), 0);
+    const top = (node: FakeNode): number => node === flow ? 0 : top(node.parentNode!) +
+      node.parentNode!.childNodes.slice(0, node.parentNode!.childNodes.indexOf(node)).reduce((sum, child) => sum + height(child), 0);
+    const rect = (y: number, h: number): DOMRect => ({
+      x: 0, y, left: 0, top: y, right: 100, bottom: y + h, width: 100, height: h,
+      toJSON: () => ({}),
+    });
+    const measure = (element: FakeElement) => {
+      vi.spyOn(element, "getBoundingClientRect").mockImplementation(() => rect(top(element), height(element)));
+      return element;
+    };
+    for (const element of [flow, paragraph, display, intro]) measure(element);
+    const createElement = document.createElement.bind(document);
+    vi.spyOn(document, "createElement").mockImplementation(tag => measure(createElement(tag)));
+    vi.spyOn(document, "createRange").mockImplementation(() => {
+      let node: FakeText, start = 0;
+      return {
+        selectNodeContents(next: FakeText) { node = next; start = 0; },
+        setStart(next: FakeText, offset: number) { node = next; start = offset; },
+        setEnd() {},
+        getClientRects: () => Array.from({ length: height(node) / 20 }, (_, index) => rect(top(node) + index * 20, 20)),
+        getBoundingClientRect: () => rect(top(node) + (node.data.slice(0, start).split("\n").length - 1) * 20, 20),
+      } as unknown as Range;
+    });
+    const paginator = pageFlow(document as unknown as Document, flow as unknown as HTMLElement,
+      100, 120, { ...DEFAULT_RENDER_LIMITS, maxPages: 8 });
+    return { flow, paragraph, display, paginator };
+  }
+
+  it("splits a tall single-column TOC display across pages within the page budget", () => {
+    const { flow, paragraph, display, paginator } = fixture(30);
+    expect(() => paginator.layout(paragraph as unknown as HTMLElement)).not.toThrow();
+    expect(paginator.count).toBe(6);
+    expect(display.getBoundingClientRect().top).toBe(0);
+    expect(flow.querySelectorAll(".sdk-page-gap")).toHaveLength(5);
+    expect(display.querySelectorAll(".sdk-page-gap").map(gap => gap.style.height))
+      .toEqual(Array(5).fill("20px"));
+    expect(display.textContent).toBe("Entry\n".repeat(30));
+    for (let index = 0; index < 6; index++) expect(paginator.bottom(index)).toBe(100);
+    paginator.reset();
+    expect(display.querySelectorAll(".sdk-page-gap")).toHaveLength(0);
+    paginator.layout(paragraph as unknown as HTMLElement);
+    expect(paginator.count).toBe(6);
+  });
+
+  it.each([
+    { css: "display:block;column-count:2", tag: "span" },
+    { css: "display:inline-block", tag: "span" },
+    { css: "display:block", tag: "ruby" },
+  ])("keeps multi-column and atomic field displays indivisible ($tag, $css)", ({ css, tag }) => {
+    const { flow, paragraph, display, paginator } = fixture(4, 60, css, tag);
+    paginator.layout(paragraph as unknown as HTMLElement);
+    expect(paginator.count).toBe(2);
+    expect(display.getBoundingClientRect().top).toBe(120);
+    expect(flow.querySelectorAll(".sdk-page-gap")).toHaveLength(1);
+    expect(display.querySelectorAll(".sdk-page-gap")).toHaveLength(0);
+  });
+});
+
 function scopedTableFixture() {
   const document = new FakeDocument();
   const element = (tag: string, id: string, css = "", ...children: FakeNode[]) => {
@@ -1525,7 +1602,7 @@ describe("Word createPrintDocument multi-page pruning", () => {
   });
 });
 
-it("composeTable stays scoped, settled keeps pages detached, and printing materializes all pages", async () => {
+it("local paragraph/table composition syncs source styles, settled keeps pages detached, and printing materializes all pages", async () => {
   const setup = { unit: "pt", width: 600, height: 800,
     margins: { top: 72, right: 72, bottom: 72, left: 72 } } as const;
   const pages: RenderedPage[] = Array.from({ length: 60 }, (_, index) => ({
@@ -1549,6 +1626,7 @@ it("composeTable stays scoped, settled keeps pages detached, and printing materi
     main.dataset.officeStory = "main"; main.dataset.nodeId = "main";
     p.dataset.nodeId = "p"; p.textContent = "Text";
     main.append(p); article.append(main); doc.body.append(article);
+    Object.assign(doc.defaultView, { HTMLElement: FakeElement });
     return Object.assign(doc, {
       fonts: Object.assign(new Set(), { status: "loaded", ready: Promise.resolve() }), images: [],
       hasFocus: () => false, addEventListener() {}, removeEventListener() {},
@@ -1681,6 +1759,41 @@ it("composeTable stays scoped, settled keeps pages detached, and printing materi
     expect(hidden.querySelector("br")).toBeNull();
     expect(hidden.style.minHeight).toBe("0");
     expect(hidden.style.lineHeight).toBe("0");
+    // Local paragraph reconciliation publishes changed and added source styles.
+    const paragraph = tables.target.querySelector('[data-node-id="target-text"]')!;
+    const rawParagraph = paragraph.cloneNode(true);
+    const styleWrite = vi.spyOn(sourceStyles, "textContent", "set");
+    const paragraphCss = nextCss + '\n.wr-heading2 { font-size: 24pt; }\n.word-user-1 { color: #456789; }';
+    const composeParagraph = () => {
+      const next = openDocument(tables.files);
+      view!.composeParagraph!(paragraph as unknown as HTMLElement, rawParagraph as unknown as HTMLElement, next);
+      return next.snapshot();
+    };
+    tables.files.set("styles.css", new TextEncoder().encode(paragraphCss));
+    const paragraphSnapshot = composeParagraph();
+    expect(frame.head.querySelector("style[data-sdk-source-styles]")).toBe(sourceStyles);
+    expect(sourceStyles.textContent).toBe(paragraphSnapshot.styles[0]!.css);
+    expect(styleWrite).toHaveBeenCalledOnce();
+    expect(capture).toHaveBeenLastCalledWith(paragraph, rawParagraph);
+    expect(scopedFonts).toHaveBeenLastCalledWith(frame, paragraph,
+      "[data-node-id],[data-sdk-word-script-view]", expect.any(FontProbeCache), undefined);
+    manifest.styles.push("paragraph.css");
+    manifest.revision = 2;
+    const addedCss = ".word-user-2 { font-weight: 700; }";
+    tables.files.set("manifest.json", new TextEncoder().encode(JSON.stringify(manifest)));
+    tables.files.set("paragraph.css", new TextEncoder().encode(addedCss));
+    const html = new TextDecoder().decode(tables.files.get("content.html")!);
+    tables.files.set("content.html", new TextEncoder().encode(html.replace("</head>", '<link rel="stylesheet" href="paragraph.css"></head>')));
+    const addedStylesSnapshot = composeParagraph();
+    expect(sourceStyles.textContent).toBe(addedStylesSnapshot.styles.map(item => item.css).join("\n"));
+    expect(styleWrite).toHaveBeenCalledTimes(2);
+    expect(view.layout().revision).toBe(2);
+    composeParagraph();
+    expect(styleWrite).toHaveBeenCalledTimes(2);
+    expect(query).not.toHaveBeenCalled();
+    expect(measure).toHaveBeenCalledTimes(measured);
+    expect(fakeHtml(tables.other)).toBe(otherBefore);
+    styleWrite.mockRestore();
     query.mockRestore();
     capture.mockRestore();
     continuation.mockRestore();
