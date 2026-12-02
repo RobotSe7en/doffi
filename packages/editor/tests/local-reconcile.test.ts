@@ -454,12 +454,12 @@ describe("unsafe changes fall back before DOM mutation", () => {
 
 describe("local Word table reconciliation", () => {
   function tableSession(insert = true) {
-    // Local table composition requires stable stylesheets; conditional table-style
-    // regeneration is a stylesheet change and deliberately takes the full path.
+    // Keep structural-edit fixtures separate from native TableGrid CSS coverage.
     const files = new Map(createWordDocument({ documentId: "local-table" }));
     const metadata = JSON.parse(new TextDecoder().decode(files.get("metadata.json")!)) as ContentDocumentSnapshot["metadata"];
-    metadata.word!.styles = metadata.word!.styles.filter(style => style.styleId !== "TableGrid");
-    files.set("metadata.json", new TextEncoder().encode(JSON.stringify(metadata)));
+    files.set("metadata.json", new TextEncoder().encode(JSON.stringify({ ...metadata,
+      word: { ...metadata.word!, styles: metadata.word!.styles.filter(style => style.styleId !== "TableGrid") },
+    })));
     let session = createDocumentSession(openDocument(files, { kind: "document" }));
     const sectionId = session.snapshot().metadata.sections![0]!.rootNodeId;
     commit(session, [{ op: "reconcileFragment", nodeId: sectionId, html: "<p>before</p><p>after</p>", textEdits: [] }]);
@@ -568,11 +568,17 @@ describe("local Word table reconciliation", () => {
     const h = harness({ ...previous, annotations: [annotation] }, true);
     expect(h.update({ ...next, annotations: [annotation] }, ["table", "section", "root"])).toBe(false);
     expect(h.capture).not.toHaveBeenCalled();
-    const cases = [
+    const cases: ContentDocumentSnapshot[] = [
       { ...next, metadata: { ...next.metadata, title: "changed" } },
       { ...next, styles: [] },
-      { ...next, metadata: { ...next.metadata, word: { ...next.metadata.word!, tables: [{ nodeId: "other", grid: [100] }] } } },
-      { ...next, metadata: { ...next.metadata, word: { ...next.metadata.word!, tables: [{ nodeId: "table", grid: [100], continuationFormats: [{ row: 1, column: 0 }] }] } } },
+      { ...next, styles: next.styles.map(sheet => ({ ...sheet, path: "other.css" })) },
+      { ...next, styles: next.styles.map(sheet => ({ ...sheet, css: sheet.css + "\np{color:red}" })) },
+      { ...next, styles: next.styles.map(sheet => ({ ...sheet, css: sheet.css + "\n.wt-edit-1 p{color:red}" })) },
+      { ...next, styles: next.styles.map(sheet => ({ ...sheet, css: "p{color:red}\n" + sheet.css })) },
+      { ...next, metadata: { ...previous.metadata, pageSetup: previous.metadata.pageSetup,
+        word: { ...previous.metadata.word!, tables: [{ nodeId: "other", grid: [100] }] } } } as ContentDocumentSnapshot,
+      { ...next, metadata: { ...previous.metadata, pageSetup: previous.metadata.pageSetup,
+        word: { ...previous.metadata.word!, tables: [{ nodeId: "table", grid: [100], continuationFormats: [{ row: 1, column: 0 }] }] } } } as ContentDocumentSnapshot,
       { ...next, html: next.html.replace('<section ', '<section lang="en" ') },
       { ...next, html: next.html.replace(p("before"), p("before", "changed")) },
     ];
@@ -580,21 +586,31 @@ describe("local Word table reconciliation", () => {
       const fresh = harness(previous, true), before = fresh.root.outerHTML;
       expect(fresh.update(after, ["table", "section", "root", ...(index === cases.length - 1 ? ["before"] : [])])).toBe(false);
       expect(fresh.root.outerHTML).toBe(before);
+      expect(fresh.refresh).toHaveBeenCalledOnce();
       expect(fresh.capture).not.toHaveBeenCalled();
     }
   });
 
-  test("keeps the full-refresh fallback when native TableGrid operations regenerate CSS", () => {
+  test("inserts native TableGrid tables locally when generated CSS rules are appended, including Undo/Redo", () => {
     const session = createDocumentSession(openDocument(createWordDocument({ documentId: "table-style-change" }), { kind: "document" }));
     const paragraphId = session.getNode(session.snapshot().metadata.sections![0]!.rootNodeId)!.childNodeIds[0]!;
     const h = harness(session.snapshot(), true), before = session.snapshot();
     commit(session, [{ op: "insertWordTable", nodeId: paragraphId, position: "after", rows: 2, columns: 2 }]);
     const tableId = session.snapshot().metadata.word!.tables[0]!.nodeId;
     expect(session.snapshot().styles).not.toEqual(before.styles);
-    expect(h.update(session.snapshot(), ["document-root", "main-story", "section-root-1", tableId])).toBe(false);
+    const affected = ["document-root", "main-story", "section-root-1", tableId];
+    expect(h.update(session.snapshot(), affected)).toBe(true);
+    expect(h.root.querySelector("table")!.dataset.nodeId).toBe(tableId);
+    expect(h.refresh).not.toHaveBeenCalled();
+    expect(h.composeTable).toHaveBeenCalledOnce();
+    session.undo();
+    expect(h.update(session.snapshot(), affected)).toBe(true);
     expect(h.root.querySelector("table")).toBeNull();
-    expect(h.refresh).toHaveBeenCalledOnce();
-    expect(h.composeTable).not.toHaveBeenCalled();
+    session.redo();
+    expect(h.update(session.snapshot(), affected)).toBe(true);
+    expect(h.root.querySelector("table")!.dataset.nodeId).toBe(tableId);
+    expect(h.composeTable).toHaveBeenCalledTimes(2);
+    expect(h.refresh).not.toHaveBeenCalled();
     session.dispose();
   });
 });

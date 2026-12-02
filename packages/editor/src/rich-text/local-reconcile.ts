@@ -179,6 +179,16 @@ function sameShell(context: LocalReconcileContext, element: HTMLElement, node: D
     [...shell.attributes].every(attr => node.attributes[attr.name] === attr.value));
 }
 
+function compatibleTableStyles(previous: ContentDocumentSnapshot["styles"], next: ContentDocumentSnapshot["styles"]): boolean {
+  return previous.length === next.length && previous.every((a, index) => {
+    const b = next[index]!;
+    if (a.path !== b.path) return false;
+    if (a.css === b.css) return true;
+    const [short, long] = a.css.length < b.css.length ? [a.css, b.css] : [b.css, a.css];
+    return long.startsWith(short) && /^(?:\s*\.wt-edit-\d+(?:\.wt-edit-\d+)*\{[^}]*\})+\s*$/.test(long.slice(short.length));
+  });
+}
+
 function compatibleTableSnapshots(context: LocalReconcileContext, tableId: string): boolean {
   const withoutTable = (snapshot: ContentDocumentSnapshot) => ({
     ...snapshot.metadata,
@@ -186,7 +196,7 @@ function compatibleTableSnapshots(context: LocalReconcileContext, tableId: strin
       tables: snapshot.metadata.word.tables.filter(table => table.nodeId !== tableId),
     } } : {}),
   });
-  return sameValue(context.previous.styles, context.next.styles) &&
+  return compatibleTableStyles(context.previous.styles, context.next.styles) &&
     sameValue(withoutTable(context.previous), withoutTable(context.next));
 }
 
