@@ -9,7 +9,7 @@ import {
 } from "@doffi/core";
 import type { SourceStyleNode } from "@doffi/core";
 import { exportDocx, importDocx } from "@doffi/office";
-import { mutateDocx } from "./regression-fixtures.js";
+import { body, mutateDocx } from "./regression-fixtures.js";
 import { tableStylesFixture } from "./table-style-fixture.js";
 
 function resolvedCss(session: ReturnType<typeof createDocumentSession>, nodeId: string) {
@@ -29,6 +29,79 @@ function resolvedCss(session: ReturnType<typeof createDocumentSession>, nodeId: 
 }
 
 describe("DOCX Phase 1 HTML/CSS bloat & export model reuse regressions", () => {
+  test.each([
+    { value: "中文𠀀\u{e0100}", script: "eastAsia" },
+    { value: "é\u0301à", script: "hAnsi" },
+    { value: "مرحبا", script: "cs" },
+    { value: "Plain", script: undefined },
+  ])("hoists a single $script script onto its run", ({ value, script }) => {
+    const bytes = mutateDocx("01-text-numbering.docx", {
+      "word/document.xml": (source) => body(source, `<w:p><w:r><w:t>${value}</w:t></w:r></w:p>`),
+    });
+    const model = openDocument(importDocx(bytes, { documentId: "hoisted-run" }), { kind: "document" });
+    const runId = [...model.snapshot().html.matchAll(/data-node-id="([^"]+)"/g)]
+      .map((match) => match[1]!)
+      .find((id) => model.getNode(id)!.attributes["data-word-run"] === "true")!;
+    const run = model.getNode(runId)!;
+    expect(run.attributes["data-word-script"]).toBe(script);
+    expect(run.attributes.class).toContain("word-default-run");
+    expect(run.childNodeIds).toEqual([]);
+    expect(run.text).toBe(value);
+    const reopened = openDocument(importDocx(exportDocx(model).bytes, { documentId: "hoisted-reopened" }), { kind: "document" });
+    expect(reopened.snapshot().html).toContain(value);
+  });
+
+  test.each([
+    { chunks: ["中文", "汉字"], script: "eastAsia", segments: [] },
+    { chunks: ["中文", "ASCII"], script: undefined, segments: [["eastAsia", "中文"]] },
+    { chunks: ["中文", "é"], script: undefined, segments: [["eastAsia", "中文"], ["hAnsi", "é"]] },
+    { chunks: ["é", "مرحبا"], script: undefined, segments: [["hAnsi", "é"], ["cs", "مرحبا"]] },
+    { chunks: ["中文", "汉字A中é"], script: undefined, segments: [["eastAsia", "中文"], ["eastAsia", "汉字"], ["eastAsia", "中"], ["hAnsi", "é"]] },
+    { chunks: ["A", "中文"], script: undefined, segments: [["eastAsia", "中文"]] },
+  ])("preserves script roles across text chunks (case %#)", ({ chunks, script, segments }) => {
+    const bytes = mutateDocx("01-text-numbering.docx", {
+      "word/document.xml": (source) => body(source, "<w:p><w:r>" + chunks.map((value) => `<w:t>${value}</w:t>`).join("") + "</w:r></w:p>"),
+    });
+    const model = openDocument(importDocx(bytes, { documentId: "chunked-run" }), { kind: "document" });
+    const runId = [...model.snapshot().html.matchAll(/data-node-id="([^"]+)"/g)]
+      .map((match) => match[1]!)
+      .find((id) => model.getNode(id)!.attributes["data-word-run"] === "true")!;
+    const run = model.getNode(runId)!;
+    expect(run.text).toBe(chunks.join(""));
+    expect(run.attributes["data-word-script"]).toBe(script);
+    expect(run.attributes.class).toContain("word-default-run");
+    expect(run.childNodeIds.map((id) => {
+      const child = model.getNode(id)!;
+      return [child.attributes["data-word-script"], child.text];
+    })).toEqual(segments);
+    const reopened = openDocument(importDocx(exportDocx(model).bytes, { documentId: "chunked-reopened" }), { kind: "document" });
+    const root = reopened.snapshot().metadata.word!.stories.find((story) => story.kind === "main")!.rootNodeId;
+    expect(reopened.getNode(root)!.text).toBe(chunks.join(""));
+  });
+
+  test("default read limits admit more than 100k generated nodes while explicit budgets remain enforced", () => {
+    expect(DEFAULT_DOCUMENT_READ_LIMITS).toEqual({
+      maxFiles: 1024, maxPackageBytes: 32 * 1024 * 1024, maxFileBytes: 16 * 1024 * 1024,
+      maxNodes: 300_000, maxDepth: 128, maxCssNodes: 100_000,
+    });
+    const count = 20_001;
+    const bytes = mutateDocx("01-text-numbering.docx", {
+      "word/document.xml": (source) => body(source, "<w:p><w:r><w:t>A中</w:t></w:r></w:p>".repeat(count)),
+    });
+    const pkg = importDocx(bytes, { documentId: "default-large" });
+    const model = openDocument(pkg, { kind: "document" });
+    const root = model.snapshot().metadata.word!.stories.find((story) => story.kind === "main")!.rootNodeId;
+    expect(model.getNode(root)!.text).toBe("A中".repeat(count));
+    // Each paragraph owns a run, two text leaves and an East Asian script span.
+    expect(count * 5).toBeGreaterThan(100_000);
+    expect(() => importDocx(bytes, { documentId: "limited-large", limits: { maxNodes: 100_000 } }))
+      .toThrowError(expect.objectContaining({ code: "ResourceLimitExceeded" }));
+    expect(() => openDocument(pkg, { kind: "document", limits: { maxNodes: 100_000 } }))
+      .toThrowError(expect.objectContaining({ code: "ResourceLimitExceeded" }));
+    expect(() => openDocument(pkg, { kind: "document", limits: { maxFileBytes: 1024 } }))
+      .toThrowError(expect.objectContaining({ code: "ResourceLimitExceeded" }));
+  });
+
   test("extracts [data-word-script] font rules to styles.css and omits empty style attributes", () => {
     const bytes = mutateDocx("01-text-numbering.docx", {
       "word/styles.xml": () =>
