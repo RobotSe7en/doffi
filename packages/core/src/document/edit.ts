@@ -171,7 +171,10 @@ export class DocumentEdit {
     private readonly limits: DocumentReadLimits,
     private readonly allocate: () => string,
   ) {
-    this.tree = state.html.cloneTree?.() ?? parseHtmlTree(state.snapshot.html, limits, supportedTags);
+    // Text overlays disable cloneTree because their inherited AST is unpatched.
+    const cloned = state.html.cloneTree && state.html.cloneTreeWithIndex?.();
+    this.tree = cloned?.tree ?? state.html.cloneTree?.() ?? parseHtmlTree(state.snapshot.html, limits, supportedTags);
+    this.nodeIndex = cloned?.index;
     this.baseIds = new Set(state.html.nodeIds());
     this.cachedHtml = state.snapshot.html;
   }

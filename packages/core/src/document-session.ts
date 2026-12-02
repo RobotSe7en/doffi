@@ -243,6 +243,7 @@ export function createDocumentSession(
   const { state, execute, prepareTransaction } = boundary;
   const WARM_HISTORY_TREES = 24;
   const WARM_HISTORY_HTML_BUDGET = 4 * 1024 * 1024;
+  const MIN_WARM_HISTORY_TREES = 4;
   const initialBase = baseHtmlStructure(initial.html);
   const warmTrees = new Map<ParsedHtml, number>([[initialBase, initialBase.html.length]]);
   let warmHtmlChars = initialBase.html.length;
@@ -258,12 +259,12 @@ export function createDocumentSession(
       warmTrees.set(currentBase, length);
       warmHtmlChars += length;
     }
-    // Keep up to 24 trees warm for small documents while capping AST retention
-    // by total HTML size so large documents release parked trees early.
+    // Keep four recent trees warm even for large documents; retain up to 24
+    // for small documents within the total HTML budget.
     while (
-      warmTrees.size > 1 &&
-      (warmTrees.size > WARM_HISTORY_TREES ||
-        (document.kind === "document" && warmHtmlChars > WARM_HISTORY_HTML_BUDGET))
+      warmTrees.size > WARM_HISTORY_TREES ||
+      (warmTrees.size > MIN_WARM_HISTORY_TREES &&
+        document.kind === "document" && warmHtmlChars > WARM_HISTORY_HTML_BUDGET)
     ) {
       const nextEvicted = warmTrees.entries().next().value;
       if (!nextEvicted) break;
@@ -557,6 +558,7 @@ export function createDocumentSession(
         parseEdited(),
         base.html,
         transaction.operations,
+        base.snapshot.metadata.word,
       );
       if (tableTargets.size)
         refreshWordTableStyles(metadata.word, getEdit(), parseEdited, styles, tableTargets);

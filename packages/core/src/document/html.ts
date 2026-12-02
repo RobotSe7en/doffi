@@ -92,6 +92,10 @@ export interface ParsedHtml {
   isContainer(nodeId: string): boolean;
   signature(nodeId: string): string | undefined;
   cloneTree?: (() => DefaultTreeAdapterTypes.Document) | undefined;
+  cloneTreeWithIndex?: (() => {
+    tree: DefaultTreeAdapterTypes.Document;
+    index: Map<string, Element>;
+  }) | undefined;
   releaseTree?: (() => void) | undefined;
 }
 
@@ -591,6 +595,14 @@ export function buildParsedHtmlFromTree(
       return (entry.view = view);
     },
     cloneTree: () => cloneParse5Document(ensureLive().tree),
+    cloneTreeWithIndex: () => {
+      const index = new Map<string, Element>();
+      const tree = cloneParse5Document(ensureLive().tree, (_source, clone) => {
+        const id = attribute(clone, "data-node-id");
+        if (id !== undefined) index.set(id, clone);
+      });
+      return { tree, index };
+    },
     releaseTree: () => {
       live = undefined;
     },
