@@ -181,6 +181,12 @@ class Exporter {
   private readonly mainStories: SourceElement[];
   private part = "word/document.xml";
   private output: Buffer;
+  private pendingRun: {
+    readonly open: string;
+    readonly textName: "t" | "delText";
+    body: string;
+    text: string;
+  } | undefined;
   private fieldStack: FieldState[] = [];
   private deleted = false;
   private inlineRevisions: InlineRevision[] = [];
@@ -395,8 +401,22 @@ class Exporter {
       word,
     );
   }
+  private flushRun(): void {
+    if (!this.pendingRun) return;
+    const run = this.pendingRun;
+    if (run.text)
+      run.body += `<w:${run.textName} xml:space="preserve">${escapeXml(run.text)}</w:${run.textName}>`;
+    this.output.add(`${run.open}${run.body}</w:r>`);
+    this.pendingRun = undefined;
+  }
   private add(value: string): void {
+    if (!value) return;
+    if (this.pendingRun) this.flushRun();
     this.output.add(value);
+  }
+  private finishPart(): void {
+    this.flushRun();
+    this.output.finish();
   }
   private openInlineRevision(frame: InlineRevision, id: number): void {
     this.add(
@@ -744,37 +764,36 @@ class Exporter {
       if (end === undefined || end <= start) continue;
       const textName = this.deleted ? "delText" : "t",
         raw = text.slice(start, end);
-      const pieces = raw.split(/([\t\n])/);
-      this.add(
+      const openRun =
         "<w:r" +
-          this.nativeMark(this.nativeRunOwner(node)) +
-          this.nativeRunReset(node) +
-          ">" +
-          this.nativeRun(
-            css,
-            expected,
-            character,
-            role ?? (/^[\u0000-\u007f]*$/.test(raw) ? "ascii" : undefined),
-            language,
-            this.review.run(node, expected),
-          ),
-      );
+        this.nativeMark(this.nativeRunOwner(node)) +
+        this.nativeRunReset(node) +
+        ">" +
+        this.nativeRun(
+          css,
+          expected,
+          character,
+          role ?? (/^[\u0000-\u007f]*$/.test(raw) ? "ascii" : undefined),
+          language,
+          this.review.run(node, expected),
+        );
+      if (
+        !this.pendingRun ||
+        this.pendingRun.open !== openRun ||
+        this.pendingRun.textName !== textName
+      ) {
+        this.flushRun();
+        this.pendingRun = { open: openRun, textName, body: "", text: "" };
+      }
+      const pieces = raw.split(/([\t\n])/);
       for (const piece of pieces)
-        if (piece)
-          this.add(
-            piece === "\t"
-              ? "<w:tab/>"
-              : piece === "\n"
-                ? "<w:br/>"
-                : "<w:" +
-                  textName +
-                  ' xml:space="preserve">' +
-                  escapeXml(piece) +
-                  "</w:" +
-                  textName +
-                  ">",
-          );
-      this.add("</w:r>");
+        if (piece === "\t" || piece === "\n") {
+          if (this.pendingRun.text) {
+            this.pendingRun.body += `<w:${textName} xml:space="preserve">${escapeXml(this.pendingRun.text)}</w:${textName}>`;
+            this.pendingRun.text = "";
+          }
+          this.pendingRun.body += piece === "\t" ? "<w:tab/>" : "<w:br/>";
+        } else this.pendingRun.text += piece;
     }
   }
   private fieldControl(type: "begin" | "separate" | "end", field?: Field): void {
@@ -2327,7 +2346,7 @@ class Exporter {
       );
     });
     this.add(this.sectionProperties(sections.at(-1)!.section) + "</w:body></w:document>");
-    this.output.finish();
+    this.finishPart();
     if (this.fieldStack.length) unsupported("The main story has an unclosed field.");
     const sectionByAuxStory = new Map<string, DeepReadonly<DocumentSection>>();
     for (const section of this.snapshot.metadata.sections) {
@@ -2358,7 +2377,7 @@ class Exporter {
         );
         this.blocks(this.tree.byId.get(story.rootNodeId)!.children);
         this.add("</w:" + tag + ">");
-        this.output.finish();
+        this.finishPart();
       });
     }
     this.writeNotes();
@@ -2455,7 +2474,7 @@ class Exporter {
           this.add("</w:" + kind + ">");
         }
         this.add("</w:" + kind + "s>");
-        this.output.finish();
+        this.finishPart();
       });
       this.opc.relate("word/document.xml", kind + "s", kind + "s.xml");
     }
@@ -2513,7 +2532,7 @@ class Exporter {
         this.add("</w:comment>");
       }
       this.add("</w:comments>");
-      this.output.finish();
+      this.finishPart();
     });
     this.opc.relate("word/document.xml", "comments", "comments.xml");
     const extension = (
