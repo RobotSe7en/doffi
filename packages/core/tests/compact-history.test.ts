@@ -301,10 +301,10 @@ test("assets still consume the history budget and staged assets work after resto
 
 test("parking structural states releases old trees while the active structure stays warm", () => {
   const session = createDocumentSession(openDocument(fixture(), { kind: "document" }));
-  const initial = contentSource(session)!, release = vi.spyOn(initial.html, "releaseTree");
+  const initial = contentSource(session)!, release = vi.spyOn(initial.html as { releaseTree: () => void }, "releaseTree");
   session.commit(insert(session, "First"));
   expect(release).toHaveBeenCalledOnce();
-  const first = contentSource(session)!, firstRelease = vi.spyOn(first.html, "releaseTree");
+  const first = contentSource(session)!, firstRelease = vi.spyOn(first.html as { releaseTree: () => void }, "releaseTree");
   const untouched = session.getNode("q");
   session.commit(prepare(session, { op: "setStyle", nodeId: "p", property: "color", value: "red" }));
   expect(firstRelease).not.toHaveBeenCalled();

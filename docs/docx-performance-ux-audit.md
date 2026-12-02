@@ -1,6 +1,6 @@
 # DOCX 性能、资源利用与交互体验审计报告
 
-本文记录对 `doffi` 当前 DOCX 读取、渲染分页、编辑事务、导出以及 Playground 工作台全部已实现功能的实测结果、根因定位、三阶段优化路线与第一阶段优化的实测对比。
+本文记录对 `doffi` 当前 DOCX 读取、渲染分页、编辑事务、导出以及 Playground 工作台全部已实现功能的实测结果、根因定位、三阶段优化路线与第一至第三阶段优化的完整实测对比。
 
 - 测试基准：`main@9387e1c`
 - 覆盖范围：
@@ -194,3 +194,67 @@
 - `pnpm build:packages`：通过（生成 17 个结构 Schema 及浏览器渲染产物）。
 - Targeted Vitest 回归集（14 个测试文件、**237 个用例全部通过**）：包含 `docx-phase1-optimizations.test.ts` (3)、`phase1-regressions.test.ts` [render] (2)、`phase1-regressions.test.ts` [editor] (3)、`docx-table-styles.test.ts` (26)、`docx-export.test.ts` (31)、`docx-regressions.test.ts` (50)、`docx-import.test.ts` (42)、`export-review-regressions.test.ts` (24)、`docx-comments.test.ts` (4)、`word-edit.test.ts` (6)、`reconciliation.test.ts` (13)、`source-css.test.ts` (13)、`render-perf-optimizations.test.ts` (9)、`editor-perf-optimizations.test.ts` (11)。
 - TypeScript 类型检查（`apps/playground/tsconfig.json` 与 `tsconfig.tools.json`）、包边界检查（`pnpm check:boundaries`）与空白检查（`git diff --check`）：全部通过。
+
+---
+
+## 7. 第二、三阶段改动清单（实现范围）
+
+### 7.1 第二阶段：增量编辑、分页虚拟化与局部 DOM 协调
+
+- 核心增量编辑与样式缓存：
+  - [text-revision.ts](file:///Users/danny/work/llm/doffi/packages/core/src/document/text-revision.ts)、[document-session.ts](file:///Users/danny/work/llm/doffi/packages/core/src/document-session.ts)：扩展 `replaceTextLeaf` 兼容触及 `text` / `text-set` 批注锚点的增量覆盖并直接映射选区偏移；新增 `setStyleLeaf` 对单节点 `setStyle` 仅替换起始标签并共享子节点与缓冲；移除全树 `Proxy` 遍历，恢复无分配差异对比。
+  - [edit.ts](file:///Users/danny/work/llm/doffi/packages/core/src/document/edit.ts)、[html.ts](file:///Users/danny/work/llm/doffi/packages/core/src/document/html.ts)：新增 `buildParsedHtmlFromTree` 直接复用已校验 AST（支持 `InlineCssEntry` 按节点缓存内联样式校验计数与 `preSerializedHtml` 直传），并用局部分片包装校验替代全篇重解析及零分配 UTF-8 长度统计。
+  - [source-css.ts](file:///Users/danny/work/llm/doffi/packages/core/src/document/source-css.ts)：`SourceStyleResolver` 按 `(parentResolved, tag, class, style, data-word-script)` 上下文复用解析结果。
+- 分页虚拟化与布局剪枝：
+  - [page-virtualizer.ts](file:///Users/danny/work/llm/doffi/packages/render/src/page-virtualizer.ts)、[pagination.ts](file:///Users/danny/work/llm/doffi/packages/render/src/pagination.ts)：对 >12 页文档启用 `PageVirtualizer` 按视口 ±4 页缓冲动态挂载/卸载 `.sdk-paper` 装饰页、页眉/页脚、页边框与行号层（保留源 DOM 与精确页面几何，导出/打印前按需 `materializeAll()`）；`nodePages` 基于块级边界二分/剪枝；`flow.ts` 与 [preview.ts](file:///Users/danny/work/llm/doffi/packages/render/src/preview.ts) 跨周期复用 `FontProbeCache` 等渲染缓存。
+- 编辑器局部 DOM 协调：
+  - [local-reconcile.ts](file:///Users/danny/work/llm/doffi/packages/editor/src/local-reconcile.ts)、[rich-text.ts](file:///Users/danny/work/llm/doffi/packages/editor/src/rich-text.ts)：针对安全范围内的段落属性/样式变更、同父容器兄弟块级增删/Enter 分段/Backspace 合并、Undo/Redo 与列表/带批注段落执行精准局部 DOM 协调与书签恢复，避免整树重建；不安全结构自动整批回退全量刷新。
+
+### 7.2 第三阶段：关键帧历史压缩、OOXML 流水线与常驻 Worker
+
+- 历史字节差量压缩：
+  - [history-delta.ts](file:///Users/danny/work/llm/doffi/packages/core/src/document/history-delta.ts)、[state.ts](file:///Users/danny/work/llm/doffi/packages/core/src/document/state.ts)、[changes.ts](file:///Users/danny/work/llm/doffi/packages/core/src/session/changes.ts)、[lifecycle.ts](file:///Users/danny/work/llm/doffi/packages/core/src/session/lifecycle.ts)、[document-session.ts](file:///Users/danny/work/llm/doffi/packages/core/src/document-session.ts)：新增单跳关键帧前后缀字节差量 (`computeByteDelta` / `applyByteDelta`) 与 `htmlDelta` 延迟物化，`retainedBytes` 去重统计共享关键帧与差量切片；Word 会话保留 1 棵活跃 AST 并释放历史停泊 AST（回退时按需惰性重解析）。
+- OOXML 导入线性序列化与导出缓存：
+  - [docx-import.ts](file:///Users/danny/work/llm/doffi/packages/office/src/docx-import.ts)：`serializeInto(node, out)` 线性缓冲累加取代递归字符串拼接。
+  - [xml.ts](file:///Users/danny/work/llm/doffi/packages/office/src/export/xml.ts)、[properties.ts](file:///Users/danny/work/llm/doffi/packages/office/src/export/properties.ts)、[docx-export.ts](file:///Users/danny/work/llm/doffi/packages/office/src/docx-export.ts)：单次扫描 `measureXmlChunk`、0/1 节点 `orderedProperties` 快速路径、`WeakMap` 仅针对冻结 `Css` 对象的 `<w:rPr>` / `<w:pPr>` / `<w:tcPr>` / `<w:trPr>` 属性 XML 缓存与差异复用。
+- Playground 常驻 Worker 流水线：
+  - [open-docx.ts](file:///Users/danny/work/llm/doffi/apps/playground/src/open-docx.ts)、[docx-open-worker.ts](file:///Users/danny/work/llm/doffi/apps/playground/src/docx-open-worker.ts)、[office-export.ts](file:///Users/danny/work/llm/doffi/apps/playground/src/office-export.ts)、[office-export-worker.ts](file:///Users/danny/work/llm/doffi/apps/playground/src/office-export-worker.ts)、[App.tsx](file:///Users/danny/work/llm/doffi/apps/playground/src/App.tsx)：复用闲置打开 Worker（`disposeOfficeOpenWorker` 统一销毁）、按需零拷贝 `Transferable` 传输、120s 导出超时、阶段进度回调及快速切档/中止清理。
+- 新增自动化回归测试：
+  - [incremental-edit.test.ts](file:///Users/danny/work/llm/doffi/packages/core/tests/incremental-edit.test.ts)、[compact-history.test.ts](file:///Users/danny/work/llm/doffi/packages/core/tests/compact-history.test.ts)、[pagination-virtualization.test.ts](file:///Users/danny/work/llm/doffi/packages/render/tests/pagination-virtualization.test.ts)、[local-reconcile.test.ts](file:///Users/danny/work/llm/doffi/packages/editor/tests/local-reconcile.test.ts)、[docx-phase3-streaming.test.ts](file:///Users/danny/work/llm/doffi/packages/office/tests/docx-phase3-streaming.test.ts)、[playground-worker-pipeline.test.ts](file:///Users/danny/work/llm/doffi/tests/playground-worker-pipeline.test.ts)。
+
+---
+
+## 8. 第二、三阶段实测对比（已验证）
+
+### 8.1 SDK / Node 三阶段对比（同批 20p / 60p / 600p 合成样本）
+
+| 指标 | 20 页：基线 → P1 → **P2+P3** | 60 页：基线 → P1 → **P2+P3** | 600 页：基线 → P1 → **P2+P3** |
+| --- | --- | --- | --- |
+| `importDocx` | 91.68 → 64.52 → **67.38 ms** | 155.87 → 117.73 → **125.20 ms** | 1,013.32 → 696.43 → **705.82 ms (-30.3%)** |
+| `openDocument` | 35.73 → 23.41 → **24.27 ms** | 77.74 → 54.05 → **54.00 ms** | 564.88 → 364.49 → **377.40 ms (-33.2%)** |
+| 跨脚本回退 (`mixedScriptFallback`) | 48.76 → 31.76 → **20.04 ms** | 146.66 → 94.59 → **45.60 ms** | 1,253.48 → 635.54 → **364.65 ms (-70.9%)** |
+| 回车插段 (`enterInsertPara`) | 26.63 → 19.72 → **15.19 ms** | 82.91 → 61.90 → **37.38 ms** | 759.74 → 513.97 → **277.08 ms (-63.5%)** |
+| 加粗 (`toggleBold`) | 26.95 → 19.16 → **0.64 ms** | 84.55 → 61.67 → **0.82 ms** | 787.57 → 548.45 → **3.12 ms (-99.6%，252x)** |
+| 批注内输入 (`typeInCommentedPara`) | 25.21 → — → **25.20 ms** | 86.42 → — → **67.83 ms** | 863.00 → — → **523.23 ms (-39.4%)** |
+| 批注更新 (`updateComment`) | 3.17 → — → **4.84 ms** | 9.23 → — → **11.48 ms** | 52.39 → — → **67.09 ms** |
+| `exportDocx` 总耗时 | 139.01 → 124.18 → **86.31 ms** | 425.25 → 293.67 → **214.88 ms** | 4,557.75 → 1,982.68 → **1,136.21 ms (-75.1%)** |
+| 15 步历史快照保留占用 | 4.20 → 3.29 → **0.82 MB** | 14.97 → 11.74 → **2.83 MB** | 111.05 → 85.34 → **17.40 MB (-84.3%)** |
+| 进程峰值 (`heapUsed` / `rss`) | 185.64 / 394.69 → 223.44 / 402.92 → **170.33 / 360.45 MB** | 457.56 / 735.69 → 458.76 / 695.17 → **323.76 / 533.81 MB** | 1,811.16 / 2,718.94 → 1,721.04 / 2,413.00 → **1,098.83 / 1,827.20 MB** |
+
+> 注：第三阶段为降低 600 页多步历史内存，Word 会话仅保留 1 棵活跃 AST 并在停泊历史状态释放 DOM 树，因此连续 Undo/Redo 后首次全文查找 (`findMs`) 会触发一次惰性重解析（600 页实测 `253.67 ms`），随后常规浏览与编辑操作继续复用活跃 AST（`outlineMs = 15.31 ms`）。
+
+### 8.2 Playground 真实 Chrome 浏览器复测结果（P2+P3，Vite `127.0.0.1:5179`）
+
+| 验证项 | 基线 (`main@9387e1c`) | P2+P3 实测（Chrome 1440×900） |
+| --- | --- | --- |
+| `01-text-numbering.docx` 打开与字体请求 | 打开 1,028 ms；误下载 **7 个字体共 27.89 MB** | 打开 1,121 ms；**0 次额外字体请求（0.00 MB）**，二次切回仍 **0 请求** |
+| 大纲降级 & 含图 CSP (`img-src blob:`) | 降级报错；图片持续输出 CSP 错误 | 降级 `revision 0 → 1` 成功；**0 条 CSP / 控制台错误** |
+| `stress-medium-20p.docx` 打开与编辑 | 打开 ~2,500 ms；加粗 **1,089–1,890 ms**；Undo avg **745.6 ms** | 打开 **527 ms**（**4.7x 提速**）；3 字输入 **107 ms**、Enter **411 ms**、加粗 **363 ms**、Undo **627 ms**；仅挂载 **9 个 `.sdk-paper`**（iframe 8,306 / host 835 节点） |
+| `stress-large-60p.docx` 分页视图打开与虚拟化 | **~23 s** 后分页崩溃锁死，总 DOM **50,900** | **2,571 ms** 完成且可编辑（`0` 错误，**~9x 提速**）；顶部与中段滚动 (`352 ms`) 后仅挂载 **9 个 `.sdk-paper`**（host DOM 1,325 节点 / iframe 28,626 节点） |
+| `stress-large-60p.docx` 真实分页面板编辑 | 无法在分页视图中编辑；连续视图 Undo **1,240.7 ms** / Redo **1,247.7 ms** | 60p 分页视图直接 Undo **415 ms**（**3.0x 提速**）、Redo **414 ms**（**3.0x 提速**）、Enter **1,624 ms**、整段选区加粗 **2,531 ms** |
+
+### 8.3 最终自动化构建、测试与静态检查
+
+- `pnpm build:packages`：通过（生成 17 个结构 Schema 与渲染浏览器构建产物）。
+- Targeted Vitest 回归集（18 个测试文件、**333 个用例全部通过**）：涵盖第一/二/三阶段新增回归（`compact-history.test.ts` (29)、`incremental-edit.test.ts` (11)、`pagination-virtualization.test.ts` (13)、`local-reconcile.test.ts` (29)、`docx-phase3-streaming.test.ts` (20)、`playground-worker-pipeline.test.ts` (24)、`docx-phase1-optimizations.test.ts` (3)、`phase1-regressions.test.ts` [render] (2)、`phase1-regressions.test.ts` [editor] (3)）及原有 Word 核心/渲染/编辑/导入导出测试。
+- `tsc --noEmit`（`apps/playground/tsconfig.json` 与 `tsconfig.tools.json`）、`pnpm check:boundaries` 与 `git diff --check`：全部通过。

@@ -43,7 +43,9 @@ const entries: [string, Uint8Array][] = [["content.html", new Uint8Array([4, 5, 
 const docxReport: DocxExportReport = {
   documentId: "document", revision: 0, exportedAnnotationIds: [], unexportedAnnotations: [],
 };
-const pptxReport: PptxExportReport = { ...docxReport, annotationLosses: [] };
+const pptxReport: PptxExportReport = {
+  documentId: "document", revision: 0, exportedAnnotationIds: [], unexportedAnnotations: [], annotationLosses: [],
+};
 
 function completeOpen(worker: MockWorker, taskId: string): void {
   worker.emit({ taskId, ok: true, files: entries });
