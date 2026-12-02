@@ -14,7 +14,8 @@ import type {
   WordTheme,
 } from "@doffi/core";
 import { DEFAULT_MAX_ZIP_BYTES } from "@doffi/office";
-import { importOfficeInWorker } from "./open-docx.js";
+import { disposeOfficeOpenWorker, importOfficeInWorker } from "./open-docx.js";
+import type { OfficeOpenProgress } from "./open-docx.js";
 import type { DocxExportReport, OfficeImportProgress, PptxExportReport, XlsxExportProgress } from "@doffi/office";
 import { loadStoredWordDefaultTemplate } from "@doffi/editor";
 import type {
@@ -158,7 +159,7 @@ export function App() {
   const [workbook, setWorkbook] = useState<HostedWorkbook>();
   const [workbookTick, refreshWorkbookMetadata] = useState(0);
   const [candidate, setCandidate] = useState<WorkbookCandidate>();
-  const [progress, setProgress] = useState<OfficeImportProgress>();
+  const [progress, setProgress] = useState<OfficeImportProgress | OfficeOpenProgress>();
   const loadRef = useRef<AbortController>(undefined);
   const activeDocument = useRef<OpenedWorkspaceDocument>(undefined);
   // The workspace owns one inactive preview alongside its cached Worker.
@@ -411,6 +412,7 @@ export function App() {
       exportRef.current?.controller.abort();
       exportRef.current = undefined;
       disposeOfficeExportWorker();
+      disposeOfficeOpenWorker();
       for (const s of sessions.current.values()) s.dispose();
       sessions.current.clear();
       for (const document of opened.current.values())
@@ -576,30 +578,37 @@ export function App() {
         if (diagnose) captureId = await retainDocx(value, controller.signal);
         if (controller.signal.aborted || current !== generation.current) return;
         phaseStarted = performance.now();
-        const files = await importOfficeInWorker(value, "docx", createOpaqueId(), createOpaqueId(), controller.signal);
+        const files = await importOfficeInWorker(value, "docx", createOpaqueId(), createOpaqueId(), controller.signal, {
+          transfer: !diagnose,
+          onProgress: (value) => { if (current === generation.current) setProgress(value); },
+        });
         if (controller.signal.aborted || current !== generation.current) return;
         docxPhase = "open-document";
         phaseStarted = performance.now();
+        setProgress({ label: "正在建立文档模型…" });
         next = openDocument(files, { kind: "document" });
         if (captureId) {
           docxCaptures.current.set(next, captureId);
           reportDocx(captureId, docxPhase, phaseStarted, { annotations: next.snapshot().annotations.length });
         }
+      } else if (kind === "pptx") {
+        const files = await importOfficeInWorker(value, "pptx", createOpaqueId(), createOpaqueId(), controller.signal, {
+          transfer: !diagnose,
+          onProgress: (value) => { if (current === generation.current) setProgress(value); },
+        });
+        if (controller.signal.aborted || current !== generation.current) return;
+        setProgress({ label: "正在建立文档模型…" });
+        next = openDocument(files, { kind: "presentation" });
       } else {
-        next = kind === "xlsx" || kind === "package"
-          ? await openWorkbookFile(value, kind, createOpaqueId(), createOpaqueId(), {
-              signal: controller.signal,
-              onProgress(value) {
-                if (current === generation.current) setProgress(value);
-              },
-              onFailure(error) {
-                if (activeDocument.current === next) setError(error.message);
-              },
-            })
-          : openDocument(
-              await importOfficeInWorker(value, "pptx", createOpaqueId(), createOpaqueId(), controller.signal),
-              { kind: "presentation" },
-            );
+        next = await openWorkbookFile(value, kind, createOpaqueId(), createOpaqueId(), {
+          signal: controller.signal,
+          onProgress(value) {
+            if (current === generation.current) setProgress(value);
+          },
+          onFailure(error) {
+            if (activeDocument.current === next) setError(error.message);
+          },
+        });
       }
       if (current === generation.current && !controller.signal.aborted) {
         if (next.kind === "workbook") {
@@ -750,6 +759,7 @@ export function App() {
       leaveExport();
       setError("");
       setLoading(false);
+      setProgress(undefined);
       activate(cached, file);
     } else if (file.id === "report" || file.id === "presentation") {
       void openReport(file.id === "presentation");
@@ -979,6 +989,11 @@ export function App() {
     content: "读取对象与批注",
     validate: "校验工作簿",
   };
+  const progressMessage = progress
+    ? "label" in progress
+      ? progress.label + (progress.percent === undefined ? "" : ` · ${progress.percent}%`)
+      : `${progressLabels[progress.phase]} · ${progress.completed} / ${progress.total}`
+    : candidate ? "正在准备工作簿预览…" : "正在读取…";
   useEffect(() => {
     const view = isPresentation ? presentationRef.current : workbenchRef.current;
     if (!view || workbook) return;
@@ -1685,6 +1700,8 @@ export function App() {
     leaveExport();
     loadRef.current?.abort();
     loadRef.current = undefined;
+    setLoading(false);
+    setProgress(undefined);
     let nextModel = openDocument(createWordDocument({ documentId: createOpaqueId() }), {
       kind: "document",
     });
@@ -1792,6 +1809,8 @@ export function App() {
     leaveExport();
     loadRef.current?.abort();
     loadRef.current = undefined;
+    setLoading(false);
+    setProgress(undefined);
     activate(
       openDocument(createPresentation({ documentId: createOpaqueId() }), { kind: "presentation" }),
       {
@@ -1838,11 +1857,7 @@ export function App() {
         <div className="welcome-feedback" aria-label="文件读取状态">
           {loading && (
             <p role="status">
-              {progress
-                ? `${progressLabels[progress.phase]} · ${progress.completed} / ${progress.total}`
-                : candidate
-                  ? "正在准备工作簿预览…"
-                  : "正在读取…"}{" "}
+              {progressMessage}{" "}
               <button onClick={cancelLoad}>取消读取</button>
             </p>
           )}
@@ -1993,11 +2008,7 @@ export function App() {
           )}
           {loading && (
             <p role="status">
-              {progress
-                ? `${progressLabels[progress.phase]} · ${progress.completed} / ${progress.total}`
-                : candidate
-                  ? "正在准备工作簿预览…"
-                  : "正在读取…"}{" "}
+              {progressMessage}{" "}
               <button onClick={cancelLoad}>取消读取</button>
             </p>
           )}
