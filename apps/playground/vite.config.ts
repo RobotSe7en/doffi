@@ -59,7 +59,10 @@ function localConversion(): Plugin {
   const middleware = createDevelopmentConversionMiddleware({
     ...resolveLocalBrowserOptions(),
     webFonts: playgroundNodeWebFonts(),
-    maxMessageBytes: 32 * 1024 * 1024,
+    limits: { maxNodes: 300_000, maxPages: 1024, maxPrintNodes: 1_500_000 },
+    timeoutMs: 120_000,
+    maxMessageBytes: 64 * 1024 * 1024,
+    maxOutputBytes: 64 * 1024 * 1024,
     allowedOrigins: (process.env.DOFFI_DEV_ALLOWED_ORIGINS ?? "").split(",").map((origin) => origin.trim()).filter(Boolean),
   });
   return { name: "local-office-conversion", configureServer(server) { server.middlewares.use(middleware); }, configurePreviewServer(server) { server.middlewares.use(middleware); } };

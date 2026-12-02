@@ -885,6 +885,10 @@ export function App() {
             protocolVersion: 1,
             taskId,
             format,
+            options: {
+              timeoutMs: 120_000,
+              limits: { maxNodes: 300_000, maxPages: 1024, maxPrintNodes: 1_500_000 },
+            },
             input: {
               format: "document-package-zip",
               documentId: identity.documentId,
