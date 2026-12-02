@@ -385,6 +385,7 @@ export function mountPreview(
     layoutClean = false,
     generation = 0,
     scheduled: number | undefined,
+    viewportScheduled: number | undefined,
     observer: ResizeObserver | undefined;
   let measuredGeometry: string | undefined;
   let measuredFontEpoch = -1;
@@ -405,7 +406,17 @@ export function mountPreview(
   let tabs: WordTabLayout | undefined;
   let hostedFonts: HostedWordFonts | undefined;
   const defaultFonts = new Map<string, string>();
+  // The iframe and its FontFaceSet survive source updates.
   const fontProbes = new FontProbeCache();
+  function setHostedFonts(next: HostedWordFonts): void {
+    if (
+      hostedFonts?.size === next.size &&
+      [...next].every(([name, face]) => hostedFonts!.get(name) === face)
+    ) return;
+    // The loader mutates its alias map as more document fonts are requested.
+    hostedFonts = new Map(next);
+    defaultFonts.clear();
+  }
   function defaultFont(stack: string): string {
     let resolved = defaultFonts.get(stack);
     if (resolved === undefined) {
@@ -466,6 +477,31 @@ export function mountPreview(
       Math.ceil(Math.max(200, body.scrollHeight, body.getBoundingClientRect().height)) + "px";
     if (iframe.style.height !== height) iframe.style.height = height;
     measuredGeometry = geometry();
+  }
+  function syncViewport(): void {
+    if (!pagination || !source) return;
+    if (!iframe.clientHeight) { pagination.syncViewport(); return; }
+    const hostView = hostDocument.defaultView!, frame = iframe.getBoundingClientRect(),
+      scale = frame.height / iframe.offsetHeight;
+    if (!scale) { pagination.syncViewport(); return; }
+    let top = Math.max(0, frame.top), bottom = Math.min(hostView.innerHeight, frame.bottom);
+    for (let parent = iframe.parentElement; parent; parent = parent.parentElement) {
+      if (!/^(auto|scroll|hidden|clip)$/.test(hostView.getComputedStyle(parent).overflowY)) continue;
+      const clip = parent.getBoundingClientRect();
+      top = Math.max(top, clip.top);
+      bottom = Math.min(bottom, clip.bottom);
+    }
+    if (bottom <= top) { pagination.syncViewport(); return; }
+    const origin = source.root.getBoundingClientRect().top;
+    pagination.syncViewport(((top - frame.top) / scale - origin) * .75,
+      ((bottom - frame.top) / scale - origin) * .75);
+  }
+  function scheduleViewportSync(): void {
+    if (disposed || viewportScheduled !== undefined) return;
+    viewportScheduled = hostDocument.defaultView!.requestAnimationFrame(() => {
+      viewportScheduled = undefined;
+      syncViewport();
+    });
   }
   function scheduleMeasure(image = false): void {
     if (disposed) return;
@@ -553,6 +589,9 @@ export function mountPreview(
       stable = !pagination;
     for (let pass = 0; pagination && pass < limits.maxLayoutPasses; pass++) {
       pages = pagination.measure();
+      // Diagnostics need every story's exact fields and floating-object sizes.
+      // Compose all pages through the same pass before detaching distant chrome.
+      pagination.materializeAll();
       pages = notes?.measure(pages) ?? pages;
       placeFloats(pages, source.root);
       centeredWrap?.measure(pages, source.root);
@@ -659,6 +698,7 @@ export function mountPreview(
       fonts: fontReport,
     });
     fitHeight();
+    syncViewport();
     const frame = iframe.contentDocument!;
     const fontState = watchFonts(frame.fonts);
     measuredFontEpoch = fontState.epoch;
@@ -805,7 +845,10 @@ export function mountPreview(
       if (!image.complete || !image.naturalWidth)
         image.addEventListener("load", () => { if (image.isConnected) scheduleMeasure(true); }, { once: true });
     observer?.disconnect();
-    observer = new ResizeObserver(() => scheduleMeasure());
+    observer = new ResizeObserver(() => {
+      scheduleMeasure();
+      scheduleViewportSync();
+    });
     observer.observe(frame.body);
     observer.observe(iframe);
   }
@@ -817,9 +860,11 @@ export function mountPreview(
       .then(async () => {
         if (model.snapshot().metadata.word) await loadWordFontProbe(frame);
         if (options.wordWebFonts?.length && !disposed)
-          hostedFonts = await loadWordWebFonts(frame, options.wordWebFonts, collectDocumentFontNames(model.snapshot()));
+          setHostedFonts(await loadWordWebFonts(frame, options.wordWebFonts, collectDocumentFontNames(model.snapshot())));
         if (!disposed) {
           loaded = true;
+          frame.defaultView!.addEventListener("scroll", scheduleViewportSync, { passive: true });
+          frame.defaultView!.addEventListener("resize", scheduleViewportSync);
           iframe.contentDocument!.addEventListener(
             "compositionstart",
             () => {
@@ -843,6 +888,9 @@ export function mountPreview(
       })
       .catch(rejectReady);
   };
+  // Capture host scroll containers as well as internal iframe scrolling.
+  hostDocument.addEventListener("scroll", scheduleViewportSync, true);
+  hostDocument.defaultView!.addEventListener("resize", scheduleViewportSync);
   iframe.addEventListener("load", load, { once: true });
   iframe.srcdoc = "<!doctype html>" + prepared.document.documentElement.outerHTML;
   container.append(iframe);
@@ -948,8 +996,7 @@ export function mountPreview(
           void loadWordWebFonts(frame, options.wordWebFonts, requested)
             .then((resolved) => {
               if (disposed || expected !== generation) return;
-              hostedFonts = resolved;
-              defaultFonts.clear();
+              setHostedFonts(resolved);
               if (options.onFontsReady) {
                 layoutClean = false;
                 options.onFontsReady();
@@ -982,6 +1029,7 @@ export function mountPreview(
       const frame = iframe.contentDocument!;
       await frame.fonts.ready;
       current();
+      pagination?.materializeAll();
       const decodedImages = await waitForPreviewImages(frame);
       current();
       if (
@@ -991,6 +1039,10 @@ export function mountPreview(
         fontsStale(frame.fonts)
       )
         measure();
+      // Host goToPage implementations await settled(), then locate any paper
+      // synchronously before scrolling. Restore the window on the next frame.
+      pagination?.materializeAll();
+      scheduleViewportSync();
       return report;
     },
     printDocument() {
@@ -1000,7 +1052,10 @@ export function mountPreview(
         throw new DocumentError("InvalidOperation", "PDF printing requires pages layout.");
       const frame = iframe.contentDocument!;
       if (!layoutClean || measuredGeometry !== geometry() || fontsStale(frame.fonts)) measure();
-      return createPrintDocument(frame, source.root, report.pages, limits);
+      pagination?.materializeAll();
+      const printed = createPrintDocument(frame, source.root, report.pages, limits);
+      syncViewport();
+      return printed;
     },
     dispose() {
       if (disposed) return;
@@ -1014,6 +1069,11 @@ export function mountPreview(
       source = undefined;
       projection = undefined;
       if (scheduled !== undefined) hostDocument.defaultView!.cancelAnimationFrame(scheduled);
+      if (viewportScheduled !== undefined) hostDocument.defaultView!.cancelAnimationFrame(viewportScheduled);
+      hostDocument.removeEventListener("scroll", scheduleViewportSync, true);
+      hostDocument.defaultView!.removeEventListener("resize", scheduleViewportSync);
+      iframe.contentWindow?.removeEventListener("scroll", scheduleViewportSync);
+      iframe.contentWindow?.removeEventListener("resize", scheduleViewportSync);
       iframe.removeEventListener("load", load);
       iframe.remove();
       iframe.srcdoc = "";
