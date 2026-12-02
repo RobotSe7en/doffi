@@ -254,6 +254,7 @@ function mountContentWorkbench(
     ...(options.title ? { title: options.title } : {}),
     ...(options.annotationTrigger ? { annotationTrigger: options.annotationTrigger } : {}),
     ...(options.appearance ? { appearance: options.appearance } : {}),
+    onFocusAnnotation: (annotationId) => textEditor?.focusAnnotation(annotationId) ?? false,
     onSelectionChange: (selection) => {
       options.onSelectionChange?.(selection);
       notify({ type: "selectionChanged", selection });
@@ -747,11 +748,11 @@ function mountContentWorkbench(
     },
     printDocument,
     goToPage: (page) => (textEditor ?? interaction).goToPage(page),
-    focusAnnotation: interaction.focusAnnotation,
+    focusAnnotation: (annotationId) => interaction.focusAnnotation(annotationId),
     stepAnnotation: (direction) => interaction.stepAnnotation!(direction),
     toggleActiveAnnotationResolved: () => interaction.toggleActiveAnnotationResolved!(),
     removeActiveAnnotation: () => interaction.removeActiveAnnotation!(),
-    startAnnotation: interaction.startAnnotation,
+    startAnnotation: (selection) => interaction.startAnnotation(selection ?? textEditor?.selection()),
     request: () => activeRequest,
     buildRequest,
     submitAnnotations,

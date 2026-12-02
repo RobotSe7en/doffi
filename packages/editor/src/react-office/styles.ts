@@ -68,9 +68,8 @@ export const officeRibbonStyles: string = `
 :where(.doffi-office-ribbon) .style-gallery-menu>.ribbon-tool>span:not(.gallery-chevron),:where(.doffi-office-ribbon) .style-gallery-menu .menu-arrow{display:none}
 :where(.doffi-office-ribbon) .style-gallery-menu .gallery-chevron{display:inline-flex;align-items:center;justify-content:center;font-size:12px;line-height:1;color:#555}
 :where(.doffi-office-ribbon) .office-style-grid{display:grid;grid-template-columns:repeat(4,98px);gap:6px;padding:8px 10px}
-:where(.doffi-office-ribbon) .office-menu-popup .office-style-grid>button{display:flex;flex-direction:column;align-items:center;justify-content:space-between;width:98px;height:54px;min-height:54px;padding:3px 4px 4px;border:1px solid #dcdcdc;border-radius:4px;background:#fff;overflow:hidden;gap:1px}
 :where(.doffi-office-ribbon) .office-menu-popup .office-style-grid>button:hover:not(:disabled){background:#eef4fc;border-color:#9dbbe5}
-:where(.doffi-office-ribbon) .office-menu-popup .office-style-grid>button[aria-checked=true]{border-color:#185abd;box-shadow:inset 0 0 0 1px #185abd;background:#eef4fc;font-weight:400;color:inherit}
+:where(.doffi-office-ribbon) .office-menu-popup .office-style-grid>button[role=menuitemradio][aria-checked=true]{border-color:#185abd;box-shadow:inset 0 0 0 1px #185abd;background:#eef4fc;font-weight:400;color:inherit}
 :where(.doffi-office-ribbon) .office-menu-popup .office-style-grid>button>span{display:flex;align-items:flex-end;justify-content:center;width:100%;height:28px;padding-bottom:2px;line-height:1.08;white-space:nowrap;border-bottom:1px solid #ececec;overflow:hidden}
 :where(.doffi-office-ribbon) .office-menu-popup .office-style-grid>button>small{color:#333;font-size:10px;line-height:14px;max-width:88px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 :where(.doffi-office-ribbon) .office-menu{position:relative;display:inline-flex;flex-shrink:0;align-items:stretch;height:24px}
@@ -86,6 +85,7 @@ export const officeRibbonStyles: string = `
 :where(.doffi-office-ribbon) .office-menu-popup button[role=menuitem],:where(.doffi-office-ribbon) .office-menu-popup button[role=menuitemradio]{display:flex;align-items:center;justify-content:flex-start;width:100%;padding:5px 14px;min-height:26px;border:0;border-radius:0;text-align:left;gap:6px}
 :where(.doffi-office-ribbon) .office-menu-popup button[role=menuitem]:hover:not(:disabled),:where(.doffi-office-ribbon) .office-menu-popup button[role=menuitemradio]:hover:not(:disabled){background:#dce8f8}
 :where(.doffi-office-ribbon) .office-menu-popup button[role=menuitemradio][aria-checked=true]{background:#edf3fc;font-weight:600;color:#185abd;box-shadow:inset 3px 0 0 #185abd}
+:where(.doffi-office-ribbon) .office-menu-popup .office-style-grid>button[role=menuitemradio]{display:flex;flex-direction:column;align-items:center;justify-content:space-between;width:98px;height:54px;min-height:54px;padding:3px 4px 4px;border:1px solid #dcdcdc;border-radius:4px;background:#fff;overflow:hidden;gap:1px;text-align:center}
 :where(.doffi-office-ribbon) .office-menu-divider{height:1px;background:#e5e5e5;margin:4px 0}
 :where(.doffi-office-ribbon) .office-color-symbol{display:inline-flex;height:19px;width:18px;align-items:center;justify-content:center;border-bottom:3px solid;font:16px Georgia,serif}
 :where(.doffi-office-ribbon) .office-color-symbol.large{height:32px;width:30px;border-bottom-width:4px}

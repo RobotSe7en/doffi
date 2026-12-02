@@ -132,6 +132,10 @@ export interface WordCommandRouterHost {
 export interface WordCommandRouter {
   executeWordCommand(command: Extract<DocumentTextCommand, { type: "word" }>): void;
   changeListLevel(direction: -1 | 1): void;
+  isListSelection(): boolean;
+  formatPainterMode(): "off" | "once" | "sticky";
+  bindFormatPainter(root: HTMLElement, signal: AbortSignal): void;
+  cancelFormatPainter(): boolean;
   dispose(): void;
 }
 
@@ -141,6 +145,68 @@ export function createWordCommandRouter(host: WordCommandRouterHost): WordComman
   let activeNoteIndex = -1;
   let tabStopDialog: ReturnType<typeof createOfficeDialog> | undefined;
   let tabStopController: AbortController | undefined;
+  let activeFormatPainter: {
+    sticky: boolean;
+    properties: Record<string, string>;
+    paragraphProperties: Record<string, string>;
+  } | undefined;
+
+  function updateFormatPainterCursor(): void {
+    const root = host.getRoot();
+    if (root) host.getProjection().setViewAttribute(root, "data-doffi-format-painter", activeFormatPainter ? "true" : null);
+  }
+  function cancelFormatPainter(): boolean {
+    if (!activeFormatPainter) return false;
+    activeFormatPainter = undefined;
+    updateFormatPainterCursor();
+    host.notifyFormat();
+    return true;
+  }
+  function bindFormatPainter(root: HTMLElement, signal: AbortSignal): void {
+    updateFormatPainterCursor();
+    signal.addEventListener("abort", () => root.removeAttribute("data-doffi-format-painter"), { once: true });
+    root.addEventListener("pointerup", () => {
+      const painter = activeFormatPainter;
+      if (!painter) return;
+      queueMicrotask(() => {
+        if (signal.aborted || host.isDisposed() || host.isComposing() || activeFormatPainter !== painter) return;
+        const range = host.selectedRange();
+        if (!range) return;
+        if (range.collapsed) {
+          const paragraph = host.selectedParagraphs()[0];
+          if (!paragraph) return;
+          range.selectNodeContents(paragraph);
+          const selection = root.ownerDocument.getSelection()!;
+          selection.removeAllRanges();
+          selection.addRange(range);
+        }
+        try {
+          executeWordCommand({ type: "word", action: "paintFormat", properties: painter.properties, paragraphProperties: painter.paragraphProperties });
+          if (!painter.sticky) cancelFormatPainter();
+          else host.notifyFormat();
+        } catch (reason) {
+          host.onError(reason);
+        }
+      });
+    }, { signal });
+  }
+
+  function paragraphNumbering(paragraph: HTMLElement): { numberingId: string; level: number } | undefined {
+    if (paragraph.dataset.wordNumberingOff === "true") return;
+    if (paragraph.dataset.wordNumbering)
+      return { numberingId: paragraph.dataset.wordNumbering, level: Number(paragraph.dataset.wordLevel ?? 0) };
+    const word = session.snapshot().metadata.word;
+    if (!word) return undefined;
+    // Numbering associations are stored on levels as pStyle in this model.
+    for (let id = paragraph.dataset.wordStyle; id;) {
+      for (const definition of word.numbering) {
+        const level = definition.levels.find(item => item.pStyle === id);
+        if (level) return { numberingId: definition.numberingId, level: Number(paragraph.dataset.wordLevel ?? level.level) };
+      }
+      id = word.styles.find(style => style.styleId === id)?.basedOn;
+    }
+    return undefined;
+  }
 
   const closeTabStopsDialog = (): void => {
     tabStopController?.abort();
@@ -378,6 +444,17 @@ export function createWordCommandRouter(host: WordCommandRouterHost): WordComman
     const projection = host.getProjection();
     const docRootId = () => getDocumentRootId(session);
     const commitWord = (ops: readonly DocumentOperation[]) => commitWordOperations(session, ops);
+
+    if (command.action === "formatPainter") {
+      activeFormatPainter = command.mode === "off" ? undefined : {
+        sticky: command.mode === "sticky",
+        properties: { ...command.properties },
+        paragraphProperties: { ...command.paragraphProperties },
+      };
+      updateFormatPainterCursor();
+      host.notifyFormat();
+      return;
+    }
 
     if (command.action === "pageBorders") {
       host.parityControls.openPageBorders();
@@ -1566,6 +1643,30 @@ export function createWordCommandRouter(host: WordCommandRouterHost): WordComman
           },
         });
     } else if (command.action === "paintFormat") {
+      const paragraphProperties = command.paragraphProperties;
+      const range = host.selectedRange();
+      if (multiSelection.size === 0 && Object.keys(command.properties).length &&
+        paragraphProperties && Object.keys(paragraphProperties).length && range && !range.collapsed) {
+        const anchor = host.currentSource().textAnchor(range, session);
+        if (!anchor || (anchor.kind !== "text" && anchor.kind !== "text-set"))
+          throw new DocumentError("InvalidOperation", "请选择可格式化的正文。");
+        const ranges = anchor.kind === "text" ? [anchor] : anchor.ranges;
+        const properties = {
+          ...command.properties,
+          ...(command.properties["font-family"] ? Object.fromEntries(FONT_ROLES.map(role =>
+            ["--word-font-" + role, command.properties["font-family"]!])) : {}),
+        };
+        commitWord([
+          ...ranges.map(item => ({
+            op: "formatWordText" as const, nodeId: item.nodeId, from: item.from, to: item.to,
+            expectedText: item.quote, properties,
+          })),
+          ...paragraphs.map(paragraph => ({
+            op: "setWordParagraph" as const, nodeId: paragraph.dataset.nodeId!, properties: { ...paragraphProperties },
+          })),
+        ]);
+        return;
+      }
       if (Object.keys(command.properties).length) {
         host.formatAppearance(
           new Map(
@@ -1603,9 +1704,9 @@ export function createWordCommandRouter(host: WordCommandRouterHost): WordComman
       definitions = new Map<string, WordMetadata["numbering"][number]>(),
       operations: DocumentOperation[] = [];
     for (const paragraph of host.selectedParagraphs()) {
-      const numberingId = paragraph.dataset.wordNumbering;
-      if (!numberingId) continue;
-      const current = Number(paragraph.dataset.wordLevel ?? 0),
+      const numbering = paragraphNumbering(paragraph);
+      if (!numbering) continue;
+      const { numberingId, level: current } = numbering,
         level = Math.min(8, current + direction);
       if (level === current) continue;
       if (level < 0) {
@@ -1675,6 +1776,10 @@ export function createWordCommandRouter(host: WordCommandRouterHost): WordComman
   return {
     executeWordCommand,
     changeListLevel,
+    isListSelection: () => host.selectedParagraphs(false).some(paragraph => Boolean(paragraphNumbering(paragraph) || paragraph.querySelector(".sdk-number-marker"))),
+    formatPainterMode: () => activeFormatPainter ? activeFormatPainter.sticky ? "sticky" : "once" : "off",
+    bindFormatPainter,
+    cancelFormatPainter,
     dispose: closeTabStopsDialog,
   };
 }

@@ -9,7 +9,7 @@ const protectedAncestorSelector =
 const localPatchExcludeSelector =
   ".sdk-word-run-decoration,ins,del,table,section,img,svg,canvas,[data-word-drawing],[data-word-field],[data-word-field-end],[data-word-equation],[data-word-note-reference],[data-word-tab],[data-word-ruby],[data-word-content-control],[data-word-native-object],[data-word-bookmark],[data-word-move-range],[data-doffi-asset],[data-asset-path]";
 const runDecorationHtmlPattern =
-  /--word-(?:dstrike|run-border|underline-style|text-|ea-|fit-text|opentype-|run-native-|drop-cap)/;
+  /--word-(?:dstrike\s*:\s*1(?:\s*[;"]|$)|run-border|underline-style|text-|ea-|fit-text|opentype-|run-native-|drop-cap)/;
 const patchableAttributes = new Set([
   "style", "class", "data-word-style", "data-word-outline-level", "dir", "lang",
 ]);

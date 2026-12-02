@@ -40,6 +40,8 @@ export interface DocumentInteractionOptions extends DocumentPreviewOptions {
   readonly onSelectionChange?: (selection: DocumentSelection | undefined) => void;
   readonly onError?: (error: Error) => void;
   readonly onEditAnnotationBody?: (annotationId: string, replyId?: string) => void;
+  /** Locate an anchor on the visible editor while the preview is suspended. */
+  readonly onFocusAnnotation?: (annotationId: string) => boolean;
 }
 export interface DocumentInteractionView {
   readonly element: HTMLElement;
@@ -135,7 +137,7 @@ export function mountDocumentInteraction(
   element.dataset.wordDockHost = "true";
   const shadow = element.attachShadow({ mode: "open" });
   const style = document.createElement("style");
-  style.textContent = wordPaneStyles + `:host{display:block;color:#20252b;font:14px system-ui,sans-serif}*{box-sizing:border-box}button,select,textarea{font:inherit}button,select{padding:6px 10px}button{cursor:pointer}button:disabled{cursor:default}button[aria-pressed=true]{background:#e5efff;border-color:#245aa5}button:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid #245aa5;outline-offset:2px}.toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px}.stage{overflow:auto;max-height:70vh;border:1px solid #d5dbe2}.panel{padding:12px 0}.composer{display:flex;flex-wrap:wrap;gap:8px;align-items:center}textarea{display:block;width:100%;min-height:64px;padding:8px}.selection{white-space:pre-wrap;overflow-wrap:anywhere}.card{padding:12px;margin-top:10px;border:1px solid #d5dbe2;border-radius:4px}.card p{margin:6px 0;white-space:pre-wrap;overflow-wrap:anywhere}.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}.error{color:#a00000}.summary{margin:8px 0}h2{font-size:16px;margin:12px 0}`;
+  style.textContent = wordPaneStyles + `:host{display:block;color:#20252b;font:14px system-ui,sans-serif}*{box-sizing:border-box}button,select,textarea{font:inherit}button,select{padding:6px 10px}button{cursor:pointer}button:disabled{cursor:default}button[aria-pressed=true]{background:#e5efff;border-color:#245aa5}button:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid #245aa5;outline-offset:2px}.toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px}.stage{overflow:auto;max-height:70vh;border:1px solid #d5dbe2}.panel{padding:12px 0}.composer[hidden],textarea[hidden]{display:none}.composer{display:flex;flex-wrap:wrap;gap:8px;align-items:center}textarea{display:block;width:100%;min-height:64px;padding:8px}.selection{white-space:pre-wrap;overflow-wrap:anywhere}.card{padding:12px;margin-top:10px;border:1px solid #d5dbe2;border-radius:4px}.card[data-active=true]{outline:2px solid #245aa5}.card p{margin:6px 0;white-space:pre-wrap;overflow-wrap:anywhere}.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}.error{color:#a00000}.summary{margin:8px 0}h2{font-size:16px;margin:12px 0}`;
   const workspace = options.appearance === "workspace";
   if (workspace)
     style.textContent +=
@@ -234,6 +236,7 @@ export function mountDocumentInteraction(
   const editDrafts = new Map<string, { value: string; baseRevision: number }>();
   const modeButtons = new Map<DocumentInteractionMode, HTMLButtonElement>();
   let popover: AnnotationPopover | undefined;
+  let popoverContainer: HTMLElement | undefined;
   let newComment: HTMLButtonElement | undefined;
   const commentControls = createWordCommentControls(
     shadow,
@@ -255,7 +258,21 @@ export function mountDocumentInteraction(
 
   function showComposer(): void {
     if (options.annotationTrigger !== "command" && selection && !nativeDragging && !regionDragging)
+      openComposer();
+  }
+  function openComposer(): void {
+    const inline = suspended || document.defaultView!.getComputedStyle(stage).display === "none";
+    draft.hidden = false;
+    composer.hidden = false;
+    if (inline || !popoverContainer) {
+      popover?.close();
+      panel.insertBefore(draft, list);
+      panel.insertBefore(composer, list);
+    } else {
+      popoverContainer.insertBefore(draft, popoverContainer.lastElementChild);
+      popoverContainer.insertBefore(composer, popoverContainer.lastElementChild);
       popover?.open();
+    }
   }
 
   function report(reason: unknown): void {
@@ -327,7 +344,13 @@ export function mountDocumentInteraction(
     if (newComment) newComment.disabled = !selection;
     if (!selection) {
       popover?.close();
-      if (workspace) draft.value = "";
+      if (workspace) {
+        draft.value = "";
+        draft.hidden = true;
+        composer.hidden = true;
+        panel.insertBefore(draft, list);
+        panel.insertBefore(composer, list);
+      }
     } else if (compose) showComposer();
     options.onSelectionChange?.(selection);
     highlight();
@@ -446,11 +469,26 @@ export function mountDocumentInteraction(
         clearSelection();
       },
     });
+    popoverContainer = draft.parentElement!;
+    panel.insertBefore(draft, list);
+    panel.insertBefore(composer, list);
+    draft.hidden = true;
+    composer.hidden = true;
+    panel.addEventListener("keydown", event => {
+      if (event.isComposing || !(draft.contains(event.target as Node) || composer.contains(event.target as Node))) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        clearSelection();
+      } else if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+        event.preventDefault();
+        add.click();
+      }
+    }, { signal: controls.signal });
     newComment = button(
       "新建批注",
       () => {
         requireSelection();
-        popover?.open();
+        openComposer();
         draft.focus();
       },
       toolbar,
@@ -527,6 +565,7 @@ export function mountDocumentInteraction(
       const card = document.createElement("div");
       card.className = "card";
       card.dataset.annotationId = annotation.annotationId;
+      card.dataset.active = String(annotation.annotationId === activeAnnotation);
       const state = document.createElement("p");
       state.textContent = statusLabels[annotation.status];
       const quote = document.createElement("p");
@@ -653,6 +692,9 @@ export function mountDocumentInteraction(
   }
 
   function highlight(): void {
+    for (const card of list.querySelectorAll<HTMLElement>("[data-annotation-id]"))
+      card.dataset.active = String(card.dataset.annotationId === activeAnnotation);
+    if (suspended) return;
     const frame = preview?.element.contentDocument;
     if (!frame || !source || nativeDragging) return;
     frame.querySelectorAll("[data-sdk-highlight]").forEach((node) => node.remove());
@@ -734,13 +776,17 @@ export function mountDocumentInteraction(
     const annotation = session.getAnnotations().find((item) => item.annotationId === annotationId);
     if (
       !annotation ||
-      annotation.status === "needs_reanchor" ||
-      (annotation.anchor.kind === "region" && annotation.anchor.layoutKey !== layoutKey)
+      annotation.status === "needs_reanchor"
     )
       throw new DocumentError("AnchorNotFound", "批注需要重新定位，请选择新位置后重新定位。");
-    const rect = source?.rectangles(annotation.anchor)[0];
-    if (!rect) throw new DocumentError("AnchorNotFound", "当前预览中无法定位该批注。");
     activeAnnotation = annotationId;
+    if (suspended && options.onFocusAnnotation?.(annotationId)) {
+      highlight();
+      return;
+    }
+    const rect = annotation.anchor.kind === "region" && annotation.anchor.layoutKey !== layoutKey
+      ? undefined : source?.rectangles(annotation.anchor)[0];
+    if (!rect) throw new DocumentError("AnchorNotFound", "当前预览中无法定位该批注。");
     const stageBox = stage.getBoundingClientRect();
     stage.scrollTop +=
       preview!.element.getBoundingClientRect().top + rect.top * zoom - stageBox.top - 40;
@@ -1278,10 +1324,10 @@ export function mountDocumentInteraction(
         const manifest = session.snapshot().manifest;
         if (chosen.documentId !== manifest.documentId || chosen.baseRevision !== manifest.revision)
           throw new DocumentError("RevisionConflict", "批注选区已过期。");
-        setSelection(AnchorSchema.parse(chosen.anchor));
+        setSelection(AnchorSchema.parse(chosen.anchor), false);
       }
       requireSelection();
-      popover?.open();
+      openComposer();
       draft.focus();
     },
     setSuspended,

@@ -54,10 +54,7 @@ import { wordReviewPreview } from "./word-review-preview.js";
 import { projectWordColumnReview } from "./word-column-review.js";
 import { bindWordTableResize } from "./word-table-resize.js";
 import { createWordWatermarkControls } from "./word-watermark-controls.js";
-import {
-  PreviewSource,
-  DEFAULT_RENDER_LIMITS,
-} from "@doffi/render";
+import { PreviewSource } from "@doffi/render";
 import type { DocumentPreviewOptions } from "./preview.js";
 import type { DocumentRenderReport } from "@doffi/render";
 import {
@@ -134,6 +131,7 @@ export interface DocumentTextEditor {
   printDocument(): Document;
   editStory(storyId?: string): void;
   selection(): DocumentSelection | undefined;
+  focusAnnotation(annotationId: string): boolean;
   clipboard(action: "copy" | "cut" | "paste", options?: { readonly pasteMode?: WordPasteMode }): Promise<void>;
   /** Core owns persistent state and history. Disposal releases only this view. */
   dispose(): void;
@@ -401,8 +399,8 @@ export function mountDocumentTextEditor(
     report,
   );
   const readParitySelection = () => {
+    const range = effectiveRange();
     const paragraphs = selectedParagraphs();
-    const range = selectedRange();
     const firstPara = paragraphs[0];
     const focusEl = range
       ? range.startContainer.nodeType === 1
@@ -491,7 +489,7 @@ export function mountDocumentTextEditor(
     stage,
     session,
     () => {
-      const range = selectedRange(),
+      const range = effectiveRange(),
         paragraph = selectedParagraphs()[0];
       if (!range || !paragraph) return;
       return {
@@ -508,7 +506,7 @@ export function mountDocumentTextEditor(
     stage,
     session,
     () => {
-      const range = selectedRange(),
+      const range = effectiveRange(),
         paragraph = selectedParagraphs()[0];
       if (!range || !paragraph) return;
       return {
@@ -524,7 +522,7 @@ export function mountDocumentTextEditor(
     stage,
     session,
     () => {
-      const range = selectedRange(),
+      const range = effectiveRange(),
         paragraph = selectedParagraphs()[0];
       if (!range || !paragraph) return;
       return {
@@ -539,7 +537,7 @@ export function mountDocumentTextEditor(
     stage,
     session,
     () => {
-      const range = selectedRange(),
+      const range = effectiveRange(),
         paragraph = selectedParagraphs()[0];
       if (!range || !paragraph) return;
       return {
@@ -569,7 +567,7 @@ export function mountDocumentTextEditor(
     stage,
     session,
     () => {
-      const range = selectedRange(),
+      const range = effectiveRange(),
         paragraph = selectedParagraphs()[0];
       if (!range || !paragraph) return;
       return {
@@ -584,7 +582,7 @@ export function mountDocumentTextEditor(
     stage,
     session,
     () => {
-      const range = selectedRange(),
+      const range = effectiveRange(),
         paragraph = selectedParagraphs()[0];
       const last = selectedParagraphs().at(-1);
       if (!range || !paragraph || !last || !root) return;
@@ -702,6 +700,12 @@ export function mountDocumentTextEditor(
       ? range.cloneRange()
       : undefined;
   };
+  function effectiveRange(): Range | undefined {
+    const range = selectedRange();
+    if (range) return range;
+    if (root && savedSelection) restoreBookmark(root, savedSelection, projection.ignored);
+    return selectedRange();
+  }
   function formatState(): TextFormatState {
     const snap = session.snapshot();
     const word = snap.metadata.word;
@@ -738,6 +742,7 @@ export function mountDocumentTextEditor(
           activeStoryId ? story.storyId === activeStoryId : story.kind === "main",
         )?.kind ?? "main",
       wordState: {
+        formatPainter: commandRouter.formatPainterMode(),
         trackChanges: Boolean(word?.trackChanges),
         reviewDisplay: revisionDisplay,
         ...(word?.protection ? { protectionEdit: word.protection.edit, protectionEnforced: word.protection.enforcement } : {}),
@@ -1787,7 +1792,9 @@ export function mountDocumentTextEditor(
         /^(?:font-family|--word-font-|--word-dstrike|--word-run-border|--word-underline-style|--word-text-|--word-ea-|--word-fit-text|--word-opentype-|--word-run-native-)/;
       const localBlock =
         ranges.length === 1 &&
-        ![...properties.keys()].some((key) => decorationTriggerProp.test(key))
+        ![...properties].some(([key, value]) => decorationTriggerProp.test(key) &&
+          !(key === "--word-dstrike" && value === "0" &&
+            livePreview.withPreviewDisabled(() => readTextFormat(root!, range, typingStyles, projection.ignored)).doubleStrikethrough === false))
           ? simpleLocalBlock(range)
           : undefined;
       const candidate = session.prepare({
@@ -2082,6 +2089,10 @@ export function mountDocumentTextEditor(
     if (!root || composing) return;
     clearLivePreviewIfActive();
     if (event.key === "Escape") {
+      if (commandRouter.cancelFormatPainter()) {
+        event.preventDefault();
+        return;
+      }
       if (multiSelection.size > 0) {
         event.preventDefault();
         multiSelection.clear();
@@ -2345,7 +2356,7 @@ export function mountDocumentTextEditor(
         }
         const next = cells[cells.indexOf(cell) + (event.shiftKey ? -1 : 1)];
         if (next) select(...caretAt(next, 0, projection.ignored));
-      } else if (parent?.closest("[data-word-numbering]")) {
+      } else if (parent?.closest("[data-word-numbering]") || commandRouter.isListSelection()) {
         event.preventDefault();
         try {
           ensureBodyEditable();
@@ -2486,7 +2497,7 @@ export function mountDocumentTextEditor(
       clearMarks = showWordWhitespace(
         root,
         projection,
-        options.limits?.maxNodes ?? DEFAULT_RENDER_LIMITS.maxNodes,
+        options.limits?.maxNodes ?? 300_000,
       );
   }
   function activate(source: HTMLElement): void {
@@ -2505,6 +2516,7 @@ export function mountDocumentTextEditor(
       else delete paper.dataset.sdkGridlines;
     }
     reviewStyle.textContent =
+      '[data-doffi-format-painter="true"],[data-doffi-format-painter="true"] *{cursor:copy!important}' +
       '[data-sdk-word-revision="insert"]{background:#dff7e5;text-decoration:underline}[data-sdk-word-revision="delete"]{background:#ffe3e3;text-decoration:line-through}[data-sdk-word-revision="format"]{outline:1px dotted #827600}[data-sdk-word-text-review="insert"]{background:#dff7e5!important}[data-sdk-word-text-review="delete"]{background:#ffe3e3!important}' +
       (revisionDisplay === "final" || revisionDisplay === "simple"
         ? '[data-sdk-word-deleted]{display:none!important}[data-sdk-word-revision="insert"]{background:transparent;text-decoration:none}[data-sdk-word-text-review="insert"]{color:var(--sdk-word-authored-color)!important;background:var(--sdk-word-authored-background)!important;text-decoration-line:var(--sdk-word-authored-decoration)!important}'
@@ -2542,7 +2554,7 @@ export function mountDocumentTextEditor(
       session.snapshot().metadata.word,
       revisionDisplay === "simple" ? "final" : revisionDisplay,
       projection,
-      options.limits?.maxNodes ?? DEFAULT_RENDER_LIMITS.maxNodes,
+      options.limits?.maxNodes ?? 300_000,
     );
     drawingControls.bind(root, projection, viewControls.signal);
     bindWordTableResize(root, session, report, viewControls.signal);
@@ -2784,6 +2796,7 @@ export function mountDocumentTextEditor(
       { signal: viewControls.signal },
     );
     root.addEventListener("keydown", keydown, { signal: viewControls.signal });
+    commandRouter.bindFormatPainter(root, viewControls.signal);
     drawTable.bind(frame, root, viewControls.signal);
     root.addEventListener(
       "pointerdown",
@@ -3118,8 +3131,29 @@ export function mountDocumentTextEditor(
       return preview.printDocument();
     },
     editStory,
+    focusAnnotation(annotationId) {
+      if (!root || !frame || disposed || composing) return false;
+      const annotation = session.getAnnotations().find(item => item.annotationId === annotationId);
+      if (!annotation || annotation.status === "needs_reanchor") return false;
+      const anchor = annotation.anchor;
+      const target = anchor.kind === "text-set" ? anchor.ranges[0]! : anchor;
+      const nodeId = "nodeId" in target ? target.nodeId : "nodeIds" in target ? target.nodeIds[0] : undefined;
+      if (!nodeId) return false;
+      const node = root.dataset.nodeId === nodeId ? root : root.querySelector<HTMLElement>('[data-node-id="' + CSS.escape(nodeId) + '"]');
+      if (!node) return false;
+      node.scrollIntoView({ block: "center" });
+      root.focus({ preventScroll: true });
+      const range = frame.createRange();
+      range.setStart(...caretAt(node, "from" in target ? target.from : 0, projection.ignored));
+      range.setEnd(...caretAt(node, "to" in target ? target.to : 0, projection.ignored));
+      frame.getSelection()!.removeAllRanges();
+      frame.getSelection()!.addRange(range);
+      savedSelection = bookmark(root, projection.ignored, { includePath: true });
+      notifyFormat();
+      return true;
+    },
     selection() {
-      const range = selectedRange();
+      const range = effectiveRange();
       if (!frame || !range || range.collapsed || composing || disposed) return undefined;
       const anchor = currentSource().textAnchor(range, session);
       if (!anchor) return undefined;
