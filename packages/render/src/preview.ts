@@ -47,7 +47,7 @@ export { packagePath };
 import { paginate } from "./pagination.js";
 import type { Pagination } from "./pagination.js";
 import { createPrintDocument } from "./print.js";
-import { markViewNode, ownViewStyle } from "./view-nodes.js";
+import { markViewNode, ownViewStyle, viewNodeRole } from "./view-nodes.js";
 import { layoutFields } from "./fields.js";
 import { composeWordDrawings } from "./word-drawings.js";
 import { composeWordNotes } from "./word-notes.js";
@@ -960,11 +960,22 @@ export function mountPreview(
     composeTable(table, rawTable, next) {
       if (disposed || !loaded || !iframe.contentDocument || !table.isConnected) return;
       const frame = iframe.contentDocument;
+      const previousSnapshot = model.snapshot();
       const incoming = captureContentModel(next, "document");
+      const snapshot = incoming.snapshot();
+      if (
+        snapshot.styles.length !== previousSnapshot.styles.length ||
+        snapshot.styles.some((item, index) =>
+          item.path !== previousSnapshot.styles[index]!.path ||
+          item.css !== previousSnapshot.styles[index]!.css)
+      ) {
+        const styleEl = frame.head.querySelector<HTMLStyleElement>("style[data-sdk-source-styles]")!;
+        styleEl.textContent = safeStyleText(snapshot.styles.map(item => item.css).join("\n"));
+      }
       model = incoming;
       prepared = { ...prepared, model: incoming };
       layoutClean = false;
-      report = Object.freeze({ ...report, revision: incoming.snapshot().manifest.revision });
+      report = Object.freeze({ ...report, revision: snapshot.manifest.revision });
       composeWordTextRuns(frame, model, limits, table);
       composeWordParagraphMarks(frame, model, table);
       composeWordLanguages(frame, model, limits, table);
@@ -991,6 +1002,18 @@ export function mountPreview(
           paragraph.style.minHeight = "0";
           paragraph.style.lineHeight = "0";
         } else paragraph.append(markViewNode(frame.createElement("br")));
+      }
+      for (const columns of table.querySelectorAll(":scope > colgroup"))
+        if (viewNodeRole(columns) === "remove") columns.remove();
+      const tableInfo = snapshot.metadata.word?.tables.find(item => item.nodeId === table.dataset.nodeId);
+      if (tableInfo) {
+        const columns = markViewNode(frame.createElement("colgroup"));
+        for (const width of tableInfo.grid) {
+          const column = frame.createElement("col");
+          column.style.width = width + "pt";
+          columns.append(column);
+        }
+        table.prepend(columns);
       }
       composeWordTableProperties(frame, model, table);
       composeWordTableSpacing(frame, model, table);
