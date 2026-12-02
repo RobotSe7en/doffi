@@ -355,8 +355,8 @@ test("cloneTreeWithIndex indexes cloned elements and DocumentEdit maintains that
   expect([...clone.index.keys()]).toEqual(state.html.nodeIds());
   expect(clone.index.size).toBe(expected.size);
   for (const [id, node] of expected) expect(clone.index.get(id)).toBe(node);
-  const indexedClone = vi.spyOn(state.html, "cloneTreeWithIndex").mockReturnValue(clone);
-  const legacyClone = vi.spyOn(state.html, "cloneTree");
+  const indexedClone = vi.spyOn(state.html as unknown as { cloneTreeWithIndex: NonNullable<typeof state.html.cloneTreeWithIndex> }, "cloneTreeWithIndex").mockReturnValue(clone);
+  const legacyClone = vi.spyOn(state.html as unknown as { cloneTree: NonNullable<typeof state.html.cloneTree> }, "cloneTree");
   const parseTree = vi.spyOn(htmlParser, "parseHtmlTree");
   const edit = new DocumentEdit(state, limits, () => "indexed-new");
   edit.attributes("paragraph-1", { title: "Private edit" });
@@ -393,13 +393,13 @@ test("four recent history trees stay warm above the HTML budget while older tree
   ));
   const session = createDocumentSession(openDocument(input, { kind: "document" }));
   const trees = [contentSource(session)!.html];
-  const releases = [vi.spyOn(trees[0]!, "releaseTree")];
+  const releases = [vi.spyOn(trees[0]! as unknown as { releaseTree: NonNullable<typeof trees[0]["releaseTree"]> }, "releaseTree")];
   for (let step = 1; step <= 5; step++) {
     session.commit(prepare(session, {
       op: "insertFragment", nodeId: "paragraph-1", position: "after", html: `<p>Checkpoint ${step}</p>`,
     }));
     trees.push(contentSource(session)!.html);
-    releases.push(vi.spyOn(trees.at(-1)!, "releaseTree"));
+    releases.push(vi.spyOn(trees.at(-1)! as unknown as { releaseTree: NonNullable<typeof trees[0]["releaseTree"]> }, "releaseTree"));
   }
   expect(new Set(trees).size).toBe(6);
   expect(releases.slice(0, 2).every((release) => release.mock.calls.length === 1)).toBe(true);

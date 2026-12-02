@@ -273,7 +273,7 @@ describe("local paragraph reconciliation", () => {
       styles: previous.styles.map(sheet => ({ ...sheet, css: sheet.css + `\n.${name}{color:red}` })),
       metadata: { ...previous.metadata, word: { ...previous.metadata.word!,
         styles: [...previous.metadata.word!.styles, definition] } },
-    };
+    } as ContentDocumentSnapshot;
     const h = harness(previous);
     for (const value of [next, previous, next]) {
       expect(h.update(value, ["a", "section", "root"])).toBe(true);
@@ -684,7 +684,7 @@ describe("unsafe changes fall back before DOM mutation", () => {
     ];
     for (const value of cases) {
       const h = harness(previous), before = h.root.outerHTML;
-      expect(h.update(value, ["a", "section", "root"])).toBe(false);
+      expect(h.update(value as ContentDocumentSnapshot, ["a", "section", "root"])).toBe(false);
       expect(h.root.outerHTML).toBe(before); expect(h.capture).not.toHaveBeenCalled();
     }
   });

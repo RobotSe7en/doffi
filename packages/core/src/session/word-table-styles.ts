@@ -52,7 +52,8 @@ export function refreshWordTableStyles(
       name: string;
       properties: Record<string, string>;
       weight: number;
-    }[] = [];
+    }[] = [],
+    clearedCandidates = new Set<string>();
   const projected = new Map<string, SourceStyleNode>();
   const project = (id: string): SourceStyleNode => {
     let cached = projected.get(id);
@@ -282,11 +283,15 @@ export function refreshWordTableStyles(
           .join(" "),
       });
     }
-    // replaceClasses only replaces names included in its input. Clear obsolete
-    // declarations as well as bindings; empty rules can be reused by later slots.
-    const retainedClasses = new Set(slots.values());
-    for (const name of ownClasses)
-      if (!retainedClasses.has(name) && Object.keys(read(name)).length)
+    for (const name of ownClasses) clearedCandidates.add(name);
+  }
+  if (clearedCandidates.size) {
+    // Only clear obsolete table classes once no table in the document references them.
+    const retainedAnywhere = new Set(
+      word.tables.flatMap((table) => (table.styleContexts ?? []).map((item) => item.cssClass)),
+    );
+    for (const name of clearedCandidates)
+      if (!retainedAnywhere.has(name) && Object.keys(read(name)).length)
         entries.push({ name, properties: {}, weight: 5 });
   }
   if (entries.length) styles.replaceClasses(entries);
