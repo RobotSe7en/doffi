@@ -2,13 +2,16 @@ import type { PageSetup } from '@doffi/core';
 import type { DocumentRenderReport } from '@doffi/render';
 
 const blocks = 'p,h1,h2,h3,h4,h5,h6,li,td,th';
-const selectionCursor = "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='23' viewBox='0 0 20 23'%3E%3Cpath d='M18 2L18 17L14 13L11 20L8 18L11 12L5 12Z' fill='white' stroke='%23212832' stroke-width='1.2'/%3E%3C/svg%3E\") 18 2, default";
+const selectionCursorSvg = "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='23' viewBox='0 0 20 23'><path d='M18 2L18 17L14 13L11 20L8 18L11 12L5 12Z' fill='white' stroke='#212832' stroke-width='1.2'/></svg>";
 /** Word's left selection bar uses rendered lines, including soft wraps. It
  * changes the native selection only; input/history retain their existing owner. */
 export function bindWordLineSelection(frame: Document, root: HTMLElement, options: { signal: AbortSignal; enabled(): boolean; ignored(node: Node): boolean; layout(): DocumentRenderReport | undefined; setup(): Readonly<PageSetup>; changed(): void }): void {
   // A text box owns its own input area. Its leading text is never the page's
   // left selection bar, regardless of the box's position or inner margins.
   if (root.dataset.officeStory === 'textBox' || root.dataset.sdkWordTextStory) return;
+  const cursorUrl = typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
+    ? URL.createObjectURL(new Blob([selectionCursorSvg], { type: 'image/svg+xml' })) : undefined;
+  const selectionCursor = cursorUrl ? `url("${cursorUrl}") 18 2, default` : 'default';
   const cursorStyle = frame.createElement('style'); cursorStyle.textContent = `html[data-doffi-line-cursor],html[data-doffi-line-cursor] *{cursor:${selectionCursor}!important}`; frame.head.append(cursorStyle);
   let dragging: Range | undefined, dragUnit: 'line' | 'paragraph' | 'document' = 'line', anchorBlock: HTMLElement | undefined, pressed = false, scheduled: number | undefined, hoverScheduled: number | undefined, latest: { x: number; y: number } | undefined, hoverPoint: { x: number; y: number } | undefined, cursorActive = false;
   const clearCursor = (): void => {
@@ -134,5 +137,5 @@ export function bindWordLineSelection(frame: Document, root: HTMLElement, option
   frame.addEventListener('mouseup', () => { extend(); if (pressed) options.changed(); pressed = false; dragging = undefined; anchorBlock = undefined; dragUnit = 'line'; latest = undefined; }, { signal: options.signal });
   frame.addEventListener('dblclick', event => { if (margin(event.clientX, event.clientY, false) !== undefined) event.preventDefault(); }, { signal: options.signal });
   frame.addEventListener('click', event => { if (margin(event.clientX, event.clientY, false) !== undefined && line(event.clientX, event.clientY)) event.preventDefault(); }, { signal: options.signal });
-  options.signal.addEventListener('abort', () => { clearCursor(); cursorStyle.remove(); if (scheduled !== undefined) frame.defaultView!.cancelAnimationFrame(scheduled); }, { once: true });
+  options.signal.addEventListener('abort', () => { clearCursor(); cursorStyle.remove(); if (cursorUrl) URL.revokeObjectURL(cursorUrl); if (scheduled !== undefined) frame.defaultView!.cancelAnimationFrame(scheduled); }, { once: true });
 }

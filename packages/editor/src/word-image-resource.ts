@@ -22,9 +22,14 @@ export async function wordImageResource(
           ? "image/webp"
           : "image/png"),
     ext = mime === "image/jpeg" ? "jpg" : mime === "image/webp" ? "webp" : "png",
-    path = "assets/" + createOpaqueId() + "." + ext,
-    bitmap = await createImageBitmap(file),
-    width = Math.min(360, bitmap.width * 0.75),
+    path = "assets/" + createOpaqueId() + "." + ext;
+  let bitmap: ImageBitmap;
+  try {
+    bitmap = await createImageBitmap(file);
+  } catch {
+    throw new DocumentError("InvalidOperation", "无法解码所选图片，请确认图片文件格式有效。");
+  }
+  const width = Math.min(360, bitmap.width * 0.75),
     height = (width * bitmap.height) / bitmap.width;
   bitmap.close();
   return {

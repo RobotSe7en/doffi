@@ -35,6 +35,9 @@ export function OfficeMenu({ label, icon, children, disabled = false, large = fa
     {split && <button type="button" className="menu-split-arrow" aria-label={label + "选项"} aria-haspopup="menu" aria-expanded={open}
       aria-controls={id} disabled={disabled} onMouseDown={event => event.preventDefault()} onClick={() => setOpen(!open)}>⌄</button>}
     {open && <div ref={popup} id={id} role="menu" aria-label={label + "选项"} className="office-menu-popup" style={{ left: position.left, top: position.top }}
+      onMouseDown={event => {
+        if (!(event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLSelectElement)) event.preventDefault();
+      }}
       onKeyDown={event => {
         if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
         const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')];
