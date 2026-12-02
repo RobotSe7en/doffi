@@ -73,7 +73,7 @@ function fixture(tag: string) {
     result.dataset.wordFieldResult = id;
     result.textContent = cached;
     host.append(result); paragraph.append(host);
-    definitions.push({ nodeId: id, instruction, resultNodeIds: [id + "-result"] });
+    definitions.push({ nodeId: id, instruction, resultState: "cached", resultNodeIds: [id + "-result"] });
   };
   const layout = () => {
     const elements = new Map([root, ...root.querySelectorAll("[data-node-id]")]

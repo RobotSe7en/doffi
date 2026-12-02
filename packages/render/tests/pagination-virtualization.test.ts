@@ -368,7 +368,7 @@ describe("pagination chrome integration", () => {
     paragraph.dataset.nodeId = "header-paragraph";
     field.dataset.nodeId = "header-page-field";
     paragraph.append(field); header.replaceChildren(paragraph);
-    metadata.word!.fields.push({ nodeId: "header-page-field", instruction: " PAGE " });
+    metadata.word!.fields.push({ nodeId: "header-page-field", instruction: " PAGE ", resultState: "cached" });
     source.reindex();
     const fields = layoutFields(document as unknown as Document, source, metadata.word, metadata);
     const repeat = vi.spyOn(fields, "repeat");
