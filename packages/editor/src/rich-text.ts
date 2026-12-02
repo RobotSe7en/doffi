@@ -73,6 +73,11 @@ import {
 import type { InputStep, SelectionBookmark } from "./rich-text/dom.js";
 import { SourceProjection } from "./rich-text/projection.js";
 import {
+  tryPatchSingleParagraph as patchLocalParagraph,
+  tryLocalSubscriptionUpdate as reconcileLocalSubscription,
+} from "./rich-text/local-reconcile.js";
+import type { LocalReconcileContext } from "./rich-text/local-reconcile.js";
+import {
   deleteNativeRange,
   nativeDeletionRange,
   styleNativeRange,
@@ -833,68 +838,38 @@ export function mountDocumentTextEditor(
     }
     return new PreviewSource(frame!, viewModel());
   }
-  const localPatchExcludeSelector =
-    ".sdk-number-marker,.sdk-word-run-decoration,ins,del,img,svg,canvas,[data-word-drawing],[data-word-field],[data-word-field-end],[data-word-equation],[data-word-note-reference],[data-word-tab],[data-word-ruby],[data-word-content-control],[data-word-native-object],[data-word-bookmark],[data-word-move-range],[data-doffi-asset],[data-asset-path]";
-  const runDecorationHtmlPattern =
-    /--word-(?:dstrike|run-border|underline-style|text-|ea-|fit-text|opentype-|run-native-|drop-cap)/;
+  function localReconcileContext(
+    nextSnapshot: ContentDocumentSnapshot,
+    selection: SelectionBookmark | undefined,
+  ): LocalReconcileContext {
+    return {
+      root: root!, frame: frame!, model: viewModel(),
+      previous: renderedSnapshot, next: nextSnapshot, projection, selection,
+      composeParagraph: (block, parsed) => preview.composeParagraph!(block, parsed, viewModel()),
+      beforeHeight: (block) => pendingLocalHeights.get(block) ?? block.getBoundingClientRect().height,
+      scheduleReflow,
+    };
+  }
+  function finishLocalReconcile(nextSnapshot: ContentDocumentSnapshot): void {
+    savedSelection = bookmark(root!, projection.ignored, { includePath: true });
+    sourceDirty = true;
+    // Every local reconciliation composes and captures its blocks; pending layout
+    // can finish through reflow, including undo of an earlier native DOM patch.
+    pendingParagraphPatch = false;
+    renderedSnapshot = nextSnapshot;
+    revision = nextSnapshot.manifest.revision;
+    error.hidden = true;
+    notifyFormat();
+  }
   function tryPatchSingleParagraph(
     block: HTMLElement,
     nextSnapshot: ContentDocumentSnapshot,
     restoreSelectionBookmark?: SelectionBookmark,
   ): boolean {
-    if (
-      !root ||
-      !frame ||
-      !block.isConnected ||
-      !preview.reflow ||
-      !preview.composeParagraph ||
-      activeStoryId ||
-      revisionDisplay !== "all" ||
-      showMarks ||
-      block.classList.contains("sdk-word-run-decoration") ||
-      block.closest(
-        "del,ins,[data-word-drawing],[data-word-field],[data-word-equation],[data-word-content-control],[data-word-native-object]",
-      ) ||
-      block.querySelector(localPatchExcludeSelector)
-    )
-      return false;
-    const blockId = block.dataset.nodeId;
-    const nextNode = blockId ? session.getNode(blockId) : undefined;
-    if (!nextNode || runDecorationHtmlPattern.test(nextNode.html)) return false;
-    const parsed = new DOMParser()
-      .parseFromString(nextNode.html, "text/html")
-      .body.firstElementChild as HTMLElement | null;
-    if (
-      !parsed ||
-      parsed.localName !== block.localName ||
-      parsed.querySelector(localPatchExcludeSelector)
-    )
-      return false;
-    const authoredBefore = projection.shell(block);
-    if (
-      !authoredBefore ||
-      authoredBefore.localName !== parsed.localName ||
-      authoredBefore.attributes.length !== parsed.attributes.length
-    )
-      return false;
-    for (const attr of Array.from(parsed.attributes)) {
-      if (authoredBefore.getAttribute(attr.name) !== attr.value) return false;
-    }
-    const hadGap = Boolean(block.querySelector(".sdk-page-gap"));
-    const beforeHeight = pendingLocalHeights.get(block) ?? block.getBoundingClientRect().height;
-    const imported = frame.importNode(parsed, true) as HTMLElement;
-    block.replaceChildren(...imported.childNodes);
-    preview.composeParagraph(block, parsed, viewModel());
-    projection.capture(block, parsed);
-    if (restoreSelectionBookmark) restoreBookmark(root, restoreSelectionBookmark, projection.ignored);
-    savedSelection = bookmark(root, projection.ignored, { includePath: true });
-    sourceDirty = true;
-    pendingParagraphPatch = true;
-    renderedSnapshot = nextSnapshot;
-    revision = nextSnapshot.manifest.revision;
-    error.hidden = true;
-    scheduleReflow(block, hadGap ? -1 : beforeHeight);
-    notifyFormat();
+    if (!root || !frame || !preview.reflow || !preview.composeParagraph ||
+      activeStoryId || revisionDisplay !== "all" || showMarks) return false;
+    if (!patchLocalParagraph(localReconcileContext(nextSnapshot, restoreSelectionBookmark), block)) return false;
+    finishLocalReconcile(nextSnapshot);
     return true;
   }
   function refresh(selection = savedSelection, focus = true): void {
@@ -980,7 +955,7 @@ export function mountDocumentTextEditor(
   }
   function scheduleReflow(paragraph?: HTMLElement, beforeHeight?: number): void {
     const host = document.defaultView!;
-    if (paragraph && beforeHeight !== undefined && !pendingLocalHeights.has(paragraph)) {
+    if (paragraph && beforeHeight !== undefined && (!pendingLocalHeights.has(paragraph) || beforeHeight < 0)) {
       pendingLocalHeights.set(paragraph, beforeHeight);
     }
     preview.pauseMeasurement?.(true);
@@ -2977,100 +2952,16 @@ export function mountDocumentTextEditor(
     )
       return false;
     const nextSnapshot = session.snapshot();
-    if (
-      nextSnapshot.styles !== renderedSnapshot.styles ||
-      nextSnapshot.metadata !== renderedSnapshot.metadata ||
-      nextSnapshot.annotations.length !== renderedSnapshot.annotations.length
-    )
-      return false;
-    let targetBlock: HTMLElement | undefined;
-    let rootAncestors: Set<string> | undefined;
-    const ancestorEls: HTMLElement[] = [];
-    const blockMatch = "p,h1,h2,h3,h4,h5,h6";
-    for (const id of affectedNodeIds) {
-      const existingEl: HTMLElement | null =
-        id === root.dataset.nodeId
-          ? root
-          : root.querySelector<HTMLElement>('[data-node-id="' + CSS.escape(id) + '"]');
-      if (existingEl) {
-        const matchedBlock: HTMLElement | null = existingEl.closest<HTMLElement>(blockMatch);
-        if (matchedBlock && root.contains(matchedBlock) && matchedBlock !== root) {
-          if (!matchedBlock.dataset.nodeId) return false;
-          if (!targetBlock) targetBlock = matchedBlock;
-          else if (targetBlock !== matchedBlock) return false;
-        } else {
-          ancestorEls.push(existingEl);
-        }
-        continue;
-      }
-      if (!rootAncestors) {
-        rootAncestors = new Set<string>();
-        for (
-          let cur: string | null | undefined = root.dataset.nodeId
-            ? session.getNode(root.dataset.nodeId)?.parentNodeId
-            : null;
-          cur;
-          cur = session.getNode(cur)?.parentNodeId ?? null
-        )
-          rootAncestors.add(cur);
-      }
-      if (rootAncestors.has(id)) continue;
-      let found: HTMLElement | undefined;
-      for (
-        let cur: string | null | undefined = session.getNode(id)?.parentNodeId;
-        cur;
-        cur = session.getNode(cur)?.parentNodeId ?? null
-      ) {
-        const ancestor: HTMLElement | null =
-          cur === root.dataset.nodeId
-            ? root
-            : root.querySelector<HTMLElement>('[data-node-id="' + CSS.escape(cur) + '"]');
-        if (ancestor) {
-          const matchedBlock: HTMLElement | null = ancestor.closest<HTMLElement>(blockMatch);
-          if (matchedBlock && root.contains(matchedBlock) && matchedBlock !== root) found = matchedBlock;
-          break;
-        }
-      }
-      if (!found || !found.dataset.nodeId) return false;
-      if (!targetBlock) targetBlock = found;
-      else if (targetBlock !== found) return false;
-    }
-    if (!targetBlock || !targetBlock.dataset.nodeId || !session.getNode(targetBlock.dataset.nodeId))
-      return false;
-    for (const el of ancestorEls) {
-      if (el === targetBlock || !el.contains(targetBlock)) return false;
-      const elId = el.dataset.nodeId;
-      const nextAncestor = elId ? session.getNode(elId) : undefined;
-      const shell = projection.shell(el);
-      if (!nextAncestor || !shell) return false;
-      const nextAttrs = nextAncestor.attributes;
-      const nextKeys = Object.keys(nextAttrs);
-      if (shell.attributes.length !== nextKeys.length) return false;
-      for (const key of nextKeys) {
-        if (shell.getAttribute(key) !== nextAttrs[key]) return false;
-      }
-    }
-    if (nextSnapshot.annotations.length > 0) {
-      const ids = new Set<string>(affectedNodeIds);
-      if (targetBlock.dataset.nodeId) ids.add(targetBlock.dataset.nodeId);
-      for (const desc of targetBlock.querySelectorAll<HTMLElement>("[data-node-id]")) {
-        if (desc.dataset.nodeId) ids.add(desc.dataset.nodeId);
-      }
-      const touchesTarget = (annotation: (typeof nextSnapshot.annotations)[number]): boolean => {
-        const anchor = annotation.anchor;
-        return (
-          ("nodeId" in anchor && ids.has(anchor.nodeId)) ||
-          (anchor.kind === "text-set" && anchor.ranges.some((item) => ids.has(item.nodeId)))
-        );
-      };
-      if (renderedSnapshot.annotations.some(touchesTarget) || nextSnapshot.annotations.some(touchesTarget))
-        return false;
-    }
-    const sel = bookmark(root, projection.ignored, { includePath: true }) ?? savedSelection;
-    return tryPatchSingleParagraph(targetBlock, nextSnapshot, sel);
+    const selection = bookmark(root, projection.ignored, { includePath: true }) ?? savedSelection;
+    if (!reconcileLocalSubscription(localReconcileContext(nextSnapshot, selection), affectedNodeIds)) return false;
+    finishLocalReconcile(nextSnapshot);
+    return true;
   }
   const unsubscribe = session.subscribe((event) => {
     if (event.type !== "error" && !committing && !disposed && !composing) {
+      // Core delivers mapped annotation changes after the document event for the
+      // same snapshot, which the local patch (or refresh) has already consumed.
+      if (event.type === "annotationChanged" && renderedSnapshot === session.snapshot()) return;
       if (root) {
         savedSelection = bookmark(root, projection.ignored, { includePath: true }) ?? savedSelection;
       }
