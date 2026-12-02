@@ -102,6 +102,10 @@ const DELETE_REVISION_KINDS = new Set([
   "cellDelete",
 ]);
 
+function samePlainValue(before: unknown, after: unknown): boolean {
+  return before === after || JSON.stringify(before) === JSON.stringify(after);
+}
+
 export interface DocumentTextEditorOptions extends DocumentPreviewOptions {
   readonly appearance?: "default" | "workspace";
   readonly storyId?: string;
@@ -864,10 +868,18 @@ export function mountDocumentTextEditor(
     nextSnapshot: ContentDocumentSnapshot,
     selection: SelectionBookmark | undefined,
   ): LocalReconcileContext {
+    let paragraphStylesSynced = false;
     return {
       root: root!, frame: frame!, model: viewModel(),
       previous: renderedSnapshot, next: nextSnapshot, projection, selection,
-      composeParagraph: (block, parsed) => preview.composeParagraph!(block, parsed, viewModel()),
+      composeParagraph: (block, parsed) => {
+        if (!paragraphStylesSynced && !samePlainValue(renderedSnapshot.styles, nextSnapshot.styles)) {
+          frame!.head.querySelector<HTMLStyleElement>("style[data-sdk-source-styles]")!.textContent =
+            nextSnapshot.styles.map(sheet => sheet.css).join("\n").replace(/<\/style/gi, value => "<\\" + value.slice(1));
+        }
+        paragraphStylesSynced = true;
+        preview.composeParagraph!(block, parsed, viewModel());
+      },
       ...(preview.composeTable ? { composeTable: (table: HTMLTableElement, parsed: HTMLElement) => preview.composeTable!(table, parsed as HTMLTableElement, viewModel()) } : {}),
       beforeHeight: (block) => pendingLocalHeights.get(block) ?? block.getBoundingClientRect().height,
       scheduleReflow,
@@ -3085,6 +3097,30 @@ export function mountDocumentTextEditor(
       if (event.type === "annotationChanged" && renderedSnapshot === session.snapshot()) return;
       if (root) {
         savedSelection = bookmark(root, projection.ignored, { includePath: true }) ?? savedSelection;
+      }
+      const nextSnapshot = session.snapshot();
+      if (root && frame && renderedSnapshot && !activeStoryId && revisionDisplay === "all" && !showMarks &&
+        samePlainValue(renderedSnapshot.styles, nextSnapshot.styles)) {
+        const previousMetadata = renderedSnapshot.metadata, nextMetadata = nextSnapshot.metadata;
+        if (renderedSnapshot.html === nextSnapshot.html ||
+          (event.type === "documentChanged" &&
+            samePlainValue(previousMetadata.sections, nextMetadata.sections) &&
+            samePlainValue(previousMetadata.pageSetup, nextMetadata.pageSetup) &&
+            (["tables", "fields", "numbering", "styles", "revisions", "drawings", "trackChanges"] as const)
+              .every(key => samePlainValue(previousMetadata.word?.[key], nextMetadata.word?.[key])) &&
+            !event.affectedNodeIds.some(id => {
+              const element = root!.dataset.nodeId === id ? root! :
+                root!.querySelector<HTMLElement>('[data-node-id="' + CSS.escape(id) + '"]');
+              const section = element?.closest<HTMLElement>("section");
+              return section && previousMetadata.sections!.some(item => item.rootNodeId === section.dataset.nodeId);
+            }))) {
+          preview.syncTextModel?.(viewModel());
+          renderedSnapshot = nextSnapshot;
+          revision = nextSnapshot.manifest.revision;
+          error.hidden = true;
+          notifyFormat();
+          return;
+        }
       }
       if (event.type === "documentChanged" && tryLocalSubscriptionUpdate(event.affectedNodeIds))
         return;
