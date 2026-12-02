@@ -20,8 +20,8 @@ export function checkLimit(value: number, maximum: number, limit?: keyof Documen
 export const DEFAULT_DOCUMENT_READ_LIMITS: DocumentReadLimits = Object.freeze({
   maxFiles: 1024,
   maxPackageBytes: 32 * 1024 * 1024,
-  maxFileBytes: 8 * 1024 * 1024,
-  maxNodes: 100_000,
+  maxFileBytes: 16 * 1024 * 1024,
+  maxNodes: 300_000,
   maxDepth: 128,
   maxCssNodes: 100_000,
 });

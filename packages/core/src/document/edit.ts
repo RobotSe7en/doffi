@@ -428,15 +428,18 @@ export class DocumentEdit {
       }
       const leaf = candidates.find((node) => positions.get(node)!.to > from) || candidates.at(-1);
       if (leaf) {
-        let atomic: Element | undefined;
+        let atomic: Element | undefined,
+          boundary: Element | undefined;
+        const fieldContainer =
+          attr(container!, "data-word-field") || attr(container!, "data-word-field-result");
         for (
           let node: Tree.Node | null = leaf.parentNode;
           node && node !== container;
           node = "parentNode" in node ? node.parentNode : null
         )
-          if (
-            isElement(node) &&
-            (node.tagName === "del" ||
+          if (isElement(node)) {
+            if (
+              node.tagName === "del" ||
               attr(node, "data-word-native-object") ||
               attr(node, "data-word-drawing") ||
               attr(node, "data-word-note-reference") ||
@@ -444,18 +447,30 @@ export class DocumentEdit {
               attr(node, "data-word-equation") ||
               ["checkBox", "dropDown", "date", "picture"].includes(
                 attr(node, "data-word-content-control") ?? "",
-              ))
-          )
-            atomic = node;
+              )
+            ) {
+              atomic = node;
+              boundary = node;
+            }
+            if (
+              !fieldContainer &&
+              (attr(node, "data-word-field") || attr(node, "data-word-field-result"))
+            )
+              boundary = node;
+          }
         if (atomic) {
           const bounds = positions.get(atomic)!;
           if (from !== bounds.from && from !== bounds.to)
             fail("An atomic object cannot contain a partial insertion.");
-          parent = atomic.parentNode as Element;
+        }
+        if (boundary) {
+          const bounds = positions.get(boundary)!;
+          parent = boundary.parentNode as Element;
           before =
-            from === bounds.from
-              ? atomic
-              : parent.childNodes[parent.childNodes.indexOf(atomic) + 1];
+            from <= bounds.from
+              ? boundary
+              : parent.childNodes[parent.childNodes.indexOf(boundary) + 1];
+          from = from <= bounds.from ? bounds.from : bounds.to;
         } else {
           parent = leaf.parentNode as Element;
           const local = from - positions.get(leaf)!.from;

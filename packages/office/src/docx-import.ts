@@ -351,6 +351,20 @@ class Importer {
   private addText(node: Html, value: string): void {
     if (!value) return;
     const from = this.offset(node, value);
+    const hoistedScript = node.attrs["data-word-script"];
+    if (hoistedScript) {
+      let script: "ascii" | "hAnsi" | "eastAsia" | "cs" | undefined;
+      for (const character of value) {
+        script = wordScriptRole(character, script);
+        if (script !== hoistedScript) {
+          const previous = this.make("span", { "data-word-script": hoistedScript });
+          previous.children = node.children;
+          node.children = [previous];
+          delete node.attrs["data-word-script"];
+          break;
+        }
+      }
+    }
     let content = node;
     const field = this.fieldStack.filter((item) => item.result).pop();
     if (field) {
@@ -372,12 +386,23 @@ class Importer {
         this.reserveHtml(1, bytes);
         let target = content;
         if (script !== "ascii") {
-          target = this.make("span", {
-            "data-word-script": script,
-          });
-          content.children.push(target);
+          if (
+            content === node &&
+            !node.children.length &&
+            !node.attrs["data-word-script"] &&
+            start === 0 &&
+            end === value.length
+          ) {
+            this.reserveHtml(0, ' data-word-script=""'.length + script.length);
+            node.attrs["data-word-script"] = script;
+          } else if (content !== node || node.attrs["data-word-script"] !== script) {
+            target = this.make("span", {
+              "data-word-script": script,
+            });
+            content.children.push(target);
+          }
         }
-        target.children.push(value.slice(start, end));
+        target.children.push(start === 0 && end === value.length ? value : value.slice(start, end));
       };
       for (const character of value) {
         const nextScript = wordScriptRole(character, script);
