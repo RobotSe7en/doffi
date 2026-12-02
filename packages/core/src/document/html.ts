@@ -161,6 +161,11 @@ export function parseHtml(
   }
 }
 
+export interface InlineCssEntry {
+  readonly source: string;
+  readonly nodes: number;
+}
+
 /** Validate an edited AST without tokenizing the complete serialized document again. */
 export function buildParsedHtmlFromTree(
   tree: DefaultTreeAdapterTypes.Document,
@@ -168,9 +173,11 @@ export function buildParsedHtmlFromTree(
   files: DocumentPackage,
   limits: DocumentReadLimits,
   cssBudget: CssBudget,
-  inlineCssCache?: WeakMap<Element, number>,
+  inlineCssCache?: WeakMap<Element, InlineCssEntry>,
+  preSerializedHtml?: string,
 ): ParsedHtml {
-  const cssCache = inlineCssCache ?? new WeakMap<Element, number>();
+  const cssCache = inlineCssCache ?? new WeakMap<Element, InlineCssEntry>();
+  let styleMutated = false;
   const inlineCssStyles = new Map<string, { nodes: number; uses: number }>();
   const html = tree.childNodes.find((node) => isElement(node) && node.tagName === "html") as
     | Element
@@ -248,24 +255,30 @@ export function buildParsedHtmlFromTree(
         }
         if (attr.name === "style") {
           const source = attr.value;
-          const elementNodes = cssCache.get(node);
+          const elementEntry = cssCache.get(node);
           const cached = inlineStyles.get(source);
           let nodes: number;
           if (cached !== undefined) {
             checkLimit(++cssBudget.nodes, limits.maxCssNodes, "maxCssNodes", "inline CSS");
-            attr.value = cached.css;
+            if (cached.css !== source) {
+              attr.value = cached.css;
+              styleMutated = true;
+            }
             nodes = cached.nodes;
-          } else if (elementNodes !== undefined) {
-            nodes = elementNodes;
+          } else if (elementEntry !== undefined && elementEntry.source === source) {
+            nodes = elementEntry.nodes;
             checkLimit(cssBudget.nodes += nodes, limits.maxCssNodes, "maxCssNodes", "inline CSS");
           } else {
             const before = cssBudget.nodes;
             attr.value = normalizeCss(source, "declarationList", limits, cssBudget);
+            if (attr.value !== source) styleMutated = true;
             nodes = cssBudget.nodes - before;
           }
-          inlineStyles.set(source, { css: attr.value, nodes });
-          cssCache.set(node, nodes);
-          inlineCssStyles.set(attr.value, { nodes, uses: (inlineCssStyles.get(attr.value)?.uses ?? 0) + 1 });
+          if (cached === undefined) inlineStyles.set(source, { css: attr.value, nodes });
+          cssCache.set(node, { source: attr.value, nodes });
+          const countEntry = inlineCssStyles.get(attr.value);
+          if (countEntry) countEntry.uses++;
+          else inlineCssStyles.set(attr.value, { nodes, uses: 1 });
         }
         if (attr.name === "dir" && !["ltr", "rtl", "auto"].includes(attr.value))
           invalid("The HTML text direction is invalid.");
@@ -370,7 +383,7 @@ export function buildParsedHtmlFromTree(
     const id = attribute(source, "data-node-id");
     if (id !== undefined) index.get(id)!.element = clone;
   });
-  const serializedHtml = serializeHtmlTree(tree);
+  const serializedHtml = preSerializedHtml !== undefined && !styleMutated ? preSerializedHtml : serializeHtmlTree(tree);
   const stats: ParsedHtmlStats = Object.freeze({
     paragraphCount,
     paragraphMarkIds: Object.freeze(paragraphMarkIds),

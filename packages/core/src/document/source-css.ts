@@ -686,10 +686,12 @@ export class SourceStyleResolver {
         !this.revisionIds.has(node.attrs["data-node-id"] ?? "") &&
         !entries.some(rule => "compounds" in rule && (rule as Rule).compounds.at(-1)!.attrs
           .some(attr => attr.name !== "data-word-script"));
-      const key = JSON.stringify([node.tag, node.attrs.class, node.attrs.style, node.attrs["data-word-script"]]);
+      const key = memoizable
+        ? JSON.stringify([node.tag, node.attrs.class, node.attrs.style, node.attrs["data-word-script"]])
+        : "";
       const inlineParent = !!node.parent && inline.has(node.parent.tag);
-      let styles = this.resolvedStyles.get(parent);
-      const matches = memoizable ? styles?.get(key) : undefined;
+      let styles = memoizable ? this.resolvedStyles.get(parent) : undefined;
+      const matches = styles?.get(key);
       const shared = matches?.find(entry => entry.inlineParent === inlineParent && entry.rootFont === this.rootFont &&
         entry.entries.length === entries.length && entry.entries.every((rule, index) => rule === entries[index]));
       const result = shared?.result ?? this.compute(parent, entries, node);

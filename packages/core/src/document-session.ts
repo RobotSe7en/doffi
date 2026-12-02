@@ -90,35 +90,6 @@ const EMPTY_TEXT_EDIT_JOURNAL = Object.freeze({
   structuralTextNodes: new Set<string>(),
 });
 
-/** Observe the mutable preparation copy, including writes by format adapters. */
-function trackedCopy<T>(source: T): { value: T; changed: () => boolean } {
-  let changed = false;
-  const wrap = (value: unknown): unknown => {
-    if (value === null || typeof value !== "object") return value;
-    const target = value as Record<string, unknown>;
-    for (const key of Object.keys(target)) target[key] = wrap(target[key]);
-    const proxy = new Proxy(target, {
-      set(object, key, next) {
-        const previous = Reflect.get(object, key);
-        const same = previous === next ||
-          (previous !== null && next !== null && typeof previous === "object" && typeof next === "object" &&
-            Array.isArray(previous) === Array.isArray(next) &&
-            Object.keys(previous).length === Object.keys(next).length &&
-            Object.keys(previous).every(name => Object.hasOwn(next, name) && Reflect.get(previous, name) === Reflect.get(next, name)));
-        if (same) return true;
-        changed = true;
-        return Reflect.set(object, key, next);
-      },
-      deleteProperty(object, key) {
-        if (Object.hasOwn(object, key)) changed = true;
-        return Reflect.deleteProperty(object, key);
-      },
-    });
-    return proxy;
-  };
-  return { value: wrap(clonePlain(source)) as T, changed: () => changed };
-}
-
 /** Remove definitions only when their complete source object was deleted. Partial damage fails validation. */
 function updateWordMetadata(
   metadata: ContentDocumentMetadata,
@@ -375,10 +346,10 @@ export function createDocumentSession(
     let editInstance: DocumentEdit | undefined;
     const getEdit = (): DocumentEdit =>
       (editInstance ??= new DocumentEdit(resources.state, limits, allocate));
-    const annotationCopy = trackedCopy(base.snapshot.annotations as Annotation[]);
-    let annotations = annotationCopy.value;
-    const metadataCopy = trackedCopy(base.snapshot.metadata as ContentDocumentMetadata);
-    const parsedMetadata = metadataCopy.value;
+    let annotations: Annotation[] = base.snapshot.annotations.length
+      ? (clonePlain(base.snapshot.annotations) as Annotation[])
+      : [];
+    const parsedMetadata = clonePlain(base.snapshot.metadata) as ContentDocumentMetadata;
     if ("workbook" in parsedMetadata) invalid("Content operations require Word or PPT metadata.");
     const metadata: ContentDocumentMetadata = parsedMetadata;
     const files = materializeDocumentFiles(resources.state);
@@ -754,7 +725,7 @@ export function createDocumentSession(
         }
       : () =>
           (parsed !== base.html && base.snapshot.html !== parsed.html) ||
-          (metadataCopy.changed() && !samePlainValue(base.snapshot.metadata, metadata)) ||
+          !samePlainValue(base.snapshot.metadata, metadata) ||
           !samePlainValue(base.snapshot.styles, styles.snapshot());
     const workflows = new Map(
       annotations.map((annotation) => [annotation.annotationId, annotation.status]),
@@ -834,8 +805,8 @@ export function createDocumentSession(
       const resolved = new Set(resolvedIds);
       const contentChanged =
         (parsed !== base.html && parsed.html !== base.snapshot.html) ||
-        (metadataCopy.changed() && !samePlainValue(metadata, base.snapshot.metadata)) ||
-        (annotationCopy.changed() && !samePlainValue(annotations, base.snapshot.annotations));
+        !samePlainValue(metadata, base.snapshot.metadata) ||
+        !samePlainValue(annotations, base.snapshot.annotations);
       if (!contentChanged) annotations = parseContract("annotations", base.snapshot.annotations);
       else
         for (const annotation of annotations) {
@@ -843,9 +814,9 @@ export function createDocumentSession(
             annotation.status = "resolved";
         }
     }
-    if (metadataCopy.changed() && !samePlainValue(metadata, resources.state.snapshot.metadata))
+    if (!samePlainValue(metadata, resources.state.snapshot.metadata))
       files.set(base.snapshot.manifest.metadata, encode(JSON.stringify(metadata)));
-    if (annotationCopy.changed() && !samePlainValue(annotations, resources.state.snapshot.annotations))
+    if (!samePlainValue(annotations, resources.state.snapshot.annotations))
       files.set(base.snapshot.manifest.annotations, encode(JSON.stringify(annotations)));
     const preParsed =
       parsed === resources.state.html

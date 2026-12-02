@@ -9,6 +9,7 @@ import { styleSourceText } from "./text-style.js";
 import type { SourceTextRange, SourceTextStyleChange } from "./text-style.js";
 import { SourceStyleResolver } from "./source-css.js";
 import { bodyTags, buildParsedHtmlFromTree, parseHtml, supportedTags } from "./html.js";
+import type { InlineCssEntry } from "./html.js";
 import {
   parseHtmlFragment,
   parseHtmlTree,
@@ -129,6 +130,23 @@ function scriptParts(
   return parts;
 }
 
+function utf8ByteLength(value: string): number {
+  let bytes = 0;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x7f) bytes += 1;
+    else if (code <= 0x7ff) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
+      const next = value.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i++;
+      } else bytes += 3;
+    } else bytes += 3;
+  }
+  return bytes;
+}
+
 /** Private mutable tree for one preparation. No parser objects escape the core. */
 export class DocumentEdit {
   private readonly tree: Tree.Document;
@@ -141,8 +159,7 @@ export class DocumentEdit {
     readonly css: readonly string[];
     resolver?: SourceStyleResolver;
   };
-  private readonly inlineCssCache = new WeakMap<Element, number>();
-  private readonly inlineCssSources = new WeakMap<Element, string>();
+  private readonly inlineCssCache = new WeakMap<Element, InlineCssEntry>();
   private verified?: { readonly source: string; readonly parsed: ParsedHtml; readonly cssNodes: number };
   readonly textEdits: TextOffsetMapping[] = [];
   readonly textTransfers: TextRangeTransfer[] = [];
@@ -1773,12 +1790,16 @@ export class DocumentEdit {
     const target = this.ensureIndex().get(operation.nodeId);
     if (!target) fail("An earlier operation removed the target node.");
     const validationParent = target.parentNode as Element;
+    let verifyTarget: Element = validationParent;
+    let verifyNodes: readonly Element[] | undefined;
     switch (operation.op) {
       case "replaceText":
         this.replaceText(target, operation);
+        verifyTarget = target;
         break;
       case "reconcileFragment":
         this.reconcile(target, operation);
+        verifyTarget = target;
         break;
       case "setStyle": {
         if (
@@ -1792,6 +1813,7 @@ export class DocumentEdit {
         checkLimit(style.length, this.limits.maxFileBytes);
         this.invalidateHtml();
         setAttribute(target, "style", style);
+        verifyTarget = target;
         break;
       }
       case "replaceAsset": {
@@ -1816,6 +1838,7 @@ export class DocumentEdit {
           fail("The image path cannot be resolved.");
         this.invalidateHtml();
         setAttribute(target, "src", relative);
+        verifyTarget = target;
         break;
       }
       case "removeNode": {
@@ -1900,6 +1923,8 @@ export class DocumentEdit {
             adapter.detachNode(child);
           }
         }
+        verifyNodes = fragment.childNodes.filter(isElement);
+        verifyTarget = parent;
         for (const child of [...fragment.childNodes]) {
           adapter.detachNode(child);
           if (reference) adapter.insertBefore(parent, child, reference);
@@ -1909,33 +1934,54 @@ export class DocumentEdit {
         break;
       }
     }
-    this.verifyHtml(validationParent);
+    this.verifyHtml(operation.op, validationParent, verifyTarget, verifyNodes);
   }
 
-  private verifyHtml(parent: Element): void {
+  private verifyHtml(
+    op: DocumentContentOperation["op"],
+    validationParent: Element,
+    verifyTarget: Element,
+    verifyNodes?: readonly Element[],
+  ): void {
     const source = serializeHtmlTree(this.tree);
     checkLimit(source.length, this.limits.maxFileBytes);
-    let byteLength = 0;
-    for (const character of source) {
-      const point = character.codePointAt(0)!;
-      byteLength += point <= 0x7f ? 1 : point <= 0x7ff ? 2 : point <= 0xffff ? 3 : 4;
-    }
-    checkLimit(byteLength, this.limits.maxFileBytes);
-    // Parsing the mutated parent's children catches correction at the insertion
-    // boundary (e.g. a block inside p), including removed/reconciled siblings.
-    const fragmentSource = serializeHtmlTree(parent);
-    const fragment = parseHtmlFragment(fragmentSource, parent, this.limits, supportedTags);
-    if (serializeHtmlTree(fragment) !== fragmentSource)
-      fail("The operation produces an unstable HTML structure.");
-    visit(this.tree, node => {
-      if (!isElement(node)) return;
-      const style = attr(node, "style");
-      if (style !== this.inlineCssSources.get(node)) {
-        this.inlineCssCache.delete(node);
-        if (style !== undefined) this.inlineCssSources.set(node, style);
-        else this.inlineCssSources.delete(node);
+    checkLimit(utf8ByteLength(source), this.limits.maxFileBytes);
+    // Catch HTML5 parser correction at the local mutation boundary without
+    // re-serializing unrelated siblings in large sections/documents.
+    if (verifyNodes) {
+      if (verifyNodes.length) {
+        let chunk = "";
+        for (let i = 0; i < verifyNodes.length; i++) chunk += serializeHtmlOuter(verifyNodes[i]!);
+        const parentContext = verifyTarget.parentNode && isElement(verifyTarget.parentNode)
+          ? verifyTarget.parentNode
+          : validationParent;
+        const wrapped = `<${verifyTarget.tagName}>${chunk}</${verifyTarget.tagName}>`;
+        const parsedChunk = parseHtmlFragment(wrapped, parentContext, this.limits, supportedTags);
+        if (serializeHtmlTree(parsedChunk) !== wrapped)
+          fail("The operation produces an unstable HTML structure.");
       }
-    });
+    } else if (op === "removeNode") {
+      const tableBoundary =
+        validationParent.tagName === "table" ||
+        validationParent.tagName === "tr" ||
+        validationParent.tagName === "tbody" ||
+        validationParent.tagName === "thead" ||
+        validationParent.tagName === "tfoot";
+      if (validationParent.childNodes.length <= (tableBoundary ? 256 : 64)) {
+        const fragmentSource = serializeHtmlTree(validationParent);
+        const fragment = parseHtmlFragment(fragmentSource, validationParent, this.limits, supportedTags);
+        if (serializeHtmlTree(fragment) !== fragmentSource)
+          fail("The operation produces an unstable HTML structure.");
+      }
+    } else if (op !== "reconcileFragment" || verifyTarget.childNodes.length <= 64) {
+      const parentContext = verifyTarget.parentNode && isElement(verifyTarget.parentNode)
+        ? verifyTarget.parentNode
+        : validationParent;
+      const nodeSource = serializeHtmlOuter(verifyTarget);
+      const fragment = parseHtmlFragment(nodeSource, parentContext, this.limits, supportedTags);
+      if (serializeHtmlTree(fragment) !== nodeSource)
+        fail("The operation produces an unstable HTML structure.");
+    }
     const cssBudget = { nodes: 0 };
     const parsed = buildParsedHtmlFromTree(
       this.tree,
@@ -1944,6 +1990,7 @@ export class DocumentEdit {
       this.limits,
       cssBudget,
       this.inlineCssCache,
+      source,
     );
     if (parsed.html !== source) {
       fail("The operation produces an unstable HTML structure.");

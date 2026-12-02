@@ -80,7 +80,8 @@ describe("decorative page windows", () => {
     const geometry = pages(60);
     geometry[1] = { ...geometry[1]!, blank: true };
     geometry[2] = { ...geometry[2]!, rect: { ...geometry[2]!.rect, height: 400 } };
-    for (let i = 3; i < geometry.length; i++) geometry[i]!.rect.y -= 400;
+    for (let i = 3; i < geometry.length; i++)
+      geometry[i] = { ...geometry[i]!, rect: { ...geometry[i]!.rect, y: geometry[i]!.rect.y - 400 } };
     const attached = new Set<number>();
     const virtualizer = new PageVirtualizer(geometry, index => ({
       attach: () => { attached.add(index); }, detach: () => { attached.delete(index); },
@@ -296,7 +297,7 @@ function fixture(count = 60, chrome = false) {
     word: { stories: [{ storyId: "main-story", rootNodeId: "main", kind: "main" },
       ...(chrome ? [{ storyId: "header-story", rootNodeId: "header", kind: "header" }] : [])], drawings: [] },
   } as unknown as ContentDocumentMetadata;
-  const model = { snapshot: () => ({ metadata }) } as ContentDocumentModel;
+  const model = { snapshot: () => ({ metadata }) } as unknown as ContentDocumentModel;
   const source = new PreviewSource(document as unknown as Document, model);
   return { document, root, paragraphs, source, metadata };
 }
