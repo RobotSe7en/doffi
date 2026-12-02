@@ -44,6 +44,8 @@ interface Group {
   readonly paginator: PageFlow;
 }
 export interface Pagination {
+  readonly hasStories: boolean;
+  readonly hasStoryFloats: boolean;
   measure(): readonly RenderedPage[];
   syncViewport(top?: number, bottom?: number): void;
   materializeAll(): void;
@@ -63,6 +65,7 @@ export function paginate(
   notes?: WordNoteLayout,
   runWidths?: WordRunWidthLayout,
   tabs?: WordTabLayout,
+  onPageAttach?: (pages: readonly RenderedPage[]) => void,
 ): Pagination {
   if (metadata.presentation !== undefined)
     throw new DocumentError(
@@ -392,6 +395,17 @@ export function paginate(
   const drawingById = new Map(
     (metadata.word?.drawings ?? []).map((drawing) => [drawing.nodeId, drawing]),
   );
+  const repeatedStories = (metadata.word?.stories ?? [])
+    .filter(story => story.kind === "header" || story.kind === "footer");
+  const hasStories = repeatedStories.length > 0;
+  const hasStoryFloats = repeatedStories.some(story => {
+    const template = storyTemplates.get(story.rootNodeId);
+    return template && (
+      template.querySelector(".sdk-word-floating-table") !== null ||
+      [...template.querySelectorAll<HTMLElement>("[data-sdk-word-object]")]
+        .some(object => drawingById.get(object.dataset.sdkWordObject!)?.layout.mode === "floating")
+    );
+  });
   const sectionById = new Map(
     mainSections.map((section) => [section.definition.sectionId, section.definition]),
   );
@@ -814,6 +828,7 @@ export function paginate(
       }
       // Keep line numbers above floating story paint, as in eager composition.
       for (const { paper, container } of pendingLineNumbers.splice(0)) paper.append(container);
+      onPageAttach?.(result);
     });
     virtualizer.syncViewport();
     pages = Object.freeze(result);
@@ -832,12 +847,13 @@ export function paginate(
     return pages;
   }
   return {
+    hasStories,
+    hasStoryFloats,
     measure,
     syncViewport: (top, bottom) => virtualizer?.syncViewport(top, bottom),
     materializeAll: () => virtualizer?.materializeAll(),
     diagnostics,
     storyDiagnostics() {
-      virtualizer?.materializeAll();
       const overflow = new Set<string>();
       for (const story of layer.querySelectorAll<HTMLElement>(".sdk-page-story")) {
         const id = story.dataset.nodeId;

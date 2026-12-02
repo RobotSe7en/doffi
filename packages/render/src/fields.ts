@@ -27,7 +27,7 @@ import type {
   LayoutFieldResult,
   RenderedPage,
 } from "./contracts.js";
-import { hideFromViewSelection, markViewNode, measureViewContent } from "./view-nodes.js";
+import { hiddenFromViewSelection, hideFromViewSelection, markViewNode, measureViewContent } from "./view-nodes.js";
 import type { PreviewSource } from "./source-index.js";
 
 interface FieldView {
@@ -45,6 +45,25 @@ export interface LayoutFields {
   ): readonly LayoutFieldResult[];
   repeat(pages: readonly RenderedPage[]): void;
   readonly diagnostics: readonly LayoutDiagnostic[];
+}
+function cleanFieldSourceText(paragraph: HTMLElement, excludeFieldIds: ReadonlySet<string>): string {
+  const parts: string[] = [];
+  const visit = (node: Node): void => {
+    // Cached runs remain in the DOM beside their derived field display.
+    if (hiddenFromViewSelection(node)) return;
+    if (node.nodeType === 3) {
+      parts.push(node.nodeValue!);
+      return;
+    }
+    if (node.nodeType === 1) {
+      const { dataset } = node as HTMLElement;
+      if ([dataset.nodeId, dataset.sdkFieldNodeId, dataset.wordFieldResult]
+        .some(id => id !== undefined && excludeFieldIds.has(id))) return;
+    }
+    for (const child of node.childNodes) visit(child);
+  };
+  visit(paragraph);
+  return parts.join("");
 }
 function displayText(document: Document, target: HTMLElement, value: string): void {
   target.replaceChildren();
@@ -143,6 +162,9 @@ export function layoutFields(
       });
   let changed = false;
   const all = word?.fields ?? [];
+  const tableFieldIds = new Set(all
+    .filter(field => /^\s*(?:TOF|TOC)\b/i.test(field.instruction))
+    .flatMap(field => [field.nodeId, ...(field.resultNodeIds ?? [])]));
   const fieldsById = new Map(all.map((field) => [field.nodeId, field]));
   const bookmarksByName = new Map((word?.bookmarks ?? []).map((bookmark) => [bookmark.name, bookmark]));
   const sectionIndexById = new Map(
@@ -170,7 +192,7 @@ export function layoutFields(
             {
               id: element.dataset.nodeId!,
               level: level + 1,
-              text: source.elements.get(element.dataset.nodeId!)?.element.textContent?.trim() ?? "",
+              text: cleanFieldSourceText(element, tableFieldIds).trim(),
             },
           ]
         : [];
@@ -836,6 +858,8 @@ export function layoutFields(
       return applyWordFieldSwitches(evaluateWordTableFormula(instruction, host), instruction);
     }
     if (kind === "TOF") {
+      const excludeFieldIds = new Set(tableFieldIds);
+      if (fieldId) excludeFieldIds.add(fieldId);
       const match = /\\c\s+(?:"([^"]+)"|(\S+))/i.exec(instruction);
       const label = match?.[1] ?? match?.[2] ?? "图";
       const seqIds = new Set(
@@ -856,7 +880,7 @@ export function layoutFields(
         );
         if (!hasSeq) continue;
         const pPage = firstPageForNode(cache, p.dataset.nodeId);
-        entries.push((p.textContent?.trim() ?? label) + "\t" + (pPage?.label ?? "1"));
+        entries.push(cleanFieldSourceText(p, excludeFieldIds).trim() + "\t" + (pPage?.label ?? "1"));
       }
       return entries.join("\n");
     }

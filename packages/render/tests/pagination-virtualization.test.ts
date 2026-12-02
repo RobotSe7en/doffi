@@ -6,6 +6,7 @@ import { PageVirtualizer, pageWindow } from "../src/page-virtualizer.js";
 import { mapNodePages, paginate } from "../src/pagination.js";
 import { pageFlow } from "../src/flow.js";
 import { PreviewSource } from "../src/source-index.js";
+import { layoutFields } from "../src/fields.js";
 
 const setup = { unit: "pt" as const, width: 600, height: 800,
   margins: { top: 72, bottom: 72, left: 72, right: 72 } };
@@ -295,11 +296,12 @@ function fixture(count = 60, chrome = false) {
       pageBorders: { zOrder: "front", top: { style: "single", color: "000000", width: 1 } },
     } : {}) }],
     word: { stories: [{ storyId: "main-story", rootNodeId: "main", kind: "main" },
-      ...(chrome ? [{ storyId: "header-story", rootNodeId: "header", kind: "header" }] : [])], drawings: [] },
+      ...(chrome ? [{ storyId: "header-story", rootNodeId: "header", kind: "header" }] : [])],
+      drawings: [], fields: [], styles: [], bookmarks: [], hyperlinks: [] },
   } as unknown as ContentDocumentMetadata;
   const model = { snapshot: () => ({ metadata }) } as unknown as ContentDocumentModel;
   const source = new PreviewSource(document as unknown as Document, model);
-  return { document, root, paragraphs, source, metadata };
+  return { document, root, paragraphs, source, metadata, header };
 }
 
 describe("pagination chrome integration", () => {
@@ -331,11 +333,58 @@ describe("pagination chrome integration", () => {
     pagination.syncViewport();
     expect(document.querySelector(".sdk-paper")).toBe(paper);
     if (count > 12) {
+      expect(pagination.storyDiagnostics()).toEqual([]);
+      expect(document.querySelectorAll(".sdk-page-story")).toHaveLength(9);
+      pagination.syncViewport(59 * pitch, 60 * pitch);
       expect(pagination.storyDiagnostics()).toEqual([expect.objectContaining({ code: "ContentOverflow", nodeId: "header" })]);
-      expect(document.querySelectorAll(".sdk-page-story")).toHaveLength(count);
+      expect(document.querySelectorAll(".sdk-page-story")).toHaveLength(5);
     }
     pagination.dispose();
     expect(document.querySelectorAll(".sdk-paper")).toHaveLength(0);
+  });
+
+  it.each([60, 600])("keeps offscreen pages detached during repeated interactive measurement of %i pages", count => {
+    vi.stubGlobal("CSS", { escape: (value: string) => value });
+    const { document, source, metadata } = fixture(count, true);
+    const eager = vi.spyOn(PageVirtualizer.prototype, "materializeAll");
+    const pagination = paginate(document as unknown as Document, source, metadata,
+      { ...DEFAULT_RENDER_LIMITS, maxPages: 1024, maxNodes: 300_000 });
+    expect(pagination.hasStories).toBe(true);
+    expect(pagination.hasStoryFloats).toBe(false);
+    for (let pass = 0; pass < 2; pass++) {
+      expect(pagination.measure()).toHaveLength(count);
+      pagination.storyDiagnostics();
+      expect(document.querySelectorAll(".sdk-paper")).toHaveLength(9);
+    }
+    expect(eager).not.toHaveBeenCalled();
+    eager.mockRestore();
+    pagination.dispose();
+  });
+
+  it("evaluates repeated PAGE fields when scrolling to newly materialized stories", () => {
+    vi.stubGlobal("CSS", { escape: (value: string) => value });
+    const { document, source, metadata, header } = fixture(60, true);
+    const paragraph = document.createElement("p"), field = document.createElement("span");
+    paragraph.dataset.nodeId = "header-paragraph";
+    field.dataset.nodeId = "header-page-field";
+    paragraph.append(field); header.replaceChildren(paragraph);
+    metadata.word!.fields.push({ nodeId: "header-page-field", instruction: " PAGE " });
+    source.reindex();
+    const fields = layoutFields(document as unknown as Document, source, metadata.word, metadata);
+    const repeat = vi.spyOn(fields, "repeat");
+    const pagination = paginate(document as unknown as Document, source, metadata,
+      DEFAULT_RENDER_LIMITS, undefined, undefined, undefined, pages => fields.repeat(pages));
+    const current = pagination.measure();
+    fields.evaluate(current, pagination.nodePages(current));
+    expect(document.querySelector('.sdk-paper[data-page-id="page-1"]')!
+      .querySelector(".sdk-field-display")!.textContent).toBe("1");
+    repeat.mockClear();
+    pagination.syncViewport(40 * pitch, 42 * pitch);
+    expect(repeat).toHaveBeenCalledOnce();
+    expect(document.querySelector('.sdk-paper[data-page-id="page-41"]')!
+      .querySelector(".sdk-field-display")!.textContent).toBe("41");
+    expect(document.querySelectorAll(".sdk-paper")).toHaveLength(10);
+    pagination.dispose();
   });
 });
 
