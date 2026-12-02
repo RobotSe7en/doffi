@@ -1,7 +1,9 @@
 # 超长 DOCX 文档演进架构设计 v2（经代码深审的直接可实施蓝图）
 
 > [!IMPORTANT]
-> **文档状态：规划设计方案（经逐行代码审查修订 v2，可按阶段直接排期实施；本文档中标注为目标改动的新接口、数据结构与性能优化均属规划设计，尚未合入当前运行时代码）**。
+> **文档状态：DOCX 专题演进方案（经逐行代码审查修订 v2；本文档中标注为目标改动的新接口、数据结构与性能优化均属规划设计，尚未合入当前运行时代码）**。
+>
+> **统一架构升级指引**：覆盖 **>1,000～3,000 页 DOCX、多媒体百页 PPTX、50 万+行 XLSX 与多人类/多 Agent 实时协作** 的全格式蓝绿重构蓝图已整合至 [v3-unified-architecture.md](v3-unified-architecture.md)——按最新决策，本文将作为 **Phase 0（直接落地零浪费的 `A0 + A3 + B1`）** 的详细技术规范，原第 5 节里程碑 C（`parse5` 私有 CoW）已由 v3 第 1 阶段统一分块 CRDT 内核取代并跳过。
 >
 > 前置实测基线（Round 4～Wave 8）见 [docx-performance-ux-audit.md](docx-performance-ux-audit.md)；现有架构与模块契约见 [architecture.md](architecture.md)、[document-session.md](document-session.md) 与 [pagination-rendering.md](pagination-rendering.md)。
 
