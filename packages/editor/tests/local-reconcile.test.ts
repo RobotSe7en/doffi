@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import ts from "typescript";
 import { createDocumentSession, createWordDocument, openDocument } from "@doffi/core";
 import type { ContentDocumentModel, ContentDocumentSnapshot, DocumentEditingSession, DocumentOperation } from "@doffi/core";
 import { tryLocalSubscriptionUpdate, tryPatchSingleParagraph } from "../src/rich-text/local-reconcile.js";
@@ -56,6 +58,7 @@ class FakeElement {
     };
   }
   get textContent(): string { return this.childNodes.map(node => node.textContent).join(""); }
+  set textContent(value: string) { this.replaceChildren(new FakeText(value, this.ownerDocument)); }
   get outerHTML(): string {
     const attrs = [...this.attrs].map(([key, value]) => ` ${key}="${value.replaceAll('"', "&quot;")}"`).join("");
     return `<${this.localName}${attrs}>${this.childNodes.map(node => node instanceof FakeElement ? node.outerHTML : node.textContent).join("")}</${this.localName}>`;
@@ -73,6 +76,7 @@ class FakeElement {
     return selector.split(",").some(part => {
       if (part === "*" || part === this.localName) return true;
       if (part.startsWith(".")) return (this.getAttribute("class") ?? "").split(/\s+/).includes(part.slice(1));
+      if (part.startsWith(this.localName + "[")) part = part.slice(this.localName.length);
       const attr = /^\[([^=\]]+)(?:="([^"]*)")?\]$/.exec(part);
       return Boolean(attr && (attr[2] === undefined ? this.hasAttribute(attr[1]!) : this.getAttribute(attr[1]!) === attr[2]));
     });
@@ -89,6 +93,7 @@ class FakeElement {
   prepend(node: FakeChild): void { this.insertBefore(node, this.firstChild); }
   insertBefore(node: FakeChild, following: FakeChild | null): void {
     if (node === following) return;
+    if (following && following.parentElement !== this) throw new Error("Reference node must be a direct child.");
     if (node.parentElement) {
       const children = node.parentElement.childNodes;
       children.splice(children.indexOf(node), 1);
@@ -111,6 +116,7 @@ class FakeElement {
   }
 }
 class FakeDocument {
+  readonly head = new FakeElement("head", this);
   readonly body = new FakeElement("body", this);
   readonly setBaseAndExtent = vi.fn();
   getSelection() { return { setBaseAndExtent: this.setBaseAndExtent }; }
@@ -181,7 +187,7 @@ function harness(previous: ContentDocumentSnapshot, tables = false) {
       shell: block => originals.get(block as unknown as FakeElement) as unknown as Element,
       capture,
       ignored: node => Boolean((node as unknown as FakeChild).parentElement?.closest(".sdk-number-marker")) ||
-        (node instanceof FakeElement && node.matches(".sdk-number-marker,.sdk-page-gap")),
+        (node instanceof FakeElement && node.matches(".sdk-number-marker,.sdk-page-gap,.sdk-paper")),
     },
     selection: undefined, composeParagraph, ...(tables ? { composeTable } : {}), beforeHeight, scheduleReflow,
   });
@@ -196,6 +202,26 @@ function harness(previous: ContentDocumentSnapshot, tables = false) {
   };
 }
 const p = (id: string, text = id) => `<p data-node-id="${id}">${text}</p>`;
+
+function paginateSection(h: ReturnType<typeof harness>): void {
+  const section = h.root.querySelector("section")!, box = new FakeElement("div", h.doc), flow = new FakeElement("div", h.doc);
+  box.setAttribute("class", "sdk-section-box"); flow.setAttribute("class", "sdk-flow");
+  section.parentElement!.insertBefore(box, section); box.append(flow); flow.append(section);
+  const paper = new FakeElement("div", h.doc);
+  paper.setAttribute("class", "sdk-paper"); paper.setAttribute("data-node-id", "derived-paper");
+  box.prepend(paper);
+}
+
+function groupAuxiliary(h: ReturnType<typeof harness>): void {
+  const auxiliary = new FakeElement("div", h.doc); auxiliary.setAttribute("class", "sdk-auxiliary");
+  auxiliary.append(h.root.querySelector('[data-node-id="header"]')!, h.root.querySelector('[data-node-id="note"]')!);
+  h.root.append(auxiliary);
+}
+
+const withAuxiliary = (value: ContentDocumentSnapshot): ContentDocumentSnapshot => ({ ...value,
+  html: value.html.replace('<section ', '<div data-node-id="note">note</div><section ')
+    .replace('</article>', '<div data-node-id="header">header</div></article>'),
+});
 beforeEach(() => {
   vi.stubGlobal("DOMParser", FakeDOMParser);
   vi.stubGlobal("CSS", { escape: (id: string) => id });
@@ -203,6 +229,90 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("local paragraph reconciliation", () => {
+  test.each([false, true])("replaces p and h2 locally with a live reflow target (single paragraph: %s)", single => {
+    const previous = snapshot('<p data-node-id="a" data-word-numbering="list">text</p>');
+    const h = harness(previous), original = h.root.querySelector("p")!, marker = new FakeElement("span", h.doc);
+    marker.setAttribute("class", "sdk-number-marker"); original.prepend(marker);
+    original.setAttribute("style", "position:relative;text-indent:24px");
+    const point = { nodeId: "a", path: [], offset: 2 };
+    for (const tag of ["h2", "p", "h2"]) {
+      const before = h.root.querySelector('[data-node-id="a"]')!;
+      const next = snapshot(`<${tag} data-node-id="a" data-word-numbering="list">text</${tag}>`);
+      const context = { ...h.context(next), selection: { anchor: point, focus: point } };
+      expect(single ? tryPatchSingleParagraph(context, asElement(before)) :
+        tryLocalSubscriptionUpdate(context, ["a", "section", "root"])).toBe(true);
+      const live = h.root.querySelector('[data-node-id="a"]')!;
+      expect(live.localName).toBe(tag); expect(live).not.toBe(before); expect(before.isConnected).toBe(false);
+      expect(live.firstChild).toBe(marker);
+      expect(live.style.getPropertyValue("position")).toBe("relative");
+      expect(live.style.getPropertyValue("text-indent")).toBe("24px");
+      expect(h.composeParagraph).toHaveBeenLastCalledWith(live, expect.any(FakeElement));
+      expect(h.capture).toHaveBeenLastCalledWith(live, expect.any(FakeElement));
+      expect(h.scheduleReflow).toHaveBeenLastCalledWith(live, -1);
+      expect(h.doc.setBaseAndExtent).toHaveBeenLastCalledWith(live.childNodes[1], 2, live.childNodes[1], 2);
+    }
+    expect(h.refresh).not.toHaveBeenCalled();
+  });
+
+  test("patches paragraphs when pagination groups article auxiliary children out of source order", () => {
+    const previous = withAuxiliary(snapshot(p("a"))), next = withAuxiliary(snapshot(p("a", "changed")));
+    const h = harness(previous); paginateSection(h); groupAuxiliary(h);
+    expect(h.update(next, ["root", "section", "a"])).toBe(true);
+    expect(h.root.querySelector('[data-node-id="a"]')!.textContent).toBe("changed");
+    expect(h.refresh).not.toHaveBeenCalled();
+    const missing = harness(previous); groupAuxiliary(missing);
+    missing.root.querySelector('[data-node-id="header"]')!.remove();
+    expect(missing.update(next, ["root", "section", "a"])).toBe(false);
+    expect(missing.capture).not.toHaveBeenCalled();
+  });
+
+  test.each(["wr-clear_1", "word-user-heading-2"])("allows appended %s rules and matching style definitions through Undo/Redo", name => {
+    const previous = snapshot(p("a", "text"));
+    const definition = { styleId: "UserHeading2", name: "Heading 2", kind: "paragraph" as const, cssClass: name };
+    const next = { ...snapshot(`<h2 data-node-id="a" class="${name}" data-word-line-rule="auto" data-word-reset-text="true">text</h2>`),
+      styles: previous.styles.map(sheet => ({ ...sheet, css: sheet.css + `\n.${name}{color:red}` })),
+      metadata: { ...previous.metadata, word: { ...previous.metadata.word!,
+        styles: [...previous.metadata.word!.styles, definition] } },
+    };
+    const h = harness(previous);
+    for (const value of [next, previous, next]) {
+      expect(h.update(value, ["a", "section", "root"])).toBe(true);
+      expect(h.root.querySelector('[data-node-id="a"]')!.localName).toBe(value === next ? "h2" : "p");
+    }
+    const single = harness(previous);
+    expect(tryPatchSingleParagraph(single.context(next), asElement(single.root.querySelector("p")!))).toBe(true);
+    expect(h.refresh).not.toHaveBeenCalled();
+  });
+
+  test("reconciles native clear-format, format painter and Heading 2 operations through Undo/Redo", () => {
+    const session = createDocumentSession(openDocument(createWordDocument({ documentId: "local-format" }), { kind: "document" }));
+    const sectionId = session.snapshot().metadata.sections![0]!.rootNodeId;
+    commit(session, [{ op: "reconcileFragment", nodeId: sectionId, html: '<p style="text-align:center"><span style="color:red">text</span></p>', textEdits: [] }]);
+    const paragraphId = session.getNode(sectionId)!.childNodeIds[0]!, h = harness(session.snapshot());
+    const unsubscribe = session.subscribe(event => {
+      if (event.type === "documentChanged") {
+        h.update(session.snapshot(), event.affectedNodeIds);
+      }
+    });
+    try {
+      commit(session, [{ op: "setWordParagraph", nodeId: paragraphId, styleId: "Heading2" }]);
+      expect(h.root.querySelector(`[data-node-id="${paragraphId}"]`)!.localName).toBe("h2");
+      session.undo(); session.redo(); session.undo();
+      // The painter submits the same typed paragraph/text operations as direct formatting.
+      commit(session, [
+        { op: "setWordParagraph", nodeId: paragraphId, properties: { "text-align": "right" } },
+        { op: "formatWordText", nodeId: paragraphId, from: 0, to: 4, expectedText: "text", properties: { color: "#0000ff" } },
+      ]);
+      session.undo(); session.redo(); session.undo();
+      commit(session, [{ op: "resetWordText", nodeId: paragraphId, from: 0, to: 4, expectedText: "text", resetParagraph: true }]);
+      expect(h.refresh).not.toHaveBeenCalled();
+      expect(session.snapshot().styles.some(sheet => sheet.css.includes(".wr-"))).toBe(true);
+      expect(h.root.querySelector(`[data-node-id="${paragraphId}"]`)!.getAttribute("data-word-reset-style")).toMatch(/^wr-/);
+      session.undo(); session.redo();
+      expect(h.refresh).not.toHaveBeenCalled();
+    } finally { unsubscribe(); session.dispose(); }
+  });
+
   test.each(["p", "h1", "h2", "h3", "h4", "h5", "h6"])("patches authored attributes and styles on %s and captures after composition", tag => {
     const h = harness(snapshot(`<${tag} data-node-id="a" style="text-align:left" class="old" dir="ltr" lang="en">old</${tag}>`));
     const block = h.root.querySelector(tag)!;
@@ -306,6 +416,155 @@ function commit(session: DocumentEditingSession, operations: DocumentOperation[]
   session.commit(session.prepare({ protocolVersion: 1, documentId: snapshot.manifest.documentId, baseRevision: snapshot.manifest.revision, operations }));
 }
 
+// Execute the actual closure-owned subscription, following editor-browser-audit-fixes.test.ts.
+// Keep view replacement observable without mounting an iframe or toolbar in Node.
+function subscriptionHarness(session: DocumentEditingSession) {
+  const h = harness(session.snapshot()), refresh = vi.fn(), syncTextModel = vi.fn(), notifyFormat = vi.fn();
+  const scope = {
+    session, root: asElement(h.root), frame: h.doc, renderedSnapshot: session.snapshot(),
+    activeStoryId: undefined, revisionDisplay: "all", showMarks: false, committing: false, disposed: false, composing: false,
+    savedSelection: undefined, bookmark: vi.fn(), projection: h.context(session.snapshot()).projection,
+    preview: { syncTextModel, composeParagraph: h.composeParagraph }, viewModel: () => modelFor(session.snapshot()),
+    pendingLocalHeights: new Map(), scheduleReflow: h.scheduleReflow,
+    revision: session.snapshot().manifest.revision, error: { hidden: false }, notifyFormat,
+    tryLocalSubscriptionUpdate: vi.fn(() => false), refresh,
+  };
+  const file = new URL("../src/rich-text.ts", import.meta.url).pathname;
+  const ast = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true);
+  let callback: ts.ArrowFunction | undefined, samePlainValue: ts.FunctionDeclaration | undefined,
+    localReconcileContext: ts.FunctionDeclaration | undefined;
+  const visit = (node: ts.Node): void => {
+    if (ts.isFunctionDeclaration(node) && node.name?.text === "samePlainValue") samePlainValue = node;
+    if (ts.isFunctionDeclaration(node) && node.name?.text === "localReconcileContext") localReconcileContext = node;
+    if (ts.isVariableDeclaration(node) && node.name.getText(ast) === "unsubscribe" && node.initializer && ts.isCallExpression(node.initializer))
+      callback = node.initializer.arguments[0] as ts.ArrowFunction;
+    ts.forEachChild(node, visit);
+  };
+  visit(ast);
+  expect(callback).toBeDefined(); expect(samePlainValue).toBeDefined(); expect(localReconcileContext).toBeDefined();
+  const printer = ts.createPrinter();
+  const compiled = ts.transpileModule(
+    printer.printNode(ts.EmitHint.Unspecified, samePlainValue!, ast) +
+    printer.printNode(ts.EmitHint.Unspecified, localReconcileContext!, ast) +
+    "\nconst handler = " + printer.printNode(ts.EmitHint.Expression, callback!, ast),
+    { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+  ).outputText;
+  const { handler, localContext } = new Function("scope", `with (scope) { ${compiled}; return { handler, localContext: localReconcileContext }; }`)(scope);
+  return { ...h, scope, handler, localContext, refresh, syncTextModel, notifyFormat, unsubscribe: session.subscribe(handler) };
+}
+
+describe("subscription updates without refresh", () => {
+  test("installs appended paragraph styles before live composition and restores them on Undo/Redo", () => {
+    const session = createDocumentSession(openDocument(createWordDocument({ documentId: "paragraph-styles" }), { kind: "document" }));
+    commit(session, [{ op: "replaceText", nodeId: "paragraph-1", from: 0, to: 0, expectedText: "", text: "text" }]);
+    const h = subscriptionHarness(session); h.unsubscribe();
+    const sourceStyles = new FakeElement("style", h.doc); sourceStyles.setAttribute("data-sdk-source-styles", ""); h.doc.head.append(sourceStyles);
+    const expectedCss = () => session.snapshot().styles.map(sheet => sheet.css).join("\n");
+    h.composeParagraph.mockImplementation(() => expect(sourceStyles.textContent).toBe(expectedCss()));
+    const patch = () => {
+      const block = h.root.querySelector('[data-node-id="paragraph-1"]')!;
+      expect(tryPatchSingleParagraph({ ...h.localContext(session.snapshot(), undefined), beforeHeight: () => 20 }, asElement(block))).toBe(true);
+      h.scope.renderedSnapshot = session.snapshot();
+      expect(sourceStyles.textContent).toBe(expectedCss());
+    };
+    try {
+      commit(session, [{ op: "resetWordText", nodeId: "paragraph-1", from: 0, to: 4, expectedText: "text" }]); patch();
+      session.undo(); patch(); session.redo(); patch();
+      expect(h.composeParagraph).toHaveBeenCalledTimes(3);
+      expect(h.refresh).not.toHaveBeenCalled();
+    } finally { session.dispose(); }
+  });
+
+  test("syncs setWordReview settings and pure annotation metadata through Undo/Redo", () => {
+    const session = createDocumentSession(openDocument(createWordDocument({ documentId: "review-fast-path" }), { kind: "document" }));
+    const h = subscriptionHarness(session), before = h.root.outerHTML;
+    try {
+      commit(session, [{ op: "setWordReview", nodeId: "document-root", trackChanges: true, author: "Reviewer" }]);
+      expect(h.scope.renderedSnapshot).toBe(session.snapshot());
+      expect(h.scope.revision).toBe(session.snapshot().manifest.revision);
+      expect(h.scope.renderedSnapshot.metadata.word).toMatchObject({ trackChanges: true, trackingAuthor: "Reviewer" });
+      session.undo(); session.redo();
+      commit(session, [{ op: "addAnnotation", annotation: {
+        annotationId: "comment", documentId: session.snapshot().manifest.documentId, baseRevision: session.snapshot().manifest.revision,
+        status: "open", instruction: "Review", anchor: { kind: "node", nodeId: "paragraph-1" },
+      } }]);
+      expect(h.scope.renderedSnapshot).toBe(session.snapshot());
+      expect(h.syncTextModel.mock.calls.at(-1)![0].snapshot()).toBe(session.snapshot());
+      expect(h.scope.revision).toBe(session.snapshot().manifest.revision);
+      expect(h.scope.error.hidden).toBe(true);
+      expect(h.notifyFormat).toHaveBeenCalledTimes(h.syncTextModel.mock.calls.length);
+      expect(h.root.outerHTML).toBe(before);
+      expect(h.refresh).not.toHaveBeenCalled();
+      expect(h.scope.tryLocalSubscriptionUpdate).not.toHaveBeenCalled();
+    } finally { h.unsubscribe(); session.dispose(); }
+  });
+
+  test("syncs addAnnotation with an auxiliary body story outside main sections through Undo/Redo", () => {
+    const session = createDocumentSession(openDocument(createWordDocument({ documentId: "auxiliary-fast-path" }), { kind: "document" }));
+    const h = subscriptionHarness(session), previous = session.snapshot(), section = h.root.querySelector("section")!;
+    try {
+      commit(session, [
+        { op: "addAnnotation", annotation: {
+          annotationId: "comment", documentId: previous.manifest.documentId, baseRevision: previous.manifest.revision,
+          status: "open", instruction: "Review", anchor: { kind: "node", nodeId: "paragraph-1" },
+        } },
+        { op: "setWordCommentBody", nodeId: "paragraph-1", annotationId: "comment", html: "<p>Comment body</p>" },
+      ]);
+      expect(session.snapshot().html).not.toBe(previous.html);
+      expect(session.snapshot().metadata.word!.stories.some(story => story.kind === "comment")).toBe(true);
+      expect(h.scope.renderedSnapshot).toBe(session.snapshot());
+      const bodyId = session.snapshot().annotations[0]!.bodyNodeId!;
+      // Existing auxiliary content also stays outside the main-story section test.
+      const auxiliary = new FakeElement("div", h.doc); auxiliary.setAttribute("class", "sdk-auxiliary");
+      auxiliary.append(new FakeDOMParser().parseFromString(session.getNode(bodyId)!.html).body.firstElementChild!);
+      h.root.append(auxiliary);
+      commit(session, [{ op: "setWordCommentBody", nodeId: bodyId, annotationId: "comment", html: "<p>Edited body</p>" }]);
+      session.undo(); session.undo(); session.redo();
+      expect(h.scope.renderedSnapshot).toBe(session.snapshot());
+      expect(h.scope.revision).toBe(session.snapshot().manifest.revision);
+      expect(h.syncTextModel.mock.calls.at(-1)![0].snapshot()).toBe(session.snapshot());
+      expect(h.root.querySelector("section")).toBe(section);
+      expect(h.refresh).not.toHaveBeenCalled();
+      expect(h.scope.tryLocalSubscriptionUpdate).not.toHaveBeenCalled();
+    } finally { h.unsubscribe(); session.dispose(); }
+  });
+
+  test("retains refresh for main-section changes and auxiliary changes affecting layout or styles", () => {
+    const session = createDocumentSession(openDocument(createWordDocument({ documentId: "fast-path-fallback" }), { kind: "document" }));
+    const previous = session.snapshot(), h = subscriptionHarness(session);
+    const auxiliary = { ...previous, html: previous.html.replace("</article>", '<div data-node-id="comment">body</div></article>') };
+    const cases = [
+      { next: { ...previous, html: previous.html.replace('</p>', 'changed</p>') }, ids: ["paragraph-1"] },
+      { next: { ...auxiliary, styles: previous.styles.map(sheet => ({ ...sheet, css: sheet.css + "p{color:red}" })) }, ids: ["comment"] },
+      { next: { ...auxiliary, metadata: { ...previous.metadata, sections: [] } }, ids: ["comment"] },
+      { next: { ...auxiliary, metadata: { ...previous.metadata, pageSetup: { ...previous.metadata.pageSetup, width: 100 } } }, ids: ["comment"] },
+      ...(["tables", "fields", "numbering", "styles", "revisions", "drawings", "trackChanges"] as const).map(key => ({
+        next: { ...auxiliary, metadata: { ...previous.metadata, word: { ...previous.metadata.word!, [key]: key === "trackChanges" ? true : [{ changed: true }] } } },
+        ids: ["comment"],
+      })),
+    ];
+    try {
+      for (const { next, ids } of cases) {
+        h.scope.session = { snapshot: () => next } as DocumentEditingSession;
+        h.handler({ type: "documentChanged", affectedNodeIds: ids });
+      }
+      expect(h.refresh).toHaveBeenCalledTimes(cases.length);
+      expect(h.syncTextModel).not.toHaveBeenCalled();
+      expect(h.scope.renderedSnapshot).toBe(previous);
+    } finally { h.unsubscribe(); session.dispose(); }
+  });
+
+  test.each(["activeStoryId", "revisionDisplay", "showMarks"])("keeps the %s view guard for review metadata", guard => {
+    const session = createDocumentSession(openDocument(createWordDocument({ documentId: "view-guard" }), { kind: "document" }));
+    const h = subscriptionHarness(session);
+    Object.assign(h.scope, { [guard]: guard === "activeStoryId" ? "header" : guard === "revisionDisplay" ? "original" : true });
+    try {
+      commit(session, [{ op: "setWordReview", nodeId: "document-root", trackChanges: true }]);
+      expect(h.refresh).toHaveBeenCalledOnce(); expect(h.syncTextModel).not.toHaveBeenCalled();
+    } finally { h.unsubscribe(); session.dispose(); }
+  });
+});
+
 describe("same-parent sibling reconciliation", () => {
   test("handles real insertFragment/removeNode/undo/redo events in exact sibling order", () => {
     const session = createDocumentSession(openDocument(createWordDocument({ documentId: "sibling-events" }), { kind: "document" }));
@@ -394,6 +653,42 @@ describe("same-parent sibling reconciliation", () => {
 });
 
 describe("unsafe changes fall back before DOM mutation", () => {
+  test.each(["wave", "var(--active-border)"])("rejects a reset whose paragraph default still needs decorations: %s", value => {
+    const previous = snapshot(p("a")), h = harness(previous);
+    const next = { ...snapshot('<p data-node-id="a" class="wr-a" data-word-reset-style="wr-a"><span data-word-reset-text="true" style="--word-underline-style:var(--word-reset-word-underline-style,none)">text</span></p>'),
+      styles: previous.styles.map(sheet => ({ ...sheet, css: sheet.css + `.wr-a{--word-reset-word-underline-style:${value}}` })),
+    };
+    expect(h.update(next, ["a", "section", "root"])).toBe(false);
+    expect(h.capture).not.toHaveBeenCalled();
+  });
+
+  test("rejects unsafe generated paragraph rules, existing style edits and unrelated metadata changes", () => {
+    const previous = snapshot(p("a")), name = "word-user-heading-2";
+    const definition = { styleId: "UserHeading2", name: "Heading 2", kind: "paragraph" as const, cssClass: name };
+    const next = { ...snapshot(p("a", "changed")),
+      styles: previous.styles.map(sheet => ({ ...sheet, css: sheet.css + `\n.${name}{color:red}` })),
+      metadata: { ...previous.metadata, word: { ...previous.metadata.word!, styles: [...previous.metadata.word!.styles, definition] } },
+    };
+    const cases = [
+      ...[`.${name} p{color:red}`, `.${name}>span{color:red}`, `.${name}.wr-x{color:red}`, 'p{color:red}'].map(rule => ({
+        ...next, styles: previous.styles.map(sheet => ({ ...sheet, css: sheet.css + "\n" + rule })),
+      })),
+      { ...next, styles: previous.styles.map(sheet => ({ ...sheet, css: `.wr-x{color:red}\n` + sheet.css })) },
+      { ...next, metadata: { ...next.metadata, word: { ...next.metadata.word,
+        styles: [...previous.metadata.word!.styles, { ...definition, cssClass: "word-user-unrelated" }] } } },
+      { ...next, metadata: { ...next.metadata, word: { ...next.metadata.word,
+        styles: [{ ...previous.metadata.word!.styles[0]!, name: "Changed" }, ...previous.metadata.word!.styles.slice(1), definition] } } },
+      { ...next, metadata: { ...next.metadata, title: "Changed" } },
+      { ...next, metadata: { ...next.metadata, sections: [] } },
+      { ...next, metadata: { ...next.metadata, word: { ...next.metadata.word, trackChanges: true } } },
+    ];
+    for (const value of cases) {
+      const h = harness(previous), before = h.root.outerHTML;
+      expect(h.update(value, ["a", "section", "root"])).toBe(false);
+      expect(h.root.outerHTML).toBe(before); expect(h.capture).not.toHaveBeenCalled();
+    }
+  });
+
   test.each([
     ['<table data-node-id="table"></table>', ["table", "section", "root"]],
     ['<section data-node-id="new-section"></section>', ["new-section", "section", "root"]],
@@ -479,8 +774,9 @@ describe("local Word table reconciliation", () => {
     return { session, sectionId, first };
   }
 
-  test("inserts a native table and applies Undo/Redo at the exact sibling position without refresh", () => {
+  test.each([false, true])("inserts a native table and applies Undo/Redo at the exact sibling position without refresh (paginated: %s)", paginated => {
     const { session, first, sectionId } = tableSession(false), h = harness(session.snapshot(), true);
+    if (paginated) paginateSection(h);
     const section = h.root.querySelector("section")!, originalFirst = section.firstElementChild;
     const gap = new FakeElement("div", h.doc); gap.setAttribute("class", "sdk-page-gap");
     section.insertBefore(gap, section.children[1]!);
@@ -508,8 +804,9 @@ describe("local Word table reconciliation", () => {
     } finally { unsubscribe(); session.dispose(); }
   });
 
-  test.each(["column", "row"])("composes and captures %s resize, preserving the measured height through Undo/Redo", axis => {
+  test.each([ ["column", false], ["row", false], ["column", true], ["row", true] ] as const)("composes and captures %s resize through Undo/Redo (paginated: %s)", (axis, paginated) => {
     const { session, first } = tableSession(), h = harness(session.snapshot(), true);
+    if (paginated) paginateSection(h);
     const tableId = session.snapshot().metadata.word!.tables[0]!.nodeId;
     const oldTable = h.root.querySelector("table")!, firstParagraph = h.root.querySelector(`[data-node-id="${first}"]`)!;
     const point = { nodeId: first, path: [], offset: 2 };
@@ -542,6 +839,37 @@ describe("local Word table reconciliation", () => {
 
   const simple = (attrs = "", contents = p("cell-p", "cell")) =>
     `<table data-node-id="table" ${attrs}><tbody data-node-id="body"><tr data-node-id="row"><td data-node-id="cell">${contents}</td></tr></tbody></table>`;
+
+  test("reconciles a table inside a transparent section flow with reordered article auxiliary stories", () => {
+    const previous = withAuxiliary(snapshot(p("before") + p("after"))), h = harness(previous, true);
+    paginateSection(h); groupAuxiliary(h);
+    const section = h.root.querySelector("section")!, flow = new FakeElement("div", h.doc);
+    flow.setAttribute("class", "sdk-flow"); flow.append(...section.childNodes); section.append(flow);
+    const next = withAuxiliary(snapshot(p("before") + simple() + p("after")));
+    expect(h.update(next, ["root", "section", "table"])).toBe(true);
+    expect(h.ids(flow)).toEqual(["before", "table", "after"]);
+    const resized = withAuxiliary(snapshot(p("before") + simple('style="width:200pt"') + p("after")));
+    expect(h.update(resized, ["root", "section", "table"])).toBe(true);
+    expect(h.root.querySelector("table")!.parentElement).toBe(flow);
+    expect(h.update(previous, ["root", "section", "table"])).toBe(true);
+    expect(h.ids(flow)).toEqual(["before", "after"]);
+    expect(h.refresh).not.toHaveBeenCalled();
+  });
+
+  test("allows single-class wt-<id>-<slot> append/truncate rules during table resize", () => {
+    const previous = snapshot(simple()), next = { ...snapshot(simple('style="width:200pt"')),
+      styles: previous.styles.map(sheet => ({ ...sheet, css: sheet.css + "\n.wt-native_id-slot-2{width:200pt}" })),
+    };
+    const h = harness(previous, true);
+    for (const value of [next, previous, next]) expect(h.update(value, ["root", "section", "table"])).toBe(true);
+    expect(h.refresh).not.toHaveBeenCalled();
+    for (const rule of [".wt-edit-1 p{color:red}", ".wt-edit-1.wt-edit-2{color:red}", ".wt-edit-1>p{color:red}"]) {
+      const fresh = harness(previous, true);
+      expect(fresh.update({ ...next, styles: previous.styles.map(sheet => ({ ...sheet, css: sheet.css + "\n" + rule })) },
+        ["root", "section", "table"])).toBe(false);
+      expect(fresh.capture).not.toHaveBeenCalled();
+    }
+  });
   test.each([
     simple('style="--word-table-floating:1"'),
     simple('class="word-table-floating"'),

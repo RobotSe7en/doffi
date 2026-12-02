@@ -12,6 +12,7 @@ const runDecorationHtmlPattern =
   /--word-(?:dstrike\s*:\s*1(?:\s*[;"]|$)|run-border|underline-style|text-|ea-|fit-text|opentype-|run-native-|drop-cap)/;
 const patchableAttributes = new Set([
   "style", "class", "data-word-style", "data-word-outline-level", "dir", "lang",
+  "data-word-line-rule", "data-word-reset-text", "data-word-reset-style",
 ]);
 
 export interface LocalReconcileContext {
@@ -40,10 +41,34 @@ function sameValue(before: unknown, after: unknown): boolean {
   return before === after || JSON.stringify(before) === JSON.stringify(after);
 }
 
-function compatibleSnapshots(context: LocalReconcileContext): boolean {
+function compatibleParagraphSnapshots(context: LocalReconcileContext): boolean {
   // History may restore equivalent metadata with different object identities.
-  return sameValue(context.previous.styles, context.next.styles) &&
-    sameValue(context.previous.metadata, context.next.metadata);
+  if (sameValue(context.previous.styles, context.next.styles) &&
+    sameValue(context.previous.metadata, context.next.metadata)) return true;
+  const appended = new Set<string>(), removed = new Set<string>();
+  if (context.previous.styles.length !== context.next.styles.length ||
+    !context.previous.styles.every((before, index) => {
+      const after = context.next.styles[index]!;
+      if (before.path !== after.path) return false;
+      if (before.css === after.css) return true;
+      const [short, long, names] = before.css.length < after.css.length
+        ? [before.css, after.css, appended] as const : [after.css, before.css, removed] as const;
+      const suffix = long.slice(short.length);
+      if (!long.startsWith(short) ||
+        !/^(?:\s*\.((?:wr-|word-user-)[A-Za-z0-9_-]+)(?:\.\1)*\{[^}]*\})+\s*$/.test(suffix)) return false;
+      for (const rule of suffix.matchAll(/\.((?:wr-|word-user-)[A-Za-z0-9_-]+)\{/g)) names.add(rule[1]!);
+      return true;
+    })) return false;
+  const withoutStyles = (snapshot: ContentDocumentSnapshot) => ({
+    ...snapshot.metadata,
+    ...(snapshot.metadata.word ? { word: { ...snapshot.metadata.word, styles: [] } } : {}),
+  });
+  if (!sameValue(withoutStyles(context.previous), withoutStyles(context.next))) return false;
+  const before = context.previous.metadata.word?.styles ?? [], after = context.next.metadata.word?.styles ?? [];
+  const [short, long, names] = before.length < after.length
+    ? [before, after, appended] as const : [after, before, removed] as const;
+  return sameValue(short, long.slice(0, short.length)) &&
+    long.slice(short.length).every(style => names.has(style.cssClass));
 }
 
 function findElement(root: HTMLElement, id: string): HTMLElement | null {
@@ -79,11 +104,32 @@ function numbering(context: LocalReconcileContext, paragraph: Element): readonly
   return undefined;
 }
 
+function hasRunDecorations(block: HTMLElement, snapshot: ContentDocumentSnapshot): boolean {
+  if (!runDecorationHtmlPattern.test(block.outerHTML)) return false;
+  const resetClass = block.getAttribute("data-word-reset-style");
+  if (!resetClass || !/^wr-[A-Za-z0-9_-]+$/.test(resetClass)) return true;
+  const rules = snapshot.styles.flatMap(sheet =>
+    [...sheet.css.matchAll(new RegExp("\\." + resetClass + "\\{([^}]*)\\}", "g"))].map(rule => rule[1]!));
+  const defaults = new Set(rules.at(-1)?.split(";") ?? []);
+  // resetWordText explicitly neutralizes these decorations. Keep rejecting
+  // active decorations, including a paragraph default overriding the reset.
+  const html = block.outerHTML.replace(/--(word-[A-Za-z0-9-]+):var\(--word-reset-\1,(0|100|none|default)\)(?:!important)?/g,
+    (declaration: string, name: string, value: string) => {
+      const neutral = value === "0"
+        ? /^word-(?:run-native-(?:vanish|position|outline|shadow|emboss|imprint)|text-(?:reflection|3d)|ea-vert|opentype-contextual-alternates)$/.test(name)
+        : value === "none"
+          ? /^word-(?:run-native-em|text-(?:glow|outline|shadow|fill-gradient|bevel|3d)|ea-combine|fit-text|underline-style|run-border|opentype-(?:ligatures|stylistic-set))$/.test(name)
+          : value === "100" ? name === "word-run-native-w" : /^word-opentype-(?:num-spacing|num-form)$/.test(name);
+      return neutral && defaults.has("--word-reset-" + name + ":" + value) ? "" : declaration;
+    });
+  return runDecorationHtmlPattern.test(html);
+}
+
 function preparePatch(context: LocalReconcileContext, block: HTMLElement, parsed: HTMLElement): ParagraphPatch | undefined {
   if (!block.isConnected || !safeParagraph(block, context.projection.ignored) || !safeParagraph(parsed, () => false) ||
-    block.localName !== parsed.localName || runDecorationHtmlPattern.test(parsed.outerHTML)) return;
+    hasRunDecorations(parsed, context.next)) return;
   const authored = context.projection.shell(block);
-  if (!authored || authored.localName !== parsed.localName) return;
+  if (!authored || !authored.matches(paragraphSelector)) return;
   if (!sameValue(numbering(context, authored), numbering(context, parsed))) return;
   const changedAttributes: string[] = [];
   for (const name of new Set([...authored.attributes, ...parsed.attributes].map(attr => attr.name))) {
@@ -94,29 +140,34 @@ function preparePatch(context: LocalReconcileContext, block: HTMLElement, parsed
   return {
     block, parsed, changedAttributes,
     marker: block.querySelector<HTMLElement>(".sdk-number-marker"),
-    beforeHeight: block.querySelector(".sdk-page-gap") ? -1 : context.beforeHeight(block),
+    beforeHeight: block.localName !== parsed.localName || block.querySelector(".sdk-page-gap") ? -1 : context.beforeHeight(block),
   };
 }
 
-function applyPatch(context: LocalReconcileContext, patch: ParagraphPatch): void {
+function applyPatch(context: LocalReconcileContext, patch: ParagraphPatch): HTMLElement {
   const { block, parsed, marker } = patch;
   const markerPosition = marker ? ["position", "text-indent"].map(name =>
     [name, block.style.getPropertyValue(name), block.style.getPropertyPriority(name)] as const) : [];
-  for (const name of patch.changedAttributes) {
-    const value = parsed.getAttribute(name);
-    if (value === null) block.removeAttribute(name);
-    else block.setAttribute(name, value);
+  const imported = context.frame.importNode(parsed, true) as HTMLElement;
+  const nextEl = block.localName !== parsed.localName ? imported : block;
+  if (nextEl !== block) block.replaceWith(nextEl);
+  else {
+    for (const name of patch.changedAttributes) {
+      const value = parsed.getAttribute(name);
+      if (value === null) block.removeAttribute(name);
+      else block.setAttribute(name, value);
+    }
+    block.replaceChildren(...imported.childNodes);
   }
-  const imported = context.frame.importNode(parsed, true);
-  block.replaceChildren(...imported.childNodes);
   if (marker) {
-    block.prepend(marker);
+    nextEl.prepend(marker);
     for (const [name, value, priority] of markerPosition) {
-      if (value) block.style.setProperty(name, value, priority);
+      if (value) nextEl.style.setProperty(name, value, priority);
     }
   }
-  context.composeParagraph(block, parsed);
-  context.projection.capture(block, parsed);
+  context.composeParagraph(nextEl, parsed);
+  context.projection.capture(nextEl, parsed);
+  return nextEl;
 }
 
 function annotationsPatchable(context: LocalReconcileContext, before: readonly HTMLElement[], after: readonly HTMLElement[]): boolean {
@@ -147,14 +198,14 @@ function annotationsPatchable(context: LocalReconcileContext, before: readonly H
 }
 
 export function tryPatchSingleParagraph(context: LocalReconcileContext, block: HTMLElement): boolean {
-  if (!compatibleSnapshots(context)) return false;
+  if (!compatibleParagraphSnapshots(context)) return false;
   const nextNode = context.model.getNode(block.dataset.nodeId!);
   if (!nextNode) return false;
   const parsed = parseParagraph(nextNode), patch = preparePatch(context, block, parsed);
   if (!patch || !annotationsPatchable(context, [block], [parsed])) return false;
-  applyPatch(context, patch);
+  const nextEl = applyPatch(context, patch);
   restoreBookmark(context.root, context.selection, context.projection.ignored);
-  context.scheduleReflow(block, patch.changedAttributes.length ? -1 : patch.beforeHeight);
+  context.scheduleReflow(nextEl, patch.changedAttributes.length ? -1 : patch.beforeHeight);
   return true;
 }
 
@@ -172,6 +223,15 @@ function sourceChildIds(context: LocalReconcileContext, element: HTMLElement): s
   return ids;
 }
 
+function sameSourceChildren(context: LocalReconcileContext, element: HTMLElement, nextIds: readonly string[]): boolean {
+  const oldIds = sourceChildIds(context, element);
+  if (sameValue(oldIds, nextIds)) return true;
+  const ids = new Set(oldIds);
+  // Pagination can group auxiliary stories separately from the main flow.
+  return element === context.root && element.localName === "article" && oldIds.length === nextIds.length &&
+    nextIds.every(id => ids.has(id));
+}
+
 function sameShell(context: LocalReconcileContext, element: HTMLElement, node: DocumentNode): boolean {
   const shell = context.projection.shell(element);
   return Boolean(shell && shell.localName === node.tagName &&
@@ -185,7 +245,7 @@ function compatibleTableStyles(previous: ContentDocumentSnapshot["styles"], next
     if (a.path !== b.path) return false;
     if (a.css === b.css) return true;
     const [short, long] = a.css.length < b.css.length ? [a.css, b.css] : [b.css, a.css];
-    return long.startsWith(short) && /^(?:\s*\.wt-edit-\d+(?:\.wt-edit-\d+)*\{[^}]*\})+\s*$/.test(long.slice(short.length));
+    return long.startsWith(short) && /^(?:\s*\.(wt-[A-Za-z0-9_-]+)(?:\.\1)*\{[^}]*\})+\s*$/.test(long.slice(short.length));
   });
 }
 
@@ -232,7 +292,7 @@ export function tryLocalTableUpdate(context: LocalReconcileContext, affectedNode
   if (tableIds.size !== 1) return false;
   const tableId = [...tableIds][0]!, existingTable = findElement(context.root, tableId);
   const nextTableNode = context.model.getNode(tableId);
-  const section = existingTable?.parentElement ??
+  const section = existingTable?.closest<HTMLElement>("section") ??
     (nextTableNode?.parentNodeId ? findElement(context.root, nextTableNode.parentNodeId) : null);
   if (!section?.isConnected || section.localName !== "section" ||
     (existingTable && !existingTable.isConnected) ||
@@ -243,10 +303,11 @@ export function tryLocalTableUpdate(context: LocalReconcileContext, affectedNode
   if (!sameValue(oldIds.filter(id => id !== tableId), nextIds.filter(id => id !== tableId)) ||
     (existingTable && nextTableNode && !sameValue(oldIds, nextIds))) return false;
   for (let ancestor: HTMLElement | null = section; ancestor && context.root.contains(ancestor); ancestor = ancestor.parentElement) {
+    if (!ancestor.dataset.nodeId) continue;
     ancestorIds.delete(ancestor.dataset.nodeId!);
     const node = context.model.getNode(ancestor.dataset.nodeId!);
     if (!node || !sameShell(context, ancestor, node) ||
-      (ancestor !== section && !sameValue(sourceChildIds(context, ancestor), node.childNodeIds))) return false;
+      (ancestor !== section && !sameSourceChildren(context, ancestor, node.childNodeIds))) return false;
   }
   if (ancestorIds.size) return false;
   const parsedTable = nextTableNode ? parseParagraph(nextTableNode) : undefined;
@@ -266,7 +327,7 @@ export function tryLocalTableUpdate(context: LocalReconcileContext, affectedNode
       const index = nextIds.indexOf(tableId);
       const followingId = nextIds[index + 1];
       const following = followingId ? findElement(section, followingId) : null;
-      section.insertBefore(imported, following);
+      (following?.parentElement ?? section).insertBefore(imported, following);
     }
     context.composeTable(imported, parsedTable);
     context.projection.capture(imported, parsedTable);
@@ -293,7 +354,7 @@ export function tryLocalSubscriptionUpdate(context: LocalReconcileContext, affec
 }
 
 function tryLocalParagraphUpdate(context: LocalReconcileContext, affectedNodeIds: readonly string[]): boolean {
-  if (!affectedNodeIds.length || !compatibleSnapshots(context)) return false;
+  if (!affectedNodeIds.length || !compatibleParagraphSnapshots(context)) return false;
   const blocks = new Map<string, HTMLElement | null>();
   const ancestors = new Set<HTMLElement>();
   const outsideAncestors = new Set<string>();
@@ -331,7 +392,7 @@ function tryLocalParagraphUpdate(context: LocalReconcileContext, affectedNodeIds
     }
     if (!next) {
       if (!block || !safeParagraph(block, context.projection.ignored) || block.querySelector(".sdk-number-marker") || numbering(context, block) ||
-        runDecorationHtmlPattern.test(block.outerHTML)) return false;
+        hasRunDecorations(block, context.previous)) return false;
       removed.push(block);
       continue;
     }
@@ -343,7 +404,7 @@ function tryLocalParagraphUpdate(context: LocalReconcileContext, affectedNodeIds
     } else {
       // Numbering labels depend on preceding siblings and cannot be composed here.
       if (!safeParagraph(parsed, () => false) || numbering(context, parsed) ||
-        runDecorationHtmlPattern.test(next.html)) return false;
+        hasRunDecorations(parsed, context.next)) return false;
       added.push({ block: context.frame.importNode(parsed, true), parsed,
         beforeHeight: 0, changedAttributes: [], marker: null });
     }
@@ -352,8 +413,9 @@ function tryLocalParagraphUpdate(context: LocalReconcileContext, affectedNodeIds
   for (const ancestor of ancestors) {
     const node = context.model.getNode(ancestor.dataset.nodeId!);
     if (!node || !sameShell(context, ancestor, node)) return false;
-    const oldIds = sourceChildIds(context, ancestor), nextIds = node.childNodeIds;
-    if (sameValue(oldIds, nextIds)) continue;
+    const nextIds = node.childNodeIds;
+    if (sameSourceChildren(context, ancestor, nextIds)) continue;
+    const oldIds = sourceChildIds(context, ancestor);
     if (!parents.has(ancestor)) return false;
     structuralParents.add(ancestor);
     // Unaffected direct objects (such as a table between paragraphs) keep their positions.
@@ -368,7 +430,7 @@ function tryLocalParagraphUpdate(context: LocalReconcileContext, affectedNodeIds
   if (!annotationsPatchable(context, [...blocks.values()].filter((block): block is HTMLElement => block !== null),
     [...patches, ...added].map(patch => patch.parsed))) return false;
   for (const block of removed) block.remove();
-  for (const patch of patches) applyPatch(context, patch);
+  const patched = patches.map(patch => ({ ...patch, block: applyPatch(context, patch) }));
   for (const [parent, node] of parents) {
     if (!structuralParents.has(parent)) continue;
     const children = new Map([...parent.children].map(child => [(child as HTMLElement).dataset.nodeId, child as HTMLElement]));
@@ -389,7 +451,7 @@ function tryLocalParagraphUpdate(context: LocalReconcileContext, affectedNodeIds
     context.projection.capture(patch.block, patch.parsed);
   }
   restoreBookmark(context.root, context.selection, context.projection.ignored);
-  for (const patch of [...patches, ...added]) {
+  for (const patch of [...patched, ...added]) {
     context.scheduleReflow(patch.block, structuralParents.size || patch.changedAttributes.length ? -1 : patch.beforeHeight);
   }
   // Removing the last affected paragraph still invalidates pagination.
