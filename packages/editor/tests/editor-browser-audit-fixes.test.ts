@@ -12,6 +12,8 @@ import { tryPatchSingleParagraph } from "../src/rich-text/local-reconcile.js";
 import type { LocalReconcileContext } from "../src/rich-text/local-reconcile.js";
 import { wordImageResource } from "../src/word-image-resource.js";
 import { officeRibbonStyles } from "../src/react-office/styles.js";
+import { scrollToWordPage } from "../src/viewport-zoom.js";
+import type { SelectionBookmark } from "../src/rich-text/dom.js";
 
 const source = (file: string) => readFileSync(resolve(__dirname, "../src", file), "utf8");
 
@@ -21,8 +23,12 @@ function domHandler(file: string, name: string, scope: Record<string, unknown>):
   const ast = ts.createSourceFile(file, source(file), ts.ScriptTarget.Latest, true, file.endsWith("tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
   let handler: ts.FunctionExpression | undefined;
   const visit = (node: ts.Node): void => {
-    if ((ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node)) && node.name?.getText(ast) === name && node.body) {
+    if ((ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) || ts.isMethodDeclaration(node)) && node.name?.getText(ast) === name && node.body) {
       handler = ts.factory.createFunctionExpression(undefined, undefined, undefined, undefined, node.parameters, undefined, node.body);
+    }
+    if (ts.isVariableDeclaration(node) && node.name.getText(ast) === name && node.initializer && ts.isArrowFunction(node.initializer)) {
+      const arrow = node.initializer;
+      handler = ts.factory.createFunctionExpression(undefined, undefined, undefined, undefined, arrow.parameters, undefined, arrow.body as ts.Block);
     }
     if (name === "popupMouseDown" && ts.isJsxOpeningElement(node) && node.attributes.properties.some(attr =>
       ts.isJsxAttribute(attr) && attr.name.getText(ast) === "className" && attr.initializer && ts.isStringLiteral(attr.initializer) && attr.initializer.text === "office-menu-popup")) {
@@ -39,7 +45,14 @@ function domHandler(file: string, name: string, scope: Record<string, unknown>):
   return new Function("scope", `with (scope) { ${compiled}; return handler; }`)(scope);
 }
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
+
+const selectedBookmark: SelectionBookmark = {
+  anchor: { nodeId: "p2", path: [1], offset: 2 },
+  focus: { nodeId: "p2", path: [1], offset: 5 },
+};
+const collapsedBookmark: SelectionBookmark = { anchor: selectedBookmark.anchor, focus: selectedBookmark.anchor };
+const isNonCollapsedBookmark = domHandler("rich-text.ts", "isNonCollapsedBookmark", {});
 
 describe("live-browser editor audit regressions", () => {
   test("the line-selection cursor uses a Blob URL and revokes it on abort", async () => {
@@ -261,7 +274,7 @@ describe("selection and annotation handlers in edit mode", () => {
     const range = {}, root = {}, savedSelection = {}, ignored = () => false;
     const selectedRange = vi.fn().mockReturnValueOnce(undefined).mockReturnValue(range);
     const restoreBookmark = vi.fn();
-    const effectiveRange = domHandler("rich-text.ts", "effectiveRange", { root, savedSelection, projection: { ignored }, selectedRange, restoreBookmark });
+    const effectiveRange = domHandler("rich-text.ts", "effectiveRange", { root, savedSelection, projection: { ignored }, selectedRange, restoreBookmark, isNonCollapsedBookmark });
     expect(effectiveRange()).toBe(range);
     expect(restoreBookmark).toHaveBeenCalledExactlyOnceWith(root, savedSelection, ignored);
     restoreBookmark.mockClear();
@@ -273,6 +286,154 @@ describe("selection and annotation handlers in edit mode", () => {
       expect(callback).toContain("const range = effectiveRange(),");
     }
     expect(text).toMatch(/const readParitySelection = \(\) => \{\s+const range = effectiveRange\(\);\s+const paragraphs = selectedParagraphs\(\);/);
+  });
+
+  test("bookmark collapse compares source identity, UTF-16 offset and structural path", () => {
+    expect(isNonCollapsedBookmark(undefined)).toBe(false);
+    expect(isNonCollapsedBookmark(collapsedBookmark)).toBe(false);
+    for (const focus of [
+      { ...selectedBookmark.anchor, nodeId: "p3" },
+      { ...selectedBookmark.anchor, offset: 3 },
+      { ...selectedBookmark.anchor, path: [2] },
+      { ...selectedBookmark.anchor, path: [1, 0] },
+    ]) expect(isNonCollapsedBookmark({ anchor: selectedBookmark.anchor, focus })).toBe(true);
+    expect(isNonCollapsedBookmark({ anchor: selectedBookmark.anchor, focus: { ...selectedBookmark.anchor, path: [1] } })).toBe(false);
+  });
+
+  test.each(["rich-text.ts", "interaction.ts"])("%s protects the whole parent pointer cycle and clears on frame input", file => {
+    vi.useFakeTimers();
+    const property = file === "rich-text.ts" ? "hostPointerActive" : "hostPointerDown";
+    const preview = { element: {} };
+    const scope: Record<string, unknown> = { [property]: false, preview, document: { defaultView: { setTimeout } } };
+    scope.clearHostPointer = domHandler(file, "clearHostPointer", scope);
+    const down = domHandler(file, file === "rich-text.ts" ? "hostPointerDown" : "hostPointerStarted", scope);
+    const up = domHandler(file, "releaseHostPointer", scope);
+    down({ composedPath: () => [{}] });
+    expect(scope[property]).toBe(true);
+    up();
+    // A click runs before the pointerup timer, including selectionchange/blur.
+    expect(scope[property]).toBe(true);
+    vi.runAllTimers();
+    expect(scope[property]).toBe(false);
+    down({ composedPath: () => [{}] });
+    (scope.clearHostPointer as Function)();
+    expect(scope[property]).toBe(false);
+    down({ composedPath: () => [preview.element] });
+    expect(scope[property]).toBe(false);
+    const text = source(file);
+    for (const event of ["pointerdown", "keydown"])
+      expect(text).toContain(`frame.addEventListener("${event}", clearHostPointer, { capture: true, signal`);
+    expect(text).toMatch(/document.addEventListener\("pointerdown", function \w+\(event\) \{[^}]+\}, \{ capture: true, signal/s);
+    expect(text).toMatch(/document.addEventListener\("pointerup",[\s\S]*?\{ capture: true, signal/);
+    if (file === "rich-text.ts") expect(text).toContain('document.addEventListener("blur", releaseHostPointer, { capture: true, signal: controls.signal })');
+  });
+
+  test.each([undefined, collapsedBookmark])("editor selectionchange preserves a selected bookmark during blur or host pointerdown (%j)", next => {
+    const notifyFormat = vi.fn(), typingStyles = new Map([["font-weight", "700"]]);
+    const scope = {
+      composing: false, committing: false, root: {}, frame: { hasFocus: () => false }, hostPointerActive: false,
+      livePreview: { hasWraps: () => false, isSelectionSuppressed: () => false }, projection: { ignored: () => false },
+      savedSelection: selectedBookmark as SelectionBookmark | undefined, bookmark: vi.fn(() => next), isNonCollapsedBookmark,
+      typingAnchor: "old" as string | undefined, typingStyles, notifyFormat,
+    };
+    const changed = domHandler("rich-text.ts", "selectionChanged", scope);
+    changed();
+    scope.frame.hasFocus = () => true;
+    scope.hostPointerActive = true;
+    changed();
+    expect(scope.savedSelection).toBe(selectedBookmark);
+    expect(notifyFormat).not.toHaveBeenCalled();
+    expect(typingStyles.size).toBe(1);
+    // An intentional caret move in the focused iframe is still accepted.
+    scope.hostPointerActive = false;
+    scope.bookmark.mockReturnValue(collapsedBookmark);
+    changed();
+    expect(scope.savedSelection).toBe(collapsedBookmark);
+    expect(typingStyles.size).toBe(0);
+    expect(notifyFormat).toHaveBeenCalledOnce();
+  });
+
+  test.each([[false, false], [true, true], [true, false]])("effectiveRange restores a collapsed iframe range with focus=%s, host pointer=%s", (focused, hostPointerActive) => {
+    const original = { collapsed: true }, restored = { collapsed: false }, root = {};
+    let range = original;
+    const restoreBookmark = vi.fn(() => { range = restored; });
+    const effectiveRange = domHandler("rich-text.ts", "effectiveRange", {
+      root, savedSelection: selectedBookmark, isNonCollapsedBookmark, hostPointerActive,
+      frame: { hasFocus: () => focused }, projection: { ignored: () => false }, selectedRange: () => range, restoreBookmark,
+    });
+    expect(effectiveRange()).toBe(!focused || hostPointerActive ? restored : original);
+    expect(restoreBookmark).toHaveBeenCalledTimes(!focused || hostPointerActive ? 1 : 0);
+  });
+
+  test("Ribbon format state retains the selected text through focus transfer and clears on a real caret move", () => {
+    const range: { collapsed: boolean; startContainer?: unknown } = { collapsed: true };
+    const cached = { enabled: true, hasSelection: true, bold: true, editingText: true };
+    const scope = {
+      session: { snapshot: () => ({ metadata: {} }) }, drawingControls: { selectedNodeIds: () => [] }, activeStoryId: undefined,
+      root: { dataset: {} }, composing: false, disposed: false, selectedRange: () => range,
+      frame: { hasFocus: () => false }, hostPointerActive: false, savedSelection: selectedBookmark, isNonCollapsedBookmark,
+      livePreview: { withPreviewDisabled: (read: Function) => read() }, readTextFormat: () => ({ enabled: true, hasSelection: false, bold: false }),
+      typingStyles: new Map(), projection: { ignored: () => false }, lastNonCollapsedFormat: cached as unknown,
+      currentSection: () => "section", commandRouter: { formatPainterMode: () => "off" }, revisionDisplay: "all",
+      drawTable: { mode: () => "off" }, multiSelection: { size: 0 },
+    };
+    const state = domHandler("rich-text.ts", "formatState", scope);
+    expect(state()).toEqual(cached);
+    scope.frame.hasFocus = () => true;
+    scope.hostPointerActive = true;
+    expect(state()).toEqual(cached);
+    scope.lastNonCollapsedFormat = undefined;
+    expect(state()).toMatchObject({ enabled: true, hasSelection: true });
+    scope.lastNonCollapsedFormat = cached;
+    scope.hostPointerActive = false;
+    range.startContainer = { nodeType: 3, parentElement: undefined };
+    expect(state()).toMatchObject({ hasSelection: false, bold: false });
+    expect(scope.lastNonCollapsedFormat).toBeUndefined();
+  });
+
+  test.each([0, 1])("preview preserves the revision-bound selection during parent clicks with rangeCount=%s", rangeCount => {
+    const setSelection = vi.fn();
+    const scope = {
+      mode: "text", view: { getSelection: () => ({ rangeCount, isCollapsed: true }) },
+      frame: { hasFocus: () => false }, hostPointerDown: false, setSelection,
+    };
+    const changed = domHandler("interaction.ts", "selectionChanged", scope);
+    changed();
+    scope.frame.hasFocus = () => true;
+    scope.hostPointerDown = true;
+    changed();
+    expect(setSelection).not.toHaveBeenCalled();
+    scope.hostPointerDown = false;
+    changed();
+    expect(setSelection).toHaveBeenCalledExactlyOnceWith(undefined);
+  });
+
+  test.each([undefined, { collapsed: true }])("formatAppearance restores the user's selection after focus creates a caret (%j)", beforeFocus => {
+    const h = commandHarness(), selected = { collapsed: false };
+    let range = beforeFocus;
+    const root = { focus: vi.fn(() => { range = { collapsed: true }; }) };
+    const restoreBookmark = vi.fn(() => {
+      expect(root.focus).toHaveBeenCalledExactlyOnceWith({ preventScroll: true });
+      range = selected;
+    });
+    const history = h.session.history().undoSteps, html = h.session.getNode(h.paragraphId)!.html;
+    const format = domHandler("rich-text.ts", "formatAppearance", {
+      root, composing: false, ensureBodyEditable: vi.fn(), clearLivePreview: vi.fn(), multiSelection: { size: 0 },
+      savedSelection: selectedBookmark, isNonCollapsedBookmark, restoreBookmark, selectedRange: () => range,
+      projection: { ignored: () => false }, bookmark: () => selectedBookmark, session: h.session,
+      currentSource: () => ({ textAnchor: (actual: unknown) => {
+        expect(actual).toBe(selected);
+        return { kind: "text", nodeId: h.paragraphId, from: 7, to: 13, quote: "target" };
+      } }),
+      simpleLocalBlock: () => undefined, committing: false, refresh: vi.fn(),
+    });
+    format(new Map([["font-weight", "700"]]));
+    expect(restoreBookmark).toHaveBeenCalledWith(root, selectedBookmark, expect.any(Function));
+    expect(h.session.getNode(h.paragraphId)!.html).toMatch(/source <span[^>]*font-weight:700[^>]*>target<\/span>/);
+    expect(h.session.history().undoSteps).toBe(history + 1);
+    h.session.undo();
+    expect(h.session.getNode(h.paragraphId)!.html).toBe(html);
+    h.router.dispose(); h.session.dispose();
   });
 
   test.each([
@@ -388,6 +549,149 @@ describe("selection and annotation handlers in edit mode", () => {
   });
 });
 
+describe("virtualized Word page navigation", () => {
+  test.each([[300, 0.75], [600, 1.5]])("page %s scrolls from layout geometry at zoom %s when its paper is detached", (index, zoom) => {
+    vi.stubGlobal("CSS", { escape: (value: string) => value });
+    const stage = { scrollTop: 250, clientTop: 2, getBoundingClientRect: () => ({ top: 100 }) };
+    const anchorEl = { getBoundingClientRect: () => ({ top: 24 }) };
+    let paper: { getBoundingClientRect: () => { top: number } } | undefined = { getBoundingClientRect: () => ({ top: 500 }) };
+    const querySelector = vi.fn((selector: string) => selector.startsWith(".sdk-paper") ? paper : anchorEl);
+    const frame = { contentDocument: { querySelector }, getBoundingClientRect: () => ({ top: -120 }) };
+    const pages = Array.from({ length: 600 }, (_, i) => ({ pageId: `page-${i + 1}`, rect: { y: i * 860 } }));
+    const report = { layout: "pages", pages } as Parameters<typeof scrollToWordPage>[2];
+    scrollToWordPage(stage as HTMLElement, frame as unknown as HTMLIFrameElement, report, index!, zoom!);
+    expect(stage.scrollTop).toBe(250 - 120 + 500 * zoom! - 100 - 2 - 12);
+    expect(querySelector).toHaveBeenCalledExactlyOnceWith(`.sdk-paper[data-page-id="page-${index}"]`);
+    // Virtualization removes only the paper; the source flow remains mounted.
+    paper = undefined;
+    stage.scrollTop = 250;
+    scrollToWordPage(stage as HTMLElement, frame as unknown as HTMLIFrameElement, report, index!, zoom!);
+    expect(stage.scrollTop).toBe(250 - 120 + (24 + pages[index! - 1]!.rect.y * 96 / 72) * zoom! - 100 - 2 - 12);
+    expect(querySelector).toHaveBeenLastCalledWith('[data-office-story="main"], [data-office-kind="document"], article');
+    for (const invalid of [0, 601, 1.5, NaN])
+      expect(() => scrollToWordPage(stage as HTMLElement, frame as unknown as HTMLIFrameElement, report, invalid, zoom!)).toThrow("页码超出当前页面视图。");
+    querySelector.mockReturnValue(undefined);
+    expect(() => scrollToWordPage(stage as HTMLElement, frame as unknown as HTMLIFrameElement, report, index!, zoom!)).toThrow("页码超出当前页面视图。");
+  });
+});
+
+// Run the actual workbench and interaction mount functions, replacing only their
+// rendering/UI dependencies so iframe creation and suspension stay observable.
+function workbenchMountHarness() {
+  const boxes: Box[] = [];
+  class Box {
+    constructor(readonly tag: string) { boxes.push(this); }
+    ownerDocument = document;
+    children: Box[] = [];
+    parentElement: Box | undefined;
+    shadowRoot: Box | undefined;
+    dataset: Record<string, string> = {};
+    style: Record<string, string> = {};
+    className = "";
+    textContent = "";
+    value = "";
+    hidden = false;
+    clientWidth = 1000;
+    offsetWidth = 1000;
+    offsetHeight = 800;
+    addEventListener = vi.fn();
+    setAttribute = vi.fn();
+    querySelector = () => undefined;
+    querySelectorAll = () => [];
+    get options() { return this.children; }
+    attachShadow() { return this.shadowRoot = new Box("shadow"); }
+    get nextElementSibling() { return this.parentElement?.children[this.parentElement.children.indexOf(this) + 1]; }
+    append(...children: Box[]) { for (const child of children) this.insertBefore(child, null); }
+    insertBefore(child: Box, before: Box | null) {
+      child.remove();
+      this.children.splice(before ? this.children.indexOf(before) : this.children.length, 0, child);
+      child.parentElement = this;
+    }
+    replaceChildren(...children: Box[]) { for (const child of [...this.children]) child.remove(); this.append(...children); }
+    remove() {
+      if (this.parentElement) this.parentElement.children.splice(this.parentElement.children.indexOf(this), 1);
+      this.parentElement = undefined;
+    }
+  }
+  const document = Object.assign(new EventTarget(), { createElement: (tag: string) => new Box(tag) });
+  const container = new Box("container");
+  const session = createDocumentSession(openDocument(createWordDocument({ documentId: "lazy-workbench" }), { kind: "document" }));
+  const mountPreview = vi.fn((host: Box) => {
+    const element = new Box("iframe");
+    host.append(element);
+    return { element, ready: new Promise<void>(() => {}), dispose: () => element.remove() };
+  });
+  const mountDocumentInteraction = domHandler("interaction.ts", "mountDocumentInteraction", {
+    DocumentError, wordPaneStyles: "", workspaceControls: "", annotationPopoverStyles: "", mountPreview,
+    captureZoomAnchor: () => undefined, restoreZoomAnchor: vi.fn(),
+    createWordCommentControls: () => ({ dispose: vi.fn() }),
+    createWordReadingControls: () => ({ dispose: vi.fn(), refresh: vi.fn() }),
+    createAnnotationPopover: (shadow: Box, _draft: Box, content: Box[]) => {
+      const popup = new Box("popup");
+      popup.append(...content); shadow.append(popup);
+      return { close: vi.fn(), dispose: vi.fn() };
+    },
+  });
+  let editorReady!: () => void;
+  const mountDocumentTextEditor = vi.fn((host: Box) => {
+    const element = new Box("iframe"); host.append(element);
+    return { ready: new Promise<void>(resolve => { editorReady = resolve; }), setZoom: vi.fn(), dispose: () => element.remove() };
+  });
+  const mountContentWorkbench = domHandler("workbench.ts", "mountContentWorkbench", {
+    DocumentError, workspaceControls: "", mountDocumentInteraction, mountDocumentTextEditor,
+  });
+  const mountDocumentWorkbench = domHandler("workbench.ts", "mountDocumentWorkbench", { DocumentError, mountContentWorkbench });
+  return { container, session, boxes, mountPreview, mountDocumentInteraction, mountDocumentTextEditor, mountDocumentWorkbench, resolveEditor: () => editorReady() };
+}
+
+describe("initial edit mode mounts one iframe", () => {
+  test.each(["default", "workspace"])("%s workbench defers preview until returning from initialEditing", async appearance => {
+    const h = workbenchMountHarness();
+    const view = h.mountDocumentWorkbench(h.container, h.session, { initialEditing: true, appearance });
+    expect(h.mountPreview).not.toHaveBeenCalled();
+    expect(h.mountDocumentTextEditor).toHaveBeenCalledOnce();
+    expect(h.boxes.filter(box => box.tag === "iframe")).toHaveLength(1);
+    expect(view.element.dataset.editing).toBe("true");
+    expect(h.boxes.find(box => box.className === "editing-host")!.hidden).toBe(false);
+    expect(h.boxes.find(box => box.className === "interaction-host")!.hidden).toBe(appearance !== "workspace");
+    expect(h.boxes.some(box => box.textContent === "返回预览与批注")).toBe(true);
+    let ready = false;
+    const waiting = view.ready.then(() => { ready = true; });
+    await Promise.resolve();
+    expect(ready).toBe(false);
+    h.resolveEditor();
+    await waiting;
+    expect(ready).toBe(true);
+    void view.setEditing(false);
+    expect(h.mountPreview).toHaveBeenCalledOnce();
+    expect(view.element.dataset.editing).toBeUndefined();
+    view.dispose(); h.session.dispose();
+  });
+
+  test.each([{}, { initialEditing: true, editable: false }])("preview-first behavior remains for %j", options => {
+    const h = workbenchMountHarness();
+    const view = h.mountDocumentWorkbench(h.container, h.session, options);
+    expect(h.mountPreview).toHaveBeenCalledOnce();
+    expect(h.mountDocumentTextEditor).not.toHaveBeenCalled();
+    expect(view.element.dataset.editing).toBeUndefined();
+    view.dispose(); h.session.dispose();
+  });
+
+  test("a suspended interaction stays unmounted through ready and settled until resumed", async () => {
+    const h = workbenchMountHarness();
+    const view = h.mountDocumentInteraction(h.container, h.session, { initialSuspended: true });
+    await view.ready;
+    expect(h.mountPreview).not.toHaveBeenCalled();
+    expect(view.layout()).toBeUndefined();
+    await expect(view.settled()).rejects.toMatchObject({ code: "InvalidOperation" });
+    expect(h.mountPreview).not.toHaveBeenCalled();
+    view.setSuspended(false);
+    expect(h.mountPreview).toHaveBeenCalledOnce();
+    view.dispose(); h.session.dispose();
+    expect(source("react.ts")).toContain("initialEditing: Boolean(props.initialEditing)");
+  });
+});
+
 describe("local formatting and editor budgets", () => {
   test.each([false, true, undefined])("clearing double strike uses local patch only when it is inactive (%s)", doubleStrikethrough => {
     const snapshot = { manifest: { documentId: "doc", revision: 1 }, metadata: { word: {} }, styles: {} };
@@ -397,6 +701,7 @@ describe("local formatting and editor budgets", () => {
     const tryPatchSingleParagraph = vi.fn(() => true), refresh = vi.fn();
     const formatAppearance = domHandler("rich-text.ts", "formatAppearance", {
       root, composing: false, ensureBodyEditable: vi.fn(), clearLivePreview: vi.fn(), multiSelection: { size: 0 },
+      savedSelection: undefined, isNonCollapsedBookmark,
       selectedRange: () => range, bookmark: () => ({}), projection: { ignored: () => false }, typingStyles: new Map(),
       session, currentSource: () => ({ textAnchor: () => ({ kind: "text", nodeId: "p", from: 0, to: 2, quote: "hi" }) }),
       livePreview: { withPreviewDisabled: (read: () => unknown) => read() }, readTextFormat: () => ({ doubleStrikethrough }),

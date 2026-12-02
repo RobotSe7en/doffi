@@ -47,6 +47,7 @@ export interface DocumentWorkbenchOptions extends DocumentInteractionOptions {
   readonly onImportTemplateFile?: import("./rich-text.js").DocumentTextEditorOptions["onImportTemplateFile"];
   readonly format?: "document";
   readonly editable?: boolean;
+  readonly initialEditing?: boolean;
   readonly onSubmitAnnotations?: AnnotationSubmissionHandler;
   readonly supportedOperations?: InteractionRequestInput["supportedOperations"];
   readonly contextLimits?: InteractionRequestInput["limits"];
@@ -134,6 +135,7 @@ function mountContentWorkbench(
   style.textContent =
     ":host{display:block;font:14px system-ui;color:#20252b}button,input{font:inherit}button{padding:6px 10px;cursor:pointer}button:disabled{cursor:default}section{margin:16px 0;padding:12px;border:1px solid #d5dbe2}h2{font-size:16px}.actions{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}label{display:block;margin:8px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:240px;overflow:auto}li{margin:12px 0}.error{color:#a00000}.candidate{max-height:60vh;overflow:auto}button:focus-visible,input:focus-visible{outline:2px solid #245aa5;outline-offset:2px}";
   const workspace = options.appearance === "workspace";
+  const initialEditing = Boolean(options.initialEditing && options.editable !== false);
   if (workspace)
     style.textContent +=
       workspaceControls +
@@ -246,6 +248,7 @@ function mountContentWorkbench(
     return control;
   }
   const interaction = mountDocumentInteraction(interactionHost, session, {
+    initialSuspended: initialEditing,
     ...(options.layout ? { layout: options.layout } : {}),
     ...(options.draft ? { draft: options.draft } : {}),
     ...(options.showGridlines ? { showGridlines: options.showGridlines } : {}),
@@ -376,6 +379,7 @@ function mountContentWorkbench(
     );
     button("更新页码与目录", updateFields, editingControls);
   }
+  if (initialEditing) void setEditing(true).catch(report);
   function update(): void {
     if (disposed) return;
     const annotations = session

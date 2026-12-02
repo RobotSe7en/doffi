@@ -193,6 +193,8 @@ export function mountDocumentTextEditor(
     proofs: ReconciledTextEdit[] = [],
     pending: InputStep | undefined;
   let savedSelection: SelectionBookmark | undefined;
+  let hostPointerActive = false;
+  let lastNonCollapsedFormat: TextFormatState | undefined;
   let compositionInsertion: { from: number; to: number } | undefined;
   let wholeStoryReplacement = false;
   let reflowTimer: number | undefined;
@@ -702,9 +704,17 @@ export function mountDocumentTextEditor(
   };
   function effectiveRange(): Range | undefined {
     const range = selectedRange();
-    if (range) return range;
-    if (root && savedSelection) restoreBookmark(root, savedSelection, projection.ignored);
-    return selectedRange();
+    if (!range || (range.collapsed && isNonCollapsedBookmark(savedSelection) && (!frame?.hasFocus() || hostPointerActive))) {
+      if (root && savedSelection) restoreBookmark(root, savedSelection, projection.ignored);
+      return selectedRange();
+    }
+    return range;
+  }
+  function isNonCollapsedBookmark(value: SelectionBookmark | undefined): boolean {
+    return !!value && (value.anchor.nodeId !== value.focus.nodeId ||
+      value.anchor.offset !== value.focus.offset ||
+      value.anchor.path.length !== value.focus.path.length ||
+      value.anchor.path.some((part, index) => part !== value.focus.path[index]));
   }
   function formatState(): TextFormatState {
     const snap = session.snapshot();
@@ -717,6 +727,11 @@ export function mountDocumentTextEditor(
     const base = livePreview.withPreviewDisabled(() =>
       readTextFormat(root!, range, typingStyles, projection.ignored),
     );
+    if (!range || range.collapsed) {
+      if ((!frame?.hasFocus() || hostPointerActive) && isNonCollapsedBookmark(savedSelection))
+        return { ...(lastNonCollapsedFormat ?? base), hasSelection: true };
+      if (frame?.hasFocus() && !hostPointerActive) lastNonCollapsedFormat = undefined;
+    }
     const section = snap.metadata.sections?.find((s) => s.rootNodeId === currentSection()) ?? snap.metadata.sections?.[0];
     const secSetup = section?.pageSetup ?? snap.metadata.pageSetup;
     const focusEl = range
@@ -732,7 +747,7 @@ export function mountDocumentTextEditor(
     const rubyActive = Boolean(focusEl?.closest('[data-word-ruby="true"]'));
     const dropCapRaw = base.paragraphProperties?.["--word-drop-cap"];
     const outlineRaw = base.paragraphProperties?.["--doffi-outline-level"];
-    return {
+    const state: TextFormatState = {
       ...base,
       editingText: true,
       editingInPlace: !!root.dataset.sdkWordTextStory,
@@ -777,6 +792,8 @@ export function mountDocumentTextEditor(
           : {}),
       },
     };
+    if (range && !range.collapsed) lastNonCollapsedFormat = state;
+    return state;
   }
   let lastFormatState = "";
   function notifyFormat(): void {
@@ -1771,8 +1788,10 @@ export function mountDocumentTextEditor(
         return;
       }
     }
-    root.focus();
-    if (!selectedRange()) restoreBookmark(root, savedSelection, projection.ignored);
+    const beforeFocus = selectedRange();
+    const needRestore = isNonCollapsedBookmark(savedSelection) && (!beforeFocus || beforeFocus.collapsed);
+    root.focus({ preventScroll: true });
+    if (needRestore || !selectedRange()) restoreBookmark(root, savedSelection, projection.ignored);
     const range = selectedRange();
     if (!range) return;
     if (range.collapsed) {
@@ -2996,6 +3015,17 @@ export function mountDocumentTextEditor(
     notifyFormat();
   }
   const preview = mountPreview(plane, viewModel(), { ...options, title: "正文编辑", onFontsReady: refreshFonts });
+  document.addEventListener("pointerdown", function hostPointerDown(event) {
+    hostPointerActive = !event.composedPath().includes(preview.element);
+  }, { capture: true, signal: controls.signal });
+  function clearHostPointer(): void {
+    hostPointerActive = false;
+  }
+  function releaseHostPointer(): void {
+    document.defaultView!.setTimeout(clearHostPointer, 0);
+  }
+  document.addEventListener("pointerup", releaseHostPointer, { capture: true, signal: controls.signal });
+  document.addEventListener("blur", releaseHostPointer, { capture: true, signal: controls.signal });
   let zoom = 1;
   let resizeRaf: number | undefined;
   function resizePlane(
@@ -3056,6 +3086,8 @@ export function mountDocumentTextEditor(
     .then(() => {
       if (disposed) return;
       frame = preview.element.contentDocument!;
+      frame.addEventListener("pointerdown", clearHostPointer, { capture: true, signal: controls.signal });
+      frame.addEventListener("keydown", clearHostPointer, { capture: true, signal: controls.signal });
       frame.addEventListener("compositionend", () => {
         queueMicrotask(() => queueMicrotask(() => { if (fontRefreshPending) refreshFonts(); }));
       }, { signal: controls.signal });
@@ -3072,7 +3104,7 @@ export function mountDocumentTextEditor(
       notifyFormat();
       frame.addEventListener(
         "selectionchange",
-        () => {
+        function selectionChanged() {
           if (
             composing ||
             committing ||
@@ -3082,6 +3114,8 @@ export function mountDocumentTextEditor(
             return;
           if (root) {
             const next = bookmark(root, projection.ignored);
+            if ((!frame!.hasFocus() || hostPointerActive) && isNonCollapsedBookmark(savedSelection) && !isNonCollapsedBookmark(next))
+              return;
             if (typingAnchor && next && JSON.stringify(next) !== typingAnchor) {
               typingStyles.clear();
               typingAnchor = undefined;
