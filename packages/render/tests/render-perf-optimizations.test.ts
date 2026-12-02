@@ -1889,8 +1889,20 @@ describe("parseFastCssColor, parseStrictCssColor, detectUnitlessLineHeight, and 
     expect(detectUnitlessLineHeight(p as unknown as HTMLElement, doc.defaultView as unknown as Window)).toBe(1.5);
   });
 
-  it("keeps all paragraphs in a float-containing BFC sequential while batching float-free BFC paragraphs", () => {
-    const doc = new FakeDocument();
+  it.each([
+    ["child", "inline"],
+    ["sibling", "inline"],
+    ["child", "stylesheet"],
+    ["sibling", "stylesheet"],
+  ])("keeps %s floats from %s styles sequential while batching positioned markers and inline objects", (floatPlacement, floatSource) => {
+    const doc = new FakeDocument((element, css) => {
+      if (floatSource === "stylesheet" && element.classList.contains("test-float")) css.setProperty("float", "left");
+      return css;
+    });
+    const style = doc.createElement("style");
+    style.textContent = ".sdk-number-marker { position: absolute; left: 0; }" +
+      (floatSource === "stylesheet" ? ".test-float { float: left; }" : "");
+    doc.head.append(style);
     const events: string[] = [];
     const origCreateRange = doc.createRange.bind(doc);
     doc.createRange = () => {
@@ -1933,7 +1945,7 @@ describe("parseFastCssColor, parseStrictCssColor, detectUnitlessLineHeight, and 
     const root = doc.createElement("div");
     doc.body.append(root);
 
-    // BFC 1 contains a floated [data-sdk-word-object] inside p-0; p-1..p-4 have no floats themselves
+    // A real float couples every paragraph in its BFC, whether it is a child or sibling.
     const bfcWithFloat = doc.createElement("section");
     bfcWithFloat.style.display = "flow-root";
     const p0 = doc.createElement("p");
@@ -1942,8 +1954,11 @@ describe("parseFastCssColor, parseStrictCssColor, detectUnitlessLineHeight, and 
     p0.style.textAlign = "justify";
     const obj = doc.createElement("span");
     obj.setAttribute("data-sdk-word-object", "obj-1");
-    obj.setAttribute("style", "float:left");
-    p0.append(obj, doc.createTextNode("中文字。"));
+    obj.className = "test-float";
+    if (floatSource === "inline") obj.setAttribute("style", "float:left");
+    if (floatPlacement === "child") p0.append(obj);
+    else bfcWithFloat.append(obj);
+    p0.append(doc.createTextNode("中文字。"));
     const wrapP = (id: string) => {
       const p = doc.createElement("p");
       p.dataset.nodeId = id;
@@ -1964,10 +1979,20 @@ describe("parseFastCssColor, parseStrictCssColor, detectUnitlessLineHeight, and 
     };
     bfcWithFloat.append(p0, wrapP("float-p1"), wrapP("float-p2"), wrapP("float-p3"), wrapP("float-p4"));
 
-    // BFC 2 is completely float-free -> its 4 paragraphs batch cleanly together
+    // Positioned list markers and non-floating inline drawings allow batching.
     const bfcClean = doc.createElement("section");
     bfcClean.style.display = "flow-root";
-    bfcClean.append(wrapP("clean-p0"), wrapP("clean-p1"), wrapP("clean-p2"), wrapP("clean-p3"));
+    for (let i = 0; i < 4; i++) {
+      const p = wrapP(`clean-p${i}`);
+      const marker = doc.createElement("span");
+      marker.className = "sdk-number-marker";
+      marker.setAttribute("style", "position:absolute;left:0");
+      const inline = doc.createElement("span");
+      inline.setAttribute("data-sdk-word-object", `inline-${i}`);
+      inline.setAttribute("style", "position:relative;display:inline-block");
+      p.prepend(marker, inline);
+      bfcClean.append(p);
+    }
 
     root.append(bfcWithFloat, bfcClean);
 

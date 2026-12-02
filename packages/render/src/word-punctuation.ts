@@ -465,17 +465,13 @@ export function wordPunctuationLayout(
     const bfcCache = new WeakMap<Element, Element | null>();
     const bfcFloatFreeCache = new WeakMap<Element, boolean>();
     const floatHintSelector =
-      ".sdk-word-drop-cap,[data-sdk-word-drop-cap],[data-sdk-word-object],.sdk-word-floating-table,[style*='float'],[style*='position']";
+      ".sdk-word-drop-cap,[data-sdk-word-drop-cap],.sdk-word-floating-table,[style*='float']";
     const isFloatElement = (el: Element): boolean =>
       el.classList.contains("sdk-word-drop-cap") ||
       el.classList.contains("sdk-word-floating-table") ||
-      el.hasAttribute("data-sdk-word-drop-cap") ||
-      el.hasAttribute("data-sdk-word-object");
-    const hasElementFloatOrPos = (el: Element): boolean => {
-      if (isFloatElement(el)) return true;
-      const css = styleOf(el);
-      return css.cssFloat !== "none" || (css.position !== "static" && css.position !== "relative");
-    };
+      el.hasAttribute("data-sdk-word-drop-cap");
+    const hasElementFloat = (el: Element): boolean =>
+      isFloatElement(el) || styleOf(el).cssFloat !== "none";
     const isBfcBoundary = (css: CSSStyleDeclaration): boolean =>
       css.display === "flow-root" ||
       /flex|grid|table|inline-block|inline-flex|inline-grid/.test(css.display) ||
@@ -496,7 +492,7 @@ export function wordPunctuationLayout(
           : (style.textContent ?? "");
       if (
         raw &&
-        /\b(?:float\s*:\s*(?!none\b|inherit\b|initial\b|unset\b)|position\s*:\s*(?:absolute|fixed))/i.test(
+        /\bfloat\s*:\s*(?!none\b|inherit\b|initial\b|unset\b)/i.test(
           stripCssCommentsAndStrings(raw),
         )
       ) {
@@ -540,7 +536,7 @@ export function wordPunctuationLayout(
     };
     const scanSubtreeForFloats = (node: Element): boolean => {
       for (const child of node.children) {
-        if (hasElementFloatOrPos(child)) return true;
+        if (hasElementFloat(child)) return true;
         if (child.tagName === "TABLE" || isBfcBoundary(styleOf(child))) continue;
         if (scanSubtreeForFloats(child)) return true;
       }
@@ -554,7 +550,7 @@ export function wordPunctuationLayout(
         ok = !scanSubtreeForFloats(bfc);
       } else {
         for (const match of bfc.querySelectorAll(floatHintSelector)) {
-          if (!hasElementFloatOrPos(match)) continue;
+          if (!hasElementFloat(match)) continue;
           if (!hasNestedBfcBetween(match, bfc)) {
             ok = false;
             break;
@@ -577,7 +573,7 @@ export function wordPunctuationLayout(
         /flex|grid|table/.test(css.display)
       )
         return false;
-      if (paragraph.querySelector(".sdk-word-drop-cap,[data-sdk-word-object]")) return false;
+      if (paragraph.querySelector(".sdk-word-drop-cap,[data-sdk-word-drop-cap]")) return false;
       const parent = paragraph.parentElement;
       if (!parent) return false;
       const bfc = nearestBfcAncestor(parent);
