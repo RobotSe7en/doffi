@@ -464,6 +464,11 @@ describe("preview & presentation dirty-flag measure() skip", () => {
     view.reflow!(model);
     expect(spies.wordPaginateMeasure).toHaveBeenCalledTimes(2);
     expect(spies.wordMaterializeAll).not.toHaveBeenCalled();
+    await view.settled();
+    expect(spies.wordMaterializeAll).not.toHaveBeenCalled();
+    spies.waitForPreviewImages.mockResolvedValueOnce(true);
+    await view.settled();
+    expect(spies.wordMaterializeAll).not.toHaveBeenCalled();
     spies.hasStoryFloats = true;
     view.reflow!(model);
     expect(spies.wordMaterializeAll).toHaveBeenCalledOnce();
@@ -494,7 +499,9 @@ describe("preview & presentation dirty-flag measure() skip", () => {
     // 3. settled() & printDocument() skip redundant measure() when layoutClean & no image decoded
     spies.waitForPreviewImages.mockResolvedValueOnce(false);
     await view.settled();
+    expect(spies.wordMaterializeAll).not.toHaveBeenCalled();
     view.printDocument();
+    expect(spies.wordMaterializeAll).toHaveBeenCalledOnce();
     expect(spies.wordPaginateMeasure).toHaveBeenCalledTimes(1);
     expect(spies.createPrintDocument).toHaveBeenCalledTimes(1);
 

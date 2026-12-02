@@ -1034,7 +1034,6 @@ export function mountPreview(
       const frame = iframe.contentDocument!;
       await frame.fonts.ready;
       current();
-      pagination?.materializeAll();
       const decodedImages = await waitForPreviewImages(frame);
       current();
       if (
@@ -1044,9 +1043,6 @@ export function mountPreview(
         fontsStale(frame.fonts)
       )
         measure();
-      // Host goToPage implementations await settled(), then locate any paper
-      // synchronously before scrolling. Restore the window on the next frame.
-      pagination?.materializeAll();
       scheduleViewportSync();
       return report;
     },

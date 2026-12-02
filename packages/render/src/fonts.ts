@@ -522,7 +522,8 @@ export function resolvePreviewFontsInScope(document: Document, scope: ParentNode
     hasBox: boolean;
   }>();
   const unavailableAudits = new Set<string>();
-  const auditedCharacters = new Set<string>();
+  const auditedByFont = new Map<string, Set<string>>();
+  let totalAudited = 0;
   const glyphMetrics = (font: string, character: string) => {
     const key = font + "\0w\0" + character;
     const cached = metricsCache.get(key);
@@ -594,23 +595,30 @@ export function resolvePreviewFontsInScope(document: Document, scope: ParentNode
     return probes ? probes.missing(font + "\0" + character, measure) : measure();
   };
   for (const node of nodes) {
-    if (!node.matches('[data-word-script="eastAsia"],[data-office-script="east-asia"],.sdk-number-marker,.sdk-ppt-marker'))
+    if (
+      node.dataset.wordScript !== "eastAsia" &&
+      node.dataset.officeScript !== "east-asia" &&
+      !node.classList.contains("sdk-number-marker") &&
+      !node.classList.contains("sdk-ppt-marker")
+    )
       continue;
     const resolution = resolutions.get(selected.get(node) ?? "");
     if (!resolution) continue;
     const font = resolvedFontByNode.get(node) ?? view.getComputedStyle(node).fontFamily;
     if (unavailableAudits.has(font)) { resolution.glyphAuditComplete = false; continue; }
-    for (const character of new Set(node.textContent ?? "")) {
+    let audited = auditedByFont.get(font);
+    if (!audited) auditedByFont.set(font, audited = new Set());
+    for (const character of node.textContent ?? "") {
       // Whitespace intentionally has no ink. Comparing its empty raster with
       // a font's blank missing-glyph control cannot establish a missing glyph.
       if (/\p{White_Space}/u.test(character)) continue;
-      const key = font + "\0" + character;
-      if (!auditedCharacters.has(key) && auditedCharacters.size >= 4096) {
+      if (audited.has(character)) continue;
+      if (totalAudited >= 4096) {
         resolution.glyphAuditComplete = false;
         continue;
       }
-      if (auditedCharacters.has(key)) continue;
-      auditedCharacters.add(key);
+      audited.add(character);
+      totalAudited++;
       try {
         if (missingGlyph(font, character)) resolution.missingCharacters.add(character);
       } catch (error) {

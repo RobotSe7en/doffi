@@ -466,8 +466,18 @@ it("reads each simple flow block's style once and skips inline range geometry", 
   flow.className = "sdk-page-flow"; document.body.append(flow); flow.append(paragraphs[0]!);
   const paginator = pageFlow(document as unknown as Document, flow as unknown as HTMLElement,
     pixels(656), pixels(pitch), DEFAULT_RENDER_LIMITS);
+  const origin = vi.spyOn(flow, "getBoundingClientRect"), scans = vi.spyOn(paragraphs[0]!, "querySelector");
   paginator.layout(flow as unknown as HTMLElement);
   expect(document.reads.get(paragraphs[0]!)).toBe(1);
   expect(paragraphs[0]!.children[0]!.getClientRects).not.toHaveBeenCalled();
   expect(paginator.count).toBe(1);
+  expect(origin).toHaveBeenCalledOnce();
+  expect(scans.mock.calls.some(([selector]) => selector.includes("data-word-break=page"))).toBe(false);
+  paginator.reset();
+  origin.mockClear();
+  flow.rect = box(196, 100);
+  paragraphs[0]!.rect = box(206, 20);
+  paginator.layout(flow as unknown as HTMLElement);
+  expect(origin).toHaveBeenCalledOnce();
+  expect(paginator.pageAt(paragraphs[0]! as unknown as HTMLElement)).toBe(0);
 });
