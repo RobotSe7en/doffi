@@ -918,11 +918,22 @@ export function mountPreview(
     composeParagraph(paragraph, rawParagraph, next) {
       if (disposed || !loaded || !iframe.contentDocument || !paragraph.isConnected) return;
       const frame = iframe.contentDocument;
+      const previousSnapshot = model.snapshot();
       const incoming = captureContentModel(next, "document");
+      const snapshot = incoming.snapshot();
+      if (
+        snapshot.styles.length !== previousSnapshot.styles.length ||
+        snapshot.styles.some((item, index) =>
+          item.path !== previousSnapshot.styles[index]!.path ||
+          item.css !== previousSnapshot.styles[index]!.css)
+      ) {
+        const styleEl = frame.head.querySelector<HTMLStyleElement>("style[data-sdk-source-styles]")!;
+        styleEl.textContent = safeStyleText(snapshot.styles.map(item => item.css).join("\n"));
+      }
       model = incoming;
       prepared = { ...prepared, model: incoming };
       layoutClean = false;
-      report = Object.freeze({ ...report, revision: incoming.snapshot().manifest.revision });
+      report = Object.freeze({ ...report, revision: snapshot.manifest.revision });
       for (const prop of [
         "font-family",
         "font-size",
