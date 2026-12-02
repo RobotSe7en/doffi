@@ -868,6 +868,7 @@ export function mountDocumentTextEditor(
       root: root!, frame: frame!, model: viewModel(),
       previous: renderedSnapshot, next: nextSnapshot, projection, selection,
       composeParagraph: (block, parsed) => preview.composeParagraph!(block, parsed, viewModel()),
+      ...(preview.composeTable ? { composeTable: (table: HTMLTableElement, parsed: HTMLElement) => preview.composeTable!(table, parsed as HTMLTableElement, viewModel()) } : {}),
       beforeHeight: (block) => pendingLocalHeights.get(block) ?? block.getBoundingClientRect().height,
       scheduleReflow,
     };
@@ -1171,22 +1172,16 @@ export function mountDocumentTextEditor(
   }
   const protectedLocalSelector =
     "ins,del,img,[data-word-field],[data-word-field-end],[data-word-content-control],[data-word-native-object],[data-word-drawing],[data-word-equation],[data-word-note-reference],[data-word-bookmark],[data-word-move-range]";
-  function simpleLocalBlock(range: Range): HTMLElement | undefined {
-    if (!root || activeStoryId || revisionDisplay !== "all" || showMarks || wordMetadata().word?.trackChanges) return;
-    const startParent =
-      range.startContainer.nodeType === 1 ? (range.startContainer as Element) : range.startContainer.parentElement;
-    const endParent =
-      range.endContainer.nodeType === 1 ? (range.endContainer as Element) : range.endContainer.parentElement;
-    const startBlock = startParent?.closest<HTMLElement>(blockSelector);
-    const endBlock = endParent?.closest<HTMLElement>(blockSelector);
-    if (!startBlock || startBlock !== endBlock || startBlock === root || !startBlock.matches("p,h1,h2,h3,h4,h5,h6")) return;
-    const blockId = startBlock.dataset.nodeId;
-    if (!blockId || !session.getNode(blockId)) return;
-    if (startBlock.closest("del,ins,[data-word-drawing],[data-word-field],[data-word-equation],[data-word-content-control],[data-word-native-object]"))
-      return;
-    if (startBlock.querySelector(protectedLocalSelector)) return;
+  function isSimpleLocalParagraph(block: HTMLElement): boolean {
+    if (activeStoryId || revisionDisplay !== "all" || showMarks || wordMetadata().word?.trackChanges ||
+      block === root || !block.matches("p,h1,h2,h3,h4,h5,h6")) return false;
+    const blockId = block.dataset.nodeId;
+    if (!blockId || !session.getNode(blockId)) return false;
+    if (block.closest("del,ins,[data-word-drawing],[data-word-field],[data-word-equation],[data-word-content-control],[data-word-native-object]"))
+      return false;
+    if (block.querySelector(protectedLocalSelector)) return false;
     const ids = new Set<string>([blockId]);
-    for (const desc of startBlock.querySelectorAll<HTMLElement>("[data-node-id]")) {
+    for (const desc of block.querySelectorAll<HTMLElement>("[data-node-id]")) {
       if (desc.dataset.nodeId) ids.add(desc.dataset.nodeId);
     }
     const snapshot = session.snapshot();
@@ -1194,17 +1189,29 @@ export function mountDocumentTextEditor(
       const anchor = annotation.anchor;
       if (
         ("nodeId" in anchor && ids.has(anchor.nodeId)) ||
+        ("nodeIds" in anchor && anchor.nodeIds.some((id) => ids.has(id))) ||
         (anchor.kind === "text-set" && anchor.ranges.some((item) => ids.has(item.nodeId)))
       )
-        return;
+        return false;
     }
     const word = snapshot.metadata.word;
     if (word) {
-      if (word.fields.some((f) => ids.has(f.nodeId) || (f.endNodeId !== undefined && ids.has(f.endNodeId)) || (f.resultNodeIds?.some((id) => ids.has(id)) ?? false))) return;
-      if (word.revisions.some((r) => ids.has(r.nodeId))) return;
-      if (word.bookmarks.some((b) => ids.has(b.startNodeId) || ids.has(b.endNodeId))) return;
-      if (word.controls?.some((c) => ids.has(c.nodeId))) return;
+      if (word.fields.some((f) => ids.has(f.nodeId) || (f.endNodeId !== undefined && ids.has(f.endNodeId)) || (f.resultNodeIds?.some((id) => ids.has(id)) ?? false))) return false;
+      if (word.revisions.some((r) => ids.has(r.nodeId))) return false;
+      if (word.bookmarks.some((b) => ids.has(b.startNodeId) || ids.has(b.endNodeId))) return false;
+      if (word.controls?.some((c) => ids.has(c.nodeId))) return false;
     }
+    return true;
+  }
+  function simpleLocalBlock(range: Range): HTMLElement | undefined {
+    if (!root) return;
+    const startParent =
+      range.startContainer.nodeType === 1 ? (range.startContainer as Element) : range.startContainer.parentElement;
+    const endParent =
+      range.endContainer.nodeType === 1 ? (range.endContainer as Element) : range.endContainer.parentElement;
+    const startBlock = startParent?.closest<HTMLElement>(blockSelector);
+    const endBlock = endParent?.closest<HTMLElement>(blockSelector);
+    if (!startBlock || startBlock !== endBlock || !isSimpleLocalParagraph(startBlock)) return;
     return startBlock;
   }
   function filterNormalizedProofs(serialized: HTMLElement, edits: readonly ReconciledTextEdit[]): ReconciledTextEdit[] {
@@ -1415,6 +1422,85 @@ export function mountDocumentTextEditor(
       if (candidate) {
         try { session.discard(candidate); } catch { /* The candidate may have been consumed. */ }
       }
+      refresh();
+      report(reason);
+      return true;
+    } finally {
+      committing = false;
+    }
+  }
+  function commitLocalParagraphMerge(range: Range): boolean {
+    if (!root || !frame || composing || disposed || proofs.length) return false;
+    const startParent = range.startContainer.nodeType === 1 ? range.startContainer as Element : range.startContainer.parentElement;
+    const endParent = range.endContainer.nodeType === 1 ? range.endContainer as Element : range.endContainer.parentElement;
+    const first = startParent?.closest<HTMLElement>(blockSelector), last = endParent?.closest<HTMLElement>(blockSelector);
+    if (!first || !last || first === last || first.parentElement !== last.parentElement) return false;
+    let following = first.nextElementSibling;
+    while (following && projection.ignored(following)) following = following.nextElementSibling;
+    if (following !== last || !isSimpleLocalParagraph(first) || !isSimpleLocalParagraph(last) ||
+      first.dataset.wordNumbering || last.dataset.wordNumbering ||
+      first.querySelector(".sdk-number-marker") || last.querySelector(".sdk-number-marker")) return false;
+    const snapshot = session.snapshot(), firstId = first.dataset.nodeId!, lastId = last.dataset.nodeId!;
+    if (revision !== snapshot.manifest.revision) return false;
+    const firstNode = session.getNode(firstId), lastNode = session.getNode(lastId);
+    if (!firstNode?.parentNodeId || firstNode.parentNodeId !== lastNode?.parentNodeId) return false;
+    const caretOffset = offsetAt(first, range.startContainer, range.startOffset, projection.ignored);
+    const beforeFirstHtml = projection.serialize(first).innerHTML;
+    const firstTailRange = frame.createRange();
+    firstTailRange.setStart(range.startContainer, range.startOffset);
+    firstTailRange.setEnd(first, first.childNodes.length);
+    const step = inputStep(first, firstTailRange, projection.ignored);
+    const lastDescendantIds = new Set<string>([lastId,
+      ...[...last.querySelectorAll<HTMLElement>("[data-node-id]")].map(el => el.dataset.nodeId!)]);
+    let candidate: ReturnType<typeof session.prepare> | undefined;
+    let consumed = false;
+    try {
+      deleteRange(range);
+      const serializedFirst = projection.serialize(first);
+      for (const el of serializedFirst.querySelectorAll<HTMLElement>("[data-node-id]")) {
+        if (!lastDescendantIds.has(el.dataset.nodeId!)) continue;
+        // Empty runs moved from an Enter placeholder have no surviving text or atomic content.
+        const hasContent = el.textContent !== "" || Boolean(el.querySelector("br,img,[data-word-tab]"));
+        if (el.matches("span") && !hasContent && serializedFirst.childNodes.length > 1) el.remove();
+        else el.removeAttribute("data-node-id");
+      }
+      const operations: DocumentOperation[] = [{ op: "removeNode", nodeId: lastId }];
+      if (serializedFirst.innerHTML !== beforeFirstHtml) {
+        const rawEdits = inputProofs(first, step, projection.ignored).filter(edit =>
+          Boolean(session.getNode(edit.nodeId)) && !lastDescendantIds.has(edit.nodeId));
+        const textEdits = filterNormalizedProofs(serializedFirst, rawEdits);
+        operations.push({ op: "reconcileFragment", nodeId: firstId, html: serializedFirst.innerHTML, textEdits });
+      }
+      candidate = session.prepare({
+        protocolVersion: 1, documentId: snapshot.manifest.documentId, baseRevision: revision, operations,
+      });
+      const nextFirstNode = candidate.model.getNode(firstId);
+      const parsedFirst = nextFirstNode
+        ? new DOMParser().parseFromString(nextFirstNode.html, "text/html").body.firstElementChild as HTMLElement | null
+        : null;
+      committing = true;
+      const result = session.commit(candidate);
+      consumed = true;
+      revision = result.revision;
+      error.hidden = true;
+      compositionRevision = undefined;
+      if (preview.reflow && parsedFirst) {
+        const imported = frame.importNode(parsedFirst, true);
+        first.replaceChildren(...imported.childNodes);
+        preview.composeParagraph?.(first, parsedFirst, viewModel());
+        projection.capture(first, parsedFirst);
+        select(...caretAt(first, caretOffset, projection.ignored));
+        savedSelection = bookmark(root, projection.ignored, { includePath: true });
+        renderedSnapshot = session.snapshot();
+        sourceDirty = true;
+        pendingParagraphPatch = true;
+        scheduleReflow(first, -1);
+      } else {
+        refresh({ anchor: { nodeId: firstId, path: [], offset: caretOffset }, focus: { nodeId: firstId, path: [], offset: caretOffset } });
+      }
+      return true;
+    } catch (reason) {
+      if (candidate && !consumed) session.discard(candidate);
       refresh();
       report(reason);
       return true;
@@ -1788,10 +1874,7 @@ export function mountDocumentTextEditor(
         return;
       }
     }
-    const beforeFocus = selectedRange();
-    const needRestore = isNonCollapsedBookmark(savedSelection) && (!beforeFocus || beforeFocus.collapsed);
-    root.focus({ preventScroll: true });
-    if (needRestore || !selectedRange()) restoreBookmark(root, savedSelection, projection.ignored);
+    focusAndRestoreSelection();
     const range = selectedRange();
     if (!range) return;
     if (range.collapsed) {
@@ -1897,11 +1980,12 @@ export function mountDocumentTextEditor(
     if (!root || composing) return;
     clearLivePreviewIfActive();
     ensureBodyEditable();
-    root.focus();
-    if (!selectedRange()) restoreBookmark(root, savedSelection, projection.ignored);
+    focusAndRestoreSelection();
     const range = selectedRange();
     if (!range) return;
-    const nodes = [...root.querySelectorAll<HTMLElement>(blockSelector)].filter(
+    const element = range.startContainer.nodeType === 1 ? range.startContainer as Element : range.startContainer.parentElement;
+    const block = range.collapsed ? element?.closest<HTMLElement>(blockSelector) : undefined;
+    const nodes = range.collapsed ? (block?.dataset.nodeId ? [block] : []) : [...root.querySelectorAll<HTMLElement>(blockSelector)].filter(
       (node) => node.dataset.nodeId && rangeTouchesBlock(range, node),
     );
     if (!nodes.length) return;
@@ -1967,12 +2051,16 @@ export function mountDocumentTextEditor(
     }
     return true;
   }
+  function focusAndRestoreSelection(focus = true): void {
+    if (!root || !focus) return;
+    const beforeFocus = selectedRange();
+    const needRestore = isNonCollapsedBookmark(savedSelection) && (!beforeFocus || beforeFocus.collapsed);
+    root.focus({ preventScroll: true });
+    if (needRestore || !selectedRange()) restoreBookmark(root, savedSelection, projection.ignored);
+  }
   function selectedParagraphs(focus = true): HTMLElement[] {
     if (!root) return [];
-    if (focus) {
-      root.focus();
-      if (!selectedRange()) restoreBookmark(root, savedSelection, projection.ignored);
-    }
+    focusAndRestoreSelection(focus);
     const range = selectedRange();
     if (!range) return [];
     if (range.collapsed) {
@@ -2497,6 +2585,7 @@ export function mountDocumentTextEditor(
         select(range!.startContainer, range!.startOffset);
       };
       if (commitLocalBlockMutation(range, deleteAction)) return;
+      if (commitLocalParagraphMerge(range)) return;
       mutate(range, deleteAction);
     } else if (event.inputType === "insertParagraph") {
       if (commitLocalParagraphBreak(range)) return;

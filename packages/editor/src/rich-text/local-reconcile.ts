@@ -1,6 +1,6 @@
 import type { ContentDocumentModel, ContentDocumentSnapshot, DocumentNode } from "@doffi/core";
 import type { SourceProjection } from "@doffi/render";
-import { restoreBookmark } from "./dom.js";
+import { caretAt, restoreBookmark } from "./dom.js";
 import type { SelectionBookmark } from "./dom.js";
 
 const paragraphSelector = "p,h1,h2,h3,h4,h5,h6";
@@ -23,6 +23,7 @@ export interface LocalReconcileContext {
   readonly projection: Pick<SourceProjection, "shell" | "capture" | "ignored">;
   readonly selection: SelectionBookmark | undefined;
   composeParagraph(block: HTMLElement, parsed: HTMLElement): void;
+  composeTable?(table: HTMLTableElement, parsed: HTMLElement): void;
   beforeHeight(block: HTMLElement): number;
   scheduleReflow(block: HTMLElement, beforeHeight: number): void;
 }
@@ -178,8 +179,110 @@ function sameShell(context: LocalReconcileContext, element: HTMLElement, node: D
     [...shell.attributes].every(attr => node.attributes[attr.name] === attr.value));
 }
 
+function compatibleTableSnapshots(context: LocalReconcileContext, tableId: string): boolean {
+  const withoutTable = (snapshot: ContentDocumentSnapshot) => ({
+    ...snapshot.metadata,
+    ...(snapshot.metadata.word ? { word: { ...snapshot.metadata.word,
+      tables: snapshot.metadata.word.tables.filter(table => table.nodeId !== tableId),
+    } } : {}),
+  });
+  return sameValue(context.previous.styles, context.next.styles) &&
+    sameValue(withoutTable(context.previous), withoutTable(context.next));
+}
+
+function safeTable(
+  table: HTMLElement,
+  ignored: (node: Node) => boolean,
+  info?: NonNullable<ContentDocumentSnapshot["metadata"]["word"]>["tables"][number],
+): boolean {
+  return table.localName === "table" && !ignored(table) && !info?.continuationFormats?.length &&
+    table.style.getPropertyValue("--word-table-floating").trim() !== "1" &&
+    !table.closest(".sdk-word-floating-table,.word-table-floating," + protectedAncestorSelector) &&
+    !table.querySelector("[rowspan],[data-word-v-merge],.sdk-number-marker,[data-word-grid-gap]," + localPatchExcludeSelector) &&
+    !runDecorationHtmlPattern.test(table.outerHTML);
+}
+
+export function tryLocalTableUpdate(context: LocalReconcileContext, affectedNodeIds: readonly string[]): boolean {
+  if (!context.composeTable || !affectedNodeIds.length) return false;
+  const tableIds = new Set<string>(), ancestorIds = new Set<string>();
+  const outsideAncestors = new Set<string>();
+  for (let node = context.model.getNode(context.root.dataset.nodeId!); node?.parentNodeId;) {
+    outsideAncestors.add(node.parentNodeId);
+    node = context.model.getNode(node.parentNodeId);
+  }
+  for (const id of affectedNodeIds) {
+    if (outsideAncestors.has(id)) continue;
+    const existing = findElement(context.root, id), oldTable = existing?.closest<HTMLElement>("table");
+    if (oldTable) tableIds.add(oldTable.dataset.nodeId!);
+    let node = context.model.getNode(id);
+    while (node && node.tagName !== "table") node = node.parentNodeId ? context.model.getNode(node.parentNodeId) : undefined;
+    if (node) tableIds.add(node.nodeId);
+    if (!oldTable && !node) ancestorIds.add(id);
+  }
+  if (tableIds.size !== 1) return false;
+  const tableId = [...tableIds][0]!, existingTable = findElement(context.root, tableId);
+  const nextTableNode = context.model.getNode(tableId);
+  const section = existingTable?.parentElement ??
+    (nextTableNode?.parentNodeId ? findElement(context.root, nextTableNode.parentNodeId) : null);
+  if (!section?.isConnected || section.localName !== "section" ||
+    (existingTable && !existingTable.isConnected) ||
+    (nextTableNode && (nextTableNode.tagName !== "table" || nextTableNode.parentNodeId !== section.dataset.nodeId))) return false;
+  const sectionNode = context.model.getNode(section.dataset.nodeId!);
+  if (!sectionNode || !compatibleTableSnapshots(context, tableId)) return false;
+  const oldIds = sourceChildIds(context, section), nextIds = sectionNode.childNodeIds;
+  if (!sameValue(oldIds.filter(id => id !== tableId), nextIds.filter(id => id !== tableId)) ||
+    (existingTable && nextTableNode && !sameValue(oldIds, nextIds))) return false;
+  for (let ancestor: HTMLElement | null = section; ancestor && context.root.contains(ancestor); ancestor = ancestor.parentElement) {
+    ancestorIds.delete(ancestor.dataset.nodeId!);
+    const node = context.model.getNode(ancestor.dataset.nodeId!);
+    if (!node || !sameShell(context, ancestor, node) ||
+      (ancestor !== section && !sameValue(sourceChildIds(context, ancestor), node.childNodeIds))) return false;
+  }
+  if (ancestorIds.size) return false;
+  const parsedTable = nextTableNode ? parseParagraph(nextTableNode) : undefined;
+  if ((existingTable && !safeTable(existingTable, context.projection.ignored,
+    context.previous.metadata.word?.tables.find(table => table.nodeId === tableId))) ||
+    (parsedTable && !safeTable(parsedTable, () => false,
+      context.next.metadata.word?.tables.find(table => table.nodeId === tableId))) ||
+    !annotationsPatchable(context, existingTable ? [existingTable] : [], parsedTable ? [parsedTable] : [])) return false;
+
+  if (parsedTable) {
+    const beforeHeight = existingTable
+      ? existingTable.querySelector(".sdk-page-gap") ? -1 : context.beforeHeight(existingTable)
+      : -1;
+    const imported = context.frame.importNode(parsedTable, true) as HTMLTableElement;
+    if (existingTable) existingTable.replaceWith(imported);
+    else {
+      const index = nextIds.indexOf(tableId);
+      const followingId = nextIds[index + 1];
+      const following = followingId ? findElement(section, followingId) : null;
+      section.insertBefore(imported, following);
+    }
+    context.composeTable(imported, parsedTable);
+    context.projection.capture(imported, parsedTable);
+    restoreBookmark(context.root, context.selection, context.projection.ignored);
+    if (!existingTable && !context.selection) {
+      const paragraph = imported.querySelector<HTMLElement>(paragraphSelector);
+      if (paragraph) {
+        const point = caretAt(paragraph, 0, context.projection.ignored);
+        context.frame.getSelection()!.setBaseAndExtent(...point, ...point);
+      }
+    }
+    context.scheduleReflow(imported, beforeHeight);
+  } else {
+    existingTable!.remove();
+    restoreBookmark(context.root, context.selection, context.projection.ignored);
+    context.scheduleReflow(existingTable!, -1);
+  }
+  return true;
+}
+
 /** Preflight the entire affected set before mutating any live node. */
 export function tryLocalSubscriptionUpdate(context: LocalReconcileContext, affectedNodeIds: readonly string[]): boolean {
+  return tryLocalParagraphUpdate(context, affectedNodeIds) || tryLocalTableUpdate(context, affectedNodeIds);
+}
+
+function tryLocalParagraphUpdate(context: LocalReconcileContext, affectedNodeIds: readonly string[]): boolean {
   if (!affectedNodeIds.length || !compatibleSnapshots(context)) return false;
   const blocks = new Map<string, HTMLElement | null>();
   const ancestors = new Set<HTMLElement>();

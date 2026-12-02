@@ -100,7 +100,7 @@ export function DocumentWorkbench(props: DocumentWorkbenchProps): ReactElement {
     if (!container.current) return;
     const workbenchOptions:DocumentWorkbenchOptions={
       ...(props.editable !== undefined ? { editable: props.editable } : {}),
-      initialEditing: Boolean(props.initialEditing),
+      initialEditing: Boolean(latest.current.initialEditing),
       ...(props.appearance ? { appearance: props.appearance } : {}),
       ...(props.annotationTrigger ? { annotationTrigger: props.annotationTrigger } : {}),
       ...(props.title ? { title: props.title } : {}),
@@ -131,7 +131,7 @@ export function DocumentWorkbench(props: DocumentWorkbenchProps): ReactElement {
     let active = true;
     void view.ready.catch((error: unknown) => { if (active) latest.current.onError?.(error instanceof Error ? error : new Error("Preview failed.")); });
     return () => { active = false; viewRef.current = undefined; view.dispose(); latest.current.onViewChange?.(undefined); };
-  }, [props.session, props.title, props.layout, props.draft, props.limits, props.wordWebFonts, props.supportedOperations, props.contextLimits, props.editable, Boolean(props.initialEditing), props.appearance, props.annotationTrigger, hasSubmission, hasImportTemplate]);
+  }, [props.session, props.title, props.layout, props.draft, props.limits, props.wordWebFonts, props.supportedOperations, props.contextLimits, props.editable, props.appearance, props.annotationTrigger, hasSubmission, hasImportTemplate]);
   useEffect(() => {
     viewRef.current?.setShowGridlines(Boolean(props.showGridlines));
   }, [props.showGridlines]);

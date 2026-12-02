@@ -14,6 +14,8 @@ import { wordImageResource } from "../src/word-image-resource.js";
 import { officeRibbonStyles } from "../src/react-office/styles.js";
 import { scrollToWordPage } from "../src/viewport-zoom.js";
 import type { SelectionBookmark } from "../src/rich-text/dom.js";
+import { blockSelector, caretAt, inputProofs, inputStep, offsetAt, sourceText } from "../src/rich-text/dom.js";
+import { nativeDeletionRange } from "../src/rich-text/operations.js";
 
 const source = (file: string) => readFileSync(resolve(__dirname, "../src", file), "utf8");
 
@@ -42,6 +44,8 @@ function domHandler(file: string, name: string, scope: Record<string, unknown>):
   expect(handler, `${file}: ${name}`).toBeDefined();
   const expression = ts.createPrinter().printNode(ts.EmitHint.Expression, handler!, ast);
   const compiled = ts.transpileModule(`const handler = ${expression};`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  if (file === "rich-text.ts" && ["formatAppearance", "align", "selectedParagraphs"].includes(name))
+    scope.focusAndRestoreSelection = domHandler(file, "focusAndRestoreSelection", scope);
   return new Function("scope", `with (scope) { ${compiled}; return handler; }`)(scope);
 }
 
@@ -688,7 +692,7 @@ describe("initial edit mode mounts one iframe", () => {
     view.setSuspended(false);
     expect(h.mountPreview).toHaveBeenCalledOnce();
     view.dispose(); h.session.dispose();
-    expect(source("react.ts")).toContain("initialEditing: Boolean(props.initialEditing)");
+    expect(source("react.ts")).toContain("initialEditing: Boolean(latest.current.initialEditing)");
   });
 });
 
@@ -747,5 +751,260 @@ describe("local formatting and editor budgets", () => {
     scope.options = { limits: { maxNodes: 1234 } };
     updateMarks();
     expect(showWordWhitespace).toHaveBeenLastCalledWith(scope.root, scope.projection, 1234);
+  });
+});
+
+describe("daily editing avoids document-wide work", () => {
+  test.each(["deleteContentBackward", "deleteContentForward"])("%s on a collapsed caret never visits sibling blocks", kind => {
+    const text = { nodeType: 3, textContent: "abc", nextSibling: null, parentElement: undefined as unknown };
+    const block = { nodeType: 1, localName: "p", firstChild: text, hasAttribute: () => false, closest: () => block };
+    text.parentElement = block;
+    const expanded = { setStart: vi.fn(), setEnd: vi.fn() };
+    const root = { ownerDocument: { createRange: () => expanded }, get firstChild() { throw new Error("Scanned document root"); } };
+    const range = { collapsed: true, startContainer: text, endContainer: text, startOffset: 1, endOffset: 1 };
+    expect(nativeDeletionRange(root as unknown as HTMLElement, range as unknown as Range, kind, () => false)).toBe(expanded);
+    expect(expanded.setStart).toHaveBeenCalledWith(text, kind.endsWith("Backward") ? 0 : 1);
+    expect(expanded.setEnd).toHaveBeenCalledWith(text, kind.endsWith("Backward") ? 1 : 2);
+    const selection = { ...range, collapsed: false, endOffset: 2 };
+    expect(nativeDeletionRange(root as unknown as HTMLElement, selection as unknown as Range, kind, () => false)).toBe(selection);
+  });
+
+  test.each([undefined, { collapsed: true }])("alignment restores the selected paragraphs after focus transfer (%j)", before => {
+    let range = before;
+    const selected = { collapsed: false, startContainer: { nodeType: 1 } }, nodes = [{ dataset: { nodeId: "p2" } }, { dataset: { nodeId: "p3" } }];
+    const root = { focus: vi.fn(() => { range = { collapsed: true }; }), querySelectorAll: vi.fn(() => nodes) };
+    const restoreBookmark = vi.fn(() => { range = selected; }), prepare = vi.fn(() => ({})), commit = vi.fn();
+    const align = domHandler("rich-text.ts", "align", {
+      root, composing: false, clearLivePreviewIfActive: vi.fn(), ensureBodyEditable: vi.fn(), selectedRange: () => range,
+      savedSelection: selectedBookmark, isNonCollapsedBookmark, restoreBookmark, projection: { ignored: () => false },
+      blockSelector, rangeTouchesBlock: vi.fn((actual: unknown) => actual === selected), bookmark: () => selectedBookmark, revision: 1,
+      session: { snapshot: () => ({ manifest: { documentId: "doc" } }), prepare, commit },
+    });
+    align("center");
+    expect(root.focus).toHaveBeenCalledWith({ preventScroll: true });
+    expect(restoreBookmark).toHaveBeenCalledOnce();
+    expect(prepare.mock.calls[0]![0].operations).toEqual(nodes.map(node => ({ op: "setWordParagraph", nodeId: node.dataset.nodeId,
+      properties: { "text-align": "center", "--word-distributed": "0" } })));
+    expect(commit).toHaveBeenCalledOnce();
+  });
+
+  test("collapsed alignment resolves only its containing block", () => {
+    const block = { dataset: { nodeId: "p8044" } }, closest = vi.fn(() => block);
+    const range = { collapsed: true, startContainer: { nodeType: 3, parentElement: { closest } } };
+    const root = { focus: vi.fn(), querySelectorAll: vi.fn(() => { throw new Error("Scanned 8,044 blocks"); }) }, prepare = vi.fn(() => ({}));
+    const align = domHandler("rich-text.ts", "align", {
+      root, composing: false, clearLivePreviewIfActive: vi.fn(), ensureBodyEditable: vi.fn(), selectedRange: () => range,
+      savedSelection: collapsedBookmark, isNonCollapsedBookmark, projection: { ignored: () => false }, blockSelector,
+      bookmark: () => collapsedBookmark, revision: 1, session: { snapshot: () => ({ manifest: {} }), prepare, commit: vi.fn() },
+    });
+    align("right");
+    expect(closest).toHaveBeenCalledExactlyOnceWith(blockSelector);
+    expect(root.querySelectorAll).not.toHaveBeenCalled();
+    expect(prepare.mock.calls[0]![0].operations[0].nodeId).toBe("p8044");
+  });
+
+  test("paragraph commands share selection restoration and honor focus=false", () => {
+    const paragraph = { dataset: { nodeId: "p2" } };
+    const selected = { collapsed: true, startContainer: { nodeType: 1, closest: () => paragraph } };
+    let range: unknown;
+    const root = { focus: vi.fn(() => { range = selected; }) }, restoreBookmark = vi.fn(() => { range = selected; });
+    const paragraphs = domHandler("rich-text.ts", "selectedParagraphs", {
+      root, selectedRange: () => range, savedSelection: selectedBookmark, isNonCollapsedBookmark, restoreBookmark, projection: { ignored: () => false },
+    });
+    expect(paragraphs()).toEqual([paragraph]);
+    expect(restoreBookmark).toHaveBeenCalledOnce();
+    root.focus.mockClear(); restoreBookmark.mockClear();
+    expect(paragraphs(false)).toEqual([paragraph]);
+    expect(root.focus).not.toHaveBeenCalled();
+    expect(restoreBookmark).not.toHaveBeenCalled();
+  });
+
+  test("React workbench captures initialEditing without depending on later toggles", () => {
+    const text = source("react.ts").split("export function DocumentWorkbench(")[1]!;
+    expect(text).toContain("initialEditing: Boolean(latest.current.initialEditing)");
+    const dependencies = text.match(/\}, \[([^\]]+)\]\);/)![1]!;
+    expect(dependencies).toContain("props.session");
+    expect(dependencies).not.toContain("initialEditing");
+  });
+
+  test("table resize measures rows inside their table and clears guides after each commit", () => {
+    const text = source("word-table-resize.ts");
+    expect(text).toContain("table.querySelector<HTMLTableRowElement>");
+    expect(text).not.toContain("root.querySelector<HTMLTableRowElement>");
+    expect(text).toMatch(/commit\(axis, delta, baseRevision, initialRowHeight\);\s+clear\(\);/);
+    expect(text).toMatch(/session\.snapshot\(\)\.manifest\.revision,\s+\);\s+clear\(\);/);
+  });
+});
+
+// Minimal paragraph DOM for running the actual local merge closure against a real
+// editing session. DOM deletion is supplied explicitly; proofs/caret mapping are real.
+class MergeElement {
+  readonly nodeType = 1;
+  parentElement: MergeElement | null = null;
+  children: MergeElement[] = [];
+  attrs = new Map<string, string>();
+  text: { nodeType: number; textContent: string; parentElement: MergeElement; nextSibling: null } | undefined;
+  constructor(readonly localName: string) {}
+  get dataset() { return { nodeId: this.attrs.get("data-node-id"), wordNumbering: this.attrs.get("data-word-numbering") }; }
+  get childNodes(): any[] { return this.text ? [this.text] : this.children; }
+  get firstChild(): any { return this.childNodes[0] ?? null; }
+  get nextSibling(): MergeElement | null { return this.nextElementSibling; }
+  get previousElementSibling(): MergeElement | null {
+    return this.parentElement?.children[this.parentElement.children.indexOf(this) - 1] ?? null;
+  }
+  get nextElementSibling(): MergeElement | null {
+    return this.parentElement?.children[this.parentElement.children.indexOf(this) + 1] ?? null;
+  }
+  get textContent(): string { return this.text?.textContent ?? this.children.map(child => child.textContent).join(""); }
+  get innerHTML(): string { return this.text?.textContent ?? this.children.map(child => child.outerHTML).join(""); }
+  get outerHTML(): string { return `<${this.localName}${[...this.attrs].map(([k, v]) => ` ${k}="${v}"`).join("")}>${this.innerHTML}</${this.localName}>`; }
+  get isConnected(): boolean { return Boolean(this.parentElement); }
+  hasAttribute(name: string): boolean { return this.attrs.has(name); }
+  removeAttribute(name: string): void { this.attrs.delete(name); }
+  matches(selector: string): boolean {
+    return selector.split(",").some(part => part === this.localName ||
+      (part === "[data-node-id]" && this.attrs.has("data-node-id")) ||
+      part === `[data-node-id="${this.dataset.nodeId}"]`);
+  }
+  closest(selector: string): MergeElement | null {
+    return this.matches(selector) ? this : this.parentElement?.closest(selector) ?? null;
+  }
+  querySelectorAll(selector: string): MergeElement[] {
+    return this.children.flatMap(child => [...(child.matches(selector) ? [child] : []), ...child.querySelectorAll(selector)]);
+  }
+  querySelector(selector: string): MergeElement | null { return this.querySelectorAll(selector)[0] ?? null; }
+  append(...children: MergeElement[]): void {
+    for (const child of children) { child.remove(); child.parentElement = this; this.children.push(child); }
+  }
+  remove(): void {
+    if (this.parentElement) this.parentElement.children.splice(this.parentElement.children.indexOf(this), 1);
+    this.parentElement = null;
+  }
+  replaceWith(node: MergeElement): void {
+    const parent = this.parentElement!, index = parent.children.indexOf(this);
+    this.remove(); node.remove(); node.parentElement = parent; parent.children.splice(index, 0, node);
+  }
+  replaceChildren(...children: MergeElement[]): void {
+    for (const child of this.children) child.parentElement = null;
+    this.children = []; this.append(...children);
+  }
+  clone(): MergeElement { return mergeParse(this.outerHTML); }
+}
+function mergeParse(html: string): MergeElement {
+  const holder = new MergeElement("body"), stack = [holder];
+  for (const token of html.match(/<[^>]*>|[^<]+/g) ?? []) {
+    if (token.startsWith("</")) { stack.pop(); continue; }
+    if (!token.startsWith("<")) {
+      const parent = stack.at(-1)!;
+      parent.text = { nodeType: 3, textContent: token, parentElement: parent, nextSibling: null };
+      continue;
+    }
+    const element = new MergeElement(/^<(\w+)/.exec(token)![1]!);
+    for (const match of token.matchAll(/([\w-]+)="([^"]*)"/g)) element.attrs.set(match[1]!, match[2]!);
+    stack.at(-1)!.append(element);
+    if (element.localName !== "br") stack.push(element);
+  }
+  const result = holder.children[0]!; result.remove(); return result;
+}
+
+describe("adjacent paragraph merge transactions", () => {
+  test.each([
+    ["Enter then Backspace", "AB", "", 2, 0, "AB"],
+    ["Backspace at paragraph start", "AB", "CD", 2, 0, "ABCD"],
+    ["Delete at paragraph end", "AB", "CD", 2, 0, "ABCD"],
+    ["selected text across two paragraphs", "AB", "CD", 1, 1, "AD"],
+  ])("%s strips moved identities, keeps the exact caret and supports Undo/Redo without refresh", (label, a, b, from, to, expected) => {
+    const session = createDocumentSession(openDocument(createWordDocument({ documentId: "local-merge" }), { kind: "document" }));
+    const sectionId = session.snapshot().metadata.sections![0]!.rootNodeId;
+    const apply = (operations: DocumentOperation[]) => {
+      const manifest = session.snapshot().manifest;
+      return session.commit(session.prepare({ protocolVersion: 1, documentId: manifest.documentId, baseRevision: manifest.revision, operations }));
+    };
+    const enter = label === "Enter then Backspace";
+    apply([{ op: "reconcileFragment", nodeId: sectionId, html: `<p><span>${a}</span></p>` + (enter ? "" : `<p><span>${b}</span></p>`), textEdits: [] }]);
+    const firstId = session.getNode(sectionId)!.childNodeIds[0]!;
+    const first = mergeParse(session.getNode(firstId)!.html), root = new MergeElement("section");
+    root.append(first);
+    const beforeHtml = session.getNode(firstId)!.html;
+    const firstRun = first.children[0]!;
+    let last: MergeElement, lastRun: MergeElement;
+    const createRange = () => ({
+      startContainer: firstRun.text! as any, endContainer: firstRun.text! as any, startOffset: from, endOffset: from,
+      get collapsed() { return this.startContainer === this.endContainer && this.startOffset === this.endOffset; },
+      setStart(node: unknown, offset: number) { this.startContainer = node; this.startOffset = offset; },
+      setEnd(node: unknown, offset: number) { this.endContainer = node; this.endOffset = offset; },
+    });
+    const refresh = vi.fn(), report = vi.fn(), capture = vi.fn(), composeParagraph = vi.fn(), scheduleReflow = vi.fn(), select = vi.fn();
+    const ignored = () => false;
+    const scope: Record<string, any> = {
+      root, frame: { createRange, importNode: (node: MergeElement) => node.clone() },
+      composing: false, disposed: false, proofs: [], activeStoryId: undefined, revisionDisplay: "all", showMarks: false,
+      protectedLocalSelector: "ins,del,img", wordMetadata: () => session.snapshot().metadata,
+      session, revision: session.snapshot().manifest.revision, blockSelector, offsetAt, CSS: { escape: (value: string) => value },
+      projection: { ignored, serialize: (node: MergeElement) => node.clone(), capture },
+      inputStep: vi.fn(inputStep),
+      inputProofs, sourceText, caretAt, select, bookmark: () => ({ anchor: { nodeId: firstId, path: [], offset: from }, focus: { nodeId: firstId, path: [], offset: from } }),
+      deleteRange: vi.fn(() => {
+        firstRun.text!.textContent = a.slice(0, from);
+        if (lastRun.text) lastRun.text.textContent = b.slice(to);
+        first.append(...last.children); last.remove();
+      }),
+      preview: { reflow: vi.fn(), composeParagraph }, viewModel: () => session,
+      committing: false, error: { hidden: false }, compositionRevision: 0,
+      savedSelection: undefined, renderedSnapshot: session.snapshot(), sourceDirty: false, pendingParagraphPatch: false,
+      scheduleReflow, refresh, report,
+    };
+    scope.isSimpleLocalParagraph = domHandler("rich-text.ts", "isSimpleLocalParagraph", scope);
+    scope.simpleLocalBlock = domHandler("rich-text.ts", "simpleLocalBlock", scope);
+    scope.filterNormalizedProofs = domHandler("rich-text.ts", "filterNormalizedProofs", scope);
+    vi.stubGlobal("DOMParser", class { parseFromString(html: string) { return { body: { firstElementChild: mergeParse(html) } }; } });
+    try {
+      if (enter) {
+        scope.paragraphBreak = () => root.append(mergeParse("<p><span></span></p>"));
+        const paragraphBreak = domHandler("rich-text.ts", "commitLocalParagraphBreak", scope);
+        expect(paragraphBreak(createRange())).toBe(true);
+        expect(refresh).not.toHaveBeenCalled();
+        expect(report).not.toHaveBeenCalled();
+        select.mockClear(); capture.mockClear(); scheduleReflow.mockClear(); scope.inputStep.mockClear();
+      }
+      const lastId = session.getNode(sectionId)!.childNodeIds[1]!;
+      last = enter ? first.nextElementSibling! : mergeParse(session.getNode(lastId)!.html);
+      if (!enter) root.append(last);
+      lastRun = last.children[0]!;
+      const removedIds = [lastId, ...last.querySelectorAll("[data-node-id]").map(el => el.dataset.nodeId)];
+      const beforeHistory = session.history().undoSteps;
+      let range = createRange();
+      range.setEnd(lastRun.text ?? lastRun, to);
+      if (label !== "selected text across two paragraphs") {
+        const backward = label !== "Delete at paragraph end";
+        const caret = createRange();
+        if (backward) { caret.setStart(lastRun.text ?? lastRun, 0); caret.setEnd(lastRun.text ?? lastRun, 0); }
+        Object.assign(root, { ownerDocument: scope.frame });
+        range = nativeDeletionRange(root as unknown as HTMLElement, caret as unknown as Range,
+          backward ? "deleteContentBackward" : "deleteContentForward", ignored) as unknown as typeof range;
+      }
+      const merge = domHandler("rich-text.ts", "commitLocalParagraphMerge", scope);
+      expect(merge(range)).toBe(true);
+      expect(report).not.toHaveBeenCalled();
+      expect(refresh).not.toHaveBeenCalled();
+      expect(session.getNode(firstId!)!.text).toBe(expected);
+      expect(first.textContent).toBe(expected);
+      expect(session.getNode(lastId!)).toBeUndefined();
+      for (const id of removedIds) expect(session.getNode(id!)).toBeUndefined();
+      expect(session.history().undoSteps).toBe(beforeHistory + 1);
+      expect(select).toHaveBeenCalledExactlyOnceWith(...caretAt(first as unknown as HTMLElement, from, ignored));
+      expect(scope.savedSelection.anchor.offset).toBe(from);
+      expect(scope.inputStep.mock.calls[0]![0]).toBe(first);
+      expect(capture).toHaveBeenCalledWith(first, expect.any(MergeElement));
+      expect(scheduleReflow).toHaveBeenCalledWith(first, -1);
+      if (enter) expect(session.getNode(firstId!)!.html).toBe(beforeHtml);
+      session.undo();
+      expect(session.getNode(firstId!)!.html).toBe(beforeHtml);
+      expect(session.getNode(lastId!)!.text).toBe(b);
+      session.redo();
+      expect(session.getNode(firstId!)!.text).toBe(expected);
+      expect(session.getNode(lastId!)).toBeUndefined();
+      expect(refresh).not.toHaveBeenCalled();
+    } finally { session.dispose(); }
   });
 });

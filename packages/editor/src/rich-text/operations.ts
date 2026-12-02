@@ -1,4 +1,4 @@
-import { blockSelector, caretAt, inputStep, offsetAt, sourceText } from "./dom.js";
+import { blockSelector, caretAt, offsetAt, sourceText } from "./dom.js";
 import type { IgnoreNode } from "./dom.js";
 /** Shared native DOM operations; the source transaction remains the commit boundary. */
 export function deleteNativeRange(range: Range): void {
@@ -28,13 +28,17 @@ export function nativeDeletionRange(
   kind: string,
   ignored: IgnoreNode,
 ): Range {
-  const frame = root.ownerDocument,
-    step = inputStep(root, range, ignored);
-  if (step.from !== step.to) return range;
+  const frame = root.ownerDocument;
   const blockAt = (node: Node): HTMLElement | null =>
     (node.nodeType === 1 ? (node as Element) : node.parentElement)?.closest<HTMLElement>(
       blockSelector,
     ) ?? null;
+  if (!range.collapsed) {
+    const startBlock = blockAt(range.startContainer), endBlock = blockAt(range.endContainer);
+    const scope = startBlock && startBlock === endBlock ? startBlock : root;
+    if (offsetAt(scope, range.startContainer, range.startOffset, ignored) !==
+      offsetAt(scope, range.endContainer, range.endOffset, ignored)) return range;
+  }
   const block = blockAt(range.startContainer);
   if (!block || block !== blockAt(range.endContainer)) return range;
   const text = sourceText(block, ignored),
