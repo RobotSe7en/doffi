@@ -1617,7 +1617,7 @@ it("composeTable stays scoped, settled keeps pages detached, and printing materi
     tables.files.set("metadata.json", new TextEncoder().encode(JSON.stringify(metadata)));
     const nextCss = '[data-node-id="target"] { table-layout: fixed !important; border-color: #123456; }';
     tables.files.set("styles.css", new TextEncoder().encode(nextCss));
-    const previousColumns = markViewNode(tables.document.createElement("colgroup"));
+    const previousColumns = markViewNode(tables.document.createElement("colgroup") as unknown as Element) as unknown as FakeElement;
     for (const width of [90, 90]) {
       const column = tables.document.createElement("col");
       column.style.width = width + "pt";
