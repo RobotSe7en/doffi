@@ -32,9 +32,9 @@ import type { ParsedHtml } from "./document/html.js";
 import { copyPackage, encode } from "./document/package.js";
 import { buildDocumentState, materializeDocumentFiles, snapshotWithText } from "./document/state.js";
 import type { DocumentState } from "./document/state.js";
-import { baseHtmlStructure, changedTextRuns, replaceTextLeaf } from "./document/text-revision.js";
+import { baseHtmlStructure, changedTextRuns, hasStyleChanges, replaceTextLeaf, setStyleLeaf } from "./document/text-revision.js";
 import { checkLimit, freeze, readLimits } from "./document/validation.js";
-import { clonePlain, samePlainValue } from "./internal/plain.js";
+import { clonePlain, readonlyMap, samePlainValue } from "./internal/plain.js";
 import { compareStates, retainedBytes } from "./session/changes.js";
 import { checkTransactionSize, sessionLimits } from "./session/limits.js";
 import { annotationNodes, mapAnnotations } from "./session/anchors.js";
@@ -89,6 +89,35 @@ const EMPTY_TEXT_EDIT_JOURNAL = Object.freeze({
   replacedTextNodes: new Set<string>(),
   structuralTextNodes: new Set<string>(),
 });
+
+/** Observe the mutable preparation copy, including writes by format adapters. */
+function trackedCopy<T>(source: T): { value: T; changed: () => boolean } {
+  let changed = false;
+  const wrap = (value: unknown): unknown => {
+    if (value === null || typeof value !== "object") return value;
+    const target = value as Record<string, unknown>;
+    for (const key of Object.keys(target)) target[key] = wrap(target[key]);
+    const proxy = new Proxy(target, {
+      set(object, key, next) {
+        const previous = Reflect.get(object, key);
+        const same = previous === next ||
+          (previous !== null && next !== null && typeof previous === "object" && typeof next === "object" &&
+            Array.isArray(previous) === Array.isArray(next) &&
+            Object.keys(previous).length === Object.keys(next).length &&
+            Object.keys(previous).every(name => Object.hasOwn(next, name) && Reflect.get(previous, name) === Reflect.get(next, name)));
+        if (same) return true;
+        changed = true;
+        return Reflect.set(object, key, next);
+      },
+      deleteProperty(object, key) {
+        if (Object.hasOwn(object, key)) changed = true;
+        return Reflect.deleteProperty(object, key);
+      },
+    });
+    return proxy;
+  };
+  return { value: wrap(clonePlain(source)) as T, changed: () => changed };
+}
 
 /** Remove definitions only when their complete source object was deleted. Partial damage fails validation. */
 function updateWordMetadata(
@@ -203,6 +232,7 @@ export function createDocumentSession(
         if (before === after) return true;
         const a = before.snapshot, b = after.snapshot;
         if (before.html !== after.html) {
+          if (hasStyleChanges(before.html, after.html)) return false;
           const runs = changedTextRuns(before.html, after.html);
           if (runs !== undefined) {
             if (runs.length > 0) return false;
@@ -289,9 +319,49 @@ export function createDocumentSession(
     options?: TransactionPrepareOptions,
   ) {
     const [operation] = transaction.operations;
-    if (!resolvedIds && !options && transaction.operations.length === 1 && operation?.op === "replaceText") {
-      const patched = replaceTextLeaf(base, operation);
-      if (patched) return { state: patched.state, diff: compareStates(base, patched.state, patched.textEdits) };
+    if (!resolvedIds && !options && transaction.operations.length === 1 &&
+      (operation?.op === "replaceText" || operation?.op === "setStyle")) {
+      const patched = operation.op === "replaceText" ? replaceTextLeaf(base, operation) : undefined;
+      const overlay = patched?.state ?? (operation.op === "setStyle" ? setStyleLeaf(base, operation) : undefined);
+      if (overlay) {
+        const annotations = clonePlain(base.snapshot.annotations) as Annotation[];
+        mapAnnotations(annotations, base.html, overlay.html,
+          { ...EMPTY_TEXT_EDIT_JOURNAL, textEdits: patched?.textEdits ?? [] }, new Set());
+        const requiresStructuralEdit = annotations.some((annotation, index) => {
+          const before = base.snapshot.annotations[index]!;
+          return (annotation.status === "needs_reanchor" && before.status !== annotation.status) ||
+            (annotation.anchor.kind === "text-set" && before.anchor.kind === "text-set" &&
+              !samePlainValue(annotation.anchor.ranges, before.anchor.ranges));
+        });
+        if (!requiresStructuralEdit) {
+          const next = samePlainValue(annotations, base.snapshot.annotations) ? overlay : {
+            ...overlay,
+            files: new Map(overlay.files).set(base.snapshot.manifest.annotations, encode(JSON.stringify(annotations))),
+            snapshot: snapshotWithText({ ...overlay.snapshot, annotations: freeze(annotations) }, overlay.html),
+          };
+          if (next !== overlay) {
+            let packageBytes = 0;
+            for (const [path, bytes] of next.files) {
+              const size = path === base.snapshot.manifest.entrypoint ? next.textEntry!.byteLength : bytes.byteLength;
+              checkLimit(size, limits.maxFileBytes, "maxFileBytes", path);
+              packageBytes += size;
+            }
+            checkLimit(packageBytes, limits.maxPackageBytes, "maxPackageBytes", "the edited package");
+          }
+          if (operation.op === "setStyle" && next !== base) {
+            const affectedNodeIds: string[] = [];
+            for (let id: string | null = operation.nodeId; id !== null; id = next.html.peekNode(id)!.parentNodeId)
+              affectedNodeIds.push(id);
+            return { state: next, diff: freeze({
+              changes: [{ nodeId: operation.nodeId, kind: "modified" as const }],
+              affectedNodeIds,
+              changedAnnotationIds: [] as string[],
+              mapping: { nodes: readonlyMap(new Map([[operation.nodeId, operation.nodeId]])), textEdits: [] },
+            }) };
+          }
+          return { state: next, diff: compareStates(base, next, patched?.textEdits) };
+        }
+      }
     }
     // Validate every target against the base before applying any operation.
     for (const operation of transaction.operations) {
@@ -305,10 +375,10 @@ export function createDocumentSession(
     let editInstance: DocumentEdit | undefined;
     const getEdit = (): DocumentEdit =>
       (editInstance ??= new DocumentEdit(resources.state, limits, allocate));
-    let annotations: Annotation[] = base.snapshot.annotations.length
-      ? (clonePlain(base.snapshot.annotations) as Annotation[])
-      : [];
-    const parsedMetadata = clonePlain(base.snapshot.metadata) as ContentDocumentMetadata;
+    const annotationCopy = trackedCopy(base.snapshot.annotations as Annotation[]);
+    let annotations = annotationCopy.value;
+    const metadataCopy = trackedCopy(base.snapshot.metadata as ContentDocumentMetadata);
+    const parsedMetadata = metadataCopy.value;
     if ("workbook" in parsedMetadata) invalid("Content operations require Word or PPT metadata.");
     const metadata: ContentDocumentMetadata = parsedMetadata;
     const files = materializeDocumentFiles(resources.state);
@@ -684,7 +754,7 @@ export function createDocumentSession(
         }
       : () =>
           (parsed !== base.html && base.snapshot.html !== parsed.html) ||
-          !samePlainValue(base.snapshot.metadata, metadata) ||
+          (metadataCopy.changed() && !samePlainValue(base.snapshot.metadata, metadata)) ||
           !samePlainValue(base.snapshot.styles, styles.snapshot());
     const workflows = new Map(
       annotations.map((annotation) => [annotation.annotationId, annotation.status]),
@@ -764,8 +834,8 @@ export function createDocumentSession(
       const resolved = new Set(resolvedIds);
       const contentChanged =
         (parsed !== base.html && parsed.html !== base.snapshot.html) ||
-        !samePlainValue(metadata, base.snapshot.metadata) ||
-        !samePlainValue(annotations, base.snapshot.annotations);
+        (metadataCopy.changed() && !samePlainValue(metadata, base.snapshot.metadata)) ||
+        (annotationCopy.changed() && !samePlainValue(annotations, base.snapshot.annotations));
       if (!contentChanged) annotations = parseContract("annotations", base.snapshot.annotations);
       else
         for (const annotation of annotations) {
@@ -773,9 +843,9 @@ export function createDocumentSession(
             annotation.status = "resolved";
         }
     }
-    if (!samePlainValue(metadata, resources.state.snapshot.metadata))
+    if (metadataCopy.changed() && !samePlainValue(metadata, resources.state.snapshot.metadata))
       files.set(base.snapshot.manifest.metadata, encode(JSON.stringify(metadata)));
-    if (!samePlainValue(annotations, resources.state.snapshot.annotations))
+    if (annotationCopy.changed() && !samePlainValue(annotations, resources.state.snapshot.annotations))
       files.set(base.snapshot.manifest.annotations, encode(JSON.stringify(annotations)));
     const preParsed =
       parsed === resources.state.html
