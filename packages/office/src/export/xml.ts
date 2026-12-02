@@ -123,42 +123,58 @@ const propertyOrder: Readonly<Record<string, readonly string[]>> = {
   ],
 };
 
-const propertyRank: Readonly<Record<string, ReadonlyMap<string, number>>> = Object.fromEntries(
-  Object.entries(propertyOrder).map(([kind, names]) => [
-    kind,
-    new Map(names.map((name, index) => [name, index])),
-  ]),
-);
+interface PropertyRank {
+  name: string;
+  rank: number;
+}
+// Index names by length so validation does not need to slice each generated tag.
+const propertyRank: Readonly<Record<string, ReadonlyMap<number, readonly PropertyRank[]>>> =
+  Object.fromEntries(
+    Object.entries(propertyOrder).map(([kind, names]) => {
+      const lengths = new Map<number, PropertyRank[]>();
+      names.forEach((name, rank) => {
+        const entries = lengths.get(name.length) ?? [];
+        entries.push({ name, rank });
+        lengths.set(name.length, entries);
+      });
+      return [kind, lengths];
+    }),
+  );
 
-function extractPropertyName(source: string, tagStart: number, tagEnd: number): string {
+function extractPropertyRank(
+  source: string,
+  tagStart: number,
+  tagEnd: number,
+  ranks: ReadonlyMap<number, readonly PropertyRank[]>,
+): number {
   // Expected: <w:NAME... or <w14:NAME...
+  let start: number;
   if (
     source.charCodeAt(tagStart + 1) === 119 /* w */ &&
     source.charCodeAt(tagStart + 2) === 58 /* : */
   ) {
-    let i = tagStart + 3;
-    while (i < tagEnd) {
-      const code = source.charCodeAt(i);
-      if (code <= 32 || code === 47 /* / */ || code === 62 /* > */) break;
-      i++;
-    }
-    return source.slice(tagStart + 3, i);
-  }
-  if (
+    start = tagStart + 3;
+  } else if (
     source.charCodeAt(tagStart + 1) === 119 /* w */ &&
     source.charCodeAt(tagStart + 2) === 49 /* 1 */ &&
     source.charCodeAt(tagStart + 3) === 52 /* 4 */ &&
     source.charCodeAt(tagStart + 4) === 58 /* : */
   ) {
-    let i = tagStart + 5;
-    while (i < tagEnd) {
-      const code = source.charCodeAt(i);
-      if (code <= 32 || code === 47 /* / */ || code === 62 /* > */) break;
-      i++;
-    }
-    return source.slice(tagStart + 1, i);
+    start = tagStart + 1;
+  } else return -1;
+  let end = start;
+  while (end < tagEnd) {
+    const code = source.charCodeAt(end);
+    if (code <= 32 || code === 47 /* / */) break;
+    end++;
   }
-  return "";
+  const candidates = ranks.get(end - start);
+  if (candidates)
+    for (let i = 0; i < candidates.length; i++) {
+      const entry = candidates[i]!;
+      if (source.startsWith(entry.name, start)) return entry.rank;
+    }
+  return -1;
 }
 
 /** Put generated property children in the schema sequence. Values have already
@@ -166,7 +182,9 @@ function extractPropertyName(source: string, tagStart: number, tagEnd: number): 
 export function orderedProperties(kind: string, source: string): string {
   const ranks = propertyRank[kind];
   if (!ranks || !source) return source;
-  const fragments: { xml: string; rank: number }[] = [];
+  let fragments: { xml: string; rank: number }[] | undefined;
+  let firstStart = 0;
+  let firstEnd = 0;
   let depth = 0;
   let start = 0;
   let rank = -1;
@@ -178,28 +196,42 @@ export function orderedProperties(kind: string, source: string): string {
     const open = source.indexOf("<", pos);
     if (open === -1) break;
     const close = source.indexOf(">", open + 1);
-    if (close === -1) break;
+    if (close === -1)
+      throw new DocumentError(
+        "ExportFailed",
+        "Generated native properties violate their supported sequence.",
+      );
     pos = close + 1;
     const isClosing = source.charCodeAt(open + 1) === 47; /* / */
     const isSelfClosing = !isClosing && source.charCodeAt(close - 1) === 47; /* / */
     if (depth === 0) {
       start = open;
-      const name = isClosing ? "" : extractPropertyName(source, open, close);
-      const found = ranks.get(name);
-      if (found === undefined) {
+      rank = isClosing ? -1 : extractPropertyRank(source, open, close, ranks);
+      if (rank === -1) {
         throw new DocumentError(
           "ExportFailed",
           "Generated native properties violate their supported sequence.",
         );
       }
-      rank = found;
     }
-    if (isClosing) depth--;
-    else if (!isSelfClosing) depth++;
+    if (isClosing) {
+      if (depth === 1 && extractPropertyRank(source, open + 1, close, ranks) !== rank)
+        throw new DocumentError(
+          "ExportFailed",
+          "Generated native properties violate their supported sequence.",
+        );
+      depth--;
+    } else if (!isSelfClosing) depth++;
     if (depth === 0) {
       if (rank < prevRank) sorted = false;
+      if (prevRank === -1) {
+        firstStart = start;
+        firstEnd = pos;
+      } else {
+        fragments ??= [{ xml: source.slice(firstStart, firstEnd), rank: prevRank }];
+        fragments.push({ xml: source.slice(start, pos), rank });
+      }
       prevRank = rank;
-      fragments.push({ xml: source.slice(start, pos), rank });
     }
   }
   if (depth !== 0) {
@@ -208,7 +240,7 @@ export function orderedProperties(kind: string, source: string): string {
       "Generated native properties violate their supported sequence.",
     );
   }
-  if (sorted) return source;
+  if (sorted || !fragments) return source;
   fragments.sort((left, right) => left.rank - right.rank);
   let out = "";
   for (let i = 0; i < fragments.length; i++) out += fragments[i]!.xml;
