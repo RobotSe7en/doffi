@@ -213,7 +213,7 @@ export function replaceTextLeaf(
   // Ambiguous serialized positions require the ordinary structural editor.
   if (htmlStart < 0 || !previousRun && baseHtml.indexOf(original.html, htmlStart + original.html.length) >= 0) return;
   const files = state.files, bytes = encode(nodeHtml), sharedBytes = files.get(manifest.entrypoint)!.byteLength;
-  const byteLength = (state.textEntry?.byteLength ?? sharedBytes) + bytes.length -
+  const byteLength = (state.textEntry?.byteLength ?? state.htmlDelta?.byteLength ?? sharedBytes) + bytes.length -
     (previousRun?.styleOnly ? encode(active.html).byteLength : previousRun?.bytes.byteLength ?? encode(original.html).byteLength);
   checkLimit(byteLength, state.limits.maxFileBytes, "maxFileBytes", "edited HTML");
   let size = 0;
@@ -301,7 +301,7 @@ export function setStyleLeaf(
   const htmlStart = prior?.htmlStart ?? baseHtml.indexOf(original.html);
   if (htmlStart < 0 || !prior && baseHtml.indexOf(original.html, htmlStart + original.html.length) >= 0) return;
   const bytes = encode(patchHtml), sharedBytes = state.files.get(state.snapshot.manifest.entrypoint)!.byteLength;
-  const byteLength = (state.textEntry?.byteLength ?? sharedBytes) + bytes.byteLength -
+  const byteLength = (state.textEntry?.byteLength ?? state.htmlDelta?.byteLength ?? sharedBytes) + bytes.byteLength -
     encode(opening(active.attributes)).byteLength;
   checkLimit(byteLength, state.limits.maxFileBytes, "maxFileBytes", "edited HTML");
   let packageBytes = 0;
