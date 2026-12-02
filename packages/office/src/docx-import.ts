@@ -105,25 +105,24 @@ function htmlBytes(value: string): number {
   }
   return bytes;
 }
-const serialize = (node: Html): string => {
-  const attributes = Object.entries(node.attrs)
-    .map(([name, value]) => " " + name + '="' + escapeHtml(value) + '"')
-    .join("");
-  return (
-    "<" +
-    node.tag +
-    attributes +
-    ">" +
-    (["img", "br"].includes(node.tag)
-      ? ""
-      : node.children
-          .map((item) => (typeof item === "string" ? escapeHtml(item) : serialize(item)))
-          .join("") +
-        "</" +
-        node.tag +
-        ">")
-  );
-};
+function serializeInto(node: Html, out: string[]): void {
+  out.push("<", node.tag);
+  for (const name in node.attrs)
+    if (Object.prototype.hasOwnProperty.call(node.attrs, name))
+      out.push(" ", name, '="', escapeHtml(node.attrs[name]!), '"');
+  out.push(">");
+  if (node.tag === "img" || node.tag === "br") return;
+  for (const item of node.children) {
+    if (typeof item === "string") out.push(escapeHtml(item));
+    else serializeInto(item, out);
+  }
+  out.push("</", node.tag, ">");
+}
+function serialize(node: Html): string {
+  const out: string[] = [];
+  serializeInto(node, out);
+  return out.join("");
+}
 function styleAttr(css: Css): Record<string, string> {
   const value = declarations(css);
   return value ? { style: value } : {};
