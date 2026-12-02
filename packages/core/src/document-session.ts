@@ -32,6 +32,7 @@ import type { ParsedHtml } from "./document/html.js";
 import { copyPackage, encode } from "./document/package.js";
 import { buildDocumentState, materializeDocumentFiles, snapshotWithText } from "./document/state.js";
 import type { DocumentState } from "./document/state.js";
+import { applyByteDelta, computeByteDelta } from "./document/history-delta.js";
 import { baseHtmlStructure, changedTextRuns, hasStyleChanges, replaceTextLeaf, setStyleLeaf } from "./document/text-revision.js";
 import { checkLimit, freeze, readLimits } from "./document/validation.js";
 import { clonePlain, readonlyMap, samePlainValue } from "./internal/plain.js";
@@ -152,7 +153,9 @@ function rebase(
     files.set(manifest.annotations, encode(JSON.stringify(annotations, null, 2) + "\n"));
   let total = 0;
   for (const [path, bytes] of files) {
-    const size = path === manifest.entrypoint ? state.textEntry?.byteLength ?? bytes.byteLength : bytes.byteLength;
+    const size = path === manifest.entrypoint
+      ? state.textEntry?.byteLength ?? state.htmlDelta?.byteLength ?? bytes.byteLength
+      : bytes.byteLength;
     checkLimit(size, limits.maxFileBytes, "maxFileBytes", `normalized ${path}`);
     total += size;
   }
@@ -191,12 +194,25 @@ export function createDocumentSession(
     )
       ? existing
       : buildDocumentState(copyPackage(document.serialize(), limits), limits);
+  function compactHistory(source: DocumentState, keyframe: DocumentState): DocumentState {
+    const entrypoint = source.snapshot.manifest.entrypoint;
+    const keyframeBytes = keyframe.files.get(entrypoint)!;
+    if (source.textEntry || source.htmlDelta?.base === keyframeBytes) return source;
+    const sourceBytes = source.htmlDelta
+      ? applyByteDelta(source.htmlDelta)
+      : source.files.get(entrypoint)!;
+    if (sourceBytes === keyframeBytes) return source;
+    const delta = computeByteDelta(keyframeBytes, sourceBytes);
+    if (!delta) return source;
+    return { ...source, files: new Map(source.files).set(entrypoint, delta.base), htmlDelta: delta };
+  }
   const boundary = createSessionLifecycle(
     initial,
     {
       model: contentModel,
       prepare: prepareContent,
       rebase: (source, revision) => rebase(source, revision, limits),
+      ...(document.kind === "document" ? { compactHistory } : {}),
       compare: (before, after, mapping) =>
         compareStates(before, after, mapping?.textEdits, mapping?.textTransfers),
       same: (before, after) => {
@@ -225,13 +241,15 @@ export function createDocumentSession(
     options,
   );
   const { state, execute, prepareTransaction } = boundary;
-  const WARM_HISTORY_TREES = 24;
+  const WARM_HISTORY_TREES = document.kind === "document" ? 1 : 24;
   const warmTrees = new Set<ParsedHtml>([baseHtmlStructure(initial.html)]);
   boundary.lifecycle.subscribe((event) => {
     if (event.type !== "documentChanged") return;
     const currentBase = baseHtmlStructure(state().html);
     warmTrees.delete(currentBase);
     warmTrees.add(currentBase);
+    // Parked trees can be shared with active text/style overlays. Release them
+    // after publication, keeping only the active structure warm.
     while (warmTrees.size > WARM_HISTORY_TREES) {
       const evicted = warmTrees.values().next().value;
       if (!evicted) break;
@@ -342,7 +360,10 @@ export function createDocumentSession(
         invalid("An operation targets a node outside the base snapshot.");
       if (isPresentationOperation(operation)) validatePresentationTargets(base, operation);
     }
-    const resources = stageResources(base, options, limits);
+    const resourceBase = base.htmlDelta && options?.assets?.length
+      ? { ...base, files: materializeDocumentFiles(base), htmlDelta: undefined }
+      : base;
+    const resources = stageResources(resourceBase, options, limits);
     let editInstance: DocumentEdit | undefined;
     const getEdit = (): DocumentEdit =>
       (editInstance ??= new DocumentEdit(resources.state, limits, allocate));

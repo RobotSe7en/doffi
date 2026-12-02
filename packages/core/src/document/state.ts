@@ -12,13 +12,16 @@ import { readManifest } from "./manifest.js";
 import { encode, readJson, readText } from "./package.js";
 import { sameBytes } from "../internal/plain.js";
 import { checkLimit, freeze, invalid, unsupported } from "./validation.js";
+import { applyByteDelta } from "./history-delta.js";
+import type { EntrypointByteDelta } from "./history-delta.js";
 
 /** Private bytes are never exposed; unchanged assets may be shared across states. */
 export interface DocumentState {
   readonly limits: DocumentReadLimits;
-  /** Text/style revisions keep the shared original entrypoint in these buffers. */
+  /** Overlays and history deltas keep their shared keyframe entrypoint here. */
   readonly files: DocumentPackage;
   readonly textEntry?: { readonly byteLength: number; readonly patches: readonly Uint8Array[] };
+  readonly htmlDelta?: EntrypointByteDelta | undefined;
   readonly snapshot: ContentDocumentSnapshot;
   readonly html: ReturnType<typeof parseHtml>;
   readonly stylesheetNodes: ReadonlyMap<string, number>;
@@ -29,6 +32,7 @@ export interface DocumentState {
 export function materializeDocumentFiles(state: DocumentState): Map<string, Uint8Array> {
   const files = new Map(state.files);
   if (state.textEntry) files.set(state.snapshot.manifest.entrypoint, encode(state.snapshot.html));
+  else if (state.htmlDelta) files.set(state.snapshot.manifest.entrypoint, applyByteDelta(state.htmlDelta));
   return files;
 }
 
