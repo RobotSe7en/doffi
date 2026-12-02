@@ -562,7 +562,7 @@ describe("virtualized Word page navigation", () => {
     const querySelector = vi.fn((selector: string) => selector.startsWith(".sdk-paper") ? paper : anchorEl);
     const frame = { contentDocument: { querySelector }, getBoundingClientRect: () => ({ top: -120 }) };
     const pages = Array.from({ length: 600 }, (_, i) => ({ pageId: `page-${i + 1}`, rect: { y: i * 860 } }));
-    const report = { layout: "pages", pages } as Parameters<typeof scrollToWordPage>[2];
+    const report = { layout: "pages", pages } as unknown as Parameters<typeof scrollToWordPage>[2];
     scrollToWordPage(stage as HTMLElement, frame as unknown as HTMLIFrameElement, report, index!, zoom!);
     expect(stage.scrollTop).toBe(250 - 120 + 500 * zoom! - 100 - 2 - 12);
     expect(querySelector).toHaveBeenCalledExactlyOnceWith(`.sdk-paper[data-page-id="page-${index}"]`);
@@ -755,6 +755,8 @@ describe("local formatting and editor budgets", () => {
 });
 
 describe("daily editing avoids document-wide work", () => {
+  type OperationMock = (tx: { operations: { op: string; nodeId: string; properties?: Record<string, string> }[] }) => object;
+
   test.each(["deleteContentBackward", "deleteContentForward"])("%s on a collapsed caret never visits sibling blocks", kind => {
     const text = { nodeType: 3, textContent: "abc", nextSibling: null, parentElement: undefined as unknown };
     const block = { nodeType: 1, localName: "p", firstChild: text, hasAttribute: () => false, closest: () => block };
@@ -773,7 +775,7 @@ describe("daily editing avoids document-wide work", () => {
     let range = before;
     const selected = { collapsed: false, startContainer: { nodeType: 1 } }, nodes = [{ dataset: { nodeId: "p2" } }, { dataset: { nodeId: "p3" } }];
     const root = { focus: vi.fn(() => { range = { collapsed: true }; }), querySelectorAll: vi.fn(() => nodes) };
-    const restoreBookmark = vi.fn(() => { range = selected; }), prepare = vi.fn(() => ({})), commit = vi.fn();
+    const restoreBookmark = vi.fn(() => { range = selected; }), prepare = vi.fn<OperationMock>(() => ({})), commit = vi.fn();
     const align = domHandler("rich-text.ts", "align", {
       root, composing: false, clearLivePreviewIfActive: vi.fn(), ensureBodyEditable: vi.fn(), selectedRange: () => range,
       savedSelection: selectedBookmark, isNonCollapsedBookmark, restoreBookmark, projection: { ignored: () => false },
@@ -791,7 +793,7 @@ describe("daily editing avoids document-wide work", () => {
   test("collapsed alignment resolves only its containing block", () => {
     const block = { dataset: { nodeId: "p8044" } }, closest = vi.fn(() => block);
     const range = { collapsed: true, startContainer: { nodeType: 3, parentElement: { closest } } };
-    const root = { focus: vi.fn(), querySelectorAll: vi.fn(() => { throw new Error("Scanned 8,044 blocks"); }) }, prepare = vi.fn(() => ({}));
+    const root = { focus: vi.fn(), querySelectorAll: vi.fn(() => { throw new Error("Scanned 8,044 blocks"); }) }, prepare = vi.fn<OperationMock>(() => ({}));
     const align = domHandler("rich-text.ts", "align", {
       root, composing: false, clearLivePreviewIfActive: vi.fn(), ensureBodyEditable: vi.fn(), selectedRange: () => range,
       savedSelection: collapsedBookmark, isNonCollapsedBookmark, projection: { ignored: () => false }, blockSelector,
@@ -800,7 +802,7 @@ describe("daily editing avoids document-wide work", () => {
     align("right");
     expect(closest).toHaveBeenCalledExactlyOnceWith(blockSelector);
     expect(root.querySelectorAll).not.toHaveBeenCalled();
-    expect(prepare.mock.calls[0]![0].operations[0].nodeId).toBe("p8044");
+    expect(prepare.mock.calls[0]![0].operations[0]!.nodeId).toBe("p8044");
   });
 
   test("paragraph commands share selection restoration and honor focus=false", () => {

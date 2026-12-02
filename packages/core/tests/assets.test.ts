@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
+import { DEFAULT_DOCUMENT_READ_LIMITS } from "../src/index.js";
 import {
   collectDocumentAssets,
   createAssetDescriptor,
@@ -209,7 +210,7 @@ describe("host-authorized resource collection", () => {
     await expect(
       collectDocumentAssets(input, {
         async readAsset() {
-          return new Uint8Array(9 * 1024 * 1024);
+          return new Uint8Array(DEFAULT_DOCUMENT_READ_LIMITS.maxFileBytes + 1);
         },
       }),
     ).rejects.toSatisfy(error("ResourceLimitExceeded"));
