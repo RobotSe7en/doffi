@@ -241,19 +241,35 @@ export function createDocumentSession(
     options,
   );
   const { state, execute, prepareTransaction } = boundary;
-  const WARM_HISTORY_TREES = document.kind === "document" ? 1 : 24;
-  const warmTrees = new Set<ParsedHtml>([baseHtmlStructure(initial.html)]);
+  const WARM_HISTORY_TREES = 24;
+  const WARM_HISTORY_HTML_BUDGET = 4 * 1024 * 1024;
+  const initialBase = baseHtmlStructure(initial.html);
+  const warmTrees = new Map<ParsedHtml, number>([[initialBase, initialBase.html.length]]);
+  let warmHtmlChars = initialBase.html.length;
   boundary.lifecycle.subscribe((event) => {
     if (event.type !== "documentChanged") return;
     const currentBase = baseHtmlStructure(state().html);
-    warmTrees.delete(currentBase);
-    warmTrees.add(currentBase);
-    // Parked trees can be shared with active text/style overlays. Release them
-    // after publication, keeping only the active structure warm.
-    while (warmTrees.size > WARM_HISTORY_TREES) {
-      const evicted = warmTrees.values().next().value;
-      if (!evicted) break;
+    const existingLength = warmTrees.get(currentBase);
+    if (existingLength !== undefined) {
+      warmTrees.delete(currentBase);
+      warmTrees.set(currentBase, existingLength);
+    } else {
+      const length = currentBase.html.length;
+      warmTrees.set(currentBase, length);
+      warmHtmlChars += length;
+    }
+    // Keep up to 24 trees warm for small documents while capping AST retention
+    // by total HTML size so large documents release parked trees early.
+    while (
+      warmTrees.size > 1 &&
+      (warmTrees.size > WARM_HISTORY_TREES ||
+        (document.kind === "document" && warmHtmlChars > WARM_HISTORY_HTML_BUDGET))
+    ) {
+      const nextEvicted = warmTrees.entries().next().value;
+      if (!nextEvicted) break;
+      const [evicted, evictedLength] = nextEvicted;
       warmTrees.delete(evicted);
+      warmHtmlChars -= evictedLength;
       evicted.releaseTree?.();
     }
   });
@@ -959,15 +975,18 @@ export function createDocumentSession(
     clearHistory: () => {
       boundary.lifecycle.clearHistory();
       const activeBase = baseHtmlStructure(state().html);
-      for (const tree of warmTrees) {
+      for (const tree of warmTrees.keys()) {
         if (tree !== activeBase) tree.releaseTree?.();
       }
       warmTrees.clear();
-      warmTrees.add(activeBase);
+      const length = activeBase.html.length;
+      warmTrees.set(activeBase, length);
+      warmHtmlChars = length;
     },
     dispose: () => {
       boundary.lifecycle.dispose();
       warmTrees.clear();
+      warmHtmlChars = 0;
     },
     buildInteractionRequest: buildRequest,
     prepareProposal: prepareProposalRequest,

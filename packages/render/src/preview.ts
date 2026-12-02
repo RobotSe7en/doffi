@@ -863,8 +863,8 @@ export function mountPreview(
           setHostedFonts(await loadWordWebFonts(frame, options.wordWebFonts, collectDocumentFontNames(model.snapshot())));
         if (!disposed) {
           loaded = true;
-          frame.defaultView!.addEventListener("scroll", scheduleViewportSync, { passive: true });
-          frame.defaultView!.addEventListener("resize", scheduleViewportSync);
+          frame.defaultView?.addEventListener?.("scroll", scheduleViewportSync, { passive: true });
+          frame.defaultView?.addEventListener?.("resize", scheduleViewportSync);
           iframe.contentDocument!.addEventListener(
             "compositionstart",
             () => {
@@ -889,8 +889,8 @@ export function mountPreview(
       .catch(rejectReady);
   };
   // Capture host scroll containers as well as internal iframe scrolling.
-  hostDocument.addEventListener("scroll", scheduleViewportSync, true);
-  hostDocument.defaultView!.addEventListener("resize", scheduleViewportSync);
+  hostDocument.addEventListener?.("scroll", scheduleViewportSync, true);
+  hostDocument.defaultView?.addEventListener?.("resize", scheduleViewportSync);
   iframe.addEventListener("load", load, { once: true });
   iframe.srcdoc = "<!doctype html>" + prepared.document.documentElement.outerHTML;
   container.append(iframe);
@@ -1070,8 +1070,8 @@ export function mountPreview(
       projection = undefined;
       if (scheduled !== undefined) hostDocument.defaultView!.cancelAnimationFrame(scheduled);
       if (viewportScheduled !== undefined) hostDocument.defaultView!.cancelAnimationFrame(viewportScheduled);
-      hostDocument.removeEventListener("scroll", scheduleViewportSync, true);
-      hostDocument.defaultView!.removeEventListener("resize", scheduleViewportSync);
+      hostDocument.removeEventListener?.("scroll", scheduleViewportSync, true);
+      hostDocument.defaultView?.removeEventListener?.("resize", scheduleViewportSync);
       iframe.contentWindow?.removeEventListener("scroll", scheduleViewportSync);
       iframe.contentWindow?.removeEventListener("resize", scheduleViewportSync);
       iframe.removeEventListener("load", load);

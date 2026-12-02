@@ -299,8 +299,13 @@ test("assets still consume the history budget and staged assets work after resto
   session.dispose(); bounded.dispose();
 });
 
-test("parking structural states releases old trees while the active structure stays warm", () => {
-  const session = createDocumentSession(openDocument(fixture(), { kind: "document" }));
+test("parking large structural states releases old trees beyond budget while the active structure stays warm", () => {
+  const session = createDocumentSession(
+    openDocument(
+      fixture(`<p data-node-id="p">Alpha</p><p data-node-id="q">Other</p><p data-node-id="padding">${"x".repeat(2_150_000)}</p>`),
+      { kind: "document" },
+    ),
+  );
   const initial = contentSource(session)!, release = vi.spyOn(initial.html as { releaseTree: () => void }, "releaseTree");
   session.commit(insert(session, "First"));
   expect(release).toHaveBeenCalledOnce();

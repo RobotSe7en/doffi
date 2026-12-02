@@ -147,6 +147,8 @@ vi.mock("../src/pagination.js", () => ({
     storyDiagnostics: () => [],
     contentBottom: () => 0,
     nodePages: () => ({}),
+    materializeAll() {},
+    syncViewport() {},
     diagnostics: [],
     dispose() {},
   }),
