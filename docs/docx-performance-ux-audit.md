@@ -364,3 +364,52 @@
 | **7** | Playground Vite 转换中间件与请求未配置 600 页级别渲染限额，导致 PNG/PDF 导出沿用默认 `maxNodes: 50_000 / maxPages: 256` 而失败 | `fix-playground-conversion-limits` |
 
 > 下一步：提交当前报告检查点后，立即执行 Wave 8 并行修复、Headless Chrome 耗时复验、以及基于 `stress-600p.docx` 的 **Pass 2 高频日常编辑全场景真机浏览器验证**（覆盖连续中英文/IME 键入、10× 退格、普通/列表段落 `Enter -> Backspace` 合并、跨多段选区删除/覆盖替换、复制/剪切/多行粘贴、5× `Undo/Redo`、`Shift+Enter`、多段对齐与标题切换、列表 `Enter`/`Tab`/`Shift+Tab`/空行退出、表格 `3×3` 全套增删行列/合并拆分/拖拽列宽行高/删除恢复、查找替换、第 300/600 深页直接编辑及全部 4 项原报错项复验）。
+
+---
+
+## 12. Wave 8 实施、复验结果与架构演进衔接（`d40b3a2`）
+
+Wave 8 通过 Codex orchestrator 并行实施了第 11 节规划的 4 个任务，并在回归检查后补齐了共享表类保护与测试严格类型标注。
+
+### 12.1 已合入提交与 Codex 线程
+
+| 任务 / 提交 | Merge Commit | 核心改动范围 | Codex `thread_id` |
+| --- | --- | --- | --- |
+| `fix-core-perf-and-table-css` (`20261202-211133-doffi`) | `175047f` | 收窄 `wordTableStyleTargets`（修订审阅仅定位含变更修订的祖先表，新建非默认样式不重刷既有表）、单表内按 `canonical(properties)` 去重生成 `wt-<id>-<slot>`、`ParsedHtml.cloneTreeWithIndex()` 消除 `DocumentEdit` 二次 73k 树遍历、热历史 AST 下限抬高至 `MIN_WARM_HISTORY_TREES = 4` | [`01a236e1-c159-7161-85ab-b98740df8597`](codex://threads/01a236e1-c159-7161-85ab-b98740df8597) |
+| `fix-render-toc-pagination-and-sync-styles` | `640c090` | `flow.ts` `atomicInlineAncestor()` 放行单栏块级 `.sdk-field-display`（避免多栏 `INDEX` 外的大型域被整体视为不可拆分）；`preview.ts` `composeParagraph()` 在样式变更时同步 `<style data-sdk-source-styles>` | [`01a236e1-c159-71a1-b36a-4cd69ba6fefd`](codex://threads/01a236e1-c159-71a1-b36a-4cd69ba6fefd) |
+| `fix-editor-local-reconcile-and-fast-ops` | `695ed7d` | 修复 `tryLocalTableUpdate` 在 `.sdk-flow`/`.sdk-section-box`/`.sdk-auxiliary` 分页 DOM 下的 `LOCAL_FAIL_15`、放宽 `wt-*` 单类增量匹配、支持 `p <-> h1..h6` 与 `.wr-*`/`.word-user-*` 局部协调；`rich-text.ts` 为纯元数据或正文外辅属故事提交增加零 `refresh()` 快路径 | [`01a236e1-c159-7cc1-b4f5-6ecf1f57ce96`](codex://threads/01a236e1-c159-7cc1-b4f5-6ecf1f57ce96) |
+| `fix-playground-conversion-limits` | `eb5320f` | Playground Vite 开发转换中间件与 `downloadRendered()` 对 `/__doffi/convert` 显式配置 600 页预算（`maxNodes: 300_000`、`maxPages: 1024`、`maxPrintNodes: 1_500_000`、`timeoutMs: 120_000`、`maxMessageBytes/maxOutputBytes: 64 MiB`） | [`01a236e1-c159-7481-b906-4da9588bf29e`](codex://threads/01a236e1-c159-7481-b906-4da9588bf29e) |
+| 回归补修 | `d40b3a2` | 修复 [word-table-styles.ts](file:///Users/danny/work/llm/doffi/packages/core/src/session/word-table-styles.ts) 仅在文档没有任何表仍引用旧 `wt-*`（如导入共享 `wt-c*`）时才清零声明；修复 [word-table-prepare-perf.test.ts](file:///Users/danny/work/llm/doffi/packages/core/tests/word-table-prepare-perf.test.ts) 与 [local-reconcile.test.ts](file:///Users/danny/work/llm/doffi/packages/editor/tests/local-reconcile.test.ts) 在 `exactOptionalPropertyTypes` 下的严格 TS 标注 | — |
+
+### 12.2 构建与自动化回归检查（`d40b3a2`）
+
+- `pnpm build:packages`、`npx tsc --noEmit -p apps/playground/tsconfig.json`、`npx tsc --noEmit -p tsconfig.tools.json`、`pnpm check:boundaries`、`git diff --check`：全部通过。
+- 6 个核心回归测试文件共 **204 / 204 用例通过**（耗时 `3.49s`）：
+  - `packages/office/tests/docx-phase1-optimizations.test.ts`（14）、`packages/office/tests/docx-table-styles.test.ts`（26）、`packages/core/tests/word-table-prepare-perf.test.ts`（21）、`packages/core/tests/document-session.test.ts`（33）、`packages/render/tests/render-perf-optimizations.test.ts`（46）、`packages/editor/tests/local-reconcile.test.ts`（64）。
+
+### 12.3 `stress-600p.docx`（614 页）Wave 8 前后实测对比
+
+在 Chrome Headless（`1440×900`，Playground `http://127.0.0.1:5179/`）与 Node 环境下对同一份 `stress-600p.docx` 复测结果如下：
+
+| 验证项 | Wave 8 前（Pass 1 / `e6f5275`） | Wave 8 后（`d40b3a2`） | 变化 / 结论 |
+| --- | --- | --- | --- |
+| **冷开 (`coldOpen`)** | `10,719 ～ 11,085 ms`（Headless CDP） | **`10,553 ms`**（`frameCount: 1`、`papers: 9`、`tables: 134`、`alert: null`） | 基本持平（全量 614 页首屏同步排版下限） |
+| **连续键入 `Hello` / `Enter` / `Backspace` 合并** | `Hello` `585 ms`；`Enter+BS` `1,191 ms` | `Hello` **`599 ms`**；`Enter` **`586 ms`**；`BS 合并` **`488 ms`** | 保持稳定（主要受 Core 全树克隆底噪约束） |
+| **重排后撤销 (`Meta+Z`)** | `449 ms`（未重排前）～ `4.0 s` | **`2,265 ms`** | **仍偏慢**（前次布局变化触发延迟整篇重排开销） |
+| **插入 `3×3` 表格** | `14,109 ～ 15,968 ms` | **`550 ms`**（表格数 `134 → 135`） | **25x ～ 29x 提速**（命中局部表格协调） |
+| **拖拽调整列宽 (`+40px`)** | `9,920 ～ 16,172 ms` | **`347 ms`**（`201 → 241 px`） | **28x ～ 46x 提速** |
+| **拖拽调整行高 (`+24px`)** | `16,865 ms` | **`440 ms`**（`38 → 62 px`） | **38x 提速** |
+| **应用段落样式 `标题 2`** | `20,828 ms` | **`712 ms`**（`P → H2`） | **29x 提速** |
+| **开关修订模式 (`trackChanges`)** | `28,761 ms` | **`273 ms`** | **105x 提速** |
+| **接受所有修订（220 条）** | 报错 `maxCssNodes (100003 > 100000)` | **零报错通过**（`remainingRevisions: 0`、`stylesheetCssNodes: 527`；Chrome **`12,773 ms`**，Node **`17,312 ms`**） | **CSS 节点爆炸根治**，批量遍历耗时仍待结构优化 |
+| **导出 PNG（第 0 页 `/__doffi/convert`）** | 报错 `Word text run projection exceeds the render node budget.` | **HTTP 200 / `ok: true` / `13,708 ms`**（`image/png`、`357,152` base64 字符、`614` 页） | **节点预算报错根治**（整本 614 页 PDF 共用同限额配置，本轮未单独执行全本 PDF 转换） |
+| **插入目录（662 个标题）** | 阻塞约 120s 后报 `render page budget` | **>120,075 ms 超时**（未再报页预算错，但主线程仍在单段大量行内文本布局循环内阻塞） | **仍阻塞**（需在架构改造中行级块化） |
+
+### 12.4 遗留结构性问题与架构演进衔接
+
+Wave 8 已验证局部修补能够消除 600 页场景下的具体 Bug 与核心表格/标题/修订开关回归，但同时也暴露出必须由架构升级解决的剩余瓶颈：
+1. 未进局部白名单的块级功能（列表、图片、形状、文本框、图表、脚注、分页符等）与高度变化后的 `preview.reflow()` 仍退化为全文档扫描（导致 `Undo 2.26s` 及未入白名单操作十几秒卡顿）；
+2. 662 项目录在单一 `white-space: pre-wrap` 的 `.sdk-field-display` 内由 `flow.ts` 逐行二分回溯，需转为扁平行块并搭配早停分页；
+3. Core 结构事务每步仍克隆整棵 73k 节点 parse5 树、`reviewWordRevisions` 批量耗时 `12.7～17.3s`，且冷开/切编辑态仍受 614 页同步全量排版与双 Iframe 重建限制。
+
+完整的三阶段架构改造详细设计（里程碑 **A → C → B** 及其接口草案、文件边界、Parallel 任务拆分与 600 页验收矩阵）见 [docx-large-document-architecture.md](docx-large-document-architecture.md)。
