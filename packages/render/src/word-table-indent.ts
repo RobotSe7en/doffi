@@ -4,12 +4,12 @@ import { wordTablePropertyResolver } from "./word-table-properties.js";
 
 /** Pre-2013 Word measures native table indentation at the leading cell text.
  * Keep the native value in source; project it to the physical CSS border edge. */
-export function composeWordTableIndent(document: Document, model: ContentDocumentModel): void {
+export function composeWordTableIndent(document: Document, model: ContentDocumentModel, scope?: HTMLTableElement): void {
   const snapshot = model.snapshot(), word = snapshot.metadata.word;
   if (!word || (word.compatibilityMode ?? 12) >= 15) return;
   const view = document.defaultView!;
   const resolve = wordTablePropertyResolver(model);
-  for (const table of document.querySelectorAll<HTMLTableElement>("table[data-node-id]")) {
+  for (const table of scope ? [scope] : document.querySelectorAll<HTMLTableElement>("table[data-node-id]")) {
     // This is a table's native semantic, never an inherited instruction for
     // nested tables which may still own ordinary physical CSS margins.
     const source = resolve(table);

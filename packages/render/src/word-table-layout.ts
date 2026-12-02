@@ -8,13 +8,14 @@ export function composeWordTableLayout(
   document: Document,
   limits: Readonly<RenderLimits>,
   model: ContentDocumentModel,
+  scope?: HTMLTableElement,
 ): void {
   const view = document.defaultView!;
   const word = model.snapshot().metadata.word;
-  const exactHeights = composeWordRowHeights(document, model);
+  const exactHeights = composeWordRowHeights(document, model, scope);
   const tables = new Map(word?.tables.map((table) => [table.nodeId, table] as const));
-  let count = document.querySelectorAll("*").length;
-  for (const gap of document.querySelectorAll<HTMLElement>("[data-word-grid-gap]")) {
+  let count = scope ? Math.min(scope.querySelectorAll("*").length, limits.maxNodes) : document.querySelectorAll("*").length;
+  for (const gap of (scope ?? document).querySelectorAll<HTMLElement>("[data-word-grid-gap]")) {
     const info = tables.get(gap.closest<HTMLTableElement>("table")?.dataset.nodeId ?? ""),
       span = Number(gap.getAttribute("colspan") ?? 1);
     if (info) {
@@ -38,7 +39,7 @@ export function composeWordTableLayout(
       gap.style.setProperty(name, value, "important");
     }
   }
-  for (const table of document.querySelectorAll<HTMLTableElement>("table")) {
+  for (const table of scope ? [scope] : document.querySelectorAll<HTMLTableElement>("table")) {
     const tableInfo = tables.get(table.dataset.nodeId ?? "");
     const tableCss = view.getComputedStyle(table);
     if (
