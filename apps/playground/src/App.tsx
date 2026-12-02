@@ -38,6 +38,7 @@ import {
 } from "./office-export.js";
 import { workbookTextCommandProperties } from "./workbook-text-command.js";
 import { wordWebFonts } from "./word-web-fonts.js";
+import { adaptWordSampleProposal } from "./word-proposal.js";
 import { docxDiagnosticsEnabled, docxDiagnosticsNotice, reportDocx, retainDocx } from "./docx-diagnostics.js";
 import { downloadBytes } from "./download.js";
 import { Icon } from "./icons.js";
@@ -856,13 +857,7 @@ export function App() {
         const proposal = await sampleProposal();
         if (current !== generation.current || workbenchRef.current !== view) return;
         const request = view.request() ?? view.buildRequest();
-        view.loadProposal(request, {
-          ...proposal,
-          requestId: request.requestId,
-          documentId: request.documentId,
-          baseRevision: request.baseRevision,
-          annotationIds: request.annotations.map((annotation) => annotation.annotationId),
-        });
+        view.loadProposal(request, adaptWordSampleProposal(proposal, request));
       }
     } catch (reason) {
       if (current === generation.current)

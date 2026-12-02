@@ -37,10 +37,27 @@ function playgroundNodeWebFonts(): readonly NodeWebFont[] {
   return fonts;
 }
 
+export function resolveLocalBrowserOptions(): { browserExecutable: string } | { browserCacheDirectory: string } {
+  if (process.env.DOFFI_CHROMIUM_EXECUTABLE)
+    return { browserExecutable: process.env.DOFFI_CHROMIUM_EXECUTABLE };
+  const playwrightDir = fileURLToPath(new URL("../../.playwright/", import.meta.url));
+  if (existsSync(playwrightDir) && readdirSync(playwrightDir, { withFileTypes: true })
+    .some((entry) => entry.name !== ".links" && entry.isDirectory()))
+    return { browserCacheDirectory: playwrightDir };
+  const browserExecutable = [
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+    "/Applications/Chromium.app/Contents/MacOS/Chromium",
+    "/usr/bin/google-chrome",
+    "/usr/bin/chromium",
+    "/usr/bin/chromium-browser",
+  ].find((path) => existsSync(path));
+  return browserExecutable ? { browserExecutable } : { browserCacheDirectory: playwrightDir };
+}
+
 function localConversion(): Plugin {
   const middleware = createDevelopmentConversionMiddleware({
-    browserCacheDirectory: fileURLToPath(new URL("../../.playwright/", import.meta.url)),
-    ...(process.env.DOFFI_CHROMIUM_EXECUTABLE ? { browserExecutable: process.env.DOFFI_CHROMIUM_EXECUTABLE } : {}),
+    ...resolveLocalBrowserOptions(),
     webFonts: playgroundNodeWebFonts(),
     maxMessageBytes: 32 * 1024 * 1024,
     allowedOrigins: (process.env.DOFFI_DEV_ALLOWED_ORIGINS ?? "").split(",").map((origin) => origin.trim()).filter(Boolean),
