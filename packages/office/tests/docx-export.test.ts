@@ -267,13 +267,13 @@ test("orders text, tabs and line breaks across coalesced spans and explicit brea
   );
   const exported = exportDocx(source),
     xml = strFromU8(unzipSync(exported.bytes)["word/document.xml"]!);
-  expect(xml.match(/<w:r\b/g)).toHaveLength(3);
+  expect(xml.match(/<w:r\b/g)).toHaveLength(5);
   expect(xml).toContain(
     '<w:r><w:t xml:space="preserve">中A</w:t><w:tab/>' +
     '<w:t xml:space="preserve">B</w:t><w:br/>' +
     '<w:t xml:space="preserve">文C</w:t><w:tab/><w:br/>' +
-    '<w:t xml:space="preserve">D</w:t><w:tab/>' +
-    '<w:t xml:space="preserve">E</w:t></w:r><w:r><w:br/></w:r>' +
+    '<w:t xml:space="preserve">D</w:t></w:r><w:r><w:tab/></w:r>' +
+    '<w:r><w:t xml:space="preserve">E</w:t></w:r><w:r><w:br/></w:r>' +
     '<w:r><w:t xml:space="preserve">尾F</w:t></w:r>',
   );
   const reopened = openDocument(importDocx(exported.bytes, { documentId: "controls" }));

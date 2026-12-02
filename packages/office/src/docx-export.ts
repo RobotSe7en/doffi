@@ -182,6 +182,7 @@ class Exporter {
   private part = "word/document.xml";
   private output: Buffer;
   private pendingRun: {
+    readonly runOwner: SourceElement;
     readonly open: string;
     readonly textName: "t" | "delText";
     body: string;
@@ -745,6 +746,22 @@ class Exporter {
         return ' dn:reset-run="1"';
     return "";
   }
+  private scriptRunOwner(node: SourceNode): SourceElement | undefined {
+    if (element(node)) return undefined;
+    const script = node.parent;
+    if (script.attrs["data-word-run"] === "true") return script;
+    if (
+      script.tag !== "span" ||
+      script.attrs["data-word-script"] === undefined ||
+      script.attrs["data-word-run"] !== undefined
+    )
+      return undefined;
+    for (let cur: SourceElement | undefined = script.parent; cur; cur = cur.parent) {
+      if (cur.attrs["data-word-run"] === "true") return cur;
+      if (["p", "h1", "h2", "h3", "h4", "h5", "h6"].includes(cur.tag)) break;
+    }
+    return undefined;
+  }
   private emitText(
     node: SourceNode,
     text: string,
@@ -754,6 +771,7 @@ class Exporter {
     role?: string,
     language?: string,
   ): void {
+    const runOwner = this.scriptRunOwner(node);
     const boundaries = [...new Set([0, text.length, ...this.annotations.offsets(node)])].sort(
       (a, b) => a - b,
     );
@@ -777,13 +795,31 @@ class Exporter {
           language,
           this.review.run(node, expected),
         );
+      if (runOwner === undefined) {
+        this.flushRun();
+        this.output.add(
+          openRun +
+            raw
+              .split(/([\t\n])/)
+              .map((piece) => {
+                if (piece === "\t") return "<w:tab/>";
+                if (piece === "\n") return "<w:br/>";
+                return piece
+                  ? `<w:${textName} xml:space="preserve">${escapeXml(piece)}</w:${textName}>`
+                  : "";
+              })
+              .join("") +
+            "</w:r>",
+        );
+        continue;
+      }
       if (
-        !this.pendingRun ||
+        this.pendingRun?.runOwner !== runOwner ||
         this.pendingRun.open !== openRun ||
         this.pendingRun.textName !== textName
       ) {
         this.flushRun();
-        this.pendingRun = { open: openRun, textName, body: "", text: "" };
+        this.pendingRun = { runOwner, open: openRun, textName, body: "", text: "" };
       }
       const pieces = raw.split(/([\t\n])/);
       for (const piece of pieces)
@@ -1299,6 +1335,7 @@ class Exporter {
     } else
       for (const child of node.children)
         this.inline(child, paragraphStyle, character, role, language);
+    if (node.attrs["data-word-run"] === "true") this.flushRun();
     if (revision) {
       this.add("</w:" + revisionTag + ">");
       this.inlineRevisions.pop();
@@ -1339,6 +1376,7 @@ class Exporter {
   }
   private captureStory(storyId: string, width: number): string {
     const story = this.storiesById.get(storyId)!;
+    this.flushRun();
     const output = this.output,
       chunks: string[] = [];
     let length = 0;
@@ -1359,10 +1397,11 @@ class Exporter {
         this.width = width;
         this.blocks(this.tree.byId.get(story.rootNodeId)!.children);
       });
-      return chunks.join("");
     } finally {
+      this.flushRun();
       this.output = output;
     }
+    return chunks.join("");
   }
   private image(
     node: SourceElement,
