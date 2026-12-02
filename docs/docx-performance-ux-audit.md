@@ -258,3 +258,109 @@
 - `pnpm build:packages`：通过（生成 17 个结构 Schema 与渲染浏览器构建产物）。
 - Targeted Vitest 回归集（18 个测试文件、**333 个用例全部通过**）：涵盖第一/二/三阶段新增回归（`compact-history.test.ts` (29)、`incremental-edit.test.ts` (11)、`pagination-virtualization.test.ts` (13)、`local-reconcile.test.ts` (29)、`docx-phase3-streaming.test.ts` (20)、`playground-worker-pipeline.test.ts` (24)、`docx-phase1-optimizations.test.ts` (3)、`phase1-regressions.test.ts` [render] (2)、`phase1-regressions.test.ts` [editor] (3)）及原有 Word 核心/渲染/编辑/导入导出测试。
 - `tsc --noEmit`（`apps/playground/tsconfig.json` 与 `tsconfig.tools.json`）、`pnpm check:boundaries` 与 `git diff --check`：全部通过。
+
+---
+
+## 9. 浏览器真实全功能审计后的深度优化（Round 4 ～ Round 7 + BFC 批处理修复）
+
+围绕在 Playground 真实浏览器全功能走查与 `stress-600p.docx` 压测暴露出的默认导出限制、跨 Iframe 选区丢失、`Enter -> Backspace` 段落合并、表格操作局部更新及长文档标点批处理失效等问题，在 `feat/docx-perf-ux` 分支通过 Codex orchestrator 连续完成五批专项优化：
+
+### 9.1 已合入提交与 Codex 线程记录
+
+| 批次 | 合并 Commit | 任务与主要改动 | Codex `thread_id` |
+| --- | --- | --- | --- |
+| **Round 4** (`20261202-152111-doffi`) | `93a0178`、`da4ffdc`、`f479db5`、`abce8e6`、`3831864` | 默认 600p 读取/渲染限额抬升、单脚本合并、公式与域隔离、虚拟化重排去全量物化、TOF/TOC 自包含防发散、跨浏览器交互 Bug（CSP 光标、删除线、格式刷、多级列表、拼音/超链接选区、编辑态批注、图片解码）及本地 Chrome 自动探测与固定示例提案适配 | [`01a235a0-fc67-7380-840b-a407df946226`](codex://threads/01a235a0-fc67-7380-840b-a407df946226)<br>[`01a235a0-fc67-79b1-afe4-5447c7dfc2e9`](codex://threads/01a235a0-fc67-79b1-afe4-5447c7dfc2e9)<br>[`01a235a0-fc67-7293-b568-8f43865ad05f`](codex://threads/01a235a0-fc67-7293-b568-8f43865ad05f)<br>[`01a235a8-0234-7f40-9ab6-e7a318276902`](codex://threads/01a235a8-0234-7f40-9ab6-e7a318276902) |
+| **Round 5** (`20261202-161757-doffi`) | `22653a0`、`6444349` | `word-punctuation` 仅悬挂快速路径、`flow.ts` `origin`/`blocksWithBreaks` 缓存、`fonts.ts` 字形审计去重、`preview.ts` 移除 `settled()` 无条件全量物化；修复跨 Iframe 选区丢失（`hostPointerActive`/`lastNonCollapsedFormat`）、虚拟化 `scrollToWordPage` 与 `initialEditing`/`initialSuspended` 延迟挂载 | [`01a235d4-f57e-7ee3-8905-406e2a4e6380`](codex://threads/01a235d4-f57e-7ee3-8905-406e2a4e6380)<br>[`01a235d4-f57e-7421-b797-0f2757c8e3ae`](codex://threads/01a235d4-f57e-7421-b797-0f2757c8e3ae) |
+| **Wave 6A** (`20261202-164241-doffi`) | `61fcd3e`、`d61d028`、`cc47a2d` | Core `DocumentEdit.insertSource` + `parseCurrent(files)` 局部分片校验替代全量 `parseHtml`；Render `word-table-*`/`word-row-*` 增加 `scope?: HTMLTableElement` 与 `preview.composeTable()`；Office 导出相邻同脚本普通 TextRun 合并以适应默认 600p 预算 | [`01a235eb-9add-7022-ae3e-4e9d75e89369`](codex://threads/01a235eb-9add-7022-ae3e-4e9d75e89369)<br>[`01a235eb-9add-7bb3-914d-94a4118ff54c`](codex://threads/01a235eb-9add-7bb3-914d-94a4118ff54c)<br>[`01a235eb-9add-7380-a70e-51423eeaa5be`](codex://threads/01a235eb-9add-7380-a70e-51423eeaa5be) |
+| **Wave 6B** (`20261202-165653-doffi`) | `6e33089`、`7631422` | `operations.ts` 移除全根 `inputStep`；`rich-text.ts` 增加 `commitLocalParagraphMerge`（`Enter -> Backspace` / 首尾删除）、O(1) 折叠 `align()`；`local-reconcile.ts` 新增 `tryLocalTableUpdate`；`word-table-resize.ts` 局部查询与提交清理；Playground 传入 `initialEditing={editing}` | [`01a235f8-98d8-7772-b6f8-512b1b654404`](codex://threads/01a235f8-98d8-7772-b6f8-512b1b654404)<br>[`01a235f8-98d8-7b60-b6ad-fba3ebe1e255`](codex://threads/01a235f8-98d8-7b60-b6ad-fba3ebe1e255) |
+| **Wave 7** (`20261202-172157-doffi`) | `82fa9e1`、`8bca7ca`、`e737ff1`、`0aec9b3` | 修复导出 `captureStory()` 刷新与同 Run 合并边界；`composeTable()` 同步 `<style data-sdk-source-styles>` 与重建 `<colgroup>`；`compatibleTableStyles()` 放行增删尾部 `.wt-edit-*` 规则并修复单测 TS 类型 | [`01a2360f-8d46-70b1-a3ae-f177fb779753`](codex://threads/01a2360f-8d46-70b1-a3ae-f177fb779753)<br>[`01a2360f-8d46-7541-b224-40cb06961520`](codex://threads/01a2360f-8d46-7541-b224-40cb06961520)<br>[`01a2360f-8d46-7830-aaec-380de6c8d0cf`](codex://threads/01a2360f-8d46-7830-aaec-380de6c8d0cf) |
+| **BFC 批处理修复** (`20261202-194951-doffi`) | `e6f5275` | 修复 `word-punctuation.ts` 将 `.sdk-number-marker`（`position: absolute`）及内联 `[data-sdk-word-object]`（`position: relative`）误判为 BFC 浮动元素而关闭 `fitParagraphs` 批处理的问题 | [`01a23696-f1de-73b3-96db-f956ff1b07ee`](codex://threads/01a23696-f1de-73b3-96db-f956ff1b07ee) |
+
+### 9.2 Wave 7 与 BFC 修复后关键定量结果
+
+| 验证项 | 优化前 / 基线状态 | 修复后实测（`0aec9b3` / `e6f5275`） |
+| --- | --- | --- |
+| `stress-600p.docx` 默认 limits `importDocx` + `exportDocx` | 默认预算直接报错超限 | **全部通过**（`defaultExportError: null`，导出耗时 **1,044.2 ms**，输出 **153.8 KB**） |
+| `stress-600p.docx` 表格核心 `prepare` 耗时 | `insertWordTable` `897.6 ms`；列宽 `548.6 ms`；行高 `757.5 ms` | `insertWordTable` **465.4 ms (-48.2%)**；列宽 **305.5 ms (-44.3%)**；行高 **299.2 ms (-60.5%)** |
+| headless Chrome `stress-600p.docx` 冷开 | **24.4s ～ 25.6s**（其中 `word-punctuation.js` 单项占 **14,510 ms**） | **10,719 ～ 11,085 ms (-58%，2.4x)**；`word-punctuation` 降至 **1,777 ms**；`1` 个 iframe，虚拟化挂载 **9 个 `.sdk-paper`**，`0` 报错 |
+| Wave 7 全量测试 (`packages/office`、`render`、`editor`) | — | **189 / 189 测试文件、1,819 / 1,819 用例全部通过** |
+| Wave 7 `packages/core/tests`（排除既有未改动的 Node 24 ICU `de-CH` 用例） | — | **131 / 131 测试文件、1,729 / 1,729 用例通过**（注：`workbook-display-locale.test.ts:32` 因 Node 24 ICU 撇号 `1’234’567.50` vs `1'234'567.50` 既有失败，与 DOCX 无关） |
+| `e6f5275` 构建与 `render-perf-optimizations.test.ts` | — | `pnpm build:packages`、`tsc --noEmit`（Playground + tools）、`pnpm check:boundaries` 均通过；**42 / 42 用例通过** |
+
+---
+
+## 10. 600 页文档真实浏览器实测（Pass 1）与 CDP 热点诊断（`e6f5275`）
+
+在 `e6f5275` 上通过可见 Chrome + Playground（`http://127.0.0.1:5179/`，`1440×900`）运行完整 Pass 1 验证（browser subagent `15ba9961-1226-4c5c-8f03-85e98412ea39`，经宿主 `BROWSER_HOST_FACTS` 核验访问源为 `http://127.0.0.1:5179`、无被拒源、终端截图 `final_step_310.png`），并配合 headless Chrome CDP 采样定位逐项耗时来源：
+
+### 10.1 Part A — 小文档选区失焦与编辑/预览模式批注回归
+
+| 验证项 | 样本 | 实测结果与耗时 |
+| --- | --- | --- |
+| 中段拖拽选中后点选功能区格式 | `01-text-numbering.docx`（段落索引 4 `"第二项"`） | **PASS** — `加粗` **284 ms**、`删除线` **262 ms**、`居中` **292 ms**、`拼音指南…` **251 ms**、`插入 -> 链接…` **356 ms**；选区全程保持在第 4 段，未跳回第 0 段 |
+| 编辑模式 (`编辑`) 新建批注 | `08-comments-revisions.docx` | **PASS** — 打开 **222 ms**，选中 `"第三季度完成项目"` 后 `新建批注` 可用，打开 **142 ms**、提交 **719 ms**，批注增加至 `2 条` |
+| 切换只读预览 (`查看`) 新建批注 | `08-comments-revisions.docx` | **PASS** — 切换视图 **713 ms**（无崩溃/重挂载异常），选中 `"第三季度完成项目"` 后 `新建批注` 可用，提交 **606 ms**，批注增加至 `3 条` |
+
+### 10.2 Part B — `stress-600p.docx` 真实浏览器 Pass 1 全功能实测结果（`共 614 页`，`110 条批注`，`1` iframe，`0` 控制台/CSP 报错）
+
+| 类别 | 操作场景 | 实测耗时 / 表现 | 结果与备注 |
+| --- | --- | --- | --- |
+| 冷开与切编辑 | 上传冷开 & 切到 `编辑` | 冷开 >30s `OP_TIMEOUT`（落于 `查看` 态 `共 614 页`）；切 `编辑` 连续 2 次 `OP_TIMEOUT`（>40s）后就绪 | **SLOW**（双 Iframe 启动顺序与非编辑态启动叠加） |
+| 高频键入与合并 | 键入 `Hello测试输入` | **955 ms** | **PASS**（偏慢，CDP 测 5 字 `Hello` `585 ms`） |
+| 高频键入与合并 | `Enter` 分段 + 键入 `第二段` | **1,612 ms** | **PASS** |
+| 高频键入与合并 | `Backspace × 3` 删字 | **983 ms** | **PASS** |
+| 高频键入与合并 | `Enter -> Backspace` 段落合并 | **682 ms**（首下至 offset 0，再按一次合并回前段） | **PASS**（需注意两次 Backspace 体验） |
+| 高频键入与合并 | 段末 `Delete` 前向合并 + 等 1.2s 重排 | **1,097 ms** | **PASS**（0 报错） |
+| 历史撤销重做 | `撤销 × 3` / `重做 × 3` | 撤销 **`3,605–4,031 ms`**；重做 **`3,437–4,032 ms`** | **SLOW**（历史 AST 仅保留 1 棵，每次回退重解析整篇 HTML） |
+| 字符格式 | `加粗`/`斜体`/`下划线`/`删除线`/`增大字号`/`高亮`/`字色` | **`694–1,102 ms`**（加粗 `1,102 ms`） | **PASS** |
+| 格式刷/清格式 | `格式刷` 选中应用（单次 / 锁定） / `清除所有格式` | 单次 **15,872 ms**、锁定 **15,212 ms**（`Esc` **259 ms**）；清除格式 **15,735 ms** | **SEVERE LAG**（触发整篇 `refresh()`） |
+| 表格高频操作 | `插入 -> 表格 -> 3×3` | **15,968 ms**（出现 `表格设计`/`表格布局`、`共 615 页`） | **SEVERE LAG**（`LOCAL_FAIL_15` + `LOCAL_FAIL_18` 回退整篇 `refresh()`） |
+| 表格高频操作 | 单元格输入 `R1C1` -> `Tab` -> `R1C2` -> `Tab×7` -> 末格 `Tab` 增行 | `R1C1` **391 ms**、`Tab` **137 ms**、`R1C2` **14,103 ms**、后续 `Tab` `[4514, 143..160] ms`、末格 `Tab` 增行 >30s `OP_TIMEOUT`（第 4 行已插入） | **SEVERE LAG** |
+| 表格拖拽调宽/高 | 拖拽列分割线 `[data-sdk-table-resize="column"]`（`+40px`） | **16,172 ms**（列边界 `469 -> 509 px`，`+40px` 生效） | **SEVERE LAG**（同样命中 `LOCAL_FAIL_15` 回退全量 `refresh()`） |
+| 表格拖拽调宽/高 | 拖拽行分割线 `[data-sdk-table-resize="row"]`（`+24px`） | **16,865 ms**（第 0 行高 `55 -> 79 px`，`+24px` 生效） | **SEVERE LAG** |
+| 表格撤销重做 | 表格调整后 `撤销 × 2` / `重做 × 2` | 撤销每次 **~16s**（两次合并 >30s）；重做 **17,459 / 19,943 ms**（尺寸准确还原/重应用） | **SEVERE LAG** |
+| 虚拟化页码跳转 | 跳转到第 `300` / `600` / `1` 页 | **301 / 275 / 260 ms** | **PASS（快速）** |
+| 段落/列表/样式 | 对齐/缩进/间距 | 居中 **779 ms**、左对齐 **545 ms**、增缩进 **1,184 ms**、减缩进 **527 ms** | **PASS** |
+| 段落/列表/样式 | `项目符号` / `编号` / `Shift+Tab` 升级 | **20,913 / 21,383 / 20,306 ms** | **SEVERE LAG** |
+| 段落/列表/样式 | `更多样式 -> 标题 2` / `拼音指南…` / `¶ 显示编辑标记` | 标题 2 **20,828 ms**；拼音面板 **795 ms**；`¶` **4,545 ms** | **SEVERE LAG**（`p -> h2` 标签切换未走局部协调） |
+| 插入控件 | `图片` / `形状` / `文本框` / `图表` / `分页符` / `公式` | 图片 **~29s**、矩形 **23,469 ms**、文本框 **26,334 ms**、图表 **26,980 ms**、分页符 **28,818 ms**、公式 >30s `OP_TIMEOUT`（均插入成功） | **SEVERE LAG**（均触发全量 `refresh()`） |
+| 插入控件 | `链接…` / `书签…` / `页码（底端居中）` | **710 ms** / **634 ms** / 插入页码 **1,375 ms** | **PASS** |
+| 引用/版式/视图 | `查找`（`"108.2"`）/ `缩放` / `字数统计` | 查找 **407 ms**（14 命中跳至 108.2 节）；缩放 **346/375 ms**；字数统计 **393 ms** | **PASS（快速）** |
+| 引用/版式/视图 | `插入目录`（662 个标题） | 阻塞约 120s 后报错：**`"Document exceeds the render page budget."`**（`撤销` 恢复至 615 页） | **FAIL**（单栏 `.sdk-field-display` TOC 被当成不可分块原子体） |
+| 引用/版式/视图 | `题注` / `表目录` / `脚注` / `页边距` / `页面边框` / 视图切换 | 脚注 **25,330 ms**；Web/大纲/草稿 **10,980 / 1,243 / 9,466 ms**；页边距/边框/页面视图切回 >30s（第 525 页生效） | **PASS / SLOW** |
+| 审阅与协作 | `新建批注` / `上/下一条批注` / `载入固定示例提案` | 提交批注 **28,595 ms**（110→111）；导航 **323 / 486 ms**；载入提案 **1,973 ms** | **新建批注严重卡顿** |
+| 审阅与协作 | `开启修订` + 键入 + **`接受所有修订`** | 开启修订 **28,761 ms**；`接受所有修订` 报错：**`"Document input exceeds maxCssNodes (100003 > 100000) in CSS."`** | **FAIL**（600p 修订审阅盲目重刷全篇 135 张表样式导致 CSS 节点爆炸） |
+| 保存与导出 | `另存为文档包` / `导出 DOCX` | ZIP **644 ms**；DOCX **1,249 ms**（`保留原生批注 111 条`，0 警告） | **PASS（快速）** |
+| 保存与导出 | **`导出 PNG`** / **`导出 PDF`** | 报错：**`"Word text run projection exceeds the render node budget."`**（PDF 耗时 **4,618 ms** 失败） | **FAIL**（Node 转换服务沿用默认 `maxNodes: 50_000 / maxPages: 256`） |
+
+### 10.3 Headless Chrome CDP 热点定量剖析（同版本 `e6f5275`）
+
+通过 Playwright + Chrome CDP `Profiler` 对 `stress-600p.docx` 逐操作采样实测，精确定位耗时占比：
+
+| 操作 | CDP 总耗时 | 主要耗时栈与根因 |
+| --- | --- | --- |
+| **冷开 (`stress-600p.docx`)** | `10,777 ～ 11,085 ms` | `preview.render` **8,379 ms**（`pagination.measure` 5,034 ms = `flow.layout` 2,873 ms + `word-punctuation` 1,777 ms；`resolvePreviewFonts` 965 ms；`composeWordNumbering` 877 ms；`openDocument` 331 ms；editor mount 476 ms） |
+| **键入 `Hello`** | `585 ms` | `commitLocalText` 453 ms → `DocumentEdit.ensureIndex` 单独二次遍历 73k 节点 **242 ms (41%)** + `apply` 289 ms |
+| **`Enter + Backspace` 合并** | `1,191 ms` | `commitLocalParagraphBreak` 523 ms + `commitLocalParagraphMerge` 316 ms → `apply` 294 ms + `verifyHtml` 188 ms + `compareStates` 158 ms |
+| **延迟重排 (`flushLayout`)** | `951 ms` | `preview.reflow` 950 ms → `pagination.measure` 727 ms (`flow.layout` 405 ms + `word-punctuation` 261 ms) |
+| **`Undo (Meta+Z)`** | `449 ms` | `tryLocalParagraphUpdate` → `getNode` **280 ms (62%)** 因 Word 会话只保留 1 棵 AST 导致 `Undo` 时重新解析 5.5 MB HTML |
+| **插入 `3×3` 表格** | `14,109 ms` | `rich-text` 日志命中 **`LOCAL_FAIL_18`** 与 **`LOCAL_FAIL_15`**，`tryLocalTableUpdate` 被迫回退至整篇 **9,885 ms** 全量 `refresh()` |
+| **拖拽列宽 (`+40px`)** | `9,920 ms` | 同上命中 **`LOCAL_FAIL_18` + `LOCAL_FAIL_15`**，回退全量 `refresh()` |
+
+---
+
+## 11. Pass 1 暴露的 7 项根因与 Wave 8 整改计划（待实施）
+
+根据以上 CDP 与实测诊断，Pass 1 暴露的卡顿与 4 个报错均可收口为 7 个明确根因，并规划为 **Wave 8（4 个零文件重叠并行 Codex 任务）** 予以根治，随后执行 **Pass 2 600 页高频日常编辑全场景真机测试**：
+
+| 序号 | 问题与报错根因 | Wave 8 对应修复任务 |
+| --- | --- | --- |
+| **1** | `tryLocalTableUpdate` 在分页包装 DOM（含无 `data-node-id` 的 `.sdk-flow`/`.sdk-section-box` 或 `.sdk-auxiliary`）下触发 `LOCAL_FAIL_15`，使 `insertWordTable`、列宽/行高拖拽、单元格编辑及表撤销退化为 10–19s 全量 `refresh()` | `fix-editor-local-reconcile-and-fast-ops` |
+| **2** | `tryLocalParagraphUpdate` 拒绝 `p <-> h1..h6` 标签切换、未放行 `data-word-line-rule`/`data-word-reset-text` 与尾部单类 `.wr-*`/`.word-user-*` 规则，且 `composeParagraph` 未同步 `<style data-sdk-source-styles>`，导致 `标题 2`、`格式刷`、`清除格式` 触发 15–21s `refresh()` | `fix-render-toc-pagination-and-sync-styles`<br>`fix-editor-local-reconcile-and-fast-ops` |
+| **3** | `session.subscribe` 对仅改元数据或正文外辅属故事的事务（`开启修订`、`新建批注`）未做无刷新快路径，导致 ~29s 全量 `refresh()` | `fix-editor-local-reconcile-and-fast-ops` |
+| **4** | `wordTableStyleTargets` 在 `reviewWordRevisions` / `setWordStyle` 时盲目把全部 135 张表纳入重刷，且 `refreshWordTableStyles` 未在单表内去重等价 CSS，直接产出 `100004 > 100000` (`maxCssNodes`) 崩溃 | `fix-core-perf-and-table-css` |
+| **5** | `DocumentEdit` 构造仍做独立 73k 节点 `ensureIndex()`（~242 ms/操作），且 `document-session` 只保 1 棵热 AST 拖慢连续 `Undo`/`Redo` | `fix-core-perf-and-table-css` |
+| **6** | `flow.ts` `atomicInlineAncestor()` 把单栏块级 `.sdk-field-display` 当成不可拆原子体，导致 662 项目录在分页时无限顺延直至命中 1,024 页限制 | `fix-render-toc-pagination-and-sync-styles` |
+| **7** | Playground Vite 转换中间件与请求未配置 600 页级别渲染限额，导致 PNG/PDF 导出沿用默认 `maxNodes: 50_000 / maxPages: 256` 而失败 | `fix-playground-conversion-limits` |
+
+> 下一步：提交当前报告检查点后，立即执行 Wave 8 并行修复、Headless Chrome 耗时复验、以及基于 `stress-600p.docx` 的 **Pass 2 高频日常编辑全场景真机浏览器验证**（覆盖连续中英文/IME 键入、10× 退格、普通/列表段落 `Enter -> Backspace` 合并、跨多段选区删除/覆盖替换、复制/剪切/多行粘贴、5× `Undo/Redo`、`Shift+Enter`、多段对齐与标题切换、列表 `Enter`/`Tab`/`Shift+Tab`/空行退出、表格 `3×3` 全套增删行列/合并拆分/拖拽列宽行高/删除恢复、查找替换、第 300/600 深页直接编辑及全部 4 项原报错项复验）。
