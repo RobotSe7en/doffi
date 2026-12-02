@@ -38,10 +38,12 @@ export function restoreZoomAnchor(stage: HTMLElement, plane: HTMLElement, zoom: 
 }
 
 export function scrollToWordPage(stage: HTMLElement, frame: HTMLIFrameElement, report: DocumentRenderReport, index: number, zoom: number): void {
-  const page = report.layout === "pages" && Number.isInteger(index) && report.pages[index - 1];
-  const paper = page && frame.contentDocument?.querySelector<HTMLElement>(`.sdk-paper[data-page-id="${CSS.escape(page.pageId)}"]`);
-  if (!paper) throw new DocumentError("InvalidOperation", "页码超出当前页面视图。");
+  const page = report.layout === "pages" && Number.isInteger(index) ? report.pages[index - 1] : undefined;
+  if (!page) throw new DocumentError("InvalidOperation", "页码超出当前页面视图。");
+  const paper = frame.contentDocument?.querySelector<HTMLElement>(`.sdk-paper[data-page-id="${CSS.escape(page.pageId)}"]`);
+  const anchorEl = paper ?? frame.contentDocument?.querySelector<HTMLElement>('[data-office-story="main"], [data-office-kind="document"], article');
+  if (!anchorEl) throw new DocumentError("InvalidOperation", "页码超出当前页面视图。");
   const viewport = stage.getBoundingClientRect();
-  stage.scrollTop += frame.getBoundingClientRect().top + paper.getBoundingClientRect().top * zoom
+  stage.scrollTop += frame.getBoundingClientRect().top + (anchorEl.getBoundingClientRect().top + (paper ? 0 : (page.rect.y * 96) / 72)) * zoom
     - viewport.top - stage.clientTop - 12;
 }

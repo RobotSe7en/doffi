@@ -37,6 +37,7 @@ export type DocumentInteractionMode = "text" | "node" | "region";
 export interface DocumentInteractionOptions extends DocumentPreviewOptions {
   readonly appearance?: "default" | "workspace";
   readonly annotationTrigger?: "selection" | "command";
+  readonly initialSuspended?: boolean;
   readonly onSelectionChange?: (selection: DocumentSelection | undefined) => void;
   readonly onError?: (error: Error) => void;
   readonly onEditAnnotationBody?: (annotationId: string, replyId?: string) => void;
@@ -209,13 +210,13 @@ export function mountDocumentInteraction(
   };
   let source: PreviewSource | undefined,
     layoutKey = "",
-    needsVisibleRender = false;
+    needsVisibleRender = Boolean(options.initialSuspended);
   let preview: ReturnType<typeof mountPreview> | undefined;
   let ready: Promise<void> = Promise.resolve();
   let frameCleanup: (() => void) | undefined;
   let generation = 0,
     updateQueued = false,
-    suspended = false,
+    suspended = Boolean(options.initialSuspended),
     needsContentCheckOnResume = false,
     showGridlines = Boolean(options.showGridlines);
   let renderedRevision = -1;
@@ -894,6 +895,18 @@ export function mountDocumentInteraction(
     source.root.style.userSelect = mode === "text" ? "text" : "none";
     const listeners = new AbortController();
     const signal = listeners.signal;
+    let hostPointerDown = false;
+    document.addEventListener("pointerdown", function hostPointerStarted(event) {
+      hostPointerDown = !event.composedPath().includes(preview!.element);
+    }, { capture: true, signal });
+    function clearHostPointer(): void {
+      hostPointerDown = false;
+    }
+    document.addEventListener("pointerup", function releaseHostPointer() {
+      document.defaultView!.setTimeout(clearHostPointer, 0);
+    }, { capture: true, signal });
+    frame.addEventListener("pointerdown", clearHostPointer, { capture: true, signal });
+    frame.addEventListener("keydown", clearHostPointer, { capture: true, signal });
     let drag: { id: number; start: { x: number; y: number } } | undefined;
     let layoutQueued = false;
     const layout = (): void => {
@@ -925,7 +938,7 @@ export function mountDocumentInteraction(
       const selected = view.getSelection();
       // Toolbar and panel focus must not erase the captured revision-bound selection.
       if (!selected?.rangeCount || selected.isCollapsed) {
-        if (frame.hasFocus()) setSelection(undefined);
+        if (frame.hasFocus() && !hostPointerDown) setSelection(undefined);
         return;
       }
       attempt(() => {
@@ -1268,10 +1281,10 @@ export function mountDocumentInteraction(
   }
   setSelection(undefined);
   updatePanel();
-  render();
+  if (!suspended) render();
   async function settled(): Promise<DocumentRenderReport> {
     await ready;
-    if (disposed || !stage.clientWidth)
+    if (disposed || suspended || !stage.clientWidth)
       throw new DocumentError("InvalidOperation", "请在可见的文档画布中等待分页完成。");
     if (needsVisibleRender) {
       render();
