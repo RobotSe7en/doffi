@@ -658,6 +658,19 @@ function matchSelectorList(el: FakeElement, selectorList: string, scope: FakeEle
   for (const raw of selectorList.split(",")) {
     const sel = raw.trim();
     if (!sel) continue;
+    if (sel.startsWith(":scope > ")) {
+      const parts = sel.slice(":scope > ".length).split(/\s*>\s*/);
+      let current: FakeElement | null = el;
+      for (const part of parts.reverse()) {
+        if (!current || !matchSimpleCompound(current, part)) {
+          current = null;
+          break;
+        }
+        current = current.parentNode;
+      }
+      if (current === scope) return true;
+      continue;
+    }
     const parts = sel.split(/\s+/);
     const tail = parts.at(-1)!;
     if (!matchSimpleCompound(el, tail)) continue;
@@ -1565,7 +1578,7 @@ it("composeTable stays scoped, settled keeps pages detached, and printing materi
     resolvePreviewDefaultFont: (_doc: Document, stack: string) => stack,
     resolvePreviewFonts: () => [], resolvePreviewFontsInScope: scopedFonts, loadWordWebFonts: async () => new Map(),
   }));
-  let frame: FakeDocument;
+  let frame!: FakeDocument;
   const materializeAll = vi.fn();
   const measure = vi.fn();
   vi.doMock("../src/pagination.js", () => ({
@@ -1599,6 +1612,18 @@ it("composeTable stays scoped, settled keeps pages detached, and printing materi
     const manifest = JSON.parse(new TextDecoder().decode(tables.files.get("manifest.json")!));
     manifest.revision = 1;
     tables.files.set("manifest.json", new TextEncoder().encode(JSON.stringify(manifest)));
+    const metadata = JSON.parse(new TextDecoder().decode(tables.files.get("metadata.json")!));
+    metadata.word.tables[0].grid = [120, 60];
+    tables.files.set("metadata.json", new TextEncoder().encode(JSON.stringify(metadata)));
+    const nextCss = '[data-node-id="target"] { table-layout: fixed !important; border-color: #123456; }';
+    tables.files.set("styles.css", new TextEncoder().encode(nextCss));
+    const previousColumns = markViewNode(tables.document.createElement("colgroup"));
+    for (const width of [90, 90]) {
+      const column = tables.document.createElement("col");
+      column.style.width = width + "pt";
+      previousColumns.append(column);
+    }
+    tables.target.prepend(previousColumns);
     const next = openDocument(tables.files);
     const composeTable = () => view!.composeTable!(
       tables.target as unknown as HTMLTableElement,
@@ -1623,6 +1648,8 @@ it("composeTable stays scoped, settled keeps pages detached, and printing materi
     frame!.createElement = tag => tag === "canvas"
       ? Object.assign(createElement(tag), { getContext: () => null }) : createElement(tag);
     const otherBefore = fakeHtml(tables.other);
+    const sourceStyles = frame.head.querySelector("style[data-sdk-source-styles]")!;
+    expect(sourceStyles.textContent).toBe("");
     const query = vi.spyOn(frame!, "querySelectorAll").mockImplementation(selector => {
       throw new Error(`Unexpected document query: ${selector}`);
     });
@@ -1639,6 +1666,12 @@ it("composeTable stays scoped, settled keeps pages detached, and printing materi
       "[data-node-id],[data-sdk-word-script-view]", expect.any(FontProbeCache), undefined);
     expect(capture).toHaveBeenCalledWith(tables.target, rawTable);
     expect(view.layout().revision).toBe(1);
+    expect(tables.target.querySelectorAll(":scope > colgroup")).toHaveLength(1);
+    expect(previousColumns.parentNode).toBeNull();
+    expect(tables.target.querySelectorAll(":scope > colgroup > col").map(column => column.style.width))
+      .toEqual(["120pt", "60pt"]);
+    expect(frame.head.querySelector("style[data-sdk-source-styles]")).toBe(sourceStyles);
+    expect(sourceStyles.textContent).toBe(next.snapshot().styles[0]!.css);
     expect(fakeHtml(tables.other)).toBe(otherBefore);
     expect(tables.target.querySelectorAll(".sdk-word-row-spacing-content")).toHaveLength(2);
     expect(tables.target.querySelectorAll(".sdk-word-row-exception-content")).toHaveLength(2);
