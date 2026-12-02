@@ -40,6 +40,11 @@ const lineRules = {
     hang: "!%),.:;?]}¢°’”′″℃〉》」』〗〕！％），．：；？］｝￠",
   },
 };
+const lineRuleSets = Object.fromEntries(
+  Object.entries(lineRules).map(([key, rule]) => [key, {
+    hang: new Set(rule.hang), before: new Set(rule.before), after: new Set(rule.after),
+  }]),
+) as Record<keyof typeof lineRules, { hang: Set<string>; before: Set<string>; after: Set<string> }>;
 const strictKana = "ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶーｧｨｩｪｫｬｭｮｯｰ";
 const languageAliases = new Map([
   ["zh", "zh-cn"],
@@ -94,6 +99,7 @@ function* fitPunctuation(
   range: Range,
   step: () => void,
   batched: boolean,
+  filteredHanging = false,
 ): Generator<LayoutPhase, void> {
   yield "read";
   const writingMode = css.writingMode,
@@ -208,8 +214,8 @@ function* fitPunctuation(
         const nonBreakable =
           cur.guard === "join" ||
           (!eastAsianText.test(cur.text) && !/\s/.test(cur.text)) ||
-          (curLoc !== undefined && lineRules[curLoc].before.includes(ch)) ||
-          (prevLoc !== undefined && lineRules[prevLoc].after.includes(prevCh));
+          (curLoc !== undefined && lineRuleSets[curLoc].before.has(ch)) ||
+          (prevLoc !== undefined && lineRuleSets[prevLoc].after.has(prevCh));
         if (!nonBreakable) return false;
         const boundPrior = cur.prior;
         if (boundPrior.prior) {
@@ -227,7 +233,7 @@ function* fitPunctuation(
       if (!rect) continue;
       // Punctuation already on the first line can never move up to an earlier line.
       if (firstRect && sameLine(rect, firstRect)) continue;
-      if (!isHangingCandidate(glyph, rect)) continue;
+      if (!filteredHanging && !isHangingCandidate(glyph, rect)) continue;
       probes.push({ item, offset: progress(rect) - beforeOrigin });
     }
     if (probes.length) {
@@ -607,6 +613,7 @@ export function wordPunctuationLayout(
       top: boolean;
       overflow: boolean;
       compress: boolean;
+      hangingCandidates?: ReadonlySet<Glyph>;
     }
     const prepared: PreparedParagraph[] = [];
     for (const paragraph of paragraphs) {
@@ -636,6 +643,14 @@ export function wordPunctuationLayout(
         // lines. Left, right and centered text retain the native advances.
         compress = css.textAlign === "justify" && spacing && spacing !== "doNotCompress";
       if (!top && !overflow && !custom && !compress) continue;
+      // Proportional kana also changes advances in non-justified paragraphs.
+      const hangingOnly = overflow && !top && !custom && !compress &&
+        spacing !== "compressPunctuationAndJapaneseKana";
+      if (
+        hangingOnly && css.writingMode === "horizontal-tb" &&
+        paragraph.getBoundingClientRect().height <=
+          (parseFloat(css.lineHeight) || parseFloat(css.fontSize) * 1.2 || 16) * 1.45
+      ) continue;
       const raw = paragraph.textContent;
       if (
         !custom &&
@@ -656,6 +671,11 @@ export function wordPunctuationLayout(
           )) &&
         css.getPropertyValue("--word-paragraph-snap-to-grid").trim() !== "0";
       const glyphs: Glyph[] = [];
+      const textRuns: {
+        node: Text; language: string; grid: boolean; fontSize: number; fullWidth: boolean;
+        chain: number; preserveNewlines: boolean; segments: Intl.Segments | undefined;
+      }[] = [];
+      let chain = 0;
       let prior: Glyph | undefined,
         inferredLanguage = "";
       const visit = (node: Node): void => {
@@ -664,6 +684,7 @@ export function wordPunctuationLayout(
           const element = node as HTMLElement;
           if (element.matches(atomSelector)) {
             prior = undefined;
+            chain++;
             return;
           }
           if (viewNodeRole(element) === "remove" && !isMeasuredViewContent(element)) return;
@@ -691,6 +712,14 @@ export function wordPunctuationLayout(
         else if (inferredLanguage !== "ja-jp" && /\p{Script=Hangul}/u.test(data))
           inferredLanguage = "ko-kr";
         else if (!inferredLanguage && eastAsianText.test(data)) inferredLanguage = "zh-cn";
+        if (hangingOnly) {
+          textRuns.push({
+            node: text, language: lang, grid: snapped, fontSize, fullWidth: fullWidthVariant,
+            chain, preserveNewlines: /^(?:pre|break-spaces)/.test(style.whiteSpace),
+            segments: simpleGraphemeBmp.test(data) ? undefined : segmenter.segment(data),
+          });
+          return;
+        }
         if (simpleGraphemeBmp.test(data)) {
           for (let i = 0; i < data.length; i++) {
             step();
@@ -733,6 +762,110 @@ export function wordPunctuationLayout(
         }
       };
       visit(paragraph);
+      if (hangingOnly) {
+        // Probe only potential hanging marks. Keep sparse glyphs for accepted
+        // marks, their neighbors and the paragraph endpoints for the fit pass.
+        interface Cursor { run: number; offset: number; text: string }
+        const at = (run: number, offset: number): Cursor | undefined => {
+          const entry = textRuns[run]!, part = entry.segments?.containing(offset),
+            text = part?.segment ?? entry.node.data[offset]!;
+          if (entry.preserveNewlines && /^[\r\n]/.test(text)) return;
+          return { run, offset: part?.index ?? offset, text };
+        };
+        const neighbor = (cursor: Cursor, direction: -1 | 1): Cursor | undefined => {
+          const entry = textRuns[cursor.run]!,
+            offset = direction === -1 ? cursor.offset - 1 : cursor.offset + cursor.text.length;
+          if (offset >= 0 && offset < entry.node.length) return at(cursor.run, offset);
+          const next = cursor.run + direction, adjacent = textRuns[next];
+          if (!adjacent || adjacent.chain !== entry.chain) return;
+          return at(next, direction === -1 ? adjacent.node.length - 1 : 0);
+        };
+        const vertical = css.writingMode.startsWith("vertical"),
+          sameLine = (a: DOMRect, b: DOMRect): boolean => vertical
+            ? Math.min(a.right, b.right) - Math.max(a.left, b.left) > Math.min(a.width, b.width) / 2
+            : Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > Math.min(a.height, b.height) / 2;
+        const read = (cursor: Cursor): DOMRect | undefined => {
+          step();
+          const node = textRuns[cursor.run]!.node;
+          range.setStart(node, cursor.offset);
+          range.setEnd(node, cursor.offset + cursor.text.length);
+          const rect = range.getBoundingClientRect();
+          return (vertical ? rect.height : rect.width) > 0.01 ? rect : undefined;
+        };
+        const language = (cursor: Cursor): string => textRuns[cursor.run]!.language || inferredLanguage;
+        let first: Cursor | undefined, firstRect: DOMRect | undefined;
+        for (let run = 0; run < textRuns.length && !firstRect; run++) {
+          for (let offset = 0; offset < textRuns[run]!.node.length;) {
+            const cursor = at(run, offset);
+            offset = cursor ? cursor.offset + cursor.text.length : offset + 1;
+            if (cursor && (firstRect = read(cursor))) { first = cursor; break; }
+          }
+        }
+        if (!firstRect) continue;
+        const isCandidate = (cursor: Cursor, rect: DOMRect): boolean => {
+          const prior = neighbor(cursor, -1), priorRect = prior && read(prior);
+          if (!prior || !priorRect) return false;
+          if (!sameLine(rect, priorRect)) return true;
+          const priorPrior = neighbor(prior, -1), priorPriorRect = priorPrior && read(priorPrior);
+          if (priorPrior && (!priorPriorRect || !sameLine(priorRect, priorPriorRect))) return true;
+          let cur = prior;
+          for (let steps = 0; steps < 32; steps++) {
+            const prev = neighbor(cur, -1);
+            if (!prev) break;
+            const curLoc = locale(language(cur)), prevLoc = locale(language(prev)),
+              nonBreakable =
+                (!eastAsianText.test(cur.text) && !/\s/.test(cur.text)) ||
+                (curLoc !== undefined && lineRuleSets[curLoc].before.has([...cur.text][0]!)) ||
+                (prevLoc !== undefined && lineRuleSets[prevLoc].after.has([...prev.text][0]!));
+            if (!nonBreakable) return false;
+            const boundPrior = neighbor(prev, -1), prevRect = boundPrior && read(boundPrior);
+            if (prevRect && !sameLine(rect, prevRect)) return true;
+            cur = prev;
+          }
+          return false;
+        };
+        const sparse = textRuns.map(() => new Map<number, Glyph>()),
+          candidates = new Set<Glyph>();
+        const glyphAt = (cursor: Cursor): Glyph => {
+          const cached = sparse[cursor.run]!.get(cursor.offset);
+          if (cached) return cached;
+          const entry = textRuns[cursor.run]!, glyph: Glyph = {
+            node: entry.node, offset: cursor.offset, text: cursor.text, language: language(cursor),
+            grid: entry.grid, fontSize: entry.fontSize, fullWidth: entry.fullWidth, prior: undefined,
+          };
+          sparse[cursor.run]!.set(cursor.offset, glyph);
+          return glyph;
+        };
+        for (const [run, entry] of textRuns.entries()) {
+          const script = locale(entry.language || inferredLanguage);
+          if (!script || (entry.grid && word.doNotWrapTextWithPunct)) continue;
+          const hang = lineRuleSets[script].hang;
+          for (let offset = 0; offset < entry.node.length; offset++) {
+            step();
+            if (!hang.has(entry.node.data[offset]!)) continue;
+            const cursor = at(run, offset)!;
+            if (cursor.offset !== offset) continue;
+            const rect = read(cursor);
+            if (!rect || sameLine(rect, firstRect) || !isCandidate(cursor, rect)) continue;
+            const glyph = glyphAt(cursor), prior = neighbor(cursor, -1)!, next = neighbor(cursor, 1);
+            glyph.prior = glyphAt(prior);
+            glyph.prior.next = glyph;
+            if (next) { glyph.next = glyphAt(next); glyph.next.prior = glyph; }
+            candidates.add(glyph);
+          }
+        }
+        if (!candidates.size) continue;
+        glyphAt(first!);
+        for (let run = textRuns.length - 1; run >= 0; run--) {
+          let last: Cursor | undefined;
+          for (let offset = textRuns[run]!.node.length - 1; offset >= 0 && !last; offset--)
+            last = at(run, offset);
+          if (last) { glyphAt(last); break; }
+        }
+        for (const run of sparse) glyphs.push(...[...run.values()].sort((a, b) => a.offset - b.offset));
+        prepared.push({ paragraph, css, glyphs, top, overflow, compress: false, hangingCandidates: candidates });
+        continue;
+      }
       if (!glyphs.length) continue;
       for (const glyph of glyphs) glyph.language ||= inferredLanguage;
       if (custom) {
@@ -743,8 +876,8 @@ export function wordPunctuationLayout(
             prevLocale = locale(prev.language),
             first = [...glyph.text][0]!,
             last = [...prev.text][0]!,
-            nativeBefore = currentLocale ? lineRules[currentLocale].before.includes(first) : false,
-            nativeAfter = prevLocale ? lineRules[prevLocale].after.includes(last) : false;
+            nativeBefore = currentLocale ? lineRuleSets[currentLocale].before.has(first) : false,
+            nativeAfter = prevLocale ? lineRuleSets[prevLocale].after.has(last) : false;
           const useBefore =
             currentLocale !== undefined &&
             glyph.language === beforeKey &&
@@ -772,8 +905,8 @@ export function wordPunctuationLayout(
     }
     // Phase 2 (WRITE ONLY): Wrap punctuation spans and insert kinsoku guards
     // across all paragraphs before triggering layout reads in fitPunctuation.
-    const toFit: { paragraph: HTMLElement; css: CSSStyleDeclaration; glyphs: Glyph[]; punctuation: Punctuation[] }[] = [];
-    for (const { paragraph, css, glyphs, top, overflow, compress } of prepared) {
+    const toFit: { paragraph: HTMLElement; css: CSSStyleDeclaration; glyphs: Glyph[]; punctuation: Punctuation[]; filteredHanging: boolean }[] = [];
+    for (const { paragraph, css, glyphs, top, overflow, compress, hangingCandidates } of prepared) {
       const punctuation: Punctuation[] = [];
       const pieces = new Map<Text, { node: Text; offset: number }[]>();
       const split = (text: Text, offset: number): Text => {
@@ -793,7 +926,8 @@ export function wordPunctuationLayout(
               overflow &&
               !(glyph.grid && word.doNotWrapTextWithPunct) &&
               glyph.prior &&
-              lineRules[script].hang.includes(base),
+              lineRuleSets[script].hang.has(base) &&
+              (!hangingCandidates || hangingCandidates.has(glyph)),
           ),
           mark = (glyph.fullWidth || fullWidth.test(base)) && /[\p{P}\p{Zs}]/u.test(base),
           leading = Boolean(script && top && /\p{P}/u.test(base)),
@@ -854,7 +988,7 @@ export function wordPunctuationLayout(
         glyph.node = piece.node;
         glyph.offset -= piece.offset;
       }
-      toFit.push({ paragraph, css, glyphs, punctuation: punctuation.reverse() });
+      toFit.push({ paragraph, css, glyphs, punctuation: punctuation.reverse(), filteredHanging: hangingCandidates !== undefined });
     }
     // Phase 3: Measure and fit hanging/leading/compressed punctuation.
     // Batch all independent single-column paragraphs together even when tables or
@@ -866,19 +1000,19 @@ export function wordPunctuationLayout(
       else sequentialItems.push(entry);
     }
     if (batchableItems.length >= 4) {
-      const tasks = batchableItems.map(({ paragraph, css, glyphs, punctuation }) =>
-        fitPunctuation(punctuation, glyphs, paragraph, css, range, step, true),
+      const tasks = batchableItems.map(({ paragraph, css, glyphs, punctuation, filteredHanging }) =>
+        fitPunctuation(punctuation, glyphs, paragraph, css, range, step, true, filteredHanging),
       );
       fitParagraphs(tasks);
     } else {
-      for (const { paragraph, css, glyphs, punctuation } of batchableItems) {
-        for (const _phase of fitPunctuation(punctuation, glyphs, paragraph, css, range, step, false)) {
+      for (const { paragraph, css, glyphs, punctuation, filteredHanging } of batchableItems) {
+        for (const _phase of fitPunctuation(punctuation, glyphs, paragraph, css, range, step, false, filteredHanging)) {
           /* Small batch: run directly without generator scheduler overhead. */
         }
       }
     }
-    for (const { paragraph, css, glyphs, punctuation } of sequentialItems) {
-      for (const _phase of fitPunctuation(punctuation, glyphs, paragraph, css, range, step, false)) {
+    for (const { paragraph, css, glyphs, punctuation, filteredHanging } of sequentialItems) {
+      for (const _phase of fitPunctuation(punctuation, glyphs, paragraph, css, range, step, false, filteredHanging)) {
         /* Preserve layout order around floats and tables. */
       }
     }

@@ -7,6 +7,8 @@ import { createPrintDocument } from "../src/print.js";
 import { PreviewSource } from "../src/source-index.js";
 import { detectUnitlessLineHeight } from "../src/typography-shared.js";
 import { wordPunctuationLayout } from "../src/word-punctuation.js";
+import { markViewNode } from "../src/view-nodes.js";
+import { PageVirtualizer } from "../src/page-virtualizer.js";
 import { DEFAULT_RENDER_LIMITS } from "../src/contracts.js";
 import type { RenderedPage } from "../src/contracts.js";
 
@@ -81,6 +83,9 @@ class FakeStyleDeclaration {
   }
   get boxSizing(): string {
     return this.getPropertyValue("box-sizing") || "content-box";
+  }
+  set boxSizing(v: string) {
+    this.setProperty("box-sizing", v);
   }
   get minHeight(): string {
     return this.getPropertyValue("min-height") || "";
@@ -288,6 +293,10 @@ class FakeNode {
       parent.childNodes.splice(idx + i, 0, node);
     }
   }
+  after(...nodes: FakeNode[]): void {
+    const parent = this.parentNode, before = this.nextSibling;
+    if (parent) for (const node of nodes) parent.insertBefore(node, before);
+  }
   get isConnected(): boolean {
     let cur: FakeNode | null = this;
     while (cur.parentNode) cur = cur.parentNode;
@@ -462,6 +471,16 @@ class FakeElement extends FakeNode {
       this.childNodes.push(node);
     }
   }
+  insertBefore(node: FakeNode, before: FakeNode | null): void {
+    node.remove();
+    node.parentNode = this;
+    node.ownerDocument = this.ownerDocument;
+    this.childNodes.splice(before ? this.childNodes.indexOf(before) : this.childNodes.length, 0, node);
+  }
+  prepend(...nodes: FakeNode[]): void {
+    const before = this.childNodes[0] ?? null;
+    for (const node of nodes) this.insertBefore(node, before);
+  }
   replaceChildren(...nodes: FakeNode[]): void {
     for (const child of [...this.childNodes]) child.parentNode = null;
     this.childNodes.length = 0;
@@ -540,6 +559,7 @@ class FakeElement extends FakeNode {
     }
     return clone;
   }
+  cloneNode(deep = false): FakeElement { return this.cloneInto(this.ownerDocument, deep); }
 }
 
 function matchSimpleCompound(el: FakeElement, s: string): boolean {
@@ -1305,6 +1325,244 @@ describe("Word createPrintDocument multi-page pruning", () => {
       ) as unknown as FakeDocument;
       expect(disOut.body.querySelectorAll(".sdk-print-page")[1]!.querySelector('[data-node-id="early"]')).not.toBeNull();
     }
+  });
+});
+
+it("settled keeps offscreen pages detached and printDocument materializes every page", async () => {
+  const setup = { unit: "pt", width: 600, height: 800,
+    margins: { top: 72, right: 72, bottom: 72, left: 72 } } as const;
+  const pages: RenderedPage[] = Array.from({ length: 60 }, (_, index) => ({
+    pageId: `page-${index + 1}`, index, sectionId: "s1", number: index + 1, label: String(index + 1),
+    rect: { x: 0, y: index * 818, width: 600, height: 800 }, setup, blank: false,
+  }));
+  const content = '<article data-office-kind="document" data-node-id="doc"><div data-office-story="main" data-node-id="main"><p data-node-id="p">Text</p></div></article>';
+  const files = new Map(Object.entries({
+    "manifest.json": JSON.stringify({ format: "doffi", formatVersion: 1, documentId: "settled-window",
+      revision: 0, kind: "document", entrypoint: "content.html", styles: ["styles.css"],
+      metadata: "metadata.json", annotations: "annotations.json", assets: [] }),
+    "metadata.json": JSON.stringify({ title: "Test", locale: "zh-CN", pageSetup: setup,
+      sections: [{ sectionId: "s1", rootNodeId: "main" }] }),
+    "content.html": `<!doctype html><html><head><meta charset="utf-8"><title>Test</title><link rel="stylesheet" href="styles.css"></head><body>${content}</body></html>`,
+    "styles.css": "", "annotations.json": "[]",
+  }).map(([path, value]) => [path, new TextEncoder().encode(value)]));
+  const frames: FrameRequestCallback[] = [];
+  const makeDocument = () => {
+    const doc = new FakeDocument(), article = doc.createElement("article"), main = doc.createElement("div"), p = doc.createElement("p");
+    article.dataset.officeKind = "document"; article.dataset.nodeId = "doc";
+    main.dataset.officeStory = "main"; main.dataset.nodeId = "main";
+    p.dataset.nodeId = "p"; p.textContent = "Text";
+    main.append(p); article.append(main); doc.body.append(article);
+    return Object.assign(doc, {
+      fonts: Object.assign(new Set(), { status: "loaded", ready: Promise.resolve() }), images: [],
+      hasFocus: () => false, addEventListener() {}, removeEventListener() {},
+    });
+  };
+  let parsed = makeDocument();
+  vi.stubGlobal("DOMParser", class { parseFromString() { parsed = makeDocument(); return parsed; } });
+  vi.stubGlobal("CSS", { escape: (value: string) => value });
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  const host = makeDocument();
+  Object.assign(host.defaultView, {
+    requestAnimationFrame(callback: FrameRequestCallback) { frames.push(callback); return frames.length; },
+    cancelAnimationFrame() {},
+  });
+  let load: () => void;
+  vi.doMock("../src/preview-host.js", async importOriginal => ({
+    ...await importOriginal<typeof import("../src/preview-host.js")>(),
+    createPreviewIframe: () => Object.assign(host.createElement("iframe"), {
+      contentDocument: parsed, clientWidth: 800, clientHeight: 600,
+      addEventListener(type: string, callback: () => void) { if (type === "load") load = callback; },
+      removeEventListener() {},
+    }),
+  }));
+  vi.doMock("../src/fonts.js", () => ({
+    collectDocumentFontNames: () => new Set(), hasUnloadedWordWebFonts: () => false,
+    resolvePreviewDefaultFont: (_doc: Document, stack: string) => stack,
+    resolvePreviewFonts: () => [], resolvePreviewFontsInScope: () => [], loadWordWebFonts: async () => new Map(),
+  }));
+  let frame: FakeDocument;
+  const materializeAll = vi.fn();
+  vi.doMock("../src/pagination.js", () => ({
+    paginate: (document: FakeDocument) => {
+      frame = document;
+      const virtualizer = new PageVirtualizer(pages, () => {
+        const paper = document.createElement("div"); paper.className = "sdk-paper";
+        return { attach: () => document.body.append(paper), detach: () => paper.remove() };
+      });
+      materializeAll.mockImplementation(() => virtualizer.materializeAll());
+      return {
+        measure() { virtualizer.syncViewport(); return pages; },
+        materializeAll, syncViewport: () => virtualizer.syncViewport(), dispose: () => virtualizer.dispose(),
+        hasStories: false, hasStoryFloats: false, diagnostics: [], storyDiagnostics: () => [],
+        nodePages: () => ({}), contentBottom: () => 0,
+      };
+    },
+  }));
+  const print = vi.fn(() => {
+    expect(frame.querySelectorAll(".sdk-paper")).toHaveLength(60);
+    return makeDocument();
+  });
+  vi.doMock("../src/print.js", () => ({ createPrintDocument: print }));
+  let view: ReturnType<typeof import("../src/preview.js")["mountPreview"]> | undefined;
+  try {
+    const { mountPreview } = await import("../src/preview.js");
+    view = mountPreview(host.body as unknown as HTMLElement, openDocument(files));
+    load!();
+    await view.ready;
+    expect(frame!.querySelectorAll(".sdk-paper")).toHaveLength(9);
+    await view.settled();
+    await view.settled();
+    while (frames.length) frames.shift()!(0);
+    expect(frame!.querySelectorAll(".sdk-paper")).toHaveLength(9);
+    expect(materializeAll).not.toHaveBeenCalled();
+    view.printDocument();
+    expect(print).toHaveBeenCalledOnce();
+    expect(materializeAll).toHaveBeenCalledOnce();
+    expect(frame!.querySelectorAll(".sdk-paper")).toHaveLength(9);
+  } finally {
+    view?.dispose();
+    for (const path of ["../src/preview-host.js", "../src/fonts.js", "../src/pagination.js", "../src/print.js"])
+      vi.doUnmock(path);
+    vi.unstubAllGlobals();
+  }
+});
+
+describe("hanging-only punctuation probes", () => {
+  function fixture(word: Parameters<typeof wordPunctuationLayout>[1] = {} as Parameters<typeof wordPunctuationLayout>[1]) {
+    const doc = new FakeDocument(), root = doc.createElement("div");
+    doc.body.append(root);
+    const starts = new Map<FakeElement, number[]>(), movedFrom = new Map<FakeElement, number>();
+    const read = vi.fn();
+    doc.createRange = () => {
+      let node: FakeText, offset = 0;
+      return {
+        setStart(text: FakeText, start: number) { node = text; offset = start; },
+        setEnd() {},
+        getBoundingClientRect() {
+          read();
+          const paragraph = node.parentElement!.closest("p")!;
+          let index = offset, found = false;
+          const visit = (current: FakeNode): void => {
+            if (current === node) { found = true; return; }
+            if (current instanceof FakeText) index += current.length;
+            else for (const child of current.childNodes) { if (found) break; visit(child); }
+          };
+          visit(paragraph);
+          const lines = starts.get(paragraph)!,
+            line = lines.filter(start => start <= index).length - 1,
+            hanging = paragraph.querySelectorAll(".sdk-word-punctuation").find(span => span.style.inlineSize === "0px");
+          const top = hanging && index >= (movedFrom.get(paragraph) ?? Infinity) &&
+            index <= paragraph.textContent.indexOf(hanging.textContent, movedFrom.get(paragraph))
+            ? Math.max(0, line - 1) * 20 : line * 20;
+          return paragraph.style.writingMode.startsWith("vertical")
+            ? { top: index * 10, bottom: index * 10 + 10, left: -top, right: -top + 20, width: 20, height: 10 }
+            : { top, bottom: top + 20, left: index * 10, right: index * 10 + 10, width: 10, height: 20 };
+        },
+      } as unknown as Range;
+    };
+    const paragraph = (text: string, lineStarts = [0], moveFrom = Infinity) => {
+      const p = doc.createElement("p");
+      p.style.fontSize = "16px";
+      p.style.lineHeight = "20px";
+      p.rect.height = lineStarts.length * 20;
+      p.rect.bottom = p.rect.height;
+      p.append(doc.createTextNode(text));
+      root.append(p); starts.set(p, lineStarts); movedFrom.set(p, moveFrom);
+      return p;
+    };
+    const layout = wordPunctuationLayout(doc as unknown as Document, word,
+      new Set(), DEFAULT_RENDER_LIMITS, true);
+    return { doc, root, paragraph, read, layout };
+  }
+
+  it("creates no spans or character probes for single-line hanging-only paragraphs", () => {
+    const { root, paragraph, read, layout } = fixture();
+    paragraph("中文。内容，末尾！");
+    layout.measure(root as unknown as HTMLElement);
+    expect(root.querySelectorAll(".sdk-word-punctuation")).toHaveLength(0);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("does not wrap first-line or mid-line punctuation in multiline paragraphs", () => {
+    const { root, paragraph, layout } = fixture();
+    paragraph("中文。内容。末段", [0, 3]);
+    layout.measure(root as unknown as HTMLElement);
+    expect(root.querySelectorAll(".sdk-word-punctuation")).toHaveLength(0);
+  });
+
+  it.each([false, true])("hangs real line-start punctuation across a text-node boundary: %s", split => {
+    const { doc, root, paragraph, layout } = fixture();
+    const p = paragraph("中文。后", [0, 2], 2);
+    if (split) {
+      const run = doc.createElement("span");
+      run.append((p.childNodes[0] as FakeText).splitText(2));
+      p.append(run);
+    }
+    layout.measure(root as unknown as HTMLElement);
+    const spans = p.querySelectorAll(".sdk-word-punctuation");
+    expect(spans).toHaveLength(1);
+    expect(spans[0]!.textContent).toBe("。");
+    expect(spans[0]!.style.inlineSize).toBe("0px");
+    layout.reset();
+    expect(p.textContent).toBe("中文。后");
+    expect(p.querySelectorAll(".sdk-word-punctuation")).toHaveLength(0);
+  });
+
+  it("finds hanging candidates behind a non-breakable token and verifies their final geometry", () => {
+    const { root, paragraph, layout } = fixture();
+    const accepted = paragraph("中文AB。后", [0, 2], 2), rejected = paragraph("中文。后", [0, 2]);
+    layout.measure(root as unknown as HTMLElement);
+    expect(accepted.querySelector(".sdk-word-punctuation")!.style.inlineSize).toBe("0px");
+    expect(rejected.querySelector(".sdk-word-punctuation")!.style.inlineSize).toBe("");
+  });
+
+  it("preserves grapheme boundaries and locale-specific hang sets", () => {
+    const { root, paragraph, layout } = fixture();
+    const variation = paragraph("中😀。\ufe00后", [0, 3], 3), japanese = paragraph("中文！后", [0, 2], 2);
+    japanese.setAttribute("lang", "ja-JP");
+    layout.measure(root as unknown as HTMLElement);
+    expect(variation.querySelector(".sdk-word-punctuation")!.textContent).toBe("。\ufe00");
+    expect(variation.querySelector(".sdk-word-punctuation")!.style.inlineSize).toBe("0px");
+    expect(japanese.querySelectorAll(".sdk-word-punctuation")).toHaveLength(0);
+    layout.reset();
+    expect(variation.textContent).toBe("中😀。\ufe00后");
+  });
+
+  it("measures hanging punctuation in vertical text even with a short physical height", () => {
+    const { root, paragraph, layout } = fixture();
+    const p = paragraph("中文。后", [0, 2], 2);
+    p.style.setProperty("writing-mode", "vertical-rl");
+    p.rect.height = 10;
+    layout.measure(root as unknown as HTMLElement);
+    expect(p.querySelector(".sdk-word-punctuation")!.style.inlineSize).toBe("0px");
+  });
+
+  it("retains proportional Japanese kana spacing without paragraph justification", () => {
+    const { root, paragraph, layout } = fixture({
+      typography: { characterSpacingControl: "compressPunctuationAndJapaneseKana" },
+    } as Parameters<typeof wordPunctuationLayout>[1]);
+    const p = paragraph("あ。い");
+    layout.measure(root as unknown as HTMLElement);
+    expect(p.querySelectorAll(".sdk-word-punctuation").filter(span =>
+      span.style.fontVariantEastAsian === "proportional-width").map(span => span.textContent)).toEqual(["あ", "い"]);
+  });
+
+  it("skips hidden, autospace and removed view content and breaks adjacency at atoms", () => {
+    const { doc, root, paragraph, layout } = fixture();
+    const p = paragraph("中文", [0, 2]);
+    for (const mode of ["display", "visibility", "autospace", "remove", "atom"]) {
+      const run = doc.createElement("span");
+      run.textContent = "。";
+      if (mode === "display") run.style.display = "none";
+      if (mode === "visibility") run.style.visibility = "hidden";
+      if (mode === "autospace") run.setAttribute("data-sdk-word-autospace", "");
+      if (mode === "remove") markViewNode(run as unknown as HTMLElement, "remove");
+      if (mode === "atom") run.setAttribute("data-word-drawing", "");
+      p.append(run);
+    }
+    p.append(doc.createTextNode("。后"));
+    layout.measure(root as unknown as HTMLElement);
+    expect(p.querySelectorAll(".sdk-word-punctuation")).toHaveLength(0);
   });
 });
 
