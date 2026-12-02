@@ -1,8 +1,9 @@
 import type { DeepReadonly, WorkbookDrawingAnchor, WorkbookDrawingMarker } from "@doffi/core";
 import { empty } from "../export/xml.js";
+import { ptToEmu } from "../ooxml/units.js";
 import { bool, element, textElement } from "./xml.js";
 
-export const emu = (points: number): number => Math.round(points * 12700);
+export const emu = (points: number): number => ptToEmu(points);
 export function drawingMarker(tag: string, marker: WorkbookDrawingMarker): string {
   return element("xdr:" + tag, textElement("xdr:col", String(marker.column)) + textElement("xdr:colOff", String(emu(marker.offsetXPt))) +
     textElement("xdr:row", String(marker.row)) + textElement("xdr:rowOff", String(emu(marker.offsetYPt))));

@@ -1,45 +1,24 @@
-import { wordSettingsOrder } from "../ooxml/word-settings-order.js";
-import { wordParagraphPropertyOrder } from "../ooxml/word-property-order.js";
 import { DocumentError } from "@doffi/core";
 import type { DocumentReadLimits } from "@doffi/core";
+import { encodeUtf8, encodeUtf8Into } from "../ooxml/codecs.js";
+import { wordSettingsOrder } from "../ooxml/word-settings-order.js";
+import { wordParagraphPropertyOrder } from "../ooxml/word-property-order.js";
+import {
+  attributes,
+  countXmlElements,
+  declaration,
+  empty,
+  escapeXml,
+  escapeXmlAttr,
+  measureXmlChunk,
+  value,
+} from "../ooxml/xml-escape.js";
 
-/** XML text and attributes are always data. Reject characters XML 1.0 cannot
- * encode rather than changing the user's UTF-16 source. */
-export function escapeXml(value: string): string {
-  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ud800-\udfff\ufffe\uffff]/u.test(value))
-    throw new DocumentError(
-      "UnsupportedFeature",
-      "The document contains a character that XML 1.0 cannot encode.",
-    );
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/\r/g, "&#13;");
-}
-export function attributes(values: Readonly<Record<string, string | number | undefined>>): string {
-  return Object.entries(values)
-    .filter((entry) => entry[1] !== undefined)
-    .map(
-      ([name, value]) =>
-        " " +
-        name +
-        '="' +
-        escapeXml(String(value)).replace(/\t/g, "&#9;").replace(/\n/g, "&#10;") +
-        '"',
-    )
-    .join("");
-}
-export const empty = (
-  name: string,
-  values: Readonly<Record<string, string | number | undefined>> = {},
-): string => "<" + name + attributes(values) + "/>";
-export const value = (name: string, val: string | number | undefined): string =>
-  val === undefined ? "" : empty("w:" + name, { "w:val": val });
-export const declaration = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+export { attributes, declaration, empty, escapeXml, escapeXmlAttr, measureXmlChunk, value };
+
 export const namespaces =
   ' xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"';
+
 const propertyOrder: Readonly<Record<string, readonly string[]>> = {
   settings: wordSettingsOrder.filter((name) => !name.includes(":")),
   rPr: [
@@ -143,36 +122,99 @@ const propertyOrder: Readonly<Record<string, readonly string[]>> = {
     "tcPrChange",
   ],
 };
+
+const propertyRank: Readonly<Record<string, ReadonlyMap<string, number>>> = Object.fromEntries(
+  Object.entries(propertyOrder).map(([kind, names]) => [
+    kind,
+    new Map(names.map((name, index) => [name, index])),
+  ]),
+);
+
+function extractPropertyName(source: string, tagStart: number, tagEnd: number): string {
+  // Expected: <w:NAME... or <w14:NAME...
+  if (
+    source.charCodeAt(tagStart + 1) === 119 /* w */ &&
+    source.charCodeAt(tagStart + 2) === 58 /* : */
+  ) {
+    let i = tagStart + 3;
+    while (i < tagEnd) {
+      const code = source.charCodeAt(i);
+      if (code <= 32 || code === 47 /* / */ || code === 62 /* > */) break;
+      i++;
+    }
+    return source.slice(tagStart + 3, i);
+  }
+  if (
+    source.charCodeAt(tagStart + 1) === 119 /* w */ &&
+    source.charCodeAt(tagStart + 2) === 49 /* 1 */ &&
+    source.charCodeAt(tagStart + 3) === 52 /* 4 */ &&
+    source.charCodeAt(tagStart + 4) === 58 /* : */
+  ) {
+    let i = tagStart + 5;
+    while (i < tagEnd) {
+      const code = source.charCodeAt(i);
+      if (code <= 32 || code === 47 /* / */ || code === 62 /* > */) break;
+      i++;
+    }
+    return source.slice(tagStart + 1, i);
+  }
+  return "";
+}
+
 /** Put generated property children in the schema sequence. Values have already
  * been escaped; this tokenizer sees only our generated markup, never raw HTML. */
 export function orderedProperties(kind: string, source: string): string {
-  const order = propertyOrder[kind];
-  if (!order || !source) return source;
-  const fragments: { xml: string; name: string }[] = [];
-  let depth = 0,
-    start = 0,
-    name = "";
-  for (const match of source.matchAll(/<\/?[^>]+>/g)) {
-    const token = match[0];
+  const ranks = propertyRank[kind];
+  if (!ranks || !source) return source;
+  const fragments: { xml: string; rank: number }[] = [];
+  let depth = 0;
+  let start = 0;
+  let rank = -1;
+  let sorted = true;
+  let prevRank = -1;
+  const len = source.length;
+  let pos = 0;
+  while (pos < len) {
+    const open = source.indexOf("<", pos);
+    if (open === -1) break;
+    const close = source.indexOf(">", open + 1);
+    if (close === -1) break;
+    pos = close + 1;
+    const isClosing = source.charCodeAt(open + 1) === 47; /* / */
+    const isSelfClosing = !isClosing && source.charCodeAt(close - 1) === 47; /* / */
     if (depth === 0) {
-      start = match.index;
-      const wTag = /^<w:([^\s/>]+)/.exec(token)?.[1];
-      name = wTag ?? (/^<(w14:[^\s/>]+)/.exec(token)?.[1] ?? "");
+      start = open;
+      const name = isClosing ? "" : extractPropertyName(source, open, close);
+      const found = ranks.get(name);
+      if (found === undefined) {
+        throw new DocumentError(
+          "ExportFailed",
+          "Generated native properties violate their supported sequence.",
+        );
+      }
+      rank = found;
     }
-    if (token.startsWith("</")) depth--;
-    else if (!token.endsWith("/>")) depth++;
-    if (depth === 0) fragments.push({ xml: source.slice(start, match.index + token.length), name });
+    if (isClosing) depth--;
+    else if (!isSelfClosing) depth++;
+    if (depth === 0) {
+      if (rank < prevRank) sorted = false;
+      prevRank = rank;
+      fragments.push({ xml: source.slice(start, pos), rank });
+    }
   }
-  if (depth !== 0 || fragments.some((fragment) => !order.includes(fragment.name)))
+  if (depth !== 0) {
     throw new DocumentError(
       "ExportFailed",
       "Generated native properties violate their supported sequence.",
     );
-  return fragments
-    .sort((left, right) => order.indexOf(left.name) - order.indexOf(right.name))
-    .map((fragment) => fragment.xml)
-    .join("");
+  }
+  if (sorted) return source;
+  fragments.sort((left, right) => left.rank - right.rank);
+  let out = "";
+  for (let i = 0; i < fragments.length; i++) out += fragments[i]!.xml;
+  return out;
 }
+
 export interface XmlPartBudget {
   bytes: number;
   nodes: number;
@@ -181,9 +223,6 @@ export interface XmlPartBudget {
 
 export class XmlParts {
   readonly files: Map<string, Uint8Array> = new Map<string, Uint8Array>();
-  private readonly encoder = new (
-    globalThis as unknown as { TextEncoder: new () => { encode(value: string): Uint8Array } }
-  ).TextEncoder();
   constructor(
     readonly limits: DocumentReadLimits,
     private readonly budget: XmlPartBudget = { bytes: 0, nodes: 0, files: 0 },
@@ -193,48 +232,66 @@ export class XmlParts {
     let length = 0;
     return {
       add: (value) => {
-        const bytes = this.encoder.encode(value).length;
-        length += bytes;
-        this.budget.bytes += bytes;
-        this.budget.nodes += (value.match(/<(?![!?/])/g) ?? []).length;
+        if (!value) return;
+        const measured = measureXmlChunk(value);
+        length += measured.bytes;
+        this.budget.bytes += measured.bytes;
+        this.budget.nodes += measured.nodes;
         if (
           length > this.limits.maxFileBytes ||
           this.budget.bytes > this.limits.maxPackageBytes ||
           this.budget.nodes > this.limits.maxNodes
-        )
+        ) {
           throw new DocumentError(
             "ResourceLimitExceeded",
             "Native Office XML exceeds its output budget.",
           );
+        }
         chunks.push(value);
       },
       finish: () => {
-        if (this.files.has(path) || this.budget.files >= this.limits.maxFiles)
+        if (this.files.has(path) || this.budget.files >= this.limits.maxFiles) {
           throw new DocumentError(
             "ResourceLimitExceeded",
             "Native Office part count exceeds its budget.",
           );
+        }
         this.budget.files++;
-        this.files.set(path, this.encoder.encode(chunks.join("")));
+        if (chunks.length === 0) {
+          this.files.set(path, new Uint8Array(0));
+          return;
+        }
+        if (chunks.length === 1) {
+          this.files.set(path, encodeUtf8(chunks[0]!));
+          return;
+        }
+        const out = new Uint8Array(length);
+        let offset = 0;
+        for (let i = 0; i < chunks.length; i++) {
+          offset += encodeUtf8Into(chunks[i]!, out.subarray(offset));
+        }
+        this.files.set(path, offset === length ? out : out.subarray(0, offset));
       },
     };
   }
   put(path: string, data: string | Uint8Array): void {
-    if (this.files.has(path))
+    if (this.files.has(path)) {
       throw new DocumentError("ExportFailed", "An OPC output part was repeated.");
-    const bytes = typeof data === "string" ? this.encoder.encode(data) : new Uint8Array(data);
-    if (typeof data === "string") this.budget.nodes += (data.match(/<(?![!?/])/g) ?? []).length;
+    }
+    const bytes = typeof data === "string" ? encodeUtf8(data) : new Uint8Array(data);
+    if (typeof data === "string") this.budget.nodes += countXmlElements(data);
     this.budget.bytes += bytes.length;
     if (
       bytes.length > this.limits.maxFileBytes ||
       this.budget.bytes > this.limits.maxPackageBytes ||
       this.budget.files + 1 > this.limits.maxFiles ||
       this.budget.nodes > this.limits.maxNodes
-    )
+    ) {
       throw new DocumentError(
         "ResourceLimitExceeded",
         "Native Office output exceeds its package budget.",
       );
+    }
     this.budget.files++;
     this.files.set(path, bytes);
   }

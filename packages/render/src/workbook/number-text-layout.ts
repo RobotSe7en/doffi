@@ -1,6 +1,7 @@
 import { DocumentError } from "@doffi/core";
 import type { WorkbookDisplayFormat, WorkbookNumberDisplay, WorkbookNumberFormatter } from "@doffi/core";
 import { resolvePreviewFontsInScope } from "../fonts.js";
+import { sharedMeasureContext } from "../measure-canvas.js";
 import type { FontProbeCache } from "../font-probe-cache.js";
 import { markViewNode } from "../view-nodes.js";
 import type { WorkbookSourceCell } from "./cell-source.js";
@@ -45,7 +46,7 @@ export function layoutWorkbookNumbers(scope: HTMLElement, inputs: readonly Workb
     return maxNodes - liveNodes;
   };
   const finals: WorkbookTextLayoutInput[] = [], overflow: (Overflow | undefined)[] = [], locales: string[] = [];
-  const context = document.createElement("canvas").getContext("2d"), batchGeneral = !context || !("fontKerning" in context);
+  const context = sharedMeasureContext(document), batchGeneral = !context || !("fontKerning" in context);
   const probeStyle = ';display:inline-block;position:absolute;width:max-content;white-space:pre;font-kerning:none;font-feature-settings:"kern" 0;direction:ltr;unicode-bidi:isolate';
   try {
     const prepared = inputs.map(input => {

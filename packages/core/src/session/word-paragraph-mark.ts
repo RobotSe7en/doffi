@@ -15,13 +15,22 @@ export function inheritWordSplitParagraphMarks(
   styles: SourceStyleEdit,
 ): void {
   let current = parse();
+  const currentParagraphs =
+    current.stats?.paragraphCount ??
+    current.nodeIds().filter((id) => /^p$|^h[1-6]$/.test(current.peekNode(id)!.tagName)).length;
+  const beforeParagraphs =
+    before.stats?.paragraphCount ??
+    before.nodeIds().filter((id) => /^p$|^h[1-6]$/.test(before.peekNode(id)!.tagName)).length;
+  if (currentParagraphs !== beforeParagraphs + 1) return;
+  const beforeMarks = before.stats?.paragraphMarkIds;
+  if (beforeMarks && !beforeMarks.length) return;
   const oldIds = new Set(before.nodeIds());
-  if (
-    current.nodeIds().filter((id) => /^p$|^h[1-6]$/.test(current.peekNode(id)!.tagName)).length !==
-    before.nodeIds().filter((id) => /^p$|^h[1-6]$/.test(before.peekNode(id)!.tagName)).length + 1
-  )
-    return;
-  for (const id of before.nodeIds()) {
+  const candidates = beforeMarks
+    ? beforeMarks
+        .map((markId) => before.peekNode(markId)?.parentNodeId)
+        .filter((id): id is string => id !== null && id !== undefined)
+    : before.nodeIds();
+  for (const id of candidates) {
     const old = before.peekNode(id)!;
     if (!/^p$|^h[1-6]$/.test(old.tagName) || !old.parentNodeId) continue;
     const markerId = old.childNodeIds.find(
@@ -211,7 +220,10 @@ export function inheritWordEmptyParagraphText(
   styles: SourceStyleEdit,
 ): void {
   const current = parse();
-  for (const markerId of current.nodeIds()) {
+  if (before === current) return;
+  const markIds = current.stats?.paragraphMarkIds ?? current.nodeIds();
+  if (!markIds.length) return;
+  for (const markerId of markIds) {
     const marker = current.peekNode(markerId)!;
     if (marker.attributes["data-word-paragraph-mark"] !== "true" || !marker.parentNodeId) continue;
     const id = marker.parentNodeId,

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   createWordDocument,
   createPresentation,
@@ -10,11 +10,10 @@ import {
 import type {
   ContentDocumentModel as DocumentModel,
   DocumentSession,
-  DocumentSnapshot,
   PageSetup,
   WordTheme,
 } from "@doffi/core";
-import { importDocx, DEFAULT_MAX_ZIP_BYTES, writeDocumentZip } from "@doffi/office";
+import { DEFAULT_MAX_ZIP_BYTES } from "@doffi/office";
 import { importOfficeInWorker } from "./open-docx.js";
 import type { DocxExportReport, OfficeImportProgress, PptxExportReport, XlsxExportProgress } from "@doffi/office";
 import { loadStoredWordDefaultTemplate } from "@doffi/editor";
@@ -29,8 +28,14 @@ import type {
 } from "@doffi/editor";
 import { DocumentWorkbench, PresentationWorkbench } from "@doffi/editor/react";
 import { reportFiles, sampleProposal, presentationFiles, presentationProposal } from "./samples.js";
-import { exportCurrentPptx } from "./export-pptx.js";
-import { exportCurrentDocx } from "./export-docx.js";
+import { base64ToBytes, bytesToBase64 } from "./base64.js";
+import {
+  disposeOfficeExportWorker,
+  exportCurrentDocx,
+  exportCurrentPptx,
+  exportCurrentZip,
+} from "./office-export.js";
+import { workbookTextCommandProperties } from "./workbook-text-command.js";
 import { wordWebFonts } from "./word-web-fonts.js";
 import { docxDiagnosticsEnabled, docxDiagnosticsNotice, reportDocx, retainDocx } from "./docx-diagnostics.js";
 import { downloadBytes } from "./download.js";
@@ -75,12 +80,27 @@ const examples: WorkspaceFile[] = [
   },
   { id: "xlsx", name: "一万行工作簿.xlsx", kind: "workbook", detail: "Excel 工作簿 · 20 万单元格" },
 ];
+const BUILTIN_EXAMPLE_IDS = new Set(examples.map((item) => item.id));
+const MAX_CACHED_DOCUMENTS = 6;
 const sample = import.meta.env.BASE_URL + "01-text-numbering.docx";
-function base64(bytes: Uint8Array): string {
-  let value = "";
-  for (let offset = 0; offset < bytes.length; offset += 32768)
-    value += String.fromCharCode(...bytes.subarray(offset, offset + 32768));
-  return btoa(value);
+
+interface ActiveDocumentMeta {
+  readonly documentId: string;
+  readonly isPresentation: boolean;
+  readonly hasAnnotations: boolean;
+  readonly canUndo: boolean;
+  readonly canRedo: boolean;
+}
+
+function sameDocumentMeta(a: ActiveDocumentMeta | undefined, b: ActiveDocumentMeta): boolean {
+  return (
+    a !== undefined &&
+    a.documentId === b.documentId &&
+    a.isPresentation === b.isPresentation &&
+    a.hasAnnotations === b.hasAnnotations &&
+    a.canUndo === b.canUndo &&
+    a.canRedo === b.canRedo
+  );
 }
 
 export function App() {
@@ -128,7 +148,7 @@ export function App() {
   const fileInput = useRef<HTMLInputElement>(null);
   const [model, setModel] = useState<DocumentModel>();
   const [workbook, setWorkbook] = useState<HostedWorkbook>();
-  const [, refreshWorkbookMetadata] = useState(0);
+  const [workbookTick, refreshWorkbookMetadata] = useState(0);
   const [candidate, setCandidate] = useState<WorkbookCandidate>();
   const [progress, setProgress] = useState<OfficeImportProgress>();
   const loadRef = useRef<AbortController>(undefined);
@@ -145,7 +165,16 @@ export function App() {
       return "pages";
     }
   });
-  const [snapshot, setSnapshot] = useState<DocumentSnapshot>();
+  const mainRef = useRef<HTMLElement>(null);
+  const [docMeta, setDocMeta] = useState<ActiveDocumentMeta>();
+  const sessionMetaRef = useRef<{
+    documentId: string;
+    isPresentation: boolean;
+    revision: number;
+    annotationCount: number;
+  }>(undefined);
+  const pageCountTimerRef = useRef<number | undefined>(undefined);
+  const templateAbortRef = useRef<AbortController | undefined>(undefined);
   const sessionRef = useRef<DocumentSession>(undefined);
   const presentationRef = useRef<PresentationWorkbenchView>(undefined);
   const workbenchRef = useRef<DocumentWorkbenchView>(undefined);
@@ -160,13 +189,101 @@ export function App() {
     report: NonNullable<WorkbookOutputResult["report"]>;
   }>();
   const [pptxReport, setPptxReport] = useState<PptxExportReport>();
-  const isPresentation = Boolean(snapshot?.metadata.presentation);
+  const isPresentation = Boolean(docMeta?.isPresentation);
   const [docxReport, setDocxReport] = useState<DocxExportReport>();
   const exportRef = useRef<{
     controller: AbortController;
     session: DocumentSession | HostedWorkbook;
     revision: number;
   }>(undefined);
+
+  function syncMainAttributes(
+    info:
+      | {
+          readonly documentId: string;
+          readonly revision: number;
+          readonly annotationCount: number;
+          readonly sheetCount?: number | undefined;
+        }
+      | undefined,
+  ): void {
+    const main = mainRef.current;
+    if (!main) return;
+    if (!info) {
+      main.removeAttribute("data-document-id");
+      main.removeAttribute("data-revision");
+      main.removeAttribute("data-annotation-count");
+      main.removeAttribute("data-sheet-count");
+      return;
+    }
+    main.setAttribute("data-document-id", info.documentId);
+    main.setAttribute("data-revision", String(info.revision));
+    main.setAttribute("data-annotation-count", String(info.annotationCount));
+    if (info.sheetCount !== undefined) main.setAttribute("data-sheet-count", String(info.sheetCount));
+    else main.removeAttribute("data-sheet-count");
+  }
+
+  useLayoutEffect(() => {
+    if (workbook) {
+      const snap = workbook.snapshot();
+      syncMainAttributes({
+        documentId: snap.manifest.documentId,
+        revision: snap.manifest.revision,
+        annotationCount: snap.annotations.length,
+        sheetCount: snap.metadata.workbook.sheets.length,
+      });
+    } else if (sessionMetaRef.current) {
+      syncMainAttributes(sessionMetaRef.current);
+    } else {
+      syncMainAttributes(undefined);
+    }
+  }, [workbook, workbookTick, model, docMeta]);
+
+  function clearPageCountTimer(): void {
+    if (pageCountTimerRef.current !== undefined) {
+      clearTimeout(pageCountTimerRef.current);
+      pageCountTimerRef.current = undefined;
+    }
+  }
+
+  function disposeCachedDocument(doc: OpenedWorkspaceDocument): void {
+    if (doc.kind === "workbook") {
+      if (!doc.disposed) doc.dispose();
+      return;
+    }
+    const existing = sessions.current.get(doc);
+    if (existing) {
+      existing.dispose();
+      sessions.current.delete(doc);
+    }
+  }
+
+  function cacheOpenedDocument(id: string, doc: OpenedWorkspaceDocument): void {
+    const cache = opened.current;
+    const previous = cache.get(id);
+    cache.delete(id);
+    cache.set(id, doc);
+    if (previous && previous !== doc) {
+      const stillReferenced = [...cache.values()].includes(previous);
+      if (!stillReferenced) disposeCachedDocument(previous);
+    }
+    if (cache.size <= MAX_CACHED_DOCUMENTS) return;
+    for (const [candidateId, candidateDoc] of cache) {
+      if (cache.size <= MAX_CACHED_DOCUMENTS) break;
+      if (
+        candidateId === id ||
+        candidateDoc === doc ||
+        candidateDoc === activeDocument.current ||
+        candidateDoc === lastWorkbookPane.current
+      ) {
+        continue;
+      }
+      cache.delete(candidateId);
+      const stillReferenced = [...cache.values()].includes(candidateDoc);
+      if (!stillReferenced) disposeCachedDocument(candidateDoc);
+    }
+  }
+
   useEffect(() => {
     try {
       localStorage.setItem("doffi:library", libraryVisible ? "open" : "closed");
@@ -178,12 +295,15 @@ export function App() {
     setSubmitted(false);
     setDocxReport(undefined);
     setPptxReport(undefined);
+    clearPageCountTimer();
     if (!model) {
       setSession(undefined);
       sessionRef.current = undefined;
+      sessionMetaRef.current = undefined;
+      setDocMeta(undefined);
       return;
     }
-    const session =
+    const nextSession =
       sessions.current.get(model) ??
       createDocumentSession(model, {
         sessionLimits: {
@@ -192,44 +312,97 @@ export function App() {
           maxCandidateBytes: 256 * 1024 * 1024,
         },
       });
-    sessions.current.set(model, session);
-    sessionRef.current = session;
-    setSession(session);
-    setSnapshot(session.snapshot());
-    const unsubscribe = session.subscribe((event) => {
-      if (event.type !== "error") {
-        setSnapshot(session.snapshot());
-        setPptxReport((report) =>
-          report?.revision === session.snapshot().manifest.revision ? report : undefined,
-        );
-        setDocxReport((report) =>
-          report?.revision === session.snapshot().manifest.revision ? report : undefined,
-        );
-        if (
-          exportRef.current?.session === session &&
-          exportRef.current.revision !== session.snapshot().manifest.revision
-        )
-          exportRef.current.controller.abort();
+    sessions.current.set(model, nextSession);
+    sessionRef.current = nextSession;
+    setSession(nextSession);
+    const initialSnap = nextSession.snapshot();
+    const initialHistory = nextSession.history();
+    const initialPres = Boolean(initialSnap.metadata.presentation);
+    sessionMetaRef.current = {
+      documentId: initialSnap.manifest.documentId,
+      isPresentation: initialPres,
+      revision: initialSnap.manifest.revision,
+      annotationCount: initialSnap.annotations.length,
+    };
+    setDocMeta({
+      documentId: initialSnap.manifest.documentId,
+      isPresentation: initialPres,
+      hasAnnotations: initialSnap.annotations.length > 0,
+      canUndo: initialHistory.undoSteps > 0,
+      canRedo: initialHistory.redoSteps > 0,
+    });
+    syncMainAttributes({
+      documentId: initialSnap.manifest.documentId,
+      revision: initialSnap.manifest.revision,
+      annotationCount: initialSnap.annotations.length,
+    });
+    const unsubscribe = nextSession.subscribe((event) => {
+      if (event.type === "error") return;
+      const snap = nextSession.snapshot();
+      const revision = snap.manifest.revision;
+      const annotationCount = snap.annotations.length;
+      const hist = nextSession.history();
+      sessionMetaRef.current = {
+        documentId: snap.manifest.documentId,
+        isPresentation: initialPres,
+        revision,
+        annotationCount,
+      };
+      syncMainAttributes({
+        documentId: snap.manifest.documentId,
+        revision,
+        annotationCount,
+      });
+      const nextMeta: ActiveDocumentMeta = {
+        documentId: snap.manifest.documentId,
+        isPresentation: initialPres,
+        hasAnnotations: annotationCount > 0,
+        canUndo: hist.undoSteps > 0,
+        canRedo: hist.redoSteps > 0,
+      };
+      setDocMeta((prev) => (sameDocumentMeta(prev, nextMeta) ? prev : nextMeta));
+      setPptxReport((report) => (!report || report.revision === revision ? report : undefined));
+      setDocxReport((report) => (!report || report.revision === revision ? report : undefined));
+      if (exportRef.current?.session === nextSession && exportRef.current.revision !== revision) {
+        exportRef.current.controller.abort();
       }
+      clearPageCountTimer();
+      pageCountTimerRef.current = window.setTimeout(() => {
+        pageCountTimerRef.current = undefined;
+        const view = initialPres ? presentationRef.current : workbenchRef.current;
+        if (!view || sessionRef.current !== nextSession) return;
+        void view.ready
+          .then(() => {
+            if (sessionRef.current !== nextSession) return;
+            const next = view.layout()?.pages.length ?? 0;
+            setPageCount((prev) => (prev === next ? prev : next));
+          })
+          .catch(() => {});
+      }, 150);
     });
     return () => {
+      clearPageCountTimer();
       unsubscribe();
-      if (exportRef.current?.session === session) {
+      if (exportRef.current?.session === nextSession) {
         exportRef.current.controller.abort();
         exportRef.current = undefined;
         setExporting(undefined);
       }
-      if (sessionRef.current === session) sessionRef.current = undefined;
+      if (sessionRef.current === nextSession) sessionRef.current = undefined;
     };
   }, [model]);
   useEffect(
     () => () => {
       generation.current++;
+      clearPageCountTimer();
+      templateAbortRef.current?.abort();
+      templateAbortRef.current = undefined;
       loadRef.current?.abort();
       loadRef.current = undefined;
       exportRef.current?.controller.abort();
       exportRef.current = undefined;
-      for (const session of sessions.current.values()) session.dispose();
+      disposeOfficeExportWorker();
+      for (const s of sessions.current.values()) s.dispose();
       sessions.current.clear();
       for (const document of opened.current.values())
         if (document.kind === "workbook") document.dispose();
@@ -270,7 +443,7 @@ export function App() {
     activeDocument.current = next;
     setWorkbook(undefined);
     setCandidate(undefined);
-    opened.current.set(file.id, next);
+    cacheOpenedDocument(file.id, next);
     setFiles((current) =>
       current.some((item) => item.id === file.id) ? current : [...current, file],
     );
@@ -324,14 +497,14 @@ export function App() {
           reject(error);
           return;
         }
-        opened.current.set(file.id, document);
+        activeDocument.current = document;
+        lastWorkbookPane.current = document;
+        cacheOpenedDocument(file.id, document);
         setFiles((files) =>
           files.some((item) => item.id === file.id)
             ? files
             : [...files, { ...file, kind: "workbook" }],
         );
-        activeDocument.current = document;
-        lastWorkbookPane.current = document;
         setOfficeTab("开始");
         setEditing(false);
         setZoom(1);
@@ -342,7 +515,8 @@ export function App() {
         setActiveId(file.id);
         setWorkbook(document);
         setModel(undefined);
-        setSnapshot(undefined);
+        sessionMetaRef.current = undefined;
+        setDocMeta(undefined);
         setSession(undefined);
         sessionRef.current = undefined;
         setDocxReport(undefined);
@@ -449,14 +623,65 @@ export function App() {
       }
     }
   }
-  function download(): void {
-    const session = sessionRef.current;
-    if (!session) return;
+  async function runSessionExport(
+    kind: "zip" | "docx" | "pptx" | "pdf" | "png",
+    canceledMessage: string,
+    changedMessage: string,
+    failedMessage: string,
+    task: (
+      active: DocumentSession,
+      identity: { readonly documentId: string; readonly revision: number },
+      signal: AbortSignal,
+    ) => Promise<void>,
+  ): Promise<void> {
+    const active = sessionRef.current;
+    if (!active || exportRef.current) return;
+    const current = generation.current;
+    const identity = active.snapshot().manifest;
+    const job = { controller: new AbortController(), session: active, revision: identity.revision };
+    exportRef.current = job;
+    setExporting(kind);
+    if (kind === "docx") setDocxReport(undefined);
+    if (kind === "pptx") setPptxReport(undefined);
+    setError("");
     try {
-      downloadBytes(writeDocumentZip(session.serialize()), "document.zip", "application/zip");
+      await task(active, identity, job.controller.signal);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "文档包导出失败。");
+      if (current === generation.current && exportRef.current === job) {
+        setError(
+          active.snapshot().manifest.revision !== identity.revision
+            ? changedMessage
+            : job.controller.signal.aborted
+              ? canceledMessage
+              : reason instanceof Error
+                ? reason.message
+                : failedMessage,
+        );
+      }
+    } finally {
+      if (exportRef.current === job) {
+        exportRef.current = undefined;
+        setExporting(undefined);
+      }
     }
+  }
+  async function download(): Promise<void> {
+    await runSessionExport(
+      "zip",
+      "已取消文档包导出。",
+      "导出期间文档已变化，请重新导出。",
+      "文档包导出失败。",
+      async (active, identity, signal) => {
+        const current = generation.current;
+        const job = exportRef.current;
+        const bytes = await exportCurrentZip(active.serialize(), createOpaqueId(), signal);
+        if (current !== generation.current || exportRef.current !== job) return;
+        if (active.snapshot().manifest.revision !== identity.revision) {
+          throw new Error("导出期间文档已变化，请重新导出。");
+        }
+        downloadBytes(bytes, "document.zip", "application/zip");
+      },
+    );
   }
   async function openReport(presentation = false): Promise<void> {
     const started = beginLoad();
@@ -483,6 +708,8 @@ export function App() {
     const cached = opened.current.get(file.id);
     if (cached !== activeDocument.current && !canLeaveWorkbook()) return;
     if (cached) {
+      opened.current.delete(file.id);
+      opened.current.set(file.id, cached);
       if (cached.kind === "workbook") {
         if (cached.disposed) {
           setError("工作簿读取进程已停止，请重新选择原文件。");
@@ -517,7 +744,7 @@ export function App() {
       activate(cached, file);
     } else if (file.id === "report" || file.id === "presentation") {
       void openReport(file.id === "presentation");
-    } else {
+    } else if (BUILTIN_EXAMPLE_IDS.has(file.id)) {
       const url =
         file.id === "xlsx"
           ? import.meta.env.BASE_URL + "xlsx/15-ten-thousand-rows.xlsx"
@@ -532,110 +759,69 @@ export function App() {
         file.id === "xlsx" ? "xlsx" : file.id === "pptx" ? "pptx" : "docx",
         file,
       );
+    } else {
+      setError("该本地文档缓存已释放，请重新选择原文件打开。");
     }
   }
-  async function downloadDocx(): Promise<void> {
-    const active = sessionRef.current;
-    if (!active || exportRef.current) return;
-    const current = generation.current,
-      identity = active.snapshot().manifest;
-    const job = { controller: new AbortController(), session: active, revision: identity.revision };
-    exportRef.current = job;
-    setExporting("docx");
-    setDocxReport(undefined);
-    setError("");
-    try {
-      const result = await exportCurrentDocx(
-        active.serialize(),
-        createOpaqueId(),
-        job.controller.signal,
-      );
-      if (current !== generation.current || exportRef.current !== job) return;
-      if (
-        result.report.documentId !== identity.documentId ||
-        result.report.revision !== identity.revision
-      )
-        throw new Error("DOCX 导出结果与当前请求不匹配。");
-      if (active.snapshot().manifest.revision !== identity.revision)
-        throw new Error("导出期间文档已变化，请重新导出。");
-      downloadBytes(
-        result.bytes,
-        "document.docx",
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-      );
-      setDocxReport(result.report);
-    } catch (reason) {
-      if (current === generation.current && exportRef.current === job)
-        setError(
-          active.snapshot().manifest.revision !== identity.revision
-            ? "导出期间文档已变化，请重新导出。"
-            : job.controller.signal.aborted
-              ? "已取消 DOCX 导出。"
-              : reason instanceof Error
-                ? reason.message
-                : "DOCX 导出失败。",
-        );
-    } finally {
-      if (exportRef.current === job) {
-        exportRef.current = undefined;
-        setExporting(undefined);
-      }
-    }
-  }
-  async function downloadPptx(): Promise<void> {
-    const active = sessionRef.current;
-    if (!active || exportRef.current) return;
-    const current = generation.current,
-      identity = active.snapshot().manifest,
-      job = { controller: new AbortController(), session: active, revision: identity.revision };
-    exportRef.current = job;
-    setExporting("pptx");
-    setPptxReport(undefined);
-    setError("");
-    try {
-      const result = await exportCurrentPptx(
-        active.serialize(),
-        createOpaqueId(),
-        job.controller.signal,
-      );
-      if (current !== generation.current || exportRef.current !== job) return;
-      if (
-        result.report.documentId !== identity.documentId ||
-        result.report.revision !== identity.revision
-      )
-        throw new Error("PPTX 导出结果与当前请求不匹配。");
-      if (active.snapshot().manifest.revision !== identity.revision)
-        throw new Error("导出期间文稿已变化，请重新导出。");
-      downloadBytes(
-        result.bytes,
-        "presentation.pptx",
-        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-      );
-      setPptxReport(result.report);
-    } catch (reason) {
-      if (current === generation.current && exportRef.current === job)
-        setError(
-          active.snapshot().manifest.revision !== identity.revision
-            ? "导出期间文稿已变化，请重新导出。"
-            : job.controller.signal.aborted
-              ? "已取消 PPTX 导出。"
-              : reason instanceof Error
-                ? reason.message
-                : "PPTX 导出失败。",
-        );
-    } finally {
-      if (exportRef.current === job) {
-        exportRef.current = undefined;
-        setExporting(undefined);
-      }
-    }
+  async function downloadNativeOffice(kind: "docx" | "pptx"): Promise<void> {
+    const label = kind.toUpperCase();
+    const subject = kind === "pptx" ? "文稿" : "文档";
+    await runSessionExport(
+      kind,
+      `已取消 ${label} 导出。`,
+      `导出期间${subject}已变化，请重新导出。`,
+      `${label} 导出失败。`,
+      async (active, identity, signal) => {
+        const current = generation.current;
+        const job = exportRef.current;
+        if (kind === "docx") {
+          const result = await exportCurrentDocx(active.serialize(), createOpaqueId(), signal);
+          if (current !== generation.current || exportRef.current !== job) return;
+          if (
+            result.report.documentId !== identity.documentId ||
+            result.report.revision !== identity.revision
+          ) {
+            throw new Error("DOCX 导出结果与当前请求不匹配。");
+          }
+          if (active.snapshot().manifest.revision !== identity.revision) {
+            throw new Error("导出期间文档已变化，请重新导出。");
+          }
+          downloadBytes(
+            result.bytes,
+            "document.docx",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+          );
+          setDocxReport(result.report);
+        } else {
+          const result = await exportCurrentPptx(active.serialize(), createOpaqueId(), signal);
+          if (current !== generation.current || exportRef.current !== job) return;
+          if (
+            result.report.documentId !== identity.documentId ||
+            result.report.revision !== identity.revision
+          ) {
+            throw new Error("PPTX 导出结果与当前请求不匹配。");
+          }
+          if (active.snapshot().manifest.revision !== identity.revision) {
+            throw new Error("导出期间文稿已变化，请重新导出。");
+          }
+          downloadBytes(
+            result.bytes,
+            "presentation.pptx",
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+          );
+          setPptxReport(result.report);
+        }
+      },
+    );
   }
   async function loadSampleProposal(): Promise<void> {
     const current = generation.current;
-    if (isPresentation) {
-      const view = presentationRef.current;
-      if (!view) return;
-      try {
+    const pres = isPresentation;
+    const targetView = pres ? presentationRef.current : workbenchRef.current;
+    if (!targetView) return;
+    try {
+      if (pres) {
+        const view = targetView as PresentationWorkbenchView;
         const proposal = await presentationProposal();
         if (current !== generation.current || presentationRef.current !== view) return;
         const request = view.request() ?? view.buildRequest();
@@ -646,25 +832,19 @@ export function App() {
           baseRevision: request.baseRevision,
           annotationIds: request.annotations.map((annotation) => annotation.annotationId),
         });
-      } catch (reason) {
-        if (current === generation.current)
-          setError(reason instanceof Error ? reason.message : "固定提案导入失败");
+      } else {
+        const view = targetView as DocumentWorkbenchView;
+        const proposal = await sampleProposal();
+        if (current !== generation.current || workbenchRef.current !== view) return;
+        const request = view.request() ?? view.buildRequest();
+        view.loadProposal(request, {
+          ...proposal,
+          requestId: request.requestId,
+          documentId: request.documentId,
+          baseRevision: request.baseRevision,
+          annotationIds: request.annotations.map((annotation) => annotation.annotationId),
+        });
       }
-      return;
-    }
-    const view = workbenchRef.current;
-    if (!view) return;
-    try {
-      const proposal = await sampleProposal();
-      if (current !== generation.current || workbenchRef.current !== view) return;
-      const request = view.request() ?? view.buildRequest();
-      view.loadProposal(request, {
-        ...proposal,
-        requestId: request.requestId,
-        documentId: request.documentId,
-        baseRevision: request.baseRevision,
-        annotationIds: request.annotations.map((annotation) => annotation.annotationId),
-      });
     } catch (reason) {
       if (current === generation.current)
         setError(reason instanceof Error ? reason.message : "固定提案导入失败");
@@ -672,75 +852,57 @@ export function App() {
   }
   async function downloadRendered(format: "pdf" | "png" = "pdf"): Promise<void> {
     const label = format.toUpperCase();
-    const active = sessionRef.current;
-    if (!active || exportRef.current) return;
-    const current = generation.current,
-      identity = active.snapshot().manifest;
-    const job = { controller: new AbortController(), session: active, revision: identity.revision };
-    exportRef.current = job;
-    setExporting(format);
-    setError("");
-    try {
-      const taskId = createOpaqueId(),
-        bytes = writeDocumentZip(active.serialize());
-      const response = await fetch("/__doffi/convert", {
-        method: "POST",
-        signal: job.controller.signal,
-        headers: { "Content-Type": "application/json", "X-Doffi-Dev": "1" },
-        body: JSON.stringify({
-          protocolVersion: 1,
-          taskId,
-          format,
-          input: {
-            format: "document-package-zip",
-            documentId: identity.documentId,
-            bytesBase64: base64(bytes),
-          },
-        }),
-      });
-      const result = await response.json();
-      if (current !== generation.current || exportRef.current !== job) return;
-      if (!response.ok || !result.ok)
-        throw new Error(
-          typeof result.error?.message === "string"
-            ? result.error.message.slice(0, 256)
-            : label + " 导出失败。",
+    await runSessionExport(
+      format,
+      `已取消 ${label} 导出。`,
+      "导出期间文档已变化，请重新导出。",
+      `${label} 导出失败。`,
+      async (active, identity, signal) => {
+        const current = generation.current;
+        const job = exportRef.current;
+        const taskId = createOpaqueId();
+        const bytes = await exportCurrentZip(active.serialize(), createOpaqueId(), signal);
+        if (current !== generation.current || exportRef.current !== job) return;
+        const response = await fetch("/__doffi/convert", {
+          method: "POST",
+          signal,
+          headers: { "Content-Type": "application/json", "X-Doffi-Dev": "1" },
+          body: JSON.stringify({
+            protocolVersion: 1,
+            taskId,
+            format,
+            input: {
+              format: "document-package-zip",
+              documentId: identity.documentId,
+              bytesBase64: bytesToBase64(bytes),
+            },
+          }),
+        });
+        const result = await response.json();
+        if (current !== generation.current || exportRef.current !== job) return;
+        if (!response.ok || !result.ok)
+          throw new Error(
+            typeof result.error?.message === "string"
+              ? result.error.message.slice(0, 256)
+              : label + " 导出失败。",
+          );
+        if (
+          result.protocolVersion !== 1 ||
+          result.taskId !== taskId ||
+          result.output?.mimeType !== (format === "pdf" ? "application/pdf" : "image/png") ||
+          result.output.report?.documentId !== identity.documentId ||
+          result.output.report?.revision !== identity.revision
+        )
+          throw new Error(label + " 导出结果与当前请求不匹配。");
+        if (active.snapshot().manifest.revision !== identity.revision)
+          throw new Error("导出期间文档已变化，请重新导出。");
+        downloadBytes(
+          base64ToBytes(result.output.bytesBase64),
+          (isPresentation ? "presentation" : "document") + "." + format,
+          format === "pdf" ? "application/pdf" : "image/png",
         );
-      if (
-        result.protocolVersion !== 1 ||
-        result.taskId !== taskId ||
-        result.output?.mimeType !== (format === "pdf" ? "application/pdf" : "image/png") ||
-        result.output.report?.documentId !== identity.documentId ||
-        result.output.report?.revision !== identity.revision
-      )
-        throw new Error(label + " 导出结果与当前请求不匹配。");
-      if (active.snapshot().manifest.revision !== identity.revision)
-        throw new Error("导出期间文档已变化，请重新导出。");
-      const content = Uint8Array.from(atob(result.output.bytesBase64), (character) =>
-        character.charCodeAt(0),
-      );
-      downloadBytes(
-        content,
-        (isPresentation ? "presentation" : "document") + "." + format,
-        format === "pdf" ? "application/pdf" : "image/png",
-      );
-    } catch (reason) {
-      if (current === generation.current && exportRef.current === job)
-        setError(
-          active.snapshot().manifest.revision !== identity.revision
-            ? "导出期间文档已变化，请重新导出。"
-            : job.controller.signal.aborted
-              ? "已取消 " + label + " 导出。"
-              : reason instanceof Error
-                ? reason.message
-                : label + " 导出失败。",
-        );
-    } finally {
-      if (exportRef.current === job) {
-        exportRef.current = undefined;
-        setExporting(undefined);
-      }
-    }
+      },
+    );
   }
   function printWorkbook(format: "pdf" | "png"): void {
     if (!workbook || workbook.disposed || workbook.pendingInput || exportRef.current) return;
@@ -784,11 +946,15 @@ export function App() {
   const visibleWorkbookReport = workbookReport && workbook && !workbook.disposed
     && workbook.session.state().revision === workbookReport.report.revision ? workbookReport : undefined;
   const workbookClock = () => ({ now: { unixMilliseconds: Date.now(), utcOffsetMinutes: -new Date().getTimezoneOffset() } });
-  const activeFile = files.find((file) => file.id === activeId);
-  const visibleFiles = files.filter(
-    (file) =>
-      (filter === "all" || file.kind === filter) &&
-      (file.name + file.detail).toLowerCase().includes(search.toLowerCase()),
+  const activeFile = useMemo(() => files.find((file) => file.id === activeId), [files, activeId]);
+  const visibleFiles = useMemo(
+    () =>
+      files.filter(
+        (file) =>
+          (filter === "all" || file.kind === filter) &&
+          (file.name + file.detail).toLowerCase().includes(search.toLowerCase()),
+      ),
+    [files, filter, search],
   );
   const exampleLabels: Record<string, string> = {
     report: "打开报告协作样例",
@@ -810,13 +976,15 @@ export function App() {
     let current = true;
     void view.ready
       .then(() => {
-        if (current) setPageCount(view.layout()?.pages.length ?? 0);
+        if (!current) return;
+        const next = view.layout()?.pages.length ?? 0;
+        setPageCount((prev) => (prev === next ? prev : next));
       })
       .catch(() => {});
     return () => {
       current = false;
     };
-  }, [snapshot, editing, layout, workbook, isPresentation]);
+  }, [model, editing, layout, workbook, isPresentation]);
   useEffect(() => {
     presentationRef.current?.setReviewVisible(officeTab === "审阅");
   }, [officeTab, model]);
@@ -930,35 +1098,7 @@ export function App() {
       if (workbook) {
         const editor = workbookEditor.current;
         if (!editor) return;
-        const state = editor.formatState(),
-          properties: Record<string, string> = {};
-        if (command.type === "toggle") {
-          const active = state[command.property] === true;
-          properties[
-            command.property === "bold"
-              ? "font-weight"
-              : command.property === "italic"
-                ? "font-style"
-                : "--office-font-underline"
-          ] =
-            command.property === "bold"
-              ? active
-                ? "normal"
-                : "bold"
-              : command.property === "italic"
-                ? active
-                  ? "normal"
-                  : "italic"
-                : active
-                  ? "none"
-                  : "single";
-        } else if (command.type === "align") properties["--office-cell-horizontal"] = command.value;
-        else if (command.type === "format") {
-          properties[command.property] = command.value;
-          if (command.property === "font-family")
-            for (const role of ["ascii", "h-ansi", "east-asia"])
-              properties["--office-font-" + role] = command.value;
-        } else throw new Error("Word 文档命令不能应用到工作簿。");
+        const properties = workbookTextCommandProperties(editor.formatState(), command);
         return editor.formatCells(properties).catch((reason) => setError(reason.message));
       } else if (isPresentation) presentationRef.current?.editor.executeTextCommand(command);
       else workbenchRef.current?.executeTextCommand(command);
@@ -999,195 +1139,487 @@ export function App() {
     setShowGridlines(next);
     workbenchRef.current?.setShowGridlines(next);
   }
-  const history = workbook ? workbook.session.state().history : session?.history();
-  const actions: OfficeActions = {
-    print: { run: triggerNativePrint, disabled: loading || (!session && !workbook) },
-    compareDocx: {
-      run: () => setCompareOpen(true),
-      disabled: loading || isPresentation || Boolean(workbook) || !session,
-    },
-    find: { run: () => { if (workbook || isPresentation) runNative("find"); else void runTextCommand({ type: "word", action: "find" }); }, disabled: loading || (workbook || isPresentation ? !nativeCommands.some(command => command.id === "find" && command.enabled) : !session) },
-    fitSlide: { run: fitSlide, disabled: !isPresentation || !session || !pageCount },
-    slideShowFromStart: { run: () => startSlideShow(false), disabled: !isPresentation || !session || !pageCount },
-    slideShowFromCurrent: { run: () => startSlideShow(true), disabled: !isPresentation || !session || !pageCount },
-    copy: {
-      run: () => clipboard("copy"),
-      disabled: !textFormat.enabled || !textFormat.hasSelection,
-    },
-    cut: { run: () => clipboard("cut"), disabled: !textFormat.enabled || !textFormat.hasSelection },
-    paste: {
-      run: () => clipboard("paste", "keepSource"),
-      disabled:
-        !textFormat.enabled ||
-        (isPresentation && !textFormat.editingText) ||
-        !navigator.clipboard?.read,
-      reason: !navigator.clipboard?.read
-        ? "浏览器限制读取剪贴板，请使用 Ctrl/⌘+V"
-        : "请先进入文字编辑",
-    },
-    pasteMerge: {
-      run: () => clipboard("paste", "mergeFormatting"),
-      disabled: !textFormat.enabled || isPresentation || Boolean(workbook) || !navigator.clipboard?.read,
-    },
-    pastePlain: {
-      run: () => clipboard("paste", "plainText"),
-      disabled: !textFormat.enabled || isPresentation || Boolean(workbook) || !navigator.clipboard?.read,
-    },
-    prevComment: {
-      run: () => {
-        try {
-          setCommentsVisible(true);
-          workbenchRef.current?.stepAnnotation(-1);
-        } catch (reason) {
-          setError(reason instanceof Error ? reason.message : "定位批注失败。");
-        }
-      },
-      disabled: isPresentation || Boolean(workbook) || !snapshot?.annotations.length,
-    },
-    nextComment: {
-      run: () => {
-        try {
-          setCommentsVisible(true);
-          workbenchRef.current?.stepAnnotation(1);
-        } catch (reason) {
-          setError(reason instanceof Error ? reason.message : "定位批注失败。");
-        }
-      },
-      disabled: isPresentation || Boolean(workbook) || !snapshot?.annotations.length,
-    },
-    resolveComment: {
-      run: () => {
-        try {
-          setCommentsVisible(true);
-          workbenchRef.current?.toggleActiveAnnotationResolved();
-        } catch (reason) {
-          setError(reason instanceof Error ? reason.message : "切换批注解决状态失败。");
-        }
-      },
-      disabled: isPresentation || Boolean(workbook) || !snapshot?.annotations.length,
-    },
-    deleteComment: {
-      run: () => {
-        try {
-          setCommentsVisible(true);
-          workbenchRef.current?.removeActiveAnnotation();
-        } catch (reason) {
-          setError(reason instanceof Error ? reason.message : "删除批注失败。");
-        }
-      },
-      disabled: isPresentation || Boolean(workbook) || !snapshot?.annotations.length,
-    },
-    newComment: {
-      run: () => {
+  const hasWorkbook = Boolean(workbook);
+  const hasSession = Boolean(session);
+  const hasExporting = Boolean(exporting);
+  const hasPageCount = pageCount > 0;
+  const hasAnnotations = Boolean(docMeta?.hasAnnotations);
+  const workbookPendingInput = Boolean(workbook?.pendingInput);
+  const workbookHistory = workbook ? workbook.session.state().history : undefined;
+  const canUndo = workbookHistory ? workbookHistory.undoSteps > 0 : Boolean(docMeta?.canUndo);
+  const canRedo = workbookHistory ? workbookHistory.redoSteps > 0 : Boolean(docMeta?.canRedo);
+  const canFindNative = nativeCommands.some((command) => command.id === "find" && command.enabled);
+  const canPasteFromClipboard = Boolean(navigator.clipboard?.read);
+  const formatEnabled = Boolean(textFormat.enabled);
+  const formatHasSelection = Boolean(textFormat.hasSelection);
+  const formatEditingText = Boolean(textFormat.editingText);
+
+  const latestHandlers = {
+    runNative,
+    runTextCommand,
+    clipboard,
+    triggerNativePrint,
+    startSlideShow,
+    fitSlide,
+    changeLayout,
+    changeDraftMode,
+    changePageZoomMode,
+    changeZoom,
+    toggleGridlines,
+    changeEditing,
+    newWordDocument,
+    newPresentation,
+    download,
+    downloadNativeOffice,
+    downloadRendered,
+    downloadWorkbook,
+    printWorkbook,
+    workbookClock,
+    loadSampleProposal,
+    canLeaveWorkbook,
+    leaveExport,
+    stepAnnotation(delta: -1 | 1) {
+      try {
         setCommentsVisible(true);
-        if (workbook) runNative("comments");
-        else if (isPresentation) presentationRef.current?.startAnnotation();
-        else {
-          const view = workbenchRef.current,
-            chosen = view?.selection();
-          void (async () => {
-            if (!view || !chosen) return;
-            await view.ready;
-            view.startAnnotation(chosen);
-          })().catch((reason) => setError(reason.message));
-        }
-      },
-      disabled:
-        !workbook && !(editing && !isPresentation ? textFormat.hasSelection : hasDocumentSelection),
+        workbenchRef.current?.stepAnnotation(delta);
+      } catch (reason) {
+        setError(reason instanceof Error ? reason.message : "定位批注失败。");
+      }
     },
-    open: { run: () => fileInput.current?.click() },
-    ...(!workbook
-      ? {
-          package: { run: download, disabled: !session },
-          native: {
-            run: () => {
-              void (isPresentation ? downloadPptx() : downloadDocx());
-            },
-            disabled: !session || Boolean(exporting),
-          },
-          pdf: {
-            run: () => {
-              void downloadRendered();
-            },
-            disabled: !session || Boolean(exporting),
-          },
-          png: {
-            run: () => {
-              void downloadRendered("png");
-            },
-            disabled: !session || Boolean(exporting),
-          },
-          proposal: {
-            run: () => {
-              setOfficeTab("审阅");
-              void loadSampleProposal();
-            },
-            disabled: !session,
-          },
-        }
-      : {
-          package: { run: () => { void downloadWorkbook({ format: "zip" }); }, disabled: workbookOutputDisabled },
-          native: { run: () => { void downloadWorkbook({ format: "xlsx", context: workbookClock() }); }, disabled: workbookOutputDisabled },
-          pdf: { run: () => printWorkbook("pdf"), disabled: workbookOutputDisabled },
-          png: { run: () => printWorkbook("png"), disabled: workbookOutputDisabled },
-        }),
-    undo: {
-      run: () => {
-        if (workbook || isPresentation) runNative("undo");
-        else session?.undo();
-      },
-      disabled: !history?.undoSteps || Boolean(workbook?.pendingInput),
+    toggleResolvedAnnotation() {
+      try {
+        setCommentsVisible(true);
+        workbenchRef.current?.toggleActiveAnnotationResolved();
+      } catch (reason) {
+        setError(reason instanceof Error ? reason.message : "切换批注解决状态失败。");
+      }
     },
-    redo: {
-      run: () => {
-        if (workbook || isPresentation) runNative("redo");
-        else session?.redo();
-      },
-      disabled: !history?.redoSteps || Boolean(workbook?.pendingInput),
+    removeActiveAnnotation() {
+      try {
+        setCommentsVisible(true);
+        workbenchRef.current?.removeActiveAnnotation();
+      } catch (reason) {
+        setError(reason instanceof Error ? reason.message : "删除批注失败。");
+      }
     },
-    ...(!workbook && (isPresentation || !editing)
-      ? {
-          textSelection: {
-            run: () => {
-              (isPresentation ? presentationRef.current : workbenchRef.current)?.setMode("text");
-            },
-          },
-          objectSelection: {
-            run: () => {
-              (isPresentation ? presentationRef.current : workbenchRef.current)?.setMode("node");
-            },
-          },
-          regionSelection: {
-            run: () => {
-              (isPresentation ? presentationRef.current : workbenchRef.current)?.setMode("region");
-            },
-          },
-        }
-      : {}),
-    fields: {
-      run: () => {
-        try {
-          workbenchRef.current?.updateFields();
-        } catch (reason) {
-          setError(reason instanceof Error ? reason.message : "更新字段失败。");
-        }
-      },
-      disabled: isPresentation || Boolean(workbook),
+    newComment() {
+      setCommentsVisible(true);
+      if (workbook) runNative("comments");
+      else if (isPresentation) presentationRef.current?.startAnnotation();
+      else {
+        const view = workbenchRef.current;
+        const chosen = view?.selection();
+        void (async () => {
+          if (!view || !chosen) return;
+          await view.ready;
+          view.startAnnotation(chosen);
+        })().catch((reason) => setError(reason.message));
+      }
     },
-    comments: {
-      run: () => {
-        if (workbook) runNative("comments");
-        else setCommentsVisible((value) => !value);
-      },
+    setSelectionMode(mode: "text" | "node" | "region") {
+      (isPresentation ? presentationRef.current : workbenchRef.current)?.setMode(mode);
     },
-    library: { run: () => setLibraryVisible((value) => !value) },
-    preview: {
-      run: () => {
-        void changeEditing(false);
-      },
-      disabled: isPresentation || Boolean(workbook),
+    updateFields() {
+      try {
+        workbenchRef.current?.updateFields();
+      } catch (reason) {
+        setError(reason instanceof Error ? reason.message : "更新字段失败。");
+      }
+    },
+    objectFormat(properties: Readonly<Record<string, string>>) {
+      try {
+        presentationRef.current?.editor.formatObjects(properties);
+      } catch (reason) {
+        setError(reason instanceof Error ? reason.message : String(reason));
+      }
+    },
+    undo() {
+      if (workbook || isPresentation) runNative("undo");
+      else sessionRef.current?.undo();
+    },
+    redo() {
+      if (workbook || isPresentation) runNative("redo");
+      else sessionRef.current?.redo();
+    },
+    goToPage(page: number) {
+      void workbenchRef.current?.goToPage(page).catch((reason) => setError(reason.message));
+    },
+    goHome() {
+      if (canLeaveWorkbook()) {
+        leaveExport();
+        setFocusMode(false);
+        setHome(true);
+        window.scrollTo(0, 0);
+      }
+    },
+    toggleEditing() {
+      void changeEditing(!editing);
+    },
+    find() {
+      if (workbook || isPresentation) runNative("find");
+      else void runTextCommand({ type: "word", action: "find" });
     },
   };
+  const handlerRef = useRef(latestHandlers);
+  handlerRef.current = latestHandlers;
+
+  const handleRunNative = useCallback((id: string) => handlerRef.current.runNative(id), []);
+  const handleRunTextCommand = useCallback(
+    (command: DocumentTextCommand) => handlerRef.current.runTextCommand(command),
+    [],
+  );
+  const handleObjectFormat = useCallback(
+    (properties: Readonly<Record<string, string>>) => handlerRef.current.objectFormat(properties),
+    [],
+  );
+  const handleChangeLayout = useCallback(
+    (value: "pages" | "continuous") => handlerRef.current.changeLayout(value),
+    [],
+  );
+  const handleChangeZoom = useCallback((value: number) => handlerRef.current.changeZoom(value), []);
+  const handleChangePageZoomMode = useCallback(
+    (mode: WordPageZoomMode) => handlerRef.current.changePageZoomMode(mode),
+    [],
+  );
+  const handleChangeDraftMode = useCallback(
+    (enabled: boolean) => handlerRef.current.changeDraftMode(enabled),
+    [],
+  );
+  const handleToggleGridlines = useCallback(() => handlerRef.current.toggleGridlines(), []);
+  const handleToggleImmersiveReader = useCallback(() => setImmersiveReader((v) => !v), []);
+  const handleToggleSplitWindow = useCallback(() => setSplitWindow((v) => !v), []);
+  const handleExitFocusMode = useCallback(() => setFocusMode(false), []);
+  const handleGoToPage = useCallback((page: number) => handlerRef.current.goToPage(page), []);
+  const handleFitSlide = useCallback(() => handlerRef.current.fitSlide(), []);
+  const handleSlideShowCurrent = useCallback(() => handlerRef.current.startSlideShow(true), []);
+  const handleHome = useCallback(() => handlerRef.current.goHome(), []);
+  const handleToggleDocuments = useCallback(() => setLibraryVisible((value) => !value), []);
+  const handleEditingChange = useCallback(() => handlerRef.current.toggleEditing(), []);
+  const handleNewWord = useCallback(() => handlerRef.current.newWordDocument(), []);
+  const handleNewPresentation = useCallback(() => handlerRef.current.newPresentation(), []);
+  const handleFileTab = useCallback(() => setOfficeTab("文件"), []);
+  const handleSelectionChange = useCallback(
+    (selection: unknown) => setHasDocumentSelection(Boolean(selection)),
+    [],
+  );
+
+  const actions: OfficeActions = useMemo(
+    () => ({
+      print: {
+        run: () => handlerRef.current.triggerNativePrint(),
+        disabled: loading || (!hasSession && !hasWorkbook),
+      },
+      compareDocx: {
+        run: () => setCompareOpen(true),
+        disabled: loading || isPresentation || hasWorkbook || !hasSession,
+      },
+      find: {
+        run: () => handlerRef.current.find(),
+        disabled: loading || (hasWorkbook || isPresentation ? !canFindNative : !hasSession),
+      },
+      fitSlide: {
+        run: () => handlerRef.current.fitSlide(),
+        disabled: !isPresentation || !hasSession || !hasPageCount,
+      },
+      slideShowFromStart: {
+        run: () => handlerRef.current.startSlideShow(false),
+        disabled: !isPresentation || !hasSession || !hasPageCount,
+      },
+      slideShowFromCurrent: {
+        run: () => handlerRef.current.startSlideShow(true),
+        disabled: !isPresentation || !hasSession || !hasPageCount,
+      },
+      copy: {
+        run: () => handlerRef.current.clipboard("copy"),
+        disabled: !formatEnabled || !formatHasSelection,
+      },
+      cut: {
+        run: () => handlerRef.current.clipboard("cut"),
+        disabled: !formatEnabled || !formatHasSelection,
+      },
+      paste: {
+        run: () => handlerRef.current.clipboard("paste", "keepSource"),
+        disabled: !formatEnabled || (isPresentation && !formatEditingText) || !canPasteFromClipboard,
+        reason: !canPasteFromClipboard
+          ? "浏览器限制读取剪贴板，请使用 Ctrl/⌘+V"
+          : "请先进入文字编辑",
+      },
+      pasteMerge: {
+        run: () => handlerRef.current.clipboard("paste", "mergeFormatting"),
+        disabled: !formatEnabled || isPresentation || hasWorkbook || !canPasteFromClipboard,
+      },
+      pastePlain: {
+        run: () => handlerRef.current.clipboard("paste", "plainText"),
+        disabled: !formatEnabled || isPresentation || hasWorkbook || !canPasteFromClipboard,
+      },
+      prevComment: {
+        run: () => handlerRef.current.stepAnnotation(-1),
+        disabled: isPresentation || hasWorkbook || !hasAnnotations,
+      },
+      nextComment: {
+        run: () => handlerRef.current.stepAnnotation(1),
+        disabled: isPresentation || hasWorkbook || !hasAnnotations,
+      },
+      resolveComment: {
+        run: () => handlerRef.current.toggleResolvedAnnotation(),
+        disabled: isPresentation || hasWorkbook || !hasAnnotations,
+      },
+      deleteComment: {
+        run: () => handlerRef.current.removeActiveAnnotation(),
+        disabled: isPresentation || hasWorkbook || !hasAnnotations,
+      },
+      newComment: {
+        run: () => handlerRef.current.newComment(),
+        disabled:
+          !hasWorkbook && !(editing && !isPresentation ? formatHasSelection : hasDocumentSelection),
+      },
+      open: { run: () => fileInput.current?.click() },
+      ...(!hasWorkbook
+        ? {
+            package: {
+              run: () => {
+                void handlerRef.current.download();
+              },
+              disabled: !hasSession || hasExporting,
+            },
+            native: {
+              run: () => {
+                void handlerRef.current.downloadNativeOffice(isPresentation ? "pptx" : "docx");
+              },
+              disabled: !hasSession || hasExporting,
+            },
+            pdf: {
+              run: () => {
+                void handlerRef.current.downloadRendered();
+              },
+              disabled: !hasSession || hasExporting,
+            },
+            png: {
+              run: () => {
+                void handlerRef.current.downloadRendered("png");
+              },
+              disabled: !hasSession || hasExporting,
+            },
+            proposal: {
+              run: () => {
+                setOfficeTab("审阅");
+                void handlerRef.current.loadSampleProposal();
+              },
+              disabled: !hasSession,
+            },
+          }
+        : {
+            package: {
+              run: () => {
+                void handlerRef.current.downloadWorkbook({ format: "zip" });
+              },
+              disabled: workbookOutputDisabled,
+            },
+            native: {
+              run: () => {
+                void handlerRef.current.downloadWorkbook({
+                  format: "xlsx",
+                  context: handlerRef.current.workbookClock(),
+                });
+              },
+              disabled: workbookOutputDisabled,
+            },
+            pdf: { run: () => handlerRef.current.printWorkbook("pdf"), disabled: workbookOutputDisabled },
+            png: { run: () => handlerRef.current.printWorkbook("png"), disabled: workbookOutputDisabled },
+          }),
+      undo: {
+        run: () => handlerRef.current.undo(),
+        disabled: !canUndo || workbookPendingInput,
+      },
+      redo: {
+        run: () => handlerRef.current.redo(),
+        disabled: !canRedo || workbookPendingInput,
+      },
+      ...(!hasWorkbook && (isPresentation || !editing)
+        ? {
+            textSelection: { run: () => handlerRef.current.setSelectionMode("text") },
+            objectSelection: { run: () => handlerRef.current.setSelectionMode("node") },
+            regionSelection: { run: () => handlerRef.current.setSelectionMode("region") },
+          }
+        : {}),
+      fields: {
+        run: () => handlerRef.current.updateFields(),
+        disabled: isPresentation || hasWorkbook,
+      },
+      comments: {
+        run: () => {
+          if (hasWorkbook) handlerRef.current.runNative("comments");
+          else setCommentsVisible((value) => !value);
+        },
+      },
+      library: { run: () => setLibraryVisible((value) => !value) },
+      preview: {
+        run: () => {
+          void handlerRef.current.changeEditing(false);
+        },
+        disabled: isPresentation || hasWorkbook,
+      },
+    }),
+    [
+      loading,
+      hasSession,
+      hasWorkbook,
+      isPresentation,
+      canFindNative,
+      hasPageCount,
+      formatEnabled,
+      formatHasSelection,
+      formatEditingText,
+      canPasteFromClipboard,
+      hasAnnotations,
+      editing,
+      hasDocumentSelection,
+      hasExporting,
+      workbookOutputDisabled,
+      canUndo,
+      canRedo,
+      workbookPendingInput,
+    ],
+  );
+
+  const officeKind: "workbook" | "presentation" | "document" = hasWorkbook
+    ? "workbook"
+    : isPresentation
+      ? "presentation"
+      : "document";
+  const officeBusy = loading || changingMode;
+  const activeTitle = activeFile?.name ?? "文档工作台";
+
+  const titleBarProps = useMemo(
+    () => ({
+      title: activeTitle,
+      kind: officeKind,
+      actions,
+      busy: officeBusy,
+      editing,
+      commentsVisible,
+      onHome: handleHome,
+      onToggleDocuments: handleToggleDocuments,
+      documentsVisible: libraryVisible,
+      ...(!hasWorkbook && !isPresentation ? { onEditingChange: handleEditingChange } : {}),
+      onNewWord: handleNewWord,
+      onNewPresentation: handleNewPresentation,
+      onFile: handleFileTab,
+    }),
+    [
+      activeTitle,
+      officeKind,
+      actions,
+      officeBusy,
+      editing,
+      commentsVisible,
+      libraryVisible,
+      hasWorkbook,
+      isPresentation,
+      handleHome,
+      handleToggleDocuments,
+      handleEditingChange,
+      handleNewWord,
+      handleNewPresentation,
+      handleFileTab,
+    ],
+  );
+
+  const ribbonProps = useMemo(
+    () => ({
+      webFonts: wordWebFonts,
+      kind: officeKind,
+      tab: officeTab,
+      onTab: setOfficeTab,
+      mode: (!hasWorkbook && !isPresentation && !editing ? "preview" : "edit") as "preview" | "edit",
+      busy: officeBusy,
+      actions,
+      commands: nativeCommands,
+      onCommand: handleRunNative,
+      formatState: textFormat,
+      onTextCommand: handleRunTextCommand,
+      ...(isPresentation ? { onObjectFormat: handleObjectFormat } : {}),
+      layout,
+      onLayout: handleChangeLayout,
+      zoom,
+      onZoom: handleChangeZoom,
+      enableWorkbookZoom: !workbookPendingInput,
+      ...(!hasWorkbook && !isPresentation
+        ? {
+            pageZoomMode,
+            onPageZoomMode: handleChangePageZoomMode,
+            draftMode,
+            onDraftMode: handleChangeDraftMode,
+            focusMode,
+            onFocusMode: setFocusMode,
+            showGridlines,
+            onToggleGridlines: handleToggleGridlines,
+            immersiveReader,
+            onToggleImmersiveReader: handleToggleImmersiveReader,
+            splitWindow,
+            onToggleSplitWindow: handleToggleSplitWindow,
+          }
+        : {}),
+    }),
+    [
+      officeKind,
+      officeTab,
+      hasWorkbook,
+      isPresentation,
+      editing,
+      officeBusy,
+      actions,
+      nativeCommands,
+      handleRunNative,
+      textFormat,
+      handleRunTextCommand,
+      handleObjectFormat,
+      layout,
+      handleChangeLayout,
+      zoom,
+      handleChangeZoom,
+      workbookPendingInput,
+      pageZoomMode,
+      handleChangePageZoomMode,
+      draftMode,
+      handleChangeDraftMode,
+      focusMode,
+      showGridlines,
+      handleToggleGridlines,
+      immersiveReader,
+      handleToggleImmersiveReader,
+      splitWindow,
+      handleToggleSplitWindow,
+    ],
+  );
+
+  const statusBarProps = useMemo(
+    () => ({
+      kind: officeKind,
+      pageCount,
+      zoom,
+      onZoom: handleChangeZoom,
+      disabled: officeBusy || workbookPendingInput,
+      layout,
+      ...(!hasWorkbook && !isPresentation ? { onLayout: handleChangeLayout, onPage: handleGoToPage } : {}),
+      ...(isPresentation ? { onFit: handleFitSlide, onSlideShow: handleSlideShowCurrent } : {}),
+    }),
+    [
+      officeKind,
+      pageCount,
+      zoom,
+      handleChangeZoom,
+      officeBusy,
+      workbookPendingInput,
+      layout,
+      hasWorkbook,
+      isPresentation,
+      handleChangeLayout,
+      handleGoToPage,
+      handleFitSlide,
+      handleSlideShowCurrent,
+    ],
+  );
   function importFile(file: File): void {
     if (file.size > DEFAULT_MAX_ZIP_BYTES) {
       setError("文件超过 64 MiB，无法打开。");
@@ -1238,10 +1670,18 @@ export function App() {
       const tempSession = createDocumentSession(nextModel);
       try {
         const snap = tempSession.snapshot();
-        const rootMatch = /data-office-kind="document"[^>]*data-node-id="([^"]+)"|data-node-id="([^"]+)"[^>]*data-office-kind="document"/.exec(
-          snap.html,
-        );
-        const rootId = rootMatch?.[1] ?? rootMatch?.[2];
+        let rootNode =
+          !snap.metadata.presentation && snap.metadata.sections[0]?.rootNodeId
+            ? tempSession.getNode(snap.metadata.sections[0].rootNodeId)
+            : undefined;
+        while (rootNode?.parentNodeId) rootNode = tempSession.getNode(rootNode.parentNodeId);
+        let rootId = rootNode?.nodeId;
+        if (!rootId) {
+          const rootMatch = /data-office-kind="document"[^>]*data-node-id="([^"]+)"|data-node-id="([^"]+)"[^>]*data-office-kind="document"/.exec(
+            snap.html,
+          );
+          rootId = rootMatch?.[1] ?? rootMatch?.[2];
+        }
         const ops: Parameters<typeof tempSession.prepare>[0]["operations"] = [];
         if (rootId && (savedTpl.theme || savedTpl.name)) {
           ops.push({
@@ -1293,18 +1733,35 @@ export function App() {
     if (file.size > DEFAULT_MAX_ZIP_BYTES) {
       throw new DocumentError("InvalidOperation", "模板文件超过 64 MiB。");
     }
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    const pkg = importDocx(bytes, { documentId: createOpaqueId() });
-    const parsed = openDocument(pkg, { kind: "document" });
-    const meta = parsed.snapshot().metadata;
-    if (meta.presentation) {
-      return { name: file.name };
+    templateAbortRef.current?.abort();
+    const controller = new AbortController();
+    templateAbortRef.current = controller;
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      controller.signal.throwIfAborted();
+      const pkg = await importOfficeInWorker(
+        bytes,
+        "docx",
+        createOpaqueId(),
+        createOpaqueId(),
+        controller.signal,
+      );
+      controller.signal.throwIfAborted();
+      const parsed = openDocument(pkg, { kind: "document" });
+      const meta = parsed.snapshot().metadata;
+      if (meta.presentation) {
+        return { name: file.name };
+      }
+      return {
+        name: file.name,
+        ...(meta.word?.theme
+          ? { theme: JSON.parse(JSON.stringify(meta.word.theme)) as WordTheme }
+          : {}),
+        pageSetup: JSON.parse(JSON.stringify(meta.pageSetup)) as PageSetup,
+      };
+    } finally {
+      if (templateAbortRef.current === controller) templateAbortRef.current = undefined;
     }
-    return {
-      name: file.name,
-      ...(meta.word?.theme ? { theme: JSON.parse(JSON.stringify(meta.word.theme)) as WordTheme } : {}),
-      pageSetup: JSON.parse(JSON.stringify(meta.pageSetup)) as PageSetup,
-    };
   }
   function newPresentation(): void {
     if (!canLeaveWorkbook()) return;
@@ -1325,13 +1782,8 @@ export function App() {
   }
   return (
     <main
+      ref={mainRef}
       data-office-tab={officeTab}
-      data-revision={workbook?.snapshot().manifest.revision ?? snapshot?.manifest.revision}
-      data-annotation-count={
-        workbook?.snapshot().annotations.length ?? snapshot?.annotations.length
-      }
-      data-sheet-count={workbook?.snapshot().metadata.workbook.sheets.length}
-      data-document-id={workbook?.snapshot().manifest.documentId ?? snapshot?.manifest.documentId}
       data-loading={loading}
       className={
         "office-app" +
@@ -1468,40 +1920,11 @@ export function App() {
       >
         <OfficeWorkspace
           focusMode={focusMode}
-          onExitFocusMode={() => setFocusMode(false)}
-          titleBar={{ title: activeFile?.name ?? "文档工作台", kind: workbook ? "workbook" : isPresentation ? "presentation" : "document", actions,
-            busy: loading || changingMode, editing, commentsVisible,
-            onHome: () => { if (canLeaveWorkbook()) { leaveExport(); setFocusMode(false); setHome(true); window.scrollTo(0, 0); } },
-            onToggleDocuments: () => setLibraryVisible(value => !value), documentsVisible: libraryVisible,
-            ...(!workbook && !isPresentation ? { onEditingChange: () => { void changeEditing(!editing); } } : {}),
-            onNewWord: newWordDocument, onNewPresentation: newPresentation, onFile: () => setOfficeTab("文件"),
-          }}
-          ribbon={{ webFonts: wordWebFonts, kind: workbook ? "workbook" : isPresentation ? "presentation" : "document", tab: officeTab, onTab: setOfficeTab,
-            mode: !workbook && !isPresentation && !editing ? "preview" : "edit", busy: loading || changingMode, actions, commands: nativeCommands, onCommand: runNative,
-            formatState: textFormat, onTextCommand: runTextCommand,
-            ...(isPresentation ? { onObjectFormat: (properties: Readonly<Record<string, string>>) => { try { presentationRef.current?.editor.formatObjects(properties); } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); } } } : {}), layout, onLayout: changeLayout, zoom, onZoom: changeZoom, enableWorkbookZoom: !workbook?.pendingInput,
-            ...(!workbook && !isPresentation
-              ? {
-                  pageZoomMode,
-                  onPageZoomMode: changePageZoomMode,
-                  draftMode,
-                  onDraftMode: changeDraftMode,
-                  focusMode,
-                  onFocusMode: setFocusMode,
-                  showGridlines,
-                  onToggleGridlines: toggleGridlines,
-                  immersiveReader,
-                  onToggleImmersiveReader: () => setImmersiveReader((v) => !v),
-                  splitWindow,
-                  onToggleSplitWindow: () => setSplitWindow((v) => !v),
-                }
-              : {}),
-          }}
-          statusBar={{ kind: workbook ? "workbook" : isPresentation ? "presentation" : "document", pageCount, zoom, onZoom: changeZoom,
-            disabled: loading || changingMode || Boolean(workbook?.pendingInput), layout,
-            ...(!workbook && !isPresentation ? { onLayout: changeLayout, onPage: (page: number) => { void workbenchRef.current?.goToPage(page).catch(reason => setError(reason.message)); } } : {}),
-            ...(isPresentation ? { onFit: fitSlide, ...(actions.slideShowFromCurrent ? { onSlideShow: actions.slideShowFromCurrent.run } : {}) } : {}),
-          }}>
+          onExitFocusMode={handleExitFocusMode}
+          titleBar={titleBarProps}
+          ribbon={ribbonProps}
+          statusBar={statusBarProps}
+        >
 
           <input
             ref={fileInput}
@@ -1712,7 +2135,7 @@ export function App() {
             appearance="workspace"
             annotationTrigger="command"
             className="preview"
-            onSelectionChange={(selection) => setHasDocumentSelection(Boolean(selection))}
+            onSelectionChange={handleSelectionChange}
             onCommandStateChange={setNativeCommands}
             onFormatStateChange={setTextFormat}
             onViewChange={(view) => {
@@ -1753,7 +2176,7 @@ export function App() {
               onPrint={triggerNativePrint}
               onImportTemplateFile={importWordTemplateFile}
               className="preview"
-              onSelectionChange={(selection) => setHasDocumentSelection(Boolean(selection))}
+              onSelectionChange={handleSelectionChange}
               onFormatStateChange={setTextFormat}
               onViewChange={(view) => {
                 workbenchRef.current = view;
@@ -1782,16 +2205,15 @@ export function App() {
               }}
               onError={(reason) => setError(reason.message)}
             />
-            {splitWindow && snapshot && (
+            {splitWindow && (
               <SplitDocumentPane
                 model={session}
-                revision={snapshot.manifest.revision}
                 onClose={() => setSplitWindow(false)}
               />
             )}
-            {immersiveReader && snapshot && (
+            {immersiveReader && (
               <ImmersiveReaderOverlay
-                snapshot={snapshot}
+                session={session}
                 title={activeFile?.name ?? "当前文档"}
                 onClose={() => setImmersiveReader(false)}
               />

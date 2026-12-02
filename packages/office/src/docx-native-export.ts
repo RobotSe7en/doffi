@@ -16,34 +16,33 @@ import type {
   DeepReadonly,
   WordMetadata,
 } from "@doffi/core";
-import { W, R, MC, PKG, xml } from "./ooxml/xml.js";
+import { decodeUtf8, encodeUtf8 } from "./ooxml/codecs.js";
+import { relationshipPartPath } from "./ooxml/opc-paths.js";
+import {
+  W,
+  R,
+  MC,
+  PKG,
+  EMPTY_XML_NAMESPACES,
+  deleteXmlAttr,
+  mergeXmlNamespaces,
+  setXmlAttr,
+  xml,
+} from "./ooxml/xml.js";
 import type { XmlNode } from "./ooxml/xml.js";
 import { serializeXml } from "./ooxml/serialize.js";
 import { declaration, escapeXml } from "./export/xml.js";
 export const NATIVE_MARKER = "urn:doffi:transient:native";
-export const nativeMarker = (nodeId: string | undefined): string =>
-  nodeId ? ' xmlns:dn="' + NATIVE_MARKER + '" dn:node="' + escapeXml(nodeId) + '"' : "";
 const CT = "http://schemas.openxmlformats.org/package/2006/content-types";
-const codecs = globalThis as unknown as {
-  TextEncoder: new () => { encode(text: string): Uint8Array };
-  TextDecoder: new (
-    label: string,
-    options: { fatal: boolean },
-  ) => { decode(bytes: Uint8Array): string };
-};
-function relPath(part: string): string {
-  const slash = part.lastIndexOf("/");
-  return part
-    ? part.slice(0, slash + 1) + "_rels/" + part.slice(slash + 1) + ".rels"
-    : "_rels/.rels";
-}
+const relPath = relationshipPartPath;
 function name(node: XmlNode): string {
   return node.uri + " " + node.name;
 }
 function merge(target: XmlNode, source: XmlNode): void {
-  Object.assign(target.namespaces, source.namespaces);
+  mergeXmlNamespaces(target, source.namespaces);
   for (const [key, value] of source.attrs)
-    (target.attrs as Map<string, string>).set(
+    setXmlAttr(
+      target,
       key,
       key === MC + " Ignorable"
         ? [
@@ -64,20 +63,24 @@ export function restoreDocxNative(
   limits: DocumentReadLimits,
   commentBindings: readonly NativeCommentBinding[] = [],
   unexportedNativeRevisionIds: string[] = [],
+  sourceFilesInput?: ReadonlyMap<string, Uint8Array>,
+  preParsedXml?: ReadonlyMap<string, { readonly root: XmlNode; readonly nodes: number }>,
 ): ReadonlyMap<string, Uint8Array> {
-  const native = model.snapshot().metadata.word?.nativeContent,
-    mappedTypography = model.snapshot().metadata.word?.typography !== undefined,
+  const snapshot = model.snapshot(),
+    metadata = snapshot.metadata,
+    word = metadata.word,
+    native = word?.nativeContent,
+    mappedTypography = word?.typography !== undefined,
     mappedCompatibility = new Set<string>(
-      wordCompatibilityNames.filter((name) => model.snapshot().metadata.word?.[name] !== undefined),
+      wordCompatibilityNames.filter((name) => word?.[name] !== undefined),
     );
-  if (model.snapshot().metadata.word?.compatibilityMode !== undefined)
-    mappedCompatibility.add("compatibilityMode");
+  if (word?.compatibilityMode !== undefined) mappedCompatibility.add("compatibilityMode");
   if (!native) return generated;
   const files = new Map(generated),
-    sourceFiles = model.serialize(),
-    encoder = new codecs.TextEncoder();
+    sourceFiles = sourceFilesInput ?? model.serialize();
   const budget = { nodes: 0 },
-    parsed = new Map<string, XmlNode>();
+    parsed = new Map<string, XmlNode>(),
+    dirtyParts = new Set<string>();
   const read = (bytes: Uint8Array, path: string): XmlNode => xml(bytes, path, limits, budget);
   const fragmentAssets = new Map<string, XmlNode>();
   const fragmentEntries = new Map<string, Map<string, XmlNode>>();
@@ -91,7 +94,7 @@ export function restoreDocxNative(
           throw new DocumentError("AssetUnavailable", "A native fragment collection is missing.");
         let value: unknown;
         try {
-          value = JSON.parse(new codecs.TextDecoder("utf-8", { fatal: true }).decode(bytes));
+          value = JSON.parse(decodeUtf8(bytes));
         } catch {
           throw new DocumentError(
             "InvalidDocument",
@@ -116,7 +119,7 @@ export function restoreDocxNative(
       const key = fragment.assetPath + "\n" + fragment.fragmentKey;
       let root = fragmentAssets.get(key);
       if (!root) {
-        root = read(encoder.encode(source), fragment.assetPath);
+        root = read(encodeUtf8(source), fragment.assetPath);
         fragmentAssets.set(key, root);
       }
       return root;
@@ -156,22 +159,60 @@ export function restoreDocxNative(
   };
   const nodeParts = new Map<string, { path: string; name: string }[]>();
   const compiledNodeIds = new WeakMap<XmlNode, string>();
+  const commentReferenceParts = new Set<string>();
   for (const [path, bytes] of files)
     if (path.endsWith(".xml") && path !== "[Content_Types].xml") {
-      const root = read(bytes, path);
+      const preParsed = preParsedXml?.get(path);
+      let root: XmlNode;
+      if (preParsed) {
+        budget.nodes += preParsed.nodes;
+        if (budget.nodes > limits.maxNodes)
+          throw new DocumentError(
+            "ResourceLimitExceeded",
+            "XML exceeds the configured node or depth budget.",
+          );
+        root = preParsed.root;
+      } else {
+        root = read(bytes, path);
+      }
       parsed.set(path, root);
+      for (const uri of Object.values(root.namespaces)) {
+        if (uri === NATIVE_MARKER) {
+          dirtyParts.add(path);
+          break;
+        }
+      }
       const scan = (node: XmlNode): void => {
-        for (const id of [
-          node.attrs.get(NATIVE_MARKER + " node"),
-          node.attrs.get(NATIVE_MARKER + " container"),
-        ])
-          if (id) {
-            const locations = nodeParts.get(id) ?? [];
-            locations.push({ path, name: node.name });
-            nodeParts.set(id, locations);
-            compiledNodeIds.set(node, id);
+        if (node.attrs.size > 0) {
+          if (node.attrs.has(NATIVE_MARKER + " comment-reference")) {
+            commentReferenceParts.add(path);
           }
-        for (const item of node.content) if (typeof item !== "string") scan(item);
+          const nodeAttr = node.attrs.get(NATIVE_MARKER + " node");
+          if (nodeAttr) {
+            let locations = nodeParts.get(nodeAttr);
+            if (!locations) {
+              locations = [];
+              nodeParts.set(nodeAttr, locations);
+            }
+            locations.push({ path, name: node.name });
+            compiledNodeIds.set(node, nodeAttr);
+          }
+          const containerAttr = node.attrs.get(NATIVE_MARKER + " container");
+          if (containerAttr) {
+            let locations = nodeParts.get(containerAttr);
+            if (!locations) {
+              locations = [];
+              nodeParts.set(containerAttr, locations);
+            }
+            locations.push({ path, name: node.name });
+            compiledNodeIds.set(node, containerAttr);
+          }
+        }
+        const content = node.content;
+        for (let i = 0, len = content.length; i < len; i++) {
+          const item = content[i]!;
+          if (typeof item !== "string") scan(item);
+        }
       };
       scan(root);
     }
@@ -186,10 +227,11 @@ export function restoreDocxNative(
       name: "numbering",
       uri: W,
       attrs: new Map(),
-      namespaces: {},
+      namespaces: EMPTY_XML_NAMESPACES,
       content: [],
       part: numberingPart,
     });
+    dirtyParts.add(numberingPart);
   }
   for (const kind of ["num", "abstractNum", "numPicBullet"] as const) {
     const attribute =
@@ -209,6 +251,24 @@ export function restoreDocxNative(
       used.add(String(next++));
     }
   }
+  const parsedByRootName = new Map<string, string>();
+  for (const [path, root] of parsed) {
+    if (!parsedByRootName.has(root.name)) parsedByRootName.set(root.name, path);
+  }
+  const rootNames: Readonly<Record<string, string>> = {
+    comments: "comments",
+    footnotes: "footnotes",
+    endnotes: "endnotes",
+    settings: "settings",
+    style: "styles",
+    styles: "styles",
+    numbering: "numbering",
+    fonts: "fonts",
+    commentsEx: "commentsEx",
+    commentsExtensible: "commentsExtensible",
+    commentsIds: "commentsIds",
+    people: "people",
+  };
   const partMap = new Map<string, string>([[native.mainPart, "word/document.xml"]]);
   for (const fragment of native.fragments) {
     const locations = fragment.nodeId ? nodeParts.get(fragment.nodeId) : undefined;
@@ -217,37 +277,34 @@ export function restoreDocxNative(
       locations?.[0]?.path;
     if (mapped) partMap.set(fragment.sourcePart, mapped);
     else if (fragment.kind === "property" && !fragment.nodeId) {
-      const rootNames: Record<string, string> = {
-        comments: "comments",
-        footnotes: "footnotes",
-        endnotes: "endnotes",
-        settings: "settings",
-        style: "styles",
-        styles: "styles",
-        numbering: "numbering",
-        fonts: "fonts",
-        commentsEx: "commentsEx",
-        commentsExtensible: "commentsExtensible",
-        commentsIds: "commentsIds",
-        people: "people",
-      };
       const rootName = rootNames[fragment.ownerName];
-      const entry = rootName ? [...parsed].find(([, root]) => root.name === rootName) : undefined;
-      if (entry) partMap.set(fragment.sourcePart, entry[0]);
+      const targetPath = rootName ? parsedByRootName.get(rootName) : undefined;
+      if (targetPath) partMap.set(fragment.sourcePart, targetPath);
     }
+  }
+  const relsBySourcePart = new Map<string, (typeof native.relationships)[number][]>();
+  const relByKey = new Map<string, (typeof native.relationships)[number]>();
+  for (const relation of native.relationships) {
+    let list = relsBySourcePart.get(relation.sourcePart);
+    if (!list) {
+      list = [];
+      relsBySourcePart.set(relation.sourcePart, list);
+    }
+    list.push(relation);
+    const key = relation.sourcePart + "\n" + relation.id;
+    if (!relByKey.has(key)) relByKey.set(key, relation);
   }
   const requiredParts = new Set<string>(),
     requiredRelations = new Set<string>();
   const requirePart = (part: string): void => {
     if (requiredParts.has(part)) return;
     requiredParts.add(part);
-    for (const relation of native.relationships)
-      if (relation.sourcePart === part) requireRelation(part, relation.id);
+    for (const relation of relsBySourcePart.get(part) ?? []) requireRelation(part, relation.id);
   };
   const requireRelation = (part: string, id: string): void => {
     const key = part + "\n" + id;
     if (requiredRelations.has(key)) return;
-    const relation = native.relationships.find((r) => r.sourcePart === part && r.id === id);
+    const relation = relByKey.get(key);
     if (!relation) return;
     requiredRelations.add(key);
     if (!relation.external) {
@@ -395,15 +452,45 @@ export function restoreDocxNative(
   const drawingIdentities = new NativeDrawingIdentities(
     native,
     parsed.values(),
-    model.snapshot().metadata.word!.revisions.map((_, i) => String(i)),
+    word!.revisions.map((_, i) => String(i)),
   );
+  const customXmlPartsByKey = new Map<string, (typeof native.parts)[number][]>();
+  const customXmlPropsByPart = new Map<string, (typeof native.parts)[number]>();
+  for (const part of native.parts) {
+    if (part.customXml) {
+      const k = bindingKey(part.customXml.storeItemId);
+      let list = customXmlPartsByKey.get(k);
+      if (!list) {
+        list = [];
+        customXmlPartsByKey.set(k, list);
+      }
+      list.push(part);
+      if (part.customXml.propertiesPart && part.customXml.copiedStoreItemId) {
+        customXmlPropsByPart.set(part.customXml.propertiesPart, part);
+      }
+    }
+  }
+  const numberingIndexById = new Map<string, number>();
+  for (let i = 0; i < word!.numbering.length; i++) {
+    numberingIndexById.set(word!.numbering[i]!.numberingId, i);
+  }
+  const nativeInsertRevisionByNodeId = new Map<
+    string,
+    { revision: NonNullable<typeof word>["revisions"][number]; index: number }
+  >();
+  for (let i = 0; i < word!.revisions.length; i++) {
+    const rev = word!.revisions[i]!;
+    if (rev.kind === "nativeInsert" && !nativeInsertRevisionByNodeId.has(rev.nodeId)) {
+      nativeInsertRevisionByNodeId.set(rev.nodeId, { revision: rev, index: i });
+    }
+  }
+  const sectionByRootId = new Map<string, NonNullable<typeof metadata.sections>[number]>();
+  for (const section of metadata.sections ?? []) {
+    sectionByRootId.set(section.rootNodeId, section);
+  }
   const bindingId = (fragment: (typeof native.fragments)[number], id: string): string => {
-    const item = native.parts.find(
-      (part) =>
-        part.customXml &&
-        bindingKey(part.customXml.storeItemId) === bindingKey(id) &&
-        fragment.dependencyParts?.includes(part.sourcePart),
-    );
+    const candidates = customXmlPartsByKey.get(bindingKey(id));
+    const item = candidates?.find((part) => fragment.dependencyParts?.includes(part.sourcePart));
     return (
       item?.customXml?.copiedStoreItemId ??
       item?.customXml?.storeItemId ??
@@ -411,13 +498,14 @@ export function restoreDocxNative(
       (fragment.dependencyParts === undefined ? id : isolatedStoreItemId(fragment.sourcePart, id))
     );
   };
+  let hasNonPropertyFragment = false;
   const nativeRangeIds = new Map<string, string>();
   const fragmentXml = (
     fragment: DeepReadonly<NonNullable<WordMetadata["nativeContent"]>["fragments"][number]>,
   ): XmlNode => {
     const copy = (node: XmlNode): XmlNode => ({
       ...node,
-      attrs: new Map(node.attrs),
+      attrs: node.attrs.size > 0 ? new Map(node.attrs) : node.attrs,
       content: node.content.map((item) => (typeof item === "string" ? item : copy(item))),
     });
     let root = copy(readFragment(fragment));
@@ -448,7 +536,7 @@ export function restoreDocxNative(
             id = String(nativeRangeIds.size);
             nativeRangeIds.set(boundary.rangeId, id);
           }
-          (node.attrs as Map<string, string>).set(W + " id", id);
+          setXmlAttr(node, W + " id", id);
         }
       });
       // Unselected compatibility branches can repeat the same logical control.
@@ -467,11 +555,7 @@ export function restoreDocxNative(
           );
           if (!boundary) return;
           if (boundary.active === false) removed.add(node);
-          else
-            (node.attrs as Map<string, string>).set(
-              W + " id",
-              nativeRangeIds.get(boundary.rangeId)!,
-            );
+          else setXmlAttr(node, W + " id", nativeRangeIds.get(boundary.rangeId)!);
         },
         true,
       );
@@ -490,7 +574,10 @@ export function restoreDocxNative(
     }
     if (fragment.insertionSourceId) acceptNativeBlockInsertion(root, fragment.insertionSourceId);
     drawingIdentities.mark(root, fragment.sourcePart, fragment.nativeId);
-    if (fragment.kind !== "property") nativeComments.restore(root, fragment.nodeId);
+    if (fragment.kind !== "property") {
+      hasNonPropertyFragment = true;
+      nativeComments.restore(root, fragment.nodeId);
+    }
     if (fragment.currentRunPropertiesOnly && root.uri === W && root.name === "rPr")
       root.content.splice(
         0,
@@ -512,17 +599,16 @@ export function restoreDocxNative(
             : fragment.numberingKind === "abstractNum"
               ? "abstractNumId"
               : "numPicBulletId");
-        (node.attrs as Map<string, string>).set(attr, numberingIds.get(fragment.nativeId)!);
+        setXmlAttr(node, attr, numberingIds.get(fragment.nativeId)!);
       }
       if (node.uri === W) {
-        const value = node.attrs.get(W + " val"),
-          word = model.snapshot().metadata.word!;
+        const value = node.attrs.get(W + " val");
         if (
           value &&
-          ["pStyle", "rStyle", "tblStyle"].includes(node.name) &&
+          (node.name === "pStyle" || node.name === "rStyle" || node.name === "tblStyle") &&
           fragment.styleReferences?.[value]
         )
-          (node.attrs as Map<string, string>).set(W + " val", fragment.styleReferences[value]!);
+          setXmlAttr(node, W + " val", fragment.styleReferences[value]!);
         const referenceKey =
             value &&
             (node.name === "abstractNumId"
@@ -535,54 +621,75 @@ export function restoreDocxNative(
           reference = referenceKey ? fragment.numberingReferences?.[referenceKey] : undefined;
         if (reference) {
           const rawId = numberingIds.get(reference);
-          const index = word.numbering.findIndex((n) => n.numberingId === reference);
-          if (rawId !== undefined) (node.attrs as Map<string, string>).set(W + " val", rawId);
+          if (rawId !== undefined) setXmlAttr(node, W + " val", rawId);
           else {
-            if (index < 0)
+            const index = numberingIndexById.get(reference);
+            if (index === undefined)
               throw new DocumentError(
                 "ExportFailed",
                 "A preserved native numbering definition is missing.",
               );
-            (node.attrs as Map<string, string>).set(W + " val", String(index + 1));
+            setXmlAttr(node, W + " val", String(index + 1));
           }
         }
       }
       if (node.uri === W && node.name === "dataBinding") {
         const id = node.attrs.get(W + " storeItemID");
-        if (id)
-          (node.attrs as Map<string, string>).set(W + " storeItemID", bindingId(fragment, id));
+        if (id) setXmlAttr(node, W + " storeItemID", bindingId(fragment, id));
       }
-      for (const [key, value] of node.attrs)
-        if (key.startsWith(R + " ") && mapping?.has(value))
-          (node.attrs as Map<string, string>).set(key, mapping.get(value)!);
-      for (const item of node.content) if (typeof item !== "string") rewrite(item);
+      if (node.attrs.size > 0 && mapping) {
+        for (const [key, value] of node.attrs)
+          if (key.startsWith(R + " ") && mapping.has(value))
+            setXmlAttr(node, key, mapping.get(value)!);
+      }
+      const content = node.content;
+      for (let i = 0, len = content.length; i < len; i++) {
+        const item = content[i]!;
+        if (typeof item !== "string") rewrite(item);
+      }
     };
     rewrite(root);
-    if (fragment.kind === "block") {
-      const word = model.snapshot().metadata.word!,
-        revision = word.revisions.find(
-          (r) => r.nodeId === fragment.nodeId && r.kind === "nativeInsert",
-        );
+    if (fragment.kind === "block" && fragment.nodeId) {
+      const entry = nativeInsertRevisionByNodeId.get(fragment.nodeId);
       if (
-        revision &&
+        entry &&
         !insertNativeBlock(root, {
-          id: String(word.revisions.indexOf(revision)),
-          author: revision.author ?? "",
-          ...(revision.date ? { date: revision.date } : {}),
+          id: String(entry.index),
+          author: entry.revision.author ?? "",
+          ...(entry.revision.date ? { date: entry.revision.date } : {}),
         })
       )
-        unexportedNativeRevisionIds.push(revision.revisionId ?? revision.nodeId);
+        unexportedNativeRevisionIds.push(entry.revision.revisionId ?? entry.revision.nodeId);
     }
     return root;
   };
   const restored = new Set<string>();
   const byNode = new Map<string, (typeof native.fragments)[number][]>();
-  for (const fragment of native.fragments)
-    if (fragment.nodeId) {
-      const list = byNode.get(fragment.nodeId) ?? [];
-      list.push(fragment);
-      byNode.set(fragment.nodeId, list);
+  const objectByNativeId = new Map<string, (typeof native.fragments)[number]>();
+  const unownedByOutputPart = new Map<string, (typeof native.fragments)[number][]>();
+  for (const fragment of native.fragments) {
+    if (fragment.kind !== "property" && !objectByNativeId.has(fragment.nativeId)) {
+      objectByNativeId.set(fragment.nativeId, fragment);
     }
+    if (fragment.nodeId) {
+      let list = byNode.get(fragment.nodeId);
+      if (!list) {
+        list = [];
+        byNode.set(fragment.nodeId, list);
+      }
+      list.push(fragment);
+    } else if (fragment.kind === "property") {
+      const outPath = partMap.get(fragment.sourcePart);
+      if (outPath) {
+        let list = unownedByOutputPart.get(outPath);
+        if (!list) {
+          list = [];
+          unownedByOutputPart.set(outPath, list);
+        }
+        list.push(fragment);
+      }
+    }
+  }
   const mergeProperty = (target: XmlNode, original: XmlNode): void => {
     if (
       target.uri === W &&
@@ -592,7 +699,7 @@ export function restoreDocxNative(
       // Older document packages may still carry the whole declaration as a
       // residual. Keep extension attributes, with the compiled value taking precedence.
       for (const key of [W + " val", W + " lang"])
-        if (target.attrs.has(key)) (original.attrs as Map<string, string>).delete(key);
+        if (target.attrs.has(key)) deleteXmlAttr(original, key);
     }
     if (target.uri === W && target.name === "compat" && mappedCompatibility.size)
       original.content.splice(
@@ -618,13 +725,10 @@ export function restoreDocxNative(
     compiled: XmlNode | undefined,
     fragment: (typeof native.fragments)[number],
   ): void => {
-    const metadata = model.snapshot().metadata,
-      section = metadata.sections?.find(
-        (section) =>
-          section.rootNodeId === (compiled ? compiledNodeIds.get(compiled) : undefined) ||
-          section.rootNodeId === fragment.nodeId,
-      ),
-      word = metadata.word;
+    const compiledId = compiled ? compiledNodeIds.get(compiled) : undefined;
+    const section =
+      (compiledId ? sectionByRootId.get(compiledId) : undefined) ??
+      (fragment.nodeId ? sectionByRootId.get(fragment.nodeId) : undefined);
     const patch = (
       raw: XmlNode,
       current: XmlNode | undefined,
@@ -656,7 +760,7 @@ export function restoreDocxNative(
             (node) => typeof node === "string" || node.uri !== W || !names.has(node.name),
           ),
         );
-      } else if (names.has(raw.name)) (raw.attrs as Map<string, string>).delete(W + " val");
+      } else if (names.has(raw.name)) deleteXmlAttr(raw, W + " val");
     };
     if (original.uri !== W) return;
     if (original.name === "sectPr") {
@@ -788,7 +892,7 @@ export function restoreDocxNative(
           part: root.part,
         };
         if (path === W + " tblStylePr" && fragment.styleRegion)
-          (next.attrs as Map<string, string>).set(W + " type", fragment.styleRegion);
+          setXmlAttr(next, W + " type", fragment.styleRegion);
         target.content.unshift(next);
       }
       target = next;
@@ -866,7 +970,7 @@ export function restoreDocxNative(
         return;
     }
     if (original.name === "tblStylePr" && fragment.styleRegion && !original.attrs.has(W + " type"))
-      (original.attrs as Map<string, string>).set(W + " type", fragment.styleRegion);
+      setXmlAttr(original, W + " type", fragment.styleRegion);
     if (!previous && !fragment.revisionPrevious)
       currentNoteProperties(
         original,
@@ -899,14 +1003,31 @@ export function restoreDocxNative(
         target.content.push(original);
     }
   };
+  let currentPartDirty = false;
   const apply = (root: XmlNode): XmlNode => {
-    const beforeSource = root.attrs.get(NATIVE_MARKER + " before-source"),
-      beforeProperty = root.attrs.get(NATIVE_MARKER + " before-property"),
+    let beforeSource: string | undefined;
+    let beforeProperty: string | undefined;
+    let beforeReset = false;
+    let resetRun = false;
+    let id: string | undefined;
+    let object: string | undefined;
+    let container: string | undefined;
+    if (root.attrs.size > 0) {
+      beforeSource = root.attrs.get(NATIVE_MARKER + " before-source");
+      beforeProperty = root.attrs.get(NATIVE_MARKER + " before-property");
       beforeReset = root.attrs.get(NATIVE_MARKER + " before-reset") === "1";
-    (root.attrs as Map<string, string>).delete(NATIVE_MARKER + " before-reset");
-    (root.attrs as Map<string, string>).delete(NATIVE_MARKER + " before-source");
-    (root.attrs as Map<string, string>).delete(NATIVE_MARKER + " before-property");
+      const d1 = deleteXmlAttr(root, NATIVE_MARKER + " before-reset");
+      const d2 = deleteXmlAttr(root, NATIVE_MARKER + " before-source");
+      const d3 = deleteXmlAttr(root, NATIVE_MARKER + " before-property");
+      if (d1 || d2 || d3) currentPartDirty = true;
+      resetRun = root.attrs.get(NATIVE_MARKER + " reset-run") === "1";
+      if (deleteXmlAttr(root, NATIVE_MARKER + " reset-run")) currentPartDirty = true;
+      id = root.attrs.get(NATIVE_MARKER + " node");
+      object = root.attrs.get(NATIVE_MARKER + " object");
+      container = root.attrs.get(NATIVE_MARKER + " container");
+    }
     if (beforeSource && beforeProperty) {
+      currentPartDirty = true;
       const target = root.content.find(
         (node): node is XmlNode =>
           typeof node !== "string" && node.uri === W && node.name === beforeProperty,
@@ -942,56 +1063,79 @@ export function restoreDocxNative(
           applyProperty(target, fragment, true, beforeReset);
       }
     }
-    const resetRun = root.attrs.get(NATIVE_MARKER + " reset-run") === "1";
-    (root.attrs as Map<string, string>).delete(NATIVE_MARKER + " reset-run");
-    const id = root.attrs.get(NATIVE_MARKER + " node"),
-      object = root.attrs.get(NATIVE_MARKER + " object");
     if (object) {
-      const fragment = native.fragments.find((f) => f.nativeId === object && f.kind !== "property");
+      currentPartDirty = true;
+      const fragment = objectByNativeId.get(object);
       if (!fragment)
         throw new DocumentError("InvalidDocument", "A native object descriptor is missing.");
       restored.add(fragment.nativeId);
       if (!fragment.runChild) return fragmentXml(fragment);
-      const container = root.attrs.get(NATIVE_MARKER + " container");
-      for (const key of ["node", "object", "container"])
-        (root.attrs as Map<string, string>).delete(NATIVE_MARKER + " " + key);
+      deleteXmlAttr(root, NATIVE_MARKER + " node");
+      deleteXmlAttr(root, NATIVE_MARKER + " object");
+      deleteXmlAttr(root, NATIVE_MARKER + " container");
       root.content.push(fragmentXml(fragment));
       for (const residual of container ? (byNode.get(container) ?? []) : [])
         if (residual.kind === "property") applyProperty(root, residual);
       return root;
     }
-    const container = root.attrs.get(NATIVE_MARKER + " container");
-    (root.attrs as Map<string, string>).delete(NATIVE_MARKER + " identity");
-    (root.attrs as Map<string, string>).delete(NATIVE_MARKER + " node");
-    (root.attrs as Map<string, string>).delete(NATIVE_MARKER + " container");
-    for (let index = 0; index < root.content.length; index++) {
-      const child = root.content[index]!;
-      if (typeof child !== "string") root.content[index] = apply(child);
+    if (root.attrs.size > 0) {
+      const strippedIdentity = deleteXmlAttr(root, NATIVE_MARKER + " identity");
+      const strippedNode = deleteXmlAttr(root, NATIVE_MARKER + " node");
+      const strippedContainer = deleteXmlAttr(root, NATIVE_MARKER + " container");
+      if (strippedIdentity || strippedNode || strippedContainer) currentPartDirty = true;
     }
-    for (const fragment of [
-      ...(id ? (byNode.get(id) ?? []) : []),
-      ...(container ? (byNode.get(container) ?? []) : []),
-    ])
-      if (fragment.kind === "property" && fragment.ownerName === root.name)
-        applyProperty(root, fragment, false, resetRun);
+    const content = root.content;
+    for (let index = 0, len = content.length; index < len; index++) {
+      const child = content[index]!;
+      if (typeof child !== "string") content[index] = apply(child);
+    }
+    if (id) {
+      const idFragments = byNode.get(id);
+      if (idFragments) {
+        for (let i = 0; i < idFragments.length; i++) {
+          const fragment = idFragments[i]!;
+          if (fragment.kind === "property" && fragment.ownerName === root.name) {
+            currentPartDirty = true;
+            applyProperty(root, fragment, false, resetRun);
+          }
+        }
+      }
+    }
+    if (container) {
+      const containerFragments = byNode.get(container);
+      if (containerFragments) {
+        for (let i = 0; i < containerFragments.length; i++) {
+          const fragment = containerFragments[i]!;
+          if (fragment.kind === "property" && fragment.ownerName === root.name) {
+            currentPartDirty = true;
+            applyProperty(root, fragment, false, resetRun);
+          }
+        }
+      }
+    }
     return root;
   };
   for (const [path, root] of parsed) {
+    currentPartDirty = dirtyParts.has(path);
     apply(root);
-    for (const fragment of native.fragments)
-      if (
-        fragment.kind === "property" &&
-        !fragment.nodeId &&
-        partMap.get(fragment.sourcePart) === path
-      ) {
-        const target = fragment.styleId
-          ? root.content.find(
-              (n): n is XmlNode =>
-                typeof n !== "string" &&
-                n.name === "style" &&
-                n.attrs.get(W + " styleId") === fragment.styleId,
-            )
-          : root;
+    const unowned = unownedByOutputPart.get(path);
+    if (unowned?.length) {
+      currentPartDirty = true;
+      let stylesById: Map<string, XmlNode> | undefined;
+      for (const fragment of unowned) {
+        let target: XmlNode | undefined = root;
+        if (fragment.styleId) {
+          if (!stylesById) {
+            stylesById = new Map<string, XmlNode>();
+            for (const n of root.content) {
+              if (typeof n !== "string" && n.name === "style") {
+                const styleId = n.attrs.get(W + " styleId");
+                if (styleId && !stylesById.has(styleId)) stylesById.set(styleId, n);
+              }
+            }
+          }
+          target = stylesById.get(fragment.styleId);
+        }
         if (!target)
           throw new DocumentError("ExportFailed", "A preserved native style owner is missing.");
         if (fragment.numberingKind) {
@@ -999,47 +1143,63 @@ export function restoreDocxNative(
           restored.add(fragment.nativeId);
         } else applyProperty(target, fragment);
       }
-    sortWordSettings(root);
-    sortWordProperties(root);
-    sortWordNoteProperties(root);
-    if (root.uri === W && root.name === "numbering") {
-      const order = ["numPicBullet", "abstractNum", "num", "numIdMacAtCleanup"];
-      root.content.sort(
-        (a, b) =>
-          (typeof a === "string" ? -1 : order.indexOf(a.name)) -
-          (typeof b === "string" ? -1 : order.indexOf(b.name)),
-      );
+    }
+    if (currentPartDirty) {
+      dirtyParts.add(path);
+      sortWordSettings(root);
+      sortWordProperties(root);
+      sortWordNoteProperties(root);
+      if (root.uri === W && root.name === "numbering") {
+        const order = ["numPicBullet", "abstractNum", "num", "numIdMacAtCleanup"];
+        root.content.sort(
+          (a, b) =>
+            (typeof a === "string" ? -1 : order.indexOf(a.name)) -
+            (typeof b === "string" ? -1 : order.indexOf(b.name)),
+        );
+      }
     }
   }
-  nativeComments.removeDuplicates(parsed.values());
+  if (hasNonPropertyFragment || commentBindings.length > 0 || commentReferenceParts.size > 0) {
+    nativeComments.removeDuplicates(parsed.values());
+    if (hasNonPropertyFragment || commentBindings.length > 0) {
+      for (const [path, root] of parsed) {
+        if (
+          root.uri === W &&
+          (root.name === "document" ||
+            root.name === "hdr" ||
+            root.name === "ftr" ||
+            root.name === "footnotes" ||
+            root.name === "endnotes")
+        ) {
+          dirtyParts.add(path);
+        }
+      }
+    }
+    for (const path of commentReferenceParts) dirtyParts.add(path);
+  }
   drawingIdentities.rewrite(parsed.values());
   for (const [path, root] of parsed) {
-    files.set(path, encoder.encode(declaration + serializeXml(root)));
+    if (dirtyParts.has(path)) {
+      files.set(path, encodeUtf8(declaration + serializeXml(root)));
+    }
   }
   for (const part of retained) {
     const bytes = sourceFiles.get(part.assetPath);
     if (!bytes) throw new DocumentError("AssetUnavailable", "A retained OPC part is missing.");
-    const item = native.parts.find(
-      (p) => p.customXml?.propertiesPart === part.sourcePart && p.customXml.copiedStoreItemId,
-    );
+    const item = customXmlPropsByPart.get(part.sourcePart);
     if (item?.customXml) {
       const root = read(bytes, part.sourcePart);
       if (root.uri !== CUSTOM_XML || root.name !== "datastoreItem")
         throw new DocumentError("InvalidDocument", "A custom XML properties root is invalid.");
-      (root.attrs as Map<string, string>).set(
-        CUSTOM_XML + " itemID",
-        item.customXml.copiedStoreItemId!,
-      );
-      files.set(partMap.get(part.sourcePart)!, encoder.encode(declaration + serializeXml(root)));
+      setXmlAttr(root, CUSTOM_XML + " itemID", item.customXml.copiedStoreItemId!);
+      files.set(partMap.get(part.sourcePart)!, encodeUtf8(declaration + serializeXml(root)));
     } else files.set(partMap.get(part.sourcePart)!, bytes);
   }
   for (const [part, root] of relationRoots)
-    files.set(relPath(part), encoder.encode(declaration + serializeXml(root, undefined, PKG)));
+    files.set(relPath(part), encodeUtf8(declaration + serializeXml(root, undefined, PKG)));
+  const retainedSourceParts = new Set(retained.map((part) => part.sourcePart));
   for (const fragment of native.fragments)
-    if (
-      !restored.has(fragment.nativeId) &&
-      !retained.some((part) => part.sourcePart === fragment.sourcePart)
-    )
+    if (!restored.has(fragment.nativeId) && !retainedSourceParts.has(fragment.sourcePart))
       throw new DocumentError(
         "ExportFailed",
         "A preserved native fragment could not be attached to its current source owner.",
@@ -1051,41 +1211,43 @@ export function restoreDocxNative(
           },
         ],
       );
-  const types = read(files.get("[Content_Types].xml")!, "[Content_Types].xml");
-  if (
-    rawDefinitions.length &&
-    numberingPart &&
-    !types.content.some(
-      (n) => typeof n !== "string" && n.attrs.get(" PartName") === "/" + numberingPart,
+  if ((rawDefinitions.length && numberingPart) || retained.length > 0) {
+    const types = read(files.get("[Content_Types].xml")!, "[Content_Types].xml");
+    if (
+      rawDefinitions.length &&
+      numberingPart &&
+      !types.content.some(
+        (n) => typeof n !== "string" && n.attrs.get(" PartName") === "/" + numberingPart,
+      )
     )
-  )
-    types.content.push({
-      name: "Override",
-      uri: CT,
-      attrs: new Map([
-        [" PartName", "/" + numberingPart],
-        [
-          " ContentType",
-          "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml",
-        ],
-      ]),
-      namespaces: {},
-      content: [],
-      part: "[Content_Types].xml",
-    });
-  for (const part of retained)
-    types.content.push({
-      name: "Override",
-      uri: CT,
-      attrs: new Map([
-        [" PartName", "/" + partMap.get(part.sourcePart)!],
-        [" ContentType", part.contentType],
-      ]),
-      namespaces: {},
-      content: [],
-      part: "[Content_Types].xml",
-    });
-  files.set("[Content_Types].xml", encoder.encode(declaration + serializeXml(types, undefined, CT)));
+      types.content.push({
+        name: "Override",
+        uri: CT,
+        attrs: new Map([
+          [" PartName", "/" + numberingPart],
+          [
+            " ContentType",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml",
+          ],
+        ]),
+        namespaces: EMPTY_XML_NAMESPACES,
+        content: [],
+        part: "[Content_Types].xml",
+      });
+    for (const part of retained)
+      types.content.push({
+        name: "Override",
+        uri: CT,
+        attrs: new Map([
+          [" PartName", "/" + partMap.get(part.sourcePart)!],
+          [" ContentType", part.contentType],
+        ]),
+        namespaces: EMPTY_XML_NAMESPACES,
+        content: [],
+        part: "[Content_Types].xml",
+      });
+    files.set("[Content_Types].xml", encodeUtf8(declaration + serializeXml(types, undefined, CT)));
+  }
   let total = 0;
   for (const bytes of files.values()) {
     total += bytes.length;

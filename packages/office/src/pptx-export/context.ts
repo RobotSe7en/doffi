@@ -5,10 +5,15 @@ import { children, parseSource } from "../export/source.js";
 import type { SourceElement, SourceTree } from "../export/source.js";
 import { XmlParts } from "../export/xml.js";
 import type { XmlPartBudget } from "../export/xml.js";
+import { relativePart, resolveResourcePath as resourcePath } from "../ooxml/opc-paths.js";
+import { measureXmlChunk } from "../ooxml/xml-escape.js";
 import type { XmlBudget } from "../ooxml/xml.js";
 import { PresentationExportStyles } from "./styles.js";
 import type { PresentationStyleSurface } from "./styles.js";
 import type { PptxAnnotationLoss, PptxExportOptions, UnexportedPptxAnnotation } from "./types.js";
+
+export { relativePart, resourcePath };
+
 export interface NativeSurface extends PresentationStyleSurface {
     readonly kind: "slide" | "master" | "layout" | "notes-master" | "notes";
     readonly definitionId: string;
@@ -19,25 +24,6 @@ export interface NativeSurface extends PresentationStyleSurface {
 export const mainPart = "ppt/presentation.xml";
 export const pmlType = (kind: string): string => "application/vnd.openxmlformats-officedocument.presentationml." + kind + "+xml";
 export const nativeNamespaces = ' xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
-export function relativePart(from: string, to: string): string {
-    const origin = from.split("/").slice(0, -1), target = to.split("/");
-    while (origin.length && origin[0] === target[0]) {
-        origin.shift();
-        target.shift();
-    }
-    return [...origin.map(() => ".."), ...target].join("/");
-}
-export function resourcePath(reference: string, entrypoint: string): string {
-    const parts = entrypoint.split("/").slice(0, -1);
-    for (const token of reference.split("/")) {
-        const value = decodeURIComponent(token);
-        if (value === "..")
-            parts.pop();
-        else if (value !== ".")
-            parts.push(value);
-    }
-    return parts.join("/");
-}
 type FormatKind = "fill" | "line" | "effect" | "background";
 export class PresentationExportContext {
     readonly snapshot: ContentDocumentSnapshot;
@@ -49,6 +35,9 @@ export class PresentationExportContext {
     readonly xmlBudget: XmlBudget = { nodes: 0 };
     readonly opc: OutputOpc;
     readonly surfaces: readonly NativeSurface[];
+    readonly surfaceByRootId: ReadonlyMap<string, NativeSurface>;
+    readonly slideSurfaceById: ReadonlyMap<string, NativeSurface>;
+    readonly hyperlinksByNodeId: ReadonlyMap<string, DeepReadonly<PresentationMetadata["hyperlinks"][number]>>;
     readonly objects: ReadonlyMap<string, DeepReadonly<PresentationObject>>;
     readonly nativeIds: Map<string, number> = new Map();
     readonly creationIds: Map<string, string> = new Map();
@@ -57,54 +46,74 @@ export class PresentationExportContext {
     readonly annotationLosses: PptxAnnotationLoss[] = [];
     private readonly guids = new Set<string>();
     private readonly media = new Map<string, string>();
-    private readonly formats = new Map<string, Map<FormatKind, string[]>>();
-    private readonly encoder = new (globalThis as unknown as {
-        TextEncoder: new () => {
-            encode(value: string): Uint8Array;
-        };
-    }).TextEncoder();
+    private readonly formats = new Map<string, Map<FormatKind, { values: string[]; indexByValue: Map<string, number> }>>();
+    private readonly themePartById: ReadonlyMap<string, string>;
+    private readonly assetsByPath: ReadonlyMap<string, ContentDocumentSnapshot["manifest"]["assets"][number]>;
     private generatedBytes = 0;
     private generatedNodes = 0;
     private readonly nextIds = new Map<string, number>();
-    constructor(model: ContentDocumentModel, readonly limits: DocumentReadLimits, readonly options: PptxExportOptions) {
+    constructor(model: ContentDocumentModel, readonly limits: DocumentReadLimits, readonly options: PptxExportOptions, files?: DocumentPackage) {
         this.snapshot = model.snapshot();
         const p = this.snapshot.metadata.presentation;
         if (!p)
             throw new DocumentError("UnsupportedFormat", "PPTX export requires a presentation package.");
         this.p = p;
-        this.files = model.serialize();
+        this.files = files ?? (this.snapshot.manifest.assets.length > 0 ? model.serialize() : new Map());
         this.tree = parseSource(this.snapshot.html, limits, "presentation");
         this.styles = new PresentationExportStyles(p, this.tree, this.snapshot.styles.map(style => style.css), limits);
         this.objects = new Map(p.objects.map(object => [object.nodeId, object]));
+        this.hyperlinksByNodeId = new Map(p.hyperlinks.map(link => [link.nodeId, link]));
+        this.themePartById = new Map(p.themes.map((theme, index) => [theme.themeId, "ppt/theme/theme" + (index + 1) + ".xml"]));
+        this.assetsByPath = new Map(this.snapshot.manifest.assets.map(asset => [asset.path, asset]));
         this.opc = new OutputOpc(new XmlParts(limits, this.budget));
-        const themes = new Map(p.masters.map(master => [master.masterId, master.themeId])), surfaces: NativeSurface[] = [];
+        const mastersById = new Map(p.masters.map(master => [master.masterId, master]));
+        const layoutsById = new Map(p.layouts.map(layout => [layout.layoutId, layout]));
+        const notesMastersById = new Map(p.notesMasters.map(master => [master.notesMasterId, master]));
+        const slidesByRootId = new Map(p.slides.map(slide => [slide.rootNodeId, slide]));
+        const surfaces: NativeSurface[] = [];
+        const surfaceByRootId = new Map<string, NativeSurface>();
+        const slideSurfaceById = new Map<string, NativeSurface>();
         const append = (kind: NativeSurface["kind"], rootNodeId: string, definitionId: string, themeId: string, part: string, extra: Partial<PresentationStyleSurface> = {}, nativeSlideId?: number): void => {
-            surfaces.push({ kind, rootNodeId, definitionId, themeId, part, node: this.tree.byId.get(rootNodeId)!, ...extra, ...(nativeSlideId === undefined ? {} : { nativeSlideId }) });
+            const surface: NativeSurface = { kind, rootNodeId, definitionId, themeId, part, node: this.tree.byId.get(rootNodeId)!, ...extra, ...(nativeSlideId === undefined ? {} : { nativeSlideId }) };
+            surfaces.push(surface);
+            surfaceByRootId.set(rootNodeId, surface);
+            if (kind === "slide") slideSurfaceById.set(definitionId, surface);
         };
         for (const [index, master] of p.masters.entries())
             append("master", master.rootNodeId, master.masterId, master.themeId, "ppt/slideMasters/slideMaster" + (index + 1) + ".xml", { master });
-        for (const [index, layout] of p.layouts.entries())
-            append("layout", layout.rootNodeId, layout.layoutId, themes.get(layout.masterId)!, "ppt/slideLayouts/slideLayout" + (index + 1) + ".xml", { master: p.masters.find(master => master.masterId === layout.masterId)!, layout });
+        for (const [index, layout] of p.layouts.entries()) {
+            const master = mastersById.get(layout.masterId)!;
+            append("layout", layout.rootNodeId, layout.layoutId, master.themeId, "ppt/slideLayouts/slideLayout" + (index + 1) + ".xml", { master, layout });
+        }
         for (const [index, master] of p.notesMasters.entries())
             append("notes-master", master.rootNodeId, master.notesMasterId, master.themeId, "ppt/notesMasters/notesMaster" + (index + 1) + ".xml", { notesMaster: master });
-        const orderedSlides = children(this.tree.root).flatMap(node => { const slide = p.slides.find(slide => slide.rootNodeId === node.attrs["data-node-id"]); return slide ? [slide] : []; });
-        for (const [index, slide] of orderedSlides.entries()) {
-            const layout = p.layouts.find(layout => layout.layoutId === slide.layoutId)!, master = p.masters.find(master => master.masterId === layout.masterId)!;
-            append("slide", slide.rootNodeId, slide.slideId, master.themeId, "ppt/slides/slide" + (index + 1) + ".xml", { master, layout }, 256 + index);
+        let slideIndex = 0;
+        for (const node of children(this.tree.root)) {
+            const slide = slidesByRootId.get(node.attrs["data-node-id"] ?? "");
+            if (!slide) continue;
+            const layout = layoutsById.get(slide.layoutId)!, master = mastersById.get(layout.masterId)!;
+            append("slide", slide.rootNodeId, slide.slideId, master.themeId, "ppt/slides/slide" + (slideIndex + 1) + ".xml", { master, layout }, 256 + slideIndex);
+            slideIndex++;
         }
+        let notesIndex = 0;
         for (const story of p.stories)
             if (story.kind === "notes") {
-                const master = p.notesMasters.find(master => master.notesMasterId === story.notesMasterId);
-                append("notes", story.rootNodeId, story.storyId, master?.themeId ?? surfaces.find(surface => surface.kind === "slide" && surface.definitionId === story.slideId)!.themeId, "ppt/notesSlides/notesSlide" + (surfaces.filter(surface => surface.kind === "notes").length + 1) + ".xml", master ? { notesMaster: master } : {});
+                const master = story.notesMasterId ? notesMastersById.get(story.notesMasterId) : undefined;
+                append("notes", story.rootNodeId, story.storyId, master?.themeId ?? slideSurfaceById.get(story.slideId)!.themeId, "ppt/notesSlides/notesSlide" + (++notesIndex) + ".xml", master ? { notesMaster: master } : {});
             }
         this.surfaces = surfaces;
+        this.surfaceByRootId = surfaceByRootId;
+        this.slideSurfaceById = slideSurfaceById;
         for (const surface of surfaces) {
             let id = 1;
             const visit = (node: SourceElement): void => {
-                if (this.objects.has(node.attrs["data-node-id"]!)) {
-                    const source = node.attrs["data-node-id"]!;
-                    this.nativeIds.set(source, ++id);
-                    this.creationIds.set(source, this.guid(this.objects.get(source)!.creationId));
+                const source = node.attrs["data-node-id"];
+                if (source) {
+                    const obj = this.objects.get(source);
+                    if (obj) {
+                        this.nativeIds.set(source, ++id);
+                        this.creationIds.set(source, this.guid(obj.creationId));
+                    }
                 }
                 for (const child of children(node))
                     visit(child);
@@ -124,24 +133,29 @@ export class PresentationExportContext {
     }
     surfaceFor(node: SourceElement): NativeSurface | undefined {
         for (let current: SourceElement | undefined = node; current; current = current.parent) {
-            const surface = this.surfaces.find(surface => surface.rootNodeId === current!.attrs["data-node-id"]);
-            if (surface)
-                return surface;
+            const id = current.attrs["data-node-id"];
+            if (id) {
+                const surface = this.surfaceByRootId.get(id);
+                if (surface) return surface;
+            }
         }
         return;
     }
     extraId(surface: NativeSurface): number { const value = this.nextIds.get(surface.rootNodeId)!; this.nextIds.set(surface.rootNodeId, value + 1); return value; }
     themePart(themeId: string): string {
-        const index = this.p.themes.findIndex(theme => theme.themeId === themeId);
-        if (index < 0)
+        const part = this.themePartById.get(themeId);
+        if (!part)
             throw new DocumentError("InvalidDocument", "An exported theme is missing.");
-        return "ppt/theme/theme" + (index + 1) + ".xml";
+        return part;
     }
     /** Reserve retained drawing and unique theme fragments before composing
      * complete parts. Final XmlParts checks still count the exact full package. */
     checkGenerated(source: string): void {
-        this.generatedBytes += this.encoder.encode(source).length;
-        this.generatedNodes += (source.match(/<(?![!?/])/g) ?? []).length;
+        if (source) {
+            const measured = measureXmlChunk(source);
+            this.generatedBytes += measured.bytes;
+            this.generatedNodes += measured.nodes;
+        }
         if (this.generatedBytes + this.budget.bytes > this.limits.maxPackageBytes || this.generatedNodes + this.budget.nodes > this.limits.maxNodes)
             throw new DocumentError("ResourceLimitExceeded", "Generated PPTX fragments exceed the shared output budget.");
     }
@@ -151,24 +165,25 @@ export class PresentationExportContext {
             kinds = new Map();
             this.formats.set(themeId, kinds);
         }
-        let values = kinds.get(kind);
-        if (!values) {
-            values = [];
-            kinds.set(kind, values);
+        let bucket = kinds.get(kind);
+        if (!bucket) {
+            bucket = { values: [], indexByValue: new Map() };
+            kinds.set(kind, bucket);
         }
-        let index = values.indexOf(source);
-        if (index < 0) {
-            if (kind === "fill" && values.length >= 999)
+        let index = bucket.indexByValue.get(source);
+        if (index === undefined) {
+            if (kind === "fill" && bucket.values.length >= 999)
                 throw new DocumentError("ResourceLimitExceeded", "The native fill style index range is exhausted.");
             this.checkGenerated(source);
-            values.push(source);
-            index = values.length - 1;
+            index = bucket.values.length;
+            bucket.values.push(source);
+            bucket.indexByValue.set(source, index);
         }
         return index + 1 + (kind === "background" ? 1000 : 0);
     }
-    formatValues(themeId: string, kind: FormatKind): readonly string[] { return this.formats.get(themeId)?.get(kind) ?? []; }
+    formatValues(themeId: string, kind: FormatKind): readonly string[] { return this.formats.get(themeId)?.get(kind)?.values ?? []; }
     image(node: SourceElement, part: string): string {
-        const source = resourcePath(node.attrs.src!, this.snapshot.manifest.entrypoint), descriptor = this.snapshot.manifest.assets.find(asset => asset.path === source);
+        const source = resourcePath(node.attrs.src!, this.snapshot.manifest.entrypoint), descriptor = this.assetsByPath.get(source);
         if (!descriptor)
             throw new DocumentError("AssetUnavailable", "An exported presentation image is missing.");
         let target = this.media.get(source);

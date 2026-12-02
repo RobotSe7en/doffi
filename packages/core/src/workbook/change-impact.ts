@@ -2,7 +2,7 @@ import { DocumentError } from "../errors.js";
 import { freeze } from "../document/validation.js";
 import type { WorkbookModel, WorkbookRangeChange } from "../runtime.js";
 import type { WorkbookCalculationResult } from "./calculation.js";
-import { workbookCalculationSource } from "./calculation-source.js";
+import { parseCalculationCellKey, workbookCalculationSource } from "./calculation-source.js";
 import type { ScalarResolved } from "./scalar.js";
 import { compareWorkbooks } from "./source-changes.js";
 import { currentWorkbookModel, workbookSource } from "./source.js";
@@ -40,7 +40,7 @@ export function readWorkbookChangeImpact(previous: WorkbookModel, model: Workboo
     // These keys were created by the registered first-party calculator. Parse
     // only actual changes, instead of rebuilding every unchanged coordinate.
     for (const key of changed) {
-      const [sheetId, row, column] = JSON.parse(key) as [string, number, number]; points.set(key, { sheetId, row, column });
+      points.set(key, parseCalculationCellKey(key));
     }
   }
   const sheets = new Map<string, number>();

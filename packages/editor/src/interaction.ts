@@ -11,6 +11,7 @@ import type { WordPageZoomMode, ZoomAnchor } from "./viewport-zoom.js";
 import { AnchorSchema, createOpaqueId, DocumentError } from "@doffi/core";
 import type {
   Anchor,
+  ContentDocumentSnapshot,
   DeepReadonly,
   DocumentEditingSession,
   ContentDocumentModel,
@@ -18,6 +19,7 @@ import type {
   DocumentSelection,
   Rectangle,
 } from "@doffi/core";
+import { immutable } from "./immutable.js";
 import { mountPreview } from "./preview.js";
 import type { DocumentPreviewOptions } from "./preview.js";
 import type { DocumentRenderReport } from "@doffi/render";
@@ -62,17 +64,32 @@ export interface DocumentInteractionView {
   toggleActiveAnnotationResolved?(): void;
   removeActiveAnnotation?(): void;
   startAnnotation(selection?: DocumentSelection): void;
+  /** Suspend or resume background preview updates while another surface owns editing. */
+  setSuspended?(suspended: boolean): void;
   /** Releases only this view; the supplied session remains owned by the host. */
   dispose(): void;
 }
 
-function immutable<Value>(value: Value): Value {
-  if (value && typeof value === "object") {
-    for (const child of Object.values(value)) immutable(child);
-    Object.freeze(value);
+export function manifestAssetsEqual(
+  a: ContentDocumentSnapshot["manifest"]["assets"],
+  b: ContentDocumentSnapshot["manifest"]["assets"],
+): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const left = a[i]!;
+    const right = b[i]!;
+    if (
+      left.path !== right.path ||
+      left.sha256 !== right.sha256 ||
+      left.mimeType !== right.mimeType
+    ) {
+      return false;
+    }
   }
-  return value;
+  return true;
 }
+
 const statusLabels = {
   open: "待处理",
   resolved: "已处理",
@@ -195,9 +212,23 @@ export function mountDocumentInteraction(
   let ready: Promise<void> = Promise.resolve();
   let frameCleanup: (() => void) | undefined;
   let generation = 0,
-    updateQueued = false;
-  let renderedRevision = -1,
-    renderedContent = "";
+    updateQueued = false,
+    suspended = false,
+    needsContentCheckOnResume = false,
+    showGridlines = Boolean(options.showGridlines);
+  let renderedRevision = -1;
+  let renderedContent:
+    | {
+        readonly html: string;
+        readonly styles: ContentDocumentSnapshot["styles"];
+        readonly metadata: ContentDocumentSnapshot["metadata"];
+        readonly assets: ContentDocumentSnapshot["manifest"]["assets"];
+      }
+    | undefined;
+  let lastPanelSummary = "",
+    lastPanelCardsKey = "",
+    lastUndoDisabled: boolean | undefined,
+    lastRedoDisabled: boolean | undefined;
   const controls = new AbortController();
   let cardControls = new AbortController();
   const editDrafts = new Map<string, { value: string; baseRevision: number }>();
@@ -211,7 +242,8 @@ export function mountDocumentInteraction(
     options.onEditAnnotationBody,
   );
   const readingControls = createWordReadingControls(shadow, toolbar.nextElementSibling as HTMLElement, session, (anchor, revision) => {
-    if (!source || !preview || needsVisibleRender || revision !== session.snapshot().manifest.revision || renderedContent !== contentKey())
+    const snap = session.snapshot();
+    if (!source || !preview || needsVisibleRender || revision !== snap.manifest.revision || contentChanged(snap))
       throw new DocumentError("RevisionConflict", "文档已变化，请等待当前预览完成后重新定位。");
     const rect = source.rectangles(anchor)[0];
     if (!rect) throw new DocumentError("AnchorNotFound", "当前预览中无法定位该内容。");
@@ -281,6 +313,7 @@ export function mountDocumentInteraction(
     return selection;
   }
   function setSelection(anchor: Anchor | undefined, compose = true): void {
+    if (!anchor && !selection && selectionText.textContent) return;
     const { documentId, revision } = session.snapshot().manifest;
     const next = anchor ? immutable({ documentId, baseRevision: revision, anchor }) : undefined;
     // Painting a DOM highlight can itself emit selectionchange during native dragging.
@@ -424,19 +457,55 @@ export function mountDocumentInteraction(
     );
   }
 
-  function updatePanel(): void {
+  function panelCardsSignature(snapshot: ContentDocumentSnapshot): string {
+    const annotations = snapshot.annotations;
+    if (!annotations.length && !editDrafts.size) return "empty";
+    let out = "";
+    for (const annotation of annotations) {
+      const text = annotation.instruction ?? session.getNode(annotation.bodyNodeId!)?.text ?? "";
+      const draftState = editDrafts.has(annotation.annotationId) ? "1" : "0";
+      const quote = anchorLabel(annotation.anchor, session);
+      const replySummary = annotation.replies
+        ? annotation.replies
+            .map(
+              (r) =>
+                `${r.replyId}:${r.author?.name ?? ""}:${r.date ?? ""}:${r.bodyNodeId ?? ""}:${r.bodyNodeId ? (session.getNode(r.bodyNodeId)?.text ?? "") : (r.instruction ?? "")}`,
+            )
+            .join(",")
+        : "";
+      out += `${annotation.annotationId}\x1f${annotation.status}\x1f${annotation.author?.name ?? ""}\x1f${annotation.date ?? ""}\x1f${annotation.bodyNodeId ?? ""}\x1f${annotation.instruction !== undefined ? "1" : "0"}\x1f${draftState}\x1f${quote}\x1f${JSON.stringify(annotation.anchor)}\x1f${text}\x1f${replySummary}\x1e`;
+    }
+    return out;
+  }
+
+  function updatePanel(force = false): void {
     const snapshot = session.snapshot(),
       history = session.history();
+    const nextSummary = workspace
+      ? snapshot.annotations.length + " 条批注"
+      : "修订 " + snapshot.manifest.revision + " · 批注 " + snapshot.annotations.length;
+    if (nextSummary !== lastPanelSummary) {
+      lastPanelSummary = nextSummary;
+      summary.textContent = nextSummary;
+    }
+    const nextUndoDisabled = history.undoSteps === 0;
+    const nextRedoDisabled = history.redoSteps === 0;
+    if (nextUndoDisabled !== lastUndoDisabled) {
+      lastUndoDisabled = nextUndoDisabled;
+      undo.disabled = nextUndoDisabled;
+    }
+    if (nextRedoDisabled !== lastRedoDisabled) {
+      lastRedoDisabled = nextRedoDisabled;
+      redo.disabled = nextRedoDisabled;
+    }
+    const cardsKey = panelCardsSignature(snapshot);
+    if (!force && cardsKey === lastPanelCardsKey) return;
+    lastPanelCardsKey = cardsKey;
     const focused = shadow.activeElement as HTMLTextAreaElement | null;
     const focusedId = focused?.dataset.editAnnotation;
     const caret = focusedId
       ? ([focused!.selectionStart, focused!.selectionEnd] as const)
       : undefined;
-    summary.textContent = workspace
-      ? snapshot.annotations.length + " 条批注"
-      : "修订 " + snapshot.manifest.revision + " · 批注 " + snapshot.annotations.length;
-    undo.disabled = history.undoSteps === 0;
-    redo.disabled = history.redoSteps === 0;
     cardControls.abort();
     cardControls = new AbortController();
     const cardButton = (
@@ -893,9 +962,12 @@ export function mountDocumentInteraction(
       },
       { signal },
     );
-    const move = (event: PointerEvent): void => {
-      if (!drag || event.pointerId !== drag.id) return;
-      const end = source!.point(event.clientX, event.clientY),
+    let pendingMovePoint: { x: number; y: number } | undefined;
+    let moveRaf: number | undefined;
+    let scrollHighlightRaf: number | undefined;
+    const applyRegionDragPoint = (clientX: number, clientY: number): void => {
+      if (!drag || !source) return;
+      const end = source.point(clientX, clientY),
         start = drag.start;
       const rect: Rectangle = {
         x: Math.min(start.x, end.x),
@@ -903,14 +975,30 @@ export function mountDocumentInteraction(
         width: Math.abs(end.x - start.x),
         height: Math.abs(end.y - start.y),
       };
-      if (rect.width > 1 && rect.height > 1) setSelection(source!.region(rect, ensureLayoutKey()));
+      if (rect.width > 1 && rect.height > 1) setSelection(source.region(rect, ensureLayoutKey()));
+    };
+    const move = (event: PointerEvent): void => {
+      if (!drag || event.pointerId !== drag.id) return;
+      pendingMovePoint = { x: event.clientX, y: event.clientY };
+      if (moveRaf !== undefined) return;
+      moveRaf = document.defaultView!.requestAnimationFrame(() => {
+        moveRaf = undefined;
+        const point = pendingMovePoint;
+        pendingMovePoint = undefined;
+        if (point && !signal.aborted) applyRegionDragPoint(point.x, point.y);
+      });
     };
     frame.addEventListener("pointermove", move, { signal });
     frame.addEventListener(
       "pointerup",
       (event) => {
         if (!drag || event.pointerId !== drag.id) return;
-        move(event);
+        if (moveRaf !== undefined) {
+          document.defaultView!.cancelAnimationFrame(moveRaf);
+          moveRaf = undefined;
+        }
+        pendingMovePoint = undefined;
+        applyRegionDragPoint(event.clientX, event.clientY);
         drag = undefined;
         regionDragging = false;
         source!.root.releasePointerCapture(event.pointerId);
@@ -921,6 +1009,11 @@ export function mountDocumentInteraction(
     frame.addEventListener(
       "pointercancel",
       () => {
+        if (moveRaf !== undefined) {
+          document.defaultView!.cancelAnimationFrame(moveRaf);
+          moveRaf = undefined;
+        }
+        pendingMovePoint = undefined;
         drag = undefined;
         regionDragging = false;
         nativeDragging = false;
@@ -932,6 +1025,11 @@ export function mountDocumentInteraction(
       "lostpointercapture",
       () => {
         if (drag) {
+          if (moveRaf !== undefined) {
+            document.defaultView!.cancelAnimationFrame(moveRaf);
+            moveRaf = undefined;
+          }
+          pendingMovePoint = undefined;
           drag = undefined;
           regionDragging = false;
           setSelection(undefined);
@@ -942,13 +1040,25 @@ export function mountDocumentInteraction(
     cancelPointerSelection = () => {
       nativeDragging = false;
       regionDragging = false;
+      if (moveRaf !== undefined) {
+        document.defaultView!.cancelAnimationFrame(moveRaf);
+        moveRaf = undefined;
+      }
+      pendingMovePoint = undefined;
       const pointer = drag?.id;
       drag = undefined;
       if (pointer !== undefined && source?.root.hasPointerCapture(pointer))
         source.root.releasePointerCapture(pointer);
     };
+    const scheduleScrollHighlight = (): void => {
+      if (scrollHighlightRaf !== undefined || signal.aborted) return;
+      scrollHighlightRaf = document.defaultView!.requestAnimationFrame(() => {
+        scrollHighlightRaf = undefined;
+        if (!signal.aborted) highlight();
+      });
+    };
     frame.addEventListener("keydown", keydown, { signal });
-    view.addEventListener("scroll", highlight, { signal });
+    view.addEventListener("scroll", scheduleScrollHighlight, { signal, passive: true });
     view.addEventListener("resize", layout, { signal });
     frame.fonts.addEventListener("loadingdone", layout, { signal });
     let resizeQueued: number | undefined;
@@ -973,10 +1083,22 @@ export function mountDocumentInteraction(
     frameCleanup = () => {
       listeners.abort();
       observer.disconnect();
+      if (moveRaf !== undefined) document.defaultView!.cancelAnimationFrame(moveRaf);
+      if (scrollHighlightRaf !== undefined)
+        document.defaultView!.cancelAnimationFrame(scrollHighlightRaf);
       if (resizeQueued !== undefined) document.defaultView!.cancelAnimationFrame(resizeQueued);
     };
     setZoom(zoom);
+    applyShowGridlines();
     attempt(invalidateRegions);
+  }
+  function applyShowGridlines(): void {
+    const doc = preview?.element.contentDocument;
+    if (!doc) return;
+    for (const paper of doc.querySelectorAll<HTMLElement>(".sdk-paper")) {
+      if (showGridlines) paper.dataset.sdkGridlines = "true";
+      else delete paper.dataset.sdkGridlines;
+    }
   }
   function keydown(event: KeyboardEvent): void {
     const target = event.composedPath()[0] as HTMLElement;
@@ -999,23 +1121,33 @@ export function mountDocumentInteraction(
   document.addEventListener(
     "pointerup",
     () => {
+      if (!nativeDragging) return;
       nativeDragging = false;
       highlight();
     },
     { signal: controls.signal },
   );
 
-  function contentKey(): string {
-    const snapshot = session.snapshot();
-    return JSON.stringify([
-      snapshot.html,
-      snapshot.styles,
-      snapshot.metadata,
-      snapshot.manifest.assets,
-    ]);
+  function captureContent(snapshot: ContentDocumentSnapshot): NonNullable<typeof renderedContent> {
+    return {
+      html: snapshot.html,
+      styles: snapshot.styles,
+      metadata: snapshot.metadata,
+      assets: snapshot.manifest.assets,
+    };
+  }
+  function contentChanged(snapshot: ContentDocumentSnapshot): boolean {
+    if (!renderedContent) return true;
+    return (
+      snapshot.html !== renderedContent.html ||
+      snapshot.styles !== renderedContent.styles ||
+      snapshot.metadata !== renderedContent.metadata ||
+      !manifestAssetsEqual(snapshot.manifest.assets, renderedContent.assets)
+    );
   }
   function render(): void {
     needsVisibleRender = !stage.clientWidth;
+    needsContentCheckOnResume = false;
     const current = ++generation;
     frameCleanup?.();
     frameCleanup = undefined;
@@ -1025,9 +1157,10 @@ export function mountDocumentInteraction(
     plane.replaceChildren();
     plane.style.width = "100%";
     plane.style.height = "auto";
-    renderedRevision = session.snapshot().manifest.revision;
-    renderedContent = contentKey();
-    preview = mountPreview(plane, session, options);
+    const snap = session.snapshot();
+    renderedRevision = snap.manifest.revision;
+    renderedContent = captureContent(snap);
+    preview = mountPreview(plane, session, { ...options, showGridlines });
     ready = preview.ready.then(() => {
       if (disposed || generation !== current) return;
       connect();
@@ -1041,10 +1174,20 @@ export function mountDocumentInteraction(
       updateQueued = false;
       if (disposed) return;
       attempt(() => {
-        if (session.snapshot().manifest.revision !== renderedRevision) {
+        const snap = session.snapshot();
+        if (suspended) {
+          if (snap.manifest.revision !== renderedRevision) {
+            if (selection) setSelection(undefined);
+            renderedRevision = snap.manifest.revision;
+            needsContentCheckOnResume = true;
+          }
+          if (workspace) updatePanel();
+          return;
+        }
+        if (snap.manifest.revision !== renderedRevision) {
           setSelection(undefined);
-          renderedRevision = session.snapshot().manifest.revision;
-          if (renderedContent !== contentKey()) {
+          renderedRevision = snap.manifest.revision;
+          if (contentChanged(snap)) {
             if (stage.clientWidth) render();
             else needsVisibleRender = true;
           }
@@ -1055,6 +1198,28 @@ export function mountDocumentInteraction(
       });
     });
   });
+  function setSuspended(value: boolean): void {
+    if (disposed || suspended === value) return;
+    suspended = value;
+    if (!suspended) {
+      attempt(() => {
+        const snap = session.snapshot();
+        if (snap.manifest.revision !== renderedRevision) {
+          if (selection) setSelection(undefined);
+          renderedRevision = snap.manifest.revision;
+          needsContentCheckOnResume = true;
+        }
+        if (needsContentCheckOnResume) {
+          needsContentCheckOnResume = false;
+          if (!needsVisibleRender && contentChanged(snap)) needsVisibleRender = true;
+        }
+        updatePanel();
+        readingControls.refresh();
+        if (needsVisibleRender && stage.clientWidth) render();
+        else highlight();
+      });
+    }
+  }
   setSelection(undefined);
   updatePanel();
   render();
@@ -1097,12 +1262,8 @@ export function mountDocumentInteraction(
       scrollToWordPage(stage, preview!.element, report, page, zoom);
     },
     setShowGridlines(visible) {
-      const doc = preview?.element.contentDocument;
-      if (!doc) return;
-      for (const paper of doc.querySelectorAll<HTMLElement>(".sdk-paper")) {
-        if (visible) paper.dataset.sdkGridlines = "true";
-        else delete paper.dataset.sdkGridlines;
-      }
+      showGridlines = visible;
+      applyShowGridlines();
     },
     printDocument() {
       if (!preview) throw new DocumentError("InvalidOperation", "请等待文档预览就绪。");
@@ -1123,6 +1284,7 @@ export function mountDocumentInteraction(
       popover?.open();
       draft.focus();
     },
+    setSuspended,
     dispose: () => {
       if (disposed) return;
       disposed = true;

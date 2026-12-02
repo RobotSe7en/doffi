@@ -1,33 +1,13 @@
 import { ownViewStyle, ownViewAttribute } from "./view-nodes.js";
 import { wordFontHasHan } from "./word-font-probe.js";
+import { sharedMeasureContext } from "./measure-canvas.js";
+import { detectUnitlessLineHeight } from "./typography-shared.js";
 
 /** Preserve the native multiplier for section grids after resolving it to pixels. */
 export const wordAutoLineMultipliers: WeakMap<HTMLElement, number> = new WeakMap();
 
 function autoLineMultiplier(node: HTMLElement, view: Window): number {
-  const typed = node as HTMLElement & {
-    computedStyleMap?: () => { get: (name: string) => { unit?: string; value?: number } | undefined };
-  };
-  const line = typed.computedStyleMap?.().get("line-height") as
-    | { unit?: string; value?: number }
-    | undefined;
-  if (line) return line.unit === "number" ? line.value ?? 0 : 0;
-  const inline = Number(node.style.lineHeight);
-  if (inline > 0) return inline;
-
-  // Distinguish a unitless inherited rule from an absolute line height on
-  // engines that only expose the resolved pixel value.
-  const css = view.getComputedStyle(node),
-    size = parseFloat(css.fontSize),
-    height = parseFloat(css.lineHeight);
-  if (!(size > 0) || !Number.isFinite(height)) return 0;
-  const value = node.style.getPropertyValue("font-size"),
-    priority = node.style.getPropertyPriority("font-size");
-  node.style.setProperty("font-size", size * 2 + "px", "important");
-  const doubled = parseFloat(view.getComputedStyle(node).lineHeight);
-  if (value) node.style.setProperty("font-size", value, priority);
-  else node.style.removeProperty("font-size");
-  return Math.abs(doubled - height * 2) < 0.2 ? height / size : 0;
+  return detectUnitlessLineHeight(node, view, undefined, 0.2) ?? 0;
 }
 
 function applyParagraphMarkFont(paragraph: HTMLElement, mark: HTMLElement, view: Window): void {
@@ -72,23 +52,30 @@ export function composeWordAutoLineSpacing(document: Document, scope: ParentNode
   ];
   if (!paragraphs.length) return;
 
-  const context = document.createElement("canvas").getContext("2d"),
+  const context = sharedMeasureContext(document),
     probe = document.createElement("span"),
     linux = view.navigator.platform.startsWith("Linux"),
     heights = new Map<string, number>();
   probe.style.cssText =
     "position:absolute;visibility:hidden;display:block;line-height:normal;white-space:pre";
   probe.textContent = "M";
-  const single = (css: CSSStyleDeclaration, eastAsian: boolean): number => {
-    const { fontFamily, fontSize, fontWeight, fontStyle } = css,
-      size = parseFloat(fontSize),
-      key = JSON.stringify([fontFamily, fontSize, fontWeight, fontStyle, eastAsian]),
+  const single = (
+    fontFamily: string,
+    fontSize: string,
+    fontWeight: string,
+    fontStyle: string,
+    eastAsian: boolean,
+  ): number => {
+    const size = parseFloat(fontSize),
+      key = `${fontFamily}\0${fontSize}\0${fontWeight}\0${fontStyle}\0${eastAsian ? 1 : 0}`,
       known = heights.get(key);
     if (known !== undefined) return known;
 
     // A CJK face retains its native line metrics for Latin text too.
     const sampleSize = 4096;
-    const cjkFace = context && wordFontHasHan(document, context, css);
+    const cjkFace =
+      context &&
+      wordFontHasHan(document, context, { fontFamily, fontWeight, fontStyle } as CSSStyleDeclaration);
     if (context) context.font = `${fontStyle} ${fontWeight} ${sampleSize}px ${fontFamily}`;
     const latin = context?.measureText("M"), han = context?.measureText("汉");
     let height: number;
@@ -109,8 +96,8 @@ export function composeWordAutoLineSpacing(document: Document, scope: ParentNode
     return height;
   };
 
-  // Apply paragraph-mark font overrides first (rare), then batch read -> write all
-  // auto line-heights to eliminate interleaved style recalculations across paragraphs.
+  // Apply paragraph-mark font overrides first (rare), then batch read -> measure -> write
+  // all auto line-heights to eliminate interleaved style recalculations across paragraphs.
   const multipliers: [HTMLElement, number][] = [];
   for (const paragraph of paragraphs) {
     const multiple = wordAutoLineMultipliers.get(paragraph) ?? autoLineMultiplier(paragraph, view);
@@ -121,14 +108,30 @@ export function composeWordAutoLineSpacing(document: Document, scope: ParentNode
     const mark = paragraph.querySelector<HTMLElement>(':scope > [data-word-paragraph-mark="true"]');
     if (mark) applyParagraphMarkFont(paragraph, mark, view);
   }
-  const lineHeightWrites: [HTMLElement, string][] = [];
+  const nodeFontSnapshots: {
+    node: HTMLElement;
+    multiple: number;
+    fontFamily: string;
+    fontSize: string;
+    fontWeight: string;
+    fontStyle: string;
+    eastAsian: boolean;
+  }[] = [];
   const zeroLineHeightRuns: HTMLElement[] = [];
   for (const [paragraph, multiple] of multipliers) {
     wordAutoLineMultipliers.set(paragraph, multiple);
     const nodes = [paragraph, ...paragraph.querySelectorAll<HTMLElement>("[data-word-run],[data-word-script]")];
     for (const node of nodes) {
-      const height = single(view.getComputedStyle(node), node.dataset.wordScript === "eastAsia");
-      lineHeightWrites.push([node, height * multiple + "px"]);
+      const css = view.getComputedStyle(node);
+      nodeFontSnapshots.push({
+        node,
+        multiple,
+        fontFamily: css.fontFamily,
+        fontSize: css.fontSize,
+        fontWeight: css.fontWeight,
+        fontStyle: css.fontStyle,
+        eastAsian: node.dataset.wordScript === "eastAsia",
+      });
     }
     // A run containing only line breaks contributes no glyph box. The
     // paragraph strut still supplies the height of a genuinely blank line.
@@ -141,6 +144,13 @@ export function composeWordAutoLineSpacing(document: Document, scope: ParentNode
       zeroLineHeightRuns.push(run);
     }
   }
+  const lineHeightWrites: [HTMLElement, string][] = nodeFontSnapshots.map((entry) => [
+    entry.node,
+    single(entry.fontFamily, entry.fontSize, entry.fontWeight, entry.fontStyle, entry.eastAsian) *
+      entry.multiple +
+      "px",
+  ]);
+  probe.remove();
   for (const [paragraph, multiple] of multipliers) {
     ownViewAttribute(paragraph, "data-sdk-word-auto-line-multiple");
     paragraph.dataset.sdkWordAutoLineMultiple = String(multiple);
@@ -153,5 +163,4 @@ export function composeWordAutoLineSpacing(document: Document, scope: ParentNode
     ownViewStyle(run, "line-height");
     run.style.lineHeight = "0";
   }
-  probe.remove();
 }

@@ -1,5 +1,5 @@
 import { DocumentError } from "@doffi/core";
-import { W, MC } from "./ooxml/xml.js";
+import { W, MC, setXmlAttr } from "./ooxml/xml.js";
 import type { XmlNode } from "./ooxml/xml.js";
 type Origin = { part: string };
 function identity(kind: string, raw: string): string {
@@ -100,7 +100,7 @@ export class NativeWordIdentities {
           this.next.set(kind, next + 1);
           this.mapped.set(key, id);
         }
-        (node.attrs as Map<string, string>).set(attribute, id);
+        setXmlAttr(node, attribute, id);
       }
       for (const child of node.content) if (typeof child !== "string") visit(child, word, node);
     };

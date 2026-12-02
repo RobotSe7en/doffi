@@ -1,7 +1,7 @@
 import { resolveSourceCssVariables } from "@doffi/core";
-import { createSourceStyleResolver, sourceStyleProjection } from "./source-style-probe.js";
+import { createDomStyleProjector, createSourceStyleResolver } from "./source-style-probe.js";
 import { markViewNode } from "./view-nodes.js";
-import type { DrawingPaintStyle } from "./presentation/appearance.js";
+import type { DrawingPaintStyle } from "./drawing/appearance.js";
 
 type Classes = string | readonly string[] | undefined;
 type Decoration = { line: string; style: string; color: string };
@@ -35,9 +35,9 @@ export function chartFontDecoration(style: CSSStyleDeclaration, foreground: stri
 /** Materialize Office font defaults across metadata roles. This is distinct
  * from real HTML ancestor paint: explicit none on a point clears its default. */
 export function createChartStyleProbe(scope: HTMLElement, source: HTMLElement, account: (amount: number) => void, probes: HTMLElement[]): (classes?: Classes) => CSSStyleDeclaration {
-  const document = scope.ownerDocument, view = document.defaultView!, resolver = createSourceStyleResolver(document), decorations = new WeakMap<HTMLElement, Decoration>(), paintKeys = new WeakMap<HTMLElement, ReadonlySet<string>>();
+  const document = scope.ownerDocument, view = document.defaultView!, resolver = createSourceStyleResolver(document), project = createDomStyleProjector(false), decorations = new WeakMap<HTMLElement, Decoration>(), paintKeys = new WeakMap<HTMLElement, ReadonlySet<string>>();
   account(1); const parser = markViewNode(document.createElement("span")); probes.push(parser);
-  const own = (node: HTMLElement) => resolver.specified(sourceStyleProjection(node));
+  const own = (node: HTMLElement) => resolver.specified(project(node));
   const color = (raw: string | undefined, computed: CSSStyleDeclaration, inherited: string): string => {
     if (raw === undefined) return inherited;
     const value = resolveSourceCssVariables(raw, name => computed.getPropertyValue(name).trim() || undefined)?.trim();

@@ -1,10 +1,12 @@
-import { useEffect } from "react";
-import type { CSSProperties, ReactElement, ReactNode } from "react";
+import { memo, useEffect, useRef } from "react";
+import type { CSSProperties, NamedExoticComponent, ReactElement, ReactNode } from "react";
 import { OfficeIcon as Icon } from "./icons.js";
 import { OfficeMenu } from "./OfficeMenu.js";
 import { officeRibbonStyles } from "./styles.js";
 import { OfficeRibbon } from "./OfficeRibbon.js";
-import type { OfficeActions, OfficeRibbonProps } from "./OfficeRibbon.js";
+import type { OfficeRibbonProps } from "./OfficeRibbon.js";
+import type { OfficeActions } from "./ribbon-types.js";
+import { useOfficeStyle } from "./style-inject.js";
 
 const chromeStyles = `
 .doffi-office-titlebar{height:40px;min-height:40px;padding:3px 15px;display:flex;align-items:center;gap:7px;position:relative;box-sizing:border-box;background:#f5f5f5;color:#444;font:12px -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}
@@ -23,10 +25,13 @@ export interface OfficeTitleBarProps {
   onNewWord?(): void; onNewPresentation?(): void; onFile?(): void;
   commentsVisible?: boolean; autosave?: { enabled: boolean; disabled?: boolean; change(enabled: boolean): void };
 }
-export function OfficeTitleBar({ title, kind, actions, busy, editing, onEditingChange, onHome, onToggleDocuments, documentsVisible, onNewWord, onNewPresentation, onFile, commentsVisible, autosave }: OfficeTitleBarProps): ReactElement {
+export const OfficeTitleBar: NamedExoticComponent<OfficeTitleBarProps> = memo(function OfficeTitleBar({ title, kind, actions, busy, editing, onEditingChange, onHome, onToggleDocuments, documentsVisible, onNewWord, onNewPresentation, onFile, commentsVisible, autosave }: OfficeTitleBarProps): ReactElement {
+  const headerRef = useRef<HTMLElement>(null);
+  useOfficeStyle(headerRef, "office-chrome", chromeStyles);
+  useOfficeStyle(headerRef, "office-ribbon", officeRibbonStyles);
   const action = (id: string, label: string, icon: Parameters<typeof Icon>[0]["name"]) => actions[id] && <button type="button" aria-label={label} title={label} disabled={busy || actions[id]?.disabled}
     onMouseDown={event => event.preventDefault()} onClick={actions[id]?.run}><Icon name={icon} size={16} /></button>;
-  return <header className="doffi-office-titlebar" data-kind={kind}><style>{chromeStyles + officeRibbonStyles}</style>
+  return <header ref={headerRef} className="doffi-office-titlebar" data-kind={kind}>
     <span className="autosave">自动保存<button role="switch" type="button" aria-label="自动保存" aria-checked={autosave?.enabled ?? false} disabled={!autosave || autosave.disabled || busy} onClick={() => autosave?.change(!autosave.enabled)}><i /></button></span>
     <div className="title-quick" role="toolbar" aria-label="快速访问">
       {onHome && <button type="button" aria-label="返回首页" title="返回首页" onClick={onHome}><Icon name="home" size={16} /></button>}
@@ -48,15 +53,17 @@ export function OfficeTitleBar({ title, kind, actions, busy, editing, onEditingC
       <button type="button" aria-label="查找" title="查找" disabled={busy || !actions.find || actions.find.disabled} onClick={actions.find?.run}><Icon name="search" size={16} /></button>
     </div>
   </header>;
-}
+});
 
 export interface OfficeStatusBarProps {
   kind: OfficeRibbonProps["kind"]; pageCount?: number; currentPage?: number; wordCount?: number; language?: string;
   zoom: number; onZoom(value: number): void; disabled?: boolean; layout?: "pages" | "continuous"; onLayout?(layout: "pages" | "continuous"): void;
   onPage?(page: number): void; onFit?(): void; onSlideShow?(): void; summary?: ReactNode;
 }
-export function OfficeStatusBar({ kind, pageCount = 0, currentPage, wordCount, language = "简体中文(中国大陆)", zoom, onZoom, disabled, layout, onLayout, onPage, onFit, onSlideShow, summary }: OfficeStatusBarProps): ReactElement {
-  return <footer className="doffi-office-statusbar"><style>{chromeStyles}</style><span className="status-summary">{summary ?? <>
+export const OfficeStatusBar: NamedExoticComponent<OfficeStatusBarProps> = memo(function OfficeStatusBar({ kind, pageCount = 0, currentPage, wordCount, language = "简体中文(中国大陆)", zoom, onZoom, disabled, layout, onLayout, onPage, onFit, onSlideShow, summary }: OfficeStatusBarProps): ReactElement {
+  const footerRef = useRef<HTMLElement>(null);
+  useOfficeStyle(footerRef, "office-chrome", chromeStyles);
+  return <footer ref={footerRef} className="doffi-office-statusbar"><span className="status-summary">{summary ?? <>
     {kind === "workbook" ? <span>就绪</span> : pageCount > 0 && <span>{kind === "presentation" ? currentPage ? `幻灯片 ${currentPage} / ${pageCount}` : `${pageCount} 张幻灯片` : currentPage ? `第 ${currentPage} 页，共 ${pageCount} 页` : `共 ${pageCount} 页`}</span>}
     {wordCount !== undefined && <span>{wordCount} 个字</span>}{kind !== "workbook" && <span>{language}</span>}
   </>}</span><div className="status-controls">
@@ -69,14 +76,16 @@ export function OfficeStatusBar({ kind, pageCount = 0, currentPage, wordCount, l
     <button type="button" aria-label="放大" disabled={disabled || zoom >= 4} onClick={() => onZoom(Math.min(4, Math.round((zoom + .25) * 100) / 100))}>＋</button><span className="zoom-number">{Math.round(zoom * 100)}%</span>
     {onFit && <button type="button" aria-label="幻灯片适应窗口" title="幻灯片适应窗口" disabled={disabled} onClick={onFit}><Icon name="slides" size={14} /></button>}
   </div></footer>;
-}
+});
 
 /** Hosts provide actions and the native editor; all shared Office chrome ships in the SDK. */
 export interface OfficeWorkspaceProps {
   titleBar: OfficeTitleBarProps; ribbon: OfficeRibbonProps; statusBar: OfficeStatusBarProps;
   focusMode?: boolean; onExitFocusMode?(): void; children: ReactNode;
 }
-export function OfficeWorkspace({ titleBar, ribbon, statusBar, focusMode, onExitFocusMode, children }: OfficeWorkspaceProps): ReactElement {
+export const OfficeWorkspace: NamedExoticComponent<OfficeWorkspaceProps> = memo(function OfficeWorkspace({ titleBar, ribbon, statusBar, focusMode, onExitFocusMode, children }: OfficeWorkspaceProps): ReactElement {
+  const workspaceRef = useRef<HTMLDivElement>(null);
+  useOfficeStyle(workspaceRef, "office-chrome", chromeStyles);
   useEffect(() => {
     if (!focusMode || !onExitFocusMode) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -91,11 +100,11 @@ export function OfficeWorkspace({ titleBar, ribbon, statusBar, focusMode, onExit
     "--doffi-canvas-height": focusMode ? "100dvh" : "calc(100dvh - 190px)", "--doffi-presentation-canvas-height": focusMode ? "100dvh" : "calc(100dvh - 220px)", "--doffi-annotations-display": !focusMode && titleBar.commentsVisible ? "block" : "none", "--doffi-annotations-width": !focusMode && titleBar.commentsVisible ? "280px" : "0px",
     "--doffi-presentation-comments-display": !focusMode && titleBar.commentsVisible ? "block" : "none", "--doffi-presentation-comments-width": !focusMode && titleBar.commentsVisible ? "260px" : "0px",
   } as CSSProperties;
-  return <div className="doffi-office-workspace" data-focus-mode={focusMode ? "true" : undefined} style={style}><style>{chromeStyles}</style>
+  return <div ref={workspaceRef} className="doffi-office-workspace" data-focus-mode={focusMode ? "true" : undefined} style={style}>
     {focusMode && onExitFocusMode && <button type="button" className="doffi-office-focus-exit" onClick={onExitFocusMode}>退出专注模式 (Esc)</button>}
     {!focusMode && <OfficeTitleBar {...titleBar} />}
     {!focusMode && <OfficeRibbon {...ribbon} />}
     <div className="office-workspace-content">{children}</div>
     {!focusMode && <OfficeStatusBar {...statusBar} />}
   </div>;
-}
+});

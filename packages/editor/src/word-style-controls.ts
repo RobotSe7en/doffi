@@ -7,6 +7,7 @@ import {
 } from "@doffi/core";
 import type { DocumentEditingSession, DocumentOperation, WordMetadata } from "@doffi/core";
 import { createWordDockedPane, replaceSameSideDock } from "./word-pane-chrome.js";
+import { commitWordOperations, getDocumentRootId } from "./word-dialog-kit.js";
 
 type Style = WordMetadata["styles"][number];
 
@@ -49,15 +50,7 @@ export function createWordStyleControls(
   };
 
   const commit = (operations: DocumentOperation[]): void => {
-    const snapshot = session.snapshot();
-    session.commit(
-      session.prepare({
-        protocolVersion: 1,
-        documentId: snapshot.manifest.documentId,
-        baseRevision: snapshot.manifest.revision,
-        operations,
-      }),
-    );
+    commitWordOperations(session, operations);
   };
 
   function toggle(): void {
@@ -76,9 +69,7 @@ export function createWordStyleControls(
       current = selected?.startsWith("new-")
         ? undefined
         : (styles.find((style) => style.styleId === selected) ?? styles[0]),
-      root = new DOMParser()
-        .parseFromString(snapshot.html, "text/html")
-        .querySelector<HTMLElement>("article")!.dataset.nodeId!;
+      root = getDocumentRootId(session);
 
     const chrome = createWordDockedPane(document, {
       ariaLabel: "样式管理",

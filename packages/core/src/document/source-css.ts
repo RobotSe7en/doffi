@@ -1,8 +1,8 @@
-import { generate, ident, lexer, List, parse, walk } from "css-tree";
+import { generate, ident, List, parse, walk } from "css-tree";
 import type { CssNode, Declaration, Selector } from "css-tree";
 import { DocumentError } from "../errors.js";
 import type { DocumentReadLimits } from "../runtime.js";
-import { normalizeCss } from "./css.js";
+import { isValidCssPropertyValue, normalizeCss } from "./css.js";
 import type { CssBudget } from "./css.js";
 import { color, length } from "./css-values.js";
 import { checkLimit, readLimits } from "./validation.js";
@@ -77,16 +77,6 @@ function compileDeclarations(nodes: readonly Declaration[]): CompiledDeclaration
       hasVar: containsVarReference(value),
     };
   });
-}
-const validPropertyCache = new Map<string, boolean>();
-function isValidCssPropertyValue(property: string, value: string): boolean {
-  const key = property + "\0" + value;
-  const known = validPropertyCache.get(key);
-  if (known !== undefined) return known;
-  const ok = !lexer.matchProperty(property, value).error;
-  if (validPropertyCache.size >= 8192) validPropertyCache.clear();
-  validPropertyCache.set(key, ok);
-  return ok;
 }
 const fallbackRuleCache = new Map<string, readonly CompiledDeclaration[]>();
 function compileFallbackDeclarations(
@@ -463,6 +453,8 @@ export class SourceStyleResolver {
     ReadonlyMap<string, DeclarationEntry>
   >();
   private readonly entriesCache = new WeakMap<SourceStyleNode, readonly CascadeRule[]>();
+  private readonly classCache = new WeakMap<SourceStyleNode, ReadonlySet<string>>();
+  private readonly specifiedQueryCache = new WeakMap<Css, readonly [string, string, boolean][]>();
   private readonly inlineRules = new Map<string, { rule: CascadeRule; bytes: number }>();
   private work = 0;
   private rootFont = 12;
@@ -563,20 +555,31 @@ export class SourceStyleResolver {
         "Office style resolution exceeds its work budget.",
       );
   }
+  private classSet(node: SourceStyleNode): ReadonlySet<string> {
+    let cached = this.classCache.get(node);
+    if (cached) return cached;
+    const raw = node.attrs.class;
+    cached = new Set(raw ? raw.split(/\s+/).filter(Boolean) : []);
+    this.classCache.set(node, cached);
+    return cached;
+  }
   private matches(node: SourceStyleNode, rule: Rule): boolean {
     const compound = (target: SourceStyleNode, part: Compound): boolean => {
       this.step();
-      const classes = new Set((target.attrs.class ?? "").split(/\s+/));
-      return (
-        (!part.tag || part.tag === target.tag) &&
-        (!part.root || target.tag === "html") &&
-        part.classes.every((name) => classes.has(name)) &&
-        part.attrs.every(
-          (attr) =>
-            target.attrs[attr.name] !== undefined &&
-            (attr.value === undefined || target.attrs[attr.name] === attr.value),
-        )
-      );
+      if (part.tag && part.tag !== target.tag) return false;
+      if (part.root && target.tag !== "html") return false;
+      if (part.classes.length) {
+        const classes = this.classSet(target);
+        for (let i = 0; i < part.classes.length; i++) {
+          if (!classes.has(part.classes[i]!)) return false;
+        }
+      }
+      for (let i = 0; i < part.attrs.length; i++) {
+        const attr = part.attrs[i]!;
+        const value = target.attrs[attr.name];
+        if (value === undefined || (attr.value !== undefined && value !== attr.value)) return false;
+      }
+      return true;
     };
     let current: SourceStyleNode | undefined = node;
     for (let index = rule.compounds.length - 1; index >= 0; index--) {
@@ -602,22 +605,24 @@ export class SourceStyleResolver {
     const known = this.entriesCache.get(node);
     if (known) return [...known];
     const selected = new Set<Rule>();
-    for (const key of [
-      "*",
-      node.tag,
-      ...(node.tag === "html" ? [":root"] : []),
-      ...(node.attrs.class ?? "")
-        .split(/\s+/)
-        .filter(Boolean)
-        .map((name) => "." + name),
-      ...Object.keys(node.attrs).map((name) => "[" + name),
-    ])
-      for (const rule of this.indexed.get(key) ?? [])
+    const keys: string[] = ["*", node.tag];
+    if (node.tag === "html") keys.push(":root");
+    if (node.attrs.class) {
+      for (const name of this.classSet(node)) keys.push("." + name);
+    }
+    for (const name of Object.keys(node.attrs)) keys.push("[" + name);
+    for (let i = 0; i < keys.length; i++) {
+      const rules = this.indexed.get(keys[i]!);
+      if (!rules) continue;
+      for (let j = 0; j < rules.length; j++) {
+        const rule = rules[j]!;
         if (
           this.matches(node, rule) &&
           !(rule.revisionDisplay && this.revisionIds.has(node.attrs["data-node-id"] ?? ""))
         )
           selected.add(rule);
+      }
+    }
     const entries: CascadeRule[] = [...selected];
     const inline = node.attrs.style;
     if (inline) {
@@ -846,35 +851,40 @@ export class SourceStyleResolver {
     entries: ReadonlyMap<string, DeclarationEntry>,
     properties: Css,
   ): boolean {
-    let bytes = 0;
-    const budget: CssBudget = { nodes: 0 },
-      expectedProperties: [string, string, boolean][] = [];
-    for (const [name, value] of Object.entries(properties)) {
-      const source = ident.encode(name) + ":" + value;
-      checkLimit(source.length, this.limits.maxFileBytes);
-      bytes += encode(source).byteLength;
-      checkLimit(bytes, this.limits.maxFileBytes);
-      const ast = parse(normalizeCss(source, "declarationList", this.limits, budget), {
-        context: "declarationList",
-        parseCustomProperty: true,
-      });
-      if (
-        ast.type !== "DeclarationList" ||
-        ast.children.size !== 1 ||
-        ast.children.first?.type !== "Declaration"
-      )
-        throw new DocumentError(
-          "InvalidOperation",
-          "A source declaration query requires one value per property.",
-        );
-      const declaration = ast.children.first,
-        decoded = ident.decode(declaration.property),
-        property = decoded.startsWith("--") ? decoded : decoded.toLowerCase();
-      expectedProperties.push([
-        property,
-        generate(declaration.value),
-        Boolean(declaration.important),
-      ]);
+    let expectedProperties = this.specifiedQueryCache.get(properties);
+    if (!expectedProperties) {
+      let bytes = 0;
+      const budget: CssBudget = { nodes: 0 };
+      const parsedProps: [string, string, boolean][] = [];
+      for (const [name, value] of Object.entries(properties)) {
+        const source = ident.encode(name) + ":" + value;
+        checkLimit(source.length, this.limits.maxFileBytes);
+        bytes += encode(source).byteLength;
+        checkLimit(bytes, this.limits.maxFileBytes);
+        const ast = parse(normalizeCss(source, "declarationList", this.limits, budget), {
+          context: "declarationList",
+          parseCustomProperty: true,
+        });
+        if (
+          ast.type !== "DeclarationList" ||
+          ast.children.size !== 1 ||
+          ast.children.first?.type !== "Declaration"
+        )
+          throw new DocumentError(
+            "InvalidOperation",
+            "A source declaration query requires one value per property.",
+          );
+        const declaration = ast.children.first,
+          decoded = ident.decode(declaration.property),
+          property = decoded.startsWith("--") ? decoded : decoded.toLowerCase();
+        parsedProps.push([
+          property,
+          generate(declaration.value),
+          Boolean(declaration.important),
+        ]);
+      }
+      expectedProperties = parsedProps;
+      if (Object.isFrozen(properties)) this.specifiedQueryCache.set(properties, expectedProperties);
     }
     return expectedProperties.every(([property, value, important]) => {
       const opaque =

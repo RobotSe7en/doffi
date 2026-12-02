@@ -1,18 +1,19 @@
 import type { ChartAppearance, DeepReadonly, WorkbookNumberDisplayPart } from "@doffi/core";
 import { DocumentError } from "@doffi/core";
-import type { ChartTextDecoration } from "./chart-text-decoration.js";
+import type { BasicChartRect, BasicChartScene, ChartLabelFrame, ChartTextDecoration } from "./chart-types.js";
+export type { BasicChartRect, BasicChartScene } from "./chart-types.js";
 import { captureChartRolePaint, chartFontDecoration } from "./chart-style-probe.js";
-import type { ChartLabelFrame } from "./chart-label-frame.js";
-import type { DrawingPaintStyle } from "./presentation/appearance.js";
+import type { DrawingPaintStyle } from "./drawing/appearance.js";
 import { markViewNode, ownViewAttribute } from "./view-nodes.js";
-import { cssStringValue, numeric, property, resolvedColor, strokeAttributes, svgFill } from "./presentation/appearance.js";
-import { svgElement as createSvgElement } from "./presentation/svg.js";
+import { cssStringValue, numeric, property, resolvedColor, strokeAttributes, svgFill } from "./drawing/appearance.js";
+import { svgElement as createSvgElement } from "./drawing/svg.js";
 import type { DrawingGradientBounds, DrawingGradientOrientation } from "./drawing-gradient.js";
 import { appendChartMarker } from "./chart-marker.js";
 import { chartAxisTicks, chartCategoryAxis, chartAxisPlacement, chartValueScale, chartValueFraction } from "./chart-axis.js";
 import { officeFontSegments } from "./font-scripts.js";
 import type { OfficeFontRole } from "./font-scripts.js";
 import { chartStrokeOutset, clipChartValueSegment, MAX_CHART_PAINT_EXTENT } from "./chart-clipping.js";
+import { sharedMeasureContext } from "./measure-canvas.js";
 
 /** Derived plot values. The owning format adapter supplies its authoritative
  * source binding, visibility, coercion and explicit number-display policy. */
@@ -57,19 +58,7 @@ export interface BasicChartTextRun {
 }
 export type BasicChartNumberContext = { readonly kind: "value-axis"; readonly style: CSSStyleDeclaration }
   | { readonly kind: "data-label"; readonly content: "value" | "percent"; readonly seriesId: string; readonly index: number; readonly style: CSSStyleDeclaration };
-export interface BasicChartRect { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
 export interface BasicChartLayout { readonly plot: BasicChartRect; readonly title?: BasicChartRect; readonly legend?: BasicChartRect }
-export interface BasicChartScene {
-  readonly svg: SVGSVGElement; readonly serial: string; readonly width: number; readonly height: number;
-  readonly plot: BasicChartRect; readonly legend?: BasicChartRect;
-  readonly legendPosition: ChartAppearance["legend"];
-  readonly labels: readonly { readonly node: SVGTextElement; readonly outsidePie: boolean; readonly anchorX: number; readonly anchorY: number; readonly leader?: Readonly<Record<string, string | number>> }[];
-  readonly automaticCategoryLabels: boolean;
-  readonly textDecorations?: readonly ChartTextDecoration[];
-  readonly labelFrames?: readonly ChartLabelFrame[];
-  readonly legendFrame?: DrawingPaintStyle;
-  readonly numberTexts: readonly { readonly parts: readonly WorkbookNumberDisplayPart[]; readonly availableWidth: number; readonly fields: readonly SVGTSpanElement[] }[];
-}
 const defaultPalette = ["#4472c4", "#ed7d31", "#a5a5a5", "#ffc000", "#5b9bd5", "#70ad47"];
 // Native auto delegates its shape to the application. Keep one stable shape
 // per original series, even when other series or source points are hidden.
@@ -116,6 +105,7 @@ export function renderBasicChart(node: HTMLElement, chart: DeepReadonly<ChartApp
     "letter-spacing": String((parseFloat(s.letterSpacing) || 0) * .75 * fontScale(s)), "word-spacing": String((parseFloat(s.wordSpacing) || 0) * .75 * fontScale(s)),
     fill: property(s, "--office-text-color") ? resolvedColor(document, s, "--office-text") : s.color });
   const numberTexts: BasicChartScene["numberTexts"][number][] = [], textDecorations: ChartTextDecoration[] = [];
+  const supportedFamilies = new Map<string, boolean>();
   const text = (value: BasicChartText, x: number, y: number, s = base, anchor = "middle"): SVGTextElement => {
     options.accountText?.(typeof value === "string" ? value.length : value.parts.reduce((sum, part) => sum + (part.kind === "text" ? part.text.length : part.character.length), 0));
     const attributes = font(s), label = svgElement(document, "text", { x, y, "text-anchor": anchor, "dominant-baseline": "middle", ...attributes });
@@ -125,7 +115,12 @@ export function renderBasicChart(node: HTMLElement, chart: DeepReadonly<ChartApp
     if (decoration["text-decoration-line"] !== "none") textDecorations.push({ node: label, line: decoration["text-decoration-line"]!, style: decoration["text-decoration-style"]!, color: decoration["text-decoration-color"]!, size: Number(attributes["font-size"]) });
     const run = (target: SVGTextElement | SVGTSpanElement, value: string, role: OfficeFontRole): void => {
       const family = property(s, "--office-font-" + role, property(s, "--office-minor-" + role, s.fontFamily));
-      if (!document.defaultView!.CSS.supports("font-family", family)) throw new DocumentError("InvalidDocument", "Chart text has an invalid source font family.");
+      let valid = supportedFamilies.get(family);
+      if (valid === undefined) {
+        valid = document.defaultView!.CSS.supports("font-family", family);
+        supportedFamilies.set(family, valid);
+      }
+      if (!valid) throw new DocumentError("InvalidDocument", "Chart text has an invalid source font family.");
       target.dataset.officeScript = role; target.setAttribute("font-family", family);
       if (value) { account(1); target.textContent = value; options.onTextRun?.({ node: target, text: value, role, family, style: s }); }
     };
@@ -358,7 +353,7 @@ export function renderBasicChart(node: HTMLElement, chart: DeepReadonly<ChartApp
   }
   if (chart.legend !== "none") {
     const horizontal = chart.legend === "top" || chart.legend === "bottom", slot = 18;
-    const context = document.createElement("canvas").getContext("2d")!; context.font = legendStyle.font || legendStyle.fontSize + " " + legendStyle.fontFamily;
+    const context = sharedMeasureContext(document)!; context.font = legendStyle.font || legendStyle.fontSize + " " + legendStyle.fontFamily;
     const keys = entries.map(entry => {
       if (chart.kind !== "line") return 7;
       const series = seriesDefinitions.get(entry.series.seriesId), point = entry.index < 0 ? undefined : pointDefinitions.get(pointKey(entry.series.seriesId, sourceIndex(entry.index)));

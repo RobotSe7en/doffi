@@ -5,6 +5,7 @@ import type { Css } from "./export/css.js";
 import { patchWordChart } from "./docx-chart-patch.js";
 import { DocumentError } from "@doffi/core";
 import type { DeepReadonly, DocumentPackage, DocumentReadLimits, WordChart } from "@doffi/core";
+import { encodeUtf8 } from "./ooxml/codecs.js";
 import { A, C, R, attr, child, elements, text, xml } from "./ooxml/xml.js";
 import type { XmlNode } from "./ooxml/xml.js";
 import { serializeXml } from "./ooxml/serialize.js";
@@ -20,14 +21,7 @@ const cv = (name: string, value: string | number | boolean | undefined): string 
     ? ""
     : empty("c:" + name, { val: typeof value === "boolean" ? (value ? 1 : 0) : value });
 const raw = (node: XmlNode | undefined): string => (node ? serializeXml(node) : "");
-const encode = (value: string): Uint8Array =>
-  new (
-    globalThis as unknown as {
-      TextEncoder: new () => {
-        encode(text: string): Uint8Array;
-      };
-    }
-  ).TextEncoder().encode(value);
+const encode = encodeUtf8;
 const typeName = (kind: string): string =>
   kind === "column" || kind === "bar"
     ? "barChart"
@@ -302,68 +296,47 @@ export class WordChartWriter {
         if (binding) {
           if (ranges.name && series.name !== chartText(child(native, "tx", C)))
             ranges.name = getBook().write(ranges.name, [series.name]);
-          if (
-            ranges.value &&
-            changed(
-              series.values,
-              cacheValues(
-                child(native, "yVal", C) ?? child(native, "val", C),
-                true,
-                this.limits.maxNodes,
-              ),
-            )
-          )
-            ranges.value = getBook().write(
-              ranges.value,
-              series.values,
-              cacheValues(
-                child(native, "yVal", C) ?? child(native, "val", C),
-                true,
-                this.limits.maxNodes,
-              ) as (number | null)[],
+          if (ranges.value) {
+            const cachedVal = cacheValues(
+              child(native, "yVal", C) ?? child(native, "val", C),
+              true,
+              this.limits.maxNodes,
             );
-          if (
-            ranges.category &&
-            changed(
-              chart.categories,
-              child(child(native, "cat", C), "numRef", C) ||
-                child(child(native, "cat", C), "numLit", C)
-                ? cacheValues(child(native, "cat", C), true, this.limits.maxNodes).map((value) =>
+            if (changed(series.values, cachedVal))
+              ranges.value = getBook().write(
+                ranges.value,
+                series.values,
+                cachedVal as (number | null)[],
+              );
+          }
+          if (ranges.category) {
+            const catNode = child(native, "cat", C);
+            const cachedCat =
+              child(catNode, "numRef", C) || child(catNode, "numLit", C)
+                ? cacheValues(catNode, true, this.limits.maxNodes).map((value) =>
                     String(value ?? ""),
                   )
-                : cacheValues(child(native, "cat", C), false, this.limits.maxNodes),
-            )
-          )
-            ranges.category = getBook().write(
-              ranges.category,
-              chart.categories,
-              (child(child(native, "cat", C), "numRef", C) ||
-              child(child(native, "cat", C), "numLit", C)
-                ? cacheValues(child(native, "cat", C), true, this.limits.maxNodes).map((value) =>
-                    String(value ?? ""),
-                  )
-                : cacheValues(child(native, "cat", C), false, this.limits.maxNodes)) as string[],
-            );
+                : cacheValues(catNode, false, this.limits.maxNodes);
+            if (changed(chart.categories, cachedCat))
+              ranges.category = getBook().write(
+                ranges.category,
+                chart.categories,
+                cachedCat as string[],
+              );
+          }
           if (scatter && series.xValues && !ranges.x)
             ranges.x = getBook().append(series.name + " X", series.xValues).valueFormula;
           if (!scatter && !ranges.category)
             ranges.category = getBook().append("Category", chart.categories).valueFormula;
-          if (
-            ranges.x &&
-            series.xValues &&
-            changed(
-              series.xValues,
-              cacheValues(child(native, "xVal", C), true, this.limits.maxNodes),
-            )
-          )
-            ranges.x = getBook().write(
-              ranges.x,
-              series.xValues,
-              cacheValues(child(native, "xVal", C), true, this.limits.maxNodes) as (
-                | number
-                | null
-              )[],
-            );
+          if (ranges.x && series.xValues) {
+            const cachedX = cacheValues(child(native, "xVal", C), true, this.limits.maxNodes);
+            if (changed(series.xValues, cachedX))
+              ranges.x = getBook().write(
+                ranges.x,
+                series.xValues,
+                cachedX as (number | null)[],
+              );
+          }
         } else {
           const values = getBook().append(series.name, series.values);
           ranges.name = values.nameFormula;

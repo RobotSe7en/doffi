@@ -32,8 +32,9 @@ import type { ParsedHtml } from "./document/html.js";
 import { copyPackage, encode } from "./document/package.js";
 import { buildDocumentState, materializeDocumentFiles, snapshotWithText } from "./document/state.js";
 import type { DocumentState } from "./document/state.js";
-import { replaceTextLeaf } from "./document/text-revision.js";
+import { baseHtmlStructure, changedTextRuns, replaceTextLeaf } from "./document/text-revision.js";
 import { checkLimit, freeze, readLimits } from "./document/validation.js";
+import { clonePlain, samePlainValue } from "./internal/plain.js";
 import { compareStates, retainedBytes } from "./session/changes.js";
 import { checkTransactionSize, sessionLimits } from "./session/limits.js";
 import { annotationNodes, mapAnnotations } from "./session/anchors.js";
@@ -82,31 +83,12 @@ function invalid(message: string): never {
   throw new DocumentError("InvalidOperation", message);
 }
 
-function samePlainValue(left: unknown, right: unknown): boolean {
-  if (left === right) return true;
-  if (left === null || right === null || typeof left !== "object" || typeof right !== "object")
-    return false;
-  if (Array.isArray(left) || Array.isArray(right)) {
-    if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length)
-      return false;
-    for (let i = 0; i < left.length; i++) {
-      if (!samePlainValue(left[i], right[i])) return false;
-    }
-    return true;
-  }
-  const a = left as Record<string, unknown>;
-  const b = right as Record<string, unknown>;
-  for (const key of Object.keys(a)) {
-    if (a[key] === undefined) continue;
-    if (!Object.hasOwn(b, key) || b[key] === undefined || !samePlainValue(a[key], b[key]))
-      return false;
-  }
-  for (const key of Object.keys(b)) {
-    if (b[key] !== undefined && (!Object.hasOwn(a, key) || a[key] === undefined))
-      return false;
-  }
-  return true;
-}
+const EMPTY_TEXT_EDIT_JOURNAL = Object.freeze({
+  textEdits: Object.freeze([] as const),
+  textTransfers: Object.freeze([] as const),
+  replacedTextNodes: new Set<string>(),
+  structuralTextNodes: new Set<string>(),
+});
 
 /** Remove definitions only when their complete source object was deleted. Partial damage fails validation. */
 function updateWordMetadata(
@@ -115,7 +97,7 @@ function updateWordMetadata(
   after: ParsedHtml,
 ): void {
   const word = metadata.word;
-  if (!word) return;
+  if (!word || before.html === after) return;
   if (word.nativeContent) {
     word.nativeContent.fragments = word.nativeContent.fragments.filter(
       (item) => !item.nodeId || after.hasNode(item.nodeId),
@@ -218,10 +200,23 @@ export function createDocumentSession(
       compare: (before, after, mapping) =>
         compareStates(before, after, mapping?.textEdits, mapping?.textTransfers),
       same: (before, after) => {
+        if (before === after) return true;
         const a = before.snapshot, b = after.snapshot;
-        return a.html === b.html &&
-          JSON.stringify([a.manifest, a.styles, a.metadata, a.annotations]) ===
-            JSON.stringify([b.manifest, b.styles, b.metadata, b.annotations]);
+        if (before.html !== after.html) {
+          const runs = changedTextRuns(before.html, after.html);
+          if (runs !== undefined) {
+            if (runs.length > 0) return false;
+            if (a.html !== b.html) return false;
+          } else if (a.html !== b.html) {
+            return false;
+          }
+        }
+        return (
+          samePlainValue(a.manifest, b.manifest) &&
+          samePlainValue(a.styles, b.styles) &&
+          samePlainValue(a.metadata, b.metadata) &&
+          samePlainValue(a.annotations, b.annotations)
+        );
       },
       retained: retainedBytes,
       identities: (source) => source.html.nodeIds(),
@@ -229,6 +224,20 @@ export function createDocumentSession(
     options,
   );
   const { state, execute, prepareTransaction } = boundary;
+  const WARM_HISTORY_TREES = 24;
+  const warmTrees = new Set<ParsedHtml>([baseHtmlStructure(initial.html)]);
+  boundary.lifecycle.subscribe((event) => {
+    if (event.type !== "documentChanged") return;
+    const currentBase = baseHtmlStructure(state().html);
+    warmTrees.delete(currentBase);
+    warmTrees.add(currentBase);
+    while (warmTrees.size > WARM_HISTORY_TREES) {
+      const evicted = warmTrees.values().next().value;
+      if (!evicted) break;
+      warmTrees.delete(evicted);
+      evicted.releaseTree?.();
+    }
+  });
   function applyAnnotation(
     operation: AnnotationOperation,
     annotations: Annotation[],
@@ -293,25 +302,32 @@ export function createDocumentSession(
       if (isPresentationOperation(operation)) validatePresentationTargets(base, operation);
     }
     const resources = stageResources(base, options, limits);
-    const clonePlain = <T>(value: T): T => {
-      if (value === null || typeof value !== "object") return value;
-      if (Array.isArray(value)) return value.map((item) => clonePlain(item)) as unknown as T;
-      const copy: Record<string, unknown> = {};
-      for (const [key, item] of Object.entries(value)) copy[key] = clonePlain(item);
-      return copy as T;
-    };
-    const edit = new DocumentEdit(resources.state, limits, allocate);
-    let annotations: Annotation[] = clonePlain(base.snapshot.annotations) as Annotation[];
+    let editInstance: DocumentEdit | undefined;
+    const getEdit = (): DocumentEdit =>
+      (editInstance ??= new DocumentEdit(resources.state, limits, allocate));
+    let annotations: Annotation[] = base.snapshot.annotations.length
+      ? (clonePlain(base.snapshot.annotations) as Annotation[])
+      : [];
     const parsedMetadata = clonePlain(base.snapshot.metadata) as ContentDocumentMetadata;
     if ("workbook" in parsedMetadata) invalid("Content operations require Word or PPT metadata.");
     const metadata: ContentDocumentMetadata = parsedMetadata;
     const files = materializeDocumentFiles(resources.state);
-    const styles = new PresentationStyleEdit(files, base.snapshot.manifest.styles, limits);
-    let parsedSource = resources.state.snapshot.html, parsedEdit = resources.state.html, parsedCssNodes = 0, parsedFromVerified = false;
+    const styles = new PresentationStyleEdit(
+      files,
+      base.snapshot.manifest.styles,
+      limits,
+      base.snapshot.styles,
+    );
+    let parsedSource: string | undefined;
+    let parsedEdit = resources.state.html;
+    let parsedCssNodes = resources.state.inlineCssNodes;
+    let parsedFromVerified = false;
     const parseEdited = (): ParsedHtml => {
-      const source = edit.html();
+      if (!editInstance) return resources.state.html;
+      const source = editInstance.html();
+      if (parsedSource === undefined) parsedSource = resources.state.snapshot.html;
       if (source !== parsedSource) {
-        const hit = edit.verifiedHtml(source);
+        const hit = editInstance.verifiedHtml(source);
         if (hit && files.size === resources.state.files.size && files.get("manifest.json") === resources.state.files.get("manifest.json")) {
           parsedEdit = hit.parsed;
           parsedCssNodes = hit.cssNodes;
@@ -360,7 +376,7 @@ export function createDocumentSession(
           {
             base,
             p: metadata.presentation,
-            edit,
+            edit: getEdit(),
             parse: parseEdited,
             allocate,
             limits,
@@ -391,7 +407,7 @@ export function createDocumentSession(
           : undefined;
         applyWordOperation(
           metadata,
-          edit,
+          getEdit(),
           parseEdited,
           styles,
           current && current.rootNodeId !== operation.nodeId
@@ -409,7 +425,7 @@ export function createDocumentSession(
       } else if ("nodeId" in operation) {
         guardPresentationContent(base, operation);
         if (operation.op === "replaceText" && metadata.word?.trackChanges)
-          trackWordText(metadata.word, edit, parseEdited, operation, styles);
+          trackWordText(metadata.word, getEdit(), parseEdited, operation, styles);
         else if (
           operation.op === "removeNode" &&
           !metadata.presentation &&
@@ -418,14 +434,14 @@ export function createDocumentSession(
         )
           applyWordOperation(
             metadata,
-            edit,
+            getEdit(),
             parseEdited,
             styles,
             { op: "deleteWordTable", nodeId: operation.nodeId },
             limits,
             annotations,
           );
-        else edit.apply(operation);
+        else getEdit().apply(operation);
       } else {
         applyAnnotation(operation, annotations, explicit);
         if (operation.op === "updateAnnotation" && operation.changes.anchor) {
@@ -437,30 +453,33 @@ export function createDocumentSession(
       }
       if (markBase && metadata.word) {
         if (operation.op === "reconcileFragment" || operation.op === "reconcileWordTracked")
-          inheritWordSplitParagraphMarks(metadata.word, markBase, edit, parseEdited, styles);
-        inheritWordEmptyParagraphText(metadata.word, markBase, edit, parseEdited, styles);
+          inheritWordSplitParagraphMarks(metadata.word, markBase, getEdit(), parseEdited, styles);
+        inheritWordEmptyParagraphText(metadata.word, markBase, getEdit(), parseEdited, styles);
       }
       if (priorComments) {
         const added = annotations.filter((a) => !priorComments.has(a.annotationId));
         if (added.length) {
           const checkpoint = {
             source: parseEdited(),
-            at: edit.textEdits.length,
-            transfers: edit.textTransfers.length,
+            at: editInstance?.textEdits.length ?? 0,
+            transfers: editInstance?.textTransfers.length ?? 0,
           };
           for (const annotation of added) copiedComments.set(annotation.annotationId, checkpoint);
         }
       }
     }
-    if (metadata.word)
-      refreshWordTableStyles(
+    if (metadata.word) {
+      const tableTargets = wordTableStyleTargets(
         metadata.word,
-        edit,
-        parseEdited,
-        styles,
-        wordTableStyleTargets(metadata.word, parseEdited(), base.html, transaction.operations),
+        parseEdited(),
+        base.html,
+        transaction.operations,
       );
-    if (metadata.word) refreshWordResetStyles(metadata.word, edit, parseEdited, styles, limits);
+      if (tableTargets.size)
+        refreshWordTableStyles(metadata.word, getEdit(), parseEdited, styles, tableTargets);
+    }
+    if (metadata.word && (!parseEdited().stats || parseEdited().stats!.resetTextIds.length > 0))
+      refreshWordResetStyles(metadata.word, getEdit(), parseEdited, styles, limits);
     for (const annotation of annotations) {
       if (
         annotation.status !== "needs_reanchor" &&
@@ -476,8 +495,8 @@ export function createDocumentSession(
       )
         invalid("Annotation targets must belong to the base snapshot.");
     }
-    removeDeletedCommentBodies(base, annotations, edit, metadata);
-    if (metadata.word) pruneWordComments(metadata.word, annotations, edit, parseEdited);
+    removeDeletedCommentBodies(base, annotations, getEdit, metadata);
+    if (metadata.word) pruneWordComments(metadata.word, annotations, getEdit, parseEdited);
     let parsed = parseEdited();
     for (const control of base.snapshot.metadata.word?.controls ?? []) {
       const current = metadata.word?.controls?.find((item) => item.nodeId === control.nodeId),
@@ -533,7 +552,7 @@ export function createDocumentSession(
         parsed.hasNode(control.nodeId) &&
         base.html.getNode(control.nodeId)?.text !== parsed.getNode(control.nodeId)?.text
       ) {
-        edit.unwrapSource(control.nodeId);
+        getEdit().unwrapSource(control.nodeId);
         if (metadata.word?.controls)
           metadata.word.controls = metadata.word.controls.filter(
             (item) => item.nodeId !== control.nodeId,
@@ -560,7 +579,7 @@ export function createDocumentSession(
             ))
         ) {
           const story = metadata.word.stories.find((story) => story.storyId === note.storyId);
-          if (story && parsed.hasNode(story.rootNodeId)) edit.removeSource(story.rootNodeId);
+          if (story && parsed.hasNode(story.rootNodeId)) getEdit().removeSource(story.rootNodeId);
         }
       parsed = parseEdited();
       if (metadata.word.notes)
@@ -586,7 +605,7 @@ export function createDocumentSession(
             !owners.has(story.storyId) &&
             parsed.hasNode(story.rootNodeId)
           ) {
-            edit.removeSource(story.rootNodeId);
+            getEdit().removeSource(story.rootNodeId);
             changed = true;
           }
         if (changed) parsed = parseEdited();
@@ -607,63 +626,75 @@ export function createDocumentSession(
         base.snapshot.metadata.presentation!,
         base.html,
         parsed,
-        edit,
+        getEdit,
       );
       parsed = parseEdited();
     }
     if (metadata.word) {
-      pruneWordNativeRanges(metadata.word, edit, parseEdited);
+      pruneWordNativeRanges(metadata.word, getEdit, parseEdited);
       parsed = parseEdited();
     }
-    files.set(base.snapshot.manifest.entrypoint, encode(parsed.html));
+    if (parsed !== resources.state.html)
+      files.set(base.snapshot.manifest.entrypoint, encode(parsed.html));
     checkResourceUse(resources.added, parsed, base.snapshot.manifest.entrypoint, metadata);
-    const impacted = metadata.presentation
-      ? new Set(
-          affectedPresentationSlides(
-            base,
-            {
-              html: parsed,
-              snapshot: { ...resources.state.snapshot, metadata, styles: styles.snapshot() },
-            },
-            true,
-          ),
-        )
-      : undefined;
-    const affectedSurfaces = impacted
-      ? new Set(
-          [
-            ...(base.snapshot.metadata.presentation?.slides ?? []),
-            ...(metadata.presentation?.slides ?? []),
-          ]
-            .filter((s) => impacted.has(s.slideId))
-            .map((s) => s.rootNodeId),
-        )
-      : undefined;
-    const slideSurfaces = new Set(metadata.presentation?.slides.map((s) => s.rootNodeId));
-    const regionChanged = affectedSurfaces
+    let presentationImpact:
+      | {
+          readonly impacted: ReadonlySet<string>;
+          readonly affectedSurfaces: ReadonlySet<string>;
+          readonly slideSurfaces: ReadonlySet<string>;
+        }
+      | undefined;
+    const regionChanged = metadata.presentation
       ? (surfaceId: string, anchor: Extract<Anchor, { kind: "region" }>): boolean => {
           if (isPresentationCommentPoint(anchor)) return false;
+          if (!presentationImpact) {
+            const impacted = new Set(
+              affectedPresentationSlides(
+                base,
+                {
+                  html: parsed,
+                  snapshot: { ...resources.state.snapshot, metadata, styles: styles.snapshot() },
+                },
+                true,
+              ),
+            );
+            const affectedSurfaces = new Set(
+              [
+                ...(base.snapshot.metadata.presentation?.slides ?? []),
+                ...(metadata.presentation?.slides ?? []),
+              ]
+                .filter((s) => impacted.has(s.slideId))
+                .map((s) => s.rootNodeId),
+            );
+            const slideSurfaces = new Set(metadata.presentation?.slides.map((s) => s.rootNodeId));
+            presentationImpact = { impacted, affectedSurfaces, slideSurfaces };
+          }
           for (
             let id: string | null = surfaceId;
             id !== null;
             id = parsed.peekNode(id)?.parentNodeId ?? null
           )
-            if (slideSurfaces.has(id)) return affectedSurfaces.has(id);
+            if (presentationImpact.slideSurfaces.has(id))
+              return presentationImpact.affectedSurfaces.has(id);
           // Old generic regions outside slide surfaces retain the conservative layout rule.
-          return base.snapshot.html !== parsed.html || impacted!.size > 0;
+          return (
+            (parsed !== base.html && base.snapshot.html !== parsed.html) ||
+            presentationImpact.impacted.size > 0
+          );
         }
       : () =>
-          base.snapshot.html !== parsed.html ||
-          JSON.stringify(base.snapshot.metadata) !== JSON.stringify(metadata) ||
-          JSON.stringify(base.snapshot.styles) !== JSON.stringify(styles.snapshot());
+          (parsed !== base.html && base.snapshot.html !== parsed.html) ||
+          !samePlainValue(base.snapshot.metadata, metadata) ||
+          !samePlainValue(base.snapshot.styles, styles.snapshot());
     const workflows = new Map(
       annotations.map((annotation) => [annotation.annotationId, annotation.status]),
     );
+    const editJournal = editInstance ?? EMPTY_TEXT_EDIT_JOURNAL;
     mapAnnotations(
       annotations.filter((a) => !copiedComments.has(a.annotationId)),
       base.html,
       parsed,
-      edit,
+      editJournal,
       explicit,
       regionChanged,
     );
@@ -675,12 +706,12 @@ export function createDocumentSession(
         checkpoint.source,
         parsed,
         {
-          textEdits: edit.textEdits.slice(checkpoint.at),
-          textTransfers: edit.textTransfers
+          textEdits: editJournal.textEdits.slice(checkpoint.at),
+          textTransfers: editJournal.textTransfers
             .slice(checkpoint.transfers)
             .map((transfer) => ({ ...transfer, at: transfer.at - checkpoint.at })),
-          replacedTextNodes: edit.replacedTextNodes,
-          structuralTextNodes: edit.structuralTextNodes,
+          replacedTextNodes: editJournal.replacedTextNodes,
+          structuralTextNodes: editJournal.structuralTextNodes,
         },
         explicit,
         regionChanged,
@@ -696,10 +727,10 @@ export function createDocumentSession(
         copiedCommentSources,
         base.html,
         parsed,
-        edit,
+        getEdit(),
         base.snapshot.annotations,
       );
-      pruneWordComments(metadata.word, annotations, edit, parseEdited);
+      pruneWordComments(metadata.word, annotations, getEdit, parseEdited);
       parsed = parseEdited();
     }
     updatePresentationRecovery(metadata, base, annotations, workflows);
@@ -732,9 +763,9 @@ export function createDocumentSession(
     if (resolvedIds) {
       const resolved = new Set(resolvedIds);
       const contentChanged =
-        parsed.html !== base.snapshot.html ||
-        JSON.stringify(metadata) !== JSON.stringify(base.snapshot.metadata) ||
-        JSON.stringify(annotations) !== JSON.stringify(base.snapshot.annotations);
+        (parsed !== base.html && parsed.html !== base.snapshot.html) ||
+        !samePlainValue(metadata, base.snapshot.metadata) ||
+        !samePlainValue(annotations, base.snapshot.annotations);
       if (!contentChanged) annotations = parseContract("annotations", base.snapshot.annotations);
       else
         for (const annotation of annotations) {
@@ -747,13 +778,20 @@ export function createDocumentSession(
     if (!samePlainValue(annotations, resources.state.snapshot.annotations))
       files.set(base.snapshot.manifest.annotations, encode(JSON.stringify(annotations)));
     const preParsed =
-      parsedFromVerified && parsed === parsedEdit
-        ? { html: parsed, cssNodes: parsedCssNodes }
-        : undefined;
+      parsed === resources.state.html
+        ? { html: parsed, cssNodes: resources.state.inlineCssNodes }
+        : parsedFromVerified && parsed === parsedEdit
+          ? { html: parsed, cssNodes: parsedCssNodes }
+          : undefined;
     const next = buildDocumentState(files, limits, resources.state, preParsed);
     return {
       state: next,
-      diff: compareStates(base, next, edit.textEdits, edit.textTransfers),
+      diff: compareStates(
+        base,
+        next,
+        editInstance?.textEdits ?? [],
+        editInstance?.textTransfers ?? [],
+      ),
     };
   }
 
@@ -856,6 +894,19 @@ export function createDocumentSession(
       copyContentAsset(state().files, state().snapshot.manifest.assets, path, maxBytes),
     serialize: () => contentModel(state()).serialize(),
     ...boundary.lifecycle,
+    clearHistory: () => {
+      boundary.lifecycle.clearHistory();
+      const activeBase = baseHtmlStructure(state().html);
+      for (const tree of warmTrees) {
+        if (tree !== activeBase) tree.releaseTree?.();
+      }
+      warmTrees.clear();
+      warmTrees.add(activeBase);
+    },
+    dispose: () => {
+      boundary.lifecycle.dispose();
+      warmTrees.clear();
+    },
     buildInteractionRequest: buildRequest,
     prepareProposal: prepareProposalRequest,
   });

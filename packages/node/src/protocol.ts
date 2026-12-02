@@ -77,6 +77,52 @@ export function parseConversionRequest(input: unknown): ConversionRequestV1 {
   }
   return request as unknown as ConversionRequestV1;
 }
+const B64_VALUES = new Int8Array(128).fill(-1);
+for (let i = 0; i < 26; i++) {
+  B64_VALUES[65 + i] = i;
+  B64_VALUES[97 + i] = 26 + i;
+}
+for (let i = 0; i < 10; i++) B64_VALUES[48 + i] = 52 + i;
+B64_VALUES[43] = 62;
+B64_VALUES[47] = 63;
+
+/** O(1)-space validation equivalent to `Buffer.from(encoded, "base64").toString("base64") === encoded`. */
+function validateCanonicalBase64(encoded: string, maximum: number): void {
+  const length = encoded.length;
+  if (length > Math.ceil(maximum / 3) * 4)
+    throw new ConversionError("ResourceLimitExceeded", "Conversion input exceeds its byte budget.");
+  if (length === 0 || (length & 3) !== 0)
+    throw new ConversionError("InvalidRequest", "Input bytes must use canonical base64.");
+  const prefixEnd = length - 2;
+  for (let index = 0; index < prefixEnd; index++) {
+    const code = encoded.charCodeAt(index);
+    if (code >= 128 || B64_VALUES[code]! < 0)
+      throw new ConversionError("InvalidRequest", "Input bytes must use canonical base64.");
+  }
+  const c2 = encoded.charCodeAt(length - 2);
+  const c3 = encoded.charCodeAt(length - 1);
+  let pad = 0;
+  let invalidPadBits = false;
+  if (c3 === 61) {
+    if (c2 === 61) {
+      pad = 2;
+      invalidPadBits = (B64_VALUES[encoded.charCodeAt(length - 3)]! & 0x0f) !== 0;
+    } else {
+      if (c2 >= 128 || B64_VALUES[c2]! < 0)
+        throw new ConversionError("InvalidRequest", "Input bytes must use canonical base64.");
+      pad = 1;
+      invalidPadBits = (B64_VALUES[c2]! & 0x03) !== 0;
+    }
+  } else if (c2 >= 128 || B64_VALUES[c2]! < 0 || c3 >= 128 || B64_VALUES[c3]! < 0) {
+    throw new ConversionError("InvalidRequest", "Input bytes must use canonical base64.");
+  }
+  const decodedLength = (length / 4) * 3 - pad;
+  if (decodedLength > maximum)
+    throw new ConversionError("ResourceLimitExceeded", "Conversion input exceeds its byte budget.");
+  if (invalidPadBits)
+    throw new ConversionError("InvalidRequest", "Input bytes must use canonical base64.");
+}
+
 function failure(reason: unknown, taskId: string | null): ConversionResponseV1 {
   const error = reason instanceof ConversionError || reason instanceof DocumentError ? reason.toJSON() : { code: "ExportFailed" as const, message: "Conversion failed." };
   return { protocolVersion: 1, taskId, ok: false, error };
@@ -91,11 +137,8 @@ export async function executeConversionRequest(converter: ProtocolConverter, inp
     checkCancellation();
     const maximum = limits.maxInputBytes ?? DEFAULT_CONVERTER_LIMITS.maxInputBytes, encoded = request.input.bytesBase64;
     if (!integer(maximum, 1)) throw new ConversionError("InvalidRequest", "Protocol input limit must be a positive safe integer.");
-    if (encoded.length > Math.ceil(maximum / 3) * 4) throw new ConversionError("ResourceLimitExceeded", "Conversion input exceeds its byte budget.");
-    if (encoded.length % 4 || /[^A-Za-z0-9+/=]/.test(encoded)) throw new ConversionError("InvalidRequest", "Input bytes must use canonical base64.");
+    validateCanonicalBase64(encoded, maximum);
     const bytes = Buffer.from(encoded, "base64");
-    if (bytes.length > maximum) throw new ConversionError("ResourceLimitExceeded", "Conversion input exceeds its byte budget.");
-    if (bytes.toString("base64") !== encoded) throw new ConversionError("InvalidRequest", "Input bytes must use canonical base64.");
     const { format, documentId } = request.input;
     const nativeOptions = { documentId: documentId! };
     const files = format === "xlsx" ? await importXlsx(bytes, { ...nativeOptions, ...(signal ? { signal } : {}) })
@@ -118,7 +161,7 @@ export async function executeConversionRequest(converter: ProtocolConverter, inp
       output = request.format === "pdf" ? await converter.renderPdf(model, content) : await converter.renderPage(model, content);
     }
     checkCancellation();
-    return { protocolVersion: 1, taskId, ok: true, output: { bytesBase64: Buffer.from(output.bytes).toString("base64"), mimeType: output.mimeType, report: output.report, engine: output.engine } };
+    return { protocolVersion: 1, taskId, ok: true, output: { bytesBase64: Buffer.from(output.bytes.buffer, output.bytes.byteOffset, output.bytes.byteLength).toString("base64"), mimeType: output.mimeType, report: output.report, engine: output.engine } };
   } catch (reason) {
     return failure(signal?.aborted ? new ConversionError("Cancelled", "Conversion was cancelled.") : reason, taskId);
   }

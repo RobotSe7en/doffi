@@ -6,6 +6,21 @@ import type { ImportControl } from "../import-control.js";
 import { address, attributes, integer, value } from "./values.js";
 import { isFilterHiddenRow } from "./row-filter-extension.js";
 
+const preserveWhitespaceTags = new Set([
+  "t",
+  "v",
+  "f",
+  "formula",
+  "formula1",
+  "formula2",
+  "oddHeader",
+  "oddFooter",
+  "evenHeader",
+  "evenFooter",
+  "firstHeader",
+  "firstFooter",
+]);
+
 export interface WorksheetScanOptions {
   readonly limits: DocumentReadLimits;
   readonly budget: XmlBudget;
@@ -26,7 +41,7 @@ export async function scanWorksheet(bytes: Uint8Array, part: string, options: Wo
     limits: options.limits, budget: options.budget, maxRetainedNodes: options.maxRetainedNodes,
     maxTextCodeUnits: 32767 * 7, control: options.control,
     progress: (completed, total) => ({ phase: "worksheet", completed: completed + options.pass * total, total: total * 2, sheetId: options.sheetId }),
-    ignoreWhitespace: node => node.uri === S && !["t", "v", "f", "formula", "formula1", "formula2", "oddHeader", "oddFooter", "evenHeader", "evenFooter", "firstHeader", "firstFooter"].includes(node.name),
+    ignoreWhitespace: node => node.uri === S && !preserveWhitespaceTags.has(node.name),
     open(node, parent) {
       if (!parent) {
         if (node.uri !== S || node.name !== "worksheet") fail(node, "The worksheet root is invalid.");
@@ -40,11 +55,11 @@ export async function scanWorksheet(bytes: Uint8Array, part: string, options: Wo
         row = next; column = -1; rowNode = node;
       } else if (parent === rowNode && node.uri === S && node.name === "c") {
         const source = value(node, "r");
-        if (source !== undefined && !/^[A-Za-z]{1,3}[1-9]\d*$/.test(source)) fail(node, "A native cell coordinate is invalid.");
+        if (source !== undefined && source.includes("$")) fail(node, "A native cell coordinate is invalid.");
         const coordinate = source === undefined ? { row, column: column + 1 } : address(source, node);
         if (coordinate.row !== row || coordinate.column <= column || coordinate.column >= 16384) fail(node, "Worksheet cells must have unique increasing coordinates in their row.");
         column = coordinate.column; cells.set(node, coordinate);
-      } else if (node.uri === S && ["row", "c", "sheetData"].includes(node.name)) {
+      } else if (node.uri === S && (node.name === "row" || node.name === "c" || node.name === "sheetData")) {
         fail(node, "A worksheet cell-table element is misplaced.");
       }
     },

@@ -1,8 +1,8 @@
 import { DocumentError } from "@doffi/core";
 import type { WorkbookCellStyles, WorkbookNumberFormat, WorkbookStyleApplication } from "@doffi/core";
 import type { OpcPackage } from "../ooxml/package.js";
-import { declarations } from "../ooxml/styles.js";
-import type { Css } from "../ooxml/styles.js";
+import { declarations } from "../ooxml/html-utils.js";
+import type { Css } from "../ooxml/html-utils.js";
 import { check, elements, fail, S, unsupported } from "../ooxml/xml.js";
 import type { XmlNode } from "../ooxml/xml.js";
 import { attributes, boolean, integer, one, spreadsheetText, value } from "./values.js";

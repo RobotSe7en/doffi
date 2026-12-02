@@ -20,8 +20,8 @@ export interface CreateWordDocumentOptions {
   readonly locale?: string;
   readonly pageSetup?: PageSetup;
 }
-const escape = (value: string): string =>
-  value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+import { escapeHtml } from "./internal/html-utils.js";
+const escape = escapeHtml;
 /** Create an isolated Word package; all subsequent edits use the shared session. */
 export function createWordDocument(
   input: CreateWordDocumentOptions,

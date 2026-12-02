@@ -7,6 +7,7 @@ import { SourceProjection, sourceSelectionText, stripClipboardIdentities } from 
 import { blockSelector, bookmark, caretAt, inputProofs, inputStep, offsetAt, restoreBookmark, sourceText } from "../rich-text/dom.js";
 import type { InputStep, SelectionBookmark } from "../rich-text/dom.js";
 import { deleteNativeRange, nativeDeletionRange, styleNativeRange } from "../rich-text/operations.js";
+import { locateDomTableCell } from "../table-grid.js";
 export interface PresentationInputHost {
     readonly session: DocumentEditingSession;
     readonly root: HTMLElement;
@@ -130,7 +131,7 @@ export function bindPresentationInput(host: PresentationInputHost): Presentation
     const range = (): Range | undefined => { const selection = frame.getSelection(); if (!selection?.rangeCount)
         return; const value = selection.getRangeAt(0); return editable.contains(value.startContainer) && editable.contains(value.endContainer) ? value.cloneRange() : undefined; };
     const select = (node: Node, offset: number): void => { const value = frame.createRange(); value.setStart(node, offset); value.collapse(true); const selection = frame.getSelection()!; selection.removeAllRanges(); selection.addRange(value); };
-    const remember = (): SelectionBookmark | undefined => { saved = bookmark(root, projection.ignored) ?? saved; host.save(saved); return saved; };
+    const remember = (): SelectionBookmark | undefined => { saved = bookmark(root, projection.ignored, { includePath: true }) ?? saved; host.save(saved); return saved; };
     const restore = (value: SelectionBookmark | undefined): void => {
         editable.focus();
         restoreBookmark(root, value, projection.ignored);
@@ -409,24 +410,10 @@ export function bindPresentationInput(host: PresentationInputHost): Presentation
                 return;
             const parent = selected.startContainer.nodeType === 1 ? selected.startContainer as Element : selected.startContainer.parentElement, cell = parent?.closest<HTMLTableCellElement>("td,th"), table = cell?.closest("table");
             if (table && root.contains(table) && /\t|\r|\n/.test(text)) {
-                const occupied: HTMLTableCellElement[][] = Array.from(table.rows, () => []);
-                let row = -1, column = -1;
-                for (const [r, tr] of [...table.rows].entries())
-                    for (const td of tr.cells) {
-                        let c = 0;
-                        while (occupied[r]![c])
-                            c++;
-                        for (let y = r; y < r + (td.rowSpan || table.rows.length - r); y++)
-                            for (let x = c; x < c + td.colSpan; x++) {
-                                if (!occupied[y])
-                                    throw new DocumentError("InvalidOperation", "表格网格已失效。");
-                                occupied[y]![x] = td;
-                            }
-                        if (td === cell) {
-                            row = r;
-                            column = c;
-                        }
-                    }
+                const located = locateDomTableCell(table, cell!);
+                if (!located)
+                    throw new DocumentError("InvalidOperation", "表格网格已失效。");
+                const { row, column } = located;
                 const values = matrixText(text);
                 if (!values.length)
                     return;
@@ -587,7 +574,7 @@ export function bindPresentationInput(host: PresentationInputHost): Presentation
         styleNativeRange(root, value, typing, projection.ignored, projection.setStyles);
         restoreBookmark(root, selection, projection.ignored);
     } flush(); host.compositionEnded(); }), { signal: controls.signal });
-    frame.addEventListener("selectionchange", () => { if (range()) { const next = bookmark(root, projection.ignored); if (!composing && typingAnchor && next && JSON.stringify(next) !== typingAnchor) { typing.clear(); typingAnchor = undefined; } remember(); } }, { signal: controls.signal });
+    frame.addEventListener("selectionchange", () => { if (range()) { const next = bookmark(root, projection.ignored); if (!composing && typingAnchor && next && JSON.stringify(next) !== typingAnchor) { typing.clear(); typingAnchor = undefined; } if (next) { saved = next; host.save(saved); } } }, { signal: controls.signal });
     return { focus: restore, selection: remember, composing: () => composing, committing: () => committing, format, formatProperties, formatState, toggle,
         clipboard(action) { const expected = revision, selected = JSON.stringify(remember()); return executeClipboard(root, () => restore(saved), action, () => !disposed && !composing && revision === expected && JSON.stringify(remember()) === selected); }, paragraph, list,
         finish() { if (disposed)

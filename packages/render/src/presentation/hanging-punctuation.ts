@@ -1,7 +1,5 @@
 import { markViewNode } from "../view-nodes.js";
-
-// ECMA-376 §17.3.1.16 / §21.1.2.2.7 hanging closing punctuation set.
-const HANGING_PUNCT = new Set([..."!%),.:;>?]}¢°·ˇ’”‰′″℃∶、。〃〉》」』〗〕〞﹚﹜﹞！＂％＇），．：；？］｝￠"]);
+import { HANGING_CLOSING_PUNCTUATION_SET as HANGING_PUNCT } from "../typography-shared.js";
 
 interface CharPos {
   readonly node: Text;

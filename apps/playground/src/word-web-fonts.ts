@@ -9,16 +9,17 @@ function webFont(definition: Omit<WordWebFont, "load">, url: string): WordWebFon
   return {
     ...definition,
     load() {
-      return pending ??= fetch(url, {
+      return (pending ??= fetch(url, {
         mode: "same-origin",
         signal: AbortSignal.timeout(20_000),
-      }).then((response) => {
-        if (!response.ok) throw new Error("The Playground font asset could not be loaded.");
-        return response.arrayBuffer();
-      }).catch((error) => {
-        pending = undefined;
-        throw error;
-      });
+      })
+        .then((response) => {
+          if (!response.ok) throw new Error("The Playground font asset could not be loaded.");
+          return response.arrayBuffer();
+        })
+        .finally(() => {
+          pending = undefined;
+        }));
     },
   };
 }

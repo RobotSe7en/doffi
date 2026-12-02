@@ -1,7 +1,7 @@
 import { DocumentError } from "@doffi/core";
 import { drawingGradientLine } from "../drawing-gradient.js";
 import type { DrawingGradientLine } from "../drawing-gradient.js";
-import { svgElement } from "../presentation/svg.js";
+import { svgElement } from "../drawing/svg.js";
 import { markViewNode } from "../view-nodes.js";
 import type { WorkbookCellFill, WorkbookGradientStop } from "./cell-fill.js";
 import { workbookFillPattern } from "./fill-pattern.js";

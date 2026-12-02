@@ -35,11 +35,19 @@ export async function exportXlsx(document: WorkbookModel, options: XlsxExportOpt
     if (captureWorkbookModel(document) !== captured)
       throw new DocumentError("RevisionConflict", "The workbook changed during XLSX export.");
   };
+  let lastYieldAt = Date.now();
+  const maybeYield = async (force = false): Promise<void> => {
+    const now = Date.now();
+    if (!force && now - lastYieldAt < 12) return;
+    await yieldWork();
+    lastYieldAt = Date.now();
+  };
   const checkpoint = async (progress?: XlsxExportProgress): Promise<void> => {
     guard();
     try { if (progress) onProgress?.(Object.freeze(progress)); }
     catch { throw new DocumentError("HostSubmissionFailed", "The host export progress callback failed."); }
-    await yieldWork();
+    guard();
+    await maybeYield(progress !== undefined);
     guard();
   };
   guard();
@@ -52,7 +60,7 @@ export async function exportXlsx(document: WorkbookModel, options: XlsxExportOpt
     const calculator = createWorkbookCalculator(model, { maxFormulas: limits.workbook.maxFormulas });
     try {
       calculation = await calculator.calculate({ ...(signal ? { signal } : {}), context: calculationContext,
-        yield: async () => { await yieldWork(); guard(); } });
+        yield: async () => { await maybeYield(false); guard(); } });
     } finally { calculator.dispose(); }
   }
   await checkpoint({ phase: "calculate", completed: 1, total: 1 });

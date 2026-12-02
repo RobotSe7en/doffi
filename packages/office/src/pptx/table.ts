@@ -1,6 +1,6 @@
 import { A, check, child, elements, fail, text, unsupported } from "../ooxml/xml.js";
 import type { XmlNode } from "../ooxml/xml.js";
-import type { Css } from "../ooxml/styles.js";
+import type { Css } from "../ooxml/html-utils.js";
 import { bool, Context, integer, points, value } from "./context.js";
 import type { Html } from "./context.js";
 import { fill, outline } from "./styles.js";

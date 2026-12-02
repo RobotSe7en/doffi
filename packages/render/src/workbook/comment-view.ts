@@ -29,7 +29,7 @@ const noteBoxProperties = { anchor: "位置", appearance: "外观", visible: "�
 /** One detached, read-only thread candidate. Only its requested body/reply
  * stories enter the source surface. The owner supplies panel width, placement,
  * opening/closing controls and focus; native note-box geometry is separate. */
-export function createWorkbookCommentView(surface: Pick<WorkbookSurface, "source" | "view">, snapshot: WorkbookSnapshot, sources: WorkbookContentSources,
+export function createWorkbookCommentView(surface: Pick<WorkbookSurface, "source" | "view" | "fontProbes">, snapshot: WorkbookSnapshot, sources: WorkbookContentSources,
   annotationId: string, input: WorkbookCommentViewLimits = {}): WorkbookCommentView {
   const limits = { maxNodes: 50_000, maxSourceNodes: 50_000, maxCodeUnits: 8 * 1024 * 1024, maxReplies: 1000, ...input };
   const document = surface.source.ownerDocument;
@@ -104,7 +104,7 @@ export function createWorkbookCommentView(surface: Pick<WorkbookSurface, "source
     probe.style.cssText = "position:absolute;visibility:hidden;pointer-events:none;contain:layout;width:0;height:0;overflow:hidden";
     probe.dataset.officeView = "workbook-comment-measurement"; probe.append(element); surface.view.append(probe);
     let fonts: readonly FontResolution[];
-    try { fonts = resolvePreviewFontsInScope(document, element, "[data-office-text-style],[data-office-script]"); }
+    try { fonts = resolvePreviewFontsInScope(document, element, "[data-office-text-style],[data-office-script]", surface.fontProbes); }
     finally { element.remove(); probe.remove(); nodes--; }
     return Object.freeze({ element, nodes, fonts, bodies: Object.freeze(bodies), dispose });
   } catch (error) { dispose(); throw error; }

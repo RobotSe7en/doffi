@@ -1,13 +1,12 @@
 import { DocumentError } from "@doffi/core";
-import type { BasicChartScene, BasicChartRect } from "./chart.js";
+import type { BasicChartScene, BasicChartRect } from "./chart-types.js";
+export type { ChartLabelFrame } from "./chart-types.js";
 import type { DrawingGradientOrientation } from "./drawing-gradient.js";
-import type { DrawingPaintStyle } from "./presentation/appearance.js";
-import { property, strokeAttributes, svgFill } from "./presentation/appearance.js";
-import { svgElement } from "./presentation/svg.js";
+import type { DrawingPaintStyle } from "./drawing/appearance.js";
+import { property, strokeAttributes, svgFill } from "./drawing/appearance.js";
+import { svgElement } from "./drawing/svg.js";
 import { chartTextCarrier, ensureChartTextCarrier } from "./chart-text-decoration.js";
 import { MAX_CHART_PAINT_EXTENT } from "./chart-clipping.js";
-
-export interface ChartLabelFrame { readonly node: SVGTextElement; readonly style: DrawingPaintStyle }
 /** Frames use the final searchable text/decorations' measured local rectangle.
  * Their carrier participates in the same label placement, clipping and skips. */
 export function prepareChartLabelFrames(scene: BasicChartScene, account: (amount: number) => void, orientation?: DrawingGradientOrientation): void {

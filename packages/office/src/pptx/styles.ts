@@ -1,6 +1,6 @@
 import { A, check, child, elements, fail, unsupported } from "../ooxml/xml.js";
 import type { XmlNode } from "../ooxml/xml.js";
-import type { Css } from "../ooxml/styles.js";
+import type { Css } from "../ooxml/html-utils.js";
 import { fontName, value } from "../drawingml/values.js";
 import { effects, fill, onlyColor, outline, themeColorRoles as roles } from "../drawingml/styles.js";
 import type { Context } from "./context.js";

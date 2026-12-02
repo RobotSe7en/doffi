@@ -1,6 +1,7 @@
 import { expandWordRevisionGroups } from "@doffi/core";
 import type { DocumentEditingSession, DocumentOperation } from "@doffi/core";
 import { createWordDockedPane, replaceSameSideDock } from "./word-pane-chrome.js";
+import { getDocumentRootId } from "./word-dialog-kit.js";
 
 export type WordRevisionDisplay = "all" | "simple" | "final" | "original";
 
@@ -30,9 +31,7 @@ export function createWordReviewControls(
     const signal = controller.signal,
       snapshot = session.snapshot(),
       word = snapshot.metadata.word,
-      root = new DOMParser()
-        .parseFromString(snapshot.html, "text/html")
-        .querySelector<HTMLElement>('[data-office-kind="document"]')!.dataset.nodeId!;
+      root = getDocumentRootId(session);
     const chrome = createWordDockedPane(document, {
       ariaLabel: "Word 修订审阅",
       title: "审阅窗格",

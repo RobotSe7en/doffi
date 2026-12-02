@@ -31,7 +31,9 @@ export function refreshWordResetStyles(
 ): void {
   const source = parse(),
     paragraphs = new Set<string>();
-  for (const id of source.nodeIds())
+  const resetIds = source.stats?.resetTextIds ?? source.nodeIds();
+  if (!resetIds.length) return;
+  for (const id of resetIds)
     if (source.peekNode(id)!.attributes["data-word-reset-text"] === "true") {
       for (
         let node = source.peekNode(id);

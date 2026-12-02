@@ -1,7 +1,7 @@
 import type { WorkbookChart, WorkbookChartVector } from "@doffi/core";
 import { parseWorkbookFormula, printWorkbookFormula } from "@doffi/core";
 import type { OpcPackage } from "../ooxml/package.js";
-import type { Css } from "../ooxml/styles.js";
+import type { Css } from "../ooxml/html-utils.js";
 import { A, attr, C, check, elements, fail, R, unsupported } from "../ooxml/xml.js";
 import type { XmlNode } from "../ooxml/xml.js";
 import type { Html } from "../drawingml/html.js";

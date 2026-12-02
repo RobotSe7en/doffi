@@ -1,9 +1,9 @@
 import { clone, generate, ident, List, parse, walk } from "css-tree";
 import type { CssNode, Declaration, ListItem, Rule } from "css-tree";
 import type { DocumentReadLimits } from "../runtime.js";
-import { normalizeCss, setInlineStyle } from "../document/css.js";
+import { normalizeCss, setInlineStyle, setInlineStyles } from "../document/css.js";
 import { encode, readText } from "../document/package.js";
-import { invalid } from "../document/validation.js";
+import { freeze, invalid } from "../document/validation.js";
 import { setDrawingInlineStyle } from "../document/drawing-css.js";
 import { SourceStyleResolver, expandSourceCssProperty } from "../document/source-css.js";
 import type { SourceStyleResolverOptions } from "../document/source-css.js";
@@ -13,17 +13,57 @@ import { styleSourceText } from "../document/text-style.js";
 import type { SourceTextRange } from "../document/text-style.js";
 /** Candidate-local CSS writes use the package's existing, bounded stylesheets. */
 export class SourceStyleEdit {
+  private readonly normalizedCache = new Map<string, { readonly bytes: Uint8Array; readonly css: string }>();
+  private cachedSnapshot: readonly { readonly path: string; readonly css: string }[] | undefined;
+  private cachedResolver?: {
+    readonly bytes: readonly (Uint8Array | undefined)[];
+    readonly resolver: SourceStyleResolver;
+  };
   constructor(
     private readonly files: Map<string, Uint8Array>,
     private readonly paths: readonly string[],
     private readonly limits: DocumentReadLimits,
-  ) {}
+    initialStyles?: readonly { readonly path: string; readonly css: string }[],
+  ) {
+    if (initialStyles) {
+      for (let i = 0; i < initialStyles.length; i++) {
+        const entry = initialStyles[i]!;
+        const bytes = this.files.get(entry.path);
+        if (bytes) this.normalizedCache.set(entry.path, { bytes, css: entry.css });
+      }
+    }
+  }
+  private writeNormalized(path: string, css: string): void {
+    const normalized = normalizeCss(css, "stylesheet", this.limits, { nodes: 0 });
+    const bytes = encode(normalized);
+    this.files.set(path, bytes);
+    this.normalizedCache.set(path, { bytes, css: normalized });
+    this.cachedSnapshot = undefined;
+  }
   validateProperty(name: string, value: string): void {
     setInlineStyle("", name, value, this.limits);
   }
   resolver(options?: SourceStyleResolverOptions): SourceStyleResolver {
+    if (!options) {
+      const cached = this.cachedResolver;
+      if (
+        cached &&
+        cached.bytes.length === this.paths.length &&
+        this.paths.every((path, idx) => this.files.get(path) === cached.bytes[idx])
+      ) {
+        return cached.resolver.fork();
+      }
+      const bytes = this.paths.map((path) => this.files.get(path));
+      const built = new SourceStyleResolver(
+        this.snapshot().map((sheet) => sheet.css),
+        this.limits,
+        new Set(),
+      );
+      this.cachedResolver = { bytes, resolver: built };
+      return built.fork();
+    }
     return new SourceStyleResolver(
-      this.paths.map((path) => readText(this.files, path)),
+      this.snapshot().map((sheet) => sheet.css),
       this.limits,
       new Set(),
       options,
@@ -130,7 +170,7 @@ export class SourceStyleEdit {
           { name: "class", value: base + " " + name },
         ];
       },
-    });
+    }, undefined, undefined, false, false, this.resolver());
   }
   drawingProperties(
     properties: Readonly<Record<string, string>>,
@@ -154,24 +194,43 @@ export class SourceStyleEdit {
         }),
     );
   }
-  snapshot(): {
-    path: string;
-    css: string;
+  snapshot(): readonly {
+    readonly path: string;
+    readonly css: string;
   }[] {
-    return this.paths.map((path) => ({
-      path,
-      css: normalizeCss(readText(this.files, path), "stylesheet", this.limits, { nodes: 0 }),
-    }));
+    if (this.cachedSnapshot) {
+      let valid = true;
+      for (let i = 0; i < this.paths.length; i++) {
+        const path = this.paths[i]!;
+        const cached = this.normalizedCache.get(path);
+        if (!cached || this.files.get(path) !== cached.bytes) {
+          valid = false;
+          break;
+        }
+      }
+      if (valid) return this.cachedSnapshot;
+    }
+    const result = this.paths.map((path) => {
+      const bytes = this.files.get(path);
+      const cached = this.normalizedCache.get(path);
+      if (cached && bytes !== undefined && cached.bytes === bytes) {
+        return { path, css: cached.css };
+      }
+      const css = normalizeCss(readText(this.files, path), "stylesheet", this.limits, { nodes: 0 });
+      if (bytes !== undefined) this.normalizedCache.set(path, { bytes, css });
+      return { path, css };
+    });
+    const frozen = freeze(result);
+    this.cachedSnapshot = frozen;
+    return frozen;
   }
   private append(css: string): void {
     const path = this.paths.at(-1);
     if (!path) invalid("Source style changes require a declared stylesheet.");
-    this.files.set(
-      path,
-      encode(
-        normalizeCss(readText(this.files, path) + css, "stylesheet", this.limits, { nodes: 0 }),
-      ),
-    );
+    const cached = this.normalizedCache.get(path);
+    const base =
+      cached && this.files.get(path) === cached.bytes ? cached.css : readText(this.files, path);
+    this.writeNormalized(path, base + css);
   }
   addClass(name: string, properties: Readonly<Record<string, string>>): void {
     this.append("." + ident.encode(name) + "{}");
@@ -214,11 +273,7 @@ export class SourceStyleEdit {
           dirty = true;
         }
       }
-      if (dirty)
-        this.files.set(
-          sheet.path,
-          encode(normalizeCss(generate(ast), "stylesheet", this.limits, { nodes: 0 })),
-        );
+      if (dirty) this.writeNormalized(sheet.path, generate(ast));
     }
   }
   /** An alias stays in each original rule, retaining its cascade order and
@@ -288,10 +343,7 @@ export class SourceStyleEdit {
       }
       if (dirty) {
         ast.children = output;
-        this.files.set(
-          sheet.path,
-          encode(normalizeCss(generate(ast), "stylesheet", this.limits, { nodes: 0 })),
-        );
+        this.writeNormalized(sheet.path, generate(ast));
       }
     }
   }
@@ -325,9 +377,7 @@ export class SourceStyleEdit {
       Math.max(1, maximum + Number(tagsAtMaximum > (tag ? 1 : 0))),
     );
     const declarations = (input: Readonly<Record<string, string>>): string => {
-      let css = "";
-      for (const [property, value] of Object.entries(input))
-        css = setInlineStyle(css, property, value, this.limits);
+      const css = setInlineStyles("", Object.entries(input), this.limits);
       const ast = parse(css, { context: "declarationList" });
       if (ast.type !== "DeclarationList") invalid("Invalid cell appearance declarations.");
       for (const node of ast.children) if (node.type === "Declaration") node.important = true;
@@ -451,11 +501,7 @@ export class SourceStyleEdit {
       } else target.block.children.appendData(clone(incoming));
     }
     for (const sheet of sheets)
-      if (sheet.dirty)
-        this.files.set(
-          sheet.path,
-          encode(normalizeCss(generate(sheet.ast), "stylesheet", this.limits, { nodes: 0 })),
-        );
+      if (sheet.dirty) this.writeNormalized(sheet.path, generate(sheet.ast));
   }
   /** Replace standalone class rules without changing unrelated selector branches. */
   replaceClasses(
@@ -478,9 +524,7 @@ export class SourceStyleEdit {
     };
     let rules = "";
     for (const entry of entries) {
-      let declarations = "";
-      for (const [key, value] of Object.entries(entry.properties))
-        declarations = setInlineStyle(declarations, key, value, this.limits);
+      const declarations = setInlineStyles("", Object.entries(entry.properties), this.limits);
       rules +=
         ("." + ident.encode(entry.name)).repeat(entry.weight ?? 1) + "{" + declarations + "}";
     }
@@ -498,11 +542,7 @@ export class SourceStyleEdit {
         });
         if (!rule.prelude.children.size) list.remove(item);
       });
-      if (dirty)
-        this.files.set(
-          sheet.path,
-          encode(normalizeCss(generate(ast), "stylesheet", this.limits, { nodes: 0 })),
-        );
+      if (dirty) this.writeNormalized(sheet.path, generate(ast));
     }
     this.append(rules);
   }

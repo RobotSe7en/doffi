@@ -1,3 +1,4 @@
+import { MAX_WORKSHEET_COLUMNS, MAX_WORKSHEET_ROWS, parseA1Address1Based } from "../ooxml/a1.js";
 import { attr, check, child, elements, fail, R, S, text, unsupported } from "../ooxml/xml.js";
 import type { XmlNode } from "../ooxml/xml.js";
 import type { OpcPackage } from "../ooxml/package.js";
@@ -6,13 +7,10 @@ import { Context, integer, rootName, unsigned, value } from "./context.js";
 export type Cell = string | number | null;
 export interface ConstantWorkbook { read(formula: string, source: XmlNode): Cell[] }
 function address(value: string, source: XmlNode): { column: number; row: number } {
-  const match = /^\$?([A-Z]{1,3})\$?([1-9]\d*)$/i.exec(value);
-  if (!match) return unsupported(source, "Only ordinary bounded worksheet range references are supported.");
-  let column = 0;
-  for (const character of match[1]!.toUpperCase()) column = column * 26 + character.charCodeAt(0) - 64;
-  const row = Number(match[2]);
-  if (column > 16384 || row > 1048576) fail(source, "A chart range exceeds worksheet bounds.");
-  return { column, row };
+  const parsed = parseA1Address1Based(value);
+  if (!parsed) return unsupported(source, "Only ordinary bounded worksheet range references are supported.");
+  if (parsed.column > MAX_WORKSHEET_COLUMNS || parsed.row > MAX_WORKSHEET_ROWS) fail(source, "A chart range exceeds worksheet bounds.");
+  return parsed;
 }
 function related(opc: OpcPackage, source: string, id: string | undefined, kind: string): string {
   const relation = id && opc.relationships(source).get(id);

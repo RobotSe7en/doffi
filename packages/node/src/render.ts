@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { chromium } from "playwright-core";
 import type { Browser, BrowserContext } from "playwright-core";
-import { captureWorkbookModel, DocumentError, openDocument } from "@doffi/core";
+import { captureWorkbookModel, DocumentError } from "@doffi/core";
 import type { ContentDocumentModel, DocumentModel, WorkbookModel } from "@doffi/core";
 import { DEFAULT_RENDER_LIMITS, renderLimits } from "@doffi/render/contracts";
 import type { BridgeWebFont, BrowserRenderBridge, BrowserRenderResult, ConversionErrorCode, DocumentRenderReport, PortableRenderReport, RenderLimits, WorkbookPrintReport, WorkbookPrintSettings } from "@doffi/render/contracts";
@@ -109,6 +109,22 @@ export function createDocumentConverter(options: ConverterOptions = {}): Workboo
     : undefined;
   for (const key of ["maxConcurrency", "timeoutMs", "maxInputBytes", "maxOutputBytes", "maxPixels"] as const) positive(quota[key], key);
   let script: Promise<string> | undefined, closing: Promise<void> | undefined, closed = false, cleanupFailed = false;
+  const fontBuffers = new Map<number, Promise<Buffer>>();
+  const loadHostFont = (index: number, font: NodeWebFont): Promise<Buffer> => {
+    const cached = fontBuffers.get(index);
+    if (cached) return cached;
+    const pending = (async () => {
+      const raw = font.load ? await font.load() : await readFile(font.path!);
+      return raw instanceof Uint8Array
+        ? Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength)
+        : Buffer.from(raw);
+    })().catch((error) => {
+      fontBuffers.delete(index);
+      throw error;
+    });
+    fontBuffers.set(index, pending);
+    return pending;
+  };
   const jobs = new Set<{ controller: AbortController; completion: Promise<unknown> }>();
   async function render(model: DocumentModel, format: "pdf" | "png", settings: PageRenderOptions = {}, workbook?: WorkbookPrintSettings): Promise<RenderedOutput<PortableRenderReport>> {
     if (closed) throw new ConversionError("InvalidOperation", "The converter has been closed.");
@@ -121,13 +137,12 @@ export function createDocumentConverter(options: ConverterOptions = {}): Workboo
     const captured = model.kind === "workbook" ? captureWorkbookModel(model) : model;
     const files = captured.serialize(); let size = 0;
     for (const [path, value] of files) {
-      size += new TextEncoder().encode(path).length + value.byteLength;
+      size += Buffer.byteLength(path) + value.byteLength;
       if (size > quota.maxInputBytes) throw new ConversionError("ResourceLimitExceeded", "Document exceeds the conversion input byte budget.");
     }
-    const checked = openDocument(files, { kind: model.kind });
     let width = 0;
-    if (checked.kind !== "workbook") {
-      const metadata = checked.snapshot().metadata;
+    if (captured.kind !== "workbook") {
+      const metadata = captured.snapshot().metadata;
       width = metadata.presentation ? metadata.presentation.size.width : metadata.sections.reduce((maximum, section) =>
         Math.max(maximum, (section.pageSetup ?? metadata.pageSetup).width), metadata.pageSetup.width);
     }
@@ -160,15 +175,14 @@ export function createDocumentConverter(options: ConverterOptions = {}): Workboo
         if (url.startsWith("blob:") || url === "about:blank") return route.continue();
         // Web Crypto in the workbook asset painter requires a secure context.
         // Serve its empty origin entirely inside this isolated browser job.
-        if (checked.kind === "workbook" && url === WORKBOOK_RENDER_URL && route.request().isNavigationRequest())
+        if (captured.kind === "workbook" && url === WORKBOOK_RENDER_URL && route.request().isNavigationRequest())
           return route.fulfill({ contentType: "text/html", body: "<!doctype html><meta charset=utf-8><title>Workbook print</title>" });
         if (hostFonts.length && url.startsWith(FONT_ROUTE_PREFIX)) {
           const index = Number(url.slice(FONT_ROUTE_PREFIX.length));
           const font = Number.isSafeInteger(index) && index >= 0 && index < hostFonts.length ? hostFonts[index] : undefined;
           if (!font) return route.abort("blockedbyclient");
           try {
-            const raw = font.load ? await font.load() : await readFile(font.path!);
-            const body = raw instanceof Uint8Array ? Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength) : Buffer.from(raw);
+            const body = await loadHostFont(index, font);
             return route.fulfill({
               status: 200,
               contentType: fontMimeType(font.path),
@@ -182,13 +196,13 @@ export function createDocumentConverter(options: ConverterOptions = {}): Workboo
         return route.abort("blockedbyclient");
       });
       const page = await context.newPage(); page.setDefaultTimeout(timeout); await page.emulateMedia({ media: "screen" });
-      if (checked.kind === "workbook") await page.goto(WORKBOOK_RENDER_URL);
+      if (captured.kind === "workbook") await page.goto(WORKBOOK_RENDER_URL);
       script ??= readFile(new URL(import.meta.resolve("@doffi/render/browser-script")), "utf8");
       await page.addScriptTag({ content: await script });
       const result = await page.evaluate(async ({ entries, bounds, webFonts, workbook }) => {
         const bridge = (globalThis as unknown as { __doffiRender: BrowserRenderBridge }).__doffiRender;
         return bridge.mount(entries, { layout: "pages", limits: bounds, ...(webFonts ? { webFonts } : {}), ...(workbook ? { workbook } : {}) });
-      }, { entries: [...files].map(([path, bytes]) => [path, Buffer.from(bytes).toString("base64")] as const), bounds: limits, webFonts: bridgeFonts, workbook });
+      }, { entries: [...files].map(([path, bytes]) => [path, Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64")] as const), bounds: limits, webFonts: bridgeFonts, workbook });
       let report = check(result), bytes: Uint8Array;
       if (format === "pdf") {
         report = check(await page.evaluate(() => (globalThis as unknown as { __doffiRender: BrowserRenderBridge }).__doffiRender.preparePrint()));
@@ -202,7 +216,11 @@ export function createDocumentConverter(options: ConverterOptions = {}): Workboo
       if (model.kind === "workbook" && captureWorkbookModel(model) !== captured)
         throw new ConversionError("RevisionConflict", "The workbook changed during print rendering.");
       if (bytes.byteLength > quota.maxOutputBytes) throw new ConversionError("ResourceLimitExceeded", "Rendered output exceeds its byte budget.");
-      return { bytes: new Uint8Array(bytes), mimeType: format === "pdf" ? "application/pdf" : "image/png", report, engine: { name: "chromium", version: current.version() } };
+      const outputBytes =
+        bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+          ? new Uint8Array(bytes.buffer)
+          : new Uint8Array(bytes);
+      return { bytes: outputBytes, mimeType: format === "pdf" ? "application/pdf" : "image/png", report, engine: { name: "chromium", version: current.version() } };
       } finally {
         try { await stopBackend(); }
         catch { cleanupFailed = true; throw new ConversionError("ExportFailed", "Browser cleanup failed."); }
@@ -244,6 +262,7 @@ export function createDocumentConverter(options: ConverterOptions = {}): Workboo
       closing ??= (async () => {
         closed = true; for (const job of jobs) job.controller.abort();
         await Promise.allSettled([...jobs].map((job) => job.completion));
+        fontBuffers.clear();
         if (cleanupFailed) throw new ConversionError("ExportFailed", "Browser cleanup failed.");
       })(); return closing;
     },

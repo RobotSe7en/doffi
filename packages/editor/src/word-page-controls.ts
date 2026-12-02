@@ -3,6 +3,7 @@ import type { DocumentEditingSession, DocumentOperation } from "@doffi/core";
 import { addWordPageBorderControls } from "./word-page-border-controls.js";
 import { addWordSectionNoteControls } from "./word-page-note-controls.js";
 import { createWordDockedPane, replaceSameSideDock } from "./word-pane-chrome.js";
+import { getDocumentRootId } from "./word-dialog-kit.js";
 /** Page forms edit native section definitions; auxiliary stories use the same
  * rich-text adapter over a temporary view projection of the original session. */
 export function createWordPageControls(
@@ -110,11 +111,8 @@ export function createWordPageControls(
     };
     const mirror = checkbox("镜像页边距", metadata.word?.mirrorMargins ?? false);
     button("应用镜像页边距", () => {
-      const root = new DOMParser()
-        .parseFromString(session.snapshot().html, "text/html")
-        .querySelector<HTMLElement>('[data-office-kind="document"]')!;
       apply([
-        { op: "setWordOptions", nodeId: root.dataset.nodeId!, mirrorMargins: mirror.checked },
+        { op: "setWordOptions", nodeId: getDocumentRootId(session), mirrorMargins: mirror.checked },
       ]);
     });
     button("返回正文", () => editStory());
@@ -276,9 +274,6 @@ export function createWordPageControls(
     const beforeLine = kinsokuFields("行首禁则", typography?.noLineBreaksBefore),
       afterLine = kinsokuFields("行尾禁则", typography?.noLineBreaksAfter);
     button("应用东亚排版设置", () => {
-      const root = new DOMParser()
-        .parseFromString(session.snapshot().html, "text/html")
-        .querySelector<HTMLElement>('[data-office-kind="document"]')!;
       const characterSpacingControl = spacing.value as
         | NonNullable<typeof typography>["characterSpacingControl"]
         | "";
@@ -287,7 +282,7 @@ export function createWordPageControls(
       apply([
         {
           op: "setWordOptions",
-          nodeId: root.dataset.nodeId!,
+          nodeId: getDocumentRootId(session),
           doNotWrapTextWithPunct: !gridHanging.checked,
           typography: {
             ...(characterSpacingControl ? { characterSpacingControl } : {}),
@@ -409,13 +404,10 @@ export function createWordPageControls(
       metadata.word?.adjustLineHeightInTable ?? false,
     );
     button("应用表格行网格", () => {
-      const root = new DOMParser()
-        .parseFromString(session.snapshot().html, "text/html")
-        .querySelector<HTMLElement>('[data-office-kind="document"]')!;
       apply([
         {
           op: "setWordOptions",
-          nodeId: root.dataset.nodeId!,
+          nodeId: getDocumentRootId(session),
           adjustLineHeightInTable: tableGrid.checked,
         },
       ]);
@@ -461,13 +453,10 @@ export function createWordPageControls(
     });
     const balanceColumns = checkbox("节末分栏自动平衡", !metadata.word?.noColumnBalance);
     button("应用分栏平衡", () => {
-      const root = new DOMParser()
-        .parseFromString(session.snapshot().html, "text/html")
-        .querySelector<HTMLElement>('[data-office-kind="document"]')!;
       apply([
         {
           op: "setWordOptions",
-          nodeId: root.dataset.nodeId!,
+          nodeId: getDocumentRootId(session),
           noColumnBalance: !balanceColumns.checked,
         },
       ]);
@@ -563,16 +552,13 @@ export function createWordPageControls(
     const firstPage = checkbox("首页不同", selected().target.differentFirstPage ?? false),
       evenPage = checkbox("奇偶页不同", metadata.word?.evenAndOddHeaders ?? false);
     button("应用页眉页脚类型", () => {
-      const root = new DOMParser()
-        .parseFromString(session.snapshot().html, "text/html")
-        .querySelector<HTMLElement>('[data-office-kind="document"]')!;
       apply([
         {
           op: "setWordSection",
           nodeId: selected().target.rootNodeId,
           changes: { differentFirstPage: firstPage.checked },
         },
-        { op: "setWordOptions", nodeId: root.dataset.nodeId!, evenAndOddHeaders: evenPage.checked },
+        { op: "setWordOptions", nodeId: getDocumentRootId(session), evenAndOddHeaders: evenPage.checked },
       ]);
     });
     const headerDistance = field("页眉距离（毫米）", mm(selected().target.headerDistance ?? 36)),

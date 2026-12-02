@@ -13,7 +13,12 @@ export function serializeHtmlTree(node: ParentNode): string { return serialize(n
 export function serializeHtmlOuter(node: Node): string { return serializeOuter(node).replace(/\r/g, "&#13;"); }
 
 /** Keep parser-specific token and construction checks behind the HTML adapter. */
-function boundedParser(limits: DocumentReadLimits, supportedTags: ReadonlySet<string>, source: string) {
+function boundedParser(
+  limits: DocumentReadLimits,
+  supportedTags: ReadonlySet<string>,
+  source: string,
+  retainLocations = false,
+) {
   const depths = new WeakMap<Node, number>();
   const sourceElements = new Set<number>();
   let count = 0;
@@ -69,7 +74,7 @@ function boundedParser(limits: DocumentReadLimits, supportedTags: ReadonlySet<st
       if (defaultTreeAdapter.isElementNode(node) && location?.startTag) {
         sourceElements.add(location.startTag.startOffset);
       }
-      defaultTreeAdapter.setNodeSourceCodeLocation(node, location);
+      if (retainLocations) defaultTreeAdapter.setNodeSourceCodeLocation(node, location);
     },
   };
 
@@ -104,8 +109,13 @@ function boundedParser(limits: DocumentReadLimits, supportedTags: ReadonlySet<st
   return { DocumentParser, options };
 }
 
-export function parseHtmlTree(source: string, limits: DocumentReadLimits, supportedTags: ReadonlySet<string>): DefaultTreeAdapterTypes.Document {
-  const { DocumentParser, options } = boundedParser(limits, supportedTags, source);
+export function parseHtmlTree(
+  source: string,
+  limits: DocumentReadLimits,
+  supportedTags: ReadonlySet<string>,
+  retainLocations = false,
+): DefaultTreeAdapterTypes.Document {
+  const { DocumentParser, options } = boundedParser(limits, supportedTags, source, retainLocations);
   return DocumentParser.parse(source, options);
 }
 

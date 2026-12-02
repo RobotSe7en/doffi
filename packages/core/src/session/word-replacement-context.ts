@@ -3,6 +3,7 @@ import type { DocumentEdit } from "../document/edit.js";
 import type { ParsedHtml } from "../document/html.js";
 import type { SourceStyleEdit } from "./source-styles.js";
 import { copyWordSplitRun } from "./word-format-revisions.js";
+import { escapeHtml as escape } from "../internal/html-utils.js";
 
 /** Retained deletions precede replacement text in canonical source. Clone only
  * the first replaced run's current formatting, without its old review history. */
@@ -38,8 +39,6 @@ export function insertWordReplacement(
     path.push(child);
     context = child;
   }
-  const escape = (value: string): string =>
-    value.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;");
   let content = html;
   for (const id of [...path].reverse()) {
     const node = source.peekNode(id)!,

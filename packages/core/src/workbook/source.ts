@@ -9,6 +9,7 @@ export interface WorkbookSource {
   readonly bindingKey: string;
   /** Defined only when the validated input already equals canonical CSS. */
   readonly stylesheetNodes?: number;
+  readonly contentCssNodes?: number;
   readonly limits: DocumentReadLimits;
   readonly workbookLimits: WorkbookReadLimits;
   readonly content?: ParsedHtml;

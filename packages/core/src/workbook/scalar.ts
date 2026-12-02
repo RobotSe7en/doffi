@@ -35,6 +35,12 @@ export interface WorkbookScalarEvaluator {
 }
 /** Internal reference-valued query uses this same evaluator and its budgets. */
 export interface WorkbookScalarKernel extends WorkbookScalarEvaluator {
+  evaluateExpression(
+    expression: FormulaExpression,
+    origin: WorkbookReferenceLocation,
+    options?: WorkbookScalarQueryOptions,
+    expressionLength?: number,
+  ): WorkbookScalarResult;
   referenceAreas(expression: string, origin: WorkbookReferenceLocation): WorkbookReferenceResult;
   referenceExpression(expression: FormulaExpression, origin: WorkbookReferenceLocation, context?: WorkbookNameContext): WorkbookReferenceResult;
 }
@@ -119,7 +125,7 @@ export function createWorkbookScalarKernel(model: WorkbookModel, input: Partial<
       throw new DocumentError("InvalidOperation", "Scalar evaluation requires an existing worksheet coordinate.");
   };
   const parse = (expression: string, origin: FormulaOrigin): FormulaExpression => {
-    const key = JSON.stringify([expression, origin.row, origin.column]), cached = parsed.get(key); if (cached) return cached.ast;
+    const key = expression + "\0" + origin.row + "\0" + origin.column, cached = parsed.get(key); if (cached) return cached.ast;
     const ast = parseFormula(expression, origin), units = key.length + expression.length;
     while (parsed.size && (parsed.size >= 256 || parseUnits + units > 2 * 1024 * 1024)) { const first = parsed.keys().next().value!; parseUnits -= parsed.get(first)!.units; parsed.delete(first); }
     if (units <= 2 * 1024 * 1024) { parsed.set(key, { ast, units }); parseUnits += units; }
@@ -143,10 +149,28 @@ export function createWorkbookScalarKernel(model: WorkbookModel, input: Partial<
     const key = (at: WorkbookReferenceLocation): number => sheets.get(at.sheetId)!.index * 17_179_869_184 + at.row * 16_384 + at.column;
     let filterDepth = 0;
     let filterDisplay: ReturnType<typeof createWorkbookFilterDisplay> | undefined;
-    const rowFilters = new Map(workbook.sheets.map(sheet => [sheet.sheetId, createWorkbookRowFilter(sheet, {
-      ...calculationContext, dateSystem: workbook.dateSystem, read: at => readCell(at, filterDepth + 1), stored, step,
-      display: (at, value) => (filterDisplay ??= createWorkbookFilterDisplay(model, calculationContext, account, step)).text(at, value),
-    })]));
+    let rowFilters: Map<string, ReturnType<typeof createWorkbookRowFilter>> | undefined;
+    const getRowFilter = (sheetId: string) => {
+      if (!rowFilters) rowFilters = new Map();
+      let filter = rowFilters.get(sheetId);
+      if (!filter) {
+        const sheet = sheets.get(sheetId)!.sheet;
+        filter = createWorkbookRowFilter(sheet, {
+          ...calculationContext,
+          dateSystem: workbook.dateSystem,
+          read: (at) => readCell(at, filterDepth + 1),
+          stored,
+          step,
+          display: (at, value) =>
+            (filterDisplay ??= createWorkbookFilterDisplay(model, calculationContext, account, step)).text(
+              at,
+              value,
+            ),
+        });
+        rowFilters.set(sheetId, filter);
+      }
+      return filter;
+    };
     function remember(at: WorkbookReferenceLocation, cell: SourceCell | undefined): void {
       const id = key(at); if (sources.has(id)) return;
       checkLimit(++readCells, limits.maxCells);
@@ -269,7 +293,7 @@ export function createWorkbookScalarKernel(model: WorkbookModel, input: Partial<
         hidden: location => sheets.get(location.sheetId)!.sheet.rowDimensions.find(span => span.from <= location.row && span.to >= location.row)?.hidden ?? sheets.get(location.sheetId)!.sheet.defaultRowsHidden ?? false,
         filtered: location => {
           const outer = filterDepth; filterDepth = depth + 1;
-          try { return hooks.filtered?.(location) ?? rowFilters.get(location.sheetId)!(location.row); }
+          try { return hooks.filtered?.(location) ?? getRowFilter(location.sheetId)(location.row); }
           finally { filterDepth = outer; }
         },
         formula: location => sourceModel!.getCell(location.sheetId, location.row, location.column)?.formula?.expression,
@@ -296,6 +320,16 @@ export function createWorkbookScalarKernel(model: WorkbookModel, input: Partial<
     referenceExpression,
     referenceAreas(expression: string, origin: WorkbookReferenceLocation) {
       checkLocation(origin); return referenceExpression(parse(expression, origin), origin, {}, expression.length);
+    },
+    evaluateExpression(
+      expression: FormulaExpression,
+      origin: WorkbookReferenceLocation,
+      options: WorkbookScalarQueryOptions = {},
+      expressionLength = 0,
+    ) {
+      if (!options || typeof options !== "object" || Array.isArray(options)) throw new DocumentError("InvalidOperation", "Scalar evaluation requires an expression and query options.");
+      checkLocation(origin); const location = options.at ?? origin; checkLocation(location);
+      return query(visit => visit(expression, location, 0), location, options, expressionLength);
     },
     evaluate(expression: string, origin: WorkbookReferenceLocation, options: WorkbookScalarQueryOptions = {}) {
       if (typeof expression !== "string" || !options || typeof options !== "object" || Array.isArray(options)) throw new DocumentError("InvalidOperation", "Scalar evaluation requires an expression and query options.");

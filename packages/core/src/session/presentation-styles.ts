@@ -1,5 +1,5 @@
 import { ident, parse, walk } from "css-tree";
-import type { PresentationEditContext } from "./presentation-edit.js";
+import type { PresentationEditContext } from "./presentation-context.js";
 export { SourceStyleEdit as PresentationStyleEdit } from "./source-styles.js";
 export function allocatePresentationClass(ctx: PresentationEditContext, prefix: string): string {
     const classes = new Set<string>(), html = ctx.parse();

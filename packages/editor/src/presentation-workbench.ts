@@ -6,11 +6,7 @@ import { mountPresentationEditor } from "./presentation-editor.js";
 import type { PresentationEditorOptions, PresentationEditorView } from "./presentation-editor.js";
 import type { DocumentInteractionView } from "./interaction.js";
 import { workspaceControls } from "./workspace.js";
-function immutable<T>(value: T): T { if (value && typeof value === "object") {
-    for (const child of Object.values(value))
-        immutable(child);
-    Object.freeze(value);
-} return value; }
+import { immutable } from "./immutable.js";
 export type PresentationWorkbenchEvent = {
     readonly type: "selectionChanged";
     readonly selection: ReturnType<PresentationEditorView["selection"]>;
@@ -134,24 +130,29 @@ export function mountPresentationWorkbench(container: HTMLElement, session: Docu
             session.discard(previous);
         }
         catch { /* A source commit or disposal already revoked the candidate. */ } };
+    let lastChoicesKey: string | undefined;
     const refreshChoices = (): void => {
-        choiceControls.abort();
-        choiceControls = new AbortController();
-        choices.replaceChildren();
         const open = session.getAnnotations().filter(a => a.status === "open");
-        for (const id of checked)
-            if (!open.some(a => a.annotationId === id))
-                checked.delete(id);
-        for (const annotation of open) {
-            const label = document.createElement("label"), input = document.createElement("input"), body = annotation.bodyNodeId ? session.getNode(annotation.bodyNodeId)?.text : annotation.instruction;
-            input.type = "checkbox";
-            input.checked = checked.has(annotation.annotationId);
-            label.append(input, body ?? "批注");
-            choices.append(label);
-            input.addEventListener("change", () => { if (input.checked)
-                checked.add(annotation.annotationId);
-            else
-                checked.delete(annotation.annotationId); buttons(); }, { signal: choiceControls.signal });
+        const nextKey = open.map(a => `${a.annotationId}\x1f${a.bodyNodeId ? (session.getNode(a.bodyNodeId)?.text ?? "") : (a.instruction ?? "")}`).join("\x1e");
+        if (nextKey !== lastChoicesKey) {
+            lastChoicesKey = nextKey;
+            choiceControls.abort();
+            choiceControls = new AbortController();
+            choices.replaceChildren();
+            for (const id of checked)
+                if (!open.some(a => a.annotationId === id))
+                    checked.delete(id);
+            for (const annotation of open) {
+                const label = document.createElement("label"), input = document.createElement("input"), body = annotation.bodyNodeId ? session.getNode(annotation.bodyNodeId)?.text : annotation.instruction;
+                input.type = "checkbox";
+                input.checked = checked.has(annotation.annotationId);
+                label.append(input, body ?? "批注");
+                choices.append(label);
+                input.addEventListener("change", () => { if (input.checked)
+                    checked.add(annotation.annotationId);
+                else
+                    checked.delete(annotation.annotationId); buttons(); }, { signal: choiceControls.signal });
+            }
         }
         buttons();
     };

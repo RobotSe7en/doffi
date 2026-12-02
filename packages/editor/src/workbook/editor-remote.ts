@@ -22,16 +22,16 @@ import { selectedWorkbookSort } from "./selected-sort.js";
 import { WorkbookClipboard } from "./clipboard.js";
 import { WorkbookSystemClipboard } from "./system-clipboard.js";
 import type { WorkbookRangeCopyOptions } from "./copy-range.js";
-import { createWorkbookDrawingControls } from "./drawing-controls.js";
-import { createWorkbookCommentControls } from "./comment-controls.js";
-import { createWorkbookNameControls } from "./names-controls.js";
-import { createWorkbookWorksheetControls } from "./worksheet-controls.js";
-import { createWorkbookHyperlinkControls } from "./hyperlink-controls.js";
-import { createWorkbookTableStyleControls } from "./table-style-controls.js";
-import { createWorkbookTableControls } from "./table-controls.js";
-import { createWorkbookFilterControls } from "./filter-controls.js";
-import { createWorkbookRulesControls } from "./rules-controls.js";
 import type { WorkbookControlsHost } from "./controls-host.js";
+import {
+  buildWorkbookFindQuery,
+  createWorkbookAuxiliaryPanels,
+  createWorkbookValidationContext,
+  formatWorkbookErrorMessage,
+  formatWorkbookRangeAddress,
+  readWorkbookFormatState,
+} from "./editor-shared.js";
+import type { WorkbookAuxiliaryPanelGroup } from "./editor-shared.js";
 
 export interface WorkbookRemoteEditorView extends Omit<WorkbookEditorView, "applyInput" | "perform" | "cancelInput" | "inputState"> {
   inputState(): WorkbookRemoteInputState;
@@ -72,17 +72,9 @@ export function mountWorkbookRemoteEditor(container: HTMLElement, client: Workbo
   let refreshRevision: number | undefined;
   let reportedPending: boolean | undefined;
   let commandApplying = false;
-  let drawingControls: ReturnType<typeof createWorkbookDrawingControls> | undefined;
-  let commentControls: ReturnType<typeof createWorkbookCommentControls> | undefined;
-  let nameControls: ReturnType<typeof createWorkbookNameControls> | undefined;
-  let worksheetControls: ReturnType<typeof createWorkbookWorksheetControls> | undefined;
-  let hyperlinkControls: ReturnType<typeof createWorkbookHyperlinkControls> | undefined;
-  let tableControls: ReturnType<typeof createWorkbookTableControls> | undefined;
-  let tableStyleControls: ReturnType<typeof createWorkbookTableStyleControls> | undefined;
-  let filterControls: ReturnType<typeof createWorkbookFilterControls> | undefined;
-  let rulesControls: ReturnType<typeof createWorkbookRulesControls> | undefined;
+  let auxiliaryPanels: WorkbookAuxiliaryPanelGroup | undefined;
   let found: { key: string; result: WorkbookFindResult; index: number; view?: WorkbookReadConnection } | undefined;
-  let findSelectionScope: WorkbookFindQuery["scope"];
+  const findSelectionScope: { current: WorkbookFindQuery["scope"] } = { current: undefined };
   let preview: WorkbookPreview | undefined, source: WorkbookReadConnection | undefined, binding: WorkbookAsyncTextBinding;
   const buttons: { button: HTMLButtonElement; available(): boolean }[] = [];
   const input = createWorkbookRemoteInputController(client, { onChange: controls });
@@ -91,43 +83,36 @@ export function mountWorkbookRemoteEditor(container: HTMLElement, client: Workbo
     const anchor = selected.anchor;
     if (anchor.kind !== "cells" || anchor.ranges.length !== 1 || selected.baseRevision !== client.state().revision) throw new DocumentError("RevisionConflict", "Clipboard selection belongs to a previous source.");
     return client.readClipboard(anchor.sheetId, { from: { ...anchor.ranges[0]!.from }, to: { ...anchor.ranges[0]!.to } }, { signal, ...(source ? { view: source } : {}), ...(config.locale === undefined ? {} : { calculationContext: { locale: config.locale } }) });
-  });
+  }, 80);
   const searchFields = [ui.find, ui.replacement, ui.findField, ui.findScope, ui.matchCase, ui.entireCell, ui.replacementMode];
   function check(): void { if (disposed) throw new DocumentError("InvalidOperation", "This workbook editor has been disposed."); }
   function report(error: unknown): void {
     if (disposed) return; const problem = error instanceof Error ? error : new Error("工作簿编辑失败。");
     if (problem instanceof DocumentError && problem.code === "OperationCancelled" && input.state().dirty) { ui.status.textContent = "输入已更新，请确认当前草稿。"; return; }
-    ui.error.textContent = problem instanceof DocumentError && problem.code === "RevisionConflict" ? "文档已变化。当前输入已保留，请先复制输入或取消后重新选择。"
-      : problem instanceof DocumentError && problem.details.some(detail => detail.code === "merge-covered-content") ? "合并范围包含其他内容。若确认删除，请使用“合并并清除覆盖内容”。" : problem.message; ui.error.hidden = false;
+    ui.error.textContent = formatWorkbookErrorMessage(problem); ui.error.hidden = false;
     try { config.onError?.(problem); } catch { /* Host reporting does not own source changes. */ }
   }
   function validationContext(draftKey?: string, signal?: AbortSignal) {
-    const expectedDraft = draftKey ?? (config.confirmValidationWarnings ? workbookValidationInputKey(input.state()) : undefined);
-    const { documentId, revision: baseRevision } = client.state();
-    return { documentId, baseRevision, confirm: config.confirmValidationWarnings, assertCurrent() {
-      check(); const current = client.state();
-      if (current.documentId !== documentId || current.revision !== baseRevision) throw new DocumentError("RevisionConflict", "Workbook changed during validation confirmation.");
-      if (signal?.aborted || expectedDraft !== undefined && workbookValidationInputKey(input.state()) !== expectedDraft)
-        throw new DocumentError("OperationCancelled", "Workbook input changed during validation confirmation.");
-    } };
+    return createWorkbookValidationContext({
+      getManifest: () => client.state(),
+      getInputState: () => input.state(),
+      checkActive: check,
+      confirm: config.confirmValidationWarnings,
+      draftKey,
+      signal,
+    });
   }
   function preparation(supplied?: TransactionPrepareOptions): TransactionPrepareOptions {
     const value = supplied ?? config.prepareOptions?.() ?? {};
     return config.locale !== undefined && value.calculationContext?.locale === undefined ? { ...value, calculationContext: { ...value.calculationContext, locale: config.locale } } : value;
   }
   function pendingInput(): boolean { return binding?.hasPendingInput() ?? false; }
-  function pendingForms(): boolean { return [drawingControls, commentControls, nameControls, worksheetControls, hyperlinkControls, tableControls, tableStyleControls, filterControls, rulesControls].some(controls => controls?.hasPendingInput()); }
+  function pendingForms(): boolean { return auxiliaryPanels?.hasPendingInput() ?? false; }
   let textEditing = false, pendingInteractions = 0;
   let lastFormatState = "";
   function formatState(): TextFormatState {
-    const state = input.state(), selected = state.selection, enabled = !pendingInteractions && !textEditing && !refreshing && !commandAbort && !state.selecting && !state.applying && !state.dirty && !state.composing && !!source;
-    if (!selected || selected.anchor.kind !== "cells") return { enabled: false };
-    let style: Readonly<Record<string, string>> | undefined; try { style = preview?.cellTextStyle(selected.anchor.ranges[0]!.from); } catch { /* A replacement has no accepted style yet. */ }
-    if (!style) return { enabled };
-    const size = parseFloat(style["font-size"] ?? "") * .75;
-    return { enabled, bold: style["font-weight"] === "bold" || Number(style["font-weight"]) >= 600, italic: style["font-style"] === "italic", underline: !["", "none"].includes(style["--office-font-underline"] ?? "") || (style["text-decoration-line"] ?? "").includes("underline"),
-      ...(style["--office-number-format-code"] ? { numberFormatCode: style["--office-number-format-code"] } : { numberFormatBuiltinId: Number(style["--office-number-format-builtin"] || 0) }),
-      ...(Number.isFinite(size) ? { fontSize: Math.round(size * 100) / 100 } : {}), numberPreview: style["--office-cell-preview"] ?? "", fontFamily: style["--office-font-east-asia"] || style["font-family"] || "", color: style["color"] ?? "", alignment: style["--office-cell-horizontal"] || style["text-align"] || "" };
+    const state = input.state(), enabled = !pendingInteractions && !textEditing && !refreshing && !commandAbort && !state.selecting && !state.applying && !state.dirty && !state.composing && !!source;
+    return readWorkbookFormatState(preview, state.selection, enabled);
   }
   function notifyFormat(): void {
     if (disposed || !config.onFormatStateChange) return;
@@ -145,23 +130,14 @@ export function mountWorkbookRemoteEditor(container: HTMLElement, client: Workbo
     ui.clipboardMode.disabled ||= clipboard.kind === "cut"; ui.clipboardSkipBlanks.disabled ||= clipboard.kind === "cut"; ui.clipboardOverwrite.disabled ||= clipboard.kind !== "cut";
     for (const field of ui.format.fields) field.disabled = busy;
     for (const { button, available } of buttons) button.disabled = !available();
-    drawingControls?.refresh();
-    commentControls?.refresh();
-    nameControls?.refresh();
-    worksheetControls?.refresh();
-    hyperlinkControls?.refresh();
-    tableControls?.refresh();
-    tableStyleControls?.refresh();
-    filterControls?.refresh();
-    rulesControls?.refresh();
+    auxiliaryPanels?.refresh();
     commandRegistry.notify();
     notifyFormat();
     const pending = pendingInput() || state.applying || !!commandAbort || pendingForms();
     if (reportedPending !== pending) { reportedPending = pending; try { config.onPendingChange?.(pending); } catch { /* Host owns navigation decisions. */ } }
   }
   function address(range: DeepReadonly<WorkbookRange>): string {
-    const cell = (point: WorkbookRange["from"]): string => { let column = point.column + 1, name = ""; while (column) { column--; name = String.fromCharCode(65 + column % 26) + name; column = Math.floor(column / 26); } return name + (point.row + 1); };
-    return cell(range.from) + (range.from.row === range.to.row && range.from.column === range.to.column ? "" : ":" + cell(range.to));
+    return formatWorkbookRangeAddress(range);
   }
   function notify(): void { try { config.onSelectionChange?.(input.state().selection); } catch { /* Host callback. */ } }
   function runInteraction<T>(action: () => Promise<T>): Promise<T> {
@@ -195,7 +171,7 @@ export function mountWorkbookRemoteEditor(container: HTMLElement, client: Workbo
   }
   async function choose(sheetId: string, range: DeepReadonly<WorkbookRange>, focus = false, retainFind = false, revision = client.state().revision): Promise<DocumentSelection> {
     check(); if (pendingInput() || input.state().applying || commandAbort && !retainFind) throw new DocumentError("InvalidOperation", "请先确认或取消当前输入或操作。");
-    if (!retainFind) { found = undefined; findSelectionScope = undefined; }
+    if (!retainFind) { found = undefined; findSelectionScope.current = undefined; }
     await sourceSettled();
     const current = (): void => { if (client.state().revision !== revision || preview!.layout().revision !== revision) throw new DocumentError("RevisionConflict", "Workbook source changed while selecting."); };
     current(); choosing++;
@@ -207,7 +183,7 @@ export function mountWorkbookRemoteEditor(container: HTMLElement, client: Workbo
   }
   function sourceSelection(selected: DocumentSelection | undefined): void {
     if (disposed || choosing) return;
-    found = undefined; findSelectionScope = undefined;
+    found = undefined; findSelectionScope.current = undefined;
     void runInteraction(async () => {
       if (input.state().composing || input.state().applying || commandAbort) { await restoreVisual(); return; }
       if (pendingInput() && !await binding.apply()) { await restoreVisual(); return; }
@@ -392,11 +368,7 @@ export function mountWorkbookRemoteEditor(container: HTMLElement, client: Workbo
     await sourceSettled(); binding.focus(false); if (ui.input.value === selection.text) ui.input.setSelectionRange(selection.from, selection.to);
   }
   function findQuery(): WorkbookFindQuery {
-    const anchor = input.state().selection?.anchor, scope = ui.findScope.value, sheetId = preview!.layout().sheetId;
-    if (scope === "selection" && anchor?.kind !== "cells") throw new DocumentError("InvalidOperation", "请先选择查找区域。");
-    if (scope === "selection") findSelectionScope ??= anchor?.kind === "cells" ? anchor.ranges.map(range => ({ sheetId: anchor.sheetId, range })) : [];
-    return { text: ui.find.value, field: ui.findField.value as NonNullable<WorkbookFindQuery["field"]>, matchCase: ui.matchCase.checked, entireCell: ui.entireCell.checked,
-      ...(scope === "workbook" ? {} : { scope: scope === "selection" ? findSelectionScope! : [{ sheetId, range: { from: { row: 0, column: 0 }, to: { row: 1_048_575, column: 16383 } } }] }) };
+    return buildWorkbookFindQuery(ui, input.state().selection, preview!.layout().sheetId, findSelectionScope);
   }
   function currentFind(query: WorkbookFindQuery): typeof found {
     const state = client.state(); return found?.key === JSON.stringify(query) && found.result.documentId === state.documentId && found.result.baseRevision === state.revision
@@ -422,7 +394,7 @@ export function mountWorkbookRemoteEditor(container: HTMLElement, client: Workbo
         if (replace === "one" && (!previous || previous.index < 0)) throw new DocumentError("InvalidOperation", "请先查找一个当前匹配项。");
         const state = client.state(), receipt = await applyPrepared({ kind: "replace", documentId: state.documentId, revision: state.revision, query, replacement: ui.replacement.value,
           valueMode: ui.replacementMode.value as WorkbookReplaceOptions["valueMode"], ...(replace === "one" ? { only: { documentId: previous!.result.documentId, baseRevision: previous!.result.baseRevision, match: previous!.result.matches[previous!.index]! } } : {}) }, abort);
-        found = undefined; await sourceSettled(); if (ui.findScope.value === "selection" && client.state().revision === receipt.revision) findSelectionScope = query.scope;
+        found = undefined; await sourceSettled(); if (ui.findScope.value === "selection" && client.state().revision === receipt.revision) findSelectionScope.current = query.scope;
         if (!disposed) ui.status.textContent = receipt.changed ? "替换已应用。" : "没有需要替换的内容。";
       } else {
         let result = previous?.result;
@@ -478,15 +450,7 @@ export function mountWorkbookRemoteEditor(container: HTMLElement, client: Workbo
     idle, run: queueInteraction, perform: async (operations, options, expected = source?.cells.snapshot.manifest) => {
       const current = client.state(); if (!expected || current.documentId !== expected.documentId || current.revision !== expected.revision) throw new DocumentError("RevisionConflict", "辅助表单属于旧修订。");
       const receipt = await perform(operations, options); await sourceSettled(); return receipt; } };
-  drawingControls = createWorkbookDrawingControls(ui.element.ownerDocument, ui.preview.parentNode!, auxiliaryHost);
-  commentControls = createWorkbookCommentControls(ui.element.ownerDocument, ui.preview.parentNode!, auxiliaryHost);
-  nameControls = createWorkbookNameControls(ui.element.ownerDocument, ui.preview.parentNode!, auxiliaryHost);
-  worksheetControls = createWorkbookWorksheetControls(ui.element.ownerDocument, ui.preview.parentNode!, auxiliaryHost);
-  hyperlinkControls = createWorkbookHyperlinkControls(ui.element.ownerDocument, ui.preview.parentNode!, auxiliaryHost);
-  tableControls = createWorkbookTableControls(ui.element.ownerDocument, ui.preview.parentNode!, auxiliaryHost);
-  tableStyleControls = createWorkbookTableStyleControls(ui.element.ownerDocument, ui.preview.parentNode!, auxiliaryHost);
-  filterControls = createWorkbookFilterControls(ui.element.ownerDocument, ui.preview.parentNode!, auxiliaryHost);
-  rulesControls = createWorkbookRulesControls(ui.element.ownerDocument, ui.preview.parentNode!, auxiliaryHost);
+  auxiliaryPanels = createWorkbookAuxiliaryPanels(ui.element.ownerDocument, ui.preview.parentNode!, auxiliaryHost);
   function button(label: string, action: () => unknown, available: () => boolean, parent: HTMLElement = ui.tools): HTMLButtonElement {
     const element = ui.element.ownerDocument.createElement("button"); element.type = "button"; element.textContent = label;
     element.addEventListener("click", () => { try { const result = action(); if (result instanceof Promise) void result.catch(report); } catch (error) { report(error); } }, { signal: events.signal }); parent.append(element); buttons.push({ button: element, available });
@@ -527,12 +491,13 @@ export function mountWorkbookRemoteEditor(container: HTMLElement, client: Workbo
     enabled: () => idle() && input.state().selection?.anchor.kind === "cells",
     run: operations => runInteraction(async () => { await perform(operations); await sourceSettled(); binding.focus(); }),
   });
-  const panels = { formatCells: ui.format.element, drawings: drawingControls.element, comments: commentControls.element, names: nameControls.element, worksheets: worksheetControls.element, hyperlinks: hyperlinkControls.element, tables: tableControls.element, tableStyles: tableStyleControls.element, filters: filterControls.element, rules: rulesControls.element };
-  for (const [id, panel] of Object.entries(panels)) commandRegistry.register(id, panel.querySelector("summary")?.textContent ?? id, () => { if (id === "formatCells") { ui.format.open(formatState()); return; } panel.dataset.officePanel = id; panel.open = true; panel.scrollIntoView({ block: "nearest" }); panel.querySelector<HTMLElement>("input:not(:disabled),select:not(:disabled),textarea:not(:disabled)")?.focus(); }, () => !!source && !commandAbort);
-  for (const id of ["find", "replace"]) commandRegistry.register(id, id === "find" ? "查找" : "替换", () => { ui.element.style.setProperty("--doffi-workbook-search", "flex"); ui.find.focus(); ui.find.select(); }, () => !ui.find.disabled);
-  for (const field of [ui.find, ui.findField, ui.findScope, ui.matchCase, ui.entireCell]) for (const type of ["input", "change"]) field.addEventListener(type, () => { found = undefined; findSelectionScope = undefined; controls(); }, { signal: events.signal });
+  auxiliaryPanels.registerCommands(commandRegistry, ui, formatState, () => !!source && !commandAbort);
+  for (const field of [ui.find, ui.findField, ui.findScope, ui.matchCase, ui.entireCell]) for (const type of ["input", "change"]) field.addEventListener(type, () => { found = undefined; findSelectionScope.current = undefined; controls(); }, { signal: events.signal });
   ui.find.addEventListener("keydown", event => { if (event.key === "Enter") { event.preventDefault(); void runInteraction(() => search()); } }, { signal: events.signal });
-  ui.element.addEventListener("keydown", event => { if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.isComposing && ["f", "h"].includes(event.key.toLowerCase())) { event.preventDefault(); if (!commandAbort) { ui.find.focus(); ui.find.select(); } } }, { signal: events.signal });
+  ui.element.addEventListener("keydown", event => {
+    if (event.ctrlKey || event.metaKey) systemClipboard.flush();
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.isComposing && ["f", "h"].includes(event.key.toLowerCase())) { event.preventDefault(); if (!commandAbort) { ui.find.focus(); ui.find.select(); } }
+  }, { signal: events.signal, capture: true });
   ui.mode.addEventListener("change", () => { try { input.setMode(ui.mode.value as WorkbookTextInputMode); binding.refresh(); controls(); } catch (error) { report(error); } }, { signal: events.signal });
   ui.acceptInput.addEventListener("click", () => { void runInteraction(async () => { await binding.apply(); }); }, { signal: events.signal });
   ui.discardInput.addEventListener("click", () => { void runInteraction(async () => { await cancelInput(); }); }, { signal: events.signal });
@@ -545,7 +510,7 @@ export function mountWorkbookRemoteEditor(container: HTMLElement, client: Workbo
     });
   }, { signal: events.signal });
   for (const type of ["input", "keydown", "keyup", "select", "mouseup", "compositionstart", "compositionend"]) ui.input.addEventListener(type, controls, { signal: events.signal });
-  const unsubscribe = client.subscribe(() => { if (!disposed) { found = undefined; findSelectionScope = undefined; void scheduleRefresh(); } }); controls(); void scheduleRefresh();
+  const unsubscribe = client.subscribe(() => { if (!disposed) { found = undefined; findSelectionScope.current = undefined; void scheduleRefresh(); } }); controls(); void scheduleRefresh();
   const ready = sourceSettled().then(() => systemClipboard.settled()); void ready.catch(() => {});
   async function settled(): Promise<WorkbookRenderReport> {
     for (;;) {

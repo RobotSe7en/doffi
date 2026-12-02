@@ -1,20 +1,33 @@
 import type { DocumentReadLimits } from "../runtime.js";
-import { setInlineStyle } from "./css.js";
+import { setInlineStyle, setInlineStyles } from "./css.js";
 import { ident, parse, walk } from "css-tree";
 import type { CssNode } from "css-tree";
 import { DocumentError } from "../errors.js";
 
-export function drawingStyleVariable(value: CssNode): { name: string; fallback: boolean } | undefined {
-  if (value.type !== "Value" || value.children.size !== 1) return;
-  const call = value.children.first;
+export function drawingStyleVariable(
+  value: { readonly type: string },
+): { name: string; fallback: boolean } | undefined {
+  const node = value as CssNode;
+  if (node.type !== "Value" || node.children.size !== 1) return;
+  const call = node.children.first;
   if (call?.type !== "Function" || ident.decode(call.name).toLowerCase() !== "var" || call.children.first?.type !== "Identifier") return;
-  return { name: ident.decode(call.children.first.name), fallback: call.children.toArray().some(node => node.type === "Operator" && node.value === ",") };
+  return { name: ident.decode(call.children.first.name), fallback: call.children.toArray().some(item => item.type === "Operator" && item.value === ",") };
 }
+
+const DIRECT_DRAWING_FIELDS: readonly (readonly [string, string])[] = [
+  ["source", "direct"],
+  ["color-transforms", "none"],
+  ["alpha", "1"],
+  ["lum-mod", "1"],
+  ["lum-off", "0"],
+  ["tint", "0"],
+  ["shade", "1"],
+];
 
 /** Direct drawing colors replace native theme transforms. The existing
  * declarations remain the sole appearance source for both PPT and workbooks. */
 export function setDrawingInlineStyle(source: string, property: string, value: string, limits: DocumentReadLimits): string {
-  let style = setInlineStyle(source, property, value, limits);
+  const style = setInlineStyle(source, property, value, limits);
   const name = property.startsWith("--") ? property : property.toLowerCase(), prefix = name === "color" ? "--office-text" : name === "background-color" ? "--office-fill"
     : /^--office-[a-z0-9-]+-color$/.test(property) ? property.slice(0, -6) : undefined;
   const references = new Set<string>(); let variable: ReturnType<typeof drawingStyleVariable>;
@@ -32,11 +45,19 @@ export function setDrawingInlineStyle(source: string, property: string, value: s
     if (variable?.name !== target) throw new DocumentError("UnsupportedFeature", "A native style self-reference requires a direct variable expression.");
     return true;
   };
+  const extra: [string, string][] = [];
   if (prefix) {
-    if (!retain(prefix + "-color")) style = setInlineStyle(style, prefix + "-color", value, limits);
-    for (const [name, value] of Object.entries({ source: "direct", "color-transforms": "none", alpha: "1", "lum-mod": "1", "lum-off": "0", tint: "0", shade: "1" })) style = setInlineStyle(style, prefix + "-" + name, value, limits);
-    if (name === "background-color") style = setInlineStyle(style, "--office-fill-kind", "solid", limits);
+    if (!retain(prefix + "-color")) extra.push([prefix + "-color", value]);
+    for (let i = 0; i < DIRECT_DRAWING_FIELDS.length; i++) {
+      const [field, fieldVal] = DIRECT_DRAWING_FIELDS[i]!;
+      extra.push([prefix + "-" + field, fieldVal]);
+    }
+    if (name === "background-color") extra.push(["--office-fill-kind", "solid"]);
   }
-  if (name === "font-family") for (const role of ["ascii", "h-ansi", "east-asia", "complex-script"]) if (!retain("--office-font-" + role)) style = setInlineStyle(style, "--office-font-" + role, value, limits);
-  return style;
+  if (name === "font-family") {
+    for (const role of ["ascii", "h-ansi", "east-asia", "complex-script"]) {
+      if (!retain("--office-font-" + role)) extra.push(["--office-font-" + role, value]);
+    }
+  }
+  return extra.length ? setInlineStyles(style, extra, limits) : style;
 }

@@ -35,8 +35,11 @@ import {
   unsupported,
 } from "./xml.js";
 import type { XmlNode } from "./xml.js";
+import { declarations, escapeHtml, pt } from "./html-utils.js";
+import type { Css } from "./html-utils.js";
 
-export type Css = Record<string, string>;
+export { declarations, escapeHtml, pt };
+export type { Css };
 type TabStops = WordMetadata["tabs"][number]["stops"];
 /** Tab declarations amend the inherited set by position, including removals. */
 export function mergeTabs(inherited: TabStops = [], properties?: XmlNode): TabStops {
@@ -63,38 +66,208 @@ export function mergeTabs(inherited: TabStops = [], properties?: XmlNode): TabSt
   return [...stops.values()].sort((left, right) => left.position - right.position);
 }
 export function nonInheritedRun(css: Css): Css {
-  return Object.fromEntries(
-    Object.entries(css).filter(
-      ([name]) => name === "background-color" || name.startsWith("text-decoration"),
-    ),
-  );
+  const out: Css = {};
+  for (const name in css) {
+    if (name === "background-color" || name.startsWith("text-decoration")) {
+      out[name] = css[name]!;
+    }
+  }
+  return out;
 }
 export function inheritedRun(css: Css): Css {
-  return Object.fromEntries(
-    Object.entries(css).filter(
-      ([name]) => name !== "background-color" && !name.startsWith("text-decoration"),
-    ),
-  );
-}
-export function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/\r/g, "&#13;");
-}
-export function declarations(css: Css): string {
-  return Object.entries(css)
-    .map(([name, value]) => name + ":" + value)
-    .join(";");
-}
-export function pt(value: number): string {
-  return String(Math.round(value * 10000) / 10000) + "pt";
+  const out: Css = {};
+  for (const name in css) {
+    if (name !== "background-color" && !name.startsWith("text-decoration")) {
+      out[name] = css[name]!;
+    }
+  }
+  return out;
 }
 const val = (node: XmlNode | undefined): string | undefined => attr(node, "val");
 const quoteFont = (name: string): string =>
   '"' + name.replace(/["\\]/g, "\\$&").replace(/[\u0000-\u001f]/g, "") + '"';
+
+const bidiScriptCache = new Map<string, string>();
+function resolveBidiScript(language: string): string {
+  const cached = bidiScriptCache.get(language);
+  if (cached !== undefined) return cached;
+  let script: string;
+  try {
+    script = new Intl.Locale(language).maximize().script ?? "Arab";
+  } catch {
+    script = "Arab";
+  }
+  if (bidiScriptCache.size >= 512) bidiScriptCache.clear();
+  bidiScriptCache.set(language, script);
+  return script;
+}
+
+const allowedRunBase: readonly string[] = [
+  "rStyle",
+  "rFonts",
+  "b",
+  "bCs",
+  "i",
+  "iCs",
+  "caps",
+  "smallCaps",
+  "strike",
+  "dstrike",
+  "outline",
+  "shadow",
+  "emboss",
+  "imprint",
+  "noProof",
+  "snapToGrid",
+  "vanish",
+  "webHidden",
+  "color",
+  "spacing",
+  "w",
+  "kern",
+  "position",
+  "sz",
+  "szCs",
+  "highlight",
+  "u",
+  "effect",
+  "fitText",
+  "bdr",
+  "shd",
+  "vertAlign",
+  "rtl",
+  "cs",
+  "em",
+  "lang",
+  "eastAsianLayout",
+  "specVanish",
+  "oMath",
+];
+const allowedRunWithRevision: readonly string[] = [...allowedRunBase, "rPrChange"];
+const allowedRunWithParagraphMark: readonly string[] = [...allowedRunBase, "ins", "del", "moveFrom", "moveTo"];
+const allowedRunWithBoth: readonly string[] = [...allowedRunWithRevision, "ins", "del", "moveFrom", "moveTo"];
+const allowedRunW14Extra: readonly { readonly uri: string; readonly names: readonly string[] }[] = [
+  {
+    uri: W14,
+    names: [
+      "glow",
+      "shadow",
+      "reflection",
+      "textOutline",
+      "textFill",
+      "scene3d",
+      "props3d",
+      "ligatures",
+      "numForm",
+      "numSpacing",
+      "stylisticSets",
+      "cntxtAlts",
+    ],
+  },
+];
+const allowedParagraphNames: readonly string[] = [
+  "pStyle",
+  "keepNext",
+  "keepLines",
+  "pageBreakBefore",
+  "framePr",
+  "widowControl",
+  "numPr",
+  "suppressLineNumbers",
+  "pBdr",
+  "shd",
+  "tabs",
+  "suppressAutoHyphens",
+  "kinsoku",
+  "wordWrap",
+  "overflowPunct",
+  "topLinePunct",
+  "autoSpaceDE",
+  "autoSpaceDN",
+  "bidi",
+  "adjustRightInd",
+  "snapToGrid",
+  "spacing",
+  "ind",
+  "contextualSpacing",
+  "mirrorIndents",
+  "suppressOverlap",
+  "jc",
+  "textDirection",
+  "textAlignment",
+  "textboxTightWrap",
+  "outlineLvl",
+  "divId",
+  "cnfStyle",
+  "rPr",
+  "sectPr",
+  "pPrChange",
+];
+const runHighlightColors: Readonly<Record<string, string>> = {
+  yellow: "#ffff00",
+  green: "#00ff00",
+  cyan: "#00ffff",
+  magenta: "#ff00ff",
+  blue: "#0000ff",
+  red: "#ff0000",
+  darkBlue: "#000080",
+  darkCyan: "#008080",
+  darkGreen: "#008000",
+  darkMagenta: "#800080",
+  darkRed: "#800000",
+  darkYellow: "#808000",
+  darkGray: "#808080",
+  lightGray: "#c0c0c0",
+  black: "#000000",
+  white: "#ffffff",
+};
+const runBorderStyleMap: Readonly<Record<string, string>> = {
+  none: "none",
+  nil: "none",
+  single: "solid",
+  double: "double",
+  dotted: "dotted",
+  dashed: "dashed",
+  dashSmallGap: "dashed",
+  thick: "solid",
+};
+const paragraphAlignValues: Readonly<Record<string, string>> = {
+  left: "left",
+  start: "start",
+  right: "right",
+  end: "end",
+  center: "center",
+  both: "justify",
+  distribute: "justify",
+};
+const runFontRoles = [
+  ["ascii", "asciiTheme"],
+  ["hAnsi", "hAnsiTheme"],
+  ["eastAsia", "eastAsiaTheme"],
+  ["cs", "cstheme"],
+] as const;
+const runToggleTriples = [
+  ["b", "font-weight", "bold", "normal"],
+  ["i", "font-style", "italic", "normal"],
+  ["caps", "text-transform", "uppercase", "none"],
+  ["smallCaps", "font-variant", "small-caps", "normal"],
+] as const;
+const paragraphFlagPairs = [
+  ["contextualSpacing", "--word-contextual-spacing"],
+  ["kinsoku", "--word-kinsoku"],
+  ["wordWrap", "--word-word-wrap"],
+  ["overflowPunct", "--word-overflow-punctuation"],
+  ["topLinePunct", "--word-top-line-punctuation"],
+  ["autoSpaceDE", "--word-auto-space-de"],
+  ["autoSpaceDN", "--word-auto-space-dn"],
+] as const;
+const unsupportedParagraphLayoutNames = [
+  "adjustRightInd",
+  "mirrorIndents",
+  "suppressOverlap",
+  "textAlignment",
+  "textboxTightWrap",
+] as const;
 export interface StyleValues {
   runClasses?: string[];
   p: Css;
@@ -135,6 +308,8 @@ export class DocxStyles {
   readonly css: string[] = [];
   private readonly independentRules = new Map<string, string[]>();
   readonly styles: WordMetadata["styles"] = [];
+  private readonly stylesById = new Map<string, WordMetadata["styles"][number]>();
+  private readonly runStyleChains = new Map<string, readonly XmlNode[]>();
   readonly numbering: WordMetadata["numbering"] = [];
   readonly defaults: StyleValues;
   readonly defaultParagraph: string | undefined;
@@ -274,6 +449,7 @@ export class DocxStyles {
         conditions,
       });
       const metadata = this.styles[this.styles.length - 1]!;
+      this.stylesById.set(id, metadata);
       for (const key of ["name", "aliases"] as const) {
         const value = val(child(style, key));
         if (value !== undefined) metadata[key] = value;
@@ -382,16 +558,19 @@ export class DocxStyles {
       const fallback = (values: Css, inherited: Css): Css => Object.fromEntries(
         Object.entries(values).filter(([key]) => inherited[key] === undefined),
       );
-      style.paragraphProperties = Object.keys(this.paragraph(child(definition, "pPr")));
+      const pPr = child(definition, "pPr");
+      const rPr = child(definition, "rPr");
+      const ownP = this.paragraph(pPr);
+      style.paragraphProperties = Object.keys(ownP);
       style.runProperties = Object.keys(
-        this.run(child(definition, "rPr"), parent.r, style.kind !== "table"),
+        this.run(rPr, parent.r, style.kind !== "table"),
       );
       if (style.kind === "table" || style.kind === "paragraph" || style.kind === "character")
         style.components = {
-          p: this.component(style.cssClass + "-p", this.paragraph(child(definition, "pPr"))),
+          p: this.component(style.cssClass + "-p", ownP),
           r: this.component(
             style.cssClass + "-r",
-            this.run(child(definition, "rPr"), {}, style.kind !== "table"),
+            this.run(rPr, {}, style.kind !== "table"),
           ),
           ...(style.kind === "table"
             ? {
@@ -537,148 +716,150 @@ export class DocxStyles {
     paragraphMark = false,
     allowRevision = false,
   ): Css {
-    if (!properties) return {};
+    if (!properties || properties.content.length === 0) return {};
     if (properties.part === this.stylePart) {
-      const change = elements(properties).find((node) => /PrChange$/.test(node.name));
-      if (change)
-        unsupported(change, "Revision properties in a shared style are preserved natively.");
+      const content = properties.content;
+      for (let i = 0; i < content.length; i++) {
+        const node = content[i]!;
+        if (typeof node !== "string" && node.uri === W && node.name.endsWith("PrChange")) {
+          unsupported(node, "Revision properties in a shared style are preserved natively.");
+        }
+      }
     }
-    check(properties, [
-      "rStyle",
-      "rFonts",
-      "b",
-      "bCs",
-      "i",
-      "iCs",
-      "caps",
-      "smallCaps",
-      "strike",
-      "dstrike",
-      "outline",
-      "shadow",
-      "emboss",
-      "imprint",
-      "noProof",
-      "snapToGrid",
-      "vanish",
-      "webHidden",
-      "color",
-      "spacing",
-      "w",
-      "kern",
-      "position",
-      "sz",
-      "szCs",
-      "highlight",
-      "u",
-      "effect",
-      "fitText",
-      "bdr",
-      "shd",
-      "vertAlign",
-      "rtl",
-      "cs",
-      "em",
-      "lang",
-      "eastAsianLayout",
-      "specVanish",
-      "oMath",
-      ...(allowRevision ? ["rPrChange"] : []),
-      ...(paragraphMark ? ["ins", "del", "moveFrom", "moveTo"] : []),
-    ], W, [
-      {
-        uri: W14,
-        names: [
-          "glow",
-          "shadow",
-          "reflection",
-          "textOutline",
-          "textFill",
-          "scene3d",
-          "props3d",
-          "ligatures",
-          "numForm",
-          "numSpacing",
-          "stylisticSets",
-          "cntxtAlts",
-        ],
-      },
-    ]);
+    const allowed = allowRevision
+      ? paragraphMark
+        ? allowedRunWithBoth
+        : allowedRunWithRevision
+      : paragraphMark
+        ? allowedRunWithParagraphMark
+        : allowedRunBase;
+    check(properties, allowed, W, allowedRunW14Extra);
+    const byW = new Map<string, XmlNode>();
+    let byW14: Map<string, XmlNode> | undefined;
+    let duplicateW: Set<string> | undefined;
+    let duplicateW14: Set<string> | undefined;
+    let italicList: XmlNode[] | undefined;
+    const content = properties.content;
+    for (let i = 0, len = content.length; i < len; i++) {
+      const item = content[i]!;
+      if (typeof item === "string") continue;
+      if (item.uri === W) {
+        if (item.name === "i" && paragraphMark && this.compatibleImport) {
+          if (!italicList) italicList = [item];
+          else italicList.push(item);
+        }
+        if (byW.has(item.name)) {
+          if (!duplicateW) duplicateW = new Set();
+          duplicateW.add(item.name);
+        } else {
+          byW.set(item.name, item);
+        }
+      } else if (item.uri === W14) {
+        if (!byW14) byW14 = new Map();
+        if (byW14.has(item.name)) {
+          if (!duplicateW14) duplicateW14 = new Set();
+          duplicateW14.add(item.name);
+        } else {
+          byW14.set(item.name, item);
+        }
+      }
+    }
+    const getW = (name: string): XmlNode | undefined => {
+      if (duplicateW?.has(name)) fail(properties, "An OOXML singleton is repeated.");
+      return byW.get(name);
+    };
+    const getW14 = (name: string): XmlNode | undefined => {
+      if (!byW14) return undefined;
+      if (duplicateW14?.has(name)) fail(properties, "An OOXML singleton is repeated.");
+      return byW14.get(name);
+    };
     const css: Css = {};
-    if (child(properties, "snapToGrid"))
-      css["--word-run-snap-to-grid"] = on(child(properties, "snapToGrid")) ? "1" : "0";
-    for (const role of ["val", "eastAsia", "bidi"]) {
-      const language = attr(child(properties, "lang"), role);
-      if (language !== undefined) css["--word-language-" + role] = JSON.stringify(language);
+    const snapToGrid = getW("snapToGrid");
+    if (snapToGrid) css["--word-run-snap-to-grid"] = on(snapToGrid) ? "1" : "0";
+    const langNode = getW("lang");
+    if (langNode) {
+      for (const role of ["val", "eastAsia", "bidi"] as const) {
+        const language = attr(langNode, role);
+        if (language !== undefined) css["--word-language-" + role] = JSON.stringify(language);
+      }
     }
-    const fonts = child(properties, "rFonts");
+    const fonts = getW("rFonts");
     if (fonts) {
       const hint = attr(fonts, "hint");
       if (hint !== undefined) {
-        if (!["default", "eastAsia", "cs"].includes(hint)) fail(fonts, "Invalid run font hint.");
+        if (hint !== "default" && hint !== "eastAsia" && hint !== "cs")
+          fail(fonts, "Invalid run font hint.");
         css["--word-font-hint"] = hint;
       }
-      for (const [name, themeName] of [
-        ["ascii", "asciiTheme"],
-        ["hAnsi", "hAnsiTheme"],
-        ["eastAsia", "eastAsiaTheme"],
-        ["cs", "cstheme"],
-      ]) {
-        const role = attr(fonts, themeName!);
-        const language = name === "cs" ? attr(child(properties, "lang"), "bidi") ?? this.bidiLocale :
-          attr(child(properties, "lang"), "eastAsia") ??
-          attr(child(properties, "lang"), "val") ??
-          this.locale;
-        let script = /^ja/i.test(language)
-          ? "Jpan"
-          : /^ko/i.test(language)
-            ? "Hang"
-            : /^zh-(?:TW|HK|MO|Hant)/i.test(language)
-              ? "Hant"
-              : "Hans";
-        if (name === "cs") {
-          try { script = new Intl.Locale(language).maximize().script ?? "Arab"; }
-          catch { script = "Arab"; }
+      for (const [name, themeName] of runFontRoles) {
+        const role = attr(fonts, themeName);
+        let face: string | undefined;
+        if (role) {
+          face = this.themeFonts.get(role);
+          if (!face) {
+            const language =
+              name === "cs"
+                ? (attr(langNode, "bidi") ?? this.bidiLocale)
+                : (attr(langNode, "eastAsia") ?? attr(langNode, "val") ?? this.locale);
+            const script =
+              name === "cs"
+                ? resolveBidiScript(language)
+                : /^ja/i.test(language)
+                  ? "Jpan"
+                  : /^ko/i.test(language)
+                    ? "Hang"
+                    : /^zh-(?:TW|HK|MO|Hant)/i.test(language)
+                      ? "Hant"
+                      : "Hans";
+            face =
+              this.themeFonts.get(role + ":" + script) ??
+              (/^(major|minor)Bidi$/.test(role)
+                ? this.themeFonts.get(role.replace("Bidi", "HAnsi"))
+                : undefined);
+          }
+          if (!face) unsupported(fonts, "A theme font cannot be resolved.");
+        } else {
+          face = attr(fonts, name);
         }
-        const face = role
-          ? (this.themeFonts.get(role) ?? this.themeFonts.get(role + ":" + script)
-            ?? (/^(major|minor)Bidi$/.test(role) ? this.themeFonts.get(role.replace("Bidi", "HAnsi")) : undefined))
-          : attr(fonts, name!);
-        if (role && !face) unsupported(fonts, "A theme font cannot be resolved.");
         if (face) {
-          css["--word-font-" + name!] = quoteFont(face);
+          css["--word-font-" + name] = quoteFont(face);
         }
       }
       if (css["--word-font-ascii"] || css["--word-font-hAnsi"])
         css["font-family"] = "var(--word-font-ascii,var(--word-font-hAnsi,inherit))";
     }
-    for (const [name, property, active, inactive] of [
-      ["b", "font-weight", "bold", "normal"],
-      ["i", "font-style", "italic", "normal"],
-      ["caps", "text-transform", "uppercase", "none"],
-      ["smallCaps", "font-variant", "small-caps", "normal"],
-    ]) {
-      const italic = name === "i" && paragraphMark && this.compatibleImport ? elements(properties, "i") : [];
-      // LibreOffice repeats the same disabled italic flag on some table
-      // paragraph marks. Only the redundant, semantically identical case is safe.
-      const redundant = italic.length === 2 && italic.every(item => !item.content.length
-        && [...item.attrs.keys()].every(key => key === W + " val" || key.startsWith("http://www.w3.org/2000/xmlns/ ")) && !on(item));
-      const item = redundant ? italic[0] : child(properties, name!);
+    for (const [name, property, active, inactive] of runToggleTriples) {
+      let item: XmlNode | undefined;
+      if (name === "i" && italicList && italicList.length === 2) {
+        // LibreOffice repeats the same disabled italic flag on some table
+        // paragraph marks. Only the redundant, semantically identical case is safe.
+        const redundant = italicList.every(
+          (entry) =>
+            !entry.content.length &&
+            [...entry.attrs.keys()].every(
+              (key) => key === W + " val" || key.startsWith("http://www.w3.org/2000/xmlns/ "),
+            ) &&
+            !on(entry),
+        );
+        item = redundant ? italicList[0] : getW("i");
+      } else {
+        item = getW(name);
+      }
       if (item) {
         const enabled = on(item);
         if (toggle && !enabled) continue;
-        css[property!] = (toggle && enabled && inherited[property!] === active ? false : enabled)
-          ? active!
-          : inactive!;
+        css[property] = (toggle && enabled && inherited[property] === active ? false : enabled)
+          ? active
+          : inactive;
       }
     }
-    const fitText = child(properties, "fitText");
+    const fitText = getW("fitText");
     if (fitText) {
       const twips = number(val(fitText), fitText);
       if (twips <= 0) fail(fitText, "Fit text width must be positive.");
       css["--word-fit-text"] = pt(twips / 20);
     }
-    const eaLayout = child(properties, "eastAsianLayout");
+    const eaLayout = getW("eastAsianLayout");
     if (eaLayout) {
       const flagOn = (raw: string | undefined): boolean =>
         raw === "1" || raw === "true" || raw === "on";
@@ -692,32 +873,31 @@ export class DocxStyles {
         css["--word-ea-vert"] = flagOn(attr(eaLayout, "vertCompress")) ? "compress" : "1";
       }
     }
-    for (const feature of ["effect", "oMath"]) {
-      const item = child(properties, feature);
-      if (item && (feature === "effect" ? val(item) !== "none" : on(item))) unsupported(item);
+    const effect = getW("effect");
+    if (effect && val(effect) !== "none") unsupported(effect);
+    const oMath = getW("oMath");
+    if (oMath && on(oMath)) unsupported(oMath);
+    for (const feature of ["webHidden", "rtl", "cs", "specVanish"] as const) {
+      const item = getW(feature);
+      if (on(item)) unsupported(item!);
     }
-    for (const feature of ["webHidden", "rtl", "cs", "specVanish"])
-      if (on(child(properties, feature))) unsupported(child(properties, feature)!);
-    const kerning = child(properties, "kern");
+    const kerning = getW("kern");
     if (kerning) css["--word-kerning-threshold"] = pt(number(val(kerning), kerning) / 2);
-    const complexSize = child(properties, "szCs");
+    const complexSize = getW("szCs");
     if (complexSize) css["--word-font-size-cs"] = pt(number(val(complexSize), complexSize) / 2);
-    for (const [name, key] of [
-      ["bCs", "--word-bold-cs"],
-      ["iCs", "--word-italic-cs"],
-    ] as const) {
-      const value = child(properties, name);
-      if (value) css[key] = on(value) ? "1" : "0";
-    }
-    const size = child(properties, "sz");
+    const bCs = getW("bCs");
+    if (bCs) css["--word-bold-cs"] = on(bCs) ? "1" : "0";
+    const iCs = getW("iCs");
+    if (iCs) css["--word-italic-cs"] = on(iCs) ? "1" : "0";
+    const size = getW("sz");
     if (size) {
       const value = number(val(size), size);
       if (value <= 0) fail(size, "Font size must be positive.");
       css["font-size"] = pt(value / 2);
     }
-    const color = child(properties, "color");
+    const color = getW("color");
     if (color) css.color = this.color(color) ?? "#000000";
-    const shade = child(properties, "shd");
+    const shade = getW("shd");
     if (shade && attr(shade, "fill") !== "auto") {
       const fill = this.color(shade, "fill");
       if (fill) {
@@ -725,33 +905,16 @@ export class DocxStyles {
         css["background-color"] = fill;
       }
     }
-    const highlight = val(child(properties, "highlight"));
+    const highlight = val(getW("highlight"));
     if (highlight === "none") css["background-color"] = "var(--word-run-shading,transparent)";
     if (highlight && highlight !== "none") {
-      const colors: Record<string, string> = {
-        yellow: "#ffff00",
-        green: "#00ff00",
-        cyan: "#00ffff",
-        magenta: "#ff00ff",
-        blue: "#0000ff",
-        red: "#ff0000",
-        darkBlue: "#000080",
-        darkCyan: "#008080",
-        darkGreen: "#008000",
-        darkMagenta: "#800080",
-        darkRed: "#800000",
-        darkYellow: "#808000",
-        darkGray: "#808080",
-        lightGray: "#c0c0c0",
-        black: "#000000",
-        white: "#ffffff",
-      };
-      if (!colors[highlight]) unsupported(properties, "An unknown highlight color is used.");
-      css["background-color"] = colors[highlight]!;
+      const mapped = runHighlightColors[highlight];
+      if (!mapped) unsupported(properties, "An unknown highlight color is used.");
+      css["background-color"] = mapped;
     }
-    const underline = child(properties, "u");
-    const strike = child(properties, "strike"),
-      doubleStrike = child(properties, "dstrike");
+    const underline = getW("u");
+    const strike = getW("strike"),
+      doubleStrike = getW("dstrike");
     if (doubleStrike) {
       const enabled = on(doubleStrike);
       if (!toggle || enabled)
@@ -802,15 +965,16 @@ export class DocxStyles {
       if (underline && (attr(underline, "color") || attr(underline, "themeColor")))
         css["text-decoration-color"] = this.color(underline, "color") ?? "currentColor";
     }
-    const align = val(child(properties, "vertAlign"));
+    const align = val(getW("vertAlign"));
     if (align) {
-      if (!["baseline", "superscript", "subscript"].includes(align)) unsupported(properties);
+      if (align !== "baseline" && align !== "superscript" && align !== "subscript")
+        unsupported(properties);
       css["vertical-align"] =
         align === "superscript" ? "super" : align === "subscript" ? "sub" : "baseline";
     }
-    const spacing = child(properties, "spacing");
+    const spacing = getW("spacing");
     if (spacing) css["letter-spacing"] = pt(number(val(spacing), spacing) / 20);
-    const width = child(properties, "w");
+    const width = getW("w");
     if (width) {
       const raw = val(width)?.trim() ?? "",
         scale = Number(raw.replace(/%$/, ""));
@@ -818,40 +982,31 @@ export class DocxStyles {
         fail(width, "A run character scale must be a whole percent between 1 and 600.");
       css["--word-run-native-w"] = String(scale);
     }
-    const position = child(properties, "position");
+    const position = getW("position");
     if (position) {
       const parsed = number(val(position), position);
       if (parsed < -3170 || parsed > 3170)
         fail(position, "A run character position must be between -3170 and 3170 half-points.");
     }
-    const emphasis = child(properties, "em");
+    const emphasis = getW("em");
     if (emphasis) {
       const value = val(emphasis);
       if (!value || !(wordEmphasisValues as readonly string[]).includes(value))
         unsupported(emphasis, "An emphasis mark style is not supported.");
     }
-    const runBorder = child(properties, "bdr");
+    const runBorder = getW("bdr");
     if (runBorder) {
       const style = attr(runBorder, "val") ?? "none";
-      const styles: Record<string, string> = {
-        none: "none",
-        nil: "none",
-        single: "solid",
-        double: "double",
-        dotted: "dotted",
-        dashed: "dashed",
-        dashSmallGap: "dashed",
-        thick: "solid",
-      };
+      const mappedStyle = runBorderStyleMap[style];
       if (
-        !styles[style] ||
+        !mappedStyle ||
         (attr(runBorder, "space") && number(attr(runBorder, "space"), runBorder) !== 0) ||
         (attr(runBorder, "shadow") &&
           !["0", "false", "off"].includes(attr(runBorder, "shadow")!)) ||
         (attr(runBorder, "frame") && !["0", "false", "off"].includes(attr(runBorder, "frame")!))
       )
         unsupported(runBorder, "A character border style is not supported.");
-      if (styles[style] === "none") css["--word-run-border"] = "none";
+      if (mappedStyle === "none") css["--word-run-border"] = "none";
       else {
         const width = number(attr(runBorder, "sz"), runBorder, 4) / 8,
           hasColor =
@@ -859,253 +1014,214 @@ export class DocxStyles {
           borderColor = !hasColor
             ? "currentColor"
             : (this.color(runBorder, "color") ?? "currentColor");
-        css["--word-run-border"] = pt(width) + " " + styles[style] + " " + borderColor;
+        css["--word-run-border"] = pt(width) + " " + mappedStyle + " " + borderColor;
       }
     }
-    const w14Color = (container: XmlNode | undefined): string => {
-      if (!container) return "#4472c4";
-      const srgb = child(container, "srgbClr", W14) ?? child(container, "srgbClr", A);
-      const raw = attr(srgb, "val", W14) ?? attr(srgb, "val", "");
-      if (raw && /^[0-9a-f]{6}$/i.test(raw)) return "#" + raw.toLowerCase();
-      const scheme = child(container, "schemeClr", W14) ?? child(container, "schemeClr", A);
-      const key = attr(scheme, "val", W14) ?? attr(scheme, "val", "");
-      if (key) {
-        const mapped = this.themeColors.get(key) ?? this.themeColors.get(key === "tx1" ? "dk1" : key === "bg1" ? "lt1" : key);
-        if (mapped) return "#" + mapped.toLowerCase();
+    if (byW14) {
+      const w14Color = (container: XmlNode | undefined): string => {
+        if (!container) return "#4472c4";
+        const srgb = child(container, "srgbClr", W14) ?? child(container, "srgbClr", A);
+        const raw = attr(srgb, "val", W14) ?? attr(srgb, "val", "");
+        if (raw && /^[0-9a-f]{6}$/i.test(raw)) return "#" + raw.toLowerCase();
+        const scheme = child(container, "schemeClr", W14) ?? child(container, "schemeClr", A);
+        const key = attr(scheme, "val", W14) ?? attr(scheme, "val", "");
+        if (key) {
+          const mapped = this.themeColors.get(key) ?? this.themeColors.get(key === "tx1" ? "dk1" : key === "bg1" ? "lt1" : key);
+          if (mapped) return "#" + mapped.toLowerCase();
+        }
+        return "#4472c4";
+      };
+      const glow = getW14("glow");
+      if (glow) {
+        const rad = Number(attr(glow, "rad", W14) ?? "63500");
+        if (!Number.isFinite(rad) || rad < 0) fail(glow, "Invalid w14 glow radius.");
+        css["--word-text-glow"] = pt(rad / 12700) + " " + w14Color(glow);
       }
-      return "#4472c4";
-    };
-    const glow = child(properties, "glow", W14);
-    if (glow) {
-      const rad = Number(attr(glow, "rad", W14) ?? "63500");
-      if (!Number.isFinite(rad) || rad < 0) fail(glow, "Invalid w14 glow radius.");
-      css["--word-text-glow"] = pt(rad / 12700) + " " + w14Color(glow);
-    }
-    const textOutline = child(properties, "textOutline", W14);
-    if (textOutline) {
-      const w = Number(attr(textOutline, "w", W14) ?? "9525");
-      if (!Number.isFinite(w) || w < 0) fail(textOutline, "Invalid w14 textOutline width.");
-      const solidFill = child(textOutline, "solidFill", W14);
-      css["--word-text-outline"] = pt(w / 12700) + " " + w14Color(solidFill);
-    }
-    const w14Shadow = child(properties, "shadow", W14);
-    if (w14Shadow) {
-      const blur = Number(attr(w14Shadow, "blurRad", W14) ?? "38100") / 12700;
-      const dist = Number(attr(w14Shadow, "dist", W14) ?? "25400") / 12700;
-      const dir = Math.round(Number(attr(w14Shadow, "dir", W14) ?? "2700000") / 60000);
-      css["--word-text-shadow"] = `${pt(blur)} ${pt(dist)} ${dir} ${w14Color(w14Shadow)}`;
-    }
-    const reflection = child(properties, "reflection", W14);
-    if (reflection) css["--word-text-reflection"] = "1";
-    const textFill = child(properties, "textFill", W14);
-    if (textFill) {
-      const gradFill = child(textFill, "gradFill", W14);
-      const gsLst = child(gradFill, "gsLst", W14);
-      if (gradFill && gsLst) {
-        const stops = elements(gsLst, "gs", W14)
-          .map((gs) => {
-            const pos = Math.max(0, Math.min(100, Math.round(Number(attr(gs, "pos", W14) ?? "0") / 1000)));
-            return `${w14Color(gs)} ${pos}%`;
-          })
-          .filter(Boolean);
-        if (stops.length >= 2) {
-          const lin = child(gradFill, "lin", W14);
-          const ang = lin ? Math.round(Number(attr(lin, "ang", W14) ?? "5400000") / 60000) : 90;
-          css["--word-text-fill-gradient"] = `${ang}deg ${stops.join(" ")}`;
+      const textOutline = getW14("textOutline");
+      if (textOutline) {
+        const w = Number(attr(textOutline, "w", W14) ?? "9525");
+        if (!Number.isFinite(w) || w < 0) fail(textOutline, "Invalid w14 textOutline width.");
+        const solidFill = child(textOutline, "solidFill", W14);
+        css["--word-text-outline"] = pt(w / 12700) + " " + w14Color(solidFill);
+      }
+      const w14Shadow = getW14("shadow");
+      if (w14Shadow) {
+        const blur = Number(attr(w14Shadow, "blurRad", W14) ?? "38100") / 12700;
+        const dist = Number(attr(w14Shadow, "dist", W14) ?? "25400") / 12700;
+        const dir = Math.round(Number(attr(w14Shadow, "dir", W14) ?? "2700000") / 60000);
+        css["--word-text-shadow"] = `${pt(blur)} ${pt(dist)} ${dir} ${w14Color(w14Shadow)}`;
+      }
+      const reflection = getW14("reflection");
+      if (reflection) css["--word-text-reflection"] = "1";
+      const textFill = getW14("textFill");
+      if (textFill) {
+        const gradFill = child(textFill, "gradFill", W14);
+        const gsLst = child(gradFill, "gsLst", W14);
+        if (gradFill && gsLst) {
+          const stops = elements(gsLst, "gs", W14)
+            .map((gs) => {
+              const pos = Math.max(0, Math.min(100, Math.round(Number(attr(gs, "pos", W14) ?? "0") / 1000)));
+              return `${w14Color(gs)} ${pos}%`;
+            })
+            .filter(Boolean);
+          if (stops.length >= 2) {
+            const lin = child(gradFill, "lin", W14);
+            const ang = lin ? Math.round(Number(attr(lin, "ang", W14) ?? "5400000") / 60000) : 90;
+            css["--word-text-fill-gradient"] = `${ang}deg ${stops.join(" ")}`;
+          }
         }
       }
-    }
-    const props3d = child(properties, "props3d", W14);
-    if (props3d) {
-      const bevelT = child(props3d, "bevelT", W14);
-      if (bevelT) {
-        const prst = attr(bevelT, "prst", W14) ?? "circle";
-        const w = Number(attr(bevelT, "w", W14) ?? "38100") / 12700;
-        const h = Number(attr(bevelT, "h", W14) ?? "38100") / 12700;
-        css["--word-text-bevel"] = `${prst} ${pt(w)} ${pt(h)}`;
+      const props3d = getW14("props3d");
+      if (props3d) {
+        const bevelT = child(props3d, "bevelT", W14);
+        if (bevelT) {
+          const prst = attr(bevelT, "prst", W14) ?? "circle";
+          const w = Number(attr(bevelT, "w", W14) ?? "38100") / 12700;
+          const h = Number(attr(bevelT, "h", W14) ?? "38100") / 12700;
+          css["--word-text-bevel"] = `${prst} ${pt(w)} ${pt(h)}`;
+        }
       }
-    }
-    const scene3d = child(properties, "scene3d", W14);
-    if (scene3d) {
-      const camera = child(scene3d, "camera", W14);
-      const prst = attr(camera, "prst", W14);
-      if (prst) css["--word-text-3d"] = prst;
-    }
-    const ligatures = child(properties, "ligatures", W14);
-    if (ligatures) {
-      const value = attr(ligatures, "val", W14);
-      if (!value || !(wordOpenTypeLigatures as readonly string[]).includes(value))
-        unsupported(ligatures, "An OpenType ligature setting is not supported.");
-      css["--word-opentype-ligatures"] = value;
-    }
-    const numSpacing = child(properties, "numSpacing", W14);
-    if (numSpacing) {
-      const value = attr(numSpacing, "val", W14);
-      if (!value || !(wordOpenTypeNumSpacings as readonly string[]).includes(value))
-        unsupported(numSpacing, "An OpenType number spacing setting is not supported.");
-      css["--word-opentype-num-spacing"] = value;
-    }
-    const numForm = child(properties, "numForm", W14);
-    if (numForm) {
-      const value = attr(numForm, "val", W14);
-      if (!value || !(wordOpenTypeNumForms as readonly string[]).includes(value))
-        unsupported(numForm, "An OpenType number form setting is not supported.");
-      css["--word-opentype-num-form"] = value;
-    }
-    const stylisticSets = child(properties, "stylisticSets", W14);
-    if (stylisticSets) {
-      check(stylisticSets, ["styleSet"], W14);
-      const active: number[] = [];
-      for (const item of elements(stylisticSets, "styleSet", W14)) {
-        const id = number(attr(item, "id", W14), item);
-        if (id < 1 || id > 20)
-          fail(item, "An OpenType stylistic set id must be between 1 and 20.");
-        const state = attr(item, "val", W14);
+      const scene3d = getW14("scene3d");
+      if (scene3d) {
+        const camera = child(scene3d, "camera", W14);
+        const prst = attr(camera, "prst", W14);
+        if (prst) css["--word-text-3d"] = prst;
+      }
+      const ligatures = getW14("ligatures");
+      if (ligatures) {
+        const value = attr(ligatures, "val", W14);
+        if (!value || !(wordOpenTypeLigatures as readonly string[]).includes(value))
+          unsupported(ligatures, "An OpenType ligature setting is not supported.");
+        css["--word-opentype-ligatures"] = value;
+      }
+      const numSpacing = getW14("numSpacing");
+      if (numSpacing) {
+        const value = attr(numSpacing, "val", W14);
+        if (!value || !(wordOpenTypeNumSpacings as readonly string[]).includes(value))
+          unsupported(numSpacing, "An OpenType number spacing setting is not supported.");
+        css["--word-opentype-num-spacing"] = value;
+      }
+      const numForm = getW14("numForm");
+      if (numForm) {
+        const value = attr(numForm, "val", W14);
+        if (!value || !(wordOpenTypeNumForms as readonly string[]).includes(value))
+          unsupported(numForm, "An OpenType number form setting is not supported.");
+        css["--word-opentype-num-form"] = value;
+      }
+      const stylisticSets = getW14("stylisticSets");
+      if (stylisticSets) {
+        check(stylisticSets, ["styleSet"], W14);
+        const active: number[] = [];
+        for (const item of elements(stylisticSets, "styleSet", W14)) {
+          const id = number(attr(item, "id", W14), item);
+          if (id < 1 || id > 20)
+            fail(item, "An OpenType stylistic set id must be between 1 and 20.");
+          const state = attr(item, "val", W14);
+          if (state !== undefined && !["on", "off", "1", "0", "true", "false"].includes(state))
+            fail(item, "An OpenType stylistic set value is invalid.");
+          if (state === undefined || ["on", "1", "true"].includes(state)) active.push(id);
+        }
+        const unique = [...new Set(active)].sort((a, b) => a - b);
+        css["--word-opentype-stylistic-set"] = unique.length ? unique.join(",") : "none";
+      }
+      const cntxtAlts = getW14("cntxtAlts");
+      if (cntxtAlts) {
+        const state = attr(cntxtAlts, "val", W14);
         if (state !== undefined && !["on", "off", "1", "0", "true", "false"].includes(state))
-          fail(item, "An OpenType stylistic set value is invalid.");
-        if (state === undefined || ["on", "1", "true"].includes(state)) active.push(id);
+          fail(cntxtAlts, "An OpenType contextual alternates value is invalid.");
+        css["--word-opentype-contextual-alternates"] =
+          state === undefined || ["on", "1", "true"].includes(state) ? "1" : "0";
       }
-      const unique = [...new Set(active)].sort((a, b) => a - b);
-      css["--word-opentype-stylistic-set"] = unique.length ? unique.join(",") : "none";
-    }
-    const cntxtAlts = child(properties, "cntxtAlts", W14);
-    if (cntxtAlts) {
-      const state = attr(cntxtAlts, "val", W14);
-      if (state !== undefined && !["on", "off", "1", "0", "true", "false"].includes(state))
-        fail(cntxtAlts, "An OpenType contextual alternates value is invalid.");
-      css["--word-opentype-contextual-alternates"] =
-        state === undefined || ["on", "1", "true"].includes(state) ? "1" : "0";
     }
     for (const name of passiveWordRunBooleans) {
-      const item = child(properties, name);
+      const item = getW(name);
       if (item) css[passiveWordRunCss(name)] = on(item) ? "1" : "0";
     }
     for (const name of passiveWordRunValues) {
-      const item = child(properties, name);
+      const item = getW(name);
       if (item) css[passiveWordRunCss(name)] = val(item)!;
     }
     return css;
   }
   paragraph(properties: XmlNode | undefined): Css {
-    if (properties?.part === this.stylePart && child(properties, "cnfStyle"))
-      unsupported(
-        child(properties, "cnfStyle")!,
-        "Shared-style conditional cache flags remain native.",
-      );
-    if (!properties) return {};
+    if (!properties || properties.content.length === 0) return {};
     if (properties.part === this.stylePart) {
-      const change = elements(properties).find((node) => /PrChange$/.test(node.name));
-      if (change)
-        unsupported(change, "Revision properties in a shared style are preserved natively.");
+      const cnf = child(properties, "cnfStyle");
+      if (cnf) unsupported(cnf, "Shared-style conditional cache flags remain native.");
+      const content = properties.content;
+      for (let i = 0; i < content.length; i++) {
+        const node = content[i]!;
+        if (typeof node !== "string" && node.uri === W && node.name.endsWith("PrChange")) {
+          unsupported(node, "Revision properties in a shared style are preserved natively.");
+        }
+      }
     }
-    check(properties, [
-      "pStyle",
-      "keepNext",
-      "keepLines",
-      "pageBreakBefore",
-      "framePr",
-      "widowControl",
-      "numPr",
-      "suppressLineNumbers",
-      "pBdr",
-      "shd",
-      "tabs",
-      "suppressAutoHyphens",
-      "kinsoku",
-      "wordWrap",
-      "overflowPunct",
-      "topLinePunct",
-      "autoSpaceDE",
-      "autoSpaceDN",
-      "bidi",
-      "adjustRightInd",
-      "snapToGrid",
-      "spacing",
-      "ind",
-      "contextualSpacing",
-      "mirrorIndents",
-      "suppressOverlap",
-      "jc",
-      "textDirection",
-      "textAlignment",
-      "textboxTightWrap",
-      "outlineLvl",
-      "divId",
-      "cnfStyle",
-      "rPr",
-      "sectPr",
-      "pPrChange",
-    ]);
-    for (const name of [
-      "adjustRightInd",
-      "mirrorIndents",
-      "suppressOverlap",
-      "textAlignment",
-      "textboxTightWrap",
-    ]) {
-      const item = child(properties, name);
+    check(properties, allowedParagraphNames);
+    const byW = new Map<string, XmlNode>();
+    let duplicateW: Set<string> | undefined;
+    const content = properties.content;
+    for (let i = 0, len = content.length; i < len; i++) {
+      const item = content[i]!;
+      if (typeof item === "string" || item.uri !== W) continue;
+      if (byW.has(item.name)) {
+        if (!duplicateW) duplicateW = new Set();
+        duplicateW.add(item.name);
+      } else {
+        byW.set(item.name, item);
+      }
+    }
+    const getW = (name: string): XmlNode | undefined => {
+      if (duplicateW?.has(name)) fail(properties, "An OOXML singleton is repeated.");
+      return byW.get(name);
+    };
+    for (const name of unsupportedParagraphLayoutNames) {
+      const item = getW(name);
       if (item) unsupported(item, "This paragraph layout property is not yet mapped.");
     }
     const css: Css = {};
-    for (const [name, key] of [
-      ["contextualSpacing", "--word-contextual-spacing"],
-      ["kinsoku", "--word-kinsoku"],
-      ["wordWrap", "--word-word-wrap"],
-      ["overflowPunct", "--word-overflow-punctuation"],
-      ["topLinePunct", "--word-top-line-punctuation"],
-      ["autoSpaceDE", "--word-auto-space-de"],
-      ["autoSpaceDN", "--word-auto-space-dn"],
-    ] as const) {
-      const item = child(properties, name);
+    for (const [name, key] of paragraphFlagPairs) {
+      const item = getW(name);
       if (item) css[key] = on(item) ? "1" : "0";
     }
-    if (child(properties, "snapToGrid"))
-      css["--word-paragraph-snap-to-grid"] = on(child(properties, "snapToGrid")) ? "1" : "0";
-    const suppressHyphens = child(properties, "suppressAutoHyphens");
+    const snapToGrid = getW("snapToGrid");
+    if (snapToGrid) css["--word-paragraph-snap-to-grid"] = on(snapToGrid) ? "1" : "0";
+    const suppressHyphens = getW("suppressAutoHyphens");
     if (suppressHyphens) css["--word-suppress-auto-hyphens"] = on(suppressHyphens) ? "1" : "0";
-    const align = val(child(properties, "jc"));
+    const align = val(getW("jc"));
     if (align) {
-      const values: Record<string, string> = {
-        left: "left",
-        start: "start",
-        right: "right",
-        end: "end",
-        center: "center",
-        both: "justify",
-        distribute: "justify",
-      };
-      if (!values[align]) unsupported(properties, "A paragraph alignment is not supported.");
-      css["text-align"] = values[align]!;
+      const mapped = paragraphAlignValues[align];
+      if (!mapped) unsupported(properties, "A paragraph alignment is not supported.");
+      css["text-align"] = mapped;
       css["--word-distributed"] = align === "distribute" ? "1" : "0";
     }
-    const spacing = child(properties, "spacing");
+    const spacing = getW("spacing");
     if (spacing) {
       for (const [name, property] of [
         ["before", "margin-top"],
         ["after", "margin-bottom"],
-      ]) {
-        const value = attr(spacing, name!);
-        if (value !== undefined) css[property!] = pt(number(value, spacing) / 20);
+      ] as const) {
+        const value = attr(spacing, name);
+        if (value !== undefined) css[property] = pt(number(value, spacing) / 20);
       }
       // Keep the rest of w:spacing in the compatible view. Its line rule
       // can independently override an inherited fixed line height.
-      for (const name of ["beforeLines", "afterLines"])
+      for (const name of ["beforeLines", "afterLines"] as const)
         if (attr(spacing, name) !== undefined)
           unsupported(spacing, "Line-based paragraph spacing remains native.", W + " " + name);
-      for (const name of ["beforeAutospacing", "afterAutospacing"])
+      for (const name of ["beforeAutospacing", "afterAutospacing"] as const)
         if (["1", "true", "on"].includes(attr(spacing, name) ?? ""))
           unsupported(spacing, "Automatic paragraph spacing remains native.", W + " " + name);
       const line = attr(spacing, "line");
       if (line) {
         const rule = attr(spacing, "lineRule") ?? "auto";
-        if (!["auto", "exact", "atLeast"].includes(rule))
+        if (rule !== "auto" && rule !== "exact" && rule !== "atLeast")
           fail(spacing, "A line spacing rule is invalid.");
         css["--word-line-rule"] = rule;
         css["line-height"] =
           rule === "auto" ? String(number(line, spacing) / 240) : pt(number(line, spacing) / 20);
       }
     }
-    const indent = child(properties, "ind");
+    const indent = getW("ind");
     if (indent) {
       for (const [name, property] of [
         ["left", "margin-left"],
@@ -1113,9 +1229,9 @@ export class DocxStyles {
         ["start", "margin-left"],
         ["end", "margin-right"],
         ["firstLine", "text-indent"],
-      ]) {
-        const value = attr(indent, name!);
-        if (value !== undefined) css[property!] = pt(number(value, indent) / 20);
+      ] as const) {
+        const value = attr(indent, name);
+        if (value !== undefined) css[property] = pt(number(value, indent) / 20);
       }
       const hanging = attr(indent, "hanging");
       if (hanging !== undefined) css["text-indent"] = pt(-number(hanging, indent) / 20);
@@ -1125,18 +1241,19 @@ export class DocxStyles {
       if (characterIndent)
         unsupported(indent, "Character-unit indentation remains native.", W + " " + characterIndent);
     }
-    if (child(properties, "keepNext"))
-      css["break-after"] = on(child(properties, "keepNext")) ? "avoid" : "auto";
-    if (child(properties, "keepLines"))
-      css["break-inside"] = on(child(properties, "keepLines")) ? "avoid" : "auto";
-    if (child(properties, "pageBreakBefore"))
-      css["break-before"] = on(child(properties, "pageBreakBefore")) ? "page" : "auto";
-    if (child(properties, "widowControl")) {
-      const count = on(child(properties, "widowControl")) ? "2" : "1";
+    const keepNext = getW("keepNext");
+    if (keepNext) css["break-after"] = on(keepNext) ? "avoid" : "auto";
+    const keepLines = getW("keepLines");
+    if (keepLines) css["break-inside"] = on(keepLines) ? "avoid" : "auto";
+    const pageBreakBefore = getW("pageBreakBefore");
+    if (pageBreakBefore) css["break-before"] = on(pageBreakBefore) ? "page" : "auto";
+    const widowControl = getW("widowControl");
+    if (widowControl) {
+      const count = on(widowControl) ? "2" : "1";
       css.widows = count;
       css.orphans = count;
     }
-    const frame = child(properties, "framePr");
+    const frame = getW("framePr");
     if (frame) {
       const dropCap = attr(frame, "dropCap");
       if (dropCap === "drop" || dropCap === "margin") {
@@ -1150,28 +1267,26 @@ export class DocxStyles {
         unsupported(frame, "A paragraph frame is not supported.");
       }
     }
-    for (const name of ["bidi", "textDirection"]) {
-      const item = child(properties, name);
-      if (
-        item &&
-        ((name === "bidi" && on(item)) || (name === "textDirection" && val(item) !== "lrTb"))
-      )
-        unsupported(item, "A paragraph writing direction is not supported.");
-    }
+    const bidi = getW("bidi");
+    if (bidi && on(bidi)) unsupported(bidi, "A paragraph writing direction is not supported.");
+    const textDirection = getW("textDirection");
+    if (textDirection && val(textDirection) !== "lrTb")
+      unsupported(textDirection, "A paragraph writing direction is not supported.");
     for (const name of passiveWordParagraphBooleans) {
-      const item = child(properties, name);
+      const item = getW(name);
       if (item) css[passiveWordParagraphCss(name)] = on(item) ? "1" : "0";
     }
-    if (child(properties, "textDirection")) css[passiveWordParagraphCss("textDirection")] = "lrTb";
-    const div = child(properties, "divId");
+    if (textDirection) css[passiveWordParagraphCss("textDirection")] = "lrTb";
+    const div = getW("divId");
     if (div) {
       const id = number(val(div), div);
       if (!Number.isSafeInteger(id) || id < 0)
         fail(div, "A paragraph div identity must be a nonnegative integer.");
       css[passiveWordParagraphCss("divId")] = String(id);
     }
-    Object.assign(css, this.borders(child(properties, "pBdr")));
-    const shade = child(properties, "shd");
+    const pBdr = getW("pBdr");
+    if (pBdr) Object.assign(css, this.borders(pBdr));
+    const shade = getW("shd");
     if (shade && attr(shade, "fill") !== "auto")
       css["background-color"] = this.color(shade, "fill") ?? "transparent";
     return css;
@@ -1578,24 +1693,31 @@ export class DocxStyles {
   }
   runStyle(id: string | undefined, inherited: Css): Css {
     if (!id) return { ...inherited };
-    const chain: XmlNode[] = [];
-    const seen = new Set<string>();
-    let current: string | undefined = id;
-    while (current) {
-      const definition = this.definitions.get(current);
-      if (!definition)
-        throw new DocumentError("InvalidDocument", "A referenced native style is missing.");
-      if (seen.has(current)) fail(definition, "Style inheritance is cyclic.");
-      seen.add(current);
-      chain.push(definition);
-      current = val(child(definition, "basedOn"));
+    let chain = this.runStyleChains.get(id);
+    if (!chain) {
+      const built: XmlNode[] = [];
+      const seen = new Set<string>();
+      let current: string | undefined = id;
+      while (current) {
+        const definition = this.definitions.get(current);
+        if (!definition)
+          throw new DocumentError("InvalidDocument", "A referenced native style is missing.");
+        if (seen.has(current)) fail(definition, "Style inheritance is cyclic.");
+        seen.add(current);
+        built.push(definition);
+        current = val(child(definition, "basedOn"));
+      }
+      built.reverse();
+      chain = built;
+      this.runStyleChains.set(id, chain);
     }
     let result = { ...inherited };
-    for (const definition of chain.reverse())
-      result = {
-        ...result,
-        ...this.run(child(definition, "rPr"), result, true),
-      };
+    for (let i = 0; i < chain.length; i++) {
+      const rPr = child(chain[i]!, "rPr");
+      if (rPr && rPr.content.length > 0) {
+        result = { ...result, ...this.run(rPr, result, true) };
+      }
+    }
     return result;
   }
   get(id: string | undefined): StyleValues {
@@ -1609,18 +1731,18 @@ export class DocxStyles {
     const seen = new Set<string>();
     while (current && !seen.has(current)) {
       seen.add(current);
-      const definition = this.styles.find((item) => item.styleId === current);
+      const definition = this.stylesById.get(current);
       if (definition?.[key] !== undefined) return definition[key];
       current = definition?.basedOn;
     }
     return undefined;
   }
   runClass(id: string | undefined): string[] {
-    const metadata = this.styles.find((item) => item.styleId === id);
+    const metadata = id ? this.stylesById.get(id) : undefined;
     return metadata?.runCssClass ? [metadata.runCssClass] : [];
   }
   styleClass(id: string): string {
-    const item = this.styles.find((style) => style.styleId === id);
+    const item = this.stylesById.get(id);
     if (!item) throw new Error("Missing style");
     return item.cssClass;
   }

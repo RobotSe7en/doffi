@@ -10,6 +10,7 @@ import type { ContentDocumentMetadata } from "../contracts/document.js";
 import { validateAnnotations } from "./annotations.js";
 import { readManifest } from "./manifest.js";
 import { encode, readJson, readText } from "./package.js";
+import { sameBytes } from "../internal/plain.js";
 import { checkLimit, freeze, invalid, unsupported } from "./validation.js";
 
 /** Private bytes are never exposed; unchanged assets may be shared across states. */
@@ -21,6 +22,7 @@ export interface DocumentState {
   readonly snapshot: ContentDocumentSnapshot;
   readonly html: ReturnType<typeof parseHtml>;
   readonly stylesheetNodes: ReadonlyMap<string, number>;
+  readonly inlineCssNodes: number;
 }
 
 export function materializeDocumentFiles(state: DocumentState): Map<string, Uint8Array> {
@@ -62,7 +64,13 @@ export function buildDocumentState(
   preParsed?: PreParsedHtml,
 ): DocumentState {
   const files = new Map(input);
-  const manifest = readManifest(files);
+  const reuseManifest =
+    previous !== undefined &&
+    sameLimits(previous.limits, limits) &&
+    files.get("manifest.json") === previous.files.get("manifest.json");
+  const manifest = reuseManifest
+    ? (previous.snapshot.manifest as ReturnType<typeof readManifest>)
+    : readManifest(files);
   if (manifest.kind !== "document" && manifest.kind !== "presentation")
     unsupported("This document kind is not implemented.");
 
@@ -118,20 +126,35 @@ export function buildDocumentState(
     mappedStyles.every((style, index) => style === previous.snapshot.styles[index])
       ? previous.snapshot.styles
       : mappedStyles;
-  const entrypointSource = readText(files, manifest.entrypoint);
-  let html: ParsedHtml;
-  if (
-    preParsed &&
-    previous &&
+  const reuseEntryUnchanged =
+    preParsed !== undefined &&
+    previous !== undefined &&
     sameLimits(previous.limits, limits) &&
     files.size === previous.files.size &&
-    files.get("manifest.json") === previous.files.get("manifest.json") &&
-    preParsed.html.html === entrypointSource
+    reuseManifest &&
+    preParsed.html === previous.html &&
+    files.get(manifest.entrypoint) === previous.files.get(manifest.entrypoint);
+  const entrypointSource = reuseEntryUnchanged
+    ? preParsed.html.html
+    : readText(files, manifest.entrypoint);
+  let html: ParsedHtml;
+  let inlineCssNodes: number;
+  if (
+    reuseEntryUnchanged ||
+    (preParsed &&
+      previous &&
+      sameLimits(previous.limits, limits) &&
+      files.size === previous.files.size &&
+      reuseManifest &&
+      preParsed.html.html === entrypointSource)
   ) {
     checkLimit(cssBudget.nodes += preParsed.cssNodes, limits.maxCssNodes, "maxCssNodes", "inline CSS");
     html = preParsed.html;
+    inlineCssNodes = preParsed.cssNodes;
   } else {
+    const beforeInline = cssBudget.nodes;
     html = parseHtml(entrypointSource, manifest, files, limits, cssBudget);
+    inlineCssNodes = cssBudget.nodes - beforeInline;
   }
 
   if (metadata.presentation === undefined) {
@@ -160,28 +183,21 @@ export function buildDocumentState(
   });
   const reuseEncoded = (path: string, encoded: Uint8Array): Uint8Array => {
     const prev = previous?.files.get(path);
-    if (prev && prev.byteLength === encoded.byteLength) {
-      let same = true;
-      for (let i = 0; i < prev.byteLength; i++) {
-        if (prev[i] !== encoded[i]) {
-          same = false;
-          break;
-        }
-      }
-      if (same) return prev;
-    }
-    return encoded;
+    return sameBytes(prev, encoded) ? prev! : encoded;
   };
-  files.set("manifest.json", reuseEncoded("manifest.json", encode(JSON.stringify(manifest, null, 2) + "\n")));
-  const existingEntry = files.get(manifest.entrypoint);
-  const canReuseEntry =
-    existingEntry !== undefined &&
-    snapshot.html === entrypointSource &&
-    !(existingEntry[0] === 0xef && existingEntry[1] === 0xbb && existingEntry[2] === 0xbf);
-  files.set(
-    manifest.entrypoint,
-    reuseEncoded(manifest.entrypoint, canReuseEntry ? existingEntry : encode(snapshot.html)),
-  );
+  if (!reuseManifest)
+    files.set("manifest.json", reuseEncoded("manifest.json", encode(JSON.stringify(manifest, null, 2) + "\n")));
+  if (!reuseEntryUnchanged) {
+    const existingEntry = files.get(manifest.entrypoint);
+    const canReuseEntry =
+      existingEntry !== undefined &&
+      snapshot.html === entrypointSource &&
+      !(existingEntry[0] === 0xef && existingEntry[1] === 0xbb && existingEntry[2] === 0xbf);
+    files.set(
+      manifest.entrypoint,
+      reuseEncoded(manifest.entrypoint, canReuseEntry ? existingEntry : encode(snapshot.html)),
+    );
+  }
   if (!reuseMetadata)
     files.set(manifest.metadata, reuseEncoded(manifest.metadata, encode(JSON.stringify(metadata, null, 2) + "\n")));
   if (!reuseAnnotations)
@@ -197,5 +213,5 @@ export function buildDocumentState(
   }
   checkLimit(total, limits.maxPackageBytes, "maxPackageBytes", "the normalized package");
 
-  return { limits, files, snapshot, html, stylesheetNodes };
+  return { limits, files, snapshot, html, stylesheetNodes, inlineCssNodes };
 }

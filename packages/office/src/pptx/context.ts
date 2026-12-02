@@ -4,8 +4,8 @@ import { openOpc } from "../ooxml/package.js";
 import type { OpcPackage } from "../ooxml/package.js";
 import { fail, R, unsupported } from "../ooxml/xml.js";
 import type { XmlNode } from "../ooxml/xml.js";
-import { declarations } from "../ooxml/styles.js";
-import type { Css } from "../ooxml/styles.js";
+import { declarations } from "../ooxml/html-utils.js";
+import type { Css } from "../ooxml/html-utils.js";
 import type { Html } from "../drawingml/html.js";
 import { rootName } from "../drawingml/values.js";
 import { serializeXml } from "../ooxml/serialize.js";
@@ -20,6 +20,7 @@ export class Context {
   work = 0;
   outputBytes = 0;
   readonly css: string[] = [];
+  private readonly ruleNames = new Set<string>();
   readonly unavailableThemeStyles: Set<string> = new Set();
   readonly assets: ContentDocumentManifest["assets"] = [];
   readonly files: Map<string, Uint8Array> = new Map();
@@ -39,8 +40,10 @@ export class Context {
     if (!this.compatiblePreview) unsupported(source, message);
     const visit = (node: XmlNode): void => {
       this.count();
-      if ([...node.attrs.keys()].some(key => key.startsWith(R + " ")))
-        unsupported(node, "A preserved PPTX preview fragment cannot have package relationships.");
+      for (const key of node.attrs.keys()) {
+        if (key.startsWith(R + " "))
+          unsupported(node, "A preserved PPTX preview fragment cannot have package relationships.");
+      }
       for (const item of node.content) if (typeof item !== "string") visit(item);
     };
     visit(source);
@@ -77,10 +80,10 @@ export class Context {
     this.bytes(source.length * 6);
     if (source) node.attrs.style = source;
   }
-  rule(name: string, css: Css): void { const text = "." + name + "{" + declarations(css) + "}"; this.bytes(text.length * 4); this.css.push(text); }
+  rule(name: string, css: Css): void { const text = "." + name + "{" + declarations(css) + "}"; this.bytes(text.length * 4); this.css.push(text); this.ruleNames.add(name); }
   themeStyle(name: string, reference: XmlNode): string {
     if (this.unavailableThemeStyles.has(name)) unsupported(reference, "A referenced theme style cannot be rendered.");
-    if (!this.css.some(rule => rule.startsWith("." + name + "{"))) fail(reference, "A theme style reference is missing.");
+    if (!this.ruleNames.has(name)) fail(reference, "A theme style reference is missing.");
     return name;
   }
   relation(source: string, id: string | undefined, kind: string, external = false): { target: string; external: boolean } {

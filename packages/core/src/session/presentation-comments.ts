@@ -1,7 +1,7 @@
 import type { Anchor, Annotation } from "../contracts/annotations.js";
 import type { PresentationOperation } from "../contracts/presentation-operations.js";
 import type { DocumentState } from "../document/state.js";
-import type { PresentationEditContext } from "./presentation-edit.js";
+import type { PresentationEditContext } from "./presentation-context.js";
 import { anchorNodes } from "./anchors.js";
 import { invalid } from "../document/validation.js";
 export function commentOperation(operation: PresentationOperation): boolean { return ["addPresentationComment", "addPresentationCommentReply", "removePresentationCommentReply", "setPresentationCommentBody", "updatePresentationComment"].includes(operation.op); }

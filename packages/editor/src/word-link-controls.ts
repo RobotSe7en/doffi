@@ -1,6 +1,7 @@
 import { createOpaqueId, DocumentError, getWordOutline } from "@doffi/core";
 import type { DocumentEditingSession, DocumentOperation } from "@doffi/core";
 import { createOfficeDialog } from "./office-dialog.js";
+import { getDocumentRootId } from "./word-dialog-kit.js";
 export interface WordReferenceRange {
   paragraphId: string;
   endNodeId?: string;
@@ -150,10 +151,13 @@ export function createWordLinkControls(
         });
         button("定位书签 " + bookmark.name, () => focus(bookmark.startNodeId));
         button("删除书签 " + bookmark.name, () => {
-          const root = new DOMParser()
-            .parseFromString(session.snapshot().html, "text/html")
-            .querySelector<HTMLElement>('[data-office-kind="document"]')!.dataset.nodeId!;
-          apply([{ op: "removeWordBookmark", nodeId: root, bookmarkId: bookmark.bookmarkId }]);
+          apply([
+            {
+              op: "removeWordBookmark",
+              nodeId: getDocumentRootId(session),
+              bookmarkId: bookmark.bookmarkId,
+            },
+          ]);
           open("bookmark");
         });
       }

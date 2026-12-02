@@ -1,4 +1,5 @@
 import type { AnnotationOperation, DocumentOperation, DocumentTransaction } from "../contracts/operations.js";
+import type { WorkbookManifest } from "../contracts/document.js";
 import { WorkbookOperationSchema } from "../contracts/workbook-operations.js";
 import type { WorkbookOperation } from "../contracts/workbook-operations.js";
 import type { DocumentSessionOptions, TransactionPrepareOptions, WorkbookModel, WorkbookSession, WorkbookStructureMapping } from "../runtime.js";
@@ -8,7 +9,8 @@ import { openDocument } from "../document-model.js";
 import { readManifest } from "../document/manifest.js";
 import { encode, validatePackage } from "../document/package.js";
 import { readLimits } from "../document/validation.js";
-import { openWorkbookModel, openWorkbookModelSteps } from "../workbook/model.js";
+import { clonePlain, sameBytes, samePlainValue } from "../internal/plain.js";
+import { openWorkbookModel, openWorkbookModelSteps, rebaseWorkbookModel } from "../workbook/model.js";
 import { createWorkbookCalculator } from "../workbook/calculation.js";
 import { copyWorkbookScalarContext } from "../workbook/scalar.js";
 import { workbookSource, registerWorkbookModelProvider } from "../workbook/source.js";
@@ -74,10 +76,9 @@ export function createWorkbookSession(document: WorkbookModel, options: Document
   const source = workbookSource(document);
   const initial = source ? reopen(document, new Map(source.files)) : openDocument(document.serialize(), { ...options, kind: "workbook" });
   function rebase(model: WorkbookModel, revision: number): WorkbookModel {
-    const files = new Map(workbookSource(model)!.files), manifest = { ...model.snapshot().manifest, revision };
-    const annotations = model.snapshot().annotations.map(annotation => annotation.status === "needs_reanchor" ? annotation : { ...annotation, baseRevision: revision });
-    files.set("manifest.json", encode(JSON.stringify(manifest))); files.set(manifest.annotations, encode(JSON.stringify(annotations)));
-    const next = reopen(model, files); workbookSource(model)!.releaseReads(); return next;
+    const next = rebaseWorkbookModel(model, revision);
+    workbookSource(model)!.releaseReads();
+    return next;
   }
   function* preparationSteps(base: WorkbookModel, transaction: DocumentTransaction, allocate: () => string, resolvedIds?: readonly string[], preparation?: TransactionPrepareOptions): WorkbookPreparation<SessionPrepared<WorkbookModel>> {
     if (preparation !== undefined && (!preparation || typeof preparation !== "object" || Array.isArray(preparation) || Object.keys(preparation).some(name => !["assets", "calculationContext", "validation", "measureWorkbookLayout"].includes(name)))) invalid("Invalid workbook preparation options.");
@@ -91,11 +92,12 @@ export function createWorkbookSession(document: WorkbookModel, options: Document
     }
     const captured: TransactionPrepareOptions = { ...(context ? { calculationContext: context } : {}),
       ...(preparation?.validation ? { validation: { acceptedRuleIds: [...preparation.validation.acceptedRuleIds] } } : {}) };
-    const staged = stageResourceFiles(workbookSource(base)!.files, base.snapshot().manifest, preparation?.assets !== undefined ? { assets: preparation.assets } : undefined, limits);
-    const parsed = parseContract("document-manifest", staged.manifest); if (parsed.kind !== "workbook") invalid("Expected a workbook manifest.");
-    const manifest = parsed, files = new Map(staged.files), metadata = parseContract("document-metadata", base.snapshot().metadata);
+    const baseSnapshot = base.snapshot();
+    const staged = stageResourceFiles(workbookSource(base)!.files, baseSnapshot.manifest, preparation?.assets !== undefined ? { assets: preparation.assets } : undefined, limits);
+    const parsed = clonePlain(staged.manifest) as ReturnType<typeof parseContract<"document-manifest">>; if (parsed.kind !== "workbook") invalid("Expected a workbook manifest.");
+    const manifest = parsed, files = new Map(staged.files), metadata = clonePlain(baseSnapshot.metadata) as ReturnType<typeof parseContract<"document-metadata">>;
     if (!("workbook" in metadata)) invalid("Expected workbook metadata.");
-    const workbook = metadata.workbook, annotations = parseContract("annotations", base.snapshot().annotations);
+    const workbook = metadata.workbook, annotations = clonePlain(baseSnapshot.annotations) as ReturnType<typeof parseContract<"annotations">>;
     const baseSheets = new Set(workbook.sheets.map(sheet => sheet.sheetId));
     for (const operation of transaction.operations) {
       if (!isWorkbookOperation(operation) && !["addAnnotation", "updateAnnotation", "removeAnnotation"].includes(operation.op)) invalid("Content and presentation operations cannot modify workbook source.");
@@ -106,17 +108,44 @@ export function createWorkbookSession(document: WorkbookModel, options: Document
       if (isWorkbookCommentOperation(operation)) validateWorkbookCommentTarget(base, operation);
     }
     const cells = new WorkbookCellEdit(base, manifest, files, limits, allocate);
-    const styles = new SourceStyleEdit(files, manifest.styles, limits);
+    const styles = new SourceStyleEdit(files, manifest.styles, limits, baseSnapshot.styles);
     const richContent = new WorkbookContentEdit(manifest, files, limits, allocate, workbook), mapping: WorkbookStructureMapping[] = [], hyperlinkSheets = new Set<string>(), mergeSheets = new Set<string>();
     const commentMapping = new WorkbookCommentMapping(), noteTransports = new WorkbookNoteTransportTracker(), drawingTransports = new WorkbookDrawingTransportTracker(), copiedObjects = createWorkbookObjectCopyState();
     let measuredModel = base, unmeasuredGrid = false;
+    const syncMetadataFiles = (
+      targetFiles: Map<string, Uint8Array>,
+      targetManifest: WorkbookManifest,
+    ): void => {
+      const measuredSnapshot = measuredModel.snapshot();
+      const measuredFiles = workbookSource(measuredModel)!.files;
+      if (samePlainValue(targetManifest, measuredSnapshot.manifest)) {
+        const bytes = measuredFiles.get("manifest.json");
+        if (bytes) targetFiles.set("manifest.json", bytes);
+        else targetFiles.set("manifest.json", encode(JSON.stringify(targetManifest)));
+      } else targetFiles.set("manifest.json", encode(JSON.stringify(targetManifest)));
+      if (
+        targetManifest.metadata === measuredSnapshot.manifest.metadata &&
+        samePlainValue(metadata, measuredSnapshot.metadata)
+      ) {
+        const bytes = measuredFiles.get(targetManifest.metadata);
+        if (bytes) targetFiles.set(targetManifest.metadata, bytes);
+        else targetFiles.set(targetManifest.metadata, encode(JSON.stringify(metadata)));
+      } else targetFiles.set(targetManifest.metadata, encode(JSON.stringify(metadata)));
+      if (
+        targetManifest.annotations === measuredSnapshot.manifest.annotations &&
+        samePlainValue(annotations, measuredSnapshot.annotations)
+      ) {
+        const bytes = measuredFiles.get(targetManifest.annotations);
+        if (bytes) targetFiles.set(targetManifest.annotations, bytes);
+        else targetFiles.set(targetManifest.annotations, encode(JSON.stringify(annotations)));
+      } else targetFiles.set(targetManifest.annotations, encode(JSON.stringify(annotations)));
+    };
     function* projectLayoutModel(): WorkbookPreparation<WorkbookModel> {
-      const projectedManifest = parseContract("document-manifest", manifest); if (projectedManifest.kind !== "workbook") invalid("Expected a workbook candidate.");
+      const projectedManifest = clonePlain(manifest) as WorkbookManifest; if (projectedManifest.kind !== "workbook") invalid("Expected a workbook candidate.");
       const projectedFiles = new Map(files);
       for (const value of cells.projectSteps(projectedFiles, projectedManifest)) yield { kind: "progress", value: { phase: "chunks", ...value } };
       richContent.project(projectedFiles);
-      projectedFiles.set("manifest.json", encode(JSON.stringify(projectedManifest)));
-      projectedFiles.set(manifest.metadata, encode(JSON.stringify(metadata))); projectedFiles.set(manifest.annotations, encode(JSON.stringify(annotations)));
+      syncMetadataFiles(projectedFiles, projectedManifest);
       if (sameWorkbookFiles(measuredModel, projectedFiles)) return measuredModel;
       const loader = openWorkbookModelSteps(projectedFiles, projectedManifest, limits, options.workbookLimits, measuredModel, cells.serializedDigests);
       try {
@@ -290,21 +319,18 @@ export function createWorkbookSession(document: WorkbookModel, options: Document
     for (const value of cells.flushSteps()) yield { kind: "progress", value: { phase: "chunks", ...value } };
     richContent.flush();
     if (resolvedIds?.length) {
-      const previous = base.snapshot(), original = workbookSource(base)!.files;
-      const equal = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right);
+      const original = workbookSource(base)!.files;
       const reserved = new Set(["manifest.json", manifest.metadata, manifest.annotations]);
-      const sourceChanged = !equal(metadata, previous.metadata) || !equal(annotations, previous.annotations) || !equal(manifest, previous.manifest)
+      const sourceChanged = !samePlainValue(metadata, baseSnapshot.metadata) || !samePlainValue(annotations, baseSnapshot.annotations) || !samePlainValue(manifest, baseSnapshot.manifest)
         || [...new Set([...original.keys(), ...files.keys()])].some(path => {
           if (reserved.has(path)) return false;
-          const a = original.get(path), b = files.get(path);
-          return a !== b && (!a || !b || a.byteLength !== b.byteLength || a.some((byte, index) => byte !== b[index]));
+          return !sameBytes(original.get(path), files.get(path));
         });
       // A no-op proposal cannot claim instructions as completed. Resolution is
       // part of the same candidate only after an actual source/annotation edit.
       if (sourceChanged) for (const value of annotations) if (resolvedIds.includes(value.annotationId) && value.status === "open") value.status = "resolved";
     }
-    files.set("manifest.json", encode(JSON.stringify(manifest))); files.set(manifest.metadata, encode(JSON.stringify(metadata)));
-    files.set(manifest.annotations, encode(JSON.stringify(annotations)));
+    syncMetadataFiles(files, manifest);
     yield { kind: "progress", value: { phase: "validation", completed: 0, total: 0 } };
     validatePackage(files, limits);
     const loadedManifest = readManifest(files); if (loadedManifest.kind !== "workbook") invalid("Workbook transactions cannot change the document kind.");

@@ -2,6 +2,7 @@ import { wordNoteSeparatorControls } from "./word-note-separator-controls.js";
 import { DocumentError } from "@doffi/core";
 import type { DocumentEditingSession, DocumentOperation } from "@doffi/core";
 import { createOfficeDialog } from "./office-dialog.js";
+import { getDocumentRootId } from "./word-dialog-kit.js";
 export function createWordReferenceControls(
   parent: ShadowRoot,
   before: HTMLElement,
@@ -158,13 +159,10 @@ export function createWordReferenceControls(
       label.append(format, start, restart, position);
       panel.append(label);
       button("应用" + (kind === "footnote" ? "脚注编号" : "尾注编号"), () => {
-        const root = new DOMParser()
-          .parseFromString(session.snapshot().html, "text/html")
-          .querySelector<HTMLElement>('[data-office-kind="document"]')!.dataset.nodeId!;
         apply([
           {
             op: "setWordNoteOptions",
-            nodeId: root,
+            nodeId: getDocumentRootId(session),
             kind,
             options: {
               ...options,

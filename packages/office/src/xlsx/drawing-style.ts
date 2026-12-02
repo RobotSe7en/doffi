@@ -2,9 +2,13 @@ import { drawingColorTransformNames } from "@doffi/core";
 import { A, check, elements, fail, unsupported } from "../ooxml/xml.js";
 import type { XmlNode } from "../ooxml/xml.js";
 import { attributes, boolean, integer, one, value } from "./values.js";
-import type { Css } from "../ooxml/styles.js";
+import type { Css } from "../ooxml/html-utils.js";
 import { color, effects, fill, onlyColor, outline, paint } from "../drawingml/styles.js";
-import type { XlsxStyles } from "./styles.js";
+
+export interface DrawingAppearanceStyles {
+  readonly drawingTheme: Readonly<Record<"fill" | "background" | "line" | "effect", readonly string[]>>;
+  objectStyle(css: Css): string | undefined;
+}
 
 function empty(node: XmlNode, names: readonly string[] = []): void { attributes(node, names); check(node, [], A); }
 function enumeration(node: XmlNode, name: string, values: readonly string[]): void {
@@ -80,7 +84,7 @@ export function validateDrawingEffects(node: XmlNode): void {
   boolean(shadow, "rotWithShape", true);
 }
 
-export function drawingAppearance(source: XmlNode | undefined, properties: XmlNode, styles: XlsxStyles): string {
+export function drawingAppearance(source: XmlNode | undefined, properties: XmlNode, styles: DrawingAppearanceStyles): string {
   const classes: string[] = [], line = one(properties, "ln", A), effect = one(properties, "effectLst", A);
   const fills = elements(properties, undefined, A).filter(node => ["noFill", "solidFill", "gradFill"].includes(node.name));
   if (fills.length > 1) fail(properties, "An object fill is repeated.");

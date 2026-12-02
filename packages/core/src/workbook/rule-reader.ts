@@ -6,7 +6,7 @@ import { checkLimit, freeze } from "../document/validation.js";
 import { createWorkbookScalarEvaluator } from "./scalar.js";
 import { createWorkbookCachedEvaluator, createWorkbookCalculatedEvaluator } from "./calculated-evaluator.js";
 import type { WorkbookCalculationResult } from "./calculation.js";
-import type { WorkbookScalarContext, WorkbookScalarResult, WorkbookScalarUnavailable } from "./scalar.js";
+import type { WorkbookScalarContext, WorkbookScalarResult } from "./scalar.js";
 import { scalarToNumber, scalarToText } from "./scalar-values.js";
 import type { ScalarValue } from "./scalar-values.js";
 import type { WorkbookReferenceLocation } from "./reference.js";
@@ -29,14 +29,19 @@ export interface WorkbookRuleReadOptions {
   readonly calculation?: WorkbookCalculationResult;
   readonly cachedValues?: WorkbookScalarContext;
 }
-export type WorkbookRuleValue = { readonly kind: "value"; readonly value: ScalarValue } | WorkbookScalarUnavailable;
-export type WorkbookRuleReason = WorkbookScalarUnavailable["reason"] | "formula-error" | "non-numeric-threshold" | "empty-scale" | "invalid-threshold-order" | "invalid-list-reference" | "type-mismatch";
-export interface WorkbookRuleIssue { readonly reason: WorkbookRuleReason; readonly functionName?: string }
-export type WorkbookConditionalEvaluation = {
-  readonly ruleId: string; readonly state: "match" | "miss" | "unavailable"; readonly issue?: WorkbookRuleIssue;
-  readonly scale?: { readonly fromStop: number; readonly toStop: number; readonly ratio: number };
-};
-export interface WorkbookValidationEvaluation { readonly ruleId: string; readonly state: "valid" | "invalid" | "unavailable" | "none"; readonly issue?: WorkbookRuleIssue }
+import type {
+  WorkbookConditionalEvaluation,
+  WorkbookRuleIssue,
+  WorkbookRuleValue,
+  WorkbookValidationEvaluation,
+} from "./rule-types.js";
+export type {
+  WorkbookConditionalEvaluation,
+  WorkbookRuleIssue,
+  WorkbookRuleReason,
+  WorkbookRuleValue,
+  WorkbookValidationEvaluation,
+} from "./rule-types.js";
 export interface WorkbookRuleCell {
   readonly row: number; readonly column: number; readonly current: WorkbookRuleValue;
   readonly conditional: readonly WorkbookConditionalEvaluation[]; readonly validation?: WorkbookValidationEvaluation;

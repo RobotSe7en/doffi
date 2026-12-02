@@ -10,13 +10,8 @@ interface Cell {
   rows: number;
   columns: number;
 }
-const escape = (text: string): string =>
-  text
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/\r\n?/g, "\n")
-    .replace(/\n/g, "<br>");
+import { escapeHtmlLines } from "../internal/html-utils.js";
+const escape = escapeHtmlLines;
 /** Table occupancy is transient; persistent cells and grid remain HTML and metadata. */
 export interface SourceTableEditContext {
   readonly edit: DocumentEdit;

@@ -171,3 +171,46 @@ test("native workbook conversion requires identity and can cancel before import 
   controller.abort();
   expect(await pending).toMatchObject({ ok: false, taskId: "print-book", error: { code: "Cancelled" } });
 });
+
+test("canonical base64 validation matches Buffer round-trip and enforces byte budgets before decoding", async () => {
+  const validZip = Buffer.from(writeDocumentZip(files));
+  const validB64 = validZip.toString("base64");
+  const okResult = await executeConversionRequest(fake(), {
+    protocolVersion: 1,
+    taskId: "budget-exact",
+    format: "pdf",
+    input: { format: "document-package-zip", bytesBase64: validB64 },
+  }, { maxInputBytes: validZip.byteLength });
+  expect(okResult).toMatchObject({ ok: true });
+
+  const overResult = await executeConversionRequest(fake(), {
+    protocolVersion: 1,
+    taskId: "budget-over",
+    format: "pdf",
+    input: { format: "document-package-zip", bytesBase64: validB64 },
+  }, { maxInputBytes: validZip.byteLength - 1 });
+  expect(overResult).toMatchObject({ ok: false, error: { code: "ResourceLimitExceeded" } });
+
+  for (const [encoded, maxBytes, expectedCode] of [
+    ["=", 1024, "InvalidRequest"],
+    ["====", 1024, "InvalidRequest"],
+    ["A===", 1024, "InvalidRequest"],
+    ["=AAA", 1024, "InvalidRequest"],
+    ["AB==", 1024, "InvalidRequest"], // non-zero unused 4 bits with == padding
+    ["AAB=", 1024, "InvalidRequest"], // non-zero unused 2 bits with = padding
+    ["AA=A", 1024, "InvalidRequest"],
+    ["AA== ", 1024, "InvalidRequest"],
+    ["A-_=", 1024, "InvalidRequest"],
+    ["AA==", 1, "InvalidDocument"], // canonical 1-byte payload within 1-byte limit reaches zip reader
+    ["AAA=", 1, "ResourceLimitExceeded"], // canonical 2-byte payload rejected against 1-byte budget
+    ["AAAA", 2, "ResourceLimitExceeded"], // canonical 3-byte payload rejected against 2-byte budget
+  ] as const) {
+    const res = await executeConversionRequest(fake(), {
+      protocolVersion: 1,
+      taskId: "b64-edge",
+      format: "pdf",
+      input: { format: "document-package-zip", bytesBase64: encoded },
+    }, { maxInputBytes: maxBytes });
+    expect(res, encoded).toMatchObject({ ok: false, error: { code: expectedCode } });
+  }
+});

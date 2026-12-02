@@ -144,6 +144,10 @@ export function layoutFields(
   let changed = false;
   const all = word?.fields ?? [];
   const fieldsById = new Map(all.map((field) => [field.nodeId, field]));
+  const bookmarksByName = new Map((word?.bookmarks ?? []).map((bookmark) => [bookmark.name, bookmark]));
+  const sectionIndexById = new Map(
+    (metadata?.sections ?? []).map((section, index) => [section.sectionId, index]),
+  );
   const instructionOnly = new Set(
     all.flatMap((field) => field.instructionFields?.map((item) => item.fieldNodeId) ?? []),
   );
@@ -232,6 +236,33 @@ export function layoutFields(
     "SECTIONPAGES",
     "FORMULA",
   ]);
+  // Phase 1 (READ ONLY): validate fields and snapshot formatted run styles before DOM writes.
+  const formattedSelector = "[data-word-reset-text],[data-word-current-format],[data-word-run-overlay]";
+  const copiedStyleProps = [
+    "font-family",
+    "font-size",
+    "font-weight",
+    "font-style",
+    "font-variant",
+    "text-transform",
+    "color",
+    "background-color",
+    "vertical-align",
+    "letter-spacing",
+    "line-height",
+    "text-decoration-line",
+    "text-decoration-style",
+    "text-decoration-color",
+  ] as const;
+  interface PreparedField {
+    readonly field: (typeof all)[number];
+    readonly kind: FieldView["kind"];
+    readonly results: readonly string[];
+    readonly first: HTMLElement;
+    readonly copiedStyles: readonly (readonly [string, string])[];
+  }
+  const preparedFields: PreparedField[] = [];
+  const domView = document.defaultView!;
   for (const field of all) {
     const trimmedInstr = field.instruction.trim();
     const rawKind = trimmedInstr.startsWith("=")
@@ -277,43 +308,33 @@ export function layoutFields(
       });
       continue;
     }
+    const copiedStyles: [string, string][] = [];
+    if (
+      first.matches(formattedSelector) ||
+      first.closest(formattedSelector) ||
+      first.querySelector(formattedSelector)
+    ) {
+      const walker = document.createTreeWalker(first, 4),
+        text = walker.nextNode(),
+        owner = text?.parentElement;
+      if (owner) {
+        const css = domView.getComputedStyle(owner);
+        for (const name of copiedStyleProps) copiedStyles.push([name, css.getPropertyValue(name)]);
+        for (const name of css)
+          if (/^--word-(?:font-|bold-|italic-|language-|kerning-)/.test(name))
+            copiedStyles.push([name, css.getPropertyValue(name)]);
+      }
+    }
+    preparedFields.push({ field, kind: kind as FieldView["kind"], results, first, copiedStyles });
+  }
+  // Phase 2 (WRITE ONLY): create field display containers and wrap cached results.
+  for (const { field, kind, results, first, copiedStyles } of preparedFields) {
     const display = markViewNode(document.createElement("span"));
     measureViewContent(display);
     display.className = "sdk-field-display";
     display.dataset.sdkFieldNodeId = field.nodeId;
     display.style.whiteSpace = "pre-wrap";
-    // The cache can contain a cleared/formatted run below its result scope.
-    // Preserve that first run's appearance when replacing only the displayed
-    // value; the source cache and its formatting remain independently editable.
-    const formatted = "[data-word-reset-text],[data-word-current-format],[data-word-run-overlay]";
-    if (first.matches(formatted) || first.closest(formatted) || first.querySelector(formatted)) {
-      const walker = document.createTreeWalker(first, 4),
-        text = walker.nextNode(),
-        owner = text?.parentElement;
-      if (owner) {
-        const css = document.defaultView!.getComputedStyle(owner);
-        for (const name of [
-          "font-family",
-          "font-size",
-          "font-weight",
-          "font-style",
-          "font-variant",
-          "text-transform",
-          "color",
-          "background-color",
-          "vertical-align",
-          "letter-spacing",
-          "line-height",
-          "text-decoration-line",
-          "text-decoration-style",
-          "text-decoration-color",
-          ...[...css].filter((name) =>
-            /^--word-(?:font-|bold-|italic-|language-|kerning-)/.test(name),
-          ),
-        ])
-          display.style.setProperty(name, css.getPropertyValue(name));
-      }
-    }
+    for (const [name, val] of copiedStyles) display.style.setProperty(name, val);
     if (
       kind === "TOC" ||
       kind === "TOF" ||
@@ -345,18 +366,70 @@ export function layoutFields(
     first.append(display);
     views.push({
       id: field.nodeId,
-      kind: kind as FieldView["kind"],
+      kind,
       instruction: field.instruction,
       results,
       display,
     });
   }
+  const viewById = new Map(views.map((view) => [view.id, view]));
+
+  interface PassCache {
+    readonly pages: readonly RenderedPage[];
+    readonly nodePages: Readonly<Record<string, readonly string[]>>;
+    readonly pageById: ReadonlyMap<string, RenderedPage>;
+    readonly pageIndexById: ReadonlyMap<string, number>;
+    readonly sectionPageCounts: ReadonlyMap<string, number>;
+    docCounts?: { words: number; chars: number };
+    citations?: { order: Map<string, number>; tags: string[] };
+    seqCounts?: Map<string, number>;
+    readonly setVarsByPage: Map<string, Map<string, string>>;
+    mainParagraphs?: readonly HTMLElement[];
+    readonly paragraphsByStyle: Map<string, readonly HTMLElement[]>;
+  }
+  const createPassCache = (
+    pages: readonly RenderedPage[],
+    nodePages: Readonly<Record<string, readonly string[]>>,
+  ): PassCache => {
+    const pageById = new Map<string, RenderedPage>();
+    const pageIndexById = new Map<string, number>();
+    const sectionPageCounts = new Map<string, number>();
+    for (let index = 0; index < pages.length; index++) {
+      const pg = pages[index]!;
+      pageById.set(pg.pageId, pg);
+      pageIndexById.set(pg.pageId, index);
+      sectionPageCounts.set(pg.sectionId, (sectionPageCounts.get(pg.sectionId) ?? 0) + 1);
+    }
+    return {
+      pages,
+      nodePages,
+      pageById,
+      pageIndexById,
+      sectionPageCounts,
+      setVarsByPage: new Map(),
+      paragraphsByStyle: new Map(),
+    };
+  };
+  const firstPageForNode = (cache: PassCache, nodeId: string | undefined): RenderedPage | undefined => {
+    if (!nodeId) return undefined;
+    const ids = cache.nodePages[nodeId];
+    if (!ids?.length) return undefined;
+    let best: RenderedPage | undefined;
+    let bestIdx = Infinity;
+    for (const id of ids) {
+      const idx = cache.pageIndexById.get(id);
+      if (idx !== undefined && idx < bestIdx) {
+        bestIdx = idx;
+        best = cache.pageById.get(id);
+      }
+    }
+    return best;
+  };
 
   function resolveInstruction(
     fieldId: string | undefined,
     rawInstruction: string,
-    pages: readonly RenderedPage[],
-    nodePages: Readonly<Record<string, readonly string[]>>,
+    cache: PassCache,
     page: RenderedPage | undefined,
     depth: number,
   ): string {
@@ -371,8 +444,7 @@ export function layoutFields(
         const val = evaluateInstruction(
           childField.nodeId,
           childField.instruction,
-          pages,
-          nodePages,
+          cache,
           page,
           depth + 1,
         );
@@ -387,8 +459,7 @@ export function layoutFields(
       const subVal = evaluateInstruction(
         undefined,
         inner[1]!.trim(),
-        pages,
-        nodePages,
+        cache,
         page,
         depth + 1,
       );
@@ -398,41 +469,47 @@ export function layoutFields(
     return resolved;
   }
 
-  function computeDocumentCounts(): { words: number; chars: number } {
+  function computeDocumentCounts(cache: PassCache): { words: number; chars: number } {
+    if (cache.docCounts) return cache.docCounts;
     const mainStory = word?.stories.find((story) => story.kind === "main");
     const rootEl =
       (mainStory ? source.elements.get(mainStory.rootNodeId)?.element : undefined) ?? source.root;
     const text = (rootEl.textContent ?? "").trim();
-    if (!text) return { words: 0, chars: 0 };
+    if (!text) return (cache.docCounts = { words: 0, chars: 0 });
     const cjk = (text.match(/[\u3400-\u9fff\uf900-\ufaff]/g) ?? []).length;
     const latin = (text.replace(/[\u3400-\u9fff\uf900-\ufaff]/g, " ").match(/\S+/g) ?? []).length;
-    return { words: cjk + latin, chars: text.replace(/\s+/g, "").length };
+    return (cache.docCounts = { words: cjk + latin, chars: text.replace(/\s+/g, "").length });
   }
 
   function collectSetVariables(
-    pages: readonly RenderedPage[],
-    nodePages: Readonly<Record<string, readonly string[]>>,
+    cache: PassCache,
     page: RenderedPage | undefined,
     depth: number,
   ): Map<string, string> {
+    const pageKey = page?.pageId ?? "";
+    if (depth === 0) {
+      const cached = cache.setVarsByPage.get(pageKey);
+      if (cached) return cached;
+    }
     const vars = new Map<string, string>();
     for (const field of all) {
       if (!/^\s*SET\s+/i.test(field.instruction)) continue;
       const resolved = resolveInstruction(
         field.nodeId,
         field.instruction,
-        pages,
-        nodePages,
+        cache,
         page,
         depth + 1,
       );
       const args = tokenizeWordFieldArgs(resolved.replace(/^\s*SET\s+/i, ""));
       if (args.length >= 2) vars.set(args[0]!, args[1]!);
     }
+    if (depth === 0) cache.setVarsByPage.set(pageKey, vars);
     return vars;
   }
 
-  function collectCitations(): { order: Map<string, number>; tags: string[] } {
+  function collectCitations(cache: PassCache): { order: Map<string, number>; tags: string[] } {
+    if (cache.citations) return cache.citations;
     const ordered = all
       .filter((f) => /^\s*CITATION\s+/i.test(f.instruction))
       .sort(
@@ -449,18 +526,46 @@ export function layoutFields(
         tags.push(tag);
       }
     }
-    return { order, tags };
+    return (cache.citations = { order, tags });
+  }
+
+  function computeSeqCounts(cache: PassCache): Map<string, number> {
+    if (cache.seqCounts) return cache.seqCounts;
+    const seqFields = all
+      .filter((field) => /^\s*SEQ\s+/i.test(field.instruction))
+      .sort(
+        (a, b) =>
+          (source.elements.get(a.nodeId)?.from ?? 0) -
+          (source.elements.get(b.nodeId)?.from ?? 0),
+      );
+    const running = new Map<string, number>();
+    const values = new Map<string, number>();
+    for (const field of seqFields) {
+      const key = /^\s*SEQ\s+(?:"([^"]+)"|([^\s\\]+))/i.exec(field.instruction);
+      const name = key?.[1] ?? key?.[2];
+      if (!name) continue;
+      const previous = running.get(name) ?? 0;
+      const restart = /\\r\s+(\d+)/i.exec(field.instruction);
+      const next = restart
+        ? Number(restart[1])
+        : /\\c\b/i.test(field.instruction)
+          ? previous
+          : previous + 1;
+      running.set(name, next);
+      values.set(field.nodeId, next);
+    }
+    return (cache.seqCounts = values);
   }
 
   function evaluateInstruction(
     fieldId: string | undefined,
     rawInstruction: string,
-    pages: readonly RenderedPage[],
-    nodePages: Readonly<Record<string, readonly string[]>>,
+    cache: PassCache,
     page: RenderedPage | undefined,
     depth: number,
   ): string {
-    const instruction = resolveInstruction(fieldId, rawInstruction, pages, nodePages, page, depth);
+    const { pages, nodePages } = cache;
+    const instruction = resolveInstruction(fieldId, rawInstruction, cache, page, depth);
     const trimmed = instruction.trim();
     const rawKind = trimmed.startsWith("=") ? "FORMULA" : (trimmed.split(/\s+/)[0]?.toUpperCase() ?? "");
     const kind = rawKind === "TOC" && /\\c\s+(?:"[^"]+"|\S+)/i.test(instruction) ? "TOF" : rawKind;
@@ -484,11 +589,11 @@ export function layoutFields(
     }
     if (kind === "SYMBOL") return evaluateSymbolField(instruction);
     if (kind === "CITATION") {
-      const { order } = collectCitations();
+      const { order } = collectCitations(cache);
       return applyWordFieldSwitches(evaluateCitationField(instruction, word, order), instruction);
     }
     if (kind === "BIBLIOGRAPHY") {
-      const { tags } = collectCitations();
+      const { tags } = collectCitations(cache);
       return evaluateBibliographyField(word, tags);
     }
     if (kind === "INDEX") {
@@ -497,7 +602,7 @@ export function layoutFields(
         if (!/^\s*XE\s+/i.test(f.instruction)) continue;
         const parsed = parseXeInstruction(f.instruction);
         if (!parsed) continue;
-        const p = pages.find((item) => nodePages[f.nodeId]?.includes(item.pageId)) ?? pages[0];
+        const p = firstPageForNode(cache, f.nodeId) ?? pages[0];
         entries.push({
           ...parsed,
           pageNumber: p?.number ?? 1,
@@ -512,7 +617,7 @@ export function layoutFields(
         if (!/^\s*TA\s+/i.test(f.instruction)) continue;
         const parsed = parseTaInstruction(f.instruction);
         if (!parsed) continue;
-        const p = pages.find((item) => nodePages[f.nodeId]?.includes(item.pageId)) ?? pages[0];
+        const p = firstPageForNode(cache, f.nodeId) ?? pages[0];
         entries.push({
           ...parsed,
           pageNumber: p?.number ?? 1,
@@ -527,27 +632,29 @@ export function layoutFields(
       const searchFromBottom = /\\l\b/i.test(instruction);
       const wantNumber = /\\[nrw]\b/i.test(instruction);
       const normalizedTarget = targetStyle.toLowerCase().replace(/\s+/g, "");
-      const headingAlias = /^标题([1-9])$/.exec(normalizedTarget)?.[1];
-      const matchesStyle = (el: HTMLElement): boolean => {
-        const sid = el.dataset.wordStyle ?? "";
-        const styleDef = styles.get(sid);
-        const candidates = [sid, styleDef?.name ?? "", styleDef?.aliases ?? ""]
-          .map((s) => s.toLowerCase().replace(/\s+/g, ""))
-          .filter(Boolean);
-        if (candidates.includes(normalizedTarget)) return true;
-        if (headingAlias && candidates.includes("heading" + headingAlias)) return true;
-        if (/^[1-9]$/.test(normalizedTarget) && candidates.includes("heading" + normalizedTarget))
-          return true;
-        return false;
-      };
-      const allParas = [...source.root.querySelectorAll<HTMLElement>("p,h1,h2,h3,h4,h5,h6")].filter(
-        matchesStyle,
-      );
-      const currentPage =
-        page ??
-        (fieldId ? pages.find((item) => nodePages[fieldId]?.includes(item.pageId)) : undefined) ??
-        pages[0];
-      const pageIdx = currentPage ? pages.indexOf(currentPage) : 0;
+      let allParas = cache.paragraphsByStyle.get(normalizedTarget);
+      if (!allParas) {
+        const headingAlias = /^标题([1-9])$/.exec(normalizedTarget)?.[1];
+        const matchesStyle = (el: HTMLElement): boolean => {
+          const sid = el.dataset.wordStyle ?? "";
+          const styleDef = styles.get(sid);
+          const candidates = [sid, styleDef?.name ?? "", styleDef?.aliases ?? ""]
+            .map((s) => s.toLowerCase().replace(/\s+/g, ""))
+            .filter(Boolean);
+          if (candidates.includes(normalizedTarget)) return true;
+          if (headingAlias && candidates.includes("heading" + headingAlias)) return true;
+          if (/^[1-9]$/.test(normalizedTarget) && candidates.includes("heading" + normalizedTarget))
+            return true;
+          return false;
+        };
+        cache.mainParagraphs ??= [
+          ...source.root.querySelectorAll<HTMLElement>("p,h1,h2,h3,h4,h5,h6"),
+        ];
+        allParas = cache.mainParagraphs.filter(matchesStyle);
+        cache.paragraphsByStyle.set(normalizedTarget, allParas);
+      }
+      const currentPage = page ?? firstPageForNode(cache, fieldId) ?? pages[0];
+      const pageIdx = currentPage ? (cache.pageIndexById.get(currentPage.pageId) ?? 0) : 0;
       const onCurrentPage = currentPage
         ? allParas.filter((p) => nodePages[p.dataset.nodeId ?? ""]?.includes(currentPage.pageId))
         : [];
@@ -555,12 +662,16 @@ export function layoutFields(
         ? onCurrentPage.at(-1)
         : onCurrentPage[0];
       if (!chosen && currentPage) {
-        const prior = allParas.filter((p) => {
-          const pIds = nodePages[p.dataset.nodeId ?? ""] ?? [];
-          const idx = pages.findIndex((pg) => pIds.includes(pg.pageId));
-          return idx >= 0 && idx < pageIdx;
-        });
-        chosen = prior.at(-1) ?? allParas[0];
+        for (let index = allParas.length - 1; index >= 0; index--) {
+          const p = allParas[index]!;
+          const firstPg = firstPageForNode(cache, p.dataset.nodeId);
+          const idx = firstPg ? (cache.pageIndexById.get(firstPg.pageId) ?? -1) : -1;
+          if (idx >= 0 && idx < pageIdx) {
+            chosen = p;
+            break;
+          }
+        }
+        chosen ??= allParas[0];
       }
       if (!chosen) return "";
       const raw = wantNumber
@@ -575,10 +686,10 @@ export function layoutFields(
       const match = /^\s*(?:REF|PAGEREF|NOTEREF)\s+(?:"([^"]+)"|([^\s\\]+))/i.exec(instruction),
         name = match?.[1] ?? match?.[2];
       if (kind === "REF" && name) {
-        const setVars = collectSetVariables(pages, nodePages, page, depth);
+        const setVars = collectSetVariables(cache, page, depth);
         if (setVars.has(name)) return applyWordFieldSwitches(setVars.get(name)!, instruction);
       }
-      const bookmark = word?.bookmarks.find((bookmark) => bookmark.name === name),
+      const bookmark = name ? bookmarksByName.get(name) : undefined,
         start = bookmark ? source.elements.get(bookmark.startNodeId) : undefined,
         end = bookmark ? source.elements.get(bookmark.endNodeId) : undefined;
       if (!start || !end) return "错误！未找到引用源。";
@@ -593,9 +704,7 @@ export function layoutFields(
             : "below"
         : "";
       if (kind === "PAGEREF") {
-        const pg =
-          pages.find((item) => nodePages[bookmark!.startNodeId]?.includes(item.pageId))?.label ??
-          "1";
+        const pg = firstPageForNode(cache, bookmark!.startNodeId)?.label ?? "1";
         return applyWordFieldSwitches(relPos ? `${pg} (${relPos})` : pg, instruction);
       }
       if (kind === "NOTEREF") {
@@ -616,26 +725,39 @@ export function layoutFields(
           instruction,
         );
       }
+      let lo = 0,
+        hi = source.tokens.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (source.tokens[mid]!.to <= start.from) lo = mid + 1;
+        else hi = mid;
+      }
       let previous: HTMLElement | undefined;
-      const bodyText = source.tokens
-        .filter((token) => token.to > start.from && token.from < end.from)
-        .map((token) => {
-          const paragraph =
-              token.owner.closest<HTMLElement>("p,h1,h2,h3,h4,h5,h6,li") ?? token.owner,
-            prefix = previous && previous !== paragraph ? "\n" : "";
-          previous = paragraph;
-          return (
-            prefix +
+      const parts: string[] = [];
+      for (let index = lo; index < source.tokens.length; index++) {
+        const token = source.tokens[index]!;
+        if (token.from >= end.from) break;
+        const paragraph =
+            token.owner.closest<HTMLElement>("p,h1,h2,h3,h4,h5,h6,li") ?? token.owner,
+          prefix = previous && previous !== paragraph ? "\n" : "";
+        previous = paragraph;
+        parts.push(
+          prefix +
             token.text.slice(
               Math.max(0, start.from - token.from),
               Math.min(token.text.length, end.from - token.from),
-            )
-          );
-        })
-        .join("");
+            ),
+        );
+      }
+      const bodyText = parts.join("");
       return applyWordFieldSwitches(relPos ? `${bodyText} ${relPos}`.trim() : bodyText, instruction);
     }
     if (kind === "SEQ") {
+      if (/\\h\b/i.test(instruction) && !/\\\*\s+/i.test(instruction)) return "";
+      const precomputed = fieldId && instruction === rawInstruction
+        ? computeSeqCounts(cache).get(fieldId)
+        : undefined;
+      if (precomputed !== undefined) return applyWordFieldSwitches(String(precomputed), instruction);
       const match = /^\s*SEQ\s+(?:"([^"]+)"|([^\s\\]+))/i.exec(instruction),
         name = match?.[1] ?? match?.[2],
         seqFields = all
@@ -657,7 +779,6 @@ export function layoutFields(
             : number + 1;
         if (field.nodeId === fieldId) break;
       }
-      if (/\\h\b/i.test(instruction) && !/\\\*\s+/i.test(instruction)) return "";
       return applyWordFieldSwitches(String(number), instruction);
     }
     if (kind === "DATE" || kind === "TIME" || kind === "CREATEDATE" || kind === "SAVEDATE" || kind === "PRINTDATE")
@@ -678,8 +799,8 @@ export function layoutFields(
       const name = word?.template?.name || word?.template?.target || "Normal.dotm";
       return applyWordFieldSwitches(name, instruction);
     }
-    if (kind === "NUMWORDS") return applyWordFieldSwitches(String(computeDocumentCounts().words), instruction);
-    if (kind === "NUMCHARS") return applyWordFieldSwitches(String(computeDocumentCounts().chars), instruction);
+    if (kind === "NUMWORDS") return applyWordFieldSwitches(String(computeDocumentCounts(cache).words), instruction);
+    if (kind === "NUMCHARS") return applyWordFieldSwitches(String(computeDocumentCounts(cache).chars), instruction);
     if (kind === "DOCPROPERTY") {
       const m = /^\s*DOCPROPERTY\s+(?:"([^"]+)"|([^\s\\]+))/i.exec(instruction);
       const prop = (m?.[1] ?? m?.[2] ?? "").toLowerCase();
@@ -692,24 +813,21 @@ export function layoutFields(
       else if (prop === "category") raw = word?.properties?.category ?? "";
       else if (prop === "template") raw = word?.template?.name ?? "Normal.dotm";
       else if (prop === "pages") raw = String(pages.length);
-      else if (prop === "words") raw = String(computeDocumentCounts().words);
-      else if (prop === "characters") raw = String(computeDocumentCounts().chars);
+      else if (prop === "words") raw = String(computeDocumentCounts(cache).words);
+      else if (prop === "characters") raw = String(computeDocumentCounts(cache).chars);
       else if (prop === "lastsavedby") raw = word?.properties?.creator ?? "";
       else if (prop === "revnum" || prop === "revisionnumber") raw = "1";
       return applyWordFieldSwitches(raw, instruction);
     }
     if (kind === "SECTION" || kind === "SECTIONPAGES") {
-      const current =
-        page ??
-        (fieldId ? pages.find((item) => nodePages[fieldId]?.includes(item.pageId)) : undefined) ??
-        pages[0];
+      const current = page ?? firstPageForNode(cache, fieldId) ?? pages[0];
       if (!current) return "1";
       if (kind === "SECTION") {
-        const idx = metadata?.sections?.findIndex((s) => s.sectionId === current.sectionId) ?? 0;
+        const idx = sectionIndexById.get(current.sectionId) ?? -1;
         return applyWordFieldSwitches(String(Math.max(1, idx + 1)), instruction);
       }
       return applyWordFieldSwitches(
-        String(pages.filter((p) => p.sectionId === current.sectionId).length || 1),
+        String(cache.sectionPageCounts.get(current.sectionId) ?? 1),
         instruction,
       );
     }
@@ -729,23 +847,22 @@ export function layoutFields(
           .map((f) => f.nodeId),
       );
       const entries: string[] = [];
-      for (const p of source.root.querySelectorAll<HTMLElement>("p,h1,h2,h3,h4,h5,h6")) {
+      cache.mainParagraphs ??= [
+        ...source.root.querySelectorAll<HTMLElement>("p,h1,h2,h3,h4,h5,h6"),
+      ];
+      for (const p of cache.mainParagraphs) {
         const hasSeq = [...p.querySelectorAll<HTMLElement>("[data-node-id]")].some((el) =>
           seqIds.has(el.dataset.nodeId!),
         );
         if (!hasSeq) continue;
-        const pId = p.dataset.nodeId!;
-        const pPage = pages.find((item) => nodePages[pId]?.includes(item.pageId));
+        const pPage = firstPageForNode(cache, p.dataset.nodeId);
         entries.push((p.textContent?.trim() ?? label) + "\t" + (pPage?.label ?? "1"));
       }
       return entries.join("\n");
     }
     if (kind === "NUMPAGES") return applyWordFieldSwitches(String(pages.length), instruction);
     if (kind === "PAGE") {
-      const current =
-        page ??
-        (fieldId ? pages.find((item) => nodePages[fieldId]?.includes(item.pageId)) : undefined) ??
-        pages[0];
+      const current = page ?? firstPageForNode(cache, fieldId) ?? pages[0];
       if (!current) return "1";
       if (/\\\*\s+/.test(instruction)) {
         return applyWordFieldSwitches(String(current.number), instruction);
@@ -759,24 +876,23 @@ export function layoutFields(
       return headings
         .filter((item) => item.level >= min && item.level <= max)
         .map((heading) => {
-          const current = pages.find((item) => nodePages[heading.id]?.includes(item.pageId));
+          const current = firstPageForNode(cache, heading.id);
           return heading.text + "\t" + (current?.label ?? "1");
         })
         .join("\n");
     }
     // Fallback for bare bookmark reference inside nested `{ bookmarkName }`
-    const setVars = collectSetVariables(pages, nodePages, page, depth);
+    const setVars = collectSetVariables(cache, page, depth);
     if (setVars.has(trimmed)) return setVars.get(trimmed)!;
     return "";
   }
 
   function value(
     view: FieldView,
-    pages: readonly RenderedPage[],
-    nodePages: Readonly<Record<string, readonly string[]>>,
+    cache: PassCache,
     page?: RenderedPage,
   ): string {
-    return evaluateInstruction(view.id, view.instruction, pages, nodePages, page, 0);
+    return evaluateInstruction(view.id, view.instruction, cache, page, 0);
   }
   return {
     diagnostics,
@@ -785,6 +901,7 @@ export function layoutFields(
     },
     evaluate(pages, nodePages) {
       changed = false;
+      const cache = createPassCache(pages, nodePages);
       const drawingFields = new Map<string, HTMLElement[]>();
       for (const node of document.querySelectorAll<HTMLElement>(
         ".sdk-word-drawing-text .sdk-field-display[data-sdk-field-node-id]",
@@ -797,16 +914,15 @@ export function layoutFields(
       }
       return Object.freeze(
         views.map((view) => {
-          const result = value(view, pages, nodePages);
+          const result = value(view, cache);
           if (view.display.dataset.sdkFieldValue !== result) {
             displayFieldValue(document, view.display, result, view.kind);
             changed = true;
           }
           for (const node of drawingFields.get(view.id) ?? []) {
             const drawing = node.closest<HTMLElement>("[data-sdk-word-object]"),
-              ownerPages = nodePages[drawing?.dataset.sdkWordObject ?? ""],
-              ownerPage = ownerPages && pages.find((page) => ownerPages.includes(page.pageId)),
-              result = value(view, pages, nodePages, ownerPage);
+              ownerPage = firstPageForNode(cache, drawing?.dataset.sdkWordObject),
+              result = value(view, cache, ownerPage);
             if (node.dataset.sdkFieldValue !== result) {
               displayFieldValue(document, node, result, view.kind);
               changed = true;
@@ -822,23 +938,44 @@ export function layoutFields(
       );
     },
     repeat(pages) {
+      const cache = createPassCache(pages, {});
+      const papersById = new Map<string, HTMLElement>();
+      for (const paper of document.querySelectorAll<HTMLElement>(".sdk-paper[data-page-id]")) {
+        const id = paper.dataset.pageId;
+        if (id && !papersById.has(id)) papersById.set(id, paper);
+      }
+      const repeatHeadersByPageId = new Map<string, HTMLElement[]>();
+      for (const header of document.querySelectorAll<HTMLElement>(
+        ".sdk-repeat-header[data-sdk-repeat-page-id]",
+      )) {
+        const id = header.dataset.sdkRepeatPageId;
+        if (!id) continue;
+        let list = repeatHeadersByPageId.get(id);
+        if (!list) {
+          list = [];
+          repeatHeadersByPageId.set(id, list);
+        }
+        list.push(header);
+      }
       for (const page of pages) {
-        const paper = document.querySelector<HTMLElement>(
-          '.sdk-paper[data-page-id="' + CSS.escape(page.pageId) + '"]',
-        );
-        const repeated = document.querySelectorAll<HTMLElement>(
-          '.sdk-repeat-header[data-sdk-repeat-page-id="' +
-            CSS.escape(page.pageId) +
-            '"] .sdk-field-display[data-sdk-field-node-id]',
-        );
-        for (const node of [
-          ...(paper?.querySelectorAll<HTMLElement>(".sdk-field-display[data-sdk-field-node-id]") ??
-            []),
-          ...repeated,
-        ]) {
-          const view = views.find((item) => item.id === node.dataset.sdkFieldNodeId);
+        const paper = papersById.get(page.pageId);
+        const repeatedHeaders = repeatHeadersByPageId.get(page.pageId);
+        const nodes: HTMLElement[] = [];
+        if (paper)
+          nodes.push(
+            ...paper.querySelectorAll<HTMLElement>(".sdk-field-display[data-sdk-field-node-id]"),
+          );
+        if (repeatedHeaders)
+          for (const header of repeatedHeaders)
+            nodes.push(
+              ...header.querySelectorAll<HTMLElement>(".sdk-field-display[data-sdk-field-node-id]"),
+            );
+        for (const node of nodes) {
+          const view = node.dataset.sdkFieldNodeId
+            ? viewById.get(node.dataset.sdkFieldNodeId)
+            : undefined;
           if (!view) continue;
-          displayFieldValue(document, node, value(view, pages, {}, page), view.kind);
+          displayFieldValue(document, node, value(view, cache, page), view.kind);
         }
       }
     },
@@ -862,10 +999,11 @@ export function createLayoutFieldTransaction(
     );
   const operations: DocumentTransaction["operations"] = [];
   const seen = new Set<string>();
+  const definitionsById = new Map(
+    (snapshot.metadata.word?.fields ?? []).map((item) => [item.nodeId, item]),
+  );
   for (const field of report.fields) {
-    const definition = snapshot.metadata.word?.fields.find(
-      (item) => item.nodeId === field.fieldNodeId,
-    );
+    const definition = definitionsById.get(field.fieldNodeId);
     if (
       !definition ||
       JSON.stringify(definition.resultNodeIds ?? []) !== JSON.stringify(field.resultNodeIds)

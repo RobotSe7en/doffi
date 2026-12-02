@@ -1,6 +1,6 @@
 import { DocumentError } from "@doffi/core";
 import { markViewNode } from "../view-nodes.js";
-import { svgElement } from "../presentation/svg.js";
+import { svgElement } from "../drawing/svg.js";
 
 /** Keep underline ink inside bottom-aligned cells. The reserved band rotates
  * and shrinks with the complete text box, including automatic row measurement. */
