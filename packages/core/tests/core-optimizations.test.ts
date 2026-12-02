@@ -61,13 +61,32 @@ describe("core performance & architecture regressions", () => {
   });
 
   test("releaseTree lazily re-parses released history HTML on undo, redo, and captured model reads while enforcing maxHistoryBytes", () => {
+    // 1) Direct releaseTree() drops cached AST/node views and lazily re-parses on subsequent reads.
+    const directParsed = parseHtml(
+      '<!doctype html><html><head><meta charset="utf-8"></head><body><article data-node-id="root" data-office-kind="document"><p data-node-id="p1">Hello</p></article></body></html>',
+      { kind: "document", entrypoint: "content.html", styles: [], assets: [] },
+      new Map(),
+      DEFAULT_DOCUMENT_READ_LIMITS,
+      { nodes: 0 },
+    );
+    const firstView = directParsed.getNode("p1")!;
+    const firstSig = directParsed.signature("p1");
+    expect(directParsed.getNode("p1")).toBe(firstView);
+    directParsed.releaseTree?.();
+    const rebuiltView = directParsed.getNode("p1")!;
+    expect(rebuiltView).not.toBe(firstView);
+    expect(rebuiltView.html).toBe(firstView.html);
+    expect(directParsed.signature("p1")).toBe(firstSig);
+
+    // 2) Sessions retain a bounded warm window (WARM_HISTORY_TREES = 24), releasing older trees while keeping recent undo/redo warm.
     const doc = createWordDocument({ documentId: "lazy-history" });
     const session = createDocumentSession(openDocument(doc, { kind: "document" }), {
-      sessionLimits: { maxHistoryBytes: 256 * 1024 },
+      sessionLimits: { maxHistoryBytes: 2 * 1024 * 1024 },
     });
 
     const p0 = captureContentModel(session);
-    const rev0Html = p0.getNode("paragraph-1")!.html;
+    const p0View = p0.getNode("paragraph-1")!;
+    const rev0Html = p0View.html;
 
     const apply = (operations: DocumentOperation[]) =>
       session.commit(
@@ -85,17 +104,35 @@ describe("core performance & architecture regressions", () => {
       .html.match(/data-node-id="(edit-[^"]+)"[^>]*>第二段/)?.[1];
     expect(secondId).toBeDefined();
     const p1 = captureContentModel(session);
+    const p1View = p1.getNode(secondId!)!;
     apply([{ op: "replaceText", nodeId: secondId!, from: 0, to: 3, expectedText: "第二段", text: "第三段" }]);
     const p2 = captureContentModel(session);
 
-    // Earlier captured models remain readable after active tree transitions released prior trees.
-    expect(p0.getNode("paragraph-1")!.html).toBe(rev0Html);
-    expect(p1.getNode(secondId!)!.text).toBe("第二段😀");
-    expect(p2.getNode(secondId!)!.text).toBe("第三段😀");
-
+    // Within the warm window, recent trees remain cached across undo/redo without re-parsing.
+    expect(p1.getNode(secondId!)).toBe(p1View);
     session.undo();
     expect(session.getNode(secondId!)!.text).toBe("第二段😀");
+    expect(p1.getNode(secondId!)).toBe(p1View);
+    session.redo();
+    expect(session.getNode(secondId!)!.text).toBe("第三段😀");
+    expect(p2.getNode(secondId!)!.text).toBe("第三段😀");
+
+    // Exceeding the 24-tree warm window releases the oldest history states while keeping recent undo/redo warm.
+    for (let step = 0; step < 25; step++) {
+      apply([{ op: "insertFragment", nodeId: "paragraph-1", position: "after", html: `<p>step-${step}</p>` }]);
+    }
+    const pRecent = captureContentModel(session);
+    const recentView = pRecent.getNode("paragraph-1")!;
+    // p0 was evicted past the warm window, so reading it lazily re-parses a fresh view matching rev0Html.
+    const p0Rebuilt = p0.getNode("paragraph-1")!;
+    expect(p0Rebuilt).not.toBe(p0View);
+    expect(p0Rebuilt.html).toBe(rev0Html);
+    // Recent undo/redo stays warm without evicting or re-parsing pRecent.
     session.undo();
+    session.redo();
+    expect(pRecent.getNode("paragraph-1")).toBe(recentView);
+    // Undoing all 27 steps restores rev 0 accurately even across evicted states.
+    for (let step = 0; step < 27; step++) session.undo();
     expect(session.getNode("paragraph-1")!.html).toBe(rev0Html);
     expect(session.getNode(secondId!)).toBeUndefined();
     session.redo();
@@ -440,7 +477,7 @@ describe("core performance & architecture regressions", () => {
     const png = new Uint8Array(
       readFileSync(new URL("../../../examples/fidelity/assets/sample.png", import.meta.url)),
     );
-    const pkg = createWordDocument({ documentId: "reconcile-void" });
+    const pkg = new Map(createWordDocument({ documentId: "reconcile-void" }));
     const manifest = JSON.parse(new TextDecoder().decode(pkg.get("manifest.json")));
     manifest.assets = [createAssetDescriptor("assets/sample.png", "image/png", png)];
     pkg.set("manifest.json", encode(JSON.stringify(manifest)));
@@ -498,7 +535,7 @@ describe("core performance & architecture regressions", () => {
       readFileSync(new URL("../../../examples/fidelity/assets/sample.png", import.meta.url)),
     );
     const jsonBytes = encode('{"ok":true}');
-    const pkg = createWordDocument({ documentId: "multi-op-check" });
+    const pkg = new Map(createWordDocument({ documentId: "multi-op-check" }));
     const manifest = JSON.parse(new TextDecoder().decode(pkg.get("manifest.json")));
     manifest.assets = [
       createAssetDescriptor("assets/sample.png", "image/png", png),

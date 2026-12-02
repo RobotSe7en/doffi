@@ -40,7 +40,7 @@ import type { createWordStyleControls } from "../word-style-controls.js";
 import type { createWordPageControls } from "../word-page-controls.js";
 import type { createWordWatermarkControls } from "../word-watermark-controls.js";
 import type { createWordTableControls } from "../word-table-controls.js";
-import type { DocumentTextCommand } from "../rich-text.js";
+import type { DocumentTextCommand } from "./word-command-types.js";
 import type { WordPanelAction } from "./word-find-panel.js";
 import { bookmark, offsetAt, restoreBookmark } from "./dom.js";
 import type { SelectionBookmark } from "./dom.js";

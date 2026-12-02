@@ -4,11 +4,14 @@ import { ident, parse, walk } from "css-tree";
 import type { CssNode } from "css-tree";
 import { DocumentError } from "../errors.js";
 
-export function drawingStyleVariable(value: CssNode): { name: string; fallback: boolean } | undefined {
-  if (value.type !== "Value" || value.children.size !== 1) return;
-  const call = value.children.first;
+export function drawingStyleVariable(
+  value: { readonly type: string },
+): { name: string; fallback: boolean } | undefined {
+  const node = value as CssNode;
+  if (node.type !== "Value" || node.children.size !== 1) return;
+  const call = node.children.first;
   if (call?.type !== "Function" || ident.decode(call.name).toLowerCase() !== "var" || call.children.first?.type !== "Identifier") return;
-  return { name: ident.decode(call.children.first.name), fallback: call.children.toArray().some(node => node.type === "Operator" && node.value === ",") };
+  return { name: ident.decode(call.children.first.name), fallback: call.children.toArray().some(item => item.type === "Operator" && item.value === ",") };
 }
 
 const DIRECT_DRAWING_FIELDS: readonly (readonly [string, string])[] = [
