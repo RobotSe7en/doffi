@@ -406,9 +406,14 @@ export function createDocumentSession(
       if (parsedSource === undefined) parsedSource = resources.state.snapshot.html;
       if (source !== parsedSource) {
         const hit = editInstance.verifiedHtml(source);
-        if (hit && files.size === resources.state.files.size && files.get("manifest.json") === resources.state.files.get("manifest.json")) {
+        if (hit && !options?.assets?.length && files.size === resources.state.files.size && files.get("manifest.json") === resources.state.files.get("manifest.json")) {
           parsedEdit = hit.parsed;
           parsedCssNodes = hit.cssNodes;
+          parsedFromVerified = true;
+        } else if (files.get("manifest.json") === resources.state.files.get("manifest.json")) {
+          const current = editInstance.parseCurrent(files);
+          parsedEdit = current.parsed;
+          parsedCssNodes = current.cssNodes;
           parsedFromVerified = true;
         } else {
           const budget = { nodes: 0 };

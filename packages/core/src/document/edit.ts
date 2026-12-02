@@ -491,6 +491,17 @@ export class DocumentEdit {
         }
       }
     }
+    const elementChildren = fragment.childNodes.filter(isElement);
+    if (elementChildren.length) {
+      const chunk = elementChildren.map((node) => serializeHtmlOuter(node)).join("");
+      const parentContext = parent.parentNode && isElement(parent.parentNode)
+        ? parent.parentNode
+        : parent;
+      const wrapped = `<${parent.tagName}>${chunk}</${parent.tagName}>`;
+      const parsedChunk = parseHtmlFragment(wrapped, parentContext, this.limits, supportedTags);
+      if (serializeHtmlTree(parsedChunk) !== wrapped)
+        fail("The operation produces an unstable HTML structure.");
+    }
     this.recordSplice(
       positions,
       from,
@@ -2016,6 +2027,28 @@ export class DocumentEdit {
 
   verifiedHtml(source: string): { readonly parsed: ParsedHtml; readonly cssNodes: number } | undefined {
     return this.verified?.source === source ? this.verified : undefined;
+  }
+
+  parseCurrent(files: DocumentPackage): { readonly parsed: ParsedHtml; readonly cssNodes: number } {
+    const source = this.html();
+    checkLimit(source.length, this.limits.maxFileBytes);
+    checkLimit(utf8ByteLength(source), this.limits.maxFileBytes);
+    if (this.verified?.source === source && files === this.state.files) return this.verified;
+    const cssBudget = { nodes: 0 };
+    const parsed = buildParsedHtmlFromTree(
+      this.tree,
+      this.state.snapshot.manifest,
+      files,
+      this.limits,
+      cssBudget,
+      this.inlineCssCache,
+      source,
+    );
+    if (parsed.html !== source) fail("The operation produces an unstable HTML structure.");
+    const verified = { source, parsed, cssNodes: cssBudget.nodes };
+    if (files.get("manifest.json") === this.state.files.get("manifest.json"))
+      this.verified = verified;
+    return verified;
   }
 
   html(): string {
