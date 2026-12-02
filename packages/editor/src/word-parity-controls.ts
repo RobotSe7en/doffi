@@ -3,6 +3,7 @@ import type { DocumentEditingSession, DocumentOperation, WordPageBorders } from 
 import { evaluateWordTableFormula } from "@doffi/render";
 import { createWordDockedPane, replaceSameSideDock } from "./word-pane-chrome.js";
 import {
+  buildWordOutlineLevelOperations,
   commitWordOperations,
   createWordDialogHost,
   getDocumentRootId,
@@ -1096,14 +1097,7 @@ export function createWordParityControls(
         };
 
         const setLevel = (nextOutline: number | null) => {
-          commit([
-            {
-              op: "setWordParagraph",
-              nodeId: item.nodeId,
-              outlineLevel: nextOutline,
-              ...(nextOutline !== null && nextOutline <= 5 ? { styleId: "Heading" + (nextOutline + 1) } : nextOutline === null ? { styleId: "Normal" } : {}),
-            },
-          ]);
+          commit(buildWordOutlineLevelOperations(session, [item.nodeId], nextOutline));
         };
 
         // Compute the subtree slice of this item within its parent section.

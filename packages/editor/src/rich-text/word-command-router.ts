@@ -13,7 +13,11 @@ import type { PreviewSource } from "@doffi/render";
 import { executeClipboard } from "../clipboard-command.js";
 import type { WordPasteMode } from "../clipboard-command.js";
 import { createOfficeDialog } from "../office-dialog.js";
-import { commitWordOperations, getDocumentRootId } from "../word-dialog-kit.js";
+import {
+  buildWordOutlineLevelOperations,
+  commitWordOperations,
+  getDocumentRootId,
+} from "../word-dialog-kit.js";
 import {
   WORD_COLOR_SCHEMES,
   WORD_FONT_SCHEMES,
@@ -994,16 +998,11 @@ export function createWordCommandRouter(host: WordCommandRouterHost): WordComman
       const paragraphs = host.selectedParagraphs();
       if (!paragraphs.length) throw new DocumentError("InvalidOperation", "请先选择段落。");
       commitWord(
-        paragraphs.map((p) => ({
-          op: "setWordParagraph",
-          nodeId: p.dataset.nodeId!,
-          outlineLevel: command.level,
-          ...(command.level !== null && command.level <= 5
-            ? { styleId: "Heading" + (command.level + 1) }
-            : command.level === null
-              ? { styleId: "Normal" }
-              : {}),
-        })),
+        buildWordOutlineLevelOperations(
+          session,
+          paragraphs.map((p) => p.dataset.nodeId!),
+          command.level,
+        ),
       );
       return;
     }

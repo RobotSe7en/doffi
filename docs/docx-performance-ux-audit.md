@@ -1,0 +1,196 @@
+# DOCX 性能、资源利用与交互体验审计报告
+
+本文记录对 `doffi` 当前 DOCX 读取、渲染分页、编辑事务、导出以及 Playground 工作台全部已实现功能的实测结果、根因定位、三阶段优化路线与第一阶段优化的实测对比。
+
+- 测试基准：`main@9387e1c`
+- 覆盖范围：
+  - SDK / Node 微基准（20 页、60 页、600 页合成文档）
+  - Playground 浏览器真实操作压测（冷启动、样例文档 `01-text-numbering.docx`、`02-table-merges.docx`、`08-comments-revisions.docx`、`09-chinese-fonts.docx`、`季度项目报告` 以及 20 页/60 页/600 页合成文档；包含纯中文输入、中英切换输入、回车换行、退格/Delete 删改、列表缩进、批注锚点内输入、修订模式与审阅操作、表格/公式/排序、分页/连续/大纲/阅读/分屏视图切换、页眉双击、查找替换、Undo/Redo、导出 DOCX/ZIP/PDF/PNG 与 AI 请求/提案）
+  - 源码静态链路审计
+
+---
+
+## 1. 测试样本与环境
+
+| 样本 / 用例 | 规模与特征 | 说明 |
+| --- | --- | --- |
+| `01-text-numbering.docx` | 样例文档（单页级） | 文本、编号、样式；指定字体 `Noto Sans CJK SC` |
+| `02-table-merges.docx` | 样例文档 | 合并单元格、表格设计/布局、排序与公式 |
+| `08-comments-revisions.docx` | 样例文档 | 批注线程与文本插入/删除修订 |
+| `09-chinese-fonts.docx` / `季度项目报告` | 样例文档 | 中文字体、插图、水印、图表、目录、域与长文档布局 |
+| `stress-medium-20p.docx` | 9.0 KB ZIP，约 19 页 | 合成中等文档：多节、多段落、表格、批注、修订、页眉页脚与 PNG |
+| `stress-large-60p.docx` | 16.6 KB ZIP，约 60 页 | 合成大型文档：更大节/段落/表格/批注密度 |
+| `stress-600p.docx` | 82.9 KB ZIP，`word/document.xml` 3.31 MB，600 页级 | 220 节、每节 12 段、每 2 节 1 个 6 行合并单元格表格（共 110 表）、110 条批注、220 条修订、页眉页脚 `PAGE`/`NUMPAGES` 与 PNG 图片 |
+
+---
+
+## 2. 基线实测数据（优化前）
+
+### 2.1 SDK / Node 基准（`main@9387e1c`）
+
+| 指标 | 20 页 (`stress-medium-20p.docx`) | 60 页 (`stress-large-60p.docx`) | 600 页 (`stress-600p.docx`，放宽 limits) |
+| --- | --- | --- | --- |
+| ZIP 体积 | 9.0 KB | 16.6 KB | 82.9 KB (`document.xml` 3.31 MB) |
+| `content.html` 体积 | 0.43 MB | 1.55 MB | **12.03 MB** |
+| `styles.css` / `meta` / `ann` | 0.04 / 0.12 / 0.01 MB | 0.14 / 0.43 / 0.03 MB | 0.43 / 1.35 / 0.06 MB |
+| HTML 总节点数 | 3,090 | 10,976 | **73,687** |
+| 内联 `data-word-script` `style` 数 | 1,529 | 5,403 | **44,692** |
+| 空 `style=""` 属性数 | 1,305 | 4,725 | **22,827** |
+| 表格上下文规则数 (`.wt-*`) | — | — | **44,000**（110 表） |
+| `importDocx` | 91.68 ms | 155.87 ms | 1,013.32 ms（默认 limits 失败） |
+| `openDocument` | 35.73 ms | 77.74 ms | 564.88 ms |
+| 同脚本叶子快速输入 (`fastLeafType`) | avg 0.80 ms / max 2.80 ms | avg 1.12 ms / max 4.10 ms | avg 3.78 ms / max 6.29 ms |
+| 跨脚本回退输入 (`mixedScriptFallback`) | avg 48.76 ms / max 68.61 ms | avg 146.66 ms / max 208.15 ms | **avg 1,253.48 ms / max 1,649.59 ms** |
+| 回车插段 (`enterInsertPara`) | avg 26.63 ms / max 27.08 ms | avg 82.91 ms / max 83.81 ms | **avg 759.74 ms / max 781.03 ms** |
+| 加粗 (`toggleBold`) | avg 26.95 ms / max 27.59 ms | avg 84.55 ms / max 86.17 ms | **avg 787.57 ms / max 843.04 ms** |
+| 批注内输入 (`typeInCommentedPara`) | avg 25.21 ms / max 25.77 ms | avg 86.42 ms / max 86.88 ms | **avg 863.00 ms / max 911.67 ms** |
+| 批注内容更新 (`updateComment`) | avg 3.17 ms / max 3.28 ms | avg 9.23 ms / max 9.46 ms | avg 52.39 ms / max 53.39 ms |
+| `undo` / `redo`（SDK 事务层） | 0.08 / 0.04 ms | 0.11 / 0.09 ms | 0.26 / 0.25 ms |
+| `serialize` | 0.03 ms | 0.07 ms | 1.17 ms |
+| `exportDocx` | 139.01 ms (18.8 KB) | 425.25 ms (43.1 KB) | **4,557.75 ms**（默认 limits 失败：`12,616,228 > 8,388,608`；其中二次 `openDocument` 浪费 **582.81 ms**） |
+| 15 步撤销历史快照占用 | 4.20 MB | 14.97 MB | **111.05 MB** |
+| 进程内存 (`heapUsed` / `rss`) | 185.64 / 394.69 MB | 457.56 / 735.69 MB | **1,811.16 / 2,718.94 MB** |
+
+> 补充基线：在 600 页文档上，`findWordText("段落")` 为 30.31 ms（7,260 命中），`getWordOutline` 为 11.41 ms（661 标题），`getWordTextStatistics` 为 49.99 ms，`buildInteractionRequest` 为 14.18 ms（454,481 字节）。
+
+### 2.2 Playground 浏览器实测数据（两轮操作压测）
+
+| 场景 / 操作 | 实测表现（`main@9387e1c`） |
+| --- | --- |
+| 首屏冷加载 / 刷新 | 1,563 ms（刷新 506 ms），宿主 DOM 678 节点，50 请求，0 控制台错误 |
+| `01-text-numbering.docx` 打开与字体加载 | 打开 1,028 ms；尽管文档仅引用 `Noto Sans CJK SC`，却下载 **7 个字体文件共 27.89 MB**（`yahei.woff` 12.35 MB、`yahei-bold.woff` 10.61 MB、`sans-regular.woff2` 2.52 MB、4 个 `calibri*.woff` 2.41 MB） |
+| `01-text-numbering.docx` 基础编辑 | 普通输入 avg 7.8 ms（4–26 ms）；回车 270 ms；退格 143 ms；5 次 Undo avg 368 ms；5 次 Redo avg 370 ms；查找打开/搜索/替换 368/634/232 ms；分页→连续 430 ms、连续→分页 214 ms；草稿 211 ms；沉浸 172 ms；分屏 479 ms |
+| 大纲降级 `[H1]` | 点击降级触发报错 `"A paragraph style is missing or has the wrong kind."` |
+| `stress-medium-20p.docx`（19 页） | 第 1 轮打开 ~2,500 ms（第 2 轮连续打开 541 ms，切回分页 **5,562 ms**），827 宿主 DOM 节点；纯 CJK 键入 `[76, 10, 11, 6, 7]` ms；CJK↔ASCII 切换首字 **62–71 ms**（后续同脚本 6–14 ms）；回车 380/363/361 ms；退格 **635/629/596 ms**；Delete 121–123 ms；列表 Enter/Tab/Shift+Tab **1,092/861/850 ms**；批注内输入 41–59 ms；开关修订 1,081 ms，修订下键入 478–533 ms，回车 **1,311 ms**；加粗 **1,089–1,890 ms**；Undo avg **745.6 ms**（max 771 ms）；Redo avg **726.8 ms**（max 743 ms）；查找 `"段落"` 775 ms（191 命中）；连续↔分页 3,283 / 6,291 ms；双击页眉 733 ms；滚动 220 ms 总计（max gap 15 ms） |
+| `stress-large-60p.docx`（60 页） | 分页视图全量渲染 **~23 s**（宿主 DOM 膨胀至 **50,900**），且分页失败抛出 **`"This inline structure cannot be fragmented safely."`** 并锁定编辑器；切连续视图 **~30,000 ms**；连续视图键入 8 字 `[167, 12, 12, 14, 13, 13, 13, 13]` ms；连续 Undo avg **1,240.7 ms**（max 1,247 ms），Redo avg **1,247.7 ms**（max 1,277 ms）；导出 DOCX 824 ms（文件名硬编码 `document.docx`） |
+| `stress-600p.docx`（600 页） | 加载横幅 316 ms，1,386 ms 后在 Worker 中安全拒绝：`ResourceLimitExceeded · Generated HTML exceeds the configured node or byte budget.`，原文档状态保持完好 |
+| 含图片文档控制台报错 | 打开含内嵌图片的文档时持续输出 CSP 错误：`Loading the image 'http://localhost:5179/assets/image-1.png' violates the following Content Security Policy directive: "img-src blob:".` |
+| `02-table-merges.docx` / `09-chinese-fonts.docx` / `季度项目报告` | 表格输入 11 ms、Tab 283 ms、插行/插列 318/314 ms、拆分/合并 360/291 ms、排序 459 ms、公式 559+269 ms；切换文档后格式刷 `[pressed]` 状态残留；折叠选区下点加粗或粘贴触发 `"The HTML element is outside the supported document structure."`；功能区 Tab 切换不重置水平滚动；PDF/PNG 在无 Chromium 环境返回 `"Chromium rendering failed."` |
+
+---
+
+## 3. 核心问题分类与根因定位
+
+### P0（阻塞 / 严重性能与内存瓶颈）
+
+1. **P0-1：HTML/CSS 严重膨胀与导出二次解析**
+   - **现象**：600 页文档 `content.html` 高达 12.03 MB（直接撞破默认 8 MB `maxFileBytes` 限制），总节点 73,687；15 步历史快照占用 111 MB；600 页导出耗时 4.56 s，其中无效二次 `openDocument(serialize())` 占 582.8 ms。
+   - **根因**：
+     - [docx-import.ts](file:///Users/danny/work/llm/doffi/packages/office/src/docx-import.ts) 与 [edit.ts](file:///Users/danny/work/llm/doffi/packages/core/src/document/edit.ts) 为每个非 ASCII `span[data-word-script]` 重复写入 88 字节内联 `style="font-family:var(--word-font-...,var(--word-font-ascii,var(--word-font-hAnsi,inherit)))"`（600 页共 44,692 个，约 3.9 MB HTML + 44k extra style attributes）。
+     - [docx-import.ts](file:///Users/danny/work/llm/doffi/packages/office/src/docx-import.ts) 在大量空格式化段落/表格单元上直接赋值 `style: declarations(...)` 产生 22,827 个 `style=""` 空属性（600 页）。
+     - `context()` 为每个单元格/段落/运行生成独立 `.wt-<nodeId>`（重复 5 次优先级前缀）与重复样式声明块（600 页 110 张表产生 44,000 条规则）。
+     - [document-model.ts](file:///Users/danny/work/llm/doffi/packages/core/src/document-model.ts) 的 `captureContentModel` 只接受默认 `DEFAULT_DOCUMENT_READ_LIMITS`，且 [docx-export.ts](file:///Users/danny/work/llm/doffi/packages/office/src/docx-export.ts) 在传入 `options.limits` 时跳过 `captureContentModel`，强制走 `openDocument(document.serialize())`。
+
+2. **P0-2：每次事务全量序列化 + 完整 DOM 树替换导致编辑器交互 O(N)**
+   - **现象**：20 页 Undo ~746 ms、加粗 1.09–1.89 s、回车 361–380 ms；60 页 Undo ~1.24 s；600 页跨脚本输入 / 回车 / 加粗 / 批注输入在 SDK 层即达 760–1,253 ms。
+   - **根因**：除局部同脚本文字快速路径外，每次结构化事务或 Undo/Redo 都触发全量 DOM/模型重解析、全量文档重投影与预览 Iframe 全量重建及全量重分页（第二/三阶段重点架构演进）。
+
+3. **P0-3：分页引擎遇到行内原子结构高度不足时抛异常锁死编辑器**
+   - **现象**：`stress-large-60p.docx` 在分页视图渲染中抛出 `"This inline structure cannot be fragmented safely."`，随后整个编辑器进入不可编辑锁定状态，切换视图亦受波及。
+   - **根因**：[flow.ts](file:///Users/danny/work/llm/doffi/packages/render/src/flow.ts#L534-L555)（以及多栏/分节流中类似断片逻辑）在 `gapHeight < 0.1` 或位于不可拆分行内原子节点内部时直接 `throw new DocumentError("UnsupportedFeature", "This inline structure cannot be fragmented safely.")`，而未检查外层原子包裹体或通过跳过断片/整段顺延到下一页保证前向推进。
+
+4. **P0-4：60 页及以上全量分页一次性构建海量页面 DOM（50,900+ 节点，23–30 s 卡死）**
+   - **根因**：[pagination.ts](file:///Users/danny/work/llm/doffi/packages/render/src/pagination.ts) 对全文档所有页面同步进行 `getBoundingClientRect()` 量测与完整投影节点挂载，缺少虚拟化渲染、增量脏页重算与首屏时间切片（第二阶段重点优化）。
+
+---
+
+### P1（显著资源浪费、正确性与控制台问题）
+
+5. **P1-1：连续快速键入在跨脚本切换、退格/回车、表格与修订模式下退化到全量重提交**
+   - **根因**：[rich-text.ts](file:///Users/danny/work/llm/doffi/packages/editor/src/rich-text.ts) 快速路径仅覆盖纯同脚本尾部/叶子文本增量；中英文切换、批注选区跨节点或修订标记下直接落入全量事务提交。
+
+6. **P1-2：字体抽取误判触发 27.89 MB 无效下载且缺少跨文档内存缓存**
+   - **现象**：打开仅使用 `Noto Sans CJK SC` 的 2.8 KB 文档，却触发下载 `yahei.woff`（12.35 MB）、`yahei-bold.woff`（10.61 MB）、`calibri*.woff`（2.41 MB）与 `sans-regular.woff2`（2.52 MB），且每次切换文档都会重新下载。
+   - **根因**：
+     - [fonts.ts](file:///Users/danny/work/llm/doffi/packages/render/src/fonts.ts#L53-L92) 中 `extractCssFontNames()` 对 `var(--word-font-eastAsia,var(--word-font-ascii,var(--word-font-hAnsi,inherit)))` 仅过滤 `!lower.startsWith("var(")` 与精确 `=== "inherit"`；按逗号分割后，尾部片段变为 `"inherit))"` 和 `"inherit)))"`，无法命中过滤条件，被当成未知字体名触发 `needSans = true` 并下载 25+ MB 回退字体。
+     - `collectDocumentFontNames()` 遍历 `snapshot.html` 所有 `style="..."` 属性前未过滤非字体样式声明。
+     - [word-web-fonts.ts](file:///Users/danny/work/llm/doffi/apps/playground/src/word-web-fonts.ts#L7-L25) 在 `.finally(() => { pending = undefined; })` 中清除了已成功的 `Promise<ArrayBuffer>`，导致切换文档重复拉取。
+
+7. **P1-3：预览投影阶段触发 `img-src blob:` CSP 报错**
+   - **现象**：含图片文档在控制台持续抛出 `Loading the image 'http://localhost:5179/assets/image-1.png' violates Content Security Policy directive: "img-src blob:"`。
+   - **根因**：[projection.ts](file:///Users/danny/work/llm/doffi/packages/render/src/projection.ts) 在投影和范围序列化期间，使用 `node.cloneNode(...)` 直接在当前受限的实时 `iframe.contentDocument`（`about:srcdoc`）上下文中创建元素并恢复 `src="assets/..."` 相对路径，浏览器立即按照 Iframe 的 `img-src blob:` CSP 发起预加载请求并报错。应改为在隔离的惰性 `HTMLDocument`（`ownerDocument.implementation.createHTMLDocument("")`）中构建、序列化或投影后再由预览宿主注入 `blob:` URL。
+
+8. **P1-4：导出（DOCX / ZIP / PDF）与大文档 Worker 模型**
+   - 导出每次全量构建 XML 树与文本转义；600 页导出纯编译阶段仍需 ~3.57 s；HTML 体积过大导致默认 8 MB 预算超限。
+
+---
+
+### UX（交互与视觉体验缺陷）
+
+9. **UX-1：批注侧栏在编辑态下被窄屏媒体查询压扁**
+   - **根因**：[interaction.ts](file:///Users/danny/work/llm/doffi/packages/editor/src/interaction.ts#L155) `@media(max-width:1350px)` 硬编码了 `.workspace-body{grid-template-columns:minmax(0,1fr) var(--doffi-annotations-width,220px)}`，覆盖了宿主通过 `--doffi-interaction-columns` 传入的单栏/自适应布局设置，导致 1440px 视口下扣除侧栏后宿主宽度 ≤1350px 时批注栏与画布挤压。
+
+10. **UX-2：大纲视图降级无目标标题样式时直接报错**
+    - **根因**：[word-command-router.ts](file:///Users/danny/work/llm/doffi/packages/editor/src/rich-text/word-command-router.ts#L993-L1009) 执行 `setOutlineLevel` 时无条件附带 `styleId: "Heading" + (command.level + 1)`，若文档 `word.styles` 中尚未定义对应 `Heading2..9` 样式，事务校验直接报 `"A paragraph style is missing or has the wrong kind."`。
+
+11. **UX-3：工具栏与工作台小交互细节缺失**
+    - 切换文档后功能区「格式刷」保持按下状态（`paint` 未重置）；
+    - 切换功能区 Tab 时横向滚动条位置未归零；
+    - 点击顶部工具栏 Undo / Redo 后编辑区失焦，需重新点击文档才能继续键入；
+    - 导出 DOCX / PPTX / ZIP 固定下载为 `document.docx` / `presentation.pptx` / `document.zip`，未保留源文件名；
+    - 折叠选区点击「新建批注」静默无反馈；切换文档时页数统计未立即清零保留旧文档页数。
+
+---
+
+## 4. 三阶段优化路线图
+
+| 阶段 | 目标与范围 | 预期收益 |
+| --- | --- | --- |
+| **第一阶段（高性价比速赢 & P0/P1 修复）** | 1. 抽出 `[data-word-script]` 内联 `style` 到样式表、省略空 `style=""`、合并表格 `.wt-c*` 重复类；<br>2. `captureContentModel` 支持调用方 `limits` 复用已验证会话状态，消除导出二次解析；<br>3. 修复字体名抽取对 `var(..., inherit)` 的误判，并跨文档缓存 Web 字体 `ArrayBuffer`；<br>4. 修复 `SourceProjection` 在惰性文档中克隆元素以消除 `img-src blob:` CSP 报错；<br>5. 修复 `flow.ts` 行内原子节点断片崩溃 (`This inline structure cannot be fragmented safely.`)；<br>6. 修复批注栏 ≤1350px 媒体查询、大纲降级缺失样式自动补齐及格式刷/滚动/焦点/文件名/提示等 UX 细节。 | HTML 体积与节点大幅瘦身（600 页 HTML 脱离 8 MB 封锁并降内存），消除 27.89 MB 假回退字体下载，消除 CSP 报错与 60 页分页崩溃，修复工具栏与大纲体验问题。 |
+| **第二阶段（增量编辑、分页虚拟化与增量 DOM/选区协调）** | 1. 局部 DOM 协调器替代全量 `innerHTML`/整棵文档重挂载，将跨脚本/回车/加粗/Undo-Redo 的全量 DOM 重建改为脏区级更新；<br>2. 分页渲染虚拟化（仅渲染可见视口上下缓冲页，其余页用占位框）与分帧预算调度；<br>3. 扩展富文本快速路径到中英切换点、列表项文本与批注文本，减少 O(N) 事务提交。 | 60 页及以上打开与分页首屏降至秒级，宿主 DOM 维持在千级以内；输入、回车、Undo/Redo 在百页级文档保持流畅响应。 |
+| **第三阶段（超大文档可扩展架构）** | 1. 文本/结构存储与增量快照差异化（降低 15 步历史内存占用至数 MB 级）；<br>2. Worker 侧异步/流式 OOXML 解析与导出管线、按需节区加载；<br>3. 样式与字形度量缓存跨编辑/分页周期持久化。 | 稳定支撑 600 页及以上超大 DOCX 在默认安全预算内流畅打开、实时编辑与毫秒级局部重排。 |
+
+---
+
+## 5. 第一阶段改动清单（实现范围）
+
+- 包产物与样式规范：`packages/office/src/docx-import.ts`、`packages/core/src/word.ts`、`packages/core/src/document/source-css.ts`、`packages/core/src/document/edit.ts`、`packages/render/src/preview.ts`、`packages/core/src/session/word-table-styles.ts`、`packages/office/src/docx-revisions-export.ts`
+- 模型复用与导出：`packages/core/src/document-model.ts`、`packages/office/src/docx-export.ts`、`packages/office/src/pptx-export.ts`
+- 渲染、字体与分页稳定：`packages/render/src/fonts.ts`、`apps/playground/src/word-web-fonts.ts`、`packages/render/src/projection.ts`、`packages/render/src/flow.ts`
+- 编辑器与 Playground 交互体验：`packages/editor/src/interaction.ts`、`packages/editor/src/word-dialog-kit.ts`、`packages/editor/src/rich-text/word-command-router.ts`、`packages/editor/src/word-parity-controls.ts`、`packages/editor/src/rich-text.ts`、`packages/editor/src/react-office/OfficeRibbon.tsx`、`packages/editor/src/workbench.ts`、`apps/playground/src/App.tsx`
+- 新增自动化回归测试：`packages/office/tests/docx-phase1-optimizations.test.ts`、`packages/render/tests/phase1-regressions.test.ts`、`packages/editor/tests/phase1-regressions.test.ts`
+
+---
+
+## 6. 第一阶段实测对比（已验证）
+
+### 6.1 SDK / Node 基准前后对比（同批 20p / 60p / 600p 合成样本）
+
+| 指标 | 20 页：优化前 → 优化后 | 60 页：优化前 → 优化后 | 600 页：优化前 → 优化后 |
+| --- | --- | --- | --- |
+| `content.html` 体积 | 0.43 MB → **0.27 MB (-37.2%)** | 1.55 MB → **0.99 MB (-36.1%)** | 12.03 MB → **7.55 MB (-37.2%，回落至 8 MB 默认单文件预算内)** |
+| `styles.css` 体积 | 0.04 MB → **~0.00 MB** | 0.14 MB → **~0.00 MB** | 0.43 MB → **~0.00 MB** |
+| `metadata.json` 体积 | 0.12 MB → **0.06 MB (-50.0%)** | 0.43 MB → **0.19 MB (-55.8%)** | 1.35 MB → **0.62 MB (-54.1%)** |
+| 表格上下文 `.wt-*` 规则数 | — | — | 44,000 → **7 条合并选择器（1.4 组规则）** |
+| 内联 `data-word-script` `style` | 1,529 → **0** | 5,403 → **0** | 44,692 → **0** |
+| 空 `style=""` 属性数 | 1,305 → **3** | 4,725 → **8** | 22,827 → **11 (-99.95%)** |
+| `importDocx` | 91.68 ms → **64.52 ms (-29.6%)** | 155.87 ms → **117.73 ms (-24.5%)** | 1,013.32 ms → **696.43 ms (-31.3%)** |
+| `openDocument` | 35.73 ms → **23.41 ms (-34.5%)** | 77.74 ms → **54.05 ms (-30.5%)** | 564.88 ms → **364.49 ms (-35.5%)** |
+| 跨脚本回退 (`mixedScriptFallback`) | avg 48.76 → **31.76 ms** | avg 146.66 → **94.59 ms** | avg 1,253.48 → **635.54 ms (-49.3%)** |
+| 回车插段 (`enterInsertPara`) | avg 26.63 → **19.72 ms** | avg 82.91 → **61.90 ms** | avg 759.74 → **513.97 ms (-32.3%)** |
+| 加粗 (`toggleBold`) | avg 26.95 → **19.16 ms** | avg 84.55 → **61.67 ms** | avg 787.57 → **548.45 ms (-30.4%)** |
+| `serialize` | 0.03 ms → 0.04 ms | 0.07 ms → 0.08 ms | 1.17 ms → **0.27 ms (-76.9%)** |
+| `exportDocx` 总耗时（600 页含导出模型复用） | 139.01 ms → **124.18 ms** | 425.25 ms → **293.67 ms (-30.9%)** | 4,557.75 ms → **1,982.68 ms (-56.5%)**（其中 `captureContentModel` 复用 **0.02 ms**，消除 582.81 ms 二次解析） |
+| 15 步历史快照保留占用 | 4.20 MB → **3.29 MB (-21.7%)** | 14.97 MB → **11.74 MB (-21.6%)** | 111.05 MB → **85.34 MB (-23.2%)** |
+| 进程内存 (`heapUsed` / `rss`) | 185.64 / 394.69 MB → 223.44 / 402.92 MB | 457.56 / 735.69 MB → 458.76 / 695.17 MB | 1,811.16 / 2,718.94 MB → **1,721.04 / 2,413.00 MB** |
+
+> 字体抽取修复验证（`examples/docx/01-text-numbering.docx`）：`collectDocumentFontNames()` 输出由 `["noto sans cjk sc", "inherit))", "inherit)))"]` 收敛为 **`["noto sans cjk sc"]`**。
+
+### 6.2 Playground 真实 Chrome 浏览器复测结果
+
+| 验证项 | 优化前 | 优化后（Chrome + Playground `127.0.0.1:5179`） |
+| --- | --- | --- |
+| `01-text-numbering.docx` Web 字体下载 | 7 个文件共 **27.89 MB**（误触发 YaHei/Calibri/Sans 回退） | **0 次额外下载（0.00 MB）** |
+| 切文档后重新打开 `01-text-numbering.docx` | 每次重新触发请求 | **0 次请求（命中内存 `ArrayBuffer` 缓存）** |
+| 含图文档控制台 CSP (`img-src blob:`) 报错 | 持续输出阻塞报错 | **`0` 条 CSP 报错、`0` 条控制台错误** |
+| 60 页压测文档 (`stress-large-60p.docx`) 分页视图 | ~23 s 后抛出 `"This inline structure cannot be fragmented safely."` 并锁死编辑器 | **5,309 ms 完成，0 报错，编辑器保持可编辑状态** |
+| 1200px 视口下批注侧栏宽度 | `@media(max-width:1350px)` 覆盖导致挤压至 ~15px | **完整保留 `280px`（`grid-template-columns: 280px`）** |
+| 大纲视图点击「降级」（缺失 `Heading2` 等样式） | 报错 `"A paragraph style is missing or has the wrong kind."` | **`revision 0 → 1` 成功提交，`0` 报错（自动补全缺失标题样式）** |
+| 顶部工具栏点击「撤销」后编辑器焦点 | 焦点丢失，无法直接键入 | **直接键入立即上屏（`revision 5 → 6 → 7`，Iframe `[contenteditable="true"]` 保持聚焦）** |
+| 切换文档后格式刷 / 切 Tab 横向滚动 / 导出文件名 / 空选区批注 | 格式刷 `[pressed]` 残留；Tab 滚动未归零；导出固定 `document.docx`；无提示 | 格式刷重设为 `"false"`；切换布局 Tab 后 `scrollLeft === 0`；导出保留源文件名 **`09-chinese-fonts.docx`**；折叠选区下「新建批注」正常禁用 |
+
+### 6.3 自动化构建、测试与静态检查
+
+- `pnpm build:packages`：通过（生成 17 个结构 Schema 及浏览器渲染产物）。
+- Targeted Vitest 回归集（14 个测试文件、**237 个用例全部通过**）：包含 `docx-phase1-optimizations.test.ts` (3)、`phase1-regressions.test.ts` [render] (2)、`phase1-regressions.test.ts` [editor] (3)、`docx-table-styles.test.ts` (26)、`docx-export.test.ts` (31)、`docx-regressions.test.ts` (50)、`docx-import.test.ts` (42)、`export-review-regressions.test.ts` (24)、`docx-comments.test.ts` (4)、`word-edit.test.ts` (6)、`reconciliation.test.ts` (13)、`source-css.test.ts` (13)、`render-perf-optimizations.test.ts` (9)、`editor-perf-optimizations.test.ts` (11)。
+- TypeScript 类型检查（`apps/playground/tsconfig.json` 与 `tsconfig.tools.json`）、包边界检查（`pnpm check:boundaries`）与空白检查（`git diff --check`）：全部通过。

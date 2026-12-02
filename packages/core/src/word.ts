@@ -115,7 +115,7 @@ export function createWordDocument(
     [
       "styles.css",
       encode(
-        '.word-normal{font-family:"Noto Serif CJK SC",serif;--word-font-ascii:"Liberation Serif";--word-font-hAnsi:"Liberation Serif";--word-font-eastAsia:"Noto Serif CJK SC";font-size:12pt;line-height:1.5;white-space:pre-wrap;margin:0}.word-heading-1{font-size:18pt;font-weight:700;break-after:avoid}.word-heading-2{font-size:16pt;font-weight:700;break-after:avoid}' +
+        '.word-normal{font-family:"Noto Serif CJK SC",serif;--word-font-ascii:"Liberation Serif";--word-font-hAnsi:"Liberation Serif";--word-font-eastAsia:"Noto Serif CJK SC";font-size:12pt;line-height:1.5;white-space:pre-wrap;margin:0}.word-heading-1{font-size:18pt;font-weight:700;break-after:avoid}.word-heading-2{font-size:16pt;font-weight:700;break-after:avoid}[data-word-script="eastAsia"]{font-family:var(--word-font-eastAsia,var(--word-font-ascii,var(--word-font-hAnsi,inherit)))}[data-word-script="hAnsi"]{font-family:var(--word-font-hAnsi,var(--word-font-ascii,var(--word-font-hAnsi,inherit)))}[data-word-script="cs"]{font-family:var(--word-font-cs,var(--word-font-ascii,var(--word-font-hAnsi,inherit)))}[data-word-script="ascii"]{font-family:var(--word-font-ascii,var(--word-font-hAnsi,inherit))}' +
           defaultWordTableCss,
       ),
     ],

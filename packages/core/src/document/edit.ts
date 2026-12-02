@@ -1293,16 +1293,7 @@ export class DocumentEdit {
             result.push(this.text(part.text));
             continue;
           }
-          const span = this.make("span", [
-            { name: "data-word-script", value: part.script },
-            {
-              name: "style",
-              value:
-                "font-family:var(--word-font-" +
-                part.script +
-                ",var(--word-font-ascii,var(--word-font-hAnsi,inherit)))",
-            },
-          ]);
+          const span = this.make("span", [{ name: "data-word-script", value: part.script }]);
           adapter.appendChild(span, this.text(part.text));
           result.push(span);
         }

@@ -152,7 +152,7 @@ export function mountDocumentInteraction(
     .card p{font-size:12px;line-height:1.7}.card p:first-child{font-size:10px;color:#8197b6;margin:0 0 9px}.card p:nth-child(2){border-left:2px solid #b8cbed;padding-left:8px;color:#8193ae;font-size:10px;max-height:65px;overflow:hidden}
     .actions{gap:4px}.actions button{font-size:10px;padding:4px 6px;border-color:transparent;background:#f0f4fb}
     .empty-annotations{font-size:11px;color:#92a2ba;line-height:1.9;padding:26px 8px;text-align:center}
-    @media(max-width:1350px){.workspace-body{grid-template-columns:minmax(0,1fr) var(--doffi-annotations-width,220px)}.panel{padding:14px 10px}.toolbar{padding:9px 13px;gap:4px}.toolbar button,.toolbar select{font-size:11px;padding:5px 7px}}
+    @media(max-width:1350px){.workspace-body{grid-template-columns:var(--doffi-interaction-columns,minmax(0,1fr) var(--doffi-annotations-width,220px))}.panel{padding:14px 10px}.toolbar{padding:9px 13px;gap:4px}.toolbar button,.toolbar select{font-size:11px;padding:5px 7px}}
     @media(max-width:800px){.workspace-body{grid-template-columns:minmax(0,1fr)}.panel{border-left:0;border-top:1px solid #e0e6f0;min-height:0;max-height:280px}.stage{height:65vh;max-height:65vh;min-height:330px}.panel{height:auto}}
   `;
   const toolbar = document.createElement("div");

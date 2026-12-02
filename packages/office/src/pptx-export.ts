@@ -1,4 +1,4 @@
-import { DEFAULT_DOCUMENT_READ_LIMITS, DocumentError, captureContentModel, openDocument } from "@doffi/core";
+import { DEFAULT_DOCUMENT_READ_LIMITS, DocumentError, captureContentModel } from "@doffi/core";
 import type { ContentDocumentModel } from "@doffi/core";
 import { writeOpcZip } from "./document-zip.js";
 import { attributes, declaration, empty, escapeXml } from "./export/xml.js";
@@ -18,9 +18,7 @@ export type { PptxExportOptions, PptxExportReport, PptxExportResult, PptxAnnotat
 export function exportPptx(document: ContentDocumentModel, options: PptxExportOptions = {}): PptxExportResult {
     if (options.commentFormat !== undefined && !["preserve", "modern", "classic"].includes(options.commentFormat))
         throw new DocumentError("InvalidOperation", "Unknown native PPTX comment format.");
-    const model = options.limits
-        ? openDocument(document.serialize(), { ...options, kind: "presentation" })
-        : captureContentModel(document, "presentation");
+    const model = captureContentModel(document, "presentation", options.limits);
     const limits = { ...DEFAULT_DOCUMENT_READ_LIMITS, ...options.limits };
     const snapshot = model.snapshot();
     if (snapshot.manifest.kind !== "presentation")

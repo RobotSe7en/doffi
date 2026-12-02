@@ -91,7 +91,7 @@ export function refreshWordTableStyles(
         name = "wt-" + id,
         classes = (node.attributes.class ?? "")
           .split(/\s+/)
-          .filter((item) => item && !ownClasses.has(item));
+          .filter((item) => item && !ownClasses.has(item) && !item.startsWith("wt-"));
       classes.push(name);
       const next = [...new Set(classes)].join(" ");
       if (next !== node.attributes.class) edit.attributes(id, { class: next });
@@ -105,7 +105,7 @@ export function refreshWordTableStyles(
     // row edit, and nested tables do not inherit an outer table's strokes.
     const tableSource = project(info.nodeId),
       ownTable = resolver.specified({ ...tableSource, attrs: { ...tableSource.attrs,
-        class: (table.attributes.class ?? "").split(/\s+/).filter(name => !ownClasses.has(name)).join(" "),
+        class: (table.attributes.class ?? "").split(/\s+/).filter(name => name && !ownClasses.has(name) && !name.startsWith("wt-")).join(" "),
       } }),
       borders = { ...base.table, ...ownTable };
     assign(info.nodeId, "table", { "margin-left": "0pt", ...base.table });

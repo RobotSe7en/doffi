@@ -124,6 +124,10 @@ const serialize = (node: Html): string => {
         ">")
   );
 };
+function styleAttr(css: Css): Record<string, string> {
+  const value = declarations(css);
+  return value ? { style: value } : {};
+}
 const emptyWord = (): WordMetadata => ({
   stories: [],
   styles: [],
@@ -190,7 +194,7 @@ class Importer {
     if (importedTheme) this.word.theme = importedTheme;
     this.root = this.make("article", {
       "data-office-kind": "document",
-      style: declarations(this.styles.drawingThemeProperties()),
+      ...styleAttr(this.styles.drawingThemeProperties()),
     });
     const settingsPath = opc.related(main, "settings");
     this.settings = settingsPath ? opc.read(settingsPath) : undefined;
@@ -284,6 +288,8 @@ class Importer {
   }
   private tableAvailable = 468;
   private activeTable: WordMetadata["tables"][number] | undefined;
+  private readonly tableContextClasses = new Map<string, string>();
+  private tableContextSerial = 0;
   private context(
     node: Html,
     kind: "table" | "row" | "cell" | "paragraph" | "run",
@@ -291,11 +297,16 @@ class Importer {
     info = this.activeTable,
   ): void {
     if (!info) return;
-    const cssClass = "wt-" + this.id(node);
+    const block = declarations(css);
+    let cssClass = this.tableContextClasses.get(block);
+    if (!cssClass) {
+      cssClass = "wt-c" + ++this.tableContextSerial;
+      this.tableContextClasses.set(block, cssClass);
+      this.styles.addIndependentRule(("." + cssClass).repeat(5), css);
+    }
     info.styleContexts ??= [];
     info.styleContexts.push({ nodeId: this.id(node), kind, cssClass });
     node.attrs.class = [node.attrs.class, cssClass].filter(Boolean).join(" ");
-    this.styles.addIndependentRule(("." + cssClass).repeat(5), css);
   }
   private make(tag: string, attrs: Record<string, string> = {}): Html {
     const id = "n" + (this.serial + 1);
@@ -363,10 +374,6 @@ class Importer {
         let target = content;
         if (script !== "ascii") {
           target = this.make("span", {
-            style:
-              "font-family:var(--word-font-" +
-              script +
-              ",var(--word-font-ascii,var(--word-font-hAnsi,inherit)))",
             "data-word-script": script,
           });
           content.children.push(target);
@@ -631,7 +638,7 @@ class Importer {
     };
     this.native?.finish(this.files, manifest, this.word);
     const css =
-      ".word-main{white-space:normal}.word-main p,.word-main h1,.word-main h2,.word-main h3,.word-main h4,.word-main h5,.word-main h6{white-space:pre-wrap}.word-main table{border-collapse:collapse}.word-main td{vertical-align:top}.word-main ins{text-decoration:underline;color:#006400}.word-main del{text-decoration:line-through;color:#a00000}\n" +
+      '.word-main{white-space:normal}.word-main p,.word-main h1,.word-main h2,.word-main h3,.word-main h4,.word-main h5,.word-main h6{white-space:pre-wrap}.word-main table{border-collapse:collapse}.word-main td{vertical-align:top}.word-main ins{text-decoration:underline;color:#006400}.word-main del{text-decoration:line-through;color:#a00000}[data-word-script="eastAsia"]{font-family:var(--word-font-eastAsia,var(--word-font-ascii,var(--word-font-hAnsi,inherit)))}[data-word-script="hAnsi"]{font-family:var(--word-font-hAnsi,var(--word-font-ascii,var(--word-font-hAnsi,inherit)))}[data-word-script="cs"]{font-family:var(--word-font-cs,var(--word-font-ascii,var(--word-font-hAnsi,inherit)))}[data-word-script="ascii"]{font-family:var(--word-font-ascii,var(--word-font-hAnsi,inherit))}\n' +
       this.styles.stylesheet();
     mainStory.attrs.class = "word-main";
 
@@ -762,7 +769,7 @@ class Importer {
     const tag = level !== undefined && level < 6 ? "h" + (level + 1) : "p";
     const paragraph = this.make(tag, {
       ...(outline ? { "data-word-outline-level": String(level) } : {}),
-      style: declarations(css),
+      ...styleAttr(css),
       ...(styleId ? { "data-word-style": styleId, class: this.styles.styleClass(styleId) } : {}),
     });
     bindWordConditionalFormat(this.word, properties, this.id(paragraph));
@@ -795,10 +802,12 @@ class Importer {
     if (numbered) {
       paragraph.attrs["data-word-numbering"] = numbering.id;
       paragraph.attrs["data-word-level"] = String(numbering.level);
-      paragraph.attrs.style = declarations({
+      const mergedStyle = declarations({
         ...numbering.paragraph,
         ...css,
       });
+      if (mergedStyle) paragraph.attrs.style = mergedStyle;
+      else delete paragraph.attrs.style;
     }
     for (const change of elements(child(properties, "rPr")).filter(
       (item) => ["ins", "del", "moveFrom", "moveTo"].includes(item.name) && item.uri === W,
@@ -836,7 +845,7 @@ class Importer {
       const marker = this.make("span", {
         "data-word-paragraph-mark": "true",
         ...(known ? { "data-word-style": known, class: this.styles.styleClass(known) } : {}),
-        style: declarations(markCss),
+        ...styleAttr(markCss),
       });
       paragraph.children.push(marker);
       readWordFormatRevision(this.word, mark, marker, "run", this.styles, {
@@ -981,7 +990,7 @@ class Importer {
           ...(styleId ? [this.styles.styleClass(styleId)] : []),
         ];
         const run = this.make("span", {
-          style: declarations(css),
+          ...styleAttr(css),
           class: classes.join(" "),
           "data-word-run": "true",
           ...(styleId
@@ -1679,7 +1688,7 @@ class Importer {
     const css = this.styles.run(child(properties, "rPr"), inherited.r),
       wrapper = this.make(level === "inline" ? "span" : "div", {
         "data-word-content-control": definition.kind,
-        style: declarations(css),
+        ...styleAttr(css),
       });
     this.native?.bind(source, wrapper.attrs);
     (this.word.controls ??= []).push({ ...definition, nodeId: this.id(wrapper) });
@@ -1945,7 +1954,7 @@ class Importer {
       ...directTableCss,
     };
     const table = this.make("table", {
-      style: declarations(directTableCss),
+      ...styleAttr(directTableCss),
       ...(styleId ? { "data-word-style": styleId, class: this.styles.styleClass(styleId) } : {}),
     });
     const gridSource = child(source, "tblGrid");
@@ -1997,7 +2006,7 @@ class Importer {
       const isHeaderRow = on(tblHeader);
       const htmlRow = this.make("tr", {
         ...readWordRowGapWidths(rowProperties),
-        style: declarations(rowCss),
+        ...styleAttr(rowCss),
         ...(tblHeader ? { "data-word-repeat-header": isHeaderRow ? "true" : "false" } : {}),
       });
       if (Object.keys(exceptionCss).length) {
@@ -2155,7 +2164,7 @@ class Importer {
           if (tableCss["--word-border-inside-v"] && column > 0)
             inner["border-left"] = "var(--word-border-inside-v)";
           const htmlCell = this.make(isHeaderRow ? "th" : "td", {
-            style: declarations(cellCss),
+            ...styleAttr(cellCss),
             ...(span > 1 ? { colspan: String(span) } : {}),
           });
           bindWordConditionalFormat(this.word, props, this.id(htmlCell));

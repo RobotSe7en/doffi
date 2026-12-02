@@ -3264,6 +3264,7 @@ export function mountDocumentTextEditor(
       return preview.layout();
     },
     focus: () => {
+      frame?.defaultView?.focus();
       root?.focus();
     },
     execute(command) {

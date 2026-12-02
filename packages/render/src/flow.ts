@@ -475,6 +475,37 @@ export function pageFlow(
           "br[data-word-break=page],br[data-word-break=column],[data-word-drawing],[data-word-note-reference]",
         );
     if (!fitsSinglePage) {
+      const firstClientRect = (targetNode: Node): DOMRect | undefined => {
+        if (targetNode.nodeType === 3) {
+          range.selectNodeContents(targetNode);
+          return range.getClientRects()[0];
+        }
+        return (
+          (targetNode as HTMLElement).getClientRects()[0] ??
+          (targetNode as HTMLElement).getBoundingClientRect()
+        );
+      };
+      const atomicInlineAncestor = (targetNode: Node): HTMLElement | undefined => {
+        let outermost: HTMLElement | undefined;
+        for (
+          let parent = targetNode.parentElement;
+          parent && parent !== element;
+          parent = parent.parentElement
+        ) {
+          const parentDisplay = view.getComputedStyle(parent).display;
+          if (
+            (parentDisplay !== "inline" && parentDisplay !== "contents") ||
+            parent.matches(
+              "[data-word-tab],[data-word-drawing],[data-word-note-reference],[data-word-equation],math,svg,ruby",
+            )
+          )
+            outermost = parent;
+        }
+        return outermost;
+      };
+      let prevNode: Node | undefined;
+      let prevOffset: number | undefined;
+      let prevTop = Number.NaN;
       for (
         let line = overflow(element, inset, exactHeight, fragmentGaps);
         line;
@@ -513,6 +544,15 @@ export function pageFlow(
           }
         }
       }
+      if (
+        line.node === prevNode &&
+        line.offset === prevOffset &&
+        Math.abs(line.rect.top - prevTop) < 0.5
+      )
+        break;
+      prevNode = line.node;
+      prevOffset = line.offset;
+      prevTop = line.rect.top;
       const currentPage = page(line.rect.top + line.rect.height / 2);
       const hard =
         line.node.nodeType === 1 && (line.node as Element).matches("br[data-word-break]");
@@ -533,24 +573,40 @@ export function pageFlow(
         fragmentGaps.push(spacer(breaker.parentNode!, breaker, start(next) + inset));
       } else {
         const node = line.node;
+        const atomic = atomicInlineAncestor(node);
         const tail =
-          node.nodeType === 3 && line.offset ? (node as Text).splitText(line.offset) : node;
+          !atomic && node.nodeType === 3 && line.offset
+            ? (node as Text).splitText(line.offset)
+            : (atomic ?? node);
         const target = start(next) + inset,
-          gap = spacer(tail.parentNode!, tail, target),
+          gap = spacer(tail.parentNode!, tail, target);
+        let gapHeight = gap.getBoundingClientRect().height;
+        const first = firstClientRect(tail);
+        if (first && first.top < target - 0.25 && gap.getBoundingClientRect().top >= target - 0.5) {
+          gap.style.height = gapHeight + (target - first.top) + "px";
           gapHeight = gap.getBoundingClientRect().height;
-        fragmentGaps.push(gap);
-        if (gapHeight < 0.1)
-          throw new DocumentError(
-            "UnsupportedFeature",
-            "This inline structure cannot be fragmented safely.",
-          );
-        if (inset) {
+        } else if (inset && first && first.top < target - 0.25) {
           // Negative font leading can lift the first glyph above the block
           // spacer and into the repeated header. Reserve the measured overhang.
-          range.selectNodeContents(tail);
-          const first = (tail.nodeType === 3 ? range : (tail as HTMLElement)).getClientRects()[0];
-          if (first && first.top < target - 0.25)
-            gap.style.height = gapHeight + target - first.top + "px";
+          gap.style.height = gapHeight + (target - first.top) + "px";
+          gapHeight = gap.getBoundingClientRect().height;
+        }
+        const moved = firstClientRect(tail);
+        const progressed =
+          gapHeight >= 0.1 ||
+          (moved !== undefined && moved.top >= target - 0.5 && moved.top > line.rect.top + 0.5);
+        if (progressed) {
+          fragmentGaps.push(gap);
+        } else {
+          gap.remove();
+          const idx = gaps.lastIndexOf(gap);
+          if (idx >= 0) gaps.splice(idx, 1);
+          const beforeTop = element.getBoundingClientRect().top;
+          if (!splitRow && beforeTop < target - 0.5) {
+            before(element, next, inset);
+            if (element.getBoundingClientRect().top > beforeTop + 0.5) continue;
+          }
+          break;
         }
       }
       }

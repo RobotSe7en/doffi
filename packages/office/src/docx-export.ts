@@ -19,7 +19,6 @@ import {
   DEFAULT_DOCUMENT_READ_LIMITS,
   DocumentError,
   captureContentModel,
-  openDocument,
 } from "@doffi/core";
 import type {
   DeepReadonly,
@@ -2652,9 +2651,7 @@ export function exportDocx(
   document: ContentDocumentModel,
   options: DocxExportOptions = {},
 ): DocxExportResult {
-  const model = options.limits
-      ? openDocument(document.serialize(), { ...options, kind: "document" })
-      : captureContentModel(document, "document"),
+  const model = captureContentModel(document, "document", options.limits),
     limits = { ...DEFAULT_DOCUMENT_READ_LIMITS, ...options.limits },
     snapshot = model.snapshot();
   if (snapshot.manifest.kind !== "document")

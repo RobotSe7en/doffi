@@ -92,6 +92,7 @@ function fontName(value: string | undefined): string {
 export interface OfficeRibbonProps {
   /** A standalone ribbon can retain application commands as tabs. */
   showApplicationTabs?: boolean;
+  documentKey?: string;
   webFonts?: readonly WordWebFont[];
   kind: "document" | "presentation" | "workbook";
   tab: string;
@@ -126,6 +127,7 @@ export interface OfficeRibbonProps {
 /** Optional SDK chrome; hosts supply authorized file/export callbacks. */
 export const OfficeRibbon: NamedExoticComponent<OfficeRibbonProps> = memo(function OfficeRibbon({
   showApplicationTabs = false,
+  documentKey,
   webFonts,
   kind,
   tab: requestedTab,
@@ -208,6 +210,9 @@ export const OfficeRibbon: NamedExoticComponent<OfficeRibbonProps> = memo(functi
     paragraph: Record<string, string>;
     sticky: boolean;
   }>();
+  useEffect(() => {
+    setPaint(undefined);
+  }, [documentKey]);
   useEffect(() => {
     if (!paint) return;
     const onKey = (event: KeyboardEvent) => {
@@ -338,6 +343,10 @@ export const OfficeRibbon: NamedExoticComponent<OfficeRibbonProps> = memo(functi
       ? "开始"
       : requestedTab,
     collapsed = preview && tab === "开始";
+  const panelRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (panelRef.current) panelRef.current.scrollLeft = 0;
+  }, [tab]);
   const tabs = useMemo(
     () => [
       ...tabsByKind[kind].filter((name) => showApplicationTabs || (name !== "文件" && name !== "帮助")),
@@ -1350,6 +1359,7 @@ export const OfficeRibbon: NamedExoticComponent<OfficeRibbonProps> = memo(functi
         } }); setCustomStyles([...new Set([...customStyles, name])]); setStyleName(""); setStyleCreatorOpen(false);
       }}>确定</button></>}><label>名称<input aria-label="样式名称" value={styleName} onChange={event => setStyleName(event.currentTarget.value)} /></label><div className="dialog-preview">AaBbCcDdEe</div></OfficeDialog>}
       <div
+        ref={panelRef}
         id={panelId}
         role="tabpanel"
         aria-labelledby={tabs.includes(tab) ? id + "-tab-" + tab : undefined}

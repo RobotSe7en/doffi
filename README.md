@@ -180,7 +180,7 @@ tests/              浏览器、集成及独立打包消费检查
 | [PPTX 读取](docs/pptx-import.md) · [PPT 编辑](docs/presentation-editing.md) · [PPT 工作台](docs/presentation-workbench.md) · [PPTX 输出](docs/pptx-export.md) | 幻灯片对象、协作与原生输出 |
 | [工作簿模型](docs/workbook-model.md) · [公式与引用](docs/workbook-formulas.md) · [读取验收](docs/workbook-reading-acceptance.md) · [编辑验收](docs/workbook-editing-acceptance.md) | Excel 分块模型、计算、范围和证据 |
 | [分页与渲染](docs/pagination-rendering.md) · [中文字体](docs/fonts.md) · [资源与 ZIP](docs/resources-and-zip.md) | 页面投影、字体诊断与资源预算 |
-| [Office 功能覆盖表](docs/office-feature-coverage.md) · [功能缺口](docs/office-feature-gaps.md) · [macOS 实机验收](docs/native-office-macos-acceptance.md) | 按 DOCX、PPTX、XLSX 记录功能状态、支持范围和实机证据 |
+| [Office 功能覆盖表](docs/office-feature-coverage.md) · [功能缺口](docs/office-feature-gaps.md) · [macOS 实机验收](docs/native-office-macos-acceptance.md) · [DOCX 性能与体验审计](docs/docx-performance-ux-audit.md) | 按 DOCX、PPTX、XLSX 记录功能状态、实机证据与性能 UX 审计 |
 | [整体计划](docs/implementation-plan.md) · [Word](docs/iteration-1.md) · [PPT](docs/iteration-2.md) · [Excel](docs/iteration-3.md) | 交付顺序、已定范围和阶段门槛 |
 | [本地开发](docs/development.md) · [CI 执行](docs/ci-performance.md) · [技术选型](docs/technology-selection.md) · [开发约定](AGENTS.md) | 环境、命令、检查与依赖边界 |
 

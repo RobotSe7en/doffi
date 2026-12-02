@@ -103,6 +103,14 @@ function sameDocumentMeta(a: ActiveDocumentMeta | undefined, b: ActiveDocumentMe
   );
 }
 
+function exportFilename(sourceName: string | undefined, ext: string, fallback: string): string {
+  const base = (sourceName ?? "")
+    .replace(/\.(?:docx|pptx|xlsx|zip)$/i, "")
+    .replace(/[\\/:*?"<>|]/g, "_")
+    .trim();
+  return (base || fallback) + "." + ext;
+}
+
 export function App() {
   const [home, setHome] = useState(true);
   const [libraryVisible, setLibraryVisible] = useState(() => {
@@ -295,6 +303,7 @@ export function App() {
     setSubmitted(false);
     setDocxReport(undefined);
     setPptxReport(undefined);
+    setPageCount(0);
     clearPageCountTimer();
     if (!model) {
       setSession(undefined);
@@ -679,7 +688,7 @@ export function App() {
         if (active.snapshot().manifest.revision !== identity.revision) {
           throw new Error("导出期间文档已变化，请重新导出。");
         }
-        downloadBytes(bytes, "document.zip", "application/zip");
+        downloadBytes(bytes, exportFilename(activeFile?.name, "zip", "document"), "application/zip");
       },
     );
   }
@@ -788,7 +797,7 @@ export function App() {
           }
           downloadBytes(
             result.bytes,
-            "document.docx",
+            exportFilename(activeFile?.name, "docx", "document"),
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
           );
           setDocxReport(result.report);
@@ -806,7 +815,7 @@ export function App() {
           }
           downloadBytes(
             result.bytes,
-            "presentation.pptx",
+            exportFilename(activeFile?.name, "pptx", "presentation"),
             "application/vnd.openxmlformats-officedocument.presentationml.presentation",
           );
           setPptxReport(result.report);
@@ -1209,8 +1218,12 @@ export function App() {
       else {
         const view = workbenchRef.current;
         const chosen = view?.selection();
+        if (!view) return;
+        if (!chosen) {
+          setError("请先在文档中选中要批注的文字或区域。");
+          return;
+        }
         void (async () => {
-          if (!view || !chosen) return;
           await view.ready;
           view.startAnnotation(chosen);
         })().catch((reason) => setError(reason.message));
@@ -1235,11 +1248,19 @@ export function App() {
     },
     undo() {
       if (workbook || isPresentation) runNative("undo");
-      else sessionRef.current?.undo();
+      else {
+        sessionRef.current?.undo();
+        workbenchRef.current?.focus();
+        void workbenchRef.current?.settled().then(() => workbenchRef.current?.focus());
+      }
     },
     redo() {
       if (workbook || isPresentation) runNative("redo");
-      else sessionRef.current?.redo();
+      else {
+        sessionRef.current?.redo();
+        workbenchRef.current?.focus();
+        void workbenchRef.current?.settled().then(() => workbenchRef.current?.focus());
+      }
     },
     goToPage(page: number) {
       void workbenchRef.current?.goToPage(page).catch((reason) => setError(reason.message));
@@ -1527,6 +1548,7 @@ export function App() {
 
   const ribbonProps = useMemo(
     () => ({
+      documentKey: activeFile?.id ?? "",
       webFonts: wordWebFonts,
       kind: officeKind,
       tab: officeTab,
@@ -1590,6 +1612,7 @@ export function App() {
       handleToggleImmersiveReader,
       splitWindow,
       handleToggleSplitWindow,
+      activeFile?.id,
     ],
   );
 

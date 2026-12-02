@@ -55,6 +55,7 @@ export interface DocumentWorkbenchOptions extends DocumentInteractionOptions {
 export interface DocumentWorkbenchView extends DocumentInteractionView {
   fitPage(mode: WordPageZoomMode): number;
   setShowGridlines(visible: boolean): void;
+  focus(): void;
   printDocument(): Document;
   stepAnnotation(direction: -1 | 1): void;
   toggleActiveAnnotationResolved(): void;
@@ -741,6 +742,9 @@ function mountContentWorkbench(
     setZoom,
     fitPage,
     setShowGridlines,
+    focus() {
+      if (!disposed) textEditor?.focus();
+    },
     printDocument,
     goToPage: (page) => (textEditor ?? interaction).goToPage(page),
     focusAnnotation: interaction.focusAnnotation,
