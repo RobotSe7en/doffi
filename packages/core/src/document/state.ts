@@ -16,13 +16,14 @@ import { checkLimit, freeze, invalid, unsupported } from "./validation.js";
 /** Private bytes are never exposed; unchanged assets may be shared across states. */
 export interface DocumentState {
   readonly limits: DocumentReadLimits;
-  /** Text-only revisions keep the shared original entrypoint in these buffers. */
+  /** Text/style revisions keep the shared original entrypoint in these buffers. */
   readonly files: DocumentPackage;
   readonly textEntry?: { readonly byteLength: number; readonly patches: readonly Uint8Array[] };
   readonly snapshot: ContentDocumentSnapshot;
   readonly html: ReturnType<typeof parseHtml>;
   readonly stylesheetNodes: ReadonlyMap<string, number>;
   readonly inlineCssNodes: number;
+  readonly inlineCssStyles: ReadonlyMap<string, { readonly nodes: number; readonly uses: number }>;
 }
 
 export function materializeDocumentFiles(state: DocumentState): Map<string, Uint8Array> {
@@ -213,5 +214,5 @@ export function buildDocumentState(
   }
   checkLimit(total, limits.maxPackageBytes, "maxPackageBytes", "the normalized package");
 
-  return { limits, files, snapshot, html, stylesheetNodes, inlineCssNodes };
+  return { limits, files, snapshot, html, stylesheetNodes, inlineCssNodes, inlineCssStyles: html.inlineCssStyles! };
 }

@@ -8,14 +8,14 @@ import { setDrawingInlineStyle } from "./drawing-css.js";
 import { styleSourceText } from "./text-style.js";
 import type { SourceTextRange, SourceTextStyleChange } from "./text-style.js";
 import { SourceStyleResolver } from "./source-css.js";
-import { bodyTags, parseHtml, supportedTags } from "./html.js";
+import { bodyTags, buildParsedHtmlFromTree, parseHtml, supportedTags } from "./html.js";
 import {
   parseHtmlFragment,
   parseHtmlTree,
   serializeHtmlOuter,
   serializeHtmlTree,
 } from "./html-parser.js";
-import { decodeText, encode, resolveReference } from "./package.js";
+import { decodeText, resolveReference } from "./package.js";
 import type { HtmlSourceDescriptor, ParsedHtml } from "./html.js";
 import type { DocumentPackage } from "../runtime.js";
 import { validateImageAsset } from "./assets.js";
@@ -141,6 +141,8 @@ export class DocumentEdit {
     readonly css: readonly string[];
     resolver?: SourceStyleResolver;
   };
+  private readonly inlineCssCache = new WeakMap<Element, number>();
+  private readonly inlineCssSources = new WeakMap<Element, string>();
   private verified?: { readonly source: string; readonly parsed: ParsedHtml; readonly cssNodes: number };
   readonly textEdits: TextOffsetMapping[] = [];
   readonly textTransfers: TextRangeTransfer[] = [];
@@ -1770,6 +1772,7 @@ export class DocumentEdit {
       fail("Operation targets must belong to the transaction's base snapshot.");
     const target = this.ensureIndex().get(operation.nodeId);
     if (!target) fail("An earlier operation removed the target node.");
+    const validationParent = target.parentNode as Element;
     switch (operation.op) {
       case "replaceText":
         this.replaceText(target, operation);
@@ -1906,21 +1909,41 @@ export class DocumentEdit {
         break;
       }
     }
-    this.verifyHtml();
+    this.verifyHtml(validationParent);
   }
 
-  private verifyHtml(): void {
+  private verifyHtml(parent: Element): void {
     const source = serializeHtmlTree(this.tree);
     checkLimit(source.length, this.limits.maxFileBytes);
-    checkLimit(encode(source).byteLength, this.limits.maxFileBytes);
-    // Catch browser tree correction instead of silently moving or dropping inserted content.
+    let byteLength = 0;
+    for (const character of source) {
+      const point = character.codePointAt(0)!;
+      byteLength += point <= 0x7f ? 1 : point <= 0x7ff ? 2 : point <= 0xffff ? 3 : 4;
+    }
+    checkLimit(byteLength, this.limits.maxFileBytes);
+    // Parsing the mutated parent's children catches correction at the insertion
+    // boundary (e.g. a block inside p), including removed/reconciled siblings.
+    const fragmentSource = serializeHtmlTree(parent);
+    const fragment = parseHtmlFragment(fragmentSource, parent, this.limits, supportedTags);
+    if (serializeHtmlTree(fragment) !== fragmentSource)
+      fail("The operation produces an unstable HTML structure.");
+    visit(this.tree, node => {
+      if (!isElement(node)) return;
+      const style = attr(node, "style");
+      if (style !== this.inlineCssSources.get(node)) {
+        this.inlineCssCache.delete(node);
+        if (style !== undefined) this.inlineCssSources.set(node, style);
+        else this.inlineCssSources.delete(node);
+      }
+    });
     const cssBudget = { nodes: 0 };
-    const parsed = parseHtml(
-      source,
+    const parsed = buildParsedHtmlFromTree(
+      this.tree,
       this.state.snapshot.manifest,
       this.state.files,
       this.limits,
       cssBudget,
+      this.inlineCssCache,
     );
     if (parsed.html !== source) {
       fail("The operation produces an unstable HTML structure.");

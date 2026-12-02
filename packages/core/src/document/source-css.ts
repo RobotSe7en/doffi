@@ -447,6 +447,12 @@ function higher(next: Entry, previous: Entry | undefined): boolean {
 export class SourceStyleResolver {
   private indexed: ReadonlyMap<string, readonly Rule[]>;
   private readonly cache = new WeakMap<SourceStyleNode, Css>();
+  private readonly resolvedStyles = new WeakMap<Css, Map<string, {
+    readonly entries: readonly CascadeRule[];
+    readonly inlineParent: boolean;
+    readonly rootFont: number;
+    readonly result: Css;
+  }[]>>();
   private readonly specifiedCache = new WeakMap<SourceStyleNode, Css>();
   private readonly declarationCache = new WeakMap<
     SourceStyleNode,
@@ -673,7 +679,26 @@ export class SourceStyleResolver {
     try {
       const parent = node.parent ? this.get(node.parent) : this.initial,
         entries = this.entries(node);
-      const result = this.compute(parent, entries, node);
+      // Entry matching still runs for each node: descendant selectors can
+      // differ even when two ancestors have the same computed declarations.
+      const memoizable = node.tag !== "html" && node.tag !== "ol" &&
+        node.attrs["data-word-run-overlay"] !== "true" &&
+        !this.revisionIds.has(node.attrs["data-node-id"] ?? "") &&
+        !entries.some(rule => "compounds" in rule && (rule as Rule).compounds.at(-1)!.attrs
+          .some(attr => attr.name !== "data-word-script"));
+      const key = JSON.stringify([node.tag, node.attrs.class, node.attrs.style, node.attrs["data-word-script"]]);
+      const inlineParent = !!node.parent && inline.has(node.parent.tag);
+      let styles = this.resolvedStyles.get(parent);
+      const matches = memoizable ? styles?.get(key) : undefined;
+      const shared = matches?.find(entry => entry.inlineParent === inlineParent && entry.rootFont === this.rootFont &&
+        entry.entries.length === entries.length && entry.entries.every((rule, index) => rule === entries[index]));
+      const result = shared?.result ?? this.compute(parent, entries, node);
+      if (memoizable && !shared) {
+        if (!styles) this.resolvedStyles.set(parent, styles = new Map());
+        const values = matches ?? [];
+        values.push({ entries, inlineParent, rootFont: this.rootFont, result });
+        styles.set(key, values);
+      }
       this.cache.set(node, result);
       return result;
     } finally {
