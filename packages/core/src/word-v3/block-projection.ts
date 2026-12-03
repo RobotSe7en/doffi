@@ -196,7 +196,7 @@ function paragraphRuns(node: {
   return { text, from, to, runs };
 }
 /** Projects only this snapshot; no store access or dependence on unloaded chunks. */
-export function projectWordChunk(snapshot: ChunkProjectionSnapshot, _styles: WordStyles): WordChunkView {
+export function projectWordChunk(snapshot: ChunkProjectionSnapshot, _styles: WordStyles, index = new WordTextIndex(snapshot)): WordChunkView {
   const rootProperties = snapshot.properties[snapshot.nodes.find(node => node.parentId === null)?.nodeId ?? ""] ?? {}, inlineFormats = new Map(Object.entries(rootProperties).filter(([key]) => key.startsWith("inline-format:")).map(([key, value]) => [key.slice(14), value as unknown as WordSourceElement])), unwrapped = new Set(Object.entries(rootProperties).flatMap(([key, value]) => {
     if (!key.startsWith("record:review:"))
       return [];
@@ -211,7 +211,7 @@ export function projectWordChunk(snapshot: ChunkProjectionSnapshot, _styles: Wor
     return record.value.revision.kind === "format" ? [] : [record.value.revision.nodeId];
   }));
   const path = (input: readonly WordSourceElement[]): readonly WordSourceElement[] => input.filter(element => !unwrapped.has(element.attributes["data-node-id"] ?? "")).map(element => inlineFormats.get(element.attributes["data-node-id"] ?? "") ?? element);
-  const index = new WordTextIndex(snapshot), byParent = new Map<string | null, typeof snapshot.nodes[number][]>(), properties = snapshot.properties;
+  const markProfiles = (rootProperties.markProfiles ?? {}) as Readonly<Record<string, KernelValue>>, byParent = new Map<string | null, typeof snapshot.nodes[number][]>(), properties = snapshot.properties;
   for (const node of snapshot.nodes) {
     if (node.deleted)
       continue;
@@ -235,7 +235,7 @@ export function projectWordChunk(snapshot: ChunkProjectionSnapshot, _styles: Wor
     if (Object.keys(css).length)
       attributes.style = Object.entries(css).map(([key, value]) => `${key}:${value}`).join(";");
     const children = (byParent.get(source.nodeId) ?? []).map(build), range = props.textRange as unknown as WordParagraphItemRange | undefined;
-    const node: WordNodeView = { nodeId: source.nodeId, kind: source.nodeKind, tagName, attributes, properties: props, children, ...(range && wordParagraphTag(tagName) ? { textRange: range, ...paragraphRuns({ textRange: range }, props, snapshot, index, (properties[snapshot.nodes.find(n => n.parentId === null)!.nodeId]?.markProfiles ?? {}) as Readonly<Record<string, KernelValue>>) } : {}) };
+    const node: WordNodeView = { nodeId: source.nodeId, kind: source.nodeKind, tagName, attributes, properties: props, children, ...(range && wordParagraphTag(tagName) ? { textRange: range, ...paragraphRuns({ textRange: range }, props, snapshot, index, markProfiles) } : {}) };
     const projected = node.runs ? { ...node, runs: node.runs.map(run => ({ ...run, path: path(run.path), ...(run.embed ? { embed: { ...run.embed, path: path(run.embed.path) } } : {}) })) } : node;
     nodes.set(projected.nodeId, projected);
     return projected;

@@ -33,12 +33,12 @@ function only(value: object, keys: readonly string[]): boolean { return Object.k
 export function invalidKernelMessage(message: string): never { throw new DocumentError("InvalidOperation", message); }
 /** Iterative budget check precedes schema parsing. Binary buffers transfer without cloning. */
 export function checkKernelMessage(value: unknown, config: KernelTransportConfig): void {
-  const stack = [{ value, depth: 0, leave: false }], active = new Set<object>(); let bytes = 0;
-  while (stack.length) {
-    const entry = stack.pop()!, item = entry.value;
-    if (entry.leave) { active.delete(item as object); continue; }
+  const values: unknown[] = [value], depths = [0], active = new Set<object>(); let bytes = 0;
+  while (values.length) {
+    const item = values.pop(), depth = depths.pop()!;
+    if (depth < 0) { active.delete(item as object); continue; }
     bytes += typeof item === "string" ? item.length * 6 + 2 : 16;
-    if (entry.depth > config.maxMessageDepth || bytes > config.maxMessageBytes) throw new DocumentError("ResourceLimitExceeded", "Kernel message exceeds its budget.");
+    if (depth > config.maxMessageDepth || bytes > config.maxMessageBytes) throw new DocumentError("ResourceLimitExceeded", "Kernel message exceeds its budget.");
     if (item === undefined || item === null || typeof item === "string" || typeof item === "boolean" || typeof item === "number" && Number.isFinite(item)) continue;
     if (item instanceof Uint8Array || item instanceof ArrayBuffer) {
       if (!(item instanceof ArrayBuffer) && !(item.buffer instanceof ArrayBuffer)) invalidKernelMessage("Binary frames require an owned ArrayBuffer.");
@@ -49,13 +49,13 @@ export function checkKernelMessage(value: unknown, config: KernelTransportConfig
     if (!Array.isArray(item) && !plain(item)) invalidKernelMessage("Kernel messages require finite plain data.");
     if (Array.isArray(item) && item.length > (config.maxMessageBytes - bytes) / 16) throw new DocumentError("ResourceLimitExceeded", "Kernel array exceeds its message budget.");
     if (active.has(item as object)) invalidKernelMessage("Kernel messages must be acyclic.");
-    active.add(item as object); stack.push({ value: item, depth: entry.depth, leave: true });
+    active.add(item as object); values.push(item); depths.push(-1);
     const keys = Object.keys(item as object);
     if (Array.isArray(item) && (keys.length !== item.length || keys.some((key, index) => key !== String(index)))) invalidKernelMessage("Kernel arrays must be dense and have no extra fields.");
     for (const key of keys) {
       bytes += key.length * 6 + 3;
       if (bytes > config.maxMessageBytes) throw new DocumentError("ResourceLimitExceeded", "Kernel message exceeds its budget.");
-      stack.push({ value: (item as Record<string, unknown>)[key], depth: entry.depth + 1, leave: false });
+      values.push((item as Record<string, unknown>)[key]); depths.push(depth + 1);
     }
   }
 }

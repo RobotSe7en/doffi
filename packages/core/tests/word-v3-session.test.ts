@@ -281,3 +281,79 @@ it("keeps late remote edits and annotations when paragraphs join across chunks",
   await a.dispose();
   await b.dispose();
 });
+
+it("keeps strict fractional positions through 100 same-place paragraph and row inserts", async () => {
+  const target = await store(plan(2)), session = createWordKernelSession({ actorId: "fraction", store: target, clientOptions: { inlineFallback: true } });
+  await session.open();
+  const positions = async () => new Map((await session.client.querySemanticSlice({ chunkIds: ["s0.c0"] })).chunks[0]!.nodes.map(node => [node.nodeId, node.position]));
+  const inserted: string[] = [];
+  for (let i = 0; i < 100; i++) {
+    const right = session.getChunk("s0.c0")!.blocks[1]!.nodeId, before = await positions(), id = await session.splitParagraph("p0", 0), after = await positions();
+    expect(after.get(id)! > before.get("p0")!).toBe(true);
+    expect(after.get(id)! < before.get(right)!).toBe(true);
+    expect(/^[!-~]+$/.test(after.get(id)!)).toBe(true);
+    inserted.unshift(id);
+    expect(session.getChunk("s0.c0")!.blocks.map(node => node.nodeId)).toEqual(["p0", ...inserted, "p1"]);
+  }
+  const tableId = await session.insertTable("p0", 2, 1), rows = (): WordNodeView[] => {
+    const visit = (node: WordNodeView): WordNodeView[] => node.kind === "row" ? [node] : node.children.flatMap(visit);
+    return visit(session.getChunk("s0.c0")!.nodes.get(tableId)!);
+  }, first = rows()[0]!.nodeId, last = rows()[1]!.nodeId, added: string[] = [];
+  for (let i = 0; i < 100; i++) {
+    const right = rows()[1]!.nodeId, before = await positions(), id = await session.insertTableRow(tableId, 1), after = await positions();
+    expect(after.get(first)! < after.get(id)! && after.get(id)! < before.get(right)!).toBe(true);
+    added.unshift(id);
+    expect(rows().map(row => row.nodeId)).toEqual([first, ...added, last]);
+  }
+  await session.dispose();
+});
+
+it("exchanges no redundant opBatch on a current stateVector and recovers persisted history after reopen", async () => {
+  const { decodeSyncFrame } = await import("../src/chunk-package/sync-codec.js");
+  const source = plan(2, 1), sa = await store(source), sb = await store(source), relay = new InMemorySyncRelay(), ta = relay.createTransport(), tb = relay.createTransport(), sendA = vi.spyOn(ta, "sendSyncFrame"), sendB = vi.spyOn(tb, "sendSyncFrame");
+  const options = { clientOptions: { inlineFallback: true } }, a = createWordKernelSession({ actorId: "sync-a", store: sa, transport: ta, ...options }), b = createWordKernelSession({ actorId: "sync-b", store: sb, transport: tb, ...options });
+  await a.open(); await b.open();
+  const settle = async () => { for (let i = 0; i < 6; i++) { await a.idle(); await b.idle(); } };
+  await a.insertText("p0", 0, "online"); await settle();
+  sendA.mockClear(); sendB.mockClear();
+  await a.connect(); await settle();
+  expect([...sendA.mock.calls, ...sendB.mock.calls].map(call => decodeSyncFrame(call[0])).filter(frame => frame.kind === "opBatch")).toEqual([]);
+  b.disconnect();
+  await a.insertText("p1", 0, "persisted-cold"); await a.flush(); await a.dispose();
+  const replacement = createWordKernelSession({ actorId: "sync-a-new", store: sa, transport: relay.createTransport(), ...options });
+  await replacement.open();
+  await b.connect();
+  for (let i = 0; i < 8; i++) { await replacement.idle(); await b.idle(); }
+  await b.ensureChunksLoaded(["s0.c1"]);
+  expect(b.getChunk("s0.c1")!.nodes.get("p1")!.text).toContain("persisted-cold");
+  await replacement.dispose(); await b.dispose();
+});
+
+it("rejects malformed images before any CAS or manifest write and avoids redundant indexed-store manifest IO", async () => {
+  const target = await store(plan()), session = createWordKernelSession({ actorId: "image-validation", store: target, clientOptions: { inlineFallback: true } });
+  await session.open();
+  const original = await target.readManifest(), put = vi.spyOn(target, "putAsset"), write = vi.spyOn(target, "writeManifest"), read = vi.spyOn(target, "readManifest");
+  await expect(session.insertImage("p0", 0, tinyPng(), "image/jpeg")).rejects.toThrow();
+  await expect(session.insertImage("p0", 0, tinyPng().subarray(0, 24), "image/png")).rejects.toThrow();
+  expect(put).not.toHaveBeenCalled(); expect(write).not.toHaveBeenCalled();
+  expect(await target.readManifest()).toEqual(original);
+  await expect(target.readRange(digest.assetDigest(tinyPng().subarray(0, 24)), 0, 1)).rejects.toThrow();
+  read.mockClear();
+  await session.insertImage("p0", 0, tinyPng(), "image/png");
+  expect(read).not.toHaveBeenCalled(); expect(write).not.toHaveBeenCalled();
+  await session.dispose();
+});
+
+it("bounds the sync resend window while retaining exact out-of-order identity intervals", async () => {
+  const { WordSyncHistory } = await import("../src/word-v3/sync-history.js");
+  const history = new WordSyncHistory(), operation = (seq: number) => ({ opId: { actor: "actor", seq }, clock: seq, chunkId: "s0.c0", actorKind: "human" as const, branchId: "main" as const, payload: { kind: "text-insert" as const, left: null, right: null, text: "x" } });
+  history.observe(operation(2)); expect(history.vector().actor).toBeUndefined();
+  history.observe(operation(1)); expect(history.vector().actor).toBe(2);
+  for (let seq = 3; seq <= 1200; seq++) history.observe(operation(seq));
+  expect(history.missing({})).toHaveLength(1024);
+  expect(history.contains(operation(1))).toBe(true);
+  expect(history.needsStore({}, {})).toBe(true);
+  expect(history.missing({ actor: 1200 })).toEqual([]);
+  const prefixed = new WordSyncHistory(); prefixed.seed({ "word-import:human": 1200 });
+  expect(prefixed.needsStore({}, {})).toBe(true);
+});

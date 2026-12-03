@@ -88,6 +88,8 @@ export interface WordStyles {
 }
 /** Extra storage capabilities are additive; Phase 1's CRDT/ChunkStore contracts stay unchanged. */
 export interface WordPackageStore extends ChunkStore, AssetStreamProvider {
+  /** putAsset atomically maintains manifest.assetIndex when true. */
+  readonly managesAssetIndex?: boolean;
   writeManifest(bytes: Uint8Array): Promise<void>;
   readStyles(): Promise<{
     readonly tokens: ChunkStyleTokens;

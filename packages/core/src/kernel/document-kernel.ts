@@ -46,6 +46,13 @@ function cloneValue<T>(value: T): T {
   return result as T;
 }
 
+/** Schemas validate opaque values without cloning them. Detach only externally
+ * supplied object values here; minted local ops and decoded frames are SDK-owned. */
+function ownEnvelope(op: OpEnvelope): OpEnvelope {
+  const payload = op.payload;
+  return (payload.kind === "map-set" || payload.kind === "mark") && payload.value !== null && typeof payload.value === "object" ? { ...op, payload: { ...payload, value: cloneValue(payload.value) } } : op;
+}
+
 export class DocumentKernelState implements DocumentKernel {
   private readonly chunks = new Map<string, ChunkState>();
   private readonly received = new SeenIntervals();
@@ -81,13 +88,13 @@ export class DocumentKernelState implements DocumentKernel {
     if (op.payload.kind === "suggestion-status" && (op.branchId !== "main" || op.actorKind === "agent")) invalid("Suggestion decisions require the human/system main branch.");
   }
   applyLocalOps(operations: readonly OpEnvelope[]): KernelApplyResult { return this.apply(operations, true); }
-  applyRemoteOps(operations: readonly OpEnvelope[]): KernelApplyResult { return this.apply(operations.map(op => OpEnvelopeSchema.parse(op)), false); }
+  applyRemoteOps(operations: readonly OpEnvelope[]): KernelApplyResult { return this.apply(operations.map(op => ownEnvelope(OpEnvelopeSchema.parse(op))), false); }
   /** Internal boundary: the binary codec already checked these envelopes once. */
   applyDecodedRemoteOps(operations: readonly OpEnvelope[]): KernelApplyResult { return this.apply(operations, false); }
   private apply(input: readonly OpEnvelope[], local: boolean): KernelApplyResult {
     // Minted local operations are already typed SDK-owned values. External local
     // batches are parsed once; remote/decoded batches arrive validated above.
-    const operations = local ? input.map(op => this.localOperations.has(op) ? op : OpEnvelopeSchema.parse(op)) : input;
+    const operations = local ? input.map(op => this.localOperations.has(op) ? op : ownEnvelope(OpEnvelopeSchema.parse(op))) : input;
     for (const op of operations) { this.authorize(op); if (local && op.opId.actor !== this.actor.actorId) invalid("Local operations must belong to this kernel actor."); }
     const changed = new Set<string>(), applied: OpEnvelope[] = [];
     for (const op of operations) {
@@ -237,7 +244,8 @@ export class DocumentKernelState implements DocumentKernel {
     return cloneValue({ formatVersion: 2, chunkId, operations: [...state.operations.values()].sort(compareOperations), versionVector: this.versionVector(), ...(state.checkpoint ? { textCheckpoint: state.checkpoint } : {}) });
   }
   loadChunk(input: KernelChunkSnapshot): void {
-    this.loadDecodedChunk(KernelChunkSnapshotSchema.parse(input));
+    const snapshot = KernelChunkSnapshotSchema.parse(input);
+    this.loadDecodedChunk({ ...snapshot, operations: snapshot.operations.map(ownEnvelope) });
   }
   /** Internal codec boundary; callers of loadChunk still get strict validation. */
   loadDecodedChunk(snapshot: KernelChunkSnapshot): void {

@@ -80,3 +80,52 @@ DOFFI_STRESS_DOCX=/absolute/path/stress-600p.docx node scripts/phase2-1-word-ben
 2. `packages/core/tests/workbook-display-locale.test.ts`：Node 24 ICU 的 de-CH 分组引号差异（`'` 与 `’`）。
 
 本次保留 ES2019 / Firefox 115 ESR / Chrome 109 / LAN HTTP 静态门禁，未新增旧浏览器实机测试，也未把数据层 Worker RPC 测试当成 2.2 的画布/IME/打印验收。宿主部署、真实网络和 Agent 运行时均不在本子阶段内。
+
+## Sub-Phase 2.1.5 审计收口（2026-12-03）
+
+基于 `600ca80`，此次仅修复会话、分块编解码和存储边界；未修改 V1 Word/DOCX/PPTX/XLSX 算法、render/editor 或 CRDT 操作契约。
+
+- 分数位置采用 ASCII `!`～`~` 的逐位字典序索引，生成的 key 不以最小字符结尾。100 次固定位置拆段和 100 次固定位置插行逐次验证 `left < mid < right` 及最终顺序；不对不可表示的旧索引边界生成重复 key。
+- `connect()` 仅发本地状态向量。对端握手按完整 ItemSpan 的末序号筛选增量，空差量不发 OpBatch；双向缺失通过向量应答补齐。重发窗口最多保留 1,024 条 Op，已见身份用合并区间保留，载荷超出窗口后只在滞后握手时从持久化快照/尾部日志恢复，不在普通冷加载中读取历史。
+- 图片魔数/格式和尺寸均在 `putAsset` 前校验。`WordPackageStore.managesAssetIndex?: boolean` 是可选能力标志；内存存储承诺在入库时维护索引，故会话不再读写一次 manifest。未声明能力的宿主先读索引，确实缺失时才补写。非法 MIME/截断 PNG 测试确认 CAS 入库调用和 manifest 写入均为 0。
+- 去掉新 Word 代码的 `.at(-1)`。兼容门禁仍覆盖 ES2019 / Chrome 109 / Firefox 115 ESR / LAN HTTP。
+- 冷加载把原始快照字节直接交给 KernelClient，仅额外解析和追加尾部 OpLog；每次投影只构造一份 WordTextIndex，markProfiles 在段落循环外读取，大纲未变时保留目录数组。
+- 递归 `KernelValue` 改为有预算的纯数据校验，不由 Zod 复制不透明 value。二进制读写同时检查原型、循环、深度、值数、有限数、稠密数组及字节上限，随后只校验严格信封/快照形状；形状校验器不进入公开 core 导出。快照版本、帧字节格式、UTF-16 和未知字段拒绝保持。外部对象 Op/对象快照入口单独分离不透明值的所有权，防止调用方后续修改污染内核；自建本地 Op 和已解码二进制帧不重复拷贝。
+- 快照提交延迟 manifest 编码；分配水位复用已合并基数，RPC 预算扫描用平行栈减少逐节点临时对象。两者保留原预算/水位语义。字节编解码的小字符串缓存仅存活于一次编码，最多 1,024 条。
+- 导入按 chunk 收集完整操作批次，批注投影按 chunk 复用，CSS 声明缓存最多 4,096 条且返回浅拷贝，审阅按 chunk 建立修订节点到段落的反向索引。大 Record 用单趟键/引用校验，拒绝未知字段、危险键、非法或未声明的 chunk 引用。
+
+### 真实 600 页原件对照
+
+本次使用宿主指定、未提交 Git 的原件：
+
+```bash
+DOFFI_STRESS_DOCX=/Users/danny/.gemini/antigravity/brain/4a4512f0-8dc4-43b2-be06-f095a3903f0e/scratch/stress-600p.docx \
+  node scripts/phase2-1-word-benchmark.mjs
+```
+
+同一 Apple M5 / Node 24.16.0 / arm64 环境，前后均独立运行上述命令；基线是在未修改的 `600ca80` 上本次重新测量。任务书的 62.9 / 5,231 / 1,294 ms 是另一次基线，未混作本次前测。
+
+| 指标 | 600ca80 本次前测 | 本次后测 | 参考目标 | 结果 |
+| --- | --- | --- | --- | --- |
+| 冷开 | 53.761 ms | 28.578 ms | <30 ms | 达到 |
+| 导入 | 4,934.643 ms | 3,221.641 ms | <2500 ms | 未达到 |
+| 220 条修订审阅 | 1,244.416 ms | 405.597 ms | <350 ms | 未达到 |
+| 编辑均摊 | 0.890 ms | 0.859 ms | <0.5 ms | 未达到 |
+| Undo 均摊 | 0.872 ms | 0.861 ms | <0.5 ms | 未达到 |
+| Redo 均摊 | 0.880 ms | 0.827 ms | <0.5 ms | 未达到 |
+
+前后均为 416 个真实分块；冷开只读 `s0.c0`、`story.hdr.111`、`story.ftr.112` 三块，媒体读取 0。220 条修订全部生效，导出重开后的剩余修订为 0。本地 100+ 步编辑及 Undo/Redo 的 `assetDigest` spy 仍为 0。导出 / 重开后测为 2,594.891 / 1,389.681 ms。
+
+**性能参考目标尚未全部达到。** 冷开本次后测低于 30 ms；导入、批量审阅及编辑/Undo/Redo 尚高于任务书参考值。相同 73,241 项节点索引的独立验证采样约 7～8 ms，未达到 <5 ms；其中仅 `Object.keys(nodeChunks)` 枚举已约 4.8 ms，仍保留对全部未信任索引的校验。当前剩余开销包括审阅加载 90 个受影响冷块、快照解码/入核，以及每步完整块投影的复制与 RPC 预算扫描。此次没有删掉这些校验、改变快照协议或把参考目标改成更宽的值。
+
+现有基准脚本的 `passed` 字段表示 Sub-Phase 2.1 的 <150 ms / <5 ms 门槛，不能据此声明 2.1.5 的所有参考目标已通过。
+
+### 最终回归
+
+- `pnpm build:packages`、`pnpm check:boundaries`、`pnpm check:compat`：通过。
+- Playground / tools `tsc --noEmit`：通过。
+- core 的 `chunk-package-codec`、既有 `chunk-package`、`kernel-worker`、`word-v3-session` 四份测试：50/50 通过。
+- office 的 `docx-chunk-roundtrip`：25/25 通过；根目录 compat / boundaries：69/69 通过。
+- core 七份内核/编解码/同步/会话测试：78/78 通过。
+- 四包全量：330 份测试文件，3,701 项通过，仅上文两项已知基线失败；零新增失败。
+- 最终 `git diff --check` 与文档本地链接检查：通过。

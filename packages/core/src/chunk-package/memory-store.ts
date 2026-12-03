@@ -9,8 +9,10 @@ import { decodeSyncFrame, encodeSyncFrame } from "./sync-codec.js";
 
 /** Offline/test adapter. Hosts replace this with their authorized durable byte store. */
 export class InMemoryChunkStore implements ChunkStore, AssetStreamProvider {
+  readonly managesAssetIndex = true;
   private manifestBytes: Uint8Array;
   private manifestDirty = false;
+  private lastAllocation?: { readonly actors: Record<string, number>; readonly clock: number };
   private manifest: ChunkManifest;
   private readonly snapshots = new Map<string, Uint8Array>();
   private readonly deltas = new Map<string, Uint8Array[]>();
@@ -64,8 +66,7 @@ export class InMemoryChunkStore implements ChunkStore, AssetStreamProvider {
     const versionVector: Record<string, number> = Object.assign(Object.create(null) as Record<string, number>, this.manifest.versionVector);
     for (const [actor, seq] of Object.entries(decoded.versionVector)) versionVector[actor] = Math.max(versionVector[actor] ?? 0, seq);
     const next: ChunkManifest = { ...this.manifest, chunkIndex: { ...this.manifest.chunkIndex, [chunkId]: { ...old, sha256, byteLength: snapshot.length, compactedClock } }, versionVector, allocationHighWater: this.allocationHighWater(decoded.operations, decoded) };
-    const manifestBytes = encodeChunkManifest(next);
-    this.snapshots.set(chunkId, snapshot.slice()); this.deltas.set(chunkId, tail.length ? [encodeOpLogFrame(tail)] : []); this.manifest = next; this.manifestBytes = manifestBytes; this.manifestDirty = false;
+    this.snapshots.set(chunkId, snapshot.slice()); this.deltas.set(chunkId, tail.length ? [encodeOpLogFrame(tail)] : []); this.manifest = next; this.manifestDirty = true;
   }
   async listOverlays(): Promise<readonly string[]> { return [...this.overlays.keys()].sort(); }
   async readOverlay(branchId: string): Promise<Uint8Array | undefined> { if (!SuggestionBranchIdSchema.safeParse(branchId).success) throw new DocumentError("InvalidOperation", "Invalid overlay identity."); return this.overlays.get(branchId)?.slice(); }
@@ -82,10 +83,11 @@ export class InMemoryChunkStore implements ChunkStore, AssetStreamProvider {
   }
   private chunk(chunkId: string): void { if (!ChunkIdSchema.safeParse(chunkId).success || !Object.prototype.hasOwnProperty.call(this.manifest.chunkIndex, chunkId)) throw new DocumentError("InvalidOperation", "Chunk is not indexed by this package."); }
   private allocationHighWater(operations: readonly OpEnvelope[], snapshot?: KernelChunkSnapshot): { readonly actors: Record<string, number>; readonly clock: number } {
-    const actors: Record<string, number> = Object.assign(Object.create(null) as Record<string, number>, this.manifest.versionVector);
+    const cached = this.lastAllocation && this.manifest.allocationHighWater === this.lastAllocation;
+    const actors: Record<string, number> = Object.assign(Object.create(null) as Record<string, number>, cached ? this.lastAllocation!.actors : this.manifest.versionVector);
     let clock = this.manifest.allocationHighWater?.clock ?? 0;
     const add = (actor: string, seq: number): void => { actors[actor] = Math.max(actors[actor] ?? 0, seq); };
-    for (const [actor, seq] of Object.entries(this.manifest.allocationHighWater?.actors ?? {})) add(actor, seq);
+    if (!cached) for (const [actor, seq] of Object.entries(this.manifest.allocationHighWater?.actors ?? {})) add(actor, seq);
     for (const op of operations) { add(op.opId.actor, op.opId.seq + (op.payload.kind === "text-insert" ? op.payload.text.length - 1 : 0)); clock = Math.max(clock, op.clock); }
     if (snapshot) {
       for (const [actor, seq] of Object.entries(snapshot.versionVector)) add(actor, seq);
@@ -93,7 +95,7 @@ export class InMemoryChunkStore implements ChunkStore, AssetStreamProvider {
       for (const run of snapshot.textCheckpoint?.runs ?? []) add(run.start.actor, run.start.seq + (run.length ?? run.text.length) - 1);
       clock = Math.max(clock, snapshot.textCheckpoint?.clock ?? 0);
     }
-    return { actors, clock };
+    return this.lastAllocation = { actors, clock };
   }
 }
 /** Lazy open: only manifest and explicitly requested chunks are read. No media prefetch. */

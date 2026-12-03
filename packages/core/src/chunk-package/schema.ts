@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { validateKernelValue } from "./kernel-value.js";
 import type { ActorPresence, KernelChunkSnapshot, KernelOpPayload, KernelValue, OpEnvelope } from "../kernel/types.js";
 
 const id = z.string().min(1).max(1024);
@@ -11,32 +12,38 @@ export const SuggestionBranchIdSchema = z.templateLiteral(["sug:", z.string()]).
 });
 export const ItemIdSchema = z.strictObject({ actor: id, seq: positive });
 export const VersionVectorSchema = z.record(id, natural);
-export const KernelValueSchema: z.ZodType<KernelValue> = z.lazy(() => z.union([
-  z.null(), z.boolean(), z.number().finite(), z.string(), z.array(KernelValueSchema), z.record(z.string(), KernelValueSchema),
-]));
+/** Finite, bounded plain data; retain opaque values instead of recursively cloning them. */
+export const KernelValueSchema = z.custom<KernelValue>(value => {
+  try { validateKernelValue(value); return true; } catch { return false; }
+});
 const span = z.strictObject({ start: ItemIdSchema, length: positive }).refine(value => value.length - 1 <= Number.MAX_SAFE_INTEGER - value.start.seq, "Item interval exceeds the identity domain.");
-export const KernelOpPayloadSchema: z.ZodType<KernelOpPayload> = z.discriminatedUnion("kind", [
+function payloadSchema(valueSchema: z.ZodType<KernelValue>): z.ZodType<KernelOpPayload> { return z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("text-insert"), left: ItemIdSchema.nullable(), right: ItemIdSchema.nullable(), text: z.string().min(1).max(1_000_000) }),
   z.strictObject({ kind: z.literal("text-delete"), spans: z.array(span).max(100_000) }),
   z.strictObject({ kind: z.literal("text-restore"), spans: z.array(span).max(100_000), deletion: ItemIdSchema }),
-  z.strictObject({ kind: z.literal("mark"), start: ItemIdSchema, end: ItemIdSchema, key: z.enum(["bold", "italic", "underline", "color", "fontSize", "ascii", "hAnsi", "eastAsia", "cs", "hyperlink", "revision"]), value: KernelValueSchema, expand: z.enum(["none", "before", "after", "both"]), context: z.array(span).optional() }),
+  z.strictObject({ kind: z.literal("mark"), start: ItemIdSchema, end: ItemIdSchema, key: z.enum(["bold", "italic", "underline", "color", "fontSize", "ascii", "hAnsi", "eastAsia", "cs", "hyperlink", "revision"]), value: valueSchema, expand: z.enum(["none", "before", "after", "both"]), context: z.array(span).optional() }),
   z.strictObject({ kind: z.literal("tree-create"), nodeId: id, parentId: id.nullable(), position: z.string().max(4096), nodeKind: id }),
   z.strictObject({ kind: z.literal("tree-move"), nodeId: id, parentId: id.nullable(), position: z.string().max(4096) }),
   z.strictObject({ kind: z.literal("tree-delete"), nodeId: id, deleted: z.boolean() }),
-  z.strictObject({ kind: z.literal("map-set"), nodeId: id, key: id, value: KernelValueSchema }),
+  z.strictObject({ kind: z.literal("map-set"), nodeId: id, key: id, value: valueSchema }),
   z.strictObject({ kind: z.literal("map-delete"), nodeId: id, key: id }),
   z.strictObject({ kind: z.literal("suggestion-status"), branchId: SuggestionBranchIdSchema, hunkIds: z.array(id).max(100_000), status: z.enum(["accepted", "rejected"]), acceptedOps: z.array(z.strictObject({ hunkId: id, opId: ItemIdSchema })).max(100_000).optional() }),
-]) as z.ZodType<KernelOpPayload>;
-export const OpEnvelopeSchema: z.ZodType<OpEnvelope> = z.strictObject({
+]) as z.ZodType<KernelOpPayload>; }
+export const KernelOpPayloadSchema = payloadSchema(KernelValueSchema);
+function envelopeSchema(payload: z.ZodType<KernelOpPayload>): z.ZodType<OpEnvelope> { return z.strictObject({
   opId: ItemIdSchema, clock: positive, chunkId: ChunkIdSchema,
   branchId: z.union([z.literal("main"), SuggestionBranchIdSchema]), actorKind: z.enum(["human", "agent", "system"]),
-  agentRunId: id.optional(), payload: KernelOpPayloadSchema,
+  agentRunId: id.optional(), payload,
 }).superRefine((op, ctx) => {
   if (op.payload.kind === "text-insert" && op.payload.text.length - 1 > Number.MAX_SAFE_INTEGER - op.opId.seq)
     ctx.addIssue({ code: "custom", message: "Text identity exceeds the sequence domain." });
-}) as z.ZodType<OpEnvelope>;
-export const KernelChunkSnapshotSchema: z.ZodType<KernelChunkSnapshot> = z.strictObject({
-  formatVersion: z.literal(2), chunkId: ChunkIdSchema, operations: z.array(OpEnvelopeSchema).max(1_000_000), versionVector: VersionVectorSchema,
+}) as z.ZodType<OpEnvelope>; }
+export const OpEnvelopeSchema = envelopeSchema(KernelOpPayloadSchema);
+// Only the binary encoder/decoder may use these shapes: it has already checked
+// every nested value, prototype, cycle and budget while writing/reading bytes.
+export const OpEnvelopeShapeSchema = envelopeSchema(payloadSchema(z.custom<KernelValue>()));
+function snapshotSchema(envelope: z.ZodType<OpEnvelope>): z.ZodType<KernelChunkSnapshot> { return z.strictObject({
+  formatVersion: z.literal(2), chunkId: ChunkIdSchema, operations: z.array(envelope).max(1_000_000), versionVector: VersionVectorSchema,
   textCheckpoint: z.strictObject({
     clock: natural.optional(),
     runs: z.array(z.strictObject({ start: ItemIdSchema, text: z.string(), length: positive.optional(), parent: ItemIdSchema.nullable(), side: z.enum(["left", "right"]),
@@ -46,7 +53,9 @@ export const KernelChunkSnapshotSchema: z.ZodType<KernelChunkSnapshot> = z.stric
   }).optional(),
 }).superRefine((snapshot, ctx) => {
   if (snapshot.operations.some(op => op.chunkId !== snapshot.chunkId)) ctx.addIssue({ code: "custom", message: "Snapshot operations must belong to its chunk." });
-}) as z.ZodType<KernelChunkSnapshot>;
+}) as z.ZodType<KernelChunkSnapshot>; }
+export const KernelChunkSnapshotSchema = snapshotSchema(OpEnvelopeSchema);
+export const KernelChunkSnapshotShapeSchema = snapshotSchema(OpEnvelopeShapeSchema);
 export const KernelOutlineEntrySchema = z.strictObject({ nodeId: id, chunkId: ChunkIdSchema, title: z.string().max(16384), level: natural.max(128) });
 export const ChunkIndexEntrySchema = z.strictObject({
   snapshotPath: z.string(), opLogPath: z.string().optional(), sha256: digest.optional(), byteLength: natural.optional(), compactedClock: natural.optional(),

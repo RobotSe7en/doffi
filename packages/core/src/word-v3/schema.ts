@@ -14,5 +14,23 @@ export const WordSharedDataSchema: z.ZodType<WordSharedData> = z.strictObject({
   metadata: WordDocumentMetadataSchema, shell: source,
   chunks: z.array(z.strictObject({ chunkId: chunk, rootNodeId: id, ownerNodeId: id, sectionIndex: natural.optional(), storyIds: z.array(id), topNodeIds: z.array(id), tableRows: z.strictObject({ tableId: id, from: natural, to: natural, total: natural }).optional(), numberingStart: z.record(id, z.array(z.number().int().safe())) })),
   collaboration: z.strictObject({ agentRunChunks: z.record(id, z.array(chunk)), branchChunks: z.record(SuggestionBranchIdSchema, z.array(chunk)) }).optional(),
-  nodeChunks: z.record(id, chunk), assets: z.record(PackagePathSchema, z.strictObject({ path: PackagePathSchema, sha256: z.string().regex(/^[a-f0-9]{64}$/), mimeType: id, byteLength: natural })), stylePaths: z.array(PackagePathSchema), revisionChunks: z.record(id, z.array(chunk)), annotationChunks: z.record(id, chunk), annotationFragments: z.record(id, z.array(chunk)).optional(), blocksPerChunk: natural.min(1),
+  nodeChunks: z.custom<WordSharedData["nodeChunks"]>(), assets: z.record(PackagePathSchema, z.strictObject({ path: PackagePathSchema, sha256: z.string().regex(/^[a-f0-9]{64}$/), mimeType: id, byteLength: natural })), stylePaths: z.array(PackagePathSchema), revisionChunks: z.custom<WordSharedData["revisionChunks"]>(), annotationChunks: z.custom<WordSharedData["annotationChunks"]>(), annotationFragments: z.custom<WordSharedData["annotationFragments"]>().optional(), blocksPerChunk: natural.min(1),
+}).superRefine((data, ctx) => {
+  const chunks = new Set(data.chunks.map(descriptor => descriptor.chunkId));
+  const record = (value: unknown, multiple: boolean): boolean => {
+    if (!value || typeof value !== "object" || Array.isArray(value) || ![Object.prototype, null].includes(Object.getPrototypeOf(value))) return false;
+    const keys = Object.keys(value);
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i]!;
+      if (!key.length || key.length > 1024 || key === "__proto__" || key === "constructor" || key === "prototype") return false;
+      const ids = (value as Record<string, unknown>)[key];
+      if (multiple) {
+        if (!Array.isArray(ids)) return false;
+        for (let i = 0; i < ids.length; i++) if (typeof ids[i] !== "string" || !chunks.has(ids[i])) return false;
+      } else if (typeof ids !== "string" || !chunks.has(ids)) return false;
+    }
+    return true;
+  };
+  if (!record(data.nodeChunks, false) || !record(data.revisionChunks, true) || !record(data.annotationChunks, false) || data.annotationFragments !== undefined && !record(data.annotationFragments, true))
+    ctx.addIssue({ code: "custom", message: "Word indices must contain safe keys and reference declared chunks." });
 }) as z.ZodType<WordSharedData>;

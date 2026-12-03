@@ -1,57 +1,47 @@
 import type { z } from "zod";
 import { parse as parseCss, walk, ident } from "css-tree";
 import type { CssNode } from "css-tree";
-import { DocumentError } from "../errors.js";
+import { budgets, invalid, limit, validateKernelValue } from "./kernel-value.js";
+import type { ChunkCodecBudgets } from "./kernel-value.js";
+export { validateKernelValue } from "./kernel-value.js";
+export type { ChunkCodecBudgets } from "./kernel-value.js";
 import { encode, decodeText } from "../document/package.js";
 import type { KernelChunkSnapshot, OpEnvelope } from "../kernel/types.js";
-import { ChunkManifestSchema, KernelChunkSnapshotSchema, OpEnvelopeSchema, StyleTokensSchema, SuggestionOverlaySchema } from "./schema.js";
+import { ChunkManifestSchema, KernelChunkSnapshotShapeSchema, OpEnvelopeShapeSchema, StyleTokensSchema, SuggestionOverlaySchema } from "./schema.js";
 import type { ChunkManifest, ChunkStyleTokens } from "./schema.js";
 
-export interface ChunkCodecBudgets { readonly maxBytes?: number; readonly maxDepth?: number; readonly maxValues?: number }
-interface Budgets { readonly maxBytes: number; readonly maxDepth: number; readonly maxValues: number }
-function budgets(input: ChunkCodecBudgets = {}): Budgets {
-  const result = { maxBytes: 32 * 1024 * 1024, maxDepth: 64, maxValues: 2_000_000, ...input };
-  if (!Object.values(result).every(value => Number.isSafeInteger(value) && value > 0)) invalid("Invalid codec budgets.");
-  return result;
-}
-function invalid(message: string): never { throw new DocumentError("InvalidDocument", message); }
-function limit(): never { throw new DocumentError("ResourceLimitExceeded", "Chunk frame exceeds its decoding budget."); }
 function parse<T>(schema: z.ZodType<T>, value: unknown): T {
   const result = schema.safeParse(value);
   if (!result.success) invalid("Chunk data violates its strict contract.");
   return result.data;
 }
 
-/** Allocation-light preflight bounds schema recursion without serializing a frame twice. */
-export function validateKernelValue(value: unknown, options?: ChunkCodecBudgets): void {
-  const config = budgets(options), stack: { value: unknown; depth: number; leave?: boolean }[] = [{ value, depth: 0 }], active = new Set<object>();
-  let count = 0, size = 0;
-  while (stack.length) {
-    const entry = stack.pop()!, item = entry.value;
-    if (entry.leave) { active.delete(item as object); continue; }
-    if (++count > config.maxValues || entry.depth > config.maxDepth) limit();
-    size += typeof item === "string" ? item.length + 1 : 1; if (size > config.maxBytes) limit();
-    if (item === null || typeof item === "string" || typeof item === "boolean" || typeof item === "number" && Number.isFinite(item)) continue;
-    if (!item || typeof item !== "object" || !Array.isArray(item) && Object.getPrototypeOf(item) !== Object.prototype && Object.getPrototypeOf(item) !== null) invalid("Binary frames require plain finite data.");
-    if (Array.isArray(item) && (item.length > config.maxValues - count || item.length > config.maxBytes - size)) limit();
-    if (active.has(item)) invalid("Binary frames must be acyclic."); active.add(item); stack.push({ value: item, depth: entry.depth, leave: true });
-    const keys = Object.keys(item); if (keys.length + count > config.maxValues) limit();
-    if (Array.isArray(item) && (keys.length !== item.length || keys.some((key, index) => key !== String(index)))) invalid("Binary arrays must be dense and have no extra fields.");
-    for (let i = keys.length - 1; i >= 0; i--) { const key = keys[i]!; size += key.length; stack.push({ value: (item as Record<string, unknown>)[key], depth: entry.depth + 1 }); }
-  }
-}
-
 /** Compact tagged values with variable-width UTF-16 code units, preserving even split surrogate edits. */
 export function encodeKernelValue(value: unknown, options?: ChunkCodecBudgets): Uint8Array {
   const config = budgets(options), active = new Set<object>();
   let output = new Uint8Array(Math.min(1024, config.maxBytes)), offset = 0, count = 0;
+  function reserve(length: number): void {
+    if (length > config.maxBytes - offset) limit();
+    if (offset + length > output.length) { const grown = new Uint8Array(Math.min(config.maxBytes, Math.max(offset + length, output.length * 2))); grown.set(output); output = grown; }
+  }
   function byte(value: number): void {
     if (offset >= config.maxBytes) limit();
     if (offset === output.length) { const grown = new Uint8Array(Math.min(config.maxBytes, Math.max(1, output.length * 2))); grown.set(output); output = grown; }
     output[offset++] = value;
   }
   function uint(value: number): void { do { const low = value % 128; value = Math.floor(value / 128); byte(low | (value ? 128 : 0)); } while (value); }
-  function string(value: string): void { uint(value.length); for (let i = 0; i < value.length; i++) uint(value.charCodeAt(i)); }
+  const strings = new Map<string, Uint8Array>();
+  function string(value: string): void {
+    const cached = strings.get(value);
+    if (cached) { reserve(cached.length); output.set(cached, offset); offset += cached.length; return; }
+    const start = offset; uint(value.length); reserve(value.length);
+    for (let i = 0; i < value.length; i++) {
+      const unit = value.charCodeAt(i);
+      if (unit < 128) { if (offset >= output.length) reserve(1); output[offset++] = unit; }
+      else uint(unit);
+    }
+    if (value.length <= 256 && strings.size < 1024) strings.set(value, output.slice(start, offset));
+  }
   function write(item: unknown, depth: number): void {
     if (++count > config.maxValues || depth > config.maxDepth) limit();
     if (item === null) { byte(0); return; }
@@ -66,10 +56,10 @@ export function encodeKernelValue(value: unknown, options?: ChunkCodecBudgets): 
     if (!item || typeof item !== "object" || !Array.isArray(item) && Object.getPrototypeOf(item) !== Object.prototype && Object.getPrototypeOf(item) !== null) invalid("Binary frames require plain finite data.");
     if (active.has(item)) invalid("Binary frames must be acyclic.");
     active.add(item);
-    if (Array.isArray(item)) { if (item.length > config.maxValues - count || item.length > config.maxBytes - offset) limit(); byte(6); uint(item.length); for (const child of item) write(child, depth + 1); }
+    if (Array.isArray(item)) { if (item.length > config.maxValues - count || item.length > config.maxBytes - offset) limit(); const keys = Object.keys(item); if (keys.length !== item.length || keys.some((key, index) => key !== String(index))) invalid("Binary arrays must be dense and have no extra fields."); byte(6); uint(item.length); for (const child of item) write(child, depth + 1); }
     else {
-      const entries = Object.entries(item).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0); byte(7); uint(entries.length);
-      for (const [key, child] of entries) { string(key); write(child, depth + 1); }
+      const keys = Object.keys(item).sort(); byte(7); uint(keys.length);
+      for (const key of keys) { string(key); write((item as Record<string, unknown>)[key], depth + 1); }
     }
     active.delete(item);
   }
@@ -86,8 +76,13 @@ export function decodeKernelValue(bytes: Uint8Array, options?: ChunkCodecBudgets
   }
   function string(): string {
     const length = uint(); if (length > bytes.length - offset) invalid("Truncated binary string.");
+    if (length <= 64) {
+      let result = "";
+      for (let i = 0; i < length; i++) { const unit = bytes[offset]! < 128 ? bytes[offset++]! : uint(); if (unit > 65535) invalid("Invalid UTF-16 unit."); result += String.fromCharCode(unit); }
+      return result;
+    }
     const parts: string[] = []; let chars: number[] = [];
-    for (let i = 0; i < length; i++) { const unit = uint(); if (unit > 65535) invalid("Invalid UTF-16 unit."); chars.push(unit); if (chars.length === 4096) { parts.push(String.fromCharCode(...chars)); chars = []; } }
+    for (let i = 0; i < length; i++) { const unit = bytes[offset]! < 128 ? bytes[offset++]! : uint(); if (unit > 65535) invalid("Invalid UTF-16 unit."); chars.push(unit); if (chars.length === 4096) { parts.push(String.fromCharCode(...chars)); chars = []; } }
     if (chars.length) parts.push(String.fromCharCode(...chars)); return parts.join("");
   }
   function read(depth: number): unknown {
@@ -116,13 +111,13 @@ function unframe(kind: number, bytes: Uint8Array, options?: ChunkCodecBudgets): 
   return decodeKernelValue(bytes.subarray(9), options);
 }
 /** Boundary validation is performed before persistence/transfer, never by the editing kernel. */
-export function encodeChunkSnapshot(snapshot: KernelChunkSnapshot, options?: ChunkCodecBudgets): Uint8Array { validateKernelValue(snapshot, options); return frame(1, parse(KernelChunkSnapshotSchema, snapshot), options); }
-export function decodeChunkSnapshot(bytes: Uint8Array, options?: ChunkCodecBudgets): KernelChunkSnapshot { return parse(KernelChunkSnapshotSchema, unframe(1, bytes, options)); }
-export function encodeOpLogFrame(operations: readonly OpEnvelope[], options?: ChunkCodecBudgets): Uint8Array { validateKernelValue(operations, options); return frame(2, parse(OpEnvelopeSchema.array().max(1_000_000), operations), options); }
+export function encodeChunkSnapshot(snapshot: KernelChunkSnapshot, options?: ChunkCodecBudgets): Uint8Array { const bytes = frame(1, snapshot, options); parse(KernelChunkSnapshotShapeSchema, snapshot); return bytes; }
+export function decodeChunkSnapshot(bytes: Uint8Array, options?: ChunkCodecBudgets): KernelChunkSnapshot { return parse(KernelChunkSnapshotShapeSchema, unframe(1, bytes, options)); }
+export function encodeOpLogFrame(operations: readonly OpEnvelope[], options?: ChunkCodecBudgets): Uint8Array { const bytes = frame(2, operations, options); parse(OpEnvelopeShapeSchema.array().max(1_000_000), operations); return bytes; }
 /** Appended self-delimiting frames are decoded together without rewriting earlier deltas. */
 export function decodeOpLogFrame(bytes: Uint8Array, options?: ChunkCodecBudgets): readonly OpEnvelope[] {
   const config = budgets(options); if (bytes.byteLength > config.maxBytes) limit(); const result: OpEnvelope[] = []; let offset = 0;
-  while (offset < bytes.length) { if (offset + 9 > bytes.length) invalid("Truncated operation frame."); const length = new DataView(bytes.buffer, bytes.byteOffset + offset, 9).getUint32(5, true) + 9; if (offset + length > bytes.length) invalid("Truncated operation frame."); for (const op of parse(OpEnvelopeSchema.array().max(config.maxValues), unframe(2, bytes.subarray(offset, offset + length), options))) result.push(op); offset += length; if (result.length > config.maxValues) limit(); }
+  while (offset < bytes.length) { if (offset + 9 > bytes.length) invalid("Truncated operation frame."); const length = new DataView(bytes.buffer, bytes.byteOffset + offset, 9).getUint32(5, true) + 9; if (offset + length > bytes.length) invalid("Truncated operation frame."); for (const op of parse(OpEnvelopeShapeSchema.array().max(config.maxValues), unframe(2, bytes.subarray(offset, offset + length), options))) result.push(op); offset += length; if (result.length > config.maxValues) limit(); }
   return result;
 }
 function readJson<T>(schema: z.ZodType<T>, bytes: Uint8Array, options?: ChunkCodecBudgets): T {
