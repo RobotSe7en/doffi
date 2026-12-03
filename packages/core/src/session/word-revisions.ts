@@ -465,8 +465,7 @@ export function applyWordRevision(
   const removals = new Set<string>();
   for (const revision of selected) {
     nativeReview(word, revision, operation.decision);
-    const node = parse().peekNode(revision.nodeId);
-    if (!node) continue;
+    if (!edit.hasSource(revision.nodeId)) continue;
     if (revision.kind === "format") {
       if (operation.decision === "reject") {
         const before = revision.before ?? fail("The revision has no previous formatting.");
@@ -577,16 +576,15 @@ export function applyWordRevision(
   for (const move of word.moves ?? [])
     if (moves.has(move.moveId))
       for (const id of [move.startNodeId, move.endNodeId]) {
-        const source = parse(),
-          node = source.peekNode(id);
+        const node = edit.peekSource(id);
         if (!node) continue;
-        const parent = node.parentNodeId ? source.peekNode(node.parentNodeId) : undefined,
+        const parent = node.parentNodeId ? edit.peekSource(node.parentNodeId) : undefined,
           wrapper =
             parent &&
             parent.tagName === "div" &&
             parent.childNodeIds.length === 1 &&
             Object.keys(parent.attributes).every((name) => name === "data-node-id") &&
-            source.getNode(parent.nodeId)!.text === "" &&
+            !parent.hasTextContent &&
             !word.stories.some((story) => story.rootNodeId === parent.nodeId);
         edit.removeSource(wrapper ? parent!.nodeId : id);
       }

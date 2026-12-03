@@ -422,7 +422,7 @@ function subscriptionHarness(session: DocumentEditingSession) {
   const h = harness(session.snapshot()), refresh = vi.fn(), syncTextModel = vi.fn(), notifyFormat = vi.fn();
   const scope = {
     session, root: asElement(h.root), frame: h.doc, renderedSnapshot: session.snapshot(),
-    activeStoryId: undefined, revisionDisplay: "all", showMarks: false, committing: false, disposed: false, composing: false,
+    activeStoryId: undefined, revisionDisplay: "all", showMarks: false, committing: false, disposed: false, composing: false, suspended: false,
     savedSelection: undefined, bookmark: vi.fn(), projection: h.context(session.snapshot()).projection,
     preview: { syncTextModel, composeParagraph: h.composeParagraph }, viewModel: () => modelFor(session.snapshot()),
     pendingLocalHeights: new Map(), scheduleReflow: h.scheduleReflow,

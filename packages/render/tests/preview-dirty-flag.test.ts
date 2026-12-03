@@ -5,6 +5,7 @@ import { openContentFixture as openDocument } from "../../../tests/content-fixtu
 
 const spies = vi.hoisted(() => ({
   wordPaginateMeasure: vi.fn(),
+  wordReindex: vi.fn(),
   wordPaginate: vi.fn(),
   wordMaterializeAll: vi.fn(),
   hasStoryFloats: false,
@@ -68,7 +69,7 @@ vi.mock("../src/source-index.js", () => ({
     elements = new Map();
     tokens = [];
     setPages() {}
-    reindex() {}
+    reindex() { spies.wordReindex(); }
   },
 }));
 
@@ -461,7 +462,9 @@ describe("preview & presentation dirty-flag measure() skip", () => {
     expect(spies.wordPaginate.mock.calls[0]![3]).toEqual(expect.objectContaining({
       maxPages: 1024, maxNodes: 300_000,
     }));
+    spies.wordReindex.mockClear();
     view.reflow!(model);
+    expect(spies.wordReindex).not.toHaveBeenCalled();
     expect(spies.wordPaginateMeasure).toHaveBeenCalledTimes(2);
     expect(spies.wordMaterializeAll).not.toHaveBeenCalled();
     await view.settled();

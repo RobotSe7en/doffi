@@ -147,6 +147,16 @@ function utf8ByteLength(value: string): number {
   return bytes;
 }
 
+/** Read-only view of a node in the current preparation. */
+export interface LiveSourceNodeView {
+  readonly nodeId: string;
+  readonly tagName: string;
+  readonly attributes: Readonly<Record<string, string>>;
+  readonly parentNodeId?: string;
+  readonly childNodeIds: readonly string[];
+  readonly hasTextContent: boolean;
+}
+
 /** Private mutable tree for one preparation. No parser objects escape the core. */
 export class DocumentEdit {
   private readonly tree: Tree.Document;
@@ -154,6 +164,7 @@ export class DocumentEdit {
   private createdNodes = 0;
   private cachedHtml: string | undefined;
   private nodeIndex: Map<string, Element> | undefined;
+  private sourceTextLengths: WeakMap<Node, number> | undefined;
   private styleCache?: {
     readonly bytes: readonly (Uint8Array | undefined)[];
     readonly css: readonly string[];
@@ -193,8 +204,86 @@ export class DocumentEdit {
     return this.nodeIndex;
   }
 
-  private invalidateHtml(): void {
+  private invalidateHtml(preserveTextLengths = false): void {
     this.cachedHtml = undefined;
+    if (!preserveTextLengths) this.sourceTextLengths = undefined;
+  }
+
+  private sourceTextLength(node: Node): number {
+    const lengths = this.sourceTextLengths ??= new WeakMap<Node, number>();
+    const cached = lengths.get(node);
+    if (cached !== undefined) return cached;
+    let length = 0;
+    if (node.nodeName === "#text" && "value" in node) length = node.value.length;
+    else if (isElement(node) && (node.tagName === "br" || node.tagName === "img")) length = 1;
+    else if ("childNodes" in node)
+      for (const child of node.childNodes) length += this.sourceTextLength(child);
+    lengths.set(node, length);
+    return length;
+  }
+
+  /** A removal changes only its subtree and ancestors. Relative offsets need
+   * preceding sibling lengths, not the positions of every node in the tree. */
+  private recordSourceRemoval(target: Element): void {
+    const length = this.sourceTextLength(target), owners: { node: Element; offset: number }[] = [];
+    let offset = 0;
+    for (let child: Node = target; "parentNode" in child && child.parentNode; child = child.parentNode) {
+      const parent: Tree.ParentNode = child.parentNode;
+      if (!("childNodes" in parent)) break;
+      for (const sibling of parent.childNodes) {
+        if (sibling === child) break;
+        offset += this.sourceTextLength(sibling);
+      }
+      if (isElement(parent)) owners.push({ node: parent, offset });
+      const cached = this.sourceTextLengths?.get(parent);
+      if (cached !== undefined) this.sourceTextLengths!.set(parent, cached - length);
+    }
+    const record = (node: Element, from: number, count: number): void => {
+      const id = attr(node, "data-node-id");
+      if (!count || id === undefined || !this.baseIds.has(id)) return;
+      this.textEdits.push({ nodeId: id, from, to: from + count, insertedLength: 0 });
+      this.structuralTextNodes.add(id);
+    };
+    for (let index = owners.length - 1; index >= 0; index--)
+      record(owners[index]!.node, owners[index]!.offset, length);
+    visit(target, node => {
+      if (isElement(node)) record(node, 0, this.sourceTextLength(node));
+    });
+  }
+
+  /** Existence-only lookup without allocating a source view. */
+  hasSource(nodeId: string): boolean {
+    return this.ensureIndex().has(nodeId);
+  }
+
+  /** Read the maintained index without serializing or validating the document.
+   * Text presence is inspected only if requested, and only within this subtree. */
+  peekSource(nodeId: string): LiveSourceNodeView | undefined {
+    const node = this.ensureIndex().get(nodeId);
+    if (!node) return undefined;
+    const parentNodeId = node.parentNode && isElement(node.parentNode)
+      ? attr(node.parentNode, "data-node-id") : undefined;
+    return Object.freeze({
+      nodeId,
+      tagName: node.tagName,
+      attributes: Object.freeze(Object.fromEntries(node.attrs.map(({ name, value }) => [name, value]))),
+      ...(parentNodeId === undefined ? {} : { parentNodeId }),
+      childNodeIds: Object.freeze(node.childNodes.flatMap(child => {
+        const id = isElement(child) ? attr(child, "data-node-id") : undefined;
+        return id === undefined ? [] : [id];
+      })),
+      get hasTextContent(): boolean {
+        const pending: Node[] = [node];
+        while (pending.length) {
+          const child = pending.pop()!;
+          if (child.nodeName === "#text" && "value" in child && child.value.length) return true;
+          if (isElement(child) && (child.tagName === "br" || child.tagName === "img")) return true;
+          if ("childNodes" in child)
+            for (const descendant of child.childNodes) pending.push(descendant);
+        }
+        return false;
+      },
+    });
   }
 
   private indexSubtree(root: Node): void {
@@ -1057,22 +1146,14 @@ export class DocumentEdit {
       target.parentNode.tagName === "body"
     )
       fail("The document root cannot be removed.");
-    const positions = textPositions(this.tree),
-      range = positions.get(target)!;
-    this.recordSplice(
-      positions,
-      range.from,
-      range.to,
-      contents ? target : target.parentNode,
-      0,
-      true,
-    );
-    this.invalidateHtml();
+    this.recordSourceRemoval(target);
+    this.invalidateHtml(true);
     if (contents) {
       for (const child of [...target.childNodes]) {
         this.unindexSubtree(child);
         adapter.detachNode(child);
       }
+      this.sourceTextLengths?.set(target, 0);
     } else {
       this.unindexSubtree(target);
       adapter.detachNode(target);
@@ -1087,7 +1168,7 @@ export class DocumentEdit {
       target.parentNode.tagName === "body"
     )
       fail("The document root cannot be unwrapped.");
-    this.invalidateHtml();
+    this.invalidateHtml(true);
     const parent = target.parentNode;
     for (const child of [...target.childNodes]) {
       adapter.detachNode(child);

@@ -21,6 +21,7 @@ import type {
 } from "@doffi/core";
 import { immutable } from "./immutable.js";
 import { mountPreview } from "./preview.js";
+import type { SharedPreviewHost } from "./shared-preview.js";
 import type { DocumentPreviewOptions } from "./preview.js";
 import type { DocumentRenderReport } from "@doffi/render";
 import type { FontResolution } from "./fonts.js";
@@ -35,6 +36,7 @@ import type { AnnotationPopover } from "./workspace.js";
 
 export type DocumentInteractionMode = "text" | "node" | "region";
 export interface DocumentInteractionOptions extends DocumentPreviewOptions {
+  readonly sharedPreview?: SharedPreviewHost;
   readonly appearance?: "default" | "workspace";
   readonly annotationTrigger?: "selection" | "command";
   readonly initialSuspended?: boolean;
@@ -128,6 +130,8 @@ export function mountDocumentInteraction(
   session: DocumentEditingSession,
   options: DocumentInteractionOptions = {},
 ): DocumentInteractionView {
+  if (options.sharedPreview && options.sharedPreview.owner !== session)
+    throw new DocumentError("InvalidOperation", "A shared preview must belong to this exact editing session.");
   if (session.snapshot().metadata.presentation)
     throw new DocumentError(
       "UnsupportedFeature",
@@ -162,11 +166,14 @@ export function mountDocumentInteraction(
   toolbar.className = "toolbar";
   toolbar.setAttribute("role", "toolbar");
   toolbar.setAttribute("aria-label", "文档交互");
-  const stage = document.createElement("div");
-  stage.className = "stage";
-  const plane = document.createElement("div");
-  plane.style.cssText = "position:relative;margin-inline:auto;min-width:0";
-  stage.append(plane);
+  const shared = options.sharedPreview;
+  const stage = shared?.stage ?? document.createElement("div");
+  if (!shared) stage.className = "stage";
+  const plane = shared?.plane ?? document.createElement("div");
+  if (!shared) {
+    plane.style.cssText = "position:relative;margin-inline:auto;min-width:0";
+    stage.append(plane);
+  }
   const panel = document.createElement("section");
   panel.className = "panel";
   panel.setAttribute("aria-label", "文档批注");
@@ -194,9 +201,15 @@ export function mountDocumentInteraction(
   if (workspace) {
     const body = document.createElement("div");
     body.className = "workspace-body";
-    body.append(stage, panel);
+    if (!shared) body.append(stage);
+    else body.style.gridTemplateColumns = "minmax(0,1fr)";
+    body.append(panel);
     shadow.append(style, toolbar, body);
-  } else shadow.append(style, toolbar, stage, panel);
+  } else {
+    shadow.append(style, toolbar);
+    if (!shared) shadow.append(stage);
+    shadow.append(panel);
+  }
   container.append(element);
 
   let disposed = false,
@@ -368,8 +381,12 @@ export function mountDocumentInteraction(
     mode = value;
     for (const [key, control] of modeButtons)
       control.setAttribute("aria-pressed", String(key === value));
-    if (source) source.root.style.userSelect = value === "text" ? "text" : "none";
-    clearSelection();
+    if (source && !suspended) {
+      if (shared?.projection) shared.projection.setViewStyles(source.root, { "user-select": value === "text" ? "text" : "none" });
+      else source.root.style.userSelect = value === "text" ? "text" : "none";
+    }
+    if (shared && suspended) setSelection(undefined);
+    else clearSelection();
   }
   for (const [key, label] of [
     ["text", "文字划选"],
@@ -799,7 +816,7 @@ export function mountDocumentInteraction(
     if (disposed) return;
     if (!Number.isFinite(value) || value < 0.25 || value > 4)
       throw new DocumentError("InvalidOperation", "缩放范围为 25% 至 400%。");
-    const anchor = captureZoomAnchor(stage, plane, zoom);
+    const anchor = shared ? undefined : captureZoomAnchor(stage, plane, zoom);
     zoom = value;
     zoomSelect.querySelector("[data-custom-zoom]")?.remove();
     if (![...zoomSelect.options].some((option) => option.value === String(value))) {
@@ -821,9 +838,10 @@ export function mountDocumentInteraction(
     return target;
   }
   function resizePlane(
-    anchor: ZoomAnchor | undefined = captureZoomAnchor(stage, plane, zoom),
+    anchor: ZoomAnchor | undefined = shared ? undefined : captureZoomAnchor(stage, plane, zoom),
   ): void {
     if (!preview) return;
+    if (shared) { shared.setZoom(zoom); return; }
     // Transform the entire iframe: its viewport, typography and source layout stay unscaled.
     const metadata = session.snapshot().metadata,
       word = metadata.presentation ? undefined : metadata;
@@ -887,12 +905,14 @@ export function mountDocumentInteraction(
   }
 
   function connect(): void {
+    if (suspended) return;
     if (!stage.clientWidth) needsVisibleRender = true;
     const frame = preview!.element.contentDocument!,
       view = frame.defaultView!;
     source = preview!.source()!;
     layoutKey = hasActiveRegion() ? source.layoutKey() : "";
-    source.root.style.userSelect = mode === "text" ? "text" : "none";
+    if (shared?.projection) shared.projection.setViewStyles(source.root, { "user-select": mode === "text" ? "text" : "none" });
+    else source.root.style.userSelect = mode === "text" ? "text" : "none";
     const listeners = new AbortController();
     const signal = listeners.signal;
     let hostPointerDown = false;
@@ -1210,16 +1230,22 @@ export function mountDocumentInteraction(
     const current = ++generation;
     frameCleanup?.();
     frameCleanup = undefined;
-    preview?.dispose();
+    if (!shared) preview?.dispose();
     source = undefined;
     nativeDragging = false;
-    plane.replaceChildren();
-    plane.style.width = "100%";
-    plane.style.height = "auto";
+    if (!shared) {
+      plane.replaceChildren();
+      plane.style.width = "100%";
+      plane.style.height = "auto";
+    }
     const snap = session.snapshot();
     renderedRevision = snap.manifest.revision;
     renderedContent = captureContent(snap);
-    preview = mountPreview(plane, session, { ...options, showGridlines });
+    if (shared) {
+      shared.acquireMutationLock("interaction");
+      if (preview) shared.updateLayoutMode(session);
+      preview = shared.preview;
+    } else preview = mountPreview(plane, session, { ...options, showGridlines });
     ready = preview.ready.then(() => {
       if (disposed || generation !== current) return;
       connect();
@@ -1260,6 +1286,26 @@ export function mountDocumentInteraction(
   function setSuspended(value: boolean): void {
     if (disposed || suspended === value) return;
     suspended = value;
+    if (shared) {
+      frameCleanup?.();
+      frameCleanup = undefined;
+      cancelPointerSelection();
+      readingControls.dispose();
+      preview?.element.contentDocument?.querySelectorAll("[data-sdk-highlight]").forEach(node => node.remove());
+      if (!suspended) {
+        const snap = session.snapshot();
+        renderedRevision = snap.manifest.revision;
+        renderedContent = captureContent(snap);
+        needsContentCheckOnResume = false;
+        needsVisibleRender = false;
+        source = shared.preview.source();
+        zoom = shared.zoom;
+        updatePanel();
+        readingControls.refresh();
+        if (source) connect();
+      }
+      return;
+    }
     if (!suspended) {
       attempt(() => {
         const snap = session.snapshot();
@@ -1281,7 +1327,16 @@ export function mountDocumentInteraction(
   }
   setSelection(undefined);
   updatePanel();
-  if (!suspended) render();
+  if (shared) {
+    preview = shared.preview;
+    const snap = session.snapshot();
+    renderedRevision = snap.manifest.revision;
+    renderedContent = captureContent(snap);
+    needsVisibleRender = false;
+    ready = preview.ready.then(() => { if (!disposed && !suspended) connect(); });
+    void ready.catch(report);
+  } else if (!suspended) render();
+  const unsubscribeFonts = shared?.onFontsReady(() => { if (!suspended && !disposed) render(); });
   async function settled(): Promise<DocumentRenderReport> {
     await ready;
     if (disposed || suspended || !stage.clientWidth)
@@ -1353,7 +1408,8 @@ export function mountDocumentInteraction(
       cardControls.abort();
       frameCleanup?.();
       frameCleanup = undefined;
-      preview?.dispose();
+      unsubscribeFonts?.();
+      if (!shared) preview?.dispose();
       popover?.dispose();
       preview = undefined;
       cancelPointerSelection = () => {};

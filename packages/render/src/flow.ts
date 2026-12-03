@@ -4,6 +4,7 @@ import { DocumentError } from "@doffi/core";
 import type { RenderLimits } from "./contracts.js";
 import {
   isMeasuredViewContent,
+  hiddenFromViewSelection,
   markViewNode,
   ownViewAttribute,
   ownViewStyle,
@@ -465,6 +466,49 @@ export function pageFlow(
     }
     return;
   }
+  /** Derived directory rows are already indivisible block boxes. Read all boxes
+   * before writing gaps, then advance a page cursor without rescanning text. */
+  function directoryLines(element: HTMLElement, inset: number, marginBottom: number): boolean {
+    if (pageStride !== 1 || element.closest("td,th") || hasBreaks(element)) return false;
+    const displays = element.querySelectorAll<HTMLElement>(".sdk-field-display");
+    const display = displays.length === 1 ? displays[0] : undefined;
+    if (!display?.classList.contains("sdk-field-lines")) return false;
+    for (let parent: HTMLElement | null = display; parent; parent = parent.parentElement) {
+      const css = view.getComputedStyle(parent);
+      if (Number(css.columnCount) > 1 || css.writingMode !== "horizontal-tb") return false;
+      if (parent === flow) break;
+    }
+    const onlyDirectory = (node: Node): boolean => {
+      if (node === display || hiddenFromViewSelection(node) || excluded(node)) return true;
+      if (node.nodeType === 3) return !node.nodeValue?.trim();
+      if (node.nodeType !== 1) return true;
+      if ((node as Element).matches("img,br,[data-word-drawing],[data-word-equation]")) return false;
+      return [...node.childNodes].every(onlyDirectory);
+    };
+    if (!onlyDirectory(element)) return false;
+    const rows = [...display.children] as HTMLElement[];
+    if (rows.length < 4 || rows.some(row => !row.classList.contains("sdk-field-line"))) return false;
+    const boxes = rows.map(row => row.getBoundingClientRect()), flowTop = origin();
+    // Oversize rows and explicit widow/orphan groups use ordinary fragmentation.
+    const css = view.getComputedStyle(element);
+    if (Number(css.widows) > 2 || Number(css.orphans) > 2 ||
+      boxes.some(box => box.height > area - inset || box.height <= 0)) return false;
+    let offset = 0, cursor = page(boxes[0]!.top, flowTop);
+    for (const [index, row] of rows.entries()) {
+      const box = boxes[index]!, top = box.top + offset, bottom = box.bottom + offset;
+      if (bottom > start(cursor, flowTop) + available(cursor) + 0.5 ||
+        top < start(cursor, flowTop) + inset - 0.5) {
+        if (top >= start(cursor, flowTop) + inset - 0.5) cursor++;
+        while (box.height > available(cursor) - inset && cursor < limits.maxPages) cursor++;
+        ensure(cursor);
+        const target = start(cursor, flowTop) + inset;
+        spacer(display, row, target, top);
+        offset += Math.max(0, target - top);
+      }
+      ensure(cursor, box.bottom + offset + (index === rows.length - 1 ? marginBottom : 0), flowTop);
+    }
+    return true;
+  }
   function paragraph(
     element: HTMLElement,
     inset: number,
@@ -480,6 +524,7 @@ export function pageFlow(
           ? parseFloat(style.lineHeight) || 0
           : 0,
       marginBottom = Math.max(0, parseFloat(style.marginBottom) || 0);
+    if (!splitRow && !exactHeight && directoryLines(element, inset, marginBottom)) return;
     if (
       !splitRow &&
       (style.breakInside.startsWith("avoid") || style.pageBreakInside === "avoid") &&
@@ -896,6 +941,9 @@ export function pageFlow(
         before(element, current + 1, 0, parseFloat(style.marginTop) === 0 ? box.top : undefined);
     }
     if (element.localName === "table") table(element as HTMLTableElement);
+    else if (element.matches("p,h1,h2,h3,h4,h5,h6,li") &&
+      element.querySelector(".sdk-field-display.sdk-field-lines"))
+      paragraph(element, 0, false, style);
     else if (
       !element.querySelector("p,h1,h2,h3,h4,h5,h6,li,table,div,section") &&
       (element.matches("p,h1,h2,h3,h4,h5,h6,li") ||

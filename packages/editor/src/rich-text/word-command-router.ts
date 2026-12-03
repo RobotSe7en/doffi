@@ -74,6 +74,7 @@ export interface WordCommandRouterHost {
   readonly document: Document;
   readonly shadow: ShadowRoot;
   readonly stage: HTMLElement;
+  readonly before?: HTMLElement;
   readonly session: DocumentEditingSession;
   readonly multiSelection: WordMultiSelection;
   readonly typingStyles: Map<string, string>;
@@ -236,7 +237,7 @@ export function createWordCommandRouter(host: WordCommandRouterHost): WordComman
     ui.dialog.style.width = "460px";
     ui.content.style.minHeight = "0";
     tabStopDialog = ui;
-    shadow.insertBefore(ui.dialog, stage);
+    shadow.insertBefore(ui.dialog, host.before ?? stage);
     ui.dialog.addEventListener(
       "cancel",
       (e) => {
@@ -475,13 +476,6 @@ export function createWordCommandRouter(host: WordCommandRouterHost): WordComman
           cachedText: "插图目录",
         },
       ]);
-      queueMicrotask(() => {
-        try {
-          host.onUpdateFields?.();
-        } catch {
-          /* async layout */
-        }
-      });
       return;
     }
     if (command.action === "ruby") {

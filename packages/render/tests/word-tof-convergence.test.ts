@@ -15,7 +15,7 @@ class FieldText {
 class FieldElement {
   readonly nodeType = 1;
   readonly dataset: Record<string, string> = {};
-  readonly style = { setProperty() {} };
+  readonly style = { fontFamily: "", setProperty() {} };
   readonly childNodes: (FieldElement | FieldText)[] = [];
   parentElement: FieldElement | null = null;
   className = "";
@@ -36,6 +36,18 @@ class FieldElement {
     this.childNodes.length = 0;
     this.append(...nodes);
   }
+  setAttribute(_name: string, _value: string) {}
+  replaceChild(next: FieldElement | FieldText, old: FieldElement | FieldText) {
+    const index = this.childNodes.indexOf(old);
+    old.parentElement = null;
+    next.parentElement = this;
+    this.childNodes[index] = next;
+  }
+  removeChild(node: FieldElement | FieldText) {
+    this.childNodes.splice(this.childNodes.indexOf(node), 1);
+    node.parentElement = null;
+  }
+  remove() { this.parentElement?.removeChild(this); }
   matches(selector: string): boolean {
     return selector.split(",").some(part => {
       const tag = /^[a-z][a-z0-9]*/.exec(part)?.[0];
@@ -88,7 +100,7 @@ function fixture(tag: string) {
     const word = { fields: definitions, styles: [], bookmarks: [], hyperlinks: [] } as unknown as WordMetadata;
     return layoutFields(document, source, word);
   };
-  return { paragraph, field, layout };
+  return { root, paragraph, field, layout };
 }
 
 describe("TOF and TOC source text convergence", () => {
@@ -131,5 +143,44 @@ describe("TOF and TOC source text convergence", () => {
     expect(fields.changed).toBe(false);
     expect(second).toEqual(first);
     expect(second.find(result => result.fieldNodeId === "toc")!.value).toBe("第一章 概览\t1");
+  });
+});
+
+
+describe("directory line projection", () => {
+  it("keeps 662 TOC rows and label/script nodes when only page numbers change", () => {
+    const { root, paragraph, field, layout } = fixture("p");
+    for (let index = 0; index < 662; index++) {
+      const heading = new FieldElement("h1");
+      heading.dataset.nodeId = `heading-${index}`;
+      heading.textContent = `第${index}章 目录标题😀`;
+      root.append(heading);
+    }
+    field("toc", 'TOC \\o "1-3"', "目录");
+    const fields = layout();
+    const mapping = Object.fromEntries(Array.from({ length: 662 }, (_, index) => [`heading-${index}`, ["page-1"]]));
+    fields.evaluate(pages, mapping);
+    const rows = paragraph.querySelectorAll(".sdk-field-line");
+    const labels = rows.map(row => row.querySelector(".sdk-field-line-label"));
+    const scripts = labels.map(label => label!.childNodes[0]);
+    const pageNodes = rows.map(row => row.querySelector(".sdk-field-line-page")!.childNodes[0]);
+    (pageNodes[661] as FieldElement).style.fontFamily = "Resolved Native Face";
+    expect(rows).toHaveLength(662);
+    expect(fields.fontsChanged).toBe(true);
+    const nextPages = [...pages, { ...pages[0]!, pageId: "page-2", index: 1, number: 2, label: "2" }];
+    fields.evaluate(nextPages, { ...mapping, "heading-661": ["page-2"] });
+    expect(fields.changed).toBe(true);
+    expect(fields.fontsChanged).toBe(false);
+    const after = paragraph.querySelectorAll(".sdk-field-line");
+    after.forEach((row, index) => {
+      expect(row).toBe(rows[index]);
+      expect(row.querySelector(".sdk-field-line-label")).toBe(labels[index]);
+      expect(labels[index]!.childNodes[0]).toBe(scripts[index]);
+      expect(row.querySelector(".sdk-field-line-page")!.childNodes[0]).toBe(pageNodes[index]);
+    });
+    expect(after[661]!.querySelector(".sdk-field-line-page")!.textContent).toBe("2");
+    expect((pageNodes[661] as FieldElement).style.fontFamily).toBe("Resolved Native Face");
+    fields.evaluate(nextPages, { ...mapping, "heading-661": ["page-2"] });
+    expect(fields.changed).toBe(false);
   });
 });

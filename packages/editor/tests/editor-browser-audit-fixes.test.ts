@@ -22,6 +22,7 @@ const source = (file: string) => readFileSync(resolve(__dirname, "../src", file)
 // Execute the actual closure-owned DOM handlers with a small explicit context.
 // This keeps the Node regression suite independent of a browser installation.
 function domHandler(file: string, name: string, scope: Record<string, unknown>): (...args: any[]) => any {
+  if (!("suspended" in scope)) scope.suspended = false;
   const ast = ts.createSourceFile(file, source(file), ts.ScriptTarget.Latest, true, file.endsWith("tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
   let handler: ts.FunctionExpression | undefined;
   const visit = (node: ts.Node): void => {
@@ -637,28 +638,34 @@ function workbenchMountHarness() {
     },
   });
   let editorReady!: () => void;
-  const mountDocumentTextEditor = vi.fn((host: Box) => {
-    const element = new Box("iframe"); host.append(element);
-    return { ready: new Promise<void>(resolve => { editorReady = resolve; }), setZoom: vi.fn(), dispose: () => element.remove() };
+  const mountDocumentTextEditor = vi.fn((_host: Box) => {
+    const ready = new Promise<void>(resolve => { editorReady = resolve; });
+    return { ready, setZoom: vi.fn(), setSuspended: () => ready, dispose: vi.fn() };
   });
+  const createSharedPreviewHost = vi.fn((stage: Box) => {
+    const preview = mountPreview(stage);
+    return { preview, setInteractiveMode: vi.fn(), dispose: preview.dispose };
+  });
+  const sharedInteraction = vi.fn(() => ({
+    ready: Promise.resolve(), setSuspended: vi.fn(), dispose: vi.fn(),
+  }));
   const mountContentWorkbench = domHandler("workbench.ts", "mountContentWorkbench", {
-    DocumentError, workspaceControls: "", mountDocumentInteraction, mountDocumentTextEditor,
+    DocumentError, workspaceControls: "", createSharedPreviewHost, mountDocumentInteraction: sharedInteraction, mountDocumentTextEditor,
   });
   const mountDocumentWorkbench = domHandler("workbench.ts", "mountDocumentWorkbench", { DocumentError, mountContentWorkbench });
   return { container, session, boxes, mountPreview, mountDocumentInteraction, mountDocumentTextEditor, mountDocumentWorkbench, resolveEditor: () => editorReady() };
 }
 
 describe("initial edit mode mounts one iframe", () => {
-  test.each(["default", "workspace"])("%s workbench defers preview until returning from initialEditing", async appearance => {
+  test.each(["default", "workspace"])("%s workbench retains the shared iframe across initialEditing and repeated switches", async appearance => {
     const h = workbenchMountHarness();
     const view = h.mountDocumentWorkbench(h.container, h.session, { initialEditing: true, appearance });
-    expect(h.mountPreview).not.toHaveBeenCalled();
+    expect(h.mountPreview).toHaveBeenCalledOnce();
     expect(h.mountDocumentTextEditor).toHaveBeenCalledOnce();
     expect(h.boxes.filter(box => box.tag === "iframe")).toHaveLength(1);
     expect(view.element.dataset.editing).toBe("true");
     expect(h.boxes.find(box => box.className === "editing-host")!.hidden).toBe(false);
-    expect(h.boxes.find(box => box.className === "interaction-host")!.hidden).toBe(appearance !== "workspace");
-    expect(h.boxes.some(box => box.textContent === "返回预览与批注")).toBe(true);
+    expect(h.boxes.find(box => box.className === "interaction-host")!.hidden).toBe(false);
     let ready = false;
     const waiting = view.ready.then(() => { ready = true; });
     await Promise.resolve();
@@ -666,19 +673,59 @@ describe("initial edit mode mounts one iframe", () => {
     h.resolveEditor();
     await waiting;
     expect(ready).toBe(true);
-    void view.setEditing(false);
-    expect(h.mountPreview).toHaveBeenCalledOnce();
-    expect(view.element.dataset.editing).toBeUndefined();
+    for (const editing of [false, true, false]) {
+      await view.setEditing(editing);
+      expect(view.element.dataset.editing).toBe(editing ? "true" : undefined);
+      expect(h.mountPreview).toHaveBeenCalledOnce();
+      expect(h.mountDocumentTextEditor).toHaveBeenCalledOnce();
+    }
     view.dispose(); h.session.dispose();
   });
 
-  test.each([{}, { initialEditing: true, editable: false }])("preview-first behavior remains for %j", options => {
+  test.each([{}, { initialEditing: true, editable: false }])("preview-first shared canvas remains for %j", async options => {
     const h = workbenchMountHarness();
     const view = h.mountDocumentWorkbench(h.container, h.session, options);
     expect(h.mountPreview).toHaveBeenCalledOnce();
     expect(h.mountDocumentTextEditor).not.toHaveBeenCalled();
+    await view.ready;
+    if (!("editable" in options) || options.editable !== false) {
+      const entering = view.setEditing(true);
+      expect(h.mountDocumentTextEditor).toHaveBeenCalledOnce();
+      h.resolveEditor();
+      await entering;
+      await view.setEditing(false);
+    }
     expect(view.element.dataset.editing).toBeUndefined();
     view.dispose(); h.session.dispose();
+  });
+
+  test("a suspended editor's ready callback does not activate or mutate the preview DOM", () => {
+    const frame = { addEventListener: vi.fn() };
+    const root = { contentEditable: "inherit", querySelectorAll: vi.fn() };
+    const snapshot = { manifest: { revision: 0 } };
+    const activate = vi.fn(), refresh = vi.fn();
+    const scope = {
+      disposed: false, suspended: true, preview: { element: { contentDocument: frame } },
+      frame: undefined, root: undefined, rootElement: () => root,
+      shared: { projection: {} }, projection: {}, controls: new AbortController(),
+      clearHostPointer: vi.fn(), initial: snapshot, renderedSnapshot: undefined,
+      revision: 0, session: { snapshot: () => snapshot }, activate, refresh,
+      options: { appearance: "workspace" }, resizePlane: vi.fn(), notifyFormat: vi.fn(),
+    };
+    domHandler("rich-text.ts", "initializeEditingView", scope)();
+    expect(activate).not.toHaveBeenCalled();
+    expect(refresh).not.toHaveBeenCalled();
+    expect(root.querySelectorAll).not.toHaveBeenCalled();
+    expect(root.contentEditable).toBe("inherit");
+  });
+
+  test("a suspended shared editor leaves font refresh to the active preview", () => {
+    const refresh = vi.fn();
+    const scope = { disposed: false, suspended: true, shared: {}, root: {}, frame: {},
+      fontRefreshPending: false, composing: false, refresh };
+    domHandler("rich-text.ts", "refreshFonts", scope)();
+    expect(scope.fontRefreshPending).toBe(false);
+    expect(refresh).not.toHaveBeenCalled();
   });
 
   test("a suspended interaction stays unmounted through ready and settled until resumed", async () => {

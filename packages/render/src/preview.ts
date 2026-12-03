@@ -351,6 +351,7 @@ export function mountPreview(
   options: DocumentPreviewOptions = {},
 ): DocumentPreview & {
   source(): PreviewSource | undefined;
+  projection?(): SourceProjection | undefined;
   pauseMeasurement?(paused: boolean): void;
   syncTextModel?(next: ContentDocumentModel): void;
   composeParagraph?(paragraph: HTMLElement, rawParagraph: HTMLElement, next: ContentDocumentModel): void;
@@ -545,7 +546,7 @@ export function mountPreview(
       runWidths?.measure(source.root);
       tabs?.measure(source.root);
     }
-    if (centeredWrap?.active || continuousPunctuation) source.reindex();
+    if (!pagination && (centeredWrap?.active || continuousPunctuation)) source.reindex();
     const placeFloats = (
       pages: DocumentRenderReport["pages"],
       root: HTMLElement,
@@ -610,13 +611,15 @@ export function mountPreview(
         stable = true;
         break;
       }
-      const derivedFonts = resolvePreviewFonts(
-        iframe.contentDocument!,
-        ".sdk-field-display [data-word-script]",
-        hostedFonts,
-        fontProbes,
-      );
-      fontReport = Object.freeze([...baseFonts, ...derivedFonts]);
+      if (fields?.fontsChanged !== false) {
+        const derivedFonts = resolvePreviewFonts(
+          iframe.contentDocument!,
+          ".sdk-field-display [data-word-script]",
+          hostedFonts,
+          fontProbes,
+        );
+        fontReport = Object.freeze([...baseFonts, ...derivedFonts]);
+      }
     }
     if (!pagination && (centeredWrap?.active || drawings?.active || floatingTables?.active)) {
       const origin = source.root.getBoundingClientRect(),
@@ -905,6 +908,7 @@ export function mountPreview(
     ready,
     fonts: () => fontReport,
     source: () => source,
+    projection: () => projection,
     pauseMeasurement(paused) { measurementPaused = paused; },
     syncTextModel(next) {
       if (disposed || !loaded) return;
@@ -1041,7 +1045,7 @@ export function mountPreview(
       model = incoming;
       prepared = { ...prepared, model: incoming };
       layoutClean = false;
-      source?.reindex();
+      if (!pagination && !centeredWrap?.active && !continuousPunctuation) source?.reindex();
       const wasPaused = measurementPaused;
       measurementPaused = false;
       try {

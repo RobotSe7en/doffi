@@ -357,13 +357,9 @@ export function createWordParityControls(
             cachedText: cached,
           },
         ]);
-        queueMicrotask(() => {
-          try {
-            callbacks.onUpdateFields?.();
-          } catch {
-            /* Layout may refresh asynchronously. */
-          }
-        });
+        // The insertion's renderer pass evaluates the new directory, including
+        // page-number convergence. Persisting field caches is the explicit
+        // Update Fields command; a second commit here would paginate twice.
         close();
       },
       true,

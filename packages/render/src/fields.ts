@@ -39,6 +39,7 @@ interface FieldView {
 }
 export interface LayoutFields {
   readonly changed: boolean;
+  readonly fontsChanged?: boolean;
   evaluate(
     pages: readonly RenderedPage[],
     nodePages: Readonly<Record<string, readonly string[]>>,
@@ -65,17 +66,28 @@ function cleanFieldSourceText(paragraph: HTMLElement, excludeFieldIds: ReadonlyS
   visit(paragraph);
   return parts.join("");
 }
-function displayText(document: Document, target: HTMLElement, value: string): void {
-  target.replaceChildren();
+function displayText(document: Document, target: HTMLElement, value: string, seen?: Set<string>): boolean {
+  if (target.textContent === value) return false;
+  let fontsChanged = false;
+  const previous = [...target.childNodes];
+  let index = 0;
   let role = "ascii",
     part = "";
   const append = (): void => {
     if (!part) return;
-    const span = document.createElement("span");
-    span.dataset.wordScript = role;
-    span.style.fontFamily = `var(--word-font-${role},var(--word-font-ascii,inherit))`;
-    span.textContent = part;
-    target.append(span);
+    const old = previous[index++];
+    const span = old?.nodeType === 1 && (old as HTMLElement).dataset.wordScript === role
+      ? old as HTMLElement : document.createElement("span");
+    if (span !== old) {
+      span.dataset.wordScript = role;
+      span.style.fontFamily = `var(--word-font-${role},var(--word-font-ascii,inherit))`;
+    }
+    if (span.textContent !== part) span.textContent = part;
+    if (span !== old) {
+      fontsChanged = true;
+      if (old) target.replaceChild(span, old);
+      else target.append(span);
+    }
     part = "";
   };
   for (const character of value) {
@@ -92,54 +104,91 @@ function displayText(document: Document, target: HTMLElement, value: string): vo
       append();
       role = next;
     }
+    const glyph = role + ":" + character;
+    if (seen && !seen.has(glyph)) { seen.add(glyph); fontsChanged = true; }
     part += character;
   }
   append();
+  for (const old of previous.slice(index)) target.removeChild(old);
+  return fontsChanged;
 }
+
+interface FieldLineView {
+  readonly row: HTMLElement;
+  readonly label: HTMLElement;
+  readonly pages?: HTMLElement;
+  value: string;
+}
+const fieldLines = new WeakMap<HTMLElement, FieldLineView[]>();
+const fieldFontCharacters = new WeakMap<HTMLElement, Set<string>>();
 
 function displayFieldValue(
   document: Document,
   target: HTMLElement,
   value: string,
   kind: FieldView["kind"],
-): void {
+): boolean {
+  let fontsChanged = false;
+  const seen = fieldFontCharacters.get(target) ?? new Set<string>();
+  fieldFontCharacters.set(target, seen);
   target.dataset.sdkFieldValue = value;
-  if (kind === "TOA" && value.includes("\t")) {
-    target.replaceChildren();
-    const lines = value.split("\n");
-    for (const line of lines) {
-      const tabIdx = line.lastIndexOf("\t");
-      if (tabIdx >= 0) {
+  const multiline = ["TOC", "TOF", "TOA", "BIBLIOGRAPHY", "INDEX"].includes(kind) &&
+    (value.includes("\n") || value.includes("\t"));
+  if (multiline) {
+    const previous = fieldLines.get(target) ?? [];
+    if (!fieldLines.has(target)) target.replaceChildren();
+    target.className = "sdk-field-display sdk-field-lines";
+    target.style.display = "block";
+    target.style.width = "100%";
+    const next: FieldLineView[] = [];
+    for (const [index, line] of value.split("\n").entries()) {
+      const tab = line.lastIndexOf("\t");
+      let item = previous[index];
+      if (!item || !!item.pages !== (tab >= 0)) {
         const row = document.createElement("div");
-        row.className = "sdk-toa-entry";
-        row.style.cssText =
-          "display:flex;align-items:baseline;width:100%;padding-left:18pt;box-sizing:border-box;";
-        const label = document.createElement("span");
-        label.className = "sdk-toa-label";
-        displayText(document, label, line.slice(0, tabIdx));
-        const leader = document.createElement("span");
-        leader.className = "sdk-toa-leader";
-        leader.setAttribute("aria-hidden", "true");
-        leader.style.cssText =
-          "flex:1;min-width:12pt;border-bottom:1pt dotted currentColor;margin:0 4pt;opacity:0.75;font-size:0;line-height:0;overflow:hidden;";
-        leader.textContent = "\t";
-        const pages = document.createElement("span");
-        pages.className = "sdk-toa-pages";
-        pages.style.whiteSpace = "nowrap";
-        displayText(document, pages, line.slice(tabIdx + 1));
-        row.append(label, leader, pages);
-        target.append(row);
-      } else {
-        const heading = document.createElement("div");
-        heading.className = "sdk-toa-heading";
-        heading.style.cssText = "margin-top:2pt;margin-bottom:4pt;";
-        displayText(document, heading, line);
-        target.append(heading);
+        row.className = "sdk-field-line" + (kind === "TOA" ? tab >= 0 ? " sdk-toa-entry" : " sdk-toa-heading" : "");
+        row.style.cssText = "display:block;width:100%;min-height:1em;box-sizing:border-box;";
+        if (tab >= 0) {
+          row.style.display = "flex";
+          row.style.alignItems = "baseline";
+          if (kind === "TOA") row.style.paddingLeft = "18pt";
+          const label = document.createElement("span"), leader = document.createElement("span"),
+            pages = document.createElement("span");
+          label.className = "sdk-field-line-label" + (kind === "TOA" ? " sdk-toa-label" : "");
+          label.style.minWidth = "0";
+          leader.className = "sdk-field-line-leader" + (kind === "TOA" ? " sdk-toa-leader" : "");
+          leader.setAttribute("aria-hidden", "true");
+          leader.style.cssText = "flex:1;min-width:12pt;border-bottom:1pt dotted currentColor;margin:0 4pt;opacity:0.75;font-size:0;line-height:0;overflow:hidden;";
+          leader.textContent = "\t";
+          pages.className = "sdk-field-line-page" + (kind === "TOA" ? " sdk-toa-pages" : "");
+          pages.style.whiteSpace = "nowrap";
+          row.append(label, leader, pages);
+          item = { row, label, pages, value: "" };
+        } else {
+          if (kind === "TOA") row.style.cssText += "margin-top:2pt;margin-bottom:4pt;";
+          item = { row, label: row, value: "" };
+        }
+        if (previous[index]) target.replaceChild(row, previous[index]!.row);
+        else target.append(row);
       }
+      if (item.value !== line) {
+        fontsChanged = displayText(document, item.label, tab < 0 ? line : line.slice(0, tab), seen) || fontsChanged;
+        if (item.pages) fontsChanged = displayText(document, item.pages, line.slice(tab + 1), seen) || fontsChanged;
+        item.value = line;
+      }
+      if (!line && !item.row.childNodes.length) item.row.append(document.createElement("br"));
+      next.push(item);
     }
-    return;
+    for (const item of previous.slice(next.length)) item.row.remove();
+    fieldLines.set(target, next);
+    return fontsChanged;
   }
-  displayText(document, target, value);
+  if (fieldLines.has(target)) {
+    target.replaceChildren();
+    target.className = "sdk-field-display";
+    fieldLines.delete(target);
+  }
+  return displayText(document, target, value, seen);
 }
 
 /** Results are a reversible display projection. Explicit source cache updates are
@@ -160,7 +209,7 @@ export function layoutFields(
         nodeId: link.nodeId,
         message: "The internal hyperlink target is not present in this document.",
       });
-  let changed = false;
+  let changed = false, fontsChanged = false;
   const all = word?.fields ?? [];
   const tableFieldIds = new Set(all
     .filter(field => /^\s*(?:TOF|TOC)\b/i.test(field.instruction))
@@ -923,8 +972,10 @@ export function layoutFields(
     get changed() {
       return changed;
     },
+    get fontsChanged() { return fontsChanged; },
     evaluate(pages, nodePages) {
       changed = false;
+      fontsChanged = false;
       const cache = createPassCache(pages, nodePages);
       const drawingFields = new Map<string, HTMLElement[]>();
       for (const node of document.querySelectorAll<HTMLElement>(
@@ -940,7 +991,7 @@ export function layoutFields(
         views.map((view) => {
           const result = value(view, cache);
           if (view.display.dataset.sdkFieldValue !== result) {
-            displayFieldValue(document, view.display, result, view.kind);
+            fontsChanged = displayFieldValue(document, view.display, result, view.kind) || fontsChanged;
             changed = true;
           }
           for (const node of drawingFields.get(view.id) ?? []) {
@@ -948,7 +999,7 @@ export function layoutFields(
               ownerPage = firstPageForNode(cache, drawing?.dataset.sdkWordObject),
               result = value(view, cache, ownerPage);
             if (node.dataset.sdkFieldValue !== result) {
-              displayFieldValue(document, node, result, view.kind);
+              fontsChanged = displayFieldValue(document, node, result, view.kind) || fontsChanged;
               changed = true;
             }
           }

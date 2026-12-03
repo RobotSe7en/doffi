@@ -1,7 +1,7 @@
 # doffi v3 统一演进架构设计：超大规模文档 × 实时人机协作 × 宿主零损伤接入
 
 > [!IMPORTANT]
-> **文档状态：v3 正式目标架构设计与分阶段施工蓝图（经 `/grill-me` 对话敲定全部 10 项架构决策；本文档描述的新接口、分块格式、CRDT 内核与渲染器均属目标规划设计，尚未合入当前运行时代码）。**
+> **文档状态：v3 正式目标架构设计与分阶段施工蓝图（经 `/grill-me` 对话敲定全部 10 项架构决策）。Phase 0 的 A0/A3/B1 已实现并修复审查问题；原件首次 A0 完整事务的 350ms 门槛尚未通过，见 [Phase 0 交付与验收](v3-phase0-acceptance.md)。Phase 1～5 的分块格式、CRDT 内核、Worker 与替换渲染器仍属规划，尚未实现。**
 >
 > 前置 600 页 DOCX 基线评估与止血细节（`A0`/`A3`/`B1`）见 [docx-large-document-architecture.md](docx-large-document-architecture.md) 与 [docx-performance-ux-audit.md](docx-performance-ux-audit.md)；当前系统总览见 [architecture.md](architecture.md) 与 [editing-protocol.md](editing-protocol.md)。
 
@@ -81,6 +81,8 @@ flowchart TB
 ---
 
 ## 2. Phase 0 — 零浪费止血包（`A0 + A3 + B1`，直接复用资产）
+
+**实现状态（2026-12-03）：三项代码已实现，严格性能验收尚有未通过项。** 固定字体合成负载已验证批量修订、目录分页与单画布切换；随后补做用户提供的原始 `stress-600p.docx`：首次编辑切换及异步字体后切换低于 50ms，但首轮完整修订事务约 397ms，未达到 350ms。实测口径、命令和既有失败见 [Phase 0 交付与验收](v3-phase0-acceptance.md)。下文历史基线与目标保持不变。
 
 在启动 Phase 1 新内核前，先用最短周期合入 3 项完全正交、在 v3 中 100% 复用的止血改动，**立即解决当前 600 页 DOCX 仅剩的 3 个卡死点，并直接跳过原 v2 中的里程碑 C（避免在即将退役的 `parse5` 树上做短命 CoW 重构）**。详细行号与单测指令直接沿用 [docx-large-document-architecture.md](docx-large-document-architecture.md)：
 
@@ -384,9 +386,10 @@ export interface ColumnarTile {
 ### 7.3 立即可派发的 Phase 0 & Phase 1 Codex 并行清单
 
 #### 第一波：Phase 0（`A0 + A3 + B1`，无冲突并行）
-1. `p0-a0-edit-peek`：`packages/core/src/document/edit.ts`, `packages/core/src/session/word-revisions.ts`, `packages/core/tests/word-revisions.test.ts`（`DocumentEdit.peekSource` 消除 220 次重解析）。
-2. `p0-a3-toc-lines`：`packages/render/src/fields.ts`, `packages/render/src/flow.ts`, `packages/render/src/preview.ts`, `packages/editor/src/word-parity-controls.ts`（`.sdk-field-line` 行块化 + `flow.ts` 单遍直排 + 去重 `preview.ts:1044` `reindex`；合并插目录双刷新）。
-3. `p0-b1-shared-host`：`packages/editor/src/workbench.ts`, `packages/editor/src/interaction.ts`, `packages/editor/src/rich-text.ts`（`SharedPreviewHost` 单画布，保留工作区批注侧栏）。
+
+1. [x] `p0-a0-edit-peek`：`packages/core/src/document/edit.ts`, `packages/core/src/session/word-revisions.ts`, `packages/core/tests/word-revisions.test.ts`（`DocumentEdit.peekSource` 消除 220 次重解析；删除映射改为局部计算，保留精确 UTF-16 映射）。
+2. [x] `p0-a3-toc-lines`：`packages/render/src/fields.ts`, `packages/render/src/flow.ts`, `packages/render/src/preview.ts`, `packages/editor/src/word-parity-controls.ts`（`.sdk-field-line` 行块化 + `flow.ts` 单遍直排 + 去重 `reindex`；目录插入一次提交，页码增量回填）。
+3. [x] `p0-b1-shared-host`：`packages/editor/src/shared-preview.ts`, `packages/editor/src/workbench.ts`, `packages/editor/src/interaction.ts`, `packages/editor/src/rich-text.ts`（`SharedPreviewHost` 单画布，保留工作区批注侧栏；同一 session 内交接监听器、选区、缩放与 IME）。
 
 #### 第二波：Phase 1（统一底座，零冲突新模块并行开发）
 1. `p1-kernel-crdt`：`packages/core/src/kernel/*`, `packages/core/tests/kernel-crdt-fuzz.test.ts`（第一方纯 TS 分块 CRDT、Peritext、Movable Tree、Suggestion Overlay、10,000-op Fuzz 测试）。

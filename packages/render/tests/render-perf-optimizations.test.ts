@@ -805,7 +805,7 @@ function fakeHtml(node: FakeNode): string {
 }
 
 describe("field display pagination", () => {
-  function fixture(entries: number, offset = 0, css = "display:block", tag = "span") {
+  function fixture(entries: number, offset = 0, css = "display:block", tag = "span", blockRows = false) {
     const document = new FakeDocument((_element, computed) =>
       Object.assign(computed, { breakInside: "auto", breakBefore: "auto", breakAfter: "auto" }));
     const flow = document.createElement("div"), paragraph = document.createElement("p"),
@@ -813,7 +813,15 @@ describe("field display pagination", () => {
     intro.style.height = offset + "px";
     display.className = "sdk-field-display";
     display.style.cssText = css;
-    display.textContent = "Entry\n".repeat(entries);
+    if (blockRows) {
+      display.className += " sdk-field-lines";
+      for (let index = 0; index < entries; index++) {
+        const row = document.createElement("div");
+        row.className = "sdk-field-line";
+        row.textContent = "Entry\n";
+        display.append(row);
+      }
+    } else display.textContent = "Entry\n".repeat(entries);
     paragraph.style.lineHeight = "20px";
     paragraph.append(display);
     flow.append(intro, paragraph);
@@ -832,23 +840,39 @@ describe("field display pagination", () => {
       vi.spyOn(element, "getBoundingClientRect").mockImplementation(() => rect(top(element), height(element)));
       return element;
     };
-    for (const element of [flow, paragraph, display, intro]) measure(element);
+    for (const element of [flow, paragraph, display, intro, ...display.children]) measure(element);
     const createElement = document.createElement.bind(document);
     vi.spyOn(document, "createElement").mockImplementation(tag => measure(createElement(tag)));
+    const rangeReads = vi.fn();
     vi.spyOn(document, "createRange").mockImplementation(() => {
       let node: FakeText, start = 0;
       return {
         selectNodeContents(next: FakeText) { node = next; start = 0; },
         setStart(next: FakeText, offset: number) { node = next; start = offset; },
         setEnd() {},
-        getClientRects: () => Array.from({ length: height(node) / 20 }, (_, index) => rect(top(node) + index * 20, 20)),
+        getClientRects: () => { rangeReads(); return Array.from({ length: height(node) / 20 }, (_, index) => rect(top(node) + index * 20, 20)); },
         getBoundingClientRect: () => rect(top(node) + (node.data.slice(0, start).split("\n").length - 1) * 20, 20),
       } as unknown as Range;
     });
     const paginator = pageFlow(document as unknown as Document, flow as unknown as HTMLElement,
-      100, 120, { ...DEFAULT_RENDER_LIMITS, maxPages: 8 });
-    return { flow, paragraph, display, paginator };
+      100, 120, { ...DEFAULT_RENDER_LIMITS, maxPages: blockRows ? 200 : 8 });
+    return { flow, paragraph, display, paginator, document, rangeReads };
   }
+
+  it("paginates 662 block rows with one box read per row and zero inline range scans", () => {
+    const { paragraph, display, paginator, rangeReads } = fixture(662, 0, "display:block", "span", true);
+    const rows = [...display.children];
+    for (const row of rows) vi.mocked(row.getBoundingClientRect).mockClear();
+    paginator.layout(paragraph as unknown as HTMLElement);
+    expect(paginator.count).toBe(133);
+    expect(display.querySelectorAll(".sdk-page-gap")).toHaveLength(132);
+    expect(rangeReads).not.toHaveBeenCalled();
+    for (const row of rows) expect(row.getBoundingClientRect).toHaveBeenCalledTimes(1);
+    expect(display.querySelectorAll(".sdk-page-gap").every(gap => gap.parentNode === display)).toBe(true);
+    paginator.reset();
+    paginator.layout(paragraph as unknown as HTMLElement);
+    expect(paginator.count).toBe(133);
+  });
 
   it("splits a tall single-column TOC display across pages within the page budget", () => {
     const { flow, paragraph, display, paginator } = fixture(30);

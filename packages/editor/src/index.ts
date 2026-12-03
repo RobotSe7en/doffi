@@ -10,6 +10,8 @@ export type { StoredWordDefaultTemplate } from "./word-template-controls.js";
 export type { EditorCommandState, EditorCommandTarget } from "./commands.js";
 export { mountDocumentPreview } from "./preview.js";
 export type { DocumentPreview, DocumentPreviewOptions } from "./preview.js";
+export { createSharedPreviewHost } from "./shared-preview.js";
+export type { SharedPreviewHost } from "./shared-preview.js";
 export type { FontResolution } from "./fonts.js";
 export { createLayoutFieldTransaction } from "@doffi/render";
 export type { DocumentRenderReport, LayoutDiagnostic, LayoutFieldResult, RenderedPage, RenderLimits } from "@doffi/render";
