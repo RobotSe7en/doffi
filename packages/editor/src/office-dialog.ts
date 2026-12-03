@@ -11,7 +11,7 @@ export const officeDialogStyles = `
 .office-dialog label{display:flex;flex-direction:column;gap:5px;color:#333;font:inherit}.office-dialog input,.office-dialog select,.office-dialog textarea{font:inherit;border:1px solid #d5d5d5;border-radius:5px;background:white;color:#222;padding:3px 7px;min-height:25px;max-width:100%}
 .office-dialog select{width:100%}.office-dialog input:not([type=number]):not([type=checkbox]):not([type=color]){width:100%}
 .office-dialog input[type=number]{width:86px}.office-dialog input[type=checkbox]{min-height:0;width:14px;accent-color:var(--office-accent);margin:0 6px 0 0}
-.office-dialog label:has(input[type=checkbox]){flex-direction:row;align-items:center}.office-dialog input:focus,.office-dialog select:focus{outline:2px solid #8daed9;outline-offset:1px}
+.office-dialog label.office-checkbox-label{flex-direction:row;align-items:center}.office-dialog input:focus,.office-dialog select:focus{outline:2px solid #8daed9;outline-offset:1px}
 .office-dialog fieldset{margin:0 0 18px;padding:15px 0 0;border:0;border-top:1px solid #dedede;min-width:0;display:grid;grid-template-columns:1fr 1fr;gap:12px 20px}
 .office-dialog legend{padding:0 8px 0 0;font-weight:600}.office-dialog .dialog-grid{display:grid;grid-template-columns:2fr 1.1fr .8fr;gap:12px 16px}
 .office-dialog .dialog-grid .wide{grid-column:1/-1}.office-dialog .dialog-footer{display:flex;align-items:center;justify-content:flex-end;gap:12px;padding:3px 20px 18px}
@@ -35,6 +35,8 @@ export function createOfficeDialog(document: Document, title: string): {
     if (event.key !== "Enter" || event.isComposing || event.defaultPrevented || (event.target as Element).matches("textarea,select,button")) return;
     const accept = footer.querySelector<HTMLButtonElement>("button.primary:not(:disabled)"); if (accept) { event.preventDefault(); accept.click(); }
   });
+  let stopCheckboxLabels: (() => void) | undefined;
+  dialog.addEventListener("close", () => { stopCheckboxLabels?.(); stopCheckboxLabels = undefined; });
   const choices: { button: HTMLButtonElement; panel: HTMLDivElement }[] = [];
   const select = (index: number) => { for (const [i, item] of choices.entries()) { item.button.setAttribute("aria-selected", String(i === index)); item.button.tabIndex = i === index ? 0 : -1; item.panel.hidden = i !== index; } };
   return { dialog, content, footer,
@@ -45,7 +47,29 @@ export function createOfficeDialog(document: Document, title: string): {
       button.addEventListener("keydown", event => { if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return; event.preventDefault(); const next = event.key === "Home" ? 0 : event.key === "End" ? choices.length - 1 : (index + (event.key === "ArrowRight" ? 1 : -1) + choices.length) % choices.length; select(next); choices[next]!.button.focus(); });
       return panel;
     },
-    show() { error.hidden = true; dialog.showModal(); }, close() { dialog.close(); },
+    show() { error.hidden = true; stopCheckboxLabels ??= observeOfficeCheckboxLabels(dialog); dialog.showModal(); }, close() { dialog.close(); },
     error(reason) { error.textContent = reason instanceof Error ? reason.message : String(reason); error.hidden = false; },
   };
+}
+
+/** Explicit label state replaces parent selectors on Firefox 115. */
+export function observeOfficeCheckboxLabels(root: HTMLElement): () => void {
+  const update = (label: Element | null): void => {
+    if (label) label.classList.toggle("office-checkbox-label", Boolean(label.querySelector('input[type="checkbox"]')));
+  };
+  const mark = (node: Element): void => {
+    update(node.closest("label"));
+    for (const input of node.querySelectorAll('input[type="checkbox"]')) update(input.closest("label"));
+  };
+  mark(root);
+  const Observer = root.ownerDocument.defaultView?.MutationObserver;
+  if (!Observer) return () => {}; // Static DOM adapters still receive the initial label projection.
+  const observer = new Observer(records => {
+    for (const record of records) {
+      mark(record.target as Element);
+      for (const node of record.addedNodes) if (node.nodeType === 1) mark(node as Element);
+    }
+  });
+  observer.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["type"] });
+  return () => observer.disconnect();
 }

@@ -43,7 +43,7 @@ export function OfficeComboBox({ label, value, options, disabled, commit, hint, 
     setDraft(displayValue?.(next.trim()) ?? next.trim()); setError(''); setOpen(false); setActive(-1);
     return result ?? true;
   }
-  return <div ref={holder} className={'office-combo ' + className} onBlur={event => {
+  return <div ref={holder} className={'office-combo ' + className} aria-disabled={Boolean(disabled)} onBlur={event => {
     if (holder.current?.contains(event.relatedTarget as Node | null)) return;
     if (dirty.current) apply(); setOpen(false);
   }}>

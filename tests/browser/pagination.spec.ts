@@ -7357,6 +7357,7 @@ test("tracked native run views preserve superscript geometry and restore authore
     /sdk-word-authored|sdk-word-text-review|sdk-word-text-run/,
   );
   expect(await page.evaluate(() => window.paginationHost.errors)).toEqual([]);
+
 });
 
 test("paragraph mark font controls preserve body text, expose original history and seed empty paragraph typing from source fonts", async ({
@@ -10922,3 +10923,20 @@ registerWordDrawingSizeTests(mount);
 
 registerWordFloatingSectionTests(mount);
 registerWordPunctuationTests(mount);
+
+
+test("Phase 1 simple review gutters preserve paragraph geometry in preview and editing without parent selectors", async ({ page }) => {
+  const files = importDocx(mutateDocx("01-text-numbering.docx", {
+    "word/document.xml": source => nativeBody(source, '<w:p><w:r><w:t>Base</w:t></w:r><w:ins w:id="81" w:author="A"><w:r><w:t>Added</w:t></w:r></w:ins><w:del w:id="82" w:author="B"><w:r><w:delText>Removed</w:delText></w:r></w:del></w:p>'),
+  }), { documentId: "phase1-simple-review", unsupportedContent: "reject" });
+  for (const mode of ["preview", "edit"] as const) {
+    await mount(page, files, mode);
+    const paragraph = page.frameLocator("iframe").locator('p').filter({ hasText: 'Base' }).first();
+    await paragraph.evaluate(node => { node.ownerDocument.documentElement.dataset.wordReviewView = "simple"; });
+    await expect(paragraph).toHaveCSS("border-left-style", "solid");
+    await expect(paragraph).toHaveCSS("border-left-color", "rgb(192, 0, 0)");
+    await expect(paragraph).toHaveCSS("padding-left", "8px");
+    await expect(paragraph.locator('del')).toBeHidden();
+    if (mode === "edit") expect(await page.evaluate(() => window.paginationHost.session!.snapshot().html)).not.toContain("data-sdk-word-review-block");
+  }
+});

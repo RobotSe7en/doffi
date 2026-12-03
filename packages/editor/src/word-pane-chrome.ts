@@ -1,3 +1,5 @@
+import { observeOfficeCheckboxLabels } from "./office-dialog.js";
+
 /** Shared macOS Microsoft Word 16.114.1 side task-pane & inspector chrome for Shadow DOM surfaces. */
 export const wordPaneStyles = `
 :host([data-word-dock-host="true"]){display:grid!important;grid-template-columns:auto minmax(0,1fr) auto;grid-template-rows:auto minmax(0,1fr) auto;align-items:stretch}
@@ -25,7 +27,7 @@ export const wordPaneStyles = `
 .word-pane-tabs button:hover{background:#eaeaea;color:#111}
 .word-pane-tabs button[aria-selected="true"]{background:#fff;color:#185abd;border-color:#e4e4e4;border-bottom-color:#185abd;font-weight:600}
 .word-dock-pane label{display:flex;flex-direction:column;gap:4px;font-size:11.5px;color:#3b3b3b;margin:0;min-width:0}
-.word-dock-pane label:has(>input[type="checkbox"]){flex-direction:row;align-items:center;gap:6px;cursor:pointer}
+.word-dock-pane label.office-checkbox-label{flex-direction:row;align-items:center;gap:6px;cursor:pointer}
 .word-dock-pane input:not([type="checkbox"]):not([type="color"]):not([type="file"]),.word-dock-pane select,.word-dock-pane textarea{width:100%!important;min-width:0;min-height:26px;padding:4px 8px;border:1px solid #d4d4d4;border-radius:5px;background:#fff;color:#222;font:inherit;font-size:12px}
 .word-dock-pane input[type="color"]{width:100%!important;height:26px;padding:2px;border:1px solid #d4d4d4;border-radius:5px;background:#fff;cursor:pointer}
 .word-dock-pane input[type="checkbox"]{width:14px;height:14px;margin:0;accent-color:#185abd;flex-shrink:0}
@@ -96,6 +98,9 @@ export function createWordDockedPane(
   const body = document.createElement("div");
   body.className = "word-pane-body";
   panel.append(header, body);
+  const stopCheckboxLabels = observeOfficeCheckboxLabels(panel);
+  if (options.signal.aborted) stopCheckboxLabels();
+  else options.signal.addEventListener("abort", stopCheckboxLabels, { once: true });
   return { panel, header, body, closeButton };
 }
 

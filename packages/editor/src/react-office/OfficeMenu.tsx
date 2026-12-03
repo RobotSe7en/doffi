@@ -26,7 +26,7 @@ export function OfficeMenu({ label, icon, children, disabled = false, large = fa
     window.addEventListener("resize", close);
     return () => { document.removeEventListener("pointerdown", dismiss); document.removeEventListener("keydown", key); window.removeEventListener("resize", close); };
   }, [open]);
-  return <div ref={root} className={"office-menu " + (large ? "large " : "") + className}>
+  return <div ref={root} className={"office-menu " + (large ? "large " : "") + className} data-open={open}>
     <button ref={button} className={"ribbon-tool " + (large ? "large" : "")} type="button" aria-label={label}
       disabled={disabled} title={label} aria-pressed={active} aria-haspopup={split ? undefined : "menu"} aria-expanded={split ? undefined : open}
       onMouseDown={event => event.preventDefault()} onClick={() => split ? split() : setOpen(!open)}>

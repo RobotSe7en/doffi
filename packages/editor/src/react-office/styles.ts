@@ -13,7 +13,7 @@ export const officeRibbonStyles: string = `
 :where(.doffi-office-ribbon) .office-tabs>button[aria-selected=true]:after{content:"";position:absolute;left:12px;right:12px;bottom:3px;height:3px;border-radius:2px;background:var(--office-accent)}
 :where(.doffi-office-ribbon) .office-ribbon-panel{display:flex;align-items:stretch;height:74px;min-height:74px;padding:5px 8px;margin:0 7px 6px;border:1px solid #e8e8e8;border-radius:13px;background:#fff;box-shadow:0 2px 4px #00000012;overflow-x:auto;overflow-y:hidden;scrollbar-width:none}
 :where(.doffi-office-ribbon) .ribbon-group{position:relative;display:flex;flex-direction:column;flex-shrink:0;padding:0 9px;border-right:1px solid #d9d9d9}
-:where(.doffi-office-ribbon) .ribbon-group:has(.ribbon-dialog-launcher):not(.font-group):not(.paragraph-group){padding-right:19px}
+:where(.doffi-office-ribbon) .ribbon-group[data-has-launcher="true"]:not(.font-group):not(.paragraph-group){padding-right:19px}
 :where(.doffi-office-ribbon) .ribbon-group:last-child{border-right:0}
 :where(.doffi-office-ribbon) .ribbon-group-content{display:flex;align-items:flex-start;justify-content:center;gap:4px;height:62px;min-height:0;flex:1}
 :where(.doffi-office-ribbon) .ribbon-group-caption{display:none}
@@ -45,7 +45,7 @@ export const officeRibbonStyles: string = `
 :where(.doffi-office-ribbon) .office-combo{display:flex;position:relative;border:1px solid #d2d2d2;border-radius:3px;background:#fff;height:24px;flex-shrink:0}
 :where(.doffi-office-ribbon) .office-combo input{border:0;border-radius:3px;min-width:0;padding:2px 5px;font-size:11px;width:100%;background:transparent;outline-offset:0}
 :where(.doffi-office-ribbon) .office-combo>button{border:0;padding:0 3px;font-size:9px;background:transparent;border-radius:0}
-:where(.doffi-office-ribbon) .office-combo:has(input:disabled){opacity:.5}
+:where(.doffi-office-ribbon) .office-combo[aria-disabled="true"]{opacity:.5}
 :where(.doffi-office-ribbon) .font-family-field{width:100px}:where(.doffi-office-ribbon) .font-size-field{width:54px}
 :where(.doffi-office-ribbon) .office-combo-options{position:fixed;z-index:70;overflow:auto;border:1px solid #b7b7b7;border-radius:5px;padding:4px 0;background:#fff;box-shadow:0 5px 20px #0003;max-width:calc(100vw - 16px)}
 :where(.doffi-office-ribbon) .office-combo-options>button{display:block;width:100%;text-align:left;padding:3px 12px;min-height:25px;font-size:12px;border:0;border-radius:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -80,7 +80,7 @@ export const officeRibbonStyles: string = `
 :where(.doffi-office-ribbon) .office-menu.large>.ribbon-tool{position:relative;padding-inline:5px}
 :where(.doffi-office-ribbon) .menu-arrow{font:10px system-ui;width:8px;line-height:16px}
 :where(.doffi-office-ribbon) .menu-split-arrow{width:9px;padding:0;border:0;font-size:10px;line-height:24px}
-:where(.doffi-office-ribbon) .office-menu:has(button[aria-expanded=true]){background:#e8e8e8;border-radius:4px}
+:where(.doffi-office-ribbon) .office-menu[data-open="true"]{background:#e8e8e8;border-radius:4px}
 :where(.doffi-office-ribbon) .office-menu-popup{position:fixed;z-index:75;min-width:180px;width:max-content;max-width:calc(100vw - 16px);max-height:calc(100dvh - 155px);overflow:auto;padding:5px 0;border:1px solid #c0c0c0;border-radius:6px;background:#fff;box-shadow:0 7px 24px #0003;color:#222;font:12px/1.4 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}
 :where(.doffi-office-ribbon) .office-menu-popup button[role=menuitem],:where(.doffi-office-ribbon) .office-menu-popup button[role=menuitemradio]{display:flex;align-items:center;justify-content:flex-start;width:100%;padding:5px 14px;min-height:26px;border:0;border-radius:0;text-align:left;gap:6px}
 :where(.doffi-office-ribbon) .office-menu-popup button[role=menuitem]:hover:not(:disabled),:where(.doffi-office-ribbon) .office-menu-popup button[role=menuitemradio]:hover:not(:disabled){background:#dce8f8}

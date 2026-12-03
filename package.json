@@ -11,7 +11,7 @@
   },
   "scripts": {
     "dev": "pnpm build:packages && pnpm --parallel --filter './packages/*' --filter @doffi/playground run dev",
-    "build:packages": "tsc --build tsconfig.json && node scripts/generate-schemas.mjs && node scripts/build-render-browser.mjs",
+    "build:packages": "tsc --build tsconfig.json && node scripts/generate-schemas.mjs && node scripts/build-render-browser.mjs && node scripts/build-kernel-worker.mjs",
     "build": "pnpm build:packages && pnpm --filter @doffi/playground build",
     "typecheck": "pnpm build:packages && tsc --project apps/playground/tsconfig.json && tsc --project tsconfig.tools.json",
     "probe:workbook-model": "pnpm build:packages && node scripts/workbook-model-baseline.mjs",
@@ -22,7 +22,7 @@
     "browser:install": "node scripts/playwright.mjs install chromium --only-shell",
     "test:browser": "pnpm build && node scripts/playwright.mjs test",
     "pack:packages": "pnpm build:packages && node scripts/pack.mjs",
-    "check": "pnpm check:boundaries && pnpm build:packages && tsc --project apps/playground/tsconfig.json && tsc --project tsconfig.tools.json && vitest run && pnpm --filter @doffi/playground build",
+    "check": "pnpm check:boundaries && pnpm build:packages && pnpm check:compat && tsc --project apps/playground/tsconfig.json && tsc --project tsconfig.tools.json && vitest run && pnpm --filter @doffi/playground build",
     "fixtures:docx": "python3 scripts/generate-docx-fixtures.py",
     "fixtures:pptx": "python3 scripts/generate-pptx-fixtures.py",
     "fixtures:xlsx": "python3 scripts/generate-xlsx-fixtures.py",
@@ -79,7 +79,8 @@
     "check:workbook-name-prefix": "node scripts/workbook-native.mjs scripts/check-workbook-name-prefix.py --verify-native",
     "check:workbook-copy-sheet": "node scripts/workbook-native.mjs scripts/check-workbook-copy-sheet.py --verify-native",
     "typecheck:built": "tsc --project apps/playground/tsconfig.json && tsc --project tsconfig.tools.json",
-    "test:built": "vitest run"
+    "test:built": "vitest run",
+    "check:compat": "node scripts/check-compat.mjs"
   },
   "devDependencies": {
     "@doffi/core": "workspace:*",

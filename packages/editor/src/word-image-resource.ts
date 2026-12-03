@@ -1,7 +1,7 @@
-import { DocumentError, createOpaqueId } from "@doffi/core";
+import { DocumentError, createOpaqueId, assetDigest } from "@doffi/core";
 import type { TransactionPrepareOptions } from "@doffi/core";
 export async function wordImageResource(
-  document: Document,
+  _document: Document,
   file: File,
 ): Promise<{
   path: string;
@@ -12,8 +12,7 @@ export async function wordImageResource(
   if (file.size > 64 * 1024 * 1024)
     throw new DocumentError("ResourceLimitExceeded", "图片超过 64 MiB。");
   const bytes = new Uint8Array(await file.arrayBuffer()),
-    digest = await document.defaultView!.crypto.subtle.digest("SHA-256", bytes),
-    sha256 = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join(""),
+    sha256 = assetDigest(bytes),
     mime =
       file.type ||
       (/\.jpe?g$/i.test(file.name)

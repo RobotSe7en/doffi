@@ -19,7 +19,7 @@ export function Group({
     | undefined;
 }): ReactElement {
   return (
-    <div className={"ribbon-group " + className} role="group" aria-label={title}>
+    <div className={"ribbon-group " + className} role="group" aria-label={title} data-has-launcher={Boolean(launcher)}>
       <div className="ribbon-group-content">{children}</div>
       <span className="ribbon-group-caption">{title}</span>
       {launcher && (

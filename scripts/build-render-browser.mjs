@@ -8,7 +8,7 @@ const notice = ["../NOTICE", "../packages/core/ECMA-376-GEOMETRY-LICENSE.txt"]
 await build({ configFile: false, logLevel: "error", build: {
   emptyOutDir: false,
   rolldownOptions: { output: { banner: "/*! @license\n" + notice + "\n*/", comments: { legal: true } } },
-  outDir: fileURLToPath(new URL("../packages/render/dist/", import.meta.url)), target: "es2022",
+  outDir: fileURLToPath(new URL("../packages/render/dist/", import.meta.url)), target: "es2019",
   lib: { entry: fileURLToPath(new URL("../packages/render/src/browser-entry.ts", import.meta.url)),
     formats: ["iife"], name: "DoffiRenderer", fileName: () => "browser-script.js" },
 } });

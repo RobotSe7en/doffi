@@ -1,7 +1,7 @@
 # doffi v3 统一演进架构设计：超大规模文档 × 实时人机协作 × 宿主零损伤接入
 
 > [!IMPORTANT]
-> **文档状态：v3 正式目标架构设计与分阶段施工蓝图（经 `/grill-me` 对话敲定全部 10 项架构决策）。Phase 0 的 A0/A3/B1 已实现并修复审查问题；原件首次 A0 完整事务的 350ms 门槛尚未通过，见 [Phase 0 交付与验收](v3-phase0-acceptance.md)。Phase 1～5 的分块格式、CRDT 内核、Worker 与替换渲染器仍属规划，尚未实现。**
+> **文档状态：v3 正式目标架构设计与分阶段施工蓝图（经 `/grill-me` 对话敲定全部 10 项架构决策）。Phase 0 的 A0/A3/B1 已实现并修复审查问题；原件首次 A0 完整事务的 350ms 门槛尚未通过，见 [Phase 0 交付与验收](v3-phase0-acceptance.md)。Phase 1 的增量 CRDT、分块包/CAS、Worker 与兼容门禁已实现，见 [Phase 1 验收](v3-phase1-acceptance.md)。V1 运行时仍保留；Phase 2～5 的逐格式替换、虚拟化与宿主全链路验收仍属规划。**
 >
 > 前置 600 页 DOCX 基线评估与止血细节（`A0`/`A3`/`B1`）见 [docx-large-document-architecture.md](docx-large-document-architecture.md) 与 [docx-performance-ux-audit.md](docx-performance-ux-audit.md)；当前系统总览见 [architecture.md](architecture.md) 与 [editing-protocol.md](editing-protocol.md)。
 
@@ -191,9 +191,9 @@ export interface KernelEngine {
 
 ---
 
-### 3.3 纯净分块协同包与 CAS 媒体协议（彻底废弃 V1 单 HTML 包）
+### 3.3 纯净分块协同包与 CAS 媒体协议（逐格式切换后替代 V1 单 HTML 包）
 
-包格式版本升为 `formatVersion: 2`，包结构如下（支持全量 ZIP 打包交换，也支持宿主按文件路径 / HTTP 按需逐片拉取）：
+Phase 1 只新增独立底座，保留 V1 `openDocument` / `DocumentSession` 和三格式运行路径；Phase 2～4 再按蓝绿门禁切换。新格式版本为 `formatVersion: 2`，包结构如下（全量 ZIP 交换仍需后续适配；当前支持宿主按文件路径按需逐片拉取）：
 
 ```text
 <document>.doffi-pkg/
@@ -392,6 +392,8 @@ export interface ColumnarTile {
 3. [x] `p0-b1-shared-host`：`packages/editor/src/shared-preview.ts`, `packages/editor/src/workbench.ts`, `packages/editor/src/interaction.ts`, `packages/editor/src/rich-text.ts`（`SharedPreviewHost` 单画布，保留工作区批注侧栏；同一 session 内交接监听器、选区、缩放与 IME）。
 
 #### 第二波：Phase 1（统一底座，零冲突新模块并行开发）
-1. `p1-kernel-crdt`：`packages/core/src/kernel/*`, `packages/core/tests/kernel-crdt-fuzz.test.ts`（第一方纯 TS 分块 CRDT、Peritext、Movable Tree、Suggestion Overlay、10,000-op Fuzz 测试）。
-2. `p1-chunk-pkg-cas`：`packages/core/src/chunk-package/*`, `packages/core/src/crypto/sha256.ts`（纯 JS SHA-256、`formatVersion: 2` 分块包结构、`ChunkStore` / `AssetStreamProvider`）。
-3. `p1-worker-compat`：`packages/core/src/worker/*`, `scripts/check-compat.mjs`, `scripts/build-render-browser.mjs`, `package.json`（路线 C `KernelEngine` Worker 协议、ES2019 产物构建与 FF115/Chrome 109 静态兼容门禁）。
+1. [x] `p1-kernel-crdt`：`packages/core/src/kernel/*`, `packages/core/tests/kernel-crdt-fuzz.test.ts`, `packages/core/tests/kernel-suggestion-overlay.test.ts`（第一方纯 TS Run 压缩 FugueMax、Peritext、Movable Tree、逐属性 LWW、双模式协作、永久锚点、确认向量压缩、10,000-op Fuzz）。
+2. [x] `p1-chunk-pkg-cas`：`packages/core/src/chunk-package/*`（严格 `formatVersion: 2` 契约、紧凑二进制帧、懒加载、CAS、128MiB LRU、内存三客户端联调；摘要直接复用 `document/assets.ts` 的 `assetDigest`，未新增哈希实现）。
+3. [x] `p1-worker-compat`：`packages/core/src/worker/*`, `scripts/build-kernel-worker.mjs`, `scripts/check-compat.mjs`, `scripts/build-render-browser.mjs`, `package.json`（路线 C 数据 RPC、预算/取消/超时、Transferable、classic/IIFE 静态 Worker、URL/工厂/inline、四包 ES2019 输出与 FF115/Chrome 109 静态兼容门禁）。
+
+共享类型先收口于 `kernel/types.ts`，公共 API 经 `core/src/index.ts` 导出。实测、既有失败与兼容验证边界见 [Phase 1 验收](v3-phase1-acceptance.md)。精确旧浏览器版本未实机运行，Phase 2～5 的渲染器/OOXML/宿主目标没有据此勾选。分块 manifest 的可选 `allocationHighWater` 单独保存持久化身份和 Lamport 分配高水位，接收 `versionVector` 仍保留乱序空洞；确认向量压缩保留永久身份与恢复需要的轻量骨架。

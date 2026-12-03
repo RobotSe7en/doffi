@@ -152,6 +152,16 @@ describe("live-browser editor audit regressions", () => {
     expect(officeRibbonStyles).toContain(".office-style-grid>button>small{color:#333;font-size:10px;line-height:14px");
   });
 
+  test("image uploads work on LAN HTTP without a secure-context digest provider", async () => {
+    const close = vi.fn();
+    vi.stubGlobal("crypto", { getRandomValues: (bytes: Uint8Array) => bytes.fill(1) });
+    vi.stubGlobal("createImageBitmap", vi.fn().mockResolvedValue({ width: 800, height: 400, close }));
+    const file = { size: 3, name: "image.png", type: "image/png", arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer } as File;
+    const result = await wordImageResource({ defaultView: null } as unknown as Document, file);
+    expect(result).toMatchObject({ width: 360, height: 180, options: { assets: [{ descriptor: { mimeType: "image/png", sha256: "039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81" }, bytes: new Uint8Array([1, 2, 3]) }] } });
+    expect(close).toHaveBeenCalledOnce();
+  });
+
   test("invalid image bitmap decoding produces an actionable DocumentError", async () => {
     vi.stubGlobal("createImageBitmap", vi.fn().mockRejectedValue(new Error("InvalidStateError")));
     const document = { defaultView: { crypto: { subtle: { digest: vi.fn().mockResolvedValue(new ArrayBuffer(32)) } } } } as unknown as Document;
