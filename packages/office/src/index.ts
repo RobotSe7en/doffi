@@ -23,3 +23,6 @@ export type {
 } from "./pptx-export.js";
 export { exportXlsx } from "./xlsx-export.js";
 export type { XlsxExportOptions, XlsxExportProgress, XlsxExportReport, XlsxExportResult, XlsxExportLoss } from "./xlsx-export.js";
+
+export { importDocxToChunkedPackage, exportChunkedPackageToDocx } from "./docx-chunk-codec.js";
+export type { DocxChunkImportOptions, DocxChunkImportResult, DocxChunkExportOptions } from "./docx-chunk-codec.js";

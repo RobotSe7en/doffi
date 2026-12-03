@@ -1,7 +1,7 @@
 # doffi v3 统一演进架构设计：超大规模文档 × 实时人机协作 × 宿主零损伤接入
 
 > [!IMPORTANT]
-> **文档状态：v3 正式目标架构设计与分阶段施工蓝图（经 `/grill-me` 对话敲定全部 10 项架构决策）。Phase 0 的 A0/A3/B1 已实现并修复审查问题；原件首次 A0 完整事务的 350ms 门槛尚未通过，见 [Phase 0 交付与验收](v3-phase0-acceptance.md)。Phase 1 的增量 CRDT、分块包/CAS、Worker 与兼容门禁已实现，见 [Phase 1 验收](v3-phase1-acceptance.md)。V1 运行时仍保留；Phase 2～5 的逐格式替换、虚拟化与宿主全链路验收仍属规划。**
+> **文档状态：v3 正式目标架构设计与分阶段施工蓝图（经 `/grill-me` 对话敲定全部 10 项架构决策）。Phase 0 的 A0/A3/B1 已实现并修复审查问题；原件首次 A0 完整事务的 350ms 门槛尚未通过，见 [Phase 0 交付与验收](v3-phase0-acceptance.md)。Phase 1 的增量 CRDT、分块包/CAS、Worker 与兼容门禁已实现，见 [Phase 1 验收](v3-phase1-acceptance.md)。Sub-Phase 2.1 的 Word 分块模型、原生 Codec 与 Kernel 会话已实现，见 [2.1 验收](v3-phase2-1-acceptance.md)。V1 运行时仍保留；Sub-Phase 2.2～2.4 与 Phase 3～5 的逐格式替换、虚拟化与宿主全链路验收仍属规划。**
 >
 > 前置 600 页 DOCX 基线评估与止血细节（`A0`/`A3`/`B1`）见 [docx-large-document-architecture.md](docx-large-document-architecture.md) 与 [docx-performance-ux-audit.md](docx-performance-ux-audit.md)；当前系统总览见 [architecture.md](architecture.md) 与 [editing-protocol.md](editing-protocol.md)。
 
@@ -273,6 +273,16 @@ export interface SyncTransport {
 
 - **自动分块**：按 `<section>` 及固定块容量阈值（如每 ~50 个顶层 `<p>`/`<table>`/对象块切为一个 `WordChunk`，约合 15～30 页；超过阈值的超大跨百页单表格单独占一个 Chunk 并在行级别分段映射），全文档只先加载 `manifest + styles + outline + 首屏 Chunk`。
 - **完整保留已有 Word 高级特性**：中文字体四角色（`ascii`/`hAnsi`/`eastAsia`/`cs`）、`word-punctuation` 标点挤压、`word-contextual-spacing`、`word-character-grid`、表格行级例外 `--word-row-exception-*` 与 `gridBefore`/`gridAfter`、经典批注、现代修订追踪容器、`TOC`/`TOF`/`TOA` 行块域及每对象挂载的 `nativeResidual`，保证通过 [docx-import.ts](../packages/office/src/docx-import.ts) 与 [docx-export.ts](../packages/office/src/docx-export.ts) 无损往返。
+
+#### Sub-Phase 2.1 交付状态（2026-12-03）
+
+- [x] Word v3 分块模型、四通道映射、单块投影、共享语义与 CAS 原生残余。
+- [x] 复用现有完整 DOCX 导入/导出器的双向分块 Codec。
+- [x] 基于 KernelClient 的懒加载、Word 语义命令、永久批注、补偿 Undo/Redo、人机协作与 Worker RPC。
+- [x] 指定门禁、100-chunk 冷开与热路径基准；结果及既有失败见 [Sub-Phase 2.1 验收](v3-phase2-1-acceptance.md)。默认容量为 64 个顶层块；超大表单独成块并记录行区间。
+- [ ] Sub-Phase 2.2：内容 DOM 窗口、离屏测量和行/页虚拟化。
+- [ ] Sub-Phase 2.3：编辑器接线、输入与虚拟边界交互。
+- [ ] Sub-Phase 2.4：满足蓝绿验收后切净旧 Word 运行路径。
 
 ### 4.2 正文内容级 DOM 虚拟化与离屏测量池（`VirtualizedWordCanvas`）
 

@@ -1,9 +1,10 @@
+import { decodeText } from "../document/package.js";
 import { assetDigest } from "../document/assets.js";
 import { DocumentError } from "../errors.js";
 import type { ActorPresence, AssetStreamProvider, ChunkStore, KernelChunkSnapshot, OpEnvelope, SyncTransport } from "../kernel/types.js";
 import { ChunkIdSchema, SuggestionBranchIdSchema } from "./schema.js";
 import type { ChunkManifest, ChunkStyleTokens } from "./schema.js";
-import { decodeChunkManifest, decodeChunkSnapshot, decodeOpLogFrame, decodeSuggestionOverlay, encodeChunkManifest, encodeOpLogFrame, encodeStyleTokens, decodeStyleTokens, encodeThemeCss, decodeThemeCss } from "./codec.js";
+import { decodeChunkManifest, decodeChunkSnapshot, decodeOpLogFrame, decodeSuggestionOverlay, encodeChunkManifest, encodeOpLogFrame, encodeStyleTokens, encodeThemeCss } from "./codec.js";
 import { decodeSyncFrame, encodeSyncFrame } from "./sync-codec.js";
 
 /** Offline/test adapter. Hosts replace this with their authorized durable byte store. */
@@ -15,8 +16,8 @@ export class InMemoryChunkStore implements ChunkStore, AssetStreamProvider {
   private readonly deltas = new Map<string, Uint8Array[]>();
   private readonly overlays = new Map<string, Uint8Array>();
   private readonly assets = new Map<string, { readonly bytes: Uint8Array; readonly mimeType: string }>();
-  private tokens = encodeStyleTokens({ colors: {}, fonts: {}, styles: {}, numbering: {} });
-  private theme = encodeThemeCss("");
+  private tokens = '{"colors":{},"fonts":{},"styles":{},"numbering":{}}';
+  private theme = "";
   constructor(manifest: ChunkManifest | Uint8Array) {
     this.manifestBytes = manifest instanceof Uint8Array ? manifest.slice() : encodeChunkManifest(manifest); this.manifest = decodeChunkManifest(this.manifestBytes);
   }
@@ -24,8 +25,21 @@ export class InMemoryChunkStore implements ChunkStore, AssetStreamProvider {
     if (this.manifestDirty) { const bytes = encodeChunkManifest(this.manifest); this.manifestBytes = bytes; this.manifestDirty = false; }
     return this.manifestBytes.slice();
   }
-  async writeStyles(tokens: ChunkStyleTokens, themeCss: string): Promise<void> { const nextTokens = encodeStyleTokens(tokens), nextTheme = encodeThemeCss(themeCss); this.tokens = nextTokens; this.theme = nextTheme; }
-  async readStyles(): Promise<{ readonly tokens: ChunkStyleTokens; readonly themeCss: string }> { return { tokens: decodeStyleTokens(this.tokens), themeCss: decodeThemeCss(this.theme) }; }
+  async writeManifest(bytes: Uint8Array): Promise<void> {
+    const next = decodeChunkManifest(bytes);
+    if (next.documentId !== this.manifest.documentId || next.kind !== this.manifest.kind) throw new DocumentError("RevisionConflict", "A store cannot change document identity or kind.");
+    const chunkIndex = { ...next.chunkIndex };
+    for (const [id, entry] of Object.entries(this.manifest.chunkIndex)) if (chunkIndex[id]) chunkIndex[id] = { ...chunkIndex[id], ...entry };
+    const versionVector = { ...this.manifest.versionVector }, highWater = this.allocationHighWater([]);
+    for (const [actor, seq] of Object.entries(next.versionVector)) versionVector[actor] = Math.max(versionVector[actor] ?? 0, seq);
+    for (const [actor, seq] of Object.entries(next.allocationHighWater?.actors ?? {})) highWater.actors[actor] = Math.max(highWater.actors[actor] ?? 0, seq);
+    this.manifest = { ...next, chunkIndex, assetIndex: { ...next.assetIndex, ...this.manifest.assetIndex }, allocationHighWater: { actors: highWater.actors, clock: Math.max(highWater.clock, next.allocationHighWater?.clock ?? 0) }, versionVector };
+    this.manifestDirty = true;
+  }
+  async writeStyles(tokens: ChunkStyleTokens, themeCss: string): Promise<void> { const nextTokens = encodeStyleTokens(tokens), nextTheme = encodeThemeCss(themeCss); this.tokens = decodeText(nextTokens); this.theme = decodeText(nextTheme); }
+  // Only writeStyles accepts untrusted data. Reads copy its already validated
+  // canonical JSON without repeating recursive schemas or CSS parsing.
+  async readStyles(): Promise<{ readonly tokens: ChunkStyleTokens; readonly themeCss: string }> { return { tokens: JSON.parse(this.tokens) as ChunkStyleTokens, themeCss: this.theme }; }
   async readChunk(chunkId: string): Promise<{ snapshot?: Uint8Array; opLog?: Uint8Array }> {
     this.chunk(chunkId); const snapshot = this.snapshots.get(chunkId), frames = this.deltas.get(chunkId);
     let opLog: Uint8Array | undefined;
@@ -85,7 +99,13 @@ export class InMemoryChunkStore implements ChunkStore, AssetStreamProvider {
 /** Lazy open: only manifest and explicitly requested chunks are read. No media prefetch. */
 export async function readChunkPackage(store: ChunkStore, chunkIds: readonly string[] = []): Promise<{ readonly manifest: ChunkManifest; readonly chunks: readonly KernelChunkSnapshot[] }> {
   const manifest = decodeChunkManifest(await store.readManifest()), chunks: KernelChunkSnapshot[] = [];
-  for (const chunkId of chunkIds) {
+  for (const chunkId of chunkIds) chunks.push(await readIndexedChunk(store, manifest, chunkId));
+  return { manifest, chunks };
+}
+
+/** Reuse an already validated manifest while streaming chunks, without reparsing
+ * its full index per chunk. The host store still authorizes each read. */
+export async function readIndexedChunk(store: Pick<ChunkStore, "readChunk">, manifest: Pick<ChunkManifest, "chunkIndex">, chunkId: string): Promise<KernelChunkSnapshot> {
     if (!Object.prototype.hasOwnProperty.call(manifest.chunkIndex, chunkId)) throw new DocumentError("InvalidOperation", "Requested chunk is not indexed.");
     const bytes = await store.readChunk(chunkId), snapshot = bytes.snapshot === undefined ? { formatVersion: 2 as const, chunkId, operations: [], versionVector: {} } : decodeChunkSnapshot(bytes.snapshot);
     if (snapshot.chunkId !== chunkId) throw new DocumentError("InvalidDocument", "Loaded snapshot identity mismatch.");
@@ -96,9 +116,8 @@ export async function readChunkPackage(store: ChunkStore, chunkIds: readonly str
     for (const op of [...snapshot.operations, ...operations]) interval(op.opId.actor, op.opId.seq, op.payload.kind === "text-insert" ? op.payload.text.length : 1);
     for (const span of snapshot.textCheckpoint?.seen ?? []) interval(span.start.actor, span.start.seq, span.length);
     for (const [actor, ranges] of intervals) { let confirmed = versionVector[actor] ?? 0; for (const [from, to] of ranges.sort(([a], [b]) => a - b)) { if (from > confirmed + 1) break; confirmed = Math.max(confirmed, to); } if (confirmed > 0) versionVector[actor] = confirmed; }
-    chunks.push({ ...snapshot, operations: [...snapshot.operations, ...operations], versionVector });
-  }
-  return { manifest, chunks };
+    return { ...snapshot, operations: [...snapshot.operations, ...operations], versionVector };
+
 }
 
 interface Endpoint { documentId?: string; readonly frames: Set<(frame: Uint8Array) => void>; readonly presences: Set<(presence: ActorPresence) => void> }

@@ -316,7 +316,7 @@ export function trackWordText(
         date,
       });
 }
-function nativeReview(
+export function nativeReview(
   word: WordMetadata,
   revision: WordRevision,
   decision: "accept" | "reject",
