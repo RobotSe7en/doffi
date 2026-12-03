@@ -3,7 +3,7 @@ import { DocumentErrorCodeSchema } from "../contracts/events.js";
 import type { KernelEngine, KernelCodecKind } from "../kernel/types.js";
 import { createKernelEngine } from "./kernel-engine-ts.js";
 import type { KernelEngineOptions } from "./kernel-engine-ts.js";
-import { DOFFI_KERNEL_PROTOCOL, checkKernelMessage, kernelTransportConfig, prepareKernelMessage, parseKernelResponse } from "./protocol.js";
+import { DOFFI_KERNEL_PROTOCOL, consumeKernelInputBudget, markKernelInputBudget, checkKernelMessage, kernelTransportConfig, prepareKernelMessage, parseKernelResponse } from "./protocol.js";
 import type { KernelExecution, KernelMessageEndpoint, KernelMethod, KernelRpcMethod, KernelTransportOptions } from "./protocol.js";
 
 const runtime = globalThis as unknown as {
@@ -48,7 +48,11 @@ export function createKernelClient(options: KernelClientOptions = {}): KernelCli
           if (finished) return;
           try {
             const callable = engine[method] as (...args: readonly unknown[]) => Promise<unknown>;
-            const value = await callable.call(engine, ...args);
+            if (method === "applyLocalOps" && engine.codecKind === "ts-pure") markKernelInputBudget(args[0]);
+            let work: Promise<unknown>;
+            try { work = callable.call(engine, ...args); }
+            finally { if (method === "applyLocalOps") consumeKernelInputBudget(args[0]); }
+            const value = await work;
             if (!finished) { checkKernelMessage(value, config); finished = true; cleanup(); resolve(value); }
           } catch (error) { if (!finished) { finished = true; cleanup(); reject(error); } }
         });

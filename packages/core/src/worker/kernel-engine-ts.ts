@@ -4,8 +4,8 @@ import { createDocumentKernel } from "../kernel/document-kernel.js";
 import type { ChunkProjectionSnapshot, KernelActorOptions, KernelCodecKind, KernelCompactionOptions, KernelEngine, KernelApplyResult, OpEnvelope, SemanticSliceQuery, SuggestionBranchCommand, ViewportProjectionRequest } from "../kernel/types.js";
 import { decodeChunkManifest, decodeChunkSnapshot, encodeChunkSnapshot, encodeKernelValue, validateKernelValue } from "../chunk-package/codec.js";
 import { decodeSyncFrame } from "../chunk-package/sync-codec.js";
-import { OpEnvelopeSchema, SuggestionBranchIdSchema, VersionVectorSchema, ItemRangeAnchorSchema } from "../chunk-package/schema.js";
-import { plain } from "./protocol.js";
+import { SuggestionBranchIdSchema, VersionVectorSchema, ItemRangeAnchorSchema } from "../chunk-package/schema.js";
+import { plain, consumeKernelInputBudget, checkKernelMessage, kernelTransportConfig } from "./protocol.js";
 
 export interface KernelEngineOptions extends KernelActorOptions { readonly codecKind?: KernelCodecKind; readonly wasmFactory?: () => KernelEngine }
 const suggestionCommand = z.union([
@@ -43,7 +43,7 @@ class TypeScriptKernelEngine implements KernelEngine {
   async loadChunk(chunkId: string, bytes: Uint8Array): Promise<ChunkProjectionSnapshot> {
     this.ready(); const snapshot = decodeChunkSnapshot(bytes);
     if (snapshot.chunkId !== chunkId || this.summary && !this.summary.chunkIds.includes(chunkId)) throw new DocumentError("InvalidDocument", "Chunk does not match the requested package entry.");
-    this.kernel.loadChunk(snapshot); this.loaded.add(chunkId); return this.kernel.projectChunk(chunkId);
+    this.kernel.loadDecodedChunk(snapshot); this.loaded.add(chunkId); return this.kernel.projectChunk(chunkId);
   }
   async readOutline(): ReturnType<KernelEngine["readOutline"]> { this.ready(); return this.summary?.outline ?? []; }
   private query(query: SemanticSliceQuery): readonly ChunkProjectionSnapshot[] {
@@ -52,10 +52,10 @@ class TypeScriptKernelEngine implements KernelEngine {
     return query.chunkIds.map(id => this.kernel.projectChunk(id, query.branchId));
   }
   async querySemanticSlice(query: SemanticSliceQuery): ReturnType<KernelEngine["querySemanticSlice"]> { this.ready(); return { chunks: this.query(query) }; }
-  async applyLocalOps(ops: readonly OpEnvelope[]): Promise<KernelApplyResult> { this.ready(); validateKernelValue(ops); const parsed = OpEnvelopeSchema.array().parse(ops); return this.kernel.applyLocalOps(parsed); }
+  async applyLocalOps(ops: readonly OpEnvelope[]): Promise<KernelApplyResult> { this.ready(); if (!consumeKernelInputBudget(ops)) checkKernelMessage(ops, kernelTransportConfig()); return this.kernel.applyLocalOps(ops); }
   async applyRemoteFrame(bytes: Uint8Array): ReturnType<KernelEngine["applyRemoteFrame"]> {
     this.ready(); const frame = decodeSyncFrame(bytes);
-    if (frame.kind === "opBatch") return this.kernel.applyRemoteOps(frame.operations);
+    if (frame.kind === "opBatch") return this.kernel.applyDecodedRemoteOps(frame.operations);
     const empty = { applied: 0, changedChunkIds: [], versionVector: this.kernel.versionVector(), operations: [] };
     if (frame.kind === "presence") return { ...empty, presence: frame.presence };
     if (frame.kind === "chunkRequest") return { ...empty, requestedChunkIds: frame.chunkIds };

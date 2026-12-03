@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { createDocumentKernel } from "../src/kernel/document-kernel.js";
+import { KernelPeritext } from "../src/kernel/peritext.js";
 import { itemKey } from "../src/kernel/fugue-text.js";
 import { itemAnchorToUtf16Range, utf16RangeToItemAnchor } from "../src/kernel/anchors.js";
-import { encodeChunkSnapshot } from "../src/chunk-package/codec.js";
+import { encodeChunkSnapshot, decodeChunkSnapshot } from "../src/chunk-package/codec.js";
 import type { OpEnvelope } from "../src/kernel/types.js";
 
 function random(seed: number): () => number { let x = seed; return () => { x ^= x << 13; x ^= x >>> 17; x ^= x << 5; return (x >>> 0) / 4294967296; }; }
@@ -134,4 +135,41 @@ describe("first-party run-compressed FugueMax kernel", () => {
     expect(replica.projectChunk("c").text).toBe("x".repeat(10_000)); expect(replica.versionVector().w).toBe(10_000);
     expect(itemKey(replica.text("c").itemAt(9999))).toBe(itemKey(ops[9999]!.opId));
   });
+  it("keeps 5,000 random middle edits plus 200 Peritext marks below 250ms", () => {
+    const k = createDocumentKernel({ actorId: "middle" }), rand = random(0x15f00d), marks = new KernelPeritext(); k.insertText("c", 0, "seed".repeat(1024));
+    let expected = "seed".repeat(1024); const started = performance.now();
+    for (let step = 0; step < 5000; step++) {
+      const block = k.text("c"), at = 1 + Math.floor(rand() * (block.length - 2));
+      if (step % 2) { k.deleteText("c", at, at + 1); expected = expected.slice(0, at) + expected.slice(at + 1); } else { k.insertText("c", at, "字"); expected = expected.slice(0, at) + "字" + expected.slice(at); }
+      if (step % 25 === 0) {
+        const text = k.text("c"), from = Math.floor(rand() * (text.length - 16)), op = k.createLocalOp("c", { kind: "mark", start: text.itemAt(from), end: text.itemAt(from + 15), key: step % 50 ? "bold" : "eastAsia", value: step % 50 ? true : "宋体", expand: "both" });
+        k.applyLocalOps([op]); marks.apply(op); marks.project(text);
+      }
+    }
+    const elapsed = performance.now() - started;
+    console.info(`kernel middle edits=5000 marks=200 seed=0x15f00d elapsedMs=${elapsed.toFixed(2)} runs=${k.text("c").runCount}`);
+    expect(elapsed).toBeLessThan(250); expect(k.projectChunk("c").text).toBe(expected);
+    expect(marks.project(k.text("c"))).toEqual(k.projectChunk("c").marks);
+    expect(marks.project(k.text("c"))).toBe(marks.project(k.text("c"))); expect(marks.segments(k.text("c"))).toBe(marks.segments(k.text("c")));
+  });
+
+  it("erases 50KiB confirmed ordinary text while retaining Agent inverses and offline origins", () => {
+    const k = createDocumentKernel({ actorId: "human", allowDirectCommit: true }), agent = createDocumentKernel({ actorId: "agent", actorKind: "agent", allowDirectCommit: true });
+    const token = "PHASE15-ERASE-ME-0123456789-", secret = token.repeat(Math.ceil(50 * 1024 / token.length)).slice(0, 50 * 1024), body = secret + "keepAGENT-UNDO";
+    const base = k.insertText("c", 0, body); agent.applyRemoteOps([base]);
+    const agentDeletion = agent.deleteText("c", secret.length + 4, body.length, { branchId: "main", agentRunId: "delete-run" }); k.applyRemoteOps([agentDeletion]);
+    const ordinaryDeletion = k.deleteText("c", 0, secret.length), before = encodeChunkSnapshot(k.exportChunk("c")); expect(new TextDecoder().decode(before)).toContain(token);
+    k.compact({ confirmedVector: {} }); expect(new TextDecoder().decode(encodeChunkSnapshot(k.exportChunk("c")))).toContain(token);
+    k.compact({ confirmedVector: k.versionVector() });
+    const bytes = encodeChunkSnapshot(k.exportChunk("c")), snapshot = decodeChunkSnapshot(bytes), clone = createDocumentKernel({ actorId: "clone", allowDirectCommit: true });
+    expect(new TextDecoder().decode(bytes)).not.toContain(token); expect(JSON.stringify(snapshot)).not.toContain(token);
+    expect(bytes.length).toBeLessThan(before.length / 10); expect(snapshot.textCheckpoint!.runs.some(run => run.text === "" && run.length === secret.length)).toBe(true);
+    clone.loadChunk(snapshot);
+    const offline = createDocumentKernel({ actorId: "offline" }); offline.applyRemoteOps([base]); const insertion = offline.insertText("c", 127, "并发");
+    k.applyRemoteOps([insertion]); clone.applyRemoteOps([insertion]); expect(k.projectChunk("c").text).toBe("并发keep"); expect(clone.projectChunk("c").text).toBe("并发keep");
+    const inverse = clone.revertAgentRun("delete-run"); k.applyRemoteOps(inverse.operations); expect(k.projectChunk("c").text).toBe("并发keepAGENT-UNDO"); expect(clone.projectChunk("c").text).toBe("并发keepAGENT-UNDO");
+    expect(k.text("c").has(base.opId)).toBe(true); expect(ordinaryDeletion.payload.kind).toBe("text-delete");
+    console.info(`kernel erasedBytes=51200 snapshotBefore=${before.length} snapshotAfter=${bytes.length}`);
+  });
+
 });

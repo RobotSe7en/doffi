@@ -39,8 +39,8 @@ export const KernelChunkSnapshotSchema: z.ZodType<KernelChunkSnapshot> = z.stric
   formatVersion: z.literal(2), chunkId: ChunkIdSchema, operations: z.array(OpEnvelopeSchema).max(1_000_000), versionVector: VersionVectorSchema,
   textCheckpoint: z.strictObject({
     clock: natural.optional(),
-    runs: z.array(z.strictObject({ start: ItemIdSchema, text: z.string(), parent: ItemIdSchema.nullable(), side: z.enum(["left", "right"]),
-      rightOrigin: ItemIdSchema.nullable(), leftOrigin: ItemIdSchema.nullable(), deletions: z.array(ItemIdSchema), compacted: z.boolean().optional() })),
+    runs: z.array(z.strictObject({ start: ItemIdSchema, text: z.string(), length: positive.optional(), parent: ItemIdSchema.nullable(), side: z.enum(["left", "right"]),
+      rightOrigin: ItemIdSchema.nullable(), leftOrigin: ItemIdSchema.nullable(), deletions: z.array(ItemIdSchema), compacted: z.boolean().optional() }).refine(run => (run.length === undefined || run.length - 1 <= Number.MAX_SAFE_INTEGER - run.start.seq) && (run.text.length > 0 ? run.length === undefined || run.length === run.text.length : run.length !== undefined && run.deletions.length > 0 && run.compacted === true), "A retired run needs an explicit deleted identity length.")),
     restoredDeletions: z.array(ItemIdSchema), seen: z.array(span),
     restoredRanges: z.array(z.strictObject({ deletion: ItemIdSchema, spans: z.array(span) })).optional(),
   }).optional(),

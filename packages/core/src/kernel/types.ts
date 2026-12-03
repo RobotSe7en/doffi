@@ -65,7 +65,8 @@ export interface KernelOutlineEntry { readonly nodeId: string; readonly chunkId:
 export type DocumentOutline = readonly KernelOutlineEntry[];
 /** Compact causal run state. Identity skeletons survive GC so late references remain valid. */
 export interface KernelTextCheckpointRun {
-  readonly start: ItemId; readonly text: string;
+  /** Erased confirmed tombstones have empty text and an explicit logical length. */
+  readonly start: ItemId; readonly text: string; readonly length?: number;
   readonly parent: ItemId | null; readonly side: "left" | "right";
   readonly rightOrigin: ItemId | null; readonly leftOrigin: ItemId | null;
   readonly deletions: readonly ItemId[]; readonly compacted?: boolean;
@@ -84,7 +85,7 @@ export interface KernelChunkSnapshot {
   readonly operations: readonly OpEnvelope[]; readonly versionVector: VersionVector;
   readonly textCheckpoint?: KernelTextCheckpoint;
 }
-export interface KernelTextRun { readonly start: ItemId; readonly text: string; readonly deleted: boolean }
+export interface KernelTextRun { readonly start: ItemId; readonly text: string; readonly deleted: boolean; readonly length?: number }
 export interface KernelTreeNode { readonly nodeId: string; readonly parentId: string | null; readonly position: string; readonly nodeKind: string; readonly deleted: boolean }
 export interface KernelMarkProjection { readonly from: number; readonly to: number; readonly key: KernelMarkKey; readonly value: KernelValue }
 export interface SuggestionHunk {

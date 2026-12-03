@@ -76,7 +76,7 @@ export class InMemoryChunkStore implements ChunkStore, AssetStreamProvider {
     if (snapshot) {
       for (const [actor, seq] of Object.entries(snapshot.versionVector)) add(actor, seq);
       for (const span of snapshot.textCheckpoint?.seen ?? []) add(span.start.actor, span.start.seq + span.length - 1);
-      for (const run of snapshot.textCheckpoint?.runs ?? []) add(run.start.actor, run.start.seq + run.text.length - 1);
+      for (const run of snapshot.textCheckpoint?.runs ?? []) add(run.start.actor, run.start.seq + (run.length ?? run.text.length) - 1);
       clock = Math.max(clock, snapshot.textCheckpoint?.clock ?? 0);
     }
     return { actors, clock };

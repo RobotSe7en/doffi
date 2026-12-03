@@ -16,7 +16,7 @@ export function protectedKernelItems(anchors: readonly ItemRangeAnchor[], operat
   }
   for (const op of operations) {
     const p = op.payload;
-    if (p.kind === "text-insert") { if (p.left) add(p.left); if (p.right) add(p.right); }
+    if (p.kind === "text-insert") { if (op.actorKind === "agent" && op.agentRunId) result.addSpan({ start: op.opId, length: p.text.length }); if (p.left) add(p.left); if (p.right) add(p.right); }
     else if (p.kind === "text-delete" || p.kind === "text-restore") for (const span of p.spans) result.addSpan(span);
     else if (p.kind === "mark") { add(p.start); add(p.end); }
   }

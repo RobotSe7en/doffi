@@ -1,7 +1,7 @@
 import { DocumentError } from "../errors.js";
 import type { KernelEngine } from "../kernel/types.js";
 import { createKernelEngine } from "./kernel-engine-ts.js";
-import { DOFFI_KERNEL_PROTOCOL, invalidKernelMessage, kernelTransportConfig, prepareKernelMessage, parseKernelRequest, plain } from "./protocol.js";
+import { DOFFI_KERNEL_PROTOCOL, consumeKernelInputBudget, markKernelInputBudget, invalidKernelMessage, kernelTransportConfig, prepareKernelMessage, parseKernelRequest, plain } from "./protocol.js";
 import type { KernelMessageEndpoint, KernelRpcRequest, KernelTransportOptions } from "./protocol.js";
 
 export interface KernelWorkerServer { readonly disposed: boolean; dispose(): void }
@@ -30,7 +30,9 @@ export function createKernelWorkerServer(endpoint: KernelMessageEndpoint, suppli
     if (binaryAt >= 0 && !(request.args[binaryAt] instanceof Uint8Array)) invalidKernelMessage("Kernel binary method requires Uint8Array.");
     if ((request.method === "loadChunk" || request.method === "exportChunkSnapshot" || request.method === "revertAgentRun") && typeof request.args[0] !== "string") invalidKernelMessage("Kernel identity must be a string.");
     const callable = engine[request.method] as (...args: readonly unknown[]) => Promise<unknown>;
-    return callable.call(engine, ...request.args);
+    if (request.method === "applyLocalOps" && engine.codecKind === "ts-pure") markKernelInputBudget(request.args[0]);
+    try { return callable.call(engine, ...request.args); }
+    finally { if (request.method === "applyLocalOps") consumeKernelInputBudget(request.args[0]); }
   }
   const onMessage = (event: { readonly data: unknown }): void => {
     if (disposed) return;

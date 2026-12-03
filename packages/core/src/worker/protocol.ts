@@ -59,6 +59,11 @@ export function checkKernelMessage(value: unknown, config: KernelTransportConfig
     }
   }
 }
+// One-use ownership tag: only the immediate receiving boundary may transfer its
+// completed budget check. It is consumed before any engine work or async yield.
+const checkedInputs = new WeakSet<object>();
+export function markKernelInputBudget(value: unknown): void { if (value && typeof value === "object") checkedInputs.add(value); }
+export function consumeKernelInputBudget(value: unknown): boolean { return !!value && typeof value === "object" && checkedInputs.delete(value); }
 export function parseKernelRequest(value: unknown, config: KernelTransportConfig): KernelRpcRequest | KernelRpcCancel {
   checkKernelMessage(value, config);
   if (!plain(value) || value.protocol !== DOFFI_KERNEL_PROTOCOL || !Number.isSafeInteger(value.requestId) || (value.requestId as number) < 1) invalidKernelMessage("Invalid kernel request identity.");
@@ -86,8 +91,10 @@ export function kernelTransferables(value: unknown): ArrayBuffer[] {
  * preventing detached unrelated bytes from crossing the host boundary. */
 export function prepareKernelMessage(value: unknown, config: KernelTransportConfig): { readonly message: unknown; readonly transferables: ArrayBuffer[] } {
   checkKernelMessage(value, config);
+  const transferables = new Set<ArrayBuffer>();
   function normalize(item: unknown): unknown {
-    if (item instanceof Uint8Array) return item.byteOffset === 0 && item.byteLength === item.buffer.byteLength ? item : new Uint8Array(item);
+    if (item instanceof Uint8Array) { const owned = item.byteOffset === 0 && item.byteLength === item.buffer.byteLength ? item : new Uint8Array(item); transferables.add(owned.buffer as ArrayBuffer); return owned; }
+    if (item instanceof ArrayBuffer) { transferables.add(item); return item; }
     if (!item || typeof item !== "object" || item instanceof ArrayBuffer) return item;
     let result = item;
     for (const key of Object.keys(item)) {
@@ -99,5 +106,5 @@ export function prepareKernelMessage(value: unknown, config: KernelTransportConf
     return result;
   }
   const message = normalize(value);
-  return { message, transferables: kernelTransferables(message) };
+  return { message, transferables: [...transferables] };
 }

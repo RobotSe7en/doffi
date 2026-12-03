@@ -1,3 +1,4 @@
+import { OpEnvelopeSchema } from "../src/chunk-package/schema.js";
 import { describe, expect, it, vi } from "vitest";
 import { createDocumentKernel } from "../src/kernel/document-kernel.js";
 import { utf16RangeToItemAnchor, itemAnchorToUtf16Range } from "../src/kernel/anchors.js";
@@ -8,6 +9,20 @@ import type { KernelChunkSnapshot, OpEnvelope } from "../src/kernel/types.js";
 function local(kernel: ReturnType<typeof createDocumentKernel>, payload: OpEnvelope["payload"], chunkId = "c"): OpEnvelope { const op = kernel.createLocalOp(chunkId, payload); kernel.applyLocalOps([op]); return op; }
 
 describe("concurrent suggestions, exact compensation and compaction", () => {
+  it("parses external envelopes once and skips schema walks for minted local operations", () => {
+    const parse = vi.spyOn(OpEnvelopeSchema, "parse"), k = createDocumentKernel({ actorId: "h" });
+    try {
+      const minted = k.insertText("c", 0, "typed"); expect(parse).not.toHaveBeenCalled();
+      const external = { ...minted, opId: { actor: "outside", seq: 1 } }; k.applyRemoteOps([external]); expect(parse).toHaveBeenCalledTimes(1);
+      const receipt = k.applyLocalOps([{ ...minted, opId: { actor: "h", seq: 6 }, payload: { kind: "text-insert", left: null, right: null, text: "external" } }]); expect(receipt.applied).toBe(1); expect(parse).toHaveBeenCalledTimes(2);
+    } finally { parse.mockRestore(); }
+  });
+  it("limits generated mark context to the target chunk's observed identities", () => {
+    const k = createDocumentKernel({ actorId: "h" });
+    const target = k.insertText("target", 0, "abc"); for (let index = 0; index < 200; index++) k.insertText(`other${index}`, 0, "unrelated");
+    const mark = k.createLocalOp("target", { kind: "mark", start: target.opId, end: { actor: "h", seq: 3 }, key: "bold", value: true, expand: "both" });
+    expect(mark.payload.kind === "mark" && mark.payload.context).toEqual([{ start: target.opId, length: 3 }]);
+  });
   it("requires a Boolean host authorization even for JavaScript callers", () => {
     expect(() => createDocumentKernel({ actorId: "agent", actorKind: "agent", allowDirectCommit: "false" as unknown as boolean })).toThrow(/Boolean/);
   });
@@ -113,7 +128,8 @@ describe("concurrent suggestions, exact compensation and compaction", () => {
     const k = createDocumentKernel({ actorId: "a" }); for (let i = 0; i < 1000; i++) k.insertText("c", i, "x");
     const anchor = utf16RangeToItemAnchor({ chunkId: "c", text: k.text("c") }, 400, 410), deletion = k.deleteText("c", 400, 410), before = encodeChunkSnapshot(k.exportChunk("c")).length;
     const pinned = k.compact({ confirmedVector: k.versionVector(), activeAnchors: [anchor] }); expect(pinned.tombstonesRemoved).toBe(0);
-    const retired = k.compact({ confirmedVector: k.versionVector() }); expect(retired.tombstonesRemoved).toBeGreaterThan(0);
+    k.insertText("expired", 0, "retire"); k.deleteText("expired", 0, 6);
+    const retired = k.compact({ confirmedVector: k.versionVector(), activeAnchors: [anchor] }); expect(retired.tombstonesRemoved).toBeGreaterThan(0);
     const compacted = k.exportChunk("c"); expect(encodeChunkSnapshot(compacted).length).toBeLessThan(before / 10); expect(compacted.operations).toHaveLength(0);
     const clone = createDocumentKernel({ actorId: "b" }); clone.loadChunk(compacted); expect(itemAnchorToUtf16Range({ chunkId: "c", text: clone.text("c") }, anchor).status).toBe("needs_reanchor");
     const restore = clone.createLocalOp("c", { kind: "text-restore", spans: deletion.payload.kind === "text-delete" ? deletion.payload.spans : [], deletion: deletion.opId }); clone.applyLocalOps([restore]); k.applyRemoteOps([restore]); expect(k.projectChunk("c")).toEqual(clone.projectChunk("c")); expect(itemAnchorToUtf16Range({ chunkId: "c", text: clone.text("c") }, anchor)).toEqual({ status: "ok", from: 400, to: 410 });
@@ -143,9 +159,11 @@ describe("concurrent suggestions, exact compensation and compaction", () => {
     const one = createDocumentKernel({ actorId: "x/y", actorKind: "agent" }), two = createDocumentKernel({ actorId: "x%2Fy", actorKind: "agent" }); expect(one.insertText("c", 0, "X").branchId).toBe("sug:x%2Fy"); expect(two.insertText("c", 0, "X").branchId).toBe("sug:x%252Fy");
   });
 
-  it("returns isolated projection and receipt values without freezing the operation path", () => {
+  it("isolates mutable projections while returning the SDK-owned readonly local envelope", () => {
     const kernel = createDocumentKernel({ actorId: "h" }), op = kernel.createLocalOp("c", { kind: "map-set", nodeId: "p", key: "data", value: { nested: [1] } }), receipt = kernel.applyLocalOps([op]);
     const projection = kernel.projectChunk("c"); (projection.properties.p!.data as { nested: number[] }).nested[0] = 99;
-    (receipt.operations[0]!.payload as unknown as { value: { nested: number[] } }).value.nested[0] = 88; expect(kernel.projectChunk("c").properties.p!.data).toEqual({ nested: [1] });
+    expect(receipt.operations[0]).toBe(op);
+    const external: OpEnvelope = { ...op, opId: { actor: "remote", seq: 1 }, clock: 2, payload: { kind: "map-set", nodeId: "p", key: "data", value: { nested: [1] } } }; kernel.applyRemoteOps([external]);
+    (external.payload as unknown as { value: { nested: number[] } }).value.nested[0] = 88; expect(kernel.projectChunk("c").properties.p!.data).toEqual({ nested: [1] });
   });
 });

@@ -8,6 +8,7 @@ const css = require("css-tree");
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
 const bannedGlobals = new Set(["SharedArrayBuffer", "Atomics", "VideoDecoder", "VideoEncoder", "ImageDecoder"]);
 const bannedStatic = new Set(["crypto.subtle", "navigator.gpu", "Object.groupBy", "Map.groupBy", "Promise.withResolvers"]);
+const arrayMethods = new Set(["toSorted", "toSpliced", "toReversed"]);
 const setMethods = new Set(["union", "intersection", "difference", "symmetricDifference"]);
 /** @param {string} source @param {string} [file] @returns {string[]} */
 export function checkCssCompatibility(source, file = "inline.css") {
@@ -47,11 +48,12 @@ function chain(node) {
 /** AST checks ignore comments and string mentions, and include bracket access. */
 export function checkJavaScriptCompatibility(source, file = "inline.ts") {
   const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, file.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
-  const violations = [], aliases = new Map(), sets = new Set();
+  const violations = [], aliases = new Map(), sets = new Set(), ownObjects = new Set();
   const report = (node, rule) => { const at = tree.getLineAndCharacterOfPosition(node.getStart(tree)); violations.push(`${file}:${at.line + 1}:${at.character + 1}: ${rule}`); };
   function resolved(node) { const name = chain(node); if (!name) return undefined; const [base, ...rest] = name.split("."); return [aliases.get(base) ?? base, ...rest].join(".").replace(/^(?:globalThis|window|self)\./, ""); }
   function collect(node) {
     if (ts.isVariableDeclaration(node) && node.initializer) {
+      if (ts.isIdentifier(node.name) && ts.isObjectLiteralExpression(node.initializer)) ownObjects.add(node.name.text);
       if (ts.isIdentifier(node.name)) { const alias = resolved(node.initializer); if (alias) aliases.set(node.name.text, alias); if (ts.isNewExpression(node.initializer) && resolved(node.initializer.expression) === "Set") sets.add(node.name.text); }
       if (ts.isObjectBindingPattern(node.name)) {
         const base = resolved(node.initializer);
@@ -69,6 +71,11 @@ export function checkJavaScriptCompatibility(source, file = "inline.ts") {
       if (bannedStatic.has(name) || name && /(?:^|\.)(?:crypto\.subtle|navigator\.gpu)$/.test(name)) report(node, `${name} is forbidden`);
       if (name && bannedGlobals.has(name)) report(node, `${name} is forbidden`);
       const key = ts.isPropertyAccessExpression(node) ? node.name.text : ts.isElementAccessExpression(node) && node.argumentExpression ? propertyName(node.argumentExpression) : undefined;
+      if (name && /^Array\.prototype\.(?:toSorted|toSpliced|toReversed)$/.test(name)) report(node, `${name} is forbidden`);
+      if (key && arrayMethods.has(key)) {
+        const receiver = node.expression;
+        if (!ts.isObjectLiteralExpression(receiver) && !(ts.isIdentifier(receiver) && ownObjects.has(receiver.text))) report(node, `Array.prototype.${key} is forbidden`);
+      }
       if (key && setMethods.has(key)) {
         const receiver = node.expression;
         if (resolved(receiver) === "Set.prototype" || ts.isIdentifier(receiver) && sets.has(receiver.text) || ts.isNewExpression(receiver) && resolved(receiver.expression) === "Set") report(node, `Set.prototype.${key} is forbidden`);
