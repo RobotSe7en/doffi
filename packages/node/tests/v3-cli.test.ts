@@ -1,0 +1,36 @@
+import { describe, expect, it } from "vitest";
+import { execFileSync } from "node:child_process";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { detectOfficeKind } from "../src/v3/codec.js";
+const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url)), native = fileURLToPath(new URL("../../../examples/docx/08-comments-revisions.docx", import.meta.url));
+const run = (args: string[], input?: Uint8Array): Buffer => execFileSync(process.execPath, [cli, ...args], { ...(input ? { input } : {}), maxBuffer: 64 * 1024 * 1024 });
+describe("Node v3 bounded one-shot CLI", () => {
+    it("preserves legacy help and adds six explicit commands", () => {
+        const help = run(["--help"]).toString();
+        for (const name of ["outline", "chunk", "import", "export", "compact", "render"])
+            expect(help).toContain(name);
+        expect(help).toContain("V1 JSON request");
+    });
+    it("runs import/outline/chunk/export/compact through explicit paths", async () => {
+        const dir = await mkdtemp(join(tmpdir(), "doffi-node-v3-"));
+        try {
+            const pkg = join(dir, "package.json"), docx = join(dir, "output.docx"), compacted = join(dir, "compacted.json");
+            run(["import", "--input", native, "--output", pkg, "--document-id", "cli"]);
+            const outline = JSON.parse(run(["outline", "--input", pkg]).toString());
+            expect(outline.documentId).toBe("cli");
+            const chunk = JSON.parse(run(["chunk", "--input", pkg, "--selector", JSON.stringify({ chunkIds: [outline.chunks[0].chunkId] })]).toString());
+            expect(chunk.chunks).toHaveLength(1);
+            run(["export", "--input", pkg, "--output", docx]);
+            expect(detectOfficeKind(new Uint8Array(await readFile(docx)))).toBe("docx");
+            run(["compact", "--input", pkg, "--vector", JSON.stringify(outline.versionVector), "--output", compacted]);
+            expect(JSON.parse((await readFile(compacted)).toString()).format).toBe("doffi-chunked-envelope");
+        }
+        finally {
+            await rm(dir, { recursive: true, force: true });
+        }
+    });
+    it("accepts raw native stdin and returns only bounded envelope JSON on stdout", async () => { const raw = await readFile(native), out = run(["import", "--document-id", "stdio"], raw); expect(JSON.parse(out.toString()).format).toBe("doffi-chunked-envelope"); expect(() => run(["import", "--max-bytes", "1"], raw)).toThrow(); });
+});

@@ -1,0 +1,56 @@
+import { describe, expect, it, vi } from "vitest";
+import { ColumnarWorkbookStore, decodeWorkbookTile, createDocumentKernel, encodeChunkSnapshot, decodeChunkSnapshot, encodeOpLogFrame, decodeOpLogFrame, decodeChunkManifest, createWorkbookKernelSession, readWorkbookV3Styles, DocumentError } from "@doffi/core";
+import * as digest from "../../core/dist/document/assets.js";
+import { mergeOpLogs, compactChunkSnapshot } from "../src/v3/compaction.js";
+import { buildOpsFromAgentPatch, readSemanticChunk, readDocumentOutline } from "../src/v3/agent-bridge.js";
+import { nativeStore, appendOps } from "./v3-fixtures.js";
+describe("Node v3 pure merge and confirmed compaction", () => {
+    it("merges disordered duplicate text/tree envelopes deterministically", () => { const author = createDocumentKernel({ actorId: "a" }), empty = encodeChunkSnapshot({ formatVersion: 2, chunkId: "c", operations: [], versionVector: {} }), a = author.createLocalOp("c", { kind: "text-insert", left: null, right: null, text: "abc" }); author.applyLocalOps([a]); const b = author.createLocalOp("c", { kind: "text-delete", spans: [{ start: { actor: "a", seq: 2 }, length: 1 }] }), node = author.createLocalOp("c", { kind: "tree-create", nodeId: "p", parentId: null, position: "0", nodeKind: "paragraph" }), frames = [encodeOpLogFrame([b, node]), encodeOpLogFrame([a]), encodeOpLogFrame([a, b])], first = mergeOpLogs(empty, frames), second = mergeOpLogs(empty, [frames[2]!, frames[1]!, frames[0]!]); const k1 = createDocumentKernel({ actorId: "read" }), k2 = createDocumentKernel({ actorId: "read" }); k1.loadChunk(decodeChunkSnapshot(first.snapshotBytes)); k2.loadChunk(decodeChunkSnapshot(second.snapshotBytes)); expect(k1.projectChunk("c")).toEqual(k2.projectChunk("c")); expect(k1.projectChunk("c").text).toBe("ac"); expect(first.versionVector).toEqual(second.versionVector); });
+    it("preserves gaps and rejects operation-identity conflicts", () => { const empty = encodeChunkSnapshot({ formatVersion: 2, chunkId: "c", operations: [], versionVector: {} }), op = { opId: { actor: "a", seq: 2 }, clock: 1, chunkId: "c", branchId: "main" as const, actorKind: "human" as const, payload: { kind: "map-set" as const, nodeId: "n", key: "x", value: 1 } }; expect(mergeOpLogs(empty, [encodeOpLogFrame([op])]).versionVector.a ?? 0).toBe(0); expect(() => mergeOpLogs(empty, [encodeOpLogFrame([op, { ...op, payload: { ...op.payload, value: 2 } }])])).toThrow(DocumentError); });
+    it("retains permanent identity skeletons and unconfirmed tail envelopes", () => { const k = createDocumentKernel({ actorId: "a" }), a = k.createLocalOp("c", { kind: "text-insert", left: null, right: null, text: "abc" }); k.applyLocalOps([a]); const b = k.createLocalOp("c", { kind: "text-delete", spans: [{ start: { actor: "a", seq: 2 }, length: 1 }] }), late = { ...b, opId: { actor: "b", seq: 1 }, clock: 99, payload: { kind: "text-insert" as const, left: { actor: "a", seq: 2 }, right: { actor: "a", seq: 3 }, text: "L" } }, merged = mergeOpLogs(encodeChunkSnapshot({ formatVersion: 2, chunkId: "c", operations: [], versionVector: {} }), [encodeOpLogFrame([late, b, a])], { confirmedVector: { a: 4 } }), snap = decodeChunkSnapshot(merged.snapshotBytes); expect(snap.textCheckpoint?.runs.some(run => run.start.actor === "a")).toBe(true); expect(merged.retainedOperations).toEqual([late]); const reopened = createDocumentKernel({ actorId: "read" }); reopened.loadChunk(snap); reopened.applyRemoteOps(merged.retainedOperations); expect(reopened.projectChunk("c").text).toContain("L"); });
+    it("compacts one text chunk at exactly one digest boundary and retains unconfirmed delta", async () => { const store = await nativeStore("docx"), outline = await readDocumentOutline(store), id = outline.chunks[0]!.chunkId, original = (await store.readChunk(id)).snapshot!, k = createDocumentKernel({ actorId: "human" }); k.loadChunk(decodeChunkSnapshot(original)); const op = k.createLocalOp(id, { kind: "map-set", nodeId: "probe", key: "x", value: 1 }); await appendOps(store, [op]); const hash = vi.spyOn(digest, "assetDigest"); await compactChunkSnapshot(store, outline.versionVector, { chunkIds: [id] }); expect(hash).toHaveBeenCalledTimes(1); hash.mockRestore(); expect(decodeOpLogFrame((await store.readChunk(id)).opLog!)).toContainEqual(op); await expect(compactChunkSnapshot(store, { notReceived: 9 }, { chunkIds: [id] })).rejects.toMatchObject({ code: "RevisionConflict" }); });
+    it("merges new Tile strings/formulas and compacts then reopens current values", async () => {
+        const store = await nativeStore("xlsx", "xlsx/01-values-text.xlsx"), outline = await readDocumentOutline(store), sheetId = outline.sheets![0]!.sheetId, patch = await buildOpsFromAgentPatch(store, { documentId: outline.documentId, versionVector: outline.versionVector, operations: [{ op: "cell", sheetId, row: 0, column: 0, cell: { value: "new string" } }, { op: "cell", sheetId, row: 0, column: 1, cell: { value: null, formula: "=2+3" } }] }, { actorId: "agent", agentRunId: "run", mode: "direct_commit", allowDirectCommit: true });
+        await appendOps(store, patch.operations);
+        const manifest = decodeChunkManifest(await store.readManifest()), id = patch.operations[0]!.chunkId, source = await store.readChunk(id), styles = await store.readStyles(), shared = readWorkbookV3Styles(styles.tokens), a = mergeOpLogs(source.snapshot!, [source.opLog!], { chunkId: id, workbook: shared, versionVector: outline.versionVector }), b = mergeOpLogs(source.snapshot!, [source.opLog!, source.opLog!], { chunkId: id, workbook: shared, versionVector: outline.versionVector });
+        expect(a.snapshotBytes).toEqual(b.snapshotBytes);
+        expect(a.workbook!.strings).toContain("new string");
+        const hash = vi.spyOn(digest, "assetDigest");
+        await compactChunkSnapshot(store, manifest.versionVector, { chunkIds: [id] });
+        expect(hash).toHaveBeenCalledTimes(1);
+        hash.mockRestore();
+        const session = createWorkbookKernelSession({ actorId: "read", store, allowDirectCommit: true, clientOptions: { inlineFallback: true } });
+        try {
+            await session.open();
+            expect((await session.getCell(sheetId, 0, 0)).value).toBe("new string");
+            expect((await session.getCell(sheetId, 0, 1)).formula).toBe("=2+3");
+            expect((await session.getCell(sheetId, 0, 1)).value).toBe(5);
+        }
+        finally {
+            await session.dispose();
+        }
+    });
+    it("keeps unconfirmed Tile strings and suggestion frames in their tail", async () => { const store = await nativeStore("xlsx"), outline = await readDocumentOutline(store), sheetId = outline.sheets![0]!.sheetId, patch = await buildOpsFromAgentPatch(store, { documentId: outline.documentId, versionVector: outline.versionVector, operations: [{ op: "cell", sheetId, row: 0, column: 0, cell: { value: "pending" } }] }, { actorId: "agent", agentRunId: "pending" }); await appendOps(store, patch.operations); await compactChunkSnapshot(store, outline.versionVector, { chunkIds: [patch.operations[0]!.chunkId] }); expect(decodeOpLogFrame((await store.readChunk(patch.operations[0]!.chunkId)).opLog!)).toEqual(patch.operations); const read = await readSemanticChunk(store, { cells: { sheetId, row: 0, column: 0, rows: 1, columns: 1 } }); expect(read.cells![0]!.cell.value).not.toBe("pending"); });
+    it("converges Tile string pools and formula directory after a losing formula is replaced", async () => {
+        const store = await nativeStore("xlsx", "xlsx/01-values-text.xlsx"), outline = await readDocumentOutline(store), sheetId = outline.sheets![0]!.sheetId, id = outline.chunks[0]!.chunkId, source = (await store.readChunk(id)).snapshot!, shared = readWorkbookV3Styles((await store.readStyles()).tokens);
+        const base = { chunkId: id, branchId: "main" as const, actorKind: "human" as const }, a = { ...base, opId: { actor: "a", seq: 1 }, clock: 1, payload: { kind: "map-set" as const, nodeId: "0.0", key: "cell", value: { sheetId, row: 0, column: 0, cell: { value: null, formula: "=2+2" } } } }, b = { ...base, opId: { actor: "b", seq: 1 }, clock: 2, payload: { kind: "map-set" as const, nodeId: "0.0", key: "cell", value: { sheetId, row: 0, column: 0, cell: { value: "winner" } } } }, c = { ...base, opId: { actor: "c", seq: 1 }, clock: 3, payload: { kind: "map-set" as const, nodeId: "1.0", key: "cell", value: { sheetId, row: 1, column: 0, cell: { value: "second" } } } };
+        const first = mergeOpLogs(source, [encodeOpLogFrame([c, b, a])], { chunkId: id, workbook: shared }), second = mergeOpLogs(source, [encodeOpLogFrame([a, c, b, b])], { chunkId: id, workbook: shared });
+        expect(first.snapshotBytes).toEqual(second.snapshotBytes);
+        expect(first.workbook!.strings).toEqual(second.workbook!.strings);
+        expect(first.workbook!.formulaIndex?.some(formula => formula.sheetId === sheetId && formula.row === 0 && formula.column === 0)).toBe(false);
+        const model = new ColumnarWorkbookStore(first.workbook!);
+        model.tiles.set(id, decodeWorkbookTile(first.snapshotBytes));
+        expect(model.getCell(sheetId, 0, 0).value).toBe("winner");
+    });
+    it("never mutates Buffer or misaligned byte-view snapshots supplied to pure Tile merge", async () => {
+        const store = await nativeStore("xlsx"), outline = await readDocumentOutline(store), id = outline.chunks[0]!.chunkId, snapshot = (await store.readChunk(id)).snapshot!, shared = readWorkbookV3Styles((await store.readStyles()).tokens), sheetId = outline.sheets![0]!.sheetId, op = { opId: { actor: "test", seq: 1 }, clock: 999, chunkId: id, branchId: "main" as const, actorKind: "human" as const, payload: { kind: "map-set" as const, nodeId: "0.0", key: "cell", value: { sheetId, row: 0, column: 0, cell: { value: 1234567 } } } };
+        const buffer = Buffer.from(snapshot), before = Buffer.from(buffer);
+        mergeOpLogs(buffer, [encodeOpLogFrame([op])], { chunkId: id, workbook: shared });
+        expect(buffer).toEqual(before);
+        const outer = new Uint8Array(snapshot.length + 2);
+        outer.set(snapshot, 1);
+        const view = outer.subarray(1, outer.length - 1), original = outer.slice();
+        mergeOpLogs(view, [encodeOpLogFrame([op])], { chunkId: id, workbook: shared });
+        expect(outer).toEqual(original);
+    });
+});
