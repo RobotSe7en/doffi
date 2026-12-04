@@ -54,13 +54,13 @@ export async function importXlsxToChunkedPackage(bytes: Uint8Array, store: Workb
         root: XmlNode;
     }[] = [];
     const strings: string[] = [], stringPart = opc.related(native.part, "sharedStrings");
-    let units = 0;
+    let units = 0, sharedReferences=0, declaredReferences:number|undefined;
     if (stringPart) {
         const raw = files.get(stringPart);
         if (!raw)
             throw new Error("Missing shared strings.");
         let root: XmlNode | undefined;
-        await streamXml(raw, stringPart, { limits: limits.xml, budget, maxRetainedNodes: limits.native.maxRetainedNodes, maxTextCodeUnits: 32767 * 7, control, progress: (completed, total) => ({ phase: "metadata", completed, total }), open(node, parent) {
+        const stringRoot=await streamXml(raw, stringPart, { limits: limits.xml, budget, maxRetainedNodes: limits.native.maxRetainedNodes, maxTextCodeUnits: 32767 * 7, control, progress: (completed, total) => ({ phase: "metadata", completed, total }), open(node, parent) {
                 if (!parent)
                     root = node;
             }, complete(node, parent) {
@@ -74,6 +74,8 @@ export async function importXlsxToChunkedPackage(bytes: Uint8Array, store: Workb
                 }
                 return true;
             } });
+        if(value(stringRoot,"uniqueCount")!==undefined&&integer(stringRoot,"uniqueCount")!==strings.length)throw new DocumentError("InvalidDocument","Shared string unique count is inconsistent.");
+        if(value(stringRoot,"count")!==undefined)declaredReferences=integer(stringRoot,"count");
     }
     const sheetPlans: WorkbookV3Sheet[] = native.sheets.map(s => ({ sheetId: s.sheetId, name: s.name, rowCount: 1048576, columnCount: 16384, tileIds: [], nativePart: s.part }));
     const shared: WorkbookV3SharedData = { sheets: sheetPlans, strings: [""], styles: styles.cellFormats.map((format, index) => ({ nativeStyleIndex: index, ...format }) as unknown as KernelValue), dateSystem: native.dateSystem, ...properties.locale ? { locale: properties.locale } : {}, definedNames: native.names as unknown as KernelValue, numberFormats: styles.numberFormats() as unknown as KernelValue };
@@ -99,6 +101,7 @@ export async function importXlsxToChunkedPackage(bytes: Uint8Array, store: Workb
             column: number;
         }, second: boolean): void => {
             const raw = child(node, "v", S), inline = child(node, "is", S), kind = value(node, "t") ?? "n", rawValue = text(raw), formula = second ? { expression: cellFormula(node, at, sharedFormulas, 1), needsSecondPass: false } : cellFormulaSinglePass(node, at, sharedFormulas, defined);
+            if(!second&&kind==="s")sharedReferences++;
             if (child(node, "f", S) && !second)
                 calculationChain.formula(sheet.nativeId, at);
             if (formula.needsSecondPass) {
@@ -108,7 +111,7 @@ export async function importXlsxToChunkedPackage(bytes: Uint8Array, store: Workb
             let v: WorkbookV3Cell["value"] = null, error = false;
             if (kind === "s") {
                 const id = Number(rawValue);
-                if (!Number.isSafeInteger(id) || id < 0 || id >= strings.length)
+                if (!/^\d+$/.test(rawValue) || !Number.isSafeInteger(id) || id < 0 || id >= strings.length)
                     throw new Error("Unknown shared string.");
                 v = strings[id]!;
             }
@@ -179,6 +182,7 @@ export async function importXlsxToChunkedPackage(bytes: Uint8Array, store: Workb
         const tileIds = [...engine.tiles.keys()].filter(id => id.startsWith(sheet.sheetId + ".t"));
         sheetPlans[index] = { sheetId: sheet.sheetId, name: sheet.name, rowCount: Math.max(maxRow + 1, 1), columnCount: Math.max(maxCol + 1, 1), tileIds, nativePart: sheet.part, filteredRowRanges, defaultRowHeight: metadata.defaultRowHeightPt / .75, metadata: metadata as unknown as KernelValue };
     }
+    if(declaredReferences!==undefined&&sharedReferences!==declaredReferences)throw new DocumentError("InvalidDocument","Shared string reference count is inconsistent.");
     calculationChain.finish();
     const notes = readClassicComments(opc, native.sheets, styles, limits.source.maxNodes, limits.source.maxFileBytes), boxes = readNoteBoxes(opc, sheetRecords.map(record => ({ sheetId: record.source.sheetId, root: record.root })), notes, styles, limits.source.maxNodes), threads = readThreadedComments(opc, native.part, native.sheets, limits.source.maxNodes), content = new WorkbookContent(limits.source), comments = mapWorkbookComments(threads, threads.threads, notes, boxes, content, options.documentId), drawings = new WorkbookDrawings(opc, styles, content);
     for (const record of sheetRecords)

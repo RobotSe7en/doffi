@@ -14,7 +14,7 @@
 
 SAX逐单元格直接落Tile；未生成HTML单元格表格。原生高级对象/批注通过既有第一方映射器读取为nativeMetadata与有界auxiliaryContent；不绕行V1单元格包。复用既有ZIP安全边界、OOXML工作表扫描/样式/共享公式/元数据读取器。原生ZIP各part通过XML与媒体预检后存CAS，未编辑对象/样式/图表字面量/条件规则/经典和现代批注均逐字节保留。导出仅替换变更格记录，保留原始sheet其余字节和其它parts。
 
-11份代表fixture逐part字节一致性，以及编辑→公式→范围排序/Undo→筛选→导出→现有第一方importXlsx重开、cut部分范围公式精确片段、危险XML和命名空间补格均有回归。
+11份代表fixture逐part字节一致性，SAX共享字符串总引用/unique声明及整数索引保留既有严格检查，错误声明在CAS写入前失败，以及编辑→公式→范围排序/Undo→筛选→导出→现有第一方importXlsx重开、cut部分范围公式精确片段、危险XML和命名空间补格均有回归。
 
 ## 筛选、计算缓存与排序闭环
 
@@ -26,7 +26,7 @@ Typed筛选是单条LWW事务，支持有界差量协作、补偿Undo/Redo、Age
 
 ## 子线定向验证
 
-独立worktree执行 `pnpm exec vitest run packages/core/tests/workbook-v3-*.test.ts packages/office/tests/xlsx-chunk-roundtrip.test.ts --reporter=dot`：**4文件、41项通过**，含真实Node Worker。core构建和不改共享入口的临时public声明映射下office类型检查通过。全量工程/兼容/V1回归及真实容量由主代理最终集成源串行执行，不把子线定向测试替代整体门禁。
+独立worktree执行 `pnpm exec vitest run packages/core/tests/workbook-v3-*.test.ts packages/office/tests/xlsx-chunk-roundtrip.test.ts --reporter=dot`：**4文件、42项通过**，含真实Node Worker。core构建和不改共享入口的临时public声明映射下office类型检查通过。全量工程/兼容/V1回归及真实容量由主代理最终集成源串行执行，不把子线定向测试替代整体门禁。
 
 ## 性能与范围
 
