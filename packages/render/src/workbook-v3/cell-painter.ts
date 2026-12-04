@@ -18,6 +18,7 @@ const sizePx = (source: string | undefined, fallback: number): number => { if (!
 const unquote = (source: string): string => source.replace(/^['"]|['"]$/g, "");
 export class WorkbookCanvasCellPainter {
   private readonly resolver: SourceStyleResolver;
+  private readonly theme: SourceStyleMap;
   private readonly styles = new Map<string, SourceStyleMap>();
   private readonly formatter: WorkbookNumberFormatter;
   private readonly formats = new Map<string, WorkbookDisplayFormat>();
@@ -26,6 +27,7 @@ export class WorkbookCanvasCellPainter {
   private readonly patterns = new Map<string, CanvasPattern>();
   constructor(readonly document: Document, readonly shared: WorkbookV3SharedData, themeCss: string, hostLocale?: string) {
     this.resolver = new SourceStyleResolver([themeCss], DEFAULT_DOCUMENT_READ_LIMITS);
+    this.theme = this.resolver.classStyle("xlsx-theme", this.resolver.get({ tag: "html", attrs: {}, parent: undefined }));
     this.formatter = createWorkbookNumberFormatter({ dateSystem: shared.dateSystem, ...(hostLocale ? { hostLocale } : {}), ...(shared.locale ? { documentLocale: shared.locale } : {}) });
     for (const value of Array.isArray(shared.numberFormats) ? shared.numberFormats : []) {
       if (value && typeof value === "object" && !Array.isArray(value)) {
@@ -39,7 +41,7 @@ export class WorkbookCanvasCellPainter {
     const key = `${styleId}/${sheetClass}/${extraClass}`; let style = this.styles.get(key);
     if (!style) {
       const raw = this.shared.styles[styleId], entry = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as { cssClass?: string; css?: string } : {};
-      const root = { tag: "article", attrs: { "data-office-kind": "workbook" }, parent: undefined }, sheet = { tag: "table", attrs: { class: sheetClass }, parent: root };
+      const html = { tag: "html", attrs: {}, parent: undefined }, root = { tag: "article", attrs: { "data-office-kind": "workbook", class: "xlsx-theme" }, parent: html }, sheet = { tag: "table", attrs: { class: sheetClass }, parent: root };
       const node = { tag: "td", attrs: { class: [entry.cssClass ?? "", extraClass].filter(Boolean).join(" "), ...(entry.css ? { style: entry.css } : {}) }, parent: sheet };
       style = this.resolver.get(node);
       if ([node, sheet, root].some(element => ![undefined, "inherit", "initial", "unset"].includes(this.resolver.specified(element)["text-align"]))) style = { ...style, "--doffi-explicit-text-align": "true" };
@@ -48,7 +50,7 @@ export class WorkbookCanvasCellPainter {
     return style;
   }
   classStyle(cssClass: string): SourceStyleMap {
-    const values = this.resolver.classStyle(cssClass), authored = this.resolver.specifiedClass(cssClass);
+    const values = this.resolver.classStyle(cssClass, this.theme), authored = this.resolver.specifiedClass(cssClass);
     return Object.fromEntries(Object.keys(authored).map(name => [name, values[name] ?? authored[name]!]));
   }
   color(style: SourceStyleMap, prefix: string, fallback: string): string {

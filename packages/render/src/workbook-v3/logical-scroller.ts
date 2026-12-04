@@ -52,8 +52,10 @@ export class LogicalWorkbookScroller {
   get maxLeft(): number { return Math.max(0, this.totalWidth - this.width); }
   configure(totalWidth: number, totalHeight: number, width: number, height: number): void {
     if (![totalWidth, totalHeight, width, height].every(value => Number.isFinite(value) && value >= 0)) throw new Error("Invalid logical scroll extent.");
+    const left = this.left, top = this.top;
     this.totalWidth = totalWidth; this.totalHeight = totalHeight; this.width = Math.max(1, width); this.height = Math.max(1, height);
-    this.scrollTo(this.left, this.top); this.paint();
+    this.left = Math.max(0, Math.min(this.maxLeft, left)); this.top = Math.max(0, Math.min(this.maxTop, top)); this.paint();
+    if (left !== this.left || top !== this.top) this.schedule();
   }
   scrollBy(left: number, top: number): void { this.scrollTo(this.left + left, this.top + top); }
   scrollTo(left: number, top: number): void {

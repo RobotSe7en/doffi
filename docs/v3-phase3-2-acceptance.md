@@ -1,6 +1,6 @@
 # Workbook v3 Sub-Phase 3.2
 
-共同起点：`6daa42b`，独立分支 `feat/v3-workbook-32`。本线只新增 render/editor 的 `workbook-v3` 目录、四份独立测试及本阶段脚本／本文。共享入口、Playground、V1 文件和两项历史失败测试均未改动；没有 push。
+共同起点：`6daa42b`，独立分支 `feat/v3-workbook-32`。本线只新增 render/editor 的 `workbook-v3` 目录、独立测试及本阶段脚本／本文。共享入口、Playground、V1 文件和两项历史失败测试均未改动；没有 push。
 
 ## Canvas 与 Worker 几何
 
@@ -10,7 +10,11 @@
 
 绘制复用第一方源 CSS、数字格式／1900 日期／locale、边框 stroke、图案与颜色算法。填充支持纯色、线性渐变和四梯形矩形等色线 path 渐变，图案相位随完整单元格保持；文字支持对齐、换行、旋转、竖排与邻接空格溢出；共边按 native 线型优先级合并，支持斜线。条件格式从 Worker 的 `readConditionalRules` 获取既有第一方规则结果；不可计算项通过 `onDiagnostic` 显式报告，不另建公式引擎或用视口样本冒充全范围统计。
 
-数据条和图标集绘制接受共享样式中的 `visualRules` 扩展（或宿主显式注入的同形只读规则）。数据条保留数值最小／最大、正负颜色与 showValue；图标集保留已解析数值阈值、图标、颜色、反转与 showValue。原生 XLSX 两类规则的导入映射不在本线允许修改路径内；若集成未补齐，不能据此宣称原生 dataBar/iconSet 端到端已验收。
+原生数据条／图标规则由共享 `visualRules` 保存完整来源定义，Canvas 向 Worker 调用 `readVisualRules` 取得本 revision 的数值端点／阈值与按优先级筛选的命中格。渲染层不缓存原始数据统计或解释公式；异步过期响应被丢弃，规则预算／公式问题经 `onDiagnostic` 显式报告。查询包含视窗内合并区的离屏锚点。宿主也可显式注入已解析的 `options.visualRules`。原生 codec 与 Worker 实现由主代理在 Step 2 落共享路径；本线已用其隔离 core／office 镜像验证原生 XML 导入到真实 Worker 与 Canvas、编辑和导出重开的完整闭环，正式集成门禁由主代理执行。
+
+`native-visual-rules.ts` 保留 legacy 10%／90% 条长、渐变／实心、边框、正负独立颜色、轴自动／居中／无轴、LTR／RTL、showValue 与精确 gte 等号。图标为全部 17 种标准族和 x14 的 Stars／Triangles／Boxes／NoIcons，共 21 枚举：箭头、旗、圆灯及黑色灯箱、形状标志、带圈／裸符号、红黑渐进圆、评级柱、四分扇区、半星与分块方框均用第一方 Canvas 路径绘制。图标保留原生 `{set,index}`，反转／custom 已由 Worker 决定，Canvas 不重复反转；图标与文本各留独立空间。主题变量在 `.xlsx-theme` 祖先下解析，复用第一方 HLS tint。用户已选择 legacy percent 与显式 cfvo 类型冲突时以每个 cfvo 的显式类型计算，保留 percent 并报告歧义；该 nonblocking issue 不屏蔽有效规则绘制。
+
+阈值／图标身份依据 Microsoft [CFVO](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.spreadsheet.conditionalformatvalueobject?view=openxml-2.9.1)、[x14 IconSet](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-xlsx/bbfd40cc-3cc9-4159-91f7-ff1f37d93375)、[全部图标族与参考图](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-xlsx/bfdf00a5-4e49-4b00-8803-32250e1683c2)，条长与符号轴依据 [legacy DataBar](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.spreadsheet.databar?view=openxml-3.0.1)、[x14 DataBar](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-xlsx/88c5ca0a-3a34-4fad-8c91-fdb4550d3fe1) 及 [Excel axis](https://learn.microsoft.com/en-us/office/vba/api/excel.xldatabaraxisposition)。这些第一方矢量保持族身份与阈值语义，未做原生 Office 图标逐像素等价验证；同值端点和混合正负非零 minLength 的原生细节仍须集成显式诊断／补充原生参考。
 
 ## 输入与协作
 
@@ -24,6 +28,7 @@
 
 - `packages/render/tests/workbook-v3-viewport.test.ts`：DWV2 零拷贝／类型／恶意帧与百万行短轨道映射，4 项通过。
 - `packages/render/tests/workbook-v3-canvas-browser.test.ts`：真实 Chromium 中两画布、冻结／隐藏／合并／末行、标准 2D 图案／渐变／边框／条形／图标、高 DPR 与销毁，及 sparse richTextCells 逐 run 字体／色彩和正文变更后拒绝陈旧 rich 记录。
+- `packages/render/tests/workbook-v3-native-visual.test.ts`：全部标准／扩展图标身份、精确等号／custom／reverse、条长／轴／RTL 与原生主题变量继承，4 项通过。
 - `packages/editor/tests/workbook-v3-editor-browser.test.ts`：真实 composition 事件、同输入节点、公式／TSV、原子粘贴／填充补偿、尺寸／数据边界及双模式建议，包含实际 Playwright pointer/keyboard 的双击输入、行列尺寸拖拽和填充柄。
 - `packages/editor/tests/workbook-v3-clipboard.test.ts`：多行／Tab／双引号保真与完整批次预算／畸形输入拒绝，2 项通过。
 
@@ -32,6 +37,10 @@
 随后使用主代理隔离 staged-core 镜像（仅临时 Vite alias，不覆盖实际 core）运行最终 2 文件／6 项真实 Chromium 回归，全部通过；另 2 文件／6 项纯单元全部通过、0 skipped。固定 OFL Doffi Sans SC（SHA-256 `c56c2b7c06b08610a65bbf52f63bcdffcb8033779c9c671af381613fd260c268`，SIL-OFL-1.1）后，100×20／20 公式的小负载脚本功能闭环通过：冷首帧 76.3ms、编辑重算重绘 3.1ms、模式切换 0.3ms、DOM 15、rAF p95 16.8ms／>25ms 0 帧、热路径主线程＋Worker digest=0；所有 IME／协作／尺寸／填充／筛选排序／末端／销毁布尔断言为真。此小负载样本只证明脚本和交互闭环，未填入 500k 容量指标。
 
 初次小负载中 `scroller.scrollTo()` 尚在 rAF 合帧时 `surface.settled()` 提前返回旧轴窗口，导致新像素断言为空、overall=false。已修为先 flush 当前逻辑位置再等待重绘，并加入末行→原点立即 settled 回归。失败 JSON 保留于本 worktree `.cache/v3-phase3-2/functional-before.json`，最终小负载 JSON 为 `.cache/v3-phase3-2/metrics.json`，交主代理收集。固定字体探针另发现 General 数字被共享 CSS 初始左对齐覆盖，已按第一方 resolver 的 authored／inherit 来源区分，数字右对齐／布尔居中／文本左对齐回归通过；保留 `functional-font-before.json` 与 `functional-general-before.json`。测试公共桥接设为 pre 以确保编辑器与绘制器均读同一最新源，避免 Vite 默认包 dist 抢先解析。缓存仅本实例所有：格式化文字／度量 ≤8192 项且 ≤4Mi UTF-16 单位，图案 ≤128 项；字体加载完成清缓存，dispose 全部清理。
+
+新增原生投影后，纯单元 3 文件／10 项与真实浏览器 2 文件／9 项全部通过、0 skipped。新增浏览器回归硬断言全部 76 个图标实例与 NoIcons 零绘制，theme/tint／正负色／axis／RTL 像素、隐藏行列恰为冻结边界、真实 classic Worker min/max 与 percent 阈值在原子编辑及 Undo 后像素动态恢复。首次接新版 canonical 校验器时，旧测试源把宿主已解析规则存进 shared，8 项因 `Invalid workbook visual rule` 正确拒绝；已将测试源与默认基准统一为 canonical 定义，宿主规则仅由显式 Canvas options 注入。该失败摘要保留于 `.cache/v3-phase3-2/native-contract-before.json`，最终完整浏览器 JSON 为 `native-browser.json`。新版 native-rule 小样本为 100×20／20 公式：冷首帧 90.0ms，编辑重算重绘 5.4ms，模式 0.2ms，DOM 15，rAF p95 16.7ms／掉帧 0，最大绘制 3.3ms，digest=0、diagnostics=[]、全部交互与销毁断言通过。旧样本另存 `functional-pre-native.json`；这些仍是功能样本，不是容量指标。
+
+最终补原生 XML 测试后，真实浏览器为 2 文件／10 项通过、0 skipped；与纯单元合计 20 项。原生 fixture 从受控 `examples/xlsx/01-values-text.xlsx` 加第一方 sheet XML 源重建 ZIP，无新增二进制 fixture：覆盖 legacy min/max 条、percent 总开关与显式 num 类型歧义、x14 signed／border／negative 条、custom Triangles／半 Stars／NoIcons；断言编辑与 Undo 的动态域和像素、非阻断诊断、原生 CF XML 段逐字节保留、导出后真实 Worker 重开值与规则。原生渐变重绘首次出现 1 LSB 色通道量化差，失败原始 JSON 保留为 `native-browser-final.json`；该渐变 Undo 断言允许每通道 1 LSB，实心条／轴／图标仍精确像素比较，最终原始 JSON 为 `native-browser-complete.json`。另补轴尺寸写回后总逻辑滚轴范围 +31px 及 Undo 恢复硬断言；configure 仅位置实际被截断时调度滚动帧，避免尺寸更新反馈循环。
 
 ## 基准与验证边界
 

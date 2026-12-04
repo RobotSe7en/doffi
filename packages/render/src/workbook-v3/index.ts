@@ -6,3 +6,5 @@ export { DecodedWorkbookViewport, decodeWorkbookViewport } from "./viewport-deco
 export type { WorkbookViewportCell } from "./viewport-decoder.js";
 export { WorkbookCanvasCellPainter } from "./cell-painter.js";
 export type { WorkbookCanvasRect, WorkbookV3VisualRule } from "./cell-painter.js";
+export { describeWorkbookNativeIcon, workbookNativeIconCount, selectWorkbookNativeIcon, workbookNativeBarGeometry, paintWorkbookNativeIcon, paintWorkbookNativeVisual } from "./native-visual-rules.js";
+export type { WorkbookCanvasNativeIconSet, WorkbookCanvasNativeIcon, WorkbookCanvasNativeVisualRule, WorkbookCanvasVisualRulesResponse, WorkbookNativeIconDrawing, WorkbookNativeBarGeometry } from "./native-visual-rules.js";

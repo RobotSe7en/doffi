@@ -1,6 +1,8 @@
 import type { ActorPresence, OpEnvelope, SourceStyleMap, WorkbookRuleReadResponse, WorkbookAxisWindow, WorkbookKernelSession, WorkbookRange, WorkbookSheet, WorkbookSheetAxisMetrics, WorkbookV3Sheet } from "@doffi/core";
 import { WorkbookCanvasCellPainter, inWorkbookRange } from "./cell-painter.js";
 import type { WorkbookCanvasRect, WorkbookV3VisualRule } from "./cell-painter.js";
+import { paintWorkbookNativeVisual } from "./native-visual-rules.js";
+import type { WorkbookCanvasNativeVisualRule, WorkbookCanvasVisualRulesResponse } from "./native-visual-rules.js";
 import { DecodedWorkbookViewport } from "./viewport-decoder.js";
 import type { WorkbookViewportCell } from "./viewport-decoder.js";
 import { parseStrictCssColor } from "../drawing/color.js";
@@ -11,7 +13,7 @@ export interface WorkbookCanvasHit { readonly row: number; readonly column: numb
 export interface CanvasWorkbookSurfaceOptions {
   readonly sheetId?: string; readonly hostLocale?: string; readonly inertia?: boolean; readonly visualRules?: readonly WorkbookV3VisualRule[];
   readonly onFrame?: (info: { readonly durationMs: number; readonly cells: number; readonly dropped: number }) => void;
-  readonly onDiagnostic?: (issue: { readonly ruleId: string; readonly reason: string; readonly row: number; readonly column: number }) => void;
+  readonly onDiagnostic?: (issue: { readonly ruleId: string; readonly reason: string; readonly row?: number; readonly column?: number }) => void;
   readonly onError?: (error: unknown) => void;
 }
 interface AxisItem { index: number; offset: number; size: number; screen: number }
@@ -32,6 +34,8 @@ export class CanvasWorkbookSurface {
   private rows: AxisItem[] = []; private cols: AxisItem[] = []; private frames: DecodedWorkbookViewport[] = [];
   private readonly cellCache = new Map<string, WorkbookViewportCell>();
   private richText = new Map<string, { readonly text: string; readonly runs: readonly { readonly text: string; readonly cssClass?: string }[] }>();
+  private nativeRules = new Map<string, WorkbookCanvasNativeVisualRule>();
+  private nativeCells = new Map<string, readonly string[]>();
   private conditional = new Map<string, SourceStyleMap>();
   private mergeBoxes = new Map<WorkbookRange, { top: number; left: number; width: number; height: number }>();
   private selection: WorkbookCanvasSelection = { from: { row: 0, column: 0 }, to: { row: 0, column: 0 } };
@@ -89,8 +93,11 @@ export class CanvasWorkbookSurface {
   }
   private async refresh(): Promise<void> {
     if (this.disposed || !this.metrics) return;
-    const request = ++this.generation, sheetId = this.sheetId, position = this.scroller.position, size = this.viewportSize;
+    const request = ++this.generation, sheetId = this.sheetId, size = this.viewportSize;
     const metrics = await this.session.querySheetAxisMetrics(sheetId);
+    if (this.disposed || request !== this.generation) { this.dropped++; return; }
+    if (metrics.totalWidth !== this.metrics.totalWidth || metrics.totalHeight !== this.metrics.totalHeight) this.scroller.configure(metrics.totalWidth, metrics.totalHeight, size.width, size.height);
+    const position = this.scroller.position;
     const axis = await this.session.resolveAxisWindow(sheetId, position.top, position.left, size.width, size.height);
     if (this.disposed || request !== this.generation) { this.dropped++; return; }
     const data: DecodedWorkbookViewport[] = [], queries = groups(axis.rows).flatMap(row => groups(axis.cols).map(col => ({ sheetId, row: row.first, rows: row.count, column: col.first, columns: col.count })));
@@ -99,11 +106,25 @@ export class CanvasWorkbookSurface {
       if (this.disposed || request !== this.generation) { this.dropped++; return; }
       data.push(...frames.map(frame => new DecodedWorkbookViewport(frame.frame)));
     }
+    const merges = (this.metadata.merges ?? []).filter(range => axis.rows.some(row => row >= range.from.row && row <= range.to.row) && axis.cols.some(column => column >= range.from.column && column <= range.to.column));
+    const coordinates = axis.rows.flatMap(row => axis.cols.map(column => ({ row, column })));
+    for (const range of merges) if (!coordinates.some(at => at.row === range.from.row && at.column === range.from.column)) coordinates.push(range.from);
+    const nativeRules = new Map<string, WorkbookCanvasNativeVisualRule>(), nativeCells = new Map<string, readonly string[]>();
+    const nativeSource = (this.session.getStyles().workbook as unknown as { visualRules?: readonly { dialect?: string }[] }).visualRules ?? [];
+    if (nativeSource.some(rule => rule.dialect === "legacy" || rule.dialect === "x14")) {
+      const reader = this.session as WorkbookKernelSession & { readVisualRules(sheetId: string, coordinates: readonly { row: number; column: number }[]): Promise<WorkbookCanvasVisualRulesResponse> };
+      const response = await reader.readVisualRules(sheetId, coordinates);
+      if (this.disposed || request !== this.generation) { this.dropped++; return; }
+      for (const rule of response.rules) nativeRules.set(rule.ruleId, rule);
+      for (const cell of response.cells) nativeCells.set(`${cell.row}.${cell.column}`, cell.ruleIds);
+      for (const issue of response.issues) this.options.onDiagnostic?.({ ruleId: issue.ruleId, reason: issue.reason, ...(issue.row === undefined ? {} : { row: issue.row }), ...(issue.column === undefined ? {} : { column: issue.column }) });
+    }
     const conditional = new Map<string, SourceStyleMap>();
     if (this.metadata.conditionalRules?.length) {
       const reader = this.session as WorkbookKernelSession & { readConditionalRules(sheetId: string, coordinates: readonly { row: number; column: number }[]): Promise<WorkbookRuleReadResponse> };
-      const coordinates = axis.rows.flatMap(row => axis.cols.map(column => ({ row, column }))).filter(at => this.metadata.conditionalRules!.some(rule => rule.ranges.some(range => inWorkbookRange(at.row, at.column, range))));
-      const response = await reader.readConditionalRules(sheetId, coordinates);
+      const targets = coordinates.filter(at => this.metadata.conditionalRules!.some(rule => rule.ranges.some(range => inWorkbookRange(at.row, at.column, range))));
+      const response = await reader.readConditionalRules(sheetId, targets);
+      if (this.disposed || request !== this.generation) { this.dropped++; return; }
       for (const cell of response.cells) {
         const patch: Record<string, string> = {}, claimed = new Set<string>();
         const group = (name: string): string => name.startsWith("--office-cell-fill") || name.startsWith("--office-cell-gradient") || name === "background-color" ? "fill" : name.startsWith("--office-cell-border") || name.startsWith("border-") ? "border" : name.startsWith("--office-font") || name.startsWith("font-") || name === "color" ? "font" : name;
@@ -125,7 +146,6 @@ export class CanvasWorkbookSurface {
         conditional.set(`${cell.row}.${cell.column}`, patch);
       }
     }
-    const merges = (this.metadata.merges ?? []).filter(range => axis.rows.some(row => row >= range.from.row && row <= range.to.row) && axis.cols.some(column => column >= range.from.column && column <= range.to.column));
     const mergeBoxes = new Map<WorkbookRange, { top: number; left: number; width: number; height: number }>();
     for (const range of merges) {
       const first = await this.session.queryAxisPosition(sheetId, range.from.row, range.from.column), last = await this.session.queryAxisPosition(sheetId, range.to.row, range.to.column);
@@ -133,7 +153,7 @@ export class CanvasWorkbookSurface {
       if (!data.some(frame => frame.at(range.from.row, range.from.column))) { const frame = await this.session.projectViewport({ sheetId, row: range.from.row, column: range.from.column, rows: 1, columns: 1 }); data.push(new DecodedWorkbookViewport(frame.frame)); }
     }
     if (this.disposed || request !== this.generation) { this.dropped++; return; }
-    this.metrics = metrics; this.frames = data; this.cellCache.clear(); this.conditional = conditional; this.mergeBoxes = mergeBoxes; this.assignAxis(axis); const before = performance.now(); this.paint(); this.options.onFrame?.({ durationMs: performance.now() - before, cells: axis.rows.length * axis.cols.length, dropped: this.dropped });
+    this.metrics = metrics; this.frames = data; this.cellCache.clear(); this.conditional = conditional; this.nativeRules = nativeRules; this.nativeCells = nativeCells; this.mergeBoxes = mergeBoxes; this.assignAxis(axis); const before = performance.now(); this.paint(); this.options.onFrame?.({ durationMs: performance.now() - before, cells: axis.rows.length * axis.cols.length, dropped: this.dropped });
     this.element.dispatchEvent(new CustomEvent("workbook-v3-frame"));
   }
   private assignAxis(axis: WorkbookAxisWindow): void {
@@ -149,7 +169,8 @@ export class CanvasWorkbookSurface {
   private styleFor(item: DrawCell): SourceStyleMap { const base = this.painter.style(item.cell.styleId, this.metadata.defaultCssClass), patch = this.conditional.get(`${item.row}.${item.column}`); return patch ? { ...base, ...patch } : base; }
   private paint(): void {
     const ctx = this.grid; ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0); ctx.clearRect(0, 0, this.width, this.height); ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, this.width, this.height);
-    const rules = this.options.visualRules ?? (this.session.getStyles().workbook as unknown as { visualRules?: readonly WorkbookV3VisualRule[] }).visualRules ?? [];
+    const stored = (this.session.getStyles().workbook as unknown as { visualRules?: readonly (WorkbookV3VisualRule & { dialect?: string })[] }).visualRules ?? [];
+    const rules = this.options.visualRules ?? stored.filter(rule => rule.dialect !== "legacy" && rule.dialect !== "x14");
     for (const pane of this.panes()) {
       ctx.save(); ctx.beginPath(); ctx.rect(pane.x, pane.y, pane.width, pane.height); ctx.clip(); const cells: DrawCell[] = [];
       for (const row of this.rows.filter(item => (item.index < this.metrics.frozenRows) === pane.frozenRow)) for (const col of this.cols.filter(item => (item.index < this.metrics.frozenColumns) === pane.frozenColumn)) {
@@ -162,15 +183,27 @@ export class CanvasWorkbookSurface {
       }
       for (const item of cells) { const style = this.styleFor(item); this.painter.fill(ctx, item.box, style); if (this.metadata.showGridLines !== false) { ctx.strokeStyle = "#e1e4e8"; ctx.lineWidth = 1; ctx.strokeRect(item.box.x + .5, item.box.y + .5, item.box.width, item.box.height); } }
       for (const item of cells) {
-        const style = this.styleFor(item); let showText = true;
+        const style = this.styleFor(item); let showText = true, textBox = item.box;
+        if (typeof item.cell.value === "number") {
+          const claimed = new Set<string>();
+          for (const id of this.nativeCells.get(`${item.row}.${item.column}`) ?? []) {
+            const rule = this.nativeRules.get(id); if (!rule || claimed.has(rule.kind)) continue; claimed.add(rule.kind);
+            const inset = paintWorkbookNativeVisual(ctx, item.box, item.cell.value, rule, cssClass => {
+              const color = this.painter.classStyle(cssClass); if (!color["--office-scale-color"]) throw new Error("Missing native visual-rule color class.");
+              return this.painter.color(color, "--office-scale", "#000000");
+            }, !!this.metadata.rightToLeft, Number.parseFloat(style["font-size"] ?? "11") * ((style["font-size"] ?? "11pt").endsWith("pt") ? 4 / 3 : 1));
+            if (!rule.showValue) showText = false;
+            if (inset) textBox = { ...item.box, x: item.box.x + (this.metadata.rightToLeft ? 0 : inset), width: Math.max(0, item.box.width - inset) };
+          }
+        }
         for (const rule of rules.filter(rule => rule.sheetId === this.sheetId && rule.ranges.some(range => inWorkbookRange(item.row, item.column, range))).sort((a, b) => b.priority - a.priority)) if (typeof item.cell.value === "number") { this.painter.visual(ctx, item.box, item.cell.value, rule); if (rule.showValue === false) showText = false; }
-        let clip = item.box;
+        let clip = textBox;
         if (typeof item.cell.value === "string" && style["--office-cell-wrap-text"] !== "true" && !Number(style["--office-cell-text-rotation"] ?? 0)) {
           let right = item.box.x + item.box.width;
           for (const col of this.cols.filter(col => col.index > item.column && (col.index < this.metrics.frozenColumns) === pane.frozenColumn)) { if (this.value(item.row, col.index).value !== null || [...this.mergeBoxes.keys()].some(range => inWorkbookRange(item.row, col.index, range))) break; right = col.screen + col.size; }
           clip = { ...item.box, width: Math.max(item.box.width, right - item.box.x) };
         }
-        if (showText) { const rich = this.richText.get(`${item.row}.${item.column}`); if (rich && item.cell.value === rich.text) this.painter.richText(ctx, item.box, rich.runs, style, clip); else this.painter.text(ctx, item.box, item.cell, style, clip); }
+        if (showText) { const rich = this.richText.get(`${item.row}.${item.column}`); if (rich && item.cell.value === rich.text) this.painter.richText(ctx, textBox, rich.runs, style, clip); else this.painter.text(ctx, textBox, item.cell, style, clip); }
       }
       const edges = new Map<string, { item: DrawCell; side: string; coords: [number, number, number, number]; rank: number }>();
       for (const item of cells) {
@@ -251,6 +284,6 @@ export class CanvasWorkbookSurface {
     if (row >= this.metrics.frozenRows) { if (align === "start" || box.top < top + this.metrics.frozenHeight) top = box.top - this.metrics.frozenHeight; else if (box.top + box.height > top + size.height) top = box.top + box.height - size.height; }
     this.scroller.scrollTo(left, top); await this.refresh();
   }
-  dispose(): void { if (this.disposed) return; this.disposed = true; this.generation++; if (this.scheduled) this.element.ownerDocument.defaultView!.cancelAnimationFrame(this.scheduled); this.scheduled = 0; if (this.presenceFrame) this.element.ownerDocument.defaultView!.cancelAnimationFrame(this.presenceFrame); this.presenceFrame = 0; this.resizeObserver?.disconnect(); this.cleanup.splice(0).forEach(fn => fn()); this.scroller.dispose(); this.painter?.dispose(); this.frames = []; this.richText.clear(); this.cellCache.clear(); this.rows = []; this.cols = []; this.mergeBoxes.clear(); this.gridCanvas.width = this.gridCanvas.height = this.interactionCanvas.width = this.interactionCanvas.height = 0; this.element.replaceChildren(); this.element.remove(); }
+  dispose(): void { if (this.disposed) return; this.disposed = true; this.generation++; if (this.scheduled) this.element.ownerDocument.defaultView!.cancelAnimationFrame(this.scheduled); this.scheduled = 0; if (this.presenceFrame) this.element.ownerDocument.defaultView!.cancelAnimationFrame(this.presenceFrame); this.presenceFrame = 0; this.resizeObserver?.disconnect(); this.cleanup.splice(0).forEach(fn => fn()); this.scroller.dispose(); this.painter?.dispose(); this.frames = []; this.richText.clear(); this.nativeRules.clear(); this.nativeCells.clear(); this.cellCache.clear(); this.rows = []; this.cols = []; this.mergeBoxes.clear(); this.gridCanvas.width = this.gridCanvas.height = this.interactionCanvas.width = this.interactionCanvas.height = 0; this.element.replaceChildren(); this.element.remove(); }
 }
 export function mountCanvasWorkbookSurface(container: HTMLElement, session: WorkbookKernelSession, options?: CanvasWorkbookSurfaceOptions): CanvasWorkbookSurface { return new CanvasWorkbookSurface(container, session, options); }
