@@ -1,8 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { describe, expect, it, vi } from "vitest";
-vi.mock("@doffi/core", async (original) => ({ ...await original<object>(), ...await import("../../core/src/workbook-v3/index.js") }));
 import { importXlsxToChunkedPackage, exportChunkedPackageToXlsx } from "../src/xlsx-v3/index.js";
-import { InMemoryWorkbookChunkStore, createWorkbookKernelSession } from "../../core/src/workbook-v3/index.js";
+import { InMemoryWorkbookChunkStore, createWorkbookKernelSession } from "@doffi/core";
 import { importXlsx } from "../src/xlsx-import.js";
 import { openDocument } from "@doffi/core";
 import { readDocumentZip } from "../src/document-zip.js";
