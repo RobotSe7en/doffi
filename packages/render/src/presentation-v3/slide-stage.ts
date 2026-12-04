@@ -15,6 +15,7 @@ import { svgElement } from "../drawing/svg.js";
 import { svgFill, resolvedColor } from "../drawing/appearance.js";
 import { PresentationMediaScheduler } from "./media-scheduler.js";
 import type { PresentationMediaSchedulerOptions } from "./media-scheduler.js";
+import { fitPresentationV3Text } from "./text-layout.js";
 import { PresentationV3SceneBuilder } from "./scene.js";
 import type { PresentationV3Scene, PresentationV3SceneObject } from "./scene.js";
 
@@ -129,9 +130,8 @@ export class PresentationV3Stage {
     if (kind === "solid") page.style.backgroundColor = resolvedColor(page.ownerDocument, computed, "--office-fill", "white");
     if (kind === "linear") { const svg = svgElement(page.ownerDocument, "svg", { width: "100%", height: "100%", viewBox: `0 0 ${scene.width} ${scene.height}` }); svg.style.cssText = "position:absolute;inset:0;pointer-events:none"; svg.append(svgElement(page.ownerDocument, "rect", { width: scene.width, height: scene.height, fill: svgFill(page.ownerDocument, computed, svg, "v3-background", { x: 0, y: 0, width: scene.width, height: scene.height }) })); page.prepend(svg); }
     if (kind === "image") {
-      const sources = [scene.source, scene.source.parent, scene.source.parent?.parent], assets = this.session.getStyles().presentation.assets;
-      const background = Object.values(assets).find(ref => sources.some(source => source?.attrs["data-office-background-image"] === ref.path));
-      if (background) { const image = page.ownerDocument.createElement("img"); image.style.cssText = "position:absolute;inset:0;width:100%;height:100%"; page.prepend(image); this.observeMedia(this.media.attachImage(image, background, generation), image); }
+      const background = scene.background;
+      if (background) { const image = page.ownerDocument.createElement("img"); image.dataset.presentationBackground = "true"; image.style.cssText = "position:absolute;inset:0;width:100%;height:100%"; page.prepend(image); this.observeMedia(this.media.attachImage(image, background, generation), image); }
     }
   }
   private sourceNode(node: SlideNodeView, scene: PresentationV3Scene): Node {
@@ -216,6 +216,14 @@ export class PresentationV3Stage {
       content.style.cssText = "position:absolute;" + textTransform(node, rect) + `;padding:${insets.join(" ")};justify-content:${anchor === "ctr" ? "center" : anchor === "b" ? "flex-end" : "flex-start"};white-space:${"text" in definition && definition.text?.wrap === false ? "pre" : "pre-wrap"}`;
       if (computed.getPropertyValue("--office-text-direction").trim() === "eaVert") { content.style.writingMode = "vertical-rl"; content.style.textOrientation = "mixed"; }
       for (const child of object.node.children) content.append(this.sourceNode(child, scene)); node.append(content); this.decorateText(content);
+      const textProperties = "text" in definition ? definition.text ?? {} : {};
+      fitPresentationV3Text(content, textProperties, { width: g.width, height: g.height, anchor, rotated: g.rotation !== 0 || g.flipH || g.flipV, resize: (width, height) => {
+        const updated = definition.kind === "geometry" && definition.customGeometry ? evaluatePresentationCustomGeometry(definition.customGeometry, width, height) : evaluatePresentationPreset(preset, width, height, adjustments);
+        const replacement = createDrawingGeometryView(document, computed, { preset, geometry: updated, widthPt: width, heightPt: height, id: "v3-shape-" + ++this.svgSerial, fillFallback: definition.kind === "geometry" ? "#4472c4" : "none", strokeFallback: "none", orientation: { rotationDegrees: g.rotation, flipH: g.flipH, flipV: g.flipV } });
+        node.querySelector(":scope > svg")?.replaceWith(replacement); node.style.width = width + "pt"; node.style.height = height + "pt";
+        content.style.cssText = "position:absolute;" + textTransform(node, updated.textRect ?? { x: 0, y: 0, width, height }) + `;padding:${insets.join(" ")};justify-content:${anchor === "ctr" ? "center" : anchor === "b" ? "flex-end" : "flex-start"};white-space:${textProperties.wrap === false ? "pre" : "pre-wrap"}`;
+        if (computed.getPropertyValue("--office-text-direction").trim() === "eaVert") { content.style.writingMode = "vertical-rl"; content.style.textOrientation = "mixed"; }
+      } });
     }
   }
   private decorateText(content: HTMLElement): void {

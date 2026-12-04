@@ -44,3 +44,8 @@
 当前 PPT 图片导入／导出和上传验证均限定 PNG、JPEG、WebP；EMF 原件保留并使用其 PNG 预览。尺寸预检与该既有可渲染范围一致，未新增 GIF／BMP／SVG 支持声明。
 
 V1 代码仍保留，本线不执行 Wave C 物理切净。
+
+
+## 背景与原生文本适配补强（待最终浏览器重验）
+
+修正导入源将背景图放在 slide/layout/master 的直接 `img[data-office-background-image="true"]` 子节点、而非根属性路径的映射。背景按 slide→layout→master 解析已授权 CAS。文字适配补齐 `autoFit=normal/shape`、`fontScale`、`lineSpacingReduction` 及占位符继承；只更改当前视图字体和几何，不回写源 CRDT。新增纯函数与场景回归已执行，新增真实浏览器背景／缩放／行距／自动适配回归已编写，等待 Lead 独占时段执行。旧 source76932ef9 压力指标不能作为补强后的最终验收。
