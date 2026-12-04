@@ -1,0 +1,38 @@
+import { describe, expect, it, vi } from "vitest";
+import { createWordChunkPlan, createWordDocument, openDocument } from "@doffi/core";
+import type { WordChunkView, WordNodeView, WordStyles } from "@doffi/core";
+import { wordChunkNumberingStarts, wordTableRowSlice, validateWordChunkRecord } from "../src/word-v3/chunk-dom.js";
+import { loadWordFontProbe, releaseWordFontProbe } from "../src/word-font-probe.js";
+const node = (nodeId: string, tagName = "p", attributes: Readonly<Record<string, string>> = {}, children: readonly WordNodeView[] = []): WordNodeView => ({ nodeId, tagName, kind: "paragraph", attributes: { "data-node-id": nodeId, ...attributes }, properties: {}, children });
+describe("chunk-local Word bridge", () => {
+  it("continues explicit and style-linked numbering without mutating the descriptor seed", () => {
+    const plan = createWordChunkPlan(openDocument(createWordDocument({ documentId: "numbering" }), { kind: "document" }));
+    const styles: WordStyles = { ...plan.styles, word: { ...plan.styles.word, metadata: { ...plan.styles.word.metadata, word: { ...plan.styles.word.metadata.word!, numbering: [{ numberingId: "n", levels: [{ level: 0, start: 1, format: "decimal", text: "%1.", suffix: "space", cssClass: "marker", pStyle: "List" }] }] } } } };
+    const blocks = [node("p0", "p", { "data-word-numbering": "n" }), node("p1", "p", { "data-word-style": "List" }), node("p2", "p", { "data-word-style": "List" })];
+    const view: WordChunkView = { chunkId: "one", blocks, nodes: new Map(blocks.map(n => [n.nodeId, n])), records: [], annotations: [], suggestions: [], headings: [] };
+    const descriptor = { ...plan.styles.word.chunks[0]!, numberingStart: { n: [30] } };
+    const starts = wordChunkNumberingStarts(view, styles, descriptor);
+    expect(starts.get("p0")!.n).toEqual([30]); expect(starts.get("p1")!.n).toEqual([31]); expect(starts.get("p2")!.n).toEqual([32]);
+    expect(descriptor.numberingStart.n).toEqual([30]);
+  });
+  it("rejects untyped metadata before it reaches CSS-generating legacy composers", () => {
+    expect(() => validateWordChunkRecord({ field: "controls", index: 0, value: { nodeId: "control", kind: "script" } })).toThrow();
+    expect(() => validateWordChunkRecord({ field: "styleDefinitions", index: 0, value: { css: "p{background:url(https://evil.test/x)}", style: { styleId: "safe", kind: "paragraph", cssClass: "safe" } } })).toThrow();
+    expect(() => validateWordChunkRecord({ field: "fields", index: 0, value: { nodeId: "field", instruction: "PAGE", resultState: "cached", resultNodeIds: ["result"] } })).not.toThrow();
+  });
+  it("does not install a private font face after its scope was already disposed", async () => {
+    let created!: FontFace, complete!: (face: FontFace) => void;
+    const loaded = new Promise<FontFace>(resolve => { complete = resolve; });
+    class Face { constructor() { created = this as unknown as FontFace; } load(): Promise<FontFace> { return loaded; } }
+    const fonts = { add: vi.fn(), delete: vi.fn() }, document = { defaultView: { FontFace: Face }, fonts } as unknown as Document;
+    const pending = loadWordFontProbe(document); releaseWordFontProbe(document); complete(created); await pending;
+    expect(fonts.add).not.toHaveBeenCalled(); expect(fonts.delete).toHaveBeenCalledWith(created);
+  });
+  it("selects a row interval and repeated THEAD in data before creating any DOM", () => {
+    const rows = Array.from({ length: 520 }, (_, i) => node("row" + i, "tr", {}, [node("cell" + i, "td")]));
+    const table = node("table", "table", {}, [node("thead", "thead", {}, [rows[0]!]), node("tbody", "tbody", {}, rows.slice(1))]);
+    const sliced = wordTableRowSlice(table, 400, 402);
+    const ids: string[] = []; const visit = (n: WordNodeView): void => { if (n.tagName === "tr") ids.push(n.nodeId); for (const child of n.children) visit(child); }; visit(sliced);
+    expect(ids).toEqual(["row0", "row400", "row401"]); expect(table.children[1]!.children).toHaveLength(519);
+  });
+});

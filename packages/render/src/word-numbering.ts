@@ -55,6 +55,7 @@ export function composeWordNumbering(
   hostedFonts: HostedWordFonts | undefined,
   probes: FontProbeCache,
   assetUrls?: ReadonlyMap<string, string>,
+  numberingStart?: Readonly<Record<string, readonly number[]>>,
 ): readonly FontResolution[] {
   if (!word?.numbering.length) return [];
   const view = document.defaultView!,
@@ -76,7 +77,7 @@ export function composeWordNumbering(
   for (const story of word.stories) {
     const root = document.querySelector('[data-node-id="' + CSS.escape(story.rootNodeId) + '"]');
     if (!root) continue;
-    const counters = new Map<string, number[]>();
+    const counters = new Map<string, number[]>(Object.entries(numberingStart ?? {}).map(([id, values]) => [id, [...values]]));
     const selector = styleLinks.size ? "[data-word-numbering],[data-word-style]" : "[data-word-numbering]";
     for (const paragraph of root.querySelectorAll<HTMLElement>(selector)) {
       if (paragraph.dataset.wordNumberingOff === "true") continue;

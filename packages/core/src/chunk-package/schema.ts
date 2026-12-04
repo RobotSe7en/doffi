@@ -41,7 +41,7 @@ function envelopeSchema(payload: z.ZodType<KernelOpPayload>): z.ZodType<OpEnvelo
 export const OpEnvelopeSchema = envelopeSchema(KernelOpPayloadSchema);
 // Only the binary encoder/decoder may use these shapes: it has already checked
 // every nested value, prototype, cycle and budget while writing/reading bytes.
-export const OpEnvelopeShapeSchema = envelopeSchema(payloadSchema(z.custom<KernelValue>()));
+export const OpEnvelopeShapeSchema = envelopeSchema(payloadSchema(z.custom<KernelValue>(value => value !== undefined)));
 function snapshotSchema(envelope: z.ZodType<OpEnvelope>): z.ZodType<KernelChunkSnapshot> { return z.strictObject({
   formatVersion: z.literal(2), chunkId: ChunkIdSchema, operations: z.array(envelope).max(1_000_000), versionVector: VersionVectorSchema,
   textCheckpoint: z.strictObject({

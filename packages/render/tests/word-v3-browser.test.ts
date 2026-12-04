@@ -1,0 +1,182 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { readFile } from "node:fs/promises";
+import { createWordDocument, createWordChunkPlan, openDocument, InMemoryChunkStore, encodeChunkSnapshot } from "@doffi/core";
+import type { WordChunkPlan, WordDocumentMetadata } from "@doffi/core";
+import { importDocxToChunkedPackage } from "@doffi/office";
+import { createWordV3Browser, wordStoreData, startWordV3MeasureTrace } from "../../../scripts/word-v3-browser-harness.mjs";
+const enc = new TextEncoder(), dec = new TextDecoder();
+function plan(html: string, capacity = 20, columns = 1): WordChunkPlan {
+  const files = new Map(createWordDocument({ documentId: "v3-browser" }));
+  files.set("content.html", enc.encode(dec.decode(files.get("content.html")!).replace(/<p data-node-id="paragraph-1"[^>]*><\/p>/, html)));
+  if (columns > 1) {
+    const metadata = JSON.parse(dec.decode(files.get("metadata.json")!)) as WordDocumentMetadata;
+    metadata.sections[0]!.columns = { count: columns, gap: 12 };
+    metadata.pageSetup = { unit: "pt", width: 300, height: 120, margins: { top: 12, right: 12, bottom: 12, left: 12 } };
+    files.set("metadata.json", enc.encode(JSON.stringify(metadata)));
+  }
+  return createWordChunkPlan(openDocument(files, { kind: "document" }), { blocksPerChunk: capacity });
+}
+async function store(p: WordChunkPlan): Promise<InMemoryChunkStore> {
+  const s = new InMemoryChunkStore(p.manifest); await s.writeStyles(p.styles.tokens, p.styles.themeCss);
+  for (const snapshot of p.snapshots) await s.commitChunkSnapshot(snapshot.chunkId, encodeChunkSnapshot(snapshot), 0);
+  return s;
+}
+let harness: Awaited<ReturnType<typeof createWordV3Browser>>;
+beforeAll(async () => { harness = await createWordV3Browser(); }, 120000);
+afterAll(async () => { await harness?.close(); });
+async function install(source: InMemoryChunkStore): Promise<void> {
+  await harness.page.evaluate(async data => {
+    const w = window as unknown as { wordV3Store(data: unknown): Promise<unknown>; testStore: unknown };
+    w.testStore = await w.wordV3Store(data);
+  }, await wordStoreData(source));
+}
+describe("Word v3 actual Chromium", () => {
+  it("physically evicts body DOM across 2,000 pages, retains pins, and invalidates one edited chunk", async () => {
+    await install(await store(plan(Array.from({ length: 2000 }, (_, i) => `<p class="word-normal" data-node-id="p${i}" style="break-before:page">中文 ABC ${i}</p>`).join(""))));
+    const result = await harness.page.evaluate<{ cold: string[]; first: boolean; invalidateReads: string[]; pinned: boolean; rangeStill: boolean; released: boolean; noOld: boolean; tail: boolean; nodes: number; pages: number; poolEmpty: boolean; digest: number; disposed: number[]; splitMounted: boolean; preserved: boolean; protectedDuringRefinement: boolean }>(`(async () => {
+      const {createWordKernelSession,mountVirtualizedWordCanvas}=window.wordV3, store=window.testStore, reads=[], slices=[];
+      const read=store.readChunk.bind(store); store.readChunk=async id=>{reads.push(id);return read(id)};
+      const session=createWordKernelSession({actorId:'test',store,clientOptions:{inlineFallback:true}});await session.open();window.__wordV3DigestCalls=0;
+      const canvas=mountVirtualizedWordCanvas(document.getElementById('host'),session,{fonts:window.wordV3Fonts,background:false,onSlice:ms=>slices.push(ms)});await canvas.ready;
+      const cold=[...reads], first=canvas.stage.querySelector('[data-node-id="p0"]'),earlyPin=canvas.pinBlock('s0.c0','p0');
+      await session.insertText('p0',0,'改'); const before=reads.length; await canvas.invalidateChunks(['s0.c0']); const invalidateReads=reads.slice(before);
+      await canvas.measureAll(); const protectedDuringRefinement=first===canvas.stage.querySelector('[data-node-id="p0"]');canvas.unpin(earlyPin);await canvas.syncViewport(); const firstStable=canvas.stage.querySelector('[data-node-id="p0"]');
+      const blockPin=canvas.pinBlock('s0.c0','p0'),pagePin=canvas.pinPageRange(0,0);await canvas.syncViewport();
+      await canvas.jumpToPage(1500);const pinned=firstStable.isConnected&&canvas.stage.contains(firstStable), noOld=canvas.stage.querySelector('[data-node-id="p30"]')===null;
+      canvas.unpin(blockPin);await canvas.syncViewport();const rangeStill=canvas.stage.contains(firstStable);
+      canvas.unpin(pagePin);await canvas.syncViewport();const released=!canvas.stage.contains(firstStable);
+      await canvas.jumpToPage(1999); const tail=Boolean(canvas.stage.querySelector('[data-node-id="p1999"]'));
+      const nodes=canvas.stage.querySelectorAll('*').length,pages=canvas.layout.pageCount();
+      const preservePin=canvas.pinPageRange(0,0);await canvas.syncViewport();const unchanged=canvas.stage.querySelector('[data-node-id="p0"]');
+      const split=await session.splitParagraph('p1999',1);await canvas.invalidateChunks(['s0.c99']);await canvas.syncViewport();
+      const splitMounted=Boolean(canvas.stage.querySelector('[data-node-id="'+split+'"]')),preserved=unchanged===canvas.stage.querySelector('[data-node-id="p0"]');canvas.unpin(preservePin);
+      const poolEmpty=canvas.measurePool.element.childNodes.length===0;
+      const stage=canvas.stage,pool=canvas.measurePool.element;canvas.dispose();await session.dispose();
+      return {cold,first:Boolean(first),invalidateReads,pinned,rangeStill,released,noOld,tail,nodes,pages,poolEmpty,splitMounted,preserved,protectedDuringRefinement,digest:window.__wordV3DigestCalls,disposed:[stage.childNodes.length,pool.childNodes.length]};
+    })()`);
+    expect(result.cold).toEqual(["s0.c0"]); expect(result.first).toBe(true);
+    expect(result.invalidateReads).toEqual([]); expect(result.pinned).toBe(true); expect(result.rangeStill).toBe(true); expect(result.released).toBe(true);
+    expect(result.noOld).toBe(true); expect(result.tail).toBe(true); expect(result.pages).toBe(2000); expect(result.nodes).toBeLessThan(8000);
+    expect(result.protectedDuringRefinement).toBe(true); expect(result.splitMounted).toBe(true); expect(result.preserved).toBe(true); expect(result.poolEmpty).toBe(true); expect(result.digest).toBe(0); expect(result.disposed).toEqual([0, 0]);
+  });
+  it("slices a 520-row table before mounting and repeats native headers", async () => {
+    const rows = Array.from({ length: 520 }, (_, i) => `<tr data-node-id="row${i}"${i === 0 ? ' data-word-tbl-header="true"' : ''}><td data-node-id="cell${i}"><p class="word-normal" data-node-id="p${i}">行 ${i}</p></td></tr>`).join("");
+    await install(await store(plan(`<table data-node-id="large" style="width:400pt;border-collapse:collapse"><tbody>${rows}</tbody></table>`)));
+    const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{
+      const {createWordKernelSession,mountVirtualizedWordCanvas}=window.wordV3;
+      const session=createWordKernelSession({actorId:'table',store:window.testStore,clientOptions:{inlineFallback:true}});await session.open();
+      const canvas=mountVirtualizedWordCanvas(document.getElementById('host'),session,{fonts:window.wordV3Fonts,background:false});await canvas.ready;
+      let peakRows=0;const observer=new MutationObserver(()=>{peakRows=Math.max(peakRows,canvas.stage.querySelectorAll('tr').length+canvas.measurePool.element.querySelectorAll('tr').length)});observer.observe(canvas.element.shadowRoot,{childList:true,subtree:true});
+      await canvas.measureAll();await canvas.jumpToPage(canvas.layout.pageCount()-1);await canvas.syncViewport();
+      const result={pages:canvas.layout.pageCount(),rows:canvas.stage.querySelectorAll('tr').length,peakRows,headers:canvas.stage.querySelectorAll('thead,[data-word-tbl-header]').length,placeholders:canvas.stage.querySelectorAll('[data-word-row-placeholder]').length,last:Boolean(canvas.stage.querySelector('[data-node-id="row519"]'))};observer.disconnect();canvas.dispose();await session.dispose();return result;
+    })()`);
+    expect(result.pages).toBeGreaterThan(5); expect(result.rows).toBeLessThan(520); expect(result.peakRows).toBeLessThan(520); expect(result.headers).toBeGreaterThan(0); expect(result.placeholders).toBeGreaterThan(0); expect(result.last).toBe(true);
+  });
+  it.each(["02-table-merges", "03-images", "04-styles-sections", "07-fields", "08-comments-revisions", "09-chinese-fonts"])("shares physical page count and first/last ownership with print: %s", async name => {
+    const s = new InMemoryChunkStore({ formatVersion: 2, documentId: name, kind: "document", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
+    await importDocxToChunkedPackage(new Uint8Array(await readFile(new URL(`../../../examples/docx/${name}.docx`, import.meta.url))), s, { documentId: name, blocksPerChunk: 2 });
+    await install(s);
+    const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{
+      const {createWordKernelSession,mountVirtualizedWordCanvas,renderWordV3Print}=window.wordV3;
+      const session=createWordKernelSession({actorId:'parity',store:window.testStore,clientOptions:{inlineFallback:true}});await session.open();
+      const canvas=mountVirtualizedWordCanvas(document.getElementById('host'),session,{fonts:window.wordV3Fonts,background:false});await canvas.ready;await canvas.measureAll();
+      const print=await renderWordV3Print(session,{fonts:window.wordV3Fonts});const ownership=p=>{const nodes=[...p.querySelectorAll('.word-v3-body [data-node-id]')];return [nodes[0]?.dataset.nodeId??null,nodes[nodes.length-1]?.dataset.nodeId??null]};
+      const pairs=[];for(let i=0;i<print.pages.length;i++){await canvas.jumpToPage(i);await canvas.syncViewport();pairs.push([ownership(canvas.stage.querySelector('[data-word-page-index="'+i+'"]')),ownership(print.pages[i])]);}
+      const result={canvas:canvas.layout.pageCount(),print:print.pages.length,pairs};print.dispose();canvas.dispose();await session.dispose();return result;
+    })()`);
+    expect(result.canvas).toBe(result.print); for (const [preview, printed] of result.pairs) expect(preview).toEqual(printed);
+  });
+  it("uses the shared column flow and carries a partially filled column across chunks", async () => {
+    await install(await store(plan(Array.from({ length: 20 }, (_, i) => `<p class="word-normal" data-node-id="p${i}">段 ${i}</p>`).join(""), 4, 2)));
+    const result = await harness.page.evaluate<{ pages: number; left: number; right: number }>(`(async()=>{
+      const {createWordKernelSession,mountVirtualizedWordCanvas}=window.wordV3;
+      const session=createWordKernelSession({actorId:'columns',store:window.testStore,clientOptions:{inlineFallback:true}});await session.open();
+      const canvas=mountVirtualizedWordCanvas(document.getElementById('host'),session,{fonts:window.wordV3Fonts,background:false});await canvas.ready;await canvas.measureAll();await canvas.jumpToPage(0);await canvas.syncViewport();
+      const textRect=id=>{const node=canvas.stage.querySelector('[data-node-id="'+id+'"]'),walker=document.createTreeWalker(node,4),range=document.createRange();range.selectNodeContents(walker.nextNode());return range.getBoundingClientRect()};
+      const result={pages:canvas.layout.pageCount(),left:textRect('p0').left,right:textRect('p5').left};canvas.dispose();await session.dispose();return result;
+    })()`);
+    expect(result.pages).toBe(2); expect(result.right).toBeGreaterThan(result.left + 100);
+  });
+  it("joins cross-chunk logical paragraphs without a second visual paragraph", async () => {
+    await install(await store(plan('<p class="word-normal" data-node-id="p0">甲乙</p><p class="word-normal" data-node-id="p1">丙丁</p>', 1)));
+    const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{
+      const {createWordKernelSession,mountVirtualizedWordCanvas}=window.wordV3;
+      const session=createWordKernelSession({actorId:'continuation',store:window.testStore,clientOptions:{inlineFallback:true}});await session.open();await session.mergeParagraphs('p0','p1');
+      const canvas=mountVirtualizedWordCanvas(document.getElementById('host'),session,{fonts:window.wordV3Fonts,background:false});await canvas.ready;await canvas.measureAll();await canvas.syncViewport();
+      const result={paragraphs:canvas.stage.querySelectorAll('p').length,text:canvas.stage.querySelector('p')?.textContent,projection:canvas.stage.querySelector('[data-word-source-node="p1"]')?.dataset.wordFrom};canvas.dispose();await session.dispose();return result;
+    })()`);
+    expect(result).toEqual({ paragraphs: 1, text: "甲乙丙丁", projection: "0" });
+  });
+  it("preempts stale background work, prioritizes the target, empties the pool and cancels on disposal", async () => {
+    await install(await store(plan(Array.from({ length: 4 }, (_, i) => `<p class="word-normal" data-node-id="p${i}">段 ${i}</p>`).join(""), 1)));
+    const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{
+      const {createWordKernelSession,WordLayoutIndex,OffscreenMeasurePool}=window.wordV3,reads=[],slices=[];
+      const store=window.testStore,read=store.readChunk.bind(store);store.readChunk=async id=>{reads.push(id);return read(id)};
+      const session=createWordKernelSession({actorId:'pool',store,clientOptions:{inlineFallback:true}});await session.open();reads.length=0;
+      const index=new WordLayoutIndex(session.getStyles().word),pool=new OffscreenMeasurePool(document.getElementById('host'),session,index,{fonts:window.wordV3Fonts,sliceBudgetMs:5,onSlice:ms=>slices.push(ms),onMeasured:r=>index.updateChunkMetrics(r.chunkId,r.metrics)});
+      const stale=pool.request('s0.c1','background').catch(e=>e.code);pool.preempt();const cancelled=await stale;
+      const near=pool.request('s0.c2','nearby'),target=pool.request('s0.c3','viewport');await Promise.all([near,target]);
+      const empty=pool.element.childNodes.length;const pending=pool.request('s0.c1','background').catch(e=>e.code);pool.dispose();const disposed=await pending;
+      await session.dispose();return {cancelled,disposed,reads,empty,pending:pool.pendingCount,slices:slices.length};
+    })()`);
+    expect(result.cancelled).toBe("OperationCancelled"); expect(result.disposed).toBe("OperationCancelled");
+    expect(result.reads).toEqual(["s0.c3", "s0.c2"]); expect(result.empty).toBe(0); expect(result.pending).toBe(0); expect(result.slices).toBeGreaterThan(0);
+  });
+  it("preempts an active stalled read without letting its late completion touch the next DOM job", async () => {
+    await install(await store(plan(Array.from({ length: 4 }, (_, i) => `<p class="word-normal" data-node-id="p${i}">段 ${i}</p>`).join(""), 1)));
+    const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{
+      const {createWordKernelSession,WordLayoutIndex,OffscreenMeasurePool}=window.wordV3,store=window.testStore,read=store.readChunk.bind(store);
+      let release,started;const waiting=new Promise(r=>{started=r}),gate=new Promise(r=>{release=r});
+      store.readChunk=async id=>{if(id==='s0.c1'){started();await gate}return read(id)};
+      const session=createWordKernelSession({actorId:'cancel-active',store,clientOptions:{inlineFallback:true}});await session.open();
+      const index=new WordLayoutIndex(session.getStyles().word),pool=new OffscreenMeasurePool(document.getElementById('host'),session,index,{fonts:window.wordV3Fonts,onMeasured:r=>index.updateChunkMetrics(r.chunkId,r.metrics)});
+      const stale=pool.request('s0.c1','viewport').catch(e=>e.code);await waiting;pool.preempt(true);
+      const target=await Promise.race([pool.request('s0.c3','viewport'),new Promise((_,reject)=>setTimeout(()=>reject(new Error('target remained blocked behind old read')),1000))]);
+      const cancelled=await stale;release();await session.ensureChunksLoaded(['s0.c1']);await new Promise(r=>setTimeout(r,0));
+      const result={cancelled,target:target.chunkId,empty:pool.element.childNodes.length};pool.dispose();await session.dispose();return result;
+    })()`);
+    expect(result).toEqual({ cancelled: "OperationCancelled", target: "s0.c3", empty: 0 });
+  });
+  it("settles a genuinely empty section and releases its blank page", async () => {
+    await install(await store(plan("")));
+    const result = await harness.page.evaluate<{ pages: number; dom: number }>(`(async()=>{const {createWordKernelSession,mountVirtualizedWordCanvas}=window.wordV3;const session=createWordKernelSession({actorId:'empty',store:window.testStore,clientOptions:{inlineFallback:true}});await session.open();const canvas=mountVirtualizedWordCanvas(document.getElementById('host'),session,{fonts:window.wordV3Fonts,background:false});await canvas.ready;const result={pages:canvas.layout.pageCount(),dom:canvas.stage.querySelectorAll('[data-word-page-index]').length};canvas.dispose();await session.dispose();return result;})()`);
+    expect(result).toEqual({ pages: 1, dom: 1 });
+  });
+  it("lets a newer canvas jump own the target window while the older read is still pending", async () => {
+    await install(await store(plan(Array.from({ length: 2000 }, (_, i) => `<p class="word-normal" data-node-id="p${i}" style="break-before:page">段 ${i}</p>`).join(""))));
+    const result = await harness.page.evaluate<{ stale: string; target: boolean; finalNode: boolean; sequential: boolean }>(`(async()=>{
+      const {createWordKernelSession,mountVirtualizedWordCanvas}=window.wordV3,store=window.testStore,read=store.readChunk.bind(store);
+      let release,started;const waiting=new Promise(r=>{started=r}),gate=new Promise(r=>{release=r});
+      store.readChunk=async id=>{if(id==='s0.c90'){started();await gate}return read(id)};
+      const session=createWordKernelSession({actorId:'jump-race',store,clientOptions:{inlineFallback:true}});await session.open();
+      const canvas=mountVirtualizedWordCanvas(document.getElementById('host'),session,{fonts:window.wordV3Fonts,background:false});await canvas.ready;
+      const old=canvas.jumpToNode('p1800','s0.c90').then(()=> 'unexpected success',e=>e.code);await waiting;
+      await canvas.jumpToNode('p1999','s0.c99');await canvas.syncViewport();const target=Boolean(canvas.stage.querySelector('[data-node-id="p1999"]'));
+      const stale=await old;release();await session.ensureChunksLoaded(['s0.c90']);await new Promise(r=>setTimeout(r,0));await canvas.syncViewport();
+      const finalNode=Boolean(canvas.stage.querySelector('[data-node-id="p1999"]'));
+      await canvas.jumpToNode('p1000','s0.c50');await canvas.jumpToNode('p1999','s0.c99');await canvas.syncViewport();
+      const sequential=Boolean(canvas.stage.querySelector('[data-node-id="p1999"]'));canvas.dispose();await session.dispose();return {stale,target,finalNode,sequential};
+    })()`);
+    expect(result).toEqual({ stale: "OperationCancelled", target: true, finalNode: true, sequential: true });
+  });
+  it("uses authored paragraph-mark formatting through run wrappers and after insert/undo", async () => {
+    await install(await store(plan('<p class="word-normal" data-node-id="p0"><span data-node-id="mark0" data-word-paragraph-mark="true" style="font-size:24pt"></span></p>')));
+    const result = await harness.page.evaluate<{ empty: number; edited: number; undo: number }>(`(async()=>{
+      const {createWordKernelSession,mountVirtualizedWordCanvas}=window.wordV3;const session=createWordKernelSession({actorId:'mark-format',store:window.testStore,clientOptions:{inlineFallback:true}});await session.open();const canvas=mountVirtualizedWordCanvas(document.getElementById('host'),session,{fonts:window.wordV3Fonts,background:false});await canvas.ready;await canvas.measureAll();const size=()=>parseFloat(getComputedStyle(canvas.stage.querySelector('p[data-node-id="p0"]')).fontSize);const empty=size();await session.insertText('p0',0,'x');await canvas.invalidateChunks(['s0.c0']);const edited=size();await session.undo();await canvas.invalidateChunks(['s0.c0']);const undo=size();canvas.dispose();await session.dispose();return {empty,edited,undo};})()`);
+    expect(result.empty).toBe(32); expect(result.edited).toBe(16); expect(result.undo).toBe(32);
+  });
+  it("releases its private metric face from the shared host document", async () => {
+    await install(await store(plan('<p class="word-normal" data-node-id="p0">中文字体</p>')));
+    const result = await harness.page.evaluate<{ before: number; during: number; after: number }>(`(async()=>{const {createWordKernelSession,mountVirtualizedWordCanvas}=window.wordV3;const count=()=>[...document.fonts].filter(f=>f.family.startsWith('Doffi Metric Probe ')).length;const before=count();const session=createWordKernelSession({actorId:'font-dispose',store:window.testStore,clientOptions:{inlineFallback:true}});await session.open();const canvas=mountVirtualizedWordCanvas(document.getElementById('host'),session,{fonts:window.wordV3Fonts,background:false});await canvas.ready;const during=count();canvas.dispose();await session.dispose();return {before,during,after:count()};})()`);
+    expect(result.during).toBe(result.before + 1); expect(result.after).toBe(result.before);
+  });
+  it("calibrates trace occupancy independently of asynchronous waiting", async () => {
+    const stop = await startWordV3MeasureTrace(harness.browser);
+    await harness.page.evaluate(() => { performance.mark("doffi-word-v3-unit-start"); const start = performance.now(); while (performance.now() - start < 20) { /* known synchronous workload */ } performance.mark("doffi-word-v3-unit-end"); });
+    const trace = await stop(); expect(trace.maxMeasureTaskMs).toBeGreaterThanOrEqual(18); expect(trace.measuredTasks).toBeGreaterThan(0);
+  });
+  it("rejects executable source and keeps scoped document queries inside the chunk", async () => {
+    const result = await harness.page.evaluate(`(()=>{const {instantiateWordNode,scopedWordDocument}=window.wordV3;const scope=document.createElement('div'),inside=document.createElement('p'),outside=document.createElement('p');scope.append(inside);document.body.append(scope,outside);const scoped=scopedWordDocument(document,scope);let rejected=0;for(const [tagName,attributes] of [['script',{}],['span',{onclick:'alert(1)'}],['img',{src:'https://evil.test/image.png'}],['p',{style:'background:url(https://evil.test/a)'}]]){try{instantiateWordNode(document,{nodeId:'x',kind:'paragraph',tagName,attributes,properties:{},children:[]},new Map())}catch{rejected++}}const found=scoped.querySelectorAll('p').length;scope.remove();outside.remove();return {rejected,found};})()`);
+    expect(result).toEqual({ rejected: 4, found: 1 });
+  });
+});

@@ -1,0 +1,161 @@
+import { DocumentError } from "@doffi/core";
+import type { DeepReadonly, PageSetup, WordChunkDescriptor, WordSharedData } from "@doffi/core";
+import { wordPageSetup } from "../word-grid.js";
+
+export const WORD_V3_PAGE_GAP = 24;
+export const wordPx = (pt: number): number => pt * 4 / 3;
+/** Zero-based prefix sums; mutation and lower-bound never enumerate the suffix. */
+class Fenwick {
+  private readonly tree: Float64Array;
+  constructor(readonly values: number[]) {
+    this.tree = new Float64Array(values.length + 1);
+    for (let i = 1; i <= values.length; i++) {
+      this.tree[i] = this.tree[i]! + values[i - 1]!;
+      const parent = i + (i & -i);
+      if (parent <= values.length) this.tree[parent] = this.tree[parent]! + this.tree[i]!;
+    }
+  }
+  prefix(end: number): number { let sum = 0; for (let i = end; i > 0; i -= i & -i) sum += this.tree[i]!; return sum; }
+  total(): number { return this.prefix(this.values.length); }
+  set(index: number, value: number): void {
+    const delta = value - this.values[index]!; this.values[index] = value;
+    for (let i = index + 1; i < this.tree.length; i += i & -i) this.tree[i] = this.tree[i]! + delta;
+  }
+  atOffset(offset: number): number {
+    let index = 0, sum = 0, bit = 1;
+    while (bit * 2 < this.tree.length) bit *= 2;
+    for (; bit; bit = Math.floor(bit / 2)) {
+      const next = index + bit;
+      if (next < this.tree.length && sum + this.tree[next]! <= offset) { index = next; sum += this.tree[next]!; }
+    }
+    return Math.min(index, this.values.length - 1);
+  }
+}
+export interface WordBlockMetrics {
+  readonly blockId: string;
+  /** Page ordinals relative to the first page touched by this chunk. */
+  readonly startPage: number;
+  readonly endPage: number;
+  readonly relTopPx: number;
+  readonly heightPx: number;
+  readonly splitOffsets: readonly number[];
+}
+export interface WordChunkMetrics {
+  readonly estimated: boolean;
+  /** Advance on the physical page-pitch axis, including fragmentation gaps. */
+  readonly heightPx: number;
+  readonly pageCount: number;
+  readonly blocks: readonly WordBlockMetrics[];
+  readonly startInsetPx?: number;
+}
+export interface WordChunkLayout extends WordChunkMetrics {
+  readonly chunkId: string;
+  readonly sectionIndex: number;
+}
+export interface WordChunkSlice { readonly chunkId: string; readonly offsetPx: number; readonly topPx: number; readonly heightPx: number }
+export interface WordPageBand {
+  readonly pageIndex: number;
+  readonly sectionIndex: number;
+  readonly sectionPageIndex: number;
+  readonly setup: DeepReadonly<PageSetup>;
+  readonly rect: { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
+  readonly chunkSlices: readonly WordChunkSlice[];
+  readonly hasHeader: boolean;
+  readonly hasFooter: boolean;
+}
+interface Entry { descriptor: WordChunkDescriptor; group: number; local: number; metrics: WordChunkLayout; blocks: Map<string, WordBlockMetrics> }
+interface Group { sectionIndex: number; setup: DeepReadonly<PageSetup>; pitch: number; entries: Entry[]; heights: Fenwick }
+/** Two levels of prefix sums: chunk advances within a section, then rounded
+ * physical section bands. Partial last pages continue across chunk boundaries.
+ * Derived page ordinals are resolved at query time, never rewritten in a suffix. */
+export class WordLayoutIndex {
+  readonly chunkIds: readonly string[];
+  private readonly entries = new Map<string, Entry>();
+  private readonly groups: Group[] = [];
+  private readonly groupHeights: Fenwick;
+  private readonly groupPages: Fenwick;
+  constructor(readonly shared: WordSharedData) {
+    for (const descriptor of shared.chunks) {
+      if (descriptor.sectionIndex === undefined) continue;
+      const sectionIndex = descriptor.sectionIndex, section = shared.metadata.sections[sectionIndex];
+      if (!section) throw new DocumentError("InvalidDocument", "Missing chunk section.");
+      let group = this.groups[this.groups.length - 1];
+      if (!group || group.sectionIndex !== sectionIndex) {
+        const setup = wordPageSetup(section, shared.metadata.pageSetup);
+        group = { sectionIndex, setup, pitch: wordPx(setup.height) + WORD_V3_PAGE_GAP, entries: [], heights: new Fenwick([]) };
+        this.groups.push(group);
+      }
+      const area = Math.max(1, wordPx(group.setup.height - group.setup.margins.top - group.setup.margins.bottom));
+      const estimatedContent = Math.max(1, descriptor.tableRows ? (descriptor.tableRows.to - descriptor.tableRows.from) * 24 : descriptor.topNodeIds.length * 24);
+      const heightPx = estimatedContent / area * group.pitch;
+      const metrics: WordChunkLayout = { chunkId: descriptor.chunkId, sectionIndex, estimated: true, heightPx, pageCount: Math.max(1, Math.ceil(heightPx / group.pitch)), blocks: [] };
+      const entry: Entry = { descriptor, group: this.groups.length - 1, local: group.entries.length, metrics, blocks: new Map() };
+      group.entries.push(entry); this.entries.set(descriptor.chunkId, entry);
+    }
+    for (const group of this.groups) group.heights = new Fenwick(group.entries.map(e => e.metrics.heightPx));
+    this.groupPages = new Fenwick(this.groups.map(g => Math.max(1, Math.ceil((g.heights.total() - 0.001) / g.pitch))));
+    this.groupHeights = new Fenwick(this.groups.map((g, i) => this.groupPages.values[i]! * g.pitch));
+    this.chunkIds = [...this.entries.keys()];
+  }
+  private entry(id: string): Entry { const value = this.entries.get(id); if (!value) throw new DocumentError("InvalidOperation", "Unknown body chunk."); return value; }
+  getChunk(id: string): WordChunkLayout { return this.entry(id).metrics; }
+  descriptor(id: string): WordChunkDescriptor { return this.entry(id).descriptor; }
+  setupForChunk(id: string): DeepReadonly<PageSetup> { return this.groups[this.entry(id).group]!.setup; }
+  pitchForChunk(id: string): number { return this.groups[this.entry(id).group]!.pitch; }
+  chunkTop(id: string): number { const e = this.entry(id); return this.groupHeights.prefix(e.group) + this.groups[e.group]!.heights.prefix(e.local); }
+  chunkStartInset(id: string): number { const e = this.entry(id), g = this.groups[e.group]!; const top = g.heights.prefix(e.local); return Math.max(0, top - Math.floor((top + 0.001) / g.pitch) * g.pitch); }
+  firstPageForChunk(id: string): number { const e = this.entry(id), g = this.groups[e.group]!; return this.groupPages.prefix(e.group) + Math.floor((g.heights.prefix(e.local) + 0.001) / g.pitch); }
+  totalHeightPx(): number { return Math.max(0, this.groupHeights.total() - WORD_V3_PAGE_GAP); }
+  pageCount(): number { return this.groupPages.total(); }
+  pageAtScrollY(y: number): number {
+    if (!this.groups.length) return 0;
+    const group = this.groupHeights.atOffset(Math.max(0, y)), g = this.groups[group]!;
+    return this.groupPages.prefix(group) + Math.min(this.groupPages.values[group]! - 1, Math.floor(Math.max(0, y - this.groupHeights.prefix(group)) / g.pitch));
+  }
+  scrollTopForPage(pageIndex: number): number {
+    if (!Number.isInteger(pageIndex) || pageIndex < 0 || pageIndex >= this.pageCount()) throw new DocumentError("InvalidOperation", "Page outside layout.");
+    const group = this.groupPages.atOffset(pageIndex);
+    return this.groupHeights.prefix(group) + (pageIndex - this.groupPages.prefix(group)) * this.groups[group]!.pitch;
+  }
+  scrollTopForBlock(chunkId: string, blockId: string): number {
+    const entry = this.entry(chunkId), block = entry.blocks.get(blockId);
+    return this.chunkTop(chunkId) + (block ? block.relTopPx + wordPx(this.groups[entry.group]!.setup.margins.top) : 0);
+  }
+  visiblePages(topPx: number, bottomPx: number): readonly WordPageBand[] {
+    if (!this.pageCount() || bottomPx <= topPx) return [];
+    const start = this.pageAtScrollY(topPx), end = this.pageAtScrollY(Math.max(topPx, bottomPx - 0.001)), pages: WordPageBand[] = [];
+    for (let page = start; page <= end; page++) pages.push(this.page(page));
+    return pages;
+  }
+  page(pageIndex: number): WordPageBand {
+    const y = this.scrollTopForPage(pageIndex), groupIndex = this.groupPages.atOffset(pageIndex), g = this.groups[groupIndex]!, section = this.shared.metadata.sections[g.sectionIndex]!;
+    const sectionPageIndex = pageIndex - this.groupPages.prefix(groupIndex), start = sectionPageIndex * g.pitch, end = start + g.pitch, slices: WordChunkSlice[] = [];
+    let local = Math.max(0, g.heights.atOffset(start)), top = g.heights.prefix(local);
+    while (local < g.entries.length && top < end - 0.001) {
+      const e = g.entries[local]!, height = e.metrics.heightPx;
+      if (top + height > start + 0.001) slices.push({ chunkId: e.descriptor.chunkId, offsetPx: Math.max(0, start - top), topPx: Math.max(0, top - start), heightPx: Math.min(end, top + height) - Math.max(start, top) });
+      top += height; local++;
+    }
+    return { pageIndex, sectionIndex: g.sectionIndex, sectionPageIndex, setup: g.setup, rect: { x: 0, y, width: wordPx(g.setup.width), height: wordPx(g.setup.height) }, chunkSlices: slices, hasHeader: Boolean(section.headers), hasFooter: Boolean(section.footers) };
+  }
+  updateChunkMetrics(chunkId: string, metrics: WordChunkMetrics, viewportTopPx?: number): { readonly scrollDeltaPx: number } {
+    if (!Number.isFinite(metrics.heightPx) || metrics.heightPx < 0 || !Number.isInteger(metrics.pageCount) || metrics.pageCount < 0) throw new DocumentError("InvalidOperation", "Invalid chunk metrics.");
+    const entry = this.entry(chunkId), group = this.groups[entry.group]!, oldTop = this.chunkTop(chunkId), oldHeight = entry.metrics.heightPx;
+    // Anchor the same fractional location in the visible chunk. A change in an
+    // earlier section includes its rounded-page delta; within a section it uses
+    // the exact content advance, including partial pages.
+    const anchor = viewportTopPx === undefined ? undefined : this.anchorAt(viewportTopPx);
+    const oldAnchorTop = anchor ? this.chunkTop(anchor.id) : 0;
+    entry.metrics = { ...metrics, chunkId, sectionIndex: entry.descriptor.sectionIndex! };
+    entry.blocks = new Map(metrics.blocks.map(b => [b.blockId, b]));
+    group.heights.set(entry.local, metrics.heightPx);
+    const pages = Math.max(1, Math.ceil((group.heights.total() - 0.001) / group.pitch));
+    this.groupPages.set(entry.group, pages); this.groupHeights.set(entry.group, pages * group.pitch);
+    return { scrollDeltaPx: anchor && oldTop + oldHeight <= viewportTopPx! + 0.001 ? this.chunkTop(anchor.id) - oldAnchorTop : 0 };
+  }
+  private anchorAt(y: number): { id: string } | undefined {
+    if (!this.groups.length) return undefined;
+    const groupIndex = this.groupHeights.atOffset(Math.max(0, y)), g = this.groups[groupIndex]!, localY = Math.max(0, y - this.groupHeights.prefix(groupIndex));
+    return { id: g.entries[g.heights.atOffset(localY)]!.descriptor.chunkId };
+  }
+}

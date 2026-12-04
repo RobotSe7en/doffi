@@ -1,0 +1,53 @@
+import { DocumentError, encodeThemeCss } from "@doffi/core";
+import type { WordKernelSession } from "@doffi/core";
+import type { FontResolution } from "../contracts.js";
+import type { WordWebFont } from "../fonts.js";
+import { WordLayoutIndex } from "./layout-index.js";
+import { OffscreenMeasurePool } from "./measure-pool.js";
+import { WORD_V3_CSS, WordPagePainter } from "./page-dom.js";
+import type { WordPaintedPage } from "./page-dom.js";
+export interface WordV3PrintOptions {
+  readonly container?: HTMLElement;
+  readonly document?: Document;
+  readonly fonts?: readonly WordWebFont[];
+  readonly maxPrintNodes?: number;
+  readonly onSlice?: (durationMs: number) => void;
+}
+export interface WordV3PrintDocument {
+  readonly element: HTMLElement;
+  readonly pages: readonly HTMLElement[];
+  readonly layout: WordLayoutIndex;
+  readonly fonts: readonly FontResolution[];
+  dispose(): void;
+}
+/** Full output deliberately materializes every physical page. It shares the
+ * viewport's inert chunk factory, flow measurements and page projections. */
+export async function renderWordV3Print(session: WordKernelSession, options: WordV3PrintOptions = {}): Promise<WordV3PrintDocument> {
+  const document = options.document ?? options.container?.ownerDocument ?? globalThis.document;
+  if (!document) throw new DocumentError("InvalidOperation", "Word print needs a browser document.");
+  const element = document.createElement("div"), root = element.attachShadow({ mode: "open" }), measureHost = document.createElement("div");
+  const style = document.createElement("style"); encodeThemeCss(session.getStyles().themeCss);
+  style.textContent = WORD_V3_CSS + session.getStyles().themeCss + "@media print{.word-v3-page{box-shadow:none;margin:0!important}}";
+  root.append(style, measureHost); (options.container ?? document.body).append(element);
+  const layout = new WordLayoutIndex(session.getStyles().word), painted: WordPaintedPage[] = [];
+  const pool = new OffscreenMeasurePool(measureHost, session, layout, { ...(options.fonts ? { fonts: options.fonts } : {}), ...(options.onSlice ? { onSlice: options.onSlice } : {}), onMeasured: result => { layout.updateChunkMetrics(result.chunkId, result.metrics); } });
+  const painter = new WordPagePainter(session, layout, pool, options.fonts);
+  const maxNodes = options.maxPrintNodes ?? 2_000_000;
+  let disposed = false;
+  const dispose = (): void => { if (disposed) return; disposed = true; pool.dispose(); for (const p of painted) p.dispose(); painter.dispose(); root.replaceChildren(); element.remove(); };
+  try {
+    await pool.measureAll();
+    let nodes = 0;
+    for (let i = 0; i < layout.pageCount(); i++) {
+      const band = layout.page(i), page = await painter.page(document, band);
+      nodes += page.element.querySelectorAll("*").length + 1;
+      if (nodes > maxNodes) { page.dispose(); throw new DocumentError("ResourceLimitExceeded", "Word print exceeds its explicit node budget."); }
+      page.element.style.position = "relative"; page.element.style.top = "0"; page.element.style.margin = "0 auto 24px"; page.element.style.breakAfter = "page";
+      painted.push(page); root.append(page.element); await page.activate();
+    }
+    const fonts = pool.measuredChunkIds.flatMap(id => pool.get(id)?.fonts ?? []);
+    pool.dispose(); measureHost.remove();
+    await Promise.all(painted.flatMap(page => [...page.element.querySelectorAll<HTMLImageElement>("img[src]")].map(image => image.decode())));
+    return { element, pages: painted.map(p => p.element), layout, fonts, dispose };
+  } catch (error) { dispose(); throw error; }
+}

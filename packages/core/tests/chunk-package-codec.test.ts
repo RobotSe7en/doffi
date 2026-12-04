@@ -10,6 +10,18 @@ import type { KernelChunkSnapshot, OpEnvelope } from "../src/kernel/types.js";
 const op = (value: unknown): OpEnvelope => ({ opId: { actor: "a", seq: 1 }, clock: 1, chunkId: "one", branchId: "main", actorKind: "human", payload: { kind: "map-set", nodeId: "p", key: "origins", value: value as never } });
 const snapshot = (operation: OpEnvelope): KernelChunkSnapshot => ({ formatVersion: 2, chunkId: "one", operations: [operation], versionVector: { a: 1 } });
 describe("lightweight strict chunk values", () => {
+  it("rejects binary snapshots and oplogs missing map-set.value", () => {
+    const operation = op(null);
+    delete (operation.payload as { value?: unknown }).value;
+    for (const kind of [1, 2]) {
+      const body = codec.encodeKernelValue(kind === 1 ? snapshot(operation) : [operation]);
+      const bytes = new Uint8Array(body.length + 9);
+      bytes.set([68, 79, 70, 50, kind]);
+      new DataView(bytes.buffer).setUint32(5, body.length, true);
+      bytes.set(body, 9);
+      expect(() => kind === 1 ? codec.decodeChunkSnapshot(bytes) : codec.decodeOpLogFrame(bytes)).toThrow();
+    }
+  });
   it("preserves opaque value identity without recursive Zod clones", () => {
     const value = { origins: Array.from({ length: 1000 }, (_, i) => ({ text: `中文${i}`, nested: [i, true, null] })) }, operation = op(value);
     expect(KernelValueSchema.parse(value)).toBe(value);
