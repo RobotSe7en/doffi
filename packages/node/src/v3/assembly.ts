@@ -11,13 +11,30 @@ function cancelled(options: AssemblyOptions): void {
     if (options.signal?.aborted)
         throw new DocumentError("OperationCancelled", "Document source assembly was cancelled.");
 }
-function total(files: DocumentPackage, maximum: number): void {
+function total(files: DocumentPackage, maximum: number): number {
     let used = 0;
     for (const [path, data] of files) {
         used += bytes(path).length + data.length;
         if (used > maximum)
             throw new DocumentError("ResourceLimitExceeded", "Full render source exceeds its byte budget.");
     }
+    return used;
+}
+function budgetedAssetReader(store: ChunkPackageStore, options: AssemblyOptions, files: DocumentPackage) {
+    const maximum = options.maxBytes ?? 64 * 1024 * 1024;
+    let reserved = total(files, maximum);
+    return async (path: string, ref: { readonly sha256: string; readonly byteLength: number }): Promise<Uint8Array> => {
+        cancelled(options);
+        if (!Number.isSafeInteger(ref.byteLength) || ref.byteLength < 0)
+            throw new DocumentError("InvalidDocument", "A render asset has an invalid byte length.");
+        reserved += bytes(path).length + ref.byteLength;
+        if (reserved > maximum)
+            throw new DocumentError("ResourceLimitExceeded", "Render media exceeds the remaining full-source budget.");
+        const data = await store.readRange(ref.sha256, 0, ref.byteLength);
+        if (data.byteLength !== ref.byteLength)
+            throw new DocumentError("AssetUnavailable", "The host returned a different render media length.");
+        return data;
+    };
 }
 export async function assemblePresentationForRender(store: ChunkPackageStore, options: AssemblyOptions = {}): Promise<DocumentPackage> {
     const session = createPresentationKernelSession({ actorId: "node-print", store: new DetachedChunkStore(store), allowDirectCommit: true, clientOptions: { inlineFallback: true } });
@@ -26,6 +43,7 @@ export async function assemblePresentationForRender(store: ChunkPackageStore, op
         cancelled(options);
         const views = await session.ensureChunksLoaded(session.getSlides().map(slide => slide.chunkId)), styles = session.getStyles(), assets = new Map<string, Uint8Array>();
         const files = new Map(assemblePresentationPackage((await import("@doffi/core")).decodeChunkManifest(await store.readManifest()).documentId, styles, views));
+        const readAsset = budgetedAssetReader(store, options, files);
         const declared = JSON.parse(new TextDecoder().decode(files.get("manifest.json")!)) as {
             assets: AssetDescriptor[];
         };
@@ -34,7 +52,7 @@ export async function assemblePresentationForRender(store: ChunkPackageStore, op
             const ref = styles.presentation.assets[asset.path];
             if (!ref)
                 throw new DocumentError("AssetUnavailable", "A render asset is missing its CAS reference.");
-            assets.set(asset.path, await store.readRange(ref.sha256, 0, ref.byteLength));
+            assets.set(asset.path, await readAsset(asset.path, ref));
         }
         for (const [path, data] of assets)
             files.set(path, data);
@@ -132,9 +150,10 @@ export async function assembleWorkbookForRender(store: ChunkPackageStore, option
                 target.autoFilter = state.state.autoFilter;
         }
         const assets: AssetDescriptor[] = [];
+        const readAsset = budgetedAssetReader(store, options, files);
         for (const [path, ref] of Object.entries(shared.assets ?? {})) {
             cancelled(options);
-            files.set(path, await store.readRange(ref.sha256, 0, ref.byteLength));
+            files.set(path, await readAsset(path, ref));
             assets.push({ path, sha256: ref.sha256, mimeType: ref.mimeType });
         }
         for (const sheet of shared.sheets)

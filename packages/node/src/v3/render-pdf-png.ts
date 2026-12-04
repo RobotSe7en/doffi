@@ -86,11 +86,40 @@ export async function renderToPdfPng(store: ChunkPackageStore, options: ChunkedR
     };
     // Wrap storage reads too, so cancellation cannot strand a renderer waiting on
     // a host capability. The underlying host read owns its own cancellation.
+    let sourceBytes = 0;
+    const sourceSizes = new Map<string, number>();
+    const admitSource = (key: string, size: number): void => {
+        if (!Number.isSafeInteger(size) || size < 0)
+            throw new ConversionError("InvalidRequest", "Invalid authorized source byte length.");
+        const previous = sourceSizes.get(key) ?? 0;
+        if (sourceBytes + Math.max(0, size - previous) > maxInput)
+            throw new ConversionError("ResourceLimitExceeded", "Render source reads exceed their authorized input byte budget.");
+        sourceBytes += Math.max(0, size - previous);
+        sourceSizes.set(key, Math.max(previous, size));
+    };
+    let rangeSequence = 0;
     const controlled = new Proxy(store, { get(target, key) {
             const value = Reflect.get(target, key);
             if (typeof value !== "function")
                 return value;
-            return (...args: unknown[]) => awaitRead(Promise.resolve(value.apply(target, args)));
+            return async (...args: unknown[]) => {
+                // Admit the requested media size before invoking the host. A
+                // huge pointer must not trigger a whole-asset allocation first.
+                if (key === "readRange") admitSource("range:" + ++rangeSequence, args[2] as number);
+                const result = await awaitRead(Promise.resolve(value.apply(target, args)));
+                if (key === "readRange" && (!(result instanceof Uint8Array) || result.byteLength !== args[2]))
+                    throw new DocumentError("AssetUnavailable", "The host returned a different media range length.");
+                if (key === "readManifest") admitSource("manifest", (result as Uint8Array).byteLength);
+                if (key === "readChunk") {
+                    const chunk = result as { snapshot?: Uint8Array; opLog?: Uint8Array };
+                    admitSource("chunk:" + String(args[0]), (chunk.snapshot?.byteLength ?? 0) + (chunk.opLog?.byteLength ?? 0));
+                }
+                if (key === "readStyles") {
+                    const styles = result as { tokens: unknown; themeCss: string };
+                    admitSource("styles", Buffer.byteLength(JSON.stringify(styles.tokens), "utf8") + Buffer.byteLength(styles.themeCss, "utf8"));
+                }
+                return result;
+            };
         } }) as ChunkPackageStore;
     try {
         const manifestBytes = await controlled.readManifest();
@@ -150,7 +179,7 @@ export async function renderToPdfPng(store: ChunkPackageStore, options: ChunkedR
                     return route.abort("blockedbyclient");
                 let pending = fontBytes.get(index);
                 if (!pending) {
-                    pending = (async () => { const raw = await awaitRead(Promise.resolve(font.load ? font.load() : readFile(font.path!))), data = raw instanceof Uint8Array ? Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength) : Buffer.from(raw); account(data); return data; })();
+                    pending = (async () => { const raw = await awaitRead(Promise.resolve(font.load ? font.load() : readFile(font.path!))), data = raw instanceof Uint8Array ? Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength) : Buffer.from(raw); admitSource("font:" + index, data.byteLength); account(data); return data; })();
                     fontBytes.set(index, pending);
                 }
                 try {
