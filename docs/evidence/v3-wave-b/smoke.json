@@ -1,0 +1,39 @@
+{
+  "passed": true,
+  "origin": "http://192.168.31.162:61068",
+  "secureContext": false,
+  "routes": [
+    {
+      "kind": "Word",
+      "opened": true,
+      "sameCanvas": true,
+      "downloadBytes": 5874
+    },
+    {
+      "kind": "Workbook",
+      "opened": true,
+      "sameCanvas": true,
+      "downloadBytes": 4031
+    },
+    {
+      "kind": "Presentation",
+      "opened": true,
+      "sameCanvas": true,
+      "downloadBytes": 7494
+    }
+  ],
+  "workers": [
+    {
+      "url": "http://192.168.31.162:61068/@fs/Users/danny/work/llm/doffi/packages/core/dist/workbook-v3/workbook-worker.js?no-inline",
+      "type": "classic"
+    },
+    {
+      "url": "http://192.168.31.162:61068/@fs/Users/danny/work/llm/doffi/packages/core/dist/workbook-v3/workbook-worker.js?no-inline",
+      "type": "classic"
+    }
+  ],
+  "errors": [],
+  "v1Default": true,
+  "wordPrintPages": 1,
+  "browser": "158.0.8127.108"
+}

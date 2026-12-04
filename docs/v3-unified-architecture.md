@@ -22,7 +22,7 @@
 | **D7** | **宿主与 `@doffi/node` 边界** | SDK **绝不内置 Agent 运行时、房间调度或网络网关**（全归外部 Agent Harness 宿主如 `dagent-enterprise`）；`@doffi/core` 与 `@doffi/node` 仅提供**无状态/轻量纯文档库**（`OOXML <-> 分块包` 编解码、大纲/局部块读写与生成 Op、纯函数式 OpLog 合并与快照压缩、PDF/PNG 渲染）。 |
 | **D8** | **蓝绿替换顺序** | **`Phase 0 (A0+A3+B1)` → `Phase 1 (统一底座)` → `Phase 2 (DOCX)` → `Phase 3 (XLSX)` → `Phase 4 (PPTX)` → `Phase 5 (@doffi/node 纯文档库 & 全链路验收)`**。 |
 | **D9** | **兼容与 Worker 交付** | 兼容 **`es2019`**（Win7 Chrome 109 + **Firefox 115.40 ESR** + 局域网非 HTTPS HTTP `isSecureContext === false`）；禁用 `crypto.subtle`（改纯 JS SHA-256）、`SharedArrayBuffer`、`Atomics`、`WebGPU`、`WebCodecs`、`content-visibility: auto`、CSS `:has()`、CSS 嵌套、`Object.groupBy`、`Promise.withResolvers`；导出预构建 classic/IIFE Worker 静态路径（兼容 Vite/Webpack 与 `blob:`/`self`）并开放 `workerUrl`/`createWorker()` 注入及单测 `inline` 模式。 |
-| **D10** | **切净退场铁律** | 逐格式蓝绿切流期间短暂双轨跑既有自动化测试集对拍，验收通过后**当期彻底删除该格式的旧单体存储/渲染实现与 V1 兼容代码并迁移测试**，绝不长期并存两套内核。 |
+| **D10** | **切净退场铁律** | 逐格式蓝绿切流期间双轨对拍并迁移测试。按 2026-12-04 Wave B 任务单，**本轮全部 V1 冻结路径保持零改动；物理切净统一留到 Wave C**，完成切流与完整迁移验收后退场，绝不将过渡双轨作为长期架构。 |
 
 ---
 
@@ -282,7 +282,7 @@ export interface SyncTransport {
 - [x] 指定门禁、100-chunk 冷开与热路径基准；结果及既有失败见 [Sub-Phase 2.1 验收](v3-phase2-1-acceptance.md)。默认容量为 64 个顶层块；超大表单独成块并记录行区间。
 - [x] Sub-Phase 2.2：独立内容 DOM 窗口、临时离屏批测、行/页切片和共享打印入口已通过 2.2.5 任务单的硬门槛，见 [2.2 验收记录](v3-phase2-2-acceptance.md)。2026-12-04 用户明确流式冷跳为“估算滚轴即时定位目标块/目录 + 后台秒级收敛精确全局页号”，不增加宿主预计算布局索引契约；原有高级排版未声明范围继续保留。
 - [x] Sub-Phase 2.3：同画布只读／编辑、原生输入与Word命令、永久逻辑选区、跨虚拟边界片段pin、双模式建议／直写／Presence已实现；2000页合成与真实原件专项基准通过，见[2.3验收](v3-phase2-3-acceptance.md)。保留全量测试两项基线失败与旧浏览器／OS IME实机边界。
-- [ ] Sub-Phase 2.4：满足蓝绿验收后切净旧 Word 运行路径。
+- [x] Sub-Phase 2.4：Word v3 功能回归、压力与打印对照已完成本地验收，见 [Wave B 总验收](v3-wave-b-acceptance.md)。真实目录变体 TOC 1,033.7ms 未达原 <1s 目标，2026-12-05 用户明确不再为此继续优化，作为已记录偏差；V1 物理切净留到 Wave C。
 
 ### 4.2 正文内容级 DOM 虚拟化与离屏测量池（`VirtualizedWordCanvas`）
 
@@ -300,7 +300,7 @@ export interface SyncTransport {
    - **`@doffi/node` 与打印零退化**：Node PDF/PNG 与 `printDocument()` 禁用视口剔除，按相同测量规则顺序生成每一物理页，与浏览器分页边界像素级一致。
 
 ### 4.3 Phase 2 蓝绿切净标准
-- 现有 `packages/core/tests/word-*.test.ts`、`packages/office/tests/docx-*.test.ts`、`packages/render/tests/*`、`packages/editor/tests/*` 全量通过并迁移测试契约至分块包后，**当期删除旧 V1 单体 `parse5` Word 存储（`src/document/html.ts`、`edit.ts` Word 路径）及全 DOM `pagination.ts` 路径**。
+- 现有 `packages/core/tests/word-*.test.ts`、`packages/office/tests/docx-*.test.ts`、`packages/render/tests/*`、`packages/editor/tests/*` 全量通过并迁移测试契约至分块包后，在 **Wave C** 统一实施旧 V1 单体 `parse5` Word 存储（`src/document/html.ts`、`edit.ts` Word 路径）及全 DOM `pagination.ts` 的物理切净；Wave B 不删除、不修改这些冻结路径。
 
 ---
 
@@ -309,7 +309,7 @@ export interface SyncTransport {
 ### Sub-Phase 3.1 交付状态（2026-12-04）
 
 - [x] 稀疏TypedArray Tile、BitSet／Fenwick、第一方公式与引用桥接、真实Worker、Transferable视口、双模式协作、补偿历史及SAX双向原生Codec已实现；500000×20／5000公式专项通过，Worker heap+external采样峰值327.47MB，完整进程RSS另列，见[3.1验收](v3-phase3-1-acceptance.md)。
-- [ ] Sub-Phase 3.2：Canvas 2D网格与输入UI。
+- [x] Sub-Phase 3.2：双层标准 Canvas 2D、逻辑滚轴、浮动输入与双模式协作完成本地验收，见 [Wave B 总验收](v3-wave-b-acceptance.md)。
 - [ ] 完整宿主切流与旧Workbook运行路径切净。
 
 ### 5.1 稀疏列式存储引擎（`ColumnarWorkbookStore`，运行于 Kernel Worker）
@@ -357,7 +357,7 @@ export interface ColumnarTile {
 3. **单浮动 DOM 编辑框**：仅当用户双击/键入激活某单元格编辑时，在精确矩形位置挂载唯一一个 `<textarea>` / `contenteditable` 编辑浮层（支持完整中文 IME、公式高亮与单元格内富文本片断格式）。
 
 ### 5.3 Phase 3 蓝绿切净标准
-- 跑通全部 `packages/core/tests/workbook-*`、`packages/render/tests/workbook-*`、`packages/editor/tests/workbook-*` 及根目录 `workbook-*-native.test.ts` 与百万规模基准门禁后，**当期删除旧 HTML 单元格 chunk 解析与 `window-dom.ts`**。
+- 跑通全部 `packages/core/tests/workbook-*`、`packages/render/tests/workbook-*`、`packages/editor/tests/workbook-*` 及根目录 `workbook-*-native.test.ts` 与百万规模基准门禁后，在 **Wave C** 统一实施旧 HTML 单元格 chunk 解析与 `window-dom.ts` 的物理切净；Wave B 保留冻结路径。
 
 ---
 
@@ -366,7 +366,7 @@ export interface ColumnarTile {
 ### Sub-Phase 4.1 交付状态（2026-12-04）
 
 - [x] 独立SlideChunk、CAS媒体／残余、完整会话命令与双模式协作、原生PPTX双向Codec已实现；200页高清媒体指针专项通过，冷开仅读首页且0媒体读取，见[4.1验收](v3-phase4-1-acceptance.md)。
-- [ ] Sub-Phase 4.2：PPT v3渲染、缩略图与媒体交互UI。
+- [x] Sub-Phase 4.2：单页舞台、缩略图 LRU、流式原生媒体与编辑交互完成本地验收，见 [Wave B 总验收](v3-wave-b-acceptance.md)。
 - [ ] 完整宿主切流与旧Presentation运行路径切净。
 
 1. **Slide 分片与对象协同存储（`SlideChunkPresentationStore`）**：
@@ -377,13 +377,15 @@ export interface ColumnarTile {
    - 左侧缩略图导航条使用虚拟滚动列表，由 Worker / 离屏 `OffscreenCanvas` 或 `createImageBitmap` 生成低清缩放位图并进入 **LRU 缓存（限额例如 40～80 张图 / 64 MB）**；
    - 主舞台只挂载当前活跃幻灯片（预热前后 ±1 页），视频与音频直接消费 `AssetStreamProvider.resolvePlayableUrl()` 返回的 Range 流地址交由浏览器原生 `<video>`/`<audio>` 解码，零 WebCodecs 依赖且不引发标签页 OOM。
 3. **Phase 4 蓝绿切净标准**：
-   - 跑通 `packages/core/tests/presentation-*`、`packages/office/tests/pptx-*` 与 `tests/pptx-fixtures.test.ts` 后，**当期删除旧单体 Presentation HTML 存储代码**。
+   - 跑通 `packages/core/tests/presentation-*`、`packages/office/tests/pptx-*` 与 `tests/pptx-fixtures.test.ts` 后，在 **Wave C** 统一实施旧单体 Presentation HTML 存储代码的物理切净；Wave B 保留冻结路径。
 
 ---
 
 ## 7. Phase 5 — `@doffi/node` 无状态纯文档库、全量验收矩阵与 Codex 启动清单
 
 ### 7.1 `@doffi/node` 精简纯文档库 API 面（严格零宿主耦合）
+
+- [x] Sub-Phase 5.1：三格式分块编解码、只读切片、受控 Agent Op、压缩、PDF/PNG 与无状态 CLI 已完成本地验收，见 [Wave B 总验收](v3-wave-b-acceptance.md)。Word 页范围读取必须提供与当前文档版本匹配的精确分页映射；缺少映射明确报错，不扫描正文前缀或猜页。此状态不代表 §7.2 旧浏览器、原生 Office 或完整宿主矩阵已签收。
 
 外部宿主（例如 `dagent-enterprise` Python 后端）通过 CLI / 本地子进程 / N-API 形态直接调用，SDK 内部绝不持有任务、用户权限、LLM 密钥或 WebSocket 房态：
 

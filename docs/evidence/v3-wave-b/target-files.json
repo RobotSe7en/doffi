@@ -1,0 +1,63 @@
+{
+  "word": [
+    "packages/core/tests/word-v3-editor-contract.test.ts",
+    "packages/core/tests/word-v3-session.test.ts",
+    "packages/office/tests/docx-v3-complete-roundtrip.test.ts",
+    "packages/office/tests/docx-v3-editor-contract.test.ts",
+    "packages/office/tests/docx-v3-shared-contract.test.ts",
+    "packages/render/tests/word-v3-browser.test.ts",
+    "packages/render/tests/word-v3-chunk-dom.test.ts",
+    "packages/render/tests/word-v3-complete-layout.test.ts",
+    "packages/render/tests/word-v3-endnote-sections.test.ts",
+    "packages/render/tests/word-v3-layout-index.test.ts",
+    "packages/render/tests/word-v3-print-limits.test.ts",
+    "packages/render/tests/word-v3-toc-labels-browser.test.ts",
+    "packages/editor/tests/word-v3-browser.test.ts",
+    "packages/editor/tests/word-v3-complete-interaction.test.ts",
+    "packages/editor/tests/word-v3-layout-refresh.test.ts",
+    "packages/editor/tests/word-v3-measure-retention.test.ts",
+    "packages/editor/tests/word-v3-pin-fragments.test.ts",
+    "packages/editor/tests/word-v3-selection.test.ts",
+    "packages/editor/tests/word-v3-toc-candidate.test.ts",
+    "packages/editor/tests/word-v3-toc-guards.test.ts",
+    "packages/office/tests/docx-chunk-roundtrip.test.ts"
+  ],
+  "workbook": [
+    "packages/core/tests/workbook-v3-allocation.test.ts",
+    "packages/core/tests/workbook-v3-axis.test.ts",
+    "packages/core/tests/workbook-v3-columnar.test.ts",
+    "packages/core/tests/workbook-v3-regression.test.ts",
+    "packages/core/tests/workbook-v3-worker.test.ts",
+    "packages/office/tests/xlsx-v3-native-visual.test.ts",
+    "packages/render/tests/workbook-v3-canvas-browser.test.ts",
+    "packages/render/tests/workbook-v3-native-visual.test.ts",
+    "packages/render/tests/workbook-v3-viewport.test.ts",
+    "packages/editor/tests/workbook-v3-clipboard.test.ts",
+    "packages/editor/tests/workbook-v3-editor-browser.test.ts",
+    "packages/core/tests/v3-wave-b-session.test.ts",
+    "packages/office/tests/xlsx-chunk-roundtrip.test.ts"
+  ],
+  "presentation": [
+    "packages/core/tests/presentation-v3-atomic-edits.test.ts",
+    "packages/core/tests/presentation-v3-session.test.ts",
+    "packages/render/tests/presentation-v3-background-fit-browser.test.ts",
+    "packages/render/tests/presentation-v3-chart-thumbnail.test.ts",
+    "packages/render/tests/presentation-v3-media.test.ts",
+    "packages/render/tests/presentation-v3-scene.test.ts",
+    "packages/render/tests/presentation-v3-text-layout.test.ts",
+    "packages/editor/tests/presentation-v3-browser.test.ts",
+    "packages/editor/tests/presentation-v3-interaction-closure-browser.test.ts",
+    "packages/office/tests/pptx-chunk-roundtrip.test.ts"
+  ],
+  "node": [
+    "packages/node/tests/v3-assembly.test.ts",
+    "packages/node/tests/v3-cli-render.test.ts",
+    "packages/node/tests/v3-cli.test.ts",
+    "packages/node/tests/v3-codec-agent.test.ts",
+    "packages/node/tests/v3-compaction.test.ts",
+    "packages/node/tests/v3-render-input.test.ts",
+    "packages/node/tests/v3-render.test.ts",
+    "packages/node/tests/v3-visual-rules.test.ts",
+    "packages/node/tests/v3-word-pagination.test.ts"
+  ]
+}

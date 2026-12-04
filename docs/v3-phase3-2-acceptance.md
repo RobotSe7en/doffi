@@ -1,5 +1,7 @@
 # Workbook v3 Sub-Phase 3.2
 
+> 2026-12-05 集成验收：最终代码 `2d3b640b` 的门禁、定向测试、独占基准及实机边界统一见 [Wave B 总验收](v3-wave-b-acceptance.md)；以下保留各线局部记录。真实 Word 目录变体 1,033.7ms 未达原 <1s 目标，按用户最新指示不再作为阻断，原始失败标志与退出码均保留。
+
 共同起点：`6daa42b`，独立分支 `feat/v3-workbook-32`。本线只新增 render/editor 的 `workbook-v3` 目录、独立测试及本阶段脚本／本文。共享入口、Playground、V1 文件和两项历史失败测试均未改动；没有 push。
 
 ## Canvas 与 Worker 几何

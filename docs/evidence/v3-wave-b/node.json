@@ -1,0 +1,84 @@
+{
+  "passed": true,
+  "date": "2026-12-05 00:27:22",
+  "node": "v24.16.0",
+  "cpu": "Apple M5",
+  "outlines": [
+    {
+      "kind": "document",
+      "load": {
+        "chunks": 100
+      },
+      "ms": 3.2747920000000477,
+      "readChunk": 0,
+      "assetDigest": 0,
+      "chunks": 100
+    },
+    {
+      "kind": "presentation",
+      "load": {
+        "slides": 200
+      },
+      "ms": 1.9661670000000413,
+      "readChunk": 0,
+      "assetDigest": 0,
+      "chunks": 200
+    },
+    {
+      "kind": "workbook",
+      "load": {
+        "rows": 500000,
+        "columns": 20,
+        "actualCells": 10000000
+      },
+      "ms": 6.223250000000007,
+      "readChunk": 0,
+      "assetDigest": 0,
+      "chunks": 1954
+    }
+  ],
+  "pipelines": [
+    {
+      "kind": "docx",
+      "totalMs": 716.4201670000002,
+      "ops": 1,
+      "exportBytes": 5888,
+      "pdfBytes": 80415,
+      "pages": 1,
+      "lifecycle": [
+        "browser-open",
+        "context-open",
+        "context-close",
+        "browser-close"
+      ]
+    },
+    {
+      "kind": "xlsx",
+      "totalMs": 649.4187920000004,
+      "ops": 1,
+      "exportBytes": 4538,
+      "pdfBytes": 44623,
+      "pages": 1,
+      "lifecycle": [
+        "browser-open",
+        "context-open",
+        "context-close",
+        "browser-close"
+      ]
+    },
+    {
+      "kind": "pptx",
+      "totalMs": 784.2870000000003,
+      "ops": 1,
+      "exportBytes": 6196,
+      "pdfBytes": 56880,
+      "pages": 1,
+      "lifecycle": [
+        "browser-open",
+        "context-open",
+        "context-close",
+        "browser-close"
+      ]
+    }
+  ]
+}
