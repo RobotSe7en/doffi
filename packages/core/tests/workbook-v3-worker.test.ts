@@ -11,7 +11,12 @@ it("runs actual tile edits, typed filter/sort and transferable viewport on a Wor
     await store.commitChunkSnapshot("s1.t0.0", encodeWorkbookTile(engine.tiles.get("s1.t0.0")!), 0);
     const script = `const {parentPort}=require('node:worker_threads');import(${JSON.stringify(new URL("../dist/workbook-v3/worker.js", import.meta.url).href)}).then(({createWorkbookSessionWorkerServer})=>{const listeners=new Map();createWorkbookSessionWorkerServer({postMessage:(message,transfer)=>parentPort.postMessage(message,transfer),addEventListener:(_,listener)=>{const fn=data=>listener({data});listeners.set(listener,fn);parentPort.on('message',fn);},removeEventListener:(_,listener)=>parentPort.off('message',listeners.get(listener))});});`, worker = new Worker(script, { eval: true }), listeners = new Map<Function, (data: unknown) => void>();
     let transferred = 0;
-    const endpoint: KernelMessageEndpoint = { postMessage(message, transfer) { transferred += transfer?.length ?? 0; worker.postMessage(message, transfer as ArrayBuffer[]); }, addEventListener(_, listener) { const fn = (data: unknown) => listener({ data }); listeners.set(listener, fn); worker.on("message", fn); }, removeEventListener(_, listener) {
+    const summaries: (Record<string, unknown> | undefined)[] = [];
+    const endpoint: KernelMessageEndpoint = { postMessage(message, transfer) { transferred += transfer?.length ?? 0; worker.postMessage(message, transfer as ArrayBuffer[]); }, addEventListener(_, listener) { const fn = (data: unknown) => {
+        const response = data as { kind?: string; value?: { summary?: Record<string, unknown> } };
+        if (response.kind === "response") summaries.push(response.value?.summary);
+        listener({ data });
+    }; listeners.set(listener, fn); worker.on("message", fn); }, removeEventListener(_, listener) {
             const fn = listeners.get(listener);
             if (fn)
                 worker.off("message", fn);
@@ -20,8 +25,14 @@ it("runs actual tile edits, typed filter/sort and transferable viewport on a Wor
     try {
         await session.open();
         expect(session.loadedChunkIds).toEqual(["s1.t0.0"]);
+        expect(Object.keys(summaries[summaries.length - 1]!).sort()).toEqual(["loaded", "manifest", "styles", "suggestions"]);
+        const manifest = session.getManifest(), styles = session.getStyles(), loaded = session.loadedChunkIds;
         await session.setCell("s1", 0, 1, { value: null, formula: "=A1+2" });
         expect((await session.getCell("s1", 0, 1)).value).toBe(7);
+        expect(summaries.slice(-2)).toEqual([undefined, undefined]);
+        expect(session.getManifest()).toBe(manifest);
+        expect(session.getStyles()).toBe(styles);
+        expect(session.loadedChunkIds).toBe(loaded);
         const order = await session.sortRows("s1", 0, 0, 2);
         expect([...order]).toEqual([1, 0]);
         const mask = await session.filterRows("s1", 0, { operator: "gt", value: 3 });
@@ -34,6 +45,26 @@ it("runs actual tile edits, typed filter/sort and transferable viewport on a Wor
         expect((await session.readFilterState("s1"))?.state.autoFilter).toBe(null);
         await session.undo();
         expect((await session.getCell("s1", 0, 1)).value).toBe(null);
+        const suggestion = { clock: 10, chunkId: "s1.t0.0", branchId: "sug:r" as const, actorKind: "agent" as const, agentRunId: "r", payload: { kind: "map-set" as const, nodeId: "2.0", key: "cell", value: { sheetId: "s1", row: 2, column: 0, cell: { value: 8 } } } };
+        await session.applyRemoteOps([{ ...suggestion, opId: { actor: "agent", seq: 1 } }]);
+        expect(session.suggestions().map(op => op.opId.seq)).toEqual([1]);
+        expect(Object.keys(summaries[summaries.length - 1]!)).toEqual(["suggestions"]);
+        await session.applyRemoteOps([
+            { clock: 11, chunkId: "s1.t0.0", branchId: "main", actorKind: "human", opId: { actor: "reviewer", seq: 1 }, payload: { kind: "suggestion-status", branchId: "sug:r", hunkIds: ["agent:1"], status: "rejected" } },
+            { ...suggestion, clock: 12, opId: { actor: "agent", seq: 2 } },
+        ]);
+        // Equal suggestion count still needs the changed hunk identities.
+        expect(session.suggestions().map(op => op.opId.seq)).toEqual([2]);
+        expect(Object.keys(summaries[summaries.length - 1]!)).toEqual(["suggestions"]);
+        await session.rejectBranch("sug:r");
+        expect(session.suggestions()).toEqual([]);
+        await session.getCell("s1", 0, 0);
+        expect(summaries[summaries.length - 1]).toBeUndefined();
+        await session.flush();
+        expect(Object.keys(summaries[summaries.length - 1]!).sort()).toEqual(["manifest", "styles"]);
+        expect(session.getManifest()).not.toBe(manifest);
+        expect(session.getStyles()).not.toBe(styles);
+        expect(session.loadedChunkIds).toBe(loaded);
     }
     finally {
         await session.dispose();
@@ -60,7 +91,7 @@ it("loads eighty Tiles through actual Worker storage RPC in deduplicated batches
             active--;
         }
     };
-    const script = `const {parentPort}=require('node:worker_threads');import(${JSON.stringify(new URL("../dist/workbook-v3/worker.js", import.meta.url).href)}).then(({createWorkbookSessionWorkerServer})=>{const listeners=new Map();createWorkbookSessionWorkerServer({postMessage:(m,t)=>parentPort.postMessage(m,t),addEventListener:(_,fn)=>{const f=data=>fn({data});listeners.set(fn,f);parentPort.on('message',f);},removeEventListener:(_,fn)=>parentPort.off('message',listeners.get(fn))});});`, worker = new Worker(script, { eval: true }), listeners = new Map<Function, (data: unknown) => void>(), endpoint: KernelMessageEndpoint = { postMessage: (message, transfer) => worker.postMessage(message, transfer as ArrayBuffer[]), addEventListener(_, listener) { const fn = (data: unknown) => listener({ data }); listeners.set(listener, fn); worker.on("message", fn); }, removeEventListener(_, listener) {
+    const script = `const {parentPort}=require('node:worker_threads');let snapshotCopies=0;const originalSlice=Uint8Array.prototype.slice;Uint8Array.prototype.slice=function(...args){if(this[0]===68&&this[1]===87&&this[2]===84&&this[3]===50)snapshotCopies++;return originalSlice.apply(this,args);};parentPort.on('message',m=>{if(m==='snapshotCopies')parentPort.postMessage({snapshotCopies});});import(${JSON.stringify(new URL("../dist/workbook-v3/worker.js", import.meta.url).href)}).then(({createWorkbookSessionWorkerServer})=>{const listeners=new Map();createWorkbookSessionWorkerServer({postMessage:(m,t)=>parentPort.postMessage(m,t),addEventListener:(_,fn)=>{const f=data=>fn({data});listeners.set(fn,f);parentPort.on('message',f);},removeEventListener:(_,fn)=>parentPort.off('message',listeners.get(fn))});});`, worker = new Worker(script, { eval: true }), listeners = new Map<Function, (data: unknown) => void>(), endpoint: KernelMessageEndpoint = { postMessage: (message, transfer) => worker.postMessage(message, transfer as ArrayBuffer[]), addEventListener(_, listener) { const fn = (data: unknown) => listener({ data }); listeners.set(listener, fn); worker.on("message", fn); }, removeEventListener(_, listener) {
             const fn = listeners.get(listener);
             if (fn)
                 worker.off("message", fn);
@@ -75,6 +106,14 @@ it("loads eighty Tiles through actual Worker storage RPC in deduplicated batches
         expect(peak).toBeGreaterThan(1);
         expect(peak).toBeLessThanOrEqual(16);
         expect((await session.getCell("s1", 79 * 256, 0)).value).toBe(79);
+        const copies = await new Promise<number>(resolve => {
+            const listener = (data: { snapshotCopies?: number }) => {
+                if (data.snapshotCopies !== undefined) { worker.off("message", listener); resolve(data.snapshotCopies); }
+            };
+            worker.on("message", listener);
+            worker.postMessage("snapshotCopies");
+        });
+        expect(copies).toBe(0);
     }
     finally {
         await session.dispose();

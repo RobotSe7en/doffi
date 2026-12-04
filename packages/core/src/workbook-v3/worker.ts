@@ -1,3 +1,4 @@
+import { markTransferredWorkbookSnapshot } from "./snapshot-ownership.js";
 declare const URL: new (url: string, base: string) => {
     readonly href: string;
 };
@@ -100,12 +101,8 @@ export function createWorkbookWorkerSession(options: WorkbookKernelSessionOption
         reject(error: Error): void;
         timer: unknown;
     }>(), change = new Set<(ids: readonly string[]) => void>(), presence = new Set<(p: ActorPresence) => void>();
-    let next = 0, disposed = false, summary: {
-        manifest: unknown;
-        styles: unknown;
-        loaded: readonly string[];
-        suggestions: readonly unknown[];
-    } | undefined;
+    let next = 0, disposed = false;
+    const summary: WorkbookWorkerSummary = {};
     const request = (method: string, args: unknown[]): Promise<unknown> => {
         if (disposed)
             return Promise.reject(new Error("Workbook Worker disposed."));
@@ -138,10 +135,10 @@ export function createWorkbookWorkerSession(options: WorkbookKernelSessionOption
             else {
                 const result = message.value as {
                     result: unknown;
-                    summary?: typeof summary;
+                    summary?: WorkbookWorkerSummary;
                 };
                 if (result.summary)
-                    summary = { ...summary, ...result.summary, styles: result.summary.styles ?? summary?.styles };
+                    Object.assign(summary, result.summary);
                 task.resolve(result.result);
             }
         }
@@ -178,7 +175,7 @@ export function createWorkbookWorkerSession(options: WorkbookKernelSessionOption
             if (key === "getManifest")
                 return () => summary?.manifest;
             if (key === "suggestions")
-                return (branchId?: string) => summary?.suggestions.filter(op => !branchId || (op as {
+                return (branchId?: string) => summary.suggestions?.filter(op => !branchId || (op as {
                     branchId: string;
                 }).branchId === branchId) ?? [];
             if (key === "onChange")
@@ -219,9 +216,17 @@ export function createWorkbookWorkerSession(options: WorkbookKernelSessionOption
 }
 // Manifest decoding is the shared compact codec, supplied below without DOM globals.
 import { decodeChunkManifest } from "../chunk-package/codec.js";
+interface WorkbookWorkerSummary {
+    manifest?: ReturnType<WorkbookKernelSession["getManifest"]>;
+    styles?: ReturnType<WorkbookKernelSession["getStyles"]>;
+    loaded?: readonly string[];
+    suggestions?: ReturnType<WorkbookKernelSession["suggestions"]>;
+}
 export function createWorkbookSessionWorkerServer(endpoint: KernelMessageEndpoint): () => void {
     let session: WorkbookKernelSession | undefined, nextStore = 0;
+    let sentManifest: ReturnType<WorkbookKernelSession["getManifest"]> | undefined, sentLoaded = -1, sentSuggestions = -1;
     const stores = new Map<number, {
+        method: string;
         resolve(value: unknown): void;
         reject(error: Error): void;
     }>(), sync = new Set<(frame: Uint8Array) => void>(), presences = new Set<(presence: ActorPresence) => void>();
@@ -233,7 +238,7 @@ export function createWorkbookSessionWorkerServer(endpoint: KernelMessageEndpoin
                     if (stores.size >= 64)
                         return Promise.reject(new Error("Storage RPC budget exceeded."));
                     const id = ++nextStore;
-                    return new Promise((resolve, reject) => { stores.set(id, { resolve, reject }); endpoint.postMessage({ protocol: PROTOCOL, kind: "store", id, method, args }, buffers(args)); });
+                    return new Promise((resolve, reject) => { stores.set(id, { method: String(method), resolve, reject }); endpoint.postMessage({ protocol: PROTOCOL, kind: "store", id, method, args }, buffers(args)); });
                 };
             return undefined;
         } });
@@ -258,8 +263,11 @@ export function createWorkbookSessionWorkerServer(endpoint: KernelMessageEndpoin
             stores.delete(message.id);
             if (message.error)
                 task?.reject(new Error(message.error));
-            else
+            else {
+                if (task?.method === "readChunk" && message.value && typeof message.value === "object")
+                    markTransferredWorkbookSnapshot((message.value as { snapshot?: unknown }).snapshot);
                 task?.resolve(message.value);
+            }
             return;
         }
         if (message.kind === "sync") {
@@ -297,9 +305,27 @@ export function createWorkbookSessionWorkerServer(endpoint: KernelMessageEndpoin
                     const callable = session[message.method as typeof methods[number]] as (...args: unknown[]) => Promise<unknown>;
                     result = await callable.apply(session, message.args ?? []);
                 }
-                const include = message.method !== "initialize" && message.method !== "dispose";
-                const summary = include ? { manifest: session!.getManifest(), styles: message.method === "open" || message.method === "flush" ? session!.getStyles() : undefined, loaded: session!.loadedChunkIds, suggestions: session!.suggestions() } : undefined;
-                endpoint.postMessage({ protocol: PROTOCOL, kind: "response", id: message.id, value: { result, summary } }, buffers(result));
+                const summary: WorkbookWorkerSummary = {};
+                if (message.method !== "initialize" && message.method !== "dispose") {
+                    const current = session!, manifest = current.getManifest(), force = message.method === "open";
+                    // Stable package metadata is projected once, then only when it
+                    // changes. Hot responses must not clone the whole chunk index.
+                    if (force || sentManifest !== manifest) {
+                        summary.manifest = manifest;
+                        sentManifest = manifest;
+                    }
+                    if (force || message.method === "flush")
+                        summary.styles = current.getStyles();
+                    if (force || sentLoaded !== current.store.tiles.size) {
+                        summary.loaded = current.loadedChunkIds;
+                        sentLoaded = current.store.tiles.size;
+                    }
+                    if (force || sentSuggestions !== current.suggestionVersion) {
+                        summary.suggestions = current.suggestions();
+                        sentSuggestions = current.suggestionVersion;
+                    }
+                }
+                endpoint.postMessage({ protocol: PROTOCOL, kind: "response", id: message.id, value: { result, ...(Object.keys(summary).length ? { summary } : {}) } }, buffers(result));
             }
             catch (error) {
                 endpoint.postMessage({ protocol: PROTOCOL, kind: "response", id: message.id, error: String(error) });

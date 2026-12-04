@@ -21,23 +21,45 @@ export class WorkbookFormulaBridge {
     private readonly formulas = new Map<string, {
         at: WorkbookReferenceLocation;
         expression: string;
+        templateId: number;
     }>();
     private dependencies = new WorkbookDependencyIndex([], () => { });
     private dirtyIndex = true;
     private locations = new WorkbookDependencyIndex([], () => { });
     private readonly dependencyAreas = new Map<string, WorkbookReferenceArea[]>();
+    private readonly visibilityDependent = new Set<string>();
+    private dirtyFilterDependencies = false;
     readonly model: WorkbookModel;
     private metadata!: WorkbookMetadata;
     constructor(readonly store: ColumnarWorkbookStore, hostLocale?: string) {
         const metadata: WorkbookMetadata = { dateSystem: store.shared.dateSystem, calculationMode: "auto", activeSheetId: store.shared.sheets[0]?.sheetId ?? "sheet-1", numberFormats: (store.shared.numberFormats ?? []) as WorkbookMetadata["numberFormats"], ...(store.shared.definedNames ? { names: store.shared.definedNames as WorkbookMetadata["names"] } : {}), sheets: store.shared.sheets.map(sheet => ({ sheetId: sheet.sheetId, name: sheet.name, visibility: "visible", defaultRowHeightPt: (sheet.defaultRowHeight ?? 20) * .75, defaultColumnWidth: 8.43, defaultCssClass: "cell-default", rowDimensions: [], columnDimensions: [], merges: [], frozen: { rows: 0, columns: 0 }, showGridLines: true, rightToLeft: false, ...(sheet.metadata ?? {}) as Partial<WorkbookSheet> })) };
         this.metadata = metadata;
         let cachedSnapshot: WorkbookSnapshot | undefined, cachedRevision = -1, cachedTiles = -1;
+        // Scalar source metadata changes with the revision, but loaded Tile identities
+        // do not. Keep their descriptors instead of rebuilding this object graph on
+        // every cell edit or visibility change.
+        let chunks: WorkbookSnapshot["manifest"]["chunks"] = [];
+        const descriptorById = new Map<string, WorkbookSnapshot["manifest"]["chunks"][number]>();
+        const sourceDigest = "0".repeat(64);
         const snapshot = (): WorkbookSnapshot => {
             if (cachedSnapshot && cachedRevision === store.revision && cachedTiles === store.tiles.size)
                 return cachedSnapshot;
             cachedRevision = store.revision;
-            cachedTiles = store.tiles.size;
-            return cachedSnapshot = ({ manifest: { format: "doffi", formatVersion: 1, documentId: "columnar-formula", kind: "workbook", revision: store.revision, chunks: [...store.tiles].map(([id, tile]) => { const sheet = store.shared.sheets.find(s => workbookTileId(s.sheetId, tile.tileRow, tile.tileCol) === id)!; return { chunkId: id, sheetId: sheet.sheetId, row: tile.tileRow * 256, column: tile.tileCol * 32, path: `chunks/${id}.html`, sha256: "0".repeat(64) }; }), styles: [], metadata: "metadata.json", annotations: "annotations.json", assets: [] }, styles: [], annotations: [], metadata: { ...(store.shared.locale ? { locale: store.shared.locale } : {}), workbook: metadata } });
+            if (cachedTiles !== store.tiles.size) {
+                const next: WorkbookSnapshot["manifest"]["chunks"][number][] = [];
+                for (const [id, tile] of store.tiles) {
+                    let descriptor = descriptorById.get(id);
+                    if (!descriptor) {
+                        const sheet = store.shared.sheets.find(s => workbookTileId(s.sheetId, tile.tileRow, tile.tileCol) === id)!;
+                        descriptor = { sheetId: sheet.sheetId, row: tile.tileRow * 256, column: tile.tileCol * 32, path: `chunks/${id}.html`, sha256: sourceDigest };
+                        descriptorById.set(id, descriptor);
+                    }
+                    next.push(descriptor);
+                }
+                chunks = next;
+                cachedTiles = store.tiles.size;
+            }
+            return cachedSnapshot = ({ manifest: { format: "doffi", formatVersion: 1, documentId: "columnar-formula", kind: "workbook", revision: store.revision, chunks, styles: [], metadata: "metadata.json", annotations: "annotations.json", assets: [] }, styles: [], annotations: [], metadata: { ...(store.shared.locale ? { locale: store.shared.locale } : {}), workbook: metadata } });
         };
         const getCell = (sheetId: string, row: number, column: number): WorkbookCell | undefined => {
             const cell = store.getCell(sheetId, row, column);
@@ -76,25 +98,47 @@ export class WorkbookFormulaBridge {
         if (expression === undefined)
             this.formulas.delete(id);
         else {
-            this.templates.intern(expression, at);
-            this.formulas.set(id, { at, expression });
+            const templateId = this.templates.intern(expression, at);
+            this.formulas.set(id, { at, expression, templateId });
         }
         this.dirtyIndex = true;
     }
+    private collectDependencies(owner: string): void {
+        const formula = this.formulas.get(owner)!, areas: WorkbookReferenceArea[] = [];
+        this.visibilityDependent.delete(owner);
+        workbookExpressionDependencies(this.model, this.templates.get(formula.templateId)!, formula.at, () => { }, area => areas.push(area), name => {
+            // The visitor also reports calls reached through defined names.
+            if (name === "SUBTOTAL" || name === "AGGREGATE")
+                this.visibilityDependent.add(owner);
+        });
+        this.dependencyAreas.set(owner, areas);
+    }
     private ensureIndex(): void {
-        if (!this.dirtyIndex)
+        if (!this.dirtyIndex && !this.dirtyFilterDependencies)
             return;
-        const entries: WorkbookDependencyEntry[] = [], points: WorkbookDependencyEntry[] = [];
-        this.dependencyAreas.clear();
-        for (const [owner, formula] of this.formulas) {
-            const areas: WorkbookReferenceArea[] = [];
-            workbookExpressionDependencies(this.model, parseFormula(formula.expression, formula.at), formula.at, () => { }, area => { entries.push({ area, owner }); areas.push(area); });
-            this.dependencyAreas.set(owner, areas);
-            points.push({ owner, area: { sheetId: formula.at.sheetId, from: formula.at, to: formula.at } });
+        if (this.dirtyIndex) {
+            const points: WorkbookDependencyEntry[] = [];
+            this.dependencyAreas.clear();
+            this.visibilityDependent.clear();
+            for (const [owner, formula] of this.formulas) {
+                this.collectDependencies(owner);
+                points.push({ owner, area: { sheetId: formula.at.sheetId, from: formula.at, to: formula.at } });
+            }
+            this.locations = new WorkbookDependencyIndex(points, () => { });
         }
+        else {
+            // Filtering can change SUBTOTAL criterion references, not formula
+            // coordinates or the dependency rectangles of ordinary formulas.
+            for (const owner of [...this.visibilityDependent])
+                this.collectDependencies(owner);
+        }
+        const entries: WorkbookDependencyEntry[] = [];
+        for (const [owner, areas] of this.dependencyAreas)
+            for (const area of areas)
+                entries.push({ area, owner });
         this.dependencies = new WorkbookDependencyIndex(entries, () => { });
-        this.locations = new WorkbookDependencyIndex(points, () => { });
         this.dirtyIndex = false;
+        this.dirtyFilterDependencies = false;
     }
     requiredAreas(changes: readonly WorkbookReferenceLocation[]): WorkbookReferenceArea[] {
         this.ensureIndex();
@@ -160,6 +204,8 @@ export class WorkbookFormulaBridge {
                     queue.push(this.formulas.get(owner)!.at);
                 }
         }
+        if (affected.size === 0)
+            return [];
         const order: string[] = [], visiting = new Set<string>(), visited = new Set<string>();
         // Iterative topological ordering avoids a JS/deep formula stack for long chains.
         for (const root of affected) {
@@ -221,9 +267,14 @@ export class WorkbookFormulaBridge {
             sheet.autoFilter = filter;
         else
             delete sheet.autoFilter;
-        this.dirtyIndex = true;
+        this.dirtyFilterDependencies = this.visibilityDependent.size > 0;
     }
-    recalculateFilterChanges(): readonly WorkbookReferenceLocation[] { return this.recalculate([...this.formulas.values()].filter(value => /\b(?:SUBTOTAL|AGGREGATE)\s*\(/i.test(value.expression)).map(value => value.at)); }
+    recalculateFilterChanges(): readonly WorkbookReferenceLocation[] {
+        this.ensureIndex();
+        if (this.visibilityDependent.size === 0)
+            return [];
+        return this.recalculate([...this.visibilityDependent].map(owner => this.formulas.get(owner)!.at));
+    }
     changedCells(): readonly WorkbookReferenceLocation[] { return [...this.changed.values()].map(value => ({ ...value })); }
     dispose(): void { this.formatter.dispose(); this.formulas.clear(); }
 }

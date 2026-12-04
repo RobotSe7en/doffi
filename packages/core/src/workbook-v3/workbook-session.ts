@@ -58,6 +58,7 @@ export class WorkbookKernelSession {
     private readonly redoSteps: Edit[][] = [];
     private readonly reviewed = new Map<string, "accepted" | "rejected">();
     private readonly overlays = new Map<string, OpEnvelope[]>();
+    private overlayVersion = 0;
     private readonly agentEdits = new Map<string, Edit[]>();
     private readonly listeners = new Set<(ids: readonly string[]) => void>();
     private readonly presenceListeners = new Set<(presence: ActorPresence) => void>();
@@ -70,6 +71,8 @@ export class WorkbookKernelSession {
     }
     get store(): ColumnarWorkbookStore { this.check(); return this.engine; }
     get loadedChunkIds(): readonly string[] { return [...this.engine.tiles.keys()]; }
+    /** Lightweight Worker projection versions; no Tile or overlay copy. */
+    get suggestionVersion(): number { return this.overlayVersion; }
     getStyles() { return { tokens: this.tokens, themeCss: this.themeCss, workbook: this.sharedStyles }; }
     getManifest(): ChunkManifest { return this.manifest; }
     async open(firstViewport?: WorkbookViewport): Promise<void> {
@@ -234,6 +237,7 @@ export class WorkbookKernelSession {
         if (op.payload.kind === "suggestion-status") {
             for (const hunk of op.payload.hunkIds)
                 this.reviewed.set(hunk, op.payload.status);
+            this.overlayVersion++;
             const branchId = op.payload.branchId, remaining = (this.overlays.get(branchId) ?? []).filter(previous => !this.reviewed.has(`${previous.opId.actor}:${previous.opId.seq}`));
             if (remaining.length)
                 this.overlays.set(branchId, remaining);
@@ -245,8 +249,10 @@ export class WorkbookKernelSession {
             if (this.reviewed.has(`${op.opId.actor}:${op.opId.seq}`))
                 return;
             const overlay = this.overlays.get(op.branchId) ?? [];
-            if (!overlay.some(previous => previous.opId.actor === op.opId.actor && previous.opId.seq === op.opId.seq))
+            if (!overlay.some(previous => previous.opId.actor === op.opId.actor && previous.opId.seq === op.opId.seq)) {
                 overlay.push(op);
+                this.overlayVersion++;
+            }
             this.overlays.set(op.branchId, overlay);
             return;
         }
