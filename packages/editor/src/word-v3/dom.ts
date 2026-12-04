@@ -1,0 +1,61 @@
+import { instantiateWordDomData, projectWordTablePageSlice } from "@doffi/render";
+import type { WordV3Point } from "./selection.js";
+import type { VirtualizedWordCanvas } from "@doffi/render";
+/** Keyed, in-place morph. Protected elements and their ancestor chain are never
+ * removed or reinserted. Only unprotected siblings move around that chain. */
+function key(node: Node): string | undefined {
+  if (node.nodeType !== 1) return undefined;
+  const e = node as HTMLElement;
+  return e.dataset.nodeId ? "node:" + e.dataset.nodeId : e.dataset.wordBlockId ? "block:" + e.dataset.wordBlockId : e.dataset.wordSourceNode ? "run:" + e.dataset.wordSourceNode + ":" + e.dataset.wordFrom : undefined;
+}
+function morph(current: Node, next: Node, protectedNodes: ReadonlySet<Node>): void {
+  if (current.nodeType === 3 && next.nodeType === 3) { if (current.nodeValue !== next.nodeValue) current.nodeValue = next.nodeValue; return; }
+  if (current.nodeType !== 1 || next.nodeType !== 1) return;
+  const old = current as HTMLElement, fresh = next as HTMLElement;
+  const keepImageUrl = old.localName === "img" && old.dataset.wordAssetSha256 === fresh.dataset.wordAssetSha256 ? old.getAttribute("src") : null;
+  for (const attr of [...old.attributes]) if (!fresh.hasAttribute(attr.name) && attr.name !== "contenteditable") old.removeAttribute(attr.name);
+  for (const attr of [...fresh.attributes]) if (old.getAttribute(attr.name) !== attr.value) old.setAttribute(attr.name, attr.value);
+  if (keepImageUrl) old.setAttribute("src", keepImageUrl);
+  const available = [...old.childNodes], keyed = new Map(available.map(child => [key(child), child]).filter((entry): entry is [string, ChildNode] => entry[0] !== undefined));
+  const used = new Set<Node>(), desired: Node[] = [];
+  for (let i = 0; i < fresh.childNodes.length; i++) {
+    const child = fresh.childNodes[i]!, id = key(child), same = id ? keyed.get(id) : available[i];
+    const match = same && !used.has(same) && (id !== undefined || key(same) === undefined) && same.nodeType === child.nodeType && (same.nodeType !== 1 || (same as Element).localName === (child as Element).localName || protectedNodes.has(same)) ? same : undefined;
+    if (match) { used.add(match); morph(match, child, protectedNodes); desired.push(match); } else desired.push(child);
+  }
+  for (let i = 0; i < desired.length; i++) {
+    const child = desired[i]!;
+    if (old.childNodes[i] === child) continue;
+    if (protectedNodes.has(child)) {
+      while (old.childNodes[i] !== child && old.childNodes[i] && !protectedNodes.has(old.childNodes[i]!)) old.appendChild(old.childNodes[i]!);
+    } else old.insertBefore(child, old.childNodes[i] ?? null);
+  }
+  for (const child of [...old.childNodes]) if (!desired.includes(child) && !protectedNodes.has(child)) old.removeChild(child);
+}
+/** Consume the exact clipped/typographic renderer projection, including the
+ * shared huge-table row placeholders. No second layout or HTML parser runs. */
+export function reconcileWordV3Fragments(canvas: VirtualizedWordCanvas, chunkIds: readonly string[], focus?: WordV3Point): void {
+  const changed = new Set(chunkIds), protectedNodes = new Set<Node>();
+  for (const source of canvas.stage.querySelectorAll<HTMLElement>("[data-word-source-node]")) {
+    if (!focus || source.dataset.wordSourceNode !== focus.nodeId || source.closest<HTMLElement>("[data-word-chunk-id]")?.dataset.wordChunkId !== focus.chunkId) continue;
+    const block = source.closest<HTMLElement>("p,h1,h2,h3,h4,h5,h6,li");
+    if (!block) continue;
+    // Preserve the focused paragraph and every element on its mounted chain.
+    for (let node: Node | null = block; node && node !== canvas.stage; node = node.parentNode) protectedNodes.add(node);
+  }
+  for (const chunk of canvas.stage.querySelectorAll<HTMLElement>(".word-v3-body [data-word-chunk-id]")) {
+    const id = chunk.dataset.wordChunkId!; if (!changed.has(id)) continue;
+    const page = chunk.closest<HTMLElement>("[data-word-page-index]"), flow = chunk.querySelector<HTMLElement>("article>[data-office-story]>section");
+    if (!page || !flow) continue;
+    const measured = canvas.measurePool.get(id); if (!measured) continue;
+    const local = Number(page.dataset.wordPageIndex) - canvas.layout.firstPageForChunk(id), fragments = measured.fragments.filter(fragment => fragment.page === local);
+    const projected = canvas.layout.descriptor(id).tableRows && fragments.length ? [projectWordTablePageSlice(fragments, canvas.layout.getChunk(id).heightPx)] : fragments;
+    const next = flow.cloneNode(false) as HTMLElement;
+    for (const fragment of projected) {
+      const wrapper = flow.ownerDocument.createElement("div"); wrapper.className = "word-v3-fragment"; wrapper.dataset.wordBlockId = fragment.blockId;
+      wrapper.style.cssText = `top:${fragment.topPx}px;left:${fragment.leftPx}px;width:${fragment.widthPx}px`;
+      wrapper.append(instantiateWordDomData(flow.ownerDocument, fragment.data)); next.append(wrapper);
+    }
+    morph(flow, next, protectedNodes);
+  }
+}
