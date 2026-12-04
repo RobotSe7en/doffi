@@ -148,7 +148,7 @@ export class WorkbookKernelSession {
             };
             if (!value || Object.keys(value).sort().join() !== "cell,column,row,sheetId" || this.engine.tileId(value.sheetId, value.row, value.column) !== id)
                 throw new Error("Invalid persisted cell coordinate.");
-            checkWorkbookCell(value.cell);
+            checkWorkbookCell(value.cell); this.engine.styles.get(value.cell.styleId ?? 0);
             if (value.cell.formula)
                 parseFormula(value.cell.formula, { row: value.row, column: value.column });
         }
@@ -301,7 +301,7 @@ export class WorkbookKernelSession {
             };
             if (!value || typeof value.sheetId !== "string" || Object.keys(value).sort().join() !== "cell,column,row,sheetId")
                 throw new Error("Invalid cell operation.");
-            checkWorkbookCell(value.cell);
+            checkWorkbookCell(value.cell); this.engine.styles.get(value.cell.styleId ?? 0);
             if (value.cell.formula)
                 parseFormula(value.cell.formula, { row: value.row, column: value.column });
             if (this.engine.tileId(value.sheetId, value.row, value.column) !== op.chunkId)

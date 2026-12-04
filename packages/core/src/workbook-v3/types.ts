@@ -1,3 +1,4 @@
+import { WorkbookErrorValueSchema } from "../contracts/workbook.js";
 import type { KernelValue } from "../kernel/types.js";
 import type { ChunkManifest, ChunkStyleTokens } from "../chunk-package/schema.js";
 import type { ChunkPackageStore } from "../chunk-package/store.js";
@@ -101,8 +102,10 @@ export function checkWorkbookCoordinate(row: number, column: number): void {
     if (!Number.isSafeInteger(row) || row < 0 || row >= 1048576 || !Number.isSafeInteger(column) || column < 0 || column >= 16384)
         throw new Error("Invalid workbook coordinate.");
 }
+const workbookErrors = new Set<string>(WorkbookErrorValueSchema.options);
+export const isWorkbookV3ErrorValue = (value: unknown): value is string => typeof value === "string" && workbookErrors.has(value);
 export function checkWorkbookCell(cell: WorkbookV3Cell): void {
-    if (!cell || typeof cell !== "object" || Array.isArray(cell) || Object.keys(cell).some(key => !["value", "formula", "error", "styleId"].includes(key)) || cell.value === undefined || !(cell.value === null || typeof cell.value === "string" && cell.value.length <= 32767 || typeof cell.value === "number" && Number.isFinite(cell.value) || typeof cell.value === "boolean") || cell.formula !== undefined && (typeof cell.formula !== "string" || !cell.formula.startsWith("=") || cell.formula.length > 8192) || cell.styleId !== undefined && (!Number.isSafeInteger(cell.styleId) || cell.styleId < 0 || cell.styleId > 0xffffffff) || cell.error !== undefined && typeof cell.error !== "boolean")
+    if (!cell || typeof cell !== "object" || Array.isArray(cell) || Object.keys(cell).some(key => !["value", "formula", "error", "styleId"].includes(key)) || cell.value === undefined || !(cell.value === null || typeof cell.value === "string" && cell.value.length <= 32767 || typeof cell.value === "number" && Number.isFinite(cell.value) || typeof cell.value === "boolean") || cell.formula !== undefined && (typeof cell.formula !== "string" || !cell.formula.startsWith("=") || cell.formula.length > 8192) || cell.styleId !== undefined && (!Number.isSafeInteger(cell.styleId) || cell.styleId < 0 || cell.styleId > 0xffffffff) || cell.error !== undefined && typeof cell.error !== "boolean" || cell.error === true && !isWorkbookV3ErrorValue(cell.value))
         throw new Error("Invalid workbook cell value.");
 }
 export interface WorkbookV3Filter {

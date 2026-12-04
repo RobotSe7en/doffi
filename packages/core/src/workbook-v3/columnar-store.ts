@@ -1,6 +1,6 @@
 import { createColumnarSortComparison } from "./sort-order.js";
 import { encode } from "../document/package.js";
-import { CellValueType, TILE_ROWS, TILE_COLS, checkWorkbookCoordinate, workbookTileId } from "./types.js";
+import { CellValueType, TILE_ROWS, TILE_COLS, checkWorkbookCoordinate, checkWorkbookCell, workbookTileId } from "./types.js";
 import type { ColumnarTile, WorkbookV3Cell, WorkbookV3SharedData, WorkbookViewport, WorkbookViewportFrame } from "./types.js";
 import { createColumnarTile, readTileCell, tileOffset, writeTileCell, tileByteLength } from "./tile.js";
 import { StringInternPool, StyleTable } from "./string-pool.js";
@@ -79,6 +79,7 @@ export class ColumnarWorkbookStore {
     }
     tileId(sheetId: string, row: number, column: number): string { this.sheet(sheetId); checkWorkbookCoordinate(row, column); return workbookTileId(sheetId, Math.floor(row / TILE_ROWS), Math.floor(column / TILE_COLS)); }
     setCell(sheetId: string, row: number, column: number, cell: WorkbookV3Cell): string {
+        checkWorkbookCell(cell); this.styles.get(cell.styleId ?? 0);
         const id = this.tileId(sheetId, row, column);
         let tile = this.tiles.get(id);
         if (!tile && cell.value === null && cell.formula === undefined && !cell.styleId)
