@@ -1,7 +1,7 @@
 import { createColumnarSortComparison } from "./sort-order.js";
 import { encode } from "../document/package.js";
 import { CellValueType, TILE_ROWS, TILE_COLS, checkWorkbookCoordinate, checkWorkbookCell, workbookTileId } from "./types.js";
-import type { ColumnarTile, WorkbookV3Cell, WorkbookV3SharedData, WorkbookViewport, WorkbookViewportFrame } from "./types.js";
+import type { ColumnarTile, WorkbookV3Cell, WorkbookV3SharedData, WorkbookViewport, WorkbookViewportFrame, WorkbookSheetAxisMetrics, WorkbookAxisWindow, WorkbookAxisPosition } from "./types.js";
 import { createColumnarTile, readTileCell, tileOffset, writeTileCell, tileByteLength } from "./tile.js";
 import { StringInternPool, StyleTable } from "./string-pool.js";
 import { BitSet } from "./bitset.js";
@@ -139,6 +139,51 @@ export class ColumnarWorkbookStore {
         state.set(row, filtered);
         const heights = this.rowHeights.get(sheetId)!, height = filtered || this.hiddenRows.get(sheetId)!.get(row) ? 0 : this.baseRowHeights.get(sheetId)!.get(row) ?? Math.max(heights.defaultSize, this.measuredRows.get(sheetId)!.get(row) ?? 0);
         if (heights.get(row) !== height) heights.set(row, height);
+    }
+    querySheetAxisMetrics(sheetId: string): WorkbookSheetAxisMetrics {
+        const sheet = this.sheet(sheetId), rows = this.rowHeights.get(sheetId)!, cols = this.columnWidths.get(sheetId)!;
+        const frozen = (sheet.metadata as unknown as { frozen?: { rows: number; columns: number } } | undefined)?.frozen;
+        const frozenRows = Math.min(sheet.rowCount, frozen?.rows ?? 0), frozenColumns = Math.min(sheet.columnCount, frozen?.columns ?? 0);
+        return { sheetId, rowCount: sheet.rowCount, columnCount: sheet.columnCount, frozenRows, frozenColumns,
+            defaultRowHeight: rows.defaultSize, defaultColumnWidth: cols.defaultSize,
+            frozenHeight: rows.prefix(frozenRows), frozenWidth: cols.prefix(frozenColumns), totalHeight: rows.prefix(rows.length), totalWidth: cols.prefix(cols.length) };
+    }
+    queryAxisPosition(sheetId: string, row: number, column: number): WorkbookAxisPosition {
+        const sheet = this.sheet(sheetId);
+        checkWorkbookCoordinate(row, column);
+        if (row >= sheet.rowCount || column >= sheet.columnCount) throw new Error("Axis coordinate is outside the sheet.");
+        const rows = this.rowHeights.get(sheetId)!, cols = this.columnWidths.get(sheetId)!;
+        return { top: rows.prefix(row), left: cols.prefix(column), height: rows.get(row), width: cols.get(column) };
+    }
+    resolveAxisWindow(sheetId: string, scrollTopPx: number, scrollLeftPx: number, viewportWidthPx: number, viewportHeightPx: number): WorkbookAxisWindow {
+        for (const value of [scrollTopPx, scrollLeftPx, viewportWidthPx, viewportHeightPx])
+            if (!Number.isFinite(value) || value < 0) throw new Error("Invalid axis viewport.");
+        const metrics = this.querySheetAxisMetrics(sheetId);
+        // Each next lower-bound skips an arbitrary run of zero-height rows in
+        // O(log R), including hidden/filter runs spanning the entire worksheet.
+        const axis = (tree: FenwickTree, frozen: number, scroll: number, extent: number): { ids: number[]; offsets: number[]; sizes: number[] } => {
+            const ids: number[] = [], offsets: number[] = [], sizes: number[] = [];
+            const total = tree.prefix(tree.length), fixed = tree.prefix(frozen);
+            const collect = (from: number, to: number, minimum: number): void => {
+                let position = from;
+                while (position < Math.min(total, to)) {
+                    const index = tree.indexAt(position), offset = tree.prefix(index), size = tree.get(index);
+                    if (size <= 0 || offset >= to) break;
+                    if (index >= minimum) { ids.push(index); offsets.push(offset); sizes.push(size); }
+                    if (ids.length > 100000) throw new Error("Axis viewport exceeds its visible-index budget.");
+                    const next = offset + size;
+                    if (next <= position) break;
+                    position = next;
+                }
+            };
+            if (extent > 0 && tree.length) {
+                collect(0, Math.min(fixed, extent), 0);
+                if (extent > fixed) collect(Math.min(total, fixed + scroll), Math.min(total, fixed + scroll + extent - fixed), frozen);
+            }
+            return { ids, offsets, sizes };
+        };
+        const rows = axis(this.rowHeights.get(sheetId)!, metrics.frozenRows, scrollTopPx, viewportHeightPx), cols = axis(this.columnWidths.get(sheetId)!, metrics.frozenColumns, scrollLeftPx, viewportWidthPx);
+        return { rows: rows.ids, rowOffsets: rows.offsets, rowHeights: rows.sizes, cols: cols.ids, colOffsets: cols.offsets, colWidths: cols.sizes, totalHeight: metrics.totalHeight, totalWidth: metrics.totalWidth };
     }
     projectViewport(query: WorkbookViewport): WorkbookViewportFrame {
         const sheet = this.sheet(query.sheetId), filtered = this.filteredRows.get(query.sheetId)!, hidden = this.hiddenRows.get(query.sheetId)!;

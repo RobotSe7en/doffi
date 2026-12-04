@@ -1,5 +1,5 @@
 import { DocumentError } from "@doffi/core";
-import type { DeepReadonly, DocumentErrorCode, DocumentErrorData, PageSetup, Rectangle, ValidationIssue, WorkbookRange, WorkbookScalarContext } from "@doffi/core";
+import type { ChunkStyleTokens, DeepReadonly, DocumentErrorCode, DocumentErrorData, PageSetup, Rectangle, ValidationIssue, WorkbookRange, WorkbookScalarContext } from "@doffi/core";
 
 /** Font names stay in the source. This report describes only the current preview. */
 export interface FontResolution {
@@ -200,7 +200,16 @@ export interface RenderOptions {
 export type BrowserRenderResult =
   | { readonly ok: true; readonly report: PortableRenderReport }
   | { readonly ok: false; readonly error: DocumentErrorData };
+/** Authorized read-only package transfer for the managed Word v3 print bridge. */
+export interface BrowserWordV3Package {
+  readonly manifestBase64: string;
+  readonly tokens: ChunkStyleTokens;
+  readonly themeCss: string;
+  readonly chunks: readonly { readonly chunkId: string; readonly snapshotBase64?: string; readonly opLogBase64?: string }[];
+  readonly assets: readonly { readonly sha256: string; readonly bytesBase64: string }[];
+}
 export interface BrowserRenderBridge {
+  mountWordV3(input: BrowserWordV3Package, options?: RenderOptions): Promise<BrowserRenderResult>;
   mount(
     files: readonly (readonly [string, string])[],
     options?: RenderOptions,

@@ -7,7 +7,7 @@ import type { WorkbookKernelSessionOptions } from "./workbook-session.js";
 import type { KernelMessageEndpoint } from "../worker/protocol.js";
 import type { ActorPresence } from "../kernel/types.js";
 const PROTOCOL = "doffi-workbook-kernel-v3";
-const methods = ["open", "ensureChunksLoaded", "ensureViewport", "projectViewport", "getCell", "setCell", "sortRows", "filterRows", "clearFilter", "readFilterState", "readCalculatedCells", "sortRange", "cutRange", "applyRemoteOps", "undo", "redo", "acceptBranch", "rejectBranch", "acceptHunk", "rejectHunk", "revertAgentRun", "flush", "dispose"] as const;
+const methods = ["open", "ensureChunksLoaded", "ensureViewport", "projectViewport", "querySheetAxisMetrics", "resolveAxisWindow", "queryAxisPosition", "getCell", "setCell", "sortRows", "filterRows", "clearFilter", "readFilterState", "readCalculatedCells", "sortRange", "cutRange", "applyRemoteOps", "undo", "redo", "acceptBranch", "rejectBranch", "acceptHunk", "rejectHunk", "revertAgentRun", "flush", "dispose"] as const;
 const storageMethods = ["readManifest", "writeManifest", "readStyles", "writeStyles", "readChunk", "writeChunkDelta", "commitChunkSnapshot", "readRange", "putAsset", "listOverlays", "readOverlay", "writeOverlay"] as const;
 export const DEFAULT_WORKBOOK_WORKER_URL = "./workbook-worker.js";
 export function resolveDefaultWorkbookWorkerUrl(): string { return new URL("./workbook-worker.js?no-inline", import.meta.url).href; }

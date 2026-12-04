@@ -93,6 +93,37 @@ export interface WorkbookViewport {
     readonly rows: number;
     readonly columns: number;
 }
+/** Small geometry projections; full Fenwick arrays stay Worker-owned. CSS pixels. */
+export interface WorkbookSheetAxisMetrics {
+    readonly sheetId: string;
+    readonly rowCount: number;
+    readonly columnCount: number;
+    readonly frozenRows: number;
+    readonly frozenColumns: number;
+    readonly defaultRowHeight: number;
+    readonly defaultColumnWidth: number;
+    readonly frozenHeight: number;
+    readonly frozenWidth: number;
+    readonly totalHeight: number;
+    readonly totalWidth: number;
+}
+export interface WorkbookAxisWindow {
+    /** Visible indexes, including the visible part of frozen panes. */
+    readonly rows: readonly number[];
+    readonly rowOffsets: readonly number[];
+    readonly rowHeights: readonly number[];
+    readonly cols: readonly number[];
+    readonly colOffsets: readonly number[];
+    readonly colWidths: readonly number[];
+    readonly totalHeight: number;
+    readonly totalWidth: number;
+}
+export interface WorkbookAxisPosition {
+    readonly top: number;
+    readonly left: number;
+    readonly height: number;
+    readonly width: number;
+}
 export interface WorkbookViewportFrame {
     readonly frame: Uint8Array;
     readonly transferables: readonly ArrayBuffer[];

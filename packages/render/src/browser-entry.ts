@@ -1,4 +1,8 @@
-import { DocumentError, openDocument } from "@doffi/core";
+import { DocumentError, openDocument, createWordKernelSession, decodeChunkManifest } from "@doffi/core";
+import type { WordKernelSession, WordPackageStore } from "@doffi/core";
+import { renderWordV3Print } from "./word-v3/print-v3.js";
+import type { WordV3PrintDocument } from "./word-v3/print-v3.js";
+import type { WordRenderReport } from "./contracts.js";
 import type { BridgeWebFont, BrowserRenderBridge, BrowserRenderResult } from "./contracts.js";
 import { collectDocumentFontNames, loadWordWebFonts, reuseLoadedWordWebFonts } from "./fonts.js";
 import type { WordWebFont } from "./fonts.js";
@@ -7,6 +11,10 @@ import { renderWorkbookPrint } from "./workbook/print.js";
 import type { WorkbookPrintDocument } from "./workbook/print.js";
 
 declare global { interface Window { __doffiRender: BrowserRenderBridge } }
+let wordV3: WordV3PrintDocument | undefined;
+let wordV3Session: WordKernelSession | undefined;
+let wordV3Report: WordRenderReport | undefined;
+let wordV3PrintStyle: HTMLStyleElement | undefined;
 let workbook: WorkbookPrintDocument | undefined;
 let renderer: ReturnType<typeof mountPreview> | undefined;
 let activeWebFonts: readonly WordWebFont[] | undefined;
@@ -54,6 +62,57 @@ function failure(reason: unknown): BrowserRenderResult {
   return { ok: false, error: error.toJSON() };
 }
 window.__doffiRender = {
+  async mountWordV3(input, options) {
+    try {
+      window.__doffiRender.dispose();
+      const manifestBytes = decodeBase64(input.manifestBase64), manifest = decodeChunkManifest(manifestBytes);
+      if (manifest.kind !== "document") throw new DocumentError("InvalidDocument", "Word v3 print needs a Word package.");
+      const chunks = new Map(input.chunks.map(chunk => [chunk.chunkId, chunk])), assets = new Map(input.assets.map(asset => [asset.sha256, decodeBase64(asset.bytesBase64)]));
+      const readonly = async (): Promise<never> => { throw new DocumentError("InvalidOperation", "The print package is read-only."); };
+      const store: WordPackageStore = {
+        readManifest: async () => manifestBytes,
+        readStyles: async () => ({ tokens: input.tokens, themeCss: input.themeCss }),
+        readChunk: async id => {
+          if (!Object.prototype.hasOwnProperty.call(manifest.chunkIndex, id)) throw new DocumentError("InvalidDocument", "Unindexed print chunk.");
+          const chunk = chunks.get(id);
+          if (!chunk) throw new DocumentError("InvalidDocument", "Missing print chunk.");
+          return { ...(chunk.snapshotBase64 === undefined ? {} : { snapshot: decodeBase64(chunk.snapshotBase64) }), ...(chunk.opLogBase64 === undefined ? {} : { opLog: decodeBase64(chunk.opLogBase64) }) };
+        },
+        readRange: async (sha, offset, length) => {
+          const bytes = assets.get(sha), ref = manifest.assetIndex[sha];
+          if (!bytes || !ref || bytes.length !== ref.byteLength) throw new DocumentError("AssetUnavailable", "Missing authorized print asset.");
+          if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(length) || offset < 0 || length < 0 || offset + length > bytes.length) throw new DocumentError("InvalidOperation", "Invalid print asset range.");
+          return bytes.subarray(offset, offset + length);
+        },
+        writeManifest: readonly, writeStyles: readonly, writeChunkDelta: readonly, commitChunkSnapshot: readonly, putAsset: readonly,
+      };
+      document.body.style.margin = "0";
+      const host = document.createElement("div"); document.body.replaceChildren(host);
+      activeWebFonts = toWordWebFonts(options?.webFonts);
+      wordV3Session = createWordKernelSession({ actorId: "node-print", store, clientOptions: { inlineFallback: true } });
+      await wordV3Session.open();
+      wordV3 = await renderWordV3Print(wordV3Session, { container: host, ...(activeWebFonts ? { fonts: activeWebFonts } : {}), ...(options?.limits?.maxPrintNodes ? { maxPrintNodes: options.limits.maxPrintNodes } : {}) });
+      if (wordV3.pages.length > (options?.limits?.maxPages ?? 10000)) throw new DocumentError("ResourceLimitExceeded", "Word v3 exceeds its page budget.");
+      const layout = wordV3.layout, nodePages: Record<string, string[]> = Object.create(null) as Record<string, string[]>;
+      wordV3PrintStyle = document.createElement("style");
+      let printCss = "";
+      const pages = wordV3.pages.map((page, index) => {
+        const band = layout.page(index), pageId = "word-v3-" + index;
+        page.style.margin = "0"; page.style.setProperty("page", pageId);
+        printCss += `@page ${pageId}{size:${band.setup.width}pt ${band.setup.height}pt;margin:0}`;
+        for (const node of page.querySelectorAll<HTMLElement>("[data-node-id]")) {
+          const id = node.dataset.nodeId!;
+          if (!nodePages[id]) nodePages[id] = [];
+          if (!nodePages[id]!.includes(pageId)) nodePages[id]!.push(pageId);
+        }
+        return { pageId, index, sectionId: wordV3Session!.getStyles().word.metadata.sections[band.sectionIndex]!.sectionId, number: index + 1, label: String(index + 1),
+          rect: { x: 0, y: band.rect.y * .75, width: band.setup.width, height: band.setup.height }, setup: band.setup, blank: false };
+      });
+      wordV3PrintStyle.textContent = printCss; document.head.append(wordV3PrintStyle);
+      wordV3Report = { documentId: manifest.documentId, revision: 0, layout: "pages", pages, nodePages, fields: [], diagnostics: [], fonts: wordV3.fonts };
+      return { ok: true, report: wordV3Report };
+    } catch (reason) { window.__doffiRender.dispose(); return failure(reason); }
+  },
   async mount(files, options) {
     try {
       window.__doffiRender.dispose();
@@ -83,6 +142,7 @@ window.__doffiRender = {
   },
   async preparePrint() {
     try {
+      if (wordV3Report) return { ok: true, report: wordV3Report };
       if (workbook) return { ok: true, report: workbook.report };
       if (!renderer) throw new DocumentError("InvalidOperation", "A document must be rendered before printing.");
       const report = await renderer.settled(), print = renderer.printDocument();
@@ -98,6 +158,13 @@ window.__doffiRender = {
     } catch (reason) { return failure(reason); }
   },
   pageClip(index) {
+    if (wordV3) {
+      const selected = wordV3.pages[index];
+      if (!selected) throw new DocumentError("InvalidOperation", "The requested page does not exist.");
+      for (const page of wordV3.pages) page.style.display = page === selected ? "block" : "none";
+      const { x, y, width, height } = selected.getBoundingClientRect();
+      return { x, y, width, height };
+    }
     if (workbook) {
       const selected = workbook.pages[index];
       if (!selected) throw new DocumentError("InvalidOperation", "The requested page does not exist.");
@@ -112,6 +179,9 @@ window.__doffiRender = {
       width: page.rect.width * 96 / 72, height: page.rect.height * 96 / 72 };
   },
   dispose() {
+    wordV3?.dispose(); wordV3 = undefined;
+    if (wordV3Session) void wordV3Session.dispose().catch(() => {});
+    wordV3Session = undefined; wordV3Report = undefined; wordV3PrintStyle?.remove(); wordV3PrintStyle = undefined;
     for (const face of reusedPrintFaces.splice(0)) document.fonts?.delete(face);
     workbook?.dispose(); workbook = undefined; renderer?.dispose(); renderer = undefined; activeWebFonts = undefined; activeRequestedFonts = undefined;
   },

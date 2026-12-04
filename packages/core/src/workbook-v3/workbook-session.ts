@@ -16,7 +16,7 @@ import { decodeSyncFrame, encodeSyncFrame } from "../chunk-package/sync-codec.js
 import { BoundedSyncHistory } from "../chunk-package/sync-history.js";
 import type { ChunkManifest, ChunkStyleTokens } from "../chunk-package/schema.js";
 import type { ActorPresence, BranchId, KernelValue, OpEnvelope, SyncTransport } from "../kernel/types.js";
-import type { WorkbookV3Cell, WorkbookV3SharedData, WorkbookV3PackageStore, WorkbookViewport, WorkbookViewportFrame } from "./types.js";
+import type { WorkbookV3Cell, WorkbookV3SharedData, WorkbookV3PackageStore, WorkbookViewport, WorkbookViewportFrame, WorkbookSheetAxisMetrics, WorkbookAxisWindow, WorkbookAxisPosition } from "./types.js";
 import { checkWorkbookCell, workbookTileId } from "./types.js";
 import { tileOffset, createColumnarTile } from "./tile.js";
 interface Edit {
@@ -202,6 +202,9 @@ export class WorkbookKernelSession {
             }
         await this.ensureChunksLoaded(ids);
     }
+    async querySheetAxisMetrics(sheetId: string): Promise<WorkbookSheetAxisMetrics> { this.check(); return this.engine.querySheetAxisMetrics(sheetId); }
+    async queryAxisPosition(sheetId: string, row: number, column: number): Promise<WorkbookAxisPosition> { this.check(); return this.engine.queryAxisPosition(sheetId, row, column); }
+    async resolveAxisWindow(sheetId: string, scrollTopPx: number, scrollLeftPx: number, viewportWidthPx: number, viewportHeightPx: number): Promise<WorkbookAxisWindow> { this.check(); return this.engine.resolveAxisWindow(sheetId, scrollTopPx, scrollLeftPx, viewportWidthPx, viewportHeightPx); }
     async projectViewport(query: WorkbookViewport): Promise<WorkbookViewportFrame> { await this.ensureViewport(query); return this.engine.projectViewport(query); }
     async getCell(sheetId: string, row: number, column: number): Promise<WorkbookV3Cell> {
         const id = this.engine.tileId(sheetId, row, column);

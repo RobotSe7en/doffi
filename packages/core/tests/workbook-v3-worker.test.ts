@@ -26,6 +26,9 @@ it("runs actual tile edits, typed filter/sort and transferable viewport on a Wor
         await session.open();
         expect(session.loadedChunkIds).toEqual(["s1.t0.0"]);
         expect(Object.keys(summaries[summaries.length - 1]!).sort()).toEqual(["loaded", "manifest", "styles", "suggestions"]);
+        expect((await session.querySheetAxisMetrics("s1")).totalHeight).toBe(200);
+        expect((await session.resolveAxisWindow("s1", 40, 64, 128, 60)).rows).toEqual([2, 3, 4]);
+        expect(await session.queryAxisPosition("s1", 9, 19)).toEqual({ top: 180, left: 1216, height: 20, width: 64 });
         const manifest = session.getManifest(), styles = session.getStyles(), loaded = session.loadedChunkIds;
         await session.setCell("s1", 0, 1, { value: null, formula: "=A1+2" });
         expect((await session.getCell("s1", 0, 1)).value).toBe(7);
