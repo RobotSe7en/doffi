@@ -1,0 +1,39 @@
+import { expect, it } from "vitest";
+import { Worker } from "node:worker_threads";
+import { createWorkbookKernelSession, ColumnarWorkbookStore, InMemoryWorkbookChunkStore, encodeWorkbookTile } from "../src/workbook-v3/index.js";
+import type { KernelMessageEndpoint } from "../src/worker/protocol.js";
+it("runs actual tile edits, typed filter/sort and transferable viewport on a Worker", async () => {
+    const shared = { sheets: [{ sheetId: "s1", name: "Sheet1", rowCount: 10, columnCount: 20, tileIds: ["s1.t0.0"] }], strings: [""], styles: [null], dateSystem: "1900" as const }, engine = new ColumnarWorkbookStore(shared);
+    engine.setCell("s1", 0, 0, { value: 5 });
+    engine.setCell("s1", 1, 0, { value: 2 });
+    const store = new InMemoryWorkbookChunkStore({ formatVersion: 2, documentId: "worker", kind: "workbook", outline: [], chunkIndex: { "s1.t0.0": { snapshotPath: "chunks/s1.t0.0.snap.bin" } }, assetIndex: {}, versionVector: {} });
+    await store.writeStyles({ colors: {}, fonts: {}, styles: {}, numbering: {}, workbook: { format: "doffi-workbook-chunks", version: 1, data: shared } }, "");
+    await store.commitChunkSnapshot("s1.t0.0", encodeWorkbookTile(engine.tiles.get("s1.t0.0")!), 0);
+    const script = `const {parentPort}=require('node:worker_threads');import(${JSON.stringify(new URL("../dist/workbook-v3/worker.js", import.meta.url).href)}).then(({createWorkbookSessionWorkerServer})=>{const listeners=new Map();createWorkbookSessionWorkerServer({postMessage:(message,transfer)=>parentPort.postMessage(message,transfer),addEventListener:(_,listener)=>{const fn=data=>listener({data});listeners.set(listener,fn);parentPort.on('message',fn);},removeEventListener:(_,listener)=>parentPort.off('message',listeners.get(listener))});});`, worker = new Worker(script, { eval: true }), listeners = new Map<Function, (data: unknown) => void>();
+    let transferred = 0;
+    const endpoint: KernelMessageEndpoint = { postMessage(message, transfer) { transferred += transfer?.length ?? 0; worker.postMessage(message, transfer as ArrayBuffer[]); }, addEventListener(_, listener) { const fn = (data: unknown) => listener({ data }); listeners.set(listener, fn); worker.on("message", fn); }, removeEventListener(_, listener) {
+            const fn = listeners.get(listener);
+            if (fn)
+                worker.off("message", fn);
+        }, terminate() { void worker.terminate(); } };
+    const session = createWorkbookKernelSession({ actorId: "h", store, clientOptions: { createWorker: () => endpoint } });
+    try {
+        await session.open();
+        expect(session.loadedChunkIds).toEqual(["s1.t0.0"]);
+        await session.setCell("s1", 0, 1, { value: null, formula: "=A1+2" });
+        expect((await session.getCell("s1", 0, 1)).value).toBe(7);
+        const order = await session.sortRows("s1", 0, 0, 2);
+        expect([...order]).toEqual([1, 0]);
+        const mask = await session.filterRows("s1", 0, { operator: "gt", value: 3 });
+        expect(mask[0]! & 2).toBe(2);
+        const viewport = await session.projectViewport({ sheetId: "s1", row: 0, column: 0, rows: 10, columns: 20 });
+        expect(viewport.frame).toBeInstanceOf(Uint8Array);
+        expect(viewport.transferables[0]).toBe(viewport.frame.buffer);
+        expect(transferred).toBeGreaterThan(0);
+        await session.undo();
+        expect((await session.getCell("s1", 0, 1)).value).toBe(null);
+    }
+    finally {
+        await session.dispose();
+    }
+});

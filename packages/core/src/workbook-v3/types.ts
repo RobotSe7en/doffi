@@ -1,0 +1,120 @@
+import type { KernelValue } from "../kernel/types.js";
+import type { ChunkManifest, ChunkStyleTokens } from "../chunk-package/schema.js";
+import type { ChunkPackageStore } from "../chunk-package/store.js";
+export const TILE_ROWS = 256;
+export const TILE_COLS = 32;
+export const TILE_CELLS = TILE_ROWS * TILE_COLS;
+export enum CellValueType {
+    Blank = 0,
+    Number = 1,
+    String = 2,
+    Boolean = 3,
+    Error = 4,
+    Formula = 5
+}
+export type WorkbookCellValue = number | string | boolean | null;
+export interface WorkbookV3Cell {
+    readonly value: WorkbookCellValue;
+    readonly formula?: string;
+    readonly error?: boolean;
+    readonly styleId?: number;
+}
+export interface ColumnarTile {
+    readonly tileRow: number;
+    readonly tileCol: number;
+    readonly types: Uint8Array;
+    readonly numbers: Float64Array;
+    readonly stringIds: Uint32Array;
+    readonly styleIds: Uint32Array;
+    formulaAstIds?: Uint32Array;
+    cachedValues?: Map<number, WorkbookCellValue>;
+    cachedErrors?: Set<number>;
+    readonly clocks: Map<number, {
+        readonly actor: string;
+        readonly seq: number;
+        readonly clock: number;
+    }>;
+}
+export interface WorkbookV3Sheet {
+    readonly sheetId: string;
+    readonly name: string;
+    readonly rowCount: number;
+    readonly columnCount: number;
+    readonly tileIds: readonly string[];
+    readonly nativePart?: string;
+    readonly filteredRowRanges?: readonly {
+        readonly from: number;
+        readonly to: number;
+    }[];
+    readonly defaultRowHeight?: number;
+    readonly defaultColumnWidth?: number;
+    readonly metadata?: KernelValue;
+}
+export interface WorkbookV3Asset {
+    readonly sha256: string;
+    readonly byteLength: number;
+    readonly mimeType: string;
+}
+export interface WorkbookV3SharedData {
+    readonly sheets: readonly WorkbookV3Sheet[];
+    readonly strings: readonly string[];
+    readonly styles: readonly KernelValue[];
+    readonly assets?: Readonly<Record<string, WorkbookV3Asset>>;
+    readonly nativeMetadata?: KernelValue;
+    readonly auxiliaryContent?: string;
+    readonly definedNames?: KernelValue;
+    readonly numberFormats?: KernelValue;
+    readonly formulaIndex?: readonly {
+        readonly sheetId: string;
+        readonly row: number;
+        readonly column: number;
+        readonly expression: string;
+    }[];
+    readonly nativeParts?: Readonly<Record<string, WorkbookV3Asset>>;
+    readonly locale?: string;
+    readonly dateSystem: "1900" | "1904";
+}
+export interface WorkbookV3Plan {
+    readonly manifest: ChunkManifest;
+    readonly tokens: ChunkStyleTokens;
+    readonly themeCss: string;
+    readonly workbook: WorkbookV3SharedData;
+    readonly tiles: ReadonlyMap<string, ColumnarTile>;
+}
+export interface WorkbookV3PackageStore extends ChunkPackageStore {
+}
+export interface WorkbookViewport {
+    readonly sheetId: string;
+    readonly row: number;
+    readonly column: number;
+    readonly rows: number;
+    readonly columns: number;
+}
+export interface WorkbookViewportFrame {
+    readonly frame: Uint8Array;
+    readonly transferables: readonly ArrayBuffer[];
+}
+export const workbookTileId = (sheetId: string, tileRow: number, tileCol: number): string => `${sheetId}.t${tileRow}.${tileCol}`;
+export function checkWorkbookCoordinate(row: number, column: number): void {
+    if (!Number.isSafeInteger(row) || row < 0 || row >= 1048576 || !Number.isSafeInteger(column) || column < 0 || column >= 16384)
+        throw new Error("Invalid workbook coordinate.");
+}
+export function checkWorkbookCell(cell: WorkbookV3Cell): void {
+    if (!cell || typeof cell !== "object" || Array.isArray(cell) || Object.keys(cell).some(key => !["value", "formula", "error", "styleId"].includes(key)) || cell.value === undefined || !(cell.value === null || typeof cell.value === "string" && cell.value.length <= 32767 || typeof cell.value === "number" && Number.isFinite(cell.value) || typeof cell.value === "boolean") || cell.formula !== undefined && (typeof cell.formula !== "string" || !cell.formula.startsWith("=") || cell.formula.length > 8192) || cell.styleId !== undefined && (!Number.isSafeInteger(cell.styleId) || cell.styleId < 0 || cell.styleId > 0xffffffff) || cell.error !== undefined && typeof cell.error !== "boolean")
+        throw new Error("Invalid workbook cell value.");
+}
+export interface WorkbookV3Filter {
+    readonly operator: "eq" | "ne" | "gt" | "gte" | "lt" | "lte" | "contains";
+    readonly value: WorkbookCellValue;
+}
+export interface WorkbookV3Range {
+    readonly sheetId: string;
+    readonly from: {
+        readonly row: number;
+        readonly column: number;
+    };
+    readonly to: {
+        readonly row: number;
+        readonly column: number;
+    };
+}
