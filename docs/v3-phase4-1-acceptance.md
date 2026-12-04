@@ -1,6 +1,6 @@
 # Presentation v3 Sub-Phase 4.1 验收记录
 
-日期：2026-12-04。基点：`feat/docx-perf-ux@714b72a` → 共享契约 `cdd144b`。Worker 3 使用独立 worktree 和 `feat/v3-presentation` 分支。这里只记录已执行检查；主代理合入后的工程总门禁与 200 页实测须在最终源上补齐，未据此勾选整个阶段。
+日期：2026-12-04。基点：`feat/docx-perf-ux@714b72a` → 共享契约 `cdd144b`。Worker 3 使用独立 worktree 和 `feat/v3-presentation` 分支。下文保留独立 worktree 检查口径，末节记录主代理合入源的200页独占实测；工程总门禁与基线失败见最终整体验收。
 
 ## 实现与隔离边界
 
@@ -40,10 +40,10 @@ worktree 的完整 `tsconfig.tools.json` 检查在默认约 4 GiB Node heap 触�
 
 ## 200 页独立基准
 
-[基准脚本](../scripts/phase4-1-presentation-benchmark.mjs) 已提供，Worker 3 **未执行压力基准**，等待主代理串行运行：
+[基准脚本](../scripts/phase4-1-presentation-benchmark.mjs) 由主代理在合入源独占运行：
 
 ```bash
-DOFFI_PRESENTATION_V3_REPORT=docs/evidence/v3-phase4-1-metrics.json \
+DOFFI_PRESENTATION_V3_REPORT=docs/evidence/v3-phase4-1/metrics.json \
   node scripts/phase4-1-presentation-benchmark.mjs
 ```
 
@@ -51,14 +51,14 @@ DOFFI_PRESENTATION_V3_REPORT=docs/evidence/v3-phase4-1-metrics.json \
 
 | 指标 | 硬门槛 | 最终源实测 |
 | --- | ---: | --- |
-| 冷开：首页且 0 媒体读取 | <150 ms | 待主代理执行 |
-| 冷切到第 150 页 | <30 ms | 待主代理执行 |
-| 移动／文字编辑／Undo／Redo 均摊 | 各 <2 ms | 待主代理执行 |
-| 热路径 `assetDigest` | 0 | 待主代理执行；定向 spy 已过 |
-| 冷开／热路径媒体读取 | 0 | 待主代理执行；定向 spy 已过 |
-| dispose 后加载页／缓存字节 | 0 / 0 | 待主代理执行 |
+| 冷开：首页且 0 媒体读取 | <150 ms | 4.183 ms |
+| 冷切到第 150 页（index 149） | <30 ms | 0.348 ms |
+| 移动／文字编辑／Undo／Redo 均摊 | 各 <2 ms | 0.187 / 0.135 / 0.148 / 0.143 ms |
+| 热路径 `assetDigest` | 0 | 0 |
+| 冷开／热路径媒体读取 | 0 | 0 |
+| dispose 后加载页／缓存字节 | 0 / 0 | 0 / 0 |
 
-JSON 保留全部原始样本、环境、源文件 SHA-256、高清资源 SHA-256 和未放宽的阈值。最终源上的工程总门禁、完整 V1 回归和此表实测没有补齐前，不能仅依据本地功能检查勾选 Sub-Phase 4.1。
+JSON 保留全部原始样本、环境、源文件 SHA-256、高清资源 SHA-256 和未放宽的阈值。本次运行于 2026-12-04 16:46:19 +08:00，Node v24.16.0 / Apple M5，全部基准硬断言通过；[原始JSON](evidence/v3-phase4-1/metrics.json)包含100次各类操作原始样本。SHA监控延伸至dispose后仍为0，首次仅加载slide.0，第150页使用零基149。计时从已准备内存包的session.open起，不含原生导入、磁盘I/O、渲染和媒体解码。
 
 ## 原生可表达性与验收保留
 
@@ -67,3 +67,8 @@ DrawingML 只有一个 Latin 字体槽。v3 内可保存独立 ASCII/HANSI 角�
 解组复用第一方矩阵组合；需要剪切或奇异矩阵的组保留原组并明确拒绝。新的媒体容器适配不执行音视频解码；自动往返已验证实际 PCM WAV 字节和 poster/关系，未宣称 PowerPoint/WPS 的实际播放验收。EMF 回放沿用既有受限完整帧 DIB 支持，额外图形仍受既有导入契约约束。
 
 当前这些检查不等同于视频播放器、PPT v3 渲染器／缩略图 UI、实际 PowerPoint/WPS 或后续蓝绿切净阶段完成。
+
+<!-- integrated-engineering -->
+## 最终集成工程检查
+
+最终运行时代码 `af42e2f`：包构建、边界、ES2019／旧浏览器静态兼容、工具类型（Node编译器heap 8GiB）和Playground构建通过。完整测试 406 文件、4,451 通过、2项起点已有失败、零跳过；新增功能无失败。4项独立packed消费全部实际执行通过。完整命令、两个基线失败、各线commit、公共入口与三线原始证据见[三线本地验收](v3-parallel-acceptance.md)。整体测试退出1，未宣称全库全绿。

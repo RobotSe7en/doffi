@@ -1,6 +1,6 @@
 # Workbook v3 Sub-Phase 3.1 验收
 
-基线：`cdd144b`（`feat/docx-perf-ux@714b72a` 的共享契约提交）。蓝绿实现仅新增 `core/workbook-v3`、`office/xlsx-v3`、对应测试和本阶段基准；V1算法与共享入口未修改。公共入口和静态Worker打包由主代理合入后统一接线。
+基线：`cdd144b`（`feat/docx-perf-ux@714b72a` 的共享契约提交）。蓝绿实现仅新增 `core/workbook-v3`、`office/xlsx-v3`、对应测试和本阶段基准；V1算法与共享入口未修改。公共入口与classic静态Worker已由主代理在 `a77576f` 统一接线；Playground实际浏览器Worker完成编辑、重算与Transferable投影检查。
 
 ## 核心与 Worker 检查
 
@@ -33,3 +33,35 @@ Typed筛选是单条LWW事务，支持有界差量协作、补偿Undo/Redo、Age
 由主代理串行运行 `node scripts/phase3-1-workbook-benchmark.mjs`。脚本固定500,000×20真实填充值，含5000个独立公式（前5000行T列各引用本行A列），逐Tile落磁盘，实际Worker冷开只读首Tile；全量预热耗时另列，随后测排序置换、筛选、视口、编辑/Undo/Redo。计数spy插入真实assetDigest实现，非估算常数。脚本写原始JSON并把本次实测追加到本文。
 
 高级对象原生语义通过CAS原件保留；本阶段尚无Canvas 2D高级对象展示/编辑UI（属3.2及以后）。未运行Excel/WPS实机，不作此类声明。未以简单往返扩大为原生未知内容的完整语义可编辑性验收。全部工程与容量结果以主代理最终源串行运行记录为准。
+
+## 内存优化与失败证据
+
+首次实际容量的Worker `heapUsed + external`采样峰值为364.482MB，超过350MB；[失败原始数据](evidence/v3-phase3-1/memory-before.json)保留。`e8cf7ed` 消除已转移Tile帧的第二份背板，只在真实Worker完整帧接收边界发放一次性所有权；普通／inline／partial decoder仍隔离宿主字节并执行完整轻量验证。公式复用模板AST和稳定块描述，只更新可见性相关依赖；无受影响公式时不创建求值器。Worker元数据只在manifest、加载集或建议版本变化时发送。
+
+[分配回归](../packages/core/tests/workbook-v3-allocation.test.ts)和[Worker回归](../packages/core/tests/workbook-v3-worker.test.ts)覆盖真实80Tile零snapshot slice、宿主字节隔离、非法帧、普通公式过滤不重建、直接／defined-name SUBTOTAL依赖和值、公式修改／删除、相同数量但审阅状态变化的建议、flush与增量元数据。既有第一方AGGREGATE当前返回unavailable；测试验证其可见性依赖会重新送算，不伪造函数数值支持，也未改V1函数库。
+
+首次优化重测通过，采样327.490MB；[完整样本](evidence/v3-phase3-1/optimized-first.json)保留。最终顺序验收数据见下表。全部使用原500,000×20数据、5000公式、原门槛、原5ms采样，不调用GC或改变isolate限制。完整进程RSS包含host准备与Worker，始终单列，未将其称为小于350MB；350,000,000字节门槛针对Worker堆与external计费内存，采样不会证明同步阻塞内部瞬时峰值。
+
+<!-- phase3-1-benchmark -->
+## 500,000 行 × 20 列独占实测
+
+运行：2026-12-04 16:46:06 +08:00；公式 5000 个（前5000行T列各引用本行A列；单格编辑重算是增量微基准，不泛化为所有公式容量）；actual node:worker_threads; transferable host storage RPC。host快照准备 261.70 ms（计时外，逐Tile落磁盘）。冷开仅 1 个Tile；全量预热 121.55 ms 单列报告。排序指标为已加载列式数据生成置换表，物理范围排序事务另有正确性回归，未冒充50万行原地重写性能。
+
+| 指标 | 实测 | 门槛 |
+| --- | ---: | ---: |
+| 冷开 / ms | 84.157 | <500 |
+| 编辑+公式重算 / ms | 5.583 | <50 |
+| 排序置换 / ms | 58.829 | <300 |
+| 筛选 / ms | 38.980 | <300 |
+| 50×20 Worker视口帧含RPC / ms | 0.470 | <5 |
+| Worker采样峰值heapUsed+external / MB | 327.468 | <350 |
+| Worker采样峰值ArrayBuffers / MB | 17.084 | 如实列出 |
+| 进程RSS采样峰值 / MB | 529.007 | 含host与Worker |
+| 热路径真实assetDigest spy | 0 | 0 |
+
+结果：**通过**。内存为5ms采样峰值；Worker external包含ArrayBuffer，未重复相加。原始JSON：[metrics.json](evidence/v3-phase3-1/metrics.json)。
+
+<!-- integrated-engineering -->
+## 最终集成工程检查
+
+最终运行时代码 `af42e2f`：包构建、边界、ES2019／旧浏览器静态兼容、工具类型（Node编译器heap 8GiB）和Playground构建通过。完整测试 406 文件、4,451 通过、2项起点已有失败、零跳过；新增功能无失败。4项独立packed消费全部实际执行通过。完整命令、两个基线失败、各线commit、公共入口与三线原始证据见[三线本地验收](v3-parallel-acceptance.md)。整体测试退出1，未宣称全库全绿。

@@ -1,7 +1,7 @@
 # doffi v3 统一演进架构设计：超大规模文档 × 实时人机协作 × 宿主零损伤接入
 
 > [!IMPORTANT]
-> **文档状态：v3 正式目标架构设计与分阶段施工蓝图（经 `/grill-me` 对话敲定全部 10 项架构决策）。Phase 0 的 A0/A3/B1 已实现并修复审查问题；原件首次 A0 完整事务的 350ms 门槛尚未通过，见 [Phase 0 交付与验收](v3-phase0-acceptance.md)。Phase 1 的增量 CRDT、分块包/CAS、Worker 与兼容门禁已实现，见 [Phase 1 验收](v3-phase1-acceptance.md)。Sub-Phase 2.1 的 Word 分块模型、原生 Codec 与 Kernel 会话已实现，见 [2.1 验收](v3-phase2-1-acceptance.md)。V1 运行时仍保留；Sub-Phase 2.2～2.4 与 Phase 3～5 的逐格式替换、虚拟化与宿主全链路验收仍属规划。**
+> **文档状态：v3 正式目标架构设计与分阶段施工蓝图（经 `/grill-me` 对话敲定全部 10 项架构决策）。Phase 0 的 A0/A3/B1 已实现并修复审查问题；原件首次 A0 完整事务的 350ms 门槛尚未通过，见 [Phase 0 交付与验收](v3-phase0-acceptance.md)。Phase 1 的增量 CRDT、分块包/CAS、Worker 与兼容门禁已实现，见 [Phase 1 验收](v3-phase1-acceptance.md)。Sub-Phase 2.1 的 Word 分块模型、原生 Codec 与 Kernel 会话已实现，见 [2.1 验收](v3-phase2-1-acceptance.md)。Sub-Phase 2.2 已通过专项验收；2026-12-04 主代理＋三个独立worktree完成 Sub-Phase 2.3、3.1、4.1 的本地专项验收，见[三线记录](v3-parallel-acceptance.md)。完整测试保留两项既有失败，未宣称全库全绿。V1运行时保留；2.4、后续Canvas/PPT UI与Phase5全链路验收仍属规划。**
 >
 > 前置 600 页 DOCX 基线评估与止血细节（`A0`/`A3`/`B1`）见 [docx-large-document-architecture.md](docx-large-document-architecture.md) 与 [docx-performance-ux-audit.md](docx-performance-ux-audit.md)；当前系统总览见 [architecture.md](architecture.md) 与 [editing-protocol.md](editing-protocol.md)。
 
@@ -281,7 +281,7 @@ export interface SyncTransport {
 - [x] 基于 KernelClient 的懒加载、Word 语义命令、永久批注、补偿 Undo/Redo、人机协作与 Worker RPC。
 - [x] 指定门禁、100-chunk 冷开与热路径基准；结果及既有失败见 [Sub-Phase 2.1 验收](v3-phase2-1-acceptance.md)。默认容量为 64 个顶层块；超大表单独成块并记录行区间。
 - [x] Sub-Phase 2.2：独立内容 DOM 窗口、临时离屏批测、行/页切片和共享打印入口已通过 2.2.5 任务单的硬门槛，见 [2.2 验收记录](v3-phase2-2-acceptance.md)。2026-12-04 用户明确流式冷跳为“估算滚轴即时定位目标块/目录 + 后台秒级收敛精确全局页号”，不增加宿主预计算布局索引契约；原有高级排版未声明范围继续保留。
-- [ ] Sub-Phase 2.3：编辑器接线、输入与虚拟边界交互。
+- [x] Sub-Phase 2.3：同画布只读／编辑、原生输入与Word命令、永久逻辑选区、跨虚拟边界片段pin、双模式建议／直写／Presence已实现；2000页合成与真实原件专项基准通过，见[2.3验收](v3-phase2-3-acceptance.md)。保留全量测试两项基线失败与旧浏览器／OS IME实机边界。
 - [ ] Sub-Phase 2.4：满足蓝绿验收后切净旧 Word 运行路径。
 
 ### 4.2 正文内容级 DOM 虚拟化与离屏测量池（`VirtualizedWordCanvas`）
@@ -305,6 +305,12 @@ export interface SyncTransport {
 ---
 
 ## 5. Phase 3 — XLSX 蓝绿替换（列式 `TypedArray` 存储 + Canvas 2D 网格，目标 50 万～100 万行）
+
+### Sub-Phase 3.1 交付状态（2026-12-04）
+
+- [x] 稀疏TypedArray Tile、BitSet／Fenwick、第一方公式与引用桥接、真实Worker、Transferable视口、双模式协作、补偿历史及SAX双向原生Codec已实现；500000×20／5000公式专项通过，Worker heap+external采样峰值327.47MB，完整进程RSS另列，见[3.1验收](v3-phase3-1-acceptance.md)。
+- [ ] Sub-Phase 3.2：Canvas 2D网格与输入UI。
+- [ ] 完整宿主切流与旧Workbook运行路径切净。
 
 ### 5.1 稀疏列式存储引擎（`ColumnarWorkbookStore`，运行于 Kernel Worker）
 
@@ -356,6 +362,12 @@ export interface ColumnarTile {
 ---
 
 ## 6. Phase 4 — PPTX 蓝绿替换（Slide 独立分片 + CAS 流式多媒体 + 缩略图位图 LRU）
+
+### Sub-Phase 4.1 交付状态（2026-12-04）
+
+- [x] 独立SlideChunk、CAS媒体／残余、完整会话命令与双模式协作、原生PPTX双向Codec已实现；200页高清媒体指针专项通过，冷开仅读首页且0媒体读取，见[4.1验收](v3-phase4-1-acceptance.md)。
+- [ ] Sub-Phase 4.2：PPT v3渲染、缩略图与媒体交互UI。
+- [ ] 完整宿主切流与旧Presentation运行路径切净。
 
 1. **Slide 分片与对象协同存储（`SlideChunkPresentationStore`）**：
    - 将母版（Master）、版式（Layout）、主题（Theme）存为共享只读/LWW 样式分片；每张幻灯片（`SlideChunk`）成为**完全独立的同步与加载边界**；

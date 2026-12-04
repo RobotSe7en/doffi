@@ -1,6 +1,6 @@
 # Word v3 Sub-Phase 2.3 验收记录
 
-日期：2026-12-04。实现基点为 `cdd144b`，复用主代理后续提供的 Word v3 会话接口和现有分页 DOM factory。以下为独立 worktree 的开发功能样本；真实 `DOFFI_STRESS_DOCX`、最终合并源工程门禁及完整两来源压测由主代理串行执行后补充。未据此勾选全部子阶段验收。
+日期：2026-12-04。实现基点为 `cdd144b`，复用主代理后续提供的 Word v3 会话接口和现有分页 DOM factory。下文保留独立 worktree 的开发样本，末节记录主代理合入源的双来源独占实测；工程总门禁与基线失败见最终整体验收。
 
 ## 实现与蓝绿边界
 
@@ -17,7 +17,7 @@
 
 ## 构建与架构检查
 
-开发 worktree 的 `pnpm exec tsc --build tsconfig.json`、`pnpm check:boundaries`、`pnpm check:compat` 和 `pnpm exec tsc --project tsconfig.tools.json` 已通过。最终源由主代理重跑。
+开发 worktree 的 `pnpm exec tsc --build tsconfig.json`、`pnpm check:boundaries`、`pnpm check:compat` 和 `pnpm exec tsc --project tsconfig.tools.json` 已通过。最终源检查结果见[三线集成验收](v3-parallel-acceptance.md)。
 
 ## 模型定向测试
 
@@ -61,7 +61,7 @@ node scripts/phase2-3-word-editor-benchmark.mjs
 
 脚本独立依次新建 Chromium，合成 2,000 页与指定真实 DOCX 都通过才退出 0。JSON 保留时间、Node／CPU／Chromium 版本、全部原始指标与失败项；导入和授权宿主字节准备在交互计时之外，Kernel 使用显式 inline fallback，不将此结果标为 Worker 性能。真实文件名不作为原生 Word 页数证据。
 
-当前最终两来源结果：**待主代理在合并源串行执行并补充**。现有 Sub-Phase 2.2 未声明的高级排版范围继续保留，本文不扩大为原生 Word 像素一致性、操作系统 IME 或 Chrome 109／Firefox 115 实机验证。
+最终双来源结果见本文末节。现有 Sub-Phase 2.2 未声明的高级排版范围继续保留，本文不扩大为原生 Word 像素一致性、操作系统 IME 或 Chrome 109／Firefox 115 实机验证。
 
 ## 视口选区 Canvas 补丁
 
@@ -69,4 +69,25 @@ node scripts/phase2-3-word-editor-benchmark.mjs
 
 本补丁的 Chromium 开发回归为 3 项全部通过，耗时分别为 3.187 s、0.820 s 和 0.908 s。新增密集来源包含 1,200 个独立文字片段，断言全选前后完整渲染子树元素数相同，只有一个高亮 Canvas 且没有子节点；读取真实 Canvas 像素 alpha 验证可见选区确实绘出。滚动及宿主 resize 后仍有可见选区，模拟 `devicePixelRatio=8` 时位图仍受上界限制，清除选区后像素透明，销毁后位图宽高为零。
 
-2,000 页功能样本同时保留全部既有硬断言：模式切换最大 0.1 ms、打字局部刷新最大 9.9 ms、建议审阅最大 12.6 ms、热路径 SHA 为 0、完整渲染子树峰值 389。脚本 JSON 新增 `selectionCanvasConstant` 与 `selectionBitmapBounded` 硬断言。本补丁未重跑真实 stress 完整基准，最终合并源的双来源数据仍由主代理串行补充。
+2,000 页功能样本同时保留全部既有硬断言：模式切换最大 0.1 ms、打字局部刷新最大 9.9 ms、建议审阅最大 12.6 ms、热路径 SHA 为 0、完整渲染子树峰值 389。脚本 JSON 新增 `selectionCanvasConstant` 与 `selectionBitmapBounded` 硬断言。该处为开发样本；最终真实 stress 数据见本文末节。
+
+<!-- integrated-acceptance -->
+## 合并源双来源独占实测
+
+运行：2026-12-04 16:45:49 +08:00，Node v24.16.0，Apple M5，Chromium 158.0.8127.108。完整原始样本：[metrics.json](evidence/v3-phase2-3/metrics.json)。
+
+| 来源 | 实测页数 | 切换最大 / ms | 输入刷新最大 / ms | 建议审阅最大 / ms | DOM峰值 | 热路径SHA |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| synthetic-2000-pages | 2000 | 0.100 | 2.700 | 7.200 | 261 | 0 |
+| stress-600p.docx | 598 | 0.500 | 14.800 | 17.600 | 4606 | 0 |
+
+两来源均通过全部硬断言，切换／输入 <50ms、审阅 <30ms、DOM <8,000、热路径 SHA=0；全选前后均仅挂载12页，跨500页Shift+Click、精确剪贴板、IME中途滚动、表格真实指针拖拽及落盘、并发建议和按run撤回、dispose清零全部通过。真实原件为84,899字节，SHA-256 `74c6f8467971c7c6ab192ca89b089ad8eab1344fe8a519d377820334628de6df`；598页是当前渲染器实测，不作为原生Word页数证据。
+
+早期合并源真实审阅曾为55.5ms，超过30ms；保留[未达标诊断](evidence/v3-phase2-3/review-before.json)。修复在布局推进收敛且源／样式上下文一致时复用未变化的后缀，样式、复杂续页或无法证明一致时回退重测；没有放宽计时或断言。[布局回归](../packages/editor/tests/word-v3-layout-refresh.test.ts)比较全新预览与编辑分页的源节点和几何，并验证动态标题CSS。顺序测量的显式租约避免滚动窗口误取消测量。
+
+[片段固定回归](../packages/editor/tests/word-v3-pin-fragments.test.ts)覆盖224页长段中部112→219、200页巨表中部100→195；输入／IME／拖拽只钉住实际片段及±2页，挂载峰值均14页，DOM峰值分别2,672／457，活跃节点身份不变，销毁后pin与host均为零。双参pinBlock旧行为保留，新可选pageIndex拒绝非法页。该补充不替代OS输入法或旧浏览器实机验收。
+
+<!-- integrated-engineering -->
+## 最终集成工程检查
+
+最终运行时代码 `af42e2f`：包构建、边界、ES2019／旧浏览器静态兼容、工具类型（Node编译器heap 8GiB）和Playground构建通过。完整测试 406 文件、4,451 通过、2项起点已有失败、零跳过；新增功能无失败。4项独立packed消费全部实际执行通过。完整命令、两个基线失败、各线commit、公共入口与三线原始证据见[三线本地验收](v3-parallel-acceptance.md)。整体测试退出1，未宣称全库全绿。
