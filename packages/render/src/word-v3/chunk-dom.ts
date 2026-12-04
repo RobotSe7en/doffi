@@ -30,15 +30,22 @@ import { composeWordParagraphMarks } from "../word-paragraph-marks.js";
 import { composeWordLanguages } from "../word-languages.js";
 import { loadWordFontProbe, releaseWordFontProbe } from "../word-font-probe.js";
 import { FontProbeCache } from "../font-probe-cache.js";
-import { collectDocumentFontNames, loadWordWebFonts, resolvePreviewFontsInScope } from "../fonts.js";
-import type { WordWebFont } from "../fonts.js";
+import { collectDocumentFontNames, hasUnloadedWordWebFonts, loadWordWebFonts, resolvePreviewFontsInScope } from "../fonts.js";
+import type { HostedWordFonts, WordWebFont } from "../fonts.js";
 import type { RenderLimits } from "../contracts.js";
 
 const scopeFontProbes = new WeakMap<HTMLElement, FontProbeCache>();
-export function releaseWordChunkScope(scope: HTMLElement): void { scopeFontProbes.get(scope)?.clear(); scopeFontProbes.delete(scope); const document = scopedDocuments.get(scope); if (document) releaseWordFontProbe(document); scopedDocuments.delete(scope); }
+export function releaseWordChunkScope(scope: HTMLElement): void { scopeFontProbes.get(scope)?.clear(); scopeFontProbes.delete(scope); const document = scopedDocuments.get(scope); if (document) releaseWordFontProbe(document); scopedDocuments.delete(scope); scopedRoots.delete(scope); }
 const admittedThemes = new WeakMap<WordStyles, string>();
 const htmlTags = new Set("div article section p h1 h2 h3 h4 h5 h6 span a b strong i em u s sub sup ins del br wbr img table thead tbody tfoot tr td th colgroup col ul ol li blockquote pre ruby rt rp label".split(" "));
 const checkedStyles = new WeakMap<ReadonlyMap<string, string>, Set<string>>();
+const styleAssets = new WeakMap<WordStyles, ReadonlyMap<string, string>>();
+function wordAssets(styles: WordStyles, view?: WordChunkView): ReadonlyMap<string, string> {
+  let base = styleAssets.get(styles);
+  if (!base) { base = new Map(Object.values(styles.word.assets).map(a => [a.path, a.sha256])); styleAssets.set(styles, base); }
+  const extra = view ? wordChunkAssetReferences(view).filter(a => base!.get(a.path) !== a.sha256) : [];
+  return extra.length ? new Map([...base, ...extra.map(a => [a.path, a.sha256] as const)]) : base;
+}
 function checkStyle(value: string, assets: ReadonlyMap<string, string>): void {
   let cache = checkedStyles.get(assets); if (!cache) { cache = new Set(); checkedStyles.set(assets, cache); }
   if (cache.has(value)) return;
@@ -65,7 +72,15 @@ function attributes(element: Element, attrs: Readonly<Record<string, string>>, a
   }
 }
 export interface WordDomData { readonly tag: string; readonly namespace?: string; readonly attrs: Readonly<Record<string, string>>; readonly children: readonly (WordDomData | string)[] }
-export interface WordChunkDomOptions { readonly blocks?: readonly WordNodeView[]; readonly fonts?: readonly WordWebFont[]; readonly limits: Readonly<RenderLimits>; readonly scope?: HTMLDivElement; readonly checkpoint?: () => Promise<void>; readonly storyViews?: readonly WordChunkView[]; readonly flowWidthPx?: number; readonly signal?: AbortSignal }
+export interface WordChunkFontState {
+  readonly loadedFontFamilies: Set<string>;
+  readonly requests: Map<string, ReadonlySet<string>>;
+  probeReady?: Promise<void>;
+  probeLoaded?: boolean;
+  hosted?: HostedWordFonts;
+  themeCss?: string;
+}
+export interface WordChunkDomOptions { readonly blocks?: readonly WordNodeView[]; readonly lookahead?: () => WordNodeView | undefined; readonly fonts?: readonly WordWebFont[]; readonly limits: Readonly<RenderLimits>; readonly scope?: HTMLDivElement; readonly sharedThemeStyle?: HTMLStyleElement; readonly fontState?: WordChunkFontState; readonly checkpoint?: () => Promise<void>; readonly storyViews?: readonly WordChunkView[]; readonly flowWidthPx?: number; readonly signal?: AbortSignal }
 export interface WordChunkDom {
   readonly scope: HTMLElement;
   readonly article: HTMLElement;
@@ -85,16 +100,25 @@ export interface WordChunkDom {
  * inventory and insertion roots are the current chunk. Native DOM factories
  * and geometry still use the host realm. No V1 full-document paginator runs. */
 const scopedDocuments = new WeakMap<HTMLElement, Document>();
-export function scopedWordDocument(document: Document, scope: HTMLElement): Document {
+const scopedRoots = new WeakMap<HTMLElement, HTMLElement>();
+export function scopedWordDocument(document: Document, scope: HTMLElement, sharedThemeStyle?: HTMLStyleElement, queryScope: HTMLElement = scope): Document {
+  scopedRoots.set(scope, queryScope);
   const known = scopedDocuments.get(scope); if (known) return known;
+  const root = (): HTMLElement => scopedRoots.get(scope) ?? scope;
+  const head = new Proxy(scope, { get(_target, key) {
+    if (key === "querySelectorAll") return (value: string) => sharedThemeStyle?.matches(value) ? [...root().querySelectorAll(value), sharedThemeStyle] : root().querySelectorAll(value);
+    if (key === "querySelector") return (value: string) => sharedThemeStyle?.matches(value) ? sharedThemeStyle : root().querySelector(value);
+    const value: unknown = Reflect.get(root(), key, root()); return typeof value === "function" ? value.bind(root()) : value;
+  } });
   const selector = (value: string): string => value.replace(/body\s*>\s*/g, ":scope > ");
   const proxy = new Proxy(document, { get(target, key) {
-    if (key === "body" || key === "head" || key === "documentElement") return scope;
-    if (key === "querySelector") return (value: string) => scope.querySelector(selector(value));
-    if (key === "querySelectorAll") return (value: string) => scope.querySelectorAll(selector(value));
-    if (key === "getElementsByTagName") return (value: string) => scope.getElementsByTagName(value);
-    if (key === "getElementsByClassName") return (value: string) => scope.getElementsByClassName(value);
-    if (key === "getElementById") return (value: string) => scope.querySelector('[id="' + CSS.escape(value) + '"]');
+    if (key === "head") return head;
+    if (key === "body" || key === "documentElement") return root();
+    if (key === "querySelector") return (value: string) => sharedThemeStyle?.matches(value) ? sharedThemeStyle : root().querySelector(selector(value));
+    if (key === "querySelectorAll") return (value: string) => sharedThemeStyle?.matches(value) ? [...root().querySelectorAll(selector(value)), sharedThemeStyle] : root().querySelectorAll(selector(value));
+    if (key === "getElementsByTagName") return (value: string) => root().getElementsByTagName(value);
+    if (key === "getElementsByClassName") return (value: string) => root().getElementsByClassName(value);
+    if (key === "getElementById") return (value: string) => root().querySelector('[id="' + CSS.escape(value) + '"]');
     const value: unknown = Reflect.get(target, key, target);
     return typeof value === "function" ? value.bind(target) : value;
   } });
@@ -203,7 +227,7 @@ export function validateWordChunkRecord(record: WordRecord): void {
   if (value && typeof value === "object") { const fields = validatedRecords.get(value) ?? new Set<string>(); fields.add(record.field); validatedRecords.set(value, fields); }
 }
 const modelSheets = new WeakMap<WordStyles, { path: string; css: string }[]>();
-function layoutModel(styles: WordStyles, view: WordChunkView, descriptor: WordChunkDescriptor, storyViews: readonly WordChunkView[] = [], blocks: readonly WordNodeView[] = view.blocks): { model: ContentDocumentModel; metadata: WordStyles["word"]["metadata"]; setHtml(html: string): void } {
+function layoutModel(styles: WordStyles, view: WordChunkView, descriptor: WordChunkDescriptor, storyViews: readonly WordChunkView[] = [], blocks: readonly WordNodeView[] = view.blocks): { model: ContentDocumentModel; metadata: WordStyles["word"]["metadata"]; setHtml(html: () => string): void } {
   const metadata = styles.word.metadata, section = metadata.sections[descriptor.sectionIndex ?? 0]!;
   const records = [...view.records, ...storyViews.flatMap(v => v.records)];
   const fields: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
@@ -219,7 +243,8 @@ function layoutModel(styles: WordStyles, view: WordChunkView, descriptor: WordCh
   } as DeepReadonly<WordMetadata> : undefined;
   const scoped = { ...metadata, sections: [section], ...(word ? { word } : {}) };
   let sheets = modelSheets.get(styles); if (!sheets) { sheets = [{ path: "theme.css", css: styles.themeCss }]; modelSheets.set(styles, sheets); }
-  const snapshot = { metadata: scoped, html: "", styles: sheets };
+  let html: (() => string) | undefined, serialized: string | undefined;
+  const snapshot = { metadata: scoped, get html() { return serialized ??= html?.() ?? ""; }, styles: sheets };
   type LayoutNode = { readonly tagName: string; readonly attributes: Readonly<Record<string, string>>; readonly text: string; readonly parentNodeId?: string };
   const allNodes = new Map<string, LayoutNode>(); let anonymous = 0;
   const sourceText = (source: WordSourceNode): string => source.kind === "text" ? source.text : source.kind === "chunks" ? "" : source.tagName === "img" ? "\ufffc" : source.tagName === "br" ? "\n" : source.children.map(sourceText).join("");
@@ -250,20 +275,23 @@ function layoutModel(styles: WordStyles, view: WordChunkView, descriptor: WordCh
   for (const part of storyViews) { const definition = styles.word.chunks.find(d => d.chunkId === part.chunkId); if (definition) addView(part, part.blocks, definition); }
 
   const model = { snapshot: () => snapshot, getNode: (id: string) => allNodes.get(id) } as unknown as ContentDocumentModel;
-  return { model, metadata: scoped, setHtml(html) { snapshot.html = html; } };
+  return { model, metadata: scoped, setHtml(value) { html = value; serialized = undefined; } };
 }
 export async function createWordChunkDom(document: Document, parent: HTMLElement, view: WordChunkView, styles: WordStyles, descriptor: WordChunkDescriptor, options: WordChunkDomOptions): Promise<WordChunkDom> {
   if (admittedThemes.get(styles) !== styles.themeCss) { encodeThemeCss(styles.themeCss); admittedThemes.set(styles, styles.themeCss); }
-  const scope = options.scope ?? document.createElement("div"), article = document.createElement("article"), main = document.createElement("div"), flow = document.createElement("section");
+  if (options.sharedThemeStyle && options.sharedThemeStyle.textContent !== styles.themeCss) options.sharedThemeStyle.textContent = styles.themeCss;
+  if (options.fontState && options.fontState.themeCss !== styles.themeCss) { options.fontState.requests.clear(); options.fontState.themeCss = styles.themeCss; }
+  // Inherited source styles belong to this unit, never to the reusable pool.
+  const scope = document.createElement("div"), article = document.createElement("article"), main = document.createElement("div"), flow = document.createElement("section");
   scope.dataset.wordChunkId = view.chunkId; scope.style.display = "flow-root";
   article.dataset.officeKind = "document"; article.dataset.nodeId = "word-v3-article";
-  const bridge = layoutModel(styles, view, descriptor, options.storyViews, options.blocks), word = bridge.metadata.word;
+  let bridge = layoutModel(styles, view, descriptor, options.storyViews, options.blocks);
+  const word = bridge.metadata.word;
   main.dataset.officeStory = "main"; main.dataset.nodeId = word?.stories.find(s => s.kind === "main")?.rootNodeId ?? "word-v3-main";
   flow.dataset.nodeId = bridge.metadata.sections[0]!.rootNodeId; flow.className = "sdk-section sdk-page-flow";
   flow.style.cssText = "display:flow-root;position:relative";
   if (options.flowWidthPx !== undefined) flow.style.width = options.flowWidthPx + "px";
-  const assets = new Map(Object.values(styles.word.assets).map(a => [a.path, a.sha256]));
-  for (const a of wordChunkAssetReferences(view)) assets.set(a.path, a.sha256);
+  const assets = wordAssets(styles, view);
   applyWordChunkAncestry(scope, article, main, flow, view, descriptor, styles);
   for (const node of options.blocks ?? view.blocks) flow.append(instantiateWordNode(document, node, assets));
   main.append(flow); article.append(main);
@@ -273,26 +301,56 @@ export async function createWordChunkDom(document: Document, parent: HTMLElement
     article.append(templates);
   }
   scope.append(article);
-  const sheet = document.createElement("style"); sheet.dataset.sdkSourceStyles = ""; sheet.textContent = styles.themeCss; scope.append(sheet); if (scope !== parent) parent.append(scope);
-  bridge.setHtml(article.outerHTML);
-  const scoped = scopedWordDocument(document, scope), limits = options.limits;
-  let probes = scopeFontProbes.get(scope); if (!probes) { probes = new FontProbeCache(); scopeFontProbes.set(scope, probes); }
+  if (!options.sharedThemeStyle) { const sheet = document.createElement("style"); sheet.dataset.sdkSourceStyles = ""; sheet.textContent = styles.themeCss; scope.append(sheet); }
+  parent.append(scope);
+  const owner = options.scope ?? scope;
   try {
-    // Request the current unit's effective faces. Unused theme definitions do
-    // not turn a first-page measurement into a whole-document font preload.
-    const requestedCss: string[] = [];
-    for (const element of flow.querySelectorAll<HTMLElement>("p,h1,h2,h3,h4,h5,h6,td,th,[data-word-run],[data-word-source-node]")) {
-      const css = document.defaultView!.getComputedStyle(element), text = element.textContent ?? "";
-      requestedCss.push("font-family:" + css.fontFamily);
-      for (const role of ["ascii", "hAnsi", "eastAsia", "cs"]) {
-        if (role === "eastAsia" && !/[\u2e80-\uffef]|\p{Script_Extensions=Han}/u.test(text) || role === "cs" && !/[\u0590-\u08ff]/.test(text)) continue;
-        const value = css.getPropertyValue("--word-font-" + role).trim();
-        if (value) requestedCss.push("--word-font-" + role + ":" + value);
+    const last = flow.lastElementChild;
+    if (last && options.lookahead) {
+      const css = document.defaultView!.getComputedStyle(last);
+      if (css.breakAfter.startsWith("avoid") || css.pageBreakAfter === "avoid") {
+        const probe = options.lookahead();
+        if (probe) { flow.append(instantiateWordNode(document, probe, assets)); bridge = layoutModel(styles, view, descriptor, options.storyViews, [...(options.blocks ?? view.blocks), probe]); }
       }
     }
-    const requested = collectDocumentFontNames({ html: "", styles: [{ css: requestedCss.join(";") }], metadata: bridge.metadata });
-    await abortableWordRead(loadWordFontProbe(scoped), options.signal);
-    const hosted = await abortableWordRead(loadWordWebFonts(document, requested.size ? options.fonts ?? [] : [], requested), options.signal);
+    bridge.setHtml(() => article.outerHTML);
+    const scoped = scopedWordDocument(document, owner, options.sharedThemeStyle, scope), limits = options.limits;
+    let probes = scopeFontProbes.get(owner); if (!probes) { probes = new FontProbeCache(); scopeFontProbes.set(owner, probes); }
+    await options.checkpoint?.();
+    // Request the current unit's effective faces. Unused theme definitions do
+    // not turn a first-page measurement into a whole-document font preload.
+    const fontState = options.fontState, fontElements = [...article.querySelectorAll<HTMLElement>("*")];
+    // Cache effective requests by source styling and script roles, not text or
+    // node identity. A new inline style/ancestor/class still takes the full path.
+    const fontKey = scope.style.cssText + "\u0000" + [article, ...fontElements].map(e => e.localName + ":" + [...e.attributes].filter(a => !/^(?:data-node-id|data-word-source-node|data-word-from|data-word-to)$/.test(a.name) || styles.themeCss.includes(a.name)).map(a => a.name + "=" + a.value).join(";") + ":" + Number(/[\u2e80-\uffef]|\p{Script_Extensions=Han}/u.test(e.textContent ?? "")) + Number(/[\u0590-\u08ff]/.test(e.textContent ?? "")) + ":" + e.children.length).join("\u0000");
+    let requested = fontState?.requests.get(fontKey);
+    if (!requested) {
+      const requestedCss: string[] = [];
+      for (const element of fontElements.filter(e => e.matches("p,h1,h2,h3,h4,h5,h6,td,th,[data-word-run],[data-word-source-node]"))) {
+        const css = document.defaultView!.getComputedStyle(element), text = element.textContent ?? "";
+        requestedCss.push("font-family:" + css.fontFamily);
+        for (const role of ["ascii", "hAnsi", "eastAsia", "cs"]) {
+          if (role === "eastAsia" && !/[\u2e80-\uffef]|\p{Script_Extensions=Han}/u.test(text) || role === "cs" && !/[\u0590-\u08ff]/.test(text)) continue;
+          const value = css.getPropertyValue("--word-font-" + role).trim();
+          if (value) requestedCss.push("--word-font-" + role + ":" + value);
+        }
+      }
+      requested = collectDocumentFontNames({ html: "", styles: [{ css: requestedCss.join(";") }], metadata: bridge.metadata });
+      if (fontState) { if (fontState.requests.size >= 512) fontState.requests.clear(); fontState.requests.set(fontKey, requested); }
+    }
+    if (!fontState?.probeLoaded) {
+      const ready = fontState?.probeReady ?? loadWordFontProbe(scoped); if (fontState) fontState.probeReady = ready;
+      await abortableWordRead(ready, options.signal);
+      if (fontState) fontState.probeLoaded = true;
+    }
+    let hosted = fontState?.hosted;
+    if (!fontState || [...requested].some(f => !fontState.loadedFontFamilies.has(f))) {
+      hosted = await abortableWordRead(loadWordWebFonts(document, requested.size ? options.fonts ?? [] : [], requested), options.signal);
+      if (fontState) {
+        fontState.hosted = hosted;
+        if (!hasUnloadedWordWebFonts(document, options.fonts ?? [], requested)) for (const f of requested) fontState.loadedFontFamilies.add(f);
+      }
+    }
     const checkpoint = options.checkpoint ?? (() => Promise.resolve());
     composeWordTextRuns(scoped, bridge.model, limits, flow); await checkpoint();
     composeWordParagraphMarks(scoped, bridge.model);
@@ -309,22 +367,32 @@ export async function createWordChunkDom(document: Document, parent: HTMLElement
         paragraph.style.minHeight = "0"; paragraph.style.lineHeight = "0";
       } else paragraph.append(markViewNode(document.createElement("br")));
     }
-    const numberingFonts = composeWordNumbering(scoped, word, hosted, probes, undefined, descriptor.numberingStart); await checkpoint();
+    const linkedStyles = new Set(word?.numbering.flatMap(d => d.levels.map(l => l.pStyle).filter(Boolean)) ?? []);
+    const hasNumbering = Boolean(scope.querySelector("[data-word-numbering]")) || [...scope.querySelectorAll<HTMLElement>("[data-word-style]")].some(e => linkedStyles.has(e.dataset.wordStyle));
+    const numberingFonts = hasNumbering ? composeWordNumbering(scoped, word, hosted, probes, undefined, descriptor.numberingStart) : []; await checkpoint();
     const fonts = [...textFonts, ...numberingFonts];
     decorate(scoped, word, scope); await checkpoint();
-    composeWordTableProperties(scoped, bridge.model); composeWordTableSpacing(scoped, bridge.model); composeWordTableBidi(scoped, bridge.model);
-    composeWordTableIndent(scoped, bridge.model); composeWordRowSpacing(scoped, bridge.model, limits); composeWordRowHeights(scoped, bridge.model);
-    for (const table of flow.querySelectorAll<HTMLTableElement>("table")) { composeWordTableLayout(scoped, limits, bridge.model, table); composeWordRowExceptions(scoped, bridge.model, limits, table); await checkpoint(); }
-    composeWordNative(scoped, bridge.model, new Map(), limits); composeWordControls(scoped, bridge.model);
-    composeWordMath(scoped, bridge.model, limits, stack => stack); await checkpoint();
-    const drawings = composeWordDrawings(scoped, bridge.model, limits, source);
-    const punctuation = wordPunctuationLayout(scoped, word, new Set(), limits, true), widths = wordRunWidthLayout(scoped, limits), tabs = wordTabLayout(scoped, word ?? { tabs: [] } as unknown as WordMetadata);
+    const presentIds = new Set([...scope.querySelectorAll<HTMLElement>("[data-node-id]")].map(e => e.dataset.nodeId));
+    const present = (items: readonly { readonly nodeId?: string | undefined }[] | undefined): boolean => Boolean(items?.some(item => item.nodeId && presentIds.has(item.nodeId)));
+    if (scope.querySelector("table")) {
+      composeWordTableProperties(scoped, bridge.model); composeWordTableSpacing(scoped, bridge.model); composeWordTableBidi(scoped, bridge.model); await checkpoint();
+      composeWordTableIndent(scoped, bridge.model); composeWordRowSpacing(scoped, bridge.model, limits); composeWordRowHeights(scoped, bridge.model); await checkpoint();
+      for (const table of flow.querySelectorAll<HTMLTableElement>("table")) { composeWordTableLayout(scoped, limits, bridge.model, table); composeWordRowExceptions(scoped, bridge.model, limits, table); await checkpoint(); }
+    }
+    if (present(word?.nativeContent?.fragments) || scope.querySelector("[data-word-native-object]")) composeWordNative(scoped, bridge.model, new Map(), limits);
+    if (present(word?.controls)) composeWordControls(scoped, bridge.model);
+    if (present(word?.equations) || scope.querySelector("math,[data-word-equation]")) composeWordMath(scoped, bridge.model, limits, stack => stack); await checkpoint();
+    const drawings = present(word?.drawings) ? composeWordDrawings(scoped, bridge.model, limits, source) : emptyDrawings;
+    const punctuation = wordPunctuationLayout(scoped, word, new Set(), limits, true), widths = wordRunWidthLayout(scoped, limits), tabs = scope.querySelector("[data-word-tab]") ? wordTabLayout(scoped, word ?? { tabs: [] } as unknown as WordMetadata) : emptyTabs;
     const grid = applyWordGrid(scoped, flow, bridge.metadata.sections[0]!, limits, word);
     widths.measure(flow); tabs.measure(flow); punctuation.measure(flow); grid?.measure();
-    const notes = composeWordNotes(scoped, bridge.model, source, limits);
-    return { scope, article, flow, document: scoped, source, metadata: bridge.metadata, fonts, notes, drawings, punctuation, widths, tabs, dispose() { notes.dispose(); drawings.reset(); punctuation.reset(); widths.reset(); grid?.dispose(); if (options.scope) scope.replaceChildren(); else { scope.remove(); releaseWordChunkScope(scope); } } };
-  } catch (error) { if (options.scope) scope.replaceChildren(); else { scope.remove(); releaseWordChunkScope(scope); } throw error; }
+    const notes = present(word?.noteReferences) ? composeWordNotes(scoped, bridge.model, source, limits) : emptyNotes;
+    return { scope, article, flow, document: scoped, source, metadata: bridge.metadata, fonts, notes, drawings, punctuation, widths, tabs, dispose() { notes.dispose(); drawings.reset(); punctuation.reset(); widths.reset(); grid?.dispose(); scope.remove(); scopedRoots.delete(owner); if (!options.scope) releaseWordChunkScope(scope); } };
+  } catch (error) { scope.remove(); scopedRoots.delete(owner); if (!options.scope) releaseWordChunkScope(scope); throw error; }
 }
+const emptyTabs: ReturnType<typeof wordTabLayout> = { measure() {} };
+const emptyDrawings: ReturnType<typeof composeWordDrawings> = { active: false, changed: false, diagnostics: [], reset() {}, measure() { return undefined; } };
+const emptyNotes: ReturnType<typeof composeWordNotes> = { changed: false, requiredPages: 0, attachSections() {}, reserved() { return 0; }, minimumPage() { return undefined; }, measure(pages) { return pages; }, dispose() {} };
 /** Snapshots contain inert data, not retained offscreen or detached DOM trees. */
 export function wordDomData(node: Element): WordDomData {
   const attrs = Object.fromEntries([...node.attributes].filter(a => a.name !== "src").map(a => [a.name, a.value]));
@@ -365,10 +433,14 @@ export function wordChunkNumberingStarts(view: WordChunkView, styles: WordStyles
  * retaining the package shell or giving it access to the host document. */
 export function applyWordChunkAncestry(scope: HTMLElement, article: HTMLElement, main: HTMLElement, flow: HTMLElement, view: WordChunkView, descriptor: WordChunkDescriptor, styles: WordStyles): void {
   const ancestry = view.nodes.get(descriptor.rootNodeId)?.properties.styleAncestry as unknown as readonly WordSourceElement[] | undefined;
-  const assets = new Map(Object.values(styles.word.assets).map(a => [a.path, a.sha256]));
+  const assets = wordAssets(styles);
   for (const source of ancestry ?? []) {
     if (source.tagName === "html" || source.tagName === "body") {
-      if (source.attributes.style) { checkStyle(source.attributes.style, assets); scope.style.cssText += ";" + source.attributes.style; }
+      if (source.attributes.style) {
+        checkStyle(source.attributes.style, assets);
+        const inherited = scope.ownerDocument.createElement("div"); inherited.style.cssText = source.attributes.style;
+        for (const name of inherited.style) scope.style.setProperty(name, inherited.style.getPropertyValue(name), inherited.style.getPropertyPriority(name));
+      }
     } else if (source.attributes["data-office-kind"] === "document") attributes(article, source.attributes, assets);
     else if (source.attributes["data-office-story"] === "main") attributes(main, source.attributes, assets);
     else if (source.attributes["data-node-id"] === descriptor.ownerNodeId) attributes(flow, source.attributes, assets);

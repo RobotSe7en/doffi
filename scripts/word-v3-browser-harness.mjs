@@ -18,7 +18,7 @@ export async function createWordV3Browser() {
   const dir = resolve(root, ".cache/phase2-2-browser-" + process.pid + "-" + Math.random().toString(36).slice(2));
   await mkdir(dir, { recursive: true });
   const entry = resolve(dir, "entry.ts");
-  await writeFile(entry, `import * as core from ${JSON.stringify(resolve(root, "packages/core/src/index.ts"))};\nimport * as render from ${JSON.stringify(resolve(root, "packages/render/src/word-v3/index.ts"))};\nimport * as dom from ${JSON.stringify(resolve(root, "packages/render/src/word-v3/chunk-dom.ts"))};\nObject.assign(window,{wordV3:{...core,...render,...dom}});`);
+  await writeFile(entry, `import * as core from ${JSON.stringify(resolve(root, "packages/core/src/index.ts"))};\nimport * as render from ${JSON.stringify(resolve(root, "packages/render/src/word-v3/index.ts"))};\nimport * as dom from ${JSON.stringify(resolve(root, "packages/render/src/word-v3/chunk-dom.ts"))};\nimport * as measure from ${JSON.stringify(resolve(root, "packages/render/src/word-v3/measure-pool.ts"))};\nObject.assign(window,{wordV3:{...core,...render,...dom,...measure}});`);
   let instrumented = false;
   await build({ configFile: false, logLevel: "error", plugins: [{ name: "word-v3-digest-counter", transform(code, id) {
     if (/[/\\]document[/\\]assets\.(?:ts|js)$/.test(id) && /export function assetDigest\(/.test(code)) {
@@ -103,14 +103,14 @@ export async function startWordV3MeasureTrace(browser) {
         const ranges = intervals.get(mark.key) ?? []; ranges.push({ start: open.get(mark.key), end: mark.time }); intervals.set(mark.key, ranges); open.delete(mark.key);
       }
     }
-    let maxMeasureTaskMs = 0, measuredTasks = 0;
+    let maxMeasureTaskMs = 0, measuredTasks = 0; const intersectingTasks = [];
     for (const task of tasks) {
       const ranges = intervals.get(task.key); if (!ranges) continue;
       let low = 0, high = ranges.length;
       while (low < high) { const middle = (low + high) >>> 1; if (ranges[middle].end < task.start) low = middle + 1; else high = middle; }
-      if (ranges[low] && ranges[low].start <= task.end) { maxMeasureTaskMs = Math.max(maxMeasureTaskMs, task.duration / 1000); measuredTasks++; }
+      if (ranges[low] && ranges[low].start <= task.end) { maxMeasureTaskMs = Math.max(maxMeasureTaskMs, task.duration / 1000); measuredTasks++; intersectingTasks.push(task); }
     }
     if (!measuredTasks) throw new Error("No renderer measurement task was captured; refusing a zero-duration result.");
-    return { maxMeasureTaskMs, measuredTasks, measuredUnits: [...intervals.values()].reduce((n, ranges) => n + ranges.length, 0), scope: "whole CrRendererMain RunTask events intersecting a measure-pool unit; includes kernel reads and font callbacks, excludes asynchronous waiting" };
+    return { maxMeasureTaskMs, measuredTasks, longestTasks: intersectingTasks.sort((a,b)=>b.duration-a.duration).slice(0,10), measuredUnits: [...intervals.values()].reduce((n, ranges) => n + ranges.length, 0), scope: "whole CrRendererMain RunTask events intersecting a measure-pool unit; includes kernel reads and font callbacks, excludes asynchronous waiting" };
   };
 }

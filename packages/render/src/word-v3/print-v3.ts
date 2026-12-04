@@ -27,8 +27,9 @@ export async function renderWordV3Print(session: WordKernelSession, options: Wor
   if (!document) throw new DocumentError("InvalidOperation", "Word print needs a browser document.");
   const element = document.createElement("div"), root = element.attachShadow({ mode: "open" }), measureHost = document.createElement("div");
   const style = document.createElement("style"); encodeThemeCss(session.getStyles().themeCss);
-  style.textContent = WORD_V3_CSS + session.getStyles().themeCss + "@media print{.word-v3-page{box-shadow:none;margin:0!important}}";
-  root.append(style, measureHost); (options.container ?? document.body).append(element);
+  style.textContent = WORD_V3_CSS + "@media print{.word-v3-page{box-shadow:none;margin:0!important}}";
+  const theme = document.createElement("style"); theme.dataset.sdkSourceStyles = ""; theme.textContent = session.getStyles().themeCss;
+  root.append(style, theme, measureHost); (options.container ?? document.body).append(element);
   const layout = new WordLayoutIndex(session.getStyles().word), painted: WordPaintedPage[] = [];
   const pool = new OffscreenMeasurePool(measureHost, session, layout, { ...(options.fonts ? { fonts: options.fonts } : {}), ...(options.onSlice ? { onSlice: options.onSlice } : {}), onMeasured: result => { layout.updateChunkMetrics(result.chunkId, result.metrics); } });
   const painter = new WordPagePainter(session, layout, pool, options.fonts);

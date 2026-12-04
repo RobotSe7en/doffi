@@ -3,8 +3,17 @@ import { createWordChunkPlan, createWordDocument, openDocument } from "@doffi/co
 import type { WordChunkView, WordNodeView, WordStyles } from "@doffi/core";
 import { wordChunkNumberingStarts, wordTableRowSlice, validateWordChunkRecord } from "../src/word-v3/chunk-dom.js";
 import { loadWordFontProbe, releaseWordFontProbe } from "../src/word-font-probe.js";
+import { WordTaskScheduler } from "../src/word-v3/task-scheduler.js";
 const node = (nodeId: string, tagName = "p", attributes: Readonly<Record<string, string>> = {}, children: readonly WordNodeView[] = []): WordNodeView => ({ nodeId, tagName, kind: "paragraph", attributes: { "data-node-id": nodeId, ...attributes }, properties: {}, children });
 describe("chunk-local Word bridge", () => {
+  it("falls back to real timer tasks and unwinds a pending checkpoint on disposal", async () => {
+    let next = 0;
+    const callbacks = new Map<number, () => void>(), clearTimeout = vi.fn((id: number) => callbacks.delete(id));
+    const scheduler = new WordTaskScheduler({ setTimeout(fn: () => void) { callbacks.set(++next, fn); return next; }, clearTimeout } as unknown as Window);
+    const task = vi.fn(); scheduler.post(task); expect(task).not.toHaveBeenCalled(); callbacks.get(1)!(); expect(task).toHaveBeenCalledOnce();
+    const pending = scheduler.yield(); scheduler.dispose(); await pending;
+    expect(clearTimeout).toHaveBeenCalledWith(2);
+  });
   it("continues explicit and style-linked numbering without mutating the descriptor seed", () => {
     const plan = createWordChunkPlan(openDocument(createWordDocument({ documentId: "numbering" }), { kind: "document" }));
     const styles: WordStyles = { ...plan.styles, word: { ...plan.styles.word, metadata: { ...plan.styles.word.metadata, word: { ...plan.styles.word.metadata.word!, numbering: [{ numberingId: "n", levels: [{ level: 0, start: 1, format: "decimal", text: "%1.", suffix: "space", cssClass: "marker", pStyle: "List" }] }] } } } };

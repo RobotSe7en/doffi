@@ -1,9 +1,10 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { readFile } from "node:fs/promises";
 import { createWordDocument, createWordChunkPlan, openDocument, InMemoryChunkStore, encodeChunkSnapshot } from "@doffi/core";
 import type { WordChunkPlan, WordDocumentMetadata } from "@doffi/core";
 import { importDocxToChunkedPackage } from "@doffi/office";
 import { createWordV3Browser, wordStoreData, startWordV3MeasureTrace } from "../../../scripts/word-v3-browser-harness.mjs";
+vi.setConfig({ testTimeout: 5000 });
 const enc = new TextEncoder(), dec = new TextDecoder();
 function plan(html: string, capacity = 20, columns = 1): WordChunkPlan {
   const files = new Map(createWordDocument({ documentId: "v3-browser" }));
@@ -65,12 +66,71 @@ describe("Word v3 actual Chromium", () => {
     const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{
       const {createWordKernelSession,mountVirtualizedWordCanvas}=window.wordV3;
       const session=createWordKernelSession({actorId:'table',store:window.testStore,clientOptions:{inlineFallback:true}});await session.open();
-      const canvas=mountVirtualizedWordCanvas(document.getElementById('host'),session,{fonts:window.wordV3Fonts,background:false});await canvas.ready;
+      const measureStart=performance.now(),canvas=mountVirtualizedWordCanvas(document.getElementById('host'),session,{fonts:window.wordV3Fonts,background:false});await canvas.ready;
       let peakRows=0;const observer=new MutationObserver(()=>{peakRows=Math.max(peakRows,canvas.stage.querySelectorAll('tr').length+canvas.measurePool.element.querySelectorAll('tr').length)});observer.observe(canvas.element.shadowRoot,{childList:true,subtree:true});
-      await canvas.measureAll();await canvas.jumpToPage(canvas.layout.pageCount()-1);await canvas.syncViewport();
-      const result={pages:canvas.layout.pageCount(),rows:canvas.stage.querySelectorAll('tr').length,peakRows,headers:canvas.stage.querySelectorAll('thead,[data-word-tbl-header]').length,placeholders:canvas.stage.querySelectorAll('[data-word-row-placeholder]').length,last:Boolean(canvas.stage.querySelector('[data-node-id="row519"]'))};observer.disconnect();canvas.dispose();await session.dispose();return result;
+      await canvas.measureAll();const measureMs=performance.now()-measureStart;await canvas.jumpToPage(canvas.layout.pageCount()-1);await canvas.syncViewport();
+      const result={measureMs,pages:canvas.layout.pageCount(),rows:canvas.stage.querySelectorAll('tr').length,peakRows,headers:canvas.stage.querySelectorAll('thead,[data-word-tbl-header]').length,placeholders:canvas.stage.querySelectorAll('[data-word-row-placeholder]').length,last:Boolean(canvas.stage.querySelector('[data-node-id="row519"]'))};observer.disconnect();canvas.dispose();await session.dispose();return result;
     })()`);
-    expect(result.pages).toBeGreaterThan(5); expect(result.rows).toBeLessThan(520); expect(result.peakRows).toBeLessThan(520); expect(result.headers).toBeGreaterThan(0); expect(result.placeholders).toBeGreaterThan(0); expect(result.last).toBe(true);
+    expect(result.measureMs).toBeLessThan(400); expect(result.pages).toBeGreaterThan(5); expect(result.rows).toBeLessThan(520); expect(result.peakRows).toBeLessThan(520); expect(result.headers).toBeGreaterThan(0); expect(result.placeholders).toBeGreaterThan(0); expect(result.last).toBe(true);
+  });
+  it("isolates body variables across section units and never mutates the reusable pool style or theme", async () => {
+    await install(await store(plan('<p class="word-normal" data-node-id="p0">第一节</p><p class="word-normal" data-node-id="p1">第二节</p>', 1)));
+    const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{
+      const {createWordKernelSession,WordLayoutIndex,OffscreenMeasurePool}=window.wordV3;
+      const session=createWordKernelSession({actorId:'isolation',store:window.testStore,clientOptions:{inlineFallback:true}});await session.open();
+      const original=session.getStyles(),section=original.word.metadata.sections[0];
+      const styles={...original,word:{...original.word,metadata:{...original.word.metadata,sections:[section,{...section,sectionId:'second'}]},chunks:original.word.chunks.map((d,i)=>({...d,sectionIndex:i}))}};
+      session.getStyles=()=>styles;const ensure=session.ensureChunksLoaded.bind(session);
+      session.ensureChunksLoaded=async ids=>(await ensure(ids)).map(v=>{const d=styles.word.chunks.find(d=>d.chunkId===v.chunkId),root=v.nodes.get(d.rootNodeId),nodes=new Map(v.nodes);nodes.set(d.rootNodeId,{...root,properties:{...root.properties,styleAncestry:[{kind:'element',tagName:'body',attributes:{style:d.sectionIndex===0?'--section-value:red;--only-first:11':'--section-value:blue'},children:[]},...(root.properties.styleAncestry??[]).filter(a=>a.tagName!=='body')]}});return {...v,nodes}});
+      const host=document.createElement('div');document.body.append(host);const root=host.attachShadow({mode:'open'}),measure=document.createElement('div');root.append(measure);
+      const values=[],computed=window.getComputedStyle;window.getComputedStyle=function(e,...args){const css=computed.call(window,e,...args);if(e.matches('p[data-node-id]'))values.push([e.dataset.nodeId,css.getPropertyValue('--section-value').trim(),css.getPropertyValue('--only-first').trim()]);return css};
+      const index=new WordLayoutIndex(styles.word),pool=new OffscreenMeasurePool(measure,session,index,{fonts:window.wordV3Fonts,onMeasured:r=>index.updateChunkMetrics(r.chunkId,r.metrics)}),before=pool.element.style.cssText,theme=root.querySelector('style[data-sdk-source-styles]');
+      let themeMutations=0;const observer=new MutationObserver(rs=>{for(const r of rs)for(const n of [...r.addedNodes,...r.removedNodes])if(n===theme||n.nodeType===1&&n.matches('style[data-sdk-source-styles]'))themeMutations++});observer.observe(root,{childList:true,subtree:true});
+      try{await pool.measureAll();pool.invalidate(index.chunkIds);await pool.measureAll();return {values,unchanged:before===pool.element.style.cssText,empty:pool.element.childNodes.length,themes:root.querySelectorAll('style[data-sdk-source-styles]').length,themeMutations};}
+      finally{window.getComputedStyle=computed;observer.disconnect();pool.dispose();host.remove();await session.dispose()}
+    })()`);
+    expect(result.unchanged).toBe(true); expect(result.empty).toBe(0); expect(result.themes).toBe(1); expect(result.themeMutations).toBe(0);
+    expect(result.values.some(([id, value]: string[]) => id === "p0" && value === "red")).toBe(true);
+    expect(result.values.some(([id]: string[]) => id === "p1")).toBe(true);
+    expect(result.values.filter(([id]: string[]) => id === "p1").every(([, value, inherited]: string[]) => value === "blue" && inherited === "")).toBe(true);
+  });
+  it("positions h4 and table margins exactly once in viewport fragments", async () => {
+    await install(await store(plan('<h4 data-node-id="heading" style="margin-top:30px;margin-bottom:10px">四级标题</h4><table data-node-id="table" style="margin-top:25px;margin-bottom:10px"><tbody><tr data-node-id="row"><td data-node-id="cell"><p class="word-normal" data-node-id="text">表格</p></td></tr></tbody></table>')));
+    const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{const {createWordKernelSession,mountVirtualizedWordCanvas}=window.wordV3;const session=createWordKernelSession({actorId:'margins',store:window.testStore,clientOptions:{inlineFallback:true}});await session.open();const canvas=mountVirtualizedWordCanvas(document.getElementById('host'),session,{fonts:window.wordV3Fonts,background:false});await canvas.ready;await canvas.measureAll();await canvas.syncViewport();const fragments=canvas.measurePool.get('s0.c0').fragments;const result=['heading','table'].map(id=>{const e=canvas.stage.querySelector('[data-node-id="'+id+'"]'),body=e.closest('.word-v3-body');return {id,expected:fragments.find(f=>f.blockId===id).topPx,actual:e.getBoundingClientRect().top-body.getBoundingClientRect().top,margin:getComputedStyle(e).marginTop}});canvas.dispose();await session.dispose();return result})()`);
+    for (const item of result as unknown as { expected: number; actual: number; margin: string }[]) { expect(item.actual).toBeCloseTo(item.expected, 1); expect(item.margin).toBe("0px"); }
+  });
+  it("shrinks dense overscan before the DOM limit and rejects excessive explicit pins", async () => {
+    const tables = Array.from({ length: 10 }, (_, i) => `<table data-node-id="t${i}" style="break-before:page"><tbody><tr data-node-id="r${i}">${Array.from({ length: 260 }, (_, j) => `<td data-node-id="c${i}-${j}"><p class="word-normal" data-node-id="p${i}-${j}">x</p></td>`).join("")}</tr></tbody></table>`).join("");
+    await install(await store(plan(tables, 1)));
+    const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{
+      const {createWordKernelSession,mountVirtualizedWordCanvas}=window.wordV3;const session=createWordKernelSession({actorId:'dense',store:window.testStore,clientOptions:{inlineFallback:true}});await session.open();const host=document.getElementById('host'),height=host.style.height;host.style.height='1300px';const errors=[];
+      const canvas=mountVirtualizedWordCanvas(host,session,{fonts:window.wordV3Fonts,overscan:8,background:false,onError:e=>errors.push(e.code)});await canvas.ready;await canvas.measureAll();await canvas.jumpToPage(4);await canvas.syncViewport();
+      const query=canvas.stage.querySelectorAll.bind(canvas.stage);canvas.stage.querySelectorAll=function(s){if(s==='*')throw Error('whole-stage scan');return query(s)};
+      await canvas.syncViewport();const count=query('*').length,mountedWindow=canvas.window(),visible=[canvas.layout.pageAtScrollY(canvas.element.scrollTop),canvas.layout.pageAtScrollY(canvas.element.scrollTop+canvas.element.clientHeight)],visibleMounted=visible.every(i=>canvas.stage.querySelector('[data-word-page-index="'+i+'"]'));
+      const before=[...errors];canvas.pinPageRange(0,9);let rejection;try{await canvas.syncViewport()}catch(e){rejection=e.code}for(let i=0;i<4;i++)await new Promise(r=>requestAnimationFrame(r));rejection??=errors.find(e=>e==='ResourceLimitExceeded');canvas.dispose();host.style.height=height;await session.dispose();return {count,mounted:mountedWindow.mountedPages.length,visibleMounted,before,rejection};
+    })()`);
+    expect(result.count).toBeLessThan(8000); expect(result.mounted).toBeLessThan(10); expect(result.visibleMounted).toBe(true); expect(result.before).toEqual([]); expect(result.rejection).toBe("ResourceLimitExceeded");
+  });
+  it("batches ordinary blocks without background progress notifications and uses only a first-row keep probe", async () => {
+    await install(await store(plan(Array.from({ length: 24 }, (_, i) => `<p class="word-normal" data-node-id="p${i}">正文 ${i}</p>`).join(""), 24)));
+    const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{
+      const {createWordKernelSession,WordLayoutIndex,OffscreenMeasurePool,createWordChunkDom,wordTableRowSlice,releaseWordChunkScope}=window.wordV3;const session=createWordKernelSession({actorId:'batches',store:window.testStore,clientOptions:{inlineFallback:true}});await session.open();let units=0,progress=0;const index=new WordLayoutIndex(session.getStyles().word),pool=new OffscreenMeasurePool(document.getElementById('host'),session,index,{fonts:window.wordV3Fonts,onProgress:()=>progress++,onUnitStart:()=>units++});const measured=await pool.request('s0.c0','background');
+      const view=session.getChunk('s0.c0'),descriptor=index.descriptor('s0.c0'),p=view.blocks[0],row=i=>({nodeId:'r'+i,kind:'row',tagName:'tr',attributes:{'data-node-id':'r'+i},properties:{},children:[]}),table={nodeId:'big',kind:'table',tagName:'table',attributes:{'data-node-id':'big'},properties:{},children:Array.from({length:520},(_,i)=>row(i))};let probes=0;
+      const probe=()=>{probes++;return wordTableRowSlice(table,0,1,false)};const options={limits:pool.limits,fonts:window.wordV3Fonts,scope:pool.element,sharedThemeStyle:document.querySelector('style[data-sdk-source-styles]'),blocks:[p],lookahead:probe};let dom=await createWordChunkDom(document,pool.element,view,session.getStyles(),descriptor,options);const normalRows=dom.flow.querySelectorAll('tr').length;dom.dispose();
+      const keep={...p,attributes:{...p.attributes,style:'break-after:avoid'}};dom=await createWordChunkDom(document,pool.element,view,session.getStyles(),descriptor,{...options,blocks:[keep]});const keepRows=dom.flow.querySelectorAll('tr').length;dom.dispose();pool.dispose();await session.dispose();return {units,progress,blocks:measured.metrics.blocks.length,normalRows,keepRows,probes};
+    })()`);
+    expect(result.units).toBeLessThanOrEqual(4); expect(result.progress).toBe(0); expect(result.blocks).toBe(24); expect(result.normalRows).toBe(0); expect(result.keepRows).toBe(1); expect(result.probes).toBe(1);
+  });
+  it("captures whole children without Range geometry and keeps UTF-16 offsets on a clipped ancestor", async () => {
+    const result = await harness.page.evaluate<Record<string, any>>(`(()=>{
+      const {fragmentData}=window.wordV3,box=document.createElement('div');box.style.cssText='position:absolute;top:0;left:0;display:flow-root;width:100px;padding-top:20px;font:10px/20px monospace';box.dataset.wordFrom='10';box.dataset.wordTo='22';
+      box.innerHTML='<span style="display:block;height:20px">😀ab</span><span style="display:block;width:24px;overflow-wrap:anywhere">ccccdddd</span>';document.body.append(box);const top=box.getBoundingClientRect().top,whole=box.firstElementChild;
+      let calls=0;const rect=Range.prototype.getBoundingClientRect;Range.prototype.getBoundingClientRect=function(){calls++;return rect.call(this)};
+      try{const full=fragmentData(whole,top+20,top+40,document),fullCalls=calls,partial=fragmentData(box,top+20,top+60,document),text=n=>typeof n==='string'?n:n.children.map(text).join('');return {full:text(full),fullCalls,partial:text(partial),from:partial.attrs['data-word-from'],to:partial.attrs['data-word-to'],partialCalls:calls-fullCalls}}
+      finally{Range.prototype.getBoundingClientRect=rect;box.remove()}
+    })()`);
+    expect(result.full).toBe("😀ab"); expect(result.fullCalls).toBe(0);
+    expect(result.partial).toBe("😀abcccc"); expect(result.from).toBe("10"); expect(result.to).toBe("18"); expect(result.partialCalls).toBeGreaterThan(0);
   });
   it.each(["02-table-merges", "03-images", "04-styles-sections", "07-fields", "08-comments-revisions", "09-chinese-fonts"])("shares physical page count and first/last ownership with print: %s", async name => {
     const s = new InMemoryChunkStore({ formatVersion: 2, documentId: name, kind: "document", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });

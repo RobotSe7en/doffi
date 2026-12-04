@@ -7,10 +7,16 @@ import { createWordDocument, createWordChunkPlan, openDocument, InMemoryChunkSto
 import { importDocxToChunkedPackage } from "@doffi/office";
 import { createWordV3Browser, wordStoreData, startWordV3MeasureTrace } from "./word-v3-browser-harness.mjs";
 const encoder = new TextEncoder(), decoder = new TextDecoder();
+const reportPath = process.env.DOFFI_WORD_V3_REPORT;
+let previousReport;
+if (reportPath) { try { previousReport = JSON.parse(await readFile(reportPath, "utf8")); } catch (error) { if (error.code !== "ENOENT") throw error; } }
 const runtimeFiles = [...(await readdir("packages/render/src/word-v3")).filter(name => name.endsWith(".ts")).map(name => "packages/render/src/word-v3/" + name), "packages/render/src/word-numbering.ts", "packages/render/src/word-font-probe.ts", "packages/render/src/word-paragraph-marks.ts", "packages/core/src/chunk-package/schema.ts"].sort();
 const runtimeHash = createHash("sha256");
 for (const path of runtimeFiles) { runtimeHash.update(path + "\0"); runtimeHash.update(await readFile(path)); }
 const runtimeSource = { files: runtimeFiles, sha256: runtimeHash.digest("hex") };
+const benchmarkFiles = ["scripts/phase2-2-word-virtualization-benchmark.mjs", "scripts/word-v3-browser-harness.mjs"], benchmarkHash = createHash("sha256");
+for (const path of benchmarkFiles) { benchmarkHash.update(path + "\0"); benchmarkHash.update(await readFile(path)); }
+const benchmarkSource = { files: benchmarkFiles, sha256: benchmarkHash.digest("hex") };
 async function synthetic() {
   const files = new Map(createWordDocument({ documentId: "word-v3-2000" }));
   files.set("content.html", encoder.encode(decoder.decode(files.get("content.html")).replace(/<p data-node-id="paragraph-1"[^>]*><\/p>/, Array.from({ length: 2000 }, (_, i) => `<p data-node-id="p${i}" class="word-normal" style="break-before:page"><span data-node-id="r${i}">中文 ABC 第 ${i + 1} 页</span></p>`).join(""))));
@@ -32,10 +38,17 @@ for (const source of sources) {
   const harness = await createWordV3Browser();
   fontEvidence = harness.fontEvidence; chromiumVersion = await harness.browser.version();
   try {
+    if (process.env.DOFFI_WORD_V3_DEBUG) harness.page.on("console", m => console.error(source.name, m.text()));
     const data = await wordStoreData(source.store);
     await harness.page.evaluate(async data => { window.preparedWordV3Store = await window.wordV3Store(data); }, data);
+    const stopCalibration = await startWordV3MeasureTrace(harness.browser);
+    await harness.page.evaluate(() => { performance.mark("doffi-word-v3-unit-start"); const start = performance.now(); while (performance.now() - start < 20) { /* known synchronous occupancy */ } performance.mark("doffi-word-v3-unit-end"); performance.clearMarks(); });
+    const traceCalibration = await stopCalibration();
+    if (traceCalibration.maxMeasureTaskMs < 18) throw new Error("Trace failed its 20 ms synchronous calibration.");
+    const profiler = process.env.DOFFI_WORD_V3_PROFILE ? await harness.page.context().newCDPSession(harness.page) : undefined;
+    if (profiler) { await profiler.send("Profiler.enable"); await profiler.send("Profiler.start"); }
     const stopTrace = await startWordV3MeasureTrace(harness.browser);
-    const result = await harness.page.evaluate(async ({ name }) => {
+    const result = await harness.page.evaluate(async ({ name, fullMeasureLimitMs, debug }) => {
       const { createWordKernelSession, mountVirtualizedWordCanvas } = window.wordV3;
       const store = window.preparedWordV3Store, reads = [], media = [], slices = [], errors = [];
       const read = store.readChunk.bind(store), range = store.readRange.bind(store);
@@ -53,7 +66,7 @@ for (const source of sources) {
       };
       const observer = new MutationObserver(sample); observer.observe(canvas.element.shadowRoot, { childList: true, subtree: true });
       await canvas.ready; sample();
-      const firstScreenMs = performance.now() - start, coldReads = [...reads], coldMediaReads = media.length;
+      const firstScreenMs = performance.now() - start, coldReads = [...reads], coldMediaReads = media.length; if (debug) console.debug("ready", firstScreenMs);
       const counts = { initial: canvas.stage.querySelectorAll("*").length }, connectedCounts = { initial: rendererDom() };
       const ids = canvas.layout.chunkIds, last = ids[ids.length - 1], middle = ids[Math.floor(ids.length / 2)];
       const middleNode = canvas.layout.descriptor(middle).topNodeIds[0];
@@ -61,9 +74,11 @@ for (const source of sources) {
       const jumpStart = performance.now();
       await canvas.jumpToNode(canvas.layout.descriptor(last).topNodeIds[canvas.layout.descriptor(last).topNodeIds.length - 1], last);
       const jumpTailMs = performance.now() - jumpStart; const coldTailDom = canvas.stage.querySelectorAll("*").length;
+      if (debug) console.debug("tail", jumpTailMs);
       const coldJumpPageCountEstimated = canvas.layout.pageCount();
       const coldTailOrdinalExact = canvas.layout.chunkIds.every(id => !canvas.layout.getChunk(id).estimated);
       const fullStart = performance.now(); await canvas.measureAll(); const fullMeasureMs = performance.now() - fullStart;
+      if (debug) console.debug("full", fullMeasureMs);
       const pageCount = canvas.layout.pageCount();
       const middlePage = Math.floor(pageCount / 2);
       for (const page of [0, 1, 2, 3, 4, 5, 20, 100, middlePage - 2, middlePage - 1, middlePage]) {
@@ -86,16 +101,21 @@ for (const source of sources) {
       }
       const assetDigestCalls = window.__wordV3DigestCalls, maxSliceWallMs = Math.max(0, ...slices), pool = canvas.measurePool.element, stage = canvas.stage;
       canvas.dispose(); const disposed = { live: stage.childNodes.length, offscreen: pool.childNodes.length }; await session.dispose();
-      return { name, firstScreenMs, coldReads, coldMediaReads, counts, connectedCounts, coldJumpCounts: { middle: coldMiddleDom, tail: coldTailDom }, peakDom, peakRendererDom, peakMeasureDom, jumpTailMs, warmPageJumpTailMs, jumpMode: "node; global page ordinal still estimated until ordered measurement", coldJumpPageCountEstimated, coldTailOrdinalExact, pageCount, fullMeasureMs, maxSliceWallMs, sliceCount: slices.length, assetDigestCalls, editColdReads, disposed, errors, fonts: [...fontSummary.values()],
-        thresholds: { firstScreenMs: 150, peakDom: 8000, jumpTailMs: 200, maxMeasureTaskMs: 16, assetDigestCalls: 0, coldMediaReads: 0 },
-        passed: coldTailOrdinalExact && firstScreenMs < 150 && peakDom < 8000 && peakRendererDom < 8000 && jumpTailMs < 200 && assetDigestCalls === 0 && coldMediaReads === 0 && disposed.live === 0 && disposed.offscreen === 0 && errors.length === 0,
+      return { name, firstScreenMs, coldReads, coldMediaReads, counts, connectedCounts, coldJumpCounts: { middle: coldMiddleDom, tail: coldTailDom }, peakDom, peakRendererDom, peakMeasureDom, jumpTailMs, warmPageJumpTailMs, jumpMode: "estimated scroll positions the target block/outline immediately; ordered background measurement converges exact global page ordinals", coldJumpPageCountEstimated, coldTailOrdinalExact, pageCount, fullMeasureMs, maxSliceWallMs, sliceCount: slices.length, assetDigestCalls, editColdReads, disposed, errors, fonts: [...fontSummary.values()],
+        thresholds: { firstScreenMs: 150, peakDom: 8000, peakRendererDom: 8000, jumpTailMs: 200, warmPageJumpTailMs: 200, fullMeasureMs: fullMeasureLimitMs, maxMeasureTaskMs: 16, assetDigestCalls: 0, coldMediaReads: 0, editColdReads: 0 },
+        passed: firstScreenMs < 150 && peakDom < 8000 && peakRendererDom < 8000 && jumpTailMs < 200 && warmPageJumpTailMs < 200 && fullMeasureMs < fullMeasureLimitMs && editColdReads === 0 && assetDigestCalls === 0 && coldMediaReads === 0 && disposed.live === 0 && disposed.offscreen === 0 && errors.length === 0,
       };
-    }, { name: source.name });
+    }, { name: source.name, fullMeasureLimitMs: source.originalBytes ? 20000 : 4000, debug: Boolean(process.env.DOFFI_WORD_V3_DEBUG) });
+    if (profiler) { const { profile } = await profiler.send("Profiler.stop"); await writeFile(".cache/" + source.name + ".cpuprofile.json", JSON.stringify(profile)); await profiler.detach(); }
     const trace = await stopTrace(); result.passed = result.passed && trace.maxMeasureTaskMs <= 16;
-    const evidence = { ...result, trace, ...(source.originalBytes ? { originalBytes: source.originalBytes, originalSha256: source.originalSha256 } : {}) };
+    const evidence = { ...result, trace, traceCalibration, ...(source.originalBytes ? { originalBytes: source.originalBytes, originalSha256: source.originalSha256 } : {}) };
     results.push(evidence); console.log(JSON.stringify(evidence, null, 2));
   } finally { await harness.close(); }
 }
-const report = { runtime: process.version, runtimeSource, browser: "Chromium (Playwright; local executable or pinned shell)", chromiumVersion, platform: process.platform, architecture: process.arch, cpu: cpus()[0]?.model, fonts: fontEvidence, measuredAt: new Date().toISOString(), sources: results, realOriginalMeasured: Boolean(path), passed: Boolean(path) && results.every(r => r.passed) };
-if (process.env.DOFFI_WORD_V3_REPORT) await writeFile(process.env.DOFFI_WORD_V3_REPORT, JSON.stringify(report, null, 2) + "\n");
+const report = { runtime: process.version, runtimeSource, benchmarkSource, browser: "Chromium (Playwright; local executable or pinned shell)", chromiumVersion, platform: process.platform, architecture: process.arch, cpu: cpus()[0]?.model, fonts: fontEvidence, measuredAt: new Date().toISOString(), sources: results, realOriginalMeasured: Boolean(path), passed: Boolean(path) && results.every(r => r.passed) };
+if (previousReport) {
+  report.baseline = previousReport.baseline ?? previousReport;
+  if (previousReport.baseline) { const { baseline, previousRuns, ...sample } = previousReport; report.previousRuns = [...(previousRuns ?? []), sample]; }
+}
+if (reportPath) await writeFile(reportPath, JSON.stringify(report, null, 2) + "\n");
 if (!report.passed) process.exitCode = 1;

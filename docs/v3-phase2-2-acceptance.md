@@ -1,107 +1,105 @@
 # Word v3 Sub-Phase 2.2 验收记录
 
-日期：2026-12-04。基于 `feat/docx-perf-ux@acecb54`。**部分实现，尚未通过 Sub-Phase 2.2 总验收。**
+日期：2026-12-04。Sub-Phase 2.2.5 基于 `feat/docx-perf-ux@bb88640`。**本任务单的修复、性能与工程硬门槛全部通过，已勾选 Sub-Phase 2.2。**
 
-用户在本次任务中明确选择：保持现有边界，不增加宿主预计算布局索引契约，记录“精准冷跳未完成”。该决定不放宽首屏、DOM、主线程阻塞、其余排版语义或工程门禁。
+流式冷跳采用用户已明确的契约：**估算滚轴即时定位目标块/目录，后台秒级测量收敛精确全局页号**。不增加宿主页码预计算索引契约。`coldTailOrdinalExact: false` 如实保留为信息字段，不再使脚本失败；冷态目标定位与收敛后的物理页跳转仍分别计时。
 
-## 实现与边界
+## 实现与蓝绿边界
 
-新增实现位于 [`packages/render/src/word-v3/`](../packages/render/src/word-v3/index.ts)，直接消费 `WordKernelSession`，没有转换回完整 V1 文档包，也没有在渲染热路径调用 `assetDigest`。
+运行时代码仅修改 [`packages/render/src/word-v3/`](../packages/render/src/word-v3/index.ts)，其余代码变更限于对应测试和两份基准/浏览器脚本。本次没有修改 V1 `preview.ts`、`pagination.ts`、`page-virtualizer.ts`、`packages/editor/` 或 PPTX/XLSX 实现，没有修改 core、Office 转换器和共享 V1 排版器。
 
-- `chunk-dom.ts`：通过 DOM 工厂实例化源树，拒绝可执行元素、事件属性、非 CAS 图片与带外部资源的 CSS；普通超链接保留为惰性的 `data-word-link`，不生成外部 `href`。在 CSS/SVG 组合前校验 chunk 中的类型化 Word 元数据记录；局部 Document 能力把既有装饰模块的查询、节点盘点和插入根限制在当前 scope。复用文字、编号、表格、行例外、上下文间距、标点、字宽、制表位、网格、绘图、公式、脚注、原生内容和控件模块；编号读取 descriptor 的起算值。测量前按当前单元的有效字体触发 `loadWordWebFonts`，字体探针按池复用并在销毁时清空。
-- `layout-index.ts`：节内 chunk 高度和节页带采用两层 Fenwick 前缀和。保留 chunk 尾部的半页余量；单块更新不重建后续页数组，页号在查询时派生。支持页/滚轴/块定位、估算标识和视口上方高度变化补偿。
-- `measure-pool.ts`：每个画布只有一个隐藏容器，一次处理一个 chunk 的一个正文块或表格行；按视口、邻近、后台优先级调度，合作式检查预算并通过宏任务让出。支持抢占、取消、局部失效及顺序测量。每个单元之后清空容器，内存中保留惰性页片段数据而非离屏 DOM。
-- `virtualized-canvas.ts`：双向正文窗口、4～8 页 overscan、纸张/正文/页眉页脚整体物理卸载、块/页钉住、单块失效、超长滚轴比例映射和资源释放。单次附加页面前检查实时 stage 的 `<8,000` 节点预算；过密内容或过量钉住触发明确的 `ResourceLimitExceeded`，不会为适配预算静默解除已有钉住。
-- `page-dom.ts` / `print-v3.ts`：视口与完整输出共用测量和页片段绘制；大表在数据层先选行，页面只实例化当前行段、重复表头和上下占位行。图片在页面附加后才通过会话的 CAS/LRU 获取字节；视图自建的 Blob URL 在最后一个页面引用释放时撤销。
-- 新增公共入口 `mountVirtualizedWordCanvas`、`WordLayoutIndex`、`OffscreenMeasurePool`、`renderWordV3Print` 及相关类型。原公共入口保持。
+- **样式隔离与 CSSOM**：持久测量池不接收源 `html`/`body` 内联样式。每批创建临时工作容器并恢复该批 ancestry，结束即卸载；不同节的自定义变量与内联样式不累积。视口/打印的同一个 ShadowRoot 各只有一个 `data-sdk-source-styles` 主题节点，局部 Document 与 `head` 查询返回该共享节点；正文批次不插入/移除主题样式。仅主题本身变化时更新内容。
+- **字体与惰性源**：池复用已就绪字体族、字体请求样式签名、探针 Promise/完成状态和测量缓存；相同源样式/脚本角色跳过预加载阶段的 computed-style 全遍历及字体异步等待。新样式、主题或字体请求仍走完整加载路径，失败加载不记为已完成。`article.outerHTML` 改为按需 getter；有界源 CSS 校验缓存避免反复解析同一内联样式。
+- **有界批测与调度**：普通连续段落最多 8 块且源节点成本不超过 200；遇表格、续段或显式分页边界截断。超大表最多 12 行/批，同时限制 120 单元格和约 200 源节点，单个不可再拆的行仍保留原有行布局。部分页尾按实际可容纳行缩小批次，再在下一页加入重复表头，永不将整张多行表入池。仅最后一段实际 computed `keep-with-next` 生效时实例化下一块探针，表格探针只取第一行。
+- **任务预算与进度**：`schedule`/checkpoint 优先用 MessageChannel，缺失时回退真实计时器；检查点按最多 5 ms 留出后续同步工作的余量。后台每约 40 ms 的工作流给浏览器一次有 50 ms 超时的空闲/绘制机会，支持立即被视口请求抢占，避免连续消息队列饿死增量 DOM 回收。Trace 仍计入所有与测量单元相交的完整任务和其中的 GC。只有 viewport 批次发布部分进度，background/nearby 只在 chunk 完成时通知；显式 `measureAll()` 在收敛后更新视口，避免每次前缀变化反复重测/重建相同尾部 DOM，滚动仍可请求交互窗口。
+- **按需排版与片段提取**：批次没有表格、脚注引用、绘图、公式、控件、原生对象、编号/样式链接编号或制表位时，跳过各自排版器；对应特性存在时保留原排版器。整元素完全位于页内且无需过滤故事标签/页隙时直接提取数据；只有跨边界部分使用 Range 二分，并保留裁切祖先的精确 UTF-16 投影。
+- **页片段与 DOM 预算**：所有 `.word-v3-fragment>*` 的上下 margin 清零，位置由测量坐标唯一决定。新页挂载前只数一次节点，`Mounted.nodeCount` 与舞台总数增量维护；加入新页将达到 8,000 时，按距离视口由远到近收缩 overscan，候选新页也参与距离比较。可见页和所有显式钉住页始终受保护，只有这些必需页本身达到预算才报 `ResourceLimitExceeded`，不再全舞台扫描。
 
-没有修改 `preview.ts`、`pagination.ts`、`page-virtualizer.ts`、`packages/editor/`、PPTX/XLSX 实现。既有共享模块的变更为：`word-numbering.ts` 增加可选起算参数，省略时保持原有行为；`word-font-probe.ts` 增加私有探针字体释放并防止取消后迟到加载重新注册；`word-paragraph-marks.ts` 按最近的段落祖先定位末尾标记，兼容运行投影包装层。core 的信封 shape 校验补上 `value !== undefined`，新增缺失 `map-set.value` 的 snapshot/oplog 二进制负向案例。
-
-## Chromium 实测方法
+## Chromium 最终实测与前后对照
 
 ```bash
 pnpm build:packages
 DOFFI_STRESS_DOCX=/Users/danny/.gemini/antigravity/brain/4a4512f0-8dc4-43b2-be06-f095a3903f0e/scratch/stress-600p.docx \
-DOFFI_WORD_V3_REPORT=.cache/phase2-2-delivery-final.json \
+DOFFI_WORD_V3_REPORT=docs/evidence/v3-phase2-2/metrics.json \
   node scripts/phase2-2-word-virtualization-benchmark.mjs
 ```
 
-使用真实 Playwright/Chromium，每份来源独立启动浏览器；按现有本地 `fonts/local/sources.json` 和仓库开源字体配置加载，不下载字体、不提交字体字节。导入、宿主字节存储准备和浏览器脚本装载在冷开计时之前。首屏计时从 `session.open()` 开始到首屏片段附加完成。Kernel 使用显式 inline fallback，此配置不冒充 Worker 性能。
+最终运行完成于 **2026-12-04 14:09:27 +08:00**，退出码 0，报告 `passed=true`。每份来源独立新建 Chromium；最终源各保留第一个完整样本，没有删除离群值。此前开发诊断用于定位重复测量、分配和 GC，不替代最终源样本。脚本再次运行到同一报告路径时会保留 `baseline` 和 `previousRuns`。
 
-合成包包含 2,000 个显式分页段落，20 段/chunk，共 100 个正文 chunk。原件大小 84,899 字节，SHA-256 为 `74c6f8467971c7c6ab192ca89b089ad8eab1344fe8a519d377820334628de6df`；原件未复制或提交。文件名“600p”不代表本字体配置下必须分页为 600 页，也不构成 Word 原生分页一致性证据。
+环境：Apple M5 / darwin arm64 / Node v24.16.0 / Chromium 158.0.8127.108。使用现有 `fonts/local/sources.json` 与仓库开源字体，不下载或提交字体。导入、宿主字节存储准备和脚本装载在冷开计时之外；首屏从 `session.open()` 到正文首屏挂载计时。Kernel 使用显式 inline fallback，不冒充 Worker 性能。
 
-`assetDigest` 计数由构建时插入真实实现的 spy 获得，存储准备后清零，覆盖 open、测量、滚动、跳转与局部编辑失效。媒体计数来自真实 `readRange`。DOM 峰值由 stage 的 MutationObserver 与各阶段盘点记录，未把纸张节点数量当作正文 DOM 数量。
+合成包为 2,000 个显式分页段落、20 段/chunk、100 个正文 chunk。真实原件 84,899 字节，SHA-256 `74c6f8467971c7c6ab192ca89b089ad8eab1344fe8a519d377820334628de6df`，没有复制或提交原件；“600p”文件名不构成原生 Word 分页证据。
 
-主线程阻塞采用 Chromium trace：捕获与测量单元相交的 **完整 `CrRendererMain / ThreadControllerImpl::RunTask`**，包括内核读取、字体回调、布局和相交的微任务，排除任务之间的异步等待；保守保留整个相交任务。测试用 20 ms 同步忙等校准，捕获不到任务时脚本失败，不能返回虚假的 0。`maxSliceWallMs` 另列为含字体等待的墙钟上界，不拿它冒充主线程占用。
+| 指标 | 2,000 页合成：原基线 → 2.2.5 | 真实 DOCX：原基线 → 2.2.5 | 门槛/口径 |
+| --- | ---: | ---: | --- |
+| 首屏挂载 / ms | 131.900 → **128.900** | 110.400 → **122.500** | <150 |
+| stage 峰值节点 | 164 → **164** | 4005 → **4253** | <8,000 |
+| 整个渲染子树峰值节点 | 170 → **170** | 4011 → **4259** | <8,000 |
+| 离屏池峰值子孙节点 | 23 → **16** | 261 → **223** | 有界批次 |
+| 冷态尾块定位 / ms | 117.400 → **7.700** | 24.000 → **3.400** | <200 |
+| 收敛后尾页跳转 / ms | 2.200 → **1.100** | 5.600 → **6.300** | <200 |
+| 全量顺序测量 / ms | 29233.500 → **782.300** | 299928.900 → **7174.600** | 合成 <4,000；真实 <20,000（目标 <10,000） |
+| 测量相关完整主线程任务峰值 / ms | 11.428 → **7.605** | 16.297 → **9.095** | ≤16；两份均达到 ≤10 目标 |
+| 热路径 assetDigest 次数 | 0 → **0** | 0 → **0** | 0 |
+| 冷开媒体读取次数 | 0 → **0** | 0 → **0** | 0 |
+| 尾块编辑失效新增冷块读取 | 0 → **0** | 0 → **0** | 0 |
+| dispose 后实时 / 离屏子节点 | 0 / 0 → **0 / 0** | 0 / 0 → **0 / 0** | 0 / 0 |
+| 单元墙钟上界（含异步字体等待）/ ms | 97.000 → **96.800** | 58.300 → **61.600** | 另列，不冒充主线程占用 |
+| 最终实测页数 | 2000 → **2000** | 663 → **598** | 按当前共享分页和字体配置；无 Word 原生页数声明 |
+| coldTailOrdinalExact | false → **false** | false → **false** | 信息项；按下述流式冷跳契约验收 |
 
-运行环境：Apple M5 / darwin arm64 / Node v24.16.0 / Chromium 158.0.8127.108。完成时间：2026-12-04 11:42:48 +08:00。每份原始来源均保留最终运行源的独立浏览器首样本，不删除离群值。
+合成吞吐改善 **37.37×**，真实文档 **41.80×**，均超过 20×。真实文档页数由旧的逐块测量结果 663 变为连续批次流的 598；该值如实保存，不作为 Word 原生排版一致性声明。
 
-| 指标 | 2,000 页合成包 | 真实 stress-600p.docx | 原门槛 | 结果 |
-| --- | ---: | ---: | --- | --- |
-| 首屏挂载 / ms | 131.900 | 110.400 | <150 | 通过 |
-| 初始 / 中段滚动 / 尾页 stage 节点 | 28 / 148 / 80 | 200 / 3674 / 2214 | <8,000 | 通过 |
-| 初始 / 中段 / 尾页整个渲染子树节点 | 34 / 154 / 86 | 206 / 3680 / 2220 | <8,000 | 通过 |
-| stage 峰值节点 | 164 | 4005 | <8,000 | 通过 |
-| 整个渲染子树峰值节点 | 170 | 4011 | <8,000 | 通过 |
-| 离屏池峰值子孙节点 | 23 | 261 | 一次一个局部单元 | 有界 |
-| 冷态尾节点定位 / ms | 117.400 | 24.000 | <200 | 耗时通过；页号仍为估算 |
-| 顺序测量后尾页跳转 / ms | 2.200 | 5.600 | <200 | 仅证明已测量状态 |
-| 测量相关完整主线程任务峰值 / ms | 11.428 | 16.297 | ≤16；目标≤10 | 真实原件超过 16 ms，未通过；10 ms 目标亦未达 |
-| 单元墙钟上界（含异步等待）/ ms | 97.000 | 58.300 | 另列，不冒充主线程占用 | 保留原始值 |
-| 热路径 assetDigest 次数 | 0 | 0 | 0 | 通过 |
-| 冷开媒体读取次数 | 0 | 0 | 0 | 通过 |
-| 尾块编辑失效新增冷块读取 | 0 | 0 | 0 | 通过 |
-| dispose 后实时 / 离屏子节点 | 0 / 0 | 0 / 0 | 0 / 0 | 通过 |
-| 最终实测页数 | 2000 | 663 | 按本次字体实际排版 | 无 Word 页数等价声明 |
-| 全量顺序测量耗时 / ms | 29233.500 | 299928.900 | 如实保留，无此吞吐门槛 | 仍有后台工作量优化空间 |
-| 精准冷跳 | false | false | 目标物理页号精确 | 未完成 |
+stage 初始/中段/尾部节点分别为 `80 / 148 / 80` 和 `288 / 4202 / 2462`；整个渲染子树对应为 `86 / 154 / 86` 和 `396 / 4208 / 2468`。MutationObserver 覆盖临时测量容器及页面的真实 DOM 峰值，不把纸张数量当作正文节点数。合成冷开只读 `s0.c0`；真实原件只读 `s0.c0`、`story.hdr.111`、`story.ftr.112`。真实 `assetDigest` 实现 spy 覆盖 open、测量、滚动、跳转和局部编辑失效，媒体计数来自实际 `readRange`。
 
-合成包冷开只读 `s0.c0`；真实原件只读 `s0.c0`、`story.hdr.111`、`story.ftr.112`。整体脚本 `passed=false`、退出码 1：精准冷跳未完成，且真实原件的主线程峰值超过 16 ms。没有以已测量页跳转或尾节点定位替代精准冷跳，也没有用修复前较低的 trace 样本替换最终值。
+Trace 采用完整 `CrRendererMain / ThreadControllerImpl::RunTask`，只要任务与测量单元相交即保留整个任务，包括内核读取、字体回调、布局、微任务及 GC，不扣除异步等待之外的工作。两份最终来源分别先以 20 ms 同步忙等校准，完整任务测得 **20.110 ms / 20.184 ms**；捕获不到任务或校准不足 18 ms 时脚本失败。JSON 另存测量任务/单元数量和最长 10 个完整任务，未以单元墙钟、平均值或剔除 GC 的值替代峰值。
 
-实际字体解析报告随原始 JSON 保存：合成包记录了 `Noto Serif CJK SC → Doffi Serif SC` 和 `Liberation Serif → Doffi Sans SC` 两项替代；真实原件的四组请求/选择结果未报告替代。两份来源的已记录字体均完成 glyph audit，缺字计数为 0。此报告不等于 Word 原生字形或排版一致性。
+字体解析、替代及 glyph audit 随 JSON 保留。合成包保留 `Noto Serif CJK SC → Doffi Serif SC` 与 `Liberation Serif → Doffi Sans SC` 的替代报告；真实原件四组请求/选择未报告替代。已记录字体缺字计数均为 0，不等于 Word 原生字形或像素一致性。
 
-[原始 JSON 证据](evidence/v3-phase2-2/metrics.json)保留精确浮点值、字体文件名/版本/来源/许可证/清单 SHA-256、原件 SHA-256、trace 单元/任务数量和运行源指纹。最终运行源指纹为 `3429a9bc8894f505f857b98c1825352bd1418db5679a4b8c01bc2fa52e9a9f71`；按 JSON 中的文件顺序，将每个相对路径、NUL 和文件字节依次送入 SHA-256 已复核一致。
+[完整原始 JSON](evidence/v3-phase2-2/metrics.json) 的 `baseline` 保留原始全部结果、字体清单和源指纹，顶层保存本次全部结果。按文件顺序，将每个相对路径、NUL 和原始文件字节依次送入 SHA-256：
 
-## 自动化与工程门禁
+- 本次运行源：`51a568f27b357615d2754583040fa6229820244071ad64d37dc0cd4dcd1fbc9a`。
+- 本次基准/Trace 脚本：`f9044a982b9c7f37c6108922fca2172eb4c805569a60b2c6f09947fa335ea011`。
+- 原始基线运行源：`3429a9bc8894f505f857b98c1825352bd1418db5679a4b8c01bc2fa52e9a9f71`。
 
-### 包构建与架构边界
+## 构建与架构边界
 
-`pnpm build:packages`、`pnpm check:boundaries` 通过。现有公共导出保留，新增入口随 render 的 ES2019 浏览器产物构建。
+`pnpm build:packages`、`pnpm check:boundaries` 通过。V1/editor/PPTX/XLSX 受保护路径无变更；浏览器产物继续以 ES2019 构建。
 
-### D9 兼容
+## 兼容门禁
 
-`pnpm check:compat` 通过：ES2019 / Firefox 115 ESR / Chrome 109 / LAN HTTP 静态规则零违规。
+`pnpm check:compat` 通过，ES2019 / Firefox 115 ESR / Chrome 109 / LAN HTTP 静态规则零违规。本次真实性能观测为上述 Chromium 版本，不扩大为旧引擎实机验证声明。
 
-### 工具与测试类型检查
+## 工具类型检查
 
 `pnpm exec tsc --project tsconfig.tools.json` 通过。
 
-### 聚焦单元与 Chromium 集成回归
+## core 定向回归
 
-`pnpm exec vitest run packages/render/tests/word-v3-browser.test.ts packages/render/tests/word-v3-layout-index.test.ts packages/render/tests/word-v3-chunk-dom.test.ts packages/core/tests/chunk-package-codec.test.ts --reporter=dot`：4 份文件、33 项全部通过。
+`pnpm --filter @doffi/core exec vitest run tests/chunk-package-codec.test.ts`：1 文件、7 项通过。本次没有重跑或宣称整个 core 包全绿；历史基线的 `compact-history` 和 Node/ICU `de-CH` 两项失败未在本任务中修改。
 
-### core / render / office 全包回归
+## V3 定向与六份 DOCX 视口/打印等价
 
-`pnpm exec vitest run packages/core/tests packages/render/tests packages/office/tests --reporter=dot`：303 份文件，3,349 项通过、2 项失败，共 3,351 项；render/office 及本次新增回归全部通过。未把全包结果标为全绿。
+```bash
+pnpm --filter @doffi/render exec vitest run \
+  tests/word-v3-layout-index.test.ts tests/word-v3-chunk-dom.test.ts \
+  tests/word-v3-browser.test.ts --testTimeout=5000 --reporter=dot
+```
 
-两项失败与 [2.1 已记录基线](v3-phase2-1-acceptance.md#测试与门禁)一致，未修改其实现或预期：
+**3 文件、32 项通过**，无单测放宽到 5,000 ms 以上；浏览器测试文件本身也将 testTimeout 固定为 5,000 ms。六份来源为合并表格、图片、多节样式、字段、批注修订、中文字体；逐页总数与首尾源节点归属一致。该对照验证两条 V3 输出路径的分页归属，不代替 Word 原生像素验收。
 
-1. `packages/core/tests/compact-history.test.ts:311`：parking 场景预期 `releaseTree` 调用一次，实际零次。
-2. `packages/core/tests/workbook-display-locale.test.ts:32`：当前 Node/ICU 的 de-CH 分组符为 ASCII 撇号，既有预期为 U+2019。
+新增/扩展回归覆盖两节不同 body 自定义变量及仅前节变量不泄漏、连续测量后池样式恒定、共享主题无增删、h4/table margin 坐标一致、每页约 1,100 节点的十页密集表格自动收缩 overscan、可见页保留和过量显式钉住拒绝、禁止舞台全量节点扫描、普通块合批及后台零部分通知、520 行表格从挂载到测完 **<400 ms**、按需首行 keep 探针、整块提取零 Range 几何调用、裁切祖先的 UTF-16 偏移、MessageChannel 缺失时的定时器回退和销毁时唤醒 checkpoint。
 
-### 文档与变更边界检查
+## render / office 全包回归
 
-两份 Markdown 的本地链接零缺失，`git diff --check` 通过。任务禁止修改的 V1 入口、editor 和 PPTX/XLSX 实现均无变更。
+`pnpm exec vitest run packages/render/tests packages/office/tests --reporter=dot`：最终运行源 **164 文件、1,532 项全部通过**，耗时 65.55 s。最终 V3 源的 32 项定向检查亦通过。
 
-新回归覆盖：3,000 页前缀查询和后续页偏移、混合纸张节的滚轴锚定、冷编号与样式链接编号、100 chunk/2,000 页的物理回收、500 页之外的双重钉住/解钉、钉住期间的 DOM 身份、插字与拆段局部失效及无关 DOM 身份、520 行大表的有界行/表头/占位行、跨块合段与字符起点、多栏余量、读取挂起时抢占取消、连续远跳的后一次目标保护、空文档、scope 隔离和恶意内容拒绝，以及段落末尾标记的字号/编辑/撤销、探针字体释放和迟到字体加载清理。
+## 文档与本地提交检查
 
-视口/打印等价案例使用现有六份独立 DOCX：合并表格、图片、多节样式、字段、批注修订和中文字体；顺序测量后逐页比较总页数与每页首尾源节点归属。这证明这些来源在两条 v3 输出路径上使用同一页边界，不代替 Word 原生像素对照或完整高级排版验收。
+本地 Markdown 链接、JSON 前后证据/运行源和基准脚本 SHA-256、受保护路径及 `git diff --check` 均核验。仅作聚焦本地提交，不 push，不发布包。
 
-## 尚未完成的验收
+## 保留的声明范围
 
-1. **精准冷跳未完成**：2.1 descriptor 只有顶层节点、表行、节设置与编号起算，没有前文的分页断点。当前冷跳先测量目标 chunk 并按估算前缀定位；顺序测量后才有完整精确页带。不能把尾节点定位耗时或已测量后的页跳转当作第 1,800 页冷态精准跳转通过。
-2. **切片硬上限以 trace 实测为准**：最终合成包为 11.428 ms，真实原件为 16.297 ms，真实原件超过 16 ms，本项未通过；≤10 ms 目标也未达到。默认 10 ms 是合作式预算，既有同步装饰/断行调用尚不能在函数内部任意抢占；若完整任务超过 16 ms，仍算未通过。不能通过剔除字体、GC 或改用平均值关闭此项。
-3. **高级排版闭环仍有缺口**：当前节按独立页带组织；连续节衔接、跨 chunk 的 keep-with-next、复杂纵向合并的大表续行、完整缓存域行块优化，以及复杂脚注续页/原生缓存和图片编号的按需 CAS 装饰，尚未完成独立几何验收。现有模块的局部复用和六份打印归属案例不足以声明这些任务单要求全部完成。
-4. 本次不接编辑器，不声明 IME、活动光标或表格拖拽已接线；仅提供钉住契约。也不切除 V1，不变更 Node 现有导出路径，不声明旧引擎实机复验或全量 Word 原生像素等价已通过。
+本任务没有接线编辑器、IME、活动光标或表格拖拽，也没有切除 V1 或改写 Node 现有导出路径。Sub-Phase 2.3/2.4 仍未勾选。
 
-上述未完成项保留原门槛；[统一架构](v3-unified-architecture.md) 的 Sub-Phase 2.2 保持未勾选。
+原记录中未完成独立几何验收的高级场景继续保留：连续节衔接、跨 chunk 的复杂 keep 链、复杂纵向合并大表续行、完整缓存域行块、复杂脚注续页/原生缓存及图片编号按需 CAS 装饰。局部复用与六份 V3 打印归属对照不扩大为这些场景的完整高级排版验收。本次勾选依据为用户指定的 2.2.5 任务单硬门槛和已调整的流式冷跳契约。
