@@ -91,6 +91,11 @@ export class WordV3Selection {
 
 }
 
+/** A transient mounted fragment coordinate; never persisted as semantic selection. */
+export function wordV3DomPage(node: Node | null): number | undefined {
+  const element = node?.nodeType === 1 ? node as Element : node?.parentElement;
+  const page = element?.closest<HTMLElement>("[data-word-page-index]"); return page ? Number(page.dataset.wordPageIndex) : undefined;
+}
 export function wordV3DomPoint(stage: HTMLElement, node: Node | null, offset: number): WordV3Point | undefined {
   if (!node) return undefined;
   const element = node.nodeType === 1 ? node as Element : node.parentElement;
@@ -120,8 +125,10 @@ export function wordV3NativeSelection(stage: HTMLElement): Selection | null {
   const root = stage.getRootNode() as ShadowRoot & { getSelection?(): Selection | null };
   return root.getSelection?.() ?? stage.ownerDocument.getSelection();
 }
-export function wordV3DomBoundary(stage: HTMLElement, point: WordV3Point): { node: Node; offset: number } | undefined {
-  for (const span of stage.querySelectorAll<HTMLElement>("[data-word-source-node]")) {
+export function wordV3DomBoundary(stage: HTMLElement, point: WordV3Point, pageIndex?: number): { node: Node; offset: number } | undefined {
+  const candidates = [...stage.querySelectorAll<HTMLElement>("[data-word-source-node]")];
+  if (pageIndex !== undefined) candidates.sort((a, b) => Number(wordV3DomPage(b) === pageIndex) - Number(wordV3DomPage(a) === pageIndex));
+  for (const span of candidates) {
     if (span.dataset.wordSourceNode !== point.nodeId || span.closest<HTMLElement>("[data-word-chunk-id]")?.dataset.wordChunkId !== point.chunkId) continue;
     const from = Number(span.dataset.wordFrom), to = Number(span.dataset.wordTo);
     if (point.offset < from || point.offset > to) continue;
