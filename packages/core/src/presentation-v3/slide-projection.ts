@@ -1,0 +1,92 @@
+import { DocumentError } from "../errors.js";
+import { escapeHtmlWithCr as escapeHtml } from "../internal/html-utils.js";
+import type { ChunkProjectionSnapshot, ItemId, ItemSpan, KernelTextRun, KernelValue } from "../kernel/types.js";
+import { presentationValue } from "./types.js";
+import type { PresentationStyles, SlideAnnotation, SlideChunkDescriptor, SlideChunkView, SlideNodeView } from "./types.js";
+interface Run { readonly run: KernelTextRun; readonly offset: number }
+export class SlideTextIndex {
+  readonly visible: Run[] = [];
+  readonly all: Run[] = [];
+  readonly length: number;
+  private readonly aliases: { source: ItemId; target: ItemId; length: number }[] = [];
+  constructor(readonly projection: ChunkProjectionSnapshot) {
+    let offset = 0;
+    for (const run of projection.runs) { const entry = { run, offset }; this.all.push(entry); if (!run.deleted) { this.visible.push(entry); offset += run.text.length; } }
+    this.length = offset;
+    for (const properties of Object.values(projection.properties)) for (const [key, value] of Object.entries(properties)) if (key.startsWith("presentation-item-alias:")) this.aliases.push(...value as unknown as typeof this.aliases);
+  }
+  locate(item: ItemId): { readonly offset: number; readonly deleted: boolean } | undefined {
+    const alias = this.aliases.find(a => a.source.actor === item.actor && item.seq >= a.source.seq && item.seq < a.source.seq + a.length);
+    if (alias) item = { actor: alias.target.actor, seq: alias.target.seq + item.seq - alias.source.seq };
+    const entry = this.all.find(({ run }) => run.start.actor === item.actor && item.seq >= run.start.seq && item.seq < run.start.seq + (run.length ?? run.text.length));
+    return entry ? { offset: entry.offset + (entry.run.deleted ? 0 : item.seq - entry.run.start.seq), deleted: entry.run.deleted } : undefined;
+  }
+  itemAt(at: number): ItemId {
+    const entry = this.visible.find(({ run, offset }) => offset <= at && offset + run.text.length > at);
+    if (!Number.isSafeInteger(at) || !entry) throw new DocumentError("InvalidOperation", "Text offset is outside its slide.");
+    return { actor: entry.run.start.actor, seq: entry.run.start.seq + at - entry.offset };
+  }
+  spans(from: number, to: number): ItemSpan[] { return this.visible.flatMap(({ run, offset }) => { const a = Math.max(from, offset), b = Math.min(to, offset + run.text.length); return b > a ? [{ start: { actor: run.start.actor, seq: run.start.seq + a - offset }, length: b - a }] : []; }); }
+}
+export function projectSlideChunk(projection: ChunkProjectionSnapshot, styles: PresentationStyles): SlideChunkView {
+  const descriptor = styles.presentation.slides.find(s => s.chunkId === projection.chunkId);
+  if (!descriptor) throw new DocumentError("InvalidDocument", "Slide projection is not indexed.");
+  const index = new SlideTextIndex(projection), live = projection.nodes.filter(n => !n.deleted), nodes = new Map<string, SlideNodeView>(), properties = projection.properties;
+  const build = (node: typeof live[number]): SlideNodeView => {
+    const props = properties[node.nodeId] ?? {}, attributes = Object.fromEntries(Object.entries(props).filter(([k]) => k.startsWith("attr:")).map(([k, v]) => [k.slice(5), String(v)])), children = live.filter(n => n.parentId === node.nodeId).map(build);
+    for (const key of ["x", "y", "width", "height", "rotation", "flipH", "flipV"]) if (props[key] !== undefined) attributes[`data-office-${key === "flipH" ? "flip-h" : key === "flipV" ? "flip-v" : key}`] = String(props[key]);
+    const start = props.textStart ? index.locate(props.textStart as unknown as ItemId) : undefined, end = props.textEnd ? index.locate(props.textEnd as unknown as ItemId) : undefined;
+    const from = start && !start.deleted ? start.offset + 1 : undefined, to = end && !end.deleted ? end.offset : undefined;
+    const text = from !== undefined && to !== undefined ? projection.text.slice(from, to) : children.map(c => c.text ?? (c.tagName === "br" ? "\n" : c.tagName === "img" ? "\ufffc" : "")).join("");
+    const view: SlideNodeView = { nodeId: node.nodeId, sourceIdentity: props.sourceIdentity === true, tagName: String(props.tagName ?? "div"), parentId: node.parentId, attributes, properties: props, children, text, ...(from === undefined ? {} : { from }), ...(to === undefined ? {} : { to }) };
+    nodes.set(node.nodeId, view); return view;
+  };
+  const roots = live.filter(n => n.parentId === null).map(build), records: Record<string, KernelValue> = Object.create(null) as Record<string, KernelValue>, rootProps = properties[descriptor.rootNodeId] ?? {};
+  for (const [key, value] of Object.entries(rootProps)) if (key.startsWith("record:")) records[key.slice(7)] = value;
+  const annotations: SlideAnnotation[] = [];
+  const textLeaves = (node: SlideNodeView): SlideNodeView[] => node.from !== undefined ? [node] : node.children.flatMap(textLeaves);
+  const locateAnchor = (anchor: import("../kernel/types.js").ItemRangeAnchor, preferred?: string): SlideAnnotation["range"] => {
+    let from = index.locate(anchor.start), to = index.locate(anchor.end);
+    if (!from || !to || from.deleted || to.deleted) {
+      const survivors = index.visible.flatMap(({ run, offset }) => (anchor.originalSpans ?? []).flatMap(span => {
+        if (span.start.actor !== run.start.actor) return [];
+        const a = Math.max(run.start.seq, span.start.seq), b = Math.min(run.start.seq + run.text.length, span.start.seq + span.length);
+        return b > a ? [{ from: offset + a - run.start.seq, to: offset + b - run.start.seq }] : [];
+      }));
+      if (!survivors.length) return undefined;
+      from = { offset: Math.min(...survivors.map(s => s.from)), deleted: false }; to = { offset: Math.max(...survivors.map(s => s.to)) - 1, deleted: false };
+    }
+    const start = from.offset, end = to.offset + 1;
+    const contains = (node: SlideNodeView): boolean => { const leaves = textLeaves(node); return leaves.some(n => n.from! <= start && n.to! > start) && leaves.some(n => n.from! < end && n.to! >= end); };
+    const owner = preferred && nodes.has(preferred) && contains(nodes.get(preferred)!) ? nodes.get(preferred)! : [...nodes.values()].filter(n => n.sourceIdentity && contains(n)).sort((a, b) => (a.text?.length ?? 0) - (b.text?.length ?? 0))[0];
+    if (!owner) return undefined;
+    let cursor = 0, logicalStart = 0, logicalEnd = 0;
+    for (const leaf of textLeaves(owner)) { if (leaf.from! <= start && leaf.to! > start) logicalStart = cursor + start - leaf.from!; if (leaf.from! < end && leaf.to! >= end) logicalEnd = cursor + end - leaf.from!; cursor += leaf.text?.length ?? 0; }
+    return { nodeId: owner.nodeId, from: logicalStart, to: logicalEnd };
+  };
+  for (const [key, value] of Object.entries(rootProps)) if (key.startsWith("annotation:") && value !== null) {
+    const annotation = value as unknown as SlideAnnotation;
+    if (annotation.anchor.kind === "item-range") {
+      const original = annotation.original?.anchor, preferred = original?.kind === "text" ? [original.nodeId] : original?.kind === "text-set" ? original.ranges.map(r => r.nodeId) : [];
+      const anchors = annotation.anchors ?? [annotation.anchor], ranges = anchors.flatMap((a, i) => { const range = locateAnchor(a, preferred[i]); return range ? [range] : []; });
+      annotations.push({ ...annotation, ...(ranges.length ? { range: ranges[0]!, ranges, ...(ranges.length < anchors.length ? { status: "needs_reanchor" } : {}) } : { status: "needs_reanchor" }) });
+    } else annotations.push({ ...annotation, ...(!nodes.has(annotation.anchor.nodeId) ? { status: "needs_reanchor" } : {}) });
+  }
+  const slide = rootProps.slide as unknown as SlideChunkDescriptor | undefined;
+  return { chunkId: projection.chunkId, descriptor: { ...descriptor, ...slide, position: String(rootProps.slidePosition ?? descriptor.position), deleted: projection.nodes.find(n => n.nodeId === descriptor.rootNodeId)?.deleted ?? descriptor.deleted ?? false }, roots, nodes, records, objects: [...nodes.values()].flatMap(n => n.properties.object ? [n.properties.object as unknown as SlideChunkView["objects"][number]] : []), annotations, suggestions: projection.suggestions, projection };
+}
+const markStyle = (key: string, value: KernelValue): string => value === null ? key === "bold" ? "font-weight:normal" : key === "italic" ? "font-style:normal" : key === "underline" ? "text-decoration:none" : "" : key === "bold" ? `font-weight:${value ? "bold" : "normal"}` : key === "italic" ? `font-style:${value ? "italic" : "normal"}` : key === "underline" ? `text-decoration:${value ? "underline" : "none"}` : key === "fontSize" ? `font-size:${value}${typeof value === "number" ? "pt" : ""}` : key === "color" ? `color:${value}` : ["ascii", "hAnsi", "eastAsia", "cs"].includes(key) ? `--office-font-${key === "eastAsia" ? "east-asia" : key === "hAnsi" ? "hansi" : key}:${value}` : "";
+export function slideNodeHtml(node: SlideNodeView, projection: ChunkProjectionSnapshot): string {
+  if (node.tagName === "#text") {
+    const from = node.from ?? 0, to = node.to ?? from, marks = projection.marks.filter(m => m.from < to && m.to > from), boundaries = [...new Set([from, to, ...marks.flatMap(m => [Math.max(m.from, from), Math.min(m.to, to)])])].sort((a, b) => a - b);
+    return boundaries.slice(0, -1).map((start, i) => { const end = boundaries[i + 1]!, text = escapeHtml(projection.text.slice(start, end)), active = marks.filter(m => m.from <= start && m.to >= end), style = active.map(m => markStyle(m.key, m.value)).filter(Boolean).join(";"); return style ? `<span style="${escapeHtml(style)}">${text}</span>` : text; }).join("");
+  }
+  const attributes = Object.entries(node.attributes).map(([key, value]) => ` ${key}="${escapeHtml(value)}"`).join("");
+  if (node.tagName === "br" && node.text === "") return "";
+  if (["br", "img", "hr", "meta", "link", "wbr", "source"].includes(node.tagName)) return `<${node.tagName}${attributes}>`;
+  return `<${node.tagName}${attributes}>${node.children.map(child => slideNodeHtml(child, projection)).join("")}</${node.tagName}>`;
+}
+export function slideChunkAssetReferences(view: SlideChunkView): readonly import("./types.js").PresentationCasReference[] {
+  return [...view.nodes.values()].flatMap(n => n.properties.asset ? [n.properties.asset as unknown as import("./types.js").PresentationCasReference] : []);
+}
+export const slideProjectionValue = presentationValue;
