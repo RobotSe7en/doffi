@@ -53,6 +53,15 @@ export async function measureWordV3Complete(harness, store, source, options = {}
       const beforeToc = performance.now(), entries = toc ? await editor.fields.refreshToc(toc.nodeId) : []; await editor.idle(); const tocMs = toc ? performance.now() - beforeToc : null;
       const first = headings.find(heading => heading.title.length >= 2); if (!first) throw new Error("The complex source needs headings.");
       await editor.canvas.jumpToNode(first.nodeId, first.chunkId); await editor.idle();
+      const beforeNode = session.getChunk(first.chunkId).nodes.get(first.nodeId), beforeText = beforeNode.text;
+      if (typeof beforeText !== "string") throw new Error("Style/merge timing needs a text heading.");
+      const beforeStyle = performance.now(); await editor.commands.setParagraphStyle(first.nodeId, "正文"); await editor.idle(); const styleMs = performance.now() - beforeStyle;
+      if (!await editor.commands.undo()) throw new Error("Style timing must restore the original heading through undo.");
+      await editor.idle();
+      const restoredStyle = session.getChunk(first.chunkId).nodes.get(first.nodeId), styleRestored = restoredStyle.tagName === beforeNode.tagName && restoredStyle.attributes["data-word-style"] === beforeNode.attributes["data-word-style"];
+      const splitNodeId = await editor.run(() => session.splitParagraph(first.nodeId, 2)); await editor.idle();
+      const beforeMerge = performance.now(); await editor.run(() => session.mergeParagraphs(first.nodeId, splitNodeId)); await editor.idle(); const mergeMs = performance.now() - beforeMerge;
+      const mergeTextRestored = session.getChunk(first.chunkId).nodes.get(first.nodeId).text === beforeText;
       editor.selection.set({ chunkId: first.chunkId, nodeId: first.nodeId, offset: 0 }, { chunkId: first.chunkId, nodeId: first.nodeId, offset: [...first.title].slice(0, 2).join("").length });
       const commentId = await editor.annotations.create("永久锚点验收"), originalAnchor = session.getAnnotations().find(value => value.annotationId === commentId).anchor;
       const replyId = await editor.annotations.reply(commentId, "线程回复验收");
@@ -68,9 +77,9 @@ export async function measureWordV3Complete(harness, store, source, options = {}
       const beforeReview = performance.now(); await editor.commands.reviewRevisions("all", "accept"); await editor.idle(); const revisionsMs = performance.now() - beforeReview;
       const revisionCount = revisions.size, revisionRecordsAfter = session.loadedChunkIds.flatMap(id => session.getChunk(id)?.records.filter(record => record.field === "revisions") ?? []).length;
       const physicalPages = editor.canvas.layout.pageCount(), digestCalls = window.__wordV3DigestCalls; sample();
-      const synthetic = source.startsWith("synthetic"), limits = { coldMs: 1500, tocMs: 1000, revisionsMs: 300, peakDom: 8000 };
-      const result = { source, coldMs, tocMs, tocApplicable: !!toc, revisionsMs, tocEntries: entries.length, revisionCount, revisionRecordsAfter, physicalPages, anchorsStable, threadVisible, resolved, peakDom, digestCalls, errors, limits };
-      result.passed = coldMs < limits.coldMs && (tocMs === null ? !requiresToc : tocMs < limits.tocMs) && revisionsMs < limits.revisionsMs && peakDom < limits.peakDom && digestCalls === 0 && anchorsStable && threadVisible && resolved && revisionRecordsAfter === 0 && !errors.length && (!synthetic || entries.length >= 662 && revisionCount >= 220 && physicalPages >= 1500 && physicalPages <= 2000);
+      const synthetic = source.startsWith("synthetic"), limits = { coldMs: 1500, tocMs: 1000, styleMs: 50, mergeMs: 50, revisionsMs: 300, peakDom: 8000 };
+      const result = { source, coldMs, tocMs, tocApplicable: !!toc, styleMs, mergeMs, styleRestored, mergeTextRestored, revisionsMs, tocEntries: entries.length, revisionCount, revisionRecordsAfter, physicalPages, anchorsStable, threadVisible, resolved, peakDom, digestCalls, errors, limits };
+      result.passed = coldMs < limits.coldMs && (tocMs === null ? !requiresToc : tocMs < limits.tocMs) && styleMs < limits.styleMs && mergeMs < limits.mergeMs && styleRestored && mergeTextRestored && revisionsMs < limits.revisionsMs && peakDom < limits.peakDom && digestCalls === 0 && anchorsStable && threadVisible && resolved && revisionRecordsAfter === 0 && !errors.length && (!synthetic || entries.length >= 662 && revisionCount >= 220 && physicalPages >= 1500 && physicalPages <= 2000);
       return result;
     } finally { observer.disconnect(); await editor.dispose(); await session.dispose(); }
   }, { source, requiresToc: options.requiresToc ?? true });
