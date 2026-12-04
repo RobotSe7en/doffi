@@ -1,5 +1,5 @@
 import { DocumentError, SourceStyleResolver, DEFAULT_DOCUMENT_READ_LIMITS, readPresentationGeometry, matchPresentationPlaceholder } from "@doffi/core";
-import type { DeepReadonly, PresentationGeometry, PresentationMetadata, PresentationObject, PresentationStyles, PresentationSourceNode, SlideChunkView, SlideNodeView, SourceStyleNode } from "@doffi/core";
+import type { DeepReadonly, PresentationCasReference, PresentationGeometry, PresentationMetadata, PresentationObject, PresentationStyles, PresentationSourceNode, SlideChunkView, SlideNodeView, SourceStyleNode } from "@doffi/core";
 
 export interface PresentationV3SceneObject {
   readonly definition: DeepReadonly<PresentationObject>;
@@ -15,6 +15,7 @@ export interface PresentationV3Scene {
   readonly height: number;
   readonly objects: readonly PresentationV3SceneObject[];
   readonly source: SourceStyleNode;
+  readonly background?: PresentationCasReference;
   readonly resolver: SourceStyleResolver;
   readonly sources: ReadonlyMap<string, SourceStyleNode>;
   readonly charts: DeepReadonly<PresentationMetadata>["charts"];
@@ -55,8 +56,12 @@ export class PresentationV3SceneBuilder {
     const surface = (node: SlideNodeView) => node.children.filter(n => objects.has(n.nodeId));
     const prototype = (parent: SlideNodeView, definition: DeepReadonly<PresentationObject>, kind: "master" | "layout") => definition.placeholder ? matchPresentationPlaceholder(surface(parent), definition.placeholder, candidate => objects.get(candidate.nodeId)?.placeholder, kind) : undefined;
     const build = (node: SlideNodeView, inherited: boolean, parentSource: SourceStyleNode, chain: readonly SlideNodeView[] = []): PresentationV3SceneObject => {
-      const definition = objects.get(node.nodeId);
+      let definition = objects.get(node.nodeId);
       if (!definition) throw new DocumentError("InvalidDocument", "The slide object is missing its typed definition.");
+      if (definition.kind === "text" || definition.kind === "geometry") {
+        const inheritedText = Object.assign({}, ...chain.map(prototype => { const entry = objects.get(prototype.nodeId); return entry && "text" in entry ? entry.text ?? {} : {}; }));
+        definition = { ...definition, text: { ...inheritedText, ...definition.text } };
+      }
       let current = parentSource;
       for (const proto of chain) current = { tag: proto.tagName, attrs: proto.attributes, parent: current };
       const source: SourceStyleNode = { tag: node.tagName, attrs: node.attributes, parent: current };
@@ -93,9 +98,11 @@ export class PresentationV3SceneBuilder {
         inherited.push(build(node, true, rootSource, node.parentId === layout.rootNodeId ? [prototype(masterNode, definition, "master")].filter((n): n is SlideNodeView => !!n) : []));
       }
     }
+    const backgroundNode = [slideNode, layoutNode, masterNode].map(surface => surface.children.find(child => child.tagName === "img" && child.attributes["data-office-background-image"] === "true")).find((node): node is SlideNodeView => !!node);
+    const background = backgroundNode ? backgroundNode.properties.asset as unknown as PresentationCasReference | undefined ?? this.styles.presentation.assets[backgroundNode.attributes.src ?? ""] : undefined;
     const own = surface(slideNode).map(node => { const definition = objects.get(node.nodeId)!; return build(node, false, rootSource,
       [prototype(masterNode, definition, "master"), prototype(layoutNode, definition, "layout")].filter((n): n is SlideNodeView => !!n)); });
-    return { view, width: metadata.size.width, height: metadata.size.height, objects: [...inherited, ...own], source: rootSource, resolver: this.resolver, sources,
+    return { view, width: metadata.size.width, height: metadata.size.height, objects: [...inherited, ...own], source: rootSource, ...(background ? { background } : {}), resolver: this.resolver, sources,
       charts: [...metadata.charts, ...(view.records.charts as unknown as PresentationMetadata["charts"] ?? [])], dataSets: [...metadata.dataSets, ...(view.records.dataSets as unknown as PresentationMetadata["dataSets"] ?? [])] };
   }
 }

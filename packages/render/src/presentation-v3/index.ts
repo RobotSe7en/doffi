@@ -6,3 +6,6 @@ export { PresentationThumbnailStrip, PresentationThumbnailCache, paintPresentati
 export type { PresentationThumbnailStripOptions } from "./thumbnail-strip.js";
 export { PresentationV3SceneBuilder, presentationV3Geometry, presentationV3Text } from "./scene.js";
 export type { PresentationV3Scene, PresentationV3SceneObject } from "./scene.js";
+
+export { nextPresentationV3FontScale, growPresentationV3TextBox } from "./text-layout.js";
+export type { PresentationV3TextMetrics } from "./text-layout.js";
