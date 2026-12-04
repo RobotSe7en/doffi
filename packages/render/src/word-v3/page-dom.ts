@@ -115,7 +115,7 @@ export interface WordPaintedPage { readonly element: HTMLElement; dispose(): voi
 /** One physical table slice per page. Empty rows represent the omitted prefix
  * and suffix; the wrapper cancels the prefix displacement. Header paint remains
  * at the visible page top while the source row identities stay in the slice. */
-function tablePageSlice(fragments: readonly WordPageFragment[], totalHeight: number): WordPageFragment {
+export function tablePageSlice(fragments: readonly WordPageFragment[], totalHeight: number): WordPageFragment {
   const first = fragments[0]!, offset = first.tableOffsetPx ?? 0, end = fragments[fragments.length - 1]!.tableEndPx ?? totalHeight;
   const headers: WordDomData[] = [], rows: WordDomData[] = [], seenHeaders = new Set<string>();
   const collect = (node: WordDomData, header = false): void => {

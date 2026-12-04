@@ -9,3 +9,4 @@ export type { WordV3PrintOptions, WordV3PrintDocument } from "./print-v3.js";
 
 export { instantiateWordNode, instantiateWordDomData } from "./chunk-dom.js";
 export type { WordDomData } from "./chunk-dom.js";
+export { tablePageSlice as projectWordTablePageSlice } from "./page-dom.js";
