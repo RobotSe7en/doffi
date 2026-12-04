@@ -25,15 +25,23 @@ it("reuses row geometry only after actual DOM shaping proves unchanged heights a
     const before = make(source), suffix = { tag: "span", attrs: { "data-word-source-node": "p", "data-word-from": "10000", "data-word-to": "10006" }, children: ["suffix"] };
     // Independent source runs in the same paragraph retain atomic coordinates.
     before.fragments[0].data.children.push(suffix);
+    const otherField = flow.querySelector(".sdk-field-lines")!.cloneNode(true) as HTMLElement; otherField.dataset.nodeId = "other-toc";
+    const otherFragment = { ...before.fragments[0], page: 2, data: w.wordV3.wordDomData(otherField) }; before.fragments.push(otherFragment);
     const preserved = JSON.stringify(before), labels = new Map<string, string>(proof.rows.map((row: any, index: number) => [row.target, String(index + 11)]));
     const patched = w.TocLabels.patchWordTocLabels(before, proof, labels, flow);
     const beforeGeometry = [...flow.querySelectorAll(".sdk-field-line")].map(row => row.getBoundingClientRect().toJSON());
     for (const row of flow.querySelectorAll<HTMLElement>(".sdk-field-line")) row.querySelector(".sdk-field-line-page")!.firstElementChild!.textContent = labels.get(row.dataset.wordTocTarget!)!;
-    const fresh = make(source), afterGeometry = [...flow.querySelectorAll(".sdk-field-line")].map(row => row.getBoundingClientRect().toJSON()); fresh.fragments[0].data.children.push(suffix);
+    const fresh = make(source), afterGeometry = [...flow.querySelectorAll(".sdk-field-line")].map(row => row.getBoundingClientRect().toJSON()); fresh.fragments[0].data.children.push(suffix); fresh.fragments.push(otherFragment);
     const safe = patched && JSON.stringify(patched) === JSON.stringify(fresh), immutable = JSON.stringify(before) === preserved;
     // Unsupported inheritance/layout and insufficient leader reserve must use
     // the normal second pass, with no probes leaked on either path.
-    const title = flow.querySelector(".sdk-field-line-label") as HTMLElement; title.style.width = "360px"; title.style.flexShrink = "0";
+    const leader = flow.querySelector(".sdk-field-line-leader") as HTMLElement;
+    leader.style.boxSizing = "content-box"; leader.style.paddingLeft = "20px";
+    const rejectedLeaderPadding = w.TocLabels.captureWordTocLabels(flow, "toc") === undefined; leader.style.paddingLeft = ""; leader.style.boxSizing = "";
+    leader.style.minWidth = "10%"; const rejectedLeaderPercent = w.TocLabels.captureWordTocLabels(flow, "toc") === undefined; leader.style.minWidth = "";
+    const title = flow.querySelector(".sdk-field-line-label") as HTMLElement;
+    title.style.flexGrow = "1"; const rejectedTitleGrow = w.TocLabels.captureWordTocLabels(flow, "toc") === undefined; title.style.flexGrow = "";
+    title.style.width = "360px";
     const nextProof = w.TocLabels.captureWordTocLabels(flow, "toc");
     const invalidLabels = new Map(labels); invalidLabels.set("h0", "99999999");
     const rejectedWidth = w.TocLabels.patchWordTocLabels(fresh, nextProof, invalidLabels, flow) === undefined;
@@ -41,9 +49,10 @@ it("reuses row geometry only after actual DOM shaping proves unchanged heights a
     (flow.querySelector(".sdk-field-line-page span") as HTMLElement).style.verticalAlign = "super";
     const rejectedSuper = w.TocLabels.captureWordTocLabels(flow, "toc") === undefined;
     const probes = flow.querySelectorAll('[style*="contain: layout style"]').length;
-    root.remove(); return { eligible: !!proof, patched: !!patched, safe, immutable, sameGeometry: JSON.stringify(beforeGeometry) === JSON.stringify(afterGeometry), rejectedWidth, rejectedRtl, rejectedSuper, probes, before, patchedData: patched, fresh };
+    root.remove(); return { eligible: !!proof, patched: !!patched, safe, immutable, sameGeometry: JSON.stringify(beforeGeometry) === JSON.stringify(afterGeometry), rejectedLeaderPadding, rejectedLeaderPercent, rejectedTitleGrow, rejectedWidth, rejectedRtl, rejectedSuper, probes, before, patchedData: patched, fresh };
   });
   expect(result.eligible).toBe(true); expect(result.patched, JSON.stringify(result)).toBe(true);
   expect(result.safe, JSON.stringify(result)).toBe(true); expect(result.immutable).toBe(true); expect(result.sameGeometry).toBe(true);
-  expect(result.rejectedWidth).toBe(true); expect(result.rejectedRtl).toBe(true); expect(result.rejectedSuper).toBe(true); expect(result.probes).toBe(0);
+  expect(result.rejectedLeaderPadding).toBe(true); expect(result.rejectedLeaderPercent).toBe(true);
+  expect(result.rejectedTitleGrow).toBe(true); expect(result.rejectedWidth).toBe(true); expect(result.rejectedRtl).toBe(true); expect(result.rejectedSuper).toBe(true); expect(result.probes).toBe(0);
 });
