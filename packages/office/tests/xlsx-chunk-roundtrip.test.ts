@@ -42,7 +42,76 @@ it("clears an imported native filter and its built-in name consistently", async 
     expect(reopened.snapshot().metadata.workbook.sheets.every(sheet => sheet.autoFilter === undefined)).toBe(true);
     await session.dispose();
 });
-it("marks native range-chart caches for recalculation while preserving chart vector XML", async () => { const original = await source("07-three-charts"), store = new InMemoryWorkbookChunkStore({ formatVersion: 2, documentId: "chart-recalc", kind: "workbook", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} }); await importXlsxToChunkedPackage(original, store, { documentId: "chart-recalc" }); const session = createWorkbookKernelSession({ actorId: "h", store, clientOptions: { inlineFallback: true } }); await session.open(); const sheet = session.getStyles().workbook.sheets[0]!; await session.setCell(sheet.sheetId, 1, 1, { value: 99 }); await session.flush(); await session.dispose(); const output = await exportChunkedPackageToXlsx(store), before = readDocumentZip(original), after = readDocumentZip(output.bytes); expect(output.report.chartCachesRequireRecalculation).toBe(true); for (const [path, bytes] of before)
-    if (/\/charts\/.*\.xml$/.test(path))
-        expect(after.get(path), path).toEqual(bytes); const workbook = [...after.keys()].find(path => /workbook\.xml$/.test(path))!; expect(decodeUtf8(after.get(workbook)!)).toContain('fullCalcOnLoad="1"'); });
-it("rejects inconsistent SAX shared-string declarations before CAS ingestion",async()=>{const {zipSync}=await import("fflate"),original=new Map(readDocumentZip(await source("01-values-text"))),path=[...original.keys()].find(path=>/sharedStrings\.xml$/.test(path))!,xml=decodeUtf8(original.get(path)!);for(const replacement of[{field:"count",value:"99"},{field:"uniqueCount",value:"99"},{field:"count",value:"NaN"}]){const parts=new Map(original),store=new InMemoryWorkbookChunkStore({formatVersion:2,documentId:"string-count",kind:"workbook",outline:[],chunkIndex:{},assetIndex:{},versionVector:{}}),put=vi.spyOn(store,"putAsset");parts.set(path,new TextEncoder().encode((new RegExp(`${replacement.field}="[^"]*"`).test(xml)?xml.replace(new RegExp(`${replacement.field}="[^"]*"`),`${replacement.field}="${replacement.value}"`):xml.replace(/<sst\b/,`<sst ${replacement.field}="${replacement.value}"`))));await expect(importXlsxToChunkedPackage(zipSync(Object.fromEntries(parts)),store,{documentId:"string-count"})).rejects.toThrow();expect(put).not.toHaveBeenCalled();}});
+it("updates native range-chart caches immediately from current Tiles and reopens", async () => { const original = await source("07-three-charts"), store = new InMemoryWorkbookChunkStore({ formatVersion: 2, documentId: "chart-current", kind: "workbook", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} }); await importXlsxToChunkedPackage(original, store, { documentId: "chart-current" }); const session = createWorkbookKernelSession({ actorId: "h", store, clientOptions: { inlineFallback: true } }); await session.open(); const sheet = session.getStyles().workbook.sheets[0]!; await session.setCell(sheet.sheetId, 1, 1, { value: 99 }); await session.setCell(sheet.sheetId, 0, 1, { value: "当前系列𠀀_x0041_" }); await session.setCell(sheet.sheetId, 1, 0, { value: "当前类别😀" }); await session.flush(); await session.dispose(); const output = await exportChunkedPackageToXlsx(store), after = readDocumentZip(output.bytes); expect(output.report.chartCachesRequireRecalculation).toBe(false); expect(output.report.updatedChartReferences).toBeGreaterThan(0); const chart = decodeUtf8(after.get("xl/charts/chart1.xml")!); expect(chart).toContain('<c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="3"/><c:pt idx="0"><c:v>99</c:v>'); expect(chart).toContain("当前类别😀"); expect(chart).toContain("当前系列𠀀_x005F_x0041_"); const model = openDocument(await importXlsx(output.bytes, { documentId: "chart-current-reopen" }), { kind: "workbook" }), definitions = model.snapshot().metadata.workbook.charts!; expect(definitions).toHaveLength(3); const numeric = definitions[0]!.series[0]!.values; expect("expression" in numeric && numeric.cache?.points[0]?.value).toBe(99); const category = definitions[0]!.categories!; expect("expression" in category && category.cache?.points[0]?.value).toBe("当前类别😀"); const label = definitions[0]!.series[0]!.name!; expect(label.kind === "reference" && label.reference.cache?.points[0]?.value).toBe("当前系列𠀀_x0041_"); });
+it("rejects inconsistent SAX shared-string declarations before CAS ingestion", async () => {
+    const { zipSync } = await import("fflate"), original = new Map(readDocumentZip(await source("01-values-text"))), path = [...original.keys()].find(path => /sharedStrings\.xml$/.test(path))!, xml = decodeUtf8(original.get(path)!);
+    for (const replacement of [{ field: "count", value: "99" }, { field: "uniqueCount", value: "99" }, { field: "count", value: "NaN" }]) {
+        const parts = new Map(original), store = new InMemoryWorkbookChunkStore({ formatVersion: 2, documentId: "string-count", kind: "workbook", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} }), put = vi.spyOn(store, "putAsset");
+        parts.set(path, new TextEncoder().encode((new RegExp(`${replacement.field}="[^"]*"`).test(xml) ? xml.replace(new RegExp(`${replacement.field}="[^"]*"`), `${replacement.field}="${replacement.value}"`) : xml.replace(/<sst\b/, `<sst ${replacement.field}="${replacement.value}"`))));
+        await expect(importXlsxToChunkedPackage(zipSync(Object.fromEntries(parts)), store, { documentId: "string-count" })).rejects.toThrow();
+        expect(put).not.toHaveBeenCalled();
+    }
+});
+it("preserves mixed native literal vectors byte-for-byte while refreshing references", async () => {
+    const { zipSync } = await import("fflate"), parts = new Map(readDocumentZip(await source("07-three-charts"))), path = "xl/charts/chart1.xml", numLiteral = '<c:numLit>\n<c:formatCode>0.00</c:formatCode><c:ptCount val="3"/>\n<c:pt idx="0" formatCode="0.000"><c:v>777</c:v></c:pt><c:pt idx="1"><c:v>-4</c:v></c:pt><c:pt idx="2"><c:v>8</c:v></c:pt>\n</c:numLit>', strLiteral = '<c:strLit>\n<c:ptCount val="3"/><c:pt idx="0"><c:v>固定类别𠀀</c:v></c:pt><c:pt idx="1"><c:v>二</c:v></c:pt><c:pt idx="2"><c:v>三</c:v></c:pt>\n</c:strLit>';
+    const xml = decodeUtf8(parts.get(path)!).replace(/<c:numRef><c:f>Data!\$B\$2:\$B\$4<\/c:f>[\s\S]*?<\/c:numRef>/, numLiteral).replace(/<c:strRef><c:f>Data!\$A\$2:\$A\$4<\/c:f>[\s\S]*?<\/c:strRef>/g, strLiteral);
+    expect(xml).toContain(numLiteral);
+    expect(xml).toContain(strLiteral);
+    parts.set(path, new TextEncoder().encode(xml));
+    const store = new InMemoryWorkbookChunkStore({ formatVersion: 2, documentId: "chart-literal", kind: "workbook", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
+    await importXlsxToChunkedPackage(zipSync(Object.fromEntries(parts)), store, { documentId: "chart-literal" });
+    const untouched = readDocumentZip((await exportChunkedPackageToXlsx(store)).bytes);
+    for (const [path, bytes] of parts)
+        expect(untouched.get(path), path).toEqual(bytes);
+    const session = createWorkbookKernelSession({ actorId: "h", store, clientOptions: { inlineFallback: true } });
+    await session.open();
+    const sheet = session.getStyles().workbook.sheets[0]!;
+    await session.setCell(sheet.sheetId, 1, 1, { value: 99 });
+    await session.setCell(sheet.sheetId, 1, 2, { value: 111 });
+    await session.setCell(sheet.sheetId, 1, 0, { value: "新单元格类别" });
+    await session.flush();
+    await session.dispose();
+    const output = await exportChunkedPackageToXlsx(store), exported = readDocumentZip(output.bytes), updated = decodeUtf8(exported.get(path)!);
+    expect(updated).toContain(numLiteral);
+    expect(updated.match(/<c:strLit>[\s\S]*?<\/c:strLit>/g)).toEqual([strLiteral, strLiteral]);
+    expect(updated).toContain('<c:v>111</c:v>');
+    const reopened = openDocument(await importXlsx(output.bytes, { documentId: "literal-reopen" }), { kind: "workbook" }), chart = reopened.snapshot().metadata.workbook.charts![0]!;
+    expect(chart.series[0]!.values).toMatchObject({ kind: "literal", points: [{ index: 0, value: 777 }, { index: 1, value: -4 }, { index: 2, value: 8 }] });
+    expect(chart.categories).toMatchObject({ kind: "literal", points: [{ index: 0, value: "固定类别𠀀" }, { index: 1, value: "二" }, { index: 2, value: "三" }] });
+});
+it("fails unresolved chart references and unsupported formula values instead of retaining old caches", async () => {
+    const { zipSync } = await import("fflate"), parts = new Map(readDocumentZip(await source("07-three-charts"))), path = "xl/charts/chart1.xml", original = decodeUtf8(parts.get(path)!);
+    for (const mode of ["unresolved", "formula"]) {
+        const copy = new Map(parts);
+        if (mode === "unresolved")
+            copy.set(path, new TextEncoder().encode(original.replace('Data!$B$2:$B$4', 'MissingSheet!$B$2:$B$4')));
+        const store = new InMemoryWorkbookChunkStore({ formatVersion: 2, documentId: mode, kind: "workbook", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
+        await importXlsxToChunkedPackage(zipSync(Object.fromEntries(copy)), store, { documentId: mode });
+        const session = createWorkbookKernelSession({ actorId: "h", store, clientOptions: { inlineFallback: true } });
+        await session.open();
+        const sheet = session.getStyles().workbook.sheets[0]!;
+        await session.setCell(sheet.sheetId, 1, 1, mode === "formula" ? { value: null, formula: "=UNSUPPORTEDCHARTFUNC(1)" } : { value: 99 });
+        await session.flush();
+        await session.dispose();
+        await expect(exportChunkedPackageToXlsx(store)).rejects.toMatchObject({ code: "UnsupportedFeature" });
+    }
+});
+it("bounds chart reference expansion before iterating an oversized current range", async () => {
+    const { refreshWorkbookChartCaches } = await import("../src/xlsx-v3/chart-cache.js"), { xlsxLimits } = await import("../src/xlsx/options.js"), original = await source("07-three-charts"), store = new InMemoryWorkbookChunkStore({ formatVersion: 2, documentId: "chart-budget", kind: "workbook", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
+    await importXlsxToChunkedPackage(original, store, { documentId: "chart-budget" });
+    const session = createWorkbookKernelSession({ actorId: "h", store, clientOptions: { inlineFallback: true } });
+    try {
+        await session.open();
+        const shared = session.getStyles().workbook;
+        for (const sheet of shared.sheets)
+            await session.ensureChunksLoaded(sheet.tileIds);
+        const files = new Map(readDocumentZip(original)), path = "xl/charts/chart1.xml";
+        files.set(path, new TextEncoder().encode(decodeUtf8(files.get(path)!).replace('Data!$B$2:$B$4', 'Data!$A$1:$XFD$1048576')));
+        expect(() => refreshWorkbookChartCaches(files, shared, session.store, new Map(), xlsxLimits({ limits: { maxNodes: 200 } }))).toThrowError(expect.objectContaining({ code: "ResourceLimitExceeded" }));
+    }
+    finally {
+        await session.dispose();
+    }
+});
+it("preserves UTF-16 chart encoding and supplementary-character source offsets", async () => { const { zipSync } = await import("fflate"), { decodeXmlBytes } = await import("../src/ooxml/codecs.js"), parts = new Map(readDocumentZip(await source("07-three-charts"))), path = "xl/charts/chart1.xml", text = decodeUtf8(parts.get(path)!).replace('encoding="UTF-8"', 'encoding="UTF-16"').replace('图表 column', '图表𠀀😀 column'), bytes = new Uint8Array(text.length * 2 + 2), view = new DataView(bytes.buffer); view.setUint16(0, 0xfeff, true); for (let i = 0; i < text.length; i++)
+    view.setUint16(2 + i * 2, text.charCodeAt(i), true); parts.set(path, bytes); const store = new InMemoryWorkbookChunkStore({ formatVersion: 2, documentId: "chart-utf16", kind: "workbook", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} }); await importXlsxToChunkedPackage(zipSync(Object.fromEntries(parts)), store, { documentId: "chart-utf16" }); const session = createWorkbookKernelSession({ actorId: "h", store, clientOptions: { inlineFallback: true } }); await session.open(); const sheet = session.getStyles().workbook.sheets[0]!; await session.setCell(sheet.sheetId, 1, 1, { value: 77 }); await session.flush(); await session.dispose(); const output = await exportChunkedPackageToXlsx(store), files = readDocumentZip(output.bytes), changed = files.get(path)!; expect([...changed.subarray(0, 2)]).toEqual([255, 254]); const xml = decodeXmlBytes(changed, "utf-16le"); expect(xml).toContain("图表𠀀😀 column"); expect(xml).toContain('<c:pt idx="0"><c:v>77</c:v>'); const model = openDocument(await importXlsx(output.bytes, { documentId: "utf16-reopen" }), { kind: "workbook" }), series = model.snapshot().metadata.workbook.charts![0]!.series[0]!.values; expect("expression" in series && series.cache?.points[0]?.value).toBe(77); });

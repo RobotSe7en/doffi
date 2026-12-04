@@ -20,13 +20,13 @@ SAX逐单元格直接落Tile；未生成HTML单元格表格。原生高级对象
 
 Typed筛选是单条LWW事务，支持有界差量协作、补偿Undo/Redo、Agent建议采纳及direct_commit撤回；持久化筛选条件后，冷开仍只读首Tile。位图与Fenwick是派生状态，加载新Tile或编辑受影响行时局部更新。导出复用第一方autoFilter writer，写原生行隐藏来源标记与_FilterDatabase名称；清除及Undo后可由既有importXlsx重开。SUBTOTAL随当前筛选重算。
 
-派生公式缓存单独跟踪dirty坐标，不伪造内容LWW印记；导出先完成必要加载与重算，再写当前公式缓存。回归明确覆盖原生A1=1/B1=A1+1缓存2，单独编辑A1=99，导出重开B1=100。工作簿同时设置auto/fullCalcOnLoad/forceFullCalc；范围型图表缓存通过该明确重算标记交给原生Office刷新，导出report如实标注，未声称旧chart XML缓存已同步改写。原生literal向量字节保持其唯一来源。
+派生公式缓存单独跟踪dirty坐标，不伪造内容LWW印记；导出先完成必要加载与重算，再写当前公式缓存。回归明确覆盖原生A1=1/B1=A1+1缓存2，单独编辑A1=99，导出重开B1=100。范围型图表导出复用第一方引用解析与拓扑计算，从当前Tile即时更新numRef/strRef缓存，包含系列名称、类别、数值及公式结果，保留UTF-8/UTF-16编码与补充平面字符的源偏移；只替换缓存的原始XML切片，不重写整个图表。原生numLit/strLit向量（含混合图表中的literal）逐字节保留其唯一来源。无法解析的引用、无法计算的公式或超出点数/元数据预算的缓存明确失败，不返回静默旧值。工作簿仍保留auto/fullCalcOnLoad/forceFullCalc作为原生后续编辑提示，report的updatedChartReferences/updatedChartPoints记录本次即时更新，chartCachesRequireRecalculation=false。
 
 排序保留数值TypedArray比较快路径；混合类型遵循既有第一方规则：空格双向末尾、错误稳定相等、NFC、忽略撇号/连字符、locale与大小写规则。中文及混合值回归对照既有editor比较器；排序范围外公式地址保持，cut引用保留精确片段。
 
 ## 子线定向验证
 
-独立worktree执行 `pnpm exec vitest run packages/core/tests/workbook-v3-*.test.ts packages/office/tests/xlsx-chunk-roundtrip.test.ts --reporter=dot`：**4文件、42项通过**，含真实Node Worker。core构建和不改共享入口的临时public声明映射下office类型检查通过。全量工程/兼容/V1回归及真实容量由主代理最终集成源串行执行，不把子线定向测试替代整体门禁。
+独立worktree执行 `pnpm exec vitest run packages/core/tests/workbook-v3-*.test.ts packages/office/tests/xlsx-chunk-roundtrip.test.ts --reporter=dot`：**4文件、47项通过**，含真实Node Worker。80Tile批量回归实测并发不超过既定16，保留64反向RPC硬上限；没有放宽maxPending，也未运行容量压测。core构建和不改共享入口的临时public声明映射下office类型检查通过。全量工程/兼容/V1回归及真实容量由主代理最终集成源串行执行，不把子线定向测试替代整体门禁。
 
 ## 性能与范围
 
