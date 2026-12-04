@@ -1,0 +1,146 @@
+import { DocumentError, evaluatePresentationCustomGeometry, evaluatePresentationPreset } from "@doffi/core";
+import type { PresentationKernelSession, SlideChunkView } from "@doffi/core";
+import { svgPath } from "../drawing/svg.js";
+import { PresentationV3SceneBuilder, presentationV3Text } from "./scene.js";
+import type { PresentationV3Scene, PresentationV3SceneObject } from "./scene.js";
+
+export interface PresentationThumbnailStripOptions {
+  readonly width?: number;
+  readonly overscan?: number;
+  readonly maxEntries?: number;
+  readonly maxBytes?: number;
+  readonly onSelect?: (chunkId: string) => void;
+  readonly imageSource?: (sha256: string) => CanvasImageSource | undefined;
+  readonly onError?: (error: unknown) => void;
+}
+interface Thumbnail { readonly source: HTMLCanvasElement | ImageBitmap; readonly bytes: number; readonly revision: SlideChunkView }
+export class PresentationThumbnailCache {
+  private readonly entries = new Map<string, Thumbnail>();
+  private bytes = 0;
+  private byteBudget: number;
+  constructor(readonly maxEntries = 64, maxBytes = 24_000_000) {
+    this.byteBudget = maxBytes;
+    if (!Number.isSafeInteger(maxEntries) || maxEntries < 1 || !Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new DocumentError("InvalidOperation", "Invalid thumbnail cache budget.");
+  }
+  get maxBytes(): number { return this.byteBudget; }
+  setBudget(bytes: number): void { if (!Number.isSafeInteger(bytes) || bytes < 1) throw new DocumentError("ResourceLimitExceeded", "Visible thumbnails exceed their pixel budget."); this.byteBudget = bytes; while (this.bytes > bytes) this.delete(this.entries.keys().next().value!); }
+  get size(): number { return this.entries.size; }
+  get residentBytes(): number { return this.bytes; }
+  get(id: string): Thumbnail | undefined { const entry = this.entries.get(id); if (entry) { this.entries.delete(id); this.entries.set(id, entry); } return entry; }
+  add(id: string, entry: Thumbnail): void {
+    this.delete(id);
+    if (entry.bytes > this.maxBytes) { release(entry.source); throw new DocumentError("ResourceLimitExceeded", "Thumbnail exceeds its bitmap budget."); }
+    while (this.entries.size >= this.maxEntries || this.bytes + entry.bytes > this.maxBytes) this.delete(this.entries.keys().next().value!);
+    this.entries.set(id, entry); this.bytes += entry.bytes;
+  }
+  delete(id: string): void { const entry = this.entries.get(id); if (!entry) return; this.entries.delete(id); this.bytes -= entry.bytes; release(entry.source); }
+  dispose(): void { for (const id of [...this.entries.keys()]) this.delete(id); }
+}
+function release(source: HTMLCanvasElement | ImageBitmap): void { if ("close" in source) source.close(); else { source.width = 0; source.height = 0; } }
+/** Direct low-resolution 2D projection. It creates no slide DOM and never reads
+ * offscreen slide media; already decoded active media can be shared by the host. */
+export function paintPresentationV3Thumbnail(canvas: HTMLCanvasElement, scene: PresentationV3Scene, imageSource?: PresentationThumbnailStripOptions["imageSource"]): void {
+  const context = canvas.getContext("2d"); if (!context) throw new DocumentError("UnsupportedFeature", "A standard 2D canvas is required.");
+  context.clearRect(0, 0, canvas.width, canvas.height); context.save(); context.scale(canvas.width / scene.width, canvas.height / scene.height);
+  const background = scene.resolver.get(scene.source); context.fillStyle = background["--office-fill-color"] ?? "white"; context.fillRect(0, 0, scene.width, scene.height);
+  const paint = (object: PresentationV3SceneObject): void => {
+    const { geometry: g, definition, node } = object, style = scene.resolver.get(object.source);
+    if (node.attributes["data-office-hidden"] === "true") return;
+    context.save(); context.translate(g.x + g.width / 2, g.y + g.height / 2); context.rotate(g.rotation * Math.PI / 180); context.scale(g.flipH ? -1 : 1, g.flipV ? -1 : 1); context.translate(-g.width / 2, -g.height / 2);
+    context.fillStyle = style["--office-fill-color"] ?? (definition.kind === "geometry" ? "#4472c4" : "transparent"); context.strokeStyle = style["--office-line-color"] ?? "#666"; context.lineWidth = parseFloat(style["--office-line-width"] ?? "1") || 1;
+    if (definition.kind === "group") {
+      const x = Number(node.attributes["data-office-child-x"] ?? 0), y = Number(node.attributes["data-office-child-y"] ?? 0), w = Number(node.attributes["data-office-child-width"] ?? g.width), h = Number(node.attributes["data-office-child-height"] ?? g.height); context.scale(g.width / w, g.height / h); context.translate(-x, -y); object.children.forEach(paint);
+    } else if (definition.kind === "image") {
+      const imageNode = (function findImage(node: typeof object.node): typeof node | undefined { return node.tagName === "img" ? node : node.children.map(findImage).find(Boolean); })(node);
+      const asset = (node.properties.asset ?? imageNode?.properties.asset) as unknown as { sha256?: string } | undefined, image = asset?.sha256 ? imageSource?.(asset.sha256) : undefined;
+      if (image) context.drawImage(image, 0, 0, g.width, g.height); else { context.fillStyle = "#dbe4ec"; context.fillRect(0, 0, g.width, g.height); context.strokeRect(0, 0, g.width, g.height); context.beginPath(); context.moveTo(0, g.height); context.lineTo(g.width * .4, g.height * .3); context.lineTo(g.width, g.height); context.stroke(); }
+    } else if (definition.kind === "chart") {
+      const chart = scene.charts.find(c => c.chartId === definition.chartId), data = scene.dataSets.find(d => d.dataSetId === chart?.dataSetId), values = data?.series[0]?.values ?? [], maximum = Math.max(1, ...values.map(v => Math.abs(v ?? 0)));
+      context.strokeStyle = "#777"; context.beginPath(); context.moveTo(10, 5); context.lineTo(10, g.height - 10); context.lineTo(g.width - 5, g.height - 10); context.stroke();
+      values.forEach((value, i) => { const width = (g.width - 20) / Math.max(1, values.length), height = Math.abs(value ?? 0) / maximum * (g.height - 20); context.fillStyle = ["#4472c4", "#ed7d31", "#70ad47"][i % 3]!; context.fillRect(12 + i * width, g.height - 10 - height, width * .8, height); });
+    } else if (definition.kind === "table") {
+      const rows = node.children.flatMap(child => child.tagName === "tbody" || child.tagName === "thead" ? child.children : child.tagName === "tr" ? [child] : []), rowHeight = g.height / Math.max(1, rows.length); let y = 0;
+      for (const row of rows) { let x = 0; row.children.forEach((cell, i) => { const width = definition.grid[i] ?? g.width / definition.grid.length; context.strokeRect(x, y, width, rowHeight); context.font = "10px sans-serif"; context.fillStyle = "#111"; context.fillText(presentationV3Text(cell), x + 2, y + Math.min(rowHeight - 2, 12), width - 4); x += width; }); y += rowHeight; }
+    } else {
+      const preset = definition.kind === "geometry" ? definition.preset : definition.kind === "connector" ? definition.routing === "straight" ? "straightConnector1" : "bentConnector3" : "rect", evaluated = definition.kind === "geometry" && definition.customGeometry ? evaluatePresentationCustomGeometry(definition.customGeometry, g.width, g.height) : evaluatePresentationPreset(preset, g.width, g.height);
+      for (const path of evaluated.paths) { const shape = new Path2D(svgPath(path)); if (path.fill && definition.kind === "geometry") context.fill(shape); if (path.stroke && definition.kind !== "text") context.stroke(shape); }
+      const text = presentationV3Text(node); if (text) { context.beginPath(); context.rect(0, 0, g.width, g.height); context.clip(); const fontSize = parseFloat(style["font-size"] ?? "16") || 16; context.font = `${style["font-style"] ?? "normal"} ${style["font-weight"] ?? "normal"} ${fontSize}px ${style["font-family"] ?? "sans-serif"}`; context.fillStyle = style.color ?? "#111"; text.split("\n").forEach((line, i) => context.fillText(line, 2, fontSize * (i + 1), Math.max(1, g.width - 4))); }
+    }
+    context.restore();
+  };
+  scene.objects.forEach(paint); context.restore();
+}
+/** Virtual strip with a separate bitmap LRU. Scroll only moves/reuses slots;
+ * dirty edits invalidate precisely the affected chunk's thumbnail. */
+export class PresentationThumbnailStrip {
+  readonly element: HTMLElement;
+  readonly cache: PresentationThumbnailCache;
+  readonly ready: Promise<void>;
+  private readonly track: HTMLElement;
+  private readonly builder: PresentationV3SceneBuilder;
+  private readonly slots = new Map<string, { button: HTMLButtonElement; canvas: HTMLCanvasElement }>();
+  private readonly pending = new Map<string, Promise<void>>();
+  private paintQueue: Promise<void> = Promise.resolve();
+  private readonly disposers: (() => void)[] = [];
+  private frame = 0;
+  private generation = 0;
+  private active: string | undefined;
+  private disposed = false;
+  private readonly pitch: number;
+  private readonly width: number;
+  private readonly height: number;
+  private readonly maxBytes: number;
+  constructor(container: HTMLElement, readonly session: PresentationKernelSession, readonly options: PresentationThumbnailStripOptions = {}) {
+    this.maxBytes = options.maxBytes ?? 24_000_000;
+    this.width = options.width ?? 200; const size = session.getStyles().presentation.metadata.presentation.size; this.height = Math.max(1, Math.round(this.width * size.height / size.width)); this.pitch = this.height + 30;
+    if (!Number.isFinite(this.width) || this.width < 16 || this.width > 1024 || !Number.isSafeInteger(options.overscan ?? 2) || (options.overscan ?? 2) < 0 || (options.overscan ?? 2) > 10) throw new DocumentError("InvalidOperation", "Invalid thumbnail viewport.");
+    const document = container.ownerDocument; this.element = document.createElement("nav"); this.element.className = "presentation-v3-thumbnails"; this.element.setAttribute("aria-label", "幻灯片缩略图"); this.element.style.cssText = `position:relative;overflow:auto;height:100%;min-height:120px;width:${this.width + 24}px;background:#f1f3f6`;
+    this.track = document.createElement("div"); this.track.style.cssText = "position:relative;width:100%"; this.element.append(this.track); container.append(this.element); this.builder = new PresentationV3SceneBuilder(session.getStyles()); this.cache = new PresentationThumbnailCache(options.maxEntries, options.maxBytes);
+    const schedule = (): void => { if (!this.frame && !this.disposed) this.frame = document.defaultView!.requestAnimationFrame(() => { this.frame = 0; void this.refresh().catch(error => options.onError?.(error)); }); };
+    this.element.addEventListener("scroll", schedule, { passive: true }); this.disposers.push(() => this.element.removeEventListener("scroll", schedule));
+    this.disposers.push(session.onChange(ids => { ids.forEach(id => this.cache.delete(id)); schedule(); }));
+    const observer = new document.defaultView!.ResizeObserver(schedule); observer.observe(this.element); this.disposers.push(() => observer.disconnect()); this.ready = this.refresh();
+  }
+  get mountedCount(): number { return this.slots.size; }
+  get residentBytes(): number { return this.cache.residentBytes + this.slots.size * this.width * this.height * 4; }
+  setActive(chunkId: string): void { this.active = chunkId; for (const [id, slot] of this.slots) { slot.button.setAttribute("aria-current", String(id === chunkId)); slot.button.style.borderColor = id === chunkId ? "#2563eb" : "#aab2bf"; } }
+  invalidate(chunkId: string): void { this.cache.delete(chunkId); if (!this.disposed) void this.refresh().catch(error => this.options.onError?.(error)); }
+  async refresh(): Promise<void> {
+    if (this.disposed) return; const generation = ++this.generation, slides = this.session.getSlides(); this.track.style.height = slides.length * this.pitch + "px";
+    const overscan = this.options.overscan ?? 2, start = Math.max(0, Math.floor(this.element.scrollTop / this.pitch) - overscan), end = Math.min(slides.length, Math.ceil((this.element.scrollTop + (this.element.clientHeight || 600)) / this.pitch) + overscan), visible = new Set(slides.slice(start, end).map(s => s.chunkId));
+    const rasterBytes = this.width * this.height * 4;
+    // Account visible backing stores plus one transient canvas/bitmap conversion.
+    if ((end - start + 2) * rasterBytes >= this.maxBytes) throw new DocumentError("ResourceLimitExceeded", "The thumbnail viewport exceeds its total pixel budget.");
+    this.cache.setBudget(this.maxBytes - (end - start + 2) * rasterBytes);
+    for (const [id, slot] of this.slots) if (!visible.has(id)) { slot.canvas.width = 0; slot.canvas.height = 0; slot.button.remove(); this.slots.delete(id); }
+    const jobs: Promise<void>[] = [];
+    for (let i = start; i < end; i++) {
+      const descriptor = slides[i]!, id = descriptor.chunkId; let slot = this.slots.get(id);
+      if (!slot) {
+        const button = this.element.ownerDocument.createElement("button"), canvas = this.element.ownerDocument.createElement("canvas"), label = this.element.ownerDocument.createElement("span"); button.type = "button"; button.dataset.slideChunkId = id; button.style.cssText = `position:absolute;left:8px;width:${this.width + 4}px;height:${this.height + 25}px;padding:0;border:2px solid #aab2bf;background:white;cursor:pointer`; canvas.width = this.width; canvas.height = this.height; label.style.cssText = "display:block;font:12px sans-serif"; button.append(canvas, label); button.addEventListener("click", () => this.options.onSelect?.(id)); this.track.append(button); slot = { button, canvas }; this.slots.set(id, slot);
+      }
+      slot.button.style.top = i * this.pitch + 4 + "px"; slot.button.lastElementChild!.textContent = String(i + 1); slot.button.setAttribute("aria-label", "幻灯片 " + (i + 1));
+      const target = slot;
+      jobs.push((async () => {
+        const cached = this.cache.get(id);
+        if (cached) { target.canvas.getContext("2d")!.drawImage(cached.source, 0, 0); return; }
+        let work = this.pending.get(id);
+        if (!work) { work = (async () => {
+          const view = await this.session.loadSlide(id); if (this.disposed || !this.slots.has(id)) return;
+          const paint = this.paintQueue.catch(() => {}).then(async () => {
+            if (this.disposed || !this.slots.has(id)) return;
+          const canvas = this.element.ownerDocument.createElement("canvas"); canvas.width = this.width; canvas.height = this.height; paintPresentationV3Thumbnail(canvas, this.builder.build(view), this.options.imageSource);
+          let source: HTMLCanvasElement | ImageBitmap = canvas;
+          const createBitmap = this.element.ownerDocument.defaultView!.createImageBitmap;
+          if (typeof createBitmap === "function") { try { source = await createBitmap(canvas); canvas.width = 0; canvas.height = 0; } catch { source = canvas; } }
+          if (this.disposed || !this.slots.has(id)) { release(source); return; }
+          this.cache.add(id, { source, bytes: this.width * this.height * 4, revision: view });
+          }); this.paintQueue = paint; await paint;
+        })(); this.pending.set(id, work); void work.finally(() => this.pending.delete(id)).catch(() => {}); }
+        await work; if (!this.disposed && generation === this.generation && this.slots.get(id) === target) { const bitmap = this.cache.get(id); if (bitmap) { target.canvas.getContext("2d")!.clearRect(0, 0, target.canvas.width, target.canvas.height); target.canvas.getContext("2d")!.drawImage(bitmap.source, 0, 0); } }
+      })());
+    }
+    this.setActive(this.active ?? slides[0]?.chunkId ?? ""); await Promise.all(jobs);
+  }
+  dispose(): void { if (this.disposed) return; this.disposed = true; this.generation++; for (const off of this.disposers.splice(0)) off(); if (this.frame) this.element.ownerDocument.defaultView!.cancelAnimationFrame(this.frame); this.frame = 0; for (const slot of this.slots.values()) { slot.canvas.width = 0; slot.canvas.height = 0; } this.slots.clear(); this.cache.dispose(); this.element.replaceChildren(); this.element.remove(); }
+}

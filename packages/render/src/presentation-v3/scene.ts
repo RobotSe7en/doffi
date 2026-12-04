@@ -1,0 +1,101 @@
+import { DocumentError, SourceStyleResolver, DEFAULT_DOCUMENT_READ_LIMITS, readPresentationGeometry, matchPresentationPlaceholder } from "@doffi/core";
+import type { DeepReadonly, PresentationGeometry, PresentationMetadata, PresentationObject, PresentationStyles, PresentationSourceNode, SlideChunkView, SlideNodeView, SourceStyleNode } from "@doffi/core";
+
+export interface PresentationV3SceneObject {
+  readonly definition: DeepReadonly<PresentationObject>;
+  readonly node: SlideNodeView;
+  readonly geometry: PresentationGeometry;
+  readonly source: SourceStyleNode;
+  readonly inherited: boolean;
+  readonly children: readonly PresentationV3SceneObject[];
+}
+export interface PresentationV3Scene {
+  readonly view: SlideChunkView;
+  readonly width: number;
+  readonly height: number;
+  readonly objects: readonly PresentationV3SceneObject[];
+  readonly source: SourceStyleNode;
+  readonly resolver: SourceStyleResolver;
+  readonly sources: ReadonlyMap<string, SourceStyleNode>;
+  readonly charts: DeepReadonly<PresentationMetadata>["charts"];
+  readonly dataSets: DeepReadonly<PresentationMetadata>["dataSets"];
+}
+export function presentationV3Geometry(node: SlideNodeView): PresentationGeometry | undefined { return readPresentationGeometry(node.attributes); }
+export function presentationV3Text(node: SlideNodeView): string { return node.text ?? node.children.map(presentationV3Text).join(""); }
+/** A small view model built only from one slide plus immutable shared definitions.
+ * It never assembles a document package or creates an alternative editing model. */
+export class PresentationV3SceneBuilder {
+  private readonly templates = new Map<string, SlideNodeView>();
+  private readonly templateSources = new Map<string, SourceStyleNode>();
+  readonly resolver: SourceStyleResolver;
+  constructor(readonly styles: PresentationStyles) {
+    this.resolver = new SourceStyleResolver([styles.themeCss], DEFAULT_DOCUMENT_READ_LIMITS);
+    let serial = 0;
+    const visit = (node: PresentationSourceNode, parentId: string | null, parent: SourceStyleNode | undefined): SlideNodeView | undefined => {
+      if (node.kind === "slide-slot") return undefined;
+      if (node.kind === "text") return { nodeId: "v3-shared-text-" + serial++, sourceIdentity: false, tagName: "#text", attributes: {}, properties: {}, parentId, children: [], text: node.text };
+      const id = node.attributes["data-node-id"] ?? "v3-shared-" + serial++, source: SourceStyleNode = { tag: node.tagName, attrs: node.attributes, parent };
+      const view: SlideNodeView = { nodeId: id, sourceIdentity: !!node.attributes["data-node-id"], tagName: node.tagName, attributes: node.attributes, properties: {}, parentId,
+        children: node.children.map(child => visit(child, id, source)).filter((n): n is SlideNodeView => !!n) };
+      this.templates.set(id, view); this.templateSources.set(id, source); return view;
+    };
+    visit(styles.presentation.shell, null, undefined);
+  }
+  build(view: SlideChunkView): PresentationV3Scene {
+    const metadata = this.styles.presentation.metadata.presentation, layout = metadata.layouts.find(l => l.layoutId === view.descriptor.slide.layoutId), master = metadata.masters.find(m => m.masterId === layout?.masterId);
+    if (!layout || !master) throw new DocumentError("InvalidDocument", "The slide layout or master is missing.");
+    const theme = metadata.themes.find(t => t.themeId === master.themeId), masterNode = this.templates.get(master.rootNodeId), layoutNode = this.templates.get(layout.rootNodeId), slideNode = view.nodes.get(view.descriptor.rootNodeId);
+    if (!masterNode || !layoutNode || !slideNode) throw new DocumentError("InvalidDocument", "The slide source definitions are missing.");
+    const objects = new Map([...metadata.objects, ...view.objects].map(o => [o.nodeId, o])), sources = new Map<string, SourceStyleNode>();
+    const withTheme = (node: SlideNodeView): Readonly<Record<string, string>> => ({ ...node.attributes, class: [node.attributes.class, theme?.cssClass].filter(Boolean).join(" ") });
+    const masterSource: SourceStyleNode = { tag: masterNode.tagName, attrs: withTheme(masterNode), parent: this.templateSources.get(master.rootNodeId)?.parent };
+    const layoutSource: SourceStyleNode = { tag: layoutNode.tagName, attrs: layoutNode.attributes, parent: masterSource };
+    const rootSource: SourceStyleNode = { tag: slideNode.tagName, attrs: slideNode.attributes, parent: layoutSource };
+    sources.set(slideNode.nodeId, rootSource);
+    const surface = (node: SlideNodeView) => node.children.filter(n => objects.has(n.nodeId));
+    const prototype = (parent: SlideNodeView, definition: DeepReadonly<PresentationObject>, kind: "master" | "layout") => definition.placeholder ? matchPresentationPlaceholder(surface(parent), definition.placeholder, candidate => objects.get(candidate.nodeId)?.placeholder, kind) : undefined;
+    const build = (node: SlideNodeView, inherited: boolean, parentSource: SourceStyleNode, chain: readonly SlideNodeView[] = []): PresentationV3SceneObject => {
+      const definition = objects.get(node.nodeId);
+      if (!definition) throw new DocumentError("InvalidDocument", "The slide object is missing its typed definition.");
+      let current = parentSource;
+      for (const proto of chain) current = { tag: proto.tagName, attrs: proto.attributes, parent: current };
+      const source: SourceStyleNode = { tag: node.tagName, attrs: node.attributes, parent: current };
+      sources.set(node.nodeId, source);
+      const candidates = [...chain, node].map(presentationV3Geometry), geometry = [...candidates].reverse().find((g): g is PresentationGeometry => !!g);
+      if (!geometry) throw new DocumentError("InvalidDocument", "The slide object has no resolved geometry.");
+      const addSources = (child: SlideNodeView, parent: SourceStyleNode): void => {
+        if (child.tagName === "#text") return;
+        let inheritedSource = parent;
+        if (child.tagName === "p") {
+          const role = definition.placeholder?.type, style = role === "title" || role === "ctrTitle" ? master.titleStyle : role === "body" ? master.bodyStyle : master.otherStyle;
+          if (style) inheritedSource = { tag: "p", attrs: { class: style + " " + style + "-level-" + (child.attributes["data-office-level"] ?? "0") }, parent };
+        }
+        const styleNode: SourceStyleNode = { tag: child.tagName, attrs: child.attributes, parent: inheritedSource }; sources.set(child.nodeId, styleNode);
+        child.children.forEach(c => addSources(c, styleNode));
+      };
+      node.children.forEach(child => addSources(child, source));
+      const children = definition.kind === "group" ? node.children.filter(c => objects.has(c.nodeId)).map(child => build(child, inherited, source)) : [];
+      return { definition, node, source, geometry, inherited, children };
+    };
+    const inherited: PresentationV3SceneObject[] = [];
+    if (view.descriptor.slide.showMasterShapes !== false) {
+      const prototypes = [...(layout.showMasterShapes === false ? [] : surface(masterNode)), ...surface(layoutNode)];
+      for (const node of prototypes) {
+        const definition = objects.get(node.nodeId)!, placeholder = definition.placeholder;
+        if (placeholder) {
+          if (!["ftr", "hdr", "dt", "sldNum"].includes(placeholder.type)) continue;
+          if (surface(slideNode).some(n => objects.get(n.nodeId)?.placeholder?.type === placeholder.type)) continue;
+          const field = ({ ftr: "footer", hdr: "header", dt: "date", sldNum: "slide-number" } as Record<string, string>)[placeholder.type];
+          const setting = slideNode.attributes["data-office-show-" + field] ?? layoutNode.attributes["data-office-show-" + field] ?? masterNode.attributes["data-office-show-" + field];
+          if (setting !== "true") continue;
+          if (node.parentId === master.rootNodeId && surface(layoutNode).some(n => objects.get(n.nodeId)?.placeholder?.type === placeholder.type)) continue;
+        }
+        inherited.push(build(node, true, rootSource, node.parentId === layout.rootNodeId ? [prototype(masterNode, definition, "master")].filter((n): n is SlideNodeView => !!n) : []));
+      }
+    }
+    const own = surface(slideNode).map(node => { const definition = objects.get(node.nodeId)!; return build(node, false, rootSource,
+      [prototype(masterNode, definition, "master"), prototype(layoutNode, definition, "layout")].filter((n): n is SlideNodeView => !!n)); });
+    return { view, width: metadata.size.width, height: metadata.size.height, objects: [...inherited, ...own], source: rootSource, resolver: this.resolver, sources,
+      charts: [...metadata.charts, ...(view.records.charts as unknown as PresentationMetadata["charts"] ?? [])], dataSets: [...metadata.dataSets, ...(view.records.dataSets as unknown as PresentationMetadata["dataSets"] ?? [])] };
+  }
+}
