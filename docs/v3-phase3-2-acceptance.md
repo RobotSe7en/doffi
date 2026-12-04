@@ -50,4 +50,20 @@
 
 <!-- phase3-2-measurements -->
 
-最终独占容量测量待主代理串行执行并记录。
+主代理于 `2026-12-04T14:14:14.667Z` 在正式集成源码上独占运行默认基准：500,000×20，共 10,000,000 个实际单元格，5,000 个公式。环境为 Apple M5、Node v24.16.0、Chromium 158.0.8127.108，固定 OFL 字体沿用上文记录；真实 classic Web Worker、DWV2 Transferable 与 Playwright wheel 输入。源 Tile 准备耗时 322.5ms，与浏览器冷首帧计时分别记录。结果 `passed=true`，原始报告为主工作区 `.cache/v3-phase3-2/metrics.json`，将由主代理归档至 `docs/evidence/v3-wave-b/`。
+
+| 项目 | 实测 | 门槛／断言 | 结果 |
+| --- | ---: | --- | --- |
+| 冷开首帧 | 117.0ms | <2,000ms | 通过 |
+| 单元格编辑＋公式重算＋重绘 | 10.2ms | <50ms | 通过 |
+| 查看／编辑切换 | 0.3ms | <50ms，同一 Canvas | 通过 |
+| 单帧绘制最大值 | 9.3ms | 每帧 <16ms | 通过 |
+| rAF 间隔 p50／p95 | 16.7／16.7ms | p95 <25ms，接近 60fps | 通过 |
+| >25ms 掉帧数 | 0／360 个间隔 | ≤3 | 通过 |
+| 活跃 DOM 峰值 | 15 | <100，无单元格 DOM | 通过 |
+| 热路径主线程＋Worker assetDigest | 0 | =0 | 通过 |
+| 第 1,048,576 行逻辑跳转 | 精确可达 | 末端命中硬断言 | 通过 |
+
+IME composition 缓冲与同一输入节点、冻结窗格、合并格、填充、轴尺寸、TSV 原子 Undo、筛选／排序、双模式协作接受及回退、工作表切换和 dispose 清零均通过硬断言；`diagnostics`、`errors`、`pageErrors` 均为空。异步过期请求丢弃 2 次，未计作 rAF 掉帧。条件色阶、原生数据条和图标的像素探针均通过，仍保留原始完整帧样本。
+
+正式集成后的 Workbook 定向回归为 13 文件／96 项，0 失败、0 skipped；共享修复覆盖过滤行／自动行高 reset、批量 Undo 单次提交、同会话并发写入历史、x14 独立优先级忽略 id 关联、隐藏列未隐藏宽度保持，以及畸形双 paint-kind 在 CAS 写入前拒绝。实际 LAN HTTP 的 `!isSecureContext` 与 classic 静态 Worker 冒烟已通过。此处只确认 Workbook Sub-Phase 3.2 的已测结果；Word 压力基准竞态仍在处理，整体 Wave B 尚未签收，最终门禁及原始证据由主代理总报告记录。精确旧浏览器、OS 中文输入法及原生 Office 实机边界仍按上文保留。
