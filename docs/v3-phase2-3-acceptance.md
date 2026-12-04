@@ -1,0 +1,64 @@
+# Word v3 Sub-Phase 2.3 验收记录
+
+日期：2026-12-04。实现基点为 `cdd144b`，复用主代理后续提供的 Word v3 会话接口和现有分页 DOM factory。以下为独立 worktree 的开发功能样本；真实 `DOFFI_STRESS_DOCX`、最终合并源工程门禁及完整两来源压测由主代理串行执行后补充。未据此勾选全部子阶段验收。
+
+## 实现与蓝绿边界
+
+新增代码限于 [`packages/editor/src/word-v3/`](../packages/editor/src/word-v3/index.ts)、对应测试、本基准脚本和本记录。未修改 V1 编辑器、V1 Office 转换算法或 V1 渲染器。共享入口和 Playground 接线由主代理完成。
+
+`mountWordV3Editor(host, { session, mode, canvas, onError })` 接收已打开的 `WordKernelSession`，返回同一 `VirtualizedWordCanvas` 上的 `ready`、`setMode`、`commands`、`selection`、`collaboration`、`tableResize`、`idle()` 和 `dispose()`。默认只读；默认不销毁宿主 session，只有 `disposeSession: true` 时一并销毁。查看／编辑切换仅更新编辑属性，保留正文页和段落对象。
+
+- 聚焦、IME、表格拖拽分别持有独立 pin 租约。IME 和拖拽期间延后模型投影更新；滚动与后台测量仍保留活跃段落。结束／失焦／取消／销毁释放相应租约。
+- `beforeinput`、原生回退 `input`、`composition*` 和键盘命令共用 WordKernelSession。逻辑光标保留永久 ItemID；Undo 删除原节点后按 ItemID 迁移。模型提交和光标恢复期间抑制陈旧原生 `selectionchange` 回写。
+- 局部刷新直接复用测量池已裁切的 `WordDomData`，大表使用原有 `projectWordTablePageSlice`。keyed morph 在当前挂载页内更新，保留活跃段落及祖先链；不为刷新释放 focus pin。新媒体按需读取 CAS，并释放编辑器创建的 URL 和缓存 pin。
+- 逻辑全选只加载首尾语义端点；文本提取和复制按需读取受影响块，绝不挂载冷页。跨块替换／删除通过 `replaceTextRanges(..., { joinParagraphs: true })` 进入一次事务和一次 Undo。高亮仅绘制挂载片段。
+- 跨段格式统一调用 `formatTextRanges`，整次格式命令仅产生一次 Undo。命令控制器覆盖字符／四字体角色、段落／标题／编号、表格结构与尺寸、CAS 插图、分页符／域、修订审阅和永久批注。表格列与行提供实际指针命中 handle。
+- 建议覆层提供逐 hunk 和整 branch 的采纳／拒绝；直写模式提供按 run 撤回，并保留后续人类编辑。Presence 节流发送永久坐标，远端标签只出现在已挂载页。SDK 不持有网络连接服务、身份或 Agent Runtime。
+
+## 构建与架构检查
+
+开发 worktree 的 `pnpm exec tsc --build tsconfig.json`、`pnpm check:boundaries`、`pnpm check:compat` 和 `pnpm exec tsc --project tsconfig.tools.json` 已通过。最终源由主代理重跑。
+
+## 模型定向测试
+
+```bash
+pnpm exec vitest run packages/editor/tests/word-v3-selection.test.ts --reporter=dot
+```
+
+5 项覆盖 501 个冷块全选／复制、精确 UTF-16 与永久端点、跨块删除合段的单步 Undo、四字体与表格／永久批注命令、Undo/Redo 后被删除段落的光标迁移。热路径 spy 指向实际运行的 `assetDigest` 模块。
+
+## Chromium 开发功能样本
+
+```bash
+pnpm exec vitest run packages/editor/tests/word-v3-browser.test.ts --reporter=verbose
+```
+
+最近开发样本两个浏览器用例全部通过，分别耗时 3.046 s 和 0.891 s；空白文档首空段覆盖原生元素边界输入及中文组合输入。真实 Chromium 进程退出码 0：2,000 个实测物理页，IME 组合期间顺序测量并跳至第 500 页。全部检查均为硬断言，未放宽门槛。
+
+| 指标 | 开发样本 | 门槛 |
+| --- | ---: | ---: |
+| 查看／编辑切换最大耗时 | 0.1 ms | <50 ms |
+| 单字输入与局部刷新最大耗时 | 9.6 ms | <50 ms |
+| 四种建议审阅最大耗时 | 13.9 ms | <30 ms |
+| 完整渲染子树峰值元素数 | 411 | <8,000 |
+| 热路径 assetDigest | 0 | 0 |
+| 模式窗口正文 childList 变化 | 0 | 0 |
+| 全选前／后的挂载页数 | 12 / 12 | 不因全选挂全篇 |
+| 销毁前活动 pin／销毁后 pin | 4 / 0 | 销毁归零 |
+| 销毁后 host 子节点数 | 0 | 0 |
+
+功能断言包含 Enter／段首 Backspace／Ctrl+Z/Y、焦点节点身份、带图片和域的中文组合文本保留、全选及跨 500 页 Shift+Click 的独立文本前缀与 ClipboardEvent 精确比对、Playwright 实际鼠标列宽／行高拖拽及落盘重开、人类与 Agent 并发、四种审阅、邻段聚焦下 Agent 新表采纳的 DOM 可见性与焦点身份、Presence、保留人类后续编辑的 run 撤回，以及销毁后监听不再提交输入。
+
+中文输入自动化使用 Chromium composition 事件和其真实 contenteditable DOM 缓冲区，不冒充操作系统输入法实机验收。剪贴板标准路径在模型范围预取后同步写 ClipboardEvent，兼容 LAN HTTP；若用户在冷范围仍加载时立即复制，则按需完成后尝试浏览器 legacy copy，浏览器拒绝该权限时显式报错并要求再次复制，不声称绕过浏览器权限。
+
+## 最终双来源基准
+
+```bash
+DOFFI_STRESS_DOCX=/Users/danny/.gemini/antigravity/brain/4a4512f0-8dc4-43b2-be06-f095a3903f0e/scratch/stress-600p.docx \
+DOFFI_WORD_V3_EDITOR_REPORT=/tmp/doffi-phase2-3.json \
+node scripts/phase2-3-word-editor-benchmark.mjs
+```
+
+脚本独立依次新建 Chromium，合成 2,000 页与指定真实 DOCX 都通过才退出 0。JSON 保留时间、Node／CPU／Chromium 版本、全部原始指标与失败项；导入和授权宿主字节准备在交互计时之外，Kernel 使用显式 inline fallback，不将此结果标为 Worker 性能。真实文件名不作为原生 Word 页数证据。
+
+当前最终两来源结果：**待主代理在合并源串行执行并补充**。现有 Sub-Phase 2.2 未声明的高级排版范围继续保留，本文不扩大为原生 Word 像素一致性、操作系统 IME 或 Chrome 109／Firefox 115 实机验证。
