@@ -1,3 +1,4 @@
+import { createColumnarSortComparison } from "./sort-order.js";
 import { encode } from "../document/package.js";
 import { CellValueType, TILE_ROWS, TILE_COLS, checkWorkbookCoordinate, workbookTileId } from "./types.js";
 import type { ColumnarTile, WorkbookV3Cell, WorkbookV3SharedData, WorkbookViewport, WorkbookViewportFrame } from "./types.js";
@@ -92,7 +93,7 @@ export class ColumnarWorkbookStore {
     }
     getCell(sheetId: string, row: number, column: number): WorkbookV3Cell { const tile = this.tiles.get(this.tileId(sheetId, row, column)); return tile ? readTileCell(tile, tileOffset(row, column), this.strings) : { value: null }; }
     /** Extract a single column once. Typed-array sorting avoids per-comparison cells/maps. */
-    sortRows(sheetId: string, column: number, first = 0, count = this.sheet(sheetId).rowCount - first, descending = false): Uint32Array {
+    sortRows(sheetId: string, column: number, first = 0, count = this.sheet(sheetId).rowCount - first, descending = false, locale = this.shared.locale ?? "zh-CN", caseSensitive = false): Uint32Array {
         const sheet = this.sheet(sheetId);
         if (!Number.isInteger(first) || !Number.isInteger(count) || count < 0 || first < 0 || first + count > sheet.rowCount)
             throw new Error("Invalid sort range.");
@@ -113,17 +114,8 @@ export class ColumnarWorkbookStore {
                 }
             }
         }
-        const direction = descending ? -1 : 1;
-        order.sort((a, b) => {
-            const i = a - first, j = b - first, at = types[i]!, bt = types[j]!;
-            if (at !== bt)
-                return (at - bt) * direction;
-            if (at === CellValueType.String || at === CellValueType.Error) {
-                const av = this.strings.get(strings[i]!), bv = this.strings.get(strings[j]!);
-                return (av < bv ? -1 : av > bv ? 1 : 0) * direction || a - b;
-            }
-            return (values[i]! - values[j]!) * direction || a - b;
-        });
+        const compare = createColumnarSortComparison(types, values, strings, this.strings, locale, caseSensitive);
+        order.sort((a, b) => compare(a - first, b - first, descending) || a - b);
         return order;
     }
     filterRows(sheetId: string, column: number, predicate: (value: number | string | boolean | null, row: number) => boolean): BitSet {
@@ -131,14 +123,11 @@ export class ColumnarWorkbookStore {
         for (let row = 0; row < sheet.rowCount; row++) {
             const tile = this.tiles.get(workbookTileId(sheetId, row >>> 8, column >>> 5)), at = tileOffset(row, column), type = tile?.types[at] ?? 0;
             const value = !tile || type === CellValueType.Blank ? null : type === CellValueType.Number ? tile.numbers[at]! : type === CellValueType.Boolean ? !!tile.numbers[at] : type === CellValueType.Formula ? tile.cachedValues?.get(at) ?? null : this.strings.get(tile.stringIds[at]!);
-            const filtered = !predicate(value, row);
-            hidden.set(row, filtered);
-            const metadata = sheet.metadata as unknown as import("../contracts/workbook.js").WorkbookSheet | undefined, run = metadata?.rowDimensions.find(run => run.from <= row && run.to >= row);
-            const height = filtered || this.hiddenRows.get(sheetId)!.get(row) ? 0 : run?.heightPt !== undefined ? run.heightPt / .75 : this.measuredRows.get(sheetId)!.get(row) ?? sheet.defaultRowHeight ?? 20;
-            this.rowHeights.get(sheetId)!.set(row, height);
+            this.setRowFiltered(sheetId, row, !predicate(value, row));
         }
         return hidden;
     }
+    setRowFiltered(sheetId: string, row: number, filtered: boolean): void { const sheet = this.sheet(sheetId); this.filteredRows.get(sheetId)!.set(row, filtered); const metadata = sheet.metadata as unknown as import("../contracts/workbook.js").WorkbookSheet | undefined, run = metadata?.rowDimensions.find(run => run.from <= row && run.to >= row); const height = filtered || this.hiddenRows.get(sheetId)!.get(row) ? 0 : run?.heightPt !== undefined ? run.heightPt / .75 : this.measuredRows.get(sheetId)!.get(row) ?? sheet.defaultRowHeight ?? 20; this.rowHeights.get(sheetId)!.set(row, height); }
     projectViewport(query: WorkbookViewport): WorkbookViewportFrame {
         this.sheet(query.sheetId);
         checkWorkbookCoordinate(query.row, query.column);
@@ -164,6 +153,7 @@ export class ColumnarWorkbookStore {
                     view.setUint32(pos + 4, tile.styleIds[at]!, true);
                 }
                 body[pos] = type;
+                body[pos + 1] = (row < this.sheet(query.sheetId).rowCount && this.filteredRows.get(query.sheetId)!.get(row) ? 1 : 0) | (row < this.sheet(query.sheetId).rowCount && this.hiddenRows.get(query.sheetId)!.get(row) ? 2 : 0);
                 view.setFloat64(pos + 8, typeof value === "number" ? value : value === true ? 1 : 0, true);
                 if (typeof value === "string") {
                     let id = labelIds.get(value);

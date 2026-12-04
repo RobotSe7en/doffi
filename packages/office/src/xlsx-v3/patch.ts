@@ -43,6 +43,8 @@ export function patchWorksheetCells(source: string, edits: ReadonlyMap<string, W
         row.set(c!, cell);
         byRow.set(r!, row);
     }
+    const desiredRows = [...byRow.keys()].sort((a, b) => a - b), anchors = new Map<number, number>();
+    let nextDesired = 0;
     const parser = new SaxesParser({ xmlns: true, position: true }), patches: {
         start: number;
         end: number;
@@ -75,8 +77,13 @@ export function patchWorksheetCells(source: string, edits: ReadonlyMap<string, W
         else if (tag.local === "row") {
             const raw = tag.attributes.r;
             rowNumber = raw ? Number(raw.value) - 1 : rowNumber + 1;
-            current = { row: rowNumber, start, openEnd: parser.position, end: 0, closeStart: 0, cells: [], prefix, selfClosing: tag.isSelfClosing };
-            rows.push(current);
+            while (nextDesired < desiredRows.length && desiredRows[nextDesired]! < rowNumber)
+                anchors.set(desiredRows[nextDesired++]!, start);
+            if (desiredRows[nextDesired] === rowNumber)
+                nextDesired++;
+            current = byRow.has(rowNumber) ? { row: rowNumber, start, openEnd: parser.position, end: 0, closeStart: 0, cells: [], prefix, selfClosing: tag.isSelfClosing } : undefined;
+            if (current)
+                rows.push(current);
             cellColumn = -1;
         }
         else if (tag.local === "c" && current) {
@@ -139,7 +146,7 @@ export function patchWorksheetCells(source: string, edits: ReadonlyMap<string, W
     }
     else
         for (const [row, cells] of [...additions].reverse()) {
-            const next = rows.find(r => r.row > row), pos = next?.start ?? dataEnd;
+            const pos = anchors.get(row) ?? dataEnd;
             patches.push({ start: pos, end: pos, text: `<${dataPrefix}row r="${row + 1}">${[...cells].sort(([a], [b]) => a - b).map(([column, cell]) => cellXml(row, column, cell, dataPrefix)).join("")}</${dataPrefix}row>` });
         }
     patches.sort((a, b) => b.start - a.start || b.end - a.end);
