@@ -35,6 +35,7 @@ it("reuses row geometry only after actual DOM shaping proves unchanged heights a
     const safe = patched && JSON.stringify(patched) === JSON.stringify(fresh), immutable = JSON.stringify(before) === preserved;
     // Unsupported inheritance/layout and insufficient leader reserve must use
     // the normal second pass, with no probes leaked on either path.
+    root.style.setProperty("zoom", "2"); const rejectedHostZoom = w.TocLabels.captureWordTocLabels(flow, "toc") === undefined && w.TocLabels.patchWordTocLabels(before, proof, labels, flow) === undefined; root.style.removeProperty("zoom");
     const leader = flow.querySelector(".sdk-field-line-leader") as HTMLElement;
     leader.style.boxSizing = "content-box"; leader.style.paddingLeft = "20px";
     const rejectedLeaderPadding = w.TocLabels.captureWordTocLabels(flow, "toc") === undefined; leader.style.paddingLeft = ""; leader.style.boxSizing = "";
@@ -49,10 +50,10 @@ it("reuses row geometry only after actual DOM shaping proves unchanged heights a
     (flow.querySelector(".sdk-field-line-page span") as HTMLElement).style.verticalAlign = "super";
     const rejectedSuper = w.TocLabels.captureWordTocLabels(flow, "toc") === undefined;
     const probes = flow.querySelectorAll('[style*="contain: layout style"]').length;
-    root.remove(); return { eligible: !!proof, patched: !!patched, safe, immutable, sameGeometry: JSON.stringify(beforeGeometry) === JSON.stringify(afterGeometry), rejectedLeaderPadding, rejectedLeaderPercent, rejectedTitleGrow, rejectedWidth, rejectedRtl, rejectedSuper, probes, before, patchedData: patched, fresh };
+    root.remove(); return { eligible: !!proof, patched: !!patched, safe, immutable, sameGeometry: JSON.stringify(beforeGeometry) === JSON.stringify(afterGeometry), rejectedHostZoom, rejectedLeaderPadding, rejectedLeaderPercent, rejectedTitleGrow, rejectedWidth, rejectedRtl, rejectedSuper, probes, before, patchedData: patched, fresh };
   });
   expect(result.eligible).toBe(true); expect(result.patched, JSON.stringify(result)).toBe(true);
   expect(result.safe, JSON.stringify(result)).toBe(true); expect(result.immutable).toBe(true); expect(result.sameGeometry).toBe(true);
-  expect(result.rejectedLeaderPadding).toBe(true); expect(result.rejectedLeaderPercent).toBe(true);
+  expect(result.rejectedHostZoom).toBe(true); expect(result.rejectedLeaderPadding).toBe(true); expect(result.rejectedLeaderPercent).toBe(true);
   expect(result.rejectedTitleGrow).toBe(true); expect(result.rejectedWidth).toBe(true); expect(result.rejectedRtl).toBe(true); expect(result.rejectedSuper).toBe(true); expect(result.probes).toBe(0);
 });

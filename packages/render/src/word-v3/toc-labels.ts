@@ -17,7 +17,16 @@ const classes = (node: WordDomData, name: string): boolean => (node.attrs.class 
 const dataText = (node: WordDomData | string): string => typeof node === "string" ? node : node.children.map(dataText).join("");
 function ordinary(css: CSSStyleDeclaration): boolean {
   return css.writingMode === "horizontal-tb" && css.direction === "ltr" && css.transform === "none"
-    && css.position === "static" && (!css.getPropertyValue("zoom") || Number(css.getPropertyValue("zoom")) === 1);
+    && css.position === "static" && unzoomed(css);
+}
+function unzoomed(css: CSSStyleDeclaration): boolean { const value = css.getPropertyValue("zoom"); return !value || value === "normal" || Number(value) === 1; }
+function unzoomedAncestors(element: HTMLElement): boolean {
+  const view = element.ownerDocument.defaultView!;
+  for (let node: HTMLElement | null = element; node;) {
+    const css = view.getComputedStyle(node); if (!unzoomed(css) || css.transform !== "none") return false;
+    const root = node.getRootNode(); node = node.parentElement ?? (root.nodeType === 11 && "host" in root ? (root as ShadowRoot).host as HTMLElement : null);
+  }
+  return true;
 }
 function emptyPseudo(element: Element, view: Window): boolean {
   return ["::before", "::after"].every(p => ["none", "normal", '""'].includes(view.getComputedStyle(element, p).content));
@@ -31,7 +40,7 @@ function style(element: HTMLElement, css: CSSStyleDeclaration): LabelStyle {
 export function captureWordTocLabels(flow: HTMLElement, fieldId: string): WordTocLabelProof | undefined {
   const document = flow.ownerDocument, view = document.defaultView!;
   const fields = [...flow.querySelectorAll<HTMLElement>(".sdk-field-lines[data-node-id]")].filter(e => e.dataset.nodeId === fieldId);
-  if (fields.length !== 1 || document.fonts.status !== "loaded") return undefined;
+  if (fields.length !== 1 || document.fonts.status !== "loaded" || !unzoomedAncestors(flow)) return undefined;
   if ([...(flow.getRootNode() as Document | ShadowRoot | HTMLElement).querySelectorAll("style")].some(sheet => /data-word-(?:from|to)/.test(sheet.textContent ?? ""))) return undefined;
   const field = fields[0]!, source = field.closest<HTMLElement>("[data-word-source-node]");
   if (!source || source.querySelectorAll(".sdk-field-lines").length !== 1) return undefined;
@@ -90,7 +99,7 @@ interface TextBox { readonly width: number; readonly height: number; readonly ab
  * The old probe must reproduce the measured live box before reuse is allowed. */
 export function patchWordTocLabels(result: WordMeasuredChunk, proof: WordTocLabelProof, labels: ReadonlyMap<string, string>, probeHost: HTMLElement): WordMeasuredChunk | undefined {
   const document = probeHost.ownerDocument;
-  if (document.fonts.status !== "loaded" || proof.rows.some(row => !/^\d{1,8}$/.test(labels.get(row.target) ?? ""))) return undefined;
+  if (document.fonts.status !== "loaded" || !unzoomedAncestors(probeHost) || proof.rows.some(row => !/^\d{1,8}$/.test(labels.get(row.target) ?? ""))) return undefined;
   const probe = document.createElement("div");
   probe.style.cssText = "all:initial!important;position:absolute!important;left:0!important;top:0!important;visibility:hidden!important;contain:layout style!important;display:inline-flex!important;align-items:baseline!important;white-space:nowrap!important;width:max-content!important";
   const measurements = new Map<string, TextBox>(), replacements = new Map<string, { old: string; next: string }>(), deltas: { start: number; end: number; delta: number }[] = [];
