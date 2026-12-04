@@ -294,15 +294,23 @@ export class PresentationKernelSession {
     applyAtomicEdits(commands: readonly PresentationAtomicEdit[], options: KernelOpOptions = {}): Promise<void> {
         return this.edit(async tx => {
             if (!Array.isArray(commands) || commands.length > 10000) fail("Presentation command budget exceeded.");
-            const replaced = new Map<string, { from: number; to: number }[]>();
+            const ungrouped = new Map<string, Set<string>>();
             for (const command of commands) {
                 if (!command || !command.target || typeof command.target.chunkId !== "string" || typeof command.target.nodeId !== "string") fail("Invalid presentation command target.");
+                if (command.kind === "ungroupObject") { await this.target(command.target); const ids = ungrouped.get(command.target.chunkId) ?? new Set<string>(); ids.add(command.target.nodeId); ungrouped.set(command.target.chunkId, ids); }
+            }
+            for (const [chunkId, ids] of ungrouped) for (const id of ids) {
+                let parent = this.loadedChunk(chunkId).view.nodes.get(id)?.parentId;
+                while (parent) { if (ids.has(parent)) fail("Nested groups must be ungrouped in separate atomic commands."); parent = this.loadedChunk(chunkId).view.nodes.get(parent)?.parentId; }
+            }
+            const replaced = new Map<string, { from: number; to: number }[]>();
+            for (const command of commands) {
                 if (command.kind === "setObjectProperties") await this.writeObjectProperties(tx, command.target, command.properties);
                 else if (command.kind === "deleteObject") { await this.target(command.target); tx.deleted(command.target.chunkId, command.target.nodeId, true); }
                 else if (command.kind === "reorderObject") await this.writeObjectOrder(tx, command.target, command.beforeNodeId);
                 else if (command.kind === "ungroupObject") await this.writeUngroup(tx, command.target);
                 else if (command.kind === "replaceText") {
-                    const id = JSON.stringify(command.target), ranges = replaced.get(id) ?? [];
+                    const id = JSON.stringify([command.target.chunkId, command.target.nodeId]), ranges = replaced.get(id) ?? [];
                     if (ranges.some(range => command.from < range.to && command.to > range.from)) fail("Atomic text replacements must not overlap.");
                     ranges.push({ from: command.from, to: command.to }); replaced.set(id, ranges);
                     await this.writeText(tx, command.target, command.from, command.to, command.text);
@@ -438,7 +446,7 @@ export class PresentationKernelSession {
             const node = await this.target(target), object = node.properties.object as unknown as PresentationObject;
             if (object?.kind !== "group" || !node.parentId)
                 fail("The target is not a group.");
-            const transforms = this.transforms(target.chunkId), parentInverse = inverse(transforms.parent(node.nodeId));
+            const transforms = this.transforms(target.chunkId, tx.operations), parentInverse = inverse(transforms.parent(node.nodeId));
             let previous = this.loadedChunk(target.chunkId).projection.nodes.find(n => n.nodeId === target.nodeId)!.position;
             for (const child of node.children) {
                 const before = transforms.geometry(child.nodeId), matrix = multiply(parentInverse, transforms.world(child.nodeId)), sx = Math.hypot(matrix[0], matrix[1]), sy = Math.hypot(matrix[2], matrix[3]);

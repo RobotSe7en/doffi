@@ -40,7 +40,20 @@ it("replaces discontiguous original fragments atomically while retaining interve
     // Selection originally covered BC; a remote insertion now lies between B/C.
     await session.applyAtomicEdits([{ kind: "replaceText", target: a, from: 3, to: 4, text: "" }, { kind: "replaceText", target: a, from: 1, to: 2, text: "" }, { kind: "replaceText", target: a, from: 1, to: 1, text: "新" }]);
     expect(node(a.nodeId).text).toBe("A新远D"); await session.undo(); expect(node(a.nodeId).text).toBe("AB远CD"); await session.redo(); expect(node(a.nodeId).text).toBe("A新远D");
-    await expect(session.applyAtomicEdits([{ kind: "replaceText", target: a, from: 0, to: 2, text: "" }, { kind: "replaceText", target: a, from: 1, to: 3, text: "" }])).rejects.toThrow("overlap"); expect(node(a.nodeId).text).toBe("A新远D");
+    await expect(session.applyAtomicEdits([{ kind: "replaceText", target: a, from: 0, to: 2, text: "" }, { kind: "replaceText", target: { nodeId: a.nodeId, chunkId: a.chunkId }, from: 1, to: 3, text: "" }])).rejects.toThrow("overlap"); expect(node(a.nodeId).text).toBe("A新远D");
+  } finally { await session.dispose(); }
+});
+it("preserves pending group transforms during ungroup and rejects nested ungroup before mutation", async () => {
+  const { session, chunkId, a, b, node } = await fixture();
+  try {
+    const group = { chunkId, nodeId: await session.groupObjects(chunkId, [a.nodeId, b.nodeId]) };
+    await session.applyAtomicEdits([{ kind: "setObjectProperties", target: group, properties: { x: 100 } }, { kind: "ungroupObject", target: group }]);
+    expect(node(a.nodeId).properties.x).toBeCloseTo(110); expect(node(b.nodeId).properties.x).toBeCloseTo(130);
+    await session.undo(); expect(node(group.nodeId).properties.x).toBe(0); expect(node(a.nodeId).parentId).toBe(group.nodeId);
+    const c = await session.insertTextBox(chunkId, "C", { x: 60, y: 40, width: 100, height: 40 }), parent = await session.groupObjects(chunkId, [group.nodeId, c]);
+    const applied = vi.spyOn(session.client, "applyLocalOps"), before = session.getSlide(chunkId)!;
+    await expect(session.applyAtomicEdits([{ kind: "ungroupObject", target: { chunkId, nodeId: parent } }, { kind: "ungroupObject", target: group }])).rejects.toThrow("Nested groups");
+    expect(applied).not.toHaveBeenCalled(); expect(session.getSlide(chunkId)).toBe(before);
   } finally { await session.dispose(); }
 });
 it("orders/deletes multiple selected objects and restores their exact order in one undo", async () => {
