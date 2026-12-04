@@ -1,3 +1,4 @@
+import { refreshWorkbookChartCaches } from "./chart-cache.js";
 import { readWorkbookProperties } from "../xlsx/properties.js";
 import { patchWorksheetFilter, patchWorkbookFilterNames } from "./filter-patch.js";
 import type { WorkbookV3FilterState } from "@doffi/core";
@@ -54,13 +55,13 @@ export async function importXlsxToChunkedPackage(bytes: Uint8Array, store: Workb
         root: XmlNode;
     }[] = [];
     const strings: string[] = [], stringPart = opc.related(native.part, "sharedStrings");
-    let units = 0, sharedReferences=0, declaredReferences:number|undefined;
+    let units = 0, sharedReferences = 0, declaredReferences: number | undefined;
     if (stringPart) {
         const raw = files.get(stringPart);
         if (!raw)
             throw new Error("Missing shared strings.");
         let root: XmlNode | undefined;
-        const stringRoot=await streamXml(raw, stringPart, { limits: limits.xml, budget, maxRetainedNodes: limits.native.maxRetainedNodes, maxTextCodeUnits: 32767 * 7, control, progress: (completed, total) => ({ phase: "metadata", completed, total }), open(node, parent) {
+        const stringRoot = await streamXml(raw, stringPart, { limits: limits.xml, budget, maxRetainedNodes: limits.native.maxRetainedNodes, maxTextCodeUnits: 32767 * 7, control, progress: (completed, total) => ({ phase: "metadata", completed, total }), open(node, parent) {
                 if (!parent)
                     root = node;
             }, complete(node, parent) {
@@ -74,8 +75,10 @@ export async function importXlsxToChunkedPackage(bytes: Uint8Array, store: Workb
                 }
                 return true;
             } });
-        if(value(stringRoot,"uniqueCount")!==undefined&&integer(stringRoot,"uniqueCount")!==strings.length)throw new DocumentError("InvalidDocument","Shared string unique count is inconsistent.");
-        if(value(stringRoot,"count")!==undefined)declaredReferences=integer(stringRoot,"count");
+        if (value(stringRoot, "uniqueCount") !== undefined && integer(stringRoot, "uniqueCount") !== strings.length)
+            throw new DocumentError("InvalidDocument", "Shared string unique count is inconsistent.");
+        if (value(stringRoot, "count") !== undefined)
+            declaredReferences = integer(stringRoot, "count");
     }
     const sheetPlans: WorkbookV3Sheet[] = native.sheets.map(s => ({ sheetId: s.sheetId, name: s.name, rowCount: 1048576, columnCount: 16384, tileIds: [], nativePart: s.part }));
     const shared: WorkbookV3SharedData = { sheets: sheetPlans, strings: [""], styles: styles.cellFormats.map((format, index) => ({ nativeStyleIndex: index, ...format }) as unknown as KernelValue), dateSystem: native.dateSystem, ...properties.locale ? { locale: properties.locale } : {}, definedNames: native.names as unknown as KernelValue, numberFormats: styles.numberFormats() as unknown as KernelValue };
@@ -101,7 +104,8 @@ export async function importXlsxToChunkedPackage(bytes: Uint8Array, store: Workb
             column: number;
         }, second: boolean): void => {
             const raw = child(node, "v", S), inline = child(node, "is", S), kind = value(node, "t") ?? "n", rawValue = text(raw), formula = second ? { expression: cellFormula(node, at, sharedFormulas, 1), needsSecondPass: false } : cellFormulaSinglePass(node, at, sharedFormulas, defined);
-            if(!second&&kind==="s")sharedReferences++;
+            if (!second && kind === "s")
+                sharedReferences++;
             if (child(node, "f", S) && !second)
                 calculationChain.formula(sheet.nativeId, at);
             if (formula.needsSecondPass) {
@@ -182,7 +186,8 @@ export async function importXlsxToChunkedPackage(bytes: Uint8Array, store: Workb
         const tileIds = [...engine.tiles.keys()].filter(id => id.startsWith(sheet.sheetId + ".t"));
         sheetPlans[index] = { sheetId: sheet.sheetId, name: sheet.name, rowCount: Math.max(maxRow + 1, 1), columnCount: Math.max(maxCol + 1, 1), tileIds, nativePart: sheet.part, filteredRowRanges, defaultRowHeight: metadata.defaultRowHeightPt / .75, metadata: metadata as unknown as KernelValue };
     }
-    if(declaredReferences!==undefined&&sharedReferences!==declaredReferences)throw new DocumentError("InvalidDocument","Shared string reference count is inconsistent.");
+    if (declaredReferences !== undefined && sharedReferences !== declaredReferences)
+        throw new DocumentError("InvalidDocument", "Shared string reference count is inconsistent.");
     calculationChain.finish();
     const notes = readClassicComments(opc, native.sheets, styles, limits.source.maxNodes, limits.source.maxFileBytes), boxes = readNoteBoxes(opc, sheetRecords.map(record => ({ sheetId: record.source.sheetId, root: record.root })), notes, styles, limits.source.maxNodes), threads = readThreadedComments(opc, native.part, native.sheets, limits.source.maxNodes), content = new WorkbookContent(limits.source), comments = mapWorkbookComments(threads, threads.threads, notes, boxes, content, options.documentId), drawings = new WorkbookDrawings(opc, styles, content);
     for (const record of sheetRecords)
@@ -223,6 +228,8 @@ export async function exportChunkedPackageToXlsx(store: WorkbookV3PackageStore, 
         readonly editedCells: number;
         readonly preservedNativeParts: number;
         readonly chartCachesRequireRecalculation: boolean;
+        readonly updatedChartReferences: number;
+        readonly updatedChartPoints: number;
     };
 }> {
     const session = createWorkbookKernelSession({ clientOptions: { inlineFallback: true }, actorId: "xlsx-chunk-export", store });
@@ -242,7 +249,15 @@ export async function exportChunkedPackageToXlsx(store: WorkbookV3PackageStore, 
         let editedCells = 0;
         for (const sheet of shared.sheets)
             await session.ensureChunksLoaded(sheet.tileIds);
-        const calculated = await session.readCalculatedCells(), filterStates = new Map<string, WorkbookV3FilterState>();
+        const priorCalculated = await session.readCalculatedCells(), filterStates = new Map<string, WorkbookV3FilterState>();
+        for (const sheet of shared.sheets) {
+            const state = await session.readFilterState(sheet.sheetId);
+            if (state)
+                filterStates.set(sheet.sheetId, state.state);
+        }
+        const limits = xlsxLimits(options), changed = priorCalculated.length > 0 || filterStates.size > 0 || [...session.store.tiles.values()].some(tile => tile.clocks.size > 0);
+        const chartUpdates = changed ? refreshWorkbookChartCaches(files, shared, session.store, filterStates, limits) : { references: 0, points: 0, calculatedCells: [] };
+        const calculated = [...priorCalculated, ...chartUpdates.calculatedCells];
         for (const sheet of shared.sheets) {
             await session.ensureChunksLoaded(sheet.tileIds);
             const edits = new Map<string, WorkbookV3Cell>();
@@ -270,26 +285,11 @@ export async function exportChunkedPackageToXlsx(store: WorkbookV3PackageStore, 
                 files.set(sheet.nativePart, encodeUtf8(xml));
             }
         }
-        const limits = xlsxLimits(options);
         const needsRecalculation = editedCells > 0 || filterStates.size > 0 || calculated.length > 0;
         patchWorkbookFilterNames(files, shared, filterStates, limits.xml, needsRecalculation);
-        return { bytes: await writeOpcZipAsync(files, { limits: limits.xml, maxZipBytes: limits.native.maxZipBytes }, async () => { }), report: { editedCells, preservedNativeParts: files.size, chartCachesRequireRecalculation: needsRecalculation && hasChartReferences((shared.nativeMetadata as {
-                    charts?: KernelValue;
-                } | undefined)?.charts ?? []) } };
+        return { bytes: await writeOpcZipAsync(files, { limits: limits.xml, maxZipBytes: limits.native.maxZipBytes }, async () => { }), report: { editedCells, preservedNativeParts: files.size, chartCachesRequireRecalculation: false, updatedChartReferences: chartUpdates.references, updatedChartPoints: chartUpdates.points } };
     }
     finally {
         await session.dispose();
     }
 }
-function hasChartReferences(value: KernelValue): boolean { const pending: KernelValue[] = [value]; while (pending.length) {
-    const item = pending.pop()!;
-    if (item && typeof item === "object") {
-        if (!Array.isArray(item)) {
-            const record = item as Record<string, KernelValue>;
-            if (typeof record.expression === "string" && ["text", "number"].includes(record.valueType as string) && record.kind !== "literal")
-                return true;
-        }
-        for (const child of Object.values(item))
-            pending.push(child);
-    }
-} return false; }

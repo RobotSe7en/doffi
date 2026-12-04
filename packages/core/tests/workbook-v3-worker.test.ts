@@ -39,3 +39,44 @@ it("runs actual tile edits, typed filter/sort and transferable viewport on a Wor
         await session.dispose();
     }
 });
+it("loads eighty Tiles through actual Worker storage RPC in deduplicated batches of sixteen", async () => {
+    const ids = Array.from({ length: 80 }, (_, i) => `s1.t${i}.0`), shared = { sheets: [{ sheetId: "s1", name: "Sheet1", rowCount: 80 * 256, columnCount: 1, tileIds: ids }], strings: [""], styles: [null], dateSystem: "1900" as const }, engine = new ColumnarWorkbookStore(shared), store = new InMemoryWorkbookChunkStore({ formatVersion: 2, documentId: "worker-eighty", kind: "workbook", outline: [], chunkIndex: Object.fromEntries(ids.map(id => [id, { snapshotPath: `chunks/${id}.snap.bin` }])), assetIndex: {}, versionVector: {} });
+    await store.writeStyles({ colors: {}, fonts: {}, styles: {}, numbering: {}, workbook: { format: "doffi-workbook-chunks", version: 1, data: shared } }, "");
+    for (let row = 0; row < 80; row++) {
+        engine.setCell("s1", row * 256, 0, { value: row });
+        await store.commitChunkSnapshot(ids[row]!, encodeWorkbookTile(engine.tiles.get(ids[row]!)!), 0);
+    }
+    const read = store.readChunk.bind(store);
+    let active = 0, peak = 0, reads = 0;
+    store.readChunk = async (id) => {
+        active++;
+        reads++;
+        peak = Math.max(peak, active);
+        try {
+            await new Promise(resolve => setTimeout(resolve, 1));
+            return await read(id);
+        }
+        finally {
+            active--;
+        }
+    };
+    const script = `const {parentPort}=require('node:worker_threads');import(${JSON.stringify(new URL("../dist/workbook-v3/worker.js", import.meta.url).href)}).then(({createWorkbookSessionWorkerServer})=>{const listeners=new Map();createWorkbookSessionWorkerServer({postMessage:(m,t)=>parentPort.postMessage(m,t),addEventListener:(_,fn)=>{const f=data=>fn({data});listeners.set(fn,f);parentPort.on('message',f);},removeEventListener:(_,fn)=>parentPort.off('message',listeners.get(fn))});});`, worker = new Worker(script, { eval: true }), listeners = new Map<Function, (data: unknown) => void>(), endpoint: KernelMessageEndpoint = { postMessage: (message, transfer) => worker.postMessage(message, transfer as ArrayBuffer[]), addEventListener(_, listener) { const fn = (data: unknown) => listener({ data }); listeners.set(listener, fn); worker.on("message", fn); }, removeEventListener(_, listener) {
+            const fn = listeners.get(listener);
+            if (fn)
+                worker.off("message", fn);
+        }, terminate() { void worker.terminate(); } };
+    const session = createWorkbookKernelSession({ actorId: "h", store, clientOptions: { createWorker: () => endpoint } });
+    try {
+        await session.open();
+        expect(reads).toBe(1);
+        await session.ensureChunksLoaded([...ids, ids[2]!, ids[79]!]);
+        expect(session.loadedChunkIds).toHaveLength(80);
+        expect(reads).toBe(80);
+        expect(peak).toBeGreaterThan(1);
+        expect(peak).toBeLessThanOrEqual(16);
+        expect((await session.getCell("s1", 79 * 256, 0)).value).toBe(79);
+    }
+    finally {
+        await session.dispose();
+    }
+});
