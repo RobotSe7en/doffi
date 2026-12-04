@@ -1,7 +1,8 @@
 import { DocumentError } from "@doffi/core";
-import type { WordKernelSession, WordMetadata } from "@doffi/core";
+import type { WordKernelSession } from "@doffi/core";
 import type { WordWebFont } from "../fonts.js";
 import { composeWordPageBorders } from "../word-page-borders.js";
+import { wordV3FieldsFromRecords } from "./field-records.js";
 import { wordV3NodePage, wordV3PageLabel } from "./page-projection.js";
 import { pageLabel } from "../page-label.js";
 import { instantiateWordDomData, instantiateWordNode, applyWordChunkAncestry } from "./chunk-dom.js";
@@ -11,7 +12,7 @@ import { wordPx } from "./layout-index.js";
 import type { WordLayoutIndex } from "./layout-index.js";
 import type { OffscreenMeasurePool, WordPageFragment } from "./measure-pool.js";
 
-export const WORD_V3_CSS = `:host{display:block;font-family:serif;font-size:12pt}*{box-sizing:border-box}.word-v3-stage{position:relative;margin:0 auto}.word-v3-page{position:absolute;overflow:hidden;background:white;box-shadow:0 1px 5px #0003}.word-v3-body{position:absolute;overflow:hidden}.word-v3-fragment{position:absolute;display:flow-root}.word-v3-fragment>*{margin-top:0!important;margin-bottom:0!important}.sdk-story-label{display:none}.sdk-auxiliary{display:block}.sdk-page-gap{visibility:hidden}.sdk-field-line{display:block}.sdk-page-story{position:absolute;overflow:hidden}.word-v3-fragment img{max-width:100%}.word-v3-page [data-word-break]{display:none}`;
+export const WORD_V3_CSS = `:host{display:block;font-family:serif;font-size:12pt}*{box-sizing:border-box}.word-v3-stage{position:relative;margin:0 auto}.word-v3-page{position:absolute;overflow:hidden;background:white;box-shadow:0 1px 5px #0003}.word-v3-body{position:absolute;overflow:hidden}.word-v3-fragment{position:absolute;display:flow-root}.word-v3-fragment>*{margin-top:0!important;margin-bottom:0!important}.sdk-story-label{display:none}.sdk-auxiliary{display:block}.sdk-page-gap{visibility:hidden}.sdk-field-display.sdk-field-lines{display:block;width:100%}.sdk-field-line{display:flex;align-items:baseline;box-sizing:border-box}.sdk-field-line-leader{flex:1;opacity:.75;overflow:hidden}.sdk-page-story{position:absolute;overflow:hidden}.word-v3-fragment img{max-width:100%}.word-v3-page [data-word-break]{display:none}`;
 interface Media { url: string; refs: number; release(): void; owned: boolean }
 /** URL ownership is per render surface; byte eviction remains the session's
  * AssetCacheManager LRU. Only attached page images acquire media references. */
@@ -105,7 +106,7 @@ export class WordPagePainter {
     }
     const chunks = new Set(band.chunkSlices.map(s => s.chunkId));
     for (const story of page.querySelectorAll<HTMLElement>("[data-word-story-chunks]")) for (const id of story.dataset.wordStoryChunks!.split(" ")) chunks.add(id);
-    const fields = [...metadata.word?.fields ?? [], ...[...chunks].flatMap(id => this.session.getChunk(id)?.records.filter(r => r.field === "fields").map(r => r.value as unknown as WordMetadata["fields"][number]) ?? [])];
+    const fields = wordV3FieldsFromRecords(metadata.word?.fields ?? [], [...chunks].flatMap(id => this.session.getChunk(id)?.records ?? []));
     for (const field of fields) {
       const kind = field.instruction.trim().split(/\s+/)[0]?.toUpperCase();
       if (kind !== "PAGE" && kind !== "NUMPAGES") continue;

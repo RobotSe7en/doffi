@@ -3,6 +3,7 @@ import { createWordChunkPlan, createWordDocument, openDocument } from "@doffi/co
 import type { WordChunkView, WordNodeView, WordStyles } from "@doffi/core";
 import { wordChunkNumberingStarts, wordTableRowSlice, validateWordChunkRecord } from "../src/word-v3/chunk-dom.js";
 import { loadWordFontProbe, releaseWordFontProbe } from "../src/word-font-probe.js";
+import { wordV3FieldsFromRecords } from "../src/word-v3/field-records.js";
 import { WordTaskScheduler } from "../src/word-v3/task-scheduler.js";
 const node = (nodeId: string, tagName = "p", attributes: Readonly<Record<string, string>> = {}, children: readonly WordNodeView[] = []): WordNodeView => ({ nodeId, tagName, kind: "paragraph", attributes: { "data-node-id": nodeId, ...attributes }, properties: {}, children });
 describe("chunk-local Word bridge", () => {
@@ -23,6 +24,11 @@ describe("chunk-local Word bridge", () => {
     const starts = wordChunkNumberingStarts(view, styles, descriptor);
     expect(starts.get("p0")!.n).toEqual([30]); expect(starts.get("p1")!.n).toEqual([31]); expect(starts.get("p2")!.n).toEqual([32]);
     expect(descriptor.numberingStart.n).toEqual([30]);
+  });
+  it("lets local field records override global controls and permanently retires nested caches", () => {
+    const toc = { nodeId: "toc", instruction: "TOC", resultState: "cached" as const, endNodeId: "old-end" }, nested = { nodeId: "page", instruction: "PAGEREF old", resultState: "cached" as const };
+    expect(wordV3FieldsFromRecords([toc, nested], [{ field: "fields", index: 0, value: { nodeId: "toc", instruction: "TOC", resultState: "cached" } }, { field: "fieldRemovals", index: 1, value: ["page"] }, { field: "fields", index: 2, value: nested }])).toEqual([{ nodeId: "toc", instruction: "TOC", resultState: "cached" }]);
+    expect(() => wordV3FieldsFromRecords([], [{ field: "fieldRemovals", index: 0, value: [false] }])).toThrow();
   });
   it("rejects untyped metadata before it reaches CSS-generating legacy composers", () => {
     expect(() => validateWordChunkRecord({ field: "controls", index: 0, value: { nodeId: "control", kind: "script" } })).toThrow();

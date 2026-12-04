@@ -14,3 +14,6 @@ export { WordV3Fields } from "./fields.js";
 export type { WordV3TocEntry } from "./fields.js";
 
 export { WordV3Review } from "./review.js";
+
+export { planWordV3TocRefresh } from "./toc-plan.js";
+export type { WordV3TocField, WordV3TocPlan, WordV3TocNodeChange } from "./toc-plan.js";

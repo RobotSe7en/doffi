@@ -8,7 +8,7 @@
 
 - `WordV3Annotations` 在同一虚拟画布上绘制单 Canvas 批注高亮，展示视口内标记，复用一个线程面板与输入缓冲，提供新建、精确定位、`replyTo` 线程回复、解决／重新打开；另有逐条及批量修订审阅面板；滚动仅更新位置和 Canvas，不重建线程 DOM。新建评论当前显式要求单段非空文字选择。
 - `WordV3Fields.refreshToc()` 用只读视图候选及独立布局索引预量 TOC，复用已完成块度量，按起始 inset 失效重测；在页码缓存收敛后只调用一次会话事务。没有临时二进制编码、SHA、快照落盘或第二个权威文档。Core 原子命令由主代理补入。
-- 打印和虚拟页共用物理页标签与 TOC 增量页码投影。候选当前覆盖 simple-field 的 embed/opaque 结果；复杂 begin/end 跨段原生 TOC 的候选替换尚未完成，不据此声明复杂目录已验收。
+- 打印和虚拟页共用物理页标签与 TOC 增量页码投影。首个提交的候选仅覆盖 simple-field；后续已统一到 Core plan/factory，复杂 begin/end 跨块与嵌套 PAGEREF 回归见文末续验。
 - `refresh()` 为内容分支记录已装饰状态，恢复空段光标前只执行一次 `decorate()`；结构装饰仍只随实际内容、模式与挂载结构变化刷新。
 - 修复原生 `tblHeader` 属性差异：v3 同时识别 `data-word-repeat-header`（原生导入）与原有 `data-word-tbl-header`，不修改 V1 导入器。
 
@@ -24,7 +24,7 @@
 
 ## 真实 Chromium 排版回归
 
-新增 `packages/render/tests/word-v3-complete-layout.test.ts` 保留硬断言，当前**失败**，不能据此宣称视口／打印全特性等价。实际 8 个物理页与每块高度一致（8=8），原生表头别名修复后所有表格页均存在重复表头；热路径 SHA=0。首次全面几何／story 检查发现：
+新增 `packages/render/tests/word-v3-complete-layout.test.ts` 保留硬断言，首轮**失败**，不能用首轮结果宣称视口／打印全特性等价；同一硬断言的后续修复结果保留在文末。实际 8 个物理页与每块高度一致（8=8），原生表头别名修复后所有表格页均存在重复表头；热路径 SHA=0。首次全面几何／story 检查发现：
 
 1. 同一首块含脚注与后续两个字体／标点／网格段落时，后两段没有进入最终物理片段，需修正测量／片段累计。
 2. `composeWordNotes` 追加的 endnotes 流被 `measure-pool` 的源 batch 过滤排除，尾注正文未进入输出；还需正确处理 docEnd/sectEnd 归属。
@@ -52,7 +52,7 @@ pnpm run test:built packages/render/tests/word-v3-complete-layout.test.ts --maxW
 
 ## 专项压力脚本
 
-`node scripts/phase2-4-word-acceptance.mjs` 默认仅 stdout 与 `.cache/v3-phase2-4/metrics.json`；只有 `DOFFI_UPDATE_ACCEPTANCE=1` 才更新本文末尾的独占测量段。脚本依次测 1,760 页／662 标题／220 修订／跨页表格合成来源与已授权真实 DOCX，明确断言冷开 <1,500ms、TOC <1,000ms、修订 <300ms、旧 2.3 模式／输入 <50ms、DOM <8,000 与热路径 SHA=0；原 2.3 真实鼠标拖拽、IME、协作与 dispose 断言一并复用。脚本未在独立线跑完整压力负载；最终指标由主代理合入后独占执行，不虚填测量值。
+`node scripts/phase2-4-word-acceptance.mjs` 默认仅 stdout 与 `.cache/v3-phase2-4/metrics.json`；只有 `DOFFI_UPDATE_ACCEPTANCE=1` 才更新本文末尾的独占测量段。脚本依次测 1,760 个显式分页正文段／662 标题／220 修订／图片／跨页表格及原生复杂 TOC 合成来源、未改动真实 DOCX 和明确标注的原件内存 TOC 变体，明确断言冷开 <1,500ms、TOC <1,000ms、修订 <300ms、旧 2.3 模式／输入 <50ms、DOM <8,000 与热路径 SHA=0；原 2.3 真实鼠标拖拽、IME、协作与 dispose 断言一并复用。脚本未在独立线跑完整压力负载；最终指标由主代理合入后独占执行，不虚填测量值。
 
 ## V1 Word 物理切净只读清单
 
@@ -144,8 +144,39 @@ pnpm run test:built packages/render/tests/word-v3-complete-layout.test.ts --maxW
 
 尚无主代理最终串行测量样本。
 
+<!-- /phase2-4-measurements -->
+
 ## 主代理完整布局续修
 
 保留上文最初失败及其定位记录。主代理随后修复：表格挂载签名纳入最终逻辑高度，防止部分测量产生的旧占位高度留在视口；将 endnote 派生流路由到 docEnd／sectEnd 的末块并纳入同一分页和片段输出，来源失效同步清理路由；分页单位切换按浏览器 1/64px 坐标粒度校准近边界前缀，避免约 0.003px 舍入使完整后续段落被裁进页间空隙。
 
 同一 `word-v3-complete-layout.test.ts` 重新运行已退出 0（1 文件／1 项）：逐页文字／UTF-16／片段几何一致、两段四字体混排完整出现、网格与上下文间距、重复表头、四类 story 与 docEnd 尾注末页、同画布查看／编辑及热路径 SHA=0 全部保留硬断言。复杂 begin/end TOC、额外多节尾注回归与最终串行压力仍待续验，本条不替代它们。
+
+## Track 1 复杂字段与多节尾注续验
+
+本续交仍只修改 Track 1 归属路径。共享 Core 的 `planWordTocRefresh` / `createWordTocResult` / `refreshTocField` / `replyTo` 由主代理实现；独立 worktree 使用显式 `DOFFI_WORD_V3_STAGED_CORE=/Users/danny/work/llm/doffi/.cache/v3-wave-b/staged-core` 只读镜像验证真实事务，不修改受控 Core 文件。最终主分支合入后必须撤去该环境变量，按同一显式测试清单重跑；本段不把镜像验证伪称最终整合源验收。
+
+### 复杂 TOC 候选和原子事务
+
+编辑器已收敛调用 Core 的同一纯 plan/factory，没有保留第二套 TOC 变换算法。原生 begin/end 横跨多 chunk，嵌套 PAGEREF 和旧 cache-only 段落由同一事务退休；开始 embed 的永久 ItemId 与两端同段正文身份保留。候选按 `\o` 的标题级别范围取当前 outline，离屏页码收敛后一次提交；测量期间的并发改写明确报 RevisionConflict。提交后的源投影经逐块一致性校验，才把候选测量装入实际画布，避免残留已删除目录段的旧高度。
+
+持久结果使用合法内联 span 行；布局 flex/opacity 等视图属性仅在 `WORD_V3_CSS` 中提供，不扩充冻结 V1 CSS 白名单。全局 fields 按 nodeId 被局部 LWW 记录覆盖，`fieldRemovals` 永久屏蔽旧嵌套定义。Core 负责原生边界的临时 cache 节点身份和行分隔；CRDT/source ItemId 不因导出而新增或重分配。
+
+### 导入批注线程
+
+批注面板按需加载选中线程的正文／原始 reply body chunk，显示富回复的完整段落文本，也显示已有 instruction 回复；没有只展示本轮新建的 replyTo 子批注。线程载入与关闭使用代数隔离，跨虚拟页卸载不依赖 DOM 保存锚点。原生回复／新回复的体与父批注元数据由 Core 原生装配层保留。
+
+### 新增定向测试
+
+- `packages/editor/tests/word-v3-toc-candidate.test.ts`：2 项通过（显式 Core 源镜像 alias）；662 行只读候选与原生跨块 begin/end + 6 个嵌套 PAGEREF，验证缓存段退休、首尾正文和永久 ItemId、原 views 零改动。
+- `packages/editor/tests/word-v3-complete-interaction.test.ts`：2 项真实 Chromium 通过（显式只读镜像）。42 项复杂目录只提交一次；候选页码与实际页码一致、Undo 完整原树／Redo、原生重开保留 1 个 TOC 和至少 41 个缓存行分隔。导入富批注回复初始冷读、新回复、30 页虚拟卸载、永久 emoji 范围在 前插 1000 个字符／删除 900 个字符后精确为 `[102,104)`、解决及原生重开保留两条回复。
+- `packages/render/tests/word-v3-endnote-sections.test.ts`：4 项真实 Chromium 通过；18 页三节覆盖 docEnd、sectEnd、单节 noEndnote 和全部 noEndnote。先冷跳末节 C 时中节 B 仍冷，收敛后仍按源 A/B/C 顺序；所有 note 的 section 归属以及完整 preview/print 文本一致。临时候选复用测量时同时恢复 endnote 路由信息，普通无尾注块不做额外全树索引。
+- `packages/render/tests/word-v3-chunk-dom.test.ts`、`packages/editor/tests/word-v3-selection.test.ts`、`packages/office/tests/docx-v3-complete-roundtrip.test.ts`：3 文件／16 项通过；包含本次局部覆盖／retired field 规则、220 修订 + 图片原生往返。最初失败的完整布局测试及后续主代理修复记录继续保留。
+
+浏览器原始日志在独立 worktree `.cache/word-complete-interaction.log` 与 `.cache/word-endnote-sections.log`；模型／工程日志为 `.cache/word-complete-final-model.log`、`.cache/word-final-build.log`、`.cache/word-final-tools.log`。本次包构建、边界、静态兼容、工具类型与 `git diff --check` 均通过。真实 digest 实现先用一个授权边界资源校准恰好 1 次，再清零覆盖热路径；不能把未注入探针的固定零当作成功。
+
+### 真实来源与压力脚本事实
+
+授权原始 `stress-600p.docx` 实际为 661 条 outline、2 个 PAGE 类字段，没有原生 TOC。脚本明确分开记录：带 662 标题／220 修订／图片／复杂 begin/end TOC 的合成来源、未改原件、以及在授权内存副本插入原生 TOC 与普通前言的变体。没有改写原文件，也没有伪造原件第 662 个标题。普通前言使复用的通用编辑／IME 压测从正文开始；复杂 TOC 刷新仍有独立完整硬断言。合成源的实际物理页数仍须落在 1500～2000，不能用 1760 个显式分页段落代替实测页数。
+
+压力脚本默认只输出 stdout 和 `.cache/`；显式更新文档时只替换一对独占起止标记之间的内容，保留此处全部历史记录。完整压力基准、Node-vs-Browser 最终 PDF 页数／边界对照及主整合源门禁仍由主代理严格串行执行，本子线没有抢跑或虚填最终测量指标。

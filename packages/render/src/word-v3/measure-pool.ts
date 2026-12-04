@@ -106,7 +106,7 @@ export class OffscreenMeasurePool {
   private readonly dependents = new Map<string, Set<string>>();
   private readonly results = new Map<string, WordMeasuredChunk>();
   private readonly progress = new Map<string, Progress>();
-  private readonly endnoteReferences = new Map<string, { reference: NonNullable<WordMetadata["noteReferences"]>[number]; chunkId: string; sectionIndex: number }>();
+  private readonly endnoteReferences = new Map<string, { reference: NonNullable<WordMetadata["noteReferences"]>[number]; chunkId: string; sectionIndex: number; order: number }>();
   private readonly measuredSources = new Map<string, MeasuredSource>();
   private readonly sweepLeases = new Map<string, number>();
   private active: Job | undefined;
@@ -141,6 +141,7 @@ export class OffscreenMeasurePool {
    * request() still verifies its exact start inset before accepting a seed. */
   seedMeasuredChunk(result: WordMeasuredChunk): void {
     if (this.disposed || !this.index.chunkIds.includes(result.chunkId) || result.metrics.estimated) throw new DocumentError("InvalidOperation", "Only complete indexed measurements can seed a candidate.");
+    const view = this.session.getChunk(result.chunkId); if (view) this.indexEndnotes(view);
     this.results.set(result.chunkId, result);
   }
   request(chunkId: string, priority: WordMeasurePriority = "background"): Promise<WordMeasuredChunk> {
@@ -201,6 +202,22 @@ export class OffscreenMeasurePool {
       } else this.schedule();
     }
   }
+  private indexEndnotes(view: WordChunkView): void {
+    const shared = this.session.getStyles().word, noteIds = new Set(shared.metadata.word?.notes?.filter(note => note.kind === "endnote").map(note => note.noteId));
+    const sectionIndex = shared.chunks.find(chunk => chunk.chunkId === view.chunkId)?.sectionIndex; if (sectionIndex === undefined) return;
+    const references = view.records.filter(record => record.field === "noteReferences");
+    if (!references.some(record => { const reference = record.value as unknown as { nodeId: string; noteId: string }; return noteIds.has(reference.noteId) && !this.endnoteReferences.has(reference.nodeId); })) return;
+    const order = new Map<string, number>(); let sequence = 0;
+    const source = (value: import("@doffi/core").WordSourceNode): void => { if (value.kind !== "element") return; if (value.attributes["data-node-id"]) order.set(value.attributes["data-node-id"]!, sequence++); value.children.forEach(source); };
+    const visit = (node: WordNodeView): void => { for (const run of node.runs ?? []) { run.path.forEach(source); if (run.embed) source(run.embed.source); } node.children.forEach(visit); };
+    view.blocks.forEach(visit);
+    for (const record of references) {
+      validateWordChunkRecord(record); const reference = record.value as unknown as NonNullable<WordMetadata["noteReferences"]>[number];
+      if (!noteIds.has(reference.noteId) || this.endnoteReferences.has(reference.nodeId)) continue;
+      this.endnoteReferences.set(reference.nodeId, { reference, chunkId: view.chunkId, sectionIndex, order: order.get(reference.nodeId) ?? record.index });
+      const target = this.endnoteTarget(sectionIndex); if (target && target !== view.chunkId && this.results.has(target)) this.invalidate([target]);
+    }
+  }
   private endnoteTarget(sectionIndex: number): string | undefined {
     const shared = this.session.getStyles().word, sections = shared.metadata.sections;
     let target = shared.metadata.word?.endnoteOptions?.position === "sectEnd" ? sectionIndex : sections.length - 1;
@@ -253,20 +270,7 @@ export class OffscreenMeasurePool {
       const properties = { ...node.properties }; delete properties.continuationNext; delete properties.continuationOf;
       node = { ...node, text: parts.map(p => p.text ?? "").join(""), runs, properties: { ...properties, "v3:continuations": projections } };
     }
-    const sharedWord = this.session.getStyles().word;
-    const endnoteIds = new Set(sharedWord.metadata.word?.notes?.filter(note => note.kind === "endnote").map(note => note.noteId));
-    for (const record of view.records) if (record.field === "noteReferences") {
-      validateWordChunkRecord(record);
-      const reference = record.value as unknown as NonNullable<WordMetadata["noteReferences"]>[number];
-      if (endnoteIds.has(reference.noteId) && !this.endnoteReferences.has(reference.nodeId)) {
-        const owner = sharedWord.chunks.find(chunk => chunk.chunkId === job.id)?.sectionIndex;
-        if (owner !== undefined) {
-          this.endnoteReferences.set(reference.nodeId, { reference, chunkId: job.id, sectionIndex: owner });
-          const target = this.endnoteTarget(owner);
-          if (target && target !== job.id && this.results.has(target)) this.invalidate([target]);
-        }
-      }
-    }
+    this.indexEndnotes(view);
     const descriptor = this.index.descriptor(job.id), setup = this.index.setupForChunk(job.id), pitch = this.index.pitchForChunk(job.id);
     const area = wordPx(setup.height - setup.margins.top - setup.margins.bottom), width = wordPx(setup.width - setup.margins.left - setup.margins.right);
     // Layout coordinates are quantized to 1/64 CSS px. A painted bottom
@@ -314,7 +318,7 @@ export class OffscreenMeasurePool {
     const next = !rows ? progress.nodes[progress.cursor + batch.length] : undefined;
     const lookahead = (): WordNodeView | undefined => next?.tagName === "table" ? wordTableRowSlice(next, 0, 1, false) : next;
     const finalUnit = progress.cursor + batch.length >= progress.nodes.length && (!rows || rowEnd >= rows);
-    const finalEndnotes = finalUnit ? [...this.endnoteReferences.values()].filter(value => this.endnoteTarget(value.sectionIndex) === job.id).map(value => value.reference) : [];
+    const finalEndnotes = finalUnit ? [...this.endnoteReferences.values()].filter(value => this.endnoteTarget(value.sectionIndex) === job.id).sort((a, b) => this.index.chunkIds.indexOf(a.chunkId) - this.index.chunkIds.indexOf(b.chunkId) || a.order - b.order).map(value => value.reference) : [];
     const references = view.records.filter(r => r.field === "noteReferences").map(r => r.value as unknown as NonNullable<WordMetadata["noteReferences"]>[number]).filter(r => ids.has(r.nodeId));
     const noteIds = new Set([...references, ...finalEndnotes].map(r => r.noteId)), storyIds = new Set((styles.word.metadata.word?.notes ?? []).filter(n => noteIds.has(n.noteId) || (references.length || finalEndnotes.length) && n.type && n.type !== "normal").map(n => n.storyId));
     const storyDescriptors = styles.word.chunks.filter(d => d.sectionIndex === undefined && d.storyIds.some(id => storyIds.has(id)));

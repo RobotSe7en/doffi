@@ -1,5 +1,5 @@
 import { DocumentError } from "@doffi/core";
-import type { WordAnnotationView, WordKernelSession } from "@doffi/core";
+import type { WordAnnotationView, WordKernelSession, WordNodeView, WordSourceNode } from "@doffi/core";
 import type { VirtualizedWordCanvas } from "@doffi/render";
 import { wordV3DomBoundary } from "./selection.js";
 import type { WordV3Selection } from "./selection.js";
@@ -26,6 +26,8 @@ export class WordV3Annotations {
   private creating = false;
   private signature = "";
   private disposed = false;
+  private generation = 0;
+  private readonly bodyChunks = new Map<string, string>();
   constructor(readonly session: WordKernelSession, readonly canvas: VirtualizedWordCanvas, readonly selection: WordV3Selection,
     private readonly run: <T>(work: () => Promise<T>) => Promise<T>, private readonly editable: () => boolean, private readonly error: (error: unknown) => void) {
     const document = canvas.element.ownerDocument;
@@ -73,28 +75,47 @@ export class WordV3Annotations {
       return (this.session as ThreadSession).addAnnotation(annotation.anchor, body, { replyTo: annotationId });
     });
   }
-  openComposer(): void { if (!this.editable() || this.disposed) return; this.selected = undefined; this.creating = true; this.signature = ""; this.composer.value = ""; this.thread.hidden = false; this.renderThread(); this.paint(); this.composer.focus(); }
+  openComposer(): void { if (!this.editable() || this.disposed) return; this.generation++; this.selected = undefined; this.creating = true; this.signature = ""; this.composer.value = ""; this.thread.hidden = false; this.renderThread(); this.paint(); this.composer.focus(); }
   async open(annotationId: string): Promise<void> {
     const all = this.annotations(), annotation = all.find(value => value.annotationId === annotationId);
     if (!annotation) throw new DocumentError("InvalidOperation", "The comment is unavailable.");
+    const generation = ++this.generation;
     this.selected = this.root(annotation, all); this.creating = false; this.signature = ""; this.composer.value = ""; this.thread.hidden = false;
+    const thread = all.filter(value => this.root(value, all) === this.selected), bodyIds = thread.flatMap(value => [value.original && "bodyNodeId" in value.original ? value.original.bodyNodeId : undefined, ...(value.original?.replies ?? []).map(reply => "bodyNodeId" in reply ? reply.bodyNodeId : undefined)]).filter((id): id is string => !!id);
+    const shared = this.session.getStyles().word, chunks = new Set<string>();
+    for (const id of bodyIds) {
+      const story = shared.metadata.word?.stories.find(value => value.rootNodeId === id), chunkId = shared.nodeChunks[id] ?? (story ? shared.chunks.find(value => value.storyIds.includes(story.storyId))?.chunkId : undefined);
+      if (!chunkId) throw new DocumentError("InvalidDocument", "The stored comment body is not indexed.");
+      this.bodyChunks.set(id, chunkId); chunks.add(chunkId);
+    }
+    await this.session.ensureChunksLoaded([...chunks]);
+    if (this.disposed || generation !== this.generation) return;
     const range = annotation.range ?? annotation.ranges?.[0], nodeId = range?.nodeId ?? (annotation.anchor.kind === "node-item" ? annotation.anchor.nodeId : undefined);
     if (nodeId) await this.canvas.jumpToNode(nodeId, annotation.chunkId);
     this.renderThread(); this.paint();
   }
-  close(): void { this.thread.hidden = true; this.selected = undefined; this.creating = false; this.composer.value = ""; }
+  close(): void { this.generation++; this.thread.hidden = true; this.selected = undefined; this.creating = false; this.composer.value = ""; }
   private async submitBody(): Promise<void> {
     if (!this.composer.value.trim()) return;
     const body = this.composer.value, id = this.creating ? await this.create(body) : this.selected ? await this.reply(this.selected, body) : undefined;
     if (id) { this.composer.value = ""; this.creating = false; this.selected ??= id; this.signature = ""; this.renderStructure(); }
   }
+  private bodyText(bodyNodeId: string | undefined): string {
+    if (!bodyNodeId) return "";
+    const chunkId = this.bodyChunks.get(bodyNodeId), node = chunkId ? this.session.getChunk(chunkId)?.nodes.get(bodyNodeId) : undefined;
+    const sourceText = (source: WordSourceNode): string => source.kind === "text" ? source.text : source.kind === "chunks" ? "" : source.tagName === "img" ? "[图片]" : source.tagName === "br" ? "\n" : source.children.map(sourceText).join("");
+    const text = (value: WordNodeView): string => value.runs ? value.runs.map(run => run.embed ? sourceText(run.embed.source) : run.text).join("") : value.text ?? value.children.map(text).filter(Boolean).join("\n");
+    return node ? text(node) : "";
+  }
   private renderThread(): void {
     const all = this.annotations(), selected = this.current(), values = this.selected ? all.filter(annotation => this.root(annotation, all) === this.selected) : [];
-    const signature = JSON.stringify([this.creating, values.map(annotation => [annotation.annotationId, annotation.body, annotation.status])]);
+    const messages = values.flatMap(annotation => [{ id: annotation.annotationId, reply: !!annotation.replyTo, body: annotation.body || (annotation.original && "instruction" in annotation.original ? annotation.original.instruction : this.bodyText(annotation.original && "bodyNodeId" in annotation.original ? annotation.original.bodyNodeId : undefined)), status: annotation.status },
+      ...(annotation.original?.replies ?? []).map(reply => ({ id: reply.replyId, reply: true, body: "instruction" in reply ? reply.instruction : this.bodyText(reply.bodyNodeId), status: reply.status ?? "open" }))]);
+    const signature = JSON.stringify([this.creating, messages]);
     if (signature !== this.signature) {
       this.signature = signature; this.messages.replaceChildren();
       if (this.creating) this.messages.textContent = "在所选文字上新建批注";
-      for (const annotation of values) { const message = this.element.ownerDocument.createElement("p"); message.dataset.wordV3AnnotationMessage = annotation.annotationId; message.textContent = (annotation.replyTo ? "回复：" : "") + annotation.body; this.messages.append(message); }
+      for (const value of messages) { const message = this.element.ownerDocument.createElement("p"); message.dataset.wordV3AnnotationMessage = value.id; message.textContent = (value.reply ? "回复：" : "") + value.body; this.messages.append(message); }
     }
     this.composer.hidden = !this.editable(); this.submit.hidden = !this.editable(); this.resolve.hidden = !this.editable() || !selected;
     this.resolve.textContent = selected?.status === "resolved" ? "重新打开" : "解决";
@@ -139,5 +160,5 @@ export class WordV3Annotations {
     }
     this.toolbar.style.top = element.scrollTop + 12 + "px"; this.thread.style.top = element.scrollTop + 46 + "px";
   }
-  dispose(): void { this.disposed = true; this.markerEntries.splice(0); this.highlights.width = 0; this.highlights.height = 0; this.element.replaceChildren(); this.element.remove(); }
+  dispose(): void { this.disposed = true; this.generation++; this.bodyChunks.clear(); this.markerEntries.splice(0); this.highlights.width = 0; this.highlights.height = 0; this.element.replaceChildren(); this.element.remove(); }
 }
