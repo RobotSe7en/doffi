@@ -39,6 +39,13 @@ export interface WordKernelSessionOptions extends KernelActorOptions {
   readonly collaborationMode?: "suggestion_overlay" | "direct_commit";
   readonly agentRunId?: string;
 }
+/** Coordinates are evaluated against the same pre-edit source. */
+export interface WordTextRangeEdit {
+  readonly target: WordNodeTarget;
+  readonly from: number;
+  readonly to: number;
+  readonly text?: string;
+}
 export interface WordFormat {
   readonly bold?: boolean | null;
   readonly italic?: boolean | null;
@@ -179,6 +186,7 @@ export class WordKernelSession {
   private readonly redoStack: History[] = [];
   private readonly unsubs: (() => void)[] = [];
   private readonly peers = new Map<string, ActorPresence>();
+  private readonly changeListeners = new Set<(changedChunkIds: readonly string[]) => void>();
   private readonly syncHistory = new WordSyncHistory();
   private readonly chunkHeadings = new Map<string, WordChunkView["headings"]>();
   private readonly agentRunChunks = new Map<string, Set<string>>();
@@ -267,6 +275,11 @@ export class WordKernelSession {
   }
   getChunk(chunkId: string): WordChunkView | undefined {
     return this.loaded.get(chunkId)?.view;
+  }
+  /** Observe committed local/remote changes without polling cold or loaded chunks. */
+  subscribe(listener: (changedChunkIds: readonly string[]) => void): () => void {
+    this.ready(); this.changeListeners.add(listener);
+    return () => { this.changeListeners.delete(listener); };
   }
   private ready(): void {
     if (!this.opened || this.disposed)
@@ -393,6 +406,10 @@ export class WordKernelSession {
     this.observe(result.operations);
     await this.persist(result.operations);
     await this.refresh(result.changedChunkIds);
+    if (result.changedChunkIds.length) {
+      const ids = Object.freeze([...result.changedChunkIds]);
+      for (const listener of this.changeListeners) listener(ids);
+    }
     if (broadcast && this.connected && result.operations.length)
       this.options.transport?.sendSyncFrame(encodeSyncFrame({ kind: "opBatch", operations: result.operations }));
   }
@@ -525,6 +542,35 @@ export class WordKernelSession {
         tx.delete(part.chunkId, this.loadedChunk(part.chunkId).index.spans(part.node.from! + part.from, part.node.from! + part.to));
       if (text)
         tx.insert(start.chunkId, start.node.from! + start.from, text);
+    }, options);
+  }
+  /** Validate every range before applying one operation batch and one undo step.
+   * Multiple ranges in one logical paragraph must not overlap. */
+  replaceTextRanges(ranges: readonly WordTextRangeEdit[], options: KernelOpOptions & { readonly joinParagraphs?: boolean } = {}): Promise<void> {
+    return this.edit(async tx => {
+      const prepared = [];
+      const seen = new Map<string, { from: number; to: number }[]>();
+      for (const range of ranges) {
+        const text = range.text ?? "";
+        if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ud800-\udfff\ufffc]/u.test(text))
+          fail("Use Word object and paragraph commands for control characters.");
+        const parts = await this.textParts(range.target, range.from, range.to);
+        const start = (await this.textParts(range.target, range.from))[0]!;
+        for (const part of parts.length ? parts : [start]) {
+          const key = JSON.stringify([part.chunkId, part.node.nodeId]), prior = seen.get(key) ?? [];
+          if (prior.some(other => part.from < other.to && part.to > other.from || part.from === other.from))
+            fail("Batch text ranges must not overlap.");
+          prior.push({ from: part.from, to: part.to }); seen.set(key, prior);
+        }
+        prepared.push({ parts, start, text });
+      }
+      if (options.joinParagraphs && ranges.length > 1)
+        await this.joinParagraphs(tx, ranges.map(range => range.target));
+      for (const { parts, start, text } of prepared) {
+        for (const part of parts)
+          tx.delete(part.chunkId, this.loadedChunk(part.chunkId).index.spans(part.node.from! + part.from, part.node.from! + part.to));
+        if (text) tx.insert(start.chunkId, start.node.from! + start.from, text);
+      }
     }, options);
   }
   private paragraphDefaults(chunkId: string, node: WordNodeView): Readonly<Record<string, KernelValue>> {
@@ -666,42 +712,52 @@ export class WordKernelSession {
       return nodeId;
     });
   }
-  mergeParagraphs(left: WordNodeTarget, right: WordNodeTarget): Promise<void> {
-    return this.edit(async (tx) => {
-      const leftParts = await this.fragments(left), rightParts = await this.fragments(right), a = leftParts[leftParts.length - 1]!, b = rightParts[0]!;
-      this.textRange(a.node, 0);
-      this.textRange(b.node, 0);
-      if (leftParts.some(p => rightParts.some(q => p.node.nodeId === q.node.nodeId)))
-        fail("A paragraph cannot merge with itself.");
+  /** Merge an ordered adjacent paragraph chain using permanent item streams. */
+  private async joinParagraphs(tx: WordTransaction, targets: readonly WordNodeTarget[]): Promise<void> {
+    const parts = [];
+    const ids = new Set<string>();
+    for (const target of targets) for (const part of await this.fragments(target)) {
+      const key = JSON.stringify([part.chunkId, part.node.nodeId]);
+      if (ids.has(key)) fail("A paragraph cannot merge with itself.");
+      ids.add(key); this.textRange(part.node, 0); parts.push(part);
+    }
+    for (let i = 1; i < parts.length; i++) {
+      const a = parts[i - 1]!, b = parts[i]!;
       if (a.chunkId === b.chunkId) {
-        const index = this.loadedChunk(a.chunkId).index, an = this.loadedChunk(a.chunkId).projection.nodes.find(n => n.nodeId === a.node.nodeId)!, bn = this.loadedChunk(b.chunkId).projection.nodes.find(n => n.nodeId === b.node.nodeId)!;
-        if (an.parentId !== bn.parentId || index.locate(a.node.textRange!.end)!.offset + 1 !== index.locate(b.node.textRange!.start)!.offset)
+        const loaded = this.loadedChunk(a.chunkId), an = loaded.projection.nodes.find(n => n.nodeId === a.node.nodeId)!, bn = loaded.projection.nodes.find(n => n.nodeId === b.node.nodeId)!;
+        if (an.parentId !== bn.parentId || loaded.index.locate(a.node.textRange!.end)!.offset + 1 !== loaded.index.locate(b.node.textRange!.start)!.offset)
           fail("Only adjacent paragraphs can merge.");
-        tx.delete(a.chunkId, [{ start: a.node.textRange!.end, length: 1 }, { start: b.node.textRange!.start, length: 1 }]);
-        tx.set(a.chunkId, a.node.nodeId, "textRange", { start: a.node.textRange!.start, end: b.node.textRange!.end });
-        tx.set(a.chunkId, a.node.nodeId, "origins", [...(a.node.properties.origins as unknown as WordInlineOrigin[] ?? []), ...(b.node.properties.origins as unknown as WordInlineOrigin[] ?? [])]);
-        tx.set(a.chunkId, a.node.nodeId, "embeds", [...(a.node.properties.embeds as unknown as WordEmbed[] ?? []), ...(b.node.properties.embeds as unknown as WordEmbed[] ?? [])]);
-        tx.deleted(b.chunkId, b.node.nodeId);
-        if (b.node.properties.continuationNext) {
-          const next = b.node.properties.continuationNext as unknown as {
-            chunkId: string;
-            nodeId: string;
-          };
-          await this.ensure(next.chunkId);
-          tx.set(a.chunkId, a.node.nodeId, "continuationNext", next);
-          tx.set(next.chunkId, next.nodeId, "continuationOf", { chunkId: a.chunkId, nodeId: a.node.nodeId });
-        }
-      }
-      else {
+      } else {
         const chunks = this.styles.word.chunks, ai = chunks.findIndex(d => d.chunkId === a.chunkId), bi = chunks.findIndex(d => d.chunkId === b.chunkId);
         if (bi !== ai + 1 || chunks[ai]!.sectionIndex === undefined || chunks[ai]!.sectionIndex !== chunks[bi]!.sectionIndex || this.loadedChunk(a.chunkId).view.blocks[this.loadedChunk(a.chunkId).view.blocks.length - 1]?.nodeId !== a.node.nodeId || this.loadedChunk(b.chunkId).view.blocks[0]?.nodeId !== b.node.nodeId)
           fail("Cross-chunk merge requires adjacent body paragraphs in one section.");
-        // Retain both item streams. A forward-only logical join preserves late
-        // remote edits and anchors without copying text or retargeting identities.
-        tx.set(a.chunkId, a.node.nodeId, "continuationNext", { chunkId: b.chunkId, nodeId: b.node.nodeId });
-        tx.set(b.chunkId, b.node.nodeId, "continuationOf", { chunkId: a.chunkId, nodeId: a.node.nodeId });
       }
-    });
+    }
+    const groups: typeof parts[] = [];
+    for (const part of parts) {
+      const last = groups[groups.length - 1];
+      if (last && last[0]!.chunkId === part.chunkId) last.push(part); else groups.push([part]);
+    }
+    for (let g = 0; g < groups.length; g++) {
+      const group = groups[g]!, first = group[0]!, last = group[group.length - 1]!;
+      if (group.length > 1) {
+        for (let i = 1; i < group.length; i++) {
+          tx.delete(first.chunkId, [{ start: group[i - 1]!.node.textRange!.end, length: 1 }, { start: group[i]!.node.textRange!.start, length: 1 }]);
+          tx.deleted(first.chunkId, group[i]!.node.nodeId);
+        }
+        tx.set(first.chunkId, first.node.nodeId, "textRange", { start: first.node.textRange!.start, end: last.node.textRange!.end });
+        tx.set(first.chunkId, first.node.nodeId, "origins", group.flatMap(part => part.node.properties.origins as unknown as WordInlineOrigin[] ?? []));
+        tx.set(first.chunkId, first.node.nodeId, "embeds", group.flatMap(part => part.node.properties.embeds as unknown as WordEmbed[] ?? []));
+      }
+      const next = groups[g + 1]?.[0];
+      if (next) {
+        tx.set(first.chunkId, first.node.nodeId, "continuationNext", { chunkId: next.chunkId, nodeId: next.node.nodeId });
+        tx.set(next.chunkId, next.node.nodeId, "continuationOf", { chunkId: first.chunkId, nodeId: first.node.nodeId });
+      } else tx.removeKey(first.chunkId, first.node.nodeId, "continuationNext");
+    }
+  }
+  mergeParagraphs(left: WordNodeTarget, right: WordNodeTarget): Promise<void> {
+    return this.edit(tx => this.joinParagraphs(tx, [left, right]));
   }
   setParagraphStyle(target: WordNodeTarget, styleId: string): Promise<void> {
     return this.edit(async (tx) => {
@@ -1215,6 +1271,33 @@ export class WordKernelSession {
         tx.set(chunkId, `annotation:${annotationId}`, "annotation", { ...value, status: resolved ? "resolved" : "open" });
     });
   }
+  updateAnnotation(annotationId: string, changes: { readonly body?: string; readonly status?: WordAnnotation["status"] }): Promise<void> {
+    return this.edit(async tx => {
+      if (changes.body !== undefined && (typeof changes.body !== "string" || !changes.body.trim()))
+        fail("An annotation needs a body.");
+      if (changes.status !== undefined && !["open", "resolved", "closed", "needs_reanchor"].includes(changes.status))
+        fail("Invalid annotation status.");
+      const editedBodies = new Set<string>();
+      for (const { chunkId, value } of await this.annotationParts(annotationId)) {
+        if (changes.body !== undefined && value.original && "bodyNodeId" in value.original && value.original.bodyNodeId && !editedBodies.has(value.original.bodyNodeId)) {
+          const body = await this.target(value.original.bodyNodeId), paragraphs: WordNodeView[] = [], visit = (node: WordNodeView): void => {
+            if (node.text !== undefined) paragraphs.push(node); else for (const child of node.children) visit(child);
+          };
+          visit(body.node);
+          if (!paragraphs.length) fail("The stored annotation body has no editable paragraph.");
+          if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ud800-\udfff\ufffc]/u.test(changes.body))
+            fail("Annotation text contains unsupported control characters.");
+          for (const paragraph of paragraphs) {
+            this.textRange(paragraph, 0, paragraph.text!.length);
+            tx.delete(body.chunkId, this.loadedChunk(body.chunkId).index.spans(paragraph.from!, paragraph.to!));
+          }
+          tx.insert(body.chunkId, paragraphs[0]!.from!, changes.body);
+          editedBodies.add(value.original.bodyNodeId);
+        }
+        tx.set(chunkId, `annotation:${annotationId}`, "annotation", { ...value, ...(changes.body === undefined ? {} : { body: changes.body }), ...(changes.status === undefined ? {} : { status: changes.status }) });
+      }
+    });
+  }
   removeAnnotation(annotationId: string): Promise<void> {
     return this.edit(async (tx) => {
       for (const { chunkId } of await this.annotationParts(annotationId))
@@ -1528,6 +1611,7 @@ export class WordKernelSession {
     this.syncHistory.clear();
     this.chunkHeadings.clear();
     this.peers.clear();
+    this.changeListeners.clear();
     this.agentRunChunks.clear();
     this.branchChunks.clear();
     this.undoStack.length = 0;

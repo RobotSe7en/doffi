@@ -4,5 +4,5 @@ export { projectWordChunk, wordChunkHtml, wordNodeHtml, wordSourceHtml, WordText
 export { assembleWordPackage } from "./package-assembly.js";
 export { readWordStyles, setWordStyles } from "./storage.js";
 export { createWordKernelSession, WordKernelSession } from "./word-session.js";
-export type { WordKernelSessionOptions, WordNodeTarget, WordFormat, WordParagraphProperties } from "./word-session.js";
+export type { WordKernelSessionOptions, WordNodeTarget, WordFormat, WordParagraphProperties, WordTextRangeEdit } from "./word-session.js";
 export { wordChunkAssetReferences } from "./asset-references.js";

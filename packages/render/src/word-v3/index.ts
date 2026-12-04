@@ -6,3 +6,5 @@ export { VirtualizedWordCanvas, mountVirtualizedWordCanvas } from "./virtualized
 export type { WordCanvasPin, MountedPageWindow, VirtualizedWordCanvasOptions } from "./virtualized-canvas.js";
 export { renderWordV3Print } from "./print-v3.js";
 export type { WordV3PrintOptions, WordV3PrintDocument } from "./print-v3.js";
+
+export { instantiateWordNode } from "./chunk-dom.js";
