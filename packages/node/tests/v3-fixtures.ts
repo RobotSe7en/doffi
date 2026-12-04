@@ -4,6 +4,19 @@ import type { ChunkPackageStore, OpEnvelope } from "@doffi/core";
 import { emptyChunkPackage } from "../src/v3/package-io.js";
 import { importOfficeToChunkedPackage } from "../src/v3/codec.js";
 export async function nativeStore(kind: "docx" | "xlsx" | "pptx", fixture?: string): Promise<ChunkPackageStore> { const file = fixture ?? ({ docx: "docx/08-comments-revisions.docx", xlsx: "xlsx/06-rules-validation.xlsx", pptx: "pptx/01-rich-text.pptx" } as const)[kind], store = emptyChunkPackage(kind === "docx" ? "document" : kind === "xlsx" ? "workbook" : "presentation", "node-" + kind); await importOfficeToChunkedPackage(new Uint8Array(await readFile(new URL("../../../examples/" + file, import.meta.url))), store, { documentId: "node-" + kind }); return store; }
+/** Native source rules are deliberately injected into a valid independent ZIP;
+ * the ordinary Office v3 importer, not a test-side second model, admits them. */
+export async function nativeVisualStore(): Promise<ChunkPackageStore> {
+    const { readDocumentZip } = await import("@doffi/office"), { writeOpcZip } = await import("../../office/src/document-zip.js");
+    const files = new Map(readDocumentZip(new Uint8Array(await readFile(new URL("../../../examples/xlsx/01-values-text.xlsx", import.meta.url))))), path = "xl/worksheets/sheet1.xml";
+    const source = new TextDecoder().decode(files.get(path)!), values = [-10, 0, 10, 20];
+    const rows = values.map((value, index) => `<row r="${index + 1}"><c r="A${index + 1}"><v>${value}</v></c><c r="B${index + 1}"><v>${value}</v></c></row>`).join("");
+    const rules = '<conditionalFormatting sqref="A1:A4"><cfRule type="dataBar" priority="1"><dataBar showValue="0" minLength="10" maxLength="90"><cfvo type="min"/><cfvo type="max"/><color rgb="FF3366CC"/></dataBar></cfRule></conditionalFormatting><conditionalFormatting sqref="B1:B4"><cfRule type="iconSet" priority="2"><iconSet iconSet="3Arrows" percent="1"><cfvo type="percent" val="0"/><cfvo type="percent" val="33"/><cfvo type="percent" val="67"/></iconSet></cfRule></conditionalFormatting>';
+    files.set(path, new TextEncoder().encode(source.replace(/<sheetData>[\s\S]*?<\/sheetData>/, `<sheetData>${rows}</sheetData>`).replace("</worksheet>", rules + "</worksheet>")));
+    const store = emptyChunkPackage("workbook", "node-native-visual");
+    await importOfficeToChunkedPackage(writeOpcZip(files), store, { documentId: "node-native-visual" });
+    return store;
+}
 export async function appendOps(store: ChunkPackageStore, ops: readonly OpEnvelope[]): Promise<void> {
     const groups = new Map<string, OpEnvelope[]>();
     for (const op of ops) {
@@ -22,7 +35,7 @@ export async function pngColorCount(bytes: Uint8Array, target: readonly [
     number,
     number,
     number
-]): Promise<number> {
+], tolerance = 0): Promise<number> {
     const { inflateSync } = await import("node:zlib"), data = Buffer.from(bytes), width = data.readUInt32BE(16), height = data.readUInt32BE(20), channels = data[25] === 6 ? 4 : data[25] === 2 ? 3 : 0;
     if (data[24] !== 8 || !channels || data[28] !== 0)
         throw new Error("Unexpected PNG screenshot format");
@@ -43,7 +56,7 @@ export async function pngColorCount(bytes: Uint8Array, target: readonly [
             row[x] = (raw[offset++]! + delta) & 255;
         }
         for (let x = 0; x < rowLength; x += channels)
-            if (row[x] === target[0] && row[x + 1] === target[1] && row[x + 2] === target[2])
+            if (Math.abs(row[x]! - target[0]) <= tolerance && Math.abs(row[x + 1]! - target[1]) <= tolerance && Math.abs(row[x + 2]! - target[2]) <= tolerance)
                 count++;
         previous = row;
     }
