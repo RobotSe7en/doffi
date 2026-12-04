@@ -43,6 +43,11 @@ export type PresentationAtomicEdit =
     | { readonly kind: "ungroupObject"; readonly target: PresentationNodeTarget }
     | { readonly kind: "replaceText"; readonly target: PresentationNodeTarget; readonly from: number; readonly to: number; readonly text: string }
     | { readonly kind: "formatText"; readonly target: PresentationNodeTarget; readonly from: number; readonly to: number; readonly format: PresentationTextFormat };
+export interface PresentationAtomicEditOptions extends KernelOpOptions {
+    /** Optional local identity guard for ItemId-to-offset projections. The
+     * check runs inside the same session queue as the eventual commit. */
+    readonly expectedProjections?: readonly ChunkProjectionSnapshot[];
+}
 export interface PresentationTextFormat {
     readonly bold?: boolean | null;
     readonly italic?: boolean | null;
@@ -291,9 +296,16 @@ export class PresentationKernelSession {
     private id(prefix: string): string { return `${prefix}-${this.options.actorId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 64)}-${this.sequence + 1}-${++this.serial}`; }
     /** Validate/build every command before the single Worker commit and undo
      * entry. No partially applied geometry, text or deletion is observable. */
-    applyAtomicEdits(commands: readonly PresentationAtomicEdit[], options: KernelOpOptions = {}): Promise<void> {
+    applyAtomicEdits(commands: readonly PresentationAtomicEdit[], options: PresentationAtomicEditOptions = {}): Promise<void> {
         return this.edit(async tx => {
             if (!Array.isArray(commands) || commands.length > 10000) fail("Presentation command budget exceeded.");
+            if (options.expectedProjections) {
+                if (!Array.isArray(options.expectedProjections) || options.expectedProjections.length > 10000) fail("Invalid presentation projection guards.");
+                for (const projection of options.expectedProjections) {
+                    if (!projection || typeof projection.chunkId !== "string") fail("Invalid presentation projection guard.");
+                    if (this.loaded.get(projection.chunkId)?.projection !== projection) throw new DocumentError("RevisionConflict", "Presentation projection changed before atomic commit.");
+                }
+            }
             const ungrouped = new Map<string, Set<string>>();
             for (const command of commands) {
                 if (!command || !command.target || typeof command.target.chunkId !== "string" || typeof command.target.nodeId !== "string") fail("Invalid presentation command target.");

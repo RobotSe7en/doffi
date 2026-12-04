@@ -73,3 +73,16 @@ it("applies text formatting across selected objects through one shared boundary"
   try { await session.applyAtomicEdits(commands); expect(applied).toHaveBeenCalledTimes(1); expect(html(a.nodeId)).toContain("font-weight:bold"); expect(html(b.nodeId)).toContain("font-weight:bold"); await session.undo(); expect(html(a.nodeId)).not.toContain("font-weight:bold"); expect(html(b.nodeId)).not.toContain("font-weight:bold"); }
   finally { await session.dispose(); }
 });
+it("checks the projected source identity inside the edit queue before allocating or applying stale offsets", async () => {
+  const { session, a, node } = await fixture(), before = session.getSlide(a.chunkId)!.projection, applied = vi.spyOn(session.client, "applyLocalOps");
+  try {
+    // The first edit is queued but has not applied when the caller derives its
+    // offsets. A guard at method invocation would incorrectly accept the next.
+    const first = session.insertText(a, 1, "X");
+    const stale = session.applyAtomicEdits([{ kind: "replaceText", target: a, from: 1, to: 2, text: "Q" }], { expectedProjections: [before] });
+    await first; await expect(stale).rejects.toMatchObject({ code: "RevisionConflict", message: "Presentation projection changed before atomic commit." });
+    expect(node(a.nodeId).text).toBe("AXB远CD"); expect(applied).toHaveBeenCalledTimes(1);
+    await session.applyAtomicEdits([{ kind: "replaceText", target: a, from: 2, to: 3, text: "Q" }], { expectedProjections: [session.getSlide(a.chunkId)!.projection] });
+    expect(node(a.nodeId).text).toBe("AXQ远CD"); await session.undo(); expect(node(a.nodeId).text).toBe("AXB远CD");
+  } finally { await session.dispose(); }
+});
