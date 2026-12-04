@@ -31,6 +31,7 @@ export class PresentationV3Editor {
   private queue: Promise<unknown> = Promise.resolve();
   private disposed = false;
   private presentationMode = false;
+  private ownedFullscreen = false;
   private pendingMode: "readonly" | "edit" | undefined;
   private notesComposing = false;
   constructor(container: HTMLElement, readonly session: PresentationKernelSession, readonly options: PresentationV3EditorOptions = {}) {
@@ -57,6 +58,7 @@ export class PresentationV3Editor {
     this.listen(this.stage.root, "pointercancel", () => this.cancelDrag());
     this.listen(this.stage.root, "dblclick", event => { if (this.mode === "readonly") return; const target = (event.target as Element).closest<HTMLElement>("[data-presentation-object]"); if (!target || target.dataset.presentationInherited) return; const cell = (event.target as Element).closest<HTMLElement>("[data-presentation-table-cell]"); void this.beginTextEdit(target.dataset.nodeId!, cell?.dataset.nodeId).catch(error => this.report(error)); });
     this.listen(this.element, "keydown", event => this.keydown(event as KeyboardEvent));
+    this.listen(document, "fullscreenchange", () => { if (!document.fullscreenElement && this.ownedFullscreen) { this.ownedFullscreen = false; void this.setPresentationMode(false).catch(error => this.report(error)); } });
     this.offs.push(this.stage.onSlide(view => this.onSlide(view)), session.onChange(() => { if (!this.disposed) this.renderCollaboration(); }));
     if (session.options.transport) this.offs.push(session.options.transport.onPresence(presence => this.setPresence(presence)));
     session.getPresence().forEach(p => this.presences.set(p.actorId, p)); this.setMode(this.mode);
@@ -86,7 +88,7 @@ export class PresentationV3Editor {
     if (mode === "readonly") { this.stage.holdRendering(false); this.cancelDrag(); }
     this.decorate(); this.renderCollaboration();
   }
-  async showSlide(indexOrId: number | string): Promise<void> { if (this.input?.isComposing) throw new DocumentError("InvalidOperation", "Finish the active IME composition before switching slides."); await this.finishTextEdit(); this.cancelDrag(); this.selected.clear(); await this.stage.showSlide(indexOrId); }
+  async showSlide(indexOrId: number | string): Promise<void> { if (this.input?.isComposing || this.notesComposing) throw new DocumentError("InvalidOperation", "Finish the active IME composition before switching slides."); await this.finishTextEdit(); this.cancelDrag(); this.selected.clear(); await this.stage.showSlide(indexOrId); }
   select(nodeIds: readonly string[]): void { const available = new Set((this.stage.activeChunkId ? this.session.getSlide(this.stage.activeChunkId)?.objects : [])?.map(object => object.nodeId) ?? []); this.selected.clear(); nodeIds.forEach(id => { if (available.has(id)) this.selected.add(id); }); this.options.onSelectionChange?.(this.selectedNodeIds); this.decorate(); const id = this.selectedNodeIds[0]; if (id) this.session.sendPresence({ chunkId: this.stage.activeChunkId!, anchor: { kind: "node-item", nodeId: id }, status: "idle" }); }
   private onSlide(view: SlideChunkView): void {
     this.thumbnails?.setActive(view.chunkId); const stories = view.records.stories as unknown as readonly { kind: string; rootNodeId: string; bodyNodeId?: string }[] | undefined, notes = stories?.find(s => s.kind === "notes");
@@ -177,7 +179,7 @@ export class PresentationV3Editor {
   async acceptHunk(hunk: SuggestionHunk): Promise<void> { await this.session.acceptHunk(hunk.branchId, hunk.hunkId); }
   async rejectHunk(hunk: SuggestionHunk): Promise<void> { await this.session.rejectHunk(hunk.branchId, hunk.hunkId); }
   async revertAgentRun(runId: string): Promise<void> { await this.session.revertAgentRun(runId); }
-  async setPresentationMode(enabled: boolean, fullscreen = false): Promise<void> { this.presentationMode = enabled; this.toolbar.style.display = enabled ? "none" : "flex"; this.collaboration.style.display = enabled ? "none" : "block"; if (this.thumbnails) this.thumbnails.element.style.display = enabled ? "none" : "block"; this.notes.parentElement!.style.display = enabled ? "none" : "flex"; if (fullscreen && enabled && this.element.requestFullscreen) await this.element.requestFullscreen(); else if (!enabled && this.element.ownerDocument.fullscreenElement) await this.element.ownerDocument.exitFullscreen(); this.stage.resize(); }
+  async setPresentationMode(enabled: boolean, fullscreen = false): Promise<void> { this.presentationMode = enabled; this.toolbar.style.display = enabled ? "none" : "flex"; this.collaboration.style.display = enabled ? "none" : "block"; if (this.thumbnails) this.thumbnails.element.style.display = enabled ? "none" : "block"; this.notes.parentElement!.style.display = enabled ? "none" : "flex"; if (fullscreen && enabled && this.element.requestFullscreen) { this.ownedFullscreen = true; try { await this.element.requestFullscreen(); } catch (error) { this.ownedFullscreen = false; throw error; } } else if (!enabled && this.element.ownerDocument.fullscreenElement === this.element) { this.ownedFullscreen = false; await this.element.ownerDocument.exitFullscreen(); } this.stage.resize(); }
   private keydown(event: KeyboardEvent): void {
     const target = event.composedPath()[0] as HTMLElement; if (target.tagName === "TEXTAREA" || target.tagName === "INPUT" || target.isContentEditable) return;
     const ctrl = event.ctrlKey || event.metaKey, key = event.key.toLowerCase();

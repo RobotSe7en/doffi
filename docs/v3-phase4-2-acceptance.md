@@ -55,3 +55,15 @@ V1 代码仍保留，本线不执行 Wave C 物理切净。
 多对象移动、对齐、层级、删除、解组和多目标格式统一走共享 `applyAtomicEdits()`，一次 Kernel 提交与一次 Undo；并发插入将原文本打散时，文本替换删除片段和新插入也在同一原子批次中提交，并按永久身份保留不属于用户选区的并发字符。查看模式切换在正文或备注 IME 组合中延后，组合提交后才关闭编辑缓冲，避免丢字。文本框快捷键 Undo／Redo 直接走 Session。
 
 缩略图按 column／line／pie 保留真实图表种类；数值范围、分类位置与线段裁剪复用第一方图表算法，纯算法三项回归通过。新增 `presentation-v3-interaction-closure-browser.test.ts` 覆盖全部八向手柄、旋转、框选多选、键盘移动／多选原子 Undo、工具栏对齐层级、多选删除、正文与备注 IME 切换、并发文本片段原子替换、拒绝 hunk／整分支、实际全屏放映导航。测试已编写，需 Lead 授予浏览器独占后执行，不能依据旧样本宣称这些新增硬断言已过。
+
+## 补强后的定向验证（2026-12-05）
+
+本轮上述待验证项已在独立 worktree 执行：3 个明确浏览器文件共 **29 项通过、0 失败、0 skipped**，另 4 个纯函数／场景／媒体文件 **16 项通过**。render/editor TypeScript 构建、边界、ES2019 静态兼容与 `git diff --check` 通过。浏览器完整列表为：
+
+- [原始 UI 与原生重开](../packages/editor/tests/presentation-v3-browser.test.ts)：9 项。
+- [完整手势／原子审阅交互](../packages/editor/tests/presentation-v3-interaction-closure-browser.test.ts)：17 项，实际逐一拖动八向缩放与旋转手柄、鼠标框选、键盘移动、点击对齐／层级／拒绝按钮、实际全屏进入／翻页／退出；多目标格式与最外层解组、并发文本片段替换均核对单次 Undo；正文和备注组合输入期间延后只读切换，备注组合输入期间拒绝切页。
+- [图片背景与文本适配](../packages/render/tests/presentation-v3-background-fit-browser.test.ts)：3 项，核对背景 CAS 实际解码、字号／行距缩放和 normal／shape 自适应，并断言视图变化不改源几何。
+
+原始 JSON 保留于独立 worktree `.cache/presentation-v3-review/browser-before.json` 和 `browser-final.json`；主代理在 Wave B 证据目录收集最终副本。完整 29 项先运行通过，随后添加备注 IME 切页保护再完整运行，最终仍为 29／29。浏览器原生退出全屏的 `fullscreenchange` 也同步恢复编辑 UI。
+
+这份补强验证没有重新执行压力基准。旧 `source76932ef9` 的冷开、切页、滚动与缓存指标保留为旧验收，必须由 Lead 用最终源的串行独占样本替换；不据旧指标将新源性能门槛勾为通过。
