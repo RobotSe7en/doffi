@@ -7,4 +7,5 @@ export type { WordCanvasPin, MountedPageWindow, VirtualizedWordCanvasOptions } f
 export { renderWordV3Print } from "./print-v3.js";
 export type { WordV3PrintOptions, WordV3PrintDocument } from "./print-v3.js";
 
-export { instantiateWordNode } from "./chunk-dom.js";
+export { instantiateWordNode, instantiateWordDomData } from "./chunk-dom.js";
+export type { WordDomData } from "./chunk-dom.js";
