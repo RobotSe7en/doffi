@@ -1,8 +1,9 @@
+import type { ChunkPackageStore } from "../chunk-package/store.js";
 import type { Annotation } from "../contracts/annotations.js";
 import type { WordDocumentMetadata } from "../contracts/document.js";
 import type { DeepReadonly } from "../runtime.js";
 import type { ChunkManifest, ChunkStyleTokens } from "../chunk-package/schema.js";
-import type { AssetStreamProvider, ChunkStore, ItemId, ItemRangeAnchor, KernelValue, MovableContainerAnchor, SuggestionHunk } from "../kernel/types.js";
+import type { ItemId, ItemRangeAnchor, KernelValue, MovableContainerAnchor, SuggestionHunk } from "../kernel/types.js";
 export const WORD_V3_SEPARATOR = "\u001e";
 export const WORD_V3_OBJECT = "\ufffc";
 export const DEFAULT_WORD_BLOCKS_PER_CHUNK = 64;
@@ -87,16 +88,8 @@ export interface WordStyles {
   readonly word: WordSharedData;
 }
 /** Extra storage capabilities are additive; Phase 1's CRDT/ChunkStore contracts stay unchanged. */
-export interface WordPackageStore extends ChunkStore, AssetStreamProvider {
-  /** putAsset atomically maintains manifest.assetIndex when true. */
-  readonly managesAssetIndex?: boolean;
-  writeManifest(bytes: Uint8Array): Promise<void>;
-  readStyles(): Promise<{
-    readonly tokens: ChunkStyleTokens;
-    readonly themeCss: string;
-  }>;
-  writeStyles(tokens: ChunkStyleTokens, themeCss: string): Promise<void>;
-}
+export interface WordPackageStore extends ChunkPackageStore {}
+
 export interface WordAnnotation {
   readonly annotationId: string;
   readonly chunkId: string;

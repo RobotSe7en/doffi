@@ -76,6 +76,8 @@ export const ChunkManifestSchema = z.strictObject({
 });
 export type ChunkManifest = z.infer<typeof ChunkManifestSchema>;
 export const StyleTokensSchema = z.strictObject({
+  workbook: z.strictObject({ format: z.literal("doffi-workbook-chunks"), version: z.literal(1), data: KernelValueSchema }).optional(),
+  presentation: z.strictObject({ format: z.literal("doffi-presentation-chunks"), version: z.literal(1), data: KernelValueSchema }).optional(),
   word: z.strictObject({ format: z.literal("doffi-word-chunks"), version: z.literal(1), data: KernelValueSchema }).optional(),
   colors: z.record(id, z.string().max(1024)),
   fonts: z.record(id, z.strictObject({ ascii: id.optional(), hAnsi: id.optional(), eastAsia: id.optional(), cs: id.optional() })),
