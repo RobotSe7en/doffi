@@ -26,7 +26,7 @@ import { composeWordRowSpacing } from "../word-row-spacing.js";
 import { composeWordRowHeights } from "../word-row-heights.js";
 import { composeWordTextRuns } from "../word-text-runs.js";
 import { composeWordRunDecorations } from "../word-run-decorations.js";
-import { markViewNode } from "../view-nodes.js";
+import { markViewNode, viewNodeRole, ownViewAttribute, ownedViewAttribute, ownViewStyle, ownedViewStyle, viewStyleSource, hideFromViewSelection, hiddenFromViewSelection, measureViewContent, isMeasuredViewContent } from "../view-nodes.js";
 import { composeWordParagraphMarks } from "../word-paragraph-marks.js";
 import { composeWordLanguages } from "../word-languages.js";
 import { loadWordFontProbe, releaseWordFontProbe } from "../word-font-probe.js";
@@ -81,7 +81,93 @@ export interface WordChunkFontState {
   hosted?: HostedWordFonts;
   themeCss?: string;
 }
-export interface WordChunkDomOptions { readonly blocks?: readonly WordNodeView[]; readonly lookahead?: () => WordNodeView | undefined; readonly fonts?: readonly WordWebFont[]; readonly limits: Readonly<RenderLimits>; readonly scope?: HTMLDivElement; readonly sharedThemeStyle?: HTMLStyleElement; readonly fontState?: WordChunkFontState; readonly checkpoint?: () => Promise<void>; readonly storyViews?: readonly WordChunkView[]; readonly flowWidthPx?: number; readonly signal?: AbortSignal }
+interface ProjectionOwner { readonly index: number; readonly role?: "unwrap" | "remove"; readonly attrs: readonly string[]; readonly styles: readonly string[]; readonly source?: Readonly<Record<string, string>>; readonly hidden: boolean; readonly measured: boolean }
+interface LanguageProjection { readonly data: WordDomData; readonly owners: readonly ProjectionOwner[]; readonly bytes: number; readonly nodes: number; readonly context: string }
+// These fixed preprocessing stages use authored CSS strings, never glyph
+// metrics or FontFaceSet state. Every pool adds a private metric-probe face;
+// counting that face would invalidate otherwise identical language inputs.
+const languageInputs = ["--word-kinsoku", "--word-word-wrap", "--word-font-hint", "--word-font-ascii", "--word-font-hAnsi", "--word-font-eastAsia", "--word-font-cs", "--word-language-val", "--word-language-eastAsia", "--word-language-bidi", "--word-font-size-cs", "--word-bold-cs", "--word-italic-cs"];
+/** Bounded inert preprocessing data, never a retained or detached DOM tree. */
+export class WordLanguageProjectionCache {
+  private readonly values = new Map<string, { node: WordNodeView; projection: LanguageProjection }>();
+  private readonly contexts = new Map<string, { readonly key: string; refs: number }>();
+  private bytes = 0;
+  private nodes = 0;
+  private hits = 0;
+  private misses = 0;
+  private restoredBlocks = 0;
+  private captureMs = 0;
+  private equivalenceMs = 0;
+  get stats(): Readonly<Record<string, number>> { return { entries: this.values.size, bytes: this.bytes, nodes: this.nodes, maxBytes: 64 * 1024 * 1024, maxNodes: 500000, hits: this.hits, misses: this.misses, restoredBlocks: this.restoredBlocks, captureMs: this.captureMs, equivalenceMs: this.equivalenceMs }; }
+  get(node: WordNodeView, context?: string, count = true): LanguageProjection | undefined {
+    const old = this.values.get(node.nodeId);
+    let same = !!old && (context === undefined || old.projection.context === context);
+    if (same && old!.node !== node) {
+      const start = performance.now();
+      // Global chunk text offsets change when a preceding paragraph is edited.
+      // Every input used by preprocessing, including permanent origins/marks,
+      // must remain byte-for-byte equal; no digest or lossy hash is involved.
+      const key = (value: WordNodeView): string => JSON.stringify([value.nodeId, value.kind, value.tagName, value.properties, value.attributes, value.text, value.runs, value.children]);
+      same = key(old!.node) === key(node); this.equivalenceMs += performance.now() - start;
+    }
+    if (!same) { if (count) this.misses++; return undefined; }
+    if (count) this.hits++;
+    this.values.delete(node.nodeId); this.values.set(node.nodeId, { node, projection: old!.projection }); return old!.projection;
+  }
+  set(node: WordNodeView, value: LanguageProjection): void {
+    const remove = (id: string): void => {
+      const old = this.values.get(id)!.projection, context = this.contexts.get(old.context)!;
+      this.bytes -= old.bytes; this.nodes -= old.nodes; this.values.delete(id);
+      if (!--context.refs) { this.bytes -= context.key.length * 2 + 128; this.contexts.delete(context.key); }
+    };
+    if (this.values.has(node.nodeId)) remove(node.nodeId);
+    if (value.bytes > 64 * 1024 * 1024 || value.nodes > 500000) return;
+    let context = this.contexts.get(value.context);
+    if (!context) { context = { key: value.context, refs: 0 }; this.contexts.set(context.key, context); this.bytes += context.key.length * 2 + 128; }
+    context.refs++; this.values.set(node.nodeId, { node, projection: { ...value, context: context.key } }); this.bytes += value.bytes; this.nodes += value.nodes;
+    while (this.bytes > 64 * 1024 * 1024 || this.nodes > 500000) remove(this.values.keys().next().value!);
+  }
+  capture(node: WordNodeView, element: HTMLElement, context: string): void { const start = performance.now(); const value = captureLanguageProjection(element, context); this.captureMs += performance.now() - start; this.set(node, value); }
+  restored(count: number): void { this.restoredBlocks += count; }
+  clear(): void { this.values.clear(); this.contexts.clear(); this.bytes = this.nodes = 0; }
+}
+function captureLanguageProjection(element: HTMLElement, context: string): LanguageProjection {
+  const owners: ProjectionOwner[] = []; let bytes = 0, nodes = 0;
+  const visit = (node: Node): void => {
+    const index = nodes; nodes++; bytes += 64 + (node.nodeType === 3 ? (node as Text).length * 2 : 0);
+    const role = viewNodeRole(node), hidden = hiddenFromViewSelection(node), measured = isMeasuredViewContent(node);
+    let attrs: string[] = [], styles: string[] = [], source: Record<string, string> | undefined;
+    if (node.nodeType === 1) {
+      const item = node as HTMLElement, original = viewStyleSource(item);
+      attrs = [...new Set([...item.getAttributeNames(), "lang", "data-sdk-word-review-block"])].filter(name => ownedViewAttribute(item, name));
+      const originalStyle = (original as HTMLElement | undefined)?.style;
+      styles = [...new Set([...item.style, ...(originalStyle ? [...originalStyle] : [])])].filter(name => ownedViewStyle(item, name));
+      if (original) source = Object.fromEntries([...original.attributes].map(a => [a.name, a.value]));
+      for (const a of item.attributes) bytes += (a.name.length + a.value.length) * 2;
+    }
+    if (role || hidden || measured || attrs.length || styles.length) owners.push({ index, ...(role ? { role } : {}), attrs, styles, ...(source ? { source } : {}), hidden, measured });
+    [...node.childNodes].forEach(visit);
+  };
+  visit(element); return { data: wordDomData(element), owners, bytes, nodes, context };
+}
+function restoreLanguageProjection(document: Document, projection: LanguageProjection): HTMLElement {
+  let index = 0, cursor = 0;
+  return instantiateWordDomData(document, projection.data, (node, data) => {
+    const owner = projection.owners[cursor];
+    if (!owner || owner.index !== index++) return;
+    cursor++;
+    if (owner.role) markViewNode(node, owner.role); if (owner.hidden) hideFromViewSelection(node); if (owner.measured) measureViewContent(node);
+    if (node.nodeType !== 1 || typeof data === "string") return;
+    const item = node as Element;
+    if (owner.styles.length) {
+      for (const [name, value] of Object.entries(owner.source ?? {})) item.setAttribute(name, value);
+      ownViewStyle(item, ...owner.styles);
+      for (const a of [...item.attributes]) if (data.attrs[a.name] === undefined) item.removeAttribute(a.name);
+    }
+    for (const name of owner.attrs) ownViewAttribute(item, name);
+  }) as HTMLElement;
+}
+export interface WordChunkDomOptions { readonly blocks?: readonly WordNodeView[]; readonly lookahead?: () => WordNodeView | undefined; readonly fonts?: readonly WordWebFont[]; readonly limits: Readonly<RenderLimits>; readonly scope?: HTMLDivElement; readonly sharedThemeStyle?: HTMLStyleElement; readonly fontState?: WordChunkFontState; readonly checkpoint?: () => Promise<void>; readonly storyViews?: readonly WordChunkView[]; readonly flowWidthPx?: number; readonly signal?: AbortSignal; readonly languageCache?: WordLanguageProjectionCache; readonly cacheLanguageBlock?: (node: WordNodeView) => boolean }
 export interface WordChunkDom {
   readonly scope: HTMLElement;
   readonly article: HTMLElement;
@@ -295,18 +381,22 @@ export async function createWordChunkDom(document: Document, parent: HTMLElement
   if (options.flowWidthPx !== undefined) flow.style.width = options.flowWidthPx + "px";
   const assets = wordAssets(styles, view);
   applyWordChunkAncestry(scope, article, main, flow, view, descriptor, styles);
-  for (const node of options.blocks ?? view.blocks) flow.append(instantiateWordNode(document, node, assets));
-  main.append(flow); article.append(main);
+  const owner = options.scope ?? scope;
+  try {
+    main.append(flow); article.append(main); scope.append(article);
+    if (!options.sharedThemeStyle) { const sheet = document.createElement("style"); sheet.dataset.sdkSourceStyles = ""; sheet.textContent = styles.themeCss; scope.append(sheet); }
+    parent.append(scope);
+  const languageBase = JSON.stringify([descriptor, view.nodes.get(descriptor.rootNodeId)?.attributes, view.nodes.get(descriptor.rootNodeId)?.properties.styleAncestry, options.flowWidthPx, document.defaultView!.innerWidth, document.defaultView!.innerHeight, document.defaultView!.devicePixelRatio]);
+  const languageContext = (): string => { const css = document.defaultView!.getComputedStyle(flow); return languageBase + JSON.stringify(languageInputs.map(name => css.getPropertyValue(name))); }, originalLanguageContext = languageContext();
+  const blocks = options.blocks ?? view.blocks, projected = blocks.map(block => options.languageCache?.get(block, originalLanguageContext));
+  let languageReady = !options.storyViews?.length && projected.length > 0 && projected.every(value => value !== undefined);
+  if (languageReady && projected.reduce((count, value) => count + value!.nodes, 4) > options.limits.maxNodes) throw new DocumentError("ResourceLimitExceeded", "Cached language projection exceeds the measurement node budget.");
+  for (let i = 0; i < blocks.length; i++) flow.append(languageReady ? restoreLanguageProjection(document, projected[i]!) : instantiateWordNode(document, blocks[i]!, assets));
   if (options.storyViews?.length) {
     const templates = document.createElement("div"); templates.style.display = "none";
     for (const story of options.storyViews) for (const block of story.blocks) templates.append(instantiateWordNode(document, block, assets));
     article.append(templates);
   }
-  scope.append(article);
-  if (!options.sharedThemeStyle) { const sheet = document.createElement("style"); sheet.dataset.sdkSourceStyles = ""; sheet.textContent = styles.themeCss; scope.append(sheet); }
-  parent.append(scope);
-  const owner = options.scope ?? scope;
-  try {
     const last = flow.lastElementChild;
     if (last && options.lookahead) {
       const css = document.defaultView!.getComputedStyle(last);
@@ -354,9 +444,18 @@ export async function createWordChunkDom(document: Document, parent: HTMLElement
       }
     }
     const checkpoint = options.checkpoint ?? (() => Promise.resolve());
-    composeWordTextRuns(scoped, bridge.model, limits, flow); await checkpoint();
-    composeWordParagraphMarks(scoped, bridge.model);
-    composeWordLanguages(scoped, bridge.model, limits, flow); await checkpoint();
+    if (languageReady && languageContext() !== originalLanguageContext) { flow.replaceChildren(...blocks.map(block => instantiateWordNode(document, block, assets))); languageReady = false; bridge.setHtml(() => article.outerHTML); }
+    if (languageReady) options.languageCache?.restored(blocks.length);
+    if (!languageReady) {
+      composeWordTextRuns(scoped, bridge.model, limits, flow); await checkpoint();
+      composeWordParagraphMarks(scoped, bridge.model);
+      composeWordLanguages(scoped, bridge.model, limits, flow); await checkpoint();
+      if (options.languageCache && !options.storyViews?.length) for (const block of blocks) {
+        if (!options.cacheLanguageBlock?.(block)) continue;
+        const item = flow.querySelector<HTMLElement>('[data-node-id="' + CSS.escape(block.nodeId) + '"]');
+        if (item) options.languageCache.capture(block, item, languageContext());
+      }
+    }
     composeWordRunDecorations(scoped, bridge.model, limits); await checkpoint();
     composeWordContextualSpacing(scoped, bridge.model); await checkpoint();
     const textFonts = resolvePreviewFontsInScope(scoped, scope, "[data-node-id],[data-sdk-word-script-view]", probes, hosted); await checkpoint();
@@ -400,10 +499,14 @@ export function wordDomData(node: Element): WordDomData {
   const attrs = Object.fromEntries([...node.attributes].filter(a => a.name !== "src").map(a => [a.name, a.value]));
   return { tag: node.localName, ...(node.namespaceURI && node.namespaceURI !== "http://www.w3.org/1999/xhtml" ? { namespace: node.namespaceURI } : {}), attrs, children: [...node.childNodes].flatMap(child => child.nodeType === 3 ? [child.nodeValue ?? ""] as (WordDomData | string)[] : child.nodeType === 1 ? [wordDomData(child as Element)] : []) };
 }
-export function instantiateWordDomData(document: Document, data: WordDomData): Element {
+export function instantiateWordDomData(document: Document, data: WordDomData, initialize?: (node: Node, data: WordDomData | string) => void): Element {
   const node = data.namespace ? document.createElementNS(data.namespace, data.tag) : document.createElement(data.tag);
+  initialize?.(node, data);
   for (const [name, value] of Object.entries(data.attrs)) node.setAttribute(name, value);
-  for (const child of data.children) node.appendChild(typeof child === "string" ? document.createTextNode(child) : instantiateWordDomData(document, child));
+  for (const child of data.children) {
+    if (typeof child === "string") { const text = document.createTextNode(child); initialize?.(text, child); node.appendChild(text); }
+    else node.appendChild(instantiateWordDomData(document, child, initialize));
+  }
   return node;
 }
 

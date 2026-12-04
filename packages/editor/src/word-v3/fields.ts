@@ -48,41 +48,49 @@ export class WordV3Fields {
     for (const id of layout.chunkIds) layout.updateChunkMetrics(id, this.canvas.layout.getChunk(id));
     const candidateStyles = (current: WordV3TocPlan): WordStyles => ({ ...styles, word: { ...styles.word, metadata: { ...styles.word.metadata, word: { ...styles.word.metadata.word!, fields: [...definitions.values()].filter(value => value.nodeId !== fieldNodeId && !current.removedFieldIds.includes(value.nodeId)).concat(current.field) } } } });
     let projectedStyles = candidateStyles(plan), concurrentChange = false;
-    const offChange = this.session.subscribe(() => { concurrentChange = true; });
+    let reservation: ReturnType<VirtualizedWordCanvas["reserveMeasurementSpace"]> | undefined, host: HTMLElement | undefined, pool: OffscreenMeasurePool | undefined, committing = false;
+    const offChange = this.session.subscribe(() => { concurrentChange = true; if (!committing) { pool?.dispose(); host?.remove(); reservation?.release(); } });
     const actual = this.session, candidate = new Proxy(actual, { get(target, key) {
       if (key === "getStyles") return () => projectedStyles;
       if (key === "getChunk") return (id: string) => patched.get(id) ?? target.getChunk(id);
       if (key === "ensureChunksLoaded") return async (ids: readonly string[]) => (await target.ensureChunksLoaded(ids)).map(view => patched.get(view.chunkId) ?? view);
       const value: unknown = Reflect.get(target, key, target); return typeof value === "function" ? value.bind(target) : value;
     } });
-    const host = this.canvas.element.ownerDocument.createElement("div"); this.canvas.element.shadowRoot!.append(host);
-    const pool = new OffscreenMeasurePool(host, candidate, layout, { ...(this.canvas.options.fonts ? { fonts: this.canvas.options.fonts } : {}), onMeasured: result => { layout.updateChunkMetrics(result.chunkId, result.metrics); } });
     try {
-      for (const id of layout.chunkIds) { const measured = this.canvas.measurePool.get(id); if (measured && !patched.has(id)) pool.seedMeasuredChunk(measured); }
+      reservation = this.canvas.reserveMeasurementSpace(); host = this.canvas.element.ownerDocument.createElement("div"); this.canvas.element.shadowRoot!.append(host);
+      const measuredPool = new OffscreenMeasurePool(host, candidate, layout, { reuseUnchangedSuffix: true, captureTocLabels: [fieldNodeId], limits: { maxNodes: reservation.maxNodes }, ...(this.canvas.options.fonts ? { fonts: this.canvas.options.fonts } : {}), onMeasured: result => { layout.updateChunkMetrics(result.chunkId, result.metrics); } }); pool = measuredPool;
+      for (const id of layout.chunkIds) { const measured = this.canvas.measurePool.get(id); if (measured && !patched.has(id)) measuredPool.seedMeasuredChunk(measured, this.canvas.measurePool); }
       for (let pass = 0; pass < 6; pass++) {
-        await pool.measureAll();
+        await measuredPool.measureAll();
         const final = entries(layout);
         if (final.every((entry, index) => entry.pageLabel === proposed[index]!.pageLabel)) {
-          await this.run(() => { if (concurrentChange) throw new DocumentError("RevisionConflict", "The document changed while the TOC candidate was measured."); return (this.session as WordTocSession).refreshTocField(fieldNodeId, final); });
-          // Reuse the exact candidate measurements after the editor has consumed
-          // its dirty batch. A content comparison prevents installing a stale
-          // candidate over any concurrent source change.
-          for (const id of layout.chunkIds) {
-            const expected = patched.get(id) ?? originals.get(id)!;
-            if (wordChunkHtml(this.session.getChunk(id)!) !== wordChunkHtml(expected)) throw new DocumentError("RevisionConflict", "The committed source differs from its measured TOC candidate.");
-          }
-          for (const id of layout.chunkIds) {
-            const measured = pool.get(id)!; this.canvas.layout.updateChunkMetrics(id, measured.metrics); this.canvas.measurePool.seedMeasuredChunk(measured);
-          }
-          await this.canvas.syncViewport();
+          // The candidate has no live measurement DOM after its final unit.
+          // Release the reservation before dirty pages can grow at commit.
+          reservation.release(); committing = true;
+          const expected = new Map([...patched].map(([id, view]) => [id, wordChunkHtml(view)]));
+          await this.run(async () => {
+            if (concurrentChange) throw new DocumentError("RevisionConflict", "The document changed while the TOC candidate was measured.");
+            await (this.session as WordTocSession).refreshTocField(fieldNodeId, final);
+            if (this.session.getStyles() !== styles) throw new DocumentError("RevisionConflict", "The document styles changed while the TOC candidate was committed.");
+            // Only changed chunks need serialization. An untouched immutable
+            // view must retain its exact identity, guarding unrelated edits.
+            for (const id of layout.chunkIds) {
+              const current = this.session.getChunk(id)!;
+              if (patched.has(id) ? wordChunkHtml(current) !== expected.get(id) : current !== originals.get(id)) throw new DocumentError("RevisionConflict", "The committed source differs from its measured TOC candidate.");
+            }
+            this.canvas.adoptMeasurements(layout.chunkIds.map(id => measuredPool.get(id)!), [...patched.keys()], measuredPool);
+          });
           return final;
         }
         proposed = final;
         plan = planWordV3TocRefresh(views, field, proposed); projectedStyles = candidateStyles(plan);
         patched.clear(); for (const [id, view] of plan.candidates) patched.set(id, view);
-        pool.invalidate([...patched.keys()]);
+        if (!measuredPool.tryPatchTocLabels(fieldNodeId, new Map(final.map(entry => [entry.targetNodeId, entry.pageLabel])))) measuredPool.invalidate([...patched.keys()]);
       }
       throw new DocumentError("ResourceLimitExceeded", "TOC page caches did not converge without modifying the document.");
-    } finally { offChange(); pool.dispose(); host.remove(); }
+    } catch (error) {
+      if (concurrentChange && !committing) throw new DocumentError("RevisionConflict", "The document changed while the TOC candidate was measured.");
+      throw error;
+    } finally { offChange(); pool?.dispose(); host?.remove(); reservation?.release(); }
   }
 }

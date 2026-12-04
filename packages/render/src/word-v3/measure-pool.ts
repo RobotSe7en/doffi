@@ -1,5 +1,5 @@
 import { DocumentError, encodeThemeCss, isDocumentTextBoundary, wordNodeHtml } from "@doffi/core";
-import type { WordKernelSession, WordNodeView, WordChunkView, WordMetadata, WordSourceNode } from "@doffi/core";
+import type { WordKernelSession, WordNodeView, WordChunkView, WordMetadata, WordSourceNode, WordStyles } from "@doffi/core";
 import { abortableWordRead, wordMeasureCancelled } from "./cancel.js";
 import { pageFlow } from "../flow.js";
 import { columnFlow } from "../column-flow.js";
@@ -8,9 +8,11 @@ import { renderLimits } from "../contracts.js";
 import { viewNodeRole } from "../view-nodes.js";
 import type { RenderedPage, RenderLimits, FontResolution } from "../contracts.js";
 import type { WordWebFont } from "../fonts.js";
-import { createWordChunkDom, wordTableRowSlice, wordChunkNumberingStarts, releaseWordChunkScope, wordDomData, validateWordChunkRecord } from "./chunk-dom.js";
+import { createWordChunkDom, wordTableRowSlice, wordChunkNumberingStarts, releaseWordChunkScope, wordDomData, validateWordChunkRecord, WordLanguageProjectionCache } from "./chunk-dom.js";
 import type { WordDomData, WordChunkFontState } from "./chunk-dom.js";
 import { WordTaskScheduler } from "./task-scheduler.js";
+import { captureWordTocLabels, patchWordTocLabels } from "./toc-labels.js";
+import type { WordTocLabelProof } from "./toc-labels.js";
 import { WordLayoutIndex, wordPx } from "./layout-index.js";
 import type { WordBlockMetrics, WordChunkMetrics } from "./layout-index.js";
 
@@ -28,6 +30,7 @@ export interface WordMeasurePoolOptions {
   readonly onSlice?: (durationMs: number) => void;
   readonly onUnitStart?: (chunkId: string) => void;
   readonly onUnitEnd?: (chunkId: string) => void;
+  readonly captureTocLabels?: readonly string[];
 }
 interface Job { controller: AbortController; id: string; priority: WordMeasurePriority; sequence: number; cancelled: boolean; resolve(result: WordMeasuredChunk): void; reject(error: unknown): void; promise: Promise<WordMeasuredChunk> }
 interface ReuseContext { readonly metadata: unknown; readonly themeCss: string; readonly key: string; readonly signatures: readonly string[]; readonly boundaries: readonly string[] }
@@ -38,13 +41,24 @@ const cancelled = wordMeasureCancelled;
 /** Capture only the intersecting text/rows. No full-table clone is attached to
  * either the measurement host or the live page stage. UTF-16 source ranges on
  * run wrappers are adjusted when a text node crosses a page boundary. */
-export function fragmentData(element: HTMLElement, top: number, bottom: number, document: Document, preserveColumnGaps = false): WordDomData | undefined {
+interface FragmentNodeGeometry { readonly length: number; readonly children: readonly { node: Node; offset: number }[]; bounds?: DOMRect; whole?: WordDomData; rows?: readonly { node: Node; offset: number; top: number; bottom: number }[] }
+interface FragmentGeometry { readonly nodes: WeakMap<Node, FragmentNodeGeometry> }
+/** One immutable post-layout unit supplies every physical-page slice. Bounds
+ * and UTF-16 child prefixes are captured once; no detached DOM is retained. */
+export function fragmentData(element: HTMLElement, top: number, bottom: number, document: Document, preserveColumnGaps = false, geometry: FragmentGeometry = { nodes: new WeakMap() }): WordDomData | undefined {
   let range: Range | undefined;
-  const keptRanges = new WeakMap<Text, { from: number; to: number }>();
-  const visit = (node: Node): WordDomData | string | undefined => {
+  const info = (node: Node): FragmentNodeGeometry => {
+    const old = geometry.nodes.get(node); if (old) return old;
+    let length = 0;
+    const children = [...node.childNodes].map(child => { const offset = length; length += info(child).length; return { node: child, offset }; });
+    const value: FragmentNodeGeometry = { length: node.nodeType === 3 ? (node as Text).length : length, children }; geometry.nodes.set(node, value); return value;
+  };
+  const bounds = (node: HTMLElement): DOMRect => { const value = info(node); return value.bounds ??= node.getBoundingClientRect(); };
+  interface Slice { readonly data: WordDomData | string; readonly from: number; readonly to: number }
+  const visit = (node: Node): Slice | undefined => {
     if (node.nodeType === 3) {
       const text = node as Text, length = text.length;
-      if (!length) return "";
+      if (!length) return { data: "", from: Infinity, to: 0 };
       const charRect = (at: number): DOMRect => { range ??= document.createRange(); range.setStart(text, at); range.setEnd(text, at + 1); return range.getBoundingClientRect(); };
       let lo = 0, hi = length;
       while (lo < hi) { const mid = (lo + hi) >>> 1; if (charRect(mid).bottom <= top + 0.1) lo = mid + 1; else hi = mid; }
@@ -52,41 +66,42 @@ export function fragmentData(element: HTMLElement, top: number, bottom: number, 
       while (lo < hi) { const mid = (lo + hi) >>> 1; if (charRect(mid).top < bottom - 0.1) lo = mid + 1; else hi = mid; }
       while (from > 0 && !isDocumentTextBoundary(text.data, from)) from--;
       while (lo < length && !isDocumentTextBoundary(text.data, lo)) lo++;
-      if (lo > from) { keptRanges.set(text, { from, to: lo }); return text.data.slice(from, lo); }
-      return undefined;
+      return lo > from ? { data: text.data.slice(from, lo), from, to: lo } : undefined;
     }
     if (node.nodeType !== 1) return undefined;
     const item = node as HTMLElement;
     if (item.matches(".sdk-story-label,style") || !preserveColumnGaps && item.matches(".sdk-page-gap")) return undefined;
-    const rect = item.getBoundingClientRect();
+    const value = info(item), rect = bounds(item);
     if (rect.height > 0 && (rect.bottom <= top + 0.1 || rect.top >= bottom - 0.1) && !["col", "colgroup"].includes(item.localName)) return undefined;
     if (rect.height > 0 && rect.top >= top - 0.1 && rect.bottom <= bottom + 0.1 && !item.querySelector(preserveColumnGaps ? ".sdk-story-label,style" : ".sdk-story-label,.sdk-page-gap,style")) {
-      // A partially clipped ancestor may still need these whole children's
-      // offsets to update its UTF-16 projection. No geometry Range is needed.
-      const texts = document.createTreeWalker(item, 4);
-      for (let text = texts.nextNode(); text; text = texts.nextNode()) keptRanges.set(text as Text, { from: 0, to: (text as Text).length });
-      return wordDomData(item);
+      return { data: value.whole ??= wordDomData(item), from: value.length ? 0 : Infinity, to: value.length };
     }
-    const children = [...item.childNodes].map(visit).filter((child): child is WordDomData | string => child !== undefined);
+    let candidates = value.children;
+    if (item.classList.contains("sdk-field-lines") && candidates.length && candidates.every(child => child.node.nodeType === 1 && (child.node as Element).classList.contains("sdk-field-line"))) {
+      const rows = value.rows ??= candidates.map(child => { const box = bounds(child.node as HTMLElement); return { ...child, top: box.top, bottom: box.bottom }; });
+      // Native field lines have monotonically increasing block bounds. Keep a
+      // general traversal for unusual overlapping host typography.
+      if (rows.every((row, index) => !index || row.top >= rows[index - 1]!.top && row.bottom >= rows[index - 1]!.bottom)) {
+        let low = 0, high = rows.length;
+        while (low < high) { const middle = (low + high) >>> 1; if (rows[middle]!.bottom <= top + 0.1) low = middle + 1; else high = middle; }
+        const from = low; high = rows.length;
+        while (low < high) { const middle = (low + high) >>> 1; if (rows[middle]!.top < bottom - 0.1) low = middle + 1; else high = middle; }
+        candidates = rows.slice(from, low);
+      }
+    }
+    const children: (WordDomData | string)[] = []; let first = Infinity, last = 0;
+    for (const child of candidates) {
+      const slice = visit(child.node); if (!slice) continue;
+      children.push(slice.data); first = Math.min(first, child.offset + slice.from); last = Math.max(last, child.offset + slice.to);
+    }
     if (item.childNodes.length && !children.length && !["colgroup", "col"].includes(item.localName)) return undefined;
-    const data: WordDomData = { tag: item.localName, ...(item.namespaceURI && item.namespaceURI !== "http://www.w3.org/1999/xhtml" ? { namespace: item.namespaceURI } : {}), attrs: Object.fromEntries([...item.attributes].filter(a => a.name !== "src").map(a => [a.name, a.value])), children: [] };
-    const attrs = { ...data.attrs };
-    if (attrs["data-word-from"] !== undefined) {
-      const walker = document.createTreeWalker(item, 4);
-      let offset = 0, first = Infinity, last = 0;
-      for (let text = walker.nextNode(); text; text = walker.nextNode()) {
-        const kept = keptRanges.get(text as Text);
-        if (kept) { first = Math.min(first, offset + kept.from); last = Math.max(last, offset + kept.to); }
-        offset += (text as Text).length;
-      }
-      if (first !== Infinity) {
-        const base = Number(attrs["data-word-from"]);
-        attrs["data-word-from"] = String(base + first); attrs["data-word-to"] = String(base + last);
-      }
+    const attrs = Object.fromEntries([...item.attributes].filter(a => a.name !== "src").map(a => [a.name, a.value]));
+    if (attrs["data-word-from"] !== undefined && first !== Infinity) {
+      const base = Number(attrs["data-word-from"]); attrs["data-word-from"] = String(base + first); attrs["data-word-to"] = String(base + last);
     }
-    return { ...data, attrs, children };
+    return { data: { tag: item.localName, ...(item.namespaceURI && item.namespaceURI !== "http://www.w3.org/1999/xhtml" ? { namespace: item.namespaceURI } : {}), attrs, children }, from: first, to: last };
   };
-  return visit(element) as WordDomData | undefined;
+  return visit(element)?.data as WordDomData | undefined;
 }
 // Embedded fields and opaque native fallbacks can contain thousands of source
 // nodes behind one CRDT item. Count that complete subtree before creating DOM.
@@ -96,6 +111,20 @@ function wordNodeCost(node: WordNodeView): number {
   if (opaque) return wordSourceCost(opaque);
   return 1 + (node.runs?.reduce((n, r) => n + 1 + r.path.length + (r.embed ? wordSourceCost(r.embed.source) : 1), 0) ?? 0)
     + node.children.reduce((n, c) => n + wordNodeCost(c), 0);
+}
+function plainWordSource(node: WordNodeView): boolean {
+  return !(node.runs ?? []).some(run => {
+    const embed = run.embed; if (!embed) return false;
+    return embed.kind !== "native-inline" || embed.source.tagName !== "span" || embed.source.children.length > 0 || Object.keys(embed.source.attributes).some(key => key !== "data-node-id");
+  }) && !node.properties.opaque && node.children.every(plainWordSource);
+}
+function samePlainStyles(before: WordStyles, after: WordStyles): boolean {
+  const same = (a: object, b: object, ignored: string): boolean => {
+    const left = a as Record<string, unknown>, right = b as Record<string, unknown>, keys = new Set([...Object.keys(left), ...Object.keys(right)]);
+    return [...keys].every(key => key === ignored || left[key] === right[key]);
+  };
+  const a = before.word.metadata, b = after.word.metadata;
+  return before.tokens === after.tokens && before.themeCss === after.themeCss && same(a, b, "word") && !!a.word && !!b.word && same(a.word, b.word, "fields");
 }
 function ordinary(node: WordNodeView): boolean {
   return /^(p|h[1-6])$/.test(node.tagName) && !node.properties.continuationOf && !node.properties.continuationNext
@@ -115,6 +144,7 @@ export class OffscreenMeasurePool {
   private readonly progress = new Map<string, Progress>();
   private readonly endnoteReferences = new Map<string, { reference: NonNullable<WordMetadata["noteReferences"]>[number]; chunkId: string; sectionIndex: number; order: number }>();
   private readonly measuredSources = new Map<string, MeasuredSource>();
+  private readonly tocLabels = new Map<string, { readonly chunkId: string; readonly proof: WordTocLabelProof }>();
   private readonly sweepLeases = new Map<string, number>();
   private active: Job | undefined;
   private scheduled = false;
@@ -122,6 +152,8 @@ export class OffscreenMeasurePool {
   private readonly theme: HTMLStyleElement;
   private readonly ownsTheme: boolean;
   private readonly fontState: WordChunkFontState = { loadedFontFamilies: new Set(), requests: new Map() };
+  private readonly languageCache = new WordLanguageProjectionCache();
+  private languageStyles: WordStyles | undefined;
   private disposed = false;
   private sequence = 0;
   private running = false;
@@ -144,12 +176,47 @@ export class OffscreenMeasurePool {
   get pendingCount(): number { return this.jobs.size; }
   get measuredChunkIds(): readonly string[] { return [...this.results.keys()]; }
   get(chunkId: string): WordMeasuredChunk | undefined { return this.results.get(chunkId); }
+  tryPatchTocLabels(fieldId: string, labels: ReadonlyMap<string, string>): boolean {
+    const captured = this.tocLabels.get(fieldId), result = captured && this.results.get(captured.chunkId);
+    if (this.disposed || !captured || !result || result.metrics.estimated) return false;
+    const patched = patchWordTocLabels(result, captured.proof, labels, this.element);
+    if (!patched) return false;
+    this.results.set(captured.chunkId, patched); this.measuredSources.delete(captured.chunkId); this.tocLabels.delete(fieldId); return true;
+  }
+  /** Call only after validating committed candidate source. Individual blocks
+   * still require complete source/mark/origin equality and matching context. */
+  adoptLanguageProjections(source: OffscreenMeasurePool, chunkIds: readonly string[]): void {
+    const styles = this.session.getStyles();
+    if (!source.languageStyles || !samePlainStyles(source.languageStyles, styles) || this.options.fonts !== source.options.fonts) return;
+    if (this.languageStyles && !samePlainStyles(this.languageStyles, styles)) this.languageCache.clear();
+    this.languageStyles = styles;
+    for (const id of chunkIds) {
+      if (this.index.descriptor(id) !== source.index.descriptor(id)) continue;
+      for (const block of this.session.getChunk(id)?.blocks ?? []) {
+        if (!plainWordSource(block)) continue;
+        const projection = source.languageCache.get(block, undefined, false); if (projection) this.languageCache.set(block, projection);
+      }
+    }
+  }
   /** Reuse trusted derived measurements in an isolated read-only candidate.
    * request() still verifies its exact start inset before accepting a seed. */
-  seedMeasuredChunk(result: WordMeasuredChunk): void {
+  seedMeasuredChunk(result: WordMeasuredChunk, source?: OffscreenMeasurePool): void {
     if (this.disposed || !this.index.chunkIds.includes(result.chunkId) || result.metrics.estimated) throw new DocumentError("InvalidOperation", "Only complete indexed measurements can seed a candidate.");
     const view = this.session.getChunk(result.chunkId); if (view) this.indexEndnotes(view);
     this.results.set(result.chunkId, result);
+    const prior = source?.measuredSources.get(result.chunkId);
+    if (source && view && view === source.session.getChunk(result.chunkId) && this.index.descriptor(result.chunkId) === source.index.descriptor(result.chunkId) && this.options.fonts === source.options.fonts && samePlainStyles(source.session.getStyles(), this.session.getStyles())) {
+      // A TOC candidate changes only global field definitions. Plain source
+      // paragraphs cannot consult those definitions; every other layout input
+      // must preserve its immutable reference before transferring a history.
+      const styles = this.session.getStyles();
+      if (prior && view.blocks.every(plainWordSource)) this.measuredSources.set(result.chunkId, { ...prior, metadata: styles.word.metadata });
+      if (source.languageStyles && samePlainStyles(source.languageStyles, styles)) for (const block of view.blocks) {
+        if (!plainWordSource(block)) continue;
+        const projection = source.languageCache.get(block, undefined, false); if (projection) this.languageCache.set(block, projection);
+      }
+      this.languageStyles = styles;
+    }
   }
   request(chunkId: string, priority: WordMeasurePriority = "background"): Promise<WordMeasuredChunk> {
     if (this.disposed) return Promise.reject(cancelled());
@@ -167,6 +234,7 @@ export class OffscreenMeasurePool {
     for (const [key, value] of this.endnoteReferences) if (chunkIds.includes(value.chunkId)) { const target = this.endnoteTarget(value.sectionIndex); if (target) affected.add(target); this.endnoteReferences.delete(key); }
     for (const id of chunkIds) for (const owner of this.dependents.get(id) ?? []) affected.add(owner);
     for (const id of affected) { this.results.delete(id); this.cancel(id); }
+    for (const [id, captured] of this.tocLabels) if (affected.has(captured.chunkId)) this.tocLabels.delete(id);
     return [...affected];
   }
   cancel(chunkId: string): void {
@@ -243,13 +311,15 @@ export class OffscreenMeasurePool {
     if (job.cancelled || this.disposed || !view) return undefined;
     await checkpoint();
     const currentStyles = this.session.getStyles();
+    if (this.languageStyles && !samePlainStyles(this.languageStyles, currentStyles)) this.languageCache.clear();
+    this.languageStyles = currentStyles;
     if (this.theme.textContent !== currentStyles.themeCss) { encodeThemeCss(currentStyles.themeCss); this.theme.textContent = currentStyles.themeCss; }
     let progress = this.progress.get(job.id);
     if (!progress) {
       const numbering = wordChunkNumberingStarts(view, currentStyles, this.index.descriptor(job.id));
       const context = this.reuseContext(view, numbering);
       const prior = this.measuredSources.get(job.id);
-      const previous = context && prior && prior.metadata === context.metadata && prior.themeCss === context.themeCss && prior.key === context.key && prior.signatures.length === context.signatures.length && Math.abs((prior.result.metrics.startInsetPx ?? 0) - this.index.chunkStartInset(job.id)) < 0.000001 ? prior : undefined;
+      const previous = context && prior && prior.metadata === context.metadata && prior.themeCss === context.themeCss && prior.key === context.key && prior.signatures.length === context.signatures.length ? prior : undefined;
       progress = { ...(context ? { context } : {}), ...(previous ? { previous } : {}), advances: new Map([[0, 0]]), fontSamples: [], nodes: view.blocks, cursor: 0, row: 0, rowBatchLimit: 12, advance: 0, initialInset: this.index.chunkStartInset(job.id), fragments: [], blocks: [], numbering, fonts: new Map() };
       this.progress.set(job.id, progress);
     }
@@ -344,7 +414,7 @@ export class OffscreenMeasurePool {
       const measurementView = { ...view, records: view.records.filter(r => r.field !== "noteReferences" || ids.has((r.value as unknown as { nodeId: string }).nodeId)) };
       const existingReferences = new Set(measurementView.records.filter(record => record.field === "noteReferences").map(record => (record.value as unknown as { nodeId: string }).nodeId));
       for (const reference of finalEndnotes) if (!existingReferences.has(reference.nodeId)) measurementView.records.push({ field: "noteReferences", index: measurementView.records.length, value: reference as unknown as import("@doffi/core").KernelValue });
-      dom = await createWordChunkDom(this.element.ownerDocument, this.element, measurementView, this.session.getStyles(), { ...descriptor, numberingStart: progress.numbering.get(node.nodeId) ?? descriptor.numberingStart }, { blocks: batch, lookahead, sharedThemeStyle: this.theme, fontState: this.fontState, storyViews, flowWidthPx: section.columns?.widths ? Math.max(...section.columns.widths.map(wordPx)) : (width - wordPx(section.columns?.gap ?? 0) * (columns - 1)) / columns, scope: this.element, signal: job.controller.signal, checkpoint, limits: this.limits, ...(this.options.fonts ? { fonts: this.options.fonts } : {}) });
+      dom = await createWordChunkDom(this.element.ownerDocument, this.element, measurementView, this.session.getStyles(), { ...descriptor, numberingStart: progress.numbering.get(node.nodeId) ?? descriptor.numberingStart }, { blocks: batch, lookahead, sharedThemeStyle: this.theme, fontState: this.fontState, storyViews, languageCache: this.languageCache, cacheLanguageBlock: block => /^(p|h[1-6])$/.test(block.tagName) && plainWordSource(block), flowWidthPx: section.columns?.widths ? Math.max(...section.columns.widths.map(wordPx)) : (width - wordPx(section.columns?.gap ?? 0) * (columns - 1)) / columns, scope: this.element, signal: job.controller.signal, checkpoint, limits: this.limits, ...(this.options.fonts ? { fonts: this.options.fonts } : {}) });
       if (job.cancelled || this.disposed) return undefined;
       progress.fontSamples.push({ from: progress.cursor, to: progress.cursor + batch.length, values: dom.fonts });
       for (const font of dom.fonts) {
@@ -414,18 +484,22 @@ export class OffscreenMeasurePool {
           progress.blocks[progress.blocks.length - 1] = { ...old, endPage: basePage + blockEnd, heightPx: old.heightPx + consumed, splitOffsets: [...old.splitOffsets, progress.row] };
         }
       }
-      const batchIds = new Set(batch.map(b => b.nodeId));
+      const batchIds = new Set(batch.map(b => b.nodeId)), geometry: FragmentGeometry = { nodes: new WeakMap() };
       for (let page = 0; page < measuredPageCount; page++) {
         await checkpoint();
         const pageTop = origin.top + page * pitch;
         for (const child of [...flow.children, ...dom.scope.querySelectorAll<HTMLElement>(".sdk-word-notes > *")] as HTMLElement[]) {
           if (child.matches(".sdk-page-gap") || child.parentElement === flow && !batchIds.has(child.dataset.nodeId!) && !child.matches(".sdk-word-endnotes")) continue;
-          const rect = child.getBoundingClientRect(), data = fragmentData(child, pageTop, pageTop + area, dom.document, columns > 1);
+          const rect = child.getBoundingClientRect(), data = fragmentData(child, pageTop, pageTop + area, dom.document, columns > 1, geometry);
           if (data) {
             const normalized = columns > 1 ? { ...data, attrs: { ...data.attrs, style: (data.attrs.style ?? "") + ";left:0;top:0" } } : data;
             progress.fragments.push({ page: basePage + page, blockId: child.parentElement === flow ? child.dataset.nodeId ?? "word-v3-endnotes-" + descriptor.sectionIndex : node.nodeId, topPx: Math.max(0, rect.top - pageTop), leftPx: rect.left - origin.left, widthPx: rect.width, data: normalized, ...(rows ? { tableOffsetPx: progress.advance, tableEndPx: progress.advance + consumed } : {}) });
           }
         }
+      }
+      for (const id of this.options.captureTocLabels ?? []) if (flow.querySelector('.sdk-field-lines[data-node-id="' + CSS.escape(id) + '"]')) {
+        const proof = captureWordTocLabels(flow, id);
+        if (proof) this.tocLabels.set(id, { chunkId: job.id, proof }); else this.tocLabels.delete(id);
       }
       progress.advance += Math.max(0, consumed); progress.rowBatchLimit = 12;
       if (rows && rowEnd < rows) progress.row = rowEnd;
@@ -457,18 +531,22 @@ export class OffscreenMeasurePool {
   }
   private reuseSuffix(progress: Progress): boolean {
     const old = progress.previous, context = progress.context, cursor = progress.cursor;
-    if (!old || !context || progress.row || cursor >= progress.nodes.length || Math.abs((old.advances.get(cursor) ?? Infinity) - progress.advance) >= 0.000001) return false;
+    if (!old || !context || progress.row || cursor >= progress.nodes.length) return false;
+    const advance = old.advances.get(cursor); if (advance === undefined) return false;
+    const pitch = this.index.pitchForChunk(old.result.chunkId), delta = progress.advance - advance;
+    const absoluteDelta = progress.initialInset + delta - (old.result.metrics.startInsetPx ?? 0), pages = Math.round(absoluteDelta / pitch);
+    if (Math.abs(absoluteDelta - pages * pitch) >= 0.000001) return false;
     if (cursor && context.boundaries[cursor - 1] !== old.boundaries[cursor - 1]) return false;
     for (let i = cursor; i < context.signatures.length; i++) if (context.signatures[i] !== old.signatures[i]) return false;
     const ids = new Set(progress.nodes.slice(cursor).map(node => node.nodeId));
-    progress.blocks.push(...old.result.metrics.blocks.filter(block => ids.has(block.blockId)));
-    progress.fragments.push(...old.result.fragments.filter(fragment => ids.has(fragment.blockId)));
-    for (const [at, advance] of old.advances) if (at > cursor) progress.advances.set(at, advance);
+    progress.blocks.push(...old.result.metrics.blocks.filter(block => ids.has(block.blockId)).map(block => !delta && !pages ? block : { ...block, startPage: block.startPage + pages, endPage: block.endPage + pages, relTopPx: block.relTopPx + delta }));
+    progress.fragments.push(...old.result.fragments.filter(fragment => ids.has(fragment.blockId)).map(fragment => !delta && !pages ? fragment : { ...fragment, page: fragment.page + pages, ...(fragment.tableOffsetPx === undefined ? {} : { tableOffsetPx: fragment.tableOffsetPx + delta }), ...(fragment.tableEndPx === undefined ? {} : { tableEndPx: fragment.tableEndPx + delta }) }));
+    for (const [at, value] of old.advances) if (at > cursor) progress.advances.set(at, value + delta);
     for (const sample of old.fonts) if (sample.from >= cursor) {
       progress.fontSamples.push(sample);
       for (const font of sample.values) { const key = font.requestedFamily + "\u0000" + font.selectedFamily, current = progress.fonts.get(key); progress.fonts.set(key, current ? { ...font, glyphAuditComplete: current.glyphAuditComplete && font.glyphAuditComplete, missingCharacters: [...new Set([...current.missingCharacters, ...font.missingCharacters])] } : font); }
     }
-    progress.advance = old.result.metrics.heightPx; progress.cursor = progress.nodes.length;
+    progress.advance = old.result.metrics.heightPx + delta; progress.cursor = progress.nodes.length;
     return true;
   }
   private completed(chunkId: string, progress: Progress): WordMeasuredChunk {
@@ -479,6 +557,6 @@ export class OffscreenMeasurePool {
     this.scheduler.dispose(); this.scheduled = false;
     for (const id of [...this.jobs.keys()]) this.cancel(id);
     if (this.active) this.active.cancelled = true;
-    this.results.clear(); this.progress.clear(); this.measuredSources.clear(); this.sweepLeases.clear(); this.dependents.clear(); this.fontState.loadedFontFamilies.clear(); this.fontState.requests.clear(); releaseWordChunkScope(this.element); this.element.replaceChildren(); this.element.remove(); if (this.ownsTheme) this.theme.remove();
+    this.results.clear(); this.progress.clear(); this.measuredSources.clear(); this.tocLabels.clear(); this.languageCache.clear(); this.sweepLeases.clear(); this.dependents.clear(); this.fontState.loadedFontFamilies.clear(); this.fontState.requests.clear(); releaseWordChunkScope(this.element); this.element.replaceChildren(); this.element.remove(); if (this.ownsTheme) this.theme.remove();
   }
 }
