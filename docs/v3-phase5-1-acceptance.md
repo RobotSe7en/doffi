@@ -1,6 +1,6 @@
 # v3 Sub-Phase 5.1：Node 无状态文档库
 
-日期：2026-12-04（Asia/Shanghai）。独立分支 `feat/v3-node-51`，共享起点 `6daa42b`。本文件记录本线实现与局部验证；Wave B 最终源的独占基准、公共入口接线与复杂 Word Node／Browser 对照由主代理统一运行后补充。未 push，未修改 main、V1 冻结路径、依赖、锁文件或两项历史基线测试。
+日期：2026-12-04（Asia/Shanghai）。独立分支 `feat/v3-node-51`，共享起点 `6daa42b`。本文件记录本线实现、局部验证及主代理在集成源 `59ddce21a031030b52b9eb0abb39a0cbedaa950a` 上的 Node 专项实测；Node 定向测试与独占基准已通过。**Wave B 整体尚未签收：最终 Word 基准暴露的取消竞态仍在修复。** 未 push，未修改 main、V1 冻结路径、依赖、锁文件或两项历史基线测试。
 
 ## API 与边界
 
@@ -30,21 +30,50 @@ CLI 新增 `outline`、`chunk`、`import`、`export`、`compact`、`render`，�
 - 真实 Chromium 渲染及 CLI 共 2 文件 12 项通过、0 失败／0 跳过：三格式 PDF／PNG、Word 3 个物理页与实际 PDF 页数、全页 PNG、取消／并发隔离、超时／预算、已打开 Context 的挂起字体读取清理、一次性 CLI 退出；XLSX 基础条件格式与新原生数据条／图标集均以 PNG 解码后的真实颜色像素断言，原生规则 PDF 还断言存在 Canvas 的 Image XObject。日志：`.cache/v3-node/render-latest-visual.log`（14.39 秒）。
 - 浏览器测试使用主代理正式构建的 `packages/render/dist/browser-script.js`，SHA-256 为 `0c42445de58ef771042bf87433cfe83cfc90fbde6dcfb5477b743c3e14425df2`，复制到本 worktree 的忽略 dist；首次新图层验证后，最终预算修复又以正常默认 Vitest、正式 core／office dist（无 alias）将 12 项完整重跑通过，耗时 11.75 秒，日志 `.cache/v3-node/render-final-input-budget.log`。首轮 XLSX 缺主题类的失败日志保留。
 - 额外 4 项回归验证 XLSX／PPTX 超大媒体指针在宿主 range 读取前拒绝、截断 range 拒绝，Chromium 尚未打开。最终非浏览器 6 文件 52 项通过，日志 `.cache/v3-node/nonbrowser-final-input-budget.log`。
-- 以上共 64 项局部测试。Wave B 所有分支合入后的正式全量门禁和定向测试，仍由主代理在最终源上统一复跑。
-- 没有运行完整压力基准或远程 CI；此前两项历史基线失败保留，不声称全库全绿。
+- 以上共 64 项开发期局部测试；其后增加两项轴 reset／隐藏列测量宽度回归，主代理集成验证见下文。
+- 本线开发期间没有占用主代理的完整压力基准时段；Node 独占基准现已由主代理完成。未运行远程 CI，历史 `compact-history.test.ts` 与 `workbook-display-locale.test.ts` 各一项失败保留，不声称全库全绿。
 
 局部原始日志位于本 worktree `.cache/v3-node/`，最终原始 JSON 由主代理收集到 `docs/evidence/v3-wave-b/`。
 
+## 主代理集成专项验证
+
+集成源 `59ddce2` 的正式定向 Node 测试为 **9 文件、67 项通过，0 失败、0 跳过、0 todo**。原始结果为主工作区 `.cache/v3-wave-b/tests-node.json`，日志为 `.cache/v3-wave-b/tests-node.log`。显式文件清单为 `v3-assembly.test.ts`、`v3-cli-render.test.ts`、`v3-cli.test.ts`、`v3-codec-agent.test.ts`、`v3-compaction.test.ts`、`v3-render-input.test.ts`、`v3-render.test.ts`、`v3-visual-rules.test.ts`、`v3-word-pagination.test.ts`，均位于 `packages/node/tests/`。
+
+其中主代理新增的跨线用例对两份原生来源直接比较 `VirtualizedWordCanvas` 与 `renderToPdfPng`：
+
+| 原生来源 | Canvas 总页数 | Node PDF 页数 | 每页全部片段身份／边界／几何 |
+| --- | ---: | ---: | --- |
+| 复杂 TOC／跨页表格／注释源 `complex-native-toc-table-notes` | 10 | 10 | 完全相等 |
+| 中文字体源 `native-chinese-fonts` | 1 | 1 | 完全相等 |
+
+两份源的 Node report 页数也分别为 10／1；原始逐页片段位于 `.cache/v3-wave-b/node-browser-pagination.json`。此结果包括所有页和片段，未以只比较首页或总页数代替边界一致性。
+
 ## 独占基准
 
-主代理按任务单顺序运行 `node scripts/phase5-1-node-benchmark.mjs`。脚本默认只写 stdout 和 `.cache/phase5-1-node/`，不会改本文件；仅显式 `DOFFI_UPDATE_ACCEPTANCE=1` 更新下方标记区。100 块 Word、200 页 PPT、**实际填充 500,000×20 数值** XLSX 大纲均硬断言 `<10ms`、`readChunk=0`、真实 `assetDigest=0`；另执行三格式 import→切片→双模式 Patch→merge／compact→原生 export／reopen→实际 PDF 闭环，并核对真实 PDF 页数与报告。
+主代理按任务单顺序独占运行 `node scripts/phase5-1-node-benchmark.mjs`，已退出 0。脚本默认只写 stdout 和 `.cache/phase5-1-node/`，不会改本文件；仅显式 `DOFFI_UPDATE_ACCEPTANCE=1` 更新下方标记区。本次由授权文档补录记录结果；没有重新执行基准。100 块 Word、200 页 PPT、**实际填充 500,000×20 数值** XLSX 大纲均硬断言 `<10ms`、`readChunk=0`、真实 `assetDigest=0`；另执行三格式 import→切片→双模式 Patch→merge／compact→原生 export／reopen→实际 PDF 闭环，并核对真实 PDF 页数与报告。
 
 <!-- phase5-1-node-metrics:start -->
 
-最终源独占样本待主代理运行后填入；没有使用规划值或局部微样本冒充实测。
+实测来源：集成源 `59ddce2`；2026-12-04 22:13:05（Asia/Shanghai）；Node `v24.16.0`；Apple M5。原始 JSON：主工作区 `.cache/phase5-1-node/node.json`，`passed:true`；主代理将统一归档至 `docs/evidence/v3-wave-b/`。
+
+| 大纲负载 | 实测耗时 | 阈值 | readChunk | assetDigest | 结果 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| DOCX：100 个正文块 | 3.135750 ms | <10 ms | 0 | 0 | 通过 |
+| PPTX：200 页／200 块 | 1.996833 ms | <10 ms | 0 | 0 | 通过 |
+| XLSX：500,000×20，实际 10,000,000 格／1,954 Tiles | 6.193792 ms | <10 ms | 0 | 0 | 通过 |
+
+三格式原生夹具的完整闭环均通过建议／直提归因、幂等合并、确认向量压缩（每块恰好一次摘要）、显式原生回读、实际 PDF 页数与资源清理硬断言：
+
+| 格式 | 闭环总耗时 | 原生导出字节 | PDF 字节 | PDF 页数 |
+| --- | ---: | ---: | ---: | ---: |
+| DOCX | 784.432875 ms | 5,888 | 80,415 | 1 |
+| XLSX | 616.776000 ms | 4,538 | 44,623 | 1 |
+| PPTX | 733.312125 ms | 6,197 | 56,880 | 1 |
+
+每次均为 `browser-open → context-open → context-close → browser-close`，无生命周期缺项。闭环总耗时仅作实测记录，没有为其添加未声明的速度门槛；这三个一页原生夹具的输出不冒充上述大规模负载的全量 PDF 渲染。
 
 <!-- phase5-1-node-metrics:end -->
 
 ## 验证边界
 
-本线实际浏览器是本机 Chromium，不冒充 Chrome 109、Firefox 115.40 ESR、原生 Word／Excel／PowerPoint／WPS 或 OS 输入法实机验证。复杂 Word 排版和跨线物理页边界一致性需待 Track 1 及主代理总验收；单份简单 3 页 PDF 通过不证明复杂文档已完成。V1 仍完整保留，切净属于 Wave C。
+本线实际浏览器是本机 Chromium，不冒充 Chrome 109、Firefox 115.40 ESR、原生 Word／Excel／PowerPoint／WPS 或 OS 输入法实机验证。跨线分页证据仅覆盖上述两份原生来源，不能外推为所有 DOCX 排版均已完成。当前结论为 **Node Sub-Phase 5.1 专项通过**，不代表 §7.2、全库或 Wave B 整体验收通过；Word 最终取消竞态仍在修复。V1 仍完整保留，切净属于 Wave C。
