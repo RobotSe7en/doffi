@@ -28,12 +28,20 @@ export async function syntheticWordV3EditorStore(count = 2000) {
 export async function measureWordV3Editor(harness, store, source) {
   await harness.page.evaluate(async data => { window.editorTestStore = await window.wordV3Store(data); }, await wordStoreData(store));
   await harness.page.exposeFunction("__wordV3PhysicalDrag", async ({ x, y, dx = 40, dy = 0 }) => { await harness.page.mouse.move(x, y); await harness.page.mouse.down(); await harness.page.mouse.move(x + dx, y + dy, { steps: 5 }); await harness.page.mouse.up(); });
-  return harness.page.evaluate(async ({ source }) => {
+  return harness.page.evaluate(async ({ source, profile }) => {
     const errors = [], { createWordKernelSession, InMemorySyncRelay } = window.wordV3;
     const relay = new InMemorySyncRelay(), session = createWordKernelSession({ actorId: "editor-human", allowDirectCommit: true, store: window.editorTestStore, transport: relay.createTransport(), clientOptions: { inlineFallback: true } });
     await session.open();
     const editor = window.WordV3Editor.mountWordV3Editor(document.getElementById("host"), { session, mode: "readonly", canvas: { fonts: window.wordV3Fonts, background: false }, onError: error => errors.push(String(error?.stack ?? error)) });
     await editor.ready;
+    let reviewLabel;
+    const reviewTrace = [];
+    if (profile) {
+      const track = (target, method) => { const original = target[method]; target[method] = async function (...args) { const label = reviewLabel, start = performance.now(); try { return await original.apply(this, args); } finally { if (label) reviewTrace.push({ label, method, ms: performance.now() - start }); } }; };
+      for (const method of ["acceptHunk", "rejectBranch", "rejectHunk", "acceptBranch", "refresh", "persist"]) track(session, method);
+      for (const method of ["manageSuggestionBranch", "applyLocalOps", "querySemanticSlice"]) track(session.client, method);
+      track(editor.canvas, "invalidateChunks"); track(editor, "refresh"); track(editor, "activatePatchedMedia");
+    }
     const canvas = editor.canvas, stage = canvas.stage, firstId = canvas.layout.chunkIds[0], view = session.getChunk(firstId), nodes = [...view.nodes.values()].filter(n => n.text !== undefined && !n.attributes["data-word-native-object"]), first = nodes.find(n => n.text.length >= 4), second = nodes.find(n => n !== first && n.text.length > 0) ?? first;
     if (!first) throw new Error("No editable paragraph of at least four UTF-16 units in first chunk.");
     await canvas.jumpToNode(first.nodeId, firstId);
@@ -113,7 +121,11 @@ export async function measureWordV3Editor(harness, store, source) {
     await window.__wordV3PhysicalDrag({ x: handleRect.left + handleRect.width / 2, y: handleRect.top + handleRect.height / 3 });
     await session.idle(); await editor.idle(); const widthDragMs = performance.now() - beforeWidth;
     const widths = session.getChunk(firstId).nodes.get(table).properties.grid, tableWidthPersisted = Array.isArray(widths) && widths[0] === 102;
-    const rowHandle = stage.querySelector("[data-word-v3-resize-row]"), rowId = rowHandle.dataset.wordV3ResizeRow, rowRect = rowHandle.getBoundingClientRect();
+    const tableNode = session.getChunk(firstId).nodes.get(table), rows = [];
+    const collectRows = node => { if (node.kind === "row") rows.push(node); else node.children.forEach(collectRows); }; collectRows(tableNode);
+    const rowId = rows[0]?.nodeId, rowHandle = rowId ? stage.querySelector('[data-word-v3-resize-row="' + CSS.escape(rowId) + '"]') : undefined;
+    if (!rowHandle) throw new Error("No mounted row resize handle for the inserted table.");
+    const rowRect = rowHandle.getBoundingClientRect();
     await window.__wordV3PhysicalDrag({ x: rowRect.left + rowRect.width / 3, y: rowRect.top + rowRect.height / 2, dx: 0, dy: 20 }); await session.idle(); await editor.idle();
     const rowHeightPersisted = session.getChunk(firstId).nodes.get(rowId).properties["css:--word-row-height-rule"] === "exact";
     const reopened = createWordKernelSession({ actorId: "drag-reopen", allowDirectCommit: true, store: window.editorTestStore, clientOptions: { inlineFallback: true } }); await reopened.open();
@@ -125,15 +137,15 @@ export async function measureWordV3Editor(harness, store, source) {
     const hunk = session.getChunk(firstId).suggestions.find(h => h.status === "pending" && h.operation.payload.kind === "text-insert"), overlayVisible = !!stage.querySelector("[data-word-v3-hunk]");
     if (second.nodeId !== first.nodeId) focus(second.nodeId, 0);
     const review = [];
-    if (hunk) { let start = performance.now(); await editor.collaboration.acceptHunk(hunk.branchId, hunk.hunkId); review.push(performance.now() - start); }
+    if (hunk) { reviewLabel = "acceptHunk"; let start = performance.now(); await editor.collaboration.acceptHunk(hunk.branchId, hunk.hunkId); review.push(performance.now() - start); reviewLabel = undefined; }
     const acceptedDom = [...stage.querySelectorAll('[data-word-source-node="' + CSS.escape(first.nodeId) + '"]')].map(span => span.textContent).join("").includes("建议");
     await agent.insertText(first.nodeId, 0, "拒绝"); await session.idle(); await editor.idle();
-    let start = performance.now(); await editor.collaboration.rejectBranch("sug:overlay"); review.push(performance.now() - start);
+    reviewLabel = "rejectBranch"; let start = performance.now(); await editor.collaboration.rejectBranch("sug:overlay"); review.push(performance.now() - start); reviewLabel = undefined;
     await agent.insertText(first.nodeId, 0, "逐块拒绝"); await session.idle(); await editor.idle();
     const rejectHunk = session.getChunk(firstId).suggestions.find(h => h.status === "pending" && h.operation.payload.kind === "text-insert");
-    start = performance.now(); await editor.collaboration.rejectHunk(rejectHunk.branchId, rejectHunk.hunkId); review.push(performance.now() - start);
+    reviewLabel = "rejectHunk"; start = performance.now(); await editor.collaboration.rejectHunk(rejectHunk.branchId, rejectHunk.hunkId); review.push(performance.now() - start); reviewLabel = undefined;
     await agent.insertText(first.nodeId, 0, "整支采纳"); await session.idle(); await editor.idle();
-    start = performance.now(); await editor.collaboration.acceptBranch("sug:overlay"); review.push(performance.now() - start);
+    reviewLabel = "acceptBranch"; start = performance.now(); await editor.collaboration.acceptBranch("sug:overlay"); review.push(performance.now() - start); reviewLabel = undefined;
     agent.sendPresence({ chunkId: firstId, anchor: { kind: "node-item", nodeId: first.nodeId }, agentRunId: "overlay", status: "thinking" }); await editor.refresh();
     const presenceVisible = !!stage.querySelector('[data-word-v3-presence="agent-overlay"]');
     const accepted = session.getChunk(firstId).nodes.get(first.nodeId).text.includes("建议") && session.getChunk(firstId).nodes.get(first.nodeId).text.includes("整支采纳"), rejected = !session.getChunk(firstId).nodes.get(first.nodeId).text.includes("拒绝"), concurrentHuman = second.nodeId === first.nodeId || session.getChunk(firstId).nodes.get(second.nodeId).text === "人" + humanBefore;
@@ -152,10 +164,10 @@ export async function measureWordV3Editor(harness, store, source) {
     stage.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "不得写入" }));
     await session.idle(); const disposedListeners = session.getChunk(firstId).nodes.get(first.nodeId).text === beforeDisposedInput;
     await agent.dispose(); await direct.dispose(); await session.dispose();
-    const result = { source, splitCommitted, mergeCommitted, nativeUndo, nativeRedo, presenceVisible, modeMaxMs: Math.max(...modes), typingMaxMs: Math.max(...typings), modePreserved, typingCommitted, activePreserved, compositionPreserved, compositionCommitted, imeEmbedsRetained, allExact, clipboardExact, mountedBeforeAll, mountedAfterAll, selectionCanvasConstant, selectionBitmapBounded, shiftCrossChunk, shiftClipboardExact, shiftTextExact, targetPage, measuredPages, shiftTextLength: shiftText.length, tableWidthPersisted, rowHeightPersisted, dragReopened, widthDragMs, overlayVisible, acceptedDom, agentTableVisible, agentPreservedFocus, modeChildListMutations: modeMutations.length, reviewMaxMs: Math.max(0, ...review), accepted, rejected, concurrentHuman, reverted, digestCalls, peakDom, pinBeforeDispose, disposedPins, disposedDom, disposedListeners, pages, errors, imeMethod: "Chromium composition events + native editable DOM buffer, not OS IME" };
+    const result = { source, splitCommitted, mergeCommitted, nativeUndo, nativeRedo, presenceVisible, modeMaxMs: Math.max(...modes), typingMaxMs: Math.max(...typings), modePreserved, typingCommitted, activePreserved, compositionPreserved, compositionCommitted, imeEmbedsRetained, allExact, clipboardExact, mountedBeforeAll, mountedAfterAll, selectionCanvasConstant, selectionBitmapBounded, shiftCrossChunk, shiftClipboardExact, shiftTextExact, targetPage, measuredPages, shiftTextLength: shiftText.length, tableWidthPersisted, rowHeightPersisted, dragReopened, widthDragMs, overlayVisible, acceptedDom, agentTableVisible, agentPreservedFocus, modeChildListMutations: modeMutations.length, reviewMaxMs: Math.max(0, ...review), reviewSamplesMs: review, modeSamplesMs: modes, typingSamplesMs: typings, ...(profile ? { reviewTrace } : {}), accepted, rejected, concurrentHuman, reverted, digestCalls, peakDom, pinBeforeDispose, disposedPins, disposedDom, disposedListeners, pages, errors, imeMethod: "Chromium composition events + native editable DOM buffer, not OS IME" };
     result.passed = splitCommitted && mergeCommitted && nativeUndo && nativeRedo && presenceVisible && result.modeMaxMs < 50 && result.typingMaxMs < 50 && result.reviewMaxMs < 30 && modePreserved && typingCommitted && activePreserved && compositionPreserved && compositionCommitted && imeEmbedsRetained && allExact && clipboardExact && selectionCanvasConstant && selectionBitmapBounded && mountedAfterAll <= mountedBeforeAll + 1 && shiftCrossChunk && shiftClipboardExact && shiftTextExact && (source !== "synthetic-2000-pages" || measuredPages >= 2000) && tableWidthPersisted && rowHeightPersisted && dragReopened && overlayVisible && acceptedDom && agentTableVisible && agentPreservedFocus && accepted && rejected && concurrentHuman && reverted && digestCalls === 0 && peakDom < 8000 && pinBeforeDispose >= 4 && disposedPins === 0 && disposedDom === 0 && disposedListeners && !errors.length;
     return result;
-  }, { source });
+  }, { source, profile: process.env.DOFFI_WORD_V3_PROFILE === "1" });
 }
 async function main() {
   const path = process.env.DOFFI_STRESS_DOCX, sources = [{ name: "synthetic-2000-pages", store: await syntheticWordV3EditorStore() }];

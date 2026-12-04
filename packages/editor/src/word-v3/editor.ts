@@ -43,7 +43,7 @@ export class WordV3Editor {
   private readonly pendingMediaReleases = new Map<string, () => void>();
   constructor(host: HTMLElement, readonly options: WordV3EditorOptions) {
     this.session = options.session; this.currentMode = options.mode ?? "readonly";
-    this.canvas = mountVirtualizedWordCanvas(host, this.session, options.canvas);
+    this.canvas = mountVirtualizedWordCanvas(host, this.session, { reuseUnchangedSuffix: true, ...options.canvas });
     this.selection = new WordV3Selection(this.session); this.pins = new WordV3Pins(this.canvas);
     this.selectionLayer = host.ownerDocument.createElement("canvas"); this.selectionLayer.dataset.wordV3Selection = "";
     this.selectionLayer.contentEditable = "false"; this.selectionLayer.style.cssText = "position:absolute;left:0;top:0;pointer-events:none;z-index:4"; this.selectionLayer.setAttribute("aria-hidden", "true"); this.canvas.element.shadowRoot!.append(this.selectionLayer);

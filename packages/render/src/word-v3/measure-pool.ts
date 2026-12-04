@@ -1,4 +1,4 @@
-import { DocumentError, encodeThemeCss, isDocumentTextBoundary } from "@doffi/core";
+import { DocumentError, encodeThemeCss, isDocumentTextBoundary, wordNodeHtml } from "@doffi/core";
 import type { WordKernelSession, WordNodeView, WordChunkView, WordMetadata } from "@doffi/core";
 import { abortableWordRead, wordMeasureCancelled } from "./cancel.js";
 import { pageFlow } from "../flow.js";
@@ -19,6 +19,7 @@ const rank: Record<WordMeasurePriority, number> = { viewport: 0, nearby: 1, back
 export interface WordPageFragment { readonly page: number; readonly blockId: string; readonly topPx: number; readonly leftPx: number; readonly widthPx: number; readonly data: WordDomData; readonly tableOffsetPx?: number; readonly tableEndPx?: number }
 export interface WordMeasuredChunk { readonly chunkId: string; readonly metrics: WordChunkMetrics; readonly fragments: readonly WordPageFragment[]; readonly fonts?: readonly FontResolution[] }
 export interface WordMeasurePoolOptions {
+  readonly reuseUnchangedSuffix?: boolean;
   readonly sliceBudgetMs?: number;
   readonly fonts?: readonly WordWebFont[];
   readonly limits?: Partial<RenderLimits>;
@@ -29,7 +30,9 @@ export interface WordMeasurePoolOptions {
   readonly onUnitEnd?: (chunkId: string) => void;
 }
 interface Job { controller: AbortController; id: string; priority: WordMeasurePriority; sequence: number; cancelled: boolean; resolve(result: WordMeasuredChunk): void; reject(error: unknown): void; promise: Promise<WordMeasuredChunk> }
-interface Progress { nodes: readonly WordNodeView[]; cursor: number; row: number; rowBatchLimit: number; advance: number; initialInset: number; fragments: WordPageFragment[]; blocks: WordBlockMetrics[]; numbering: ReturnType<typeof wordChunkNumberingStarts>; fonts: Map<string, FontResolution> }
+interface ReuseContext { readonly metadata: unknown; readonly themeCss: string; readonly key: string; readonly signatures: readonly string[]; readonly boundaries: readonly string[] }
+interface MeasuredSource extends ReuseContext { readonly result: WordMeasuredChunk; readonly advances: ReadonlyMap<number, number>; readonly fonts: readonly { from: number; to: number; values: readonly FontResolution[] }[] }
+interface Progress { context?: ReuseContext; previous?: MeasuredSource; advances: Map<number, number>; fontSamples: { from: number; to: number; values: readonly FontResolution[] }[]; nodes: readonly WordNodeView[]; cursor: number; row: number; rowBatchLimit: number; advance: number; initialInset: number; fragments: WordPageFragment[]; blocks: WordBlockMetrics[]; numbering: ReturnType<typeof wordChunkNumberingStarts>; fonts: Map<string, FontResolution> }
 const cancelled = wordMeasureCancelled;
 
 /** Capture only the intersecting text/rows. No full-table clone is attached to
@@ -103,6 +106,7 @@ export class OffscreenMeasurePool {
   private readonly dependents = new Map<string, Set<string>>();
   private readonly results = new Map<string, WordMeasuredChunk>();
   private readonly progress = new Map<string, Progress>();
+  private readonly measuredSources = new Map<string, MeasuredSource>();
   private active: Job | undefined;
   private scheduled = false;
   private readonly scheduler: WordTaskScheduler;
@@ -170,6 +174,9 @@ export class OffscreenMeasurePool {
       const result = await this.step(job);
       if (job.cancelled || this.disposed) return;
       if (result) {
+        const source = this.progress.get(job.id);
+        if (source?.context) this.measuredSources.set(job.id, { ...source.context, result, advances: source.advances, fonts: source.fontSamples });
+        else this.measuredSources.delete(job.id);
         this.jobs.delete(job.id); this.progress.delete(job.id); this.results.set(job.id, result);
         this.options.onMeasured?.(result); job.resolve(result);
       }
@@ -196,11 +203,18 @@ export class OffscreenMeasurePool {
     const [view] = await abortableWordRead(this.session.ensureChunksLoaded([job.id]), job.controller.signal);
     if (job.cancelled || this.disposed || !view) return undefined;
     await checkpoint();
+    const currentStyles = this.session.getStyles();
+    if (this.theme.textContent !== currentStyles.themeCss) { encodeThemeCss(currentStyles.themeCss); this.theme.textContent = currentStyles.themeCss; }
     let progress = this.progress.get(job.id);
     if (!progress) {
-      progress = { nodes: view.blocks, cursor: 0, row: 0, rowBatchLimit: 12, advance: 0, initialInset: this.index.chunkStartInset(job.id), fragments: [], blocks: [], numbering: wordChunkNumberingStarts(view, this.session.getStyles(), this.index.descriptor(job.id)), fonts: new Map() };
+      const numbering = wordChunkNumberingStarts(view, currentStyles, this.index.descriptor(job.id));
+      const context = this.reuseContext(view, numbering);
+      const prior = this.measuredSources.get(job.id);
+      const previous = context && prior && prior.metadata === context.metadata && prior.themeCss === context.themeCss && prior.key === context.key && prior.signatures.length === context.signatures.length && Math.abs((prior.result.metrics.startInsetPx ?? 0) - this.index.chunkStartInset(job.id)) < 0.000001 ? prior : undefined;
+      progress = { ...(context ? { context } : {}), ...(previous ? { previous } : {}), advances: new Map([[0, 0]]), fontSamples: [], nodes: view.blocks, cursor: 0, row: 0, rowBatchLimit: 12, advance: 0, initialInset: this.index.chunkStartInset(job.id), fragments: [], blocks: [], numbering, fonts: new Map() };
       this.progress.set(job.id, progress);
     }
+    if (this.reuseSuffix(progress)) return this.completed(job.id, progress);
     let node = progress.nodes[progress.cursor];
     if (!node) return { chunkId: job.id, metrics: { estimated: false, heightPx: progress.advance, pageCount: Math.max(1, Math.ceil((progress.initialInset + progress.advance - 0.001) / this.index.pitchForChunk(job.id))), blocks: progress.blocks, startInsetPx: progress.initialInset }, fragments: progress.fragments, fonts: [...progress.fonts.values()] };
     if (node.properties.continuationOf) { progress.cursor++; return undefined; }
@@ -276,6 +290,7 @@ export class OffscreenMeasurePool {
       const measurementView = { ...view, records: view.records.filter(r => r.field !== "noteReferences" || ids.has((r.value as unknown as { nodeId: string }).nodeId)) };
       dom = await createWordChunkDom(this.element.ownerDocument, this.element, measurementView, this.session.getStyles(), { ...descriptor, numberingStart: progress.numbering.get(node.nodeId) ?? descriptor.numberingStart }, { blocks: batch, lookahead, sharedThemeStyle: this.theme, fontState: this.fontState, storyViews, flowWidthPx: section.columns?.widths ? Math.max(...section.columns.widths.map(wordPx)) : (width - wordPx(section.columns?.gap ?? 0) * (columns - 1)) / columns, scope: this.element, signal: job.controller.signal, checkpoint, limits: this.limits, ...(this.options.fonts ? { fonts: this.options.fonts } : {}) });
       if (job.cancelled || this.disposed) return undefined;
+      progress.fontSamples.push({ from: progress.cursor, to: progress.cursor + batch.length, values: dom.fonts });
       for (const font of dom.fonts) {
         const key = font.requestedFamily + "\u0000" + font.selectedFamily, old = progress.fonts.get(key);
         progress.fonts.set(key, old ? { ...font, glyphAuditComplete: old.glyphAuditComplete && font.glyphAuditComplete, missingCharacters: [...new Set([...old.missingCharacters, ...font.missingCharacters])] } : font);
@@ -355,7 +370,8 @@ export class OffscreenMeasurePool {
       }
       progress.advance += Math.max(0, consumed); progress.rowBatchLimit = 12;
       if (rows && rowEnd < rows) progress.row = rowEnd;
-      else { progress.cursor += batch.length; progress.row = 0; }
+      else { progress.cursor += batch.length; progress.row = 0; progress.advances.set(progress.cursor, progress.advance); }
+      this.reuseSuffix(progress);
       if (job.priority === "viewport" && progress.cursor < progress.nodes.length) {
         const partial: WordMeasuredChunk = { chunkId: job.id, metrics: { ...this.index.getChunk(job.id), estimated: true, blocks: [...progress.blocks], startInsetPx: progress.initialInset }, fragments: [...progress.fragments], fonts: [...progress.fonts.values()] };
         this.results.set(job.id, partial); this.options.onProgress?.(partial);
@@ -366,11 +382,38 @@ export class OffscreenMeasurePool {
   }
   /** Ordered measurement is the authoritative full-document pagination boundary. */
   async measureAll(): Promise<void> { for (const id of this.index.chunkIds) await this.request(id, "background"); }
+  private reuseContext(view: WordChunkView, numbering: Progress["numbering"]): ReuseContext | undefined {
+    if (!this.options.reuseUnchangedSuffix || view.blocks.length > 64 || view.records.some(record => ["noteReferences", "drawings", "nativeFragments", "section-review"].includes(record.field))) return undefined;
+    const styles = this.session.getStyles(), descriptor = this.index.descriptor(view.chunkId), section = styles.word.metadata.sections[descriptor.sectionIndex ?? 0];
+    if ((section?.columns?.count ?? 1) !== 1) return undefined;
+    const stack = [...view.blocks]; let cost = 0, units = 0;
+    while (stack.length) { const node = stack.pop()!; cost += 1 + (node.runs?.length ?? 0); units += node.text?.length ?? 0; if (cost > 4000 || units > 100000 || node.properties.continuationOf || node.properties.continuationNext) return undefined; stack.push(...node.children); }
+    return { metadata: styles.word.metadata, themeCss: styles.themeCss, key: JSON.stringify([descriptor, view.records, [...numbering], view.nodes.get(descriptor.rootNodeId)?.properties.styleAncestry]), signatures: view.blocks.map(node => wordNodeHtml(node)), boundaries: view.blocks.map(node => JSON.stringify([node.nodeId, node.kind, node.tagName, node.attributes])) };
+  }
+  private reuseSuffix(progress: Progress): boolean {
+    const old = progress.previous, context = progress.context, cursor = progress.cursor;
+    if (!old || !context || progress.row || cursor >= progress.nodes.length || Math.abs((old.advances.get(cursor) ?? Infinity) - progress.advance) >= 0.000001) return false;
+    if (cursor && context.boundaries[cursor - 1] !== old.boundaries[cursor - 1]) return false;
+    for (let i = cursor; i < context.signatures.length; i++) if (context.signatures[i] !== old.signatures[i]) return false;
+    const ids = new Set(progress.nodes.slice(cursor).map(node => node.nodeId));
+    progress.blocks.push(...old.result.metrics.blocks.filter(block => ids.has(block.blockId)));
+    progress.fragments.push(...old.result.fragments.filter(fragment => ids.has(fragment.blockId)));
+    for (const [at, advance] of old.advances) if (at > cursor) progress.advances.set(at, advance);
+    for (const sample of old.fonts) if (sample.from >= cursor) {
+      progress.fontSamples.push(sample);
+      for (const font of sample.values) { const key = font.requestedFamily + "\u0000" + font.selectedFamily, current = progress.fonts.get(key); progress.fonts.set(key, current ? { ...font, glyphAuditComplete: current.glyphAuditComplete && font.glyphAuditComplete, missingCharacters: [...new Set([...current.missingCharacters, ...font.missingCharacters])] } : font); }
+    }
+    progress.advance = old.result.metrics.heightPx; progress.cursor = progress.nodes.length;
+    return true;
+  }
+  private completed(chunkId: string, progress: Progress): WordMeasuredChunk {
+    return { chunkId, metrics: { estimated: false, heightPx: progress.advance, pageCount: Math.max(1, Math.ceil((progress.initialInset + progress.advance - 0.001) / this.index.pitchForChunk(chunkId))), blocks: progress.blocks, startInsetPx: progress.initialInset }, fragments: progress.fragments, fonts: [...progress.fonts.values()] };
+  }
   dispose(): void {
     if (this.disposed) return; this.disposed = true;
     this.scheduler.dispose(); this.scheduled = false;
     for (const id of [...this.jobs.keys()]) this.cancel(id);
     if (this.active) this.active.cancelled = true;
-    this.results.clear(); this.progress.clear(); this.dependents.clear(); this.fontState.loadedFontFamilies.clear(); this.fontState.requests.clear(); releaseWordChunkScope(this.element); this.element.replaceChildren(); this.element.remove(); if (this.ownsTheme) this.theme.remove();
+    this.results.clear(); this.progress.clear(); this.measuredSources.clear(); this.dependents.clear(); this.fontState.loadedFontFamilies.clear(); this.fontState.requests.clear(); releaseWordChunkScope(this.element); this.element.replaceChildren(); this.element.remove(); if (this.ownsTheme) this.theme.remove();
   }
 }

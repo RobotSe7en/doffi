@@ -11,6 +11,7 @@ import type { WordPaintedPage } from "./page-dom.js";
 export interface WordCanvasPin { readonly id: number }
 export interface MountedPageWindow { readonly startPage: number; readonly endPage: number; readonly mountedPages: readonly number[] }
 export interface VirtualizedWordCanvasOptions {
+  readonly reuseUnchangedSuffix?: boolean;
   readonly overscan?: number;
   readonly fonts?: readonly WordWebFont[];
   readonly sliceBudgetMs?: number;
@@ -71,6 +72,7 @@ export class VirtualizedWordCanvas {
     // A separate host within the same shadow tree shares exactly the same CSS.
     const measureHost = document.createElement("div"); measureHost.style.position = "absolute"; this.root.append(measureHost);
     this.measurePool = new OffscreenMeasurePool(measureHost, session, this.layout, {
+      ...(options.reuseUnchangedSuffix === undefined ? {} : { reuseUnchangedSuffix: options.reuseUnchangedSuffix }),
       ...(options.fonts ? { fonts: options.fonts } : {}), ...(options.sliceBudgetMs ? { sliceBudgetMs: options.sliceBudgetMs } : {}), ...(options.onSlice ? { onSlice: options.onSlice } : {}),
       ...(options.onUnitStart ? { onUnitStart: options.onUnitStart } : {}), ...(options.onUnitEnd ? { onUnitEnd: options.onUnitEnd } : {}),
       onProgress: () => this.schedule(), onMeasured: result => this.measured(result),
