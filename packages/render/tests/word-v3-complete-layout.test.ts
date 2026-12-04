@@ -36,12 +36,13 @@ it("matches every native story, table/text fragment and physical page between vi
     const sourceCss = print.pages.flatMap((page: HTMLElement) => [...page.querySelectorAll<HTMLElement>("[data-word-script]")]).map((node: HTMLElement) => [node.dataset.wordScript, getComputedStyle(node).getPropertyValue("--word-font-" + node.dataset.wordScript).trim()]);
     const grid = print.pages.flatMap((page: HTMLElement) => [...page.querySelectorAll<HTMLElement>('[style*="--word-contextual-spacing"]')]).map((node: HTMLElement) => ({ lineHeight: parseFloat(getComputedStyle(node).lineHeight), contextual: getComputedStyle(node).getPropertyValue("--word-contextual-spacing").trim() }));
     const tables = print.pages.filter((page: HTMLElement) => page.textContent?.includes("表格行")), headers = tables.map((page: HTMLElement) => page.querySelectorAll("[data-word-tbl-header],[data-word-repeat-header],thead").length);
-    const result = { pages: print.pages.length, preview: editor.canvas.layout.pageCount(), differences, sameNode, sourceCss: [...new Map(sourceCss.map((value: unknown[]) => [JSON.stringify(value), value])).values()], grid, headers, textStart: text.slice(0, 350), metrics: editor.canvas.layout.chunkIds.map((id: string) => [id, editor.canvas.layout.getChunk(id).heightPx, print.layout.getChunk(id).heightPx]),
+    const result = { typographyCount: text.split("中文（标点），句号。ABCéمرحبا𠀀").length - 1, endnotePages: print.pages.flatMap((page: HTMLElement, index: number) => page.textContent?.includes("尾注内容") ? [index] : []), pages: print.pages.length, preview: editor.canvas.layout.pageCount(), differences, sameNode, sourceCss: [...new Map(sourceCss.map((value: unknown[]) => [JSON.stringify(value), value])).values()], grid, headers, textStart: text.slice(0, 350), metrics: editor.canvas.layout.chunkIds.map((id: string) => [id, editor.canvas.layout.getChunk(id).heightPx, print.layout.getChunk(id).heightPx]),
       stories: [text.includes("固定页眉𠀀"), text.includes("固定页脚"), text.includes("脚注内容𠀀"), text.includes("尾注内容")], digest: w.__wordV3DigestCalls, errors };
     print.dispose(); await editor.dispose(); await session.dispose(); return result;
   }, await wordStoreData(store));
   console.log(JSON.stringify(result));
   expect(result.pages).toBeGreaterThan(2); expect(result.preview).toBe(result.pages); expect(result.differences).toEqual([]);
+  expect(result.typographyCount).toBe(2); expect(result.endnotePages).toEqual([result.pages - 1]);
   expect(result.sameNode).toBe(true); expect(result.stories).toEqual([true, true, true, true]);
   for (const [role, family] of [["ascii", '"Arial"'], ["hAnsi", '"Calibri"'], ["eastAsia", '"SimSun"'], ["cs", '"Times New Roman"']]) expect(result.sourceCss).toContainEqual([role, family]);
   expect(result.grid.length).toBeGreaterThan(0); expect(result.grid.every((entry: { contextual: string }) => entry.contextual === "1")).toBe(true);

@@ -386,7 +386,7 @@ export async function createWordChunkDom(document: Document, parent: HTMLElement
     const punctuation = wordPunctuationLayout(scoped, word, new Set(), limits, true), widths = wordRunWidthLayout(scoped, limits), tabs = scope.querySelector("[data-word-tab]") ? wordTabLayout(scoped, word ?? { tabs: [] } as unknown as WordMetadata) : emptyTabs;
     const grid = applyWordGrid(scoped, flow, bridge.metadata.sections[0]!, limits, word);
     widths.measure(flow); tabs.measure(flow); punctuation.measure(flow); grid?.measure();
-    const notes = present(word?.noteReferences) ? composeWordNotes(scoped, bridge.model, source, limits) : emptyNotes;
+    const notes = (present(word?.noteReferences) || word?.noteReferences?.some(reference => word.notes?.some(note => note.kind === "endnote" && note.noteId === reference.noteId))) ? composeWordNotes(scoped, bridge.model, source, limits) : emptyNotes;
     return { scope, article, flow, document: scoped, source, metadata: bridge.metadata, fonts, notes, drawings, punctuation, widths, tabs, dispose() { notes.dispose(); drawings.reset(); punctuation.reset(); widths.reset(); grid?.dispose(); scope.remove(); scopedRoots.delete(owner); if (!options.scope) releaseWordChunkScope(scope); } };
   } catch (error) { scope.remove(); scopedRoots.delete(owner); if (!options.scope) releaseWordChunkScope(scope); throw error; }
 }

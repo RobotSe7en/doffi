@@ -188,7 +188,7 @@ export class VirtualizedWordCanvas {
           continue;
         }
         const fragments = band.chunkSlices.flatMap(slice => this.measurePool.get(slice.chunkId)?.fragments.filter(f => f.page === i - this.layout.firstPageForChunk(slice.chunkId)) ?? []);
-        const signature = band.sectionIndex + ":" + band.rect.y + ":" + band.chunkSlices.map(s => s.chunkId + ":" + s.offsetPx).join("|");
+        const signature = band.sectionIndex + ":" + band.rect.y + ":" + band.chunkSlices.map(s => s.chunkId + ":" + s.offsetPx + (this.layout.descriptor(s.chunkId).tableRows ? ":" + this.layout.getChunk(s.chunkId).heightPx : "")).join("|");
         let mounted = this.mounted.get(i);
         if (!mounted || signature !== mounted.signature || mounted.fragments.length !== fragments.length || fragments.some((f, j) => f !== mounted!.fragments[j])) {
           const page = await this.painter.page(this.element.ownerDocument, band);

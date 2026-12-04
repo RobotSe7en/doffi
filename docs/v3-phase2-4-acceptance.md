@@ -143,3 +143,9 @@ pnpm run test:built packages/render/tests/word-v3-complete-layout.test.ts --maxW
 <!-- phase2-4-measurements -->
 
 尚无主代理最终串行测量样本。
+
+## 主代理完整布局续修
+
+保留上文最初失败及其定位记录。主代理随后修复：表格挂载签名纳入最终逻辑高度，防止部分测量产生的旧占位高度留在视口；将 endnote 派生流路由到 docEnd／sectEnd 的末块并纳入同一分页和片段输出，来源失效同步清理路由；分页单位切换按浏览器 1/64px 坐标粒度校准近边界前缀，避免约 0.003px 舍入使完整后续段落被裁进页间空隙。
+
+同一 `word-v3-complete-layout.test.ts` 重新运行已退出 0（1 文件／1 项）：逐页文字／UTF-16／片段几何一致、两段四字体混排完整出现、网格与上下文间距、重复表头、四类 story 与 docEnd 尾注末页、同画布查看／编辑及热路径 SHA=0 全部保留硬断言。复杂 begin/end TOC、额外多节尾注回归与最终串行压力仍待续验，本条不替代它们。
