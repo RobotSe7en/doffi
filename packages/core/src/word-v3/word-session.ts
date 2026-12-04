@@ -598,9 +598,15 @@ export class WordKernelSession {
     return { bold: /bold|^[6-9]00$/.test(css["font-weight"] ?? ""), italic: css["font-style"] === "italic", underline: (css["text-decoration-line"] ?? "").includes("underline"), color: css.color ?? "#000000", fontSize: css["font-size"] ?? "12pt", ...Object.fromEntries(["ascii", "hAnsi", "eastAsia", "cs"].map(role => [role, css[`--word-font-${role}`] ?? family])) };
   }
   formatText(target: WordNodeTarget, from: number, to: number, format: WordFormat | "clear", options: KernelOpOptions = {}): Promise<void> {
-    return this.edit(async (tx) => {
+    return this.formatTextRanges([{ target, from, to }], format, options);
+  }
+  /** A cross-paragraph format command commits and compensates as one operation. */
+  formatTextRanges(ranges: readonly Pick<WordTextRangeEdit, "target" | "from" | "to">[], format: WordFormat | "clear", options: KernelOpOptions = {}): Promise<void> {
+    return this.edit(async tx => {
       const values = format === "clear" ? Object.fromEntries(["bold", "italic", "underline", "color", "fontSize", "ascii", "hAnsi", "eastAsia", "cs", "hyperlink"].map(key => [key, null])) : format;
-      for (const part of await this.textParts(target, from, to)) {
+      const parts = [];
+      for (const range of ranges) parts.push(...await this.textParts(range.target, range.from, range.to));
+      for (const part of parts) {
         const defaults = Object.values(values).some(value => value === null) ? this.paragraphDefaults(part.chunkId, part.node) : {};
         for (const [key, value] of Object.entries(values))
           if (value !== undefined)

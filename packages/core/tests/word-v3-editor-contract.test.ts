@@ -65,3 +65,13 @@ it.each([1, 3])("joins selected paragraph chains with one atomic delete and undo
   expect((await session.readParagraph("p2")).text).toBe("末段𠀀");
   expect(await session.undo()).toBe(false); await session.dispose();
 });
+it("validates and formats a cross-chunk selection with one undo step", async () => {
+  const { session } = await setup();
+  await expect(session.formatTextRanges([{ target: "p0", from: 0, to: 2 }, { target: "p2", from: 3, to: 4 }], { bold: true })).rejects.toThrow();
+  expect((await session.readParagraph("p0")).runs!.some(run => run.marks.bold === true)).toBe(false);
+  await session.formatTextRanges([{ target: "p0", from: 0, to: 2 }, { target: "p2", from: 0, to: 2 }], { bold: true, eastAsia: "宋体" });
+  for (const id of ["p0", "p2"]) expect((await session.readParagraph(id)).runs!.some(run => run.marks.bold === true && run.marks.eastAsia === "宋体")).toBe(true);
+  await session.undo();
+  for (const id of ["p0", "p2"]) expect((await session.readParagraph(id)).runs!.some(run => run.marks.bold === true)).toBe(false);
+  expect(await session.undo()).toBe(false); await session.dispose();
+});
