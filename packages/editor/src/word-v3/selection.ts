@@ -131,11 +131,29 @@ export function wordV3DomBoundary(stage: HTMLElement, point: WordV3Point): { nod
   }
   return undefined;
 }
-/** Highlight only projected, mounted fragments; never asks the canvas for cold pages. */
-export function paintWordV3Selection(stage: HTMLElement, logical: WordV3Selection, layer: HTMLElement): void {
-  layer.replaceChildren(); const ordered = logical.ordered(); if (!ordered) return;
-  const bounds = stage.getBoundingClientRect();
+/** One viewport-sized canvas paints projected ranges without adding per-run DOM.
+ * The bitmap is bounded independently of document height and hardware DPR. */
+export function paintWordV3Selection(stage: HTMLElement, logical: WordV3Selection, layer: HTMLCanvasElement, viewport: HTMLElement): void {
+  const width = Math.max(1, viewport.clientWidth), height = Math.max(1, viewport.clientHeight), ratio = viewport.ownerDocument.defaultView!.devicePixelRatio;
+  const scale = Math.min(2, Number.isFinite(ratio) ? Math.max(1, ratio) : 1, 4096 / Math.max(width, height));
+  const pixelWidth = Math.max(1, Math.ceil(width * scale)), pixelHeight = Math.max(1, Math.ceil(height * scale));
+  if (layer.width !== pixelWidth) layer.width = pixelWidth;
+  if (layer.height !== pixelHeight) layer.height = pixelHeight;
+  layer.style.width = width + "px"; layer.style.height = height + "px";
+  // The canvas is an absolute sibling of the stage. Cancel native scrolling so
+  // it stays over the visible content without affecting document scroll extent.
+  layer.style.left = viewport.scrollLeft + "px"; layer.style.top = viewport.scrollTop + "px";
+  const context = layer.getContext("2d");
+  if (!context) throw new DocumentError("UnsupportedFeature", "Word selection requires a Canvas 2D context.");
+  context.setTransform(1, 0, 0, 1, 0, 0); context.clearRect(0, 0, layer.width, layer.height); context.setTransform(scale, 0, 0, scale, 0, 0);
+  context.fillStyle = "rgba(70,139,223,0.27)";
+  let painted = 0;
+  const finish = (): void => { layer.dataset.wordV3SelectionRects = String(painted); };
+  const ordered = logical.ordered(); if (!ordered || viewport.clientWidth === 0 || viewport.clientHeight === 0) { finish(); return; }
+  const box = viewport.getBoundingClientRect(), left = box.left + viewport.clientLeft, top = box.top + viewport.clientTop, right = left + width, bottom = top + height;
   for (const span of stage.querySelectorAll<HTMLElement>("[data-word-source-node]")) {
+    const bounds = span.getBoundingClientRect();
+    if (bounds.bottom <= top || bounds.top >= bottom || bounds.right <= left || bounds.left >= right) continue;
     const chunkId = span.closest<HTMLElement>("[data-word-chunk-id]")?.dataset.wordChunkId; if (!chunkId) continue;
     const start = { chunkId, nodeId: span.dataset.wordSourceNode!, offset: Number(span.dataset.wordFrom) }, end = { ...start, offset: Number(span.dataset.wordTo) };
     if (logical.compare(end, ordered[0]) <= 0 || logical.compare(start, ordered[1]) >= 0) continue;
@@ -143,6 +161,11 @@ export function paintWordV3Selection(stage: HTMLElement, logical: WordV3Selectio
     const from = logical.compare(start, ordered[0]) < 0 ? wordV3DomBoundary(stage, ordered[0]) : undefined;
     const to = logical.compare(end, ordered[1]) > 0 ? wordV3DomBoundary(stage, ordered[1]) : undefined;
     if (from) range.setStart(from.node, from.offset); if (to) range.setEnd(to.node, to.offset);
-    for (const rect of range.getClientRects()) { const box = stage.ownerDocument.createElement("i"); box.style.cssText = `position:absolute;pointer-events:none;background:#468bdf44;left:${rect.left - bounds.left}px;top:${rect.top - bounds.top}px;width:${rect.width}px;height:${rect.height}px`; layer.append(box); }
+    for (const rect of range.getClientRects()) {
+      const x = Math.max(left, rect.left), y = Math.max(top, rect.top), endX = Math.min(right, rect.right), endY = Math.min(bottom, rect.bottom);
+      if (endX <= x || endY <= y) continue;
+      context.fillRect(x - left, y - top, endX - x, endY - y); painted++;
+    }
   }
+  finish();
 }
