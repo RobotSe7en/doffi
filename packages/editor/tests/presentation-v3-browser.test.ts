@@ -16,12 +16,12 @@ describe("presentation v3 real Chromium UI", () => {
   });
   it("commits real pointer move and eight-direction resize, then compensates Undo/Redo", async () => {
     await install(); await mount();
-    const rectangle = await browser.page.evaluate(`(()=>{const r=editor.stage.objectElement('shape-0').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2,scale:editor.stage.scale}})()`);
+    const rectangle = await browser.page.evaluate<{ x: number; y: number; scale: number }>(`(()=>{const r=editor.stage.objectElement('shape-0').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2,scale:editor.stage.scale}})()`);
     await browser.page.mouse.move(rectangle.x, rectangle.y); await browser.page.mouse.down(); await browser.page.mouse.move(rectangle.x + 35, rectangle.y + 20, { steps: 4 }); await browser.page.mouse.up();
     await browser.page.evaluate(`editor.idle()`);
     const moved = await browser.page.evaluate<Record<string, any>>(`(()=>{const node=session.getSlide('slide.0').nodes.get('shape-0');return {x:node.properties.x,y:node.properties.y,handles:editor.stage.interactionLayer.querySelectorAll('[data-presentation-handle]').length}})()`);
     expect(moved.x).toBeCloseTo(600 + 35 / rectangle.scale * .75, 1); expect(moved.y).toBeCloseTo(180 + 20 / rectangle.scale * .75, 1); expect(moved.handles).toBe(9);
-    const handle = await browser.page.evaluate(`(()=>{const r=editor.stage.interactionLayer.querySelector('[data-presentation-handle="se"]').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`);
+    const handle = await browser.page.evaluate<{ x: number; y: number }>(`(()=>{const r=editor.stage.interactionLayer.querySelector('[data-presentation-handle="se"]').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`);
     await browser.page.mouse.move(handle.x, handle.y); await browser.page.mouse.down(); await browser.page.mouse.move(handle.x + 30, handle.y + 20, { steps: 3 }); await browser.page.mouse.up(); await browser.page.evaluate(`editor.idle()`);
     const result = await browser.page.evaluate<Record<string, any>>(`(async()=>{const after=session.getSlide('slide.0').nodes.get('shape-0').properties.width;await session.undo();const undone=session.getSlide('slide.0').nodes.get('shape-0').properties.width??200;await session.redo();return {after,undone,redone:session.getSlide('slide.0').nodes.get('shape-0').properties.width,sha:window.__presentationV3DigestCalls}})()`);
     expect(result.after).toBeGreaterThan(200); expect(result.undone).toBe(200); expect(result.redone).toBe(result.after); expect(result.sha).toBe(0); await cleanup();

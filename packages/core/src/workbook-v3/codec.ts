@@ -42,7 +42,7 @@ export function decodeWorkbookTile(input: Uint8Array, pools?: {
         throw new Error("Invalid tile frame.");
     // Native storage RPC already transferred the complete frame into this
     // Worker. Consume that receipt once; ordinary caller bytes stay isolated.
-    const bytes = takeTransferredWorkbookSnapshot(input) ? input : input.slice(), view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length), flags = view.getUint32(16, true), metadataSize = view.getUint32(20, true);
+    const bytes = takeTransferredWorkbookSnapshot(input) ? input : new Uint8Array(input), view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length), flags = view.getUint32(16, true), metadataSize = view.getUint32(20, true);
     const planesSize = TILE_CELLS * (17 + (flags ? 4 : 0)), end = 32 + planesSize;
     if (view.getUint32(4, true) !== 2 || flags > 1 || view.getUint32(24, true) || view.getUint32(28, true) || end + metadataSize !== bytes.length || metadataSize > 8 * 1024 * 1024)
         throw new Error("Invalid tile bounds.");

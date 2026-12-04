@@ -69,7 +69,7 @@ export async function importPptxToChunkedPackage(bytes: Uint8Array, store: Chunk
 export async function exportChunkedPackageToPptx(store: ChunkStore & AssetStreamProvider, options: PptxExportOptions & { readonly verifyReopen?: boolean } = {}): Promise<PptxExportResult> {
     const target = presentationStore(store), { manifest } = await readChunkPackage(target), stored = await target.readStyles(), sourceStyles = readPresentationStyles(stored.tokens, stored.themeCss), views: SlideChunkView[] = [];
     for (const descriptor of sourceStyles.presentation.slides) {
-        const snapshot = await readIndexedChunk(store, manifest, descriptor.chunkId), kernel = createDocumentKernel({ actorId: "presentation-native-export" });
+        const snapshot = await readIndexedChunk(store, manifest, descriptor.chunkId), kernel = createDocumentKernel({ actorId: "presentation-native-export", allowDirectCommit: true });
         kernel.loadChunk(snapshot);
         views.push(projectSlideChunk(kernel.projectChunk(descriptor.chunkId), sourceStyles));
     }

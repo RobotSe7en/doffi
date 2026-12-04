@@ -85,3 +85,6 @@ export type { WordClipboardFormat, WordClipboardStyleDefinition } from "./word-c
 export { copyWordClipboardImages } from "./word-clipboard-images.js";
 
 export * from "./word-v3/index.js";
+
+export * from "./workbook-v3/index.js";
+export * from "./presentation-v3/index.js";

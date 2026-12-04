@@ -50,7 +50,7 @@ export async function importDocxToChunkedPackage(bytes: Uint8Array, store: Chunk
 export async function exportChunkedPackageToDocx(store: ChunkStore & AssetStreamProvider, options: DocxChunkExportOptions = {}): Promise<DocxExportResult> {
   const target = writable(store), { manifest } = await readChunkPackage(target), storedStyles = await target.readStyles(), sourceStyles = readWordStyles(storedStyles.tokens, storedStyles.themeCss), views: WordChunkView[] = [];
   for (const descriptor of sourceStyles.word.chunks) {
-    const snapshot = await readIndexedChunk(store, manifest, descriptor.chunkId), kernel = createDocumentKernel({ actorId: "word-native-export" });
+    const snapshot = await readIndexedChunk(store, manifest, descriptor.chunkId), kernel = createDocumentKernel({ actorId: "word-native-export", allowDirectCommit: true });
     kernel.loadChunk(snapshot);
     views.push(projectWordChunk(kernel.projectChunk(descriptor.chunkId), sourceStyles));
   }

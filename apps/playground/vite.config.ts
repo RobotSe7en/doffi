@@ -81,6 +81,7 @@ function collaborationExamples(): Plugin {
   for (const name of ["NOTO-LICENSE.txt", "ZHUQUE-OFL.txt", "WENKAI-OFL.txt", "sources.json"])
     assets["word-fonts/" + name] = readFileSync(new URL("./src/assets/word-fonts/" + name, import.meta.url), "utf8");
   for (const name of readdirSync(new URL("../../examples/pptx/", import.meta.url)).filter(name => name.endsWith(".pptx"))) assets["pptx/"+name]=readFileSync(new URL("../../examples/pptx/"+name,import.meta.url));
+  assets["xlsx/01-values-text.xlsx"] = readFileSync(new URL("../../examples/xlsx/01-values-text.xlsx", import.meta.url));
   assets["xlsx/15-ten-thousand-rows.xlsx"] = readFileSync(new URL("../../examples/xlsx/15-ten-thousand-rows.xlsx", import.meta.url));
   return {
     name: "collaboration-examples",

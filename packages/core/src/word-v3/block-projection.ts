@@ -264,13 +264,36 @@ export function projectWordChunk(snapshot: ChunkProjectionSnapshot, _styles: Wor
 const voidTags = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]);
 const attributesHtml = (attributes: Readonly<Record<string, string>>): string => Object.entries(attributes).map(([key, value]) => ` ${key}="${escapeHtml(value)}"`).join("");
 const open = (node: Pick<WordSourceElement, "tagName" | "attributes">): string => `<${node.tagName}${attributesHtml(node.attributes)}>`;
-export function wordSourceHtml(source: WordSourceNode, resolve: (chunkIds: readonly string[], nodeId?: string) => string): string {
-  if (source.kind === "text")
-    return escapeHtml(source.text);
-  if (source.kind === "chunks")
-    return resolve(source.chunkIds, source.nodeId);
-  return open(source) + (voidTags.has(source.tagName) ? "" : source.children.map(child => wordSourceHtml(child, resolve)).join("") + `</${source.tagName}>`);
+function reserveSourceIds(source: WordSourceNode, ids: Set<string>): void {
+  if (source.kind !== "element") return;
+  if (source.attributes["data-node-id"]) ids.add(source.attributes["data-node-id"]);
+  for (const child of source.children) reserveSourceIds(child, ids);
 }
+function reserveNodeIds(node: WordNodeView, ids: Set<string>): void {
+  ids.add(node.nodeId);
+  if (node.properties.opaque) reserveSourceIds(node.properties.opaque as unknown as WordSourceElement, ids);
+  for (const run of node.runs ?? []) { for (const path of run.path) reserveSourceIds(path, ids); if (run.embed) reserveSourceIds(run.embed.source, ids); }
+  for (const child of node.children) reserveNodeIds(child, ids);
+}
+export function wordSourceHtml(source: WordSourceNode, resolve: (chunkIds: readonly string[], nodeId?: string) => string, cacheIdentity?: string, reservedIds?: Set<string>): string {
+  if (source.kind === "text") return escapeHtml(source.text);
+  if (source.kind === "chunks") return resolve(source.chunkIds, source.nodeId);
+  const ids = reservedIds ?? new Set<string>(); if (!reservedIds) reserveSourceIds(source, ids);
+  const allocate = (candidate: string): string => { let id = candidate, suffix = 0; while (ids.has(id)) id = candidate + "-" + ++suffix; ids.add(id); return id; };
+  // Native cache identities are temporary and never replace permanent ItemIds.
+  // Reserve all document IDs at the assembly boundary before assigning them.
+  const cache = cacheIdentity ?? ((source.attributes.class ?? "").split(/\s+/).includes("sdk-field-lines") ? source.attributes["data-node-id"] + "-v3cache" : undefined);
+  const attributes: Record<string, string> = { ...source.attributes, ...(cache && !source.attributes["data-node-id"] ? { "data-node-id": allocate(cache) } : {}) };
+  if (cache) {
+    if ((attributes.class ?? "").split(/\s+/).includes("sdk-field-lines")) {
+      if (attributes.style) attributes.style = attributes.style.replace(/(?:^|;)\s*width\s*:\s*100%\s*(?=;|$)/gi, "");
+    } else delete attributes.style;
+    if (!attributes.style) delete attributes.style;
+  }
+  const element = { ...source, attributes };
+  return open(element) + (voidTags.has(source.tagName) ? "" : source.children.map((child, index) => wordSourceHtml(child, resolve, cache ? cache + "." + index : undefined, ids) + (child.kind === "element" && (child.attributes.class ?? "").split(/\s+/).includes("sdk-field-line") && index + 1 < source.children.length ? `<br data-node-id="${escapeHtml(allocate(cache + ".break" + index))}">` : "")).join("") + `</${source.tagName}>`);
+}
+
 function markHtml(run: WordInlineRun, content: string, identity: string): string {
   const css: string[] = [], marks = run.marks;
   for (const [key, value] of Object.entries(marks)) {
@@ -302,9 +325,10 @@ function markHtml(run: WordInlineRun, content: string, identity: string): string
   return html;
 }
 const pathKey = (node: WordSourceElement): string => node.tagName + "\u0000" + JSON.stringify(node.attributes);
-export function wordNodeHtml(node: WordNodeView, resolve: (chunkIds: readonly string[], nodeId?: string) => string = () => ""): string {
+export function wordNodeHtml(node: WordNodeView, resolve: (chunkIds: readonly string[], nodeId?: string) => string = () => "", reservedIds?: Set<string>): string {
+  const ids = reservedIds ?? new Set<string>(); if (!reservedIds) reserveNodeIds(node, ids);
   if (node.properties.opaque)
-    return wordSourceHtml(node.properties.opaque as unknown as WordSourceElement, resolve);
+    return wordSourceHtml(node.properties.opaque as unknown as WordSourceElement, resolve, undefined, ids);
   let body = "";
   if (node.runs) {
     let path: readonly WordSourceElement[] = [];
@@ -316,18 +340,19 @@ export function wordNodeHtml(node: WordNodeView, resolve: (chunkIds: readonly st
         body += `</${path[i]!.tagName}>`;
       for (let i = shared; i < run.path.length; i++)
         body += open(run.path[i]!);
-      body += markHtml(run, run.embed ? wordSourceHtml(run.embed.source, resolve) : escapeHtml(run.text), `${node.nodeId}-v3-${run.from}`);
+      body += markHtml(run, run.embed ? wordSourceHtml(run.embed.source, resolve, undefined, ids) : escapeHtml(run.text), `${node.nodeId}-v3-${run.from}`);
       path = run.path;
     }
     for (let i = path.length - 1; i >= 0; i--)
       body += `</${path[i]!.tagName}>`;
   }
   else
-    body = node.children.map(child => wordNodeHtml(child, resolve)).join("");
+    body = node.children.map(child => wordNodeHtml(child, resolve, ids)).join("");
   return open(node) + (voidTags.has(node.tagName) ? "" : body + `</${node.tagName}>`);
 }
-export function wordChunkHtml(view: WordChunkView, resolve?: (chunkIds: readonly string[], nodeId?: string) => string): string {
-  return view.blocks.map(node => wordNodeHtml(node, resolve)).join("");
+export function wordChunkHtml(view: WordChunkView, resolve?: (chunkIds: readonly string[], nodeId?: string) => string, reservedIds?: Set<string>): string {
+  const ids = reservedIds ?? new Set<string>(); if (!reservedIds) for (const block of view.blocks) reserveNodeIds(block, ids);
+  return view.blocks.map(node => wordNodeHtml(node, resolve, ids)).join("");
 }
 export { same as sameWordItem };
 /** Native text counts cached fields and zero-width OOXML markers as the V1 mapper does. */
@@ -340,7 +365,7 @@ export function wordSourceText(source: WordSourceNode): string {
     return "\n";
   if (source.tagName === "img")
     return "\ufffc";
-  return source.children.map(wordSourceText).join("");
+  return source.children.map((child, index) => wordSourceText(child) + (child.kind === "element" && (child.attributes.class ?? "").split(/\s+/).includes("sdk-field-line") && index + 1 < source.children.length ? "\n" : "")).join("");
 }
 export function wordNativeText(node: WordNodeView): string {
   return (node.runs ?? []).map(run => run.embed ? wordSourceText(run.embed.source) : run.text).join("");

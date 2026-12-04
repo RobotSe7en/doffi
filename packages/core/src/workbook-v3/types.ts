@@ -61,6 +61,9 @@ export interface WorkbookV3SharedData {
     readonly strings: readonly string[];
     readonly styles: readonly KernelValue[];
     readonly assets?: Readonly<Record<string, WorkbookV3Asset>>;
+    readonly visualRules?: readonly import("./visual-rules.js").WorkbookV3NativeVisualRule[];
+    readonly richTextCells?: readonly WorkbookV3RichTextCell[];
+    readonly axisSizes?: readonly WorkbookV3AxisSize[];
     readonly filterOverrides?: Readonly<Record<string, import("./filter-state.js").WorkbookV3FilterRecord>>;
     readonly nativeWorkbookPart?: string;
     readonly nativeMetadata?: KernelValue;
@@ -153,4 +156,22 @@ export interface WorkbookV3Range {
         readonly row: number;
         readonly column: number;
     };
+}
+
+export interface WorkbookV3AxisSize {
+    readonly sheetId: string;
+    readonly axis: "row" | "column";
+    readonly index: number;
+    /** null is a stamped reset to the original native/automatic dimension. */
+    readonly pixels: number | null;
+    readonly opId: import("../kernel/types.js").ItemId;
+    readonly clock: number;
+}
+
+export interface WorkbookV3RichTextCell {
+    readonly sheetId: string;
+    readonly row: number;
+    readonly column: number;
+    readonly text: string;
+    readonly runs: readonly { readonly text: string; readonly cssClass?: string }[];
 }

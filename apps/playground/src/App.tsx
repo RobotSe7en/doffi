@@ -115,10 +115,15 @@ function exportFilename(sourceName: string | undefined, ext: string, fallback: s
 
 const WordV3Playground = lazy(() => import("./WordV3Playground.js").then(module => ({ default: module.WordV3Playground })));
 
+const WorkbookV3Playground = lazy(() => import("./WorkbookV3Playground.js").then(module => ({ default: module.WorkbookV3Playground })));
+const PresentationV3Playground = lazy(() => import("./PresentationV3Playground.js").then(module => ({ default: module.PresentationV3Playground })));
+
 export function App() {
-  return new URLSearchParams(window.location.search).get("word-v3") === "1"
-    ? <Suspense fallback={<p role="status">正在打开 Word v3…</p>}><WordV3Playground /></Suspense>
-    : <DefaultWorkspace />;
+  const params = new URLSearchParams(window.location.search);
+  if (params.get("word-v3") === "1") return <Suspense fallback={<p role="status">正在打开 Word v3…</p>}><WordV3Playground /></Suspense>;
+  if (params.get("workbook-v3") === "1") return <Suspense fallback={<p role="status">正在打开 Workbook v3…</p>}><WorkbookV3Playground /></Suspense>;
+  if (params.get("presentation-v3") === "1") return <Suspense fallback={<p role="status">正在打开 Presentation v3…</p>}><PresentationV3Playground /></Suspense>;
+  return <DefaultWorkspace />;
 }
 
 function DefaultWorkspace() {
@@ -1846,7 +1851,7 @@ function DefaultWorkspace() {
         (!commentsVisible ? " hide-comments" : "")
       }
     >
-      {home && <a href="?word-v3=1" style={{ position: "absolute", top: 20, right: 24, zIndex: 4 }}>试用 Word v3</a>}
+      {home && <nav style={{ position: "absolute", top: 20, right: 24, zIndex: 4, display: "flex", gap: 16 }}><a href="?word-v3=1">试用 Word v3</a><a href="?workbook-v3=1">试用 Workbook v3</a><a href="?presentation-v3=1">试用 Presentation v3</a></nav>}
       {home && (
         <WelcomeScreen
           loading={loading}

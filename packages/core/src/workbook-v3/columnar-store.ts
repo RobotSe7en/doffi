@@ -64,12 +64,41 @@ export class ColumnarWorkbookStore {
                     this.rowHeights.get(sheet.sheetId)!.set(row, 0);
                 }
         }
+        for (const size of shared.axisSizes ?? []) { if (size.pixels === null) this.resetAxisSize(size.sheetId, size.axis, size.index); else this.setAxisSize(size.sheetId, size.axis, size.index, size.pixels); }
+    }
+    resetAxisSize(sheetId: string, axis: "row" | "column", index: number): void {
+        const sheet = this.sheet(sheetId), metadata = sheet.metadata as unknown as import("../contracts/workbook.js").WorkbookSheet | undefined;
+        if (!["row", "column"].includes(axis) || !Number.isInteger(index) || index < 0 || index >= (axis === "row" ? sheet.rowCount : sheet.columnCount)) throw new Error("Invalid workbook axis reset.");
+        if (axis === "row") {
+            const run = metadata?.rowDimensions.find(run => run.from <= index && run.to >= index), hidden = run?.hidden ?? metadata?.defaultRowsHidden ?? false;
+            const bases = this.baseRowHeights.get(sheetId)!; if (run?.heightPt === undefined) bases.delete(index); else bases.set(index, run.heightPt / .75);
+            this.hiddenRows.get(sheetId)!.set(index, hidden);
+            this.rowHeights.get(sheetId)!.set(index, hidden || this.filteredRows.get(sheetId)!.get(index) ? 0 : run?.heightPt !== undefined ? run.heightPt / .75 : Math.max(sheet.defaultRowHeight ?? 20, this.measuredRows.get(sheetId)!.get(index) ?? 0));
+        } else {
+            const run = metadata?.columnDimensions.find(run => run.from <= index && run.to >= index), widths = this.measurementColumnWidths.get(sheetId)!, width = run?.width === undefined ? widths.defaultSize : excelColumnWidthPixels(run.width, this.maximumDigitWidthPx);
+            widths.set(index, width); this.hiddenColumns.get(sheetId)!.set(index, !!run?.hidden); this.columnWidths.get(sheetId)!.set(index, run?.hidden ? 0 : width);
+        }
+        this.revision++;
+    }
+    setAxisSize(sheetId: string, axis: "row" | "column", index: number, pixels: number): void {
+        const sheet = this.sheet(sheetId), maximum = axis === "row" ? 409 / .75 : excelColumnWidthPixels(255, this.maximumDigitWidthPx);
+        if (!["row", "column"].includes(axis) || !Number.isInteger(index) || index < 0 || index >= (axis === "row" ? sheet.rowCount : sheet.columnCount) || !Number.isFinite(pixels) || pixels < 0 || pixels > maximum) throw new Error("Invalid workbook axis size.");
+        if (axis === "row") {
+            this.baseRowHeights.get(sheetId)!.set(index, pixels);
+            this.hiddenRows.get(sheetId)!.set(index, pixels === 0);
+            this.rowHeights.get(sheetId)!.set(index, this.filteredRows.get(sheetId)!.get(index) ? 0 : pixels);
+        } else {
+            this.hiddenColumns.get(sheetId)!.set(index, pixels === 0);
+            if (pixels > 0) this.measurementColumnWidths.get(sheetId)!.set(index, pixels);
+            this.columnWidths.get(sheetId)!.set(index, pixels);
+        }
+        this.revision++;
     }
     setMeasuredRowHeight(sheetId: string, row: number, pixels: number): void {
         const sheet = this.sheet(sheetId), metadata = sheet.metadata as unknown as import("../contracts/workbook.js").WorkbookSheet | undefined, source = metadata?.rowDimensions.find(run => run.from <= row && run.to >= row);
         if (!Number.isFinite(pixels) || pixels < 0)
             throw new Error("Invalid measured row height.");
-        if (this.hiddenRows.get(sheetId)!.get(row) || source?.heightPt !== undefined || source?.autoHeight === false || metadata?.defaultRowHeightCustom && source?.autoHeight !== true)
+        if (this.baseRowHeights.get(sheetId)!.has(row) || this.hiddenRows.get(sheetId)!.get(row) || source?.heightPt !== undefined || source?.autoHeight === false || metadata?.defaultRowHeightCustom && source?.autoHeight !== true)
             return;
         this.measuredRows.get(sheetId)!.set(row, pixels);
         if (!this.filteredRows.get(sheetId)!.get(row))

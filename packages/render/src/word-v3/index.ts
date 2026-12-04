@@ -11,5 +11,5 @@ export { instantiateWordNode, instantiateWordDomData } from "./chunk-dom.js";
 export type { WordDomData } from "./chunk-dom.js";
 export { tablePageSlice as projectWordTablePageSlice } from "./page-dom.js";
 
-export { wordV3NodePage, wordV3PageLabel } from "./page-projection.js";
+export { wordV3NodePage, wordV3PageLabel, readWordV3PageBoundary } from "./page-projection.js";
 export type { WordV3PageBoundary } from "./page-projection.js";

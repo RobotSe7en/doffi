@@ -15,5 +15,14 @@ export interface WordV3PageBoundary {
   readonly pageIndex: number;
   readonly width: number;
   readonly height: number;
-  readonly fragments: readonly { readonly chunkId: string; readonly blockId: string; readonly top: number; readonly left: number; readonly width: number; readonly from?: string; readonly to?: string }[];
+  readonly fragments: readonly { readonly chunkId: string; readonly blockId: string; readonly top: number; readonly left: number; readonly width: number; readonly height: number; readonly from?: string; readonly to?: string }[];
+}
+
+/** Read the physical painted fragments without consulting another layout model. */
+export function readWordV3PageBoundary(page: HTMLElement): WordV3PageBoundary {
+  const rect = page.getBoundingClientRect(), round = (value: number): number => Math.round(value * 64) / 64;
+  return { pageIndex: Number(page.dataset.wordPageIndex), width: round(rect.width), height: round(rect.height), fragments: [...page.querySelectorAll<HTMLElement>(".word-v3-fragment")].map(fragment => {
+    const bounds = fragment.getBoundingClientRect(), first = fragment.querySelector<HTMLElement>("[data-word-from]"), last = [...fragment.querySelectorAll<HTMLElement>("[data-word-to]")].pop();
+    return { chunkId: fragment.closest<HTMLElement>("[data-word-chunk-id]")!.dataset.wordChunkId!, blockId: fragment.dataset.wordBlockId!, top: round(bounds.top - rect.top), left: round(bounds.left - rect.left), width: round(bounds.width), height: round(bounds.height), ...(first?.dataset.wordFrom === undefined ? {} : { from: first.dataset.wordFrom }), ...(last?.dataset.wordTo === undefined ? {} : { to: last.dataset.wordTo }) };
+  }) };
 }

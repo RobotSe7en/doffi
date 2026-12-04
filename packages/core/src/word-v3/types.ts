@@ -96,6 +96,7 @@ export interface WordAnnotation {
   readonly anchor: ItemRangeAnchor | MovableContainerAnchor;
   readonly body: string;
   readonly status: "open" | "resolved" | "closed" | "needs_reanchor";
+  readonly replyTo?: string;
   readonly original?: DeepReadonly<Annotation>;
 }
 export interface WordAnnotationView extends WordAnnotation {

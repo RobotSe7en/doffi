@@ -1,3 +1,7 @@
+import { planWordTocRefresh } from "./toc-plan.js";
+import { createWordTocResult } from "./toc.js";
+import type { DeepReadonly } from "../runtime.js";
+import type { WordTocEntry } from "./toc.js";
 import { WordSyncHistory, wordOpEnd, wordImportOp, wordVectorSeq } from "./sync-history.js";
 import { wordImageSize } from "./image-size.js";
 import { validateAssetFormat } from "../document/assets.js";
@@ -1062,6 +1066,60 @@ export class WordKernelSession {
       tx.set(chunkId, root, `record:fields:${id}`, { field: "fields", index: 1000000 + this.serial, value: { nodeId: id, instruction, resultState: "cached" } });
     });
   }
+  refreshTocField(fieldNodeId: string, entries: readonly WordTocEntry[]): Promise<void> {
+    return this.edit(async tx => {
+      createWordTocResult({ kind: "element", tagName: "span", attributes: {}, children: [] }, entries);
+      const headings = new Set(this.outline.map(heading => heading.nodeId));
+      if (entries.some(entry => !headings.has(entry.targetNodeId))) fail("TOC references an unknown heading.");
+      const known = this.styles.word.nodeChunks[fieldNodeId];
+      if (known) await this.ensure(known);
+      const definitions = (): Map<string, DeepReadonly<WordMetadata["fields"][number]>> => {
+        const fields = new Map(this.styles.word.metadata.word?.fields.map(field => [field.nodeId, field]));
+        const removed = new Set<string>();
+        for (const loaded of this.loaded.values()) for (const record of loaded.view.records) {
+          if (record.field === "fields") { const field = record.value as unknown as WordMetadata["fields"][number]; fields.set(field.nodeId, field); }
+          if (record.field === "fieldRemovals") for (const id of record.value as readonly string[]) removed.add(id);
+        }
+        for (const id of removed) fields.delete(id);
+        return fields;
+      };
+      let field = definitions().get(fieldNodeId);
+      if (!field || !/^TOC(?:\s|$)/i.test(field.instruction.trim())) fail("The target is not a TOC field.");
+      const body = this.styles.word.chunks.filter(chunk => chunk.sectionIndex !== undefined), ids = new Set<string>();
+      for (const id of [field.nodeId, ...field.resultNodeIds ?? [], ...field.endNodeId ? [field.endNodeId] : []]) {
+        const chunkId = this.styles.word.nodeChunks[id]; if (chunkId) ids.add(chunkId);
+      }
+      if (field.endNodeId) {
+        const begin = body.findIndex(chunk => chunk.chunkId === this.styles.word.nodeChunks[fieldNodeId]), end = body.findIndex(chunk => chunk.chunkId === this.styles.word.nodeChunks[field!.endNodeId!]);
+        if (begin < 0 || end < begin) fail("The complete TOC control range is missing from the source index.");
+        for (let index = begin; index <= end; index++) ids.add(body[index]!.chunkId);
+      }
+      await this.ensureChunksLoaded([...ids]); field = definitions().get(fieldNodeId)!;
+      const views = body.flatMap(chunk => this.loaded.get(chunk.chunkId)?.view ?? []), plan = planWordTocRefresh(views, field, entries);
+      for (const change of plan.changes) {
+        const node = this.loadedChunk(change.chunkId).view.nodes.get(change.nodeId) ?? fail("Missing TOC source paragraph.");
+        for (const range of change.deleteRanges) this.textRange(node, range.from, range.to);
+      }
+      let owner: { chunkId: string; nodeId: string } | undefined;
+      for (const change of plan.changes) {
+        const loaded = this.loadedChunk(change.chunkId), node = loaded.view.nodes.get(change.nodeId)!;
+        for (const range of change.deleteRanges) tx.delete(change.chunkId, loaded.index.spans(node.from! + range.from, node.from! + range.to));
+        if (change.deleteNode) tx.deleted(change.chunkId, change.nodeId);
+        if (change.embeds) {
+          tx.set(change.chunkId, change.nodeId, "embeds", change.embeds as unknown as KernelValue);
+          const contains = (source: import("./types.js").WordSourceNode): boolean => source.kind === "element" && (source.attributes["data-node-id"] === fieldNodeId || source.children.some(contains));
+          if (change.embeds.some(embed => contains(embed.source))) owner = { chunkId: change.chunkId, nodeId: change.nodeId };
+        }
+      }
+      if (!owner) fail("The TOC has no live begin item.");
+      const root = this.styles.word.chunks.find(chunk => chunk.chunkId === owner!.chunkId)!.rootNodeId;
+      const existing = Object.entries(this.loadedChunk(owner.chunkId).projection.properties[root] ?? {}).find(([, value]) => (value as unknown as { field?: string; value?: { nodeId?: string } })?.field === "fields" && (value as unknown as { value?: { nodeId?: string } }).value?.nodeId === fieldNodeId)?.[0] ?? `record:fields:${fieldNodeId}`;
+      tx.set(owner.chunkId, root, existing, { field: "fields", index: 1000000 + this.serial, value: plan.field } as unknown as KernelValue);
+      const key = `record:fieldRemovals:${fieldNodeId}`, prior = tx.value(owner.chunkId, root, key) as unknown as { value?: readonly string[] } | undefined;
+      const removed = [...new Set([...(prior?.value ?? []), ...plan.removedFieldIds])];
+      if (removed.length) tx.set(owner.chunkId, root, key, { field: "fieldRemovals", index: 1000000 + this.serial, value: removed });
+    });
+  }
   /** The shared revision index limits loads to affected chunks, including linked moves. */
   reviewRevisions(revisionIds: readonly string[] | "all", decision: "accept" | "reject"): Promise<void> {
     return this.edit(async (tx) => {
@@ -1246,13 +1304,17 @@ export class WordKernelSession {
       return { kind: "item-range", chunkId, start: index.itemAt(node.from! + from), end: index.itemAt(node.from! + to - 1), bias: "after", quoteFallback: node.text!.slice(from, to), originalSpans: index.spans(node.from! + from, node.from! + to) };
     });
   }
-  addAnnotation(anchor: ItemRangeAnchor | MovableContainerAnchor, body: string): Promise<string> {
+  addAnnotation(anchor: ItemRangeAnchor | MovableContainerAnchor, body: string, options: { readonly replyTo?: string } = {}): Promise<string> {
     return this.edit(async (tx) => {
       if (!body.trim())
         fail("An annotation needs a body.");
       const chunkId = anchor.kind === "item-range" ? anchor.chunkId : (await this.target(anchor.nodeId)).chunkId;
       await this.ensure(chunkId);
-      const annotationId = this.newId("comment"), value: WordAnnotation = { annotationId, chunkId, anchor, body, status: "open" };
+      if (options.replyTo !== undefined) {
+        const parents = await this.annotationParts(options.replyTo);
+        if (!parents.some(parent => parent.chunkId === chunkId) || parents.some(parent => parent.value.replyTo)) fail("A reply must refer to a root comment in the same chunk.");
+      }
+      const annotationId = this.newId("comment"), value: WordAnnotation = { annotationId, chunkId, anchor, body, status: "open", ...(options.replyTo === undefined ? {} : { replyTo: options.replyTo }) };
       tx.set(chunkId, `annotation:${annotationId}`, "annotation", value);
       return annotationId;
     });

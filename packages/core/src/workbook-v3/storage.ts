@@ -1,6 +1,6 @@
 import { decodeText } from "../document/package.js";
 import { assetDigest, validateAssetFormat } from "../document/assets.js";
-import { decodeChunkManifest, encodeChunkManifest, decodeOpLogFrame, encodeStyleTokens, encodeThemeCss, encodeSuggestionOverlay, decodeSuggestionOverlay } from "../chunk-package/codec.js";
+import { decodeChunkManifest, encodeChunkManifest, decodeOpLogFrame, encodeOpLogFrame, encodeStyleTokens, encodeThemeCss, encodeSuggestionOverlay, decodeSuggestionOverlay } from "../chunk-package/codec.js";
 import { decodeWorkbookTile } from "./codec.js";
 import type { WorkbookV3PackageStore } from "./types.js";
 import type { ChunkManifest, ChunkStyleTokens } from "../chunk-package/schema.js";
@@ -45,11 +45,25 @@ export class InMemoryWorkbookChunkStore implements WorkbookV3PackageStore {
     }
     async commitChunkSnapshot(id: string, bytes: Uint8Array, clock: number): Promise<void> {
         this.indexed(id);
-        decodeWorkbookTile(bytes);
+        const tile = decodeWorkbookTile(bytes);
         if (!Number.isSafeInteger(clock) || clock < 0 || clock < (this.manifest.chunkIndex[id]!.compactedClock ?? 0))
             throw new Error("Invalid compaction clock.");
         const sha256 = assetDigest(bytes);
-        this.chunks.set(id, { snapshot: bytes.slice(), deltas: [] });
+        // A tile stores only the winning main-cell stamps. Metadata, overlays,
+        // concurrent tail and identities not represented by this exact snapshot
+        // remain durable deltas, including appends made since the caller read.
+        const deltas: Uint8Array[] = [];
+        for (const frame of this.chunks.get(id)?.deltas ?? []) {
+            const operations = decodeOpLogFrame(frame), tail = operations.filter(op => {
+                if (op.clock > clock || op.branchId !== "main" || op.payload.kind !== "map-set" || op.payload.key !== "cell") return true;
+                const value = op.payload.value as unknown as { row?: number; column?: number };
+                if (!value || !Number.isSafeInteger(value.row) || !Number.isSafeInteger(value.column) || (value.row! >>> 8) !== tile.tileRow || (value.column! >>> 5) !== tile.tileCol) return true;
+                const stamp = tile.clocks.get(value.row! % 256 + value.column! % 32 * 256);
+                return !stamp || stamp.actor !== op.opId.actor || stamp.seq !== op.opId.seq;
+            });
+            if (tail.length) deltas.push(tail.length === operations.length ? frame : encodeOpLogFrame(tail));
+        }
+        this.chunks.set(id, { snapshot: bytes.slice(), deltas });
         this.manifestDirty = true;
         this.manifest = { ...this.manifest, chunkIndex: { ...this.manifest.chunkIndex, [id]: { ...this.manifest.chunkIndex[id]!, sha256, byteLength: bytes.length, compactedClock: clock } } };
     }

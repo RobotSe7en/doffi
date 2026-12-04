@@ -1,9 +1,15 @@
+import { WorkbookV3VisualRules } from "./visual-rules.js";
+import type { WorkbookV3VisualRuleReadResponse } from "./visual-rules.js";
+import { DEFAULT_WORKBOOK_RULE_LIMITS, readWorkbookRules } from "../workbook/rule-reader.js";
+import type { WorkbookRuleReadResponse } from "../workbook/rule-reader.js";
+import { workbookExpressionDependencies } from "../workbook/expression-dependencies.js";
+import { copyFormula } from "../workbook/formula-rewrite.js";
 import { WorkbookFilterState, createV3FilterState, validateV3FilterState } from "./filter-state.js";
 import type { WorkbookV3FilterState, WorkbookV3FilterRecord } from "./filter-state.js";
 import { parseFormula } from "../workbook/formula.js";
 import { rewriteFormula } from "../workbook/formula-rewrite.js";
 import { resolveWorkbookSortLayout } from "../workbook/sort-layout.js";
-import type { WorkbookV3Filter, WorkbookV3Range } from "./types.js";
+import type { WorkbookV3AxisSize, WorkbookV3Filter, WorkbookV3Range } from "./types.js";
 import { createWorkbookWorkerSession } from "./worker.js";
 import type { WorkbookWorkerClientOptions } from "./worker.js";
 import { ColumnarWorkbookStore } from "./columnar-store.js";
@@ -15,7 +21,7 @@ import { decodeChunkManifest, encodeChunkManifest, decodeOpLogFrame, encodeOpLog
 import { decodeSyncFrame, encodeSyncFrame } from "../chunk-package/sync-codec.js";
 import { BoundedSyncHistory } from "../chunk-package/sync-history.js";
 import type { ChunkManifest, ChunkStyleTokens } from "../chunk-package/schema.js";
-import type { ActorPresence, BranchId, KernelValue, OpEnvelope, SyncTransport } from "../kernel/types.js";
+import type { ActorPresence, BranchId, ItemId, KernelValue, OpEnvelope, SyncTransport } from "../kernel/types.js";
 import type { WorkbookV3Cell, WorkbookV3SharedData, WorkbookV3PackageStore, WorkbookViewport, WorkbookViewportFrame, WorkbookSheetAxisMetrics, WorkbookAxisWindow, WorkbookAxisPosition } from "./types.js";
 import { checkWorkbookCell, workbookTileId } from "./types.js";
 import { tileOffset, createColumnarTile } from "./tile.js";
@@ -29,7 +35,10 @@ interface Edit {
         readonly before: WorkbookV3FilterState;
         readonly after: WorkbookV3FilterState;
     };
+    readonly axisChange?: { readonly axis: "row" | "column"; readonly index: number; readonly before: number | null; readonly after: number };
     stamp?: OpEnvelope;
+    beforeStamp?: ItemId;
+    originalStamp?: ItemId;
 }
 export interface WorkbookKernelSessionOptions {
     readonly actorId: string;
@@ -49,6 +58,7 @@ export class WorkbookKernelSession {
     private engine!: ColumnarWorkbookStore;
     private formulas!: WorkbookFormulaBridge;
     private filterState!: WorkbookFilterState;
+    private visualRules!: WorkbookV3VisualRules;
     private sequence = 0;
     private clock = 0;
     private disposed = false;
@@ -60,7 +70,14 @@ export class WorkbookKernelSession {
     private readonly reviewed = new Map<string, "accepted" | "rejected">();
     private readonly overlays = new Map<string, OpEnvelope[]>();
     private overlayVersion = 0;
+    private readonly axisSizes = new Map<string, WorkbookV3AxisSize>();
     private readonly agentEdits = new Map<string, Edit[]>();
+    private readonly restoredIdentities = new Map<string, ItemId | undefined>();
+    private stampKey(id: ItemId): string { return JSON.stringify([id.actor, id.seq]); }
+    private canonicalStamp(id: ItemId | undefined): string { let key = id ? this.stampKey(id) : ""; const seen = new Set<string>(); while (this.restoredIdentities.has(key) && !seen.has(key)) { seen.add(key); const previous = this.restoredIdentities.get(key); key = previous ? this.stampKey(previous) : ""; } return key; }
+    private matchesStamp(current: ItemId, expected: ItemId): boolean { return this.canonicalStamp(current) === this.canonicalStamp(expected); }
+    private writeQueue: Promise<void> = Promise.resolve();
+    private mutate<T>(work: () => Promise<T>): Promise<T> { const pending = this.writeQueue.then(() => { this.check(); return work(); }); this.writeQueue = pending.then(() => {}, () => {}); return pending; }
     private readonly listeners = new Set<(ids: readonly string[]) => void>();
     private readonly presenceListeners = new Set<(presence: ActorPresence) => void>();
     private readonly disconnectors: (() => void)[] = [];
@@ -85,8 +102,10 @@ export class WorkbookKernelSession {
         const shared = readWorkbookV3Styles(this.tokens);
         this.sharedStyles = shared;
         this.engine = new ColumnarWorkbookStore(shared);
+        for (const size of shared.axisSizes ?? []) this.axisSizes.set(this.axisKey(size.sheetId, size.axis, size.index), size);
         this.formulas = new WorkbookFormulaBridge(this.engine, this.options.hostLocale);
         this.filterState = new WorkbookFilterState(this.engine, this.formulas);
+        this.visualRules = new WorkbookV3VisualRules(this.engine, this.formulas, areas => this.loadAreas(areas), (sheetId, coordinates) => this.readConditionalRules(sheetId, coordinates));
         this.history.seed(this.manifest.versionVector);
         this.sequence = this.manifest.allocationHighWater?.actors[this.options.actorId] ?? this.manifest.versionVector[this.options.actorId] ?? 0;
         this.clock = this.manifest.allocationHighWater?.clock ?? 0;
@@ -126,6 +145,7 @@ export class WorkbookKernelSession {
         if (!Object.prototype.hasOwnProperty.call(this.manifest.chunkIndex, id))
             throw new Error("Unindexed tile.");
         const source = await this.options.store.readChunk(id);
+        this.check();
         if (!source.snapshot)
             throw new Error("Missing tile snapshot.");
         const tile = decodeWorkbookTile(source.snapshot, { strings: this.engine.strings.size, styles: this.engine.styles.size }), sheet = this.sharedStyles.sheets.find(sheet => sheet.tileIds.includes(id));
@@ -137,7 +157,8 @@ export class WorkbookKernelSession {
                 throw new Error("Tile delta identity mismatch.");
             if (op.payload.kind === "suggestion-status")
                 continue;
-            if (op.payload.kind === "map-set" && op.payload.key === "filter") {
+            if (op.payload.kind === "map-set" && op.payload.key === "axis") { this.validateAxisOperation(op); continue; }
+        if (op.payload.kind === "map-set" && op.payload.key === "filter") {
                 this.validateFilterOperation(op);
                 continue;
             }
@@ -168,6 +189,12 @@ export class WorkbookKernelSession {
             column: number;
             cell: WorkbookV3Cell;
         }>();
+        // Compacted edited coordinates still dirty their dependent formulas,
+        // even when every confirmed delta has already moved into this tile.
+        for (const at of tile.clocks.keys()) {
+            const row = tile.tileRow * 256 + at % 256, column = tile.tileCol * 32 + Math.floor(at / 256);
+            changed.set(`${row}.${column}`, { sheetId: sheet.sheetId, row, column, cell: this.engine.getCell(sheet.sheetId, row, column) });
+        }
         for (const op of operations) {
             const value = op.branchId === "main" && op.payload.kind === "map-set" && op.payload.key === "cell" ? op.payload.value as unknown as {
                 sheetId: string;
@@ -212,27 +239,98 @@ export class WorkbookKernelSession {
             await this.ensureChunksLoaded([id]);
         return this.engine.getCell(sheetId, row, column);
     }
+    async findCellEdge(sheetId: string, row: number, column: number, dr: -1 | 0 | 1, dc: -1 | 0 | 1): Promise<{ row: number; column: number }> {
+        this.check(); const sheet = this.engine.sheet(sheetId);
+        if (![-1, 0, 1].includes(dr) || ![-1, 0, 1].includes(dc) || Math.abs(dr) + Math.abs(dc) !== 1) throw new Error("Cell-edge navigation requires one axis direction.");
+        this.engine.tileId(sheetId, row, column);
+        const first = dr ? row : column, direction = dr || dc, count = dr ? sheet.rowCount : sheet.columnCount, stride = dr ? 256 : 32;
+        if (row >= sheet.rowCount || column >= sheet.columnCount) throw new Error("Cell-edge origin is outside the sheet.");
+        const coordinates = (index: number): { row: number; column: number } => ({ row: dr ? index : row, column: dc ? index : column });
+        const tileAt = async (index: number): Promise<import("./types.js").ColumnarTile | undefined> => {
+            const at = coordinates(index), id = this.engine.tileId(sheetId, at.row, at.column);
+            if (this.manifest.chunkIndex[id]) await this.ensureChunksLoaded([id]);
+            return this.engine.tiles.get(id);
+        };
+        const blank = (tile: import("./types.js").ColumnarTile | undefined, index: number): boolean => { const at = coordinates(index); return !tile || tile.types[tileOffset(at.row, at.column)] === 0; };
+        let index = first + direction;
+        if (index < 0 || index >= count) return { row, column };
+        const current = await tileAt(first), adjacent = await tileAt(index), contiguous = !blank(current, first) && !blank(adjacent, index);
+        let previous = first;
+        while (index >= 0 && index < count) {
+            const tile = await tileAt(index), edge = direction > 0 ? Math.min(count, (Math.floor(index / stride) + 1) * stride) : Math.max(-1, Math.floor(index / stride) * stride - 1);
+            if (!tile) {
+                if (contiguous) return coordinates(previous);
+                previous = edge - direction; index = edge; continue;
+            }
+            for (; index !== edge; index += direction) {
+                const empty = blank(tile, index);
+                if (contiguous ? empty : !empty) return coordinates(contiguous ? previous : index);
+                previous = index;
+            }
+        }
+        return coordinates(direction > 0 ? count - 1 : 0);
+    }
     async setCell(sheetId: string, row: number, column: number, cell: WorkbookV3Cell, options: {
         readonly branchId?: BranchId;
         readonly agentRunId?: string;
     } = {}): Promise<readonly string[]> {
-        this.check();
-        checkWorkbookCell(cell);
-        if (cell.formula)
-            parseFormula(cell.formula, { row, column });
-        const before = await this.getCell(sheetId, row, column), branchId = options.branchId ?? (this.options.actorKind === "agent" ? `sug:${options.agentRunId ?? this.options.actorId}` : "main");
-        if (branchId === "main" && this.options.actorKind === "agent" && (!this.options.allowDirectCommit || !options.agentRunId))
-            throw new Error("Agent direct commit requires host authorization and run identity.");
-        const id = this.engine.tileId(sheetId, row, column), payload = { sheetId, row, column, cell: { ...cell, value: cell.value } };
-        const op: OpEnvelope = { opId: { actor: this.options.actorId, seq: ++this.sequence }, clock: ++this.clock, chunkId: id, branchId, actorKind: this.options.actorKind ?? "human", ...(options.agentRunId ? { agentRunId: options.agentRunId } : {}), payload: { kind: "map-set", nodeId: `${row}.${column}`, key: "cell", value: payload as unknown as KernelValue } };
-        const edit = { sheetId, row, column, before, after: { ...cell }, stamp: op };
-        await this.acceptOperations([op]);
-        if (branchId === "main") {
-            this.undoSteps.push([edit]);
-            this.redoSteps.length = 0;
-        }
-        return [id];
+        return this.setCells([{ sheetId, row, column, cell }], options);
     }
+    async setCells(edits: readonly { readonly sheetId: string; readonly row: number; readonly column: number; readonly cell: WorkbookV3Cell }[], options: { readonly branchId?: BranchId; readonly agentRunId?: string } = {}): Promise<readonly string[]> {
+        if (!Array.isArray(edits) || edits.length > 100000) throw new Error("Cell batch exceeds its budget.");
+        const owned = edits.map(edit => ({ ...edit, cell: { ...edit.cell } })), scope = { ...options };
+        return this.mutate(() => this.applyCellEdits(owned, scope));
+    }
+    private async applyCellEdits(edits: readonly { readonly sheetId: string; readonly row: number; readonly column: number; readonly cell: WorkbookV3Cell }[], options: { readonly branchId?: BranchId; readonly agentRunId?: string } = {}): Promise<readonly string[]> {
+        this.check();
+        if (!Array.isArray(edits) || edits.length > 100000) throw new Error("Cell batch exceeds its budget.");
+        const branchId = options.branchId ?? (this.options.actorKind === "agent" ? `sug:${options.agentRunId ?? this.options.actorId}` : "main");
+        if (branchId === "main" && this.options.actorKind === "agent" && (!this.options.allowDirectCommit || !options.agentRunId)) throw new Error("Agent direct commit requires host authorization and run identity.");
+        const unique = new Map<string, typeof edits[number]>();
+        for (const edit of edits) {
+            checkWorkbookCell(edit.cell); this.engine.styles.get(edit.cell.styleId ?? 0);
+            this.engine.tileId(edit.sheetId, edit.row, edit.column);
+            if (edit.cell.formula) parseFormula(edit.cell.formula, { row: edit.row, column: edit.column });
+            unique.set(JSON.stringify([edit.sheetId, edit.row, edit.column]), { ...edit, cell: { ...edit.cell } });
+        }
+        const prepared = [];
+        for (const edit of unique.values()) prepared.push({ ...edit, before: await this.getCell(edit.sheetId, edit.row, edit.column) });
+        const steps: Edit[] = [], ops: OpEnvelope[] = [];
+        for (const edit of prepared) {
+            const id = this.engine.tileId(edit.sheetId, edit.row, edit.column), op: OpEnvelope = { opId: { actor: this.options.actorId, seq: ++this.sequence }, clock: ++this.clock, chunkId: id, branchId, actorKind: this.options.actorKind ?? "human", ...(options.agentRunId ? { agentRunId: options.agentRunId } : {}), payload: { kind: "map-set", nodeId: `${edit.row}.${edit.column}`, key: "cell", value: { sheetId: edit.sheetId, row: edit.row, column: edit.column, cell: edit.cell as unknown as KernelValue } } };
+            const previous = this.engine.tiles.get(id)?.clocks.get(tileOffset(edit.row, edit.column));
+            steps.push({ ...edit, after: edit.cell, stamp: op, ...(previous ? { beforeStamp: { actor: previous.actor, seq: previous.seq } } : {}) }); ops.push(op);
+        }
+        await this.acceptOperations(ops);
+        if (steps.length && branchId === "main") { this.undoSteps.push(steps); this.redoSteps.length = 0; }
+        return [...new Set(ops.map(op => op.chunkId))];
+    }
+    private axisKey(sheetId: string, axis: "row" | "column", index: number): string { return JSON.stringify([sheetId, axis, index]); }
+    private validateAxisOperation(op: OpEnvelope): Omit<WorkbookV3AxisSize, "opId" | "clock"> {
+        if (op.payload.kind !== "map-set") throw new Error("Invalid axis operation.");
+        const value = op.payload.value as unknown as Omit<WorkbookV3AxisSize, "opId" | "clock">;
+        if (!value || Object.keys(value).sort().join() !== "axis,index,pixels,sheetId" || typeof value.sheetId !== "string" || !["row", "column"].includes(value.axis)) throw new Error("Invalid axis operation.");
+        const sheet = this.engine.sheet(value.sheetId), limit = value.axis === "row" ? 409 / .75 : 1785;
+        if (!Number.isSafeInteger(value.index) || value.index < 0 || value.index >= (value.axis === "row" ? sheet.rowCount : sheet.columnCount) || value.pixels !== null && (!Number.isFinite(value.pixels) || value.pixels < 0 || value.pixels > limit) || op.chunkId !== (sheet.tileIds[0] ?? workbookTileId(sheet.sheetId, 0, 0))) throw new Error("Invalid axis operation scope or size.");
+        return value;
+    }
+    private axisOperation(sheetId: string, axis: "row" | "column", index: number, pixels: number | null): OpEnvelope {
+        const sheet = this.engine.sheet(sheetId), chunkId = sheet.tileIds[0] ?? workbookTileId(sheetId, 0, 0);
+        const op: OpEnvelope = { opId: { actor: this.options.actorId, seq: this.sequence + 1 }, clock: this.clock + 1, chunkId, branchId: "main", actorKind: this.options.actorKind ?? "human", payload: { kind: "map-set", nodeId: sheetId, key: "axis", value: { sheetId, axis, index, pixels } } };
+        this.validateAxisOperation(op); this.sequence++; this.clock++; return op;
+    }
+    async setAxisSize(sheetId: string, axis: "row" | "column", index: number, pixels: number): Promise<readonly string[]> { return this.mutate(() => this.setAxisSizeNow(sheetId, axis, index, pixels)); }
+    private async setAxisSizeNow(sheetId: string, axis: "row" | "column", index: number, pixels: number): Promise<readonly string[]> {
+        this.check();
+        if (this.options.actorKind === "agent") throw new Error("Agent axis edits require a controlled attributed patch.");
+        if (!Number.isFinite(pixels)) throw new Error("Invalid axis size.");
+        const op = this.axisOperation(sheetId, axis, index, pixels);
+        const previous = this.axisSizes.get(this.axisKey(sheetId, axis, index)), before = previous?.pixels ?? null;
+        await this.acceptOperations([op]);
+        this.undoSteps.push([{ sheetId, row: 0, column: 0, before: { value: null }, after: { value: null }, axisChange: { axis, index, before, after: pixels }, stamp: op, ...(previous ? { beforeStamp: previous.opId } : {}) }]); this.redoSteps.length = 0;
+        return [op.chunkId];
+    }
+
     private apply(op: OpEnvelope): void {
         this.clock = Math.max(this.clock, op.clock);
         if (op.opId.actor === this.options.actorId)
@@ -257,6 +355,14 @@ export class WorkbookKernelSession {
                 this.overlayVersion++;
             }
             this.overlays.set(op.branchId, overlay);
+            return;
+        }
+        if (op.payload.kind === "map-set" && op.payload.key === "axis") {
+            const value = this.validateAxisOperation(op), key = this.axisKey(value.sheetId, value.axis, value.index), previous = this.axisSizes.get(key);
+            if (previous && (previous.clock > op.clock || previous.clock === op.clock && (previous.opId.actor > op.opId.actor || previous.opId.actor === op.opId.actor && previous.opId.seq >= op.opId.seq))) return;
+            if (value.pixels === null) this.engine.resetAxisSize(value.sheetId, value.axis, value.index); else this.engine.setAxisSize(value.sheetId, value.axis, value.index, value.pixels);
+            this.axisSizes.set(key, { ...value, opId: op.opId, clock: op.clock });
+            if (!this.engine.tiles.has(op.chunkId) && !this.manifest.chunkIndex[op.chunkId]) this.engine.tiles.set(op.chunkId, createColumnarTile(0, 0));
             return;
         }
         if (op.payload.kind === "map-set" && op.payload.key === "filter") {
@@ -287,7 +393,7 @@ export class WorkbookKernelSession {
         this.engine.tiles.get(op.chunkId)?.clocks.set(at, { actor: op.opId.actor, seq: op.opId.seq, clock: op.clock });
         this.formulas.register({ sheetId: value.sheetId, row: value.row, column: value.column }, value.cell.formula);
     }
-    async applyRemoteOps(ops: readonly OpEnvelope[]): Promise<void> { await this.acceptOperations(ops, false); }
+    async applyRemoteOps(ops: readonly OpEnvelope[]): Promise<void> { const owned = ops.map(ownOperation); await this.mutate(() => this.acceptOperations(owned, false)); }
     private async acceptOperations(ops: readonly OpEnvelope[], send = true): Promise<void> {
         // Preflight the complete batch before any kernel mutation.
         validateKernelValue(ops);
@@ -297,6 +403,7 @@ export class WorkbookKernelSession {
                 continue;
             if (op.actorKind === "agent" && op.branchId === "main" && (!this.options.allowDirectCommit || !op.agentRunId))
                 throw new Error("Unauthorized agent direct commit.");
+            if (op.payload.kind === "map-set" && op.payload.key === "axis") { this.validateAxisOperation(op); continue; }
             if (op.payload.kind === "map-set" && op.payload.key === "filter") {
                 this.validateFilterOperation(op);
                 continue;
@@ -338,6 +445,7 @@ export class WorkbookKernelSession {
                 };
                 await this.ensureChunksLoaded(this.engine.sheet(value.sheetId).tileIds);
             }
+        this.check();
         const changed: string[] = [], locations: {
             sheetId: string;
             row: number;
@@ -412,7 +520,7 @@ export class WorkbookKernelSession {
     private async receiveFrame(bytes: Uint8Array): Promise<void> {
         const frame = decodeSyncFrame(bytes), transport = this.options.transport;
         if (frame.kind === "opBatch") {
-            await this.acceptOperations(frame.operations, false);
+            await this.applyRemoteOps(frame.operations);
         }
         else if (frame.kind === "stateVector") {
             const ops = this.history.missing(frame.versionVector), known = new Set(ops.map(op => `${op.opId.actor}:${op.opId.seq}`));
@@ -446,9 +554,41 @@ export class WorkbookKernelSession {
         }
     }
     async sortRows(sheetId: string, column: number, first = 0, count = this.engine.sheet(sheetId).rowCount - first, descending = false): Promise<Uint32Array> { const sheet = this.engine.sheet(sheetId); await this.ensureChunksLoaded(sheet.tileIds); return this.engine.sortRows(sheetId, column, first, count, descending, this.options.hostLocale ?? this.engine.shared.locale ?? "zh-CN"); }
-    async filterRows(sheetId: string, column: number, filter: WorkbookV3Filter): Promise<Uint32Array> { const before = this.filterState.effective(sheetId), state = createV3FilterState(this.engine, sheetId, column, filter, before.autoFilter); await this.setFilterState(sheetId, state); return this.engine.filteredRows.get(sheetId)!.words.slice(); }
+    async filterRows(sheetId: string, column: number, filter: WorkbookV3Filter): Promise<Uint32Array> { return this.mutate(async () => this.filterRowsNow(sheetId, column, filter)); }
+    private async filterRowsNow(sheetId: string, column: number, filter: WorkbookV3Filter): Promise<Uint32Array> { const before = this.filterState.effective(sheetId), state = createV3FilterState(this.engine, sheetId, column, filter, before.autoFilter); await this.setFilterState(sheetId, state); return this.engine.filteredRows.get(sheetId)!.words.slice(); }
+    async readVisualRules(sheetId: string, coordinates: readonly { readonly row: number; readonly column: number }[]): Promise<WorkbookV3VisualRuleReadResponse> { this.check(); return this.visualRules.readVisualRules(sheetId, coordinates); }
+    async readConditionalRules(sheetId: string, coordinates: readonly { readonly row: number; readonly column: number }[]): Promise<WorkbookRuleReadResponse> {
+        this.check(); this.engine.sheet(sheetId);
+        if (!Array.isArray(coordinates) || coordinates.length > DEFAULT_WORKBOOK_RULE_LIMITS.maxCells) throw new Error("Rule viewport exceeds its cell budget.");
+        for (const coordinate of coordinates) this.engine.tileId(sheetId, coordinate.row, coordinate.column);
+        const model = this.formulas.model, snapshot = model.snapshot(), sheet = snapshot.metadata.workbook.sheets.find(sheet => sheet.sheetId === sheetId)!;
+        const areas: import("../workbook/reference.js").WorkbookReferenceArea[] = coordinates.map(coordinate => ({ sheetId, from: coordinate, to: coordinate }));
+        const intersects = (rule: { readonly ranges: readonly import("../runtime.js").DeepReadonly<import("../contracts/workbook.js").WorkbookRange>[] }, coordinate: { readonly row: number; readonly column: number }): boolean => rule.ranges.some(range => coordinate.row >= range.from.row && coordinate.row <= range.to.row && coordinate.column >= range.from.column && coordinate.column <= range.to.column);
+        let steps = 0;
+        for (const rule of [...sheet.conditionalRules ?? [], ...sheet.dataValidations ?? []]) {
+            const matched = coordinates.filter(coordinate => intersects(rule, coordinate));
+            if (!matched.length) continue;
+            if (rule.kind === "colorScale") for (const range of rule.ranges) areas.push({ sheetId, from: range.from, to: range.to });
+            const expressions = "expression" in rule ? [rule.expression] : "formulas" in rule ? rule.formulas : rule.kind === "colorScale" ? rule.stops.flatMap(stop => stop.kind === "formula" ? [stop.expression] : []) : [];
+            for (const coordinate of matched) for (const expression of expressions) {
+                const relocated = copyFormula(expression, rule.origin, coordinate);
+                workbookExpressionDependencies(model, parseFormula(relocated, coordinate), { sheetId, ...coordinate }, () => { if (++steps > DEFAULT_WORKBOOK_RULE_LIMITS.maxSteps) throw new Error("Rule dependency budget exceeded."); }, area => areas.push(area));
+            }
+        }
+        areas.push(...this.formulas.requiredAreas(coordinates.map(coordinate => ({ sheetId, ...coordinate }))));
+        const unique = new Map<string, typeof areas[number]>();
+        for (const area of areas) unique.set(JSON.stringify(area), area);
+        let cells = 0;
+        for (const area of unique.values()) {
+            cells += (area.to.row - area.from.row + 1) * (area.to.column - area.from.column + 1);
+            if (cells > DEFAULT_WORKBOOK_RULE_LIMITS.maxValues) throw new Error("Rule dependency range exceeds its value budget.");
+        }
+        await this.loadAreas([...unique.values()]);
+        const current = model.snapshot();
+        return readWorkbookRules(model, { ...DEFAULT_WORKBOOK_RULE_LIMITS, documentId: current.manifest.documentId, revision: current.manifest.revision, sheetId, coordinates, includeCurrent: true });
+    }
     async readCalculatedCells(): Promise<readonly import("../workbook/reference.js").WorkbookReferenceLocation[]> { return this.formulas.changedCells(); }
-    async clearFilter(sheetId: string): Promise<void> { await this.setFilterState(sheetId, { autoFilter: null }); }
+    async clearFilter(sheetId: string): Promise<void> { await this.mutate(() => this.setFilterState(sheetId, { autoFilter: null })); }
     async readFilterState(sheetId: string): Promise<WorkbookV3FilterRecord | undefined> { return this.filterState.record(sheetId); }
     private filterOperation(sheetId: string, state: WorkbookV3FilterState): OpEnvelope {
         const sheet = this.engine.sheet(sheetId), chunkId = sheet.tileIds[0];
@@ -456,7 +596,7 @@ export class WorkbookKernelSession {
             throw new Error("A worksheet filter requires a stored data tile.");
         return { opId: { actor: this.options.actorId, seq: ++this.sequence }, clock: ++this.clock, chunkId, branchId: "main", actorKind: this.options.actorKind ?? "human", payload: { kind: "map-set", nodeId: sheetId, key: "filter", value: { sheetId, state: state as unknown as KernelValue } } };
     }
-    private async setFilterState(sheetId: string, state: WorkbookV3FilterState): Promise<void> { validateV3FilterState(state); const before = this.filterState.effective(sheetId), op = this.filterOperation(sheetId, state); await this.acceptOperations([op]); this.undoSteps.push([{ sheetId, row: 0, column: 0, before: { value: null }, after: { value: null }, filterChange: { before, after: state }, stamp: op }]); this.redoSteps.length = 0; }
+    private async setFilterState(sheetId: string, state: WorkbookV3FilterState): Promise<void> { validateV3FilterState(state); const previous = this.filterState.record(sheetId)?.opId, before = this.filterState.effective(sheetId), op = this.filterOperation(sheetId, state); await this.acceptOperations([op]); this.undoSteps.push([{ sheetId, row: 0, column: 0, before: { value: null }, after: { value: null }, filterChange: { before, after: state }, stamp: op, ...(previous ? { beforeStamp: previous } : {}) }]); this.redoSteps.length = 0; }
     private validateFilterOperation(op: OpEnvelope): void {
         if (op.payload.kind !== "map-set")
             throw new Error("Invalid filter operation.");
@@ -468,7 +608,8 @@ export class WorkbookKernelSession {
             throw new Error("Invalid filter scope.");
         validateV3FilterState(value.state);
     }
-    async sortRange(range: WorkbookV3Range, column: number, descending = false): Promise<void> {
+    async sortRange(range: WorkbookV3Range, column: number, descending = false): Promise<void> { const owned = { ...range, from: { ...range.from }, to: { ...range.to } }; return this.mutate(() => this.sortRangeNow(owned, column, descending)); }
+    private async sortRangeNow(range: WorkbookV3Range, column: number, descending = false): Promise<void> {
         this.engine.tileId(range.sheetId, range.from.row, range.from.column);
         this.engine.tileId(range.sheetId, range.to.row, range.to.column);
         if (range.from.row > range.to.row || range.from.column > range.to.column || column < range.from.column || column > range.to.column)
@@ -495,7 +636,8 @@ export class WorkbookKernelSession {
             }
         await this.editCells(edits);
     }
-    async cutRange(range: WorkbookV3Range, target: {
+    async cutRange(range: WorkbookV3Range, target: { sheetId: string; row: number; column: number }): Promise<void> { const owned = { ...range, from: { ...range.from }, to: { ...range.to } }, destination = { ...target }; return this.mutate(() => this.cutRangeNow(owned, destination)); }
+    private async cutRangeNow(range: WorkbookV3Range, target: {
         sheetId: string;
         row: number;
         column: number;
@@ -537,73 +679,65 @@ export class WorkbookKernelSession {
         }
         await this.editCells([...edits.values()]);
     }
-    private async editCells(edits: readonly {
-        sheetId: string;
-        row: number;
-        column: number;
-        cell: WorkbookV3Cell;
-    }[]): Promise<void> {
-        for (const edit of edits) {
-            checkWorkbookCell(edit.cell);
-            this.engine.tileId(edit.sheetId, edit.row, edit.column);
-            if (edit.cell.formula)
-                parseFormula(edit.cell.formula, { row: edit.row, column: edit.column });
-        }
-        const steps: Edit[] = [], ops: OpEnvelope[] = [];
-        for (const edit of edits) {
-            checkWorkbookCell(edit.cell);
-            const before = await this.getCell(edit.sheetId, edit.row, edit.column), op: OpEnvelope = { opId: { actor: this.options.actorId, seq: ++this.sequence }, clock: ++this.clock, chunkId: this.engine.tileId(edit.sheetId, edit.row, edit.column), branchId: "main", actorKind: "human", payload: { kind: "map-set", nodeId: `${edit.row}.${edit.column}`, key: "cell", value: { sheetId: edit.sheetId, row: edit.row, column: edit.column, cell: edit.cell as unknown as KernelValue } } };
-            steps.push({ ...edit, before, after: edit.cell, stamp: op });
-            ops.push(op);
-        }
-        await this.acceptOperations(ops);
-        this.undoSteps.push(steps);
-        this.redoSteps.length = 0;
-    }
-    async undo(): Promise<void> {
+    private async editCells(edits: readonly { sheetId: string; row: number; column: number; cell: WorkbookV3Cell }[]): Promise<void> { await this.applyCellEdits(edits); }
+    async undo(): Promise<void> { return this.mutate(() => this.undoNow()); }
+    private async undoNow(): Promise<void> {
         const edits = this.undoSteps.pop();
         if (!edits)
             return;
-        for (const edit of [...edits].reverse())
-            await this.compensate(edit, edit.before);
+        try { await this.compensateBatch([...edits].reverse(), false); } catch (error) { this.undoSteps.push(edits); throw error; }
         this.redoSteps.push(edits);
     }
-    async redo(): Promise<void> {
+    async redo(): Promise<void> { return this.mutate(() => this.redoNow()); }
+    private async redoNow(): Promise<void> {
         const edits = this.redoSteps.pop();
         if (!edits)
             return;
-        for (const edit of edits)
-            await this.compensate(edit, edit.after);
+        try { await this.compensateBatch(edits, true); } catch (error) { this.redoSteps.push(edits); throw error; }
         this.undoSteps.push(edits);
     }
-    private async compensate(edit: Edit, cell: WorkbookV3Cell): Promise<void> {
+    private async compensateBatch(edits: readonly Edit[], redo: boolean): Promise<void> {
+        const prepared = edits.map(edit => ({ edit, op: this.compensation(edit, redo ? edit.after : edit.before) })).filter((entry): entry is { edit: Edit; op: OpEnvelope } => entry.op !== undefined);
+        if (!prepared.length) return;
+        await this.acceptOperations(prepared.map(entry => entry.op));
+        for (const entry of prepared) { this.restoredIdentities.set(this.stampKey(entry.op.opId), redo ? entry.edit.originalStamp : entry.edit.beforeStamp); entry.edit.stamp = entry.op; }
+    }
+    private async compensate(edit: Edit, cell: WorkbookV3Cell): Promise<void> { const op = this.compensation(edit, cell); if (op) { await this.acceptOperations([op]); this.restoredIdentities.set(this.stampKey(op.opId), cell === edit.before ? edit.beforeStamp : edit.originalStamp); edit.stamp = op; } }
+    private compensation(edit: Edit, cell: WorkbookV3Cell): OpEnvelope | undefined {
+        if (!edit.originalStamp && edit.stamp) edit.originalStamp = edit.stamp.opId;
+        if (edit.axisChange) {
+            const size = edit.axisChange, current = this.axisSizes.get(this.axisKey(edit.sheetId, size.axis, size.index));
+            if (edit.stamp && current && !this.matchesStamp(current.opId, edit.stamp.opId)) return;
+            const op = this.axisOperation(edit.sheetId, size.axis, size.index, cell === edit.before ? size.before : size.after);
+            return op;
+        }
         if (edit.filterChange) {
             const record = this.filterState.record(edit.sheetId);
-            if (edit.stamp && record?.opId && (record.opId.actor !== edit.stamp.opId.actor || record.opId.seq !== edit.stamp.opId.seq))
+            if (edit.stamp && record?.opId && !this.matchesStamp(record.opId, edit.stamp.opId))
                 return;
             const state = cell === edit.before ? edit.filterChange.before : edit.filterChange.after, op = this.filterOperation(edit.sheetId, state);
-            await this.acceptOperations([op]);
-            edit.stamp = op;
-            return;
+            return op;
         }
         const stamp = this.engine.tiles.get(this.engine.tileId(edit.sheetId, edit.row, edit.column))?.clocks.get(tileOffset(edit.row, edit.column));
-        if (edit.stamp && stamp && (stamp.actor !== edit.stamp.opId.actor || stamp.seq !== edit.stamp.opId.seq))
+        if (edit.stamp && stamp && !this.matchesStamp(stamp, edit.stamp.opId))
             return;
         const op: OpEnvelope = { opId: { actor: this.options.actorId, seq: ++this.sequence }, clock: ++this.clock, chunkId: this.engine.tileId(edit.sheetId, edit.row, edit.column), branchId: "main", actorKind: "human", payload: { kind: "map-set", nodeId: `${edit.row}.${edit.column}`, key: "cell", value: { sheetId: edit.sheetId, row: edit.row, column: edit.column, cell: cell as unknown as KernelValue } } };
-        await this.acceptOperations([op]);
-        edit.stamp = op;
+        return op;
     }
     suggestions(branchId?: BranchId): readonly OpEnvelope[] { return (branchId ? this.overlays.get(branchId) ?? [] : [...this.overlays.values()].flat()).map(ownOperation); }
-    async acceptBranch(branchId: `sug:${string}`): Promise<void> {
+    async acceptBranch(branchId: `sug:${string}`): Promise<void> { return this.mutate(() => this.acceptBranchNow(branchId)); }
+    private async acceptBranchNow(branchId: `sug:${string}`): Promise<void> {
         for (const op of [...this.overlays.get(branchId) ?? []])
-            await this.acceptHunk(branchId, `${op.opId.actor}:${op.opId.seq}`);
+            await this.acceptHunkNow(branchId, `${op.opId.actor}:${op.opId.seq}`);
     }
-    async rejectBranch(branchId: `sug:${string}`): Promise<void> {
+    async rejectBranch(branchId: `sug:${string}`): Promise<void> { return this.mutate(() => this.rejectBranchNow(branchId)); }
+    private async rejectBranchNow(branchId: `sug:${string}`): Promise<void> {
         for (const op of [...this.overlays.get(branchId) ?? []])
-            await this.rejectHunk(branchId, `${op.opId.actor}:${op.opId.seq}`);
+            await this.rejectHunkNow(branchId, `${op.opId.actor}:${op.opId.seq}`);
     }
     private reviewOperation(branchId: `sug:${string}`, hunkId: string, status: "accepted" | "rejected", chunkId: string): OpEnvelope { return { opId: { actor: this.options.actorId, seq: ++this.sequence }, clock: ++this.clock, chunkId, branchId: "main", actorKind: "human", payload: { kind: "suggestion-status", branchId, hunkIds: [hunkId], status } }; }
-    async acceptHunk(branchId: `sug:${string}`, hunkId: string): Promise<void> {
+    async acceptHunk(branchId: `sug:${string}`, hunkId: string): Promise<void> { return this.mutate(() => this.acceptHunkNow(branchId, hunkId)); }
+    private async acceptHunkNow(branchId: `sug:${string}`, hunkId: string): Promise<void> {
         const op = (this.overlays.get(branchId) ?? []).find(op => `${op.opId.actor}:${op.opId.seq}` === hunkId);
         if (!op || op.payload.kind !== "map-set")
             return;
@@ -627,12 +761,14 @@ export class WorkbookKernelSession {
         this.undoSteps.push([{ ...value, before, after: value.cell, stamp: accepted }]);
         this.redoSteps.length = 0;
     }
-    async rejectHunk(branchId: `sug:${string}`, hunkId: string): Promise<void> {
+    async rejectHunk(branchId: `sug:${string}`, hunkId: string): Promise<void> { return this.mutate(() => this.rejectHunkNow(branchId, hunkId)); }
+    private async rejectHunkNow(branchId: `sug:${string}`, hunkId: string): Promise<void> {
         const op = (this.overlays.get(branchId) ?? []).find(op => `${op.opId.actor}:${op.opId.seq}` === hunkId);
         if (op)
             await this.acceptOperations([this.reviewOperation(branchId, hunkId, "rejected", op.chunkId)]);
     }
-    async revertAgentRun(agentRunId: string): Promise<void> {
+    async revertAgentRun(agentRunId: string): Promise<void> { return this.mutate(() => this.revertAgentRunNow(agentRunId)); }
+    private async revertAgentRunNow(agentRunId: string): Promise<void> {
         for (const edit of [...this.agentEdits.get(agentRunId) ?? []].reverse()) {
             if (edit.filterChange) {
                 await this.compensate(edit, edit.before);
@@ -647,7 +783,8 @@ export class WorkbookKernelSession {
     sendPresence(presence: Omit<ActorPresence, "actorId" | "actorKind">): void { this.options.transport?.sendPresence({ ...presence, actorId: this.options.actorId, actorKind: this.options.actorKind ?? "human" }); }
     onChange(listener: (ids: readonly string[]) => void): () => void { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
     onPresence(listener: (presence: ActorPresence) => void): () => void { this.presenceListeners.add(listener); return () => { this.presenceListeners.delete(listener); }; }
-    async flush(): Promise<void> {
+    async flush(): Promise<void> { return this.mutate(() => this.flushNow()); }
+    private async flushNow(): Promise<void> {
         this.check();
         await this.syncQueue;
         for (const [id, ops] of this.pending) {
@@ -661,14 +798,14 @@ export class WorkbookKernelSession {
                     row: number;
                     column: number;
                 };
-                await this.options.store.commitChunkSnapshot(id, encodeWorkbookTile(createColumnarTile(location.row >>> 8, location.column >>> 5)), 0);
+                await this.options.store.commitChunkSnapshot(id, encodeWorkbookTile(createColumnarTile((location.row ?? 0) >>> 8, (location.column ?? 0) >>> 5)), 0);
                 await this.options.store.writeChunkDelta(id, encodeOpLogFrame(ops));
             }
             else
                 await this.options.store.writeChunkDelta(id, encodeOpLogFrame(ops));
             this.pending.delete(id);
         }
-        const workbook = { ...this.engine.shared, sheets: this.engine.shared.sheets.map(sheet => ({ ...sheet, tileIds: [...new Set([...sheet.tileIds, ...[...this.engine.tiles].filter(([id, tile]) => workbookTileId(sheet.sheetId, tile.tileRow, tile.tileCol) === id).map(([id]) => id)].filter(id => id.startsWith(sheet.sheetId + ".t")))] })), strings: this.engine.strings.snapshot(), styles: this.engine.styles.snapshot(), formulaIndex: this.formulas.formulaIndex(), filterOverrides: this.filterState.snapshot() };
+        const workbook = { ...this.engine.shared, axisSizes: [...this.axisSizes.values()], sheets: this.engine.shared.sheets.map(sheet => ({ ...sheet, tileIds: [...new Set([...sheet.tileIds, ...[...this.engine.tiles].filter(([id, tile]) => workbookTileId(sheet.sheetId, tile.tileRow, tile.tileCol) === id).map(([id]) => id)].filter(id => id.startsWith(sheet.sheetId + ".t")))] })), strings: this.engine.strings.snapshot(), styles: this.engine.styles.snapshot(), formulaIndex: this.formulas.formulaIndex(), filterOverrides: this.filterState.snapshot() };
         this.sharedStyles = workbook;
         this.tokens = { ...this.tokens, workbook: { format: "doffi-workbook-chunks", version: 1, data: workbook as unknown as KernelValue } };
         await this.options.store.writeStyles(this.tokens, this.themeCss);
@@ -682,6 +819,7 @@ export class WorkbookKernelSession {
         for (const off of this.disconnectors)
             off();
         this.options.transport?.disconnect();
+        this.restoredIdentities.clear();
         this.listeners.clear();
         this.presenceListeners.clear();
         this.formulas?.dispose();
@@ -706,7 +844,7 @@ export function readWorkbookV3Styles(tokens: ChunkStyleTokens): WorkbookV3Shared
     return shared;
 }
 function ownOperation(op: OpEnvelope): OpEnvelope {
-    const payload = op.payload.kind === "map-set" && op.payload.key === "filter" ? { ...op.payload, value: JSON.parse(JSON.stringify(op.payload.value)) as KernelValue } : op.payload.kind === "map-set" ? (() => {
+    const payload = op.payload.kind === "map-set" && ["filter", "axis"].includes(op.payload.key) ? { ...op.payload, value: JSON.parse(JSON.stringify(op.payload.value)) as KernelValue } : op.payload.kind === "map-set" ? (() => {
         const value = op.payload.value as unknown as {
             sheetId: string;
             row: number;

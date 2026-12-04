@@ -1,7 +1,10 @@
+import { readNativeVisualRules } from "./visual-rules.js";
+import { patchWorksheetAxisSizes } from "./axis-patch.js";
+import { richString, spreadsheetStringText } from "../xlsx/strings.js";
 import { refreshWorkbookChartCaches } from "./chart-cache.js";
 import { readWorkbookProperties } from "../xlsx/properties.js";
 import { patchWorksheetFilter, patchWorkbookFilterNames } from "./filter-patch.js";
-import type { WorkbookV3FilterState } from "@doffi/core";
+import type { WorkbookV3FilterState, WorkbookV3RichTextCell, WorkbookV3NativeVisualRule } from "@doffi/core";
 import { ColumnarWorkbookStore, createSharedWorkbookFormulas, decodeChunkManifest, encodeChunkManifest, encodeWorkbookTile, createWorkbookKernelSession, PackagePathSchema, validateWorkbookV3AssetFormat, DocumentError } from "@doffi/core";
 import type { ChunkManifest, ChunkStyleTokens, KernelValue, WorkbookV3SharedData, WorkbookV3Sheet, WorkbookV3Cell, WorkbookV3PackageStore, WorkbookV3Asset, WorkbookSheet } from "@doffi/core";
 import { readDocumentZipAsync, writeOpcZipAsync } from "../document-zip.js";
@@ -40,6 +43,15 @@ export interface XlsxChunkImportResult {
     readonly cells: number;
     readonly formulas: number;
 }
+function richRuns(node: XmlNode, styles: XlsxStyles): WorkbookV3RichTextCell["runs"] | undefined {
+    const runs = elements(node, "r", S);
+    if (!runs.length) return undefined;
+    richString(node, styles); // Admit the same native text/style contract once.
+    return runs.map(run => {
+        const source = child(run, "t", S)!, properties = child(run, "rPr", S), cssClass = properties ? styles.run(properties) : undefined;
+        return { text: spreadsheetStringText(source), ...(cssClass === undefined ? {} : { cssClass }) };
+    });
+}
 function literal(node: XmlNode): string { return node.name === "t" ? spreadsheetText(text(node), node) : elements(node, undefined, S).map(literal).join(""); }
 /** SAX emits one cell record directly into a typed Tile. Existing native style,
  * coordinate, shared-formula, ZIP/XML and worksheet readers remain read-only reuse. */
@@ -55,6 +67,7 @@ export async function importXlsxToChunkedPackage(bytes: Uint8Array, store: Workb
         root: XmlNode;
     }[] = [];
     const streamedParts = new Set<string>(), strings: string[] = [], stringPart = opc.related(native.part, "sharedStrings");
+    const sharedRichText = new Map<number, WorkbookV3RichTextCell["runs"]>(), richTextCells: WorkbookV3RichTextCell[] = [];
     let units = 0, sharedReferences = 0, declaredReferences: number | undefined;
     if (stringPart) {
         const raw = files.get(stringPart);
@@ -70,6 +83,8 @@ export async function importXlsxToChunkedPackage(bytes: Uint8Array, store: Workb
                     units += source.length;
                     if (strings.length >= limits.native.maxSharedStrings || units > limits.native.maxSharedStringCodeUnits)
                         throw new Error("Shared string budget exceeded.");
+                    const rich = richRuns(node, styles);
+                    if (rich) sharedRichText.set(strings.length, rich);
                     strings.push(source);
                     return false;
                 }
@@ -89,6 +104,7 @@ export async function importXlsxToChunkedPackage(bytes: Uint8Array, store: Workb
         column: number;
         expression: string;
     }>();
+    const visualRules: WorkbookV3NativeVisualRule[] = [];
     let cells = 0, formulaCount = 0;
     for (const [index, sheet] of native.sheets.entries()) {
         const source = files.get(sheet.part);
@@ -113,15 +129,16 @@ export async function importXlsxToChunkedPackage(bytes: Uint8Array, store: Workb
                 needsSecond = true;
                 return;
             }
-            let v: WorkbookV3Cell["value"] = null, error = false;
+            let v: WorkbookV3Cell["value"] = null, error = false, rich: WorkbookV3RichTextCell["runs"] | undefined;
             if (kind === "s") {
                 const id = Number(rawValue);
                 if (!/^\d+$/.test(rawValue) || !Number.isSafeInteger(id) || id < 0 || id >= strings.length)
                     throw new Error("Unknown shared string.");
-                v = strings[id]!;
+                v = strings[id]!; rich = sharedRichText.get(id);
             }
-            else if (kind === "inlineStr")
-                v = inline ? literal(inline) : "";
+            else if (kind === "inlineStr") {
+                v = inline ? literal(inline) : ""; rich = inline ? richRuns(inline, styles) : undefined;
+            }
             else if (kind === "str")
                 v = spreadsheetText(rawValue, node);
             else if (kind === "b") {
@@ -142,6 +159,7 @@ export async function importXlsxToChunkedPackage(bytes: Uint8Array, store: Workb
             }
             else
                 throw new Error("Unsupported native cell type.");
+            if (rich && !formula.expression && typeof v === "string") richTextCells.push({ sheetId: sheet.sheetId, row: at.row, column: at.column, text: v, runs: rich });
             if (formula.expression)
                 formulaIndex.set(`${sheet.sheetId}.${at.row}.${at.column}`, { sheetId: sheet.sheetId, row: at.row, column: at.column, expression: formula.expression });
             const nativeStyle = value(node, "s") === undefined ? 0 : integer(node, "s");
@@ -178,7 +196,9 @@ export async function importXlsxToChunkedPackage(bytes: Uint8Array, store: Workb
                 } });
         streamedParts.add(sheet.part);
         const metadata = readSheet(root, sheet, rows, opc, styles);
-        metadata.conditionalRules = readConditionalRules(root, sheet.sheetId, styles);
+        const visuals = readNativeVisualRules(root, sheet.sheetId, styles);
+        visualRules.push(...visuals.visualRules);
+        metadata.conditionalRules = readConditionalRules(visuals.scalarRoot, sheet.sheetId, styles);
         Object.assign(metadata, readDataValidations(root, sheet.sheetId));
         metadata.tables = readTables(root, opc, styles, tableStyles);
         const autoFilter = readAutoFilter(child(root, "autoFilter", S));
@@ -195,7 +215,7 @@ export async function importXlsxToChunkedPackage(bytes: Uint8Array, store: Workb
     for (const record of sheetRecords)
         drawings.sheet(record.source.sheetId, record.root);
     auditXlsxPartCoverage({ opc, native, sheets: sheetRecords, limits }, drawings);
-    const nativeMetadata = JSON.parse(JSON.stringify({ dateSystem: native.dateSystem, names: native.names, cellStyles: styles.cellStyles(), numberFormats: styles.numberFormats(), columnWidthFontCssClass: styles.columnWidthFontCssClass(), objects: drawings.objects, objectHyperlinks: drawings.hyperlinks, charts: drawings.charts.definitions, tableStyles: tableStyles.definitions, defaultTableStyle: tableStyles.defaultStyle, stories: content.stories, comments: comments.comments, commentAuthors: comments.authors, annotations: comments.annotations })) as KernelValue;
+    const nativeMetadata = JSON.parse(JSON.stringify({ themeCssClass: "xlsx-theme", calculationMode: native.calculationMode, activeSheetId: native.activeSheetId, dateSystem: native.dateSystem, names: native.names, cellStyles: styles.cellStyles(), numberFormats: styles.numberFormats(), columnWidthFontCssClass: styles.columnWidthFontCssClass(), objects: drawings.objects, objectHyperlinks: drawings.hyperlinks, charts: drawings.charts.definitions, tableStyles: tableStyles.definitions, defaultTableStyle: tableStyles.defaultStyle, stories: content.stories, comments: comments.comments, commentAuthors: comments.authors, annotations: comments.annotations })) as KernelValue;
     // Validate all retained XML before storing bytes. Native residuals preserve every
     // table/rule/chart/vector/drawing/comment and unmodeled extension verbatim.
     const nativeParts: Record<string, WorkbookV3Asset> = Object.create(null) as Record<string, WorkbookV3Asset>, assetIndex: ChunkManifest["assetIndex"] = {};
@@ -212,7 +232,7 @@ export async function importXlsxToChunkedPackage(bytes: Uint8Array, store: Workb
         nativeParts[path] = { ...asset, mimeType };
         assetIndex[asset.sha256] = { mimeType, byteLength: asset.byteLength };
     }
-    const workbook: WorkbookV3SharedData = { ...shared, sheets: sheetPlans, strings: engine.strings.snapshot(), formulaIndex: [...formulaIndex.values()], nativeParts, nativeWorkbookPart: native.part, nativeMetadata, assets: Object.fromEntries(drawings.assets.map(asset => [asset.path, { sha256: asset.sha256, mimeType: asset.mimeType, byteLength: drawings.files.get(asset.path)!.length }])), ...content.html() ? { auxiliaryContent: content.html()! } : {} }, chunkIndex: ChunkManifest["chunkIndex"] = {};
+    const workbook: WorkbookV3SharedData = { ...shared, ...(visualRules.length ? { visualRules } : {}), ...(richTextCells.length ? { richTextCells } : {}), sheets: sheetPlans, strings: engine.strings.snapshot(), formulaIndex: [...formulaIndex.values()], nativeParts, nativeWorkbookPart: native.part, nativeMetadata, assets: Object.fromEntries(drawings.assets.map(asset => [asset.path, { sha256: asset.sha256, mimeType: asset.mimeType, byteLength: drawings.files.get(asset.path)!.length }])), ...content.html() ? { auxiliaryContent: content.html()! } : {} }, chunkIndex: ChunkManifest["chunkIndex"] = {};
     for (const id of engine.tiles.keys())
         chunkIndex[id] = { snapshotPath: `chunks/${id}.snap.bin` };
     const manifest: ChunkManifest = { formatVersion: 2, documentId: options.documentId, kind: "workbook", outline: sheetPlans.filter(s => s.tileIds[0]).map(s => ({ nodeId: s.sheetId, chunkId: s.tileIds[0]!, title: s.name, level: 0 })), chunkIndex, assetIndex, versionVector: {} };
@@ -277,13 +297,15 @@ export async function exportChunkedPackageToXlsx(store: WorkbookV3PackageStore, 
             const filter = await session.readFilterState(sheet.sheetId);
             if (filter)
                 filterStates.set(sheet.sheetId, filter.state);
-            if ((edits.size || filter) && sheet.nativePart) {
+            const sizes = shared.axisSizes?.filter(size => size.sheetId === sheet.sheetId && size.pixels !== null) ?? [];
+            if ((edits.size || filter || sizes.length) && sheet.nativePart) {
                 const source = files.get(sheet.nativePart);
                 if (!source)
                     throw new Error("Missing native sheet.");
                 let xml = edits.size ? patchWorksheetCells(decodeUtf8(source), edits) : decodeUtf8(source);
                 if (filter)
                     xml = patchWorksheetFilter(xml, filter.state, row => session.store.filteredRows.get(sheet.sheetId)!.get(row), row => session.store.hiddenRows.get(sheet.sheetId)!.get(row), sheet.rowCount);
+                if (sizes.length) xml = patchWorksheetAxisSizes(xml, sizes, index => session.store.measurementColumnWidths.get(sheet.sheetId)!.get(index));
                 files.set(sheet.nativePart, encodeUtf8(xml));
             }
         }

@@ -3,6 +3,7 @@ import { createOpaqueId, createWordDocument, createWordChunkPlan, createWordKern
 import type { WordKernelSession } from "@doffi/core";
 import { mountWordV3Editor } from "@doffi/editor";
 import { exportChunkedPackageToDocx, importDocxToChunkedPackage } from "@doffi/office";
+import { renderWordV3Print } from "@doffi/render";
 import { downloadBytes } from "./download.js";
 import { wordWebFonts } from "./word-web-fonts.js";
 
@@ -83,6 +84,28 @@ export function WordV3Playground() {
     } catch (failure) { report(failure); }
     finally { if (current.current === active) setBusy(false); }
   }
+  async function print(): Promise<void> {
+    const value = current.current;
+    if (!value?.editor || busy) return;
+    const popup = window.open("", "_blank");
+    if (!popup) { report(new Error("请允许弹出打印预览窗口。")); return; }
+    popup.document.title = name + " · 打印预览"; popup.document.body.style.cssText = "margin:0;background:#eef1f5";
+    const status = popup.document.createElement("p"); status.textContent = "正在准备全部打印页…"; popup.document.body.append(status);
+    setBusy(true); setError("");
+    try {
+      await value.editor.idle();
+      const printed = await renderWordV3Print(value.session, { document: popup.document, fonts: wordWebFonts });
+      if (popup.closed) { printed.dispose(); return; }
+      const css = popup.document.createElement("style");
+      css.textContent = "@media print{.word-v3-print-controls{display:none!important}body{background:white!important}}" + printed.pages.map((page, index) => { const setup = printed.layout.page(index).setup, id = "word-v3-print-" + index; page.style.setProperty("page", id); return `@page ${id}{size:${setup.width}pt ${setup.height}pt;margin:0}`; }).join("");
+      popup.document.head.append(css); status.remove();
+      const controls = popup.document.createElement("div"); controls.className = "word-v3-print-controls"; controls.style.cssText = "position:sticky;top:0;z-index:10;padding:12px;background:white;display:flex;gap:16px";
+      const button = popup.document.createElement("button"); button.textContent = "打印 / 另存为 PDF"; button.onclick = () => popup.print();
+      const count = popup.document.createElement("span"); count.dataset.printPages = String(printed.pages.length); count.textContent = "共 " + printed.pages.length + " 页"; controls.append(button, count); popup.document.body.prepend(controls);
+      popup.addEventListener("beforeunload", () => printed.dispose(), { once: true });
+    } catch (failure) { status.textContent = "打印准备失败：" + (failure instanceof Error ? failure.message : String(failure)); report(failure); }
+    finally { if (current.current === value) setBusy(false); }
+  }
   return <main style={{ height: "100vh", display: "flex", flexDirection: "column", background: "#eef1f5", color: "#1b2738" }}>
     <header style={{ display: "flex", alignItems: "center", gap: 16, padding: "12px 20px", background: "white", flexWrap: "wrap" }}>
       <strong>Word v3</strong><span>{name}</span>
@@ -91,6 +114,7 @@ export function WordV3Playground() {
       <button disabled={busy || !editing} onClick={() => void history(false)}>撤销</button>
       <button disabled={busy || !editing} onClick={() => void history(true)}>重做</button>
       <button disabled={busy} onClick={() => void save()}>下载 DOCX</button>
+      <button disabled={busy} onClick={() => void print()}>打印预览</button>
       <a href={fallback.pathname + fallback.search + fallback.hash}>返回默认工作台</a>
     </header>
     {busy && <p role="status" style={{ margin: "8px 20px" }}>正在准备文档…</p>}

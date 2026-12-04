@@ -12,3 +12,5 @@ export * from "./worker.js";
 export { validateAssetFormat as validateWorkbookV3AssetFormat } from "../document/assets.js";
 export * from "./filter-state.js";
 export * from "./sort-order.js";
+
+export * from "./visual-rules.js";

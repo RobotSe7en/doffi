@@ -4,7 +4,7 @@ import type { PresentationCasReference, PresentationKernelSession } from "@doffi
 import { PresentationMediaScheduler } from "../src/presentation-v3/media-scheduler.js";
 import { PresentationThumbnailCache } from "../src/presentation-v3/thumbnail-strip.js";
 const ref: PresentationCasReference = { sha256: "a".repeat(64), mimeType: "audio/wav", path: "assets/a.wav", byteLength: 10 };
-function session(read = async (_ref: PresentationCasReference, _offset: number, length: number) => new Uint8Array(length)): PresentationKernelSession { return { assetCache: new AssetCacheManager({ maxBytes: 1000 }), readMediaRange: vi.fn(read), resolvePlayableUrl: vi.fn(async () => undefined), getStyles: () => ({ presentation: { assets: {} } }) } as unknown as PresentationKernelSession; }
+function session(read: (ref: PresentationCasReference, offset: number, length: number) => Promise<Uint8Array> = async (_ref: PresentationCasReference, _offset: number, length: number) => new Uint8Array(length)): PresentationKernelSession { return { assetCache: new AssetCacheManager({ maxBytes: 1000 }), readMediaRange: vi.fn(read), resolvePlayableUrl: vi.fn(async () => undefined), getStyles: () => ({ presentation: { assets: {} } }) } as unknown as PresentationKernelSession; }
 describe("presentation v3 bounded media", () => {
   it("reads fallback in bounded ranges, reuses a cached URL and evicts both cache layers", async () => {
     const source = session(), scheduler = new PresentationMediaScheduler(source, { maxBytes: 100, rangeBytes: 4 }); const generation = scheduler.beginSlide();

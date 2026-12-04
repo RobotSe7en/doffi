@@ -359,3 +359,5 @@ export type { ChunkPackageStore } from "./chunk-package/store.js";
 export { BoundedSyncHistory, vectorSeq, opEnd } from "./chunk-package/sync-history.js";
 export * from "./workbook-v3/index.js";
 export * from "./presentation-v3/index.js";
+
+export { wordImageSize as readChunkImageDimensions } from "./word-v3/image-size.js";

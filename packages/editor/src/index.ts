@@ -62,3 +62,6 @@ export type { WorkbookSessionIdentity, WorkbookSessionState, WorkbookSessionInpu
   WorkbookSessionExecution, WorkbookSessionPreparationExecution, WorkbookSessionViewOptions, WorkbookSessionFindOptions, WorkbookSessionTransportOptions, WorkbookSessionConnection, WorkbookSessionServer } from "./workbook/session-transport.js";
 
 export * from "./word-v3/index.js";
+
+export * from "./workbook-v3/index.js";
+export * from "./presentation-v3/index.js";

@@ -1,3 +1,5 @@
+import { readWordV3PageBoundary } from "./word-v3/page-projection.js";
+import { paintWorkbookV3PrintVisuals } from "./workbook-v3/print-visuals.js";
 import { DocumentError, openDocument, createWordKernelSession, decodeChunkManifest } from "@doffi/core";
 import type { WordKernelSession, WordPackageStore } from "@doffi/core";
 import { renderWordV3Print } from "./word-v3/print-v3.js";
@@ -15,6 +17,7 @@ let wordV3: WordV3PrintDocument | undefined;
 let wordV3Session: WordKernelSession | undefined;
 let wordV3Report: WordRenderReport | undefined;
 let wordV3PrintStyle: HTMLStyleElement | undefined;
+let clearWorkbookVisuals: (() => void) | undefined;
 let workbook: WorkbookPrintDocument | undefined;
 let renderer: ReturnType<typeof mountPreview> | undefined;
 let activeWebFonts: readonly WordWebFont[] | undefined;
@@ -62,6 +65,15 @@ function failure(reason: unknown): BrowserRenderResult {
   return { ok: false, error: error.toJSON() };
 }
 window.__doffiRender = {
+  paintWorkbookV3Visuals(payload) {
+    try {
+      if (!workbook) throw new DocumentError("InvalidOperation", "Workbook printing must be mounted first.");
+      clearWorkbookVisuals?.(); clearWorkbookVisuals = undefined;
+      clearWorkbookVisuals = paintWorkbookV3PrintVisuals(document, payload);
+      const diagnostics = payload.sheets.flatMap(sheet => sheet.issues.map(issue => ({ code: "NativeFormatting" as const, message: issue.reason, nodeId: issue.ruleId })));
+      return { ok: true, report: { ...workbook.report, diagnostics: [...workbook.report.diagnostics, ...diagnostics] } };
+    } catch (reason) { return failure(reason); }
+  },
   async mountWordV3(input, options) {
     try {
       window.__doffiRender.dispose();
@@ -89,9 +101,9 @@ window.__doffiRender = {
       document.body.style.margin = "0";
       const host = document.createElement("div"); document.body.replaceChildren(host);
       activeWebFonts = toWordWebFonts(options?.webFonts);
-      wordV3Session = createWordKernelSession({ actorId: "node-print", store, clientOptions: { inlineFallback: true } });
+      wordV3Session = createWordKernelSession({ actorId: "node-print", allowDirectCommit: true, store, clientOptions: { inlineFallback: true } });
       await wordV3Session.open();
-      wordV3 = await renderWordV3Print(wordV3Session, { container: host, ...(activeWebFonts ? { fonts: activeWebFonts } : {}), ...(options?.limits?.maxPrintNodes ? { maxPrintNodes: options.limits.maxPrintNodes } : {}) });
+      wordV3 = await renderWordV3Print(wordV3Session, { container: host, ...(activeWebFonts ? { fonts: activeWebFonts } : {}), maxPages: options?.limits?.maxPages ?? 10000, ...(options?.limits?.maxNodes === undefined ? {} : { maxNodes: options.limits.maxNodes }), ...(options?.limits?.maxPrintNodes === undefined ? {} : { maxPrintNodes: options.limits.maxPrintNodes }), ...(options?.limits?.maxLayoutPasses === undefined ? {} : { maxLayoutPasses: options.limits.maxLayoutPasses }) });
       if (wordV3.pages.length > (options?.limits?.maxPages ?? 10000)) throw new DocumentError("ResourceLimitExceeded", "Word v3 exceeds its page budget.");
       const layout = wordV3.layout, nodePages: Record<string, string[]> = Object.create(null) as Record<string, string[]>;
       wordV3PrintStyle = document.createElement("style");
@@ -109,7 +121,7 @@ window.__doffiRender = {
           rect: { x: 0, y: band.rect.y * .75, width: band.setup.width, height: band.setup.height }, setup: band.setup, blank: false };
       });
       wordV3PrintStyle.textContent = printCss; document.head.append(wordV3PrintStyle);
-      wordV3Report = { documentId: manifest.documentId, revision: 0, layout: "pages", pages, nodePages, fields: [], diagnostics: [], fonts: wordV3.fonts };
+      wordV3Report = { documentId: manifest.documentId, revision: 0, layout: "pages", pages, nodePages, v3PageBoundaries: wordV3.pages.map(readWordV3PageBoundary), fields: [], diagnostics: [], fonts: wordV3.fonts };
       return { ok: true, report: wordV3Report };
     } catch (reason) { window.__doffiRender.dispose(); return failure(reason); }
   },
@@ -179,6 +191,7 @@ window.__doffiRender = {
       width: page.rect.width * 96 / 72, height: page.rect.height * 96 / 72 };
   },
   dispose() {
+    clearWorkbookVisuals?.(); clearWorkbookVisuals = undefined;
     wordV3?.dispose(); wordV3 = undefined;
     if (wordV3Session) void wordV3Session.dispose().catch(() => {});
     wordV3Session = undefined; wordV3Report = undefined; wordV3PrintStyle?.remove(); wordV3PrintStyle = undefined;

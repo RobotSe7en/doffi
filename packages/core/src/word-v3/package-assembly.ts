@@ -3,6 +3,7 @@ import { encode } from "../document/package.js";
 import type { DocumentPackage } from "../runtime.js";
 import type { Annotation } from "../contracts/annotations.js";
 import type { WordDocumentMetadata } from "../contracts/document.js";
+import type { WordMetadata } from "../contracts/word.js";
 import type { WordRevision } from "../contracts/word-revision.js";
 import { nativeReview } from "../session/word-revisions.js";
 import { wordChunkHtml, wordNodeHtml, wordSourceHtml, wordNativeText, wordNativeOffset } from "./block-projection.js";
@@ -88,20 +89,29 @@ export function assembleWordPackage(documentId: string, styles: WordStyles, view
   for (const view of views)
     for (const node of view.blocks)
       nodeIds(node);
+  const reservedIds = new Set(live);
+  const reserveSource = (source: import("./types.js").WordSourceNode): void => { if (source.kind !== "element") return; if (source.attributes["data-node-id"]) reservedIds.add(source.attributes["data-node-id"]); for (const child of source.children) reserveSource(child); };
+  reserveSource(styles.word.shell);
+  for (const view of views) for (const node of view.nodes.values()) if (node.properties.opaque) reserveSource(node.properties.opaque as unknown as import("./types.js").WordSourceElement);
   const resolve = (ids: readonly string[], nodeId?: string): string => ids.map(id => {
     const view = chunks.get(id);
     if (!view)
       throw new DocumentError("InvalidDocument", "A native export requires each referenced Word chunk.");
-    return nodeId && view.nodes.has(nodeId) ? wordNodeHtml(view.nodes.get(nodeId)!, resolve) : wordChunkHtml(view, resolve);
+    return nodeId && view.nodes.has(nodeId) ? wordNodeHtml(view.nodes.get(nodeId)!, resolve, reservedIds) : wordChunkHtml(view, resolve, reservedIds);
   }).join("");
   const metadata = JSON.parse(JSON.stringify(styles.word.metadata)) as WordDocumentMetadata;
   const annotations: Annotation[] = [], styleDefinitions: string[] = [];
   if (metadata.word) {
     const word = metadata.word as unknown as Record<string, unknown[]>;
     const records = views.flatMap(view => view.records).sort((a, b) => a.index - b.index);
+    const fields = new Map(metadata.word.fields.map(field => [field.nodeId, field])), removedFields = new Set<string>();
+    for (const record of records) if (record.field === "fieldRemovals") {
+      if (!Array.isArray(record.value) || record.value.some(id => typeof id !== "string")) throw new DocumentError("InvalidDocument", "Invalid field removal record.");
+      for (const id of record.value) removedFields.add(id as string);
+    }
     for (const record of records) {
       const value = record.value as Record<string, unknown>;
-      if (record.field === "review" || record.field === "section-review")
+      if (record.field === "review" || record.field === "section-review" || record.field === "fieldRemovals")
         continue;
       if (record.field === "styleDefinitions") {
         const definition = value as unknown as {
@@ -144,8 +154,10 @@ export function assembleWordPackage(documentId: string, styles: WordStyles, view
             if (node.properties[key] !== undefined)
               copy[key] = node.properties[key];
       }
-      (word[record.field] ??= []).push(copy);
+      if (record.field === "fields") fields.set(String(copy.nodeId), copy as unknown as WordMetadata["fields"][number]);
+      else (word[record.field] ??= []).push(copy);
     }
+    metadata.word.fields = [...fields.values()].filter(field => !removedFields.has(field.nodeId) && live.has(field.nodeId) && (!field.endNodeId || live.has(field.endNodeId)));
     // Tables created in the session need the same native grid record as imported ones.
     const tables = word.tables as {
       nodeId: string;
@@ -179,6 +191,7 @@ export function assembleWordPackage(documentId: string, styles: WordStyles, view
       annotationGroups.set(annotation.annotationId, parts);
     }
   for (const parts of annotationGroups.values()) {
+    if (parts[0]!.replyTo) continue;
     const annotation = parts[0]!, original = annotation.original, alive = parts.filter(part => part.status !== "needs_reanchor"), ranges = alive.flatMap(part => part.range ? [part.range] : part.ranges ?? []), nativeRange = (range: {
       nodeId: string;
       from: number;
@@ -193,11 +206,18 @@ export function assembleWordPackage(documentId: string, styles: WordStyles, view
       return { nodeId: range.nodeId, from, to, quote: wordNativeText(node).slice(from, to) };
     };
     const anchor = ranges.length === 1 ? { kind: "text" as const, ...nativeRange(ranges[0]!) } : ranges.length ? { kind: "text-set" as const, ranges: ranges.map(nativeRange) } : original?.anchor ?? { kind: "node" as const, nodeId: annotation.anchor.kind === "node-item" ? annotation.anchor.nodeId : styles.word.chunks[0]!.ownerNodeId };
-    annotations.push({ ...(original ?? { documentId, baseRevision: 0 }), annotationId: annotation.annotationId, documentId, baseRevision: 0, status: alive[0]?.status ?? "needs_reanchor", anchor, ...(original && "bodyNodeId" in original ? {} : { instruction: annotation.body || "Comment" }) } as Annotation);
+    const replies = [...original?.replies ?? [], ...[...annotationGroups.values()].map(parts => parts[0]!).filter(reply => reply.replyTo === annotation.annotationId).map(reply => ({ replyId: reply.annotationId, instruction: reply.body, ...(reply.status === "needs_reanchor" ? {} : { status: reply.status }) }))];
+    annotations.push({ ...(original ?? { documentId, baseRevision: 0 }), annotationId: annotation.annotationId, documentId, baseRevision: 0, status: alive[0]?.status ?? "needs_reanchor", anchor, ...(replies.length ? { replies } : {}), ...(original && "bodyNodeId" in original ? {} : { instruction: annotation.body || "Comment" }) } as Annotation);
   }
   if (metadata.word?.comments) {
     const ids = new Set(annotations.map(a => a.annotationId));
     metadata.word.comments = metadata.word.comments.filter(c => ids.has(c.annotationId));
+    for (const annotation of annotations) if (annotation.replies?.length) {
+      const existing = metadata.word.comments.find(comment => comment.annotationId === annotation.annotationId), prior = new Set(existing?.replies.map(reply => reply.replyId));
+      const replies = [...existing?.replies ?? [], ...annotation.replies.filter(reply => !prior.has(reply.replyId)).map(reply => ({ replyId: reply.replyId }))];
+      if (existing) existing.replies = replies;
+      else metadata.word.comments.push({ annotationId: annotation.annotationId, replies });
+    }
   }
   const required = new Set<string>();
   const reference = (value: unknown): void => {
@@ -237,7 +257,7 @@ export function assembleWordPackage(documentId: string, styles: WordStyles, view
   const paths = styles.word.stylePaths.length ? styles.word.stylePaths : ["styles.css"];
   for (const [path, index] of paths.map((path, index) => [path, index] as const))
     files.set(path, encode((styleParts[index] ?? (index === 0 ? styles.themeCss : "")) + (index === paths.length - 1 ? "\n" + styleDefinitions.join("\n") : "")));
-  const html = "<!doctype html>" + wordSourceHtml(styles.word.shell, resolve);
+  const html = "<!doctype html>" + wordSourceHtml(styles.word.shell, resolve, undefined, reservedIds);
   if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ud800-\udfff\ufffe\uffff]/u.test(html))
     throw new DocumentError("InvalidDocument", "Native Word text cannot contain incomplete UTF-16 or control separators.");
   files.set("content.html", encode(html));
