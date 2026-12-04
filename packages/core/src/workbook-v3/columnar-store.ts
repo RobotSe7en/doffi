@@ -1,0 +1,190 @@
+import { encode } from "../document/package.js";
+import { CellValueType, TILE_ROWS, TILE_COLS, checkWorkbookCoordinate, workbookTileId } from "./types.js";
+import type { ColumnarTile, WorkbookV3Cell, WorkbookV3SharedData, WorkbookViewport, WorkbookViewportFrame } from "./types.js";
+import { createColumnarTile, readTileCell, tileOffset, writeTileCell, tileByteLength } from "./tile.js";
+import { StringInternPool, StyleTable } from "./string-pool.js";
+import { BitSet } from "./bitset.js";
+import { FenwickTree, excelColumnWidthPixels } from "./fenwick.js";
+export class ColumnarWorkbookStore {
+    readonly tiles = new Map<string, ColumnarTile>();
+    readonly strings: StringInternPool;
+    readonly styles: StyleTable;
+    readonly hiddenRows = new Map<string, BitSet>();
+    readonly filteredRows = new Map<string, BitSet>();
+    readonly hiddenColumns = new Map<string, BitSet>();
+    readonly measurementColumnWidths = new Map<string, FenwickTree>();
+    readonly rowHeights = new Map<string, FenwickTree>();
+    readonly columnWidths = new Map<string, FenwickTree>();
+    private readonly measuredRows = new Map<string, Map<number, number>>();
+    revision = 0;
+    constructor(readonly shared: WorkbookV3SharedData, readonly maximumDigitWidthPx = 7) {
+        this.strings = new StringInternPool(shared.strings);
+        this.styles = new StyleTable(shared.styles);
+        for (const sheet of shared.sheets) {
+            this.measuredRows.set(sheet.sheetId, new Map());
+            this.hiddenRows.set(sheet.sheetId, new BitSet(sheet.rowCount));
+            this.filteredRows.set(sheet.sheetId, new BitSet(sheet.rowCount));
+            this.rowHeights.set(sheet.sheetId, new FenwickTree(sheet.rowCount, sheet.defaultRowHeight ?? 20));
+            this.columnWidths.set(sheet.sheetId, new FenwickTree(sheet.columnCount, sheet.defaultColumnWidth ?? 64));
+            const metadata = sheet.metadata as unknown as import("../contracts/workbook.js").WorkbookSheet | undefined, hiddenColumns = new BitSet(sheet.columnCount), measured = new FenwickTree(sheet.columnCount, sheet.defaultColumnWidth ?? (metadata ? excelColumnWidthPixels(metadata.defaultColumnWidth, maximumDigitWidthPx, metadata.defaultColumnWidthUnit) : 64));
+            this.hiddenColumns.set(sheet.sheetId, hiddenColumns);
+            this.measurementColumnWidths.set(sheet.sheetId, measured);
+            if (metadata) {
+                if (sheet.defaultColumnWidth === undefined)
+                    for (let column = 0; column < sheet.columnCount; column++)
+                        this.columnWidths.get(sheet.sheetId)!.set(column, measured.defaultSize);
+                const rows = this.rowHeights.get(sheet.sheetId)!, columns = this.columnWidths.get(sheet.sheetId)!;
+                if (metadata.defaultRowsHidden)
+                    for (let row = 0; row < sheet.rowCount; row++) {
+                        this.hiddenRows.get(sheet.sheetId)!.set(row);
+                        rows.set(row, 0);
+                    }
+                for (const run of metadata.rowDimensions ?? [])
+                    for (let row = run.from; row <= Math.min(run.to, sheet.rowCount - 1); row++) {
+                        const hidden = run.hidden ?? metadata.defaultRowsHidden ?? false;
+                        this.hiddenRows.get(sheet.sheetId)!.set(row, hidden);
+                        rows.set(row, hidden ? 0 : run.heightPt !== undefined ? run.heightPt / .75 : sheet.defaultRowHeight ?? 20);
+                    }
+                for (const run of metadata.columnDimensions ?? [])
+                    for (let column = run.from; column <= Math.min(run.to, sheet.columnCount - 1); column++) {
+                        const width = run.width === undefined ? measured.get(column) : excelColumnWidthPixels(run.width, maximumDigitWidthPx);
+                        measured.set(column, width);
+                        hiddenColumns.set(column, !!run.hidden);
+                        columns.set(column, run.hidden ? 0 : width);
+                    }
+            }
+            for (const run of sheet.filteredRowRanges ?? [])
+                for (let row = run.from; row <= Math.min(run.to, sheet.rowCount - 1); row++) {
+                    this.filteredRows.get(sheet.sheetId)!.set(row);
+                    this.rowHeights.get(sheet.sheetId)!.set(row, 0);
+                }
+        }
+    }
+    setMeasuredRowHeight(sheetId: string, row: number, pixels: number): void {
+        const sheet = this.sheet(sheetId), metadata = sheet.metadata as unknown as import("../contracts/workbook.js").WorkbookSheet | undefined, source = metadata?.rowDimensions.find(run => run.from <= row && run.to >= row);
+        if (!Number.isFinite(pixels) || pixels < 0)
+            throw new Error("Invalid measured row height.");
+        if (this.hiddenRows.get(sheetId)!.get(row) || source?.heightPt !== undefined || source?.autoHeight === false || metadata?.defaultRowHeightCustom && source?.autoHeight !== true)
+            return;
+        this.measuredRows.get(sheetId)!.set(row, pixels);
+        if (!this.filteredRows.get(sheetId)!.get(row))
+            this.rowHeights.get(sheetId)!.set(row, Math.max(sheet.defaultRowHeight ?? 20, pixels));
+    }
+    sheet(id: string) {
+        const result = this.shared.sheets.find(sheet => sheet.sheetId === id);
+        if (!result)
+            throw new Error("Unknown sheet.");
+        return result;
+    }
+    tileId(sheetId: string, row: number, column: number): string { this.sheet(sheetId); checkWorkbookCoordinate(row, column); return workbookTileId(sheetId, Math.floor(row / TILE_ROWS), Math.floor(column / TILE_COLS)); }
+    setCell(sheetId: string, row: number, column: number, cell: WorkbookV3Cell): string {
+        const id = this.tileId(sheetId, row, column);
+        let tile = this.tiles.get(id);
+        if (!tile && cell.value === null && cell.formula === undefined && !cell.styleId)
+            return id;
+        if (!tile) {
+            tile = createColumnarTile(Math.floor(row / TILE_ROWS), Math.floor(column / TILE_COLS));
+            this.tiles.set(id, tile);
+        }
+        writeTileCell(tile, tileOffset(row, column), cell, this.strings);
+        this.revision++;
+        return id;
+    }
+    getCell(sheetId: string, row: number, column: number): WorkbookV3Cell { const tile = this.tiles.get(this.tileId(sheetId, row, column)); return tile ? readTileCell(tile, tileOffset(row, column), this.strings) : { value: null }; }
+    /** Extract a single column once. Typed-array sorting avoids per-comparison cells/maps. */
+    sortRows(sheetId: string, column: number, first = 0, count = this.sheet(sheetId).rowCount - first, descending = false): Uint32Array {
+        const sheet = this.sheet(sheetId);
+        if (!Number.isInteger(first) || !Number.isInteger(count) || count < 0 || first < 0 || first + count > sheet.rowCount)
+            throw new Error("Invalid sort range.");
+        checkWorkbookCoordinate(0, column);
+        const types = new Uint8Array(count), values = new Float64Array(count), strings = new Uint32Array(count), order = new Uint32Array(count);
+        for (let i = 0; i < count; i++) {
+            const row = first + i, tile = this.tiles.get(workbookTileId(sheetId, row >>> 8, column >>> 5)), at = tileOffset(row, column);
+            order[i] = row;
+            if (tile) {
+                types[i] = tile.types[at]!;
+                values[i] = tile.numbers[at]!;
+                strings[i] = tile.stringIds[at]!;
+                if (types[i] === CellValueType.Formula) {
+                    const value = tile.cachedValues?.get(at);
+                    types[i] = typeof value === "number" ? CellValueType.Number : typeof value === "boolean" ? CellValueType.Boolean : typeof value === "string" ? tile.cachedErrors?.has(at) ? CellValueType.Error : CellValueType.String : CellValueType.Blank;
+                    values[i] = typeof value === "number" ? value : value === true ? 1 : 0;
+                    strings[i] = typeof value === "string" ? this.strings.intern(value) : 0;
+                }
+            }
+        }
+        const direction = descending ? -1 : 1;
+        order.sort((a, b) => {
+            const i = a - first, j = b - first, at = types[i]!, bt = types[j]!;
+            if (at !== bt)
+                return (at - bt) * direction;
+            if (at === CellValueType.String || at === CellValueType.Error) {
+                const av = this.strings.get(strings[i]!), bv = this.strings.get(strings[j]!);
+                return (av < bv ? -1 : av > bv ? 1 : 0) * direction || a - b;
+            }
+            return (values[i]! - values[j]!) * direction || a - b;
+        });
+        return order;
+    }
+    filterRows(sheetId: string, column: number, predicate: (value: number | string | boolean | null, row: number) => boolean): BitSet {
+        const sheet = this.sheet(sheetId), hidden = this.filteredRows.get(sheetId)!;
+        for (let row = 0; row < sheet.rowCount; row++) {
+            const tile = this.tiles.get(workbookTileId(sheetId, row >>> 8, column >>> 5)), at = tileOffset(row, column), type = tile?.types[at] ?? 0;
+            const value = !tile || type === CellValueType.Blank ? null : type === CellValueType.Number ? tile.numbers[at]! : type === CellValueType.Boolean ? !!tile.numbers[at] : type === CellValueType.Formula ? tile.cachedValues?.get(at) ?? null : this.strings.get(tile.stringIds[at]!);
+            const filtered = !predicate(value, row);
+            hidden.set(row, filtered);
+            const metadata = sheet.metadata as unknown as import("../contracts/workbook.js").WorkbookSheet | undefined, run = metadata?.rowDimensions.find(run => run.from <= row && run.to >= row);
+            const height = filtered || this.hiddenRows.get(sheetId)!.get(row) ? 0 : run?.heightPt !== undefined ? run.heightPt / .75 : this.measuredRows.get(sheetId)!.get(row) ?? sheet.defaultRowHeight ?? 20;
+            this.rowHeights.get(sheetId)!.set(row, height);
+        }
+        return hidden;
+    }
+    projectViewport(query: WorkbookViewport): WorkbookViewportFrame {
+        this.sheet(query.sheetId);
+        checkWorkbookCoordinate(query.row, query.column);
+        if (!Number.isInteger(query.rows) || !Number.isInteger(query.columns) || query.rows < 0 || query.columns < 0 || query.rows * query.columns > 100000 || query.row + query.rows > 1048576 || query.column + query.columns > 16384)
+            throw new Error("Viewport exceeds budget.");
+        const count = query.rows * query.columns, labels: string[] = [], labelIds = new Map<string, number>();
+        const body = new Uint8Array(32 + count * 24), view = new DataView(body.buffer);
+        body.set([68, 87, 86, 50]);
+        view.setUint32(4, query.row, true);
+        view.setUint32(8, query.column, true);
+        view.setUint32(12, query.rows, true);
+        view.setUint32(16, query.columns, true);
+        view.setUint32(20, this.revision, true);
+        for (let r = 0; r < query.rows; r++)
+            for (let c = 0; c < query.columns; c++) {
+                const row = query.row + r, column = query.column + c, tile = this.tiles.get(workbookTileId(query.sheetId, row >>> 8, column >>> 5)), at = tileOffset(row, column), pos = 32 + (r * query.columns + c) * 24;
+                let type = tile?.types[at] ?? 0;
+                let value: number | string | boolean | null = null;
+                if (tile) {
+                    value = type === CellValueType.Formula ? tile.cachedValues?.get(at) ?? null : type === CellValueType.Number ? tile.numbers[at]! : type === CellValueType.Boolean ? !!tile.numbers[at] : type === CellValueType.String || type === CellValueType.Error ? this.strings.get(tile.stringIds[at]!) : null;
+                    if (type === CellValueType.Formula)
+                        type = value === null ? CellValueType.Blank : typeof value === "number" ? CellValueType.Number : typeof value === "boolean" ? CellValueType.Boolean : tile?.cachedErrors?.has(at) ? CellValueType.Error : CellValueType.String;
+                    view.setUint32(pos + 4, tile.styleIds[at]!, true);
+                }
+                body[pos] = type;
+                view.setFloat64(pos + 8, typeof value === "number" ? value : value === true ? 1 : 0, true);
+                if (typeof value === "string") {
+                    let id = labelIds.get(value);
+                    if (id === undefined) {
+                        id = labels.length;
+                        labels.push(value);
+                        labelIds.set(value, id);
+                    }
+                    view.setUint32(pos + 16, id, true);
+                }
+            }
+        const text = encode(JSON.stringify(labels)), result = new Uint8Array(body.length + text.length);
+        result.set(body);
+        result.set(text, body.length);
+        new DataView(result.buffer).setUint32(24, text.length, true);
+        return { frame: result, transferables: [result.buffer] };
+    }
+    get allocatedBytes(): number {
+        let result = 0;
+        for (const tile of this.tiles.values())
+            result += tileByteLength(tile);
+        return result;
+    }
+}
