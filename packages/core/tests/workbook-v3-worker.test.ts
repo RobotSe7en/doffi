@@ -31,6 +31,8 @@ it("runs actual tile edits, typed filter/sort and transferable viewport on a Wor
         expect(viewport.transferables[0]).toBe(viewport.frame.buffer);
         expect(transferred).toBeGreaterThan(0);
         await session.undo();
+        expect((await session.readFilterState("s1"))?.state.autoFilter).toBe(null);
+        await session.undo();
         expect((await session.getCell("s1", 0, 1)).value).toBe(null);
     }
     finally {

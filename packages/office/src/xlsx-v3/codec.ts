@@ -1,3 +1,6 @@
+import { readWorkbookProperties } from "../xlsx/properties.js";
+import { patchWorksheetFilter, patchWorkbookFilterNames } from "./filter-patch.js";
+import type { WorkbookV3FilterState } from "@doffi/core";
 import { ColumnarWorkbookStore, createSharedWorkbookFormulas, decodeChunkManifest, encodeChunkManifest, encodeWorkbookTile, createWorkbookKernelSession, PackagePathSchema, validateWorkbookV3AssetFormat, DocumentError } from "@doffi/core";
 import type { ChunkManifest, ChunkStyleTokens, KernelValue, WorkbookV3SharedData, WorkbookV3Sheet, WorkbookV3Cell, WorkbookV3PackageStore, WorkbookV3Asset, WorkbookSheet } from "@doffi/core";
 import { readDocumentZipAsync, writeOpcZipAsync } from "../document-zip.js";
@@ -44,6 +47,7 @@ export async function importXlsxToChunkedPackage(bytes: Uint8Array, store: Workb
         throw new DocumentError("InvalidDocument", "XLSX chunk import requires host identity.");
     const limits = xlsxLimits(options), control = new ImportControl(options), budget = { nodes: 0 };
     const files = await readDocumentZipAsync(bytes, { limits: limits.xml, maxZipBytes: limits.native.maxZipBytes }, control), opc = openOpcFiles(files, { limits: { ...limits.xml, maxFileBytes: limits.native.maxMetadataBytes } }, budget, limits.native.maxRetainedNodes), native = readWorkbook(opc), styles = new XlsxStyles(opc, native.part, limits.native.maxCssCodeUnits);
+    const properties = readWorkbookProperties(opc);
     auditXlsxPackage(opc);
     const tableStyles = readTableStyles(styles), calculationChain = new NativeCalculationChain(opc, native, limits.workbook.maxFormulas), sheetRecords: {
         source: typeof native.sheets[number];
@@ -72,7 +76,7 @@ export async function importXlsxToChunkedPackage(bytes: Uint8Array, store: Workb
             } });
     }
     const sheetPlans: WorkbookV3Sheet[] = native.sheets.map(s => ({ sheetId: s.sheetId, name: s.name, rowCount: 1048576, columnCount: 16384, tileIds: [], nativePart: s.part }));
-    const shared: WorkbookV3SharedData = { sheets: sheetPlans, strings: [""], styles: styles.cellFormats.map((format, index) => ({ nativeStyleIndex: index, ...format }) as unknown as KernelValue), dateSystem: native.dateSystem, definedNames: native.names as unknown as KernelValue, numberFormats: styles.numberFormats() as unknown as KernelValue };
+    const shared: WorkbookV3SharedData = { sheets: sheetPlans, strings: [""], styles: styles.cellFormats.map((format, index) => ({ nativeStyleIndex: index, ...format }) as unknown as KernelValue), dateSystem: native.dateSystem, ...properties.locale ? { locale: properties.locale } : {}, definedNames: native.names as unknown as KernelValue, numberFormats: styles.numberFormats() as unknown as KernelValue };
     const engine = new ColumnarWorkbookStore(shared), formulaIndex = new Map<string, {
         sheetId: string;
         row: number;
@@ -183,7 +187,7 @@ export async function importXlsxToChunkedPackage(bytes: Uint8Array, store: Workb
     const nativeMetadata = JSON.parse(JSON.stringify({ dateSystem: native.dateSystem, names: native.names, cellStyles: styles.cellStyles(), numberFormats: styles.numberFormats(), columnWidthFontCssClass: styles.columnWidthFontCssClass(), objects: drawings.objects, objectHyperlinks: drawings.hyperlinks, charts: drawings.charts.definitions, tableStyles: tableStyles.definitions, defaultTableStyle: tableStyles.defaultStyle, stories: content.stories, comments: comments.comments, commentAuthors: comments.authors, annotations: comments.annotations })) as KernelValue;
     // Validate all retained XML before storing bytes. Native residuals preserve every
     // table/rule/chart/vector/drawing/comment and unmodeled extension verbatim.
-    const nativeParts: Record<string, WorkbookV3Asset> = {}, assetIndex: ChunkManifest["assetIndex"] = {};
+    const nativeParts: Record<string, WorkbookV3Asset> = Object.create(null) as Record<string, WorkbookV3Asset>, assetIndex: ChunkManifest["assetIndex"] = {};
     for (const [path, data] of files) {
         if (/\.(xml|rels|vml)$/.test(path) || path === "[Content_Types].xml")
             validateXml(data, path, limits.xml, { nodes: 0 });
@@ -197,7 +201,7 @@ export async function importXlsxToChunkedPackage(bytes: Uint8Array, store: Workb
         nativeParts[path] = { ...asset, mimeType };
         assetIndex[asset.sha256] = { mimeType, byteLength: asset.byteLength };
     }
-    const workbook: WorkbookV3SharedData = { ...shared, sheets: sheetPlans, strings: engine.strings.snapshot(), formulaIndex: [...formulaIndex.values()], nativeParts, nativeMetadata, assets: Object.fromEntries(drawings.assets.map(asset => [asset.path, { sha256: asset.sha256, mimeType: asset.mimeType, byteLength: drawings.files.get(asset.path)!.length }])), ...content.html() ? { auxiliaryContent: content.html()! } : {} }, chunkIndex: ChunkManifest["chunkIndex"] = {};
+    const workbook: WorkbookV3SharedData = { ...shared, sheets: sheetPlans, strings: engine.strings.snapshot(), formulaIndex: [...formulaIndex.values()], nativeParts, nativeWorkbookPart: native.part, nativeMetadata, assets: Object.fromEntries(drawings.assets.map(asset => [asset.path, { sha256: asset.sha256, mimeType: asset.mimeType, byteLength: drawings.files.get(asset.path)!.length }])), ...content.html() ? { auxiliaryContent: content.html()! } : {} }, chunkIndex: ChunkManifest["chunkIndex"] = {};
     for (const id of engine.tiles.keys())
         chunkIndex[id] = { snapshotPath: `chunks/${id}.snap.bin` };
     const manifest: ChunkManifest = { formatVersion: 2, documentId: options.documentId, kind: "workbook", outline: sheetPlans.filter(s => s.tileIds[0]).map(s => ({ nodeId: s.sheetId, chunkId: s.tileIds[0]!, title: s.name, level: 0 })), chunkIndex, assetIndex, versionVector: {} };
@@ -214,6 +218,7 @@ export async function exportChunkedPackageToXlsx(store: WorkbookV3PackageStore, 
     readonly report: {
         readonly editedCells: number;
         readonly preservedNativeParts: number;
+        readonly chartCachesRequireRecalculation: boolean;
     };
 }> {
     const session = createWorkbookKernelSession({ clientOptions: { inlineFallback: true }, actorId: "xlsx-chunk-export", store });
@@ -231,6 +236,9 @@ export async function exportChunkedPackageToXlsx(store: WorkbookV3PackageStore, 
             files.set(path, bytes);
         }
         let editedCells = 0;
+        for (const sheet of shared.sheets)
+            await session.ensureChunksLoaded(sheet.tileIds);
+        const calculated = await session.readCalculatedCells(), filterStates = new Map<string, WorkbookV3FilterState>();
         for (const sheet of shared.sheets) {
             await session.ensureChunksLoaded(sheet.tileIds);
             const edits = new Map<string, WorkbookV3Cell>();
@@ -242,17 +250,42 @@ export async function exportChunkedPackageToXlsx(store: WorkbookV3PackageStore, 
                     editedCells++;
                 }
             }
-            if (edits.size && sheet.nativePart) {
+            for (const at of calculated)
+                if (at.sheetId === sheet.sheetId)
+                    edits.set(`${at.row}.${at.column}`, session.store.getCell(sheet.sheetId, at.row, at.column));
+            const filter = await session.readFilterState(sheet.sheetId);
+            if (filter)
+                filterStates.set(sheet.sheetId, filter.state);
+            if ((edits.size || filter) && sheet.nativePart) {
                 const source = files.get(sheet.nativePart);
                 if (!source)
                     throw new Error("Missing native sheet.");
-                files.set(sheet.nativePart, encodeUtf8(patchWorksheetCells(decodeUtf8(source), edits)));
+                let xml = edits.size ? patchWorksheetCells(decodeUtf8(source), edits) : decodeUtf8(source);
+                if (filter)
+                    xml = patchWorksheetFilter(xml, filter.state, row => session.store.filteredRows.get(sheet.sheetId)!.get(row), row => session.store.hiddenRows.get(sheet.sheetId)!.get(row), sheet.rowCount);
+                files.set(sheet.nativePart, encodeUtf8(xml));
             }
         }
         const limits = xlsxLimits(options);
-        return { bytes: await writeOpcZipAsync(files, { limits: limits.xml, maxZipBytes: limits.native.maxZipBytes }, async () => { }), report: { editedCells, preservedNativeParts: files.size } };
+        const needsRecalculation = editedCells > 0 || filterStates.size > 0 || calculated.length > 0;
+        patchWorkbookFilterNames(files, shared, filterStates, limits.xml, needsRecalculation);
+        return { bytes: await writeOpcZipAsync(files, { limits: limits.xml, maxZipBytes: limits.native.maxZipBytes }, async () => { }), report: { editedCells, preservedNativeParts: files.size, chartCachesRequireRecalculation: needsRecalculation && hasChartReferences((shared.nativeMetadata as {
+                    charts?: KernelValue;
+                } | undefined)?.charts ?? []) } };
     }
     finally {
         await session.dispose();
     }
 }
+function hasChartReferences(value: KernelValue): boolean { const pending: KernelValue[] = [value]; while (pending.length) {
+    const item = pending.pop()!;
+    if (item && typeof item === "object") {
+        if (!Array.isArray(item)) {
+            const record = item as Record<string, KernelValue>;
+            if (typeof record.expression === "string" && ["text", "number"].includes(record.valueType as string) && record.kind !== "literal")
+                return true;
+        }
+        for (const child of Object.values(item))
+            pending.push(child);
+    }
+} return false; }

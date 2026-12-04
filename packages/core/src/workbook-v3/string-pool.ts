@@ -66,7 +66,13 @@ export class StyleTable {
     snapshot(): readonly KernelValue[] { return this.values.slice(); }
 }
 /** Small validated style records are immutable owned values, never cell planes. */
-function ownStyle(value: KernelValue): KernelValue { if (value === null || typeof value !== "object")
-    return value; if (Array.isArray(value))
-    return Object.freeze(value.map(ownStyle)); const result: Record<string, KernelValue> = Object.create(null) as Record<string, KernelValue>; for (const key of Object.keys(value).sort())
-    result[key] = ownStyle((value as Record<string, KernelValue>)[key]!); return Object.freeze(result); }
+function ownStyle(value: KernelValue): KernelValue {
+    if (value === null || typeof value !== "object")
+        return value;
+    if (Array.isArray(value))
+        return Object.freeze(value.map(ownStyle));
+    const result: Record<string, KernelValue> = Object.create(null) as Record<string, KernelValue>;
+    for (const key of Object.keys(value).sort())
+        result[key] = ownStyle((value as Record<string, KernelValue>)[key]!);
+    return Object.freeze(result);
+}

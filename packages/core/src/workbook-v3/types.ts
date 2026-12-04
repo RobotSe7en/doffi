@@ -60,6 +60,8 @@ export interface WorkbookV3SharedData {
     readonly strings: readonly string[];
     readonly styles: readonly KernelValue[];
     readonly assets?: Readonly<Record<string, WorkbookV3Asset>>;
+    readonly filterOverrides?: Readonly<Record<string, import("./filter-state.js").WorkbookV3FilterRecord>>;
+    readonly nativeWorkbookPart?: string;
     readonly nativeMetadata?: KernelValue;
     readonly auxiliaryContent?: string;
     readonly definedNames?: KernelValue;

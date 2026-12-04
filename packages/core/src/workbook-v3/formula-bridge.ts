@@ -15,6 +15,7 @@ const key = (at: WorkbookReferenceLocation): string => `${at.sheetId}\0${at.row}
 /** The existing scalar grammar/functions, dependency rectangles, date and locale rules
  * read through a columnar model adapter. No HTML package/cell tree is built. */
 export class WorkbookFormulaBridge {
+    private readonly changed = new Map<string, WorkbookReferenceLocation>();
     readonly templates = createFormulaTemplatePool();
     readonly formatter: ReturnType<typeof createWorkbookNumberFormatter>;
     private readonly formulas = new Map<string, {
@@ -26,8 +27,10 @@ export class WorkbookFormulaBridge {
     private locations = new WorkbookDependencyIndex([], () => { });
     private readonly dependencyAreas = new Map<string, WorkbookReferenceArea[]>();
     readonly model: WorkbookModel;
+    private metadata!: WorkbookMetadata;
     constructor(readonly store: ColumnarWorkbookStore, hostLocale?: string) {
         const metadata: WorkbookMetadata = { dateSystem: store.shared.dateSystem, calculationMode: "auto", activeSheetId: store.shared.sheets[0]?.sheetId ?? "sheet-1", numberFormats: (store.shared.numberFormats ?? []) as WorkbookMetadata["numberFormats"], ...(store.shared.definedNames ? { names: store.shared.definedNames as WorkbookMetadata["names"] } : {}), sheets: store.shared.sheets.map(sheet => ({ sheetId: sheet.sheetId, name: sheet.name, visibility: "visible", defaultRowHeightPt: (sheet.defaultRowHeight ?? 20) * .75, defaultColumnWidth: 8.43, defaultCssClass: "cell-default", rowDimensions: [], columnDimensions: [], merges: [], frozen: { rows: 0, columns: 0 }, showGridLines: true, rightToLeft: false, ...(sheet.metadata ?? {}) as Partial<WorkbookSheet> })) };
+        this.metadata = metadata;
         let cachedSnapshot: WorkbookSnapshot | undefined, cachedRevision = -1, cachedTiles = -1;
         const snapshot = (): WorkbookSnapshot => {
             if (cachedSnapshot && cachedRevision === store.revision && cachedTiles === store.tiles.size)
@@ -191,6 +194,7 @@ export class WorkbookFormulaBridge {
                 if (evaluated.kind !== "value")
                     continue;
                 calculated.set(id, evaluated.value);
+                this.changed.set(id, { ...formula.at });
                 const value = evaluated.value.type === "blank" ? null : evaluated.value.value, tile = this.store.tiles.get(this.store.tileId(formula.at.sheetId, formula.at.row, formula.at.column));
                 if (!tile)
                     continue;
@@ -209,5 +213,17 @@ export class WorkbookFormulaBridge {
         }
         return result;
     }
+    updateAutoFilter(sheetId: string, filter: import("../contracts/workbook.js").WorkbookAutoFilter | null): void {
+        const sheet = this.metadata.sheets.find(sheet => sheet.sheetId === sheetId);
+        if (!sheet)
+            throw new Error("Unknown filter sheet.");
+        if (filter)
+            sheet.autoFilter = filter;
+        else
+            delete sheet.autoFilter;
+        this.dirtyIndex = true;
+    }
+    recalculateFilterChanges(): readonly WorkbookReferenceLocation[] { return this.recalculate([...this.formulas.values()].filter(value => /\b(?:SUBTOTAL|AGGREGATE)\s*\(/i.test(value.expression)).map(value => value.at)); }
+    changedCells(): readonly WorkbookReferenceLocation[] { return [...this.changed.values()].map(value => ({ ...value })); }
     dispose(): void { this.formatter.dispose(); this.formulas.clear(); }
 }
