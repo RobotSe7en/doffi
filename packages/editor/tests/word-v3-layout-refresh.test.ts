@@ -37,3 +37,16 @@ it("reuses only a converged unchanged suffix and matches fresh preview/edit layo
     expect(result).toEqual({ reused: true, shortEqual: true, wrappingRemeasured: true, wrapEqual: true, size: "18.6667px", readonlySize: "18.6667px", themeCount: 1, headingEqual: true, diffs: [undefined, undefined, undefined] });
   } finally { await harness.close(); }
 }, 20000);
+
+it("keeps an ordered sweep's existing nearby job alive when the viewport evicts it", async () => {
+  const harness = await createWordV3EditorBrowser();
+  try {
+    const result = await harness.page.evaluate(async data => {
+      const w = window as unknown as Record<string, any>, store = await w.wordV3Store(data), session = w.wordV3.createWordKernelSession({ actorId: "sweep", store, clientOptions: { inlineFallback: true } });
+      await session.open(); const host = document.getElementById("host")!, index = new w.wordV3.WordLayoutIndex(session.getStyles().word), pool = new w.wordV3.OffscreenMeasurePool(host, session, index, { fonts: w.wordV3Fonts });
+      const nearby = pool.request("s0.c0", "nearby"), sweep = pool.measureAll(); pool.retainWindow(new Set());
+      await Promise.all([nearby, sweep]); const count = pool.measuredChunkIds.length; pool.dispose(); await session.dispose(); return count;
+    }, await wordStoreData(await syntheticWordV3EditorStore(40)));
+    expect(result).toBe(2);
+  } finally { await harness.close(); }
+}, 10000);

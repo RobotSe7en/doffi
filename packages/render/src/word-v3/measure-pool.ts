@@ -107,6 +107,7 @@ export class OffscreenMeasurePool {
   private readonly results = new Map<string, WordMeasuredChunk>();
   private readonly progress = new Map<string, Progress>();
   private readonly measuredSources = new Map<string, MeasuredSource>();
+  private readonly sweepLeases = new Map<string, number>();
   private active: Job | undefined;
   private scheduled = false;
   private readonly scheduler: WordTaskScheduler;
@@ -156,7 +157,7 @@ export class OffscreenMeasurePool {
     const job = this.jobs.get(chunkId); if (!job) return;
     job.cancelled = true; job.controller.abort(); this.jobs.delete(chunkId); this.progress.delete(chunkId); job.reject(cancelled());
   }
-  retainWindow(chunkIds: ReadonlySet<string>): void { for (const job of [...this.jobs.values()]) if (job.priority !== "background" && !chunkIds.has(job.id)) this.cancel(job.id); }
+  retainWindow(chunkIds: ReadonlySet<string>): void { for (const job of [...this.jobs.values()]) if (job.priority !== "background" && !chunkIds.has(job.id) && !this.sweepLeases.has(job.id)) this.cancel(job.id); }
   preempt(includeViewport = false): void { for (const job of [...this.jobs.values()]) if (includeViewport || job.priority !== "viewport") this.cancel(job.id); }
   private schedule(): void {
     if (this.disposed || this.running || this.scheduled || !this.jobs.size) return;
@@ -381,7 +382,13 @@ export class OffscreenMeasurePool {
     } finally { dom?.dispose(); this.element.replaceChildren(); this.options.onSlice?.(performance.now() - start); }
   }
   /** Ordered measurement is the authoritative full-document pagination boundary. */
-  async measureAll(): Promise<void> { for (const id of this.index.chunkIds) await this.request(id, "background"); }
+  async measureAll(): Promise<void> {
+    for (const id of this.index.chunkIds) {
+      this.sweepLeases.set(id, (this.sweepLeases.get(id) ?? 0) + 1);
+      try { await this.request(id, "background"); }
+      finally { const count = (this.sweepLeases.get(id) ?? 1) - 1; if (count) this.sweepLeases.set(id, count); else this.sweepLeases.delete(id); }
+    }
+  }
   private reuseContext(view: WordChunkView, numbering: Progress["numbering"]): ReuseContext | undefined {
     if (!this.options.reuseUnchangedSuffix || view.blocks.length > 64 || view.records.some(record => ["noteReferences", "drawings", "nativeFragments", "section-review"].includes(record.field))) return undefined;
     const styles = this.session.getStyles(), descriptor = this.index.descriptor(view.chunkId), section = styles.word.metadata.sections[descriptor.sectionIndex ?? 0];
@@ -414,6 +421,6 @@ export class OffscreenMeasurePool {
     this.scheduler.dispose(); this.scheduled = false;
     for (const id of [...this.jobs.keys()]) this.cancel(id);
     if (this.active) this.active.cancelled = true;
-    this.results.clear(); this.progress.clear(); this.measuredSources.clear(); this.dependents.clear(); this.fontState.loadedFontFamilies.clear(); this.fontState.requests.clear(); releaseWordChunkScope(this.element); this.element.replaceChildren(); this.element.remove(); if (this.ownsTheme) this.theme.remove();
+    this.results.clear(); this.progress.clear(); this.measuredSources.clear(); this.sweepLeases.clear(); this.dependents.clear(); this.fontState.loadedFontFamilies.clear(); this.fontState.requests.clear(); releaseWordChunkScope(this.element); this.element.replaceChildren(); this.element.remove(); if (this.ownsTheme) this.theme.remove();
   }
 }
