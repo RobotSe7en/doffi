@@ -38,7 +38,7 @@ export class VirtualizedWordCanvas {
   private readonly painter: WordPagePainter;
   private readonly mounted = new Map<number, Mounted>();
   private mountedNodeCount = 0;
-  private readonly invalidatingChunks = new Set<string>();
+  private readonly invalidatingChunks = new Map<string, number>();
   private readonly navigationChunks = new Set<string>();
   private readonly pins = new Map<WordCanvasPin, Pin>();
   private pinSequence = 0;
@@ -93,9 +93,7 @@ export class VirtualizedWordCanvas {
     // Scroll events still request an interactive window during the sweep.
     if (this.measuringAll) { this.sweepScrollDelta += delta; return; }
     this.extent(); if (delta) this.element.scrollTop = (top + delta) * this.scale;
-    const needed = new Set(this.navigationChunks);
-    for (const page of this.wanted()) if (page < this.layout.pageCount()) for (const slice of this.layout.page(page).chunkSlices) needed.add(slice.chunkId);
-    this.measurePool.retainWindow(needed);
+    this.measurePool.retainWindow(this.retainedChunks());
     this.schedule();
   }
   private extent(): void {
@@ -137,6 +135,14 @@ export class VirtualizedWordCanvas {
     for (const [index, mounted] of this.mounted) if (this.protectedPage(index, mounted)) wanted.add(index);
     return wanted;
   }
+  private retainedChunks(wanted: ReadonlySet<number> = this.wanted()): Set<string> {
+    // A refresh awaits every previously active dirty chunk, including chunks
+    // that become empty or move outside the window after a prefix reflow.
+    // Their lifetime belongs to that transaction, not the new viewport.
+    const needed = new Set([...this.navigationChunks, ...this.invalidatingChunks.keys()]);
+    for (const page of wanted) if (page < this.layout.pageCount()) for (const slice of this.layout.page(page).chunkSlices) needed.add(slice.chunkId);
+    return needed;
+  }
   private unmount(index: number): void {
     const mounted = this.mounted.get(index); if (!mounted) return;
     this.mountedNodeCount -= mounted.nodeCount; mounted.page.dispose(); this.mounted.delete(index);
@@ -162,9 +168,7 @@ export class VirtualizedWordCanvas {
       const wanted = this.wanted(), required = this.requiredPages(), skipped = new Set<number>();
       const start = this.layout.pageAtScrollY(this.element.scrollTop / this.scale), end = this.layout.pageAtScrollY(this.element.scrollTop / this.scale + this.element.clientHeight);
       const distance = (i: number): number => Math.max(start - i, i - end, 0);
-      const neededChunks = new Set(this.navigationChunks);
-      for (const i of wanted) if (i < this.layout.pageCount()) for (const slice of this.layout.page(i).chunkSlices) neededChunks.add(slice.chunkId);
-      this.measurePool.retainWindow(neededChunks);
+      this.measurePool.retainWindow(this.retainedChunks(wanted));
       // Drop whole pages first, including body, stories, decorations and URLs.
       for (const i of this.mounted.keys()) if (!wanted.has(i)) this.unmount(i);
       // Required pages win the budget, followed by the closest overscan pages.
@@ -271,9 +275,10 @@ export class VirtualizedWordCanvas {
   async invalidateChunks(chunkIds: readonly string[]): Promise<void> {
     const active = new Set([...this.mounted.values()].flatMap(m => [...m.page.element.querySelectorAll<HTMLElement>("[data-word-chunk-id]")].map(e => e.dataset.wordChunkId!)));
     const affected = this.measurePool.invalidate(chunkIds);
-    for (const id of affected) this.invalidatingChunks.add(id);
-    this.measurePool.retainWindow(new Set(affected));
-    try { await Promise.all(affected.filter(id => active.has(id)).map(id => this.measurePool.request(id, "viewport"))); } finally { for (const id of affected) this.invalidatingChunks.delete(id); }
+    for (const id of affected) this.invalidatingChunks.set(id, (this.invalidatingChunks.get(id) ?? 0) + 1);
+    this.measurePool.retainWindow(this.retainedChunks());
+    try { await Promise.all(affected.filter(id => active.has(id)).map(id => this.measurePool.request(id, "viewport"))); }
+    finally { for (const id of affected) { const count = (this.invalidatingChunks.get(id) ?? 1) - 1; if (count) this.invalidatingChunks.set(id, count); else this.invalidatingChunks.delete(id); } }
     await this.syncViewport();
   }
   fontResolutions(): readonly FontResolution[] { return this.measurePool.measuredChunkIds.flatMap(id => this.measurePool.get(id)?.fonts ?? []); }

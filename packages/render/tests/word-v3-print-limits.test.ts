@@ -16,11 +16,17 @@ beforeAll(async () => {
 }, 120000);
 afterAll(async () => { await harness?.close(); });
 
-async function printWithBudget(budget: Record<string, number>, source = pages) {
-  return harness.page.evaluate(async ({ budget, source }) => {
+async function printWithBudget(budget: Record<string, number>, source = pages, fieldEntries = 0) {
+  return harness.page.evaluate(async ({ budget, source, fieldEntries }) => {
     const w = window as unknown as Record<string, any>, host = document.getElementById("host")!;
     const session = w.wordV3.createWordKernelSession({ actorId: "print-budget", store: await w.wordV3Store(source), clientOptions: { inlineFallback: true } });
     await session.open();
+    if (fieldEntries) {
+      await session.ensureChunksLoaded(session.getStyles().word.chunks.map((chunk: { chunkId: string }) => chunk.chunkId));
+      const fields = [...session.getStyles().word.metadata.word.fields, ...session.loadedChunkIds.flatMap((id: string) => session.getChunk(id).records.filter((record: any) => record.field === "fields").map((record: any) => record.value))];
+      await session.refreshTocField(fields.find((field: { instruction: string }) => /^\s*TOC\b/i.test(field.instruction)).nodeId,
+        Array.from({ length: fieldEntries }, (_, index) => ({ targetNodeId: session.readOutline()[0].nodeId, text: "目录项 " + index, level: 1, pageLabel: "1" })));
+    }
     // Keep detached elements too: observing attached DOM alone would miss a
     // page constructed and discarded before the budget error was reported.
     const created: HTMLElement[] = [], original = document.createElement;
@@ -35,10 +41,11 @@ async function printWithBudget(budget: Record<string, number>, source = pages) {
     finally { document.createElement = original; await session.dispose(); }
     const pools = created.filter(element => element.hasAttribute("data-word-measure-pool"));
     return { code, message, pageCount, createdPages: created.filter(element => element.classList.contains("word-v3-page")).length,
+      createdFieldLines: created.filter(element => element.classList.contains("sdk-field-line")).length,
       hostChildren: host.childNodes.length, connectedCreated: created.filter(element => element.isConnected).length,
       poolCount: pools.length, poolChildren: pools.reduce((total, element) => total + element.childNodes.length, 0),
       shadowChildren: created.reduce((total, element) => total + (element.shadowRoot?.childNodes.length ?? 0), 0) };
-  }, { budget, source });
+  }, { budget, source, fieldEntries });
 }
 
 function expectClean(result: Awaited<ReturnType<typeof printWithBudget>>): void {
@@ -58,6 +65,12 @@ it("applies the node budget to bounded measurement units and cleans rejected out
   const result = await printWithBudget({ maxNodes: 1 });
   expect(result.code).toBe("ResourceLimitExceeded"); expect(result.poolCount).toBe(1);
   expect(result.createdPages).toBe(0); expectClean(result);
+});
+
+it("counts a large embedded field cache before instantiating any of its source DOM", async () => {
+  const result = await printWithBudget({ maxNodes: 100 }, notes, 1000);
+  expect(result.code).toBe("ResourceLimitExceeded"); expect(result.message).toBe("Word measurement unit exceeds its explicit node budget.");
+  expect(result.createdFieldLines).toBe(0); expect(result.createdPages).toBe(0); expectClean(result);
 });
 
 it("forwards the footnote layout pass budget and releases its measurement DOM", async () => {

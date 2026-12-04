@@ -1,5 +1,5 @@
 import { DocumentError, encodeThemeCss, isDocumentTextBoundary, wordNodeHtml } from "@doffi/core";
-import type { WordKernelSession, WordNodeView, WordChunkView, WordMetadata } from "@doffi/core";
+import type { WordKernelSession, WordNodeView, WordChunkView, WordMetadata, WordSourceNode } from "@doffi/core";
 import { abortableWordRead, wordMeasureCancelled } from "./cancel.js";
 import { pageFlow } from "../flow.js";
 import { columnFlow } from "../column-flow.js";
@@ -88,8 +88,15 @@ export function fragmentData(element: HTMLElement, top: number, bottom: number, 
   };
   return visit(element) as WordDomData | undefined;
 }
-// Source cost includes projected run wrappers and text. It is a pre-DOM cap.
-function wordNodeCost(node: WordNodeView): number { return 1 + (node.runs?.reduce((n, r) => n + 2 + r.path.length, 0) ?? 0) + node.children.reduce((n, c) => n + wordNodeCost(c), 0); }
+// Embedded fields and opaque native fallbacks can contain thousands of source
+// nodes behind one CRDT item. Count that complete subtree before creating DOM.
+function wordSourceCost(node: WordSourceNode): number { return 1 + (node.kind === "element" ? node.children.reduce((total, child) => total + wordSourceCost(child), 0) : 0); }
+function wordNodeCost(node: WordNodeView): number {
+  const opaque = node.properties.opaque as unknown as WordSourceNode | undefined;
+  if (opaque) return wordSourceCost(opaque);
+  return 1 + (node.runs?.reduce((n, r) => n + 1 + r.path.length + (r.embed ? wordSourceCost(r.embed.source) : 1), 0) ?? 0)
+    + node.children.reduce((n, c) => n + wordNodeCost(c), 0);
+}
 function ordinary(node: WordNodeView): boolean {
   return /^(p|h[1-6])$/.test(node.tagName) && !node.properties.continuationOf && !node.properties.continuationNext
     && !/break-(?:before|after)\s*:\s*(?:page|always|left|right)|data-word-break/.test(JSON.stringify(node.attributes))
@@ -316,7 +323,11 @@ export class OffscreenMeasurePool {
     const blockIds = (n: WordNodeView): void => { ids.add(n.nodeId); for (const child of n.children) blockIds(child); for (const run of n.runs ?? []) { for (const path of run.path) sourceIds(path); if (run.embed) sourceIds(run.embed.source); } };
     for (const block of batch) blockIds(block);
     const next = !rows ? progress.nodes[progress.cursor + batch.length] : undefined;
-    const lookahead = (): WordNodeView | undefined => next?.tagName === "table" ? wordTableRowSlice(next, 0, 1, false) : next;
+    const lookahead = (): WordNodeView | undefined => {
+      const probe = next?.tagName === "table" ? wordTableRowSlice(next, 0, 1, false) : next;
+      if (probe && sourceNodes + wordNodeCost(probe) > this.limits.maxNodes) throw new DocumentError("ResourceLimitExceeded", "Word measurement unit exceeds its explicit node budget.");
+      return probe;
+    };
     const finalUnit = progress.cursor + batch.length >= progress.nodes.length && (!rows || rowEnd >= rows);
     const finalEndnotes = finalUnit ? [...this.endnoteReferences.values()].filter(value => this.endnoteTarget(value.sectionIndex) === job.id).sort((a, b) => this.index.chunkIds.indexOf(a.chunkId) - this.index.chunkIds.indexOf(b.chunkId) || a.order - b.order).map(value => value.reference) : [];
     const references = view.records.filter(r => r.field === "noteReferences").map(r => r.value as unknown as NonNullable<WordMetadata["noteReferences"]>[number]).filter(r => ids.has(r.nodeId));
@@ -326,6 +337,8 @@ export class OffscreenMeasurePool {
     if (job.cancelled || this.disposed) return undefined;
     const roots = new Set(styles.word.metadata.word?.stories.filter(s => storyIds.has(s.storyId)).map(s => s.rootNodeId));
     const storyViews: WordChunkView[] = loadedStories.map(v => ({ ...v, blocks: v.blocks.filter(b => roots.has(b.nodeId)) }));
+    const sourceNodes = [...batch, ...storyViews.flatMap(story => story.blocks)].reduce((total, block) => total + wordNodeCost(block), 0);
+    if (sourceNodes > this.limits.maxNodes) throw new DocumentError("ResourceLimitExceeded", "Word measurement unit exceeds its explicit node budget.");
     let dom: Awaited<ReturnType<typeof createWordChunkDom>> | undefined;
     try {
       const measurementView = { ...view, records: view.records.filter(r => r.field !== "noteReferences" || ids.has((r.value as unknown as { nodeId: string }).nodeId)) };
