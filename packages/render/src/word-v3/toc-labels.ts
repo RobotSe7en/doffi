@@ -55,8 +55,12 @@ export function captureWordTocLabels(flow: HTMLElement, fieldId: string): WordTo
       || row.children.length !== 3 || !title?.classList.contains("sdk-field-line-label") || !leader?.classList.contains("sdk-field-line-leader") || !label?.classList.contains("sdk-field-line-page")
       || !ordinary(css) || css.display !== "flex" || css.flexDirection !== "row" || css.flexWrap !== "nowrap" || css.alignItems !== "baseline"
       || !emptyPseudo(row, view)) return undefined;
-    const leaderCss = view.getComputedStyle(leader), labelCss = view.getComputedStyle(label);
-    if (Number(leaderCss.flexGrow) <= 0 || labelCss.flexGrow !== "0" || !ordinary(labelCss) || !["nowrap", "pre"].includes(labelCss.whiteSpace)
+    const leaderCss = view.getComputedStyle(leader), titleCss = view.getComputedStyle(title), labelCss = view.getComputedStyle(label);
+    if (Number(leaderCss.flexGrow) <= 0 || !["0px", "0%"].includes(leaderCss.flexBasis)
+      || !/^\d+(?:\.\d+)?px$/.test(leaderCss.minWidth)
+      || ["padding-left", "padding-right", "border-left-width", "border-right-width"].some(name => parseFloat(leaderCss.getPropertyValue(name)) !== 0)
+      || titleCss.flexGrow !== "0" || titleCss.flexBasis !== "auto" || titleCss.flexShrink !== "1"
+      || labelCss.flexGrow !== "0" || labelCss.flexBasis !== "auto" || labelCss.flexShrink !== "1" || !ordinary(labelCss) || !["nowrap", "pre"].includes(labelCss.whiteSpace)
       || ["margin", "padding", "border"].some(prefix => ["Top", "Right", "Bottom", "Left"].some(side => parseFloat(labelCss.getPropertyValue(prefix + "-" + side.toLowerCase() + (prefix === "border" ? "-width" : ""))) !== 0))) return undefined;
     const chain: LabelStyle[] = []; let current = label; let leaf: Text | undefined;
     while (chain.length < 8) {
@@ -134,10 +138,11 @@ export function patchWordTocLabels(result: WordMeasuredChunk, proof: WordTocLabe
     for (const delta of deltas) { if (offset > delta.start && offset < delta.end) { invalid = true; return offset; } if (offset >= delta.end) shift += delta.delta; }
     return offset + shift;
   };
-  const patch = (node: WordDomData, target?: string): WordDomData => {
+  const patch = (node: WordDomData, target?: string, insideField = false): WordDomData => {
+    const inField = insideField || node.attrs["data-node-id"] === proof.fieldId;
     const rowTarget = node.attrs["data-word-toc-target"] ?? target;
     let children: readonly (WordDomData | string)[] = node.children;
-    if (classes(node, "sdk-field-line-page") && rowTarget && replacements.has(rowTarget)) {
+    if (inField && classes(node, "sdk-field-line-page") && rowTarget && replacements.has(rowTarget)) {
       const replacement = replacements.get(rowTarget)!;
       if (dataText(node) !== replacement.old) { invalid = true; return node; }
       const replaceLeaf = (item: WordDomData): WordDomData => {
@@ -146,7 +151,7 @@ export function patchWordTocLabels(result: WordMeasuredChunk, proof: WordTocLabe
         return { ...item, children: [typeof child === "string" ? replacement.next : replaceLeaf(child)] };
       };
       children = replaceLeaf(node).children; seen.add(rowTarget);
-    } else children = node.children.map(child => typeof child === "string" ? child : patch(child, rowTarget));
+    } else children = node.children.map(child => typeof child === "string" ? child : patch(child, rowTarget, inField));
     let attrs = node.attrs;
     if (attrs["data-word-source-node"] === proof.sourceId && attrs["data-word-from"] !== undefined && containsField(node)) {
       const from = Number(attrs["data-word-from"]), to = Number(attrs["data-word-to"]);

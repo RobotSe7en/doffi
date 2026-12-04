@@ -5,4 +5,4 @@ export { createPresentationChunkPlan } from "./slide-chunk-model.js";
 export { projectSlideChunk, slideNodeHtml, slideChunkAssetReferences, SlideTextIndex } from "./slide-projection.js";
 export { assemblePresentationPackage } from "./package-assembly.js";
 export { PresentationKernelSession, createPresentationKernelSession, validatePresentationMedia } from "./presentation-session.js";
-export type { PresentationKernelSessionOptions, PresentationNodeTarget, PresentationTextFormat } from "./presentation-session.js";
+export type { PresentationKernelSessionOptions, PresentationNodeTarget, PresentationTextFormat, PresentationAtomicEdit } from "./presentation-session.js";

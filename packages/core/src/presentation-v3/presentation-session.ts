@@ -35,6 +35,14 @@ export type PresentationNodeTarget = {
     readonly chunkId: string;
     readonly nodeId: string;
 };
+/** All targets and UTF-16 ranges refer to the state before this atomic batch. */
+export type PresentationAtomicEdit =
+    | { readonly kind: "setObjectProperties"; readonly target: PresentationNodeTarget; readonly properties: Readonly<Record<string, KernelValue>> }
+    | { readonly kind: "deleteObject"; readonly target: PresentationNodeTarget }
+    | { readonly kind: "reorderObject"; readonly target: PresentationNodeTarget; readonly beforeNodeId?: string }
+    | { readonly kind: "ungroupObject"; readonly target: PresentationNodeTarget }
+    | { readonly kind: "replaceText"; readonly target: PresentationNodeTarget; readonly from: number; readonly to: number; readonly text: string }
+    | { readonly kind: "formatText"; readonly target: PresentationNodeTarget; readonly from: number; readonly to: number; readonly format: PresentationTextFormat };
 export interface PresentationTextFormat {
     readonly bold?: boolean | null;
     readonly italic?: boolean | null;
@@ -281,7 +289,30 @@ export class PresentationKernelSession {
     } return value; }); }
     private async target(target: PresentationNodeTarget): Promise<SlideNodeView> { await this.ensure(target.chunkId); return this.loadedChunk(target.chunkId).view.nodes.get(target.nodeId) ?? fail("The target object is absent or deleted."); }
     private id(prefix: string): string { return `${prefix}-${this.options.actorId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 64)}-${this.sequence + 1}-${++this.serial}`; }
-    async setObjectProperties(target: PresentationNodeTarget, properties: Readonly<Record<string, KernelValue>>, options: KernelOpOptions = {}): Promise<void> { return this.edit(async (tx) => { const node = await this.target(target), geometry = this.transforms(target.chunkId).geometry(target.nodeId); for (const [field, value] of Object.entries(geometry))
+    /** Validate/build every command before the single Worker commit and undo
+     * entry. No partially applied geometry, text or deletion is observable. */
+    applyAtomicEdits(commands: readonly PresentationAtomicEdit[], options: KernelOpOptions = {}): Promise<void> {
+        return this.edit(async tx => {
+            if (!Array.isArray(commands) || commands.length > 10000) fail("Presentation command budget exceeded.");
+            const replaced = new Map<string, { from: number; to: number }[]>();
+            for (const command of commands) {
+                if (!command || !command.target || typeof command.target.chunkId !== "string" || typeof command.target.nodeId !== "string") fail("Invalid presentation command target.");
+                if (command.kind === "setObjectProperties") await this.writeObjectProperties(tx, command.target, command.properties);
+                else if (command.kind === "deleteObject") { await this.target(command.target); tx.deleted(command.target.chunkId, command.target.nodeId, true); }
+                else if (command.kind === "reorderObject") await this.writeObjectOrder(tx, command.target, command.beforeNodeId);
+                else if (command.kind === "ungroupObject") await this.writeUngroup(tx, command.target);
+                else if (command.kind === "replaceText") {
+                    const id = JSON.stringify(command.target), ranges = replaced.get(id) ?? [];
+                    if (ranges.some(range => command.from < range.to && command.to > range.from)) fail("Atomic text replacements must not overlap.");
+                    ranges.push({ from: command.from, to: command.to }); replaced.set(id, ranges);
+                    await this.writeText(tx, command.target, command.from, command.to, command.text);
+                } else if (command.kind === "formatText") await this.writeTextFormat(tx, command.target, command.from, command.to, command.format);
+                else fail("Unknown presentation command.");
+            }
+        }, options);
+    }
+    setObjectProperties(target: PresentationNodeTarget, properties: Readonly<Record<string, KernelValue>>, options: KernelOpOptions = {}): Promise<void> { return this.applyAtomicEdits([{ kind: "setObjectProperties", target, properties }], options); }
+    private async writeObjectProperties(tx: SlideTransaction, target: PresentationNodeTarget, properties: Readonly<Record<string, KernelValue>>): Promise<void> { if (!properties || typeof properties !== "object" || Array.isArray(properties)) fail("Invalid object properties."); const node = await this.target(target), geometry = this.transforms(target.chunkId, tx.operations).geometry(target.nodeId); for (const [field, value] of Object.entries(geometry))
         if (node.attributes[`data-office-${field === "flipH" ? "flip-h" : field === "flipV" ? "flip-v" : field}`] === undefined && properties[field] === undefined)
             tx.set(target.chunkId, target.nodeId, field, value); for (const [field, value] of Object.entries(properties)) {
         if (["x", "y", "width", "height", "rotation"].includes(field) && (typeof value !== "number" || !Number.isFinite(value) || ["width", "height"].includes(field) && value <= 0))
@@ -291,11 +322,11 @@ export class PresentationKernelSession {
         if (!["x", "y", "width", "height", "rotation", "flipH", "flipV"].includes(field))
             fail("Unknown object transform property.");
         tx.set(target.chunkId, target.nodeId, field, value);
-    } this.updateConnectors(tx, target.chunkId, target.nodeId); }, options); }
+    } this.updateConnectors(tx, target.chunkId, target.nodeId); }
     moveObject(target: PresentationNodeTarget, x: number, y: number, options?: KernelOpOptions): Promise<void> { return this.setObjectProperties(target, { x, y }, options); }
     resizeObject(target: PresentationNodeTarget, width: number, height: number, options?: KernelOpOptions): Promise<void> { return this.setObjectProperties(target, { width, height }, options); }
     rotateObject(target: PresentationNodeTarget, rotation: number, options?: KernelOpOptions): Promise<void> { return this.setObjectProperties(target, { rotation }, options); }
-    deleteObject(target: PresentationNodeTarget, options?: KernelOpOptions): Promise<void> { return this.edit(async (tx) => { await this.target(target); tx.deleted(target.chunkId, target.nodeId, true); }, options); }
+    deleteObject(target: PresentationNodeTarget, options?: KernelOpOptions): Promise<void> { return this.applyAtomicEdits([{ kind: "deleteObject", target }], options); }
     private createText(tx: SlideTransaction, chunkId: string, parentId: string, text: string): string { validText(text); const id = this.id("text"), content = PRESENTATION_TEXT_START + text + PRESENTATION_TEXT_END; tx.create(chunkId, id, parentId, presentationPositionBetween(), "#text"); const op = tx.insert(chunkId, this.loadedChunk(chunkId).index.length, content); tx.set(chunkId, id, "textStart", presentationValue(op.opId)); tx.set(chunkId, id, "textEnd", presentationValue(presentationItem(op.opId, content.length - 1))); return id; }
     private insert(tx: SlideTransaction, chunkId: string, input: PresentationV3ObjectInput, parentId?: string): string {
         const view = this.loadedChunk(chunkId).view, id = input.object.nodeId || this.id("object"), parent = parentId ?? view.descriptor.rootNodeId;
@@ -341,8 +372,19 @@ export class PresentationKernelSession {
     }
     insertObject(chunkId: string, input: PresentationV3ObjectInput, options?: KernelOpOptions): Promise<string> { return this.edit(async (tx) => { await this.ensure(chunkId); return this.insert(tx, chunkId, input); }, options); }
     insertTextBox(chunkId: string, text: string, geometry: NonNullable<PresentationV3ObjectInput["geometry"]>, options?: KernelOpOptions): Promise<string> { return this.insertObject(chunkId, { object: { kind: "text", nodeId: this.id("textbox") }, text, geometry }, options); }
-    async reorderObject(target: PresentationNodeTarget, beforeNodeId?: string, options?: KernelOpOptions): Promise<void> { return this.edit(async (tx) => { const node = await this.target(target), siblings = this.loadedChunk(target.chunkId).projection.nodes.filter(n => n.parentId === node.parentId && n.nodeId !== node.nodeId && !n.deleted); const at = beforeNodeId ? siblings.findIndex(n => n.nodeId === beforeNodeId) : siblings.length; if (at < 0)
-        fail("The target layer is not a sibling."); tx.move(target.chunkId, target.nodeId, node.parentId, presentationPositionBetween(siblings[at - 1]?.position, siblings[at]?.position)); }, options); }
+    reorderObject(target: PresentationNodeTarget, beforeNodeId?: string, options?: KernelOpOptions): Promise<void> { return this.applyAtomicEdits([{ kind: "reorderObject", target, ...(beforeNodeId ? { beforeNodeId } : {}) }], options); }
+    private async writeObjectOrder(tx: SlideTransaction, target: PresentationNodeTarget, beforeNodeId?: string): Promise<void> {
+        const node = await this.target(target), nodes = new Map(this.loadedChunk(target.chunkId).projection.nodes.map(value => [value.nodeId, { ...value }]));
+        for (const op of tx.operations) if (op.chunkId === target.chunkId) {
+            const payload = op.payload;
+            if (payload.kind === "tree-move") { const old = nodes.get(payload.nodeId); if (old) nodes.set(payload.nodeId, { ...old, parentId: payload.parentId, position: payload.position }); }
+            if (payload.kind === "tree-delete") { const old = nodes.get(payload.nodeId); if (old) nodes.set(payload.nodeId, { ...old, deleted: payload.deleted }); }
+        }
+        const siblings = [...nodes.values()].filter(n => n.parentId === node.parentId && n.nodeId !== node.nodeId && !n.deleted).sort((a, b) => a.position < b.position ? -1 : a.position > b.position ? 1 : a.nodeId < b.nodeId ? -1 : 1);
+        const at = beforeNodeId ? siblings.findIndex(n => n.nodeId === beforeNodeId) : siblings.length;
+        if (at < 0) fail("The target layer is not a sibling.");
+        tx.move(target.chunkId, target.nodeId, node.parentId, presentationPositionBetween(siblings[at - 1]?.position, siblings[at]?.position));
+    }
     groupObjects(chunkId: string, nodeIds: readonly string[], options?: KernelOpOptions): Promise<string> { return this.edit(async (tx) => { await this.ensure(chunkId); if (nodeIds.length < 2 || new Set(nodeIds).size !== nodeIds.length)
         fail("A group needs distinct objects."); const nodes = nodeIds.map(id => this.loadedChunk(chunkId).view.nodes.get(id) ?? fail("A grouped object is absent.")), parent = nodes[0]!.parentId; if (!parent || nodes.some(n => n.parentId !== parent || n.properties.object === undefined))
         fail("Only sibling objects can be grouped."); const id = this.insert(tx, chunkId, { object: { kind: "group", nodeId: this.id("group") }, geometry: { x: 0, y: 0, width: this.styles.presentation.metadata.presentation.size.width, height: this.styles.presentation.metadata.presentation.size.height } }, parent ?? fail("Missing group parent.")); for (const [k, v] of Object.entries({ x: 0, y: 0, width: this.styles.presentation.metadata.presentation.size.width, height: this.styles.presentation.metadata.presentation.size.height }))
@@ -390,7 +432,9 @@ export class PresentationKernelSession {
         }
     }
     ungroupObject(target: PresentationNodeTarget, options?: KernelOpOptions): Promise<void> {
-        return this.edit(async (tx) => {
+        return this.applyAtomicEdits([{ kind: "ungroupObject", target }], options);
+    }
+    private async writeUngroup(tx: SlideTransaction, target: PresentationNodeTarget): Promise<void> {
             const node = await this.target(target), object = node.properties.object as unknown as PresentationObject;
             if (object?.kind !== "group" || !node.parentId)
                 fail("The target is not a group.");
@@ -408,7 +452,6 @@ export class PresentationKernelSession {
                 tx.move(target.chunkId, child.nodeId, node.parentId ?? fail("Missing group parent."), previous);
             }
             tx.deleted(target.chunkId, target.nodeId, true);
-        }, options);
     }
     private leaves(node: SlideNodeView): SlideNodeView[] { return node.from !== undefined ? [node] : node.children.flatMap(child => this.leaves(child)); }
     private ranges(node: SlideNodeView, from: number, to: number): {
@@ -425,23 +468,25 @@ export class PresentationKernelSession {
         let offset = 0;
         return this.leaves(node).flatMap(leaf => { const length = leaf.text?.length ?? 0, a = Math.max(from, offset), b = Math.min(to, offset + length), include = b > a || from === to && from >= offset && from <= offset + length; const result = include ? [{ leaf, from: leaf.from! + a - offset, to: leaf.from! + b - offset }] : []; offset += length; return result; });
     }
-    replaceText(target: PresentationNodeTarget, from: number, to: number, text: string, options?: KernelOpOptions): Promise<void> { return this.edit(async (tx) => { validText(text); const node = await this.target(target), ranges = this.ranges(node, from, to); if (!ranges.length) {
+    replaceText(target: PresentationNodeTarget, from: number, to: number, text: string, options?: KernelOpOptions): Promise<void> { return this.applyAtomicEdits([{ kind: "replaceText", target, from, to, text }], options); }
+    private async writeText(tx: SlideTransaction, target: PresentationNodeTarget, from: number, to: number, text: string): Promise<void> { validText(text); const node = await this.target(target), ranges = this.ranges(node, from, to); if (!ranges.length) {
         if (from || to)
             fail("No editable text exists.");
         this.createText(tx, target.chunkId, target.nodeId, text);
         return;
     } for (const range of ranges)
         tx.delete(target.chunkId, this.loadedChunk(target.chunkId).index.spans(range.from, range.to)); if (text)
-        tx.insert(target.chunkId, ranges[0]!.from, text); }, options); }
+        tx.insert(target.chunkId, ranges[0]!.from, text); }
     insertText(target: PresentationNodeTarget, at: number, text: string, options?: KernelOpOptions): Promise<void> { return this.replaceText(target, at, at, text, options); }
     deleteText(target: PresentationNodeTarget, from: number, to: number, options?: KernelOpOptions): Promise<void> { return this.replaceText(target, from, to, "", options); }
-    formatText(target: PresentationNodeTarget, from: number, to: number, format: PresentationTextFormat, options?: KernelOpOptions): Promise<void> { return this.edit(async (tx) => { const node = await this.target(target), ranges = this.ranges(node, from, to); for (const range of ranges)
+    formatText(target: PresentationNodeTarget, from: number, to: number, format: PresentationTextFormat, options?: KernelOpOptions): Promise<void> { return this.applyAtomicEdits([{ kind: "formatText", target, from, to, format }], options); }
+    private async writeTextFormat(tx: SlideTransaction, target: PresentationNodeTarget, from: number, to: number, format: PresentationTextFormat): Promise<void> { if (!format || typeof format !== "object" || Array.isArray(format)) fail("Invalid text format."); const node = await this.target(target), ranges = this.ranges(node, from, to); for (const range of ranges)
         for (const [field, value] of Object.entries(format)) {
             if (!["bold", "italic", "underline", "color", "fontSize", "ascii", "hAnsi", "eastAsia", "cs"].includes(field) || value === undefined)
                 fail("Unknown or missing text format.");
             normalizeCss(slideMarkStyle(field, value), "declarationList", DEFAULT_DOCUMENT_READ_LIMITS, { nodes: 0 });
             tx.mark(target.chunkId, range.from, range.to, field as KernelMarkKey, value);
-        } }, options); }
+        } }
     setNotes(chunkId: string, text: string, options?: KernelOpOptions): Promise<void> { return this.edit(async (tx) => { validText(text); const view = await this.ensure(chunkId), stories = (view.records.stories ?? []) as unknown as PresentationMetadata["stories"], notes = stories.find(s => s.kind === "notes"); if (notes) {
         const node = view.nodes.get(notes.bodyNodeId ?? notes.rootNodeId) ?? fail("Notes source is absent.");
         const ranges = this.ranges(node, 0, node.text?.length ?? 0);
