@@ -67,3 +67,9 @@ V1 代码仍保留，本线不执行 Wave C 物理切净。
 原始 JSON 保留于独立 worktree `.cache/presentation-v3-review/browser-before.json` 和 `browser-final.json`；主代理在 Wave B 证据目录收集最终副本。完整 29 项先运行通过，随后添加备注 IME 切页保护再完整运行，最终仍为 29／29。浏览器原生退出全屏的 `fullscreenchange` 也同步恢复编辑 UI。
 
 这份补强验证没有重新执行压力基准。旧 `source76932ef9` 的冷开、切页、滚动与缓存指标保留为旧验收，必须由 Lead 用最终源的串行独占样本替换；不据旧指标将新源性能门槛勾为通过。
+
+## 输入队列竞态补强（2026-12-05）
+
+模式请求以递增 token 校验执行前与 await 后状态，旧只读请求不能覆盖较新的编辑请求或关闭其输入框。文本 capture／format 从同一 projection 与永久 ItemIds 重算批次，提交 `expectedProjections`；仅对精确 projection guard 的 RevisionConflict 最多重映射重试 8 次，其他错误直接失败。Undo／Redo 并入同一输入队列，使用原生缓冲代次保护期间新键入与新组合输入；沿最近存活身份重放增量，稳定后才收口 DOM。
+
+新增四个确定性真实 Chromium 用例（本地 apply 阻塞、待处理 remote 帧及 managed-store Undo 阻塞）全部通过：模式请求取消保留活跃输入；remote 已排队时输入保留 X、格式不误改 Y；Undo 期间新 E 得到 ABE 且 DOM 同步；异步关闭期间新 IME 保持并拒绝切页。最终明确 3 个浏览器文件共 **33 通过、0 失败、0 skipped**；原始 JSON 位于独立 worktree `.cache/presentation-v3-races/targeted-before.json`（21 项）与 `browser-final.json`（33 项）。未重跑压力基准，性能结论仍等待 Root 最终源独占验收。

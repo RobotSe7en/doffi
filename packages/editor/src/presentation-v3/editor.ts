@@ -32,7 +32,8 @@ export class PresentationV3Editor {
   private disposed = false;
   private presentationMode = false;
   private ownedFullscreen = false;
-  private pendingMode: "readonly" | "edit" | undefined;
+  private modeRequest = 0;
+  private pendingMode: { readonly mode: "readonly" | "edit"; readonly request: number } | undefined;
   private notesComposing = false;
   constructor(container: HTMLElement, readonly session: PresentationKernelSession, readonly options: PresentationV3EditorOptions = {}) {
     const mediaBudget = options.stage?.media?.maxBytes ?? options.stage?.mediaOptions?.maxBytes ?? 120_000_000;
@@ -78,17 +79,29 @@ export class PresentationV3Editor {
     const chunkId = this.stage.activeChunkId, text = this.notes.value;
     this.run(async () => { const view = this.session.getSlide(chunkId), stories = view?.records.stories as unknown as readonly { kind: string; rootNodeId: string; bodyNodeId?: string }[] | undefined, story = stories?.find(s => s.kind === "notes"), current = story ? view?.nodes.get(story.bodyNodeId ?? story.rootNodeId)?.text ?? "" : ""; if (current !== text) await this.session.setNotes(chunkId, text); });
   }
-  private finishPendingMode(): void { if (this.pendingMode === undefined || this.input?.isComposing || this.notesComposing) return; const mode = this.pendingMode; this.pendingMode = undefined; this.run(async () => { await this.finishTextEdit(); this.setMode(mode); }); }
-  setMode(mode: "readonly" | "edit"): void {
-    if (mode === "readonly" && (this.input?.isComposing || this.notesComposing)) { this.pendingMode = mode; return; }
-    if (mode === "readonly" && this.input) { this.pendingMode = mode; this.finishPendingMode(); return; }
+  private finishPendingMode(): void {
+    const pending = this.pendingMode;
+    if (!pending || this.input?.isComposing || this.notesComposing) return;
+    this.pendingMode = undefined;
+    this.run(async () => {
+      if (pending.request !== this.modeRequest) return;
+      await this.finishTextEdit(() => pending.request === this.modeRequest);
+      if (pending.request !== this.modeRequest) return;
+      this.requestMode(pending.mode, pending.request);
+    });
+  }
+  setMode(mode: "readonly" | "edit"): void { const request = ++this.modeRequest; this.pendingMode = undefined; this.requestMode(mode, request); }
+  private requestMode(mode: "readonly" | "edit", request: number): void {
+    if (request !== this.modeRequest || this.disposed) return;
+    if (mode === "readonly" && (this.input?.isComposing || this.notesComposing)) { this.pendingMode = { mode, request }; return; }
+    if (mode === "readonly" && this.input) { this.pendingMode = { mode, request }; this.finishPendingMode(); return; }
     if (mode === "readonly") this.commitNotes();
-    this.pendingMode = undefined; this.mode = mode; this.element.dataset.mode = mode; this.notes.readOnly = mode === "readonly";
+    this.mode = mode; this.element.dataset.mode = mode; this.notes.readOnly = mode === "readonly";
     for (const control of this.toolbar.querySelectorAll<HTMLButtonElement | HTMLInputElement>("button[data-edit-command],input,select")) control.disabled = mode === "readonly";
     if (mode === "readonly") { this.stage.holdRendering(false); this.cancelDrag(); }
     this.decorate(); this.renderCollaboration();
   }
-  async showSlide(indexOrId: number | string): Promise<void> { if (this.input?.isComposing || this.notesComposing) throw new DocumentError("InvalidOperation", "Finish the active IME composition before switching slides."); await this.finishTextEdit(); this.cancelDrag(); this.selected.clear(); await this.stage.showSlide(indexOrId); }
+  async showSlide(indexOrId: number | string): Promise<void> { if (this.input?.isComposing || this.notesComposing) throw new DocumentError("InvalidOperation", "Finish the active IME composition before switching slides."); await this.finishTextEdit(); if (this.input?.isComposing || this.notesComposing) throw new DocumentError("InvalidOperation", "Finish the active IME composition before switching slides."); this.cancelDrag(); this.selected.clear(); await this.stage.showSlide(indexOrId); }
   select(nodeIds: readonly string[]): void { const available = new Set((this.stage.activeChunkId ? this.session.getSlide(this.stage.activeChunkId)?.objects : [])?.map(object => object.nodeId) ?? []); this.selected.clear(); nodeIds.forEach(id => { if (available.has(id)) this.selected.add(id); }); this.options.onSelectionChange?.(this.selectedNodeIds); this.decorate(); const id = this.selectedNodeIds[0]; if (id) this.session.sendPresence({ chunkId: this.stage.activeChunkId!, anchor: { kind: "node-item", nodeId: id }, status: "idle" }); }
   private onSlide(view: SlideChunkView): void {
     this.thumbnails?.setActive(view.chunkId); const stories = view.records.stories as unknown as readonly { kind: string; rootNodeId: string; bodyNodeId?: string }[] | undefined, notes = stories?.find(s => s.kind === "notes");
@@ -158,7 +171,7 @@ export class PresentationV3Editor {
     if (!element) throw new DocumentError("InvalidOperation", "This object has no editable text surface."); this.stage.holdRendering(true);
     this.input = new PresentationV3TextInput(element, this.session, this.target(cellNodeId ?? nodeId), { onCommit: () => this.thumbnails?.invalidate(this.stage.activeChunkId!), onError: error => this.report(error), onClose: () => { this.input = undefined; this.stage.holdRendering(false); }, onCompositionEnd: () => this.finishPendingMode() }); this.decorate();
   }
-  async finishTextEdit(): Promise<void> { if (this.input?.isComposing) return; const input = this.input; if (!input) return; await input.finish(); this.input = undefined; this.stage.holdRendering(false); }
+  async finishTextEdit(shouldClose: () => boolean = () => true): Promise<void> { if (this.input?.isComposing || !shouldClose()) return; const input = this.input; if (!input) return; await input.finish(shouldClose); if (!input.isClosed || !shouldClose()) return; if (this.input === input) { this.input = undefined; this.stage.holdRendering(false); } }
   async formatSelection(format: PresentationTextFormat): Promise<void> { if (this.input) { await this.input.format(format); return; } const edits: PresentationAtomicEdit[] = []; for (const id of this.selected) { const node = this.stage.activeChunkId ? this.session.getSlide(this.stage.activeChunkId)?.nodes.get(id) : undefined; if (node?.text) edits.push({ kind: "formatText", target: this.target(id), from: 0, to: node.text.length, format }); } if (edits.length) await this.session.applyAtomicEdits(edits); }
   async moveSelection(dx: number, dy: number): Promise<void> { await this.session.applyAtomicEdits(this.objects().filter(o => this.selected.has(o.node.nodeId)).map(object => ({ kind: "setObjectProperties", target: this.target(object.node.nodeId), properties: { x: this.geometry(object).x + dx, y: this.geometry(object).y + dy } }))); }
   async alignSelection(axis: "left" | "center" | "right" | "top" | "middle" | "bottom"): Promise<void> { const objects = this.objects().filter(o => this.selected.has(o.node.nodeId)); if (!objects.length) return; const horizontal = ["left", "center", "right"].includes(axis), from = Math.min(...objects.map(o => horizontal ? this.geometry(o).x : this.geometry(o).y)), to = Math.max(...objects.map(o => horizontal ? this.geometry(o).x + this.geometry(o).width : this.geometry(o).y + this.geometry(o).height)); await this.session.applyAtomicEdits(objects.map(object => { const g = this.geometry(object), size = horizontal ? g.width : g.height, value = axis === "left" || axis === "top" ? from : axis === "right" || axis === "bottom" ? to - size : (from + to - size) / 2; return { kind: "setObjectProperties", target: this.target(object.node.nodeId), properties: { x: horizontal ? value : g.x, y: horizontal ? g.y : value } }; })); }
