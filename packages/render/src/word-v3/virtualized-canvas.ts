@@ -23,7 +23,7 @@ export interface VirtualizedWordCanvasOptions {
   readonly background?: boolean;
 }
 interface Mounted { page: WordPaintedPage; fragments: readonly WordPageFragment[]; signature: string; nodeCount: number }
-interface Pin { readonly chunkId?: string; readonly nodeId?: string; readonly start?: number; readonly end?: number }
+interface Pin { readonly chunkId?: string; readonly nodeId?: string; readonly pageIndex?: number; readonly start?: number; readonly end?: number }
 /** The scroll extent is data. Only page fragments inside the bidirectional
  * window (plus explicit pins) become live DOM. The measurement pool is a sibling
  * of the stage and is emptied after every bounded unit. */
@@ -118,7 +118,7 @@ export class VirtualizedWordCanvas {
   }
   private protectedPage(index: number, mounted: Mounted): boolean {
     for (const pin of this.pins.values()) {
-      if (pin.chunkId && mounted.page.element.querySelector('[data-word-chunk-id="' + CSS.escape(pin.chunkId) + '"] [data-node-id="' + CSS.escape(pin.nodeId!) + '"]')) return true;
+      if (pin.chunkId && (pin.pageIndex === undefined || pin.pageIndex === index) && mounted.page.element.querySelector('[data-word-chunk-id="' + CSS.escape(pin.chunkId) + '"] [data-node-id="' + CSS.escape(pin.nodeId!) + '"]')) return true;
       if (pin.start !== undefined && index >= pin.start && index <= pin.end!) return true;
     }
     return false;
@@ -128,6 +128,7 @@ export class VirtualizedWordCanvas {
     for (let i = window.startPage; i <= window.endPage; i++) wanted.add(i);
     for (const pin of this.pins.values()) {
       if (pin.chunkId) {
+        if (pin.pageIndex !== undefined) { wanted.add(pin.pageIndex); continue; }
         const metrics = this.layout.getChunk(pin.chunkId), block = metrics.blocks.find(b => b.blockId === pin.nodeId), first = this.layout.firstPageForChunk(pin.chunkId);
         const from = first + (block?.startPage ?? 0), to = first + (block?.endPage ?? Math.max(0, metrics.pageCount - 1));
         for (let i = from; i <= to; i++) wanted.add(i);
@@ -145,6 +146,7 @@ export class VirtualizedWordCanvas {
     for (let i = start; i <= end; i++) required.add(i);
     for (const pin of this.pins.values()) {
       if (pin.chunkId) {
+        if (pin.pageIndex !== undefined) { required.add(pin.pageIndex); continue; }
         const metrics = this.layout.getChunk(pin.chunkId), block = metrics.blocks.find(b => b.blockId === pin.nodeId), first = this.layout.firstPageForChunk(pin.chunkId);
         for (let i = first + (block?.startPage ?? 0); i <= first + (block?.endPage ?? metrics.pageCount - 1); i++) required.add(i);
       } else for (let i = pin.start!; i <= pin.end!; i++) required.add(i);
@@ -254,8 +256,12 @@ export class VirtualizedWordCanvas {
     if (!target) throw new DocumentError("AnchorNotFound", "Unknown outline entry.");
     await this.jumpToNode(target.nodeId, target.chunkId);
   }
-  pinBlock(chunkId: string, nodeId: string): WordCanvasPin {
-    this.layout.getChunk(chunkId); const handle = { id: ++this.pinSequence }; this.pins.set(handle, { chunkId, nodeId }); this.schedule(); return handle;
+  /** Scope an active input/drag lease to its mounted fragment. Without a page,
+   * preserve the original whole-block pin contract for explicit host callers. */
+  pinBlock(chunkId: string, nodeId: string, pageIndex?: number): WordCanvasPin {
+    this.layout.getChunk(chunkId);
+    if (pageIndex !== undefined && (!Number.isSafeInteger(pageIndex) || pageIndex < 0 || pageIndex >= this.layout.pageCount() || !this.layout.page(pageIndex).chunkSlices.some(slice => slice.chunkId === chunkId))) throw new DocumentError("InvalidOperation", "Invalid pinned block fragment page.");
+    const handle = { id: ++this.pinSequence }; this.pins.set(handle, { chunkId, nodeId, ...(pageIndex === undefined ? {} : { pageIndex }) }); this.schedule(); return handle;
   }
   pinPageRange(startPage: number, endPage: number): WordCanvasPin {
     if (!Number.isInteger(startPage) || !Number.isInteger(endPage) || startPage < 0 || endPage < startPage || endPage >= this.layout.pageCount()) throw new DocumentError("InvalidOperation", "Invalid pinned page range.");
