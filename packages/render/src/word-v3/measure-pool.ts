@@ -136,6 +136,12 @@ export class OffscreenMeasurePool {
   get pendingCount(): number { return this.jobs.size; }
   get measuredChunkIds(): readonly string[] { return [...this.results.keys()]; }
   get(chunkId: string): WordMeasuredChunk | undefined { return this.results.get(chunkId); }
+  /** Reuse trusted derived measurements in an isolated read-only candidate.
+   * request() still verifies its exact start inset before accepting a seed. */
+  seedMeasuredChunk(result: WordMeasuredChunk): void {
+    if (this.disposed || !this.index.chunkIds.includes(result.chunkId) || result.metrics.estimated) throw new DocumentError("InvalidOperation", "Only complete indexed measurements can seed a candidate.");
+    this.results.set(result.chunkId, result);
+  }
   request(chunkId: string, priority: WordMeasurePriority = "background"): Promise<WordMeasuredChunk> {
     if (this.disposed) return Promise.reject(cancelled());
     const cached = this.results.get(chunkId);

@@ -2,6 +2,7 @@ import { DocumentError } from "@doffi/core";
 import type { WordKernelSession, WordMetadata } from "@doffi/core";
 import type { WordWebFont } from "../fonts.js";
 import { composeWordPageBorders } from "../word-page-borders.js";
+import { wordV3NodePage, wordV3PageLabel } from "./page-projection.js";
 import { pageLabel } from "../page-label.js";
 import { instantiateWordDomData, instantiateWordNode, applyWordChunkAncestry } from "./chunk-dom.js";
 import type { WordDomData } from "./chunk-dom.js";
@@ -97,6 +98,11 @@ export class WordPagePainter {
   }
   fields(page: HTMLElement, band: WordPageBand): void {
     const metadata = this.session.getStyles().word.metadata, section = metadata.sections[band.sectionIndex]!;
+    for (const label of page.querySelectorAll<HTMLElement>(".sdk-field-page[data-word-toc-target],[data-word-toc-target] .sdk-field-page,[data-word-toc-target] .sdk-field-line-page")) {
+      const target = label.dataset.wordTocTarget ?? label.closest<HTMLElement>("[data-word-toc-target]")?.dataset.wordTocTarget;
+      const chunkId = target ? this.session.getStyles().word.nodeChunks[target] : undefined;
+      if (target && chunkId) label.textContent = wordV3PageLabel(this.session, this.index, wordV3NodePage(this.index, chunkId, target));
+    }
     const chunks = new Set(band.chunkSlices.map(s => s.chunkId));
     for (const story of page.querySelectorAll<HTMLElement>("[data-word-story-chunks]")) for (const id of story.dataset.wordStoryChunks!.split(" ")) chunks.add(id);
     const fields = [...metadata.word?.fields ?? [], ...[...chunks].flatMap(id => this.session.getChunk(id)?.records.filter(r => r.field === "fields").map(r => r.value as unknown as WordMetadata["fields"][number]) ?? [])];
@@ -120,7 +126,7 @@ export function tablePageSlice(fragments: readonly WordPageFragment[], totalHeig
   const headers: WordDomData[] = [], rows: WordDomData[] = [], seenHeaders = new Set<string>();
   const collect = (node: WordDomData, header = false): void => {
     if (node.tag === "tr") {
-      if (header || node.attrs["data-word-tbl-header"] === "true" || node.attrs["data-word-tbl-header"] === "1") {
+      if (header || ["data-word-tbl-header", "data-word-repeat-header"].some(key => node.attrs[key] === "true" || node.attrs[key] === "1")) {
         const id = node.attrs["data-node-id"] ?? String(headers.length);
         if (!seenHeaders.has(id)) { seenHeaders.add(id); headers.push(node); }
       } else rows.push(node);

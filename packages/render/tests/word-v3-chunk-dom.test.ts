@@ -37,6 +37,13 @@ describe("chunk-local Word bridge", () => {
     const pending = loadWordFontProbe(document); releaseWordFontProbe(document); complete(created); await pending;
     expect(fonts.add).not.toHaveBeenCalled(); expect(fonts.delete).toHaveBeenCalledWith(created);
   });
+  it("repeats native imported data-word-repeat-header rows in later slices", () => {
+    const header = node("header", "tr", { "data-word-repeat-header": "true" }, [node("hcell", "td")]);
+    const rows = [header, node("r1", "tr"), node("r2", "tr")], table = node("table", "table", {}, [node("body", "tbody", {}, rows)]);
+    const slice = wordTableRowSlice(table, 2, 3);
+    expect(slice.children[0]!.tagName).toBe("thead"); expect(slice.children[0]!.children[0]).toBe(header);
+    expect(table.children[0]!.children).toHaveLength(3);
+  });
   it("selects a row interval and repeated THEAD in data before creating any DOM", () => {
     const rows = Array.from({ length: 520 }, (_, i) => node("row" + i, "tr", {}, [node("cell" + i, "td")]));
     const table = node("table", "table", {}, [node("thead", "thead", {}, [rows[0]!]), node("tbody", "tbody", {}, rows.slice(1))]);

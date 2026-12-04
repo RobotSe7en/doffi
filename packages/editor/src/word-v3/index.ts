@@ -7,3 +7,10 @@ export { WordV3Input } from "./input.js";
 export { WordV3Pins, WordV3TableResize } from "./table-resize.js";
 export type { WordV3Resize } from "./table-resize.js";
 export { WordV3Collaboration } from "./collaboration-ui.js";
+
+export { WordV3Annotations } from "./annotations.js";
+
+export { WordV3Fields } from "./fields.js";
+export type { WordV3TocEntry } from "./fields.js";
+
+export { WordV3Review } from "./review.js";

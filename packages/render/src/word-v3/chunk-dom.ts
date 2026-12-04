@@ -179,7 +179,7 @@ export function instantiateWordNode(document: Document, node: WordNodeView, asse
 export function wordTableRowSlice(table: WordNodeView, from: number, to: number, repeatHeader = true): WordNodeView {
   let ordinal = 0;
   const headers: WordNodeView[] = [];
-  const header = (row: WordNodeView): boolean => row.attributes["data-word-tbl-header"] === "true" || row.attributes["data-word-tbl-header"] === "1";
+  const header = (row: WordNodeView): boolean => ["data-word-tbl-header", "data-word-repeat-header"].some(key => row.attributes[key] === "true" || row.attributes[key] === "1");
   const collect = (node: WordNodeView, thead = false): void => {
     if (node.tagName === "tr") { if (thead || header(node)) headers.push(node); return; }
     for (const child of node.children) collect(child, thead || node.tagName === "thead");
