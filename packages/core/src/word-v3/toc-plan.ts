@@ -19,6 +19,9 @@ export interface WordTocPlan {
 import { createWordTocResult } from "./toc.js";
 import type { WordTocEntry } from "./toc.js";
 const sourceHas = (source: WordSourceNode, attribute: string, value: string): boolean => source.kind === "element" && (source.attributes[attribute] === value || source.children.some(child => sourceHas(child, attribute, value)));
+/** Search each embedded source once; a large native TOC can retire hundreds
+ * of cached result IDs while preserving many unrelated permanent embeds. */
+const sourceHasResult = (source: WordSourceNode, ids: ReadonlySet<string>): boolean => ids.size > 0 && source.kind === "element" && ((source.attributes["data-node-id"] !== undefined && ids.has(source.attributes["data-node-id"]!)) || source.children.some(child => sourceHasResult(child, ids)));
 const sourceText = (source: WordSourceNode): string => source.kind === "text" ? source.text : source.kind === "chunks" ? "" : source.children.map(sourceText).join("");
 const key = (embed: WordEmbed): string => JSON.stringify(embed.itemId);
 /** A plan contains only source-coordinate deletions and inert projections. The
@@ -41,7 +44,7 @@ export function planWordTocRefresh(views: readonly WordChunkView[], field: WordT
             const replace = (value: WordSourceNode): WordSourceNode => value.kind !== "element" ? value : value.attributes["data-node-id"] === field.nodeId ? createWordTocResult(value, entries) : { ...value, children: value.children.map(replace) };
             replacements.set(key(run.embed!), replace(run.embed!.source) as WordSourceElement); continue;
           }
-          const owned = run.path.some(path => path.attributes["data-word-field-result"] === field.nodeId || results.has(path.attributes["data-node-id"] ?? "")) || !!run.embed && [...results].some(id => sourceHas(run.embed!.source, "data-node-id", id));
+          const owned = run.path.some(path => path.attributes["data-word-field-result"] === field.nodeId || results.has(path.attributes["data-node-id"] ?? "")) || !!run.embed && sourceHasResult(run.embed!.source, results);
           const emptyInstruction = run.embed?.kind === "native-inline" && run.embed.source.kind === "element" && run.embed.source.attributes["data-word-run"] === "true" && !run.embed.source.children.length;
           if (end || owned || active && !emptyInstruction) {
             const last = ranges[ranges.length - 1]; if (last?.to === run.from) last.to = run.to; else ranges.push({ from: run.from, to: run.to });
