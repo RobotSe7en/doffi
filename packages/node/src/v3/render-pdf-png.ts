@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { chromium } from "playwright-core";
 import type { Browser, BrowserContext } from "playwright-core";
-import { DocumentError, decodeChunkManifest } from "@doffi/core";
+import { DocumentError, decodeChunkManifest, readWorkbookV3Styles } from "@doffi/core";
 import type { ChunkPackageStore } from "@doffi/core";
 import { renderLimits } from "@doffi/render/contracts";
 import type { BrowserRenderBridge, BrowserRenderResult, BrowserWordV3Package, PortableRenderReport, RenderLimits, BridgeWebFont, WorkbookPrintSettings } from "@doffi/render/contracts";
@@ -9,6 +9,8 @@ import { ConversionError } from "../render.js";
 import type { NodeWebFont } from "../render.js";
 import { conversionEnvironment } from "../environment.js";
 import { assemblePresentationForRender, assembleWorkbookForRender } from "./assembly.js";
+import { prepareWorkbookPrintVisuals } from "./workbook-print-visuals.js";
+import type { NodeWorkbookPrintVisualPayload, PrintedWorkbookCoordinates } from "./workbook-print-visuals.js";
 export interface ChunkedRenderOptions {
     readonly format?: "pdf" | "png";
     /** Omit for all PNG pages; pageIndex selects exactly one physical page. */
@@ -186,14 +188,49 @@ export async function renderToPdfPng(store: ChunkPackageStore, options: ChunkedR
         let report = checked(result);
         if (report.pages.length > limits.maxPages)
             throw new ConversionError("ResourceLimitExceeded", "Rendered document exceeds its page budget.");
+        if (format === "pdf")
+            report = checked(await page.evaluate(() => (globalThis as unknown as {
+                __doffiRender: BrowserRenderBridge;
+            }).__doffiRender.preparePrint()));
+        if (manifest.kind === "workbook") {
+            const styles = await controlled.readStyles(), shared = readWorkbookV3Styles(styles.tokens) as unknown as { visualRules?: readonly unknown[] };
+            if (shared?.visualRules?.length) {
+                const printed = await page.evaluate<PrintedWorkbookCoordinates[], number>(maxNodes => {
+                    const grouped = new Map<string, Map<string, { row: number; column: number }>>();
+                    let count = 0;
+                    const roots: (Document | ShadowRoot)[] = [document];
+                    for (let at = 0; at < roots.length; at++) for (const element of roots[at]!.querySelectorAll('*')) if (element.shadowRoot) roots.push(element.shadowRoot);
+                    for (const root of roots) for (const window of root.querySelectorAll<HTMLElement>('[data-office-view="workbook-window"]')) {
+                        const sheetId = window.dataset.sheetId;
+                        if (!sheetId) throw new Error("Printed workbook window has no source sheet identity.");
+                        let coordinates = grouped.get(sheetId);
+                        if (!coordinates) { coordinates = new Map(); grouped.set(sheetId, coordinates); }
+                        for (const cell of window.querySelectorAll<HTMLElement>('[data-office-view="workbook-cell"]')) {
+                            if (++count > maxNodes) throw new Error("Printed workbook coordinates exceed the DOM budget.");
+                            const row = Number(cell.dataset.row), column = Number(cell.dataset.column);
+                            if (!Number.isSafeInteger(row) || !Number.isSafeInteger(column)) throw new Error("Invalid printed workbook coordinate.");
+                            coordinates.set(row + "." + column, { row, column });
+                        }
+                    }
+                    return [...grouped].map(([sheetId, coordinates]) => ({ sheetId, coordinates: [...coordinates.values()] }));
+                }, limits.maxPrintNodes);
+                const outputPages = format === "pdf" || options.pageIndex === undefined ? report.pages : report.pages.filter((_, index) => index === options.pageIndex), outputScale = format === "png" ? scale : 1;
+                const reservedPixels = outputPages.reduce((sum, page) => sum + Math.ceil(page.rect.width * 96 / 72 * outputScale) * Math.ceil(page.rect.height * 96 / 72 * outputScale), 0);
+                if (reservedPixels >= maxPixels)
+                    throw new ConversionError("ResourceLimitExceeded", "Workbook output leaves no authorized pixel budget for native visual surfaces.");
+                const payload = await awaitRead(prepareWorkbookPrintVisuals(controlled, printed, { maxPixels: maxPixels - reservedPixels, maxNodes: limits.maxPrintNodes, scale: outputScale, signal: controller.signal }));
+                report = checked(await page.evaluate<BrowserRenderResult, NodeWorkbookPrintVisualPayload>(payload => {
+                    const bridge = (globalThis as unknown as { __doffiRender: { paintWorkbookV3Visuals?: (payload: NodeWorkbookPrintVisualPayload) => BrowserRenderResult } }).__doffiRender;
+                    if (!bridge.paintWorkbookV3Visuals) throw new Error("The renderer is missing paintWorkbookV3Visuals; native workbook visuals cannot be discarded.");
+                    return bridge.paintWorkbookV3Visuals(payload);
+                }, payload));
+            }
+        }
         checkAbort();
         if (format === "pdf") {
             const pixels = report.pages.reduce((sum, page) => sum + page.rect.width * page.rect.height * (96 / 72) ** 2, 0);
             if (pixels > maxPixels)
                 throw new ConversionError("ResourceLimitExceeded", "PDF paper area exceeds its pixel budget.");
-            report = checked(await page.evaluate(() => (globalThis as unknown as {
-                __doffiRender: BrowserRenderBridge;
-            }).__doffiRender.preparePrint()));
             const data = await page.pdf({ preferCSSPageSize: true, printBackground: true, tagged: true });
             if (data.length > maxOutput)
                 throw new ConversionError("ResourceLimitExceeded", "PDF exceeds its output byte budget.");

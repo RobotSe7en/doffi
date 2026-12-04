@@ -16,7 +16,7 @@ Agent Patch 在 DetachedStore 中调用同一三格式 Session 命令，原宿�
 
 ## 全量渲染与 CLI
 
-Word 直接调用 Step 0 `mountWordV3`／`renderWordV3Print`，不走原生导出再重导入。XLSX／PPT 将当前 v3 源组装成完整 HTML 投影，再调用同一隔离 Chromium 打印入口，保留工作表打印设置、主题、对象、图表、批注与字体规则。XLSX 仅在当前文本匹配且坐标没有编辑 stamp 时使用原生 `richTextCells` run；编辑后打印当前 cell 源。
+Word 直接调用 Step 0 `mountWordV3`／`renderWordV3Print`，不走原生导出再重导入。XLSX／PPT 将当前 v3 源组装成完整 HTML 投影，再调用同一隔离 Chromium 打印入口，保留工作表打印设置、主题、对象、图表、批注与字体规则。XLSX 仅在当前文本匹配且坐标没有编辑 stamp 时使用原生 `richTextCells` run；编辑后打印当前 cell 源。原生数据条／图标集按实际打印坐标调用当前 Session 的 `readVisualRules`，通过 `paintWorkbookV3Visuals` 复用第一方 Canvas 绘制和主题／tint 解析；重复打印标题去重读取、逐实例绘制，不冻结导入期阈值，不复制图标算法。PDF 先完成 `preparePrint` 再添加图层；Canvas backing 与输出纸张像素共用总预算。缺少新桥接时明确失败。
 
 每次调用独占 Browser／BrowserContext，路由仅允许本次授权字体和内部离线文档；其余请求拒绝。超时、取消、输入／纸张像素／PNG 像素／输出字节预算均显式执行；正常、失败、并发取消均在 finally 关闭上下文与 Browser。PNG 可指定单页或返回全部页数组。完整源组装和输出存在显式预算，超限失败，不改用视口裁剪。全量源准入的摘要与压缩提交摘要是边界工作；只读切片／大纲热路径摘要必须为 0。
 
@@ -24,11 +24,12 @@ CLI 新增 `outline`、`chunk`、`import`、`export`、`compact`、`render`，�
 
 ## 局部验证
 
-- 源码包 TypeScript 构建、`tsconfig.tools.json`、边界、兼容性及 `git diff --check` 通过。
-- 三格式 Codec／Agent／永久身份／压缩与 CLI 共 3 文件 29 项在主代理共享补丁镜像下通过，0 失败／0 跳过；真实基线 dist 的 3 项失败已准确定位为共享 Office 只读 Agent 载入 flag 和 Tile compact 后公式重算，修复归主代理 Step 2。最终必须使用正式集成 dist 复跑，镜像结果不替代最终门禁。日志：`.cache/v3-node/shared-unit-final.log`。
-- 当前源完整组装 17 项通过，包括 11 份原生 XLSX 夹具、公式、PPT 母版／图表／批注、轴尺寸修改保留原格式，以及未编辑富文本与编辑后当前 cell 源。日志：`.cache/v3-node/assembly-tests-final-contracts.log`。
-- 真实 Chromium 渲染及 CLI 共 2 文件 11 项通过、0 失败／0 跳过：三格式 PDF／PNG、Word 3 个物理页与实际 PDF 页数、全页 PNG、取消／并发隔离、超时／预算、已打开 Context 的挂起字体读取清理、一次性 CLI 退出；XLSX 条件格式使用 PNG 解码后真实 `#ffc7ce` 填充像素数量断言。首轮 XLSX 缺主题类的失败日志保留，修复后完整文件重跑通过。日志：`.cache/v3-node/render-and-cli-final.log`。
-- 以上共 57 项局部测试，不包含仍待主代理新共享契约接线的数据条／图标集打印覆盖。
+- Node 源码包 TypeScript 构建、`tsconfig.tools.json`、边界、兼容性及 `git diff --check` 通过。
+- 三格式 Codec／Agent／永久身份／压缩／CLI 29 项、当前源完整组装 17 项、动态数据条／图标集投影 2 项，共 5 文件 48 项使用主代理正式 `build:packages` 生成的 core／office dist 复跑通过，0 失败／0 跳过。最初基线的 3 项共享依赖失败日志保留；本次正式产物已验证只读 Agent 载入和 Tile compact 后重算修复。日志：`.cache/v3-node/nonbrowser-formal-dist.log`（4.44 秒）。
+- 组装回归包括 11 份原生 XLSX 夹具、公式、PPT 母版／图表／批注、轴尺寸修改保留原格式，以及未编辑富文本与编辑后当前 cell 源。新原生规则用例断言动态 min/max／百分比阈值、编辑后重新求值、重复坐标去重、真实 `assetDigest=0`／源写入 0、取消和坐标预算。
+- 真实 Chromium 渲染及 CLI 共 2 文件 12 项通过、0 失败／0 跳过：三格式 PDF／PNG、Word 3 个物理页与实际 PDF 页数、全页 PNG、取消／并发隔离、超时／预算、已打开 Context 的挂起字体读取清理、一次性 CLI 退出；XLSX 基础条件格式与新原生数据条／图标集均以 PNG 解码后的真实颜色像素断言，原生规则 PDF 还断言存在 Canvas 的 Image XObject。日志：`.cache/v3-node/render-latest-visual.log`（14.39 秒）。
+- 浏览器测试使用主代理正式构建的 `packages/render/dist/browser-script.js`，SHA-256 为 `0c42445de58ef771042bf87433cfe83cfc90fbde6dcfb5477b743c3e14425df2`，复制到本 worktree 的忽略 dist；测试后端当时使用等价共享源码镜像 alias。首轮 XLSX 缺主题类的失败日志保留，修复后完整文件重跑通过。
+- 以上共 60 项局部测试。Wave B 所有分支合入后的正式全量门禁和定向测试，仍由主代理在最终源上统一复跑。
 - 没有运行完整压力基准或远程 CI；此前两项历史基线失败保留，不声称全库全绿。
 
 局部原始日志位于本 worktree `.cache/v3-node/`，最终原始 JSON 由主代理收集到 `docs/evidence/v3-wave-b/`。

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { existsSync } from "node:fs";
 import { renderToPdfPng } from "../src/v3/render-pdf-png.js";
 import { createWordDocument, openDocument, createWordChunkPlan, encodeChunkSnapshot, InMemoryChunkStore } from "@doffi/core";
-import { nativeStore, pngColorCount } from "./v3-fixtures.js";
+import { nativeStore, nativeVisualStore, pngColorCount } from "./v3-fixtures.js";
 const browserExecutable = process.env.DOFFI_BROWSER_EXECUTABLE ?? process.env.DOFFI_CHROMIUM_EXECUTABLE ?? (existsSync("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome") ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" : undefined);
 const settings = { ...(browserExecutable ? { browserExecutable } : {}), timeoutMs: 30000, maxPixels: 256 * 1024 * 1024 };
 function physicalPdfPages(bytes: Uint8Array): number { return Buffer.from(bytes).toString("latin1").match(/\/Type\s*\/Page\b/g)?.length ?? 0; }
@@ -29,6 +29,15 @@ describe("Node v3 managed Chromium whole-document rendering", () => {
             expect(await pngColorCount(png.bytes, [255, 199, 206])).toBeGreaterThan(10);
     });
     it("renders every physical Word page with the v3 bridge and exact PDF page count", async () => { const store = await threePageWord(), pdf = await renderToPdfPng(store, settings); expect(pdf.report.pages).toHaveLength(3); expect(physicalPdfPages(pdf.bytes)).toBe(3); expect(Object.keys(pdf.report.nodePages)).toEqual(expect.arrayContaining(["p0", "p1", "p2"])); const png = await renderToPdfPng(store, { ...settings, format: "png" }); expect(png.pages?.map(page => page.pageIndex)).toEqual([0, 1, 2]); });
+    it("prints canonical native data bars and icon sets through the shared v3 painter in PNG and PDF", async () => {
+        const store = await nativeVisualStore(), png = await renderToPdfPng(store, { ...settings, format: "png", pageIndex: 0, scale: 2 });
+        expect(await pngColorCount(png.bytes, [51, 102, 204], 12)).toBeGreaterThan(20);
+        expect(await pngColorCount(png.bytes, [81, 166, 106], 1)).toBeGreaterThan(8);
+        const pdf = await renderToPdfPng(store, settings);
+        expect(physicalPdfPages(pdf.bytes)).toBe(pdf.report.pages.length);
+        expect(physicalPdfPages(pdf.bytes)).toBeGreaterThan(0);
+        expect(Buffer.from(pdf.bytes).toString("latin1")).toMatch(/\/Subtype\s*\/Image\b/);
+    });
     it("closes both isolated resources on cancellation after context creation", async () => {
         const store = await nativeStore("docx"), controller = new AbortController(), events: string[] = [];
         await expect(renderToPdfPng(store, { ...settings, signal: controller.signal, onLifecycle: event => {
