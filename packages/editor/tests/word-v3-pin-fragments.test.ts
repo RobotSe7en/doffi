@@ -1,0 +1,87 @@
+import { expect, it, vi } from "vitest";
+import { createWordDocument, openDocument, createWordChunkPlan, InMemoryChunkStore, encodeChunkSnapshot } from "@doffi/core";
+import { WordV3Pins } from "../src/word-v3/table-resize.js";
+import type { VirtualizedWordCanvas } from "@doffi/render";
+import { wordStoreData } from "../../../scripts/word-v3-browser-harness.mjs";
+import { createWordV3EditorBrowser } from "../../../scripts/phase2-3-word-editor-benchmark.mjs";
+
+it("pins a mounted semantic offset's fragment and its buffer rather than the long block", () => {
+  const fragment = { dataset: { wordSourceNode: "long", wordFrom: "500", wordTo: "600" }, closest: (selector: string) => selector === "[data-word-chunk-id]" ? { dataset: { wordChunkId: "one" } } : { dataset: { wordPageIndex: "100" } }, getBoundingClientRect: () => ({ top: 0, bottom: 100 }) };
+  const block = vi.fn(() => ({ id: 1 })), pages = vi.fn(() => ({ id: 2 })), unpin = vi.fn(), canvas = { stage: { querySelectorAll: () => [fragment] }, element: { getBoundingClientRect: () => ({ top: 0, bottom: 700 }) }, layout: { pageCount: () => 250 }, pinBlock: block, pinPageRange: pages, unpin } as unknown as VirtualizedWordCanvas;
+  const pins = new WordV3Pins(canvas); pins.pin("focus", { chunkId: "one", nodeId: "long", offset: 550 });
+  expect(block).toHaveBeenCalledWith("one", "long", 100); expect(pages).toHaveBeenCalledWith(98, 102);
+  pins.pin("composition", { chunkId: "one", nodeId: "long", offset: 550 }, 100); pins.release("focus"); expect(pins.count).toBe(2);
+  pins.dispose(); expect(pins.count).toBe(0); expect(unpin).toHaveBeenCalledTimes(4);
+});
+async function fixture(kind: "paragraph" | "table", count?: number) {
+  const encoder = new TextEncoder(), decoder = new TextDecoder(), files = new Map(createWordDocument({ documentId: "long-pin-" + kind }));
+  const html = kind === "paragraph" ? '<p data-node-id="long" style="margin:0;line-height:96px">' + Array.from({ length: count ?? 800 }, (_, i) => `长段行${i}<br>`).join("") + '</p>' : '<table data-node-id="giant" style="width:400pt;border-collapse:collapse"><tbody>' + Array.from({ length: count ?? 600 }, (_, i) => `<tr data-node-id="row${i}"><td data-node-id="cell${i}"><p data-node-id="text${i}" style="margin:0;line-height:96px">表格行${i}</p></td></tr>`).join("") + '</tbody></table>';
+  files.set("content.html", encoder.encode(decoder.decode(files.get("content.html")!).replace(/<p data-node-id="paragraph-1"[^>]*><\/p>/, html)));
+  const metadata = JSON.parse(decoder.decode(files.get("metadata.json")!)), setup = { unit: "pt", width: 600, height: 240, margins: { top: 12, right: 12, bottom: 12, left: 12 } };
+  metadata.pageSetup = setup; metadata.sections.forEach((section: Record<string, unknown>) => { section.pageSetup = setup; });
+  if (kind === "table") metadata.word.tables.push({ nodeId: "giant", grid: [400] });
+  files.set("metadata.json", encoder.encode(JSON.stringify(metadata)));
+  const plan = createWordChunkPlan(openDocument(files, { kind: "document" })), store = new InMemoryChunkStore(plan.manifest);
+  await store.writeStyles(plan.styles.tokens, plan.styles.themeCss);
+  for (const snapshot of plan.snapshots) await store.commitChunkSnapshot(snapshot.chunkId, encodeChunkSnapshot(snapshot), 0);
+  return store;
+}
+for (const kind of ["paragraph", "table"] as const) it(`keeps only the active middle ${kind} fragment pinned through far scrolling`, async () => {
+  const source = await fixture(kind), harness = await createWordV3EditorBrowser();
+  try {
+    const result = await harness.page.evaluate(async ({ data, kind }) => {
+      const w = window as unknown as Record<string, any>, store = await w.wordV3Store(data), session = w.wordV3.createWordKernelSession({ actorId: "fragment", store, clientOptions: { inlineFallback: true } }); await session.open();
+      const errors: string[] = [], editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), { session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts }, onError: (error: Error) => errors.push(error.message) }); await editor.ready;
+      const canvas = editor.canvas, stage = canvas.stage as HTMLElement; let peakNodes = 0, peakPages = 0;
+      const sample = (): void => { peakNodes = Math.max(peakNodes, canvas.element.shadowRoot.querySelectorAll("*").length); peakPages = Math.max(peakPages, canvas.window().mountedPages.length); };
+      const observer = new MutationObserver(sample); observer.observe(canvas.element.shadowRoot, { childList: true, subtree: true });
+      await canvas.measureAll(); const pageCount = canvas.layout.pageCount(), middle = Math.floor(pageCount / 2), far = Math.max(middle + 20, pageCount - 5);
+      let invalidRejected = false; try { canvas.pinBlock("s0.c0", kind === "table" ? "giant" : "long", -1); } catch { invalidRejected = true; }
+      const calls: { nodeId: string; pageIndex: number | undefined }[] = [], originalPin = canvas.pinBlock.bind(canvas); canvas.pinBlock = (chunk: string, id: string, pageIndex?: number) => { calls.push({ nodeId: id, pageIndex }); return originalPin(chunk, id, pageIndex); };
+      await canvas.jumpToPage(middle); await editor.idle();
+      const page = stage.querySelector<HTMLElement>('[data-word-page-index="' + middle + '"]')!, span = [...page.querySelectorAll<HTMLElement>("[data-word-source-node]")].find(item => item.textContent?.trim())!, nodeId = span.dataset.wordSourceNode!, chunkId = span.closest<HTMLElement>("[data-word-chunk-id]")!.dataset.wordChunkId!;
+      const first = span.firstChild!, native = (stage.getRootNode() as ShadowRoot & { getSelection(): Selection }).getSelection(); stage.focus(); const range = document.createRange(); range.setStart(first, 0); range.collapse(true); native.removeAllRanges(); native.addRange(range); editor.input.capture();
+      const paragraph = span.closest("p")!, from = Number(span.dataset.wordFrom), before = (await session.readParagraph({ chunkId, nodeId })).text;
+      stage.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true })); const insertion = first.nodeType === 3 ? first : span.ownerDocument.createTextNode(""); if (first.nodeType !== 3) span.prepend(insertion); insertion.textContent = "中" + insertion.textContent;
+      await canvas.jumpToPage(far); await canvas.syncViewport(); await editor.idle();
+      const keptComposition = paragraph.isConnected && stage.contains(paragraph), mountedDuringIme = canvas.window().mountedPages.length, nodesDuringIme = canvas.element.shadowRoot.querySelectorAll("*").length;
+      stage.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "中" })); await editor.idle();
+      const text = (await session.readParagraph({ chunkId, nodeId })).text, imeCommitted = text === before.slice(0, from) + "中" + before.slice(from);
+      let dragKept = true, mountedDuringDrag = 0, dragPage = -1;
+      if (kind === "table") {
+        editor.pins.release("focus"); await canvas.jumpToPage(middle); await editor.idle();
+        const currentPage = stage.querySelector<HTMLElement>('[data-word-page-index="' + middle + '"]')!, table = currentPage.querySelector("table")!;
+        const tableHandle = stage.querySelector<HTMLElement>('[data-word-v3-resize-page="' + middle + '"][data-word-v3-resize-column]');
+        if (!tableHandle) throw new Error("Missing current-fragment table resize handle.");
+        const rect = tableHandle.getBoundingClientRect();
+        tableHandle.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 39, clientX: rect.left + 3, clientY: rect.top + 20, bubbles: true, cancelable: true }));
+        dragPage = middle; await canvas.jumpToPage(far); await canvas.syncViewport(); dragKept = table.isConnected && stage.contains(table); mountedDuringDrag = canvas.window().mountedPages.length;
+        window.dispatchEvent(new PointerEvent("pointercancel", { pointerId: 39 })); await editor.idle();
+      }
+      sample(); const scopedCalls = calls.every(call => call.pageIndex === middle), finalNodes = canvas.element.shadowRoot.querySelectorAll("*").length; observer.disconnect(); await editor.dispose(); const pins = editor.pins.count, hostChildren = document.getElementById("host")!.childNodes.length; await session.dispose();
+      return { kind, pageCount, middle, far, from, invalidRejected, scopedCalls, peakNodes, peakPages, keptComposition, imeCommitted, mountedDuringIme, nodesDuringIme, dragKept, mountedDuringDrag, dragPage, finalNodes, pins, hostChildren, errors };
+    }, { data: await wordStoreData(source), kind });
+    console.log(JSON.stringify(result));
+    expect(result.pageCount).toBeGreaterThan(100); expect(result.middle).toBeGreaterThan(50); expect(result.far - result.middle).toBeGreaterThan(20);
+    expect(result.mountedDuringIme).toBeLessThan(25); expect(result.mountedDuringDrag).toBeLessThan(25); expect(result.nodesDuringIme).toBeLessThan(8000); expect(result.finalNodes).toBeLessThan(8000); expect(result.peakNodes).toBeLessThan(8000); expect(result.peakPages).toBeLessThan(25);
+    expect(result).toMatchObject({ invalidRejected: true, scopedCalls: true, keptComposition: true, imeCommitted: true, dragKept: true, pins: 0, hostChildren: 0, errors: [] });
+    if (kind === "paragraph") expect(result.from).toBeGreaterThan(0);
+    else expect(result.dragPage).toBe(result.middle);
+  } finally { await harness.close(); }
+}, 120000);
+
+it("retains legacy whole-block pins while rejecting invalid fragment ordinals", async () => {
+  const harness = await createWordV3EditorBrowser();
+  try {
+    const result = await harness.page.evaluate(async data => {
+      const w = window as unknown as Record<string, any>, store = await w.wordV3Store(data), session = w.wordV3.createWordKernelSession({ actorId: "legacy-pin", store, clientOptions: { inlineFallback: true } }); await session.open();
+      const canvas = w.wordV3.mountVirtualizedWordCanvas(document.getElementById("host"), session, { background: false, fonts: w.wordV3Fonts }); await canvas.ready; await canvas.measureAll();
+      const pages = canvas.layout.pageCount(), original = canvas.stage.querySelector('[data-node-id="long"]'), legacy = canvas.pinBlock("s0.c0", "long"); await canvas.syncViewport();
+      const legacyAllPages = canvas.window().mountedPages.length === pages, scoped = canvas.pinBlock("s0.c0", "long", 0); canvas.unpin(legacy); await canvas.jumpToPage(pages - 1); await canvas.syncViewport();
+      const scopedBounded = canvas.window().mountedPages.length < pages, identity = original === canvas.stage.querySelector('[data-word-page-index="0"] [data-node-id="long"]');
+      let invalid = 0; for (const page of [-1, pages, .5]) try { canvas.pinBlock("s0.c0", "long", page); } catch { invalid++; }
+      canvas.unpin(scoped); canvas.dispose(); await session.dispose(); return { pages, legacyAllPages, scopedBounded, identity, invalid };
+    }, await wordStoreData(await fixture("paragraph", 40)));
+    expect(result.pages).toBeGreaterThan(10); expect(result).toMatchObject({ legacyAllPages: true, scopedBounded: true, identity: true, invalid: 3 });
+  } finally { await harness.close(); }
+}, 120000);

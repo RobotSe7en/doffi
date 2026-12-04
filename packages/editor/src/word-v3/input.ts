@@ -1,6 +1,6 @@
 import type { WordKernelSession } from "@doffi/core";
 import type { VirtualizedWordCanvas } from "@doffi/render";
-import { wordV3DomBoundary, wordV3DomPoint, wordV3NativeSelection } from "./selection.js";
+import { wordV3DomBoundary, wordV3DomPage, wordV3DomPoint, wordV3NativeSelection } from "./selection.js";
 import type { WordV3Point, WordV3Selection } from "./selection.js";
 import type { WordV3Pins } from "./table-resize.js";
 export interface WordV3InputHost {
@@ -11,7 +11,7 @@ export interface WordV3InputHost {
   refresh(): Promise<void>;
   error(error: unknown): void;
 }
-interface NativeSegment { readonly point: WordV3Point; readonly element: HTMLElement; readonly before: string; readonly from: number; readonly to: number }
+interface NativeSegment { readonly point: WordV3Point; readonly element: HTMLElement; readonly before: string; readonly from: number; readonly to: number; readonly pageIndex?: number }
 /** Events never mutate a second document model: native DOM is a transient IME buffer. */
 export class WordV3Input {
   private readonly unsubs: (() => void)[] = [];
@@ -45,26 +45,26 @@ export class WordV3Input {
     if (!native || root.activeElement !== stage && !stage.contains(root.activeElement)) return false;
     const anchor = wordV3DomPoint(stage, native.anchorNode, native.anchorOffset), focus = wordV3DomPoint(stage, native.focusNode, native.focusOffset);
     if (!anchor || !focus) return false;
-    this.host.selection.set(anchor, focus); if (this.host.editable) this.host.pins.pin("focus", focus); return true;
+    this.host.selection.set(anchor, focus); if (this.host.editable) this.host.pins.pin("focus", focus, wordV3DomPage(native.focusNode)); return true;
   }
   restore(): void {
     const range = this.host.selection.range; if (!range || this.composing) return;
-    const anchor = wordV3DomBoundary(this.host.canvas.stage, range.anchor), focus = wordV3DomBoundary(this.host.canvas.stage, range.focus);
+    const anchor = wordV3DomBoundary(this.host.canvas.stage, range.anchor, this.host.pins.pageForPoint(range.anchor)), focus = wordV3DomBoundary(this.host.canvas.stage, range.focus, this.host.pins.pageForPoint(range.focus));
     const native = wordV3NativeSelection(this.host.canvas.stage);
     if (anchor && focus && native) native.setBaseAndExtent(anchor.node, anchor.offset, focus.node, focus.offset);
   }
   private nativeSegment(): NativeSegment | undefined {
     this.capture(); const point = this.host.selection.range?.focus; if (!point) return undefined;
-    const boundary = wordV3DomBoundary(this.host.canvas.stage, point), parent = boundary?.node.nodeType === 1 ? boundary.node as HTMLElement : boundary?.node.parentElement;
+    const boundary = wordV3DomBoundary(this.host.canvas.stage, point, this.host.pins.pageForPoint(point)), parent = boundary?.node.nodeType === 1 ? boundary.node as HTMLElement : boundary?.node.parentElement;
     const element = parent?.closest<HTMLElement>("p,h1,h2,h3,h4,h5,h6,li,blockquote"); if (!element) return undefined;
     const spans = [...element.querySelectorAll<HTMLElement>("[data-word-source-node]")].filter(e => e.dataset.wordSourceNode === point.nodeId), from = Math.min(point.offset, ...spans.map(e => Number(e.dataset.wordFrom))), to = Math.max(point.offset, ...spans.map(e => Number(e.dataset.wordTo)));
     const node = this.host.session.getChunk(point.chunkId)?.nodes.get(point.nodeId); if (!node) return undefined;
-    return { point, element, from, to, before: node.text!.slice(from, to) };
+    return { point, element, from, to, before: node.text!.slice(from, to), ...(wordV3DomPage(element) === undefined ? {} : { pageIndex: wordV3DomPage(element)! }) };
   }
   private startComposition(): void {
     if (!this.host.editable) return;
     this.composition = this.nativeSegment(); this.segment = undefined;
-    if (this.composition) this.host.pins.pin("composition", this.composition.point);
+    if (this.composition) this.host.pins.pin("composition", this.composition.point, this.composition.pageIndex);
   }
   private endComposition(): void {
     const segment = this.composition; if (!segment) return;
@@ -189,7 +189,7 @@ export class WordV3Input {
     }
     if (!point) return;
     if (event.shiftKey && this.host.selection.range) { event.preventDefault(); this.host.selection.extend(point); this.host.changedSelection(); }
-    else { this.host.selection.set(point); if (this.host.editable) this.host.pins.pin("focus", point); }
+    else { this.host.selection.set(point); if (this.host.editable) this.host.pins.pin("focus", point, wordV3DomPage(target)); }
   }
   private clipboard(event: ClipboardEvent, cut: boolean): void {
     if (cut && !this.host.editable || !this.host.selection.range || this.composing) return;
