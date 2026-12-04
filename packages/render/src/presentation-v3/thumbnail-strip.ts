@@ -1,5 +1,6 @@
 import { DocumentError, evaluatePresentationCustomGeometry, evaluatePresentationPreset } from "@doffi/core";
 import type { PresentationKernelSession, SlideChunkView } from "@doffi/core";
+import { paintPresentationV3ChartThumbnail, planPresentationV3ChartThumbnail } from "./chart-thumbnail.js";
 import { svgPath } from "../drawing/svg.js";
 import { PresentationV3SceneBuilder, presentationV3Text } from "./scene.js";
 import type { PresentationV3Scene, PresentationV3SceneObject } from "./scene.js";
@@ -55,9 +56,8 @@ export function paintPresentationV3Thumbnail(canvas: HTMLCanvasElement, scene: P
       const asset = (node.properties.asset ?? imageNode?.properties.asset) as unknown as { sha256?: string } | undefined, image = asset?.sha256 ? imageSource?.(asset.sha256) : undefined;
       if (image) context.drawImage(image, 0, 0, g.width, g.height); else { context.fillStyle = "#dbe4ec"; context.fillRect(0, 0, g.width, g.height); context.strokeRect(0, 0, g.width, g.height); context.beginPath(); context.moveTo(0, g.height); context.lineTo(g.width * .4, g.height * .3); context.lineTo(g.width, g.height); context.stroke(); }
     } else if (definition.kind === "chart") {
-      const chart = scene.charts.find(c => c.chartId === definition.chartId), data = scene.dataSets.find(d => d.dataSetId === chart?.dataSetId), values = data?.series[0]?.values ?? [], maximum = Math.max(1, ...values.map(v => Math.abs(v ?? 0)));
-      context.strokeStyle = "#777"; context.beginPath(); context.moveTo(10, 5); context.lineTo(10, g.height - 10); context.lineTo(g.width - 5, g.height - 10); context.stroke();
-      values.forEach((value, i) => { const width = (g.width - 20) / Math.max(1, values.length), height = Math.abs(value ?? 0) / maximum * (g.height - 20); context.fillStyle = ["#4472c4", "#ed7d31", "#70ad47"][i % 3]!; context.fillRect(12 + i * width, g.height - 10 - height, width * .8, height); });
+      const chart = scene.charts.find(c => c.chartId === definition.chartId), data = scene.dataSets.find(d => d.dataSetId === chart?.dataSetId);
+      if (chart && data) paintPresentationV3ChartThumbnail(context, planPresentationV3ChartThumbnail(chart, data, g.width, g.height), g.width, g.height);
     } else if (definition.kind === "table") {
       const rows = node.children.flatMap(child => child.tagName === "tbody" || child.tagName === "thead" ? child.children : child.tagName === "tr" ? [child] : []), rowHeight = g.height / Math.max(1, rows.length); let y = 0;
       for (const row of rows) { let x = 0; row.children.forEach((cell, i) => { const width = definition.grid[i] ?? g.width / definition.grid.length; context.strokeRect(x, y, width, rowHeight); context.font = "10px sans-serif"; context.fillStyle = "#111"; context.fillText(presentationV3Text(cell), x + 2, y + Math.min(rowHeight - 2, 12), width - 4); x += width; }); y += rowHeight; }

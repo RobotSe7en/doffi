@@ -1,6 +1,6 @@
 import { DocumentError, SlideTextIndex, isDocumentTextBoundary } from "@doffi/core";
 import type { ItemId, PresentationKernelSession, PresentationNodeTarget, PresentationTextFormat, SlideNodeView } from "@doffi/core";
-export interface PresentationTextInputOptions { readonly onCommit?: () => void; readonly onError?: (error: unknown) => void; readonly onClose?: () => void }
+export interface PresentationTextInputOptions { readonly onCommit?: () => void; readonly onError?: (error: unknown) => void; readonly onClose?: () => void; readonly onCompositionEnd?: () => void }
 export interface PresentationTextSelection { readonly from: number; readonly to: number }
 function contentText(root: HTMLElement): string {
   const read = (node: Node): string => {
@@ -34,9 +34,9 @@ export class PresentationV3TextInput {
   constructor(readonly element: HTMLElement, readonly session: PresentationKernelSession, readonly target: PresentationNodeTarget, readonly options: PresentationTextInputOptions = {}) {
     this.base = this.node().text ?? ""; this.items = this.identities(); element.contentEditable = "true"; element.spellcheck = false; element.dataset.presentationEditing = "true"; element.style.outline = "1px solid #2563eb";
     const start = (): void => { this.composing = true; };
-    const end = (): void => { this.composing = false; this.capture(); };
+    const end = (): void => { this.composing = false; this.capture(); void this.queue.then(() => this.options.onCompositionEnd?.()).catch(error => this.options.onError?.(error)); };
     const input = (event: Event): void => { if (!this.composing && !(event as InputEvent).isComposing) this.capture(); };
-    const keydown = (event: KeyboardEvent): void => { event.stopPropagation(); if (event.key === "Escape" && !this.composing) { event.preventDefault(); void this.finish(); } if ((event.ctrlKey || event.metaKey) && ["b", "i", "u"].includes(event.key.toLowerCase())) { event.preventDefault(); const field = event.key.toLowerCase() === "b" ? "bold" : event.key.toLowerCase() === "i" ? "italic" : "underline"; void this.format({ [field]: true }); } };
+    const keydown = (event: KeyboardEvent): void => { event.stopPropagation(); if ((event.ctrlKey || event.metaKey) && ["z", "y"].includes(event.key.toLowerCase()) && !this.composing) { event.preventDefault(); void this.history(event.key.toLowerCase() === "y" || event.shiftKey); return; } if (event.key === "Escape" && !this.composing) { event.preventDefault(); void this.finish(); } if ((event.ctrlKey || event.metaKey) && ["b", "i", "u"].includes(event.key.toLowerCase())) { event.preventDefault(); const field = event.key.toLowerCase() === "b" ? "bold" : event.key.toLowerCase() === "i" ? "italic" : "underline"; void this.format({ [field]: true }); } };
     const paste = (event: ClipboardEvent): void => { const text = event.clipboardData?.getData("text/plain"); if (text === undefined) return; event.preventDefault(); const selection = this.selection(); this.replaceNative(selection, text); this.capture(); };
     this.listen("compositionstart", start); this.listen("compositionend", end); this.listen("input", input); this.listen("keydown", keydown); this.listen("paste", paste);
     element.focus();
@@ -60,8 +60,9 @@ export class PresentationV3TextInput {
       const ranges: { from: number; to: number }[] = [];
       for (const at of selected.sort((a, b) => a - b)) { const last = ranges[ranges.length - 1]; if (last && last.to === at) last.to++; else ranges.push({ from: at, to: at + 1 }); }
       if (ranges.length <= 1) await this.session.replaceText(this.target, from, ranges[0]?.to ?? from, patch.text);
-      else { for (const range of ranges.slice().reverse()) await this.session.deleteText(this.target, range.from, range.to); if (patch.text) await this.session.insertText(this.target, from, patch.text); }
-      this.base = after; this.items = this.identities(); this.options.onCommit?.();
+      else await this.session.applyAtomicEdits([...ranges.slice().reverse().map(range => ({ kind: "replaceText" as const, target: this.target, from: range.from, to: range.to, text: "" })), ...(patch.text ? [{ kind: "replaceText" as const, target: this.target, from, to: from, text: patch.text }] : [])]);
+      const currentIds = new Set(current.map(key)), inserted = this.identities().filter(id => !currentIds.has(key(id)));
+      this.base = after; this.items = [...previous.slice(0, patch.from), ...inserted, ...previous.slice(patch.to)]; this.options.onCommit?.();
     }).catch(error => { this.options.onError?.(error); throw error; });
     void this.queue.catch(() => {});
   }
@@ -76,7 +77,9 @@ export class PresentationV3TextInput {
     if (node) { const range = this.element.ownerDocument.createRange(); range.setStart(node, Math.min(node.textContent?.length ?? 0, selection.from + text.length)); range.collapse(true); const nativeSelection = this.element.ownerDocument.getSelection(); nativeSelection?.removeAllRanges(); nativeSelection?.addRange(range); }
   }
   async format(format: PresentationTextFormat): Promise<void> {
-    if (this.composing) return; this.capture(); await this.queue; const selected = this.selection(); await this.session.formatText(this.target, selected.from, selected.to, format);
+    if (this.composing) return; this.capture(); await this.queue; const selected = this.selection(), positions = new Map(this.identities().map((id, index) => [key(id), index])), offsets = this.items.slice(selected.from, selected.to).map(id => positions.get(key(id))).filter((at): at is number => at !== undefined).sort((a, b) => a - b), ranges: { from: number; to: number }[] = [];
+    for (const at of offsets) { const last = ranges[ranges.length - 1]; if (last?.to === at) last.to++; else ranges.push({ from: at, to: at + 1 }); }
+    await this.session.applyAtomicEdits(ranges.map(range => ({ kind: "formatText", target: this.target, ...range, format })));
     const selection = this.element.ownerDocument.getSelection(), range = selection?.rangeCount ? selection.getRangeAt(0) : undefined;
     if (!range || range.collapsed || !this.element.contains(range.commonAncestorContainer)) return;
     const span = this.element.ownerDocument.createElement("span");
@@ -86,6 +89,12 @@ export class PresentationV3TextInput {
     if (typeof format.color === "string") span.style.color = format.color;
     if (format.fontSize !== undefined && format.fontSize !== null) span.style.fontSize = String(format.fontSize) + (typeof format.fontSize === "number" ? "pt" : "");
     span.append(range.extractContents()); range.insertNode(span); range.selectNodeContents(span); selection?.removeAllRanges(); selection?.addRange(range);
+  }
+  private async history(redo: boolean): Promise<void> {
+    this.capture(); await this.queue; const selected = this.selection(); await (redo ? this.session.redo() : this.session.undo());
+    this.base = this.node().text ?? ""; this.items = this.identities(); this.element.textContent = this.base;
+    const node = this.element.firstChild; if (node) { let at = Math.min(selected.from, this.base.length); while (at > 0 && !isDocumentTextBoundary(this.base, at)) at--; const range = this.element.ownerDocument.createRange(); range.setStart(node, at); range.collapse(true); const selection = this.element.ownerDocument.getSelection(); selection?.removeAllRanges(); selection?.addRange(range); }
+    this.options.onCommit?.();
   }
   async idle(): Promise<void> { await this.queue; }
   get isComposing(): boolean { return this.composing; }

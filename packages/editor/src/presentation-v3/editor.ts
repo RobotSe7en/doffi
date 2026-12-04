@@ -1,5 +1,5 @@
-import { DocumentError } from "@doffi/core";
-import type { ActorPresence, PresentationGeometry, PresentationKernelSession, PresentationNodeTarget, PresentationTextFormat, SlideChunkView, SuggestionHunk } from "@doffi/core";
+import { DocumentError, readPresentationGeometry } from "@doffi/core";
+import type { ActorPresence, PresentationAtomicEdit, PresentationGeometry, PresentationKernelSession, PresentationNodeTarget, PresentationTextFormat, SlideChunkView, SuggestionHunk } from "@doffi/core";
 import { PresentationV3Stage, PresentationThumbnailStrip } from "@doffi/render";
 import type { PresentationV3SceneObject, PresentationV3StageOptions } from "@doffi/render";
 import { PresentationV3TextInput } from "./text-input.js";
@@ -31,6 +31,8 @@ export class PresentationV3Editor {
   private queue: Promise<unknown> = Promise.resolve();
   private disposed = false;
   private presentationMode = false;
+  private pendingMode: "readonly" | "edit" | undefined;
+  private notesComposing = false;
   constructor(container: HTMLElement, readonly session: PresentationKernelSession, readonly options: PresentationV3EditorOptions = {}) {
     const mediaBudget = options.stage?.media?.maxBytes ?? options.stage?.mediaOptions?.maxBytes ?? 120_000_000;
     if (options.thumbnails !== false && mediaBudget + 24_000_000 >= 150_000_000) throw new DocumentError("InvalidOperation", "The combined media and thumbnail budget must stay below 150 MB.");
@@ -43,9 +45,9 @@ export class PresentationV3Editor {
     this.stage = new PresentationV3Stage(stageHost, session, { ...options.stage, onError: error => this.report(error) });
     this.thumbnails = options.thumbnails === false ? undefined : new PresentationThumbnailStrip(strip, session, { width: 160, maxEntries: 64, maxBytes: 24_000_000, onSelect: id => { void this.showSlide(id).catch(error => this.report(error)); }, imageSource: sha => [...this.stage.slide?.querySelectorAll<HTMLImageElement>("img[data-asset-sha256]") ?? []].find(image => image.dataset.assetSha256 === sha && image.complete && image.naturalWidth > 0), onError: error => this.report(error) });
     const notesLabel = document.createElement("label"); notesLabel.textContent = "演讲者备注"; notesLabel.style.cssText = "display:flex;flex-direction:column;padding:4px 8px;background:white"; this.notes = document.createElement("textarea"); this.notes.setAttribute("aria-label", "演讲者备注"); this.notes.style.cssText = "height:58px;resize:vertical;border:1px solid #cbd5e1;font:13px sans-serif"; notesLabel.append(this.notes); center.append(notesLabel);
-    let notesComposing = false;
-    this.listen(this.notes, "compositionstart", () => { notesComposing = true; }); this.listen(this.notes, "compositionend", () => { notesComposing = false; });
-    this.listen(this.notes, "change", () => { if (!notesComposing && this.mode === "edit" && this.stage.activeChunkId) { const chunkId = this.stage.activeChunkId, text = this.notes.value; this.run(() => session.setNotes(chunkId, text)); } });
+    this.listen(this.notes, "compositionstart", () => { this.notesComposing = true; });
+    this.listen(this.notes, "compositionend", () => { this.notesComposing = false; this.commitNotes(); this.finishPendingMode(); });
+    this.listen(this.notes, "change", () => this.commitNotes());
     this.collaboration = document.createElement("aside"); this.collaboration.setAttribute("aria-label", "协作建议与批注"); this.collaboration.style.cssText = "width:190px;flex:0 0 190px;overflow:auto;background:white;border-left:1px solid #ccd2dd;padding:8px"; body.append(this.collaboration);
     this.makeToolbar();
     const style = document.createElement("style"); style.textContent = "@keyframes presentation-v3-pulse{0%,100%{opacity:.45}50%{opacity:1}}.presentation-v3-presence{animation:presentation-v3-pulse 1.4s ease-in-out infinite}"; this.stage.root.append(style);
@@ -63,12 +65,27 @@ export class PresentationV3Editor {
   private listen(target: EventTarget, name: string, listener: EventListener): void { target.addEventListener(name, listener); this.offs.push(() => target.removeEventListener(name, listener)); }
   private report(error: unknown): void { this.options.onError?.(error); }
   private run(work: () => Promise<unknown>): void { this.queue = this.queue.then(() => { if (!this.disposed) return work(); return undefined; }).catch(error => this.report(error)); }
-  async idle(): Promise<void> { await this.queue; await this.input?.idle(); await this.session.idle(); await this.stage.settled(); }
+  async idle(): Promise<void> { for (;;) { const pending = this.queue, input = this.input; await pending; await input?.idle(); await this.session.idle(); await this.stage.settled(); if (pending === this.queue && input === this.input) return; } }
   get selectedNodeIds(): readonly string[] { return [...this.selected]; }
   get editingMode(): "readonly" | "edit" { return this.mode; }
   private objects(): readonly PresentationV3SceneObject[] { const result: PresentationV3SceneObject[] = []; const visit = (object: PresentationV3SceneObject): void => { result.push(object); object.children.forEach(visit); }; this.stage.scene?.objects.forEach(visit); return result; }
+  private geometry(object: PresentationV3SceneObject): PresentationGeometry { const node = this.stage.activeChunkId ? this.session.getSlide(this.stage.activeChunkId)?.nodes.get(object.node.nodeId) : undefined; return node ? readPresentationGeometry(node.attributes) ?? object.geometry : object.geometry; }
   private target(nodeId: string): PresentationNodeTarget { const chunkId = this.stage.activeChunkId; if (!chunkId) throw new DocumentError("InvalidOperation", "No slide is active."); return { chunkId, nodeId }; }
-  setMode(mode: "readonly" | "edit"): void { this.mode = mode; this.element.dataset.mode = mode; this.notes.readOnly = mode === "readonly"; for (const control of this.toolbar.querySelectorAll<HTMLButtonElement | HTMLInputElement>("button[data-edit-command],input,select")) control.disabled = mode === "readonly"; if (mode === "readonly") { this.input?.dispose(); this.input = undefined; this.stage.holdRendering(false); this.cancelDrag(); } this.decorate(); }
+  private commitNotes(): void {
+    if (this.notesComposing || this.mode === "readonly" || !this.stage.activeChunkId) return;
+    const chunkId = this.stage.activeChunkId, text = this.notes.value;
+    this.run(async () => { const view = this.session.getSlide(chunkId), stories = view?.records.stories as unknown as readonly { kind: string; rootNodeId: string; bodyNodeId?: string }[] | undefined, story = stories?.find(s => s.kind === "notes"), current = story ? view?.nodes.get(story.bodyNodeId ?? story.rootNodeId)?.text ?? "" : ""; if (current !== text) await this.session.setNotes(chunkId, text); });
+  }
+  private finishPendingMode(): void { if (this.pendingMode === undefined || this.input?.isComposing || this.notesComposing) return; const mode = this.pendingMode; this.pendingMode = undefined; this.run(async () => { await this.finishTextEdit(); this.setMode(mode); }); }
+  setMode(mode: "readonly" | "edit"): void {
+    if (mode === "readonly" && (this.input?.isComposing || this.notesComposing)) { this.pendingMode = mode; return; }
+    if (mode === "readonly" && this.input) { this.pendingMode = mode; this.finishPendingMode(); return; }
+    if (mode === "readonly") this.commitNotes();
+    this.pendingMode = undefined; this.mode = mode; this.element.dataset.mode = mode; this.notes.readOnly = mode === "readonly";
+    for (const control of this.toolbar.querySelectorAll<HTMLButtonElement | HTMLInputElement>("button[data-edit-command],input,select")) control.disabled = mode === "readonly";
+    if (mode === "readonly") { this.stage.holdRendering(false); this.cancelDrag(); }
+    this.decorate(); this.renderCollaboration();
+  }
   async showSlide(indexOrId: number | string): Promise<void> { if (this.input?.isComposing) throw new DocumentError("InvalidOperation", "Finish the active IME composition before switching slides."); await this.finishTextEdit(); this.cancelDrag(); this.selected.clear(); await this.stage.showSlide(indexOrId); }
   select(nodeIds: readonly string[]): void { const available = new Set((this.stage.activeChunkId ? this.session.getSlide(this.stage.activeChunkId)?.objects : [])?.map(object => object.nodeId) ?? []); this.selected.clear(); nodeIds.forEach(id => { if (available.has(id)) this.selected.add(id); }); this.options.onSelectionChange?.(this.selectedNodeIds); this.decorate(); const id = this.selectedNodeIds[0]; if (id) this.session.sendPresence({ chunkId: this.stage.activeChunkId!, anchor: { kind: "node-item", nodeId: id }, status: "idle" }); }
   private onSlide(view: SlideChunkView): void {
@@ -130,22 +147,27 @@ export class PresentationV3Editor {
     if (this.dragFrame) this.element.ownerDocument.defaultView!.cancelAnimationFrame(this.dragFrame); this.dragFrame = 0;
     if (drag.kind === "marquee") { this.select(this.objects().filter(o => !o.inherited && o.geometry.x >= Math.min(drag.startX, drag.x) && o.geometry.y >= Math.min(drag.startY, drag.y) && o.geometry.x + o.geometry.width <= Math.max(drag.startX, drag.x) && o.geometry.y + o.geometry.height <= Math.max(drag.startY, drag.y)).map(o => o.node.nodeId)); this.stage.holdRendering(false); return; }
     if (Math.abs(drag.x - drag.startX) + Math.abs(drag.y - drag.startY) < .1) { this.stage.holdRendering(false); return; }
-    this.run(async () => { try { for (const [id, original] of drag.original) { const g = this.changedGeometry(drag, original); await this.session.setObjectProperties(this.target(id), { x: g.x, y: g.y, width: g.width, height: g.height, rotation: g.rotation }); } } finally { this.stage.holdRendering(false); } });
+    const commands: PresentationAtomicEdit[] = [...drag.original].map(([id, original]) => { const g = this.changedGeometry(drag, original); return { kind: "setObjectProperties", target: this.target(id), properties: { x: g.x, y: g.y, width: g.width, height: g.height, rotation: g.rotation } }; });
+    this.run(async () => { try { await this.session.applyAtomicEdits(commands); } finally { this.stage.holdRendering(false); } });
   }
   private cancelDrag(): void { const drag = this.drag; this.drag = undefined; if (drag?.target.hasPointerCapture(drag.pointerId)) drag.target.releasePointerCapture(drag.pointerId); if (this.dragFrame) this.element.ownerDocument.defaultView!.cancelAnimationFrame(this.dragFrame); this.dragFrame = 0; if (drag && !this.disposed) { this.stage.holdRendering(false); void this.stage.refresh().catch(error => this.report(error)); } }
   async beginTextEdit(nodeId: string, cellNodeId?: string): Promise<void> {
     if (this.mode === "readonly") return; await this.finishTextEdit(); this.select([nodeId]); const object = this.stage.objectElement(nodeId); const element = cellNodeId ? [...object?.querySelectorAll<HTMLElement>("[data-presentation-table-cell]") ?? []].find(c => c.dataset.nodeId === cellNodeId) : object?.querySelector<HTMLElement>("[data-presentation-text-object]");
     if (!element) throw new DocumentError("InvalidOperation", "This object has no editable text surface."); this.stage.holdRendering(true);
-    this.input = new PresentationV3TextInput(element, this.session, this.target(cellNodeId ?? nodeId), { onCommit: () => this.thumbnails?.invalidate(this.stage.activeChunkId!), onError: error => this.report(error), onClose: () => { this.input = undefined; this.stage.holdRendering(false); } }); this.decorate();
+    this.input = new PresentationV3TextInput(element, this.session, this.target(cellNodeId ?? nodeId), { onCommit: () => this.thumbnails?.invalidate(this.stage.activeChunkId!), onError: error => this.report(error), onClose: () => { this.input = undefined; this.stage.holdRendering(false); }, onCompositionEnd: () => this.finishPendingMode() }); this.decorate();
   }
   async finishTextEdit(): Promise<void> { if (this.input?.isComposing) return; const input = this.input; if (!input) return; await input.finish(); this.input = undefined; this.stage.holdRendering(false); }
-  async formatSelection(format: PresentationTextFormat): Promise<void> { if (this.input) { await this.input.format(format); return; } for (const id of this.selected) { const node = this.stage.scene?.view.nodes.get(id); if (node?.text) await this.session.formatText(this.target(id), 0, node.text.length, format); } }
-  async moveSelection(dx: number, dy: number): Promise<void> { for (const object of this.objects().filter(o => this.selected.has(o.node.nodeId))) await this.session.moveObject(this.target(object.node.nodeId), object.geometry.x + dx, object.geometry.y + dy); }
-  async alignSelection(axis: "left" | "center" | "right" | "top" | "middle" | "bottom"): Promise<void> { const objects = this.objects().filter(o => this.selected.has(o.node.nodeId)); if (!objects.length) return; const horizontal = ["left", "center", "right"].includes(axis), from = Math.min(...objects.map(o => horizontal ? o.geometry.x : o.geometry.y)), to = Math.max(...objects.map(o => horizontal ? o.geometry.x + o.geometry.width : o.geometry.y + o.geometry.height)); for (const object of objects) { const g = object.geometry, size = horizontal ? g.width : g.height, value = axis === "left" || axis === "top" ? from : axis === "right" || axis === "bottom" ? to - size : (from + to - size) / 2; await this.session.moveObject(this.target(object.node.nodeId), horizontal ? value : g.x, horizontal ? g.y : value); } }
+  async formatSelection(format: PresentationTextFormat): Promise<void> { if (this.input) { await this.input.format(format); return; } const edits: PresentationAtomicEdit[] = []; for (const id of this.selected) { const node = this.stage.activeChunkId ? this.session.getSlide(this.stage.activeChunkId)?.nodes.get(id) : undefined; if (node?.text) edits.push({ kind: "formatText", target: this.target(id), from: 0, to: node.text.length, format }); } if (edits.length) await this.session.applyAtomicEdits(edits); }
+  async moveSelection(dx: number, dy: number): Promise<void> { await this.session.applyAtomicEdits(this.objects().filter(o => this.selected.has(o.node.nodeId)).map(object => ({ kind: "setObjectProperties", target: this.target(object.node.nodeId), properties: { x: this.geometry(object).x + dx, y: this.geometry(object).y + dy } }))); }
+  async alignSelection(axis: "left" | "center" | "right" | "top" | "middle" | "bottom"): Promise<void> { const objects = this.objects().filter(o => this.selected.has(o.node.nodeId)); if (!objects.length) return; const horizontal = ["left", "center", "right"].includes(axis), from = Math.min(...objects.map(o => horizontal ? this.geometry(o).x : this.geometry(o).y)), to = Math.max(...objects.map(o => horizontal ? this.geometry(o).x + this.geometry(o).width : this.geometry(o).y + this.geometry(o).height)); await this.session.applyAtomicEdits(objects.map(object => { const g = this.geometry(object), size = horizontal ? g.width : g.height, value = axis === "left" || axis === "top" ? from : axis === "right" || axis === "bottom" ? to - size : (from + to - size) / 2; return { kind: "setObjectProperties", target: this.target(object.node.nodeId), properties: { x: horizontal ? value : g.x, y: horizontal ? g.y : value } }; })); }
   async groupSelection(): Promise<void> { const id = await this.session.groupObjects(this.stage.activeChunkId!, this.selectedNodeIds); this.select([id]); }
-  async ungroupSelection(): Promise<void> { for (const id of [...this.selected]) await this.session.ungroupObject(this.target(id)); this.select([]); }
-  async reorderSelection(front: boolean): Promise<void> { for (const id of this.selected) await this.session.reorderObject(this.target(id), front ? undefined : this.stage.scene?.objects.find(o => !o.inherited && o.node.nodeId !== id)?.node.nodeId); }
-  async deleteSelection(): Promise<void> { for (const id of [...this.selected]) await this.session.deleteObject(this.target(id)); this.select([]); }
+  async ungroupSelection(): Promise<void> {
+    const view = this.stage.activeChunkId ? this.session.getSlide(this.stage.activeChunkId) : undefined, groups = new Set(this.selectedNodeIds.filter(id => view?.objects.find(object => object.nodeId === id)?.kind === "group"));
+    const outer = [...groups].filter(id => { let parent = view?.nodes.get(id)?.parentId; while (parent) { if (groups.has(parent)) return false; parent = view?.nodes.get(parent)?.parentId; } return true; });
+    await this.session.applyAtomicEdits(outer.map(id => ({ kind: "ungroupObject", target: this.target(id) }))); this.select([]);
+  }
+  async reorderSelection(front: boolean): Promise<void> { const objects = this.objects(), selected = objects.filter(object => this.selected.has(object.node.nodeId)); await this.session.applyAtomicEdits(selected.map(object => { const beforeNodeId = front ? undefined : objects.find(candidate => !candidate.inherited && !this.selected.has(candidate.node.nodeId) && candidate.node.parentId === object.node.parentId)?.node.nodeId; return { kind: "reorderObject", target: this.target(object.node.nodeId), ...(beforeNodeId === undefined ? {} : { beforeNodeId }) }; })); }
+  async deleteSelection(): Promise<void> { await this.session.applyAtomicEdits(this.selectedNodeIds.map(id => ({ kind: "deleteObject", target: this.target(id) }))); this.select([]); }
   async addSlide(): Promise<string> { const id = await this.session.addSlide(); await this.showSlide(id); return id; }
   async duplicateSlide(): Promise<string> { const id = await this.session.duplicateSlide(this.stage.activeChunkId!); await this.showSlide(id); return id; }
   async deleteSlide(): Promise<void> { const id = this.stage.activeChunkId!; await this.session.deleteSlide(id); await this.showSlide(0); }
