@@ -16,7 +16,7 @@ export async function lowerDirectory(directory, counts = { changed: 0, skipped: 
   for (const entry of await readdir(directory, { withFileTypes: true })) {
     const file = new URL(entry.name + (entry.isDirectory() ? "/" : ""), directory);
     if (entry.isDirectory()) { await lowerDirectory(file, counts); continue; }
-    if (!entry.name.endsWith(".js") || entry.name === "browser-script.js" || entry.name === "kernel-worker.js") continue;
+    if (!entry.name.endsWith(".js") || entry.name === "browser-script.js" || entry.name === "kernel-worker.js" || entry.name === "workbook-worker.js") continue;
     const mapFile = new URL(file.href + ".map");
     let previousMap;
     try { previousMap = JSON.parse(await readFile(mapFile, "utf8")); } catch { /* Generated IIFE files have no external map. */ }
@@ -48,4 +48,10 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     lib: { entry: fileURLToPath(new URL("packages/core/src/worker/kernel-worker-entry.ts", root)), formats: ["iife"], name: "DoffiKernelWorker", fileName: () => "kernel-worker.js" },
   } });
 
+  await build({ configFile: false, logLevel: "error", build: {
+    emptyOutDir: false, target: "es2019",
+    outDir: fileURLToPath(new URL("packages/core/dist/workbook-v3/", root)),
+    rolldownOptions: { output: { banner: "/*! @license\n" + notice + "\n*/", comments: { legal: true } } },
+    lib: { entry: fileURLToPath(new URL("packages/core/src/workbook-v3/worker-entry.ts", root)), formats: ["iife"], name: "DoffiWorkbookWorker", fileName: () => "workbook-worker.js" },
+  } });
 }

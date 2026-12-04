@@ -353,3 +353,9 @@ export type { KernelMessageEndpoint, KernelExecution, KernelAbortSignal, KernelT
 
 // Word v3 is additive; V1 DocumentSession and Office runtimes remain independent.
 export * from "./word-v3/index.js";
+
+// Additive columnar workbook and independent-slide v3 runtimes.
+export type { ChunkPackageStore } from "./chunk-package/store.js";
+export { BoundedSyncHistory, vectorSeq, opEnd } from "./chunk-package/sync-history.js";
+export * from "./workbook-v3/index.js";
+export * from "./presentation-v3/index.js";

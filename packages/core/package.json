@@ -35,7 +35,8 @@
     "./schemas/presentation-edit-proposal.json": "./dist/schemas/presentation-edit-proposal.json",
     "./schemas/workbook-interaction-request.json": "./dist/schemas/workbook-interaction-request.json",
     "./schemas/workbook-edit-proposal.json": "./dist/schemas/workbook-edit-proposal.json",
-    "./worker": "./dist/worker/kernel-worker.js"
+    "./worker": "./dist/worker/kernel-worker.js",
+    "./workbook-worker": "./dist/workbook-v3/workbook-worker.js"
   },
   "sideEffects": false,
   "scripts": {

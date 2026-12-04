@@ -60,3 +60,5 @@ export { serveWorkbookSession } from "./workbook/session-server.js";
 export { connectWorkbookSession } from "./workbook/session-client.js";
 export type { WorkbookSessionIdentity, WorkbookSessionState, WorkbookSessionInput, WorkbookSessionMapping, WorkbookSessionReceipt, WorkbookSessionCandidate, WorkbookSessionCommand, WorkbookSessionProgress,
   WorkbookSessionExecution, WorkbookSessionPreparationExecution, WorkbookSessionViewOptions, WorkbookSessionFindOptions, WorkbookSessionTransportOptions, WorkbookSessionConnection, WorkbookSessionServer } from "./workbook/session-transport.js";
+
+export * from "./word-v3/index.js";

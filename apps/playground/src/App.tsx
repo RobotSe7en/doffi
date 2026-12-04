@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   createWordDocument,
   createPresentation,
@@ -113,7 +113,15 @@ function exportFilename(sourceName: string | undefined, ext: string, fallback: s
   return (base || fallback) + "." + ext;
 }
 
+const WordV3Playground = lazy(() => import("./WordV3Playground.js").then(module => ({ default: module.WordV3Playground })));
+
 export function App() {
+  return new URLSearchParams(window.location.search).get("word-v3") === "1"
+    ? <Suspense fallback={<p role="status">正在打开 Word v3…</p>}><WordV3Playground /></Suspense>
+    : <DefaultWorkspace />;
+}
+
+function DefaultWorkspace() {
   const [home, setHome] = useState(true);
   const [libraryVisible, setLibraryVisible] = useState(() => {
     try {
@@ -1838,6 +1846,7 @@ export function App() {
         (!commentsVisible ? " hide-comments" : "")
       }
     >
+      {home && <a href="?word-v3=1" style={{ position: "absolute", top: 20, right: 24, zIndex: 4 }}>试用 Word v3</a>}
       {home && (
         <WelcomeScreen
           loading={loading}
