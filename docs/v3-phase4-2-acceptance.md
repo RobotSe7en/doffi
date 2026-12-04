@@ -49,3 +49,9 @@ V1 代码仍保留，本线不执行 Wave C 物理切净。
 ## 背景与原生文本适配补强（待最终浏览器重验）
 
 修正导入源将背景图放在 slide/layout/master 的直接 `img[data-office-background-image="true"]` 子节点、而非根属性路径的映射。背景按 slide→layout→master 解析已授权 CAS。文字适配补齐 `autoFit=normal/shape`、`fontScale`、`lineSpacingReduction` 及占位符继承；只更改当前视图字体和几何，不回写源 CRDT。新增纯函数与场景回归已执行，新增真实浏览器背景／缩放／行距／自动适配回归已编写，等待 Lead 独占时段执行。旧 source76932ef9 压力指标不能作为补强后的最终验收。
+
+## 原子交互、IME 交接与分类型缩略图补强（待最终浏览器重验）
+
+多对象移动、对齐、层级、删除、解组和多目标格式统一走共享 `applyAtomicEdits()`，一次 Kernel 提交与一次 Undo；并发插入将原文本打散时，文本替换删除片段和新插入也在同一原子批次中提交，并按永久身份保留不属于用户选区的并发字符。查看模式切换在正文或备注 IME 组合中延后，组合提交后才关闭编辑缓冲，避免丢字。文本框快捷键 Undo／Redo 直接走 Session。
+
+缩略图按 column／line／pie 保留真实图表种类；数值范围、分类位置与线段裁剪复用第一方图表算法，纯算法三项回归通过。新增 `presentation-v3-interaction-closure-browser.test.ts` 覆盖全部八向手柄、旋转、框选多选、键盘移动／多选原子 Undo、工具栏对齐层级、多选删除、正文与备注 IME 切换、并发文本片段原子替换、拒绝 hunk／整分支、实际全屏放映导航。测试已编写，需 Lead 授予浏览器独占后执行，不能依据旧样本宣称这些新增硬断言已过。
