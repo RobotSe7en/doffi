@@ -11,7 +11,7 @@
 - 聚焦、IME、表格拖拽分别持有独立 pin 租约。IME 和拖拽期间延后模型投影更新；滚动与后台测量仍保留活跃段落。结束／失焦／取消／销毁释放相应租约。
 - `beforeinput`、原生回退 `input`、`composition*` 和键盘命令共用 WordKernelSession。逻辑光标保留永久 ItemID；Undo 删除原节点后按 ItemID 迁移。模型提交和光标恢复期间抑制陈旧原生 `selectionchange` 回写。
 - 局部刷新直接复用测量池已裁切的 `WordDomData`，大表使用原有 `projectWordTablePageSlice`。keyed morph 在当前挂载页内更新，保留活跃段落及祖先链；不为刷新释放 focus pin。新媒体按需读取 CAS，并释放编辑器创建的 URL 和缓存 pin。
-- 逻辑全选只加载首尾语义端点；文本提取和复制按需读取受影响块，绝不挂载冷页。跨块替换／删除通过 `replaceTextRanges(..., { joinParagraphs: true })` 进入一次事务和一次 Undo。高亮仅绘制挂载片段。
+- 逻辑全选只加载首尾语义端点；文本提取和复制按需读取受影响块，绝不挂载冷页。跨块替换／删除通过 `replaceTextRanges(..., { joinParagraphs: true })` 进入一次事务和一次 Undo。高亮只把视口内已挂载片段的相交矩形绘制到单个 Canvas 2D，不创建逐片段 DOM。
 - 跨段格式统一调用 `formatTextRanges`，整次格式命令仅产生一次 Undo。命令控制器覆盖字符／四字体角色、段落／标题／编号、表格结构与尺寸、CAS 插图、分页符／域、修订审阅和永久批注。表格列与行提供实际指针命中 handle。
 - 建议覆层提供逐 hunk 和整 branch 的采纳／拒绝；直写模式提供按 run 撤回，并保留后续人类编辑。Presence 节流发送永久坐标，远端标签只出现在已挂载页。SDK 不持有网络连接服务、身份或 Agent Runtime。
 
@@ -62,3 +62,11 @@ node scripts/phase2-3-word-editor-benchmark.mjs
 脚本独立依次新建 Chromium，合成 2,000 页与指定真实 DOCX 都通过才退出 0。JSON 保留时间、Node／CPU／Chromium 版本、全部原始指标与失败项；导入和授权宿主字节准备在交互计时之外，Kernel 使用显式 inline fallback，不将此结果标为 Worker 性能。真实文件名不作为原生 Word 页数证据。
 
 当前最终两来源结果：**待主代理在合并源串行执行并补充**。现有 Sub-Phase 2.2 未声明的高级排版范围继续保留，本文不扩大为原生 Word 像素一致性、操作系统 IME 或 Chrome 109／Firefox 115 实机验证。
+
+## 视口选区 Canvas 补丁
+
+为避免密集正文全选时产生数千个矩形 DOM 节点，选区层改为同一 ShadowRoot 中的单个视口 Canvas 2D。其 CSS 尺寸仅为可见滚动容器的 `clientWidth/clientHeight`；设备比例最多 2，位图每边最多 4,096 像素，不随全文高度增长。滚动、宿主尺寸变化和窗口 resize 都更新位置与绘制；销毁时断开监听、ResizeObserver 并将位图宽高置零。
+
+本补丁的 Chromium 开发回归为 3 项全部通过，耗时分别为 3.187 s、0.820 s 和 0.908 s。新增密集来源包含 1,200 个独立文字片段，断言全选前后完整渲染子树元素数相同，只有一个高亮 Canvas 且没有子节点；读取真实 Canvas 像素 alpha 验证可见选区确实绘出。滚动及宿主 resize 后仍有可见选区，模拟 `devicePixelRatio=8` 时位图仍受上界限制，清除选区后像素透明，销毁后位图宽高为零。
+
+2,000 页功能样本同时保留全部既有硬断言：模式切换最大 0.1 ms、打字局部刷新最大 9.9 ms、建议审阅最大 12.6 ms、热路径 SHA 为 0、完整渲染子树峰值 389。脚本 JSON 新增 `selectionCanvasConstant` 与 `selectionBitmapBounded` 硬断言。本补丁未重跑真实 stress 完整基准，最终合并源的双来源数据仍由主代理串行补充。

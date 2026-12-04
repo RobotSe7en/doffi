@@ -27,7 +27,8 @@ export class WordV3Editor {
   readonly input: WordV3Input;
   readonly session: WordKernelSession;
   private currentMode: WordV3EditorMode;
-  private readonly selectionLayer: HTMLElement;
+  private readonly selectionLayer: HTMLCanvasElement;
+  private readonly selectionResize: ResizeObserver | undefined;
   private readonly resizeLayer: HTMLElement;
   private readonly observer: MutationObserver;
   private readonly unsubs: (() => void)[] = [];
@@ -44,8 +45,8 @@ export class WordV3Editor {
     this.session = options.session; this.currentMode = options.mode ?? "readonly";
     this.canvas = mountVirtualizedWordCanvas(host, this.session, options.canvas);
     this.selection = new WordV3Selection(this.session); this.pins = new WordV3Pins(this.canvas);
-    this.selectionLayer = host.ownerDocument.createElement("div"); this.selectionLayer.dataset.wordV3Selection = "";
-    this.selectionLayer.contentEditable = "false"; this.selectionLayer.style.cssText = "position:absolute;inset:0;pointer-events:none;z-index:4"; this.canvas.stage.append(this.selectionLayer);
+    this.selectionLayer = host.ownerDocument.createElement("canvas"); this.selectionLayer.dataset.wordV3Selection = "";
+    this.selectionLayer.contentEditable = "false"; this.selectionLayer.style.cssText = "position:absolute;left:0;top:0;pointer-events:none;z-index:4"; this.selectionLayer.setAttribute("aria-hidden", "true"); this.canvas.element.shadowRoot!.append(this.selectionLayer);
     this.resizeLayer = host.ownerDocument.createElement("div"); this.resizeLayer.dataset.wordV3Resize = "";
     this.resizeLayer.contentEditable = "false"; this.resizeLayer.style.cssText = "position:absolute;inset:0;pointer-events:none;z-index:6"; this.canvas.stage.append(this.resizeLayer);
     this.commands = new WordV3Commands(this.session, this.selection, work => { if (this.input?.composing) return Promise.reject(new Error("Finish IME composition before invoking an editing command.")); return this.run(work); });
@@ -58,6 +59,10 @@ export class WordV3Editor {
       if (records.some(record => { const target = record.target.nodeType === 1 ? record.target as Element : record.target.parentElement; return !target?.closest("[data-word-v3-selection],[data-word-v3-collaboration],[data-word-v3-resize]"); })) this.schedule();
     });
     this.observer.observe(this.canvas.stage, { childList: true, subtree: true });
+    const repaint = (): void => this.schedule(), view = host.ownerDocument.defaultView!;
+    this.canvas.element.addEventListener("scroll", repaint, { passive: true }); view.addEventListener("resize", repaint);
+    this.unsubs.push(() => { this.canvas.element.removeEventListener("scroll", repaint); view.removeEventListener("resize", repaint); });
+    this.selectionResize = view.ResizeObserver ? new view.ResizeObserver(repaint) : undefined; this.selectionResize?.observe(this.canvas.element);
     this.canvas.stage.setAttribute("role", "textbox"); this.canvas.stage.setAttribute("aria-multiline", "true"); this.setMode(this.currentMode);
     this.ready = this.canvas.ready.then(() => { this.decorate(); this.paint(); });
   }
@@ -92,7 +97,7 @@ export class WordV3Editor {
       if (node?.text === "") { const span = element.ownerDocument.createElement("span"); span.dataset.wordSourceNode = node.nodeId; span.dataset.wordFrom = "0"; span.dataset.wordTo = "0"; span.append(element.ownerDocument.createTextNode("")); element.append(span); }
     }
   }
-  private paint(): void { if (this.disposed) return; this.releaseUnusedMedia(); paintWordV3Selection(this.canvas.stage, this.selection, this.selectionLayer); this.collaboration.render(); this.paintTableHandles(); }
+  private paint(): void { if (this.disposed) return; this.releaseUnusedMedia(); paintWordV3Selection(this.canvas.stage, this.selection, this.selectionLayer, this.canvas.element); this.collaboration.render(); this.paintTableHandles(); }
   private paintTableHandles(): void {
     this.resizeLayer.replaceChildren(); if (!this.editable) return;
     const bounds = this.canvas.stage.getBoundingClientRect();
@@ -177,8 +182,8 @@ export class WordV3Editor {
   async dispose(): Promise<void> {
     if (this.disposed) return; this.disposed = true;
     if (this.scheduled !== undefined) this.canvas.element.ownerDocument.defaultView!.cancelAnimationFrame(this.scheduled);
-    this.observer.disconnect(); this.unsubs.splice(0).forEach(unsubscribe => unsubscribe()); this.input.dispose(); this.tableResize.dispose(); this.collaboration.dispose(); this.pins.dispose(); this.selection.clear();
-    this.selectionLayer.replaceChildren(); this.selectionLayer.remove(); this.resizeLayer.replaceChildren(); this.resizeLayer.remove(); this.dirty.clear(); for (const asset of this.media.values()) { if (asset.owned) URL.revokeObjectURL(asset.url); asset.release(); } this.media.clear(); for (const release of this.pendingMediaReleases.values()) release(); this.pendingMediaReleases.clear(); this.canvas.dispose();
+    this.observer.disconnect(); this.selectionResize?.disconnect(); this.unsubs.splice(0).forEach(unsubscribe => unsubscribe()); this.input.dispose(); this.tableResize.dispose(); this.collaboration.dispose(); this.pins.dispose(); this.selection.clear();
+    this.selectionLayer.width = 0; this.selectionLayer.height = 0; this.selectionLayer.remove(); this.resizeLayer.replaceChildren(); this.resizeLayer.remove(); this.dirty.clear(); for (const asset of this.media.values()) { if (asset.owned) URL.revokeObjectURL(asset.url); asset.release(); } this.media.clear(); for (const release of this.pendingMediaReleases.values()) release(); this.pendingMediaReleases.clear(); this.canvas.dispose();
     await this.operationQueue; await this.refreshQueue;
     if (this.options.disposeSession) await this.session.dispose();
   }
