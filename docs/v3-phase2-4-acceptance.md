@@ -32,6 +32,24 @@
 
 自动化 composition 事件仍只是 Chromium 的真实 contenteditable 缓冲回归，不是 OS IME 实机。上述失败将在总验收原始证据中保留，修复后应重跑相同文件，不放松断言。
 
+## 主代理续修定位
+
+复现命令（真实 Chromium，单 Worker）：
+
+```sh
+pnpm run test:built packages/render/tests/word-v3-complete-layout.test.ts --maxWorkers=1
+```
+
+独立 worktree 原始资料保留于 `/private/tmp/doffi-wave-b-word/.cache/word-complete-browser2.json`（完整 JSON）、`word-complete-browser2.log`（真实断言失败）和 `word-complete-office.log`（Office 往返通过）。这些是本地缓存，最终证据由主代理复制到受控证据目录，Track 1 没有越界写 evidence。
+
+- 同一 `completeDocxV3Fixture({headings:15,revisions:12,tableRows:100})` 原生包按 `blocksPerChunk:4,tableRowsPerChunk:32` 导入；测试先测完 live，再独立 `renderWordV3Print()`。两者 8 页、九块高度逐一精确一致：`s0.c0=1146.5333333333333`、`c1=251.3534890385442`、`c2=251.35348903854418`、`c3=251.35348903854413`、`c4=234.10373979080111`、`c5=158.36912642689958`、`c6=182.35449204757128`、`c7=136.76586903567866`、`c8=6034.67204216817`（CSS px）。
+- 首正文块四个源块为 TOC 段、脚注／尾注引用段、两段完全相同的 `中文（标点），句号。ABCéمرحبا𠀀`。后两段源属性保留 `--word-contextual-spacing:1`、`--word-kinsoku:1`、`--word-overflow-punctuation:1`、`--word-paragraph-snap-to-grid:1`、`--word-top-line-punctuation:1`、上下各12pt。源节点在该 fixture 中为 `n47/n53`，打印全文却没有两段；由此对应的四字体 hAnsi/cs 和网格断言也失败。建议检查 `measure-pool.ts` 的 `step()` 从包含 note 的非 ordinary 单元进入后续 ordinary batch 时 `progress.advance/inset/basePage/consumed` 与 `fragmentData()` 的页区间，不可删测试段落或放宽检查。
+- 全局 notes 定义与两个引用均已保留。首块 `records` 含 `{nodeId:"n41",noteId:"endnote-1"}` 与 `{nodeId:"n44",noteId:"footnote-1"}`；全局 story 包含正常 `footnote-1/endnote-1` 及各自 separator/continuationSeparator。打印能看到 `脚注内容𠀀`，没有 `尾注内容`。`composeWordNotes.attachSections()` 追加 `.sdk-word-endnotes` 到 flow，而 `measure-pool` 只对源 batch 调 `paginator.layout()` 并在片段遍历时排除非 `batchIds` flow 子元素。需把派生 endnote 流纳入测量／分页／片段，且 docEnd 应归全文最后节，sectEnd 应归对应节；不能只把尾注放到引用段之后当作完成。
+- native `tblHeader` 别名修复后六个含表格页均检测到 2 个 header 相关节点。剩余三处首差异都是表格 wrapper 高度，不是块索引高度：完整 JSON 的 `differences` 精确记录 pageIndex=2/3/4，preview/print数组最后四项为页面内 x/y/width/height。请继续比较这些页中真实单元格文字的可见裁剪几何，而非只比较 wrapper；建议核查 `page-dom.ts/tablePageSlice()` 的 `tableOffsetPx/tableEndPx`、`totalHeight`（逻辑 page-pitch advance 是否被当成物理 table 高度）及 live 更新时旧 placeholder 后缀。
+- 不可见 `del` 文字的浏览器 rect 为0×0；其左上角全局0相对不同纸张产生不同数值。测试已将这类零面积坐标规范为0，仍保留文本/UTF-16范围，并继续精确比较有面积的几何；没有放松可见文字检查。
+
+复杂原生 TOC 候选扩展需要：与 Core 原子刷新对齐，用 field begin/end marker + `resultNodeIds` 定位跨段缓存范围；在只读候选 `WordChunkView` 中替换相同结果源子树／移除旧结果段，同时保留 field wrapper、原指令与不相关 inline origins/embeds。当前 `projectWordV3TocCandidate()` 只递归 `run.embed.source` 与 `node.properties.opaque`，不会修改 `run.path`/复杂字段起止跨段结果。Core 若将复杂结果统一投影为单个可替换 field-result embed，则应由纯 factory 共享同一 `createWordTocResult()`，候选与真实提交的树必须逐项一致。候选页码包含位数影响，最多6轮离屏收敛后才允许一次真实提交；不收敛应明确失败且正文零变更。
+
 ## 专项压力脚本
 
 `node scripts/phase2-4-word-acceptance.mjs` 默认仅 stdout 与 `.cache/v3-phase2-4/metrics.json`；只有 `DOFFI_UPDATE_ACCEPTANCE=1` 才更新本文末尾的独占测量段。脚本依次测 1,760 页／662 标题／220 修订／跨页表格合成来源与已授权真实 DOCX，明确断言冷开 <1,500ms、TOC <1,000ms、修订 <300ms、旧 2.3 模式／输入 <50ms、DOM <8,000 与热路径 SHA=0；原 2.3 真实鼠标拖拽、IME、协作与 dispose 断言一并复用。脚本未在独立线跑完整压力负载；最终指标由主代理合入后独占执行，不虚填测量值。
