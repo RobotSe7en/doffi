@@ -21,6 +21,24 @@ describe("Node v3 complete current-source render assembly", () => {
         const model = openDocument(await assembleWorkbookForRender(store), { kind: "workbook" }), printed = model.snapshot().metadata.workbook.sheets[0]!;
         expect(printed.rowDimensions.find(run => run.from === 0)).toMatchObject({ heightPt: 31.5, autoHeight: false, cssClass: "xlsx-cell-0" }); expect(printed.rowDimensions.find(run => run.from === 1)).toMatchObject({ to: 2, heightPt: 15, cssClass: "xlsx-cell-0" }); expect(printed.columnDimensions.find(run => run.from === 0)).toMatchObject({ width: Math.round(96 / 7 * 256) / 256, cssClass: "xlsx-cell-0" });
     });
+    it("keeps the unhidden measurement width when a current axis override hides a column", async () => {
+        const store = await nativeStore("xlsx", "xlsx/01-values-text.xlsx"), styles = await store.readStyles(), shared = readWorkbookV3Styles(styles.tokens), sheet = shared.sheets[0]!, metadata = { ...(sheet.metadata as Record<string, unknown>), columnDimensions: [{ unit: "characters", from: 0, to: 0, width: 12, cssClass: "xlsx-cell-0" }] };
+        await store.writeStyles({ ...styles.tokens, workbook: { format: "doffi-workbook-chunks", version: 1, data: { ...shared, sheets: [{ ...sheet, metadata }, ...shared.sheets.slice(1)], axisSizes: [{ sheetId: sheet.sheetId, axis: "column", index: 0, pixels: 0, opId: { actor: "size", seq: 1 }, clock: 1 }] } as never } }, styles.themeCss);
+        const printed = openDocument(await assembleWorkbookForRender(store), { kind: "workbook" }).snapshot().metadata.workbook.sheets[0]!;
+        expect(printed.columnDimensions.find(run => run.from === 0)).toMatchObject({ width: 12, hidden: true, cssClass: "xlsx-cell-0" });
+    });
+    it("preserves native automatic dimensions after LWW axis reset tombstones", async () => {
+        const store = await nativeStore("xlsx", "xlsx/01-values-text.xlsx"), styles = await store.readStyles(), shared = readWorkbookV3Styles(styles.tokens), sheet = shared.sheets[0]!, metadata = { ...(sheet.metadata as Record<string, unknown>), rowDimensions: [{ from: 0, to: 0, autoHeight: true, cssClass: "xlsx-cell-0" }], columnDimensions: [{ unit: "characters", from: 0, to: 0, width: 12, cssClass: "xlsx-cell-0" }] };
+        await store.writeStyles({ ...styles.tokens, workbook: { format: "doffi-workbook-chunks", version: 1, data: { ...shared, sheets: [{ ...sheet, metadata }, ...shared.sheets.slice(1)] } as never } }, styles.themeCss);
+        const session = createWorkbookKernelSession({ actorId: "axis-human", store, clientOptions: { inlineFallback: true } }); await session.open();
+        try { await session.setAxisSize(sheet.sheetId, "row", 0, 42); await session.setAxisSize(sheet.sheetId, "column", 0, 96); await session.undo(); await session.undo(); await session.flush(); } finally { await session.dispose(); }
+        expect((readWorkbookV3Styles((await store.readStyles()).tokens) as unknown as { axisSizes: readonly { pixels: number | null }[] }).axisSizes.map(size => size.pixels)).toEqual([null, null]);
+        const printed = openDocument(await assembleWorkbookForRender(store), { kind: "workbook" }).snapshot().metadata.workbook.sheets[0]!;
+        expect(printed.rowDimensions.find(run => run.from === 0)).toMatchObject({ autoHeight: true, cssClass: "xlsx-cell-0" });
+        expect(printed.rowDimensions.find(run => run.from === 0)?.heightPt).toBeUndefined();
+        expect(printed.columnDimensions.find(run => run.from === 0)).toMatchObject({ width: 12, cssClass: "xlsx-cell-0" });
+        expect(printed.columnDimensions.find(run => run.from === 0)?.hidden).not.toBe(true);
+    });
     it("uses untouched rich cell runs and drops native runs after a current value replacement", async () => {
         const store = await nativeStore("xlsx", "xlsx/01-values-text.xlsx"), manifest = decodeChunkManifest(await store.readManifest()), first = Object.keys(manifest.chunkIndex)[0]!, slice = await readSemanticChunk(store, { chunkIds: [first] }), cell = slice.cells!.find(cell => typeof cell.cell.value === "string" && cell.cell.value.length > 1)!, styles = await store.readStyles(), shared = readWorkbookV3Styles(styles.tokens), text = String(cell.cell.value);
         await store.writeStyles({ ...styles.tokens, workbook: { format: "doffi-workbook-chunks", version: 1, data: { ...shared, richTextCells: [{ sheetId: cell.sheetId, row: cell.row, column: cell.column, text, runs: [{ text, cssClass: "node-rich-run" }] }] } as never } }, styles.themeCss + "\n.node-rich-run{font-weight:bold}");

@@ -11,13 +11,30 @@ function cancelled(options: AssemblyOptions): void {
     if (options.signal?.aborted)
         throw new DocumentError("OperationCancelled", "Document source assembly was cancelled.");
 }
-function total(files: DocumentPackage, maximum: number): void {
+function total(files: DocumentPackage, maximum: number): number {
     let used = 0;
     for (const [path, data] of files) {
         used += bytes(path).length + data.length;
         if (used > maximum)
             throw new DocumentError("ResourceLimitExceeded", "Full render source exceeds its byte budget.");
     }
+    return used;
+}
+function budgetedAssetReader(store: ChunkPackageStore, options: AssemblyOptions, files: DocumentPackage) {
+    const maximum = options.maxBytes ?? 64 * 1024 * 1024;
+    let reserved = total(files, maximum);
+    return async (path: string, ref: { readonly sha256: string; readonly byteLength: number }): Promise<Uint8Array> => {
+        cancelled(options);
+        if (!Number.isSafeInteger(ref.byteLength) || ref.byteLength < 0)
+            throw new DocumentError("InvalidDocument", "A render asset has an invalid byte length.");
+        reserved += bytes(path).length + ref.byteLength;
+        if (reserved > maximum)
+            throw new DocumentError("ResourceLimitExceeded", "Render media exceeds the remaining full-source budget.");
+        const data = await store.readRange(ref.sha256, 0, ref.byteLength);
+        if (data.byteLength !== ref.byteLength)
+            throw new DocumentError("AssetUnavailable", "The host returned a different render media length.");
+        return data;
+    };
 }
 export async function assemblePresentationForRender(store: ChunkPackageStore, options: AssemblyOptions = {}): Promise<DocumentPackage> {
     const session = createPresentationKernelSession({ actorId: "node-print", store: new DetachedChunkStore(store), allowDirectCommit: true, clientOptions: { inlineFallback: true } });
@@ -26,6 +43,7 @@ export async function assemblePresentationForRender(store: ChunkPackageStore, op
         cancelled(options);
         const views = await session.ensureChunksLoaded(session.getSlides().map(slide => slide.chunkId)), styles = session.getStyles(), assets = new Map<string, Uint8Array>();
         const files = new Map(assemblePresentationPackage((await import("@doffi/core")).decodeChunkManifest(await store.readManifest()).documentId, styles, views));
+        const readAsset = budgetedAssetReader(store, options, files);
         const declared = JSON.parse(new TextDecoder().decode(files.get("manifest.json")!)) as {
             assets: AssetDescriptor[];
         };
@@ -34,7 +52,7 @@ export async function assemblePresentationForRender(store: ChunkPackageStore, op
             const ref = styles.presentation.assets[asset.path];
             if (!ref)
                 throw new DocumentError("AssetUnavailable", "A render asset is missing its CAS reference.");
-            assets.set(asset.path, await store.readRange(ref.sha256, 0, ref.byteLength));
+            assets.set(asset.path, await readAsset(asset.path, ref));
         }
         for (const [path, data] of assets)
             files.set(path, data);
@@ -82,22 +100,22 @@ export async function assembleWorkbookForRender(store: ChunkPackageStore, option
         const extra = { ...native };
         delete extra.annotations;
         const sheets = shared.sheets.map(sheet => ({ sheetId: sheet.sheetId, name: sheet.name, visibility: "visible", defaultRowHeightPt: (sheet.defaultRowHeight ?? 20) * .75, defaultColumnWidth: 8.43, defaultCssClass: "cell-default", rowDimensions: [], columnDimensions: [], merges: [], frozen: { rows: 0, columns: 0 }, showGridLines: true, rightToLeft: false, ...(sheet.metadata ?? {}) as Partial<WorkbookSheet> })) as WorkbookSheet[];
-        const sizes = (shared as WorkbookV3SharedData & {
+        const sizes = (shared as unknown as {
             axisSizes?: readonly {
                 sheetId: string;
                 axis: "row" | "column";
                 index: number;
-                pixels: number;
+                pixels: number | null;
             }[];
         }).axisSizes ?? [];
         for (const size of sizes) {
             const sheet = sheets.find(sheet => sheet.sheetId === size.sheetId);
-            if (!sheet)
+            if (!sheet || size.pixels === null)
                 continue;
             if (size.axis === "row")
                 sheet.rowDimensions = replaceDimension(sheet.rowDimensions, { from: size.index, to: size.index, heightPt: size.pixels * .75, autoHeight: false, hidden: size.pixels === 0 });
             else
-                sheet.columnDimensions = replaceDimension(sheet.columnDimensions, { unit: "characters", from: size.index, to: size.index, width: Math.round(size.pixels / 7 * 256) / 256, hidden: size.pixels === 0 });
+                sheet.columnDimensions = replaceDimension(sheet.columnDimensions, { unit: "characters", from: size.index, to: size.index, width: Math.round((size.pixels === 0 ? session.store.measurementColumnWidths.get(size.sheetId)!.get(size.index) : size.pixels) / 7 * 256) / 256, hidden: size.pixels === 0 });
         }
         const metadata: WorkbookDocumentMetadata = { ...(shared.locale ? { locale: shared.locale } : {}), workbook: { ...extra, ...typeof extra.themeCssClass === "string" ? { themeCssClass: extra.themeCssClass } : /\.xlsx-theme\s*\{/.test(session.getStyles().themeCss) ? { themeCssClass: "xlsx-theme" } : {}, dateSystem: shared.dateSystem, calculationMode: extra.calculationMode === "manual" ? "manual" : "auto", activeSheetId: typeof extra.activeSheetId === "string" && sheets.some(sheet => sheet.sheetId === extra.activeSheetId) ? extra.activeSheetId : sheets[0]?.sheetId ?? "sheet-1", numberFormats: (shared.numberFormats ?? [{ formatId: "general", code: "General" }]) as unknown as WorkbookDocumentMetadata["workbook"]["numberFormats"], sheets, ...shared.definedNames ? { names: shared.definedNames as unknown as NonNullable<WorkbookDocumentMetadata["workbook"]["names"]> } : {} } };
         const richText = (shared as WorkbookV3SharedData & {
@@ -132,9 +150,10 @@ export async function assembleWorkbookForRender(store: ChunkPackageStore, option
                 target.autoFilter = state.state.autoFilter;
         }
         const assets: AssetDescriptor[] = [];
+        const readAsset = budgetedAssetReader(store, options, files);
         for (const [path, ref] of Object.entries(shared.assets ?? {})) {
             cancelled(options);
-            files.set(path, await store.readRange(ref.sha256, 0, ref.byteLength));
+            files.set(path, await readAsset(path, ref));
             assets.push({ path, sha256: ref.sha256, mimeType: ref.mimeType });
         }
         for (const sheet of shared.sheets)
