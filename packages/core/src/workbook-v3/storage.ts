@@ -1,6 +1,6 @@
 import { decodeText } from "../document/package.js";
 import { assetDigest, validateAssetFormat } from "../document/assets.js";
-import { decodeChunkManifest, encodeChunkManifest, decodeOpLogFrame, encodeOpLogFrame, encodeStyleTokens, encodeThemeCss, encodeSuggestionOverlay, decodeSuggestionOverlay } from "../chunk-package/codec.js";
+import { decodeChunkManifest, encodeChunkManifest, decodeOpLogFrame, encodeStyleTokens, encodeThemeCss, encodeSuggestionOverlay, decodeSuggestionOverlay } from "../chunk-package/codec.js";
 import { decodeWorkbookTile } from "./codec.js";
 import type { WorkbookV3PackageStore } from "./types.js";
 import type { ChunkManifest, ChunkStyleTokens } from "../chunk-package/schema.js";
@@ -8,6 +8,8 @@ import type { ChunkManifest, ChunkStyleTokens } from "../chunk-package/schema.js
 export class InMemoryWorkbookChunkStore implements WorkbookV3PackageStore {
     readonly managesAssetIndex = true;
     private manifest: ChunkManifest;
+    private manifestDirty = true;
+    private manifestBytes!: Uint8Array;
     private readonly chunks = new Map<string, {
         snapshot: Uint8Array;
         deltas: Uint8Array[];
@@ -17,11 +19,12 @@ export class InMemoryWorkbookChunkStore implements WorkbookV3PackageStore {
     private tokens = encodeStyleTokens({ colors: {}, fonts: {}, styles: {}, numbering: {} });
     private themeCss = "";
     constructor(manifest: ChunkManifest = { formatVersion: 2, documentId: "workbook-v3", kind: "workbook", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} }) { this.manifest = decodeChunkManifest(encodeChunkManifest(manifest)); }
-    async readManifest(): Promise<Uint8Array> { return encodeChunkManifest(this.manifest); }
+    async readManifest(): Promise<Uint8Array> { if (this.manifestDirty) { this.manifestBytes = encodeChunkManifest(this.manifest); this.manifestDirty = false; } return this.manifestBytes.slice(); }
     async writeManifest(bytes: Uint8Array): Promise<void> {
         const next = decodeChunkManifest(bytes);
         if (next.kind !== "workbook" || next.documentId !== this.manifest.documentId)
             throw new Error("Workbook identity mismatch.");
+        this.manifestDirty = true;
         this.manifest = { ...next, chunkIndex: Object.fromEntries(Object.entries(next.chunkIndex).map(([id, entry]) => [id, { ...entry, ...this.manifest.chunkIndex[id] }])), assetIndex: { ...this.manifest.assetIndex, ...next.assetIndex } };
     }
     async readStyles() { return { tokens: JSON.parse(decodeText(this.tokens)) as ChunkStyleTokens, themeCss: this.themeCss }; }
@@ -29,7 +32,7 @@ export class InMemoryWorkbookChunkStore implements WorkbookV3PackageStore {
     async readChunk(id: string): Promise<{
         snapshot?: Uint8Array;
         opLog?: Uint8Array;
-    }> { this.indexed(id); const value = this.chunks.get(id); return value ? { snapshot: value.snapshot.slice(), ...(value.deltas.length ? { opLog: encodeOpLogFrame(value.deltas.flatMap(bytes => decodeOpLogFrame(bytes))) } : {}) } : {}; }
+    }> { this.indexed(id); const value = this.chunks.get(id); return value ? { snapshot: value.snapshot.slice(), ...(value.deltas.length ? { opLog: concatenateDeltas(value.deltas) } : {}) } : {}; }
     async writeChunkDelta(id: string, bytes: Uint8Array): Promise<void> {
         this.indexed(id);
         const ops = decodeOpLogFrame(bytes);
@@ -47,6 +50,7 @@ export class InMemoryWorkbookChunkStore implements WorkbookV3PackageStore {
             throw new Error("Invalid compaction clock.");
         const sha256 = assetDigest(bytes);
         this.chunks.set(id, { snapshot: bytes.slice(), deltas: [] });
+        this.manifestDirty = true;
         this.manifest = { ...this.manifest, chunkIndex: { ...this.manifest.chunkIndex, [id]: { ...this.manifest.chunkIndex[id]!, sha256, byteLength: bytes.length, compactedClock: clock } } };
     }
     async putAsset(bytes: Uint8Array, mimeType: string) {
@@ -56,6 +60,7 @@ export class InMemoryWorkbookChunkStore implements WorkbookV3PackageStore {
         const sha256 = assetDigest(bytes);
         if (!this.assets.has(sha256))
             this.assets.set(sha256, bytes.slice());
+        this.manifestDirty = true;
         this.manifest = { ...this.manifest, assetIndex: { ...this.manifest.assetIndex, [sha256]: { mimeType, byteLength: bytes.length } } };
         return { sha256, byteLength: bytes.length };
     }
@@ -79,4 +84,12 @@ export class InMemoryWorkbookChunkStore implements WorkbookV3PackageStore {
         if (!Object.prototype.hasOwnProperty.call(this.manifest.chunkIndex, id))
             throw new Error("Unindexed tile.");
     }
+}
+
+/** OpLog frames are self-delimiting; preserve their validated bytes verbatim. */
+function concatenateDeltas(deltas: readonly Uint8Array[]): Uint8Array {
+    const bytes = new Uint8Array(deltas.reduce((size, delta) => size + delta.length, 0));
+    let offset = 0;
+    for (const delta of deltas) { bytes.set(delta, offset); offset += delta.length; }
+    return bytes;
 }

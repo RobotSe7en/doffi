@@ -66,3 +66,40 @@ Word早期审阅55.5ms、Workbook早期内存364.48MB均未达标，原始失败
 ## 验收范围
 
 本次没有执行OS输入法实机、精确Chrome109/Firefox115实机或Excel/WPS/PowerPoint运行时验证。Word使用真实Chromium composition事件及editable DOM；原件文件名600p不作为Word原生页数证明。DrawingML不同ASCII/HANSI和剪切／奇异变换解组等不可表达项继续显式拒绝，详见PPT记录；未知原生保留不等同于全部语义可编辑。Workbook Canvas 2D UI、PPT v3渲染／缩略图／播放UI及V1切净仍为后续阶段。
+
+## Wave A.5 审计修复验收（2026-12-04）
+
+基线 `feat/docx-perf-ux@ab6cc5f`。本轮仅修改 9 个 v3 运行时文件、相关测试／基准及验收证据；V1 冻结路径、共享入口、依赖和门槛均未改。三线修复分别见 [Word 2.3](v3-phase2-3-acceptance.md)、[Workbook 3.1](v3-phase3-1-acceptance.md) 与 [Presentation 4.1](v3-phase4-1-acceptance.md)。没有 push 或运行远端 CI。
+
+### 工程门禁
+
+`pnpm build:packages`、`pnpm check:boundaries`、`pnpm check:compat` 和 `NODE_OPTIONS=--max-old-space-size=8192 pnpm exec tsc --project tsconfig.tools.json` 全部退出 0。
+
+### 三线定向与新增回归
+
+按任务单文件范围执行：Core 7 文件／62 项，Office 3 文件／70 项（含 PPTX 原有 41 项加 2 项），Editor 4 文件／18 项，合计 **14 文件／150 项通过、0 失败**。浏览器使用真实 Chromium 与本机临时 HTTP 服务。测试范围未替代前文完整库测试或原生 Office 实机验收；前文历史失败记录保留。
+
+### Word 串行基准
+
+2000 页合成与真实 stress-600p.docx（渲染器实测 598 页）顺序执行。原有切换／输入 <50ms、建议审阅 <30ms、DOM <8,000、热路径 SHA=0，以及复制／IME／真实表格拖拽／协作／销毁全部硬断言通过。
+
+| 来源 | 切换最大 ms | 输入最大 ms | 审阅最大 ms | DOM 峰值 | Ctrl+A 后冷正文块 | 选区读取 |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| synthetic-2000-pages | 0.100 | 6.500 | 5.100 | 261 | 99 → 98 | 仅 s0.c99 |
+| stress-600p.docx | 1.200 | 14.300 | 17.000 | 5116 | 301 → 300 | 仅 s0.c303 |
+
+实际 copy 冷加载后按独立正文遍历核对精确全文；冷选区及编辑热路径 assetDigest 均为 0。新增 IME 中滚动的 Canvas 视口对齐也通过。初版冷读探针把初始 overscan 尚未结束的 s0.c2 读取归因给 Ctrl+A；[初次数据](evidence/v3-wave-a5/word-cold-before.json)与[定位数据](evidence/v3-wave-a5/word-viewport-before.json)保留。最终探针仅等待原视口＋原 overscan 测量，布局收敛取消旧工作时重新核验当前窗口；不做全量预热，仍严格要求选区只新增末端读取。最终 [Word 原始样本](evidence/v3-wave-a5/word.json)。
+
+### Workbook 串行基准及脚本副作用
+
+固定 500,000×20 实际数据与 5,000 公式：冷开 77.316ms（1 Tile），全量预热 116.570ms 单列；编辑重算 5.127ms、排序置换 57.188ms、筛选 29.821ms、视口 0.401ms。Worker heapUsed+external 采样峰值 327.586MB <350MB，进程 RSS 单列 530.579MB，热路径 assetDigest=0；全部原硬断言通过。见 [Workbook 原始样本](evidence/v3-wave-a5/workbook.json)。
+
+默认运行前后 git status、完整 git diff 和受控文档内容摘要一致；显式 DOFFI_UPDATE_ACCEPTANCE=1 更新后，独占行标记后的整个集成段（含本轮附录）字节一致，检查后恢复文档。独占行匹配避免误用正文内引用的同名标记。见 [副作用核验](evidence/v3-wave-a5/workbook-side-effects.json)与[显式更新样本](evidence/v3-wave-a5/workbook-optin.json)。
+
+附加显式更新检查曾采到 366.872MB Worker 峰值并退出 1，[失败原始样本](evidence/v3-wave-a5/workbook-optin-before.json)保留。没有改 Worker isolate、GC、5ms 采样、350MB 门槛或数据负载；最终默认与显式更新运行均在原门槛内。一次通过不证明所有运行／同步阻塞期间的瞬时内存上限，原采样边界保持。
+
+### Presentation 串行基准
+
+固定 200 页／200 个高清媒体指针、1 个 CAS：冷开 4.235ms、冷跳第 150 页 0.358ms；移动／文本／Undo／Redo 均摊分别 0.179／0.125／0.137／0.126ms。热路径 assetDigest=0、媒体读取=0，dispose 清零；全部原硬断言通过。见 [Presentation 原始样本](evidence/v3-wave-a5/presentation.json)。
+
+工程摘要、修改运行时文件清单与可复算 SHA-256 见 [checks.json](evidence/v3-wave-a5/checks.json)。本轮未宣称全库 CI、OS IME、Chrome 109／Firefox 115 或 Excel／WPS／PowerPoint 实机验收通过。

@@ -54,7 +54,7 @@ export async function importXlsxToChunkedPackage(bytes: Uint8Array, store: Workb
         source: typeof native.sheets[number];
         root: XmlNode;
     }[] = [];
-    const strings: string[] = [], stringPart = opc.related(native.part, "sharedStrings");
+    const streamedParts = new Set<string>(), strings: string[] = [], stringPart = opc.related(native.part, "sharedStrings");
     let units = 0, sharedReferences = 0, declaredReferences: number | undefined;
     if (stringPart) {
         const raw = files.get(stringPart);
@@ -75,6 +75,7 @@ export async function importXlsxToChunkedPackage(bytes: Uint8Array, store: Workb
                 }
                 return true;
             } });
+        streamedParts.add(stringPart);
         if (value(stringRoot, "uniqueCount") !== undefined && integer(stringRoot, "uniqueCount") !== strings.length)
             throw new DocumentError("InvalidDocument", "Shared string unique count is inconsistent.");
         if (value(stringRoot, "count") !== undefined)
@@ -175,6 +176,7 @@ export async function importXlsxToChunkedPackage(bytes: Uint8Array, store: Workb
                     if (child(node, "f", S))
                         consume(node, at, true);
                 } });
+        streamedParts.add(sheet.part);
         const metadata = readSheet(root, sheet, rows, opc, styles);
         metadata.conditionalRules = readConditionalRules(root, sheet.sheetId, styles);
         Object.assign(metadata, readDataValidations(root, sheet.sheetId));
@@ -198,7 +200,7 @@ export async function importXlsxToChunkedPackage(bytes: Uint8Array, store: Workb
     // table/rule/chart/vector/drawing/comment and unmodeled extension verbatim.
     const nativeParts: Record<string, WorkbookV3Asset> = Object.create(null) as Record<string, WorkbookV3Asset>, assetIndex: ChunkManifest["assetIndex"] = {};
     for (const [path, data] of files) {
-        if (/\.(xml|rels|vml)$/.test(path) || path === "[Content_Types].xml")
+        if (!streamedParts.has(path) && (/\.(xml|rels|vml)$/.test(path) || path === "[Content_Types].xml"))
             validateXml(data, path, limits.xml, { nodes: 0 });
         const mimeType = opc.contentType(path) ?? "application/octet-stream";
         if (mimeType.startsWith("image/"))

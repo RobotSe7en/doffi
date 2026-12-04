@@ -16,12 +16,15 @@ export class ColumnarWorkbookStore {
     readonly measurementColumnWidths = new Map<string, FenwickTree>();
     readonly rowHeights = new Map<string, FenwickTree>();
     readonly columnWidths = new Map<string, FenwickTree>();
+    private readonly baseRowHeights = new Map<string, Map<number, number>>();
     private readonly measuredRows = new Map<string, Map<number, number>>();
     revision = 0;
     constructor(readonly shared: WorkbookV3SharedData, readonly maximumDigitWidthPx = 7) {
         this.strings = new StringInternPool(shared.strings);
         this.styles = new StyleTable(shared.styles);
         for (const sheet of shared.sheets) {
+            const baseHeights = new Map<number, number>();
+            this.baseRowHeights.set(sheet.sheetId, baseHeights);
             this.measuredRows.set(sheet.sheetId, new Map());
             this.hiddenRows.set(sheet.sheetId, new BitSet(sheet.rowCount));
             this.filteredRows.set(sheet.sheetId, new BitSet(sheet.rowCount));
@@ -42,6 +45,7 @@ export class ColumnarWorkbookStore {
                     }
                 for (const run of metadata.rowDimensions ?? [])
                     for (let row = run.from; row <= Math.min(run.to, sheet.rowCount - 1); row++) {
+                        if (run.heightPt !== undefined) baseHeights.set(row, run.heightPt / .75);
                         const hidden = run.hidden ?? metadata.defaultRowsHidden ?? false;
                         this.hiddenRows.get(sheet.sheetId)!.set(row, hidden);
                         rows.set(row, hidden ? 0 : run.heightPt !== undefined ? run.heightPt / .75 : sheet.defaultRowHeight ?? 20);
@@ -128,9 +132,16 @@ export class ColumnarWorkbookStore {
         }
         return hidden;
     }
-    setRowFiltered(sheetId: string, row: number, filtered: boolean): void { const sheet = this.sheet(sheetId); this.filteredRows.get(sheetId)!.set(row, filtered); const metadata = sheet.metadata as unknown as import("../contracts/workbook.js").WorkbookSheet | undefined, run = metadata?.rowDimensions.find(run => run.from <= row && run.to >= row); const height = filtered || this.hiddenRows.get(sheetId)!.get(row) ? 0 : run?.heightPt !== undefined ? run.heightPt / .75 : this.measuredRows.get(sheetId)!.get(row) ?? sheet.defaultRowHeight ?? 20; this.rowHeights.get(sheetId)!.set(row, height); }
+    setRowFiltered(sheetId: string, row: number, filtered: boolean): void {
+        const state = this.filteredRows.get(sheetId);
+        if (!state) throw new Error("Unknown sheet.");
+        if (state.get(row) === filtered) return;
+        state.set(row, filtered);
+        const heights = this.rowHeights.get(sheetId)!, height = filtered || this.hiddenRows.get(sheetId)!.get(row) ? 0 : this.baseRowHeights.get(sheetId)!.get(row) ?? Math.max(heights.defaultSize, this.measuredRows.get(sheetId)!.get(row) ?? 0);
+        if (heights.get(row) !== height) heights.set(row, height);
+    }
     projectViewport(query: WorkbookViewport): WorkbookViewportFrame {
-        this.sheet(query.sheetId);
+        const sheet = this.sheet(query.sheetId), filtered = this.filteredRows.get(query.sheetId)!, hidden = this.hiddenRows.get(query.sheetId)!;
         checkWorkbookCoordinate(query.row, query.column);
         if (!Number.isInteger(query.rows) || !Number.isInteger(query.columns) || query.rows < 0 || query.columns < 0 || query.rows * query.columns > 100000 || query.row + query.rows > 1048576 || query.column + query.columns > 16384)
             throw new Error("Viewport exceeds budget.");
@@ -154,7 +165,7 @@ export class ColumnarWorkbookStore {
                     view.setUint32(pos + 4, tile.styleIds[at]!, true);
                 }
                 body[pos] = type;
-                body[pos + 1] = (row < this.sheet(query.sheetId).rowCount && this.filteredRows.get(query.sheetId)!.get(row) ? 1 : 0) | (row < this.sheet(query.sheetId).rowCount && this.hiddenRows.get(query.sheetId)!.get(row) ? 2 : 0);
+                body[pos + 1] = (row < sheet.rowCount && filtered.get(row) ? 1 : 0) | (row < sheet.rowCount && hidden.get(row) ? 2 : 0);
                 view.setFloat64(pos + 8, typeof value === "number" ? value : value === true ? 1 : 0, true);
                 if (typeof value === "string") {
                     let id = labelIds.get(value);

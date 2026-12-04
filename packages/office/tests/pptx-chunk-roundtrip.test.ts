@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { InMemoryChunkStore, openDocument } from "@doffi/core";
 import { createPresentationKernelSession } from "../../core/src/presentation-v3/index.js";
 import { importPptx } from "../src/pptx-import.js";
@@ -188,4 +188,31 @@ it("replays unused theme formats and linked handout master/theme with valid nati
     await importPptxToChunkedPackage(zipSync(source), target, { documentId: "pptx-v3", mode: "compatible" });
     const output = await exportChunkedPackageToPptx(target), reopened = openDocument(importPptx(output.bytes, { documentId: "native", mode: "compatible" }), { kind: "presentation" });
     expect(reopened.snapshot().metadata.presentation!.nativePreview!.map(f => f.feature).sort()).toEqual(["handout-master", "handout-theme", "theme-format"]);
+});
+
+
+it("exports with one model open, no implicit reimport and no second round of media digests", async () => {
+    const target = empty(), source = new Uint8Array(readFileSync(new URL("07-images.pptx", directory)));
+    await importPptxToChunkedPackage(source, target, { documentId: "pptx-v3" });
+    const importer = await import("../src/pptx-import.js"), core = await import("@doffi/core"), digest = await import("../../core/dist/document/assets.js");
+    const imported = vi.spyOn(importer, "importPptx"), opened = vi.spyOn(core, "openDocument"), sha = vi.spyOn(digest, "assetDigest");
+    try {
+        const output = await exportChunkedPackageToPptx(target);
+        expect(imported).not.toHaveBeenCalled(); expect(opened).toHaveBeenCalledTimes(1);
+        const defaultDigests = sha.mock.calls.length;
+        imported.mockClear(); opened.mockClear(); sha.mockClear();
+        const checked = await exportChunkedPackageToPptx(target, { verifyReopen: true });
+        expect(imported).toHaveBeenCalledTimes(1); expect(opened).toHaveBeenCalledTimes(3); expect(sha.mock.calls.length).toBeGreaterThan(defaultDigests);
+        const reopened = openDocument(importPptx(output.bytes, { documentId: "reopened" }), { kind: "presentation" });
+        expect(reopened.snapshot().metadata.presentation!.slides.length).toBeGreaterThan(0); expect(checked.bytes.length).toBeGreaterThan(0);
+    } finally { vi.restoreAllMocks(); }
+});
+
+it("commits original slide snapshots without replaying every page when no audio/video was detached", async () => {
+    const core = await import("@doffi/core"), kernel = vi.spyOn(core, "createDocumentKernel"), target = empty();
+    try {
+        const result = await importPptxToChunkedPackage(new Uint8Array(readFileSync(new URL("07-images.pptx", directory))), target, { documentId: "pptx-v3" });
+        expect(result.chunkIds.length).toBeGreaterThan(0); expect(kernel).not.toHaveBeenCalled();
+        expect((await target.readChunk(result.chunkIds[0]!)).snapshot!.length).toBeGreaterThan(0);
+    } finally { kernel.mockRestore(); }
 });

@@ -56,6 +56,40 @@ export async function measureWordV3Editor(harness, store, source) {
     let peakDom = 0;
     const sample = () => { peakDom = Math.max(peakDom, canvas.element.shadowRoot.querySelectorAll("*").length + 1); };
     const observer = new MutationObserver(sample); observer.observe(canvas.element.shadowRoot, { childList: true, subtree: true }); sample();
+    // Finish the initial viewport work before attributing reads to selection.
+    for (let pass = 0; pass < 16; pass++) {
+      const window = canvas.window(), viewportIds = new Set();
+      for (let page = window.startPage; page <= window.endPage; page++) for (const slice of canvas.layout.page(page).chunkSlices) viewportIds.add(slice.chunkId);
+      const pending = [...viewportIds].filter(id => canvas.layout.getChunk(id).estimated);
+      if (!pending.length) break;
+      // Await only the current viewport + original overscan, never the full source.
+      const settled = await Promise.allSettled(pending.map(id => canvas.measurePool.request(id, "viewport")));
+      for (const result of settled) if (result.status === "rejected" && result.reason?.code !== "OperationCancelled") throw result.reason;
+      await canvas.syncViewport();
+      if (pass === 15) throw new Error("Initial viewport measurement did not settle.");
+    }
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))); await editor.idle();
+    // Ctrl+A must leave intermediate model chunks cold until a real copy gesture.
+    const coldDigestStart = window.__wordV3DigestCalls ?? 0;
+    const bodyIds = session.getStyles().word.chunks.filter(d => d.sectionIndex !== undefined).map(d => d.chunkId), lastBody = bodyIds[bodyIds.length - 1];
+    const coldBeforeAll = bodyIds.filter(id => !session.getChunk(id)), unexpectedReads = [];
+    const readChunk = window.editorTestStore.readChunk.bind(window.editorTestStore);
+    window.editorTestStore.readChunk = async id => { unexpectedReads.push(id); return readChunk(id); };
+    stage.dispatchEvent(new KeyboardEvent("keydown", { key: "a", ctrlKey: true, bubbles: true, cancelable: true })); await editor.idle();
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))); await editor.idle();
+    const coldAfterAll = bodyIds.filter(id => !session.getChunk(id));
+    const selectAllColdPreserved = unexpectedReads.every(id => id === lastBody) && coldBeforeAll.every(id => id === lastBody || coldAfterAll.includes(id));
+    window.editorTestStore.readChunk = readChunk;
+    let copiedColdText; const execCommand = document.execCommand;
+    document.execCommand = function(command, ...args) { if (command === "copy") { copiedColdText = document.activeElement?.value; return true; } return execCommand.call(this, command, ...args); };
+    const coldClipboard = new DataTransfer();
+    try { stage.dispatchEvent(new ClipboardEvent("copy", { bubbles: true, cancelable: true, clipboardData: coldClipboard })); await editor.idle(); }
+    finally { document.execCommand = execCommand; }
+    const coldExpected = [];
+    for (const id of bodyIds) { const walk = n => { if (n.text !== undefined) coldExpected.push((coldExpected.length && !n.properties.continuationOf ? "\n" : "") + n.text); else n.children.forEach(walk); }; session.getChunk(id).blocks.forEach(walk); }
+    const coldSelectionAssetDigestCalls = (window.__wordV3DigestCalls ?? 0) - coldDigestStart;
+    const coldCopyExact = (copiedColdText ?? coldClipboard.getData("text/plain")) === coldExpected.join("") && coldExpected.join("").length > 0;
+    editor.selection.clear(); editor.changedSelection();
     editor.setMode("edit"); focus(first.nodeId, 2);
     stage.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); await editor.idle();
     const splitId = editor.selection.range.focus.nodeId, splitCommitted = session.getChunk(firstId).nodes.get(first.nodeId).text === first.text.slice(0, 2) && session.getChunk(firstId).nodes.get(splitId).text === first.text.slice(2);
@@ -87,6 +121,8 @@ export async function measureWordV3Editor(harness, store, source) {
     await canvas.measureAll();
     const measuredPages = canvas.layout.pageCount(), targetPage = Math.min(500, measuredPages - 1), targetChunk = canvas.layout.page(targetPage).chunkSlices[0].chunkId;
     await canvas.jumpToPage(targetPage); await canvas.syncViewport();
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const compositionSelectionViewport = canvas.element.shadowRoot.querySelector("canvas[data-word-v3-selection]").style.top === canvas.element.scrollTop + "px";
     const compositionPreserved = composingNode.isConnected && composingNode === stage.querySelector('[data-node-id="' + CSS.escape(first.nodeId) + '"]');
     stage.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "输入法" })); await editor.idle();
     const compositionCommitted = session.getChunk(firstId).nodes.get(first.nodeId).text.startsWith("输入法"), imeEmbedsRetained = session.getChunk(firstId).nodes.get(first.nodeId).runs.filter(run => run.embed).length === embedsBeforeIme;
@@ -164,8 +200,8 @@ export async function measureWordV3Editor(harness, store, source) {
     stage.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "不得写入" }));
     await session.idle(); const disposedListeners = session.getChunk(firstId).nodes.get(first.nodeId).text === beforeDisposedInput;
     await agent.dispose(); await direct.dispose(); await session.dispose();
-    const result = { source, splitCommitted, mergeCommitted, nativeUndo, nativeRedo, presenceVisible, modeMaxMs: Math.max(...modes), typingMaxMs: Math.max(...typings), modePreserved, typingCommitted, activePreserved, compositionPreserved, compositionCommitted, imeEmbedsRetained, allExact, clipboardExact, mountedBeforeAll, mountedAfterAll, selectionCanvasConstant, selectionBitmapBounded, shiftCrossChunk, shiftClipboardExact, shiftTextExact, targetPage, measuredPages, shiftTextLength: shiftText.length, tableWidthPersisted, rowHeightPersisted, dragReopened, widthDragMs, overlayVisible, acceptedDom, agentTableVisible, agentPreservedFocus, modeChildListMutations: modeMutations.length, reviewMaxMs: Math.max(0, ...review), reviewSamplesMs: review, modeSamplesMs: modes, typingSamplesMs: typings, ...(profile ? { reviewTrace } : {}), accepted, rejected, concurrentHuman, reverted, digestCalls, peakDom, pinBeforeDispose, disposedPins, disposedDom, disposedListeners, pages, errors, imeMethod: "Chromium composition events + native editable DOM buffer, not OS IME" };
-    result.passed = splitCommitted && mergeCommitted && nativeUndo && nativeRedo && presenceVisible && result.modeMaxMs < 50 && result.typingMaxMs < 50 && result.reviewMaxMs < 30 && modePreserved && typingCommitted && activePreserved && compositionPreserved && compositionCommitted && imeEmbedsRetained && allExact && clipboardExact && selectionCanvasConstant && selectionBitmapBounded && mountedAfterAll <= mountedBeforeAll + 1 && shiftCrossChunk && shiftClipboardExact && shiftTextExact && (source !== "synthetic-2000-pages" || measuredPages >= 2000) && tableWidthPersisted && rowHeightPersisted && dragReopened && overlayVisible && acceptedDom && agentTableVisible && agentPreservedFocus && accepted && rejected && concurrentHuman && reverted && digestCalls === 0 && peakDom < 8000 && pinBeforeDispose >= 4 && disposedPins === 0 && disposedDom === 0 && disposedListeners && !errors.length;
+    const result = { source, selectAllColdPreserved, coldBodyChunksBefore: coldBeforeAll.length, coldBodyChunksAfterAll: coldAfterAll.length, coldCopyExact, coldSelectionAssetDigestCalls, selectionReadChunks: unexpectedReads, splitCommitted, mergeCommitted, nativeUndo, nativeRedo, presenceVisible, modeMaxMs: Math.max(...modes), typingMaxMs: Math.max(...typings), modePreserved, typingCommitted, activePreserved, compositionPreserved, compositionSelectionViewport, compositionCommitted, imeEmbedsRetained, allExact, clipboardExact, mountedBeforeAll, mountedAfterAll, selectionCanvasConstant, selectionBitmapBounded, shiftCrossChunk, shiftClipboardExact, shiftTextExact, targetPage, measuredPages, shiftTextLength: shiftText.length, tableWidthPersisted, rowHeightPersisted, dragReopened, widthDragMs, overlayVisible, acceptedDom, agentTableVisible, agentPreservedFocus, modeChildListMutations: modeMutations.length, reviewMaxMs: Math.max(0, ...review), reviewSamplesMs: review, modeSamplesMs: modes, typingSamplesMs: typings, ...(profile ? { reviewTrace } : {}), accepted, rejected, concurrentHuman, reverted, digestCalls, peakDom, pinBeforeDispose, disposedPins, disposedDom, disposedListeners, pages, errors, imeMethod: "Chromium composition events + native editable DOM buffer, not OS IME" };
+    result.passed = selectAllColdPreserved && coldCopyExact && coldSelectionAssetDigestCalls === 0 && (source !== "synthetic-2000-pages" || coldBeforeAll.length > 4) && splitCommitted && mergeCommitted && nativeUndo && nativeRedo && presenceVisible && result.modeMaxMs < 50 && result.typingMaxMs < 50 && result.reviewMaxMs < 30 && modePreserved && typingCommitted && activePreserved && compositionPreserved && compositionSelectionViewport && compositionCommitted && imeEmbedsRetained && allExact && clipboardExact && selectionCanvasConstant && selectionBitmapBounded && mountedAfterAll <= mountedBeforeAll + 1 && shiftCrossChunk && shiftClipboardExact && shiftTextExact && (source !== "synthetic-2000-pages" || measuredPages >= 2000) && tableWidthPersisted && rowHeightPersisted && dragReopened && overlayVisible && acceptedDom && agentTableVisible && agentPreservedFocus && accepted && rejected && concurrentHuman && reverted && digestCalls === 0 && peakDom < 8000 && pinBeforeDispose >= 4 && disposedPins === 0 && disposedDom === 0 && disposedListeners && !errors.length;
     return result;
   }, { source, profile: process.env.DOFFI_WORD_V3_PROFILE === "1" });
 }

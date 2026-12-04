@@ -4,7 +4,7 @@ import { wordStoreData } from "../../../scripts/word-v3-browser-harness.mjs";
 import { createWordV3EditorBrowser, measureWordV3Editor, syntheticWordV3EditorStore } from "../../../scripts/phase2-3-word-editor-benchmark.mjs";
 it("runs the Word v3 browser input, IME pin, cross-page copy, table drag and two collaboration modes", async () => {
   const source = await syntheticWordV3EditorStore(), harness = await createWordV3EditorBrowser();
-  try { const result = await measureWordV3Editor(harness, source, "synthetic-2000-pages"); console.log(JSON.stringify(result)); expect(result).toMatchObject({ passed: true }); }
+  try { const result = await measureWordV3Editor(harness, source, "synthetic-2000-pages"); console.log(JSON.stringify(result)); expect(result).toMatchObject({ passed: true, selectAllColdPreserved: true, coldCopyExact: true }); expect(result.coldBodyChunksBefore).toBeGreaterThan(4); }
   finally { await harness.close(); }
 }, 120000);
 
@@ -62,5 +62,49 @@ it("draws dense select-all into one bounded viewport bitmap across scroll, resiz
     expect(result.sourceSpans).toBeGreaterThanOrEqual(1200);
     expect(result.after).toBe(result.before);
     expect(result).toMatchObject({ canvasCount: 1, noRectangleDom: true, firstPaint: true, scrolled: true, resized: true, bounded: true, cleared: true, disposed: true, errors: [] });
+  } finally { await harness.close(); }
+}, 120000);
+
+it("preserves header tables on body Ctrl+A and keeps scroll-only decoration nodes with a collapsed caret", async () => {
+  const { wordV3StoryStore } = await import("./fixtures/word-v3-stories.js"), { createWordKernelSession } = await import("@doffi/core"), store = await wordV3StoryStore();
+  const seed = createWordKernelSession({ actorId: "seed", store, clientOptions: { inlineFallback: true } }); await seed.open();
+  const headerTable = await seed.insertTable("header-p", 1, 1), bodyTable = await seed.insertTable("body-1", 2, 2); await seed.flush(); await seed.dispose();
+  const harness = await createWordV3EditorBrowser();
+  try {
+    const result = await harness.page.evaluate(async ({ data, headerTable, bodyTable }) => {
+      const w = window as unknown as Record<string, any>, source = await w.wordV3Store(data), relay = new w.wordV3.InMemorySyncRelay();
+      const session = w.wordV3.createWordKernelSession({ actorId: "editor", store: source, transport: relay.createTransport(), clientOptions: { inlineFallback: true } }); await session.open();
+      const errors: string[] = []; const onError = (event: ErrorEvent): void => { errors.push(event.message); }; window.addEventListener("error", onError);
+      const editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), { session, canvas: { background: false, fonts: w.wordV3Fonts }, onError: (error: Error) => errors.push(error.message) }); await editor.ready;
+      const stage = editor.canvas.stage as HTMLElement, viewport = editor.canvas.element as HTMLElement;
+      await editor.canvas.measureAll(); await editor.canvas.syncViewport();
+      editor.setMode("edit"); await editor.idle();
+      const headerExists = !!stage.querySelector(`[data-office-story="header"] table[data-node-id="${headerTable}"]`);
+      const noHeaderHandles = !stage.querySelector(`[data-word-v3-resize-table="${headerTable}"]`), bodyHandles = stage.querySelectorAll(`[data-word-v3-resize-table="${bodyTable}"]`).length;
+      const peer = w.wordV3.createWordKernelSession({ actorId: "peer", store: source, transport: relay.createTransport(), clientOptions: { inlineFallback: true } }); await peer.open();
+      peer.sendPresence({ chunkId: "s0.c0", anchor: { kind: "node-item", nodeId: "body-1" }, status: "idle" }); await editor.idle();
+      editor.selection.set({ chunkId: "s0.c0", nodeId: "body-1", offset: 0 }); editor.changedSelection();
+      const settle = async (): Promise<void> => { await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))); await editor.idle(); }; await settle();
+      const resize = stage.querySelector("[data-word-v3-resize]")!, collaboration = stage.querySelector("[data-word-v3-collaboration]")!, beforeResize = [...resize.childNodes], beforeCollaboration = [...collaboration.childNodes];
+      const mounted = [...stage.querySelectorAll(".word-v3-page")]; let mutations = 0, spanBounds = 0;
+      const observer = new MutationObserver(records => { mutations += records.length; }); observer.observe(resize, { childList: true }); observer.observe(collaboration, { childList: true });
+      const originals = [...stage.querySelectorAll<HTMLElement>("[data-word-source-node]")].map(span => { const original = span.getBoundingClientRect; span.getBoundingClientRect = () => { spanBounds++; return original.call(span); }; return () => { span.getBoundingClientRect = original; }; });
+      for (let i = 1; i <= 3; i++) { viewport.scrollTop = i * 2; viewport.dispatchEvent(new Event("scroll")); await settle(); }
+      observer.disconnect(); originals.forEach(restore => restore());
+      const unchanged = mounted.length === stage.querySelectorAll(".word-v3-page").length && mounted.every((page, i) => page === stage.querySelectorAll(".word-v3-page")[i]) && beforeResize.every((node, i) => node === resize.childNodes[i]) && beforeCollaboration.every((node, i) => node === collaboration.childNodes[i]);
+      const selectionRects = viewport.shadowRoot!.querySelector<HTMLCanvasElement>("canvas[data-word-v3-selection]")!.dataset.wordV3SelectionRects;
+      const storyIds = session.getStyles().word.chunks.filter((d: any) => d.sectionIndex === undefined).map((d: any) => d.chunkId);
+      const beforeStories = storyIds.map((id: string) => session.getChunk(id));
+      stage.dispatchEvent(new KeyboardEvent("keydown", { key: "a", ctrlKey: true, bubbles: true, cancelable: true })); await editor.idle();
+      const clipboard = new DataTransfer(); stage.dispatchEvent(new ClipboardEvent("copy", { bubbles: true, cancelable: true, clipboardData: clipboard })); await editor.idle();
+      const copied = clipboard.getData("text/plain"), bodyOnly = copied.includes("第一节𠀀") && copied.includes("第二节") && !copied.includes("页眉") && !copied.includes("页脚");
+      await editor.run(() => editor.selection.replace("替换正文")); const replacementPreservesStories = storyIds.every((id: string, i: number) => session.getChunk(id) === beforeStories[i]);
+      await session.undo(); await editor.idle(); await editor.selection.selectAll(); await editor.run(() => editor.selection.delete());
+      const deletionPreservesStories = storyIds.every((id: string, i: number) => session.getChunk(id) === beforeStories[i]);
+      await editor.dispose(); await peer.dispose(); await session.dispose(); window.removeEventListener("error", onError);
+      return { headerExists, noHeaderHandles, bodyHandles, unchanged, mutations, spanBounds, selectionRects, presenceCount: beforeCollaboration.length, bodyOnly, replacementPreservesStories, deletionPreservesStories, errors };
+    }, { data: await wordStoreData(store), headerTable, bodyTable });
+    expect(result).toMatchObject({ headerExists: true, noHeaderHandles: true, unchanged: true, mutations: 0, spanBounds: 0, selectionRects: "0", bodyOnly: true, replacementPreservesStories: true, deletionPreservesStories: true, errors: [] });
+    expect(result.bodyHandles).toBeGreaterThan(0); expect(result.presenceCount).toBeGreaterThan(0);
   } finally { await harness.close(); }
 }, 120000);

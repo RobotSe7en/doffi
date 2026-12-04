@@ -230,3 +230,44 @@ it("rejects individual hunks and whole branches without committing suggested con
     expect(sha).not.toHaveBeenCalled();
     await human.dispose();
 });
+
+it.each([false, true])("uses transaction-local register values for set/remove compensation (initially present: %s)", async present => {
+  const s = session(await store()); await s.open();
+  type Tx = { set(chunk: string, node: string, field: string, value: string): void; remove(chunk: string, node: string, field: string): void };
+  const edit = (work: (tx: Tx) => void) => (s as unknown as { edit(work: (tx: Tx) => Promise<void>): Promise<void> }).edit(async tx => work(tx));
+  const value = () => s.getSlide("slide.0")!.nodes.get("box-0")!.properties["audit-register"];
+  try {
+    if (present) await edit(tx => tx.set("slide.0", "box-0", "audit-register", "before"));
+    for (const order of ["set-remove", "remove-set"]) {
+      const before = value(), after = order === "set-remove" ? undefined : "after";
+      await edit(tx => { if (order === "set-remove") { tx.set("slide.0", "box-0", "audit-register", "temporary"); tx.remove("slide.0", "box-0", "audit-register"); } else { tx.remove("slide.0", "box-0", "audit-register"); tx.set("slide.0", "box-0", "audit-register", "after"); } });
+      expect(value()).toBe(after);
+      for (let i = 0; i < 2; i++) { expect(await s.undo()).toBe(true); expect(value()).toBe(before); expect(await s.redo()).toBe(true); expect(value()).toBe(after); }
+      await s.undo();
+    }
+  } finally { await s.dispose(); }
+});
+
+it("caches a cold slide once after its tail and shares the text index with projection", async () => {
+  const target = await store(), first = session(target, "first"); await first.open(); await first.loadSlide(2); await first.moveObject({ chunkId: "slide.2", nodeId: "box-2" }, 66, 77); await first.dispose();
+  const s = session(target, "second"), projection = await import("../src/presentation-v3/slide-projection.js"), project = vi.spyOn(projection, "projectSlideChunk");
+  const cache = vi.spyOn(s as unknown as { cache(projection: unknown): unknown }, "cache");
+  try {
+    await s.open(); cache.mockClear(); project.mockClear(); await s.loadSlide(2);
+    expect(cache).toHaveBeenCalledTimes(1); expect(project).toHaveBeenCalledTimes(1); expect(project.mock.calls[0]![2]).toBe(s.loadedChunk("slide.2").index);
+    expect(s.getSlide("slide.2")!.nodes.get("box-2")!.properties.x).toBe(66);
+    await s.flush();
+  } finally { await s.dispose(); }
+});
+
+it("writes collaboration metadata only when a branch/run gains a chunk", async () => {
+  const target = await store(), s = createPresentationKernelSession({ actorId: "agent", actorKind: "agent", agentRunId: "one", store: target, clientOptions: { inlineFallback: true } }); await s.open();
+  const write = vi.spyOn(target, "writeStyles"), object = { chunkId: "slide.0", nodeId: "box-0" };
+  try {
+    await s.moveObject(object, 20, 30); expect(write).toHaveBeenCalledTimes(1);
+    await s.moveObject(object, 30, 40); expect(write).toHaveBeenCalledTimes(1);
+    await s.loadSlide(1); await s.moveObject({ chunkId: "slide.1", nodeId: "box-1" }, 40, 50); expect(write).toHaveBeenCalledTimes(2);
+    await s.flush();
+    expect(s.getStyles().presentation.collaboration!.branchChunks["sug:one"]).toEqual(["slide.0", "slide.1"]);
+  } finally { await s.dispose(); }
+});

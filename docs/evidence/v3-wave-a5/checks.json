@@ -1,0 +1,72 @@
+{
+  "date": "2026-12-04",
+  "baseline": "ab6cc5f16c53c24dd953fe03bf9dc5db2bb289d3",
+  "branch": "feat/docx-perf-ux",
+  "engineering": [
+    {
+      "command": "pnpm build:packages",
+      "exitCode": 0
+    },
+    {
+      "command": "pnpm check:boundaries",
+      "exitCode": 0
+    },
+    {
+      "command": "pnpm check:compat",
+      "exitCode": 0
+    },
+    {
+      "command": "NODE_OPTIONS=--max-old-space-size=8192 pnpm exec tsc --project tsconfig.tools.json",
+      "exitCode": 0
+    }
+  ],
+  "targetedTests": [
+    {
+      "package": "@doffi/core",
+      "files": 7,
+      "passed": 62,
+      "failed": 0
+    },
+    {
+      "package": "@doffi/office",
+      "files": 3,
+      "passed": 70,
+      "failed": 0
+    },
+    {
+      "package": "@doffi/editor",
+      "files": 4,
+      "passed": 18,
+      "failed": 0
+    }
+  ],
+  "runtimeSource": {
+    "files": [
+      "packages/core/src/presentation-v3/presentation-session.ts",
+      "packages/core/src/presentation-v3/slide-projection.ts",
+      "packages/core/src/workbook-v3/columnar-store.ts",
+      "packages/core/src/workbook-v3/storage.ts",
+      "packages/core/src/workbook-v3/workbook-session.ts",
+      "packages/editor/src/word-v3/editor.ts",
+      "packages/editor/src/word-v3/selection.ts",
+      "packages/office/src/pptx-chunk-codec.ts",
+      "packages/office/src/xlsx-v3/codec.ts"
+    ],
+    "sha256": "88d8458b615b053f53237174ac613cfb98dd53ca79834f6c3732faa2b9fc32c3",
+    "calculation": "sorted modified runtime paths + NUL + file bytes"
+  },
+  "v1RuntimeFilesChanged": 0,
+  "lockfileChanged": false,
+  "originalDocx": {
+    "name": "stress-600p.docx",
+    "bytes": 84899,
+    "sha256": "74c6f8467971c7c6ab192ca89b089ad8eab1344fe8a519d377820334628de6df"
+  },
+  "benchmarks": {
+    "word": "word.json",
+    "workbook": "workbook.json",
+    "presentation": "presentation.json",
+    "serial": true
+  },
+  "scope": "Requested engineering and targeted tests only; no claim of full-repository CI or native Office application acceptance."
+}

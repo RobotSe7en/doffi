@@ -114,3 +114,13 @@ it("bounds chart reference expansion before iterating an oversized current range
 });
 it("preserves UTF-16 chart encoding and supplementary-character source offsets", async () => { const { zipSync } = await import("fflate"), { decodeXmlBytes } = await import("../src/ooxml/codecs.js"), parts = new Map(readDocumentZip(await source("07-three-charts"))), path = "xl/charts/chart1.xml", text = decodeUtf8(parts.get(path)!).replace('encoding="UTF-8"', 'encoding="UTF-16"').replace('图表 column', '图表𠀀😀 column'), bytes = new Uint8Array(text.length * 2 + 2), view = new DataView(bytes.buffer); view.setUint16(0, 0xfeff, true); for (let i = 0; i < text.length; i++)
     view.setUint16(2 + i * 2, text.charCodeAt(i), true); parts.set(path, bytes); const store = new InMemoryWorkbookChunkStore({ formatVersion: 2, documentId: "chart-utf16", kind: "workbook", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} }); await importXlsxToChunkedPackage(zipSync(Object.fromEntries(parts)), store, { documentId: "chart-utf16" }); const session = createWorkbookKernelSession({ actorId: "h", store, clientOptions: { inlineFallback: true } }); await session.open(); const sheet = session.getStyles().workbook.sheets[0]!; await session.setCell(sheet.sheetId, 1, 1, { value: 77 }); await session.flush(); await session.dispose(); const output = await exportChunkedPackageToXlsx(store), files = readDocumentZip(output.bytes), changed = files.get(path)!; expect([...changed.subarray(0, 2)]).toEqual([255, 254]); const xml = decodeXmlBytes(changed, "utf-16le"); expect(xml).toContain("图表𠀀😀 column"); expect(xml).toContain('<c:pt idx="0"><c:v>77</c:v>'); const model = openDocument(await importXlsx(output.bytes, { documentId: "utf16-reopen" }), { kind: "workbook" }), series = model.snapshot().metadata.workbook.charts![0]!.series[0]!.values; expect("expression" in series && series.cache?.points[0]?.value).toBe(77); });
+
+it("streams sheets/shared strings once while strictly validating every other retained XML part", async () => {
+  const xml = await import("../src/ooxml/xml.js"), validate = vi.spyOn(xml, "validateXml"), store = new InMemoryWorkbookChunkStore();
+  try {
+    await importXlsxToChunkedPackage(await source("01-values-text"), store, { documentId: "workbook-v3" });
+    const paths = validate.mock.calls.map(call => call[1]);
+    expect(paths.some(path => /worksheets\/sheet\d+\.xml$|sharedStrings\.xml$/.test(path))).toBe(false);
+    expect(paths).toContain("[Content_Types].xml"); expect(paths.some(path => path.endsWith(".rels"))).toBe(true);
+  } finally { validate.mockRestore(); }
+});

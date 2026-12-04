@@ -71,13 +71,15 @@ export class SlideTextIndex {
     }
     spans(from: number, to: number): ItemSpan[] { return this.visible.flatMap(({ run, offset }) => { const a = Math.max(from, offset), b = Math.min(to, offset + run.text.length); return b > a ? [{ start: { actor: run.start.actor, seq: run.start.seq + a - offset }, length: b - a }] : []; }); }
 }
-export function projectSlideChunk(projection: ChunkProjectionSnapshot, styles: PresentationStyles): SlideChunkView {
+export function projectSlideChunk(projection: ChunkProjectionSnapshot, styles: PresentationStyles, index = new SlideTextIndex(projection)): SlideChunkView {
     const descriptor = styles.presentation.slides.find(s => s.chunkId === projection.chunkId);
     if (!descriptor)
         throw new DocumentError("InvalidDocument", "Slide projection is not indexed.");
-    const index = new SlideTextIndex(projection), live = projection.nodes.filter(n => !n.deleted), nodes = new Map<string, SlideNodeView>(), properties = projection.properties;
+    const live = projection.nodes.filter(n => !n.deleted), nodes = new Map<string, SlideNodeView>(), properties = projection.properties;
+    const byParent = new Map<string | null, typeof live>();
+    for (const node of live) { const siblings = byParent.get(node.parentId) ?? []; siblings.push(node); byParent.set(node.parentId, siblings); }
     const build = (node: typeof live[number]): SlideNodeView => {
-        const props = properties[node.nodeId] ?? {}, attributes = Object.fromEntries(Object.entries(props).filter(([k]) => k.startsWith("attr:")).map(([k, v]) => [k.slice(5), String(v)])), children = live.filter(n => n.parentId === node.nodeId).map(build);
+        const props = properties[node.nodeId] ?? {}, attributes = Object.fromEntries(Object.entries(props).filter(([k]) => k.startsWith("attr:")).map(([k, v]) => [k.slice(5), String(v)])), children = (byParent.get(node.nodeId) ?? []).map(build);
         for (const key of ["x", "y", "width", "height", "rotation", "flipH", "flipV"])
             if (props[key] !== undefined)
                 attributes[`data-office-${key === "flipH" ? "flip-h" : key === "flipV" ? "flip-v" : key}`] = String(props[key]);
@@ -88,7 +90,7 @@ export function projectSlideChunk(projection: ChunkProjectionSnapshot, styles: P
         nodes.set(node.nodeId, view);
         return view;
     };
-    const roots = live.filter(n => n.parentId === null).map(build), records: Record<string, KernelValue> = Object.create(null) as Record<string, KernelValue>, rootProps = properties[descriptor.rootNodeId] ?? {};
+    const roots = (byParent.get(null) ?? []).map(build), records: Record<string, KernelValue> = Object.create(null) as Record<string, KernelValue>, rootProps = properties[descriptor.rootNodeId] ?? {};
     for (const [key, value] of Object.entries(rootProps))
         if (key.startsWith("record:"))
             records[key.slice(7)] = value;

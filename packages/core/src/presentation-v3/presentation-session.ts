@@ -73,8 +73,11 @@ class SlideTransaction {
     op(chunkId: string, payload: KernelOpPayload, inverse?: KernelOpPayload): OpEnvelope { const op = this.session.allocate(chunkId, payload, this.options); this.operations.push(op); if (inverse)
         this.inverse.unshift({ chunkId, payload: inverse }); return op; }
     set(chunkId: string, nodeId: string, field: string, value: KernelValue): void { const id = JSON.stringify([chunkId, nodeId, field]), previous = this.registers.has(id) ? this.registers.get(id) : this.session.loadedChunk(chunkId).projection.properties[nodeId]?.[field]; this.registers.set(id, value); this.op(chunkId, { kind: "map-set", nodeId, key: field, value }, previous === undefined ? { kind: "map-delete", nodeId, key: field } : { kind: "map-set", nodeId, key: field, value: previous }); }
-    remove(chunkId: string, nodeId: string, field: string): void { const previous = this.session.loadedChunk(chunkId).projection.properties[nodeId]?.[field]; if (previous !== undefined)
-        this.op(chunkId, { kind: "map-delete", nodeId, key: field }, { kind: "map-set", nodeId, key: field, value: previous }); }
+    remove(chunkId: string, nodeId: string, field: string): void {
+        const id = JSON.stringify([chunkId, nodeId, field]), previous = this.registers.has(id) ? this.registers.get(id) : this.session.loadedChunk(chunkId).projection.properties[nodeId]?.[field];
+        this.registers.set(id, undefined);
+        if (previous !== undefined) this.op(chunkId, { kind: "map-delete", nodeId, key: field }, { kind: "map-set", nodeId, key: field, value: previous });
+    }
     create(chunkId: string, nodeId: string, parentId: string | null, position: string, tagName: string): void { this.op(chunkId, { kind: "tree-create", nodeId, parentId, position, nodeKind: tagName === "#text" ? "text" : "element" }, { kind: "tree-delete", nodeId, deleted: true }); this.set(chunkId, nodeId, "tagName", tagName); this.set(chunkId, nodeId, "sourceIdentity", tagName !== "#text"); if (tagName !== "#text")
         this.set(chunkId, nodeId, "attr:data-node-id", nodeId); }
     deleted(chunkId: string, nodeId: string, deleted: boolean): void { const old = this.session.loadedChunk(chunkId).projection.nodes.find(n => n.nodeId === nodeId)?.deleted ?? false; this.op(chunkId, { kind: "tree-delete", nodeId, deleted }, { kind: "tree-delete", nodeId, deleted: old }); }
@@ -103,6 +106,7 @@ export class PresentationKernelSession {
     private readonly redoStack: History[] = [];
     private readonly branches = new Map<string, Set<string>>();
     private readonly runs = new Map<string, Set<string>>();
+    private collaborationDirty = false;
     private readonly peers = new Map<string, ActorPresence>();
     private readonly unsubs: (() => void)[] = [];
     private readonly listeners = new Set<(chunkIds: readonly string[]) => void>();
@@ -166,16 +170,16 @@ export class PresentationKernelSession {
             this.sequence = Math.max(this.sequence, opEnd(op));
         if (op.branchId !== "main") {
             const chunks = this.branches.get(op.branchId) ?? new Set<string>();
-            chunks.add(op.chunkId);
+            if (!chunks.has(op.chunkId)) { chunks.add(op.chunkId); this.collaborationDirty = true; }
             this.branches.set(op.branchId, chunks);
         }
         if (op.agentRunId) {
             const chunks = this.runs.get(op.agentRunId) ?? new Set<string>();
-            chunks.add(op.chunkId);
+            if (!chunks.has(op.chunkId)) { chunks.add(op.chunkId); this.collaborationDirty = true; }
             this.runs.set(op.agentRunId, chunks);
         }
     } }
-    private cache(projection: ChunkProjectionSnapshot): Loaded { const value = { projection, index: new SlideTextIndex(projection), view: projectSlideChunk(projection, this.styles) }; this.loaded.set(projection.chunkId, value); return value; }
+    private cache(projection: ChunkProjectionSnapshot): Loaded { const index = new SlideTextIndex(projection), value = { projection, index, view: projectSlideChunk(projection, this.styles, index) }; this.loaded.set(projection.chunkId, value); return value; }
     private async ensure(chunkId: string): Promise<SlideChunkView> {
         this.ready();
         const loaded = this.loaded.get(chunkId);
@@ -186,11 +190,16 @@ export class PresentationKernelSession {
             return existing;
         if (!Object.prototype.hasOwnProperty.call(this.manifest.chunkIndex, chunkId))
             fail("The slide is not indexed.");
-        const promise = (async () => { const stored = await this.store.readChunk(chunkId), tail = stored.opLog?.length ? decodeOpLogFrame(stored.opLog) : []; if (tail.some(op => op.chunkId !== chunkId))
-            fail("The slide delta has another chunk identity."); const projection = await this.client.loadChunk(chunkId, stored.snapshot ?? encodeChunkSnapshot({ formatVersion: 2, chunkId, operations: [], versionVector: {} })); this.cache(projection); this.observe(tail); for (const op of tail)
-            this.history.observe(op); if (tail.length)
-            await this.client.applyRemoteFrame(encodeSyncFrame({ kind: "opBatch", operations: tail })); if (tail.length || this.branch() !== "main")
-            await this.refresh([chunkId]); return this.loadedChunk(chunkId).view; })();
+        const promise = (async () => {
+            const stored = await this.store.readChunk(chunkId), tail = stored.opLog?.length ? decodeOpLogFrame(stored.opLog) : [];
+            if (tail.some(op => op.chunkId !== chunkId)) fail("The slide delta has another chunk identity.");
+            const projection = await this.client.loadChunk(chunkId, stored.snapshot ?? encodeChunkSnapshot({ formatVersion: 2, chunkId, operations: [], versionVector: {} }));
+            this.observe(tail);
+            for (const op of tail) this.history.observe(op);
+            if (tail.length) await this.client.applyRemoteFrame(encodeSyncFrame({ kind: "opBatch", operations: tail }));
+            const current = tail.length || this.branch() !== "main" ? (await this.client.querySemanticSlice({ chunkIds: [chunkId], branchId: this.branch() })).chunks[0]! : projection;
+            return this.cache(current).view;
+        })();
         this.pending.set(chunkId, promise);
         try {
             return await promise;
@@ -236,10 +245,11 @@ export class PresentationKernelSession {
                 }
             return next;
         });
-        const collaboration = { branchChunks: Object.fromEntries([...this.branches].map(([id, ids]) => [id, [...ids]])), agentRunChunks: Object.fromEntries([...this.runs].map(([id, ids]) => [id, [...ids]])) };
-        if (changed || JSON.stringify(collaboration) !== JSON.stringify(this.styles.presentation.collaboration ?? { branchChunks: {}, agentRunChunks: {} })) {
+        if (changed || this.collaborationDirty) {
+            const collaboration = { branchChunks: Object.fromEntries([...this.branches].map(([id, ids]) => [id, [...ids]])), agentRunChunks: Object.fromEntries([...this.runs].map(([id, ids]) => [id, [...ids]])) };
             this.styles = setPresentationStyles(this.styles.tokens, this.styles.themeCss, { ...this.styles.presentation, slides, collaboration, catalogOperations: Object.fromEntries(this.catalogClocks) });
             await this.store.writeStyles(this.styles.tokens, this.styles.themeCss);
+            this.collaborationDirty = false;
         }
     }
     private async finish(result: KernelApplyResult, broadcast = true): Promise<void> { this.observe(result.operations); await this.persist(result.operations); await this.refresh(result.changedChunkIds); if (broadcast && this.connected)
@@ -962,8 +972,8 @@ export class PresentationKernelSession {
         return this.enqueue(async () => {
             this.ready();
             for (const id of this.loaded.keys()) {
-                const bytes = await this.client.exportChunkSnapshot(id), snapshot = decodeChunkSnapshot(bytes);
-                await this.store.commitChunkSnapshot(id, bytes, Math.max(snapshot.textCheckpoint?.clock ?? 0, ...snapshot.operations.map(op => op.clock), 0));
+                const bytes = await this.client.exportChunkSnapshot(id);
+                await this.store.commitChunkSnapshot(id, bytes, this.clock);
             }
             const slides = this.styles.presentation.slides.map(s => this.loaded.get(s.chunkId)?.view.descriptor ?? s), assets = { ...this.styles.presentation.assets };
             for (const { view } of this.loaded.values())
@@ -974,6 +984,7 @@ export class PresentationKernelSession {
                     }
             this.styles = setPresentationStyles(this.styles.tokens, this.styles.themeCss, { ...this.styles.presentation, slides, assets, collaboration: { branchChunks: Object.fromEntries([...this.branches].map(([id, chunks]) => [id, [...chunks]])), agentRunChunks: Object.fromEntries([...this.runs].map(([id, chunks]) => [id, [...chunks]])) } });
             await this.store.writeStyles(this.styles.tokens, this.styles.themeCss);
+            this.collaborationDirty = false;
             const latest = decodeChunkManifest(await this.store.readManifest());
             await this.store.writeManifest(encodeChunkManifest({ ...latest, outline: this.getSlides().map((s, i) => ({ nodeId: s.rootNodeId, chunkId: s.chunkId, title: s.slide.name ?? `Slide ${i + 1}`, level: 0 })) }));
             this.manifest = decodeChunkManifest(await this.store.readManifest());

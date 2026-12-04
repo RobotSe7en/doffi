@@ -9,10 +9,11 @@ import type { WorkbookWorkerClientOptions } from "./worker.js";
 import { ColumnarWorkbookStore } from "./columnar-store.js";
 import { WorkbookFormulaBridge } from "./formula-bridge.js";
 import { decodeWorkbookTile, encodeWorkbookTile } from "./codec.js";
+import { OpEnvelopeSchema, StyleTokensSchema } from "../chunk-package/schema.js";
+import { invalid, validateKernelValue } from "../chunk-package/kernel-value.js";
 import { decodeChunkManifest, encodeChunkManifest, decodeOpLogFrame, encodeOpLogFrame } from "../chunk-package/codec.js";
 import { decodeSyncFrame, encodeSyncFrame } from "../chunk-package/sync-codec.js";
 import { BoundedSyncHistory } from "../chunk-package/sync-history.js";
-import { StyleTokensSchema } from "../chunk-package/schema.js";
 import type { ChunkManifest, ChunkStyleTokens } from "../chunk-package/schema.js";
 import type { ActorPresence, BranchId, KernelValue, OpEnvelope, SyncTransport } from "../kernel/types.js";
 import type { WorkbookV3Cell, WorkbookV3SharedData, WorkbookV3PackageStore, WorkbookViewport, WorkbookViewportFrame } from "./types.js";
@@ -62,7 +63,6 @@ export class WorkbookKernelSession {
     private readonly agentEdits = new Map<string, Edit[]>();
     private readonly listeners = new Set<(ids: readonly string[]) => void>();
     private readonly presenceListeners = new Set<(presence: ActorPresence) => void>();
-    private readonly peerVectors = new Set<string>();
     private readonly disconnectors: (() => void)[] = [];
     private syncQueue: Promise<void> = Promise.resolve();
     constructor(readonly options: WorkbookKernelSessionOptions) {
@@ -287,7 +287,8 @@ export class WorkbookKernelSession {
     async applyRemoteOps(ops: readonly OpEnvelope[]): Promise<void> { await this.acceptOperations(ops, false); }
     private async acceptOperations(ops: readonly OpEnvelope[], send = true): Promise<void> {
         // Preflight the complete batch before any kernel mutation.
-        encodeOpLogFrame(ops);
+        validateKernelValue(ops);
+        if (!OpEnvelopeSchema.array().max(1_000_000).safeParse(ops).success) invalid("Chunk data violates its strict contract.");
         for (const op of ops) {
             if (op.payload.kind === "suggestion-status")
                 continue;
@@ -409,7 +410,6 @@ export class WorkbookKernelSession {
         const frame = decodeSyncFrame(bytes), transport = this.options.transport;
         if (frame.kind === "opBatch") {
             await this.acceptOperations(frame.operations, false);
-            transport?.sendSyncFrame(encodeSyncFrame({ kind: "stateVector", versionVector: this.history.vector() }));
         }
         else if (frame.kind === "stateVector") {
             const ops = this.history.missing(frame.versionVector), known = new Set(ops.map(op => `${op.opId.actor}:${op.opId.seq}`));
@@ -437,13 +437,9 @@ export class WorkbookKernelSession {
             const window = ops.slice(0, 1024);
             for (let i = 0; i < window.length; i += 256)
                 transport?.sendSyncFrame(encodeSyncFrame({ kind: "opBatch", operations: window.slice(i, i + 256) }));
-            const identity = JSON.stringify(Object.entries(frame.versionVector).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
-            if (!this.peerVectors.has(identity)) {
-                this.peerVectors.add(identity);
-                if (this.peerVectors.size > 1024)
-                    this.peerVectors.delete(this.peerVectors.keys().next().value!);
-                transport?.sendSyncFrame(encodeSyncFrame({ kind: "stateVector", versionVector: this.history.vector() }));
-            }
+            const local = this.history.vector();
+            if (Object.entries(frame.versionVector).some(([actor, seq]) => seq > (local[actor] ?? 0)))
+                transport?.sendSyncFrame(encodeSyncFrame({ kind: "stateVector", versionVector: local }));
         }
     }
     async sortRows(sheetId: string, column: number, first = 0, count = this.engine.sheet(sheetId).rowCount - first, descending = false): Promise<Uint32Array> { const sheet = this.engine.sheet(sheetId); await this.ensureChunksLoaded(sheet.tileIds); return this.engine.sortRows(sheetId, column, first, count, descending, this.options.hostLocale ?? this.engine.shared.locale ?? "zh-CN"); }

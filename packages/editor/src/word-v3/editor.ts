@@ -37,6 +37,8 @@ export class WordV3Editor {
   private refreshQueue: Promise<void> = Promise.resolve();
   private scheduled: number | undefined;
   private disposed = false;
+  private selectionGeneration = 0;
+  private structureDirty = true;
   private editing = 0;
   private readonly media = new Map<string, { url: string; owned: boolean; release: () => void }>();
   private readonly pendingMedia = new Map<string, Promise<void>>();
@@ -53,10 +55,10 @@ export class WordV3Editor {
     this.collaboration = new WordV3Collaboration(this.session, this.canvas, this.selection, work => this.run(work), error => this.error(error));
     this.input = new WordV3Input(this);
     this.tableResize = new WordV3TableResize(this.canvas, this.session, this.pins, async ids => { ids.forEach(id => this.dirty.add(id)); await this.refresh(); }, error => this.error(error));
-    this.unsubs.push(this.session.subscribe(ids => { ids.forEach(id => this.dirty.add(id)); this.schedule(); }));
-    if (this.session.options.transport) this.unsubs.push(this.session.options.transport.onPresence(() => this.schedule()));
+    this.unsubs.push(this.session.subscribe(ids => { ids.forEach(id => this.dirty.add(id)); this.schedule(true); }));
+    if (this.session.options.transport) this.unsubs.push(this.session.options.transport.onPresence(() => this.schedule(true)));
     this.observer = new host.ownerDocument.defaultView!.MutationObserver(records => {
-      if (records.some(record => { const target = record.target.nodeType === 1 ? record.target as Element : record.target.parentElement; return !target?.closest("[data-word-v3-selection],[data-word-v3-collaboration],[data-word-v3-resize]"); })) this.schedule();
+      if (records.some(record => { const target = record.target.nodeType === 1 ? record.target as Element : record.target.parentElement; return !target?.closest("[data-word-v3-selection],[data-word-v3-collaboration],[data-word-v3-resize]"); })) this.schedule(true);
     });
     this.observer.observe(this.canvas.stage, { childList: true, subtree: true });
     const repaint = (): void => this.schedule(), view = host.ownerDocument.defaultView!;
@@ -64,7 +66,7 @@ export class WordV3Editor {
     this.unsubs.push(() => { this.canvas.element.removeEventListener("scroll", repaint); view.removeEventListener("resize", repaint); });
     this.selectionResize = view.ResizeObserver ? new view.ResizeObserver(repaint) : undefined; this.selectionResize?.observe(this.canvas.element);
     this.canvas.stage.setAttribute("role", "textbox"); this.canvas.stage.setAttribute("aria-multiline", "true"); this.setMode(this.currentMode);
-    this.ready = this.canvas.ready.then(() => { this.decorate(); this.paint(); });
+    this.ready = this.canvas.ready.then(() => { this.paintStructure(); this.paint(); });
   }
   get mode(): WordV3EditorMode { return this.currentMode; }
   get editable(): boolean { return this.currentMode === "edit"; }
@@ -76,18 +78,22 @@ export class WordV3Editor {
     this.canvas.stage.setAttribute("aria-readonly", String(mode !== "edit")); this.canvas.stage.tabIndex = 0;
     this.canvas.element.dataset.wordV3Mode = mode;
     if (mode === "readonly") { this.pins.release("focus"); this.tableResize?.cancel(); }
+    this.schedule(true);
   }
   error(error: unknown): void { this.options.onError?.(error); }
-  private schedule(): void {
+  private schedule(structure = false): void {
+    if (structure) this.structureDirty = true;
     if (this.disposed || this.scheduled !== undefined) return;
     this.scheduled = this.canvas.element.ownerDocument.defaultView!.requestAnimationFrame(() => {
-      this.scheduled = undefined; void this.refresh().then(() => { this.decorate(); this.paint(); }).catch(error => this.error(error));
+      this.scheduled = undefined;
+      if (this.dirty.size || this.structureDirty) void this.refresh().catch(error => this.error(error)); else this.paint();
     });
   }
   changedSelection(): void {
+    const generation = ++this.selectionGeneration;
     this.paint(); this.collaboration.sendPresence();
-    // Prefetch model data only, preparing a synchronous LAN HTTP ClipboardEvent.
-    void this.selection.parts().catch(error => this.error(error));
+    const cancelled = (): boolean => this.disposed || generation !== this.selectionGeneration;
+    void this.selection.prepareClipboard(4, cancelled).catch(error => { if (!cancelled()) this.error(error); });
   }
   private decorate(): void {
     for (const element of this.canvas.stage.querySelectorAll<HTMLElement>("p[data-node-id],h1[data-node-id],h2[data-node-id],h3[data-node-id],h4[data-node-id],h5[data-node-id],h6[data-node-id]")) {
@@ -97,15 +103,21 @@ export class WordV3Editor {
       if (node?.text === "") { const span = element.ownerDocument.createElement("span"); span.dataset.wordSourceNode = node.nodeId; span.dataset.wordFrom = "0"; span.dataset.wordTo = "0"; span.append(element.ownerDocument.createTextNode("")); element.append(span); }
     }
   }
-  private paint(): void { if (this.disposed) return; this.releaseUnusedMedia(); paintWordV3Selection(this.canvas.stage, this.selection, this.selectionLayer, this.canvas.element); this.collaboration.render(); this.paintTableHandles(); }
+  private paint(): void { if (!this.disposed) paintWordV3Selection(this.canvas.stage, this.selection, this.selectionLayer, this.canvas.element); }
+  private paintStructure(): void {
+    if (this.disposed) return;
+    this.structureDirty = false; this.decorate(); this.releaseUnusedMedia(); this.collaboration.render(); this.paintTableHandles();
+  }
   private paintTableHandles(): void {
     this.resizeLayer.replaceChildren(); if (!this.editable) return;
     const bounds = this.canvas.stage.getBoundingClientRect();
-    for (const table of this.canvas.stage.querySelectorAll<HTMLElement>("table[data-node-id]")) {
+    for (const table of this.canvas.stage.querySelectorAll<HTMLElement>(".word-v3-body table[data-node-id]")) {
       const chunkId = table.closest<HTMLElement>("[data-word-chunk-id]")?.dataset.wordChunkId, nodeId = table.dataset.nodeId;
       if (!chunkId || !nodeId) continue;
       const node = this.session.getChunk(chunkId)?.nodes.get(nodeId), grid = node?.properties.grid as readonly number[] | undefined; if (!grid) continue;
-      const rect = table.getBoundingClientRect(), clip = table.closest<HTMLElement>(".word-v3-body")!.getBoundingClientRect(), pageIndex = Number(table.closest<HTMLElement>("[data-word-page-index]")!.dataset.wordPageIndex);
+      const body = table.closest<HTMLElement>(".word-v3-body"), page = table.closest<HTMLElement>("[data-word-page-index]");
+      if (!body || !page) continue;
+      const rect = table.getBoundingClientRect(), clip = body.getBoundingClientRect(), pageIndex = Number(page.dataset.wordPageIndex);
       const top = Math.max(rect.top, clip.top), bottom = Math.min(rect.bottom, clip.bottom); if (bottom <= top) continue; let x = rect.left;
       for (let index = 0; index < grid.length; index++) {
         x += grid[index]! * 4 / 3;
@@ -153,7 +165,8 @@ export class WordV3Editor {
 
   refresh(): Promise<void> {
     const task = this.refreshQueue.then(async () => {
-      if (this.disposed || this.input.composing || this.editing || this.pins.has("table-drag")) return;
+      if (this.disposed) return;
+      if (this.input.composing || this.editing || this.pins.has("table-drag")) { this.paint(); return; }
       const ids = [...this.dirty]; this.dirty.clear();
       if (ids.length) {
         const resume = this.input.suspendSelection();
@@ -161,13 +174,14 @@ export class WordV3Editor {
           await this.canvas.invalidateChunks(ids);
           reconcileWordV3Fragments(this.canvas, ids, this.selection.range?.focus);
           await this.activatePatchedMedia();
-          this.decorate(); this.input.restore();
+          this.structureDirty = true; this.decorate(); this.input.restore();
           const active = (this.canvas.stage.getRootNode() as ShadowRoot).activeElement;
           const restored = this.selection.range?.focus;
           if (this.editable && restored && (active === this.canvas.stage || this.canvas.stage.contains(active))) this.pins.pin("focus", restored);
           this.collaboration.sendPresence("typing");
         } finally { resume(); }
       }
+      if (this.structureDirty) this.paintStructure();
       this.paint();
     });
     this.refreshQueue = task.catch(error => this.error(error)); return task;
@@ -181,7 +195,7 @@ export class WordV3Editor {
   }
   async idle(): Promise<void> { await this.operationQueue; await this.session.idle(); await this.refresh(); }
   async dispose(): Promise<void> {
-    if (this.disposed) return; this.disposed = true;
+    if (this.disposed) return; this.disposed = true; this.selectionGeneration++;
     if (this.scheduled !== undefined) this.canvas.element.ownerDocument.defaultView!.cancelAnimationFrame(this.scheduled);
     this.observer.disconnect(); this.selectionResize?.disconnect(); this.unsubs.splice(0).forEach(unsubscribe => unsubscribe()); this.input.dispose(); this.tableResize.dispose(); this.collaboration.dispose(); this.pins.dispose(); this.selection.clear();
     this.selectionLayer.width = 0; this.selectionLayer.height = 0; this.selectionLayer.remove(); this.resizeLayer.replaceChildren(); this.resizeLayer.remove(); this.dirty.clear(); for (const asset of this.media.values()) { if (asset.owned) URL.revokeObjectURL(asset.url); asset.release(); } this.media.clear(); for (const release of this.pendingMediaReleases.values()) release(); this.pendingMediaReleases.clear(); this.canvas.dispose();

@@ -30,7 +30,7 @@ Typed筛选是单条LWW事务，支持有界差量协作、补偿Undo/Redo、Age
 
 ## 性能与范围
 
-由主代理串行运行 `node scripts/phase3-1-workbook-benchmark.mjs`。脚本固定500,000×20真实填充值，含5000个独立公式（前5000行T列各引用本行A列），逐Tile落磁盘，实际Worker冷开只读首Tile；全量预热耗时另列，随后测排序置换、筛选、视口、编辑/Undo/Redo。计数spy插入真实assetDigest实现，非估算常数。脚本写原始JSON并把本次实测追加到本文。
+由主代理串行运行 `node scripts/phase3-1-workbook-benchmark.mjs`。脚本固定500,000×20真实填充值，含5000个独立公式（前5000行T列各引用本行A列），逐Tile落磁盘，实际Worker冷开只读首Tile；全量预热耗时另列，随后测排序置换、筛选、视口、编辑/Undo/Redo。计数spy插入真实assetDigest实现，非估算常数。脚本默认只写原始 JSON；显式 `DOFFI_UPDATE_ACCEPTANCE=1` 才更新本文基准段，并保留 `<!-- integrated-engineering -->` 及其后的全部内容。
 
 高级对象原生语义通过CAS原件保留；本阶段尚无Canvas 2D高级对象展示/编辑UI（属3.2及以后）。未运行Excel/WPS实机，不作此类声明。未以简单往返扩大为原生未知内容的完整语义可编辑性验收。全部工程与容量结果以主代理最终源串行运行记录为准。
 
@@ -65,3 +65,14 @@ Typed筛选是单条LWW事务，支持有界差量协作、补偿Undo/Redo、Age
 ## 最终集成工程检查
 
 最终运行时代码 `af42e2f`：包构建、边界、ES2019／旧浏览器静态兼容、工具类型（Node编译器heap 8GiB）和Playground构建通过。完整测试 406 文件、4,451 通过、2项起点已有失败、零跳过；新增功能无失败。4项独立packed消费全部实际执行通过。完整命令、两个基线失败、各线commit、公共入口与三线原始证据见[三线本地验收](v3-parallel-acceptance.md)。整体测试退出1，未宣称全库全绿。
+
+
+## Wave A.5 审计修复（2026-12-04）
+
+在线收到 opBatch 后不再回发 stateVector；握手补发缺失操作后仅在对方至少一个 actor 的 seq 严格领先时发送本地向量，移除 peerVectors 回显缓存。双在线单格编辑严格断言 1 个 opBatch、0 个 stateVector；双端断线各自编辑后，仅由一端发起向量即可双向补齐。
+
+构造时缓存未隐藏基础行高，筛选不再逐行 `rowDimensions.find`；状态或有效行高不变不写 Fenwick。100,000 行／2,000 段自定义行高的筛选与清除合计必须 <200ms，且逐行恢复精确；另覆盖原生隐藏行不写及自动测量／最低默认行高恢复。viewport 循环外复用表与位图。操作提交保留严格信封、有限普通数据、循环／预算与整批预检，但不为丢弃结果序列化 OpLog；显式 flush 才写增量。manifest 字节缓存隔离宿主读取，所有 manifest 变更均置脏；已验证的自定界 delta 原字节直接拼接。
+
+工作表与共享字符串通过 SAX 成功验证后记录 part 路径，最终保留检查跳过其全树重建；其他 XML／rels／VML 仍严格验证，错误源继续在任何 CAS 写入前失败。回归用真实 validateXml spy 核对流式与剩余 part 边界。
+
+最终 Core 定向 7 文件／62 项、Office 定向 3 文件／70 项均通过（包含其他两线指定文件）。默认基准不修改受控文档，显式更新保留集成段；500,000×20／5,000 公式串行重测与证据见 [Wave A.5 集成记录](v3-parallel-acceptance.md#wave-a5-审计修复验收2026-12-04)。没有修改 V1 或放宽原门槛。

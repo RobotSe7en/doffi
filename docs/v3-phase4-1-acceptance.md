@@ -11,7 +11,7 @@
 - 默认只读 manifest、styles 和首页；冷页原始快照字节直接交给 `KernelClient.loadChunk()`。会话不做 snapshot decode → encode → decode。媒体仅存 CAS 指针；格式校验在 `putAsset` 之前完成，LRU 默认 128 MiB、接受的缓存上限 150 MiB；支持 `readRange` / `resolvePlayableUrl`。
 - 新增／删除／复制／重排页面，对象增删、移动、缩放、旋转、层级、组合／解组，文字与四字体角色格式，表格行列／合拆／尺寸／内容，图表常量和备注编辑，经同一操作与补偿历史边界提交。复制页重新分配节点、图表和数据集身份，保留数据字面字符串。
 - 协作默认 `suggestion_overlay`；多操作命令的 hunk 按组原子采纳／拒绝，保留新文本身份别名。`direct_commit` 需要宿主授权并支持 `revertAgentRun`。握手只交换 version vector，并按缺失区间补发，内存重发窗口为 1,024 条、每帧最多 256 条；冷页操作持久化但不强制加载。冷页重排和删除更新轻量导航 LWW 索引。Presence 与传输全部由宿主注入，无网络服务、房态或 Agent Runtime。
-- 原生 OOXML 基础映射继续调用已有 `importPptx` / `exportPptx`。关系无关的残余 XML 在导入时进 CAS，输出时按当前对象／页面身份回放；动画目标按当前 native ID 重写。覆盖 transition、animation、theme defaults/formats、tags、table styles、handout master/theme 与原生 EMF。媒体容器扩展只拆装带 poster 的 embedded audio/video 关系，图片、形状、文字等继续交给既有映射器。输出执行兼容模式的原生重开校验。
+- 原生 OOXML 基础映射继续调用已有 `importPptx` / `exportPptx`。关系无关的残余 XML 在导入时进 CAS，输出时按当前对象／页面身份回放；动画目标按当前 native ID 重写。覆盖 transition、animation、theme defaults/formats、tags、table styles、handout master/theme 与原生 EMF。媒体容器扩展只拆装带 poster 的 embedded audio/video 关系，图片、形状、文字等继续交给既有映射器。输出默认复用一份当前源导出模型；仅显式 `verifyReopen: true` 执行兼容模式的原生重开校验，独立往返测试始终保留重开验证。
 
 ## 定向单测与原生往返
 
@@ -72,3 +72,12 @@ DrawingML 只有一个 Latin 字体槽。v3 内可保存独立 ASCII/HANSI 角�
 ## 最终集成工程检查
 
 最终运行时代码 `af42e2f`：包构建、边界、ES2019／旧浏览器静态兼容、工具类型（Node编译器heap 8GiB）和Playground构建通过。完整测试 406 文件、4,451 通过、2项起点已有失败、零跳过；新增功能无失败。4项独立packed消费全部实际执行通过。完整命令、两个基线失败、各线commit、公共入口与三线原始证据见[三线本地验收](v3-parallel-acceptance.md)。整体测试退出1，未宣称全库全绿。
+
+
+## Wave A.5 审计修复（2026-12-04）
+
+生产 `exportChunkedPackageToPptx()` 复用一份 openDocument 模型及 fragments 供原生导出、残余回放和媒体装配；默认不再 detach→importPptx→openDocument 整包重开。可选 `verifyReopen` 默认 false，显式开启才执行原校验。带图像的回归 spy 严格断言默认只 open 一次、0 次 importPptx，显式校验增加的媒体摘要调用单独验证；41 项原有 native chunk 往返重开继续通过。无剥离音视频的导入直接提交原始快照，回归确认不再逐页构造内核。
+
+`SlideTransaction.remove()` 读取并更新事务内 register 缓存；初值存在／不存在的 set→remove、remove→set 均精确核对多轮 Undo/Redo。投影复用同一个 SlideTextIndex，按 parent 建索引替代每节点扫描全树；有 tail 的冷开仅 cache 一次，并验证尾部编辑结果。flush 使用会话 clock，存储边界验证仍保留；branch/run 新增 chunk 时才置 collaboration 脏标记和写共享元数据，不再每次 persist 双次 stringify。
+
+最终 Core 定向 7 文件／62 项、Office 定向 3 文件／70 项通过，PPTX chunk 往返为 43 项（原有 41 项加 2 项回归）。200 页高清媒体指针串行重测、工程门禁及原始 JSON 见 [Wave A.5 集成记录](v3-parallel-acceptance.md#wave-a5-审计修复验收2026-12-04)。未扩大 PowerPoint/WPS、播放 UI 或 V1 切净的验收声明。

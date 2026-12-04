@@ -11,7 +11,7 @@
 - 聚焦、IME、表格拖拽分别持有独立 pin 租约。IME 和拖拽期间延后模型投影更新；滚动与后台测量仍保留活跃段落。结束／失焦／取消／销毁释放相应租约。
 - `beforeinput`、原生回退 `input`、`composition*` 和键盘命令共用 WordKernelSession。逻辑光标保留永久 ItemID；Undo 删除原节点后按 ItemID 迁移。模型提交和光标恢复期间抑制陈旧原生 `selectionchange` 回写。
 - 局部刷新直接复用测量池已裁切的 `WordDomData`，大表使用原有 `projectWordTablePageSlice`。keyed morph 在当前挂载页内更新，保留活跃段落及祖先链；不为刷新释放 focus pin。新媒体按需读取 CAS，并释放编辑器创建的 URL 和缓存 pin。
-- 逻辑全选只加载首尾语义端点；文本提取和复制按需读取受影响块，绝不挂载冷页。跨块替换／删除通过 `replaceTextRanges(..., { joinParagraphs: true })` 进入一次事务和一次 Undo。高亮只把视口内已挂载片段的相交矩形绘制到单个 Canvas 2D，不创建逐片段 DOM。
+- 逻辑全选只加载首尾语义端点；文本提取和复制按需读取受影响块，绝不挂载冷页。跨块替换／删除通过 `replaceTextRanges` 进入一次事务和一次 Undo；同节段落链允许合并，跨节文本替换保留节边界。高亮只把视口内已挂载片段的相交矩形绘制到单个 Canvas 2D，不创建逐片段 DOM。
 - 跨段格式统一调用 `formatTextRanges`，整次格式命令仅产生一次 Undo。命令控制器覆盖字符／四字体角色、段落／标题／编号、表格结构与尺寸、CAS 插图、分页符／域、修订审阅和永久批注。表格列与行提供实际指针命中 handle。
 - 建议覆层提供逐 hunk 和整 branch 的采纳／拒绝；直写模式提供按 run 撤回，并保留后续人类编辑。Presence 节流发送永久坐标，远端标签只出现在已挂载页。SDK 不持有网络连接服务、身份或 Agent Runtime。
 
@@ -91,3 +91,14 @@ node scripts/phase2-3-word-editor-benchmark.mjs
 ## 最终集成工程检查
 
 最终运行时代码 `af42e2f`：包构建、边界、ES2019／旧浏览器静态兼容、工具类型（Node编译器heap 8GiB）和Playground构建通过。完整测试 406 文件、4,451 通过、2项起点已有失败、零跳过；新增功能无失败。4项独立packed消费全部实际执行通过。完整命令、两个基线失败、各线commit、公共入口与三线原始证据见[三线本地验收](v3-parallel-acceptance.md)。整体测试退出1，未宣称全库全绿。
+
+
+## Wave A.5 审计修复（2026-12-04）
+
+基线 `feat/docx-perf-ux@ab6cc5f`。`parts()` 和同步 `clipboardText()` 只遍历 `sectionIndex !== undefined` 的正文 chunk；两节之间夹入页眉／页脚的合成包验证 Ctrl+A 复制、整段替换／删除、一步 Undo/Redo 与持久化重开均保留 story。跨节替换保留节容器，避免请求非法的跨节段落合并。
+
+表格柄限定 `.word-v3-body table[data-node-id]`，正文与页面祖先缺失时跳过；页眉含表格的浏览器回归覆盖只读→编辑与滚动，0 错误、0 页眉拖拽柄。滚动仅更新选区 Canvas，结构装饰仅随内容／挂载页／模式／Presence 变化刷新；完整测量后的纯滚动保持页、正文表格柄与 Presence 子节点身份，折叠光标 0 矩形、0 source span 几何扫描。段落顺序用按 `WordChunkView` 隔离的 WeakMap 缓存，并验证结构编辑后刷新。
+
+`changedSelection()` 仅对最多 4 个正文 chunk 预取；代数、选区身份变化及 dispose 阻止后续旧读。大选区保留冷模型；copy/cut／格式／删除仍按需加载。浏览器基准先在冷开状态触发 Ctrl+A，再实际分派 copy 进入异步 textarea 回退，独立按全部正文节点核对精确全文；原有同步 ClipboardEvent 与跨 500 页 Shift+Click 断言保留。
+
+最终定向：Editor 4 文件／18 项、Core 编辑契约与 Office DOCX 编辑契约均通过。工程门禁、串行双来源基准与原始 JSON 见 [Wave A.5 集成记录](v3-parallel-acceptance.md#wave-a5-审计修复验收2026-12-04)。没有修改 V1 或放宽原门槛。

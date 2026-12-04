@@ -49,3 +49,52 @@ it("moves a permanent endpoint out of an undone split paragraph", async () => {
   await session.undo(); expect(selection.range?.focus).toMatchObject({ nodeId: "p0", offset: 3 });
   await session.redo(); expect(selection.range?.focus.nodeId).toBe(id); await session.dispose();
 });
+
+it("keeps interleaved header/footer stories out of body copy, replacement, deletion and undo", async () => {
+  const { wordV3StoryStore } = await import("./fixtures/word-v3-stories.js"), store = await wordV3StoryStore();
+  const session = createWordKernelSession({ actorId: "human", store, clientOptions: { inlineFallback: true } }); await session.open();
+  const selection = new WordV3Selection(session), reads = vi.spyOn(store, "readChunk");
+  try {
+    await selection.selectAll();
+    expect(selection.clipboardText()).toBe("第一节𠀀\n第二节");
+    expect(await selection.text()).toBe("第一节𠀀\n第二节");
+    expect(reads.mock.calls.every(([id]) => !id.startsWith("story."))).toBe(true);
+    await session.ensureChunksLoaded(session.getStyles().word.chunks.filter(d => d.sectionIndex === undefined).map(d => d.chunkId));
+    const stories = () => session.getStyles().word.chunks.filter(d => d.sectionIndex === undefined).map(d => session.getChunk(d.chunkId));
+    const before = stories();
+    await selection.replace("替换"); expect((await session.readParagraph("body-1")).text).toBe("替换"); expect(stories()).toEqual(before);
+    await session.undo(); await selection.selectAll(); await selection.delete(); expect((await session.readParagraph("body-1")).text).toBe(""); expect(stories()).toEqual(before);
+    await session.undo(); expect((await session.readParagraph("body-2")).text).toBe("第二节"); expect(stories()).toEqual(before);
+    await session.redo(); await session.flush();
+    const reopened = createWordKernelSession({ actorId: "reopen", store, clientOptions: { inlineFallback: true } }); await reopened.open();
+    try { expect((await reopened.readParagraph("header-p")).text).toBe("页眉保留"); expect((await reopened.readParagraph("footer-p")).text).toBe("页脚保留"); expect((await reopened.readParagraph("body-1")).text).toBe(""); }
+    finally { await reopened.dispose(); }
+  } finally { await session.dispose(); }
+});
+
+it("warms only up to four body chunks and stops an obsolete prefetch between reads", async () => {
+  const { session } = await setup(10), selection = new WordV3Selection(session), ensure = vi.spyOn(session, "ensureChunksLoaded");
+  try {
+    await selection.selectAll(); ensure.mockClear();
+    await selection.prepareClipboard(4, () => false); expect(ensure).not.toHaveBeenCalled();
+    await session.ensureChunksLoaded(["s0.c3"]);
+    selection.set({ chunkId: "s0.c0", nodeId: "p0", offset: 0 }, { chunkId: "s0.c3", nodeId: "p3", offset: 1 });
+    ensure.mockClear(); let cancelled = false;
+    ensure.mockImplementationOnce(async () => { cancelled = true; return []; });
+    await selection.prepareClipboard(4, () => cancelled); expect(ensure).toHaveBeenCalledTimes(1);
+    ensure.mockClear();
+    ensure.mockImplementationOnce(async () => { selection.clear(); return []; });
+    await selection.prepareClipboard(4, () => false); expect(ensure).toHaveBeenCalledTimes(1);
+  } finally { await session.dispose(); }
+});
+
+it("refreshes paragraph order after structural edits replace a chunk view", async () => {
+  const { session } = await setup(1), selection = new WordV3Selection(session), first = { chunkId: "s0.c0", nodeId: "p0", offset: 0 };
+  try {
+    expect(selection.compare(first, { ...first, offset: 1 })).toBeLessThan(0);
+    const id = await session.splitParagraph("p0", 2), second = { ...first, nodeId: id };
+    expect(selection.compare(first, second)).toBeLessThan(0);
+    expect(selection.compare(second, first)).toBeGreaterThan(0);
+    await session.undo(); await session.redo(); expect(selection.compare(first, second)).toBeLessThan(0);
+  } finally { await session.dispose(); }
+});

@@ -61,3 +61,86 @@ it("filters through one compact transaction with undo, redo, persistence and laz
 it("synchronizes filter decisions and keeps later peer changes during compensation", async () => { const relay = new InMemorySyncRelay(), a = createWorkbookKernelSession({ actorId: "a", store: await fixture(), transport: relay.createTransport(), clientOptions: { inlineFallback: true } }), b = createWorkbookKernelSession({ actorId: "b", store: await fixture(), transport: relay.createTransport(), clientOptions: { inlineFallback: true } }); await a.open(); await b.open(); await a.filterRows("s", 0, { operator: "gt", value: 1 }); await new Promise(resolve => setTimeout(resolve, 10)); expect(b.store.filteredRows.get("s")!.get(2)).toBe(true); await b.clearFilter("s"); await new Promise(resolve => setTimeout(resolve, 10)); await a.undo(); expect((await a.readFilterState("s"))!.state.autoFilter).toBe(null); await a.dispose(); await b.dispose(); });
 it("accepts/rejects suggested filters and compensates direct agent filter commits", async () => { const session = createWorkbookKernelSession({ actorId: "h", store: await fixture(), clientOptions: { inlineFallback: true }, allowDirectCommit: true }); await session.open(); const state = { autoFilter: { range: { from: { row: 0, column: 0 }, to: { row: 599, column: 19 } }, columns: [{ column: 0, hiddenButton: false, showButton: true, criterion: { kind: "custom" as const, and: false, tests: [{ operator: "greaterThan" as const, value: "1" }] } }] }, fast: { column: 0, filter: { operator: "gt" as const, value: 1 } } }, op = { opId: { actor: "agent", seq: 1 }, clock: 1, chunkId: "s.t0.0", branchId: "sug:filter" as const, actorKind: "agent" as const, agentRunId: "filter", payload: { kind: "map-set" as const, nodeId: "s", key: "filter", value: { sheetId: "s", state } } }; await session.applyRemoteOps([op]); expect(session.store.filteredRows.get("s")!.get(2)).toBe(false); await session.acceptBranch("sug:filter"); expect(session.store.filteredRows.get("s")!.get(2)).toBe(true); await session.undo(); expect(session.store.filteredRows.get("s")!.get(2)).toBe(false); await session.applyRemoteOps([{ ...op, opId: { actor: "agent", seq: 2 }, clock: 9, branchId: "main", agentRunId: "direct-filter" }]); expect(session.store.filteredRows.get("s")!.get(2)).toBe(true); await session.revertAgentRun("direct-filter"); expect(session.store.filteredRows.get("s")!.get(2)).toBe(false); await session.dispose(); });
 it("recomputes SUBTOTAL and formula caches when a worksheet filter changes", async () => { const store = await fixture(), session = createWorkbookKernelSession({ actorId: "h", store, clientOptions: { inlineFallback: true } }); await session.open(); await session.setCell("s", 1, 0, { value: 1 }); await session.setCell("s", 2, 0, { value: 3 }); await session.setCell("s", 0, 1, { value: null, formula: "=SUBTOTAL(9,A2:A3)" }); expect((await session.getCell("s", 0, 1)).value).toBe(4); await session.filterRows("s", 0, { operator: "gt", value: 2 }); expect((await session.getCell("s", 0, 1)).value).toBe(3); await session.undo(); expect((await session.getCell("s", 0, 1)).value).toBe(4); await session.dispose(); });
+
+it("sends exactly one opBatch and no vector echoes for an online one-cell edit", async () => {
+  const relay = new InMemorySyncRelay(), ta = relay.createTransport(), tb = relay.createTransport();
+  const a = createWorkbookKernelSession({ actorId: "a", store: await fixture(), transport: ta, clientOptions: { inlineFallback: true } }), b = createWorkbookKernelSession({ actorId: "b", store: await fixture(), transport: tb, clientOptions: { inlineFallback: true } });
+  await a.open(); await b.open(); await new Promise(resolve => setTimeout(resolve, 10));
+  const sa = vi.spyOn(ta, "sendSyncFrame"), sb = vi.spyOn(tb, "sendSyncFrame");
+  try {
+    await a.setCell("s", 0, 0, { value: 77 }); await new Promise(resolve => setTimeout(resolve, 10));
+    expect((await b.getCell("s", 0, 0)).value).toBe(77);
+    expect([...sa.mock.calls, ...sb.mock.calls].map(([bytes]) => decodeSyncFrame(bytes).kind)).toEqual(["opBatch"]);
+  } finally { await a.dispose(); await b.dispose(); vi.restoreAllMocks(); }
+});
+
+it("filters and restores 100,000 styled rows without dimension scans or no-op Fenwick writes", () => {
+  const rowDimensions = Array.from({ length: 2000 }, (_, i) => ({ from: i * 50, to: i * 50 + 49, heightPt: 15 + i % 20, hidden: i % 17 === 0 }));
+  const data: WorkbookV3SharedData = { sheets: [{ sheetId: "s", name: "Sheet", rowCount: 100000, columnCount: 1, tileIds: [], metadata: { defaultColumnWidth: 8, rowDimensions, columnDimensions: [] } as never }], strings: [""], styles: [null], dateSystem: "1900" };
+  const store = new ColumnarWorkbookStore(data), heights = store.rowHeights.get("s")!;
+  const before = Float64Array.from({ length: 100000 }, (_, row) => heights.get(row));
+  const find = vi.spyOn(rowDimensions, "find");
+  const start = performance.now(); store.filterRows("s", 0, (_, row) => row % 3 === 0); store.filterRows("s", 0, () => true); const elapsed = performance.now() - start;
+  expect(Float64Array.from({ length: 100000 }, (_, row) => heights.get(row))).toEqual(before);
+  expect(find).not.toHaveBeenCalled(); expect(elapsed).toBeLessThan(200);
+  const set = vi.spyOn(heights, "set");
+  store.setRowFiltered("s", 1, false); store.setRowFiltered("s", 1, true); store.setRowFiltered("s", 1, false);
+  expect(set).not.toHaveBeenCalled(); // Row 1 is natively hidden; its effective height remains zero.
+  set.mockRestore(); find.mockRestore();
+});
+
+it("rejects malformed envelope fields and cyclic payloads before mutating a remote batch", async () => {
+  const s = createWorkbookKernelSession({ actorId: "h", store: await fixture(), clientOptions: { inlineFallback: true } }); await s.open();
+  const op = { opId: { actor: "r", seq: 1 }, clock: 1, chunkId: "s.t0.0", branchId: "main" as const, actorKind: "human" as const, payload: { kind: "map-set" as const, nodeId: "0.0", key: "cell", value: { sheetId: "s", row: 0, column: 0, cell: { value: 99 } } } };
+  const cyclic: any = {}; cyclic.self = cyclic;
+  try {
+    for (const bad of [{ ...op, extra: true }, { ...op, opId: { actor: "r", seq: 0 } }, { ...op, payload: { ...op.payload, value: cyclic } }]) {
+      await expect(s.applyRemoteOps([op, bad as never])).rejects.toMatchObject({ code: "InvalidDocument" }); expect((await s.getCell("s", 0, 0)).value).toBe(1);
+    }
+  } finally { await s.dispose(); }
+});
+
+it("caches manifest bytes with isolated reads and concatenates validated delta frames verbatim", async () => {
+  const codec = await import("../src/chunk-package/codec.js"), store = await fixture(), encodeManifest = vi.spyOn(codec, "encodeChunkManifest");
+  try {
+    const first = await store.readManifest(), second = await store.readManifest(); expect(encodeManifest).toHaveBeenCalledTimes(1);
+    first[0] = 0; expect(await store.readManifest()).toEqual(second);
+    await store.writeManifest(second); await store.readManifest(); expect(encodeManifest).toHaveBeenCalledTimes(2);
+    const base = (seq: number) => ({ clock: seq, chunkId: "s.t0.0", branchId: "main" as const, actorKind: "human" as const, opId: { actor: "r", seq }, payload: { kind: "map-set" as const, nodeId: "0.0", key: "cell", value: { sheetId: "s", row: 0, column: 0, cell: { value: seq } } } });
+    const frames = [codec.encodeOpLogFrame([base(1)]), codec.encodeOpLogFrame([base(2)])];
+    for (const bytes of frames) await store.writeChunkDelta("s.t0.0", bytes);
+    const encode = vi.spyOn(codec, "encodeOpLogFrame"), decoded = vi.spyOn(codec, "decodeOpLogFrame"), result = await store.readChunk("s.t0.0");
+    expect(result.opLog).toEqual(new Uint8Array([...frames[0]!, ...frames[1]!])); expect(encode).not.toHaveBeenCalled(); expect(decoded).not.toHaveBeenCalled();
+    expect(codec.decodeOpLogFrame(result.opLog!)).toEqual([base(1), base(2)]);
+    await store.commitChunkSnapshot("s.t0.0", result.snapshot!, 3); await store.readManifest(); expect(encodeManifest).toHaveBeenCalledTimes(3);
+  } finally { vi.restoreAllMocks(); }
+});
+
+it("fills both offline edit histories after a disconnected peer reconnects with one vector", async () => {
+  const relay = new InMemorySyncRelay(), rawA = relay.createTransport(), rawB = relay.createTransport(); let online = true;
+  const wrap = (raw: typeof rawA) => ({ ...raw, sendSyncFrame(bytes: Uint8Array) { if (online) raw.sendSyncFrame(bytes); } });
+  const a = createWorkbookKernelSession({ actorId: "a", store: await fixture(), transport: wrap(rawA), clientOptions: { inlineFallback: true } }), b = createWorkbookKernelSession({ actorId: "b", store: await fixture(), transport: wrap(rawB), clientOptions: { inlineFallback: true } });
+  try {
+    await a.open(); await b.open(); await new Promise(resolve => setTimeout(resolve, 10)); online = false; rawA.disconnect(); rawB.disconnect();
+    await a.setCell("s", 0, 0, { value: 81 }); await b.setCell("s", 300, 0, { value: 92 });
+    expect((await b.getCell("s", 0, 0)).value).toBe(1); expect((await a.getCell("s", 300, 0)).value).toBe(2);
+    await rawA.connect("regression"); await rawB.connect("regression"); online = true;
+    rawB.sendSyncFrame(encodeSyncFrame({ kind: "stateVector", versionVector: { b: 1 } })); await new Promise(resolve => setTimeout(resolve, 10)); await a.flush(); await b.flush();
+    for (const s of [a, b]) { expect((await s.getCell("s", 0, 0)).value).toBe(81); expect((await s.getCell("s", 300, 0)).value).toBe(92); }
+  } finally { await a.dispose(); await b.dispose(); }
+});
+
+it("restores measured and minimum automatic heights after clearing a filter", () => {
+  const store = new ColumnarWorkbookStore({ sheets: [{ sheetId: "s", name: "Sheet", rowCount: 3, columnCount: 1, tileIds: [] }], strings: [""], styles: [null], dateSystem: "1900" });
+  store.setMeasuredRowHeight("s", 0, 55); store.setMeasuredRowHeight("s", 1, 10);
+  const heights = store.rowHeights.get("s")!, before = [heights.get(0), heights.get(1), heights.get(2)];
+  store.filterRows("s", 0, () => false); store.filterRows("s", 0, () => true);
+  expect([heights.get(0), heights.get(1), heights.get(2)]).toEqual(before);
+});
+
+it("preflights cell edits without allocating discarded OpLog bytes before explicit persistence", async () => {
+  const codec = await import("../src/chunk-package/codec.js"), s = createWorkbookKernelSession({ actorId: "h", store: await fixture(), clientOptions: { inlineFallback: true } }); await s.open();
+  const encode = vi.spyOn(codec, "encodeOpLogFrame");
+  try { await s.setCell("s", 0, 0, { value: 17 }); expect(encode).not.toHaveBeenCalled(); await s.flush(); expect(encode).toHaveBeenCalled(); }
+  finally { await s.dispose(); encode.mockRestore(); }
+});

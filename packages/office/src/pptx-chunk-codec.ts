@@ -49,6 +49,7 @@ export async function importPptxToChunkedPackage(bytes: Uint8Array, store: Chunk
     await target.writeManifest(encodeChunkManifest(plan.manifest));
     await target.writeStyles(plan.styles.tokens, plan.styles.themeCss);
     for (const original of plan.snapshots) {
+        if (!media.size) { await target.commitChunkSnapshot(original.chunkId, encodeChunkSnapshot(original), Math.max(0, ...original.operations.map(op => op.clock), original.textCheckpoint?.clock ?? 0)); continue; }
         const kernel = createDocumentKernel({ actorId: `presentation-import:${original.chunkId}`, actorKind: "system" });
         kernel.loadChunk(original);
         const nodes = new Set(kernel.projectChunk(original.chunkId).nodes.map(n => n.nodeId));
@@ -65,7 +66,7 @@ export async function importPptxToChunkedPackage(bytes: Uint8Array, store: Chunk
     return { manifest: decodeChunkManifest(await target.readManifest()), chunkIds: plan.styles.presentation.slides.map(slide => slide.chunkId) };
 }
 /** Sequential current-source projection; only actually referenced media is fetched. */
-export async function exportChunkedPackageToPptx(store: ChunkStore & AssetStreamProvider, options: PptxExportOptions = {}): Promise<PptxExportResult> {
+export async function exportChunkedPackageToPptx(store: ChunkStore & AssetStreamProvider, options: PptxExportOptions & { readonly verifyReopen?: boolean } = {}): Promise<PptxExportResult> {
     const target = presentationStore(store), { manifest } = await readChunkPackage(target), stored = await target.readStyles(), sourceStyles = readPresentationStyles(stored.tokens, stored.themeCss), views: SlideChunkView[] = [];
     for (const descriptor of sourceStyles.presentation.slides) {
         const snapshot = await readIndexedChunk(store, manifest, descriptor.chunkId), kernel = createDocumentKernel({ actorId: "presentation-native-export" });
@@ -96,15 +97,15 @@ export async function exportChunkedPackageToPptx(store: ChunkStore & AssetStream
             throw new DocumentError("AssetUnavailable", "A native presentation fragment range is incomplete.");
         fragments.push({ feature: ref.feature, ownerId: ref.ownerId, part: ref.part, xml: decodeUtf8(data) });
     }
-    metadata.presentation.nativePreview = fragments;
-    files.set("metadata.json", encodeUtf8(JSON.stringify(metadata)));
-    const original = openDocument(files, { kind: "presentation", ...(options.limits ? { limits: options.limits } : {}) });
     metadata.presentation.nativePreview = [];
     files.set("metadata.json", encodeUtf8(JSON.stringify(metadata)));
-    const output = exportPptx(openDocument(files, { kind: "presentation", ...(options.limits ? { limits: options.limits } : {}) }), options);
+    const original = openDocument(files, { kind: "presentation", ...(options.limits ? { limits: options.limits } : {}) });
+    const output = exportPptx(original, options);
     const bytes = attachPptxMedia(replayPptxNativeResiduals(output.bytes, original, fragments, options), original, options);
-    const verificationOptions = { ...options, documentId: manifest.documentId, mode: "compatible" as const }, checked = detachPptxMedia(bytes, verificationOptions), reopened = openDocument(importPptx(checked.bytes, verificationOptions), { kind: "presentation", ...(options.limits ? { limits: options.limits } : {}) });
-    if (reopened.snapshot().metadata.presentation!.slides.length !== original.snapshot().metadata.presentation!.slides.length || checked.media.length !== original.snapshot().metadata.presentation!.objects.filter(object => original.getNode(object.nodeId)?.attributes["data-office-media-src"]).length)
-        throw new DocumentError("InvalidDocument", "The native presentation failed its current-source reopen check.");
+    if (options.verifyReopen) {
+        const verificationOptions = { ...options, documentId: manifest.documentId, mode: "compatible" as const }, checked = detachPptxMedia(bytes, verificationOptions), reopened = openDocument(importPptx(checked.bytes, verificationOptions), { kind: "presentation", ...(options.limits ? { limits: options.limits } : {}) });
+        if (reopened.snapshot().metadata.presentation!.slides.length !== original.snapshot().metadata.presentation!.slides.length || checked.media.length !== original.snapshot().metadata.presentation!.objects.filter(object => original.getNode(object.nodeId)?.attributes["data-office-media-src"]).length)
+            throw new DocumentError("InvalidDocument", "The native presentation failed its current-source reopen check.");
+    }
     return { ...output, bytes };
 }

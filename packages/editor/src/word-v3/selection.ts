@@ -13,6 +13,7 @@ const paragraphs = (view: WordChunkView): WordNodeView[] => {
 export class WordV3Selection {
   private value: WordV3Range | undefined;
   private readonly order: Map<string, number>;
+  private readonly paragraphOrder = new WeakMap<WordChunkView, Map<string, number>>();
   constructor(readonly session: WordKernelSession) { this.order = new Map(session.getStyles().word.chunks.map((d, i) => [d.chunkId, i])); }
   get range(): WordV3Range | undefined { return this.value ? { anchor: this.resolve(this.value.anchor), focus: this.resolve(this.value.focus) } : undefined; }
   private point(point: WordV3Point): WordV3Point {
@@ -38,8 +39,10 @@ export class WordV3Selection {
   compare(a: WordV3Point, b: WordV3Point): number {
     const chunk = (this.order.get(a.chunkId) ?? -1) - (this.order.get(b.chunkId) ?? -1);
     if (chunk) return chunk;
-    const nodes = paragraphs(this.session.getChunk(a.chunkId)!);
-    return nodes.findIndex(n => n.nodeId === a.nodeId) - nodes.findIndex(n => n.nodeId === b.nodeId) || a.offset - b.offset;
+    const view = this.session.getChunk(a.chunkId)!;
+    let indices = this.paragraphOrder.get(view);
+    if (!indices) { indices = new Map(paragraphs(view).map((node, i) => [node.nodeId, i])); this.paragraphOrder.set(view, indices); }
+    return (indices.get(a.nodeId) ?? -1) - (indices.get(b.nodeId) ?? -1) || a.offset - b.offset;
   }
   ordered(): readonly [WordV3Point, WordV3Point] | undefined { const range = this.range; return range ? this.compare(range.anchor, range.focus) <= 0 ? [range.anchor, range.focus] : [range.focus, range.anchor] : undefined; }
   async selectAll(): Promise<void> {
@@ -49,10 +52,21 @@ export class WordV3Selection {
     for (let i = ids.length - 1; i >= 0; i--) { const id = ids[i]!; await this.session.ensureChunksLoaded([id]); const nodes = paragraphs(this.session.getChunk(id)!); const node = nodes[nodes.length - 1]; if (node) { last = { chunkId: id, nodeId: node.nodeId, offset: node.text!.length }; break; } }
     if (first && last) this.set(first, last);
   }
+  /** Only small selections warm models for synchronous ClipboardEvent access. */
+  async prepareClipboard(maxChunks: number, cancelled: () => boolean): Promise<void> {
+    const selected = this.value, ordered = this.ordered(); if (!ordered) return;
+    const descriptors = this.session.getStyles().word.chunks, ids: string[] = [];
+    for (let i = this.order.get(ordered[0].chunkId)!; i <= this.order.get(ordered[1].chunkId)!; i++) {
+      if (descriptors[i]!.sectionIndex !== undefined) ids.push(descriptors[i]!.chunkId);
+      if (ids.length > maxChunks) return;
+    }
+    for (const id of ids) { if (cancelled() || this.value !== selected) return; await this.session.ensureChunksLoaded([id]); }
+  }
   async parts(): Promise<readonly WordV3TextPart[]> {
     const ordered = this.ordered(); if (!ordered) return [];
     const [start, end] = ordered, parts: WordV3TextPart[] = [], ids = this.session.getStyles().word.chunks;
     for (let i = this.order.get(start.chunkId)!; i <= this.order.get(end.chunkId)!; i++) {
+      if (ids[i]!.sectionIndex === undefined) continue;
       const id = ids[i]!.chunkId; await this.session.ensureChunksLoaded([id]);
       for (const node of paragraphs(this.session.getChunk(id)!)) {
         const point = { chunkId: id, nodeId: node.nodeId, offset: 0 };
@@ -71,6 +85,7 @@ export class WordV3Selection {
     const ordered = this.ordered(); if (!ordered) return "";
     const [start, end] = ordered, ids = this.session.getStyles().word.chunks, values: string[] = [];
     for (let i = this.order.get(start.chunkId)!; i <= this.order.get(end.chunkId)!; i++) {
+      if (ids[i]!.sectionIndex === undefined) continue;
       const id = ids[i]!.chunkId, view = this.session.getChunk(id); if (!view) return undefined;
       for (const node of paragraphs(view)) {
         const point = { chunkId: id, nodeId: node.nodeId, offset: 0 };
@@ -83,7 +98,11 @@ export class WordV3Selection {
   }
   async replace(text = ""): Promise<readonly string[]> {
     const parts = await this.parts(), start = this.ordered()?.[0];
-    await this.session.replaceTextRanges(parts.map((part, i) => ({ target: { chunkId: part.chunkId, nodeId: part.node.nodeId }, from: part.from, to: part.to, ...(i === 0 ? { text } : {}) })), { joinParagraphs: true });
+    // Section boundaries are structural; one atomic text replacement must not
+    // ask the kernel to merge paragraphs across them.
+    const descriptors = this.session.getStyles().word.chunks, section = start ? descriptors[this.order.get(start.chunkId)!]!.sectionIndex : undefined;
+    const joinParagraphs = parts.every(part => descriptors[this.order.get(part.chunkId)!]!.sectionIndex === section);
+    await this.session.replaceTextRanges(parts.map((part, i) => ({ target: { chunkId: part.chunkId, nodeId: part.node.nodeId }, from: part.from, to: part.to, ...(i === 0 ? { text } : {}) })), { joinParagraphs });
     if (start) this.set({ ...start, offset: start.offset + text.length });
     return [...new Set(parts.map(p => p.chunkId))];
   }
@@ -156,7 +175,7 @@ export function paintWordV3Selection(stage: HTMLElement, logical: WordV3Selectio
   context.fillStyle = "rgba(70,139,223,0.27)";
   let painted = 0;
   const finish = (): void => { layer.dataset.wordV3SelectionRects = String(painted); };
-  const ordered = logical.ordered(); if (!ordered || viewport.clientWidth === 0 || viewport.clientHeight === 0) { finish(); return; }
+  const ordered = logical.ordered(); if (!ordered || logical.compare(ordered[0], ordered[1]) === 0 || viewport.clientWidth === 0 || viewport.clientHeight === 0) { finish(); return; }
   const box = viewport.getBoundingClientRect(), left = box.left + viewport.clientLeft, top = box.top + viewport.clientTop, right = left + width, bottom = top + height;
   for (const span of stage.querySelectorAll<HTMLElement>("[data-word-source-node]")) {
     const bounds = span.getBoundingClientRect();
