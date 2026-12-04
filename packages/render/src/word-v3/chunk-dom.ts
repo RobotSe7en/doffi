@@ -1,5 +1,6 @@
 import { DocumentError, encodeThemeCss, wordChunkAssetReferences, wordScriptRole, WordMetadataSchema } from "@doffi/core";
 import type { ContentDocumentModel, DeepReadonly, WordChunkDescriptor, WordChunkView, WordInlineRun, WordMetadata, WordNodeView, WordSourceElement, WordSourceNode, WordStyles, WordRecord } from "@doffi/core";
+import { wordV3FieldsFromRecords } from "./field-records.js";
 import { abortableWordRead } from "./cancel.js";
 import { decorate } from "../preview.js";
 import { PreviewSource } from "../source-index.js";
@@ -179,7 +180,7 @@ export function instantiateWordNode(document: Document, node: WordNodeView, asse
 export function wordTableRowSlice(table: WordNodeView, from: number, to: number, repeatHeader = true): WordNodeView {
   let ordinal = 0;
   const headers: WordNodeView[] = [];
-  const header = (row: WordNodeView): boolean => row.attributes["data-word-tbl-header"] === "true" || row.attributes["data-word-tbl-header"] === "1";
+  const header = (row: WordNodeView): boolean => ["data-word-tbl-header", "data-word-repeat-header"].some(key => row.attributes[key] === "true" || row.attributes[key] === "1");
   const collect = (node: WordNodeView, thead = false): void => {
     if (node.tagName === "tr") { if (thead || header(node)) headers.push(node); return; }
     for (const child of node.children) collect(child, thead || node.tagName === "thead");
@@ -233,10 +234,11 @@ function layoutModel(styles: WordStyles, view: WordChunkView, descriptor: WordCh
   const fields: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
   for (const record of records) {
     validateWordChunkRecord(record);
-    if (!recordFields.has(record.field)) continue;
+    if (!recordFields.has(record.field) || record.field === "fields") continue;
     const values = fields[record.field] as unknown[] | undefined;
     if (values) values.push(record.value); else fields[record.field] = [...((metadata.word as unknown as Record<string, unknown[]> | undefined)?.[record.field] ?? []), record.value];
   }
+  if (metadata.word) fields.fields = wordV3FieldsFromRecords(metadata.word.fields, records);
   const availableStories = new Set(storyViews.flatMap(v => v.blocks.map(b => b.nodeId)));
   const word = metadata.word ? { ...metadata.word, ...fields, stories: metadata.word.stories.filter(story => story.kind === "main" || availableStories.has(story.rootNodeId)),
     ...(metadata.word.nativeContent ? { nativeContent: { ...metadata.word.nativeContent, fragments: [...metadata.word.nativeContent.fragments, ...records.filter(r => r.field === "nativeFragments").map(r => r.value)] } } : {}),
@@ -386,7 +388,7 @@ export async function createWordChunkDom(document: Document, parent: HTMLElement
     const punctuation = wordPunctuationLayout(scoped, word, new Set(), limits, true), widths = wordRunWidthLayout(scoped, limits), tabs = scope.querySelector("[data-word-tab]") ? wordTabLayout(scoped, word ?? { tabs: [] } as unknown as WordMetadata) : emptyTabs;
     const grid = applyWordGrid(scoped, flow, bridge.metadata.sections[0]!, limits, word);
     widths.measure(flow); tabs.measure(flow); punctuation.measure(flow); grid?.measure();
-    const notes = present(word?.noteReferences) ? composeWordNotes(scoped, bridge.model, source, limits) : emptyNotes;
+    const notes = (present(word?.noteReferences) || word?.noteReferences?.some(reference => word.notes?.some(note => note.kind === "endnote" && note.noteId === reference.noteId))) ? composeWordNotes(scoped, bridge.model, source, limits) : emptyNotes;
     return { scope, article, flow, document: scoped, source, metadata: bridge.metadata, fonts, notes, drawings, punctuation, widths, tabs, dispose() { notes.dispose(); drawings.reset(); punctuation.reset(); widths.reset(); grid?.dispose(); scope.remove(); scopedRoots.delete(owner); if (!options.scope) releaseWordChunkScope(scope); } };
   } catch (error) { scope.remove(); scopedRoots.delete(owner); if (!options.scope) releaseWordChunkScope(scope); throw error; }
 }

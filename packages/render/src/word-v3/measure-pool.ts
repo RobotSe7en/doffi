@@ -8,7 +8,7 @@ import { renderLimits } from "../contracts.js";
 import { viewNodeRole } from "../view-nodes.js";
 import type { RenderedPage, RenderLimits, FontResolution } from "../contracts.js";
 import type { WordWebFont } from "../fonts.js";
-import { createWordChunkDom, wordTableRowSlice, wordChunkNumberingStarts, releaseWordChunkScope, wordDomData } from "./chunk-dom.js";
+import { createWordChunkDom, wordTableRowSlice, wordChunkNumberingStarts, releaseWordChunkScope, wordDomData, validateWordChunkRecord } from "./chunk-dom.js";
 import type { WordDomData, WordChunkFontState } from "./chunk-dom.js";
 import { WordTaskScheduler } from "./task-scheduler.js";
 import { WordLayoutIndex, wordPx } from "./layout-index.js";
@@ -106,6 +106,7 @@ export class OffscreenMeasurePool {
   private readonly dependents = new Map<string, Set<string>>();
   private readonly results = new Map<string, WordMeasuredChunk>();
   private readonly progress = new Map<string, Progress>();
+  private readonly endnoteReferences = new Map<string, { reference: NonNullable<WordMetadata["noteReferences"]>[number]; chunkId: string; sectionIndex: number; order: number }>();
   private readonly measuredSources = new Map<string, MeasuredSource>();
   private readonly sweepLeases = new Map<string, number>();
   private active: Job | undefined;
@@ -136,6 +137,13 @@ export class OffscreenMeasurePool {
   get pendingCount(): number { return this.jobs.size; }
   get measuredChunkIds(): readonly string[] { return [...this.results.keys()]; }
   get(chunkId: string): WordMeasuredChunk | undefined { return this.results.get(chunkId); }
+  /** Reuse trusted derived measurements in an isolated read-only candidate.
+   * request() still verifies its exact start inset before accepting a seed. */
+  seedMeasuredChunk(result: WordMeasuredChunk): void {
+    if (this.disposed || !this.index.chunkIds.includes(result.chunkId) || result.metrics.estimated) throw new DocumentError("InvalidOperation", "Only complete indexed measurements can seed a candidate.");
+    const view = this.session.getChunk(result.chunkId); if (view) this.indexEndnotes(view);
+    this.results.set(result.chunkId, result);
+  }
   request(chunkId: string, priority: WordMeasurePriority = "background"): Promise<WordMeasuredChunk> {
     if (this.disposed) return Promise.reject(cancelled());
     const cached = this.results.get(chunkId);
@@ -149,6 +157,7 @@ export class OffscreenMeasurePool {
   }
   invalidate(chunkIds: readonly string[]): readonly string[] {
     const affected = new Set(chunkIds);
+    for (const [key, value] of this.endnoteReferences) if (chunkIds.includes(value.chunkId)) { const target = this.endnoteTarget(value.sectionIndex); if (target) affected.add(target); this.endnoteReferences.delete(key); }
     for (const id of chunkIds) for (const owner of this.dependents.get(id) ?? []) affected.add(owner);
     for (const id of affected) { this.results.delete(id); this.cancel(id); }
     return [...affected];
@@ -192,6 +201,28 @@ export class OffscreenMeasurePool {
         this.scheduler.idle(() => { this.idlePending = false; this.lastIdle = performance.now(); this.schedule(); });
       } else this.schedule();
     }
+  }
+  private indexEndnotes(view: WordChunkView): void {
+    const shared = this.session.getStyles().word, noteIds = new Set(shared.metadata.word?.notes?.filter(note => note.kind === "endnote").map(note => note.noteId));
+    const sectionIndex = shared.chunks.find(chunk => chunk.chunkId === view.chunkId)?.sectionIndex; if (sectionIndex === undefined) return;
+    const references = view.records.filter(record => record.field === "noteReferences");
+    if (!references.some(record => { const reference = record.value as unknown as { nodeId: string; noteId: string }; return noteIds.has(reference.noteId) && !this.endnoteReferences.has(reference.nodeId); })) return;
+    const order = new Map<string, number>(); let sequence = 0;
+    const source = (value: import("@doffi/core").WordSourceNode): void => { if (value.kind !== "element") return; if (value.attributes["data-node-id"]) order.set(value.attributes["data-node-id"]!, sequence++); value.children.forEach(source); };
+    const visit = (node: WordNodeView): void => { for (const run of node.runs ?? []) { run.path.forEach(source); if (run.embed) source(run.embed.source); } node.children.forEach(visit); };
+    view.blocks.forEach(visit);
+    for (const record of references) {
+      validateWordChunkRecord(record); const reference = record.value as unknown as NonNullable<WordMetadata["noteReferences"]>[number];
+      if (!noteIds.has(reference.noteId) || this.endnoteReferences.has(reference.nodeId)) continue;
+      this.endnoteReferences.set(reference.nodeId, { reference, chunkId: view.chunkId, sectionIndex, order: order.get(reference.nodeId) ?? record.index });
+      const target = this.endnoteTarget(sectionIndex); if (target && target !== view.chunkId && this.results.has(target)) this.invalidate([target]);
+    }
+  }
+  private endnoteTarget(sectionIndex: number): string | undefined {
+    const shared = this.session.getStyles().word, sections = shared.metadata.sections;
+    let target = shared.metadata.word?.endnoteOptions?.position === "sectEnd" ? sectionIndex : sections.length - 1;
+    while (target < sections.length - 1 && sections[target]?.noEndnote) target++;
+    return shared.chunks.filter(chunk => chunk.sectionIndex === target).slice(-1)[0]?.chunkId;
   }
   private async step(job: Job): Promise<WordMeasuredChunk | undefined> {
     let start = performance.now();
@@ -239,9 +270,16 @@ export class OffscreenMeasurePool {
       const properties = { ...node.properties }; delete properties.continuationNext; delete properties.continuationOf;
       node = { ...node, text: parts.map(p => p.text ?? "").join(""), runs, properties: { ...properties, "v3:continuations": projections } };
     }
+    this.indexEndnotes(view);
     const descriptor = this.index.descriptor(job.id), setup = this.index.setupForChunk(job.id), pitch = this.index.pitchForChunk(job.id);
     const area = wordPx(setup.height - setup.margins.top - setup.margins.bottom), width = wordPx(setup.width - setup.margins.left - setup.margins.right);
-    const absolute = progress.initialInset + progress.advance, basePage = Math.floor((absolute + 0.001) / pitch), inset = Math.max(0, absolute - basePage * pitch) / pitch * area;
+    // Layout coordinates are quantized to 1/64 CSS px. A painted bottom
+    // a few thousandths before the logical pitch must start the next unit on
+    // that page boundary, rather than clipping its entire text into the gap.
+    const rawAbsolute = progress.initialInset + progress.advance, boundary = Math.round(rawAbsolute / pitch) * pitch;
+    const absolute = Math.abs(rawAbsolute - boundary) < 1 / 32 ? boundary : rawAbsolute;
+    progress.advance += absolute - rawAbsolute;
+    const basePage = Math.floor((absolute + 0.001) / pitch), inset = Math.max(0, absolute - basePage * pitch) / pitch * area;
     let rows = 0, rowEnd = 0;
     const batch: WordNodeView[] = [node];
     if (descriptor.tableRows && node.nodeId === descriptor.tableRows.tableId) {
@@ -279,8 +317,10 @@ export class OffscreenMeasurePool {
     for (const block of batch) blockIds(block);
     const next = !rows ? progress.nodes[progress.cursor + batch.length] : undefined;
     const lookahead = (): WordNodeView | undefined => next?.tagName === "table" ? wordTableRowSlice(next, 0, 1, false) : next;
+    const finalUnit = progress.cursor + batch.length >= progress.nodes.length && (!rows || rowEnd >= rows);
+    const finalEndnotes = finalUnit ? [...this.endnoteReferences.values()].filter(value => this.endnoteTarget(value.sectionIndex) === job.id).sort((a, b) => this.index.chunkIds.indexOf(a.chunkId) - this.index.chunkIds.indexOf(b.chunkId) || a.order - b.order).map(value => value.reference) : [];
     const references = view.records.filter(r => r.field === "noteReferences").map(r => r.value as unknown as NonNullable<WordMetadata["noteReferences"]>[number]).filter(r => ids.has(r.nodeId));
-    const noteIds = new Set(references.map(r => r.noteId)), storyIds = new Set((styles.word.metadata.word?.notes ?? []).filter(n => noteIds.has(n.noteId) || references.length && n.type && n.type !== "normal").map(n => n.storyId));
+    const noteIds = new Set([...references, ...finalEndnotes].map(r => r.noteId)), storyIds = new Set((styles.word.metadata.word?.notes ?? []).filter(n => noteIds.has(n.noteId) || (references.length || finalEndnotes.length) && n.type && n.type !== "normal").map(n => n.storyId));
     const storyDescriptors = styles.word.chunks.filter(d => d.sectionIndex === undefined && d.storyIds.some(id => storyIds.has(id)));
     const loadedStories = storyDescriptors.length ? await abortableWordRead(this.session.ensureChunksLoaded(storyDescriptors.map(d => d.chunkId)), job.controller.signal) : [];
     if (job.cancelled || this.disposed) return undefined;
@@ -289,6 +329,8 @@ export class OffscreenMeasurePool {
     let dom: Awaited<ReturnType<typeof createWordChunkDom>> | undefined;
     try {
       const measurementView = { ...view, records: view.records.filter(r => r.field !== "noteReferences" || ids.has((r.value as unknown as { nodeId: string }).nodeId)) };
+      const existingReferences = new Set(measurementView.records.filter(record => record.field === "noteReferences").map(record => (record.value as unknown as { nodeId: string }).nodeId));
+      for (const reference of finalEndnotes) if (!existingReferences.has(reference.nodeId)) measurementView.records.push({ field: "noteReferences", index: measurementView.records.length, value: reference as unknown as import("@doffi/core").KernelValue });
       dom = await createWordChunkDom(this.element.ownerDocument, this.element, measurementView, this.session.getStyles(), { ...descriptor, numberingStart: progress.numbering.get(node.nodeId) ?? descriptor.numberingStart }, { blocks: batch, lookahead, sharedThemeStyle: this.theme, fontState: this.fontState, storyViews, flowWidthPx: section.columns?.widths ? Math.max(...section.columns.widths.map(wordPx)) : (width - wordPx(section.columns?.gap ?? 0) * (columns - 1)) / columns, scope: this.element, signal: job.controller.signal, checkpoint, limits: this.limits, ...(this.options.fonts ? { fonts: this.options.fonts } : {}) });
       if (job.cancelled || this.disposed) return undefined;
       progress.fontSamples.push({ from: progress.cursor, to: progress.cursor + batch.length, values: dom.fonts });
@@ -307,6 +349,8 @@ export class OffscreenMeasurePool {
       const paginator = columns === 1 ? pageFlow(dom.document, flow, area, pitch, this.limits, 1, constraints)
         : columnFlow(dom.document, flow, area, pitch, width, columns, wordPx(section.columns?.gap ?? 0), section.columns?.separator ?? false, this.limits, dom.source, constraints, undefined, section.columns?.widths?.map(wordPx), section.columns?.spaces?.map(wordPx));
       dom.notes.attachSections([{ definition: dom.metadata.sections[0]!, element: flow }]);
+      const endnoteRegions = [...flow.querySelectorAll<HTMLElement>(":scope > .sdk-word-endnotes")];
+      if (!finalEndnotes.length) for (const region of endnoteRegions) region.remove();
       let columnBottom = 0;
       let pages: readonly RenderedPage[] = [];
       for (let pass = 0; pass < this.limits.maxLayoutPasses; pass++) {
@@ -315,8 +359,9 @@ export class OffscreenMeasurePool {
           const element = flow.querySelector<HTMLElement>('[data-node-id="' + CSS.escape(block.nodeId) + '"]');
           if (element) paginator.layout(element);
         }
+        if (finalEndnotes.length) for (const region of endnoteRegions) paginator.layout(region);
         const unprojectedOrigin = flow.getBoundingClientRect();
-        const unprojectedBlock = flow.querySelector<HTMLElement>('[data-node-id="' + CSS.escape(batch[batch.length - 1]!.nodeId) + '"]');
+        const unprojectedBlock = finalEndnotes.length ? endnoteRegions[endnoteRegions.length - 1] : flow.querySelector<HTMLElement>('[data-node-id="' + CSS.escape(batch[batch.length - 1]!.nodeId) + '"]');
         columnBottom = unprojectedBlock ? unprojectedBlock.getBoundingClientRect().bottom - unprojectedOrigin.top - ((paginator.count - 1) * columns + (paginator.endColumn ?? 0)) * area : 0;
         paginator.project?.();
         pages = Array.from({ length: paginator.count }, (_, i) => ({ pageId: "word-v3-local-" + i, index: i, sectionId: dom!.metadata.sections[0]!.sectionId, number: basePage + i + 1, label: String(basePage + i + 1), rect: { x: -setup.margins.left, y: i * pitch * .75 - setup.margins.top, width: setup.width, height: setup.height }, setup, blank: paginator.blanks.has(i) }));
@@ -337,7 +382,7 @@ export class OffscreenMeasurePool {
       }
       await checkpoint();
       if (dom.drawings.active) { const placement = wordFloatingPlacement(this.limits); dom.drawings.measure(pages, flow, placement); placement.place(); }
-      const origin = flow.getBoundingClientRect(), element = flow.querySelector<HTMLElement>('[data-node-id="' + CSS.escape(batch[batch.length - 1]!.nodeId) + '"]');
+      const origin = flow.getBoundingClientRect(), element = finalEndnotes.length ? endnoteRegions[endnoteRegions.length - 1] : flow.querySelector<HTMLElement>('[data-node-id="' + CSS.escape(batch[batch.length - 1]!.nodeId) + '"]');
       const measuredPageCount = Math.max(paginator.count, pages.length);
       let bottom = paginator.bottom(measuredPageCount - 1);
       if (element) bottom = Math.max(bottom, element.getBoundingClientRect().bottom - origin.top - (measuredPageCount - 1) * pitch);
@@ -361,11 +406,11 @@ export class OffscreenMeasurePool {
         await checkpoint();
         const pageTop = origin.top + page * pitch;
         for (const child of [...flow.children, ...dom.scope.querySelectorAll<HTMLElement>(".sdk-word-notes > *")] as HTMLElement[]) {
-          if (child.matches(".sdk-page-gap") || child.parentElement === flow && !batchIds.has(child.dataset.nodeId!)) continue;
+          if (child.matches(".sdk-page-gap") || child.parentElement === flow && !batchIds.has(child.dataset.nodeId!) && !child.matches(".sdk-word-endnotes")) continue;
           const rect = child.getBoundingClientRect(), data = fragmentData(child, pageTop, pageTop + area, dom.document, columns > 1);
           if (data) {
             const normalized = columns > 1 ? { ...data, attrs: { ...data.attrs, style: (data.attrs.style ?? "") + ";left:0;top:0" } } : data;
-            progress.fragments.push({ page: basePage + page, blockId: child.parentElement === flow ? child.dataset.nodeId! : node.nodeId, topPx: Math.max(0, rect.top - pageTop), leftPx: rect.left - origin.left, widthPx: rect.width, data: normalized, ...(rows ? { tableOffsetPx: progress.advance, tableEndPx: progress.advance + consumed } : {}) });
+            progress.fragments.push({ page: basePage + page, blockId: child.parentElement === flow ? child.dataset.nodeId ?? "word-v3-endnotes-" + descriptor.sectionIndex : node.nodeId, topPx: Math.max(0, rect.top - pageTop), leftPx: rect.left - origin.left, widthPx: rect.width, data: normalized, ...(rows ? { tableOffsetPx: progress.advance, tableEndPx: progress.advance + consumed } : {}) });
           }
         }
       }
