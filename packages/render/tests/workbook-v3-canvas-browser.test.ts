@@ -50,6 +50,47 @@ describe("Workbook v3 Canvas browser", () => {
     } finally { await harness.close(); }
   });
 
+  it("reuses cached text without resetting its role font and recovers after external Canvas/font changes", async () => {
+    const harness = await createWorkbookUIBrowser({ rows: 100, columns: 20, formulas: 20 });
+    try {
+      const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{
+        await window.openWorkbook();const v=window.workbookV3,s=window.workbookSession,p=new v.WorkbookCanvasCellPainter(document,s.getStyles().workbook,s.getStyles().themeCss),canvas=document.createElement('canvas');canvas.width=200;canvas.height=40;
+        const ctx=canvas.getContext('2d'),font=Object.getOwnPropertyDescriptor(CanvasRenderingContext2D.prototype,'font'),measure=ctx.measureText;let writes=0,measures=0,reads=0;
+        Object.defineProperty(ctx,'font',{configurable:true,get(){reads++;return font.get.call(this)},set(value){writes++;font.set.call(this,value)}});ctx.measureText=function(text){measures++;return measure.call(this,text)};
+        const box={x:0,y:0,width:100,height:30},cell={type:1,flags:0,styleId:0,value:123},style=p.style(0);p.text(ctx,box,cell,style);const face=ctx.font;writes=measures=0;
+        for(let i=0;i<10;i++)p.text(ctx,box,cell,style);const cached={writes,measures,face:ctx.font};reads=0;p.paintTextBatch(ctx,()=>{for(let i=0;i<10;i++)p.text(ctx,box,cell,style)});const batchReads=reads;
+        ctx.font='bold 18px serif';writes=0;p.text(ctx,box,cell,style);const recovered={writes,face:ctx.font};
+        p.clearTextCache();measures=0;p.text(ctx,box,cell,style);const measuredAgain=measures>0;
+        let lines=0;const draw=ctx.fillText;ctx.fillText=function(...args){lines++;return draw.apply(this,args)};const narrow={...box,width:40},text={...cell,value:'ABCD EFGH IJKL'};
+        p.text(ctx,narrow,text,style);const singleLine=lines;lines=0;p.text(ctx,narrow,text,{...style,'white-space':'normal'});const cssWrap=lines;lines=0;p.text(ctx,narrow,text,{...style,'--office-cell-wrap-text':'true'});const nativeWrap=lines;
+        delete ctx.font;ctx.measureText=measure;ctx.fillText=draw;const clip=ctx.clip,parity=[];let clips=0;ctx.clip=function(...args){clips++;return clip.apply(this,args)};
+        for(const [width,height,patch,value]of [[100,30,{},123],[8,30,{},123],[100,8,{},123],[100,30,{'font-size':'40pt'},123],[100,30,{'font-style':'italic','--office-cell-horizontal':'left'},123],[100,30,{'--office-cell-text-rotation':'30'},123],[30,30,{'--office-cell-wrap-text':'true'},123456789],[100,30,{},' space '],[100,30,{},false]]){
+          const target={x:8,y:2,width,height},scalar={...cell,value},css={...style,...patch};ctx.clearRect(0,0,canvas.width,canvas.height);p.text(ctx,target,scalar,css);const individual=ctx.getImageData(0,0,canvas.width,canvas.height).data;ctx.clearRect(0,0,canvas.width,canvas.height);clips=0;p.paintTextBatch(ctx,()=>p.text(ctx,target,scalar,css));const batched=ctx.getImageData(0,0,canvas.width,canvas.height).data;let mismatches=0;for(let i=0;i<individual.length;i++)if(individual[i]!==batched[i])mismatches++;parity.push({mismatches,clips});
+        }ctx.clip=clip;p.dispose();await window.__workbookUIEditor.dispose();await s.dispose();return {face,cached,batchReads,recovered,measuredAgain,singleLine,cssWrap,nativeWrap,parity};
+      })()`);
+      expect(result.cached).toEqual({ writes: 0, measures: 0, face: result.face });
+      expect(result.batchReads).toBe(1); expect(result.recovered).toEqual({ writes: 1, face: result.face }); expect(result.measuredAgain).toBe(true);
+      expect(result.parity.every((value: any) => value.mismatches === 0)).toBe(true); expect(result.parity[0].clips).toBe(0); expect(result.parity.slice(1, 4).map((value: any) => value.clips)).toEqual([1, 1, 1]);
+      expect(result.singleLine).toBe(1); expect(result.cssWrap).toBeGreaterThan(1); expect(result.nativeWrap).toBeGreaterThan(1);
+    } finally { await harness.close(); }
+  });
+  it.each([1, 2])("matches individual-cell painting pixels for batched scroll frames at DPR %s", async dpr => {
+    const harness = await createWorkbookUIBrowser({ rows: 100, columns: 20, formulas: 20, dpr });
+    try {
+      const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{
+        await window.openWorkbook();const editor=window.__workbookUIEditor,s=window.workbookSession,surface=editor.surface,canvas=surface.gridCanvas,ctx=canvas.getContext('2d'),painter=surface.painter,batch=painter.paintTextBatch;
+        await s.setCells([{sheetId:'s1',row:0,column:2,cell:{value:'Overflowing frozen header text across blank cells'}},...[3,4,5].map(column=>({sheetId:'s1',row:0,column,cell:{value:null}}))]);await surface.settled();const cases=[];
+        for(const [dx,dy]of [[4,48],[-4,-48],[8,20],[-4,40],[0,-20],[160,0],[-160,0],[0,400],[160,0],[-160,0],[0,-400],[.25,0]]){
+          surface.scroller.scrollBy(dx,dy);await surface.settled();const batched=ctx.getImageData(0,0,canvas.width,canvas.height).data;
+          painter.paintTextBatch=(ctx,paint)=>paint();surface.invalidate();await surface.settled();const individual=ctx.getImageData(0,0,canvas.width,canvas.height).data;painter.paintTextBatch=batch;let mismatches=0,first;
+          for(let i=0;i<individual.length;i++)if(individual[i]!==batched[i]){mismatches++;first??={i,a:batched[i],b:individual[i]}}cases.push({dx,dy,mismatches,first});
+        }
+        const digest=await window.workbookDigest(false);await editor.dispose();await s.dispose();return {cases,digest};
+      })()`);
+      expect(result.cases).toEqual(result.cases.map((value: any) => ({ dx: value.dx, dy: value.dy, mismatches: 0, first: undefined })));
+      expect(result.digest).toBe(0);
+    } finally { await harness.close(); }
+  });
   it("draws every native icon family and source themed signed bars with standard Canvas primitives", async () => {
     const harness = await createWorkbookUIBrowser({ rows: 100, columns: 20, formulas: 20 });
     try {

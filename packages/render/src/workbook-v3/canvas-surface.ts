@@ -215,6 +215,7 @@ export class CanvasWorkbookSurface {
         }
       }
       for (const item of cells) { this.painter.fill(ctx, item.box, item.style); if (this.metadata.showGridLines !== false) { ctx.strokeStyle = "#e1e4e8"; ctx.lineWidth = 1; ctx.strokeRect(item.box.x + .5, item.box.y + .5, item.box.width, item.box.height); } }
+      this.painter.paintTextBatch(ctx, () => {
       for (const item of cells) {
         const style = item.style; let showText = true, textBox = item.box;
         if (typeof item.cell.value === "number") {
@@ -244,9 +245,12 @@ export class CanvasWorkbookSurface {
         }
         if (showText) { const rich = this.richText.get(`${item.row}.${item.column}`); if (rich && item.cell.value === rich.text) this.painter.richText(ctx, textBox, rich.runs, style, clip); else this.painter.text(ctx, textBox, item.cell, style, clip); }
       }
+      });
       const edges = new Map<string, { item: DrawCell; side: string; coords: [number, number, number, number]; rank: number }>();
       for (const item of cells) {
-        const style = item.style, { x, y, width, height } = item.box;
+        const style = item.style;
+        if (!["top", "bottom", "left", "right", "diagonal"].some(side => style[`--office-cell-border-${side}-kind`] && style[`--office-cell-border-${side}-kind`] !== "none")) continue;
+        const { x, y, width, height } = item.box;
         for (const [side, coords] of [["top", [x, y, x + width, y]], ["bottom", [x, y + height, x + width, y + height]], ["left", [x, y, x, y + height]], ["right", [x + width, y, x + width, y + height]]] as const) {
           const kind = style[`--office-cell-border-${side}-kind`]; if (!kind || kind === "none") continue;
           const rank = kind === "double" ? 5 : kind === "thick" ? 4 : kind.startsWith("medium") ? 3 : kind === "thin" ? 2 : 1, key = coords.join(","), old = edges.get(key);

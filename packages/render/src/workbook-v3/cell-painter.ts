@@ -8,6 +8,14 @@ import type { WorkbookBorderKind } from "../workbook/border-style.js";
 import { workbookFillPattern, isWorkbookFillPattern } from "../workbook/fill-pattern.js";
 import type { WorkbookViewportCell } from "./viewport-decoder.js";
 export interface WorkbookCanvasRect { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
+interface CanvasTextEntry {
+  readonly text: string; readonly color: string | undefined;
+  bounds?: { readonly font: string; readonly width: number; readonly left: number; readonly right: number; readonly ascent: number; readonly descent: number };
+}
+interface CanvasTextStyle {
+  readonly size: number; readonly base: string; readonly ascii: string; readonly eastAsia: string;
+  readonly rotation: number; readonly wrap: boolean;
+}
 interface VisualRuleBase { readonly ruleId: string; readonly sheetId: string; readonly ranges: readonly WorkbookRange[]; readonly priority: number; readonly showValue?: boolean }
 export type WorkbookV3VisualRule = VisualRuleBase & (
   | { readonly kind: "dataBar"; readonly minimum: number; readonly maximum: number; readonly color: string; readonly negativeColor?: string }
@@ -22,11 +30,46 @@ export class WorkbookCanvasCellPainter {
   private readonly styles = new Map<string, SourceStyleMap>();
   private readonly formatter: WorkbookNumberFormatter;
   private readonly formats = new Map<string, WorkbookDisplayFormat>();
-  private readonly textCache = new Map<string, { text: string; color: string | undefined }>();
+  private readonly textCache = new Map<string, CanvasTextEntry>();
   private textCacheUnits = 0;
   private readonly patterns = new Map<string, CanvasPattern>();
+  private readonly textStyles = new WeakMap<SourceStyleMap, CanvasTextStyle>();
+  private readonly canvasFonts = new Map<string, string>();
+  private paintFont: { readonly context: CanvasRenderingContext2D; font: string } | undefined;
+  /** One synchronous painter owns the context during a cell batch. Reading the
+   * native font for every cell otherwise repeatedly synchronizes Canvas state. */
+  paintTextBatch(ctx: CanvasRenderingContext2D, paint: () => void): void {
+    const previous = this.paintFont; this.paintFont = { context: ctx, font: ctx.font };
+    try { paint(); } finally { this.paintFont = previous; }
+  }
+  private useFont(ctx: CanvasRenderingContext2D, source: string): void {
+    const canonical = this.canvasFonts.get(source);
+    if (canonical === undefined) {
+      ctx.font = source;
+      if (this.canvasFonts.size >= 512) this.canvasFonts.clear();
+      const font = ctx.font; this.canvasFonts.set(source, font);
+      if (this.paintFont?.context === ctx) this.paintFont.font = font;
+    } else {
+      const active = this.paintFont?.context === ctx ? this.paintFont : undefined;
+      if ((active ? active.font : ctx.font) !== canonical) ctx.font = canonical;
+      if (active) active.font = canonical;
+    }
+  }
+  private textStyle(style: SourceStyleMap): CanvasTextStyle {
+    const cached = this.textStyles.get(style); if (cached) return cached;
+    const size = sizePx(style["font-size"], 14.667), family = style["font-family"] ?? '"Liberation Sans","Noto Sans CJK SC",sans-serif';
+    const prefix = `${style["font-style"] ?? "normal"} ${style["font-weight"] ?? "normal"} ${size}px `, base = prefix + family;
+    const firstFamily = unquote(family.split(",")[0]!.trim());
+    const font = (role: string | undefined): string => role && unquote(role) !== firstFamily ? `${prefix}"${unquote(role)}",${family}` : base;
+    const result = { size, base, ascii: font(style["--office-font-ascii"]), eastAsia: font(style["--office-font-east-asia"]),
+      rotation: Number(style["--office-cell-text-rotation"] ?? 0), wrap: style["--office-cell-wrap-text"] === "true" || style["white-space"] === "normal" };
+    this.textStyles.set(style, result); return result;
+  }
   constructor(readonly document: Document, readonly shared: WorkbookV3SharedData, themeCss: string, hostLocale?: string) {
-    this.resolver = new SourceStyleResolver([themeCss], DEFAULT_DOCUMENT_READ_LIMITS);
+    // Spreadsheet cells are single-line unless wrapping is authored. The
+    // HTML resolver's normal white-space default otherwise measures every
+    // character and wraps cells which have no native wrapText instruction.
+    this.resolver = new SourceStyleResolver([themeCss], DEFAULT_DOCUMENT_READ_LIMITS, new Set(), { initial: { "white-space": "nowrap" } });
     this.theme = this.resolver.classStyle("xlsx-theme", this.resolver.get({ tag: "html", attrs: {}, parent: undefined }));
     this.formatter = createWorkbookNumberFormatter({ dateSystem: shared.dateSystem, ...(hostLocale ? { hostLocale } : {}), ...(shared.locale ? { documentLocale: shared.locale } : {}) });
     for (const value of Array.isArray(shared.numberFormats) ? shared.numberFormats : []) {
@@ -100,28 +143,52 @@ export class WorkbookCanvasCellPainter {
   }
   text(ctx: CanvasRenderingContext2D, box: WorkbookCanvasRect, cell: WorkbookViewportCell, style: SourceStyleMap, clip: WorkbookCanvasRect = box): void {
     if (cell.value === null) return;
-    const fontSize = sizePx(style["font-size"], 14.667), family = style["font-family"] ?? '"Liberation Sans","Noto Sans CJK SC",sans-serif';
-    ctx.font = `${style["font-style"] ?? "normal"} ${style["font-weight"] ?? "normal"} ${fontSize}px ${family}`;
+    const face = this.textStyle(style), fontSize = face.size, baseFont = face.base, rotation = face.rotation, wrap = face.wrap;
     const raw = this.shared.styles[cell.styleId], entry = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as { numberFormatId?: string } : {};
     let text: string, displayColor: string | undefined;
-    const cacheKey = `${typeof cell.value}:${String(cell.value)}\0${cell.styleId}\0${style["--doffi-number-format-id"] ?? ""}\0${box.width}\0${ctx.font}`, cached = this.textCache.get(cacheKey);
+    const cacheKey = `${typeof cell.value}:${String(cell.value)}\0${cell.styleId}\0${style["--doffi-number-format-id"] ?? ""}\0${box.width}\0${baseFont}`; let cached = this.textCache.get(cacheKey);
     if (cached) { text = cached.text; displayColor = cached.color; this.textCache.delete(cacheKey); this.textCache.set(cacheKey, cached); }
     else {
+    this.useFont(ctx, baseFont);
     if (typeof cell.value === "number" || typeof cell.value === "string") {
       const display = this.formatter.format(cell.value, (style["--doffi-number-format-id"] ?? entry.numberFormatId) ? this.formats.get((style["--doffi-number-format-id"] ?? entry.numberFormatId)!) : undefined, { availableWidth: Math.max(0, box.width - 6), measure: value => ctx.measureText(value).width });
       text = display.kind === "overflow" ? "#".repeat(Math.max(1, Math.floor((box.width - 4) / Math.max(1, ctx.measureText("#").width)))) : display.parts.map(part => part.kind === "text" ? part.text : part.kind === "space" ? " " : part.character.repeat(Math.min(100, Math.max(1, Math.floor(box.width / Math.max(1, ctx.measureText(part.character).width)))))).join("");
       if (display.color) displayColor = display.color.kind === "named" ? display.color.name : DEFAULT_WORKBOOK_INDEXED_COLORS[display.color.index];
     } else text = cell.value ? "TRUE" : "FALSE";
     const units = cacheKey.length + text.length;
-    if (units <= 4 * 1024 * 1024) { while (this.textCache.size >= 8192 || this.textCacheUnits + units > 4 * 1024 * 1024) { const key = this.textCache.keys().next().value!; this.textCacheUnits -= key.length + this.textCache.get(key)!.text.length; this.textCache.delete(key); } this.textCache.set(cacheKey, { text, color: displayColor }); this.textCacheUnits += units; }
+    if (units <= 4 * 1024 * 1024) { while (this.textCache.size >= 8192 || this.textCacheUnits + units > 4 * 1024 * 1024) { const key = this.textCache.keys().next().value!; this.textCacheUnits -= key.length + this.textCache.get(key)!.text.length; this.textCache.delete(key); } cached = { text, color: displayColor }; this.textCache.set(cacheKey, cached); this.textCacheUnits += units; }
     }
+    // Cache hits need no formatting measurement. Keep the drawing face across
+    // cells instead of parsing a base face, saving it, then restoring it after
+    // every role-font draw. Wrapping and rotated text retain their base metrics.
+    this.useFont(ctx, wrap || rotation && rotation !== 255 ? baseFont : /[\u2e80-\u9fff\uf900-\ufaff]/.test(text) ? face.eastAsia : face.ascii);
+    // Plain scalar glyphs whose measured ink fits the cell need no per-cell
+    // Canvas save/clip stack. Other cells retain the complete clipping path.
+    if (this.paintFont?.context === ctx && typeof cell.value !== "string" && !wrap && !rotation && !text.includes("\n")
+      && !/underline/.test(style["text-decoration-line"] ?? "") && ["none", undefined].includes(style["--office-font-underline"])) {
+      const native = style["--office-cell-horizontal"], css = style["text-align"], general = typeof cell.value === "number" ? "right" : "center";
+      const horizontal = native === "general" ? general : native ?? (style["--doffi-explicit-text-align"] === "true" && css && !["start", "initial", "inherit"].includes(css) ? css : general);
+      const alignment = horizontal === "right" ? "right" : horizontal === "center" || horizontal === "centerContinuous" ? "center" : "left";
+      const indent = Number(style["--office-cell-indent"] ?? 0) * fontSize * .8, xx = alignment === "right" ? box.x + box.width - 3 - indent : alignment === "center" ? box.x + box.width / 2 : box.x + 3 + indent;
+      const vertical = style["--office-cell-vertical"] ?? "bottom", lineHeight = fontSize * 1.2, yy = vertical === "top" ? box.y + 2 : vertical === "center" ? box.y + Math.max(0, (box.height - lineHeight) / 2) : box.y + Math.max(2, box.height - lineHeight - 2);
+      let bounds = cached?.bounds;
+      if (!bounds || bounds.font !== this.paintFont.font) {
+        ctx.textAlign = "left"; ctx.textBaseline = "top";
+        const measured = ctx.measureText(text); bounds = { font: this.paintFont.font, width: measured.width, left: measured.actualBoundingBoxLeft, right: measured.actualBoundingBoxRight, ascent: measured.actualBoundingBoxAscent, descent: measured.actualBoundingBoxDescent };
+        if (cached) cached.bounds = bounds;
+      }
+      const origin = xx - (alignment === "right" ? bounds.width : alignment === "center" ? bounds.width / 2 : 0);
+      if (origin - bounds.left >= clip.x + 1 && origin + bounds.right <= clip.x + clip.width - 1 && yy - bounds.ascent >= clip.y + 1 && yy + bounds.descent <= clip.y + clip.height - 1) {
+        ctx.textAlign = alignment; ctx.textBaseline = "top"; ctx.fillStyle = displayColor ?? this.color(style, "--office-cell-foreground", style.color ?? "#20252d"); ctx.fillText(text, xx, yy); return;
+      }
+    }
+    const savedFont = this.paintFont?.font;
     ctx.save(); ctx.beginPath(); ctx.rect(clip.x, clip.y, clip.width, clip.height); ctx.clip();
     ctx.fillStyle = displayColor ?? this.color(style, "--office-cell-foreground", style.color ?? "#20252d");
     const nativeAlignment = style["--office-cell-horizontal"], cssAlignment = style["text-align"], generalAlignment = typeof cell.value === "number" ? "right" : typeof cell.value === "boolean" ? "center" : "left";
     const horizontal = nativeAlignment === "general" ? generalAlignment : nativeAlignment ?? (style["--doffi-explicit-text-align"] === "true" && cssAlignment && !["start", "initial", "inherit"].includes(cssAlignment) ? cssAlignment : generalAlignment), vertical = style["--office-cell-vertical"] ?? "bottom";
     ctx.textAlign = horizontal === "right" ? "right" : horizontal === "center" || horizontal === "centerContinuous" ? "center" : "left"; ctx.textBaseline = "top";
     const indent = Number(style["--office-cell-indent"] ?? 0) * fontSize * .8, xx = ctx.textAlign === "right" ? box.x + box.width - 3 - indent : ctx.textAlign === "center" ? box.x + box.width / 2 : box.x + 3 + indent;
-    const rotation = Number(style["--office-cell-text-rotation"] ?? 0), wrap = style["--office-cell-wrap-text"] === "true" || style["white-space"] === "normal";
     const lines: string[] = [];
     if (rotation === 255) lines.push(...Array.from(text));
     else for (const source of text.split("\n")) {
@@ -129,21 +196,20 @@ export class WorkbookCanvasCellPainter {
       let line = "";
       for (const char of Array.from(source)) { if (line && ctx.measureText(line + char).width > box.width - 6) { lines.push(line); line = ""; } line += char; } lines.push(line);
     }
-    const lineHeight = fontSize * 1.2, yy = vertical === "top" ? box.y + 2 : vertical === "center" ? box.y + Math.max(0, (box.height - lines.length * lineHeight) / 2) : box.y + Math.max(2, box.height - lines.length * lineHeight - 2), baseFont = ctx.font;
+    const lineHeight = fontSize * 1.2, yy = vertical === "top" ? box.y + 2 : vertical === "center" ? box.y + Math.max(0, (box.height - lines.length * lineHeight) / 2) : box.y + Math.max(2, box.height - lines.length * lineHeight - 2);
     if (rotation && rotation !== 255) { ctx.translate(box.x + box.width / 2, box.y + box.height / 2); ctx.rotate(-(rotation <= 90 ? rotation : 90 - rotation) * Math.PI / 180); ctx.textAlign = "center"; lines.forEach((line, i) => ctx.fillText(line, 0, (i - lines.length / 2) * lineHeight)); }
     else lines.forEach((line, i) => {
       const px = rotation === 255 ? box.x + box.width / 2 : xx; if (rotation === 255) ctx.textAlign = "center";
       // Choose the native east-Asian role for CJK runs while preserving source
       // font names. The shared formatter owns date/locale semantics.
-      const role = /[\u2e80-\u9fff\uf900-\ufaff]/.test(line) ? style["--office-font-east-asia"] : style["--office-font-ascii"];
-      ctx.font = role ? `${style["font-style"] ?? "normal"} ${style["font-weight"] ?? "normal"} ${fontSize}px "${unquote(role)}",${family}` : baseFont;
+      this.useFont(ctx, /[\u2e80-\u9fff\uf900-\ufaff]/.test(line) ? face.eastAsia : face.ascii);
       ctx.fillText(line, px, yy + i * lineHeight);
       if (/underline/.test(style["text-decoration-line"] ?? "") || !["none", undefined].includes(style["--office-font-underline"])) {
         const accounting = /Accounting/.test(style["--office-font-underline"] ?? ""), width = accounting ? box.width - 6 : ctx.measureText(line).width, start = accounting ? box.x + 3 : ctx.textAlign === "right" ? px - width : ctx.textAlign === "center" ? px - width / 2 : px;
         ctx.strokeStyle = ctx.fillStyle; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(start, yy + (i + 1) * lineHeight - 1); ctx.lineTo(start + width, yy + (i + 1) * lineHeight - 1); ctx.stroke();
       }
     });
-    ctx.restore();
+    ctx.restore(); if (this.paintFont?.context === ctx && savedFont !== undefined) this.paintFont.font = savedFont;
   }
   richText(ctx: CanvasRenderingContext2D, box: WorkbookCanvasRect, runs: readonly { readonly text: string; readonly cssClass?: string }[], base: SourceStyleMap, clip: WorkbookCanvasRect = box): void {
     const wrap = base["--office-cell-wrap-text"] === "true", lines: { text: string; style: SourceStyleMap; width: number; size: number }[][] = [[]];
@@ -157,20 +223,21 @@ export class WorkbookCanvasCellPainter {
       const units: string[] = []; for (const char of Array.from(run.text)) { if (units.length && /^[\p{M}\uFE00-\uFE0F\u{E0100}-\u{E01EF}]$/u.test(char)) units[units.length - 1] += char; else units.push(char); }
       for (const char of units) {
         if (char === "\n") { lines.push([]); width = 0; continue; }
-        ctx.font = font(style, char); const size = sizePx(style["font-size"], 14.667), measured = ctx.measureText(char).width;
+        this.useFont(ctx, font(style, char)); const size = sizePx(style["font-size"], 14.667), measured = ctx.measureText(char).width;
         if (wrap && width && width + measured > box.width - 6) { lines.push([]); width = 0; }
         lines[lines.length - 1]!.push({ text: char, style, width: measured, size }); width += measured;
       }
     }
     const heights = lines.map(line => Math.max(sizePx(base["font-size"], 14.667), ...line.map(unit => unit.size)) * 1.2), total = heights.reduce((a, b) => a + b, 0), vertical = base["--office-cell-vertical"] ?? "bottom", horizontal = base["--office-cell-horizontal"] ?? base["text-align"] ?? "left";
     let yy = vertical === "top" ? box.y + 2 : vertical === "center" ? box.y + Math.max(0, (box.height - total) / 2) : box.y + Math.max(2, box.height - total - 2);
+    const savedFont = this.paintFont?.font;
     ctx.save(); ctx.beginPath(); ctx.rect(clip.x, clip.y, clip.width, clip.height); ctx.clip(); ctx.textBaseline = "alphabetic"; ctx.textAlign = "left";
     for (const [index, line] of lines.entries()) {
       const lineWidth = line.reduce((sum, unit) => sum + unit.width, 0), height = heights[index]!; let xx = horizontal === "right" ? box.x + box.width - lineWidth - 3 : horizontal === "center" ? box.x + (box.width - lineWidth) / 2 : box.x + 3;
-      for (const unit of line) { ctx.font = font(unit.style, unit.text); ctx.fillStyle = this.color(unit.style, "--office-cell-foreground", unit.style.color ?? "#20252d"); ctx.fillText(unit.text, xx, yy + height - 3); if (/underline/.test(unit.style["text-decoration-line"] ?? "") || !["none", undefined].includes(unit.style["--office-font-underline"])) { ctx.strokeStyle = ctx.fillStyle; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(xx, yy + height - 1); ctx.lineTo(xx + unit.width, yy + height - 1); ctx.stroke(); } xx += unit.width; }
+      for (const unit of line) { this.useFont(ctx, font(unit.style, unit.text)); ctx.fillStyle = this.color(unit.style, "--office-cell-foreground", unit.style.color ?? "#20252d"); ctx.fillText(unit.text, xx, yy + height - 3); if (/underline/.test(unit.style["text-decoration-line"] ?? "") || !["none", undefined].includes(unit.style["--office-font-underline"])) { ctx.strokeStyle = ctx.fillStyle; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(xx, yy + height - 1); ctx.lineTo(xx + unit.width, yy + height - 1); ctx.stroke(); } xx += unit.width; }
       yy += height;
     }
-    ctx.restore();
+    ctx.restore(); if (this.paintFont?.context === ctx && savedFont !== undefined) this.paintFont.font = savedFont;
   }
   border(ctx: CanvasRenderingContext2D, style: SourceStyleMap, side: string, x1: number, y1: number, x2: number, y2: number): number {
     const kind = style[`--office-cell-border-${side}-kind`] as WorkbookBorderKind | undefined;
@@ -194,5 +261,5 @@ export class WorkbookCanvasCellPainter {
     }
   }
   clearTextCache(): void { this.textCache.clear(); this.textCacheUnits = 0; }
-  dispose(): void { this.clearTextCache(); this.formatter.dispose(); this.styles.clear(); this.patterns.clear(); }
+  dispose(): void { this.clearTextCache(); this.formatter.dispose(); this.styles.clear(); this.patterns.clear(); this.canvasFonts.clear(); }
 }
