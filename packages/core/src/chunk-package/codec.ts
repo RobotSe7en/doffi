@@ -1,7 +1,7 @@
 import type { z } from "zod";
 import { parse as parseCss, walk, ident } from "css-tree";
 import type { CssNode } from "css-tree";
-import { budgets, invalid, limit, validateKernelValue } from "./kernel-value.js";
+import { budgets, invalid, limit, validateKernelValue, validateParsedJson } from "./kernel-value.js";
 import type { ChunkCodecBudgets } from "./kernel-value.js";
 export { validateKernelValue } from "./kernel-value.js";
 export type { ChunkCodecBudgets } from "./kernel-value.js";
@@ -122,7 +122,7 @@ export function decodeOpLogFrame(bytes: Uint8Array, options?: ChunkCodecBudgets)
 }
 function readJson<T>(schema: z.ZodType<T>, bytes: Uint8Array, options?: ChunkCodecBudgets): T {
   if (bytes.length > budgets(options).maxBytes) limit(); let value: unknown; try { value = JSON.parse(decodeText(bytes)); } catch { return invalid("Invalid package JSON."); }
-  validateKernelValue(value, options); return parse(schema, value);
+  validateParsedJson(value, options); return parse(schema, value);
 }
 function writeJson<T>(schema: z.ZodType<T>, value: T, options?: ChunkCodecBudgets): Uint8Array { validateKernelValue(value, options); const result = encode(JSON.stringify(parse(schema, value))); if (result.length > budgets(options).maxBytes) limit(); return result; }
 export function encodeChunkManifest(manifest: ChunkManifest, options?: ChunkCodecBudgets): Uint8Array { return writeJson(ChunkManifestSchema, manifest, options); }
