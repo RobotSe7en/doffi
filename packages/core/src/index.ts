@@ -280,7 +280,7 @@ export type { KernelWorkerServer } from "./worker/kernel-worker-server.js";
 export { DOFFI_KERNEL_PROTOCOL } from "./worker/protocol.js";
 export type { KernelMessageEndpoint, KernelExecution, KernelAbortSignal, KernelTransportOptions } from "./worker/protocol.js";
 
-// Word v3 is additive; V1 DocumentSession and Office runtimes remain independent.
+// Three-format chunk packages and Kernel sessions form the public editing boundary.
 export * from "./word-v3/index.js";
 
 // Additive columnar workbook and independent-slide v3 runtimes.
