@@ -32,6 +32,21 @@ async function install(source: InMemoryChunkStore): Promise<void> {
   }, await wordStoreData(source));
 }
 describe("Word v3 actual Chromium", () => {
+  it("recomposes only changed plain paragraphs while preserving cached siblings and keep-next lookahead", async () => {
+    await install(await store(plan(Array.from({ length: 9 }, (_, i) => `<p data-node-id="p${i}" class="word-normal"${i === 7 ? ' style="break-after:avoid"' : ''}>中文 ABC 𠀀️ ${i}</p>`).join(""))));
+    const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{
+      const w=window.wordV3,session=w.createWordKernelSession({actorId:'mixed-language',store:window.testStore,clientOptions:{inlineFallback:true}});await session.open();window.__wordV3DigestCalls=0;
+      const host=document.getElementById('host'),index=new w.WordLayoutIndex(session.getStyles().word),pool=new w.OffscreenMeasurePool(host,session,index,{fonts:window.wordV3Fonts,onMeasured:r=>index.updateChunkMetrics(r.chunkId,r.metrics)});let fresh;
+      try{await pool.measureAll();const before=pool.languageCache.stats.restoredBlocks,id=index.chunkIds[0];
+        await session.formatText('p0',0,2,{bold:true,eastAsia:'"Doffi Kai SC"'});pool.invalidate([id]);await pool.measureAll();
+        const restored=pool.languageCache.stats.restoredBlocks-before,actual=pool.get(id),freshIndex=new w.WordLayoutIndex(session.getStyles().word);
+        fresh=new w.OffscreenMeasurePool(host,session,freshIndex,{fonts:window.wordV3Fonts,onMeasured:r=>freshIndex.updateChunkMetrics(r.chunkId,r.metrics)});await fresh.measureAll();
+        const expected=fresh.get(id);return {restored,fragments:JSON.stringify(actual.fragments)===JSON.stringify(expected.fragments),metrics:JSON.stringify(actual.metrics)===JSON.stringify(expected.metrics),digest:window.__wordV3DigestCalls};
+      }finally{fresh?.dispose();pool.dispose();await session.dispose();host.replaceChildren();}
+    })()`);
+    expect(result.restored).toBeGreaterThanOrEqual(7); expect(result.fragments).toBe(true); expect(result.metrics).toBe(true); expect(result.digest).toBe(0);
+  });
+
   it("reuses captured font requests on exact source hits and refreshes changed font roles", async () => {
     await install(await store(plan('<p data-node-id="p0" class="word-normal">首段</p><p data-node-id="p1" class="word-normal">中文ABC</p>', 1)));
     const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{

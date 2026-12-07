@@ -407,8 +407,14 @@ export async function createWordChunkDom(document: Document, parent: HTMLElement
   const languageContext = (): string => { const css = document.defaultView!.getComputedStyle(flow); return languageBase + JSON.stringify(languageInputs.map(name => css.getPropertyValue(name))); }, originalLanguageContext = languageContext();
   const blocks = options.blocks ?? view.blocks, projected = blocks.map(block => options.languageCache?.get(block, originalLanguageContext));
   let languageReady = !options.storyViews?.length && projected.length > 0 && projected.every(value => value !== undefined);
-  if (languageReady && projected.reduce((count, value) => count + value!.nodes, 4) > options.limits.maxNodes) throw new DocumentError("ResourceLimitExceeded", "Cached language projection exceeds the measurement node budget.");
-  for (let i = 0; i < blocks.length; i++) flow.append(languageReady ? restoreLanguageProjection(document, projected[i]!) : instantiateWordNode(document, blocks[i]!, assets));
+  let mixedLanguage = !options.storyViews?.length && !languageReady && projected.some(Boolean) && blocks.every(block => options.cacheLanguageBlock?.(block));
+  const restoredRoots = new Set<HTMLElement>();
+  if ((languageReady || mixedLanguage) && projected.reduce((count, value) => count + (value?.nodes ?? 0), 4) > options.limits.maxNodes) throw new DocumentError("ResourceLimitExceeded", "Cached language projection exceeds the measurement node budget.");
+  for (let i = 0; i < blocks.length; i++) {
+    const projection = (languageReady || mixedLanguage) && projected[i], root = projection ? restoreLanguageProjection(document, projection) : instantiateWordNode(document, blocks[i]!, assets);
+    if (projection) restoredRoots.add(root);
+    flow.append(root);
+  }
   if (options.storyViews?.length) {
     const templates = document.createElement("div"); templates.style.display = "none";
     for (const story of options.storyViews) for (const block of story.blocks) templates.append(instantiateWordNode(document, block, assets));
@@ -419,7 +425,14 @@ export async function createWordChunkDom(document: Document, parent: HTMLElement
       const css = document.defaultView!.getComputedStyle(last);
       if (css.breakAfter.startsWith("avoid") || css.pageBreakAfter === "avoid") {
         const probe = options.lookahead();
-        if (probe) { flow.append(instantiateWordNode(document, probe, assets)); bridge = layoutModel(styles, view, descriptor, options.storyViews, [...(options.blocks ?? view.blocks), probe]); }
+        if (probe) {
+          flow.append(instantiateWordNode(document, probe, assets)); bridge = layoutModel(styles, view, descriptor, options.storyViews, [...blocks, probe]);
+          if (languageReady || mixedLanguage) {
+            languageReady = false;
+            mixedLanguage = blocks.every(block => options.cacheLanguageBlock?.(block)) && !!options.cacheLanguageBlock?.(probe);
+            if (!mixedLanguage) { flow.replaceChildren(...[...blocks, probe].map(block => instantiateWordNode(document, block, assets))); restoredRoots.clear(); }
+          }
+        }
       }
     }
     bridge.setHtml(() => article.outerHTML);
@@ -476,16 +489,38 @@ export async function createWordChunkDom(document: Document, parent: HTMLElement
       }
     }
     const checkpoint = options.checkpoint ?? (() => Promise.resolve());
-    if (languageReady && languageContext() !== originalLanguageContext) { flow.replaceChildren(...blocks.map(block => instantiateWordNode(document, block, assets))); languageReady = false; bridge.setHtml(() => article.outerHTML); }
+    if ((languageReady || mixedLanguage) && languageContext() !== originalLanguageContext) {
+      for (const [i, block] of blocks.entries()) flow.children[i]!.replaceWith(instantiateWordNode(document, block, assets));
+      languageReady = mixedLanguage = false; restoredRoots.clear(); bridge.setHtml(() => article.outerHTML);
+    }
     if (languageReady) options.languageCache?.restored(blocks.length);
-    if (!languageReady) {
+    if (mixedLanguage) {
+      // Only changed plain paragraphs need new script wrappers. Cached siblings
+      // remain in their real flow, preserving CSS inheritance and adjacency.
+      let count = scope.querySelectorAll("*").length;
+      for (const root of [...flow.children] as HTMLElement[]) {
+        if (restoredRoots.has(root)) continue;
+        const compose = (work: (remaining: Readonly<RenderLimits>) => void): void => {
+          const before = root.querySelectorAll("*").length;
+          if (count > limits.maxNodes) throw new DocumentError("ResourceLimitExceeded", "Language projection exceeds the measurement node budget.");
+          work({ ...limits, maxNodes: limits.maxNodes - count }); count += root.querySelectorAll("*").length - before;
+        };
+        compose(remaining => composeWordTextRuns(scoped, bridge.model, remaining, root)); await checkpoint();
+        composeWordParagraphMarks(scoped, bridge.model, root);
+        compose(remaining => composeWordLanguages(scoped, bridge.model, remaining, root)); await checkpoint();
+      }
+      if (count > limits.maxNodes) throw new DocumentError("ResourceLimitExceeded", "Language projection exceeds the measurement node budget.");
+      options.languageCache?.restored(restoredRoots.size);
+    } else if (!languageReady) {
       composeWordTextRuns(scoped, bridge.model, limits, flow); await checkpoint();
       composeWordParagraphMarks(scoped, bridge.model);
       composeWordLanguages(scoped, bridge.model, limits, flow); await checkpoint();
+    }
+    if (!languageReady) {
       if (options.languageCache && !options.storyViews?.length) for (const block of blocks) {
         if (!options.cacheLanguageBlock?.(block)) continue;
         const item = flow.querySelector<HTMLElement>('[data-node-id="' + CSS.escape(block.nodeId) + '"]');
-        if (item) options.languageCache.capture(block, item, languageContext(), requested);
+        if (item && !restoredRoots.has(item)) options.languageCache.capture(block, item, languageContext(), requested);
       }
     }
     composeWordRunDecorations(scoped, bridge.model, limits); await checkpoint();
