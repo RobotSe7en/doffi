@@ -57,6 +57,12 @@ function ownEnvelope(op: OpEnvelope): OpEnvelope {
   const payload = op.payload;
   return (payload.kind === "map-set" || payload.kind === "mark") && payload.value !== null && typeof payload.value === "object" ? { ...op, payload: { ...payload, value: cloneValue(payload.value) } } : op;
 }
+// Package-private access for the synchronous transport copier. Public kernel
+// projections always detach their data; hosts cannot select this source path.
+const projectionSources = new WeakMap<DocumentKernelState, (chunkId: string, branchId?: BranchId) => ChunkProjectionSnapshot>();
+export function kernelProjectionSource(kernel: DocumentKernelState, chunkId: string, branchId?: BranchId): ChunkProjectionSnapshot {
+  return projectionSources.get(kernel)!(chunkId, branchId);
+}
 
 export class DocumentKernelState implements DocumentKernel {
   private readonly chunks = new Map<string, ChunkState>();
@@ -73,6 +79,7 @@ export class DocumentKernelState implements DocumentKernel {
     if (actor.allowDirectCommit !== undefined && typeof actor.allowDirectCommit !== "boolean") invalid("Direct commit authorization must be an explicit Boolean.");
     for (const value of [actor.initialSequence, actor.initialClock]) if (value !== undefined && (!Number.isSafeInteger(value) || value < 0)) invalid("Initial identity/clock high-water marks must be safe nonnegative integers.");
     this.sequence = actor.initialSequence ?? 0; this.clock = actor.initialClock ?? 0;
+    projectionSources.set(this, (chunkId, branchId) => this.projectSource(chunkId, branchId));
   }
   private chunk(id: string): ChunkState {
     let chunk = this.chunks.get(id);
@@ -243,7 +250,7 @@ export class DocumentKernelState implements DocumentKernel {
     if (branchId !== "main") for (const op of this.overlay.pending(branchId)) if (op.chunkId === chunkId) text.apply({ ...op, payload: this.remap(op.payload) });
     text.setIdentityAliases(this.decisionAliases()); return text;
   }
-  projectChunk(chunkId: string, branchId: BranchId = "main"): ChunkProjectionSnapshot {
+  private projectSource(chunkId: string, branchId: BranchId = "main"): ChunkProjectionSnapshot {
     const state = this.chunk(chunkId), suppressed = this.suppressedChunks.has(chunkId) ? this.suppressed() : undefined, text = branchId === "main" ? suppressed ? this.mainTextView(state, suppressed) : state.text : this.branchText(chunkId, branchId);
     let marks = state.marks, tree = state.tree, map = state.map;
     if (branchId !== "main" || suppressed) {
@@ -252,7 +259,11 @@ export class DocumentKernelState implements DocumentKernel {
       if (branchId !== "main") for (const op of this.overlay.pending(branchId)) if (op.chunkId === chunkId) ops.push({ ...op, payload: this.remap(op.payload) });
       for (const op of ops) { marks.apply(op); tree.apply(op); map.apply(op); }
     }
-    return { chunkId, text: text.text(), runs: text.runs(), marks: cloneValue(marks.project(text)), nodes: tree.project().map(node => ({ ...node })), properties: cloneValue(map.project()), suggestions: cloneValue(this.overlay.hunks(chunkId)) };
+    return { chunkId, text: text.text(), runs: text.runs(), marks: marks.project(text), nodes: tree.project(), properties: map.project(), suggestions: this.overlay.hunks(chunkId) };
+  }
+  projectChunk(chunkId: string, branchId: BranchId = "main"): ChunkProjectionSnapshot {
+    const source = this.projectSource(chunkId, branchId);
+    return { ...source, marks: cloneValue(source.marks), nodes: source.nodes.map(node => ({ ...node })), properties: cloneValue(source.properties), suggestions: cloneValue(source.suggestions) };
   }
   exportChunk(chunkId: string): KernelChunkSnapshot {
     const state = this.chunk(chunkId);

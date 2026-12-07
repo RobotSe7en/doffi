@@ -1,5 +1,5 @@
 import { DocumentError } from "../errors.js";
-import type { KernelEngine } from "../kernel/types.js";
+import type { KernelEngine, SemanticSliceResult } from "../kernel/types.js";
 
 export const DOFFI_KERNEL_PROTOCOL = "doffi/kernel/2";
 export type KernelMethod = Exclude<keyof KernelEngine, "codecKind">;
@@ -64,6 +64,35 @@ export function checkKernelMessage(value: unknown, config: KernelTransportConfig
 const checkedInputs = new WeakSet<object>();
 export function markKernelInputBudget(value: unknown): void { if (value && typeof value === "object") checkedInputs.add(value); }
 export function consumeKernelInputBudget(value: unknown): boolean { return !!value && typeof value === "object" && checkedInputs.delete(value); }
+// Only the built-in inline engine uses this copier. Its source is a projection
+// of already validated kernel data, with no async yield or host access before
+// copying. Count the same transport bytes/depth while detaching every object.
+const checkedOutputs = new WeakMap<object, KernelTransportConfig>();
+export function copyKernelSemanticSlice(source: SemanticSliceResult, config: KernelTransportConfig): SemanticSliceResult {
+  let bytes = 0;
+  const check = (depth: number): void => { if (depth > config.maxMessageDepth || bytes > config.maxMessageBytes) throw new DocumentError("ResourceLimitExceeded", "Kernel message exceeds its budget."); };
+  const copy = (item: unknown, depth: number): unknown => {
+    bytes += typeof item === "string" ? item.length * 6 + 2 : 16; check(depth);
+    if (item === undefined || item === null || typeof item === "string" || typeof item === "boolean" || typeof item === "number" && Number.isFinite(item)) return item;
+    if (!item || typeof item !== "object") invalidKernelMessage("Kernel messages require finite plain data.");
+    const array = Array.isArray(item);
+    if (array && item.length > (config.maxMessageBytes - bytes) / 16) throw new DocumentError("ResourceLimitExceeded", "Kernel array exceeds its message budget.");
+    const keys = Object.keys(item), result: Record<string, unknown> | unknown[] = array ? new Array(item.length) : Object.create(null) as Record<string, unknown>;
+    if (array && (keys.length !== item.length || keys.some((key, index) => key !== String(index)))) invalidKernelMessage("Kernel arrays must be dense and have no extra fields.");
+    for (const key of keys) { bytes += key.length * 6 + 3; check(depth); if (!array) (result as Record<string, unknown>)[key] = undefined; }
+    // Match the validator's reverse DFS budget order, preserving source key
+    // insertion order in the owned result (including CSS register order).
+    for (let index = keys.length - 1; index >= 0; index--) { const key = keys[index]!; (result as Record<string, unknown>)[key] = copy((item as Record<string, unknown>)[key], depth + 1); }
+    return result;
+  };
+  const result = copy(source, 0) as SemanticSliceResult;
+  if (result && typeof result === "object") checkedOutputs.set(result, config);
+  return result;
+}
+export function consumeKernelOutputBudget(value: unknown, config: KernelTransportConfig): boolean {
+  if (!value || typeof value !== "object") return false;
+  const checked = checkedOutputs.get(value); checkedOutputs.delete(value); return checked === config;
+}
 export function parseKernelRequest(value: unknown, config: KernelTransportConfig): KernelRpcRequest | KernelRpcCancel {
   checkKernelMessage(value, config);
   if (!plain(value) || value.protocol !== DOFFI_KERNEL_PROTOCOL || !Number.isSafeInteger(value.requestId) || (value.requestId as number) < 1) invalidKernelMessage("Invalid kernel request identity.");
