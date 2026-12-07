@@ -48,7 +48,9 @@ export async function renderWordV3Print(session: WordKernelSession, options: Wor
   let disposed = false;
   const dispose = (): void => { if (disposed) return; disposed = true; pool?.dispose(); for (const p of painted) p.dispose(); painter?.dispose(); root.replaceChildren(); element.remove(); };
   try {
-    const measurePool = new OffscreenMeasurePool(measureHost, session, layout, { limits, ...(options.fonts ? { fonts: options.fonts } : {}), ...(options.onSlice ? { onSlice: options.onSlice } : {}), onMeasured: result => { layout.updateChunkMetrics(result.chunkId, result.metrics); } });
+    // A local batch may span several pages. The complete output quota is
+    // checked against the ordered document layout before constructing pages.
+    const measurePool = new OffscreenMeasurePool(measureHost, session, layout, { limits: { ...limits, maxPages: Math.max(100000, limits.maxPages) }, ...(options.fonts ? { fonts: options.fonts } : {}), ...(options.onSlice ? { onSlice: options.onSlice } : {}), onMeasured: result => { layout.updateChunkMetrics(result.chunkId, result.metrics); } });
     pool = measurePool;
     const pagePainter = new WordPagePainter(session, layout, measurePool, options.fonts);
     painter = pagePainter;

@@ -73,6 +73,17 @@ describe("Word v3 actual Chromium", () => {
     })()`);
     expect(result.measureMs).toBeLessThan(400); expect(result.units).toBeLessThan(50); expect(result.pages).toBeGreaterThan(5); expect(result.rows).toBeLessThan(520); expect(result.peakRows).toBeLessThan(520); expect(result.headers).toBeGreaterThan(0); expect(result.placeholders).toBeGreaterThan(0); expect(result.last).toBe(true);
   });
+  it("remeasures a cached continuation after a subpixel prefix advance changes", async () => {
+    await install(await store(plan('<p class="word-normal" data-node-id="p0">前段</p><p class="word-normal" data-node-id="p1">后段</p>', 1)));
+    const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{
+      const w=window.wordV3,session=w.createWordKernelSession({actorId:'subpixel',store:window.testStore,clientOptions:{inlineFallback:true}});await session.open();
+      const index=new w.WordLayoutIndex(session.getStyles().word),pool=new w.OffscreenMeasurePool(document.getElementById('host'),session,index,{fonts:window.wordV3Fonts,onMeasured:r=>index.updateChunkMetrics(r.chunkId,r.metrics)});
+      try{await pool.measureAll();const [first,last]=index.chunkIds,before=pool.get(last),prefix=index.getChunk(first);index.updateChunkMetrics(first,{...prefix,heightPx:prefix.heightPx+.02});
+      const expected=index.chunkStartInset(last),after=await pool.request(last,'background'),unchanged=await pool.request(last,'background');
+      return {remeasured:after!==before,inset:after.metrics.startInsetPx,expected,cached:unchanged===after};}finally{pool.dispose();await session.dispose()}
+    })()`);
+    expect(result.remeasured).toBe(true); expect(result.cached).toBe(true); expect(result.inset).toBeCloseTo(result.expected, 6);
+  });
   it("isolates body variables across section units and never mutates the reusable pool style or theme", async () => {
     await install(await store(plan('<p class="word-normal" data-node-id="p0">第一节</p><p class="word-normal" data-node-id="p1">第二节</p>', 1)));
     const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{
