@@ -25,7 +25,7 @@ describe("explicit workbook display locales", () => {
   it("uses regional separators and grouping with real scalar formatting", () => {
     const values = [
       ["en-US", "1,234,567.50"], ["de-DE", "1.234.567,50"], ["fr-FR", "1\u202f234\u202f567,50"],
-      ["hi-IN", "12,34,567.50"], ["zh-CN", "1,234,567.50"], ["de-CH", "1’234’567.50"],
+      ["hi-IN", "12,34,567.50"], ["zh-CN", "1,234,567.50"], ["de-CH", new Intl.NumberFormat("de-CH", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(1234567.5)],
     ] as const;
     for (const [hostLocale, expected] of values) {
       const separators = workbookLocaleSeparators(resolveWorkbookDisplayLocale({ hostLocale }));

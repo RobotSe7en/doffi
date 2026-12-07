@@ -38,19 +38,13 @@ export type { DrawingTextProperties } from "./contracts/drawing.js";
 export type { ChartAppearance } from "./contracts/chart.js";
 export * from "./contracts/workbook.js";
 export * from "./contracts/annotations.js";
-export * from "./contracts/operations.js";
-export * from "./contracts/interaction.js";
-export * from "./contracts/presentation-interaction.js";
-export * from "./contracts/workbook-interaction.js";
 export * from "./contracts/events.js";
 export { DocumentError } from "./errors.js";
 export { createOpaqueId } from "./identifiers.js";
 export * from "./schema-registry.js";
 export { DEFAULT_DOCUMENT_READ_LIMITS, captureContentModel, openDocument } from "./document-model.js";
-export { createPresentation, resolvePresentationGeometry } from "./presentation.js";
+export { createPresentation } from "./presentation.js";
 export type { CreatePresentationOptions } from "./presentation.js";
-export { createWorkbook } from "./workbook.js";
-export type { CreateWorkbookOptions } from "./workbook.js";
 export { DEFAULT_WORKBOOK_READ_LIMITS } from "./workbook/model.js";
 export { resolveWorkbookCommentMention } from "./workbook/comment-mentions.js";
 export type { NumberDisplayPart as WorkbookNumberDisplayPart } from "./workbook/format-numeric.js";
@@ -94,8 +88,6 @@ export type {
 export { printFormula as printWorkbookFormula } from "./workbook/formula-print.js";
 export { printR1C1Formula as printWorkbookR1C1Formula } from "./workbook/formula-print.js";
 export { copyFormula as copyWorkbookFormula } from "./workbook/formula-rewrite.js";
-export { createWorkbookFormulaFiller } from "./workbook/formula-fill.js";
-export type { WorkbookFormulaFiller } from "./workbook/formula-fill.js";
 export { rewriteFormula as rewriteWorkbookFormula } from "./workbook/formula-rewrite.js";
 export type {
   FormulaLocation as WorkbookFormulaLocation,
@@ -104,9 +96,6 @@ export type {
 } from "./workbook/formula-rewrite.js";
 export { resolveWorkbookSortLayout } from "./workbook/sort-layout.js";
 export type { WorkbookSortLayout } from "./workbook/sort-layout.js";
-export { readWorkbookCellSource } from "./workbook/cell-source.js";
-export { replaceWorkbookCellText } from "./workbook/cell-text.js";
-export type { WorkbookCellTextEdit } from "./workbook/cell-text.js";
 export { resolveWorkbookCellFormat } from "./workbook/cell-format.js";
 export type { WorkbookCellFormat } from "./workbook/cell-format.js";
 export { isTextBoundary as isDocumentTextBoundary } from "./document/text.js";
@@ -188,69 +177,19 @@ export type {
   PresentationPathCommand,
   PresentationPresetGeometry,
 } from "./presentation-geometry.js";
-export {
-  createDocumentSession,
-  DEFAULT_DOCUMENT_SESSION_LIMITS,
-  DEFAULT_INTERACTION_LIMITS,
-} from "./document-session.js";
 export { collectDocumentAssets, createAssetDescriptor } from "./assets.js";
 export { WordNativeFragmentCollectionSchema } from "./contracts/word.js";
 export type {
-  AnnotationSubmissionHandler,
-  AssetProvider,
-  CandidateChange,
-  ChangeMapping,
-  DeepReadonly,
-  DocumentEventListener,
-  DocumentPackage,
-  DocumentSelection,
-  DocumentSession,
-  DocumentModel,
-  DocumentNode,
-  DocumentReadLimits,
-  DocumentSnapshot,
-  InteractionRequestInput,
-  ContentDocumentModel,
-  ContentDocumentSnapshot,
-  WorkbookModel,
-  WorkbookSnapshot,
-  WorkbookCell,
-  WorkbookWindow,
-  WorkbookReadLimits,
-  OpenDocumentOptions,
-  TextOffsetMapping,
-  TextRangeTransfer,
-  TransactionReceipt,
-  DocumentEditingSession,
-  DocumentNodeChange,
-  DocumentSessionLimits,
-  DocumentSessionOptions,
-  DocumentHistoryState,
-  TransactionPrepareOptions,
-  WorkbookLayoutRequest,
-  WorkbookLayoutMeasurement,
-  WorkbookLayoutMeasurer,
-  WorkbookSession,
-  WorkbookCandidateChange,
-  WorkbookInteractionRequestInput,
-  WorkbookRangeChange,
-  WorkbookStructureMapping,
-  TransactionPreparationExecution,
-  TransactionPreparationProgress,
-  PresentationInteractionRequestInput,
-  PresentationAnnotationSubmissionHandler,
+  AssetProvider, ChangeMapping, DeepReadonly, DocumentPackage, DocumentModel,
+  DocumentNode, DocumentReadLimits, DocumentSnapshot, ContentDocumentModel,
+  ContentDocumentSnapshot, WorkbookModel, WorkbookSnapshot, WorkbookCell,
+  WorkbookWindow, WorkbookReadLimits, OpenDocumentOptions, TextOffsetMapping,
+  TextRangeTransfer, DocumentNodeChange, WorkbookRangeChange, WorkbookStructureMapping,
 } from "./runtime.js";
 
 export { createWordDocument } from "./word.js";
 export type { CreateWordDocumentOptions } from "./word.js";
 
-export {
-  findWordText,
-  getWordOutline,
-  getWordTextStatistics,
-  getWordTextDefaults,
-  wordTextReplacementOperations,
-} from "./word-query.js";
 export {
   WORD_ART_PAGE_BORDER_STYLES,
   WordPageBorderSchema,
@@ -297,17 +236,7 @@ export type {
   WordBibliography,
   WordCitationFormatOptions,
 } from "./word-bibliography.js";
-export { compareWordDocuments } from "./word-compare.js";
-export type { CompareWordDocumentsOptions } from "./word-compare.js";
 export { wordColorLuminance } from "./word-color.js";
-export type {
-  WordTextMatch,
-  WordTextRange,
-  WordTextQueryOptions,
-  WordTextFindOptions,
-  WordOutlineEntry,
-  WordTextStatistics,
-} from "./word-query.js";
 export { wordDrawingTransforms } from "./word-drawing.js";
 export { wordDrawingDimensions } from "./word-drawing-size.js";
 
@@ -325,7 +254,7 @@ export {
 } from "./contracts/word-content.js";
 export type { WordInlineContentSemantics, WordContentSemantics } from "./contracts/word-content.js";
 
-// Additive v3 Phase 1 foundation; V1 entry points keep their contracts.
+// Shared v3 chunked kernel and storage.
 export { assetDigest } from "./document/assets.js";
 export * from "./kernel/types.js";
 export { createDocumentKernel, DocumentKernelState } from "./kernel/document-kernel.js";

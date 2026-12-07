@@ -1137,7 +1137,7 @@ export class WordKernelSession {
       const selected = new Set(expandWordRevisionGroups(entries.map(e => e.revision), ids));
       for (const chunkId of chunkIds) {
         const loaded = this.loadedChunk(chunkId), all = entries.filter(e => e.chunkId === chunkId).map(e => e.revision), chosen = all.filter(r => selected.has(r));
-        for (const result of reviewWordTableStructures(loaded.view, this.styles, all, chosen, decision, () => this.newId("review"))) {
+        for (const result of reviewWordTableStructures(loaded.view, all, chosen, decision, () => this.newId("review"))) {
           for (const nodeId of result.removed)
             tx.deleted(chunkId, nodeId);
           for (const node of result.nodes) {

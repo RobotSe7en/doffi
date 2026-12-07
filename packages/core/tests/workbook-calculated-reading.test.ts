@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { captureWorkbookModel, createDocumentSession, createWorkbookCalculatedEvaluator, createWorkbookCalculator, DEFAULT_WORKBOOK_RULE_LIMITS, openDocument, readWorkbookRules } from "../src/index.js";
+import { createWorkbookCalculatedEvaluator, createWorkbookCalculator, DEFAULT_WORKBOOK_RULE_LIMITS, readWorkbookRules } from "../src/index.js";
 import { scalarWorkbook } from "./workbook-scalar-fixture.js";
 const at = (row: number, column = 0) => ({ sheetId: "sheet-1", row, column });
 const number = (value: number) => ({ type: "number" as const, value });
@@ -18,16 +18,6 @@ test("calculated reading reuses a completed long chain and exact batch context w
     { current: { kind: "value", value: number(25569) }, validation: { state: "valid" } }, { current: { kind: "value", value: { type: "blank" } }, conditional: [] }]);
   expect(model.serialize()).toEqual(before); calculator.dispose();
   expect(evaluator.cell(at(1199))).toMatchObject({ value: number(1200) }); evaluator.dispose();
-});
-test("calculation ownership rejects fabricated batches, equal IDs in another source and changed sessions", () => {
-  const session = createDocumentSession(scalarWorkbook([{ row: 0, column: 0, value: number(999), formula: "=1+1" }]));
-  const original = captureWorkbookModel(session), result = session.calculateSync(), evaluator = createWorkbookCalculatedEvaluator(session, result);
-  expect(() => createWorkbookCalculatedEvaluator(session, { ...result })).toThrowError(expect.objectContaining({ code: "InvalidOperation" }));
-  expect(() => createWorkbookCalculatedEvaluator(openDocument(session.serialize(), { kind: "workbook" }), result)).toThrowError(expect.objectContaining({ code: "RevisionConflict" }));
-  session.commit(session.prepare({ protocolVersion: 1, documentId: "scalar-kernel", baseRevision: 0, operations: [{ op: "setWorkbookCells", sheetId: "sheet-1", cells: [{ row: 0, column: 0, source: { kind: "formula", expression: "=10" } }] }] }));
-  expect(() => createWorkbookCalculatedEvaluator(session, result)).toThrowError(expect.objectContaining({ code: "RevisionConflict" }));
-  session.dispose(); expect(evaluator.cell(at(0))).toMatchObject({ revision: 0, value: number(2) }); evaluator.dispose();
-  const retained = createWorkbookCalculatedEvaluator(original, result); expect(retained.cell(at(0))).toMatchObject({ revision: 0, value: number(2) }); retained.dispose();
 });
 test("calculated reads retain unsupported/cyclic states, source presence and text budgets", async () => {
   const model = scalarWorkbook([{ row: 0, column: 0, value: number(999), formula: "=UNKNOWN()" }, { row: 1, column: 0, value: number(999), formula: "=A2" },
