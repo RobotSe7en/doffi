@@ -27,7 +27,15 @@ it("atomically refreshes a native cross-chunk TOC, retaining exact candidate pag
     const digest = w.__wordV3DigestCalls;
     const print = await w.wordV3.renderWordV3Print(session, { fonts: w.wordV3Fonts }); const printed = print.pages.length; print.dispose();
     let native: any = undefined;
-    if (w.wordV3Office) { const output = await w.wordV3Office.exportChunkedPackageToDocx(session.store), model = w.wordV3.openDocument(w.wordV3Office.importDocx(output.bytes, { documentId: "toc-reopen" }), { kind: "document" }); const text = model.snapshot().html; native = { noOld: !text.includes("旧目录缓存"), prefix: text.includes("目录前同段正文"), suffix: text.includes("目录后同段正文"), breaks: (text.match(/<br/g) ?? []).length, tocCount: model.snapshot().metadata.word.fields.filter((value: any) => /^\s*TOC\b/i.test(value.instruction)).length }; }
+    if (w.wordV3Office) {
+      const output = await w.wordV3Office.exportChunkedPackageToDocx(session.store), reopenedStore = new w.wordV3.InMemoryChunkStore({ formatVersion: 2, documentId: "toc-reopen", kind: "document", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
+      await w.wordV3Office.importDocxToChunkedPackage(output.bytes, reopenedStore, { documentId: "toc-reopen" });
+      const reopened = w.wordV3.createWordKernelSession({ actorId: "toc-reopen", store: reopenedStore, clientOptions: { inlineFallback: true } }); await reopened.open();
+      const views: any[] = await reopened.ensureChunksLoaded(reopened.getStyles().word.chunks.map((chunk: any) => chunk.chunkId));
+      const text = views.map((view: any) => w.wordV3.wordChunkHtml(view)).join(""), fields = [...reopened.getStyles().word.metadata.word.fields, ...views.flatMap(view => view.records.filter((record: any) => record.field === "fields").map((record: any) => record.value))];
+      native = { noOld: !text.includes("旧目录缓存"), prefix: text.includes("目录前同段正文"), suffix: text.includes("目录后同段正文"), breaks: (text.match(/<br/g) ?? []).length, tocCount: fields.filter((value: any) => /^\s*TOC\b/i.test(value.instruction)).length };
+      await reopened.dispose();
+    }
     await editor.dispose(); await session.dispose(); return { entries: entries.length, committed, cached, actualPages, prefix, suffix, noOld, undone, redone, pages, printed, digest, native, errors };
   }, await wordStoreData(store));
   expect(result.entries).toBe(42); expect(result.committed).toBe(1); expect(result.cached).toEqual(result.actualPages);
@@ -49,7 +57,14 @@ it("lazily shows imported rich comment bodies and replies, then retains a new re
     const current = session.getAnnotations().find((value: any) => value.annotationId === original.annotationId), digest = w.__wordV3DigestCalls, updated = messages();
     await editor.run(() => session.resolveAnnotation(original.annotationId)); const resolved = session.getAnnotations().find((value: any) => value.annotationId === original.annotationId).status === "resolved";
     let native: any = undefined;
-    if (w.wordV3Office) { const output = await w.wordV3Office.exportChunkedPackageToDocx(store), model = w.wordV3.openDocument(w.wordV3Office.importDocx(output.bytes, { documentId: "thread-reopen" }), { kind: "document" }); native = { replies: model.snapshot().annotations[0].replies.length, html: model.snapshot().html }; }
+    if (w.wordV3Office) {
+      const output = await w.wordV3Office.exportChunkedPackageToDocx(store), reopenedStore = new w.wordV3.InMemoryChunkStore({ formatVersion: 2, documentId: "thread-reopen", kind: "document", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
+      await w.wordV3Office.importDocxToChunkedPackage(output.bytes, reopenedStore, { documentId: "thread-reopen" });
+      const reopened = w.wordV3.createWordKernelSession({ actorId: "thread-reopen", store: reopenedStore, clientOptions: { inlineFallback: true } }); await reopened.open();
+      const views: any[] = await reopened.ensureChunksLoaded(reopened.getStyles().word.chunks.map((chunk: any) => chunk.chunkId));
+      native = { replies: reopened.getAnnotations()[0].original.replies.length, html: views.map((view: any) => w.wordV3.wordChunkHtml(view)).join("") };
+      await reopened.dispose();
+    }
     const result = { replyWasCold, imported, updated, unloaded, anchorStable: JSON.stringify(current.anchor) === originalAnchor, range: current.range, replyTo: session.getAnnotations().find((value: any) => value.annotationId === newId).replyTo, parent: original.annotationId, resolved, digest, native };
     await editor.dispose(); await session.dispose(); return result;
   }, await wordStoreData(await source(nativeThreadDocxV3Fixture())));
