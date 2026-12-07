@@ -15,7 +15,7 @@ import type { WorkbookWorkerClientOptions } from "./worker.js";
 import { ColumnarWorkbookStore } from "./columnar-store.js";
 import { WorkbookFormulaBridge } from "./formula-bridge.js";
 import { decodeWorkbookTile, encodeWorkbookTile } from "./codec.js";
-import { OpEnvelopeSchema, StyleTokensSchema } from "../chunk-package/schema.js";
+import { OpEnvelopeSchema } from "../chunk-package/schema.js";
 import { invalid, validateKernelValue } from "../chunk-package/kernel-value.js";
 import { decodeChunkManifest, encodeChunkManifest, decodeOpLogFrame, encodeOpLogFrame } from "../chunk-package/codec.js";
 import { decodeSyncFrame, encodeSyncFrame } from "../chunk-package/sync-codec.js";
@@ -832,7 +832,10 @@ export class WorkbookKernelSession {
 }
 export function createWorkbookKernelSession(options: WorkbookKernelSessionOptions): WorkbookKernelSession { return options.clientOptions?.inlineFallback ? new WorkbookKernelSession(options) : createWorkbookWorkerSession(options, options.clientOptions ?? {}); }
 export function readWorkbookV3Styles(tokens: ChunkStyleTokens): WorkbookV3SharedData {
-    const data = StyleTokensSchema.parse(tokens).workbook?.data;
+    const extension = tokens.workbook;
+    if (!extension || extension.format !== "doffi-workbook-chunks" || extension.version !== 1)
+        throw new Error("Missing workbook v3 shared semantics.");
+    const data = extension.data;
     if (!data || typeof data !== "object" || Array.isArray(data))
         throw new Error("Missing workbook styles.");
     const shared = data as unknown as WorkbookV3SharedData;
