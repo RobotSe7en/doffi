@@ -65,6 +65,7 @@ export function checkJavaScriptCompatibility(source, file = "inline.ts") {
   collect(tree);
   function visit(node) {
     if (ts.isTypeNode(node) || ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node)) return;
+    if (ts.isBigIntLiteral(node)) report(node, "BigInt literal syntax exceeds ES2019; use the supported BigInt constructor");
     if (ts.isIdentifier(node) && bannedGlobals.has(resolved(node)) && !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node) && !(ts.isPropertyAssignment(node.parent) && node.parent.name === node)) report(node, `${resolved(node)} is forbidden`);
     if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node) || ts.isIdentifier(node) && aliases.has(node.text)) {
       const name = resolved(node);

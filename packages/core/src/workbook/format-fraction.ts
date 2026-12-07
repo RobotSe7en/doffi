@@ -3,6 +3,9 @@ import { nearestDisplayFraction, rationalMagnitude } from "./format-rational.js"
 import type { NumericSectionDisplay, NumberDisplayPart } from "./format-numeric.js";
 import type { NumberFormatSection, NumberFormatToken } from "./number-format.js";
 
+// Native BigInt is available in Chrome 109/Firefox 115; constructor syntax keeps ES2019 output.
+const ZERO = BigInt(0), ONE = BigInt(1), TWO = BigInt(2), TEN = BigInt(10);
+
 type Digit = Extract<NumberFormatToken, { kind: "digit" }>;
 const isDigit = (token: NumberFormatToken): token is Digit => token.kind === "digit";
 
@@ -29,11 +32,11 @@ export function formatFractionSection(value: number, section: NumberFormatSectio
   const prefix = mixed ? leading.slice(0, first) : leading, separator = mixed ? leading.slice(last + 1) : [];
   if (mixed && (!separator.length || separator.some(token => token.kind !== "literal" && token.kind !== "space" && token.kind !== "fill"))) unsupported("Mixed fractions require a literal or measured separator.");
   const source = rationalMagnitude(value, tokens.some(token => token.kind === "percent") ? 2 : 0);
-  let whole = mixed ? source.numerator / source.denominator : 0n;
+  let whole = mixed ? source.numerator / source.denominator : ZERO;
   const remainder = { numerator: source.numerator - whole * source.denominator, denominator: source.denominator };
   const fraction = fixed
-    ? { numerator: (2n * remainder.numerator * BigInt(fixed.digits) + remainder.denominator) / (2n * remainder.denominator), denominator: BigInt(fixed.digits) }
-    : nearestDisplayFraction(remainder, 10n ** BigInt(denominatorPattern.length) - 1n);
+    ? { numerator: (TWO * remainder.numerator * BigInt(fixed.digits) + remainder.denominator) / (TWO * remainder.denominator), denominator: BigInt(fixed.digits) }
+    : nearestDisplayFraction(remainder, TEN ** BigInt(denominatorPattern.length) - ONE);
   let numerator = fraction.numerator;
   if (mixed && numerator >= fraction.denominator) { whole += numerator / fraction.denominator; numerator %= fraction.denominator; }
   const parts: NumberDisplayPart[] = [];
@@ -66,10 +69,10 @@ export function formatFractionSection(value: number, section: NumberFormatSectio
   };
   affix(prefix);
   if (mixed) {
-    digits(whole, integerPattern.filter(isDigit), whole === 0n && numerator === 0n);
+    digits(whole, integerPattern.filter(isDigit), whole === ZERO && numerator === ZERO);
     affix(separator);
   }
-  const hidden = mixed && numerator === 0n && !numeratorPattern.some(token => token.value === "0");
+  const hidden = mixed && numerator === ZERO && !numeratorPattern.some(token => token.value === "0");
   if (hidden) {
     for (const token of numeratorPattern) if (token.value === "?") parts.push({ kind: "space", character: "0" });
     parts.push({ kind: "space", character: "/" });
@@ -80,5 +83,5 @@ export function formatFractionSection(value: number, section: NumberFormatSectio
   }
   affix(tokens.slice(end));
   checkLimit(parts.reduce((sum, part) => sum + (part.kind === "text" ? part.text.length : part.character.length), 0), 32767);
-  return { parts, zero: whole === 0n && numerator === 0n };
+  return { parts, zero: whole === ZERO && numerator === ZERO };
 }

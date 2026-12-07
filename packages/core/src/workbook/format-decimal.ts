@@ -1,5 +1,8 @@
 import { checkLimit, invalid } from "../document/validation.js";
 
+// Native BigInt is available in Chrome 109/Firefox 115; constructor syntax keeps ES2019 output.
+const TWO = BigInt(2), TEN = BigInt(10);
+
 /** The shortest decimal representation of the stored magnitude, with all
  * decimal-point positioning expressed as a power of ten. */
 export function decimalComponents(value: number): { readonly digits: string; readonly exponent: number } {
@@ -21,8 +24,8 @@ export function decimalMagnitude(value: number, fractionPlaces: number, scale = 
   else if (exponent >= 0) { checkLimit(digits.length + exponent, 8192); units = digits + "0".repeat(exponent); }
   else if (-exponent > digits.length) units = "0";
   else {
-    const divisor = 10n ** BigInt(-exponent);
-    units = ((BigInt(digits) + divisor / 2n) / divisor).toString();
+    const divisor = TEN ** BigInt(-exponent);
+    units = ((BigInt(digits) + divisor / TWO) / divisor).toString();
   }
   checkLimit(Math.max(units.length, fractionPlaces + 1), 8192);
   const padded = units.padStart(fractionPlaces + 1, "0");
