@@ -518,7 +518,7 @@ export class OffscreenMeasurePool {
         if (dom.centeredWrap.active) { dom.centeredWrap.measure(pages, flow); if (dom.centeredWrap.changed) dom.source.reindex(); }
         pages = dom.notes.measure(pages);
         if (!dom.notes.changed && !dom.drawings.changed && !dom.floatingTables.changed && !dom.centeredWrap.changed) break;
-        if (pass + 1 === this.limits.maxLayoutPasses) throw new DocumentError("ResourceLimitExceeded", "Chunk floating content or footnote pagination did not converge.");
+        if (pass + 1 === this.limits.maxLayoutPasses) throw new DocumentError("ResourceLimitExceeded", dom.drawings.changed || dom.floatingTables.changed || dom.centeredWrap.changed ? "Chunk floating content or footnote pagination did not converge." : "Chunk footnote pagination did not converge.");
         await checkpoint();
       }
       await checkpoint();
