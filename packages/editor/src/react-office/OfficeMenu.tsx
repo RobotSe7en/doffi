@@ -26,7 +26,7 @@ export function OfficeMenu({ label, icon, children, disabled = false, large = fa
     window.addEventListener("resize", close);
     return () => { document.removeEventListener("pointerdown", dismiss); document.removeEventListener("keydown", key); window.removeEventListener("resize", close); };
   }, [open]);
-  return <div ref={root} className={"office-menu " + (large ? "large " : "") + className}>
+  return <div ref={root} className={"office-menu " + (large ? "large " : "") + className} data-open={open}>
     <button ref={button} className={"ribbon-tool " + (large ? "large" : "")} type="button" aria-label={label}
       disabled={disabled} title={label} aria-pressed={active} aria-haspopup={split ? undefined : "menu"} aria-expanded={split ? undefined : open}
       onMouseDown={event => event.preventDefault()} onClick={() => split ? split() : setOpen(!open)}>
@@ -35,6 +35,9 @@ export function OfficeMenu({ label, icon, children, disabled = false, large = fa
     {split && <button type="button" className="menu-split-arrow" aria-label={label + "选项"} aria-haspopup="menu" aria-expanded={open}
       aria-controls={id} disabled={disabled} onMouseDown={event => event.preventDefault()} onClick={() => setOpen(!open)}>⌄</button>}
     {open && <div ref={popup} id={id} role="menu" aria-label={label + "选项"} className="office-menu-popup" style={{ left: position.left, top: position.top }}
+      onMouseDown={event => {
+        if (!(event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLSelectElement)) event.preventDefault();
+      }}
       onKeyDown={event => {
         if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
         const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')];

@@ -66,6 +66,7 @@ test("Word preview exposes find, heading navigation and statistics without enter
   await find.getByRole("searchbox", { name: "查找内容" }).fill("第三季度");
   await find.getByRole("button", { name: "下一处", exact: true }).click();
   await expect(find).toContainText("处匹配 · 第 1 处");
+  await expect(find.getByRole("checkbox", { name: "区分大小写" }).locator("..")).toHaveCSS("flex-direction", "row");
   await expect(page.locator('iframe[title="正文编辑"]')).toHaveCount(0);
   await find.getByRole("button", { name: "关闭导航", exact: true }).click();
   await page.getByRole("tab", { name: "视图", exact: true }).click();
@@ -811,7 +812,11 @@ test('native paragraph dialog shows current values, cancels without an edit and 
   const before = await paragraph.evaluate(node => ({ marginLeft: getComputedStyle(node).marginLeft, marginBottom: getComputedStyle(node).marginBottom }));
   const open = async () => { await page.getByRole('button', { name: '行和段落间距', exact: true }).click(); await page.getByRole('menuitem', { name: '行距选项…', exact: true }).click(); };
   await open(); let dialog = page.getByRole('dialog', { name: '段落', exact: true });
-  await expect(dialog).toHaveCSS('width', '580px'); await dialog.getByLabel('左侧（字符）', { exact: true }).fill('2'); await dialog.press('Escape');
+  await expect(dialog).toHaveCSS('width', '580px');
+  await dialog.getByRole('tab', { name: '换行和分页', exact: true }).click();
+  const checkbox = dialog.getByRole('checkbox').first();
+  await expect(checkbox.locator('..')).toHaveCSS('flex-direction', 'row');
+  await dialog.getByRole('tab', { name: '缩进和间距', exact: true }).click(); await dialog.getByLabel('左侧（字符）', { exact: true }).fill('2'); await dialog.press('Escape');
   await expect(page.locator('.office-app')).toHaveAttribute('data-revision', '0');
   await open(); dialog = page.getByRole('dialog', { name: '段落', exact: true });
   await dialog.getByLabel('左侧（字符）', { exact: true }).fill('1.5'); await dialog.getByLabel('段后（行）', { exact: true }).fill('1.2'); await dialog.getByRole('button', { name: '确定', exact: true }).click();

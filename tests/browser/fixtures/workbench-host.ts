@@ -4,6 +4,8 @@ import { createDocumentSession } from "@doffi/core";
 import type { DocumentInteractionRequest, DocumentSession, EditProposal } from "@doffi/core";
 import { mountDocumentWorkbench } from "@doffi/editor";
 import type { DocumentWorkbenchView } from "@doffi/editor";
+import type { WordWebFont } from "@doffi/render";
+type TestWebFont = Omit<WordWebFont, "load"> & { url: string };
 
 export interface WorkbenchHost {
   session: DocumentSession | undefined;
@@ -15,7 +17,7 @@ export interface WorkbenchHost {
   deferSubmission: boolean;
   release: (() => void) | undefined;
   submissionProposal: EditProposal | undefined;
-  mount(files: TestPackage, maxCandidates?: number): Promise<void>;
+  mount(files: TestPackage, maxCandidates?: number, appearance?: "default" | "workspace", wordWebFonts?: readonly TestWebFont[]): Promise<void>;
   settle(): Promise<void>;
 }
 declare global { interface Window { workbenchHost: WorkbenchHost } }
@@ -23,10 +25,14 @@ const container = document.createElement("div"); container.style.cssText = "widt
 document.body.replaceChildren(container);
 window.workbenchHost = {
   session: undefined, view: undefined, requests: [], events: [], errors: [], failSubmission: false, deferSubmission: false, release: undefined, submissionProposal: undefined,
-  async mount(files, maxCandidates = 8) {
+  async mount(files, maxCandidates = 8, appearance, wordWebFonts) {
     this.view?.dispose(); this.session?.dispose();
     this.session = createDocumentSession(openDocument(decodeTestPackage(files)), { sessionLimits: { maxCandidates } });
     this.view = mountDocumentWorkbench(container, this.session, {
+      ...(appearance ? { appearance } : {}),
+      ...(wordWebFonts ? { wordWebFonts: wordWebFonts.map(({ url, ...font }) => ({
+        ...font, load: async () => (await fetch(url)).arrayBuffer(),
+      })) } : {}),
       onSubmitAnnotations: async (request) => {
         if (this.failSubmission) throw new Error("Private host failure");
         this.requests.push(request as DocumentInteractionRequest);

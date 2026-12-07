@@ -324,3 +324,40 @@ export {
   WordContentSemanticsSchema,
 } from "./contracts/word-content.js";
 export type { WordInlineContentSemantics, WordContentSemantics } from "./contracts/word-content.js";
+
+// Additive v3 Phase 1 foundation; V1 entry points keep their contracts.
+export { assetDigest } from "./document/assets.js";
+export * from "./kernel/types.js";
+export { createDocumentKernel, DocumentKernelState } from "./kernel/document-kernel.js";
+export { FugueText } from "./kernel/fugue-text.js";
+export { KernelPeritext } from "./kernel/peritext.js";
+export { KernelMovableTree } from "./kernel/movable-tree.js";
+export { KernelLwwMap } from "./kernel/lww-map.js";
+export { KernelSuggestionOverlay } from "./kernel/suggestion-overlay.js";
+export { utf16RangeToItemAnchor, itemAnchorToUtf16Range } from "./kernel/anchors.js";
+export type { KernelTextBlock, ItemAnchorProjection } from "./kernel/anchors.js";
+export { ChunkIdSchema, SuggestionBranchIdSchema, ItemIdSchema, VersionVectorSchema, KernelValueSchema, KernelOpPayloadSchema, OpEnvelopeSchema, KernelChunkSnapshotSchema, KernelOutlineEntrySchema, ChunkIndexEntrySchema, ChunkManifestSchema, StyleTokensSchema, SuggestionOverlaySchema, ItemRangeAnchorSchema, ActorPresenceSchema } from "./chunk-package/schema.js";
+export type { ChunkManifest, ChunkStyleTokens } from "./chunk-package/schema.js";
+export * from "./chunk-package/codec.js";
+export * from "./chunk-package/asset-cache.js";
+export * from "./chunk-package/sync-codec.js";
+export * from "./chunk-package/memory-store.js";
+export { createKernelEngine } from "./worker/kernel-engine-ts.js";
+export type { KernelEngineOptions } from "./worker/kernel-engine-ts.js";
+export { createKernelClient, DEFAULT_KERNEL_WORKER_URL, resolveDefaultKernelWorkerUrl } from "./worker/kernel-worker-client.js";
+export type { KernelClient, KernelClientOptions } from "./worker/kernel-worker-client.js";
+export { createKernelWorkerServer } from "./worker/kernel-worker-server.js";
+export type { KernelWorkerServer } from "./worker/kernel-worker-server.js";
+export { DOFFI_KERNEL_PROTOCOL } from "./worker/protocol.js";
+export type { KernelMessageEndpoint, KernelExecution, KernelAbortSignal, KernelTransportOptions } from "./worker/protocol.js";
+
+// Word v3 is additive; V1 DocumentSession and Office runtimes remain independent.
+export * from "./word-v3/index.js";
+
+// Additive columnar workbook and independent-slide v3 runtimes.
+export type { ChunkPackageStore } from "./chunk-package/store.js";
+export { BoundedSyncHistory, vectorSeq, opEnd } from "./chunk-package/sync-history.js";
+export * from "./workbook-v3/index.js";
+export * from "./presentation-v3/index.js";
+
+export { wordImageSize as readChunkImageDimensions } from "./word-v3/image-size.js";

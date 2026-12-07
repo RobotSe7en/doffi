@@ -136,7 +136,11 @@ export function retainedBytes(states: Iterable<DocumentState>): number {
   const buffers = new Set<Uint8Array>();
   let total = 0;
   for (const state of states)
-    for (const bytes of [...state.files.values(), ...(state.textEntry?.patches ?? [])]) {
+    for (const bytes of [
+      ...state.files.values(),
+      ...(state.textEntry?.patches ?? []),
+      ...(state.htmlDelta ? [state.htmlDelta.base, state.htmlDelta.middle] : []),
+    ]) {
       if (!buffers.has(bytes)) {
         buffers.add(bytes);
         total += bytes.byteLength;

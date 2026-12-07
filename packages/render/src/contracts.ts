@@ -1,5 +1,6 @@
+import type { WordV3PageBoundary } from "./word-v3/page-projection.js";
 import { DocumentError } from "@doffi/core";
-import type { DeepReadonly, DocumentErrorCode, DocumentErrorData, PageSetup, Rectangle, ValidationIssue, WorkbookRange, WorkbookScalarContext } from "@doffi/core";
+import type { WorkbookV3ResolvedVisualRule, ChunkStyleTokens, DeepReadonly, DocumentErrorCode, DocumentErrorData, PageSetup, Rectangle, ValidationIssue, WorkbookRange, WorkbookScalarContext } from "@doffi/core";
 
 /** Font names stay in the source. This report describes only the current preview. */
 export interface FontResolution {
@@ -107,6 +108,7 @@ interface RenderReport {
 }
 
 export interface WordRenderReport extends RenderReport {
+  readonly v3PageBoundaries?: readonly WordV3PageBoundary[];
   readonly kind?: "document";
 }
 export interface RenderedSlide {
@@ -200,7 +202,30 @@ export interface RenderOptions {
 export type BrowserRenderResult =
   | { readonly ok: true; readonly report: PortableRenderReport }
   | { readonly ok: false; readonly error: DocumentErrorData };
+/** Authorized read-only package transfer for the managed Word v3 print bridge. */
+export interface BrowserWordV3Package {
+  readonly manifestBase64: string;
+  readonly tokens: ChunkStyleTokens;
+  readonly themeCss: string;
+  readonly chunks: readonly { readonly chunkId: string; readonly snapshotBase64?: string; readonly opLogBase64?: string }[];
+  readonly assets: readonly { readonly sha256: string; readonly bytesBase64: string }[];
+}
+/** Current canonical v3 rule projections for complete workbook output. */
+export interface BrowserWorkbookV3VisualPayload {
+  readonly themeCss: string;
+  readonly sheets: readonly {
+    readonly sheetId: string;
+    readonly rules: readonly WorkbookV3ResolvedVisualRule[];
+    readonly cells: readonly { readonly row: number; readonly column: number; readonly value: number; readonly ruleIds: readonly string[] }[];
+    readonly issues: readonly { readonly ruleId: string; readonly reason: string; readonly row?: number; readonly column?: number }[];
+  }[];
+  readonly maxPixels: number;
+  readonly maxNodes: number;
+  readonly scale: number;
+}
 export interface BrowserRenderBridge {
+  paintWorkbookV3Visuals(payload: BrowserWorkbookV3VisualPayload): BrowserRenderResult;
+  mountWordV3(input: BrowserWordV3Package, options?: RenderOptions): Promise<BrowserRenderResult>;
   mount(
     files: readonly (readonly [string, string])[],
     options?: RenderOptions,

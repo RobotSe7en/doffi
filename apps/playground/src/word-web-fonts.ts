@@ -17,8 +17,9 @@ function webFont(definition: Omit<WordWebFont, "load">, url: string): WordWebFon
           if (!response.ok) throw new Error("The Playground font asset could not be loaded.");
           return response.arrayBuffer();
         })
-        .finally(() => {
+        .catch((error) => {
           pending = undefined;
+          throw error;
         }));
     },
   };

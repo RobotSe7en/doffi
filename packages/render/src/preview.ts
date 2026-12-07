@@ -47,7 +47,7 @@ export { packagePath };
 import { paginate } from "./pagination.js";
 import type { Pagination } from "./pagination.js";
 import { createPrintDocument } from "./print.js";
-import { markViewNode, ownViewStyle } from "./view-nodes.js";
+import { markViewNode, ownViewStyle, viewNodeRole } from "./view-nodes.js";
 import { layoutFields } from "./fields.js";
 import { composeWordDrawings } from "./word-drawings.js";
 import { composeWordNotes } from "./word-notes.js";
@@ -243,7 +243,7 @@ function prepareDocument(
   const pageBg = snapshot.metadata.word?.pageBackground?.color
     ? "#" + snapshot.metadata.word.pageBackground.color
     : "white";
-  frameStyle.textContent = `html{background:${draft ? "#fff" : "#eceef1"}}body{margin:0;padding:${draft ? "16px 28px" : "24px"};font-size:12pt}article{box-sizing:border-box;margin:${draft ? "0" : "0 auto"};width:${draft ? "100%" : setup.width + "pt"};background:${pageBg};padding:${draft ? "0" : `${setup.margins.top}pt ${setup.margins.right}pt ${setup.margins.bottom}pt ${setup.margins.left}pt`}}p,h1,h2,h3,h4,h5,h6{margin:0;font-size:inherit;font-weight:inherit;line-height:normal}td,th{padding:0;font-weight:inherit;text-align:inherit;vertical-align:top}p{min-height:1em}.sdk-section{box-sizing:border-box}${draft ? ".sdk-section{width:100%!important;margin:0!important;padding:0!important}.sdk-section+.sdk-section{border-top:2px double #7a869a;margin-top:16px!important;padding-top:14px!important;position:relative}.sdk-section+.sdk-section::before{content:'分节符';position:absolute;top:-9px;left:50%;transform:translateX(-50%);background:#fff;padding:0 8px;color:#5c687a;font:11px sans-serif}.sdk-story-label,.sdk-auxiliary{display:none!important}[data-word-break=\"page\"]{position:relative;border-top:1px dashed #7a869a!important;margin:16px 0!important}[data-word-break=\"page\"]::after{content:'分页符';position:absolute;top:-9px;left:50%;transform:translateX(-50%);background:#fff;padding:0 8px;color:#5c687a;font:11px sans-serif}" : ".sdk-story-label{font:600 12px sans-serif!important;color:#58606b!important;margin:24px 0 8px!important;padding:12px 0 0!important;border-top:1px solid #ccc!important}.sdk-auxiliary{border-left:2px solid #ddd;padding-left:12px}[data-word-break=\"page\"]{display:block;border-top:1px dashed #bbb;margin:18px 0}"}[data-word-field]{background:#f5f4ee}ins{color:#006400;text-decoration:underline}del{color:#a00000;text-decoration:line-through}[data-sdk-word-text-review="insert"]{color:#006400!important;text-decoration-line:var(--sdk-word-authored-insert-decoration,underline)!important}[data-sdk-word-text-review="delete"]{color:#a00000!important;text-decoration-line:var(--sdk-word-authored-delete-decoration,line-through)!important}.sdk-number-marker{pointer-events:none}[data-word-native-object]{display:inline-block;min-width:6em;min-height:1.5em;border:1px dashed #8290a5;background:#f1f4f8;color:transparent;position:relative;vertical-align:middle}[data-word-native-object]::after{content:attr(title);position:absolute;inset:0;padding:2px 5px;color:#526175;font:10pt sans-serif;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}[data-sdk-native-preview]::after{display:none!important}[data-word-native-boundary]{display:none!important}[data-sdk-word-hidden="true"]{display:none}[data-doffi-show-marks] [data-sdk-word-hidden="true"]{display:inline;text-decoration-line:underline;text-decoration-style:dotted;text-decoration-color:#666}[data-word-review-view="simple"] ins,[data-word-review-view="simple"] [data-sdk-word-text-review="insert"]{color:inherit!important;text-decoration:none!important}[data-word-review-view="simple"] del,[data-word-review-view="simple"] [data-sdk-word-text-review="delete"]{display:none!important}[data-word-review-view="simple"] p:has(ins,del,[data-sdk-word-text-review]){border-left:2.5pt solid #c00000!important;padding-left:6pt!important}`;
+  frameStyle.textContent = `html{background:${draft ? "#fff" : "#eceef1"}}body{margin:0;padding:${draft ? "16px 28px" : "24px"};font-size:12pt}article{box-sizing:border-box;margin:${draft ? "0" : "0 auto"};width:${draft ? "100%" : setup.width + "pt"};background:${pageBg};padding:${draft ? "0" : `${setup.margins.top}pt ${setup.margins.right}pt ${setup.margins.bottom}pt ${setup.margins.left}pt`}}p,h1,h2,h3,h4,h5,h6{margin:0;font-size:inherit;font-weight:inherit;line-height:normal}td,th{padding:0;font-weight:inherit;text-align:inherit;vertical-align:top}p{min-height:1em}[data-word-script="eastAsia"]{font-family:var(--word-font-eastAsia,var(--word-font-ascii,var(--word-font-hAnsi,inherit)))}[data-word-script="hAnsi"]{font-family:var(--word-font-hAnsi,var(--word-font-ascii,var(--word-font-hAnsi,inherit)))}[data-word-script="cs"]{font-family:var(--word-font-cs,var(--word-font-ascii,var(--word-font-hAnsi,inherit)))}[data-word-script="ascii"]{font-family:var(--word-font-ascii,var(--word-font-hAnsi,inherit))}.sdk-section{box-sizing:border-box}${draft ? ".sdk-section{width:100%!important;margin:0!important;padding:0!important}.sdk-section+.sdk-section{border-top:2px double #7a869a;margin-top:16px!important;padding-top:14px!important;position:relative}.sdk-section+.sdk-section::before{content:'分节符';position:absolute;top:-9px;left:50%;transform:translateX(-50%);background:#fff;padding:0 8px;color:#5c687a;font:11px sans-serif}.sdk-story-label,.sdk-auxiliary{display:none!important}[data-word-break=\"page\"]{position:relative;border-top:1px dashed #7a869a!important;margin:16px 0!important}[data-word-break=\"page\"]::after{content:'分页符';position:absolute;top:-9px;left:50%;transform:translateX(-50%);background:#fff;padding:0 8px;color:#5c687a;font:11px sans-serif}" : ".sdk-story-label{font:600 12px sans-serif!important;color:#58606b!important;margin:24px 0 8px!important;padding:12px 0 0!important;border-top:1px solid #ccc!important}.sdk-auxiliary{border-left:2px solid #ddd;padding-left:12px}[data-word-break=\"page\"]{display:block;border-top:1px dashed #bbb;margin:18px 0}"}[data-word-field]{background:#f5f4ee}ins{color:#006400;text-decoration:underline}del{color:#a00000;text-decoration:line-through}[data-sdk-word-text-review="insert"]{color:#006400!important;text-decoration-line:var(--sdk-word-authored-insert-decoration,underline)!important}[data-sdk-word-text-review="delete"]{color:#a00000!important;text-decoration-line:var(--sdk-word-authored-delete-decoration,line-through)!important}.sdk-number-marker{pointer-events:none}[data-word-native-object]{display:inline-block;min-width:6em;min-height:1.5em;border:1px dashed #8290a5;background:#f1f4f8;color:transparent;position:relative;vertical-align:middle}[data-word-native-object]::after{content:attr(title);position:absolute;inset:0;padding:2px 5px;color:#526175;font:10pt sans-serif;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}[data-sdk-native-preview]::after{display:none!important}[data-word-native-boundary]{display:none!important}[data-sdk-word-hidden="true"]{display:none}[data-doffi-show-marks] [data-sdk-word-hidden="true"]{display:inline;text-decoration-line:underline;text-decoration-style:dotted;text-decoration-color:#666}[data-word-review-view="simple"] ins,[data-word-review-view="simple"] [data-sdk-word-text-review="insert"]{color:inherit!important;text-decoration:none!important}[data-word-review-view="simple"] del,[data-word-review-view="simple"] [data-sdk-word-text-review="delete"]{display:none!important}[data-word-review-view="simple"] p[data-sdk-word-review-block]{border-left:2.5pt solid #c00000!important;padding-left:6pt!important}`;
   if (draft) parsed.documentElement.dataset.wordView = "draft";
   parsed.head.insertBefore(frameStyle, style);
   const byId = new Map(
@@ -351,9 +351,11 @@ export function mountPreview(
   options: DocumentPreviewOptions = {},
 ): DocumentPreview & {
   source(): PreviewSource | undefined;
+  projection?(): SourceProjection | undefined;
   pauseMeasurement?(paused: boolean): void;
   syncTextModel?(next: ContentDocumentModel): void;
   composeParagraph?(paragraph: HTMLElement, rawParagraph: HTMLElement, next: ContentDocumentModel): void;
+  composeTable?(table: HTMLTableElement, rawTable: HTMLTableElement, next: ContentDocumentModel): void;
   reflow?(next: ContentDocumentModel): void;
   showCanvasSlide?(slideId: string, active?: boolean): boolean;
 } {
@@ -364,7 +366,7 @@ export function mountPreview(
       "InvalidOperation",
       "Definition surfaces are available only for presentations.",
     );
-  const limits = renderLimits({ maxPages: 512, maxNodes: 128_000, ...options.limits }),
+  const limits = renderLimits({ maxPages: 1024, maxNodes: 300_000, ...options.limits }),
     hostDocument = container.ownerDocument;
   let prepared = prepareDocument(input, undefined, Boolean(options.draft)),
     model = prepared.model;
@@ -385,6 +387,7 @@ export function mountPreview(
     layoutClean = false,
     generation = 0,
     scheduled: number | undefined,
+    viewportScheduled: number | undefined,
     observer: ResizeObserver | undefined;
   let measuredGeometry: string | undefined;
   let measuredFontEpoch = -1;
@@ -405,7 +408,17 @@ export function mountPreview(
   let tabs: WordTabLayout | undefined;
   let hostedFonts: HostedWordFonts | undefined;
   const defaultFonts = new Map<string, string>();
+  // The iframe and its FontFaceSet survive source updates.
   const fontProbes = new FontProbeCache();
+  function setHostedFonts(next: HostedWordFonts): void {
+    if (
+      hostedFonts?.size === next.size &&
+      [...next].every(([name, face]) => hostedFonts!.get(name) === face)
+    ) return;
+    // The loader mutates its alias map as more document fonts are requested.
+    hostedFonts = new Map(next);
+    defaultFonts.clear();
+  }
   function defaultFont(stack: string): string {
     let resolved = defaultFonts.get(stack);
     if (resolved === undefined) {
@@ -467,6 +480,31 @@ export function mountPreview(
     if (iframe.style.height !== height) iframe.style.height = height;
     measuredGeometry = geometry();
   }
+  function syncViewport(): void {
+    if (!pagination || !source) return;
+    if (!iframe.clientHeight) { pagination.syncViewport(); return; }
+    const hostView = hostDocument.defaultView!, frame = iframe.getBoundingClientRect(),
+      scale = frame.height / iframe.offsetHeight;
+    if (!scale) { pagination.syncViewport(); return; }
+    let top = Math.max(0, frame.top), bottom = Math.min(hostView.innerHeight, frame.bottom);
+    for (let parent = iframe.parentElement; parent; parent = parent.parentElement) {
+      if (!/^(auto|scroll|hidden|clip)$/.test(hostView.getComputedStyle(parent).overflowY)) continue;
+      const clip = parent.getBoundingClientRect();
+      top = Math.max(top, clip.top);
+      bottom = Math.min(bottom, clip.bottom);
+    }
+    if (bottom <= top) { pagination.syncViewport(); return; }
+    const origin = source.root.getBoundingClientRect().top;
+    pagination.syncViewport(((top - frame.top) / scale - origin) * .75,
+      ((bottom - frame.top) / scale - origin) * .75);
+  }
+  function scheduleViewportSync(): void {
+    if (disposed || viewportScheduled !== undefined) return;
+    viewportScheduled = hostDocument.defaultView!.requestAnimationFrame(() => {
+      viewportScheduled = undefined;
+      syncViewport();
+    });
+  }
   function scheduleMeasure(image = false): void {
     if (disposed) return;
     if (image) layoutClean = false;
@@ -508,7 +546,7 @@ export function mountPreview(
       runWidths?.measure(source.root);
       tabs?.measure(source.root);
     }
-    if (centeredWrap?.active || continuousPunctuation) source.reindex();
+    if (!pagination && (centeredWrap?.active || continuousPunctuation)) source.reindex();
     const placeFloats = (
       pages: DocumentRenderReport["pages"],
       root: HTMLElement,
@@ -553,6 +591,10 @@ export function mountPreview(
       stable = !pagination;
     for (let pass = 0; pagination && pass < limits.maxLayoutPasses; pass++) {
       pages = pagination.measure();
+      // Diagnostics need every story's exact fields and floating-object sizes.
+      // Compose all pages through the same pass before detaching distant chrome.
+      // Only floating stories require eager geometry; ordinary stories stay virtualized.
+      if (pagination.hasStoryFloats) pagination.materializeAll();
       pages = notes?.measure(pages) ?? pages;
       placeFloats(pages, source.root);
       centeredWrap?.measure(pages, source.root);
@@ -569,13 +611,15 @@ export function mountPreview(
         stable = true;
         break;
       }
-      const derivedFonts = resolvePreviewFonts(
-        iframe.contentDocument!,
-        ".sdk-field-display [data-word-script]",
-        hostedFonts,
-        fontProbes,
-      );
-      fontReport = Object.freeze([...baseFonts, ...derivedFonts]);
+      if (fields?.fontsChanged !== false) {
+        const derivedFonts = resolvePreviewFonts(
+          iframe.contentDocument!,
+          ".sdk-field-display [data-word-script]",
+          hostedFonts,
+          fontProbes,
+        );
+        fontReport = Object.freeze([...baseFonts, ...derivedFonts]);
+      }
     }
     if (!pagination && (centeredWrap?.active || drawings?.active || floatingTables?.active)) {
       const origin = source.root.getBoundingClientRect(),
@@ -659,6 +703,7 @@ export function mountPreview(
       fonts: fontReport,
     });
     fitHeight();
+    syncViewport();
     const frame = iframe.contentDocument!;
     const fontState = watchFonts(frame.fonts);
     measuredFontEpoch = fontState.epoch;
@@ -753,7 +798,11 @@ export function mountPreview(
       pagination?.contentBottom(index),
     );
     if ((options.layout ?? "pages") === "pages") {
-      pagination = paginate(frame, source, snapshot.metadata, limits, notes, runWidths, tabs);
+      pagination = paginate(frame, source, snapshot.metadata, limits, notes, runWidths, tabs, pages => {
+        fields?.repeat(pages);
+        if (tabs && fields)
+          for (const story of frame.querySelectorAll(".sdk-page-story")) tabs.measure(story);
+      });
       continuousPunctuation = undefined;
     } else
       continuousPunctuation = wordPunctuationLayout(
@@ -805,7 +854,10 @@ export function mountPreview(
       if (!image.complete || !image.naturalWidth)
         image.addEventListener("load", () => { if (image.isConnected) scheduleMeasure(true); }, { once: true });
     observer?.disconnect();
-    observer = new ResizeObserver(() => scheduleMeasure());
+    observer = new ResizeObserver(() => {
+      scheduleMeasure();
+      scheduleViewportSync();
+    });
     observer.observe(frame.body);
     observer.observe(iframe);
   }
@@ -817,9 +869,11 @@ export function mountPreview(
       .then(async () => {
         if (model.snapshot().metadata.word) await loadWordFontProbe(frame);
         if (options.wordWebFonts?.length && !disposed)
-          hostedFonts = await loadWordWebFonts(frame, options.wordWebFonts, collectDocumentFontNames(model.snapshot()));
+          setHostedFonts(await loadWordWebFonts(frame, options.wordWebFonts, collectDocumentFontNames(model.snapshot())));
         if (!disposed) {
           loaded = true;
+          frame.defaultView?.addEventListener?.("scroll", scheduleViewportSync, { passive: true });
+          frame.defaultView?.addEventListener?.("resize", scheduleViewportSync);
           iframe.contentDocument!.addEventListener(
             "compositionstart",
             () => {
@@ -843,6 +897,9 @@ export function mountPreview(
       })
       .catch(rejectReady);
   };
+  // Capture host scroll containers as well as internal iframe scrolling.
+  hostDocument.addEventListener?.("scroll", scheduleViewportSync, true);
+  hostDocument.defaultView?.addEventListener?.("resize", scheduleViewportSync);
   iframe.addEventListener("load", load, { once: true });
   iframe.srcdoc = "<!doctype html>" + prepared.document.documentElement.outerHTML;
   container.append(iframe);
@@ -851,6 +908,7 @@ export function mountPreview(
     ready,
     fonts: () => fontReport,
     source: () => source,
+    projection: () => projection,
     pauseMeasurement(paused) { measurementPaused = paused; },
     syncTextModel(next) {
       if (disposed || !loaded) return;
@@ -864,11 +922,22 @@ export function mountPreview(
     composeParagraph(paragraph, rawParagraph, next) {
       if (disposed || !loaded || !iframe.contentDocument || !paragraph.isConnected) return;
       const frame = iframe.contentDocument;
+      const previousSnapshot = model.snapshot();
       const incoming = captureContentModel(next, "document");
+      const snapshot = incoming.snapshot();
+      if (
+        snapshot.styles.length !== previousSnapshot.styles.length ||
+        snapshot.styles.some((item, index) =>
+          item.path !== previousSnapshot.styles[index]!.path ||
+          item.css !== previousSnapshot.styles[index]!.css)
+      ) {
+        const styleEl = frame.head.querySelector<HTMLStyleElement>("style[data-sdk-source-styles]")!;
+        styleEl.textContent = safeStyleText(snapshot.styles.map(item => item.css).join("\n"));
+      }
       model = incoming;
       prepared = { ...prepared, model: incoming };
       layoutClean = false;
-      report = Object.freeze({ ...report, revision: incoming.snapshot().manifest.revision });
+      report = Object.freeze({ ...report, revision: snapshot.manifest.revision });
       for (const prop of [
         "font-family",
         "font-size",
@@ -903,13 +972,80 @@ export function mountPreview(
       }
       projection?.capture(paragraph, rawParagraph);
     },
+    composeTable(table, rawTable, next) {
+      if (disposed || !loaded || !iframe.contentDocument || !table.isConnected) return;
+      const frame = iframe.contentDocument;
+      const previousSnapshot = model.snapshot();
+      const incoming = captureContentModel(next, "document");
+      const snapshot = incoming.snapshot();
+      if (
+        snapshot.styles.length !== previousSnapshot.styles.length ||
+        snapshot.styles.some((item, index) =>
+          item.path !== previousSnapshot.styles[index]!.path ||
+          item.css !== previousSnapshot.styles[index]!.css)
+      ) {
+        const styleEl = frame.head.querySelector<HTMLStyleElement>("style[data-sdk-source-styles]")!;
+        styleEl.textContent = safeStyleText(snapshot.styles.map(item => item.css).join("\n"));
+      }
+      model = incoming;
+      prepared = { ...prepared, model: incoming };
+      layoutClean = false;
+      report = Object.freeze({ ...report, revision: snapshot.manifest.revision });
+      composeWordTextRuns(frame, model, limits, table);
+      composeWordParagraphMarks(frame, model, table);
+      composeWordLanguages(frame, model, limits, table);
+      resolvePreviewFontsInScope(
+        frame,
+        table,
+        "[data-node-id],[data-sdk-word-script-view]",
+        fontProbes,
+        hostedFonts,
+      );
+      composeWordTypography(frame, model, limits, table);
+      for (const paragraph of table.querySelectorAll<HTMLElement>("p,h1,h2,h3,h4,h5,h6")) {
+        if (paragraph.textContent || paragraph.querySelector("br,img,[data-word-tab]")) continue;
+        const cell = paragraph.parentElement;
+        if (
+          cell?.matches("td,th") &&
+          cell.lastElementChild === paragraph &&
+          cell.style.getPropertyValue("--word-cell-hide-mark").trim() === "1" &&
+          !paragraph.querySelector(
+            "[data-word-drawing],[data-word-equation],[data-word-field],[data-word-note-reference],[data-word-native-object]:not([data-word-native-boundary])",
+          )
+        ) {
+          ownViewStyle(paragraph, "min-height", "line-height");
+          paragraph.style.minHeight = "0";
+          paragraph.style.lineHeight = "0";
+        } else paragraph.append(markViewNode(frame.createElement("br")));
+      }
+      for (const columns of table.querySelectorAll(":scope > colgroup"))
+        if (viewNodeRole(columns) === "remove") columns.remove();
+      const tableInfo = snapshot.metadata.word?.tables.find(item => item.nodeId === table.dataset.nodeId);
+      if (tableInfo) {
+        const columns = markViewNode(frame.createElement("colgroup"));
+        for (const width of tableInfo.grid) {
+          const column = frame.createElement("col");
+          column.style.width = width + "pt";
+          columns.append(column);
+        }
+        table.prepend(columns);
+      }
+      composeWordTableProperties(frame, model, table);
+      composeWordTableSpacing(frame, model, table);
+      composeWordRowSpacing(frame, model, limits, table);
+      composeWordTableBidi(frame, model, table);
+      composeWordTableIndent(frame, model, table);
+      composeWordRowExceptions(frame, model, limits, table);
+      composeWordTableLayout(frame, limits, model, table);
+      projection?.capture(table, rawTable);
+    },
     reflow(next) {
       if (disposed || !loaded || !iframe.contentDocument) return;
       const incoming = captureContentModel(next, "document");
       model = incoming;
       prepared = { ...prepared, model: incoming };
       layoutClean = false;
-      source?.reindex();
+      if (!pagination && !centeredWrap?.active && !continuousPunctuation) source?.reindex();
       const wasPaused = measurementPaused;
       measurementPaused = false;
       try {
@@ -948,8 +1084,7 @@ export function mountPreview(
           void loadWordWebFonts(frame, options.wordWebFonts, requested)
             .then((resolved) => {
               if (disposed || expected !== generation) return;
-              hostedFonts = resolved;
-              defaultFonts.clear();
+              setHostedFonts(resolved);
               if (options.onFontsReady) {
                 layoutClean = false;
                 options.onFontsReady();
@@ -991,6 +1126,7 @@ export function mountPreview(
         fontsStale(frame.fonts)
       )
         measure();
+      scheduleViewportSync();
       return report;
     },
     printDocument() {
@@ -1000,7 +1136,10 @@ export function mountPreview(
         throw new DocumentError("InvalidOperation", "PDF printing requires pages layout.");
       const frame = iframe.contentDocument!;
       if (!layoutClean || measuredGeometry !== geometry() || fontsStale(frame.fonts)) measure();
-      return createPrintDocument(frame, source.root, report.pages, limits);
+      pagination?.materializeAll();
+      const printed = createPrintDocument(frame, source.root, report.pages, limits);
+      syncViewport();
+      return printed;
     },
     dispose() {
       if (disposed) return;
@@ -1014,6 +1153,11 @@ export function mountPreview(
       source = undefined;
       projection = undefined;
       if (scheduled !== undefined) hostDocument.defaultView!.cancelAnimationFrame(scheduled);
+      if (viewportScheduled !== undefined) hostDocument.defaultView!.cancelAnimationFrame(viewportScheduled);
+      hostDocument.removeEventListener?.("scroll", scheduleViewportSync, true);
+      hostDocument.defaultView?.removeEventListener?.("resize", scheduleViewportSync);
+      iframe.contentWindow?.removeEventListener("scroll", scheduleViewportSync);
+      iframe.contentWindow?.removeEventListener("resize", scheduleViewportSync);
       iframe.removeEventListener("load", load);
       iframe.remove();
       iframe.srcdoc = "";

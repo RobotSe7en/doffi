@@ -4,6 +4,7 @@ import { DocumentError } from "@doffi/core";
 import type { RenderLimits } from "./contracts.js";
 import {
   isMeasuredViewContent,
+  hiddenFromViewSelection,
   markViewNode,
   ownViewAttribute,
   ownViewStyle,
@@ -57,9 +58,24 @@ export function pageFlow(
   const canonicalSpans = new Map<HTMLTableCellElement, number>();
   let last = 0,
     operations = 0,
-    trackedNodes: number | undefined;
+    trackedNodes: number | undefined,
+    cachedFlowTop: number | undefined,
+    blocksWithBreaks: WeakSet<Element> | undefined;
+  const breakSelector =
+    "br[data-word-break=page],br[data-word-break=column],[data-word-drawing],[data-word-note-reference]";
+  function hasBreaks(element: Element): boolean {
+    if (!blocksWithBreaks) {
+      blocksWithBreaks = new WeakSet();
+      for (const node of flow.querySelectorAll(breakSelector))
+        for (let parent = node.parentElement; parent && parent !== flow; parent = parent.parentElement) {
+          if (blocksWithBreaks.has(parent)) break;
+          blocksWithBreaks.add(parent);
+        }
+    }
+    return blocksWithBreaks.has(element);
+  }
   const bottoms = new Map<number, number>();
-  const origin = (): number => flow.getBoundingClientRect().top;
+  const origin = (): number => cachedFlowTop ??= flow.getBoundingClientRect().top;
   const page = (y: number, top = origin()): number => Math.max(0, Math.floor((y - top + 0.25) / pitch));
   const start = (index: number, top = origin()): number => top + index * pitch;
   const available = (index: number): number =>
@@ -76,23 +92,29 @@ export function pageFlow(
         "Pagination exceeds the measurement budget.",
       );
   };
-  const topPage = (element: HTMLElement): number => page(element.getBoundingClientRect().top);
+  const topPage = (element: HTMLElement): number =>
+    page(element === flow ? origin() : element.getBoundingClientRect().top);
   const nextPhysical = (index: number): number => (Math.floor(index / pageStride) + 1) * pageStride;
-  function spacer(parent: Node, before: Node | null, target: number): HTMLElement {
+  function spacer(parent: Node, before: Node | null, target: number, knownTop?: number): HTMLElement {
     const gap = markViewNode(document.createElement("span"));
     gap.className = "sdk-page-gap";
     gap.contentEditable = "false";
     gap.setAttribute("aria-hidden", "true");
     gap.style.cssText =
       "display:block;height:0;margin:0;padding:0;border:0;line-height:0;pointer-events:none;user-select:none";
+    if (knownTop !== undefined) gap.style.height = Math.max(0, target - knownTop) + "px";
     parent.insertBefore(gap, before);
+    cachedFlowTop = undefined;
     gaps.push(gap);
-    gap.style.height = Math.max(0, target - gap.getBoundingClientRect().top) + "px";
+    if (knownTop === undefined) {
+      gap.style.height = Math.max(0, target - gap.getBoundingClientRect().top) + "px";
+      cachedFlowTop = undefined;
+    }
     return gap;
   }
-  function before(element: HTMLElement, targetPage: number, inset = 0): void {
+  function before(element: HTMLElement, targetPage: number, inset = 0, knownTop?: number): void {
     ensure(targetPage);
-    spacer(element.parentNode!, element, start(targetPage) + inset);
+    spacer(element.parentNode!, element, start(targetPage) + inset, knownTop);
   }
   function headerRows(table: HTMLTableElement): HTMLTableRowElement[] {
     const rows = [...table.rows].filter((row) => {
@@ -139,6 +161,7 @@ export function pageFlow(
     cell.style.cssText = "padding:0;border:0;line-height:0;font-size:0";
     gap.append(cell);
     row.before(gap);
+    cachedFlowTop = undefined;
     gaps.push(gap);
     const spanning = spanningCells.length > 0;
     if (!spanning && view.getComputedStyle(table).borderCollapse === "collapse")
@@ -153,6 +176,7 @@ export function pageFlow(
     const height = Math.max(0, start(targetPage) + inset - gap.getBoundingClientRect().top);
     gap.style.height = height + "px";
     cell.style.height = height + "px";
+    cachedFlowTop = undefined;
   }
   function clipTableGaps(): void {
     for (const [table, rows] of tableGaps) {
@@ -442,9 +466,56 @@ export function pageFlow(
     }
     return;
   }
-  function paragraph(element: HTMLElement, inset: number, splitRow = false): void {
-    const style = view.getComputedStyle(element),
-      box = element.getBoundingClientRect(),
+  /** Derived directory rows are already indivisible block boxes. Read all boxes
+   * before writing gaps, then advance a page cursor without rescanning text. */
+  function directoryLines(element: HTMLElement, inset: number, marginBottom: number): boolean {
+    if (pageStride !== 1 || element.closest("td,th") || hasBreaks(element)) return false;
+    const displays = element.querySelectorAll<HTMLElement>(".sdk-field-display");
+    const display = displays.length === 1 ? displays[0] : undefined;
+    if (!display?.classList.contains("sdk-field-lines")) return false;
+    for (let parent: HTMLElement | null = display; parent; parent = parent.parentElement) {
+      const css = view.getComputedStyle(parent);
+      if (Number(css.columnCount) > 1 || css.writingMode !== "horizontal-tb") return false;
+      if (parent === flow) break;
+    }
+    const onlyDirectory = (node: Node): boolean => {
+      if (node === display || hiddenFromViewSelection(node) || excluded(node)) return true;
+      if (node.nodeType === 3) return !node.nodeValue?.trim();
+      if (node.nodeType !== 1) return true;
+      if ((node as Element).matches("img,br,[data-word-drawing],[data-word-equation]")) return false;
+      return [...node.childNodes].every(onlyDirectory);
+    };
+    if (!onlyDirectory(element)) return false;
+    const rows = [...display.children] as HTMLElement[];
+    if (rows.length < 4 || rows.some(row => !row.classList.contains("sdk-field-line"))) return false;
+    const boxes = rows.map(row => row.getBoundingClientRect()), flowTop = origin();
+    // Oversize rows and explicit widow/orphan groups use ordinary fragmentation.
+    const css = view.getComputedStyle(element);
+    if (Number(css.widows) > 2 || Number(css.orphans) > 2 ||
+      boxes.some(box => box.height > area - inset || box.height <= 0)) return false;
+    let offset = 0, cursor = page(boxes[0]!.top, flowTop);
+    for (const [index, row] of rows.entries()) {
+      const box = boxes[index]!, top = box.top + offset, bottom = box.bottom + offset;
+      if (bottom > start(cursor, flowTop) + available(cursor) + 0.5 ||
+        top < start(cursor, flowTop) + inset - 0.5) {
+        if (top >= start(cursor, flowTop) + inset - 0.5) cursor++;
+        while (box.height > available(cursor) - inset && cursor < limits.maxPages) cursor++;
+        ensure(cursor);
+        const target = start(cursor, flowTop) + inset;
+        spacer(display, row, target, top);
+        offset += Math.max(0, target - top);
+      }
+      ensure(cursor, box.bottom + offset + (index === rows.length - 1 ? marginBottom : 0), flowTop);
+    }
+    return true;
+  }
+  function paragraph(
+    element: HTMLElement,
+    inset: number,
+    splitRow = false,
+    style = view.getComputedStyle(element),
+  ): void {
+    const box = element.getBoundingClientRect(),
       current = page(box.top),
       exactHeight =
         style.writingMode === "horizontal-tb" && !element.closest("td,th") &&
@@ -452,7 +523,8 @@ export function pageFlow(
         !element.querySelector("img,[data-word-drawing],[data-word-native-object],[data-word-equation]")
           ? parseFloat(style.lineHeight) || 0
           : 0,
-      fragmentGaps: HTMLElement[] = [];
+      marginBottom = Math.max(0, parseFloat(style.marginBottom) || 0);
+    if (!splitRow && !exactHeight && directoryLines(element, inset, marginBottom)) return;
     if (
       !splitRow &&
       (style.breakInside.startsWith("avoid") || style.pageBreakInside === "avoid") &&
@@ -461,7 +533,7 @@ export function pageFlow(
     ) {
       let target = current + 1;
       while (target < limits.maxPages && box.height > available(target) - inset) target++;
-      before(element, target, inset);
+      before(element, target, inset, parseFloat(style.marginTop) === 0 ? box.top : undefined);
     }
     const flowTop = origin(),
       pageStart = start(current, flowTop),
@@ -471,10 +543,47 @@ export function pageFlow(
         !exactHeight &&
         box.top >= pageStart + inset - 0.5 &&
         box.bottom + Math.max(4, approxLineHeight * 0.5) <= pageEnd &&
-        !element.querySelector(
-          "br[data-word-break=page],br[data-word-break=column],[data-word-drawing],[data-word-note-reference]",
+        !hasBreaks(element);
+    if (fitsSinglePage) {
+      ensure(current, box.bottom + marginBottom, flowTop);
+      return;
+    }
+    const fragmentGaps: HTMLElement[] = [];
+    {
+      const firstClientRect = (targetNode: Node): DOMRect | undefined => {
+        if (targetNode.nodeType === 3) {
+          range.selectNodeContents(targetNode);
+          return range.getClientRects()[0];
+        }
+        return (
+          (targetNode as HTMLElement).getClientRects()[0] ??
+          (targetNode as HTMLElement).getBoundingClientRect()
         );
-    if (!fitsSinglePage) {
+      };
+      const atomicInlineAncestor = (targetNode: Node): HTMLElement | undefined => {
+        let outermost: HTMLElement | undefined;
+        for (
+          let parent = targetNode.parentElement;
+          parent && parent !== element;
+          parent = parent.parentElement
+        ) {
+          const parentCss = view.getComputedStyle(parent),
+            parentDisplay = parentCss.display;
+          if (
+            (parentDisplay !== "inline" && parentDisplay !== "contents" &&
+              !(parent.classList.contains("sdk-field-display") &&
+                parentDisplay === "block" && parentCss.columnCount === "auto")) ||
+            parent.matches(
+              "[data-word-tab],[data-word-drawing],[data-word-note-reference],[data-word-equation],math,svg,ruby",
+            )
+          )
+            outermost = parent;
+        }
+        return outermost;
+      };
+      let prevNode: Node | undefined;
+      let prevOffset: number | undefined;
+      let prevTop = Number.NaN;
       for (
         let line = overflow(element, inset, exactHeight, fragmentGaps);
         line;
@@ -501,7 +610,8 @@ export function pageFlow(
             fragmentStart === 0 &&
             element.getBoundingClientRect().top > start(fragmentPage) + inset + 0.5
           ) {
-            before(element, fragmentPage + 1, inset);
+            before(element, fragmentPage + 1, inset,
+              parseFloat(style.marginTop) === 0 ? element.getBoundingClientRect().top : undefined);
             continue;
           }
           if (cut > fragmentStart) {
@@ -513,6 +623,15 @@ export function pageFlow(
           }
         }
       }
+      if (
+        line.node === prevNode &&
+        line.offset === prevOffset &&
+        Math.abs(line.rect.top - prevTop) < 0.5
+      )
+        break;
+      prevNode = line.node;
+      prevOffset = line.offset;
+      prevTop = line.rect.top;
       const currentPage = page(line.rect.top + line.rect.height / 2);
       const hard =
         line.node.nodeType === 1 && (line.node as Element).matches("br[data-word-break]");
@@ -530,35 +649,55 @@ export function pageFlow(
         // in the source index and is restored by SourceProjection on every save.
         ownViewStyle(breaker, "display");
         breaker.style.display = "none";
+        cachedFlowTop = undefined;
         fragmentGaps.push(spacer(breaker.parentNode!, breaker, start(next) + inset));
       } else {
         const node = line.node;
+        const atomic = atomicInlineAncestor(node);
         const tail =
-          node.nodeType === 3 && line.offset ? (node as Text).splitText(line.offset) : node;
+          !atomic && node.nodeType === 3 && line.offset
+            ? (node as Text).splitText(line.offset)
+            : (atomic ?? node);
         const target = start(next) + inset,
-          gap = spacer(tail.parentNode!, tail, target),
-          gapHeight = gap.getBoundingClientRect().height;
-        fragmentGaps.push(gap);
-        if (gapHeight < 0.1)
-          throw new DocumentError(
-            "UnsupportedFeature",
-            "This inline structure cannot be fragmented safely.",
-          );
-        if (inset) {
+          gap = spacer(tail.parentNode!, tail, target);
+        let gapHeight = parseFloat(gap.style.height);
+        const first = firstClientRect(tail);
+        if (first && first.top < target - 0.25 && gap.getBoundingClientRect().top >= target - 0.5) {
+          gapHeight += target - first.top;
+          gap.style.height = gapHeight + "px";
+          cachedFlowTop = undefined;
+        } else if (inset && first && first.top < target - 0.25) {
           // Negative font leading can lift the first glyph above the block
           // spacer and into the repeated header. Reserve the measured overhang.
-          range.selectNodeContents(tail);
-          const first = (tail.nodeType === 3 ? range : (tail as HTMLElement)).getClientRects()[0];
-          if (first && first.top < target - 0.25)
-            gap.style.height = gapHeight + target - first.top + "px";
+          gapHeight += target - first.top;
+          gap.style.height = gapHeight + "px";
+          cachedFlowTop = undefined;
+        }
+        const moved = firstClientRect(tail);
+        const progressed =
+          gapHeight >= 0.1 ||
+          (moved !== undefined && moved.top >= target - 0.5 && moved.top > line.rect.top + 0.5);
+        if (progressed) {
+          fragmentGaps.push(gap);
+        } else {
+          gap.remove();
+          cachedFlowTop = undefined;
+          const idx = gaps.lastIndexOf(gap);
+          if (idx >= 0) gaps.splice(idx, 1);
+          const beforeTop = element.getBoundingClientRect().top;
+          if (!splitRow && beforeTop < target - 0.5) {
+            before(element, next, inset, parseFloat(style.marginTop) === 0 ? beforeTop : undefined);
+            if (element.getBoundingClientRect().top > beforeTop + 0.5) continue;
+          }
+          break;
         }
       }
       }
     }
-    const after = fitsSinglePage ? box : element.getBoundingClientRect();
+    const after = element.getBoundingClientRect();
     ensure(
-      fitsSinglePage ? current : page(Math.max(after.top, after.bottom - 0.5)),
-      after.bottom + Math.max(0, parseFloat(style.marginBottom) || 0),
+      page(Math.max(after.top, after.bottom - 0.5)),
+      after.bottom + marginBottom,
       flowTop,
     );
   }
@@ -618,6 +757,7 @@ export function pageFlow(
     aligned.forEach(({ content }, index) => {
       if (offsets[index]! > 0.1) content.style.paddingTop = offsets[index]! + "px";
     });
+    if (aligned.length) cachedFlowTop = undefined;
   }
   function table(element: HTMLTableElement): void {
     const headers = headerRows(element),
@@ -747,14 +887,14 @@ export function pageFlow(
       finishRow(element, box.top, bottom);
     }
   }
-  function walk(element: HTMLElement): void {
+  function walk(element: HTMLElement, measuredStyle?: CSSStyleDeclaration): void {
     if (viewNodeRole(element) === "remove" && !isMeasuredViewContent(element)) return;
     if (
       element.classList.contains("sdk-word-floating-table") &&
       element.style.position === "absolute"
     )
       return;
-    const style = view.getComputedStyle(element),
+    const style = measuredStyle ?? view.getComputedStyle(element),
       rect = element.getBoundingClientRect();
     if (style.display === "none" || style.visibility === "collapse") return;
     const flowTop = origin();
@@ -768,7 +908,7 @@ export function pageFlow(
         rectPage % pageStride ||
         (rectPage < pageStride && (constraints?.firstPageInset ?? 0) > 0)
       )
-        before(element, nextPhysical(rectPage));
+        before(element, nextPhysical(rectPage), 0, parseFloat(style.marginTop) === 0 ? rect.top : undefined);
     }
     if (style.breakAfter.startsWith("avoid") || style.pageBreakAfter === "avoid") {
       let height = element.getBoundingClientRect().height,
@@ -798,16 +938,19 @@ export function pageFlow(
         box.top > start(current, flowTop) + 0.5 &&
         box.top + height > start(current, flowTop) + available(current) + 0.5
       )
-        before(element, current + 1);
+        before(element, current + 1, 0, parseFloat(style.marginTop) === 0 ? box.top : undefined);
     }
     if (element.localName === "table") table(element as HTMLTableElement);
+    else if (element.matches("p,h1,h2,h3,h4,h5,h6,li") &&
+      element.querySelector(".sdk-field-display.sdk-field-lines"))
+      paragraph(element, 0, false, style);
     else if (
       !element.querySelector("p,h1,h2,h3,h4,h5,h6,li,table,div,section") &&
       (element.matches("p,h1,h2,h3,h4,h5,h6,li") ||
         element.textContent?.trim() ||
         element.querySelector("br,img"))
     )
-      paragraph(element, 0);
+      paragraph(element, 0, false, style);
     else if (element.localName === "img") {
       const box = element.getBoundingClientRect();
       if (box.height > area)
@@ -828,6 +971,10 @@ export function pageFlow(
           wrapper.style.display = "block";
           element.insertBefore(wrapper, inline[0]!);
           wrapper.append(...inline);
+          cachedFlowTop = undefined;
+          if (hasBreaks(wrapper) || inline.some(node => node.nodeType === 1 &&
+            ((node as Element).matches(breakSelector) || hasBreaks(node as Element))))
+            blocksWithBreaks!.add(wrapper);
           paragraph(wrapper, 0);
         }
         inline = [];
@@ -835,11 +982,12 @@ export function pageFlow(
       for (const child of [...element.childNodes]) {
         if (viewNodeRole(child) === "remove" && !isMeasuredViewContent(child)) continue;
         const node = child.nodeType === 1 ? (child as HTMLElement) : undefined;
-        const display = node ? view.getComputedStyle(node).display : "inline";
+        const childStyle = node ? view.getComputedStyle(node) : undefined;
+        const display = childStyle?.display ?? "inline";
         if (!node || display === "inline" || display === "inline-block") inline.push(child);
         else {
           flush();
-          walk(node);
+          walk(node, childStyle!);
         }
       }
       flush();
@@ -871,10 +1019,14 @@ export function pageFlow(
       last = 0;
       operations = 0;
       trackedNodes = undefined;
+      cachedFlowTop = undefined;
+      blocksWithBreaks = undefined;
       blanks.clear();
       bottoms.clear();
     },
     layout(element, forcePage = false, parity) {
+      cachedFlowTop = undefined;
+      blocksWithBreaks = undefined;
       let index = topPage(element);
       if (index < (constraints?.minimumStart ?? 0)) {
         index = constraints!.minimumStart!;
@@ -896,6 +1048,7 @@ export function pageFlow(
       if (element === flow) for (const child of [...flow.children]) walk(child as HTMLElement);
       else walk(element);
       flow.style.minHeight = last * pitch + area + "px";
+      cachedFlowTop = undefined;
     },
     get count() {
       return last + 1;

@@ -1,0 +1,3017 @@
+{
+  "checkedAt": "2026-12-04T16:48:31.400593+08:00",
+  "baseline": "714b72a6f0745c3addebfb91ababede6be38bea3",
+  "runtimeSourceHead": "af42e2f5777b6a826acf48c5da021c373c66822f",
+  "overallTestExitCode": 1,
+  "allNewTestsPassed": true,
+  "testFiles": 406,
+  "tests": {
+    "total": 4453,
+    "passed": 4451,
+    "failed": 2,
+    "skipped": 0
+  },
+  "baselineFailures": [
+    {
+      "path": "packages/core/tests/compact-history.test.ts",
+      "message": "",
+      "tests": [
+        {
+          "name": "parking large structural states releases old trees beyond budget while the active structure stays warm",
+          "status": "failed",
+          "failureMessages": [
+            "AssertionError: expected \"releaseTree\" to be called once, but got 0 times\n    at /Users/danny/work/llm/doffi/packages/core/tests/compact-history.test.ts:311:19\n    at file:///Users/danny/work/llm/doffi/node_modules/.pnpm/vitest@5.0.5_@types+node@24.19.2_vite@8.3.5_@types+node@24.19.2_/node_modules/vitest/dist/chunks/run.BPv-BBRv.js:1632:35\n    at file:///Users/danny/work/llm/doffi/node_modules/.pnpm/vitest@5.0.5_@types+node@24.19.2_vite@8.3.5_@types+node@24.19.2_/node_modules/vitest/dist/chunks/run.BPv-BBRv.js:2801:26\n    at file:///Users/danny/work/llm/doffi/node_modules/.pnpm/vitest@5.0.5_@types+node@24.19.2_vite@8.3.5_@types+node@24.19.2_/node_modules/vitest/dist/chunks/run.BPv-BBRv.js:3338:20\n    at new Promise (<anonymous>)\n    at runWithCancel (file:///Users/danny/work/llm/doffi/node_modules/.pnpm/vitest@5.0.5_@types+node@24.19.2_vite@8.3.5_@types+node@24.19.2_/node_modules/vitest/dist/chunks/run.BPv-BBRv.js:3333:10)\n    at file:///Users/danny/work/llm/doffi/node_modules/.pnpm/vitest@5.0.5_@types+node@24.19.2_vite@8.3.5_@types+node@24.19.2_/node_modules/vitest/dist/chunks/run.BPv-BBRv.js:3318:20\n    at new Promise (<anonymous>)\n    at runWithTimeout (file:///Users/danny/work/llm/doffi/node_modules/.pnpm/vitest@5.0.5_@types+node@24.19.2_vite@8.3.5_@types+node@24.19.2_/node_modules/vitest/dist/chunks/run.BPv-BBRv.js:3276:10)\n    at file:///Users/danny/work/llm/doffi/node_modules/.pnpm/vitest@5.0.5_@types+node@24.19.2_vite@8.3.5_@types+node@24.19.2_/node_modules/vitest/dist/chunks/run.BPv-BBRv.js:3904:64"
+          ]
+        }
+      ]
+    },
+    {
+      "path": "packages/core/tests/workbook-display-locale.test.ts",
+      "message": "",
+      "tests": [
+        {
+          "name": "explicit workbook display locales uses regional separators and grouping with real scalar formatting",
+          "status": "failed",
+          "failureMessages": [
+            "AssertionError: expected { kind: 'parts', parts: [ { …(2) } ] } to deeply equal { kind: 'parts', parts: [ { …(2) } ] }\n    at /Users/danny/work/llm/doffi/packages/core/tests/workbook-display-locale.test.ts:32:91\n    at file:///Users/danny/work/llm/doffi/node_modules/.pnpm/vitest@5.0.5_@types+node@24.19.2_vite@8.3.5_@types+node@24.19.2_/node_modules/vitest/dist/chunks/run.BPv-BBRv.js:1632:35\n    at file:///Users/danny/work/llm/doffi/node_modules/.pnpm/vitest@5.0.5_@types+node@24.19.2_vite@8.3.5_@types+node@24.19.2_/node_modules/vitest/dist/chunks/run.BPv-BBRv.js:2801:26\n    at file:///Users/danny/work/llm/doffi/node_modules/.pnpm/vitest@5.0.5_@types+node@24.19.2_vite@8.3.5_@types+node@24.19.2_/node_modules/vitest/dist/chunks/run.BPv-BBRv.js:3338:20\n    at new Promise (<anonymous>)\n    at runWithCancel (file:///Users/danny/work/llm/doffi/node_modules/.pnpm/vitest@5.0.5_@types+node@24.19.2_vite@8.3.5_@types+node@24.19.2_/node_modules/vitest/dist/chunks/run.BPv-BBRv.js:3333:10)\n    at file:///Users/danny/work/llm/doffi/node_modules/.pnpm/vitest@5.0.5_@types+node@24.19.2_vite@8.3.5_@types+node@24.19.2_/node_modules/vitest/dist/chunks/run.BPv-BBRv.js:3318:20\n    at new Promise (<anonymous>)\n    at runWithTimeout (file:///Users/danny/work/llm/doffi/node_modules/.pnpm/vitest@5.0.5_@types+node@24.19.2_vite@8.3.5_@types+node@24.19.2_/node_modules/vitest/dist/chunks/run.BPv-BBRv.js:3276:10)\n    at file:///Users/danny/work/llm/doffi/node_modules/.pnpm/vitest@5.0.5_@types+node@24.19.2_vite@8.3.5_@types+node@24.19.2_/node_modules/vitest/dist/chunks/run.BPv-BBRv.js:3904:64"
+          ]
+        }
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "tests/boundaries.test.ts",
+      "status": "passed",
+      "passed": 25,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/compat-gate.test.ts",
+      "status": "passed",
+      "passed": 44,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/package-consumption.test.ts",
+      "status": "passed",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/playground-proposal-and-export.test.ts",
+      "status": "passed",
+      "passed": 10,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/playground-worker-pipeline.test.ts",
+      "status": "passed",
+      "passed": 24,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/pptx-fixtures.test.ts",
+      "status": "passed",
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/presentation-geometries.test.ts",
+      "status": "passed",
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/text-decoration-native.test.ts",
+      "status": "passed",
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/workbook-axis-anchors-native.test.ts",
+      "status": "passed",
+      "passed": 39,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/workbook-axis-names-native.test.ts",
+      "status": "passed",
+      "passed": 12,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/workbook-axis-native.test.ts",
+      "status": "passed",
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/workbook-axis-tables-native.test.ts",
+      "status": "passed",
+      "passed": 23,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/workbook-calculation-native.test.ts",
+      "status": "passed",
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/workbook-cell-flow-native.test.ts",
+      "status": "passed",
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/workbook-chart-origins.test.ts",
+      "status": "passed",
+      "passed": 13,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/workbook-comment-editing-native.test.ts",
+      "status": "passed",
+      "passed": 7,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/workbook-comment-mapping-native.test.ts",
+      "status": "passed",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/workbook-copy-comments-native.test.ts",
+      "status": "passed",
+      "passed": 13,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/workbook-copy-hyperlinks-native.test.ts",
+      "status": "passed",
+      "passed": 7,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/workbook-copy-merges-native.test.ts",
+      "status": "passed",
+      "passed": 7,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/workbook-copy-names-native.test.ts",
+      "status": "passed",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/workbook-copy-native.test.ts",
+      "status": "passed",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/workbook-copy-objects-native.test.ts",
+      "status": "passed",
+      "passed": 17,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/workbook-copy-rules-native.test.ts",
+      "status": "passed",
+      "passed": 11,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/workbook-copy-tables-native.test.ts",
+      "status": "passed",
+      "passed": 8,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/workbook-definitions-native.test.ts",
+      "status": "passed",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/workbook-drawing-editing-native.test.ts",
+      "status": "passed",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/workbook-drawing-transport-native.test.ts",
+      "status": "passed",
+      "passed": 15,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/workbook-editing-combinations-native.test.ts",
+      "status": "passed",
+      "passed": 7,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/workbook-editing-scale.test.ts",
+      "status": "passed",
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/workbook-excel-name-semantics-native.test.ts",
+      "status": "passed",
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/workbook-filter-calculation-native.test.ts",
+      "status": "passed",
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/workbook-filter-display-native.test.ts",
+      "status": "passed",
+      "passed": 14,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/workbook-filter-editing-native.test.ts",
+      "status": "passed",
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/workbook-filter-headers-native.test.ts",
+      "status": "passed",
+      "passed": 14,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/workbook-formatting-native.test.ts",
+      "status": "passed",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/workbook-function-boundaries-native.test.ts",
+      "status": "passed",
+      "passed": 7,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/workbook-html-clipboard-native.test.ts",
+      "status": "passed",
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/workbook-merged-sort-native.test.ts",
+      "status": "passed",
+      "passed": 9,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/workbook-merged-special-native.test.ts",
+      "status": "passed",
+      "passed": 42,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/workbook-merges-native.test.ts",
+      "status": "passed",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/workbook-move-definitions-native.test.ts",
+      "status": "passed",
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/workbook-name-prefix-native.test.ts",
+      "status": "passed",
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/workbook-note-transport-native.test.ts",
+      "status": "passed",
+      "passed": 18,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/workbook-object-text-native.test.ts",
+      "status": "passed",
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/workbook-partial-table-move-native.test.ts",
+      "status": "passed",
+      "passed": 17,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/workbook-rule-appearance-native.test.ts",
+      "status": "passed",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/workbook-rule-native.test.ts",
+      "status": "passed",
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/workbook-scalar-native.test.ts",
+      "status": "passed",
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/workbook-session-read-snapshot.test.ts",
+      "status": "passed",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/workbook-sheet-copy-native.test.ts",
+      "status": "passed",
+      "passed": 23,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/workbook-sheet-editing-native.test.ts",
+      "status": "passed",
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/workbook-sort-native.test.ts",
+      "status": "passed",
+      "passed": 13,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/workbook-structured-fill-native.test.ts",
+      "status": "passed",
+      "passed": 10,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/workbook-system-clipboard-native.test.ts",
+      "status": "passed",
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "tests/workbook-table-style-native.test.ts",
+      "status": "passed",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/node/tests/dev.test.ts",
+      "status": "passed",
+      "passed": 10,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/node/tests/lifecycle.test.ts",
+      "status": "passed",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/node/tests/protocol.test.ts",
+      "status": "passed",
+      "passed": 34,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/editor/tests/editor-browser-audit-fixes.test.ts",
+      "status": "passed",
+      "passed": 66,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/editor/tests/editor-perf-optimizations.test.ts",
+      "status": "passed",
+      "passed": 11,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/editor/tests/local-reconcile.test.ts",
+      "status": "passed",
+      "passed": 64,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/editor/tests/office-appearance-commands.test.ts",
+      "status": "passed",
+      "passed": 12,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/editor/tests/phase1-regressions.test.ts",
+      "status": "passed",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/editor/tests/shared-preview.test.ts",
+      "status": "passed",
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/editor/tests/word-v3-browser.test.ts",
+      "status": "passed",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/editor/tests/word-v3-layout-refresh.test.ts",
+      "status": "passed",
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/editor/tests/word-v3-pin-fragments.test.ts",
+      "status": "passed",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/editor/tests/word-v3-selection.test.ts",
+      "status": "passed",
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/editor/tests/workbook-chart-vector.test.ts",
+      "status": "passed",
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/editor/tests/workbook-clipboard-data.test.ts",
+      "status": "passed",
+      "passed": 9,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/editor/tests/workbook-clipboard.test.ts",
+      "status": "passed",
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/editor/tests/workbook-copy-comments.test.ts",
+      "status": "passed",
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/editor/tests/workbook-copy-hyperlinks.test.ts",
+      "status": "passed",
+      "passed": 7,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/editor/tests/workbook-copy-merges.test.ts",
+      "status": "passed",
+      "passed": 38,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/editor/tests/workbook-copy-names.test.ts",
+      "status": "passed",
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/editor/tests/workbook-copy-objects.test.ts",
+      "status": "passed",
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/editor/tests/workbook-copy-range.test.ts",
+      "status": "passed",
+      "passed": 10,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/editor/tests/workbook-copy-rules.test.ts",
+      "status": "passed",
+      "passed": 9,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/editor/tests/workbook-copy-tables.test.ts",
+      "status": "passed",
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/editor/tests/workbook-fill.test.ts",
+      "status": "passed",
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/editor/tests/workbook-find.test.ts",
+      "status": "passed",
+      "passed": 8,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/editor/tests/workbook-html-paste.test.ts",
+      "status": "passed",
+      "passed": 17,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/editor/tests/workbook-input-controller.test.ts",
+      "status": "passed",
+      "passed": 14,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/editor/tests/workbook-input-source.test.ts",
+      "status": "passed",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/editor/tests/workbook-remote-input.test.ts",
+      "status": "passed",
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/editor/tests/workbook-session-layout.test.ts",
+      "status": "passed",
+      "passed": 7,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/editor/tests/workbook-session-transport.test.ts",
+      "status": "passed",
+      "passed": 34,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/editor/tests/workbook-sort.test.ts",
+      "status": "passed",
+      "passed": 7,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/editor/tests/workbook-text-format.test.ts",
+      "status": "passed",
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/editor/tests/workbook-text-input.test.ts",
+      "status": "passed",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/editor/tests/workbook-text-projection.test.ts",
+      "status": "passed",
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/editor/tests/workbook-validation-confirmation.test.ts",
+      "status": "passed",
+      "passed": 10,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/anchor-mapping.test.ts",
+      "status": "passed",
+      "passed": 62,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/assets.test.ts",
+      "status": "passed",
+      "passed": 16,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/chunk-package-codec.test.ts",
+      "status": "passed",
+      "passed": 7,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/chunk-package-shared.test.ts",
+      "status": "passed",
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/chunk-package.test.ts",
+      "status": "passed",
+      "passed": 15,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/compact-history.test.ts",
+      "status": "failed",
+      "passed": 28,
+      "failed": 1,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/contracts.test.ts",
+      "status": "passed",
+      "passed": 138,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/core-optimizations.test.ts",
+      "status": "passed",
+      "passed": 13,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/document-model.test.ts",
+      "status": "passed",
+      "passed": 120,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/document-session.test.ts",
+      "status": "passed",
+      "passed": 33,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/html-character-references.test.ts",
+      "status": "passed",
+      "passed": 10,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/incremental-edit.test.ts",
+      "status": "passed",
+      "passed": 11,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/interaction.test.ts",
+      "status": "passed",
+      "passed": 14,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/json-schema.test.ts",
+      "status": "passed",
+      "passed": 111,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/kernel-crdt-fuzz.test.ts",
+      "status": "passed",
+      "passed": 7,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/kernel-suggestion-overlay.test.ts",
+      "status": "passed",
+      "passed": 19,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/kernel-worker.test.ts",
+      "status": "passed",
+      "passed": 16,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/presentation-charts.test.ts",
+      "status": "passed",
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/presentation-comments.test.ts",
+      "status": "passed",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/presentation-definitions.test.ts",
+      "status": "passed",
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/presentation-editing.test.ts",
+      "status": "passed",
+      "passed": 17,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/presentation-geometry.test.ts",
+      "status": "passed",
+      "passed": 26,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/presentation-interaction.test.ts",
+      "status": "passed",
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/presentation-model.test.ts",
+      "status": "passed",
+      "passed": 29,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/presentation-session.test.ts",
+      "status": "passed",
+      "passed": 25,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/presentation-v3-session.test.ts",
+      "status": "passed",
+      "passed": 17,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/reconciliation.test.ts",
+      "status": "passed",
+      "passed": 13,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/source-css.test.ts",
+      "status": "passed",
+      "passed": 13,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/source-style-alias.test.ts",
+      "status": "passed",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/sync-transport-e2e.test.ts",
+      "status": "passed",
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/word-block-content.test.ts",
+      "status": "passed",
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/word-bookmark-content.test.ts",
+      "status": "passed",
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/word-chart.test.ts",
+      "status": "passed",
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/word-comment-content.test.ts",
+      "status": "passed",
+      "passed": 7,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/word-comments.test.ts",
+      "status": "passed",
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/word-content-move.test.ts",
+      "status": "passed",
+      "passed": 13,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/word-control.test.ts",
+      "status": "passed",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/word-create.test.ts",
+      "status": "passed",
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/word-cross-content.test.ts",
+      "status": "passed",
+      "passed": 9,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/word-drawing-size.test.ts",
+      "status": "passed",
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/word-drawing.test.ts",
+      "status": "passed",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/word-edit.test.ts",
+      "status": "passed",
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/word-equation-field-safety.test.ts",
+      "status": "passed",
+      "passed": 17,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/word-inline-content.test.ts",
+      "status": "passed",
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/word-interaction.test.ts",
+      "status": "passed",
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/word-list-content.test.ts",
+      "status": "passed",
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/word-math.test.ts",
+      "status": "passed",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/word-native-content.test.ts",
+      "status": "passed",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/word-native-legacy.test.ts",
+      "status": "passed",
+      "passed": 8,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/word-note-content.test.ts",
+      "status": "passed",
+      "passed": 13,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/word-object-content.test.ts",
+      "status": "passed",
+      "passed": 16,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/word-page.test.ts",
+      "status": "passed",
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/word-query.test.ts",
+      "status": "passed",
+      "passed": 7,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/word-revisions.test.ts",
+      "status": "passed",
+      "passed": 10,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/word-styles.test.ts",
+      "status": "passed",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/word-table-content.test.ts",
+      "status": "passed",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/word-table-prepare-perf.test.ts",
+      "status": "passed",
+      "passed": 21,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/word-table.test.ts",
+      "status": "passed",
+      "passed": 12,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/word-v3-editor-contract.test.ts",
+      "status": "passed",
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/word-v3-session.test.ts",
+      "status": "passed",
+      "passed": 13,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-axis-anchors.test.ts",
+      "status": "passed",
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-axis-names.test.ts",
+      "status": "passed",
+      "passed": 7,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-axis-tables.test.ts",
+      "status": "passed",
+      "passed": 7,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-axis.test.ts",
+      "status": "passed",
+      "passed": 19,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-calculated-reading.test.ts",
+      "status": "passed",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-calculation-functions.test.ts",
+      "status": "passed",
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-calculation.test.ts",
+      "status": "passed",
+      "passed": 18,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-calendar.test.ts",
+      "status": "passed",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-cell-decode.test.ts",
+      "status": "passed",
+      "passed": 8,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-cell-read-cache.test.ts",
+      "status": "passed",
+      "passed": 7,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-cell-styles.test.ts",
+      "status": "passed",
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-cell-text.test.ts",
+      "status": "passed",
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-change-impact.test.ts",
+      "status": "passed",
+      "passed": 10,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-chart-style.test.ts",
+      "status": "passed",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-charts.test.ts",
+      "status": "passed",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-chunk.test.ts",
+      "status": "passed",
+      "passed": 77,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-comment-editing.test.ts",
+      "status": "passed",
+      "passed": 11,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-comment-mapping.test.ts",
+      "status": "passed",
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-comment-mentions.test.ts",
+      "status": "passed",
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-content.test.ts",
+      "status": "passed",
+      "passed": 7,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-copy-comments.test.ts",
+      "status": "passed",
+      "passed": 9,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-copy-objects.test.ts",
+      "status": "passed",
+      "passed": 15,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-copy-sheet.test.ts",
+      "status": "passed",
+      "passed": 8,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-current-book-names.test.ts",
+      "status": "passed",
+      "passed": 10,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-definitions.test.ts",
+      "status": "passed",
+      "passed": 12,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-display-locale.test.ts",
+      "status": "failed",
+      "passed": 3,
+      "failed": 1,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-drawing-editing.test.ts",
+      "status": "passed",
+      "passed": 10,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-drawing-transport.test.ts",
+      "status": "passed",
+      "passed": 16,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-edit-review-regressions.test.ts",
+      "status": "passed",
+      "passed": 8,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-edit-review-two-regressions.test.ts",
+      "status": "passed",
+      "passed": 11,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-filter-calculation.test.ts",
+      "status": "passed",
+      "passed": 10,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-filter-display.test.ts",
+      "status": "passed",
+      "passed": 24,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-filter-editing.test.ts",
+      "status": "passed",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-format-date.test.ts",
+      "status": "passed",
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-format-decimal.test.ts",
+      "status": "passed",
+      "passed": 14,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-format-fraction.test.ts",
+      "status": "passed",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-format-general.test.ts",
+      "status": "passed",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-format-link.test.ts",
+      "status": "passed",
+      "passed": 7,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-format-numeric.test.ts",
+      "status": "passed",
+      "passed": 30,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-format-rational.test.ts",
+      "status": "passed",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-format-scientific.test.ts",
+      "status": "passed",
+      "passed": 14,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-format-select.test.ts",
+      "status": "passed",
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-format-value.test.ts",
+      "status": "passed",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-formula-fill.test.ts",
+      "status": "passed",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-formula-r1c1.test.ts",
+      "status": "passed",
+      "passed": 24,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-formula-reference.test.ts",
+      "status": "passed",
+      "passed": 32,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-formula-rewrite.test.ts",
+      "status": "passed",
+      "passed": 14,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-formula-table-binding.test.ts",
+      "status": "passed",
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-formula.test.ts",
+      "status": "passed",
+      "passed": 27,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-hyperlink-replacement.test.ts",
+      "status": "passed",
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-interaction-context.test.ts",
+      "status": "passed",
+      "passed": 14,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-interaction-scope.test.ts",
+      "status": "passed",
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-measured-layout.test.ts",
+      "status": "passed",
+      "passed": 29,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-merges.test.ts",
+      "status": "passed",
+      "passed": 8,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-metadata.test.ts",
+      "status": "passed",
+      "passed": 24,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-model-reuse.test.ts",
+      "status": "passed",
+      "passed": 10,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-model.test.ts",
+      "status": "passed",
+      "passed": 13,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-move-definitions.test.ts",
+      "status": "passed",
+      "passed": 17,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-move.test.ts",
+      "status": "passed",
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-note-transport.test.ts",
+      "status": "passed",
+      "passed": 13,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-number-format.test.ts",
+      "status": "passed",
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-number-formatter.test.ts",
+      "status": "passed",
+      "passed": 9,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-object-text.test.ts",
+      "status": "passed",
+      "passed": 16,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-objects.test.ts",
+      "status": "passed",
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-preparation.test.ts",
+      "status": "passed",
+      "passed": 14,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-proposals.test.ts",
+      "status": "passed",
+      "passed": 13,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-range-mapping.test.ts",
+      "status": "passed",
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-reference-binding.test.ts",
+      "status": "passed",
+      "passed": 8,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-reorder.test.ts",
+      "status": "passed",
+      "passed": 8,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-review-regressions.test.ts",
+      "status": "passed",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-row-visibility.test.ts",
+      "status": "passed",
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-rule-appearance.test.ts",
+      "status": "passed",
+      "passed": 8,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-rule-reader.test.ts",
+      "status": "passed",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-rule-replacement.test.ts",
+      "status": "passed",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-scalar.test.ts",
+      "status": "passed",
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-session.test.ts",
+      "status": "passed",
+      "passed": 10,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-shared-formula.test.ts",
+      "status": "passed",
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-sheets.test.ts",
+      "status": "passed",
+      "passed": 7,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-style-editing.test.ts",
+      "status": "passed",
+      "passed": 7,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-table-style-editing.test.ts",
+      "status": "passed",
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-text-format.test.ts",
+      "status": "passed",
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-v3-allocation.test.ts",
+      "status": "passed",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-v3-columnar.test.ts",
+      "status": "passed",
+      "passed": 9,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-v3-regression.test.ts",
+      "status": "passed",
+      "passed": 12,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-v3-worker.test.ts",
+      "status": "passed",
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/core/tests/workbook-validation.test.ts",
+      "status": "passed",
+      "passed": 9,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/render/tests/chart-axis.test.ts",
+      "status": "passed",
+      "passed": 9,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/render/tests/chart-clipping.test.ts",
+      "status": "passed",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/render/tests/chart-label-layout.test.ts",
+      "status": "passed",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/render/tests/drawing-gradient.test.ts",
+      "status": "passed",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/render/tests/font-probe-cache.test.ts",
+      "status": "passed",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/render/tests/font-scripts.test.ts",
+      "status": "passed",
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/render/tests/pagination-virtualization.test.ts",
+      "status": "passed",
+      "passed": 16,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/render/tests/phase1-regressions.test.ts",
+      "status": "passed",
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/render/tests/preview-dirty-flag.test.ts",
+      "status": "passed",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/render/tests/render-perf-optimizations.test.ts",
+      "status": "passed",
+      "passed": 47,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/render/tests/word-fields-wave2.test.ts",
+      "status": "passed",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/render/tests/word-tof-convergence.test.ts",
+      "status": "passed",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/render/tests/word-v3-browser.test.ts",
+      "status": "passed",
+      "passed": 23,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/render/tests/word-v3-chunk-dom.test.ts",
+      "status": "passed",
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/render/tests/word-v3-layout-index.test.ts",
+      "status": "passed",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/render/tests/word-wrap-geometry.test.ts",
+      "status": "passed",
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/render/tests/workbook-annotation-projection.test.ts",
+      "status": "passed",
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/render/tests/workbook-appearance-coordinates.test.ts",
+      "status": "passed",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/render/tests/workbook-assets.test.ts",
+      "status": "passed",
+      "passed": 10,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/render/tests/workbook-border-priority.test.ts",
+      "status": "passed",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/render/tests/workbook-border-projection.test.ts",
+      "status": "passed",
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/render/tests/workbook-calculated-source.test.ts",
+      "status": "passed",
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/render/tests/workbook-cell-format.test.ts",
+      "status": "passed",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/render/tests/workbook-cell-shape.test.ts",
+      "status": "passed",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/render/tests/workbook-chart-source.test.ts",
+      "status": "passed",
+      "passed": 28,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/render/tests/workbook-color.test.ts",
+      "status": "passed",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/render/tests/workbook-diagonal-projection.test.ts",
+      "status": "passed",
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/render/tests/workbook-dimensions.test.ts",
+      "status": "passed",
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/render/tests/workbook-drawing-budget.test.ts",
+      "status": "passed",
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/render/tests/workbook-grid-projection.test.ts",
+      "status": "passed",
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/render/tests/workbook-image-footprint.test.ts",
+      "status": "passed",
+      "passed": 9,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/render/tests/workbook-implicit-row-sources.test.ts",
+      "status": "passed",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/render/tests/workbook-number-layout.test.ts",
+      "status": "passed",
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/render/tests/workbook-plain-cell-source.test.ts",
+      "status": "passed",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/render/tests/workbook-print-layout.test.ts",
+      "status": "passed",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/render/tests/workbook-projection.test.ts",
+      "status": "passed",
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/render/tests/workbook-read-transport.test.ts",
+      "status": "passed",
+      "passed": 12,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/render/tests/workbook-row-invalidation.test.ts",
+      "status": "passed",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/render/tests/workbook-rule-response.test.ts",
+      "status": "passed",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/render/tests/workbook-scroll-drawing.test.ts",
+      "status": "passed",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/render/tests/workbook-selection-navigation.test.ts",
+      "status": "passed",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/render/tests/workbook-style-layers.test.ts",
+      "status": "passed",
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/render/tests/workbook-table-regions.test.ts",
+      "status": "passed",
+      "passed": 7,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/render/tests/workbook-table-styles.test.ts",
+      "status": "passed",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/render/tests/workbook-viewport.test.ts",
+      "status": "passed",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/render/tests/workbook-window-loader.test.ts",
+      "status": "passed",
+      "passed": 12,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/accounting-underlines.test.ts",
+      "status": "passed",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/chart-auto-markers.test.ts",
+      "status": "passed",
+      "passed": 10,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/chart-axes.test.ts",
+      "status": "passed",
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/chart-finite-scales.test.ts",
+      "status": "passed",
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/chart-grid.test.ts",
+      "status": "passed",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/chart-labels.test.ts",
+      "status": "passed",
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/chart-markers.test.ts",
+      "status": "passed",
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/document-session.test.ts",
+      "status": "passed",
+      "passed": 40,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/document-zip.test.ts",
+      "status": "passed",
+      "passed": 48,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-block-content.test.ts",
+      "status": "passed",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-bookmark-content.test.ts",
+      "status": "passed",
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-cell-revisions.test.ts",
+      "status": "passed",
+      "passed": 19,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-chart.test.ts",
+      "status": "passed",
+      "passed": 8,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-chunk-roundtrip.test.ts",
+      "status": "passed",
+      "passed": 25,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-columns.test.ts",
+      "status": "passed",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-comment-content.test.ts",
+      "status": "passed",
+      "passed": 12,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-comments.test.ts",
+      "status": "passed",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-conditional-format.test.ts",
+      "status": "passed",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-contextual-spacing.test.ts",
+      "status": "passed",
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-continuation-cell.test.ts",
+      "status": "passed",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-continuation.test.ts",
+      "status": "passed",
+      "passed": 7,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-control.test.ts",
+      "status": "passed",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-drawing-coverage.test.ts",
+      "status": "passed",
+      "passed": 12,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-drawing-size.test.ts",
+      "status": "passed",
+      "passed": 14,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-drawing-wrap.test.ts",
+      "status": "passed",
+      "passed": 13,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-drawing.test.ts",
+      "status": "passed",
+      "passed": 11,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-dynamic-grid.test.ts",
+      "status": "passed",
+      "passed": 10,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-empty-run.test.ts",
+      "status": "passed",
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-export.test.ts",
+      "status": "passed",
+      "passed": 36,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-floating-tables.test.ts",
+      "status": "passed",
+      "passed": 7,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-grid-boundary.test.ts",
+      "status": "passed",
+      "passed": 13,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-import.test.ts",
+      "status": "passed",
+      "passed": 42,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-inline-content.test.ts",
+      "status": "passed",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-inline-revisions.test.ts",
+      "status": "passed",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-insertion-context.test.ts",
+      "status": "passed",
+      "passed": 10,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-legacy-stories.test.ts",
+      "status": "passed",
+      "passed": 10,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-list-content.test.ts",
+      "status": "passed",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-math.test.ts",
+      "status": "passed",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-native-comments.test.ts",
+      "status": "passed",
+      "passed": 11,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-native-content.test.ts",
+      "status": "passed",
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-native-drawing-frame.test.ts",
+      "status": "passed",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-native-ranges.test.ts",
+      "status": "passed",
+      "passed": 27,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-native-word-identities.test.ts",
+      "status": "passed",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-native.test.ts",
+      "status": "passed",
+      "passed": 33,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-numbering-off.test.ts",
+      "status": "passed",
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-page.test.ts",
+      "status": "passed",
+      "passed": 14,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-paragraph-mark.test.ts",
+      "status": "passed",
+      "passed": 18,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-passive-paragraph.test.ts",
+      "status": "passed",
+      "passed": 7,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-passive-run.test.ts",
+      "status": "passed",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-phase1-optimizations.test.ts",
+      "status": "passed",
+      "passed": 14,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-phase3-streaming.test.ts",
+      "status": "passed",
+      "passed": 20,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-query-view.test.ts",
+      "status": "passed",
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-reference.test.ts",
+      "status": "passed",
+      "passed": 10,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-regressions.test.ts",
+      "status": "passed",
+      "passed": 50,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-reset-format.test.ts",
+      "status": "passed",
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-revisions.test.ts",
+      "status": "passed",
+      "passed": 14,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-row-exception.test.ts",
+      "status": "passed",
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-row-gaps.test.ts",
+      "status": "passed",
+      "passed": 9,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-row-spacing.test.ts",
+      "status": "passed",
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-run-inheritance.test.ts",
+      "status": "passed",
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-styles-edit.test.ts",
+      "status": "passed",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-table-bidi.test.ts",
+      "status": "passed",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-table-content.test.ts",
+      "status": "passed",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-table-continuation.test.ts",
+      "status": "passed",
+      "passed": 9,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-table-revisions.test.ts",
+      "status": "passed",
+      "passed": 9,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-table-spacing.test.ts",
+      "status": "passed",
+      "passed": 7,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-table-styles.test.ts",
+      "status": "passed",
+      "passed": 26,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-table-width.test.ts",
+      "status": "passed",
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-typography.test.ts",
+      "status": "passed",
+      "passed": 16,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-v3-editor-contract.test.ts",
+      "status": "passed",
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-word-gap-closure.test.ts",
+      "status": "passed",
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-word-parity-1to1.test.ts",
+      "status": "passed",
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/docx-word-wave2-parity.test.ts",
+      "status": "passed",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/dual-note-boxes.test.ts",
+      "status": "passed",
+      "passed": 10,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/export-annotations.test.ts",
+      "status": "passed",
+      "passed": 10,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/export-foundations.test.ts",
+      "status": "passed",
+      "passed": 8,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/export-review-regressions.test.ts",
+      "status": "passed",
+      "passed": 24,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/gradient-rotation.test.ts",
+      "status": "passed",
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/hidden-row-heights.test.ts",
+      "status": "passed",
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/interaction.test.ts",
+      "status": "passed",
+      "passed": 19,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/ooxml-serialize.test.ts",
+      "status": "passed",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/picture-rotation.test.ts",
+      "status": "passed",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/pptx-chunk-roundtrip.test.ts",
+      "status": "passed",
+      "passed": 41,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/pptx-export.test.ts",
+      "status": "passed",
+      "passed": 57,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/pptx-import.test.ts",
+      "status": "passed",
+      "passed": 66,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/pptx-stories-charts.test.ts",
+      "status": "passed",
+      "passed": 26,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/workbook-package.test.ts",
+      "status": "passed",
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/xlsx-calc-chain.test.ts",
+      "status": "passed",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/xlsx-cell-appearance.test.ts",
+      "status": "passed",
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/xlsx-cell.test.ts",
+      "status": "passed",
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/xlsx-chart-colors.test.ts",
+      "status": "passed",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/xlsx-chart-data.test.ts",
+      "status": "passed",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/xlsx-chart-formats.test.ts",
+      "status": "passed",
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/xlsx-chart.test.ts",
+      "status": "passed",
+      "passed": 9,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/xlsx-chunk-roundtrip.test.ts",
+      "status": "passed",
+      "passed": 25,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/xlsx-chunks.test.ts",
+      "status": "passed",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/xlsx-comment-placeholders.test.ts",
+      "status": "passed",
+      "passed": 15,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/xlsx-comments.test.ts",
+      "status": "passed",
+      "passed": 24,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/xlsx-coverage.test.ts",
+      "status": "passed",
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/xlsx-drawing-anchor.test.ts",
+      "status": "passed",
+      "passed": 12,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/xlsx-drawing-theme.test.ts",
+      "status": "passed",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/xlsx-drawing.test.ts",
+      "status": "passed",
+      "passed": 11,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/xlsx-excel-resave.test.ts",
+      "status": "passed",
+      "passed": 8,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/xlsx-export.test.ts",
+      "status": "passed",
+      "passed": 15,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/xlsx-formula-sources.test.ts",
+      "status": "passed",
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/xlsx-import.test.ts",
+      "status": "passed",
+      "passed": 10,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/xlsx-metadata.test.ts",
+      "status": "passed",
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/xlsx-package.test.ts",
+      "status": "passed",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/xlsx-properties.test.ts",
+      "status": "passed",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/xlsx-read.test.ts",
+      "status": "passed",
+      "passed": 7,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/xlsx-review-regressions.test.ts",
+      "status": "passed",
+      "passed": 7,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/xlsx-rules.test.ts",
+      "status": "passed",
+      "passed": 12,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/xlsx-sheet.test.ts",
+      "status": "passed",
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/xlsx-stream-xml.test.ts",
+      "status": "passed",
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/xlsx-stream-zip.test.ts",
+      "status": "passed",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/xlsx-style-values.test.ts",
+      "status": "passed",
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/xlsx-styles.test.ts",
+      "status": "passed",
+      "passed": 7,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/xlsx-tables.test.ts",
+      "status": "passed",
+      "passed": 8,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/xlsx-text-formats.test.ts",
+      "status": "passed",
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/xlsx-values.test.ts",
+      "status": "passed",
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "path": "packages/office/tests/xlsx-vml-notes.test.ts",
+      "status": "passed",
+      "passed": 12,
+      "failed": 0,
+      "skipped": 0
+    }
+  ],
+  "gates": {
+    "buildPackages": true,
+    "boundaries": true,
+    "compatStatic": true,
+    "toolsTsc": true,
+    "toolsNodeHeapLimitMiB": 8192,
+    "playgroundBuild": true,
+    "diffCheck": true,
+    "localMarkdownLinks": true
+  },
+  "smoke": {
+    "passed": true,
+    "chromium": "158.0.8127.108",
+    "v1Default": true,
+    "v3Entry": true,
+    "modePreserved": true,
+    "v1Fallback": true,
+    "staticWorkbookWorker": {
+      "formula": 10,
+      "bytes": 130,
+      "sameBuffer": true
+    },
+    "errors": []
+  },
+  "benchmarks": {
+    "word": {
+      "path": "v3-phase2-3/metrics.json",
+      "passed": true
+    },
+    "workbook": {
+      "path": "v3-phase3-1/metrics.json",
+      "passed": true
+    },
+    "presentation": {
+      "path": "v3-phase4-1/metrics.json",
+      "passed": true
+    }
+  },
+  "audit": {
+    "protectedV1Changes": [],
+    "lockfileChanged": false,
+    "sourceFiles": [
+      "apps/playground/src/App.tsx",
+      "apps/playground/src/WordV3Playground.tsx",
+      "packages/core/package.json",
+      "packages/core/src/chunk-package/schema.ts",
+      "packages/core/src/chunk-package/store.ts",
+      "packages/core/src/chunk-package/sync-history.ts",
+      "packages/core/src/index.ts",
+      "packages/core/src/presentation-v3/index.ts",
+      "packages/core/src/presentation-v3/package-assembly.ts",
+      "packages/core/src/presentation-v3/presentation-session.ts",
+      "packages/core/src/presentation-v3/schema.ts",
+      "packages/core/src/presentation-v3/slide-chunk-model.ts",
+      "packages/core/src/presentation-v3/slide-projection.ts",
+      "packages/core/src/presentation-v3/storage.ts",
+      "packages/core/src/presentation-v3/types.ts",
+      "packages/core/src/word-v3/index.ts",
+      "packages/core/src/word-v3/sync-history.ts",
+      "packages/core/src/word-v3/types.ts",
+      "packages/core/src/word-v3/word-session.ts",
+      "packages/core/src/workbook-v3/bitset.ts",
+      "packages/core/src/workbook-v3/codec.ts",
+      "packages/core/src/workbook-v3/columnar-store.ts",
+      "packages/core/src/workbook-v3/fenwick.ts",
+      "packages/core/src/workbook-v3/filter-state.ts",
+      "packages/core/src/workbook-v3/formula-bridge.ts",
+      "packages/core/src/workbook-v3/index.ts",
+      "packages/core/src/workbook-v3/snapshot-ownership.ts",
+      "packages/core/src/workbook-v3/sort-order.ts",
+      "packages/core/src/workbook-v3/storage.ts",
+      "packages/core/src/workbook-v3/string-pool.ts",
+      "packages/core/src/workbook-v3/tile.ts",
+      "packages/core/src/workbook-v3/types.ts",
+      "packages/core/src/workbook-v3/workbook-session.ts",
+      "packages/core/src/workbook-v3/worker-entry.ts",
+      "packages/core/src/workbook-v3/worker.ts",
+      "packages/core/tests/chunk-package-shared.test.ts",
+      "packages/core/tests/presentation-v3-session.test.ts",
+      "packages/core/tests/word-v3-editor-contract.test.ts",
+      "packages/core/tests/workbook-v3-allocation.test.ts",
+      "packages/core/tests/workbook-v3-columnar.test.ts",
+      "packages/core/tests/workbook-v3-regression.test.ts",
+      "packages/core/tests/workbook-v3-worker.test.ts",
+      "packages/editor/src/index.ts",
+      "packages/editor/src/word-v3/collaboration-ui.ts",
+      "packages/editor/src/word-v3/commands.ts",
+      "packages/editor/src/word-v3/dom.ts",
+      "packages/editor/src/word-v3/editor.ts",
+      "packages/editor/src/word-v3/index.ts",
+      "packages/editor/src/word-v3/input.ts",
+      "packages/editor/src/word-v3/selection.ts",
+      "packages/editor/src/word-v3/table-resize.ts",
+      "packages/editor/tests/word-v3-browser.test.ts",
+      "packages/editor/tests/word-v3-layout-refresh.test.ts",
+      "packages/editor/tests/word-v3-pin-fragments.test.ts",
+      "packages/editor/tests/word-v3-selection.test.ts",
+      "packages/office/src/index.ts",
+      "packages/office/src/pptx-chunk-codec.ts",
+      "packages/office/src/pptx-v3/media-codec.ts",
+      "packages/office/src/pptx-v3/native-residual.ts",
+      "packages/office/src/xlsx-v3/chart-cache.ts",
+      "packages/office/src/xlsx-v3/codec.ts",
+      "packages/office/src/xlsx-v3/filter-patch.ts",
+      "packages/office/src/xlsx-v3/index.ts",
+      "packages/office/src/xlsx-v3/patch.ts",
+      "packages/office/tests/docx-v3-editor-contract.test.ts",
+      "packages/office/tests/pptx-chunk-roundtrip.test.ts",
+      "packages/office/tests/xlsx-chunk-roundtrip.test.ts",
+      "packages/render/src/word-v3/index.ts",
+      "packages/render/src/word-v3/measure-pool.ts",
+      "packages/render/src/word-v3/page-dom.ts",
+      "packages/render/src/word-v3/virtualized-canvas.ts",
+      "scripts/build-kernel-worker.mjs",
+      "scripts/phase2-3-word-editor-benchmark.mjs",
+      "scripts/phase3-1-workbook-benchmark.mjs",
+      "scripts/phase4-1-presentation-benchmark.mjs",
+      "scripts/v3-parallel-smoke.mjs"
+    ],
+    "sourceSha256": "eeffc6d32858fc2fc6a48c460f128b2824f1d661da7b2eed94f7b6c27f649261",
+    "sourceHashMethod": "sorted relative UTF-8 path + NUL + original bytes, repeated for every source file"
+  },
+  "rawTestReport": {
+    "localPath": ".cache/v3-integration/accepted-tests.json",
+    "sha256": "d950394e07ca42534b32787de735fb7e43ace1e9307e6e7b0a1f54ad9fa4dc96"
+  },
+  "sourceDocx": {
+    "name": "stress-600p.docx",
+    "byteLength": 84899,
+    "sha256": "74c6f8467971c7c6ab192ca89b089ad8eab1344fe8a519d377820334628de6df"
+  }
+}

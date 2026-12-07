@@ -1,0 +1,34 @@
+{
+  "sourceCommit": "76932ef9ba4175b66a246b70cc166a45e809cf1d",
+  "exclusive": true,
+  "results": [
+    {
+      "name": "node",
+      "command": "node scripts/phase5-1-node-benchmark.mjs",
+      "exitCode": 0,
+      "ms": 7008.692416,
+      "gitStatusAfter": ""
+    },
+    {
+      "name": "presentation",
+      "command": "node scripts/phase4-2-presentation-ui-benchmark.mjs",
+      "exitCode": 0,
+      "ms": 4580.6419160000005,
+      "gitStatusAfter": ""
+    },
+    {
+      "name": "workbook",
+      "command": "node scripts/phase3-2-workbook-ui-benchmark.mjs",
+      "exitCode": 0,
+      "ms": 8268.12025,
+      "gitStatusAfter": ""
+    },
+    {
+      "name": "word",
+      "command": "node scripts/phase2-4-word-acceptance.mjs",
+      "exitCode": 1,
+      "ms": 79762.414042,
+      "gitStatusAfter": ""
+    }
+  ]
+}

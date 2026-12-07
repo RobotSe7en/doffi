@@ -1,0 +1,52 @@
+import { expect, it } from "vitest";
+import { wordStoreData } from "../../../scripts/word-v3-browser-harness.mjs";
+import { createWordV3EditorBrowser, syntheticWordV3EditorStore } from "../../../scripts/phase2-3-word-editor-benchmark.mjs";
+
+it("reuses only a converged unchanged suffix and matches fresh preview/edit layout, including new heading CSS", async () => {
+  const harness = await createWordV3EditorBrowser();
+  try {
+    const result = await harness.page.evaluate(async data => {
+      const w = window as unknown as Record<string, any>, store = await w.wordV3Store(data), session = w.wordV3.createWordKernelSession({ actorId: "layout", store, clientOptions: { inlineFallback: true } });
+      await session.open(); const editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), { session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts } });
+      await editor.ready; await editor.canvas.measureAll();
+      await editor.commands.insertTable("p0", 2, 2); await editor.idle();
+      const pool = editor.canvas.measurePool, old = pool.get("s0.c0"), tail = old.fragments.find((f: any) => f.blockId !== "p0");
+      await session.insertText("p0", 0, "新"); await editor.idle();
+      const reused = pool.get("s0.c0").fragments.includes(tail);
+      const diffs: unknown[] = [];
+      const difference = (a: any, b: any, path = ""): unknown => { if (JSON.stringify(a) === JSON.stringify(b)) return undefined; if (!a || !b || typeof a !== "object" || typeof b !== "object") return { path, a, b }; for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) { const d = difference(a[key], b[key], path + "/" + key); if (d) return d; } return undefined; };
+      const compareFresh = async () => {
+        const host = document.createElement("div"); host.style.cssText = "width:1000px;height:700px"; document.body.append(host);
+        const fresh = w.wordV3.mountVirtualizedWordCanvas(host, session, { background: false, fonts: w.wordV3Fonts }); await fresh.ready; await fresh.measureAll(); await editor.canvas.measureAll();
+        const geometry = (canvas: any) => canvas.layout.chunkIds.map((id: string) => { const r = canvas.measurePool.get(id); return [id, r.metrics, r.fragments]; });
+        // CSS geometry is compared to one millionth of a pixel; all source data remains exact.
+        const normalize = (value: unknown) => JSON.parse(JSON.stringify(value, (_key, item: unknown) => typeof item === "number" ? Math.round(item * 1e6) / 1e6 : item));
+        const a = normalize(geometry(editor.canvas)), b = normalize(geometry(fresh)), equal = JSON.stringify(a) === JSON.stringify(b); diffs.push(difference(a, b)); fresh.dispose(); host.remove(); return equal;
+      };
+      const shortEqual = await compareFresh(), beforeWrap = pool.get("s0.c0").fragments.find((f: any) => f.blockId !== "p0");
+      await session.insertText("p0", 0, "长文中文 ".repeat(500)); await editor.idle();
+      const wrappingRemeasured = !pool.get("s0.c0").fragments.includes(beforeWrap), wrapEqual = await compareFresh();
+      await editor.commands.heading("p2", 3); await editor.canvas.jumpToNode("p2"); await editor.idle();
+      const heading = editor.canvas.stage.querySelector('[data-node-id="p2"]') as HTMLElement;
+      const size = getComputedStyle(heading).fontSize, themeCount = editor.canvas.element.shadowRoot.querySelectorAll("[data-sdk-source-styles]").length;
+      editor.setMode("readonly"); await editor.idle(); const readonlySize = getComputedStyle(editor.canvas.stage.querySelector('[data-node-id="p2"]')).fontSize;
+      const headingEqual = await compareFresh(); await editor.dispose(); await session.dispose();
+      return { reused, shortEqual, wrappingRemeasured, wrapEqual, size, readonlySize, themeCount, headingEqual, diffs };
+    }, await wordStoreData(await syntheticWordV3EditorStore(32)));
+    console.log(JSON.stringify(result));
+    expect(result).toEqual({ reused: true, shortEqual: true, wrappingRemeasured: true, wrapEqual: true, size: "18.6667px", readonlySize: "18.6667px", themeCount: 1, headingEqual: true, diffs: [undefined, undefined, undefined] });
+  } finally { await harness.close(); }
+}, 20000);
+
+it("keeps an ordered sweep's existing nearby job alive when the viewport evicts it", async () => {
+  const harness = await createWordV3EditorBrowser();
+  try {
+    const result = await harness.page.evaluate(async data => {
+      const w = window as unknown as Record<string, any>, store = await w.wordV3Store(data), session = w.wordV3.createWordKernelSession({ actorId: "sweep", store, clientOptions: { inlineFallback: true } });
+      await session.open(); const host = document.getElementById("host")!, index = new w.wordV3.WordLayoutIndex(session.getStyles().word), pool = new w.wordV3.OffscreenMeasurePool(host, session, index, { fonts: w.wordV3Fonts });
+      const nearby = pool.request("s0.c0", "nearby"), sweep = pool.measureAll(); pool.retainWindow(new Set());
+      await Promise.all([nearby, sweep]); const count = pool.measuredChunkIds.length; pool.dispose(); await session.dispose(); return count;
+    }, await wordStoreData(await syntheticWordV3EditorStore(40)));
+    expect(result).toBe(2);
+  } finally { await harness.close(); }
+}, 10000);

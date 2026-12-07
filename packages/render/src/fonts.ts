@@ -50,12 +50,72 @@ const loadedFaces = new WeakMap<Document, Set<FontFace>>();
 const loadingDefinitions = new WeakMap<Document, Map<WordWebFont, Promise<void>>>();
 const loadedAliases = new WeakMap<Document, Map<string, HostedWordFont>>();
 
+const ignoredFontKeywords = new Set(["inherit", "initial", "unset", "revert", "revert-layer"]);
+
+function unwrapCssVarFallbacks(value: string): string {
+  let out = "";
+  let i = 0;
+  let quote: string | undefined;
+  while (i < value.length) {
+    const ch = value[i]!;
+    if (quote) {
+      out += ch;
+      if (ch === "\\" && i + 1 < value.length) out += value[++i]!;
+      else if (ch === quote) quote = undefined;
+      i++;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      out += ch;
+      i++;
+      continue;
+    }
+    if (
+      (ch === "v" || ch === "V") &&
+      value.slice(i, i + 4).toLowerCase() === "var(" &&
+      (i === 0 || !/[a-z0-9_-]/i.test(value[i - 1]!))
+    ) {
+      let depth = 1;
+      let j = i + 4;
+      let innerQuote: string | undefined;
+      let comma = -1;
+      while (j < value.length && depth > 0) {
+        const inner = value[j]!;
+        if (innerQuote) {
+          if (inner === "\\" && j + 1 < value.length) j++;
+          else if (inner === innerQuote) innerQuote = undefined;
+        } else if (inner === '"' || inner === "'") {
+          innerQuote = inner;
+        } else if (inner === "(") {
+          depth++;
+        } else if (inner === ")") {
+          depth--;
+          if (depth === 0) break;
+        } else if (inner === "," && depth === 1 && comma < 0) {
+          comma = j;
+        }
+        j++;
+      }
+      if (depth === 0) {
+        if (comma >= 0) out += unwrapCssVarFallbacks(value.slice(comma + 1, j));
+        i = j + 1;
+        continue;
+      }
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
 function extractCssFontNames(css: string, into: Set<string>): void {
   const decl = /(?:font-family|--word-font-(?:ascii|hAnsi|eastAsia|cs)|--office-(?:(?:major|minor|font)-(?:ascii|h-ansi|east-asia|complex-script|symbol|script-[A-Za-z]{4})|bullet-font))\s*:\s*([^;{}<>]+)/gi;
   for (const match of css.matchAll(decl)) {
-    for (const part of families(match[1]!)) {
+    for (const part of families(unwrapCssVarFallbacks(match[1]!))) {
       const lower = part.toLowerCase();
-      if (!lower || lower.startsWith("var(") || generic.has(lower) || lower === "inherit" || lower === "initial" || lower === "unset") continue;
+      if (!lower || lower.startsWith("var(") || generic.has(lower) || ignoredFontKeywords.has(lower))
+        continue;
       into.add(lower);
     }
   }
@@ -74,7 +134,9 @@ export function collectDocumentFontNames(snapshot: {
   const names = new Set<string>();
   for (const sheet of snapshot.styles) extractCssFontNames(sheet.css, names);
   for (const match of snapshot.html.matchAll(/\bstyle="([^"]*)"/gi)) {
-    const raw = match[1]!.replaceAll("&quot;", '"').replaceAll("&#34;", '"').replaceAll("&#39;", "'").replaceAll("&apos;", "'");
+    const styleText = match[1]!;
+    if (!/font-family|--word-font-|--office-/i.test(styleText)) continue;
+    const raw = styleText.replaceAll("&quot;", '"').replaceAll("&#34;", '"').replaceAll("&#39;", "'").replaceAll("&apos;", "'");
     extractCssFontNames(raw, names);
   }
   const meta = snapshot.metadata as { word?: { numbering?: readonly { levels?: readonly { font?: string }[] }[]; charts?: readonly { textStyle?: { fonts?: Record<string, string | undefined> } }[]; equations?: readonly unknown[] } } | undefined;
@@ -460,7 +522,8 @@ export function resolvePreviewFontsInScope(document: Document, scope: ParentNode
     hasBox: boolean;
   }>();
   const unavailableAudits = new Set<string>();
-  const auditedCharacters = new Set<string>();
+  const auditedByFont = new Map<string, Set<string>>();
+  let totalAudited = 0;
   const glyphMetrics = (font: string, character: string) => {
     const key = font + "\0w\0" + character;
     const cached = metricsCache.get(key);
@@ -532,23 +595,30 @@ export function resolvePreviewFontsInScope(document: Document, scope: ParentNode
     return probes ? probes.missing(font + "\0" + character, measure) : measure();
   };
   for (const node of nodes) {
-    if (!node.matches('[data-word-script="eastAsia"],[data-office-script="east-asia"],.sdk-number-marker,.sdk-ppt-marker'))
+    if (
+      node.dataset.wordScript !== "eastAsia" &&
+      node.dataset.officeScript !== "east-asia" &&
+      !node.classList.contains("sdk-number-marker") &&
+      !node.classList.contains("sdk-ppt-marker")
+    )
       continue;
     const resolution = resolutions.get(selected.get(node) ?? "");
     if (!resolution) continue;
     const font = resolvedFontByNode.get(node) ?? view.getComputedStyle(node).fontFamily;
     if (unavailableAudits.has(font)) { resolution.glyphAuditComplete = false; continue; }
-    for (const character of new Set(node.textContent ?? "")) {
+    let audited = auditedByFont.get(font);
+    if (!audited) auditedByFont.set(font, audited = new Set());
+    for (const character of node.textContent ?? "") {
       // Whitespace intentionally has no ink. Comparing its empty raster with
       // a font's blank missing-glyph control cannot establish a missing glyph.
       if (/\p{White_Space}/u.test(character)) continue;
-      const key = font + "\0" + character;
-      if (!auditedCharacters.has(key) && auditedCharacters.size >= 4096) {
+      if (audited.has(character)) continue;
+      if (totalAudited >= 4096) {
         resolution.glyphAuditComplete = false;
         continue;
       }
-      if (auditedCharacters.has(key)) continue;
-      auditedCharacters.add(key);
+      audited.add(character);
+      totalAudited++;
       try {
         if (missingGlyph(font, character)) resolution.missingCharacters.add(character);
       } catch (error) {

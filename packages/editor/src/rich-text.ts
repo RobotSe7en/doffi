@@ -50,14 +50,12 @@ import type {
   DocumentOperation,
 } from "@doffi/core";
 import { mountPreview } from "./preview.js";
+import type { SharedPreviewHost } from "./shared-preview.js";
 import { wordReviewPreview } from "./word-review-preview.js";
 import { projectWordColumnReview } from "./word-column-review.js";
 import { bindWordTableResize } from "./word-table-resize.js";
 import { createWordWatermarkControls } from "./word-watermark-controls.js";
-import {
-  PreviewSource,
-  DEFAULT_RENDER_LIMITS,
-} from "@doffi/render";
+import { PreviewSource } from "@doffi/render";
 import type { DocumentPreviewOptions } from "./preview.js";
 import type { DocumentRenderReport } from "@doffi/render";
 import {
@@ -72,6 +70,11 @@ import {
 } from "./rich-text/dom.js";
 import type { InputStep, SelectionBookmark } from "./rich-text/dom.js";
 import { SourceProjection } from "./rich-text/projection.js";
+import {
+  tryPatchSingleParagraph as patchLocalParagraph,
+  tryLocalSubscriptionUpdate as reconcileLocalSubscription,
+} from "./rich-text/local-reconcile.js";
+import type { LocalReconcileContext } from "./rich-text/local-reconcile.js";
 import {
   deleteNativeRange,
   nativeDeletionRange,
@@ -100,7 +103,13 @@ const DELETE_REVISION_KINDS = new Set([
   "cellDelete",
 ]);
 
+function samePlainValue(before: unknown, after: unknown): boolean {
+  return before === after || JSON.stringify(before) === JSON.stringify(after);
+}
+
 export interface DocumentTextEditorOptions extends DocumentPreviewOptions {
+  readonly sharedPreview?: SharedPreviewHost;
+  readonly initialSuspended?: boolean;
   readonly appearance?: "default" | "workspace";
   readonly storyId?: string;
   readonly onFormatStateChange?: (state: TextFormatState) => void;
@@ -129,7 +138,10 @@ export interface DocumentTextEditor {
   printDocument(): Document;
   editStory(storyId?: string): void;
   selection(): DocumentSelection | undefined;
+  focusAnnotation(annotationId: string): boolean;
   clipboard(action: "copy" | "cut" | "paste", options?: { readonly pasteMode?: WordPasteMode }): Promise<void>;
+  /** Detach native input while retaining the shared canvas and selection. */
+  setSuspended(suspended: boolean): Promise<void>;
   /** Core owns persistent state and history. Disposal releases only this view. */
   dispose(): void;
 }
@@ -140,6 +152,8 @@ export function mountDocumentTextEditor(
   session: DocumentEditingSession,
   options: DocumentTextEditorOptions = {},
 ): DocumentTextEditor {
+  if (options.sharedPreview && options.sharedPreview.owner !== session)
+    throw new DocumentError("InvalidOperation", "A shared preview must belong to this exact editing session.");
   const wordMetadata = () => {
     const metadata = session.snapshot().metadata;
     if (metadata.presentation !== undefined)
@@ -163,33 +177,72 @@ export function mountDocumentTextEditor(
   toolbar.className = "toolbar";
   toolbar.setAttribute("role", "toolbar");
   toolbar.setAttribute("aria-label", "正文格式");
-  const stage = document.createElement("div");
-  stage.className = "stage";
+  const shared = options.sharedPreview;
+  if (shared) style.textContent += ":host{display:block!important;position:relative}.word-dock-pane[data-word-dock=left],.word-dock-pane[data-word-dock=right]{position:absolute;top:100%;z-index:30;box-shadow:0 8px 28px #0002}.word-dock-pane[data-word-dock=left]{left:0}.word-dock-pane[data-word-dock=right]{right:0}";
+  const stage = shared?.stage ?? document.createElement("div");
+  if (!shared) stage.className = "stage";
   const error = document.createElement("p");
   error.setAttribute("role", "alert");
   error.className = "error";
   error.hidden = true;
-  const plane = document.createElement("div");
-  plane.style.cssText = "position:relative;margin-inline:auto;min-width:0";
-  stage.append(plane);
-  shadow.append(style, toolbar, stage, error);
+  const plane = shared?.plane ?? document.createElement("div");
+  if (!shared) {
+    plane.style.cssText = "position:relative;margin-inline:auto;min-width:0";
+    stage.append(plane);
+  }
+  shadow.append(style, toolbar);
+  if (!shared) shadow.append(stage);
+  shadow.append(error);
+  const panelAnchor = shared ? error : stage;
   container.append(element);
   const controls = new AbortController(),
     initial = session.snapshot();
   let viewControls = new AbortController();
   let disposed = false,
+    suspended = Boolean(options.initialSuspended),
+    bindingView = false,
     committing = false,
     composing = false,
     compositionRevision: number | undefined;
   let root: HTMLElement | undefined,
     frame: Document | undefined,
+    activatedRoot: HTMLElement | undefined,
     revision = session.snapshot().manifest.revision,
     renderedSnapshot: ContentDocumentSnapshot = initial,
     sourceDirty = false;
   let projection = new SourceProjection(),
     proofs: ReconciledTextEdit[] = [],
     pending: InputStep | undefined;
+  const editingAttributes = new Map<Element, Map<string, string | null>>();
+  const numberingContents = new Map<HTMLElement, readonly ChildNode[]>();
+  let editingUserSelect: { node: HTMLElement; value: string; priority: string; hadStyle: boolean } | undefined;
+  function editingAttribute(node: Element, name: string, value: string | null): void {
+    let original = editingAttributes.get(node);
+    if (!original) { original = new Map(); editingAttributes.set(node, original); }
+    if (!original.has(name)) original.set(name, node.getAttribute(name));
+    projection.setViewAttribute(node, name, value);
+  }
+  function restoreReadonlyView(): void {
+    for (const [node, children] of numberingContents) node.replaceChildren(...children);
+    numberingContents.clear();
+    for (const [node, attributes] of editingAttributes)
+      for (const [name, value] of attributes) {
+        if (value === null) node.removeAttribute(name);
+        else node.setAttribute(name, value);
+      }
+    editingAttributes.clear();
+    if (editingUserSelect) {
+      const { node, value, priority, hadStyle } = editingUserSelect;
+      if (value) node.style.setProperty("user-select", value, priority);
+      else node.style.removeProperty("user-select");
+      if (!hadStyle && !node.style.length) node.removeAttribute("style");
+      editingUserSelect = undefined;
+    }
+    activatedRoot = undefined;
+  }
   let savedSelection: SelectionBookmark | undefined;
+  let hostPointerActive = false;
+  let lastNonCollapsedFormat: TextFormatState | undefined;
   let compositionInsertion: { from: number; to: number } | undefined;
   let wholeStoryReplacement = false;
   let reflowTimer: number | undefined;
@@ -236,7 +289,7 @@ export function mountDocumentTextEditor(
   };
   const tableControls = createWordTableControls(
     shadow,
-    stage,
+    panelAnchor,
     session,
     () => {
       const range = selectedRange(),
@@ -267,7 +320,7 @@ export function mountDocumentTextEditor(
   };
   const pageControls = createWordPageControls(
     shadow,
-    stage,
+    panelAnchor,
     session,
     currentSection,
     editStory,
@@ -275,14 +328,14 @@ export function mountDocumentTextEditor(
   );
   const watermarkControls = createWordWatermarkControls(
     shadow,
-    stage,
+    panelAnchor,
     session,
     currentSection,
     report,
   );
   const fontControls = createWordFontControls(
     shadow,
-    stage,
+    panelAnchor,
     (mark) => {
       if (mark && root && frame) {
         const paragraph = selectedParagraphs(false)[0],
@@ -310,7 +363,7 @@ export function mountDocumentTextEditor(
   );
   const styleControls = createWordStyleControls(
     shadow,
-    stage,
+    panelAnchor,
     session,
     (style) => {
       const snapshot = session.snapshot(),
@@ -358,7 +411,7 @@ export function mountDocumentTextEditor(
   );
   const listControls = createWordListControls(
     shadow,
-    stage,
+    panelAnchor,
     session,
     () => selectedParagraphs().map((node) => node.dataset.nodeId!),
     report,
@@ -366,7 +419,7 @@ export function mountDocumentTextEditor(
   const contextMenu = createWordContextMenu(shadow, report);
   const toolsControls = createWordToolsControls(
     shadow,
-    stage,
+    panelAnchor,
     session,
     () => {
       const paragraphs = selectedParagraphs();
@@ -396,8 +449,8 @@ export function mountDocumentTextEditor(
     report,
   );
   const readParitySelection = () => {
+    const range = effectiveRange();
     const paragraphs = selectedParagraphs();
-    const range = selectedRange();
     const firstPara = paragraphs[0];
     const focusEl = range
       ? range.startContainer.nodeType === 1
@@ -432,7 +485,7 @@ export function mountDocumentTextEditor(
       sectionRootId: currentSection(),
     };
   };
-  const parityControls = createWordParityControls(shadow, stage, session, readParitySelection, {
+  const parityControls = createWordParityControls(shadow, panelAnchor, session, readParitySelection, {
     ...(options.onUpdateFields ? { onUpdateFields: options.onUpdateFields } : {}),
     focusNode: (nodeId) => {
       const node = root?.querySelector<HTMLElement>('[data-node-id="' + CSS.escape(nodeId) + '"]');
@@ -446,11 +499,11 @@ export function mountDocumentTextEditor(
     },
     onError: report,
   });
-  const academicControls = createWordAcademicControls(shadow, stage, session, readParitySelection, {
+  const academicControls = createWordAcademicControls(shadow, panelAnchor, session, readParitySelection, {
     ...(options.onUpdateFields ? { onUpdateFields: options.onUpdateFields } : {}),
     onError: report,
   });
-  const templateControls = createWordTemplateControls(shadow, stage, session, readParitySelection, {
+  const templateControls = createWordTemplateControls(shadow, panelAnchor, session, readParitySelection, {
     ...(options.onUpdateFields ? { onUpdateFields: options.onUpdateFields } : {}),
     ...(options.onImportTemplateFile ? { onImportTemplateFile: options.onImportTemplateFile } : {}),
     onError: report,
@@ -483,10 +536,10 @@ export function mountDocumentTextEditor(
   };
   const drawingControls = createWordDrawingControls(
     shadow,
-    stage,
+    panelAnchor,
     session,
     () => {
-      const range = selectedRange(),
+      const range = effectiveRange(),
         paragraph = selectedParagraphs()[0];
       if (!range || !paragraph) return;
       return {
@@ -500,10 +553,10 @@ export function mountDocumentTextEditor(
   );
   const referenceControls = createWordReferenceControls(
     shadow,
-    stage,
+    panelAnchor,
     session,
     () => {
-      const range = selectedRange(),
+      const range = effectiveRange(),
         paragraph = selectedParagraphs()[0];
       if (!range || !paragraph) return;
       return {
@@ -516,10 +569,10 @@ export function mountDocumentTextEditor(
   );
   const chartControls = createWordChartControls(
     shadow,
-    stage,
+    panelAnchor,
     session,
     () => {
-      const range = selectedRange(),
+      const range = effectiveRange(),
         paragraph = selectedParagraphs()[0];
       if (!range || !paragraph) return;
       return {
@@ -531,10 +584,10 @@ export function mountDocumentTextEditor(
   );
   const controlControls = createWordControlControls(
     shadow,
-    stage,
+    panelAnchor,
     session,
     () => {
-      const range = selectedRange(),
+      const range = effectiveRange(),
         paragraph = selectedParagraphs()[0];
       if (!range || !paragraph) return;
       return {
@@ -546,7 +599,7 @@ export function mountDocumentTextEditor(
   );
   const reviewControls = createWordReviewControls(
     shadow,
-    stage,
+    panelAnchor,
     session,
     report,
     () => revisionDisplay,
@@ -561,10 +614,10 @@ export function mountDocumentTextEditor(
   );
   const mathControls = createWordMathControls(
     shadow,
-    stage,
+    panelAnchor,
     session,
     () => {
-      const range = selectedRange(),
+      const range = effectiveRange(),
         paragraph = selectedParagraphs()[0];
       if (!range || !paragraph) return;
       return {
@@ -576,10 +629,10 @@ export function mountDocumentTextEditor(
   );
   const linkControls = createWordLinkControls(
     shadow,
-    stage,
+    panelAnchor,
     session,
     () => {
-      const range = selectedRange(),
+      const range = effectiveRange(),
         paragraph = selectedParagraphs()[0];
       const last = selectedParagraphs().at(-1);
       if (!range || !paragraph || !last || !root) return;
@@ -650,7 +703,7 @@ export function mountDocumentTextEditor(
       root.removeAttribute("data-office-editor"); root.removeAttribute("role");
       viewControls.abort(); viewControls = new AbortController();
       root = rootElement(frame);
-      projection = new SourceProjection();
+      projection = shared?.projection ?? new SourceProjection();
       activate(rootElement(sourceDocument()));
       root.focus({ preventScroll: true });
       let range = point ? frame.caretRangeFromPoint?.(point.x, point.y) : undefined;
@@ -697,17 +750,36 @@ export function mountDocumentTextEditor(
       ? range.cloneRange()
       : undefined;
   };
+  function effectiveRange(): Range | undefined {
+    const range = selectedRange();
+    if (!range || (range.collapsed && isNonCollapsedBookmark(savedSelection) && (!frame?.hasFocus() || hostPointerActive))) {
+      if (root && savedSelection) restoreBookmark(root, savedSelection, projection.ignored);
+      return selectedRange();
+    }
+    return range;
+  }
+  function isNonCollapsedBookmark(value: SelectionBookmark | undefined): boolean {
+    return !!value && (value.anchor.nodeId !== value.focus.nodeId ||
+      value.anchor.offset !== value.focus.offset ||
+      value.anchor.path.length !== value.focus.path.length ||
+      value.anchor.path.some((part, index) => part !== value.focus.path[index]));
+  }
   function formatState(): TextFormatState {
     const snap = session.snapshot();
     const word = snap.metadata.word;
     const selected = drawingControls.selectedNodeIds(),
       drawing = word?.drawings?.find(item => selected.includes(item.nodeId) ||
         !!activeStoryId && "textStoryId" in item && item.textStoryId === activeStoryId);
-    if (!root || composing || disposed) return { enabled: false };
+    if (!root || composing || disposed || suspended) return { enabled: false };
     const range = selectedRange();
     const base = livePreview.withPreviewDisabled(() =>
       readTextFormat(root!, range, typingStyles, projection.ignored),
     );
+    if (!range || range.collapsed) {
+      if ((!frame?.hasFocus() || hostPointerActive) && isNonCollapsedBookmark(savedSelection))
+        return { ...(lastNonCollapsedFormat ?? base), hasSelection: true };
+      if (frame?.hasFocus() && !hostPointerActive) lastNonCollapsedFormat = undefined;
+    }
     const section = snap.metadata.sections?.find((s) => s.rootNodeId === currentSection()) ?? snap.metadata.sections?.[0];
     const secSetup = section?.pageSetup ?? snap.metadata.pageSetup;
     const focusEl = range
@@ -723,7 +795,7 @@ export function mountDocumentTextEditor(
     const rubyActive = Boolean(focusEl?.closest('[data-word-ruby="true"]'));
     const dropCapRaw = base.paragraphProperties?.["--word-drop-cap"];
     const outlineRaw = base.paragraphProperties?.["--doffi-outline-level"];
-    return {
+    const state: TextFormatState = {
       ...base,
       editingText: true,
       editingInPlace: !!root.dataset.sdkWordTextStory,
@@ -733,6 +805,7 @@ export function mountDocumentTextEditor(
           activeStoryId ? story.storyId === activeStoryId : story.kind === "main",
         )?.kind ?? "main",
       wordState: {
+        formatPainter: commandRouter.formatPainterMode(),
         trackChanges: Boolean(word?.trackChanges),
         reviewDisplay: revisionDisplay,
         ...(word?.protection ? { protectionEdit: word.protection.edit, protectionEnforced: word.protection.enforcement } : {}),
@@ -767,10 +840,12 @@ export function mountDocumentTextEditor(
           : {}),
       },
     };
+    if (range && !range.collapsed) lastNonCollapsedFormat = state;
+    return state;
   }
   let lastFormatState = "";
   function notifyFormat(): void {
-    if (disposed) return;
+    if (disposed || bindingView) return;
     const state = formatState(),
       key = JSON.stringify(state);
     if (key === lastFormatState) return;
@@ -833,72 +908,52 @@ export function mountDocumentTextEditor(
     }
     return new PreviewSource(frame!, viewModel());
   }
-  const localPatchExcludeSelector =
-    ".sdk-number-marker,.sdk-word-run-decoration,ins,del,img,svg,canvas,[data-word-drawing],[data-word-field],[data-word-field-end],[data-word-equation],[data-word-note-reference],[data-word-tab],[data-word-ruby],[data-word-content-control],[data-word-native-object],[data-word-bookmark],[data-word-move-range],[data-doffi-asset],[data-asset-path]";
-  const runDecorationHtmlPattern =
-    /--word-(?:dstrike|run-border|underline-style|text-|ea-|fit-text|opentype-|run-native-|drop-cap)/;
+  function localReconcileContext(
+    nextSnapshot: ContentDocumentSnapshot,
+    selection: SelectionBookmark | undefined,
+  ): LocalReconcileContext {
+    let paragraphStylesSynced = false;
+    return {
+      root: root!, frame: frame!, model: viewModel(),
+      previous: renderedSnapshot, next: nextSnapshot, projection, selection,
+      composeParagraph: (block, parsed) => {
+        if (!paragraphStylesSynced && !samePlainValue(renderedSnapshot.styles, nextSnapshot.styles)) {
+          frame!.head.querySelector<HTMLStyleElement>("style[data-sdk-source-styles]")!.textContent =
+            nextSnapshot.styles.map(sheet => sheet.css).join("\n").replace(/<\/style/gi, value => "<\\" + value.slice(1));
+        }
+        paragraphStylesSynced = true;
+        preview.composeParagraph!(block, parsed, viewModel());
+      },
+      ...(preview.composeTable ? { composeTable: (table: HTMLTableElement, parsed: HTMLElement) => preview.composeTable!(table, parsed as HTMLTableElement, viewModel()) } : {}),
+      beforeHeight: (block) => pendingLocalHeights.get(block) ?? block.getBoundingClientRect().height,
+      scheduleReflow,
+    };
+  }
+  function finishLocalReconcile(nextSnapshot: ContentDocumentSnapshot): void {
+    savedSelection = bookmark(root!, projection.ignored, { includePath: true });
+    sourceDirty = true;
+    // Every local reconciliation composes and captures its blocks; pending layout
+    // can finish through reflow, including undo of an earlier native DOM patch.
+    pendingParagraphPatch = false;
+    renderedSnapshot = nextSnapshot;
+    revision = nextSnapshot.manifest.revision;
+    error.hidden = true;
+    notifyFormat();
+  }
   function tryPatchSingleParagraph(
     block: HTMLElement,
     nextSnapshot: ContentDocumentSnapshot,
     restoreSelectionBookmark?: SelectionBookmark,
   ): boolean {
-    if (
-      !root ||
-      !frame ||
-      !block.isConnected ||
-      !preview.reflow ||
-      !preview.composeParagraph ||
-      activeStoryId ||
-      revisionDisplay !== "all" ||
-      showMarks ||
-      block.classList.contains("sdk-word-run-decoration") ||
-      block.closest(
-        "del,ins,[data-word-drawing],[data-word-field],[data-word-equation],[data-word-content-control],[data-word-native-object]",
-      ) ||
-      block.querySelector(localPatchExcludeSelector)
-    )
-      return false;
-    const blockId = block.dataset.nodeId;
-    const nextNode = blockId ? session.getNode(blockId) : undefined;
-    if (!nextNode || runDecorationHtmlPattern.test(nextNode.html)) return false;
-    const parsed = new DOMParser()
-      .parseFromString(nextNode.html, "text/html")
-      .body.firstElementChild as HTMLElement | null;
-    if (
-      !parsed ||
-      parsed.localName !== block.localName ||
-      parsed.querySelector(localPatchExcludeSelector)
-    )
-      return false;
-    const authoredBefore = projection.shell(block);
-    if (
-      !authoredBefore ||
-      authoredBefore.localName !== parsed.localName ||
-      authoredBefore.attributes.length !== parsed.attributes.length
-    )
-      return false;
-    for (const attr of Array.from(parsed.attributes)) {
-      if (authoredBefore.getAttribute(attr.name) !== attr.value) return false;
-    }
-    const hadGap = Boolean(block.querySelector(".sdk-page-gap"));
-    const beforeHeight = pendingLocalHeights.get(block) ?? block.getBoundingClientRect().height;
-    const imported = frame.importNode(parsed, true) as HTMLElement;
-    block.replaceChildren(...imported.childNodes);
-    preview.composeParagraph(block, parsed, viewModel());
-    projection.capture(block, parsed);
-    if (restoreSelectionBookmark) restoreBookmark(root, restoreSelectionBookmark, projection.ignored);
-    savedSelection = bookmark(root, projection.ignored, { includePath: true });
-    sourceDirty = true;
-    pendingParagraphPatch = true;
-    renderedSnapshot = nextSnapshot;
-    revision = nextSnapshot.manifest.revision;
-    error.hidden = true;
-    scheduleReflow(block, hadGap ? -1 : beforeHeight);
-    notifyFormat();
+    if (!root || !frame || !preview.reflow || !preview.composeParagraph ||
+      activeStoryId || revisionDisplay !== "all" || showMarks) return false;
+    if (!patchLocalParagraph(localReconcileContext(nextSnapshot, restoreSelectionBookmark), block)) return false;
+    finishLocalReconcile(nextSnapshot);
     return true;
   }
   function refresh(selection = savedSelection, focus = true): void {
-    if (!root || !frame || disposed) return;
+    if (!root || !frame || disposed || suspended) return;
+    shared?.acquireMutationLock("editor");
     clearLivePreview();
     clearLocalReflowState();
     const renderedModel = viewModel();
@@ -906,9 +961,10 @@ export function mountDocumentTextEditor(
     viewControls.abort();
     viewControls = new AbortController();
     try {
-      preview.update(renderedModel);
+      if (shared) shared.updateLayoutMode(renderedModel);
+      else preview.update(renderedModel);
       root = rootElement(frame);
-      projection = new SourceProjection();
+      projection = shared?.projection ?? new SourceProjection();
       activate(source);
       renderedSnapshot = renderedModel.snapshot();
       revision = renderedSnapshot.manifest.revision;
@@ -980,7 +1036,7 @@ export function mountDocumentTextEditor(
   }
   function scheduleReflow(paragraph?: HTMLElement, beforeHeight?: number): void {
     const host = document.defaultView!;
-    if (paragraph && beforeHeight !== undefined && !pendingLocalHeights.has(paragraph)) {
+    if (paragraph && beforeHeight !== undefined && (!pendingLocalHeights.has(paragraph) || beforeHeight < 0)) {
       pendingLocalHeights.set(paragraph, beforeHeight);
     }
     preview.pauseMeasurement?.(true);
@@ -1174,22 +1230,16 @@ export function mountDocumentTextEditor(
   }
   const protectedLocalSelector =
     "ins,del,img,[data-word-field],[data-word-field-end],[data-word-content-control],[data-word-native-object],[data-word-drawing],[data-word-equation],[data-word-note-reference],[data-word-bookmark],[data-word-move-range]";
-  function simpleLocalBlock(range: Range): HTMLElement | undefined {
-    if (!root || activeStoryId || revisionDisplay !== "all" || showMarks || wordMetadata().word?.trackChanges) return;
-    const startParent =
-      range.startContainer.nodeType === 1 ? (range.startContainer as Element) : range.startContainer.parentElement;
-    const endParent =
-      range.endContainer.nodeType === 1 ? (range.endContainer as Element) : range.endContainer.parentElement;
-    const startBlock = startParent?.closest<HTMLElement>(blockSelector);
-    const endBlock = endParent?.closest<HTMLElement>(blockSelector);
-    if (!startBlock || startBlock !== endBlock || startBlock === root || !startBlock.matches("p,h1,h2,h3,h4,h5,h6")) return;
-    const blockId = startBlock.dataset.nodeId;
-    if (!blockId || !session.getNode(blockId)) return;
-    if (startBlock.closest("del,ins,[data-word-drawing],[data-word-field],[data-word-equation],[data-word-content-control],[data-word-native-object]"))
-      return;
-    if (startBlock.querySelector(protectedLocalSelector)) return;
+  function isSimpleLocalParagraph(block: HTMLElement): boolean {
+    if (activeStoryId || revisionDisplay !== "all" || showMarks || wordMetadata().word?.trackChanges ||
+      block === root || !block.matches("p,h1,h2,h3,h4,h5,h6")) return false;
+    const blockId = block.dataset.nodeId;
+    if (!blockId || !session.getNode(blockId)) return false;
+    if (block.closest("del,ins,[data-word-drawing],[data-word-field],[data-word-equation],[data-word-content-control],[data-word-native-object]"))
+      return false;
+    if (block.querySelector(protectedLocalSelector)) return false;
     const ids = new Set<string>([blockId]);
-    for (const desc of startBlock.querySelectorAll<HTMLElement>("[data-node-id]")) {
+    for (const desc of block.querySelectorAll<HTMLElement>("[data-node-id]")) {
       if (desc.dataset.nodeId) ids.add(desc.dataset.nodeId);
     }
     const snapshot = session.snapshot();
@@ -1197,17 +1247,29 @@ export function mountDocumentTextEditor(
       const anchor = annotation.anchor;
       if (
         ("nodeId" in anchor && ids.has(anchor.nodeId)) ||
+        ("nodeIds" in anchor && anchor.nodeIds.some((id) => ids.has(id))) ||
         (anchor.kind === "text-set" && anchor.ranges.some((item) => ids.has(item.nodeId)))
       )
-        return;
+        return false;
     }
     const word = snapshot.metadata.word;
     if (word) {
-      if (word.fields.some((f) => ids.has(f.nodeId) || (f.endNodeId !== undefined && ids.has(f.endNodeId)) || (f.resultNodeIds?.some((id) => ids.has(id)) ?? false))) return;
-      if (word.revisions.some((r) => ids.has(r.nodeId))) return;
-      if (word.bookmarks.some((b) => ids.has(b.startNodeId) || ids.has(b.endNodeId))) return;
-      if (word.controls?.some((c) => ids.has(c.nodeId))) return;
+      if (word.fields.some((f) => ids.has(f.nodeId) || (f.endNodeId !== undefined && ids.has(f.endNodeId)) || (f.resultNodeIds?.some((id) => ids.has(id)) ?? false))) return false;
+      if (word.revisions.some((r) => ids.has(r.nodeId))) return false;
+      if (word.bookmarks.some((b) => ids.has(b.startNodeId) || ids.has(b.endNodeId))) return false;
+      if (word.controls?.some((c) => ids.has(c.nodeId))) return false;
     }
+    return true;
+  }
+  function simpleLocalBlock(range: Range): HTMLElement | undefined {
+    if (!root) return;
+    const startParent =
+      range.startContainer.nodeType === 1 ? (range.startContainer as Element) : range.startContainer.parentElement;
+    const endParent =
+      range.endContainer.nodeType === 1 ? (range.endContainer as Element) : range.endContainer.parentElement;
+    const startBlock = startParent?.closest<HTMLElement>(blockSelector);
+    const endBlock = endParent?.closest<HTMLElement>(blockSelector);
+    if (!startBlock || startBlock !== endBlock || !isSimpleLocalParagraph(startBlock)) return;
     return startBlock;
   }
   function filterNormalizedProofs(serialized: HTMLElement, edits: readonly ReconciledTextEdit[]): ReconciledTextEdit[] {
@@ -1418,6 +1480,85 @@ export function mountDocumentTextEditor(
       if (candidate) {
         try { session.discard(candidate); } catch { /* The candidate may have been consumed. */ }
       }
+      refresh();
+      report(reason);
+      return true;
+    } finally {
+      committing = false;
+    }
+  }
+  function commitLocalParagraphMerge(range: Range): boolean {
+    if (!root || !frame || composing || disposed || proofs.length) return false;
+    const startParent = range.startContainer.nodeType === 1 ? range.startContainer as Element : range.startContainer.parentElement;
+    const endParent = range.endContainer.nodeType === 1 ? range.endContainer as Element : range.endContainer.parentElement;
+    const first = startParent?.closest<HTMLElement>(blockSelector), last = endParent?.closest<HTMLElement>(blockSelector);
+    if (!first || !last || first === last || first.parentElement !== last.parentElement) return false;
+    let following = first.nextElementSibling;
+    while (following && projection.ignored(following)) following = following.nextElementSibling;
+    if (following !== last || !isSimpleLocalParagraph(first) || !isSimpleLocalParagraph(last) ||
+      first.dataset.wordNumbering || last.dataset.wordNumbering ||
+      first.querySelector(".sdk-number-marker") || last.querySelector(".sdk-number-marker")) return false;
+    const snapshot = session.snapshot(), firstId = first.dataset.nodeId!, lastId = last.dataset.nodeId!;
+    if (revision !== snapshot.manifest.revision) return false;
+    const firstNode = session.getNode(firstId), lastNode = session.getNode(lastId);
+    if (!firstNode?.parentNodeId || firstNode.parentNodeId !== lastNode?.parentNodeId) return false;
+    const caretOffset = offsetAt(first, range.startContainer, range.startOffset, projection.ignored);
+    const beforeFirstHtml = projection.serialize(first).innerHTML;
+    const firstTailRange = frame.createRange();
+    firstTailRange.setStart(range.startContainer, range.startOffset);
+    firstTailRange.setEnd(first, first.childNodes.length);
+    const step = inputStep(first, firstTailRange, projection.ignored);
+    const lastDescendantIds = new Set<string>([lastId,
+      ...[...last.querySelectorAll<HTMLElement>("[data-node-id]")].map(el => el.dataset.nodeId!)]);
+    let candidate: ReturnType<typeof session.prepare> | undefined;
+    let consumed = false;
+    try {
+      deleteRange(range);
+      const serializedFirst = projection.serialize(first);
+      for (const el of serializedFirst.querySelectorAll<HTMLElement>("[data-node-id]")) {
+        if (!lastDescendantIds.has(el.dataset.nodeId!)) continue;
+        // Empty runs moved from an Enter placeholder have no surviving text or atomic content.
+        const hasContent = el.textContent !== "" || Boolean(el.querySelector("br,img,[data-word-tab]"));
+        if (el.matches("span") && !hasContent && serializedFirst.childNodes.length > 1) el.remove();
+        else el.removeAttribute("data-node-id");
+      }
+      const operations: DocumentOperation[] = [{ op: "removeNode", nodeId: lastId }];
+      if (serializedFirst.innerHTML !== beforeFirstHtml) {
+        const rawEdits = inputProofs(first, step, projection.ignored).filter(edit =>
+          Boolean(session.getNode(edit.nodeId)) && !lastDescendantIds.has(edit.nodeId));
+        const textEdits = filterNormalizedProofs(serializedFirst, rawEdits);
+        operations.push({ op: "reconcileFragment", nodeId: firstId, html: serializedFirst.innerHTML, textEdits });
+      }
+      candidate = session.prepare({
+        protocolVersion: 1, documentId: snapshot.manifest.documentId, baseRevision: revision, operations,
+      });
+      const nextFirstNode = candidate.model.getNode(firstId);
+      const parsedFirst = nextFirstNode
+        ? new DOMParser().parseFromString(nextFirstNode.html, "text/html").body.firstElementChild as HTMLElement | null
+        : null;
+      committing = true;
+      const result = session.commit(candidate);
+      consumed = true;
+      revision = result.revision;
+      error.hidden = true;
+      compositionRevision = undefined;
+      if (preview.reflow && parsedFirst) {
+        const imported = frame.importNode(parsedFirst, true);
+        first.replaceChildren(...imported.childNodes);
+        preview.composeParagraph?.(first, parsedFirst, viewModel());
+        projection.capture(first, parsedFirst);
+        select(...caretAt(first, caretOffset, projection.ignored));
+        savedSelection = bookmark(root, projection.ignored, { includePath: true });
+        renderedSnapshot = session.snapshot();
+        sourceDirty = true;
+        pendingParagraphPatch = true;
+        scheduleReflow(first, -1);
+      } else {
+        refresh({ anchor: { nodeId: firstId, path: [], offset: caretOffset }, focus: { nodeId: firstId, path: [], offset: caretOffset } });
+      }
+      return true;
+    } catch (reason) {
+      if (candidate && !consumed) session.discard(candidate);
       refresh();
       report(reason);
       return true;
@@ -1791,8 +1932,7 @@ export function mountDocumentTextEditor(
         return;
       }
     }
-    root.focus();
-    if (!selectedRange()) restoreBookmark(root, savedSelection, projection.ignored);
+    focusAndRestoreSelection();
     const range = selectedRange();
     if (!range) return;
     if (range.collapsed) {
@@ -1812,7 +1952,9 @@ export function mountDocumentTextEditor(
         /^(?:font-family|--word-font-|--word-dstrike|--word-run-border|--word-underline-style|--word-text-|--word-ea-|--word-fit-text|--word-opentype-|--word-run-native-)/;
       const localBlock =
         ranges.length === 1 &&
-        ![...properties.keys()].some((key) => decorationTriggerProp.test(key))
+        ![...properties].some(([key, value]) => decorationTriggerProp.test(key) &&
+          !(key === "--word-dstrike" && value === "0" &&
+            livePreview.withPreviewDisabled(() => readTextFormat(root!, range, typingStyles, projection.ignored)).doubleStrikethrough === false))
           ? simpleLocalBlock(range)
           : undefined;
       const candidate = session.prepare({
@@ -1896,11 +2038,12 @@ export function mountDocumentTextEditor(
     if (!root || composing) return;
     clearLivePreviewIfActive();
     ensureBodyEditable();
-    root.focus();
-    if (!selectedRange()) restoreBookmark(root, savedSelection, projection.ignored);
+    focusAndRestoreSelection();
     const range = selectedRange();
     if (!range) return;
-    const nodes = [...root.querySelectorAll<HTMLElement>(blockSelector)].filter(
+    const element = range.startContainer.nodeType === 1 ? range.startContainer as Element : range.startContainer.parentElement;
+    const block = range.collapsed ? element?.closest<HTMLElement>(blockSelector) : undefined;
+    const nodes = range.collapsed ? (block?.dataset.nodeId ? [block] : []) : [...root.querySelectorAll<HTMLElement>(blockSelector)].filter(
       (node) => node.dataset.nodeId && rangeTouchesBlock(range, node),
     );
     if (!nodes.length) return;
@@ -1926,6 +2069,7 @@ export function mountDocumentTextEditor(
     document,
     shadow,
     stage,
+    before: panelAnchor,
     session,
     getPreviewElement: () => preview.element,
     getRoot: () => root,
@@ -1966,12 +2110,16 @@ export function mountDocumentTextEditor(
     }
     return true;
   }
+  function focusAndRestoreSelection(focus = true): void {
+    if (!root || !focus) return;
+    const beforeFocus = selectedRange();
+    const needRestore = isNonCollapsedBookmark(savedSelection) && (!beforeFocus || beforeFocus.collapsed);
+    root.focus({ preventScroll: true });
+    if (needRestore || !selectedRange()) restoreBookmark(root, savedSelection, projection.ignored);
+  }
   function selectedParagraphs(focus = true): HTMLElement[] {
     if (!root) return [];
-    if (focus) {
-      root.focus();
-      if (!selectedRange()) restoreBookmark(root, savedSelection, projection.ignored);
-    }
+    focusAndRestoreSelection(focus);
     const range = selectedRange();
     if (!range) return [];
     if (range.collapsed) {
@@ -1990,6 +2138,7 @@ export function mountDocumentTextEditor(
     document,
     shadow,
     stage,
+    before: panelAnchor,
     session,
     multiSelection,
     typingStyles,
@@ -2107,6 +2256,10 @@ export function mountDocumentTextEditor(
     if (!root || composing) return;
     clearLivePreviewIfActive();
     if (event.key === "Escape") {
+      if (commandRouter.cancelFormatPainter()) {
+        event.preventDefault();
+        return;
+      }
       if (multiSelection.size > 0) {
         event.preventDefault();
         multiSelection.clear();
@@ -2370,7 +2523,7 @@ export function mountDocumentTextEditor(
         }
         const next = cells[cells.indexOf(cell) + (event.shiftKey ? -1 : 1)];
         if (next) select(...caretAt(next, 0, projection.ignored));
-      } else if (parent?.closest("[data-word-numbering]")) {
+      } else if (parent?.closest("[data-word-numbering]") || commandRouter.isListSelection()) {
         event.preventDefault();
         try {
           ensureBodyEditable();
@@ -2492,6 +2645,7 @@ export function mountDocumentTextEditor(
         select(range!.startContainer, range!.startOffset);
       };
       if (commitLocalBlockMutation(range, deleteAction)) return;
+      if (commitLocalParagraphMerge(range)) return;
       mutate(range, deleteAction);
     } else if (event.inputType === "insertParagraph") {
       if (commitLocalParagraphBreak(range)) return;
@@ -2511,16 +2665,22 @@ export function mountDocumentTextEditor(
       clearMarks = showWordWhitespace(
         root,
         projection,
-        options.limits?.maxNodes ?? DEFAULT_RENDER_LIMITS.maxNodes,
+        options.limits?.maxNodes ?? 300_000,
       );
   }
-  function activate(source: HTMLElement): void {
+  function activate(source?: HTMLElement, rebind = false): void {
+    bindingView = true;
+    restoreReadonlyView();
+    try { activateView(source, rebind); activatedRoot = root; }
+    finally { bindingView = false; }
+  }
+  function activateView(source?: HTMLElement, rebind = false): void {
     if (!root || !frame) return;
     const inPlace = !!root.dataset.sdkWordTextStory;
-    if (inPlace)
+    if (inPlace && !rebind)
       for (const node of [root, ...root.querySelectorAll<HTMLElement>("[data-sdk-word-text-node]")]) {
         const id = node.dataset.sdkWordTextNode;
-        if (id) projection.setViewAttribute(node, "data-node-id", id);
+        if (id) editingAttribute(node, "data-node-id", id);
       }
     const reviewStyle = frame.createElement("style");
     if (revisionDisplay === "simple") frame.documentElement.dataset.wordReviewView = "simple";
@@ -2530,6 +2690,7 @@ export function mountDocumentTextEditor(
       else delete paper.dataset.sdkGridlines;
     }
     reviewStyle.textContent =
+      '[data-doffi-format-painter="true"],[data-doffi-format-painter="true"] *{cursor:copy!important}' +
       '[data-sdk-word-revision="insert"]{background:#dff7e5;text-decoration:underline}[data-sdk-word-revision="delete"]{background:#ffe3e3;text-decoration:line-through}[data-sdk-word-revision="format"]{outline:1px dotted #827600}[data-sdk-word-text-review="insert"]{background:#dff7e5!important}[data-sdk-word-text-review="delete"]{background:#ffe3e3!important}' +
       (revisionDisplay === "final" || revisionDisplay === "simple"
         ? '[data-sdk-word-deleted]{display:none!important}[data-sdk-word-revision="insert"]{background:transparent;text-decoration:none}[data-sdk-word-text-review="insert"]{color:var(--sdk-word-authored-color)!important;background:var(--sdk-word-authored-background)!important;text-decoration-line:var(--sdk-word-authored-decoration)!important}'
@@ -2539,36 +2700,30 @@ export function mountDocumentTextEditor(
     frame.head.append(reviewStyle);
     viewControls.signal.addEventListener("abort", () => reviewStyle.remove(), { once: true });
     const revisions = session.snapshot().metadata.word?.revisions ?? [];
-    if (revisions.length > 0) {
-      const nodeById = new Map<string, HTMLElement>();
-      for (const el of root.querySelectorAll<HTMLElement>("[data-node-id]")) {
-        const id = el.dataset.nodeId;
-        if (id && !nodeById.has(id)) nodeById.set(id, el);
-      }
-      for (const item of revisions) {
-        const node = nodeById.get(item.nodeId);
-        if (!node) continue;
-        const isInsert = INSERT_REVISION_KINDS.has(item.kind);
-        const isDelete = DELETE_REVISION_KINDS.has(item.kind);
-        projection.setViewAttribute(
-          node,
-          "data-sdk-word-revision",
-          isInsert ? "insert" : isDelete ? "delete" : item.kind,
-        );
-        if (isInsert) projection.setViewAttribute(node, "data-sdk-word-inserted", "true");
-        if (isDelete) {
-          projection.setViewAttribute(node, "data-sdk-word-deleted", "true");
-          projection.setViewAttribute(node, "contenteditable", "false");
-        }
+    const indexedSource = preview.source();
+    for (const item of revisions) {
+      const primary = indexedSource?.elements.get(item.nodeId)?.element;
+      const node = primary && root.contains(primary) ? primary :
+        indexedSource?.instanceElements(item.nodeId).find(node => root!.contains(node));
+      if (!node) continue;
+      const isInsert = INSERT_REVISION_KINDS.has(item.kind);
+      const isDelete = DELETE_REVISION_KINDS.has(item.kind);
+      editingAttribute(node, "data-sdk-word-revision", isInsert ? "insert" : isDelete ? "delete" : item.kind);
+      if (isInsert) editingAttribute(node, "data-sdk-word-inserted", "true");
+      if (isDelete) {
+        editingAttribute(node, "data-sdk-word-deleted", "true");
+        editingAttribute(node, "contenteditable", "false");
       }
     }
-    projectWordColumnReview(
-      root,
-      session.snapshot().metadata.word,
-      revisionDisplay === "simple" ? "final" : revisionDisplay,
-      projection,
-      options.limits?.maxNodes ?? DEFAULT_RENDER_LIMITS.maxNodes,
-    );
+    if (!rebind) {
+      projectWordColumnReview(
+        root,
+        session.snapshot().metadata.word,
+        revisionDisplay === "simple" ? "final" : revisionDisplay,
+        projection,
+        options.limits?.maxNodes ?? 300_000,
+      );
+    }
     drawingControls.bind(root, projection, viewControls.signal);
     bindWordTableResize(root, session, report, viewControls.signal);
     chartControls.bind(root, viewControls.signal);
@@ -2583,33 +2738,38 @@ export function mountDocumentTextEditor(
         notifyFormat();
       },
     });
-    root.contentEditable = "true";
-    root.setAttribute("data-office-editor", "");
-    root.setAttribute("role", "textbox");
-    root.setAttribute("aria-label", "文档正文");
-    root.setAttribute("aria-multiline", "true");
-    root.spellcheck = false;
-    for (const marker of root.querySelectorAll<HTMLElement>(".sdk-number-marker,[data-word-tab]"))
-      marker.contentEditable = "false";
-    // Noneditable marker text corrupts Chromium's native composition offsets:
-    // later preedit updates can target the number instead of the new paragraph.
-    // Keep the same visible label without adding text to the input DOM.
-    for (const marker of root.querySelectorAll<HTMLElement>(".sdk-number-marker")) {
-      if (!projection.ignored(marker)) continue;
+    editingAttribute(root, "contenteditable", "true");
+    editingAttribute(root, "data-office-editor", "");
+    editingAttribute(root, "role", "textbox");
+    editingAttribute(root, "aria-label", "文档正文");
+    editingAttribute(root, "aria-multiline", "true");
+    editingAttribute(root, "spellcheck", "false");
+    editingUserSelect = { node: root, value: root.style.getPropertyValue("user-select"),
+      priority: root.style.getPropertyPriority("user-select"), hadStyle: root.hasAttribute("style") };
+    projection.setViewStyles(root, { "user-select": "text" });
+    for (const marker of root.querySelectorAll<HTMLElement>(".sdk-number-marker,[data-word-tab]")) {
+      editingAttribute(marker, "contenteditable", "false");
+      // IME offsets must exclude the painted numbering label. Keep its original
+      // view children so leaving editing restores the same read-only DOM.
+      if (!marker.classList.contains("sdk-number-marker") || !projection.ignored(marker)) continue;
+      numberingContents.set(marker, [...marker.childNodes]);
       const picBullet = marker.querySelector<HTMLImageElement>("img.sdk-picture-bullet");
-      if (picBullet) {
-        marker.replaceChildren(picBullet);
-        continue;
+      if (picBullet) marker.replaceChildren(picBullet);
+      else {
+        editingAttribute(marker, "data-sdk-number-text", marker.textContent ?? "");
+        marker.replaceChildren();
       }
-      marker.setAttribute("data-sdk-number-text", marker.textContent ?? "");
-      marker.replaceChildren();
     }
-    if (inPlace) projection.captureInstance(root, source);
-    else projection.capture(root, source);
+    if (!rebind) {
+      if (source) {
+        if (inPlace) projection.captureInstance(root, source);
+        else if (!shared) projection.capture(root, source);
+      }
+    }
     if (inPlace) frame.addEventListener("pointerdown", event => {
       if (!composing && root && !root.contains(event.target as Node)) editStory();
     }, { signal: viewControls.signal, capture: true });
-    updateMarks();
+    if (!rebind) updateMarks();
     bindWordLineSelection(frame, root, {
       signal: viewControls.signal,
       enabled: () => !disposed && !composing,
@@ -2629,7 +2789,7 @@ export function mountDocumentTextEditor(
       frame.head.append(viewStyle);
       viewStyle.textContent += '[data-sdk-word-text-story][data-office-editor]{min-height:0}';
     }
-    if (!root.querySelector(blockSelector)) {
+    if (!rebind && !root.querySelector(blockSelector)) {
       const first = wordMetadata().sections[0]!.rootNodeId;
       const target =
         first === root.dataset.nodeId
@@ -2809,6 +2969,7 @@ export function mountDocumentTextEditor(
       { signal: viewControls.signal },
     );
     root.addEventListener("keydown", keydown, { signal: viewControls.signal });
+    commandRouter.bindFormatPainter(root, viewControls.signal);
     drawTable.bind(frame, root, viewControls.signal);
     root.addEventListener(
       "pointerdown",
@@ -2977,102 +3138,42 @@ export function mountDocumentTextEditor(
     )
       return false;
     const nextSnapshot = session.snapshot();
-    if (
-      nextSnapshot.styles !== renderedSnapshot.styles ||
-      nextSnapshot.metadata !== renderedSnapshot.metadata ||
-      nextSnapshot.annotations.length !== renderedSnapshot.annotations.length
-    )
-      return false;
-    let targetBlock: HTMLElement | undefined;
-    let rootAncestors: Set<string> | undefined;
-    const ancestorEls: HTMLElement[] = [];
-    const blockMatch = "p,h1,h2,h3,h4,h5,h6";
-    for (const id of affectedNodeIds) {
-      const existingEl: HTMLElement | null =
-        id === root.dataset.nodeId
-          ? root
-          : root.querySelector<HTMLElement>('[data-node-id="' + CSS.escape(id) + '"]');
-      if (existingEl) {
-        const matchedBlock: HTMLElement | null = existingEl.closest<HTMLElement>(blockMatch);
-        if (matchedBlock && root.contains(matchedBlock) && matchedBlock !== root) {
-          if (!matchedBlock.dataset.nodeId) return false;
-          if (!targetBlock) targetBlock = matchedBlock;
-          else if (targetBlock !== matchedBlock) return false;
-        } else {
-          ancestorEls.push(existingEl);
-        }
-        continue;
-      }
-      if (!rootAncestors) {
-        rootAncestors = new Set<string>();
-        for (
-          let cur: string | null | undefined = root.dataset.nodeId
-            ? session.getNode(root.dataset.nodeId)?.parentNodeId
-            : null;
-          cur;
-          cur = session.getNode(cur)?.parentNodeId ?? null
-        )
-          rootAncestors.add(cur);
-      }
-      if (rootAncestors.has(id)) continue;
-      let found: HTMLElement | undefined;
-      for (
-        let cur: string | null | undefined = session.getNode(id)?.parentNodeId;
-        cur;
-        cur = session.getNode(cur)?.parentNodeId ?? null
-      ) {
-        const ancestor: HTMLElement | null =
-          cur === root.dataset.nodeId
-            ? root
-            : root.querySelector<HTMLElement>('[data-node-id="' + CSS.escape(cur) + '"]');
-        if (ancestor) {
-          const matchedBlock: HTMLElement | null = ancestor.closest<HTMLElement>(blockMatch);
-          if (matchedBlock && root.contains(matchedBlock) && matchedBlock !== root) found = matchedBlock;
-          break;
-        }
-      }
-      if (!found || !found.dataset.nodeId) return false;
-      if (!targetBlock) targetBlock = found;
-      else if (targetBlock !== found) return false;
-    }
-    if (!targetBlock || !targetBlock.dataset.nodeId || !session.getNode(targetBlock.dataset.nodeId))
-      return false;
-    for (const el of ancestorEls) {
-      if (el === targetBlock || !el.contains(targetBlock)) return false;
-      const elId = el.dataset.nodeId;
-      const nextAncestor = elId ? session.getNode(elId) : undefined;
-      const shell = projection.shell(el);
-      if (!nextAncestor || !shell) return false;
-      const nextAttrs = nextAncestor.attributes;
-      const nextKeys = Object.keys(nextAttrs);
-      if (shell.attributes.length !== nextKeys.length) return false;
-      for (const key of nextKeys) {
-        if (shell.getAttribute(key) !== nextAttrs[key]) return false;
-      }
-    }
-    if (nextSnapshot.annotations.length > 0) {
-      const ids = new Set<string>(affectedNodeIds);
-      if (targetBlock.dataset.nodeId) ids.add(targetBlock.dataset.nodeId);
-      for (const desc of targetBlock.querySelectorAll<HTMLElement>("[data-node-id]")) {
-        if (desc.dataset.nodeId) ids.add(desc.dataset.nodeId);
-      }
-      const touchesTarget = (annotation: (typeof nextSnapshot.annotations)[number]): boolean => {
-        const anchor = annotation.anchor;
-        return (
-          ("nodeId" in anchor && ids.has(anchor.nodeId)) ||
-          (anchor.kind === "text-set" && anchor.ranges.some((item) => ids.has(item.nodeId)))
-        );
-      };
-      if (renderedSnapshot.annotations.some(touchesTarget) || nextSnapshot.annotations.some(touchesTarget))
-        return false;
-    }
-    const sel = bookmark(root, projection.ignored, { includePath: true }) ?? savedSelection;
-    return tryPatchSingleParagraph(targetBlock, nextSnapshot, sel);
+    const selection = bookmark(root, projection.ignored, { includePath: true }) ?? savedSelection;
+    if (!reconcileLocalSubscription(localReconcileContext(nextSnapshot, selection), affectedNodeIds)) return false;
+    finishLocalReconcile(nextSnapshot);
+    return true;
   }
   const unsubscribe = session.subscribe((event) => {
-    if (event.type !== "error" && !committing && !disposed && !composing) {
+    if (event.type !== "error" && !committing && !disposed && !composing && !suspended) {
+      // Core delivers mapped annotation changes after the document event for the
+      // same snapshot, which the local patch (or refresh) has already consumed.
+      if (event.type === "annotationChanged" && renderedSnapshot === session.snapshot()) return;
       if (root) {
         savedSelection = bookmark(root, projection.ignored, { includePath: true }) ?? savedSelection;
+      }
+      const nextSnapshot = session.snapshot();
+      if (root && frame && renderedSnapshot && !activeStoryId && revisionDisplay === "all" && !showMarks &&
+        samePlainValue(renderedSnapshot.styles, nextSnapshot.styles)) {
+        const previousMetadata = renderedSnapshot.metadata, nextMetadata = nextSnapshot.metadata;
+        if (renderedSnapshot.html === nextSnapshot.html ||
+          (event.type === "documentChanged" &&
+            samePlainValue(previousMetadata.sections, nextMetadata.sections) &&
+            samePlainValue(previousMetadata.pageSetup, nextMetadata.pageSetup) &&
+            (["tables", "fields", "numbering", "styles", "revisions", "drawings", "trackChanges"] as const)
+              .every(key => samePlainValue(previousMetadata.word?.[key], nextMetadata.word?.[key])) &&
+            !event.affectedNodeIds.some(id => {
+              const element = root!.dataset.nodeId === id ? root! :
+                root!.querySelector<HTMLElement>('[data-node-id="' + CSS.escape(id) + '"]');
+              const section = element?.closest<HTMLElement>("section");
+              return section && previousMetadata.sections!.some(item => item.rootNodeId === section.dataset.nodeId);
+            }))) {
+          preview.syncTextModel?.(viewModel());
+          renderedSnapshot = nextSnapshot;
+          revision = nextSnapshot.manifest.revision;
+          error.hidden = true;
+          notifyFormat();
+          return;
+        }
       }
       if (event.type === "documentChanged" && tryLocalSubscriptionUpdate(event.affectedNodeIds))
         return;
@@ -3081,9 +3182,9 @@ export function mountDocumentTextEditor(
   });
   let fontRefreshPending = false;
   function refreshFonts(): void {
-    if (disposed || !root || !frame) return;
+    if (disposed || (shared && suspended)) return;
     fontRefreshPending = true;
-    if (composing) return;
+    if (!root || !frame || composing || suspended) return;
     fontRefreshPending = false;
     const styles = new Map(typingStyles), anchor = typingAnchor;
     refresh(bookmark(root, projection.ignored, { includePath: true }) ?? savedSelection, document.activeElement === preview.element);
@@ -3091,13 +3192,26 @@ export function mountDocumentTextEditor(
     typingAnchor = anchor;
     notifyFormat();
   }
-  const preview = mountPreview(plane, viewModel(), { ...options, title: "正文编辑", onFontsReady: refreshFonts });
-  let zoom = 1;
+  const preview = shared?.preview ?? mountPreview(plane, viewModel(), { ...options, title: "正文编辑", onFontsReady: refreshFonts });
+  const unsubscribeFonts = shared?.onFontsReady(refreshFonts);
+  document.addEventListener("pointerdown", function hostPointerDown(event) {
+    hostPointerActive = !event.composedPath().includes(preview.element);
+  }, { capture: true, signal: controls.signal });
+  function clearHostPointer(): void {
+    hostPointerActive = false;
+  }
+  function releaseHostPointer(): void {
+    document.defaultView!.setTimeout(clearHostPointer, 0);
+  }
+  document.addEventListener("pointerup", releaseHostPointer, { capture: true, signal: controls.signal });
+  document.addEventListener("blur", releaseHostPointer, { capture: true, signal: controls.signal });
+  let zoom = shared?.zoom ?? 1;
   let resizeRaf: number | undefined;
   function resizePlane(
-    anchor: ZoomAnchor | undefined = captureZoomAnchor(stage, plane, zoom),
+    anchor: ZoomAnchor | undefined = shared ? undefined : captureZoomAnchor(stage, plane, zoom),
   ): void {
     if (disposed || !stage.clientWidth) return;
+    if (shared) { shared.setZoom(zoom); return; }
     const word = wordMetadata(),
       minimum =
         (Math.max(
@@ -3134,7 +3248,7 @@ export function mountDocumentTextEditor(
   function setZoom(value: number): void {
     if (disposed || !Number.isFinite(value) || value < 0.25 || value > 4)
       throw new DocumentError("InvalidOperation", "缩放范围为 25% 至 400%。");
-    const anchor = captureZoomAnchor(stage, plane, zoom);
+    const anchor = shared ? undefined : captureZoomAnchor(stage, plane, zoom);
     zoom = value;
     resizePlane(anchor);
   }
@@ -3146,30 +3260,35 @@ export function mountDocumentTextEditor(
     return target;
   }
   const geometryObserver = new ResizeObserver(() => scheduleResizePlane());
-  geometryObserver.observe(stage);
-  geometryObserver.observe(preview.element);
+  if (!shared) {
+    geometryObserver.observe(stage);
+    geometryObserver.observe(preview.element);
+  }
   const ready = preview.ready
-    .then(() => {
+    .then(function initializeEditingView() {
       if (disposed) return;
       frame = preview.element.contentDocument!;
+      frame.addEventListener("pointerdown", clearHostPointer, { capture: true, signal: controls.signal });
+      frame.addEventListener("keydown", clearHostPointer, { capture: true, signal: controls.signal });
       frame.addEventListener("compositionend", () => {
         queueMicrotask(() => queueMicrotask(() => { if (fontRefreshPending) refreshFonts(); }));
       }, { signal: controls.signal });
       root = rootElement(frame);
-      const source = rootElement(new DOMParser().parseFromString(initial.html, "text/html"));
-      activate(source);
+      projection = shared?.projection ?? projection;
+      if (!suspended) {
+        const source = shared ? undefined : rootElement(new DOMParser().parseFromString(initial.html, "text/html"));
+        activate(source);
+      }
       renderedSnapshot = initial;
       if (revision !== session.snapshot().manifest.revision) refresh();
-      if (options.appearance === "workspace" && !bookmark(root, projection.ignored)) {
-        select(...caretAt(root, 0, projection.ignored));
-        savedSelection = bookmark(root, projection.ignored);
-      }
       resizePlane();
-      notifyFormat();
+      if (suspended) notifyFormat();
+      else scheduleModeFormat();
       frame.addEventListener(
         "selectionchange",
-        () => {
+        function selectionChanged() {
           if (
+            suspended ||
             composing ||
             committing ||
             livePreview.hasWraps() ||
@@ -3178,6 +3297,8 @@ export function mountDocumentTextEditor(
             return;
           if (root) {
             const next = bookmark(root, projection.ignored);
+            if ((!frame!.hasFocus() || hostPointerActive) && isNonCollapsedBookmark(savedSelection) && !isNonCollapsedBookmark(next))
+              return;
             if (typingAnchor && next && JSON.stringify(next) !== typingAnchor) {
               typingStyles.clear();
               typingAnchor = undefined;
@@ -3193,9 +3314,94 @@ export function mountDocumentTextEditor(
       report(reason);
       throw reason;
     });
+  let suspensionSequence = 0, modeFormatFrame: number | undefined;
+  function ensureWorkspaceCaret(): void {
+    if (!root || !frame || options.appearance !== "workspace") return;
+    const selected = frame.getSelection(), anchor = selected?.anchorNode;
+    const element = anchor?.nodeType === 1 ? anchor as Element : anchor?.parentElement;
+    if (!anchor || !root.contains(anchor) ||
+      (selected!.isCollapsed && !element?.closest(blockSelector))) {
+      select(...caretAt(root, 0, projection.ignored));
+      savedSelection = bookmark(root, projection.ignored);
+    }
+  }
+  function scheduleModeFormat(): void {
+    const sequence = suspensionSequence;
+    if (modeFormatFrame !== undefined) document.defaultView!.cancelAnimationFrame(modeFormatFrame);
+    modeFormatFrame = document.defaultView!.requestAnimationFrame(() => {
+      modeFormatFrame = undefined;
+      if (disposed || suspended || sequence !== suspensionSequence || !root) return;
+      // Installing a native caret can synchronously lay out the whole canvas.
+      // Keep it in the frame update; explicit focus initializes it immediately.
+      ensureWorkspaceCaret();
+      const selected = frame?.getSelection(), anchor = selected?.anchorNode;
+      const element = anchor?.nodeType === 1 ? anchor as Element : anchor?.parentElement;
+      if (!selected?.isCollapsed || element?.closest(blockSelector))
+        savedSelection = bookmark(root, projection.ignored) ?? savedSelection;
+      notifyFormat();
+    });
+  }
+  async function setSuspended(value: boolean): Promise<void> {
+    const sequence = ++suspensionSequence;
+    if (!value) suspended = false;
+    await ready;
+    if (disposed || sequence !== suspensionSequence || !root || !frame) return;
+    if (value) {
+      // A native composition normally ends when the mode button takes focus.
+      // Programmatic switches also wait for its final queued reconciliation.
+      if (composing) {
+        root.dispatchEvent(new Event("compositionend", { bubbles: true }));
+        await Promise.resolve();
+        if (disposed || sequence !== suspensionSequence) return;
+      }
+      if (proofs.length || pending) flush();
+      flushLayout();
+      clearLivePreview();
+      if (activeStoryId || revisionDisplay !== "all" || showMarks) {
+        activeStoryId = undefined;
+        revisionDisplay = "all";
+        showMarks = false;
+        refresh(savedSelection, false);
+      }
+      suspended = true;
+      viewControls.abort();
+      restoreReadonlyView();
+      findPanel.dispose();
+      contextMenu.dispose();
+      root.contentEditable = "false";
+      preview.pauseMeasurement?.(false);
+    } else {
+      const changed = fontRefreshPending || renderedSnapshot !== session.snapshot() || root !== rootElement(frame) ||
+        (shared && projection !== shared.projection);
+      if (activatedRoot === root && !viewControls.signal.aborted && !changed) return;
+      if (shared) zoom = shared.zoom;
+      if (changed && (fontRefreshPending || preview.layout().revision !== session.snapshot().manifest.revision)) {
+        if (shared) shared.updateLayoutMode(viewModel());
+        else preview.update(viewModel());
+      }
+      root = rootElement(frame);
+      projection = shared?.projection ?? (changed ? new SourceProjection() : projection);
+      // The live selection already belongs to this unchanged DOM. Do not walk
+      // the full source to turn a browser's root-level caret into a bookmark.
+      const transferredSelection = changed ? savedSelection : undefined;
+      if (!changed) savedSelection = undefined;
+      viewControls.abort();
+      viewControls = new AbortController();
+      // A read-only transaction has already updated this same renderer.
+      // Reuse its projection instead of reparsing the source on mode entry.
+      activate(!shared && changed ? rootElement(sourceDocument()) : undefined, !changed);
+      fontRefreshPending = false;
+      renderedSnapshot = session.snapshot();
+      revision = renderedSnapshot.manifest.revision;
+      sourceDirty = false;
+      if (transferredSelection) restoreBookmark(root, transferredSelection, projection.ignored);
+      scheduleModeFormat();
+    }
+  }
   return {
     element,
     ready,
+    setSuspended,
     async settled() {
       await ready;
       flushLayout(true);
@@ -3227,16 +3433,37 @@ export function mountDocumentTextEditor(
       return preview.printDocument();
     },
     editStory,
+    focusAnnotation(annotationId) {
+      if (!root || !frame || disposed || composing || suspended) return false;
+      const annotation = session.getAnnotations().find(item => item.annotationId === annotationId);
+      if (!annotation || annotation.status === "needs_reanchor") return false;
+      const anchor = annotation.anchor;
+      const target = anchor.kind === "text-set" ? anchor.ranges[0]! : anchor;
+      const nodeId = "nodeId" in target ? target.nodeId : "nodeIds" in target ? target.nodeIds[0] : undefined;
+      if (!nodeId) return false;
+      const node = root.dataset.nodeId === nodeId ? root : root.querySelector<HTMLElement>('[data-node-id="' + CSS.escape(nodeId) + '"]');
+      if (!node) return false;
+      node.scrollIntoView({ block: "center" });
+      root.focus({ preventScroll: true });
+      const range = frame.createRange();
+      range.setStart(...caretAt(node, "from" in target ? target.from : 0, projection.ignored));
+      range.setEnd(...caretAt(node, "to" in target ? target.to : 0, projection.ignored));
+      frame.getSelection()!.removeAllRanges();
+      frame.getSelection()!.addRange(range);
+      savedSelection = bookmark(root, projection.ignored, { includePath: true });
+      notifyFormat();
+      return true;
+    },
     selection() {
-      const range = selectedRange();
-      if (!frame || !range || range.collapsed || composing || disposed) return undefined;
+      const range = effectiveRange();
+      if (!frame || !range || range.collapsed || composing || disposed || suspended) return undefined;
       const anchor = currentSource().textAnchor(range, session);
       if (!anchor) return undefined;
       const manifest = session.snapshot().manifest;
       return { documentId: manifest.documentId, baseRevision: manifest.revision, anchor };
     },
     clipboard(action, clipOptions) {
-      if (!root || disposed || composing)
+      if (!root || disposed || composing || suspended)
         return Promise.reject(new DocumentError("InvalidOperation", "正文尚不可编辑。"));
       const expected = revision,
         selection = JSON.stringify(bookmark(root, projection.ignored));
@@ -3264,10 +3491,13 @@ export function mountDocumentTextEditor(
       return preview.layout();
     },
     focus: () => {
+      if (suspended) return;
+      ensureWorkspaceCaret();
+      frame?.defaultView?.focus();
       root?.focus();
     },
     execute(command) {
-      if (disposed || !root || composing)
+      if (disposed || !root || composing || suspended)
         throw new DocumentError("InvalidOperation", "请等待正文输入就绪或完成输入法组合。");
       if (command?.type === "toggle" && ["bold", "italic", "underline"].includes(command.property))
         toggle(command.property);
@@ -3306,6 +3536,7 @@ export function mountDocumentTextEditor(
       disposed = true;
       if (reflowTimer !== undefined) document.defaultView?.clearTimeout(reflowTimer);
       if (resizeRaf !== undefined) document.defaultView?.cancelAnimationFrame?.(resizeRaf);
+      if (modeFormatFrame !== undefined) document.defaultView?.cancelAnimationFrame(modeFormatFrame);
       resizeRaf = undefined;
       localComposition?.observer.disconnect();
       localComposition = undefined;
@@ -3315,7 +3546,9 @@ export function mountDocumentTextEditor(
       unsubscribe();
       controls.abort();
       viewControls.abort();
-      preview.dispose();
+      restoreReadonlyView();
+      unsubscribeFonts?.();
+      if (!shared) preview.dispose();
       clearMarks();
       reviewControls.dispose();
       chartControls.dispose();

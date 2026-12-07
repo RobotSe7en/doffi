@@ -9,6 +9,10 @@ import type {
 
 export type OfficeExportKind = "docx" | "pptx" | "zip";
 
+export interface OfficeExportOptions {
+  readonly onProgress?: (progress: { readonly label: string; readonly percent?: number }) => void;
+}
+
 export interface OfficeExportWorkerRequest {
   readonly taskId: string;
   readonly kind: OfficeExportKind;
@@ -16,6 +20,12 @@ export interface OfficeExportWorkerRequest {
 }
 
 export type OfficeExportWorkerResponse =
+  | {
+      readonly taskId: string;
+      readonly kind: "progress";
+      readonly label: string;
+      readonly percent?: number;
+    }
   | {
       readonly taskId: string;
       readonly ok: true;
@@ -80,7 +90,8 @@ function runOfficeExport(
   files: DocumentPackage,
   taskId: string,
   signal: AbortSignal,
-): Promise<OfficeExportWorkerResponse & { readonly ok: true }> {
+  options?: OfficeExportOptions,
+): Promise<Extract<OfficeExportWorkerResponse, { readonly ok: true }>> {
   const labels = exportLabels(kind);
   if (signal.aborted) {
     return Promise.reject(
@@ -111,7 +122,7 @@ function runOfficeExport(
     activeJob = { worker, cancel };
     const timer = setTimeout(() => {
       cancel(new Error(`${labels.title} 导出超时，请重试。`));
-    }, 30_000);
+    }, 120_000);
     worker.onerror = () => {
       cancel(new Error(`无法生成 ${labels.title}，请重试。`));
     };
@@ -119,10 +130,17 @@ function runOfficeExport(
       cancel(new Error(`${labels.title} 导出结果无法读取。`));
     };
     worker.onmessage = (event: MessageEvent<OfficeExportWorkerResponse>) => {
-      finish(false);
+      const output = event.data;
+      if (settled || output.taskId !== taskId) return;
       try {
-        const output = event.data;
-        if (output.taskId !== taskId) throw new Error(`${labels.title} 导出结果与请求不匹配。`);
+        if ("kind" in output && output.kind === "progress") {
+          options?.onProgress?.({
+            label: output.label,
+            ...(output.percent !== undefined ? { percent: output.percent } : {}),
+          });
+          return;
+        }
+        finish(false);
         if (!output.ok) {
           const error = parseContract("document-error", output.error);
           throw new DocumentError(error.code, error.message, error.details);
@@ -137,6 +155,7 @@ function runOfficeExport(
         }
         resolve(output);
       } catch (reason) {
+        finish(true);
         reject(reason);
       }
     };
@@ -166,8 +185,9 @@ export async function exportCurrentDocx(
   files: DocumentPackage,
   taskId: string,
   signal: AbortSignal,
+  options?: OfficeExportOptions,
 ): Promise<DocxExportResult> {
-  const result = await runOfficeExport("docx", files, taskId, signal);
+  const result = await runOfficeExport("docx", files, taskId, signal, options);
   if (result.kind !== "docx") throw new Error("DOCX 导出结果与请求不匹配。");
   return { bytes: result.bytes, report: result.report };
 }
@@ -176,8 +196,9 @@ export async function exportCurrentPptx(
   files: DocumentPackage,
   taskId: string,
   signal: AbortSignal,
+  options?: OfficeExportOptions,
 ): Promise<PptxExportResult> {
-  const result = await runOfficeExport("pptx", files, taskId, signal);
+  const result = await runOfficeExport("pptx", files, taskId, signal, options);
   if (result.kind !== "pptx") throw new Error("PPTX 导出结果与请求不匹配。");
   return { bytes: result.bytes, report: result.report };
 }
@@ -186,8 +207,9 @@ export async function exportCurrentZip(
   files: DocumentPackage,
   taskId: string,
   signal: AbortSignal,
+  options?: OfficeExportOptions,
 ): Promise<Uint8Array> {
-  const result = await runOfficeExport("zip", files, taskId, signal);
+  const result = await runOfficeExport("zip", files, taskId, signal, options);
   if (result.kind !== "zip") throw new Error("文档包导出结果与请求不匹配。");
   return result.bytes;
 }

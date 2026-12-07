@@ -53,7 +53,7 @@ export function bindWordTableResize(
     const measureRowHeight = (): number => {
       const rowId = tableGrid.rowIds[row];
       const element = rowId
-        ? root.querySelector<HTMLTableRowElement>('[data-node-id="' + view.CSS.escape(rowId) + '"]')
+        ? table.querySelector<HTMLTableRowElement>('[data-node-id="' + view.CSS.escape(rowId) + '"]')
         : null;
       return Math.max(
         1,
@@ -120,6 +120,7 @@ export function bindWordTableResize(
             (event.key === negative ? -1 : 1) * (event.shiftKey ? 0.25 : 1),
             session.snapshot().manifest.revision,
           );
+          clear();
         },
         { signal },
       );
@@ -152,6 +153,7 @@ export function bindWordTableResize(
             dragging = false;
             guide.style[property] = initial + "px";
             commit(axis, delta, baseRevision, initialRowHeight);
+            clear();
           };
           const cancel = (): void => {
             delta = 0;

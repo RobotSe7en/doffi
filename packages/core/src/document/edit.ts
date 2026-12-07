@@ -8,14 +8,15 @@ import { setDrawingInlineStyle } from "./drawing-css.js";
 import { styleSourceText } from "./text-style.js";
 import type { SourceTextRange, SourceTextStyleChange } from "./text-style.js";
 import { SourceStyleResolver } from "./source-css.js";
-import { bodyTags, parseHtml, supportedTags } from "./html.js";
+import { bodyTags, buildParsedHtmlFromTree, parseHtml, supportedTags } from "./html.js";
+import type { InlineCssEntry } from "./html.js";
 import {
   parseHtmlFragment,
   parseHtmlTree,
   serializeHtmlOuter,
   serializeHtmlTree,
 } from "./html-parser.js";
-import { decodeText, encode, resolveReference } from "./package.js";
+import { decodeText, resolveReference } from "./package.js";
 import type { HtmlSourceDescriptor, ParsedHtml } from "./html.js";
 import type { DocumentPackage } from "../runtime.js";
 import { validateImageAsset } from "./assets.js";
@@ -129,6 +130,33 @@ function scriptParts(
   return parts;
 }
 
+function utf8ByteLength(value: string): number {
+  let bytes = 0;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x7f) bytes += 1;
+    else if (code <= 0x7ff) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
+      const next = value.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i++;
+      } else bytes += 3;
+    } else bytes += 3;
+  }
+  return bytes;
+}
+
+/** Read-only view of a node in the current preparation. */
+export interface LiveSourceNodeView {
+  readonly nodeId: string;
+  readonly tagName: string;
+  readonly attributes: Readonly<Record<string, string>>;
+  readonly parentNodeId?: string;
+  readonly childNodeIds: readonly string[];
+  readonly hasTextContent: boolean;
+}
+
 /** Private mutable tree for one preparation. No parser objects escape the core. */
 export class DocumentEdit {
   private readonly tree: Tree.Document;
@@ -136,11 +164,13 @@ export class DocumentEdit {
   private createdNodes = 0;
   private cachedHtml: string | undefined;
   private nodeIndex: Map<string, Element> | undefined;
+  private sourceTextLengths: WeakMap<Node, number> | undefined;
   private styleCache?: {
     readonly bytes: readonly (Uint8Array | undefined)[];
     readonly css: readonly string[];
     resolver?: SourceStyleResolver;
   };
+  private readonly inlineCssCache = new WeakMap<Element, InlineCssEntry>();
   private verified?: { readonly source: string; readonly parsed: ParsedHtml; readonly cssNodes: number };
   readonly textEdits: TextOffsetMapping[] = [];
   readonly textTransfers: TextRangeTransfer[] = [];
@@ -152,7 +182,10 @@ export class DocumentEdit {
     private readonly limits: DocumentReadLimits,
     private readonly allocate: () => string,
   ) {
-    this.tree = state.html.cloneTree?.() ?? parseHtmlTree(state.snapshot.html, limits, supportedTags);
+    // Text overlays disable cloneTree because their inherited AST is unpatched.
+    const cloned = state.html.cloneTree && state.html.cloneTreeWithIndex?.();
+    this.tree = cloned?.tree ?? state.html.cloneTree?.() ?? parseHtmlTree(state.snapshot.html, limits, supportedTags);
+    this.nodeIndex = cloned?.index;
     this.baseIds = new Set(state.html.nodeIds());
     this.cachedHtml = state.snapshot.html;
   }
@@ -171,8 +204,86 @@ export class DocumentEdit {
     return this.nodeIndex;
   }
 
-  private invalidateHtml(): void {
+  private invalidateHtml(preserveTextLengths = false): void {
     this.cachedHtml = undefined;
+    if (!preserveTextLengths) this.sourceTextLengths = undefined;
+  }
+
+  private sourceTextLength(node: Node): number {
+    const lengths = this.sourceTextLengths ??= new WeakMap<Node, number>();
+    const cached = lengths.get(node);
+    if (cached !== undefined) return cached;
+    let length = 0;
+    if (node.nodeName === "#text" && "value" in node) length = node.value.length;
+    else if (isElement(node) && (node.tagName === "br" || node.tagName === "img")) length = 1;
+    else if ("childNodes" in node)
+      for (const child of node.childNodes) length += this.sourceTextLength(child);
+    lengths.set(node, length);
+    return length;
+  }
+
+  /** A removal changes only its subtree and ancestors. Relative offsets need
+   * preceding sibling lengths, not the positions of every node in the tree. */
+  private recordSourceRemoval(target: Element): void {
+    const length = this.sourceTextLength(target), owners: { node: Element; offset: number }[] = [];
+    let offset = 0;
+    for (let child: Node = target; "parentNode" in child && child.parentNode; child = child.parentNode) {
+      const parent: Tree.ParentNode = child.parentNode;
+      if (!("childNodes" in parent)) break;
+      for (const sibling of parent.childNodes) {
+        if (sibling === child) break;
+        offset += this.sourceTextLength(sibling);
+      }
+      if (isElement(parent)) owners.push({ node: parent, offset });
+      const cached = this.sourceTextLengths?.get(parent);
+      if (cached !== undefined) this.sourceTextLengths!.set(parent, cached - length);
+    }
+    const record = (node: Element, from: number, count: number): void => {
+      const id = attr(node, "data-node-id");
+      if (!count || id === undefined || !this.baseIds.has(id)) return;
+      this.textEdits.push({ nodeId: id, from, to: from + count, insertedLength: 0 });
+      this.structuralTextNodes.add(id);
+    };
+    for (let index = owners.length - 1; index >= 0; index--)
+      record(owners[index]!.node, owners[index]!.offset, length);
+    visit(target, node => {
+      if (isElement(node)) record(node, 0, this.sourceTextLength(node));
+    });
+  }
+
+  /** Existence-only lookup without allocating a source view. */
+  hasSource(nodeId: string): boolean {
+    return this.ensureIndex().has(nodeId);
+  }
+
+  /** Read the maintained index without serializing or validating the document.
+   * Text presence is inspected only if requested, and only within this subtree. */
+  peekSource(nodeId: string): LiveSourceNodeView | undefined {
+    const node = this.ensureIndex().get(nodeId);
+    if (!node) return undefined;
+    const parentNodeId = node.parentNode && isElement(node.parentNode)
+      ? attr(node.parentNode, "data-node-id") : undefined;
+    return Object.freeze({
+      nodeId,
+      tagName: node.tagName,
+      attributes: Object.freeze(Object.fromEntries(node.attrs.map(({ name, value }) => [name, value]))),
+      ...(parentNodeId === undefined ? {} : { parentNodeId }),
+      childNodeIds: Object.freeze(node.childNodes.flatMap(child => {
+        const id = isElement(child) ? attr(child, "data-node-id") : undefined;
+        return id === undefined ? [] : [id];
+      })),
+      get hasTextContent(): boolean {
+        const pending: Node[] = [node];
+        while (pending.length) {
+          const child = pending.pop()!;
+          if (child.nodeName === "#text" && "value" in child && child.value.length) return true;
+          if (isElement(child) && (child.tagName === "br" || child.tagName === "img")) return true;
+          if ("childNodes" in child)
+            for (const descendant of child.childNodes) pending.push(descendant);
+        }
+        return false;
+      },
+    });
   }
 
   private indexSubtree(root: Node): void {
@@ -409,15 +520,18 @@ export class DocumentEdit {
       }
       const leaf = candidates.find((node) => positions.get(node)!.to > from) || candidates.at(-1);
       if (leaf) {
-        let atomic: Element | undefined;
+        let atomic: Element | undefined,
+          boundary: Element | undefined;
+        const fieldContainer =
+          attr(container!, "data-word-field") || attr(container!, "data-word-field-result");
         for (
           let node: Tree.Node | null = leaf.parentNode;
           node && node !== container;
           node = "parentNode" in node ? node.parentNode : null
         )
-          if (
-            isElement(node) &&
-            (node.tagName === "del" ||
+          if (isElement(node)) {
+            if (
+              node.tagName === "del" ||
               attr(node, "data-word-native-object") ||
               attr(node, "data-word-drawing") ||
               attr(node, "data-word-note-reference") ||
@@ -425,18 +539,30 @@ export class DocumentEdit {
               attr(node, "data-word-equation") ||
               ["checkBox", "dropDown", "date", "picture"].includes(
                 attr(node, "data-word-content-control") ?? "",
-              ))
-          )
-            atomic = node;
+              )
+            ) {
+              atomic = node;
+              boundary = node;
+            }
+            if (
+              !fieldContainer &&
+              (attr(node, "data-word-field") || attr(node, "data-word-field-result"))
+            )
+              boundary = node;
+          }
         if (atomic) {
           const bounds = positions.get(atomic)!;
           if (from !== bounds.from && from !== bounds.to)
             fail("An atomic object cannot contain a partial insertion.");
-          parent = atomic.parentNode as Element;
+        }
+        if (boundary) {
+          const bounds = positions.get(boundary)!;
+          parent = boundary.parentNode as Element;
           before =
-            from === bounds.from
-              ? atomic
-              : parent.childNodes[parent.childNodes.indexOf(atomic) + 1];
+            from <= bounds.from
+              ? boundary
+              : parent.childNodes[parent.childNodes.indexOf(boundary) + 1];
+          from = from <= bounds.from ? bounds.from : bounds.to;
         } else {
           parent = leaf.parentNode as Element;
           const local = from - positions.get(leaf)!.from;
@@ -456,6 +582,17 @@ export class DocumentEdit {
             before = local <= 0 ? leaf : parent.childNodes[parent.childNodes.indexOf(leaf) + 1];
         }
       }
+    }
+    const elementChildren = fragment.childNodes.filter(isElement);
+    if (elementChildren.length) {
+      const chunk = elementChildren.map((node) => serializeHtmlOuter(node)).join("");
+      const parentContext = parent.parentNode && isElement(parent.parentNode)
+        ? parent.parentNode
+        : parent;
+      const wrapped = `<${parent.tagName}>${chunk}</${parent.tagName}>`;
+      const parsedChunk = parseHtmlFragment(wrapped, parentContext, this.limits, supportedTags);
+      if (serializeHtmlTree(parsedChunk) !== wrapped)
+        fail("The operation produces an unstable HTML structure.");
     }
     this.recordSplice(
       positions,
@@ -1009,22 +1146,14 @@ export class DocumentEdit {
       target.parentNode.tagName === "body"
     )
       fail("The document root cannot be removed.");
-    const positions = textPositions(this.tree),
-      range = positions.get(target)!;
-    this.recordSplice(
-      positions,
-      range.from,
-      range.to,
-      contents ? target : target.parentNode,
-      0,
-      true,
-    );
-    this.invalidateHtml();
+    this.recordSourceRemoval(target);
+    this.invalidateHtml(true);
     if (contents) {
       for (const child of [...target.childNodes]) {
         this.unindexSubtree(child);
         adapter.detachNode(child);
       }
+      this.sourceTextLengths?.set(target, 0);
     } else {
       this.unindexSubtree(target);
       adapter.detachNode(target);
@@ -1039,7 +1168,7 @@ export class DocumentEdit {
       target.parentNode.tagName === "body"
     )
       fail("The document root cannot be unwrapped.");
-    this.invalidateHtml();
+    this.invalidateHtml(true);
     const parent = target.parentNode;
     for (const child of [...target.childNodes]) {
       adapter.detachNode(child);
@@ -1293,16 +1422,7 @@ export class DocumentEdit {
             result.push(this.text(part.text));
             continue;
           }
-          const span = this.make("span", [
-            { name: "data-word-script", value: part.script },
-            {
-              name: "style",
-              value:
-                "font-family:var(--word-font-" +
-                part.script +
-                ",var(--word-font-ascii,var(--word-font-hAnsi,inherit)))",
-            },
-          ]);
+          const span = this.make("span", [{ name: "data-word-script", value: part.script }]);
           adapter.appendChild(span, this.text(part.text));
           result.push(span);
         }
@@ -1779,12 +1899,17 @@ export class DocumentEdit {
       fail("Operation targets must belong to the transaction's base snapshot.");
     const target = this.ensureIndex().get(operation.nodeId);
     if (!target) fail("An earlier operation removed the target node.");
+    const validationParent = target.parentNode as Element;
+    let verifyTarget: Element = validationParent;
+    let verifyNodes: readonly Element[] | undefined;
     switch (operation.op) {
       case "replaceText":
         this.replaceText(target, operation);
+        verifyTarget = target;
         break;
       case "reconcileFragment":
         this.reconcile(target, operation);
+        verifyTarget = target;
         break;
       case "setStyle": {
         if (
@@ -1798,6 +1923,7 @@ export class DocumentEdit {
         checkLimit(style.length, this.limits.maxFileBytes);
         this.invalidateHtml();
         setAttribute(target, "style", style);
+        verifyTarget = target;
         break;
       }
       case "replaceAsset": {
@@ -1822,6 +1948,7 @@ export class DocumentEdit {
           fail("The image path cannot be resolved.");
         this.invalidateHtml();
         setAttribute(target, "src", relative);
+        verifyTarget = target;
         break;
       }
       case "removeNode": {
@@ -1906,6 +2033,8 @@ export class DocumentEdit {
             adapter.detachNode(child);
           }
         }
+        verifyNodes = fragment.childNodes.filter(isElement);
+        verifyTarget = parent;
         for (const child of [...fragment.childNodes]) {
           adapter.detachNode(child);
           if (reference) adapter.insertBefore(parent, child, reference);
@@ -1915,21 +2044,63 @@ export class DocumentEdit {
         break;
       }
     }
-    this.verifyHtml();
+    this.verifyHtml(operation.op, validationParent, verifyTarget, verifyNodes);
   }
 
-  private verifyHtml(): void {
+  private verifyHtml(
+    op: DocumentContentOperation["op"],
+    validationParent: Element,
+    verifyTarget: Element,
+    verifyNodes?: readonly Element[],
+  ): void {
     const source = serializeHtmlTree(this.tree);
     checkLimit(source.length, this.limits.maxFileBytes);
-    checkLimit(encode(source).byteLength, this.limits.maxFileBytes);
-    // Catch browser tree correction instead of silently moving or dropping inserted content.
+    checkLimit(utf8ByteLength(source), this.limits.maxFileBytes);
+    // Catch HTML5 parser correction at the local mutation boundary without
+    // re-serializing unrelated siblings in large sections/documents.
+    if (verifyNodes) {
+      if (verifyNodes.length) {
+        let chunk = "";
+        for (let i = 0; i < verifyNodes.length; i++) chunk += serializeHtmlOuter(verifyNodes[i]!);
+        const parentContext = verifyTarget.parentNode && isElement(verifyTarget.parentNode)
+          ? verifyTarget.parentNode
+          : validationParent;
+        const wrapped = `<${verifyTarget.tagName}>${chunk}</${verifyTarget.tagName}>`;
+        const parsedChunk = parseHtmlFragment(wrapped, parentContext, this.limits, supportedTags);
+        if (serializeHtmlTree(parsedChunk) !== wrapped)
+          fail("The operation produces an unstable HTML structure.");
+      }
+    } else if (op === "removeNode") {
+      const tableBoundary =
+        validationParent.tagName === "table" ||
+        validationParent.tagName === "tr" ||
+        validationParent.tagName === "tbody" ||
+        validationParent.tagName === "thead" ||
+        validationParent.tagName === "tfoot";
+      if (validationParent.childNodes.length <= (tableBoundary ? 256 : 64)) {
+        const fragmentSource = serializeHtmlTree(validationParent);
+        const fragment = parseHtmlFragment(fragmentSource, validationParent, this.limits, supportedTags);
+        if (serializeHtmlTree(fragment) !== fragmentSource)
+          fail("The operation produces an unstable HTML structure.");
+      }
+    } else if (op !== "reconcileFragment" || verifyTarget.childNodes.length <= 64) {
+      const parentContext = verifyTarget.parentNode && isElement(verifyTarget.parentNode)
+        ? verifyTarget.parentNode
+        : validationParent;
+      const nodeSource = serializeHtmlOuter(verifyTarget);
+      const fragment = parseHtmlFragment(nodeSource, parentContext, this.limits, supportedTags);
+      if (serializeHtmlTree(fragment) !== nodeSource)
+        fail("The operation produces an unstable HTML structure.");
+    }
     const cssBudget = { nodes: 0 };
-    const parsed = parseHtml(
-      source,
+    const parsed = buildParsedHtmlFromTree(
+      this.tree,
       this.state.snapshot.manifest,
       this.state.files,
       this.limits,
       cssBudget,
+      this.inlineCssCache,
+      source,
     );
     if (parsed.html !== source) {
       fail("The operation produces an unstable HTML structure.");
@@ -1940,6 +2111,28 @@ export class DocumentEdit {
 
   verifiedHtml(source: string): { readonly parsed: ParsedHtml; readonly cssNodes: number } | undefined {
     return this.verified?.source === source ? this.verified : undefined;
+  }
+
+  parseCurrent(files: DocumentPackage): { readonly parsed: ParsedHtml; readonly cssNodes: number } {
+    const source = this.html();
+    checkLimit(source.length, this.limits.maxFileBytes);
+    checkLimit(utf8ByteLength(source), this.limits.maxFileBytes);
+    if (this.verified?.source === source && files === this.state.files) return this.verified;
+    const cssBudget = { nodes: 0 };
+    const parsed = buildParsedHtmlFromTree(
+      this.tree,
+      this.state.snapshot.manifest,
+      files,
+      this.limits,
+      cssBudget,
+      this.inlineCssCache,
+      source,
+    );
+    if (parsed.html !== source) fail("The operation produces an unstable HTML structure.");
+    const verified = { source, parsed, cssNodes: cssBudget.nodes };
+    if (files.get("manifest.json") === this.state.files.get("manifest.json"))
+      this.verified = verified;
+    return verified;
   }
 
   html(): string {

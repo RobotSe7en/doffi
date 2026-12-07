@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as core from '@doffi/core';
 import { createAssetDescriptor, createWorkbook, openDocument } from '@doffi/core';
 import type { WorkbookManifest } from '@doffi/core';
 import { modelAssetSource, prepareWorkbookAssets } from '../src/workbook/assets.js';
@@ -13,7 +14,7 @@ function seed() {
   return modelAssetSource({ ...model, serialize() { throw Error('Display must not serialize the workbook'); } });
 }
 const signal = () => new AbortController().signal;
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('workbook window display resources', () => {
   it('deduplicates one window, isolates independent leases and releases URLs idempotently', async () => {
@@ -68,13 +69,13 @@ describe('workbook window display resources', () => {
     }
     expect(create).not.toHaveBeenCalled();
   });
-  it('isolates mutable provider bytes before asynchronous hashing', async () => {
+  it('isolates mutable provider bytes before hashing', async () => {
     const source = seed(); let returned: Uint8Array | undefined;
     const provider: WorkbookAssetSource = { ...source, async readAsset(request, signal) {
       const response = await source.readAsset(request, signal); returned = response.bytes; return response;
     } };
-    const digest = crypto.subtle.digest.bind(crypto.subtle);
-    vi.spyOn(crypto.subtle, 'digest').mockImplementation((algorithm, data) => { returned!.fill(0); return digest(algorithm, data); });
+    const digest = core.assetDigest;
+    vi.spyOn(core, 'assetDigest').mockImplementation(data => { returned!.fill(0); return digest(data); });
     const lease = await prepareWorkbookAssets(provider, ['assets/one.png'], signal());
     try { expect(new Uint8Array(await (await fetch(lease.url('assets/one.png')!)).arrayBuffer())).toEqual(bytes); }
     finally { lease.dispose(); }
@@ -94,14 +95,17 @@ describe('workbook window display resources', () => {
     expect(create).toHaveBeenCalledTimes(1);
     await expect(prepareWorkbookAssets(source, [], controller.signal)).rejects.toMatchObject({ code: 'OperationCancelled' });
   });
-  it('does not create a late URL after cancellation while digesting a resource', async () => {
-    const source = seed(), controller = new AbortController(), create = vi.spyOn(URL, 'createObjectURL');
-    let release!: (value: ArrayBuffer) => void, start!: () => void;
-    const started = new Promise<void>(resolve => { start = resolve; }), digest = crypto.subtle.digest.bind(crypto.subtle);
-    vi.spyOn(crypto.subtle, 'digest').mockImplementationOnce(() => new Promise(resolve => { release = resolve; start(); }));
-    const work = prepareWorkbookAssets(source, ['assets/one.png'], controller.signal), rejected = expect(work).rejects.toMatchObject({ code: 'OperationCancelled' });
-    await started; controller.abort(); await rejected; release(await digest('SHA-256', bytes)); await Promise.resolve();
+  it('does not create a URL if cancellation arrives at the synchronous hash boundary', async () => {
+    const source = seed(), controller = new AbortController(), create = vi.spyOn(URL, 'createObjectURL'), digest = core.assetDigest;
+    vi.spyOn(core, 'assetDigest').mockImplementationOnce(data => { controller.abort(); return digest(data); });
+    await expect(prepareWorkbookAssets(source, ['assets/one.png'], controller.signal)).rejects.toMatchObject({ code: 'OperationCancelled' });
     expect(create).not.toHaveBeenCalled();
+  });
+  it('prepares verified resources without the secure-context crypto global on LAN HTTP', async () => {
+    const source = seed(); vi.stubGlobal('crypto', undefined);
+    const lease = await prepareWorkbookAssets(source, ['assets/one.png'], signal());
+    try { expect(lease.count).toBe(1); expect(new Uint8Array(await (await fetch(lease.url('assets/one.png')!)).arrayBuffer())).toEqual(bytes); }
+    finally { lease.dispose(); }
   });
   it('releases earlier URLs when the browser cannot allocate another object URL', async () => {
     const source = seed(), original = URL.createObjectURL, revoke = vi.spyOn(URL, 'revokeObjectURL');

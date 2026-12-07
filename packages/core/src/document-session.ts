@@ -32,9 +32,10 @@ import type { ParsedHtml } from "./document/html.js";
 import { copyPackage, encode } from "./document/package.js";
 import { buildDocumentState, materializeDocumentFiles, snapshotWithText } from "./document/state.js";
 import type { DocumentState } from "./document/state.js";
-import { baseHtmlStructure, changedTextRuns, replaceTextLeaf } from "./document/text-revision.js";
+import { applyByteDelta, computeByteDelta } from "./document/history-delta.js";
+import { baseHtmlStructure, changedTextRuns, hasStyleChanges, replaceTextLeaf, setStyleLeaf } from "./document/text-revision.js";
 import { checkLimit, freeze, readLimits } from "./document/validation.js";
-import { clonePlain, samePlainValue } from "./internal/plain.js";
+import { clonePlain, readonlyMap, samePlainValue } from "./internal/plain.js";
 import { compareStates, retainedBytes } from "./session/changes.js";
 import { checkTransactionSize, sessionLimits } from "./session/limits.js";
 import { annotationNodes, mapAnnotations } from "./session/anchors.js";
@@ -152,7 +153,9 @@ function rebase(
     files.set(manifest.annotations, encode(JSON.stringify(annotations, null, 2) + "\n"));
   let total = 0;
   for (const [path, bytes] of files) {
-    const size = path === manifest.entrypoint ? state.textEntry?.byteLength ?? bytes.byteLength : bytes.byteLength;
+    const size = path === manifest.entrypoint
+      ? state.textEntry?.byteLength ?? state.htmlDelta?.byteLength ?? bytes.byteLength
+      : bytes.byteLength;
     checkLimit(size, limits.maxFileBytes, "maxFileBytes", `normalized ${path}`);
     total += size;
   }
@@ -191,18 +194,32 @@ export function createDocumentSession(
     )
       ? existing
       : buildDocumentState(copyPackage(document.serialize(), limits), limits);
+  function compactHistory(source: DocumentState, keyframe: DocumentState): DocumentState {
+    const entrypoint = source.snapshot.manifest.entrypoint;
+    const keyframeBytes = keyframe.files.get(entrypoint)!;
+    if (source.textEntry || source.htmlDelta?.base === keyframeBytes) return source;
+    const sourceBytes = source.htmlDelta
+      ? applyByteDelta(source.htmlDelta)
+      : source.files.get(entrypoint)!;
+    if (sourceBytes === keyframeBytes) return source;
+    const delta = computeByteDelta(keyframeBytes, sourceBytes);
+    if (!delta) return source;
+    return { ...source, files: new Map(source.files).set(entrypoint, delta.base), htmlDelta: delta };
+  }
   const boundary = createSessionLifecycle(
     initial,
     {
       model: contentModel,
       prepare: prepareContent,
       rebase: (source, revision) => rebase(source, revision, limits),
+      ...(document.kind === "document" ? { compactHistory } : {}),
       compare: (before, after, mapping) =>
         compareStates(before, after, mapping?.textEdits, mapping?.textTransfers),
       same: (before, after) => {
         if (before === after) return true;
         const a = before.snapshot, b = after.snapshot;
         if (before.html !== after.html) {
+          if (hasStyleChanges(before.html, after.html)) return false;
           const runs = changedTextRuns(before.html, after.html);
           if (runs !== undefined) {
             if (runs.length > 0) return false;
@@ -225,16 +242,35 @@ export function createDocumentSession(
   );
   const { state, execute, prepareTransaction } = boundary;
   const WARM_HISTORY_TREES = 24;
-  const warmTrees = new Set<ParsedHtml>([baseHtmlStructure(initial.html)]);
+  const WARM_HISTORY_HTML_BUDGET = 4 * 1024 * 1024;
+  const MIN_WARM_HISTORY_TREES = 4;
+  const initialBase = baseHtmlStructure(initial.html);
+  const warmTrees = new Map<ParsedHtml, number>([[initialBase, initialBase.html.length]]);
+  let warmHtmlChars = initialBase.html.length;
   boundary.lifecycle.subscribe((event) => {
     if (event.type !== "documentChanged") return;
     const currentBase = baseHtmlStructure(state().html);
-    warmTrees.delete(currentBase);
-    warmTrees.add(currentBase);
-    while (warmTrees.size > WARM_HISTORY_TREES) {
-      const evicted = warmTrees.values().next().value;
-      if (!evicted) break;
+    const existingLength = warmTrees.get(currentBase);
+    if (existingLength !== undefined) {
+      warmTrees.delete(currentBase);
+      warmTrees.set(currentBase, existingLength);
+    } else {
+      const length = currentBase.html.length;
+      warmTrees.set(currentBase, length);
+      warmHtmlChars += length;
+    }
+    // Keep four recent trees warm even for large documents; retain up to 24
+    // for small documents within the total HTML budget.
+    while (
+      warmTrees.size > WARM_HISTORY_TREES ||
+      (warmTrees.size > MIN_WARM_HISTORY_TREES &&
+        document.kind === "document" && warmHtmlChars > WARM_HISTORY_HTML_BUDGET)
+    ) {
+      const nextEvicted = warmTrees.entries().next().value;
+      if (!nextEvicted) break;
+      const [evicted, evictedLength] = nextEvicted;
       warmTrees.delete(evicted);
+      warmHtmlChars -= evictedLength;
       evicted.releaseTree?.();
     }
   });
@@ -289,9 +325,49 @@ export function createDocumentSession(
     options?: TransactionPrepareOptions,
   ) {
     const [operation] = transaction.operations;
-    if (!resolvedIds && !options && transaction.operations.length === 1 && operation?.op === "replaceText") {
-      const patched = replaceTextLeaf(base, operation);
-      if (patched) return { state: patched.state, diff: compareStates(base, patched.state, patched.textEdits) };
+    if (!resolvedIds && !options && transaction.operations.length === 1 &&
+      (operation?.op === "replaceText" || operation?.op === "setStyle")) {
+      const patched = operation.op === "replaceText" ? replaceTextLeaf(base, operation) : undefined;
+      const overlay = patched?.state ?? (operation.op === "setStyle" ? setStyleLeaf(base, operation) : undefined);
+      if (overlay) {
+        const annotations = clonePlain(base.snapshot.annotations) as Annotation[];
+        mapAnnotations(annotations, base.html, overlay.html,
+          { ...EMPTY_TEXT_EDIT_JOURNAL, textEdits: patched?.textEdits ?? [] }, new Set());
+        const requiresStructuralEdit = annotations.some((annotation, index) => {
+          const before = base.snapshot.annotations[index]!;
+          return (annotation.status === "needs_reanchor" && before.status !== annotation.status) ||
+            (annotation.anchor.kind === "text-set" && before.anchor.kind === "text-set" &&
+              !samePlainValue(annotation.anchor.ranges, before.anchor.ranges));
+        });
+        if (!requiresStructuralEdit) {
+          const next = samePlainValue(annotations, base.snapshot.annotations) ? overlay : {
+            ...overlay,
+            files: new Map(overlay.files).set(base.snapshot.manifest.annotations, encode(JSON.stringify(annotations))),
+            snapshot: snapshotWithText({ ...overlay.snapshot, annotations: freeze(annotations) }, overlay.html),
+          };
+          if (next !== overlay) {
+            let packageBytes = 0;
+            for (const [path, bytes] of next.files) {
+              const size = path === base.snapshot.manifest.entrypoint ? next.textEntry!.byteLength : bytes.byteLength;
+              checkLimit(size, limits.maxFileBytes, "maxFileBytes", path);
+              packageBytes += size;
+            }
+            checkLimit(packageBytes, limits.maxPackageBytes, "maxPackageBytes", "the edited package");
+          }
+          if (operation.op === "setStyle" && next !== base) {
+            const affectedNodeIds: string[] = [];
+            for (let id: string | null = operation.nodeId; id !== null; id = next.html.peekNode(id)!.parentNodeId)
+              affectedNodeIds.push(id);
+            return { state: next, diff: freeze({
+              changes: [{ nodeId: operation.nodeId, kind: "modified" as const }],
+              affectedNodeIds,
+              changedAnnotationIds: [] as string[],
+              mapping: { nodes: readonlyMap(new Map([[operation.nodeId, operation.nodeId]])), textEdits: [] },
+            }) };
+          }
+          return { state: next, diff: compareStates(base, next, patched?.textEdits) };
+        }
+      }
     }
     // Validate every target against the base before applying any operation.
     for (const operation of transaction.operations) {
@@ -301,7 +377,10 @@ export function createDocumentSession(
         invalid("An operation targets a node outside the base snapshot.");
       if (isPresentationOperation(operation)) validatePresentationTargets(base, operation);
     }
-    const resources = stageResources(base, options, limits);
+    const resourceBase = base.htmlDelta && options?.assets?.length
+      ? { ...base, files: materializeDocumentFiles(base), htmlDelta: undefined }
+      : base;
+    const resources = stageResources(resourceBase, options, limits);
     let editInstance: DocumentEdit | undefined;
     const getEdit = (): DocumentEdit =>
       (editInstance ??= new DocumentEdit(resources.state, limits, allocate));
@@ -328,9 +407,14 @@ export function createDocumentSession(
       if (parsedSource === undefined) parsedSource = resources.state.snapshot.html;
       if (source !== parsedSource) {
         const hit = editInstance.verifiedHtml(source);
-        if (hit && files.size === resources.state.files.size && files.get("manifest.json") === resources.state.files.get("manifest.json")) {
+        if (hit && !options?.assets?.length && files.size === resources.state.files.size && files.get("manifest.json") === resources.state.files.get("manifest.json")) {
           parsedEdit = hit.parsed;
           parsedCssNodes = hit.cssNodes;
+          parsedFromVerified = true;
+        } else if (files.get("manifest.json") === resources.state.files.get("manifest.json")) {
+          const current = editInstance.parseCurrent(files);
+          parsedEdit = current.parsed;
+          parsedCssNodes = current.cssNodes;
           parsedFromVerified = true;
         } else {
           const budget = { nodes: 0 };
@@ -474,6 +558,7 @@ export function createDocumentSession(
         parseEdited(),
         base.html,
         transaction.operations,
+        base.snapshot.metadata.word,
       );
       if (tableTargets.size)
         refreshWordTableStyles(metadata.word, getEdit(), parseEdited, styles, tableTargets);
@@ -897,15 +982,18 @@ export function createDocumentSession(
     clearHistory: () => {
       boundary.lifecycle.clearHistory();
       const activeBase = baseHtmlStructure(state().html);
-      for (const tree of warmTrees) {
+      for (const tree of warmTrees.keys()) {
         if (tree !== activeBase) tree.releaseTree?.();
       }
       warmTrees.clear();
-      warmTrees.add(activeBase);
+      const length = activeBase.html.length;
+      warmTrees.set(activeBase, length);
+      warmHtmlChars = length;
     },
     dispose: () => {
       boundary.lifecycle.dispose();
       warmTrees.clear();
+      warmHtmlChars = 0;
     },
     buildInteractionRequest: buildRequest,
     prepareProposal: prepareProposalRequest,

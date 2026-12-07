@@ -13,6 +13,7 @@ export function composeWordRowSpacing(
   document: Document,
   model: ContentDocumentModel,
   limits: Readonly<RenderLimits>,
+  scope?: HTMLTableElement,
 ): ReadonlyMap<string, WordRowSpacingView> {
   const snapshot = model.snapshot(),
     known = new Set(snapshot.metadata.word?.tables.map((table) => table.nodeId)),
@@ -21,7 +22,7 @@ export function composeWordRowSpacing(
   const css = createModelSourceStyleResolver(model),
     view = document.defaultView!,
     project = createModelNodeProjector(model);
-  let count = document.querySelectorAll("*").length;
+  let count = scope ? Math.min(scope.querySelectorAll("*").length, limits.maxNodes) : document.querySelectorAll("*").length;
   const pixels = (raw: string, row: HTMLElement): number => {
     const match = /^([\d.]+)(pt|px|in|cm|mm|pc|pi|em|rem)?$/.exec(raw);
     if (match)
@@ -49,7 +50,7 @@ export function composeWordRowSpacing(
     probe.remove();
     return value;
   };
-  for (const table of document.querySelectorAll<HTMLTableElement>("table")) {
+  for (const table of scope ? [scope] : document.querySelectorAll<HTMLTableElement>("table")) {
     const id = table.dataset.nodeId;
     if (!id || !known.has(id)) continue;
     const rows = [...table.rows],

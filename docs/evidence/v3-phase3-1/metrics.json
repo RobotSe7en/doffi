@@ -1,0 +1,58 @@
+{
+  "date": "2026-12-04T08:46:06.166Z",
+  "node": "v24.16.0",
+  "cpu": "Apple M5",
+  "platform": "darwin",
+  "execution": "actual node:worker_threads; transferable host storage RPC",
+  "rows": 500000,
+  "columns": 20,
+  "actualCells": 10000000,
+  "formulaCount": 5000,
+  "formulaDistribution": "first 5000 rows in column T, independent A-row + 1; remaining cells numeric",
+  "digestSpyInstrumented": true,
+  "tiles": 1954,
+  "preparationMs": 261.701917,
+  "coldOpenMs": 84.157333,
+  "coldReads": 1,
+  "loadAllMs": 121.55158300000005,
+  "editRecalculateMs": 5.58279200000004,
+  "sortPermutationMs": 58.829332999999906,
+  "filterMs": 38.97995800000001,
+  "viewportMs": 0.469916000000012,
+  "viewportBytes": 24034,
+  "undoMs": 36.74412499999994,
+  "redoMs": 36.057292000000075,
+  "hotAssetDigestCalls": 0,
+  "memory": {
+    "benchmark": "stats",
+    "id": 1,
+    "current": {
+      "rss": 527859712,
+      "heapTotal": 55820288,
+      "heapUsed": 20844240,
+      "external": 289630091,
+      "arrayBuffers": 17021473
+    },
+    "peak": {
+      "heapUsed": 37902584,
+      "external": 289630091,
+      "arrayBuffers": 17083973,
+      "rss": 529006592,
+      "accounted": 327468127
+    },
+    "digestCalls": 0,
+    "allocatedBytes": 272777216,
+    "units": "bytes",
+    "gate": "sampled Worker heapUsed + external; external already includes ArrayBuffers; process RSS includes host and Worker and is reported separately"
+  },
+  "thresholds": {
+    "coldOpenMs": 500,
+    "editRecalculateMs": 50,
+    "sortPermutationMs": 300,
+    "filterMs": 300,
+    "viewportMs": 5,
+    "workerAccountedBytes": 350000000,
+    "hotAssetDigestCalls": 0
+  },
+  "passed": true
+}

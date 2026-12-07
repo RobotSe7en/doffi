@@ -1,0 +1,112 @@
+{
+  "sourceCommit": "2d3b640b0e3c0c970f29870b775233dcd9490869",
+  "baseline": "81ec79ff02e255fe1f16ccf723339a84a90eda6b",
+  "generatedAt": "2026-12-04T16:54:02.679Z",
+  "timezone": "Asia/Shanghai",
+  "branches": {
+    "feat/v3-word-24": "2d3b640b0e3c0c970f29870b775233dcd9490869",
+    "feat/v3-workbook-32": "b84c6df9a69400b68838920888c7ce0a495bdd6f",
+    "feat/v3-presentation-42": "411221da62617c4b226b1af2bf0aa40e4893fe24",
+    "feat/v3-node-51": "f5f848e8978c6b9de656c358125f559cf6c27130"
+  },
+  "deliveryCommits": {
+    "word": "3579de273dac4e24437be792bbe6b0e4e42d9488",
+    "workbook": "b84c6df9a69400b68838920888c7ce0a495bdd6f",
+    "presentation": "411221da62617c4b226b1af2bf0aa40e4893fe24",
+    "node": "f5f848e8978c6b9de656c358125f559cf6c27130"
+  },
+  "tests": {
+    "word": {
+      "files": 21,
+      "tests": 122,
+      "failed": 0,
+      "skipped": 0
+    },
+    "workbook": {
+      "files": 13,
+      "tests": 96,
+      "failed": 0,
+      "skipped": 0
+    },
+    "presentation": {
+      "files": 10,
+      "tests": 120,
+      "failed": 0,
+      "skipped": 0
+    },
+    "node": {
+      "files": 9,
+      "tests": 67,
+      "failed": 0,
+      "skipped": 0
+    }
+  },
+  "deviations": [
+    {
+      "criterion": "TOC update <1000 ms",
+      "source": "stress-600p.docx:in-memory-native-TOC-variant",
+      "observedMs": 1033.6999998092651,
+      "originalThresholdMet": false,
+      "blocking": false,
+      "userDecision": "实测多少？不要死磕1秒以内",
+      "decisionDate": "2026-12-05 Asia/Shanghai",
+      "rawPassedFlagPreserved": false
+    }
+  ],
+  "originalAllBenchmarksExitZero": false,
+  "frozenPaths": [
+    {
+      "path": "packages/core/src/document/html.ts",
+      "changed": false
+    },
+    {
+      "path": "packages/core/src/document/edit.ts",
+      "changed": false
+    },
+    {
+      "path": "packages/render/src/pagination.ts",
+      "changed": false
+    },
+    {
+      "path": "packages/render/src/preview.ts",
+      "changed": false
+    },
+    {
+      "path": "packages/render/src/workbook/window-dom.ts",
+      "changed": false
+    },
+    {
+      "path": "packages/editor/src/rich-text.ts",
+      "changed": false
+    },
+    {
+      "path": "packages/core/tests/compact-history.test.ts",
+      "changed": false
+    },
+    {
+      "path": "packages/core/tests/workbook-display-locale.test.ts",
+      "changed": false
+    },
+    {
+      "path": "pnpm-lock.yaml",
+      "changed": false
+    }
+  ],
+  "deletedFiles": [],
+  "exclusiveBenchmarkOrder": [
+    "node",
+    "presentation",
+    "workbook",
+    "word"
+  ],
+  "defaultBenchmarkWritesTrackedFiles": false,
+  "frameworkConcurrency": "Root plus at most three active children; four implementation tracks staggered 3+1, isolated worktrees.",
+  "historicalSource": "2d3b640b0e3c0c970f29870b775233dcd9490869",
+  "limitations": [
+    "No exact Chrome109/Firefox115.40 ESR runtime verification",
+    "No OS IME hardware validation",
+    "No native Word/Excel/PowerPoint/WPS execution",
+    "Phase7.2 full matrix and WaveC V1 deletion not signed off",
+    "Managed media accounting is not browser RSS or large-video OOM proof"
+  ]
+}

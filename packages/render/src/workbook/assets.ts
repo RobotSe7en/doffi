@@ -1,4 +1,4 @@
-import { captureWorkbookModel, DocumentError } from "@doffi/core";
+import { assetDigest, captureWorkbookModel, DocumentError } from "@doffi/core";
 import type { WorkbookModel, WorkbookSnapshot } from "@doffi/core";
 import { checkWindowCancellation, checkWindowIdentity } from "./window-source.js";
 import { workbookImageFootprint } from "./image-footprint.js";
@@ -68,12 +68,11 @@ export async function prepareWorkbookAssets(source: WorkbookAssetSource, paths: 
       checkWindowCancellation(signal); checkWindowIdentity(response, snapshot);
       if (response.path !== path || !(response.bytes instanceof Uint8Array)) throw new DocumentError("InvalidDocument", "A workbook resource response does not match its request.");
       if (response.bytes.byteLength > maxBytes) throw new DocumentError("ResourceLimitExceeded", "Workbook resource bytes exceed their requested budget.");
-      // Isolate the provider's mutable buffer before asynchronous hashing and
+      // Isolate the provider's mutable buffer before hashing and
       // Blob creation. A valid digest refers to bytes already validated by core.
       const bytes = new Uint8Array(response.bytes), descriptor = descriptors.get(path)!;
-      const digest = await Promise.race([crypto.subtle.digest("SHA-256", bytes), cancelled]);
+      const actual = assetDigest(bytes);
       checkWindowCancellation(signal);
-      const actual = [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join("");
       if (actual !== descriptor.sha256) throw new DocumentError("InvalidDocument", "Workbook display resource bytes do not match the source digest.");
       const maxPixels = Math.min(limits.maxImagePixels, limits.maxPixels - pixels);
       if (maxPixels <= 0) throw new DocumentError("ResourceLimitExceeded", "Workbook images exceed their cumulative pixel budget.");

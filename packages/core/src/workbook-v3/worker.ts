@@ -1,0 +1,343 @@
+import { markTransferredWorkbookSnapshot } from "./snapshot-ownership.js";
+declare const URL: new (url: string, base: string) => {
+    readonly href: string;
+};
+import { WorkbookKernelSession } from "./workbook-session.js";
+import type { WorkbookKernelSessionOptions } from "./workbook-session.js";
+import type { KernelMessageEndpoint } from "../worker/protocol.js";
+import type { ActorPresence } from "../kernel/types.js";
+const PROTOCOL = "doffi-workbook-kernel-v3";
+const methods = ["open", "ensureChunksLoaded", "ensureViewport", "projectViewport", "querySheetAxisMetrics", "resolveAxisWindow", "queryAxisPosition", "getCell", "setCell", "setCells", "setAxisSize", "findCellEdge", "sortRows", "filterRows", "clearFilter", "readFilterState", "readConditionalRules", "readVisualRules", "readCalculatedCells", "sortRange", "cutRange", "applyRemoteOps", "undo", "redo", "acceptBranch", "rejectBranch", "acceptHunk", "rejectHunk", "revertAgentRun", "flush", "dispose"] as const;
+const storageMethods = ["readManifest", "writeManifest", "readStyles", "writeStyles", "readChunk", "writeChunkDelta", "commitChunkSnapshot", "readRange", "putAsset", "listOverlays", "readOverlay", "writeOverlay"] as const;
+export const DEFAULT_WORKBOOK_WORKER_URL = "./workbook-worker.js";
+export function resolveDefaultWorkbookWorkerUrl(): string { return new URL("./workbook-worker.js?no-inline", import.meta.url).href; }
+export interface WorkbookWorkerClientOptions {
+    readonly createWorker?: () => KernelMessageEndpoint;
+    readonly workerUrl?: string;
+    readonly inlineFallback?: boolean;
+    readonly maxPendingRequests?: number;
+    readonly requestTimeoutMs?: number;
+    readonly maxMessageBytes?: number;
+}
+type Message = {
+    protocol: string;
+    kind: string;
+    id?: number;
+    method?: string;
+    args?: unknown[];
+    value?: unknown;
+    error?: string;
+    event?: string;
+};
+const platform = globalThis as unknown as {
+    Worker?: new (url: string) => KernelMessageEndpoint;
+    setTimeout(callback: () => void, ms: number): unknown;
+    clearTimeout(timer: unknown): void;
+};
+function buffers(value: unknown, result: ArrayBuffer[] = []): ArrayBuffer[] {
+    if (ArrayBuffer.isView(value)) {
+        if (value.buffer instanceof ArrayBuffer && !result.includes(value.buffer))
+            result.push(value.buffer);
+    }
+    else if (value && typeof value === "object")
+        for (const item of Object.values(value))
+            buffers(item, result);
+    return result;
+}
+function checkMessage(value: unknown, maxBytes = 32 * 1024 * 1024): void {
+    const pending: {
+        value: unknown;
+        depth: number;
+    }[] = [{ value, depth: 0 }];
+    let bytes = 0, count = 0;
+    const seen = new Set<object>();
+    while (pending.length) {
+        const entry = pending.pop()!, item = entry.value;
+        if (++count > 1000000 || entry.depth > 64)
+            throw new Error("Workbook RPC depth/value budget exceeded.");
+        if (item === null || item === undefined || typeof item === "boolean")
+            bytes += 8;
+        else if (typeof item === "number") {
+            if (!Number.isFinite(item))
+                throw new Error("Nonfinite Workbook RPC scalar.");
+            bytes += 8;
+        }
+        else if (typeof item === "string")
+            bytes += item.length * 3;
+        else if (item instanceof ArrayBuffer)
+            bytes += item.byteLength;
+        else if (ArrayBuffer.isView(item)) {
+            if (!(item.buffer instanceof ArrayBuffer))
+                throw new Error("Workbook RPC requires owned binary buffers.");
+            bytes += item.byteLength;
+        }
+        else if (typeof item === "object") {
+            if (seen.has(item))
+                continue;
+            seen.add(item);
+            if (!Array.isArray(item) && Object.getPrototypeOf(item) !== Object.prototype && Object.getPrototypeOf(item) !== null)
+                throw new Error("Workbook RPC requires plain data.");
+            for (const child of Object.values(item))
+                pending.push({ value: child, depth: entry.depth + 1 });
+        }
+        else
+            throw new Error("Unsupported Workbook RPC value.");
+        if (bytes > maxBytes)
+            throw new Error("Workbook RPC byte budget exceeded.");
+    }
+}
+function valid(message: unknown): message is Message { return !!message && typeof message === "object" && (message as Message).protocol === PROTOCOL; }
+/** Whole-session ownership stays in the Worker. Storage and optional transport remain
+ * host capabilities, reached through bounded reverse RPC; viewport buffers transfer. */
+export function createWorkbookWorkerSession(options: WorkbookKernelSessionOptions, config: WorkbookWorkerClientOptions): WorkbookKernelSession {
+    for (const value of [config.maxPendingRequests ?? 64, config.requestTimeoutMs ?? 30000, config.maxMessageBytes ?? 32 * 1024 * 1024])
+        if (!Number.isSafeInteger(value) || value < 1)
+            throw new Error("Invalid Workbook Worker budget.");
+    const endpoint = config.createWorker?.() ?? (platform.Worker ? new platform.Worker(config.workerUrl ?? resolveDefaultWorkbookWorkerUrl()) : undefined);
+    if (!endpoint)
+        throw new Error("Workbook Worker requires a host URL/factory or explicit inlineFallback.");
+    const pending = new Map<number, {
+        resolve(value: unknown): void;
+        reject(error: Error): void;
+        timer: unknown;
+    }>(), change = new Set<(ids: readonly string[]) => void>(), presence = new Set<(p: ActorPresence) => void>();
+    let next = 0, disposed = false;
+    const summary: WorkbookWorkerSummary = {};
+    const request = (method: string, args: unknown[]): Promise<unknown> => {
+        if (disposed)
+            return Promise.reject(new Error("Workbook Worker disposed."));
+        if (pending.size >= (config.maxPendingRequests ?? 64))
+            return Promise.reject(new Error("Workbook Worker pending request budget exceeded."));
+        checkMessage(args, config.maxMessageBytes);
+        const id = ++next;
+        return new Promise((resolve, reject) => { const timer = platform.setTimeout(() => { pending.delete(id); reject(new Error("Workbook Worker request timed out.")); }, config.requestTimeoutMs ?? 30000); pending.set(id, { resolve, reject, timer }); endpoint.postMessage({ protocol: PROTOCOL, kind: "call", id, method, args }); });
+    };
+    const onMessage = (event: {
+        readonly data: unknown;
+    }): void => {
+        if (!valid(event.data))
+            return;
+        const message = event.data;
+        try {
+            checkMessage(message, config.maxMessageBytes);
+        }
+        catch {
+            return;
+        }
+        if (message.kind === "response" && message.id !== undefined) {
+            const task = pending.get(message.id);
+            if (!task)
+                return;
+            pending.delete(message.id);
+            platform.clearTimeout(task.timer);
+            if (message.error)
+                task.reject(new Error(message.error));
+            else {
+                const result = message.value as {
+                    result: unknown;
+                    summary?: WorkbookWorkerSummary;
+                };
+                if (result.summary)
+                    Object.assign(summary, result.summary);
+                task.resolve(result.result);
+            }
+        }
+        else if (message.kind === "store" && message.id !== undefined) {
+            if (!storageMethods.includes(message.method as typeof storageMethods[number]))
+                return;
+            const method = options.store[message.method as typeof storageMethods[number]] as ((...args: unknown[]) => Promise<unknown>) | undefined;
+            void Promise.resolve().then(() => method ? method.apply(options.store, message.args ?? []) : undefined).then(value => endpoint.postMessage({ protocol: PROTOCOL, kind: "storeResponse", id: message.id, value }, buffers(value))).catch(error => endpoint.postMessage({ protocol: PROTOCOL, kind: "storeResponse", id: message.id, error: String(error) }));
+        }
+        else if (message.kind === "event") {
+            if (message.event === "change")
+                change.forEach(listener => listener(message.value as string[]));
+            else if (message.event === "presence")
+                presence.forEach(listener => listener(message.value as ActorPresence));
+            else if (message.event === "sync")
+                options.transport?.sendSyncFrame(message.value as Uint8Array);
+            else if (message.event === "sendPresence")
+                options.transport?.sendPresence(message.value as ActorPresence);
+        }
+    };
+    endpoint.addEventListener("message", onMessage);
+    const offSync = options.transport?.onSyncFrame(frame => endpoint.postMessage({ protocol: PROTOCOL, kind: "sync", value: frame })), offPresence = options.transport?.onPresence(value => endpoint.postMessage({ protocol: PROTOCOL, kind: "presence", value }));
+    const initialized = request("initialize", [{ actorId: options.actorId, actorKind: options.actorKind, allowDirectCommit: options.allowDirectCommit, hostLocale: options.hostLocale, transport: !!options.transport, managesAssetIndex: options.store.managesAssetIndex }]);
+    void initialized.catch(() => { });
+    const proxy = new Proxy({}, { get(_target, key) {
+            if (key === "options")
+                return options;
+            if (key === "store")
+                throw new Error("Worker-owned tiles are available through binary projectViewport/getCell.");
+            if (key === "loadedChunkIds")
+                return summary?.loaded ?? [];
+            if (key === "getStyles")
+                return () => summary?.styles;
+            if (key === "getManifest")
+                return () => summary?.manifest;
+            if (key === "suggestions")
+                return (branchId?: string) => summary.suggestions?.filter(op => !branchId || (op as {
+                    branchId: string;
+                }).branchId === branchId) ?? [];
+            if (key === "onChange")
+                return (listener: (ids: readonly string[]) => void) => { change.add(listener); return () => change.delete(listener); };
+            if (key === "onPresence")
+                return (listener: (p: ActorPresence) => void) => { presence.add(listener); return () => presence.delete(listener); };
+            if (key === "sendPresence")
+                return (value: unknown) => endpoint.postMessage({ protocol: PROTOCOL, kind: "sendPresence", value });
+            if (methods.includes(key as typeof methods[number]))
+                return async (...args: unknown[]) => {
+                    await initialized;
+                    if (key === "open" && options.transport)
+                        await options.transport.connect(decodeChunkManifest(await options.store.readManifest()).documentId);
+                    try {
+                        return await request(String(key), args);
+                    }
+                    finally {
+                        if (key === "dispose") {
+                            disposed = true;
+                            offSync?.();
+                            offPresence?.();
+                            options.transport?.disconnect();
+                            endpoint.removeEventListener("message", onMessage);
+                            endpoint.terminate?.();
+                            change.clear();
+                            presence.clear();
+                            for (const task of pending.values()) {
+                                platform.clearTimeout(task.timer);
+                                task.reject(new Error("Workbook Worker disposed."));
+                            }
+                            pending.clear();
+                        }
+                    }
+                };
+            return undefined;
+        } });
+    return proxy as WorkbookKernelSession;
+}
+// Manifest decoding is the shared compact codec, supplied below without DOM globals.
+import { decodeChunkManifest } from "../chunk-package/codec.js";
+interface WorkbookWorkerSummary {
+    manifest?: ReturnType<WorkbookKernelSession["getManifest"]>;
+    styles?: ReturnType<WorkbookKernelSession["getStyles"]>;
+    loaded?: readonly string[];
+    suggestions?: ReturnType<WorkbookKernelSession["suggestions"]>;
+}
+export function createWorkbookSessionWorkerServer(endpoint: KernelMessageEndpoint): () => void {
+    let session: WorkbookKernelSession | undefined, nextStore = 0;
+    let sentManifest: ReturnType<WorkbookKernelSession["getManifest"]> | undefined, sentLoaded = -1, sentSuggestions = -1;
+    const stores = new Map<number, {
+        method: string;
+        resolve(value: unknown): void;
+        reject(error: Error): void;
+    }>(), sync = new Set<(frame: Uint8Array) => void>(), presences = new Set<(presence: ActorPresence) => void>();
+    const store = new Proxy({}, { get(_target, method) {
+            if (method === "managesAssetIndex")
+                return true;
+            if (storageMethods.includes(method as typeof storageMethods[number]))
+                return (...args: unknown[]) => {
+                    if (stores.size >= 64)
+                        return Promise.reject(new Error("Storage RPC budget exceeded."));
+                    const id = ++nextStore;
+                    return new Promise((resolve, reject) => { stores.set(id, { method: String(method), resolve, reject }); endpoint.postMessage({ protocol: PROTOCOL, kind: "store", id, method, args }, buffers(args)); });
+                };
+            return undefined;
+        } });
+    const sendEvent = (event: string, value: unknown): void => endpoint.postMessage({ protocol: PROTOCOL, kind: "event", event, value }, buffers(value));
+    let queue = Promise.resolve();
+    const onMessage = (event: {
+        readonly data: unknown;
+    }): void => {
+        if (!valid(event.data))
+            return;
+        const message = event.data;
+        try {
+            checkMessage(message);
+        }
+        catch (error) {
+            if (message.id !== undefined)
+                endpoint.postMessage({ protocol: PROTOCOL, kind: "response", id: message.id, error: String(error) });
+            return;
+        }
+        if (message.kind === "storeResponse" && message.id !== undefined) {
+            const task = stores.get(message.id);
+            stores.delete(message.id);
+            if (message.error)
+                task?.reject(new Error(message.error));
+            else {
+                if (task?.method === "readChunk" && message.value && typeof message.value === "object")
+                    markTransferredWorkbookSnapshot((message.value as { snapshot?: unknown }).snapshot);
+                task?.resolve(message.value);
+            }
+            return;
+        }
+        if (message.kind === "sync") {
+            sync.forEach(listener => listener(message.value as Uint8Array));
+            return;
+        }
+        if (message.kind === "presence") {
+            presences.forEach(listener => listener(message.value as ActorPresence));
+            return;
+        }
+        if (message.kind === "sendPresence") {
+            session?.sendPresence(message.value as Omit<ActorPresence, "actorId" | "actorKind">);
+            return;
+        }
+        if (message.kind !== "call" || message.id === undefined)
+            return;
+        queue = queue.catch(() => { }).then(async () => {
+            try {
+                let result: unknown;
+                if (message.method === "initialize") {
+                    const input = message.args?.[0] as {
+                        actorId: string;
+                        actorKind?: "human" | "agent" | "system";
+                        allowDirectCommit?: boolean;
+                        hostLocale?: string;
+                        transport: boolean;
+                    };
+                    session = new WorkbookKernelSession({ actorId: input.actorId, ...(input.actorKind ? { actorKind: input.actorKind } : {}), ...(input.allowDirectCommit === undefined ? {} : { allowDirectCommit: input.allowDirectCommit }), ...(input.hostLocale ? { hostLocale: input.hostLocale } : {}), store: store as WorkbookKernelSessionOptions["store"], ...(input.transport ? { transport: { connect: async () => { }, disconnect() { }, sendSyncFrame: frame => sendEvent("sync", frame), sendPresence: value => sendEvent("sendPresence", value), onSyncFrame: listener => { sync.add(listener); return () => { sync.delete(listener); }; }, onPresence: listener => { presences.add(listener); return () => { presences.delete(listener); }; } } } : {}) });
+                    session.onChange(ids => sendEvent("change", ids));
+                    session.onPresence(value => sendEvent("presence", value));
+                }
+                else {
+                    if (!session || !methods.includes(message.method as typeof methods[number]))
+                        throw new Error("Unsupported Workbook Worker method.");
+                    const callable = session[message.method as typeof methods[number]] as (...args: unknown[]) => Promise<unknown>;
+                    result = await callable.apply(session, message.args ?? []);
+                }
+                const summary: WorkbookWorkerSummary = {};
+                if (message.method !== "initialize" && message.method !== "dispose") {
+                    const current = session!, manifest = current.getManifest(), force = message.method === "open";
+                    // Stable package metadata is projected once, then only when it
+                    // changes. Hot responses must not clone the whole chunk index.
+                    if (force || sentManifest !== manifest) {
+                        summary.manifest = manifest;
+                        sentManifest = manifest;
+                    }
+                    if (force || message.method === "flush")
+                        summary.styles = current.getStyles();
+                    if (force || sentLoaded !== current.store.tiles.size) {
+                        summary.loaded = current.loadedChunkIds;
+                        sentLoaded = current.store.tiles.size;
+                    }
+                    if (force || sentSuggestions !== current.suggestionVersion) {
+                        summary.suggestions = current.suggestions();
+                        sentSuggestions = current.suggestionVersion;
+                    }
+                }
+                endpoint.postMessage({ protocol: PROTOCOL, kind: "response", id: message.id, value: { result, ...(Object.keys(summary).length ? { summary } : {}) } }, buffers(result));
+            }
+            catch (error) {
+                endpoint.postMessage({ protocol: PROTOCOL, kind: "response", id: message.id, error: String(error) });
+            }
+        });
+    };
+    endpoint.addEventListener("message", onMessage);
+    return () => {
+        endpoint.removeEventListener("message", onMessage);
+        for (const task of stores.values())
+            task.reject(new Error("Worker server disposed."));
+        stores.clear();
+        void session?.dispose();
+    };
+}

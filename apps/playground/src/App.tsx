@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   createWordDocument,
   createPresentation,
@@ -14,7 +14,8 @@ import type {
   WordTheme,
 } from "@doffi/core";
 import { DEFAULT_MAX_ZIP_BYTES } from "@doffi/office";
-import { importOfficeInWorker } from "./open-docx.js";
+import { disposeOfficeOpenWorker, importOfficeInWorker } from "./open-docx.js";
+import type { OfficeOpenProgress } from "./open-docx.js";
 import type { DocxExportReport, OfficeImportProgress, PptxExportReport, XlsxExportProgress } from "@doffi/office";
 import { loadStoredWordDefaultTemplate } from "@doffi/editor";
 import type {
@@ -37,6 +38,7 @@ import {
 } from "./office-export.js";
 import { workbookTextCommandProperties } from "./workbook-text-command.js";
 import { wordWebFonts } from "./word-web-fonts.js";
+import { adaptWordSampleProposal } from "./word-proposal.js";
 import { docxDiagnosticsEnabled, docxDiagnosticsNotice, reportDocx, retainDocx } from "./docx-diagnostics.js";
 import { downloadBytes } from "./download.js";
 import { Icon } from "./icons.js";
@@ -103,7 +105,28 @@ function sameDocumentMeta(a: ActiveDocumentMeta | undefined, b: ActiveDocumentMe
   );
 }
 
+function exportFilename(sourceName: string | undefined, ext: string, fallback: string): string {
+  const base = (sourceName ?? "")
+    .replace(/\.(?:docx|pptx|xlsx|zip)$/i, "")
+    .replace(/[\\/:*?"<>|]/g, "_")
+    .trim();
+  return (base || fallback) + "." + ext;
+}
+
+const WordV3Playground = lazy(() => import("./WordV3Playground.js").then(module => ({ default: module.WordV3Playground })));
+
+const WorkbookV3Playground = lazy(() => import("./WorkbookV3Playground.js").then(module => ({ default: module.WorkbookV3Playground })));
+const PresentationV3Playground = lazy(() => import("./PresentationV3Playground.js").then(module => ({ default: module.PresentationV3Playground })));
+
 export function App() {
+  const params = new URLSearchParams(window.location.search);
+  if (params.get("word-v3") === "1") return <Suspense fallback={<p role="status">正在打开 Word v3…</p>}><WordV3Playground /></Suspense>;
+  if (params.get("workbook-v3") === "1") return <Suspense fallback={<p role="status">正在打开 Workbook v3…</p>}><WorkbookV3Playground /></Suspense>;
+  if (params.get("presentation-v3") === "1") return <Suspense fallback={<p role="status">正在打开 Presentation v3…</p>}><PresentationV3Playground /></Suspense>;
+  return <DefaultWorkspace />;
+}
+
+function DefaultWorkspace() {
   const [home, setHome] = useState(true);
   const [libraryVisible, setLibraryVisible] = useState(() => {
     try {
@@ -150,7 +173,7 @@ export function App() {
   const [workbook, setWorkbook] = useState<HostedWorkbook>();
   const [workbookTick, refreshWorkbookMetadata] = useState(0);
   const [candidate, setCandidate] = useState<WorkbookCandidate>();
-  const [progress, setProgress] = useState<OfficeImportProgress>();
+  const [progress, setProgress] = useState<OfficeImportProgress | OfficeOpenProgress>();
   const loadRef = useRef<AbortController>(undefined);
   const activeDocument = useRef<OpenedWorkspaceDocument>(undefined);
   // The workspace owns one inactive preview alongside its cached Worker.
@@ -295,6 +318,7 @@ export function App() {
     setSubmitted(false);
     setDocxReport(undefined);
     setPptxReport(undefined);
+    setPageCount(0);
     clearPageCountTimer();
     if (!model) {
       setSession(undefined);
@@ -402,6 +426,7 @@ export function App() {
       exportRef.current?.controller.abort();
       exportRef.current = undefined;
       disposeOfficeExportWorker();
+      disposeOfficeOpenWorker();
       for (const s of sessions.current.values()) s.dispose();
       sessions.current.clear();
       for (const document of opened.current.values())
@@ -567,30 +592,37 @@ export function App() {
         if (diagnose) captureId = await retainDocx(value, controller.signal);
         if (controller.signal.aborted || current !== generation.current) return;
         phaseStarted = performance.now();
-        const files = await importOfficeInWorker(value, "docx", createOpaqueId(), createOpaqueId(), controller.signal);
+        const files = await importOfficeInWorker(value, "docx", createOpaqueId(), createOpaqueId(), controller.signal, {
+          transfer: !diagnose,
+          onProgress: (value) => { if (current === generation.current) setProgress(value); },
+        });
         if (controller.signal.aborted || current !== generation.current) return;
         docxPhase = "open-document";
         phaseStarted = performance.now();
+        setProgress({ label: "正在建立文档模型…" });
         next = openDocument(files, { kind: "document" });
         if (captureId) {
           docxCaptures.current.set(next, captureId);
           reportDocx(captureId, docxPhase, phaseStarted, { annotations: next.snapshot().annotations.length });
         }
+      } else if (kind === "pptx") {
+        const files = await importOfficeInWorker(value, "pptx", createOpaqueId(), createOpaqueId(), controller.signal, {
+          transfer: !diagnose,
+          onProgress: (value) => { if (current === generation.current) setProgress(value); },
+        });
+        if (controller.signal.aborted || current !== generation.current) return;
+        setProgress({ label: "正在建立文档模型…" });
+        next = openDocument(files, { kind: "presentation" });
       } else {
-        next = kind === "xlsx" || kind === "package"
-          ? await openWorkbookFile(value, kind, createOpaqueId(), createOpaqueId(), {
-              signal: controller.signal,
-              onProgress(value) {
-                if (current === generation.current) setProgress(value);
-              },
-              onFailure(error) {
-                if (activeDocument.current === next) setError(error.message);
-              },
-            })
-          : openDocument(
-              await importOfficeInWorker(value, "pptx", createOpaqueId(), createOpaqueId(), controller.signal),
-              { kind: "presentation" },
-            );
+        next = await openWorkbookFile(value, kind, createOpaqueId(), createOpaqueId(), {
+          signal: controller.signal,
+          onProgress(value) {
+            if (current === generation.current) setProgress(value);
+          },
+          onFailure(error) {
+            if (activeDocument.current === next) setError(error.message);
+          },
+        });
       }
       if (current === generation.current && !controller.signal.aborted) {
         if (next.kind === "workbook") {
@@ -679,7 +711,7 @@ export function App() {
         if (active.snapshot().manifest.revision !== identity.revision) {
           throw new Error("导出期间文档已变化，请重新导出。");
         }
-        downloadBytes(bytes, "document.zip", "application/zip");
+        downloadBytes(bytes, exportFilename(activeFile?.name, "zip", "document"), "application/zip");
       },
     );
   }
@@ -741,6 +773,7 @@ export function App() {
       leaveExport();
       setError("");
       setLoading(false);
+      setProgress(undefined);
       activate(cached, file);
     } else if (file.id === "report" || file.id === "presentation") {
       void openReport(file.id === "presentation");
@@ -788,7 +821,7 @@ export function App() {
           }
           downloadBytes(
             result.bytes,
-            "document.docx",
+            exportFilename(activeFile?.name, "docx", "document"),
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
           );
           setDocxReport(result.report);
@@ -806,7 +839,7 @@ export function App() {
           }
           downloadBytes(
             result.bytes,
-            "presentation.pptx",
+            exportFilename(activeFile?.name, "pptx", "presentation"),
             "application/vnd.openxmlformats-officedocument.presentationml.presentation",
           );
           setPptxReport(result.report);
@@ -837,13 +870,7 @@ export function App() {
         const proposal = await sampleProposal();
         if (current !== generation.current || workbenchRef.current !== view) return;
         const request = view.request() ?? view.buildRequest();
-        view.loadProposal(request, {
-          ...proposal,
-          requestId: request.requestId,
-          documentId: request.documentId,
-          baseRevision: request.baseRevision,
-          annotationIds: request.annotations.map((annotation) => annotation.annotationId),
-        });
+        view.loadProposal(request, adaptWordSampleProposal(proposal, request));
       }
     } catch (reason) {
       if (current === generation.current)
@@ -871,6 +898,10 @@ export function App() {
             protocolVersion: 1,
             taskId,
             format,
+            options: {
+              timeoutMs: 120_000,
+              limits: { maxNodes: 300_000, maxPages: 1024, maxPrintNodes: 1_500_000 },
+            },
             input: {
               format: "document-package-zip",
               documentId: identity.documentId,
@@ -970,6 +1001,11 @@ export function App() {
     content: "读取对象与批注",
     validate: "校验工作簿",
   };
+  const progressMessage = progress
+    ? "label" in progress
+      ? progress.label + (progress.percent === undefined ? "" : ` · ${progress.percent}%`)
+      : `${progressLabels[progress.phase]} · ${progress.completed} / ${progress.total}`
+    : candidate ? "正在准备工作簿预览…" : "正在读取…";
   useEffect(() => {
     const view = isPresentation ? presentationRef.current : workbenchRef.current;
     if (!view || workbook) return;
@@ -1209,8 +1245,12 @@ export function App() {
       else {
         const view = workbenchRef.current;
         const chosen = view?.selection();
+        if (!view) return;
+        if (!chosen) {
+          setError("请先在文档中选中要批注的文字或区域。");
+          return;
+        }
         void (async () => {
-          if (!view || !chosen) return;
           await view.ready;
           view.startAnnotation(chosen);
         })().catch((reason) => setError(reason.message));
@@ -1235,11 +1275,19 @@ export function App() {
     },
     undo() {
       if (workbook || isPresentation) runNative("undo");
-      else sessionRef.current?.undo();
+      else {
+        sessionRef.current?.undo();
+        workbenchRef.current?.focus();
+        void workbenchRef.current?.settled().then(() => workbenchRef.current?.focus());
+      }
     },
     redo() {
       if (workbook || isPresentation) runNative("redo");
-      else sessionRef.current?.redo();
+      else {
+        sessionRef.current?.redo();
+        workbenchRef.current?.focus();
+        void workbenchRef.current?.settled().then(() => workbenchRef.current?.focus());
+      }
     },
     goToPage(page: number) {
       void workbenchRef.current?.goToPage(page).catch((reason) => setError(reason.message));
@@ -1527,6 +1575,7 @@ export function App() {
 
   const ribbonProps = useMemo(
     () => ({
+      documentKey: activeFile?.id ?? "",
       webFonts: wordWebFonts,
       kind: officeKind,
       tab: officeTab,
@@ -1590,6 +1639,7 @@ export function App() {
       handleToggleImmersiveReader,
       splitWindow,
       handleToggleSplitWindow,
+      activeFile?.id,
     ],
   );
 
@@ -1662,6 +1712,8 @@ export function App() {
     leaveExport();
     loadRef.current?.abort();
     loadRef.current = undefined;
+    setLoading(false);
+    setProgress(undefined);
     let nextModel = openDocument(createWordDocument({ documentId: createOpaqueId() }), {
       kind: "document",
     });
@@ -1769,6 +1821,8 @@ export function App() {
     leaveExport();
     loadRef.current?.abort();
     loadRef.current = undefined;
+    setLoading(false);
+    setProgress(undefined);
     activate(
       openDocument(createPresentation({ documentId: createOpaqueId() }), { kind: "presentation" }),
       {
@@ -1797,6 +1851,7 @@ export function App() {
         (!commentsVisible ? " hide-comments" : "")
       }
     >
+      {home && <nav style={{ position: "absolute", top: 20, right: 24, zIndex: 4, display: "flex", gap: 16 }}><a href="?word-v3=1">试用 Word v3</a><a href="?workbook-v3=1">试用 Workbook v3</a><a href="?presentation-v3=1">试用 Presentation v3</a></nav>}
       {home && (
         <WelcomeScreen
           loading={loading}
@@ -1815,11 +1870,7 @@ export function App() {
         <div className="welcome-feedback" aria-label="文件读取状态">
           {loading && (
             <p role="status">
-              {progress
-                ? `${progressLabels[progress.phase]} · ${progress.completed} / ${progress.total}`
-                : candidate
-                  ? "正在准备工作簿预览…"
-                  : "正在读取…"}{" "}
+              {progressMessage}{" "}
               <button onClick={cancelLoad}>取消读取</button>
             </p>
           )}
@@ -1970,11 +2021,7 @@ export function App() {
           )}
           {loading && (
             <p role="status">
-              {progress
-                ? `${progressLabels[progress.phase]} · ${progress.completed} / ${progress.total}`
-                : candidate
-                  ? "正在准备工作簿预览…"
-                  : "正在读取…"}{" "}
+              {progressMessage}{" "}
               <button onClick={cancelLoad}>取消读取</button>
             </p>
           )}
@@ -2167,6 +2214,7 @@ export function App() {
           <>
             <DocumentWorkbench
               session={session}
+              initialEditing={editing}
               wordWebFonts={wordWebFonts}
               appearance="workspace"
               annotationTrigger="command"
@@ -2182,7 +2230,6 @@ export function App() {
                 workbenchRef.current = view;
                 if (view) {
                   const captureId = docxCaptures.current.get(model), started = performance.now();
-                  if (editing) void view.setEditing(true).catch((reason) => setError(reason.message));
                   void view.ready
                     .then(() => {
                       if (captureId) reportDocx(captureId, "preview", started, { annotations: session.getAnnotations().length });

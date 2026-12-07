@@ -50,16 +50,20 @@ export function openDocument(
   return contentModel(buildDocumentState(files, limits));
 }
 
-/** Capture a validated revision for consumers that require default read limits. */
+/** Capture a validated revision for consumers whose limits cover the opened state. */
 export function captureContentModel(
   input: ContentDocumentModel,
   kind: ContentDocumentModel["kind"] = input.kind,
+  limits?: Partial<DocumentReadLimits>,
 ): ContentDocumentModel {
+  const effective = readLimits(limits);
   const state = contentSource(input);
-  if (state?.snapshot.manifest.kind === kind &&
+  if (
+    state?.snapshot.manifest.kind === kind &&
     (Object.keys(DEFAULT_DOCUMENT_READ_LIMITS) as (keyof DocumentReadLimits)[]).every(
-      key => state.limits[key] <= DEFAULT_DOCUMENT_READ_LIMITS[key],
-    ))
+      (key) => state.limits[key] <= effective[key],
+    )
+  )
     return contentModel(state);
-  return openDocument(input.serialize(), { kind });
+  return openDocument(input.serialize(), { kind, ...(limits ? { limits } : {}) });
 }

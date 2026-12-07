@@ -83,3 +83,8 @@ export {
 export { copyWordClipboardFormat, wordClipboardStyleDefinition } from "./word-clipboard-format.js";
 export type { WordClipboardFormat, WordClipboardStyleDefinition } from "./word-clipboard-format.js";
 export { copyWordClipboardImages } from "./word-clipboard-images.js";
+
+export * from "./word-v3/index.js";
+
+export * from "./workbook-v3/index.js";
+export * from "./presentation-v3/index.js";

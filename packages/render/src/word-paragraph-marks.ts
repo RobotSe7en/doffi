@@ -27,7 +27,7 @@ export function composeWordParagraphMarks(
     };
   for (const marker of markers) {
     const id = marker.dataset.nodeId,
-      paragraph = marker.parentElement;
+      paragraph = marker.closest<HTMLElement>("p,h1,h2,h3,h4,h5,h6");
     if (!id || !paragraph?.dataset.nodeId) continue;
     const css = resolver.get(project(id));
     ownViewAttribute(marker, "contenteditable");

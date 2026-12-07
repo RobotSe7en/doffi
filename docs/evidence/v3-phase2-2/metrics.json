@@ -1,0 +1,1978 @@
+{
+  "runtime": "v24.16.0",
+  "runtimeSource": {
+    "files": [
+      "packages/core/src/chunk-package/schema.ts",
+      "packages/render/src/word-font-probe.ts",
+      "packages/render/src/word-numbering.ts",
+      "packages/render/src/word-paragraph-marks.ts",
+      "packages/render/src/word-v3/cancel.ts",
+      "packages/render/src/word-v3/chunk-dom.ts",
+      "packages/render/src/word-v3/index.ts",
+      "packages/render/src/word-v3/layout-index.ts",
+      "packages/render/src/word-v3/measure-pool.ts",
+      "packages/render/src/word-v3/page-dom.ts",
+      "packages/render/src/word-v3/print-v3.ts",
+      "packages/render/src/word-v3/task-scheduler.ts",
+      "packages/render/src/word-v3/virtualized-canvas.ts"
+    ],
+    "sha256": "51a568f27b357615d2754583040fa6229820244071ad64d37dc0cd4dcd1fbc9a"
+  },
+  "benchmarkSource": {
+    "files": [
+      "scripts/phase2-2-word-virtualization-benchmark.mjs",
+      "scripts/word-v3-browser-harness.mjs"
+    ],
+    "sha256": "f9044a982b9c7f37c6108922fca2172eb4c805569a60b2c6f09947fa335ea011"
+  },
+  "browser": "Chromium (Playwright; local executable or pinned shell)",
+  "chromiumVersion": "158.0.8127.108",
+  "platform": "darwin",
+  "architecture": "arm64",
+  "cpu": "Apple M5",
+  "fonts": [
+    {
+      "family": "Doffi Serif SC",
+      "file": "apps/playground/src/assets/word-fonts/serif-regular.woff2",
+      "sha256": "83426e642e3a31068ad0821ee44aaf3b944e0fdceaf6f48ecc3ea26e448a5b18",
+      "local": false,
+      "version": "Version 2.003;hotconv 1.1.1;makeotfexe 2.6.0",
+      "source": "https://deb.debian.org/debian/pool/main/f/fonts-noto-cjk/fonts-noto-cjk_20240730+repack1-1_all.deb",
+      "license": "SIL-OFL-1.1",
+      "weight": "400",
+      "style": "normal"
+    },
+    {
+      "family": "Doffi Sans SC",
+      "file": "apps/playground/src/assets/word-fonts/sans-regular.woff2",
+      "sha256": "c56c2b7c06b08610a65bbf52f63bcdffcb8033779c9c671af381613fd260c268",
+      "local": false,
+      "version": "Version 2.004;hotconv 1.0.118;makeotfexe 2.5.65603",
+      "source": "https://deb.debian.org/debian/pool/main/f/fonts-noto-cjk/fonts-noto-cjk_20240730+repack1-1_all.deb",
+      "license": "SIL-OFL-1.1",
+      "weight": "400",
+      "style": "normal"
+    },
+    {
+      "family": "Doffi Fangsong SC",
+      "file": "apps/playground/src/assets/word-fonts/fangsong-regular.woff2",
+      "sha256": "5ddbe83d5909474f3a513645388a1f4452d41b6ce72bcec4527bbee1c760e398",
+      "local": false,
+      "version": "Version 0.212",
+      "source": "https://github.com/TrionesType/zhuque/releases/download/v0.212/ZhuqueFangsong-v0.212.zip",
+      "license": "SIL-OFL-1.1",
+      "weight": "400",
+      "style": "normal"
+    },
+    {
+      "family": "Doffi Kai SC",
+      "file": "apps/playground/src/assets/word-fonts/kai-regular.woff2",
+      "sha256": "aac6916a2279b065d2373ad741717e2ccdcca723e225352ab98f2da69afbcaea",
+      "local": false,
+      "version": "Version 1.530; October 18, 2026",
+      "source": "https://github.com/lxgw/LxgwWenKai/releases/download/v1.530/LXGWWenKai-Regular.ttf",
+      "license": "SIL-OFL-1.1",
+      "weight": "400",
+      "style": "normal"
+    },
+    {
+      "family": "SimSun",
+      "file": "fonts/local/simsun.woff",
+      "sha256": "b80bd6b0b913d89fb3caf8b190f0e62097330d6d8e44c10deca4bc3f7340b268",
+      "local": true,
+      "version": "Version 5.21",
+      "source": "Local Microsoft Office font installation",
+      "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.",
+      "weight": "400",
+      "style": "normal"
+    },
+    {
+      "family": "NSimSun",
+      "file": "fonts/local/nsimsun.woff",
+      "sha256": "cc4889b7205e64d93142fb35b3b2050414028cee2cc93367edb5d577931d3b2d",
+      "local": true,
+      "version": "Version 5.21",
+      "source": "Local Microsoft Office font installation",
+      "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.",
+      "weight": "400",
+      "style": "normal"
+    },
+    {
+      "family": "SimHei",
+      "file": "fonts/local/simhei.woff",
+      "sha256": "5e84019febf8d4dabfeef1ae6bcf1fa60ded422b7ff06676532b7548eb3bf8d1",
+      "local": true,
+      "version": "Version 5.03i",
+      "source": "Local Microsoft Office font installation",
+      "license": null,
+      "weight": "400",
+      "style": "normal"
+    },
+    {
+      "family": "FangSong",
+      "file": "fonts/local/fangsong.woff",
+      "sha256": "a75529fb75fa6875943e8c24ae1e1e03066781459136b8666de3f021f9931454",
+      "local": true,
+      "version": "Version 5.01i",
+      "source": "Local Microsoft Office font installation",
+      "license": null,
+      "weight": "400",
+      "style": "normal"
+    },
+    {
+      "family": "KaiTi",
+      "file": "fonts/local/kaiti.woff",
+      "sha256": "d18801f85b1e8dd1baf7d32523125c02cf5e91e8155c5640f8fe53de046a12ab",
+      "local": true,
+      "version": "Version 5.01i",
+      "source": "Local Microsoft Office font installation",
+      "license": null,
+      "weight": "400",
+      "style": "normal"
+    },
+    {
+      "family": "DengXian",
+      "file": "fonts/local/dengxian.woff",
+      "sha256": "3938bd8ab2d4232a448bb01480ebb9cfb9104e95232201376864886c38d7c233",
+      "local": true,
+      "version": "Version 1.21",
+      "source": "Local Microsoft Office font installation",
+      "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.",
+      "weight": "400",
+      "style": "normal"
+    },
+    {
+      "family": "DengXian",
+      "file": "fonts/local/dengxian-bold.woff",
+      "sha256": "5d0c67461e1b4a4f19404a9c30a4e5bd50176d363033628dec79d1ec7dc82cea",
+      "local": true,
+      "version": "Version 1.21",
+      "source": "Local Microsoft Office font installation",
+      "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.",
+      "weight": "700",
+      "style": "normal"
+    },
+    {
+      "family": "DengXian Light",
+      "file": "fonts/local/dengxian-light.woff",
+      "sha256": "c1cc37d6fac30a1a3161b147b771644b89766f409cb3a64c6ba78d02e234c5f2",
+      "local": true,
+      "version": "Version 1.21",
+      "source": "Local Microsoft Office font installation",
+      "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.",
+      "weight": "300",
+      "style": "normal"
+    },
+    {
+      "family": "Microsoft YaHei",
+      "file": "fonts/local/yahei.woff",
+      "sha256": "53e34859ce591617abb81edf62f7e6b814e022a3769a14a47147291bbaca3d18",
+      "local": true,
+      "version": "Version 6.30",
+      "source": "Local Microsoft Office font installation",
+      "license": "Microsoft supplied font. You may use this font to create, display and print content as permitted by the license terms, or terms of use, of the Microsoft product, service or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.",
+      "weight": "400",
+      "style": "normal"
+    },
+    {
+      "family": "Microsoft YaHei",
+      "file": "fonts/local/yahei-bold.woff",
+      "sha256": "794cd2a8511529f8aa8dcd960c73d0828fa5f89a363a1a68a92142ba1e3c390e",
+      "local": true,
+      "version": "Version 6.30",
+      "source": "Local Microsoft Office font installation",
+      "license": "Microsoft supplied font. You may use this font to create, display and print content as permitted by the license terms, or terms of use, of the Microsoft product, service or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.",
+      "weight": "700",
+      "style": "normal"
+    },
+    {
+      "family": "Microsoft YaHei Light",
+      "file": "fonts/local/yahei-light.woff",
+      "sha256": "d96dd3d7e7d2bf0299c457fe483c38d464341ca57fe275cc2738567a90d6533e",
+      "local": true,
+      "version": "Version 6.24",
+      "source": "Local Microsoft Office font installation",
+      "license": "Microsoft supplied font. You may use this font to create, display and print content as permitted by the license terms, or terms of use, of the Microsoft product, service or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.",
+      "weight": "290",
+      "style": "normal"
+    },
+    {
+      "family": "Microsoft YaHei UI",
+      "file": "fonts/local/yahei-ui.woff",
+      "sha256": "4397e44a3a7d00bf44c2db4fe3eff7e2772e6a499dbb1877b39b23993c795a0f",
+      "local": true,
+      "version": "Version 6.30",
+      "source": "Local Microsoft Office font installation",
+      "license": "Microsoft supplied font. You may use this font to create, display and print content as permitted by the license terms, or terms of use, of the Microsoft product, service or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.",
+      "weight": "400",
+      "style": "normal"
+    },
+    {
+      "family": "Microsoft YaHei UI",
+      "file": "fonts/local/yahei-ui-bold.woff",
+      "sha256": "44774aa820d640420627a095e5a523d33e3ca185393f47e3ac78a32d3839560a",
+      "local": true,
+      "version": "Version 6.30",
+      "source": "Local Microsoft Office font installation",
+      "license": "Microsoft supplied font. You may use this font to create, display and print content as permitted by the license terms, or terms of use, of the Microsoft product, service or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.",
+      "weight": "700",
+      "style": "normal"
+    },
+    {
+      "family": "Microsoft YaHei UI Light",
+      "file": "fonts/local/yahei-ui-light.woff",
+      "sha256": "7dda56ca89bb75d854fa8287076f7fe7cd6c3819262c4628f9248938edd013e4",
+      "local": true,
+      "version": "Version 6.24",
+      "source": "Local Microsoft Office font installation",
+      "license": "Microsoft supplied font. You may use this font to create, display and print content as permitted by the license terms, or terms of use, of the Microsoft product, service or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.",
+      "weight": "290",
+      "style": "normal"
+    },
+    {
+      "family": "Microsoft JhengHei",
+      "file": "fonts/local/jhenghei.woff",
+      "sha256": "87a16d0e0e4a2072f70fe9aeb181e0200ed5b2b9c0bd0d1d3143eadea421d685",
+      "local": true,
+      "version": "Version 6.10i",
+      "source": "Local Microsoft Office font installation",
+      "license": "You may use this font as permitted by the EULA for the product in which this font is included to display and print content. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content.",
+      "weight": "400",
+      "style": "normal"
+    },
+    {
+      "family": "Microsoft JhengHei",
+      "file": "fonts/local/jhenghei-bold.woff",
+      "sha256": "b12f45cff9b79056b2637ed423503d7b16d5eefd1654ae29ae3fa3361b42cf33",
+      "local": true,
+      "version": "Version 6.10i",
+      "source": "Local Microsoft Office font installation",
+      "license": "NOTIFICATION OF LICENSE AGREEMENT \r\n\r\nYou may use this font to display and print content as permitted by the license terms for the product in which this font is included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content.",
+      "weight": "700",
+      "style": "normal"
+    },
+    {
+      "family": "STZhongsong",
+      "file": "fonts/local/stzhongsong.woff",
+      "sha256": "29405a6c3c983d021c9bcc5fa26bdec01745ce99bce47947d11e7cc8cc89a959",
+      "local": true,
+      "version": "Version 1.02",
+      "source": "Local Microsoft Office font installation",
+      "license": null,
+      "weight": "400",
+      "style": "normal"
+    },
+    {
+      "family": "STXinwei",
+      "file": "fonts/local/stxinwei.woff",
+      "sha256": "58db39575514c594d4d22f9fd6121bf2d6658bab8836b061bf68819099593ee9",
+      "local": true,
+      "version": "Version 1.02",
+      "source": "Local Microsoft Office font installation",
+      "license": null,
+      "weight": "400",
+      "style": "normal"
+    },
+    {
+      "family": "STXingkai",
+      "file": "fonts/local/stxingkai.woff",
+      "sha256": "8ab5eb9a255a93aa89076972b9c0c6887ca04e6975c6aa778cbf50be19502001",
+      "local": true,
+      "version": "Version 1.02",
+      "source": "Local Microsoft Office font installation",
+      "license": null,
+      "weight": "400",
+      "style": "normal"
+    },
+    {
+      "family": "STLiti",
+      "file": "fonts/local/stliti.woff",
+      "sha256": "d07f480bf18ebc7946e5843296c96f26516fee377674aa35d23a2489d483d35c",
+      "local": true,
+      "version": "Version 1.02",
+      "source": "Local Microsoft Office font installation",
+      "license": null,
+      "weight": "400",
+      "style": "normal"
+    },
+    {
+      "family": "STHupo",
+      "file": "fonts/local/sthupo.woff",
+      "sha256": "724fb8982d065994a067ccf22c09936d6c72dee05835a7aed35303969d765f91",
+      "local": true,
+      "version": "Version 1.02",
+      "source": "Local Microsoft Office font installation",
+      "license": null,
+      "weight": "400",
+      "style": "normal"
+    },
+    {
+      "family": "Times New Roman",
+      "file": "fonts/local/times-new-roman.woff",
+      "sha256": "7930e11433841bf97ffbaeb42c1fff0460f6637e2922a0bdd357554c5f52b506",
+      "local": true,
+      "version": "Version 7.00;O365",
+      "source": "Local Microsoft Office font installation",
+      "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.\r\n\r\nThe following license, based on the MIT license (http://en.wikipedia.org/wiki/MIT_License), applies to the OpenType Layout logic for Biblical Hebrew “Layout Logic” as jointly developed by Ralph Hancock and John Hudson. \r\n\r\nPermission is hereby granted, free of charge, to any person obtaining a copy of the OpenType Layout logic for Biblical Hebrew and associated documentation files (the “Layout Logic Software”), to deal in the Layout Logic Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Layout Logic Software, and to permit persons to whom the Layout Logic Software is furnished to do so, subject to the following conditions:\r\n\r\nThe above copyright notice and this permission notice shall be included in all copies or substantial portions of the Layout Logic Software.\r\n\r\nTHE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.",
+      "weight": "400",
+      "style": "normal"
+    },
+    {
+      "family": "Times New Roman",
+      "file": "fonts/local/times-new-roman-bold.woff",
+      "sha256": "ce077adfe3e93c1e85520896abfa3a1f92037ed71a05fdfe9fdfd7a0dde48de0",
+      "local": true,
+      "version": "Version 7.00;O365",
+      "source": "Local Microsoft Office font installation",
+      "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.\r\n\r\nThe following license, based on the MIT license (http://en.wikipedia.org/wiki/MIT_License), applies to the OpenType Layout logic for Biblical Hebrew “Layout Logic” as jointly developed by Ralph Hancock and John Hudson. \r\n\r\nPermission is hereby granted, free of charge, to any person obtaining a copy of the OpenType Layout logic for Biblical Hebrew and associated documentation files (the “Layout Logic Software”), to deal in the Layout Logic Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Layout Logic Software, and to permit persons to whom the Layout Logic Software is furnished to do so, subject to the following conditions:\r\n\r\nThe above copyright notice and this permission notice shall be included in all copies or substantial portions of the Layout Logic Software.\r\n\r\nTHE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.",
+      "weight": "700",
+      "style": "normal"
+    },
+    {
+      "family": "Times New Roman",
+      "file": "fonts/local/times-new-roman-italic.woff",
+      "sha256": "b9abf2e11a60513ea0b8c44abfc49362d9245fcf52b3db527de013220c4cae13",
+      "local": true,
+      "version": "Version 7.00;O365",
+      "source": "Local Microsoft Office font installation",
+      "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.\r\n\r\nThe following license, based on the MIT license (http://en.wikipedia.org/wiki/MIT_License), applies to the OpenType Layout logic for Biblical Hebrew “Layout Logic” as jointly developed by Ralph Hancock and John Hudson. \r\n\r\nPermission is hereby granted, free of charge, to any person obtaining a copy of the OpenType Layout logic for Biblical Hebrew and associated documentation files (the “Layout Logic Software”), to deal in the Layout Logic Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Layout Logic Software, and to permit persons to whom the Layout Logic Software is furnished to do so, subject to the following conditions:\r\n\r\nThe above copyright notice and this permission notice shall be included in all copies or substantial portions of the Layout Logic Software.\r\n\r\nTHE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.",
+      "weight": "400",
+      "style": "italic"
+    },
+    {
+      "family": "Times New Roman",
+      "file": "fonts/local/times-new-roman-bold-italic.woff",
+      "sha256": "02f43f42a263dbc2928983bdf6ff147d7dcbbd8ca2d95c4d35f23323b887de66",
+      "local": true,
+      "version": "Version 7.00;O365",
+      "source": "Local Microsoft Office font installation",
+      "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.\r\n\r\nThe following license, based on the MIT license (http://en.wikipedia.org/wiki/MIT_License), applies to the OpenType Layout logic for Biblical Hebrew “Layout Logic” as jointly developed by Ralph Hancock and John Hudson. \r\n\r\nPermission is hereby granted, free of charge, to any person obtaining a copy of the OpenType Layout logic for Biblical Hebrew and associated documentation files (the “Layout Logic Software”), to deal in the Layout Logic Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Layout Logic Software, and to permit persons to whom the Layout Logic Software is furnished to do so, subject to the following conditions:\r\n\r\nThe above copyright notice and this permission notice shall be included in all copies or substantial portions of the Layout Logic Software.\r\n\r\nTHE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.",
+      "weight": "700",
+      "style": "italic"
+    },
+    {
+      "family": "Aptos",
+      "file": "fonts/local/aptos.woff",
+      "sha256": "2791fb6e093d808e76c64d485254450f751c58b6d4507953a66a1e429c94cd60",
+      "local": true,
+      "version": "Version 2.01;O365",
+      "source": "Local Microsoft Office font installation",
+      "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.",
+      "weight": "400",
+      "style": "normal"
+    },
+    {
+      "family": "Aptos",
+      "file": "fonts/local/aptos-bold.woff",
+      "sha256": "33bbfcad59e99a993100da64fe5548e3213436ecbdf7f74aac1414892b2c7998",
+      "local": true,
+      "version": "Version 2.01;O365",
+      "source": "Local Microsoft Office font installation",
+      "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.",
+      "weight": "700",
+      "style": "normal"
+    },
+    {
+      "family": "Aptos",
+      "file": "fonts/local/aptos-italic.woff",
+      "sha256": "8facd145bd08a9c0dd6e2537fd3aa9733294b3a326b7743a7640fdd1028c9846",
+      "local": true,
+      "version": "Version 2.01;O365",
+      "source": "Local Microsoft Office font installation",
+      "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.",
+      "weight": "400",
+      "style": "italic"
+    },
+    {
+      "family": "Aptos",
+      "file": "fonts/local/aptos-bold-italic.woff",
+      "sha256": "c97691ea8993d7bbafb7839a3bc7c094e49e371b216cf6a55379729faba4c364",
+      "local": true,
+      "version": "Version 2.01;O365",
+      "source": "Local Microsoft Office font installation",
+      "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.",
+      "weight": "700",
+      "style": "italic"
+    },
+    {
+      "family": "Aptos Light",
+      "file": "fonts/local/aptos-light.woff",
+      "sha256": "a8c93aba6b72505b2a60d0de250a6c4920f4f51ed4c44cfab18eb17201754c50",
+      "local": true,
+      "version": "Version 2.01;O365",
+      "source": "Local Microsoft Office font installation",
+      "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.",
+      "weight": "300",
+      "style": "normal"
+    },
+    {
+      "family": "Aptos SemiBold",
+      "file": "fonts/local/aptos-semibold.woff",
+      "sha256": "d4122943276ea340d61a8d8782a90f182a26065f919c1ef615b9fd44af837e26",
+      "local": true,
+      "version": "Version 2.01;O365",
+      "source": "Local Microsoft Office font installation",
+      "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.",
+      "weight": "600",
+      "style": "normal"
+    },
+    {
+      "family": "Calibri",
+      "file": "fonts/local/calibri.woff",
+      "sha256": "0a2a5d16597626d196a2e7973a1583dd3b3d92e9938f504cb0193a1907eecce8",
+      "local": true,
+      "version": "Version 6.20;O365",
+      "source": "Local Microsoft Office font installation",
+      "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.\r\n\r\nThe following license, based on the MIT license (http://en.wikipedia.org/wiki/MIT_License), applies to the OpenType Layout logic for Biblical Hebrew “Layout Logic” as jointly developed by Ralph Hancock and John Hudson. \r\n\r\nPermission is hereby granted, free of charge, to any person obtaining a copy of the OpenType Layout logic for Biblical Hebrew and associated documentation files (the “Layout Logic Software”), to deal in the Layout Logic Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Layout Logic Software, and to permit persons to whom the Layout Logic Software is furnished to do so, subject to the following conditions:\r\n\r\nThe above copyright notice and this permission notice shall be included in all copies or substantial portions of the Layout Logic Software.\r\n\r\nTHE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.\r\n",
+      "weight": "400",
+      "style": "normal"
+    },
+    {
+      "family": "Calibri",
+      "file": "fonts/local/calibri-bold.woff",
+      "sha256": "09d6e9d4a486369aceb79fcc9a1510eca6cf8bcd1b87714e3d7e526faeaf3ae3",
+      "local": true,
+      "version": "Version 6.20;O365",
+      "source": "Local Microsoft Office font installation",
+      "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.\r\n\r\nThe following license, based on the MIT license (http://en.wikipedia.org/wiki/MIT_License), applies to the OpenType Layout logic for Biblical Hebrew “Layout Logic” as jointly developed by Ralph Hancock and John Hudson. \r\n\r\nPermission is hereby granted, free of charge, to any person obtaining a copy of the OpenType Layout logic for Biblical Hebrew and associated documentation files (the “Layout Logic Software”), to deal in the Layout Logic Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Layout Logic Software, and to permit persons to whom the Layout Logic Software is furnished to do so, subject to the following conditions:\r\n\r\nThe above copyright notice and this permission notice shall be included in all copies or substantial portions of the Layout Logic Software.\r\n\r\nTHE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.\r\n",
+      "weight": "700",
+      "style": "normal"
+    },
+    {
+      "family": "Calibri",
+      "file": "fonts/local/calibri-italic.woff",
+      "sha256": "916b3250b3f7991c3906b32a07f658260dc070627d712fd282eef9bdbb1e23b4",
+      "local": true,
+      "version": "Version 6.20;O365",
+      "source": "Local Microsoft Office font installation",
+      "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.\r\n\r\nThe following license, based on the MIT license (http://en.wikipedia.org/wiki/MIT_License), applies to the OpenType Layout logic for Biblical Hebrew “Layout Logic” as jointly developed by Ralph Hancock and John Hudson. \r\n\r\nPermission is hereby granted, free of charge, to any person obtaining a copy of the OpenType Layout logic for Biblical Hebrew and associated documentation files (the “Layout Logic Software”), to deal in the Layout Logic Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Layout Logic Software, and to permit persons to whom the Layout Logic Software is furnished to do so, subject to the following conditions:\r\n\r\nThe above copyright notice and this permission notice shall be included in all copies or substantial portions of the Layout Logic Software.\r\n\r\nTHE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.\r\n",
+      "weight": "400",
+      "style": "italic"
+    },
+    {
+      "family": "Calibri",
+      "file": "fonts/local/calibri-bold-italic.woff",
+      "sha256": "e0e2c1090a6f871ed87fe77b73e0e3d499134a37914a8a39e80d20f7de5b2d37",
+      "local": true,
+      "version": "Version 6.20;O365",
+      "source": "Local Microsoft Office font installation",
+      "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.\r\n\r\nThe following license, based on the MIT license (http://en.wikipedia.org/wiki/MIT_License), applies to the OpenType Layout logic for Biblical Hebrew “Layout Logic” as jointly developed by Ralph Hancock and John Hudson. \r\n\r\nPermission is hereby granted, free of charge, to any person obtaining a copy of the OpenType Layout logic for Biblical Hebrew and associated documentation files (the “Layout Logic Software”), to deal in the Layout Logic Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Layout Logic Software, and to permit persons to whom the Layout Logic Software is furnished to do so, subject to the following conditions:\r\n\r\nThe above copyright notice and this permission notice shall be included in all copies or substantial portions of the Layout Logic Software.\r\n\r\nTHE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.\r\n",
+      "weight": "700",
+      "style": "italic"
+    },
+    {
+      "family": "Calibri Light",
+      "file": "fonts/local/calibri-light.woff",
+      "sha256": "2ef25ca6af4d6536e6d529cd9e75e11886c08da038e4103186cc9a98a5892071",
+      "local": true,
+      "version": "Version 6.20;O365",
+      "source": "Local Microsoft Office font installation",
+      "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.\r\n\r\nThe following license, based on the MIT license (http://en.wikipedia.org/wiki/MIT_License), applies to the OpenType Layout logic for Biblical Hebrew “Layout Logic” as jointly developed by Ralph Hancock and John Hudson. \r\n\r\nPermission is hereby granted, free of charge, to any person obtaining a copy of the OpenType Layout logic for Biblical Hebrew and associated documentation files (the “Layout Logic Software”), to deal in the Layout Logic Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Layout Logic Software, and to permit persons to whom the Layout Logic Software is furnished to do so, subject to the following conditions:\r\n\r\nThe above copyright notice and this permission notice shall be included in all copies or substantial portions of the Layout Logic Software.\r\n\r\nTHE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.\r\n",
+      "weight": "300",
+      "style": "normal"
+    },
+    {
+      "family": "Calibri Light",
+      "file": "fonts/local/calibri-light-italic.woff",
+      "sha256": "35f38745dc4a8f79968638cede77be7b8b4c85e4c518747febbe6e8d4d73ffaa",
+      "local": true,
+      "version": "Version 6.20;O365",
+      "source": "Local Microsoft Office font installation",
+      "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.\r\n\r\nThe following license, based on the MIT license (http://en.wikipedia.org/wiki/MIT_License), applies to the OpenType Layout logic for Biblical Hebrew “Layout Logic” as jointly developed by Ralph Hancock and John Hudson. \r\n\r\nPermission is hereby granted, free of charge, to any person obtaining a copy of the OpenType Layout logic for Biblical Hebrew and associated documentation files (the “Layout Logic Software”), to deal in the Layout Logic Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Layout Logic Software, and to permit persons to whom the Layout Logic Software is furnished to do so, subject to the following conditions:\r\n\r\nThe above copyright notice and this permission notice shall be included in all copies or substantial portions of the Layout Logic Software.\r\n\r\nTHE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.\r\n",
+      "weight": "300",
+      "style": "italic"
+    },
+    {
+      "family": "Cambria",
+      "file": "fonts/local/cambria.woff",
+      "sha256": "bedad296fe8816958751b76c63b18ce2a8c440242448373757a07b20b47c90c1",
+      "local": true,
+      "version": "Version 6.90i",
+      "source": "Local Microsoft Office font installation",
+      "license": "You may use this font as permitted by the EULA for the product in which this font is included to display and print content. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content.",
+      "weight": "400",
+      "style": "normal"
+    },
+    {
+      "family": "Cambria",
+      "file": "fonts/local/cambria-bold.woff",
+      "sha256": "b45bbf4d982a050521fc09c631b5cbaab8e21c42190ec26b6e7f60a26bfccc4f",
+      "local": true,
+      "version": "Version 6.90i",
+      "source": "Local Microsoft Office font installation",
+      "license": "You may use this font as permitted by the EULA for the product in which this font is included to display and print content. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content.",
+      "weight": "700",
+      "style": "normal"
+    },
+    {
+      "family": "Cambria",
+      "file": "fonts/local/cambria-italic.woff",
+      "sha256": "58d30bbbb8cf4cc3218ea7c771aa2ce7889233987387c347e88cd2340510b251",
+      "local": true,
+      "version": "Version 6.90i",
+      "source": "Local Microsoft Office font installation",
+      "license": "You may use this font as permitted by the EULA for the product in which this font is included to display and print content. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content.",
+      "weight": "400",
+      "style": "italic"
+    },
+    {
+      "family": "Cambria",
+      "file": "fonts/local/cambria-bold-italic.woff",
+      "sha256": "5bbc16946a653f9bbca531d27209ea9a03ab80c045ef66e1ec88e6b8ee365c86",
+      "local": true,
+      "version": "Version 6.90i",
+      "source": "Local Microsoft Office font installation",
+      "license": "You may use this font as permitted by the EULA for the product in which this font is included to display and print content. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content.",
+      "weight": "700",
+      "style": "italic"
+    },
+    {
+      "family": "Arial",
+      "file": "fonts/local/arial.woff",
+      "sha256": "7bf399e81b3cd945a33eaa89b9c07e8d9ee0730d46ce25e77afa7f67f957ead2",
+      "local": true,
+      "version": "Version 6.80i",
+      "source": "Local Microsoft Office font installation",
+      "license": "You may use this font as permitted by the EULA for the product in which this font is included to display and print content. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content.",
+      "weight": "400",
+      "style": "normal"
+    },
+    {
+      "family": "Arial",
+      "file": "fonts/local/arial-bold.woff",
+      "sha256": "9308a6f61578ebac7f6e29958a052c57f573ea101d54749e78c3753c5d4235d3",
+      "local": true,
+      "version": "Version 6.80i",
+      "source": "Local Microsoft Office font installation",
+      "license": "You may use this font as permitted by the EULA for the product in which this font is included to display and print content. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content.",
+      "weight": "700",
+      "style": "normal"
+    },
+    {
+      "family": "Arial",
+      "file": "fonts/local/arial-italic.woff",
+      "sha256": "47d473eded1d63e2994782eb6e4a56c44730ae0a8d685c19bca3fb671bf00e0c",
+      "local": true,
+      "version": "Version 6.80i",
+      "source": "Local Microsoft Office font installation",
+      "license": "You may use this font as permitted by the EULA for the product in which this font is included to display and print content. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content.",
+      "weight": "400",
+      "style": "italic"
+    },
+    {
+      "family": "Arial",
+      "file": "fonts/local/arial-bold-italic.woff",
+      "sha256": "a5312a2a74da162d6b9512cb1018a39f45c8eacac76092a05973d5f35852ad28",
+      "local": true,
+      "version": "Version 6.80i",
+      "source": "Local Microsoft Office font installation",
+      "license": "You may use this font as permitted by the EULA for the product in which this font is included to display and print content. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content.",
+      "weight": "700",
+      "style": "italic"
+    },
+    {
+      "family": "Arial Black",
+      "file": "fonts/local/arial-black.woff",
+      "sha256": "f0da8aaf13decfcfdf4a67e169e64a828331f869e2f55d0588b630d2ae8bab41",
+      "local": true,
+      "version": "Version 5.21i",
+      "source": "Local Microsoft Office font installation",
+      "license": "NOTIFICATION OF LICENSE AGREEMENT\r\n\r\nThis typeface is the property of Monotype Typography and its use by you is covered under the terms of a license agreement. You have obtained this typeface software either directly from Monotype or together with software distributed by one of Monotype’s licensees.\r\n\r\nThis software is a valuable asset of Monotype. Unless you have entered into a specific license agreement granting you additional rights, your use of this software is limited to your workstation for your own publishing use. You may not copy or distribute this software.\r\n\r\nIf you have any question concerning your rights you should review the license agreement you received with the software or contact Monotype for a copy of the license agreement.\r\n\r\nMonotype can be contacted at:\r\n\r\nUSA 847-718-0400  UK 44(0)1737 765959\r\n\r\nFor license terms and usage rights, please visit our web site at www.monotype.com/html/type/license.html\r\n \r\nLizenzbedingungen und Nutzungsrechte finden Sie auf unserer Webseite www.monotype.com/html/type/license.html\r\n\r\nPour plus d'informations concernant les droits d'utilisation et les questions contractuelles, veuillez consultez notre site www.monotype.com/html/type/license.html\r\n\r\nPara obtener información acerca de los términos de licencia y los derechos de uso, visite nuestro sitio en el Web en www.monotype.com/html/type/license.html\r\n\r\nPer le condizioni contrattuali ed i diritti d'uso, visitate il nostro sito web all'indirizzo www.monotype.com/html/type/license.html\r\n",
+      "weight": "900",
+      "style": "normal"
+    },
+    {
+      "family": "Consolas",
+      "file": "fonts/local/consolas.woff",
+      "sha256": "84e15c875472138155aa5597f4ba53f203327a400a92e227af333483b7067e6a",
+      "local": true,
+      "version": "Version 5.32i",
+      "source": "Local Microsoft Office font installation",
+      "license": "You may use this font as permitted by the EULA for the product in which this font is included to display and print content. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content.",
+      "weight": "400",
+      "style": "normal"
+    },
+    {
+      "family": "Consolas",
+      "file": "fonts/local/consolas-bold.woff",
+      "sha256": "b02053651f0f0d4f7e78dff0cfa1cfc3dae3663a2c45dcf7dd69b9b65b9e619f",
+      "local": true,
+      "version": "Version 5.32i",
+      "source": "Local Microsoft Office font installation",
+      "license": "You may use this font as permitted by the EULA for the product in which this font is included to display and print content. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content.",
+      "weight": "700",
+      "style": "normal"
+    },
+    {
+      "family": "Consolas",
+      "file": "fonts/local/consolas-italic.woff",
+      "sha256": "f1a1be45627d2813580abca278d8eec74fd455d266e178165c28d400bacf3bdd",
+      "local": true,
+      "version": "Version 5.32i",
+      "source": "Local Microsoft Office font installation",
+      "license": "You may use this font as permitted by the EULA for the product in which this font is included to display and print content. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content.",
+      "weight": "400",
+      "style": "italic"
+    },
+    {
+      "family": "Consolas",
+      "file": "fonts/local/consolas-bold-italic.woff",
+      "sha256": "b06948c70b6a932b41e8424337a9f26d268eb600e20e516642acb1026f741663",
+      "local": true,
+      "version": "Version 5.32i",
+      "source": "Local Microsoft Office font installation",
+      "license": "You may use this font as permitted by the EULA for the product in which this font is included to display and print content. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content.",
+      "weight": "700",
+      "style": "italic"
+    },
+    {
+      "family": "Tahoma",
+      "file": "fonts/local/tahoma.woff",
+      "sha256": "68813047edb96a420407c0f411db432aacd99294fc183ae1f3af23efdae87196",
+      "local": true,
+      "version": "Version 6.98;O365",
+      "source": "Local Microsoft Office font installation",
+      "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.\r\n\r\nThe following license, based on the MIT license (http://en.wikipedia.org/wiki/MIT_License), applies to the OpenType Layout logic for Biblical Hebrew “Layout Logic” as jointly developed by Ralph Hancock and John Hudson. \r\n\r\nPermission is hereby granted, free of charge, to any person obtaining a copy of the OpenType Layout logic for Biblical Hebrew and associated documentation files (the “Layout Logic Software”), to deal in the Layout Logic Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Layout Logic Software, and to permit persons to whom the Layout Logic Software is furnished to do so, subject to the following conditions:\r\n\r\nThe above copyright notice and this permission notice shall be included in all copies or substantial portions of the Layout Logic Software.\r\n\r\nTHE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.",
+      "weight": "400",
+      "style": "normal"
+    },
+    {
+      "family": "Tahoma",
+      "file": "fonts/local/tahoma-bold.woff",
+      "sha256": "8e33b525f398d41638456b546f1d9be21c19dfb719d4f6bab780e3a2ba2f3aa1",
+      "local": true,
+      "version": "Version 6.98;O365",
+      "source": "Local Microsoft Office font installation",
+      "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.\r\n\r\nThe following license, based on the MIT license (http://en.wikipedia.org/wiki/MIT_License), applies to the OpenType Layout logic for Biblical Hebrew “Layout Logic” as jointly developed by Ralph Hancock and John Hudson. \r\n\r\nPermission is hereby granted, free of charge, to any person obtaining a copy of the OpenType Layout logic for Biblical Hebrew and associated documentation files (the “Layout Logic Software”), to deal in the Layout Logic Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Layout Logic Software, and to permit persons to whom the Layout Logic Software is furnished to do so, subject to the following conditions:\r\n\r\nThe above copyright notice and this permission notice shall be included in all copies or substantial portions of the Layout Logic Software.\r\n\r\nTHE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.",
+      "weight": "700",
+      "style": "normal"
+    },
+    {
+      "family": "Verdana",
+      "file": "fonts/local/verdana.woff",
+      "sha256": "efacd3ea8e28d5f4bb839f829d9fdcad6604b43eefefc73763937a8da4f4d5e8",
+      "local": true,
+      "version": "Version 5.02",
+      "source": "Local Microsoft Office font installation",
+      "license": "You may use this font as permitted by the EULA for the product in which this font is included to display and print content. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content.",
+      "weight": "400",
+      "style": "normal"
+    },
+    {
+      "family": "Verdana",
+      "file": "fonts/local/verdana-bold.woff",
+      "sha256": "6f1ef1bc4c41e10e820c30a7c2b24242053c787655bd66b444d8df2a1c17baf6",
+      "local": true,
+      "version": "Version 5.02",
+      "source": "Local Microsoft Office font installation",
+      "license": "You may use this font as permitted by the EULA for the product in which this font is included to display and print content. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content.",
+      "weight": "700",
+      "style": "normal"
+    },
+    {
+      "family": "Verdana",
+      "file": "fonts/local/verdana-italic.woff",
+      "sha256": "c6b9c65e03868b579712beb5ddca3e0f287f8515d767c7e7d4078c4ebad7b2e1",
+      "local": true,
+      "version": "Version 5.02",
+      "source": "Local Microsoft Office font installation",
+      "license": "You may use this font as permitted by the EULA for the product in which this font is included to display and print content. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content.",
+      "weight": "400",
+      "style": "italic"
+    },
+    {
+      "family": "Verdana",
+      "file": "fonts/local/verdana-bold-italic.woff",
+      "sha256": "a8a3fdf2a0e0ff0dbd783d182fd1951e14de09a9e084e14dc9f19347315a8721",
+      "local": true,
+      "version": "Version 5.02",
+      "source": "Local Microsoft Office font installation",
+      "license": "You may use this font as permitted by the EULA for the product in which this font is included to display and print content. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content.",
+      "weight": "700",
+      "style": "italic"
+    },
+    {
+      "family": "Symbol",
+      "file": "fonts/local/symbol.woff",
+      "sha256": "8f52881eb087629f93070a18a38098c204f8f224e1e04a6227be729a723e67cf",
+      "local": true,
+      "version": "Version 5.00i",
+      "source": "Local Microsoft Office font installation",
+      "license": "NOTIFICATION OF LICENSE AGREEMENT\r\n\r\nNOTIFICATION OF LICENSE AGREEMENT\r\n\r\nYou may use this font as permitted by the EULA for the product in which this font is included to display and print content.  You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content.",
+      "weight": "400",
+      "style": "normal"
+    },
+    {
+      "family": "Wingdings",
+      "file": "fonts/local/wingdings.woff",
+      "sha256": "c5b417fbec82f5de6a435f9c1146e96453c676c2c00bda4bd18af3f6cda629a0",
+      "local": true,
+      "version": "Version 5.03",
+      "source": "Local Microsoft Office font installation",
+      "license": "You may use this font as permitted by the EULA for the product in which this font is included to display and print content.  You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content.",
+      "weight": "400",
+      "style": "normal"
+    },
+    {
+      "family": "Wingdings 2",
+      "file": "fonts/local/wingdings-2.woff",
+      "sha256": "907871c7b51de766cf29697975a2f71b622b8996fb297f3666a2c7f7027623c3",
+      "local": true,
+      "version": "Version 5.03",
+      "source": "Local Microsoft Office font installation",
+      "license": null,
+      "weight": "400",
+      "style": "normal"
+    },
+    {
+      "family": "Wingdings 3",
+      "file": "fonts/local/wingdings-3.woff",
+      "sha256": "bf61f5d27b3130507834f7546d6d5e5346bf25e8a46d776f48489fe56be4960a",
+      "local": true,
+      "version": "Version 5.03",
+      "source": "Local Microsoft Office font installation",
+      "license": null,
+      "weight": "400",
+      "style": "normal"
+    }
+  ],
+  "measuredAt": "2026-12-04T06:09:27.264Z",
+  "sources": [
+    {
+      "name": "synthetic-2000-pages",
+      "firstScreenMs": 128.89999997615814,
+      "coldReads": [
+        "s0.c0"
+      ],
+      "coldMediaReads": 0,
+      "counts": {
+        "initial": 80,
+        "middle": 148,
+        "tail": 80
+      },
+      "connectedCounts": {
+        "initial": 86,
+        "middle": 154,
+        "tail": 86
+      },
+      "coldJumpCounts": {
+        "middle": 96,
+        "tail": 80
+      },
+      "peakDom": 164,
+      "peakRendererDom": 170,
+      "peakMeasureDom": 16,
+      "jumpTailMs": 7.699999928474426,
+      "warmPageJumpTailMs": 1.100000023841858,
+      "jumpMode": "estimated scroll positions the target block/outline immediately; ordered background measurement converges exact global page ordinals",
+      "coldJumpPageCountEstimated": 109,
+      "coldTailOrdinalExact": false,
+      "pageCount": 2000,
+      "fullMeasureMs": 782.3000000715256,
+      "maxSliceWallMs": 96.80000007152557,
+      "sliceCount": 2064,
+      "assetDigestCalls": 0,
+      "editColdReads": 0,
+      "disposed": {
+        "live": 0,
+        "offscreen": 0
+      },
+      "errors": [],
+      "fonts": [
+        {
+          "requestedFamily": "serif",
+          "selectedFamily": "serif",
+          "substituted": false,
+          "glyphAuditComplete": true,
+          "missingCharacterCount": 0
+        },
+        {
+          "requestedFamily": "Noto Serif CJK SC",
+          "selectedFamily": "Doffi Serif SC",
+          "substituted": true,
+          "glyphAuditComplete": true,
+          "missingCharacterCount": 0
+        },
+        {
+          "requestedFamily": "Liberation Serif",
+          "selectedFamily": "Doffi Sans SC",
+          "substituted": true,
+          "glyphAuditComplete": true,
+          "missingCharacterCount": 0
+        }
+      ],
+      "thresholds": {
+        "firstScreenMs": 150,
+        "peakDom": 8000,
+        "peakRendererDom": 8000,
+        "jumpTailMs": 200,
+        "warmPageJumpTailMs": 200,
+        "fullMeasureMs": 4000,
+        "maxMeasureTaskMs": 16,
+        "assetDigestCalls": 0,
+        "coldMediaReads": 0,
+        "editColdReads": 0
+      },
+      "passed": true,
+      "trace": {
+        "maxMeasureTaskMs": 7.605,
+        "measuredTasks": 2173,
+        "longestTasks": [
+          {
+            "key": "90463:18551139",
+            "start": 1055544877054,
+            "end": 1055544884659,
+            "duration": 7605
+          },
+          {
+            "key": "90463:18551139",
+            "start": 1055544779367,
+            "end": 1055544786250,
+            "duration": 6883
+          },
+          {
+            "key": "90463:18551139",
+            "start": 1055544786295,
+            "end": 1055544791969,
+            "duration": 5674
+          },
+          {
+            "key": "90463:18551139",
+            "start": 1055544884983,
+            "end": 1055544890438,
+            "duration": 5455
+          },
+          {
+            "key": "90463:18551139",
+            "start": 1055544899783,
+            "end": 1055544904818,
+            "duration": 5035
+          },
+          {
+            "key": "90463:18551139",
+            "start": 1055545270151,
+            "end": 1055545273039,
+            "duration": 2888
+          },
+          {
+            "key": "90463:18551139",
+            "start": 1055545048109,
+            "end": 1055545050992,
+            "duration": 2883
+          },
+          {
+            "key": "90463:18551139",
+            "start": 1055545570684,
+            "end": 1055545573520,
+            "duration": 2836
+          },
+          {
+            "key": "90463:18551139",
+            "start": 1055545357256,
+            "end": 1055545360056,
+            "duration": 2800
+          },
+          {
+            "key": "90463:18551139",
+            "start": 1055545115781,
+            "end": 1055545118553,
+            "duration": 2772
+          }
+        ],
+        "measuredUnits": 2060,
+        "scope": "whole CrRendererMain RunTask events intersecting a measure-pool unit; includes kernel reads and font callbacks, excludes asynchronous waiting"
+      },
+      "traceCalibration": {
+        "maxMeasureTaskMs": 20.11,
+        "measuredTasks": 1,
+        "longestTasks": [
+          {
+            "key": "90463:18551139",
+            "start": 1055544739570,
+            "end": 1055544759680,
+            "duration": 20110
+          }
+        ],
+        "measuredUnits": 1,
+        "scope": "whole CrRendererMain RunTask events intersecting a measure-pool unit; includes kernel reads and font callbacks, excludes asynchronous waiting"
+      }
+    },
+    {
+      "name": "stress-600p.docx",
+      "firstScreenMs": 122.5,
+      "coldReads": [
+        "s0.c0",
+        "story.hdr.111",
+        "story.ftr.112"
+      ],
+      "coldMediaReads": 0,
+      "counts": {
+        "initial": 288,
+        "middle": 4202,
+        "tail": 2462
+      },
+      "connectedCounts": {
+        "initial": 396,
+        "middle": 4208,
+        "tail": 2468
+      },
+      "coldJumpCounts": {
+        "middle": 1134,
+        "tail": 231
+      },
+      "peakDom": 4253,
+      "peakRendererDom": 4259,
+      "peakMeasureDom": 223,
+      "jumpTailMs": 3.399999976158142,
+      "warmPageJumpTailMs": 6.299999952316284,
+      "jumpMode": "estimated scroll positions the target block/outline immediately; ordered background measurement converges exact global page ordinals",
+      "coldJumpPageCountEstimated": 158,
+      "coldTailOrdinalExact": false,
+      "pageCount": 598,
+      "fullMeasureMs": 7174.600000023842,
+      "maxSliceWallMs": 61.60000002384186,
+      "sliceCount": 2294,
+      "assetDigestCalls": 0,
+      "editColdReads": 0,
+      "disposed": {
+        "live": 0,
+        "offscreen": 0
+      },
+      "errors": [],
+      "fonts": [
+        {
+          "requestedFamily": "serif",
+          "selectedFamily": "serif",
+          "substituted": false,
+          "glyphAuditComplete": true,
+          "missingCharacterCount": 0
+        },
+        {
+          "requestedFamily": "Calibri",
+          "selectedFamily": "Calibri",
+          "substituted": false,
+          "glyphAuditComplete": true,
+          "missingCharacterCount": 0
+        },
+        {
+          "requestedFamily": "宋体",
+          "selectedFamily": "SimSun",
+          "substituted": false,
+          "glyphAuditComplete": true,
+          "missingCharacterCount": 0
+        },
+        {
+          "requestedFamily": "Consolas",
+          "selectedFamily": "Consolas",
+          "substituted": false,
+          "glyphAuditComplete": true,
+          "missingCharacterCount": 0
+        }
+      ],
+      "thresholds": {
+        "firstScreenMs": 150,
+        "peakDom": 8000,
+        "peakRendererDom": 8000,
+        "jumpTailMs": 200,
+        "warmPageJumpTailMs": 200,
+        "fullMeasureMs": 20000,
+        "maxMeasureTaskMs": 16,
+        "assetDigestCalls": 0,
+        "coldMediaReads": 0,
+        "editColdReads": 0
+      },
+      "passed": true,
+      "trace": {
+        "maxMeasureTaskMs": 9.095,
+        "measuredTasks": 2692,
+        "longestTasks": [
+          {
+            "key": "90477:18551386",
+            "start": 1055550107136,
+            "end": 1055550116231,
+            "duration": 9095
+          },
+          {
+            "key": "90477:18551386",
+            "start": 1055557439437,
+            "end": 1055557448119,
+            "duration": 8682
+          },
+          {
+            "key": "90477:18551386",
+            "start": 1055557256432,
+            "end": 1055557265033,
+            "duration": 8601
+          },
+          {
+            "key": "90477:18551386",
+            "start": 1055550150022,
+            "end": 1055550158477,
+            "duration": 8455
+          },
+          {
+            "key": "90477:18551386",
+            "start": 1055550036192,
+            "end": 1055550044567,
+            "duration": 8375
+          },
+          {
+            "key": "90477:18551386",
+            "start": 1055549974117,
+            "end": 1055549981646,
+            "duration": 7529
+          },
+          {
+            "key": "90477:18551386",
+            "start": 1055556124168,
+            "end": 1055556131188,
+            "duration": 7020
+          },
+          {
+            "key": "90477:18551386",
+            "start": 1055554349868,
+            "end": 1055554356714,
+            "duration": 6846
+          },
+          {
+            "key": "90477:18551386",
+            "start": 1055552910380,
+            "end": 1055552917197,
+            "duration": 6817
+          },
+          {
+            "key": "90477:18551386",
+            "start": 1055553393147,
+            "end": 1055553399819,
+            "duration": 6672
+          }
+        ],
+        "measuredUnits": 2134,
+        "scope": "whole CrRendererMain RunTask events intersecting a measure-pool unit; includes kernel reads and font callbacks, excludes asynchronous waiting"
+      },
+      "traceCalibration": {
+        "maxMeasureTaskMs": 20.184,
+        "measuredTasks": 1,
+        "longestTasks": [
+          {
+            "key": "90477:18551386",
+            "start": 1055549909556,
+            "end": 1055549929740,
+            "duration": 20184
+          }
+        ],
+        "measuredUnits": 1,
+        "scope": "whole CrRendererMain RunTask events intersecting a measure-pool unit; includes kernel reads and font callbacks, excludes asynchronous waiting"
+      },
+      "originalBytes": 84899,
+      "originalSha256": "74c6f8467971c7c6ab192ca89b089ad8eab1344fe8a519d377820334628de6df"
+    }
+  ],
+  "realOriginalMeasured": true,
+  "passed": true,
+  "baseline": {
+    "runtime": "v24.16.0",
+    "runtimeSource": {
+      "files": [
+        "packages/core/src/chunk-package/schema.ts",
+        "packages/render/src/word-font-probe.ts",
+        "packages/render/src/word-numbering.ts",
+        "packages/render/src/word-paragraph-marks.ts",
+        "packages/render/src/word-v3/cancel.ts",
+        "packages/render/src/word-v3/chunk-dom.ts",
+        "packages/render/src/word-v3/index.ts",
+        "packages/render/src/word-v3/layout-index.ts",
+        "packages/render/src/word-v3/measure-pool.ts",
+        "packages/render/src/word-v3/page-dom.ts",
+        "packages/render/src/word-v3/print-v3.ts",
+        "packages/render/src/word-v3/virtualized-canvas.ts"
+      ],
+      "sha256": "3429a9bc8894f505f857b98c1825352bd1418db5679a4b8c01bc2fa52e9a9f71"
+    },
+    "browser": "Chromium (Playwright; local executable or pinned shell)",
+    "chromiumVersion": "158.0.8127.108",
+    "platform": "darwin",
+    "architecture": "arm64",
+    "cpu": "Apple M5",
+    "fonts": [
+      {
+        "family": "Doffi Serif SC",
+        "file": "apps/playground/src/assets/word-fonts/serif-regular.woff2",
+        "sha256": "83426e642e3a31068ad0821ee44aaf3b944e0fdceaf6f48ecc3ea26e448a5b18",
+        "local": false,
+        "version": "Version 2.003;hotconv 1.1.1;makeotfexe 2.6.0",
+        "source": "https://deb.debian.org/debian/pool/main/f/fonts-noto-cjk/fonts-noto-cjk_20240730+repack1-1_all.deb",
+        "license": "SIL-OFL-1.1",
+        "weight": "400",
+        "style": "normal"
+      },
+      {
+        "family": "Doffi Sans SC",
+        "file": "apps/playground/src/assets/word-fonts/sans-regular.woff2",
+        "sha256": "c56c2b7c06b08610a65bbf52f63bcdffcb8033779c9c671af381613fd260c268",
+        "local": false,
+        "version": "Version 2.004;hotconv 1.0.118;makeotfexe 2.5.65603",
+        "source": "https://deb.debian.org/debian/pool/main/f/fonts-noto-cjk/fonts-noto-cjk_20240730+repack1-1_all.deb",
+        "license": "SIL-OFL-1.1",
+        "weight": "400",
+        "style": "normal"
+      },
+      {
+        "family": "Doffi Fangsong SC",
+        "file": "apps/playground/src/assets/word-fonts/fangsong-regular.woff2",
+        "sha256": "5ddbe83d5909474f3a513645388a1f4452d41b6ce72bcec4527bbee1c760e398",
+        "local": false,
+        "version": "Version 0.212",
+        "source": "https://github.com/TrionesType/zhuque/releases/download/v0.212/ZhuqueFangsong-v0.212.zip",
+        "license": "SIL-OFL-1.1",
+        "weight": "400",
+        "style": "normal"
+      },
+      {
+        "family": "Doffi Kai SC",
+        "file": "apps/playground/src/assets/word-fonts/kai-regular.woff2",
+        "sha256": "aac6916a2279b065d2373ad741717e2ccdcca723e225352ab98f2da69afbcaea",
+        "local": false,
+        "version": "Version 1.530; October 18, 2026",
+        "source": "https://github.com/lxgw/LxgwWenKai/releases/download/v1.530/LXGWWenKai-Regular.ttf",
+        "license": "SIL-OFL-1.1",
+        "weight": "400",
+        "style": "normal"
+      },
+      {
+        "family": "SimSun",
+        "file": "fonts/local/simsun.woff",
+        "sha256": "b80bd6b0b913d89fb3caf8b190f0e62097330d6d8e44c10deca4bc3f7340b268",
+        "local": true,
+        "version": "Version 5.21",
+        "source": "Local Microsoft Office font installation",
+        "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.",
+        "weight": "400",
+        "style": "normal"
+      },
+      {
+        "family": "NSimSun",
+        "file": "fonts/local/nsimsun.woff",
+        "sha256": "cc4889b7205e64d93142fb35b3b2050414028cee2cc93367edb5d577931d3b2d",
+        "local": true,
+        "version": "Version 5.21",
+        "source": "Local Microsoft Office font installation",
+        "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.",
+        "weight": "400",
+        "style": "normal"
+      },
+      {
+        "family": "SimHei",
+        "file": "fonts/local/simhei.woff",
+        "sha256": "5e84019febf8d4dabfeef1ae6bcf1fa60ded422b7ff06676532b7548eb3bf8d1",
+        "local": true,
+        "version": "Version 5.03i",
+        "source": "Local Microsoft Office font installation",
+        "license": null,
+        "weight": "400",
+        "style": "normal"
+      },
+      {
+        "family": "FangSong",
+        "file": "fonts/local/fangsong.woff",
+        "sha256": "a75529fb75fa6875943e8c24ae1e1e03066781459136b8666de3f021f9931454",
+        "local": true,
+        "version": "Version 5.01i",
+        "source": "Local Microsoft Office font installation",
+        "license": null,
+        "weight": "400",
+        "style": "normal"
+      },
+      {
+        "family": "KaiTi",
+        "file": "fonts/local/kaiti.woff",
+        "sha256": "d18801f85b1e8dd1baf7d32523125c02cf5e91e8155c5640f8fe53de046a12ab",
+        "local": true,
+        "version": "Version 5.01i",
+        "source": "Local Microsoft Office font installation",
+        "license": null,
+        "weight": "400",
+        "style": "normal"
+      },
+      {
+        "family": "DengXian",
+        "file": "fonts/local/dengxian.woff",
+        "sha256": "3938bd8ab2d4232a448bb01480ebb9cfb9104e95232201376864886c38d7c233",
+        "local": true,
+        "version": "Version 1.21",
+        "source": "Local Microsoft Office font installation",
+        "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.",
+        "weight": "400",
+        "style": "normal"
+      },
+      {
+        "family": "DengXian",
+        "file": "fonts/local/dengxian-bold.woff",
+        "sha256": "5d0c67461e1b4a4f19404a9c30a4e5bd50176d363033628dec79d1ec7dc82cea",
+        "local": true,
+        "version": "Version 1.21",
+        "source": "Local Microsoft Office font installation",
+        "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.",
+        "weight": "700",
+        "style": "normal"
+      },
+      {
+        "family": "DengXian Light",
+        "file": "fonts/local/dengxian-light.woff",
+        "sha256": "c1cc37d6fac30a1a3161b147b771644b89766f409cb3a64c6ba78d02e234c5f2",
+        "local": true,
+        "version": "Version 1.21",
+        "source": "Local Microsoft Office font installation",
+        "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.",
+        "weight": "300",
+        "style": "normal"
+      },
+      {
+        "family": "Microsoft YaHei",
+        "file": "fonts/local/yahei.woff",
+        "sha256": "53e34859ce591617abb81edf62f7e6b814e022a3769a14a47147291bbaca3d18",
+        "local": true,
+        "version": "Version 6.30",
+        "source": "Local Microsoft Office font installation",
+        "license": "Microsoft supplied font. You may use this font to create, display and print content as permitted by the license terms, or terms of use, of the Microsoft product, service or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.",
+        "weight": "400",
+        "style": "normal"
+      },
+      {
+        "family": "Microsoft YaHei",
+        "file": "fonts/local/yahei-bold.woff",
+        "sha256": "794cd2a8511529f8aa8dcd960c73d0828fa5f89a363a1a68a92142ba1e3c390e",
+        "local": true,
+        "version": "Version 6.30",
+        "source": "Local Microsoft Office font installation",
+        "license": "Microsoft supplied font. You may use this font to create, display and print content as permitted by the license terms, or terms of use, of the Microsoft product, service or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.",
+        "weight": "700",
+        "style": "normal"
+      },
+      {
+        "family": "Microsoft YaHei Light",
+        "file": "fonts/local/yahei-light.woff",
+        "sha256": "d96dd3d7e7d2bf0299c457fe483c38d464341ca57fe275cc2738567a90d6533e",
+        "local": true,
+        "version": "Version 6.24",
+        "source": "Local Microsoft Office font installation",
+        "license": "Microsoft supplied font. You may use this font to create, display and print content as permitted by the license terms, or terms of use, of the Microsoft product, service or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.",
+        "weight": "290",
+        "style": "normal"
+      },
+      {
+        "family": "Microsoft YaHei UI",
+        "file": "fonts/local/yahei-ui.woff",
+        "sha256": "4397e44a3a7d00bf44c2db4fe3eff7e2772e6a499dbb1877b39b23993c795a0f",
+        "local": true,
+        "version": "Version 6.30",
+        "source": "Local Microsoft Office font installation",
+        "license": "Microsoft supplied font. You may use this font to create, display and print content as permitted by the license terms, or terms of use, of the Microsoft product, service or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.",
+        "weight": "400",
+        "style": "normal"
+      },
+      {
+        "family": "Microsoft YaHei UI",
+        "file": "fonts/local/yahei-ui-bold.woff",
+        "sha256": "44774aa820d640420627a095e5a523d33e3ca185393f47e3ac78a32d3839560a",
+        "local": true,
+        "version": "Version 6.30",
+        "source": "Local Microsoft Office font installation",
+        "license": "Microsoft supplied font. You may use this font to create, display and print content as permitted by the license terms, or terms of use, of the Microsoft product, service or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.",
+        "weight": "700",
+        "style": "normal"
+      },
+      {
+        "family": "Microsoft YaHei UI Light",
+        "file": "fonts/local/yahei-ui-light.woff",
+        "sha256": "7dda56ca89bb75d854fa8287076f7fe7cd6c3819262c4628f9248938edd013e4",
+        "local": true,
+        "version": "Version 6.24",
+        "source": "Local Microsoft Office font installation",
+        "license": "Microsoft supplied font. You may use this font to create, display and print content as permitted by the license terms, or terms of use, of the Microsoft product, service or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.",
+        "weight": "290",
+        "style": "normal"
+      },
+      {
+        "family": "Microsoft JhengHei",
+        "file": "fonts/local/jhenghei.woff",
+        "sha256": "87a16d0e0e4a2072f70fe9aeb181e0200ed5b2b9c0bd0d1d3143eadea421d685",
+        "local": true,
+        "version": "Version 6.10i",
+        "source": "Local Microsoft Office font installation",
+        "license": "You may use this font as permitted by the EULA for the product in which this font is included to display and print content. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content.",
+        "weight": "400",
+        "style": "normal"
+      },
+      {
+        "family": "Microsoft JhengHei",
+        "file": "fonts/local/jhenghei-bold.woff",
+        "sha256": "b12f45cff9b79056b2637ed423503d7b16d5eefd1654ae29ae3fa3361b42cf33",
+        "local": true,
+        "version": "Version 6.10i",
+        "source": "Local Microsoft Office font installation",
+        "license": "NOTIFICATION OF LICENSE AGREEMENT \r\n\r\nYou may use this font to display and print content as permitted by the license terms for the product in which this font is included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content.",
+        "weight": "700",
+        "style": "normal"
+      },
+      {
+        "family": "STZhongsong",
+        "file": "fonts/local/stzhongsong.woff",
+        "sha256": "29405a6c3c983d021c9bcc5fa26bdec01745ce99bce47947d11e7cc8cc89a959",
+        "local": true,
+        "version": "Version 1.02",
+        "source": "Local Microsoft Office font installation",
+        "license": null,
+        "weight": "400",
+        "style": "normal"
+      },
+      {
+        "family": "STXinwei",
+        "file": "fonts/local/stxinwei.woff",
+        "sha256": "58db39575514c594d4d22f9fd6121bf2d6658bab8836b061bf68819099593ee9",
+        "local": true,
+        "version": "Version 1.02",
+        "source": "Local Microsoft Office font installation",
+        "license": null,
+        "weight": "400",
+        "style": "normal"
+      },
+      {
+        "family": "STXingkai",
+        "file": "fonts/local/stxingkai.woff",
+        "sha256": "8ab5eb9a255a93aa89076972b9c0c6887ca04e6975c6aa778cbf50be19502001",
+        "local": true,
+        "version": "Version 1.02",
+        "source": "Local Microsoft Office font installation",
+        "license": null,
+        "weight": "400",
+        "style": "normal"
+      },
+      {
+        "family": "STLiti",
+        "file": "fonts/local/stliti.woff",
+        "sha256": "d07f480bf18ebc7946e5843296c96f26516fee377674aa35d23a2489d483d35c",
+        "local": true,
+        "version": "Version 1.02",
+        "source": "Local Microsoft Office font installation",
+        "license": null,
+        "weight": "400",
+        "style": "normal"
+      },
+      {
+        "family": "STHupo",
+        "file": "fonts/local/sthupo.woff",
+        "sha256": "724fb8982d065994a067ccf22c09936d6c72dee05835a7aed35303969d765f91",
+        "local": true,
+        "version": "Version 1.02",
+        "source": "Local Microsoft Office font installation",
+        "license": null,
+        "weight": "400",
+        "style": "normal"
+      },
+      {
+        "family": "Times New Roman",
+        "file": "fonts/local/times-new-roman.woff",
+        "sha256": "7930e11433841bf97ffbaeb42c1fff0460f6637e2922a0bdd357554c5f52b506",
+        "local": true,
+        "version": "Version 7.00;O365",
+        "source": "Local Microsoft Office font installation",
+        "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.\r\n\r\nThe following license, based on the MIT license (http://en.wikipedia.org/wiki/MIT_License), applies to the OpenType Layout logic for Biblical Hebrew “Layout Logic” as jointly developed by Ralph Hancock and John Hudson. \r\n\r\nPermission is hereby granted, free of charge, to any person obtaining a copy of the OpenType Layout logic for Biblical Hebrew and associated documentation files (the “Layout Logic Software”), to deal in the Layout Logic Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Layout Logic Software, and to permit persons to whom the Layout Logic Software is furnished to do so, subject to the following conditions:\r\n\r\nThe above copyright notice and this permission notice shall be included in all copies or substantial portions of the Layout Logic Software.\r\n\r\nTHE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.",
+        "weight": "400",
+        "style": "normal"
+      },
+      {
+        "family": "Times New Roman",
+        "file": "fonts/local/times-new-roman-bold.woff",
+        "sha256": "ce077adfe3e93c1e85520896abfa3a1f92037ed71a05fdfe9fdfd7a0dde48de0",
+        "local": true,
+        "version": "Version 7.00;O365",
+        "source": "Local Microsoft Office font installation",
+        "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.\r\n\r\nThe following license, based on the MIT license (http://en.wikipedia.org/wiki/MIT_License), applies to the OpenType Layout logic for Biblical Hebrew “Layout Logic” as jointly developed by Ralph Hancock and John Hudson. \r\n\r\nPermission is hereby granted, free of charge, to any person obtaining a copy of the OpenType Layout logic for Biblical Hebrew and associated documentation files (the “Layout Logic Software”), to deal in the Layout Logic Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Layout Logic Software, and to permit persons to whom the Layout Logic Software is furnished to do so, subject to the following conditions:\r\n\r\nThe above copyright notice and this permission notice shall be included in all copies or substantial portions of the Layout Logic Software.\r\n\r\nTHE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.",
+        "weight": "700",
+        "style": "normal"
+      },
+      {
+        "family": "Times New Roman",
+        "file": "fonts/local/times-new-roman-italic.woff",
+        "sha256": "b9abf2e11a60513ea0b8c44abfc49362d9245fcf52b3db527de013220c4cae13",
+        "local": true,
+        "version": "Version 7.00;O365",
+        "source": "Local Microsoft Office font installation",
+        "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.\r\n\r\nThe following license, based on the MIT license (http://en.wikipedia.org/wiki/MIT_License), applies to the OpenType Layout logic for Biblical Hebrew “Layout Logic” as jointly developed by Ralph Hancock and John Hudson. \r\n\r\nPermission is hereby granted, free of charge, to any person obtaining a copy of the OpenType Layout logic for Biblical Hebrew and associated documentation files (the “Layout Logic Software”), to deal in the Layout Logic Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Layout Logic Software, and to permit persons to whom the Layout Logic Software is furnished to do so, subject to the following conditions:\r\n\r\nThe above copyright notice and this permission notice shall be included in all copies or substantial portions of the Layout Logic Software.\r\n\r\nTHE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.",
+        "weight": "400",
+        "style": "italic"
+      },
+      {
+        "family": "Times New Roman",
+        "file": "fonts/local/times-new-roman-bold-italic.woff",
+        "sha256": "02f43f42a263dbc2928983bdf6ff147d7dcbbd8ca2d95c4d35f23323b887de66",
+        "local": true,
+        "version": "Version 7.00;O365",
+        "source": "Local Microsoft Office font installation",
+        "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.\r\n\r\nThe following license, based on the MIT license (http://en.wikipedia.org/wiki/MIT_License), applies to the OpenType Layout logic for Biblical Hebrew “Layout Logic” as jointly developed by Ralph Hancock and John Hudson. \r\n\r\nPermission is hereby granted, free of charge, to any person obtaining a copy of the OpenType Layout logic for Biblical Hebrew and associated documentation files (the “Layout Logic Software”), to deal in the Layout Logic Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Layout Logic Software, and to permit persons to whom the Layout Logic Software is furnished to do so, subject to the following conditions:\r\n\r\nThe above copyright notice and this permission notice shall be included in all copies or substantial portions of the Layout Logic Software.\r\n\r\nTHE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.",
+        "weight": "700",
+        "style": "italic"
+      },
+      {
+        "family": "Aptos",
+        "file": "fonts/local/aptos.woff",
+        "sha256": "2791fb6e093d808e76c64d485254450f751c58b6d4507953a66a1e429c94cd60",
+        "local": true,
+        "version": "Version 2.01;O365",
+        "source": "Local Microsoft Office font installation",
+        "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.",
+        "weight": "400",
+        "style": "normal"
+      },
+      {
+        "family": "Aptos",
+        "file": "fonts/local/aptos-bold.woff",
+        "sha256": "33bbfcad59e99a993100da64fe5548e3213436ecbdf7f74aac1414892b2c7998",
+        "local": true,
+        "version": "Version 2.01;O365",
+        "source": "Local Microsoft Office font installation",
+        "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.",
+        "weight": "700",
+        "style": "normal"
+      },
+      {
+        "family": "Aptos",
+        "file": "fonts/local/aptos-italic.woff",
+        "sha256": "8facd145bd08a9c0dd6e2537fd3aa9733294b3a326b7743a7640fdd1028c9846",
+        "local": true,
+        "version": "Version 2.01;O365",
+        "source": "Local Microsoft Office font installation",
+        "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.",
+        "weight": "400",
+        "style": "italic"
+      },
+      {
+        "family": "Aptos",
+        "file": "fonts/local/aptos-bold-italic.woff",
+        "sha256": "c97691ea8993d7bbafb7839a3bc7c094e49e371b216cf6a55379729faba4c364",
+        "local": true,
+        "version": "Version 2.01;O365",
+        "source": "Local Microsoft Office font installation",
+        "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.",
+        "weight": "700",
+        "style": "italic"
+      },
+      {
+        "family": "Aptos Light",
+        "file": "fonts/local/aptos-light.woff",
+        "sha256": "a8c93aba6b72505b2a60d0de250a6c4920f4f51ed4c44cfab18eb17201754c50",
+        "local": true,
+        "version": "Version 2.01;O365",
+        "source": "Local Microsoft Office font installation",
+        "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.",
+        "weight": "300",
+        "style": "normal"
+      },
+      {
+        "family": "Aptos SemiBold",
+        "file": "fonts/local/aptos-semibold.woff",
+        "sha256": "d4122943276ea340d61a8d8782a90f182a26065f919c1ef615b9fd44af837e26",
+        "local": true,
+        "version": "Version 2.01;O365",
+        "source": "Local Microsoft Office font installation",
+        "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.",
+        "weight": "600",
+        "style": "normal"
+      },
+      {
+        "family": "Calibri",
+        "file": "fonts/local/calibri.woff",
+        "sha256": "0a2a5d16597626d196a2e7973a1583dd3b3d92e9938f504cb0193a1907eecce8",
+        "local": true,
+        "version": "Version 6.20;O365",
+        "source": "Local Microsoft Office font installation",
+        "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.\r\n\r\nThe following license, based on the MIT license (http://en.wikipedia.org/wiki/MIT_License), applies to the OpenType Layout logic for Biblical Hebrew “Layout Logic” as jointly developed by Ralph Hancock and John Hudson. \r\n\r\nPermission is hereby granted, free of charge, to any person obtaining a copy of the OpenType Layout logic for Biblical Hebrew and associated documentation files (the “Layout Logic Software”), to deal in the Layout Logic Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Layout Logic Software, and to permit persons to whom the Layout Logic Software is furnished to do so, subject to the following conditions:\r\n\r\nThe above copyright notice and this permission notice shall be included in all copies or substantial portions of the Layout Logic Software.\r\n\r\nTHE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.\r\n",
+        "weight": "400",
+        "style": "normal"
+      },
+      {
+        "family": "Calibri",
+        "file": "fonts/local/calibri-bold.woff",
+        "sha256": "09d6e9d4a486369aceb79fcc9a1510eca6cf8bcd1b87714e3d7e526faeaf3ae3",
+        "local": true,
+        "version": "Version 6.20;O365",
+        "source": "Local Microsoft Office font installation",
+        "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.\r\n\r\nThe following license, based on the MIT license (http://en.wikipedia.org/wiki/MIT_License), applies to the OpenType Layout logic for Biblical Hebrew “Layout Logic” as jointly developed by Ralph Hancock and John Hudson. \r\n\r\nPermission is hereby granted, free of charge, to any person obtaining a copy of the OpenType Layout logic for Biblical Hebrew and associated documentation files (the “Layout Logic Software”), to deal in the Layout Logic Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Layout Logic Software, and to permit persons to whom the Layout Logic Software is furnished to do so, subject to the following conditions:\r\n\r\nThe above copyright notice and this permission notice shall be included in all copies or substantial portions of the Layout Logic Software.\r\n\r\nTHE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.\r\n",
+        "weight": "700",
+        "style": "normal"
+      },
+      {
+        "family": "Calibri",
+        "file": "fonts/local/calibri-italic.woff",
+        "sha256": "916b3250b3f7991c3906b32a07f658260dc070627d712fd282eef9bdbb1e23b4",
+        "local": true,
+        "version": "Version 6.20;O365",
+        "source": "Local Microsoft Office font installation",
+        "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.\r\n\r\nThe following license, based on the MIT license (http://en.wikipedia.org/wiki/MIT_License), applies to the OpenType Layout logic for Biblical Hebrew “Layout Logic” as jointly developed by Ralph Hancock and John Hudson. \r\n\r\nPermission is hereby granted, free of charge, to any person obtaining a copy of the OpenType Layout logic for Biblical Hebrew and associated documentation files (the “Layout Logic Software”), to deal in the Layout Logic Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Layout Logic Software, and to permit persons to whom the Layout Logic Software is furnished to do so, subject to the following conditions:\r\n\r\nThe above copyright notice and this permission notice shall be included in all copies or substantial portions of the Layout Logic Software.\r\n\r\nTHE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.\r\n",
+        "weight": "400",
+        "style": "italic"
+      },
+      {
+        "family": "Calibri",
+        "file": "fonts/local/calibri-bold-italic.woff",
+        "sha256": "e0e2c1090a6f871ed87fe77b73e0e3d499134a37914a8a39e80d20f7de5b2d37",
+        "local": true,
+        "version": "Version 6.20;O365",
+        "source": "Local Microsoft Office font installation",
+        "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.\r\n\r\nThe following license, based on the MIT license (http://en.wikipedia.org/wiki/MIT_License), applies to the OpenType Layout logic for Biblical Hebrew “Layout Logic” as jointly developed by Ralph Hancock and John Hudson. \r\n\r\nPermission is hereby granted, free of charge, to any person obtaining a copy of the OpenType Layout logic for Biblical Hebrew and associated documentation files (the “Layout Logic Software”), to deal in the Layout Logic Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Layout Logic Software, and to permit persons to whom the Layout Logic Software is furnished to do so, subject to the following conditions:\r\n\r\nThe above copyright notice and this permission notice shall be included in all copies or substantial portions of the Layout Logic Software.\r\n\r\nTHE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.\r\n",
+        "weight": "700",
+        "style": "italic"
+      },
+      {
+        "family": "Calibri Light",
+        "file": "fonts/local/calibri-light.woff",
+        "sha256": "2ef25ca6af4d6536e6d529cd9e75e11886c08da038e4103186cc9a98a5892071",
+        "local": true,
+        "version": "Version 6.20;O365",
+        "source": "Local Microsoft Office font installation",
+        "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.\r\n\r\nThe following license, based on the MIT license (http://en.wikipedia.org/wiki/MIT_License), applies to the OpenType Layout logic for Biblical Hebrew “Layout Logic” as jointly developed by Ralph Hancock and John Hudson. \r\n\r\nPermission is hereby granted, free of charge, to any person obtaining a copy of the OpenType Layout logic for Biblical Hebrew and associated documentation files (the “Layout Logic Software”), to deal in the Layout Logic Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Layout Logic Software, and to permit persons to whom the Layout Logic Software is furnished to do so, subject to the following conditions:\r\n\r\nThe above copyright notice and this permission notice shall be included in all copies or substantial portions of the Layout Logic Software.\r\n\r\nTHE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.\r\n",
+        "weight": "300",
+        "style": "normal"
+      },
+      {
+        "family": "Calibri Light",
+        "file": "fonts/local/calibri-light-italic.woff",
+        "sha256": "35f38745dc4a8f79968638cede77be7b8b4c85e4c518747febbe6e8d4d73ffaa",
+        "local": true,
+        "version": "Version 6.20;O365",
+        "source": "Local Microsoft Office font installation",
+        "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.\r\n\r\nThe following license, based on the MIT license (http://en.wikipedia.org/wiki/MIT_License), applies to the OpenType Layout logic for Biblical Hebrew “Layout Logic” as jointly developed by Ralph Hancock and John Hudson. \r\n\r\nPermission is hereby granted, free of charge, to any person obtaining a copy of the OpenType Layout logic for Biblical Hebrew and associated documentation files (the “Layout Logic Software”), to deal in the Layout Logic Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Layout Logic Software, and to permit persons to whom the Layout Logic Software is furnished to do so, subject to the following conditions:\r\n\r\nThe above copyright notice and this permission notice shall be included in all copies or substantial portions of the Layout Logic Software.\r\n\r\nTHE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.\r\n",
+        "weight": "300",
+        "style": "italic"
+      },
+      {
+        "family": "Cambria",
+        "file": "fonts/local/cambria.woff",
+        "sha256": "bedad296fe8816958751b76c63b18ce2a8c440242448373757a07b20b47c90c1",
+        "local": true,
+        "version": "Version 6.90i",
+        "source": "Local Microsoft Office font installation",
+        "license": "You may use this font as permitted by the EULA for the product in which this font is included to display and print content. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content.",
+        "weight": "400",
+        "style": "normal"
+      },
+      {
+        "family": "Cambria",
+        "file": "fonts/local/cambria-bold.woff",
+        "sha256": "b45bbf4d982a050521fc09c631b5cbaab8e21c42190ec26b6e7f60a26bfccc4f",
+        "local": true,
+        "version": "Version 6.90i",
+        "source": "Local Microsoft Office font installation",
+        "license": "You may use this font as permitted by the EULA for the product in which this font is included to display and print content. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content.",
+        "weight": "700",
+        "style": "normal"
+      },
+      {
+        "family": "Cambria",
+        "file": "fonts/local/cambria-italic.woff",
+        "sha256": "58d30bbbb8cf4cc3218ea7c771aa2ce7889233987387c347e88cd2340510b251",
+        "local": true,
+        "version": "Version 6.90i",
+        "source": "Local Microsoft Office font installation",
+        "license": "You may use this font as permitted by the EULA for the product in which this font is included to display and print content. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content.",
+        "weight": "400",
+        "style": "italic"
+      },
+      {
+        "family": "Cambria",
+        "file": "fonts/local/cambria-bold-italic.woff",
+        "sha256": "5bbc16946a653f9bbca531d27209ea9a03ab80c045ef66e1ec88e6b8ee365c86",
+        "local": true,
+        "version": "Version 6.90i",
+        "source": "Local Microsoft Office font installation",
+        "license": "You may use this font as permitted by the EULA for the product in which this font is included to display and print content. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content.",
+        "weight": "700",
+        "style": "italic"
+      },
+      {
+        "family": "Arial",
+        "file": "fonts/local/arial.woff",
+        "sha256": "7bf399e81b3cd945a33eaa89b9c07e8d9ee0730d46ce25e77afa7f67f957ead2",
+        "local": true,
+        "version": "Version 6.80i",
+        "source": "Local Microsoft Office font installation",
+        "license": "You may use this font as permitted by the EULA for the product in which this font is included to display and print content. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content.",
+        "weight": "400",
+        "style": "normal"
+      },
+      {
+        "family": "Arial",
+        "file": "fonts/local/arial-bold.woff",
+        "sha256": "9308a6f61578ebac7f6e29958a052c57f573ea101d54749e78c3753c5d4235d3",
+        "local": true,
+        "version": "Version 6.80i",
+        "source": "Local Microsoft Office font installation",
+        "license": "You may use this font as permitted by the EULA for the product in which this font is included to display and print content. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content.",
+        "weight": "700",
+        "style": "normal"
+      },
+      {
+        "family": "Arial",
+        "file": "fonts/local/arial-italic.woff",
+        "sha256": "47d473eded1d63e2994782eb6e4a56c44730ae0a8d685c19bca3fb671bf00e0c",
+        "local": true,
+        "version": "Version 6.80i",
+        "source": "Local Microsoft Office font installation",
+        "license": "You may use this font as permitted by the EULA for the product in which this font is included to display and print content. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content.",
+        "weight": "400",
+        "style": "italic"
+      },
+      {
+        "family": "Arial",
+        "file": "fonts/local/arial-bold-italic.woff",
+        "sha256": "a5312a2a74da162d6b9512cb1018a39f45c8eacac76092a05973d5f35852ad28",
+        "local": true,
+        "version": "Version 6.80i",
+        "source": "Local Microsoft Office font installation",
+        "license": "You may use this font as permitted by the EULA for the product in which this font is included to display and print content. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content.",
+        "weight": "700",
+        "style": "italic"
+      },
+      {
+        "family": "Arial Black",
+        "file": "fonts/local/arial-black.woff",
+        "sha256": "f0da8aaf13decfcfdf4a67e169e64a828331f869e2f55d0588b630d2ae8bab41",
+        "local": true,
+        "version": "Version 5.21i",
+        "source": "Local Microsoft Office font installation",
+        "license": "NOTIFICATION OF LICENSE AGREEMENT\r\n\r\nThis typeface is the property of Monotype Typography and its use by you is covered under the terms of a license agreement. You have obtained this typeface software either directly from Monotype or together with software distributed by one of Monotype’s licensees.\r\n\r\nThis software is a valuable asset of Monotype. Unless you have entered into a specific license agreement granting you additional rights, your use of this software is limited to your workstation for your own publishing use. You may not copy or distribute this software.\r\n\r\nIf you have any question concerning your rights you should review the license agreement you received with the software or contact Monotype for a copy of the license agreement.\r\n\r\nMonotype can be contacted at:\r\n\r\nUSA 847-718-0400  UK 44(0)1737 765959\r\n\r\nFor license terms and usage rights, please visit our web site at www.monotype.com/html/type/license.html\r\n \r\nLizenzbedingungen und Nutzungsrechte finden Sie auf unserer Webseite www.monotype.com/html/type/license.html\r\n\r\nPour plus d'informations concernant les droits d'utilisation et les questions contractuelles, veuillez consultez notre site www.monotype.com/html/type/license.html\r\n\r\nPara obtener información acerca de los términos de licencia y los derechos de uso, visite nuestro sitio en el Web en www.monotype.com/html/type/license.html\r\n\r\nPer le condizioni contrattuali ed i diritti d'uso, visitate il nostro sito web all'indirizzo www.monotype.com/html/type/license.html\r\n",
+        "weight": "900",
+        "style": "normal"
+      },
+      {
+        "family": "Consolas",
+        "file": "fonts/local/consolas.woff",
+        "sha256": "84e15c875472138155aa5597f4ba53f203327a400a92e227af333483b7067e6a",
+        "local": true,
+        "version": "Version 5.32i",
+        "source": "Local Microsoft Office font installation",
+        "license": "You may use this font as permitted by the EULA for the product in which this font is included to display and print content. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content.",
+        "weight": "400",
+        "style": "normal"
+      },
+      {
+        "family": "Consolas",
+        "file": "fonts/local/consolas-bold.woff",
+        "sha256": "b02053651f0f0d4f7e78dff0cfa1cfc3dae3663a2c45dcf7dd69b9b65b9e619f",
+        "local": true,
+        "version": "Version 5.32i",
+        "source": "Local Microsoft Office font installation",
+        "license": "You may use this font as permitted by the EULA for the product in which this font is included to display and print content. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content.",
+        "weight": "700",
+        "style": "normal"
+      },
+      {
+        "family": "Consolas",
+        "file": "fonts/local/consolas-italic.woff",
+        "sha256": "f1a1be45627d2813580abca278d8eec74fd455d266e178165c28d400bacf3bdd",
+        "local": true,
+        "version": "Version 5.32i",
+        "source": "Local Microsoft Office font installation",
+        "license": "You may use this font as permitted by the EULA for the product in which this font is included to display and print content. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content.",
+        "weight": "400",
+        "style": "italic"
+      },
+      {
+        "family": "Consolas",
+        "file": "fonts/local/consolas-bold-italic.woff",
+        "sha256": "b06948c70b6a932b41e8424337a9f26d268eb600e20e516642acb1026f741663",
+        "local": true,
+        "version": "Version 5.32i",
+        "source": "Local Microsoft Office font installation",
+        "license": "You may use this font as permitted by the EULA for the product in which this font is included to display and print content. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content.",
+        "weight": "700",
+        "style": "italic"
+      },
+      {
+        "family": "Tahoma",
+        "file": "fonts/local/tahoma.woff",
+        "sha256": "68813047edb96a420407c0f411db432aacd99294fc183ae1f3af23efdae87196",
+        "local": true,
+        "version": "Version 6.98;O365",
+        "source": "Local Microsoft Office font installation",
+        "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.\r\n\r\nThe following license, based on the MIT license (http://en.wikipedia.org/wiki/MIT_License), applies to the OpenType Layout logic for Biblical Hebrew “Layout Logic” as jointly developed by Ralph Hancock and John Hudson. \r\n\r\nPermission is hereby granted, free of charge, to any person obtaining a copy of the OpenType Layout logic for Biblical Hebrew and associated documentation files (the “Layout Logic Software”), to deal in the Layout Logic Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Layout Logic Software, and to permit persons to whom the Layout Logic Software is furnished to do so, subject to the following conditions:\r\n\r\nThe above copyright notice and this permission notice shall be included in all copies or substantial portions of the Layout Logic Software.\r\n\r\nTHE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.",
+        "weight": "400",
+        "style": "normal"
+      },
+      {
+        "family": "Tahoma",
+        "file": "fonts/local/tahoma-bold.woff",
+        "sha256": "8e33b525f398d41638456b546f1d9be21c19dfb719d4f6bab780e3a2ba2f3aa1",
+        "local": true,
+        "version": "Version 6.98;O365",
+        "source": "Local Microsoft Office font installation",
+        "license": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms or terms of use, of the Microsoft product, service, or content in which this font was included. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content. Any other use is prohibited.\r\n\r\nThe following license, based on the MIT license (http://en.wikipedia.org/wiki/MIT_License), applies to the OpenType Layout logic for Biblical Hebrew “Layout Logic” as jointly developed by Ralph Hancock and John Hudson. \r\n\r\nPermission is hereby granted, free of charge, to any person obtaining a copy of the OpenType Layout logic for Biblical Hebrew and associated documentation files (the “Layout Logic Software”), to deal in the Layout Logic Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Layout Logic Software, and to permit persons to whom the Layout Logic Software is furnished to do so, subject to the following conditions:\r\n\r\nThe above copyright notice and this permission notice shall be included in all copies or substantial portions of the Layout Logic Software.\r\n\r\nTHE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.",
+        "weight": "700",
+        "style": "normal"
+      },
+      {
+        "family": "Verdana",
+        "file": "fonts/local/verdana.woff",
+        "sha256": "efacd3ea8e28d5f4bb839f829d9fdcad6604b43eefefc73763937a8da4f4d5e8",
+        "local": true,
+        "version": "Version 5.02",
+        "source": "Local Microsoft Office font installation",
+        "license": "You may use this font as permitted by the EULA for the product in which this font is included to display and print content. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content.",
+        "weight": "400",
+        "style": "normal"
+      },
+      {
+        "family": "Verdana",
+        "file": "fonts/local/verdana-bold.woff",
+        "sha256": "6f1ef1bc4c41e10e820c30a7c2b24242053c787655bd66b444d8df2a1c17baf6",
+        "local": true,
+        "version": "Version 5.02",
+        "source": "Local Microsoft Office font installation",
+        "license": "You may use this font as permitted by the EULA for the product in which this font is included to display and print content. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content.",
+        "weight": "700",
+        "style": "normal"
+      },
+      {
+        "family": "Verdana",
+        "file": "fonts/local/verdana-italic.woff",
+        "sha256": "c6b9c65e03868b579712beb5ddca3e0f287f8515d767c7e7d4078c4ebad7b2e1",
+        "local": true,
+        "version": "Version 5.02",
+        "source": "Local Microsoft Office font installation",
+        "license": "You may use this font as permitted by the EULA for the product in which this font is included to display and print content. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content.",
+        "weight": "400",
+        "style": "italic"
+      },
+      {
+        "family": "Verdana",
+        "file": "fonts/local/verdana-bold-italic.woff",
+        "sha256": "a8a3fdf2a0e0ff0dbd783d182fd1951e14de09a9e084e14dc9f19347315a8721",
+        "local": true,
+        "version": "Version 5.02",
+        "source": "Local Microsoft Office font installation",
+        "license": "You may use this font as permitted by the EULA for the product in which this font is included to display and print content. You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content.",
+        "weight": "700",
+        "style": "italic"
+      },
+      {
+        "family": "Symbol",
+        "file": "fonts/local/symbol.woff",
+        "sha256": "8f52881eb087629f93070a18a38098c204f8f224e1e04a6227be729a723e67cf",
+        "local": true,
+        "version": "Version 5.00i",
+        "source": "Local Microsoft Office font installation",
+        "license": "NOTIFICATION OF LICENSE AGREEMENT\r\n\r\nNOTIFICATION OF LICENSE AGREEMENT\r\n\r\nYou may use this font as permitted by the EULA for the product in which this font is included to display and print content.  You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content.",
+        "weight": "400",
+        "style": "normal"
+      },
+      {
+        "family": "Wingdings",
+        "file": "fonts/local/wingdings.woff",
+        "sha256": "c5b417fbec82f5de6a435f9c1146e96453c676c2c00bda4bd18af3f6cda629a0",
+        "local": true,
+        "version": "Version 5.03",
+        "source": "Local Microsoft Office font installation",
+        "license": "You may use this font as permitted by the EULA for the product in which this font is included to display and print content.  You may only (i) embed this font in content as permitted by the embedding restrictions included in this font; and (ii) temporarily download this font to a printer or other output device to help print content.",
+        "weight": "400",
+        "style": "normal"
+      },
+      {
+        "family": "Wingdings 2",
+        "file": "fonts/local/wingdings-2.woff",
+        "sha256": "907871c7b51de766cf29697975a2f71b622b8996fb297f3666a2c7f7027623c3",
+        "local": true,
+        "version": "Version 5.03",
+        "source": "Local Microsoft Office font installation",
+        "license": null,
+        "weight": "400",
+        "style": "normal"
+      },
+      {
+        "family": "Wingdings 3",
+        "file": "fonts/local/wingdings-3.woff",
+        "sha256": "bf61f5d27b3130507834f7546d6d5e5346bf25e8a46d776f48489fe56be4960a",
+        "local": true,
+        "version": "Version 5.03",
+        "source": "Local Microsoft Office font installation",
+        "license": null,
+        "weight": "400",
+        "style": "normal"
+      }
+    ],
+    "measuredAt": "2026-12-04T03:42:48.660Z",
+    "sources": [
+      {
+        "name": "synthetic-2000-pages",
+        "firstScreenMs": 131.89999997615814,
+        "coldReads": [
+          "s0.c0"
+        ],
+        "coldMediaReads": 0,
+        "counts": {
+          "initial": 28,
+          "middle": 148,
+          "tail": 80
+        },
+        "connectedCounts": {
+          "initial": 34,
+          "middle": 154,
+          "tail": 86
+        },
+        "coldJumpCounts": {
+          "middle": 96,
+          "tail": 80
+        },
+        "peakDom": 164,
+        "peakRendererDom": 170,
+        "peakMeasureDom": 23,
+        "jumpTailMs": 117.40000009536743,
+        "warmPageJumpTailMs": 2.200000047683716,
+        "jumpMode": "node; global page ordinal still estimated until ordered measurement",
+        "coldJumpPageCountEstimated": 90,
+        "coldTailOrdinalExact": false,
+        "pageCount": 2000,
+        "fullMeasureMs": 29233.5,
+        "maxSliceWallMs": 97,
+        "sliceCount": 4027,
+        "assetDigestCalls": 0,
+        "editColdReads": 0,
+        "disposed": {
+          "live": 0,
+          "offscreen": 0
+        },
+        "errors": [],
+        "fonts": [
+          {
+            "requestedFamily": "serif",
+            "selectedFamily": "serif",
+            "substituted": false,
+            "glyphAuditComplete": true,
+            "missingCharacterCount": 0
+          },
+          {
+            "requestedFamily": "Noto Serif CJK SC",
+            "selectedFamily": "Doffi Serif SC",
+            "substituted": true,
+            "glyphAuditComplete": true,
+            "missingCharacterCount": 0
+          },
+          {
+            "requestedFamily": "Liberation Serif",
+            "selectedFamily": "Doffi Sans SC",
+            "substituted": true,
+            "glyphAuditComplete": true,
+            "missingCharacterCount": 0
+          }
+        ],
+        "thresholds": {
+          "firstScreenMs": 150,
+          "peakDom": 8000,
+          "jumpTailMs": 200,
+          "maxMeasureTaskMs": 16,
+          "assetDigestCalls": 0,
+          "coldMediaReads": 0
+        },
+        "passed": false,
+        "trace": {
+          "maxMeasureTaskMs": 11.428,
+          "measuredTasks": 4330,
+          "measuredUnits": 4226,
+          "scope": "whole CrRendererMain RunTask events intersecting a measure-pool unit; includes kernel reads and font callbacks, excludes asynchronous waiting"
+        }
+      },
+      {
+        "name": "stress-600p.docx",
+        "firstScreenMs": 110.39999997615814,
+        "coldReads": [
+          "s0.c0",
+          "story.hdr.111",
+          "story.ftr.112"
+        ],
+        "coldMediaReads": 0,
+        "counts": {
+          "initial": 200,
+          "middle": 3674,
+          "tail": 2214
+        },
+        "connectedCounts": {
+          "initial": 206,
+          "middle": 3680,
+          "tail": 2220
+        },
+        "coldJumpCounts": {
+          "middle": 1150,
+          "tail": 315
+        },
+        "peakDom": 4005,
+        "peakRendererDom": 4011,
+        "peakMeasureDom": 261,
+        "jumpTailMs": 24,
+        "warmPageJumpTailMs": 5.600000023841858,
+        "jumpMode": "node; global page ordinal still estimated until ordered measurement",
+        "coldJumpPageCountEstimated": 159,
+        "coldTailOrdinalExact": false,
+        "pageCount": 663,
+        "fullMeasureMs": 299928.89999997616,
+        "maxSliceWallMs": 58.300000071525574,
+        "sliceCount": 36724,
+        "assetDigestCalls": 0,
+        "editColdReads": 0,
+        "disposed": {
+          "live": 0,
+          "offscreen": 0
+        },
+        "errors": [],
+        "fonts": [
+          {
+            "requestedFamily": "serif",
+            "selectedFamily": "serif",
+            "substituted": false,
+            "glyphAuditComplete": true,
+            "missingCharacterCount": 0
+          },
+          {
+            "requestedFamily": "Calibri",
+            "selectedFamily": "Calibri",
+            "substituted": false,
+            "glyphAuditComplete": true,
+            "missingCharacterCount": 0
+          },
+          {
+            "requestedFamily": "宋体",
+            "selectedFamily": "SimSun",
+            "substituted": false,
+            "glyphAuditComplete": true,
+            "missingCharacterCount": 0
+          },
+          {
+            "requestedFamily": "Consolas",
+            "selectedFamily": "Consolas",
+            "substituted": false,
+            "glyphAuditComplete": true,
+            "missingCharacterCount": 0
+          }
+        ],
+        "thresholds": {
+          "firstScreenMs": 150,
+          "peakDom": 8000,
+          "jumpTailMs": 200,
+          "maxMeasureTaskMs": 16,
+          "assetDigestCalls": 0,
+          "coldMediaReads": 0
+        },
+        "passed": false,
+        "trace": {
+          "maxMeasureTaskMs": 16.297,
+          "measuredTasks": 39592,
+          "measuredUnits": 39271,
+          "scope": "whole CrRendererMain RunTask events intersecting a measure-pool unit; includes kernel reads and font callbacks, excludes asynchronous waiting"
+        },
+        "originalBytes": 84899,
+        "originalSha256": "74c6f8467971c7c6ab192ca89b089ad8eab1344fe8a519d377820334628de6df"
+      }
+    ],
+    "realOriginalMeasured": true,
+    "passed": false
+  }
+}

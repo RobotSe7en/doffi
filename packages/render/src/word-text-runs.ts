@@ -2,7 +2,7 @@ import { DocumentError } from "@doffi/core";
 import type { ContentDocumentModel, SourceStyleNode } from "@doffi/core";
 import type { RenderLimits } from "./contracts.js";
 import { createSourceStyleResolver } from "./source-style-probe.js";
-import { markViewNode, ownViewStyle } from "./view-nodes.js";
+import { markViewNode, ownViewAttribute, ownViewStyle } from "./view-nodes.js";
 
 /** Native runs have one font box. HTML ancestors would otherwise retain their
  * old large strut, highlight, decoration or superscript after an inner edit.
@@ -37,14 +37,22 @@ export function composeWordTextRuns(
     node.hasAttribute("data-word-run-overlay") ||
     node.localName === "ins" ||
     node.localName === "del";
+  // Owned view attributes never become persisted source; scoped recomposition clears stale state.
+  if (scope) {
+    scope.removeAttribute("data-sdk-word-review-block");
+    for (const block of scope.querySelectorAll("[data-sdk-word-review-block]")) block.removeAttribute("data-sdk-word-review-block");
+  }
   const paragraphs = new Set(
     [
       ...(scope && matchesReset(scope) ? [scope] : []),
       ...(scope ?? document).querySelectorAll<HTMLElement>(resetSelector),
     ].flatMap((node) => {
-      if (["ins", "del"].includes(node.localName) && !revisions.has(node.dataset.nodeId ?? ""))
-        return [];
       const paragraph = node.closest<HTMLElement>("p,h1,h2,h3,h4,h5,h6");
+      if (paragraph && ["ins", "del"].includes(node.localName)) {
+        ownViewAttribute(paragraph, "data-sdk-word-review-block");
+        paragraph.setAttribute("data-sdk-word-review-block", "true");
+      }
+      if (["ins", "del"].includes(node.localName) && !revisions.has(node.dataset.nodeId ?? "")) return [];
       return paragraph ? [paragraph] : [];
     }),
   );

@@ -1,0 +1,268 @@
+import { DocumentError } from "../errors.js";
+import { encode } from "../document/package.js";
+import type { DocumentPackage } from "../runtime.js";
+import type { Annotation } from "../contracts/annotations.js";
+import type { WordDocumentMetadata } from "../contracts/document.js";
+import type { WordMetadata } from "../contracts/word.js";
+import type { WordRevision } from "../contracts/word-revision.js";
+import { nativeReview } from "../session/word-revisions.js";
+import { wordChunkHtml, wordNodeHtml, wordSourceHtml, wordNativeText, wordNativeOffset } from "./block-projection.js";
+import type { WordChunkView, WordNodeView, WordStyles } from "./types.js";
+/** Resolve forward paragraph fragments only at the explicit whole-document boundary. */
+function joinWordViews(views: readonly WordChunkView[]): readonly WordChunkView[] {
+  const all = new Map(views.flatMap(view => [...view.nodes].map(([id, node]) => [id, { chunkId: view.chunkId, node }] as const))), heads = new Map<string, {
+    nodeId: string;
+    offset: number;
+  }>(), composed = new Map<string, WordNodeView>();
+  for (const view of views)
+    for (const node of view.nodes.values())
+      if (node.textRange && !node.properties.continuationOf) {
+        const parts: WordNodeView[] = [node], visited = new Set([node.nodeId]);
+        let current = node;
+        while (current.properties.continuationNext) {
+          const ref = current.properties.continuationNext as unknown as {
+            chunkId: string;
+            nodeId: string;
+          }, next = all.get(ref.nodeId);
+          if (!next || next.chunkId !== ref.chunkId || visited.has(ref.nodeId))
+            throw new DocumentError("InvalidDocument", "A Word paragraph continuation is missing or cyclic.");
+          visited.add(ref.nodeId);
+          parts.push(next.node);
+          current = next.node;
+        }
+        let offset = 0;
+        const runs = parts.flatMap(part => {
+          heads.set(part.nodeId, { nodeId: node.nodeId, offset });
+          const result = (part.runs ?? []).map(run => ({ ...run, from: run.from + offset, to: run.to + offset }));
+          offset += part.text?.length ?? 0;
+          return result;
+        });
+        composed.set(node.nodeId, { ...node, text: parts.map(p => p.text ?? "").join(""), runs });
+      }
+  const rewrite = (node: WordNodeView): WordNodeView => ({ ...composed.get(node.nodeId) ?? node, children: node.children.filter(child => !child.properties.continuationOf).map(rewrite) });
+  return views.map(view => {
+    const blocks = view.blocks.filter(node => !node.properties.continuationOf).map(rewrite), nodes = new Map<string, WordNodeView>(), add = (node: WordNodeView): void => {
+      nodes.set(node.nodeId, node);
+      for (const child of node.children)
+        add(child);
+    };
+    for (const block of blocks)
+      add(block);
+    const range = (value: {
+      nodeId: string;
+      from: number;
+      to: number;
+    }): typeof value => {
+      const head = heads.get(value.nodeId);
+      return head ? { nodeId: head.nodeId, from: value.from + head.offset, to: value.to + head.offset } : value;
+    };
+    return { ...view, blocks, nodes, annotations: view.annotations.map(annotation => ({ ...annotation, ...(annotation.range ? { range: range(annotation.range) } : {}), ...(annotation.ranges ? { ranges: annotation.ranges.map(range) } : {}) })) };
+  });
+}
+/** The complete HTML package exists only at the native export boundary. */
+export function assembleWordPackage(documentId: string, styles: WordStyles, views: readonly WordChunkView[], assets: ReadonlyMap<string, Uint8Array>): DocumentPackage {
+  views = joinWordViews(views);
+  const logicalNodes = new Map(views.flatMap(view => [...view.nodes]));
+  const chunks = new Map(views.map(view => [view.chunkId, view])), live = new Set<string>();
+  const nodeIds = (node: WordNodeView): void => {
+    if (node.properties.sourceIdentity !== false)
+      live.add(node.nodeId);
+    for (const run of node.runs ?? []) {
+      for (const p of run.path)
+        if (p.attributes["data-node-id"])
+          live.add(p.attributes["data-node-id"]);
+      if (run.embed) {
+        const source = (value: import("./types.js").WordSourceNode): void => {
+          if (value.kind === "element") {
+            if (value.attributes["data-node-id"])
+              live.add(value.attributes["data-node-id"]);
+            for (const child of value.children)
+              source(child);
+          }
+        };
+        source(run.embed.source);
+      }
+    }
+    for (const child of node.children)
+      nodeIds(child);
+  };
+  for (const view of views)
+    for (const node of view.blocks)
+      nodeIds(node);
+  const reservedIds = new Set(live);
+  const reserveSource = (source: import("./types.js").WordSourceNode): void => { if (source.kind !== "element") return; if (source.attributes["data-node-id"]) reservedIds.add(source.attributes["data-node-id"]); for (const child of source.children) reserveSource(child); };
+  reserveSource(styles.word.shell);
+  for (const view of views) for (const node of view.nodes.values()) if (node.properties.opaque) reserveSource(node.properties.opaque as unknown as import("./types.js").WordSourceElement);
+  const resolve = (ids: readonly string[], nodeId?: string): string => ids.map(id => {
+    const view = chunks.get(id);
+    if (!view)
+      throw new DocumentError("InvalidDocument", "A native export requires each referenced Word chunk.");
+    return nodeId && view.nodes.has(nodeId) ? wordNodeHtml(view.nodes.get(nodeId)!, resolve, reservedIds) : wordChunkHtml(view, resolve, reservedIds);
+  }).join("");
+  const metadata = JSON.parse(JSON.stringify(styles.word.metadata)) as WordDocumentMetadata;
+  const annotations: Annotation[] = [], styleDefinitions: string[] = [];
+  if (metadata.word) {
+    const word = metadata.word as unknown as Record<string, unknown[]>;
+    const records = views.flatMap(view => view.records).sort((a, b) => a.index - b.index);
+    const fields = new Map(metadata.word.fields.map(field => [field.nodeId, field])), removedFields = new Set<string>();
+    for (const record of records) if (record.field === "fieldRemovals") {
+      if (!Array.isArray(record.value) || record.value.some(id => typeof id !== "string")) throw new DocumentError("InvalidDocument", "Invalid field removal record.");
+      for (const id of record.value) removedFields.add(id as string);
+    }
+    for (const record of records) {
+      const value = record.value as Record<string, unknown>;
+      if (record.field === "review" || record.field === "section-review" || record.field === "fieldRemovals")
+        continue;
+      if (record.field === "styleDefinitions") {
+        const definition = value as unknown as {
+          style: NonNullable<typeof metadata.word>["styles"][number];
+          css: string;
+        };
+        if (!metadata.word.styles.some(s => s.styleId === definition.style.styleId)) {
+          metadata.word.styles.push(definition.style);
+          styleDefinitions.push(definition.css);
+        }
+        continue;
+      }
+      if (typeof value.nodeId === "string" && !live.has(value.nodeId))
+        continue;
+      if (record.field === "nativeFragments") {
+        metadata.word.nativeContent?.fragments.push(value as unknown as NonNullable<typeof metadata.word.nativeContent>["fragments"][number]);
+        continue;
+      }
+      const copy = { ...value };
+      if (["bookmarks", "moves"].includes(record.field) && ["startNodeId", "endNodeId"].some(key => typeof value[key] === "string" && !live.has(value[key] as string)))
+        continue;
+      if (typeof value.paragraphNodeId === "string" && !live.has(value.paragraphNodeId))
+        continue;
+      if (record.field === "comments" && typeof value.referenceNodeId === "string" && !live.has(value.referenceNodeId))
+        delete copy.referenceNodeId;
+      if (record.field === "fields") {
+        if (typeof value.endNodeId === "string" && !live.has(value.endNodeId))
+          continue;
+        if (Array.isArray(value.resultNodeIds))
+          copy.resultNodeIds = value.resultNodeIds.filter(id => live.has(String(id)));
+      }
+      if (record.field === "tables" && Array.isArray(value.styleContexts))
+        copy.styleContexts = value.styleContexts.filter(context => live.has((context as {
+          nodeId: string;
+        }).nodeId));
+      if (record.field === "tables" && typeof value.nodeId === "string") {
+        const node = views.find(v => v.nodes.has(value.nodeId as string))?.nodes.get(value.nodeId);
+        if (node)
+          for (const key of ["grid", "lookMask", "rowBandSize", "columnBandSize"])
+            if (node.properties[key] !== undefined)
+              copy[key] = node.properties[key];
+      }
+      if (record.field === "fields") fields.set(String(copy.nodeId), copy as unknown as WordMetadata["fields"][number]);
+      else (word[record.field] ??= []).push(copy);
+    }
+    metadata.word.fields = [...fields.values()].filter(field => !removedFields.has(field.nodeId) && live.has(field.nodeId) && (!field.endNodeId || live.has(field.endNodeId)));
+    // Tables created in the session need the same native grid record as imported ones.
+    const tables = word.tables as {
+      nodeId: string;
+      grid: number[];
+    }[];
+    for (const view of views)
+      for (const node of view.nodes.values())
+        if (node.kind === "table" && !tables.some(t => t.nodeId === node.nodeId))
+          tables.push({ nodeId: node.nodeId, grid: [...(node.properties.grid as number[] ?? [])] });
+    const native = metadata.word.nativeContent;
+    if (native?.identities)
+      native.identities = native.identities.filter(identity => live.has(identity.nodeId));
+    if (native)
+      native.fragments = native.fragments.filter(fragment => !fragment.nodeId || live.has(fragment.nodeId) || metadata.sections.some(s => s.rootNodeId === fragment.nodeId) || metadata.word!.stories.some(s => s.rootNodeId === fragment.nodeId));
+    for (const record of records) {
+      const value = record.value as Record<string, unknown>;
+      if (record.field === "review")
+        nativeReview(metadata.word, value.revision as WordRevision, value.decision as "accept" | "reject");
+      if (record.field === "section-review") {
+        const section = metadata.sections[value.sectionIndex as number];
+        if (section)
+          metadata.sections[value.sectionIndex as number] = { ...value.before as typeof section, sectionId: section.sectionId, rootNodeId: section.rootNodeId };
+      }
+    }
+  }
+  const annotationGroups = new Map<string, import("./types.js").WordAnnotationView[]>();
+  for (const view of views)
+    for (const annotation of view.annotations) {
+      const parts = annotationGroups.get(annotation.annotationId) ?? [];
+      parts.push(annotation);
+      annotationGroups.set(annotation.annotationId, parts);
+    }
+  for (const parts of annotationGroups.values()) {
+    if (parts[0]!.replyTo) continue;
+    const annotation = parts[0]!, original = annotation.original, alive = parts.filter(part => part.status !== "needs_reanchor"), ranges = alive.flatMap(part => part.range ? [part.range] : part.ranges ?? []), nativeRange = (range: {
+      nodeId: string;
+      from: number;
+      to: number;
+    }): {
+      nodeId: string;
+      from: number;
+      to: number;
+      quote: string;
+    } => {
+      const node = logicalNodes.get(range.nodeId)!, from = wordNativeOffset(node, range.from), to = wordNativeOffset(node, range.to);
+      return { nodeId: range.nodeId, from, to, quote: wordNativeText(node).slice(from, to) };
+    };
+    const anchor = ranges.length === 1 ? { kind: "text" as const, ...nativeRange(ranges[0]!) } : ranges.length ? { kind: "text-set" as const, ranges: ranges.map(nativeRange) } : original?.anchor ?? { kind: "node" as const, nodeId: annotation.anchor.kind === "node-item" ? annotation.anchor.nodeId : styles.word.chunks[0]!.ownerNodeId };
+    const replies = [...original?.replies ?? [], ...[...annotationGroups.values()].map(parts => parts[0]!).filter(reply => reply.replyTo === annotation.annotationId).map(reply => ({ replyId: reply.annotationId, instruction: reply.body, ...(reply.status === "needs_reanchor" ? {} : { status: reply.status }) }))];
+    annotations.push({ ...(original ?? { documentId, baseRevision: 0 }), annotationId: annotation.annotationId, documentId, baseRevision: 0, status: alive[0]?.status ?? "needs_reanchor", anchor, ...(replies.length ? { replies } : {}), ...(original && "bodyNodeId" in original ? {} : { instruction: annotation.body || "Comment" }) } as Annotation);
+  }
+  if (metadata.word?.comments) {
+    const ids = new Set(annotations.map(a => a.annotationId));
+    metadata.word.comments = metadata.word.comments.filter(c => ids.has(c.annotationId));
+    for (const annotation of annotations) if (annotation.replies?.length) {
+      const existing = metadata.word.comments.find(comment => comment.annotationId === annotation.annotationId), prior = new Set(existing?.replies.map(reply => reply.replyId));
+      const replies = [...existing?.replies ?? [], ...annotation.replies.filter(reply => !prior.has(reply.replyId)).map(reply => ({ replyId: reply.replyId }))];
+      if (existing) existing.replies = replies;
+      else metadata.word.comments.push({ annotationId: annotation.annotationId, replies });
+    }
+  }
+  const required = new Set<string>();
+  const reference = (value: unknown): void => {
+    if (typeof value === "string") {
+      if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ud800-\udfff\ufffe\uffff]/u.test(value))
+        throw new DocumentError("InvalidDocument", "Native Word strings must be well-formed XML text.");
+      if (Object.prototype.hasOwnProperty.call(styles.word.assets, value))
+        required.add(value);
+    }
+    else if (value && typeof value === "object") {
+      for (const child of Object.values(value))
+        reference(child);
+    }
+  };
+  const sourceReferences = (source: import("./types.js").WordSourceNode): void => {
+    if (source.kind !== "element")
+      return;
+    reference(source.attributes);
+    for (const child of source.children)
+      sourceReferences(child);
+  };
+  reference(metadata);
+  reference(annotations);
+  sourceReferences(styles.word.shell);
+  for (const node of logicalNodes.values()) {
+    reference(node.attributes);
+    if (node.properties.opaque)
+      sourceReferences(node.properties.opaque as unknown as import("./types.js").WordSourceElement);
+    for (const run of node.runs ?? []) {
+      for (const path of run.path)
+        reference(path.attributes);
+      if (run.embed)
+        sourceReferences(run.embed.source);
+    }
+  }
+  const files = new Map<string, Uint8Array>([...assets].filter(([path]) => required.has(path))), styleParts = styles.themeCss.split(/\/\*doffi-style:\d+\*\/\n/).slice(1);
+  const paths = styles.word.stylePaths.length ? styles.word.stylePaths : ["styles.css"];
+  for (const [path, index] of paths.map((path, index) => [path, index] as const))
+    files.set(path, encode((styleParts[index] ?? (index === 0 ? styles.themeCss : "")) + (index === paths.length - 1 ? "\n" + styleDefinitions.join("\n") : "")));
+  const html = "<!doctype html>" + wordSourceHtml(styles.word.shell, resolve, undefined, reservedIds);
+  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ud800-\udfff\ufffe\uffff]/u.test(html))
+    throw new DocumentError("InvalidDocument", "Native Word text cannot contain incomplete UTF-16 or control separators.");
+  files.set("content.html", encode(html));
+  files.set("metadata.json", encode(JSON.stringify(metadata)));
+  files.set("annotations.json", encode(JSON.stringify(annotations)));
+  files.set("manifest.json", encode(JSON.stringify({ format: "doffi", formatVersion: 1, documentId, revision: 0, kind: "document", entrypoint: "content.html", styles: paths, metadata: "metadata.json", annotations: "annotations.json", assets: Object.values(styles.word.assets).filter(asset => required.has(asset.path)).map(({ path, mimeType, sha256 }) => ({ path, mimeType, sha256 })) })));
+  return files;
+}

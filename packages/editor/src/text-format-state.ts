@@ -1,4 +1,5 @@
 export interface WordEditorState {
+  readonly formatPainter?: "off" | "once" | "sticky";
   readonly trackChanges?: boolean;
   readonly reviewDisplay?: "all" | "simple" | "final" | "original";
   readonly protectionEdit?: "none" | "readOnly" | "comments" | "trackedChanges" | "forms";
@@ -290,11 +291,14 @@ export function readTextFormat(
       : uniformStyle((style) => style.fontStyle);
 
   // Single ancestor walk per element for both underline & line-through, with early exit once both are mixed.
-  const needUnderline = !(range.collapsed && typing.has("text-decoration"));
-  let decoration: string | undefined = needUnderline ? undefined : typing.get("text-decoration");
-  let strike: boolean | undefined;
-  let underlineMixed = !needUnderline;
-  let strikeMixed = false;
+  const typingDecoration = range.collapsed && (typing.has("text-decoration") || typing.has("text-decoration-line"));
+  const tokens = typingDecoration
+    ? (typing.get("text-decoration-line") ?? typing.get("text-decoration") ?? "").split(/\s+/)
+    : [];
+  let decoration: string | undefined = typingDecoration ? (tokens.includes("underline") ? "underline" : "none") : undefined;
+  let strike: boolean | undefined = typingDecoration ? tokens.includes("line-through") : undefined;
+  let underlineMixed = typingDecoration;
+  let strikeMixed = typingDecoration;
   for (let i = 0; i < elementCount && !(underlineMixed && strikeMixed); i++) {
     let hasUnderline = false;
     let hasStrike = false;

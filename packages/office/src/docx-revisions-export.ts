@@ -270,7 +270,7 @@ export class ExportWordRevisions {
         ...node.attrs,
         class: (node.attrs.class ?? "")
           .split(/\s+/)
-          .filter((name) => !owned.has(name))
+          .filter((name) => name && !owned.has(name) && !name.startsWith("wt-"))
           .join(" "),
       },
     };

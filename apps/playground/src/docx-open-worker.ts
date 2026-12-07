@@ -11,10 +11,15 @@ const scope = globalThis as unknown as {
 scope.onmessage = (event) => {
   const { taskId, kind, documentId, bytes } = event.data;
   try {
+    scope.postMessage({
+      taskId, kind: "progress", percent: 10,
+      label: kind === "docx" ? "正在解析 DOCX 文档…" : "正在解析 PPTX 演示文稿…",
+    });
     const files =
       kind === "docx"
         ? importDocx(bytes, { documentId })
         : importPptx(bytes, { documentId, mode: "compatible" });
+    scope.postMessage({ taskId, kind: "progress", label: "正在准备文档数据…", percent: 90 });
     const seen = new Set<ArrayBuffer>();
     const entries = [...files].map(
       ([path, value]) => [path, toOwnedTransferBytes(value, seen)] as [string, Uint8Array<ArrayBuffer>],

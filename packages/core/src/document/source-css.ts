@@ -447,6 +447,12 @@ function higher(next: Entry, previous: Entry | undefined): boolean {
 export class SourceStyleResolver {
   private indexed: ReadonlyMap<string, readonly Rule[]>;
   private readonly cache = new WeakMap<SourceStyleNode, Css>();
+  private readonly resolvedStyles = new WeakMap<Css, Map<string, {
+    readonly entries: readonly CascadeRule[];
+    readonly inlineParent: boolean;
+    readonly rootFont: number;
+    readonly result: Css;
+  }[]>>();
   private readonly specifiedCache = new WeakMap<SourceStyleNode, Css>();
   private readonly declarationCache = new WeakMap<
     SourceStyleNode,
@@ -481,7 +487,7 @@ export class SourceStyleResolver {
     let order = 0;
     const indexed = new Map<string, Rule[]>();
     for (const [index, source] of [
-      "p,h1,h2,h3,h4,h5,h6{margin:0;font-weight:inherit;line-height:normal}td,th{padding:0;font-weight:inherit;text-align:inherit;vertical-align:top}",
+      'p,h1,h2,h3,h4,h5,h6{margin:0;font-weight:inherit;line-height:normal}td,th{padding:0;font-weight:inherit;text-align:inherit;vertical-align:top}[data-word-script="eastAsia"]{font-family:var(--word-font-eastAsia,var(--word-font-ascii,var(--word-font-hAnsi,inherit)))}[data-word-script="hAnsi"]{font-family:var(--word-font-hAnsi,var(--word-font-ascii,var(--word-font-hAnsi,inherit)))}[data-word-script="cs"]{font-family:var(--word-font-cs,var(--word-font-ascii,var(--word-font-hAnsi,inherit)))}[data-word-script="ascii"]{font-family:var(--word-font-ascii,var(--word-font-hAnsi,inherit))}',
       ...styles,
     ].entries()) {
       const ast = parse(index === 0 ? source : this.validated(source, "stylesheet"), {
@@ -673,7 +679,28 @@ export class SourceStyleResolver {
     try {
       const parent = node.parent ? this.get(node.parent) : this.initial,
         entries = this.entries(node);
-      const result = this.compute(parent, entries, node);
+      // Entry matching still runs for each node: descendant selectors can
+      // differ even when two ancestors have the same computed declarations.
+      const memoizable = node.tag !== "html" && node.tag !== "ol" &&
+        node.attrs["data-word-run-overlay"] !== "true" &&
+        !this.revisionIds.has(node.attrs["data-node-id"] ?? "") &&
+        !entries.some(rule => "compounds" in rule && (rule as Rule).compounds.at(-1)!.attrs
+          .some(attr => attr.name !== "data-word-script"));
+      const key = memoizable
+        ? JSON.stringify([node.tag, node.attrs.class, node.attrs.style, node.attrs["data-word-script"]])
+        : "";
+      const inlineParent = !!node.parent && inline.has(node.parent.tag);
+      let styles = memoizable ? this.resolvedStyles.get(parent) : undefined;
+      const matches = styles?.get(key);
+      const shared = matches?.find(entry => entry.inlineParent === inlineParent && entry.rootFont === this.rootFont &&
+        entry.entries.length === entries.length && entry.entries.every((rule, index) => rule === entries[index]));
+      const result = shared?.result ?? this.compute(parent, entries, node);
+      if (memoizable && !shared) {
+        if (!styles) this.resolvedStyles.set(parent, styles = new Map());
+        const values = matches ?? [];
+        values.push({ entries, inlineParent, rootFont: this.rootFont, result });
+        styles.set(key, values);
+      }
       this.cache.set(node, result);
       return result;
     } finally {

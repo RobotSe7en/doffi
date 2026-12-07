@@ -37,12 +37,32 @@ function playgroundNodeWebFonts(): readonly NodeWebFont[] {
   return fonts;
 }
 
+export function resolveLocalBrowserOptions(): { browserExecutable: string } | { browserCacheDirectory: string } {
+  if (process.env.DOFFI_CHROMIUM_EXECUTABLE)
+    return { browserExecutable: process.env.DOFFI_CHROMIUM_EXECUTABLE };
+  const playwrightDir = fileURLToPath(new URL("../../.playwright/", import.meta.url));
+  if (existsSync(playwrightDir) && readdirSync(playwrightDir, { withFileTypes: true })
+    .some((entry) => entry.name !== ".links" && entry.isDirectory()))
+    return { browserCacheDirectory: playwrightDir };
+  const browserExecutable = [
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+    "/Applications/Chromium.app/Contents/MacOS/Chromium",
+    "/usr/bin/google-chrome",
+    "/usr/bin/chromium",
+    "/usr/bin/chromium-browser",
+  ].find((path) => existsSync(path));
+  return browserExecutable ? { browserExecutable } : { browserCacheDirectory: playwrightDir };
+}
+
 function localConversion(): Plugin {
   const middleware = createDevelopmentConversionMiddleware({
-    browserCacheDirectory: fileURLToPath(new URL("../../.playwright/", import.meta.url)),
-    ...(process.env.DOFFI_CHROMIUM_EXECUTABLE ? { browserExecutable: process.env.DOFFI_CHROMIUM_EXECUTABLE } : {}),
+    ...resolveLocalBrowserOptions(),
     webFonts: playgroundNodeWebFonts(),
-    maxMessageBytes: 32 * 1024 * 1024,
+    limits: { maxNodes: 300_000, maxPages: 1024, maxPrintNodes: 1_500_000 },
+    timeoutMs: 120_000,
+    maxMessageBytes: 64 * 1024 * 1024,
+    maxOutputBytes: 64 * 1024 * 1024,
     allowedOrigins: (process.env.DOFFI_DEV_ALLOWED_ORIGINS ?? "").split(",").map((origin) => origin.trim()).filter(Boolean),
   });
   return { name: "local-office-conversion", configureServer(server) { server.middlewares.use(middleware); }, configurePreviewServer(server) { server.middlewares.use(middleware); } };
@@ -61,6 +81,7 @@ function collaborationExamples(): Plugin {
   for (const name of ["NOTO-LICENSE.txt", "ZHUQUE-OFL.txt", "WENKAI-OFL.txt", "sources.json"])
     assets["word-fonts/" + name] = readFileSync(new URL("./src/assets/word-fonts/" + name, import.meta.url), "utf8");
   for (const name of readdirSync(new URL("../../examples/pptx/", import.meta.url)).filter(name => name.endsWith(".pptx"))) assets["pptx/"+name]=readFileSync(new URL("../../examples/pptx/"+name,import.meta.url));
+  assets["xlsx/01-values-text.xlsx"] = readFileSync(new URL("../../examples/xlsx/01-values-text.xlsx", import.meta.url));
   assets["xlsx/15-ten-thousand-rows.xlsx"] = readFileSync(new URL("../../examples/xlsx/15-ten-thousand-rows.xlsx", import.meta.url));
   return {
     name: "collaboration-examples",

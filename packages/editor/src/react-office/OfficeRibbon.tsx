@@ -92,6 +92,7 @@ function fontName(value: string | undefined): string {
 export interface OfficeRibbonProps {
   /** A standalone ribbon can retain application commands as tabs. */
   showApplicationTabs?: boolean;
+  documentKey?: string;
   webFonts?: readonly WordWebFont[];
   kind: "document" | "presentation" | "workbook";
   tab: string;
@@ -203,19 +204,16 @@ export const OfficeRibbon: NamedExoticComponent<OfficeRibbonProps> = memo(functi
     panelId = id + "-panel";
   const [paragraphOpen, setParagraphOpen] = useState(false),
     [showMarks, setShowMarks] = useState(false);
-  const [paint, setPaint] = useState<{
-    run: Record<string, string>;
-    paragraph: Record<string, string>;
-    sticky: boolean;
-  }>();
+  const paintMode = format.wordState?.formatPainter ?? "off";
+  const paintActive = paintMode !== "off";
   useEffect(() => {
-    if (!paint) return;
+    if (!paintActive) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setPaint(undefined);
+      if (event.key === "Escape") onTextCommand({ type: "word", action: "formatPainter", mode: "off" });
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [paint]);
+  }, [paintActive, onTextCommand]);
   const [styleName, setStyleName] = useState("");
   const [customStyles, setCustomStyles] = useState<string[]>([]);
   const [styleCreatorOpen, setStyleCreatorOpen] = useState(false);
@@ -338,6 +336,10 @@ export const OfficeRibbon: NamedExoticComponent<OfficeRibbonProps> = memo(functi
       ? "开始"
       : requestedTab,
     collapsed = preview && tab === "开始";
+  const panelRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (panelRef.current) panelRef.current.scrollLeft = 0;
+  }, [tab]);
   const tabs = useMemo(
     () => [
       ...tabsByKind[kind].filter((name) => showApplicationTabs || (name !== "文件" && name !== "帮助")),
@@ -694,7 +696,7 @@ export const OfficeRibbon: NamedExoticComponent<OfficeRibbonProps> = memo(functi
                 action: "paintFormat",
                 properties: {
                   "text-decoration-line": nextLine,
-                  ...(!format.strikethrough ? { "--word-dstrike": "0" } : {}),
+                  ...(format.doubleStrikethrough ? { "--word-dstrike": "0" } : {}),
                 },
               });
             else onTextCommand({ type: "format", property: "text-decoration", value: nextLine });
@@ -808,7 +810,7 @@ export const OfficeRibbon: NamedExoticComponent<OfficeRibbonProps> = memo(functi
               {word && <button role="menuitem" onClick={() => { wordCommand({ type: "word", action: "list", kind: "none" }); close(); }}>无</button>}
               {word && <button role="menuitem" onClick={() => { wordCommand({ type: "word", action: "listSettings" }); close(); }}>定义新的{index ? "编号格式" : "项目符号"}…</button>}</>}
           </OfficeMenu>)}
-          {word && <OfficeMenu label="多级列表" icon={<Icon name="numbering" size={17} />} disabled={!canFormat}>
+          {word && <OfficeMenu label="多级列表" icon={<Icon name="numbering" size={17} />} disabled={!canFormat} split={() => wordCommand({ type: "word", action: "list", kind: "numbering", level: 0 })}>
             {close => <><div className="office-menu-heading">列表库</div>{Array.from({ length: 9 }, (_, level) => <button key={level} role="menuitem" onClick={() => { wordCommand({ type: "word", action: "list", kind: "numbering", level }); close(); }}>{level + 1} 级编号</button>)}
               <button role="menuitem" onClick={() => { wordCommand({ type: "word", action: "listSettings" }); close(); }}>定义新的多级列表…</button></>}
           </OfficeMenu>}
@@ -897,33 +899,27 @@ export const OfficeRibbon: NamedExoticComponent<OfficeRibbonProps> = memo(functi
         {command("cut", "剪切", "cut")}
         {command("copy", "复制", "copy")}
         <Tool
-          label={paint?.sticky ? "格式刷（已锁定，按 Esc 退出）" : "格式刷"}
+          label={paintMode === "sticky" ? "格式刷（已锁定，按 Esc 退出）" : "格式刷"}
           icon="brush"
           disabled={!word || !canFormat}
-          active={Boolean(paint)}
+          active={paintActive}
           reason="单击复制格式并应用一次；双击锁定连续应用（按 Esc 退出）"
           onDoubleClick={
             word
               ? () => {
                   const captured = captureFormatPainterSnapshot(format);
-                  setPaint({ ...captured, sticky: true });
+                  wordCommand({ type: "word", action: "formatPainter", mode: "sticky", properties: captured.run, paragraphProperties: captured.paragraph });
                 }
               : undefined
           }
           run={
             word
               ? () => {
-                  if (paint) {
-                    wordCommand({
-                      type: "word",
-                      action: "paintFormat",
-                      properties: paint.run,
-                      ...(Object.keys(paint.paragraph).length ? { paragraphProperties: paint.paragraph } : {}),
-                    });
-                    if (!paint.sticky) setPaint(undefined);
+                  if (paintActive) {
+                    wordCommand({ type: "word", action: "formatPainter", mode: "off" });
                   } else {
                     const captured = captureFormatPainterSnapshot(format);
-                    setPaint({ ...captured, sticky: false });
+                    wordCommand({ type: "word", action: "formatPainter", mode: "once", properties: captured.run, paragraphProperties: captured.paragraph });
                   }
                 }
               : undefined
@@ -1278,6 +1274,7 @@ export const OfficeRibbon: NamedExoticComponent<OfficeRibbonProps> = memo(functi
             key={name}
             id={id + "-tab-" + name}
             role="tab"
+            onMouseDown={(event) => event.preventDefault()}
             disabled={preview && !ALLOWED_PREVIEW_TABS.has(name)}
             aria-selected={tab === name}
             aria-controls={panelId}
@@ -1350,6 +1347,7 @@ export const OfficeRibbon: NamedExoticComponent<OfficeRibbonProps> = memo(functi
         } }); setCustomStyles([...new Set([...customStyles, name])]); setStyleName(""); setStyleCreatorOpen(false);
       }}>确定</button></>}><label>名称<input aria-label="样式名称" value={styleName} onChange={event => setStyleName(event.currentTarget.value)} /></label><div className="dialog-preview">AaBbCcDdEe</div></OfficeDialog>}
       <div
+        ref={panelRef}
         id={panelId}
         role="tabpanel"
         aria-labelledby={tabs.includes(tab) ? id + "-tab-" + tab : undefined}

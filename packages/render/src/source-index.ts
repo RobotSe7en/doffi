@@ -21,6 +21,13 @@ interface Token {
 const blocks = "p,h1,h2,h3,h4,h5,h6,li,td,th";
 const blockTagSet = new Set(["P", "H1", "H2", "H3", "H4", "H5", "H6", "LI", "TD", "TH"]);
 const hitTargets = blocks + ",img,table,[data-word-drawing]";
+const pageBlocks = "p,h1,h2,h3,h4,h5,h6,li,tr,table";
+
+export interface SourcePageBand {
+  readonly top: number;
+  readonly bottom: number;
+  readonly pageId: string;
+}
 
 function intersects(a: Rectangle, b: Rectangle): boolean {
   return a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
@@ -54,12 +61,57 @@ export class PreviewSource {
   elementRectangles(id: string): DOMRect[] {
     return this.rectanglesForElement(id, token => this.visibleTokenRectangles(token));
   }
+  /** A block strictly contained in one body band needs no inline range reads.
+   * Repeated instances and drawings retain their independent geometry path. */
+  singlePageElements(bands: readonly SourcePageBand[]): {
+    readonly pageIds: ReadonlyMap<string, readonly string[]>;
+    readonly rectangles: ReadonlyMap<HTMLElement, DOMRect>;
+  } {
+    const result = new Map<string, readonly string[]>(), rectangles = new Map<HTMLElement, DOMRect>();
+    for (const block of this.root.querySelectorAll<HTMLElement>(pageBlocks)) {
+      if (
+        result.has(block.dataset.nodeId!) ||
+        block.closest("[data-word-drawing]") ||
+        block.querySelector("[data-word-drawing]")
+      ) continue;
+      const rect = block.getBoundingClientRect();
+      if (rect.height <= 0 || rect.width <= 0) continue;
+      let low = 0, high = bands.length;
+      while (low < high) {
+        const mid = (low + high) >>> 1;
+        if (bands[mid]!.bottom <= rect.top) low = mid + 1;
+        else high = mid;
+      }
+      const band = bands[low];
+      if (!band || rect.top <= band.top || rect.bottom >= band.bottom) continue;
+      rectangles.set(block, rect);
+      const pageIds = Object.freeze([band.pageId]);
+      for (const node of [block, ...block.querySelectorAll<HTMLElement>("[data-node-id]")]) {
+        const id = node.dataset.nodeId;
+        if (id && this.elements.get(id)?.element === node && !this.instances.has(id))
+          result.set(id, pageIds);
+      }
+    }
+    return { pageIds: result, rectangles };
+  }
   /** Batch requests share token geometry while the caller leaves layout unchanged. */
-  *elementRectangleEntries(ids: Iterable<string>): IterableIterator<readonly [string, DOMRect[]]> {
+  *elementRectangleEntries(
+    ids: Iterable<string>,
+    blockRectangles?: ReadonlyMap<HTMLElement, DOMRect>,
+  ): IterableIterator<readonly [string, DOMRect[]]> {
     const cache = new Map<Token, DOMRect[]>();
     const rectangles = (token: Token): DOMRect[] => {
       let value = cache.get(token);
-      if (!value) { value = this.visibleTokenRectangles(token); cache.set(token, value); }
+      if (!value) {
+        for (let block = token.node.nodeType === 1 ? token.node as HTMLElement : token.node.parentElement;
+          block; block = block.parentElement) {
+          const rect = blockRectangles?.get(block);
+          if (rect) { value = [rect]; break; }
+          if (block === this.root) break;
+        }
+        value ??= this.visibleTokenRectangles(token);
+        cache.set(token, value);
+      }
       return value;
     };
     for (const id of ids) yield [id, this.rectanglesForElement(id, rectangles)];

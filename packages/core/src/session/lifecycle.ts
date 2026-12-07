@@ -56,6 +56,8 @@ export interface SessionAdapter<State, Model extends DocumentModel> {
     control: SessionPreparationControl,
   ): Promise<SessionPrepared<State>>;
   rebase(state: State, revision: number): State;
+  /** An unchanged result can supply the shared keyframe for subsequent states. */
+  compactHistory?(state: State, keyframe: State): State;
   compare(before: State, after: State, mapping?: ChangeMapping): SessionDiff;
   same(before: State, after: State): boolean;
   retained(states: Iterable<State>): number;
@@ -78,6 +80,7 @@ export function createSessionLifecycle<State, Model extends DocumentModel>(
     diff: SessionDiff;
   }
   let current: State | undefined = initial,
+    keyframe: State | undefined,
     undo: Entry[] = [],
     redo: Entry[] = [];
   const active = new Map<Candidate, { state: State; diff: SessionDiff }>(),
@@ -462,16 +465,25 @@ export function createSessionLifecycle<State, Model extends DocumentModel>(
           active.delete(candidate);
           return empty();
         }
-        const next = adapter.rebase(prepared, revision()),
+        const next = adapter.rebase(prepared, revision());
+        let nextKeyframe = undo.length === 0 ? base : keyframe!;
+        const park = (source: State): State => {
+          if (!adapter.compactHistory) return source;
+          const parked = adapter.compactHistory(source, nextKeyframe);
+          if (parked === source) nextKeyframe = source;
+          return parked;
+        };
+        const before = park(base), after = park(next),
           entries = [
             ...undo,
-            { before: base, after: next, mapping: candidate.mapping, diff: activeEntry.diff },
+            { before, after, mapping: candidate.mapping, diff: activeEntry.diff },
           ];
         checkLimit(entries.length, budgets.maxHistorySteps);
         checkLimit(adapter.retained(historyStates(entries)), budgets.maxHistoryBytes);
         record.consumed = true;
         undo = entries;
         redo = [];
+        keyframe = nextKeyframe;
         return publish(next, candidate.mapping, activeEntry.diff);
       }),
     discard: (candidate) =>
@@ -536,6 +548,7 @@ export function createSessionLifecycle<State, Model extends DocumentModel>(
       execute(() => {
         undo = [];
         redo = [];
+        keyframe = undefined;
       }),
     subscribe: (listener) => {
       state();
@@ -550,6 +563,7 @@ export function createSessionLifecycle<State, Model extends DocumentModel>(
       current = undefined;
       undo = [];
       redo = [];
+      keyframe = undefined;
       active.clear();
       issued = new WeakMap();
       reserved.clear();

@@ -1,0 +1,10 @@
+export { importOfficeToChunkedPackage, exportChunkedPackageToOffice, detectOfficeKind } from "./codec.js";
+export type { OfficeKind, OfficeChunkImportOptions, OfficeChunkExportOptions, OfficeChunkImportResult, OfficeChunkExportResult } from "./codec.js";
+export { readDocumentOutline, readSemanticChunk, buildOpsFromAgentPatch } from "./agent-bridge.js";
+export type { DocumentOutlineResult, DocumentChunkSummary, DocumentOutlineNode, SemanticChunkSelector, SemanticChunkResult, SemanticNode, ExactPageMapping, AgentPatch, AgentPatchOperation, AgentPatchOptions, AgentPatchResult } from "./agent-bridge.js";
+export { mergeOpLogs, compactChunkSnapshot } from "./compaction.js";
+export type { MergeOpLogOptions, MergedOpLogs, CompactChunkOptions, CompactChunkResult } from "./compaction.js";
+export { renderToPdfPng } from "./render-pdf-png.js";
+export type { ChunkedRenderOptions, ChunkedRenderedOutput } from "./render-pdf-png.js";
+export { emptyChunkPackage, readChunkedPackageEnvelope, writeChunkedPackageEnvelope } from "./package-io.js";
+export type { ChunkedPackageEnvelope } from "./package-io.js";

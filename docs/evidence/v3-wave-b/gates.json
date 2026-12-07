@@ -1,0 +1,35 @@
+{
+  "sourceCommit": "2d3b640b0e3c0c970f29870b775233dcd9490869",
+  "results": [
+    {
+      "name": "build",
+      "command": "pnpm build:packages",
+      "exitCode": 0,
+      "ms": 16503.734459
+    },
+    {
+      "name": "boundaries",
+      "command": "pnpm check:boundaries",
+      "exitCode": 0,
+      "ms": 924.6245830000007
+    },
+    {
+      "name": "compat",
+      "command": "pnpm check:compat",
+      "exitCode": 0,
+      "ms": 1473.2103339999994
+    },
+    {
+      "name": "tools",
+      "command": "pnpm exec tsc --project tsconfig.tools.json",
+      "exitCode": 0,
+      "ms": 19503.630083000004
+    },
+    {
+      "name": "playground",
+      "command": "pnpm --filter @doffi/playground build",
+      "exitCode": 0,
+      "ms": 7982.485083
+    }
+  ]
+}

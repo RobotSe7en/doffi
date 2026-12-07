@@ -100,6 +100,7 @@ export function DocumentWorkbench(props: DocumentWorkbenchProps): ReactElement {
     if (!container.current) return;
     const workbenchOptions:DocumentWorkbenchOptions={
       ...(props.editable !== undefined ? { editable: props.editable } : {}),
+      initialEditing: Boolean(latest.current.initialEditing),
       ...(props.appearance ? { appearance: props.appearance } : {}),
       ...(props.annotationTrigger ? { annotationTrigger: props.annotationTrigger } : {}),
       ...(props.title ? { title: props.title } : {}),

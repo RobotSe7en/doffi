@@ -134,6 +134,13 @@ export type DocumentTextCommand =
   | { readonly type: "word"; readonly action: "showMarks"; readonly visible: boolean }
   | {
       readonly type: "word";
+      readonly action: "formatPainter";
+      readonly mode: "off" | "once" | "sticky";
+      readonly properties?: Readonly<Record<string, string>>;
+      readonly paragraphProperties?: Readonly<Record<string, string>>;
+    }
+  | {
+      readonly type: "word";
       readonly action: "paintFormat";
       readonly properties: Readonly<Record<string, string>>;
       readonly paragraphProperties?: Readonly<Record<string, string>>;

@@ -23,6 +23,7 @@ export interface WordFindPanelHost {
   readonly document: Document;
   readonly shadow: ShadowRoot | HTMLElement;
   readonly stage: HTMLElement;
+  readonly before?: HTMLElement;
   readonly session: DocumentEditingSession;
   getPreviewElement(): HTMLIFrameElement;
   getRoot(): HTMLElement | undefined;
@@ -533,7 +534,7 @@ export function createWordFindPanel(host: WordFindPanelHost): WordFindPanelContr
         if (!signal.aborted) query.focus();
       });
     }
-    shadow.insertBefore(panel, stage);
+    shadow.insertBefore(panel, host.before ?? stage);
   };
 
   return {

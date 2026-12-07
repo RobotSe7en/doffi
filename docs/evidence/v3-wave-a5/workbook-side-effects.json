@@ -1,0 +1,17 @@
+{
+  "defaultExitCode": 0,
+  "defaultStatusAndDiffUnchanged": true,
+  "before": {
+    "status": " M docs/v3-phase2-3-acceptance.md\n M docs/v3-phase3-1-acceptance.md\n M docs/v3-phase4-1-acceptance.md\n M packages/core/src/presentation-v3/presentation-session.ts\n M packages/core/src/presentation-v3/slide-projection.ts\n M packages/core/src/workbook-v3/columnar-store.ts\n M packages/core/src/workbook-v3/storage.ts\n M packages/core/src/workbook-v3/workbook-session.ts\n M packages/core/tests/presentation-v3-session.test.ts\n M packages/core/tests/workbook-v3-regression.test.ts\n M packages/editor/src/word-v3/editor.ts\n M packages/editor/src/word-v3/selection.ts\n M packages/editor/tests/word-v3-browser.test.ts\n M packages/editor/tests/word-v3-selection.test.ts\n M packages/office/src/pptx-chunk-codec.ts\n M packages/office/src/xlsx-v3/codec.ts\n M packages/office/tests/pptx-chunk-roundtrip.test.ts\n M packages/office/tests/xlsx-chunk-roundtrip.test.ts\n M scripts/phase2-3-word-editor-benchmark.mjs\n M scripts/phase3-1-workbook-benchmark.mjs\n?? docs/evidence/v3-wave-a5/\n?? packages/editor/tests/fixtures/\n",
+    "diffSha256": "f5fa7333beea4874a994fa9158bb0d922d85da424a66936d848bbeb6c99e46c9",
+    "documentSha256": "644df145b48dd1188f6ded88c41333b412a3f7a339c0d9bed81520612bfb29f3"
+  },
+  "after": {
+    "status": " M docs/v3-phase2-3-acceptance.md\n M docs/v3-phase3-1-acceptance.md\n M docs/v3-phase4-1-acceptance.md\n M packages/core/src/presentation-v3/presentation-session.ts\n M packages/core/src/presentation-v3/slide-projection.ts\n M packages/core/src/workbook-v3/columnar-store.ts\n M packages/core/src/workbook-v3/storage.ts\n M packages/core/src/workbook-v3/workbook-session.ts\n M packages/core/tests/presentation-v3-session.test.ts\n M packages/core/tests/workbook-v3-regression.test.ts\n M packages/editor/src/word-v3/editor.ts\n M packages/editor/src/word-v3/selection.ts\n M packages/editor/tests/word-v3-browser.test.ts\n M packages/editor/tests/word-v3-selection.test.ts\n M packages/office/src/pptx-chunk-codec.ts\n M packages/office/src/xlsx-v3/codec.ts\n M packages/office/tests/pptx-chunk-roundtrip.test.ts\n M packages/office/tests/xlsx-chunk-roundtrip.test.ts\n M scripts/phase2-3-word-editor-benchmark.mjs\n M scripts/phase3-1-workbook-benchmark.mjs\n?? docs/evidence/v3-wave-a5/\n?? packages/editor/tests/fixtures/\n",
+    "diffSha256": "f5fa7333beea4874a994fa9158bb0d922d85da424a66936d848bbeb6c99e46c9",
+    "documentSha256": "644df145b48dd1188f6ded88c41333b412a3f7a339c0d9bed81520612bfb29f3"
+  },
+  "optInExitCode": 0,
+  "integratedEngineeringSuffixPreserved": true,
+  "documentRestoredAfterOptInCheck": true
+}

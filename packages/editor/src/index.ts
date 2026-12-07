@@ -10,6 +10,8 @@ export type { StoredWordDefaultTemplate } from "./word-template-controls.js";
 export type { EditorCommandState, EditorCommandTarget } from "./commands.js";
 export { mountDocumentPreview } from "./preview.js";
 export type { DocumentPreview, DocumentPreviewOptions } from "./preview.js";
+export { createSharedPreviewHost } from "./shared-preview.js";
+export type { SharedPreviewHost } from "./shared-preview.js";
 export type { FontResolution } from "./fonts.js";
 export { createLayoutFieldTransaction } from "@doffi/render";
 export type { DocumentRenderReport, LayoutDiagnostic, LayoutFieldResult, RenderedPage, RenderLimits } from "@doffi/render";
@@ -58,3 +60,8 @@ export { serveWorkbookSession } from "./workbook/session-server.js";
 export { connectWorkbookSession } from "./workbook/session-client.js";
 export type { WorkbookSessionIdentity, WorkbookSessionState, WorkbookSessionInput, WorkbookSessionMapping, WorkbookSessionReceipt, WorkbookSessionCandidate, WorkbookSessionCommand, WorkbookSessionProgress,
   WorkbookSessionExecution, WorkbookSessionPreparationExecution, WorkbookSessionViewOptions, WorkbookSessionFindOptions, WorkbookSessionTransportOptions, WorkbookSessionConnection, WorkbookSessionServer } from "./workbook/session-transport.js";
+
+export * from "./word-v3/index.js";
+
+export * from "./workbook-v3/index.js";
+export * from "./presentation-v3/index.js";

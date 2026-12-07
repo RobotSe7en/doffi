@@ -17,6 +17,16 @@ export class SourceProjection {
   private readonly identities = new Map<string, { original: Element; rendered: Element }>();
   private readonly fields = new WeakMap<Element, { original: Element; display: Element }>();
   private readonly editableRoots = new WeakSet<Node>();
+  private readonly stagingDocs = new WeakMap<Document, Document>();
+  private staging(node: Node): Document {
+    const owner = node.ownerDocument ?? (node as Document);
+    let doc = this.stagingDocs.get(owner);
+    if (!doc) {
+      doc = owner.implementation.createHTMLDocument("");
+      this.stagingDocs.set(owner, doc);
+    }
+    return doc;
+  }
   readonly ignored = (node: Node): boolean => {
     for (let item: Node | null = node; item; item = item.parentNode) {
       if (this.editableRoots.has(item)) return false;
@@ -98,7 +108,7 @@ export class SourceProjection {
       const authored = original.cloneNode(
           original.hasAttribute("data-word-tab") || Boolean(display),
         ) as Element,
-        view = node.cloneNode(false) as Element;
+        view = this.staging(node).importNode(node, false) as Element;
       if (display) this.fields.set(node, { original: authored, display });
       this.originals.set(node, authored);
       this.rendered.set(node, view);
@@ -215,7 +225,7 @@ export class SourceProjection {
         break;
       }
     const result = this.project(node, range),
-      fragment = node.ownerDocument!.createDocumentFragment();
+      fragment = this.staging(node).createDocumentFragment();
     if (result?.nodeType === 1 || result?.nodeType === 11) fragment.append(...result.childNodes);
     else if (result) fragment.append(result);
     return fragment;
@@ -238,7 +248,7 @@ export class SourceProjection {
         !this.editableRoots.has(node) &&
         (this.wrappers.has(node) || viewNodeRole(node) === "unwrap")
       ) {
-        const fragment = node.ownerDocument!.createDocumentFragment();
+        const fragment = this.staging(node).createDocumentFragment();
         for (const child of node.childNodes) {
           const value = clone(child);
           if (value) fragment.append(value);
@@ -248,11 +258,11 @@ export class SourceProjection {
       if (node.nodeType === 3) {
         const from = range?.startContainer === node ? range.startOffset : 0,
           to = range?.endContainer === node ? range.endOffset : node.textContent!.length;
-        return node.ownerDocument!.createTextNode(node.textContent!.slice(from, to));
+        return this.staging(node).createTextNode(node.textContent!.slice(from, to));
       }
-      if (node.nodeType !== 1) return node.cloneNode(false);
+      if (node.nodeType !== 1) return this.staging(node).importNode(node, false);
       const element = node as Element,
-        result = element.cloneNode(false) as HTMLElement;
+        result = this.staging(node).importNode(element, false) as HTMLElement;
       // Range.extractContents clones partially selected ancestors; their attributes
       // still come from the same source identity and need the same reversal.
       const identity = this.identities.get(element.getAttribute("data-node-id") ?? "");
@@ -345,7 +355,7 @@ export class SourceProjection {
           range.compareBoundaryPoints(0, selected) <= 0 &&
           range.compareBoundaryPoints(2, selected) >= 0
         ) {
-          result.append(...[...field.original.childNodes].map((child) => child.cloneNode(true)));
+          result.append(...[...field.original.childNodes].map((child) => result.ownerDocument.importNode(child, true)));
           return result;
         }
         if (range.compareBoundaryPoints(0, selected) > 0)
@@ -363,14 +373,14 @@ export class SourceProjection {
           // the comment mapper explicitly invalidates ambiguous inner anchors.
           boundary.inexact = true;
           if (boundary.end)
-            result.append(...[...field.original.childNodes].map((child) => child.cloneNode(true)));
+            result.append(...[...field.original.childNodes].map((child) => result.ownerDocument.importNode(child, true)));
           return result;
         }
         result.append(result.ownerDocument.createTextNode(selected.toString()));
         return result;
       }
       if (original && element.hasAttribute("data-word-tab")) {
-        result.append(...[...original.childNodes].map((child) => child.cloneNode(true)));
+        result.append(...[...original.childNodes].map((child) => result.ownerDocument.importNode(child, true)));
       } else
         for (const child of node.childNodes) {
           const value = clone(child);

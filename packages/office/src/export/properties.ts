@@ -111,7 +111,7 @@ export const pick = (css: Css, keys: readonly string[]): Css => {
   }
   return out;
 };
-export const difference = (css: Css, expected: Css, keys: readonly string[]): Css => {
+export const difference = (css: Css, expected: Css, keys: readonly string[]): Record<string, string> => {
   const out: Record<string, string> = {};
   for (let i = 0, len = keys.length; i < len; i++) {
     const key = keys[i]!;
@@ -156,19 +156,35 @@ export function unsupported(message: string): never {
 export function points(raw: string, css: Css = {}, width = 468): number {
   return length(raw, { font: parseFloat(css["font-size"] ?? "12pt"), percent: width });
 }
+const emptyCss: Css = Object.freeze({});
+const runPropertyCache = new WeakMap<
+  Css,
+  WeakMap<Css, Map<boolean, Map<string | undefined, string>>>
+>();
+const paragraphPropertyCache = new WeakMap<Css, Map<number, string>>();
+const cellPropertyCache = new WeakMap<Css, string>();
+const rowPropertyCache = new WeakMap<Css, string>();
+const rowHeightPropertyCache = new WeakMap<Css, string>();
+
 export function rowHeightProperties(css: Css): string {
+  const cacheable = Object.isFrozen(css);
+  const known = cacheable ? rowHeightPropertyCache.get(css) : undefined;
+  if (known !== undefined) return known;
   const rule = css["--word-row-height-rule"] ?? "atLeast";
   if (!["auto", "atLeast", "exact"].includes(rule))
     unsupported("The native table row height rule is invalid.");
-  if ((!css.height || css.height === "auto") && rule !== "auto") return "";
-  return empty("w:trHeight", {
-    "w:val": nativeInteger(
-      css.height && css.height !== "auto" ? points(css.height, css) : 0,
-      20,
-      0,
-    ),
-    "w:hRule": rule,
-  });
+  const out = (!css.height || css.height === "auto") && rule !== "auto"
+    ? ""
+    : empty("w:trHeight", {
+        "w:val": nativeInteger(
+          css.height && css.height !== "auto" ? points(css.height, css) : 0,
+          20,
+          0,
+        ),
+        "w:hRule": rule,
+      });
+  if (cacheable) rowHeightPropertyCache.set(css, out);
+  return out;
 }
 const toggle = (name: string, enabled: boolean): string => value(name, enabled ? "1" : "0");
 const shade = (css: Css): string =>
@@ -181,7 +197,10 @@ const shade = (css: Css): string =>
       });
 const bold = (value: string | undefined): boolean => value === "bold" || Number(value) >= 600;
 export function rowProperties(css: Css): string {
-  return (
+  const cacheable = Object.isFrozen(css);
+  const known = cacheable ? rowPropertyCache.get(css) : undefined;
+  if (known !== undefined) return known;
+  const out = (
     (css["break-inside"] !== undefined
       ? toggle("cantSplit", css["break-inside"] === "avoid" || css["break-inside"] === "avoid-page")
       : "") +
@@ -192,9 +211,17 @@ export function rowProperties(css: Css): string {
       ? toggle("tblHeader", css["--word-row-repeat-header"] === "1")
       : "")
   );
+  if (cacheable) rowPropertyCache.set(css, out);
+  return out;
 }
 /** Style toggle values are relative to basedOn; direct formatting is absolute. */
-export function runProperties(css: Css, inherited: Css = {}, style = false, role?: string): string {
+export function runProperties(css: Css, inherited: Css = emptyCss, style = false, role?: string): string {
+  const cacheable = Object.isFrozen(css) && Object.isFrozen(inherited);
+  let contexts = cacheable ? runPropertyCache.get(css) : undefined;
+  let styles = contexts?.get(inherited);
+  let roles = styles?.get(style);
+  const known = roles?.get(role);
+  if (known !== undefined) return known;
   let out = "";
   const fonts: Record<string, string> = {};
   const hint = css["--word-font-hint"];
@@ -602,7 +629,14 @@ export function runProperties(css: Css, inherited: Css = {}, style = false, role
     if (css["--word-language-" + role] !== undefined)
       languages["w:" + role] = fontName(css["--word-language-" + role]!);
   if (Object.keys(languages).length) out += empty("w:lang", languages);
-  return orderedProperties("rPr", out);
+  out = orderedProperties("rPr", out);
+  if (cacheable) {
+    if (!contexts) runPropertyCache.set(css, contexts = new WeakMap());
+    if (!styles) contexts.set(inherited, styles = new Map());
+    if (!roles) styles.set(style, roles = new Map());
+    roles.set(role, out);
+  }
+  return out;
 }
 export function borders(css: Css, container: string, inside = false): string {
   let out = "";
@@ -658,6 +692,10 @@ export function borders(css: Css, container: string, inside = false): string {
   return out ? "<w:" + container + ">" + out + "</w:" + container + ">" : "";
 }
 export function paragraphProperties(css: Css, width = 468): string {
+  const cacheable = Object.isFrozen(css);
+  let widths = cacheable ? paragraphPropertyCache.get(css) : undefined;
+  const known = widths?.get(width);
+  if (known !== undefined) return known;
   let out = "";
   for (const name of passiveWordParagraphBooleans) {
     const raw = css[passiveWordParagraphCss(name)];
@@ -779,7 +817,12 @@ export function paragraphProperties(css: Css, width = 468): string {
           ? "both"
           : css["text-align"],
     );
-  return orderedProperties("pPr", out);
+  out = orderedProperties("pPr", out);
+  if (cacheable) {
+    if (!widths) paragraphPropertyCache.set(css, widths = new Map());
+    widths.set(width, out);
+  }
+  return out;
 }
 export function nativeWidth(name: string, raw: string | undefined, css: Css, width = 468): string {
   if (raw === undefined || raw === "auto" || raw === "initial") return "";
@@ -879,6 +922,9 @@ function wordCellSpacing(css: Css, kind: "table" | "row" | "row-exception"): str
   return out;
 }
 export function cellProperties(css: Css): string {
+  const cacheable = Object.isFrozen(css);
+  const known = cacheable ? cellPropertyCache.get(css) : undefined;
+  if (known !== undefined) return known;
   let out = nativeWidth("tcW", css.width, css) + borders(css, "tcBorders") + shade(css);
   if (css["white-space"] === "nowrap") out += value("noWrap", "1");
   out += cellMargins(css, "tcMar");
@@ -886,5 +932,7 @@ export function cellProperties(css: Css): string {
     out += value("vAlign", css["vertical-align"] === "middle" ? "center" : css["vertical-align"]);
   const hideMark = css["--word-cell-hide-mark"];
   if (hideMark !== undefined) out += toggle("hideMark", hideMark === "1");
-  return orderedProperties("tcPr", out);
+  out = orderedProperties("tcPr", out);
+  if (cacheable) cellPropertyCache.set(css, out);
+  return out;
 }

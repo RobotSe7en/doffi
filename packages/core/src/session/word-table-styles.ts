@@ -4,6 +4,9 @@ import {
 } from "../word-row-exceptions.js";
 import { expandSourceCssProperty } from "../document/source-css.js";
 import type { WordMetadata } from "../contracts/word.js";
+import type { DocumentOperation } from "../contracts/operations.js";
+import type { DeepReadonly } from "../runtime.js";
+import { samePlainValue } from "../internal/plain.js";
 import type { DocumentEdit } from "../document/edit.js";
 import type { ParsedHtml } from "../document/html.js";
 import type { SourceStyleNode } from "../document/source-css.js";
@@ -49,7 +52,8 @@ export function refreshWordTableStyles(
       name: string;
       properties: Record<string, string>;
       weight: number;
-    }[] = [];
+    }[] = [],
+    clearedCandidates = new Set<string>();
   const projected = new Map<string, SourceStyleNode>();
   const project = (id: string): SourceStyleNode => {
     let cached = projected.get(id);
@@ -81,23 +85,28 @@ export function refreshWordTableStyles(
       };
     const previousContexts = info.styleContexts ?? [],
       ownClasses = new Set(previousContexts.map((item) => item.cssClass)),
+      slots = new Map<string, string>(),
       contexts: NonNullable<typeof info.styleContexts> = [];
     const assign = (
       id: string,
       kind: (typeof contexts)[number]["kind"],
       properties: Record<string, string>,
     ) => {
+      const key = canonical(properties);
+      let name = slots.get(key);
+      if (name === undefined) {
+        name = `wt-${info.nodeId}-${slots.size}`;
+        slots.set(key, name);
+        if (canonical(read(name)) !== key) entries.push({ name, properties, weight: 5 });
+      }
       const node = source.peekNode(id)!,
-        name = "wt-" + id,
         classes = (node.attributes.class ?? "")
           .split(/\s+/)
-          .filter((item) => item && !ownClasses.has(item));
+          .filter((item) => item && !ownClasses.has(item) && !item.startsWith("wt-"));
       classes.push(name);
       const next = [...new Set(classes)].join(" ");
       if (next !== node.attributes.class) edit.attributes(id, { class: next });
       contexts.push({ nodeId: id, kind, cssClass: name });
-      if (canonical(read(name)) !== canonical(properties))
-        entries.push({ name, properties, weight: 5 });
     };
     const base = resolveWordTableStyle(word, read, styleId, []);
     // Context classes are the previous projection. Read the table's own
@@ -105,7 +114,7 @@ export function refreshWordTableStyles(
     // row edit, and nested tables do not inherit an outer table's strokes.
     const tableSource = project(info.nodeId),
       ownTable = resolver.specified({ ...tableSource, attrs: { ...tableSource.attrs,
-        class: (table.attributes.class ?? "").split(/\s+/).filter(name => !ownClasses.has(name)).join(" "),
+        class: (table.attributes.class ?? "").split(/\s+/).filter(name => name && !ownClasses.has(name) && !name.startsWith("wt-")).join(" "),
       } }),
       borders = { ...base.table, ...ownTable };
     assign(info.nodeId, "table", { "margin-left": "0pt", ...base.table });
@@ -274,6 +283,16 @@ export function refreshWordTableStyles(
           .join(" "),
       });
     }
+    for (const name of ownClasses) clearedCandidates.add(name);
+  }
+  if (clearedCandidates.size) {
+    // Only clear obsolete table classes once no table in the document references them.
+    const retainedAnywhere = new Set(
+      word.tables.flatMap((table) => (table.styleContexts ?? []).map((item) => item.cssClass)),
+    );
+    for (const name of clearedCandidates)
+      if (!retainedAnywhere.has(name) && Object.keys(read(name)).length)
+        entries.push({ name, properties: {}, weight: 5 });
   }
   if (entries.length) styles.replaceClasses(entries);
 }
@@ -282,32 +301,42 @@ export function wordTableStyleTargets(
   word: WordMetadata,
   source: ParsedHtml,
   before: ParsedHtml,
-  operations: readonly {
-    op: string;
-    nodeId?: string;
-  }[],
+  operations: readonly DocumentOperation[],
+  beforeWord?: DeepReadonly<WordMetadata>,
 ): Set<string> {
   const ids = new Set<string>();
+  const ancestors = (id: string) => {
+    for (const tree of [source, before])
+      for (
+        let node = tree.peekNode(id);
+        node;
+        node = node.parentNodeId ? tree.peekNode(node.parentNodeId) : undefined
+      )
+        if (node.tagName === "table") ids.add(node.nodeId);
+  };
+  if (operations.some(({ op }) => op === "reviewWordRevision" || op === "reviewWordRevisions")) {
+    const current = new Map(word.revisions.map((revision) => [revision.revisionId ?? revision.nodeId, revision]));
+    for (const revision of beforeWord?.revisions ?? []) {
+      const next = current.get(revision.revisionId ?? revision.nodeId);
+      if (!samePlainValue(revision, next)) {
+        ancestors(revision.nodeId);
+        if (next) ancestors(next.nodeId);
+      }
+    }
+  }
   for (const operation of operations) {
-    if (!operation.nodeId || operation.op === "replaceText") continue;
+    if (!("nodeId" in operation) || operation.op === "replaceText") continue;
     if (
+      (operation.op === "setWordStyle" &&
+        (operation.style.default || beforeWord?.styles.some((style) => style.styleId === operation.style.styleId))) ||
       [
-        "setWordStyle",
         "deleteWordStyle",
-        "reviewWordRevision",
-        "reviewWordRevisions",
         "cloneWordStory",
         "setWordWatermark",
       ].includes(operation.op)
     )
       for (const table of word.tables) ids.add(table.nodeId);
-    for (const tree of [source, before])
-      for (
-        let node = tree.peekNode(operation.nodeId);
-        node;
-        node = node.parentNodeId ? tree.peekNode(node.parentNodeId) : undefined
-      )
-        if (node.tagName === "table") ids.add(node.nodeId);
+    ancestors(operation.nodeId);
   }
   for (const table of word.tables)
     if (!before.hasNode(table.nodeId) && source.hasNode(table.nodeId)) ids.add(table.nodeId);

@@ -19,6 +19,7 @@ import type { DocumentInteractionOptions, DocumentInteractionView } from "./inte
 import { mountDocumentPreview } from "./preview.js";
 import type { DocumentPreview } from "./preview.js";
 import { mountDocumentTextEditor } from "./rich-text.js";
+import { createSharedPreviewHost } from "./shared-preview.js";
 import { wordDiffDetails } from "./word-diff.js";
 import type { DocumentTextCommand, DocumentTextEditor } from "./rich-text.js";
 import { mountPresentationWorkbench } from "./presentation-workbench.js";
@@ -47,6 +48,7 @@ export interface DocumentWorkbenchOptions extends DocumentInteractionOptions {
   readonly onImportTemplateFile?: import("./rich-text.js").DocumentTextEditorOptions["onImportTemplateFile"];
   readonly format?: "document";
   readonly editable?: boolean;
+  readonly initialEditing?: boolean;
   readonly onSubmitAnnotations?: AnnotationSubmissionHandler;
   readonly supportedOperations?: InteractionRequestInput["supportedOperations"];
   readonly contextLimits?: InteractionRequestInput["limits"];
@@ -55,6 +57,7 @@ export interface DocumentWorkbenchOptions extends DocumentInteractionOptions {
 export interface DocumentWorkbenchView extends DocumentInteractionView {
   fitPage(mode: WordPageZoomMode): number;
   setShowGridlines(visible: boolean): void;
+  focus(): void;
   printDocument(): Document;
   stepAnnotation(direction: -1 | 1): void;
   toggleActiveAnnotationResolved(): void;
@@ -133,6 +136,7 @@ function mountContentWorkbench(
   style.textContent =
     ":host{display:block;font:14px system-ui;color:#20252b}button,input{font:inherit}button{padding:6px 10px;cursor:pointer}button:disabled{cursor:default}section{margin:16px 0;padding:12px;border:1px solid #d5dbe2}h2{font-size:16px}.actions{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}label{display:block;margin:8px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:240px;overflow:auto}li{margin:12px 0}.error{color:#a00000}.candidate{max-height:60vh;overflow:auto}button:focus-visible,input:focus-visible{outline:2px solid #245aa5;outline-offset:2px}";
   const workspace = options.appearance === "workspace";
+  const initialEditing = Boolean(options.initialEditing && options.editable !== false);
   if (workspace)
     style.textContent +=
       workspaceControls +
@@ -147,13 +151,19 @@ function mountContentWorkbench(
     p[aria-label="协作状态"]:empty{display:none}p[aria-label="协作状态"]{font-size:10px;color:#8193ae;margin:0}
     section[aria-label="提案差异"]{width:100%;max-height:65vh;overflow:auto;border:1px solid #d4e0f5;border-radius:6px;background:#f3f7ff;margin:8px 0;padding:15px}
     section[aria-label="提案差异"] h2{font-size:13px;color:#5274a8}.candidate{background:#edf2fa}.error{width:100%;margin:0}
-    :host([data-editing=true]){display:grid;grid-template-columns:minmax(0,1fr) var(--doffi-annotations-width,240px)}
-    :host([data-editing=true])>.editing-controls,:host([data-editing=true])>section{grid-column:1/-1}
-    :host([data-editing=true])>.editing-host{min-width:0;grid-column:1}
-    :host([data-editing=true])>.interaction-host{min-width:0;grid-column:2;--doffi-interaction-controls:none;--doffi-preview-stage:none;--doffi-interaction-columns:minmax(0,1fr)}
-    @media(max-width:800px){:host([data-editing=true]){grid-template-columns:minmax(0,1fr)}:host([data-editing=true])>.interaction-host{grid-column:1}}
+    :host{display:grid;grid-template-columns:minmax(0,1fr) var(--doffi-annotations-width,240px)}
+    :host>.editing-controls,:host>section,:host>.editing-host{grid-column:1/-1}
+    :host>.editing-host{min-width:0}
+    :host>.interaction-host{min-width:0;grid-column:2;--doffi-preview-stage:none;--doffi-interaction-columns:minmax(0,1fr)}
+    :host([data-editing=true])>.interaction-host{--doffi-interaction-controls:none}
+    @media(max-width:800px){:host{grid-template-columns:minmax(0,1fr)}:host>.interaction-host{grid-column:1}}
     @media(max-width:680px){.editing-controls{padding:9px 12px 0}section{padding:9px 12px}.actions{gap:4px}.actions button{font-size:10px;padding:5px 6px}}
   `;
+  style.textContent += `.canvas-host{min-width:0;grid-column:1}.shared-stage{overflow:auto;max-height:70vh;border:1px solid #d5dbe2}${workspace ? ".shared-stage{border:0;background:#eceef1;height:var(--doffi-canvas-height,calc(100dvh - 282px));max-height:var(--doffi-canvas-height,calc(100dvh - 282px));min-height:360px}" : ""}`;
+  const canvasHost = document.createElement("div"), stage = document.createElement("div");
+  canvasHost.className = "canvas-host";
+  stage.className = "shared-stage";
+  canvasHost.append(stage);
   const interactionHost = document.createElement("div"),
     collaboration = document.createElement("section");
   collaboration.setAttribute("aria-label", "请求与提案");
@@ -186,9 +196,10 @@ function mountContentWorkbench(
   editingControls.className = "editing-controls";
   editingHost.className = "editing-host";
   interactionHost.className = "interaction-host";
-  if (workspace) shadow.append(style, editingControls, collaboration, editingHost, interactionHost);
-  else shadow.append(style, editingControls, editingHost, interactionHost, collaboration);
+  if (workspace) shadow.append(style, editingControls, collaboration, editingHost, canvasHost, interactionHost);
+  else shadow.append(style, editingControls, editingHost, canvasHost, interactionHost, collaboration);
   container.append(element);
+  const sharedPreview = createSharedPreviewHost(stage, session, options);
   const controller = new AbortController();
   let choiceController = new AbortController(),
     disposed = false,
@@ -200,7 +211,7 @@ function mountContentWorkbench(
     candidate: CandidateChange | undefined;
   let candidatePreview: DocumentPreview | undefined,
     candidateReady: Promise<void> = Promise.resolve();
-  let textEditor: DocumentTextEditor | undefined;
+  let textEditor: DocumentTextEditor | undefined, retainedTextEditor: DocumentTextEditor | undefined;
   const selected = new Map<string, boolean>();
   let importControl: HTMLButtonElement | undefined;
   let lastChoicesKey: string | undefined;
@@ -245,6 +256,8 @@ function mountContentWorkbench(
     return control;
   }
   const interaction = mountDocumentInteraction(interactionHost, session, {
+    sharedPreview,
+    initialSuspended: initialEditing,
     ...(options.layout ? { layout: options.layout } : {}),
     ...(options.draft ? { draft: options.draft } : {}),
     ...(options.showGridlines ? { showGridlines: options.showGridlines } : {}),
@@ -253,6 +266,7 @@ function mountContentWorkbench(
     ...(options.title ? { title: options.title } : {}),
     ...(options.annotationTrigger ? { annotationTrigger: options.annotationTrigger } : {}),
     ...(options.appearance ? { appearance: options.appearance } : {}),
+    onFocusAnnotation: (annotationId) => textEditor?.focusAnnotation(annotationId) ?? false,
     onSelectionChange: (selection) => {
       options.onSelectionChange?.(selection);
       notify({ type: "selectionChanged", selection });
@@ -284,12 +298,11 @@ function mountContentWorkbench(
         }),
   });
   let edit: HTMLButtonElement | undefined,
-    zoom = 1,
     showGridlines = Boolean(options.showGridlines);
   function setShowGridlines(visible: boolean): void {
     ensureActive();
     showGridlines = visible;
-    textEditor?.setShowGridlines(visible);
+    retainedTextEditor?.setShowGridlines(visible);
     interaction.setShowGridlines?.(visible);
   }
   function printDocument(): Document {
@@ -302,55 +315,56 @@ function mountContentWorkbench(
     ensureActive();
     if (textEditor) textEditor.setZoom(value);
     else interaction.setZoom(value);
-    zoom = value;
   }
   function fitPage(mode: WordPageZoomMode): number {
     ensureActive();
     const target = textEditor ? textEditor.fitPage(mode) : interaction.fitPage!(mode);
-    zoom = target;
     return target;
   }
-  function setEditing(value: boolean): Promise<void> {
+  function ensureTextEditor(): DocumentTextEditor {
+    return retainedTextEditor ??= mountDocumentTextEditor(editingHost, session, {
+      sharedPreview,
+      initialSuspended: true,
+      ...(options.onFormatStateChange ? { onFormatStateChange: options.onFormatStateChange } : {}),
+      ...(options.onPrint ? { onPrint: options.onPrint } : {}),
+      ...(options.onImportTemplateFile ? { onImportTemplateFile: options.onImportTemplateFile } : {}),
+      onUpdateFields: updateFields,
+      ...(options.layout ? { layout: options.layout } : {}),
+      ...(options.draft ? { draft: options.draft } : {}),
+      ...(showGridlines ? { showGridlines: true } : {}),
+      ...(options.limits ? { limits: options.limits } : {}),
+      ...(options.wordWebFonts ? { wordWebFonts: options.wordWebFonts } : {}),
+      ...(options.appearance ? { appearance: options.appearance } : {}),
+      onError: report,
+    });
+  }
+  let editingSequence = 0;
+  async function setEditing(value: boolean): Promise<void> {
     ensureActive();
     if (value && options.editable === false)
       throw new DocumentError("InvalidOperation", "当前工作台未开放正文编辑。");
-    if (value === Boolean(textEditor)) return textEditor?.ready ?? Promise.resolve();
-    if (textEditor) {
-      textEditor.dispose();
-      textEditor = undefined;
-      editingHost.hidden = true;
-      interactionHost.hidden = false;
-      delete element.dataset.editing;
-      interaction.setSuspended?.(false);
-      interaction.setZoom(zoom);
-      if (edit) edit.textContent = "编辑正文";
-    } else {
+    if (value === Boolean(textEditor)) { await retainedTextEditor?.ready; return; }
+    const sequence = ++editingSequence;
+    if (value) {
       interaction.setSuspended?.(true);
-      textEditor = mountDocumentTextEditor(editingHost, session, {
-        ...(options.onFormatStateChange
-          ? { onFormatStateChange: options.onFormatStateChange }
-          : {}),
-        ...(options.onPrint ? { onPrint: options.onPrint } : {}),
-        ...(options.onImportTemplateFile
-          ? { onImportTemplateFile: options.onImportTemplateFile }
-          : {}),
-        onUpdateFields: updateFields,
-        ...(options.layout ? { layout: options.layout } : {}),
-        ...(options.draft ? { draft: options.draft } : {}),
-        ...(showGridlines ? { showGridlines: true } : {}),
-        ...(options.limits ? { limits: options.limits } : {}),
-        ...(options.wordWebFonts ? { wordWebFonts: options.wordWebFonts } : {}),
-        ...(options.appearance ? { appearance: options.appearance } : {}),
-        onError: report,
-      });
-      textEditor.setZoom(zoom);
+      sharedPreview.setInteractiveMode("editing");
+      textEditor = ensureTextEditor();
       editingHost.hidden = false;
-      interactionHost.hidden = !workspace;
       element.dataset.editing = "true";
       if (edit) edit.textContent = "返回预览与批注";
+      await textEditor.setSuspended(false);
+    } else {
+      const active = textEditor!;
+      textEditor = undefined;
+      await active.setSuspended(true);
+      if (disposed || sequence !== editingSequence) return;
+      sharedPreview.setInteractiveMode("readonly");
+      editingHost.hidden = true;
+      delete element.dataset.editing;
+      interaction.setSuspended?.(false);
+      if (edit) edit.textContent = "编辑正文";
+      options.onFormatStateChange?.({ enabled: false });
     }
-    if (!textEditor) options.onFormatStateChange?.({ enabled: false });
-    return textEditor?.ready ?? interaction.settled().then(() => {});
   }
   function updateFields(): void {
     ensureActive();
@@ -374,6 +388,7 @@ function mountContentWorkbench(
     );
     button("更新页码与目录", updateFields, editingControls);
   }
+  if (initialEditing) void setEditing(true).catch(report);
   function update(): void {
     if (disposed) return;
     const annotations = session
@@ -706,7 +721,7 @@ function mountContentWorkbench(
   return {
     element,
     get ready() {
-      return Promise.all([interaction.ready, candidateReady, textEditor?.ready]).then(() => {});
+      return Promise.all([interaction.ready, candidateReady, retainedTextEditor?.ready]).then(() => {});
     },
     settled: () => (textEditor ? textEditor.settled() : interaction.settled()),
     clipboard(action, clipOptions) {
@@ -741,13 +756,16 @@ function mountContentWorkbench(
     setZoom,
     fitPage,
     setShowGridlines,
+    focus() {
+      if (!disposed) textEditor?.focus();
+    },
     printDocument,
     goToPage: (page) => (textEditor ?? interaction).goToPage(page),
-    focusAnnotation: interaction.focusAnnotation,
+    focusAnnotation: (annotationId) => interaction.focusAnnotation(annotationId),
     stepAnnotation: (direction) => interaction.stepAnnotation!(direction),
     toggleActiveAnnotationResolved: () => interaction.toggleActiveAnnotationResolved!(),
     removeActiveAnnotation: () => interaction.removeActiveAnnotation!(),
-    startAnnotation: interaction.startAnnotation,
+    startAnnotation: (selection) => interaction.startAnnotation(selection ?? textEditor?.selection()),
     request: () => activeRequest,
     buildRequest,
     submitAnnotations,
@@ -772,10 +790,12 @@ function mountContentWorkbench(
       activeRequest = undefined;
       deliveredRequest = undefined;
       selected.clear();
-      textEditor?.dispose();
+      retainedTextEditor?.dispose();
+      retainedTextEditor = undefined;
       textEditor = undefined;
       candidatePreview?.dispose();
       interaction.dispose();
+      sharedPreview.dispose();
       element.remove();
     },
   };

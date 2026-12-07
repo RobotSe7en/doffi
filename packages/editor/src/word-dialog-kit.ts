@@ -308,3 +308,64 @@ export function makeDialogCheckbox(
   label.append(input, labelText);
   return { label, input };
 }
+
+/**
+ * Build operations to update paragraph outline level and style while creating
+ * any missing built-in Heading1..9 style on demand.
+ */
+export function buildWordOutlineLevelOperations(
+  session: DocumentEditingSession,
+  nodeIds: readonly string[],
+  level: number | null,
+): DocumentOperation[] {
+  const targetStyleId =
+    level !== null && level <= 5
+      ? "Heading" + (level + 1)
+      : level === null
+        ? "Normal"
+        : undefined;
+  const snapshot = session.snapshot();
+  const known = targetStyleId
+    ? snapshot.metadata.word?.styles.find((style) => style.styleId === targetStyleId)
+    : undefined;
+  const heading = targetStyleId ? /^Heading([1-9])$/.exec(targetStyleId) : null;
+  const operations: DocumentOperation[] = [];
+  if (heading && !known) {
+    const accent1 = snapshot.metadata.word?.theme?.colors?.accent1
+      ? "#" + snapshot.metadata.word.theme.colors.accent1
+      : "#2f5496";
+    operations.push({
+      op: "setWordStyle",
+      nodeId: getDocumentRootId(session),
+      style: {
+        styleId: targetStyleId!,
+        name: "标题 " + heading[1],
+        kind: "paragraph",
+        cssClass: "word-user-" + targetStyleId!.toLowerCase(),
+        outlineLevel: Number(heading[1]) - 1,
+      },
+      paragraphProperties: {
+        "margin-top": "12pt",
+        "margin-bottom": "6pt",
+        "break-after": "avoid",
+      },
+      runProperties: {
+        "font-size": Math.max(11, 20 - Number(heading[1]) * 2) + "pt",
+        "font-weight": "700",
+        color: Number(heading[1]) <= 4 ? accent1 : "#222222",
+      },
+    });
+  }
+  const applyStyle =
+    targetStyleId !== undefined &&
+    (known?.kind === "paragraph" || (heading !== null && !known));
+  for (const nodeId of nodeIds) {
+    operations.push({
+      op: "setWordParagraph",
+      nodeId,
+      outlineLevel: level,
+      ...(applyStyle ? { styleId: targetStyleId } : {}),
+    });
+  }
+  return operations;
+}

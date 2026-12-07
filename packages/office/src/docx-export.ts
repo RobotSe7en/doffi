@@ -19,7 +19,6 @@ import {
   DEFAULT_DOCUMENT_READ_LIMITS,
   DocumentError,
   captureContentModel,
-  openDocument,
 } from "@doffi/core";
 import type {
   DeepReadonly,
@@ -85,6 +84,7 @@ const PARAGRAPH_MARK_RUN_EXCLUDED = new Set([
 const PARAGRAPH_MARK_RUN_KEYS: readonly string[] = runKeys.filter(
   (key) => !key.startsWith("text-decoration") && !PARAGRAPH_MARK_RUN_EXCLUDED.has(key),
 );
+const emptyCss: Css = Object.freeze({});
 
 export interface DocxExportOptions extends DocumentZipOptions {}
 export interface DocxExportReport {
@@ -181,6 +181,13 @@ class Exporter {
   private readonly mainStories: SourceElement[];
   private part = "word/document.xml";
   private output: Buffer;
+  private pendingRun: {
+    readonly runOwner: SourceElement;
+    readonly open: string;
+    readonly textName: "t" | "delText";
+    body: string;
+    text: string;
+  } | undefined;
   private fieldStack: FieldState[] = [];
   private deleted = false;
   private inlineRevisions: InlineRevision[] = [];
@@ -202,6 +209,10 @@ class Exporter {
   private mappedCells = 0;
   private tableWork = 0;
   private readonly flowStyles = new WeakMap<SourceElement, Css>();
+  private readonly runDifferences = new WeakMap<Css, WeakMap<Css, Map<string, Css>>>();
+  private readonly tableDifferences = new WeakMap<Css, WeakMap<Css, Map<string, Css>>>();
+  private readonly paragraphContexts = new Map<string | undefined, Css>();
+  private readonly paragraphDifferences = new WeakMap<Css, WeakMap<Css, Css>>();
   private readonly visibility = new WeakMap<SourceNode, boolean>();
   private readonly emittedText = new WeakSet<SourceNode>();
   private readonly hasNative: boolean;
@@ -391,8 +402,22 @@ class Exporter {
       word,
     );
   }
+  private flushRun(): void {
+    if (!this.pendingRun) return;
+    const run = this.pendingRun;
+    if (run.text)
+      run.body += `<w:${run.textName} xml:space="preserve">${escapeXml(run.text)}</w:${run.textName}>`;
+    this.output.add(`${run.open}${run.body}</w:r>`);
+    this.pendingRun = undefined;
+  }
   private add(value: string): void {
+    if (!value) return;
+    if (this.pendingRun) this.flushRun();
     this.output.add(value);
+  }
+  private finishPart(): void {
+    this.flushRun();
+    this.output.finish();
   }
   private openInlineRevision(frame: InlineRevision, id: number): void {
     this.add(
@@ -625,8 +650,20 @@ class Exporter {
     out += "</w:sectPr>";
     return out;
   }
-  private runDifference(css: Css, expected: Css): Record<string, string> {
-    const properties = { ...difference(css, expected, runKeys) };
+  private runDifference(
+    css: Css,
+    expected: Css,
+    role?: string,
+    language?: string,
+    paragraphMark = false,
+  ): Css {
+    const cacheable = Object.isFrozen(css) && Object.isFrozen(expected);
+    const key = JSON.stringify([role, language, paragraphMark]);
+    let contexts = cacheable ? this.runDifferences.get(css) : undefined;
+    let variants = contexts?.get(expected);
+    const known = variants?.get(key);
+    if (known !== undefined) return known;
+    const properties = difference(css, expected, paragraphMark ? PARAGRAPH_MARK_RUN_KEYS : runKeys);
     for (const key of [
       "font-family",
       "--word-font-ascii",
@@ -651,6 +688,23 @@ class Exporter {
       color(properties["text-decoration-color"], css.color) === color(css.color!)
     )
       delete properties["text-decoration-color"];
+    // A script span selects its source role without replacing the other families.
+    if (role) {
+      if (
+        fontName(css["font-family"]!) !==
+        fontName(expected["--word-font-" + role] ?? expected["font-family"]!)
+      )
+        properties["font-family"] = css["font-family"]!;
+      else delete properties["font-family"];
+    }
+    if (css["--word-language-val"] === undefined && language)
+      properties["--word-language-val"] = JSON.stringify(language);
+    if (cacheable) {
+      Object.freeze(properties);
+      if (!contexts) this.runDifferences.set(css, contexts = new WeakMap());
+      if (!variants) contexts.set(expected, variants = new Map());
+      variants.set(key, properties);
+    }
     return properties;
   }
   private nativeRun(
@@ -661,30 +715,10 @@ class Exporter {
     language?: string,
     changes = "",
   ): string {
-    const properties = this.runDifference(css, expected);
-    // A script span selects its source role. Preserve the other three source
-    // families even when a host changes just one script's font-family.
-    if (role) {
-      if (
-        fontName(css["font-family"]!) !==
-        fontName(expected["--word-font-" + role] ?? expected["font-family"]!)
-      )
-        properties["font-family"] = css["font-family"]!;
-      else delete properties["font-family"];
-    }
+    const properties = this.runDifference(css, expected, role, language);
     const r =
       (character ? value("rStyle", this.styles.ids.get(character) ?? character) : "") +
-      runProperties(
-        {
-          ...properties,
-          ...(css["--word-language-val"] === undefined && language
-            ? { "--word-language-val": JSON.stringify(language) }
-            : {}),
-        },
-        expected,
-        false,
-        role,
-      );
+      runProperties(properties, expected, false, role);
     return r || changes ? "<w:rPr>" + r + changes + "</w:rPr>" : "";
   }
   private nativeMark(nodeId: string | undefined): string {
@@ -712,6 +746,22 @@ class Exporter {
         return ' dn:reset-run="1"';
     return "";
   }
+  private scriptRunOwner(node: SourceNode): SourceElement | undefined {
+    if (element(node)) return undefined;
+    const script = node.parent;
+    if (script.attrs["data-word-run"] === "true") return script;
+    if (
+      script.tag !== "span" ||
+      script.attrs["data-word-script"] === undefined ||
+      script.attrs["data-word-run"] !== undefined
+    )
+      return undefined;
+    for (let cur: SourceElement | undefined = script.parent; cur; cur = cur.parent) {
+      if (cur.attrs["data-word-run"] === "true") return cur;
+      if (["p", "h1", "h2", "h3", "h4", "h5", "h6"].includes(cur.tag)) break;
+    }
+    return undefined;
+  }
   private emitText(
     node: SourceNode,
     text: string,
@@ -721,6 +771,7 @@ class Exporter {
     role?: string,
     language?: string,
   ): void {
+    const runOwner = this.scriptRunOwner(node);
     const boundaries = [...new Set([0, text.length, ...this.annotations.offsets(node)])].sort(
       (a, b) => a - b,
     );
@@ -731,37 +782,54 @@ class Exporter {
       if (end === undefined || end <= start) continue;
       const textName = this.deleted ? "delText" : "t",
         raw = text.slice(start, end);
-      const pieces = raw.split(/([\t\n])/);
-      this.add(
+      const openRun =
         "<w:r" +
-          this.nativeMark(this.nativeRunOwner(node)) +
-          this.nativeRunReset(node) +
-          ">" +
-          this.nativeRun(
-            css,
-            expected,
-            character,
-            role ?? (/^[\u0000-\u007f]*$/.test(raw) ? "ascii" : undefined),
-            language,
-            this.review.run(node, expected),
-          ),
-      );
+        this.nativeMark(this.nativeRunOwner(node)) +
+        this.nativeRunReset(node) +
+        ">" +
+        this.nativeRun(
+          css,
+          expected,
+          character,
+          role ?? (/^[\u0000-\u007f]*$/.test(raw) ? "ascii" : undefined),
+          language,
+          this.review.run(node, expected),
+        );
+      if (runOwner === undefined) {
+        this.flushRun();
+        this.output.add(
+          openRun +
+            raw
+              .split(/([\t\n])/)
+              .map((piece) => {
+                if (piece === "\t") return "<w:tab/>";
+                if (piece === "\n") return "<w:br/>";
+                return piece
+                  ? `<w:${textName} xml:space="preserve">${escapeXml(piece)}</w:${textName}>`
+                  : "";
+              })
+              .join("") +
+            "</w:r>",
+        );
+        continue;
+      }
+      if (
+        this.pendingRun?.runOwner !== runOwner ||
+        this.pendingRun.open !== openRun ||
+        this.pendingRun.textName !== textName
+      ) {
+        this.flushRun();
+        this.pendingRun = { runOwner, open: openRun, textName, body: "", text: "" };
+      }
+      const pieces = raw.split(/([\t\n])/);
       for (const piece of pieces)
-        if (piece)
-          this.add(
-            piece === "\t"
-              ? "<w:tab/>"
-              : piece === "\n"
-                ? "<w:br/>"
-                : "<w:" +
-                  textName +
-                  ' xml:space="preserve">' +
-                  escapeXml(piece) +
-                  "</w:" +
-                  textName +
-                  ">",
-          );
-      this.add("</w:r>");
+        if (piece === "\t" || piece === "\n") {
+          if (this.pendingRun.text) {
+            this.pendingRun.body += `<w:${textName} xml:space="preserve">${escapeXml(this.pendingRun.text)}</w:${textName}>`;
+            this.pendingRun.text = "";
+          }
+          this.pendingRun.body += piece === "\t" ? "<w:tab/>" : "<w:br/>";
+        } else this.pendingRun.text += piece;
     }
   }
   private fieldControl(type: "begin" | "separate" | "end", field?: Field): void {
@@ -1267,6 +1335,7 @@ class Exporter {
     } else
       for (const child of node.children)
         this.inline(child, paragraphStyle, character, role, language);
+    if (node.attrs["data-word-run"] === "true") this.flushRun();
     if (revision) {
       this.add("</w:" + revisionTag + ">");
       this.inlineRevisions.pop();
@@ -1307,6 +1376,7 @@ class Exporter {
   }
   private captureStory(storyId: string, width: number): string {
     const story = this.storiesById.get(storyId)!;
+    this.flushRun();
     const output = this.output,
       chunks: string[] = [];
     let length = 0;
@@ -1327,10 +1397,11 @@ class Exporter {
         this.width = width;
         this.blocks(this.tree.byId.get(story.rootNodeId)!.children);
       });
-      return chunks.join("");
     } finally {
+      this.flushRun();
       this.output = output;
     }
+    return chunks.join("");
   }
   private image(
     node: SourceElement,
@@ -1386,7 +1457,17 @@ class Exporter {
     css: Css,
     kind: "table" | "row" | "cell",
   ): Css {
-    const result = { ...difference(css, this.styleContext(node, {}, kind), Object.keys(css)) };
+    const parent = node.parent ? this.css.get(node.parent) : emptyCss;
+    const cacheable = Object.isFrozen(css) && Object.isFrozen(parent);
+    const context = this.tableContexts.get(node.attrs["data-node-id"] ?? "");
+    const key = JSON.stringify([kind, context?.kind, context?.cssClass, node.attrs.style]);
+    let parents = cacheable ? this.tableDifferences.get(css) : undefined;
+    let variants = parents?.get(parent);
+    const known = variants?.get(key);
+    if (known !== undefined) return known;
+    const expected = this.styleContext(node, emptyCss, kind);
+    if (expected === emptyCss) return css;
+    const result = difference(css, expected, Object.keys(css));
     if (node.attrs.style) {
       const direct = this.directCss.specified({
         tag: "span",
@@ -1404,7 +1485,43 @@ class Exporter {
       for (const [key, value] of Object.entries(css))
         if (key === "--word-table-floating" || key.startsWith("--word-table-position-"))
           result[key] = value;
+    if (cacheable) {
+      Object.freeze(result);
+      if (!parents) this.tableDifferences.set(css, parents = new WeakMap());
+      if (!variants) parents.set(parent, variants = new Map());
+      variants.set(key, result);
+    }
     return result;
+  }
+  private paragraphDifference(css: Css, expected: Css, suppressDropCap: boolean): Css {
+    const cacheable = !suppressDropCap && Object.isFrozen(css) && Object.isFrozen(expected);
+    let contexts = cacheable ? this.paragraphDifferences.get(css) : undefined;
+    const known = contexts?.get(expected);
+    if (known !== undefined) return known;
+    const properties = difference(css, expected, [...paragraphKeys, ...borderKeys(css)]);
+    properties["font-size"] = css["font-size"]!;
+    if (suppressDropCap) {
+      delete properties["--word-drop-cap"];
+      delete properties["--word-drop-cap-lines"];
+      delete properties["--word-drop-cap-space"];
+    }
+    for (const side of ["top", "right", "bottom", "left"])
+      if (
+        !css["border-" + side + "-style"] &&
+        expected["border-" + side + "-style"] &&
+        expected["border-" + side + "-style"] !== "none"
+      ) {
+        properties["border-" + side + "-style"] = "none";
+        const widthKey = "border-" + side + "-width";
+        if (expected[widthKey] !== "0pt") properties[widthKey] = "0pt";
+        else delete properties[widthKey];
+      }
+    if (cacheable) {
+      Object.freeze(properties);
+      if (!contexts) this.paragraphDifferences.set(css, contexts = new WeakMap());
+      contexts.set(expected, properties);
+    }
+    return properties;
   }
   private styleContext(
     node: SourceNode,
@@ -1433,7 +1550,7 @@ class Exporter {
         );
       result = this.css.classStyle(context.name, { ...result, ...variables });
     }
-    return result;
+    return Object.freeze(result);
   }
   private paragraph(
     node: SourceElement,
@@ -1561,37 +1678,23 @@ class Exporter {
         value("numId", numId) +
         "</w:numPr>";
     const numberingId = node.attrs["data-word-numbering"];
-    const expectedParagraph = {
-        ...this.styleContext(node, this.styles.paragraphContext(style), "paragraph"),
+    let paragraphContext = this.paragraphContexts.get(style);
+    if (!paragraphContext)
+      this.paragraphContexts.set(
+        style,
+        paragraphContext = Object.freeze(this.styles.paragraphContext(style)),
+      );
+    const context = this.styleContext(node, paragraphContext, "paragraph");
+    const expectedParagraph = numberingId
+      ? {
+        ...context,
         // The effective source list is written as direct numPr. Retain any
         // indent override that would otherwise be replaced by that level.
-        ...(numberingId
-          ? this.styles.numberingParagraph(numberingId, node.attrs["data-word-level"] ?? "0")
-          : {}),
-      };
-    const paragraphCss: Record<string, string> = { ...css };
-    if (suppressDropCapProps) {
-      delete paragraphCss["--word-drop-cap"];
-      delete paragraphCss["--word-drop-cap-lines"];
-      delete paragraphCss["--word-drop-cap-space"];
-    }
-    for (const side of ["top", "right", "bottom", "left"])
-      if (
-        !paragraphCss["border-" + side + "-style"] &&
-        expectedParagraph["border-" + side + "-style"] &&
-        expectedParagraph["border-" + side + "-style"] !== "none"
-      ) {
-        paragraphCss["border-" + side + "-style"] = "none";
-        paragraphCss["border-" + side + "-width"] = "0pt";
+        ...this.styles.numberingParagraph(numberingId, node.attrs["data-word-level"] ?? "0"),
       }
+      : context;
     props += paragraphProperties(
-      {
-        ...difference(paragraphCss, expectedParagraph, [
-          ...paragraphKeys,
-          ...borderKeys(paragraphCss),
-        ]),
-        "font-size": css["font-size"]!,
-      },
+      this.paragraphDifference(css, expectedParagraph, suppressDropCapProps),
       this.width,
     );
     const tabs = this.tabsByParagraph.get(id);
@@ -1616,7 +1719,7 @@ class Exporter {
       markContext = this.styleContext(node, this.styles.runContext(style, markStyle), "paragraph");
     const markProperties = mark
       ? this.runDifference(this.css.get(mark), markContext)
-      : pick(this.runDifference(css, markContext), PARAGRAPH_MARK_RUN_KEYS);
+      : this.runDifference(css, markContext, undefined, undefined, true);
     const markRevisions = this.paragraphRevision(id),
       markHistory = mark ? this.review.run(mark, markContext) : "";
     if (mark || Object.keys(markProperties).length || markRevisions || markHistory)
@@ -1962,12 +2065,14 @@ class Exporter {
     for (const width of grid) this.add(empty("w:gridCol", { "w:w": nativeInteger(width, 20, 1) }));
     this.add(this.review.grid(node) + "</w:tblGrid>");
     matrix.forEach((cells, index) => {
-      const row = rows[index]!,
-        rowCss = { ...this.tablePropertyDifference(row, this.css.get(row), "row") };
+      const row = rows[index]!;
+      let rowCss = this.tablePropertyDifference(row, this.css.get(row), "row");
       const directHeader = row.attrs["data-word-repeat-header"];
-      if (directHeader !== undefined)
-        rowCss["--word-row-repeat-header"] = directHeader === "true" ? "1" : "0";
-      else if (row.parent?.tag === "thead") rowCss["--word-row-repeat-header"] = "1";
+      const repeatHeader = directHeader !== undefined
+        ? directHeader === "true" ? "1" : "0"
+        : row.parent?.tag === "thead" ? "1" : undefined;
+      if (repeatHeader !== undefined && rowCss["--word-row-repeat-header"] !== repeatHeader)
+        rowCss = { ...rowCss, "--word-row-repeat-header": repeatHeader };
       const before = cells[0]?.node.attrs["data-word-grid-gap"] === "before" ? cells[0]!.span : 0,
         after = cells.at(-1)?.node.attrs["data-word-grid-gap"] === "after" ? cells.at(-1)!.span : 0;
       for (const cell of cells)
@@ -2280,7 +2385,7 @@ class Exporter {
       );
     });
     this.add(this.sectionProperties(sections.at(-1)!.section) + "</w:body></w:document>");
-    this.output.finish();
+    this.finishPart();
     if (this.fieldStack.length) unsupported("The main story has an unclosed field.");
     const sectionByAuxStory = new Map<string, DeepReadonly<DocumentSection>>();
     for (const section of this.snapshot.metadata.sections) {
@@ -2311,7 +2416,7 @@ class Exporter {
         );
         this.blocks(this.tree.byId.get(story.rootNodeId)!.children);
         this.add("</w:" + tag + ">");
-        this.output.finish();
+        this.finishPart();
       });
     }
     this.writeNotes();
@@ -2408,7 +2513,7 @@ class Exporter {
           this.add("</w:" + kind + ">");
         }
         this.add("</w:" + kind + "s>");
-        this.output.finish();
+        this.finishPart();
       });
       this.opc.relate("word/document.xml", kind + "s", kind + "s.xml");
     }
@@ -2466,7 +2571,7 @@ class Exporter {
         this.add("</w:comment>");
       }
       this.add("</w:comments>");
-      this.output.finish();
+      this.finishPart();
     });
     this.opc.relate("word/document.xml", "comments", "comments.xml");
     const extension = (
@@ -2652,9 +2757,7 @@ export function exportDocx(
   document: ContentDocumentModel,
   options: DocxExportOptions = {},
 ): DocxExportResult {
-  const model = options.limits
-      ? openDocument(document.serialize(), { ...options, kind: "document" })
-      : captureContentModel(document, "document"),
+  const model = captureContentModel(document, "document", options.limits),
     limits = { ...DEFAULT_DOCUMENT_READ_LIMITS, ...options.limits },
     snapshot = model.snapshot();
   if (snapshot.manifest.kind !== "document")

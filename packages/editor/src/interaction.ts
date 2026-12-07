@@ -21,6 +21,7 @@ import type {
 } from "@doffi/core";
 import { immutable } from "./immutable.js";
 import { mountPreview } from "./preview.js";
+import type { SharedPreviewHost } from "./shared-preview.js";
 import type { DocumentPreviewOptions } from "./preview.js";
 import type { DocumentRenderReport } from "@doffi/render";
 import type { FontResolution } from "./fonts.js";
@@ -35,11 +36,15 @@ import type { AnnotationPopover } from "./workspace.js";
 
 export type DocumentInteractionMode = "text" | "node" | "region";
 export interface DocumentInteractionOptions extends DocumentPreviewOptions {
+  readonly sharedPreview?: SharedPreviewHost;
   readonly appearance?: "default" | "workspace";
   readonly annotationTrigger?: "selection" | "command";
+  readonly initialSuspended?: boolean;
   readonly onSelectionChange?: (selection: DocumentSelection | undefined) => void;
   readonly onError?: (error: Error) => void;
   readonly onEditAnnotationBody?: (annotationId: string, replyId?: string) => void;
+  /** Locate an anchor on the visible editor while the preview is suspended. */
+  readonly onFocusAnnotation?: (annotationId: string) => boolean;
 }
 export interface DocumentInteractionView {
   readonly element: HTMLElement;
@@ -125,6 +130,8 @@ export function mountDocumentInteraction(
   session: DocumentEditingSession,
   options: DocumentInteractionOptions = {},
 ): DocumentInteractionView {
+  if (options.sharedPreview && options.sharedPreview.owner !== session)
+    throw new DocumentError("InvalidOperation", "A shared preview must belong to this exact editing session.");
   if (session.snapshot().metadata.presentation)
     throw new DocumentError(
       "UnsupportedFeature",
@@ -135,7 +142,7 @@ export function mountDocumentInteraction(
   element.dataset.wordDockHost = "true";
   const shadow = element.attachShadow({ mode: "open" });
   const style = document.createElement("style");
-  style.textContent = wordPaneStyles + `:host{display:block;color:#20252b;font:14px system-ui,sans-serif}*{box-sizing:border-box}button,select,textarea{font:inherit}button,select{padding:6px 10px}button{cursor:pointer}button:disabled{cursor:default}button[aria-pressed=true]{background:#e5efff;border-color:#245aa5}button:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid #245aa5;outline-offset:2px}.toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px}.stage{overflow:auto;max-height:70vh;border:1px solid #d5dbe2}.panel{padding:12px 0}.composer{display:flex;flex-wrap:wrap;gap:8px;align-items:center}textarea{display:block;width:100%;min-height:64px;padding:8px}.selection{white-space:pre-wrap;overflow-wrap:anywhere}.card{padding:12px;margin-top:10px;border:1px solid #d5dbe2;border-radius:4px}.card p{margin:6px 0;white-space:pre-wrap;overflow-wrap:anywhere}.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}.error{color:#a00000}.summary{margin:8px 0}h2{font-size:16px;margin:12px 0}`;
+  style.textContent = wordPaneStyles + `:host{display:block;color:#20252b;font:14px system-ui,sans-serif}*{box-sizing:border-box}button,select,textarea{font:inherit}button,select{padding:6px 10px}button{cursor:pointer}button:disabled{cursor:default}button[aria-pressed=true]{background:#e5efff;border-color:#245aa5}button:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid #245aa5;outline-offset:2px}.toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px}.stage{overflow:auto;max-height:70vh;border:1px solid #d5dbe2}.panel{padding:12px 0}.composer[hidden],textarea[hidden]{display:none}.composer{display:flex;flex-wrap:wrap;gap:8px;align-items:center}textarea{display:block;width:100%;min-height:64px;padding:8px}.selection{white-space:pre-wrap;overflow-wrap:anywhere}.card{padding:12px;margin-top:10px;border:1px solid #d5dbe2;border-radius:4px}.card[data-active=true]{outline:2px solid #245aa5}.card p{margin:6px 0;white-space:pre-wrap;overflow-wrap:anywhere}.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}.error{color:#a00000}.summary{margin:8px 0}h2{font-size:16px;margin:12px 0}`;
   const workspace = options.appearance === "workspace";
   if (workspace)
     style.textContent +=
@@ -152,18 +159,21 @@ export function mountDocumentInteraction(
     .card p{font-size:12px;line-height:1.7}.card p:first-child{font-size:10px;color:#8197b6;margin:0 0 9px}.card p:nth-child(2){border-left:2px solid #b8cbed;padding-left:8px;color:#8193ae;font-size:10px;max-height:65px;overflow:hidden}
     .actions{gap:4px}.actions button{font-size:10px;padding:4px 6px;border-color:transparent;background:#f0f4fb}
     .empty-annotations{font-size:11px;color:#92a2ba;line-height:1.9;padding:26px 8px;text-align:center}
-    @media(max-width:1350px){.workspace-body{grid-template-columns:minmax(0,1fr) var(--doffi-annotations-width,220px)}.panel{padding:14px 10px}.toolbar{padding:9px 13px;gap:4px}.toolbar button,.toolbar select{font-size:11px;padding:5px 7px}}
+    @media(max-width:1350px){.workspace-body{grid-template-columns:var(--doffi-interaction-columns,minmax(0,1fr) var(--doffi-annotations-width,220px))}.panel{padding:14px 10px}.toolbar{padding:9px 13px;gap:4px}.toolbar button,.toolbar select{font-size:11px;padding:5px 7px}}
     @media(max-width:800px){.workspace-body{grid-template-columns:minmax(0,1fr)}.panel{border-left:0;border-top:1px solid #e0e6f0;min-height:0;max-height:280px}.stage{height:65vh;max-height:65vh;min-height:330px}.panel{height:auto}}
   `;
   const toolbar = document.createElement("div");
   toolbar.className = "toolbar";
   toolbar.setAttribute("role", "toolbar");
   toolbar.setAttribute("aria-label", "文档交互");
-  const stage = document.createElement("div");
-  stage.className = "stage";
-  const plane = document.createElement("div");
-  plane.style.cssText = "position:relative;margin-inline:auto;min-width:0";
-  stage.append(plane);
+  const shared = options.sharedPreview;
+  const stage = shared?.stage ?? document.createElement("div");
+  if (!shared) stage.className = "stage";
+  const plane = shared?.plane ?? document.createElement("div");
+  if (!shared) {
+    plane.style.cssText = "position:relative;margin-inline:auto;min-width:0";
+    stage.append(plane);
+  }
   const panel = document.createElement("section");
   panel.className = "panel";
   panel.setAttribute("aria-label", "文档批注");
@@ -191,9 +201,15 @@ export function mountDocumentInteraction(
   if (workspace) {
     const body = document.createElement("div");
     body.className = "workspace-body";
-    body.append(stage, panel);
+    if (!shared) body.append(stage);
+    else body.style.gridTemplateColumns = "minmax(0,1fr)";
+    body.append(panel);
     shadow.append(style, toolbar, body);
-  } else shadow.append(style, toolbar, stage, panel);
+  } else {
+    shadow.append(style, toolbar);
+    if (!shared) shadow.append(stage);
+    shadow.append(panel);
+  }
   container.append(element);
 
   let disposed = false,
@@ -207,13 +223,13 @@ export function mountDocumentInteraction(
   };
   let source: PreviewSource | undefined,
     layoutKey = "",
-    needsVisibleRender = false;
+    needsVisibleRender = Boolean(options.initialSuspended);
   let preview: ReturnType<typeof mountPreview> | undefined;
   let ready: Promise<void> = Promise.resolve();
   let frameCleanup: (() => void) | undefined;
   let generation = 0,
     updateQueued = false,
-    suspended = false,
+    suspended = Boolean(options.initialSuspended),
     needsContentCheckOnResume = false,
     showGridlines = Boolean(options.showGridlines);
   let renderedRevision = -1;
@@ -234,6 +250,7 @@ export function mountDocumentInteraction(
   const editDrafts = new Map<string, { value: string; baseRevision: number }>();
   const modeButtons = new Map<DocumentInteractionMode, HTMLButtonElement>();
   let popover: AnnotationPopover | undefined;
+  let popoverContainer: HTMLElement | undefined;
   let newComment: HTMLButtonElement | undefined;
   const commentControls = createWordCommentControls(
     shadow,
@@ -255,7 +272,21 @@ export function mountDocumentInteraction(
 
   function showComposer(): void {
     if (options.annotationTrigger !== "command" && selection && !nativeDragging && !regionDragging)
+      openComposer();
+  }
+  function openComposer(): void {
+    const inline = suspended || document.defaultView!.getComputedStyle(stage).display === "none";
+    draft.hidden = false;
+    composer.hidden = false;
+    if (inline || !popoverContainer) {
+      popover?.close();
+      panel.insertBefore(draft, list);
+      panel.insertBefore(composer, list);
+    } else {
+      popoverContainer.insertBefore(draft, popoverContainer.lastElementChild);
+      popoverContainer.insertBefore(composer, popoverContainer.lastElementChild);
       popover?.open();
+    }
   }
 
   function report(reason: unknown): void {
@@ -327,7 +358,13 @@ export function mountDocumentInteraction(
     if (newComment) newComment.disabled = !selection;
     if (!selection) {
       popover?.close();
-      if (workspace) draft.value = "";
+      if (workspace) {
+        draft.value = "";
+        draft.hidden = true;
+        composer.hidden = true;
+        panel.insertBefore(draft, list);
+        panel.insertBefore(composer, list);
+      }
     } else if (compose) showComposer();
     options.onSelectionChange?.(selection);
     highlight();
@@ -344,8 +381,12 @@ export function mountDocumentInteraction(
     mode = value;
     for (const [key, control] of modeButtons)
       control.setAttribute("aria-pressed", String(key === value));
-    if (source) source.root.style.userSelect = value === "text" ? "text" : "none";
-    clearSelection();
+    if (source && !suspended) {
+      if (shared?.projection) shared.projection.setViewStyles(source.root, { "user-select": value === "text" ? "text" : "none" });
+      else source.root.style.userSelect = value === "text" ? "text" : "none";
+    }
+    if (shared && suspended) setSelection(undefined);
+    else clearSelection();
   }
   for (const [key, label] of [
     ["text", "文字划选"],
@@ -446,11 +487,26 @@ export function mountDocumentInteraction(
         clearSelection();
       },
     });
+    popoverContainer = draft.parentElement!;
+    panel.insertBefore(draft, list);
+    panel.insertBefore(composer, list);
+    draft.hidden = true;
+    composer.hidden = true;
+    panel.addEventListener("keydown", event => {
+      if (event.isComposing || !(draft.contains(event.target as Node) || composer.contains(event.target as Node))) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        clearSelection();
+      } else if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+        event.preventDefault();
+        add.click();
+      }
+    }, { signal: controls.signal });
     newComment = button(
       "新建批注",
       () => {
         requireSelection();
-        popover?.open();
+        openComposer();
         draft.focus();
       },
       toolbar,
@@ -527,6 +583,7 @@ export function mountDocumentInteraction(
       const card = document.createElement("div");
       card.className = "card";
       card.dataset.annotationId = annotation.annotationId;
+      card.dataset.active = String(annotation.annotationId === activeAnnotation);
       const state = document.createElement("p");
       state.textContent = statusLabels[annotation.status];
       const quote = document.createElement("p");
@@ -653,6 +710,9 @@ export function mountDocumentInteraction(
   }
 
   function highlight(): void {
+    for (const card of list.querySelectorAll<HTMLElement>("[data-annotation-id]"))
+      card.dataset.active = String(card.dataset.annotationId === activeAnnotation);
+    if (suspended) return;
     const frame = preview?.element.contentDocument;
     if (!frame || !source || nativeDragging) return;
     frame.querySelectorAll("[data-sdk-highlight]").forEach((node) => node.remove());
@@ -734,13 +794,17 @@ export function mountDocumentInteraction(
     const annotation = session.getAnnotations().find((item) => item.annotationId === annotationId);
     if (
       !annotation ||
-      annotation.status === "needs_reanchor" ||
-      (annotation.anchor.kind === "region" && annotation.anchor.layoutKey !== layoutKey)
+      annotation.status === "needs_reanchor"
     )
       throw new DocumentError("AnchorNotFound", "批注需要重新定位，请选择新位置后重新定位。");
-    const rect = source?.rectangles(annotation.anchor)[0];
-    if (!rect) throw new DocumentError("AnchorNotFound", "当前预览中无法定位该批注。");
     activeAnnotation = annotationId;
+    if (suspended && options.onFocusAnnotation?.(annotationId)) {
+      highlight();
+      return;
+    }
+    const rect = annotation.anchor.kind === "region" && annotation.anchor.layoutKey !== layoutKey
+      ? undefined : source?.rectangles(annotation.anchor)[0];
+    if (!rect) throw new DocumentError("AnchorNotFound", "当前预览中无法定位该批注。");
     const stageBox = stage.getBoundingClientRect();
     stage.scrollTop +=
       preview!.element.getBoundingClientRect().top + rect.top * zoom - stageBox.top - 40;
@@ -752,7 +816,7 @@ export function mountDocumentInteraction(
     if (disposed) return;
     if (!Number.isFinite(value) || value < 0.25 || value > 4)
       throw new DocumentError("InvalidOperation", "缩放范围为 25% 至 400%。");
-    const anchor = captureZoomAnchor(stage, plane, zoom);
+    const anchor = shared ? undefined : captureZoomAnchor(stage, plane, zoom);
     zoom = value;
     zoomSelect.querySelector("[data-custom-zoom]")?.remove();
     if (![...zoomSelect.options].some((option) => option.value === String(value))) {
@@ -774,9 +838,10 @@ export function mountDocumentInteraction(
     return target;
   }
   function resizePlane(
-    anchor: ZoomAnchor | undefined = captureZoomAnchor(stage, plane, zoom),
+    anchor: ZoomAnchor | undefined = shared ? undefined : captureZoomAnchor(stage, plane, zoom),
   ): void {
     if (!preview) return;
+    if (shared) { shared.setZoom(zoom); return; }
     // Transform the entire iframe: its viewport, typography and source layout stay unscaled.
     const metadata = session.snapshot().metadata,
       word = metadata.presentation ? undefined : metadata;
@@ -840,14 +905,28 @@ export function mountDocumentInteraction(
   }
 
   function connect(): void {
+    if (suspended) return;
     if (!stage.clientWidth) needsVisibleRender = true;
     const frame = preview!.element.contentDocument!,
       view = frame.defaultView!;
     source = preview!.source()!;
     layoutKey = hasActiveRegion() ? source.layoutKey() : "";
-    source.root.style.userSelect = mode === "text" ? "text" : "none";
+    if (shared?.projection) shared.projection.setViewStyles(source.root, { "user-select": mode === "text" ? "text" : "none" });
+    else source.root.style.userSelect = mode === "text" ? "text" : "none";
     const listeners = new AbortController();
     const signal = listeners.signal;
+    let hostPointerDown = false;
+    document.addEventListener("pointerdown", function hostPointerStarted(event) {
+      hostPointerDown = !event.composedPath().includes(preview!.element);
+    }, { capture: true, signal });
+    function clearHostPointer(): void {
+      hostPointerDown = false;
+    }
+    document.addEventListener("pointerup", function releaseHostPointer() {
+      document.defaultView!.setTimeout(clearHostPointer, 0);
+    }, { capture: true, signal });
+    frame.addEventListener("pointerdown", clearHostPointer, { capture: true, signal });
+    frame.addEventListener("keydown", clearHostPointer, { capture: true, signal });
     let drag: { id: number; start: { x: number; y: number } } | undefined;
     let layoutQueued = false;
     const layout = (): void => {
@@ -879,7 +958,7 @@ export function mountDocumentInteraction(
       const selected = view.getSelection();
       // Toolbar and panel focus must not erase the captured revision-bound selection.
       if (!selected?.rangeCount || selected.isCollapsed) {
-        if (frame.hasFocus()) setSelection(undefined);
+        if (frame.hasFocus() && !hostPointerDown) setSelection(undefined);
         return;
       }
       attempt(() => {
@@ -1151,16 +1230,22 @@ export function mountDocumentInteraction(
     const current = ++generation;
     frameCleanup?.();
     frameCleanup = undefined;
-    preview?.dispose();
+    if (!shared) preview?.dispose();
     source = undefined;
     nativeDragging = false;
-    plane.replaceChildren();
-    plane.style.width = "100%";
-    plane.style.height = "auto";
+    if (!shared) {
+      plane.replaceChildren();
+      plane.style.width = "100%";
+      plane.style.height = "auto";
+    }
     const snap = session.snapshot();
     renderedRevision = snap.manifest.revision;
     renderedContent = captureContent(snap);
-    preview = mountPreview(plane, session, { ...options, showGridlines });
+    if (shared) {
+      shared.acquireMutationLock("interaction");
+      if (preview) shared.updateLayoutMode(session);
+      preview = shared.preview;
+    } else preview = mountPreview(plane, session, { ...options, showGridlines });
     ready = preview.ready.then(() => {
       if (disposed || generation !== current) return;
       connect();
@@ -1201,6 +1286,26 @@ export function mountDocumentInteraction(
   function setSuspended(value: boolean): void {
     if (disposed || suspended === value) return;
     suspended = value;
+    if (shared) {
+      frameCleanup?.();
+      frameCleanup = undefined;
+      cancelPointerSelection();
+      readingControls.dispose();
+      preview?.element.contentDocument?.querySelectorAll("[data-sdk-highlight]").forEach(node => node.remove());
+      if (!suspended) {
+        const snap = session.snapshot();
+        renderedRevision = snap.manifest.revision;
+        renderedContent = captureContent(snap);
+        needsContentCheckOnResume = false;
+        needsVisibleRender = false;
+        source = shared.preview.source();
+        zoom = shared.zoom;
+        updatePanel();
+        readingControls.refresh();
+        if (source) connect();
+      }
+      return;
+    }
     if (!suspended) {
       attempt(() => {
         const snap = session.snapshot();
@@ -1222,10 +1327,19 @@ export function mountDocumentInteraction(
   }
   setSelection(undefined);
   updatePanel();
-  render();
+  if (shared) {
+    preview = shared.preview;
+    const snap = session.snapshot();
+    renderedRevision = snap.manifest.revision;
+    renderedContent = captureContent(snap);
+    needsVisibleRender = false;
+    ready = preview.ready.then(() => { if (!disposed && !suspended) connect(); });
+    void ready.catch(report);
+  } else if (!suspended) render();
+  const unsubscribeFonts = shared?.onFontsReady(() => { if (!suspended && !disposed) render(); });
   async function settled(): Promise<DocumentRenderReport> {
     await ready;
-    if (disposed || !stage.clientWidth)
+    if (disposed || suspended || !stage.clientWidth)
       throw new DocumentError("InvalidOperation", "请在可见的文档画布中等待分页完成。");
     if (needsVisibleRender) {
       render();
@@ -1278,10 +1392,10 @@ export function mountDocumentInteraction(
         const manifest = session.snapshot().manifest;
         if (chosen.documentId !== manifest.documentId || chosen.baseRevision !== manifest.revision)
           throw new DocumentError("RevisionConflict", "批注选区已过期。");
-        setSelection(AnchorSchema.parse(chosen.anchor));
+        setSelection(AnchorSchema.parse(chosen.anchor), false);
       }
       requireSelection();
-      popover?.open();
+      openComposer();
       draft.focus();
     },
     setSuspended,
@@ -1294,7 +1408,8 @@ export function mountDocumentInteraction(
       cardControls.abort();
       frameCleanup?.();
       frameCleanup = undefined;
-      preview?.dispose();
+      unsubscribeFonts?.();
+      if (!shared) preview?.dispose();
       popover?.dispose();
       preview = undefined;
       cancelPointerSelection = () => {};

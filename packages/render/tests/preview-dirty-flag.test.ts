@@ -5,6 +5,10 @@ import { openContentFixture as openDocument } from "../../../tests/content-fixtu
 
 const spies = vi.hoisted(() => ({
   wordPaginateMeasure: vi.fn(),
+  wordReindex: vi.fn(),
+  wordPaginate: vi.fn(),
+  wordMaterializeAll: vi.fn(),
+  hasStoryFloats: false,
   wordContextualSpacing: vi.fn(),
   wordTypography: vi.fn(),
   pptCanvasMeasure: vi.fn(),
@@ -65,7 +69,7 @@ vi.mock("../src/source-index.js", () => ({
     elements = new Map();
     tokens = [];
     setPages() {}
-    reindex() {}
+    reindex() { spies.wordReindex(); }
   },
 }));
 
@@ -128,28 +132,35 @@ vi.mock("../src/word-floating-placement.js", () => ({
   wordFloatingPlacement: () => ({ add() {}, place() {} }),
 }));
 vi.mock("../src/pagination.js", () => ({
-  paginate: () => ({
-    measure() {
-      spies.wordPaginateMeasure();
-      return [
-        {
-          pageId: "page-1",
-          index: 0,
-          sectionId: "s1",
-          number: 1,
-          label: "1",
-          rect: { x: 0, y: 0, width: 595, height: 842 },
-          setup: { unit: "pt", width: 595, height: 842, margins: { top: 72, right: 72, bottom: 72, left: 72 } },
-          blank: false,
-        },
-      ];
-    },
-    storyDiagnostics: () => [],
-    contentBottom: () => 0,
-    nodePages: () => ({}),
-    diagnostics: [],
-    dispose() {},
-  }),
+  paginate: (...args: unknown[]) => {
+    spies.wordPaginate(...args);
+    return {
+      hasStories: true,
+      get hasStoryFloats() { return spies.hasStoryFloats; },
+      measure() {
+        spies.wordPaginateMeasure();
+        return [
+          {
+            pageId: "page-1",
+            index: 0,
+            sectionId: "s1",
+            number: 1,
+            label: "1",
+            rect: { x: 0, y: 0, width: 595, height: 842 },
+            setup: { unit: "pt", width: 595, height: 842, margins: { top: 72, right: 72, bottom: 72, left: 72 } },
+            blank: false,
+          },
+        ];
+      },
+      storyDiagnostics: () => [],
+      contentBottom: () => 0,
+      nodePages: () => ({}),
+      materializeAll: spies.wordMaterializeAll,
+      syncViewport() {},
+      diagnostics: [],
+      dispose() {},
+    };
+  },
 }));
 vi.mock("../src/presentation/canvas.js", () => ({
   composePresentation: () => ({
@@ -417,6 +428,7 @@ describe("preview & presentation dirty-flag measure() skip", () => {
     createdDocs.length = 0;
     mockFontsState.hasUnloaded = false;
     mockFontsState.faces.length = 0;
+    spies.hasStoryFloats = false;
     vi.clearAllMocks();
     globalThis.DOMParser = originalGlobals.DOMParser;
     globalThis.ResizeObserver = originalGlobals.ResizeObserver;
@@ -440,6 +452,35 @@ describe("preview & presentation dirty-flag measure() skip", () => {
     } as unknown as typeof ResizeObserver;
   }
 
+  it("keeps interactive preview and edit measurement lazy, with eager story floats and explicit printing", async () => {
+    installGlobals();
+    const { mountPreview } = await import("../src/preview.js");
+    const model = createWordModel();
+    const view = mountPreview(createHostContainer(), model);
+    (view.element as unknown as { dispatch(t: string): void }).dispatch("load");
+    await view.ready;
+    expect(spies.wordPaginate.mock.calls[0]![3]).toEqual(expect.objectContaining({
+      maxPages: 1024, maxNodes: 300_000,
+    }));
+    spies.wordReindex.mockClear();
+    view.reflow!(model);
+    expect(spies.wordReindex).not.toHaveBeenCalled();
+    expect(spies.wordPaginateMeasure).toHaveBeenCalledTimes(2);
+    expect(spies.wordMaterializeAll).not.toHaveBeenCalled();
+    await view.settled();
+    expect(spies.wordMaterializeAll).not.toHaveBeenCalled();
+    spies.waitForPreviewImages.mockResolvedValueOnce(true);
+    await view.settled();
+    expect(spies.wordMaterializeAll).not.toHaveBeenCalled();
+    spies.hasStoryFloats = true;
+    view.reflow!(model);
+    expect(spies.wordMaterializeAll).toHaveBeenCalledOnce();
+    spies.hasStoryFloats = false;
+    view.printDocument();
+    expect(spies.wordMaterializeAll).toHaveBeenCalledTimes(2);
+    view.dispose();
+  });
+
   it("mountPreview skips redundant measure() across initial ResizeObserver, settled(), and printDocument() until invalidated", async () => {
     installGlobals();
     const { mountPreview } = await import("../src/preview.js");
@@ -461,7 +502,9 @@ describe("preview & presentation dirty-flag measure() skip", () => {
     // 3. settled() & printDocument() skip redundant measure() when layoutClean & no image decoded
     spies.waitForPreviewImages.mockResolvedValueOnce(false);
     await view.settled();
+    expect(spies.wordMaterializeAll).not.toHaveBeenCalled();
     view.printDocument();
+    expect(spies.wordMaterializeAll).toHaveBeenCalledOnce();
     expect(spies.wordPaginateMeasure).toHaveBeenCalledTimes(1);
     expect(spies.createPrintDocument).toHaveBeenCalledTimes(1);
 

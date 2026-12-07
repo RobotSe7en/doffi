@@ -15,14 +15,15 @@ export function composeWordRowExceptions(
   document: Document,
   model: ContentDocumentModel,
   limits: Readonly<RenderLimits>,
+  scope?: HTMLTableElement,
 ): void {
   const snapshot = model.snapshot();
   if (!snapshot.metadata.word?.tables.length) return;
   if ((snapshot.metadata.word.compatibilityMode ?? 12) >= 15) return;
   const resolver = createModelSourceStyleResolver(model);
   const project = createModelNodeProjector(model);
-  let count = document.querySelectorAll("*").length;
-  for (const table of document.querySelectorAll<HTMLTableElement>("table[data-node-id]")) {
+  let count = scope ? Math.min(scope.querySelectorAll("*").length, limits.maxNodes) : document.querySelectorAll("*").length;
+  for (const table of scope ? [scope] : document.querySelectorAll<HTMLTableElement>("table[data-node-id]")) {
     const info = snapshot.metadata.word?.tables.find(
       (info) => info.nodeId === table.dataset.nodeId,
     );
