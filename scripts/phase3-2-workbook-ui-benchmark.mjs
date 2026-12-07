@@ -2,7 +2,6 @@
 // tracked acceptance document is updated solely with DOFFI_UPDATE_ACCEPTANCE=1.
 import { createServer } from "node:http";
 import { readFile, writeFile, mkdir, rm } from "node:fs/promises";
-import { existsSync } from "node:fs";
 import { resolve, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
@@ -68,8 +67,8 @@ export async function createWorkbookUIBrowser(options = {}) {
       response.setHeader("Content-Type", "text/html; charset=utf-8"); response.end('<!doctype html><meta charset="utf-8"><style>html,body{margin:0}#host{width:1100px;height:720px}</style><div id="host"></div><script src="/test.js"></script>');
     });
     await new Promise((resolveListen, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolveListen); });
-    const local = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
-    browser = await chromium.launch({ headless: true, ...(process.env.DOFFI_BROWSER_EXECUTABLE ? { executablePath: process.env.DOFFI_BROWSER_EXECUTABLE } : existsSync(local) ? { executablePath: local } : {}) });
+    const executablePath = process.env.DOFFI_BROWSER_EXECUTABLE ?? process.env.DOFFI_CHROMIUM_EXECUTABLE;
+    browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: options.dpr ?? 1 });
     const errors = []; page.on("pageerror", error => errors.push(String(error))); await page.goto("http://127.0.0.1:" + server.address().port);
     if (options.importBytes) await page.evaluate(bytes => { window.__workbookImportBytes = new Uint8Array(bytes); }, [...options.importBytes]);

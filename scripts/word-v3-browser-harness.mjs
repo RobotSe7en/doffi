@@ -57,10 +57,10 @@ export async function createWordV3Browser() {
     response.end(request.url === "/test.js" ? script : '<!doctype html><meta charset="utf-8"><div id="host" style="height:700px;width:1000px"></div><script src="/test.js"></script>');
   });
   await new Promise((yes, no) => { server.once("error", no); server.listen(0, "127.0.0.1", yes); });
-  const local = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+  const executablePath = process.env.DOFFI_BROWSER_EXECUTABLE ?? process.env.DOFFI_CHROMIUM_EXECUTABLE;
   let browser;
   try {
-    browser = await chromium.launch({ headless: true, ...(process.env.DOFFI_BROWSER_EXECUTABLE ? { executablePath: process.env.DOFFI_BROWSER_EXECUTABLE } : existsSync(local) ? { executablePath: local } : {}) });
+    browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
     await page.goto("http://127.0.0.1:" + server.address().port);
     await page.evaluate(fontDefinitions => {
