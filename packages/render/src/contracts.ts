@@ -1,6 +1,6 @@
 import type { WordV3PageBoundary } from "./word-v3/page-projection.js";
 import { DocumentError } from "@doffi/core";
-import type { WorkbookV3ResolvedVisualRule, ChunkStyleTokens, DeepReadonly, DocumentErrorCode, DocumentErrorData, PageSetup, Rectangle, ValidationIssue, WorkbookRange, WorkbookScalarContext } from "@doffi/core";
+import type { WorkbookV3ResolvedVisualRule, ChunkStyleTokens, DeepReadonly, DocumentErrorCode, DocumentErrorData, PageSetup, Rectangle, WorkbookRange, WorkbookScalarContext } from "@doffi/core";
 
 /** Font names stay in the source. This report describes only the current preview. */
 export interface FontResolution {
@@ -156,32 +156,6 @@ export type PortableRenderReport = DocumentRenderReport | WorkbookPrintReport;
 
 /** Byte conversion contracts shared by the host and its managed converter. */
 export type ConversionErrorCode = DocumentErrorCode | "Cancelled" | "Timeout" | "Busy" | "InvalidRequest";
-export interface ConversionRequestV1 {
-  readonly protocolVersion: 1;
-  readonly taskId: string;
-  readonly format: "pdf" | "png";
-  readonly input: {
-    readonly format: "document-package-zip" | "docx" | "pptx" | "xlsx";
-    readonly bytesBase64: string;
-    readonly documentId?: string;
-  };
-  readonly options?: {
-    readonly pageIndex?: number;
-    readonly scale?: number;
-    readonly timeoutMs?: number;
-    readonly limits?: Partial<RenderLimits>;
-    readonly workbook?: WorkbookPrintSettings;
-  };
-}
-export type ConversionResponseV1 = {
-  readonly protocolVersion: 1; readonly taskId: string; readonly ok: true;
-  readonly output: { readonly mimeType: "application/pdf" | "image/png"; readonly bytesBase64: string;
-    readonly report: PortableRenderReport; readonly engine: { readonly name: "chromium"; readonly version: string } };
-} | {
-  readonly protocolVersion: 1; readonly taskId: string | null; readonly ok: false;
-  readonly error: { readonly code: ConversionErrorCode; readonly message: string; readonly details?: readonly ValidationIssue[] };
-};
-
 export interface BridgeWebFont {
   readonly family: string;
   readonly aliases: readonly string[];
@@ -210,6 +184,9 @@ export interface BrowserWordV3Package {
   readonly chunks: readonly { readonly chunkId: string; readonly snapshotBase64?: string; readonly opLogBase64?: string }[];
   readonly assets: readonly { readonly sha256: string; readonly bytesBase64: string }[];
 }
+/** Authorized read-only package transfer for the managed Presentation v3 print bridge. */
+export type BrowserPresentationV3Package = BrowserWordV3Package;
+
 /** Current canonical v3 rule projections for complete workbook output. */
 export interface BrowserWorkbookV3VisualPayload {
   readonly themeCss: string;
@@ -226,6 +203,7 @@ export interface BrowserWorkbookV3VisualPayload {
 export interface BrowserRenderBridge {
   paintWorkbookV3Visuals(payload: BrowserWorkbookV3VisualPayload): BrowserRenderResult;
   mountWordV3(input: BrowserWordV3Package, options?: RenderOptions): Promise<BrowserRenderResult>;
+  mountPresentationV3(input: BrowserPresentationV3Package, options?: RenderOptions): Promise<BrowserRenderResult>;
   mount(
     files: readonly (readonly [string, string])[],
     options?: RenderOptions,

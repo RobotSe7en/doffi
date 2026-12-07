@@ -5,7 +5,8 @@ import type { ActorPresence, KernelChunkSnapshot, KernelOpPayload, KernelValue, 
 const id = z.string().min(1).max(1024);
 const natural = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const positive = natural.min(1);
-const digest = z.string().regex(/^[a-f0-9]{64}$/);
+const digestPattern = /^[a-f0-9]{64}$/;
+const digest = z.string().regex(digestPattern);
 export const ChunkIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/);
 export const SuggestionBranchIdSchema = z.templateLiteral(["sug:", z.string()]).refine(value => {
   const suffix = value.slice(4); return suffix.length > 0 && suffix.length <= 12_288 && suffix !== "." && suffix !== ".." && !/[/\\\u0000-\u001f\u007f?#]/.test(suffix);

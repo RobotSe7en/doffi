@@ -145,10 +145,10 @@ export function wordV3NativeSelection(stage: HTMLElement): Selection | null {
   return root.getSelection?.() ?? stage.ownerDocument.getSelection();
 }
 export function wordV3DomBoundary(stage: HTMLElement, point: WordV3Point, pageIndex?: number): { node: Node; offset: number } | undefined {
-  const candidates = [...stage.querySelectorAll<HTMLElement>("[data-word-source-node]")];
+  const candidates = [...stage.querySelectorAll<HTMLElement>('[data-word-source-node="' + CSS.escape(point.nodeId) + '"]')];
   if (pageIndex !== undefined) candidates.sort((a, b) => Number(wordV3DomPage(b) === pageIndex) - Number(wordV3DomPage(a) === pageIndex));
   for (const span of candidates) {
-    if (span.dataset.wordSourceNode !== point.nodeId || span.closest<HTMLElement>("[data-word-chunk-id]")?.dataset.wordChunkId !== point.chunkId) continue;
+    if (span.closest<HTMLElement>("[data-word-chunk-id]")?.dataset.wordChunkId !== point.chunkId) continue;
     const from = Number(span.dataset.wordFrom), to = Number(span.dataset.wordTo);
     if (point.offset < from || point.offset > to) continue;
     let remaining = point.offset - from; const walker = stage.ownerDocument.createTreeWalker(span, 4);

@@ -75,3 +75,9 @@ export const DocumentMetadataSchema = z.union([
   WorkbookDocumentMetadataSchema,
 ]);
 export type DocumentMetadata = ContentDocumentMetadata | WorkbookDocumentMetadata;
+
+export const ContextStyleSchema = z.strictObject({
+  path: PackagePathSchema,
+  css: z.string(),
+});
+export type ContextStyle = z.infer<typeof ContextStyleSchema>;

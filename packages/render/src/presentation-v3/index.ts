@@ -12,3 +12,6 @@ export type { PresentationV3TextMetrics } from "./text-layout.js";
 
 export { planPresentationV3ChartThumbnail } from "./chart-thumbnail.js";
 export type { PresentationV3ChartThumbnailPlan } from "./chart-thumbnail.js";
+
+export { renderPresentationV3Print } from "./print-v3.js";
+export type { PresentationV3PrintOptions, PresentationV3PrintDocument } from "./print-v3.js";

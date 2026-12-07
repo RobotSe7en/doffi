@@ -5,7 +5,7 @@ import {
   WordNativeFragmentCollectionSchema,
 } from "@doffi/core";
 import type { WordContentSemantics, WordNativeContent, DocumentPackage } from "@doffi/core";
-import { importDocx } from "@doffi/office";
+import { importDocx } from "../src/docx-import.js";
 import { body, mutateDocx, styles } from "./regression-fixtures.js";
 export const STORE_ID = "{A0000000-0000-4000-8000-000000000001}";
 const R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";

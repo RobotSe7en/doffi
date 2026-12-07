@@ -50,3 +50,21 @@ it("keeps an ordered sweep's existing nearby job alive when the viewport evicts 
     expect(result).toBe(2);
   } finally { await harness.close(); }
 }, 10000);
+
+it("keeps freshly painted PAGE labels when editing an unpinned page", async () => {
+  const harness = await createWordV3EditorBrowser();
+  try {
+    const result = await harness.page.evaluate(async data => {
+      const w = window as unknown as Record<string, any>, session = w.wordV3.createWordKernelSession({ actorId: "page-fields", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } }); await session.open();
+      const editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), { session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts } }); await editor.ready; await editor.canvas.measureAll();
+      await editor.canvas.jumpToNode("p2"); await editor.idle();
+      await editor.commands.insertField("p2", 0, "PAGE", "cached"); await editor.idle();
+      const field = session.getChunk("s0.c0").records.find((record: any) => record.field === "fields").value.nodeId;
+      const label = (): string => editor.canvas.stage.querySelector('[data-word-page-index="2"] [data-node-id="' + field + '"]').textContent;
+      const inserted = label(); await editor.commands.setParagraphProperties("p2", { align: "center" }); await editor.idle();
+      const edited = label(); editor.setMode("readonly"); await editor.idle(); const readonly = label();
+      await editor.dispose(); await session.dispose(); return { inserted, edited, readonly };
+    }, await wordStoreData(await syntheticWordV3EditorStore(8)));
+    expect(result).toEqual({ inserted: "3", edited: "3", readonly: "3" });
+  } finally { await harness.close(); }
+}, 20000);

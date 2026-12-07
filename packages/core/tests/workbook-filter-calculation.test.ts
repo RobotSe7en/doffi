@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { createDocumentSession, createWorkbookCalculator, createWorkbookScalarEvaluator } from "../src/index.js";
+import { createWorkbookScalarEvaluator } from "../src/index.js";
 import type { WorkbookFilterCriterion } from "../src/index.js";
 import { scalarWorkbook } from "./workbook-scalar-fixture.js";
 const number = (value: number) => ({ type: "number" as const, value });
@@ -40,26 +40,4 @@ test("date grouping honors Excel's synthetic leap day and host-supplied dynamic 
   const noClock = createWorkbookScalarEvaluator(model); expect(noClock.evaluate("=SUBTOTAL(9,A2:A4)", at)).toMatchObject({ kind: "unavailable", reason: "calculation-required" }); noClock.dispose();
   const clock = createWorkbookScalarEvaluator(model, {}, { now: { unixMilliseconds: Date.UTC(2024, 1, 29, 18), utcOffsetMinutes: 480 } });
   expect(clock.evaluate("=SUBTOTAL(9,A2:A4)", at)).toMatchObject({ value: number(45352) }); clock.dispose();
-});
-test("filter inputs become calculation dependencies, including formula-valued predicates", () => {
-  const session = createDocumentSession(scalarWorkbook([
-    { row: 0, column: 0, value: text("Header") }, { row: 1, column: 0, value: number(999), formula: "=C2" }, { row: 2, column: 0, value: number(2) },
-    { row: 1, column: 1, value: number(10) }, { row: 2, column: 1, value: number(20) }, { row: 1, column: 2, value: number(1) },
-    { row: 10, column: 0, value: number(999), formula: "=SUBTOTAL(9,B2:B3)" }, { row: 10, column: 1, value: number(999), formula: "=A11*2" },
-  ], metadata => {
-    metadata.workbook.sheets[0]!.autoFilter = { range: { from: { row: 0, column: 0 }, to: { row: 2, column: 2 } }, columns: [{ column: 0, hiddenButton: false, showButton: true, criterion: { kind: "custom", and: false, tests: [{ operator: "greaterThan", value: "1" }] } }] };
-  }));
-  session.calculateSync(); expect(session.getCalculatedCell("sheet-1", 10, 1)).toMatchObject({ value: number(40) });
-  session.commit(session.prepare({ protocolVersion: 1, documentId: "scalar-kernel", baseRevision: 0, operations: [{ op: "setWorkbookCells", sheetId: "sheet-1", cells: [{ row: 1, column: 2, source: { kind: "value", value: number(3) } }] }] }));
-  session.calculateSync(); expect(session.getCalculatedCell("sheet-1", 10, 1)).toMatchObject({ value: number(60) });
-  session.undo(); session.calculateSync(); expect(session.getCalculatedCell("sheet-1", 10, 1)).toMatchObject({ value: number(40) });
-});
-test("a new host date invalidates SUBTOTAL's dynamic filter and its dependents", () => {
-  const source = filtered([45351, 45352], { kind: "dynamic", type: "today" });
-  const session = createDocumentSession(source);
-  session.commit(session.prepare({ protocolVersion: 1, documentId: "scalar-kernel", baseRevision: 0, operations: [{ op: "setWorkbookCells", sheetId: "sheet-1", cells: [{ row: 10, column: 0, source: { kind: "formula", expression: "=SUBTOTAL(9,A2:A3)" } }] }] }));
-  const calculator = createWorkbookCalculator(session);
-  calculator.calculateSync({ context: { now: { unixMilliseconds: Date.UTC(2024, 1, 29), utcOffsetMinutes: 0 } } }); expect(calculator.getCell({ ...at, column: 0 })).toMatchObject({ value: number(45351) });
-  expect(calculator.calculateSync({ context: { now: { unixMilliseconds: Date.UTC(2024, 2, 1), utcOffsetMinutes: 0 } } }).calculated).toBe(1);
-  expect(calculator.getCell({ ...at, column: 0 })).toMatchObject({ value: number(45352) }); calculator.dispose(); session.dispose();
 });

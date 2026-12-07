@@ -1,6 +1,6 @@
 import { decodeText } from "../document/package.js";
 import { assetDigest, validateAssetFormat } from "../document/assets.js";
-import { decodeChunkManifest, encodeChunkManifest, decodeOpLogFrame, encodeOpLogFrame, encodeStyleTokens, encodeThemeCss, encodeSuggestionOverlay, decodeSuggestionOverlay } from "../chunk-package/codec.js";
+import { serializeOwnedManifest, decodeChunkManifest, encodeChunkManifest, decodeOpLogFrame, encodeOpLogFrame, encodeStyleTokens, encodeThemeCss, encodeSuggestionOverlay, decodeSuggestionOverlay } from "../chunk-package/codec.js";
 import { decodeWorkbookTile } from "./codec.js";
 import type { WorkbookV3PackageStore } from "./types.js";
 import type { ChunkManifest, ChunkStyleTokens } from "../chunk-package/schema.js";
@@ -19,7 +19,7 @@ export class InMemoryWorkbookChunkStore implements WorkbookV3PackageStore {
     private tokens = encodeStyleTokens({ colors: {}, fonts: {}, styles: {}, numbering: {} });
     private themeCss = "";
     constructor(manifest: ChunkManifest = { formatVersion: 2, documentId: "workbook-v3", kind: "workbook", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} }) { this.manifest = decodeChunkManifest(encodeChunkManifest(manifest)); }
-    async readManifest(): Promise<Uint8Array> { if (this.manifestDirty) { this.manifestBytes = encodeChunkManifest(this.manifest); this.manifestDirty = false; } return this.manifestBytes.slice(); }
+    async readManifest(): Promise<Uint8Array> { if (this.manifestDirty) { this.manifestBytes = serializeOwnedManifest(this.manifest); this.manifestDirty = false; } return this.manifestBytes.slice(); }
     async writeManifest(bytes: Uint8Array): Promise<void> {
         const next = decodeChunkManifest(bytes);
         if (next.kind !== "workbook" || next.documentId !== this.manifest.documentId)

@@ -2,24 +2,26 @@ import type { WordKernelSession, WordNodeTarget } from "@doffi/core";
 import type { VirtualizedWordCanvas, WordCanvasPin, WordDomData } from "@doffi/render";
 import type { WordV3Point } from "./selection.js";
 
+interface PinLease { readonly handles: readonly WordCanvasPin[]; readonly chunkId: string; readonly nodeId: string; readonly page: number; readonly start: number; readonly end: number }
 /** Independent leases prevent blur from releasing an active IME or drag pin. */
 export class WordV3Pins {
-  private readonly leases = new Map<string, WordCanvasPin[]>();
-  private readonly pages = new Map<string, number>();
+  private readonly leases = new Map<string, PinLease>();
   constructor(readonly canvas: VirtualizedWordCanvas) {}
   has(reason: string): boolean { return this.leases.has(reason); }
-  get count(): number { return [...this.leases.values()].reduce((n, pins) => n + pins.length, 0); }
-  pageForPoint(point: WordV3Point, preferred: number | undefined = this.pages.get("focus")): number {
+  get count(): number { return [...this.leases.values()].reduce((n, lease) => n + lease.handles.length, 0); }
+  pageForPoint(point: WordV3Point, preferred: number | undefined = this.leases.get("focus")?.page): number {
+    const spans = [...this.canvas.stage.querySelectorAll<HTMLElement>('[data-word-source-node="' + CSS.escape(point.nodeId) + '"]')].filter(span => span.closest<HTMLElement>("[data-word-chunk-id]")?.dataset.wordChunkId === point.chunkId && Number(span.dataset.wordFrom) <= point.offset && Number(span.dataset.wordTo) >= point.offset);
+    // The previous page remains the exact fragment while this UTF-16 offset is
+    // still in its source span. No geometry read or lease change is needed.
+    if (preferred !== undefined && spans.some(span => Number(span.closest<HTMLElement>("[data-word-page-index]")?.dataset.wordPageIndex) === preferred)) return preferred;
     const viewport = this.canvas.element.getBoundingClientRect(), candidates = new Map<number, number>();
     const add = (element: HTMLElement): void => {
       const page = element.closest<HTMLElement>("[data-word-page-index]"); if (!page) return;
       const index = Number(page.dataset.wordPageIndex), rect = element.getBoundingClientRect(), distance = Math.max(viewport.top - rect.bottom, rect.top - viewport.bottom, 0);
       candidates.set(index, Math.min(candidates.get(index) ?? Infinity, distance));
     };
-    for (const span of this.canvas.stage.querySelectorAll<HTMLElement>("[data-word-source-node]")) {
-      if (span.dataset.wordSourceNode === point.nodeId && span.closest<HTMLElement>("[data-word-chunk-id]")?.dataset.wordChunkId === point.chunkId && Number(span.dataset.wordFrom) <= point.offset && Number(span.dataset.wordTo) >= point.offset) add(span);
-    }
-    if (!candidates.size) for (const element of this.canvas.stage.querySelectorAll<HTMLElement>("[data-node-id]")) if (element.dataset.nodeId === point.nodeId && element.closest<HTMLElement>("[data-word-chunk-id]")?.dataset.wordChunkId === point.chunkId) add(element);
+    for (const span of spans) add(span);
+    if (!candidates.size) for (const element of this.canvas.stage.querySelectorAll<HTMLElement>('[data-node-id="' + CSS.escape(point.nodeId) + '"]')) if (element.closest<HTMLElement>("[data-word-chunk-id]")?.dataset.wordChunkId === point.chunkId) add(element);
     if (preferred !== undefined && candidates.has(preferred)) return preferred;
     if (candidates.size) return [...candidates].sort((a, b) => a[1] - b[1])[0]![0];
     const first = this.canvas.layout.firstPageForChunk(point.chunkId), matches = (data: WordDomData): boolean => data.attrs["data-word-source-node"] === point.nodeId && Number(data.attrs["data-word-from"]) <= point.offset && Number(data.attrs["data-word-to"]) >= point.offset || data.children.some(child => typeof child !== "string" && matches(child));
@@ -29,16 +31,18 @@ export class WordV3Pins {
     return Math.min(this.canvas.layout.pageCount() - 1, first + (block?.startPage ?? 0));
   }
   pin(reason: string, point: WordV3Point, pageIndex?: number): void {
-    const page = pageIndex ?? this.pageForPoint(point, this.pages.get(reason));
+    const previous = this.leases.get(reason), page = pageIndex ?? this.pageForPoint(point, previous?.page);
+    const start = Math.max(0, page - 2), end = Math.min(this.canvas.layout.pageCount() - 1, page + 2);
+    if (previous && previous.chunkId === point.chunkId && previous.nodeId === point.nodeId && previous.page === page && previous.start === start && previous.end === end) return;
     this.release(reason);
     const handles: WordCanvasPin[] = [];
     try {
       handles.push(this.canvas.pinBlock(point.chunkId, point.nodeId, page));
-      handles.push(this.canvas.pinPageRange(Math.max(0, page - 2), Math.min(this.canvas.layout.pageCount() - 1, page + 2)));
-      this.leases.set(reason, handles); this.pages.set(reason, page);
+      handles.push(this.canvas.pinPageRange(start, end));
+      this.leases.set(reason, { handles, chunkId: point.chunkId, nodeId: point.nodeId, page, start, end });
     } catch (error) { handles.forEach(handle => this.canvas.unpin(handle)); throw error; }
   }
-  release(reason: string): void { for (const pin of this.leases.get(reason) ?? []) this.canvas.unpin(pin); this.leases.delete(reason); this.pages.delete(reason); }
+  release(reason: string): void { for (const pin of this.leases.get(reason)?.handles ?? []) this.canvas.unpin(pin); this.leases.delete(reason); }
   dispose(): void { for (const reason of [...this.leases.keys()]) this.release(reason); }
 }
 export interface WordV3Resize {

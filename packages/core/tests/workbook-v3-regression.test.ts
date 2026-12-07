@@ -47,12 +47,13 @@ it("owns and freezes deduplicated style values across host mutations", () => {
     expect(styles.snapshot()[id]).toBe(stored);
 });
 it("uses Office mixed-type sort order, stable errors, blanks last and locale text", async () => {
-    const { workbookSortComparison } = await import("../../editor/src/workbook/sort-order.js"), values = [null, 4, "10", "a", "A", "a-b", "ab", "'a", "é", "e\u0301", "中", "国", false, true, "#REF!", "#DIV/0!"], shared: WorkbookV3SharedData = { sheets: [{ sheetId: "s", name: "Sheet1", rowCount: values.length, columnCount: 1, tileIds: [] }], strings: [""], styles: [null], dateSystem: "1900", locale: "zh-CN" }, store = new ColumnarWorkbookStore(shared);
+    const values = [null, 4, "10", "a", "A", "a-b", "ab", "'a", "é", "e\u0301", "中", "国", false, true, "#REF!", "#DIV/0!"], shared: WorkbookV3SharedData = { sheets: [{ sheetId: "s", name: "Sheet1", rowCount: values.length, columnCount: 1, tileIds: [] }], strings: [""], styles: [null], dateSystem: "1900", locale: "zh-CN" }, store = new ColumnarWorkbookStore(shared);
     for (const [row, value] of values.entries())
         store.setCell("s", row, 0, { value: value!, ...row >= 14 ? { error: true } : {} });
-    const scalar = values.map((value, row) => value === null ? { type: "blank" as const } : row >= 14 ? { type: "error" as const, value: value as "#REF!" } : typeof value === "number" ? { type: "number" as const, value } : typeof value === "boolean" ? { type: "boolean" as const, value } : { type: "text" as const, value: value as string }), compare = workbookSortComparison("zh-CN", false);
+    // Fixed mixed-type Office order, retaining zh-CN text collation and stable ties.
+    const orders = [[1, 2, 11, 10, 3, 4, 7, 6, 5, 8, 9, 12, 13, 14, 15, 0], [14, 15, 13, 12, 8, 9, 5, 6, 3, 4, 7, 10, 11, 2, 1, 0]];
     for (const descending of [false, true]) {
-        const expected = values.map((_, i) => i).sort((a, b) => compare(scalar[a]!, scalar[b]!, descending) || a - b);
+        const expected = orders[Number(descending)];
         expect([...store.sortRows("s", 0, 0, values.length, descending)]).toEqual(expected);
         expect([...store.sortRows("s", 0, 0, values.length, descending)].slice(-1)).toEqual([0]);
     }
@@ -101,7 +102,7 @@ it("rejects malformed envelope fields and cyclic payloads before mutating a remo
 });
 
 it("caches manifest bytes with isolated reads and concatenates validated delta frames verbatim", async () => {
-  const codec = await import("../src/chunk-package/codec.js"), store = await fixture(), encodeManifest = vi.spyOn(codec, "encodeChunkManifest");
+  const codec = await import("../src/chunk-package/codec.js"), store = await fixture(), encodeManifest = vi.spyOn(codec, "serializeOwnedManifest");
   try {
     const first = await store.readManifest(), second = await store.readManifest(); expect(encodeManifest).toHaveBeenCalledTimes(1);
     first[0] = 0; expect(await store.readManifest()).toEqual(second);

@@ -122,7 +122,7 @@ export function decodeOpLogFrame(bytes: Uint8Array, options?: ChunkCodecBudgets)
 }
 function readJson<T>(schema: z.ZodType<T>, bytes: Uint8Array, options?: ChunkCodecBudgets): T {
   if (bytes.length > budgets(options).maxBytes) limit(); let value: unknown; try { value = JSON.parse(decodeText(bytes)); } catch { return invalid("Invalid package JSON."); }
-  validateKernelValue(value, options); return parse(schema, value);
+  validateKernelValue(value, options, true); return parse(schema, value);
 }
 function writeJson<T>(schema: z.ZodType<T>, value: T, options?: ChunkCodecBudgets): Uint8Array { validateKernelValue(value, options); const result = encode(JSON.stringify(parse(schema, value))); if (result.length > budgets(options).maxBytes) limit(); return result; }
 export function encodeChunkManifest(manifest: ChunkManifest, options?: ChunkCodecBudgets): Uint8Array { return writeJson(ChunkManifestSchema, manifest, options); }
@@ -144,3 +144,15 @@ export function encodeThemeCss(text: string, options?: ChunkCodecBudgets): Uint8
   }); return bytes;
 }
 export function decodeThemeCss(bytes: Uint8Array, options?: ChunkCodecBudgets): string { if (bytes.length > budgets(options).maxBytes) limit(); const text = decodeText(bytes); encodeThemeCss(text, options); return text; }
+
+const MAX_MANIFEST_BYTES = budgets().maxBytes;
+/** Private store state was validated at construction/write and changed only by
+ * typed store operations. Serialization retains the byte boundary, not another
+ * full schema walk over the same index. */
+export function serializeOwnedManifest(manifest: ChunkManifest): Uint8Array {
+  const json = JSON.stringify(manifest);
+  if (json.length > MAX_MANIFEST_BYTES) limit();
+  const bytes = encode(json);
+  if (bytes.length > MAX_MANIFEST_BYTES) limit();
+  return bytes;
+}

@@ -9,7 +9,7 @@ import ts from "typescript";
 import { checkJavaScriptCompatibility, checkCssCompatibility, checkCompatibility } from "../scripts/check-compat.mjs";
 
 describe("ES2019 / FF115 ESR / Chrome109 / LAN HTTP gate", () => {
-  const forbidden = ["crypto.subtle.digest('SHA-256', bytes)", "new SharedArrayBuffer(8)", "Atomics.load(view,0)", "navigator.gpu.requestAdapter()", "new VideoDecoder({})", "new VideoEncoder({})", "new ImageDecoder({})", "Object.groupBy(items,key)", "Map.groupBy(items,key)", "Promise.withResolvers()", ...["toSorted", "toSpliced", "toReversed"].map(method => `Array.prototype.${method}.call(values)`), ...["union", "intersection", "difference", "symmetricDifference"].map(method => `Set.prototype.${method}.call(set, other)`)];
+  const forbidden = ["1n","crypto.subtle.digest('SHA-256', bytes)", "new SharedArrayBuffer(8)", "Atomics.load(view,0)", "navigator.gpu.requestAdapter()", "new VideoDecoder({})", "new VideoEncoder({})", "new ImageDecoder({})", "Object.groupBy(items,key)", "Map.groupBy(items,key)", "Promise.withResolvers()", ...["toSorted", "toSpliced", "toReversed"].map(method => `Array.prototype.${method}.call(values)`), ...["union", "intersection", "difference", "symmetricDifference"].map(method => `Set.prototype.${method}.call(set, other)`)];
   it.each(forbidden)("rejects %s", source => {
     expect(checkJavaScriptCompatibility(source).length).toBeGreaterThan(0);
     expect(checkJavaScriptCompatibility(`// ${source}\nconst text = ${JSON.stringify(source)};`)).toEqual([]);

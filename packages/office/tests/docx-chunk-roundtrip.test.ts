@@ -1,8 +1,10 @@
+import { importDocx } from "../src/docx-import.js";
+import { exportDocx } from "../src/docx-export.js";
 import { tinyPng } from "../../../tests/tiny-png.js";
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { createWordKernelSession, InMemoryChunkStore, openDocument } from "@doffi/core";
-import { importDocx, exportDocx, importDocxToChunkedPackage, exportChunkedPackageToDocx } from "../src/index.js";
+import { importDocxToChunkedPackage, exportChunkedPackageToDocx } from "../src/index.js";
 import { wordNativeContentFixture } from "./word-native-content-fixture.js";
 function store(id: string): InMemoryChunkStore {
   return new InMemoryChunkStore({ formatVersion: 2, documentId: id, kind: "document", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });

@@ -33,7 +33,9 @@ export class WordTextIndex {
     for (const actor of this.actors.values())
       actor.sort((a, b) => a.run.start.seq - b.run.start.seq);
     this.length = offset;
-    const pending = new Map(snapshot.suggestions.map(h => [h.hunkId, h.status])), chosen = new Map<string, {
+    const pending = new Map(snapshot.suggestions.map(h => [h.hunkId, h.status]));
+    if (!pending.size) return;
+    const chosen = new Map<string, {
       source: ItemId;
       target: ItemId;
       length: number;
@@ -236,7 +238,7 @@ export function projectWordChunk(snapshot: ChunkProjectionSnapshot, _styles: Wor
       attributes.style = Object.entries(css).map(([key, value]) => `${key}:${value}`).join(";");
     const children = (byParent.get(source.nodeId) ?? []).map(build), range = props.textRange as unknown as WordParagraphItemRange | undefined;
     const node: WordNodeView = { nodeId: source.nodeId, kind: source.nodeKind, tagName, attributes, properties: props, children, ...(range && wordParagraphTag(tagName) ? { textRange: range, ...paragraphRuns({ textRange: range }, props, snapshot, index, markProfiles) } : {}) };
-    const projected = node.runs ? { ...node, runs: node.runs.map(run => ({ ...run, path: path(run.path), ...(run.embed ? { embed: { ...run.embed, path: path(run.embed.path) } } : {}) })) } : node;
+    const projected = node.runs && (unwrapped.size || inlineFormats.size) ? { ...node, runs: node.runs.map(run => ({ ...run, path: path(run.path), ...(run.embed ? { embed: { ...run.embed, path: path(run.embed.path) } } : {}) })) } : node;
     nodes.set(projected.nodeId, projected);
     return projected;
   };

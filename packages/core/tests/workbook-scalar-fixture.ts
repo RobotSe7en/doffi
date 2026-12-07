@@ -1,13 +1,14 @@
 import { createHash } from 'node:crypto';
-import { createWorkbook, openDocument } from '../src/index.js';
+import { openDocument } from '../src/index.js';
 import type { WorkbookDocumentMetadata, WorkbookManifest, WorkbookValue } from '../src/index.js';
 
-const encoder = new TextEncoder(), decoder = new TextDecoder();
+const encoder = new TextEncoder();
 const escape = (value: string) => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;');
 type Cell = { row: number; column: number; value: WorkbookValue; formula?: string; cacheState?: 'imported' | 'valid' | 'stale' | 'unavailable' };
 export function scalarWorkbook(cells: readonly Cell[], edit: (metadata: WorkbookDocumentMetadata) => void = () => {}) {
-  const files = new Map(createWorkbook({ documentId: 'scalar-kernel' })), manifest = JSON.parse(decoder.decode(files.get('manifest.json')!)) as WorkbookManifest;
-  const metadata = JSON.parse(decoder.decode(files.get('metadata.json')!)) as WorkbookDocumentMetadata; edit(metadata);
+  const manifest: WorkbookManifest = { format: 'doffi', formatVersion: 1, documentId: 'scalar-kernel', kind: 'workbook', revision: 0, chunks: [], styles: ['styles.css'], metadata: 'metadata.json', annotations: 'annotations.json', assets: [] };
+  const metadata: WorkbookDocumentMetadata = { title: 'Scalar fixture', locale: 'zh-CN', workbook: { dateSystem: '1900', calculationMode: 'auto', activeSheetId: 'sheet-1', sheets: [{ sheetId: 'sheet-1', name: 'Sheet1', visibility: 'visible', defaultRowHeightPt: 15, defaultColumnWidth: 8.43, defaultCssClass: 'cell-default', rowDimensions: [], columnDimensions: [], merges: [], frozen: { rows: 0, columns: 0 }, showGridLines: true, rightToLeft: false }], numberFormats: [{ formatId: 'general', code: 'General' }] } };
+  const files = new Map<string, Uint8Array>([['annotations.json', encoder.encode('[]')], ['styles.css', encoder.encode('.cell-default{font-size:11pt}')]]); edit(metadata);
   files.set('metadata.json', encoder.encode(JSON.stringify(metadata)));
   const chunks = new Map<number, Cell[]>();
   for (const cell of cells) { const key = Math.floor(cell.row / 256) * 512 + Math.floor(cell.column / 32); chunks.set(key, [...chunks.get(key) ?? [], cell]); }

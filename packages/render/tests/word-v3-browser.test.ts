@@ -2,7 +2,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { readFile } from "node:fs/promises";
 import { createWordDocument, createWordChunkPlan, openDocument, InMemoryChunkStore, encodeChunkSnapshot } from "@doffi/core";
 import type { WordChunkPlan, WordDocumentMetadata } from "@doffi/core";
-import { importDocxToChunkedPackage } from "@doffi/office";
+import { writeOpcZip } from "../../office/src/document-zip.js";
+import { readDocumentZip, importDocxToChunkedPackage } from "@doffi/office";
 import { createWordV3Browser, wordStoreData, startWordV3MeasureTrace } from "../../../scripts/word-v3-browser-harness.mjs";
 vi.setConfig({ testTimeout: 5000 });
 const enc = new TextEncoder(), dec = new TextDecoder();
@@ -32,6 +33,58 @@ async function install(source: InMemoryChunkStore): Promise<void> {
   }, await wordStoreData(source));
 }
 describe("Word v3 actual Chromium", () => {
+  it("composes words-only underline through section flows before and after an edit", async () => {
+    const files = new Map(readDocumentZip(new Uint8Array(await readFile(new URL("../../../examples/docx/01-text-numbering.docx", import.meta.url)))));
+    files.set("word/document.xml", enc.encode(dec.decode(files.get("word/document.xml")!).replace(/<w:body>[\s\S]*<\/w:body>/, '<w:body><w:p><w:r><w:rPr><w:u w:val="words"/></w:rPr><w:t>Alpha Beta</w:t></w:r></w:p></w:body>')));
+    const source = new InMemoryChunkStore({ formatVersion: 2, documentId: "words-native", kind: "document", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
+    await importDocxToChunkedPackage(writeOpcZip(files), source, { documentId: "words-native" });
+    await install(source);
+    const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{
+      const w=window.wordV3,session=w.createWordKernelSession({actorId:'words',store:window.testStore,clientOptions:{inlineFallback:true}});await session.open();
+      const host=document.getElementById('host'),id=session.getChunk('s0.c0').blocks[0].nodeId,canvas=new w.VirtualizedWordCanvas(host,session,{background:false,fonts:window.wordV3Fonts});
+      const read=()=>{const p=canvas.stage.querySelector('[data-node-id="'+id+'"]');return {flow:p.closest('section')!==null,paragraph:getComputedStyle(p).textDecorationLine,textRuns:p.querySelectorAll('.sdk-word-text-run').length,words:[...p.querySelectorAll('.sdk-word-text-run')].some(n=>n.style.getPropertyValue('--word-underline-style')==='words')}};
+      try{await canvas.ready;await canvas.measureAll();await canvas.syncViewport();const before=read();
+        await session.insertText(id,5,' New');await canvas.invalidateChunks(['s0.c0']);await canvas.measureAll();await canvas.syncViewport();
+        return {before,after:read(),source:session.getChunk('s0.c0').nodes.get(id).text};
+      }finally{canvas.dispose();await session.dispose();host.replaceChildren();}
+    })()`);
+    for (const state of [result.before, result.after]) {
+      expect(state.flow).toBe(true); expect(state.paragraph).toBe("none"); expect(state.textRuns).toBeGreaterThan(0);
+      expect(state.words).toBe(true);
+    }
+    expect(result.source).toBe("Alpha New Beta");
+  });
+
+  it("recomposes only changed plain paragraphs while preserving cached siblings and keep-next lookahead", async () => {
+    await install(await store(plan(Array.from({ length: 9 }, (_, i) => `<p data-node-id="p${i}" class="word-normal"${i === 7 ? ' style="break-after:avoid"' : ''}>中文 ABC 𠀀️ ${i}</p>`).join(""))));
+    const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{
+      const w=window.wordV3,session=w.createWordKernelSession({actorId:'mixed-language',store:window.testStore,clientOptions:{inlineFallback:true}});await session.open();window.__wordV3DigestCalls=0;
+      const host=document.getElementById('host'),index=new w.WordLayoutIndex(session.getStyles().word),pool=new w.OffscreenMeasurePool(host,session,index,{fonts:window.wordV3Fonts,onMeasured:r=>index.updateChunkMetrics(r.chunkId,r.metrics)});let fresh;
+      try{await pool.measureAll();const before=pool.languageCache.stats.restoredBlocks,id=index.chunkIds[0];
+        await session.formatText('p0',0,2,{bold:true,eastAsia:'"Doffi Kai SC"'});pool.invalidate([id]);await pool.measureAll();
+        const restored=pool.languageCache.stats.restoredBlocks-before,actual=pool.get(id),freshIndex=new w.WordLayoutIndex(session.getStyles().word);
+        fresh=new w.OffscreenMeasurePool(host,session,freshIndex,{fonts:window.wordV3Fonts,onMeasured:r=>freshIndex.updateChunkMetrics(r.chunkId,r.metrics)});await fresh.measureAll();
+        const expected=fresh.get(id);return {restored,fragments:JSON.stringify(actual.fragments)===JSON.stringify(expected.fragments),metrics:JSON.stringify(actual.metrics)===JSON.stringify(expected.metrics),digest:window.__wordV3DigestCalls};
+      }finally{fresh?.dispose();pool.dispose();await session.dispose();host.replaceChildren();}
+    })()`);
+    expect(result.restored).toBeGreaterThanOrEqual(7); expect(result.fragments).toBe(true); expect(result.metrics).toBe(true); expect(result.digest).toBe(0);
+  });
+
+  it("reuses captured font requests on exact source hits and refreshes changed font roles", async () => {
+    await install(await store(plan('<p data-node-id="p0" class="word-normal">首段</p><p data-node-id="p1" class="word-normal">中文ABC</p>', 1)));
+    const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{
+      const w=window.wordV3,session=w.createWordKernelSession({actorId:'font-cache',store:window.testStore,clientOptions:{inlineFallback:true}});await session.open();
+      const host=document.getElementById('host'),index=new w.WordLayoutIndex(session.getStyles().word),pool=new w.OffscreenMeasurePool(host,session,index,{reuseUnchangedSuffix:true,fonts:window.wordV3Fonts,onMeasured:r=>index.updateChunkMetrics(r.chunkId,r.metrics)});
+      try{await pool.measureAll();const id=index.chunkIds[1],first=index.chunkIds[0],before=pool.get(id),restored=pool.languageCache.stats.restoredBlocks;pool.fontState.requests.clear();
+        index.updateChunkMetrics(first,{...index.getChunk(first),heightPx:index.getChunk(first).heightPx+3});await pool.request(id,'viewport');
+        const reused=pool.languageCache.stats.restoredBlocks>restored,requestEntries=pool.fontState.requests.size,reprojected=pool.get(id)!==before;
+        await session.formatText('p1',0,5,{eastAsia:'"Doffi Kai SC"'});pool.invalidate([id]);await pool.request(id,'viewport');
+        return {reused,requestEntries,reprojected,resolved:pool.get(id).fonts.some(f=>f.requestedFamily.toLowerCase()==='doffi kai sc'),newRole:[...pool.fontState.requests.values()].some(names=>names.has('doffi kai sc'))};
+      }finally{pool.dispose();await session.dispose();host.replaceChildren();}
+    })()`);
+    expect(result).toEqual({ reused: true, requestEntries: 0, reprojected: true, resolved: true, newRole: true });
+  });
+
   it("physically evicts body DOM across 2,000 pages, retains pins, and invalidates one edited chunk", async () => {
     await install(await store(plan(Array.from({ length: 2000 }, (_, i) => `<p class="word-normal" data-node-id="p${i}" style="break-before:page">中文 ABC ${i}</p>`).join(""))));
     const result = await harness.page.evaluate<{ cold: string[]; first: boolean; invalidateReads: string[]; pinned: boolean; rangeStill: boolean; released: boolean; noOld: boolean; tail: boolean; nodes: number; pages: number; poolEmpty: boolean; digest: number; disposed: number[]; splitMounted: boolean; preserved: boolean; protectedDuringRefinement: boolean }>(`(async () => {
@@ -66,12 +119,23 @@ describe("Word v3 actual Chromium", () => {
     const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{
       const {createWordKernelSession,mountVirtualizedWordCanvas}=window.wordV3;
       const session=createWordKernelSession({actorId:'table',store:window.testStore,clientOptions:{inlineFallback:true}});await session.open();
-      const measureStart=performance.now(),canvas=mountVirtualizedWordCanvas(document.getElementById('host'),session,{fonts:window.wordV3Fonts,background:false});await canvas.ready;
+      let units=0;const measureStart=performance.now(),canvas=mountVirtualizedWordCanvas(document.getElementById('host'),session,{fonts:window.wordV3Fonts,background:false,onUnitStart:()=>units++});await canvas.ready;
       let peakRows=0;const observer=new MutationObserver(()=>{peakRows=Math.max(peakRows,canvas.stage.querySelectorAll('tr').length+canvas.measurePool.element.querySelectorAll('tr').length)});observer.observe(canvas.element.shadowRoot,{childList:true,subtree:true});
       await canvas.measureAll();const measureMs=performance.now()-measureStart;await canvas.jumpToPage(canvas.layout.pageCount()-1);await canvas.syncViewport();
-      const result={measureMs,pages:canvas.layout.pageCount(),rows:canvas.stage.querySelectorAll('tr').length,peakRows,headers:canvas.stage.querySelectorAll('thead,[data-word-tbl-header]').length,placeholders:canvas.stage.querySelectorAll('[data-word-row-placeholder]').length,last:Boolean(canvas.stage.querySelector('[data-node-id="row519"]'))};observer.disconnect();canvas.dispose();await session.dispose();return result;
+      const result={measureMs,units,pages:canvas.layout.pageCount(),rows:canvas.stage.querySelectorAll('tr').length,peakRows,headers:canvas.stage.querySelectorAll('thead,[data-word-tbl-header]').length,placeholders:canvas.stage.querySelectorAll('[data-word-row-placeholder]').length,last:Boolean(canvas.stage.querySelector('[data-node-id="row519"]'))};observer.disconnect();canvas.dispose();await session.dispose();return result;
     })()`);
-    expect(result.measureMs).toBeLessThan(400); expect(result.pages).toBeGreaterThan(5); expect(result.rows).toBeLessThan(520); expect(result.peakRows).toBeLessThan(520); expect(result.headers).toBeGreaterThan(0); expect(result.placeholders).toBeGreaterThan(0); expect(result.last).toBe(true);
+    expect(result.measureMs).toBeLessThan(400); expect(result.units).toBeLessThan(50); expect(result.pages).toBeGreaterThan(5); expect(result.rows).toBeLessThan(520); expect(result.peakRows).toBeLessThan(520); expect(result.headers).toBeGreaterThan(0); expect(result.placeholders).toBeGreaterThan(0); expect(result.last).toBe(true);
+  });
+  it("remeasures a cached continuation after a subpixel prefix advance changes", async () => {
+    await install(await store(plan('<p class="word-normal" data-node-id="p0">前段</p><p class="word-normal" data-node-id="p1">后段</p>', 1)));
+    const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{
+      const w=window.wordV3,session=w.createWordKernelSession({actorId:'subpixel',store:window.testStore,clientOptions:{inlineFallback:true}});await session.open();
+      const index=new w.WordLayoutIndex(session.getStyles().word),pool=new w.OffscreenMeasurePool(document.getElementById('host'),session,index,{fonts:window.wordV3Fonts,onMeasured:r=>index.updateChunkMetrics(r.chunkId,r.metrics)});
+      try{await pool.measureAll();const [first,last]=index.chunkIds,before=pool.get(last),prefix=index.getChunk(first);index.updateChunkMetrics(first,{...prefix,heightPx:prefix.heightPx+.02});
+      const expected=index.chunkStartInset(last),after=await pool.request(last,'background'),unchanged=await pool.request(last,'background');
+      return {remeasured:after!==before,inset:after.metrics.startInsetPx,expected,cached:unchanged===after};}finally{pool.dispose();await session.dispose()}
+    })()`);
+    expect(result.remeasured).toBe(true); expect(result.cached).toBe(true); expect(result.inset).toBeCloseTo(result.expected, 6);
   });
   it("isolates body variables across section units and never mutates the reusable pool style or theme", async () => {
     await install(await store(plan('<p class="word-normal" data-node-id="p0">第一节</p><p class="word-normal" data-node-id="p1">第二节</p>', 1)));
@@ -111,20 +175,22 @@ describe("Word v3 actual Chromium", () => {
     })()`);
     expect(result.count).toBeLessThan(8000); expect(result.mounted).toBeLessThan(10); expect(result.visibleMounted).toBe(true); expect(result.before).toEqual([]); expect(result.rejection).toBe("ResourceLimitExceeded");
   });
-  it("batches ordinary blocks without background progress notifications and uses only a first-row keep probe", async () => {
-    await install(await store(plan(Array.from({ length: 24 }, (_, i) => `<p class="word-normal" data-node-id="p${i}">正文 ${i}</p>`).join(""), 24)));
+  it.each([false, true])("batches paragraphs (page breaks: %s) without background progress and bounds the keep probe", async pageBreaks => {
+    await install(await store(plan(Array.from({ length: 24 }, (_, i) => `<p class="word-normal" data-node-id="p${i}"${pageBreaks ? ' style="break-before:page"' : ''}>正文 ${i}</p>`).join(""), 24)));
     const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{
       const {createWordKernelSession,WordLayoutIndex,OffscreenMeasurePool,createWordChunkDom,wordTableRowSlice,releaseWordChunkScope}=window.wordV3;const session=createWordKernelSession({actorId:'batches',store:window.testStore,clientOptions:{inlineFallback:true}});await session.open();let units=0,progress=0;const index=new WordLayoutIndex(session.getStyles().word),pool=new OffscreenMeasurePool(document.getElementById('host'),session,index,{fonts:window.wordV3Fonts,onProgress:()=>progress++,onUnitStart:()=>units++});const measured=await pool.request('s0.c0','background');
       const view=session.getChunk('s0.c0'),descriptor=index.descriptor('s0.c0'),p=view.blocks[0],row=i=>({nodeId:'r'+i,kind:'row',tagName:'tr',attributes:{'data-node-id':'r'+i},properties:{},children:[]}),table={nodeId:'big',kind:'table',tagName:'table',attributes:{'data-node-id':'big'},properties:{},children:Array.from({length:520},(_,i)=>row(i))};let probes=0;
       const probe=()=>{probes++;return wordTableRowSlice(table,0,1,false)};const options={limits:pool.limits,fonts:window.wordV3Fonts,scope:pool.element,sharedThemeStyle:document.querySelector('style[data-sdk-source-styles]'),blocks:[p],lookahead:probe};let dom=await createWordChunkDom(document,pool.element,view,session.getStyles(),descriptor,options);const normalRows=dom.flow.querySelectorAll('tr').length;dom.dispose();
-      const keep={...p,attributes:{...p.attributes,style:'break-after:avoid'}};dom=await createWordChunkDom(document,pool.element,view,session.getStyles(),descriptor,{...options,blocks:[keep]});const keepRows=dom.flow.querySelectorAll('tr').length;dom.dispose();pool.dispose();await session.dispose();return {units,progress,blocks:measured.metrics.blocks.length,normalRows,keepRows,probes};
+      const keep={...p,attributes:{...p.attributes,style:'break-after:avoid'}};dom=await createWordChunkDom(document,pool.element,view,session.getStyles(),descriptor,{...options,blocks:[keep]});const keepRows=dom.flow.querySelectorAll('tr').length;dom.dispose();pool.dispose();await session.dispose();return {units,progress,blocks:measured.metrics.blocks.length,pageCount:measured.metrics.pageCount,starts:measured.metrics.blocks.map(block=>block.startPage),normalRows,keepRows,probes};
     })()`);
     expect(result.units).toBeLessThanOrEqual(4); expect(result.progress).toBe(0); expect(result.blocks).toBe(24); expect(result.normalRows).toBe(0); expect(result.keepRows).toBe(1); expect(result.probes).toBe(1);
+    if (pageBreaks) { expect(result.pageCount).toBe(24); expect(result.starts).toEqual(Array.from({ length: 24 }, (_, i) => i)); }
   });
   it("captures whole children without Range geometry and keeps UTF-16 offsets on a clipped ancestor", async () => {
+    // Four monospace glyphs fit across platforms without assuming a system font's pixel advance.
     const result = await harness.page.evaluate<Record<string, any>>(`(()=>{
       const {fragmentData}=window.wordV3,box=document.createElement('div');box.style.cssText='position:absolute;top:0;left:0;display:flow-root;width:100px;padding-top:20px;font:10px/20px monospace';box.dataset.wordFrom='10';box.dataset.wordTo='22';
-      box.innerHTML='<span style="display:block;height:20px">😀ab</span><span style="display:block;width:24px;overflow-wrap:anywhere">ccccdddd</span>';document.body.append(box);const top=box.getBoundingClientRect().top,whole=box.firstElementChild;
+      box.innerHTML='<span style="display:block;height:20px">😀ab</span><span style="display:block;width:4.1ch;overflow-wrap:anywhere">ccccdddd</span>';document.body.append(box);const top=box.getBoundingClientRect().top,whole=box.firstElementChild;
       let calls=0;const rect=Range.prototype.getBoundingClientRect;Range.prototype.getBoundingClientRect=function(){calls++;return rect.call(this)};
       try{const full=fragmentData(whole,top+20,top+40,document),fullCalls=calls,partial=fragmentData(box,top+20,top+60,document),text=n=>typeof n==='string'?n:n.children.map(text).join('');return {full:text(full),fullCalls,partial:text(partial),from:partial.attrs['data-word-from'],to:partial.attrs['data-word-to'],partialCalls:calls-fullCalls}}
       finally{Range.prototype.getBoundingClientRect=rect;box.remove()}

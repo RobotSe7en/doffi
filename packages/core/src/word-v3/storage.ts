@@ -14,12 +14,10 @@ export function readWordStyles(tokens: ChunkStyleTokens, themeCss: string): Word
   const extension = tokens.word;
   if (!extension || extension.format !== "doffi-word-chunks" || extension.version !== 1)
     throw new DocumentError("UnsupportedFormat", "Missing Word v3 shared semantics.");
-  const parsed = WordSharedDataSchema.safeParse(extension.data);
+  const parsed = WordSharedDataSchema.safeParse(extension.data, { jitless: true });
   if (!parsed.success)
     throw new DocumentError("InvalidDocument", "Invalid or unknown Word v3 semantic fields.");
   const word = parsed.data;
-  if (!word || !Array.isArray(word.chunks) || !word.metadata || !word.shell || !word.nodeChunks || !word.assets || !word.revisionChunks || !word.annotationChunks)
-    throw new DocumentError("InvalidDocument", "Invalid Word v3 shared semantics.");
   return { tokens, themeCss, word };
 }
 export function setWordStyles(tokens: ChunkStyleTokens, themeCss: string, word: WordSharedData): WordStyles {

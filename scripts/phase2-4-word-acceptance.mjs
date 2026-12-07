@@ -12,7 +12,6 @@ import { completeDocxV3Fixture } from "../packages/office/tests/docx-v3-complete
 import { createWordV3EditorBrowser, measureWordV3Editor } from "./phase2-3-word-editor-benchmark.mjs";
 import { wordStoreData } from "./word-v3-browser-harness.mjs";
 const root = fileURLToPath(new URL("../", import.meta.url));
-const defaultStress = "/Users/danny/.gemini/antigravity/brain/4a4512f0-8dc4-43b2-be06-f095a3903f0e/scratch/stress-600p.docx";
 /** Explicit development-only source mirror. Normal final acceptance uses the
  * merged package graph; the mirror never changes controlled Core files. */
 export async function createWordV3AcceptanceBrowser() {
@@ -87,8 +86,8 @@ export async function measureWordV3Complete(harness, store, source, options = {}
 async function main() {
   const directory = resolve(root, ".cache/v3-phase2-4"); await mkdir(directory, { recursive: true });
   const sources = [{ name: "synthetic-complex-1760-pages", store: await imported(completeDocxV3Fixture({ headings: 662, revisions: 220, tableRows: 180, pages: 1760, complexToc: true, images: true, preface: true }), "phase24-synthetic"), requiresToc: true, variant: "native complex begin/end TOC with nested PAGEREF caches" }];
-  const stress = process.env.DOFFI_STRESS_DOCX ?? defaultStress;
-  if (existsSync(stress)) {
+  const stress = process.env.DOFFI_STRESS_DOCX;
+  if (stress && existsSync(stress)) {
     const originalBytes = new Uint8Array(await readFile(stress)), originalStore = await imported(originalBytes, "phase24-real");
     sources.push({ name: basename(stress), store: originalStore, requiresToc: false, variant: "unmodified original; no native TOC is assumed" });
     const session = createWordKernelSession({ actorId: "toc-fixture", store: originalStore, clientOptions: { inlineFallback: true } }); await session.open();

@@ -7,6 +7,9 @@ import { evaluateDateFunction } from "./scalar-dates.js";
 import { evaluateConditionalAggregate, evaluateSubtotal } from "./scalar-statistics.js";
 import { evaluateLookupFunction } from "./scalar-lookup.js";
 
+// Native BigInt is available in Chrome 109/Firefox 115; constructor syntax keeps ES2019 output.
+const ONE = BigInt(1), TWO = BigInt(2), TEN = BigInt(10);
+
 const aggregateNames = new Set(["SUM", "MIN", "MAX", "AVERAGE", "COUNT", "COUNTA", "COUNTBLANK"]);
 function aggregate(name: string, args: readonly (FormulaExpression | null)[], context: ScalarFunctionContext): ScalarResolved {
   if (name === "COUNTBLANK" && args.length !== 1) return scalarError("#VALUE!");
@@ -42,8 +45,8 @@ function rounded(value: number, places: number, direction: "nearest" | "down" | 
   if (places < -400) return direction === "up" ? scalarError("#NUM!") : scalarNumber(0);
   const digits = Math.trunc(places), source = decimalComponents(value), exponent = source.exponent + digits;
   if (exponent >= 0) return scalarNumber(value);
-  const coefficient = BigInt(source.digits), divisor = 10n ** BigInt(-exponent);
-  const units = direction === "nearest" ? (coefficient + divisor / 2n) / divisor : direction === "up" ? (coefficient + divisor - 1n) / divisor : coefficient / divisor;
+  const coefficient = BigInt(source.digits), divisor = TEN ** BigInt(-exponent);
+  const units = direction === "nearest" ? (coefficient + divisor / TWO) / divisor : direction === "up" ? (coefficient + divisor - ONE) / divisor : coefficient / divisor;
   return scalarNumber(Number(`${value < 0 ? "-" : ""}${units}e${-digits}`));
 }
 

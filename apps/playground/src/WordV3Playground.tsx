@@ -5,13 +5,14 @@ import { mountWordV3Editor } from "@doffi/editor";
 import { exportChunkedPackageToDocx, importDocxToChunkedPackage } from "@doffi/office";
 import { renderWordV3Print } from "@doffi/render";
 import { downloadBytes } from "./download.js";
+import { renderV3Output } from "./v3-output.js";
 import { wordWebFonts } from "./word-web-fonts.js";
 
 type Editor = ReturnType<typeof mountWordV3Editor>;
 interface OpenedWord { readonly store: InMemoryChunkStore; readonly session: WordKernelSession; editor?: Editor }
 
-/** Optional independent route; the default workspace continues to use its V1 session. */
-export function WordV3Playground() {
+/** Default Word document surface. */
+export function WordV3Playground({ initialFile, onBack }: { readonly initialFile?: File; readonly onBack: () => void }) {
   const host = useRef<HTMLDivElement>(null);
   const current = useRef<OpenedWord | undefined>(undefined);
   const generation = useRef(0);
@@ -20,7 +21,6 @@ export function WordV3Playground() {
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
   const [name, setName] = useState("新建文档.docx");
-  const fallback = new URL(window.location.href); fallback.searchParams.delete("word-v3");
   const report = (failure: unknown): void => setError(failure instanceof Error ? failure.message : String(failure));
 
   async function release(opened: OpenedWord | undefined): Promise<void> {
@@ -28,6 +28,7 @@ export function WordV3Playground() {
     await opened.editor?.dispose(); await opened.session.dispose();
   }
   async function open(file?: File): Promise<void> {
+    if (file && file.size > 64 * 1024 * 1024) { report(new Error("文件不得超过 64 MiB。")); return; }
     const token = ++generation.current;
     setBusy(true); setError("");
     const old = current.current; current.current = undefined;
@@ -59,7 +60,7 @@ export function WordV3Playground() {
     }
   }
   useEffect(() => {
-    void open();
+    void open(initialFile);
     return () => { generation.current++; const previous = current.current; current.current = undefined; void release(previous).catch(() => {}); };
   }, []);
   function changeMode(): void {
@@ -106,6 +107,7 @@ export function WordV3Playground() {
     } catch (failure) { status.textContent = "打印准备失败：" + (failure instanceof Error ? failure.message : String(failure)); report(failure); }
     finally { if (current.current === value) setBusy(false); }
   }
+  async function output(format: "pdf" | "png", print = false): Promise<void> { const value = current.current; if (!value || busy) return; setBusy(true); setError(""); try { await value.editor?.idle(); await value.session.flush(); await renderV3Output(value.store, name, format, print); } catch (failure) { report(failure); } finally { if (current.current === value) setBusy(false); } }
   return <main style={{ height: "100vh", display: "flex", flexDirection: "column", background: "#eef1f5", color: "#1b2738" }}>
     <header style={{ display: "flex", alignItems: "center", gap: 16, padding: "12px 20px", background: "white", flexWrap: "wrap" }}>
       <strong>Word v3</strong><span>{name}</span>
@@ -115,7 +117,7 @@ export function WordV3Playground() {
       <button disabled={busy || !editing} onClick={() => void history(true)}>重做</button>
       <button disabled={busy} onClick={() => void save()}>下载 DOCX</button>
       <button disabled={busy} onClick={() => void print()}>打印预览</button>
-      <a href={fallback.pathname + fallback.search + fallback.hash}>返回默认工作台</a>
+      <button disabled={busy} onClick={() => void output("pdf")}>下载 PDF</button><button disabled={busy} onClick={() => void output("png")}>下载 PNG</button><button onClick={onBack}>返回首页</button>
     </header>
     {busy && <p role="status" style={{ margin: "8px 20px" }}>正在准备文档…</p>}
     {error && <p role="alert" style={{ margin: "8px 20px", color: "#b42318" }}>{error}</p>}

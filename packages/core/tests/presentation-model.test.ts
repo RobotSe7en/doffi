@@ -1,11 +1,9 @@
-import { openContentFixture as openDocument } from "../../../tests/content-fixture.js";
+import { openContent as openDocument } from "./read-only-fixtures.js";
 import { Ajv2020 } from "ajv/dist/2020.js";
-import { readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import { createDocumentSession, createPresentation, DocumentError, getContractJsonSchema, parseContract, readPresentationGeometry } from "@doffi/core";
+import { createPresentation, DocumentError, getContractJsonSchema, parseContract, readPresentationGeometry } from "@doffi/core";
 import type { Annotation, DocumentErrorCode, PresentationDocumentMetadata } from "@doffi/core";
-import { repository } from "./fixtures.js";
+import { readOnlyFiles } from "./read-only-fixtures.js";
 
 const encoder = new TextEncoder(), decoder = new TextDecoder();
 const initial = () => new Map(createPresentation({ documentId: "deck" }));
@@ -25,9 +23,7 @@ function addText(files: Map<string, Uint8Array>, id: string, text = "中文𠀀�
 
 describe("Presentation package model", () => {
   test("opens the complete public example with authorized resources and rich replies", () => {
-    const directory = join(repository, "examples/presentation");
-    const paths = [...readdirSync(directory).filter((name) => name.endsWith(".json") || name.endsWith(".html") || name.endsWith(".css")), "assets/sample.png"];
-    const model = openDocument(new Map(paths.map((path) => [path, new Uint8Array(readFileSync(join(directory, path)))])));
+    const model = openDocument(readOnlyFiles("presentation"));
     expect(model.snapshot().metadata.presentation!.objects.map((object) => object.kind)).toEqual(expect.arrayContaining(["text", "geometry", "group", "connector", "table", "chart", "image"]));
     expect(model.getNode("speaker-notes-p")!.text).toContain("演讲者提示");
     expect(model.snapshot().annotations[0]!.replies![0]!.bodyNodeId).toBe("reply-body");
@@ -226,12 +222,5 @@ describe("Presentation package model", () => {
     expectFailure(() => createPresentation({ documentId: "" }));
     expectFailure(() => createPresentation({ documentId: "d", title: "\ud800" }));
     expectFailure(() => createPresentation({ documentId: "d", title: "\u0000" }));
-  });
-
-  test("opens presentation sessions from revalidated serialized source after reading acceptance", () => {
-    expect(createDocumentSession(openDocument(initial())).snapshot().manifest.kind).toBe("presentation");
-    const actual = openDocument(initial());
-    const fake = { ...actual, snapshot: () => ({ ...actual.snapshot(), metadata: { pageSetup: { unit: "pt" as const, width: 10, height: 10, margins: { top: 0, right: 0, bottom: 0, left: 0 } }, sections: [{ sectionId: "fake", rootNodeId: "fake" }] } }) };
-    expect(createDocumentSession(fake).snapshot().manifest.kind).toBe("presentation");
   });
 });

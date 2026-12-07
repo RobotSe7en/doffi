@@ -118,8 +118,10 @@ export class WordV3Editor {
     this.structureDirty = false; if (!decorated) this.decorate(); this.releaseUnusedMedia(); this.collaboration.render(); this.annotations.renderStructure(); this.review.renderStructure(); this.paintTableHandles();
   }
   private paintTableHandles(): void {
-    this.resizeLayer.replaceChildren(); if (!this.editable) return;
-    const bounds = this.canvas.stage.getBoundingClientRect();
+    if (!this.editable) { this.resizeLayer.replaceChildren(); return; }
+    // Read every table/row box before replacing the absolute handle layer.
+    // Appending handles between row reads repeatedly flushes document layout.
+    const handles = this.canvas.stage.ownerDocument.createDocumentFragment(), bounds = this.canvas.stage.getBoundingClientRect();
     for (const table of this.canvas.stage.querySelectorAll<HTMLElement>(".word-v3-body table[data-node-id]")) {
       const chunkId = table.closest<HTMLElement>("[data-word-chunk-id]")?.dataset.wordChunkId, nodeId = table.dataset.nodeId;
       if (!chunkId || !nodeId) continue;
@@ -132,14 +134,15 @@ export class WordV3Editor {
         x += grid[index]! * 4 / 3;
         const handle = this.canvas.stage.ownerDocument.createElement("span"); handle.dataset.wordV3ResizeColumn = String(index); handle.dataset.wordV3ResizeTable = nodeId; handle.dataset.wordV3ResizePage = String(pageIndex);
         handle.style.cssText = `position:absolute;left:${x - bounds.left - 3}px;top:${top - bounds.top}px;width:6px;height:${Math.max(8, bottom - top)}px;cursor:col-resize;pointer-events:auto`;
-        handle.addEventListener("pointerdown", event => this.tableResize.begin(event, { target: { chunkId, nodeId }, point: { chunkId, nodeId, offset: 0 }, pageIndex, axis: "column", index, widths: grid })); this.resizeLayer.append(handle);
+        handle.addEventListener("pointerdown", event => this.tableResize.begin(event, { target: { chunkId, nodeId }, point: { chunkId, nodeId, offset: 0 }, pageIndex, axis: "column", index, widths: grid })); handles.append(handle);
       }
       for (const row of table.querySelectorAll<HTMLElement>("tr[data-node-id]")) {
         const rowId = row.dataset.nodeId!, rowRect = row.getBoundingClientRect(), handle = this.canvas.stage.ownerDocument.createElement("span"); handle.dataset.wordV3ResizeRow = rowId; handle.dataset.wordV3ResizePage = String(pageIndex);
         handle.style.cssText = `position:absolute;left:${rowRect.left - bounds.left}px;top:${Math.min(rowRect.bottom, clip.bottom) - bounds.top - 3}px;width:${rowRect.width}px;height:6px;cursor:row-resize;pointer-events:auto`;
-        handle.addEventListener("pointerdown", event => this.tableResize.begin(event, { target: { chunkId, nodeId: rowId }, point: { chunkId, nodeId, offset: 0 }, pageIndex, axis: "row", height: rowRect.height * 3 / 4 })); this.resizeLayer.append(handle);
+        handle.addEventListener("pointerdown", event => this.tableResize.begin(event, { target: { chunkId, nodeId: rowId }, point: { chunkId, nodeId, offset: 0 }, pageIndex, axis: "row", height: rowRect.height * 3 / 4 })); handles.append(handle);
       }
     }
+    this.resizeLayer.replaceChildren(handles);
   }
 
   private async activatePatchedMedia(): Promise<void> {
@@ -181,8 +184,9 @@ export class WordV3Editor {
       if (ids.length) {
         const resume = this.input.suspendSelection();
         try {
+          const retainedPages = new Set(this.canvas.stage.querySelectorAll<HTMLElement>(".word-v3-page"));
           await this.canvas.invalidateChunks(ids);
-          reconcileWordV3Fragments(this.canvas, ids, this.selection.range?.focus);
+          reconcileWordV3Fragments(this.canvas, ids, retainedPages, this.selection.range?.focus);
           await this.activatePatchedMedia();
           this.structureDirty = true; this.decorate(); decorated = true; this.input.restore();
           const active = (this.canvas.stage.getRootNode() as ShadowRoot).activeElement;

@@ -51,7 +51,10 @@ class TypeScriptKernelEngine implements KernelEngine {
     if (query.chunkIds.some(id => !this.loaded.has(id))) throw new DocumentError("InvalidOperation", "A requested chunk has not been loaded.");
     return query.chunkIds.map(id => this.kernel.projectChunk(id, query.branchId));
   }
-  async querySemanticSlice(query: SemanticSliceQuery): ReturnType<KernelEngine["querySemanticSlice"]> { this.ready(); return { chunks: this.query(query) }; }
+  async querySemanticSlice(query: SemanticSliceQuery): ReturnType<KernelEngine["querySemanticSlice"]> {
+    this.ready();
+    return { chunks: this.query(query) };
+  }
   async applyLocalOps(ops: readonly OpEnvelope[]): Promise<KernelApplyResult> { this.ready(); if (!consumeKernelInputBudget(ops)) checkKernelMessage(ops, kernelTransportConfig()); return this.kernel.applyLocalOps(ops); }
   async applyRemoteFrame(bytes: Uint8Array): ReturnType<KernelEngine["applyRemoteFrame"]> {
     this.ready(); const frame = decodeSyncFrame(bytes);

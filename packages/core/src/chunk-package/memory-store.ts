@@ -4,7 +4,7 @@ import { DocumentError } from "../errors.js";
 import type { ActorPresence, AssetStreamProvider, ChunkStore, KernelChunkSnapshot, OpEnvelope, SyncTransport } from "../kernel/types.js";
 import { ChunkIdSchema, SuggestionBranchIdSchema } from "./schema.js";
 import type { ChunkManifest, ChunkStyleTokens } from "./schema.js";
-import { decodeChunkManifest, decodeChunkSnapshot, decodeOpLogFrame, decodeSuggestionOverlay, encodeChunkManifest, encodeOpLogFrame, encodeStyleTokens, encodeThemeCss } from "./codec.js";
+import { serializeOwnedManifest, decodeChunkManifest, decodeChunkSnapshot, decodeOpLogFrame, decodeSuggestionOverlay, encodeChunkManifest, encodeOpLogFrame, encodeStyleTokens, encodeThemeCss } from "./codec.js";
 import { decodeSyncFrame, encodeSyncFrame } from "./sync-codec.js";
 
 /** Offline/test adapter. Hosts replace this with their authorized durable byte store. */
@@ -24,7 +24,7 @@ export class InMemoryChunkStore implements ChunkStore, AssetStreamProvider {
     this.manifestBytes = manifest instanceof Uint8Array ? manifest.slice() : encodeChunkManifest(manifest); this.manifest = decodeChunkManifest(this.manifestBytes);
   }
   async readManifest(): Promise<Uint8Array> {
-    if (this.manifestDirty) { const bytes = encodeChunkManifest(this.manifest); this.manifestBytes = bytes; this.manifestDirty = false; }
+    if (this.manifestDirty) { const bytes = serializeOwnedManifest(this.manifest); this.manifestBytes = bytes; this.manifestDirty = false; }
     return this.manifestBytes.slice();
   }
   async writeManifest(bytes: Uint8Array): Promise<void> {

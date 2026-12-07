@@ -1,6 +1,6 @@
 import { compareOperations, itemKey } from "../kernel/fugue-text.js";
 import { createDocumentKernel } from "../kernel/document-kernel.js";
-import { inverse, multiply, point, presentationTransforms } from "../session/presentation-geometry.js";
+import { inverse, multiply, point, presentationTransforms } from "./geometry-transforms.js";
 import type { PresentationGeometry } from "../contracts/presentation.js";
 import type { DocumentNode } from "../runtime.js";
 import { normalizeCss } from "../document/css.js";

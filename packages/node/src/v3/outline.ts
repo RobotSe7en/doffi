@@ -45,7 +45,7 @@ export interface DocumentOutlineResult {
 export async function readDocumentOutline(store: Pick<ChunkPackageStore, "readManifest" | "readStyles">): Promise<DocumentOutlineResult> {
     const manifest = decodeChunkManifest(await store.readManifest()), { tokens, themeCss } = await store.readStyles();
     const summary = (chunkId: string): DocumentChunkSummary => { const entry = manifest.chunkIndex[chunkId]; if (!entry)
-        throw new DocumentError("InvalidDocument", "The document catalog references an unindexed chunk."); return { chunkId, ...(entry.byteLength === undefined ? {} : { byteLength: entry.byteLength }) }; };
+        throw new DocumentError("InvalidDocument", "The document catalog references an unindexed chunk."); return entry.byteLength === undefined ? { chunkId } : { chunkId, byteLength: entry.byteLength }; };
     for (const heading of manifest.outline)
         if (!manifest.chunkIndex[heading.chunkId])
             throw new DocumentError("InvalidDocument", "A document outline entry references an unindexed chunk.");

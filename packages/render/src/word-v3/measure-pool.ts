@@ -35,7 +35,7 @@ export interface WordMeasurePoolOptions {
 interface Job { controller: AbortController; id: string; priority: WordMeasurePriority; sequence: number; cancelled: boolean; resolve(result: WordMeasuredChunk): void; reject(error: unknown): void; promise: Promise<WordMeasuredChunk> }
 interface ReuseContext { readonly metadata: unknown; readonly themeCss: string; readonly key: string; readonly signatures: readonly string[]; readonly boundaries: readonly string[] }
 interface MeasuredSource extends ReuseContext { readonly result: WordMeasuredChunk; readonly advances: ReadonlyMap<number, number>; readonly fonts: readonly { from: number; to: number; values: readonly FontResolution[] }[] }
-interface Progress { context?: ReuseContext; previous?: MeasuredSource; advances: Map<number, number>; fontSamples: { from: number; to: number; values: readonly FontResolution[] }[]; nodes: readonly WordNodeView[]; cursor: number; row: number; rowBatchLimit: number; advance: number; initialInset: number; fragments: WordPageFragment[]; blocks: WordBlockMetrics[]; numbering: ReturnType<typeof wordChunkNumberingStarts>; fonts: Map<string, FontResolution> }
+interface Progress { context?: ReuseContext; previous?: MeasuredSource; advances: Map<number, number>; fontSamples: { from: number; to: number; values: readonly FontResolution[] }[]; nodes: readonly WordNodeView[]; cursor: number; row: number; rowBatchLimit: number; rowHeightPx?: number; advance: number; initialInset: number; fragments: WordPageFragment[]; blocks: WordBlockMetrics[]; numbering: ReturnType<typeof wordChunkNumberingStarts>; fonts: Map<string, FontResolution> }
 const cancelled = wordMeasureCancelled;
 
 /** Capture only the intersecting text/rows. No full-table clone is attached to
@@ -126,11 +126,14 @@ function samePlainStyles(before: WordStyles, after: WordStyles): boolean {
   const a = before.word.metadata, b = after.word.metadata;
   return before.tokens === after.tokens && before.themeCss === after.themeCss && same(a, b, "word") && !!a.word && !!b.word && same(a.word, b.word, "fields");
 }
-function ordinary(node: WordNodeView): boolean {
+function batchableParagraph(node: WordNodeView): boolean {
+  // The shared paginator already honors authored page breaks between blocks.
+  // Rebuilding the entire typography pipeline for each such paragraph adds no
+  // isolation: units remain bounded by the same block and source-node budgets.
   return /^(p|h[1-6])$/.test(node.tagName) && !node.properties.continuationOf && !node.properties.continuationNext
-    && !/break-(?:before|after)\s*:\s*(?:page|always|left|right)|data-word-break/.test(JSON.stringify(node.attributes))
     && !(node.runs ?? []).some(r => r.embed || r.path.some(p => p.attributes["data-word-break"]));
 }
+const MAX_TABLE_UNIT_ROWS = 32;
 /** One hidden, reusable page-width container. A job advances one bounded unit
  * per macrotask. Cancellation is checked before/after every asynchronous read;
  * the next job cannot attach while an older unit is still awaiting fonts. */
@@ -221,7 +224,9 @@ export class OffscreenMeasurePool {
   request(chunkId: string, priority: WordMeasurePriority = "background"): Promise<WordMeasuredChunk> {
     if (this.disposed) return Promise.reject(cancelled());
     const cached = this.results.get(chunkId);
-    if (cached && !cached.metrics.estimated && Math.abs((cached.metrics.startInsetPx ?? 0) - this.index.chunkStartInset(chunkId)) < 0.1) return Promise.resolve(cached);
+    // A subpixel prefix change still changes the continuation's local origin;
+    // use the same precision required when reusing an unchanged suffix.
+    if (cached && !cached.metrics.estimated && Math.abs((cached.metrics.startInsetPx ?? 0) - this.index.chunkStartInset(chunkId)) < 0.000001) return Promise.resolve(cached);
     const existing = this.jobs.get(chunkId);
     if (existing) { if (rank[priority] < rank[existing.priority]) existing.priority = priority; return existing.promise; }
     let resolve!: Job["resolve"], reject!: Job["reject"];
@@ -320,7 +325,7 @@ export class OffscreenMeasurePool {
       const context = this.reuseContext(view, numbering);
       const prior = this.measuredSources.get(job.id);
       const previous = context && prior && prior.metadata === context.metadata && prior.themeCss === context.themeCss && prior.key === context.key && prior.signatures.length === context.signatures.length ? prior : undefined;
-      progress = { ...(context ? { context } : {}), ...(previous ? { previous } : {}), advances: new Map([[0, 0]]), fontSamples: [], nodes: view.blocks, cursor: 0, row: 0, rowBatchLimit: 12, advance: 0, initialInset: this.index.chunkStartInset(job.id), fragments: [], blocks: [], numbering, fonts: new Map() };
+      progress = { ...(context ? { context } : {}), ...(previous ? { previous } : {}), advances: new Map([[0, 0]]), fontSamples: [], nodes: view.blocks, cursor: 0, row: 0, rowBatchLimit: MAX_TABLE_UNIT_ROWS, advance: 0, initialInset: this.index.chunkStartInset(job.id), fragments: [], blocks: [], numbering, fonts: new Map() };
       this.progress.set(job.id, progress);
     }
     if (this.reuseSuffix(progress)) return this.completed(job.id, progress);
@@ -366,17 +371,23 @@ export class OffscreenMeasurePool {
       const collect = (n: WordNodeView): void => { if (n.tagName === "tr") sourceRows.push(n); else for (const child of n.children) collect(child); }; collect(node);
       let cells = 0, nodes = 0;
       rowEnd = progress.row;
-      while (rowEnd < rows && rowEnd < progress.row + progress.rowBatchLimit) {
+      // A previous measured row is only a batch-sizing hint. The paginator
+      // still checks every new row and retries the exact fitting prefix. Near
+      // a page edge, avoid composing dozens of rows merely to discard them.
+      const fittingRows = inset > 0.5 && progress.rowHeightPx
+        ? Math.max(1, Math.floor((area - inset + 0.1) / progress.rowHeightPx)) : MAX_TABLE_UNIT_ROWS;
+      const rowLimit = Math.min(progress.rowBatchLimit, fittingRows);
+      while (rowEnd < rows && rowEnd < progress.row + rowLimit) {
         const row = sourceRows[rowEnd]!, count = wordNodeCost(row);
         if (rowEnd > progress.row && (cells + row.children.length > 120 || nodes + count > 200)) break;
         cells += row.children.length; nodes += count; rowEnd++;
       }
       batch[0] = wordTableRowSlice(node, progress.row, rowEnd, progress.row > 0 && inset < 0.5);
-    } else if (ordinary(node)) {
+    } else if (batchableParagraph(node)) {
       let cost = wordNodeCost(node);
       for (let i = progress.cursor + 1; i < progress.nodes.length && batch.length < 8; i++) {
         const next = progress.nodes[i]!;
-        if (!ordinary(next) || cost + wordNodeCost(next) > 200) break;
+        if (!batchableParagraph(next) || cost + wordNodeCost(next) > 200) break;
         batch.push(next); cost += wordNodeCost(next);
       }
     }
@@ -455,7 +466,7 @@ export class OffscreenMeasurePool {
           const fit = tableRows.filter(r => r.getBoundingClientRect().bottom <= unprojectedOrigin.top + area + 0.1).length;
           if (fit > 0 && fit < rowEnd - progress.row) { progress.rowBatchLimit = fit; return undefined; }
           if (!fit && (tableRows[0]?.getBoundingClientRect().height ?? area + 1) <= area) {
-            progress.advance = (basePage + 1) * pitch - progress.initialInset; progress.rowBatchLimit = 12; return undefined;
+            progress.advance = (basePage + 1) * pitch - progress.initialInset; progress.rowBatchLimit = MAX_TABLE_UNIT_ROWS; return undefined;
           }
         }
         pages = dom.notes.measure(pages);
@@ -501,7 +512,12 @@ export class OffscreenMeasurePool {
         const proof = captureWordTocLabels(flow, id);
         if (proof) this.tocLabels.set(id, { chunkId: job.id, proof }); else this.tocLabels.delete(id);
       }
-      progress.advance += Math.max(0, consumed); progress.rowBatchLimit = 12;
+      if (rows) {
+        const measuredRows = [...flow.querySelectorAll<HTMLTableRowElement>("tr")].filter(row => viewNodeRole(row) !== "remove");
+        const height = measuredRows.reduce((sum, row) => sum + row.getBoundingClientRect().height, 0);
+        if (height > 0 && measuredRows.length) progress.rowHeightPx = height / measuredRows.length;
+      }
+      progress.advance += Math.max(0, consumed); progress.rowBatchLimit = MAX_TABLE_UNIT_ROWS;
       if (rows && rowEnd < rows) progress.row = rowEnd;
       else { progress.cursor += batch.length; progress.row = 0; progress.advances.set(progress.cursor, progress.advance); }
       this.reuseSuffix(progress);

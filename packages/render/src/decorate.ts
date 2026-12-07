@@ -1,0 +1,135 @@
+import type { DeepReadonly, WordMetadata } from "@doffi/core";
+import { composeWordAutoLineSpacing } from "./word-line-spacing.js";
+import { markViewNode } from "./view-nodes.js";
+
+export function decorate(
+  document: Document,
+  word: DeepReadonly<WordMetadata> | undefined,
+  scope: ParentNode = document,
+): void {
+  if (!word) return;
+  for (const object of scope.querySelectorAll<HTMLElement>("[data-word-native-object]")) {
+    object.contentEditable = "false";
+    object.setAttribute("aria-label", object.title || "保留的原生内容");
+  }
+  const byId = new Map(
+    [...scope.querySelectorAll<HTMLElement>("[data-node-id]")].map((node) => [
+      node.dataset.nodeId!,
+      node,
+    ]),
+  );
+  if ((scope as Node).nodeType === 1) {
+    const root = scope as HTMLElement;
+    if (root.dataset.nodeId) byId.set(root.dataset.nodeId, root);
+  }
+  const view = document.defaultView!;
+  // Phase 1: read computed styles across cells, runs, and paragraphs before writing styles.
+  const cellDirections: { cell: HTMLElement; direction: string }[] = [];
+  for (const cell of scope.querySelectorAll<HTMLElement>("td,th")) {
+    const direction =
+      cell.dataset.wordTextDirection ||
+      view.getComputedStyle(cell).getPropertyValue("--word-cell-text-direction").trim();
+    if (direction && direction !== "lrTb") cellDirections.push({ cell, direction });
+  }
+  const kerningWrites: { run: HTMLElement; kerning: "normal" | "none" }[] = [];
+  for (const run of scope.querySelectorAll<HTMLElement>("[data-word-run]")) {
+    const computed = view.getComputedStyle(run);
+    const threshold = parseFloat(computed.getPropertyValue("--word-kerning-threshold"));
+    if (Number.isFinite(threshold))
+      kerningWrites.push({
+        run,
+        kerning: (parseFloat(computed.fontSize) * 72) / 96 >= threshold ? "normal" : "none",
+      });
+  }
+  const lineHeightWrites: { node: HTMLElement; lineHeight: string }[] = [];
+  const paragraphWrites: {
+    paragraph: HTMLElement;
+    distributed: boolean;
+    hyphens: "auto" | "manual";
+  }[] = [];
+  for (const paragraph of scope.querySelectorAll<HTMLElement>("p,h1,h2,h3,h4,h5,h6")) {
+    const computed = view.getComputedStyle(paragraph);
+    if (computed.getPropertyValue("--word-line-rule").trim() === "atLeast") {
+      const minimum = parseFloat(computed.lineHeight) || 0;
+      const paraSize = parseFloat(computed.fontSize) * 1.2;
+      if (paraSize > minimum) lineHeightWrites.push({ node: paragraph, lineHeight: paraSize + "px" });
+      for (const run of paragraph.querySelectorAll<HTMLElement>("span,strong,em")) {
+        const size = parseFloat(view.getComputedStyle(run).fontSize) * 1.2;
+        if (size > minimum) lineHeightWrites.push({ node: run, lineHeight: size + "px" });
+      }
+    }
+    paragraphWrites.push({
+      paragraph,
+      distributed: computed.getPropertyValue("--word-distributed").trim() === "1",
+      hyphens:
+        computed.getPropertyValue("--word-suppress-auto-hyphens").trim() === "1"
+          ? "manual"
+          : word.automaticHyphenation
+            ? "auto"
+            : "manual",
+    });
+  }
+  // Phase 2: apply batched style mutations.
+  for (const { cell, direction } of cellDirections) {
+    cell.style.writingMode = "vertical-rl";
+    if (direction === "btLr") cell.style.transform = "rotate(180deg)";
+  }
+  for (const { run, kerning } of kerningWrites) run.style.fontKerning = kerning;
+  for (const { node, lineHeight } of lineHeightWrites) node.style.lineHeight = lineHeight;
+  for (const { paragraph, distributed, hyphens } of paragraphWrites) {
+    if (distributed) {
+      paragraph.style.textAlignLast = "justify";
+      paragraph.style.textJustify = "inter-character";
+    }
+    paragraph.style.hyphens = hyphens;
+  }
+  composeWordAutoLineSpacing(document, scope);
+  for (const table of word.tables) {
+    const element = byId.get(table.nodeId);
+    if (!element) continue;
+    const columns = markViewNode(document.createElement("colgroup"));
+    for (const width of table.grid) {
+      const column = document.createElement("col");
+      column.style.width = width + "pt";
+      columns.append(column);
+    }
+    element.prepend(columns);
+  }
+  for (const section of scope.querySelectorAll<HTMLElement>('[data-office-story="main"] > section'))
+    section.classList.add("sdk-section");
+  for (const story of word.stories) {
+    const root = byId.get(story.rootNodeId);
+    if (!root) continue;
+    if (story.kind !== "main") {
+      const heading = markViewNode(document.createElement("h2"));
+      heading.className = "sdk-story-label";
+      heading.textContent =
+        story.kind === "header"
+          ? "页眉"
+          : story.kind === "footer"
+            ? "页脚"
+            : story.kind === "footnote"
+              ? "脚注"
+              : story.kind === "endnote"
+                ? "尾注"
+                : story.kind === "textBox"
+                  ? "对象文字"
+                  : "批注";
+      root.before(heading);
+      root.classList.add("sdk-auxiliary");
+    }
+  }
+  const fieldsByNodeId = new Map(word.fields.map((item) => [item.nodeId, item]));
+  for (const field of word.fields) {
+    for (const nested of field.instructionFields ?? []) {
+      const definition = fieldsByNodeId.get(nested.fieldNodeId);
+      for (const id of definition?.resultNodeIds ?? []) {
+        const node = byId.get(id);
+        if (node) {
+          node.hidden = true;
+          node.style.display = "none";
+        }
+      }
+    }
+  }
+}

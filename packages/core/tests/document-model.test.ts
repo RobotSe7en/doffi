@@ -1,19 +1,14 @@
-import { openContentFixture as openDocument } from "../../../tests/content-fixture.js";
-import { readFileSync } from "node:fs";
+import { openContent as openDocument } from "./read-only-fixtures.js";
 import { execFileSync } from "node:child_process";
-import { join } from "node:path";
 import { describe, expect, expectTypeOf, test } from "vitest";
 import { createAssetDescriptor, DEFAULT_DOCUMENT_READ_LIMITS, DocumentError, parseContract } from "@doffi/core";
 import type { DocumentErrorCode, ContentDocumentModel as DocumentModel, DocumentPackage, DocumentReadLimits } from "@doffi/core";
-import { annotations, manifest, metadata, repository } from "./fixtures.js";
+import { annotations, manifest, metadata, repository, readOnlyFiles } from "./read-only-fixtures.js";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
-function files(): Map<string, Uint8Array> {
-  return new Map(["manifest.json", "content.html", "styles.css", "metadata.json", "annotations.json"].map(
-    (path) => [path, new Uint8Array(readFileSync(join(repository, "examples/report", path)))],
-  ));
-}
+const files = () => readOnlyFiles();
+
 function json(input: Map<string, Uint8Array>, path: string, value: unknown): void {
   input.set(path, encoder.encode(JSON.stringify(value)));
 }
@@ -226,7 +221,7 @@ describe("HTML model and resource references", () => {
       + '中e\u0301😀<strong data-node-id="s">粗体</strong><br><img data-node-id="i" src="assets/%E5%9B%BE%20%E7%89%87.png" width="1" height="2" alt="图"></p>'
       + '<ol data-node-id="list" start="3" reversed><li data-node-id="li" value="4">列表</li></ol>'
       + '<table data-node-id="t"><tr data-node-id="tr"><td data-node-id="td" colspan="2" rowspan="2">单元格</td></tr></table>');
-    const image = new Uint8Array(readFileSync(join(repository, "examples/fidelity/assets/sample.png")));
+    const image = readOnlyFiles("fidelity").get("assets/sample.png")!;
     json(input, "manifest.json", { ...manifest, assets: [createAssetDescriptor("assets/图 片.png", "image/png", image)] });
     input.set("assets/图 片.png", image);
     const document = openDocument(input);
@@ -372,10 +367,8 @@ describe("bounded document input", () => {
     ["styles.css", "'p{color:red}'.repeat(200_000)", "ResourceLimitExceeded"],
   ])("rejects oversized structure in %s within a 128 MiB heap", (path, source, code) => {
     const output = execFileSync(process.execPath, ["--max-old-space-size=128", "--input-type=module", "-e", `
-      import { readFileSync } from "node:fs";
-      import { DocumentError, openDocument } from "./packages/core/dist/index.js";
-      const files = new Map(["manifest.json", "content.html", "styles.css", "metadata.json", "annotations.json"]
-        .map(path => [path, readFileSync("examples/report/" + path)]));
+            import { DocumentError, openDocument } from "./packages/core/dist/index.js";
+      const files = new Map(${JSON.stringify([...files()].map(([path, bytes]) => [path, Buffer.from(bytes).toString("base64")]))}.map(([path, value]) => [path, new Uint8Array(Buffer.from(value, "base64"))]));
       files.set(${JSON.stringify(path)}, new TextEncoder().encode(${source}));
       try { openDocument(files); throw new Error("Expected a bounded failure."); }
       catch (error) {

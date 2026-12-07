@@ -18,6 +18,8 @@ export interface FugueCheckpointRun {
 export interface FugueCheckpoint { readonly runs: readonly FugueCheckpointRun[]; readonly restoredDeletions: readonly ItemId[]; readonly restoredRanges?: readonly { readonly deletion: ItemId; readonly spans: readonly ItemSpan[] }[] }
 interface Located { run: Run; offset: number }
 const emptyChildren: Run[] = [];
+const ORDER_BLOCK_SIZE = 32;
+function visibleWeight(run: Run | undefined): number { return run && !run.deletions.size ? run.length : 0; }
 function endId(run: Run): ItemId { return { actor: run.start.actor, seq: run.start.seq + run.length - 1 }; }
 function invalid(message: string): never { throw new DocumentError("InvalidOperation", message); }
 function unionSpans(input: readonly ItemSpan[]): ItemSpan[] {
@@ -49,8 +51,9 @@ export class FugueText {
   private visibleLength = 0;
   private changed = 0;
   private cachedOrder: Run[] | undefined;
-  private prefixOffsets: Int32Array | Float64Array = new Int32Array(0);
-  private prefixDirty = 0;
+  private blockWeights: number[] = [];
+  private blockOffsets: number[] = [];
+  private offsetsDirty = true;
   private identityAliases: readonly { readonly source: ItemId; readonly target: ItemId; readonly length: number }[] = [];
 
   get length(): number { return this.visibleLength; }
@@ -59,6 +62,7 @@ export class FugueText {
   get pendingCount(): number { return this.pending.size; }
   setIdentityAliases(aliases: readonly { readonly source: ItemId; readonly target: ItemId; readonly length: number }[]): void { this.identityAliases = aliases; this.changed++; }
   private resolveIdentity(id: ItemId): ItemId {
+    if (!this.identityAliases.length) return id;
     for (let pass = 0; pass <= this.identityAliases.length; pass++) {
       const alias = this.identityAliases.find(item => item.source.actor === id.actor && id.seq >= item.source.seq && id.seq < item.source.seq + item.length);
       if (!alias) return id;
@@ -79,7 +83,7 @@ export class FugueText {
     let runs = this.actors.get(run.start.actor); if (!runs) { runs = []; this.actors.set(run.start.actor, runs); }
     let lo = 0, hi = runs.length;
     while (lo < hi) { const mid = lo + (hi - lo >> 1); if (runs[mid]!.start.seq < run.start.seq) lo = mid + 1; else hi = mid; }
-    runs.splice(lo, 0, run);
+    if (lo === runs.length) runs.push(run); else runs.splice(lo, 0, run);
   }
   private split(run: Run, at: number): Run {
     if (at === 0) return run;
@@ -90,7 +94,9 @@ export class FugueText {
       left: [], right: run.right, deletions: new Map(run.deletions), compacted: run.compacted,
     };
     for (const child of suffix.right) child.parent = suffix;
-    run.text = run.text.slice(0, at); run.length = at; run.right = [suffix]; this.register(suffix); this.spliceOrder(run.orderIndex + 1, 0, suffix); this.prefixDirty = Math.min(this.prefixDirty, run.orderIndex);
+    run.text = run.text.slice(0, at); run.length = at; run.right = [suffix];
+    this.adjustWeight(run, run.deletions.size ? 0 : -suffix.length);
+    this.register(suffix); this.spliceOrder(run.orderIndex + 1, 0, suffix);
     return suffix;
   }
   private tail(id: ItemId): Run {
@@ -112,33 +118,63 @@ export class FugueText {
       stack.push(run); own.push(true);
       for (let i = run.left.length - 1; i >= 0; i--) { stack.push(run.left[i]!); own.push(false); }
     }
-    for (let i = 0; i < result.length; i++) result[i]!.orderIndex = i;
-    this.prefixDirty = 0; this.cachedOrder = result; return result;
-  }
-  private order(): Run[] {
-    const order = this.physicalOrder();
-    if (this.prefixOffsets.length < order.length + 1 || this.visibleLength > 0x7fffffff && this.prefixOffsets instanceof Int32Array) {
-      const Offsets = this.visibleLength > 0x7fffffff || this.prefixOffsets instanceof Float64Array ? Float64Array : Int32Array;
-      const grown = new Offsets(Math.max(order.length + 1, this.prefixOffsets.length * 2, 32)); grown.set(this.prefixOffsets); this.prefixOffsets = grown;
+    this.blockWeights = [];
+    for (let i = 0; i < result.length; i++) {
+      const run = result[i]!; run.orderIndex = i;
+      const block = Math.floor(i / ORDER_BLOCK_SIZE);
+      this.blockWeights[block] = (this.blockWeights[block] ?? 0) + (run.deletions.size ? 0 : run.length);
     }
-    for (let i = this.prefixDirty; i < order.length; i++) { const run = order[i]!; this.prefixOffsets[i + 1] = this.prefixOffsets[i]! + (run.deletions.size ? 0 : run.length); }
-    this.prefixDirty = order.length; return order;
+    this.offsetsDirty = true; this.cachedOrder = result; return result;
+  }
+  private order(): Run[] { return this.physicalOrder(); }
+  /** Edits change one run and at most one boundary run per following block.
+   * Keep cumulative work proportional to blocks rather than all following runs. */
+  private adjustWeight(run: Run, delta: number): void {
+    if (!this.cachedOrder || !delta) return;
+    this.blockWeights[Math.floor(run.orderIndex / ORDER_BLOCK_SIZE)]! += delta; this.offsetsDirty = true;
+  }
+  private offsets(): readonly number[] {
+    if (this.offsetsDirty) {
+      this.blockOffsets.length = this.blockWeights.length + 1; this.blockOffsets[0] = 0;
+      for (let block = 0; block < this.blockWeights.length; block++) this.blockOffsets[block + 1] = this.blockOffsets[block]! + this.blockWeights[block]!;
+      this.offsetsDirty = false;
+    }
+    return this.blockOffsets;
+  }
+  private prefixAt(index: number): number {
+    const order = this.order(), block = Math.floor(index / ORDER_BLOCK_SIZE); let offset = this.offsets()[block]!;
+    for (let at = block * ORDER_BLOCK_SIZE; at < index; at++) { const run = order[at]!; if (!run.deletions.size) offset += run.length; }
+    return offset;
   }
   private spliceOrder(index: number, remove: number, insert?: Run): void {
-    if (!this.cachedOrder) return;
-    if (insert) this.cachedOrder.splice(index, remove, insert); else this.cachedOrder.splice(index, remove);
-    for (let i = index; i < this.cachedOrder.length; i++) this.cachedOrder[i]!.orderIndex = i;
-    this.prefixDirty = Math.min(this.prefixDirty, Math.max(0, index - 1));
+    const order = this.cachedOrder; if (!order) return;
+    const firstBlock = Math.floor(index / ORDER_BLOCK_SIZE), count = Math.ceil((order.length + (insert ? 1 : -remove)) / ORDER_BLOCK_SIZE), limit = Math.max(count, this.blockWeights.length);
+    let previous = visibleWeight(insert ?? order[index]);
+    const edge = insert ? 1 : 0, direction = insert ? 1 : -1;
+    for (let block = firstBlock; block < limit; block++) {
+      const boundary = visibleWeight(order[(block + 1) * ORDER_BLOCK_SIZE - edge]);
+      this.blockWeights[block] = (this.blockWeights[block] ?? 0) + (previous - boundary) * direction;
+      previous = boundary;
+    }
+    this.blockWeights.length = count; this.offsetsDirty = true;
+    if (insert) order.splice(index, remove, insert); else order.splice(index, remove);
+    for (let i = index; i < order.length; i++) order[i]!.orderIndex = i;
   }
   private subtreeEdge(run: Run, end: boolean): number {
     if (end) { while (run.right.length) run = run.right[run.right.length - 1]!; return run.orderIndex + 1; }
     while (run.left.length) run = run.left[0]!; return run.orderIndex;
   }
   private visibleAt(index: number): { run: Run; offset: number } {
-    const order = this.order(); let lo = 0, hi = order.length;
-    while (lo < hi) { const mid = lo + (hi - lo >> 1); if (this.prefixOffsets[mid + 1]! <= index) lo = mid + 1; else hi = mid; }
-    return { run: order[lo]!, offset: index - this.prefixOffsets[lo]! };
+    const order = this.order(), offsets = this.offsets(); let lo = 0, hi = this.blockWeights.length;
+    while (lo < hi) { const mid = lo + (hi - lo >> 1); if (offsets[mid + 1]! <= index) lo = mid + 1; else hi = mid; }
+    let offset = index - offsets[lo]!;
+    for (let at = lo * ORDER_BLOCK_SIZE; at < order.length; at++) {
+      const run = order[at]!; if (run.deletions.size) continue;
+      if (offset < run.length) return { run, offset }; offset -= run.length;
+    }
+    return invalid("UTF-16 item index is outside the text.");
   }
+
   /** Walk adjacent visible runs once; Peritext boundary expansion never restarts a lookup. */
   *itemsFrom(index: number, direction: 1 | -1): IterableIterator<{ id: ItemId; left: ItemId | null; right: ItemId | null }> {
     if (index < 0 || index >= this.visibleLength) return;
@@ -268,7 +304,7 @@ export class FugueText {
           if (present) run.deletions.set(key, deletion); else if (run.text.length === run.length) run.deletions.delete(key);
           run.compacted = run.text.length !== run.length;
         }
-        if (wasDeleted !== (run.deletions.size > 0)) { this.visibleLength += wasDeleted ? take : -take; this.prefixDirty = Math.min(this.prefixDirty, run.orderIndex); }
+        if (wasDeleted !== (run.deletions.size > 0)) { const delta = wasDeleted ? take : -take; this.visibleLength += delta; this.adjustWeight(run, delta); }
         seq += take; remaining -= take;
         this.mergeAround(run);
       }
@@ -279,8 +315,9 @@ export class FugueText {
     const parent = run.parent;
     if (parent && parent !== this.root && run.side === "right" && parent.right.length === 1 && run.left.length === 0 && parent.deletions.size === run.deletions.size && [...parent.deletions.keys()].every(key => run.deletions.has(key)) && parent.start.actor === run.start.actor && parent.start.seq + parent.length === run.start.seq && sameItem(parent.rightOrigin, run.rightOrigin) && (parent.text.length === 0) === (run.text.length === 0) && parent.compacted === run.compacted) {
       parent.text += run.text; parent.length += run.length; parent.right = run.right;
+      this.adjustWeight(parent, run.deletions.size ? 0 : run.length);
       for (const child of parent.right) child.parent = parent;
-      const runs = this.actors.get(run.start.actor)!; runs.splice(runs.indexOf(run), 1); this.spliceOrder(run.orderIndex, 1); this.prefixDirty = Math.min(this.prefixDirty, parent.orderIndex); return this.mergeAround(parent);
+      const runs = this.actors.get(run.start.actor)!; runs.splice(runs.indexOf(run), 1); this.spliceOrder(run.orderIndex, 1); return this.mergeAround(parent);
     }
     if (run.right.length === 1) {
       const child = run.right[0]!;
@@ -296,13 +333,13 @@ export class FugueText {
   }
   insertPayload(index: number, text: string): Extract<KernelOpPayload, { kind: "text-insert" }> {
     if (!Number.isSafeInteger(index) || index < 0 || index > this.visibleLength || !text.length) invalid("Insertion requires a nonempty string and a valid UTF-16 index.");
-    const left = index ? this.itemAt(index - 1) : null;
+    const predecessor = index ? this.visibleAt(index - 1) : undefined, left = predecessor ? { actor: predecessor.run.start.actor, seq: predecessor.run.start.seq + predecessor.offset } : null;
     // The immediate physical successor includes tombstones, as specified by Fugue.
     let right: ItemId | null = null;
     const order = this.order();
     if (left === null) right = order[0]?.start ?? null;
     else {
-      const located = this.find(left)!;
+      const located = predecessor!;
       if (located.offset + 1 < located.run.length) right = { actor: left.actor, seq: left.seq + 1 };
       else right = order[located.run.orderIndex + 1]?.start ?? null;
     }
@@ -311,9 +348,10 @@ export class FugueText {
   deletePayload(from: number, to: number): Extract<KernelOpPayload, { kind: "text-delete" }> {
     if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 0 || to <= from || to > this.visibleLength) invalid("Deletion requires a nonempty UTF-16 range.");
     const spans: ItemSpan[] = [], found = this.visibleAt(from), order = this.order();
+    let nextOffset = this.prefixAt(found.run.orderIndex);
     for (let at = found.run.orderIndex; at < order.length; at++) {
-      const run = order[at]!, offset = this.prefixOffsets[at]!;
-      if (offset >= to) break; if (run.deletions.size) continue;
+      const run = order[at]!, offset = nextOffset;
+      if (offset >= to) break; if (run.deletions.size) continue; nextOffset += run.length;
       const start = Math.max(0, from - offset), end = Math.min(run.length, to - offset);
       if (start < end) spans.push({ start: { actor: run.start.actor, seq: run.start.seq + start }, length: end - start });
     }
@@ -321,10 +359,9 @@ export class FugueText {
   }
   /** Full order positions retain deleted identities, so partial deletion never guesses a new quote. */
   positions(start: ItemId, end: ItemId): { from: number; to: number; live: number } | undefined {
-    start = this.resolveIdentity(start); end = this.resolveIdentity(end);
     const one = this.find(start), two = this.find(end); if (!one || !two) return undefined;
     this.order(); if (one.run.orderIndex > two.run.orderIndex || one.run === two.run && one.offset > two.offset) return undefined;
-    const from = this.prefixOffsets[one.run.orderIndex]! + (one.run.deletions.size ? 0 : one.offset), to = this.prefixOffsets[two.run.orderIndex]! + (two.run.deletions.size ? 0 : two.offset + 1);
+    const from = this.prefixAt(one.run.orderIndex) + (one.run.deletions.size ? 0 : one.offset), to = this.prefixAt(two.run.orderIndex) + (two.run.deletions.size ? 0 : two.offset + 1);
     return { from, to, live: to - from };
   }
   originOf(id: ItemId): { left: ItemId | null; right: ItemId | null } | undefined {
@@ -364,7 +401,7 @@ export class FugueText {
         const run = this.split(found.run, found.offset), take = Math.min(remaining, run.length); if (take < run.length) this.split(run, take);
         const wasDeleted = run.deletions.size > 0; if (run.compacted) { run.deletions = new Map(run.deletions); run.compacted = run.text.length !== run.length; }
         if (present) run.deletions.set(key, deletion); else if (run.text.length === run.length) run.deletions.delete(key);
-        if (wasDeleted !== (run.deletions.size > 0)) { this.visibleLength += wasDeleted ? take : -take; this.prefixDirty = Math.min(this.prefixDirty, run.orderIndex); }
+        if (wasDeleted !== (run.deletions.size > 0)) { const delta = wasDeleted ? take : -take; this.visibleLength += delta; this.adjustWeight(run, delta); }
         seq += take; remaining -= take;
       }
     }

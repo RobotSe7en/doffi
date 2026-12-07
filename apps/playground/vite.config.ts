@@ -1,3 +1,5 @@
+import { resolveLocalBrowserOptions } from "../../scripts/playwright.mjs";
+export { resolveLocalBrowserOptions } from "../../scripts/playwright.mjs";
 import { fileURLToPath } from "node:url";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import react from "@vitejs/plugin-react";
@@ -5,7 +7,6 @@ import { defineConfig } from "vite";
 import type { Plugin } from "vite";
 import type { NodeWebFont } from "@doffi/node";
 import { createDevelopmentConversionMiddleware } from "@doffi/node/dev";
-import { docxDiagnostics } from "./docx-diagnostics.js";
 
 function playgroundNodeWebFonts(): readonly NodeWebFont[] {
   const asset = (relative: string): string => fileURLToPath(new URL("./src/assets/word-fonts/" + relative, import.meta.url));
@@ -37,24 +38,6 @@ function playgroundNodeWebFonts(): readonly NodeWebFont[] {
   return fonts;
 }
 
-export function resolveLocalBrowserOptions(): { browserExecutable: string } | { browserCacheDirectory: string } {
-  if (process.env.DOFFI_CHROMIUM_EXECUTABLE)
-    return { browserExecutable: process.env.DOFFI_CHROMIUM_EXECUTABLE };
-  const playwrightDir = fileURLToPath(new URL("../../.playwright/", import.meta.url));
-  if (existsSync(playwrightDir) && readdirSync(playwrightDir, { withFileTypes: true })
-    .some((entry) => entry.name !== ".links" && entry.isDirectory()))
-    return { browserCacheDirectory: playwrightDir };
-  const browserExecutable = [
-    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-    "/Applications/Chromium.app/Contents/MacOS/Chromium",
-    "/usr/bin/google-chrome",
-    "/usr/bin/chromium",
-    "/usr/bin/chromium-browser",
-  ].find((path) => existsSync(path));
-  return browserExecutable ? { browserExecutable } : { browserCacheDirectory: playwrightDir };
-}
-
 function localConversion(): Plugin {
   const middleware = createDevelopmentConversionMiddleware({
     ...resolveLocalBrowserOptions(),
@@ -70,13 +53,8 @@ function localConversion(): Plugin {
 
 /** Public synthetic inputs belong to this development host, never to SDK runtime I/O. */
 function collaborationExamples(): Plugin {
-  const files = ["manifest.json", "content.html", "styles.css", "metadata.json", "annotations.json"];
   const assets: Record<string, string | Uint8Array> = {
     "brand/doffi-logo-color.svg": readFileSync(new URL("../../docs/assets/doffi-logo-color.svg", import.meta.url)),
-    "report-demo.json": JSON.stringify(files.map((path) => [path, readFileSync(new URL("../../examples/report/" + path, import.meta.url), "utf8")])),
-    "presentation-demo.json": JSON.stringify([...files,"assets/sample.png"].map(path => [path,readFileSync(new URL("../../examples/presentation/"+path,import.meta.url)).toString("base64")])),
-    "presentation.proposal.json": readFileSync(new URL("../../examples/presentation.proposal.json",import.meta.url),"utf8"),
-    "report.proposal.json": readFileSync(new URL("../../examples/report.proposal.json", import.meta.url), "utf8"),
   };
   for (const name of ["NOTO-LICENSE.txt", "ZHUQUE-OFL.txt", "WENKAI-OFL.txt", "sources.json"])
     assets["word-fonts/" + name] = readFileSync(new URL("./src/assets/word-fonts/" + name, import.meta.url), "utf8");
@@ -100,8 +78,7 @@ function collaborationExamples(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), collaborationExamples(), localConversion(),
-    process.env.DOFFI_DEV_DOCX_DIAGNOSTICS === "1" && docxDiagnostics()],
+  plugins: [react(), collaborationExamples(), localConversion()],
   publicDir: fileURLToPath(new URL("../../examples/docx/", import.meta.url)),
-  build: { target: "es2022", rolldownOptions: { output: { banner: "/*! @license\n" + ["../../NOTICE", "../../packages/core/ECMA-376-GEOMETRY-LICENSE.txt"].map(path => readFileSync(new URL(path, import.meta.url), "utf8")).join("\n") + "\n*/", comments: { legal: true } } } },
+  build: { target: "es2019", rolldownOptions: { output: { banner: "/*! @license\n" + ["../../NOTICE", "../../packages/core/ECMA-376-GEOMETRY-LICENSE.txt"].map(path => readFileSync(new URL(path, import.meta.url), "utf8")).join("\n") + "\n*/", comments: { legal: true } } } },
 });

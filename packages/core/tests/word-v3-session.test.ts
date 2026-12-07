@@ -1,3 +1,4 @@
+import { reviewWordTableStructures } from "../src/word-v3/table-review.js";
 import { tinyPng } from "../../../tests/tiny-png.js";
 import { describe, expect, it, vi } from "vitest";
 import { createWordDocument } from "../src/word.js";
@@ -356,4 +357,116 @@ it("bounds the sync resend window while retaining exact out-of-order identity in
   expect(history.missing({ actor: 1200 })).toEqual([]);
   const prefixed = new WordSyncHistory(); prefixed.seed({ "word-import:human": 1200 });
   expect(prefixed.needsStore({}, {})).toBe(true);
+});
+
+async function nativeTableSession(rows: string, grid: number[], revisions: import("../src/contracts/word-revision.js").WordRevision[], continuationFormats: import("../src/contracts/word.js").WordMetadata["tables"][number]["continuationFormats"] = [], extraTables: import("../src/contracts/word.js").WordMetadata["tables"] = [], positions: Readonly<Record<string, string>> = {}) {
+  const files = new Map(createWordDocument({ documentId: "table-review-v3" }));
+  files.set("content.html", encode(decodeText(files.get("content.html")!).replace(/<p data-node-id="paragraph-1"[^>]*><\/p>/, '<table data-node-id="t"><tbody data-node-id="body">' + rows + '</tbody></table>')));
+  const metadata = JSON.parse(decodeText(files.get("metadata.json")!));
+  metadata.word.tables = [{ nodeId: "t", grid, continuationFormats }, ...extraTables]; metadata.word.revisions = revisions;
+  files.set("metadata.json", encode(JSON.stringify(metadata)));
+  const source = createWordChunkPlan(openDocument(files, { kind: "document" })), target = await store({ ...source, snapshots: source.snapshots.map(snapshot => ({ ...snapshot, operations: snapshot.operations.map(op => op.payload.kind === "tree-create" && positions[op.payload.nodeId] ? { ...op, payload: { ...op.payload, position: positions[op.payload.nodeId]! } } : op) })) });
+  const session = createWordKernelSession({ actorId: "review", store: target, clientOptions: { inlineFallback: true } }); await session.open(); return session;
+}
+const tableCell = (id: string, attrs = ""): string => `<td data-node-id="${id}" ${attrs}><p data-node-id="${id}-p">${id}</p></td>`;
+const tableRow = (id: string, cells: string): string => `<tr data-node-id="${id}">${cells}</tr>`;
+const tableRevision = (nodeId: string, kind: "rowDelete" | "cellDelete" | "cellInsert"): import("../src/contracts/word-revision.js").WordRevision => ({ nodeId, kind, sourceId: nodeId + "-source", revisionId: nodeId + "-revision" });
+describe("Word v3 native structural revision review", () => {
+  it("removes a table when every row or every column is deleted and undoes atomically", async () => {
+    for (const kind of ["rowDelete", "cellDelete"] as const) {
+      const session = await nativeTableSession(tableRow("r0", tableCell("a")) + tableRow("r1", tableCell("b")), [100], [tableRevision(kind === "rowDelete" ? "r0" : "a", kind), tableRevision(kind === "rowDelete" ? "r1" : "b", kind)]);
+      try { await session.reviewRevisions("all", "accept"); expect(session.getChunk("s0.c0")!.nodes.has("t")).toBe(false); await session.undo(); expect(session.getChunk("s0.c0")!.nodes.has("t")).toBe(true); await session.redo(); expect(session.getChunk("s0.c0")!.nodes.has("t")).toBe(false); } finally { await session.dispose(); }
+    }
+  });
+  it("moves a vertical merge into the next surviving row and reduces its rowspan", async () => {
+    const session = await nativeTableSession(tableRow("r0", tableCell("a", 'rowspan="2"') + tableCell("b")) + tableRow("r1", tableCell("c")), [50, 50], [tableRevision("r0", "rowDelete")], [{ row: 1, column: 0, cellCssClass: "word-normal" }]);
+    try { await session.reviewRevisions("all", "accept"); const view = session.getChunk("s0.c0")!; expect(view.nodes.has("r0")).toBe(false); expect(view.nodes.get("r1")!.children.map(n => n.nodeId)).toEqual(["a", "c"]); expect(view.nodes.get("a")!.attributes.rowspan).toBeUndefined(); expect(view.nodes.has("a-p")).toBe(true); expect((view.records.find(r => r.field === "tables")!.value as any).continuationFormats).toEqual([{ row: 0, column: 0, cellCssClass: "word-normal" }]); await session.undo(); expect(session.getChunk("s0.c0")!.nodes.get("a")!.attributes.rowspan).toBe("2"); } finally { await session.dispose(); }
+  });
+  it("uses colspan history to recognize full-column deletion through expanded cells", async () => {
+    const session = await nativeTableSession(tableRow("r0", tableCell("a", 'colspan="2"')) + tableRow("r1", tableCell("b") + tableCell("c")), [40, 60], [{ nodeId: "a", kind: "format", property: "cell", sourceId: "a-f", before: { attributes: { colspan: null } } }, tableRevision("c", "cellDelete")]);
+    try { await session.reviewRevisions(["c-revision"], "accept"); const view = session.getChunk("s0.c0")!; expect(view.nodes.get("t")!.properties.grid).toEqual([100]); expect(view.nodes.has("c")).toBe(false); expect(view.nodes.get("a")!.attributes.colspan).toBeUndefined(); } finally { await session.dispose(); }
+  });
+  it("recomputes native gap widths for full-column deletion and expands a trailing single-cell omission", async () => {
+    const rows = tableRow("r0", tableCell("a") + tableCell("b") + tableCell("c")) + tableRow("r1", '<td data-node-id="gap-before" data-word-grid-gap="before" colspan="2" style="width:70pt"></td>' + tableCell("d"));
+    const session = await nativeTableSession(rows, [30, 40, 50], [tableRevision("a", "cellDelete")]);
+    try { await session.reviewRevisions("all", "accept"); const view = session.getChunk("s0.c0")!, gap = view.nodes.get("gap-before")!; expect(gap.attributes.colspan).toBeUndefined(); expect(gap.attributes.style).toContain("width:"); expect(view.nodes.get("r1")!.attributes["data-word-before-width-value"]).toBe(String(Math.round(40 * 120 / 90 * 20))); } finally { await session.dispose(); }
+    const single = await nativeTableSession(tableRow("r0", tableCell("a") + tableCell("b") + '<td data-node-id="tail" data-word-grid-gap="after"></td>') + tableRow("r1", tableCell("d") + tableCell("e") + tableCell("f")), [30, 40, 50], [tableRevision("b", "cellDelete")]);
+    try { await single.reviewRevisions("all", "accept"); const view = single.getChunk("s0.c0")!; expect(view.nodes.get("tail")!.attributes.colspan).toBe("2"); expect(view.nodes.get("tail")!.attributes.style).toContain("90pt"); expect(view.nodes.get("r0")!.attributes["data-word-after-width-value"]).toBe("1800"); } finally { await single.dispose(); }
+  });
+  it("rejects single-cell deletion intersecting a vertical merge without changing source", async () => {
+    const session = await nativeTableSession(tableRow("r0", tableCell("a", 'rowspan="2"') + tableCell("b")) + tableRow("r1", tableCell("c")), [50, 50], [tableRevision("b", "cellDelete")]);
+    try { await expect(session.reviewRevisions("all", "accept")).rejects.toMatchObject({ code: "UnsupportedFeature" }); expect(session.getChunk("s0.c0")!.nodes.has("b")).toBe(true); } finally { await session.dispose(); }
+  });
+  it("rejects grid insertion using native cell/gap history and migrates continuation formats", async () => {
+    const session = await nativeTableSession(tableRow("r0", tableCell("a", 'colspan="2"') + tableCell("b")) + tableRow("r1", tableCell("c") + tableCell("inserted") + tableCell("d")), [30, 40, 50], [
+      { nodeId: "t", kind: "format", property: "tableGrid", sourceId: "grid-history", revisionId: "grid-history", before: { grid: [30, 50], inheritNativeProperties: true } },
+      { nodeId: "a", kind: "format", property: "cell", sourceId: "span-history", before: { attributes: { colspan: null } } }, tableRevision("inserted", "cellInsert"),
+    ], [{ row: 1, column: 2, cellCssClass: "word-normal" }]);
+    try { await session.reviewRevisions(["grid-history"], "reject"); const view = session.getChunk("s0.c0")!; expect(view.nodes.get("t")!.properties.grid).toEqual([30, 50]); expect(view.nodes.has("inserted")).toBe(false); expect(view.nodes.get("a")!.attributes.colspan).toBeUndefined(); const info = view.records.find(r => r.field === "tables")!.value as unknown as import("../src/contracts/word.js").WordMetadata["tables"][number]; expect(info.continuationFormats?.[0]).toMatchObject({ row: 1, column: 1 }); } finally { await session.dispose(); }
+  });
+});
+it("reviews nested table revisions only in their owning table", async () => {
+  const inner = '<table data-node-id="inner"><tbody data-node-id="inner-body">' + tableRow("inner-row", tableCell("inner-cell")) + '</tbody></table>';
+  const session = await nativeTableSession(tableRow("r0", tableCell("outer-cell").replace('</td>', inner + '</td>')), [100], [tableRevision("inner-row", "rowDelete")], [], [{ nodeId: "inner", grid: [50] }]);
+  try { await session.reviewRevisions("all", "accept"); const view = session.getChunk("s0.c0")!; expect(view.nodes.has("t")).toBe(true); expect(view.nodes.get("t")!.properties.grid).toEqual([100]); expect(view.nodes.has("outer-cell")).toBe(true); expect(view.nodes.has("inner")).toBe(false); await session.undo(); expect(session.getChunk("s0.c0")!.nodes.has("inner")).toBe(true); } finally { await session.dispose(); }
+});
+
+it("normalizes cell width styles and keeps zero-width grids finite during column review", async () => {
+  for (const grid of [[0, 0], [10, 0], [40, 60]]) {
+    const revisions = [tableRevision("a", "cellDelete")];
+    const session = await nativeTableSession(tableRow("r0", tableCell("a") + tableCell("b")) + tableRow("r1", tableCell("c", 'style="padding:1pt;"') + tableCell("d", 'style="padding:1pt;"')), [40, 60], [...revisions, tableRevision("c", "cellDelete")]);
+    try {
+      const all = [...revisions, tableRevision("c", "cellDelete")];
+      const view = session.getChunk("s0.c0")!;
+      // Degenerate kernel geometry is exercised below the native metadata
+      // boundary, whose strict schema correctly requires positive widths.
+      const nodes = new Map(view.nodes);
+      nodes.set("t", { ...nodes.get("t")!, properties: { ...nodes.get("t")!.properties, grid } });
+      const result = reviewWordTableStructures({ ...view, nodes }, all, all, "accept", () => "gap")[0]!;
+      expect(result.nodes.find(node => node.nodeId === "b")!.attributes.style).toBe(`width:${grid[1] === 0 ? 0 : 100}pt`);
+      expect(result.nodes.find(node => node.nodeId === "d")!.attributes.style).toMatch(/^padding:1pt;width:/);
+      expect(result.nodes.map(node => node.attributes.style ?? "").join(" ")).not.toMatch(/NaN|Infinity|;;/);
+      await session.reviewRevisions("all", "accept");
+      expect(result.table.grid).toEqual([grid[1] === 0 ? 0 : 100]);
+      expect(session.getChunk("s0.c0")!.nodes.get("t")!.properties.grid).toEqual([100]);
+      await session.undo(); expect(session.getChunk("s0.c0")!.nodes.has("a")).toBe(true);
+    } finally { await session.dispose(); }
+  }
+});
+
+it("preserves custom positions and all descendants inside surviving cells during outer review", async () => {
+  const inner = '<table data-node-id="inner"><tbody data-node-id="inner-body">' + tableRow("inner-row", tableCell("inner-cell")) + '</tbody></table>';
+  const positions = { inner: "custom-table", "inner-body": "custom-body", "inner-row": "custom-row", "inner-cell": "custom-cell", "inner-cell-p": "custom-paragraph", "live-p": "custom-live" };
+  const session = await nativeTableSession(tableRow("removed", tableCell("gone")) + tableRow("kept", tableCell("live").replace('</td>', inner + '</td>')), [100], [tableRevision("removed", "rowDelete")], [], [{ nodeId: "inner", grid: [50] }], positions);
+  try {
+    const before = (await session.client.querySemanticSlice({ chunkIds: ["s0.c0"] })).chunks[0]!.nodes.filter(n => n.nodeId in positions);
+    const apply = vi.spyOn(session.client, "applyLocalOps");
+    await session.reviewRevisions("all", "accept");
+    const view = session.getChunk("s0.c0")!;
+    for (const id of Object.keys(positions)) expect(view.nodes.has(id)).toBe(true);
+    const after = (await session.client.querySemanticSlice({ chunkIds: ["s0.c0"] })).chunks[0]!.nodes.filter(n => n.nodeId in positions);
+    expect(after).toEqual(before);
+    expect(apply.mock.calls.flatMap(([ops]) => ops).filter(op => op.payload.kind === "tree-move" && op.payload.nodeId in positions)).toEqual([]);
+    const files = assembleWordPackage("table-review-v3", session.getStyles(), [view], new Map());
+    expect(() => openDocument(files, { kind: "document" })).not.toThrow();
+    await session.undo(); expect(session.getChunk("s0.c0")!.nodes.has("gone-p")).toBe(true);
+  } finally { await session.dispose(); }
+});
+
+it("reviews outer row deletion before inner cell revisions without orphan gaps and undoes the batch atomically", async () => {
+  const inner = '<table data-node-id="inner"><tbody data-node-id="inner-body">' + tableRow("inner-r0", tableCell("inner-a") + tableCell("inner-b")) + tableRow("inner-r1", tableCell("inner-c") + tableCell("inner-d")) + '</tbody></table>';
+  const session = await nativeTableSession(tableRow("removed", tableCell("gone").replace('</td>', inner + '</td>')) + tableRow("kept", tableCell("live")), [100], [tableRevision("removed", "rowDelete"), tableRevision("inner-b", "cellDelete")], [], [{ nodeId: "inner", grid: [25, 25] }]);
+  try {
+    const before = (await session.client.querySemanticSlice({ chunkIds: ["s0.c0"] })).chunks[0]!.nodes;
+    await session.reviewRevisions("all", "accept");
+    const projection = (await session.client.querySemanticSlice({ chunkIds: ["s0.c0"] })).chunks[0]!;
+    for (const node of projection.nodes) if (node.parentId !== null) expect(projection.nodes.some(parent => parent.nodeId === node.parentId)).toBe(true);
+    expect(projection.nodes.filter(node => !before.some(old => old.nodeId === node.nodeId))).toEqual([]);
+    expect(session.getChunk("s0.c0")!.nodes.has("inner")).toBe(false);
+    expect(session.getChunk("s0.c0")!.records.filter(record => record.field === "revisions")).toHaveLength(0);
+    await session.undo();
+    expect((await session.client.querySemanticSlice({ chunkIds: ["s0.c0"] })).chunks[0]!.nodes).toEqual(before);
+    expect(session.getChunk("s0.c0")!.records.filter(record => record.field === "revisions")).toHaveLength(2);
+    await session.redo(); expect(session.getChunk("s0.c0")!.nodes.has("inner")).toBe(false);
+  } finally { await session.dispose(); }
 });

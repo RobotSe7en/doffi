@@ -1,7 +1,7 @@
 # doffi v3 统一演进架构设计：超大规模文档 × 实时人机协作 × 宿主零损伤接入
 
 > [!IMPORTANT]
-> **文档状态：v3 正式目标架构设计与分阶段施工蓝图（经 `/grill-me` 对话敲定全部 10 项架构决策）。Phase 0 的 A0/A3/B1 已实现并修复审查问题；原件首次 A0 完整事务的 350ms 门槛尚未通过，见 [Phase 0 交付与验收](v3-phase0-acceptance.md)。Phase 1 的增量 CRDT、分块包/CAS、Worker 与兼容门禁已实现，见 [Phase 1 验收](v3-phase1-acceptance.md)。Sub-Phase 2.1 的 Word 分块模型、原生 Codec 与 Kernel 会话已实现，见 [2.1 验收](v3-phase2-1-acceptance.md)。Sub-Phase 2.2 已通过专项验收；2026-12-04 主代理＋三个独立worktree完成 Sub-Phase 2.3、3.1、4.1 的本地专项验收，见[三线记录](v3-parallel-acceptance.md)。完整测试保留两项既有失败，未宣称全库全绿。V1运行时保留；2.4、后续Canvas/PPT UI与Phase5全链路验收仍属规划。**
+> **文档状态：v3 目标架构与阶段交付记录。Phase 1、Word/Workbook/Presentation v3 及无状态 Node 主链已实现；Wave C 已完成公共入口切流、V1 公开编辑/协议退役和物理清理，最终性能验收尚未全绿，见 [Wave C 验收](v3-wave-c-acceptance.md)。精确旧浏览器、原生 Office 与 OS IME 的未验证边界继续保留，历史阶段测量不等同于本轮签收。**
 >
 > 前置 600 页 DOCX 基线评估与止血细节（`A0`/`A3`/`B1`）见 [docx-large-document-architecture.md](docx-large-document-architecture.md) 与 [docx-performance-ux-audit.md](docx-performance-ux-audit.md)；当前系统总览见 [architecture.md](architecture.md) 与 [editing-protocol.md](editing-protocol.md)。
 
@@ -22,7 +22,7 @@
 | **D7** | **宿主与 `@doffi/node` 边界** | SDK **绝不内置 Agent 运行时、房间调度或网络网关**（全归外部 Agent Harness 宿主如 `dagent-enterprise`）；`@doffi/core` 与 `@doffi/node` 仅提供**无状态/轻量纯文档库**（`OOXML <-> 分块包` 编解码、大纲/局部块读写与生成 Op、纯函数式 OpLog 合并与快照压缩、PDF/PNG 渲染）。 |
 | **D8** | **蓝绿替换顺序** | **`Phase 0 (A0+A3+B1)` → `Phase 1 (统一底座)` → `Phase 2 (DOCX)` → `Phase 3 (XLSX)` → `Phase 4 (PPTX)` → `Phase 5 (@doffi/node 纯文档库 & 全链路验收)`**。 |
 | **D9** | **兼容与 Worker 交付** | 兼容 **`es2019`**（Win7 Chrome 109 + **Firefox 115.40 ESR** + 局域网非 HTTPS HTTP `isSecureContext === false`）；禁用 `crypto.subtle`（改纯 JS SHA-256）、`SharedArrayBuffer`、`Atomics`、`WebGPU`、`WebCodecs`、`content-visibility: auto`、CSS `:has()`、CSS 嵌套、`Object.groupBy`、`Promise.withResolvers`；导出预构建 classic/IIFE Worker 静态路径（兼容 Vite/Webpack 与 `blob:`/`self`）并开放 `workerUrl`/`createWorker()` 注入及单测 `inline` 模式。 |
-| **D10** | **切净退场铁律** | 逐格式蓝绿切流期间双轨对拍并迁移测试。按 2026-12-04 Wave B 任务单，**本轮全部 V1 冻结路径保持零改动；物理切净统一留到 Wave C**，完成切流与完整迁移验收后退场，绝不将过渡双轨作为长期架构。 |
+| **D10** | **切净退场铁律** | 逐格式蓝绿切流期间双轨对拍并迁移测试。Wave C 已切换公共入口并物理删除退役的 V1 Session、Editor、全 DOM 预览和 CLI 协议；保留 OOXML 编解码与 Workbook 打印仍复用的只读 HTML、公式、样式与几何底座。无旧 API 别名、废弃包装或 URL 双轨开关。 |
 
 ---
 
@@ -36,7 +36,7 @@ flowchart TB
   end
 
   subgraph L5["5. 主线程视图与交互层 (@doffi/render + @doffi/editor)"]
-    R_DOC["DOCX: SharedPreviewHost + 正文内容虚拟化 DOM (<8k 节点) + 高度 B-Tree"]
+    R_DOC["DOCX: VirtualizedWordCanvas + 正文虚拟 DOM (<8k 节点) + Fenwick 高度索引"]
     R_XLS["XLSX: Canvas 2D 网格 + 逻辑虚拟滚轴 + 单浮动 DOM 输入框"]
     R_PPT["PPTX: 单页活跃 Slide 画布 + 虚拟缩略图 Bitmap LRU + 流式音视频"]
     ED_UI["人机协作 UI: Suggestion Overlay 差异/逐块接受 + 呼吸光标 + 永久 ItemID 批注"]
@@ -72,10 +72,10 @@ flowchart TB
 
 严格遵守 [check-boundaries.mjs](../scripts/check-boundaries.mjs) 既定依赖方向与根 `LICENSE` / `NOTICE` / `COMMERCIAL-LICENSE.md` 规范：
 
-- `packages/core`：无框架/无 DOM 依赖；新增 `src/kernel/`（第一方分块 CRDT、Suggestion Overlay、列存 Tile 与 `KernelEngine` 接口）、`src/chunk-package/`（`formatVersion: 2` 分块包校验与编解码）、`src/worker/`（`DOFFI_KERNEL_PROTOCOL` 客户端与 Worker 入口）；逐步在 Phase 2～4 后清空 `src/document/html.ts` 等 V1 单体遗留。
-- `packages/office`：仅依赖 `@doffi/core`；复用现有 [docx-import.ts](../packages/office/src/docx-import.ts)、[docx-export.ts](../packages/office/src/docx-export.ts)、[pptx-import.ts](../packages/office/src/pptx-import.ts)、[pptx-export.ts](../packages/office/src/pptx-export.ts)、[xlsx-import.ts](../packages/office/src/xlsx-import.ts)、[xlsx-export.ts](../packages/office/src/xlsx-export.ts)，逐步将读写目标从 V1 HTML 包切换为 `ChunkedDocumentPackage` 流式产出/消费。
+- `packages/core`：无框架/无 DOM 依赖；新增 `src/kernel/`（第一方分块 CRDT、Suggestion Overlay、列存 Tile 与 `KernelEngine` 接口）、`src/chunk-package/`（`formatVersion: 2` 分块包校验与编解码）、`src/worker/`（`DOFFI_KERNEL_PROTOCOL` 客户端与 Worker 入口）；只读 `src/document/html.ts` 等模块保留在 Office 编解码边界，编辑状态由分块包与 Kernel 拥有。
+- `packages/office`：仅依赖 `@doffi/core`；复用现有 [docx-import.ts](../packages/office/src/docx-import.ts)、[docx-export.ts](../packages/office/src/docx-export.ts)、[pptx-import.ts](../packages/office/src/pptx-import.ts)、[pptx-export.ts](../packages/office/src/pptx-export.ts)、`xlsx-v3/*`，公共读写目标已切换为分块协同包；Word/PPT 的原生 HTML 中间模型只在包内复用。
 - `packages/render`：依赖 `@doffi/core`；按格式分别演进为 `VirtualizedWordCanvas`、`CanvasWorkbookSurface`、`VirtualizedPresentationStage`，兼容 **ES2019 + Firefox 115 ESR + Chrome 109**，严禁 `:has()` / `content-visibility` / `WebGPU` / `WebCodecs`。
-- `packages/editor`：依赖 `@doffi/core` + `@doffi/render`；宿主工作台统一收敛为单 Iframe `SharedPreviewHost`、永久 `ItemID` 批注/选区映射、多 Actor 实时光标（Presence）与分支建议审阅器；`src/workbook/session-transport.ts` 抽象升级为三格式通用的 Worker Session Client。
+- `packages/editor`：依赖 `@doffi/core` + `@doffi/render`；三格式编辑器挂载对应的 v3 虚拟画布，提供永久 `ItemID` 批注/选区映射、多 Actor 光标（Presence）与分支建议审阅器；通过 Kernel Session 与 classic Worker 客户端接入宿主，React 入口仅包装挂载与清理。
 - `packages/node`：依赖 `@doffi/core` + `@doffi/office` + `@doffi/render`；定位明确收口为**纯函数/轻量无状态文档库**，严禁引入任务队列、LLM 调用、WebSocket Server 或权限系统。
 
 ---
@@ -87,15 +87,15 @@ flowchart TB
 在启动 Phase 1 新内核前，先用最短周期合入 3 项完全正交、在 v3 中 100% 复用的止血改动，**立即解决当前 600 页 DOCX 仅剩的 3 个卡死点，并直接跳过原 v2 中的里程碑 C（避免在即将退役的 `parse5` 树上做短命 CoW 重构）**。详细行号与单测指令直接沿用 [docx-large-document-architecture.md](docx-large-document-architecture.md)：
 
 1. **`A0`（Core 批量修订 O(1) 视图 + Render 去重 `reindex`）**：
-   - 在 [edit.ts](../packages/core/src/document/edit.ts#L151-L215) 为 `DocumentEdit` 暴露只读 `peekSource(nodeId)`（走实时维护的 `nodeIndex`），改写 [word-revisions.ts](../packages/core/src/session/word-revisions.ts#L466-L590) 消除 220 条修订触发的 220 次 73k 树重解析（Node `17,312 ms → < 350 ms`）；
-   - 移除 [preview.ts#L1044](../packages/render/src/preview.ts#L1044) 在有 `pagination` 时的冗余全树 `source.reindex()`。
+   - 在 `edit.ts`（历史路径） 为 `DocumentEdit` 暴露只读 `peekSource(nodeId)`（走实时维护的 `nodeIndex`），改写 `word-revisions.ts`（历史路径） 消除 220 条修订触发的 220 次 73k 树重解析（Node `17,312 ms → < 350 ms`）；
+   - 移除 `preview.ts#L1044`（历史路径） 在有 `pagination` 时的冗余全树 `source.reindex()`。
 2. **`A3`（大型 TOC/TOF 行块化单遍分页）**：
-   - 在 [fields.ts](../packages/render/src/fields.ts#L100-L143) 将 `TOA` `.sdk-toa-entry` 扁平双栏结构推广至 `TOC`/`TOF`/`BIBLIOGRAPHY`，生成 `<div class="sdk-field-line">`（并在第 2 轮仅局部 patch 页码文本）；
+   - 在 `fields.ts`（历史路径） 将 `TOA` `.sdk-toa-entry` 扁平双栏结构推广至 `TOC`/`TOF`/`BIBLIOGRAPHY`，生成 `<div class="sdk-field-line">`（并在第 2 轮仅局部 patch 页码文本）；
    - 在 [flow.ts](../packages/render/src/flow.ts#L468-L658) 增加仅含 `.sdk-field-line` 的单遍前向 `O(L)` 分页快路径（消除内联 `<span>` 内插 `.sdk-page-gap` 与 `visualLines` 二分爆炸）；
-   - 在 [word-parity-controls.ts](../packages/editor/src/word-parity-controls.ts#L351-L367) 合并插入目录后的双微任务刷新（662 标题 TOC `>120s → < 1.5s`）。
+   - 在 `word-parity-controls.ts`（历史路径） 合并插入目录后的双微任务刷新（662 标题 TOC `>120s → < 1.5s`）。
 3. **`B1`（`SharedPreviewHost` 单画布共享，直接沿用至 Phase 2）**：
-   - 在 [workbench.ts](../packages/editor/src/workbench.ts#L160-L360) 创建唯一 `SharedPreviewHost`（单 `mountPreview` iframe + zoom stage + `SourceProjection`），保留 `workspace` 模式下右侧批注侧栏的 `interactionHost`；
-   - 向 [interaction.ts](../packages/editor/src/interaction.ts) 与 [rich-text.ts](../packages/editor/src/rich-text.ts) 注入 `{ sharedPreview }`，通过 `AbortController` 热切换编辑监听器与 `contenteditable`（`查看 ↔ 编辑` `>40s → < 50ms`）。
+   - 在 `workbench.ts`（历史路径） 创建唯一 `SharedPreviewHost`（单 `mountPreview` iframe + zoom stage + `SourceProjection`），保留 `workspace` 模式下右侧批注侧栏的 `interactionHost`；
+   - 向 `interaction.ts`（历史路径） 与 `rich-text.ts`（历史路径） 注入 `{ sharedPreview }`，通过 `AbortController` 热切换编辑监听器与 `contenteditable`（`查看 ↔ 编辑` `>40s → < 50ms`）。
 
 ---
 
@@ -157,7 +157,7 @@ export interface MovableContainerAnchor {
 
 ### 3.2 路线 C Worker 协议与可插拔算力核边界（`packages/core/src/worker/`）
 
-参考现有 [packages/editor/src/workbook/session-transport.ts](../packages/editor/src/workbook/session-transport.ts) 的纯消息通道范式，抽象统一协议 **`DOFFI_KERNEL_PROTOCOL = "doffi/kernel/2"`**，隔离主线程 DOM/Canvas 与底层计算/存储内核：
+统一 [Kernel 消息协议](../packages/core/src/worker/protocol.ts) 定义 **`DOFFI_KERNEL_PROTOCOL = "doffi/kernel/2"`**，隔离主线程 DOM/Canvas 与底层计算/存储内核：
 
 ```ts
 export type KernelCodecKind = "ts-pure" | "wasm-single-thread";
@@ -193,7 +193,7 @@ export interface KernelEngine {
 
 ### 3.3 纯净分块协同包与 CAS 媒体协议（逐格式切换后替代 V1 单 HTML 包）
 
-Phase 1 只新增独立底座，保留 V1 `openDocument` / `DocumentSession` 和三格式运行路径；Phase 2～4 再按蓝绿门禁切换。新格式版本为 `formatVersion: 2`，包结构如下（全量 ZIP 交换仍需后续适配；当前支持宿主按文件路径按需逐片拉取）：
+历史实施顺序为 Phase 1 新增独立底座、Phase 2～4 按格式迁移；Wave C 已删除 V1 `DocumentSession`。`openDocument` 只读基础仍在 Office 原生编解码中复用。新格式版本为 `formatVersion: 2`，包结构如下（全量 ZIP 交换仍需后续适配；当前支持宿主按文件路径按需逐片拉取）：
 
 ```text
 <document>.doffi-pkg/
@@ -300,7 +300,7 @@ export interface SyncTransport {
    - **`@doffi/node` 与打印零退化**：Node PDF/PNG 与 `printDocument()` 禁用视口剔除，按相同测量规则顺序生成每一物理页，与浏览器分页边界像素级一致。
 
 ### 4.3 Phase 2 蓝绿切净标准
-- 现有 `packages/core/tests/word-*.test.ts`、`packages/office/tests/docx-*.test.ts`、`packages/render/tests/*`、`packages/editor/tests/*` 全量通过并迁移测试契约至分块包后，在 **Wave C** 统一实施旧 V1 单体 `parse5` Word 存储（`src/document/html.ts`、`edit.ts` Word 路径）及全 DOM `pagination.ts` 的物理切净；Wave B 不删除、不修改这些冻结路径。
+- 现有 `packages/core/tests/word-*.test.ts`、`packages/office/tests/docx-*.test.ts`、`packages/render/tests/*`、`packages/editor/tests/*` 全量通过并迁移测试契约至分块包后，Wave C 已删除 V1 `DocumentSession`、`DocumentEdit` 与全 DOM 分页/预览；只读 HTML/CSS 包模型继续服务原生编解码，`document/assets.ts` 路径及 `assetDigest` 签名保持稳定。
 
 ---
 
@@ -310,7 +310,7 @@ export interface SyncTransport {
 
 - [x] 稀疏TypedArray Tile、BitSet／Fenwick、第一方公式与引用桥接、真实Worker、Transferable视口、双模式协作、补偿历史及SAX双向原生Codec已实现；500000×20／5000公式专项通过，Worker heap+external采样峰值327.47MB，完整进程RSS另列，见[3.1验收](v3-phase3-1-acceptance.md)。
 - [x] Sub-Phase 3.2：双层标准 Canvas 2D、逻辑滚轴、浮动输入与双模式协作完成本地验收，见 [Wave B 总验收](v3-wave-b-acceptance.md)。
-- [ ] 完整宿主切流与旧Workbook运行路径切净。
+- [x] Wave C：默认 Playground、公共 Editor 与 React 入口切流；退役 Workbook HTML 编辑/预览路径物理清理。最终验收见 [Wave C](v3-wave-c-acceptance.md)。
 
 ### 5.1 稀疏列式存储引擎（`ColumnarWorkbookStore`，运行于 Kernel Worker）
 
@@ -345,11 +345,11 @@ export interface ColumnarTile {
   - **行隐藏与筛选位图（`BitSet` `Uint32Array`）**：100 万行仅占用 **125 KB** 内存；筛选、排序置换表在 Worker 内基于 `numbers` / `stringIds` 完成，耗时控制在百毫秒级；
   - **可变行高 / 列宽 Fenwick Tree**：O(log R) 像素坐标 ↔ 逻辑行号换算（精确保留 Excel 原生字符列宽与自动换行行高语义）；
   - **公式引擎复用**：将现有第一方 `packages/core/src/workbook/formula*.ts`、[dependency-index.ts](../packages/core/src/workbook/dependency-index.ts) 与 [number-formatter.ts](../packages/core/src/workbook/number-formatter.ts) 直接挂接到 `ColumnarWorkbookStore`，在 Worker 内完成依赖拓扑重算，主线程只接收当前视口渲染帧；
-  - **OOXML 编解码**：保留 [xlsx-import.ts](../packages/office/src/xlsx-import.ts) 与 [xlsx-export.ts](../packages/office/src/xlsx-export.ts) 核心映射语义，改造为流式 SAX 读取直接填充 `ColumnarWorkbookStore` Tile，不再绕道生成 `<table><tr><td>`。
+  - **OOXML 编解码**：[xlsx-v3/codec.ts](../packages/office/src/xlsx-v3/codec.ts) 通过 SAX 读取填充分块工作簿，复用保留的原生样式、规则与 XML 模块；退役 HTML-chunk 导入导出入口已删除。
 
 ### 5.2 Canvas 2D 分层网格渲染器（`CanvasWorkbookSurface`，兼容 Chrome 109 & FF115）
 
-彻底替换 [window-dom.ts](../packages/render/src/workbook/window-dom.ts)：
+彻底替换 `window-dom.ts`（历史路径）：
 1. **逻辑虚拟滚轴**：自绘或代理超限比例尺滚动条，摆脱浏览器 ~16,777,216 px 元素的高度截断限制，轻松映射到 1,048,576 行；
 2. **双层标准 Canvas 2D（可选 `OffscreenCanvas` 字形预热）**：
    - 底层网格画布：按 Worker 传回的紧凑视口切片帧，依次绘制底纹渐变/图案、条件格式色阶/数据条、斜线/优先级合并边框、文字旋转与竖排文本、合并单元格及冻结窗格；
@@ -357,7 +357,7 @@ export interface ColumnarTile {
 3. **单浮动 DOM 编辑框**：仅当用户双击/键入激活某单元格编辑时，在精确矩形位置挂载唯一一个 `<textarea>` / `contenteditable` 编辑浮层（支持完整中文 IME、公式高亮与单元格内富文本片断格式）。
 
 ### 5.3 Phase 3 蓝绿切净标准
-- 跑通全部 `packages/core/tests/workbook-*`、`packages/render/tests/workbook-*`、`packages/editor/tests/workbook-*` 及根目录 `workbook-*-native.test.ts` 与百万规模基准门禁后，在 **Wave C** 统一实施旧 HTML 单元格 chunk 解析与 `window-dom.ts` 的物理切净；Wave B 保留冻结路径。
+- 跑通全部 `packages/core/tests/workbook-*`、`packages/render/tests/workbook-*`、`packages/editor/tests/workbook-*` 及根目录 `workbook-*-native.test.ts` 与百万规模基准门禁后，Wave C 已删除旧 XLSX HTML-chunk 入口、V1 Session、选区/预览与 `window-dom.ts`，保留分块工作簿与打印使用的公式、规则及渲染底座。
 
 ---
 
@@ -367,7 +367,7 @@ export interface ColumnarTile {
 
 - [x] 独立SlideChunk、CAS媒体／残余、完整会话命令与双模式协作、原生PPTX双向Codec已实现；200页高清媒体指针专项通过，冷开仅读首页且0媒体读取，见[4.1验收](v3-phase4-1-acceptance.md)。
 - [x] Sub-Phase 4.2：单页舞台、缩略图 LRU、流式原生媒体与编辑交互完成本地验收，见 [Wave B 总验收](v3-wave-b-acceptance.md)。
-- [ ] 完整宿主切流与旧Presentation运行路径切净。
+- [x] Wave C：默认 Playground、公共 Editor 与 React 入口切流；退役 Presentation 编辑/预览路径物理清理，并共用 v3 舞台/打印绘制器。最终验收见 [Wave C](v3-wave-c-acceptance.md)。
 
 1. **Slide 分片与对象协同存储（`SlideChunkPresentationStore`）**：
    - 将母版（Master）、版式（Layout）、主题（Theme）存为共享只读/LWW 样式分片；每张幻灯片（`SlideChunk`）成为**完全独立的同步与加载边界**；
@@ -377,7 +377,7 @@ export interface ColumnarTile {
    - 左侧缩略图导航条使用虚拟滚动列表，由 Worker / 离屏 `OffscreenCanvas` 或 `createImageBitmap` 生成低清缩放位图并进入 **LRU 缓存（限额例如 40～80 张图 / 64 MB）**；
    - 主舞台只挂载当前活跃幻灯片（预热前后 ±1 页），视频与音频直接消费 `AssetStreamProvider.resolvePlayableUrl()` 返回的 Range 流地址交由浏览器原生 `<video>`/`<audio>` 解码，零 WebCodecs 依赖且不引发标签页 OOM。
 3. **Phase 4 蓝绿切净标准**：
-   - 跑通 `packages/core/tests/presentation-*`、`packages/office/tests/pptx-*` 与 `tests/pptx-fixtures.test.ts` 后，在 **Wave C** 统一实施旧单体 Presentation HTML 存储代码的物理切净；Wave B 保留冻结路径。
+   - 跑通 `packages/core/tests/presentation-*`、`packages/office/tests/pptx-*` 与 `tests/pptx-fixtures.test.ts` 后，Wave C 已删除旧 Session、Editor 与整套预览入口；只读原生模型、几何与文本/图表绘制基础继续用于 Codec 和 v3 输出。
 
 ---
 
@@ -421,3 +421,11 @@ export interface ColumnarTile {
 3. [x] `p1-worker-compat`：`packages/core/src/worker/*`, `scripts/build-kernel-worker.mjs`, `scripts/check-compat.mjs`, `scripts/build-render-browser.mjs`, `package.json`（路线 C 数据 RPC、预算/取消/超时、Transferable、classic/IIFE 静态 Worker、URL/工厂/inline、四包 ES2019 输出与 FF115/Chrome 109 静态兼容门禁）。
 
 共享类型先收口于 `kernel/types.ts`，公共 API 经 `core/src/index.ts` 导出。实测、既有失败与兼容验证边界见 [Phase 1 验收](v3-phase1-acceptance.md)。精确旧浏览器版本未实机运行，Phase 2～5 的渲染器/OOXML/宿主目标没有据此勾选。分块 manifest 的可选 `allocationHighWater` 单独保存持久化身份和 Lamport 分配高水位，接收 `versionVector` 仍保留乱序空洞；确认向量压缩保留永久身份与恢复需要的轻量骨架。
+
+
+### Wave C 交付收口
+
+- [x] 公共三格式 v3、React 与 CLI 入口切流，PPT v3 共享打印链完成。
+- [x] 退役 V1 Session、Editor、预览、协议及根测试/脚本/示例物理清理。
+- [x] 五包真实 tarball、独立 JS/React 宿主与授权文件验收实现。
+- [ ] 最终源全部单测及原始性能门槛同时通过。剩余失败按原阈值记录于 [Wave C 验收](v3-wave-c-acceptance.md)，本轮不再扩展调优。
