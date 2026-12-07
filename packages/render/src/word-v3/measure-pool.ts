@@ -224,7 +224,9 @@ export class OffscreenMeasurePool {
   request(chunkId: string, priority: WordMeasurePriority = "background"): Promise<WordMeasuredChunk> {
     if (this.disposed) return Promise.reject(cancelled());
     const cached = this.results.get(chunkId);
-    if (cached && !cached.metrics.estimated && Math.abs((cached.metrics.startInsetPx ?? 0) - this.index.chunkStartInset(chunkId)) < 0.1) return Promise.resolve(cached);
+    // A subpixel prefix change still changes the continuation's local origin;
+    // use the same precision required when reusing an unchanged suffix.
+    if (cached && !cached.metrics.estimated && Math.abs((cached.metrics.startInsetPx ?? 0) - this.index.chunkStartInset(chunkId)) < 0.000001) return Promise.resolve(cached);
     const existing = this.jobs.get(chunkId);
     if (existing) { if (rank[priority] < rank[existing.priority]) existing.priority = priority; return existing.promise; }
     let resolve!: Job["resolve"], reject!: Job["reject"];
