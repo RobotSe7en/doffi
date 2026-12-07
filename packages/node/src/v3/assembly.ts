@@ -1,5 +1,5 @@
 import { DetachedChunkStore } from "./detached-store.js";
-import { DocumentError, createPresentationKernelSession, assemblePresentationPackage, createWorkbookKernelSession, assetDigest, CellValueType } from "@doffi/core";
+import { DocumentError, createWorkbookKernelSession, assetDigest, CellValueType } from "@doffi/core";
 import type { ChunkPackageStore, DocumentPackage, WorkbookDocumentMetadata, WorkbookSheet, WorkbookV3SharedData, KernelValue, WorkbookV3Cell, AssetDescriptor, WorkbookChunkDescriptor } from "@doffi/core";
 const bytes = (value: string): Uint8Array => new TextEncoder().encode(value);
 const escape = (value: string): string => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/\r/g, "&#13;");
@@ -35,33 +35,6 @@ function budgetedAssetReader(store: ChunkPackageStore, options: AssemblyOptions,
             throw new DocumentError("AssetUnavailable", "The host returned a different render media length.");
         return data;
     };
-}
-export async function assemblePresentationForRender(store: ChunkPackageStore, options: AssemblyOptions = {}): Promise<DocumentPackage> {
-    const session = createPresentationKernelSession({ actorId: "node-print", store: new DetachedChunkStore(store), allowDirectCommit: true, clientOptions: { inlineFallback: true } });
-    await session.open({ initialChunkIds: [] });
-    try {
-        cancelled(options);
-        const views = await session.ensureChunksLoaded(session.getSlides().map(slide => slide.chunkId)), styles = session.getStyles(), assets = new Map<string, Uint8Array>();
-        const files = new Map(assemblePresentationPackage((await import("@doffi/core")).decodeChunkManifest(await store.readManifest()).documentId, styles, views));
-        const readAsset = budgetedAssetReader(store, options, files);
-        const declared = JSON.parse(new TextDecoder().decode(files.get("manifest.json")!)) as {
-            assets: AssetDescriptor[];
-        };
-        for (const asset of declared.assets) {
-            cancelled(options);
-            const ref = styles.presentation.assets[asset.path];
-            if (!ref)
-                throw new DocumentError("AssetUnavailable", "A render asset is missing its CAS reference.");
-            assets.set(asset.path, await readAsset(asset.path, ref));
-        }
-        for (const [path, data] of assets)
-            files.set(path, data);
-        total(files, options.maxBytes ?? 64 * 1024 * 1024);
-        return files;
-    }
-    finally {
-        await session.dispose();
-    }
 }
 function replaceDimension<T extends { from: number; to: number }>(runs: readonly T[], value: T): T[] {
     const output: T[] = []; let cursor = value.from;

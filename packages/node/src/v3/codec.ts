@@ -1,7 +1,7 @@
 import { inflateRawSync } from "node:zlib";
 import { DocumentError, decodeChunkManifest } from "@doffi/core";
 import type { ChunkPackageStore, DocumentKind } from "@doffi/core";
-import { importDocxToChunkedPackage, importPptxToChunkedPackage, importXlsxToChunkedPackage, exportChunkedPackageToDocx, exportChunkedPackageToPptx, exportChunkedPackageToXlsx, importDocx, importPptx, importXlsx } from "@doffi/office";
+import { importDocxToChunkedPackage, importPptxToChunkedPackage, importXlsxToChunkedPackage, exportChunkedPackageToDocx, exportChunkedPackageToPptx, exportChunkedPackageToXlsx } from "@doffi/office";
 import type { DocxChunkImportOptions, DocxChunkExportOptions, PptxImportOptions, PptxExportOptions, XlsxChunkImportOptions, DocxChunkImportResult, PptxChunkImportResult, XlsxChunkImportResult, DocxExportResult, PptxExportResult } from "@doffi/office";
 export type OfficeKind = "docx" | "xlsx" | "pptx";
 export interface OfficeChunkImportOptions {
@@ -128,12 +128,8 @@ export async function exportChunkedPackageToOffice(store: ChunkPackageStore, opt
     if (result.bytes.length > quota(options.maxOutputBytes ?? 64 * 1024 * 1024))
         throw new DocumentError("ResourceLimitExceeded", "Office output exceeds its byte quota.");
     if (options.verifyReopen) {
-        if (kind === "docx")
-            await importDocx(result.bytes, { documentId: manifest.documentId });
-        else if (kind === "xlsx")
-            await importXlsx(result.bytes, { documentId: manifest.documentId });
-        else
-            await importPptx(result.bytes, { documentId: manifest.documentId });
+        const { emptyChunkPackage } = await import("./package-io.js");
+        await importOfficeToChunkedPackage(result.bytes, emptyChunkPackage(manifest.kind, manifest.documentId), { kind, documentId: manifest.documentId, maxInputBytes: options.maxOutputBytes ?? 64 * 1024 * 1024 });
     }
     return result;
 }

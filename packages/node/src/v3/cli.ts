@@ -11,7 +11,7 @@ import { emptyChunkPackage, readChunkedPackageEnvelope, writeChunkedPackageEnvel
 import type { ChunkedPackageEnvelope } from "./package-io.js";
 const commands = new Set(["outline", "chunk", "import", "export", "compact", "render"]);
 export function isV3Command(value: string | undefined): boolean { return value !== undefined && commands.has(value); }
-export const V3_CLI_HELP: string = "doffi outline|chunk|import|export|compact|render [--input path] [--output path] [--selector JSON] [--vector JSON] [--format pdf|png] [--page index] [--document-id id]. Omitted input/output use bounded stdin/stdout; packages use doffi-chunked-envelope JSON. Existing conversion protocol remains the zero-argument default.\n";
+export const V3_CLI_HELP: string = "doffi outline|chunk|import|export|compact|render [--input path] [--output path] [--selector JSON] [--vector JSON] [--format pdf|png] [--page index] [--document-id id]. Omitted input/output use bounded stdin/stdout; packages use doffi-chunked-envelope JSON.\n";
 /** One bounded command, no server, socket, network listener or resident task. */
 export async function runV3Command(args: readonly string[], signal?: AbortSignal): Promise<void> {
     const command = args[0];
@@ -65,7 +65,9 @@ export async function runV3Command(args: readonly string[], signal?: AbortSignal
         output = Buffer.from(JSON.stringify(await writeChunkedPackageEnvelope(store, maximum)) + "\n");
     }
     else {
-        const store = await readChunkedPackageEnvelope(JSON.parse(new TextDecoder().decode(input)) as ChunkedPackageEnvelope, maximum);
+        const store = command === "render" && input[0] === 0x50 && input[1] === 0x4b
+            ? await (async () => { const kind = detectOfficeKind(input), target = emptyChunkPackage(kind === "docx" ? "document" : kind === "xlsx" ? "workbook" : "presentation", flags.get("--document-id") ?? "cli-document"); await importOfficeToChunkedPackage(input, target, { documentId: flags.get("--document-id") ?? "cli-document", maxInputBytes: maximum }); return target; })()
+            : await readChunkedPackageEnvelope(JSON.parse(new TextDecoder().decode(input)) as ChunkedPackageEnvelope, maximum);
         if (command === "outline")
             output = Buffer.from(JSON.stringify(await readDocumentOutline(store)) + "\n");
         else if (command === "chunk") {

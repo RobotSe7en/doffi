@@ -3,69 +3,67 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { fileURLToPath } from "node:url";
 import { conversionEnvironment } from "./environment.js";
 import { ConversionError } from "./render.js";
-import type { ConverterOptions } from "./render.js";
-import { parseConversionRequest } from "./protocol.js";
-import type { ConversionRequestV1, ConversionResponseV1 } from "./protocol.js";
+import type { ConversionErrorCode, ConverterOptions } from "./render.js";
+import type { ChunkedPackageEnvelope } from "./v3/package-io.js";
 
+export interface DevelopmentRenderRequest {
+  readonly format: "pdf" | "png";
+  readonly pageIndex?: number;
+  readonly scale?: number;
+  readonly envelope?: ChunkedPackageEnvelope;
+  readonly input?: { readonly bytesBase64: string };
+}
+export interface DevelopmentRenderResult {
+  readonly ok: true;
+  readonly output: { readonly mimeType: "application/pdf" | "image/png"; readonly bytesBase64: string };
+}
 export interface ConversionProcessOptions extends ConverterOptions {
   readonly signal?: AbortSignal;
   readonly browserCacheDirectory?: string;
   readonly maxMessageBytes?: number;
 }
-/** A host-owned one-request child process. Only public runtime configuration is inherited. */
-export async function runConversionProcess(input: ConversionRequestV1, options: ConversionProcessOptions = {}): Promise<ConversionResponseV1> {
-  const request = parseConversionRequest(input), maximum = options.maxMessageBytes ?? 96 * 1024 * 1024, timeout = options.timeoutMs ?? 30_000;
+function parseRenderRequest(value: unknown): DevelopmentRenderRequest {
+  const input = value as DevelopmentRenderRequest | undefined;
+  if (!input || !["pdf", "png"].includes(input.format) || Boolean(input.envelope) === Boolean(input.input)
+    || input.pageIndex !== undefined && (!Number.isSafeInteger(input.pageIndex) || input.pageIndex < 0)
+    || input.scale !== undefined && (!Number.isFinite(input.scale) || input.scale < 1 || input.scale > 4)
+    || input.input && (typeof input.input.bytesBase64 !== "string" || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(input.input.bytesBase64)))
+    throw new ConversionError("InvalidRequest", "Expected a v3 render request with one envelope or native Office input.");
+  return input;
+}
+/** The host owns one bounded CLI child and supplies font paths through trusted configuration. */
+export async function runConversionProcess(input: DevelopmentRenderRequest, options: ConversionProcessOptions = {}): Promise<DevelopmentRenderResult> {
+  const request = parseRenderRequest(input), maximum = options.maxMessageBytes ?? 96 * 1024 * 1024, timeout = options.timeoutMs ?? 30_000;
   if (!Number.isSafeInteger(maximum) || maximum <= 0 || !Number.isSafeInteger(timeout) || timeout <= 0) throw new ConversionError("InvalidRequest", "Conversion process budgets are invalid.");
-  const serialized = JSON.stringify(request) + "\n";
-  if (Buffer.byteLength(serialized) > maximum) throw new ConversionError("ResourceLimitExceeded", "Conversion request exceeds its process frame budget.");
+  const serialized = request.input ? Buffer.from(request.input.bytesBase64, "base64") : Buffer.from(JSON.stringify(request.envelope));
+  if (serialized.length > Math.min(maximum, options.maxInputBytes ?? maximum)) throw new ConversionError("ResourceLimitExceeded", "Conversion request exceeds its process input budget.");
   if (options.signal?.aborted) throw new ConversionError("Cancelled", "Conversion was cancelled before startup.");
   const env = conversionEnvironment();
   if (options.browserExecutable) env.DOFFI_CHROMIUM_EXECUTABLE = options.browserExecutable;
   if (options.browserCacheDirectory) env.PLAYWRIGHT_BROWSERS_PATH = options.browserCacheDirectory;
-  env.DOFFI_CONVERSION_TIMEOUT = String(timeout);
-  const serializableFonts = options.webFonts
-    ?.filter((font) => typeof font.path === "string" && font.path.length > 0)
-    .map(({ family, aliases, weight, style, equivalentAliases, fallbackOnly, path }) => ({
-      family,
-      ...(aliases ? { aliases } : {}),
-      ...(weight !== undefined ? { weight } : {}),
-      ...(style !== undefined ? { style } : {}),
-      ...(equivalentAliases !== undefined ? { equivalentAliases } : {}),
-      ...(fallbackOnly !== undefined ? { fallbackOnly } : {}),
-      path,
-    }));
-  env.DOFFI_CONVERSION_CONFIG = JSON.stringify({ converter: {
-    ...(options.browserChannel ? { browserChannel: options.browserChannel } : {}),
-    ...(serializableFonts?.length ? { webFonts: serializableFonts } : {}),
-    ...(options.maxInputBytes !== undefined ? { maxInputBytes: options.maxInputBytes } : {}),
-    ...(options.maxOutputBytes !== undefined ? { maxOutputBytes: options.maxOutputBytes } : {}),
-    ...(options.maxPixels !== undefined ? { maxPixels: options.maxPixels } : {}),
-    ...(options.limits ? { limits: options.limits } : {}),
-  }, protocol: { maxInputBytes: options.maxInputBytes, maxMessageBytes: maximum, maxOutputMessageBytes: maximum } });
-  return new Promise<ConversionResponseV1>((resolve, reject) => {
-    const child = spawn(process.execPath, [fileURLToPath(new URL("./cli.js", import.meta.url))], { env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
-    const chunks: Buffer[] = []; let size = 0, stopped: ConversionError | undefined, force: ReturnType<typeof setTimeout> | undefined;
-    const stop = (reason: ConversionError): void => {
-      if (stopped) return; stopped = reason; child.kill("SIGTERM"); force = setTimeout(() => child.kill("SIGKILL"), 3000); force.unref();
-    };
+  const serializableFonts = options.webFonts?.filter(font => typeof font.path === "string" && font.path.length > 0).map(({family, aliases, weight, style, equivalentAliases, fallbackOnly, path}) => ({family, aliases, weight, style, equivalentAliases, fallbackOnly, path}));
+  env.DOFFI_CONVERSION_CONFIG = JSON.stringify({ converter: { ...options, signal: undefined, webFonts: serializableFonts } });
+  const args = [fileURLToPath(new URL("./cli.js", import.meta.url)), "render", "--format", request.format, "--max-bytes", String(Math.min(options.maxInputBytes ?? maximum, maximum)), "--timeout", String(timeout), ...(request.pageIndex === undefined ? [] : ["--page", String(request.pageIndex)]), ...(request.scale === undefined ? [] : ["--scale", String(request.scale)])];
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, args, { env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+    const chunks: Buffer[] = []; let size = 0, diagnostic = "", stopped: ConversionError | undefined, force: ReturnType<typeof setTimeout> | undefined;
+    const stop = (reason: ConversionError): void => { if (stopped) return; stopped = reason; child.kill("SIGTERM"); force = setTimeout(() => child.kill("SIGKILL"), 3000); force.unref(); };
     const timer = setTimeout(() => stop(new ConversionError("Timeout", "Conversion process timed out.")), timeout);
     const abort = (): void => stop(options.signal?.reason instanceof ConversionError ? options.signal.reason : new ConversionError("Cancelled", "Conversion process was cancelled."));
     options.signal?.addEventListener("abort", abort, { once: true });
     const cleanup = (): void => { clearTimeout(timer); if (force) clearTimeout(force); options.signal?.removeEventListener("abort", abort); };
-    child.stdout.on("data", (chunk: Buffer) => {
-      size += chunk.length; if (size > maximum) { stop(new ConversionError("ResourceLimitExceeded", "Conversion response exceeds its process frame budget.")); return; } chunks.push(chunk);
-    });
-    child.stderr.on("data", () => { /* Child diagnostics are bounded fixed messages; no host logging is implicit. */ });
-    child.stdin.on("error", () => { /* Exit handling supplies one typed result. */ });
+    child.stdout.on("data", (chunk: Buffer) => { size += chunk.length; if (size > Math.min(maximum, options.maxOutputBytes ?? maximum)) { stop(new ConversionError("ResourceLimitExceeded", "Conversion response exceeds its byte budget.")); return; } chunks.push(chunk); });
+    child.stderr.on("data", (chunk: Buffer) => { if (diagnostic.length < 2048) diagnostic += chunk.toString("utf8").slice(0, 2048 - diagnostic.length); });
+    child.stdin.on("error", () => {});
     child.once("error", () => { cleanup(); reject(new ConversionError("ExportFailed", "Unable to start the conversion process.")); });
-    child.once("close", (code) => {
+    child.once("close", code => {
       cleanup(); if (stopped) { reject(stopped); return; }
-      if (code !== 0) { reject(new ConversionError("ExportFailed", "Conversion process did not complete successfully.")); return; }
-      try {
-        const response = JSON.parse(Buffer.concat(chunks).toString("utf8")) as ConversionResponseV1;
-        if (response.protocolVersion !== 1 || response.taskId !== request.taskId || typeof response.ok !== "boolean") throw new Error();
-        resolve(response);
-      } catch { reject(new ConversionError("ExportFailed", "Conversion process returned an invalid response.")); }
+      if (code !== 0) {
+        let error = new ConversionError("ExportFailed", "Conversion process did not complete successfully.");
+        try { const value = JSON.parse(diagnostic) as {code: ConversionErrorCode; message: string}; if (value.code && typeof value.message === "string") error = new ConversionError(value.code, value.message); } catch {}
+        reject(error); return;
+      }
+      resolve({ok:true, output:{mimeType:request.format === "pdf" ? "application/pdf" : "image/png", bytesBase64:Buffer.concat(chunks).toString("base64")}});
     });
     child.stdin.end(serialized);
   });
@@ -144,7 +142,7 @@ export function createDevelopmentConversionMiddleware(options: DevelopmentConver
       try {
         const bytes = await readBody(request, maximum, controller.signal), text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
         let value: unknown; try { value = JSON.parse(text); } catch { throw new ConversionError("InvalidRequest", "Invalid conversion JSON."); }
-        const result = await runConversionProcess(parseConversionRequest(value), { ...options, signal: controller.signal }); finished = true; send(200, result);
+        const result = await runConversionProcess(parseRenderRequest(value), { ...options, signal: controller.signal }); finished = true; send(200, result);
       } catch (reason) {
         finished = true;
         const error = reason instanceof ConversionError ? reason : new ConversionError("ExportFailed", "Development conversion failed.");
