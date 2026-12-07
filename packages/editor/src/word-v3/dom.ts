@@ -30,14 +30,15 @@ function morph(current: Node, next: Node, protectedNodes: ReadonlySet<Node>): vo
       while (old.childNodes[i] !== child && old.childNodes[i] && !protectedNodes.has(old.childNodes[i]!)) old.appendChild(old.childNodes[i]!);
     } else old.insertBefore(child, old.childNodes[i] ?? null);
   }
-  for (const child of [...old.childNodes]) if (!desired.includes(child) && !protectedNodes.has(child)) old.removeChild(child);
+  const retained = new Set(desired);
+  for (const child of [...old.childNodes]) if (!retained.has(child) && !protectedNodes.has(child)) old.removeChild(child);
 }
 /** Consume the exact clipped/typographic renderer projection, including the
  * shared huge-table row placeholders. No second layout or HTML parser runs. */
-export function reconcileWordV3Fragments(canvas: VirtualizedWordCanvas, chunkIds: readonly string[], focus?: WordV3Point): void {
+export function reconcileWordV3Fragments(canvas: VirtualizedWordCanvas, chunkIds: readonly string[], retainedPages: ReadonlySet<HTMLElement>, focus?: WordV3Point): void {
   const changed = new Set(chunkIds), protectedNodes = new Set<Node>();
-  for (const source of canvas.stage.querySelectorAll<HTMLElement>("[data-word-source-node]")) {
-    if (!focus || source.dataset.wordSourceNode !== focus.nodeId || source.closest<HTMLElement>("[data-word-chunk-id]")?.dataset.wordChunkId !== focus.chunkId) continue;
+  for (const source of focus ? canvas.stage.querySelectorAll<HTMLElement>('[data-word-source-node="' + CSS.escape(focus.nodeId) + '"]') : []) {
+    if (source.closest<HTMLElement>("[data-word-chunk-id]")?.dataset.wordChunkId !== focus!.chunkId) continue;
     const block = source.closest<HTMLElement>("p,h1,h2,h3,h4,h5,h6,li");
     if (!block) continue;
     // Preserve the focused paragraph and every element on its mounted chain.
@@ -46,7 +47,9 @@ export function reconcileWordV3Fragments(canvas: VirtualizedWordCanvas, chunkIds
   for (const chunk of canvas.stage.querySelectorAll<HTMLElement>(".word-v3-body [data-word-chunk-id]")) {
     const id = chunk.dataset.wordChunkId!; if (!changed.has(id)) continue;
     const page = chunk.closest<HTMLElement>("[data-word-page-index]"), flow = chunk.querySelector<HTMLElement>("article>[data-office-story]>section");
-    if (!page || !flow) continue;
+    // Fresh pages were already instantiated from these measurements by the
+    // renderer. Only retained input/buffer pages need an in-place projection.
+    if (!page || !retainedPages.has(page) || !flow) continue;
     const measured = canvas.measurePool.get(id); if (!measured) continue;
     const local = Number(page.dataset.wordPageIndex) - canvas.layout.firstPageForChunk(id), fragments = measured.fragments.filter(fragment => fragment.page === local);
     const projected = canvas.layout.descriptor(id).tableRows && fragments.length ? [projectWordTablePageSlice(fragments, canvas.layout.getChunk(id).heightPx)] : fragments;
