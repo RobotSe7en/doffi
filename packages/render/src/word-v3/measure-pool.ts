@@ -18,7 +18,7 @@ import type { WordBlockMetrics, WordChunkMetrics } from "./layout-index.js";
 
 export type WordMeasurePriority = "viewport" | "nearby" | "background";
 const rank: Record<WordMeasurePriority, number> = { viewport: 0, nearby: 1, background: 2 };
-export interface WordPageFragment { readonly page: number; readonly blockId: string; readonly topPx: number; readonly leftPx: number; readonly widthPx: number; readonly data: WordDomData; readonly tableOffsetPx?: number; readonly tableEndPx?: number }
+export interface WordPageFragment { readonly page: number; readonly blockId: string; readonly layer?: "body" | "behind" | "front"; readonly topPx: number; readonly leftPx: number; readonly widthPx: number; readonly data: WordDomData; readonly tableOffsetPx?: number; readonly tableEndPx?: number }
 export interface WordMeasuredChunk { readonly chunkId: string; readonly metrics: WordChunkMetrics; readonly fragments: readonly WordPageFragment[]; readonly fonts?: readonly FontResolution[] }
 export interface WordMeasurePoolOptions {
   readonly reuseUnchangedSuffix?: boolean;
@@ -132,6 +132,27 @@ function batchableParagraph(node: WordNodeView): boolean {
   // isolation: units remain bounded by the same block and source-node budgets.
   return /^(p|h[1-6])$/.test(node.tagName) && !node.properties.continuationOf && !node.properties.continuationNext
     && !(node.runs ?? []).some(r => r.embed || r.path.some(p => p.attributes["data-word-break"]));
+}
+/** Authored source checks run only when a chunk declares floating content. */
+function floatingTableSource(node: WordNodeView, styles: WordStyles): boolean {
+  if (node.tagName !== "table") return false;
+  if ((node.attributes.style ?? "").includes("--word-table-floating")) return true;
+  if (!styles.themeCss.includes("--word-table-floating")) return false;
+  const names = new Set((node.attributes.class ?? "").split(/\s+/));
+  return styles.themeCss.split("}").some(rule => {
+    const brace = rule.indexOf("{");
+    return rule.slice(brace + 1).includes("--word-table-floating") && [...names].some(name => name && rule.slice(0, brace).includes("." + name));
+  });
+}
+function containsWordSource(node: WordNodeView, id: string): boolean {
+  if (node.nodeId === id || node.children.some(child => containsWordSource(child, id))) return true;
+  const source = (value: WordSourceNode): boolean => value.kind === "element" && (value.attributes["data-node-id"] === id || value.children.some(source));
+  return (node.runs ?? []).some(run => run.path.some(source) || !!run.embed && source(run.embed.source));
+}
+function stripFragmentOffset(data: WordDomData, document: Document): WordDomData {
+  const style = document.createElement("div").style; style.cssText = data.attrs.style ?? "";
+  for (const key of ["position", "left", "top", "right", "bottom", "margin", "margin-top", "margin-bottom", "margin-left", "margin-right", "float"]) style.removeProperty(key);
+  return { ...data, attrs: { ...data.attrs, style: style.cssText } };
 }
 const MAX_TABLE_UNIT_ROWS = 32;
 /** One hidden, reusable page-width container. A job advances one bounded unit
@@ -383,6 +404,17 @@ export class OffscreenMeasurePool {
         cells += row.children.length; nodes += count; rowEnd++;
       }
       batch[0] = wordTableRowSlice(node, progress.row, rowEnd, progress.row > 0 && inset < 0.5);
+    } else if (floatingTableSource(node, this.session.getStyles()) || view.records.some(record => {
+      if (record.field !== "drawings") return false;
+      const drawing = record.value as unknown as NonNullable<WordMetadata["drawings"]>[number];
+      return drawing.layout.mode === "floating" && drawing.layout.wrap !== "none" && containsWordSource(node, drawing.nodeId);
+    })) {
+      let cost = wordNodeCost(node);
+      for (let i = progress.cursor + 1; i < progress.nodes.length && batch.length < 8; i++) {
+        const next = progress.nodes[i]!, nextCost = wordNodeCost(next);
+        if (!batchableParagraph(next) || /(?:break-before|page-break-before)\s*:\s*(?:page|always|left|right)/.test(next.attributes.style ?? "") || cost + nextCost > 400) break;
+        batch.push(next); cost += nextCost;
+      }
     } else if (batchableParagraph(node)) {
       let cost = wordNodeCost(node);
       for (let i = progress.cursor + 1; i < progress.nodes.length && batch.length < 8; i++) {
@@ -425,7 +457,7 @@ export class OffscreenMeasurePool {
       const measurementView = { ...view, records: view.records.filter(r => r.field !== "noteReferences" || ids.has((r.value as unknown as { nodeId: string }).nodeId)) };
       const existingReferences = new Set(measurementView.records.filter(record => record.field === "noteReferences").map(record => (record.value as unknown as { nodeId: string }).nodeId));
       for (const reference of finalEndnotes) if (!existingReferences.has(reference.nodeId)) measurementView.records.push({ field: "noteReferences", index: measurementView.records.length, value: reference as unknown as import("@doffi/core").KernelValue });
-      dom = await createWordChunkDom(this.element.ownerDocument, this.element, measurementView, this.session.getStyles(), { ...descriptor, numberingStart: progress.numbering.get(node.nodeId) ?? descriptor.numberingStart }, { blocks: batch, lookahead, sharedThemeStyle: this.theme, fontState: this.fontState, storyViews, languageCache: this.languageCache, cacheLanguageBlock: block => /^(p|h[1-6])$/.test(block.tagName) && plainWordSource(block), flowWidthPx: section.columns?.widths ? Math.max(...section.columns.widths.map(wordPx)) : (width - wordPx(section.columns?.gap ?? 0) * (columns - 1)) / columns, scope: this.element, signal: job.controller.signal, checkpoint, limits: this.limits, ...(this.options.fonts ? { fonts: this.options.fonts } : {}) });
+      dom = await createWordChunkDom(this.element.ownerDocument, this.element, measurementView, this.session.getStyles(), { ...descriptor, numberingStart: progress.numbering.get(node.nodeId) ?? descriptor.numberingStart }, { blocks: batch, rowOffset: progress.row, lookahead, sharedThemeStyle: this.theme, fontState: this.fontState, storyViews, languageCache: this.languageCache, cacheLanguageBlock: block => /^(p|h[1-6])$/.test(block.tagName) && plainWordSource(block), flowWidthPx: section.columns?.widths ? Math.max(...section.columns.widths.map(wordPx)) : (width - wordPx(section.columns?.gap ?? 0) * (columns - 1)) / columns, scope: this.element, signal: job.controller.signal, checkpoint, limits: this.limits, ...(this.options.fonts ? { fonts: this.options.fonts } : {}) });
       if (job.cancelled || this.disposed) return undefined;
       progress.fontSamples.push({ from: progress.cursor, to: progress.cursor + batch.length, values: dom.fonts });
       for (const font of dom.fonts) {
@@ -451,12 +483,14 @@ export class OffscreenMeasurePool {
         if (pass) paginator.reset();
         for (const block of batch) {
           const element = flow.querySelector<HTMLElement>('[data-node-id="' + CSS.escape(block.nodeId) + '"]');
-          if (element) paginator.layout(element);
+          const target = element?.closest<HTMLElement>(".sdk-word-floating-table") ?? element;
+          if (target) paginator.layout(target);
         }
         if (finalEndnotes.length) for (const region of endnoteRegions) paginator.layout(region);
         const unprojectedOrigin = flow.getBoundingClientRect();
-        const unprojectedBlock = finalEndnotes.length ? endnoteRegions[endnoteRegions.length - 1] : flow.querySelector<HTMLElement>('[data-node-id="' + CSS.escape(batch[batch.length - 1]!.nodeId) + '"]');
-        columnBottom = unprojectedBlock ? unprojectedBlock.getBoundingClientRect().bottom - unprojectedOrigin.top - ((paginator.count - 1) * columns + (paginator.endColumn ?? 0)) * area : 0;
+        const flowBlocks = [...batch.map(block => flow.querySelector<HTMLElement>('[data-node-id="' + CSS.escape(block.nodeId) + '"]')), ...(finalEndnotes.length ? endnoteRegions : [])]
+          .filter((element): element is HTMLElement => !!element && element.style.position !== "absolute" && element.closest<HTMLElement>(".sdk-word-floating-table")?.style.position !== "absolute");
+        columnBottom = flowBlocks.length ? Math.max(...flowBlocks.map(element => element.getBoundingClientRect().bottom)) - unprojectedOrigin.top - ((paginator.count - 1) * columns + (paginator.endColumn ?? 0)) * area : 0;
         paginator.project?.();
         pages = Array.from({ length: paginator.count }, (_, i) => ({ pageId: "word-v3-local-" + i, index: i, sectionId: dom!.metadata.sections[0]!.sectionId, number: basePage + i + 1, label: String(basePage + i + 1), rect: { x: -setup.margins.left, y: i * pitch * .75 - setup.margins.top, width: setup.width, height: setup.height }, setup, blank: paginator.blanks.has(i) }));
         if (rows && inset > 0.5 && paginator.count > 1) {
@@ -469,17 +503,25 @@ export class OffscreenMeasurePool {
             progress.advance = (basePage + 1) * pitch - progress.initialInset; progress.rowBatchLimit = MAX_TABLE_UNIT_ROWS; return undefined;
           }
         }
+        if (dom.drawings.active || dom.floatingTables.active) {
+          const placement = wordFloatingPlacement(this.limits);
+          const finish = dom.drawings.measure(pages, flow, placement);
+          dom.floatingTables.measure(pages, flow, placement);
+          placement.place(); finish?.();
+        }
+        if (dom.centeredWrap.active) { dom.centeredWrap.measure(pages, flow); if (dom.centeredWrap.changed) dom.source.reindex(); }
         pages = dom.notes.measure(pages);
-        if (!dom.notes.changed) break;
-        if (pass + 1 === this.limits.maxLayoutPasses) throw new DocumentError("ResourceLimitExceeded", "Chunk footnote pagination did not converge.");
+        if (!dom.notes.changed && !dom.drawings.changed && !dom.floatingTables.changed && !dom.centeredWrap.changed) break;
+        if (pass + 1 === this.limits.maxLayoutPasses) throw new DocumentError("ResourceLimitExceeded", "Chunk floating content or footnote pagination did not converge.");
         await checkpoint();
       }
       await checkpoint();
-      if (dom.drawings.active) { const placement = wordFloatingPlacement(this.limits); dom.drawings.measure(pages, flow, placement); placement.place(); }
-      const origin = flow.getBoundingClientRect(), element = finalEndnotes.length ? endnoteRegions[endnoteRegions.length - 1] : flow.querySelector<HTMLElement>('[data-node-id="' + CSS.escape(batch[batch.length - 1]!.nodeId) + '"]');
+      const origin = flow.getBoundingClientRect();
+      const flowBlocks = [...batch.map(block => flow.querySelector<HTMLElement>('[data-node-id="' + CSS.escape(block.nodeId) + '"]')), ...(finalEndnotes.length ? endnoteRegions : [])]
+        .filter((element): element is HTMLElement => !!element && element.style.position !== "absolute" && element.closest<HTMLElement>(".sdk-word-floating-table")?.style.position !== "absolute");
       const measuredPageCount = Math.max(paginator.count, pages.length);
       let bottom = paginator.bottom(measuredPageCount - 1);
-      if (element) bottom = Math.max(bottom, element.getBoundingClientRect().bottom - origin.top - (measuredPageCount - 1) * pitch);
+      for (const element of flowBlocks) bottom = Math.max(bottom, element.getBoundingClientRect().bottom - origin.top - (measuredPageCount - 1) * pitch);
       for (const note of dom.scope.querySelectorAll<HTMLElement>(".sdk-word-notes > *")) bottom = Math.max(bottom, note.getBoundingClientRect().bottom - origin.top - (measuredPageCount - 1) * pitch);
       const consumed = (measuredPageCount - 1) * pitch + (columns === 1 ? Math.min(area, Math.max(0, bottom)) / area : ((paginator.endColumn ?? 0) + Math.min(area, Math.max(0, columnBottom)) / area) / columns) * pitch - inset / area * pitch;
       for (const block of batch) {
@@ -495,16 +537,40 @@ export class OffscreenMeasurePool {
           progress.blocks[progress.blocks.length - 1] = { ...old, endPage: basePage + blockEnd, heightPx: old.heightPx + consumed, splitOffsets: [...old.splitOffsets, progress.row] };
         }
       }
+      dom.continuationCells();
       const batchIds = new Set(batch.map(b => b.nodeId)), geometry: FragmentGeometry = { nodes: new WeakMap() };
       for (let page = 0; page < measuredPageCount; page++) {
         await checkpoint();
         const pageTop = origin.top + page * pitch;
         for (const child of [...flow.children, ...dom.scope.querySelectorAll<HTMLElement>(".sdk-word-notes > *")] as HTMLElement[]) {
-          if (child.matches(".sdk-page-gap") || child.parentElement === flow && !batchIds.has(child.dataset.nodeId!) && !child.matches(".sdk-word-endnotes")) continue;
+          const floatingTable = child.matches(".sdk-word-floating-table") ? child.querySelector<HTMLTableElement>("table[data-node-id]") : null;
+          if (child.matches(".sdk-page-gap") || child.parentElement === flow && !batchIds.has(floatingTable?.dataset.nodeId ?? child.dataset.nodeId!) && !child.matches(".sdk-word-endnotes")) continue;
+          if (floatingTable) {
+            const rect = child.getBoundingClientRect();
+            // Absolute carriers own page coordinates and may lie in margins.
+            // Their anchor selects the page; clipping by body bounds loses them.
+            const anchor = child.previousElementSibling;
+            const anchorTop = anchor?.getBoundingClientRect().top ?? rect.top;
+            const anchorPage = Math.max(0, Math.floor((anchorTop - origin.top + 0.1) / pitch));
+            const front = child.style.position === "absolute" || rect.left < origin.left - 0.1 || rect.right > origin.left + width + 0.1 || rect.top < origin.top + anchorPage * pitch - 0.1;
+            if (front && page !== anchorPage) continue;
+            const data = front ? wordDomData(child) : fragmentData(child, pageTop, pageTop + area, dom.document, columns > 1, geometry);
+            if (data) progress.fragments.push({ page: basePage + page, blockId: floatingTable.dataset.nodeId!, layer: front ? "front" : "body", topPx: front ? rect.top - pageTop + wordPx(setup.margins.top) : Math.max(0, rect.top - pageTop), leftPx: rect.left - origin.left + (front ? wordPx(setup.margins.left) : 0), widthPx: rect.width, data: stripFragmentOffset(data, dom.document) });
+            continue;
+          }
           const rect = child.getBoundingClientRect(), data = fragmentData(child, pageTop, pageTop + area, dom.document, columns > 1, geometry);
           if (data) {
             const normalized = columns > 1 ? { ...data, attrs: { ...data.attrs, style: (data.attrs.style ?? "") + ";left:0;top:0" } } : data;
             progress.fragments.push({ page: basePage + page, blockId: child.parentElement === flow ? child.dataset.nodeId ?? "word-v3-endnotes-" + descriptor.sectionIndex : node.nodeId, topPx: Math.max(0, rect.top - pageTop), leftPx: rect.left - origin.left, widthPx: rect.width, data: normalized, ...(rows ? { tableOffsetPx: progress.advance, tableEndPx: progress.advance + consumed } : {}) });
+          }
+        }
+      }
+      if (dom.drawings.active) for (let page = 0; page < measuredPageCount; page++) {
+        for (const container of flow.querySelectorAll<HTMLElement>('.sdk-word-floating-layer > .sdk-word-floating-page[data-page-id="word-v3-local-' + page + '"]')) {
+          const layer = Number(container.style.zIndex) < 0 ? "behind" as const : "front" as const;
+          for (const child of [...container.children] as HTMLElement[]) {
+            const rect = child.getBoundingClientRect(), objectId = child.dataset.nodeId ?? child.querySelector<HTMLElement>("[data-node-id]")?.dataset.nodeId ?? String(progress.fragments.length);
+            progress.fragments.push({ page: basePage + page, blockId: "float:" + objectId, layer, topPx: rect.top - origin.top - page * pitch + wordPx(setup.margins.top), leftPx: rect.left - origin.left + wordPx(setup.margins.left), widthPx: rect.width, data: stripFragmentOffset(wordDomData(child), dom.document) });
           }
         }
       }
@@ -541,6 +607,7 @@ export class OffscreenMeasurePool {
     if (!this.options.reuseUnchangedSuffix || view.blocks.length > 64 || view.records.some(record => ["noteReferences", "drawings", "nativeFragments", "section-review"].includes(record.field))) return undefined;
     const styles = this.session.getStyles(), descriptor = this.index.descriptor(view.chunkId), section = styles.word.metadata.sections[descriptor.sectionIndex ?? 0];
     if ((section?.columns?.count ?? 1) !== 1) return undefined;
+    if (view.blocks.some(node => floatingTableSource(node, styles)) || styles.themeCss.includes("--word-table-floating") && view.blocks.some(node => node.tagName === "table")) return undefined;
     const stack = [...view.blocks]; let cost = 0, units = 0;
     while (stack.length) { const node = stack.pop()!; cost += 1 + (node.runs?.length ?? 0); units += node.text?.length ?? 0; if (cost > 4000 || units > 100000 || node.properties.continuationOf || node.properties.continuationNext) return undefined; stack.push(...node.children); }
     return { metadata: styles.word.metadata, themeCss: styles.themeCss, key: JSON.stringify([descriptor, view.records, [...numbering], view.nodes.get(descriptor.rootNodeId)?.properties.styleAncestry]), signatures: view.blocks.map(node => wordNodeHtml(node)), boundaries: view.blocks.map(node => JSON.stringify([node.nodeId, node.kind, node.tagName, node.attributes])) };

@@ -22,6 +22,9 @@ import { composeWordTableProperties } from "../word-table-properties.js";
 import { composeWordTableSpacing } from "../word-table-spacing.js";
 import { composeWordTableBidi } from "../word-table-bidi.js";
 import { composeWordTableIndent } from "../word-table-indent.js";
+import { composeWordFloatingTables } from "../word-floating-tables.js";
+import { composeWordContinuationCells } from "../word-continuation-cells.js";
+import { wordCenterWrap } from "../word-center-wrap.js";
 import { composeWordRowSpacing } from "../word-row-spacing.js";
 import { composeWordRowHeights } from "../word-row-heights.js";
 import { composeWordTextRuns } from "../word-text-runs.js";
@@ -184,7 +187,7 @@ function restoreLanguageProjection(document: Document, projection: LanguageProje
     for (const name of owner.attrs) ownViewAttribute(item, name);
   }) as HTMLElement;
 }
-export interface WordChunkDomOptions { readonly blocks?: readonly WordNodeView[]; readonly lookahead?: () => WordNodeView | undefined; readonly fonts?: readonly WordWebFont[]; readonly limits: Readonly<RenderLimits>; readonly scope?: HTMLDivElement; readonly sharedThemeStyle?: HTMLStyleElement; readonly fontState?: WordChunkFontState; readonly checkpoint?: () => Promise<void>; readonly storyViews?: readonly WordChunkView[]; readonly flowWidthPx?: number; readonly signal?: AbortSignal; readonly languageCache?: WordLanguageProjectionCache; readonly cacheLanguageBlock?: (node: WordNodeView) => boolean }
+export interface WordChunkDomOptions { readonly rowOffset?: number; readonly blocks?: readonly WordNodeView[]; readonly lookahead?: () => WordNodeView | undefined; readonly fonts?: readonly WordWebFont[]; readonly limits: Readonly<RenderLimits>; readonly scope?: HTMLDivElement; readonly sharedThemeStyle?: HTMLStyleElement; readonly fontState?: WordChunkFontState; readonly checkpoint?: () => Promise<void>; readonly storyViews?: readonly WordChunkView[]; readonly flowWidthPx?: number; readonly signal?: AbortSignal; readonly languageCache?: WordLanguageProjectionCache; readonly cacheLanguageBlock?: (node: WordNodeView) => boolean }
 export interface WordChunkDom {
   readonly scope: HTMLElement;
   readonly article: HTMLElement;
@@ -195,6 +198,9 @@ export interface WordChunkDom {
   readonly fonts: ReturnType<typeof resolvePreviewFontsInScope>;
   readonly notes: ReturnType<typeof composeWordNotes>;
   readonly drawings: ReturnType<typeof composeWordDrawings>;
+  readonly floatingTables: ReturnType<typeof composeWordFloatingTables>;
+  readonly centeredWrap: ReturnType<typeof wordCenterWrap>;
+  readonly continuationCells: () => void;
   readonly punctuation: ReturnType<typeof wordPunctuationLayout>;
   readonly widths: ReturnType<typeof wordRunWidthLayout>;
   readonly tabs: ReturnType<typeof wordTabLayout>;
@@ -350,13 +356,13 @@ function layoutModel(styles: WordStyles, view: WordChunkView, descriptor: WordCh
   let sheets = modelSheets.get(styles); if (!sheets) { sheets = [{ path: "theme.css", css: styles.themeCss }]; modelSheets.set(styles, sheets); }
   let html: (() => string) | undefined, serialized: string | undefined;
   const snapshot = { metadata: scoped, get html() { return serialized ??= html?.() ?? ""; }, styles: sheets };
-  type LayoutNode = { readonly tagName: string; readonly attributes: Readonly<Record<string, string>>; readonly text: string; readonly parentNodeId?: string };
+  type LayoutNode = { readonly nodeId: string; readonly tagName: string; readonly attributes: Readonly<Record<string, string>>; readonly text: string; readonly parentNodeId?: string };
   const allNodes = new Map<string, LayoutNode>(); let anonymous = 0;
   const sourceText = (source: WordSourceNode): string => source.kind === "text" ? source.text : source.kind === "chunks" ? "" : source.tagName === "img" ? "\ufffc" : source.tagName === "br" ? "\n" : source.children.map(sourceText).join("");
   const sourceNode = (source: WordSourceNode, parentNodeId?: string): string | undefined => {
     if (source.kind !== "element") return undefined;
     const id = source.attributes["data-node-id"] ?? "word-v3-context-" + anonymous++;
-    allNodes.set(id, { tagName: source.tagName, attributes: source.attributes, text: sourceText(source), ...(parentNodeId ? { parentNodeId } : {}) });
+    allNodes.set(id, { nodeId: id, tagName: source.tagName, attributes: source.attributes, text: sourceText(source), ...(parentNodeId ? { parentNodeId } : {}) });
     for (const child of source.children) sourceNode(child, id);
     return id;
   };
@@ -542,9 +548,11 @@ export async function createWordChunkDom(document: Document, parent: HTMLElement
     decorate(scoped, word, scope); await checkpoint();
     const presentIds = new Set([...scope.querySelectorAll<HTMLElement>("[data-node-id]")].map(e => e.dataset.nodeId));
     const present = (items: readonly { readonly nodeId?: string | undefined }[] | undefined): boolean => Boolean(items?.some(item => item.nodeId && presentIds.has(item.nodeId)));
-    if (scope.querySelector("table")) {
+    const hasTable = Boolean(scope.querySelector("table"));
+    let rowSpacing: ReturnType<typeof composeWordRowSpacing> = new Map();
+    if (hasTable) {
       composeWordTableProperties(scoped, bridge.model); composeWordTableSpacing(scoped, bridge.model); composeWordTableBidi(scoped, bridge.model); await checkpoint();
-      composeWordTableIndent(scoped, bridge.model); composeWordRowSpacing(scoped, bridge.model, limits);
+      composeWordTableIndent(scoped, bridge.model); rowSpacing = composeWordRowSpacing(scoped, bridge.model, limits);
       const rowHeights = composeWordRowHeights(scoped, bridge.model); await checkpoint();
       for (const table of flow.querySelectorAll<HTMLTableElement>("table")) { composeWordTableLayout(scoped, limits, bridge.model, table, rowHeights); composeWordRowExceptions(scoped, bridge.model, limits, table); await checkpoint(); }
     }
@@ -552,13 +560,27 @@ export async function createWordChunkDom(document: Document, parent: HTMLElement
     if (present(word?.controls)) composeWordControls(scoped, bridge.model);
     if (present(word?.equations) || scope.querySelector("math,[data-word-equation]")) composeWordMath(scoped, bridge.model, limits, stack => stack); await checkpoint();
     const drawings = present(word?.drawings) ? composeWordDrawings(scoped, bridge.model, limits, source) : emptyDrawings;
+    // Only authored floating/table-continuation features activate these view
+    // passes. Ordinary text and ordinary tables keep the existing pipeline.
+    const floatingTables = hasTable && (styles.themeCss.includes("--word-table-floating") || flow.querySelector('table[style*="--word-table-floating"]'))
+      ? composeWordFloatingTables(scoped, bridge.model, limits) : emptyFloatingTables;
+    const continuation = hasTable && (rowSpacing.size > 0 || word?.tables.some(info => presentIds.has(info.nodeId) && info.continuationFormats?.length)
+      || ((styles.themeCss.includes("--word-row-") || flow.querySelector('[style*="--word-row-"]')) && flow.querySelector('td[rowspan],th[rowspan]')));
+    const continuationCells = continuation ? composeWordContinuationCells(scoped, bridge.model, limits, rowSpacing, options.rowOffset ?? 0) : emptyNoop;
+    const centeredWrap = drawings.active || floatingTables.active ? wordCenterWrap(scoped, bridge.model, limits) : emptyCenteredWrap;
+    // The pool is offscreen and hidden, while exclusion geometry deliberately
+    // ignores authored invisible text. Override only the affected unit.
+    if (centeredWrap.active) flow.style.visibility = "visible";
     const punctuation = wordPunctuationLayout(scoped, word, new Set(), limits, true), widths = wordRunWidthLayout(scoped, limits), tabs = scope.querySelector("[data-word-tab]") ? wordTabLayout(scoped, word ?? { tabs: [] } as unknown as WordMetadata) : emptyTabs;
     const grid = applyWordGrid(scoped, flow, bridge.metadata.sections[0]!, limits, word);
     widths.measure(flow); tabs.measure(flow); punctuation.measure(flow); grid?.measure();
     const notes = (present(word?.noteReferences) || word?.noteReferences?.some(reference => word.notes?.some(note => note.kind === "endnote" && note.noteId === reference.noteId))) ? composeWordNotes(scoped, bridge.model, source, limits) : emptyNotes;
-    return { scope, article, flow, document: scoped, source, metadata: bridge.metadata, fonts, notes, drawings, punctuation, widths, tabs, dispose() { notes.dispose(); drawings.reset(); punctuation.reset(); widths.reset(); grid?.dispose(); scope.remove(); scopedRoots.delete(owner); if (!options.scope) releaseWordChunkScope(scope); } };
+    return { scope, article, flow, document: scoped, source, metadata: bridge.metadata, fonts, notes, drawings, floatingTables, centeredWrap, continuationCells, punctuation, widths, tabs, dispose() { notes.dispose(); drawings.reset(); floatingTables.reset(); centeredWrap.reset(); punctuation.reset(); widths.reset(); grid?.dispose(); scope.remove(); scopedRoots.delete(owner); if (!options.scope) releaseWordChunkScope(scope); } };
   } catch (error) { scope.remove(); scopedRoots.delete(owner); if (!options.scope) releaseWordChunkScope(scope); throw error; }
 }
+const emptyNoop = (): void => {};
+const emptyFloatingTables: ReturnType<typeof composeWordFloatingTables> = { active: false, changed: false, diagnostics: [], reset() {}, measure() {} };
+const emptyCenteredWrap: ReturnType<typeof wordCenterWrap> = { active: false, changed: false, storiesChanged: false, reset() {}, measure() {} };
 const emptyTabs: ReturnType<typeof wordTabLayout> = { measure() {} };
 const emptyDrawings: ReturnType<typeof composeWordDrawings> = { active: false, changed: false, diagnostics: [], reset() {}, measure() { return undefined; } };
 const emptyNotes: ReturnType<typeof composeWordNotes> = { changed: false, requiredPages: 0, attachSections() {}, reserved() { return 0; }, minimumPage() { return undefined; }, measure(pages) { return pages; }, dispose() {} };

@@ -12,7 +12,7 @@ import { wordPx } from "./layout-index.js";
 import type { WordLayoutIndex } from "./layout-index.js";
 import type { OffscreenMeasurePool, WordPageFragment } from "./measure-pool.js";
 
-export const WORD_V3_CSS = `:host{display:block;font-family:serif;font-size:12pt}*{box-sizing:border-box}.word-v3-stage{position:relative;margin:0 auto}.word-v3-page{position:absolute;overflow:hidden;background:white;box-shadow:0 1px 5px #0003}.word-v3-body{position:absolute;overflow:hidden}.word-v3-fragment{position:absolute;display:flow-root}.word-v3-fragment>*{margin-top:0!important;margin-bottom:0!important}.sdk-story-label{display:none}.sdk-auxiliary{display:block}.sdk-page-gap{visibility:hidden}.sdk-field-display.sdk-field-lines{display:block;width:100%}.sdk-field-line{display:flex;align-items:baseline;box-sizing:border-box}.sdk-field-line-leader{flex:1;opacity:.75;overflow:hidden}.sdk-page-story{position:absolute;overflow:hidden}.word-v3-fragment img{max-width:100%}.word-v3-page [data-word-break]{display:none}`;
+export const WORD_V3_CSS = `:host{display:block;font-family:serif;font-size:12pt}*{box-sizing:border-box}.word-v3-stage{position:relative;margin:0 auto}.word-v3-page{position:absolute;isolation:isolate;overflow:hidden;background:white;box-shadow:0 1px 5px #0003}.word-v3-body{position:absolute;overflow:hidden;z-index:0}.word-v3-behind{position:absolute;inset:0;z-index:-1;pointer-events:none}.word-v3-front{position:absolute;inset:0;z-index:2;pointer-events:none}.word-v3-front [data-node-id],.word-v3-behind [data-node-id]{pointer-events:auto}.word-v3-fragment{position:absolute;display:flow-root}.word-v3-fragment>*:not(.sdk-word-floating-table){margin-top:0!important;margin-bottom:0!important}.sdk-story-label{display:none}.sdk-auxiliary{display:block}.sdk-page-gap{visibility:hidden}.sdk-field-display.sdk-field-lines{display:block;width:100%}.sdk-field-line{display:flex;align-items:baseline;box-sizing:border-box}.sdk-field-line-leader{flex:1;opacity:.75;overflow:hidden}.sdk-page-story{position:absolute;overflow:hidden}.word-v3-fragment img{max-width:100%}.word-v3-page [data-word-break]{display:none}`;
 interface Media { url: string; refs: number; release(): void; owned: boolean }
 /** URL ownership is per render surface; byte eviction remains the session's
  * AssetCacheManager LRU. Only attached page images acquire media references. */
@@ -22,28 +22,33 @@ export class WordPagePainter {
   private disposed = false;
   constructor(readonly session: WordKernelSession, readonly index: WordLayoutIndex, readonly pool: OffscreenMeasurePool, readonly fonts: readonly WordWebFont[] | undefined = undefined) {}
   async page(document: Document, band: WordPageBand): Promise<WordPaintedPage> {
-    const page = document.createElement("div"), body = document.createElement("div"), front = document.createElement("div");
+    const page = document.createElement("div"), body = document.createElement("div"), behind = document.createElement("div"), front = document.createElement("div");
     page.className = "word-v3-page"; page.dataset.wordPageIndex = String(band.pageIndex);
     page.style.cssText = `top:${band.rect.y}px;width:${band.rect.width}px;height:${band.rect.height}px`;
     body.className = "word-v3-body";
     body.style.cssText = `left:${wordPx(band.setup.margins.left)}px;top:${wordPx(band.setup.margins.top)}px;width:${wordPx(band.setup.width - band.setup.margins.left - band.setup.margins.right)}px;height:${wordPx(band.setup.height - band.setup.margins.top - band.setup.margins.bottom)}px`;
-    page.append(body, front);
+    behind.className = "word-v3-behind"; front.className = "word-v3-front";
+    page.append(behind, body, front);
     for (const slice of band.chunkSlices) {
       const result = this.pool.get(slice.chunkId); if (!result) continue;
       const localPage = band.pageIndex - this.index.firstPageForChunk(slice.chunkId);
-      const chunk = document.createElement("div"), article = document.createElement("article"), main = document.createElement("div"), flow = document.createElement("section");
-      chunk.dataset.wordChunkId = slice.chunkId;
-      article.dataset.officeKind = "document"; main.dataset.officeStory = "main";
-      const view = this.session.getChunk(slice.chunkId);
-      if (view) applyWordChunkAncestry(chunk, article, main, flow, view, this.index.descriptor(slice.chunkId), this.session.getStyles());
-      article.append(main); main.append(flow); chunk.append(article); body.append(chunk);
       const fragments = result.fragments.filter(fragment => fragment.page === localPage);
-      const projected = this.index.descriptor(slice.chunkId).tableRows && fragments.length
-        ? [tablePageSlice(fragments, this.index.getChunk(slice.chunkId).heightPx)] : fragments;
-      for (const fragment of projected) {
-        const wrapper = document.createElement("div"); wrapper.className = "word-v3-fragment"; wrapper.dataset.wordBlockId = fragment.blockId;
-        wrapper.style.cssText = `top:${fragment.topPx}px;left:${fragment.leftPx}px;width:${fragment.widthPx}px`;
-        wrapper.append(instantiateWordDomData(document, fragment.data)); flow.append(wrapper);
+      const bodyFragments = fragments.filter(fragment => !fragment.layer || fragment.layer === "body");
+      const projected = this.index.descriptor(slice.chunkId).tableRows && bodyFragments.length
+        ? [tablePageSlice(bodyFragments, this.index.getChunk(slice.chunkId).heightPx), ...fragments.filter(fragment => fragment.layer && fragment.layer !== "body")] : fragments;
+      for (const [layer, parent] of [["body", body], ["behind", behind], ["front", front]] as const) {
+        const chunk = document.createElement("div"), article = document.createElement("article"), main = document.createElement("div"), flow = document.createElement("section");
+        chunk.dataset.wordChunkId = slice.chunkId; chunk.dataset.wordLayer = layer;
+        article.dataset.officeKind = "document"; main.dataset.officeStory = "main";
+        const view = this.session.getChunk(slice.chunkId);
+        if (view) applyWordChunkAncestry(chunk, article, main, flow, view, this.index.descriptor(slice.chunkId), this.session.getStyles());
+        article.append(main); main.append(flow); chunk.append(article); parent.append(chunk);
+        for (const fragment of projected) {
+          if ((fragment.layer ?? "body") !== layer) continue;
+          const wrapper = document.createElement("div"); wrapper.className = "word-v3-fragment"; wrapper.dataset.wordBlockId = fragment.blockId; wrapper.dataset.wordLayer = layer;
+          wrapper.style.cssText = `top:${fragment.topPx}px;left:${fragment.leftPx}px;width:${fragment.widthPx}px`;
+          wrapper.append(instantiateWordDomData(document, fragment.data)); flow.append(wrapper);
+        }
       }
     }
     await this.stories(page, band);
