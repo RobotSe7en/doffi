@@ -7,7 +7,7 @@ export { validateKernelValue } from "./kernel-value.js";
 export type { ChunkCodecBudgets } from "./kernel-value.js";
 import { encode, decodeText } from "../document/package.js";
 import type { KernelChunkSnapshot, OpEnvelope } from "../kernel/types.js";
-import { ChunkManifestSchema, KernelChunkSnapshotShapeSchema, OpEnvelopeShapeSchema, StyleTokensSchema, SuggestionOverlaySchema } from "./schema.js";
+import { ChunkManifestSchema, ChunkManifestJsonSchema, KernelChunkSnapshotShapeSchema, OpEnvelopeShapeSchema, StyleTokensSchema, SuggestionOverlaySchema } from "./schema.js";
 import type { ChunkManifest, ChunkStyleTokens } from "./schema.js";
 
 function parse<T>(schema: z.ZodType<T>, value: unknown): T {
@@ -126,7 +126,7 @@ function readJson<T>(schema: z.ZodType<T>, bytes: Uint8Array, options?: ChunkCod
 }
 function writeJson<T>(schema: z.ZodType<T>, value: T, options?: ChunkCodecBudgets): Uint8Array { validateKernelValue(value, options); const result = encode(JSON.stringify(parse(schema, value))); if (result.length > budgets(options).maxBytes) limit(); return result; }
 export function encodeChunkManifest(manifest: ChunkManifest, options?: ChunkCodecBudgets): Uint8Array { return writeJson(ChunkManifestSchema, manifest, options); }
-export function decodeChunkManifest(bytes: Uint8Array, options?: ChunkCodecBudgets): ChunkManifest { return readJson(ChunkManifestSchema, bytes, options); }
+export function decodeChunkManifest(bytes: Uint8Array, options?: ChunkCodecBudgets): ChunkManifest { return readJson(ChunkManifestJsonSchema, bytes, options); }
 export function encodeStyleTokens(tokens: ChunkStyleTokens, options?: ChunkCodecBudgets): Uint8Array { return writeJson(StyleTokensSchema, tokens, options); }
 export function decodeStyleTokens(bytes: Uint8Array, options?: ChunkCodecBudgets): ChunkStyleTokens { return readJson(StyleTokensSchema, bytes, options); }
 export function encodeSuggestionOverlay(overlay: z.infer<typeof SuggestionOverlaySchema>, options?: ChunkCodecBudgets): Uint8Array { return writeJson(SuggestionOverlaySchema, overlay, options); }

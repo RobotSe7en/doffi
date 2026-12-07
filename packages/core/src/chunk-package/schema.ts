@@ -5,7 +5,8 @@ import type { ActorPresence, KernelChunkSnapshot, KernelOpPayload, KernelValue, 
 const id = z.string().min(1).max(1024);
 const natural = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const positive = natural.min(1);
-const digest = z.string().regex(/^[a-f0-9]{64}$/);
+const digestPattern = /^[a-f0-9]{64}$/;
+const digest = z.string().regex(digestPattern);
 export const ChunkIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/);
 export const SuggestionBranchIdSchema = z.templateLiteral(["sug:", z.string()]).refine(value => {
   const suffix = value.slice(4); return suffix.length > 0 && suffix.length <= 12_288 && suffix !== "." && suffix !== ".." && !/[/\\\u0000-\u001f\u007f?#]/.test(suffix);
@@ -60,9 +61,10 @@ export const KernelOutlineEntrySchema = z.strictObject({ nodeId: id, chunkId: Ch
 export const ChunkIndexEntrySchema = z.strictObject({
   snapshotPath: z.string(), opLogPath: z.string().optional(), sha256: digest.optional(), byteLength: natural.optional(), compactedClock: natural.optional(),
 });
-export const ChunkManifestSchema = z.strictObject({
+type ChunkIndexEntry = z.infer<typeof ChunkIndexEntrySchema>;
+function manifestSchema<Entry extends z.ZodType<ChunkIndexEntry>>(entrySchema: Entry) { return z.strictObject({
   formatVersion: z.literal(2), documentId: id, kind: z.enum(["document", "presentation", "workbook"]),
-  outline: z.array(KernelOutlineEntrySchema).max(1_000_000), chunkIndex: z.record(ChunkIdSchema, ChunkIndexEntrySchema),
+  outline: z.array(KernelOutlineEntrySchema).max(1_000_000), chunkIndex: z.record(ChunkIdSchema, entrySchema),
   assetIndex: z.record(digest, z.strictObject({ mimeType: id, byteLength: natural })), versionVector: VersionVectorSchema,
   /** Allocation metadata is not a synchronization acknowledgement of loaded operations. */
   allocationHighWater: z.strictObject({ actors: VersionVectorSchema, clock: natural }).optional(),
@@ -74,6 +76,25 @@ export const ChunkManifestSchema = z.strictObject({
   if (manifest.outline.some(entry => !Object.prototype.hasOwnProperty.call(manifest.chunkIndex, entry.chunkId)))
     ctx.addIssue({ code: "custom", message: "Outline references an unindexed chunk." });
 });
+}
+export const ChunkManifestSchema = manifestSchema(ChunkIndexEntrySchema);
+/** Decoder-only entry check. JSON parsing and budget preflight already proved
+ * plain, acyclic data; keep the same five fields without cloning each entry. */
+const jsonChunkIndexEntry = z.custom<ChunkIndexEntry>(value => {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const entry = value as Record<string, unknown>;
+  if (typeof entry.snapshotPath !== "string") return false;
+  for (const key of Object.keys(entry)) {
+    const field = entry[key];
+    if (key === "snapshotPath") continue;
+    if (key === "opLogPath") { if (field !== undefined && typeof field !== "string") return false; }
+    else if (key === "sha256") { if (field !== undefined && (typeof field !== "string" || !digestPattern.test(field))) return false; }
+    else if (key === "byteLength" || key === "compactedClock") { if (field !== undefined && (typeof field !== "number" || !Number.isSafeInteger(field) || field < 0)) return false; }
+    else return false;
+  }
+  return true;
+});
+export const ChunkManifestJsonSchema = manifestSchema(jsonChunkIndexEntry);
 export type ChunkManifest = z.infer<typeof ChunkManifestSchema>;
 export const StyleTokensSchema = z.strictObject({
   workbook: z.strictObject({ format: z.literal("doffi-workbook-chunks"), version: z.literal(1), data: KernelValueSchema }).optional(),
