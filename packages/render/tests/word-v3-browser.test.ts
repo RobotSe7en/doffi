@@ -66,12 +66,12 @@ describe("Word v3 actual Chromium", () => {
     const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{
       const {createWordKernelSession,mountVirtualizedWordCanvas}=window.wordV3;
       const session=createWordKernelSession({actorId:'table',store:window.testStore,clientOptions:{inlineFallback:true}});await session.open();
-      const measureStart=performance.now(),canvas=mountVirtualizedWordCanvas(document.getElementById('host'),session,{fonts:window.wordV3Fonts,background:false});await canvas.ready;
+      let units=0;const measureStart=performance.now(),canvas=mountVirtualizedWordCanvas(document.getElementById('host'),session,{fonts:window.wordV3Fonts,background:false,onUnitStart:()=>units++});await canvas.ready;
       let peakRows=0;const observer=new MutationObserver(()=>{peakRows=Math.max(peakRows,canvas.stage.querySelectorAll('tr').length+canvas.measurePool.element.querySelectorAll('tr').length)});observer.observe(canvas.element.shadowRoot,{childList:true,subtree:true});
       await canvas.measureAll();const measureMs=performance.now()-measureStart;await canvas.jumpToPage(canvas.layout.pageCount()-1);await canvas.syncViewport();
-      const result={measureMs,pages:canvas.layout.pageCount(),rows:canvas.stage.querySelectorAll('tr').length,peakRows,headers:canvas.stage.querySelectorAll('thead,[data-word-tbl-header]').length,placeholders:canvas.stage.querySelectorAll('[data-word-row-placeholder]').length,last:Boolean(canvas.stage.querySelector('[data-node-id="row519"]'))};observer.disconnect();canvas.dispose();await session.dispose();return result;
+      const result={measureMs,units,pages:canvas.layout.pageCount(),rows:canvas.stage.querySelectorAll('tr').length,peakRows,headers:canvas.stage.querySelectorAll('thead,[data-word-tbl-header]').length,placeholders:canvas.stage.querySelectorAll('[data-word-row-placeholder]').length,last:Boolean(canvas.stage.querySelector('[data-node-id="row519"]'))};observer.disconnect();canvas.dispose();await session.dispose();return result;
     })()`);
-    expect(result.measureMs).toBeLessThan(400); expect(result.pages).toBeGreaterThan(5); expect(result.rows).toBeLessThan(520); expect(result.peakRows).toBeLessThan(520); expect(result.headers).toBeGreaterThan(0); expect(result.placeholders).toBeGreaterThan(0); expect(result.last).toBe(true);
+    expect(result.measureMs).toBeLessThan(400); expect(result.units).toBeLessThan(50); expect(result.pages).toBeGreaterThan(5); expect(result.rows).toBeLessThan(520); expect(result.peakRows).toBeLessThan(520); expect(result.headers).toBeGreaterThan(0); expect(result.placeholders).toBeGreaterThan(0); expect(result.last).toBe(true);
   });
   it("isolates body variables across section units and never mutates the reusable pool style or theme", async () => {
     await install(await store(plan('<p class="word-normal" data-node-id="p0">第一节</p><p class="word-normal" data-node-id="p1">第二节</p>', 1)));
@@ -111,15 +111,16 @@ describe("Word v3 actual Chromium", () => {
     })()`);
     expect(result.count).toBeLessThan(8000); expect(result.mounted).toBeLessThan(10); expect(result.visibleMounted).toBe(true); expect(result.before).toEqual([]); expect(result.rejection).toBe("ResourceLimitExceeded");
   });
-  it("batches ordinary blocks without background progress notifications and uses only a first-row keep probe", async () => {
-    await install(await store(plan(Array.from({ length: 24 }, (_, i) => `<p class="word-normal" data-node-id="p${i}">正文 ${i}</p>`).join(""), 24)));
+  it.each([false, true])("batches paragraphs (page breaks: %s) without background progress and bounds the keep probe", async pageBreaks => {
+    await install(await store(plan(Array.from({ length: 24 }, (_, i) => `<p class="word-normal" data-node-id="p${i}"${pageBreaks ? ' style="break-before:page"' : ''}>正文 ${i}</p>`).join(""), 24)));
     const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{
       const {createWordKernelSession,WordLayoutIndex,OffscreenMeasurePool,createWordChunkDom,wordTableRowSlice,releaseWordChunkScope}=window.wordV3;const session=createWordKernelSession({actorId:'batches',store:window.testStore,clientOptions:{inlineFallback:true}});await session.open();let units=0,progress=0;const index=new WordLayoutIndex(session.getStyles().word),pool=new OffscreenMeasurePool(document.getElementById('host'),session,index,{fonts:window.wordV3Fonts,onProgress:()=>progress++,onUnitStart:()=>units++});const measured=await pool.request('s0.c0','background');
       const view=session.getChunk('s0.c0'),descriptor=index.descriptor('s0.c0'),p=view.blocks[0],row=i=>({nodeId:'r'+i,kind:'row',tagName:'tr',attributes:{'data-node-id':'r'+i},properties:{},children:[]}),table={nodeId:'big',kind:'table',tagName:'table',attributes:{'data-node-id':'big'},properties:{},children:Array.from({length:520},(_,i)=>row(i))};let probes=0;
       const probe=()=>{probes++;return wordTableRowSlice(table,0,1,false)};const options={limits:pool.limits,fonts:window.wordV3Fonts,scope:pool.element,sharedThemeStyle:document.querySelector('style[data-sdk-source-styles]'),blocks:[p],lookahead:probe};let dom=await createWordChunkDom(document,pool.element,view,session.getStyles(),descriptor,options);const normalRows=dom.flow.querySelectorAll('tr').length;dom.dispose();
-      const keep={...p,attributes:{...p.attributes,style:'break-after:avoid'}};dom=await createWordChunkDom(document,pool.element,view,session.getStyles(),descriptor,{...options,blocks:[keep]});const keepRows=dom.flow.querySelectorAll('tr').length;dom.dispose();pool.dispose();await session.dispose();return {units,progress,blocks:measured.metrics.blocks.length,normalRows,keepRows,probes};
+      const keep={...p,attributes:{...p.attributes,style:'break-after:avoid'}};dom=await createWordChunkDom(document,pool.element,view,session.getStyles(),descriptor,{...options,blocks:[keep]});const keepRows=dom.flow.querySelectorAll('tr').length;dom.dispose();pool.dispose();await session.dispose();return {units,progress,blocks:measured.metrics.blocks.length,pageCount:measured.metrics.pageCount,starts:measured.metrics.blocks.map(block=>block.startPage),normalRows,keepRows,probes};
     })()`);
     expect(result.units).toBeLessThanOrEqual(4); expect(result.progress).toBe(0); expect(result.blocks).toBe(24); expect(result.normalRows).toBe(0); expect(result.keepRows).toBe(1); expect(result.probes).toBe(1);
+    if (pageBreaks) { expect(result.pageCount).toBe(24); expect(result.starts).toEqual(Array.from({ length: 24 }, (_, i) => i)); }
   });
   it("captures whole children without Range geometry and keeps UTF-16 offsets on a clipped ancestor", async () => {
     // Four monospace glyphs fit across platforms without assuming a system font's pixel advance.

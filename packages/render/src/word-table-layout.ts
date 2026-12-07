@@ -9,10 +9,11 @@ export function composeWordTableLayout(
   limits: Readonly<RenderLimits>,
   model: ContentDocumentModel,
   scope?: HTMLTableElement,
+  rowHeights?: ReadonlyMap<HTMLTableRowElement, number>,
 ): void {
   const view = document.defaultView!;
   const word = model.snapshot().metadata.word;
-  const exactHeights = composeWordRowHeights(document, model, scope);
+  const exactHeights = rowHeights ?? composeWordRowHeights(document, model, scope);
   const tables = new Map(word?.tables.map((table) => [table.nodeId, table] as const));
   let count = scope ? Math.min(scope.querySelectorAll("*").length, limits.maxNodes) : document.querySelectorAll("*").length;
   for (const gap of (scope ?? document).querySelectorAll<HTMLElement>("[data-word-grid-gap]")) {
