@@ -1,12 +1,27 @@
 import { describe, expect, it, vi } from "vitest";
 import { createWordChunkPlan, createWordDocument, openDocument } from "@doffi/core";
 import type { WordChunkView, WordNodeView, WordStyles } from "@doffi/core";
-import { wordChunkNumberingStarts, wordTableRowSlice, validateWordChunkRecord } from "../src/word-v3/chunk-dom.js";
+import { wordChunkNumberingStarts, wordTableRowSlice, validateWordChunkRecord, WordLanguageProjectionCache } from "../src/word-v3/chunk-dom.js";
 import { loadWordFontProbe, releaseWordFontProbe } from "../src/word-font-probe.js";
 import { wordV3FieldsFromRecords } from "../src/word-v3/field-records.js";
 import { WordTaskScheduler } from "../src/word-v3/task-scheduler.js";
 const node = (nodeId: string, tagName = "p", attributes: Readonly<Record<string, string>> = {}, children: readonly WordNodeView[] = []): WordNodeView => ({ nodeId, tagName, kind: "paragraph", attributes: { "data-node-id": nodeId, ...attributes }, properties: {}, children });
 describe("chunk-local Word bridge", () => {
+  it("reuses immutable language projections without serializing text and rejects changed styling/order", () => {
+    const cache = new WordLanguageProjectionCache(), original: WordNodeView = { ...node("p"), text: "A𠀀\uFE0F中", from: 0, to: 5,
+      properties: { "css:margin": "0", "css:margin-left": "12pt", marks: { bold: true } } };
+    cache.set(original, { data: { tag: "p", attrs: {}, children: [original.text!] }, owners: [], bytes: 32, nodes: 2, context: "roles" });
+    const expected = cache.get(original, "roles"), moved = { ...structuredClone(original), from: 100, to: 105 };
+    let restored: unknown;
+    const serialize = vi.spyOn(JSON, "stringify").mockImplementation(() => { throw new Error("Language cache must not serialize typed nodes."); });
+    try { restored = cache.get(moved, "roles"); } finally { serialize.mockRestore(); }
+    expect(restored).toBe(expected);
+    expect(cache.get({ ...moved, properties: { ...moved.properties, marks: { bold: false } } }, "roles")).toBeUndefined();
+    expect(cache.get({ ...moved, properties: { "css:margin-left": "12pt", "css:margin": "0", marks: { bold: true } } }, "roles")).toBeUndefined();
+    expect(cache.get({ ...moved, text: "A𠀀中" }, "roles")).toBeUndefined();
+    expect(cache.get(moved, "new-role-context")).toBeUndefined();
+  });
+
   it("falls back to real timer tasks and unwinds a pending checkpoint on disposal", async () => {
     let next = 0;
     const callbacks = new Map<number, () => void>(), clearTimeout = vi.fn((id: number) => callbacks.delete(id));

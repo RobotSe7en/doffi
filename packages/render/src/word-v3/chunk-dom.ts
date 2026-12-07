@@ -86,7 +86,20 @@ interface LanguageProjection { readonly data: WordDomData; readonly owners: read
 // These fixed preprocessing stages use authored CSS strings, never glyph
 // metrics or FontFaceSet state. Every pool adds a private metric-probe face;
 // counting that face would invalidate otherwise identical language inputs.
+const fontIdentityAttributes = new Set(["data-node-id", "data-word-source-node", "data-word-from", "data-word-to"]);
 const languageInputs = ["--word-kinsoku", "--word-word-wrap", "--word-font-hint", "--word-font-ascii", "--word-font-hAnsi", "--word-font-eastAsia", "--word-font-cs", "--word-language-val", "--word-language-eastAsia", "--word-language-bidi", "--word-font-size-cs", "--word-bold-cs", "--word-italic-cs"];
+/** Immutable projection values are ordered plain data. Preserve property order:
+ * CSS shorthand/longhand application may depend on it. Identity short-circuits
+ * shared subtrees; text stays a string instead of becoming escaped JSON. */
+function sameLanguageValue(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (!left || !right || typeof left !== "object" || typeof right !== "object" || Array.isArray(left) !== Array.isArray(right)) return false;
+  if (Array.isArray(left) && left.length !== (right as unknown[]).length) return false;
+  const a = left as Record<string, unknown>, b = right as Record<string, unknown>, keys = Object.keys(a), other = Object.keys(b);
+  if (keys.length !== other.length) return false;
+  for (let i = 0; i < keys.length; i++) { const key = keys[i]!; if (key !== other[i] || !sameLanguageValue(a[key], b[key])) return false; }
+  return true;
+}
 /** Bounded inert preprocessing data, never a retained or detached DOM tree. */
 export class WordLanguageProjectionCache {
   private readonly values = new Map<string, { node: WordNodeView; projection: LanguageProjection }>();
@@ -107,8 +120,11 @@ export class WordLanguageProjectionCache {
       // Global chunk text offsets change when a preceding paragraph is edited.
       // Every input used by preprocessing, including permanent origins/marks,
       // must remain byte-for-byte equal; no digest or lossy hash is involved.
-      const key = (value: WordNodeView): string => JSON.stringify([value.nodeId, value.kind, value.tagName, value.properties, value.attributes, value.text, value.runs, value.children]);
-      same = key(old!.node) === key(node); this.equivalenceMs += performance.now() - start;
+      const before = old!.node;
+      same = before.nodeId === node.nodeId && before.kind === node.kind && before.tagName === node.tagName && before.text === node.text
+        && sameLanguageValue(before.properties, node.properties) && sameLanguageValue(before.attributes, node.attributes)
+        && sameLanguageValue(before.runs, node.runs) && sameLanguageValue(before.children, node.children);
+      this.equivalenceMs += performance.now() - start;
     }
     if (!same) { if (count) this.misses++; return undefined; }
     if (count) this.hits++;
@@ -414,7 +430,11 @@ export async function createWordChunkDom(document: Document, parent: HTMLElement
     const fontState = options.fontState, fontElements = [...article.querySelectorAll<HTMLElement>("*")];
     // Cache effective requests by source styling and script roles, not text or
     // node identity. A new inline style/ancestor/class still takes the full path.
-    const fontKey = scope.style.cssText + "\u0000" + [article, ...fontElements].map(e => e.localName + ":" + [...e.attributes].filter(a => !/^(?:data-node-id|data-word-source-node|data-word-from|data-word-to)$/.test(a.name) || styles.themeCss.includes(a.name)).map(a => a.name + "=" + a.value).join(";") + ":" + Number(/[\u2e80-\uffef]|\p{Script_Extensions=Han}/u.test(e.textContent ?? "")) + Number(/[\u0590-\u08ff]/.test(e.textContent ?? "")) + ":" + e.children.length).join("\u0000");
+    const styledIdentityAttributes = new Set([...fontIdentityAttributes].filter(name => styles.themeCss.includes(name)));
+    const fontKey = scope.style.cssText + "\u0000" + [article, ...fontElements].map(e => {
+      const text = e.textContent ?? "";
+      return e.localName + ":" + [...e.attributes].filter(a => !fontIdentityAttributes.has(a.name) || styledIdentityAttributes.has(a.name)).map(a => a.name + "=" + a.value).join(";") + ":" + Number(/[\u2e80-\uffef]|\p{Script_Extensions=Han}/u.test(text)) + Number(/[\u0590-\u08ff]/.test(text)) + ":" + e.children.length;
+    }).join("\u0000");
     let requested = fontState?.requests.get(fontKey);
     if (!requested) {
       const requestedCss: string[] = [];
