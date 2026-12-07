@@ -1,5 +1,4 @@
 import { expect, it } from "vitest";
-import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,7 +16,7 @@ it("matches every live physical page and fragment boundary with Node PDF for a c
   const harness = await createWordV3Browser(), results: unknown[] = [];
   try {
     const definitions = await harness.page.evaluate(() => (window as unknown as Record<string, any>).wordV3Fonts.map(({ load: _load, ...definition }: Record<string, unknown>) => definition)), webFonts: NodeWebFont[] = (definitions as Omit<NodeWebFont, "path" | "load">[]).map((definition, index) => ({ ...definition, path: resolve(root, harness.fontEvidence[index]!.file) }));
-    const browserExecutable = process.env.DOFFI_BROWSER_EXECUTABLE ?? process.env.DOFFI_CHROMIUM_EXECUTABLE ?? (existsSync("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome") ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" : undefined);
+    const browserExecutable = process.env.DOFFI_BROWSER_EXECUTABLE ?? process.env.DOFFI_CHROMIUM_EXECUTABLE;
     for (const [name, bytes] of [["complex-native-toc-table-notes", completeDocxV3Fixture({ headings: 42, revisions: 12, tableRows: 100, complexToc: true, tocRows: 12, tocSharedText: true, images: true })], ["native-chinese-fonts", new Uint8Array(await readFile(resolve(root, "examples/docx/09-chinese-fonts.docx")))]] as const) {
       const store = new InMemoryChunkStore({ formatVersion: 2, documentId: name, kind: "document", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
       await importDocxToChunkedPackage(bytes, store, { documentId: name, blocksPerChunk: 4, tableRowsPerChunk: 32 });
