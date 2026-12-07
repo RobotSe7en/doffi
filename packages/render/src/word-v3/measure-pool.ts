@@ -114,6 +114,7 @@ function wordNodeCost(node: WordNodeView): number {
 }
 function plainWordSource(node: WordNodeView): boolean {
   return !(node.runs ?? []).some(run => {
+    if (run.path.some(part => part.attributes["data-word-field-result"] !== undefined)) return true;
     const embed = run.embed; if (!embed) return false;
     return embed.kind !== "native-inline" || embed.source.tagName !== "span" || embed.source.children.length > 0 || Object.keys(embed.source.attributes).some(key => key !== "data-node-id");
   }) && !node.properties.opaque && node.children.every(plainWordSource);
@@ -153,6 +154,9 @@ function stripFragmentOffset(data: WordDomData, document: Document): WordDomData
   const style = document.createElement("div").style; style.cssText = data.attrs.style ?? "";
   for (const key of ["position", "left", "top", "right", "bottom", "margin", "margin-top", "margin-bottom", "margin-left", "margin-right", "float"]) style.removeProperty(key);
   return { ...data, attrs: { ...data.attrs, style: style.cssText } };
+}
+function hasWordSequenceFields(view: WordChunkView): boolean {
+  return view.records.some(record => record.field === "fields" && /^\s*SEQ\b/i.test(String((record.value as unknown as { instruction?: string }).instruction ?? "")));
 }
 const MAX_TABLE_UNIT_ROWS = 32;
 /** One hidden, reusable page-width container. A job advances one bounded unit
@@ -457,7 +461,9 @@ export class OffscreenMeasurePool {
       const measurementView = { ...view, records: view.records.filter(r => r.field !== "noteReferences" || ids.has((r.value as unknown as { nodeId: string }).nodeId)) };
       const existingReferences = new Set(measurementView.records.filter(record => record.field === "noteReferences").map(record => (record.value as unknown as { nodeId: string }).nodeId));
       for (const reference of finalEndnotes) if (!existingReferences.has(reference.nodeId)) measurementView.records.push({ field: "noteReferences", index: measurementView.records.length, value: reference as unknown as import("@doffi/core").KernelValue });
-      dom = await createWordChunkDom(this.element.ownerDocument, this.element, measurementView, this.session.getStyles(), { ...descriptor, numberingStart: progress.numbering.get(node.nodeId) ?? descriptor.numberingStart }, { blocks: batch, rowOffset: progress.row, lookahead, sharedThemeStyle: this.theme, fontState: this.fontState, storyViews, languageCache: this.languageCache, cacheLanguageBlock: block => /^(p|h[1-6])$/.test(block.tagName) && plainWordSource(block), flowWidthPx: section.columns?.widths ? Math.max(...section.columns.widths.map(wordPx)) : (width - wordPx(section.columns?.gap ?? 0) * (columns - 1)) / columns, scope: this.element, signal: job.controller.signal, checkpoint, limits: this.limits, ...(this.options.fonts ? { fonts: this.options.fonts } : {}) });
+      const sequenceChunk = hasWordSequenceFields(view);
+      const latestDescriptor = sequenceChunk ? this.session.getStyles().word.chunks.find(item => item.chunkId === job.id) ?? descriptor : descriptor;
+      dom = await createWordChunkDom(this.element.ownerDocument, this.element, measurementView, this.session.getStyles(), { ...latestDescriptor, numberingStart: progress.numbering.get(node.nodeId) ?? descriptor.numberingStart }, { blocks: batch, rowOffset: progress.row, lookahead, sharedThemeStyle: this.theme, fontState: this.fontState, storyViews, languageCache: this.languageCache, cacheLanguageBlock: block => /^(p|h[1-6])$/.test(block.tagName) && plainWordSource(block), flowWidthPx: section.columns?.widths ? Math.max(...section.columns.widths.map(wordPx)) : (width - wordPx(section.columns?.gap ?? 0) * (columns - 1)) / columns, scope: this.element, signal: job.controller.signal, checkpoint, limits: this.limits, ...(this.options.fonts ? { fonts: this.options.fonts } : {}) });
       if (job.cancelled || this.disposed) return undefined;
       progress.fontSamples.push({ from: progress.cursor, to: progress.cursor + batch.length, values: dom.fonts });
       for (const font of dom.fonts) {
@@ -604,7 +610,7 @@ export class OffscreenMeasurePool {
     }
   }
   private reuseContext(view: WordChunkView, numbering: Progress["numbering"]): ReuseContext | undefined {
-    if (!this.options.reuseUnchangedSuffix || view.blocks.length > 64 || view.records.some(record => ["noteReferences", "drawings", "nativeFragments", "section-review"].includes(record.field))) return undefined;
+    if (!this.options.reuseUnchangedSuffix || view.blocks.length > 64 || hasWordSequenceFields(view) || view.records.some(record => ["noteReferences", "drawings", "nativeFragments", "section-review"].includes(record.field))) return undefined;
     const styles = this.session.getStyles(), descriptor = this.index.descriptor(view.chunkId), section = styles.word.metadata.sections[descriptor.sectionIndex ?? 0];
     if ((section?.columns?.count ?? 1) !== 1) return undefined;
     if (view.blocks.some(node => floatingTableSource(node, styles)) || styles.themeCss.includes("--word-table-floating") && view.blocks.some(node => node.tagName === "table")) return undefined;

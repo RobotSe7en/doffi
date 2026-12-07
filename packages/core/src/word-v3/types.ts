@@ -60,6 +60,9 @@ export interface WordChunkDescriptor {
     readonly total: number;
   };
   readonly numberingStart: Readonly<Record<string, readonly number[]>>;
+  readonly seqStart?: Readonly<Record<string, number>>;
+  /** Derived counter transforms, so preceding edits propagate through cold chunks without loading them. */
+  readonly seqEffects?: Readonly<Record<string, { readonly reset?: number; readonly increment: number }>>;
 }
 export interface WordRecord {
   readonly field: string;
@@ -71,6 +74,7 @@ export interface WordSharedData {
   readonly shell: WordSourceNode;
   readonly chunks: readonly WordChunkDescriptor[];
   readonly nodeChunks: Readonly<Record<string, string>>;
+  readonly bookmarkTargets?: Readonly<Record<string, { readonly startNodeId: string; readonly blockNodeId: string; readonly chunkId: string }>>;
   readonly assets: Readonly<Record<string, WordCasReference>>;
   readonly stylePaths: readonly string[];
   readonly revisionChunks: Readonly<Record<string, readonly string[]>>;

@@ -1,7 +1,7 @@
-import { planWordTocRefresh } from "./toc-plan.js";
-import { createWordTocResult } from "./toc.js";
+import { planWordFieldRefresh, planWordTocRefresh } from "./toc-plan.js";
+import { createWordFieldLinesResult, createWordTocResult } from "./toc.js";
 import type { DeepReadonly } from "../runtime.js";
-import type { WordTocEntry } from "./toc.js";
+import type { WordDirectoryLine, WordTocEntry } from "./toc.js";
 import { WordSyncHistory, wordOpEnd, wordImportOp, wordVectorSeq } from "./sync-history.js";
 import { wordImageSize } from "./image-size.js";
 import { validateAssetFormat } from "../document/assets.js";
@@ -25,11 +25,11 @@ import type { WordMetadata } from "../contracts/word.js";
 import type { WordRevision } from "../contracts/word-revision.js";
 import { reviewWordTableStructures } from "./table-review.js";
 import { wordTableLayout } from "./table-layout.js";
-import { wordCssProperties } from "./chunk-model.js";
+import { wordCssProperties, wordSequenceEffect } from "./chunk-model.js";
 import { projectWordChunk, WordTextIndex } from "./block-projection.js";
 import { readWordStyles, setWordStyles, wordStore, wordValue } from "./storage.js";
 import { cleanWordClipboardText, WORD_V3_OBJECT, WORD_V3_SEPARATOR } from "./types.js";
-import type { WordClipboardContent, WordClipboardParagraph, WordClipboardRange, WordClipboardRun, WordPasteMode, WordAnnotation, WordAnnotationView, WordChunkView, WordEmbed, WordInlineOrigin, WordNodeView, WordPackageStore, WordSourceElement, WordStyles } from "./types.js";
+import type { WordChunkDescriptor, WordClipboardContent, WordClipboardParagraph, WordClipboardRange, WordClipboardRun, WordPasteMode, WordAnnotation, WordAnnotationView, WordChunkView, WordEmbed, WordInlineOrigin, WordNodeView, WordPackageStore, WordSourceElement, WordStyles } from "./types.js";
 export type WordNodeTarget = string | {
   readonly chunkId: string;
   readonly nodeId: string;
@@ -264,6 +264,8 @@ export class WordKernelSession {
   private readonly peers = new Map<string, ActorPresence>();
   private readonly changeListeners = new Set<(changedChunkIds: readonly string[]) => void>();
   private readonly syncHistory = new WordSyncHistory();
+  private readonly derivedChangedChunks = new Set<string>();
+  private readonly bookmarkTargetChunks = new Set<string>();
   private readonly chunkHeadings = new Map<string, WordChunkView["headings"]>();
   private readonly agentRunChunks = new Map<string, Set<string>>();
   private readonly branchChunks = new Map<string, Set<string>>();
@@ -288,6 +290,7 @@ export class WordKernelSession {
       fail("A Word session needs a document package.");
     const styles = await this.store.readStyles();
     this.styles = readWordStyles(styles.tokens, styles.themeCss);
+    for (const target of Object.values(this.styles.word.bookmarkTargets ?? {})) this.bookmarkTargetChunks.add(target.chunkId);
     for (const [id, chunks] of Object.entries(this.styles.word.collaboration?.agentRunChunks ?? {}))
       this.agentRunChunks.set(id, new Set(chunks));
     for (const [id, chunks] of Object.entries(this.styles.word.collaboration?.branchChunks ?? {}))
@@ -447,9 +450,55 @@ export class WordKernelSession {
       }
     this.loaded.set(projection.chunkId, value);
     this.updateOutline(projection.chunkId, value.view);
+    this.updateFieldIndices(value.view);
     for (const op of projection.suggestions)
       this.observe([op.operation]);
     return value;
+  }
+  /** Maintain small derived indices from a changed local view; never warm another chunk. */
+  private updateFieldIndices(view: WordChunkView): void {
+    const shared = this.styles.word, descriptor = shared.chunks.find(chunk => chunk.chunkId === view.chunkId)!;
+    const fields = new Map((shared.metadata.word?.fields ?? []).map(field => [field.nodeId, field])), bookmarks = new Map((shared.metadata.word?.bookmarks ?? []).filter(bookmark => shared.nodeChunks[bookmark.startNodeId] === view.chunkId).map(bookmark => [bookmark.name, bookmark]));
+    const removedFields = new Set<string>();
+    for (const record of view.records) {
+      if (record.field === "fields") { const field = record.value as unknown as WordMetadata["fields"][number]; fields.set(field.nodeId, field); }
+      if (record.field === "fieldRemovals") for (const id of record.value as readonly string[]) removedFields.add(id);
+      if (record.field === "bookmarks") { const bookmark = record.value as unknown as WordMetadata["bookmarks"][number]; bookmarks.set(bookmark.name, bookmark); }
+    }
+    let bookmarkTargets = shared.bookmarkTargets;
+    if (bookmarks.size || this.bookmarkTargetChunks.has(view.chunkId)) {
+      const owners = new Map<string, string>(), wanted = new Set([...bookmarks.values()].map(bookmark => bookmark.startNodeId));
+      const source = (value: import("./types.js").WordSourceNode, block: string): void => { if (value.kind !== "element") return; const id = value.attributes["data-node-id"]; if (id && wanted.has(id)) owners.set(id, block); value.children.forEach(child => source(child, block)); };
+      const visit = (node: WordNodeView, block: string): void => { if (wanted.has(node.nodeId)) owners.set(node.nodeId, block); for (const run of node.runs ?? []) { for (const path of run.path) { const id = path.attributes["data-node-id"]; if (id && wanted.has(id)) owners.set(id, block); } if (run.embed) source(run.embed.source, block); } node.children.forEach(child => visit(child, block)); };
+      for (const block of view.blocks) visit(block, block.nodeId);
+      const next = Object.fromEntries(Object.entries(bookmarkTargets ?? {}).filter(([, target]) => target.chunkId !== view.chunkId));
+      for (const bookmark of bookmarks.values()) { const blockNodeId = owners.get(bookmark.startNodeId); if (blockNodeId) Object.defineProperty(next, bookmark.name, { value: { startNodeId: bookmark.startNodeId, blockNodeId, chunkId: view.chunkId }, enumerable: true, configurable: true, writable: true }); }
+      if (owners.size) this.bookmarkTargetChunks.add(view.chunkId); else this.bookmarkTargetChunks.delete(view.chunkId);
+      const before = Object.entries(bookmarkTargets ?? {}), after = Object.entries(next);
+      if (before.length !== after.length || after.some(([name, target]) => { const prior = bookmarkTargets?.[name]; return !prior || prior.startNodeId !== target.startNodeId || prior.blockNodeId !== target.blockNodeId || prior.chunkId !== target.chunkId; })) bookmarkTargets = next;
+    }
+    let chunks = shared.chunks;
+    const sequenceFields = new Map([...fields].filter(([id, field]) => !removedFields.has(id) && /^\s*SEQ\s/i.test(field.instruction)));
+    if (sequenceFields.size || descriptor.seqEffects && Object.keys(descriptor.seqEffects).length) {
+      const effects: Record<string, { reset?: number; increment: number }> = Object.create(null), seen = new Set<string>();
+      const source = (value: import("./types.js").WordSourceNode): void => { if (value.kind !== "element") return; const id = value.attributes["data-node-id"], field = id ? sequenceFields.get(id) : undefined; if (field && !seen.has(id!)) { seen.add(id!); wordSequenceEffect(effects, field.instruction); } value.children.forEach(source); };
+      const visit = (node: WordNodeView): void => { const field = sequenceFields.get(node.nodeId); if (field && !seen.has(node.nodeId)) { seen.add(node.nodeId); wordSequenceEffect(effects, field.instruction); } for (const run of node.runs ?? []) if (run.embed) source(run.embed.source); node.children.forEach(visit); }; view.blocks.forEach(visit);
+      const equalEffects = (a: WordChunkDescriptor["seqEffects"], b: WordChunkDescriptor["seqEffects"]): boolean => Object.keys(a ?? {}).length === Object.keys(b ?? {}).length && Object.entries(a ?? {}).every(([key, effect]) => effect.reset === b?.[key]?.reset && effect.increment === b?.[key]?.increment);
+      if (!equalEffects(descriptor.seqEffects, effects)) {
+        const next = [...chunks], at = next.findIndex(chunk => chunk.chunkId === view.chunkId); next[at] = { ...descriptor, seqEffects: effects };
+        const state: Record<string, number> = Object.assign(Object.create(null), descriptor.seqStart);
+        for (let index = at; index < next.length; index++) {
+          const chunk = next[index]!;
+          if (index > at) {
+            const previous = chunk.seqStart ?? {}, keys = Object.keys(state);
+            if (keys.length !== Object.keys(previous).length || keys.some(key => state[key] !== previous[key])) { next[index] = { ...chunk, seqStart: { ...state } }; this.derivedChangedChunks.add(chunk.chunkId); }
+          }
+          for (const [key, effect] of Object.entries(chunk.seqEffects ?? {})) state[key] = (effect.reset ?? state[key] ?? 0) + effect.increment;
+        }
+        chunks = next;
+      }
+    }
+    if (bookmarkTargets !== shared.bookmarkTargets || chunks !== shared.chunks) this.styles = setWordStyles(this.styles.tokens, this.styles.themeCss, { ...shared, chunks, ...(bookmarkTargets ? { bookmarkTargets } : {}) });
   }
   private updateOutline(chunkId: string, view: WordChunkView): void {
     const previous = this.chunkHeadings.get(chunkId) ?? this.outline.filter(entry => entry.chunkId === chunkId), next = view.headings;
@@ -482,8 +531,8 @@ export class WordKernelSession {
     this.observe(result.operations);
     await this.persist(result.operations);
     await this.refresh(result.changedChunkIds);
-    if (result.changedChunkIds.length) {
-      const ids = Object.freeze([...result.changedChunkIds]);
+    if (result.changedChunkIds.length || this.derivedChangedChunks.size) {
+      const ids = Object.freeze([...new Set([...result.changedChunkIds, ...this.derivedChangedChunks])]); this.derivedChangedChunks.clear();
       for (const listener of this.changeListeners) listener(ids);
     }
     if (broadcast && this.connected && result.operations.length)
@@ -1260,11 +1309,17 @@ export class WordKernelSession {
       tx.set(chunkId, root, `record:fields:${id}`, { field: "fields", index: 1000000 + this.serial, value: { nodeId: id, instruction, resultState: "cached" } });
     });
   }
-  refreshTocField(fieldNodeId: string, entries: readonly WordTocEntry[]): Promise<void> {
+  refreshTocField(fieldNodeId: string, entries: readonly WordTocEntry[]): Promise<void> { return this.refreshFieldResult(fieldNodeId, entries); }
+  refreshDirectoryField(fieldNodeId: string, lines: readonly WordDirectoryLine[]): Promise<void> { return this.refreshFieldResult(fieldNodeId, undefined, lines); }
+  private refreshFieldResult(fieldNodeId: string, entries?: readonly WordTocEntry[], lines?: readonly WordDirectoryLine[]): Promise<void> {
     return this.edit(async tx => {
-      createWordTocResult({ kind: "element", tagName: "span", attributes: {}, children: [] }, entries);
-      const headings = new Set(this.outline.map(heading => heading.nodeId));
-      if (entries.some(entry => !headings.has(entry.targetNodeId))) fail("TOC references an unknown heading.");
+      if (entries) createWordTocResult({ kind: "element", tagName: "span", attributes: {}, children: [] }, entries);
+      if (entries) { const headings = new Set(this.outline.map(heading => heading.nodeId));
+        if (entries.some(entry => !headings.has(entry.targetNodeId))) fail("TOC references an unknown heading."); }
+      else {
+        createWordFieldLinesResult({ kind: "element", tagName: "span", attributes: {}, children: [] }, lines!);
+        if (lines!.some(line => line.targetNodeId && !this.styles.word.nodeChunks[line.targetNodeId] && ![...this.loaded.values()].some(loaded => loaded.view.nodes.has(line.targetNodeId!)))) fail("Directory references an unknown target.");
+      }
       const known = this.styles.word.nodeChunks[fieldNodeId];
       if (known) await this.ensure(known);
       const definitions = (): Map<string, DeepReadonly<WordMetadata["fields"][number]>> => {
@@ -1278,7 +1333,7 @@ export class WordKernelSession {
         return fields;
       };
       let field = definitions().get(fieldNodeId);
-      if (!field || !/^TOC(?:\s|$)/i.test(field.instruction.trim())) fail("The target is not a TOC field.");
+      if (!field || (entries ? !/^TOC(?:\s|$)/i.test(field.instruction.trim()) : !/^(?:INDEX|TOA|BIBLIOGRAPHY)(?:\s|$)/i.test(field.instruction.trim()) && !/^TOC\s[\s\S]*\\c(?:\s|$)/i.test(field.instruction.trim()))) fail("The target is not a supported directory field.");
       const body = this.styles.word.chunks.filter(chunk => chunk.sectionIndex !== undefined), ids = new Set<string>();
       for (const id of [field.nodeId, ...field.resultNodeIds ?? [], ...field.endNodeId ? [field.endNodeId] : []]) {
         const chunkId = this.styles.word.nodeChunks[id]; if (chunkId) ids.add(chunkId);
@@ -1289,7 +1344,7 @@ export class WordKernelSession {
         for (let index = begin; index <= end; index++) ids.add(body[index]!.chunkId);
       }
       await this.ensureChunksLoaded([...ids]); field = definitions().get(fieldNodeId)!;
-      const views = body.flatMap(chunk => this.loaded.get(chunk.chunkId)?.view ?? []), plan = planWordTocRefresh(views, field, entries);
+      const views = body.flatMap(chunk => this.loaded.get(chunk.chunkId)?.view ?? []), plan = entries ? planWordTocRefresh(views, field, entries) : planWordFieldRefresh(views, field, lines!);
       for (const change of plan.changes) {
         const node = this.loadedChunk(change.chunkId).view.nodes.get(change.nodeId) ?? fail("Missing TOC source paragraph.");
         for (const range of change.deleteRanges) this.textRange(node, range.from, range.to);
@@ -1809,6 +1864,7 @@ export class WordKernelSession {
               this.styles = setWordStyles(this.styles.tokens, this.styles.themeCss + "\n" + css, { ...this.styles.word, metadata: { ...this.styles.word.metadata, word: { ...word, styles: [...word.styles, style] } } });
           }
       }
+      for (const view of main) this.updateFieldIndices(view);
       for (const chunkId of this.loaded.keys())
         await this.store.commitChunkSnapshot(chunkId, await this.client.exportChunkSnapshot(chunkId), this.clock);
       const active = new Set(this.loaded.keys()), nodeChunks = Object.fromEntries(Object.entries(this.styles.word.nodeChunks).filter(([, chunk]) => !active.has(chunk))), annotationChunks = Object.fromEntries(Object.entries(this.styles.word.annotationChunks).filter(([, chunk]) => !active.has(chunk))), annotationFragments: Record<string, string[]> = Object.fromEntries(Object.entries(this.styles.word.annotationFragments ?? {}).map(([id, chunks]) => [id, chunks.filter(chunk => !active.has(chunk))])), revisionChunks: Record<string, string[]> = Object.fromEntries(Object.entries(this.styles.word.revisionChunks).map(([id, chunks]) => [id, chunks.filter(chunk => !active.has(chunk))]));

@@ -13,3 +13,9 @@ export { tablePageSlice as projectWordTablePageSlice } from "./page-dom.js";
 
 export { wordV3NodePage, wordV3PageLabel, readWordV3PageBoundary } from "./page-projection.js";
 export type { WordV3PageBoundary } from "./page-projection.js";
+
+export { evaluateWordTableFormula, formatWordDatePicture } from "../word-table-formulas.js";
+export { formatNumericPicture, applyWordFieldSwitches, parseXeInstruction, formatIndexField, parseTaInstruction, formatToaField, evaluateBibliographyField, tokenizeWordFieldArgs } from "../word-fields-eval.js";
+export type { ParsedXeEntry, ParsedTaEntry } from "../word-fields-eval.js";
+export { evaluateWordV3FieldInstruction, composeWordV3ChunkFields } from "./field-eval.js";
+export type { WordV3FieldContext } from "./field-eval.js";

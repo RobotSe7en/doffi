@@ -51,6 +51,17 @@ function nativeId(record: unknown): string | undefined {
       return value[key];
   return undefined;
 }
+/** Derived SEQ state uses the same Word switches as the renderer; it contains no document authority. */
+export function wordSequenceInstruction(instruction: string): { key: string; reset?: number; repeat: boolean } | undefined {
+  const match = /^\s*SEQ\s+(?:"([^"]+)"|([^\s\\]+))/i.exec(instruction); if (!match) return undefined;
+  const reset = /\\r\s+(-?\d+)/i.exec(instruction);
+  return { key: match[1] ?? match[2]!, ...(reset && Number.isSafeInteger(Number(reset[1])) ? { reset: Number(reset[1]) } : {}), repeat: /\\c(?:\s|$)/i.test(instruction) };
+}
+export function wordSequenceEffect(effects: Record<string, { reset?: number; increment: number }>, instruction: string): void {
+  const seq = wordSequenceInstruction(instruction); if (!seq || seq.repeat) return;
+  const effect = effects[seq.key] ?? { increment: 0 };
+  effects[seq.key] = seq.reset === undefined ? { ...effect, increment: effect.increment + 1 } : { reset: seq.reset, increment: 0 };
+}
 function embedKind(node: Tree.Element): WordEmbed["kind"] | undefined {
   const a = attrs(node);
   if (node.tagName === "img")
@@ -100,8 +111,13 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
     for (const level of definition.levels)
       if (level.pStyle && !styleLinks.has(level.pStyle))
         styleLinks.set(level.pStyle, { numberingId: definition.numberingId, level: level.level });
+  const sequence: Record<string, number> = Object.create(null), sequenceFields = new Map((metadata.word?.fields ?? []).map(field => [field.nodeId, field]));
+  let sequenceEffects: Record<string, { reset?: number; increment: number }> = Object.create(null);
   const snapshotNumbers = (): Record<string, readonly number[]> => Object.fromEntries(Object.entries(numbers).map(([key, value]) => [key, [...value]]));
   const countNumbers = (node: Tree.Node): void => {
+    if (element(node)) { const field = sequenceFields.get(id(node) ?? ""), seq = field ? wordSequenceInstruction(field.instruction) : undefined;
+      if (seq) { wordSequenceEffect(sequenceEffects, field!.instruction); if (!seq.repeat) sequence[seq.key] = seq.reset ?? (sequence[seq.key] ?? 0) + 1; }
+    }
     if (element(node) && paragraphTags.has(node.tagName)) {
       const a = attrs(node), linked = styleLinks.get(a["data-word-style"] ?? ""), key = a["data-word-numbering"] ?? linked?.numberingId, level = Number(a["data-word-level"] ?? linked?.level ?? 0), definition = key ? numbering.get(key) : undefined, rule = definition?.levels.find(l => l.level === level);
       if (key && definition && rule && a["data-word-numbering-off"] !== "true") {
@@ -117,7 +133,8 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
         countNumbers(child);
   };
   const add = (chunkId: string, ownerNodeId: string, roots: Tree.Element[], sectionIndex: number | undefined, storyIds: readonly string[], tableRows?: WordChunkDescriptor["tableRows"]): void => {
-    const descriptor: WordChunkDescriptor = { chunkId, rootNodeId: `word-chunk-${chunkId}`, ownerNodeId, topNodeIds: roots.map(root => id(root) ?? ""), storyIds, numberingStart: snapshotNumbers(), ...(sectionIndex === undefined ? {} : { sectionIndex }), ...(tableRows ? { tableRows } : {}) };
+    const seqStart = { ...sequence }; sequenceEffects = Object.create(null);
+    const descriptor: WordChunkDescriptor = { chunkId, rootNodeId: `word-chunk-${chunkId}`, ownerNodeId, topNodeIds: roots.map(root => id(root) ?? ""), storyIds, numberingStart: snapshotNumbers(), ...(Object.keys(seqStart).length ? { seqStart } : {}), seqEffects: sequenceEffects, ...(sectionIndex === undefined ? {} : { sectionIndex }), ...(tableRows ? { tableRows } : {}) };
     descriptors.push(descriptor);
     nodeChunks[ownerNodeId] ??= chunkId;
     work.set(chunkId, roots);
@@ -126,6 +143,7 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
     owners.set(ownerNodeId, chunks);
     for (const root of roots)
       countNumbers(root);
+    if (!Object.keys(sequenceEffects).length) { const { seqEffects: _effects, ...withoutEffects } = descriptor; descriptors[descriptors.length - 1] = withoutEffects; }
   };
   for (const [sectionIndex, section] of metadata.sections.entries()) {
     const source = nodes.get(section.rootNodeId);
@@ -499,7 +517,13 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
   applyBatches();
   for (const descriptor of descriptors)
     snapshots.push(kernels.get(descriptor.chunkId)!.exportChunk(descriptor.chunkId));
-  const word: WordSharedData = { metadata: sharedMetadata, shell, chunks: descriptors, nodeChunks, assets: options.assets ?? {}, stylePaths: snapshot.styles.map(s => s.path), revisionChunks, annotationChunks, annotationFragments, blocksPerChunk };
+  const bookmarkTargets: NonNullable<WordSharedData["bookmarkTargets"]> = Object.fromEntries((metadata.word?.bookmarks ?? []).flatMap(bookmark => {
+    const chunkId = nodeChunks[bookmark.startNodeId], descriptor = descriptors.find(d => d.chunkId === chunkId); if (!descriptor) return [];
+    let source = nodes.get(bookmark.startNodeId), blockNodeId: string | undefined;
+    while (source) { const nodeId = id(source); if (nodeId && descriptor.topNodeIds.includes(nodeId)) { blockNodeId = nodeId; break; } source = source.parentNode && element(source.parentNode) ? source.parentNode : undefined; }
+    return blockNodeId ? [[bookmark.name, { startNodeId: bookmark.startNodeId, blockNodeId, chunkId: descriptor.chunkId }]] : [];
+  }));
+  const word: WordSharedData = { metadata: sharedMetadata, shell, chunks: descriptors, nodeChunks, ...(Object.keys(bookmarkTargets).length ? { bookmarkTargets } : {}), assets: options.assets ?? {}, stylePaths: snapshot.styles.map(s => s.path), revisionChunks, annotationChunks, annotationFragments, blocksPerChunk };
   const themeCss = snapshot.styles.map((style, index) => `/*doffi-style:${index}*/\n${style.css}`).join("\n"), styles = setWordStyles({ colors: {}, fonts: {}, styles: {}, numbering: {} }, themeCss, word);
   return { styles, snapshots, manifest: { formatVersion: 2, documentId: snapshot.manifest.documentId, kind: "document", outline, chunkIndex: Object.fromEntries(descriptors.map(d => [d.chunkId, { snapshotPath: `chunks/${d.chunkId}.snap.bin`, opLogPath: `chunks/${d.chunkId}.oplog.bin` }])), assetIndex: Object.fromEntries(Object.values(options.assets ?? {}).map(a => [a.sha256, { mimeType: a.mimeType, byteLength: a.byteLength }])), versionVector: {} } };
 }

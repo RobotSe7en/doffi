@@ -7,8 +7,8 @@ export { createWordKernelSession, WordKernelSession, validateWordClipboardConten
 export type { WordKernelSessionOptions, WordNodeTarget, WordFormat, WordParagraphProperties, WordTextRangeEdit } from "./word-session.js";
 export { wordChunkAssetReferences } from "./asset-references.js";
 
-export { createWordTocResult } from "./toc.js";
-export type { WordTocEntry } from "./toc.js";
+export { createWordFieldLinesResult, createWordTocResult } from "./toc.js";
+export type { WordDirectoryLine, WordTocEntry } from "./toc.js";
 
-export { planWordTocRefresh } from "./toc-plan.js";
+export { planWordFieldRefresh, planWordTocRefresh } from "./toc-plan.js";
 export type { WordTocPlan, WordTocField, WordTocNodeChange } from "./toc-plan.js";

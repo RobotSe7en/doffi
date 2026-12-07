@@ -1,5 +1,6 @@
 import { DocumentError, encodeThemeCss, wordChunkAssetReferences, wordScriptRole, WordMetadataSchema } from "@doffi/core";
 import type { ContentDocumentModel, DeepReadonly, WordChunkDescriptor, WordChunkView, WordInlineRun, WordMetadata, WordNodeView, WordSourceElement, WordSourceNode, WordStyles, WordRecord } from "@doffi/core";
+import { composeWordV3ChunkFields } from "./field-eval.js";
 import { wordV3FieldsFromRecords } from "./field-records.js";
 import { abortableWordRead } from "./cancel.js";
 import { decorate } from "../decorate.js";
@@ -443,6 +444,9 @@ export async function createWordChunkDom(document: Document, parent: HTMLElement
     }
     bridge.setHtml(() => article.outerHTML);
     const scoped = scopedWordDocument(document, owner, options.sharedThemeStyle, scope), limits = options.limits;
+    const presentIds = new Set([...scope.querySelectorAll<HTMLElement>("[data-node-id]")].map(e => e.dataset.nodeId));
+    const present = (items: readonly { readonly nodeId?: string | undefined }[] | undefined): boolean => Boolean(items?.some(item => item.nodeId && presentIds.has(item.nodeId)));
+    if (present(word?.fields) || scope.querySelector("[data-word-field]")) composeWordV3ChunkFields(scoped, scope, view, styles, descriptor);
     let probes = scopeFontProbes.get(owner); if (!probes) { probes = new FontProbeCache(); scopeFontProbes.set(owner, probes); }
     await options.checkpoint?.();
     // Request the current unit's effective faces. Unused theme definitions do
@@ -546,8 +550,6 @@ export async function createWordChunkDom(document: Document, parent: HTMLElement
     const numberingFonts = hasNumbering ? composeWordNumbering(scoped, word, hosted, probes, undefined, descriptor.numberingStart) : []; await checkpoint();
     const fonts = [...textFonts, ...numberingFonts];
     decorate(scoped, word, scope); await checkpoint();
-    const presentIds = new Set([...scope.querySelectorAll<HTMLElement>("[data-node-id]")].map(e => e.dataset.nodeId));
-    const present = (items: readonly { readonly nodeId?: string | undefined }[] | undefined): boolean => Boolean(items?.some(item => item.nodeId && presentIds.has(item.nodeId)));
     const hasTable = Boolean(scope.querySelector("table"));
     let rowSpacing: ReturnType<typeof composeWordRowSpacing> = new Map();
     if (hasTable) {

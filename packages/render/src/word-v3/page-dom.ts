@@ -1,9 +1,11 @@
 import { DocumentError } from "@doffi/core";
-import type { WordKernelSession } from "@doffi/core";
+import type { WordKernelSession, WordNodeView, WordSourceNode } from "@doffi/core";
 import type { WordWebFont } from "../fonts.js";
 import { composeWordPageBorders } from "../word-page-borders.js";
 import { wordV3FieldsFromRecords } from "./field-records.js";
 import { wordV3NodePage, wordV3PageLabel } from "./page-projection.js";
+import { evaluateWordV3FieldInstruction, paintWordV3FieldResult } from "./field-eval.js";
+import { tokenizeWordFieldArgs } from "../word-fields-eval.js";
 import { pageLabel } from "../page-label.js";
 import { instantiateWordDomData, instantiateWordNode, applyWordChunkAncestry } from "./chunk-dom.js";
 import type { WordDomData } from "./chunk-dom.js";
@@ -107,19 +109,74 @@ export class WordPagePainter {
     for (const label of page.querySelectorAll<HTMLElement>(".sdk-field-page[data-word-toc-target],[data-word-toc-target] .sdk-field-page,[data-word-toc-target] .sdk-field-line-page")) {
       const target = label.dataset.wordTocTarget ?? label.closest<HTMLElement>("[data-word-toc-target]")?.dataset.wordTocTarget;
       const chunkId = target ? this.session.getStyles().word.nodeChunks[target] : undefined;
-      if (target && chunkId) label.textContent = wordV3PageLabel(this.session, this.index, wordV3NodePage(this.index, chunkId, target));
+      if (target && chunkId) {
+        const block = this.session.getChunk(chunkId)?.blocks.find(node => containsSourceNode(node, target));
+        label.textContent = wordV3PageLabel(this.session, this.index, wordV3NodePage(this.index, chunkId, target, block?.nodeId));
+      }
     }
     const chunks = new Set(band.chunkSlices.map(s => s.chunkId));
     for (const story of page.querySelectorAll<HTMLElement>("[data-word-story-chunks]")) for (const id of story.dataset.wordStoryChunks!.split(" ")) chunks.add(id);
     const fields = wordV3FieldsFromRecords(metadata.word?.fields ?? [], [...chunks].flatMap(id => this.session.getChunk(id)?.records ?? []));
+    const fieldMap = new Map(fields.map(field => [field.nodeId, field]));
+    const instructionOnly = new Set(fields.flatMap(field => field.instructionFields?.map(item => item.fieldNodeId) ?? []));
+    const resolve = (kind: string, instruction: string): string | undefined => {
+      if (kind === "PAGE") return pageLabel((section.pageNumberStart ?? (band.pageIndex - band.sectionPageIndex + 1)) + band.sectionPageIndex, section.pageNumberFormat ?? "decimal");
+      if (kind === "NUMPAGES") return String(this.index.pageCount());
+      if (kind === "SECTION") return String(band.sectionIndex + 1);
+      if (kind === "SECTIONPAGES") return String(this.index.sectionPageCount(band.sectionIndex));
+      if (kind === "PAGEREF") {
+        const name = tokenizeWordFieldArgs(instruction.replace(/^\s*PAGEREF\s*/i, ""))[0], target = name ? this.session.getStyles().word.bookmarkTargets?.[name] : undefined;
+        if (target) return wordV3PageLabel(this.session, this.index, wordV3NodePage(this.index, target.chunkId, target.startNodeId, target.blockNodeId));
+      }
+      if (kind === "STYLEREF") return this.styleReference(page, band, instruction);
+      if (kind === "DOCPROPERTY") {
+        const name = tokenizeWordFieldArgs(instruction.replace(/^\s*DOCPROPERTY\s*/i, ""))[0]?.toLowerCase();
+        if (name === "pages") return String(this.index.pageCount());
+      }
+      return undefined;
+    };
     for (const field of fields) {
-      const kind = field.instruction.trim().split(/\s+/)[0]?.toUpperCase();
-      if (kind !== "PAGE" && kind !== "NUMPAGES") continue;
-      const value = kind === "NUMPAGES" ? String(this.index.pageCount()) : pageLabel((section.pageNumberStart ?? (band.pageIndex - band.sectionPageIndex + 1)) + band.sectionPageIndex, section.pageNumberFormat ?? "decimal");
-      const ids = field.resultNodeIds?.length ? field.resultNodeIds : [field.nodeId];
-      for (const id of ids) for (const element of page.querySelectorAll<HTMLElement>('[data-node-id="' + CSS.escape(id) + '"]')) element.textContent = value;
+      if (instructionOnly.has(field.nodeId)) { paintWordV3FieldResult(page, field, ""); continue; }
+      if (field.locked) continue;
+      // Page/story evaluation also resolves nested PAGE/NUMPAGES instructions.
+      // A table formula has already used its complete source matrix in the pool.
+      const value = evaluateWordV3FieldInstruction(field.instruction, { metadata, ...(metadata.word ? { word: metadata.word } : {}), fields, fieldMap, fieldId: field.nodeId, resolve });
+      if (value !== undefined) paintWordV3FieldResult(page, field, value);
     }
   }
+  private styleReference(page: HTMLElement, band: WordPageBand, instruction: string): string | undefined {
+    const name = tokenizeWordFieldArgs(instruction.replace(/^\s*STYLEREF\s*/i, ""))[0]; if (!name) return undefined;
+    const word = this.session.getStyles().word, style = word.metadata.word?.styles.find(item => item.styleId === name || item.name?.toLowerCase() === name.toLowerCase());
+    const heading = /^(?:Heading\s*)?([1-6])$/i.exec(name), level = heading ? Number(heading[1]) : undefined;
+    const matches = (tag: string, attrs: Readonly<Record<string, string>>): boolean => level !== undefined
+      ? tag === "h" + level || Number(attrs["data-word-outline-level"]) === level - 1
+      : attrs["data-word-style"] === (style?.styleId ?? name) || !!style?.cssClass && (attrs.class ?? "").split(/\s+/).includes(style.cssClass);
+    const current = [...page.querySelectorAll<HTMLElement>(".word-v3-body p,.word-v3-body h1,.word-v3-body h2,.word-v3-body h3,.word-v3-body h4,.word-v3-body h5,.word-v3-body h6")]
+      .filter(item => matches(item.localName, Object.fromEntries([...item.attributes].map(attr => [attr.name, attr.value]))));
+    if (current.length) return (/\\l\b/i.test(instruction) ? current[current.length - 1] : current[0])!.textContent ?? "";
+    if (level !== undefined) {
+      const outline = this.session.readOutline().filter(item => item.level === level);
+      let previous: string | undefined;
+      for (const item of outline) {
+        const itemPage = wordV3NodePage(this.index, item.chunkId, item.nodeId);
+        if (itemPage > band.pageIndex) break;
+        previous = item.title;
+      }
+      if (previous !== undefined) return previous;
+    }
+    // Non-heading styles inspect only source chunks already loaded by the host.
+    // No page field may turn a cold reference into an implicit whole-doc read.
+    let previous: string | undefined;
+    for (const id of this.index.chunkIds) {
+      if (this.index.firstPageForChunk(id) > band.pageIndex) break;
+      const view = this.session.getChunk(id); if (!view) continue;
+      for (const node of view.nodes.values()) {
+        if (node.text !== undefined && matches(node.tagName, node.attributes) && wordV3NodePage(this.index, id, node.nodeId) <= band.pageIndex) previous = node.text;
+      }
+    }
+    return previous;
+  }
+
   dispose(): void { if (this.disposed) return; this.disposed = true; for (const [sha, entry] of this.media) this.release(sha, entry); }
 }
 export interface WordPaintedPage { readonly element: HTMLElement; dispose(): void; activate(): Promise<void> }
@@ -149,4 +206,10 @@ export function tablePageSlice(fragments: readonly WordPageFragment[], totalHeig
     { tag: "tbody", attrs: {}, children: [placeholder("before", offset), ...rows, placeholder("after", totalHeight - end)] },
   ] };
   return { ...first, topPx: first.topPx - offset, data };
+}
+
+function containsSourceNode(node: WordNodeView, id: string): boolean {
+  if (node.nodeId === id || node.children.some(child => containsSourceNode(child, id))) return true;
+  const source = (value: WordSourceNode): boolean => value.kind === "element" && (value.attributes["data-node-id"] === id || value.children.some(source));
+  return (node.runs ?? []).some(run => run.path.some(source) || !!run.embed && source(run.embed.source));
 }
