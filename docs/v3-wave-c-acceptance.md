@@ -1,4 +1,50 @@
-# v3 Wave C 本地交付与验收
+# v3 Wave C / C.5 本地交付与验收
+
+## Wave C.5 收口（2026-12-07）
+
+基于 `origin/feat/v3-wave-c@18943bba`，三个 Track 的清理与修复已实现，代码冻结点为 `ff66f606`。本轮按用户提供的 Apple M5 复测结论聚焦 Bug 与去重，不追逐 i3 跑分。以下记录本工作区的实际验收；**本机全库测试仍有三项性能失败，不能标记为全绿**。
+
+### 实施范围与保留边界
+
+- Core 删除六个孤立源文件，将 `schema-registry.ts` 从 923 行缩至 154 行；数组首错预检仅使用 Zod 公开类，再执行完整 `safeParse`，保留 128 MiB 下拒绝十万条非法批注的能力。
+- 拆除 Kernel 投影源与 inline 输出预算的两条全局 WeakMap 通道，恢复隔离投影和统一响应校验。Manifest 使用唯一 Schema；JSON 与普通 KernelValue 共用一个迭代遍历；私有序列化合入 codec，公开入口显式导出原有 16 个 codec 符号。
+- 修复表格审阅的宽度样式拼接、零宽缩放、外层删除优先级及存活单元格子树保留。回归覆盖自定义嵌套位置、无孤立 gap、一次撤销/重做整个审阅批次；零宽几何在 Kernel 审阅边界验证，原生元数据仍要求正列宽。
+- 修复 section flow 内 words 下划线的段落扫描，以合成原生 DOCX 覆盖预览与编辑后的共享渲染；合并 Workbook Canvas 文字快慢路径的公共布局计算。
+- Node 分别传递输入/输出预算，规范转换错误码，并将损坏的包、selector、vector 与转换配置 JSON 转为有类型的错误。测试覆盖 HTTP 400、子进程内输出上限，以及合法 PNG 输出大于输入预算。
+- 删除 Playground 死图标文件与类型循环引用。临时消费宿主透传 `packageManager`；十处浏览器调用方接入现有 `scripts/playwright.mjs`，优先使用已安装的 Playwright 固定浏览器；CI 补充 Node 包目录独立分页检查。
+
+Workbook 打印桥 V1 双哈希、Word block projection 的两行早退与对应测试，以及 `WordSharedDataSchema.safeParse(..., { jitless: true })` 均保持不变。根 `scripts/` 仍恰好 16 个文件；公开 `@doffi/core` 入口不含 `serializeOwnedManifest`，真实 tarball 消费也断言这一点。SDK 运行时没有增加系统浏览器探测，性能门槛与既有负载没有调整。
+
+### 最终验证
+
+实测环境：Ubuntu 25.10 x86_64、Intel Core i3-10100、Node.js 24.13.0、pnpm 10.28.2、Playwright Chromium 156.0.8078.4；`fonts/local/` 缺席。验收命令未手动设置 `DOFFI_BROWSER_EXECUTABLE`。
+
+先执行 `tsc --build --clean tsconfig.json`，删除五包旧 `dist/` 与 `.cache/tsbuild`，再构建和检查；最终代码检查结果如下：
+
+| 检查 | 结果 |
+| --- | --- |
+| `pnpm check:boundaries` | 退出码 0，0 违规 |
+| `pnpm build` | 退出码 0，五包、Worker、Render browser 与 Playground 构建通过 |
+| `pnpm check:compat` | 退出码 0，0 违规 |
+| `NODE_OPTIONS=--max-old-space-size=8192 pnpm typecheck:built` | 退出码 0 |
+| `pnpm exec vitest run --maxWorkers=1` | **1212 passed / 3 failed / 0 skipped**，112 个文件，310.40s，退出码 1 |
+| 五个指定 Core 测试文件及 128 MiB OOM 断言 | 全部通过，包含于上述全库结果 |
+| 真实 tarball 消费 | 4 项通过，包含于上述全库结果；无退役构建残留 |
+| `pnpm --filter @doffi/node exec vitest run --maxWorkers=1 tests/v3-word-pagination.test.ts` | 1 passed / 0 failed / 0 skipped，9.83s，退出码 0 |
+| `node scripts/v3-wave-b-smoke.mjs` | `passed: true`，三格式打开/编辑/下载、同画布切换、两个 classic Worker、Word 打印一页；页面错误 0，退出码 0 |
+| `git diff --check`、Node 基准内层生成代码语法检查 | 通过 |
+
+全库失败仍为以下未放宽的既有性能断言：
+
+| 项目 | 本次实测 | 原门槛 |
+| --- | ---: | ---: |
+| Kernel 10,024 op / 5 副本 fuzz | 2863.61ms | <2000ms |
+| Kernel 5000 次中间编辑 + 200 marks | 443.37ms | <250ms |
+| 520 行表格分片测量 | 598.30ms | <400ms |
+
+日志：`/tmp/doffi-c5-{boundaries,build,compat,types,tests,node-cwd,smoke}.log`。本轮没有重跑下方历史记录中的独立大规模基准，也没有将其历史失败改写为通过。变更仅提交在 `feat/v3-wave-c`；未 push、未改动 main、未发布 npm 包。
+
+## Wave C 原始交付记录（18943bba）
 
 状态：公共入口切流和退役代码清理已实现，**Wave C 终极验收未通过，不能标记全部完成**。本轮最终验证结果见下表。未将性能失败改写为通过，未降低阈值或减少负载。按用户要求结束本轮调优。
 
