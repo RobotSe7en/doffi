@@ -24,21 +24,21 @@
   <a href="COMMERCIAL-LICENSE.md">商业授权</a>
 </p>
 
-**doffi** 是面向人和宿主智能体协作的 TypeScript 办公文档 SDK 与可嵌入工作台。它以带语义的 HTML 文档包保存内容、样式、资源和批注，提供 Office 导入、浏览器编辑、框选批注、修改提案审阅与可编辑 Office 导出。Word、PPT 和 Excel 共用文档身份、事务与历史，各自保留适合的布局和编辑方式。
+**doffi** 是面向人和宿主智能体协作的 TypeScript 办公文档 SDK 与可嵌入工作台。它以分块协同包与 CAS 媒体指针保存内容、样式、资源和批注，提供 Office 编解码、浏览器编辑、永久锚点批注和人机协作。Word、PPT 和 Excel 共用第一方 Kernel、OpLog 与协作边界，各自保留适合的布局和编辑方式。
 
-用户可以直接修改文档，也可以选中内容、添加批注，再由宿主智能体返回结构化提案。提案先在隔离候选中展示差异，确认后整批应用，并进入与人工编辑相同的撤销历史。达智是首个宿主；其他应用可通过普通 JavaScript、可选 React 包装或底层 API 接入。
+用户可以直接修改文档，也可以由宿主智能体生成受控 Op，进入建议覆层或经授权直接提交。SDK 不持有模型运行时、身份或网络房间；宿主通过普通 JavaScript、可选 React 包装或无状态 Node API 接入。
 
-> **当前进度**　独立 Word 与 PPT 的读取、编辑、原生输出及打包闭环已完成。Excel 的读取、编辑与计算已合并。输出分支支持 XLSX、文档包和 PDF/PNG，并已接通 Playground 与 CLI。R3-20 已接入独立打包检查，阶段验收见输出能力矩阵。项目尚未发布 npm 包。 [PR #31](https://github.com/RobotSe7en/doffi/pull/31) · [输出能力矩阵](docs/workbook-output-acceptance.md)
+> **当前进度**　三格式公共入口现使用 v3 分块协同包与 Kernel 会话。Word 使用虚拟正文，Excel 使用 Canvas 网格，PPT 使用单页舞台；`@doffi/node` 提供无状态编解码、切片、Op、压缩与 PDF/PNG。项目尚未发布 npm 包。Wave C 本地验收与未验证边界见 [验收记录](docs/v3-wave-c-acceptance.md)。
 
 ---
 
 ## 核心理念
 
 **1. 一份可保存的文档源。**
-HTML、CSS、格式元数据、资源和批注共同组成版本化文档包。编辑器 DOM、分页测量和公式计算结果均由源派生，保存与重开沿用同一格式。
+分块快照、OpLog、共享样式、资源指针与批注共同组成版本化协同包。HTML/CSS、编辑器 DOM、分页测量和公式计算结果均由源派生。
 
 **2. 人工与智能体共享事务。**
-输入、对象操作、批注和模型提案均经过类型化事务。完整批次先校验，再提交一个修订和一个撤销步骤；候选预览保持隔离，过期提案按修订拒绝。
+输入、对象操作、批注和模型提案均经过类型化事务。完整批次先校验，再提交一个修订和一个撤销步骤；候选预览保持隔离，Op 携带明确的版本上下文。
 
 **3. 保留每种格式的语义。**
 Word 使用流式正文与分页，PPT 使用固定画布与定位对象，Excel 使用分块来源、虚拟网格与第一方公式计算。共享协作协议，同时保留段落、幻灯片、单元格各自的结构。
@@ -47,7 +47,7 @@ Word 使用流式正文与分页，PPT 使用固定画布与定位对象，Excel
 OOXML 读写、样式映射、公式解析和引用重写由本项目实现；ZIP、XML、哈希等通用能力复用成熟库。导入对不支持或超预算的结构明确失败，导出报告无法表达的批注等损失；独立来源、实际 Office 重存和固定字体参考共同验证已声明范围。
 
 **5. 宿主拥有产品与智能体运行。**
-SDK 管理文档、选区、批注、候选和历史。宿主提供身份、授权字节、资源、正式存储、模型执行与部署；批注请求和提案通过公开协议交换。SDK 可独立运行，也可嵌入宿主现有的工作空间。
+SDK 管理分块文档、选区、批注、建议覆层和 OpLog。宿主提供身份、授权字节、资源、正式存储、同步传输、模型执行与部署。SDK 可独立运行，也可嵌入宿主现有的工作空间。
 
 ## 支持进度
 
@@ -76,52 +76,32 @@ pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-打开终端显示的本地地址，即可载入 Word、PPT 或一万行 XLSX 样例，也可打开自己的受支持文件。Playground 提供编辑、批注、撤销重做和文档包保存重开。「文件」选项卡可下载原生文件、PDF 或 PNG。固定提案样例用于演示请求、差异审阅和整批应用，实际模型执行由宿主接入。
+打开终端显示的本地地址，首页直接进入 Word、PPT 或 Excel v3，可新建、打开本地 Office 文件、加载内置样例并导出下载。
 
-默认启动会读取 [`fonts/local/`](fonts/README.md) 中的本地字体清单，浏览器按文档需要自动加载，PDF／PNG 服务使用同一配置。该目录由 Git 忽略，不进入 SDK 包。
-
-三种格式的标题栏、功能区、字体／字号菜单、色板、SVG 图标和状态栏随 `@doffi/editor/react` 的 `OfficeWorkspace` 提供。其他宿主可直接复用，接入自己的文件与保存回调，无需复制 Playground CSS。见[工作台接入](docs/workbench.md#react-与-playground)。
+默认启动读取 [`fonts/local/`](fonts/README.md) 中的本地字体清单；该目录不存在时使用仓库内开源字体。浏览器和 PDF／PNG 服务使用同一配置，本地字体不进入 SDK 包。
 
 ### 使用 SDK
 
-五个库使用 `@doffi/*` 包名，目前通过 workspace 或本地 tarball 消费。下面的 Node.js 示例读取 DOCX、通过统一事务标记一条已有批注为已解决，再导出当前源：
+五个库使用 `@doffi/*` 包名，通过 workspace 或本地 tarball 消费。Node.js 通过宿主提供的字节和存储适配器编解码，不持有身份、网络房间或模型运行状态：
 
 ```ts
 import { readFile, writeFile } from "node:fs/promises";
-import { createDocumentSession, openDocument } from "@doffi/core";
-import { exportDocx, importDocx } from "@doffi/office";
+import {
+  emptyChunkPackage, importOfficeToChunkedPackage,
+  exportChunkedPackageToOffice, readDocumentOutline,
+} from "@doffi/node";
 
-const files = importDocx(new Uint8Array(await readFile("input.docx")), {
-  documentId: "host-authorized-document",
-});
-const session = createDocumentSession(openDocument(files, { kind: "document" }));
-
-try {
-  const annotation = session.getAnnotations()[0];
-  if (annotation) {
-    const { documentId, revision } = session.snapshot().manifest;
-    const candidate = session.prepare({
-      protocolVersion: 1,
-      documentId,
-      baseRevision: revision,
-      operations: [{
-        op: "updateAnnotation",
-        annotationId: annotation.annotationId,
-        changes: { status: "resolved" },
-      }],
-    });
-    session.commit(candidate);
-  }
-
-  const { bytes, report } = exportDocx(session);
-  await writeFile("output.docx", bytes);
-  console.log(report);
-} finally {
-  session.dispose();
-}
+const store = emptyChunkPackage("document", "host-authorized-document");
+await importOfficeToChunkedPackage(
+  new Uint8Array(await readFile("input.docx")), store,
+  { documentId: "host-authorized-document" },
+);
+console.log(await readDocumentOutline(store));
+const { bytes } = await exportChunkedPackageToOffice(store, { verifyReopen: true });
+await writeFile("output.docx", bytes);
 ```
 
-浏览器工作台、请求生成与提案回传见[工作台与协议](docs/workbench.md)；原生导入导出范围见 [DOCX 读取](docs/docx-import.md)和 [DOCX 导出](docs/docx-export.md)。[报告文档包](examples/report/)、[请求](examples/report.request.json)与[提案](examples/report.proposal.json)提供可检查的协作样例。
+浏览器公开 `mountWordV3Editor`、`mountWorkbookV3Editor`、`mountPresentationV3Editor`；可选的 `@doffi/editor/react` 提供 `WordEditor`、`WorkbookEditor`、`PresentationEditor` 三个薄封装，接收宿主拥有的对应 Kernel 会话。普通 JavaScript 宿主无需 React。原生来源保留在 [DOCX](examples/docx/)、[PPTX](examples/pptx/) 与 [XLSX](examples/xlsx/)。
 
 ### 开发与验证
 
@@ -130,7 +110,7 @@ pnpm check          # 架构边界、构建、类型、工程测试及 Playgroun
 pnpm pack:packages  # 在 .cache/packages 生成五个本地 tarball
 ```
 
-浏览器安装、原生参考环境和独立打包验证见[本地开发](docs/development.md)。普通推送运行快速检查；阶段合并前显式执行完整日常与容量验收，见 [CI 执行](docs/ci-performance.md)。
+浏览器安装、原生参考环境和独立打包验证见[本地开发](docs/development.md)。CI 通过显式工作流或 PR 的 `run-ci` 标签启动；普通本地提交不会触发远程验收。
 
 ## 架构
 
@@ -149,7 +129,7 @@ flowchart TD
 
 箭头表示代码依赖。`core` 定义格式模型与协作契约，`office` 负责原生格式转换，`render` 提供共享画布，`editor` 负责浏览器交互，`node` 管理服务端转换与渲染进程。
 
-宿主通过请求／提案协议对接智能体，通过授权资源接口提供字节。文档 ID、节点 ID 和缓存键只用于关联；身份、权限与正式版本提交均由宿主控制。模块职责、运行环境和状态边界见[总体架构](docs/architecture.md)与[达智集成](docs/dagent-integration.md)。
+宿主通过受控 Op 与建议分支对接智能体，通过授权资源接口提供字节。文档 ID、节点 ID 和缓存键只用于关联；身份、权限与正式版本提交均由宿主控制。模块职责、运行环境和状态边界见[总体架构](docs/architecture.md)与[达智集成](docs/dagent-integration.md)。
 
 ## 项目结构
 
@@ -159,12 +139,12 @@ packages/
   render/           共享预览、字体、分页与源投影
   editor/           普通 JS 工作台、输入适配及可选 React 包装
   office/           ZIP/XML 适配、原生 Office 导入导出
-  node/             CLI、受管理的 Chromium、PDF/PNG 与字节协议
+  node/             无状态 API、CLI、受管理的 Chromium 与 PDF/PNG
 apps/playground/    独立 React + Vite 演示宿主
 docs/               设计、使用说明、验收记录与品牌素材
-examples/           文档包、请求／提案及独立 DOCX/PPTX/XLSX 来源
+examples/           独立 DOCX/PPTX/XLSX 来源与开源字体
 scripts/            构建、打包、原生参考与验收工具
-tests/              浏览器、集成及独立打包消费检查
+tests/              边界、兼容门禁及独立打包消费检查
 ```
 
 各包通过公开入口消费能力。`core` 与 `office` 可用于浏览器及 Node，普通 JavaScript 工作台不要求 React；React 包装位于可选的 `@doffi/editor/react` 入口。
