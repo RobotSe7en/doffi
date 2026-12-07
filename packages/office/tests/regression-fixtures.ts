@@ -1,9 +1,5 @@
-import { openContentFixture as openDocument } from "../../../tests/content-fixture.js";
 import { readFileSync } from "node:fs";
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
-import { createDocumentSession } from "@doffi/core";
-import type { WordDocumentMetadata } from "@doffi/core";
-import { importDocx, writeDocumentZip } from "@doffi/office";
 
 export function mutateDocx(
   name: string,
@@ -15,20 +11,6 @@ export function mutateDocx(
   for (const [part, change] of Object.entries(changes))
     files[part] = strToU8(change(files[part] ? strFromU8(files[part]) : ""));
   return zipSync(files);
-}
-
-export function editedChineseFontFixture(): Uint8Array {
-  const model = openDocument(importDocx(mutateDocx("09-chinese-fonts.docx", {}), { documentId: "edited-fonts" }));
-  const ids = [...model.snapshot().html.matchAll(/data-node-id="([^"]+)"/g)].map((match) => match[1]!);
-  const target = ids.map((id) => model.getNode(id)!).find((node) => node.attributes["data-word-run"] === "true" && node.text.includes("ABC"))!;
-  const session = createDocumentSession(model);
-  session.commit(session.prepare({ protocolVersion: 1, documentId: "edited-fonts", baseRevision: 0, operations: [
-    { op: "replaceText", nodeId: target.nodeId, from: 0, to: 0, expectedText: "", text: "新增仿宋ABC𠀀\u{e0100}" },
-    { op: "setStyle", nodeId: target.nodeId, property: "--word-font-eastAsia", value: '"FandolFang"' },
-  ] }));
-  const result = writeDocumentZip(session.serialize());
-  session.dispose();
-  return result;
 }
 
 export const wordNamespace = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
@@ -71,12 +53,6 @@ export function crossSectionRangesFixture(instructionOpen = false): Uint8Array {
     "[Content_Types].xml": (source) => source.replace('</Types>',
       '<Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/></Types>'),
   });
-}
-
-export function stylesheetPackageFixture(css: string): Uint8Array {
-  const files = new Map(importDocx(mutateDocx("06-links-tabs.docx", {}), { documentId: "stylesheet" }));
-  files.set("styles.css", strToU8(strFromU8(files.get("styles.css")!) + "\n" + css));
-  return writeDocumentZip(files);
 }
 
 export function indentedTabsFixture(): Uint8Array {
@@ -139,25 +115,4 @@ export function styleInheritanceFixture(): Uint8Array {
         '<w:r><w:rPr><w:rStyle w:val="ShadedClear"/></w:rPr><w:t>shaded style</w:t></w:r></w:p>' + table);
     },
   });
-}
-
-export function sectionPackageFixture(articleRoot: boolean): Uint8Array {
-  const files = new Map(importDocx(mutateDocx("04-styles-sections.docx", {}), {
-    documentId: "section-package",
-  }));
-  const metadata = JSON.parse(strFromU8(files.get("metadata.json")!)) as WordDocumentMetadata;
-  const setup = { ...metadata.pageSetup, width: 841.9 };
-  metadata.sections[0]!.pageSetup = setup;
-  delete metadata.sections[1]!.pageSetup;
-  if (articleRoot) {
-    delete metadata.word;
-    const html = strFromU8(files.get("content.html")!);
-    metadata.sections = [{
-      sectionId: "article",
-      rootNodeId: html.match(/<article[^>]*data-node-id="([^"]+)"/)![1]!,
-      pageSetup: setup,
-    }];
-  }
-  files.set("metadata.json", strToU8(JSON.stringify(metadata)));
-  return writeDocumentZip(files);
 }

@@ -1,6 +1,7 @@
+import { importDocx } from "../src/docx-import.js";
 import { expect, it, vi } from "vitest";
 import { InMemoryChunkStore, createWordKernelSession, openDocument } from "@doffi/core";
-import { exportChunkedPackageToDocx, importDocx, importDocxToChunkedPackage } from "@doffi/office";
+import { exportChunkedPackageToDocx, importDocxToChunkedPackage } from "@doffi/office";
 import { completeDocxV3Fixture } from "./docx-v3-complete-fixture.js";
 import * as digest from "../../core/dist/document/assets.js";
 it("retains typography, notes, stories, table exceptions and 220 revisions through v3 edit/native reopen", async () => {

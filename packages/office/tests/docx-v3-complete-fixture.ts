@@ -1,21 +1,30 @@
 import { readFileSync } from "node:fs";
-import { createDocumentSession, createWordDocument, openDocument } from "@doffi/core";
-import type { DocumentOperation } from "@doffi/core";
-import { exportDocx } from "@doffi/office";
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
-/** Synthetic public regression source. Native notes/headers are seeded through
- * existing document operations; typography/table/revision XML is authored here. */
+const W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main", R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const wrapper = (tag: string, content: string): string => `<w:${tag} xmlns:w="${W}" xmlns:r="${R}" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml">${content}</w:${tag}>`;
+const paragraph = (text: string): string => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`;
+const nativeSection = (extra = ""): string => `<w:sectPr><w:type w:val="nextPage"/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>${extra}</w:sectPr>`;
+/** Independent native ZIP/XML source; no editor or native exporter seeds it. */
+function nativeParts(body: string, additions: Record<string, string> = {}): Record<string, Uint8Array> {
+  const parts: Record<string, string> = {
+    "word/document.xml": wrapper("document", `<w:body>${body}</w:body>`),
+    "word/styles.xml": wrapper("styles", '<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Noto Sans CJK SC" w:hAnsi="Noto Sans CJK SC" w:eastAsia="Noto Sans CJK SC"/><w:sz w:val="24"/></w:rPr></w:rPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:pPr><w:spacing w:before="0" w:after="0" w:line="360" w:lineRule="auto"/></w:pPr><w:rPr><w:rFonts w:ascii="Liberation Serif" w:hAnsi="Liberation Serif" w:eastAsia="Noto Serif CJK SC"/></w:rPr></w:style>'),
+    "word/settings.xml": wrapper("settings", '<w:defaultTabStop w:val="720"/>'),
+    ...additions,
+  };
+  const type = (name: string): string => name === "document" ? "document.main" : name.startsWith("header") ? "header" : name.startsWith("footer") ? "footer" : name;
+  parts["[Content_Types].xml"] = '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' + Object.keys(parts).map(path => `<Override PartName="/${path}" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.${type(path.slice(5,-4))}+xml"/>`).join("") + '</Types>';
+  parts["_rels/.rels"] = `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="main" Type="${R}/officeDocument" Target="word/document.xml"/></Relationships>`;
+  parts["word/_rels/document.xml.rels"] = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + Object.keys(parts).filter(path => path.startsWith("word/") && path !== "word/document.xml").map(path => { const name = path.slice(5,-4), kind = name.startsWith("header") ? "header" : name.startsWith("footer") ? "footer" : name; return `<Relationship Id="${name}" Type="${R}/${kind}" Target="${path.slice(5)}"/>`; }).join("") + '</Relationships>';
+  return Object.fromEntries(Object.entries(parts).map(([path, xml]) => [path, strToU8(xml)]));
+}
 export function completeDocxV3Fixture(options: { headings?: number; revisions?: number; tableRows?: number; pages?: number; complexToc?: boolean; tocRows?: number; tocSharedText?: boolean; images?: boolean; preface?: boolean } = {}): Uint8Array {
-  const session = createDocumentSession(openDocument(createWordDocument({ documentId: "v3-complete" }), { kind: "document" }));
-  const apply = (operations: DocumentOperation[]): void => { session.commit(session.prepare({ protocolVersion: 1, documentId: "v3-complete", baseRevision: session.snapshot().manifest.revision, operations })); };
-  apply([
-    { op: "replaceText", nodeId: "paragraph-1", from: 0, to: 0, expectedText: "", text: "正文脚注尾注𠀀" },
-    { op: "insertWordNote", nodeId: "paragraph-1", offset: 2, kind: "footnote", text: "脚注内容𠀀" },
-    { op: "insertWordNote", nodeId: "paragraph-1", offset: 0, kind: "endnote", text: "尾注内容" },
-    { op: "insertWordStory", nodeId: "section-root-1", kind: "header", variant: "default", html: "<p>固定页眉𠀀</p>" },
-    { op: "insertWordStory", nodeId: "section-root-1", kind: "footer", variant: "default", html: "<p>固定页脚</p>" },
-  ]);
-  const files = unzipSync(exportDocx(session).bytes); session.dispose();
+  const files = nativeParts('<w:p><w:r><w:endnoteReference w:id="1"/></w:r><w:r><w:t>正文</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r><w:r><w:t>脚注尾注𠀀</w:t></w:r></w:p>' + nativeSection('<w:headerReference w:type="default" r:id="header1"/><w:footerReference w:type="default" r:id="footer1"/>'), {
+    "word/header1.xml": wrapper("hdr", paragraph("固定页眉𠀀")),
+    "word/footer1.xml": wrapper("ftr", paragraph("固定页脚")),
+    "word/footnotes.xml": wrapper("footnotes", '<w:footnote w:id="1">' + paragraph("脚注内容𠀀") + '</w:footnote>'),
+    "word/endnotes.xml": wrapper("endnotes", '<w:endnote w:id="1">' + paragraph("尾注内容") + '</w:endnote>'),
+  });
   const original = strFromU8(files["word/document.xml"]!), section = original.match(/<w:sectPr[\s\S]*?<\/w:sectPr>/)![0].replace(/<w:docGrid[^>]*\/>/, "").replace("</w:sectPr>", '<w:docGrid w:type="linesAndChars" w:linePitch="360" w:charSpace="0"/></w:sectPr>');
   const first = original.match(/<w:body>([\s\S]*?)<w:sectPr/)![1]!;
   const run = (text: string): string => '<w:r><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Calibri" w:eastAsia="SimSun" w:cs="Times New Roman"/><w:lang w:val="en-US" w:eastAsia="zh-CN"/></w:rPr><w:t>' + text + '</w:t></w:r>';
@@ -49,23 +58,25 @@ export function completeDocxV3Fixture(options: { headings?: number; revisions?: 
 }
 
 export function multiSectionEndnoteDocxV3Fixture(position: "docEnd" | "sectEnd", suppressed: readonly number[] = []): Uint8Array {
-  const encoder = new TextEncoder(), decoder = new TextDecoder(), files = new Map(createWordDocument({ documentId: "v3-endnote-sections" }));
-  files.set("content.html", encoder.encode(decoder.decode(files.get("content.html")!).replace(/<p data-node-id="paragraph-1"[^>]*><\/p>/, Array.from({ length: 3 }, (_, i) => `<p data-node-id="p${i}">正文第${i + 1}节</p>` + Array.from({ length: 5 }, (_, j) => `<p data-node-id="p${i}-f${j + 1}" style="break-before:page">第${i + 1}节后续页 ${j + 1}</p>`).join("")).join(""))));
-  const session = createDocumentSession(openDocument(files, { kind: "document" }));
-  const apply = (operations: DocumentOperation[]): void => { session.commit(session.prepare({ protocolVersion: 1, documentId: "v3-endnote-sections", baseRevision: session.snapshot().manifest.revision, operations })); };
-  apply([{ op: "splitWordSection", nodeId: "p0-f5", breakType: "nextPage" }, { op: "splitWordSection", nodeId: "p1-f5", breakType: "nextPage" }]);
-  apply([{ op: "setWordNoteOptions", nodeId: "document-root", kind: "endnote", options: { position, format: "decimal", start: 1, restart: "continuous" } },
-    ...Array.from({ length: 3 }, (_, i) => ({ op: "insertWordNote" as const, nodeId: "p" + i, offset: 2, kind: "endnote" as const, text: "尾注正文 " + ["A", "B", "C"][i] }))]);
-  if (suppressed.length) apply(suppressed.map(i => ({ op: "setWordSection", nodeId: session.snapshot().metadata.sections![i]!.rootNodeId, changes: { noEndnote: true } })));
-  const bytes = exportDocx(session).bytes; session.dispose(); return bytes;
+  const sections = Array.from({ length: 3 }, (_, i) => {
+    const props = nativeSection(suppressed.includes(i) ? '<w:noEndnote/>' : '');
+    return '<w:p><w:r><w:t>正文</w:t></w:r><w:r><w:endnoteReference w:id="' + (i+1) + '"/></w:r><w:r><w:t>第' + (i+1) + '节</w:t></w:r></w:p>'
+      + Array.from({ length: 5 }, (_, j) => '<w:p><w:pPr><w:pageBreakBefore/>' + (i < 2 && j === 4 ? props : '') + '</w:pPr><w:r><w:t>第' + (i+1) + '节后续页 ' + (j+1) + '</w:t></w:r></w:p>').join('') + (i === 2 ? props : '');
+  }).join('');
+  return zipSync(nativeParts(sections, {
+    "word/endnotes.xml": wrapper("endnotes", ["A", "B", "C"].map((label,i) => '<w:endnote w:id="' + (i+1) + '">' + paragraph('尾注正文 ' + label) + '</w:endnote>').join('')),
+    "word/settings.xml": wrapper("settings", '<w:endnotePr><w:pos w:val="' + position + '"/><w:numFmt w:val="decimal"/><w:numStart w:val="1"/><w:numRestart w:val="continuous"/></w:endnotePr>'),
+  }));
 }
 
 export function nativeThreadDocxV3Fixture(): Uint8Array {
-  const encoder = new TextEncoder(), decoder = new TextDecoder(), files = new Map(createWordDocument({ documentId: "v3-native-thread" }));
-  files.set("content.html", encoder.encode(decoder.decode(files.get("content.html")!).replace(/<p data-node-id="paragraph-1"[^>]*><\/p>/, '<p data-node-id="paragraph-1">正文😀漢字</p>' + Array.from({ length: 29 }, (_, i) => `<p data-node-id="later${i}" style="break-before:page">后续第${i + 2}页</p>`).join(""))));
-  const session = createDocumentSession(openDocument(files, { kind: "document" }));
-  const apply = (operations: DocumentOperation[]): void => { session.commit(session.prepare({ protocolVersion: 1, documentId: "v3-native-thread", baseRevision: session.snapshot().manifest.revision, operations })); };
-  apply([{ op: "addAnnotation", annotation: { annotationId: "original", documentId: "v3-native-thread", baseRevision: 0, status: "open", anchor: { kind: "text", nodeId: "paragraph-1", from: 2, to: 4, quote: "😀" }, instruction: "原意见", author: { name: "甲" }, date: "2026-12-04T00:00:00Z" } }]);
-  apply([{ op: "addWordCommentReply", nodeId: "paragraph-1", annotationId: "original", html: "<p><strong>第一回复</strong></p><p>第二段漢𠀀</p>", author: { name: "乙" }, date: "2026-12-04T01:00:00Z" }]);
-  const bytes = exportDocx(session).bytes; session.dispose(); return bytes;
+  const body = '<w:p><w:r><w:t>正文</w:t></w:r><w:commentRangeStart w:id="0"/><w:r><w:t>😀</w:t></w:r><w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r><w:r><w:t>漢字</w:t></w:r></w:p>'
+    + Array.from({ length: 29 }, (_, i) => '<w:p><w:pPr><w:pageBreakBefore/></w:pPr><w:r><w:t>后续第' + (i+2) + '页</w:t></w:r></w:p>').join('') + nativeSection();
+  const files = nativeParts(body, {
+    "word/comments.xml": wrapper("comments", '<w:comment w:id="0" w:author="甲" w:date="2026-12-04T00:00:00Z"><w:p w14:paraId="00000001"><w:r><w:t>原意见</w:t></w:r></w:p></w:comment><w:comment w:id="1" w:author="乙" w:date="2026-12-04T01:00:00Z"><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>第一回复</w:t></w:r></w:p>' + '<w:p w14:paraId="00000002"><w:r><w:t>第二段漢𠀀</w:t></w:r></w:p>' + '</w:comment>'),
+  });
+  files["word/commentsExtended.xml"] = strToU8('<w15:commentsEx xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml"><w15:commentEx w15:paraId="00000001" w15:done="0"/><w15:commentEx w15:paraId="00000002" w15:paraIdParent="00000001" w15:done="0"/></w15:commentsEx>');
+  files["word/_rels/document.xml.rels"] = strToU8(strFromU8(files["word/_rels/document.xml.rels"]!).replace('</Relationships>', '<Relationship Id="commentsExtended" Type="http://schemas.microsoft.com/office/2011/relationships/commentsExtended" Target="commentsExtended.xml"/></Relationships>'));
+  files["[Content_Types].xml"] = strToU8(strFromU8(files["[Content_Types].xml"]!).replace('</Types>', '<Override PartName="/word/commentsExtended.xml" ContentType="application/vnd.ms-word.commentsExtended+xml"/></Types>'));
+  return zipSync(files);
 }
