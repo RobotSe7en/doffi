@@ -210,6 +210,9 @@ export interface BrowserWordV3Package {
   readonly chunks: readonly { readonly chunkId: string; readonly snapshotBase64?: string; readonly opLogBase64?: string }[];
   readonly assets: readonly { readonly sha256: string; readonly bytesBase64: string }[];
 }
+/** Authorized read-only package transfer for the managed Presentation v3 print bridge. */
+export type BrowserPresentationV3Package = BrowserWordV3Package;
+
 /** Current canonical v3 rule projections for complete workbook output. */
 export interface BrowserWorkbookV3VisualPayload {
   readonly themeCss: string;
@@ -226,6 +229,7 @@ export interface BrowserWorkbookV3VisualPayload {
 export interface BrowserRenderBridge {
   paintWorkbookV3Visuals(payload: BrowserWorkbookV3VisualPayload): BrowserRenderResult;
   mountWordV3(input: BrowserWordV3Package, options?: RenderOptions): Promise<BrowserRenderResult>;
+  mountPresentationV3(input: BrowserPresentationV3Package, options?: RenderOptions): Promise<BrowserRenderResult>;
   mount(
     files: readonly (readonly [string, string])[],
     options?: RenderOptions,

@@ -65,6 +65,9 @@ function failure(reason: unknown): BrowserRenderResult {
   return { ok: false, error: error.toJSON() };
 }
 window.__doffiRender = {
+  async mountPresentationV3() {
+    return failure(new DocumentError("UnsupportedFormat", "Presentation v3 print is not mounted."));
+  },
   paintWorkbookV3Visuals(payload) {
     try {
       if (!workbook) throw new DocumentError("InvalidOperation", "Workbook printing must be mounted first.");
