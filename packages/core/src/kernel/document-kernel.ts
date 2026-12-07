@@ -18,18 +18,23 @@ class SeenIntervals {
   }
   add(id: ItemId, length: number): void {
     let ranges = this.actors.get(id.actor); if (!ranges) { ranges = []; this.actors.set(id.actor, ranges); }
-    let from = id.seq, to = from + length - 1, at = 0;
-    while (at < ranges.length && ranges[at]![1] < from - 1) at++;
+    let from = id.seq, to = from + length - 1, at = 0, hi = ranges.length;
+    while (at < hi) { const mid = at + (hi - at >> 1); if (ranges[mid]![1] < from - 1) at = mid + 1; else hi = mid; }
     const start = at;
     while (at < ranges.length && ranges[at]![0] <= to + 1) { from = Math.min(from, ranges[at]![0]); to = Math.max(to, ranges[at]![1]); at++; }
-    ranges.splice(start, at - start, [from, to]);
+    if (at === start) ranges.splice(start, 0, [from, to]);
+    else {
+      ranges[start]![0] = from; ranges[start]![1] = to;
+      if (at > start + 1) ranges.splice(start + 1, at - start - 1);
+    }
   }
+  get spanCount(): number { let count = 0; for (const ranges of this.actors.values()) count += ranges.length; return count; }
   spans(): readonly ItemSpan[] { return [...this.actors.keys()].sort().flatMap(actor => this.actors.get(actor)!.map(([from, to]) => ({ start: { actor, seq: from }, length: to - from + 1 }))); }
   vector(): VersionVector { const result: Record<string, number> = Object.create(null) as Record<string, number>; for (const actor of [...this.actors.keys()].sort()) { const first = this.actors.get(actor)![0]; if (first?.[0] === 1) result[actor] = first[1]; } return result; }
 }
 interface ChunkState {
   text: FugueText; marks: KernelPeritext; tree: KernelMovableTree; map: KernelLwwMap;
-  seen: SeenIntervals; operations: Map<string, OpEnvelope>; compactedSeen: SeenIntervals; checkpoint: KernelTextCheckpoint | undefined;
+  seen: SeenIntervals; textSeen: SeenIntervals; operations: Map<string, OpEnvelope>; compactedSeen: SeenIntervals; checkpoint: KernelTextCheckpoint | undefined;
 }
 function invalid(message: string): never { throw new DocumentError("InvalidOperation", message); }
 function mainText(op: OpEnvelope): boolean { return op.branchId === "main" && op.payload.kind.startsWith("text-"); }
@@ -71,15 +76,21 @@ export class DocumentKernelState implements DocumentKernel {
   }
   private chunk(id: string): ChunkState {
     let chunk = this.chunks.get(id);
-    if (!chunk) { chunk = { text: new FugueText(), marks: new KernelPeritext(), tree: new KernelMovableTree(), map: new KernelLwwMap(), seen: new SeenIntervals(), operations: new Map(), compactedSeen: new SeenIntervals(), checkpoint: undefined }; this.chunks.set(id, chunk); }
+    if (!chunk) { chunk = { text: new FugueText(), marks: new KernelPeritext(), tree: new KernelMovableTree(), map: new KernelLwwMap(), seen: new SeenIntervals(), textSeen: new SeenIntervals(), operations: new Map(), compactedSeen: new SeenIntervals(), checkpoint: undefined }; this.chunks.set(id, chunk); }
     return chunk;
+  }
+  private markContext(chunkId: string): readonly ItemSpan[] {
+    const state = this.chunk(chunkId);
+    // Both sets describe exactly the same known text IDs. Non-text op IDs may
+    // bridge adjacent intervals, so use whichever representation is smaller.
+    return (state.textSeen.spanCount < state.seen.spanCount ? state.textSeen : state.seen).spans();
   }
   createLocalOp(chunkId: string, payload: KernelOpPayload, options: KernelOpOptions = {}): OpEnvelope {
     const actorKind = this.actor.actorKind ?? "human", branchId = options.branchId ?? (actorKind === "agent" ? agentBranch(options.agentRunId ?? this.actor.actorId) : "main");
     ChunkIdSchema.parse(chunkId); if (branchId !== "main") SuggestionBranchIdSchema.parse(branchId);
     const width = payload.kind === "text-insert" ? payload.text.length : 1;
     if (!Number.isSafeInteger(width) || width < 1 || width - 1 > Number.MAX_SAFE_INTEGER - this.sequence - 1 || !Number.isSafeInteger(this.clock + 1)) invalid("Operation identity or clock is exhausted.");
-    const op: OpEnvelope = { opId: { actor: this.actor.actorId, seq: this.sequence + 1 }, clock: this.clock + 1, chunkId, branchId, actorKind, ...(options.agentRunId === undefined ? {} : { agentRunId: options.agentRunId }), payload: payload.kind === "mark" && payload.context === undefined ? { ...payload, context: this.chunk(chunkId).seen.spans() } : { ...payload } };
+    const op: OpEnvelope = { opId: { actor: this.actor.actorId, seq: this.sequence + 1 }, clock: this.clock + 1, chunkId, branchId, actorKind, ...(options.agentRunId === undefined ? {} : { agentRunId: options.agentRunId }), payload: payload.kind === "mark" && payload.context === undefined ? { ...payload, context: this.markContext(chunkId) } : { ...payload } };
     this.localOperations.add(op);
     this.authorize(op); this.sequence += operationWidth(op); this.clock = op.clock; return op;
   }
@@ -100,7 +111,11 @@ export class DocumentKernelState implements DocumentKernel {
     for (const op of operations) {
       const state = this.chunk(op.chunkId), key = itemKey(op.opId);
       if (this.received.contains(op.opId)) continue;
-      state.operations.set(key, op); state.seen.add(op.opId, operationWidth(op)); this.received.add(op.opId, operationWidth(op));
+      state.operations.set(key, op); state.seen.add(op.opId, operationWidth(op));
+      // Peritext expansion tests only text identities. Mark/map/delete op IDs
+      // cannot become adjacent characters and do not belong in its context.
+      if (op.payload.kind === "text-insert") state.textSeen.add(op.opId, operationWidth(op));
+      this.received.add(op.opId, operationWidth(op));
       this.clock = Math.max(this.clock, op.clock); if (op.opId.actor === this.actor.actorId) this.sequence = Math.max(this.sequence, op.opId.seq + operationWidth(op) - 1);
       this.overlay.apply(op);
       if (op.payload.kind === "suggestion-status") {
@@ -258,6 +273,7 @@ export class DocumentKernelState implements DocumentKernel {
     if (snapshot.textCheckpoint) {
       state.checkpoint = snapshot.textCheckpoint;
       this.clock = Math.max(this.clock, snapshot.textCheckpoint.clock ?? 0);
+      for (const run of snapshot.textCheckpoint.runs) { const length = run.length ?? run.text.length; state.textSeen.add(run.start, length); state.seen.add(run.start, length); }
       for (const span of snapshot.textCheckpoint.seen) { state.compactedSeen.add(span.start, span.length); state.seen.add(span.start, span.length); this.received.add(span.start, span.length); if (span.start.actor === this.actor.actorId) this.sequence = Math.max(this.sequence, span.start.seq + span.length - 1); }
     }
     this.applyDecodedRemoteOps(snapshot.operations);
