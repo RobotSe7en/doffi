@@ -9,7 +9,7 @@ export class KernelPeritext {
   apply(op: OpEnvelope): void { if (op.payload.kind === "mark" && !this.operations.has(itemKey(op.opId))) { this.operations.set(itemKey(op.opId), op); this.marksVersion++; } }
   segments(text: FugueText): readonly { readonly from: number; readonly to: number; readonly operation: OpEnvelope }[] {
     const cached = this.cache.get(text); if (cached?.revision === text.revision && cached.version === this.marksVersion) return cached.segments;
-    const ordered = [...this.operations.values()].sort(compareOperations), result: { from: number; to: number; operation: OpEnvelope }[] = [];
+    const ordered = this.operations.values(), result: { from: number; to: number; operation: OpEnvelope }[] = [];
     // Sweep sparse interval boundaries rather than allocating a mark object for every character.
     const byKey = new Map<string, { op: OpEnvelope; from: number; to: number }[]>();
     for (const op of ordered) {
