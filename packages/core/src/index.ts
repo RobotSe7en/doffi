@@ -267,7 +267,12 @@ export { utf16RangeToItemAnchor, itemAnchorToUtf16Range } from "./kernel/anchors
 export type { KernelTextBlock, ItemAnchorProjection } from "./kernel/anchors.js";
 export { ChunkIdSchema, SuggestionBranchIdSchema, ItemIdSchema, VersionVectorSchema, KernelValueSchema, KernelOpPayloadSchema, OpEnvelopeSchema, KernelChunkSnapshotSchema, KernelOutlineEntrySchema, ChunkIndexEntrySchema, ChunkManifestSchema, StyleTokensSchema, SuggestionOverlaySchema, ItemRangeAnchorSchema, ActorPresenceSchema } from "./chunk-package/schema.js";
 export type { ChunkManifest, ChunkStyleTokens } from "./chunk-package/schema.js";
-export * from "./chunk-package/codec.js";
+export {
+  validateKernelValue, type ChunkCodecBudgets, encodeKernelValue, decodeKernelValue,
+  encodeChunkSnapshot, decodeChunkSnapshot, encodeOpLogFrame, decodeOpLogFrame,
+  encodeChunkManifest, decodeChunkManifest, encodeStyleTokens, decodeStyleTokens,
+  encodeSuggestionOverlay, decodeSuggestionOverlay, encodeThemeCss, decodeThemeCss,
+} from "./chunk-package/codec.js";
 export * from "./chunk-package/asset-cache.js";
 export * from "./chunk-package/sync-codec.js";
 export * from "./chunk-package/memory-store.js";

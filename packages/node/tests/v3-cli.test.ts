@@ -1,5 +1,6 @@
+import { resolveLocalBrowserExecutable } from "../../../scripts/playwright.mjs";
 import { describe, expect, it } from "vitest";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -34,4 +35,26 @@ describe("Node v3 bounded one-shot CLI", () => {
         }
     });
     it("accepts raw native stdin and returns only bounded envelope JSON on stdout", async () => { const raw = await readFile(native), out = run(["import", "--document-id", "stdio"], raw); expect(JSON.parse(out.toString()).format).toBe("doffi-chunked-envelope"); expect(() => run(["import", "--max-bytes", "1"], raw)).toThrow(); });
+});
+
+it("reports malformed package, selector, vector and render configuration JSON as typed CLI errors", () => {
+  const envelope = run(["import", "--input", native]);
+  for (const [args, input, code, config] of [
+    [["outline"], Buffer.from("{broken"), "InvalidDocument", undefined],
+    [["chunk", "--selector", "{broken"], envelope, "InvalidOperation", undefined],
+    [["compact", "--vector", "{broken"], envelope, "InvalidOperation", undefined],
+    [["render"], envelope, "InvalidOperation", "{broken"],
+  ] as const) {
+    const result = spawnSync(process.execPath, [cli, ...args], { input, encoding: "utf8", env: { ...process.env, ...(config ? { DOFFI_CONVERSION_CONFIG: config } : {}) } });
+    expect(result.status).toBe(1); expect(result.stdout).toBe("");
+    expect(JSON.parse(result.stderr)).toMatchObject({ code });
+  }
+});
+
+it("enforces the render host output budget inside the child even with a larger CLI and input budget", () => {
+  const browserExecutable = resolveLocalBrowserExecutable();
+  const config = { converter: { ...(browserExecutable ? { browserExecutable } : {}), maxInputBytes: 4 * 1024 * 1024, maxOutputBytes: 1 } };
+  const result = spawnSync(process.execPath, [cli, "render", "--input", native, "--max-bytes", String(8 * 1024 * 1024)], { encoding: "utf8", env: { ...process.env, DOFFI_CONVERSION_CONFIG: JSON.stringify(config) }, timeout: 30000 });
+  expect(result.error).toBeUndefined(); expect(result.status).toBe(1); expect(result.stdout).toBe("");
+  expect(JSON.parse(result.stderr)).toMatchObject({ code: "ResourceLimitExceeded", message: expect.stringMatching(/output/i) });
 });

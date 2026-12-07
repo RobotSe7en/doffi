@@ -1,9 +1,9 @@
 import { DocumentError } from "../errors.js";
 import { DocumentErrorCodeSchema } from "../contracts/events.js";
 import type { KernelEngine, KernelCodecKind } from "../kernel/types.js";
-import { createInlineKernelEngine } from "./kernel-engine-ts.js";
+import { createKernelEngine } from "./kernel-engine-ts.js";
 import type { KernelEngineOptions } from "./kernel-engine-ts.js";
-import { DOFFI_KERNEL_PROTOCOL, consumeKernelInputBudget, markKernelInputBudget, consumeKernelOutputBudget, checkKernelMessage, kernelTransportConfig, prepareKernelMessage, parseKernelResponse } from "./protocol.js";
+import { DOFFI_KERNEL_PROTOCOL, consumeKernelInputBudget, markKernelInputBudget, checkKernelMessage, kernelTransportConfig, prepareKernelMessage, parseKernelResponse } from "./protocol.js";
 import type { KernelExecution, KernelMessageEndpoint, KernelMethod, KernelRpcMethod, KernelTransportOptions } from "./protocol.js";
 
 const runtime = globalThis as unknown as {
@@ -33,7 +33,7 @@ export function createKernelClient(options: KernelClientOptions = {}): KernelCli
   const actor = { actorId: options.actorId ?? "kernel", ...(options.actorKind === undefined ? {} : { actorKind: options.actorKind }), ...(options.allowDirectCommit === undefined ? {} : { allowDirectCommit: options.allowDirectCommit }), ...(options.codecKind === undefined ? {} : { codecKind: options.codecKind }), ...(options.initialSequence === undefined ? {} : { initialSequence: options.initialSequence }), ...(options.initialClock === undefined ? {} : { initialClock: options.initialClock }) };
   const codecKind: KernelCodecKind = options.codecKind ?? "ts-pure";
   if (options.inlineFallback) {
-    const engine = createInlineKernelEngine({ ...actor, ...(options.wasmFactory ? { wasmFactory: options.wasmFactory } : {}) }, config);
+    const engine = createKernelEngine({ ...actor, ...(options.wasmFactory ? { wasmFactory: options.wasmFactory } : {}) });
     const request = async (method: KernelMethod, args: readonly unknown[], execution: KernelExecution = {}): Promise<unknown> => {
       if (execution.signal?.aborted) throw new DocumentError("OperationCancelled", "Kernel request was cancelled.");
       checkKernelMessage(args, config);
@@ -53,7 +53,7 @@ export function createKernelClient(options: KernelClientOptions = {}): KernelCli
             try { work = callable.call(engine, ...args); }
             finally { if (method === "applyLocalOps") consumeKernelInputBudget(args[0]); }
             const value = await work;
-            if (!finished) { if (!consumeKernelOutputBudget(value, config)) checkKernelMessage(value, config); finished = true; cleanup(); resolve(value); }
+            if (!finished) { checkKernelMessage(value, config); finished = true; cleanup(); resolve(value); }
           } catch (error) { if (!finished) { finished = true; cleanup(); reject(error); } }
         });
       });

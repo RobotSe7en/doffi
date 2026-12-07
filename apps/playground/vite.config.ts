@@ -1,3 +1,5 @@
+import { resolveLocalBrowserOptions } from "../../scripts/playwright.mjs";
+export { resolveLocalBrowserOptions } from "../../scripts/playwright.mjs";
 import { fileURLToPath } from "node:url";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import react from "@vitejs/plugin-react";
@@ -34,16 +36,6 @@ function playgroundNodeWebFonts(): readonly NodeWebFont[] {
     }
   }
   return fonts;
-}
-
-export function resolveLocalBrowserOptions(): { browserExecutable?: string; browserCacheDirectory?: string } {
-  const executable = process.env.DOFFI_BROWSER_EXECUTABLE ?? process.env.DOFFI_CHROMIUM_EXECUTABLE;
-  if (executable) return { browserExecutable: executable };
-  const playwrightDir = fileURLToPath(new URL("../../.playwright/", import.meta.url));
-  if (existsSync(playwrightDir) && readdirSync(playwrightDir, { withFileTypes: true })
-    .some((entry) => entry.name !== ".links" && entry.isDirectory()))
-    return { browserCacheDirectory: playwrightDir };
-  return {};
 }
 
 function localConversion(): Plugin {

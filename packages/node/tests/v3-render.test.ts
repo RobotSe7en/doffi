@@ -1,8 +1,9 @@
+import { resolveLocalBrowserExecutable } from "../../../scripts/playwright.mjs";
 import { describe, expect, it } from "vitest";
 import { renderToPdfPng } from "../src/v3/render-pdf-png.js";
 import { createWordDocument, openDocument, createWordChunkPlan, encodeChunkSnapshot, InMemoryChunkStore } from "@doffi/core";
 import { nativeStore, nativeVisualStore, pngColorCount } from "./v3-fixtures.js";
-const browserExecutable = process.env.DOFFI_BROWSER_EXECUTABLE ?? process.env.DOFFI_CHROMIUM_EXECUTABLE;
+const browserExecutable = resolveLocalBrowserExecutable();
 const settings = { ...(browserExecutable ? { browserExecutable } : {}), timeoutMs: 30000, maxPixels: 256 * 1024 * 1024 };
 function physicalPdfPages(bytes: Uint8Array): number { return Buffer.from(bytes).toString("latin1").match(/\/Type\s*\/Page\b/g)?.length ?? 0; }
 async function threePageWord(): Promise<InMemoryChunkStore> {

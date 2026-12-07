@@ -162,15 +162,19 @@ export class WorkbookCanvasCellPainter {
     // cells instead of parsing a base face, saving it, then restoring it after
     // every role-font draw. Wrapping and rotated text retain their base metrics.
     this.useFont(ctx, wrap || rotation && rotation !== 255 ? baseFont : /[\u2e80-\u9fff\uf900-\ufaff]/.test(text) ? face.eastAsia : face.ascii);
+    const general = typeof cell.value === "number" ? "right" : typeof cell.value === "boolean" ? "center" : "left";
+    const native = style["--office-cell-horizontal"], css = style["text-align"];
+    const horizontal = native === "general" ? general : native ?? (style["--doffi-explicit-text-align"] === "true" && css && !["start", "initial", "inherit"].includes(css) ? css : general);
+    const alignment = horizontal === "right" ? "right" : horizontal === "center" || horizontal === "centerContinuous" ? "center" : "left";
+    const indent = Number(style["--office-cell-indent"] ?? 0) * fontSize * .8, xx = alignment === "right" ? box.x + box.width - 3 - indent : alignment === "center" ? box.x + box.width / 2 : box.x + 3 + indent;
+    const vertical = style["--office-cell-vertical"] ?? "bottom", lineHeight = fontSize * 1.2;
+    const hasUnderline = /underline/.test(style["text-decoration-line"] ?? "") || !["none", undefined].includes(style["--office-font-underline"]);
+    const fillStyle = displayColor ?? this.color(style, "--office-cell-foreground", style.color ?? "#20252d");
     // Plain scalar glyphs whose measured ink fits the cell need no per-cell
     // Canvas save/clip stack. Other cells retain the complete clipping path.
     if (this.paintFont?.context === ctx && typeof cell.value !== "string" && !wrap && !rotation && !text.includes("\n")
-      && !/underline/.test(style["text-decoration-line"] ?? "") && ["none", undefined].includes(style["--office-font-underline"])) {
-      const native = style["--office-cell-horizontal"], css = style["text-align"], general = typeof cell.value === "number" ? "right" : "center";
-      const horizontal = native === "general" ? general : native ?? (style["--doffi-explicit-text-align"] === "true" && css && !["start", "initial", "inherit"].includes(css) ? css : general);
-      const alignment = horizontal === "right" ? "right" : horizontal === "center" || horizontal === "centerContinuous" ? "center" : "left";
-      const indent = Number(style["--office-cell-indent"] ?? 0) * fontSize * .8, xx = alignment === "right" ? box.x + box.width - 3 - indent : alignment === "center" ? box.x + box.width / 2 : box.x + 3 + indent;
-      const vertical = style["--office-cell-vertical"] ?? "bottom", lineHeight = fontSize * 1.2, yy = vertical === "top" ? box.y + 2 : vertical === "center" ? box.y + Math.max(0, (box.height - lineHeight) / 2) : box.y + Math.max(2, box.height - lineHeight - 2);
+      && !hasUnderline) {
+      const yy = vertical === "top" ? box.y + 2 : vertical === "center" ? box.y + Math.max(0, (box.height - lineHeight) / 2) : box.y + Math.max(2, box.height - lineHeight - 2);
       let bounds = cached?.bounds;
       if (!bounds || bounds.font !== this.paintFont.font) {
         ctx.textAlign = "left"; ctx.textBaseline = "top";
@@ -179,16 +183,12 @@ export class WorkbookCanvasCellPainter {
       }
       const origin = xx - (alignment === "right" ? bounds.width : alignment === "center" ? bounds.width / 2 : 0);
       if (origin - bounds.left >= clip.x + 1 && origin + bounds.right <= clip.x + clip.width - 1 && yy - bounds.ascent >= clip.y + 1 && yy + bounds.descent <= clip.y + clip.height - 1) {
-        ctx.textAlign = alignment; ctx.textBaseline = "top"; ctx.fillStyle = displayColor ?? this.color(style, "--office-cell-foreground", style.color ?? "#20252d"); ctx.fillText(text, xx, yy); return;
+        ctx.textAlign = alignment; ctx.textBaseline = "top"; ctx.fillStyle = fillStyle; ctx.fillText(text, xx, yy); return;
       }
     }
     const savedFont = this.paintFont?.font;
     ctx.save(); ctx.beginPath(); ctx.rect(clip.x, clip.y, clip.width, clip.height); ctx.clip();
-    ctx.fillStyle = displayColor ?? this.color(style, "--office-cell-foreground", style.color ?? "#20252d");
-    const nativeAlignment = style["--office-cell-horizontal"], cssAlignment = style["text-align"], generalAlignment = typeof cell.value === "number" ? "right" : typeof cell.value === "boolean" ? "center" : "left";
-    const horizontal = nativeAlignment === "general" ? generalAlignment : nativeAlignment ?? (style["--doffi-explicit-text-align"] === "true" && cssAlignment && !["start", "initial", "inherit"].includes(cssAlignment) ? cssAlignment : generalAlignment), vertical = style["--office-cell-vertical"] ?? "bottom";
-    ctx.textAlign = horizontal === "right" ? "right" : horizontal === "center" || horizontal === "centerContinuous" ? "center" : "left"; ctx.textBaseline = "top";
-    const indent = Number(style["--office-cell-indent"] ?? 0) * fontSize * .8, xx = ctx.textAlign === "right" ? box.x + box.width - 3 - indent : ctx.textAlign === "center" ? box.x + box.width / 2 : box.x + 3 + indent;
+    ctx.fillStyle = fillStyle; ctx.textAlign = alignment; ctx.textBaseline = "top";
     const lines: string[] = [];
     if (rotation === 255) lines.push(...Array.from(text));
     else for (const source of text.split("\n")) {
@@ -196,7 +196,7 @@ export class WorkbookCanvasCellPainter {
       let line = "";
       for (const char of Array.from(source)) { if (line && ctx.measureText(line + char).width > box.width - 6) { lines.push(line); line = ""; } line += char; } lines.push(line);
     }
-    const lineHeight = fontSize * 1.2, yy = vertical === "top" ? box.y + 2 : vertical === "center" ? box.y + Math.max(0, (box.height - lines.length * lineHeight) / 2) : box.y + Math.max(2, box.height - lines.length * lineHeight - 2);
+    const yy = vertical === "top" ? box.y + 2 : vertical === "center" ? box.y + Math.max(0, (box.height - lines.length * lineHeight) / 2) : box.y + Math.max(2, box.height - lines.length * lineHeight - 2);
     if (rotation && rotation !== 255) { ctx.translate(box.x + box.width / 2, box.y + box.height / 2); ctx.rotate(-(rotation <= 90 ? rotation : 90 - rotation) * Math.PI / 180); ctx.textAlign = "center"; lines.forEach((line, i) => ctx.fillText(line, 0, (i - lines.length / 2) * lineHeight)); }
     else lines.forEach((line, i) => {
       const px = rotation === 255 ? box.x + box.width / 2 : xx; if (rotation === 255) ctx.textAlign = "center";
@@ -204,7 +204,7 @@ export class WorkbookCanvasCellPainter {
       // font names. The shared formatter owns date/locale semantics.
       this.useFont(ctx, /[\u2e80-\u9fff\uf900-\ufaff]/.test(line) ? face.eastAsia : face.ascii);
       ctx.fillText(line, px, yy + i * lineHeight);
-      if (/underline/.test(style["text-decoration-line"] ?? "") || !["none", undefined].includes(style["--office-font-underline"])) {
+      if (hasUnderline) {
         const accounting = /Accounting/.test(style["--office-font-underline"] ?? ""), width = accounting ? box.width - 6 : ctx.measureText(line).width, start = accounting ? box.x + 3 : ctx.textAlign === "right" ? px - width : ctx.textAlign === "center" ? px - width / 2 : px;
         ctx.strokeStyle = ctx.fillStyle; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(start, yy + (i + 1) * lineHeight - 1); ctx.lineTo(start + width, yy + (i + 1) * lineHeight - 1); ctx.stroke();
       }

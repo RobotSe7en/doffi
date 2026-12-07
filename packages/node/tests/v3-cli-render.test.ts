@@ -1,3 +1,4 @@
+import { resolveLocalBrowserExecutable } from "../../../scripts/playwright.mjs";
 import { expect, it } from "vitest";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -11,7 +12,7 @@ it("renders one PNG through the one-shot CLI and exits after closing Chromium", 
     const input = join(dir, "package.json"), output = join(dir, "page.png"), store = await nativeStore("docx");
     await writeFile(input, JSON.stringify(await writeChunkedPackageEnvelope(store)));
     const env = { ...process.env }; delete env.DOFFI_CHROMIUM_EXECUTABLE;
-    const browser = process.env.DOFFI_BROWSER_EXECUTABLE ?? process.env.DOFFI_CHROMIUM_EXECUTABLE, result = await promisify(execFile)(process.execPath, [fileURLToPath(new URL("../dist/cli.js", import.meta.url)), "render", "--input", input, "--output", output, "--format", "png", "--page", "0"], { env: { ...env, ...browser ? { DOFFI_BROWSER_EXECUTABLE: browser } : {} }, timeout: 30000 });
+    const browser = resolveLocalBrowserExecutable(), result = await promisify(execFile)(process.execPath, [fileURLToPath(new URL("../dist/cli.js", import.meta.url)), "render", "--input", input, "--output", output, "--format", "png", "--page", "0"], { env: { ...env, ...browser ? { DOFFI_BROWSER_EXECUTABLE: browser } : {} }, timeout: 30000 });
     expect(result.stdout).toBe("");
     expect(result.stderr).toBe("");
     expect([...new Uint8Array(await readFile(output)).subarray(0, 8)]).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);

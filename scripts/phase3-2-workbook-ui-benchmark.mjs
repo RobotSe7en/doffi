@@ -1,3 +1,4 @@
+import { resolveLocalBrowserExecutable } from "./playwright.mjs";
 // Real Chromium + classic Worker. Defaults write only stdout and .cache; the
 // tracked acceptance document is updated solely with DOFFI_UPDATE_ACCEPTANCE=1.
 import { createServer } from "node:http";
@@ -67,7 +68,7 @@ export async function createWorkbookUIBrowser(options = {}) {
       response.setHeader("Content-Type", "text/html; charset=utf-8"); response.end('<!doctype html><meta charset="utf-8"><style>html,body{margin:0}#host{width:1100px;height:720px}</style><div id="host"></div><script src="/test.js"></script>');
     });
     await new Promise((resolveListen, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolveListen); });
-    const executablePath = process.env.DOFFI_BROWSER_EXECUTABLE ?? process.env.DOFFI_CHROMIUM_EXECUTABLE;
+    const executablePath = resolveLocalBrowserExecutable();
     browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: options.dpr ?? 1 });
     const errors = []; page.on("pageerror", error => errors.push(String(error))); await page.goto("http://127.0.0.1:" + server.address().port);

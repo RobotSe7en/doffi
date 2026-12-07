@@ -59,9 +59,7 @@ export function composeWordTextRuns(
   if (hasWordsUnderline) {
     const view = document.defaultView!;
     const candidates: HTMLElement[] = scope
-      ? scope.matches("p,h1,h2,h3,h4,h5,h6")
-        ? [scope]
-        : []
+      ? [...(scope.matches("p,h1,h2,h3,h4,h5,h6") ? [scope] : []), ...scope.querySelectorAll<HTMLElement>("p,h1,h2,h3,h4,h5,h6")]
       : [...document.querySelectorAll<HTMLElement>("p,h1,h2,h3,h4,h5,h6")];
     for (const candidate of candidates) {
       if (paragraphs.has(candidate)) continue;

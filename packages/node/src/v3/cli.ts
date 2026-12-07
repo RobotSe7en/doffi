@@ -29,10 +29,16 @@ export async function runV3Command(args: readonly string[], signal?: AbortSignal
     const maximum = Number(flags.get("--max-bytes") ?? 128 * 1024 * 1024);
     if (!Number.isSafeInteger(maximum) || maximum < 1)
         throw new DocumentError("InvalidOperation", "Invalid CLI byte budget.");
+    let host: ConverterOptions = {};
+    if (command === "render" && process.env.DOFFI_CONVERSION_CONFIG) {
+        try { host = (JSON.parse(process.env.DOFFI_CONVERSION_CONFIG) as { converter?: ConverterOptions }).converter ?? {}; }
+        catch { throw new DocumentError("InvalidOperation", "Invalid conversion configuration JSON."); }
+    }
+    const inputLimit = Math.min(maximum, host.maxInputBytes ?? maximum), outputLimit = Math.min(maximum, host.maxOutputBytes ?? maximum);
     let input: Uint8Array;
     const path = flags.get("--input");
     if (path) {
-        if ((await stat(path)).size > maximum)
+        if ((await stat(path)).size > inputLimit)
             throw new DocumentError("ResourceLimitExceeded", "CLI input exceeds its byte budget.");
         input = new Uint8Array(await readFile(path));
     }
@@ -42,7 +48,7 @@ export async function runV3Command(args: readonly string[], signal?: AbortSignal
         for await (const part of process.stdin) {
             const data = typeof part === "string" ? Buffer.from(part) : new Uint8Array(part);
             size += data.length;
-            if (size > maximum)
+            if (size > inputLimit)
                 throw new DocumentError("ResourceLimitExceeded", "CLI input exceeds its byte budget.");
             parts.push(data);
         }
@@ -61,20 +67,28 @@ export async function runV3Command(args: readonly string[], signal?: AbortSignal
         if (requested !== undefined && !["docx", "xlsx", "pptx"].includes(requested))
             throw new DocumentError("InvalidOperation", "Invalid Office kind option.");
         const kind = (requested as "docx" | "xlsx" | "pptx" | undefined) ?? detectOfficeKind(input), store = emptyChunkPackage(kind === "docx" ? "document" : kind === "xlsx" ? "workbook" : "presentation", flags.get("--document-id") ?? "cli-document");
-        await importOfficeToChunkedPackage(input, store, { kind, documentId: flags.get("--document-id") ?? "cli-document", maxInputBytes: maximum });
+        await importOfficeToChunkedPackage(input, store, { kind, documentId: flags.get("--document-id") ?? "cli-document", maxInputBytes: inputLimit });
         output = Buffer.from(JSON.stringify(await writeChunkedPackageEnvelope(store, maximum)) + "\n");
     }
     else {
         const store = command === "render" && input[0] === 0x50 && input[1] === 0x4b
-            ? await (async () => { const kind = detectOfficeKind(input), target = emptyChunkPackage(kind === "docx" ? "document" : kind === "xlsx" ? "workbook" : "presentation", flags.get("--document-id") ?? "cli-document"); await importOfficeToChunkedPackage(input, target, { documentId: flags.get("--document-id") ?? "cli-document", maxInputBytes: maximum }); return target; })()
-            : await readChunkedPackageEnvelope(JSON.parse(new TextDecoder().decode(input)) as ChunkedPackageEnvelope, maximum);
+            ? await (async () => { const kind = detectOfficeKind(input), target = emptyChunkPackage(kind === "docx" ? "document" : kind === "xlsx" ? "workbook" : "presentation", flags.get("--document-id") ?? "cli-document"); await importOfficeToChunkedPackage(input, target, { documentId: flags.get("--document-id") ?? "cli-document", maxInputBytes: inputLimit }); return target; })()
+            : await (async () => {
+                let envelope: ChunkedPackageEnvelope;
+                try { envelope = JSON.parse(new TextDecoder().decode(input)) as ChunkedPackageEnvelope; }
+                catch { throw new DocumentError("InvalidDocument", "Invalid package JSON."); }
+                return readChunkedPackageEnvelope(envelope, inputLimit);
+            })();
         if (command === "outline")
             output = Buffer.from(JSON.stringify(await readDocumentOutline(store)) + "\n");
         else if (command === "chunk") {
             const raw = flags.get("--selector");
             if (!raw)
                 throw new DocumentError("InvalidOperation", "chunk requires --selector JSON.");
-            output = Buffer.from(JSON.stringify(await readSemanticChunk(store, JSON.parse(raw) as SemanticChunkSelector)) + "\n");
+            let selector: SemanticChunkSelector;
+            try { selector = JSON.parse(raw) as SemanticChunkSelector; }
+            catch { throw new DocumentError("InvalidOperation", "Invalid selector JSON."); }
+            output = Buffer.from(JSON.stringify(await readSemanticChunk(store, selector)) + "\n");
         }
         else if (command === "export")
             output = (await exportChunkedPackageToOffice(store, { maxOutputBytes: maximum, verifyReopen: flags.get("--verify-reopen") === "true" })).bytes;
@@ -82,17 +96,18 @@ export async function runV3Command(args: readonly string[], signal?: AbortSignal
             const raw = flags.get("--vector");
             if (!raw)
                 throw new DocumentError("InvalidOperation", "compact requires --vector JSON.");
-            await compactChunkSnapshot(store, JSON.parse(raw) as VersionVector);
+            let vector: VersionVector;
+            try { vector = JSON.parse(raw) as VersionVector; }
+            catch { throw new DocumentError("InvalidOperation", "Invalid version vector JSON."); }
+            await compactChunkSnapshot(store, vector);
             output = Buffer.from(JSON.stringify(await writeChunkedPackageEnvelope(store, maximum)) + "\n");
         }
         else {
             const format = flags.get("--format") ?? "pdf";
             if (format !== "pdf" && format !== "png")
                 throw new DocumentError("InvalidOperation", "render --format must be pdf or png.");
-            const config = process.env.DOFFI_CONVERSION_CONFIG ? JSON.parse(process.env.DOFFI_CONVERSION_CONFIG) as {
-                converter?: ConverterOptions;
-            } : {}, host = config.converter ?? {}, executable = process.env.DOFFI_BROWSER_EXECUTABLE ?? process.env.DOFFI_CHROMIUM_EXECUTABLE;
-            const rendered = await renderToPdfPng(store, { ...host, format, ...signal ? { signal } : {}, maxInputBytes: maximum, maxOutputBytes: maximum, ...flags.has("--page") ? { pageIndex: Number(flags.get("--page")) } : {}, ...flags.has("--timeout") ? { timeoutMs: Number(flags.get("--timeout")) } : {}, ...flags.has("--max-pixels") ? { maxPixels: Number(flags.get("--max-pixels")) } : {}, ...flags.has("--scale") ? { scale: Number(flags.get("--scale")) } : {}, ...flags.has("--max-pages") || flags.has("--max-print-nodes") ? { limits: { ...host.limits, ...flags.has("--max-pages") ? { maxPages: Number(flags.get("--max-pages")) } : {}, ...flags.has("--max-print-nodes") ? { maxPrintNodes: Number(flags.get("--max-print-nodes")) } : {} } } : {}, ...executable ? { browserExecutable: executable } : {} });
+            const executable = process.env.DOFFI_BROWSER_EXECUTABLE ?? process.env.DOFFI_CHROMIUM_EXECUTABLE;
+            const rendered = await renderToPdfPng(store, { ...host, format, ...signal ? { signal } : {}, maxInputBytes: inputLimit, maxOutputBytes: outputLimit, ...flags.has("--page") ? { pageIndex: Number(flags.get("--page")) } : {}, ...flags.has("--timeout") ? { timeoutMs: Number(flags.get("--timeout")) } : {}, ...flags.has("--max-pixels") ? { maxPixels: Number(flags.get("--max-pixels")) } : {}, ...flags.has("--scale") ? { scale: Number(flags.get("--scale")) } : {}, ...flags.has("--max-pages") || flags.has("--max-print-nodes") ? { limits: { ...host.limits, ...flags.has("--max-pages") ? { maxPages: Number(flags.get("--max-pages")) } : {}, ...flags.has("--max-print-nodes") ? { maxPrintNodes: Number(flags.get("--max-print-nodes")) } : {} } } : {}, ...executable ? { browserExecutable: executable } : {} });
             if (rendered.pages && rendered.pages.length > 1)
                 output = Buffer.from(JSON.stringify({ mimeType: rendered.mimeType, pages: rendered.pages.map(page => ({ pageIndex: page.pageIndex, bytesBase64: Buffer.from(page.bytes).toString("base64") })), report: rendered.report, engine: rendered.engine }) + "\n");
             else
@@ -101,7 +116,7 @@ export async function runV3Command(args: readonly string[], signal?: AbortSignal
     }
     if (signal?.aborted)
         throw new DocumentError("OperationCancelled", "The command was cancelled.");
-    if (output.length > maximum)
+    if (output.length > outputLimit)
         throw new DocumentError("ResourceLimitExceeded", "CLI output exceeds its byte budget.");
     const destination = flags.get("--output");
     if (destination)

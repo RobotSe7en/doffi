@@ -1,3 +1,4 @@
+import { resolveLocalBrowserExecutable } from "../../../scripts/playwright.mjs";
 import { createServer } from "node:http";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -42,7 +43,7 @@ window.reactV3 = { components, createElement, createRoot, flushSync };`);
       response.end(request.url === "/test.js" ? script : '<!doctype html><div id="host"></div><script src="/test.js"></script>');
     });
     await new Promise<void>((yes, no) => { server.once("error", no); server.listen(0, "127.0.0.1", yes); });
-    const executablePath = process.env.DOFFI_BROWSER_EXECUTABLE ?? process.env.DOFFI_CHROMIUM_EXECUTABLE;
+    const executablePath = resolveLocalBrowserExecutable();
     browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
     const page = await browser.newPage(); const errors: string[] = []; page.on("pageerror", error => errors.push(error.message));
     const address = server.address(); if (!address || typeof address === "string") throw new Error("Missing test address.");

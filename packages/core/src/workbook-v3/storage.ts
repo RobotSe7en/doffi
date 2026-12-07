@@ -1,7 +1,6 @@
-import { serializeOwnedManifest } from "../chunk-package/manifest-bytes.js";
 import { decodeText } from "../document/package.js";
 import { assetDigest, validateAssetFormat } from "../document/assets.js";
-import { decodeChunkManifest, encodeChunkManifest, decodeOpLogFrame, encodeOpLogFrame, encodeStyleTokens, encodeThemeCss, encodeSuggestionOverlay, decodeSuggestionOverlay } from "../chunk-package/codec.js";
+import { serializeOwnedManifest, decodeChunkManifest, encodeChunkManifest, decodeOpLogFrame, encodeOpLogFrame, encodeStyleTokens, encodeThemeCss, encodeSuggestionOverlay, decodeSuggestionOverlay } from "../chunk-package/codec.js";
 import { decodeWorkbookTile } from "./codec.js";
 import type { WorkbookV3PackageStore } from "./types.js";
 import type { ChunkManifest, ChunkStyleTokens } from "../chunk-package/schema.js";

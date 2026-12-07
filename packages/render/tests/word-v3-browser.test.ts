@@ -2,7 +2,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { readFile } from "node:fs/promises";
 import { createWordDocument, createWordChunkPlan, openDocument, InMemoryChunkStore, encodeChunkSnapshot } from "@doffi/core";
 import type { WordChunkPlan, WordDocumentMetadata } from "@doffi/core";
-import { importDocxToChunkedPackage } from "@doffi/office";
+import { writeOpcZip } from "../../office/src/document-zip.js";
+import { readDocumentZip, importDocxToChunkedPackage } from "@doffi/office";
 import { createWordV3Browser, wordStoreData, startWordV3MeasureTrace } from "../../../scripts/word-v3-browser-harness.mjs";
 vi.setConfig({ testTimeout: 5000 });
 const enc = new TextEncoder(), dec = new TextDecoder();
@@ -32,6 +33,28 @@ async function install(source: InMemoryChunkStore): Promise<void> {
   }, await wordStoreData(source));
 }
 describe("Word v3 actual Chromium", () => {
+  it("composes words-only underline through section flows before and after an edit", async () => {
+    const files = new Map(readDocumentZip(new Uint8Array(await readFile(new URL("../../../examples/docx/01-text-numbering.docx", import.meta.url)))));
+    files.set("word/document.xml", enc.encode(dec.decode(files.get("word/document.xml")!).replace(/<w:body>[\s\S]*<\/w:body>/, '<w:body><w:p><w:r><w:rPr><w:u w:val="words"/></w:rPr><w:t>Alpha Beta</w:t></w:r></w:p></w:body>')));
+    const source = new InMemoryChunkStore({ formatVersion: 2, documentId: "words-native", kind: "document", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
+    await importDocxToChunkedPackage(writeOpcZip(files), source, { documentId: "words-native" });
+    await install(source);
+    const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{
+      const w=window.wordV3,session=w.createWordKernelSession({actorId:'words',store:window.testStore,clientOptions:{inlineFallback:true}});await session.open();
+      const host=document.getElementById('host'),id=session.getChunk('s0.c0').blocks[0].nodeId,canvas=new w.VirtualizedWordCanvas(host,session,{background:false,fonts:window.wordV3Fonts});
+      const read=()=>{const p=canvas.stage.querySelector('[data-node-id="'+id+'"]');return {flow:p.closest('section')!==null,paragraph:getComputedStyle(p).textDecorationLine,textRuns:p.querySelectorAll('.sdk-word-text-run').length,words:[...p.querySelectorAll('.sdk-word-text-run')].some(n=>n.style.getPropertyValue('--word-underline-style')==='words')}};
+      try{await canvas.ready;await canvas.measureAll();await canvas.syncViewport();const before=read();
+        await session.insertText(id,5,' New');await canvas.invalidateChunks(['s0.c0']);await canvas.measureAll();await canvas.syncViewport();
+        return {before,after:read(),source:session.getChunk('s0.c0').nodes.get(id).text};
+      }finally{canvas.dispose();await session.dispose();host.replaceChildren();}
+    })()`);
+    for (const state of [result.before, result.after]) {
+      expect(state.flow).toBe(true); expect(state.paragraph).toBe("none"); expect(state.textRuns).toBeGreaterThan(0);
+      expect(state.words).toBe(true);
+    }
+    expect(result.source).toBe("Alpha New Beta");
+  });
+
   it("recomposes only changed plain paragraphs while preserving cached siblings and keep-next lookahead", async () => {
     await install(await store(plan(Array.from({ length: 9 }, (_, i) => `<p data-node-id="p${i}" class="word-normal"${i === 7 ? ' style="break-after:avoid"' : ''}>中文 ABC 𠀀️ ${i}</p>`).join(""))));
     const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{

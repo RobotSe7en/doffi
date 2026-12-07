@@ -1,3 +1,4 @@
+import { reviewWordTableStructures } from "../src/word-v3/table-review.js";
 import { tinyPng } from "../../../tests/tiny-png.js";
 import { describe, expect, it, vi } from "vitest";
 import { createWordDocument } from "../src/word.js";
@@ -358,13 +359,13 @@ it("bounds the sync resend window while retaining exact out-of-order identity in
   expect(prefixed.needsStore({}, {})).toBe(true);
 });
 
-async function nativeTableSession(rows: string, grid: number[], revisions: import("../src/contracts/word-revision.js").WordRevision[], continuationFormats: import("../src/contracts/word.js").WordMetadata["tables"][number]["continuationFormats"] = [], extraTables: import("../src/contracts/word.js").WordMetadata["tables"] = []) {
+async function nativeTableSession(rows: string, grid: number[], revisions: import("../src/contracts/word-revision.js").WordRevision[], continuationFormats: import("../src/contracts/word.js").WordMetadata["tables"][number]["continuationFormats"] = [], extraTables: import("../src/contracts/word.js").WordMetadata["tables"] = [], positions: Readonly<Record<string, string>> = {}) {
   const files = new Map(createWordDocument({ documentId: "table-review-v3" }));
   files.set("content.html", encode(decodeText(files.get("content.html")!).replace(/<p data-node-id="paragraph-1"[^>]*><\/p>/, '<table data-node-id="t"><tbody data-node-id="body">' + rows + '</tbody></table>')));
   const metadata = JSON.parse(decodeText(files.get("metadata.json")!));
   metadata.word.tables = [{ nodeId: "t", grid, continuationFormats }, ...extraTables]; metadata.word.revisions = revisions;
   files.set("metadata.json", encode(JSON.stringify(metadata)));
-  const source = createWordChunkPlan(openDocument(files, { kind: "document" })), target = await store(source);
+  const source = createWordChunkPlan(openDocument(files, { kind: "document" })), target = await store({ ...source, snapshots: source.snapshots.map(snapshot => ({ ...snapshot, operations: snapshot.operations.map(op => op.payload.kind === "tree-create" && positions[op.payload.nodeId] ? { ...op, payload: { ...op.payload, position: positions[op.payload.nodeId]! } } : op) })) });
   const session = createWordKernelSession({ actorId: "review", store: target, clientOptions: { inlineFallback: true } }); await session.open(); return session;
 }
 const tableCell = (id: string, attrs = ""): string => `<td data-node-id="${id}" ${attrs}><p data-node-id="${id}-p">${id}</p></td>`;
@@ -408,4 +409,64 @@ it("reviews nested table revisions only in their owning table", async () => {
   const inner = '<table data-node-id="inner"><tbody data-node-id="inner-body">' + tableRow("inner-row", tableCell("inner-cell")) + '</tbody></table>';
   const session = await nativeTableSession(tableRow("r0", tableCell("outer-cell").replace('</td>', inner + '</td>')), [100], [tableRevision("inner-row", "rowDelete")], [], [{ nodeId: "inner", grid: [50] }]);
   try { await session.reviewRevisions("all", "accept"); const view = session.getChunk("s0.c0")!; expect(view.nodes.has("t")).toBe(true); expect(view.nodes.get("t")!.properties.grid).toEqual([100]); expect(view.nodes.has("outer-cell")).toBe(true); expect(view.nodes.has("inner")).toBe(false); await session.undo(); expect(session.getChunk("s0.c0")!.nodes.has("inner")).toBe(true); } finally { await session.dispose(); }
+});
+
+it("normalizes cell width styles and keeps zero-width grids finite during column review", async () => {
+  for (const grid of [[0, 0], [10, 0], [40, 60]]) {
+    const revisions = [tableRevision("a", "cellDelete")];
+    const session = await nativeTableSession(tableRow("r0", tableCell("a") + tableCell("b")) + tableRow("r1", tableCell("c", 'style="padding:1pt;"') + tableCell("d", 'style="padding:1pt;"')), [40, 60], [...revisions, tableRevision("c", "cellDelete")]);
+    try {
+      const all = [...revisions, tableRevision("c", "cellDelete")];
+      const view = session.getChunk("s0.c0")!;
+      // Degenerate kernel geometry is exercised below the native metadata
+      // boundary, whose strict schema correctly requires positive widths.
+      const nodes = new Map(view.nodes);
+      nodes.set("t", { ...nodes.get("t")!, properties: { ...nodes.get("t")!.properties, grid } });
+      const result = reviewWordTableStructures({ ...view, nodes }, all, all, "accept", () => "gap")[0]!;
+      expect(result.nodes.find(node => node.nodeId === "b")!.attributes.style).toBe(`width:${grid[1] === 0 ? 0 : 100}pt`);
+      expect(result.nodes.find(node => node.nodeId === "d")!.attributes.style).toMatch(/^padding:1pt;width:/);
+      expect(result.nodes.map(node => node.attributes.style ?? "").join(" ")).not.toMatch(/NaN|Infinity|;;/);
+      await session.reviewRevisions("all", "accept");
+      expect(result.table.grid).toEqual([grid[1] === 0 ? 0 : 100]);
+      expect(session.getChunk("s0.c0")!.nodes.get("t")!.properties.grid).toEqual([100]);
+      await session.undo(); expect(session.getChunk("s0.c0")!.nodes.has("a")).toBe(true);
+    } finally { await session.dispose(); }
+  }
+});
+
+it("preserves custom positions and all descendants inside surviving cells during outer review", async () => {
+  const inner = '<table data-node-id="inner"><tbody data-node-id="inner-body">' + tableRow("inner-row", tableCell("inner-cell")) + '</tbody></table>';
+  const positions = { inner: "custom-table", "inner-body": "custom-body", "inner-row": "custom-row", "inner-cell": "custom-cell", "inner-cell-p": "custom-paragraph", "live-p": "custom-live" };
+  const session = await nativeTableSession(tableRow("removed", tableCell("gone")) + tableRow("kept", tableCell("live").replace('</td>', inner + '</td>')), [100], [tableRevision("removed", "rowDelete")], [], [{ nodeId: "inner", grid: [50] }], positions);
+  try {
+    const before = (await session.client.querySemanticSlice({ chunkIds: ["s0.c0"] })).chunks[0]!.nodes.filter(n => n.nodeId in positions);
+    const apply = vi.spyOn(session.client, "applyLocalOps");
+    await session.reviewRevisions("all", "accept");
+    const view = session.getChunk("s0.c0")!;
+    for (const id of Object.keys(positions)) expect(view.nodes.has(id)).toBe(true);
+    const after = (await session.client.querySemanticSlice({ chunkIds: ["s0.c0"] })).chunks[0]!.nodes.filter(n => n.nodeId in positions);
+    expect(after).toEqual(before);
+    expect(apply.mock.calls.flatMap(([ops]) => ops).filter(op => op.payload.kind === "tree-move" && op.payload.nodeId in positions)).toEqual([]);
+    const files = assembleWordPackage("table-review-v3", session.getStyles(), [view], new Map());
+    expect(() => openDocument(files, { kind: "document" })).not.toThrow();
+    await session.undo(); expect(session.getChunk("s0.c0")!.nodes.has("gone-p")).toBe(true);
+  } finally { await session.dispose(); }
+});
+
+it("reviews outer row deletion before inner cell revisions without orphan gaps and undoes the batch atomically", async () => {
+  const inner = '<table data-node-id="inner"><tbody data-node-id="inner-body">' + tableRow("inner-r0", tableCell("inner-a") + tableCell("inner-b")) + tableRow("inner-r1", tableCell("inner-c") + tableCell("inner-d")) + '</tbody></table>';
+  const session = await nativeTableSession(tableRow("removed", tableCell("gone").replace('</td>', inner + '</td>')) + tableRow("kept", tableCell("live")), [100], [tableRevision("removed", "rowDelete"), tableRevision("inner-b", "cellDelete")], [], [{ nodeId: "inner", grid: [25, 25] }]);
+  try {
+    const before = (await session.client.querySemanticSlice({ chunkIds: ["s0.c0"] })).chunks[0]!.nodes;
+    await session.reviewRevisions("all", "accept");
+    const projection = (await session.client.querySemanticSlice({ chunkIds: ["s0.c0"] })).chunks[0]!;
+    for (const node of projection.nodes) if (node.parentId !== null) expect(projection.nodes.some(parent => parent.nodeId === node.parentId)).toBe(true);
+    expect(projection.nodes.filter(node => !before.some(old => old.nodeId === node.nodeId))).toEqual([]);
+    expect(session.getChunk("s0.c0")!.nodes.has("inner")).toBe(false);
+    expect(session.getChunk("s0.c0")!.records.filter(record => record.field === "revisions")).toHaveLength(0);
+    await session.undo();
+    expect((await session.client.querySemanticSlice({ chunkIds: ["s0.c0"] })).chunks[0]!.nodes).toEqual(before);
+    expect(session.getChunk("s0.c0")!.records.filter(record => record.field === "revisions")).toHaveLength(2);
+    await session.redo(); expect(session.getChunk("s0.c0")!.nodes.has("inner")).toBe(false);
+  } finally { await session.dispose(); }
 });

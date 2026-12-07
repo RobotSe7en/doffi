@@ -1,3 +1,6 @@
+import { readFile } from "node:fs/promises";
+import { resolveLocalBrowserOptions } from "../../../scripts/playwright.mjs";
+import type { DevelopmentRenderRequest } from "@doffi/node/dev";
 import { createServer, request } from "node:http";
 import type { ClientRequest, Server } from "node:http";
 import { afterEach, expect, test } from "vitest";
@@ -56,4 +59,21 @@ test("remote development hosts require an exact configured origin and the actual
 });
 test.each(["*", "http://*.office.test", "file:///tmp/doc", "https://user:password@office.test", "http://office.test/private", "http://office.test?next=evil"])("development origins reject ambiguous authority: %s", (origin) => {
   expect(() => createDevelopmentConversionMiddleware({ allowedOrigins: [origin] })).toThrowError(expect.objectContaining({ code: "InvalidRequest" }));
+});
+
+test.each([
+  { format: "pdf", envelope: { format: "broken" } },
+  { format: "pdf", input: { bytesBase64: Buffer.from("{broken package").toString("base64") } },
+])("malformed package requests return HTTP 400 and a normalized conversion error: %j", async body => {
+  const { port } = await server(10000);
+  const response = await fetch(`http://127.0.0.1:${port}/__doffi/convert`, { method: "POST", headers: { Origin: "http://127.0.0.1:" + port, "Content-Type": "application/json", "X-Doffi-Dev": "1" }, body: JSON.stringify(body) });
+  expect(response.status).toBe(400);
+  expect(await response.json()).toMatchObject({ error: { code: "InvalidRequest" } });
+});
+
+test("conversion processes keep a small input budget independent of their larger PNG output", async () => {
+  const bytes = await readFile(new URL("../../../examples/docx/01-text-numbering.docx", import.meta.url));
+  const request: DevelopmentRenderRequest = { format: "png", pageIndex: 0, scale: 4, input: { bytesBase64: bytes.toString("base64") } };
+  const result = await runConversionProcess(request, { ...resolveLocalBrowserOptions(), maxInputBytes: 64 * 1024, maxOutputBytes: 4 * 1024 * 1024, timeoutMs: 30000 });
+  expect(Buffer.from(result.output.bytesBase64, "base64").length).toBeGreaterThan(64 * 1024);
 });

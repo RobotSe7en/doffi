@@ -27,7 +27,7 @@ function runPnpm(args: string[], cwd: string): string {
 }
 function install(directory: string, extra: Record<string, string> = {}): void {
   mkdirSync(directory, { recursive: true });
-  writeFileSync(join(directory, "package.json"), JSON.stringify({ name: "external-v3-consumer", private: true, type: "module", dependencies: { ...dependencies, vite: rootManifest.devDependencies.vite, typescript: rootManifest.devDependencies.typescript, ...extra }, pnpm: { overrides: dependencies } }));
+  writeFileSync(join(directory, "package.json"), JSON.stringify({ name: "external-v3-consumer", private: true, type: "module", ...(rootManifest.packageManager ? { packageManager: rootManifest.packageManager } : {}), dependencies: { ...dependencies, vite: rootManifest.devDependencies.vite, typescript: rootManifest.devDependencies.typescript, ...extra }, pnpm: { overrides: dependencies } }));
   runPnpm(["install", "--prefer-offline", "--ignore-scripts", "--ignore-workspace", "--no-frozen-lockfile", "--store-dir", store], directory);
 }
 function files(directory: string): string[] {
@@ -115,7 +115,7 @@ for (const name of ${JSON.stringify(modules.map(name => "@doffi/" + name))}) {
   assert.equal(Object.prototype.toString.call(await import(name)), "[object Module]");
   await assert.rejects(import(name + "/dist/index.js"), {code:"ERR_PACKAGE_PATH_NOT_EXPORTED"});
 }
-for (const key of ["createDocumentSession", "createWorkbook"]) assert.equal(key in core, false);
+for (const key of ["createDocumentSession", "createWorkbook", "serializeOwnedManifest"]) assert.equal(key in core, false);
 for (const key of ["importDocx", "importDocxWithReport", "exportDocx", "importPptx", "exportPptx", "importXlsx", "exportXlsx"]) assert.equal(key in office, false);
 assert.equal("createDocumentConverter" in node, false);
 assert.deepEqual([...core.CONTRACT_NAMES].sort(), ["asset-descriptor","document-manifest","document-metadata","anchor","annotation","annotations","document-error"].sort());

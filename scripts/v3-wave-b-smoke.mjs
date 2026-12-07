@@ -1,3 +1,4 @@
+import { resolveLocalBrowserExecutable } from "./playwright.mjs";
 import { createServer } from "vite";
 import { chromium } from "@playwright/test";
 import { networkInterfaces } from "node:os";
@@ -12,7 +13,7 @@ let browser;const result={passed:false,origin:"",secureContext:undefined,routes:
 const assert=(value,message)=>{if(!value)throw new Error(message);};
 try{
  await server.listen();const port=server.httpServer.address().port,origin=`http://${host}:${port}`;result.origin=origin;
- const executablePath=process.env.DOFFI_BROWSER_EXECUTABLE??process.env.DOFFI_CHROMIUM_EXECUTABLE;
+ const executablePath=resolveLocalBrowserExecutable();
  browser=await chromium.launch({headless:true,...(executablePath?{executablePath}:{}),args:["--no-proxy-server",...(fallback?["--host-resolver-rules=MAP doffi.lan 127.0.0.1"]:[])]});
  const page=await browser.newPage({viewport:{width:1440,height:1000}});page.setDefaultTimeout(30000);page.on("pageerror",error=>result.errors.push(error.stack??error.message));
  await page.addInitScript(()=>{const Native=window.Worker;window.__waveBWorkers=[];window.Worker=class extends Native{constructor(url,options){super(url,options);window.__waveBWorkers.push({url:String(url),type:options?.type??"classic"});}};});

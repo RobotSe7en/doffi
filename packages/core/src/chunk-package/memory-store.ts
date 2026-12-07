@@ -1,11 +1,10 @@
-import { serializeOwnedManifest } from "./manifest-bytes.js";
 import { decodeText } from "../document/package.js";
 import { assetDigest } from "../document/assets.js";
 import { DocumentError } from "../errors.js";
 import type { ActorPresence, AssetStreamProvider, ChunkStore, KernelChunkSnapshot, OpEnvelope, SyncTransport } from "../kernel/types.js";
 import { ChunkIdSchema, SuggestionBranchIdSchema } from "./schema.js";
 import type { ChunkManifest, ChunkStyleTokens } from "./schema.js";
-import { decodeChunkManifest, decodeChunkSnapshot, decodeOpLogFrame, decodeSuggestionOverlay, encodeChunkManifest, encodeOpLogFrame, encodeStyleTokens, encodeThemeCss } from "./codec.js";
+import { serializeOwnedManifest, decodeChunkManifest, decodeChunkSnapshot, decodeOpLogFrame, decodeSuggestionOverlay, encodeChunkManifest, encodeOpLogFrame, encodeStyleTokens, encodeThemeCss } from "./codec.js";
 import { decodeSyncFrame, encodeSyncFrame } from "./sync-codec.js";
 
 /** Offline/test adapter. Hosts replace this with their authorized durable byte store. */

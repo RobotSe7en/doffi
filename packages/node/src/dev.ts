@@ -1,3 +1,4 @@
+import { DocumentErrorCodeSchema } from "@doffi/core";
 import { spawn } from "node:child_process";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { fileURLToPath } from "node:url";
@@ -5,6 +6,8 @@ import { conversionEnvironment } from "./environment.js";
 import { ConversionError } from "./render.js";
 import type { ConversionErrorCode, ConverterOptions } from "./render.js";
 import type { ChunkedPackageEnvelope } from "./v3/package-io.js";
+
+const VALID_CONVERSION_CODES = new Set<string>([...DocumentErrorCodeSchema.options, "Cancelled", "Timeout", "Busy", "InvalidRequest"]);
 
 export interface DevelopmentRenderRequest {
   readonly format: "pdf" | "png";
@@ -43,7 +46,7 @@ export async function runConversionProcess(input: DevelopmentRenderRequest, opti
   if (options.browserCacheDirectory) env.PLAYWRIGHT_BROWSERS_PATH = options.browserCacheDirectory;
   const serializableFonts = options.webFonts?.filter(font => typeof font.path === "string" && font.path.length > 0).map(({family, aliases, weight, style, equivalentAliases, fallbackOnly, path}) => ({family, aliases, weight, style, equivalentAliases, fallbackOnly, path}));
   env.DOFFI_CONVERSION_CONFIG = JSON.stringify({ converter: { ...options, signal: undefined, webFonts: serializableFonts } });
-  const args = [fileURLToPath(new URL("./cli.js", import.meta.url)), "render", "--format", request.format, "--max-bytes", String(Math.min(options.maxInputBytes ?? maximum, maximum)), "--timeout", String(timeout), ...(request.pageIndex === undefined ? [] : ["--page", String(request.pageIndex)]), ...(request.scale === undefined ? [] : ["--scale", String(request.scale)])];
+  const args = [fileURLToPath(new URL("./cli.js", import.meta.url)), "render", "--format", request.format, "--max-bytes", String(maximum), "--timeout", String(timeout), ...(request.pageIndex === undefined ? [] : ["--page", String(request.pageIndex)]), ...(request.scale === undefined ? [] : ["--scale", String(request.scale)])];
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, args, { env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
     const chunks: Buffer[] = []; let size = 0, diagnostic = "", stopped: ConversionError | undefined, force: ReturnType<typeof setTimeout> | undefined;
@@ -60,7 +63,14 @@ export async function runConversionProcess(input: DevelopmentRenderRequest, opti
       cleanup(); if (stopped) { reject(stopped); return; }
       if (code !== 0) {
         let error = new ConversionError("ExportFailed", "Conversion process did not complete successfully.");
-        try { const value = JSON.parse(diagnostic) as {code: ConversionErrorCode; message: string}; if (value.code && typeof value.message === "string") error = new ConversionError(value.code, value.message); } catch {}
+        try {
+          const value = JSON.parse(diagnostic) as { code?: unknown; message?: unknown };
+          if (typeof value.code === "string" && VALID_CONVERSION_CODES.has(value.code) && typeof value.message === "string") {
+            const code = ["InvalidDocument", "InvalidOperation", "UnsupportedFeature"].includes(value.code) ? "InvalidRequest"
+              : value.code === "OperationCancelled" ? "Cancelled" : value.code as ConversionErrorCode;
+            error = new ConversionError(code, value.message);
+          }
+        } catch {}
         reject(error); return;
       }
       resolve({ok:true, output:{mimeType:request.format === "pdf" ? "application/pdf" : "image/png", bytesBase64:Buffer.concat(chunks).toString("base64")}});

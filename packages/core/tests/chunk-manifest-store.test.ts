@@ -34,20 +34,40 @@ it("preserves external JSON byte/depth/value limits, strict fields and nonfinite
 });
 
 it("enforces the owned manifest UTF-8 byte budget after typed index growth", async () => {
-  const { serializeOwnedManifest } = await import("../src/chunk-package/manifest-bytes.js");
+  const { serializeOwnedManifest } = await import("../src/chunk-package/codec.js");
   const title = "中".repeat(16384), manifest: ChunkManifest = { formatVersion: 2, documentId: "byte-budget", kind: "document", outline: Array.from({ length: 1000 }, (_, index) => ({ nodeId: "n" + index, chunkId: "one", level: 0, title })), chunkIndex: { one: { snapshotPath: "chunks/one.snap.bin" } }, assetIndex: {}, versionVector: {} };
   expect(() => serializeOwnedManifest(manifest)).toThrowError(expect.objectContaining({ code: "ResourceLimitExceeded" }));
 });
 
 it("keeps proven-JSON budget results identical to the general boundary validator", async () => {
-  const { validateKernelValue, validateParsedJson } = await import("../src/chunk-package/kernel-value.js");
-  const values = [JSON.parse('{"__proto__":{"x":1},"items":["中文😀",0,true,null,{"deep":[1,2,3]}]}') as unknown, [[], {}, "text"], 42];
+  const { validateKernelValue } = await import("../src/chunk-package/kernel-value.js");
+  const values = [JSON.parse('{"__proto__":{"x":1},"items":["中文😀",0,true,null,{"deep":[1,2,3]}]}') as unknown, [[], {}, "text"], 42, JSON.parse("1e400"), JSON.parse('{"x":-1e400}')];
   const outcome = (run: () => void): string => { try { run(); return "ok"; } catch (error) { return (error as { code: string }).code; } };
   for (const value of values) for (const maxDepth of [1, 2, 8]) for (const maxValues of [1, 5, 100]) for (const maxBytes of [1, 16, 256]) {
     const options = { maxDepth, maxValues, maxBytes };
-    expect(outcome(() => validateParsedJson(value, options))).toBe(outcome(() => validateKernelValue(value, options)));
+    expect(outcome(() => validateKernelValue(value, options, true))).toBe(outcome(() => validateKernelValue(value, options)));
   }
   const deep = JSON.parse("[".repeat(4096) + "0" + "]".repeat(4096)) as unknown;
-  expect(() => validateParsedJson(deep, { maxDepth: 4096, maxValues: 5000, maxBytes: 20000 })).not.toThrow();
-  expect(() => validateParsedJson(deep)).toThrowError(expect.objectContaining({ code: "ResourceLimitExceeded" }));
+  expect(() => validateKernelValue(deep, { maxDepth: 4096, maxValues: 5000, maxBytes: 20000 }, true)).not.toThrow();
+  expect(() => validateKernelValue(deep, undefined, true)).toThrowError(expect.objectContaining({ code: "ResourceLimitExceeded" }));
+});
+
+it("rejects invalid manifest keys, identities, paths, outlines and allocation values at the JSON boundary", () => {
+  const entry = { snapshotPath: "chunks/one.snap.bin", opLogPath: "chunks/one.oplog.bin", sha256: "a".repeat(64) };
+  const base: ChunkManifest = { formatVersion: 2, documentId: "manifest-boundaries", kind: "document", outline: [{ nodeId: "n", chunkId: "one", title: "中文😀", level: 0 }], chunkIndex: { one: entry }, assetIndex: {}, versionVector: {} };
+  const cases = [
+    { ...base, chunkIndex: { one: JSON.parse('{"snapshotPath":"chunks/one.snap.bin","__proto__":{}}') } },
+    { ...base, chunkIndex: { "../one": entry } },
+    { ...base, chunkIndex: { one: { ...entry, opLogPath: "chunks/two.oplog.bin" } } },
+    { ...base, chunkIndex: { one: { ...entry, sha256: "A".repeat(64) } } },
+    { ...base, assetIndex: { invalid: { mimeType: "image/png", byteLength: 1 } } },
+    { ...base, outline: [{ ...base.outline[0]!, chunkId: "missing" }] },
+    { ...base, versionVector: { host: -1 } },
+    { ...base, allocationHighWater: { actors: { host: 1 }, clock: -1 } },
+  ];
+  expect(decodeChunkManifest(new TextEncoder().encode(JSON.stringify(base)))).toEqual(base);
+  for (const value of cases) {
+    expect(ChunkManifestSchema.safeParse(value).success).toBe(false);
+    expect(() => decodeChunkManifest(new TextEncoder().encode(JSON.stringify(value)))).toThrowError(expect.objectContaining({ code: "InvalidDocument" }));
+  }
 });

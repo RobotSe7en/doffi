@@ -17,7 +17,8 @@ const detach = (node: Node): void => { if (node.parent) node.parent.children = n
 const rowsOf = (table: Node): Node[] => table.children.flatMap(node => node.tagName === "tr" ? [node] : node.children.filter(child => child.tagName === "tr"));
 const span = (node: Node, key: string, value: number): void => { if (value === 1) delete node.attributes[key]; else node.attributes[key] = String(value); };
 function width(node: Node, points: number): void {
-  node.attributes.style = (node.attributes.style ?? "").replace(/(?:^|;)\s*width\s*:[^;]*/gi, "") + ";width:" + points + "pt";
+  const base = (node.attributes.style ?? "").replace(/(?:^|;)\s*width\s*:[^;]*/gi, "").replace(/^[\s;]+|[\s;]+$/g, "");
+  node.attributes.style = base ? `${base};width:${points}pt` : `width:${points}pt`;
 }
 function cellsOf(table: Node, columns: number): { rows: Node[]; cells: Cell[]; occupied: Cell[][] } {
   const rows = rowsOf(table), cells: Cell[] = [], occupied: Cell[][] = rows.map(() => []);
@@ -53,8 +54,9 @@ export function reviewWordTableStructures(view: WordChunkView, revisions: readon
   const rowIds = new Set(selected.filter(r => r.kind.startsWith("row") && remove(r)).map(r => r.nodeId)), cellIds = new Set(selected.filter(r => r.kind.startsWith("cell") && remove(r)).map(r => r.nodeId)), grids = selected.filter(r => decision === "reject" && r.kind === "format" && r.property === "tableGrid"), results: WordTableReviewResult[] = [];
   if (!rowIds.size && !cellIds.size && !grids.length) return results;
   const affectedIds = [...rowIds, ...cellIds, ...grids.map(r => r.nodeId)];
-  for (const source of view.nodes.values()) {
-    if (source.kind !== "table") continue;
+  const tables = [...view.nodes.values()].filter(node => node.kind === "table").reverse(), removedIds = new Set<string>();
+  for (const source of tables) {
+    if (removedIds.has(source.nodeId)) continue;
     const owned = (node: WordNodeView): string[] => [node.nodeId, ...node.children.filter(child => child.kind !== "table").flatMap(owned)];
     const ownedIds = new Set(owned(source));
     if (!affectedIds.some(id => ownedIds.has(id))) continue;
@@ -72,7 +74,8 @@ export function reviewWordTableStructures(view: WordChunkView, revisions: readon
       const survivingRows = old.rows.filter((_, index) => axis !== "row" || !remove.has(index));
       if (axis === "column") {
         const oldWidth = info.grid.reduce((a, b) => a + b, 0); info.grid = info.grid.filter((_, index) => !remove.has(index));
-        if (scaleWidths) { const ratio = oldWidth / info.grid.reduce((a, b) => a + b, 0); info.grid = info.grid.map(value => value * ratio); }
+        const nextWidth = info.grid.reduce((a, b) => a + b, 0);
+        if (scaleWidths && nextWidth > 0) { const ratio = oldWidth / nextWidth; info.grid = info.grid.map(value => value * ratio); }
       }
       for (const cell of old.cells) {
         const start = axis === "row" ? cell.row : cell.column, extent = axis === "row" ? cell.rows : cell.columns;
@@ -118,9 +121,16 @@ export function reviewWordTableStructures(view: WordChunkView, revisions: readon
       }
     }
     const nodes: WordTableReviewResult["nodes"][number][] = [], live = new Set<string>();
-    const collect = (node: Node, position: number): void => { live.add(node.nodeId); nodes.push({ nodeId: node.nodeId, parentId: node.parent?.nodeId ?? null, position: String(position).padStart(8, "0"), tagName: node.tagName, attributes: node.attributes }); node.children.forEach(collect); };
+    const markLive = (node: Node): void => { live.add(node.nodeId); node.children.forEach(markLive); };
+    const collect = (node: Node, position: number): void => {
+      live.add(node.nodeId); nodes.push({ nodeId: node.nodeId, parentId: node.parent?.nodeId ?? null, position: String(position).padStart(8, "0"), tagName: node.tagName, attributes: node.attributes });
+      if (node.tagName === "td" || node.tagName === "th") { node.children.forEach(markLive); return; }
+      node.children.forEach(collect);
+    };
     if (!deleted) collect(table, 0);
-    results.push({ tableId: table.nodeId, removed: before.filter(node => !live.has(node.nodeId)).map(node => node.nodeId), nodes, table: info });
+    const removed = before.filter(node => !live.has(node.nodeId)).map(node => node.nodeId);
+    removed.forEach(id => removedIds.add(id));
+    results.push({ tableId: table.nodeId, removed, nodes, table: info });
   }
   return results;
 }

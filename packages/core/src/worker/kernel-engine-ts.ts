@@ -1,12 +1,11 @@
 import { DocumentError } from "../errors.js";
 import { z } from "zod";
-import { createDocumentKernel, kernelProjectionSource } from "../kernel/document-kernel.js";
+import { createDocumentKernel } from "../kernel/document-kernel.js";
 import type { ChunkProjectionSnapshot, KernelActorOptions, KernelCodecKind, KernelCompactionOptions, KernelEngine, KernelApplyResult, OpEnvelope, SemanticSliceQuery, SuggestionBranchCommand, ViewportProjectionRequest } from "../kernel/types.js";
 import { decodeChunkManifest, decodeChunkSnapshot, encodeChunkSnapshot, encodeKernelValue, validateKernelValue } from "../chunk-package/codec.js";
 import { decodeSyncFrame } from "../chunk-package/sync-codec.js";
 import { SuggestionBranchIdSchema, VersionVectorSchema, ItemRangeAnchorSchema } from "../chunk-package/schema.js";
-import { plain, consumeKernelInputBudget, checkKernelMessage, kernelTransportConfig, copyKernelSemanticSlice } from "./protocol.js";
-import type { KernelTransportConfig } from "./protocol.js";
+import { plain, consumeKernelInputBudget, checkKernelMessage, kernelTransportConfig } from "./protocol.js";
 
 export interface KernelEngineOptions extends KernelActorOptions { readonly codecKind?: KernelCodecKind; readonly wasmFactory?: () => KernelEngine }
 const suggestionCommand = z.union([
@@ -15,13 +14,6 @@ const suggestionCommand = z.union([
 ]);
 const compactionOptions = z.strictObject({ confirmedVector: VersionVectorSchema, activeAnchors: z.array(ItemRangeAnchorSchema).optional() });
 export function createKernelEngine(options: KernelEngineOptions = { actorId: "kernel" }): KernelEngine {
-  return kernelEngine(options);
-}
-/** Internal inline adapter; Worker and supplied engines keep normal transport checks. */
-export function createInlineKernelEngine(options: KernelEngineOptions, config: KernelTransportConfig): KernelEngine {
-  return kernelEngine(options, config);
-}
-function kernelEngine(options: KernelEngineOptions, inlineBudget?: KernelTransportConfig): KernelEngine {
   if (options.codecKind === "wasm-single-thread") {
     if (!options.wasmFactory) throw new DocumentError("UnsupportedFeature", "The single-thread WASM kernel has not been loaded.");
     const engine = options.wasmFactory();
@@ -29,7 +21,7 @@ function kernelEngine(options: KernelEngineOptions, inlineBudget?: KernelTranspo
     return engine;
   }
   if (options.codecKind !== undefined && options.codecKind !== "ts-pure") throw new DocumentError("UnsupportedFeature", "Unknown kernel codec kind.");
-  return new TypeScriptKernelEngine(options, inlineBudget);
+  return new TypeScriptKernelEngine(options);
 }
 class TypeScriptKernelEngine implements KernelEngine {
   readonly codecKind = "ts-pure" as const;
@@ -37,7 +29,7 @@ class TypeScriptKernelEngine implements KernelEngine {
   private summary: Awaited<ReturnType<KernelEngine["openPackage"]>> | undefined;
   private disposed = false;
   private readonly loaded = new Set<string>();
-  constructor(private readonly options: KernelActorOptions, private readonly inlineBudget?: KernelTransportConfig) { this.kernel = createDocumentKernel(options); }
+  constructor(private readonly options: KernelActorOptions) { this.kernel = createDocumentKernel(options); }
   private ready(): void { if (this.disposed) throw new DocumentError("InvalidOperation", "Kernel engine is disposed."); }
   async openPackage(bytes: Uint8Array): ReturnType<KernelEngine["openPackage"]> {
     this.ready(); const manifest = decodeChunkManifest(bytes);
@@ -54,14 +46,14 @@ class TypeScriptKernelEngine implements KernelEngine {
     this.kernel.loadDecodedChunk(snapshot); this.loaded.add(chunkId); return this.kernel.projectChunk(chunkId);
   }
   async readOutline(): ReturnType<KernelEngine["readOutline"]> { this.ready(); return this.summary?.outline ?? []; }
-  private query(query: SemanticSliceQuery, source = false): readonly ChunkProjectionSnapshot[] {
+  private query(query: SemanticSliceQuery): readonly ChunkProjectionSnapshot[] {
     if (!plain(query) || Object.keys(query).some(key => key !== "chunkIds" && key !== "branchId") || !Array.isArray(query.chunkIds) || !query.chunkIds.every(id => typeof id === "string" && id.length > 0) || query.branchId !== undefined && query.branchId !== "main" && (typeof query.branchId !== "string" || !query.branchId.startsWith("sug:"))) throw new DocumentError("InvalidOperation", "Invalid semantic slice query.");
     if (query.chunkIds.some(id => !this.loaded.has(id))) throw new DocumentError("InvalidOperation", "A requested chunk has not been loaded.");
-    return query.chunkIds.map(id => source ? kernelProjectionSource(this.kernel, id, query.branchId) : this.kernel.projectChunk(id, query.branchId));
+    return query.chunkIds.map(id => this.kernel.projectChunk(id, query.branchId));
   }
   async querySemanticSlice(query: SemanticSliceQuery): ReturnType<KernelEngine["querySemanticSlice"]> {
     this.ready();
-    return this.inlineBudget ? copyKernelSemanticSlice({ chunks: this.query(query, true) }, this.inlineBudget) : { chunks: this.query(query) };
+    return { chunks: this.query(query) };
   }
   async applyLocalOps(ops: readonly OpEnvelope[]): Promise<KernelApplyResult> { this.ready(); if (!consumeKernelInputBudget(ops)) checkKernelMessage(ops, kernelTransportConfig()); return this.kernel.applyLocalOps(ops); }
   async applyRemoteFrame(bytes: Uint8Array): ReturnType<KernelEngine["applyRemoteFrame"]> {

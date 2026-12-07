@@ -3,7 +3,7 @@ import { WelcomeScreen } from "./WelcomeScreen.js";
 import { WordV3Playground } from "./WordV3Playground.js";
 import { WorkbookV3Playground } from "./WorkbookV3Playground.js";
 import { PresentationV3Playground } from "./PresentationV3Playground.js";
-export type PlaygroundKind = "Word" | "Workbook" | "Presentation";
+import type { PlaygroundKind } from "./WelcomeScreen.js";
 const samples = { Word: "01-text-numbering.docx", Workbook: "xlsx/01-values-text.xlsx", Presentation: "pptx/01-rich-text.pptx" };
 export function App() {
   const input = useRef<HTMLInputElement>(null);

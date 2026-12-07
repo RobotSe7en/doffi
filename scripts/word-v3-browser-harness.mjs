@@ -1,3 +1,4 @@
+import { resolveLocalBrowserExecutable } from "./playwright.mjs";
 // Shared by the Phase 2.2 benchmark and real Chromium integration tests.
 import { build } from "vite";
 import { chromium } from "@playwright/test";
@@ -57,7 +58,7 @@ export async function createWordV3Browser() {
     response.end(request.url === "/test.js" ? script : '<!doctype html><meta charset="utf-8"><div id="host" style="height:700px;width:1000px"></div><script src="/test.js"></script>');
   });
   await new Promise((yes, no) => { server.once("error", no); server.listen(0, "127.0.0.1", yes); });
-  const executablePath = process.env.DOFFI_BROWSER_EXECUTABLE ?? process.env.DOFFI_CHROMIUM_EXECUTABLE;
+  const executablePath = resolveLocalBrowserExecutable();
   let browser;
   try {
     browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });

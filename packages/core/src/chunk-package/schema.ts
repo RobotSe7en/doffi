@@ -61,10 +61,9 @@ export const KernelOutlineEntrySchema = z.strictObject({ nodeId: id, chunkId: Ch
 export const ChunkIndexEntrySchema = z.strictObject({
   snapshotPath: z.string(), opLogPath: z.string().optional(), sha256: digest.optional(), byteLength: natural.optional(), compactedClock: natural.optional(),
 });
-type ChunkIndexEntry = z.infer<typeof ChunkIndexEntrySchema>;
-function manifestSchema<Entry extends z.ZodType<ChunkIndexEntry>>(entrySchema: Entry) { return z.strictObject({
+export const ChunkManifestSchema = z.strictObject({
   formatVersion: z.literal(2), documentId: id, kind: z.enum(["document", "presentation", "workbook"]),
-  outline: z.array(KernelOutlineEntrySchema).max(1_000_000), chunkIndex: z.record(ChunkIdSchema, entrySchema),
+  outline: z.array(KernelOutlineEntrySchema).max(1_000_000), chunkIndex: z.record(ChunkIdSchema, ChunkIndexEntrySchema),
   assetIndex: z.record(digest, z.strictObject({ mimeType: id, byteLength: natural })), versionVector: VersionVectorSchema,
   /** Allocation metadata is not a synchronization acknowledgement of loaded operations. */
   allocationHighWater: z.strictObject({ actors: VersionVectorSchema, clock: natural }).optional(),
@@ -76,25 +75,6 @@ function manifestSchema<Entry extends z.ZodType<ChunkIndexEntry>>(entrySchema: E
   if (manifest.outline.some(entry => !Object.prototype.hasOwnProperty.call(manifest.chunkIndex, entry.chunkId)))
     ctx.addIssue({ code: "custom", message: "Outline references an unindexed chunk." });
 });
-}
-export const ChunkManifestSchema = manifestSchema(ChunkIndexEntrySchema);
-/** Decoder-only entry check. JSON parsing and budget preflight already proved
- * plain, acyclic data; keep the same five fields without cloning each entry. */
-const jsonChunkIndexEntry = z.custom<ChunkIndexEntry>(value => {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const entry = value as Record<string, unknown>;
-  if (typeof entry.snapshotPath !== "string") return false;
-  for (const key of Object.keys(entry)) {
-    const field = entry[key];
-    if (key === "snapshotPath") continue;
-    if (key === "opLogPath") { if (field !== undefined && typeof field !== "string") return false; }
-    else if (key === "sha256") { if (field !== undefined && (typeof field !== "string" || !digestPattern.test(field))) return false; }
-    else if (key === "byteLength" || key === "compactedClock") { if (field !== undefined && (typeof field !== "number" || !Number.isSafeInteger(field) || field < 0)) return false; }
-    else return false;
-  }
-  return true;
-});
-export const ChunkManifestJsonSchema = manifestSchema(jsonChunkIndexEntry);
 export type ChunkManifest = z.infer<typeof ChunkManifestSchema>;
 export const StyleTokensSchema = z.strictObject({
   workbook: z.strictObject({ format: z.literal("doffi-workbook-chunks"), version: z.literal(1), data: KernelValueSchema }).optional(),
