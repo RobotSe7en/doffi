@@ -1,8 +1,6 @@
 import { createServer, request } from "node:http";
 import type { ClientRequest, Server } from "node:http";
-import { readFileSync } from "node:fs";
 import { afterEach, expect, test } from "vitest";
-import { writeDocumentZip } from "@doffi/office";
 import { createDevelopmentConversionMiddleware, runConversionProcess } from "@doffi/node/dev";
 
 const servers: Server[] = [];
@@ -44,12 +42,8 @@ test("upload deadlines release capacity even when the request body never ends", 
     expect(await send(port).response).toBe(400);
   } finally { upload.client.destroy(); }
 });
-test("worker processes receive the host byte quota and exit without launching a browser", async () => {
-  const files = new Map(["manifest.json", "content.html", "styles.css", "metadata.json", "annotations.json"].map((path) => [path,
-    new Uint8Array(readFileSync(new URL("../../../examples/report/" + path, import.meta.url))),
-  ]));
-  const result = await runConversionProcess({ protocolVersion: 1, taskId: "quota", format: "pdf", input: { format: "document-package-zip", bytesBase64: Buffer.from(writeDocumentZip(files)).toString("base64") } }, { maxInputBytes: 1 });
-  expect(result).toMatchObject({ taskId: "quota", ok: false, error: { code: "ResourceLimitExceeded" } });
+test("native v3 render requests enforce host byte quotas before starting a child", async () => {
+  await expect(runConversionProcess({ format: "pdf", input: { bytesBase64: Buffer.from("PK-too-large").toString("base64") } }, { maxInputBytes: 1 })).rejects.toMatchObject({ code: "ResourceLimitExceeded" });
 });
 test("remote development hosts require an exact configured origin and the actual listening port", async () => {
   const { port } = await server(200, "office.test");

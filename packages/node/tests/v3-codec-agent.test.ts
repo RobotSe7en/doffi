@@ -118,7 +118,7 @@ describe("Node v3 codecs and Agent bridge", () => {
         expect((await readSemanticChunk(store, { slideRange: { from: 0, to: 0 } })).chunks[0]!.chunkId).toBe(last.chunkId);
     });
     it("awaits explicit asynchronous XLSX reopen verification and never performs it by default", async () => {
-        const store = await nativeStore("xlsx"), expected = new DocumentError("InvalidDocument", "reopen verification failed"), reopen = vi.spyOn(office, "importXlsx").mockImplementation(async () => { await Promise.resolve(); throw expected; });
+        const store = await nativeStore("xlsx"), expected = new DocumentError("InvalidDocument", "reopen verification failed"), reopen = vi.spyOn(office, "importXlsxToChunkedPackage").mockImplementation(async () => { await Promise.resolve(); throw expected; });
         try { await exportChunkedPackageToOffice(store); expect(reopen).not.toHaveBeenCalled(); await expect(exportChunkedPackageToOffice(store, { verifyReopen: true })).rejects.toBe(expected); expect(reopen).toHaveBeenCalledTimes(1); } finally { reopen.mockRestore(); }
     });
     it("breaks equal-position slide ties identically across outline and semantic slideRange selectors", async () => {
