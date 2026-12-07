@@ -477,8 +477,9 @@ export async function createWordChunkDom(document: Document, parent: HTMLElement
     const present = (items: readonly { readonly nodeId?: string | undefined }[] | undefined): boolean => Boolean(items?.some(item => item.nodeId && presentIds.has(item.nodeId)));
     if (scope.querySelector("table")) {
       composeWordTableProperties(scoped, bridge.model); composeWordTableSpacing(scoped, bridge.model); composeWordTableBidi(scoped, bridge.model); await checkpoint();
-      composeWordTableIndent(scoped, bridge.model); composeWordRowSpacing(scoped, bridge.model, limits); composeWordRowHeights(scoped, bridge.model); await checkpoint();
-      for (const table of flow.querySelectorAll<HTMLTableElement>("table")) { composeWordTableLayout(scoped, limits, bridge.model, table); composeWordRowExceptions(scoped, bridge.model, limits, table); await checkpoint(); }
+      composeWordTableIndent(scoped, bridge.model); composeWordRowSpacing(scoped, bridge.model, limits);
+      const rowHeights = composeWordRowHeights(scoped, bridge.model); await checkpoint();
+      for (const table of flow.querySelectorAll<HTMLTableElement>("table")) { composeWordTableLayout(scoped, limits, bridge.model, table, rowHeights); composeWordRowExceptions(scoped, bridge.model, limits, table); await checkpoint(); }
     }
     if (present(word?.nativeContent?.fragments) || scope.querySelector("[data-word-native-object]")) composeWordNative(scoped, bridge.model, new Map(), limits);
     if (present(word?.controls)) composeWordControls(scoped, bridge.model);

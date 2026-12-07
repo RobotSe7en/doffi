@@ -317,7 +317,10 @@ export class VirtualizedWordCanvas {
     for (const id of chunkIds) this.adoptedSources.delete(id);
     const affected = [...adopted, ...this.measurePool.invalidate(chunkIds.filter(id => !adopted.includes(id)))];
     for (const id of affected) this.invalidatingChunks.set(id, (this.invalidatingChunks.get(id) ?? 0) + 1);
-    this.measurePool.retainWindow(this.retainedChunks());
+    // Estimated page bands may have queued a neighboring chunk before this
+    // edit. Finish the dirty source first; the final viewport sync can request
+    // its settled neighbors without letting those stale estimates win the queue.
+    this.measurePool.retainWindow(new Set([...affected, ...this.navigationChunks]));
     try { await Promise.all(affected.filter(id => active.has(id)).map(id => this.measurePool.request(id, "viewport"))); }
     finally { for (const id of affected) { const count = (this.invalidatingChunks.get(id) ?? 1) - 1; if (count) this.invalidatingChunks.set(id, count); else this.invalidatingChunks.delete(id); } }
     await this.syncViewport();
