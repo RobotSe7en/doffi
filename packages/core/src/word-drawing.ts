@@ -3,8 +3,8 @@ import type { WordMetadata } from "./contracts/word.js";
 import type { WordDrawing } from "./contracts/word-drawing.js";
 import type { DocumentNode } from "./runtime.js";
 import { evaluatePresentationPreset } from "./presentation-geometry.js";
-import { inverse, local, multiply, point } from "./session/presentation-geometry.js";
-import type { Matrix } from "./session/presentation-geometry.js";
+import { inverse, local, multiply, point } from "./presentation-v3/geometry-transforms.js";
+import type { Matrix } from "./presentation-v3/geometry-transforms.js";
 import { DocumentError } from "./errors.js";
 
 type Source = { getNode(id: string): Pick<DocumentNode, "parentNodeId" | "tagName"> | undefined };

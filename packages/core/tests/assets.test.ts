@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readOnlyFiles } from "./read-only-fixtures.js";
 import { describe, expect, test } from "vitest";
 import { DEFAULT_DOCUMENT_READ_LIMITS } from "../src/index.js";
 import {
@@ -8,7 +8,6 @@ import {
   DocumentError,
   openDocument,
   parseContract,
-  createDocumentSession,
 } from "@doffi/core";
 import type {
   AssetDescriptor,
@@ -18,23 +17,8 @@ import type {
 } from "@doffi/core";
 
 const encoder = new TextEncoder();
-function files(): Map<string, Uint8Array> {
-  return new Map(
-    [
-      "manifest.json",
-      "content.html",
-      "styles.css",
-      "metadata.json",
-      "annotations.json",
-      "assets/sample.png",
-      "assets/sample.jpg",
-      "assets/sample.webp",
-    ].map((path) => [
-      path,
-      new Uint8Array(readFileSync(new URL("../../../examples/fidelity/" + path, import.meta.url))),
-    ]),
-  );
-}
+const files = () => readOnlyFiles("fidelity");
+
 function manifest(input: DocumentPackage) {
   return parseContract(
     "document-manifest",
@@ -235,16 +219,9 @@ describe("host-authorized resource collection", () => {
   });
 });
 
-test("content models, candidates and sessions copy only declared assets within the requested byte budget", () => {
-  const document = openDocument(files(), { kind: "document" }),
-    session = createDocumentSession(document),
-    candidate = session.prepare({
-      protocolVersion: 1,
-      documentId: session.snapshot().manifest.documentId,
-      baseRevision: session.snapshot().manifest.revision,
-      operations: [{ op: "setStyle", nodeId: "paragraph", property: "color", value: "#123456" }],
-    });
-  for (const model of [document, session, candidate.model]) {
+test("content models copy only declared assets within the requested byte budget", () => {
+  const model = openDocument(files(), { kind: "document" });
+  {
     const bytes = model.getAsset!("assets/sample.png")!,
       original = bytes[0];
     bytes[0] = 0;
@@ -258,5 +235,4 @@ test("content models, candidates and sessions copy only declared assets within t
       expect.objectContaining({ code: "InvalidDocument" }),
     );
   }
-  session.discard(candidate);
 });

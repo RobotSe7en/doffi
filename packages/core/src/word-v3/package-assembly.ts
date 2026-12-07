@@ -5,7 +5,7 @@ import type { Annotation } from "../contracts/annotations.js";
 import type { WordDocumentMetadata } from "../contracts/document.js";
 import type { WordMetadata } from "../contracts/word.js";
 import type { WordRevision } from "../contracts/word-revision.js";
-import { nativeReview } from "../session/word-revisions.js";
+import { nativeReview } from "./native-review.js";
 import { wordChunkHtml, wordNodeHtml, wordSourceHtml, wordNativeText, wordNativeOffset } from "./block-projection.js";
 import type { WordChunkView, WordNodeView, WordStyles } from "./types.js";
 /** Resolve forward paragraph fragments only at the explicit whole-document boundary. */

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { IdentifierSchema, PROTOCOL_VERSION, RevisionSchema } from "./primitives.js";
+import { RevisionSchema } from "./primitives.js";
 
 export const DocumentErrorCodeSchema = z.enum([
   "UnsupportedFormat", "UnsupportedVersion", "UnsupportedFeature", "InvalidDocument",
@@ -22,29 +22,3 @@ export const DocumentErrorDataSchema = z.strictObject({
   details: z.array(ValidationIssueSchema).max(16),
 });
 export type DocumentErrorData = z.infer<typeof DocumentErrorDataSchema>;
-
-const eventIdentity = {
-  protocolVersion: z.literal(PROTOCOL_VERSION),
-  documentId: IdentifierSchema,
-  revision: RevisionSchema,
-};
-export const DocumentEventSchema = z.discriminatedUnion("type", [
-  z.strictObject({
-    ...eventIdentity,
-    type: z.literal("documentChanged"),
-    affectedNodeIds: z.array(IdentifierSchema),
-    affectedSlideIds: z.array(IdentifierSchema).optional(),
-    affectedSheetIds: z.array(IdentifierSchema).optional(),
-  }),
-  z.strictObject({
-    ...eventIdentity,
-    type: z.literal("annotationChanged"),
-    annotationIds: z.array(IdentifierSchema),
-  }),
-  z.strictObject({
-    ...eventIdentity,
-    type: z.literal("error"),
-    error: DocumentErrorDataSchema,
-  }),
-]);
-export type DocumentEvent = z.infer<typeof DocumentEventSchema>;

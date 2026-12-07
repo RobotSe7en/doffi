@@ -5,22 +5,7 @@ import {
   DocumentManifestSchema,
   DocumentMetadataSchema,
 } from "./contracts/document.js";
-import { DocumentErrorDataSchema, DocumentEventSchema } from "./contracts/events.js";
-import type { DocumentErrorCode } from "./contracts/events.js";
-import { DocumentInteractionRequestSchema, EditProposalSchema } from "./contracts/interaction.js";
-import {
-  PresentationInteractionRequestSchema,
-  PresentationEditProposalSchema,
-} from "./contracts/presentation-interaction.js";
-import {
-  WorkbookInteractionRequestSchema,
-  WorkbookEditProposalSchema,
-} from "./contracts/workbook-interaction.js";
-import {
-  DocumentContentOperationSchema,
-  DocumentOperationSchema,
-  DocumentTransactionSchema,
-} from "./contracts/operations.js";
+import { DocumentErrorDataSchema } from "./contracts/events.js";
 import { FORMAT_VERSION, PROTOCOL_VERSION } from "./contracts/primitives.js";
 import { DocumentError, summarizeIssues } from "./errors.js";
 
@@ -31,17 +16,7 @@ export interface ContractSchemas {
   readonly anchor: typeof AnchorSchema;
   readonly annotation: typeof AnnotationSchema;
   readonly annotations: typeof AnnotationsSchema;
-  readonly "content-operation": typeof DocumentContentOperationSchema;
-  readonly "document-operation": typeof DocumentOperationSchema;
-  readonly "document-transaction": typeof DocumentTransactionSchema;
-  readonly "interaction-request": typeof DocumentInteractionRequestSchema;
-  readonly "edit-proposal": typeof EditProposalSchema;
-  readonly "presentation-interaction-request": typeof PresentationInteractionRequestSchema;
-  readonly "presentation-edit-proposal": typeof PresentationEditProposalSchema;
-  readonly "workbook-interaction-request": typeof WorkbookInteractionRequestSchema;
-  readonly "workbook-edit-proposal": typeof WorkbookEditProposalSchema;
   readonly "document-error": typeof DocumentErrorDataSchema;
-  readonly "document-event": typeof DocumentEventSchema;
 }
 export const contractSchemas: Readonly<ContractSchemas> = Object.freeze({
   "asset-descriptor": AssetDescriptorSchema,
@@ -50,17 +25,7 @@ export const contractSchemas: Readonly<ContractSchemas> = Object.freeze({
   anchor: AnchorSchema,
   annotation: AnnotationSchema,
   annotations: AnnotationsSchema,
-  "content-operation": DocumentContentOperationSchema,
-  "document-operation": DocumentOperationSchema,
-  "document-transaction": DocumentTransactionSchema,
-  "interaction-request": DocumentInteractionRequestSchema,
-  "edit-proposal": EditProposalSchema,
-  "presentation-interaction-request": PresentationInteractionRequestSchema,
-  "presentation-edit-proposal": PresentationEditProposalSchema,
-  "workbook-interaction-request": WorkbookInteractionRequestSchema,
-  "workbook-edit-proposal": WorkbookEditProposalSchema,
   "document-error": DocumentErrorDataSchema,
-  "document-event": DocumentEventSchema,
 });
 export type ContractName = keyof typeof contractSchemas;
 export type ContractValue<Name extends ContractName> = z.infer<(typeof contractSchemas)[Name]>;
@@ -109,36 +74,6 @@ function checkEnvelope(name: ContractName, input: unknown): void {
       throw new DocumentError("UnsupportedFormat", "The document format is not supported.");
     }
     checkVersion(data.formatVersion, FORMAT_VERSION);
-  }
-  if (
-    [
-      "document-transaction",
-      "interaction-request",
-      "edit-proposal",
-      "presentation-interaction-request",
-      "presentation-edit-proposal",
-      "workbook-interaction-request",
-      "workbook-edit-proposal",
-      "document-event",
-    ].includes(name)
-  ) {
-    checkVersion(data.protocolVersion, PROTOCOL_VERSION);
-  }
-  if (name === "interaction-request") {
-    const context = object(data.context);
-    if (context) {
-      checkVersion(context.formatVersion, FORMAT_VERSION);
-      if (context.kind === "presentation" || context.kind === "workbook") {
-        throw new DocumentError(
-          "UnsupportedFeature",
-          "This interaction context is not implemented yet.",
-        );
-      }
-    }
-  }
-  if (name === "presentation-interaction-request" || name === "workbook-interaction-request") {
-    const context = object(data.context);
-    if (context) checkVersion(context.formatVersion, FORMAT_VERSION);
   }
 }
 
@@ -958,22 +893,13 @@ export function parseContract<Name extends ContractName>(
 ): ContractValue<Name> {
   const schema = schemaFor(name);
   checkEnvelope(name, input);
-  const code: DocumentErrorCode = [
-    "edit-proposal",
-    "presentation-edit-proposal",
-    "workbook-edit-proposal",
-  ].includes(name)
-    ? "InvalidProposal"
-    : ["content-operation", "document-operation", "document-transaction"].includes(name)
-      ? "InvalidOperation"
-      : "InvalidDocument";
   const path: PropertyKey[] = [];
   const outcome = validateSinglePass(schema, input, path, false);
   if (outcome.ok) {
     // The selected registry entry determines the corresponding generic output.
     return outcome.value as ContractValue<Name>;
   }
-  throw new DocumentError(code, "Invalid " + name + " data.", summarizeIssues(outcome.issues));
+  throw new DocumentError("InvalidDocument", "Invalid " + name + " data.", summarizeIssues(outcome.issues));
 }
 
 /** Each call produces a self-contained schema with no network references or relaxed checks. */

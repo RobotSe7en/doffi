@@ -2,7 +2,6 @@ import { parseContract } from "../schema-registry.js";
 import type { DocumentPackage, DocumentReadLimits, ContentDocumentSnapshot } from "../runtime.js";
 import { normalizeCss } from "./css.js";
 import { parseHtml } from "./html.js";
-import type { ParsedHtml } from "./html.js";
 import { validateAssets } from "./assets.js";
 import { validateWord } from "./word.js";
 import { validatePresentation } from "./presentation.js";
@@ -12,16 +11,11 @@ import { readManifest } from "./manifest.js";
 import { encode, readJson, readText } from "./package.js";
 import { sameBytes } from "../internal/plain.js";
 import { checkLimit, freeze, invalid, unsupported } from "./validation.js";
-import { applyByteDelta } from "./history-delta.js";
-import type { EntrypointByteDelta } from "./history-delta.js";
 
 /** Private bytes are never exposed; unchanged assets may be shared across states. */
 export interface DocumentState {
   readonly limits: DocumentReadLimits;
-  /** Overlays and history deltas keep their shared keyframe entrypoint here. */
   readonly files: DocumentPackage;
-  readonly textEntry?: { readonly byteLength: number; readonly patches: readonly Uint8Array[] };
-  readonly htmlDelta?: EntrypointByteDelta | undefined;
   readonly snapshot: ContentDocumentSnapshot;
   readonly html: ReturnType<typeof parseHtml>;
   readonly stylesheetNodes: ReadonlyMap<string, number>;
@@ -30,24 +24,7 @@ export interface DocumentState {
 }
 
 export function materializeDocumentFiles(state: DocumentState): Map<string, Uint8Array> {
-  const files = new Map(state.files);
-  if (state.textEntry) files.set(state.snapshot.manifest.entrypoint, encode(state.snapshot.html));
-  else if (state.htmlDelta) files.set(state.snapshot.manifest.entrypoint, applyByteDelta(state.htmlDelta));
-  return files;
-}
-
-export function snapshotWithText(
-  { manifest, styles, metadata, annotations }: Omit<ContentDocumentSnapshot, "html">,
-  html: ReturnType<typeof parseHtml>,
-): ContentDocumentSnapshot {
-  // Keep the immutable base and its replacement runs in history. Joining a
-  // whole HTML file is an on-demand projection, like serializing the package.
-  return Object.freeze({ manifest, get html() { return html.html; }, styles, metadata, annotations });
-}
-
-export interface PreParsedHtml {
-  readonly html: ParsedHtml;
-  readonly cssNodes: number;
+  return new Map(state.files);
 }
 
 function sameLimits(left: DocumentReadLimits, right: DocumentReadLimits): boolean {
@@ -66,7 +43,6 @@ export function buildDocumentState(
   input: DocumentPackage,
   limits: DocumentReadLimits,
   previous?: DocumentState,
-  preParsed?: PreParsedHtml,
 ): DocumentState {
   const files = new Map(input);
   const reuseManifest =
@@ -131,36 +107,10 @@ export function buildDocumentState(
     mappedStyles.every((style, index) => style === previous.snapshot.styles[index])
       ? previous.snapshot.styles
       : mappedStyles;
-  const reuseEntryUnchanged =
-    preParsed !== undefined &&
-    previous !== undefined &&
-    sameLimits(previous.limits, limits) &&
-    files.size === previous.files.size &&
-    reuseManifest &&
-    preParsed.html === previous.html &&
-    files.get(manifest.entrypoint) === previous.files.get(manifest.entrypoint);
-  const entrypointSource = reuseEntryUnchanged
-    ? preParsed.html.html
-    : readText(files, manifest.entrypoint);
-  let html: ParsedHtml;
-  let inlineCssNodes: number;
-  if (
-    reuseEntryUnchanged ||
-    (preParsed &&
-      previous &&
-      sameLimits(previous.limits, limits) &&
-      files.size === previous.files.size &&
-      reuseManifest &&
-      preParsed.html.html === entrypointSource)
-  ) {
-    checkLimit(cssBudget.nodes += preParsed.cssNodes, limits.maxCssNodes, "maxCssNodes", "inline CSS");
-    html = preParsed.html;
-    inlineCssNodes = preParsed.cssNodes;
-  } else {
-    const beforeInline = cssBudget.nodes;
-    html = parseHtml(entrypointSource, manifest, files, limits, cssBudget);
-    inlineCssNodes = cssBudget.nodes - beforeInline;
-  }
+  const entrypointSource = readText(files, manifest.entrypoint);
+  const beforeInline = cssBudget.nodes;
+  const html = parseHtml(entrypointSource, manifest, files, limits, cssBudget);
+  const inlineCssNodes = cssBudget.nodes - beforeInline;
 
   if (metadata.presentation === undefined) {
     const sectionIds = new Set<string>();
@@ -192,7 +142,7 @@ export function buildDocumentState(
   };
   if (!reuseManifest)
     files.set("manifest.json", reuseEncoded("manifest.json", encode(JSON.stringify(manifest, null, 2) + "\n")));
-  if (!reuseEntryUnchanged) {
+  {
     const existingEntry = files.get(manifest.entrypoint);
     const canReuseEntry =
       existingEntry !== undefined &&
