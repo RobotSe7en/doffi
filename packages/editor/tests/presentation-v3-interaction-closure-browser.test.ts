@@ -70,4 +70,23 @@ describe("presentation v3 complete pointer and review interaction", () => {
     await mount(); await harness.page.evaluate(`window.originalStage=editor.stage.element`); await harness.page.locator('[data-command="present"]').click(); await harness.page.waitForFunction(`document.fullscreenElement===editor.element`); expect(await harness.page.evaluate(`editor.stage.element===window.originalStage&&editor.element.querySelector('[role=toolbar]').style.display==='none'`)).toBe(true);
     await harness.page.keyboard.press("PageDown"); await harness.page.evaluate(`editor.idle()`); expect(await harness.page.evaluate(`editor.stage.activeChunkId`)).toBe("slide.1"); await harness.page.keyboard.press("Escape"); await harness.page.waitForFunction(`!document.fullscreenElement`); await harness.page.evaluate(`editor.idle()`); expect(await harness.page.evaluate(`editor.stage.element===window.originalStage&&editor.element.querySelector('[role=toolbar]').style.display==='flex'`)).toBe(true); await close();
   });
+  it("recovers PresentationV3TextInput queue after a transient commit error", async () => {
+    await mount();
+    const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{const reported=[];editor.options={...editor.options,onError:error=>reported.push(error?.message??String(error))};await editor.beginTextEdit('text-0');const input=editor.stage.slide.querySelector('[contenteditable=true]'),before=session.getSlide('slide.0').nodes.get('text-0').text,original=session.client.applyLocalOps.bind(session.client);let failOnce=true;session.client.applyLocalOps=async ops=>{if(failOnce){failOnce=false;throw new Error('transient-write-failure')}return original(ops)};input.textContent=before+'FAIL';input.dispatchEvent(new InputEvent('input',{bubbles:true,data:before+'FAIL',inputType:'insertReplacementText'}));await editor.idle();session.client.applyLocalOps=original;input.textContent=before+'OK';input.dispatchEvent(new InputEvent('input',{bubbles:true,data:before+'OK',inputType:'insertReplacementText'}));await editor.finishTextEdit();await editor.idle();const committed=session.getSlide('slide.0').nodes.get('text-0').text;await session.undo();await editor.idle();const undone=session.getSlide('slide.0').nodes.get('text-0').text;return{reported,committed,expected:before+'OK',undone,before,sha:window.__presentationV3DigestCalls}})()`);
+    expect(result.reported).toEqual(["transient-write-failure"]);
+    expect(result.committed).toBe(result.expected);
+    expect(result.undone).toBe(result.before);
+    expect(result.sha).toBe(0);
+    await close();
+  });
+  it("discards stale offscreen thumbnail renders and passes fresh styles after invalidation", async () => {
+    await mount();
+    const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{const strip=editor.thumbnails,origLoad=session.loadSlide.bind(session),origBuild=strip.builder.build.bind(strip.builder);let entered,release,hold=false;const seenStyles=[];strip.builder.build=(view,styles)=>{seenStyles.push(styles===session.getStyles());return origBuild(view,styles)};const ready=new Promise(r=>entered=r),gate=new Promise(r=>release=r);const staleView=await origLoad('slide.1');session.loadSlide=async id=>{if(id==='slide.1'&&hold){hold=false;entered();await gate;return staleView}return origLoad(id)};strip.cache.delete('slide.1');hold=true;strip.invalidate('slide.1');await ready;await session.moveObject({chunkId:'slide.1',nodeId:'shape-1'},321,111);const fresh=session.getSlide('slide.1');release();await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));await strip.refresh();await editor.idle();const cached=strip.cache.get('slide.1')?.revision;await editor.showSlide('slide.1');await editor.idle();const stageX=presentationV3.readPresentationGeometry(editor.stage.scene.objects.find(o=>o.node.nodeId==='shape-1').node.attributes).x;return{cachedMatchesFresh:cached===fresh,cachedIsStale:cached===staleView,allStylesCurrent:seenStyles.length>0&&seenStyles.every(Boolean),stageX,sha:window.__presentationV3DigestCalls}})()`);
+    expect(result.cachedMatchesFresh).toBe(true);
+    expect(result.cachedIsStale).toBe(false);
+    expect(result.allStylesCurrent).toBe(true);
+    expect(result.stageX).toBe(321);
+    expect(result.sha).toBe(0);
+    await close();
+  });
 });

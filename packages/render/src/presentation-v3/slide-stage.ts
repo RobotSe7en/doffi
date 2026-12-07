@@ -38,6 +38,7 @@ export class PresentationV3Stage {
   readonly media: PresentationMediaScheduler;
   readonly ready: Promise<void>;
   private readonly builder: PresentationV3SceneBuilder;
+  private readonly themeStyle: HTMLStyleElement;
   private readonly observers: (() => void)[] = [];
   private readonly listeners = new Set<(view: SlideChunkView) => void>();
   private readonly ownMedia: boolean;
@@ -58,7 +59,7 @@ export class PresentationV3Stage {
   constructor(container: HTMLElement, readonly session: PresentationKernelSession, readonly options: PresentationV3StageOptions = {}) {
     const document = container.ownerDocument;
     this.element = document.createElement("div"); this.element.className = "presentation-v3-stage"; this.element.style.cssText = "position:relative;width:100%;height:100%;min-height:240px"; container.append(this.element);
-    this.root = this.element.attachShadow({ mode: "open" }); const style = document.createElement("style"), theme = document.createElement("style"); style.textContent = BASE_CSS; theme.textContent = session.getStyles().themeCss;
+    this.root = this.element.attachShadow({ mode: "open" }); const style = document.createElement("style"), theme = document.createElement("style"); style.textContent = BASE_CSS; theme.textContent = session.getStyles().themeCss; this.themeStyle = theme;
     this.viewport = document.createElement("div"); this.viewport.className = "presentation-v3-viewport";
     this.interactionLayer = document.createElement("div"); this.interactionLayer.className = "presentation-v3-overlay";
     this.root.append(style, theme, this.viewport); this.builder = new PresentationV3SceneBuilder(session.getStyles());
@@ -92,7 +93,9 @@ export class PresentationV3Stage {
     this.requestedId = id; const generation = ++this.generation, mediaGeneration = this.media.beginSlide();
     const operation = (async () => {
       const view = await this.session.loadSlide(id); if (this.disposed || generation !== this.generation) return;
-      const scene = this.builder.build(view);
+      const styles = this.session.getStyles();
+      if (this.themeStyle.textContent !== styles.themeCss) this.themeStyle.textContent = styles.themeCss;
+      const scene = this.builder.build(view, styles);
       if (this.options.fonts?.length) {
         const declarations: string[] = [];
         for (const source of scene.sources.values()) for (const [key, value] of Object.entries(scene.resolver.get(source))) if (key === "font-family" || /^--office-font-(?:ascii|h-ansi|east-asia|complex-script)$/.test(key)) declarations.push(key + ":" + value);

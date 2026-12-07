@@ -104,7 +104,7 @@ export class WorkbookCanvasCellPainter {
     ctx.font = `${style["font-style"] ?? "normal"} ${style["font-weight"] ?? "normal"} ${fontSize}px ${family}`;
     const raw = this.shared.styles[cell.styleId], entry = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as { numberFormatId?: string } : {};
     let text: string, displayColor: string | undefined;
-    const cacheKey = JSON.stringify([cell.value, cell.styleId, style["--doffi-number-format-id"], box.width, ctx.font]), cached = this.textCache.get(cacheKey);
+    const cacheKey = `${typeof cell.value}:${String(cell.value)}\0${cell.styleId}\0${style["--doffi-number-format-id"] ?? ""}\0${box.width}\0${ctx.font}`, cached = this.textCache.get(cacheKey);
     if (cached) { text = cached.text; displayColor = cached.color; this.textCache.delete(cacheKey); this.textCache.set(cacheKey, cached); }
     else {
     if (typeof cell.value === "number" || typeof cell.value === "string") {
@@ -129,14 +129,14 @@ export class WorkbookCanvasCellPainter {
       let line = "";
       for (const char of Array.from(source)) { if (line && ctx.measureText(line + char).width > box.width - 6) { lines.push(line); line = ""; } line += char; } lines.push(line);
     }
-    const lineHeight = fontSize * 1.2, yy = vertical === "top" ? box.y + 2 : vertical === "center" ? box.y + Math.max(0, (box.height - lines.length * lineHeight) / 2) : box.y + Math.max(2, box.height - lines.length * lineHeight - 2);
+    const lineHeight = fontSize * 1.2, yy = vertical === "top" ? box.y + 2 : vertical === "center" ? box.y + Math.max(0, (box.height - lines.length * lineHeight) / 2) : box.y + Math.max(2, box.height - lines.length * lineHeight - 2), baseFont = ctx.font;
     if (rotation && rotation !== 255) { ctx.translate(box.x + box.width / 2, box.y + box.height / 2); ctx.rotate(-(rotation <= 90 ? rotation : 90 - rotation) * Math.PI / 180); ctx.textAlign = "center"; lines.forEach((line, i) => ctx.fillText(line, 0, (i - lines.length / 2) * lineHeight)); }
     else lines.forEach((line, i) => {
       const px = rotation === 255 ? box.x + box.width / 2 : xx; if (rotation === 255) ctx.textAlign = "center";
       // Choose the native east-Asian role for CJK runs while preserving source
       // font names. The shared formatter owns date/locale semantics.
       const role = /[\u2e80-\u9fff\uf900-\ufaff]/.test(line) ? style["--office-font-east-asia"] : style["--office-font-ascii"];
-      if (role) ctx.font = `${style["font-style"] ?? "normal"} ${style["font-weight"] ?? "normal"} ${fontSize}px "${unquote(role)}",${family}`;
+      ctx.font = role ? `${style["font-style"] ?? "normal"} ${style["font-weight"] ?? "normal"} ${fontSize}px "${unquote(role)}",${family}` : baseFont;
       ctx.fillText(line, px, yy + i * lineHeight);
       if (/underline/.test(style["text-decoration-line"] ?? "") || !["none", undefined].includes(style["--office-font-underline"])) {
         const accounting = /Accounting/.test(style["--office-font-underline"] ?? ""), width = accounting ? box.width - 6 : ctx.measureText(line).width, start = accounting ? box.x + 3 : ctx.textAlign === "right" ? px - width : ctx.textAlign === "center" ? px - width / 2 : px;

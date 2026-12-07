@@ -74,4 +74,9 @@ describe("Node v3 managed Chromium whole-document rendering", () => {
         await expect(renderToPdfPng(store, { ...settings, timeoutMs: 1500, webFonts: [{ family: "SimSun", aliases: ["宋体"], load: () => new Promise<Uint8Array>(() => { }) }], onLifecycle: event => events.push(event) })).rejects.toMatchObject({ code: "Timeout" });
         expect(events).toEqual(["browser-open", "context-open", "context-close", "browser-close"]);
     });
+    it("aborts cleanly during an in-flight font load with ConversionError and idempotent teardown", async () => {
+        const store = await nativeStore("docx", "docx/09-chinese-fonts.docx"), events: string[] = [], controller = new AbortController();
+        await expect(renderToPdfPng(store, { ...settings, signal: controller.signal, webFonts: [{ family: "SimSun", aliases: ["宋体"], load: () => { setTimeout(() => controller.abort(), 25); return new Promise<Uint8Array>(() => { }); } }], onLifecycle: event => events.push(event) })).rejects.toMatchObject({ code: "Cancelled" });
+        expect(events).toEqual(["browser-open", "context-open", "context-close", "browser-close"]);
+    });
 });

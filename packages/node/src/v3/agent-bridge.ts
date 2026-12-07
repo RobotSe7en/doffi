@@ -223,7 +223,7 @@ export async function readSemanticChunk(store: ChunkPackageStore, selector: Sema
     else if ("slideRange" in selector) {
         if (manifest.kind !== "presentation")
             fail("A slide selector requires a presentation.");
-        const slides = readPresentationStyles(shared.tokens, shared.themeCss).presentation.slides.filter(slide => !slide.deleted).sort((a, b) => a.position < b.position ? -1 : a.position > b.position ? 1 : 0);
+        const slides = readPresentationStyles(shared.tokens, shared.themeCss).presentation.slides.filter(slide => !slide.deleted).sort((a, b) => a.position < b.position ? -1 : a.position > b.position ? 1 : a.chunkId < b.chunkId ? -1 : a.chunkId > b.chunkId ? 1 : 0);
         ids = range(selector.slideRange, slides.length).map(i => slides[i]!.chunkId);
     }
     else {
@@ -273,18 +273,20 @@ export async function readSemanticChunk(store: ChunkPackageStore, selector: Sema
         nodes: SemanticNode[];
         annotations: readonly (WordAnnotationView | SlideAnnotation)[];
     }[] = [];
+    const wordStyles = manifest.kind === "document" ? readWordStyles(shared.tokens, shared.themeCss) : undefined;
+    const presentationStyles = manifest.kind === "presentation" ? readPresentationStyles(shared.tokens, shared.themeCss) : undefined;
     for (const id of ids) {
         const snapshot = await readIndexedChunk(reader, manifest, id), kernel = createDocumentKernel({ actorId: "node-read", allowDirectCommit: true });
         kernel.loadChunk(snapshot);
         const projection = kernel.projectChunk(id);
         const node = (value: WordNodeView | SlideNodeView): SemanticNode => ({ nodeId: value.nodeId, ...(value.text === undefined ? {} : { text: value.text, itemIds: sliceRuns(projection.runs, value.from ?? 0, value.to ?? 0) }), attributes: { ...value.attributes }, properties: value.properties, ...(value.from === undefined || value.to === undefined ? {} : { marks: projection.marks.filter(mark => mark.from < value.to! && mark.to > value.from!).map(mark => ({ ...mark, from: Math.max(mark.from, value.from!) - value.from!, to: Math.min(mark.to, value.to!) - value.from! })) }), ...("runs" in value && value.runs ? { runs: value.runs } : {}), children: value.children.map(node) });
-        if (manifest.kind === "document") {
-            const view = projectWordChunk(projection, readWordStyles(shared.tokens, shared.themeCss));
+        if (wordStyles) {
+            const view = projectWordChunk(projection, wordStyles);
             const selected = "nodeIds" in selector ? selector.nodeIds.map(id => view.nodes.get(id)).filter((v): v is WordNodeView => !!v) : view.blocks;
             chunks.push({ chunkId: id, nodes: selected.map(node), annotations: view.annotations });
         }
         else {
-            const styles = readPresentationStyles(shared.tokens, shared.themeCss), view = projectSlideChunk(projection, styles);
+            const view = projectSlideChunk(projection, presentationStyles!);
             chunks.push({ chunkId: id, nodes: view.roots.map(node), annotations: view.annotations });
         }
     }

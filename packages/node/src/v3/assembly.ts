@@ -86,7 +86,11 @@ function cellHtml(column: number, cell: WorkbookV3Cell, shared: WorkbookV3Shared
 }
 /** Materialize current columnar values exactly once at the full-output boundary.
  * This is an HTML projection, never an Office export followed by native import. */
-export async function assembleWorkbookForRender(store: ChunkPackageStore, options: AssemblyOptions = {}): Promise<DocumentPackage> {
+export async function assembleWorkbookForRenderSession(store: ChunkPackageStore, options: AssemblyOptions = {}): Promise<{
+    readonly files: DocumentPackage;
+    readonly session: ReturnType<typeof createWorkbookKernelSession>;
+    readonly hasVisualRules: boolean;
+}> {
     const session = createWorkbookKernelSession({ actorId: "node-print", store: new DetachedChunkStore(store), allowDirectCommit: true, clientOptions: { inlineFallback: true } });
     await session.open();
     try {
@@ -129,7 +133,8 @@ export async function assembleWorkbookForRender(store: ChunkPackageStore, option
                     cssClass?: string;
                 }[];
             }[];
-        }).richTextCells ?? [], richByCell = new Map(richText.map(cell => [JSON.stringify([cell.sheetId, cell.row, cell.column]), cell]));
+        }).richTextCells ?? [], richByCell = new Map(richText.map(cell => [`${cell.sheetId}\0${cell.row}\0${cell.column}`, cell]));
+        const hasRichText = richByCell.size > 0;
         for (const cell of richText)
             if (!Array.isArray(cell.runs) || cell.runs.map(run => run.text).join("") !== cell.text)
                 throw new DocumentError("InvalidDocument", "A rich cell projection disagrees with its text source.");
@@ -156,6 +161,8 @@ export async function assembleWorkbookForRender(store: ChunkPackageStore, option
             files.set(path, await readAsset(path, ref));
             assets.push({ path, sha256: ref.sha256, mimeType: ref.mimeType });
         }
+        const maximum = options.maxBytes ?? 64 * 1024 * 1024;
+        let usedBytes = total(files, maximum);
         for (const sheet of shared.sheets)
             for (const id of sheet.tileIds) {
                 cancelled(options);
@@ -169,7 +176,7 @@ export async function assembleWorkbookForRender(store: ChunkPackageStore, option
                         const at = c * 256 + r;
                         if (tile.types[at] === CellValueType.Blank && !tile.styleIds[at])
                             continue;
-                        const cell = session.store.getCell(sheet.sheetId, tile.tileRow * 256 + r, tile.tileCol * 32 + c), rich = richByCell.get(JSON.stringify([sheet.sheetId, tile.tileRow * 256 + r, tile.tileCol * 32 + c]));
+                        const cell = session.store.getCell(sheet.sheetId, tile.tileRow * 256 + r, tile.tileCol * 32 + c), rich = hasRichText ? richByCell.get(`${sheet.sheetId}\0${tile.tileRow * 256 + r}\0${tile.tileCol * 32 + c}`) : undefined;
                         cells.push(cellHtml(tile.tileCol * 32 + c, cell, shared, !tile.clocks.has(at) && rich?.text === cell.value ? rich.runs : undefined));
                     }
                     if (cells.length)
@@ -178,9 +185,11 @@ export async function assembleWorkbookForRender(store: ChunkPackageStore, option
                 if (!rows.length)
                     continue;
                 const source = bytes(`<!doctype html><html><head></head><body><table data-sheet-id="${escape(sheet.sheetId)}" data-row="${tile.tileRow * 256}" data-column="${tile.tileCol * 32}"><tbody>${rows.join("")}</tbody></table></body></html>`), path = `chunks/${id}.html`;
+                usedBytes += bytes(path).length + source.length;
+                if (usedBytes > maximum)
+                    throw new DocumentError("ResourceLimitExceeded", "Full render source exceeds its byte budget.");
                 files.set(path, source);
                 descriptors.push({ sheetId: sheet.sheetId, row: tile.tileRow * 256, column: tile.tileCol * 32, path, sha256: assetDigest(source) });
-                total(files, options.maxBytes ?? 64 * 1024 * 1024);
             }
         files.set("styles.css", bytes(session.getStyles().themeCss || '.cell-default{font-family:serif;font-size:11pt}'));
         files.set("metadata.json", bytes(JSON.stringify(metadata)));
@@ -188,10 +197,21 @@ export async function assembleWorkbookForRender(store: ChunkPackageStore, option
         if (shared.auxiliaryContent)
             files.set("content.html", bytes(shared.auxiliaryContent));
         files.set("manifest.json", bytes(JSON.stringify({ format: "doffi", formatVersion: 1, documentId: manifest.documentId, kind: "workbook", revision: 0, chunks: descriptors, styles: ["styles.css"], metadata: "metadata.json", annotations: "annotations.json", assets, ...shared.auxiliaryContent ? { content: "content.html" } : {} })));
-        total(files, options.maxBytes ?? 64 * 1024 * 1024);
-        return files;
+        total(files, maximum);
+        const visualRules = (shared as unknown as { readonly visualRules?: readonly unknown[] }).visualRules;
+        return { files, session, hasVisualRules: !!visualRules?.length };
+    }
+    catch (error) {
+        await session.dispose();
+        throw error;
+    }
+}
+export async function assembleWorkbookForRender(store: ChunkPackageStore, options: AssemblyOptions = {}): Promise<DocumentPackage> {
+    const assembled = await assembleWorkbookForRenderSession(store, options);
+    try {
+        return assembled.files;
     }
     finally {
-        await session.dispose();
+        await assembled.session.dispose();
     }
 }

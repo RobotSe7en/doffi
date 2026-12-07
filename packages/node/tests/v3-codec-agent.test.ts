@@ -121,5 +121,16 @@ describe("Node v3 codecs and Agent bridge", () => {
         const store = await nativeStore("xlsx"), expected = new DocumentError("InvalidDocument", "reopen verification failed"), reopen = vi.spyOn(office, "importXlsx").mockImplementation(async () => { await Promise.resolve(); throw expected; });
         try { await exportChunkedPackageToOffice(store); expect(reopen).not.toHaveBeenCalled(); await expect(exportChunkedPackageToOffice(store, { verifyReopen: true })).rejects.toBe(expected); expect(reopen).toHaveBeenCalledTimes(1); } finally { reopen.mockRestore(); }
     });
+    it("breaks equal-position slide ties identically across outline and semantic slideRange selectors", async () => {
+        const store = await nativeStore("pptx", "pptx/13-multi-slide.pptx"), styles = await store.readStyles();
+        const tokenPresentation = styles.tokens.presentation!;
+        const data = tokenPresentation.data as unknown as { slides: Array<{ chunkId: string; position: string; deleted?: boolean }> };
+        expect(data.slides.length).toBeGreaterThanOrEqual(2);
+        const reordered = data.slides.map((slide, index) => ({ ...slide, position: index < 2 ? "0" : slide.position })).reverse();
+        await store.writeStyles({ ...styles.tokens, presentation: { ...tokenPresentation, data: { ...data, slides: reordered } as typeof tokenPresentation.data } }, styles.themeCss);
+        const outline = await readDocumentOutline(store), expected = outline.slides!.slice(0, 2).map(slide => slide.chunkId);
+        expect(expected).toEqual([data.slides[0]!.chunkId, data.slides[1]!.chunkId].sort());
+        expect((await readSemanticChunk(store, { slideRange: { from: 0, to: 1 } })).chunks.map(chunk => chunk.chunkId)).toEqual(expected);
+    });
 
 });

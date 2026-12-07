@@ -28,6 +28,7 @@ export class WordV3Annotations {
   private disposed = false;
   private generation = 0;
   private readonly bodyChunks = new Map<string, string>();
+  private hadHighlights = false;
   constructor(readonly session: WordKernelSession, readonly canvas: VirtualizedWordCanvas, readonly selection: WordV3Selection,
     private readonly run: <T>(work: () => Promise<T>) => Promise<T>, private readonly editable: () => boolean, private readonly error: (error: unknown) => void) {
     const document = canvas.element.ownerDocument;
@@ -137,13 +138,18 @@ export class WordV3Annotations {
   }
   paint(): void {
     if (this.disposed) return;
-    const element = this.canvas.element, width = element.clientWidth, height = element.clientHeight, dpr = Math.min(2, element.ownerDocument.defaultView!.devicePixelRatio || 1);
+    const element = this.canvas.element;
+    this.toolbar.style.top = element.scrollTop + 12 + "px"; this.thread.style.top = element.scrollTop + 46 + "px";
+    if (!this.markerEntries.length && !this.hadHighlights) return;
+    const width = element.clientWidth, height = element.clientHeight, dpr = Math.min(2, element.ownerDocument.defaultView!.devicePixelRatio || 1);
     this.highlights.style.top = element.scrollTop + "px"; this.highlights.style.left = element.scrollLeft + "px";
     this.highlights.style.width = width + "px"; this.highlights.style.height = height + "px";
     const w = Math.min(4096, Math.ceil(width * dpr)), h = Math.min(4096, Math.ceil(height * dpr));
     if (this.highlights.width !== w) this.highlights.width = w; if (this.highlights.height !== h) this.highlights.height = h;
     const context = this.highlights.getContext("2d"); if (!context) return;
     context.setTransform(w / Math.max(1, width), 0, 0, h / Math.max(1, height), 0, 0); context.clearRect(0, 0, width, height);
+    if (!this.markerEntries.length) { this.hadHighlights = false; return; }
+    this.hadHighlights = true;
     const bounds = element.getBoundingClientRect();
     for (const { annotation, button } of this.markerEntries) {
       let first: DOMRect | undefined;
@@ -158,7 +164,6 @@ export class WordV3Annotations {
       button.hidden = !first || first.bottom <= bounds.top || first.top >= bounds.bottom;
       if (first) { button.style.left = Math.min(width - 42, Math.max(0, first.right - bounds.left + element.scrollLeft + 4)) + "px"; button.style.top = first.top - bounds.top + element.scrollTop + "px"; }
     }
-    this.toolbar.style.top = element.scrollTop + 12 + "px"; this.thread.style.top = element.scrollTop + 46 + "px";
   }
   dispose(): void { this.disposed = true; this.generation++; this.bodyChunks.clear(); this.markerEntries.splice(0); this.highlights.width = 0; this.highlights.height = 0; this.element.replaceChildren(); this.element.remove(); }
 }

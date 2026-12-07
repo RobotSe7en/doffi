@@ -28,9 +28,15 @@ export function presentationV3Text(node: SlideNodeView): string { return node.te
 export class PresentationV3SceneBuilder {
   private readonly templates = new Map<string, SlideNodeView>();
   private readonly templateSources = new Map<string, SourceStyleNode>();
-  readonly resolver: SourceStyleResolver;
+  resolver: SourceStyleResolver;
+  private currentStyles: PresentationStyles;
   constructor(readonly styles: PresentationStyles) {
+    this.currentStyles = styles;
     this.resolver = new SourceStyleResolver([styles.themeCss], DEFAULT_DOCUMENT_READ_LIMITS);
+    this.rebuildTemplates(styles);
+  }
+  private rebuildTemplates(styles: PresentationStyles): void {
+    this.templates.clear(); this.templateSources.clear();
     let serial = 0;
     const visit = (node: PresentationSourceNode, parentId: string | null, parent: SourceStyleNode | undefined): SlideNodeView | undefined => {
       if (node.kind === "slide-slot") return undefined;
@@ -42,8 +48,13 @@ export class PresentationV3SceneBuilder {
     };
     visit(styles.presentation.shell, null, undefined);
   }
-  build(view: SlideChunkView): PresentationV3Scene {
-    const metadata = this.styles.presentation.metadata.presentation, layout = metadata.layouts.find(l => l.layoutId === view.descriptor.slide.layoutId), master = metadata.masters.find(m => m.masterId === layout?.masterId);
+  build(view: SlideChunkView, styles: PresentationStyles = this.currentStyles): PresentationV3Scene {
+    if (styles !== this.currentStyles) {
+      if (styles.themeCss !== this.currentStyles.themeCss) this.resolver = new SourceStyleResolver([styles.themeCss], DEFAULT_DOCUMENT_READ_LIMITS);
+      if (styles.presentation.shell !== this.currentStyles.presentation.shell) this.rebuildTemplates(styles);
+      this.currentStyles = styles;
+    }
+    const metadata = this.currentStyles.presentation.metadata.presentation, layout = metadata.layouts.find(l => l.layoutId === view.descriptor.slide.layoutId), master = metadata.masters.find(m => m.masterId === layout?.masterId);
     if (!layout || !master) throw new DocumentError("InvalidDocument", "The slide layout or master is missing.");
     const theme = metadata.themes.find(t => t.themeId === master.themeId), masterNode = this.templates.get(master.rootNodeId), layoutNode = this.templates.get(layout.rootNodeId), slideNode = view.nodes.get(view.descriptor.rootNodeId);
     if (!masterNode || !layoutNode || !slideNode) throw new DocumentError("InvalidDocument", "The slide source definitions are missing.");
@@ -99,7 +110,7 @@ export class PresentationV3SceneBuilder {
       }
     }
     const backgroundNode = [slideNode, layoutNode, masterNode].map(surface => surface.children.find(child => child.tagName === "img" && child.attributes["data-office-background-image"] === "true")).find((node): node is SlideNodeView => !!node);
-    const background = backgroundNode ? backgroundNode.properties.asset as unknown as PresentationCasReference | undefined ?? this.styles.presentation.assets[backgroundNode.attributes.src ?? ""] : undefined;
+    const background = backgroundNode ? backgroundNode.properties.asset as unknown as PresentationCasReference | undefined ?? this.currentStyles.presentation.assets[backgroundNode.attributes.src ?? ""] : undefined;
     const own = surface(slideNode).map(node => { const definition = objects.get(node.nodeId)!; return build(node, false, rootSource,
       [prototype(masterNode, definition, "master"), prototype(layoutNode, definition, "layout")].filter((n): n is SlideNodeView => !!n)); });
     return { view, width: metadata.size.width, height: metadata.size.height, objects: [...inherited, ...own], source: rootSource, ...(background ? { background } : {}), resolver: this.resolver, sources,

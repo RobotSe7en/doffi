@@ -79,7 +79,8 @@ export class PresentationThumbnailStrip {
   private readonly track: HTMLElement;
   private readonly builder: PresentationV3SceneBuilder;
   private readonly slots = new Map<string, { button: HTMLButtonElement; canvas: HTMLCanvasElement }>();
-  private readonly pending = new Map<string, Promise<void>>();
+  private readonly pending = new Map<string, { readonly version: number; readonly promise: Promise<void> }>();
+  private readonly invalidations = new Map<string, number>();
   private paintQueue: Promise<void> = Promise.resolve();
   private readonly disposers: (() => void)[] = [];
   private frame = 0;
@@ -98,13 +99,15 @@ export class PresentationThumbnailStrip {
     this.track = document.createElement("div"); this.track.style.cssText = "position:relative;width:100%"; this.element.append(this.track); container.append(this.element); this.builder = new PresentationV3SceneBuilder(session.getStyles()); this.cache = new PresentationThumbnailCache(options.maxEntries, options.maxBytes);
     const schedule = (): void => { if (!this.frame && !this.disposed) this.frame = document.defaultView!.requestAnimationFrame(() => { this.frame = 0; void this.refresh().catch(error => options.onError?.(error)); }); };
     this.element.addEventListener("scroll", schedule, { passive: true }); this.disposers.push(() => this.element.removeEventListener("scroll", schedule));
-    this.disposers.push(session.onChange(ids => { ids.forEach(id => this.cache.delete(id)); schedule(); }));
+    this.disposers.push(session.onChange(ids => { ids.forEach(id => this.invalidateChunk(id)); schedule(); }));
     const observer = new document.defaultView!.ResizeObserver(schedule); observer.observe(this.element); this.disposers.push(() => observer.disconnect()); this.ready = this.refresh();
   }
   get mountedCount(): number { return this.slots.size; }
   get residentBytes(): number { return this.cache.residentBytes + this.slots.size * this.width * this.height * 4; }
   setActive(chunkId: string): void { this.active = chunkId; for (const [id, slot] of this.slots) { slot.button.setAttribute("aria-current", String(id === chunkId)); slot.button.style.borderColor = id === chunkId ? "#2563eb" : "#aab2bf"; } }
-  invalidate(chunkId: string): void { this.cache.delete(chunkId); if (!this.disposed) void this.refresh().catch(error => this.options.onError?.(error)); }
+  private chunkVersion(chunkId: string): number { return this.invalidations.get(chunkId) ?? 0; }
+  private invalidateChunk(chunkId: string): void { this.invalidations.set(chunkId, this.chunkVersion(chunkId) + 1); this.cache.delete(chunkId); this.pending.delete(chunkId); }
+  invalidate(chunkId: string): void { this.invalidateChunk(chunkId); if (!this.disposed) void this.refresh().catch(error => this.options.onError?.(error)); }
   async refresh(): Promise<void> {
     if (this.disposed) return; const generation = ++this.generation, slides = this.session.getSlides(); this.track.style.height = slides.length * this.pitch + "px";
     const overscan = this.options.overscan ?? 2, start = Math.max(0, Math.floor(this.element.scrollTop / this.pitch) - overscan), end = Math.min(slides.length, Math.ceil((this.element.scrollTop + (this.element.clientHeight || 600)) / this.pitch) + overscan), visible = new Set(slides.slice(start, end).map(s => s.chunkId));
@@ -122,22 +125,29 @@ export class PresentationThumbnailStrip {
       slot.button.style.top = i * this.pitch + 4 + "px"; slot.button.lastElementChild!.textContent = String(i + 1); slot.button.setAttribute("aria-label", "幻灯片 " + (i + 1));
       const target = slot;
       jobs.push((async () => {
-        const cached = this.cache.get(id);
-        if (cached) { target.canvas.getContext("2d")!.drawImage(cached.source, 0, 0); return; }
-        let work = this.pending.get(id);
-        if (!work) { work = (async () => {
-          const view = await this.session.loadSlide(id); if (this.disposed || !this.slots.has(id)) return;
-          const paint = this.paintQueue.catch(() => {}).then(async () => {
-            if (this.disposed || !this.slots.has(id)) return;
-          const canvas = this.element.ownerDocument.createElement("canvas"); canvas.width = this.width; canvas.height = this.height; paintPresentationV3Thumbnail(canvas, this.builder.build(view), this.options.imageSource);
-          let source: HTMLCanvasElement | ImageBitmap = canvas;
-          const createBitmap = this.element.ownerDocument.defaultView!.createImageBitmap;
-          if (typeof createBitmap === "function") { try { source = await createBitmap(canvas); canvas.width = 0; canvas.height = 0; } catch { source = canvas; } }
-          if (this.disposed || !this.slots.has(id)) { release(source); return; }
-          this.cache.add(id, { source, bytes: this.width * this.height * 4, revision: view });
-          }); this.paintQueue = paint; await paint;
-        })(); this.pending.set(id, work); void work.finally(() => this.pending.delete(id)).catch(() => {}); }
-        await work; if (!this.disposed && generation === this.generation && this.slots.get(id) === target) { const bitmap = this.cache.get(id); if (bitmap) { target.canvas.getContext("2d")!.clearRect(0, 0, target.canvas.width, target.canvas.height); target.canvas.getContext("2d")!.drawImage(bitmap.source, 0, 0); } }
+        const expectedVersion = this.chunkVersion(id), cached = this.cache.get(id);
+        if (cached && this.chunkVersion(id) === expectedVersion) { target.canvas.getContext("2d")!.drawImage(cached.source, 0, 0); return; }
+        let job = this.pending.get(id);
+        if (!job || job.version !== expectedVersion) {
+          const work = (async () => {
+            const view = await this.session.loadSlide(id); if (this.disposed || !this.slots.has(id) || this.chunkVersion(id) !== expectedVersion) return;
+            const paint = this.paintQueue.catch(() => {}).then(async () => {
+              if (this.disposed || !this.slots.has(id) || this.chunkVersion(id) !== expectedVersion) return;
+              const canvas = this.element.ownerDocument.createElement("canvas"); canvas.width = this.width; canvas.height = this.height; paintPresentationV3Thumbnail(canvas, this.builder.build(view, this.session.getStyles()), this.options.imageSource);
+              let source: HTMLCanvasElement | ImageBitmap = canvas;
+              const createBitmap = this.element.ownerDocument.defaultView!.createImageBitmap;
+              if (typeof createBitmap === "function") { try { source = await createBitmap(canvas); canvas.width = 0; canvas.height = 0; } catch { source = canvas; } }
+              if (this.disposed || !this.slots.has(id) || this.chunkVersion(id) !== expectedVersion) { release(source); return; }
+              this.cache.add(id, { source, bytes: this.width * this.height * 4, revision: view });
+            });
+            this.paintQueue = paint; await paint;
+          })();
+          job = { version: expectedVersion, promise: work };
+          this.pending.set(id, job);
+          const current = job;
+          void work.finally(() => { if (this.pending.get(id) === current) this.pending.delete(id); }).catch(() => {});
+        }
+        await job.promise; if (!this.disposed && generation === this.generation && this.chunkVersion(id) === expectedVersion && this.slots.get(id) === target) { const bitmap = this.cache.get(id); if (bitmap) { target.canvas.getContext("2d")!.clearRect(0, 0, target.canvas.width, target.canvas.height); target.canvas.getContext("2d")!.drawImage(bitmap.source, 0, 0); } }
       })());
     }
     this.setActive(this.active ?? slides[0]?.chunkId ?? ""); await Promise.all(jobs);

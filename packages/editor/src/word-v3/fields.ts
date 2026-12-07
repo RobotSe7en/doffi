@@ -71,14 +71,18 @@ export class WordV3Fields {
           await this.run(async () => {
             if (concurrentChange) throw new DocumentError("RevisionConflict", "The document changed while the TOC candidate was measured.");
             await (this.session as WordTocSession).refreshTocField(fieldNodeId, final);
-            if (this.session.getStyles() !== styles) throw new DocumentError("RevisionConflict", "The document styles changed while the TOC candidate was committed.");
             // Only changed chunks need serialization. An untouched immutable
             // view must retain its exact identity, guarding unrelated edits.
-            for (const id of layout.chunkIds) {
-              const current = this.session.getChunk(id)!;
-              if (patched.has(id) ? wordChunkHtml(current) !== expected.get(id) : current !== originals.get(id)) throw new DocumentError("RevisionConflict", "The committed source differs from its measured TOC candidate.");
+            const canAdopt =
+              this.session.getStyles() === styles &&
+              layout.chunkIds.every(id => {
+                const current = this.session.getChunk(id);
+                if (!current) return false;
+                return patched.has(id) ? wordChunkHtml(current) === expected.get(id) : current === originals.get(id);
+              });
+            if (canAdopt) {
+              this.canvas.adoptMeasurements(layout.chunkIds.map(id => measuredPool.get(id)!), [...patched.keys()], measuredPool);
             }
-            this.canvas.adoptMeasurements(layout.chunkIds.map(id => measuredPool.get(id)!), [...patched.keys()], measuredPool);
           });
           return final;
         }

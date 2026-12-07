@@ -57,5 +57,46 @@ describe("Workbook v3 editor browser", () => {
       await harness.page.evaluate(async () => { await window.__workbookUIEditor.dispose(); await window.workbookSession.dispose(); }); expect(harness.errors).toEqual([]);
     } finally { await harness.close(); }
   });
+  it("resizes merged rows accurately after scrolling past col/row 0, caps large-selection prefetch and memoizes review DOM", async () => {
+    const harness = await createWorkbookUIBrowser({ rows: 100, columns: 20, formulas: 20 });
+    try {
+      const info = await harness.page.evaluate(async () => {
+        await window.openWorkbook();
+        const e = window.__workbookUIEditor, s = window.workbookSession;
+        await s.setAxisSize("s1", "row", 2, 32);
+        e.surface.invalidate();
+        await e.surface.settled();
+        e.surface.scroller.scrollTo(90, 25);
+        await e.surface.settled();
+        return { topY: e.surface.cellRect(2, 1).y, height: e.surface.axisSize("row", 2) };
+      });
+      expect(info.height).toBe(32);
+      await harness.page.mouse.move(20, info.topY + info.height - 1);
+      await harness.page.mouse.down();
+      await harness.page.mouse.move(20, info.topY + info.height - 1 + 14, { steps: 4 });
+      await harness.page.mouse.up();
+      await harness.page.evaluate(() => window.__workbookUIEditor.settled());
+      expect(await harness.page.evaluate(async () => (await window.workbookSession.queryAxisPosition("s1", 2, 1)).height)).toBe(46);
+      const perf = await harness.page.evaluate(async () => {
+        const e = window.__workbookUIEditor, s = window.workbookSession, review = document.querySelector("[data-workbook-review]")!;
+        const origGetCell = s.getCell.bind(s);
+        let getCellCalls = 0, reviewMutations = 0;
+        s.getCell = (...args: [string, number, number]) => { getCellCalls++; return origGetCell(...args); };
+        const observer = new MutationObserver(() => { reviewMutations++; });
+        observer.observe(review, { childList: true, subtree: true, attributes: true });
+        e.select({ from: { row: 0, column: 0 }, to: { row: 99, column: 19 } });
+        e.select({ from: { row: 1, column: 1 }, to: { row: 1, column: 1 } });
+        await e.settled();
+        observer.disconnect();
+        s.getCell = origGetCell;
+        await e.dispose();
+        await s.dispose();
+        return { getCellCalls, reviewMutations };
+      });
+      expect(perf.getCellCalls).toBe(0);
+      expect(perf.reviewMutations).toBe(0);
+      expect(harness.errors).toEqual([]);
+    } finally { await harness.close(); }
+  });
 
 });

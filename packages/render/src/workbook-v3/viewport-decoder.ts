@@ -4,6 +4,7 @@ import type { WorkbookCellValue } from "@doffi/core";
 export interface WorkbookViewportCell {
   readonly type: number; readonly flags: number; readonly styleId: number; readonly value: WorkbookCellValue;
 }
+const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 /** DataView reads the transferred backing store in place, including unaligned
  * byte slices. Only the encoded label table needs UTF-8 decoding. */
 export class DecodedWorkbookViewport {
@@ -21,7 +22,7 @@ export class DecodedWorkbookViewport {
     if (count > 100000 || this.row + this.rows > 1048576 || this.column + this.columns > 16384 || end + bytes !== frame.length || bytes < 2) fail();
     this.cells = frame.subarray(32, end);
     let labels: unknown;
-    try { labels = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(frame.subarray(end))); } catch { fail(); }
+    try { labels = JSON.parse(utf8Decoder.decode(frame.subarray(end))); } catch { fail(); }
     if (!Array.isArray(labels) || labels.some(label => typeof label !== "string" || label.length > 32767)) fail();
     this.labels = labels as string[];
     for (let index = 0; index < count; index++) {

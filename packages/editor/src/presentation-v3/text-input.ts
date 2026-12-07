@@ -48,7 +48,9 @@ export class PresentationV3TextInput {
   private listen<T extends keyof HTMLElementEventMap>(name: T, listener: (event: HTMLElementEventMap[T]) => void): void { this.element.addEventListener(name, listener as EventListener); this.off.push(() => this.element.removeEventListener(name, listener as EventListener)); }
   private node(): SlideNodeView { const node = this.session.getSlide(this.target.chunkId)?.nodes.get(this.target.nodeId); if (!node) throw new DocumentError("RevisionConflict", "The editing text node was removed."); return node; }
   private identities(view: SlideChunkView = this.session.getSlide(this.target.chunkId)!): readonly ItemId[] {
-    const index = new SlideTextIndex(view.projection), result: ItemId[] = [];
+    const current = this.session.getSlide(this.target.chunkId);
+    const index = view === current ? this.session.loadedChunk(this.target.chunkId).index : new SlideTextIndex(view.projection);
+    const result: ItemId[] = [];
     const visit = (node: SlideNodeView): void => { if (node.from !== undefined && node.to !== undefined) { for (let i = node.from; i < node.to; i++) result.push(index.itemAt(i)); } else node.children.forEach(visit); }; const node = view.nodes.get(this.target.nodeId); if (!node) throw new DocumentError("RevisionConflict", "The editing text node was removed."); visit(node); return result;
   }
   private async applyMapped(build: (view: SlideChunkView, current: readonly ItemId[]) => readonly PresentationAtomicEdit[]): Promise<{ readonly before: readonly ItemId[]; readonly after: readonly ItemId[] }> {
@@ -71,7 +73,7 @@ export class PresentationV3TextInput {
     const after = contentText(this.element), epoch = this.bufferEpoch;
     if (after === this.observedBuffer && (!native || !this.pendingHistory && !this.needsReconcile)) return;
     this.observedBuffer = after;
-    this.queue = this.queue.then(async () => {
+    this.queue = this.queue.catch(() => {}).then(async () => {
       if (this.closed) return;
       if (after === this.base) { if (this.needsReconcile) this.reconcile(epoch); return; }
       const patch = diff(this.base, after), previous = this.items;
@@ -84,8 +86,10 @@ export class PresentationV3TextInput {
       });
       const currentIds = new Set(committed.before.map(key)), inserted = committed.after.filter(id => id.actor === this.session.options.actorId && !currentIds.has(key(id)));
       this.base = after; this.items = [...previous.slice(0, patch.from), ...inserted, ...previous.slice(patch.to)]; if (this.needsReconcile) this.reconcile(epoch); this.options.onCommit?.();
-    }).catch(error => { this.options.onError?.(error); throw error; });
-    void this.queue.catch(() => {});
+    }).catch(error => {
+      this.observedBuffer = this.base;
+      this.options.onError?.(error);
+    });
   }
   selection(): PresentationTextSelection {
     const selection = this.element.ownerDocument.getSelection(); if (!selection?.rangeCount) return { from: 0, to: this.base.length };
@@ -125,16 +129,17 @@ export class PresentationV3TextInput {
   private history(redo: boolean): Promise<void> {
     if (this.closed || this.composing) return Promise.resolve();
     this.capture(); const epoch = this.bufferEpoch; this.pendingHistory++;
-    const work = this.queue.then(async () => {
+    const work = this.queue.catch(() => {}).then(async () => {
       if (this.closed) return;
       await (redo ? this.session.redo() : this.session.undo());
       this.needsReconcile = true; this.reconcile(epoch); this.options.onCommit?.();
     }).finally(() => { this.pendingHistory--; });
-    this.queue = work.catch(error => { this.options.onError?.(error); throw error; }); void this.queue.catch(() => {}); return work;
+    this.queue = work.catch(error => { this.options.onError?.(error); });
+    return work;
   }
   async idle(): Promise<void> { await this.queue; }
   get isComposing(): boolean { return this.composing; }
   get isClosed(): boolean { return this.closed; }
-  async finish(shouldClose: () => boolean = () => true): Promise<void> { if (this.closed || this.composing || !shouldClose()) return; this.capture(); await this.queue; if (this.composing || !shouldClose()) return; this.dispose(); this.options.onClose?.(); }
+  async finish(shouldClose: () => boolean = () => true): Promise<void> { if (this.closed || this.composing || !shouldClose()) return; this.capture(); await this.queue.catch(() => {}); if (this.composing || !shouldClose()) return; this.dispose(); this.options.onClose?.(); }
   dispose(): void { if (this.closed) return; this.closed = true; for (const off of this.off.splice(0)) off(); this.element.removeAttribute("contenteditable"); this.element.removeAttribute("data-presentation-editing"); this.element.style.outline = ""; }
 }

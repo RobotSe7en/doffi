@@ -1,6 +1,4 @@
 import { copyFormula } from "../workbook/formula-rewrite.js";
-// Draft for coordinator-owned core/workbook-v3/types.ts + visual-rules.ts.
-// This ignored draft does not change core, Office, V1 or shared entry files.
 import type { WorkbookRange, WorkbookCoordinate } from "../contracts/workbook.js";
 
 export type WorkbookV3IconSetName =
@@ -136,8 +134,7 @@ export class WorkbookV3VisualRules implements WorkbookV3VisualRuleReader {
     for (const area of unique.values()) { cells += (area.to.row - area.from.row + 1) * (area.to.column - area.from.column + 1); if (cells > DEFAULT_WORKBOOK_RULE_LIMITS.maxValues) throw new DocumentError("ResourceLimitExceeded", "Visual rule sampling exceeds the complete range budget."); }
     await this.loadAreas([...unique.values()]);
   }
-  private async resolve(rule: WorkbookV3NativeVisualRule, coordinates: readonly WorkbookCoordinate[]): Promise<CachedRule> {
-    await this.prepare(rule, coordinates);
+  private async resolve(rule: WorkbookV3NativeVisualRule): Promise<CachedRule> {
     const cached = this.cache.get(rule.ruleId); if (cached?.revision === this.store.revision) { if (cached.reason) throw new DocumentError("UnsupportedFeature", cached.reason); return cached; }
     const evaluator = createWorkbookScalarEvaluator(this.formulas.model, { maxCells: DEFAULT_WORKBOOK_RULE_LIMITS.maxValues, maxSteps: DEFAULT_WORKBOOK_RULE_LIMITS.maxSteps });
     try {
@@ -188,16 +185,21 @@ export class WorkbookV3VisualRules implements WorkbookV3VisualRuleReader {
     if (definitions.length > DEFAULT_WORKBOOK_RULE_LIMITS.maxRules) throw new DocumentError("ResourceLimitExceeded", "Visual rule count exceeds its budget.");
     // Complete all dependency admission before binding numeric projections.
     const unavailable = new Map<string, string>();
-    for (const definition of definitions) try { await this.prepare(definition, coordinates.filter(point => inside(definition, point))); } catch (error) { unavailable.set(definition.ruleId, error instanceof Error ? error.message : "visual-rule-unavailable"); }
+    for (const definition of definitions) {
+      const cached = this.cache.get(definition.ruleId);
+      if (cached?.revision === this.store.revision && !definition.activeFormula) continue;
+      try { await this.prepare(definition, coordinates.filter(point => inside(definition, point))); } catch (error) { unavailable.set(definition.ruleId, error instanceof Error ? error.message : "visual-rule-unavailable"); }
+    }
     const revision = this.store.revision;
     const rules: WorkbookV3ResolvedVisualRule[] = [], issues: { ruleId: string; reason: string; row?: number; column?: number }[] = [], resolved = new Map<string, WorkbookV3ResolvedVisualRule>();
     for (const definition of definitions) {
-      try { if (unavailable.has(definition.ruleId)) throw new DocumentError("ResourceLimitExceeded", unavailable.get(definition.ruleId)!); const result = await this.resolve(definition, coordinates.filter(point => inside(definition, point))); if (result.resolved) { rules.push(result.resolved); resolved.set(definition.ruleId, result.resolved); } }
+      try { if (unavailable.has(definition.ruleId)) throw new DocumentError("ResourceLimitExceeded", unavailable.get(definition.ruleId)!); const result = await this.resolve(definition); if (result.resolved) { rules.push(result.resolved); resolved.set(definition.ruleId, result.resolved); } }
       catch (error) { const reason = error instanceof Error ? error.message : "visual-rule-unavailable"; this.cache.set(definition.ruleId, { revision: this.store.revision, reason }); issues.push({ ruleId: definition.ruleId, reason }); }
       if (definition.kind === "iconSet" && definition.dialect === "legacy" && definition.thresholds.slice(1).some(threshold => definition.percent ? ["num", "formula"].includes(threshold.type) : ["percent", "percentile"].includes(threshold.type))) issues.push({ ruleId: definition.ruleId, reason: "legacy-percent-type-ambiguity" });
     }
-    const scalar = definitions.length ? await this.scalarRules(sheetId, coordinates) : undefined, scalarByCell = new Map(scalar?.cells.map(cell => [`${cell.row}.${cell.column}`, cell]));
     const metadata = this.formulas.model.snapshot().metadata.workbook.sheets.find(sheet => sheet.sheetId === sheetId)!;
+    const needsScalar = definitions.length > 0 && (metadata.conditionalRules?.some(rule => rule.stopIfTrue && definitions.some(definition => rule.priority < definition.priority)) ?? false);
+    const scalar = needsScalar ? await this.scalarRules(sheetId, coordinates) : undefined, scalarByCell = new Map(scalar?.cells.map(cell => [`${cell.row}.${cell.column}`, cell]));
     const evaluator = createWorkbookScalarEvaluator(this.formulas.model);
     try {
       const cells: { row: number; column: number; ruleIds: string[] }[] = [];

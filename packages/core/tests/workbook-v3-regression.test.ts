@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
-import { ColumnarWorkbookStore, createWorkbookKernelSession, InMemoryWorkbookChunkStore, encodeWorkbookTile, WorkbookFormulaBridge, StyleTable } from "../src/workbook-v3/index.js";
-import type { WorkbookV3SharedData } from "../src/workbook-v3/index.js";
+import { ColumnarWorkbookStore, createWorkbookKernelSession, InMemoryWorkbookChunkStore, encodeWorkbookTile, WorkbookFormulaBridge, WorkbookV3VisualRules, StyleTable } from "../src/workbook-v3/index.js";
+import type { WorkbookV3NativeVisualRule, WorkbookV3SharedData } from "../src/workbook-v3/index.js";
 import * as digest from "../src/document/assets.js";
 import * as codec from "../src/workbook-v3/codec.js";
 import { InMemorySyncRelay } from "../src/chunk-package/memory-store.js";
@@ -143,4 +143,44 @@ it("preflights cell edits without allocating discarded OpLog bytes before explic
   const encode = vi.spyOn(codec, "encodeOpLogFrame");
   try { await s.setCell("s", 0, 0, { value: 17 }); expect(encode).not.toHaveBeenCalled(); await s.flush(); expect(encode).toHaveBeenCalled(); }
   finally { await s.dispose(); encode.mockRestore(); }
+});
+
+it("resolves visual rules with single prepare, cached revision hit and stopIfTrue scalar gating", async () => {
+  const rule: WorkbookV3NativeVisualRule = {
+    ruleId: "vr-bar", sheetId: "s", ranges: [{ from: { row: 0, column: 0 }, to: { row: 1, column: 0 } }], origin: { row: 0, column: 0 },
+    priority: 2, showValue: true, stopIfTrue: false, dialect: "legacy", kind: "dataBar", minLength: 10, maxLength: 90,
+    fillClass: "fill", gradient: false, border: false, direction: "context", axisPosition: "none",
+    negativeBarColorSameAsPositive: true, negativeBarBorderColorSameAsPositive: true,
+    thresholds: [{ gte: true, type: "min" }, { gte: true, type: "max" }]
+  };
+  const makeEngine = (conditionalRules: unknown[]) => {
+    const shared: WorkbookV3SharedData = {
+      sheets: [{ sheetId: "s", name: "Sheet1", rowCount: 4, columnCount: 2, tileIds: ["s.t0.0"], metadata: { defaultColumnWidth: 8, rowDimensions: [], columnDimensions: [], conditionalRules } as never }],
+      strings: [""], styles: [null], dateSystem: "1900", visualRules: [rule]
+    };
+    const store = new ColumnarWorkbookStore(shared);
+    store.setCell("s", 0, 0, { value: 10 });
+    store.setCell("s", 1, 0, { value: 30 });
+    const bridge = new WorkbookFormulaBridge(store), loadAreas = vi.fn(async () => { }), scalarRules = vi.fn(async () => ({ documentId: "regression", revision: 0, sheetId: "s", cells: [], steps: 0, readCells: 0, evaluatedCells: 0 }));
+    return { store, bridge, loadAreas, scalarRules, rules: new WorkbookV3VisualRules(store, bridge, loadAreas, scalarRules) };
+  };
+  const noPreceding = makeEngine([{ ruleId: "cf-after", priority: 5, stopIfTrue: true, ranges: [{ from: { row: 0, column: 0 }, to: { row: 1, column: 0 } }], kind: "expression", formula: "=A1>0", style: {} }]);
+  try {
+    const first = await noPreceding.rules.readVisualRules("s", [{ row: 0, column: 0 }, { row: 1, column: 0 }]);
+    expect(first.rules).toHaveLength(1);
+    expect(first.rules[0]).toMatchObject({ kind: "dataBar", minimum: 10, maximum: 30 });
+    expect(noPreceding.loadAreas).toHaveBeenCalledTimes(1);
+    expect(noPreceding.scalarRules).not.toHaveBeenCalled();
+    const cached = await noPreceding.rules.readVisualRules("s", [{ row: 0, column: 0 }]);
+    expect(cached.cells).toEqual([{ row: 0, column: 0, ruleIds: ["vr-bar"] }]);
+    expect(noPreceding.loadAreas).toHaveBeenCalledTimes(1);
+    expect(noPreceding.scalarRules).not.toHaveBeenCalled();
+  } finally { noPreceding.bridge.dispose(); }
+
+  const precedingStop = makeEngine([{ ruleId: "cf-before", priority: 1, stopIfTrue: true, ranges: [{ from: { row: 0, column: 0 }, to: { row: 1, column: 0 } }], kind: "expression", formula: "=A1>0", style: {} }]);
+  try {
+    await precedingStop.rules.readVisualRules("s", [{ row: 0, column: 0 }]);
+    expect(precedingStop.loadAreas).toHaveBeenCalledTimes(1);
+    expect(precedingStop.scalarRules).toHaveBeenCalledTimes(1);
+  } finally { precedingStop.bridge.dispose(); }
 });

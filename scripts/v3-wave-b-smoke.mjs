@@ -2,6 +2,7 @@ import { createServer } from "vite";
 import { chromium } from "@playwright/test";
 import { networkInterfaces } from "node:os";
 import { resolve } from "node:path";
+import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { readDocumentZip } from "../packages/office/dist/document-zip.js";
 const root=process.cwd(),cache=resolve(root,".cache/v3-wave-b"),address=Object.values(networkInterfaces()).flat().find(value=>value?.family==="IPv4"&&!value.internal&&/^(?:192\.168\.|10\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(value.address))?.address;
@@ -12,7 +13,8 @@ let browser;const result={passed:false,origin:"",secureContext:undefined,routes:
 const assert=(value,message)=>{if(!value)throw new Error(message);};
 try{
  await server.listen();const port=server.httpServer.address().port,origin=`http://${address}:${port}`;result.origin=origin;
- browser=await chromium.launch({headless:true,executablePath:process.env.DOFFI_BROWSER_EXECUTABLE??"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",args:["--no-proxy-server"]});
+ const localChrome="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",executablePath=process.env.DOFFI_BROWSER_EXECUTABLE??process.env.DOFFI_CHROMIUM_EXECUTABLE??(existsSync(localChrome)?localChrome:undefined);
+ browser=await chromium.launch({headless:true,...(executablePath?{executablePath}:{}),args:["--no-proxy-server"]});
  const page=await browser.newPage({viewport:{width:1440,height:1000}});page.setDefaultTimeout(30000);page.on("pageerror",error=>result.errors.push(error.stack??error.message));
  await page.addInitScript(()=>{const Native=window.Worker;window.__waveBWorkers=[];window.Worker=class extends Native{constructor(url,options){super(url,options);window.__waveBWorkers.push({url:String(url),type:options?.type??"classic"});}};});
  await page.goto(origin);await page.getByRole("link",{name:"试用 Word v3",exact:true}).waitFor();result.secureContext=await page.evaluate(()=>isSecureContext);assert(result.secureContext===false,"LAN HTTP must be an insecure context.");result.v1Default=true;

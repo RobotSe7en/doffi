@@ -35,10 +35,12 @@ export async function prepareWorkbookPrintVisuals(store: ChunkPackageStore, prin
     readonly maxNodes: number;
     readonly scale: number;
     readonly signal?: AbortSignal;
+    readonly session?: ReturnType<typeof createWorkbookKernelSession>;
 }): Promise<NodeWorkbookPrintVisualPayload> {
     const check = (): void => { if (options.signal?.aborted) throw new DocumentError("OperationCancelled", "Workbook print projection was cancelled."); };
-    const session = createWorkbookKernelSession({ actorId: "node-print-rules", store: new DetachedChunkStore(store), allowDirectCommit: true, clientOptions: { inlineFallback: true } });
-    await session.open();
+    const ownSession = !options.session;
+    const session = options.session ?? createWorkbookKernelSession({ actorId: "node-print-rules", store: new DetachedChunkStore(store), allowDirectCommit: true, clientOptions: { inlineFallback: true } });
+    if (ownSession) await session.open();
     try {
         const native = (session.getStyles().workbook as unknown as { readonly visualRules?: readonly { readonly sheetId: string }[] }).visualRules ?? [];
         const sheets: NodeWorkbookPrintVisualPayload["sheets"][number][] = [];
@@ -71,5 +73,5 @@ export async function prepareWorkbookPrintVisuals(store: ChunkPackageStore, prin
         check();
         return { sheets, themeCss: session.getStyles().themeCss, maxPixels: options.maxPixels, maxNodes: options.maxNodes, scale: options.scale };
     }
-    finally { await session.dispose(); }
+    finally { if (ownSession) await session.dispose(); }
 }

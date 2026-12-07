@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { ColumnarWorkbookStore, decodeWorkbookTile, createDocumentKernel, encodeChunkSnapshot, decodeChunkSnapshot, encodeOpLogFrame, decodeOpLogFrame, decodeChunkManifest, createWorkbookKernelSession, readWorkbookV3Styles, DocumentError } from "@doffi/core";
+import { ColumnarWorkbookStore, decodeWorkbookTile, encodeWorkbookTile, InMemoryWorkbookChunkStore, createDocumentKernel, encodeChunkSnapshot, decodeChunkSnapshot, encodeOpLogFrame, decodeOpLogFrame, decodeChunkManifest, createWorkbookKernelSession, readWorkbookV3Styles, DocumentError } from "@doffi/core";
+import type { WorkbookV3SharedData } from "@doffi/core";
 import * as digest from "../../core/dist/document/assets.js";
 import { mergeOpLogs, compactChunkSnapshot } from "../src/v3/compaction.js";
 import { buildOpsFromAgentPatch, readSemanticChunk, readDocumentOutline } from "../src/v3/agent-bridge.js";
@@ -52,5 +53,44 @@ describe("Node v3 pure merge and confirmed compaction", () => {
         const view = outer.subarray(1, outer.length - 1), original = outer.slice();
         mergeOpLogs(view, [encodeOpLogFrame([op])], { chunkId: id, workbook: shared });
         expect(outer).toEqual(original);
+    });
+    it("compacts multiple workbook tiles with one writeStyles call and no post-commit readChunk when zero operations are retained", async () => {
+        const sheetId = "s", shared: WorkbookV3SharedData = { sheets: [{ sheetId, name: "Sheet1", rowCount: 600, columnCount: 20, tileIds: ["s.t0.0", "s.t1.0"] }], strings: [""], styles: [null], dateSystem: "1900" }, engine = new ColumnarWorkbookStore(shared);
+        engine.setCell(sheetId, 0, 0, { value: "initial-0" });
+        engine.setCell(sheetId, 300, 0, { value: "initial-1" });
+        const store = new InMemoryWorkbookChunkStore({ formatVersion: 2, documentId: "multi-tile-compact", kind: "workbook", outline: [], chunkIndex: { "s.t0.0": { snapshotPath: "chunks/s.t0.0.snap.bin" }, "s.t1.0": { snapshotPath: "chunks/s.t1.0.snap.bin" } }, assetIndex: {}, versionVector: {} });
+        await store.writeStyles({ colors: {}, fonts: {}, styles: {}, numbering: {}, workbook: { format: "doffi-workbook-chunks", version: 1, data: { ...shared, strings: engine.strings.snapshot(), styles: engine.styles.snapshot() } as never } }, "");
+        for (const [id, tile] of engine.tiles) await store.commitChunkSnapshot(id, encodeWorkbookTile(tile), 0);
+        const outline = await readDocumentOutline(store);
+        const patch = await buildOpsFromAgentPatch(store, {
+            documentId: outline.documentId,
+            versionVector: outline.versionVector,
+            operations: [
+                { op: "cell", sheetId, row: 0, column: 0, cell: { value: "multi-tile-0" } },
+                { op: "cell", sheetId, row: 300, column: 0, cell: { value: "multi-tile-1" } }
+            ]
+        }, { actorId: "agent", agentRunId: "multi-tile", mode: "direct_commit", allowDirectCommit: true });
+        await appendOps(store, patch.operations);
+        const manifest = decodeChunkManifest(await store.readManifest()), chunkIds = [...new Set(patch.operations.map(op => op.chunkId))];
+        expect(chunkIds).toHaveLength(2);
+        const readSpy = vi.spyOn(store, "readChunk"), stylesSpy = vi.spyOn(store, "writeStyles");
+        try {
+            await compactChunkSnapshot(store, manifest.versionVector, { chunkIds });
+            expect(stylesSpy.mock.calls.length).toBeLessThanOrEqual(1);
+            for (const id of chunkIds) {
+                expect(readSpy.mock.calls.filter(([chunkId]) => chunkId === id)).toHaveLength(1);
+            }
+        } finally {
+            readSpy.mockRestore();
+            stylesSpy.mockRestore();
+        }
+        const session = createWorkbookKernelSession({ actorId: "read-multi", store, allowDirectCommit: true, clientOptions: { inlineFallback: true } });
+        try {
+            await session.open();
+            expect((await session.getCell(sheetId, 0, 0)).value).toBe("multi-tile-0");
+            expect((await session.getCell(sheetId, 300, 0)).value).toBe("multi-tile-1");
+        } finally {
+            await session.dispose();
+        }
     });
 });

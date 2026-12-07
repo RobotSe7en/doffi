@@ -9,7 +9,7 @@ export function paintWorkbookV3PrintVisuals(document: Document, payload: Browser
   const roots: (Document | ShadowRoot)[] = [document], windows: HTMLElement[] = []; let nodes = 0;
   for (let index = 0; index < roots.length; index++) for (const element of roots[index]!.querySelectorAll<HTMLElement>("*")) { nodes++; if (element.shadowRoot) roots.push(element.shadowRoot); if (element.dataset.officeView === "workbook-window") windows.push(element); }
   const painter = new WorkbookCanvasCellPainter(document, { sheets: [], strings: [""], styles: [], dateSystem: "1900" }, payload.themeCss);
-  const plans: { cell: HTMLElement; value: number; rules: BrowserWorkbookV3VisualPayload["sheets"][number]["rules"]; width: number; height: number; rtl: boolean }[] = [];
+  const plans: { cell: HTMLElement; value: number; rules: BrowserWorkbookV3VisualPayload["sheets"][number]["rules"]; width: number; height: number; rtl: boolean; alignment: string }[] = [];
   let pixels = 0;
   for (const sheet of payload.sheets) {
     const points = new Map(sheet.cells.map(cell => [`${cell.row}.${cell.column}`, cell])), rules = new Map(sheet.rules.map(rule => [rule.ruleId, rule]));
@@ -21,7 +21,7 @@ export function paintWorkbookV3PrintVisuals(document: Document, payload: Browser
       if (!selected.length) continue;
       pixels += Math.ceil(width * payload.scale) * Math.ceil(height * payload.scale); nodes += 2;
       if (pixels > payload.maxPixels || nodes > payload.maxNodes) throw new DocumentError("ResourceLimitExceeded", "Workbook rule paint exceeds its pixel or node budget.");
-      plans.push({ cell, value: point.value, rules: selected, width, height, rtl: window.dir === "rtl" });
+      plans.push({ cell, value: point.value, rules: selected, width, height, rtl: window.dir === "rtl", alignment: style.textAlign });
     }
   }
   const cleanup: (() => void)[] = [];
@@ -36,8 +36,7 @@ export function paintWorkbookV3PrintVisuals(document: Document, payload: Browser
       ctx.scale(payload.scale, payload.scale);
       let padding = 0;
       for (const rule of plan.rules) { padding = Math.max(padding, paintWorkbookNativeVisual(ctx, { x: 0, y: 0, width, height }, plan.value, rule, cssClass => { const style = painter.classStyle(cssClass); if (!style["--office-scale-color"]) throw new DocumentError("InvalidDocument", "Missing native visual color."); return painter.color(style, "--office-scale", "#000000"); }, plan.rtl)); if (!rule.showValue) content.style.visibility = "hidden"; }
-      const alignment = document.defaultView!.getComputedStyle(cell).textAlign;
-      if (padding && (plan.rtl ? alignment === "right" : alignment === "left" || alignment === "start")) { content.style.display = "block"; content.style.transform = `translateX(${plan.rtl ? -padding : padding}px)`; }
+      if (padding && (plan.rtl ? plan.alignment === "right" : plan.alignment === "left" || plan.alignment === "start")) { content.style.display = "block"; content.style.transform = `translateX(${plan.rtl ? -padding : padding}px)`; }
     }
     return dispose;
   } catch (error) { dispose(); throw error; }
