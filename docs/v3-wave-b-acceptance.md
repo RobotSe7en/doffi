@@ -108,3 +108,27 @@ IME、冻结／合并、颜色／数据条／图标／斜线边框、填充、�
 [优化前性能失败](evidence/v3-wave-b/word-before-performance-fix.json)、[测量租约修复前失败](evidence/v3-wave-b/word-before-lease-fix.json)、[最终独占原始结果](evidence/v3-wave-b/word-final-attempt-1.json) 均保留。最终 1,033.7ms 没有被后来单次诊断／CPU 采样替换；停止的未交付 CSS 缓存诊断未进入最终代码。Word V1 只读切净盘点继续保留在 [2.4 清单](v3-phase2-4-acceptance.md)，供 Wave C 使用。
 
 本机环境为 Apple M5、Node v24.16.0、Chromium 158.0.8127.108，使用现有授权本地字体及 OFL 回退，未下载或提交私有字体。本轮中文 IME 是真实 editable DOM 上的 composition 事件与 UTF-16 验证；没有 OS 输入法硬件实机、精确 Chrome 109／Firefox 115.40 ESR、原生 Word／Excel／PowerPoint／WPS 的实机验证声明。静态 ES2019 兼容门禁与 LAN HTTP 冒烟不替代这些未覆盖环境。既有 Phase 0 历史性能偏差和两项基线单测失败均未被本报告改写。
+
+## Wave B.5 审计修复复验（a952d71f）
+
+- **代码基线**：`feat/docx-perf-ux@a952d71f`（`fix(v3): resolve Wave B.5 audit findings`，共 26 个文件，覆盖 Core/Node/Workbook/Presentation/Word 审计 P0/P1/P2 修复与确定性回归测试；冻结 V1 路径零改动，两项历史基线测试未改动且不纳入统计）。
+- **工程门禁与 CWD 独立检查**：`pnpm build:packages`、`pnpm check:boundaries`、`pnpm check:compat`、`NODE_OPTIONS=--max-old-space-size=8192 pnpm exec tsc --project tsconfig.tools.json`、`pnpm --filter @doffi/playground build` 均退出 **0**；`pnpm --filter @doffi/node exec vitest run --maxWorkers=1 tests/v3-word-pagination.test.ts` 通过（1/1）。
+- **Wave B 定向测试（`vitest run --maxWorkers=1`，53 文件 / 412 项，0 失败，0 skipped）**：
+  - `node`：9 文件 / 70 项通过；
+  - `workbook`：13 文件 / 98 项通过；
+  - `presentation`：10 文件 / 122 项通过；
+  - `word`：21 文件 / 122 项通过。
+- **串行独占冒烟与基准**：
+  - LAN HTTP 冒烟（`node scripts/v3-wave-b-smoke.mjs`）：`passed: true`（`isSecureContext: false`，三格式打开/编辑/保存、static classic Worker、Word 打印 1 页、`errors: []`）。
+  - Node（`node scripts/phase5-1-node-benchmark.mjs`）：`passed: true`，outline 实测 `document` **3.0ms**、`presentation` **1.9ms**、`workbook` **6.3ms**（正文 `readChunk: 0`、`assetDigest: 0`）。
+  - Presentation（`node scripts/phase4-2-presentation-ui-benchmark.mjs`）：`passed: true`，冷开 **83.4ms**（<1000）、冷跳第 150 页 **3.1ms**（<30）、切页最大 **3.4ms**（<30）、模式 **0.4ms**、帧间隔 p50/p95 **16.7 / 16.7ms**（0 掉帧）、缓存峰值 **42,211,674B**（<150MB）、LRU **64**、可视缩略图 **12**、只挂 **1** 页、`hotAssetDigestCalls: 0`。
+  - Workbook（`node scripts/phase3-2-workbook-ui-benchmark.mjs`）：`passed: true`，冷开 **107.3ms**（<2000）、编辑+重算 **4.3ms**（<50）、模式 **0.3ms**（<50）、帧间隔 p50/p95 **16.7 / 16.8ms**（`dropped: 0`）、活跃 DOM 峰值 **15**、`digest: 0`。
+  - Word（`node scripts/phase2-4-word-acceptance.mjs`，退出码 **1**，原始指标见 [Wave B.5 Word 证据](evidence/v3-wave-b5/word.json)）：
+
+| 负载 | 物理页 | 冷开 ms | TOC ms | 打字最大 ms | 样式 ms | 合并 ms | 220 修订 ms | 模式最大 ms | 活跃 DOM 峰值 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| synthetic-complex-1760-pages | 1805 | 153.6 | 760.3 | 6.3 | 29.4 | 27.2 | 14.0 | 0.8 | 6400 |
+| stress-600p.docx | 598 | 132.0 | 不适用（原件无 TOC） | 15.0 | 19.6 | 26.0 | 134.1 | 1.2 | 5134 |
+| stress-600p.docx:in-memory-native-TOC-variant | 617 | 127.7 | 1015.0 | 7.8 | 37.3 | 31.2 | 152.9 | 1.0 | 7328 |
+
+  Word 合成复杂文档与未修改 `stress-600p.docx` 均整体 `passed: true`（热摘要 `digestCalls: 0`、`errors: []`）；原件内存 TOC 变体 `editor.passed: true`，唯一未达原阈值项仍为 661 项真实目录刷新 **1,015.0ms**（原目标 `<1,000ms`，较 Wave B 1,033.7ms 改善 18.7ms，维持用户 2026-12-05 明确认可的非阻断已记录偏差）。
