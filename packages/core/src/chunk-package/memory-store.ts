@@ -1,3 +1,4 @@
+import { serializeOwnedManifest } from "./manifest-bytes.js";
 import { decodeText } from "../document/package.js";
 import { assetDigest } from "../document/assets.js";
 import { DocumentError } from "../errors.js";
@@ -24,7 +25,7 @@ export class InMemoryChunkStore implements ChunkStore, AssetStreamProvider {
     this.manifestBytes = manifest instanceof Uint8Array ? manifest.slice() : encodeChunkManifest(manifest); this.manifest = decodeChunkManifest(this.manifestBytes);
   }
   async readManifest(): Promise<Uint8Array> {
-    if (this.manifestDirty) { const bytes = encodeChunkManifest(this.manifest); this.manifestBytes = bytes; this.manifestDirty = false; }
+    if (this.manifestDirty) { const bytes = serializeOwnedManifest(this.manifest); this.manifestBytes = bytes; this.manifestDirty = false; }
     return this.manifestBytes.slice();
   }
   async writeManifest(bytes: Uint8Array): Promise<void> {

@@ -50,7 +50,7 @@ describe("lightweight strict chunk values", () => {
     for (let i = 1; i <= 5; i++) await store.commitChunkSnapshot("one", codec.encodeChunkSnapshot(snapshot(op(null))), i);
     expect(encode).not.toHaveBeenCalled();
     expect(codec.decodeChunkManifest(await store.readManifest()).chunkIndex.one!.compactedClock).toBe(5);
-    expect(encode).toHaveBeenCalledTimes(1); encode.mockRestore();
+    expect(encode).not.toHaveBeenCalled(); encode.mockRestore();
   });
   it("validates large Word indices in one pass with strict fields, safe keys and declared chunks", () => {
     const plan = createWordChunkPlan(openDocument(createWordDocument({ documentId: "styles" }), { kind: "document" })), id = plan.styles.word.chunks[0]!.chunkId, data = { ...plan.styles.word, nodeChunks: Object.fromEntries(Array.from({ length: 75000 }, (_, i) => [`node-${i}`, id])) };
