@@ -51,12 +51,14 @@ function wordGridHistoryRows(grid: ReturnType<typeof cellsOf>, revisions: readon
 export function reviewWordTableStructures(view: WordChunkView, revisions: readonly WordRevision[], selected: readonly WordRevision[], decision: "accept" | "reject", allocate: () => string): readonly WordTableReviewResult[] {
   const remove = (revision: WordRevision): boolean => decision === "accept" ? ["rowDelete", "cellDelete"].includes(revision.kind) : ["rowInsert", "cellInsert"].includes(revision.kind);
   const rowIds = new Set(selected.filter(r => r.kind.startsWith("row") && remove(r)).map(r => r.nodeId)), cellIds = new Set(selected.filter(r => r.kind.startsWith("cell") && remove(r)).map(r => r.nodeId)), grids = selected.filter(r => decision === "reject" && r.kind === "format" && r.property === "tableGrid"), results: WordTableReviewResult[] = [];
+  if (!rowIds.size && !cellIds.size && !grids.length) return results;
+  const affectedIds = [...rowIds, ...cellIds, ...grids.map(r => r.nodeId)];
   for (const source of view.nodes.values()) {
     if (source.kind !== "table") continue;
-    const before = descendants(source);
     const owned = (node: WordNodeView): string[] => [node.nodeId, ...node.children.filter(child => child.kind !== "table").flatMap(owned)];
     const ownedIds = new Set(owned(source));
-    if (![...rowIds, ...cellIds, ...grids.map(r => r.nodeId)].some(id => ownedIds.has(id))) continue;
+    if (!affectedIds.some(id => ownedIds.has(id))) continue;
+    const before = descendants(source);
     const clone = (source: WordNodeView, parent: Node | null): Node => { const node: Node = { nodeId: source.nodeId, tagName: source.tagName, attributes: { ...source.attributes }, children: [], parent }; node.children = source.children.map(child => clone(child, node)); return node; };
     const table = clone(source, null), record = view.records.find(r => r.field === "tables" && (r.value as { nodeId?: string }).nodeId === source.nodeId), original = (record?.value ?? { nodeId: source.nodeId, grid: source.properties.grid }) as unknown as WordMetadata["tables"][number];
     const info = { ...original, grid: [...(source.properties.grid as number[] ?? original.grid)], ...(original.continuationFormats ? { continuationFormats: original.continuationFormats.map(entry => ({ ...entry })) } : {}) };

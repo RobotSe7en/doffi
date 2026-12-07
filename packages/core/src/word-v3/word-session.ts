@@ -1123,8 +1123,8 @@ export class WordKernelSession {
   /** The shared revision index limits loads to affected chunks, including linked moves. */
   reviewRevisions(revisionIds: readonly string[] | "all", decision: "accept" | "reject"): Promise<void> {
     return this.edit(async (tx) => {
-      const ids = revisionIds === "all" ? Object.keys(this.styles.word.revisionChunks) : revisionIds;
-      const chunkIds = [...new Set([...ids.flatMap(id => this.styles.word.revisionChunks[id] ?? []), ...[...this.loaded].filter(([, loaded]) => loaded.view.records.some(record => record.field === "revisions" && ids.includes(String((record.value as Record<string, KernelValue>).revisionId ?? (record.value as Record<string, KernelValue>).nodeId)))).map(([id]) => id)])];
+      const ids = revisionIds === "all" ? Object.keys(this.styles.word.revisionChunks) : revisionIds, requested = new Set(ids);
+      const chunkIds = [...new Set([...ids.flatMap(id => this.styles.word.revisionChunks[id] ?? []), ...[...this.loaded].filter(([, loaded]) => loaded.view.records.some(record => record.field === "revisions" && requested.has(String((record.value as Record<string, KernelValue>).revisionId ?? (record.value as Record<string, KernelValue>).nodeId)))).map(([id]) => id)])];
       await this.ensureChunksLoaded(chunkIds);
       const entries = chunkIds.flatMap(chunkId => {
         const loaded = this.loadedChunk(chunkId), root = this.styles.word.chunks.find(d => d.chunkId === chunkId)!.rootNodeId;
@@ -1135,8 +1135,13 @@ export class WordKernelSession {
           }).value }));
       });
       const selected = new Set(expandWordRevisionGroups(entries.map(e => e.revision), ids));
+      const revisionsByChunk = new Map<string, WordRevision[]>();
+      for (const entry of entries) {
+        const all = revisionsByChunk.get(entry.chunkId) ?? [];
+        all.push(entry.revision); revisionsByChunk.set(entry.chunkId, all);
+      }
       for (const chunkId of chunkIds) {
-        const loaded = this.loadedChunk(chunkId), all = entries.filter(e => e.chunkId === chunkId).map(e => e.revision), chosen = all.filter(r => selected.has(r));
+        const loaded = this.loadedChunk(chunkId), all = revisionsByChunk.get(chunkId) ?? [], chosen = all.filter(r => selected.has(r));
         for (const result of reviewWordTableStructures(loaded.view, all, chosen, decision, () => this.newId("review"))) {
           for (const nodeId of result.removed)
             tx.deleted(chunkId, nodeId);
