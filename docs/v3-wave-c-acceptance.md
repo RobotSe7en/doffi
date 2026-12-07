@@ -44,6 +44,28 @@ Workbook 打印桥 V1 双哈希、Word block projection 的两行早退与对应
 
 日志：`/tmp/doffi-c5-{boundaries,build,compat,types,tests,node-cwd,smoke}.log`。本轮没有重跑下方历史记录中的独立大规模基准，也没有将其历史失败改写为通过。变更仅提交在 `feat/v3-wave-c`；未 push、未改动 main、未发布 npm 包。
 
+### Apple M5 独立复测（2026-12-07，`ab00b269` / 代码冻结点 `ff66f606`）
+
+在 Apple M5（macOS arm64、Node.js `v24.16.0`、pnpm `10.28.2`、本机 Chrome `158.0.8127.108`、本地已有 `fonts/local/`）下重测，全程**未设置** `DOFFI_BROWSER_EXECUTABLE` 或 `DOFFI_CHROMIUM_EXECUTABLE`，未改动任何性能门槛与测试负载；外部真实压力文件仅通过仓库外 `DOFFI_STRESS_DOCX` 读取，未入库。仅验证 Chromium 路径；精确 Chrome 109、Firefox 115.40 ESR、原生 Office 与 OS IME 仍未实机验证。
+
+| 检查 | 结果 |
+| --- | --- |
+| 清理后构建与静态门禁 | `tsc --build --clean tsconfig.json` + 删除 `packages/*/dist` 与 `.cache/tsbuild` → `pnpm check:boundaries`（0 违规）、`pnpm build`（582 个 ES2019 产物、7 个 Schema、2 个 Worker、Playground 356ms）、`pnpm check:compat`（0 违规）、`NODE_OPTIONS=--max-old-space-size=8192 pnpm typecheck:built`（退出码 0）；根 `scripts/` 保留 16 个文件 |
+| `pnpm exec vitest run --maxWorkers=1` | **112/112 文件、1,215/1,215 用例全绿（0 失败、0 跳过，181.50s）**；含 `tests/package-consumption.test.ts`（4/4）、128 MiB OOM 检查及全部 21 个浏览器测试套件 |
+| Node 包目录独立 `v3-word-pagination.test.ts` | **1/1 通过（4.85s）** |
+
+五项独占串行基准实测（与原有阈值/负载一致）：
+
+| 基准项 | 结果 | Apple M5 实测 |
+| --- | --- | --- |
+| `v3-wave-b-smoke.mjs` | **passed: true** | `defaultV3: true`，`secureContext: false`，2 个 classic Workbook Worker，`wordPrintPages: 1`，`errors: []` |
+| `phase5-1-node-benchmark.mjs` | **passed: true** | 大纲 Word `1.87ms` / PPT `2.01ms` / XLSX `4.05ms`（均 `<10ms`，0 `readChunk`、0 `assetDigest`）；三格式完整闭环 DOCX `778.6ms` / XLSX `718.1ms` / PPTX `905.6ms` |
+| `phase4-2-presentation-ui-benchmark.mjs` | **passed: true** | `coldOpenMs: 86.5`、`coldSlide150Ms: 3.0`、`modeSwitchMs: 0.9`、`frameP95Ms: 16.7`、`droppedFrames: 0`、`hotAssetDigestCalls: 0` |
+| `phase3-2-workbook-ui-benchmark.mjs` | **passed: true** | `coldMs: 107.8`、`editMs: 3.6`、`modeMs: 0.4`、`frameP95: 16.8`、`dropped: 0`、`peakDom: 15`、`digest: 0` |
+| `phase2-4-word-acceptance.mjs`（合成 1760 页） | **passed: true** | `coldMs: 156.5`、`tocMs: 448.0`、`styleMs: 14.0`、`mergeMs: 14.6`、`revisionsMs: 13.7`、`typingMaxMs: 5.6`、`reviewMaxMs: 7.6`、`modeMaxMs: 0.8`、`physicalPages: 1804`、`peakDom: 6396`、`digestCalls: 0` |
+| `phase2-4-word-acceptance.mjs`（`stress-600p.docx` 原件） | **passed: true** | `coldMs: 119.9`、`styleMs: 15.9`、`mergeMs: 20.5`、`revisionsMs: 122.6`、`typingMaxMs: 13.2`、`reviewMaxMs: 13.4`、`modeMaxMs: 1.1`、`physicalPages: 598`、`peakDom: 3743`（editor `5134`）、`digestCalls: 0` |
+| `phase2-4-word-acceptance.mjs`（`stress-600p.docx` 661 项内存 TOC 变体） | **passed: false** | editor `passed: true`（`typingMaxMs: 7.6`、`reviewMaxMs: 13.5`、`modeMaxMs: 0.9`）；complete `coldMs: 122.7`、`styleMs: 29.0`、`mergeMs: 20.9`、`revisionsMs: 130.4`、`physicalPages: 617`、`peakDom: 7328`、`digestCalls: 0`；**`tocMs: 1075.6`**（661 项 TOC 既有 ~1s 偏差，仍未通过 `<1000ms` 硬门槛，未放宽） |
+
 ## Wave C 原始交付记录（18943bba）
 
 状态：公共入口切流和退役代码清理已实现，**Wave C 终极验收未通过，不能标记全部完成**。本轮最终验证结果见下表。未将性能失败改写为通过，未降低阈值或减少负载。按用户要求结束本轮调优。
