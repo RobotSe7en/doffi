@@ -102,7 +102,7 @@ it("rejects malformed envelope fields and cyclic payloads before mutating a remo
 });
 
 it("caches manifest bytes with isolated reads and concatenates validated delta frames verbatim", async () => {
-  const codec = await import("../src/chunk-package/codec.js"), store = await fixture(), encodeManifest = vi.spyOn(codec, "encodeChunkManifest");
+  const codec = await import("../src/chunk-package/codec.js"), manifestBytes = await import("../src/chunk-package/manifest-bytes.js"), store = await fixture(), encodeManifest = vi.spyOn(manifestBytes, "serializeOwnedManifest");
   try {
     const first = await store.readManifest(), second = await store.readManifest(); expect(encodeManifest).toHaveBeenCalledTimes(1);
     first[0] = 0; expect(await store.readManifest()).toEqual(second);
