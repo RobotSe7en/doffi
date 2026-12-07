@@ -122,9 +122,10 @@ describe("Word v3 actual Chromium", () => {
     expect(result.units).toBeLessThanOrEqual(4); expect(result.progress).toBe(0); expect(result.blocks).toBe(24); expect(result.normalRows).toBe(0); expect(result.keepRows).toBe(1); expect(result.probes).toBe(1);
   });
   it("captures whole children without Range geometry and keeps UTF-16 offsets on a clipped ancestor", async () => {
+    // Four monospace glyphs fit across platforms without assuming a system font's pixel advance.
     const result = await harness.page.evaluate<Record<string, any>>(`(()=>{
       const {fragmentData}=window.wordV3,box=document.createElement('div');box.style.cssText='position:absolute;top:0;left:0;display:flow-root;width:100px;padding-top:20px;font:10px/20px monospace';box.dataset.wordFrom='10';box.dataset.wordTo='22';
-      box.innerHTML='<span style="display:block;height:20px">😀ab</span><span style="display:block;width:24px;overflow-wrap:anywhere">ccccdddd</span>';document.body.append(box);const top=box.getBoundingClientRect().top,whole=box.firstElementChild;
+      box.innerHTML='<span style="display:block;height:20px">😀ab</span><span style="display:block;width:4.1ch;overflow-wrap:anywhere">ccccdddd</span>';document.body.append(box);const top=box.getBoundingClientRect().top,whole=box.firstElementChild;
       let calls=0;const rect=Range.prototype.getBoundingClientRect;Range.prototype.getBoundingClientRect=function(){calls++;return rect.call(this)};
       try{const full=fragmentData(whole,top+20,top+40,document),fullCalls=calls,partial=fragmentData(box,top+20,top+60,document),text=n=>typeof n==='string'?n:n.children.map(text).join('');return {full:text(full),fullCalls,partial:text(partial),from:partial.attrs['data-word-from'],to:partial.attrs['data-word-to'],partialCalls:calls-fullCalls}}
       finally{Range.prototype.getBoundingClientRect=rect;box.remove()}

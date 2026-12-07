@@ -2,7 +2,7 @@ import { DocumentError, encodeThemeCss, wordChunkAssetReferences, wordScriptRole
 import type { ContentDocumentModel, DeepReadonly, WordChunkDescriptor, WordChunkView, WordInlineRun, WordMetadata, WordNodeView, WordSourceElement, WordSourceNode, WordStyles, WordRecord } from "@doffi/core";
 import { wordV3FieldsFromRecords } from "./field-records.js";
 import { abortableWordRead } from "./cancel.js";
-import { decorate } from "../preview.js";
+import { decorate } from "../decorate.js";
 import { PreviewSource } from "../source-index.js";
 import { composeWordTypography } from "../word-typography.js";
 import { composeWordNumbering } from "../word-numbering.js";
