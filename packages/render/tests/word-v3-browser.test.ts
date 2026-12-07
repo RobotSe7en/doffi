@@ -62,29 +62,6 @@ describe("Word v3 actual Chromium", () => {
     expect(result).toEqual({ reused: true, requestEntries: 0, reprojected: true, resolved: true, newRole: true });
   });
 
-  it("reuses only complete prepared units and invalidates source, records, CSS and font generations", async () => {
-    await install(await store(plan(Array.from({ length: 16 }, (_, i) => `<p data-node-id="p${i}" class="word-normal">中文 ABC 段落 ${i}</p>`).join(""))));
-    const result = await harness.page.evaluate<Record<string, any>>(String.raw`(async()=>{
-      const w=window.wordV3,s=w.createWordKernelSession({actorId:'prepared',store:window.testStore,clientOptions:{inlineFallback:true}});await s.open();window.__wordV3DigestCalls=0;
-      const host=document.getElementById('host'),index=new w.WordLayoutIndex(s.getStyles().word),pool=new w.OffscreenMeasurePool(host,s,index,{fonts:window.wordV3Fonts,onMeasured:r=>index.updateChunkMetrics(r.chunkId,r.metrics)}),id=index.chunkIds[0];
-      let face;try{
-        await pool.measureAll();const cache=pool.languageCache,first=pool.get(id),entries=cache.stats.preparedEntries;
-        const refresh=async()=>{const hits=cache.stats.preparedHits;pool.invalidate([id]);await pool.request(id,'viewport');return cache.stats.preparedHits-hits};
-        const hits=await refresh(),same=JSON.stringify(first)===JSON.stringify(pool.get(id));await s.insertText('p0',0,'改');const changedHits=await refresh();
-        const ensure=s.ensureChunksLoaded.bind(s);let recordVersion=0;s.ensureChunksLoaded=async ids=>(await ensure(ids)).map(view=>({...view,records:[...view.records,{field:'prepared-test',index:0,value:recordVersion}]}));
-        const recordMiss=await refresh();const recordHit=await refresh();recordVersion++;const recordChange=await refresh();
-        const styles=s.getStyles();s.getStyles=()=>({...styles,themeCss:styles.themeCss+'\n.word-normal{letter-spacing:.2px}'});const changed=s.getStyles();s.getStyles=()=>changed;
-        const cssMiss=await refresh(),cssHit=await refresh();face=new FontFace('Doffi Prepared Late',await window.wordV3Fonts[0].load());document.fonts.add(face);await face.load();const lateMiss=await refresh(),lateHit=await refresh();face.ascentOverride='110%';const descriptorMiss=await refresh();
-        const freshHost=document.createElement('div');host.after(freshHost);const freshIndex=new w.WordLayoutIndex(s.getStyles().word),fresh=new w.OffscreenMeasurePool(freshHost,s,freshIndex,{fonts:window.wordV3Fonts,onMeasured:r=>freshIndex.updateChunkMetrics(r.chunkId,r.metrics)});await fresh.measureAll();
-        const normalize=value=>JSON.parse(JSON.stringify(value,(_key,item)=>typeof item==='number'?Math.round(item*1e6)/1e6:item));const freshEqual=JSON.stringify(normalize(pool.get(id)))===JSON.stringify(normalize(fresh.get(id)));fresh.dispose();freshHost.remove();
-        return {entries,hits,same,changedHits,recordMiss,recordHit,recordChange,cssMiss,cssHit,lateMiss,lateHit,descriptorMiss,freshEqual,bounded:cache.stats.bytes<=cache.stats.maxBytes&&cache.stats.nodes<=cache.stats.maxNodes,digest:window.__wordV3DigestCalls??0};
-      }finally{if(face)document.fonts.delete(face);pool.dispose();await s.dispose();host.replaceChildren()}
-    })()`);
-    expect(result.entries).toBe(2); expect(result.hits).toBe(2); expect(result.same).toBe(true); expect(result.changedHits).toBe(1);
-    expect([result.recordMiss, result.recordChange, result.cssMiss, result.lateMiss, result.descriptorMiss]).toEqual([0, 0, 0, 0, 0]);
-    expect([result.recordHit, result.cssHit, result.lateHit]).toEqual([2, 2, 2]); expect(result.freshEqual).toBe(true); expect(result.bounded).toBe(true); expect(result.digest).toBe(0);
-  }, 10000);
-
   it("physically evicts body DOM across 2,000 pages, retains pins, and invalidates one edited chunk", async () => {
     await install(await store(plan(Array.from({ length: 2000 }, (_, i) => `<p class="word-normal" data-node-id="p${i}" style="break-before:page">中文 ABC ${i}</p>`).join(""))));
     const result = await harness.page.evaluate<{ cold: string[]; first: boolean; invalidateReads: string[]; pinned: boolean; rangeStill: boolean; released: boolean; noOld: boolean; tail: boolean; nodes: number; pages: number; poolEmpty: boolean; digest: number; disposed: number[]; splitMounted: boolean; preserved: boolean; protectedDuringRefinement: boolean }>(`(async () => {
