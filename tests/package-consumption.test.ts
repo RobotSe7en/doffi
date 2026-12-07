@@ -11,7 +11,7 @@ import { checkJavaScriptCompatibility, checkCssCompatibility } from "../scripts/
 const repository = fileURLToPath(new URL("../", import.meta.url));
 const modules = ["core", "render", "editor", "office", "node"];
 const rootManifest = JSON.parse(readFileSync(join(repository, "package.json"), "utf8"));
-const pnpm = process.env.npm_execpath!;
+const pnpm = process.env.npm_execpath;
 let temporary: string, consumer: string, reactConsumer: string, store: string;
 let dependencies: Record<string, string>;
 const archives: string[] = [];
@@ -22,10 +22,13 @@ function run(executable: string, args: string[], cwd: string, timeout = 120_000)
   expect(result.status, result.stdout + result.stderr).toBe(0);
   return result.stdout;
 }
+function runPnpm(args: string[], cwd: string): string {
+  return pnpm ? run(process.execPath, [pnpm, ...args], cwd) : run(process.platform === "win32" ? "pnpm.cmd" : "pnpm", args, cwd);
+}
 function install(directory: string, extra: Record<string, string> = {}): void {
   mkdirSync(directory, { recursive: true });
   writeFileSync(join(directory, "package.json"), JSON.stringify({ name: "external-v3-consumer", private: true, type: "module", dependencies: { ...dependencies, vite: rootManifest.devDependencies.vite, typescript: rootManifest.devDependencies.typescript, ...extra }, pnpm: { overrides: dependencies } }));
-  run(process.execPath, [pnpm, "install", "--prefer-offline", "--ignore-scripts", "--ignore-workspace", "--no-frozen-lockfile", "--store-dir", store], directory);
+  runPnpm(["install", "--prefer-offline", "--ignore-scripts", "--ignore-workspace", "--no-frozen-lockfile", "--store-dir", store], directory);
 }
 function files(directory: string): string[] {
   return readdirSync(directory, { withFileTypes: true }).flatMap(entry => entry.isDirectory() ? files(join(directory, entry.name)) : [join(directory, entry.name)]);
@@ -56,8 +59,7 @@ function buildHost(directory: string, source: string): void {
 }
 
 beforeAll(() => {
-  expect(pnpm, "Run this acceptance through pnpm").toBeTruthy();
-  temporary = mkdtempSync(join(tmpdir(), "doffi v3 consumer-"));
+  temporary = mkdtempSync(join(tmpdir(), "doffi-v3-consumer-"));
   consumer = join(temporary, "plain host"); reactConsumer = join(temporary, "react host");
   archives.push(...packPackages(join(temporary, "archives")));
   expect(archives).toHaveLength(5);
@@ -67,7 +69,7 @@ beforeAll(() => {
     const archive = archives.find(path => path.endsWith(`doffi-${name}-${manifest.version}.tgz`));
     expect(archive).toBeDefined(); dependencies[manifest.name] = "file:" + archive;
   }
-  store = run(process.execPath, [pnpm, "store", "path"], repository).trim();
+  store = runPnpm(["store", "path"], repository).trim();
   install(consumer);
   for (const [source, target] of [["docx/08-comments-revisions.docx", "input.docx"], ["pptx/01-rich-text.pptx", "input.pptx"], ["xlsx/01-values-text.xlsx", "input.xlsx"]]) writeFileSync(join(consumer, target!), readFileSync(join(repository, "examples", source!)));
 }, 180_000);
@@ -91,7 +93,8 @@ test("all five tarballs carry canonical licenses and exclude retired files and p
     for (const prefix of retired[name]!) expect(entries.filter(path => path.startsWith(prefix))).toEqual([]);
     for (const entry of entries) {
       const emitted = /^dist\/(.+)\.(?:js|d\.ts)(?:\.map)?$/.exec(entry);
-      if (!emitted || ["browser-script", "worker/kernel-worker", "workbook-v3/workbook-worker"].includes(emitted[1]!)) continue;
+      const generated = name === "core" ? ["worker/kernel-worker", "workbook-v3/workbook-worker"] : name === "render" ? ["browser-script", "kernel-worker", "workbook-worker"] : [];
+      if (!emitted || generated.includes(emitted[1]!)) continue;
       const base = join(repository, "packages", name, "src", emitted[1]!);
       expect(existsSync(base + ".ts") || existsSync(base + ".tsx"), "Retired output in tarball: " + name + "/" + entry).toBe(true);
     }

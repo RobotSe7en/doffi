@@ -8,11 +8,10 @@ const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
 /** @param {string} destination @returns {string[]} */
 export function packPackages(destination) {
   const pnpm = process.env.npm_execpath;
-  if (!pnpm) throw new Error("Run this command through pnpm.");
   const directory = resolve(destination);
   mkdirSync(directory, { recursive: true });
-  execFileSync(process.execPath, [
-    pnpm, "--recursive", "--filter", "./packages/*",
+  execFileSync(pnpm ? process.execPath : process.platform === "win32" ? "pnpm.cmd" : "pnpm", [
+    ...(pnpm ? [pnpm] : []), "--recursive", "--filter", "./packages/*",
     "pack", "--pack-destination", directory,
   ], { cwd: repositoryRoot, stdio: "pipe", timeout: 60_000 });
   return readdirSync(directory).filter((name) => name.endsWith(".tgz"))
