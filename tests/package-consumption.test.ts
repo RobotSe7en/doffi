@@ -191,6 +191,8 @@ createElement(WordEditor, {session:word, mode:"edit", onEditorChange(editor) { e
 createElement(WorkbookEditor, {session:workbook, mode:"edit", onEditorChange(editor) { editor?.dispose(); }});
 createElement(PresentationEditor, {session:presentation, mode:"edit", onEditorChange(editor) { editor?.dispose(); }});
 void [importDocxToChunkedPackage,exportChunkedPackageToDocx,importPptxToChunkedPackage,exportChunkedPackageToPptx,importXlsxToChunkedPackage,exportChunkedPackageToXlsx];
+// @ts-expect-error Retired monolithic import result is not public.
+import type { DocxImportResult } from "@doffi/office";
 // @ts-expect-error Retired V1 session is not public.
 import { createDocumentSession } from "@doffi/core";
 // @ts-expect-error Package internals cannot be consumed.

@@ -1,6 +1,6 @@
 export { DEFAULT_MAX_ZIP_BYTES, readDocumentZip, writeDocumentZip, writeDocumentZipAsync } from "./document-zip.js";
 export type { DocumentZipOptions } from "./document-zip.js";
-export type { DocxImportOptions, DocxImportReport, DocxImportResult } from "./docx-import.js";
+export type { DocxImportOptions, DocxImportReport } from "./docx-import.js";
 export type { PptxImportOptions } from "./pptx-import.js";
 export { DEFAULT_XLSX_NATIVE_LIMITS } from "./xlsx/options.js";
 export type { XlsxNativeLimits } from "./xlsx/options.js";
