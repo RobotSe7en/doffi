@@ -28,8 +28,8 @@ import { wordTableLayout } from "./table-layout.js";
 import { wordCssProperties } from "./chunk-model.js";
 import { projectWordChunk, WordTextIndex } from "./block-projection.js";
 import { readWordStyles, setWordStyles, wordStore, wordValue } from "./storage.js";
-import { WORD_V3_OBJECT, WORD_V3_SEPARATOR } from "./types.js";
-import type { WordAnnotation, WordAnnotationView, WordChunkView, WordEmbed, WordInlineOrigin, WordNodeView, WordPackageStore, WordSourceElement, WordStyles } from "./types.js";
+import { cleanWordClipboardText, WORD_V3_OBJECT, WORD_V3_SEPARATOR } from "./types.js";
+import type { WordClipboardContent, WordClipboardParagraph, WordClipboardRange, WordClipboardRun, WordPasteMode, WordAnnotation, WordAnnotationView, WordChunkView, WordEmbed, WordInlineOrigin, WordNodeView, WordPackageStore, WordSourceElement, WordStyles } from "./types.js";
 export type WordNodeTarget = string | {
   readonly chunkId: string;
   readonly nodeId: string;
@@ -90,6 +90,78 @@ const finite = (n: number): void => {
   if (!Number.isFinite(n) || n <= 0)
     fail("Word dimensions must be positive finite numbers.");
 };
+/** One bounded validator is shared by native clipboard parsing and the kernel command. */
+export function validateWordClipboardContent(value: unknown): asserts value is WordClipboardContent {
+  let characters = 0, media = 0, blocks = 0, runs = 0;
+  const object = (v: unknown, keys: readonly string[]): Record<string, any> => {
+    if (!v || typeof v !== "object" || Array.isArray(v) || Object.keys(v).some(k => !keys.includes(k))) fail("Invalid Word clipboard object.");
+    return v as Record<string, any>;
+  };
+  const string = (v: unknown): void => { if (typeof v !== "string" || v.length > 2000000) fail("Invalid Word clipboard text."); characters += v.length; };
+  const paragraph = (v: unknown): void => {
+    if (++blocks > 10000) fail("Word clipboard exceeds its block budget.");
+    const p = object(v, ["kind", "runs", "styleId", "properties", "numberingId", "level"]);
+    if (p.kind !== "paragraph" || !Array.isArray(p.runs)) fail("Invalid Word clipboard paragraph.");
+    for (const key of ["styleId", "numberingId"]) if (p[key] !== undefined) string(p[key]);
+    if (p.level !== undefined && (!Number.isInteger(p.level) || p.level < 0 || p.level > 8)) fail("Invalid clipboard list level.");
+    if (p.properties !== undefined) {
+      if (!p.properties || typeof p.properties !== "object" || Array.isArray(p.properties)) fail("Invalid clipboard paragraph properties.");
+      for (const [key, val] of Object.entries(p.properties)) {
+        if (!["text-align", "line-height", "text-indent", "margin-left", "margin-right", "margin-top", "margin-bottom", "padding-left", "direction"].includes(key)) fail("Unsupported clipboard paragraph property.");
+        string(val); if (/[;{}]|url\s*\(|expression\s*\(/i.test(val as string)) fail("Unsafe clipboard paragraph property.");
+      }
+    }
+    for (const entry of p.runs) {
+      if (++runs > 100000) fail("Word clipboard exceeds its run budget.");
+      const run = object(entry, ["text", "marks", "image"]);
+      if ((run.text === undefined) === (run.image === undefined)) fail("A clipboard run needs text or one image.");
+      if (run.text !== undefined) string(run.text);
+      if (run.marks !== undefined) {
+        const marks = object(run.marks, ["bold", "italic", "underline", "color", "fontSize", "ascii", "hAnsi", "eastAsia", "cs", "hyperlink"]);
+        for (const [key, val] of Object.entries(marks)) {
+          if (["bold", "italic", "underline"].includes(key)) { if (typeof val !== "boolean") fail("Invalid clipboard mark."); }
+          else if (key === "fontSize" && typeof val === "number") { if (!Number.isFinite(val) || val <= 0 || val > 10000) fail("Invalid clipboard font size."); }
+          else { string(val); if (/[;{}]|url\s*\(|expression\s*\(/i.test(val as string)) fail("Unsafe clipboard mark."); }
+          if (key === "hyperlink" && !/^(?:https?:|mailto:)/i.test(val as string)) fail("Unsafe clipboard hyperlink.");
+        }
+      }
+      if (run.image !== undefined) {
+        const image = object(run.image, ["bytes", "sha256", "path", "mimeType", "width", "height", "alt"]);
+        if (!["image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml"].includes(image.mimeType)) fail("Unsupported clipboard image type.");
+        finite(image.width); finite(image.height);
+        for (const key of ["path", "sha256", "alt"]) if (image[key] !== undefined) string(image[key]);
+        if (image.bytes !== undefined) { if (!(image.bytes instanceof Uint8Array)) fail("Invalid clipboard image bytes."); media += image.bytes.byteLength; }
+        else if (typeof image.path !== "string" || !/^[a-f0-9]{64}$/.test(image.sha256 ?? "")) fail("A clipboard image needs authorized bytes or a local asset reference.");
+      }
+    }
+  };
+  const content = object(value, ["version", "blocks"]);
+  if (content.version !== 1 || !Array.isArray(content.blocks)) fail("Unknown Word clipboard version.");
+  for (const block of content.blocks) {
+    if (block?.kind === "paragraph") paragraph(block);
+    else {
+      if (++blocks > 10000) fail("Word clipboard exceeds its block budget.");
+      const table = object(block, ["kind", "rows", "widths"]);
+      if (table.kind !== "table" || !Array.isArray(table.rows) || !table.rows.length || table.rows.length > 10000) fail("Invalid clipboard table.");
+      if (table.widths !== undefined && (!Array.isArray(table.widths) || !table.widths.length || table.widths.length > 10000 || table.widths.some((n: number) => !Number.isFinite(n) || n <= 0))) fail("Invalid clipboard table grid.");
+      let cells = 0, columns = 0;
+      for (const row of table.rows) {
+        if (!Array.isArray(row) || !row.length || (cells += row.length) > 10000) fail("Invalid clipboard table row.");
+        let rowColumns = 0;
+        for (const entry of row) {
+          const cell = object(entry, ["paragraphs", "colspan", "rowspan"]);
+          for (const key of ["colspan", "rowspan"]) if (cell[key] !== undefined && (!Number.isInteger(cell[key]) || cell[key] < 1 || cell[key] > 10000)) fail("Invalid clipboard cell span.");
+          if (!Array.isArray(cell.paragraphs) || !cell.paragraphs.length) fail("Invalid clipboard cell paragraphs.");
+          cell.paragraphs.forEach(paragraph); rowColumns += cell.colspan ?? 1;
+        }
+        columns = Math.max(columns, rowColumns);
+        if (columns > 10000 || columns * table.rows.length > 10000) fail("Word clipboard table exceeds its grid budget.");
+      }
+      if (table.widths && table.widths.length < columns) fail("Clipboard table grid is narrower than its cells.");
+    }
+    if (characters > 2000000 || media > 16 * 1024 * 1024) fail("Word clipboard exceeds its text or media budget.");
+  }
+}
 /** Small command-local compensation log. It retains touched registers and item spans only. */
 class WordTransaction {
   private readonly registers = new Map<string, KernelValue | undefined>();
@@ -576,6 +648,128 @@ export class WordKernelSession {
         if (text) tx.insert(start.chunkId, start.node.from! + start.from, text);
       }
     }, options);
+  }
+  /** One clipboard command uses one kernel batch, revision and compensation step. */
+  async pasteContent(range: WordClipboardRange, content: WordClipboardContent, options: { readonly mode?: WordPasteMode } = {}): Promise<{ chunkId: string; nodeId: string; offset: number }> {
+    validateWordClipboardContent(content);
+    const copyParagraph = (p: WordClipboardParagraph): WordClipboardParagraph => ({ ...p, ...(p.properties ? { properties: { ...p.properties } } : {}), runs: p.runs.map(run => ({ ...run, ...(run.marks ? { marks: { ...run.marks } } : {}), ...(run.image ? { image: { ...run.image, ...(run.image.bytes ? { bytes: new Uint8Array(run.image.bytes) } : {}) } } : {}) })) });
+    content = { version: 1, blocks: content.blocks.map(block => block.kind === "paragraph" ? copyParagraph(block) : { ...block, ...(block.widths ? { widths: [...block.widths] } : {}), rows: block.rows.map(row => row.map(cell => ({ ...cell, paragraphs: cell.paragraphs.map(copyParagraph) }))) }) };
+    const mode = options.mode ?? "keepSource";
+    if (!["keepSource", "mergeFormat", "plainText"].includes(mode)) fail("Unknown Word paste mode.");
+    return this.edit(async tx => {
+      const descriptors = this.styles.word.chunks, order = new Map(descriptors.map((d, i) => [d.chunkId, i]));
+      const endpoints = [range.anchor, range.focus];
+      for (const point of endpoints) { const { node } = await this.target(point); this.textRange(node, point.offset); }
+      const nodes: { chunkId: string; node: WordNodeView }[] = [];
+      const a = order.get(range.anchor.chunkId), b = order.get(range.focus.chunkId);
+      if (a === undefined || b === undefined) fail("Unknown clipboard range chunk.");
+      for (let i = Math.min(a, b); i <= Math.max(a, b); i++) {
+        const chunkId = descriptors[i]!.chunkId; await this.ensure(chunkId);
+        const visit = (node: WordNodeView): void => { if (node.text !== undefined) nodes.push({ chunkId, node }); else node.children.forEach(visit); };
+        this.loadedChunk(chunkId).view.blocks.forEach(visit);
+      }
+      const ai = nodes.findIndex(n => n.chunkId === range.anchor.chunkId && n.node.nodeId === range.anchor.nodeId), bi = nodes.findIndex(n => n.chunkId === range.focus.chunkId && n.node.nodeId === range.focus.nodeId);
+      if (ai < 0 || bi < 0) fail("Clipboard range endpoints must be paragraphs.");
+      const reversed = ai > bi || ai === bi && range.anchor.offset > range.focus.offset, start = reversed ? range.focus : range.anchor, end = reversed ? range.anchor : range.focus;
+      const parts = nodes.slice(Math.min(ai, bi), Math.max(ai, bi) + 1), first = parts[0]!, last = parts[parts.length - 1]!, chunkId = first.chunkId, node = first.node, loaded = this.loadedChunk(chunkId);
+      // Local assets carry no authority by themselves. Check every reference before storing bytes or allocating any operation.
+      const paragraphs = content.blocks.flatMap(block => block.kind === "paragraph" ? [block] : block.rows.flatMap(row => row.flatMap(cell => cell.paragraphs)));
+      for (const paragraph of paragraphs) for (const run of paragraph.runs) if (run.image && !run.image.bytes) {
+        if (this.styles.word.assets[run.image.path!]?.sha256 !== run.image.sha256) fail("Clipboard asset reference is not authorized by this document.");
+      }
+      for (const paragraph of paragraphs) for (const run of paragraph.runs) if (run.image?.bytes) validateAssetFormat({ path: "assets/pending", mimeType: run.image.mimeType, sha256: "" }, run.image.bytes);
+      const images = new Map<WordClipboardRun, { source: WordSourceElement; sha256: string; mimeType: string; byteLength: number }>();
+      const assets = { ...this.styles.word.assets }, assetIndex = { ...this.manifest.assetIndex };
+      if (mode !== "plainText") for (const paragraph of paragraphs) for (const run of paragraph.runs) if (run.image) {
+        const image = run.image; let ref = image.path ? assets[image.path] : undefined;
+        if (image.bytes) {
+          validateAssetFormat({ path: "assets/pending", mimeType: image.mimeType, sha256: "" }, image.bytes);
+          const stored = await this.store.putAsset(image.bytes, image.mimeType), ext = ({ "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp", "image/svg+xml": "svg" } as Record<string, string>)[image.mimeType]!;
+          const path = `assets/${stored.sha256}.${ext}`; ref = { ...stored, mimeType: image.mimeType, path }; assets[path] = ref;
+          assetIndex[stored.sha256] = { mimeType: image.mimeType, byteLength: stored.byteLength };
+        }
+        images.set(run, { source: { kind: "element", tagName: "img", attributes: { "data-node-id": this.newId("image"), src: ref!.path, width: String(image.width), height: String(image.height), alt: cleanWordClipboardText(image.alt ?? "") }, children: [] }, sha256: ref!.sha256, mimeType: ref!.mimeType, byteLength: ref!.byteLength });
+      }
+      let blocks = content.blocks;
+      if (mode === "plainText") blocks = content.blocks.flatMap(block => block.kind === "paragraph" ? [{ kind: "paragraph" as const, runs: [{ text: block.runs.map(run => run.text ?? run.image?.alt ?? "").join("") }] }] : block.rows.map(row => ({ kind: "paragraph" as const, runs: [{ text: row.map(cell => cell.paragraphs.map(p => p.runs.map(r => r.text ?? r.image?.alt ?? "").join("")).join("\n")).join("\t") }] })));
+      const defaults = mode === "mergeFormat" ? this.paragraphDefaults(chunkId, node) : {};
+      const inline = (p: WordClipboardParagraph): string => p.runs.map(run => run.image && mode !== "plainText" ? WORD_V3_OBJECT : cleanWordClipboardText(run.text ?? "")).join("");
+      const applyRuns = (id: string, p: WordClipboardParagraph, op: OpEnvelope, base: number): void => {
+        let offset = base; const embeds = [...((tx.value(chunkId, id, "embeds") ?? []) as unknown as WordEmbed[])];
+        for (const run of p.runs) {
+          const text = run.image && mode !== "plainText" ? WORD_V3_OBJECT : cleanWordClipboardText(run.text ?? ""), from = offset; offset += text.length;
+          const asset = images.get(run); if (asset) embeds.push({ itemId: item(op, from), kind: "img", path: [], ...asset });
+          const marks = mode === "plainText" ? {} : mode === "mergeFormat" ? { ...defaults, ...(run.marks?.hyperlink ? { hyperlink: run.marks.hyperlink } : {}) } : run.marks ?? {};
+          if (text.length) for (const [key, value] of Object.entries(marks)) if (value !== undefined && value !== null) tx.op(chunkId, { kind: "mark", start: item(op, from), end: item(op, offset - 1), key: key as KernelMarkKey, value, expand: "none", context: [] });
+        }
+        tx.set(chunkId, id, "embeds", embeds);
+      };
+      const applyParagraph = (id: string, p: WordClipboardParagraph): void => {
+        if (mode !== "keepSource") return;
+        if (p.styleId) {
+          const style = this.styles.word.metadata.word?.styles.find(style => style.styleId === p.styleId);
+          if (style) { tx.set(chunkId, id, "attr:data-word-style", p.styleId); tx.set(chunkId, id, "attr:class", style.cssClass); if (style.outlineLevel !== undefined && style.outlineLevel < 6) tx.set(chunkId, id, "tagName", `h${style.outlineLevel + 1}`); }
+        }
+        for (const [key, val] of Object.entries(p.properties ?? {})) tx.set(chunkId, id, `css:${key}`, val);
+        if (p.numberingId) {
+          if (this.styles.word.metadata.word?.numbering.some(n => n.numberingId === p.numberingId)) { tx.set(chunkId, id, "attr:data-word-numbering", p.numberingId); tx.set(chunkId, id, "attr:data-word-level", String(p.level ?? 0)); }
+          else tx.set(chunkId, id, "css:margin-left", `${18 * ((p.level ?? 0) + 1)}pt`);
+        }
+      };
+      // Merge only actual adjacent siblings; selections crossing cells/sections keep their structural owners.
+      const source = loaded.projection.nodes.find(n => n.nodeId === node.nodeId)!, sameParent = parts.every(part => part.chunkId === chunkId && loaded.projection.nodes.find(n => n.nodeId === part.node.nodeId)!.parentId === source.parentId);
+      if (sameParent && parts.length > 1) await this.joinParagraphs(tx, parts.map(part => ({ chunkId, nodeId: part.node.nodeId })));
+      for (let i = 0; i < parts.length; i++) { const part = parts[i]!, from = i === 0 ? start.offset : 0, to = i === parts.length - 1 ? end.offset : part.node.text!.length; this.textRange(part.node, from, to); tx.delete(part.chunkId, this.loadedChunk(part.chunkId).index.spans(part.node.from! + from, part.node.from! + to)); }
+      const currentRange = tx.value(chunkId, node.nodeId, "textRange") as unknown as WordNodeView["textRange"], origins = (tx.value(chunkId, node.nodeId, "origins") ?? []) as unknown as WordInlineOrigin[], embeds = (tx.value(chunkId, node.nodeId, "embeds") ?? []) as unknown as WordEmbed[];
+      const cut = node.from! + start.offset, siblings = loaded.projection.nodes.filter(n => n.parentId === source.parentId && !n.deleted).sort((a, b) => a.position < b.position ? -1 : a.position > b.position ? 1 : a.nodeId.localeCompare(b.nodeId)), nextPos = siblings[siblings.findIndex(n => n.nodeId === node.nodeId) + 1]?.position;
+      let prevPos = source.position, cursor = { chunkId, nodeId: node.nodeId, offset: start.offset }, currentId = node.nodeId;
+      // All new paragraph boundaries and text share a single insertion stream. The final paragraph keeps the existing suffix and its item identities.
+      const flow: (WordClipboardParagraph | { readonly kind: "table-marker"; readonly table: Extract<WordClipboardContent["blocks"][number], { kind: "table" }> })[] = [];
+      for (let i = 0; i < blocks.length; i++) { const block = blocks[i]!; if (block.kind === "paragraph") flow.push(block); else { if (!flow.length) flow.push({ kind: "paragraph", runs: [] }); flow.push({ kind: "table-marker", table: block }); if (blocks[i + 1]?.kind !== "paragraph") flow.push({ kind: "paragraph", runs: [] }); } }
+      if (!flow.length) flow.push({ kind: "paragraph", runs: [] });
+      const paragraphFlow = flow.filter((p): p is WordClipboardParagraph => p.kind === "paragraph");
+      const text = paragraphFlow.map(inline).join(WORD_V3_SEPARATOR + WORD_V3_SEPARATOR), op = text ? tx.insert(chunkId, cut, text) : undefined;
+      const suffixAt = sameParent ? last.node.from! + end.offset : node.from! + (parts.length === 1 ? end.offset : node.text!.length);
+      const leftOrigins = origins.filter(o => (loaded.index.locate(o.start)?.offset ?? Infinity) < cut), rightOrigins = origins.filter(o => (loaded.index.locate(o.end)?.offset ?? -1) >= suffixAt);
+      const leftEmbeds = embeds.filter(e => (loaded.index.locate(e.itemId)?.offset ?? Infinity) < cut), rightEmbeds = embeds.filter(e => (loaded.index.locate(e.itemId)?.offset ?? -1) >= suffixAt);
+      const leftPathIds = new Set(leftOrigins.flatMap(origin => origin.path.map(p => p.attributes["data-node-id"])).filter(Boolean)), aliases = new Map<string, string>();
+      const reidentify = (path: readonly WordSourceElement[]): readonly WordSourceElement[] => path.map(source => {
+        const id = source.attributes["data-node-id"]; if (!id || !leftPathIds.has(id)) return source;
+        let alias = aliases.get(id); if (!alias) { alias = this.newId("inline"); aliases.set(id, alias); }
+        return { ...source, attributes: { ...source.attributes, "data-node-id": alias } };
+      });
+      const suffixOrigins = paragraphFlow.length > 1 ? rightOrigins.map(origin => ({ ...origin, path: reidentify(origin.path) })) : rightOrigins;
+      if (paragraphFlow.length === 1) tx.set(chunkId, node.nodeId, "embeds", [...leftEmbeds, ...rightEmbeds]);
+      let offset = 0, pi = 0;
+      for (const entry of flow) {
+        if (entry.kind === "table-marker") {
+          const table = entry.table, tableId = this.newId("table"); prevPos = this.between(prevPos, nextPos); tx.create(chunkId, tableId, source.parentId, prevPos, "table", "table");
+          const columns = Math.max(...table.rows.map(row => row.reduce((sum, cell) => sum + (cell.colspan ?? 1), 0))); tx.set(chunkId, tableId, "grid", table.widths ?? Array(columns).fill(72));
+          for (let r = 0; r < table.rows.length; r++) {
+            const row = this.newId("row"); tx.create(chunkId, row, tableId, String(r).padStart(8, "0"), "row", "tr");
+            for (let c = 0; c < table.rows[r]!.length; c++) {
+              const cell = table.rows[r]![c]!, cellId = this.newId("cell"); tx.create(chunkId, cellId, row, String(c).padStart(8, "0"), "cell", "td");
+              if (cell.colspan) tx.set(chunkId, cellId, "attr:colspan", String(cell.colspan)); if (cell.rowspan) tx.set(chunkId, cellId, "attr:rowspan", String(cell.rowspan));
+              const cellText = cell.paragraphs.map(inline).join(WORD_V3_SEPARATOR + WORD_V3_SEPARATOR), cellOp = tx.insert(chunkId, loaded.index.length, WORD_V3_SEPARATOR + cellText + WORD_V3_SEPARATOR); let cellOffset = 1;
+              for (let p = 0; p < cell.paragraphs.length; p++) {
+                const paragraph = cell.paragraphs[p]!, id = this.newId("p"), length = inline(paragraph).length; tx.create(chunkId, id, cellId, String(p).padStart(8, "0"), "paragraph", "p"); tx.set(chunkId, id, "textRange", { start: item(cellOp, cellOffset - 1), end: item(cellOp, cellOffset + length) }); tx.set(chunkId, id, "origins", []); tx.set(chunkId, id, "embeds", []); applyRuns(id, paragraph, cellOp, cellOffset); applyParagraph(id, paragraph); cellOffset += length + 2;
+              }
+            }
+          }
+          continue;
+        }
+        const length = inline(entry).length, final = pi === paragraphFlow.length - 1;
+        if (pi) { currentId = this.newId("p"); prevPos = this.between(prevPos, nextPos); tx.create(chunkId, currentId, source.parentId, prevPos, "paragraph", "p"); for (const [key, value] of Object.entries(node.properties)) if (key.startsWith("attr:") || key.startsWith("css:")) tx.set(chunkId, currentId, key, value); }
+        if (paragraphFlow.length > 1) {
+          tx.set(chunkId, currentId, "textRange", { start: pi ? item(op!, offset - 1) : currentRange!.start, end: final ? currentRange!.end : item(op!, offset + length) });
+          tx.set(chunkId, currentId, "origins", pi ? final ? suffixOrigins : [] : leftOrigins); tx.set(chunkId, currentId, "embeds", pi ? final ? rightEmbeds : [] : leftEmbeds);
+        }
+        if (op) applyRuns(currentId, entry, op, offset); applyParagraph(currentId, entry);
+        cursor = { chunkId, nodeId: currentId, offset: (pi ? 0 : start.offset) + length }; offset += length + 2; pi++;
+      }
+      this.styles = setWordStyles(this.styles.tokens, this.styles.themeCss, { ...this.styles.word, assets }); this.manifest = { ...this.manifest, assetIndex };
+      return cursor;
+    });
   }
   private paragraphDefaults(chunkId: string, node: WordNodeView): Readonly<Record<string, KernelValue>> {
     if (!this.formattingResolver || this.formattingResolver.theme !== this.styles.themeCss) {

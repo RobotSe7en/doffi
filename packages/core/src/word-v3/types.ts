@@ -158,3 +158,40 @@ export interface WordChunkModelOptions {
   readonly tableRowsPerChunk?: number;
   readonly assets?: Readonly<Record<string, WordCasReference>>;
 }
+
+/** Portable clipboard data. Asset references are reusable only in their owning session. */
+export interface WordClipboardImage {
+  readonly bytes?: Uint8Array;
+  readonly sha256?: string;
+  readonly path?: string;
+  readonly mimeType: string;
+  readonly width: number;
+  readonly height: number;
+  readonly alt?: string;
+}
+export interface WordClipboardRun {
+  readonly text?: string;
+  readonly marks?: Readonly<Pick<import("./word-session.js").WordFormat, "bold" | "italic" | "underline" | "color" | "fontSize" | "ascii" | "hAnsi" | "eastAsia" | "cs" | "hyperlink">>;
+  readonly image?: WordClipboardImage;
+}
+export interface WordClipboardParagraph {
+  readonly kind: "paragraph";
+  readonly runs: readonly WordClipboardRun[];
+  readonly styleId?: string;
+  readonly properties?: Readonly<Record<string, string>>;
+  readonly numberingId?: string;
+  readonly level?: number;
+}
+export interface WordClipboardTable {
+  readonly kind: "table";
+  readonly widths?: readonly number[];
+  readonly rows: readonly (readonly { readonly paragraphs: readonly WordClipboardParagraph[]; readonly colspan?: number; readonly rowspan?: number }[])[];
+}
+export interface WordClipboardContent { readonly version: 1; readonly blocks: readonly (WordClipboardParagraph | WordClipboardTable)[] }
+export type WordPasteMode = "keepSource" | "mergeFormat" | "plainText";
+export interface WordClipboardPoint { readonly chunkId: string; readonly nodeId: string; readonly offset: number }
+export interface WordClipboardRange { readonly anchor: WordClipboardPoint; readonly focus: WordClipboardPoint }
+/** Keep valid UTF-16 pairs while removing Office separators and isolated surrogates. */
+export function cleanWordClipboardText(value: string): string {
+  return value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffc]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, "");
+}
