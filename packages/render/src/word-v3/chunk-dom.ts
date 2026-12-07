@@ -82,7 +82,7 @@ export interface WordChunkFontState {
   themeCss?: string;
 }
 interface ProjectionOwner { readonly index: number; readonly role?: "unwrap" | "remove"; readonly attrs: readonly string[]; readonly styles: readonly string[]; readonly source?: Readonly<Record<string, string>>; readonly hidden: boolean; readonly measured: boolean }
-interface LanguageProjection { readonly data: WordDomData; readonly owners: readonly ProjectionOwner[]; readonly bytes: number; readonly nodes: number; readonly context: string }
+interface LanguageProjection { readonly data: WordDomData; readonly owners: readonly ProjectionOwner[]; readonly bytes: number; readonly nodes: number; readonly context: string; readonly requestedFonts: ReadonlySet<string> }
 // These fixed preprocessing stages use authored CSS strings, never glyph
 // metrics or FontFaceSet state. Every pool adds a private metric-probe face;
 // counting that face would invalidate otherwise identical language inputs.
@@ -143,11 +143,11 @@ export class WordLanguageProjectionCache {
     context.refs++; this.values.set(node.nodeId, { node, projection: { ...value, context: context.key } }); this.bytes += value.bytes; this.nodes += value.nodes;
     while (this.bytes > 64 * 1024 * 1024 || this.nodes > 500000) remove(this.values.keys().next().value!);
   }
-  capture(node: WordNodeView, element: HTMLElement, context: string): void { const start = performance.now(); const value = captureLanguageProjection(element, context); this.captureMs += performance.now() - start; this.set(node, value); }
+  capture(node: WordNodeView, element: HTMLElement, context: string, requestedFonts: ReadonlySet<string>): void { const start = performance.now(); const value = captureLanguageProjection(element, context, requestedFonts); this.captureMs += performance.now() - start; this.set(node, value); }
   restored(count: number): void { this.restoredBlocks += count; }
   clear(): void { this.values.clear(); this.contexts.clear(); this.bytes = this.nodes = 0; }
 }
-function captureLanguageProjection(element: HTMLElement, context: string): LanguageProjection {
+function captureLanguageProjection(element: HTMLElement, context: string, requestedFonts: ReadonlySet<string>): LanguageProjection {
   const owners: ProjectionOwner[] = []; let bytes = 0, nodes = 0;
   const visit = (node: Node): void => {
     const index = nodes; nodes++; bytes += 64 + (node.nodeType === 3 ? (node as Text).length * 2 : 0);
@@ -164,7 +164,8 @@ function captureLanguageProjection(element: HTMLElement, context: string): Langu
     if (role || hidden || measured || attrs.length || styles.length) owners.push({ index, ...(role ? { role } : {}), attrs, styles, ...(source ? { source } : {}), hidden, measured });
     [...node.childNodes].forEach(visit);
   };
-  visit(element); return { data: wordDomData(element), owners, bytes, nodes, context };
+  visit(element); for (const name of requestedFonts) bytes += name.length * 2 + 32;
+  return { data: wordDomData(element), owners, bytes, nodes, context, requestedFonts };
 }
 function restoreLanguageProjection(document: Document, projection: LanguageProjection): HTMLElement {
   let index = 0, cursor = 0;
@@ -257,7 +258,7 @@ export function instantiateWordNode(document: Document, node: WordNodeView, asse
     let path: readonly WordSourceElement[] = [], parents: HTMLElement[] = [element];
     for (const run of node.runs) {
       let shared = 0;
-      while (shared < path.length && shared < run.path.length && path[shared]!.tagName === run.path[shared]!.tagName && JSON.stringify(path[shared]!.attributes) === JSON.stringify(run.path[shared]!.attributes)) shared++;
+      while (shared < path.length && shared < run.path.length && path[shared]!.tagName === run.path[shared]!.tagName && sameLanguageValue(path[shared]!.attributes, run.path[shared]!.attributes)) shared++;
       parents.length = shared + 1;
       for (let i = shared; i < run.path.length; i++) {
         const item = run.path[i]!, child = createElement(document, item.tagName, item.attributes, assets);
@@ -427,28 +428,39 @@ export async function createWordChunkDom(document: Document, parent: HTMLElement
     await options.checkpoint?.();
     // Request the current unit's effective faces. Unused theme definitions do
     // not turn a first-page measurement into a whole-document font preload.
-    const fontState = options.fontState, fontElements = [...article.querySelectorAll<HTMLElement>("*")];
-    // Cache effective requests by source styling and script roles, not text or
-    // node identity. A new inline style/ancestor/class still takes the full path.
-    const styledIdentityAttributes = new Set([...fontIdentityAttributes].filter(name => styles.themeCss.includes(name)));
-    const fontKey = scope.style.cssText + "\u0000" + [article, ...fontElements].map(e => {
-      const text = e.textContent ?? "";
-      return e.localName + ":" + [...e.attributes].filter(a => !fontIdentityAttributes.has(a.name) || styledIdentityAttributes.has(a.name)).map(a => a.name + "=" + a.value).join(";") + ":" + Number(/[\u2e80-\uffef]|\p{Script_Extensions=Han}/u.test(text)) + Number(/[\u0590-\u08ff]/.test(text)) + ":" + e.children.length;
-    }).join("\u0000");
-    let requested = fontState?.requests.get(fontKey);
+    const fontState = options.fontState;
+    let requested: ReadonlySet<string> | undefined;
+    if (languageReady) {
+      // Captured projections already proved the same source and authored CSS.
+      // Reuse names, then run the normal current-font loading/retry path below.
+      const names = new Set<string>();
+      for (const projection of projected) for (const name of projection!.requestedFonts) names.add(name);
+      requested = names;
+    }
     if (!requested) {
-      const requestedCss: string[] = [];
-      for (const element of fontElements.filter(e => e.matches("p,h1,h2,h3,h4,h5,h6,td,th,[data-word-run],[data-word-source-node]"))) {
-        const css = document.defaultView!.getComputedStyle(element), text = element.textContent ?? "";
-        requestedCss.push("font-family:" + css.fontFamily);
-        for (const role of ["ascii", "hAnsi", "eastAsia", "cs"]) {
-          if (role === "eastAsia" && !/[\u2e80-\uffef]|\p{Script_Extensions=Han}/u.test(text) || role === "cs" && !/[\u0590-\u08ff]/.test(text)) continue;
-          const value = css.getPropertyValue("--word-font-" + role).trim();
-          if (value) requestedCss.push("--word-font-" + role + ":" + value);
+      const fontElements = [...article.querySelectorAll<HTMLElement>("*")];
+      // Cache effective requests by source styling and script roles, not text or
+      // node identity. A new inline style/ancestor/class still takes the full path.
+      const styledIdentityAttributes = new Set([...fontIdentityAttributes].filter(name => styles.themeCss.includes(name)));
+      const fontKey = scope.style.cssText + "\u0000" + [article, ...fontElements].map(e => {
+        const text = e.textContent ?? "";
+        return e.localName + ":" + [...e.attributes].filter(a => !fontIdentityAttributes.has(a.name) || styledIdentityAttributes.has(a.name)).map(a => a.name + "=" + a.value).join(";") + ":" + Number(/[\u2e80-\uffef]|\p{Script_Extensions=Han}/u.test(text)) + Number(/[\u0590-\u08ff]/.test(text)) + ":" + e.children.length;
+      }).join("\u0000");
+      requested = fontState?.requests.get(fontKey);
+      if (!requested) {
+        const requestedCss: string[] = [];
+        for (const element of fontElements.filter(e => e.matches("p,h1,h2,h3,h4,h5,h6,td,th,[data-word-run],[data-word-source-node]"))) {
+          const css = document.defaultView!.getComputedStyle(element), text = element.textContent ?? "";
+          requestedCss.push("font-family:" + css.fontFamily);
+          for (const role of ["ascii", "hAnsi", "eastAsia", "cs"]) {
+            if (role === "eastAsia" && !/[\u2e80-\uffef]|\p{Script_Extensions=Han}/u.test(text) || role === "cs" && !/[\u0590-\u08ff]/.test(text)) continue;
+            const value = css.getPropertyValue("--word-font-" + role).trim();
+            if (value) requestedCss.push("--word-font-" + role + ":" + value);
+          }
         }
+        requested = collectDocumentFontNames({ html: "", styles: [{ css: requestedCss.join(";") }], metadata: bridge.metadata });
+        if (fontState) { if (fontState.requests.size >= 512) fontState.requests.clear(); fontState.requests.set(fontKey, requested); }
       }
-      requested = collectDocumentFontNames({ html: "", styles: [{ css: requestedCss.join(";") }], metadata: bridge.metadata });
-      if (fontState) { if (fontState.requests.size >= 512) fontState.requests.clear(); fontState.requests.set(fontKey, requested); }
     }
     if (!fontState?.probeLoaded) {
       const ready = fontState?.probeReady ?? loadWordFontProbe(scoped); if (fontState) fontState.probeReady = ready;
@@ -473,7 +485,7 @@ export async function createWordChunkDom(document: Document, parent: HTMLElement
       if (options.languageCache && !options.storyViews?.length) for (const block of blocks) {
         if (!options.cacheLanguageBlock?.(block)) continue;
         const item = flow.querySelector<HTMLElement>('[data-node-id="' + CSS.escape(block.nodeId) + '"]');
-        if (item) options.languageCache.capture(block, item, languageContext());
+        if (item) options.languageCache.capture(block, item, languageContext(), requested);
       }
     }
     composeWordRunDecorations(scoped, bridge.model, limits); await checkpoint();

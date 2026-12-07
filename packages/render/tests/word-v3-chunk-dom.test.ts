@@ -10,7 +10,7 @@ describe("chunk-local Word bridge", () => {
   it("reuses immutable language projections without serializing text and rejects changed styling/order", () => {
     const cache = new WordLanguageProjectionCache(), original: WordNodeView = { ...node("p"), text: "A𠀀\uFE0F中", from: 0, to: 5,
       properties: { "css:margin": "0", "css:margin-left": "12pt", marks: { bold: true } } };
-    cache.set(original, { data: { tag: "p", attrs: {}, children: [original.text!] }, owners: [], bytes: 32, nodes: 2, context: "roles" });
+    cache.set(original, { data: { tag: "p", attrs: {}, children: [original.text!] }, owners: [], bytes: 32, nodes: 2, context: "roles", requestedFonts: new Set(["Arial"]) });
     const expected = cache.get(original, "roles"), moved = { ...structuredClone(original), from: 100, to: 105 };
     let restored: unknown;
     const serialize = vi.spyOn(JSON, "stringify").mockImplementation(() => { throw new Error("Language cache must not serialize typed nodes."); });

@@ -32,6 +32,21 @@ async function install(source: InMemoryChunkStore): Promise<void> {
   }, await wordStoreData(source));
 }
 describe("Word v3 actual Chromium", () => {
+  it("reuses captured font requests on exact source hits and refreshes changed font roles", async () => {
+    await install(await store(plan('<p data-node-id="p0" class="word-normal">首段</p><p data-node-id="p1" class="word-normal">中文ABC</p>', 1)));
+    const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{
+      const w=window.wordV3,session=w.createWordKernelSession({actorId:'font-cache',store:window.testStore,clientOptions:{inlineFallback:true}});await session.open();
+      const host=document.getElementById('host'),index=new w.WordLayoutIndex(session.getStyles().word),pool=new w.OffscreenMeasurePool(host,session,index,{reuseUnchangedSuffix:true,fonts:window.wordV3Fonts,onMeasured:r=>index.updateChunkMetrics(r.chunkId,r.metrics)});
+      try{await pool.measureAll();const id=index.chunkIds[1],first=index.chunkIds[0],before=pool.get(id),restored=pool.languageCache.stats.restoredBlocks;pool.fontState.requests.clear();
+        index.updateChunkMetrics(first,{...index.getChunk(first),heightPx:index.getChunk(first).heightPx+3});await pool.request(id,'viewport');
+        const reused=pool.languageCache.stats.restoredBlocks>restored,requestEntries=pool.fontState.requests.size,reprojected=pool.get(id)!==before;
+        await session.formatText('p1',0,5,{eastAsia:'"Doffi Kai SC"'});pool.invalidate([id]);await pool.request(id,'viewport');
+        return {reused,requestEntries,reprojected,resolved:pool.get(id).fonts.some(f=>f.requestedFamily.toLowerCase()==='doffi kai sc'),newRole:[...pool.fontState.requests.values()].some(names=>names.has('doffi kai sc'))};
+      }finally{pool.dispose();await session.dispose();host.replaceChildren();}
+    })()`);
+    expect(result).toEqual({ reused: true, requestEntries: 0, reprojected: true, resolved: true, newRole: true });
+  });
+
   it("physically evicts body DOM across 2,000 pages, retains pins, and invalidates one edited chunk", async () => {
     await install(await store(plan(Array.from({ length: 2000 }, (_, i) => `<p class="word-normal" data-node-id="p${i}" style="break-before:page">中文 ABC ${i}</p>`).join(""))));
     const result = await harness.page.evaluate<{ cold: string[]; first: boolean; invalidateReads: string[]; pinned: boolean; rangeStill: boolean; released: boolean; noOld: boolean; tail: boolean; nodes: number; pages: number; poolEmpty: boolean; digest: number; disposed: number[]; splitMounted: boolean; preserved: boolean; protectedDuringRefinement: boolean }>(`(async () => {
