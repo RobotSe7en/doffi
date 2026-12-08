@@ -13,6 +13,7 @@ async function mount(chrome = false): Promise<void> {
 describe("Presentation v3 host workbench commands", () => {
   it("subscribes to current source, keeps disabled Chrome absent and preserves the stage when exiting fullscreen", async () => {
     await mount();
+    expect(await browser.page.evaluate(`getComputedStyle(editor.stage.slide).backgroundColor`)).toBe("rgb(255, 255, 255)");
     await browser.page.evaluate(`(()=>{window.states=[];window.unsubscribe=editor.subscribe(state=>states.push(state));window.originalStage=editor.stage.element;window.originalSlide=editor.stage.slide;editor.element.focus()})()`);
     await browser.page.keyboard.press("F5");
     await browser.page.waitForFunction(`document.fullscreenElement===editor.element`);

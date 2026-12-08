@@ -43,7 +43,10 @@ class SlidePainter {
   constructor(private readonly page: HTMLElement, private readonly options: PresentationV3SlidePaintOptions) { this.prefix = options.svgPrefix ?? "v3-"; }
   paint(scene: PresentationV3Scene): void {
     const page = this.page, generation = this.options.generation;
-    this.applyStyle(page, scene.source, scene); page.style.width = scene.width + "pt"; page.style.height = scene.height + "pt";
+    this.applyStyle(page, scene.source, scene);
+    // Transparent source defaults reveal a white slide sheet, not the host desk.
+    if (!page.style.backgroundColor || page.style.backgroundColor === "transparent" || /^rgba\([^)]*,\s*0(?:\.0+)?\)$/.test(page.style.backgroundColor)) page.style.backgroundColor = "white";
+    page.style.width = scene.width + "pt"; page.style.height = scene.height + "pt";
     this.paintBackground(page, scene, generation);
     for (const object of scene.objects) this.paintObject(page, object, scene, generation);
     if (this.options.includeComments !== false) this.paintComments(page, scene);
