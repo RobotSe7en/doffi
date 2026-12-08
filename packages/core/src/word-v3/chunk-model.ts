@@ -94,14 +94,45 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
   if (![blocksPerChunk, rowLimit].every(value => Number.isSafeInteger(value) && value > 0))
     throw new DocumentError("InvalidOperation", "Word chunk capacities must be positive integers.");
   const metadata = snapshot.metadata as DeepReadonly<WordDocumentMetadata>, tree = parse(snapshot.html), nodes = new Map<string, Tree.Element>();
+  const sourceOrder = new WeakMap<Tree.Node, number>(), subtreeEnds = new Map<string, number>(); let nextSourceOrder = 0;
   const visit = (node: Tree.Node): void => {
+    sourceOrder.set(node, nextSourceOrder++);
     if (element(node) && id(node))
       nodes.set(id(node)!, node);
     if ("childNodes" in node)
       for (const child of node.childNodes)
         visit(child);
+    if (element(node) && id(node)) subtreeEnds.set(id(node)!, nextSourceOrder);
   };
   visit(tree);
+  // Native Office links are inert source containers or ordered marker ranges.
+  // Resolve them while partitioning, so a later cold projection needs no peers.
+  type NativeLink = { nodeId: string; target: string; from: number; to: number; index: number };
+  const linkContainers = new Map<string, NativeLink>(), linkRanges: NativeLink[] = [];
+  for (const [index, link] of (metadata.word?.hyperlinks ?? []).entries()) {
+    if (!link.target) continue;
+    const start = nodes.get(link.nodeId), from = start ? sourceOrder.get(start) : undefined, to = subtreeEnds.get(link.endNodeId ?? link.nodeId);
+    if (from === undefined || to === undefined || to <= from) continue;
+    const value = { nodeId: link.nodeId, target: link.target, from, to, index };
+    if (link.endNodeId) linkRanges.push(value); else linkContainers.set(link.nodeId, value);
+  }
+  linkRanges.sort((a, b) => a.from - b.from || b.to - a.to || a.index - b.index);
+  const linkPrefixEnds: number[] = []; let furthestLinkEnd = 0;
+  for (const range of linkRanges) { furthestLinkEnd = Math.max(furthestLinkEnd, range.to); linkPrefixEnds.push(furthestLinkEnd); }
+  const nativeLink = (position: number, owners: readonly string[]): NativeLink | undefined => {
+    let selected: NativeLink | undefined;
+    const consider = (candidate: NativeLink): void => {
+      if (!selected || candidate.from > selected.from || candidate.from === selected.from && (candidate.to < selected.to || candidate.to === selected.to && candidate.index > selected.index)) selected = candidate;
+    };
+    for (const owner of owners) { const candidate = linkContainers.get(owner); if (candidate) consider(candidate); }
+    let lo = 0, hi = linkRanges.length;
+    while (lo < hi) { const mid = (lo + hi) >>> 1; if (linkRanges[mid]!.from <= position) lo = mid + 1; else hi = mid; }
+    for (let index = lo - 1; index >= 0 && linkPrefixEnds[index]! > position; index--) {
+      const range = linkRanges[index]!; if (range.to > position) consider(range);
+      if (selected && range.from < selected.from) break;
+    }
+    return selected;
+  };
   const descriptors: WordChunkDescriptor[] = [], nodeChunks: Record<string, string> = Object.create(null) as Record<string, string>, owners = new Map<string, string[]>(), work = new Map<string, Tree.Element[]>();
   const numbers: Record<string, number[]> = Object.create(null) as Record<string, number[]>, numbering = new Map((metadata.word?.numbering ?? []).map(n => [n.numberingId, n])), styleLinks = new Map<string, {
     numberingId: string;
@@ -266,6 +297,7 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
         const flattened: {
           text: string;
           path: WordSourceElement[];
+          sourceOrder: number;
           node?: Tree.Element;
           embed?: WordEmbed["kind"];
         }[] = [];
@@ -276,13 +308,13 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
               nodeChunks[childId] = descriptor.chunkId;
             const embed = embedKind(child);
             if (embed)
-              flattened.push({ text: WORD_V3_OBJECT, path, node: child, embed });
+              flattened.push({ text: WORD_V3_OBJECT, path, sourceOrder: sourceOrder.get(child)!, node: child, embed });
             else
               for (const nested of child.childNodes)
                 flatten(nested, [...path, ownElement(child)]);
           }
           else if ("value" in child && child.value)
-            flattened.push({ text: String(child.value), path, node: child.parentNode && element(child.parentNode) ? child.parentNode : node });
+            flattened.push({ text: String(child.value), path, sourceOrder: sourceOrder.get(child)!, node: child.parentNode && element(child.parentNode) ? child.parentNode : node });
         };
         for (const child of node.childNodes)
           flatten(child, []);
@@ -301,7 +333,7 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
             const source = sourceNode(piece.node, descriptor.chunkId) as WordSourceElement, asset = options.assets?.[source.attributes.src ?? ""];
             embeds.push({ itemId: at(cursor), kind: piece.embed, source, path: piece.path, ...(asset ? { sha256: asset.sha256, mimeType: asset.mimeType, byteLength: asset.byteLength } : {}) });
           }
-          const sourceMarks: Record<string, KernelValue> = {};
+          const sourceMarks: Record<string, KernelValue> = {}; let hyperlinkNodeId: string | undefined;
           const sourceLength = piece.embed && piece.node && id(piece.node) ? model.getNode(id(piece.node)!)!.text.length : piece.text.length;
           for (const owner of [nodeId, ...piece.path.map(p => p.attributes["data-node-id"]).filter((value): value is string => !!value), ...(piece.node && id(piece.node) ? [id(piece.node)!] : [])]) {
             const ranges = originsByNode.get(owner) ?? [];
@@ -344,9 +376,8 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
             const revision = piece.path.map(p => revisionNodes.get(p.attributes["data-node-id"] ?? "")).find(Boolean);
             if (revision)
               mark("revision", revision.revisionId ?? revision.nodeId);
-            const link = piece.path.find(p => p.tagName === "a");
-            if (link)
-              mark("hyperlink", link.attributes.href ?? "");
+            const link = nativeLink(piece.sourceOrder, [nodeId, ...piece.path.map(parent => parent.attributes["data-node-id"]).filter((value): value is string => !!value), ...(piece.node && id(piece.node) ? [id(piece.node)!] : [])]);
+            if (link) { mark("hyperlink", link.target); hyperlinkNodeId = link.nodeId; }
           }
           if (!piece.embed && piece.text.length) {
             const signature = JSON.stringify(sourceMarks);
@@ -356,7 +387,7 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
               profileKeys.set(signature, markProfile);
               profiles[markProfile] = sourceMarks;
             }
-            origins.push({ start: at(cursor), end: at(cursor + piece.text.length - 1), path: piece.path, markProfile });
+            origins.push({ start: at(cursor), end: at(cursor + piece.text.length - 1), path: piece.path, markProfile, ...(hyperlinkNodeId ? { hyperlinkNodeId } : {}) });
           }
           cursor += piece.text.length;
           sourceCursor += sourceLength;
