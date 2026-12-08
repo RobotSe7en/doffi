@@ -65,6 +65,11 @@ export class VirtualizedWordCanvas {
     const transform = this.magnification === 1 ? "" : `scale(${this.magnification})`;
     if (element.style.transform !== transform) { element.style.transform = transform; element.style.transformOrigin = this.magnification === 1 ? "" : "top left"; }
   }
+  /** Reconcile retained input trees before repainting their derived labels. */
+  refreshFieldsForPages(pages: ReadonlySet<HTMLElement>): void {
+    if (this.disposed) return;
+    for (const [index, mounted] of this.mounted) if (pages.has(mounted.page.element)) this.painter.fields(mounted.page.element, this.layout.page(index));
+  }
   private resolveReady!: () => void;
   private rejectReady!: (error: unknown) => void;
   private readyDone = false;

@@ -67,6 +67,10 @@ export class WordPagePainter {
     return { get element(): HTMLElement { return page; }, reuseSurface: (surface: HTMLElement): void => {
       if (surface === page) return;
       surface.className = page.className; surface.style.cssText = page.style.cssText; surface.dataset.wordPageIndex = page.dataset.wordPageIndex!;
+      // CSSOM serializes lengths with reduced decimal precision. Restore the
+      // measured dimensions instead of reparsing rounded CSS text, which can
+      // shift paper edges and bottom-anchored stories by a layout quantum.
+      surface.style.width = band.rect.width + "px"; surface.style.height = band.rect.height + "px";
       surface.replaceChildren(...page.childNodes); page = surface;
     }, dispose: (removeElement = true) => { if (dead) return; dead = true; for (const release of releases) release(); if (removeElement) page.remove(); }, ...{
       // The canvas explicitly starts media after committing a page to the stage.

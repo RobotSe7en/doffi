@@ -17,18 +17,18 @@ it("matches every native story, table/text fragment and physical page between vi
     const print = await w.wordV3.renderWordV3Print(session, { fonts: w.wordV3Fonts });
     const geometry = (page: HTMLElement): unknown[] => {
       const body = page.getBoundingClientRect(), round = (n: number) => Math.round(n * 64) / 64;
-      return [...page.querySelectorAll<HTMLElement>("[data-word-source-node],.sdk-page-story,.word-v3-fragment,.sdk-word-notes > *")].map(node => {
+      return [["paper", round(body.width), round(body.height)], ...[...page.querySelectorAll<HTMLElement>("[data-word-source-node],.sdk-page-story,.word-v3-fragment,.sdk-word-notes > *")].map(node => {
         const rect = node.getBoundingClientRect();
         return [node.dataset.wordSourceNode ?? node.dataset.officeStory ?? node.dataset.wordBlockId ?? node.dataset.nodeId ?? node.localName, node.dataset.wordFrom, node.dataset.wordTo, node.textContent,
           rect.width && rect.height ? round(rect.x - body.x) : 0, rect.width && rect.height ? round(rect.y - body.y) : 0, round(rect.width), round(rect.height)];
-      });
+      })];
     };
     const differences: unknown[] = [], text = print.pages.map((page: HTMLElement) => page.textContent).join("\n");
     for (let index = 0; index < print.pages.length; index++) {
       await editor.canvas.jumpToPage(index); await editor.canvas.syncViewport(); await editor.idle();
       const page = editor.canvas.stage.querySelector('[data-word-page-index="' + index + '"]') as HTMLElement;
       const a = geometry(page), b = geometry(print.pages[index]);
-      if (JSON.stringify(a) !== JSON.stringify(b)) { const mismatch = a.findIndex((value, i) => JSON.stringify(value) !== JSON.stringify(b[i])); differences.push({ index, lengthA: a.length, lengthB: b.length, mismatch, preview: a[mismatch], print: b[mismatch] }); }
+      if (JSON.stringify(a) !== JSON.stringify(b)) { const mismatch = a.findIndex((value, i) => JSON.stringify(value) !== JSON.stringify(b[i])); differences.push({ index, lengthA: a.length, lengthB: b.length, mismatch, preview: a[mismatch], print: b[mismatch], previewStyle: page.style.cssText, printStyle: print.pages[index].style.cssText, previewComputed: getComputedStyle(page).height, printComputed: getComputedStyle(print.pages[index]).height }); }
     }
     await editor.canvas.jumpToPage(0); await editor.idle();
     const before = editor.canvas.stage.querySelector("p"), stage = editor.canvas.stage;
