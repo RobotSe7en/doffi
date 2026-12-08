@@ -68,13 +68,13 @@ it("edits Word text, lists and tables, replaces atomically and reopens the DOCX 
     await page.getByRole("spinbutton", { name: "表格行数", exact: true }).fill("2");
     await page.getByRole("spinbutton", { name: "表格列数", exact: true }).fill("2");
     await page.getByRole("button", { name: "插入表格", exact: true }).click();
-    await page.locator("[data-word-v3-canvas] td").first().waitFor();
+    await page.locator("[data-word-v3-canvas] .word-v3-stage td").first().waitFor();
     await wordCaret(page, "", false, true); await page.getByRole("button", { name: "在下方插入行", exact: true }).click();
-    await expect.poll(() => page.locator("[data-word-v3-canvas] table tr").count()).toBe(3);
+    await expect.poll(() => page.locator("[data-word-v3-canvas] .word-v3-stage table tr").count()).toBe(3);
     await wordCaret(page, "", false, true); await page.getByRole("button", { name: "删除当前行", exact: true }).click();
-    await expect.poll(() => page.locator("[data-word-v3-canvas] table tr").count()).toBe(2);
+    await expect.poll(() => page.locator("[data-word-v3-canvas] .word-v3-stage table tr").count()).toBe(2);
     await wordCaret(page, "", false, true); await page.getByRole("button", { name: "在右侧插入列", exact: true }).click();
-    await expect.poll(() => page.locator("[data-word-v3-canvas] table tr").first().locator("td").count()).toBe(3);
+    await expect.poll(() => page.locator("[data-word-v3-canvas] .word-v3-stage table tr").first().locator("td").count()).toBe(3);
     await wordCaret(page, "", false, true); await page.getByRole("button", { name: "删除当前列", exact: true }).click();
     await page.locator("[data-word-v3-canvas]").evaluate(element => {
       const root = element.shadowRoot!, stage = root.querySelector<HTMLElement>('[role="textbox"]')!, cells = stage.querySelectorAll("td p"); stage.focus();
@@ -83,7 +83,12 @@ it("edits Word text, lists and tables, replaces atomically and reopens the DOCX 
     });
     await page.getByRole("button", { name: "合并单元格", exact: true }).click();
     await page.getByRole("button", { name: "拆分单元格", exact: true }).click();
-    await expect.poll(() => page.locator("[data-word-v3-canvas] table tr").first().locator("td").count()).toBe(2);
+    await expect.poll(() => page.locator("[data-word-v3-canvas] .word-v3-stage table tr").first().locator("td").count()).toBe(2);
+    const tableGeometry = () => page.locator("[data-word-v3-canvas] .word-v3-stage table").first().evaluate(table => ({ width: table.getBoundingClientRect().width, border: parseFloat(getComputedStyle(table.querySelector("td")!).borderTopWidth) }));
+    await expect.poll(async () => (await tableGeometry()).width).toBeGreaterThan(200); expect((await tableGeometry()).border).toBeGreaterThan(0);
+    await page.getByRole("button", { name: "切换查看", exact: true }).click();
+    await expect.poll(async () => (await tableGeometry()).width).toBeGreaterThan(200); expect((await tableGeometry()).border).toBeGreaterThan(0);
+    await page.getByRole("button", { name: "切换编辑", exact: true }).click();
     await page.getByRole("button", { name: "替换", exact: true }).click();
     await page.getByRole("textbox", { name: "Word 查找内容", exact: true }).fill("needle");
     await page.getByRole("textbox", { name: "Word 替换内容", exact: true }).fill("replaced");
@@ -113,6 +118,10 @@ it("edits Word text, lists and tables, replaces atomically and reopens the DOCX 
       expect(formats).toContain("bullet"); expect(formats).toContain("decimal");
       expect(nodes.flatMap(node => node.runs ?? []).some(run => ({ ...run.sourceMarks, ...run.marks }).hyperlink === "https://example.com/workbench")).toBe(true);
     } finally { await session.dispose(); }
+    await page.getByLabel("Word v3 打开 DOCX", { exact: true }).setInputFiles({ name: "roundtrip.docx", mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", buffer: Buffer.from(bytes) });
+    await expect.poll(() => page.locator(".word-wb-document-name").textContent()).toBe("roundtrip.docx");
+    await page.waitForFunction(() => !(document.querySelector("header button") as HTMLButtonElement).disabled);
+    await expect.poll(async () => (await tableGeometry()).width).toBeGreaterThan(200); expect((await tableGeometry()).border).toBeGreaterThan(0);
     expect(errors).toEqual([]);
   } finally { await page.close(); }
 }, 120000);

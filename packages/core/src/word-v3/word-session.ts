@@ -1127,9 +1127,10 @@ export class WordKernelSession {
     tx.set(chunkId, id, "embeds", []);
     return id;
   }
-  private cell(tx: WordTransaction, chunkId: string, rowId: string, position: string, at: number): string {
+  private cell(tx: WordTransaction, chunkId: string, rowId: string, position: string, at: number, style?: string): string {
     const id = this.newId("cell");
     tx.create(chunkId, id, rowId, position, "cell", "td");
+    for (const [property, value] of Object.entries(wordCssProperties(style ?? ""))) tx.set(chunkId, id, "css:" + property, value);
     this.paragraph(tx, chunkId, id, "00000000", at);
     return id;
   }
@@ -1140,11 +1141,14 @@ export class WordKernelSession {
       const { chunkId, node } = await this.target(after), parent = this.loadedChunk(chunkId).projection.nodes.find(n => n.nodeId === node.nodeId)!.parentId, id = this.newId("table"), at = this.loadedChunk(chunkId).index.length;
       tx.create(chunkId, id, parent, this.positionAfter(chunkId, node.nodeId), "table", "table");
       tx.set(chunkId, id, "grid", Array(columns).fill(72));
+      tx.set(chunkId, id, "css:width", "100%");
+      tx.set(chunkId, id, "css:table-layout", "fixed");
+      tx.set(chunkId, id, "css:border-collapse", "collapse");
       for (let r = 0; r < rows; r++) {
         const row = this.newId("row");
         tx.create(chunkId, row, id, String(r).padStart(8, "0"), "row", "tr");
         for (let c = 0; c < columns; c++)
-          this.cell(tx, chunkId, row, String(c).padStart(8, "0"), at);
+          this.cell(tx, chunkId, row, String(c).padStart(8, "0"), at, "border:1px solid #888;padding:4pt");
       }
       return id;
     });
@@ -1173,7 +1177,7 @@ export class WordKernelSession {
       const at = index < rows.length ? Math.min(...layout.cells.filter(c => c.row === index).flatMap(c => c.node.children.filter(n => n.from !== undefined).map(n => n.from! - 1))) : this.loadedChunk(chunkId).index.length;
       for (let c = 0; c < layout.columns; c++)
         if (!covered.has(c))
-          this.cell(tx, chunkId, id, String(c).padStart(8, "0"), Number.isFinite(at) ? at : this.loadedChunk(chunkId).index.length);
+          this.cell(tx, chunkId, id, String(c).padStart(8, "0"), Number.isFinite(at) ? at : this.loadedChunk(chunkId).index.length, layout.cells[0]?.node.attributes.style);
       return id;
     });
   }
@@ -1211,7 +1215,7 @@ export class WordKernelSession {
         }
       for (const [r, row] of layout.rows.entries())
         if (!covered.has(r))
-          this.cell(tx, chunkId, row.nodeId, this.cellPosition(chunkId, row, index, node), this.loadedChunk(chunkId).index.length);
+          this.cell(tx, chunkId, row.nodeId, this.cellPosition(chunkId, row, index, node), this.loadedChunk(chunkId).index.length, layout.cells.find(cell => cell.row === r)?.node.attributes.style);
     });
   }
   deleteTableColumn(target: WordNodeTarget, index: number): Promise<void> {
@@ -1289,7 +1293,7 @@ export class WordKernelSession {
         for (let c = cell.col; c < cell.col + cell.colSpan; c++)
           if (r !== cell.row || c !== cell.col) {
             const row = layout.rows[r] ?? fail("The imported merged cell extends beyond its table.");
-            this.cell(tx, chunkId, row.nodeId, this.cellPosition(chunkId, row, c, table), this.loadedChunk(chunkId).index.length);
+            this.cell(tx, chunkId, row.nodeId, this.cellPosition(chunkId, row, c, table), this.loadedChunk(chunkId).index.length, cell.node.attributes.style);
           }
     });
   }
