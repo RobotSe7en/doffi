@@ -285,3 +285,35 @@ a { color: var(--accent); }
 .slide-show-surface { position: relative; overflow: hidden; background: #fff; }
 .slide-show-surface[data-ready=false] { visibility: hidden; }
 .slide-show-surface>iframe { position: absolute; left: 0; top: 0; height: var(--slide-height)!important; pointer-events: none; transform: scale(var(--slide-scale, 1)); transform-origin: top left; }
+
+/* Shared v3 workbench chrome. Keep these tokens and controls inside the three
+   workbench roots; the library and earlier Playground surfaces retain theirs. */
+:is(.word-wb-shell, .workbook-wb-root, .ppt-wb-app) {
+  --v3-wb-ink: #253347;
+  --v3-wb-muted: #68788d;
+  --v3-wb-line: #dce3ed;
+  --v3-wb-surface: #fff;
+  --v3-wb-canvas: #edf0f5;
+  --v3-wb-soft: #f5f7fb;
+  --v3-wb-radius: 4px;
+  --v3-wb-space-1: 4px;
+  --v3-wb-space-2: 8px;
+  --v3-wb-space-3: 10px;
+  --v3-wb-space-4: 14px;
+  color: var(--v3-wb-ink);
+  background: var(--v3-wb-canvas);
+}
+:is(.word-wb-shell, .workbook-wb-root, .ppt-wb-app) button {
+  min-height: 30px; padding: 5px var(--v3-wb-space-2);
+  border: 1px solid transparent; border-radius: var(--v3-wb-radius);
+  background: transparent; color: inherit; font-size: 12px; line-height: 1.4;
+}
+:is(.word-wb-shell, .workbook-wb-root, .ppt-wb-app) button:disabled {
+  opacity: .45; cursor: default;
+}
+:is(.word-wb-shell, .workbook-wb-root, .ppt-wb-app) :is(input, select, textarea) {
+  border-radius: var(--v3-wb-radius); background: var(--v3-wb-surface);
+}
+:is(.word-wb-shell, .workbook-wb-root, .ppt-wb-app) :is(button, input, select, textarea):focus-visible {
+  outline: 2px solid var(--v3-wb-accent); outline-offset: 2px;
+}

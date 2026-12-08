@@ -1,21 +1,20 @@
 .word-wb-shell {
   --word-wb-accent: #2458a6;
-  --word-wb-ink: #253347;
-  --word-wb-muted: #68788d;
-  --word-wb-line: #dce3ed;
-  --word-wb-surface: #fff;
-  --word-wb-soft: #f5f7fb;
+  --word-wb-ink: var(--v3-wb-ink);
+  --v3-wb-accent: var(--word-wb-accent);
+  --word-wb-muted: var(--v3-wb-muted);
+  --word-wb-line: var(--v3-wb-line);
+  --word-wb-surface: var(--v3-wb-surface);
+  --word-wb-soft: var(--v3-wb-soft);
   display: flex; flex-direction: column; height: 100vh; min-height: 380px; overflow: hidden;
-  background: #e8edf3; color: var(--word-wb-ink); font-size: 12px;
+  background: var(--v3-wb-canvas); color: var(--word-wb-ink); font-size: 12px;
 }
-.word-wb-shell button { min-height: 30px; padding: 5px 9px; border: 1px solid transparent; border-radius: 4px; background: transparent; color: var(--word-wb-ink); line-height: 1.4; }
 .word-wb-shell button:hover:not(:disabled) { background: #e9eff9; border-color: #ccd9ed; }
 .word-wb-shell button[aria-pressed=true] { background: #e5edfc; border-color: #b6cbed; color: var(--word-wb-accent); }
 .word-wb-shell button:disabled, .word-wb-shell fieldset:disabled button { opacity: .45; cursor: default; }
 .word-wb-shell input, .word-wb-shell select { min-height: 28px; padding: 3px 6px; border: 1px solid #cfd8e5; border-radius: 4px; background: white; color: var(--word-wb-ink); font: inherit; }
 .word-wb-shell input:disabled, .word-wb-shell select:disabled { background: #f3f5f8; color: #7b8899; }
-.word-wb-shell button:focus-visible, .word-wb-shell input:focus-visible, .word-wb-shell select:focus-visible { outline: 2px solid var(--word-wb-accent); outline-offset: 2px; }
-.word-wb-header { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; flex-shrink: 0; padding: 10px 16px; border-bottom: 1px solid var(--word-wb-line); background: var(--word-wb-surface); }
+.word-wb-header { display: flex; flex-wrap: wrap; align-items: center; gap: var(--v3-wb-space-2); flex-shrink: 0; padding: var(--v3-wb-space-3) var(--v3-wb-space-4); border-bottom: 1px solid var(--word-wb-line); background: var(--word-wb-surface); }
 .word-wb-brand { display: grid; place-items: center; width: 28px; height: 30px; border-radius: 5px; color: white; font: 700 19px Georgia, serif; background: var(--word-wb-accent); }
 .word-wb-header strong { font-size: 15px; margin-right: 5px; }
 .word-wb-document-name { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--word-wb-muted); }

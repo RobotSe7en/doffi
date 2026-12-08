@@ -1,11 +1,8 @@
-.workbook-wb-root { --workbook-wb-accent:#1d724c; --workbook-wb-tint:#eaf4ee; --workbook-wb-line:#dce4df; --workbook-wb-muted:#64736b; display:flex; flex-direction:column; height:100vh; min-height:480px; min-width:0; overflow:hidden; background:#f3f6f4; color:#24332a; font:13px Inter,"Microsoft YaHei",system-ui,sans-serif; }
-.workbook-wb-root button { min-height:29px; padding:5px 9px; border:1px solid transparent; border-radius:4px; background:transparent; color:inherit; font:inherit; white-space:nowrap; cursor:pointer; }
+.workbook-wb-root { --workbook-wb-accent:#1d724c; --workbook-wb-tint:#eaf4ee; --workbook-wb-line:var(--v3-wb-line); --workbook-wb-muted:var(--v3-wb-muted); --v3-wb-accent:var(--workbook-wb-accent); display:flex; flex-direction:column; height:100vh; min-height:480px; min-width:0; overflow:hidden; background:var(--v3-wb-canvas); color:var(--v3-wb-ink); font:13px Inter,"Microsoft YaHei",system-ui,sans-serif; }
 .workbook-wb-root button:hover:not(:disabled) { background:var(--workbook-wb-tint); border-color:#c5dacd; }
-.workbook-wb-root button:disabled { opacity:.42; cursor:default; }
-.workbook-wb-root button:focus-visible,.workbook-wb-root input:focus-visible,.workbook-wb-root select:focus-visible { outline:2px solid var(--workbook-wb-accent); outline-offset:1px; }
 .workbook-wb-root input,.workbook-wb-root select { min-width:0; padding:5px 7px; border:1px solid var(--workbook-wb-line); border-radius:4px; background:#fff; color:#24332a; font:inherit; }
 .workbook-wb-root input:disabled,.workbook-wb-root select:disabled { background:#f5f7f5; color:#87938b; }
-.workbook-wb-header { display:flex; align-items:center; flex-wrap:wrap; gap:7px; padding:10px 14px; border-bottom:1px solid var(--workbook-wb-line); background:#fff; }
+.workbook-wb-header { display:flex; align-items:center; flex-wrap:wrap; gap:var(--v3-wb-space-2); padding:var(--v3-wb-space-3) var(--v3-wb-space-4); border-bottom:1px solid var(--workbook-wb-line); background:#fff; }
 .workbook-wb-logo { display:grid; place-items:center; width:28px; height:31px; border-radius:4px; background:var(--workbook-wb-accent); color:#fff; font:bold 18px Georgia,serif; }
 .workbook-wb-header>strong { font-size:14px; margin-right:6px; }
 .workbook-wb-document { max-width:195px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; margin-right:10px; color:var(--workbook-wb-muted); font-size:12px; }

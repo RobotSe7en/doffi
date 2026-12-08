@@ -5,7 +5,7 @@ import { createWorkbookKernelSession, InMemoryWorkbookChunkStore } from "@doffi/
 import type { WorkbookKernelSession, WorkbookSheet } from "@doffi/core";
 import { exportChunkedPackageToXlsx, importXlsxToChunkedPackage } from "../src/xlsx-v3/codec.js";
 const source = (name = "01-values-text") => new Uint8Array(readFileSync(new URL("../../../examples/xlsx/" + name + ".xlsx", import.meta.url)));
-async function opened(bytes = source()) {
+async function opened(bytes: Uint8Array = source()) {
   const store = new InMemoryWorkbookChunkStore({ formatVersion: 2, documentId: "native-structure", kind: "workbook", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
   await importXlsxToChunkedPackage(bytes, store, { documentId: "native-structure" });
   const session = createWorkbookKernelSession({ store, actorId: "human", clientOptions: { inlineFallback: true } }); await session.open(); return { session, store };
