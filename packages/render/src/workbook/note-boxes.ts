@@ -8,7 +8,7 @@ import { markViewNode } from "../view-nodes.js";
 import { createWorkbookCommentText } from "./comment-text.js";
 import type { WorkbookCommentText } from "./comment-text.js";
 import type { WorkbookContentSources } from "./content-source.js";
-import type { AxisDimensions } from "./dimensions.js";
+import type { WorkbookDrawingDimensions } from "./drawing.js";
 import { projectWorkbookDrawing, workbookDrawingRect } from "./drawing.js";
 import type { WorkbookDrawingProjection } from "./drawing.js";
 import { createWorkbookDrawingFragment } from "./drawing-view.js";
@@ -22,6 +22,7 @@ export interface WorkbookNoteProjection {
 }
 export interface WorkbookNoteBoxLayout {
   readonly element: HTMLElement; readonly nodes: number; readonly codeUnits: number;
+  readonly extent: { readonly widthPt: number; readonly heightPt: number };
   readonly fonts: readonly FontResolution[]; readonly notes: readonly WorkbookNoteProjection[];
 }
 
@@ -29,7 +30,7 @@ export interface WorkbookNoteBoxLayout {
  * comment panel remains responsible for hidden notes and modern threads.
  * Every pane owns fresh text and exact UTF-16 projections; no VML reaches DOM. */
 export async function layoutWorkbookNoteBoxes(surface: Pick<WorkbookSurface, "source" | "view" | "fontProbes">, snapshot: WorkbookSnapshot,
-  frame: WorkbookWindowFrame, dimensions: { readonly rows: AxisDimensions; readonly columns: AxisDimensions },
+  frame: WorkbookWindowFrame, dimensions: WorkbookDrawingDimensions,
   sources: WorkbookContentSources, signal: AbortSignal,
   limits: { readonly maxNodes: number; readonly maxSourceNodes: number; readonly maxCodeUnits: number; readonly maxExtentPt: number; readonly maxObjects: number }): Promise<WorkbookNoteBoxLayout | undefined> {
   if (!snapshot.metadata.workbook.comments?.some(comment => comment.format === "classic" && comment.box?.visible)) return;
@@ -46,6 +47,7 @@ export async function layoutWorkbookNoteBoxes(surface: Pick<WorkbookSurface, "so
   const element = markViewNode(document.createElement("div")), fonts: FontResolution[] = [], notes: WorkbookNoteProjection[] = [];
   element.dataset.officeView = "workbook-note-boxes"; element.style.cssText = "position:absolute;inset:0;pointer-events:none";
   let nodes = 1, codeUnits = 0, visible = 0;
+  let extentWidth = 0, extentHeight = 0;
   const account = (amount: number): void => { nodes += amount; if (nodes > limits.maxNodes) throw new DocumentError("ResourceLimitExceeded", "Native note boxes exceed their cumulative node budget."); };
   const make: typeof svgElement = (document, tag, attributes) => { account(1); return svgElement(document, tag, attributes); };
   const count = (root: Node): number => { const walker = document.createTreeWalker(root, 0xffff_ffff); let count = 1; while (walker.nextNode()) count++; return count; };
@@ -70,6 +72,7 @@ export async function layoutWorkbookNoteBoxes(surface: Pick<WorkbookSurface, "so
         const inset = [style.paddingLeft, style.paddingTop, style.paddingRight, style.paddingBottom].map(raw => parseFloat(raw) * .75);
         const extent = Math.max(weight * 8, shadow === "none" ? 0 : Math.abs(sx) + Math.abs(sy), ...inset);
         if (weight < 0 || inset.some(value => !Number.isFinite(value) || value < 0) || !Number.isFinite(extent) || extent > limits.maxExtentPt) throw new DocumentError("ResourceLimitExceeded", "A native note appearance exceeds its extent budget.");
+        extentWidth = Math.max(extentWidth, rect.x + rect.width + extent); extentHeight = Math.max(extentHeight, rect.y + rect.height + extent);
         const parts = projectWorkbookDrawing(rect, 0, frame.layout, extent);
         if (parts.length && ++visible > limits.maxObjects) throw new DocumentError("ResourceLimitExceeded", "Visible native notes exceed their object budget.");
         const dash = property(style, "--office-note-stroke-dashstyle", "solid"), patterns: Record<string, readonly number[]> = { shortdash: [3, 1], shortdot: [1, 1], shortdashdot: [3, 1, 1, 1], shortdashdotdot: [3, 1, 1, 1, 1, 1], dot: [1, 3], dash: [4, 3], longdash: [8, 3], dashdot: [4, 3, 1, 3], longdashdot: [8, 3, 1, 3], longdashdotdot: [8, 3, 1, 3, 1, 3] };
@@ -133,7 +136,7 @@ export async function layoutWorkbookNoteBoxes(surface: Pick<WorkbookSurface, "so
         }
       } finally { probe.remove(); nodes--; }
     }
-    return Object.freeze({ element, nodes, codeUnits, fonts: Object.freeze(fonts), notes: Object.freeze(notes) });
+    return Object.freeze({ element, nodes, codeUnits, extent: Object.freeze({ widthPt: extentWidth, heightPt: extentHeight }), fonts: Object.freeze(fonts), notes: Object.freeze(notes) });
   } catch (error) { element.replaceChildren(); throw error; }
   finally { projection.dispose(); }
 }

@@ -8,22 +8,26 @@ const decorationKeys = [
   "text-decoration-color",
   "--office-font-decoration-reset",
 ] as const;
-const compiled = new WeakMap<Document, { readonly css: readonly string[]; readonly resolver: SourceStyleResolver }>();
+const compiled = new WeakMap<Document | ShadowRoot, { readonly css: readonly string[]; readonly resolver: SourceStyleResolver }>();
 export function createSourceStyleResolver(
   document: Document,
   revisionIds: ReadonlySet<string> = new Set(),
+  root: Document | ShadowRoot = document,
 ): SourceStyleResolver {
+  const scope = root.nodeType === 9 ? document.head : root;
   const sheets = [
-      ...document.head.querySelectorAll<HTMLStyleElement>(
+      ...scope.querySelectorAll<HTMLStyleElement>(
         "style[data-office-source-styles],style[data-sdk-source-styles]",
       ),
     ];
+  if (!sheets.length && root !== document)
+    return createSourceStyleResolver(document, revisionIds);
   if (!sheets.length)
     throw new DocumentError("InvalidOperation", "Text styles require their owning source styles.");
-  const defaultFont = document.head.querySelector<HTMLStyleElement>("style[data-sdk-word-frame-font]");
+  const defaultFont = scope.querySelector<HTMLStyleElement>("style[data-sdk-word-frame-font]");
   if (defaultFont) sheets.unshift(defaultFont);
   const css = sheets.map((sheet) => sheet.textContent ?? "");
-  const previous = compiled.get(document);
+  const previous = compiled.get(root);
   if (previous?.css.length === css.length && previous.css.every((text, index) => text === css[index]))
     return previous.resolver.fork(revisionIds);
   // These styles have already passed their package/surface admission budgets.
@@ -42,7 +46,7 @@ export function createSourceStyleResolver(
       },
       revisionIds,
     );
-  compiled.set(document, { css, resolver });
+  compiled.set(root, { css, resolver });
   return resolver;
 }
 const modelStylesCache = new WeakMap<

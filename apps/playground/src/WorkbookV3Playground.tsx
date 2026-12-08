@@ -20,6 +20,11 @@ import "./workbook/workbench.css";
 type Editor = ReturnType<typeof mountWorkbookV3Editor>;
 interface Opened { readonly store: InMemoryWorkbookChunkStore; readonly session: WorkbookKernelSession; editor?: Editor; unsubscribe?: () => void }
 const examples = [["01-values-text.xlsx", "数值与文本"], ["02-styles-dates.xlsx", "样式与日期"], ["03-structure.xlsx", "行列与合并"], ["04-formulas-names.xlsx", "公式与名称"], ["05-native-table.xlsx", "原生表格"], ["06-rules-validation.xlsx", "条件格式与验证"], ["07-three-charts.xlsx", "基础图表"], ["08-images-shapes.xlsx", "图片与形状"], ["09-classic-notes.xlsx", "经典批注"], ["10-modern-threads.xlsx", "现代批注"], ["11-print-layout.xlsx", "打印布局"], ["12-multi-sheet-filter.xlsx", "多表筛选"], ["13-date-1904.xlsx", "1904 日期"], ["14-preserved-formulas.xlsx", "公式保真"], ["15-ten-thousand-rows.xlsx", "一万行数据"], ["16-sparse-far-cell.xlsx", "稀疏远端单元格"]] as const;
+const previewIssueLabels: Readonly<Record<string, string>> = {
+  "reference-error": "部分图表引用已失效。", "unresolved-reference": "部分图表引用暂时无法解析。", "non-scalar-label": "部分图表标签没有可显示的单一值。",
+  "stale-cell": "部分图表数据尚未重新计算。", "unavailable-cell": "部分图表数据无法计算。", "imported-cell": "部分图表数据只有来源文件的历史结果。", "error-point": "部分图表数据包含错误值。",
+  "negative-pie-magnitude": "饼图按负数的绝对值绘制，标签保留原始符号。", "drawing-text-overflow": "部分对象文字超出其边界。", "approximate-shadow": "部分对象阴影采用近似效果。", "chart-label-overflow": "部分图表标签超出其边界。", "chart-title-overflow": "部分图表标题超出其边界。",
+};
 
 function sameWorkbookState(a: WorkbookV3EditorState | undefined, b: WorkbookV3EditorState): boolean {
   if (!a) return false;
@@ -32,12 +37,14 @@ function sameWorkbookState(a: WorkbookV3EditorState | undefined, b: WorkbookV3Ed
 export function WorkbookV3Playground({ initialFile, onBack }: { readonly initialFile?: File; readonly onBack: () => void }) {
   const host = useRef<HTMLDivElement>(null), active = useRef<Opened | undefined>(undefined), generation = useRef(0), mode = useRef<"readonly" | "edit">("readonly"), clipboard = useRef<string | undefined>(undefined), formulaDraft = useRef<string | undefined>(undefined);
   const queue = useRef<Promise<void>>(Promise.resolve()), pending = useRef(0);
+  const [fontMessages, setFontMessages] = useState<readonly string[]>([]);
+  const [previewMessages, setPreviewMessages] = useState<readonly string[]>([]);
   const [busy, setBusy] = useState(true), [error, setError] = useState(""), [name, setName] = useState("新建工作簿.xlsx"), [editor, setEditor] = useState<Editor | undefined>(undefined), [state, setState] = useState<WorkbookV3EditorState | undefined>(undefined), [styles, setStyles] = useState<readonly KernelValue[]>([]), [blank, setBlank] = useState(true), [activeStyle, setActiveStyle] = useState(0), [revision, setRevision] = useState(0), [finding, setFinding] = useState(false), [hasClipboard, setHasClipboard] = useState(false);
   const report = (failure: unknown): void => setError(failure instanceof Error ? failure.message : String(failure));
   async function release(value: Opened | undefined): Promise<void> { if (value) { value.unsubscribe?.(); await value.editor?.dispose(); await value.session.dispose(); } }
   async function open(file?: File): Promise<void> {
     if (file && file.size > 64 * 1024 * 1024) { report(new Error("文件不得超过 64 MiB。")); return; }
-    const token = ++generation.current; pending.current = 0; setBusy(true); setError(""); setFinding(false); setEditor(undefined); setState(undefined); setStyles([]); clipboard.current = undefined; formulaDraft.current = undefined; setHasClipboard(false); mode.current = "readonly";
+    const token = ++generation.current; pending.current = 0; setBusy(true); setError(""); setFontMessages([]); setPreviewMessages([]); setFinding(false); setEditor(undefined); setState(undefined); setStyles([]); clipboard.current = undefined; formulaDraft.current = undefined; setHasClipboard(false); mode.current = "readonly";
     const old = active.current; active.current = undefined; let next: Opened | undefined;
     try {
       await release(old); const documentId = createOpaqueId(), store = new InMemoryWorkbookChunkStore({ formatVersion: 2, documentId, kind: "workbook", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
@@ -49,10 +56,19 @@ export function WorkbookV3Playground({ initialFile, onBack }: { readonly initial
       if (file) { const css = next.session.getStyles().themeCss.toLowerCase(), requested = new Set(wordWebFonts.flatMap(font => [font.family, ...font.aliases].filter(family => css.includes(family.toLowerCase())))); await loadWordWebFonts(document, wordWebFonts, requested); }
       if (token !== generation.current || !host.current) { await release(next); return; }
       active.current = next;
-      next.editor = mountWorkbookV3Editor(host.current, next.session, { mode: "readonly", chrome: { footer: false, review: false }, onError: failure => { if (token === generation.current) report(failure); } });
+      next.editor = mountWorkbookV3Editor(host.current, next.session, { mode: "readonly", chrome: { footer: false, review: false }, onError: failure => { if (token === generation.current) report(failure); }, onDiagnostic: issue => {
+        const message = previewIssueLabels[issue.reason]; if (token === generation.current && message) setPreviewMessages(previous => previous.includes(message) ? previous : [...previous, message]);
+      }, onFontDiagnostics: fonts => {
+        if (token !== generation.current) return;
+        const substitutions = [...new Set(fonts.filter(font => font.substituted).map(font => `${font.requestedFamily} → ${font.selectedFamily}`))], missing = [...new Set(fonts.flatMap(font => font.missingCharacters))], messages: string[] = [];
+        if (substitutions.length) messages.push(`对象预览使用了替代字体：${substitutions.slice(0, 5).join("；")}${substitutions.length > 5 ? `（共 ${substitutions.length} 项）` : ""}`);
+        if (missing.length) messages.push(`部分文字缺少字形：${missing.slice(0, 16).join("")}${missing.length > 16 ? `（共 ${missing.length} 个字符）` : ""}`);
+        if (fonts.some(font => !font.glyphAuditComplete)) messages.push("当前环境未完成全部字形检查。");
+        setFontMessages(previous => previous.length === messages.length && previous.every((message, index) => message === messages[index]) ? previous : messages);
+      } });
       const update = (snapshot: WorkbookV3EditorState): void => { if (token === generation.current) setState(previous => sameWorkbookState(previous, snapshot) ? previous : snapshot); };
       const offState = next.editor.subscribe(update), session = next.session;
-      const offSource = session.onChange(() => { if (token === generation.current) { setRevision(value => value + 1); setStyles(session.getStyles().workbook.styles); } }); next.unsubscribe = () => { offState(); offSource(); };
+      const offSource = session.onChange(() => { if (token === generation.current) { setRevision(value => value + 1); setStyles(session.getStyles().workbook.styles); setPreviewMessages([]); } }); next.unsubscribe = () => { offState(); offSource(); };
       await next.editor.ready;
       if (token === generation.current) { setEditor(next.editor); setState(next.editor.getState()); setStyles(session.getStyles().workbook.styles); setRevision(value => value + 1); setActiveStyle(0); setBlank(!file); setName(file?.name ?? "新建工作簿.xlsx"); setBusy(false); }
     } catch (failure) { if (active.current === next) active.current = undefined; await release(next).catch(() => {}); if (token === generation.current) { report(failure); setBusy(false); } }
@@ -94,6 +110,7 @@ export function WorkbookV3Playground({ initialFile, onBack }: { readonly initial
     <FormulaBar editor={editor} state={state} busy={busy} revision={revision} run={run} onStyle={setActiveStyle} onError={report} onDraft={value => { formulaDraft.current = value; }} />
     {busy && <div className="workbook-wb-progress" role="status">正在处理工作簿…</div>}{error && <div className="workbook-wb-error" role="alert">{error}<button aria-label="关闭错误" onClick={() => setError("")}>×</button></div>}
     <div className="workbook-wb-stage"><div ref={host} className="workbook-wb-canvas" aria-label="Workbook v3 文档画布" onPasteCapture={event => { const value = active.current?.editor, target = event.target as HTMLElement | null; if (!value || pending.current === 0 || mode.current !== "edit" || value.floatingEditor || target && typeof target.closest === "function" && target.closest("input,textarea,select,button,[contenteditable=true]")) return; const text = event.clipboardData?.getData("text/plain"); if (text === undefined) return; event.preventDefault(); event.stopPropagation(); event.nativeEvent.stopPropagation(); run(() => value.paste(text)); }} onCopy={event => { if (event.defaultPrevented) { clipboard.current = event.clipboardData.getData("text/plain"); setHasClipboard(true); } }} onCut={event => { if (event.defaultPrevented) { clipboard.current = event.clipboardData.getData("text/plain"); setHasClipboard(true); } }} />{finding && editor && <WorkbookFindBar key={state?.activeSheetId} editor={editor} run={run} onClose={() => setFinding(false)} onError={report} />}</div>
+    {fontMessages.length + previewMessages.length > 0 && <details className="workbook-wb-font-notes"><summary>对象预览提示（{fontMessages.length + previewMessages.length}）</summary>{[...fontMessages, ...previewMessages].map(message => <p key={message}>{message}</p>)}</details>}
     <SheetTabsBar editor={editor} state={state} busy={busy} run={run} /><WorkbookStatusBar state={state} />
   </main>;
 }

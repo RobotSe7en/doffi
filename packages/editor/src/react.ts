@@ -29,6 +29,7 @@ export function WorkbookEditor(props: WorkbookEditorProps): ReactElement {
     const editor = mountWorkbookV3Editor(container.current, session, { ...options,
       onError: error => latest.current.onError?.(error), onFrame: info => latest.current.onFrame?.(info),
       onDiagnostic: issue => latest.current.onDiagnostic?.(issue), onSelectionChange: selection => latest.current.onSelectionChange?.(selection),
+      onFontDiagnostics: fonts => latest.current.onFontDiagnostics?.(fonts),
     });
     const dispose = (): void => { void editor.dispose().catch(error => latest.current.onError?.(error)); };
     void editor.ready.catch(error => latest.current.onError?.(error));

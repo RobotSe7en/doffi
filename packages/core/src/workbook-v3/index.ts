@@ -14,3 +14,5 @@ export * from "./filter-state.js";
 export * from "./sort-order.js";
 
 export * from "./visual-rules.js";
+
+export { projectWorkbookV3Preview } from "./preview.js";

@@ -1,0 +1,166 @@
+import { readFile } from "node:fs/promises";
+import { expect, it } from "vitest";
+import { createWorkbookUIBrowser } from "../../../scripts/phase3-2-workbook-ui-benchmark.mjs";
+import { readDocumentZip, writeOpcZip } from "../../office/src/document-zip.js";
+
+it.each(["07-three-charts.xlsx", "08-images-shapes.xlsx"])("previews native %s above the real Worker Canvas without changing its source", async file => {
+  const harness = await createWorkbookUIBrowser({ rows: 100, columns: 20, formulas: 20, importBytes: new Uint8Array(await readFile(new URL("../../../examples/xlsx/" + file, import.meta.url))) });
+  try {
+    const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{
+      await window.openWorkbook();const editor=window.__workbookUIEditor,session=window.workbookSession,surface=editor.surface,layer=surface.element.querySelector('[data-workbook-v3-drawings]'),root=layer?.shadowRoot;
+      const native=session.getStyles().workbook.nativeMetadata,objects=native.objects.filter(object=>object.sheetId===surface.sheetId),visible=root?[...root.querySelectorAll('[data-office-view="workbook-drawing"]')]:[];
+      const before={revision:session.previewRevision,undo:session.canUndo,manifest:JSON.stringify(session.getManifest())};
+      const objectsBefore=visible.map(node=>({id:node.dataset.sourceNodeId,pane:node.dataset.pane,width:node.getBoundingClientRect().width,height:node.getBoundingClientRect().height}));
+      for(const [x,y]of [[0,120],[80,0],[-80,-120]]){surface.scroller.scrollBy(x,y);await surface.settled();}
+      const digest=await window.workbookDigest(false)+(window.__workbookUIDigestCalls??0),after={revision:session.previewRevision,undo:session.canUndo,manifest:JSON.stringify(session.getManifest())},canvases=surface.element.querySelectorAll('canvas').length;
+      const urls=[];const revoke=URL.revokeObjectURL;URL.revokeObjectURL=url=>{urls.push(url);revoke.call(URL,url)};
+      const currentImage=root?.querySelector('img'),imageInfo=currentImage?{complete:currentImage.complete,width:currentImage.naturalWidth,src:currentImage.src}:undefined,sourceText=root?.textContent??'',chartCount=root?.querySelectorAll('[data-office-view="workbook-chart"]').length??0,svgCount=root?.querySelectorAll('svg').length??0;
+      await editor.dispose();await session.dispose();URL.revokeObjectURL=revoke;
+      return{objects:objects.map(object=>({id:object.nodeId,kind:object.kind})),objectsBefore,visible:visible.length,imageInfo,sourceText,chartCount,svgCount,digest,before,after,canvases,urls,empty:document.getElementById('host').childElementCount,errors:window.__workbookErrors};
+    })()`);
+    expect(result.errors).toEqual([]); expect(harness.errors).toEqual([]);
+    expect(result.visible).toBeGreaterThan(0); expect(result.objectsBefore.every((object: any) => object.width > 0 && object.height > 0)).toBe(true);
+    expect(new Set(result.objectsBefore.map((object: any) => object.id))).toEqual(new Set(result.objects.map((object: any) => object.id)));
+    expect(result.before).toEqual(result.after); expect(result.canvases).toBe(2); expect(result.digest).toBe(0); expect(result.empty).toBe(0);
+    if (file.includes("images")) { expect(result.imageInfo).toMatchObject({ complete: true }); expect(result.imageInfo.width).toBeGreaterThan(0); expect(result.imageInfo.src).toMatch(/^blob:/); expect(result.urls).toContain(result.imageInfo.src); }
+    else { expect(result.chartCount).toBe(3); expect(result.svgCount).toBeGreaterThanOrEqual(3); expect(result.sourceText).not.toContain("Chart data unavailable"); }
+  } finally { await harness.close(); }
+}, 120000);
+
+it("rejects executable attributes and external inline CSS before connecting chunk auxiliary content", async () => {
+  const harness = await createWorkbookUIBrowser({ rows: 100, columns: 20, formulas: 20, importBytes: new Uint8Array(await readFile(new URL("../../../examples/xlsx/08-images-shapes.xlsx", import.meta.url))) });
+  const external: string[] = []; harness.page.on("request", request => { if (request.url().includes("doffi-preview-blocked.invalid")) external.push(request.url()); });
+  try {
+    const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{
+      await window.openWorkbook();const e=window.__workbookUIEditor,s=window.workbookSession,store=window.workbookStore;await e.dispose();await s.dispose();const original=await store.readStyles(),failures=[];
+      for(const attack of ['url','escaped','handler']){
+        const tokens=JSON.parse(JSON.stringify(original.tokens)),template=document.createElement('template');template.innerHTML=tokens.workbook.data.auxiliaryContent;const source=template.content.querySelector('[data-office-kind="image"]');
+        if(attack==='handler')source.setAttribute('onclick','window.__unsafeExecuted=true');else source.setAttribute('style','background-image:'+(attack==='escaped'?'u'+String.fromCharCode(92)+'72 l':'url')+'(https://doffi-preview-blocked.invalid/image.png)');
+        tokens.workbook.data.auxiliaryContent=template.innerHTML;await store.writeStyles(tokens,original.themeCss);const v=window.workbookV3,session=v.createWorkbookKernelSession({actorId:'unsafe-'+attack,store,clientOptions:{createWorker:()=>new Worker('/worker.js')}});await session.open();let rejected=false;const editor=new v.WorkbookV3Editor(document.getElementById('host'),session,{onError:()=>{rejected=true}});
+        try{await editor.ready;await editor.surface.settled()}catch{rejected=true}finally{failures.push(rejected);await editor.dispose();await session.dispose()}
+      }
+      return{failures,executed:window.__unsafeExecuted??false,empty:document.getElementById('host').childElementCount};
+    })()`);
+    expect(result.failures).toEqual([true, true, true]); expect(result.executed).toBe(false); expect(result.empty).toBe(0); expect(external).toEqual([]); expect(harness.errors).toEqual([]);
+  } finally { await harness.close(); }
+}, 120000);
+
+it("projects a native visible classic note without exposing raw VML or creating grid cell DOM", async () => {
+  const files = new Map(readDocumentZip(new Uint8Array(await readFile(new URL("../../../examples/xlsx/09-classic-notes.xlsx", import.meta.url)))));
+  const part = "xl/drawings/comments.vml";
+  files.set(part, new TextEncoder().encode(new TextDecoder().decode(files.get(part)).replace("visibility:hidden", "visibility:visible")));
+  const harness = await createWorkbookUIBrowser({ rows: 100, columns: 20, formulas: 20, importBytes: writeOpcZip(files) });
+  try {
+    const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{
+      await window.openWorkbook();const e=window.__workbookUIEditor,s=window.workbookSession,layer=e.surface.element.querySelector('[data-workbook-v3-drawings]'),root=layer?.shadowRoot,box=root?.querySelector('[data-office-view="workbook-note-box"]'),before=s.previewRevision,text=box?.textContent??'',notes=root?.querySelectorAll('[data-office-view="workbook-note-box"]').length??0;
+      e.surface.scroller.scrollBy(32,24);await e.surface.settled();const unchanged=before===s.previewRevision&&!s.canUndo,raw=root?.querySelectorAll('shape,shapetype,ClientData').length??0,cells=e.element.querySelectorAll('td,tr').length;
+      await e.dispose();await s.dispose();return{text,notes,unchanged,raw,cells,errors:window.__workbookErrors};
+    })()`);
+    expect(result.notes).toBeGreaterThan(0); expect(result.text).toContain("预算😀禰󠄀"); expect(result.unchanged).toBe(true); expect(result.raw).toBe(0); expect(result.cells).toBe(0); expect(result.errors).toEqual([]); expect(harness.errors).toEqual([]);
+  } finally { await harness.close(); }
+}, 120000);
+
+it("discards a delayed image response after switching sheets and releases both surfaces", async () => {
+  const harness = await createWorkbookUIBrowser({ rows: 100, columns: 20, formulas: 20, importBytes: new Uint8Array(await readFile(new URL("../../../examples/xlsx/08-images-shapes.xlsx", import.meta.url))) });
+  try {
+    const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{
+      await window.openWorkbook();const old=window.__workbookUIEditor,s=window.workbookSession,store=window.workbookStore,blank=await s.addSheet('blank');await old.dispose();
+      const sha=Object.values(s.getStyles().workbook.assets)[0].sha256,read=store.readRange.bind(store);let begin,release;const started=new Promise(resolve=>begin=resolve),gate=new Promise(resolve=>release=resolve);store.readRange=async(id,offset,length)=>{if(id===sha){begin();await gate;}return read(id,offset,length)};
+      const created=[],revoked=[],create=URL.createObjectURL,revoke=URL.revokeObjectURL;URL.createObjectURL=blob=>{const url=create.call(URL,blob);created.push(url);return url};URL.revokeObjectURL=url=>{revoked.push(url);revoke.call(URL,url)};
+      const editor=new window.workbookV3.WorkbookV3Editor(document.getElementById('host'),s,{onError:error=>window.__workbookErrors.push(String(error))});const opening=editor.ready;await started;const switching=editor.surface.setSheet(blank);release();await opening;await switching;await editor.surface.settled();
+      const layer=editor.surface.element.querySelector('[data-workbook-v3-drawings]'),published=layer?.shadowRoot?.querySelectorAll('[data-office-view="workbook-drawing"],img').length??0,active=editor.surface.sheetId;
+      await editor.dispose();await s.dispose();URL.createObjectURL=create;URL.revokeObjectURL=revoke;return{active,blank,published,created,revoked,empty:document.getElementById('host').childElementCount,errors:window.__workbookErrors};
+    })()`);
+    expect(result.active).toBe(result.blank); expect(result.published).toBe(0); expect(result.revoked.sort()).toEqual(result.created.sort()); expect(result.empty).toBe(0); expect(result.errors).toEqual([]); expect(harness.errors).toEqual([]);
+  } finally { await harness.close(); }
+}, 120000);
+
+it("bounds connected object sources and image reads while scrolling hundreds of offscreen drawings", async () => {
+  const harness = await createWorkbookUIBrowser({ rows: 100, columns: 20, formulas: 20, importBytes: new Uint8Array(await readFile(new URL("../../../examples/xlsx/08-images-shapes.xlsx", import.meta.url))) });
+  try {
+    const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{
+      await window.openWorkbook();let e=window.__workbookUIEditor;const s=window.workbookSession,store=window.workbookStore;await e.dispose();
+      const {tokens,themeCss}=await store.readStyles(),shared=tokens.workbook.data,native=shared.nativeMetadata,template=document.createElement('template');template.innerHTML=shared.auxiliaryContent;const content=template.content.querySelector('[data-office-kind="workbook-content"]'),original=native.objects.find(object=>object.kind==='text'),source=[...content.children].find(node=>node.dataset.nodeId===original.nodeId);
+      for(let i=0;i<300;i++){const clone=source.cloneNode(true),map=new Map();for(const node of [clone,...clone.querySelectorAll('[data-node-id]')]){const id=node.dataset.nodeId;map.set(id,id+'-offscreen-'+i);node.dataset.nodeId=map.get(id)}native.objects.push({...original,nodeId:clone.dataset.nodeId,anchor:{kind:'absolute',xPt:60,yPt:2000+i*100,widthPt:300,heightPt:90}});content.append(clone)}
+      shared.auxiliaryContent=template.innerHTML;await store.writeStyles(tokens,themeCss+'[data-office-kind="text"] p,[data-office-kind="text"] span{font-family:"Doffi Missing Preview Face"!important;--office-font-ascii:"Doffi Missing Preview Face";--office-font-eastAsia:"Doffi Missing Preview Face"}');await s.dispose();const v=window.workbookV3,session=v.createWorkbookKernelSession({actorId:'many-drawings',store,clientOptions:{createWorker:()=>new Worker('/worker.js')}});await session.open();
+      let observer;const watched=new Set(),count=root=>{let total=0;for(const element of root.querySelectorAll('*')){total++;if(element.shadowRoot){if(observer&&!watched.has(element.shadowRoot)){watched.add(element.shadowRoot);observer.observe(element.shadowRoot,{childList:true,subtree:true})}total+=count(element.shadowRoot)}}return total},reads=store.readRange.bind(store);let assetReads=0;store.readRange=async(...args)=>{assetReads++;return reads(...args)};
+      let peak=0;observer=new MutationObserver(()=>{peak=Math.max(peak,count(document.getElementById('host')))});observer.observe(document.getElementById('host'),{childList:true,subtree:true});
+      const fontReports=[];e=new v.WorkbookV3Editor(document.getElementById('host'),session,{onError:error=>window.__workbookErrors.push(String(error)),onFontDiagnostics:fonts=>fontReports.push(...fonts)});await e.ready;await e.surface.settled();const initialReads=assetReads,layer=e.surface.element.querySelector('[data-workbook-v3-drawings]'),first=layer.shadowRoot.querySelectorAll('[data-office-view="workbook-drawing"]').length;
+      e.surface.scroller.scrollTo(0,e.surface.scroller.maxTop);await e.surface.settled();const last=[...layer.shadowRoot.querySelectorAll('[data-office-view="workbook-drawing"]')].map(node=>node.dataset.sourceNodeId);e.surface.scroller.scrollTo(0,0);await e.surface.settled();peak=Math.max(peak,count(e.element));const afterReads=assetReads,cells=e.element.querySelectorAll('td,tr').length;observer.disconnect();await e.dispose();await session.dispose();return{first,last,peak,initialReads,afterReads,cells,fontReports,empty:document.getElementById('host').childElementCount,errors:window.__workbookErrors};
+    })()`);
+    expect(result.fontReports).toEqual(expect.arrayContaining([expect.objectContaining({ requestedFamily: "Doffi Missing Preview Face", substituted: true })])); expect(result.first).toBe(3); expect(result.last).toEqual(expect.arrayContaining([expect.stringContaining("-offscreen-299")])); expect(result.last.length).toBeLessThan(12);
+    expect(result.peak).toBeLessThan(1000); expect(result.initialReads).toBe(1); expect(result.afterReads).toBe(1); expect(result.cells).toBe(0); expect(result.empty).toBe(0); expect(result.errors).toEqual([]); expect(harness.errors).toEqual([]);
+  } finally { await harness.close(); }
+}, 120000);
+
+it("clips rotated cropped objects into four frozen panes, shares safe URLs and preserves geometry through native reopen", async () => {
+  const files = new Map(readDocumentZip(new Uint8Array(await readFile(new URL("../../../examples/xlsx/08-images-shapes.xlsx", import.meta.url)))));
+  const sheetPath = "xl/worksheets/sheet1.xml", xml = new TextDecoder().decode(files.get(sheetPath));
+  files.set(sheetPath, new TextEncoder().encode(xml.replace("</sheetData>", '<row r="40"><c r="L40"><v>0</v></c></row></sheetData>')));
+  const harness = await createWorkbookUIBrowser({ rows: 100, columns: 20, formulas: 20, importBytes: writeOpcZip(files) });
+  try {
+    const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{
+      await window.openWorkbook();let e=window.__workbookUIEditor,s=window.workbookSession;const v=window.workbookV3,sheet=e.surface.sheetId;
+      await s.setFreeze(sheet,4,3);await e.surface.settled();
+      const read=()=>{const surface=e.surface,layer=surface.element.querySelector('[data-workbook-v3-drawings]'),root=layer.shadowRoot,origin=layer.getBoundingClientRect(),imageObject=s.getStyles().workbook.nativeMetadata.objects.find(object=>object.kind==='image');return{frozenWidth:surface.axisMetrics.frozenWidth,frozenHeight:surface.axisMetrics.frozenHeight,fragments:[...root.querySelectorAll('[data-office-view="workbook-drawing"]')].map(node=>{const r=node.getBoundingClientRect(),body=node.firstElementChild;return{id:node.dataset.sourceNodeId,pane:node.dataset.pane,x:r.x-origin.x,y:r.y-origin.y,width:r.width,height:r.height,transform:body.style.transform,bodyWidth:body.getBoundingClientRect().width}}),images:[...root.querySelectorAll('img')].map(image=>({src:image.src,left:image.style.left,top:image.style.top,width:image.style.width,height:image.style.height,natural:image.naturalWidth})),imageId:imageObject.nodeId,text:root.textContent}};
+      const before=read();e.setMode('edit');await e.surface.settled();const editing=read();e.surface.scroller.scrollTo(36,20);await e.surface.settled();const scrolled=read();
+      await s.setAxisSize(sheet,'column',1,0);await e.surface.settled();const hidden=read();await s.undo();await e.surface.settled();const restored=read();
+      e.surface.scroller.scrollTo(0,0);await e.surface.settled();await s.flush();const output=await window.workbookOffice.exportChunkedPackageToXlsx(window.workbookStore),digest=await window.workbookDigest(false)+(window.__workbookUIDigestCalls??0);
+      const store=window.createWorkbookMemoryStore();await window.workbookOffice.importXlsxToChunkedPackage(output.bytes,store,{documentId:'drawing-reopen'});await e.dispose();await s.dispose();
+      s=v.createWorkbookKernelSession({actorId:'drawing-reopen',store,clientOptions:{createWorker:()=>new Worker('/worker.js')}});await s.open();e=new v.WorkbookV3Editor(document.getElementById('host'),s,{onError:error=>window.__workbookErrors.push(String(error))});await e.ready;await e.surface.settled();const reopened=read();await e.dispose();await s.dispose();
+      return{before,editing,scrolled,hidden,restored,reopened,digest,errors:window.__workbookErrors};
+    })()`);
+    expect(result.editing).toEqual(result.before);
+    const imageParts = result.before.fragments.filter((fragment: any) => fragment.id === result.before.imageId);
+    expect(new Set(imageParts.map((fragment: any) => fragment.pane))).toEqual(new Set(["corner", "frozenRows", "frozenColumns", "body"]));
+    expect(result.before.images.every((image: any) => image.natural > 0 && image.width === "125%" && image.height === "111.111%" && image.left === "-12.5%")).toBe(true);
+    expect(new Set(result.before.images.map((image: any) => image.src)).size).toBe(1); expect(imageParts.every((fragment: any) => fragment.transform.includes("rotate(15deg)"))).toBe(true);
+    for (const state of [result.before, result.scrolled, result.hidden, result.restored, result.reopened]) for (const fragment of state.fragments) {
+      expect(fragment.x).toBeGreaterThanOrEqual(-.01); expect(fragment.y).toBeGreaterThanOrEqual(-.01);
+      if (fragment.pane === "corner" || fragment.pane === "frozenColumns") expect(fragment.x + fragment.width).toBeLessThanOrEqual(state.frozenWidth + .02);
+      else expect(fragment.x).toBeGreaterThanOrEqual(state.frozenWidth - .02);
+      if (fragment.pane === "corner" || fragment.pane === "frozenRows") expect(fragment.y + fragment.height).toBeLessThanOrEqual(state.frozenHeight + .02);
+      else expect(fragment.y).toBeGreaterThanOrEqual(state.frozenHeight - .02);
+    }
+    expect(result.hidden.frozenWidth).toBeLessThan(result.before.frozenWidth); expect(result.restored.fragments).toEqual(result.scrolled.fragments);
+    expect(result.reopened.fragments).toEqual(result.before.fragments); expect(result.reopened.images.map((image: any) => ({ ...image, src: "" }))).toEqual(result.before.images.map((image: any) => ({ ...image, src: "" })));
+    expect(result.before.text).toContain("绝对位置文本框 ABC 中文😀"); expect(result.digest).toBe(0); expect(result.errors).toEqual([]); expect(harness.errors).toEqual([]);
+  } finally { await harness.close(); }
+}, 120000);
+
+it("plots current formula values, diagnoses unavailable results and refreshes after edit/Undo in the classic Worker", async () => {
+  const harness = await createWorkbookUIBrowser({ rows: 100, columns: 20, formulas: 20, importBytes: new Uint8Array(await readFile(new URL("../../../examples/xlsx/07-three-charts.xlsx", import.meta.url))) });
+  try {
+    const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{
+      await window.openWorkbook();const e=window.__workbookUIEditor,s=window.workbookSession,native=s.getStyles().workbook.nativeMetadata,chartIds=native.charts.map(chart=>chart.chartId),read=()=>s.readChartData({...window.workbookV3.DEFAULT_CHART_READ_LIMITS,documentId:s.getManifest().documentId,revision:s.previewRevision,chartIds});
+      const initial=await read(),reference=initial.charts[0].references.find(entry=>entry.role==='series-values'&&entry.data.kind==='cells'),area=reference.data.areas[0],at={sheetId:area.range.sheetId,row:area.cells[0].row,column:area.cells[0].column},pick=response=>response.charts[0].references.find(entry=>entry.role==='series-values').data.areas[0].cells[0];
+      const original=pick(initial),before=e.surface.element.querySelector('[data-workbook-v3-drawings]').shadowRoot.textContent;
+      await s.setCell(at.sheetId,at.row,at.column,{value:987654,formula:'=SUM(4,6)'});await e.surface.settled();const edited=pick(await read()),changed=e.surface.element.querySelector('[data-workbook-v3-drawings]').shadowRoot.textContent;
+      await s.setCell(at.sheetId,at.row,at.column,{value:987654,formula:'=DOFFI_UNSUPPORTED(1)'});await e.surface.settled();const unavailable=pick(await read()),diagnostics=window.__workbookDiagnostics??[];
+      await s.undo();await e.surface.settled();const undoUnavailable=pick(await read());await s.undo();await e.surface.settled();const undo=pick(await read());
+      let stale=false,budget=false;try{await s.readChartData({...window.workbookV3.DEFAULT_CHART_READ_LIMITS,documentId:s.getManifest().documentId,revision:0,chartIds})}catch{stale=true}try{await s.readChartData({...window.workbookV3.DEFAULT_CHART_READ_LIMITS,maxPoints:1,documentId:s.getManifest().documentId,revision:s.previewRevision,chartIds})}catch{budget=true}
+      const digest=await window.workbookDigest(false)+(window.__workbookUIDigestCalls??0);await e.dispose();await s.dispose();return{original,edited,unavailable,undoUnavailable,undo,before,changed,diagnostics,stale,budget,digest,errors:window.__workbookErrors};
+    })()`);
+    expect(result.edited.value).toEqual({ type: "number", value: 10 }); expect(result.edited.state).toBe("valid");
+    expect(result.unavailable.state).toBe("unavailable"); expect(result.unavailable.value).toEqual({ type: "blank" });
+    expect(result.undoUnavailable.value).toEqual(result.edited.value); expect(result.undo.value).toEqual(result.original.value);
+    expect(result.changed).not.toEqual(result.before); expect(result.changed).not.toContain("987654");
+    expect(result.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ reason: "unavailable-cell" })]));
+    expect(result.stale).toBe(true); expect(result.budget).toBe(true); expect(result.digest).toBe(0); expect(result.errors).toEqual([]); expect(harness.errors).toEqual([]);
+  } finally { await harness.close(); }
+}, 120000);
+
+it("uses current hidden/explicit dimensions for markers beyond stored cells and rejects unauthorized resource paths", async () => {
+  const harness = await createWorkbookUIBrowser({ rows: 100, columns: 20, formulas: 20, importBytes: new Uint8Array(await readFile(new URL("../../../examples/xlsx/08-images-shapes.xlsx", import.meta.url))) });
+  try {
+    const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{
+      await window.openWorkbook();const e=window.__workbookUIEditor,s=window.workbookSession,sheet=e.surface.sheetId,coords=[{row:0,column:0},{row:30,column:10},{row:1048575,column:16383}],before=await s.queryDrawingPositions(sheet,coords),cell=await s.queryAxisPosition(sheet,0,0);
+      await s.setAxisSize(sheet,'row',0,cell.height+24);await e.surface.settled();const changed=await s.queryDrawingPositions(sheet,coords);await s.undo();await e.surface.settled();const undo=await s.queryDrawingPositions(sheet,coords);
+      const reads=window.__workbookReads;let unauthorized=false,oversized=false;try{await s.readPreviewAsset('xl/workbook.xml',1024)}catch{unauthorized=true}const asset=Object.entries(s.getStyles().workbook.assets)[0];try{await s.readPreviewAsset(asset[0],1)}catch{oversized=true}const afterReads=window.__workbookReads;
+      const digest=await window.workbookDigest(false)+(window.__workbookUIDigestCalls??0);await e.dispose();await s.dispose();return{before,cell,changed,undo,reads,afterReads,unauthorized,oversized,digest,errors:window.__workbookErrors};
+    })()`);
+    expect(result.before[0]).toEqual(result.cell); expect(result.changed[1].top - result.before[1].top).toBeCloseTo(24, 8); expect(result.changed[2].top - result.before[2].top).toBeCloseTo(24, 8);
+    expect(result.undo).toEqual(result.before); expect(result.unauthorized).toBe(true); expect(result.oversized).toBe(true); expect(result.afterReads).toBe(result.reads);
+    expect(result.digest).toBe(0); expect(result.errors).toEqual([]); expect(harness.errors).toEqual([]);
+  } finally { await harness.close(); }
+}, 120000);

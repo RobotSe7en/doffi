@@ -13,12 +13,12 @@ import type { WorkbookChartBinding, WorkbookChartDataDiagnostic } from "./chart-
 import { layoutWorkbookChart } from "./chart-layout.js";
 import type { WorkbookChartViewDiagnostic } from "./chart-view.js";
 import type { WorkbookContentSources } from "./content-source.js";
-import type { AxisDimensions } from "./dimensions.js";
+import type { WorkbookDrawingDimensions } from "./drawing.js";
 import { projectWorkbookDrawing, workbookDrawingRect } from "./drawing.js";
 import type { WorkbookDrawingProjection } from "./drawing.js";
 import { workbookDrawingShadow } from "./drawing-shadow.js";
 import type { WorkbookDrawingShadow } from "./drawing-shadow.js";
-import { createWorkbookDrawingFragment, workbookDrawingOrientation } from "./drawing-view.js";
+import { createWorkbookDrawingFragment } from "./drawing-view.js";
 import type { WorkbookDrawingOrientation } from "./drawing-view.js";
 import { createWorkbookDrawingText } from "./drawing-text.js";
 import { layoutWorkbookDrawingTexts } from "./drawing-text-layout.js";
@@ -41,6 +41,7 @@ export type WorkbookDrawingDiagnostic = WorkbookChartDataDiagnostic | WorkbookCh
   | { readonly code: "drawing-text-overflow" | "approximate-shadow" | "chart-title-overflow"; readonly nodeId: string };
 export interface WorkbookDrawingLayout {
   readonly element: HTMLElement; readonly nodes: number; readonly shadowPixels: number;
+  readonly extent: { readonly widthPt: number; readonly heightPt: number };
   readonly fonts: readonly FontResolution[]; readonly usedFallbackLineMetrics: boolean;
   readonly diagnostics: readonly WorkbookDrawingDiagnostic[];
   readonly objects: readonly { readonly nodeId: string; readonly projection: WorkbookDrawingProjection; readonly text?: WorkbookDrawingTextLayout }[];
@@ -59,9 +60,10 @@ interface PreparedDrawing {
  * as the cells. Source order controls stacking. All panes share one candidate
  * resource lease, while each owns fresh view nodes, projections and SVG IDs. */
 export async function layoutWorkbookDrawings(surface: Pick<WorkbookSurface, "source" | "view" | "fontProbes">, snapshot: WorkbookSnapshot,
-  frame: WorkbookWindowFrame, dimensions: { readonly rows: AxisDimensions; readonly columns: AxisDimensions },
+  frame: WorkbookWindowFrame, dimensions: WorkbookDrawingDimensions,
   sources: WorkbookContentSources, assetSource: WorkbookAssetSource, chartSource: WorkbookChartSource,
-  formatter: WorkbookNumberFormatter, signal: AbortSignal, input: WorkbookDrawingLayoutLimits = {}, forPrint = false): Promise<WorkbookDrawingLayout> {
+  formatter: WorkbookNumberFormatter, signal: AbortSignal, input: WorkbookDrawingLayoutLimits = {}, forPrint = false,
+  prepareAssets: (paths: readonly string[]) => Promise<WorkbookPreparedAssets> = paths => prepareWorkbookAssets(assetSource, paths, signal, input.assets)): Promise<WorkbookDrawingLayout> {
   const document = surface.source.ownerDocument, view = document.defaultView;
   const limits = { maxObjects: 128, maxNodes: 50_000, maxSourceNodes: 50_000, maxCodeUnits: 8 * 1024 * 1024,
     maxExtentPt: 1_000_000, maxShadowPixels: 64 * 1024 * 1024, maxObjectShadowPixels: 16 * 1024 * 1024, ...input };
@@ -76,10 +78,11 @@ export async function layoutWorkbookDrawings(surface: Pick<WorkbookSurface, "sou
   const sheet = snapshot.metadata.workbook.sheets.find(sheet => sheet.sheetId === frame.sheetId);
   if (!sheet) throw new DocumentError("InvalidOperation", "Drawing composition requires its owning worksheet.");
   const objects = (snapshot.metadata.workbook.objects ?? []).filter(object => object.sheetId === frame.sheetId && (!forPrint || object.printable !== false));
-  const projection = sources.project(surface.source, objects.map(object => object.nodeId), limits.maxSourceNodes);
+  const projection = sources.project(surface.source, objects.map(object => object.nodeId), limits.maxSourceNodes, true);
   const element = markViewNode(document.createElement("div")), images: HTMLImageElement[] = [], prepared: PreparedDrawing[] = [];
   element.dataset.officeView = "workbook-drawings"; element.style.cssText = `position:absolute;left:0;top:0;width:${frame.layout.widthPt}pt;height:${frame.layout.heightPt}pt;pointer-events:none`;
   let nodes = 1, retained = 0, units = 0, shadowPixels = 0, lease: WorkbookPreparedAssets | undefined, usedFallbackLineMetrics = false, disposed = false;
+  let extentWidth = 0, extentHeight = 0;
   const fonts: FontResolution[] = [], diagnostics: WorkbookDrawingDiagnostic[] = [], displayed: { nodeId: string; projection: WorkbookDrawingProjection; text?: WorkbookDrawingTextLayout }[] = [];
   const remaining = (): number => { if (nodes + retained >= limits.maxNodes) throw new DocumentError("ResourceLimitExceeded", "Drawing composition exceeds its cumulative display-node budget."); return limits.maxNodes - nodes - retained; };
   const account = (count: number): void => { nodes += count; if (nodes + retained > limits.maxNodes) throw new DocumentError("ResourceLimitExceeded", "Drawing composition exceeds its cumulative display-node budget."); };
@@ -94,19 +97,17 @@ export async function layoutWorkbookDrawings(surface: Pick<WorkbookSurface, "sou
   signal.addEventListener("abort", abort, { once: true });
   const checkpoint = async (index: number): Promise<void> => { if (index % 16 === 0) await new Promise<void>(resolve => setTimeout(resolve, 0)); checkWindowCancellation(signal); };
   try {
-    const ordered = objects.map(object => ({ object, source: projection.get(object.nodeId)! }))
-      .sort((a, b) => a.source === b.source ? 0 : a.source.compareDocumentPosition(b.source) & view.Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
+    const ordered = [...objects].sort((a, b) => projection.order(a.nodeId) - projection.order(b.nodeId));
     const imagePaths = new Map(projection.assets.map(asset => [asset.nodeId, asset.path]));
     // Batch shape/text-box text layouts into bounded chunks, projecting each chunk
     // immediately so off-screen objects never consume retained node budgets.
-    const visibleCandidates: { readonly index: number; readonly object: DeepReadonly<WorkbookObject>; readonly source: HTMLElement; readonly orientation: WorkbookDrawingOrientation; readonly rect: WorkbookRect }[] = [];
-    for (const [index, { object, source }] of ordered.entries()) {
+    const visibleCandidates: { readonly index: number; readonly object: DeepReadonly<WorkbookObject>; readonly orientation: WorkbookDrawingOrientation; readonly rect: WorkbookRect }[] = [];
+    for (const [index, object] of ordered.entries()) {
       await checkpoint(index);
-      const orientation = workbookDrawingOrientation(source); if (orientation.hidden) continue;
+      const orientation = sources.orientation(object.nodeId); if (orientation.hidden) continue;
       const rect = workbookDrawingRect(object.anchor, dimensions);
       if (Math.max(rect.width, rect.height) > limits.maxExtentPt) throw new DocumentError("ResourceLimitExceeded", "A worksheet object exceeds its measurable extent budget.");
-      textUnits(source.textContent ?? "");
-      visibleCandidates.push({ index, object, source, orientation, rect });
+      visibleCandidates.push({ index, object, orientation, rect });
     }
     type Candidate = (typeof visibleCandidates)[number];
     type TextInput = { readonly source: HTMLElement; readonly object: DeepReadonly<WorkbookObject>; readonly text: ReturnType<typeof createWorkbookDrawingText>; readonly widthPt: number; readonly heightPt: number };
@@ -124,7 +125,7 @@ export async function layoutWorkbookDrawings(surface: Pick<WorkbookSurface, "sou
       }
       for (const { candidate } of chunk) {
         await checkpoint(candidate.index);
-        const { object, source, orientation } = candidate;
+        const { object, orientation } = candidate, source = projection.get(object.nodeId)!;
         let rect = candidate.rect;
         const text = textLayouts.get(candidate.index);
         if (text) rect = { ...rect, width: text.widthPt, height: text.heightPt };
@@ -138,9 +139,12 @@ export async function layoutWorkbookDrawings(surface: Pick<WorkbookSurface, "sou
         const paintWidth = Math.max(rect.width + outline, painted.x + painted.width) - Math.min(-outline, painted.x);
         const paintHeight = Math.max(rect.height + outline, painted.y + painted.height) - Math.min(-outline, painted.y);
         const shadow = workbookDrawingShadow(source, orientation, paintWidth, paintHeight, { maxRasterPixels: Number.MAX_SAFE_INTEGER });
+        const angle = orientation.rotationDegrees * Math.PI / 180, cosine = Math.abs(Math.cos(angle)), sine = Math.abs(Math.sin(angle)), expansion = outset + shadow.outsetPt;
+        const paintedWidth = (rect.width + expansion * 2) * cosine + (rect.height + expansion * 2) * sine, paintedHeight = (rect.width + expansion * 2) * sine + (rect.height + expansion * 2) * cosine;
+        extentWidth = Math.max(extentWidth, rect.x + (rect.width + paintedWidth) / 2); extentHeight = Math.max(extentHeight, rect.y + (rect.height + paintedHeight) / 2);
         const parts = Object.freeze(projectWorkbookDrawing(rect, orientation.rotationDegrees, frame.layout, outset + shadow.outsetPt)
           .map(part => Object.freeze({ ...part, rect: Object.freeze(part.rect), clip: Object.freeze(part.clip) })));
-        if (!parts.length) continue;
+        if (!parts.length) { projection.release(object.nodeId); continue; }
         if (prepared.length >= limits.maxObjects) throw new DocumentError("ResourceLimitExceeded", "The worksheet window exceeds its visible-object budget.");
         shadowPixels += shadow.rasterPixels * parts.length;
         if (shadow.rasterPixels > limits.maxObjectShadowPixels || !Number.isSafeInteger(shadowPixels) || shadowPixels > limits.maxShadowPixels) throw new DocumentError("ResourceLimitExceeded", "Worksheet object shadows exceed the window raster budget.");
@@ -154,12 +158,14 @@ export async function layoutWorkbookDrawings(surface: Pick<WorkbookSurface, "sou
     };
     for (const candidate of visibleCandidates) {
       await checkpoint(candidate.index);
+      if (chunk.length >= 16) await flushChunk();
+      const source = projection.get(candidate.object.nodeId)!; textUnits(source.textContent ?? "");
       if (candidate.object.kind === "geometry" || candidate.object.kind === "text") {
         const available = remaining();
-        const text = createWorkbookDrawingText(candidate.source, candidate.object, available);
+        const text = createWorkbookDrawingText(source, candidate.object, available);
         if ((textCount > 0 && batchNodes + text.nodes + 1 > available) || chunk.length >= 16) await flushChunk();
         batchNodes += text.nodes + 1; textCount++;
-        chunk.push({ candidate, input: { source: candidate.source, object: candidate.object, text, widthPt: candidate.rect.width, heightPt: candidate.rect.height } });
+        chunk.push({ candidate, input: { source, object: candidate.object, text, widthPt: candidate.rect.width, heightPt: candidate.rect.height } });
       } else {
         if (chunk.length >= 16) await flushChunk();
         chunk.push({ candidate });
@@ -175,7 +181,7 @@ export async function layoutWorkbookDrawings(surface: Pick<WorkbookSurface, "sou
         throw new DocumentError("InvalidDocument", "The visible chart response differs from its requested objects.");
       bindings = bindWorkbookChartData(snapshot, response, formatter, { maxCharts: limits.maxObjects, maxCodeUnits: request.maxCodeUnits });
     }
-    lease = await prepareWorkbookAssets(assetSource, prepared.flatMap(item => item.imagePath ? [item.imagePath] : []), signal, limits.assets);
+    lease = await prepareAssets(prepared.flatMap(item => item.imagePath ? [item.imagePath] : []));
     const charts = new Map((snapshot.metadata.workbook.charts ?? []).map(chart => [chart.chartId, chart])), bound = new Map(bindings.map(binding => [binding.chartId, binding]));
     for (const [index, item] of prepared.entries()) {
       await checkpoint(index);
@@ -230,9 +236,9 @@ export async function layoutWorkbookDrawings(surface: Pick<WorkbookSurface, "sou
     const nativeNotes = !forPrint && snapshot.metadata.workbook.comments?.some(comment => comment.format === "classic" && comment.box?.visible) ? await layoutWorkbookNoteBoxes(surface, snapshot, frame, dimensions, sources, signal, {
       maxNodes: remaining(), maxSourceNodes: limits.maxSourceNodes, maxCodeUnits: Math.max(1, limits.maxCodeUnits - units), maxExtentPt: limits.maxExtentPt, maxObjects: Math.max(0, limits.maxObjects - prepared.length),
     }) : undefined;
-    if (nativeNotes) { account(nativeNotes.nodes); units += nativeNotes.codeUnits; fonts.push(...nativeNotes.fonts); element.append(nativeNotes.element); }
+    if (nativeNotes) { account(nativeNotes.nodes); units += nativeNotes.codeUnits; fonts.push(...nativeNotes.fonts); element.append(nativeNotes.element); extentWidth = Math.max(extentWidth, nativeNotes.extent.widthPt); extentHeight = Math.max(extentHeight, nativeNotes.extent.heightPt); }
     await decodeWorkbookImages(images, signal); checkWindowCancellation(signal);
-    return Object.freeze({ element, nodes, shadowPixels, fonts: Object.freeze(fonts), usedFallbackLineMetrics,
+    return Object.freeze({ element, nodes, shadowPixels, extent: Object.freeze({ widthPt: extentWidth, heightPt: extentHeight }), fonts: Object.freeze(fonts), usedFallbackLineMetrics,
       diagnostics: Object.freeze(diagnostics.map(diagnostic => Object.freeze(diagnostic))), objects: Object.freeze(displayed), notes: nativeNotes ? nativeNotes.notes : Object.freeze([]),
       assets: Object.freeze({ count: lease.count, byteLength: lease.byteLength, pixels: lease.pixels }), dispose });
   } catch (error) { dispose(); throw error; }

@@ -35,7 +35,7 @@ export function chartFontDecoration(style: CSSStyleDeclaration, foreground: stri
 /** Materialize Office font defaults across metadata roles. This is distinct
  * from real HTML ancestor paint: explicit none on a point clears its default. */
 export function createChartStyleProbe(scope: HTMLElement, source: HTMLElement, account: (amount: number) => void, probes: HTMLElement[]): (classes?: Classes) => CSSStyleDeclaration {
-  const document = scope.ownerDocument, view = document.defaultView!, resolver = createSourceStyleResolver(document), project = createDomStyleProjector(false), decorations = new WeakMap<HTMLElement, Decoration>(), paintKeys = new WeakMap<HTMLElement, ReadonlySet<string>>();
+  const document = scope.ownerDocument, view = document.defaultView!, resolver = createSourceStyleResolver(document, new Set(), source.getRootNode() as Document | ShadowRoot), project = createDomStyleProjector(false), decorations = new WeakMap<HTMLElement, Decoration>(), paintKeys = new WeakMap<HTMLElement, ReadonlySet<string>>();
   account(1); const parser = markViewNode(document.createElement("span")); probes.push(parser);
   const own = (node: HTMLElement) => resolver.specified(project(node));
   const color = (raw: string | undefined, computed: CSSStyleDeclaration, inherited: string): string => {

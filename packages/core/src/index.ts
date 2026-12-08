@@ -295,3 +295,6 @@ export * from "./workbook-v3/index.js";
 export * from "./presentation-v3/index.js";
 
 export { wordImageSize as readChunkImageDimensions } from "./word-v3/image-size.js";
+
+export { createWorkbookChartSource, DEFAULT_CHART_READ_LIMITS } from "./workbook/chart-source.js";
+export type { WorkbookChartReadLimits, WorkbookChartReadRequest, WorkbookChartCell, WorkbookChartReferenceData, WorkbookChartReferenceSlot, WorkbookChartData, WorkbookChartReadResponse, WorkbookChartSource } from "./workbook/chart-source.js";

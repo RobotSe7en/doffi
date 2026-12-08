@@ -5,9 +5,11 @@ import { intersectRect, paneRect } from "./projection.js";
 import type { WorkbookRect } from "./projection.js";
 import type { WorkbookPane, WorkbookViewportLayout } from "./viewport.js";
 
+export interface WorkbookDrawingDimensions { readonly rows: Pick<AxisDimensions, "position">; readonly columns: Pick<AxisDimensions, "position"> }
+
 /** Resolve native cell anchors against the same measured dimensions as the
  * grid. Move/size response flags govern later structural edits, not this read. */
-export function workbookDrawingRect(anchor: DeepReadonly<WorkbookDrawingAnchor>, dimensions: { readonly rows: AxisDimensions; readonly columns: AxisDimensions }): WorkbookRect {
+export function workbookDrawingRect(anchor: DeepReadonly<WorkbookDrawingAnchor>, dimensions: WorkbookDrawingDimensions): WorkbookRect {
   const marker = (value: DeepReadonly<WorkbookDrawingMarker>) => ({ x: dimensions.columns.position(value.column) + value.offsetXPt, y: dimensions.rows.position(value.row) + value.offsetYPt });
   if (anchor.kind === "absolute") return { x: anchor.xPt, y: anchor.yPt, width: anchor.widthPt, height: anchor.heightPt };
   const from = marker(anchor.from);

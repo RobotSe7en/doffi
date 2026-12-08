@@ -30,6 +30,9 @@
 .workbook-wb-progress { flex:0 0 2px; height:2px; overflow:hidden; color:transparent; font-size:0; background:linear-gradient(90deg,#b0d9be,var(--workbook-wb-accent),#d5e9dc); }
 .workbook-wb-error { display:flex; align-items:center; gap:8px; padding:6px 14px; border-bottom:1px solid #f2d7d0; background:#fff0ec; color:#a13925; font-size:12px; }
 .workbook-wb-error button { margin-left:auto; }
+.workbook-wb-font-notes { flex:none; max-height:120px; overflow:auto; padding:5px 14px; border-top:1px solid var(--workbook-wb-line); background:#fff8e7; color:#75521f; font-size:12px; }
+.workbook-wb-font-notes summary { cursor:pointer; }
+.workbook-wb-font-notes p { margin:5px 0; }
 .workbook-wb-sheets { display:flex; align-items:center; gap:3px; min-height:37px; padding:4px 10px; border-top:1px solid var(--workbook-wb-line); background:#f9fbf9; overflow-x:auto; }
 .workbook-wb-tabs { display:flex; align-self:stretch; flex:1; min-width:110px; overflow-x:auto; gap:2px; }
 .workbook-wb-tabs button { border-radius:3px 3px 0 0; border-bottom:2px solid transparent; }
