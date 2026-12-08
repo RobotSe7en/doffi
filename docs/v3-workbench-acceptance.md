@@ -2,7 +2,7 @@
 
 本轮基于 `origin/main@12dc35fb67fbc71ba1b39e816b8f816ca7e8f7cf`，集成分支为 `feat/v3-workbench`。按 Wave 0 → Wave 1 三轨 → Wave 2 三轨 → Wave 3 顺序实施；并行轨各用独立 worktree，合回后清理。未推送、未合并 main、未发布包。
 
-按时间保留前一轮 Wave 0～3 与 Ubuntu 验收记录；最新审查收口复验见文末，最终实现源码为 `ceafd344`。
+按时间保留前一轮 Wave 0～3、Ubuntu 审查收口与 Apple M5 独立复测记录；最新实现源码为 `69a248c1`。
 
 ## 环境与结果口径
 
@@ -236,4 +236,55 @@ Node CWD 独立测试显式采用根套件相同的 120s 功能超时：从包�
 
 ### 性能结论与 M5 复测
 
-用户于本轮复验后要求按 i3 环境如实记录。i3 的 CPU 性能很可能对上述时延有明显影响，但尚无相同负载、字体和浏览器条件下的 M5 对照，不能据本轮将所有超限都归因于硬件。保留原始失败值、退出码、负载与阈值；当前功能与静态验收通过，性能验收仍未全部通过。MacBook M5 尚未执行复测；后续仍需核验 600p TOC `<1000ms` 及其余时延门槛，不提前宣称达标。
+用户于本轮复验后要求按 i3 环境如实记录。i3 的 CPU 性能很可能对上述时延有明显影响，但尚无相同负载、字体和浏览器条件下的 M5 对照，不能据本轮将所有超限都归因于硬件。保留原始失败值、退出码、负载与阈值；当前 Ubuntu i3 功能与静态验收通过，性能验收仍未全部通过；Apple M5 同源复测及竞态修复复验见下一节。
+
+## Apple M5 独立复测与竞态修复（2026-12-08）
+
+环境：Apple M5（macOS arm64）、Node.js `v24.16.0`、pnpm `10.28.2`、Chromium `158.0.8127.108`、本地已有 `fonts/local/`（不入库）。外部真实压力文件仅经仓库外 `DOFFI_STRESS_DOCX` 读取、不入库；未放宽任何性能门槛、测试负载或断言容差；当前 Chromium 与 ES2019 静态门禁仍不替代精确 Chrome 109 / Firefox 115 ESR、原生 Office 或系统中文 OS IME 实机验证。所有脚本均顺序独占执行，无并行测试负载。
+
+### 一、审查收口源码 `5ec692af`（源码等同 `ceafd344`）M5 全量实测
+
+| 命令 | M5 结果 | 耗时 / 关键实测 |
+| --- | --- | --- |
+| `pnpm run build` + `check:boundaries` + `check:compat` + `typecheck:built` | **通过** | 23s，`scripts/` = **16** |
+| `pnpm exec vitest run --maxWorkers=1` | **130 文件 / 1388 项全通过** | 168.83s |
+| 连续 3 次 `tests/playground-v3-workbench.test.ts` | 第 1 次 3/3 通过；**第 2 次 2/3 失败** | 暴露 Workbook 双队列粘贴竞态（`tests/playground-v3-workbench.test.ts:145`，`expected '' to be '=SUM(B1:B2)'`） |
+| `(cd packages/node && npx vitest run tests/render-service.test.ts)` | **1/1 通过** | 3.03s |
+| `node scripts/v3-wave-b-smoke.mjs` | **passed: true** | LAN HTTP (`secureContext: false`)、`defaultV3: true`、2 个 classic Worker、三格式 `sameCanvas: true`、`wordPrintPages: 1`、`errors: []` |
+| `node scripts/phase5-1-node-benchmark.mjs` | **passed: true** | Word 100 chunks `1.80ms` / Presentation 200 slides `2.03ms` / **Workbook 500,000×20（10,000,000 单元格、1,954 tiles）4.10ms**（均 `<10ms`，`readChunk: 0`、`assetDigest: 0`）；三格式完整闭环 DOCX `783.2ms` / XLSX `753.0ms` / PPTX `933.0ms`，均 1 页 PDF 且 browser/context 生命周期完整 |
+
+#### Word 600p 压力验收（`phase2-4-word-acceptance.mjs`，M5 顺序独占实跑两次）
+
+单位 ms；星号表示未达到原 `<1000ms` 硬门槛。
+
+| 指标 / 原阈值 | 1760 页合成源（第1次 / 第2次） | 600p 原文件（第1次 / 第2次） | 原文件 661 项 TOC 内存变体（第1次 / 第2次） |
+| --- | ---: | ---: | ---: |
+| 冷首屏 `<1500` | 159.2 / 172.3 | 130.4 / 126.9 | 117.5 / 114.1 |
+| TOC `<1000` | **448.4 / 455.2** | 不适用（无原生 TOC） | **1082.5\* / 1040.3\*** |
+| 样式 `<50` | 14.6 / 14.5 | 16.0 / 15.2 | 28.1 / 29.8 |
+| 段落合并 `<50` | 13.0 / 12.9 | 23.3 / 20.7 | 22.1 / 25.6 |
+| 修订批处理 `<300` | 14.3 / 15.5 | 124.7 / 125.6 | 134.7 / 129.7 |
+| 模式切换 max `<50` | 0.8 / 0.8 | 1.2 / 1.2 | 1.1 / 1.0 |
+| 输入 max `<50` | 8.3 / 7.4 | 13.3 / 13.8 | 9.6 / 8.4 |
+| 建议审阅 max `<30` | 9.2 / 8.9 | 14.0 / 14.4 | 13.3 / 13.3 |
+| complete / editor 峰值 DOM `<8000` | 6397 / 2139 | 3752 / 5147 | 7329 / 5255 |
+| complete 物理页 / editor 页数 | 1804 / 1804 | 598 / 598 | 617 / 633 |
+| 热路径 `digestCalls` / `errors` | 0 / `[]` | 0 / `[]` | 0 / `[]` |
+| 单样本状态 | **passed: true** | **passed: true** | `editor.passed: true`，仅 `tocMs` 超限，保留 `passed: false` |
+
+说明：`stress-600p.docx:in-memory-native-TOC-variant` 的 `1082.5ms / 1040.3ms`（保留原始 `passed: false` 与脚本退出码 1）与 Wave B 基线 `2d3b640b` 的 `1033.7ms`（[v3-phase2-4-acceptance.md](v3-phase2-4-acceptance.md)）及 Wave C.5 `ff66f606` 的 `1075.6ms`（[v3-wave-c-acceptance.md](v3-wave-c-acceptance.md)）持平，属既有非阻断偏差，并非本分支退化。
+
+### 二、竞态最小修复 `69a248c1` 后 M5 复测
+
+提交 `69a248c1` 仅改动 `apps/playground/src/WorkbookV3Playground.tsx`（画布 `onPasteCapture` 将在途宿主命令期间的原生粘贴串行排入宿主 `queue.current`）与 `tests/playground-v3-workbench.test.ts`（`workbookAddress` / `workbookFormula` 等待焦点回落与操作完成），未改动 Core / Office / Render / Node。
+
+| 命令 | M5 结果 | 耗时 / 关键实测 |
+| --- | --- | --- |
+| `pnpm --filter @doffi/playground build && pnpm run check:boundaries && pnpm run check:compat && pnpm run typecheck:built` | **全部通过** | Vite 构建 `400ms`，边界、ES2019 兼容与类型检查均通过 |
+| `tests/playground-v3-workbench.test.ts`（连续 5 次，`--maxWorkers=1`） | **5/5 全通过（每次 3/3）** | `8.04s / 7.40s / 7.49s / 7.57s / 7.59s` |
+| `node scripts/phase3-2-workbook-ui-benchmark.mjs` | **passed: true** | 500,000×20（10,000,000 单元格）：`coldMs 110.9`、`editMs 3.3`、`modeMs 0.4`、`frameP95 16.7`、`dropped 0`、`peakDom 15`、`digest 0` |
+| `node scripts/phase4-2-presentation-ui-benchmark.mjs` | **passed: true** | 200 页：`coldOpenMs 85.5`、`coldSlide150Ms 3.2`、`modeSwitchMs 0.9`、`frameP95Ms 16.8`、`droppedFrames 0`、`hotAssetDigestCalls 0` |
+
+### M5 结论
+
+Ubuntu i3 上超限的 **Node 5.1 千万格大纲（`10.49ms` → `4.10ms`）**、**1760 页合成 TOC（`1454.3ms` → `448.4–455.2ms`）** 及 **样式 / 合并 / 修订 / 输入 / 审阅时延** 在 Apple M5 上均全部达标；除既有 600p 内存 TOC 变体（`1040.3ms`）保持非阻断原样记录外，全部功能、端到端与性能基准闭环均已通过。
