@@ -1,0 +1,18 @@
+import { readFile } from "node:fs/promises";
+import { expect, it } from "vitest";
+import { InMemoryWorkbookChunkStore, createWorkbookKernelSession } from "@doffi/core";
+import { readDocumentZip, writeDocumentZip, writeDocumentZipAsync } from "../src/document-zip.js";
+import { importXlsxToChunkedPackage } from "../src/xlsx-v3/codec.js";
+
+it("writes explicitly requested native OPC containers through the public bounded writer", async () => {
+  const original = new Uint8Array(await readFile(new URL("../../../examples/xlsx/02-styles-dates.xlsx", import.meta.url))), parts = readDocumentZip(original);
+  expect(() => writeDocumentZip(parts)).toThrow();
+  for (const bytes of [writeDocumentZip(parts, { container: "opc" }), await writeDocumentZipAsync(parts, { container: "opc" })]) {
+    const store = new InMemoryWorkbookChunkStore(); await importXlsxToChunkedPackage(bytes, store, { documentId: "workbook-v3" });
+    const session = createWorkbookKernelSession({ store, actorId: "zip-reopen", clientOptions: { inlineFallback: true } }); await session.open();
+    expect(session.getStyles().workbook.styles.length).toBeGreaterThan(1); expect(session.getStyles().workbook.sheets.length).toBeGreaterThan(0); await session.dispose();
+  }
+  expect(() => writeDocumentZip(parts, { container: "opc", maxZipBytes: 16 })).toThrow();
+  expect(() => writeDocumentZip(new Map([["../unsafe.xml", new Uint8Array()]]), { container: "opc" })).toThrow();
+  expect(() => writeDocumentZip(parts, { container: "unknown" as never })).toThrow();
+});
