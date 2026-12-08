@@ -20,6 +20,7 @@ export interface WordV3SelectionFormat {
 export interface WordV3OutlineItem { readonly chunkId: string; readonly nodeId: string; readonly level: number; readonly title: string; readonly loaded: boolean }
 export interface WordV3NumberingOption { readonly numberingId: string; readonly kind: "bullet" | "decimal" | "other"; readonly levels: number; readonly builtin: boolean }
 export interface WordV3EditorState {
+  readonly zoom: number;
   readonly mode: WordV3EditorMode; readonly canUndo: boolean; readonly canRedo: boolean;
   readonly selection: WordV3SelectionFormat | null; readonly inTable: WordV3TableCellContext | null;
   readonly availableNumbering: readonly WordV3NumberingOption[];
@@ -138,6 +139,6 @@ export class WordV3StateReader {
       for (const kind of ["bullet", "decimal"] as const) if (!this.numbering.some(value => value.numberingId === "doffi-" + kind)) this.numbering = [...this.numbering, { numberingId: "doffi-" + kind, kind, levels: 9, builtin: true }];
     }
     const logicalHeight = canvas.layout.totalHeightPx(), physicalHeight = Number.parseFloat(canvas.stage.style.height) || logicalHeight, scrollY = canvas.element.scrollTop * (logicalHeight > physicalHeight ? logicalHeight / physicalHeight : 1);
-    return { mode, canUndo: session.canUndo, canRedo: session.canRedo, selection: wordV3SelectionFormat(session, range, this.resolver), inTable: wordV3TableContext(session, range?.focus), availableNumbering: this.numbering, pageIndex: canvas.layout.pageAtScrollY(scrollY), pageCount: canvas.layout.pageCount(), outline: this.outline, counts: this.counts };
+    return { zoom: canvas.zoom ?? 1, mode, canUndo: session.canUndo, canRedo: session.canRedo, selection: wordV3SelectionFormat(session, range, this.resolver), inTable: wordV3TableContext(session, range?.focus), availableNumbering: this.numbering, pageIndex: canvas.layout.pageAtScrollY(scrollY), pageCount: canvas.layout.pageCount(), outline: this.outline, counts: this.counts };
   }
 }

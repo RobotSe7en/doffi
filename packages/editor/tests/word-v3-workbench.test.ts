@@ -125,7 +125,7 @@ it("publishes cold-safe state, performs atomic replaceAll and preserves LAN nati
       const off = !editor.getState().selection.bold;
       await editor.commands.toggleMark("strike"); await editor.commands.toggleMark("underline"); await editor.commands.setHighlightColor("#ffff00"); await editor.idle();
       const readPaint = (): { strike: boolean; underline: boolean; highlight: boolean } => { const span = [...stage.querySelectorAll<HTMLElement>("[data-word-source-node]")].find(node => node.textContent?.includes("alpha"))!; const style = getComputedStyle(span); return { strike: style.textDecorationLine.includes("line-through"), underline: style.textDecorationLine.includes("underline"), highlight: style.backgroundColor === "rgb(255, 255, 0)" }; };
-      const editingPaint = readPaint(); editor.setMode("readonly"); await editor.idle(); const readonlyPaint = readPaint(); editor.setMode("edit");
+      const editingPaint = readPaint(); const page = stage.querySelector<HTMLElement>(".word-v3-page")!, pageWidth = page.getBoundingClientRect().width; await editor.setZoom(1.5); const zoomRatio = page.getBoundingClientRect().width / pageWidth, samePage = stage.querySelector(".word-v3-page") === page, zoomState = editor.getState().zoom; editor.setMode("readonly"); await editor.idle(); const readonlyPaint = readPaint(); editor.setMode("edit"); await editor.setZoom(1);
       await editor.commands.undo(); await editor.commands.undo(); await editor.commands.undo(); await editor.idle();
       const replaced = await editor.replaceAll("alpha", "beta"), after = (await session.readParagraph("p0")).text; await editor.commands.undo(); const undone = (await session.readParagraph("p0")).text;
       editor.selection.set({ chunkId: "s0.c0", nodeId: "p0", offset: 0 }); stage.focus(); editor.input.restore();
@@ -134,9 +134,9 @@ it("publishes cold-safe state, performs atomic replaceAll and preserves LAN nati
       const pasted = (await session.readParagraph("p0")).text;
       for (const key of ["f", "h", "k"]) stage.dispatchEvent(new KeyboardEvent("keydown", { key, ctrlKey: true, bubbles: true, cancelable: true }));
       const state = editor.getState(); unsubscribe(); const before = snapshots.length; await editor.refresh(); const unsubscribed = before === snapshots.length;
-      await editor.dispose(); await session.dispose(); return { editingPaint, readonlyPaint, authored, off, preventedBold: bold.defaultPrevented, nativePlainGesture: !plain.defaultPrevented, replaced, after, undone, pasted, requests, canUndo: state.canUndo, pageCount: state.pageCount, snapshots: before, unsubscribed, errors };
+      await editor.dispose(); await session.dispose(); return { zoomRatio, samePage, zoomState, editingPaint, readonlyPaint, authored, off, preventedBold: bold.defaultPrevented, nativePlainGesture: !plain.defaultPrevented, replaced, after, undone, pasted, requests, canUndo: state.canUndo, pageCount: state.pageCount, snapshots: before, unsubscribed, errors };
     }, await wordStoreData(store));
-    expect(result).toMatchObject({ editingPaint: { strike: true, underline: true, highlight: true }, readonlyPaint: { strike: true, underline: true, highlight: true }, authored: true, off: true, preventedBold: true, nativePlainGesture: true, replaced: 2, after: "beta beta😀", undone: "alpha alpha😀", pasted: "plainalpha alpha😀", requests: ["find", "replace", "link"], canUndo: true, unsubscribed: true, errors: [] });
+    expect(result).toMatchObject({ zoomRatio: 1.5, samePage: true, zoomState: 1.5, editingPaint: { strike: true, underline: true, highlight: true }, readonlyPaint: { strike: true, underline: true, highlight: true }, authored: true, off: true, preventedBold: true, nativePlainGesture: true, replaced: 2, after: "beta beta😀", undone: "alpha alpha😀", pasted: "plainalpha alpha😀", requests: ["find", "replace", "link"], canUndo: true, unsubscribed: true, errors: [] });
     expect(result.pageCount).toBeGreaterThan(0); expect(result.snapshots).toBeGreaterThan(1);
   } finally { await harness.close(); }
 }, 120000);
