@@ -46,8 +46,17 @@ async function wordCaret(page: Page, text = "", end = true, cell = false, all = 
   }, { text, end, cell, all });
 }
 async function wordText(page: Page): Promise<string> { return page.locator("[data-word-v3-canvas]").evaluate(element => element.shadowRoot!.querySelector(".word-v3-stage")!.textContent ?? ""); }
-async function workbookAddress(page: Page, address: string): Promise<void> { const input = page.getByRole("textbox", { name: "名称框", exact: true }); await input.fill(address); await input.press("Enter"); }
-async function workbookFormula(page: Page, value: string): Promise<void> { const input = page.getByRole("textbox", { name: "公式栏", exact: true }); await input.fill(value); await input.press("Enter"); }
+async function workbookAddress(page: Page, address: string): Promise<void> {
+  const input = page.getByRole("textbox", { name: "名称框", exact: true });
+  await input.fill(address); await input.press("Enter");
+  await expect.poll(() => page.locator(".workbook-wb-status").textContent()).toContain("选区 " + address);
+  await page.waitForFunction(() => document.activeElement?.matches("[data-workbook-v3]") === true && !(document.querySelector(".workbook-wb-name") as HTMLInputElement | null)?.disabled);
+}
+async function workbookFormula(page: Page, value: string): Promise<void> {
+  const input = page.getByRole("textbox", { name: "公式栏", exact: true });
+  await input.fill(value); await input.press("Enter");
+  await page.waitForFunction(() => document.activeElement?.matches("[data-workbook-v3]") === true && !(document.querySelector(".workbook-wb-formula") as HTMLInputElement | null)?.disabled);
+}
 async function clipboard(page: Page, type: "copy" | "paste", text = ""): Promise<string> {
   return page.locator("[data-workbook-v3-editor]").evaluate((element, data) => { const transfer = new DataTransfer(); if (data.text) transfer.setData("text/plain", data.text); element.querySelector<HTMLElement>("[data-workbook-v3]")!.dispatchEvent(new ClipboardEvent(data.type, { bubbles: true, cancelable: true, clipboardData: transfer })); return transfer.getData("text/plain"); }, { type, text });
 }
