@@ -35,7 +35,11 @@ export function WordRibbon({ editor, state, disabled, linkRequest, commentsVisib
   const styleValue = format?.styleId === defaultStyleId ? "正文" : format?.styleId ?? "正文", knownStyle = ["正文", "Heading1", "Heading2", "Heading3"].includes(styleValue);
   const list = state.availableNumbering.find(value => value.numberingId === format?.numberingId)?.kind;
   async function tableAction(work: () => Promise<unknown>): Promise<void> {
-    const before = editor.getState().inTable; await work(); if (!before) return;
+    const before = editor.getState().inTable, beforeRange = editor.selection.range;
+    await work();
+    if (editor.selection.range !== beforeRange && editor.getState().selection?.collapsed === false) return;
+    if (!before) return;
+    if (editor.selection.range !== beforeRange && editor.getState().selection && editor.session.getChunk(before.chunkId)?.nodes.has(before.cellNodeId)) return;
     const table = editor.session.getChunk(before.chunkId)?.nodes.get(before.tableId); if (!table) return;
     const sourceRows = table.children.flatMap(child => child.kind === "row" ? [child] : child.children.filter(node => node.kind === "row")), row = sourceRows[Math.min(before.row, sourceRows.length - 1)];
     const cells = row?.children.filter(node => node.kind === "cell") ?? [], selected = cells[Math.min(before.col, cells.length - 1)], target = selected && paragraph(selected) || paragraph(table);

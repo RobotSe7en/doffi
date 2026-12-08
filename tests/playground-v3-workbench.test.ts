@@ -76,6 +76,7 @@ it("edits Word text, lists and tables, replaces atomically and reopens the DOCX 
     await wordCaret(page, "", false, true); await page.getByRole("button", { name: "在右侧插入列", exact: true }).click();
     await expect.poll(() => page.locator("[data-word-v3-canvas] .word-v3-stage table tr").first().locator("td").count()).toBe(3);
     await wordCaret(page, "", false, true); await page.getByRole("button", { name: "删除当前列", exact: true }).click();
+    await expect.poll(() => page.locator("[data-word-v3-canvas] .word-v3-stage table tr").first().locator("td").count()).toBe(2);
     await page.locator("[data-word-v3-canvas]").evaluate(element => {
       const root = element.shadowRoot!, stage = root.querySelector<HTMLElement>('[role="textbox"]')!, cells = stage.querySelectorAll("td p"); stage.focus();
       const range = document.createRange(); range.setStart(cells[0]!, 0); range.setEnd(cells[1]!, 0);
@@ -139,6 +140,7 @@ it("creates a local workbook, preserves styled formulas and relative copies, the
     const styles = page.getByRole("combobox", { name: "工作簿样式", exact: true });
     const styleId = await styles.locator("option").evaluateAll(options => (options as HTMLOptionElement[]).find(option => /^\d+$/.test(option.value) && option.value !== "0")?.value); expect(styleId).toBeDefined(); await styles.selectOption(styleId!); await page.getByRole("button", { name: "应用样式", exact: true }).click();
     await workbookAddress(page, "B3"); await expect.poll(() => page.getByRole("textbox", { name: "公式栏", exact: true }).inputValue()).toBe("=SUM(A1:A2)");
+    await expect.poll(() => page.locator(".workbook-wb-status").textContent()).toContain("选区 B3");
     const tsv = await clipboard(page, "copy"); expect(tsv).toBe("30"); await workbookAddress(page, "C3"); await clipboard(page, "paste", tsv);
     await expect.poll(() => page.getByRole("textbox", { name: "公式栏", exact: true }).inputValue()).toBe("=SUM(B1:B2)");
     await page.getByRole("button", { name: "撤销", exact: true }).click(); await workbookAddress(page, "C3"); await expect.poll(() => page.getByRole("textbox", { name: "公式栏", exact: true }).inputValue()).toBe("");

@@ -25,7 +25,7 @@ export function FormulaBar({ editor, state, busy, revision, run, onStyle, onErro
       const match = /^\$?([A-Z]{1,3})\$?([1-9]\d*)(?::\$?([A-Z]{1,3})\$?([1-9]\d*))?$/i.exec(address.trim());
       if (!match) throw new Error("请输入 A1 或 A1:B3 形式的地址。");
       const from = coordinate(match[1]!, match[2]!), to = match[3] ? coordinate(match[3], match[4]!) : from;
-      editor.select({ from, to }); await editor.surface.scrollToCell(to.row, to.column); addressFocused.current = false; setAddress(editor.getState().address); editor.surface.element.focus();
+      editor.select({ from, to }); await editor.surface.scrollToCell(to.row, to.column); await editor.clipboardReady(); addressFocused.current = false; setAddress(editor.getState().address); editor.surface.element.focus();
     });
   };
   return <div className="workbook-wb-formula-bar" aria-label="工作表公式编辑">

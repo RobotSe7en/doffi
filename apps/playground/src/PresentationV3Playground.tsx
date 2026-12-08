@@ -66,9 +66,9 @@ export function PresentationV3Playground({ initialFile, onBack }: { readonly ini
     finally { if (active.current === value) setBusy(false); }
   }
   async function openExample(path: string): Promise<void> {
-    if (!path) return; setBusy(true); setError("");
-    try { const response = await fetch("pptx/" + path); if (!response.ok) throw new Error("示例文稿加载失败。"); await open(new File([await response.blob()], path, { type: "application/vnd.openxmlformats-officedocument.presentationml.presentation" })); }
-    finally { setBusy(false); }
+    if (!path) return; const token = generation.current; setBusy(true); setError("");
+    try { const response = await fetch("pptx/" + path); if (!response.ok) throw new Error("示例文稿加载失败。"); const blob = await response.blob(); if (token === generation.current) await open(new File([blob], path, { type: "application/vnd.openxmlformats-officedocument.presentationml.presentation" })); }
+    catch (failure) { if (token === generation.current) { report(failure); setBusy(false); } }
   }
   const inputComposing = notesComposing || !!state?.textEditing?.composing;
   const disabled = busy || inputComposing || !editor || state?.mode !== "edit", chunkId = state?.slides[state.activeSlideIndex]?.chunkId;

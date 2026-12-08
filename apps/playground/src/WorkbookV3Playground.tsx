@@ -21,14 +21,23 @@ type Editor = ReturnType<typeof mountWorkbookV3Editor>;
 interface Opened { readonly store: InMemoryWorkbookChunkStore; readonly session: WorkbookKernelSession; editor?: Editor; unsubscribe?: () => void }
 const examples = [["01-values-text.xlsx", "数值与文本"], ["02-styles-dates.xlsx", "样式与日期"], ["03-structure.xlsx", "行列与合并"], ["04-formulas-names.xlsx", "公式与名称"], ["05-native-table.xlsx", "原生表格"], ["06-rules-validation.xlsx", "条件格式与验证"], ["07-three-charts.xlsx", "基础图表"], ["08-images-shapes.xlsx", "图片与形状"], ["09-classic-notes.xlsx", "经典批注"], ["10-modern-threads.xlsx", "现代批注"], ["11-print-layout.xlsx", "打印布局"], ["12-multi-sheet-filter.xlsx", "多表筛选"], ["13-date-1904.xlsx", "1904 日期"], ["14-preserved-formulas.xlsx", "公式保真"], ["15-ten-thousand-rows.xlsx", "一万行数据"], ["16-sparse-far-cell.xlsx", "稀疏远端单元格"]] as const;
 
+function sameWorkbookState(a: WorkbookV3EditorState | undefined, b: WorkbookV3EditorState): boolean {
+  if (!a) return false;
+  return a.mode === b.mode && a.canUndo === b.canUndo && a.canRedo === b.canRedo && a.activeSheetId === b.activeSheetId && a.address === b.address && a.editing === b.editing && a.composing === b.composing && a.formulaInput === b.formulaInput
+    && a.selection.from.row === b.selection.from.row && a.selection.from.column === b.selection.from.column && a.selection.to.row === b.selection.to.row && a.selection.to.column === b.selection.to.column
+    && a.summary.totalCells === b.summary.totalCells && a.summary.truncated === b.summary.truncated && a.summary.count === b.summary.count && a.summary.numericCount === b.summary.numericCount && a.summary.sum === b.summary.sum && a.summary.average === b.summary.average && a.summary.min === b.summary.min && a.summary.max === b.summary.max
+    && a.sheets.length === b.sheets.length && a.sheets.every((sheet, i) => { const other = b.sheets[i]!; return sheet.sheetId === other.sheetId && sheet.name === other.name && sheet.rowCount === other.rowCount && sheet.columnCount === other.columnCount; });
+}
+
 export function WorkbookV3Playground({ initialFile, onBack }: { readonly initialFile?: File; readonly onBack: () => void }) {
   const host = useRef<HTMLDivElement>(null), active = useRef<Opened | undefined>(undefined), generation = useRef(0), mode = useRef<"readonly" | "edit">("readonly"), clipboard = useRef<string | undefined>(undefined), formulaDraft = useRef<string | undefined>(undefined);
+  const queue = useRef<Promise<void>>(Promise.resolve()), pending = useRef(0);
   const [busy, setBusy] = useState(true), [error, setError] = useState(""), [name, setName] = useState("新建工作簿.xlsx"), [editor, setEditor] = useState<Editor | undefined>(undefined), [state, setState] = useState<WorkbookV3EditorState | undefined>(undefined), [styles, setStyles] = useState<readonly KernelValue[]>([]), [blank, setBlank] = useState(true), [activeStyle, setActiveStyle] = useState(0), [revision, setRevision] = useState(0), [finding, setFinding] = useState(false), [hasClipboard, setHasClipboard] = useState(false);
   const report = (failure: unknown): void => setError(failure instanceof Error ? failure.message : String(failure));
   async function release(value: Opened | undefined): Promise<void> { if (value) { value.unsubscribe?.(); await value.editor?.dispose(); await value.session.dispose(); } }
   async function open(file?: File): Promise<void> {
     if (file && file.size > 64 * 1024 * 1024) { report(new Error("文件不得超过 64 MiB。")); return; }
-    const token = ++generation.current; setBusy(true); setError(""); setFinding(false); setEditor(undefined); setState(undefined); setStyles([]); clipboard.current = undefined; formulaDraft.current = undefined; setHasClipboard(false); mode.current = "readonly";
+    const token = ++generation.current; pending.current = 0; setBusy(true); setError(""); setFinding(false); setEditor(undefined); setState(undefined); setStyles([]); clipboard.current = undefined; formulaDraft.current = undefined; setHasClipboard(false); mode.current = "readonly";
     const old = active.current; active.current = undefined; let next: Opened | undefined;
     try {
       await release(old); const documentId = createOpaqueId(), store = new InMemoryWorkbookChunkStore({ formatVersion: 2, documentId, kind: "workbook", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
@@ -41,7 +50,7 @@ export function WorkbookV3Playground({ initialFile, onBack }: { readonly initial
       if (token !== generation.current || !host.current) { await release(next); return; }
       active.current = next;
       next.editor = mountWorkbookV3Editor(host.current, next.session, { mode: "readonly", chrome: { footer: false, review: false }, onError: failure => { if (token === generation.current) report(failure); } });
-      const update = (snapshot: WorkbookV3EditorState): void => { if (token === generation.current) setState(snapshot); };
+      const update = (snapshot: WorkbookV3EditorState): void => { if (token === generation.current) setState(previous => sameWorkbookState(previous, snapshot) ? previous : snapshot); };
       const offState = next.editor.subscribe(update), session = next.session;
       const offSource = session.onChange(() => { if (token === generation.current) { setRevision(value => value + 1); setStyles(session.getStyles().workbook.styles); } }); next.unsubscribe = () => { offState(); offSource(); };
       await next.editor.ready;
@@ -50,20 +59,22 @@ export function WorkbookV3Playground({ initialFile, onBack }: { readonly initial
   }
   useEffect(() => { void open(initialFile); return () => { generation.current++; const old = active.current; active.current = undefined; void release(old).catch(() => {}); }; }, []);
   const run: WorkbookWorkbenchAction = (action, options) => {
-    const value = active.current; if (!value?.editor || busy) return;
-    if (value.editor.floatingEditor?.isComposing) { report(new Error("请先完成当前输入。")); return; }
-    setBusy(true); setError("");
-    void (async () => {
-      try {
-        await value.editor!.settled();
-        if (options?.commitInput !== false) {
-          if (formulaDraft.current !== undefined) { await value.editor!.commitFormulaInput(formulaDraft.current); formulaDraft.current = undefined; }
-          else await value.editor!.floatingEditor?.commit();
-        }
-        await value.editor!.settled(); await action(); await value.editor!.settled(); if (active.current === value) setState(value.editor!.getState());
-      } catch (failure) { if (active.current === value) report(failure); }
-      finally { if (active.current === value) setBusy(false); }
-    })();
+    const value = active.current, token = generation.current; if (!value?.editor) return;
+    pending.current++; setBusy(true); setError("");
+    queue.current = queue.current.catch(() => {}).then(async () => {
+      if (token !== generation.current || active.current !== value) return;
+      if (value.editor!.floatingEditor?.isComposing) throw new Error("请先完成当前输入。");
+      await value.editor!.settled();
+      if (options?.commitInput !== false) {
+        if (formulaDraft.current !== undefined) { await value.editor!.commitFormulaInput(formulaDraft.current); formulaDraft.current = undefined; }
+        else await value.editor!.floatingEditor?.commit();
+      }
+      await value.editor!.settled();
+      if (token !== generation.current || active.current !== value) return;
+      await action(); await value.editor!.settled(); await value.editor!.clipboardReady();
+      if (token === generation.current && active.current === value) { const snapshot = value.editor!.getState(); setState(previous => sameWorkbookState(previous, snapshot) ? previous : snapshot); }
+    }).catch(failure => { if (token === generation.current && active.current === value) report(failure); })
+      .finally(() => { if (token === generation.current && active.current === value) { pending.current--; setBusy(pending.current > 0); } });
   };
   function changeMode(): void { const value = active.current?.editor; if (!value || busy) return; const next = mode.current === "edit" ? "readonly" : "edit"; if (value.floatingEditor?.isComposing) { report(new Error("请先完成当前输入。")); return; } const apply = async (): Promise<void> => { value.setMode(next); mode.current = next; setState(value.getState()); }; if (mode.current === "edit") run(apply); else void apply(); }
   async function loadExample(example: string): Promise<void> { const token = generation.current; setBusy(true); setError(""); try { const response = await fetch("xlsx/" + example); if (!response.ok) throw new Error("示例文档加载失败。"); const bytes = await response.arrayBuffer(); if (token === generation.current) await open(new File([bytes], example, { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" })); } catch (failure) { if (token === generation.current) { report(failure); setBusy(false); } } }
