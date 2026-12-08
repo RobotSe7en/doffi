@@ -7,7 +7,7 @@ import type { WorkbookKernelSessionOptions } from "./workbook-session.js";
 import type { KernelMessageEndpoint } from "../worker/protocol.js";
 import type { ActorPresence } from "../kernel/types.js";
 const PROTOCOL = "doffi-workbook-kernel-v3";
-const methods = ["open", "ensureChunksLoaded", "ensureViewport", "projectViewport", "querySheetAxisMetrics", "resolveAxisWindow", "queryAxisPosition", "getCell", "setCell", "setCells", "setAxisSize", "findCellEdge", "sortRows", "filterRows", "clearFilter", "readFilterState", "readConditionalRules", "readVisualRules", "readCalculatedCells", "sortRange", "cutRange", "applyRemoteOps", "undo", "redo", "acceptBranch", "rejectBranch", "acceptHunk", "rejectHunk", "revertAgentRun", "flush", "dispose"] as const;
+const methods = ["open", "ensureChunksLoaded", "ensureViewport", "projectViewport", "querySheetAxisMetrics", "resolveAxisWindow", "queryAxisPosition", "getCell", "setCell", "setCells", "setAxisSize", "insertRows", "deleteRows", "insertColumns", "deleteColumns", "mergeCells", "unmergeCells", "setFreeze", "addSheet", "deleteSheet", "renameSheet", "findCellEdge", "sortRows", "filterRows", "clearFilter", "readFilterState", "readConditionalRules", "readVisualRules", "readCalculatedCells", "sortRange", "cutRange", "applyRemoteOps", "undo", "redo", "acceptBranch", "rejectBranch", "acceptHunk", "rejectHunk", "revertAgentRun", "flush", "dispose"] as const;
 const storageMethods = ["readManifest", "writeManifest", "readStyles", "writeStyles", "readChunk", "writeChunkDelta", "commitChunkSnapshot", "readRange", "putAsset", "listOverlays", "readOverlay", "writeOverlay"] as const;
 export const DEFAULT_WORKBOOK_WORKER_URL = "./workbook-worker.js";
 export function resolveDefaultWorkbookWorkerUrl(): string { return new URL("./workbook-worker.js?no-inline", import.meta.url).href; }
@@ -149,7 +149,8 @@ export function createWorkbookWorkerSession(options: WorkbookKernelSessionOption
             void Promise.resolve().then(() => method ? method.apply(options.store, message.args ?? []) : undefined).then(value => endpoint.postMessage({ protocol: PROTOCOL, kind: "storeResponse", id: message.id, value }, buffers(value))).catch(error => endpoint.postMessage({ protocol: PROTOCOL, kind: "storeResponse", id: message.id, error: String(error) }));
         }
         else if (message.kind === "event") {
-            if (message.event === "change")
+            if (message.event === "styles") Object.assign(summary, { styles: message.value });
+            else if (message.event === "change")
                 change.forEach(listener => listener(message.value as string[]));
             else if (message.event === "presence")
                 presence.forEach(listener => listener(message.value as ActorPresence));
@@ -168,6 +169,7 @@ export function createWorkbookWorkerSession(options: WorkbookKernelSessionOption
                 return options;
             if (key === "store")
                 throw new Error("Worker-owned tiles are available through binary projectViewport/getCell.");
+            if (key === "canUndo" || key === "canRedo") return summary[key] ?? false;
             if (key === "loadedChunkIds")
                 return summary?.loaded ?? [];
             if (key === "getStyles")
@@ -217,6 +219,8 @@ export function createWorkbookWorkerSession(options: WorkbookKernelSessionOption
 // Manifest decoding is the shared compact codec, supplied below without DOM globals.
 import { decodeChunkManifest } from "../chunk-package/codec.js";
 interface WorkbookWorkerSummary {
+    canUndo?: boolean;
+    canRedo?: boolean;
     manifest?: ReturnType<WorkbookKernelSession["getManifest"]>;
     styles?: ReturnType<WorkbookKernelSession["getStyles"]>;
     loaded?: readonly string[];
@@ -224,6 +228,9 @@ interface WorkbookWorkerSummary {
 }
 export function createWorkbookSessionWorkerServer(endpoint: KernelMessageEndpoint): () => void {
     let session: WorkbookKernelSession | undefined, nextStore = 0;
+    let sentUndo: boolean | undefined, sentRedo: boolean | undefined;
+    let sentLoadedCatalog: ReturnType<WorkbookKernelSession["getStyles"]>["workbook"]["catalogStamp"] | undefined;
+    let sentShared: ReturnType<WorkbookKernelSession["getStyles"]>["workbook"] | undefined;
     let sentManifest: ReturnType<WorkbookKernelSession["getManifest"]> | undefined, sentLoaded = -1, sentSuggestions = -1;
     const stores = new Map<number, {
         method: string;
@@ -296,7 +303,7 @@ export function createWorkbookSessionWorkerServer(endpoint: KernelMessageEndpoin
                         transport: boolean;
                     };
                     session = new WorkbookKernelSession({ actorId: input.actorId, ...(input.actorKind ? { actorKind: input.actorKind } : {}), ...(input.allowDirectCommit === undefined ? {} : { allowDirectCommit: input.allowDirectCommit }), ...(input.hostLocale ? { hostLocale: input.hostLocale } : {}), store: store as WorkbookKernelSessionOptions["store"], ...(input.transport ? { transport: { connect: async () => { }, disconnect() { }, sendSyncFrame: frame => sendEvent("sync", frame), sendPresence: value => sendEvent("sendPresence", value), onSyncFrame: listener => { sync.add(listener); return () => { sync.delete(listener); }; }, onPresence: listener => { presences.add(listener); return () => { presences.delete(listener); }; } } } : {}) });
-                    session.onChange(ids => sendEvent("change", ids));
+                    session.onChange(ids => { const styles = session!.getStyles(); if (styles.workbook !== sentShared) { sentShared = styles.workbook; sendEvent("styles", styles); } sendEvent("change", ids); });
                     session.onPresence(value => sendEvent("presence", value));
                 }
                 else {
@@ -314,11 +321,13 @@ export function createWorkbookSessionWorkerServer(endpoint: KernelMessageEndpoin
                         summary.manifest = manifest;
                         sentManifest = manifest;
                     }
-                    if (force || message.method === "flush")
-                        summary.styles = current.getStyles();
-                    if (force || sentLoaded !== current.store.tiles.size) {
+                    if (force || message.method === "flush" || sentShared !== current.getStyles().workbook) { summary.styles = current.getStyles(); sentShared = current.getStyles().workbook; }
+                    if (force || sentUndo !== current.canUndo) summary.canUndo = sentUndo = current.canUndo;
+                    if (force || sentRedo !== current.canRedo) summary.canRedo = sentRedo = current.canRedo;
+                    if (force || sentLoaded !== current.store.tiles.size || sentLoadedCatalog !== current.getStyles().workbook.catalogStamp) {
                         summary.loaded = current.loadedChunkIds;
                         sentLoaded = current.store.tiles.size;
+                        sentLoadedCatalog = current.getStyles().workbook.catalogStamp;
                     }
                     if (force || sentSuggestions !== current.suggestionVersion) {
                         summary.suggestions = current.suggestions();
