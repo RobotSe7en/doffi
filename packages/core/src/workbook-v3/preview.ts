@@ -5,6 +5,16 @@ import type { WorkbookV3SharedData } from "./types.js";
 import { workbookV3SheetMetadata, workbookV3ShiftIndex } from "./structure.js";
 import { rewriteFormula } from "../workbook/formula-rewrite.js";
 
+function overrideVisibility<T extends { from: number; to: number }>(runs: readonly T[], value: T): T[] {
+  const index = value.from;
+  const current = runs.find(run => run.from <= index && run.to >= index);
+  const result = runs.flatMap(run => run.to < index || run.from > index ? [run] : [
+    ...(run.from < index ? [{ ...run, to: index - 1 }] : []), ...(run.to > index ? [{ ...run, from: index + 1 }] : []),
+  ]);
+  result.push({ ...current, ...value });
+  return result.sort((a, b) => a.from - b.from);
+}
+
 /** A transient read projection for shared Office painters. It contains no cell
  * HTML, owns no session and cannot be serialized as a second document source. */
 export function projectWorkbookV3Preview(shared: WorkbookV3SharedData, documentId: string, revision: number, themeCss: string): WorkbookSnapshot {
@@ -57,9 +67,16 @@ export function projectWorkbookV3Preview(shared: WorkbookV3SharedData, documentI
     return visit(chart) as typeof chart;
   });
   const { annotations = [], ...metadata } = native ?? {};
+  const sheets = shared.sheets.map(workbookV3SheetMetadata);
+  for (const size of shared.axisSizes ?? []) {
+    const sheet = sheets.find(sheet => sheet.sheetId === size.sheetId);
+    if (!sheet || size.pixels === null) continue;
+    if (size.axis === "row") sheet.rowDimensions = overrideVisibility(sheet.rowDimensions, { from: size.index, to: size.index, hidden: size.pixels === 0 });
+    else sheet.columnDimensions = overrideVisibility(sheet.columnDimensions, { from: size.index, to: size.index, unit: "characters", hidden: size.pixels === 0 });
+  }
   return {
     manifest: { format: "doffi", formatVersion: 1, kind: "workbook", documentId, revision, chunks: [], styles: ["styles/theme.css"], metadata: "metadata.json", annotations: "annotations.json", assets: Object.entries(shared.assets ?? {}).map(([path, asset]) => ({ path, sha256: asset.sha256, mimeType: asset.mimeType })), ...(shared.auxiliaryContent ? { content: "content.html" } : {}) },
-    metadata: { ...(shared.locale ? { locale: shared.locale } : {}), workbook: { calculationMode: "auto", activeSheetId: shared.sheets[0]!.sheetId, ...metadata, dateSystem: shared.dateSystem, numberFormats: (shared.numberFormats ?? []) as unknown as WorkbookMetadata["numberFormats"], names: (shared.definedNames ?? []) as unknown as WorkbookMetadata["names"], sheets: shared.sheets.map(workbookV3SheetMetadata), objects, charts } },
+    metadata: { ...(shared.locale ? { locale: shared.locale } : {}), workbook: { calculationMode: "auto", activeSheetId: shared.sheets[0]!.sheetId, ...metadata, dateSystem: shared.dateSystem, numberFormats: (shared.numberFormats ?? []) as unknown as WorkbookMetadata["numberFormats"], names: (shared.definedNames ?? []) as unknown as WorkbookMetadata["names"], sheets, objects, charts } },
     styles: [{ path: "styles/theme.css", css: themeCss }], annotations,
     ...(shared.auxiliaryContent ? { content: { path: "content.html", html: shared.auxiliaryContent } } : {}),
   };

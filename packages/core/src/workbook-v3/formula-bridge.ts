@@ -140,11 +140,11 @@ export class WorkbookFormulaBridge {
         this.dirtyIndex = false;
         this.dirtyFilterDependencies = false;
     }
-    requiredAreas(changes: readonly WorkbookReferenceLocation[]): WorkbookReferenceArea[] {
+    requiredAreas(changes: readonly WorkbookReferenceLocation[], mode: "recalculate" | "upstream" = "recalculate"): WorkbookReferenceArea[] {
         this.ensureIndex();
         const queue = [...changes], selected = new Set<string>(), areas: WorkbookReferenceArea[] = [];
         for (let i = 0; i < queue.length; i++) {
-            const at = queue[i]!, own = key(at), owners = [...this.dependencies.query({ sheetId: at.sheetId, from: at, to: at }, () => { })];
+            const at = queue[i]!, own = key(at), owners = mode === "upstream" ? [] : [...this.dependencies.query({ sheetId: at.sheetId, from: at, to: at }, () => { })];
             if (this.formulas.has(own))
                 owners.push(own);
             for (const owner of owners) {

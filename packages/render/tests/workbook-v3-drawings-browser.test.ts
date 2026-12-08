@@ -135,15 +135,20 @@ it("plots current formula values, diagnoses unavailable results and refreshes af
       await window.openWorkbook();const e=window.__workbookUIEditor,s=window.workbookSession,native=s.getStyles().workbook.nativeMetadata,chartIds=native.charts.map(chart=>chart.chartId),read=()=>s.readChartData({...window.workbookV3.DEFAULT_CHART_READ_LIMITS,documentId:s.getManifest().documentId,revision:s.previewRevision,chartIds});
       const initial=await read(),reference=initial.charts[0].references.find(entry=>entry.role==='series-values'&&entry.data.kind==='cells'),area=reference.data.areas[0],at={sheetId:area.range.sheetId,row:area.cells[0].row,column:area.cells[0].column},pick=response=>response.charts[0].references.find(entry=>entry.role==='series-values').data.areas[0].cells[0];
       const original=pick(initial),before=e.surface.element.querySelector('[data-workbook-v3-drawings]').shadowRoot.textContent;
-      await s.setCell(at.sheetId,at.row,at.column,{value:987654,formula:'=SUM(4,6)'});await e.surface.settled();const edited=pick(await read()),changed=e.surface.element.querySelector('[data-workbook-v3-drawings]').shadowRoot.textContent;
+      await s.setCell(at.sheetId,at.row,at.column,{value:987654,formula:'=SUM(B3:B4)'});await e.surface.settled();const edited=pick(await read()),changed=e.surface.element.querySelector('[data-workbook-v3-drawings]').shadowRoot.textContent;
       await s.setCell(at.sheetId,at.row,at.column,{value:987654,formula:'=DOFFI_UNSUPPORTED(1)'});await e.surface.settled();const unavailable=pick(await read()),diagnostics=window.__workbookDiagnostics??[];
       await s.undo();await e.surface.settled();const undoUnavailable=pick(await read());await s.undo();await e.surface.settled();const undo=pick(await read());
+      const bars=()=>e.surface.element.querySelector('[data-workbook-v3-drawings]').shadowRoot.querySelectorAll('[data-sdk-chart-point="column"]').length,visibleBars=bars();
+      await s.setAxisSize(at.sheetId,'row',at.row,0);await e.surface.settled();const rowHidden=pick(await read()),rowBars=bars();await s.undo();await e.surface.settled();const rowUndoBars=bars();
+      await s.setAxisSize(at.sheetId,'column',at.column,0);await e.surface.settled();const columnHidden=pick(await read()),columnBars=bars();await s.undo();await e.surface.settled();const columnUndoBars=bars();
       let stale=false,budget=false;try{await s.readChartData({...window.workbookV3.DEFAULT_CHART_READ_LIMITS,documentId:s.getManifest().documentId,revision:0,chartIds})}catch{stale=true}try{await s.readChartData({...window.workbookV3.DEFAULT_CHART_READ_LIMITS,maxPoints:1,documentId:s.getManifest().documentId,revision:s.previewRevision,chartIds})}catch{budget=true}
-      const digest=await window.workbookDigest(false)+(window.__workbookUIDigestCalls??0);await e.dispose();await s.dispose();return{original,edited,unavailable,undoUnavailable,undo,before,changed,diagnostics,stale,budget,digest,errors:window.__workbookErrors};
+      const digest=await window.workbookDigest(false)+(window.__workbookUIDigestCalls??0);await e.dispose();await s.dispose();return{original,edited,unavailable,undoUnavailable,undo,before,changed,diagnostics,stale,budget,digest,visibleBars,rowHidden,rowBars,rowUndoBars,columnHidden,columnBars,columnUndoBars,errors:window.__workbookErrors};
     })()`);
-    expect(result.edited.value).toEqual({ type: "number", value: 10 }); expect(result.edited.state).toBe("valid");
+    expect(result.edited.value).toEqual({ type: "number", value: 13 }); expect(result.edited.state).toBe("valid");
     expect(result.unavailable.state).toBe("unavailable"); expect(result.unavailable.value).toEqual({ type: "blank" });
     expect(result.undoUnavailable.value).toEqual(result.edited.value); expect(result.undo.value).toEqual(result.original.value);
+    expect(result.visibleBars).toBe(6); expect(result.rowHidden).toMatchObject({ rowHidden: true, columnHidden: false }); expect(result.rowBars).toBe(4); expect(result.rowUndoBars).toBe(6);
+    expect(result.columnHidden).toMatchObject({ rowHidden: false, columnHidden: true }); expect(result.columnBars).toBe(3); expect(result.columnUndoBars).toBe(6);
     expect(result.changed).not.toEqual(result.before); expect(result.changed).not.toContain("987654");
     expect(result.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ reason: "unavailable-cell" })]));
     expect(result.stale).toBe(true); expect(result.budget).toBe(true); expect(result.digest).toBe(0); expect(result.errors).toEqual([]); expect(harness.errors).toEqual([]);

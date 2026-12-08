@@ -256,18 +256,19 @@ export class WorkbookKernelSession {
     }
     async readChartData(request: WorkbookChartReadRequest): Promise<WorkbookChartReadResponse> {
         this.check(); const revision = this.viewRevision, shared = this.sharedStyles, engine = this.engine;
-        const snapshot = projectWorkbookV3Preview(shared, this.manifest.documentId, revision, this.themeCss);
+        const snapshot = projectWorkbookV3Preview({ ...shared, axisSizes: [...this.axisSizes.values()] }, this.manifest.documentId, revision, this.themeCss);
         const base = this.formulas.model;
         const getCell: typeof base.getCell = (sheetId, row, column) => {
             const cell = base.getCell(sheetId, row, column); if (!cell) return cell;
             const raw = engine.getCell(sheetId, row, column), style = (engine.styles.get(raw.styleId ?? 0) ?? {}) as unknown as { cssClass?: string; numberFormatId?: string };
             return { ...cell, ...(style.cssClass ? { cssClass: style.cssClass } : {}), ...(style.numberFormatId ? { formatId: style.numberFormatId } : {}) };
         };
-        const model = { ...base, snapshot: () => snapshot, getCell, readWindow: (query: Parameters<typeof base.readWindow>[0]) => base.readWindow(query).map(cell => getCell(cell.sheetId, cell.row, cell.column)!) };
+        // Range evaluation needs the tile descriptors after prepare loads its dependencies.
+        const model = { ...base, snapshot: () => ({ ...snapshot, manifest: { ...snapshot.manifest, chunks: base.snapshot().manifest.chunks } }), getCell, readWindow: (query: Parameters<typeof base.readWindow>[0]) => base.readWindow(query).map(cell => getCell(cell.sheetId, cell.row, cell.column)!) };
         const guard = (): void => { this.check(); if (revision !== this.viewRevision || engine !== this.engine) throw new Error("Chart source changed during its read."); };
         const source = createWorkbookChartSource(model, undefined, undefined, async sheetId => ({ has: (row: number) => { const state = engine.filteredRows.get(sheetId); return !!state && row < state.length && state.get(row); } }), async (areas, budget) => {
             const points = this.formulas.formulaIndex().filter(at => areas.some(area => area.sheetId === at.sheetId && at.row >= area.from.row && at.row <= area.to.row && at.column >= area.from.column && at.column <= area.to.column));
-            const required = new Map([...areas, ...this.formulas.requiredAreas(points)].map(area => [JSON.stringify(area), area]));
+            const required = new Map([...areas, ...this.formulas.requiredAreas(points, "upstream")].map(area => [JSON.stringify(area), area]));
             let count = 0;
             for (const area of required.values()) { count += (area.to.row - area.from.row + 1) * (area.to.column - area.from.column + 1); if (count > budget.maxFormulaCells) throw new Error("Chart dependency ranges exceed their cell budget."); }
             await this.loadAreas([...required.values()]); guard();
