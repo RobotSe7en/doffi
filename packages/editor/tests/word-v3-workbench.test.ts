@@ -156,8 +156,9 @@ it("applies pending caret formatting to native typing in one undo without changi
       const w = window as unknown as Record<string, any>, editor = w.__typingEditor, session = w.__typingSession; await editor.idle();
       const run = (await session.readParagraph("p0")).runs.find((run: any) => run.text.includes("X")), state = editor.getState();
       await editor.commands.undo(); const undo = (await session.readParagraph("p0")).text; await editor.commands.redo(); const redo = (await session.readParagraph("p0")).text;
-      await editor.dispose(); await session.dispose(); return { marks: run.marks, bold: state.selection.bold, undo, redo };
+      const surface = editor.canvas.stage.querySelector(".word-v3-page"); await editor.setZoom(1.5); editor.setMode("readonly"); await editor.canvas.syncViewport(); editor.setMode("edit"); await editor.canvas.syncViewport(); const sameSurface = surface === editor.canvas.stage.querySelector(".word-v3-page");
+      await editor.dispose(); await session.dispose(); return { sameSurface, marks: run.marks, bold: state.selection.bold, undo, redo };
     });
-    expect(result).toMatchObject({ marks: { bold: true, background: "#ffff00" }, bold: true, undo: "seed", redo: "seedX" });
+    expect(result).toMatchObject({ sameSurface: true, marks: { bold: true, background: "#ffff00" }, bold: true, undo: "seed", redo: "seedX" });
   } finally { await harness.close(); }
 }, 120000);

@@ -239,7 +239,10 @@ export class VirtualizedWordCanvas {
             if (liveRequired.has(i)) throw new DocumentError("ResourceLimitExceeded", "Visible and explicitly pinned Word pages exceed the 8,000-node budget.");
             skipped.add(i); continue;
           }
-          this.scalePage(page.element); this.unmount(i); this.stage.append(page.element); this.mountedNodeCount += nodeCount;
+          if (mounted) {
+            const surface = mounted.page.element; mounted.page.dispose(false); page.reuseSurface(surface); this.mountedNodeCount -= mounted.nodeCount;
+          } else this.stage.append(page.element);
+          this.scalePage(page.element); this.mountedNodeCount += nodeCount;
           mounted = { page, fragments, signature, nodeCount }; this.mounted.set(i, mounted);
           void page.activate().catch(error => this.error(error));
         }

@@ -32,7 +32,8 @@ export class WordPagePainter {
   private disposed = false;
   constructor(readonly session: WordKernelSession, readonly index: WordLayoutIndex, readonly pool: OffscreenMeasurePool, readonly fonts: readonly WordWebFont[] | undefined = undefined) {}
   async page(document: Document, band: WordPageBand): Promise<WordPaintedPage> {
-    const page = document.createElement("div"), body = document.createElement("div"), behind = document.createElement("div"), front = document.createElement("div");
+    let page: HTMLElement = document.createElement("div");
+    const body = document.createElement("div"), behind = document.createElement("div"), front = document.createElement("div");
     page.className = "word-v3-page"; page.dataset.wordPageIndex = String(band.pageIndex);
     page.style.cssText = `top:${band.rect.y}px;width:${band.rect.width}px;height:${band.rect.height}px`;
     body.className = "word-v3-body";
@@ -63,7 +64,11 @@ export class WordPagePainter {
     const metadata = this.session.getStyles().word.metadata, section = metadata.sections[band.sectionIndex]!;
     composeWordPageBorders(document, page, page, front, { pageId: "word-v3-" + band.pageIndex, index: band.pageIndex, sectionId: section.sectionId, number: band.pageIndex + 1, label: String(band.pageIndex + 1), rect: { x: 0, y: 0, width: band.setup.width, height: band.setup.height }, setup: band.setup, blank: false }, section.pageBorders, band.sectionPageIndex === 0, metadata.word);
     const releases: (() => void)[] = []; let dead = false;
-    return { element: page, dispose: () => { if (dead) return; dead = true; for (const release of releases) release(); page.remove(); }, ...{
+    return { get element(): HTMLElement { return page; }, reuseSurface: (surface: HTMLElement): void => {
+      if (surface === page) return;
+      surface.className = page.className; surface.style.cssText = page.style.cssText; surface.dataset.wordPageIndex = page.dataset.wordPageIndex!;
+      surface.replaceChildren(...page.childNodes); page = surface;
+    }, dispose: (removeElement = true) => { if (dead) return; dead = true; for (const release of releases) release(); if (removeElement) page.remove(); }, ...{
       // The canvas explicitly starts media after committing a page to the stage.
       activate: async () => {
         for (const image of page.querySelectorAll<HTMLImageElement>("img[data-word-asset-sha256]")) {
@@ -188,7 +193,7 @@ export class WordPagePainter {
 
   dispose(): void { if (this.disposed) return; this.disposed = true; for (const [sha, entry] of this.media) this.release(sha, entry); }
 }
-export interface WordPaintedPage { readonly element: HTMLElement; dispose(): void; activate(): Promise<void> }
+export interface WordPaintedPage { readonly element: HTMLElement; reuseSurface(surface: HTMLElement): void; dispose(removeElement?: boolean): void; activate(): Promise<void> }
 
 /** One physical table slice per page. Empty rows represent the omitted prefix
  * and suffix; the wrapper cancels the prefix displacement. Header paint remains
