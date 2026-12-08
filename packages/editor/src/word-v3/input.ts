@@ -1,4 +1,6 @@
-import type { WordKernelSession } from "@doffi/core";
+import { parseWordV3Clipboard, wordV3ClipboardContent, wordV3ClipboardHtml } from "./clipboard.js";
+import type { WordV3PasteData } from "./clipboard.js";
+import type { WordClipboardContent, WordPasteMode, WordKernelSession } from "@doffi/core";
 import type { VirtualizedWordCanvas } from "@doffi/render";
 import { wordV3DomBoundary, wordV3DomPage, wordV3DomPoint, wordV3NativeSelection } from "./selection.js";
 import type { WordV3Point, WordV3Selection } from "./selection.js";
@@ -34,7 +36,7 @@ export class WordV3Input {
     listen(doc, "selectionchange", () => { if (!this.composing && this.capture()) host.changedSelection(); });
     listen(stage, "copy", event => this.clipboard(event as ClipboardEvent, false));
     listen(stage, "cut", event => this.clipboard(event as ClipboardEvent, true));
-    listen(stage, "paste", event => { if (!host.editable || this.composing) return; const e = event as ClipboardEvent, text = e.clipboardData?.getData("text/plain"); if (text !== undefined) { e.preventDefault(); this.execute(() => this.replace(text)); } });
+    listen(stage, "paste", event => { const e = event as ClipboardEvent; e.preventDefault(); if (!host.editable || this.composing) return; this.capture(); const data = { text: e.clipboardData?.getData("text/plain") ?? "", html: e.clipboardData?.getData("text/html") ?? "" }; this.execute(() => this.paste(data)); });
   }
   get composing(): boolean { return !!this.composition || this.endingComposition; }
   private execute(work: () => Promise<unknown>): void { void this.host.run(work).catch(error => this.host.error(error)); }
@@ -108,7 +110,8 @@ export class WordV3Input {
     if (this.composing || event.isComposing) return;
     this.capture();
     const kind = event.inputType;
-    if (kind === "insertText" || kind === "insertReplacementText" || kind === "insertFromPaste") { if (event.data !== null) { event.preventDefault(); this.execute(() => this.replace(event.data!)); } else this.segment = this.nativeSegment(); }
+    if (kind === "insertFromPaste") { event.preventDefault(); return; }
+    if (kind === "insertText" || kind === "insertReplacementText") { if (event.data !== null) { event.preventDefault(); this.execute(() => this.replace(event.data!)); } else this.segment = this.nativeSegment(); }
     else if (kind === "insertParagraph" || kind === "insertLineBreak") { event.preventDefault(); this.execute(() => this.split()); }
     else if (kind === "deleteContentBackward" || kind === "deleteContentForward" || kind === "deleteByCut") { event.preventDefault(); this.execute(() => this.remove(kind === "deleteContentBackward")); }
     else if (kind === "historyUndo" || kind === "historyRedo") { event.preventDefault(); this.execute(() => kind === "historyUndo" ? this.host.session.undo() : this.host.session.redo()); }
@@ -192,11 +195,14 @@ export class WordV3Input {
     else { this.host.selection.set(point); if (this.host.editable) this.host.pins.pin("focus", point, wordV3DomPage(target)); }
   }
   private clipboard(event: ClipboardEvent, cut: boolean): void {
-    if (cut && !this.host.editable || !this.host.selection.range || this.composing) return;
+    if (cut && !this.host.editable) { event.preventDefault(); return; }
+    if (!this.host.selection.range || this.composing) return;
     event.preventDefault();
     const prepared = this.host.selection.clipboardText();
     if (prepared !== undefined && event.clipboardData) {
       event.clipboardData.setData("text/plain", prepared);
+      const content = wordV3ClipboardContent(this.host.session, this.host.selection);
+      if (content) event.clipboardData.setData("text/html", wordV3ClipboardHtml(content));
       if (cut) this.execute(() => this.host.selection.delete());
       return;
     }
@@ -210,6 +216,14 @@ export class WordV3Input {
       finally { textarea.remove(); this.restore(); }
       if (cut) await this.host.selection.delete();
     });
+  }
+
+  async paste(data: WordV3PasteData | WordClipboardContent | string, mode: WordPasteMode = "keepSource"): Promise<void> {
+    if (!this.host.editable) throw new Error("Word paste requires edit mode.");
+    if (this.composing) throw new Error("Finish IME composition before pasting.");
+    const range = this.host.selection.range; if (!range) return;
+    const content = parseWordV3Clipboard(data, this.host.canvas.stage.ownerDocument), point = await this.host.session.pasteContent(range, content, { mode });
+    this.host.selection.set(point); this.host.pins.release("focus"); this.host.changedSelection();
   }
 
   dispose(): void { this.disposed = true; this.segment = undefined; this.composition = undefined; this.endingComposition = false; for (const unsub of this.unsubs) unsub(); this.host.pins.release("composition"); this.host.pins.release("focus"); }

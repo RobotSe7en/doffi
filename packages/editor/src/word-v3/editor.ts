@@ -1,7 +1,8 @@
+import type { WordV3PasteData } from "./clipboard.js";
 import { reconcileWordV3Fragments } from "./dom.js";
 import { mountVirtualizedWordCanvas } from "@doffi/render";
 import type { VirtualizedWordCanvas, VirtualizedWordCanvasOptions } from "@doffi/render";
-import type { WordKernelSession } from "@doffi/core";
+import type { WordClipboardContent, WordPasteMode, WordKernelSession } from "@doffi/core";
 import { paintWordV3Selection, WordV3Selection } from "./selection.js";
 import { WordV3Pins, WordV3TableResize } from "./table-resize.js";
 import { WordV3Input } from "./input.js";
@@ -207,6 +208,7 @@ export class WordV3Editor {
       finally { resume(); } });
     this.operationQueue = task.catch(() => {}); return task;
   }
+  paste(data: WordV3PasteData | WordClipboardContent | string, mode: WordPasteMode = "keepSource"): Promise<void> { return this.run(() => this.input.paste(data, mode)); }
   async idle(): Promise<void> { await this.operationQueue; await this.session.idle(); await this.refresh(); }
   async dispose(): Promise<void> {
     if (this.disposed) return; this.disposed = true; this.selectionGeneration++;

@@ -16,8 +16,8 @@ export interface WordTocPlan {
   readonly removedFieldIds: readonly string[];
   readonly candidates: ReadonlyMap<string, WordChunkView>;
 }
-import { createWordTocResult } from "./toc.js";
-import type { WordTocEntry } from "./toc.js";
+import { createWordFieldLinesResult, createWordTocResult } from "./toc.js";
+import type { WordDirectoryLine, WordTocEntry } from "./toc.js";
 const sourceHas = (source: WordSourceNode, attribute: string, value: string): boolean => source.kind === "element" && (source.attributes[attribute] === value || source.children.some(child => sourceHas(child, attribute, value)));
 /** Search each embedded source once; a large native TOC can retire hundreds
  * of cached result IDs while preserving many unrelated permanent embeds. */
@@ -27,6 +27,12 @@ const key = (embed: WordEmbed): string => JSON.stringify(embed.itemId);
 /** A plan contains only source-coordinate deletions and inert projections. The
  * caller supplies body views in document order; no store, mutation or hashing. */
 export function planWordTocRefresh(views: readonly WordChunkView[], field: WordTocField, entries: readonly WordTocEntry[]): WordTocPlan {
+  return planWordResultRefresh(views, field, source => createWordTocResult(source, entries));
+}
+export function planWordFieldRefresh(views: readonly WordChunkView[], field: WordTocField, lines: readonly WordDirectoryLine[]): WordTocPlan {
+  return planWordResultRefresh(views, field, source => createWordFieldLinesResult(source, lines));
+}
+function planWordResultRefresh(views: readonly WordChunkView[], field: WordTocField, result: (source: WordSourceElement) => WordSourceElement): WordTocPlan {
   const changes: WordTocNodeChange[] = [], candidates = new Map<string, WordChunkView>(), removedFields = new Set<string>(), results = new Set(field.resultNodeIds ?? []);
   let active = false, begun = false, ended = false;
   const complex = field.endNodeId !== undefined;
@@ -41,7 +47,7 @@ export function planWordTocRefresh(views: readonly WordChunkView[], field: WordT
           if (begin) {
             if (begun) throw new DocumentError("InvalidDocument", "A TOC has duplicate begin identities.");
             begun = true; containsBegin = true; active = complex;
-            const replace = (value: WordSourceNode): WordSourceNode => value.kind !== "element" ? value : value.attributes["data-node-id"] === field.nodeId ? createWordTocResult(value, entries) : { ...value, children: value.children.map(replace) };
+            const replace = (value: WordSourceNode): WordSourceNode => value.kind !== "element" ? value : value.attributes["data-node-id"] === field.nodeId ? result(value) : { ...value, children: value.children.map(replace) };
             replacements.set(key(run.embed!), replace(run.embed!.source) as WordSourceElement); continue;
           }
           const owned = run.path.some(path => path.attributes["data-word-field-result"] === field.nodeId || results.has(path.attributes["data-node-id"] ?? "")) || !!run.embed && sourceHasResult(run.embed!.source, results);

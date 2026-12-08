@@ -17,3 +17,6 @@ export { WordV3Review } from "./review.js";
 
 export { planWordV3TocRefresh } from "./toc-plan.js";
 export type { WordV3TocField, WordV3TocPlan, WordV3TocNodeChange } from "./toc-plan.js";
+
+export { parseWordV3Clipboard, wordV3ClipboardContent, wordV3ClipboardHtml } from "./clipboard.js";
+export type { WordV3PasteData } from "./clipboard.js";

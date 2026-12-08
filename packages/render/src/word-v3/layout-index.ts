@@ -74,6 +74,8 @@ export class WordLayoutIndex {
   private readonly groups: Group[] = [];
   private readonly groupHeights: Fenwick;
   private readonly groupPages: Fenwick;
+  private readonly sectionGroups = new Map<number, number>();
+  private readonly bookmarkBlocks = new Map<string, { readonly chunkId: string; readonly blockId: string }>();
   constructor(readonly shared: WordSharedData) {
     for (const descriptor of shared.chunks) {
       if (descriptor.sectionIndex === undefined) continue;
@@ -84,6 +86,7 @@ export class WordLayoutIndex {
         const setup = wordPageSetup(section, shared.metadata.pageSetup);
         group = { sectionIndex, setup, pitch: wordPx(setup.height) + WORD_V3_PAGE_GAP, entries: [], heights: new Fenwick([]) };
         this.groups.push(group);
+        this.sectionGroups.set(sectionIndex, this.groups.length - 1);
       }
       const area = Math.max(1, wordPx(group.setup.height - group.setup.margins.top - group.setup.margins.bottom));
       const estimatedContent = Math.max(1, descriptor.tableRows ? (descriptor.tableRows.to - descriptor.tableRows.from) * 24 : descriptor.topNodeIds.length * 24);
@@ -96,6 +99,7 @@ export class WordLayoutIndex {
     this.groupPages = new Fenwick(this.groups.map(g => Math.max(1, Math.ceil((g.heights.total() - 0.001) / g.pitch))));
     this.groupHeights = new Fenwick(this.groups.map((g, i) => this.groupPages.values[i]! * g.pitch));
     this.chunkIds = [...this.entries.keys()];
+    for (const target of Object.values(shared.bookmarkTargets ?? {})) this.bookmarkBlocks.set(target.startNodeId, { chunkId: target.chunkId, blockId: target.blockNodeId });
   }
   private entry(id: string): Entry { const value = this.entries.get(id); if (!value) throw new DocumentError("InvalidOperation", "Unknown body chunk."); return value; }
   getChunk(id: string): WordChunkLayout { return this.entry(id).metrics; }
@@ -107,6 +111,9 @@ export class WordLayoutIndex {
   firstPageForChunk(id: string): number { const e = this.entry(id), g = this.groups[e.group]!; return this.groupPages.prefix(e.group) + Math.floor((g.heights.prefix(e.local) + 0.001) / g.pitch); }
   totalHeightPx(): number { return Math.max(0, this.groupHeights.total() - WORD_V3_PAGE_GAP); }
   pageCount(): number { return this.groupPages.total(); }
+  /** Section totals stay current with Fenwick updates and need no suffix scan. */
+  sectionPageCount(sectionIndex: number): number { const group = this.sectionGroups.get(sectionIndex); return group === undefined ? 0 : this.groupPages.values[group]!; }
+  blockIdForNode(chunkId: string, nodeId: string): string | undefined { const target = this.bookmarkBlocks.get(nodeId); return target?.chunkId === chunkId ? target.blockId : undefined; }
   pageAtScrollY(y: number): number {
     if (!this.groups.length) return 0;
     const group = this.groupHeights.atOffset(Math.max(0, y)), g = this.groups[group]!;

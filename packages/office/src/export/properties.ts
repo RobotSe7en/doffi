@@ -506,7 +506,8 @@ export function runProperties(css: Css, inherited: Css = emptyCss, style = false
   }
   const textShadow = css["--word-text-shadow"];
   if (textShadow && textShadow.trim() !== "none") {
-    const m = /^(\S+)\s+(\S+)\s+(\S+)\s+(.+)$/.exec(textShadow.trim());
+    // CSS normalization may omit the separator between a number and a hash token.
+    const m = /^(\S+)\s+(\S+)\s+(-?\d+(?:\.\d+)?)\s*(.+)$/.exec(textShadow.trim());
     if (m) {
       const blur = Math.max(0, Math.round(points(m[1]!, css) * 12700));
       const dist = Math.max(0, Math.round(points(m[2]!, css) * 12700));
