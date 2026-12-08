@@ -42,6 +42,7 @@ export interface WorkbookV3EditorState {
 }
 
 export function WorkbookV3CellAddress(row: number, column: number): string {
+  if (!Number.isSafeInteger(row) || row < 0 || row >= 1048576 || !Number.isSafeInteger(column) || column < 0 || column >= 16384) throw new RangeError("Invalid workbook address.");
   let name = "";
   for (let n = column + 1; n > 0; n = Math.floor((n - 1) / 26)) name = String.fromCharCode(65 + (n - 1) % 26) + name;
   return name + (row + 1);

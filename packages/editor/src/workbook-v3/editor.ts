@@ -184,7 +184,16 @@ export class WorkbookV3Editor {
     await this.change(async () => { for (let at = from; at <= to; at++) await this.session.setAxisSize(this.surface.sheetId, axis, at, px); });
   }
   async addSheet(name?: string): Promise<string | undefined> { if (this.mode !== "edit") return undefined; const id = await this.session.addSheet(name); this.refreshSheetTabs(); await this.setSheet(id); return id; }
-  async deleteSheet(sheetId: string = this.surface.sheetId): Promise<void> { if (this.mode !== "edit") return; await this.session.deleteSheet(sheetId); this.refreshSheetTabs(); const sheets = this.session.getStyles().workbook.sheets; await this.setSheet(sheets.some(sheet => sheet.sheetId === this.surface.sheetId) ? this.surface.sheetId : sheets[0]!.sheetId); }
+  async deleteSheet(sheetId: string = this.surface.sheetId): Promise<void> {
+    if (this.mode !== "edit") return;
+    const previous = this.surface.sheetId, fallback = this.session.getStyles().workbook.sheets.find(sheet => sheet.sheetId !== sheetId);
+    // Move the view before the catalog drops its active sheet; Worker response latency
+    // must not let a scheduled canvas frame query a deleted identity.
+    if (previous === sheetId && fallback) await this.setSheet(fallback.sheetId);
+    try { await this.session.deleteSheet(sheetId); }
+    catch (error) { if (this.surface.sheetId !== previous && this.session.getStyles().workbook.sheets.some(sheet => sheet.sheetId === previous)) await this.setSheet(previous); throw error; }
+    this.refreshSheetTabs(); this.renderReview(); this.prepareClipboard(); this.emit();
+  }
   async renameSheet(name: string, sheetId: string = this.surface.sheetId): Promise<void> { await this.change(() => this.session.renameSheet(sheetId, name)); }
   get currentMode(): "readonly" | "edit" { return this.mode; }
   get floatingEditor(): FloatingWorkbookEditor | undefined { return this.floating; }
@@ -192,6 +201,8 @@ export class WorkbookV3Editor {
   setMode(mode: "readonly" | "edit"): void { if (mode !== "readonly" && mode !== "edit") throw new Error("Invalid editor mode."); if (mode === "readonly") this.cancelEdit(); this.mode = mode; this.surface.element.setAttribute("aria-readonly", String(mode === "readonly")); this.renderReview(); this.emit(); }
   private hit(event: MouseEvent): WorkbookCanvasHit | undefined { const box = this.surface.element.getBoundingClientRect(); return this.surface.hitTest(event.clientX - box.left, event.clientY - box.top); }
   select(selection: WorkbookCanvasSelection, options: { readonly deferPrefetch?: boolean } = {}): void {
+    const metrics = this.surface.axisMetrics;
+    if (!metrics || ![selection.from, selection.to].every(at => Number.isSafeInteger(at.row) && at.row >= 0 && at.row < metrics.rowCount && Number.isSafeInteger(at.column) && at.column >= 0 && at.column < metrics.columnCount)) throw new DocumentError("InvalidOperation", "Selection lies outside the worksheet.");
     this.surface.setSelection(selection); this.options.onSelectionChange?.(selection);
     if (!options.deferPrefetch) this.prepareClipboard();
     this.renderReview(); this.emit();

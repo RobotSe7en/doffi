@@ -41,7 +41,7 @@ describe("Workbook v3 workbench public interaction API", () => {
         await e.applyStyleToSelection(2); const styled=await original('s1',0,0), error=await original('s1',0,1); await s.undo(); const undone=await original('s1',0,0); await s.redo();
         let invalid=false, over=false;try{await e.applyStyleToSelection(99);}catch{invalid=true;}
         e.select({from:{row:0,column:0},to:{row:99,column:19}});try{await e.applyStyleToSelection(1);}catch{over=true;}
-        s.getCell=original;await e.dispose();await s.dispose();return{styled,error,undone,peak,calls,invalid,over,errors:window.__workbookErrors};
+        await e.dispose();await s.dispose();return{styled,error,undone,peak,calls,invalid,over,errors:window.__workbookErrors};
       })()`);
       expect(result.styled).toMatchObject({ formula: "=SUM(A2:A3)", value: 60, styleId: 2 }); expect(result.error).toMatchObject({ value: "#N/A", error: true, styleId: 2 });
       expect(result.undone.formula).toBe("=SUM(A2:A3)"); expect(result.undone.styleId ?? 0).toBe(0); expect(result.peak).toBeLessThanOrEqual(16); expect(result.calls).toBe(32);
@@ -61,7 +61,7 @@ describe("Workbook v3 workbench public interaction API", () => {
         e.select({from:{row:0,column:3},to:{row:0,column:3}});await e.clipboardReady();const before=calls;
         const text=await e.copySelection();e.select({from:{row:0,column:4},to:{row:0,column:4}});await e.paste(text);const pasted=await original('s1',0,4);await s.undo();const undone=await original('s1',0,4);await s.redo();
         e.select({from:{row:0,column:3},to:{row:0,column:3}});const cut=await e.cutSelection();e.select({from:{row:1,column:3},to:{row:1,column:3}});await e.paste(cut);const moved=await original('s1',1,3),old=await original('s1',0,3);
-        s.getCell=original;await e.dispose();await s.dispose();return{before,calls,peak,pasted,undone,moved,old,errors:window.__workbookErrors};
+        await e.dispose();await s.dispose();return{before,calls,peak,pasted,undone,moved,old,errors:window.__workbookErrors};
       })()`);
       expect(result.before).toBe(0); expect(result.calls).toBe(2); expect(result.peak).toBeLessThanOrEqual(16);
       expect(result.pasted.formula.replace(/[()]/g, "")).toBe("=B1+$B$2"); expect(result.pasted.styleId).toBe(2); expect(result.undone).toMatchObject({ value: 4 });
@@ -109,4 +109,33 @@ describe("Workbook v3 workbench public interaction API", () => {
       for (const key of ["single", "badColumn", "rowLimit", "columnLimit"]) expect(result[key]).toBe(true); expect(result.errors).toEqual([]);
     } finally { await harness.close(); }
   });
+  it("routes row/column, merge, freeze, sorting and sheet operations through real Worker history", async () => {
+    const harness = await createWorkbookUIBrowser({ rows: 100, columns: 20, formulas: 20 });
+    try {
+      const result = await harness.page.evaluate<Record<string, any>>(String.raw`(async () => {
+        await window.openWorkbook();const e=window.__workbookUIEditor,s=window.workbookSession;const step=async(name,action)=>{try{return await action();}catch(error){throw new Error(name+': '+error.message);}};
+        const initial=e.getState();const id=await step("addSheet",()=>e.addSheet('日常工作'));
+        await s.setCells([{sheetId:id,row:10,column:0,cell:{value:4}},{sheetId:id,row:10,column:1,cell:{value:1}},{sheetId:id,row:11,column:0,cell:{value:2}},{sheetId:id,row:11,column:1,cell:{value:3}}]);
+        e.select({from:{row:10,column:0},to:{row:10,column:0}});await step("insertRows",()=>e.insertRows(10,1));const rowMoved=(await s.getCell(id,11,0)).value;
+        const canUndo=e.getState().canUndo;await step("undo",()=>e.undo());const rowRestored=(await s.getCell(id,10,0)).value,canRedo=e.getState().canRedo;await step("redo",()=>e.redo());await step("deleteRows",()=>e.deleteRows(10,1));
+        await step("insertColumns",()=>e.insertColumns(0,1));const columnMoved=(await s.getCell(id,10,1)).value;await step("deleteColumns",()=>e.deleteColumns(0,1));
+        e.select({from:{row:10,column:0},to:{row:11,column:1}});await step("mergeSelection",()=>e.mergeSelection());const merges=s.getStyles().workbook.sheets.find(sheet=>sheet.sheetId===id).metadata.merges.slice();
+        await step("undo",()=>e.undo());const mergeUndo=(await s.getCell(id,11,1)).value;await step("redo",()=>e.redo());await step("unmergeSelection",()=>e.unmergeSelection());const unmerged=s.getStyles().workbook.sheets.find(sheet=>sheet.sheetId===id).metadata.merges.length;
+        await step("undo",()=>e.undo());await step("undo",()=>e.undo());
+        await step("setFreezeAtActiveCell",()=>e.setFreezeAtActiveCell());const frozen={rows:e.surface.axisMetrics.frozenRows,columns:e.surface.axisMetrics.frozenColumns};await step("clearFreeze",()=>e.clearFreeze());
+        e.select({from:{row:10,column:0},to:{row:10,column:0}});await step("setSelectedAxisSize",()=>e.setSelectedAxisSize('row',27));await step("setSelectedAxisSize",()=>e.setSelectedAxisSize('column',91));const sized=await s.queryAxisPosition(id,10,0);
+        e.select({from:{row:10,column:0},to:{row:11,column:1}});await step("sortSelection",()=>e.sortSelection(true));const sorted=(await s.getCell(id,10,0)).value;await step("undo",()=>e.undo());
+        e.select({from:{row:10,column:0},to:{row:10,column:0}});await step("filterByActiveColumn",()=>e.filterByActiveColumn());const filtered=await s.readFilterState(id);await step("clearActiveFilter",()=>e.clearActiveFilter());
+        await step("renameSheet",()=>e.renameSheet('已重命名'));const renamed=e.getState().sheets.find(sheet=>sheet.sheetId===id).name;
+        await step("setSheet",()=>e.setSheet('s1'));await step("setSheet",()=>e.setSheet(id));await step("deleteSheet",()=>e.deleteSheet());const final=e.getState();
+        await step("dispose",()=>e.dispose());await s.dispose();return{initial,canUndo,canRedo,rowMoved,rowRestored,columnMoved,merges,mergeUndo,unmerged,frozen,sized,sorted,filtered:!!filtered,renamed,final,errors:window.__workbookErrors};
+      })()`);
+      expect(result.initial.canUndo).toBe(false); expect(result.canUndo).toBe(true); expect(result.canRedo).toBe(true);
+      expect(result.rowMoved).toBe(4); expect(result.rowRestored).toBe(4); expect(result.columnMoved).toBe(4);
+      expect(result.merges).toEqual([{ from: { row: 10, column: 0 }, to: { row: 11, column: 1 } }]); expect(result.mergeUndo).toBe(3); expect(result.unmerged).toBe(0);
+      expect(result.frozen).toEqual({ rows: 11, columns: 1 }); expect(result.sized).toMatchObject({ height: 27, width: 91 }); expect(result.sorted).toBe(2); expect(result.filtered).toBe(true);
+      expect(result.renamed).toBe("已重命名"); expect(result.final.sheets).toHaveLength(2); expect(result.final.activeSheetId).toBe("s1"); expect(result.errors).toEqual([]);
+    } finally { await harness.close(); }
+  });
+
 });
