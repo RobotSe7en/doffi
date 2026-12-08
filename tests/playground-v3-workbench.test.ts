@@ -34,16 +34,16 @@ async function download(page: Page, extension: string): Promise<Uint8Array> {
   const waiting = page.waitForEvent("download"); await page.getByRole("button", { name: "下载 " + extension, exact: true }).click();
   const path = await (await waiting).path(); if (!path) throw new Error("Missing Office download."); return new Uint8Array(await readFile(path));
 }
-async function wordCaret(page: Page, text = "", end = true, cell = false): Promise<void> {
+async function wordCaret(page: Page, text = "", end = true, cell = false, all = false): Promise<void> {
   await page.waitForFunction(options => { const stage = document.querySelector("[data-word-v3-canvas]")?.shadowRoot?.querySelector('[role="textbox"]'); return !!stage && [...stage.querySelectorAll(options.cell ? "td p,td h1" : ".word-v3-body p,.word-v3-body h1,.word-v3-body h2")].some(node => !options.text || node.textContent?.includes(options.text)); }, { text, cell });
   await page.locator("[data-word-v3-canvas]").evaluate((element, options) => {
     const root = element.shadowRoot!, stage = root.querySelector<HTMLElement>('[role="textbox"]')!;
     const candidates = [...stage.querySelectorAll<HTMLElement>(options.cell ? "td p,td h1" : ".word-v3-body p,.word-v3-body h1,.word-v3-body h2")];
     const target = candidates.find(node => !options.text || node.textContent?.includes(options.text)); if (!target) throw new Error("Word paragraph unavailable.");
-    stage.focus(); const range = document.createRange(); range.selectNodeContents(target); range.collapse(!options.end);
+    stage.focus(); const range = document.createRange(); range.selectNodeContents(target); if (!options.all) range.collapse(!options.end);
     const selection = (root as ShadowRoot & { getSelection?: () => Selection }).getSelection?.() ?? document.getSelection()!; selection.removeAllRanges(); selection.addRange(range);
     document.dispatchEvent(new Event("selectionchange"));
-  }, { text, end, cell });
+  }, { text, end, cell, all });
 }
 async function wordText(page: Page): Promise<string> { return page.locator("[data-word-v3-canvas]").evaluate(element => element.shadowRoot!.querySelector(".word-v3-stage")!.textContent ?? ""); }
 async function workbookAddress(page: Page, address: string): Promise<void> { const input = page.getByRole("textbox", { name: "名称框", exact: true }); await input.fill(address); await input.press("Enter"); }
@@ -98,6 +98,10 @@ it("edits Word text, lists and tables, replaces atomically and reopens the DOCX 
       stage.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data })); return !key.defaultPrevented;
     });
     expect(nativePaste).toBe(true); await expect.poll(() => wordText(page)).toContain("LAN plain"); expect(await wordText(page)).not.toContain("RICH_HTML");
+    await wordCaret(page, "Workbench title", true, false, true);
+    await page.getByRole("button", { name: "插入链接", exact: true }).click();
+    await page.getByRole("textbox", { name: "链接地址", exact: true }).fill("https://example.com/workbench");
+    await page.getByRole("button", { name: "应用链接", exact: true }).click();
     const bytes = await download(page, "DOCX"), store = new InMemoryChunkStore({ formatVersion: 2, documentId: "word-e2e", kind: "document", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
     await importDocxToChunkedPackage(bytes, store, { documentId: "word-e2e" });
     const session = createWordKernelSession({ store, actorId: "verify", clientOptions: { inlineFallback: true } }); await session.open();
@@ -107,6 +111,7 @@ it("edits Word text, lists and tables, replaces atomically and reopens the DOCX 
       expect(text).toContain("Workbench title"); expect(nodes.some(node => node.attributes["data-word-style"] === "Heading1")).toBe(true); expect(text).toContain("needle needle LAN plain"); expect(nodes.some(node => node.kind === "table")).toBe(true);
       const formats = nodes.flatMap(node => { const id = node.attributes["data-word-numbering"]; return id ? session.getStyles().word.metadata.word!.numbering.find(definition => definition.numberingId === id)?.levels.map(level => level.format) ?? [] : []; });
       expect(formats).toContain("bullet"); expect(formats).toContain("decimal");
+      expect(nodes.flatMap(node => node.runs ?? []).some(run => ({ ...run.sourceMarks, ...run.marks }).hyperlink === "https://example.com/workbench")).toBe(true);
     } finally { await session.dispose(); }
     expect(errors).toEqual([]);
   } finally { await page.close(); }
