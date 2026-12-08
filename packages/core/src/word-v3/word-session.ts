@@ -439,7 +439,12 @@ export class WordKernelSession {
     const assets = wordChunkAssetReferences(value.view).filter(ref => !this.styles.word.assets[ref.path]);
     if (assets.length)
       this.styles = setWordStyles(this.styles.tokens, this.styles.themeCss, { ...this.styles.word, assets: { ...this.styles.word.assets, ...Object.fromEntries(assets.map(ref => [ref.path, ref])) } });
-    for (const record of value.view.records)
+    for (const record of value.view.records) {
+      if (record.field === "numberingDefinitions") {
+        const definition = record.value as unknown as WordMetadata["numbering"][number], word = this.styles.word.metadata.word;
+        if (word && !word.numbering.some(n => n.numberingId === definition.numberingId) && (this.ownBranch() === "main" || !projection.suggestions.some(h => h.branchId === this.ownBranch() && h.status === "pending" && h.operation.payload.kind === "map-set" && h.operation.payload.key === `record:numberingDefinitions:${definition.numberingId}`)))
+          this.styles = setWordStyles(this.styles.tokens, this.styles.themeCss, { ...this.styles.word, metadata: { ...this.styles.word.metadata, word: { ...word, numbering: [...word.numbering, definition] } } });
+      }
       if (record.field === "styleDefinitions") {
         const definition = record.value as unknown as {
           style: WordMetadata["styles"][number];
@@ -448,6 +453,7 @@ export class WordKernelSession {
         if ((this.ownBranch() === "main" || !projection.suggestions.some(h => h.branchId === this.ownBranch() && h.status === "pending" && h.operation.payload.kind === "map-set" && h.operation.payload.key === `record:styleDefinitions:${definition.style.styleId}`)) && word && !word.styles.some(s => s.styleId === definition.style.styleId))
           this.styles = setWordStyles(this.styles.tokens, this.styles.themeCss + "\n" + definition.css, { ...this.styles.word, metadata: { ...this.styles.word.metadata, word: { ...word, styles: [...word.styles, definition.style] } } });
       }
+    }
     this.loaded.set(projection.chunkId, value);
     this.updateOutline(projection.chunkId, value.view);
     this.updateFieldIndices(value.view);
@@ -1082,8 +1088,18 @@ export class WordKernelSession {
         tx.removeKey(chunkId, node.nodeId, "attr:data-word-level");
       }
       else {
-        if (!Number.isInteger(level) || level < 0 || level > 8 || !this.styles.word.metadata.word?.numbering.some(n => n.numberingId === numberingId))
+        if (!Number.isInteger(level) || level < 0 || level > 8)
           fail("Unknown list definition or invalid level.");
+        if (!this.styles.word.metadata.word?.numbering.some(n => n.numberingId === numberingId)) {
+          if (!["doffi-bullet", "doffi-decimal"].includes(numberingId) || !this.styles.word.metadata.word)
+            fail("Unknown list definition or invalid level.");
+          const bullet = numberingId === "doffi-bullet";
+          const definition: WordMetadata["numbering"][number] = {
+            numberingId, multiLevelType: "multilevel",
+            levels: Array.from({ length: 9 }, (_, index) => ({ level: index, start: 1, format: bullet ? "bullet" : "decimal", text: bullet ? ["•", "◦", "▪"][index % 3]! : `%${index + 1}.`, suffix: "tab", cssClass: `${numberingId}-${index}` })),
+          };
+          tx.set(chunkId, this.styles.word.chunks.find(d => d.chunkId === chunkId)!.rootNodeId, `record:numberingDefinitions:${numberingId}`, { field: "numberingDefinitions", index: 1000000 + this.serial, value: wordValue(definition) });
+        }
         tx.set(chunkId, node.nodeId, "attr:data-word-numbering", numberingId);
         tx.set(chunkId, node.nodeId, "attr:data-word-level", String(level));
       }
@@ -1882,7 +1898,12 @@ export class WordKernelSession {
       for (const [chunkId, loaded] of this.loaded) {
         const view = this.ownBranch() === "main" ? loaded.view : projectWordChunk((await this.client.querySemanticSlice({ chunkIds: [chunkId], branchId: "main" })).chunks[0]!, this.styles);
         main.push(view);
-        for (const record of view.records)
+        for (const record of view.records) {
+          if (record.field === "numberingDefinitions") {
+            const definition = record.value as unknown as WordMetadata["numbering"][number], word = this.styles.word.metadata.word;
+            if (word && !word.numbering.some(n => n.numberingId === definition.numberingId))
+              this.styles = setWordStyles(this.styles.tokens, this.styles.themeCss, { ...this.styles.word, metadata: { ...this.styles.word.metadata, word: { ...word, numbering: [...word.numbering, definition] } } });
+          }
           if (record.field === "styleDefinitions") {
             const { style, css } = record.value as unknown as {
               style: WordMetadata["styles"][number];
@@ -1891,6 +1912,7 @@ export class WordKernelSession {
             if (word && !word.styles.some(s => s.styleId === style.styleId))
               this.styles = setWordStyles(this.styles.tokens, this.styles.themeCss + "\n" + css, { ...this.styles.word, metadata: { ...this.styles.word.metadata, word: { ...word, styles: [...word.styles, style] } } });
           }
+        }
       }
       for (const view of main) this.updateFieldIndices(view);
       this.derivedChangedChunks.clear();

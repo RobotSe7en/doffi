@@ -113,6 +113,11 @@ export function assembleWordPackage(documentId: string, styles: WordStyles, view
       const value = record.value as Record<string, unknown>;
       if (record.field === "review" || record.field === "section-review" || record.field === "fieldRemovals")
         continue;
+      if (record.field === "numberingDefinitions") {
+        const definition = record.value as unknown as WordMetadata["numbering"][number];
+        if (!metadata.word.numbering.some(n => n.numberingId === definition.numberingId)) metadata.word.numbering.push(definition);
+        continue;
+      }
       if (record.field === "styleDefinitions") {
         const definition = value as unknown as {
           style: NonNullable<typeof metadata.word>["styles"][number];
