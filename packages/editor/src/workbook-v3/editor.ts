@@ -180,7 +180,6 @@ export class WorkbookV3Editor {
   async setSelectedAxisSize(axis: "row" | "column", px: number): Promise<void> {
     if ((axis !== "row" && axis !== "column") || !Number.isFinite(px) || px < 0 || px > (axis === "row" ? 409 / 0.75 : 1785)) throw new DocumentError("InvalidOperation", "Axis size is outside its native limits.");
     const range = this.bounded(), from = axis === "row" ? range.from.row : range.from.column, to = axis === "row" ? range.to.row : range.to.column;
-    if (to - from + 1 > MAX_PREFETCH_CELLS) throw new DocumentError("ResourceLimitExceeded", "Axis resizing is limited to 1024 indexes.");
     await this.change(async () => { for (let at = from; at <= to; at++) await this.session.setAxisSize(this.surface.sheetId, axis, at, px); });
   }
   async addSheet(name?: string): Promise<string | undefined> { if (this.mode !== "edit") return undefined; const id = await this.session.addSheet(name); this.refreshSheetTabs(); await this.setSheet(id); return id; }
