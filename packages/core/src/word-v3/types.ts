@@ -175,7 +175,7 @@ export interface WordClipboardImage {
 }
 export interface WordClipboardRun {
   readonly text?: string;
-  readonly marks?: Readonly<Pick<import("./word-session.js").WordFormat, "bold" | "italic" | "underline" | "color" | "fontSize" | "ascii" | "hAnsi" | "eastAsia" | "cs" | "hyperlink">>;
+  readonly marks?: Readonly<Pick<import("./word-session.js").WordFormat, "bold" | "italic" | "underline" | "strike" | "background" | "color" | "fontSize" | "ascii" | "hAnsi" | "eastAsia" | "cs" | "hyperlink">>;
   readonly image?: WordClipboardImage;
 }
 export interface WordClipboardParagraph {

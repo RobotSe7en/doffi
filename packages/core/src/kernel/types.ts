@@ -16,7 +16,7 @@ export interface ItemRangeAnchor {
 export interface MovableContainerAnchor { readonly kind: "node-item"; readonly nodeId: string }
 export interface CellCoordinateAnchor { readonly kind: "cell-coord"; readonly sheetId: string; readonly row: number; readonly col: number }
 export type KernelAnchor = ItemRangeAnchor | MovableContainerAnchor | CellCoordinateAnchor;
-export type KernelMarkKey = "bold" | "italic" | "underline" | "color" | "fontSize" | "ascii" | "hAnsi" | "eastAsia" | "cs" | "hyperlink" | "revision";
+export type KernelMarkKey = "bold" | "italic" | "underline" | "strike" | "background" | "color" | "fontSize" | "ascii" | "hAnsi" | "eastAsia" | "cs" | "hyperlink" | "revision";
 export type KernelOpPayload =
   | { readonly kind: "text-insert"; readonly left: ItemId | null; readonly right: ItemId | null; readonly text: string }
   | { readonly kind: "text-delete"; readonly spans: readonly ItemSpan[] }

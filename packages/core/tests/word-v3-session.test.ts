@@ -488,3 +488,17 @@ it("registers built-in numbering lazily, keeps custom validation and persists de
   expect(model.snapshot().metadata.word!.numbering.filter(n => n.numberingId.startsWith("doffi-"))).toHaveLength(2);
   await reopened.dispose();
 });
+
+it("exposes history and persists combined strike/underline/highlight through the shared projection", async () => {
+  const target = await store(plan()), s = createWordKernelSession({ actorId: "marks", store: target, clientOptions: { inlineFallback: true } }); await s.open();
+  expect(s.canUndo).toBe(false); expect(s.canRedo).toBe(false);
+  await s.formatText("p0", 0, 2, { underline: true, strike: true, background: "#ffff00" });
+  expect(s.canUndo).toBe(true);
+  const { wordNodeHtml } = await import("../src/word-v3/block-projection.js");
+  const html = wordNodeHtml(paragraph(s));
+  expect(html).toContain("text-decoration-line:underline line-through"); expect(html).toContain("background-color:#ffff00");
+  await s.undo(); expect(s.canRedo).toBe(true); expect(wordNodeHtml(paragraph(s))).not.toContain("line-through");
+  await s.redo(); await s.flush(); await s.dispose();
+  const next = createWordKernelSession({ actorId: "reopen-marks", store: target, clientOptions: { inlineFallback: true } }); await next.open();
+  expect(wordNodeHtml(paragraph(next))).toContain("background-color:#ffff00"); await next.dispose();
+});

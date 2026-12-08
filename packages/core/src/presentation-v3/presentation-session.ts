@@ -115,6 +115,8 @@ export class PresentationKernelSession {
     private readonly pending = new Map<string, Promise<SlideChunkView>>();
     private readonly catalogClocks = new Map<string, OpEnvelope>();
     private readonly history = new BoundedSyncHistory(imported);
+    get canUndo(): boolean { return this.undoStack.length > 0; }
+    get canRedo(): boolean { return this.redoStack.length > 0; }
     private readonly undoStack: History[] = [];
     private readonly redoStack: History[] = [];
     private readonly branches = new Map<string, Set<string>>();
@@ -858,7 +860,7 @@ export class PresentationKernelSession {
     reorderSlide(chunkId: string, beforeChunkId?: string, options?: KernelOpOptions): Promise<void> { return this.edit(async (tx) => { const view = await this.ensure(chunkId), slides = this.getSlides().filter(s => s.chunkId !== chunkId), index = beforeChunkId ? slides.findIndex(s => s.chunkId === beforeChunkId) : slides.length; if (index < 0)
         fail("Unknown slide reorder target."); tx.set(chunkId, view.descriptor.rootNodeId, "slidePosition", presentationPositionBetween(slides[index - 1]?.position, slides[index]?.position)); }, options); }
     /** Clones current loaded subtrees, including pending CAS references, in one history entry. */
-    cloneObjects(sourceChunkId: string, nodeIds: readonly string[], targetChunkId: string, offset: { readonly x: number; readonly y: number }): Promise<string[]> {
+    cloneObjects(sourceChunkId: string, nodeIds: readonly string[], targetChunkId: string, offset: { readonly x: number; readonly y: number }, options: { readonly removeSources?: boolean } = {}): Promise<string[]> {
         return this.edit(async tx => {
             if (!Array.isArray(nodeIds) || nodeIds.length === 0 || nodeIds.length > 10000 || !offset || !Number.isFinite(offset.x) || !Number.isFinite(offset.y)) fail("Invalid object clone request.");
             const source = await this.ensure(sourceChunkId), target = await this.ensure(targetChunkId), selected = new Set(nodeIds);
@@ -915,6 +917,7 @@ export class PresentationKernelSession {
             const dataIds = new Set(charts.map(c => c.dataSetId));
             record("dataSets", ((source.records.dataSets ?? []) as unknown as PresentationMetadata["dataSets"]).filter(d => dataIds.has(d.dataSetId)).map(d => ({ ...d, dataSetId: remap.get(d.dataSetId)! })));
             record("hyperlinks", ((source.records.hyperlinks ?? []) as unknown as PresentationMetadata["hyperlinks"]).filter(l => remap.has(l.nodeId)).map(l => ({ ...l, nodeId: remap.get(l.nodeId)! })));
+            if (options.removeSources) for (const root of roots) tx.deleted(sourceChunkId, root.nodeId, true);
             return roots.map(root => remap.get(root.nodeId)!);
         });
     }

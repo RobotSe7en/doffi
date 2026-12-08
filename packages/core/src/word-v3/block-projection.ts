@@ -185,7 +185,7 @@ function paragraphRuns(node: {
     while (eventIndex < events.length && events[eventIndex]!.at <= a) {
       const event = events[eventIndex++]!, value = event.mark.value;
       if (event.add)
-        active[event.mark.key] = value && typeof value === "object" && !Array.isArray(value) && (value as Record<string, KernelValue>).wordReset === true ? ["bold", "italic", "underline"].includes(event.mark.key) ? false : null : value;
+        active[event.mark.key] = value && typeof value === "object" && !Array.isArray(value) && (value as Record<string, KernelValue>).wordReset === true ? ["bold", "italic", "underline", "strike"].includes(event.mark.key) ? false : null : value;
       else
         delete active[event.mark.key];
     }
@@ -305,17 +305,19 @@ function markHtml(run: WordInlineRun, content: string, identity: string): string
       css.push(`font-weight:${value === true ? "bold" : "normal"}`);
     else if (key === "italic")
       css.push(`font-style:${value === true ? "italic" : "normal"}`);
-    else if (key === "underline") {
-      css.push(`text-decoration-line:${value === true ? "underline" : "none"}`);
-      if (value !== true)
-        css.push("--office-font-decoration-reset:all");
-    }
+    else if (key === "background")
+      css.push(`background-color:${value === null ? "transparent" : String(value)}`);
     else if (key === "color")
       css.push(`color:${value === null ? "inherit" : String(value)}`);
     else if (key === "fontSize")
       css.push(`font-size:${value === null ? "inherit" : typeof value === "number" ? value + "pt" : String(value)}`);
     else if (["ascii", "hAnsi", "eastAsia", "cs"].includes(key))
       css.push(`--word-font-${key}:${value === null ? "initial" : String(value)}`);
+  }
+  if (["underline", "strike"].some(key => marks[key] !== undefined && marks[key] !== run.sourceMarks?.[key])) {
+    const effective = { ...run.sourceMarks, ...marks };
+    css.push("text-decoration-line:" + ([effective.underline === true ? "underline" : "", effective.strike === true ? "line-through" : ""].filter(Boolean).join(" ") || "none"));
+    css.push("--office-font-decoration-reset:all");
   }
   if (["ascii", "hAnsi", "eastAsia", "cs"].some(role => marks[role] !== undefined && marks[role] !== run.sourceMarks?.[role])) {
     const role = run.path.map(p => p.attributes["data-word-script"]).filter(Boolean).pop() ?? wordScriptRole([...run.text][0] ?? " ");

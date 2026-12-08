@@ -313,7 +313,7 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
             // inheritance remains a shared style reference, so changing Heading works.
             const css = Object.assign({}, ...piece.path.map(p => wordCssProperties(p.attributes.style ?? ""))) as Record<string, string>;
             const effective = resolver.get(styleNode(piece.node ?? node)), base = resolver.get(styleNode(node));
-            for (const property of ["font-weight", "font-style", "text-decoration-line", "color", "font-size", "--word-font-ascii", "--word-font-hAnsi", "--word-font-eastAsia", "--word-font-cs"])
+            for (const property of ["font-weight", "font-style", "text-decoration-line", "background-color", "color", "font-size", "--word-font-ascii", "--word-font-hAnsi", "--word-font-eastAsia", "--word-font-cs"])
               if (css[property] === undefined && effective[property] !== undefined && effective[property] !== base[property])
                 css[property] = effective[property]!;
             const mark = (key: KernelMarkKey, value: KernelValue): void => {
@@ -329,8 +329,11 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
               mark("bold", /bold|^[6-9]00$/.test(css["font-weight"]));
             if (css["font-style"] !== undefined)
               mark("italic", css["font-style"] === "italic");
-            if (css["text-decoration-line"] !== undefined)
+            if (css["text-decoration-line"] !== undefined) {
               mark("underline", css["text-decoration-line"].includes("underline"));
+              mark("strike", css["text-decoration-line"].includes("line-through"));
+            }
+            if (css["background-color"] !== undefined) mark("background", css["background-color"]);
             if (css.color !== undefined)
               mark("color", css.color);
             if (css["font-size"] !== undefined)

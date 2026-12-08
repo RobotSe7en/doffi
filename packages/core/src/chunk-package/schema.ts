@@ -22,7 +22,7 @@ function payloadSchema(valueSchema: z.ZodType<KernelValue>): z.ZodType<KernelOpP
   z.strictObject({ kind: z.literal("text-insert"), left: ItemIdSchema.nullable(), right: ItemIdSchema.nullable(), text: z.string().min(1).max(1_000_000) }),
   z.strictObject({ kind: z.literal("text-delete"), spans: z.array(span).max(100_000) }),
   z.strictObject({ kind: z.literal("text-restore"), spans: z.array(span).max(100_000), deletion: ItemIdSchema }),
-  z.strictObject({ kind: z.literal("mark"), start: ItemIdSchema, end: ItemIdSchema, key: z.enum(["bold", "italic", "underline", "color", "fontSize", "ascii", "hAnsi", "eastAsia", "cs", "hyperlink", "revision"]), value: valueSchema, expand: z.enum(["none", "before", "after", "both"]), context: z.array(span).optional() }),
+  z.strictObject({ kind: z.literal("mark"), start: ItemIdSchema, end: ItemIdSchema, key: z.enum(["bold", "italic", "underline", "strike", "background", "color", "fontSize", "ascii", "hAnsi", "eastAsia", "cs", "hyperlink", "revision"]), value: valueSchema, expand: z.enum(["none", "before", "after", "both"]), context: z.array(span).optional() }),
   z.strictObject({ kind: z.literal("tree-create"), nodeId: id, parentId: id.nullable(), position: z.string().max(4096), nodeKind: id }),
   z.strictObject({ kind: z.literal("tree-move"), nodeId: id, parentId: id.nullable(), position: z.string().max(4096) }),
   z.strictObject({ kind: z.literal("tree-delete"), nodeId: id, deleted: z.boolean() }),

@@ -6,6 +6,7 @@ import { WordSyncHistory, wordOpEnd, wordImportOp, wordVectorSeq } from "./sync-
 import { wordImageSize } from "./image-size.js";
 import { validateAssetFormat } from "../document/assets.js";
 import { wordChunkAssetReferences } from "./asset-references.js";
+import { isValidCssPropertyValue } from "../document/css.js";
 import { SourceStyleResolver } from "../document/source-css.js";
 import type { SourceStyleNode } from "../document/source-css.js";
 import { DEFAULT_DOCUMENT_READ_LIMITS } from "../document/validation.js";
@@ -54,6 +55,8 @@ export interface WordFormat {
   readonly bold?: boolean | null;
   readonly italic?: boolean | null;
   readonly underline?: boolean | null;
+  readonly strike?: boolean | null;
+  readonly background?: string | null;
   readonly color?: string | null;
   readonly fontSize?: string | number | null;
   readonly ascii?: string | null;
@@ -117,9 +120,9 @@ export function validateWordClipboardContent(value: unknown): asserts value is W
       if ((run.text === undefined) === (run.image === undefined)) fail("A clipboard run needs text or one image.");
       if (run.text !== undefined) string(run.text);
       if (run.marks !== undefined) {
-        const marks = object(run.marks, ["bold", "italic", "underline", "color", "fontSize", "ascii", "hAnsi", "eastAsia", "cs", "hyperlink"]);
+        const marks = object(run.marks, ["bold", "italic", "underline", "strike", "background", "color", "fontSize", "ascii", "hAnsi", "eastAsia", "cs", "hyperlink"]);
         for (const [key, val] of Object.entries(marks)) {
-          if (["bold", "italic", "underline"].includes(key)) { if (typeof val !== "boolean") fail("Invalid clipboard mark."); }
+          if (["bold", "italic", "underline", "strike"].includes(key)) { if (typeof val !== "boolean") fail("Invalid clipboard mark."); }
           else if (key === "fontSize" && typeof val === "number") { if (!Number.isFinite(val) || val <= 0 || val > 10000) fail("Invalid clipboard font size."); }
           else { string(val); if (/[;{}]|url\s*\(|expression\s*\(/i.test(val as string)) fail("Unsafe clipboard mark."); }
           if (key === "hyperlink" && !/^(?:https?:|mailto:)/i.test(val as string)) fail("Unsafe clipboard hyperlink.");
@@ -258,6 +261,8 @@ export class WordKernelSession {
   private opened = false;
   private disposed = false;
   private queue: Promise<unknown> = Promise.resolve();
+  get canUndo(): boolean { return this.undoStack.length > 0; }
+  get canRedo(): boolean { return this.redoStack.length > 0; }
   private readonly undoStack: History[] = [];
   private readonly redoStack: History[] = [];
   private readonly unsubs: (() => void)[] = [];
@@ -876,7 +881,7 @@ export class WordKernelSession {
     for (const current of chain)
       parent = { tag: current.tagName, attrs: current.attributes, parent };
     const style = this.styles.word.metadata.word?.styles.find(s => s.styleId === node.attributes["data-word-style"]), css = this.formattingResolver.resolver.get({ tag: "span", attrs: { class: [style?.runCssClass, style?.components?.r].filter(Boolean).join(" ") }, parent }), family = css["font-family"] ?? "serif";
-    return { bold: /bold|^[6-9]00$/.test(css["font-weight"] ?? ""), italic: css["font-style"] === "italic", underline: (css["text-decoration-line"] ?? "").includes("underline"), color: css.color ?? "#000000", fontSize: css["font-size"] ?? "12pt", ...Object.fromEntries(["ascii", "hAnsi", "eastAsia", "cs"].map(role => [role, css[`--word-font-${role}`] ?? family])) };
+    return { bold: /bold|^[6-9]00$/.test(css["font-weight"] ?? ""), italic: css["font-style"] === "italic", underline: (css["text-decoration-line"] ?? "").includes("underline"), strike: (css["text-decoration-line"] ?? "").includes("line-through"), background: css["background-color"] ?? "transparent", color: css.color ?? "#000000", fontSize: css["font-size"] ?? "12pt", ...Object.fromEntries(["ascii", "hAnsi", "eastAsia", "cs"].map(role => [role, css[`--word-font-${role}`] ?? family])) };
   }
   formatText(target: WordNodeTarget, from: number, to: number, format: WordFormat | "clear", options: KernelOpOptions = {}): Promise<void> {
     return this.formatTextRanges([{ target, from, to }], format, options);
@@ -884,7 +889,9 @@ export class WordKernelSession {
   /** A cross-paragraph format command commits and compensates as one operation. */
   formatTextRanges(ranges: readonly Pick<WordTextRangeEdit, "target" | "from" | "to">[], format: WordFormat | "clear", options: KernelOpOptions = {}): Promise<void> {
     return this.edit(async tx => {
-      const values = format === "clear" ? Object.fromEntries(["bold", "italic", "underline", "color", "fontSize", "ascii", "hAnsi", "eastAsia", "cs", "hyperlink"].map(key => [key, null])) : format;
+      const values = format === "clear" ? Object.fromEntries(["bold", "italic", "underline", "strike", "background", "color", "fontSize", "ascii", "hAnsi", "eastAsia", "cs", "hyperlink"].map(key => [key, null])) : format;
+      if (values.strike !== undefined && values.strike !== null && typeof values.strike !== "boolean") fail("Invalid strike mark.");
+      if (values.background !== undefined && values.background !== null && (typeof values.background !== "string" || !isValidCssPropertyValue("background-color", values.background) || /[;{}!]|var\(/i.test(values.background))) fail("Invalid highlight color.");
       const parts = [];
       for (const range of ranges) parts.push(...await this.textParts(range.target, range.from, range.to));
       for (const part of parts) {
@@ -1539,7 +1546,7 @@ export class WordKernelSession {
                   if (replacement)
                     tx.set(chunkId, root, `inline-format:${revision.nodeId}`, replacement);
                   const css = { ...wordCssProperties(before.attributes?.style ?? ""), ...before.properties };
-                  const values: WordFormat = { bold: /bold|^[6-9]00$/.test(css["font-weight"] ?? ""), italic: css["font-style"] === "italic", underline: (css["text-decoration-line"] ?? "").includes("underline"), color: css.color ?? null, fontSize: css["font-size"] ?? null, ascii: css["--word-font-ascii"] ?? null, hAnsi: css["--word-font-hAnsi"] ?? null, eastAsia: css["--word-font-eastAsia"] ?? null, cs: css["--word-font-cs"] ?? null };
+                  const values: WordFormat = { bold: /bold|^[6-9]00$/.test(css["font-weight"] ?? ""), italic: css["font-style"] === "italic", underline: (css["text-decoration-line"] ?? "").includes("underline"), strike: (css["text-decoration-line"] ?? "").includes("line-through"), background: css["background-color"] ?? "transparent", color: css.color ?? null, fontSize: css["font-size"] ?? null, ascii: css["--word-font-ascii"] ?? null, hAnsi: css["--word-font-hAnsi"] ?? null, eastAsia: css["--word-font-eastAsia"] ?? null, cs: css["--word-font-cs"] ?? null };
                   for (const origin of origins.filter(o => o.path.some(p => p.attributes["data-node-id"] === revision.nodeId))) {
                     const range = loaded.index.range(origin.start, origin.end);
                     if (range)
