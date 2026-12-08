@@ -2,6 +2,8 @@
 
 本轮基于 `origin/main@12dc35fb67fbc71ba1b39e816b8f816ca7e8f7cf`，集成分支为 `feat/v3-workbench`。按 Wave 0 → Wave 1 三轨 → Wave 2 三轨 → Wave 3 顺序实施；并行轨各用独立 worktree，合回后清理。未推送、未合并 main、未发布包。
 
+按时间保留前一轮 Wave 0～3 与 Ubuntu 验收记录；最新审查收口复验见文末，最终实现源码为 `ceafd344`。
+
 ## 环境与结果口径
 
 Ubuntu x86_64、Intel Core i3-10100、Node.js 24.13.0、pnpm 10.28.2。真实压力文件仅从 `/home/danny/stress-600p.docx` 读取，不进入仓库。Chromium 156.0.8078.4；`fonts/local/` 不存在，使用仓库现有 OFL 回退字体，没有下载字体。
@@ -154,3 +156,84 @@ Node CWD 独立测试显式采用根套件相同的 120s 功能超时：从包�
 - 浏览器事件 composition 自动化用于验证缓冲和事务，不能替代真实中文 OS IME；当前 Chromium 与 ES2019 静态门禁不能替代精确 Chrome 109 / Firefox 115 ESR 实机。
 - Office 导出由项目原生 importer 再次打开验证；不据此声称本轮经过 Microsoft Office / WPS 实机验收。
 - 查找默认仅扫描已加载分片；Word 可显式全文加载并取消，Workbook 不加载全表冷 tile。Workbook 统计和同会话富剪贴板上限为 1024 格，RPC 读取并发最多 16。
+
+## 审查收口复验（2026-12-08）
+
+基于 `d251dbd5`，直接在 `feat/v3-workbench` 实施。最终实现源码为 `ceafd344`；本节的后续提交只更新验收文档。未合并 main、未推送、未发布包，也未使用子代理。环境仍为上述 Ubuntu / i3-10100 / Node 24.13.0 / pnpm 10.28.2 / Chromium 156；无本地 Office 字体，使用现有 OFL 回退字体。
+
+### 修复与回归
+
+| 本地提交 | 实现与验证范围 |
+| --- | --- |
+| `4a9c6d2f` | Workbook 表格列公式、空排序键及重复 visual rule ID 校验；本地 catalog 单次语义预检，远端和持久化 delta 保留严格预检；按局部范围、公式索引或受影响工作表裁剪结构扫描；合并后重算冷依赖；空表筛选及删除首表落盘；批量轴尺寸的单步历史及 Worker 接口 |
+| `1bc0e9a9` | 原生 XLSX 表格公式插列、重命名、删表后导出重开；坐标批次仅刷新一次计数；共享字符串按需解析一次；按轴/工作表变化或实际单元格编辑刷新 sst count |
+| `80f11e6d` | Word 空 marks 快路径、装饰与脚本字体无逐 run 数组/展开；缩放页码按逻辑/物理高度比例换算；纯滚动复用选区格式与表格上下文 |
+| `8ba34a63` | Workbook 滚动帧不广播外部状态；乱序加载、跨列 tile 的查找按行优先返回；选择多行/多列设置尺寸只用一次 RPC 和一步历史；Presentation 状态读取移除离屏 DOM，保留引号、括号及 important 优先级 |
+| `c04a7a1d` | Playground 浅比较状态去重、Workbook 命令串行队列、导航/命令等待剪贴板缓冲；Word 表格命令保留后续用户选区；PPT 示例 generation 防护及缩略图复用广播快照；E2E 等待结构和选区完成 |
+| `ceafd344` | catalog-only delta 不预加载写入目标的 tile；即使存活表将普通冷 tile 放在 `tileIds[0]`，删除首表仍仅加载删除表数据与存活表公式 tile |
+
+新增 **12 项回归**，全仓共 1388 项。核心结构测试覆盖 AutoFilter 删除唯一排序列、公式索引冷读、局部合并与冷依赖重算、空表筛选 flush/reopen、空白区域合并、删除首表后的有效 chunk 与批量行列尺寸 Undo/Redo；Office 覆盖表格 calculated/total 公式和删除含共享字符串工作表的 sst count；Editor 覆盖 zoom 1.5/缩小/高度 cap、纯滚动零样式重算、乱序跨 tile 查找、多行尺寸单步 Undo、frame 零额外广播和 PPT 状态零 DOM 分配。相关五文件先通过 52 项定向回归，最后的 catalog-only 补丁另通过全部 13 项核心结构测试，再运行下表的最终源全量验收。
+
+未新增热路径 assetDigest / SHA-256 或跨模块 WeakMap；未放宽任何既有测试或性能断言阈值，未降低负载。根 scripts 文件数保持 **16**，相对基线该目录无差异。
+
+### 最终源命令与结果
+
+全部顺序实跑，性能脚本没有并行测试负载。全仓测试通过之后，额外连续独立运行三次 E2E，三次各 3 项全部通过。墙钟耗时包含命令启动。
+
+| 命令 | 结果 | 耗时 |
+| --- | --- | ---: |
+| `pnpm exec tsc --build --clean && pnpm run build` | 通过，clean 后完整构建 | 69.32s |
+| `pnpm run check:boundaries` | 通过 | 2.15s |
+| `pnpm run check:compat` | 通过，ES2019 与既有兼容静态门禁 | 3.66s |
+| `pnpm run typecheck:built` | 通过 | 32.98s |
+| `ls -1 scripts \| wc -l` | **16** | 0.01s |
+| `pnpm exec vitest run --maxWorkers=1` | **130 文件 / 1388 项全通过** | 373.23s |
+| `pnpm exec vitest run --maxWorkers=1 tests/playground-v3-workbench.test.ts` | 第 1 次：3/3 通过 | 16.81s |
+| `pnpm exec vitest run --maxWorkers=1 tests/playground-v3-workbench.test.ts` | 第 2 次：3/3 通过 | 17.07s |
+| `pnpm exec vitest run --maxWorkers=1 tests/playground-v3-workbench.test.ts` | 第 3 次：3/3 通过 | 16.74s |
+| `(cd packages/node && npx vitest run tests/render-service.test.ts)` | 1/1 通过 | 4.72s |
+| `node scripts/v3-wave-b-smoke.mjs` | 通过，LAN HTTP、classic Worker、三格式下载重开及 Canvas 复用、errors=[] | 6.86s |
+| `node scripts/phase5-1-node-benchmark.mjs` | **退出 1：Workbook 大纲 10.49ms，要求 <10ms** | 13.81s |
+| `DOFFI_STRESS_DOCX=/home/danny/stress-600p.docx node scripts/phase2-4-word-acceptance.mjs` | **退出 1：时延门槛未全部通过** | 255.48s |
+| `pnpm exec vitest run --config .cache/phase5-1-node/functional.config.mjs` | 独立功能补测 1/1 通过，不替代失败基准 | 9.55s |
+
+命令/退出码/墙钟汇总为 `/tmp/doffi-review-final-results.json`；各命令日志为 `/tmp/doffi-review-acceptance-{build,boundaries,compat,types,scripts,vitest,e2e-1,e2e-2,e2e-3,node-cwd,smoke,node-benchmark,stress,node-functional}.log`。LAN 实际 origin 为 `http://192.168.31.221:40107`，`secureContext=false`，Word 打印 1 页，三格式均 `sameCanvas=true`。当前 Chromium 和静态门禁仍不替代精确 Chrome 109 / Firefox 115 ESR、OS IME 或原生 Office 实机验证。
+
+### Word 压测实测（2026-12-08 15:46，i3）
+
+单位 ms，星号表示未达到原阈值。原始 `stress-600p.docx` 无 TOC，目录指标取显式加入原生 TOC 的内存变体；原文件未修改，也未提交。三样本均按原脚本完整运行一次，没有重复计时直到通过。实际物理页数受本轮固定 OFL 字体影响，以表中实测为准。
+
+| 指标 / 原阈值 | 1760 页合成源 | 600p 原文件 | 原文件 TOC 内存变体 |
+| --- | ---: | ---: | ---: |
+| 冷首屏 <1500 | 367.30 | 415.30 | 390.40 |
+| TOC <1000 | **1454.30*** | 不适用（无原生 TOC） | **1377.90*** |
+| 样式 <50 | **55.90*** | **108.60*** | **129.00*** |
+| 段落合并 <50 | **63.00*** | **112.60*** | **107.90*** |
+| 修订批处理 <300 | 40.50 | **378.60*** | **468.30*** |
+| 模式切换 max <50 | 4.90 | 4.10 | 4.20 |
+| 输入 max <50 | 28.40 | **77.40*** | 28.80 |
+| 建议审阅 max <30 | **33.00*** | **49.70*** | **50.90*** |
+| complete / editor 峰值 DOM <8000 | 6397 / 2139 | 2388 / 3963 | 7254 / 4121 |
+| complete 物理页 / editor measuredPages | 1803 / 1803 | 811 / 811 | 839 / 852 |
+| TOC 项 / 修订数（全部清理） | 662 / 220 | 0 / 220 | 661 / 220 |
+| 热路径 digest / 模式 childList mutation | 0 / 0 | 0 / 0 | 0 / 0 |
+
+三样本均通过全部功能、资源上限和零热哈希断言：样式/文本 Undo、批量修订清理、批注锚点/回复/解决状态、冷片全选与复制、跨片选区、IME buffer/原生嵌入、表格拖动及重开、建议接受/拒绝/并发/撤销、pin/DOM/listener 释放，所有 `errors=[]`。**时延门禁未通过**；600p TOC 内存变体为 **1377.90ms**，不能记成 `<1000ms` 达标。原始报告：`.cache/v3-phase2-4/metrics.json`。
+
+### Node 5.1 实测与独立功能补测
+
+| 原负载 | 大纲读取 ms（要求 <10） | readChunk / assetDigest |
+| --- | ---: | ---: |
+| Word 100 chunks | 5.534 | 0 / 0 |
+| Presentation 200 slides | 5.760 | 0 / 0 |
+| Workbook 500000×20，10000000 实际单元格、1954 tiles | **10.494，未通过** | 0 / 0 |
+
+原基准在 Workbook 大纲时间断言处停止，原始 `.cache/phase5-1-node/node.json` 保持 `passed=false`、`pipelines=[]`。随后独立运行既有 `.cache/phase5-1-node/functional.test.mjs`；其三格式 pipeline 断言与本次原基准生成的循环逐字一致，使用本轮构建产物，没有运行、修改或替代大纲时间断言：
+
+- 千万实际单元格末格 `(499999,19)` 读取值 `9999999`，assetDigest=0。
+- DOCX / XLSX / PPTX 均通过建议分支隔离、显式直接提交、OpLog 合并、压缩仅一次摘要、可编辑原生导出重开及 PDF 页数与 browser/context 生命周期断言。
+- 三格式 pipeline 各耗时 1139.95 / 811.61 / 747.02ms，均输出 1 页 PDF。独立补测 1 项通过，墙钟 9.55s；结果单独保存于 `.cache/phase5-1-node/functional.json`，不将原基准改记为通过。
+
+### 性能结论与 M5 复测
+
+用户于本轮复验后要求按 i3 环境如实记录。i3 的 CPU 性能很可能对上述时延有明显影响，但尚无相同负载、字体和浏览器条件下的 M5 对照，不能据本轮将所有超限都归因于硬件。保留原始失败值、退出码、负载与阈值；当前功能与静态验收通过，性能验收仍未全部通过。MacBook M5 尚未执行复测；后续仍需核验 600p TOC `<1000ms` 及其余时延门槛，不提前宣称达标。
