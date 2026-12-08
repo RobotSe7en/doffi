@@ -617,7 +617,7 @@ export class WorkbookKernelSession {
                 throw new Error("Unauthorized agent direct commit.");
         }
         ops = ops.map(ownOperation);
-        const ids = [...new Set(ops.filter(op => this.manifest.chunkIndex[op.chunkId]).map(op => op.chunkId))];
+        const ids = [...new Set(ops.filter(op => this.manifest.chunkIndex[op.chunkId] && !(op.payload.kind === "map-set" && op.payload.key === "catalog")).map(op => op.chunkId))];
         const hasCatalog = !!catalogOp;
         await this.ensureChunksLoaded(hasCatalog ? ids.filter(id => this.engine.shared.sheets.some(sheet => sheet.tileIds.includes(id))) : ids);
         const candidateCells = ops.filter(op => op.branchId === "main" && op.payload.kind === "map-set" && op.payload.key === "cell").map(op => (op.payload as Extract<OpEnvelope["payload"], {

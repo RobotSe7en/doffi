@@ -88,7 +88,10 @@ it("drops an AutoFilter sort when its only sort column is deleted", async () => 
 });
 it("renames using only indexed formula tiles and deletes without reading surviving ordinary cold tiles", async () => {
   for (const remove of [false, true]) {
-    const store = await fixture(), read = vi.spyOn(store, "readChunk"), s = createWorkbookKernelSession({ store, actorId: "h", clientOptions: { inlineFallback: true } }); await s.open(); read.mockClear();
+    const store = await fixture(), styles = await store.readStyles(), shared = styles.tokens.workbook!.data as unknown as WorkbookV3SharedData;
+    // A surviving sheet's first tile need not contain a formula. Catalog deltas need no base read.
+    await store.writeStyles({ ...styles.tokens, workbook: { format: "doffi-workbook-chunks", version: 1, data: { ...shared, sheets: shared.sheets.map(sheet => sheet.sheetId === "s2" ? { ...sheet, tileIds: ["s2.t1.0", "s2.t0.0", "s2.t2.0"] } : sheet) } as never } }, styles.themeCss);
+    const read = vi.spyOn(store, "readChunk"), s = createWorkbookKernelSession({ store, actorId: "h", clientOptions: { inlineFallback: true } }); await s.open(); read.mockClear();
     if (remove) await s.deleteSheet("s1"); else await s.renameSheet("s1", "Renamed");
     expect(read.mock.calls.map(([id]) => id).sort()).toEqual((remove ? ["s1.t1.0", "s2.t0.0", "s2.t2.0"] : ["s2.t0.0", "s2.t2.0"]).sort());
     expect((await s.getCell("s2", 0, 0)).formula).toBe(remove ? "=#REF!" : "='Renamed'!A1");
