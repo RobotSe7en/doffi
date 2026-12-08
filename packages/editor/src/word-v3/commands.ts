@@ -1,12 +1,132 @@
+import { lexer } from "css-tree";
+import { DocumentError } from "@doffi/core";
+import { tokenizeWordFieldArgs } from "@doffi/render";
+import { wordV3ListState, wordV3NodePath, wordV3SelectionFormat, wordV3TableCells, wordV3TableContext } from "./state.js";
+import type { WordV3Fields } from "./fields.js";
+import type { WordV3Point } from "./selection.js";
 import type { ItemRangeAnchor, MovableContainerAnchor, WordFormat, WordKernelSession, WordNodeTarget, WordParagraphProperties } from "@doffi/core";
 import type { WordV3Selection } from "./selection.js";
 export class WordV3Commands {
-  constructor(readonly session: WordKernelSession, readonly selection: WordV3Selection, private readonly run: <T>(work: () => Promise<T>) => Promise<T>) {}
-  async format(format: WordFormat | "clear"): Promise<void> { await this.run(async () => { await this.session.formatTextRanges((await this.selection.parts()).filter(part => part.to > part.from).map(part => ({ target: { chunkId: part.chunkId, nodeId: part.node.nodeId }, from: part.from, to: part.to })), format); }); }
+  constructor(readonly session: WordKernelSession, readonly selection: WordV3Selection, private readonly run: <T>(work: () => Promise<T>) => Promise<T>, private readonly fields?: () => WordV3Fields) {}
+  format(format: WordFormat | "clear"): Promise<void> { return this.run(() => this.applySelectionFormat(format)); }
+  private async applySelectionFormat(format: WordFormat | "clear"): Promise<void> {
+    const ranges = [];
+    for (const part of (await this.selection.parts()).filter(value => value.to > value.from)) {
+      const point = await this.logicalPoint({ chunkId: part.chunkId, nodeId: part.node.nodeId, offset: part.from });
+      ranges.push({ target: { chunkId: point.chunkId, nodeId: point.nodeId }, from: point.offset, to: point.offset + part.to - part.from });
+    }
+    await this.session.formatTextRanges(ranges, format);
+  }
+  private async logicalPoint(point: WordV3Point): Promise<WordV3Point> {
+    let current = point, offset = point.offset;
+    const visited = new Set<string>();
+    while (true) {
+      await this.session.ensureChunksLoaded([current.chunkId]);
+      const node = this.session.getChunk(current.chunkId)?.nodes.get(current.nodeId);
+      if (!node) throw new DocumentError("InvalidOperation", "The selected paragraph is absent.");
+      const ref = node.properties.continuationOf as unknown as { chunkId: string; nodeId: string } | undefined;
+      if (!ref) return { chunkId: current.chunkId, nodeId: current.nodeId, offset };
+      const key = JSON.stringify([ref.chunkId, ref.nodeId]); if (visited.has(key)) throw new DocumentError("InvalidOperation", "A Word continuation has a cycle."); visited.add(key);
+      await this.session.ensureChunksLoaded([ref.chunkId]);
+      offset += this.session.getChunk(ref.chunkId)?.nodes.get(ref.nodeId)?.text?.length ?? 0; current = { ...ref, offset: 0 };
+    }
+  }
+  private focus(): WordV3Point { const point = this.selection.range?.focus; if (!point) throw new DocumentError("InvalidOperation", "Select a Word paragraph first."); return point; }
+  async toggleMark(key: "bold" | "italic" | "underline" | "strike"): Promise<void> {
+    return this.run(() => { const active = wordV3SelectionFormat(this.session, this.selection.range)?.[key] ?? false; return this.applySelectionFormat({ [key]: !active }); });
+  }
+  setFontFamily(family: string): Promise<void> {
+    if (!family.trim() || /[;{}\u0000-\u001f]/.test(family)) return Promise.reject(new DocumentError("InvalidOperation", "Invalid font family."));
+    const value = JSON.stringify(family.trim()); return this.format({ ascii: value, hAnsi: value, eastAsia: value, cs: value });
+  }
+  setFontSize(size: number | string): Promise<void> {
+    if (typeof size === "number" ? !Number.isFinite(size) || size <= 0 || size > 1638 : !/^\d+(?:\.\d+)?(?:pt|px)$/.test(size) || Number.parseFloat(size) <= 0) return Promise.reject(new DocumentError("InvalidOperation", "Invalid font size."));
+    return this.format({ fontSize: size });
+  }
+  private color(value: string | null): void { if (value !== null && (/[;{}!]|var\(/i.test(value) || lexer.matchProperty("color", value).error)) throw new DocumentError("InvalidOperation", "Invalid text color."); }
+  setTextColor(color: string | null): Promise<void> { this.color(color); return this.format({ color }); }
+  setHighlightColor(background: string | null): Promise<void> { this.color(background); return this.format({ background }); }
+  clearFormatting(): Promise<void> { return this.format("clear"); }
+  setHyperlink(url: string | null): Promise<void> {
+    if (url !== null && !/^(?:https?:|mailto:)/i.test(url)) return Promise.reject(new DocumentError("InvalidOperation", "A hyperlink must use http, https or mailto."));
+    return this.format({ hyperlink: url });
+  }
   formatText(target: WordNodeTarget, from: number, to: number, format: WordFormat | "clear"): Promise<void> { return this.run(() => this.session.formatText(target, from, to, format)); }
-  setParagraphStyle(target: WordNodeTarget, styleId: string): Promise<void> { return this.run(() => this.session.setParagraphStyle(target, styleId)); }
+  setParagraphStyle(styleId: string): Promise<void>;
+  setParagraphStyle(target: WordNodeTarget, styleId: string): Promise<void>;
+  setParagraphStyle(targetOrStyle: WordNodeTarget, styleId?: string): Promise<void> {
+    return this.run(async () => { const target = styleId === undefined ? await this.logicalPoint(this.focus()) : targetOrStyle; await this.session.setParagraphStyle(target, styleId ?? targetOrStyle as string); });
+  }
   heading(target: WordNodeTarget, level: 1 | 2 | 3 | 4 | 5 | 6): Promise<void> { return this.setParagraphStyle(target, "Heading" + level); }
-  setParagraphProperties(target: WordNodeTarget, properties: WordParagraphProperties): Promise<void> { return this.run(() => this.session.setParagraphProperties(target, properties)); }
+  setParagraphProperties(properties: WordParagraphProperties): Promise<void>;
+  setParagraphProperties(target: WordNodeTarget, properties: WordParagraphProperties): Promise<void>;
+  setParagraphProperties(targetOrProperties: WordNodeTarget | WordParagraphProperties, properties?: WordParagraphProperties): Promise<void> {
+    return this.run(async () => {
+      const point = properties === undefined ? await this.logicalPoint(this.focus()) : typeof targetOrProperties === "string" ? { chunkId: this.session.getStyles().word.nodeChunks[targetOrProperties] ?? this.session.loadedChunkIds.find(id => this.session.getChunk(id)?.nodes.has(targetOrProperties))!, nodeId: targetOrProperties, offset: 0 } : { ...targetOrProperties as Exclude<WordNodeTarget, string>, offset: 0 };
+      const target = await this.logicalPoint(point);
+      await this.session.setParagraphProperties(target, properties ?? targetOrProperties as WordParagraphProperties);
+    });
+  }
+  toggleList(kind: "bullet" | "decimal" | null): Promise<void> {
+    return this.run(async () => {
+      const target = await this.logicalPoint(this.focus()), node = this.session.getChunk(target.chunkId)!.nodes.get(target.nodeId)!, list = wordV3ListState(this.session, node);
+      const definitions = this.session.getStyles().word.metadata.word?.numbering ?? [], current = definitions.find(value => value.numberingId === list.numberingId);
+      const clear = kind === null || current?.levels.find(level => level.level === list.level)?.format === kind;
+      const id = clear ? null : definitions.find(value => value.levels[0]?.format === kind)?.numberingId ?? "doffi-" + kind;
+      await this.session.setListNumbering(target, id, clear ? 0 : list.level);
+    });
+  }
+  indentList(delta: number): Promise<void> {
+    return this.run(async () => {
+      if (!Number.isInteger(delta)) throw new DocumentError("InvalidOperation", "List indentation must be an integer.");
+      const target = await this.logicalPoint(this.focus()), node = this.session.getChunk(target.chunkId)!.nodes.get(target.nodeId)!, list = wordV3ListState(this.session, node), id = list.numberingId;
+      if (!id) throw new DocumentError("InvalidOperation", "Select a list paragraph first.");
+      await this.session.setListNumbering(target, id, Math.max(0, Math.min(8, list.level + delta)));
+    });
+  }
+  insertTableAtSelection(rows: number, cols: number): Promise<string> {
+    return this.run(async () => {
+      const focus = this.focus(), view = this.session.getChunk(focus.chunkId)!;
+      const outerTable = wordV3NodePath(view, focus.nodeId).find(node => node.kind === "table");
+      const after = outerTable ? { chunkId: focus.chunkId, nodeId: outerTable.nodeId } : await this.logicalPoint(focus);
+      return this.session.insertTable(after, rows, cols);
+    });
+  }
+  private tableContext() { const context = wordV3TableContext(this.session, this.selection.range?.focus); if (!context) throw new DocumentError("InvalidOperation", "Select a table cell first."); return context; }
+  insertRowRelative(position: "before" | "after"): Promise<string> {
+    return this.run(() => { const cell = this.tableContext(); return this.session.insertTableRow({ chunkId: cell.chunkId, nodeId: cell.tableId }, cell.row + (position === "after" ? cell.rowSpan : 0)); });
+  }
+  insertColumnRelative(position: "before" | "after"): Promise<void> {
+    return this.run(() => { const cell = this.tableContext(); return this.session.insertTableColumn({ chunkId: cell.chunkId, nodeId: cell.tableId }, cell.col + (position === "after" ? cell.colSpan : 0)); });
+  }
+  deleteCurrentRow(): Promise<void> { return this.run(() => { const cell = this.tableContext(); return this.session.deleteTableRow({ chunkId: cell.chunkId, nodeId: cell.tableId }, cell.row); }); }
+  deleteCurrentColumn(): Promise<void> { return this.run(() => { const cell = this.tableContext(); return this.session.deleteTableColumn({ chunkId: cell.chunkId, nodeId: cell.tableId }, cell.col); }); }
+  splitCurrentCell(): Promise<void> { return this.run(() => { const cell = this.tableContext(); return this.session.splitTableCell({ chunkId: cell.chunkId, nodeId: cell.cellNodeId }); }); }
+  mergeSelectedCells(): Promise<void> {
+    return this.run(() => {
+      const range = this.selection.range, a = wordV3TableContext(this.session, range?.anchor), b = wordV3TableContext(this.session, range?.focus);
+      if (!a || !b || a.tableId !== b.tableId || a.chunkId !== b.chunkId) throw new DocumentError("InvalidOperation", "Select one rectangular table region.");
+      const fromRow = Math.min(a.row, b.row), fromCol = Math.min(a.col, b.col), toRow = Math.max(a.row + a.rowSpan, b.row + b.rowSpan) - 1, toCol = Math.max(a.col + a.colSpan, b.col + b.colSpan) - 1;
+      const table = this.session.getChunk(a.chunkId)!.nodes.get(a.tableId)!, cells = wordV3TableCells(table).cells.filter(cell => cell.row <= toRow && cell.row + cell.rowSpan > fromRow && cell.col <= toCol && cell.col + cell.colSpan > fromCol);
+      if (cells.length < 2 || cells.some(cell => cell.row < fromRow || cell.col < fromCol || cell.row + cell.rowSpan > toRow + 1 || cell.col + cell.colSpan > toCol + 1) || cells.reduce((total, cell) => total + cell.rowSpan * cell.colSpan, 0) !== (toRow - fromRow + 1) * (toCol - fromCol + 1)) throw new DocumentError("InvalidOperation", "Selected cells do not form a complete rectangle.");
+      return this.session.mergeTableCells({ chunkId: a.chunkId, nodeId: a.tableId }, fromRow, fromCol, toRow, toCol);
+    });
+  }
+  insertImageFile(file: File): Promise<string> {
+    return this.run(async () => { const point = await this.logicalPoint(this.focus()), mimeType = file.type || ({ png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif", svg: "image/svg+xml" } as Record<string, string>)[file.name.split(".").pop()?.toLowerCase() ?? ""];
+      if (!mimeType?.startsWith("image/")) throw new DocumentError("InvalidOperation", "Choose an image file.");
+      return this.session.insertImage(point, point.offset, new Uint8Array(await file.arrayBuffer()), mimeType);
+    });
+  }
+  refreshDirectory(fieldNodeId: string): Promise<unknown> {
+    if (!this.fields) return Promise.reject(new DocumentError("InvalidOperation", "Directory commands require a mounted Word editor."));
+    const records = this.session.loadedChunkIds.flatMap(id => this.session.getChunk(id)!.records), removed = new Set(records.filter(record => record.field === "fieldRemovals").flatMap(record => record.value as readonly string[]));
+    const fields = [...this.session.getStyles().word.metadata.word?.fields ?? [], ...records.filter(record => record.field === "fields").map(record => record.value as unknown as { nodeId: string; instruction: string })];
+    const field = [...fields].reverse().find(value => value.nodeId === fieldNodeId && !removed.has(value.nodeId)), args = tokenizeWordFieldArgs(field?.instruction ?? ""), kind = args[0]?.toUpperCase();
+    if (kind === "TOC") return args.some(arg => arg.toLowerCase() === "\\c") ? this.fields().refreshDirectoryField(fieldNodeId) : this.fields().refreshToc(fieldNodeId);
+    if (["INDEX", "TOA", "BIBLIOGRAPHY"].includes(kind ?? "")) return this.fields().refreshDirectoryField(fieldNodeId);
+    return Promise.reject(new DocumentError("InvalidOperation", "The selected field is not a directory."));
+  }
   setListNumbering(target: WordNodeTarget, numberingId: string | null, level = 0): Promise<void> { return this.run(() => this.session.setListNumbering(target, numberingId, level)); }
   insertTable(after: WordNodeTarget, rows: number, columns: number): Promise<string> { return this.run(() => this.session.insertTable(after, rows, columns)); }
   insertTableRow(target: WordNodeTarget, index: number): Promise<string> { return this.run(() => this.session.insertTableRow(target, index)); }
@@ -18,7 +138,9 @@ export class WordV3Commands {
   setTableColumnWidths(target: WordNodeTarget, widths: readonly number[]): Promise<void> { return this.run(() => this.session.setTableColumnWidths(target, widths)); }
   setTableRowHeight(target: WordNodeTarget, height: number, rule: "atLeast" | "exact" = "atLeast"): Promise<void> { return this.run(() => this.session.setTableRowHeight(target, height, rule)); }
   insertImage(target: WordNodeTarget, offset: number, bytes: Uint8Array, mimeType: string, dimensions: { width?: number; height?: number } = {}): Promise<string> { return this.run(() => this.session.insertImage(target, offset, bytes, mimeType, dimensions)); }
-  insertPageBreak(target: WordNodeTarget, offset: number): Promise<void> { return this.run(() => this.session.insertPageBreak(target, offset)); }
+  insertPageBreak(): Promise<void>;
+  insertPageBreak(target: WordNodeTarget, offset: number): Promise<void>;
+  insertPageBreak(target?: WordNodeTarget, offset?: number): Promise<void> { return this.run(async () => { const point = target === undefined ? await this.logicalPoint(this.focus()) : undefined; await this.session.insertPageBreak(target ?? point!, offset ?? point!.offset); }); }
   insertField(target: WordNodeTarget, offset: number, instruction: string, result = ""): Promise<void> { return this.run(() => this.session.insertField(target, offset, instruction, result)); }
   reviewRevisions(ids: readonly string[] | "all", decision: "accept" | "reject"): Promise<void> { return this.run(() => this.session.reviewRevisions(ids, decision)); }
   addAnnotation(anchor: ItemRangeAnchor | MovableContainerAnchor, body: string): Promise<string> { return this.run(() => this.session.addAnnotation(anchor, body)); }
