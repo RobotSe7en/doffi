@@ -657,13 +657,19 @@ export class WordKernelSession {
     }
     return result;
   }
-  insertText(target: WordNodeTarget, offset: number, text: string, options: KernelOpOptions = {}): Promise<void> {
+  private insertFormatted(tx: WordTransaction, chunkId: string, node: WordNodeView, at: number, text: string, format?: WordFormat): void {
+    if (!text) return;
+    const op = tx.insert(chunkId, at, text);
+    if (!format) return;
+    const defaults = Object.values(format).some(value => value === null) ? this.paragraphDefaults(chunkId, node) : {};
+    for (const [key, value] of Object.entries(format)) if (value !== undefined) tx.op(chunkId, { kind: "mark", start: item(op, 0), end: item(op, text.length - 1), key: key as KernelMarkKey, value: value === null ? defaults[key] ?? { wordReset: true } : value, expand: "after", context: [] });
+  }
+  insertText(target: WordNodeTarget, offset: number, text: string, options: KernelOpOptions & { readonly format?: WordFormat } = {}): Promise<void> {
     return this.edit(async (tx) => {
       const part = (await this.textParts(target, offset))[0]!;
       if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ud800-\udfff\ufffc]/u.test(text))
         fail("Use Word object and paragraph commands for control characters.");
-      if (text)
-        tx.insert(part.chunkId, part.node.from! + part.from, text);
+      this.insertFormatted(tx, part.chunkId, part.node, part.node.from! + part.from, text, options.format);
     }, options);
   }
   deleteText(target: WordNodeTarget, from: number, to: number, options: KernelOpOptions = {}): Promise<void> {
@@ -672,15 +678,14 @@ export class WordKernelSession {
         tx.delete(part.chunkId, this.loadedChunk(part.chunkId).index.spans(part.node.from! + part.from, part.node.from! + part.to));
     }, options);
   }
-  replaceText(target: WordNodeTarget, from: number, to: number, text: string, options: KernelOpOptions = {}): Promise<void> {
+  replaceText(target: WordNodeTarget, from: number, to: number, text: string, options: KernelOpOptions & { readonly format?: WordFormat } = {}): Promise<void> {
     return this.edit(async (tx) => {
       const parts = await this.textParts(target, from, to), start = (await this.textParts(target, from))[0]!;
       if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ud800-\udfff\ufffc]/u.test(text))
         fail("Use Word object and paragraph commands for control characters.");
       for (const part of parts)
         tx.delete(part.chunkId, this.loadedChunk(part.chunkId).index.spans(part.node.from! + part.from, part.node.from! + part.to));
-      if (text)
-        tx.insert(start.chunkId, start.node.from! + start.from, text);
+      this.insertFormatted(tx, start.chunkId, start.node, start.node.from! + start.from, text, options.format);
     }, options);
   }
   /** Validate every range before applying one operation batch and one undo step.

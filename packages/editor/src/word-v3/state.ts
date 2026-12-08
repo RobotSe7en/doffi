@@ -81,7 +81,7 @@ function paragraphCss(session: WordKernelSession, chunkId: string, node: WordNod
   const style = styles.word.metadata.word?.styles.find(value => value.styleId === node.attributes["data-word-style"]);
   return resolver.get({ tag: "span", attrs: { class: [style?.runCssClass, style?.components?.r].filter(Boolean).join(" ") }, parent });
 }
-export function wordV3SelectionFormat(session: WordKernelSession, range: WordV3Range | undefined, resolver?: SourceStyleResolver): WordV3SelectionFormat | null {
+export function wordV3SelectionFormat(session: WordKernelSession, range: WordV3Range | undefined, resolver?: SourceStyleResolver, includeMarks = true): WordV3SelectionFormat | null {
   if (!range) return null;
   const point = range.focus, node = session.getChunk(point.chunkId)?.nodes.get(point.nodeId); if (!node) return null;
   let paragraph = node, chunkId = point.chunkId;
@@ -102,7 +102,7 @@ export function wordV3SelectionFormat(session: WordKernelSession, range: WordV3R
   const marks: Readonly<Record<string, KernelValue>> = {
     bold: /bold|^[6-9]00$/.test(css["font-weight"] ?? ""), italic: css["font-style"] === "italic", underline: (css["text-decoration-line"] ?? "").includes("underline"), strike: (css["text-decoration-line"] ?? "").includes("line-through"),
     color: css.color ?? null, background: css["background-color"] ?? null, fontSize: css["font-size"] ?? null,
-    ...Object.fromEntries(["ascii", "hAnsi", "eastAsia", "cs"].map(role => [role, css["--word-font-" + role] ?? css["font-family"] ?? null])), ...run?.sourceMarks, ...run?.marks,
+    ...Object.fromEntries(["ascii", "hAnsi", "eastAsia", "cs"].map(role => [role, css["--word-font-" + role] ?? css["font-family"] ?? null])), ...(includeMarks ? run?.sourceMarks : {}), ...(includeMarks ? run?.marks : {}),
   };
   const string = (key: string): string | null => typeof marks[key] === "string" ? marks[key] as string : null;
   const align = css["text-align"], list = wordV3ListState(session, paragraph);

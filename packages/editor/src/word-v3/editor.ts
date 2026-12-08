@@ -1,4 +1,5 @@
 import { DocumentError } from "@doffi/core";
+import type { WordFormat } from "@doffi/core";
 import { WordV3Find } from "./find.js";
 import type { WordV3FindMatch, WordV3FindOptions, WordV3FindResult } from "./find.js";
 import { WordV3StateReader } from "./state.js";
@@ -88,7 +89,18 @@ export class WordV3Editor {
     this.canvas.stage.setAttribute("role", "textbox"); this.canvas.stage.setAttribute("aria-multiline", "true"); this.setMode(this.currentMode);
     this.ready = this.canvas.ready.then(() => { this.paintStructure(); this.paint(); });
   }
-  getState(): WordV3EditorState { return { ...this.stateReader.read(this.session, this.canvas, this.currentMode, this.selection.range), zoom: this.canvas.zoom }; }
+  get typingFormat(): WordFormat | undefined { return this.commands.typingFormat; }
+  advanceTyping(point: WordV3Point): void { this.commands.advanceTyping(point); }
+  clearTypingFormat(): void { this.commands.clearTypingFormat(); }
+  getState(): WordV3EditorState {
+    const state = this.stateReader.read(this.session, this.canvas, this.currentMode, this.selection.range), pending = this.typingFormat;
+    if (!state.selection || !pending) return { ...state, zoom: this.canvas.zoom };
+    const selection = { ...state.selection };
+    for (const key of ["bold", "italic", "underline", "strike"] as const) if (Object.prototype.hasOwnProperty.call(pending, key)) selection[key] = pending[key] === true;
+    for (const key of ["color", "background", "fontSize", "hyperlink"] as const) if (pending[key] !== undefined) Object.assign(selection, { [key]: pending[key] });
+    const family = pending.eastAsia ?? pending.ascii; if (family !== undefined) selection.fontFamily = family?.replace(/^"(.*)"$/, "$1") ?? null;
+    return { ...state, selection, zoom: this.canvas.zoom };
+  }
   async setZoom(zoom: number): Promise<void> { await this.canvas.setZoom(zoom); this.paintTableHandles(); this.paint(); }
   subscribe(listener: (state: WordV3EditorState) => void): () => void {
     this.stateListeners.add(listener); listener(this.getState());

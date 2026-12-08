@@ -140,3 +140,24 @@ it("publishes cold-safe state, performs atomic replaceAll and preserves LAN nati
     expect(result.pageCount).toBeGreaterThan(0); expect(result.snapshots).toBeGreaterThan(1);
   } finally { await harness.close(); }
 }, 120000);
+
+it("applies pending caret formatting to native typing in one undo without changing source before input", async () => {
+  const { store, session } = await fixture(["seed"]); await session.dispose(); const harness = await createWordV3EditorBrowser();
+  try {
+    const before = await harness.page.evaluate(async data => {
+      const w = window as unknown as Record<string, any>, store = await w.wordV3Store(data), session = w.__typingSession = w.wordV3.createWordKernelSession({ actorId: "typing", store, clientOptions: { inlineFallback: true } }); await session.open();
+      const editor = w.__typingEditor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), { session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts } }); await editor.ready;
+      editor.selection.set({ chunkId: "s0.c0", nodeId: "p0", offset: 4 }); editor.changedSelection(); editor.canvas.stage.focus(); editor.input.restore();
+      await editor.commands.toggleMark("bold"); await editor.commands.setHighlightColor("#ffff00");
+      return { bold: editor.getState().selection.bold, before: (await session.readParagraph("p0")).text, canUndo: session.canUndo };
+    }, await wordStoreData(store));
+    expect(before).toEqual({ bold: true, before: "seed", canUndo: false }); await harness.page.keyboard.type("X");
+    const result = await harness.page.evaluate(async () => {
+      const w = window as unknown as Record<string, any>, editor = w.__typingEditor, session = w.__typingSession; await editor.idle();
+      const run = (await session.readParagraph("p0")).runs.find((run: any) => run.text.includes("X")), state = editor.getState();
+      await editor.commands.undo(); const undo = (await session.readParagraph("p0")).text; await editor.commands.redo(); const redo = (await session.readParagraph("p0")).text;
+      await editor.dispose(); await session.dispose(); return { marks: run.marks, bold: state.selection.bold, undo, redo };
+    });
+    expect(result).toMatchObject({ marks: { bold: true, background: "#ffff00" }, bold: true, undo: "seed", redo: "seedX" });
+  } finally { await harness.close(); }
+}, 120000);

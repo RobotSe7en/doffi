@@ -7,9 +7,21 @@ import type { WordV3Point } from "./selection.js";
 import type { ItemRangeAnchor, MovableContainerAnchor, WordFormat, WordKernelSession, WordNodeTarget, WordParagraphProperties } from "@doffi/core";
 import type { WordV3Selection } from "./selection.js";
 export class WordV3Commands {
+  private pendingTyping: { key: string; format: WordFormat } | undefined;
+  private caretKey(point = this.selection.range?.focus): string | undefined { const range = this.selection.range; return point && range && this.selection.compare(range.anchor, range.focus) === 0 ? JSON.stringify([point.chunkId, point.nodeId, point.offset]) : undefined; }
+  get typingFormat(): WordFormat | undefined { return this.pendingTyping?.key === this.caretKey() ? this.pendingTyping?.format : undefined; }
+  advanceTyping(point: WordV3Point): void { if (this.pendingTyping) this.pendingTyping.key = JSON.stringify([point.chunkId, point.nodeId, point.offset]); }
+  clearTypingFormat(): void { this.pendingTyping = undefined; }
   constructor(readonly session: WordKernelSession, readonly selection: WordV3Selection, private readonly run: <T>(work: () => Promise<T>) => Promise<T>, private readonly fields?: () => WordV3Fields) {}
   format(format: WordFormat | "clear"): Promise<void> { return this.run(() => this.applySelectionFormat(format)); }
   private async applySelectionFormat(format: WordFormat | "clear"): Promise<void> {
+    const caret = this.caretKey();
+    if (caret) {
+      const value = format === "clear" ? Object.fromEntries(["bold", "italic", "underline", "strike", "background", "color", "fontSize", "ascii", "hAnsi", "eastAsia", "cs", "hyperlink"].map(key => [key, null])) : format;
+      if (format === "clear") { const defaults = wordV3SelectionFormat(this.session, this.selection.range, undefined, false); if (defaults) for (const key of ["bold", "italic", "underline", "strike", "color", "background", "fontSize"] as const) Object.assign(value, { [key]: defaults[key] }); }
+      this.pendingTyping = { key: caret, format: { ...this.typingFormat, ...value } }; return;
+    }
+    this.clearTypingFormat();
     const ranges = [];
     for (const part of (await this.selection.parts()).filter(value => value.to > value.from)) {
       const point = await this.logicalPoint({ chunkId: part.chunkId, nodeId: part.node.nodeId, offset: part.from });
@@ -33,7 +45,7 @@ export class WordV3Commands {
   }
   private focus(): WordV3Point { const point = this.selection.range?.focus; if (!point) throw new DocumentError("InvalidOperation", "Select a Word paragraph first."); return point; }
   async toggleMark(key: "bold" | "italic" | "underline" | "strike"): Promise<void> {
-    return this.run(() => { const active = wordV3SelectionFormat(this.session, this.selection.range)?.[key] ?? false; return this.applySelectionFormat({ [key]: !active }); });
+    return this.run(() => { const pending = this.typingFormat, active = pending && Object.prototype.hasOwnProperty.call(pending, key) ? pending[key] === true : wordV3SelectionFormat(this.session, this.selection.range)?.[key] ?? false; return this.applySelectionFormat({ [key]: !active }); });
   }
   setFontFamily(family: string): Promise<void> {
     if (!family.trim() || /[;{}\u0000-\u001f]/.test(family)) return Promise.reject(new DocumentError("InvalidOperation", "Invalid font family."));
