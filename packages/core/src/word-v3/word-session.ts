@@ -1093,8 +1093,10 @@ export class WordKernelSession {
       if (numberingId === null) {
         tx.removeKey(chunkId, node.nodeId, "attr:data-word-numbering");
         tx.removeKey(chunkId, node.nodeId, "attr:data-word-level");
+        tx.set(chunkId, node.nodeId, "attr:data-word-numbering-off", "true");
       }
       else {
+        tx.removeKey(chunkId, node.nodeId, "attr:data-word-numbering-off");
         if (!Number.isInteger(level) || level < 0 || level > 8)
           fail("Unknown list definition or invalid level.");
         if (!this.styles.word.metadata.word?.numbering.some(n => n.numberingId === numberingId)) {
