@@ -27,6 +27,7 @@ export type PresentationSourceNode = {
     readonly chunkId: string;
 };
 export interface SlideChunkDescriptor {
+    readonly commentCount?: number;
     readonly chunkId: string;
     readonly slideId: string;
     readonly rootNodeId: string;

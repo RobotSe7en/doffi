@@ -57,7 +57,7 @@ export class WordV3TableResize {
     this.cancel(); event.preventDefault(); this.pins.pin("table-drag", resize.point, resize.pageIndex);
     const view = this.canvas.element.ownerDocument.defaultView!, origin = resize.axis === "column" ? event.clientX : event.clientY;
     let delta = 0, ended = false;
-    const move = (next: PointerEvent): void => { if (next.pointerId !== event.pointerId) return; delta = ((resize.axis === "column" ? next.clientX : next.clientY) - origin) * 3 / 4; };
+    const move = (next: PointerEvent): void => { if (next.pointerId !== event.pointerId) return; delta = ((resize.axis === "column" ? next.clientX : next.clientY) - origin) * 3 / 4 / this.canvas.zoom; };
     const cleanup = (): void => { if (ended) return; ended = true; view.removeEventListener("pointermove", move); view.removeEventListener("pointerup", up); view.removeEventListener("pointercancel", cancel); this.pins.release("table-drag"); this.cancelDrag = undefined; void this.changed([]).catch(this.onError); };
     const cancel = (next: PointerEvent): void => { if (next.pointerId === event.pointerId) cleanup(); };
     const up = (next: PointerEvent): void => {

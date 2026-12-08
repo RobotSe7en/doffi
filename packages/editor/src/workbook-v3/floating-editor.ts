@@ -4,20 +4,20 @@ import type { WorkbookCanvasRect } from "@doffi/render";
 export interface FloatingWorkbookEditorOptions {
   readonly value: string; readonly origin: { readonly row: number; readonly column: number }; readonly rect: () => WorkbookCanvasRect | undefined;
   readonly onCommit: (value: string, movement: "enter" | "tab" | "none", reverse: boolean) => Promise<void>;
-  readonly onCancel: () => void; readonly onFormulaReferences?: (ranges: readonly WorkbookRange[]) => void;
+  readonly onCancel: () => void; readonly onChange?: (value: string) => void; readonly onFormulaReferences?: (ranges: readonly WorkbookRange[]) => void;
   readonly onError?: (error: unknown) => void;
 }
 /** A single transient textarea owns the browser's native IME buffer. Neither
  * scrolling, remote redraw nor composition can recreate its DOM node. */
 export class FloatingWorkbookEditor {
   readonly element: HTMLTextAreaElement;
-  private composing = false; private committing = false; private disposed = false; private readonly cleanup: (() => void)[] = [];
+  private composing = false; private commitTask: Promise<void> | undefined; private disposed = false; private readonly cleanup: (() => void)[] = [];
   constructor(readonly host: HTMLElement, readonly options: FloatingWorkbookEditorOptions) {
     this.element = host.ownerDocument.createElement("textarea"); this.element.dataset.workbookFloatingEditor = ""; this.element.setAttribute("aria-label", "编辑单元格"); this.element.value = options.value;
     this.element.style.cssText = "position:absolute;z-index:4;box-sizing:border-box;resize:none;border:2px solid #19764b;outline:none;padding:1px 2px;margin:0;background:#fff;color:#20252d;font:14.667px sans-serif;overflow:auto;white-space:pre-wrap";
     const listen = <K extends keyof HTMLElementEventMap>(type: K, listener: (event: HTMLElementEventMap[K]) => void): void => { this.element.addEventListener(type, listener); this.cleanup.push(() => this.element.removeEventListener(type, listener)); };
-    listen("compositionstart", () => { this.composing = true; }); listen("compositionend", () => { this.composing = false; this.references(); });
-    listen("input", () => this.references());
+    listen("compositionstart", () => { this.composing = true; }); listen("compositionend", () => { this.composing = false; this.references(); this.options.onChange?.(this.element.value); });
+    listen("input", () => { this.references(); this.options.onChange?.(this.element.value); });
     listen("keydown", event => {
       if (this.composing || event.isComposing || event.keyCode === 229) return;
       if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); this.options.onCancel(); }
@@ -27,6 +27,10 @@ export class FloatingWorkbookEditor {
     host.append(this.element); this.reposition(); this.element.focus(); this.element.setSelectionRange(this.element.value.length, this.element.value.length); this.references();
   }
   get isComposing(): boolean { return this.composing; }
+  setValue(value: string): void {
+    if (this.disposed || this.composing || this.element.value === value) return;
+    this.element.value = value; this.references(); this.options.onChange?.(value);
+  }
   reposition(): void {
     if (this.disposed) return; const rect = this.options.rect(); this.element.style.visibility = rect ? "visible" : "hidden";
     if (rect) { this.element.style.left = rect.x + "px"; this.element.style.top = rect.y + "px"; this.element.style.width = Math.max(30, rect.width) + "px"; this.element.style.height = Math.max(22, rect.height) + "px"; }
@@ -48,6 +52,13 @@ export class FloatingWorkbookEditor {
     }
     this.options.onFormulaReferences?.(ranges);
   }
-  async commit(movement: "enter" | "tab" | "none" = "none", reverse = false): Promise<void> { if (this.disposed || this.composing || this.committing) return; this.committing = true; try { await this.options.onCommit(this.element.value, movement, reverse); } finally { this.committing = false; } }
+  commit(movement: "enter" | "tab" | "none" = "none", reverse = false): Promise<void> {
+    if (this.commitTask) return this.commitTask;
+    if (this.disposed || this.composing) return Promise.resolve();
+    const value = this.element.value;
+    const task = Promise.resolve().then(() => this.options.onCommit(value, movement, reverse)).finally(() => { if (this.commitTask === task) this.commitTask = undefined; });
+    this.commitTask = task; return task;
+  }
+
   dispose(): void { if (this.disposed) return; this.disposed = true; this.cleanup.splice(0).forEach(fn => fn()); this.element.remove(); this.options.onFormulaReferences?.([]); }
 }

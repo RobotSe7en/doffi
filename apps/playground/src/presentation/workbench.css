@@ -1,0 +1,77 @@
+.ppt-wb-app { --ppt-wb-accent:#c95026; --ppt-wb-border:var(--v3-wb-line); --ppt-wb-muted:var(--v3-wb-muted); --v3-wb-accent:var(--ppt-wb-accent); display:flex;flex-direction:column;height:100vh;min-height:560px;background:var(--v3-wb-canvas);color:var(--v3-wb-ink);overflow:hidden; }
+.ppt-wb-app button:hover:not(:disabled) { background:#fff3ed;border-color:#efb699; }
+.ppt-wb-app button[aria-pressed=true] { background:#ffebe0;border-color:var(--ppt-wb-accent);color:#9b361b; }
+.ppt-wb-app input,.ppt-wb-app select,.ppt-wb-app textarea { border:1px solid #cfd7e3;border-radius:4px;padding:4px 6px;background:#fff;color:inherit;max-width:100%;font:inherit; }
+.ppt-wb-app input:disabled,.ppt-wb-app select:disabled,.ppt-wb-app textarea:disabled { background:#f5f7fa;color:#8090a2; }
+.ppt-wb-header { display:flex;align-items:center;gap:var(--v3-wb-space-2);flex-wrap:wrap;flex-shrink:0;padding:var(--v3-wb-space-3) var(--v3-wb-space-4);border-bottom:1px solid var(--ppt-wb-border);background:#fff; }
+.ppt-wb-brand { color:#b64524;font-size:14px; }
+.ppt-wb-name { overflow:hidden;max-width:200px;text-overflow:ellipsis;white-space:nowrap;color:#56657b; }
+.ppt-wb-header .ppt-wb-mode { background:var(--ppt-wb-accent);border-color:var(--ppt-wb-accent);color:#fff; }
+.ppt-wb-upload { display:inline-flex;align-items:center;cursor:pointer;padding:6px 8px;border:1px solid var(--ppt-wb-border);border-radius:5px;background:#fff; }
+.ppt-wb-file-input { position:absolute;width:1px;height:1px;padding:0!important;opacity:0;overflow:hidden;clip-path:inset(50%); }
+.ppt-wb-ribbon { display:flex;flex-wrap:wrap;gap:5px 9px;padding:6px 12px;background:#fafbfc;border-bottom:1px solid var(--ppt-wb-border);flex-shrink:0;max-height:230px;overflow:auto; }
+.ppt-wb-group { display:flex;align-items:center;gap:4px;flex-wrap:wrap;padding:3px 10px 3px 0;border-right:1px solid var(--ppt-wb-border); }
+.ppt-wb-group-title { width:100%;color:var(--ppt-wb-muted);font-size:10px;line-height:1.4; }
+.ppt-wb-group label { display:inline-flex;align-items:center;gap:3px;font-size:11px;color:#66758a; }
+.ppt-wb-group input[type=number] { width:48px; }
+.ppt-wb-group select { max-width:120px;font-size:12px; }
+.ppt-wb-table-context { background:#fff5ed;border-radius:4px;padding-left:7px; }
+.ppt-wb-body { display:flex;flex:1;min-height:0;overflow:hidden; }
+.ppt-wb-rail { display:flex;flex-direction:column;flex:0 0 186px;width:186px;min-height:0;border-right:1px solid var(--ppt-wb-border);background:#f7f8fb; }
+.ppt-wb-rail-heading { display:flex;align-items:center;justify-content:space-between;padding:10px;color:#52627a;font-size:12px; }
+.ppt-wb-rail-heading span { color:var(--ppt-wb-muted);font-size:11px; }
+.ppt-wb-rail-actions { display:flex;flex-wrap:wrap;gap:3px;padding:0 8px 8px; }
+.ppt-wb-rail-actions button { font-size:10px;flex:1 0 70px;min-height:25px;padding:3px; }
+.ppt-wb-thumb-host { flex:1;min-height:0; }
+.ppt-wb-thumb-host button { display:block;position:relative;border-radius:5px;font-size:11px; }
+.ppt-wb-thumb-host canvas { display:block;max-width:100%; }
+.ppt-wb-thumb-host button[data-comment-count]::after { content:"批注 " attr(data-comment-count);position:absolute;right:4px;top:4px;padding:2px 4px;border-radius:8px;font-size:9px;color:#fff;background:#b44c24; }
+.ppt-wb-center { display:flex;flex:1;flex-direction:column;min-width:0;min-height:0; }
+.ppt-wb-canvas { flex:1;min-height:240px;min-width:0; }
+.ppt-wb-canvas .presentation-v3-editor { min-height:240px!important; }
+.ppt-wb-status { display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:5px 12px;font-size:11px;color:#66758a;background:#f9fafc;border-top:1px solid var(--ppt-wb-border); }
+.ppt-wb-notes { flex:0 0 auto;padding:7px 12px;background:#fff;border-top:1px solid var(--ppt-wb-border); }
+.ppt-wb-notes>div { display:flex;align-items:center;gap:14px;font-size:11px;margin-bottom:5px;color:#596a81; }
+.ppt-wb-notes span { color:#8a96a7;font-size:10px; }
+.ppt-wb-notes textarea { display:block;width:100%;height:64px;resize:vertical;min-height:42px;max-height:180px; }
+.ppt-wb-inspector { flex:0 0 258px;width:258px;min-height:0;overflow:auto;border-left:1px solid var(--ppt-wb-border);background:#fff; }
+.ppt-wb-inspector-heading { display:flex;align-items:center;justify-content:space-between;gap:5px;padding:10px;border-bottom:1px solid var(--ppt-wb-border);font-size:12px; }
+.ppt-wb-inspector-heading button { font-size:10px; }
+.ppt-wb-inspector-section { padding:10px 12px;border-bottom:1px solid var(--ppt-wb-border); }
+.ppt-wb-inspector h2 { margin:0 0 8px;font-size:12px;font-weight:600;color:#52627a; }
+.ppt-wb-inspector textarea { display:block;width:100%;min-height:80px;margin:7px 0;font:11px ui-monospace,monospace;resize:vertical; }
+.ppt-wb-inspector textarea[aria-label="图表数据 JSON"] { height:190px; }
+.ppt-wb-field-grid { display:grid;grid-template-columns:1fr 1fr;gap:5px 8px; }
+.ppt-wb-field { display:flex;align-items:center;gap:5px;margin:6px 0;font-size:11px; }
+.ppt-wb-field>span { flex:1;color:#68788d; }
+.ppt-wb-field input { width:100px;min-width:0; }
+.ppt-wb-field-grid .ppt-wb-field { flex-direction:column;align-items:stretch;margin:2px 0;gap:3px; }
+.ppt-wb-field-grid input { width:100%; }
+.ppt-wb-color { flex-wrap:wrap; }
+.ppt-wb-color input { width:106px; }
+.ppt-wb-color button { padding:3px 5px;min-height:23px;font-size:10px; }
+.ppt-wb-flips { display:flex;gap:13px;font-size:11px;padding-top:5px; }
+.ppt-wb-flips label { display:flex;align-items:center;gap:4px; }
+.ppt-wb-muted { color:var(--ppt-wb-muted);font-size:10px;line-height:1.6; }
+.ppt-wb-empty { padding:16px 12px;color:#8090a3;font-size:12px;line-height:1.8; }
+.ppt-wb-comment { margin:8px 0;padding:8px;border:1px solid #e5e9ef;border-radius:5px;white-space:pre-wrap;word-break:break-word; }
+.ppt-wb-comment p { font-size:12px; }
+.ppt-wb-comment small { color:#8490a1;font-size:10px; }
+.ppt-wb-comment button { margin:5px 4px 0 0;font-size:10px; }
+.ppt-wb-message { margin:0;padding:6px 14px;font-size:12px;background:#fdf4e7;flex-shrink:0; }
+.ppt-wb-error { background:#fff0ed;color:#a42d21; }
+@media(max-width:1100px) { .ppt-wb-rail { flex-basis:176px;width:176px; } .ppt-wb-inspector { flex-basis:230px;width:230px; } .ppt-wb-header { gap:5px; } .ppt-wb-name { max-width:120px; } }
+@media(max-width:800px) { .ppt-wb-inspector { flex-basis:210px;width:210px; } .ppt-wb-rail { flex-basis:176px;width:176px; } .ppt-wb-header select { max-width:125px; } .ppt-wb-ribbon { max-height:190px; } }
+
+.ppt-wb-object-picker { padding:8px 12px;border-bottom:1px solid var(--ppt-wb-border);font-size:11px;color:#68788d; }
+.ppt-wb-object-picker select { display:block;width:100%;margin-top:5px;min-height:76px;font-size:11px; }
+.ppt-wb-object-picker small { display:block;padding-top:3px;font-size:10px;color:#8a96a7; }
+
+.ppt-wb-chart-grid { overflow:auto;margin:8px 0;max-height:260px; }
+.ppt-wb-chart-grid table { width:100%;border-collapse:collapse;font-size:11px; }
+.ppt-wb-chart-grid th,.ppt-wb-chart-grid td { border:1px solid var(--ppt-wb-border);padding:3px;text-align:left; }
+.ppt-wb-chart-grid input { width:78px;min-width:65px;padding:3px;font-size:11px; }
+.ppt-wb-chart-grid th:first-child,.ppt-wb-chart-grid td:first-child input { width:95px; }
+.ppt-wb-chart-actions { display:flex;flex-wrap:wrap;gap:4px;margin:6px 0; }
+.ppt-wb-chart-actions button { font-size:10px; }
+.ppt-wb-inspector summary { cursor:pointer;font-size:10px;color:#7d899b;padding:8px 0 0; }

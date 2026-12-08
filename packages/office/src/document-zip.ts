@@ -7,6 +7,8 @@ import { ImportControl } from "./import-control.js";
 
 export interface DocumentZipOptions extends OpenDocumentOptions {
   readonly maxZipBytes?: number;
+  /** Explicit native Office/OPC bytes; paths and ZIP budgets remain validated. */
+  readonly container?: "document" | "opc";
 }
 
 export const DEFAULT_MAX_ZIP_BYTES: number = 64 * 1024 * 1024;
@@ -34,9 +36,10 @@ function isPrecompressedPath(path: string): boolean {
 }
 
 function zipOptions(options: DocumentZipOptions): { limits: DocumentReadLimits; maxZipBytes: number } {
+  if (options.container !== undefined && options.container !== "document" && options.container !== "opc") throw new DocumentError("InvalidDocument", "Unknown ZIP container kind.");
   const limits = { ...DEFAULT_DOCUMENT_READ_LIMITS, ...options.limits };
   for (const [name, value] of Object.entries(options.limits ?? {})) {
-    if (!Object.hasOwn(DEFAULT_DOCUMENT_READ_LIMITS, name) || !Number.isSafeInteger(value) || value <= 0) {
+    if (!Object.prototype.hasOwnProperty.call(DEFAULT_DOCUMENT_READ_LIMITS, name) || !Number.isSafeInteger(value) || value <= 0) {
       throw new DocumentError("InvalidDocument", "Document limits must be positive safe integers with supported names.");
     }
   }
@@ -190,7 +193,7 @@ export function readDocumentZip(input: Uint8Array, options: DocumentZipOptions =
 
 /** Write a complete validated document package, retaining source files and resource bytes. */
 export function writeDocumentZip(input: DocumentPackage, options: DocumentZipOptions = {}): Uint8Array {
-  return writeZip(input, options, true, true);
+  return writeZip(input, options, options.container !== "opc", true);
 }
 
 /** Write the same validated package with cooperative cancellation during compression. */
@@ -214,7 +217,7 @@ export async function writeDocumentZipAsync(
     check();
   };
   check();
-  const bytes = await compressZip(writeZipSteps(input, zip, true, true), () => checkpoint(false));
+  const bytes = await compressZip(writeZipSteps(input, zip, zip.container !== "opc", true), () => checkpoint(false));
   await checkpoint(true);
   return bytes;
 }

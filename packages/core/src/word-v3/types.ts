@@ -32,6 +32,7 @@ export interface WordInlineOrigin {
   readonly end: ItemId;
   readonly path: readonly WordSourceElement[];
   readonly markProfile?: string;
+  readonly hyperlinkNodeId?: string;
 }
 export interface WordEmbed {
   readonly itemId: ItemId;
@@ -122,6 +123,8 @@ export interface WordInlineRun {
   readonly text: string;
   readonly marks: Readonly<Record<string, KernelValue>>;
   readonly sourceMarks?: Readonly<Record<string, KernelValue>>;
+  /** Native source owner used only to rebuild inert hyperlink metadata. */
+  readonly sourceHyperlinkNodeId?: string;
   readonly path: readonly WordSourceElement[];
   readonly embed?: WordEmbed;
 }
@@ -175,7 +178,7 @@ export interface WordClipboardImage {
 }
 export interface WordClipboardRun {
   readonly text?: string;
-  readonly marks?: Readonly<Pick<import("./word-session.js").WordFormat, "bold" | "italic" | "underline" | "color" | "fontSize" | "ascii" | "hAnsi" | "eastAsia" | "cs" | "hyperlink">>;
+  readonly marks?: Readonly<Pick<import("./word-session.js").WordFormat, "bold" | "italic" | "underline" | "strike" | "background" | "color" | "fontSize" | "ascii" | "hAnsi" | "eastAsia" | "cs" | "hyperlink">>;
   readonly image?: WordClipboardImage;
 }
 export interface WordClipboardParagraph {

@@ -26,6 +26,7 @@ export class WordV3Selection {
   private resolve(point: WordV3Point): WordV3Point {
     const loaded = this.session.loadedChunk(point.chunkId), location = point.item ? loaded.index.locate(point.item) : undefined;
     let node = loaded.view.nodes.get(point.nodeId);
+    if (node?.textRange && point.item && point.item.actor === node.textRange.start.actor && point.item.seq === node.textRange.start.seq) return { ...point, offset: 0 };
     if (location && (!node || node.from !== undefined && node.to !== undefined && (location.offset < node.from || location.offset > node.to))) {
       const nodes = paragraphs(loaded.view);
       node = nodes.find(n => n.from !== undefined && n.to !== undefined && n.from <= location.offset && n.to >= location.offset) ?? [...nodes].reverse().find(n => (n.from ?? Infinity) <= location.offset) ?? nodes[0];

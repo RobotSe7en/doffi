@@ -51,6 +51,25 @@ export class VirtualizedWordCanvas {
   private rerender = false;
   private navigationSequence = 0;
   private scale = 1;
+  private magnification = 1;
+  get zoom(): number { return this.magnification; }
+  async setZoom(zoom: number): Promise<void> {
+    if (!Number.isFinite(zoom) || zoom < .25 || zoom > 3) throw new DocumentError("InvalidOperation", "Word zoom must be between .25 and 3.");
+    if (zoom === this.magnification) return;
+    const top = this.element.scrollTop / this.scale;
+    this.magnification = zoom; this.extent(); this.element.scrollTop = top * this.scale;
+    for (const mounted of this.mounted.values()) this.scalePage(mounted.page.element);
+    await this.syncViewport();
+  }
+  private scalePage(element: HTMLElement): void {
+    const transform = this.magnification === 1 ? "" : `scale(${this.magnification})`;
+    if (element.style.transform !== transform) { element.style.transform = transform; element.style.transformOrigin = this.magnification === 1 ? "" : "top left"; }
+  }
+  /** Reconcile retained input trees before repainting their derived labels. */
+  refreshFieldsForPages(pages: ReadonlySet<HTMLElement>): void {
+    if (this.disposed) return;
+    for (const [index, mounted] of this.mounted) if (pages.has(mounted.page.element)) this.painter.fields(mounted.page.element, this.layout.page(index));
+  }
   private resolveReady!: () => void;
   private rejectReady!: (error: unknown) => void;
   private readyDone = false;
@@ -102,9 +121,9 @@ export class VirtualizedWordCanvas {
   private extent(): void {
     const height = this.layout.totalHeightPx(), cap = this.options.maxScrollHeightPx ?? 16_000_000;
     if (!(cap > 0 && Number.isFinite(cap))) throw new DocumentError("InvalidOperation", "Invalid maximum scroll height.");
-    this.scale = height > cap ? cap / height : 1;
-    this.stage.style.height = Math.min(cap, height) + "px";
-    this.stage.style.width = Math.max(1, ...this.session.getStyles().word.metadata.sections.map(s => (s.pageSetup ?? this.session.getStyles().word.metadata.pageSetup).width * 4 / 3)) + "px";
+    this.scale = height * this.magnification > cap ? cap / height : this.magnification;
+    this.stage.style.height = Math.min(cap, height * this.magnification) + "px";
+    this.stage.style.width = Math.max(1, ...this.session.getStyles().word.metadata.sections.map(s => (s.pageSetup ?? this.session.getStyles().word.metadata.pageSetup).width * 4 / 3)) * this.magnification + "px";
   }
   private schedule(): void {
     if (this.disposed) return;
@@ -114,7 +133,7 @@ export class VirtualizedWordCanvas {
   }
   private error(error: unknown): void { if (this.disposed) return; if (!this.readyDone) { this.readyDone = true; this.rejectReady(error); } this.options.onError?.(error); }
   window(): MountedPageWindow {
-    const start = this.layout.pageAtScrollY(this.element.scrollTop / this.scale), end = this.layout.pageAtScrollY(this.element.scrollTop / this.scale + this.element.clientHeight);
+    const start = this.layout.pageAtScrollY(this.element.scrollTop / this.scale), end = this.layout.pageAtScrollY(this.element.scrollTop / this.scale + this.element.clientHeight / this.magnification);
     return { startPage: Math.max(0, start - this.overscan), endPage: Math.min(this.layout.pageCount() - 1, end + this.overscan), mountedPages: [...this.mounted.keys()].sort((a, b) => a - b) };
   }
   private protectedPage(index: number, mounted: Mounted): boolean {
@@ -127,7 +146,7 @@ export class VirtualizedWordCanvas {
   private wanted(): Set<number> {
     const window = this.window(), wanted = new Set<number>();
     const first = this.measureReservations ? this.layout.pageAtScrollY(this.element.scrollTop / this.scale) : window.startPage;
-    const last = this.measureReservations ? this.layout.pageAtScrollY(this.element.scrollTop / this.scale + this.element.clientHeight) : window.endPage;
+    const last = this.measureReservations ? this.layout.pageAtScrollY(this.element.scrollTop / this.scale + this.element.clientHeight / this.magnification) : window.endPage;
     for (let i = first; i <= last; i++) wanted.add(i);
     for (const pin of this.pins.values()) {
       if (pin.chunkId) {
@@ -153,7 +172,7 @@ export class VirtualizedWordCanvas {
     this.mountedNodeCount -= mounted.nodeCount; mounted.page.dispose(); this.mounted.delete(index);
   }
   private requiredPages(): Set<number> {
-    const required = new Set<number>(), start = this.layout.pageAtScrollY(this.element.scrollTop / this.scale), end = this.layout.pageAtScrollY(this.element.scrollTop / this.scale + this.element.clientHeight);
+    const required = new Set<number>(), start = this.layout.pageAtScrollY(this.element.scrollTop / this.scale), end = this.layout.pageAtScrollY(this.element.scrollTop / this.scale + this.element.clientHeight / this.magnification);
     for (let i = start; i <= end; i++) required.add(i);
     for (const pin of this.pins.values()) {
       if (pin.chunkId) {
@@ -171,7 +190,7 @@ export class VirtualizedWordCanvas {
     this.rendering = true;
     try {
       const wanted = this.wanted(), required = this.requiredPages(), skipped = new Set<number>();
-      const start = this.layout.pageAtScrollY(this.element.scrollTop / this.scale), end = this.layout.pageAtScrollY(this.element.scrollTop / this.scale + this.element.clientHeight);
+      const start = this.layout.pageAtScrollY(this.element.scrollTop / this.scale), end = this.layout.pageAtScrollY(this.element.scrollTop / this.scale + this.element.clientHeight / this.magnification);
       const distance = (i: number): number => Math.max(start - i, i - end, 0);
       this.measurePool.retainWindow(this.retainedChunks(wanted));
       // Drop whole pages first, including body, stories, decorations and URLs.
@@ -191,7 +210,7 @@ export class VirtualizedWordCanvas {
           continue;
         }
         for (const slice of band.chunkSlices) {
-          const priority = i >= this.layout.pageAtScrollY(this.element.scrollTop / this.scale) && i <= this.layout.pageAtScrollY(this.element.scrollTop / this.scale + this.element.clientHeight) ? "viewport" : "nearby";
+          const priority = i >= this.layout.pageAtScrollY(this.element.scrollTop / this.scale) && i <= this.layout.pageAtScrollY(this.element.scrollTop / this.scale + this.element.clientHeight / this.magnification) ? "viewport" : "nearby";
           if (this.navigationChunks.size && !this.navigationChunks.has(slice.chunkId) || this.invalidatingChunks.size && !this.invalidatingChunks.has(slice.chunkId)) continue;
           // An ordered sweep will revisit each cached chunk with its final
           // prefix. Do not repeatedly remeasure the tail on every prefix edit.
@@ -225,7 +244,10 @@ export class VirtualizedWordCanvas {
             if (liveRequired.has(i)) throw new DocumentError("ResourceLimitExceeded", "Visible and explicitly pinned Word pages exceed the 8,000-node budget.");
             skipped.add(i); continue;
           }
-          this.unmount(i); this.stage.append(page.element); this.mountedNodeCount += nodeCount;
+          if (mounted) {
+            const surface = mounted.page.element; mounted.page.dispose(false); page.reuseSurface(surface); this.mountedNodeCount -= mounted.nodeCount;
+          } else this.stage.append(page.element);
+          this.scalePage(page.element); this.mountedNodeCount += nodeCount;
           mounted = { page, fragments, signature, nodeCount }; this.mounted.set(i, mounted);
           void page.activate().catch(error => this.error(error));
         }
@@ -239,7 +261,7 @@ export class VirtualizedWordCanvas {
   }
   private pagePhysicalTop(logicalY: number): number {
     // Preserve local page geometry even when the scroll range is compressed.
-    const scroll = this.element.scrollTop; return logicalY - scroll / this.scale + scroll;
+    const scroll = this.element.scrollTop; return (logicalY - scroll / this.scale) * this.magnification + scroll;
   }
   private background(): void {
     if (this.options.background === false || this.disposed || this.backgroundTimer !== undefined) return;

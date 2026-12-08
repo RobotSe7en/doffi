@@ -1,3 +1,4 @@
+import { patchWorkbookStructure, pruneUnchangedStructuralCells, readStructuralSharedStrings, refreshStructuralSharedStringCount } from "./structural-patch.js";
 import { readNativeVisualRules } from "./visual-rules.js";
 import { patchWorksheetAxisSizes } from "./axis-patch.js";
 import { richString, spreadsheetStringText } from "../xlsx/strings.js";
@@ -257,7 +258,7 @@ export async function exportChunkedPackageToXlsx(store: WorkbookV3PackageStore, 
     const session = createWorkbookKernelSession({ clientOptions: { inlineFallback: true }, actorId: "xlsx-chunk-export", store });
     await session.open();
     try {
-        const shared = session.getStyles().workbook;
+        let shared = session.getStyles().workbook;
         if (!shared.nativeParts)
             throw new Error("Native XLSX residuals required.");
         const files = new Map<string, Uint8Array>();
@@ -268,6 +269,8 @@ export async function exportChunkedPackageToXlsx(store: WorkbookV3PackageStore, 
                 throw new Error("Incomplete native part.");
             files.set(path, bytes);
         }
+        const limits = xlsxLimits(options), structure = patchWorkbookStructure(files, shared, limits.xml);
+        shared = structure.workbook;
         let editedCells = 0;
         for (const sheet of shared.sheets)
             await session.ensureChunksLoaded(sheet.tileIds);
@@ -277,9 +280,10 @@ export async function exportChunkedPackageToXlsx(store: WorkbookV3PackageStore, 
             if (state)
                 filterStates.set(sheet.sheetId, state.state);
         }
-        const limits = xlsxLimits(options), changed = priorCalculated.length > 0 || filterStates.size > 0 || [...session.store.tiles.values()].some(tile => tile.clocks.size > 0);
+        const changed = structure.changed || priorCalculated.length > 0 || filterStates.size > 0 || [...session.store.tiles.values()].some(tile => tile.clocks.size > 0);
         const chartUpdates = changed ? refreshWorkbookChartCaches(files, shared, session.store, filterStates, limits) : { references: 0, points: 0, calculatedCells: [] };
         const calculated = [...priorCalculated, ...chartUpdates.calculatedCells];
+        let structuralStrings: readonly string[] | undefined;
         for (const sheet of shared.sheets) {
             await session.ensureChunksLoaded(sheet.tileIds);
             const edits = new Map<string, WorkbookV3Cell>();
@@ -302,6 +306,10 @@ export async function exportChunkedPackageToXlsx(store: WorkbookV3PackageStore, 
                 const source = files.get(sheet.nativePart);
                 if (!source)
                     throw new Error("Missing native sheet.");
+                if (structure.changed && edits.size) {
+                    structuralStrings ??= readStructuralSharedStrings(files, shared, limits.xml);
+                    pruneUnchangedStructuralCells(decodeUtf8(source), edits, structuralStrings, sheet, limits.xml);
+                }
                 let xml = edits.size ? patchWorksheetCells(decodeUtf8(source), edits) : decodeUtf8(source);
                 if (filter)
                     xml = patchWorksheetFilter(xml, filter.state, row => session.store.filteredRows.get(sheet.sheetId)!.get(row), row => session.store.hiddenRows.get(sheet.sheetId)!.get(row), sheet.rowCount);
@@ -309,7 +317,8 @@ export async function exportChunkedPackageToXlsx(store: WorkbookV3PackageStore, 
                 files.set(sheet.nativePart, encodeUtf8(xml));
             }
         }
-        const needsRecalculation = editedCells > 0 || filterStates.size > 0 || calculated.length > 0;
+        if (structure.sheetOrAxisChanged || editedCells > 0) refreshStructuralSharedStringCount(files, shared, limits.xml);
+        const needsRecalculation = structure.changed || editedCells > 0 || filterStates.size > 0 || calculated.length > 0;
         patchWorkbookFilterNames(files, shared, filterStates, limits.xml, needsRecalculation);
         return { bytes: await writeOpcZipAsync(files, { limits: limits.xml, maxZipBytes: limits.native.maxZipBytes }, async () => { }), report: { editedCells, preservedNativeParts: files.size, chartCachesRequireRecalculation: false, updatedChartReferences: chartUpdates.references, updatedChartPoints: chartUpdates.points } };
     }

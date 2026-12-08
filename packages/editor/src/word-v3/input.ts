@@ -1,6 +1,6 @@
 import { parseWordV3Clipboard, wordV3ClipboardContent, wordV3ClipboardHtml } from "./clipboard.js";
 import type { WordV3PasteData } from "./clipboard.js";
-import type { WordClipboardContent, WordPasteMode, WordKernelSession } from "@doffi/core";
+import type { WordClipboardContent, WordPasteMode, WordKernelSession, WordFormat } from "@doffi/core";
 import type { VirtualizedWordCanvas } from "@doffi/render";
 import { wordV3DomBoundary, wordV3DomPage, wordV3DomPoint, wordV3NativeSelection } from "./selection.js";
 import type { WordV3Point, WordV3Selection } from "./selection.js";
@@ -8,8 +8,13 @@ import type { WordV3Pins } from "./table-resize.js";
 export interface WordV3InputHost {
   readonly session: WordKernelSession; readonly canvas: VirtualizedWordCanvas; readonly selection: WordV3Selection; readonly pins: WordV3Pins;
   readonly editable: boolean;
+  readonly typingFormat?: WordFormat | undefined;
+  advanceTyping?(point: WordV3Point): void;
+  clearTypingFormat?(): void;
   run<T>(work: () => Promise<T>): Promise<T>;
   changedSelection(): void;
+  toggleMark(key: "bold" | "italic" | "underline"): Promise<void>;
+  request?(request: "link" | "find" | "replace"): void;
   refresh(): Promise<void>;
   error(error: unknown): void;
 }
@@ -22,6 +27,7 @@ export class WordV3Input {
   private endingComposition = false;
   private disposed = false;
   private selectionSuspensions = 0;
+  private pendingPlainTextPasteUntil = 0;
   suspendSelection(): () => void { this.selectionSuspensions++; return () => { this.selectionSuspensions--; }; }
   constructor(readonly host: WordV3InputHost) {
     const stage = host.canvas.stage, doc = stage.ownerDocument;
@@ -36,7 +42,13 @@ export class WordV3Input {
     listen(doc, "selectionchange", () => { if (!this.composing && this.capture()) host.changedSelection(); });
     listen(stage, "copy", event => this.clipboard(event as ClipboardEvent, false));
     listen(stage, "cut", event => this.clipboard(event as ClipboardEvent, true));
-    listen(stage, "paste", event => { const e = event as ClipboardEvent; e.preventDefault(); if (!host.editable || this.composing) return; this.capture(); const data = { text: e.clipboardData?.getData("text/plain") ?? "", html: e.clipboardData?.getData("text/html") ?? "" }; this.execute(() => this.paste(data)); });
+    listen(stage, "paste", event => {
+      const e = event as ClipboardEvent; e.preventDefault();
+      const plain = this.pendingPlainTextPasteUntil >= Date.now(); this.pendingPlainTextPasteUntil = 0;
+      if (!host.editable || this.composing) return; this.capture();
+      const text = e.clipboardData?.getData("text/plain") ?? "", data = plain ? { text } : { text, html: e.clipboardData?.getData("text/html") ?? "" };
+      this.execute(() => this.paste(data, plain ? "plainText" : "keepSource"));
+    });
   }
   get composing(): boolean { return !!this.composition || this.endingComposition; }
   private execute(work: () => Promise<unknown>): void { void this.host.run(work).catch(error => this.host.error(error)); }
@@ -97,8 +109,9 @@ export class WordV3Input {
     if (left && left < before.length && /[\uDC00-\uDFFF]/.test(before[left]!)) left--;
     while (right < before.length - left && right < after.length - left && before[before.length - 1 - right] === after[after.length - 1 - right]) right++;
     if (right && /[\uDC00-\uDFFF]/.test(before[before.length - right]!)) right--;
-    await this.host.session.replaceText(segment.point, segment.from + left, segment.to - right, after.slice(left, after.length - right));
-    this.host.selection.set({ ...segment.point, offset: segment.from + after.length - right });
+    const format = this.host.typingFormat;
+    await this.host.session.replaceText(segment.point, segment.from + left, segment.to - right, after.slice(left, after.length - right), format ? { format } : {});
+    const point = { ...segment.point, offset: segment.from + after.length - right }; this.host.selection.set(point); if (format) this.host.advanceTyping?.(point);
   }
   private input(): void {
     if (!this.host.editable || this.composing) return;
@@ -116,11 +129,9 @@ export class WordV3Input {
     else if (kind === "deleteContentBackward" || kind === "deleteContentForward" || kind === "deleteByCut") { event.preventDefault(); this.execute(() => this.remove(kind === "deleteContentBackward")); }
     else if (kind === "historyUndo" || kind === "historyRedo") { event.preventDefault(); this.execute(() => kind === "historyUndo" ? this.host.session.undo() : this.host.session.redo()); }
     else if (kind === "formatBold" || kind === "formatItalic" || kind === "formatUnderline") {
-      event.preventDefault(); this.execute(async () => {
-        const parts = await this.host.selection.parts(), key = kind === "formatBold" ? "bold" : kind === "formatItalic" ? "italic" : "underline";
-        const first = parts[0], active = first?.node.runs?.find(run => run.from <= first.from && run.to > first.from)?.marks[key] === true;
-        await this.host.session.formatTextRanges(parts.map(part => ({ target: { chunkId: part.chunkId, nodeId: part.node.nodeId }, from: part.from, to: part.to })), { [key]: !active });
-      });
+      event.preventDefault();
+      const key = kind === "formatBold" ? "bold" : kind === "formatItalic" ? "italic" : "underline";
+      void this.host.toggleMark(key).catch(error => this.host.error(error));
     }
     else if (kind.startsWith("format") || kind.startsWith("insertOrdered") || kind.startsWith("insertUnordered")) { event.preventDefault(); this.host.error(new Error("Use a Word semantic formatting or numbering command for this input type.")); }
     else this.segment = this.nativeSegment();
@@ -128,15 +139,16 @@ export class WordV3Input {
   private async replace(text: string): Promise<void> {
     const ordered = this.host.selection.ordered(); if (!ordered) return;
     const [from, to] = ordered;
-    if (from.chunkId === to.chunkId && from.nodeId === to.nodeId) await this.host.session.replaceText(from, from.offset, to.offset, text);
+    const format = this.host.typingFormat;
+    if (from.chunkId === to.chunkId && from.nodeId === to.nodeId) await this.host.session.replaceText(from, from.offset, to.offset, text, format ? { format } : {});
     else await this.host.selection.replace(text);
-    this.host.selection.set({ ...from, offset: from.offset + text.length });
+    const point = { ...from, offset: from.offset + text.length }; this.host.selection.set(point); if (format) this.host.advanceTyping?.(point);
   }
   private async split(): Promise<void> {
     const ordered = this.host.selection.ordered(); if (!ordered) return;
     if (this.host.selection.compare(ordered[0], ordered[1])) await this.host.selection.delete();
-    const point = this.host.selection.range!.focus, id = await this.host.session.splitParagraph(point, point.offset);
-    this.host.selection.set({ chunkId: point.chunkId, nodeId: id, offset: 0 });
+    const format = this.host.typingFormat, point = this.host.selection.range!.focus, id = await this.host.session.splitParagraph(point, point.offset);
+    const next = { chunkId: point.chunkId, nodeId: id, offset: 0 }; this.host.selection.set(next); if (format) this.host.advanceTyping?.(next);
     this.host.pins.release("focus");
   }
   private async adjacent(point: WordV3Point, backward: boolean): Promise<WordV3Point | undefined> {
@@ -165,14 +177,22 @@ export class WordV3Input {
     }
   }
   private keydown(event: KeyboardEvent): void {
+    if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(event.key)) this.host.clearTypingFormat?.();
     if (this.composing || event.isComposing || event.keyCode === 229) return;
     const modifier = event.metaKey || event.ctrlKey, key = event.key.toLowerCase();
-    if (modifier && key === "a") { event.preventDefault(); this.execute(async () => { await this.host.selection.selectAll(); this.host.changedSelection(); }); }
+    if (modifier && key === "v" && event.shiftKey) { this.pendingPlainTextPasteUntil = Date.now() + 500; }
+    else if (modifier && (key === "f" || key === "h" || this.host.editable && key === "k")) { event.preventDefault(); this.host.request?.(key === "k" ? "link" : key === "h" ? "replace" : "find"); }
+    else if (this.host.editable && modifier && ["b", "i", "u"].includes(key)) {
+      event.preventDefault(); this.capture();
+      void this.host.toggleMark(key === "b" ? "bold" : key === "i" ? "italic" : "underline").catch(error => this.host.error(error));
+    }
+    else if (modifier && key === "a") { event.preventDefault(); this.execute(async () => { await this.host.selection.selectAll(); this.host.changedSelection(); }); }
     else if (this.host.editable && modifier && (key === "z" || key === "y")) { event.preventDefault(); this.execute(() => key === "y" || event.shiftKey ? this.host.session.redo() : this.host.session.undo()); }
     else if (this.host.editable && event.key === "Enter") { event.preventDefault(); this.capture(); this.execute(() => this.split()); }
     else if (this.host.editable && (event.key === "Backspace" || event.key === "Delete")) { event.preventDefault(); this.capture(); this.execute(() => this.remove(event.key === "Backspace")); }
   }
   private pointerdown(event: PointerEvent): void {
+    this.host.clearTypingFormat?.();
     const target = (event.composedPath()[0] as Node), native = wordV3NativeSelection(this.host.canvas.stage);
     if (!this.host.canvas.stage.contains(target)) return;
     const view = this.host.canvas.stage.ownerDocument as Document & { caretRangeFromPoint?(x: number, y: number): Range | null; caretPositionFromPoint?(x: number, y: number): { offsetNode: Node; offset: number } | null };

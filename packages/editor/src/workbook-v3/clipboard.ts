@@ -19,3 +19,12 @@ export function parseWorkbookTSV(text: string, maxCells = 100000): readonly (rea
   if (field || row.length || !rows.length || !/[\r\n]$/.test(text)) line();
   return rows;
 }
+
+/** Bounded same-session source snapshot. The Promise is created only by copy/cut. */
+export interface WorkbookV3ClipboardSnapshot {
+  readonly sheetId: string;
+  readonly from: { readonly row: number; readonly column: number };
+  readonly to: { readonly row: number; readonly column: number };
+  readonly text: string;
+  readonly cells: Promise<readonly { readonly row: number; readonly column: number; readonly cell: import("@doffi/core").WorkbookV3Cell }[]>;
+}

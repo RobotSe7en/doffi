@@ -57,6 +57,8 @@ export interface WorkbookV3Asset {
     readonly mimeType: string;
 }
 export interface WorkbookV3SharedData {
+    readonly catalogStamp?: import("./structure.js").WorkbookV3CatalogStamp;
+    readonly axisEdits?: readonly import("./structure.js").WorkbookV3AxisEdit[];
     readonly sheets: readonly WorkbookV3Sheet[];
     readonly strings: readonly string[];
     readonly styles: readonly KernelValue[];

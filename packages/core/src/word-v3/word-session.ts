@@ -6,6 +6,7 @@ import { WordSyncHistory, wordOpEnd, wordImportOp, wordVectorSeq } from "./sync-
 import { wordImageSize } from "./image-size.js";
 import { validateAssetFormat } from "../document/assets.js";
 import { wordChunkAssetReferences } from "./asset-references.js";
+import { isValidCssPropertyValue } from "../document/css.js";
 import { SourceStyleResolver } from "../document/source-css.js";
 import type { SourceStyleNode } from "../document/source-css.js";
 import { DEFAULT_DOCUMENT_READ_LIMITS } from "../document/validation.js";
@@ -54,6 +55,8 @@ export interface WordFormat {
   readonly bold?: boolean | null;
   readonly italic?: boolean | null;
   readonly underline?: boolean | null;
+  readonly strike?: boolean | null;
+  readonly background?: string | null;
   readonly color?: string | null;
   readonly fontSize?: string | number | null;
   readonly ascii?: string | null;
@@ -117,9 +120,9 @@ export function validateWordClipboardContent(value: unknown): asserts value is W
       if ((run.text === undefined) === (run.image === undefined)) fail("A clipboard run needs text or one image.");
       if (run.text !== undefined) string(run.text);
       if (run.marks !== undefined) {
-        const marks = object(run.marks, ["bold", "italic", "underline", "color", "fontSize", "ascii", "hAnsi", "eastAsia", "cs", "hyperlink"]);
+        const marks = object(run.marks, ["bold", "italic", "underline", "strike", "background", "color", "fontSize", "ascii", "hAnsi", "eastAsia", "cs", "hyperlink"]);
         for (const [key, val] of Object.entries(marks)) {
-          if (["bold", "italic", "underline"].includes(key)) { if (typeof val !== "boolean") fail("Invalid clipboard mark."); }
+          if (["bold", "italic", "underline", "strike"].includes(key)) { if (typeof val !== "boolean") fail("Invalid clipboard mark."); }
           else if (key === "fontSize" && typeof val === "number") { if (!Number.isFinite(val) || val <= 0 || val > 10000) fail("Invalid clipboard font size."); }
           else { string(val); if (/[;{}]|url\s*\(|expression\s*\(/i.test(val as string)) fail("Unsafe clipboard mark."); }
           if (key === "hyperlink" && !/^(?:https?:|mailto:)/i.test(val as string)) fail("Unsafe clipboard hyperlink.");
@@ -258,6 +261,8 @@ export class WordKernelSession {
   private opened = false;
   private disposed = false;
   private queue: Promise<unknown> = Promise.resolve();
+  get canUndo(): boolean { return this.undoStack.length > 0; }
+  get canRedo(): boolean { return this.redoStack.length > 0; }
   private readonly undoStack: History[] = [];
   private readonly redoStack: History[] = [];
   private readonly unsubs: (() => void)[] = [];
@@ -439,7 +444,12 @@ export class WordKernelSession {
     const assets = wordChunkAssetReferences(value.view).filter(ref => !this.styles.word.assets[ref.path]);
     if (assets.length)
       this.styles = setWordStyles(this.styles.tokens, this.styles.themeCss, { ...this.styles.word, assets: { ...this.styles.word.assets, ...Object.fromEntries(assets.map(ref => [ref.path, ref])) } });
-    for (const record of value.view.records)
+    for (const record of value.view.records) {
+      if (record.field === "numberingDefinitions") {
+        const definition = record.value as unknown as WordMetadata["numbering"][number], word = this.styles.word.metadata.word;
+        if (word && !word.numbering.some(n => n.numberingId === definition.numberingId) && (this.ownBranch() === "main" || !projection.suggestions.some(h => h.branchId === this.ownBranch() && h.status === "pending" && h.operation.payload.kind === "map-set" && h.operation.payload.key === `record:numberingDefinitions:${definition.numberingId}`)))
+          this.styles = setWordStyles(this.styles.tokens, this.styles.themeCss, { ...this.styles.word, metadata: { ...this.styles.word.metadata, word: { ...word, numbering: [...word.numbering, definition] } } });
+      }
       if (record.field === "styleDefinitions") {
         const definition = record.value as unknown as {
           style: WordMetadata["styles"][number];
@@ -448,6 +458,7 @@ export class WordKernelSession {
         if ((this.ownBranch() === "main" || !projection.suggestions.some(h => h.branchId === this.ownBranch() && h.status === "pending" && h.operation.payload.kind === "map-set" && h.operation.payload.key === `record:styleDefinitions:${definition.style.styleId}`)) && word && !word.styles.some(s => s.styleId === definition.style.styleId))
           this.styles = setWordStyles(this.styles.tokens, this.styles.themeCss + "\n" + definition.css, { ...this.styles.word, metadata: { ...this.styles.word.metadata, word: { ...word, styles: [...word.styles, definition.style] } } });
       }
+    }
     this.loaded.set(projection.chunkId, value);
     this.updateOutline(projection.chunkId, value.view);
     this.updateFieldIndices(value.view);
@@ -646,13 +657,19 @@ export class WordKernelSession {
     }
     return result;
   }
-  insertText(target: WordNodeTarget, offset: number, text: string, options: KernelOpOptions = {}): Promise<void> {
+  private insertFormatted(tx: WordTransaction, chunkId: string, node: WordNodeView, at: number, text: string, format?: WordFormat): void {
+    if (!text) return;
+    const op = tx.insert(chunkId, at, text);
+    if (!format) return;
+    const defaults = Object.values(format).some(value => value === null) ? this.paragraphDefaults(chunkId, node) : {};
+    for (const [key, value] of Object.entries(format)) if (value !== undefined) tx.op(chunkId, { kind: "mark", start: item(op, 0), end: item(op, text.length - 1), key: key as KernelMarkKey, value: value === null ? defaults[key] ?? { wordReset: true } : value, expand: "after", context: [] });
+  }
+  insertText(target: WordNodeTarget, offset: number, text: string, options: KernelOpOptions & { readonly format?: WordFormat } = {}): Promise<void> {
     return this.edit(async (tx) => {
       const part = (await this.textParts(target, offset))[0]!;
       if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ud800-\udfff\ufffc]/u.test(text))
         fail("Use Word object and paragraph commands for control characters.");
-      if (text)
-        tx.insert(part.chunkId, part.node.from! + part.from, text);
+      this.insertFormatted(tx, part.chunkId, part.node, part.node.from! + part.from, text, options.format);
     }, options);
   }
   deleteText(target: WordNodeTarget, from: number, to: number, options: KernelOpOptions = {}): Promise<void> {
@@ -661,15 +678,14 @@ export class WordKernelSession {
         tx.delete(part.chunkId, this.loadedChunk(part.chunkId).index.spans(part.node.from! + part.from, part.node.from! + part.to));
     }, options);
   }
-  replaceText(target: WordNodeTarget, from: number, to: number, text: string, options: KernelOpOptions = {}): Promise<void> {
+  replaceText(target: WordNodeTarget, from: number, to: number, text: string, options: KernelOpOptions & { readonly format?: WordFormat } = {}): Promise<void> {
     return this.edit(async (tx) => {
       const parts = await this.textParts(target, from, to), start = (await this.textParts(target, from))[0]!;
       if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ud800-\udfff\ufffc]/u.test(text))
         fail("Use Word object and paragraph commands for control characters.");
       for (const part of parts)
         tx.delete(part.chunkId, this.loadedChunk(part.chunkId).index.spans(part.node.from! + part.from, part.node.from! + part.to));
-      if (text)
-        tx.insert(start.chunkId, start.node.from! + start.from, text);
+      this.insertFormatted(tx, start.chunkId, start.node, start.node.from! + start.from, text, options.format);
     }, options);
   }
   /** Validate every range before applying one operation batch and one undo step.
@@ -870,7 +886,7 @@ export class WordKernelSession {
     for (const current of chain)
       parent = { tag: current.tagName, attrs: current.attributes, parent };
     const style = this.styles.word.metadata.word?.styles.find(s => s.styleId === node.attributes["data-word-style"]), css = this.formattingResolver.resolver.get({ tag: "span", attrs: { class: [style?.runCssClass, style?.components?.r].filter(Boolean).join(" ") }, parent }), family = css["font-family"] ?? "serif";
-    return { bold: /bold|^[6-9]00$/.test(css["font-weight"] ?? ""), italic: css["font-style"] === "italic", underline: (css["text-decoration-line"] ?? "").includes("underline"), color: css.color ?? "#000000", fontSize: css["font-size"] ?? "12pt", ...Object.fromEntries(["ascii", "hAnsi", "eastAsia", "cs"].map(role => [role, css[`--word-font-${role}`] ?? family])) };
+    return { bold: /bold|^[6-9]00$/.test(css["font-weight"] ?? ""), italic: css["font-style"] === "italic", underline: (css["text-decoration-line"] ?? "").includes("underline"), strike: (css["text-decoration-line"] ?? "").includes("line-through"), background: css["background-color"] ?? "transparent", color: css.color ?? "#000000", fontSize: css["font-size"] ?? "12pt", ...Object.fromEntries(["ascii", "hAnsi", "eastAsia", "cs"].map(role => [role, css[`--word-font-${role}`] ?? family])) };
   }
   formatText(target: WordNodeTarget, from: number, to: number, format: WordFormat | "clear", options: KernelOpOptions = {}): Promise<void> {
     return this.formatTextRanges([{ target, from, to }], format, options);
@@ -878,7 +894,9 @@ export class WordKernelSession {
   /** A cross-paragraph format command commits and compensates as one operation. */
   formatTextRanges(ranges: readonly Pick<WordTextRangeEdit, "target" | "from" | "to">[], format: WordFormat | "clear", options: KernelOpOptions = {}): Promise<void> {
     return this.edit(async tx => {
-      const values = format === "clear" ? Object.fromEntries(["bold", "italic", "underline", "color", "fontSize", "ascii", "hAnsi", "eastAsia", "cs", "hyperlink"].map(key => [key, null])) : format;
+      const values = format === "clear" ? Object.fromEntries(["bold", "italic", "underline", "strike", "background", "color", "fontSize", "ascii", "hAnsi", "eastAsia", "cs", "hyperlink"].map(key => [key, null])) : format;
+      if (values.strike !== undefined && values.strike !== null && typeof values.strike !== "boolean") fail("Invalid strike mark.");
+      if (values.background !== undefined && values.background !== null && (typeof values.background !== "string" || !isValidCssPropertyValue("background-color", values.background) || /[;{}!]|var\(/i.test(values.background))) fail("Invalid highlight color.");
       const parts = [];
       for (const range of ranges) parts.push(...await this.textParts(range.target, range.from, range.to));
       for (const part of parts) {
@@ -1080,10 +1098,22 @@ export class WordKernelSession {
       if (numberingId === null) {
         tx.removeKey(chunkId, node.nodeId, "attr:data-word-numbering");
         tx.removeKey(chunkId, node.nodeId, "attr:data-word-level");
+        tx.set(chunkId, node.nodeId, "attr:data-word-numbering-off", "true");
       }
       else {
-        if (!Number.isInteger(level) || level < 0 || level > 8 || !this.styles.word.metadata.word?.numbering.some(n => n.numberingId === numberingId))
+        tx.removeKey(chunkId, node.nodeId, "attr:data-word-numbering-off");
+        if (!Number.isInteger(level) || level < 0 || level > 8)
           fail("Unknown list definition or invalid level.");
+        if (!this.styles.word.metadata.word?.numbering.some(n => n.numberingId === numberingId)) {
+          if (!["doffi-bullet", "doffi-decimal"].includes(numberingId) || !this.styles.word.metadata.word)
+            fail("Unknown list definition or invalid level.");
+          const bullet = numberingId === "doffi-bullet";
+          const definition: WordMetadata["numbering"][number] = {
+            numberingId, multiLevelType: "multilevel",
+            levels: Array.from({ length: 9 }, (_, index) => ({ level: index, start: 1, format: bullet ? "bullet" : "decimal", text: bullet ? ["•", "◦", "▪"][index % 3]! : `%${index + 1}.`, suffix: "tab", cssClass: `${numberingId}-${index}` })),
+          };
+          tx.set(chunkId, this.styles.word.chunks.find(d => d.chunkId === chunkId)!.rootNodeId, `record:numberingDefinitions:${numberingId}`, { field: "numberingDefinitions", index: 1000000 + this.serial, value: wordValue(definition) });
+        }
         tx.set(chunkId, node.nodeId, "attr:data-word-numbering", numberingId);
         tx.set(chunkId, node.nodeId, "attr:data-word-level", String(level));
       }
@@ -1097,9 +1127,10 @@ export class WordKernelSession {
     tx.set(chunkId, id, "embeds", []);
     return id;
   }
-  private cell(tx: WordTransaction, chunkId: string, rowId: string, position: string, at: number): string {
+  private cell(tx: WordTransaction, chunkId: string, rowId: string, position: string, at: number, style?: string): string {
     const id = this.newId("cell");
     tx.create(chunkId, id, rowId, position, "cell", "td");
+    for (const [property, value] of Object.entries(wordCssProperties(style ?? ""))) tx.set(chunkId, id, "css:" + property, value);
     this.paragraph(tx, chunkId, id, "00000000", at);
     return id;
   }
@@ -1110,11 +1141,14 @@ export class WordKernelSession {
       const { chunkId, node } = await this.target(after), parent = this.loadedChunk(chunkId).projection.nodes.find(n => n.nodeId === node.nodeId)!.parentId, id = this.newId("table"), at = this.loadedChunk(chunkId).index.length;
       tx.create(chunkId, id, parent, this.positionAfter(chunkId, node.nodeId), "table", "table");
       tx.set(chunkId, id, "grid", Array(columns).fill(72));
+      tx.set(chunkId, id, "css:width", "100%");
+      tx.set(chunkId, id, "css:table-layout", "fixed");
+      tx.set(chunkId, id, "css:border-collapse", "collapse");
       for (let r = 0; r < rows; r++) {
         const row = this.newId("row");
         tx.create(chunkId, row, id, String(r).padStart(8, "0"), "row", "tr");
         for (let c = 0; c < columns; c++)
-          this.cell(tx, chunkId, row, String(c).padStart(8, "0"), at);
+          this.cell(tx, chunkId, row, String(c).padStart(8, "0"), at, "border:1px solid #888;padding:4pt");
       }
       return id;
     });
@@ -1143,7 +1177,7 @@ export class WordKernelSession {
       const at = index < rows.length ? Math.min(...layout.cells.filter(c => c.row === index).flatMap(c => c.node.children.filter(n => n.from !== undefined).map(n => n.from! - 1))) : this.loadedChunk(chunkId).index.length;
       for (let c = 0; c < layout.columns; c++)
         if (!covered.has(c))
-          this.cell(tx, chunkId, id, String(c).padStart(8, "0"), Number.isFinite(at) ? at : this.loadedChunk(chunkId).index.length);
+          this.cell(tx, chunkId, id, String(c).padStart(8, "0"), Number.isFinite(at) ? at : this.loadedChunk(chunkId).index.length, layout.cells[0]?.node.attributes.style);
       return id;
     });
   }
@@ -1181,7 +1215,7 @@ export class WordKernelSession {
         }
       for (const [r, row] of layout.rows.entries())
         if (!covered.has(r))
-          this.cell(tx, chunkId, row.nodeId, this.cellPosition(chunkId, row, index, node), this.loadedChunk(chunkId).index.length);
+          this.cell(tx, chunkId, row.nodeId, this.cellPosition(chunkId, row, index, node), this.loadedChunk(chunkId).index.length, layout.cells.find(cell => cell.row === r)?.node.attributes.style);
     });
   }
   deleteTableColumn(target: WordNodeTarget, index: number): Promise<void> {
@@ -1259,7 +1293,7 @@ export class WordKernelSession {
         for (let c = cell.col; c < cell.col + cell.colSpan; c++)
           if (r !== cell.row || c !== cell.col) {
             const row = layout.rows[r] ?? fail("The imported merged cell extends beyond its table.");
-            this.cell(tx, chunkId, row.nodeId, this.cellPosition(chunkId, row, c, table), this.loadedChunk(chunkId).index.length);
+            this.cell(tx, chunkId, row.nodeId, this.cellPosition(chunkId, row, c, table), this.loadedChunk(chunkId).index.length, cell.node.attributes.style);
           }
     });
   }
@@ -1523,7 +1557,7 @@ export class WordKernelSession {
                   if (replacement)
                     tx.set(chunkId, root, `inline-format:${revision.nodeId}`, replacement);
                   const css = { ...wordCssProperties(before.attributes?.style ?? ""), ...before.properties };
-                  const values: WordFormat = { bold: /bold|^[6-9]00$/.test(css["font-weight"] ?? ""), italic: css["font-style"] === "italic", underline: (css["text-decoration-line"] ?? "").includes("underline"), color: css.color ?? null, fontSize: css["font-size"] ?? null, ascii: css["--word-font-ascii"] ?? null, hAnsi: css["--word-font-hAnsi"] ?? null, eastAsia: css["--word-font-eastAsia"] ?? null, cs: css["--word-font-cs"] ?? null };
+                  const values: WordFormat = { bold: /bold|^[6-9]00$/.test(css["font-weight"] ?? ""), italic: css["font-style"] === "italic", underline: (css["text-decoration-line"] ?? "").includes("underline"), strike: (css["text-decoration-line"] ?? "").includes("line-through"), background: css["background-color"] ?? "transparent", color: css.color ?? null, fontSize: css["font-size"] ?? null, ascii: css["--word-font-ascii"] ?? null, hAnsi: css["--word-font-hAnsi"] ?? null, eastAsia: css["--word-font-eastAsia"] ?? null, cs: css["--word-font-cs"] ?? null };
                   for (const origin of origins.filter(o => o.path.some(p => p.attributes["data-node-id"] === revision.nodeId))) {
                     const range = loaded.index.range(origin.start, origin.end);
                     if (range)
@@ -1882,7 +1916,12 @@ export class WordKernelSession {
       for (const [chunkId, loaded] of this.loaded) {
         const view = this.ownBranch() === "main" ? loaded.view : projectWordChunk((await this.client.querySemanticSlice({ chunkIds: [chunkId], branchId: "main" })).chunks[0]!, this.styles);
         main.push(view);
-        for (const record of view.records)
+        for (const record of view.records) {
+          if (record.field === "numberingDefinitions") {
+            const definition = record.value as unknown as WordMetadata["numbering"][number], word = this.styles.word.metadata.word;
+            if (word && !word.numbering.some(n => n.numberingId === definition.numberingId))
+              this.styles = setWordStyles(this.styles.tokens, this.styles.themeCss, { ...this.styles.word, metadata: { ...this.styles.word.metadata, word: { ...word, numbering: [...word.numbering, definition] } } });
+          }
           if (record.field === "styleDefinitions") {
             const { style, css } = record.value as unknown as {
               style: WordMetadata["styles"][number];
@@ -1891,6 +1930,7 @@ export class WordKernelSession {
             if (word && !word.styles.some(s => s.styleId === style.styleId))
               this.styles = setWordStyles(this.styles.tokens, this.styles.themeCss + "\n" + css, { ...this.styles.word, metadata: { ...this.styles.word.metadata, word: { ...word, styles: [...word.styles, style] } } });
           }
+        }
       }
       for (const view of main) this.updateFieldIndices(view);
       this.derivedChangedChunks.clear();

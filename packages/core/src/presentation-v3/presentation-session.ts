@@ -3,7 +3,7 @@ import { createDocumentKernel } from "../kernel/document-kernel.js";
 import { inverse, multiply, point, presentationTransforms } from "./geometry-transforms.js";
 import type { PresentationGeometry } from "../contracts/presentation.js";
 import type { DocumentNode } from "../runtime.js";
-import { normalizeCss } from "../document/css.js";
+import { isValidCssPropertyValue, normalizeCss, removeInlineStyle, setInlineStyles } from "../document/css.js";
 import { DEFAULT_DOCUMENT_READ_LIMITS } from "../document/validation.js";
 import { DocumentError } from "../errors.js";
 import { validateAssetFormat } from "../document/assets.js";
@@ -115,6 +115,8 @@ export class PresentationKernelSession {
     private readonly pending = new Map<string, Promise<SlideChunkView>>();
     private readonly catalogClocks = new Map<string, OpEnvelope>();
     private readonly history = new BoundedSyncHistory(imported);
+    get canUndo(): boolean { return this.undoStack.length > 0; }
+    get canRedo(): boolean { return this.redoStack.length > 0; }
     private readonly undoStack: History[] = [];
     private readonly redoStack: History[] = [];
     private readonly branches = new Map<string, Set<string>>();
@@ -192,7 +194,7 @@ export class PresentationKernelSession {
             this.runs.set(op.agentRunId, chunks);
         }
     } }
-    private cache(projection: ChunkProjectionSnapshot): Loaded { const index = new SlideTextIndex(projection), value = { projection, index, view: projectSlideChunk(projection, this.styles, index) }; this.loaded.set(projection.chunkId, value); return value; }
+    private cache(projection: ChunkProjectionSnapshot): Loaded { const index = new SlideTextIndex(projection), projected = projectSlideChunk(projection, this.styles, index), value = { projection, index, view: { ...projected, descriptor: { ...projected.descriptor, commentCount: projected.annotations.length } } }; this.loaded.set(projection.chunkId, value); return value; }
     private async ensure(chunkId: string): Promise<SlideChunkView> {
         this.ready();
         const loaded = this.loaded.get(chunkId);
@@ -332,17 +334,40 @@ export class PresentationKernelSession {
         }, options);
     }
     setObjectProperties(target: PresentationNodeTarget, properties: Readonly<Record<string, KernelValue>>, options: KernelOpOptions = {}): Promise<void> { return this.applyAtomicEdits([{ kind: "setObjectProperties", target, properties }], options); }
-    private async writeObjectProperties(tx: SlideTransaction, target: PresentationNodeTarget, properties: Readonly<Record<string, KernelValue>>): Promise<void> { if (!properties || typeof properties !== "object" || Array.isArray(properties)) fail("Invalid object properties."); const node = await this.target(target), geometry = this.transforms(target.chunkId, tx.operations).geometry(target.nodeId); for (const [field, value] of Object.entries(geometry))
-        if (node.attributes[`data-office-${field === "flipH" ? "flip-h" : field === "flipV" ? "flip-v" : field}`] === undefined && properties[field] === undefined)
-            tx.set(target.chunkId, target.nodeId, field, value); for (const [field, value] of Object.entries(properties)) {
-        if (["x", "y", "width", "height", "rotation"].includes(field) && (typeof value !== "number" || !Number.isFinite(value) || ["width", "height"].includes(field) && value <= 0))
-            fail("Object geometry must be finite and dimensions positive.");
-        if (["flipH", "flipV"].includes(field) && typeof value !== "boolean")
-            fail("Flip properties must be Boolean.");
-        if (!["x", "y", "width", "height", "rotation", "flipH", "flipV"].includes(field))
-            fail("Unknown object transform property.");
-        tx.set(target.chunkId, target.nodeId, field, value);
-    } this.updateConnectors(tx, target.chunkId, target.nodeId); }
+    private async writeObjectProperties(tx: SlideTransaction, target: PresentationNodeTarget, properties: Readonly<Record<string, KernelValue>>): Promise<void> {
+        if (!properties || typeof properties !== "object" || Array.isArray(properties)) fail("Invalid object properties.");
+        const node = await this.target(target), transforms = ["x", "y", "width", "height", "rotation", "flipH", "flipV"];
+        const entries: [string, string][] = [], clearPrefixes: string[] = [];
+        for (const [field, value] of Object.entries(properties)) {
+            if (transforms.includes(field)) {
+                if (["flipH", "flipV"].includes(field) ? typeof value !== "boolean" : typeof value !== "number" || !Number.isFinite(value) || ["width", "height"].includes(field) && value <= 0)
+                    fail("Invalid object geometry.");
+                tx.set(target.chunkId, target.nodeId, field, value);
+            } else if (field === "fillColor" || field === "strokeColor") {
+                if (value !== null && (typeof value !== "string" || !isValidCssPropertyValue("color", value) || /[;{}!]|var\(/i.test(value))) fail("Invalid object color.");
+                const prefix = field === "fillColor" ? "--office-fill" : "--office-line";
+                clearPrefixes.push(prefix);
+                entries.push([prefix + "-kind", value === null ? "none" : "solid"], [prefix + "-color", value === null ? "transparent" : value as string]);
+                // An explicit paint replaces imported transforms/references, not just its base color.
+            } else if (field === "fillOpacity" || field === "strokeWidth") {
+                if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || field === "fillOpacity" && value > 1) fail("Invalid object paint dimension.");
+                entries.push(field === "fillOpacity" ? ["--office-fill-alpha", String(value)] : ["--office-line-width", value + "px"]);
+            } else fail("Unknown object property.");
+        }
+        if (transforms.some(field => Object.prototype.hasOwnProperty.call(properties, field))) {
+            const geometry = this.transforms(target.chunkId, tx.operations).geometry(target.nodeId);
+            for (const [field, value] of Object.entries(geometry))
+                if (node.attributes[`data-office-${field === "flipH" ? "flip-h" : field === "flipV" ? "flip-v" : field}`] === undefined && properties[field] === undefined) tx.set(target.chunkId, target.nodeId, field, value);
+            this.updateConnectors(tx, target.chunkId, target.nodeId);
+        }
+        if (entries.length) {
+            const prior = [...tx.operations].reverse().find(op => op.chunkId === target.chunkId && op.payload.kind === "map-set" && op.payload.nodeId === target.nodeId && op.payload.key === "attr:style");
+            let css = prior?.payload.kind === "map-set" ? String(prior.payload.value) : node.attributes.style ?? "";
+            for (const prefix of clearPrefixes) for (const suffix of ["source", "reference-prefix", "color-transforms", "tint", "shade", "lum-mod", "lum-off", "alpha"]) css = removeInlineStyle(css, prefix + "-" + suffix, DEFAULT_DOCUMENT_READ_LIMITS);
+            if (clearPrefixes.includes("--office-line")) entries.unshift(["--office-line-alpha", "1"]);
+            tx.set(target.chunkId, target.nodeId, "attr:style", normalizeCss(setInlineStyles(css, entries, DEFAULT_DOCUMENT_READ_LIMITS), "declarationList", DEFAULT_DOCUMENT_READ_LIMITS, { nodes: 0 }));
+        }
+    }
     moveObject(target: PresentationNodeTarget, x: number, y: number, options?: KernelOpOptions): Promise<void> { return this.setObjectProperties(target, { x, y }, options); }
     resizeObject(target: PresentationNodeTarget, width: number, height: number, options?: KernelOpOptions): Promise<void> { return this.setObjectProperties(target, { width, height }, options); }
     rotateObject(target: PresentationNodeTarget, rotation: number, options?: KernelOpOptions): Promise<void> { return this.setObjectProperties(target, { rotation }, options); }
@@ -826,7 +851,7 @@ export class PresentationKernelSession {
     } = {}): Promise<string> {
         return this.edit(async (tx) => { const slides = this.getSlides(), index = options.beforeChunkId ? slides.findIndex(s => s.chunkId === options.beforeChunkId) : slides.length; if (index < 0)
             fail("Unknown slide insertion target."); const layoutId = options.layoutId ?? this.styles.presentation.metadata.presentation.layouts[0]?.layoutId ?? fail("A slide layout is required."); if (!this.styles.presentation.metadata.presentation.layouts.some(l => l.layoutId === layoutId))
-            fail("Unknown slide layout."); const id = this.id("slide"), chunkId = `slide.${id}`, rootNodeId = this.id("slide-root"), descriptor: SlideChunkDescriptor = { chunkId, slideId: id, rootNodeId, position: presentationPositionBetween(slides[index - 1]?.position, slides[index]?.position), ...(this.branch() !== "main" ? { deleted: true } : {}), slide: { slideId: id, rootNodeId, layoutId, ...(options.name ? { name: options.name } : {}) } }; await this.register(descriptor); tx.create(chunkId, rootNodeId, null, presentationPositionBetween(), "section"); tx.set(chunkId, rootNodeId, "attr:data-office-kind", "slide"); tx.set(chunkId, rootNodeId, "attr:data-office-story", "slide"); tx.set(chunkId, rootNodeId, "slide", presentationValue(descriptor)); tx.set(chunkId, rootNodeId, "slidePosition", descriptor.position); return chunkId; });
+            fail("Unknown slide layout."); const id = this.id("slide"), chunkId = `slide.${id}`, rootNodeId = this.id("slide-root"), descriptor: SlideChunkDescriptor = { chunkId, commentCount: 0, slideId: id, rootNodeId, position: presentationPositionBetween(slides[index - 1]?.position, slides[index]?.position), ...(this.branch() !== "main" ? { deleted: true } : {}), slide: { slideId: id, rootNodeId, layoutId, ...(options.name ? { name: options.name } : {}) } }; await this.register(descriptor); tx.create(chunkId, rootNodeId, null, presentationPositionBetween(), "section"); tx.set(chunkId, rootNodeId, "attr:data-office-kind", "slide"); tx.set(chunkId, rootNodeId, "attr:data-office-story", "slide"); tx.set(chunkId, rootNodeId, "slide", presentationValue(descriptor)); tx.set(chunkId, rootNodeId, "slidePosition", descriptor.position); return chunkId; });
     }
     deleteSlide(chunkId: string, options?: KernelOpOptions): Promise<void> { return this.edit(async (tx) => { const view = await this.ensure(chunkId); if (this.getSlides().length <= 1)
         fail("The last slide cannot be deleted."); tx.deleted(chunkId, view.descriptor.rootNodeId, true); for (const root of view.roots)
@@ -834,9 +859,71 @@ export class PresentationKernelSession {
             tx.deleted(chunkId, root.nodeId, true); }, options); }
     reorderSlide(chunkId: string, beforeChunkId?: string, options?: KernelOpOptions): Promise<void> { return this.edit(async (tx) => { const view = await this.ensure(chunkId), slides = this.getSlides().filter(s => s.chunkId !== chunkId), index = beforeChunkId ? slides.findIndex(s => s.chunkId === beforeChunkId) : slides.length; if (index < 0)
         fail("Unknown slide reorder target."); tx.set(chunkId, view.descriptor.rootNodeId, "slidePosition", presentationPositionBetween(slides[index - 1]?.position, slides[index]?.position)); }, options); }
+    /** Clones current loaded subtrees, including pending CAS references, in one history entry. */
+    cloneObjects(sourceChunkId: string, nodeIds: readonly string[], targetChunkId: string, offset: { readonly x: number; readonly y: number }, options: { readonly removeSources?: boolean } = {}): Promise<string[]> {
+        return this.edit(async tx => {
+            if (!Array.isArray(nodeIds) || nodeIds.length === 0 || nodeIds.length > 10000 || !offset || !Number.isFinite(offset.x) || !Number.isFinite(offset.y)) fail("Invalid object clone request.");
+            const source = await this.ensure(sourceChunkId), target = await this.ensure(targetChunkId), selected = new Set(nodeIds);
+            const roots = [...selected].map(id => source.nodes.get(id) ?? fail("Unknown clone object."));
+            for (const root of roots) {
+                if (!root.properties.object || root.parentId !== source.descriptor.rootNodeId) fail("Only top-level slide objects can be cloned.");
+            }
+            const remap = new Map<string, string>();
+            const collect = (node: SlideNodeView): void => { remap.set(node.nodeId, this.id("copy")); for (const child of node.children) collect(child); };
+            roots.forEach(collect);
+            const charts = ((source.records.charts ?? []) as unknown as PresentationMetadata["charts"]).filter(c => remap.has(c.nodeId));
+            for (const chart of charts) { remap.set(chart.chartId, this.id("chart")); remap.set(chart.dataSetId, this.id("chart-data")); }
+            const positions = new Map(source.projection.nodes.map(node => [node.nodeId, node.position]));
+            const copy = (node: SlideNodeView, parentId: string, position: string): void => {
+                const id = remap.get(node.nodeId)!;
+                tx.create(targetChunkId, id, parentId, position, node.tagName);
+                for (const [field, value] of Object.entries(node.properties)) {
+                    if (["tagName", "sourceIdentity", "textStart", "textEnd", "attr:data-node-id", "slide", "slidePosition"].includes(field) || field.startsWith("record:") || field.startsWith("annotation:") || field.startsWith("nativeAnnotation:")) continue;
+                    if (field === "object") {
+                        const object = value as unknown as PresentationObject;
+                        const copied = { ...object, nodeId: id };
+                        if (copied.kind === "chart") copied.chartId = remap.get(copied.chartId)!;
+                        if (copied.kind === "connector") {
+                            for (const key of ["startNodeId", "endNodeId"] as const) {
+                                const bound = copied[key];
+                                if (bound && remap.has(bound)) copied[key] = remap.get(bound)!;
+                                else if (sourceChunkId !== targetChunkId) delete copied[key];
+                            }
+                        }
+                        tx.set(targetChunkId, id, field, presentationValue(copied));
+                    } else tx.set(targetChunkId, id, field, value);
+                }
+                if (node.tagName === "#text") {
+                    const text = PRESENTATION_TEXT_START + (node.text ?? "") + PRESENTATION_TEXT_END, op = tx.insert(targetChunkId, 0, text);
+                    tx.set(targetChunkId, id, "textStart", presentationValue(op.opId));
+                    tx.set(targetChunkId, id, "textEnd", presentationValue(presentationItem(op.opId, text.length - 1)));
+                    for (const mark of source.projection.marks) {
+                        const from = Math.max(node.from ?? 0, mark.from), to = Math.min(node.to ?? 0, mark.to);
+                        if (to > from) tx.op(targetChunkId, { kind: "mark", start: presentationItem(op.opId, from - node.from! + 1), end: presentationItem(op.opId, to - node.from!), key: mark.key, value: mark.value, expand: "after" });
+                    }
+                }
+                for (const child of node.children) copy(child, id, positions.get(child.nodeId)!);
+            };
+            let position = target.projection.nodes.filter(n => n.parentId === target.descriptor.rootNodeId && !n.deleted).slice(-1)[0]?.position;
+            const transforms = this.transforms(sourceChunkId);
+            for (const root of roots) {
+                position = presentationPositionBetween(position);
+                copy(root, target.descriptor.rootNodeId, position);
+                const geometry = transforms.geometry(root.nodeId), id = remap.get(root.nodeId)!;
+                for (const [field, value] of Object.entries({ ...geometry, x: geometry.x + offset.x, y: geometry.y + offset.y })) tx.set(targetChunkId, id, field, value);
+            }
+            const record = (field: string, values: unknown[]): void => { if (values.length) tx.set(targetChunkId, target.descriptor.rootNodeId, "record:" + field, presentationValue([...(target.records[field] as unknown as unknown[] ?? []), ...values])); };
+            record("charts", charts.map(c => ({ ...c, nodeId: remap.get(c.nodeId)!, chartId: remap.get(c.chartId)!, dataSetId: remap.get(c.dataSetId)!, ...(c.titleNodeId ? { titleNodeId: remap.get(c.titleNodeId) } : {}) })));
+            const dataIds = new Set(charts.map(c => c.dataSetId));
+            record("dataSets", ((source.records.dataSets ?? []) as unknown as PresentationMetadata["dataSets"]).filter(d => dataIds.has(d.dataSetId)).map(d => ({ ...d, dataSetId: remap.get(d.dataSetId)! })));
+            record("hyperlinks", ((source.records.hyperlinks ?? []) as unknown as PresentationMetadata["hyperlinks"]).filter(l => remap.has(l.nodeId)).map(l => ({ ...l, nodeId: remap.get(l.nodeId)! })));
+            if (options.removeSources) for (const root of roots) tx.deleted(sourceChunkId, root.nodeId, true);
+            return roots.map(root => remap.get(root.nodeId)!);
+        });
+    }
     duplicateSlide(chunkId: string): Promise<string> {
         return this.edit(async (tx) => {
-            const source = await this.ensure(chunkId), id = this.id("slide"), nextId = `slide.${id}`, rootId = this.id("slide-root"), slides = this.getSlides(), at = slides.findIndex(s => s.chunkId === chunkId), descriptor: SlideChunkDescriptor = { ...source.descriptor, ...(this.branch() !== "main" ? { deleted: true } : {}), chunkId: nextId, slideId: id, rootNodeId: rootId, position: presentationPositionBetween(source.descriptor.position, slides[at + 1]?.position), slide: { ...source.descriptor.slide, slideId: id, rootNodeId: rootId } };
+            const source = await this.ensure(chunkId), id = this.id("slide"), nextId = `slide.${id}`, rootId = this.id("slide-root"), slides = this.getSlides(), at = slides.findIndex(s => s.chunkId === chunkId), descriptor: SlideChunkDescriptor = { ...source.descriptor, commentCount: 0, ...(this.branch() !== "main" ? { deleted: true } : {}), chunkId: nextId, slideId: id, rootNodeId: rootId, position: presentationPositionBetween(source.descriptor.position, slides[at + 1]?.position), slide: { ...source.descriptor.slide, slideId: id, rootNodeId: rootId } };
             await this.register(descriptor);
             const remap = new Map([...source.nodes.keys()].map(nodeId => [nodeId, nodeId === source.descriptor.rootNodeId ? rootId : this.id("copy")]));
             for (const record of (source.records.charts ?? []) as unknown as PresentationMetadata["charts"]) {

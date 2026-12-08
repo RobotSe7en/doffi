@@ -151,10 +151,11 @@ function paragraphRuns(node: {
     return { text: "", from: 0, to: 0, runs: [] };
   const from = start.offset + (start.deleted ? 0 : 1), to = Math.max(from, end.offset), text = snapshot.text.slice(from, to);
   const origins = (properties.origins ?? []) as unknown as readonly WordInlineOrigin[], embeds = (properties.embeds ?? []) as unknown as readonly WordEmbed[];
-  const ranges = origins.map(origin => ({ ...index.range(origin.start, origin.end), path: origin.path, sourceMarks: profiles[origin.markProfile ?? ""] as Readonly<Record<string, KernelValue>> | undefined })).filter((r): r is {
+  const ranges = origins.map(origin => ({ ...index.range(origin.start, origin.end), path: origin.path, hyperlinkNodeId: origin.hyperlinkNodeId, sourceMarks: profiles[origin.markProfile ?? ""] as Readonly<Record<string, KernelValue>> | undefined })).filter((r): r is {
     from: number;
     to: number;
     path: readonly WordSourceElement[];
+    hyperlinkNodeId: string | undefined;
     sourceMarks: Readonly<Record<string, KernelValue>> | undefined;
   } => r.from !== undefined && r.to !== undefined && r.to > from && r.from < to).sort((a, b) => a.from - b.from);
   const objects = embeds.map(embed => ({ embed, position: index.locate(embed.itemId) })).filter(entry => entry.position && !entry.position.deleted && entry.position.offset >= from && entry.position.offset < to);
@@ -185,14 +186,14 @@ function paragraphRuns(node: {
     while (eventIndex < events.length && events[eventIndex]!.at <= a) {
       const event = events[eventIndex++]!, value = event.mark.value;
       if (event.add)
-        active[event.mark.key] = value && typeof value === "object" && !Array.isArray(value) && (value as Record<string, KernelValue>).wordReset === true ? ["bold", "italic", "underline"].includes(event.mark.key) ? false : null : value;
+        active[event.mark.key] = value && typeof value === "object" && !Array.isArray(value) && (value as Record<string, KernelValue>).wordReset === true ? ["bold", "italic", "underline", "strike"].includes(event.mark.key) ? false : null : value;
       else
         delete active[event.mark.key];
     }
     const values = { ...active };
     if (values.hyperlink === null)
       path = path.filter(p => p.tagName !== "a");
-    runs.push({ from: a - from, to: b - from, text: snapshot.text.slice(a, b), path, marks: values, ...(origin?.sourceMarks ? { sourceMarks: origin.sourceMarks } : {}), ...(object ? { embed: object } : {}) });
+    runs.push({ from: a - from, to: b - from, text: snapshot.text.slice(a, b), path, marks: values, ...(origin?.sourceMarks ? { sourceMarks: origin.sourceMarks } : {}), ...(origin?.hyperlinkNodeId ? { sourceHyperlinkNodeId: origin.hyperlinkNodeId } : {}), ...(object ? { embed: object } : {}) });
     previousPath = path;
   }
   return { text, from, to, runs };
@@ -296,38 +297,61 @@ export function wordSourceHtml(source: WordSourceNode, resolve: (chunkIds: reado
   return open(element) + (voidTags.has(source.tagName) ? "" : source.children.map((child, index) => wordSourceHtml(child, resolve, cache ? cache + "." + index : undefined, ids) + (child.kind === "element" && (child.attributes.class ?? "").split(/\s+/).includes("sdk-field-line") && index + 1 < source.children.length ? `<br data-node-id="${escapeHtml(allocate(cache + ".break" + index))}">` : "")).join("") + `</${source.tagName}>`);
 }
 
-function markHtml(run: WordInlineRun, content: string, identity: string): string {
-  const css: string[] = [], marks = run.marks;
-  for (const [key, value] of Object.entries(marks)) {
+type WordHyperlinkSink = (nodeId: string, target: string) => void;
+function markHtml(run: WordInlineRun, content: string, identity: string, ids: Set<string>, links?: WordHyperlinkSink): string {
+  const marks = run.marks, target = marks.hyperlink !== undefined ? marks.hyperlink : run.sourceMarks?.hyperlink;
+  let any = false;
+  for (const _ in marks) { any = true; break; }
+  if (!any && typeof target !== "string") return content;
+  const css: string[] = [];
+  let decorationChanged = false, hasScriptFont = false;
+  for (const key in marks) {
+    const value = marks[key], scriptFont = key === "ascii" || key === "hAnsi" || key === "eastAsia" || key === "cs";
     if (run.sourceMarks && run.sourceMarks[key] === value)
       continue;
+    if ((key === "underline" || key === "strike") && value !== undefined) decorationChanged = true;
+    if (scriptFont && value !== undefined) hasScriptFont = true;
     if (key === "bold")
       css.push(`font-weight:${value === true ? "bold" : "normal"}`);
     else if (key === "italic")
       css.push(`font-style:${value === true ? "italic" : "normal"}`);
-    else if (key === "underline") {
-      css.push(`text-decoration-line:${value === true ? "underline" : "none"}`);
-      if (value !== true)
-        css.push("--office-font-decoration-reset:all");
-    }
+    else if (key === "background")
+      css.push(`background-color:${value === null ? "transparent" : String(value)}`);
     else if (key === "color")
       css.push(`color:${value === null ? "inherit" : String(value)}`);
     else if (key === "fontSize")
       css.push(`font-size:${value === null ? "inherit" : typeof value === "number" ? value + "pt" : String(value)}`);
-    else if (["ascii", "hAnsi", "eastAsia", "cs"].includes(key))
+    else if (scriptFont)
       css.push(`--word-font-${key}:${value === null ? "initial" : String(value)}`);
   }
-  if (["ascii", "hAnsi", "eastAsia", "cs"].some(role => marks[role] !== undefined && marks[role] !== run.sourceMarks?.[role])) {
-    const role = run.path.map(p => p.attributes["data-word-script"]).filter(Boolean).pop() ?? wordScriptRole([...run.text][0] ?? " ");
+  if (decorationChanged) {
+    const underline = (marks.underline !== undefined ? marks.underline : run.sourceMarks?.underline) === true;
+    const strike = (marks.strike !== undefined ? marks.strike : run.sourceMarks?.strike) === true;
+    css.push("text-decoration-line:" + (underline ? strike ? "underline line-through" : "underline" : strike ? "line-through" : "none"));
+    css.push("--office-font-decoration-reset:all");
+  }
+  if (hasScriptFont) {
+    let role: string | undefined;
+    for (const item of run.path) if (item.attributes["data-word-script"]) role = item.attributes["data-word-script"];
+    role ??= wordScriptRole(String.fromCodePoint(run.text.codePointAt(0) ?? 32));
     css.push(`font-family:var(--word-font-${role},var(--word-font-ascii,inherit))`);
   }
-  let html = css.length ? `<span data-node-id="${escapeHtml(identity)}" style="${escapeHtml(css.join(";"))}">${content}</span>` : content;
-  if (typeof marks.hyperlink === "string" && !run.path.some(p => p.tagName === "a"))
-    html = `<a data-node-id="${escapeHtml(identity + "-link")}" href="${escapeHtml(marks.hyperlink)}">${html}</a>`;
+  const allocate = (candidate: string): string => {
+    let nodeId = candidate, suffix = 0;
+    while (ids.has(nodeId)) nodeId = candidate + "-" + ++suffix;
+    ids.add(nodeId); return nodeId;
+  };
+  let html = css.length ? `<span data-node-id="${escapeHtml(allocate(identity))}" style="${escapeHtml(css.join(";"))}">${content}</span>` : content;
+  if (typeof target === "string") {
+    const nodeId = allocate(identity + "-link");
+    // Persist inert source HTML; the native hyperlink lives in Word metadata.
+    html = `<span data-node-id="${escapeHtml(nodeId)}">${html}</span>`;
+    links?.(nodeId, target);
+  }
   return html;
 }
 const pathKey = (node: WordSourceElement): string => node.tagName + "\u0000" + JSON.stringify(node.attributes);
-export function wordNodeHtml(node: WordNodeView, resolve: (chunkIds: readonly string[], nodeId?: string) => string = () => "", reservedIds?: Set<string>): string {
+export function wordNodeHtml(node: WordNodeView, resolve: (chunkIds: readonly string[], nodeId?: string) => string = () => "", reservedIds?: Set<string>, links?: WordHyperlinkSink): string {
   const ids = reservedIds ?? new Set<string>(); if (!reservedIds) reserveNodeIds(node, ids);
   if (node.properties.opaque)
     return wordSourceHtml(node.properties.opaque as unknown as WordSourceElement, resolve, undefined, ids);
@@ -342,19 +366,19 @@ export function wordNodeHtml(node: WordNodeView, resolve: (chunkIds: readonly st
         body += `</${path[i]!.tagName}>`;
       for (let i = shared; i < run.path.length; i++)
         body += open(run.path[i]!);
-      body += markHtml(run, run.embed ? wordSourceHtml(run.embed.source, resolve, undefined, ids) : escapeHtml(run.text), `${node.nodeId}-v3-${run.from}`);
+      body += markHtml(run, run.embed ? wordSourceHtml(run.embed.source, resolve, undefined, ids) : escapeHtml(run.text), `${node.nodeId}-v3-${run.from}`, ids, links);
       path = run.path;
     }
     for (let i = path.length - 1; i >= 0; i--)
       body += `</${path[i]!.tagName}>`;
   }
   else
-    body = node.children.map(child => wordNodeHtml(child, resolve, ids)).join("");
+    body = node.children.map(child => wordNodeHtml(child, resolve, ids, links)).join("");
   return open(node) + (voidTags.has(node.tagName) ? "" : body + `</${node.tagName}>`);
 }
-export function wordChunkHtml(view: WordChunkView, resolve?: (chunkIds: readonly string[], nodeId?: string) => string, reservedIds?: Set<string>): string {
+export function wordChunkHtml(view: WordChunkView, resolve?: (chunkIds: readonly string[], nodeId?: string) => string, reservedIds?: Set<string>, links?: WordHyperlinkSink): string {
   const ids = reservedIds ?? new Set<string>(); if (!reservedIds) for (const block of view.blocks) reserveNodeIds(block, ids);
-  return view.blocks.map(node => wordNodeHtml(node, resolve, ids)).join("");
+  return view.blocks.map(node => wordNodeHtml(node, resolve, ids, links)).join("");
 }
 export { same as sameWordItem };
 /** Native text counts cached fields and zero-width OOXML markers as the V1 mapper does. */

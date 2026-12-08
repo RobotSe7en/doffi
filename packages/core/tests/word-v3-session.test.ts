@@ -470,3 +470,35 @@ it("reviews outer row deletion before inner cell revisions without orphan gaps a
     await session.redo(); expect(session.getChunk("s0.c0")!.nodes.has("inner")).toBe(false);
   } finally { await session.dispose(); }
 });
+
+it("registers built-in numbering lazily, keeps custom validation and persists definitions", async () => {
+  const target = await store(plan()), s = createWordKernelSession({ actorId: "lists", store: target, clientOptions: { inlineFallback: true } });
+  await s.open();
+  await expect(s.setListNumbering("p0", "unknown-list")).rejects.toMatchObject({ code: "InvalidOperation" });
+  await s.setListNumbering("p0", "doffi-bullet", 2);
+  expect(paragraph(s).attributes["data-word-numbering"]).toBe("doffi-bullet");
+  expect(s.getStyles().word.metadata.word!.numbering.find(n => n.numberingId === "doffi-bullet")!.levels).toHaveLength(9);
+  await s.undo(); expect(paragraph(s).attributes["data-word-numbering"]).toBeUndefined();
+  await s.redo(); await s.setListNumbering("p1", "doffi-decimal");
+  await s.flush(); await s.dispose();
+  const reopened = createWordKernelSession({ actorId: "lists-reopen", store: target, clientOptions: { inlineFallback: true } });
+  await reopened.open();
+  expect(reopened.getStyles().word.metadata.word!.numbering.filter(n => n.numberingId.startsWith("doffi-"))).toHaveLength(2);
+  const model = openDocument(assembleWordPackage("word-v3", reopened.getStyles(), reopened.loadedChunkIds.map(id => reopened.getChunk(id)!), new Map()), { kind: "document" });
+  expect(model.snapshot().metadata.word!.numbering.filter(n => n.numberingId.startsWith("doffi-"))).toHaveLength(2);
+  await reopened.dispose();
+});
+
+it("exposes history and persists combined strike/underline/highlight through the shared projection", async () => {
+  const target = await store(plan()), s = createWordKernelSession({ actorId: "marks", store: target, clientOptions: { inlineFallback: true } }); await s.open();
+  expect(s.canUndo).toBe(false); expect(s.canRedo).toBe(false);
+  await s.formatText("p0", 0, 2, { underline: true, strike: true, background: "#ffff00" });
+  expect(s.canUndo).toBe(true);
+  const { wordNodeHtml } = await import("../src/word-v3/block-projection.js");
+  const html = wordNodeHtml(paragraph(s));
+  expect(html).toContain("text-decoration-line:underline line-through"); expect(html).toContain("background-color:#ffff00");
+  await s.undo(); expect(s.canRedo).toBe(true); expect(wordNodeHtml(paragraph(s))).not.toContain("line-through");
+  await s.redo(); await s.flush(); await s.dispose();
+  const next = createWordKernelSession({ actorId: "reopen-marks", store: target, clientOptions: { inlineFallback: true } }); await next.open();
+  expect(wordNodeHtml(paragraph(next))).toContain("background-color:#ffff00"); await next.dispose();
+});

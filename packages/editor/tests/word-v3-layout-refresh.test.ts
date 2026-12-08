@@ -60,11 +60,15 @@ it("keeps freshly painted PAGE labels when editing an unpinned page", async () =
       await editor.canvas.jumpToNode("p2"); await editor.idle();
       await editor.commands.insertField("p2", 0, "PAGE", "cached"); await editor.idle();
       const field = session.getChunk("s0.c0").records.find((record: any) => record.field === "fields").value.nodeId;
+      const surface = editor.canvas.stage.querySelector('[data-word-page-index="2"]');
       const label = (): string => editor.canvas.stage.querySelector('[data-word-page-index="2"] [data-node-id="' + field + '"]').textContent;
       const inserted = label(); await editor.commands.setParagraphProperties("p2", { align: "center" }); await editor.idle();
-      const edited = label(); editor.setMode("readonly"); await editor.idle(); const readonly = label();
-      await editor.dispose(); await session.dispose(); return { inserted, edited, readonly };
+      const edited = label(), point = { chunkId: "s0.c0", nodeId: "p2", offset: 1 };
+      editor.selection.set(point); editor.pins.pin("focus", point); editor.canvas.stage.focus(); editor.input.restore();
+      await editor.commands.setParagraphProperties("p2", { align: "right" }); await editor.idle(); const pinned = label();
+      editor.setMode("readonly"); await editor.idle(); const readonly = label(), samePage = surface === editor.canvas.stage.querySelector('[data-word-page-index="2"]');
+      await editor.dispose(); await session.dispose(); return { inserted, edited, pinned, readonly, samePage };
     }, await wordStoreData(await syntheticWordV3EditorStore(8)));
-    expect(result).toEqual({ inserted: "3", edited: "3", readonly: "3" });
+    expect(result).toEqual({ inserted: "3", edited: "3", pinned: "3", readonly: "3", samePage: true });
   } finally { await harness.close(); }
 }, 20000);

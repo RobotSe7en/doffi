@@ -271,3 +271,25 @@ it("writes collaboration metadata only when a branch/run gains a chunk", async (
     expect(s.getStyles().presentation.collaboration!.branchChunks["sug:one"]).toEqual(["slide.0", "slide.1"]);
   } finally { await s.dispose(); }
 });
+
+it("persists validated paint and clones mixed live objects with one undo and no hashes", async () => {
+    const target = await store(), s = session(target); await s.open();
+    const { tinyPng } = await import("../../../tests/tiny-png.js");
+    const shape = await s.insertObject("slide.0", { object: { kind: "geometry", nodeId: "paint-shape", preset: "rightArrow" }, geometry: { x: 5, y: 8, width: 80, height: 40 } });
+    const table = await s.insertTable("slide.0", 2, 2, { x: 10, y: 80, width: 150, height: 60 });
+    const image = await s.insertImage("slide.0", tinyPng(), "image/png", { x: 200, y: 80, width: 30, height: 30 });
+    await s.formatText({ chunkId: "slide.0", nodeId: "box-0" }, 0, 2, { bold: true });
+    const sha = vi.spyOn(digest, "assetDigest");
+    for (const properties of [{ fillColor: "red; color:blue" }, { fillOpacity: 2 }, { strokeWidth: -1 }, { unknown: true }]) await expect(s.setObjectProperties({ chunkId: "slide.0", nodeId: shape }, properties)).rejects.toMatchObject({ code: "InvalidOperation" });
+    await s.setObjectProperties({ chunkId: "slide.0", nodeId: shape }, { fillColor: "#123456", fillOpacity: 0.4, strokeColor: "rgb(255,0,0)", strokeWidth: 3 });
+    expect(s.getSlide("slide.0")!.nodes.get(shape)!.attributes.style).toContain("--office-fill-alpha:0.4");
+    const ids = await s.cloneObjects("slide.0", ["box-0", shape, table, image], "slide.1", { x: 12, y: 16 });
+    const cloned = s.getSlide("slide.1")!;
+    expect(ids).toHaveLength(4); expect(cloned.nodes.get(ids[0]!)!.text).toBe("中文A𠀀-0");
+    expect(cloned.projection.marks.some(m => m.key === "bold" && m.value === true)).toBe(true);
+    expect(cloned.nodes.get(ids[1]!)!.properties.x).toBe(17);
+    expect(cloned.nodes.get(ids[3]!)!.properties.asset).toEqual(s.getSlide("slide.0")!.nodes.get(image)!.properties.asset);
+    expect(sha).not.toHaveBeenCalled(); await s.undo(); expect(ids.every(id => !s.getSlide("slide.1")!.nodes.has(id))).toBe(true);
+    await s.redo(); expect(ids.every(id => s.getSlide("slide.1")!.nodes.has(id))).toBe(true);
+    sha.mockRestore(); await s.flush(); await s.dispose();
+});
