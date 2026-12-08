@@ -299,10 +299,18 @@ export function wordSourceHtml(source: WordSourceNode, resolve: (chunkIds: reado
 
 type WordHyperlinkSink = (nodeId: string, target: string) => void;
 function markHtml(run: WordInlineRun, content: string, identity: string, ids: Set<string>, links?: WordHyperlinkSink): string {
-  const css: string[] = [], marks = run.marks;
-  for (const [key, value] of Object.entries(marks)) {
+  const marks = run.marks, target = marks.hyperlink !== undefined ? marks.hyperlink : run.sourceMarks?.hyperlink;
+  let any = false;
+  for (const _ in marks) { any = true; break; }
+  if (!any && typeof target !== "string") return content;
+  const css: string[] = [];
+  let decorationChanged = false, hasScriptFont = false;
+  for (const key in marks) {
+    const value = marks[key], scriptFont = key === "ascii" || key === "hAnsi" || key === "eastAsia" || key === "cs";
     if (run.sourceMarks && run.sourceMarks[key] === value)
       continue;
+    if ((key === "underline" || key === "strike") && value !== undefined) decorationChanged = true;
+    if (scriptFont && value !== undefined) hasScriptFont = true;
     if (key === "bold")
       css.push(`font-weight:${value === true ? "bold" : "normal"}`);
     else if (key === "italic")
@@ -313,16 +321,19 @@ function markHtml(run: WordInlineRun, content: string, identity: string, ids: Se
       css.push(`color:${value === null ? "inherit" : String(value)}`);
     else if (key === "fontSize")
       css.push(`font-size:${value === null ? "inherit" : typeof value === "number" ? value + "pt" : String(value)}`);
-    else if (["ascii", "hAnsi", "eastAsia", "cs"].includes(key))
+    else if (scriptFont)
       css.push(`--word-font-${key}:${value === null ? "initial" : String(value)}`);
   }
-  if (["underline", "strike"].some(key => marks[key] !== undefined && marks[key] !== run.sourceMarks?.[key])) {
-    const effective = { ...run.sourceMarks, ...marks };
-    css.push("text-decoration-line:" + ([effective.underline === true ? "underline" : "", effective.strike === true ? "line-through" : ""].filter(Boolean).join(" ") || "none"));
+  if (decorationChanged) {
+    const underline = (marks.underline !== undefined ? marks.underline : run.sourceMarks?.underline) === true;
+    const strike = (marks.strike !== undefined ? marks.strike : run.sourceMarks?.strike) === true;
+    css.push("text-decoration-line:" + (underline ? strike ? "underline line-through" : "underline" : strike ? "line-through" : "none"));
     css.push("--office-font-decoration-reset:all");
   }
-  if (["ascii", "hAnsi", "eastAsia", "cs"].some(role => marks[role] !== undefined && marks[role] !== run.sourceMarks?.[role])) {
-    const role = run.path.map(p => p.attributes["data-word-script"]).filter(Boolean).pop() ?? wordScriptRole([...run.text][0] ?? " ");
+  if (hasScriptFont) {
+    let role: string | undefined;
+    for (const item of run.path) if (item.attributes["data-word-script"]) role = item.attributes["data-word-script"];
+    role ??= wordScriptRole(String.fromCodePoint(run.text.codePointAt(0) ?? 32));
     css.push(`font-family:var(--word-font-${role},var(--word-font-ascii,inherit))`);
   }
   const allocate = (candidate: string): string => {
@@ -331,7 +342,6 @@ function markHtml(run: WordInlineRun, content: string, identity: string, ids: Se
     ids.add(nodeId); return nodeId;
   };
   let html = css.length ? `<span data-node-id="${escapeHtml(allocate(identity))}" style="${escapeHtml(css.join(";"))}">${content}</span>` : content;
-  const target = { ...run.sourceMarks, ...marks }.hyperlink;
   if (typeof target === "string") {
     const nodeId = allocate(identity + "-link");
     // Persist inert source HTML; the native hyperlink lives in Word metadata.

@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { createWordDocument, createWordChunkPlan, createWordKernelSession, encodeChunkSnapshot, InMemoryChunkStore, openDocument } from "@doffi/core";
+import { SourceStyleResolver, createWordDocument, createWordChunkPlan, createWordKernelSession, encodeChunkSnapshot, InMemoryChunkStore, openDocument } from "@doffi/core";
 import type { KernelOpPayload, WordKernelSession } from "@doffi/core";
 import { WordV3Find } from "../src/word-v3/find.js";
 import { WordV3Commands } from "../src/word-v3/commands.js";
@@ -162,3 +162,23 @@ it("applies pending caret formatting to native typing in one undo without changi
     expect(result).toMatchObject({ sameSurface: true, marks: { bold: true, background: "#ffff00" }, bold: true, undo: "seed", redo: "seedX" });
   } finally { await harness.close(); }
 }, 120000);
+
+it("converts zoom and capped scroll heights precisely while reusing unchanged selection formatting", async () => {
+  const { session } = await fixture(["scroll state"]), reader = new WordV3StateReader();
+  const range = { anchor: { chunkId: "s0.c0", nodeId: "p0", offset: 0 }, focus: { chunkId: "s0.c0", nodeId: "p0", offset: 4 } };
+  const pageAtScrollY = vi.fn((y: number) => Math.floor(y / 1000)), canvas = { zoom: 1.5, element: { scrollTop: 3000 }, stage: { style: { height: "15000px" } }, layout: { totalHeightPx: () => 10000, pageCount: () => 10, pageAtScrollY } };
+  const css = vi.spyOn(SourceStyleResolver.prototype, "get"), chunk = vi.spyOn(session, "getChunk");
+  try {
+    const first = reader.read(session, canvas as any, "edit", range); expect(first.pageIndex).toBe(2); expect(pageAtScrollY).toHaveBeenLastCalledWith(2000); expect(css).toHaveBeenCalled();
+    css.mockClear(); chunk.mockClear(); canvas.element.scrollTop = 4500;
+    const scrolled = reader.read(session, canvas as any, "edit", { anchor: { ...range.anchor }, focus: { ...range.focus } });
+    expect(scrolled.pageIndex).toBe(3); expect(scrolled.selection).toBe(first.selection); expect(scrolled.inTable).toBe(first.inTable); expect(css).not.toHaveBeenCalled(); expect(chunk).toHaveBeenCalledTimes(session.loadedChunkIds.length);
+    for (const [height, scroll, logical] of [[5000, 2000, 4000], [2000, 1000, 5000], [0, 1000, 1000]]) {
+      canvas.stage.style.height = height + "px"; canvas.element.scrollTop = scroll!;
+      reader.read(session, canvas as any, "edit", range); expect(pageAtScrollY).toHaveBeenLastCalledWith(logical);
+    }
+    reader.read(session, canvas as any, "edit", { ...range, focus: { ...range.focus, offset: 5 } }); expect(css).toHaveBeenCalled(); css.mockClear();
+    await session.replaceTextRanges([{ target: { chunkId: "s0.c0", nodeId: "p0" }, from: 0, to: 1, text: "S" }]);
+    reader.read(session, canvas as any, "edit", range); expect(css).toHaveBeenCalled();
+  } finally { css.mockRestore(); chunk.mockRestore(); await session.dispose(); }
+});

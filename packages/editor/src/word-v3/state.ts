@@ -121,10 +121,14 @@ export class WordV3StateReader {
   private counts = { revisions: 0, annotations: 0 };
   private outline: readonly WordV3OutlineItem[] = [];
   private numbering: readonly WordV3NumberingOption[] = [];
+  private lastRange: WordV3Range | undefined;
+  private selection: WordV3SelectionFormat | null = null;
+  private inTable: WordV3TableCellContext | null = null;
   read(session: WordKernelSession, canvas: VirtualizedWordCanvas, mode: WordV3EditorMode, range: WordV3Range | undefined): WordV3EditorState {
     const styles = session.getStyles(), views = session.loadedChunkIds.map(id => session.getChunk(id)!);
     if (!this.resolver || this.resolverTheme !== styles.themeCss) { this.resolver = formattingResolver(session); this.resolverTheme = styles.themeCss; }
-    if (styles !== this.styles || views.length !== this.views.length || views.some((view, index) => view !== this.views[index])) {
+    const projectionChanged = styles !== this.styles || views.length !== this.views.length || views.some((view, index) => view !== this.views[index]);
+    if (projectionChanged) {
       this.styles = styles; this.views = views;
       const loaded = new Set(views.map(view => view.chunkId)), revisions = new Set(Object.entries(styles.word.revisionChunks).filter(([, chunks]) => chunks.some(id => !loaded.has(id))).map(([id]) => id));
       const annotations = new Set(Object.entries(styles.word.annotationChunks).filter(([, id]) => !loaded.has(id)).map(([id]) => id));
@@ -138,7 +142,15 @@ export class WordV3StateReader {
       this.numbering = (styles.word.metadata.word?.numbering ?? []).map(value => ({ numberingId: value.numberingId, kind: value.levels[0]?.format === "bullet" ? "bullet" as const : value.levels[0]?.format === "decimal" ? "decimal" as const : "other" as const, levels: value.levels.length, builtin: value.numberingId === "doffi-bullet" || value.numberingId === "doffi-decimal" }));
       for (const kind of ["bullet", "decimal"] as const) if (!this.numbering.some(value => value.numberingId === "doffi-" + kind)) this.numbering = [...this.numbering, { numberingId: "doffi-" + kind, kind, levels: 9, builtin: true }];
     }
-    const logicalHeight = canvas.layout.totalHeightPx(), physicalHeight = Number.parseFloat(canvas.stage.style.height) || logicalHeight, scrollY = canvas.element.scrollTop * (logicalHeight > physicalHeight ? logicalHeight / physicalHeight : 1);
-    return { zoom: canvas.zoom ?? 1, mode, canUndo: session.canUndo, canRedo: session.canRedo, selection: wordV3SelectionFormat(session, range, this.resolver), inTable: wordV3TableContext(session, range?.focus), availableNumbering: this.numbering, pageIndex: canvas.layout.pageAtScrollY(scrollY), pageCount: canvas.layout.pageCount(), outline: this.outline, counts: this.counts };
+    const samePoint = (a: WordV3Point, b: WordV3Point): boolean => a.chunkId === b.chunkId && a.nodeId === b.nodeId && a.offset === b.offset;
+    const sameRange = range === undefined ? this.lastRange === undefined : this.lastRange !== undefined && samePoint(range.anchor, this.lastRange.anchor) && samePoint(range.focus, this.lastRange.focus);
+    if (projectionChanged || !sameRange) {
+      this.lastRange = range ? { anchor: { ...range.anchor }, focus: { ...range.focus } } : undefined;
+      this.selection = wordV3SelectionFormat(session, range, this.resolver);
+      this.inTable = wordV3TableContext(session, range?.focus);
+    }
+    const logicalHeight = canvas.layout.totalHeightPx(), physicalHeight = Number.parseFloat(canvas.stage.style.height) || logicalHeight;
+    const scrollY = physicalHeight > 0 ? canvas.element.scrollTop * (logicalHeight / physicalHeight) : canvas.element.scrollTop;
+    return { zoom: canvas.zoom ?? 1, mode, canUndo: session.canUndo, canRedo: session.canRedo, selection: this.selection, inTable: this.inTable, availableNumbering: this.numbering, pageIndex: canvas.layout.pageAtScrollY(scrollY), pageCount: canvas.layout.pageCount(), outline: this.outline, counts: this.counts };
   }
 }
