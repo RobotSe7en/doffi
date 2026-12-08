@@ -28,6 +28,7 @@ interface WorkbookV3UISession extends WorkbookKernelSession {
   renameSheet(sheetId: string, name: string): Promise<void>;
   setCells(edits: readonly WorkbookV3CellEdit[], options?: { readonly branchId?: BranchId; readonly agentRunId?: string }): Promise<readonly string[]>;
   findCellEdge(sheetId: string, row: number, column: number, dr: -1 | 0 | 1, dc: -1 | 0 | 1): Promise<{ row: number; column: number }>;
+  setAxisSizes(sheetId: string, axis: "row" | "column", indices: readonly number[], pixels: number): Promise<readonly string[]>;
   setAxisSize(sheetId: string, axis: "row" | "column", index: number, pixels: number): Promise<readonly string[]>;
 }
 export interface WorkbookV3EditorOptions extends CanvasWorkbookSurfaceOptions {
@@ -103,7 +104,7 @@ export class WorkbookV3Editor {
     listen(this.surface.element, "copy", event => { if (this.floating || inputTarget(event.target)) return; event.preventDefault(); if (this.clipboardError) { this.options.onError?.(this.clipboardError); return; } event.clipboardData?.setData("text/plain", this.clipboard); this.captureClipboard(this.clipboard, false); });
     listen(this.surface.element, "cut", event => { if (this.floating || inputTarget(event.target) || this.mode !== "edit") return; event.preventDefault(); if (this.clipboardError) { this.options.onError?.(this.clipboardError); return; } event.clipboardData?.setData("text/plain", this.clipboard); this.captureClipboard(this.clipboard, true); });
     listen(this.surface.element, "paste", event => { if (this.floating || inputTarget(event.target) || this.mode !== "edit") return; const text = event.clipboardData?.getData("text/plain"); if (text === undefined) return; event.preventDefault(); run(() => this.paste(text)); });
-    const frame = (): void => { this.floating?.reposition(); this.emit(); }; this.surface.element.addEventListener("workbook-v3-frame", frame); this.cleanup.push(() => this.surface.element.removeEventListener("workbook-v3-frame", frame));
+    const frame = (): void => { this.floating?.reposition(); }; this.surface.element.addEventListener("workbook-v3-frame", frame); this.cleanup.push(() => this.surface.element.removeEventListener("workbook-v3-frame", frame));
     this.cleanup.push(session.onPresence(presence => { this.peers.set(presence.actorId, presence); this.surface.setPresence([...this.peers.values()]); }), session.onChange(() => { this.refreshSheetTabs(); this.renderReview(); this.prepareClipboard(); this.emit(); }));
     this.ready = this.surface.ready.then(() => { this.renderReview(); this.prepareClipboard(); this.emit(); });
   }
@@ -149,18 +150,26 @@ export class WorkbookV3Editor {
     aborted(); if (!query) return [];
     const sheetId = this.surface.sheetId, sheet = this.session.getStyles().workbook.sheets.find(item => item.sheetId === sheetId)!, prefix = sheetId + ".t", matches: WorkbookV3FindMatch[] = [], needle = options.caseSensitive ? query : query.toLocaleLowerCase();
     // Snapshot only current loaded tiles. Searching never walks the sheet's cold tile catalog.
-    const ids = [...this.session.loadedChunkIds].filter(id => id.startsWith(prefix));
-    for (const id of ids) {
-      aborted(); const suffix = /^(\d+)\.(\d+)$/.exec(id.slice(prefix.length)); if (!suffix) continue;
-      const row = Number(suffix[1]) * 256, column = Number(suffix[2]) * 32, rows = Math.min(256, sheet.rowCount - row), columns = Math.min(32, sheet.columnCount - column);
-      if (rows <= 0 || columns <= 0) continue;
-      const frame = new DecodedWorkbookViewport((await this.session.projectViewport({ sheetId, row, column, rows, columns })).frame); aborted();
-      for (let r = row; r < row + rows; r++) { aborted(); for (let c = column; c < column + columns; c++) {
+    const tiles = this.session.loadedChunkIds.filter(id => id.startsWith(prefix)).flatMap(id => {
+      const suffix = /^(\d+)\.(\d+)$/.exec(id.slice(prefix.length));
+      return suffix ? [{ tileRow: Number(suffix[1]), tileCol: Number(suffix[2]) }] : [];
+    }).sort((a, b) => a.tileRow - b.tileRow || a.tileCol - b.tileCol);
+    for (let start = 0; start < tiles.length;) {
+      const row = tiles[start]!.tileRow * 256, rows = Math.min(256, sheet.rowCount - row);
+      const frames: { column: number; columns: number; frame: DecodedWorkbookViewport }[] = [];
+      let end = start;
+      while (end < tiles.length && tiles[end]!.tileRow === tiles[start]!.tileRow) {
+        aborted(); const column = tiles[end++]!.tileCol * 32, columns = Math.min(32, sheet.columnCount - column);
+        if (rows > 0 && columns > 0) frames.push({ column, columns, frame: new DecodedWorkbookViewport((await this.session.projectViewport({ sheetId, row, column, rows, columns })).frame) });
+      }
+      // Interleave column tiles per row so bounded results also follow reading order.
+      for (let r = row; r < row + rows; r++) { aborted(); for (const { column, columns, frame } of frames) for (let c = column; c < column + columns; c++) {
         const value = frame.at(r, c)?.value; if (value === null || value === undefined) continue;
         const text = String(value);
         if ((options.caseSensitive ? text : text.toLocaleLowerCase()).includes(needle)) matches.push({ sheetId, row: r, column: c, address: WorkbookV3CellAddress(r, c), value, text });
         if (matches.length >= max) return matches;
       } }
+      start = end;
     }
     return matches;
   }
@@ -185,7 +194,9 @@ export class WorkbookV3Editor {
   async setSelectedAxisSize(axis: "row" | "column", px: number): Promise<void> {
     if ((axis !== "row" && axis !== "column") || !Number.isFinite(px) || px < 0 || px > (axis === "row" ? 409 / 0.75 : 1785)) throw new DocumentError("InvalidOperation", "Axis size is outside its native limits.");
     const range = this.bounded(), from = axis === "row" ? range.from.row : range.from.column, to = axis === "row" ? range.to.row : range.to.column;
-    await this.change(async () => { for (let at = from; at <= to; at++) await this.session.setAxisSize(this.surface.sheetId, axis, at, px); });
+    if (to - from + 1 > 1024) throw new DocumentError("ResourceLimitExceeded", "Axis size application is limited to 1024 indices.");
+    const indices = Array.from({ length: to - from + 1 }, (_, i) => from + i);
+    await this.change(() => this.session.setAxisSizes(this.surface.sheetId, axis, indices, px));
   }
   async addSheet(name?: string): Promise<string | undefined> { if (this.mode !== "edit") return undefined; const id = await this.session.addSheet(name); this.refreshSheetTabs(); await this.setSheet(id); return id; }
   async deleteSheet(sheetId: string = this.surface.sheetId): Promise<void> {

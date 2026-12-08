@@ -158,3 +158,26 @@ it("awaits an in-flight native commit once and preserves a later host selection"
     expect(result).toEqual({ same: true, before: false, held: "H1", value: 7, moved: "A3", next: 9, errors: [] });
   } finally { await harness.close(); }
 });
+
+it("orders loaded tiles by row and column, batches axis history and ignores frame-only notifications", async () => {
+  const harness = await createWorkbookUIBrowser({ rows: 800, columns: 20, formulas: 20 });
+  try {
+    const result = await harness.page.evaluate<Record<string, any>>(String.raw`(async () => {
+      await window.openWorkbook();const e=window.__workbookUIEditor,s=window.workbookSession;
+      await s.ensureChunksLoaded(['s1.t2.0','s1.t1.0']);
+      await s.setCells([{sheetId:'s1',row:600,column:0,cell:{value:'needle'}},{sheetId:'s1',row:300,column:0,cell:{value:'needle'}},{sheetId:'s1',row:1,column:40,cell:{value:'needle'}},{sheetId:'s1',row:2,column:0,cell:{value:'needle'}}]);
+      const found=await e.findInActiveSheet('needle',{maxMatches:3});
+      e.select({from:{row:10,column:0},to:{row:12,column:0}});await e.setSelectedAxisSize('row',37);
+      const sized=await Promise.all([10,11,12].map(row=>s.queryAxisPosition('s1',row,0)));await e.undo();
+      const undone=await Promise.all([10,11,12].map(row=>s.queryAxisPosition('s1',row,0)));await e.redo();
+      const redone=await Promise.all([10,11,12].map(row=>s.queryAxisPosition('s1',row,0)));
+      e.select({from:{row:0,column:0},to:{row:1024,column:0}});let over=false;try{await e.setSelectedAxisSize('row',30);}catch(error){over=error.code==='ResourceLimitExceeded';}
+      await e.settled();await e.clipboardReady();let events=0;const off=e.subscribe(()=>events++);
+      for(let i=0;i<5;i++)e.surface.element.dispatchEvent(new Event('workbook-v3-frame'));const frameEvents=events;off();
+      await e.dispose();await s.dispose();return{found:found.map(at=>[at.row,at.column]),sized:sized.map(at=>at.height),undone:undone.map(at=>at.height),redone:redone.map(at=>at.height),frameEvents,over,errors:window.__workbookErrors};
+    })()`);
+    expect(result.found).toEqual([[1, 40], [2, 0], [300, 0]]);
+    expect(result.sized).toEqual([37, 37, 37]); expect(result.undone).toEqual([20, 20, 20]); expect(result.redone).toEqual([37, 37, 37]);
+    expect(result.frameEvents).toBe(0); expect(result.over).toBe(true); expect(result.errors).toEqual([]);
+  } finally { await harness.close(); }
+});

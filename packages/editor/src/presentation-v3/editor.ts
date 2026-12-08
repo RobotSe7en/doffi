@@ -16,6 +16,32 @@ export interface PresentationV3EditorOptions {
 }
 interface Drag { readonly pointerId: number; readonly kind: "move" | "resize" | "rotate" | "marquee"; readonly handle?: string; readonly startX: number; readonly startY: number; readonly original: ReadonlyMap<string, PresentationGeometry>; x: number; y: number; target: HTMLElement }
 const handles = ["nw", "n", "ne", "e", "se", "s", "sw", "w"] as const;
+/** Read inert inline custom properties without allocating an offscreen CSSOM node. */
+function officeInlineProperties(style: string): Readonly<Record<string, string>> {
+  const result: Record<string, string> = {}, important = new Set<string>();
+  let start = 0, depth = 0, quote = "", comment = false;
+  const declaration = (end: number): void => {
+    const source = style.slice(start, end).replace(/\/\*[\s\S]*?\*\//g, ""), colon = source.indexOf(":");
+    if (colon < 0) return;
+    const key = source.slice(0, colon).trim(); if (!/^--office-[\w-]+$/.test(key)) return;
+    const raw = source.slice(colon + 1).trim(), priority = /!\s*important\s*$/i.test(raw);
+    if (!raw || important.has(key) && !priority) return;
+    result[key] = priority ? raw.replace(/!\s*important\s*$/i, "").trim() : raw;
+    if (priority) important.add(key);
+  };
+  for (let i = 0; i <= style.length; i++) {
+    const char = style[i];
+    if (comment) { if (char === "*" && style[i + 1] === "/") { comment = false; i++; } continue; }
+    if (quote) { if (char === "\\") i++; else if (char === quote) quote = ""; continue; }
+    if (char === "/" && style[i + 1] === "*") { comment = true; i++; }
+    else if (char === "\\") i++;
+    else if (char === '"' || char === "'") quote = char;
+    else if (char === "(" || char === "[") depth++;
+    else if (char === ")" || char === "]") depth = Math.max(0, depth - 1);
+    else if ((char === ";" && depth === 0) || i === style.length) { declaration(i); start = i + 1; }
+  }
+  return result;
+}
 /** Object, native text and collaboration UI over the same single-page stage. */
 export class PresentationV3Editor {
   readonly element: HTMLElement;
@@ -108,8 +134,8 @@ export class PresentationV3Editor {
       if (!node || !object) continue;
       const geometry = readPresentationGeometry(node.attributes) ?? scene?.geometry; if (!geometry) continue;
       const source = scene ? this.stage.scene?.resolver.get(scene.source) : undefined;
-      const inline = this.element.ownerDocument.createElement("span").style; inline.cssText = node.attributes.style ?? "";
-      const css = (key: string): string => inline.getPropertyValue(key).trim() || source?.[key] || "";
+      const inline = officeInlineProperties(node.attributes.style ?? "");
+      const css = (key: string): string => (inline[key] ?? "").trim() || source?.[key] || "";
       const width = css("--office-line-width"), strokeWidth = parseFloat(width) * (/pt$/i.test(width) ? 4 / 3 : 1);
       selectedObjects.push({ nodeId: id, type: object.kind, ...(object.name ? { name: object.name } : {}), ...geometry,
         fillColor: css("--office-fill-kind") === "none" ? null : css("--office-fill-color") || null,

@@ -58,3 +58,16 @@ describe("Presentation v3 host workbench commands", () => {
     expect(result.distributed).toBe(60); expect(result.undone).toBe(30); expect(result.order.slice(-2)).toEqual(result.ids.slice(0, 2)); expect(result.sha).toBe(0);
   });
 });
+
+it("reads inline custom property precedence without DOM allocations or splitting quoted declarations", async () => {
+  await mount();
+  const result = await browser.page.evaluate<Record<string, any>>(String.raw`(async()=>{
+    const shape=await editor.insertShape('rect');await editor.setSelectionStyle({fillColor:'#123456',strokeColor:'#ff0000',strokeWidth:2});await editor.idle();
+    const original=session.getSlide.bind(session),view=original('slide.0'),node=view.nodes.get(shape);
+    const style=node.attributes.style+';--office-ignored:";--office-fill-alpha:0";--office-fill-alpha:.2 !important;--office-fill-alpha:.8;--office-line-width:3pt;--office-line-color:#000000;--office-unused:var(--x,";--office-line-color:#ffffff");--office-fill-color:#abcdef';
+    session.getSlide=id=>id==='slide.0'?{...view,nodes:new Map(view.nodes).set(shape,{...node,attributes:{...node.attributes,style}})}:original(id);
+    const create=document.createElement;let allocations=0;document.createElement=function(...args){allocations++;return create.apply(this,args);};
+    try {const state=editor.getState();return{summary:state.selectedObjects[0],allocations};}finally{document.createElement=create;session.getSlide=original;}
+  })()`);
+  expect(result.summary).toMatchObject({ fillColor: "#abcdef", fillOpacity: 0.2, strokeColor: "#000000", strokeWidth: 4 }); expect(result.allocations).toBe(0);
+});
