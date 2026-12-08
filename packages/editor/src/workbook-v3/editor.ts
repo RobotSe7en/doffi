@@ -51,6 +51,11 @@ export class WorkbookV3Editor {
   private presenceTimer: number | undefined;
   private gesture: { hit: WorkbookCanvasHit; startX: number; startY: number; selection: WorkbookCanvasSelection; pointerId: number; size?: number; deferred?: boolean } | undefined;
   private queue: Promise<void> = Promise.resolve();
+  private readonly inputCommits = new Set<Promise<void>>();
+  private trackInputCommit(work: () => Promise<void>): Promise<void> {
+    const task = Promise.resolve().then(work); this.inputCommits.add(task);
+    void task.then(() => this.inputCommits.delete(task), () => this.inputCommits.delete(task)); return task;
+  }
   constructor(readonly container: HTMLElement, session: WorkbookKernelSession, readonly options: WorkbookV3EditorOptions = {}) {
     this.session = session as WorkbookV3UISession; this.mode = options.mode ?? "edit"; const doc = container.ownerDocument;
     this.element = doc.createElement("div"); this.element.dataset.workbookV3Editor = ""; this.element.style.cssText = "position:relative;display:flex;flex-direction:column;width:100%;height:100%;min-height:150px";
@@ -217,9 +222,13 @@ export class WorkbookV3Editor {
   async beginEdit(row: number = this.selection.to.row, column: number = this.selection.to.column, initial?: string): Promise<void> {
     if (this.disposed || this.mode !== "edit") return; this.cancelEdit(); const generation = ++this.editGeneration, sheetId = this.surface.sheetId, cell = await this.session.getCell(sheetId, row, column);
     await this.surface.scrollToCell(row, column); if (this.disposed || generation !== this.editGeneration) return;
-    this.floating = new FloatingWorkbookEditor(this.surface.element, { origin: { row, column }, value: initial ?? cell.formula ?? String(cell.value ?? ""), rect: () => this.surface.cellRect(row, column), onCommit: async (value, movement, reverse) => {
-      const next = cellInput(value); await this.session.setCell(sheetId, row, column, { ...next, ...(cell.styleId === undefined ? {} : { styleId: cell.styleId }) });
-      this.cancelEdit(); this.surface.invalidate(); await this.surface.settled(); if (movement !== "none") await this.navigate(movement === "enter" ? reverse ? -1 : 1 : 0, movement === "tab" ? reverse ? -1 : 1 : 0, false); this.surface.element.focus();
+    this.floating = new FloatingWorkbookEditor(this.surface.element, { origin: { row, column }, value: initial ?? cell.formula ?? String(cell.value ?? ""), rect: () => this.surface.cellRect(row, column), onCommit: (value, movement, reverse) => {
+      const selected = this.selection;
+      return this.trackInputCommit(async () => { const next = cellInput(value); await this.session.setCell(sheetId, row, column, { ...next, ...(cell.styleId === undefined ? {} : { styleId: cell.styleId }) });
+      if (this.disposed) return;
+      if (generation === this.editGeneration) this.cancelEdit(); this.surface.invalidate(); await this.surface.settled();
+      if (!this.disposed && selected === this.selection && sheetId === this.surface.sheetId) { if (movement !== "none") await this.navigate(movement === "enter" ? reverse ? -1 : 1 : 0, movement === "tab" ? reverse ? -1 : 1 : 0, false); this.surface.element.focus(); }
+      });
     }, onChange: () => this.emit(), onCancel: () => { this.cancelEdit(); this.surface.element.focus(); }, onFormulaReferences: ranges => this.surface.setFormulaReferences(ranges), ...(this.options.onError ? { onError: this.options.onError } : {}) }); this.emit();
   }
   cancelEdit(): void { this.editGeneration++; this.floating?.dispose(); this.floating = undefined; this.emit(); }
@@ -415,7 +424,7 @@ export class WorkbookV3Editor {
     for (const [label, descending] of [["升序", false], ["降序", true]] as const) button(label, async () => { const sheet = this.session.getStyles().workbook.sheets.find(sheet => sheet.sheetId === this.surface.sheetId)!, metadata = sheet.metadata as unknown as { autoFilter?: { range: WorkbookCanvasSelection } }, range = metadata?.autoFilter?.range ?? ordered(this.selection); await this.session.sortRange({ sheetId: sheet.sheetId, ...range, from: { ...range.from, row: metadata?.autoFilter ? range.from.row + 1 : range.from.row } }, column, descending); });
     button("关闭", async () => {}); this.surface.element.append(popup); input.focus();
   }
-  async settled(): Promise<void> { await this.ready; await this.queue; await this.surface.settled(); }
+  async settled(): Promise<void> { await this.ready; await this.queue; while (this.inputCommits.size) await Promise.all([...this.inputCommits]); await this.surface.settled(); }
   async dispose(): Promise<void> { if (this.disposed) return; this.disposed = true; this.clipboardToken++; this.clipboard = ""; this.copied = undefined; this.cutRange = undefined; this.cutText = undefined; this.selectionRead = Promise.resolve(""); if (this.presenceTimer !== undefined) { this.element.ownerDocument.defaultView!.clearTimeout(this.presenceTimer); this.presenceTimer = undefined; } this.cancelEdit(); this.cleanup.splice(0).forEach(fn => fn()); this.peers.clear(); this.review?.replaceChildren(); this.listeners.clear(); this.surface.dispose(); this.element.replaceChildren(); this.element.remove(); if (this.options.disposeSession) await this.session.dispose(); }
 }
 export function mountWorkbookV3Editor(container: HTMLElement, session: WorkbookKernelSession, options?: WorkbookV3EditorOptions): WorkbookV3Editor { return new WorkbookV3Editor(container, session, options); }

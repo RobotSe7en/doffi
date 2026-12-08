@@ -11,7 +11,7 @@ export interface FloatingWorkbookEditorOptions {
  * scrolling, remote redraw nor composition can recreate its DOM node. */
 export class FloatingWorkbookEditor {
   readonly element: HTMLTextAreaElement;
-  private composing = false; private committing = false; private disposed = false; private readonly cleanup: (() => void)[] = [];
+  private composing = false; private commitTask: Promise<void> | undefined; private disposed = false; private readonly cleanup: (() => void)[] = [];
   constructor(readonly host: HTMLElement, readonly options: FloatingWorkbookEditorOptions) {
     this.element = host.ownerDocument.createElement("textarea"); this.element.dataset.workbookFloatingEditor = ""; this.element.setAttribute("aria-label", "编辑单元格"); this.element.value = options.value;
     this.element.style.cssText = "position:absolute;z-index:4;box-sizing:border-box;resize:none;border:2px solid #19764b;outline:none;padding:1px 2px;margin:0;background:#fff;color:#20252d;font:14.667px sans-serif;overflow:auto;white-space:pre-wrap";
@@ -52,6 +52,13 @@ export class FloatingWorkbookEditor {
     }
     this.options.onFormulaReferences?.(ranges);
   }
-  async commit(movement: "enter" | "tab" | "none" = "none", reverse = false): Promise<void> { if (this.disposed || this.composing || this.committing) return; this.committing = true; try { await this.options.onCommit(this.element.value, movement, reverse); } finally { this.committing = false; } }
+  commit(movement: "enter" | "tab" | "none" = "none", reverse = false): Promise<void> {
+    if (this.commitTask) return this.commitTask;
+    if (this.disposed || this.composing) return Promise.resolve();
+    const value = this.element.value;
+    const task = Promise.resolve().then(() => this.options.onCommit(value, movement, reverse)).finally(() => { if (this.commitTask === task) this.commitTask = undefined; });
+    this.commitTask = task; return task;
+  }
+
   dispose(): void { if (this.disposed) return; this.disposed = true; this.cleanup.splice(0).forEach(fn => fn()); this.element.remove(); this.options.onFormulaReferences?.([]); }
 }

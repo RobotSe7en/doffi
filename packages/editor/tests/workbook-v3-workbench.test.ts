@@ -139,3 +139,22 @@ describe("Workbook v3 workbench public interaction API", () => {
   });
 
 });
+
+it("awaits an in-flight native commit once and preserves a later host selection", async () => {
+  const harness = await createWorkbookUIBrowser({ rows: 100, columns: 20, formulas: 20 });
+  try {
+    const result = await harness.page.evaluate<Record<string, any>>(String.raw`(async () => {
+      await window.openWorkbook(); const s=window.workbookSession; await window.__workbookUIEditor.dispose();
+      let release,started; const gate=new Promise(resolve=>release=resolve), entered=new Promise(resolve=>started=resolve), original=s.setCell.bind(s);
+      const facade=new Proxy(s,{get(target,key){return key==='setCell'?async(...args)=>{started();await gate;return original(...args);}:Reflect.get(target,key);}});
+      const e=new window.workbookV3.WorkbookV3Editor(document.getElementById('host'),facade,{chrome:{footer:false,review:false}}); await e.ready;
+      e.select({from:{row:0,column:0},to:{row:0,column:0}}); await e.beginEdit(0,0,'7');
+      const floating=e.floatingEditor,first=floating.commit('enter'),second=floating.commit();let finished=false;const waiting=e.settled().then(()=>finished=true);
+      await entered;const before=finished;e.select({from:{row:0,column:7},to:{row:0,column:7}});release();await first;await second;await waiting;
+      const held=e.getState().address,value=(await s.getCell('s1',0,0)).value;
+      e.select({from:{row:1,column:0},to:{row:1,column:0}});await e.beginEdit(1,0,'9');e.floatingEditor.element.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));await e.settled();
+      const moved=e.getState().address,next=(await s.getCell('s1',1,0)).value;await e.dispose();await s.dispose();return{same:first===second,before,held,value,moved,next,errors:window.__workbookErrors};
+    })()`);
+    expect(result).toEqual({ same: true, before: false, held: "H1", value: 7, moved: "A3", next: 9, errors: [] });
+  } finally { await harness.close(); }
+});
