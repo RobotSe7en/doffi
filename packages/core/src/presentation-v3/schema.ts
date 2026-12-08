@@ -16,7 +16,7 @@ export function validatePresentationSharedData(value: unknown): asserts value is
         throw new DocumentError("InvalidDocument", "Invalid presentation shared semantics.");
     const chunks = new Set<string>(), slides = new Set<string>();
     for (const entry of value.slides) {
-        if (!plain(entry) || Object.keys(entry).some(k => !["chunkId", "slideId", "rootNodeId", "position", "slide", "deleted"].includes(k)) || !ChunkIdSchema.safeParse(entry.chunkId).success || !id(entry.slideId) || !id(entry.rootNodeId) || !presentationPositionValid(entry.position) || !plain(entry.slide) || entry.slide.slideId !== entry.slideId || entry.slide.rootNodeId !== entry.rootNodeId || entry.deleted !== undefined && typeof entry.deleted !== "boolean" || chunks.has(String(entry.chunkId)) || slides.has(entry.slideId))
+        if (!plain(entry) || Object.keys(entry).some(k => !["chunkId", "slideId", "rootNodeId", "position", "slide", "deleted", "commentCount"].includes(k)) || !ChunkIdSchema.safeParse(entry.chunkId).success || !id(entry.slideId) || !id(entry.rootNodeId) || !presentationPositionValid(entry.position) || !plain(entry.slide) || entry.slide.slideId !== entry.slideId || entry.slide.rootNodeId !== entry.rootNodeId || entry.deleted !== undefined && typeof entry.deleted !== "boolean" || entry.commentCount !== undefined && (!Number.isSafeInteger(entry.commentCount) || Number(entry.commentCount) < 0) || chunks.has(String(entry.chunkId)) || slides.has(entry.slideId))
             throw new DocumentError("InvalidDocument", "Invalid slide index.");
         chunks.add(String(entry.chunkId));
         slides.add(entry.slideId);

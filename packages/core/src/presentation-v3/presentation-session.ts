@@ -194,7 +194,7 @@ export class PresentationKernelSession {
             this.runs.set(op.agentRunId, chunks);
         }
     } }
-    private cache(projection: ChunkProjectionSnapshot): Loaded { const index = new SlideTextIndex(projection), value = { projection, index, view: projectSlideChunk(projection, this.styles, index) }; this.loaded.set(projection.chunkId, value); return value; }
+    private cache(projection: ChunkProjectionSnapshot): Loaded { const index = new SlideTextIndex(projection), projected = projectSlideChunk(projection, this.styles, index), value = { projection, index, view: { ...projected, descriptor: { ...projected.descriptor, commentCount: projected.annotations.length } } }; this.loaded.set(projection.chunkId, value); return value; }
     private async ensure(chunkId: string): Promise<SlideChunkView> {
         this.ready();
         const loaded = this.loaded.get(chunkId);
@@ -851,7 +851,7 @@ export class PresentationKernelSession {
     } = {}): Promise<string> {
         return this.edit(async (tx) => { const slides = this.getSlides(), index = options.beforeChunkId ? slides.findIndex(s => s.chunkId === options.beforeChunkId) : slides.length; if (index < 0)
             fail("Unknown slide insertion target."); const layoutId = options.layoutId ?? this.styles.presentation.metadata.presentation.layouts[0]?.layoutId ?? fail("A slide layout is required."); if (!this.styles.presentation.metadata.presentation.layouts.some(l => l.layoutId === layoutId))
-            fail("Unknown slide layout."); const id = this.id("slide"), chunkId = `slide.${id}`, rootNodeId = this.id("slide-root"), descriptor: SlideChunkDescriptor = { chunkId, slideId: id, rootNodeId, position: presentationPositionBetween(slides[index - 1]?.position, slides[index]?.position), ...(this.branch() !== "main" ? { deleted: true } : {}), slide: { slideId: id, rootNodeId, layoutId, ...(options.name ? { name: options.name } : {}) } }; await this.register(descriptor); tx.create(chunkId, rootNodeId, null, presentationPositionBetween(), "section"); tx.set(chunkId, rootNodeId, "attr:data-office-kind", "slide"); tx.set(chunkId, rootNodeId, "attr:data-office-story", "slide"); tx.set(chunkId, rootNodeId, "slide", presentationValue(descriptor)); tx.set(chunkId, rootNodeId, "slidePosition", descriptor.position); return chunkId; });
+            fail("Unknown slide layout."); const id = this.id("slide"), chunkId = `slide.${id}`, rootNodeId = this.id("slide-root"), descriptor: SlideChunkDescriptor = { chunkId, commentCount: 0, slideId: id, rootNodeId, position: presentationPositionBetween(slides[index - 1]?.position, slides[index]?.position), ...(this.branch() !== "main" ? { deleted: true } : {}), slide: { slideId: id, rootNodeId, layoutId, ...(options.name ? { name: options.name } : {}) } }; await this.register(descriptor); tx.create(chunkId, rootNodeId, null, presentationPositionBetween(), "section"); tx.set(chunkId, rootNodeId, "attr:data-office-kind", "slide"); tx.set(chunkId, rootNodeId, "attr:data-office-story", "slide"); tx.set(chunkId, rootNodeId, "slide", presentationValue(descriptor)); tx.set(chunkId, rootNodeId, "slidePosition", descriptor.position); return chunkId; });
     }
     deleteSlide(chunkId: string, options?: KernelOpOptions): Promise<void> { return this.edit(async (tx) => { const view = await this.ensure(chunkId); if (this.getSlides().length <= 1)
         fail("The last slide cannot be deleted."); tx.deleted(chunkId, view.descriptor.rootNodeId, true); for (const root of view.roots)
@@ -923,7 +923,7 @@ export class PresentationKernelSession {
     }
     duplicateSlide(chunkId: string): Promise<string> {
         return this.edit(async (tx) => {
-            const source = await this.ensure(chunkId), id = this.id("slide"), nextId = `slide.${id}`, rootId = this.id("slide-root"), slides = this.getSlides(), at = slides.findIndex(s => s.chunkId === chunkId), descriptor: SlideChunkDescriptor = { ...source.descriptor, ...(this.branch() !== "main" ? { deleted: true } : {}), chunkId: nextId, slideId: id, rootNodeId: rootId, position: presentationPositionBetween(source.descriptor.position, slides[at + 1]?.position), slide: { ...source.descriptor.slide, slideId: id, rootNodeId: rootId } };
+            const source = await this.ensure(chunkId), id = this.id("slide"), nextId = `slide.${id}`, rootId = this.id("slide-root"), slides = this.getSlides(), at = slides.findIndex(s => s.chunkId === chunkId), descriptor: SlideChunkDescriptor = { ...source.descriptor, commentCount: 0, ...(this.branch() !== "main" ? { deleted: true } : {}), chunkId: nextId, slideId: id, rootNodeId: rootId, position: presentationPositionBetween(source.descriptor.position, slides[at + 1]?.position), slide: { ...source.descriptor.slide, slideId: id, rootNodeId: rootId } };
             await this.register(descriptor);
             const remap = new Map([...source.nodes.keys()].map(nodeId => [nodeId, nodeId === source.descriptor.rootNodeId ? rootId : this.id("copy")]));
             for (const record of (source.records.charts ?? []) as unknown as PresentationMetadata["charts"]) {

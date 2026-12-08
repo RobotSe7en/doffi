@@ -251,10 +251,15 @@ function runMarks(element: HTMLElement, run: WordInlineRun): void {
     if (run.sourceMarks?.[key] === value) continue;
     if (key === "bold") element.style.fontWeight = value === true ? "bold" : "normal";
     if (key === "italic") element.style.fontStyle = value === true ? "italic" : "normal";
-    if (key === "underline") element.style.textDecorationLine = value === true ? "underline" : "none";
+    if (key === "background") element.style.backgroundColor = value === null ? "transparent" : String(value);
     if (key === "color") element.style.color = value === null ? "inherit" : String(value);
     if (key === "fontSize") element.style.fontSize = value === null ? "inherit" : typeof value === "number" ? value + "pt" : String(value);
     if (["ascii", "hAnsi", "eastAsia", "cs"].includes(key)) element.style.setProperty("--word-font-" + key, value === null ? "initial" : String(value));
+  }
+  if (["underline", "strike"].some(key => run.marks[key] !== undefined && run.marks[key] !== run.sourceMarks?.[key])) {
+    const marks = { ...run.sourceMarks, ...run.marks };
+    element.style.textDecorationLine = [marks.underline === true ? "underline" : "", marks.strike === true ? "line-through" : ""].filter(Boolean).join(" ") || "none";
+    element.style.setProperty("--office-font-decoration-reset", "all");
   }
   if (["ascii", "hAnsi", "eastAsia", "cs"].some(key => run.marks[key] !== undefined)) { const role = run.path.map(p => p.attributes["data-word-script"]).filter(Boolean).pop() ?? wordScriptRole([...run.text][0] ?? " "); element.style.fontFamily = `var(--word-font-${role},var(--word-font-ascii,inherit))`; }
 }

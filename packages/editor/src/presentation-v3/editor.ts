@@ -124,7 +124,7 @@ export class PresentationV3Editor {
       slides: slides.map((slide, index) => {
         const loaded = this.session.getSlide(slide.chunkId), titleObject = loaded?.objects.find(object => object.placeholder?.type === "title" || object.placeholder?.type === "ctrTitle") ?? loaded?.objects.find(object => object.kind === "text");
         const title = titleObject ? loaded?.nodes.get(titleObject.nodeId)?.text?.trim().slice(0, 120) : undefined;
-        return { chunkId: slide.chunkId, title: title || slide.slide.name || `幻灯片 ${index + 1}`, commentCount: loaded?.annotations.length ?? null };
+        return { chunkId: slide.chunkId, title: title || slide.slide.name || `幻灯片 ${index + 1}`, commentCount: loaded?.annotations.length ?? slide.commentCount ?? null };
       }),
       selectedObjects, activeTableCell: this.activeTableCell ? { ...this.activeTableCell } : null,
       textEditing: this.input && selected ? { nodeId: this.input.target.nodeId, ...selected, composing: this.input.isComposing, ...this.input.getFormatState() } : null,
