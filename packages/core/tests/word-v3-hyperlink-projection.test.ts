@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { createWordDocument } from "../src/word.js";
 import { openDocument } from "../src/document-model.js";
-import { createWordChunkPlan, createWordKernelSession } from "../src/word-v3/index.js";
+import { createWordChunkPlan, createWordKernelSession, assembleWordPackage } from "../src/word-v3/index.js";
 import { InMemoryChunkStore } from "../src/chunk-package/memory-store.js";
 import { encodeChunkSnapshot } from "../src/chunk-package/codec.js";
 
@@ -30,5 +30,11 @@ it("projects native inert hyperlink containers and cross-chunk marker ranges int
   expect(last.runs!.find(run => run.text === "终点")!.marks.hyperlink).toBe("mailto:example@example.com");
   expect(last.runs!.find(run => run.text.includes("范围外"))!.marks.hyperlink).toBeUndefined();
   expect(last.runs!.find(run => run.text === "书签")!.sourceMarks!.hyperlink).toBeUndefined();
+  await session.formatText({ chunkId: "s0.c1", nodeId: "p1" }, 0, 6, { hyperlink: null });
+  const assembled = assembleWordPackage("native-links", session.getStyles(), session.loadedChunkIds.map(chunkId => session.getChunk(chunkId)!), new Map());
+  const reopened = openDocument(assembled, { kind: "document" }).snapshot();
+  expect(reopened.html).not.toContain("data-word-link");
+  expect(reopened.metadata.word!.hyperlinks.some(link => link.bookmark === "local")).toBe(true);
+  expect(reopened.metadata.word!.hyperlinks.filter(link => link.target === "mailto:example@example.com")).toHaveLength(2);
   await session.dispose();
 });

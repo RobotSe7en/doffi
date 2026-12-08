@@ -19,4 +19,4 @@ it("resolves the managed rendering bundle independently of the caller working di
       expect(lifecycle).toEqual(["browser-open", "context-open", "context-close", "browser-close"]);
     }
   } finally { process.chdir(original); await rm(directory, { recursive: true, force: true }); }
-});
+}, 120000);

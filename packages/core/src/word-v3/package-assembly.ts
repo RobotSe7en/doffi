@@ -6,8 +6,8 @@ import type { WordDocumentMetadata } from "../contracts/document.js";
 import type { WordMetadata } from "../contracts/word.js";
 import type { WordRevision } from "../contracts/word-revision.js";
 import { nativeReview } from "./native-review.js";
-import { wordChunkHtml, wordNodeHtml, wordSourceHtml, wordNativeText, wordNativeOffset } from "./block-projection.js";
-import type { WordChunkView, WordNodeView, WordStyles } from "./types.js";
+import { wordNodeHtml, wordSourceHtml, wordNativeText, wordNativeOffset } from "./block-projection.js";
+import type { WordChunkView, WordNodeView, WordSourceNode, WordSourceElement, WordStyles } from "./types.js";
 /** Resolve forward paragraph fragments only at the explicit whole-document boundary. */
 function joinWordViews(views: readonly WordChunkView[]): readonly WordChunkView[] {
   const all = new Map(views.flatMap(view => [...view.nodes].map(([id, node]) => [id, { chunkId: view.chunkId, node }] as const))), heads = new Map<string, {
@@ -93,11 +93,28 @@ export function assembleWordPackage(documentId: string, styles: WordStyles, view
   const reserveSource = (source: import("./types.js").WordSourceNode): void => { if (source.kind !== "element") return; if (source.attributes["data-node-id"]) reservedIds.add(source.attributes["data-node-id"]); for (const child of source.children) reserveSource(child); };
   reserveSource(styles.word.shell);
   for (const view of views) for (const node of view.nodes.values()) if (node.properties.opaque) reserveSource(node.properties.opaque as unknown as import("./types.js").WordSourceElement);
+  const projectedOwners = new Set<string>();
+  for (const node of logicalNodes.values()) for (const run of node.runs ?? [])
+    if (run.sourceHyperlinkNodeId) projectedOwners.add(run.sourceHyperlinkNodeId);
+  const originalLinks = [...styles.word.metadata.word?.hyperlinks ?? [], ...views.flatMap(view => view.records.filter(record => record.field === "hyperlinks").map(record => record.value as unknown as WordMetadata["hyperlinks"][number]))];
+  const clearedMarkers = new Set(originalLinks.filter(original => projectedOwners.has(original.nodeId)).flatMap(original => [original.nodeId, ...original.endNodeId ? [original.endNodeId] : []]));
+  const attributes = (value: Readonly<Record<string, string>>): Readonly<Record<string, string>> => {
+    if (!clearedMarkers.has(value["data-node-id"] ?? "") || value["data-word-link"] === undefined) return value;
+    const copy = { ...value }; delete copy["data-word-link"]; return copy;
+  };
+  const source = (value: WordSourceNode): WordSourceNode => value.kind !== "element" ? value : { ...value, attributes: attributes(value.attributes), children: value.children.map(source) };
+  const serializeNode = (node: WordNodeView): WordNodeView => !clearedMarkers.size ? node : {
+    ...node, attributes: attributes(node.attributes), children: node.children.map(serializeNode),
+    ...(node.properties.opaque ? { properties: { ...node.properties, opaque: source(node.properties.opaque as unknown as WordSourceElement) as unknown as import("../kernel/types.js").KernelValue } } : {}),
+    ...(node.runs ? { runs: node.runs.map(run => ({ ...run, path: run.path.map(value => source(value) as WordSourceElement), ...(run.embed ? { embed: { ...run.embed, source: source(run.embed.source) as WordSourceElement } } : {}) })) } : {}),
+  };
+  const compiledLinks: WordMetadata["hyperlinks"] = [];
+  const link = (nodeId: string, target: string): void => { compiledLinks.push({ nodeId, target }); };
   const resolve = (ids: readonly string[], nodeId?: string): string => ids.map(id => {
     const view = chunks.get(id);
     if (!view)
       throw new DocumentError("InvalidDocument", "A native export requires each referenced Word chunk.");
-    return nodeId && view.nodes.has(nodeId) ? wordNodeHtml(view.nodes.get(nodeId)!, resolve, reservedIds) : wordChunkHtml(view, resolve, reservedIds);
+    return nodeId && view.nodes.has(nodeId) ? wordNodeHtml(serializeNode(view.nodes.get(nodeId)!), resolve, reservedIds, link) : view.blocks.map(node => wordNodeHtml(serializeNode(node), resolve, reservedIds, link)).join("");
   }).join("");
   const metadata = JSON.parse(JSON.stringify(styles.word.metadata)) as WordDocumentMetadata;
   const annotations: Annotation[] = [], styleDefinitions: string[] = [];
@@ -265,6 +282,17 @@ export function assembleWordPackage(documentId: string, styles: WordStyles, view
   const html = "<!doctype html>" + wordSourceHtml(styles.word.shell, resolve, undefined, reservedIds);
   if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ud800-\udfff\ufffe\uffff]/u.test(html))
     throw new DocumentError("InvalidDocument", "Native Word text cannot contain incomplete UTF-16 or control separators.");
+  if (metadata.word) {
+    // Rebuild projected external links from effective run marks. This also
+    // removes/changes imported links without retaining nested stale ranges.
+    // Opaque native links and internal bookmarks retain their source records.
+    const changedOwners = new Set<string>();
+    for (const node of logicalNodes.values()) for (const run of node.runs ?? []) {
+      if (Object.prototype.hasOwnProperty.call(run.marks, "hyperlink"))
+        for (const path of run.path) if (path.attributes["data-node-id"]) changedOwners.add(path.attributes["data-node-id"]);
+    }
+    metadata.word.hyperlinks = [...metadata.word.hyperlinks.filter(original => !projectedOwners.has(original.nodeId) && !changedOwners.has(original.nodeId)), ...compiledLinks];
+  }
   files.set("content.html", encode(html));
   files.set("metadata.json", encode(JSON.stringify(metadata)));
   files.set("annotations.json", encode(JSON.stringify(annotations)));
