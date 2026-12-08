@@ -138,10 +138,10 @@ function patchCoordinates(source: string, owner: NativeSheet | undefined, edits:
       }
       if (replacement !== undefined && replacement !== frame.text && !frame.self) patches.push({ start: frame.openEnd, end: output.lastIndexOf("</", stream.position - 1), text: escapeXml(replacement) });
     });
-    stream.write(output).close(); output = refreshCounts(applyPatches(output, patches), limits);
+    stream.write(output).close(); output = applyPatches(output, patches);
     if (rename?.from === ownerName && rename.to !== undefined) ownerName = rename.to;
   }
-  return output;
+  return changes.length ? refreshCounts(output, limits) : output;
 }
 
 function refreshCounts(source: string, limits: DocumentReadLimits): string {
@@ -233,11 +233,12 @@ function reachableParts(files: ReadonlyMap<string, Uint8Array>, limits: Document
 }
 
 /** Returns export-local native paths; source catalog/bytes are never rewritten. */
-export function patchWorkbookStructure(files: Map<string, Uint8Array>, value: WorkbookV3SharedData, limits: DocumentReadLimits): { readonly workbook: WorkbookV3SharedData; readonly changed: boolean } {
+export function patchWorkbookStructure(files: Map<string, Uint8Array>, value: WorkbookV3SharedData, limits: DocumentReadLimits): { readonly workbook: WorkbookV3SharedData; readonly changed: boolean; readonly sheetOrAxisChanged: boolean } {
   const shared = value as StructuralShared, opc = openOpcFiles(files, { limits }, { nodes: 0 }), native = readWorkbook(opc), root = opc.read(native.part), list = child(root, "sheets", S)!;
   const originalByPart = new Map(native.sheets.map(sheet => [sheet.part, sheet])), originals = elements(list, "sheet", S), oldRelationIds = new Set(originals.map(sheet => attr(sheet, "id", R)!));
   const changed = !!shared.catalogStamp || !!shared.axisEdits?.length || shared.sheets.length !== native.sheets.length || shared.sheets.some((sheet, index) => sheet.nativePart !== native.sheets[index]?.part || sheet.name !== native.sheets[index]?.name);
-  if (!changed) return { workbook: value, changed: false };
+  const sheetOrAxisChanged = !!shared.axisEdits?.length || shared.sheets.length !== native.sheets.length || shared.sheets.some(sheet => !sheet.nativePart || !originalByPart.has(sheet.nativePart));
+  if (!changed) return { workbook: value, changed: false, sheetOrAxisChanged };
   const relationshipPath = relationshipPartPath(native.part), relationships = opc.read(relationshipPath), types = opc.read("[Content_Types].xml"), gcCandidates = new Set<string>();
   const collect = (part: string): void => { if (gcCandidates.has(part)) return; gcCandidates.add(part); const rels = relationshipPartPath(part); if (files.has(rels)) gcCandidates.add(rels); for (const relation of opc.relationships(part).values()) if (!relation.external) collect(relation.target); };
   const currentParts = new Set(shared.sheets.flatMap(sheet => sheet.nativePart ? [sheet.nativePart] : []));
@@ -312,12 +313,11 @@ export function patchWorkbookStructure(files: Map<string, Uint8Array>, value: Wo
   for (const part of gcCandidates) if (!reachable.has(part)) files.delete(part);
   types.content.splice(0, types.content.length, ...types.content.filter(item => typeof item === "string" || item.name !== "Override" || files.has((attr(item, "PartName", "") ?? "").replace(/^\//, ""))));
   files.set("[Content_Types].xml", encodeUtf8(serializeXml(types)));
-  return { workbook: { ...value, sheets: sheets.map(item => item.sheet) }, changed: true };
+  return { workbook: { ...value, sheets: sheets.map(item => item.sheet) }, changed: true, sheetOrAxisChanged };
 }
 
-/** Keep rich strings, shared/array formula wrappers and native cell residuals
- * intact when the coordinate rewrite already produced the current cell. */
-export function pruneUnchangedStructuralCells(source: string, edits: Map<string, WorkbookV3Cell>, files: ReadonlyMap<string, Uint8Array>, shared: WorkbookV3SharedData, sheet: WorkbookV3Sheet, limits: DocumentReadLimits): void {
+/** Parse native shared strings once per structural export, only when cell pruning needs them. */
+export function readStructuralSharedStrings(files: ReadonlyMap<string, Uint8Array>, shared: WorkbookV3SharedData, limits: DocumentReadLimits): readonly string[] {
   const opc = openOpcFiles(files, { limits }, { nodes: 0 }), stringsPart = opc.related(shared.nativeWorkbookPart ?? opc.related("", "officeDocument")!, "sharedStrings"), strings: string[] = [];
   if (stringsPart) {
     const stream = parser(decodeUtf8(files.get(stringsPart)!), limits), stack: string[] = []; let current = "", phonetic = 0;
@@ -325,6 +325,12 @@ export function pruneUnchangedStructuralCells(source: string, edits: Map<string,
     stream.on("text", value => { if (stack[stack.length - 1] === "t" && !phonetic) current += value; });
     stream.on("closetag", tag => { if (tag.local === "si") strings.push(current.replace(/_x([\da-fA-F]{4})_/g, (_all, hex: string) => String.fromCharCode(parseInt(hex, 16)))); if (tag.local === "rPh") phonetic--; stack.pop(); }); stream.write(decodeUtf8(files.get(stringsPart)!)).close();
   }
+  return strings;
+}
+/** Keep rich strings, shared/array formula wrappers and native cell residuals
+ * intact when the coordinate rewrite already produced the current cell. */
+export function pruneUnchangedStructuralCells(source: string, edits: Map<string, WorkbookV3Cell>, strings: readonly string[], sheet: WorkbookV3Sheet, limits: DocumentReadLimits): void {
+  if (!edits.size) return;
   const stream = parser(source, limits), stack: string[] = []; let current: { key: string; type: string; style: number; value: string; formula: string; inline: string } | undefined, row = -1, column = -1, phonetic = 0;
   stream.on("opentag", tag => {
     stack.push(tag.local);

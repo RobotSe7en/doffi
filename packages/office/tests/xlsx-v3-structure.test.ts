@@ -97,3 +97,37 @@ describe("XLSX v3 current structural source and native reopens", () => {
     await twice(target, next => { const table = (next.getStyles().workbook.sheets[0]!.metadata as unknown as WorkbookSheet).tables![0]!; expect(table.columns.length).toBe(table.range.to.column - table.range.from.column + 1); expect(table.columns.some(column => /^Column/.test(column.name))).toBe(true); });
   });
 });
+
+it("rewrites calculated and total table formulas through axis, rename and deletion native reopens", async () => {
+  const files = unzipSync(source("05-native-table")), part = Object.keys(files).find(path => /^xl\/tables\/[^/]+\.xml$/.test(path))!;
+  const tableXml = strFromU8(files[part]!).replace(/<tableColumn\b([^>]*?)(?:\/>|>[\s\S]*?<\/tableColumn>)/, '<tableColumn$1><calculatedColumnFormula>A2*2</calculatedColumnFormula><totalsRowFormula>SUM(A2:A4)</totalsRowFormula></tableColumn>');
+  files[part] = strToU8(tableXml);
+  const target = await opened(zipSync(files)), s = target.session, first = s.getStyles().workbook.sheets[0]!;
+  await s.insertColumns(first.sheetId, 0);
+  const check = (next: WorkbookKernelSession): void => {
+    const column = (next.getStyles().workbook.sheets[0]!.metadata as unknown as WorkbookSheet).tables![0]!.columns[0]!;
+    expect(column.calculatedFormula).toBe("=(B2*2)"); expect(column.totalFormula).toBe("=SUM(B2:B4)");
+  };
+  check(s); await twice(target, check);
+  const seeded = await opened(source("05-native-table")); await seeded.session.addSheet("Data"); await seeded.session.flush();
+  const native = unzipSync((await exportChunkedPackageToXlsx(seeded.store)).bytes); await seeded.session.dispose();
+  native[part] = strToU8(tableXml.replace("A2*2", "'Data'!A2*2").replace("SUM(A2:A4)", "SUM('Data'!A2:A4)"));
+  const renamed = await opened(zipSync(native)), r = renamed.session, dataId = r.getStyles().workbook.sheets.find(sheet => sheet.name === "Data")!.sheetId;
+  await r.renameSheet(dataId, "Renamed Data");
+  const column = (r.getStyles().workbook.sheets[0]!.metadata as unknown as WorkbookSheet).tables![0]!.columns[0]!;
+  expect(column.calculatedFormula).toBe("=('Renamed Data'!A2*2)"); expect(column.totalFormula).toBe("=SUM('Renamed Data'!A2:A4)");
+  await r.flush(); const renamedBytes = (await exportChunkedPackageToXlsx(renamed.store)).bytes; await r.dispose();
+  const deleted = await opened(renamedBytes), d = deleted.session;
+  expect((d.getStyles().workbook.sheets[0]!.metadata as unknown as WorkbookSheet).tables![0]!.columns[0]!.calculatedFormula).toBe("=('Renamed Data'!A2*2)");
+  await d.deleteSheet(d.getStyles().workbook.sheets.find(sheet => sheet.name === "Renamed Data")!.sheetId);
+  await twice(deleted, next => {
+    const column = (next.getStyles().workbook.sheets[0]!.metadata as unknown as WorkbookSheet).tables![0]!.columns[0]!;
+    expect(column.calculatedFormula).toBe("=(#REF!*2)"); expect(column.totalFormula).toBe("=SUM(#REF!)");
+  });
+});
+it("refreshes sst count when deleting the string-bearing first worksheet", async () => {
+  const target = await opened(), s = target.session, first = s.getStyles().workbook.sheets[0]!;
+  expect(strFromU8(unzipSync(source())["xl/worksheets/sheet1.xml"]!)).toContain('t="s"');
+  await s.addSheet("Survivor"); await s.deleteSheet(first.sheetId);
+  await twice(target, (next, bytes) => { expect(next.getStyles().workbook.sheets.map(sheet => sheet.name)).toEqual(["Survivor"]); expect(strFromU8(unzipSync(bytes)["xl/sharedStrings.xml"]!)).toContain('count="0"'); });
+});

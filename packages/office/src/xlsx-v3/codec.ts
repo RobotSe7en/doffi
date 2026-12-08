@@ -1,4 +1,4 @@
-import { patchWorkbookStructure, pruneUnchangedStructuralCells, refreshStructuralSharedStringCount } from "./structural-patch.js";
+import { patchWorkbookStructure, pruneUnchangedStructuralCells, readStructuralSharedStrings, refreshStructuralSharedStringCount } from "./structural-patch.js";
 import { readNativeVisualRules } from "./visual-rules.js";
 import { patchWorksheetAxisSizes } from "./axis-patch.js";
 import { richString, spreadsheetStringText } from "../xlsx/strings.js";
@@ -283,6 +283,7 @@ export async function exportChunkedPackageToXlsx(store: WorkbookV3PackageStore, 
         const changed = structure.changed || priorCalculated.length > 0 || filterStates.size > 0 || [...session.store.tiles.values()].some(tile => tile.clocks.size > 0);
         const chartUpdates = changed ? refreshWorkbookChartCaches(files, shared, session.store, filterStates, limits) : { references: 0, points: 0, calculatedCells: [] };
         const calculated = [...priorCalculated, ...chartUpdates.calculatedCells];
+        let structuralStrings: readonly string[] | undefined;
         for (const sheet of shared.sheets) {
             await session.ensureChunksLoaded(sheet.tileIds);
             const edits = new Map<string, WorkbookV3Cell>();
@@ -305,7 +306,10 @@ export async function exportChunkedPackageToXlsx(store: WorkbookV3PackageStore, 
                 const source = files.get(sheet.nativePart);
                 if (!source)
                     throw new Error("Missing native sheet.");
-                if (structure.changed) pruneUnchangedStructuralCells(decodeUtf8(source), edits, files, shared, sheet, limits.xml);
+                if (structure.changed && edits.size) {
+                    structuralStrings ??= readStructuralSharedStrings(files, shared, limits.xml);
+                    pruneUnchangedStructuralCells(decodeUtf8(source), edits, structuralStrings, sheet, limits.xml);
+                }
                 let xml = edits.size ? patchWorksheetCells(decodeUtf8(source), edits) : decodeUtf8(source);
                 if (filter)
                     xml = patchWorksheetFilter(xml, filter.state, row => session.store.filteredRows.get(sheet.sheetId)!.get(row), row => session.store.hiddenRows.get(sheet.sheetId)!.get(row), sheet.rowCount);
@@ -313,7 +317,7 @@ export async function exportChunkedPackageToXlsx(store: WorkbookV3PackageStore, 
                 files.set(sheet.nativePart, encodeUtf8(xml));
             }
         }
-        if (structure.changed) refreshStructuralSharedStringCount(files, shared, limits.xml);
+        if (structure.sheetOrAxisChanged || editedCells > 0) refreshStructuralSharedStringCount(files, shared, limits.xml);
         const needsRecalculation = structure.changed || editedCells > 0 || filterStates.size > 0 || calculated.length > 0;
         patchWorkbookFilterNames(files, shared, filterStates, limits.xml, needsRecalculation);
         return { bytes: await writeOpcZipAsync(files, { limits: limits.xml, maxZipBytes: limits.native.maxZipBytes }, async () => { }), report: { editedCells, preservedNativeParts: files.size, chartCachesRequireRecalculation: false, updatedChartReferences: chartUpdates.references, updatedChartPoints: chartUpdates.points } };
