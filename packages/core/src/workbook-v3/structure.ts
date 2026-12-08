@@ -86,6 +86,7 @@ export function workbookV3ShiftMetadata(value: KernelValue, edit: WorkbookV3Axis
     const shifted = key === "column" && edit.axis === "column" && typeof item === "number" ? workbookV3ShiftIndex(item, edit) ?? null : workbookV3ShiftMetadata(item, edit, rewrite, origin, /^(?:expression|formulas|activeFormula)$/.test(key));
     if (shifted !== null || item === null) result[key] = shifted;
   }
+  if (Object.prototype.hasOwnProperty.call(object, "range") && !Object.prototype.hasOwnProperty.call(result, "range")) return null;
   if (Array.isArray(result.ranges) && !result.ranges.length) return null;
   return result;
 }

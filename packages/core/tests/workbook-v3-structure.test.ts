@@ -65,3 +65,12 @@ it("keeps a concurrent live formula registered when receiving metadata-only cata
   for (const frame of frames) { const decoded = decodeSyncFrame(frame); if (decoded.kind === "opBatch") await a.applyRemoteOps(decoded.operations); }
   await a.setCell("s1", 0, 0, { value: 5 }); expect((await a.getCell("s1", 0, 2)).value).toBe(10); await a.dispose(); await b.dispose();
 });
+
+it("drops native range owners whose complete target is deleted", async () => {
+  const store = await fixture(), styles = await store.readStyles();
+  const shared = styles.tokens.workbook!.data as unknown as WorkbookV3SharedData;
+  await store.writeStyles({ ...styles.tokens, workbook: { format: "doffi-workbook-chunks", version: 1, data: { ...shared, sheets: shared.sheets.map(sheet => sheet.sheetId === "s1" ? { ...sheet, metadata: { defaultColumnWidth: 8.43, rowDimensions: [], columnDimensions: [], hyperlinks: [{ range: { from: { row: 0, column: 0 }, to: { row: 0, column: 0 } }, url: "https://example.test/" }] } } : sheet) } as never } }, styles.themeCss);
+  const s = createWorkbookKernelSession({ store, actorId: "h", clientOptions: { inlineFallback: true } }); await s.open();
+  await s.deleteRows("s1", 0); expect((s.getStyles().workbook.sheets[0]!.metadata as any).hyperlinks).toEqual([]);
+  await s.undo(); expect((s.getStyles().workbook.sheets[0]!.metadata as any).hyperlinks).toHaveLength(1); await s.dispose();
+});
