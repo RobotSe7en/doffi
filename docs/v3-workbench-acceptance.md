@@ -4,7 +4,7 @@
 
 ## 环境与结果口径
 
-Ubuntu x86_64、Intel Core i3-10100、Node.js 24.13.0、pnpm 10.28.2。真实压力文件仅从 `/home/danny/stress-600p.docx` 读取，不进入仓库。浏览器、字体、最终实测数值在统一验收后补充。
+Ubuntu x86_64、Intel Core i3-10100、Node.js 24.13.0、pnpm 10.28.2。真实压力文件仅从 `/home/danny/stress-600p.docx` 读取，不进入仓库。Chromium 156.0.8078.4；`fonts/local/` 不存在，使用仓库现有 OFL 回退字体，没有下载字体。
 
 用户在实施中明确：当前 i3 的处理器瓶颈应如实记录，后续由 MacBook M5 复测。本轮保留全部原有阈值与负载；性能失败单列，不冒充通过。当前 Chromium 与静态兼容门禁不替代精确 Chrome 109、Firefox 115 ESR、原生 Office 或 OS IME 实机验证。
 
@@ -27,10 +27,6 @@ Ubuntu x86_64、Intel Core i3-10100、Node.js 24.13.0、pnpm 10.28.2。真实压
 
 日志：`/tmp/doffi-wave0-tests.log`、`/tmp/doffi-wave0-fuzz-recheck.log`、`/tmp/doffi-wave0-final-targeted.log`、`/tmp/doffi-wave0-types.log`。前置全测的两项性能失败与 [Wave C 的 i3 记录](v3-wave-c-acceptance.md) 同类；不调整测试断言。
 
-## 后续 Wave 与最终验收
-
-实施中。此文件不声明尚未执行的验收通过。
-
 ## Wave 1：编辑层与补充事务契约
 
 三轨在 `wt-wave1-word` / `wt-wave1-workbook` / `wt-wave1-presentation` 基于同一个前置提交实施，编辑导出均带格式前缀，未修改 `packages/editor/src/index.ts`。发现的真实会话缺口由集成分支单独补齐：
@@ -42,3 +38,119 @@ Ubuntu x86_64、Intel Core i3-10100、Node.js 24.13.0、pnpm 10.28.2。真实压
 补充 Workbook 验证覆盖无冷读取、结构批次 Undo/Redo、已删除工作表恢复、公式引用重写、筛选列移动、非法目录批次原子拒绝、远端冷 tile 合并与并发公式继续重算。七个 core Workbook 文件共 46 项通过；两个独立读审发现的问题已修复，复核脚本均保留在 `/tmp/`，没有新增根脚本。
 
 Word 轨实际测试文件与计划略有差异：基线不存在 `word-v3-fields-browser.test.ts` / `word-v3-clipboard-browser.test.ts`。执行了现有 `word-v3-clipboard.test.ts`、`word-v3-complete-interaction.test.ts`、选区与 TOC 套件。Word 轨 40 项通过，滚动保持 `mutations === 0` / `spanBounds === 0`；Workbook 轨 10 项 classic Worker 浏览器用例通过；Presentation 轨 38 项通过。集成后 `@doffi/editor build`、boundaries、compat 全部通过；全 Editor 17 文件 / 100 用例通过，87.97s（`/tmp/doffi-wave1-all-editor.log`）。
+
+## Wave 2：三格式工作台
+
+Word `af35b04c`、Workbook `c8488146`、Presentation `280ad8fc` 按独占文件合回；各轨自己的 CSS 使用格式前缀。公共补丁均单独提交，避免 UI 调用不存在或无法落盘的接口：
+
+- `fe7cbd1a`：公开 ZIP writer 提供经过路径和资源预算验证的 OPC 输出选项，空白 XLSX 无需网络或第三方转换库。
+- `2846f1e7`：Workbook 结构编辑同步编译回原生 worksheet、OPC 关系、公式、名称、表格与绘图部件；14 个结构重开用例与 13 个现有 fidelity 用例通过。
+- `4745e27b` / `de84bd3f` / `86f831a2`：Word 光标格式随下一次输入一起形成单步历史；缩放由共享页面布局执行；编辑后重绘复用同一页容器。补充删除线/高亮、冷批注索引与元数据所有者删除修复。
+- `0f21d4b8`：Workbook 宿主导航等待原生输入提交，避免 Enter 提交后立即跳转名称框时旧提交覆盖新选区；浮层和公式栏双向同步保留 composition 缓冲。
+- `143c09f8`：Presentation 空白幻灯片的共享渲染纸面为白色，原生不透明背景仍按来源绘制。
+
+三轨浏览器流程使用真实 Playground/Vite 与 HTTP：Word 验证列表、格式、查找替换单步撤销、表格结构、图片/批注、目录刷新、打印及模式/缩放页面身份；Workbook 验证零 XLSX 请求、1000×26 空白网格、六个原生样式、公式栏/IME/相对公式复制、结构操作与导出重开；Presentation 验证五类对象、表格、图表数据、视觉样式、未 flush 图片克隆与单步撤销、批注、备注、放映和原生重开。
+
+汇合后的 `pnpm --filter @doffi/playground build` 和 `node scripts/v3-wave-b-smoke.mjs` 通过。LAN smoke 使用 `http://192.168.31.221`，经典 Workbook Worker，无页面异常，三格式模式切换均保留 Canvas，Word 打印一页。Workbook 专项探针的编辑器内部仅 8 节点 / 2 Canvas / 0 单元格 DOM；外部功能区、公式栏、工作表标签和状态栏均位于编辑器外部。
+
+## Wave 3：统一样式与端到端回归
+
+`c695b612` 将中性色、间距、边框、圆角、按钮和焦点基类抽到 `styles.css`，严格限制在三个工作台根元素内；保留 Word 蓝、Workbook 绿、Presentation 橙的格式强调色。
+
+根测试 `tests/playground-v3-workbench.test.ts` 使用真实 Vite `createServer` 与 Chromium，DNS 将 `doffi.lan` 映射到本机，确认 `isSecureContext === false`；不直接导入任何 Playground TSX，也不使用隐藏会话钩子：
+
+1. Word：正文/标题、两种列表、表格行列与合并拆分、替换全体后一次 Undo、Ctrl+Shift+V 不阻止原生粘贴且只接收纯文本；下载 DOCX 后原生重开验证文本、标题、列表和表格。
+2. Workbook：零文档网络新建、真实公式读写与样式、公式剪贴板相对改写和 Undo/Redo、排序/筛选；原生 XLSX 重开验证逻辑尺寸、公式与样式。
+3. Presentation：文本、rightArrow、表格、图表及待保存 PNG、填充/透明度/描边、图表选中与数据编辑、五对象克隆后单步 Undo 和图片可见、批注与备注、从文本/备注中 F5 及按钮放映，退出不复活隐藏工具栏；PPTX 重开验证对象、文本、数据、样式、批注和备注。
+
+三格式端到端预验收 3/3 通过（15.49s）；描边重开的 `2.25pt` 与输入 `3px` 按物理尺寸等价断言。Word 随后增加真实链接 UI → DOCX 下载 → native source marks 断言，以及新表格编辑/查看和 DOCX 重开后的宽度与网格断言。
+
+`89353b87` / `5c54c44a` 修复 Word 外链落盘：惰性 span 与 metadata.hyperlinks 配对；native 容器与跨冷分片 marker ranges 投影精确 UTF-16 marks；原 owner provenance 独立于格式，避免误删同 URL 的其他对象链接；重建后清除孤立范围属性，生成的 span 身份保持唯一。8 项回归通过，覆盖局部修改/清除、Undo/Redo、连续原生重开与内部 bookmark 保留。最终 Word LAN 专项完整流程通过：DOCX 6822 bytes，重开批注 1、含链接 runs 2，目录真实刷新、打印 1 页、零页面错误。
+
+`185400b9` 修复新建空表格缺少 authored CSS 导致的约 10px 宽不可用网格：在同一次 Kernel 插入事务中保存百分比宽度、fixed 布局、collapse 和单元格边框/内边距；新增行列沿用既有单元格直接样式。端到端验证编辑态、查看态及真正下载重开 DOCX 后宽度 >200px、网格边框 >0，未依赖仅 Playground 的视觉补丁。
+
+Node CWD 独立测试显式采用根套件相同的 120s 功能超时：从包目录运行时 Vitest 默认 5s 不足以完成三格式浏览器启动；此超时不属于性能基准阈值，基准限值未调整。该精确命令最终通过（1 项，5.13s）。
+
+`8572f557` 修复首轮全仓测试发现的三项回归。页面 surface 复用时，CSSOM 序列化会损失小数精度，现从测量 band 重新赋予纸面宽高，保留预览/编辑/打印严格一致的几何；输入 reconcile 根据内部内容身份识别 retained buffer，并在 retained morph 后刷新派生字段。原有三个失败文件的五项用例通过（20.91s）；扩展测试同时检查纸面尺寸、复用页面身份、未 pin 与 pin 的 PAGE 值。没有修改几何或性能断言容差。
+
+### 新增测试清单
+
+| 文件 | 核验内容 |
+| --- | --- |
+| [core Word hyperlink projection](../packages/core/tests/word-v3-hyperlink-projection.test.ts) | UTF-16 容器/跨分片外链、冷片不读取、原 owner、bookmark 与组包验证 |
+| [core Workbook structure](../packages/core/tests/workbook-v3-structure.test.ts) | Kernel 原子结构批次、目录/历史/远端/冷 tile/公式 |
+| [Word editor workbench](../packages/editor/tests/word-v3-workbench.test.ts) | 状态、命令、完整续段查找替换、边界和光标格式 |
+| [Workbook editor workbench](../packages/editor/tests/workbook-v3-workbench.test.ts) | classic Worker、零 getCell 选区、统计、公式/样式剪贴板、IME/提交导航 |
+| [Presentation editor workbench](../packages/editor/tests/presentation-v3-workbench.test.ts) | 外部 chrome、对象/图表/表格/文本状态和原子克隆 |
+| [DOCX v3 fidelity](../packages/office/tests/docx-v3-fidelity.test.ts) | 内建列表、外链局部改写/清除与连续 native reopen |
+| [PPTX v3 fidelity](../packages/office/tests/pptx-v3-fidelity.test.ts) | 持久化 paint、完整对象克隆及 native reopen |
+| [XLSX v3 structure](../packages/office/tests/xlsx-v3-structure.test.ts) | 原生 OPC 结构、公式/名称/表格/规则/绘图与两次重开 |
+| [OPC ZIP writer](../packages/office/tests/document-zip.test.ts) | 原生 XLSX、路径/资源预算与非法 container 拒绝 |
+| [Node render CWD](../packages/node/tests/render-service.test.ts) | 从独立临时 cwd 运行三格式托管 PDF 和生命周期 |
+| [Playground E2E](../tests/playground-v3-workbench.test.ts) | 三格式真实 HTTP 工作台、事务历史与原生下载重开 |
+
+另扩充 `core/tests/word-v3-session.test.ts`、`presentation-v3-session.test.ts`、`workbook-v3-worker.test.ts`、`editor/tests/word-v3-layout-refresh.test.ts`、`render/tests/word-v3-complete-layout.test.ts`。根 E2E 被原生 Vitest / tsconfig.tools 覆盖，无新增根 scripts。
+
+## 最终 Ubuntu 验收
+
+验收源码为 `8572f557`；本文件的最终记录提交只增加验收证据。首轮 130 文件 / 1376 用例，127 文件 / 1373 用例通过，其余三个功能问题已修复后完整重跑。最终命令与原阈值保持如下。全量功能检查通过，两项性能脚本因 i3 本机时延超限退出 1；性能门禁尚未全部通过，按用户决定记录后留待 M5 复测。
+
+| 命令 | 最终结果 | 本机墙钟时间 |
+| --- | --- | --- |
+| `pnpm exec tsc --build --clean` 后 `pnpm run build` | 通过 | 0.45s + 65.38s |
+| `pnpm run check:boundaries` | 通过，无新增第三方编辑/转换依赖 | 1.95s |
+| `pnpm run check:compat` | 通过 | 3.52s |
+| `pnpm run typecheck:built` | 通过 | 31.28s |
+| `ls -1 scripts \| wc -l` | **16**，根 scripts 未改动 | — |
+| `pnpm exec vitest run --maxWorkers=1` | **130 文件 / 1376 用例全通过**，含 Playground E2E | 351.02s |
+| `(cd packages/node && npx vitest run tests/render-service.test.ts)` | 1 项通过 | 4.62s |
+| `node scripts/v3-wave-b-smoke.mjs` | 通过，三格式原生下载/重新打开，`sameCanvas=true`，classic Worker，零页面错误 | 7.05s |
+| `DOFFI_STRESS_DOCX=/home/danny/stress-600p.docx node scripts/phase2-4-word-acceptance.mjs` | **退出 1：时延门槛未全通过**；三样本功能/资源/零热哈希全部通过 | 264.31s |
+| `node scripts/phase5-1-node-benchmark.mjs` | **退出 1：Workbook 大纲 10.58ms，要求 <10ms**；原脚本提前停止 | 14.00s |
+
+日志前缀 `/tmp/doffi-workbench-acceptance-`，分别为 `build` / `boundaries` / `compat` / `types` / `vitest` / `node-cwd` / `smoke` / `stress` / `node-benchmark`；命令、退出码与耗时汇总在 `/tmp/doffi-workbench-final-results.json`。全量通过包括 Word 滚动 `mutations === 0 && spanBounds === 0`、Workbook `select()` 零 `getCell`、Canvas 零 cell DOM、Presentation 放映/对象/批注及三格式下载重开。Vite 只有既有打包体积提示，不影响构建退出码。
+
+### Word 压测实测（2026-12-08 13:44，Chromium 156）
+
+单位 ms；星号表示超过原阈值。三组依次独立运行，无并行测试负载；没有下调负载、阈值或编辑步骤。`stress-600p.docx` 名称保持原样；实际物理分页受本轮 OFL 字体和工作流影响，应读取下面的实测页数。
+
+| 指标 / 阈值 | 1760 页合成源 | 600p 原文件 | 原文件 TOC 内存变体 |
+| --- | ---: | ---: | ---: |
+| 冷首屏 <1500 | 476.20 | 437.10 | 403.80 |
+| TOC <1000 | **1457.20*** | 不适用（无原生 TOC） | **1733.80*** |
+| 样式 <50 | **59.70*** | **107.90*** | **146.40*** |
+| 段落合并 <50 | **52.40*** | **110.30*** | **135.70*** |
+| 修订批处理 <300 | 48.50 | **409.40*** | **560.20*** |
+| 模式切换 max <50 | 3.40 | 3.40 | 3.90 |
+| 输入 max <50 | 25.90 | **77.10*** | 28.70 |
+| 建议审阅 max <30 | **33.80*** | **52.00*** | **50.40*** |
+| complete / editor 峰值 DOM <8000 | 6397 / 2139 | 2388 / 3963 | 7254 / 4121 |
+| complete 物理页 / editor measuredPages | 1803 / 1803 | 811 / 811 | 839 / 852 |
+| TOC 项 / 修订数（全部清理） | 662 / 220 | 0 / 220 | 661 / 220 |
+| 热路径 digest / 模式 childList mutation | 0 / 0 | 0 / 0 | 0 / 0 |
+
+三组均满足：样式 Undo 恢复、合并文本 Undo 恢复、精确批注锚点/回复/解决状态、修订记录清零；保留冷片的全选、精确跨冷片复制、拆分/合并/Undo/Redo、IME buffer/选区与原生对象、跨分片 Shift 选区、表格拖动与 native reopen、建议接受/拒绝/并发/撤销、释放 pin/DOM/listener；所有 `errors=[]`。时延失败据实保留，不能写成“压测全通过”。原始结果：`.cache/v3-phase2-4/metrics.json`。
+
+### Node 5.1 与提前停止后的独立功能补测
+
+| 实际数据规模 | 大纲读取 ms（要求 <10） | readChunk / assetDigest |
+| --- | ---: | ---: |
+| Word 100 chunks | 6.069 | 0 / 0 |
+| Presentation 200 slides | 5.439 | 0 / 0 |
+| Workbook 500000×20，10000000 实际单元格、1954 tiles | **10.581，未通过** | 0 / 0 |
+
+原脚本在上述时间断言停止，因此其 `pipelines=[]`；未把原基准标为通过，也未重复跑到绿或改断言。为完成后半段功能验证，从生成的脚本单独提取原有三格式 pipeline 循环，并补测千万单元格末格语义读取；没有运行或替换大纲计时断言。此独立探针不替代性能门禁：
+
+- 末格 `(499999,19)` 实际值 `9999999`，assetDigest=0。
+- DOCX / XLSX / PPTX 全部通过建议分支隔离、显式直接提交、op log 合并、压缩只计算一次摘要、可编辑原生导出重开、PDF 页数和 browser/context 生命周期断言。
+- 三格式 pipeline 各耗时 1071.39 / 793.34 / 791.03ms，均导出 1 页 PDF。补测 1 项通过（10.74s）。
+
+原始基准 `.cache/phase5-1-node/node.json` 保留 `passed=false`；补充功能结果单独为 `.cache/phase5-1-node/functional.json`，日志 `/tmp/doffi-workbench-node-functional.log`，临时测试仅在 `.cache/`，没有改根 scripts 或基准脚本。
+
+
+## 已知边界与 M5 复测
+
+- 性能阈值、压力负载和测试断言未放宽。i3 上的时延超限单独列出，MacBook M5 尚未测试，不声明其结果。
+- 浏览器事件 composition 自动化用于验证缓冲和事务，不能替代真实中文 OS IME；当前 Chromium 与 ES2019 静态门禁不能替代精确 Chrome 109 / Firefox 115 ESR 实机。
+- Office 导出由项目原生 importer 再次打开验证；不据此声称本轮经过 Microsoft Office / WPS 实机验收。
+- 查找默认仅扫描已加载分片；Word 可显式全文加载并取消，Workbook 不加载全表冷 tile。Workbook 统计和同会话富剪贴板上限为 1024 格，RPC 读取并发最多 16。
