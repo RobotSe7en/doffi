@@ -1,3 +1,4 @@
+import { wordSequenceInstruction } from "@doffi/core";
 import type { DeepReadonly, WordChunkDescriptor, WordChunkView, WordDocumentMetadata, WordMetadata, WordNodeView, WordSourceNode, WordStyles } from "@doffi/core";
 import { applyWordFieldSwitches, evaluateBibliographyField, evaluateCitationField, evaluateIfOrCompare, evaluateSymbolField, tokenizeWordFieldArgs } from "../word-fields-eval.js";
 import { evaluateWordTableFormula, evaluateWordTableFormulaFromNode, formatWordDatePicture } from "../word-table-formulas.js";
@@ -10,6 +11,7 @@ export interface WordV3FieldContext {
   readonly now?: Date;
   readonly fields?: readonly WordV3Field[];
   readonly fieldMap?: ReadonlyMap<string, WordV3Field>;
+  readonly citationOrder?: { readonly tags: readonly string[]; readonly order: ReadonlyMap<string, number> };
   readonly fieldId?: string;
   readonly seqValues?: ReadonlyMap<string, number>;
   readonly tableNode?: WordNodeView;
@@ -17,10 +19,19 @@ export interface WordV3FieldContext {
   readonly tableElement?: HTMLElement;
   readonly resolve?: (kind: string, instruction: string, fieldId?: string) => string | undefined;
 }
+export function buildWordV3CitationOrder(fields: readonly WordV3Field[]): NonNullable<WordV3FieldContext["citationOrder"]> {
+  const tags: string[] = [], order = new Map<string, number>();
+  for (const item of fields) {
+    const match = /^\s*CITATION\s+(?:"([^"]+)"|([^\s\\]+))/i.exec(item.instruction), tag = match?.[1] ?? match?.[2];
+    if (tag && !order.has(tag)) { tags.push(tag); order.set(tag, order.size + 1); }
+  }
+  return { tags, order };
+}
 /** One bounded evaluator serves chunk text and page/story projections. An
  * unresolved or over-deep instruction retains its native cached result. */
 export function evaluateWordV3FieldInstruction(instruction: string, context: WordV3FieldContext = {}): string | undefined {
   const fields = context.fields ?? context.word?.fields ?? context.metadata?.word?.fields ?? [], byId = context.fieldMap ?? new Map(fields.map(field => [field.nodeId, field]));
+  let citationOrder: WordV3FieldContext["citationOrder"];
   const substitution = (before: string, value: string, parent: string): string => {
     if (!/^\s*(?:IF|COMPARE)\b/i.test(parent)) return value;
     let quoted = false;
@@ -70,17 +81,13 @@ export function evaluateWordV3FieldInstruction(instruction: string, context: Wor
     else if (kind === "DOCPROPERTY") {
       const name = (tokenizeWordFieldArgs(resolved.replace(/^\s*DOCPROPERTY\s*/i, ""))[0] ?? "").toLowerCase();
       const properties: Readonly<Record<string, string | undefined>> = { title: context.metadata?.title, author: word?.properties?.creator, creator: word?.properties?.creator, lastsavedby: word?.properties?.creator, subject: word?.properties?.subject, keywords: word?.properties?.keywords, comments: word?.properties?.description, description: word?.properties?.description, category: word?.properties?.category };
-      value = properties[name] ?? context.resolve?.("DOCPROPERTY", resolved, fieldId);
+      value = (Object.prototype.hasOwnProperty.call(properties, name) ? properties[name] : undefined) ?? context.resolve?.("DOCPROPERTY", resolved, fieldId);
     } else if (kind === "SEQ") {
       if (/\\h\b/i.test(resolved) && !/\\\*\s+/i.test(resolved)) return "";
       const number = fieldId ? context.seqValues?.get(fieldId) : undefined;
       if (number !== undefined) value = String(number);
     } else if (kind === "CITATION" || kind === "BIBLIOGRAPHY") {
-      const tags: string[] = [], order = new Map<string, number>();
-      for (const item of fields) {
-        const match = /^\s*CITATION\s+(?:"([^"]+)"|([^\s\\]+))/i.exec(item.instruction), tag = match?.[1] ?? match?.[2];
-        if (tag && !order.has(tag)) { tags.push(tag); order.set(tag, order.size + 1); }
-      }
+      const { tags, order } = citationOrder ?? (citationOrder = context.citationOrder ?? buildWordV3CitationOrder(fields));
       value = kind === "CITATION" ? evaluateCitationField(resolved, word, order) : evaluateBibliographyField(word, tags);
     } else if (kind === "XE" || kind === "TA") return "";
     else value = context.resolve?.(kind, resolved, fieldId);
@@ -131,12 +138,11 @@ export function composeWordV3ChunkFields(document: Document, scope: HTMLElement,
   const local = fields.filter(field => order.has(field.nodeId)).sort((a, b) => order.get(a.nodeId)! - order.get(b.nodeId)!);
   const counters = new Map(Object.entries(descriptor.seqStart ?? {})), seqValues = new Map<string, number>();
   for (const field of local) {
-    const match = /^\s*SEQ\s+(?:"([^"]+)"|([^\s\\]+))/i.exec(field.instruction), name = match?.[1] ?? match?.[2];
-    if (!name) continue;
-    const previous = counters.get(name) ?? 0, restart = /\\r\s+(\d+)/i.exec(field.instruction);
-    const next = restart ? Number(restart[1]) : /\\c\b/i.test(field.instruction) ? previous : previous + 1;
-    counters.set(name, next); seqValues.set(field.nodeId, next);
+    const seq = wordSequenceInstruction(field.instruction); if (!seq) continue;
+    const previous = counters.get(seq.key) ?? 0, next = seq.repeat ? previous : seq.reset ?? previous + 1;
+    counters.set(seq.key, next); seqValues.set(field.nodeId, next);
   }
+  let citationOrder: WordV3FieldContext["citationOrder"];
   for (const field of local) {
     // Instruction subfields are operands, never a second visible result.
     // Keep their source owners; the evaluator reads definitions, not this DOM.
@@ -147,7 +153,7 @@ export function composeWordV3ChunkFields(document: Document, scope: HTMLElement,
     if (!target) continue;
     const cell = target.closest<HTMLTableCellElement>("td[data-node-id],th[data-node-id]"), table = cell?.closest<HTMLTableElement>("table[data-node-id]");
     const tableNode = table?.dataset.nodeId ? view.nodes.get(table.dataset.nodeId) : undefined;
-    const value = evaluateWordV3FieldInstruction(field.instruction, { metadata: styles.word.metadata, word: styles.word.metadata.word, fields, fieldMap, fieldId: field.nodeId, seqValues, ...(tableNode && cell?.dataset.nodeId ? { tableNode, cellNodeId: cell.dataset.nodeId } : table ? { tableElement: target } : {}) });
+    const value = evaluateWordV3FieldInstruction(field.instruction, { metadata: styles.word.metadata, word: styles.word.metadata.word, fields, fieldMap, get citationOrder() { return citationOrder ?? (citationOrder = buildWordV3CitationOrder(fields)); }, fieldId: field.nodeId, seqValues, ...(tableNode && cell?.dataset.nodeId ? { tableNode, cellNodeId: cell.dataset.nodeId } : table ? { tableElement: target } : {}) });
     if (value !== undefined) paintWordV3FieldResult(scope, field, value);
   }
   // DOMParser and element creation always belong to the host realm. Keeping

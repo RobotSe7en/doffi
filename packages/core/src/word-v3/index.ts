@@ -1,5 +1,5 @@
 export * from "./types.js";
-export { createWordChunkPlan, wordCssProperties } from "./chunk-model.js";
+export { createWordChunkPlan, wordCssProperties, wordSequenceInstruction } from "./chunk-model.js";
 export { projectWordChunk, wordChunkHtml, wordNodeHtml, wordSourceHtml, WordTextIndex } from "./block-projection.js";
 export { assembleWordPackage } from "./package-assembly.js";
 export { readWordStyles, setWordStyles } from "./storage.js";

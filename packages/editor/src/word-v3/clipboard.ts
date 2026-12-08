@@ -19,16 +19,17 @@ export function wordV3ClipboardContent(session: WordKernelSession, selection: Wo
     const runs: WordClipboardRun[] = [];
     for (const run of node.runs ?? []) {
       const from = Math.max(range.from, run.from), to = Math.min(range.to, run.to); if (to <= from) continue;
-      const values = { ...run.sourceMarks, ...run.marks }, marks = Object.fromEntries(markKeys.filter(key => values[key] !== undefined && values[key] !== null).map(key => [key, values[key]]));
+      const values = { ...run.sourceMarks, ...run.marks }, marks = Object.fromEntries(markKeys.filter(key => values[key] !== undefined && values[key] !== null && (typeof values[key] !== "string" || !/[;{}]|url\s*\(|expression\s*\(/i.test(values[key] as string)) && (key !== "hyperlink" || typeof values[key] === "string" && /^(?:https?:|mailto:)/i.test(values[key] as string))).map(key => [key, values[key]]));
       if (run.embed?.kind === "img") {
         const attrs = run.embed.source.attributes, ref = session.getStyles().word.assets[attrs.src ?? ""];
-        if (ref) runs.push({ image: { path: ref.path, sha256: ref.sha256, mimeType: ref.mimeType, width: Number(attrs.width) || 96, height: Number(attrs.height) || 96, ...(attrs.alt ? { alt: attrs.alt } : {}) }, marks });
+        if (ref) runs.push({ image: { path: ref.path, sha256: ref.sha256, mimeType: ref.mimeType, width: dimension(attrs.width), height: dimension(attrs.height), ...(attrs.alt ? { alt: attrs.alt } : {}) }, marks });
       } else if (!run.embed) runs.push({ text: cleanWordClipboardText(run.text.slice(from - run.from, to - run.from)), marks });
       else if (run.embed.kind === "tab" || run.embed.kind === "br") runs.push({ text: run.embed.kind === "tab" ? "\t" : "\n", marks });
     }
+    if (start.chunkId === end.chunkId && start.nodeId === end.nodeId && (start.offset > 0 || end.offset < node.text!.length)) return { kind: "paragraph", runs };
     const properties: Record<string, string> = {};
     for (const [key, val] of Object.entries(node.properties)) if (key.startsWith("css:") && ["text-align", "line-height", "text-indent", "margin-left", "margin-right", "margin-top", "margin-bottom", "padding-left", "direction"].includes(key.slice(4)) && typeof val === "string") properties[key.slice(4)] = val;
-    return { kind: "paragraph", runs, ...(node.attributes["data-word-style"] ? { styleId: node.attributes["data-word-style"] } : {}), ...(Object.keys(properties).length ? { properties } : {}), ...(node.attributes["data-word-numbering"] ? { numberingId: node.attributes["data-word-numbering"], level: Number(node.attributes["data-word-level"]) || 0 } : {}) };
+    return { kind: "paragraph", runs, ...(node.attributes["data-word-style"] ? { styleId: node.attributes["data-word-style"] } : {}), ...(Object.keys(properties).length ? { properties } : {}), ...(node.attributes["data-word-numbering"] ? { numberingId: node.attributes["data-word-numbering"], level: Number.isInteger(Number(node.attributes["data-word-level"])) ? Math.min(8, Math.max(0, Number(node.attributes["data-word-level"]))) : 0 } : {}) };
   };
   for (let i = a; i <= b; i++) {
     const descriptor = descriptors[i]!; if (descriptor.sectionIndex === undefined) continue;
@@ -70,7 +71,12 @@ export function parseWordV3Clipboard(data: WordV3PasteData | WordClipboardConten
   if (data.html) {
     if (data.html.length > 16 * 1024 * 1024) throw new Error("Word clipboard HTML exceeds its budget.");
     const parsed = new document.defaultView!.DOMParser().parseFromString(data.html, "text/html"), internal = parsed.querySelector("[data-doffi-word-v3-clipboard]");
-    if (internal) { const value: unknown = JSON.parse(internal.getAttribute("data-doffi-word-v3-clipboard")!); validateWordClipboardContent(value); return value; }
+    if (internal) {
+      let value: unknown;
+      try { value = JSON.parse(internal.getAttribute("data-doffi-word-v3-clipboard")!); }
+      catch (error) { if (!(error instanceof SyntaxError)) throw error; }
+      if (value !== undefined) { validateWordClipboardContent(value); return value; }
+    }
     parsed.querySelectorAll("script,style,iframe,object,embed,svg,math,link,meta,template,noscript").forEach(node => node.remove());
     const blocks: (WordClipboardParagraph | WordClipboardTable)[] = [];
     const inline = (root: Node, inherited: NonNullable<WordClipboardRun["marks"]> = {}): WordClipboardRun[] => {
@@ -83,9 +89,9 @@ export function parseWordV3Clipboard(data: WordV3PasteData | WordClipboardConten
       if (["b", "strong"].includes(tag)) marks.bold = true; if (["i", "em"].includes(tag)) marks.italic = true; if (tag === "u") marks.underline = true;
       const style = e.style;
       if (!/url\s*\(|expression\s*\(|javascript:|vbscript:/i.test(e.getAttribute("style") ?? "")) {
-        if (/bold|^[6-9]00$/.test(style.fontWeight)) marks.bold = true; if (style.fontStyle === "italic") marks.italic = true; if (style.textDecoration.includes("underline")) marks.underline = true;
-        if (style.color) marks.color = style.color; if (style.fontSize) marks.fontSize = style.fontSize;
-        if (style.fontFamily) for (const role of ["ascii", "hAnsi", "eastAsia", "cs"]) marks[role] = style.fontFamily;
+        if (/bold|^[6-9]00$/.test(style.fontWeight)) marks.bold = true; if (style.fontStyle === "italic") marks.italic = true; if ((style.textDecoration.includes("underline") || style.textDecorationLine.includes("underline"))) marks.underline = true;
+        if (style.color && !/[;{}]|url\s*\(|expression\s*\(/i.test(style.color)) marks.color = style.color; if (style.fontSize && !/[;{}]|url\s*\(|expression\s*\(/i.test(style.fontSize)) marks.fontSize = style.fontSize;
+        if (style.fontFamily && !/[;{}]|url\s*\(|expression\s*\(/i.test(style.fontFamily)) for (const role of ["ascii", "hAnsi", "eastAsia", "cs"]) marks[role] = style.fontFamily;
       }
       const href = e.getAttribute("href"); if (tag === "a" && href && /^(?:https?:|mailto:)/i.test(href.trim())) marks.hyperlink = href.trim();
       return [...root.childNodes].flatMap(child => inline(child, marks));
@@ -102,7 +108,14 @@ export function parseWordV3Clipboard(data: WordV3PasteData | WordClipboardConten
       for (const child of root.childNodes) {
         if (child.nodeType !== 1) { pending.push(child); continue; }
         const e = child as HTMLElement;
-        if (e.tagName === "TABLE") { flush(); blocks.push({ kind: "table", rows: [...(e as HTMLTableElement).rows].map(row => [...row.cells].map(cell => ({ paragraphs: [...cell.children].filter(c => /^(P|H[1-6]|LI|BLOCKQUOTE)$/.test(c.tagName)).map(c => paragraph(c as HTMLElement)).length ? [...cell.children].filter(c => /^(P|H[1-6]|LI|BLOCKQUOTE)$/.test(c.tagName)).map(c => paragraph(c as HTMLElement)) : [paragraph(cell)], ...(cell.colSpan > 1 ? { colspan: cell.colSpan } : {}), ...(cell.rowSpan > 1 ? { rowspan: cell.rowSpan } : {}) }))) }); }
+        if (e.tagName === "TABLE") {
+          flush();
+          const rows = [...(e as HTMLTableElement).rows].filter(row => row.cells.length > 0).map(row => [...row.cells].map(cell => {
+            const cellParagraphs = [...cell.children].filter(child => /^(P|H[1-6]|LI|BLOCKQUOTE)$/.test(child.tagName)).map(child => paragraph(child as HTMLElement));
+            return { paragraphs: cellParagraphs.length ? cellParagraphs : [paragraph(cell)], ...(cell.colSpan > 1 ? { colspan: cell.colSpan } : {}), ...(cell.rowSpan > 1 ? { rowspan: cell.rowSpan } : {}) };
+          }));
+          if (rows.length) blocks.push({ kind: "table", rows });
+        }
         else if (/^(P|H[1-6]|LI|BLOCKQUOTE|PRE)$/.test(e.tagName)) { flush(); blocks.push(paragraph(e)); }
         else if (/^(DIV|SECTION|ARTICLE|UL|OL)$/.test(e.tagName)) { flush(); visit(e); }
         else pending.push(e);
@@ -114,3 +127,5 @@ export function parseWordV3Clipboard(data: WordV3PasteData | WordClipboardConten
   const result = { version: 1 as const, blocks: cleanWordClipboardText(data.text ?? "").split(/\r\n|\n/).map(text => ({ kind: "paragraph" as const, runs: [{ text }] })) }; validateWordClipboardContent(result); return result;
 }
 function* ancestors(element: HTMLElement): Iterable<HTMLElement> { for (let parent = element.parentElement; parent; parent = parent.parentElement) yield parent; }
+
+function dimension(raw: string | undefined): number { const n = Number.parseFloat(raw ?? ""); return Number.isFinite(n) && n > 0 ? n : 96; }

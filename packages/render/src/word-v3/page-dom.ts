@@ -1,10 +1,10 @@
 import { DocumentError } from "@doffi/core";
-import type { WordKernelSession, WordNodeView, WordSourceNode } from "@doffi/core";
+import type { WordChunkDescriptor, WordChunkView, WordKernelSession, WordNodeView, WordSourceNode, WordStyles } from "@doffi/core";
 import type { WordWebFont } from "../fonts.js";
 import { composeWordPageBorders } from "../word-page-borders.js";
 import { wordV3FieldsFromRecords } from "./field-records.js";
 import { wordV3NodePage, wordV3PageLabel } from "./page-projection.js";
-import { evaluateWordV3FieldInstruction, paintWordV3FieldResult } from "./field-eval.js";
+import { buildWordV3CitationOrder, evaluateWordV3FieldInstruction, paintWordV3FieldResult } from "./field-eval.js";
 import { tokenizeWordFieldArgs } from "../word-fields-eval.js";
 import { pageLabel } from "../page-label.js";
 import { instantiateWordDomData, instantiateWordNode, applyWordChunkAncestry } from "./chunk-dom.js";
@@ -15,6 +15,14 @@ import type { WordLayoutIndex } from "./layout-index.js";
 import type { OffscreenMeasurePool, WordPageFragment } from "./measure-pool.js";
 
 export const WORD_V3_CSS = `:host{display:block;font-family:serif;font-size:12pt}*{box-sizing:border-box}.word-v3-stage{position:relative;margin:0 auto}.word-v3-page{position:absolute;isolation:isolate;overflow:hidden;background:white;box-shadow:0 1px 5px #0003}.word-v3-body{position:absolute;overflow:hidden;z-index:0}.word-v3-behind{position:absolute;inset:0;z-index:-1;pointer-events:none}.word-v3-front{position:absolute;inset:0;z-index:2;pointer-events:none}.word-v3-front [data-node-id],.word-v3-behind [data-node-id]{pointer-events:auto}.word-v3-fragment{position:absolute;display:flow-root}.word-v3-fragment>*:not(.sdk-word-floating-table){margin-top:0!important;margin-bottom:0!important}.sdk-story-label{display:none}.sdk-auxiliary{display:block}.sdk-page-gap{visibility:hidden}.sdk-field-display.sdk-field-lines{display:block;width:100%}.sdk-field-line{display:flex;align-items:baseline;box-sizing:border-box}.sdk-field-line-leader{flex:1;opacity:.75;overflow:hidden}.sdk-page-story{position:absolute;overflow:hidden}.word-v3-fragment img{max-width:100%}.word-v3-page [data-word-break]{display:none}`;
+export function createWordV3ChunkLayer(document: Document, chunkId: string, layer: "body" | "behind" | "front", view: WordChunkView | undefined, descriptor: WordChunkDescriptor, styles: WordStyles): { chunk: HTMLElement; flow: HTMLElement } {
+  const chunk = document.createElement("div"), article = document.createElement("article"), main = document.createElement("div"), flow = document.createElement("section");
+  chunk.dataset.wordChunkId = chunkId; chunk.dataset.wordLayer = layer;
+  article.dataset.officeKind = "document"; main.dataset.officeStory = "main";
+  if (view) applyWordChunkAncestry(chunk, article, main, flow, view, descriptor, styles);
+  article.append(main); main.append(flow); chunk.append(article);
+  return { chunk, flow };
+}
 interface Media { url: string; refs: number; release(): void; owned: boolean }
 /** URL ownership is per render surface; byte eviction remains the session's
  * AssetCacheManager LRU. Only attached page images acquire media references. */
@@ -39,12 +47,9 @@ export class WordPagePainter {
       const projected = this.index.descriptor(slice.chunkId).tableRows && bodyFragments.length
         ? [tablePageSlice(bodyFragments, this.index.getChunk(slice.chunkId).heightPx), ...fragments.filter(fragment => fragment.layer && fragment.layer !== "body")] : fragments;
       for (const [layer, parent] of [["body", body], ["behind", behind], ["front", front]] as const) {
-        const chunk = document.createElement("div"), article = document.createElement("article"), main = document.createElement("div"), flow = document.createElement("section");
-        chunk.dataset.wordChunkId = slice.chunkId; chunk.dataset.wordLayer = layer;
-        article.dataset.officeKind = "document"; main.dataset.officeStory = "main";
-        const view = this.session.getChunk(slice.chunkId);
-        if (view) applyWordChunkAncestry(chunk, article, main, flow, view, this.index.descriptor(slice.chunkId), this.session.getStyles());
-        article.append(main); main.append(flow); chunk.append(article); parent.append(chunk);
+        if (layer !== "body" && !projected.some(fragment => fragment.layer === layer)) continue;
+        const { chunk, flow } = createWordV3ChunkLayer(document, slice.chunkId, layer, this.session.getChunk(slice.chunkId), this.index.descriptor(slice.chunkId), this.session.getStyles());
+        parent.append(chunk);
         for (const fragment of projected) {
           if ((fragment.layer ?? "body") !== layer) continue;
           const wrapper = document.createElement("div"); wrapper.className = "word-v3-fragment"; wrapper.dataset.wordBlockId = fragment.blockId; wrapper.dataset.wordLayer = layer;
@@ -110,7 +115,7 @@ export class WordPagePainter {
       const target = label.dataset.wordTocTarget ?? label.closest<HTMLElement>("[data-word-toc-target]")?.dataset.wordTocTarget;
       const chunkId = target ? this.session.getStyles().word.nodeChunks[target] : undefined;
       if (target && chunkId) {
-        const block = this.session.getChunk(chunkId)?.blocks.find(node => containsSourceNode(node, target));
+        const view = this.session.getChunk(chunkId), block = view?.blocks.find(node => node.nodeId === target) ?? view?.blocks.find(node => containsSourceNode(node, target));
         label.textContent = wordV3PageLabel(this.session, this.index, wordV3NodePage(this.index, chunkId, target, block?.nodeId));
       }
     }
@@ -119,13 +124,15 @@ export class WordPagePainter {
     const fields = wordV3FieldsFromRecords(metadata.word?.fields ?? [], [...chunks].flatMap(id => this.session.getChunk(id)?.records ?? []));
     const fieldMap = new Map(fields.map(field => [field.nodeId, field]));
     const instructionOnly = new Set(fields.flatMap(field => field.instructionFields?.map(item => item.fieldNodeId) ?? []));
+    const presentIds = new Set([...page.querySelectorAll<HTMLElement>("[data-node-id]")].map(node => node.dataset.nodeId!));
+    let citationOrder: ReturnType<typeof buildWordV3CitationOrder> | undefined;
     const resolve = (kind: string, instruction: string): string | undefined => {
       if (kind === "PAGE") return pageLabel((section.pageNumberStart ?? (band.pageIndex - band.sectionPageIndex + 1)) + band.sectionPageIndex, section.pageNumberFormat ?? "decimal");
       if (kind === "NUMPAGES") return String(this.index.pageCount());
       if (kind === "SECTION") return String(band.sectionIndex + 1);
       if (kind === "SECTIONPAGES") return String(this.index.sectionPageCount(band.sectionIndex));
       if (kind === "PAGEREF") {
-        const name = tokenizeWordFieldArgs(instruction.replace(/^\s*PAGEREF\s*/i, ""))[0], target = name ? this.session.getStyles().word.bookmarkTargets?.[name] : undefined;
+        const name = tokenizeWordFieldArgs(instruction.replace(/^\s*PAGEREF\s*/i, ""))[0], targets = this.session.getStyles().word.bookmarkTargets, target = name && targets && Object.prototype.hasOwnProperty.call(targets, name) ? targets[name] : undefined;
         if (target) return wordV3PageLabel(this.session, this.index, wordV3NodePage(this.index, target.chunkId, target.startNodeId, target.blockNodeId));
       }
       if (kind === "STYLEREF") return this.styleReference(page, band, instruction);
@@ -136,11 +143,13 @@ export class WordPagePainter {
       return undefined;
     };
     for (const field of fields) {
+      const ids = field.resultNodeIds?.length ? field.resultNodeIds : [field.nodeId];
+      if (!ids.some(id => presentIds.has(id))) continue;
       if (instructionOnly.has(field.nodeId)) { paintWordV3FieldResult(page, field, ""); continue; }
       if (field.locked) continue;
       // Page/story evaluation also resolves nested PAGE/NUMPAGES instructions.
       // A table formula has already used its complete source matrix in the pool.
-      const value = evaluateWordV3FieldInstruction(field.instruction, { metadata, ...(metadata.word ? { word: metadata.word } : {}), fields, fieldMap, fieldId: field.nodeId, resolve });
+      const value = evaluateWordV3FieldInstruction(field.instruction, { metadata, ...(metadata.word ? { word: metadata.word } : {}), fields, fieldMap, get citationOrder() { return citationOrder ?? (citationOrder = buildWordV3CitationOrder(fields)); }, fieldId: field.nodeId, resolve });
       if (value !== undefined) paintWordV3FieldResult(page, field, value);
     }
   }

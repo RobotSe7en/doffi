@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createWordDocument } from "../src/word.js";
 import { openDocument } from "../src/document-model.js";
 import { encode, decodeText } from "../src/document/package.js";
-import { createWordChunkPlan, createWordKernelSession, readWordStyles, createWordFieldLinesResult, planWordFieldRefresh } from "../src/word-v3/index.js";
+import { createWordChunkPlan, createWordKernelSession, readWordStyles, setWordStyles, createWordFieldLinesResult, planWordFieldRefresh } from "../src/word-v3/index.js";
 import { InMemoryChunkStore } from "../src/chunk-package/memory-store.js";
 import { encodeChunkSnapshot } from "../src/chunk-package/codec.js";
 import type { WordMetadata } from "../src/contracts/word.js";
@@ -28,6 +28,50 @@ describe("Word v3 derived field indices and atomic directories", () => {
       await session.ensureChunksLoaded(["s0.c2"]); await session.deleteText("p2", 0, 1); expect(starts()).toEqual([0, 2, 2, 2, 3]); expect(session.loadedChunkIds).toEqual(["s0.c0", "s0.c2"]);
       await session.undo(); expect(starts()).toEqual([0, 2, 2, 5, 6]); await session.flush();
       const stored = await store.readStyles(); expect(readWordStyles(stored.tokens, stored.themeCss).word.chunks.map(chunk => chunk.seqStart?.Figure ?? 0)).toEqual([0, 2, 2, 5, 6]);
+    } finally { await session.dispose(); }
+  });
+  it("keeps negative resets and repeat-before-reset semantics consistent across chunks", async () => {
+    const { store } = await source([0, 1, 2, 3].map(i => `<p data-node-id="p${i}">${embed(`f${i}`)}</p>`).join(""), [field("f0", "SEQ Fig \\r -1"), field("f1", "SEQ Fig \\r 5 \\c"), field("f2", "SEQ Fig"), field("f3", "SEQ Fig")]);
+    const session = createWordKernelSession({ actorId: "negative-seq", store, clientOptions: { inlineFallback: true } }); await session.open();
+    try {
+      const starts = () => session.getStyles().word.chunks.map(chunk => chunk.seqStart?.Fig ?? 0);
+      expect(starts()).toEqual([0, -1, -1, 0]);
+      await session.ensureChunksLoaded(["s0.c1", "s0.c2", "s0.c3"]); expect(starts()).toEqual([0, -1, -1, 0]);
+      await session.flush(); const stored = await store.readStyles(); expect(readWordStyles(stored.tokens, stored.themeCss).word.chunks.map(chunk => chunk.seqStart?.Fig ?? 0)).toEqual([0, -1, -1, 0]);
+    } finally { await session.dispose(); }
+  });
+  it("preserves constructor bookmarks through flush and schema reopening", async () => {
+    const { store } = await source('<p data-node-id="p0"><span data-node-id="bm" data-word-bookmark="start"></span>text<span data-node-id="bm-end" data-word-bookmark="end"></span></p>', [], [{ bookmarkId: "b", name: "constructor", startNodeId: "bm", endNodeId: "bm-end" }]);
+    const session = createWordKernelSession({ actorId: "prototype-bookmark", store, clientOptions: { inlineFallback: true } }); await session.open();
+    try {
+      const styles = session.getStyles(); await session.insertText("p0", 2, "Z"); expect(session.getStyles()).toBe(styles);
+      await session.flush(); const stored = await store.readStyles(), reopened = readWordStyles(stored.tokens, stored.themeCss);
+      expect(Object.prototype.hasOwnProperty.call(reopened.word.bookmarkTargets, "constructor")).toBe(true);
+      expect(reopened.word.bookmarkTargets!.constructor).toEqual({ startNodeId: "bm", blockNodeId: "p0", chunkId: "s0.c0" });
+    } finally { await session.dispose(); }
+  });
+  it("counts nested embed SEQ definitions before flush assigns their nodeChunks owner", async () => {
+    const { store } = await source(`<p data-node-id="p0"><span data-node-id="outer" data-word-field="simple">${embed("inner")}</span></p><p data-node-id="p1">tail</p>`, [field("outer", "QUOTE nested"), field("inner", "SEQ Fig")]);
+    const session = createWordKernelSession({ actorId: "nested-seq", store, clientOptions: { inlineFallback: true } }); await session.open();
+    try {
+      expect(session.getStyles().word.nodeChunks.inner).toBeUndefined();
+      expect(session.getStyles().word.chunks[0]!.seqEffects).toEqual({ Fig: { increment: 1 } });
+      expect(session.getStyles().word.chunks[1]!.seqStart).toEqual({ Fig: 1 });
+      await session.insertField("p0", 0, "SEQ Fig"); expect(session.getStyles().word.chunks[1]!.seqStart).toEqual({ Fig: 2 });
+      await session.undo(); expect(session.getStyles().word.chunks[1]!.seqStart).toEqual({ Fig: 1 });
+    } finally { await session.dispose(); }
+  });
+  it("does not scan or rebuild styles for a cold chunk owned by no SEQ definition", async () => {
+    const { store } = await source(`<p data-node-id="p0">${embed("f0")}</p><p data-node-id="p1">cold</p>`, [field("f0", "SEQ Fig")]);
+    const stored = await store.readStyles(), shared = readWordStyles(stored.tokens, stored.themeCss);
+    const stylesWithSharedField = setWordStyles(shared.tokens, shared.themeCss, { ...shared.word, metadata: { ...shared.word.metadata, word: { ...shared.word.metadata.word!, fields: [field("f0", "SEQ Fig")] } } });
+    await store.writeStyles(stylesWithSharedField.tokens, stylesWithSharedField.themeCss);
+    const session = createWordKernelSession({ actorId: "cold-seq", store, clientOptions: { inlineFallback: true } }); await session.open();
+    try {
+      const styles = session.getStyles(); await session.ensureChunksLoaded(["s0.c1"]); expect(session.getStyles()).toBe(styles);
+      const view = session.getChunk("s0.c1")!;
+      const cold = { ...view, get blocks(): typeof view.blocks { throw new Error("Unnecessary cold tree scan"); } };
+      (session as unknown as { updateFieldIndices(view: typeof cold): void }).updateFieldIndices(cold); expect(session.getStyles()).toBe(styles);
     } finally { await session.dispose(); }
   });
   it("indexes an inline bookmark in a cold table block, removes its deleted marker and restores through undo and flush", async () => {

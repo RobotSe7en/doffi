@@ -53,7 +53,7 @@ export function composeWordRowSpacing(
   for (const table of scope ? [scope] : document.querySelectorAll<HTMLTableElement>("table")) {
     const id = table.dataset.nodeId;
     if (!id || !known.has(id)) continue;
-    const rows = [...table.rows],
+    const rows = [...table.rows].filter(row => !row.closest('[data-word-repeated-header="true"]')),
       values = rows.map((row) => {
         if (!row.dataset.nodeId) return;
         const resolved = css.get(project(row.dataset.nodeId));

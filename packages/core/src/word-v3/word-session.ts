@@ -458,7 +458,10 @@ export class WordKernelSession {
   /** Maintain small derived indices from a changed local view; never warm another chunk. */
   private updateFieldIndices(view: WordChunkView): void {
     const shared = this.styles.word, descriptor = shared.chunks.find(chunk => chunk.chunkId === view.chunkId)!;
-    const fields = new Map((shared.metadata.word?.fields ?? []).map(field => [field.nodeId, field])), bookmarks = new Map((shared.metadata.word?.bookmarks ?? []).filter(bookmark => shared.nodeChunks[bookmark.startNodeId] === view.chunkId).map(bookmark => [bookmark.name, bookmark]));
+    const fields = new Map((shared.metadata.word?.fields ?? []).filter(field => {
+      const owner = Object.prototype.hasOwnProperty.call(shared.nodeChunks, field.nodeId) ? shared.nodeChunks[field.nodeId] : undefined;
+      return !owner || owner === view.chunkId;
+    }).map(field => [field.nodeId, field])), bookmarks = new Map((shared.metadata.word?.bookmarks ?? []).filter(bookmark => shared.nodeChunks[bookmark.startNodeId] === view.chunkId).map(bookmark => [bookmark.name, bookmark]));
     const removedFields = new Set<string>();
     for (const record of view.records) {
       if (record.field === "fields") { const field = record.value as unknown as WordMetadata["fields"][number]; fields.set(field.nodeId, field); }
@@ -475,7 +478,7 @@ export class WordKernelSession {
       for (const bookmark of bookmarks.values()) { const blockNodeId = owners.get(bookmark.startNodeId); if (blockNodeId) Object.defineProperty(next, bookmark.name, { value: { startNodeId: bookmark.startNodeId, blockNodeId, chunkId: view.chunkId }, enumerable: true, configurable: true, writable: true }); }
       if (owners.size) this.bookmarkTargetChunks.add(view.chunkId); else this.bookmarkTargetChunks.delete(view.chunkId);
       const before = Object.entries(bookmarkTargets ?? {}), after = Object.entries(next);
-      if (before.length !== after.length || after.some(([name, target]) => { const prior = bookmarkTargets?.[name]; return !prior || prior.startNodeId !== target.startNodeId || prior.blockNodeId !== target.blockNodeId || prior.chunkId !== target.chunkId; })) bookmarkTargets = next;
+      if (before.length !== after.length || after.some(([name, target]) => { const prior = bookmarkTargets && Object.prototype.hasOwnProperty.call(bookmarkTargets, name) ? bookmarkTargets[name] : undefined; return !prior || prior.startNodeId !== target.startNodeId || prior.blockNodeId !== target.blockNodeId || prior.chunkId !== target.chunkId; })) bookmarkTargets = next;
     }
     let chunks = shared.chunks;
     const sequenceFields = new Map([...fields].filter(([id, field]) => !removedFields.has(id) && /^\s*SEQ\s/i.test(field.instruction)));
@@ -483,7 +486,7 @@ export class WordKernelSession {
       const effects: Record<string, { reset?: number; increment: number }> = Object.create(null), seen = new Set<string>();
       const source = (value: import("./types.js").WordSourceNode): void => { if (value.kind !== "element") return; const id = value.attributes["data-node-id"], field = id ? sequenceFields.get(id) : undefined; if (field && !seen.has(id!)) { seen.add(id!); wordSequenceEffect(effects, field.instruction); } value.children.forEach(source); };
       const visit = (node: WordNodeView): void => { const field = sequenceFields.get(node.nodeId); if (field && !seen.has(node.nodeId)) { seen.add(node.nodeId); wordSequenceEffect(effects, field.instruction); } for (const run of node.runs ?? []) if (run.embed) source(run.embed.source); node.children.forEach(visit); }; view.blocks.forEach(visit);
-      const equalEffects = (a: WordChunkDescriptor["seqEffects"], b: WordChunkDescriptor["seqEffects"]): boolean => Object.keys(a ?? {}).length === Object.keys(b ?? {}).length && Object.entries(a ?? {}).every(([key, effect]) => effect.reset === b?.[key]?.reset && effect.increment === b?.[key]?.increment);
+      const equalEffects = (a: WordChunkDescriptor["seqEffects"], b: WordChunkDescriptor["seqEffects"]): boolean => Object.keys(a ?? {}).length === Object.keys(b ?? {}).length && Object.entries(a ?? {}).every(([key, effect]) => !!b && Object.prototype.hasOwnProperty.call(b, key) && effect.reset === b[key]?.reset && effect.increment === b[key]?.increment);
       if (!equalEffects(descriptor.seqEffects, effects)) {
         const next = [...chunks], at = next.findIndex(chunk => chunk.chunkId === view.chunkId); next[at] = { ...descriptor, seqEffects: effects };
         const state: Record<string, number> = Object.assign(Object.create(null), descriptor.seqStart);
@@ -491,7 +494,7 @@ export class WordKernelSession {
           const chunk = next[index]!;
           if (index > at) {
             const previous = chunk.seqStart ?? {}, keys = Object.keys(state);
-            if (keys.length !== Object.keys(previous).length || keys.some(key => state[key] !== previous[key])) { next[index] = { ...chunk, seqStart: { ...state } }; this.derivedChangedChunks.add(chunk.chunkId); }
+            if (keys.length !== Object.keys(previous).length || keys.some(key => !Object.prototype.hasOwnProperty.call(previous, key) || state[key] !== previous[key])) { next[index] = { ...chunk, seqStart: { ...state } }; this.derivedChangedChunks.add(chunk.chunkId); }
           }
           for (const [key, effect] of Object.entries(chunk.seqEffects ?? {})) state[key] = (effect.reset ?? state[key] ?? 0) + effect.increment;
         }
@@ -701,10 +704,13 @@ export class WordKernelSession {
   /** One clipboard command uses one kernel batch, revision and compensation step. */
   async pasteContent(range: WordClipboardRange, content: WordClipboardContent, options: { readonly mode?: WordPasteMode } = {}): Promise<{ chunkId: string; nodeId: string; offset: number }> {
     validateWordClipboardContent(content);
-    const copyParagraph = (p: WordClipboardParagraph): WordClipboardParagraph => ({ ...p, ...(p.properties ? { properties: { ...p.properties } } : {}), runs: p.runs.map(run => ({ ...run, ...(run.marks ? { marks: { ...run.marks } } : {}), ...(run.image ? { image: { ...run.image, ...(run.image.bytes ? { bytes: new Uint8Array(run.image.bytes) } : {}) } } : {}) })) });
-    content = { version: 1, blocks: content.blocks.map(block => block.kind === "paragraph" ? copyParagraph(block) : { ...block, ...(block.widths ? { widths: [...block.widths] } : {}), rows: block.rows.map(row => row.map(cell => ({ ...cell, paragraphs: cell.paragraphs.map(copyParagraph) }))) }) };
     const mode = options.mode ?? "keepSource";
     if (!["keepSource", "mergeFormat", "plainText"].includes(mode)) fail("Unknown Word paste mode.");
+    if (mode === "plainText") content = { version: 1, blocks: content.blocks.flatMap(block => block.kind === "paragraph" ? [{ kind: "paragraph" as const, runs: [{ text: block.runs.map(run => run.text ?? run.image?.alt ?? "").join("") }] }] : block.rows.map(row => ({ kind: "paragraph" as const, runs: [{ text: row.map(cell => cell.paragraphs.map(p => p.runs.map(r => r.text ?? r.image?.alt ?? "").join("")).join("\n")).join("\t") }] }))) };
+    else {
+      const copyParagraph = (p: WordClipboardParagraph): WordClipboardParagraph => ({ ...p, ...(p.properties ? { properties: { ...p.properties } } : {}), runs: p.runs.map(run => ({ ...run, ...(run.marks ? { marks: { ...run.marks } } : {}), ...(run.image ? { image: { ...run.image, ...(run.image.bytes ? { bytes: new Uint8Array(run.image.bytes) } : {}) } } : {}) })) });
+      content = { version: 1, blocks: content.blocks.map(block => block.kind === "paragraph" ? copyParagraph(block) : { ...block, ...(block.widths ? { widths: [...block.widths] } : {}), rows: block.rows.map(row => row.map(cell => ({ ...cell, paragraphs: cell.paragraphs.map(copyParagraph) }))) }) };
+    }
     return this.edit(async tx => {
       const descriptors = this.styles.word.chunks, order = new Map(descriptors.map((d, i) => [d.chunkId, i]));
       const endpoints = [range.anchor, range.focus];
@@ -728,27 +734,34 @@ export class WordKernelSession {
       }
       for (const paragraph of paragraphs) for (const run of paragraph.runs) if (run.image?.bytes) validateAssetFormat({ path: "assets/pending", mimeType: run.image.mimeType, sha256: "" }, run.image.bytes);
       const images = new Map<WordClipboardRun, { source: WordSourceElement; sha256: string; mimeType: string; byteLength: number }>();
-      const assets = { ...this.styles.word.assets }, assetIndex = { ...this.manifest.assetIndex };
+      const assets = { ...this.styles.word.assets }, assetIndex = { ...this.manifest.assetIndex }, addedAssets: Record<string, { mimeType: string; byteLength: number }> = {};
+      let assetsChanged = false;
       if (mode !== "plainText") for (const paragraph of paragraphs) for (const run of paragraph.runs) if (run.image) {
         const image = run.image; let ref = image.path ? assets[image.path] : undefined;
         if (image.bytes) {
-          validateAssetFormat({ path: "assets/pending", mimeType: image.mimeType, sha256: "" }, image.bytes);
           const stored = await this.store.putAsset(image.bytes, image.mimeType), ext = ({ "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp", "image/svg+xml": "svg" } as Record<string, string>)[image.mimeType]!;
           const path = `assets/${stored.sha256}.${ext}`; ref = { ...stored, mimeType: image.mimeType, path }; assets[path] = ref;
-          assetIndex[stored.sha256] = { mimeType: image.mimeType, byteLength: stored.byteLength };
+          assetIndex[stored.sha256] = addedAssets[stored.sha256] = { mimeType: image.mimeType, byteLength: stored.byteLength }; assetsChanged = true;
         }
         images.set(run, { source: { kind: "element", tagName: "img", attributes: { "data-node-id": this.newId("image"), src: ref!.path, width: String(image.width), height: String(image.height), alt: cleanWordClipboardText(image.alt ?? "") }, children: [] }, sha256: ref!.sha256, mimeType: ref!.mimeType, byteLength: ref!.byteLength });
       }
-      let blocks = content.blocks;
-      if (mode === "plainText") blocks = content.blocks.flatMap(block => block.kind === "paragraph" ? [{ kind: "paragraph" as const, runs: [{ text: block.runs.map(run => run.text ?? run.image?.alt ?? "").join("") }] }] : block.rows.map(row => ({ kind: "paragraph" as const, runs: [{ text: row.map(cell => cell.paragraphs.map(p => p.runs.map(r => r.text ?? r.image?.alt ?? "").join("")).join("\n")).join("\t") }] })));
+      const blocks = content.blocks;
       const defaults = mode === "mergeFormat" ? this.paragraphDefaults(chunkId, node) : {};
       const inline = (p: WordClipboardParagraph): string => p.runs.map(run => run.image && mode !== "plainText" ? WORD_V3_OBJECT : cleanWordClipboardText(run.text ?? "")).join("");
-      const applyRuns = (id: string, p: WordClipboardParagraph, op: OpEnvelope, base: number): void => {
+      const applyRuns = (id: string, p: WordClipboardParagraph, op: OpEnvelope, base: number, isolateCut: boolean): void => {
         let offset = base; const embeds = [...((tx.value(chunkId, id, "embeds") ?? []) as unknown as WordEmbed[])];
         for (const run of p.runs) {
           const text = run.image && mode !== "plainText" ? WORD_V3_OBJECT : cleanWordClipboardText(run.text ?? ""), from = offset; offset += text.length;
           const asset = images.get(run); if (asset) embeds.push({ itemId: item(op, from), kind: "img", path: [], ...asset });
           const marks = mode === "plainText" ? {} : mode === "mergeFormat" ? { ...defaults, ...(run.marks?.hyperlink ? { hyperlink: run.marks.hyperlink } : {}) } : run.marks ?? {};
+          if (isolateCut && text.length && mode !== "plainText") {
+            for (const key of cutActiveMarks) {
+              if (Object.prototype.hasOwnProperty.call(run.marks ?? {}, key)) continue;
+              if (mode === "mergeFormat" && (key !== "hyperlink" && key !== "revision" || Object.prototype.hasOwnProperty.call(defaults, key))) continue;
+              tx.op(chunkId, { kind: "mark", start: item(op, from), end: item(op, offset - 1), key, value: null, expand: "none", context: [] });
+            }
+            if (cutInOriginLink && !run.marks?.hyperlink) tx.op(chunkId, { kind: "mark", start: item(op, from), end: item(op, offset - 1), key: "hyperlink", value: { wordReset: true }, expand: "none", context: [] });
+          }
           if (text.length) for (const [key, value] of Object.entries(marks)) if (value !== undefined && value !== null) tx.op(chunkId, { kind: "mark", start: item(op, from), end: item(op, offset - 1), key: key as KernelMarkKey, value, expand: "none", context: [] });
         }
         tx.set(chunkId, id, "embeds", embeds);
@@ -757,7 +770,7 @@ export class WordKernelSession {
         if (mode !== "keepSource") return;
         if (p.styleId) {
           const style = this.styles.word.metadata.word?.styles.find(style => style.styleId === p.styleId);
-          if (style) { tx.set(chunkId, id, "attr:data-word-style", p.styleId); tx.set(chunkId, id, "attr:class", style.cssClass); if (style.outlineLevel !== undefined && style.outlineLevel < 6) tx.set(chunkId, id, "tagName", `h${style.outlineLevel + 1}`); }
+          if (style) { tx.set(chunkId, id, "attr:data-word-style", p.styleId); tx.set(chunkId, id, "attr:class", style.cssClass); const nextTag = style.outlineLevel !== undefined && style.outlineLevel < 6 ? `h${style.outlineLevel + 1}` : "p"; if (tx.value(chunkId, id, "tagName") !== nextTag) tx.set(chunkId, id, "tagName", nextTag); }
         }
         for (const [key, val] of Object.entries(p.properties ?? {})) tx.set(chunkId, id, `css:${key}`, val);
         if (p.numberingId) {
@@ -768,9 +781,18 @@ export class WordKernelSession {
       // Merge only actual adjacent siblings; selections crossing cells/sections keep their structural owners.
       const source = loaded.projection.nodes.find(n => n.nodeId === node.nodeId)!, sameParent = parts.every(part => part.chunkId === chunkId && loaded.projection.nodes.find(n => n.nodeId === part.node.nodeId)!.parentId === source.parentId);
       if (sameParent && parts.length > 1) await this.joinParagraphs(tx, parts.map(part => ({ chunkId, nodeId: part.node.nodeId })));
-      for (let i = 0; i < parts.length; i++) { const part = parts[i]!, from = i === 0 ? start.offset : 0, to = i === parts.length - 1 ? end.offset : part.node.text!.length; this.textRange(part.node, from, to); tx.delete(part.chunkId, this.loadedChunk(part.chunkId).index.spans(part.node.from! + from, part.node.from! + to)); }
+      for (let i = 0; i < parts.length; i++) { const part = parts[i]!, from = i === 0 ? start.offset : 0, to = i === parts.length - 1 ? end.offset : part.node.text!.length; this.textRange(part.node, from, to); const index = this.loadedChunk(part.chunkId).index;
+        tx.delete(part.chunkId, index.spans(part.node.from! + from, part.node.from! + to));
+        if (!sameParent && i > 0) {
+          const embeds = (tx.value(part.chunkId, part.node.nodeId, "embeds") ?? []) as unknown as WordEmbed[];
+          const kept = embeds.filter(embed => { const offset = index.locate(embed.itemId)?.offset; return offset === undefined || offset < part.node.from! + from || offset >= part.node.from! + to; });
+          if (kept.length !== embeds.length) tx.set(part.chunkId, part.node.nodeId, "embeds", kept);
+        }
+      }
       const currentRange = tx.value(chunkId, node.nodeId, "textRange") as unknown as WordNodeView["textRange"], origins = (tx.value(chunkId, node.nodeId, "origins") ?? []) as unknown as WordInlineOrigin[], embeds = (tx.value(chunkId, node.nodeId, "embeds") ?? []) as unknown as WordEmbed[];
       const cut = node.from! + start.offset, siblings = loaded.projection.nodes.filter(n => n.parentId === source.parentId && !n.deleted).sort((a, b) => a.position < b.position ? -1 : a.position > b.position ? 1 : a.nodeId.localeCompare(b.nodeId)), nextPos = siblings[siblings.findIndex(n => n.nodeId === node.nodeId) + 1]?.position;
+      const cutActiveMarks = new Set<KernelMarkKey>(loaded.projection.marks.filter(mark => mark.from < cut && mark.to >= cut).map(mark => mark.key));
+      const cutInOriginLink = origins.some(origin => origin.path.some(path => path.tagName === "a") && (loaded.index.locate(origin.start)?.offset ?? Infinity) < cut && (loaded.index.locate(origin.end)?.offset ?? -1) >= cut);
       let prevPos = source.position, cursor = { chunkId, nodeId: node.nodeId, offset: start.offset }, currentId = node.nodeId;
       // All new paragraph boundaries and text share a single insertion stream. The final paragraph keeps the existing suffix and its item identities.
       const flow: (WordClipboardParagraph | { readonly kind: "table-marker"; readonly table: Extract<WordClipboardContent["blocks"][number], { kind: "table" }> })[] = [];
@@ -801,7 +823,7 @@ export class WordKernelSession {
               if (cell.colspan) tx.set(chunkId, cellId, "attr:colspan", String(cell.colspan)); if (cell.rowspan) tx.set(chunkId, cellId, "attr:rowspan", String(cell.rowspan));
               const cellText = cell.paragraphs.map(inline).join(WORD_V3_SEPARATOR + WORD_V3_SEPARATOR), cellOp = tx.insert(chunkId, loaded.index.length, WORD_V3_SEPARATOR + cellText + WORD_V3_SEPARATOR); let cellOffset = 1;
               for (let p = 0; p < cell.paragraphs.length; p++) {
-                const paragraph = cell.paragraphs[p]!, id = this.newId("p"), length = inline(paragraph).length; tx.create(chunkId, id, cellId, String(p).padStart(8, "0"), "paragraph", "p"); tx.set(chunkId, id, "textRange", { start: item(cellOp, cellOffset - 1), end: item(cellOp, cellOffset + length) }); tx.set(chunkId, id, "origins", []); tx.set(chunkId, id, "embeds", []); applyRuns(id, paragraph, cellOp, cellOffset); applyParagraph(id, paragraph); cellOffset += length + 2;
+                const paragraph = cell.paragraphs[p]!, id = this.newId("p"), length = inline(paragraph).length; tx.create(chunkId, id, cellId, String(p).padStart(8, "0"), "paragraph", "p"); tx.set(chunkId, id, "textRange", { start: item(cellOp, cellOffset - 1), end: item(cellOp, cellOffset + length) }); tx.set(chunkId, id, "origins", []); tx.set(chunkId, id, "embeds", []); applyRuns(id, paragraph, cellOp, cellOffset, false); applyParagraph(id, paragraph); cellOffset += length + 2;
               }
             }
           }
@@ -813,10 +835,16 @@ export class WordKernelSession {
           tx.set(chunkId, currentId, "textRange", { start: pi ? item(op!, offset - 1) : currentRange!.start, end: final ? currentRange!.end : item(op!, offset + length) });
           tx.set(chunkId, currentId, "origins", pi ? final ? suffixOrigins : [] : leftOrigins); tx.set(chunkId, currentId, "embeds", pi ? final ? rightEmbeds : [] : leftEmbeds);
         }
-        if (op) applyRuns(currentId, entry, op, offset); applyParagraph(currentId, entry);
+        if (op) applyRuns(currentId, entry, op, offset, true); if (pi > 0 || start.offset === 0) applyParagraph(currentId, entry);
         cursor = { chunkId, nodeId: currentId, offset: (pi ? 0 : start.offset) + length }; offset += length + 2; pi++;
       }
-      this.styles = setWordStyles(this.styles.tokens, this.styles.themeCss, { ...this.styles.word, assets }); this.manifest = { ...this.manifest, assetIndex };
+      if (assetsChanged) {
+        this.styles = setWordStyles(this.styles.tokens, this.styles.themeCss, { ...this.styles.word, assets }); this.manifest = { ...this.manifest, assetIndex };
+        if (!this.store.managesAssetIndex) {
+          const indexed = decodeChunkManifest(await this.store.readManifest()), missing = Object.entries(addedAssets).filter(([sha]) => !Object.prototype.hasOwnProperty.call(indexed.assetIndex, sha));
+          if (missing.length) await this.store.writeManifest(encodeChunkManifest({ ...indexed, assetIndex: { ...indexed.assetIndex, ...Object.fromEntries(missing) } }));
+        }
+      }
       return cursor;
     });
   }
@@ -1318,7 +1346,7 @@ export class WordKernelSession {
         if (entries.some(entry => !headings.has(entry.targetNodeId))) fail("TOC references an unknown heading."); }
       else {
         createWordFieldLinesResult({ kind: "element", tagName: "span", attributes: {}, children: [] }, lines!);
-        if (lines!.some(line => line.targetNodeId && !this.styles.word.nodeChunks[line.targetNodeId] && ![...this.loaded.values()].some(loaded => loaded.view.nodes.has(line.targetNodeId!)))) fail("Directory references an unknown target.");
+        if (lines!.some(line => line.targetNodeId && !Object.prototype.hasOwnProperty.call(this.styles.word.nodeChunks, line.targetNodeId) && ![...this.loaded.values()].some(loaded => loaded.view.nodes.has(line.targetNodeId!)))) fail("Directory references an unknown target.");
       }
       const known = this.styles.word.nodeChunks[fieldNodeId];
       if (known) await this.ensure(known);
@@ -1865,6 +1893,7 @@ export class WordKernelSession {
           }
       }
       for (const view of main) this.updateFieldIndices(view);
+      this.derivedChangedChunks.clear();
       for (const chunkId of this.loaded.keys())
         await this.store.commitChunkSnapshot(chunkId, await this.client.exportChunkSnapshot(chunkId), this.clock);
       const active = new Set(this.loaded.keys()), nodeChunks = Object.fromEntries(Object.entries(this.styles.word.nodeChunks).filter(([, chunk]) => !active.has(chunk))), annotationChunks = Object.fromEntries(Object.entries(this.styles.word.annotationChunks).filter(([, chunk]) => !active.has(chunk))), annotationFragments: Record<string, string[]> = Object.fromEntries(Object.entries(this.styles.word.annotationFragments ?? {}).map(([id, chunks]) => [id, chunks.filter(chunk => !active.has(chunk))])), revisionChunks: Record<string, string[]> = Object.fromEntries(Object.entries(this.styles.word.revisionChunks).map(([id, chunks]) => [id, chunks.filter(chunk => !active.has(chunk))]));

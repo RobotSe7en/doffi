@@ -1,4 +1,4 @@
-import { instantiateWordDomData, projectWordTablePageSlice } from "@doffi/render";
+import { createWordV3ChunkLayer, instantiateWordDomData, projectWordTablePageSlice } from "@doffi/render";
 import type { WordV3Point } from "./selection.js";
 import type { VirtualizedWordCanvas } from "@doffi/render";
 /** Keyed, in-place morph. Protected elements and their ancestor chain are never
@@ -44,7 +44,7 @@ export function reconcileWordV3Fragments(canvas: VirtualizedWordCanvas, chunkIds
     // Preserve the focused paragraph and every element on its mounted chain.
     for (let node: Node | null = block; node && node !== canvas.stage; node = node.parentNode) protectedNodes.add(node);
   }
-  for (const chunk of canvas.stage.querySelectorAll<HTMLElement>("[data-word-chunk-id][data-word-layer]")) {
+  for (const chunk of canvas.stage.querySelectorAll<HTMLElement>('[data-word-chunk-id][data-word-layer="body"]')) {
     const id = chunk.dataset.wordChunkId!; if (!changed.has(id)) continue;
     const page = chunk.closest<HTMLElement>("[data-word-page-index]"), flow = chunk.querySelector<HTMLElement>("article>[data-office-story]>section");
     // Fresh pages were already instantiated from these measurements by the
@@ -52,15 +52,35 @@ export function reconcileWordV3Fragments(canvas: VirtualizedWordCanvas, chunkIds
     if (!page || !retainedPages.has(page) || !flow) continue;
     const measured = canvas.measurePool.get(id); if (!measured) continue;
     const local = Number(page.dataset.wordPageIndex) - canvas.layout.firstPageForChunk(id), fragments = measured.fragments.filter(fragment => fragment.page === local);
-    const layer = chunk.dataset.wordLayer ?? "body", bodyFragments = fragments.filter(fragment => !fragment.layer || fragment.layer === "body");
-    const projected = canvas.layout.descriptor(id).tableRows && bodyFragments.length ? [projectWordTablePageSlice(bodyFragments, canvas.layout.getChunk(id).heightPx), ...fragments.filter(fragment => fragment.layer && fragment.layer !== "body")] : fragments;
-    const next = flow.cloneNode(false) as HTMLElement;
-    for (const fragment of projected) {
-      if ((fragment.layer ?? "body") !== layer) continue;
-      const wrapper = flow.ownerDocument.createElement("div"); wrapper.className = "word-v3-fragment"; wrapper.dataset.wordBlockId = fragment.blockId; wrapper.dataset.wordLayer = layer;
-      wrapper.style.cssText = `top:${fragment.topPx}px;left:${fragment.leftPx}px;width:${fragment.widthPx}px`;
-      wrapper.append(instantiateWordDomData(flow.ownerDocument, fragment.data)); next.append(wrapper);
+    const bodyFragments = fragments.filter(fragment => !fragment.layer || fragment.layer === "body"), descriptor = canvas.layout.descriptor(id);
+    const projected = descriptor.tableRows && bodyFragments.length ? [projectWordTablePageSlice(bodyFragments, canvas.layout.getChunk(id).heightPx), ...fragments.filter(fragment => fragment.layer && fragment.layer !== "body")] : fragments;
+    const update = (flow: HTMLElement, layer: "body" | "behind" | "front"): void => {
+      const next = flow.cloneNode(false) as HTMLElement;
+      for (const fragment of projected) {
+        if ((fragment.layer ?? "body") !== layer) continue;
+        const wrapper = flow.ownerDocument.createElement("div"); wrapper.className = "word-v3-fragment"; wrapper.dataset.wordBlockId = fragment.blockId; wrapper.dataset.wordLayer = layer;
+        wrapper.style.cssText = `top:${fragment.topPx}px;left:${fragment.leftPx}px;width:${fragment.widthPx}px`;
+        wrapper.append(instantiateWordDomData(flow.ownerDocument, fragment.data)); next.append(wrapper);
+      }
+      morph(flow, next, protectedNodes);
+    };
+    update(flow, "body");
+    for (const layer of ["behind", "front"] as const) {
+      const parent = page.querySelector<HTMLElement>(".word-v3-" + layer)!;
+      let existingChunk = parent.querySelector<HTMLElement>('[data-word-chunk-id="' + CSS.escape(id) + '"][data-word-layer="' + layer + '"]');
+      if (projected.some(fragment => fragment.layer === layer)) {
+        if (!existingChunk) {
+          const created = createWordV3ChunkLayer(flow.ownerDocument, id, layer, canvas.session.getChunk(id), descriptor, canvas.session.getStyles());
+          const bodies = [...page.querySelectorAll<HTMLElement>('[data-word-chunk-id][data-word-layer="body"]')], order = new Map(bodies.map((body, index) => [body.dataset.wordChunkId!, index]));
+          const next = [...parent.children].find(sibling => (order.get((sibling as HTMLElement).dataset.wordChunkId!) ?? Infinity) > order.get(id)!);
+          parent.insertBefore(created.chunk, next ?? null); existingChunk = created.chunk;
+        }
+        const existingFlow = existingChunk.querySelector<HTMLElement>("article>[data-office-story]>section");
+        if (existingFlow) update(existingFlow, layer);
+      } else if (existingChunk) {
+        if (!protectedNodes.has(existingChunk)) existingChunk.remove();
+        else { const existingFlow = existingChunk.querySelector<HTMLElement>("article>[data-office-story]>section"); if (existingFlow) morph(existingFlow, existingFlow.cloneNode(false), protectedNodes); }
+      }
     }
-    morph(flow, next, protectedNodes);
   }
 }

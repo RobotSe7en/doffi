@@ -188,7 +188,7 @@ function restoreLanguageProjection(document: Document, projection: LanguageProje
     for (const name of owner.attrs) ownViewAttribute(item, name);
   }) as HTMLElement;
 }
-export interface WordChunkDomOptions { readonly rowOffset?: number; readonly blocks?: readonly WordNodeView[]; readonly lookahead?: () => WordNodeView | undefined; readonly fonts?: readonly WordWebFont[]; readonly limits: Readonly<RenderLimits>; readonly scope?: HTMLDivElement; readonly sharedThemeStyle?: HTMLStyleElement; readonly fontState?: WordChunkFontState; readonly checkpoint?: () => Promise<void>; readonly storyViews?: readonly WordChunkView[]; readonly flowWidthPx?: number; readonly signal?: AbortSignal; readonly languageCache?: WordLanguageProjectionCache; readonly cacheLanguageBlock?: (node: WordNodeView) => boolean }
+export interface WordChunkDomOptions { readonly rowOffset?: number; readonly totalRows?: number; readonly blocks?: readonly WordNodeView[]; readonly lookahead?: () => WordNodeView | undefined; readonly fonts?: readonly WordWebFont[]; readonly limits: Readonly<RenderLimits>; readonly scope?: HTMLDivElement; readonly sharedThemeStyle?: HTMLStyleElement; readonly fontState?: WordChunkFontState; readonly checkpoint?: () => Promise<void>; readonly storyViews?: readonly WordChunkView[]; readonly flowWidthPx?: number; readonly signal?: AbortSignal; readonly languageCache?: WordLanguageProjectionCache; readonly cacheLanguageBlock?: (node: WordNodeView) => boolean }
 export interface WordChunkDom {
   readonly scope: HTMLElement;
   readonly article: HTMLElement;
@@ -568,7 +568,7 @@ export async function createWordChunkDom(document: Document, parent: HTMLElement
       ? composeWordFloatingTables(scoped, bridge.model, limits) : emptyFloatingTables;
     const continuation = hasTable && (rowSpacing.size > 0 || word?.tables.some(info => presentIds.has(info.nodeId) && info.continuationFormats?.length)
       || ((styles.themeCss.includes("--word-row-") || flow.querySelector('[style*="--word-row-"]')) && flow.querySelector('td[rowspan],th[rowspan]')));
-    const continuationCells = continuation ? composeWordContinuationCells(scoped, bridge.model, limits, rowSpacing, options.rowOffset ?? 0) : emptyNoop;
+    const continuationCells = continuation ? composeWordContinuationCells(scoped, bridge.model, limits, rowSpacing, options.rowOffset ?? 0, options.totalRows) : emptyNoop;
     const centeredWrap = drawings.active || floatingTables.active ? wordCenterWrap(scoped, bridge.model, limits) : emptyCenteredWrap;
     // The pool is offscreen and hidden, while exclusion geometry deliberately
     // ignores authored invisible text. Override only the affected unit.

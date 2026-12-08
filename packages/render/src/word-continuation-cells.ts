@@ -14,6 +14,7 @@ export function composeWordContinuationCells(
   limits: Readonly<RenderLimits>,
   rowSpacing: ReadonlyMap<string, WordRowSpacingView> = new Map(),
   rowOffset = 0,
+  totalRows?: number,
 ): () => void {
   const snapshot = model.snapshot(),
     word = snapshot.metadata.word,
@@ -41,6 +42,7 @@ export function composeWordContinuationCells(
             wordRowGeometryProperties(css.specified(project(row.dataset.nodeId!))),
           ),
           hasExceptions = exceptions.some((item) => Object.keys(item).length > 0);
+        const rowCount = totalRows ?? rows.length;
         rows.forEach((row, rowIndex) => {
           let column = 0;
           for (const cell of row.cells) {
@@ -110,7 +112,7 @@ export function composeWordContinuationCells(
                         info,
                         physicalRow,
                         start,
-                        rows.length,
+                        rowCount,
                         span,
                         css.get(project(rows[localRow]!.dataset.nodeId!)),
                       )
@@ -155,7 +157,7 @@ export function composeWordContinuationCells(
                 bidi = table.dataset.sdkWordTableBidi === "true",
                 verticalTop = index === 0 ? delta * (physicalRow === 0 ? 1 : 0.5) : 0,
                 verticalBottom =
-                  index === height - 1 ? delta * (localRow + 1 === rows.length ? 1 : 0.5) : 0,
+                  index === height - 1 ? delta * (physicalRow + 1 === rowCount ? 1 : 0.5) : 0,
                 segmentTop = physical.top - (index > 0 ? (spacing?.base ?? 0) / 2 : 0),
                 segmentBottom =
                   index === height - 1 ? bottom : physical.bottom + (spacing?.base ?? 0) / 2;

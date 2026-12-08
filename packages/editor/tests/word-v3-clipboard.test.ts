@@ -1,17 +1,24 @@
 import { describe, expect, it, vi } from "vitest";
-import { createWordDocument, openDocument, createWordChunkPlan, createWordKernelSession, InMemoryChunkStore, encodeChunkSnapshot, validateWordClipboardContent } from "@doffi/core";
-import type { WordClipboardContent } from "@doffi/core";
+import { createWordDocument, openDocument, createWordChunkPlan, createWordKernelSession, InMemoryChunkStore, encodeChunkSnapshot, validateWordClipboardContent, decodeChunkManifest } from "@doffi/core";
+import type { WordClipboardContent, ChunkPackageStore } from "@doffi/core";
 import { WordV3Selection } from "../src/word-v3/selection.js";
 import { wordV3ClipboardContent, wordV3ClipboardHtml } from "../src/word-v3/clipboard.js";
 import * as digest from "../../core/src/document/assets.js";
 import { wordStoreData } from "../../../scripts/word-v3-browser-harness.mjs";
 import { createWordV3EditorBrowser } from "../../../scripts/phase2-3-word-editor-benchmark.mjs";
+import { DetachedChunkStore } from "../../node/src/v3/detached-store.js";
 import { tinyPng } from "../../../tests/tiny-png.js";
-async function fixture() {
+async function fixture(html = '<p data-node-id="p0">prefix suffix</p><p data-node-id="p1">tail</p>') {
   const files = new Map(createWordDocument({ documentId: "clipboard" })), encoder = new TextEncoder(), decoder = new TextDecoder();
-  files.set("content.html", encoder.encode(decoder.decode(files.get("content.html")!).replace(/<p data-node-id="paragraph-1"[^>]*><\/p>/, '<p data-node-id="p0">prefix suffix</p><p data-node-id="p1">tail</p>')));
+  files.set("content.html", encoder.encode(decoder.decode(files.get("content.html")!).replace(/<p data-node-id="paragraph-1"[^>]*><\/p>/, html)));
+  const metadata = JSON.parse(decoder.decode(files.get("metadata.json")!));
+  metadata.word.numbering = [{ numberingId: "test-list", levels: [{ level: 0, start: 1, format: "decimal", text: "%1.", suffix: "tab", cssClass: "test-list" }] }]; files.set("metadata.json", encoder.encode(JSON.stringify(metadata)));
   const plan = createWordChunkPlan(openDocument(files, { kind: "document" })), store = new InMemoryChunkStore(plan.manifest);
-  await store.writeStyles(plan.styles.tokens, plan.styles.themeCss); for (const snapshot of plan.snapshots) await store.commitChunkSnapshot(snapshot.chunkId, encodeChunkSnapshot(snapshot), 0);
+  await store.writeStyles(plan.styles.tokens, plan.styles.themeCss); for (const snapshot of plan.snapshots) {
+    const linked = JSON.parse(JSON.stringify(snapshot));
+    for (const op of linked.operations) if (op.payload.kind === "map-set" && op.payload.key === "origins") for (const origin of op.payload.value) for (const path of origin.path) if (path.attributes["data-node-id"] === "link") { path.tagName = "a"; path.attributes.href = "https://example.test"; }
+    await store.commitChunkSnapshot(snapshot.chunkId, encodeChunkSnapshot(linked), 0);
+  }
   const session = createWordKernelSession({ actorId: "clipboard", store, clientOptions: { inlineFallback: true } }); await session.open(); return { session, store };
 }
 const range = (from = 7, to = from) => ({ anchor: { chunkId: "s0.c0", nodeId: "p0", offset: from }, focus: { chunkId: "s0.c0", nodeId: "p0", offset: to } });
@@ -70,6 +77,99 @@ describe("Word v3 native rich clipboard", () => {
       expect(() => validateWordClipboardContent({ version: 1, blocks: Array.from({ length: 10001 }, () => ({ kind: "paragraph", runs: [] })) })).toThrow(/budget/);
     } finally { await session.dispose(); }
   });
+  it.each(["heading", "list"])("omits paragraph formatting when locally copying a %s at the target middle or start", async kind => {
+    const { session } = await fixture();
+    try {
+      await session.setParagraphStyle("p0", "Heading1");
+      if (kind === "list") {
+        const numbering = session.getStyles().word.metadata.word!.numbering[0]!;
+        await session.setListNumbering("p0", numbering.numberingId, 1);
+      }
+      const selection = new WordV3Selection(session); selection.set({ chunkId: "s0.c0", nodeId: "p0", offset: 1 }, { chunkId: "s0.c0", nodeId: "p0", offset: 4 });
+      const copied = wordV3ClipboardContent(session, selection)!;
+      expect(copied.blocks[0]).toEqual({ kind: "paragraph", runs: expect.any(Array) });
+      for (const offset of [2, 0]) {
+        const before = session.getChunk("s0.c0")!.nodes.get("p1")!;
+        const point = { chunkId: "s0.c0", nodeId: "p1", offset };
+        await session.pasteContent({ anchor: point, focus: point }, copied);
+        const after = session.getChunk("s0.c0")!.nodes.get("p1")!;
+        expect(after.tagName).toBe(before.tagName); expect(after.attributes).toEqual(before.attributes); expect(after.properties["css:margin-left"]).toBe(before.properties["css:margin-left"]);
+        await session.undo();
+      }
+    } finally { await session.dispose(); }
+  });
+  it("keeps the host style for a whole heading pasted mid-paragraph and restores Normal tag and outline at the start", async () => {
+    const { session } = await fixture();
+    try {
+      await session.setParagraphStyle("p0", "Heading1");
+      const selection = new WordV3Selection(session); selection.set({ chunkId: "s0.c0", nodeId: "p0", offset: 0 }, { chunkId: "s0.c0", nodeId: "p0", offset: 13 });
+      const heading = wordV3ClipboardContent(session, selection)!;
+      const point = { chunkId: "s0.c0", nodeId: "p1", offset: 2 }; await session.pasteContent({ anchor: point, focus: point }, heading);
+      expect(session.getChunk("s0.c0")!.nodes.get("p1")!.tagName).toBe("p"); expect(session.getChunk("s0.c0")!.nodes.get("p1")!.attributes["data-word-style"]).not.toBe("Heading1"); await session.undo();
+      expect(session.readOutline().some(entry => entry.nodeId === "p0")).toBe(true);
+      await session.pasteContent(range(0), { version: 1, blocks: [{ kind: "paragraph", styleId: "Normal", runs: [{ text: "normal" }] }] });
+      expect(session.getChunk("s0.c0")!.nodes.get("p0")!.tagName).toBe("p"); expect(session.getChunk("s0.c0")!.nodes.get("p0")!.attributes["data-word-style"]).toBe("Normal"); expect(session.readOutline().some(entry => entry.nodeId === "p0")).toBe(false);
+      await session.undo(); expect(session.getChunk("s0.c0")!.nodes.get("p0")!.tagName).toBe("h1");
+    } finally { await session.dispose(); }
+  });
+  it("isolates every paragraph from a bold expanding cut mark using null tombstones", async () => {
+    const { session, store } = await fixture();
+    try {
+      await session.formatText("p0", 0, 7, { bold: true });
+      const writes = vi.spyOn(store, "writeChunkDelta");
+      await session.pasteContent(range(), { version: 1, blocks: ["first", "second"].map(text => ({ kind: "paragraph", runs: [{ text }] })) });
+      const blocks = session.getChunk("s0.c0")!.blocks;
+      expect(blocks.slice(0, 2).flatMap(node => node.runs!).filter(run => /first|second/.test(run.text)).map(run => run.marks.bold)).toEqual([undefined, undefined]);
+      const { decodeOpLogFrame } = await import("@doffi/core"), marks = writes.mock.calls.flatMap(call => decodeOpLogFrame(call[1])).filter(op => op.payload.kind === "mark" && op.payload.key === "bold");
+      expect(marks).toHaveLength(2); expect(marks.every(op => op.payload.kind === "mark" && op.payload.value === null && op.payload.expand === "none")).toBe(true);
+      await session.undo(); expect(session.getChunk("s0.c0")!.nodes.get("p0")!.runs![0]!.marks.bold).toBe(true);
+    } finally { await session.dispose(); }
+  });
+  it.each(["keepSource", "mergeFormat"] as const)("isolates expanding and imported hyperlinks in %s without altering table marks", async mode => {
+    const { session } = await fixture('<p data-node-id="p0"><span data-node-id="link">prefix suffix</span></p><p data-node-id="p1">tail</p>');
+    try {
+      await session.formatText("p0", 0, 7, { hyperlink: "https://example.test/active" });
+      const content: WordClipboardContent = { version: 1, blocks: [{ kind: "paragraph", runs: [{ text: "first" }] }, { kind: "paragraph", runs: [{ text: "second" }] }, { kind: "table", rows: [[{ paragraphs: [{ kind: "paragraph", runs: [{ text: "cell", marks: { hyperlink: "https://cell.test" } }] }] }]] }] };
+      await session.pasteContent(range(), content, { mode });
+      const runs = session.getChunk("s0.c0")!.blocks.slice(0, 2).flatMap(node => node.runs!).filter(run => /first|second/.test(run.text));
+      expect(runs).toHaveLength(2); expect(runs.every(run => !run.marks.hyperlink && !run.path.some(path => path.tagName === "a"))).toBe(true);
+      const table = session.getChunk("s0.c0")!.blocks.find(node => node.kind === "table")!; expect(table.children[0]!.children[0]!.children[0]!.runs![0]!.marks.hyperlink).toBe("https://cell.test");
+    } finally { await session.dispose(); }
+  });
+  it("keeps styles identity for text and existing assets and folds byte images before plain text authorization", async () => {
+    const { session } = await fixture();
+    try {
+      const image: WordClipboardContent = { version: 1, blocks: [{ kind: "paragraph", runs: [{ image: { bytes: tinyPng(), mimeType: "image/png", width: 20, height: 18, alt: "plain image" } }] }] };
+      const styles = session.getStyles(); await session.pasteContent(range(), image, { mode: "plainText" }); expect(session.getStyles()).toBe(styles); expect(session.getChunk("s0.c0")!.nodes.get("p0")!.text).toContain("plain image"); await session.undo();
+      await session.pasteContent(range(), { version: 1, blocks: [{ kind: "paragraph", runs: [{ text: "text" }] }] }); expect(session.getStyles()).toBe(styles); await session.undo();
+      await session.pasteContent(range(), image); const ref = Object.values(session.getStyles().word.assets)[0]!, assetStyles = session.getStyles();
+      await session.pasteContent(range(), { version: 1, blocks: [{ kind: "paragraph", runs: [{ image: { path: ref.path, sha256: ref.sha256, mimeType: ref.mimeType, width: 20, height: 18 } }] }] }); expect(session.getStyles()).toBe(assetStyles);
+    } finally { await session.dispose(); }
+  });
+  it("persists uploaded clipboard assets in a host-owned manifest without a managed index", async () => {
+    const { session: original, store } = await fixture(); await original.dispose();
+    const detached = new DetachedChunkStore(store); await detached.writeManifest(await store.readManifest());
+    // This host authorizes media storage; DetachedChunkStore keeps its own manifest.
+    const host = new Proxy(detached, { get(target, key) { if (key === "putAsset") return store.putAsset.bind(store); const value: unknown = Reflect.get(target, key, target); return typeof value === "function" ? value.bind(target) : value; } }) as ChunkPackageStore;
+    const session = createWordKernelSession({ actorId: "host-assets", store: host, clientOptions: { inlineFallback: true } }); await session.open();
+    try {
+      await session.pasteContent(range(), { version: 1, blocks: [{ kind: "paragraph", runs: [{ image: { bytes: tinyPng(), mimeType: "image/png", width: 20, height: 18 } }] }] });
+      const ref = Object.values(session.getStyles().word.assets)[0]!;
+      expect(decodeChunkManifest(await detached.readManifest()).assetIndex[ref.sha256]).toEqual({ mimeType: "image/png", byteLength: tinyPng().length });
+      await session.flush(); expect(decodeChunkManifest(await detached.readManifest()).assetIndex[ref.sha256]).toBeDefined();
+    } finally { await session.dispose(); }
+  });
+  it("prunes deleted cross-parent image embeds and restores the complete source in one undo", async () => {
+    const { session } = await fixture();
+    try {
+      const table = await session.insertTable("p0", 1, 1), cell = session.getChunk("s0.c0")!.nodes.get(table)!.children[0]!.children[0]!.children[0]!;
+      await session.insertText(cell.nodeId, 0, "cell"); await session.insertImage(cell.nodeId, 0, tinyPng(), "image/png", { width: 20, height: 18 });
+      const before = session.getChunk("s0.c0")!.blocks;
+      await session.pasteContent({ anchor: { chunkId: "s0.c0", nodeId: "p0", offset: 7 }, focus: { chunkId: "s0.c0", nodeId: cell.nodeId, offset: 3 } }, { version: 1, blocks: [{ kind: "paragraph", runs: [{ text: "replacement" }] }] });
+      expect(session.getChunk("s0.c0")!.nodes.get(cell.nodeId)!.properties.embeds).toEqual([]);
+      await session.undo(); expect(session.getChunk("s0.c0")!.blocks).toEqual(before); await session.redo(); expect(session.getChunk("s0.c0")!.nodes.get(cell.nodeId)!.properties.embeds).toEqual([]);
+    } finally { await session.dispose(); }
+  });
   it("copies internal semantic HTML and pastes rich runs, tables and same-document image references losslessly", async () => {
     const { session, store } = await fixture();
     const content: WordClipboardContent = { version: 1, blocks: [...rich.blocks, { kind: "table", widths: [55], rows: [[{ paragraphs: [{ kind: "paragraph", runs: [{ text: "bold cell", marks: { bold: true } }, { image: { bytes: tinyPng(), mimeType: "image/png", width: 20, height: 18, alt: "local" } }] }] }]] }, { kind: "paragraph", runs: [{ text: "end" }] }] };
@@ -89,6 +189,33 @@ describe("Word v3 native rich clipboard", () => {
         const noBytes = !JSON.stringify(payload).includes('"bytes"'); await editor.dispose(); await session.dispose(); return { copyReads, copyDigest, noBytes, preserved, undo, redo };
       }, { data: await wordStoreData(store), last });
       expect(result).toEqual({ copyReads: 0, copyDigest: 0, noBytes: true, preserved: true, undo: true, redo: true });
+    } finally { await harness.close(); }
+  }, 120000);
+  it("filters individual copied marks and dimensions while malformed external HTML remains pasteable", async () => {
+    const { session, store } = await fixture();
+    await session.pasteContent(range(0), { version: 1, blocks: [{ kind: "paragraph", runs: [{ image: { bytes: tinyPng(), mimeType: "image/png", width: 20, height: 18 } }] }] }); await session.flush(); await session.dispose();
+    const harness = await createWordV3EditorBrowser();
+    try {
+      const result = await harness.page.evaluate(async data => {
+        const w = window as unknown as Record<string, any>, session = w.wordV3.createWordKernelSession({ actorId: "clipboard-cleaning", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } }); await session.open();
+        const api = w.WordV3Editor, view = session.getChunk("s0.c0"), node = view.nodes.get("p0"), originalGetChunk = session.getChunk.bind(session), image = node.runs.find((run: any) => run.embed?.kind === "img");
+        const marks = { ascii: "Arial", hAnsi: "Liberation Serif", eastAsia: "FandolSong", cs: "Noto Sans", color: "red;broken", hyperlink: "#bookmark" };
+        const altered = { ...node, attributes: { ...node.attributes, "data-word-numbering": "foreign", "data-word-level": "99" }, runs: [{ ...node.runs.find((run: any) => !run.embed), from: 0, to: 1, text: "x", sourceMarks: marks, marks: {} }, { ...image, from: 1, to: 2, embed: { ...image.embed, source: { ...image.embed.source, attributes: { ...image.embed.source.attributes, width: "120px", height: "-20" } } } }, { ...image, from: 2, to: 3, embed: { ...image.embed, source: { ...image.embed.source, attributes: { ...image.embed.source.attributes, width: "-8", height: "120px" } } } }], text: "x\ufffc\ufffc" };
+        session.getChunk = (id: string) => id === "s0.c0" ? { ...view, nodes: new Map([["p0", altered]]), blocks: [altered] } : originalGetChunk(id);
+        const selection = new api.WordV3Selection(session); selection.set({ chunkId: "s0.c0", nodeId: "p0", offset: 0 }, { chunkId: "s0.c0", nodeId: "p0", offset: 3 });
+        const copied = api.wordV3ClipboardContent(session, selection); session.getChunk = originalGetChunk;
+        const htmls = ['<table></table><p>empty table</p>', '<table><tr></tr></table><p>empty row</p>', '<p><span style=\'font-family:"Semi;Colon";color:red;font-size:14pt;text-decoration-line:underline\'>safe style</span></p>', '<div data-doffi-word-v3-clipboard="{bad"><p><b>broken json</b></p></div>'];
+        const cleaned: any[] = [];
+        for (const html of htmls) {
+          const content = api.parseWordV3Clipboard({ html }, document); cleaned.push(content);
+          const point = { chunkId: "s0.c0", nodeId: "p1", offset: 0 }; await session.pasteContent({ anchor: point, focus: point }, content); await session.undo();
+        }
+        let invalidJson = false; try { api.parseWordV3Clipboard({ html: '<div data-doffi-word-v3-clipboard=\'{"version":2,"blocks":[]}\'><p>invalid</p></div>' }, document); } catch { invalidJson = true; }
+        await session.dispose(); return { copied, cleaned, invalidJson };
+      }, await wordStoreData(store));
+      const block = result.copied.blocks[0]; expect(block.runs[0].marks).toEqual({ ascii: "Arial", hAnsi: "Liberation Serif", eastAsia: "FandolSong", cs: "Noto Sans" }); expect(block.runs[1].image).toMatchObject({ width: 120, height: 96 }); expect(block.runs[2].image).toMatchObject({ width: 96, height: 120 }); expect(block.level).toBe(8);
+      expect(result.cleaned.map(content => content.blocks.map((block: any) => block.kind))).toEqual([["paragraph"], ["paragraph"], ["paragraph"], ["paragraph"]]);
+      expect(result.cleaned[2].blocks[0].runs[0].marks).toMatchObject({ color: "red", fontSize: "14pt", underline: true }); expect(result.cleaned[2].blocks[0].runs[0].marks.ascii).toBeUndefined(); expect(result.invalidJson).toBe(true);
     } finally { await harness.close(); }
   }, 120000);
   it("sanitizes external HTML and native events, supports multiline host paste and rejects readonly cut/paste", async () => {

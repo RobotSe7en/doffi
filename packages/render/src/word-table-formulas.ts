@@ -225,10 +225,10 @@ function evaluateMatrix<T>(instruction: string, matrix: readonly (readonly (T | 
       if (!part) continue;
       const upper = part.toUpperCase();
       if (["ABOVE", "BELOW", "LEFT", "RIGHT"].includes(upper)) {
-        out.push(...collectDirectional(upper));
+        for (const value of collectDirectional(upper)) out.push(value);
       } else if (/^[A-Z]{1,3}\d+\s*:\s*[A-Z]{1,3}\d+$/i.test(part)) {
         const [a, b] = part.split(":");
-        out.push(...collectRange(a!, b!));
+        for (const value of collectRange(a!, b!)) out.push(value);
       } else {
         out.push(evalExpression(part));
       }
@@ -247,9 +247,9 @@ function evaluateMatrix<T>(instruction: string, matrix: readonly (readonly (T | 
       case "COUNT":
         return nums.length;
       case "MIN":
-        return nums.length ? Math.min(...nums) : 0;
+        return nums.length ? nums.reduce((value, next) => next < value ? next : value, Infinity) : 0;
       case "MAX":
-        return nums.length ? Math.max(...nums) : 0;
+        return nums.length ? nums.reduce((value, next) => next > value ? next : value, -Infinity) : 0;
       case "PRODUCT":
         return nums.length ? nums.reduce((a, b) => a * b, 1) : 0;
       case "ABS":

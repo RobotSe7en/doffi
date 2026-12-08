@@ -1,4 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { resolve } from "node:path";
+import { build } from "vite";
 import { readFileSync } from "node:fs";
 import { readDocumentZip } from "@doffi/office";
 import { writeOpcZip } from "../../office/src/document-zip.js";
@@ -11,14 +13,18 @@ import { importDocxToChunkedPackage } from "@doffi/office";
 import { createWordV3EditorBrowser } from "../../../scripts/phase2-3-word-editor-benchmark.mjs";
 import { wordStoreData } from "../../../scripts/word-v3-browser-harness.mjs";
 let harness: Awaited<ReturnType<typeof createWordV3EditorBrowser>>;
-beforeAll(async () => { harness = await createWordV3EditorBrowser(); }, 120000);
+beforeAll(async () => {
+  harness = await createWordV3EditorBrowser();
+  const built = await build({ configFile: false, logLevel: "error", build: { write: false, target: "es2019", minify: false, lib: { entry: resolve("packages/editor/src/word-v3/dom.ts"), name: "Reconcile", formats: ["iife"] } } });
+  const result = Array.isArray(built) ? built[0]! : built; if (!("output" in result)) throw new Error("Unexpected reconciliation watcher."); const bundle = result.output.find(item => item.type === "chunk"); if (!bundle || bundle.type !== "chunk") throw new Error("Missing reconciliation bundle."); await harness.page.addScriptTag({ content: bundle.code });
+}, 120000);
 afterAll(async () => { await harness?.close(); });
 const p = (text: string, extra = ""): string => `<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="280" w:lineRule="exact"/></w:pPr>${extra}<w:r><w:t xml:space="preserve">${text}</w:t></w:r></w:p>`;
 const text = "Wrapping ordinary text around native Office geometry preserves line positions. ";
-function fixture(body: string, height = 8000): Uint8Array {
+function fixture(body: string, height = 8000, styles = ""): Uint8Array {
   const files = unzipSync(new Uint8Array(readFileSync(new URL("../../../examples/docx/01-text-numbering.docx", import.meta.url))));
   files["word/document.xml"] = strToU8(strFromU8(files["word/document.xml"]!).replace(/<w:body>[\s\S]*<\/w:body>/, `<w:body>${body}<w:sectPr><w:pgSz w:w="8400" w:h="${height}"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720"/></w:sectPr></w:body>`));
-  files["word/styles.xml"] = strToU8('<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:style w:type="paragraph" w:styleId="Normal" w:default="1"><w:rPr><w:rFonts w:ascii="Liberation Serif" w:hAnsi="Liberation Serif"/><w:sz w:val="24"/></w:rPr></w:style></w:styles>');
+  files["word/styles.xml"] = strToU8('<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:style w:type="paragraph" w:styleId="Normal" w:default="1"><w:rPr><w:rFonts w:ascii="Liberation Serif" w:hAnsi="Liberation Serif"/><w:sz w:val="24"/></w:rPr></w:style>' + styles + '</w:styles>');
   return zipSync(files);
 }
 function table(position = ""): string { return `<w:tbl><w:tblPr>${position}<w:tblW w:type="dxa" w:w="2400"/><w:tblLayout w:type="fixed"/><w:tblBorders><w:top w:val="single" w:sz="8"/><w:bottom w:val="single" w:sz="8"/></w:tblBorders></w:tblPr><w:tblGrid><w:gridCol w:w="2400"/></w:tblGrid><w:tr><w:trPr><w:trHeight w:val="1100" w:hRule="exact"/></w:trPr><w:tc><w:tcPr><w:tcW w:type="dxa" w:w="2400"/></w:tcPr>${p("FLOAT CELL")}</w:tc></w:tr></w:tbl>`; }
@@ -71,7 +77,8 @@ async function inspect(bytes: Uint8Array, tableRowsPerChunk = 128, tight = false
     const chunkId = canvas.layout.chunkIds[0]!, view = session.getChunk(chunkId), descriptor = canvas.layout.descriptor(chunkId), parent = document.createElement("div"); document.body.append(parent);
     const dom = await w.wordV3.createWordChunkDom(document, parent, view, session.getStyles(), descriptor, { limits: canvas.measurePool.limits, fonts: w.wordV3Fonts });
     const active = { floating: dom.floatingTables.active, centered: dom.centeredWrap.active }; dom.dispose(); parent.remove();
-    const result = { floats, paints, exclusions, fragments, active, same: JSON.stringify(before) === JSON.stringify(after), digest: w.__wordV3DigestCalls, errors, pages: canvas.layout.pageCount() };
+    const emptyLayers = ["behind", "front"].map(layer => stage.querySelectorAll(".word-v3-" + layer + " [data-word-chunk-id]").length);
+    const result = { emptyLayers, floats, paints, exclusions, fragments, active, same: JSON.stringify(before) === JSON.stringify(after), digest: w.__wordV3DigestCalls, errors, pages: canvas.layout.pageCount() };
     await editor.dispose(); await session.dispose(); return result;
   }, { ...await wordStoreData(store), tight });
 }
@@ -99,8 +106,40 @@ describe("Word v3 Office layout", () => {
     const result = await inspect(fixture(p("BEFORE") + `<w:tbl><w:tblPr><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid><w:gridCol w:w="2400"/><w:gridCol w:w="2400"/></w:tblGrid>${rows}</w:tbl>`, 5200), sliced ? 16 : 128);
     expect(result.errors).toEqual([]); expect(result.pages).toBeGreaterThan(1); expect(result.paints.some(paint => paint.row === (sliced ? 35 : 2) && paint.color === "rgb(255, 255, 136)")).toBe(true); expect(result.paints.every(paint => paint.height > 0)).toBe(true); expect(result.same).toBe(true);
   });
+  it.each([false, true])("mounts and removes retained-page floating layers on undo and redo: behind=%s", async behind => {
+    const store = new InMemoryChunkStore({ formatVersion: 2, documentId: "office-layout", kind: "document", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
+    await importDocxToChunkedPackage(fixture(p("stable body text", drawing(behind, false)) + p("TAIL")), store, { documentId: "office-layout" });
+    const result = await harness.page.evaluate(async ({ data, behind }) => {
+      const w = window as unknown as Record<string, any>, session = w.wordV3.createWordKernelSession({ actorId: "retained-layers", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } }); await session.open();
+      const canvas = w.wordV3.mountVirtualizedWordCanvas(document.getElementById("host"), session, { background: false, fonts: w.wordV3Fonts }); await canvas.ready; await canvas.measureAll();
+      const id = canvas.layout.chunkIds[0], paragraph = session.getChunk(id).blocks.find((node: any) => node.runs?.some((run: any) => run.embed)), drawing = paragraph.runs.find((run: any) => run.embed), layer = behind ? "behind" : "front";
+      // The held stage belongs to this test, so background canvas paint cannot replace it.
+      await session.deleteText(paragraph.nodeId, drawing.from, drawing.to); canvas.measurePool.invalidate([id]); await canvas.measurePool.measureAll();
+      const stage = document.createElement("div"), page = document.createElement("div"), body = document.createElement("div");
+      page.className = "word-v3-page"; page.dataset.wordPageIndex = "0"; body.className = "word-v3-body";
+      for (const name of ["behind", "body", "front"]) { const element = name === "body" ? body : document.createElement("div"); element.className = "word-v3-" + name; page.append(element); }
+      const { chunk } = w.wordV3.createWordV3ChunkLayer(document, id, "body", session.getChunk(id), canvas.layout.descriptor(id), session.getStyles()); body.append(chunk); stage.append(page); document.getElementById("host")!.append(stage);
+      const held = { stage, session, layout: canvas.layout, measurePool: canvas.measurePool }, reconcile = () => w.Reconcile.reconcileWordV3Fragments(held, [id], new Set([page]), { chunkId: id, nodeId: paragraph.nodeId, offset: 1 });
+      const counts: number[] = [], count = () => counts.push(page.querySelectorAll(".word-v3-" + layer + " [data-word-chunk-id]").length);
+      reconcile(); count(); const flow = chunk.querySelector("section")!, stable = flow.querySelector("p");
+      await session.undo(); canvas.measurePool.invalidate([id]); await canvas.measurePool.measureAll(); reconcile(); count();
+      const shape = page.querySelector(".word-v3-" + layer + " [data-sdk-word-object]");
+      await session.redo(); canvas.measurePool.invalidate([id]); await canvas.measurePool.measureAll(); reconcile(); count();
+      await session.undo(); canvas.measurePool.invalidate([id]); await canvas.measurePool.measureAll(); reconcile(); count();
+      const same = stable === flow.querySelector("p"), objects = page.querySelectorAll(".word-v3-" + layer + " [data-sdk-word-object]").length;
+      stage.remove(); canvas.dispose(); await session.dispose(); return { counts, same, added: !!shape, objects };
+    }, { data: await wordStoreData(store), behind });
+    expect(result).toEqual({ counts: [0, 1, 0, 1], same: true, added: true, objects: 1 });
+  });
+  it.each([false, true])("retains lastRow conditional formatting on ordinary and sliced continuation cells: %s", async sliced => {
+    const count = sliced ? 40 : 6, rows = Array.from({ length: count }, (_, i) => `<w:tr><w:trPr>${i === 0 ? '<w:tblHeader/>' : ''}<w:trHeight w:val="500" w:hRule="exact"/></w:trPr><w:tc><w:tcPr>${i === count - 2 ? '<w:vMerge w:val="restart"/>' : i === count - 1 ? '<w:vMerge/><w:vAlign w:val="center"/>' : ''}</w:tcPr>${p(i === count - 1 ? '' : 'CELL' + i)}</w:tc><w:tc>${p('ROW' + i)}</w:tc></w:tr>`).join("");
+    const styles = '<w:style w:type="table" w:styleId="LastRow"><w:tblStylePr w:type="lastRow"><w:tcPr><w:shd w:val="clear" w:fill="FF0000"/></w:tcPr></w:tblStylePr></w:style>';
+    const result = await inspect(fixture(`<w:tbl><w:tblPr><w:tblStyle w:val="LastRow"/><w:tblLook w:lastRow="1" w:noHBand="1" w:noVBand="1"/><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid><w:gridCol w:w="2400"/><w:gridCol w:w="2400"/></w:tblGrid>${rows}</w:tbl>`, 8000, styles), sliced ? 16 : 128);
+    expect(result.errors).toEqual([]); expect(result.paints.some(paint => paint.row === count - 1 && paint.color === "rgb(255, 0, 0)")).toBe(true);
+    expect(result.paints.filter(paint => paint.row < count - 1).every(paint => paint.color !== "rgb(255, 0, 0)")).toBe(true); expect(result.same).toBe(true);
+  });
   it.each([false, true])("keeps ordinary paragraph/table chunks outside floating and centered-wrap passes: %s", async hasTable => {
     const result = await inspect(fixture(p(text) + (hasTable ? table() : "") + p("TAIL")));
-    expect(result.active).toEqual({ floating: false, centered: false }); expect(result.fragments.every(f => f.layer === "body")).toBe(true); expect(result.exclusions).toBe(0); expect(result.same).toBe(true); expect(result.digest).toBe(0); expect(result.errors).toEqual([]);
+    expect(result.emptyLayers).toEqual([0, 0]); expect(result.active).toEqual({ floating: false, centered: false }); expect(result.fragments.every(f => f.layer === "body")).toBe(true); expect(result.exclusions).toBe(0); expect(result.same).toBe(true); expect(result.digest).toBe(0); expect(result.errors).toEqual([]);
   });
 });

@@ -269,11 +269,16 @@ export function tokenizeWordFieldArgs(input: string): string[] {
 }
 
 function wildcardMatch(text: string, pattern: string): boolean {
-  const escaped = pattern
-    .replace(/[.+^${}()|[\]\\]/g, "\\$&")
-    .replace(/\*/g, ".*")
-    .replace(/\?/g, ".");
-  return new RegExp(`^${escaped}$`, "i").test(text);
+  text = text.toLowerCase(); pattern = pattern.toLowerCase();
+  let at = 0, match = 0, star = -1, retry = 0;
+  while (at < text.length) {
+    if (pattern[match] === "?" || pattern[match] === text[at]) { at++; match++; }
+    else if (pattern[match] === "*") { star = match++; retry = at; }
+    else if (star >= 0) { match = star + 1; at = ++retry; }
+    else return false;
+  }
+  while (pattern[match] === "*") match++;
+  return match === pattern.length;
 }
 
 export function evaluateWordCondition(leftRaw: string, op: string, rightRaw: string): boolean {
