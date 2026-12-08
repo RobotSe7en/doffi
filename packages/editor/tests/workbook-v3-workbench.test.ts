@@ -69,6 +69,26 @@ describe("Workbook v3 workbench public interaction API", () => {
     } finally { await harness.close(); }
   });
 
+  it("uses real native clipboard events with bounded formula snapshots and atomic paste", async () => {
+    const harness = await createWorkbookUIBrowser({ rows: 100, columns: 20, formulas: 20 });
+    try {
+      const result = await harness.page.evaluate<Record<string, any>>(String.raw`(async () => {
+        await window.openWorkbook();const s=window.workbookSession;await window.__workbookUIEditor.dispose();
+        await s.setCell('s1',0,3,{value:null,formula:'=A1+$B$2',styleId:2});
+        const original=s.getCell.bind(s);let pending=0,peak=0,calls=0;
+        const facade=new Proxy(s,{get(target,key){return key==='getCell'?async(...args)=>{calls++;pending++;peak=Math.max(peak,pending);try{return await original(...args);}finally{pending--;}}:Reflect.get(target,key);}});
+        const e=new window.workbookV3.WorkbookV3Editor(document.getElementById('host'),facade);await e.ready;
+        e.select({from:{row:0,column:0},to:{row:3,column:7}});const tsv=await e.clipboardReady(),before=calls,data=new DataTransfer();
+        e.surface.element.dispatchEvent(new ClipboardEvent('copy',{bubbles:true,cancelable:true,clipboardData:data}));
+        e.select({from:{row:10,column:0},to:{row:10,column:0}});e.surface.element.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:data}));await e.settled();
+        const pasted=await original('s1',10,3);await s.undo();const restored=await original('s1',10,3);
+        await e.dispose();await s.dispose();return{before,calls,peak,tsv,copied:data.getData('text/plain'),pasted,restored,errors:window.__workbookErrors};
+      })()`);
+      expect(result.before).toBe(0); expect(result.calls).toBe(32); expect(result.peak).toBeLessThanOrEqual(16); expect(result.copied).toBe(result.tsv);
+      expect(result.pasted.formula.replace(/[()]/g, "")).toBe("=A11+$B$2"); expect(result.pasted.styleId).toBe(2); expect(result.restored).toMatchObject({ value: 203 }); expect(result.restored.formula).toBeUndefined(); expect(result.errors).toEqual([]);
+    } finally { await harness.close(); }
+  });
+
   it("finds loaded tiles only with bounds/cancellation and protects IME against formula-bar synchronization", async () => {
     const harness = await createWorkbookUIBrowser({ rows: 1000, columns: 20, formulas: 20 });
     try {
