@@ -42,7 +42,7 @@ export function createWorkbenchDialog(document: Document, options: WorkbenchDial
   alert.setAttribute("role", "alert"); alert.hidden = true; dialog.append(heading, tabs, content, alert, footer);
   let stopLabels: (() => void) | undefined, busy = false, disposed = false, submitted = false, trigger = options.trigger, selection: unknown;
   const choices: { button: HTMLButtonElement; panel: HTMLDivElement }[] = [];
-  let active = 0;
+  let active = -1;
   const indexOf = (tab: number | string): number => typeof tab === "number" ? tab : choices.findIndex(item => item.button.textContent === tab);
   const select = (index: number): void => { if (index < 0) { active = -1; for (const item of choices) { item.button.setAttribute("aria-selected", "false"); item.button.tabIndex = -1; item.panel.hidden = true; } return; } if (!choices[index] || choices[index]!.button.disabled || choices[index]!.button.hidden) return; active = index; choices.forEach((item, i) => { item.button.setAttribute("aria-selected", String(i === index)); item.button.tabIndex = i === index ? 0 : -1; item.panel.hidden = i !== index; }); };
   const reconcileTabs = (): void => { const current = choices[active]; if (!current || current.button.disabled || current.button.hidden) select(choices.findIndex(item => !item.button.disabled && !item.button.hidden)); };
