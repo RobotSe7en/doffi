@@ -139,11 +139,44 @@ export function projectSlideChunk(projection: ChunkProjectionSnapshot, styles: P
     const slide = rootProps.slide as unknown as SlideChunkDescriptor | undefined;
     return { chunkId: projection.chunkId, descriptor: { ...descriptor, ...slide, position: String(rootProps.slidePosition ?? descriptor.position), deleted: projection.nodes.find(n => n.nodeId === descriptor.rootNodeId)?.deleted ?? true }, roots, nodes, records, objects: [...nodes.values()].flatMap(n => n.properties.object ? [n.properties.object as unknown as SlideChunkView["objects"][number]] : []), annotations, suggestions: projection.suggestions, projection };
 }
-export const slideMarkStyle = (key: string, value: KernelValue): string => value === null ? key === "bold" ? "font-weight:normal" : key === "italic" ? "font-style:normal" : key === "underline" ? "text-decoration-line:none" : "" : key === "bold" ? `font-weight:${value ? "bold" : "normal"}` : key === "italic" ? `font-style:${value ? "italic" : "normal"}` : key === "underline" ? `text-decoration-line:${value ? "underline" : "none"}` : key === "fontSize" ? `font-size:${value}${typeof value === "number" ? "pt" : ""}` : key === "color" ? `color:${value}` : ["ascii", "hAnsi", "eastAsia", "cs"].includes(key) ? `--office-font-${key === "eastAsia" ? "east-asia" : key === "hAnsi" ? "h-ansi" : key === "cs" ? "complex-script" : key}:${value}` : "";
+const presentationEnumMarks: Readonly<Record<string, readonly string[]>> = {
+    underlineStyle: ["none", "solid", "double", "dotted", "dashed", "wavy"], verticalAlign: ["baseline", "super", "sub"], fontVariant: ["normal", "small-caps"], textTransform: ["none", "uppercase"],
+};
+/** The same declarations feed live canvases and native-output projection. */
+export function slideMarkStyle(key: string, value: KernelValue): string {
+    if (value === null) return "";
+    // A synchronized raw Kernel mark can bypass the format-command builder.
+    // Guard CSS emission without allocating a parser or hashing document data.
+    const choices = presentationEnumMarks[key];
+    if (choices && (typeof value !== "string" || !choices.includes(value))
+        || ["bold", "italic", "underline", "strike"].includes(key) && typeof value !== "boolean"
+        || key === "letterSpacing" && (typeof value !== "number" || !Number.isFinite(value) || Math.abs(value) > 1000)
+        || ["color", "ascii", "hAnsi", "eastAsia", "cs"].includes(key) && (typeof value !== "string" || !value.trim() || /[;{}!\u0000-\u001f\u007f]|url\s*\(/i.test(value))) throw new DocumentError("InvalidDocument", "Invalid presentation text mark: " + key);
+    if (key === "fontSize") {
+        const size = typeof value === "number" ? value : typeof value === "string" && /^(?:\d+(?:\.\d*)?|\.\d+)(?:pt|px)?$/.test(value) ? parseFloat(value) * (/px$/.test(value) ? .75 : 1) : NaN;
+        if (!Number.isFinite(size) || size < 1 || size > 4000) throw new DocumentError("InvalidDocument", "Invalid presentation font-size mark.");
+    }
+    if (key === "bold" || key === "italic") return `${key === "bold" ? "font-weight" : "font-style"}:${value === true ? key === "bold" ? "bold" : "italic" : "normal"}`;
+    if (key === "underline") return `text-decoration-line:${value === true ? "underline" : "none"};--office-underline:${value === true ? "single" : "none"}`;
+    if (key === "strike") return `text-decoration-line:${value === true ? "line-through" : "none"};--office-strike:${value === true ? "single" : "none"}`;
+    if (key === "underlineStyle") return `text-decoration-style:${value && value !== "none" ? value : "solid"};--office-underline:${value === "solid" ? "single" : value ?? "none"}`;
+    if (key === "fontSize") return `font-size:${value === null ? "inherit" : String(value) + (typeof value === "number" ? "pt" : "")}`;
+    if (key === "color") return value === null ? "color:inherit;--office-text-source:direct;--office-text-color:currentColor;--office-text-color-transforms:none;--office-text-alpha:1;--office-text-lum-mod:1;--office-text-lum-off:0;--office-text-tint:0;--office-text-shade:1" : `color:${value};--office-text-color:${value};--office-text-source:direct;--office-text-color-transforms:none;--office-text-alpha:1;--office-text-lum-mod:1;--office-text-lum-off:0;--office-text-tint:0;--office-text-shade:1`;
+    if (["ascii", "hAnsi", "eastAsia", "cs"].includes(key)) return `--office-font-${key === "eastAsia" ? "east-asia" : key === "hAnsi" ? "h-ansi" : key === "cs" ? "complex-script" : key}:${value ?? "initial"}`;
+    const property = ({ verticalAlign: "vertical-align", fontVariant: "font-variant", textTransform: "text-transform", letterSpacing: "letter-spacing" } as Record<string, string>)[key];
+    if (property) return `${property}:${value === null ? ({ verticalAlign: "baseline", fontVariant: "normal", textTransform: "none", letterSpacing: "0pt" } as Record<string, string>)[key] : String(value) + (key === "letterSpacing" && typeof value === "number" ? "pt" : "")}`;
+    return "";
+}
+export function slideMarksStyle(marks: readonly { readonly key: string; readonly value: KernelValue }[]): string {
+    const values = Object.fromEntries(marks.map(mark => [mark.key, mark.value]));
+    const decorations = marks.some(mark => mark.value !== null && ["underline", "strike", "underlineStyle"].includes(mark.key));
+    const under = values.underlineStyle !== undefined ? values.underlineStyle !== null && values.underlineStyle !== "none" : values.underline === true;
+    return marks.map(mark => slideMarkStyle(mark.key, mark.value)).filter(Boolean).join(";") + (decorations ? `;text-decoration-line:${[under ? "underline" : "", values.strike === true ? "line-through" : ""].filter(Boolean).join(" ") || "none"}` : "");
+}
 export function slideNodeHtml(node: SlideNodeView, projection: ChunkProjectionSnapshot, used = new Set(projection.nodes.map(n => n.nodeId))): string {
     if (node.tagName === "#text") {
         const from = node.from ?? 0, to = node.to ?? from, marks = projection.marks.filter(m => m.from < to && m.to > from), boundaries = [...new Set([from, to, ...marks.flatMap(m => [Math.max(m.from, from), Math.min(m.to, to)])])].sort((a, b) => a - b);
-        return boundaries.slice(0, -1).map((start, i) => { const end = boundaries[i + 1]!, text = escapeHtml(projection.text.slice(start, end)), active = marks.filter(m => m.from <= start && m.to >= end), style = active.map(m => slideMarkStyle(m.key, m.value)).filter(Boolean).join(";"); if (!style)
+        return boundaries.slice(0, -1).map((start, i) => { const end = boundaries[i + 1]!, text = escapeHtml(projection.text.slice(start, end)), active = marks.filter(m => m.from <= start && m.to >= end), style = slideMarksStyle(active); if (!style)
             return text; let id = `pv3-mark-${node.nodeId}-${start}-${end}`, serial = 0; while (used.has(id))
             id = `pv3-mark-${node.nodeId}-${start}-${end}-${++serial}`; used.add(id); return `<span data-node-id="${escapeHtml(id)}" style="${escapeHtml(style)}">${text}</span>`; }).join("");
     }
