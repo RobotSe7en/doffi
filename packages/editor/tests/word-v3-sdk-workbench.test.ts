@@ -77,6 +77,22 @@ describe("Word v3 public SDK workbench", () => {
     const menu = harness.page.getByRole("menu", { name: "Word 上下文菜单", exact: true }); expect(await menu.getByRole("menuitem", { name: "删除图片", exact: true }).isEnabled()).toBe(true); await menu.getByRole("menuitem", { name: "删除图片", exact: true }).click(); await expect.poll(() => harness.page.evaluate(() => (window as unknown as Record<string, any>).currentWord.e.canvas.stage.querySelectorAll("img[data-word-asset-sha256]").length)).toBe(0); await command("undo"); expect(await harness.page.evaluate(() => (window as unknown as Record<string, any>).currentWord.e.canvas.stage.querySelectorAll("img[data-word-asset-sha256]").length)).toBe(1);
     await harness.page.evaluate(() => { const m = (window as unknown as Record<string, any>).currentWord; m.wb.setMode("readonly"); m.e.canvas.stage.querySelector("img[data-word-asset-sha256]").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, composed: true, clientX: 400, clientY: 250 })); }); expect(await menu.getByRole("menuitem", { name: "删除图片", exact: true }).isDisabled()).toBe(true); expect(await menu.getByRole("menuitem", { name: "复制", exact: true }).isEnabled()).toBe(true); await harness.page.keyboard.press("Escape"); expect(await menu.count()).toBe(0);
   });
+  it("retains source clipboard marks and input drafts while find and print requests use the shared session", async () => {
+    await open();
+    const input = harness.page.getByLabel("字号", { exact: true }); await input.fill("18"); await input.blur();
+    await expect.poll(() => harness.page.evaluate(() => (window as unknown as Record<string, any>).currentWord.e.getState().selection.fontSize)).toBe(18);
+    const result = await harness.page.evaluate(async () => {
+      const m = (window as unknown as Record<string, any>).currentWord;
+      await m.e.commands.toggleMark("strike"); await m.e.commands.setHighlightColor("#ffff00"); await m.wb.executeCommand("copy");
+      await m.session.ensureChunksLoaded(["s0.c1"]); m.e.selection.set({ chunkId: "s0.c1", nodeId: "p1", offset: 0 }); m.e.changedSelection(); await m.wb.executeCommand("paste"); await m.e.idle();
+      const paragraph = m.session.getChunk("s0.c1").nodes.get("p1"), pasted = paragraph.text.startsWith("ABCD"), marked = paragraph.runs.filter((run: any) => run.from < 4).every((run: any) => run.marks.strike === true && run.marks.background === "#ffff00");
+      await m.wb.executeCommand("undo"); const restored = m.session.getChunk("s0.c1").nodes.get("p1").text === "second alpha";
+      let prints = 0; m.wb.update({ hostActions: { onPrint: () => { prints++; } } }); m.e.canvas.stage.focus(); m.e.input.restore(); m.e.canvas.stage.dispatchEvent(new KeyboardEvent("keydown", { key: "p", ctrlKey: true, bubbles: true, cancelable: true })); await Promise.resolve();
+      return { pasted, marked, restored, prints };
+    }); expect(result).toEqual({ pasted: true, marked: true, restored: true, prints: 1 });
+    await command("find"); await harness.page.getByLabel("Word 查找内容", { exact: true }).fill("alpha"); await harness.page.getByRole("button", { name: "查找", exact: true }).last().click(); await expect.poll(() => harness.page.locator('[data-doffi-word-find] [role="status"]').textContent()).toContain("项");
+    await harness.page.getByRole("button", { name: "关闭查找", exact: true }).click(); expect(await harness.page.locator("[data-doffi-word-find]").isHidden()).toBe(true);
+  });
   it("routes all supported V1 shortcuts to the v3 commands including cumulative font sizes and page breaks", async () => {
     await open();
     const result = await harness.page.evaluate(async () => {
