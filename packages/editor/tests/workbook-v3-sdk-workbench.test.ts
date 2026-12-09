@@ -10,7 +10,8 @@ window.createBook = async (options = {}) => {
  if (!window.fixedBookFont) { const face = new FontFace("Doffi Sans SC", "url(/fonts/sans-regular.woff2)"); await face.load(); document.fonts.add(face); window.fixedBookFont = face; }
  const store = new InMemoryWorkbookChunkStore({formatVersion:2,documentId:'sdk-book-'+Math.random(),kind:'workbook',outline:[],chunkIndex:{'s1.t0.0':{snapshotPath:'chunks/s1.t0.0.snap.bin'}},assetIndex:{},versionVector:{}});
  const data={dateSystem:'1900',sheets:[{sheetId:'s1',name:'Sheet1',rowCount:1000,columnCount:20,defaultRowHeight:20,defaultColumnWidth:72,tileIds:['s1.t0.0']},{sheetId:'s2',name:'Sheet2',rowCount:100,columnCount:20,defaultRowHeight:20,defaultColumnWidth:72,tileIds:[]}],strings:[''],styles:[{cssClass:'base'},{cssClass:'bold',name:'强调'}]};
- await store.writeStyles({colors:{},fonts:{},styles:{},numbering:{},workbook:{format:'doffi-workbook-chunks',version:1,data}},'.base{font-family:"Doffi Sans SC",sans-serif;font-size:11pt}.bold{font-weight:700}');
+ if (options.diagnosticsSource) data.visualRules = [{sheetId:'s1',origin:{row:0,column:0},dialect:'legacy',showValue:true,stopIfTrue:false,kind:'dataBar',ruleId:'producer-case',priority:1,ranges:[{from:{row:0,column:0},to:{row:1,column:0}}],thresholds:[{type:'num',value:0,gte:true},{type:'num',value:200,gte:true}],minLength:10,maxLength:90,fillClass:'diagnostic-bar',gradient:false,border:false,direction:'context',axisPosition:'none',negativeBarColorSameAsPositive:true,negativeBarBorderColorSameAsPositive:true}];
+ await store.writeStyles({colors:{},fonts:{},styles:{},numbering:{},workbook:{format:'doffi-workbook-chunks',version:1,data}},'.base{font-family:"Doffi Sans SC",sans-serif;font-size:11pt}.bold{font-weight:700}.diagnostic-bar{--office-scale-color:#36a46a}');
  const tile=createColumnarTile(0,0);for(let row=0;row<30;row++)for(let column=0;column<8;column++){let at=column*256+row;tile.types[at]=CellValueType.Number;tile.numbers[at]=row*20+column;}
  await store.commitChunkSnapshot('s1.t0.0',encodeWorkbookTile(tile),0);
  const session=createWorkbookKernelSession({actorId:'sdk-human',store,clientOptions:{workerUrl:'/workbook-worker.js'}});await session.open();
@@ -65,21 +66,24 @@ it("restores diagnostics per sheet and source and hosts real suggestion review o
   const h = await createWorkbenchV3Browser({ entry });
   try {
     const result = await h.page.evaluate(async () => {
-      const w = window as unknown as Record<string, any>, book = await w.createBook(), { session } = book; await book.wb.dispose();
-      const project = session.projectViewport.bind(session), facade = new Proxy(session, { get(target, key) { return key === "projectViewport" ? async (...args: any[]) => { const value = await project(...args); return args[0].sheetId === "s1" ? { ...value, issues: [...value.issues, { ruleId: "producer-case", reason: "unavailable-cell" }] } : value; } : Reflect.get(target, key); } });
+      const w = window as unknown as Record<string, any>, book = await w.createBook({ diagnosticsSource: true }), { session } = book; await book.wb.dispose();
+      // Native visual-rule diagnostics are reported by readVisualRules, while
+      // projectViewport is the binary cell frame and carries no issues field.
+      const readRules = session.readVisualRules.bind(session), facade = new Proxy(session, { get(target, key) { return key === "readVisualRules" ? async (...args: any[]) => { const value = await readRules(...args); return args[0] === "s1" ? { ...value, issues: [...value.issues, { ruleId: "producer-case", reason: "unavailable-cell" }] } : value; } : Reflect.get(target, key); } });
       const wb = w.workbookSDK.mountWorkbookV3Workbench(book.host, facade, { mode: "edit" }); await wb.ready; await wb.settled();
       const diagnostics = wb.element.querySelector("[data-doffi-workbook-diagnostics]"); const first = diagnostics.textContent.includes("部分图表数据无法计算。");
       wb.editor.options.onFontDiagnostics([{ requestedFamily: "Unavailable", selectedFamily: "system-ui", substituted: true, missingCharacters: [], glyphAuditComplete: true }]);
       const firstFont = diagnostics.textContent.includes("Unavailable → system-ui");
-      const sheetTabs = wb.element.querySelector('[role="tablist"][aria-label="工作表"]'); Array.from<HTMLButtonElement>(sheetTabs.querySelectorAll("button")).find((button: any) => button.textContent === "Sheet2").click(); await wb.settled(); const cleared = diagnostics.hidden && !diagnostics.textContent.includes("无法计算") && !diagnostics.textContent.includes("Unavailable");
-      Array.from<HTMLButtonElement>(sheetTabs.querySelectorAll("button")).find((button: any) => button.textContent === "Sheet1").click(); await wb.settled(); const restored = diagnostics.textContent.includes("部分图表数据无法计算。");
+      const sheetTabs = wb.element.querySelector('[role="tablist"][aria-label="工作表"]'); Array.from<HTMLButtonElement>(sheetTabs.querySelectorAll("button")).find((button: any) => button.textContent === "Sheet2")!.click(); await wb.settled(); const cleared = diagnostics.hidden && !diagnostics.textContent.includes("无法计算") && !diagnostics.textContent.includes("Unavailable");
+      Array.from<HTMLButtonElement>(sheetTabs.querySelectorAll("button")).find((button: any) => button.textContent === "Sheet1")!.click(); await wb.settled(); const restored = diagnostics.textContent.includes("部分图表数据无法计算。");
+      let sourceCleared = false; const offSource = session.onChange(() => { sourceCleared = sourceCleared || !diagnostics.textContent.includes("部分图表数据无法计算。"); });
       await session.applyRemoteOps([{ opId: { actor: "agent", seq: 1 }, clock: 500, chunkId: "s1.t0.0", branchId: "sug:review", actorKind: "agent", payload: { kind: "map-set", nodeId: "0.0", key: "cell", value: { sheetId: "s1", row: 0, column: 0, cell: { value: 777 } } } }]); await wb.settled();
       const review = wb.element.querySelector("[data-doffi-workbook-review]"), outside = !wb.editor.element.contains(review), pending = !review.hidden;
-      Array.from<HTMLButtonElement>(review.querySelectorAll("button")).find((button: any) => button.textContent === "接受当前格").click(); await wb.settled(); const accepted = (await session.getCell("s1", 0, 0)).value; await session.undo(); const undone = (await session.getCell("s1", 0, 0)).value;
+      Array.from<HTMLButtonElement>(review.querySelectorAll("button")).find((button: any) => button.textContent === "接受当前格")!.click(); await wb.settled(); const accepted = (await session.getCell("s1", 0, 0)).value; await session.undo(); const undone = (await session.getCell("s1", 0, 0)).value;
       wb.setAgentRuns(["host-authorized-run"]); const taskEntry = review.textContent.includes("host-authorized-run") && review.textContent.includes("撤回任务");
-      await wb.dispose(); await session.dispose(); return { first, firstFont, cleared, restored, outside, pending, accepted, undone, taskEntry };
+      offSource(); await wb.dispose(); await session.dispose(); return { first, firstFont, cleared, restored, sourceCleared, outside, pending, accepted, undone, taskEntry };
     });
-    expect(result).toEqual({ first: true, firstFont: true, cleared: true, restored: true, outside: true, pending: true, accepted: 777, undone: 0, taskEntry: true }); expect(h.errors).toEqual([]);
+    expect(result).toEqual({ first: true, firstFont: true, cleared: true, restored: true, sourceCleared: true, outside: true, pending: true, accepted: 777, undone: 0, taskEntry: true }); expect(h.errors).toEqual([]);
   } finally { await h.close(); }
 });
 
