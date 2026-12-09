@@ -53,6 +53,7 @@ export function decorateDrawingLists(box: HTMLElement, account: (n: number) => v
     account(2); // Marker element and its generated label text.
     const marker = markViewNode(document.createElement("span"));
     marker.className = "sdk-ppt-marker";
+    marker.contentEditable = "false";
     const character = paragraph.dataset.officeBullet ?? property(s, "--office-list-character", "•").replace(/^"|"$/g, "");
     const format = paragraph.dataset.officeNumbering ?? property(s, "--office-list-numbering", "arabicPeriod"),
       key = (paragraph.dataset.officeLevel ?? "0") + ":" + format;
