@@ -110,8 +110,13 @@ export class WordV3WorkbenchPanels {
     const dialog = createWorkbenchDialog(this.options.container.ownerDocument, { title, container: this.options.container, selectionKey: this.options.selectionEpoch, submitLabel, onSubmit: async () => { await this.options.run(onSubmit, true, false); submittedRange = editor.selection.range; }, restoreFocus: (submitted, changed) => {
       if (!changed && !this.disposed) {
         // Native dialog close restores the old DOM selection before its close event.
-        if (submitted && submittedRange) { editor.selection.set(submittedRange.anchor, submittedRange.focus); editor.changedSelection(); }
-        editor.canvas.stage.focus({ preventScroll: true }); editor.input.restore();
+        const resume = editor.input.suspendSelection();
+        try {
+          if (submitted && submittedRange) { editor.selection.set(submittedRange.anchor, submittedRange.focus); editor.changedSelection(); }
+          editor.input.restore();
+          editor.canvas.stage.focus({ preventScroll: true });
+          editor.input.restore();
+        } finally { resume(); }
       }
     } }); this.dialogs.add(dialog); dialog.dialog.addEventListener("close", () => this.dialogs.delete(dialog)); return dialog;
   }

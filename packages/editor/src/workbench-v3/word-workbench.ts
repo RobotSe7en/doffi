@@ -9,7 +9,7 @@ import { createWorkbenchCommandRegistry } from "./command-registry.js";
 import type { WorkbenchCommandRegistry, WorkbenchCommandSpec } from "./command-registry.js";
 import type { WorkbenchCommandState, WorkbenchContextualTabSpec, WorkbenchHostActions, WorkbenchInstance, WorkbenchMode, WorkbenchOptions, WorkbenchTabSpec, WorkbenchUpdate } from "./contracts.js";
 import { createRibbonShell, createWorkbenchButton, createWorkbenchGroup } from "./ribbon-shell.js";
-import { workbenchCommandIcon } from "./icons.js";
+import { createOfficeIcon, workbenchCommandIcon } from "./icons.js";
 import type { RibbonShell } from "./ribbon-shell.js";
 import { ensureWorkbenchStyle } from "./style-inject.js";
 import { createWorkbenchMenu } from "./menu.js";
@@ -138,7 +138,7 @@ class WordWorkbench implements WordV3WorkbenchInstance {
     const grid = wordV3TableCells(table), nearest = grid.cells.find(cell => cell.row === Math.min(before.row, grid.rows.length - 1) && cell.col <= before.col && cell.col + cell.colSpan > before.col) ?? grid.cells[grid.cells.length - 1], paragraph = nearest ? firstWordWorkbenchParagraph(nearest.node) : undefined;
     if (paragraph) { this.editor.selection.set({ chunkId: before.chunkId, nodeId: paragraph.nodeId, offset: 0 }); this.editor.changedSelection(); }
   }
-  private async insertTable(rows: number, columns: number): Promise<void> { const epoch = this.epoch, id = await this.editor.commands.insertTableAtSelection(rows, columns); if (this.disposed || epoch !== this.epoch) return; const chunkId = this.editor.session.loadedChunkIds.find(chunk => this.editor.session.getChunk(chunk)?.nodes.has(id)), table = chunkId ? this.editor.session.getChunk(chunkId)?.nodes.get(id) : undefined, target = table ? firstWordWorkbenchParagraph(table) : undefined; if (chunkId && target) { this.editor.selection.set({ chunkId, nodeId: target.nodeId, offset: 0 }); this.editor.changedSelection(); await this.editor.canvas.jumpToNode(id, chunkId); } }
+  private async insertTable(rows: number, columns: number): Promise<void> { const epoch = this.epoch, id = await this.editor.commands.insertTableAtSelection(rows, columns); if (this.disposed || epoch !== this.epoch) return; const chunkId = this.editor.session.loadedChunkIds.find(chunk => this.editor.session.getChunk(chunk)?.nodes.has(id)), table = chunkId ? this.editor.session.getChunk(chunkId)?.nodes.get(id) : undefined, target = table ? firstWordWorkbenchParagraph(table) : undefined; if (chunkId && target) { await this.editor.canvas.jumpToNode(id, chunkId); await this.editor.refresh(); if (this.disposed || epoch !== this.epoch) return; this.editor.selection.set({ chunkId, nodeId: target.nodeId, offset: 0 }); this.editor.changedSelection(); this.editor.input.restore(); } }
   private button(parent: HTMLElement, id: string, label?: string): HTMLButtonElement { return createWorkbenchButton(parent, id, this.registry, label ?? this.commandSpecs.find(spec => spec.id === id)!.label, error => this.report(error), workbenchCommandIcon(id)); }
   private value(id: string): string { return this.drafts.get(id) ?? this.controls.get(id)?.value ?? ""; }
   private field(parent: HTMLElement, id: string, label: string, values?: readonly (readonly [string, string])[], type = "text"): HTMLInputElement | HTMLSelectElement {
@@ -168,7 +168,7 @@ class WordWorkbench implements WordV3WorkbenchInstance {
     const editing = createWorkbenchGroup(panel, "编辑"); this.button(editing, "find"); this.button(editing, "replace"); this.refreshFields();
   }
   private renderTableMenu(parent: HTMLElement): void {
-    const trigger = parent.ownerDocument.createElement("button"); trigger.type = "button"; trigger.textContent = "表格"; trigger.dataset.commandId = "table-dialog"; parent.append(trigger);
+    const trigger = parent.ownerDocument.createElement("button"), label = parent.ownerDocument.createElement("span"); trigger.type = "button"; label.textContent = "表格"; trigger.append(createOfficeIcon("table", 15, parent.ownerDocument), label); trigger.dataset.commandId = "table-dialog"; parent.append(trigger);
     this.menus.push(createWorkbenchMenu({ container: this.element, trigger, label: "插入表格菜单", items: () => [{ id: "table-dialog", label: "插入表格…", enabled: this.commands().find(command => command.id === "table-dialog")?.enabled ?? false, run: () => this.executeCommand("table-dialog") }], onError: error => this.report(error), beforeOpen: (element, close) => {
       const document = parent.ownerDocument, caption = document.createElement("div"), grid = document.createElement("div"); caption.className = "wb-word-grid-caption"; caption.textContent = "选择表格行列"; grid.className = "wb-word-table-grid"; grid.setAttribute("role", "group"); grid.setAttribute("aria-label", "快速插入表格");
       const cells: HTMLButtonElement[] = [];

@@ -129,6 +129,12 @@ export function mountPresentationV3Workbench(container: HTMLElement, session: Pr
       event.preventDefault(); event.stopPropagation(); const at = state?.activeSlideIndex ?? 0, count = state?.slideCount ?? 0, next = event.key === "Home" ? 0 : event.key === "End" ? count - 1 : at + (event.key === "PageUp" ? -1 : 1);
       if (next >= 0 && next < count && next !== at) void run(() => current().showSlide(next), false).catch(report); return;
     }
+    if (event.key === "Escape" && (state?.presenting || document.fullscreenElement === editor?.element)) {
+      event.preventDefault(); event.stopPropagation();
+      if (editor?.getState().presenting) void editor.setPresentationMode(false).catch(report);
+      else if (document.fullscreenElement === editor?.element) void document.exitFullscreen().catch(() => {});
+      return;
+    }
     if (event.key !== "F5") return;
     event.preventDefault(); event.stopPropagation(); if (composing()) { report(new DocumentError("InvalidOperation", "请先完成组合输入。")); return; }
     execute(event.shiftKey ? "present-current" : "present-start");

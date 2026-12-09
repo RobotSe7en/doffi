@@ -467,6 +467,12 @@ export class PresentationV3Editor {
   private keydown(event: KeyboardEvent): void {
     if (event.isComposing || this.input?.isComposing || this.notesComposing) return;
     if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "p") { event.preventDefault(); this.options.onRequest?.("print"); return; }
+    if (event.key === "Escape" && (this.presentationMode || this.ownedFullscreen)) {
+      event.preventDefault();
+      if (this.presentationMode) void this.setPresentationMode(false);
+      else if (this.element.ownerDocument.fullscreenElement === this.element) void this.element.ownerDocument.exitFullscreen().catch(() => {});
+      return;
+    }
     const target = event.composedPath()[0] as HTMLElement; if (target.tagName === "TEXTAREA" || target.tagName === "INPUT" || target.isContentEditable) return;
     const ctrl = event.ctrlKey || event.metaKey, key = event.key.toLowerCase();
     if (key === "escape") { if (this.presentationMode) void this.setPresentationMode(false); this.select([]); return; }

@@ -65,7 +65,7 @@ describe("Word v3 public SDK workbench", () => {
     expect(await harness.page.evaluate(() => (window as unknown as Record<string, any>).currentWord.e.getState().selection.hyperlink)).toBe("https://example.com"); await command("undo");
     await command("link"); await harness.page.keyboard.press("Escape"); expect(await harness.page.evaluate(() => (window as unknown as Record<string, any>).currentWord.session.canUndo)).toBe(false);
     await command("table-dialog"); const dialog = harness.page.getByRole("dialog", { name: "插入表格", exact: true }); await dialog.getByLabel("表格行数", { exact: true }).fill("0"); await dialog.getByLabel("表格行数", { exact: true }).press("Enter"); expect(await dialog.isVisible()).toBe(true); await dialog.getByLabel("表格行数", { exact: true }).fill("2"); await dialog.getByLabel("表格列数", { exact: true }).fill("3"); await dialog.getByLabel("表格列数", { exact: true }).press("Enter"); await dialog.waitFor({ state: "detached" });
-    expect(await harness.page.getByRole("tab", { name: "表格布局", exact: true }).isVisible(), JSON.stringify(await harness.page.evaluate(() => { const m = (window as unknown as Record<string, any>).currentWord; return { state: m.e.getState(), range: m.e.selection.range, active: document.activeElement?.tagName }; }))).toBe(true); await harness.page.keyboard.press("Alt"); await harness.page.keyboard.press("j"); await harness.page.keyboard.press("l"); expect(await harness.page.getByRole("tab", { name: "表格布局", exact: true }).getAttribute("aria-selected")).toBe("true");
+    expect(await harness.page.getByRole("tab", { name: "表格布局", exact: true }).isVisible()).toBe(true); await harness.page.keyboard.press("Alt"); await harness.page.keyboard.press("j"); await harness.page.keyboard.press("l"); expect(await harness.page.getByRole("tab", { name: "表格布局", exact: true }).getAttribute("aria-selected")).toBe("true");
     expect(await harness.page.evaluate(() => (window as unknown as Record<string, any>).currentWord.e.canvas.stage.querySelectorAll("td,th").length)).toBe(6); await command("undo"); expect(await harness.page.evaluate(() => (window as unknown as Record<string, any>).currentWord.e.canvas.stage.querySelectorAll("td,th").length)).toBe(0);
   });
   it("offers the 8 by 8 quick table grid and real contextual table operations", async () => {
@@ -107,9 +107,14 @@ describe("Word v3 public SDK workbench", () => {
       const styles: string[] = []; for (const value of ["1", "2", "3"]) { await key(value, { altKey: true }); styles.push(e.getState().selection.styleId); } await key("n", { shiftKey: true }); styles.push(e.getState().selection.styleId);
       const lines: unknown[] = []; for (const value of ["1", "2", "5"]) { await key(value); const point = e.selection.range.focus; lines.push(m.session.getChunk(point.chunkId).nodes.get(point.nodeId).properties["css:line-height"]); }
       await key("Enter"); const pageBreak = Array.from(m.session.getChunk("s0.c0").nodes.values()).some((node: any) => node.runs?.some((run: any) => run.embed?.source.attributes["data-word-break"] === "page"));
-      await key("g"); const gotoFocused = e.getState().pageCount <= 1 ? m.wb.element.querySelector('[aria-label="目标页码"]').disabled : document.activeElement?.getAttribute("aria-label") === "目标页码"; return { digitHeading, alignments, size, smaller, styles, lines, pageBreak, gotoFocused };
+      const multi = await (window as unknown as Record<string, any>).openWordWorkbench({ paragraphs: Array.from({ length: 60 }, (_, i) => "line " + i) });
+      await multi.e.canvas.measureAll(); multi.e.canvas.stage.focus(); multi.e.input.restore();
+      multi.e.canvas.stage.dispatchEvent(new KeyboardEvent("keydown", { key: "g", ctrlKey: true, bubbles: true, cancelable: true }));
+      const pages = multi.e.getState().pageCount, gotoFocused = pages >= 2 && document.activeElement?.getAttribute("aria-label") === "目标页码";
+      return { digitHeading, alignments, size, smaller, styles, lines, pageBreak, pages, gotoFocused };
     });
     expect(result).toMatchObject({ digitHeading: "Heading1", alignments: ["center", "left", "right", "justify"], size: 14, smaller: 13, styles: ["Heading1", "Heading2", "Heading3", "Normal"], lines: ["1", "2", "1.5"], pageBreak: true, gotoFocused: true });
+    expect((result as { pages: number }).pages).toBeGreaterThanOrEqual(2);
   });
   it("prints live shadow pages into the destination iframe, cleans afterprint, previews, and rejects zero budgets", async () => {
     await open();

@@ -156,6 +156,11 @@ export function wordV3DomBoundary(stage: HTMLElement, point: WordV3Point, pageIn
     for (let text = walker.nextNode(); text; text = walker.nextNode()) { if (remaining <= text.textContent!.length) return { node: text, offset: remaining }; remaining -= text.textContent!.length; }
     return { node: span, offset: span.childNodes.length };
   }
+  if (point.offset === 0) {
+    const elements = [...stage.querySelectorAll<HTMLElement>('[data-node-id="' + CSS.escape(point.nodeId) + '"]')];
+    if (pageIndex !== undefined) elements.sort((a, b) => Number(wordV3DomPage(b) === pageIndex) - Number(wordV3DomPage(a) === pageIndex));
+    for (const element of elements) if (element.closest<HTMLElement>("[data-word-chunk-id]")?.dataset.wordChunkId === point.chunkId) return { node: element, offset: 0 };
+  }
   return undefined;
 }
 /** One viewport-sized canvas paints projected ranges without adding per-run DOM.
