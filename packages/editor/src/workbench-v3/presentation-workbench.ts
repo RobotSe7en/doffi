@@ -1,0 +1,150 @@
+import { DocumentError, DrawingPresetSchema } from "@doffi/core";
+import type { PresentationKernelSession, PresentationObject } from "@doffi/core";
+import { mountPresentationV3Editor } from "../presentation-v3/index.js";
+import type { PresentationV3Editor, PresentationV3EditorOptions, PresentationV3EditorState } from "../presentation-v3/index.js";
+import { presentationV3TableCells } from "../presentation-v3/state.js";
+import type { PresentationV3TableCellRef } from "../presentation-v3/state.js";
+import type { WorkbenchHostActions, WorkbenchInstance, WorkbenchMode, WorkbenchOptions, WorkbenchTabSpec, WorkbenchContextualTabSpec, WorkbenchUpdate } from "./contracts.js";
+import { createWorkbenchCommandRegistry } from "./command-registry.js";
+import type { WorkbenchCommandSpec } from "./command-registry.js";
+import { createRibbonShell, createWorkbenchButton, createWorkbenchGroup } from "./ribbon-shell.js";
+import type { RibbonShell } from "./ribbon-shell.js";
+import { ensureWorkbenchStyle } from "./style-inject.js";
+import { presentationWorkbenchStyles } from "./presentation-styles.js";
+import { PresentationV3WorkbenchPanels } from "./presentation-panels.js";
+
+export interface PresentationV3WorkbenchOptions extends Omit<PresentationV3EditorOptions, "mode" | "thumbnails" | "chrome">, WorkbenchOptions {}
+export interface PresentationV3WorkbenchInstance extends WorkbenchInstance<PresentationV3Editor> {
+  /** Commit external notes and text without destroying the host-owned session.
+   * A host onPrint callback must synchronously open its preview window, then
+   * await this method before exporting. The print callback preserves activation. */
+  flush(): Promise<void>;
+  settled(): Promise<void>;
+}
+const shapeNames: Readonly<Record<string, string>> = { rect: "矩形", roundRect: "圆角矩形", ellipse: "椭圆", triangle: "三角形", diamond: "菱形", parallelogram: "平行四边形", trapezoid: "梯形", pentagon: "五边形", hexagon: "六边形", rightArrow: "右箭头", leftArrow: "左箭头", upArrow: "上箭头", downArrow: "下箭头", leftRightArrow: "双向箭头", chevron: "燕尾箭头", line: "直线", arc: "弧形" };
+export function mountPresentationV3Workbench(container: HTMLElement, session: PresentationKernelSession, options: PresentationV3WorkbenchOptions = {}): PresentationV3WorkbenchInstance {
+  const document = container.ownerDocument;
+  let editor: PresentationV3Editor | undefined, panels: PresentationV3WorkbenchPanels | undefined, shell: RibbonShell | undefined, state: PresentationV3EditorState | undefined, disposed = false, readyState = false, copied = false, immediatePrinting = false, modeGeneration = 0, config: PresentationV3WorkbenchOptions = { ...options, mode: options.mode ?? "edit" };
+  let preset: Extract<PresentationObject, { kind: "geometry" }>["preset"] = "rect", chartKind: "column" | "line" | "pie" = "column", quickRows = 2, quickColumns = 2, mergeRow = 1, mergeColumn = 2;
+  const report = (error: unknown): void => { if (disposed) return; if (config.onError) config.onError(error); else { alert.textContent = error instanceof Error ? error.message : String(error); alert.hidden = false; } };
+  const alert = document.createElement("div"); alert.className = "wb-error"; alert.setAttribute("role", "alert"); alert.hidden = true;
+  const composing = (): boolean => !!state?.notesComposing || !!state?.textEditing?.composing;
+  const current = (): PresentationV3Editor => { if (!editor || disposed) throw new DocumentError("InvalidOperation", "演示文稿工作台已卸载。"); return editor; };
+  const editable = (): boolean => state?.mode === "edit" && !state.presenting;
+  const selected = (): boolean => !!state?.selectedObjects.length;
+  const activeTable = (): boolean => !!state?.activeTableCell || !!state?.selectedObjects.some(object => object.type === "table");
+  const activeChart = (): boolean => state?.selectedObjects.length === 1 && state.selectedObjects[0]?.type === "chart";
+  const activeObject = (): boolean => !!state?.selectedObjects.length && !state.selectedObjects.some(object => object.type === "table" || object.type === "chart");
+  const tableCells = (): readonly PresentationV3TableCellRef[] => {
+    const chunkId = editor?.stage.activeChunkId, view = chunkId ? session.getSlide(chunkId) : undefined, id = state?.activeTableCell?.tableNodeId ?? state?.selectedObjects.find(object => object.type === "table")?.nodeId;
+    return view && id ? presentationV3TableCells(view, id) : [];
+  };
+  const cell = (): PresentationV3TableCellRef | undefined => state?.activeTableCell ?? tableCells()[0];
+  const command = (id: string, label: string, work: () => void | Promise<unknown>, editing = true, extra: Omit<WorkbenchCommandSpec, "id" | "label" | "run" | "editing"> = {}): WorkbenchCommandSpec => ({ id, label, editing, ...extra, run: async () => { await panels?.flushNotes(); await current().idle(); await work(); await current().idle(); } });
+  const host = (id: string, label: string, key: keyof Pick<WorkbenchHostActions, "onNew" | "onOpen" | "onExportNative" | "onExportPdf" | "onExportPng" | "onPrint">): WorkbenchCommandSpec => command(id, label, () => config.hostActions?.[key]?.(), false, { enabled: () => !!config.hostActions?.[key] || key === "onOpen" && !!config.hostActions?.onOpenFile, reason: () => "宿主未配置" + label, ...(key === "onPrint" ? { immediate: true } : {}) });
+  const specs: WorkbenchCommandSpec[] = [
+    host("new", "新建演示文稿", "onNew"), host("open", "打开 PPTX", "onOpen"), host("export-native", "下载 PPTX", "onExportNative"), host("export-pdf", "下载 PDF", "onExportPdf"), host("export-png", "下载 PNG", "onExportPng"), { id: "print", label: "打印预览", immediate: true, enabled: () => !!config.hostActions?.onPrint, reason: () => "宿主未配置打印预览", run: () => {
+      immediatePrinting = true;
+      try { return Promise.resolve(config.hostActions?.onPrint?.()).finally(() => { immediatePrinting = false; }); } catch (error) { immediatePrinting = false; throw error; }
+    } },
+    command("undo", "撤销", () => session.undo(), true, { enabled: () => !!state?.canUndo }), command("redo", "重做", () => session.redo(), true, { enabled: () => !!state?.canRedo }),
+    command("add-slide", "新建幻灯片", () => current().addSlide()), command("duplicate-slide", "复制幻灯片", () => current().duplicateSlide()), command("delete-slide", "删除幻灯片", () => current().deleteSlide(), true, { enabled: () => (state?.slideCount ?? 0) > 1 }),
+    command("slide-up", "上移幻灯片", () => current().reorderSlide(state?.slides[(state?.activeSlideIndex ?? 0) - 1]?.chunkId), true, { enabled: () => (state?.activeSlideIndex ?? 0) > 0 }), command("slide-down", "下移幻灯片", () => current().reorderSlide(state?.slides[(state?.activeSlideIndex ?? 0) + 2]?.chunkId), true, { enabled: () => (state?.activeSlideIndex ?? 0) + 1 < (state?.slideCount ?? 0) }),
+    command("select-all", "全选对象", async () => { const e = current(); await e.finishTextEdit(); const chunkId = e.stage.activeChunkId, view = chunkId ? session.getSlide(chunkId) : undefined; e.select(view?.objects.filter(object => view.nodes.get(object.nodeId)?.parentId === view.descriptor.rootNodeId).map(object => object.nodeId) ?? []); }, false),
+    command("copy", "复制对象", async () => { await current().copySelectedObjects(); copied = true; }, false, { selection: true }), command("cut", "剪切对象", async () => { await current().cutSelectedObjects(); copied = true; }, true, { selection: true }), command("paste", "粘贴对象", () => current().pasteObjects(), true, { enabled: () => copied, reason: () => "请先复制或剪切对象" }), command("clone", "克隆对象", () => current().duplicateSelectedObjects(), true, { selection: true }), command("delete", "删除对象", () => current().deleteSelection(), true, { selection: true }),
+    ...(["bold", "italic", "underline"] as const).map(field => command(field, field === "bold" ? "加粗" : field === "italic" ? "斜体" : "下划线", () => current().toggleFormat(field), true, { enabled: () => !!(state?.textEditing ?? state?.selectionTextFormat), active: () => { const format = state?.textEditing ?? state?.selectionTextFormat; return format?.mixed?.[field] ? "mixed" : format?.[field] ?? false; } })),
+    command("front", "置顶", () => current().bringToFront(), true, { selection: true }), command("back", "置底", () => current().sendToBack(), true, { selection: true }), command("forward", "上移一层", () => current().bringForward(), true, { selection: true }), command("backward", "下移一层", () => current().sendBackward(), true, { selection: true }),
+    ...(["left", "center", "right", "top", "middle", "bottom"] as const).map(axis => command("align-" + axis, ({ left: "左对齐", center: "水平居中", right: "右对齐", top: "顶端对齐", middle: "垂直居中", bottom: "底端对齐" })[axis], () => current().alignSelected(axis), true, { selection: true })),
+    command("distribute-horizontal", "水平分布", () => current().distributeSelected("horizontal"), true, { enabled: () => (state?.selectedObjects.length ?? 0) >= 3 }), command("distribute-vertical", "垂直分布", () => current().distributeSelected("vertical"), true, { enabled: () => (state?.selectedObjects.length ?? 0) >= 3 }), command("group", "组合", () => current().groupSelection(), true, { enabled: () => (state?.selectedObjects.length ?? 0) > 1 }), command("ungroup", "取消组合", () => current().ungroupSelection(), true, { enabled: () => !!state?.selectedObjects.some(object => object.type === "group") }),
+    command("insert-text", "插入文本框", () => current().insertTextBox()), command("insert-shape", "插入形状", () => current().insertShape(preset)), command("insert-table", "插入表格", () => current().insertTable(quickRows, quickColumns)), command("insert-table-dialog", "插入表格…", () => panels?.openTableDialog()), command("insert-chart", "插入图表", () => current().insertChart(chartKind)),
+    command("insert-image", "插入图片", () => image.click()),
+    ...(["before", "after"] as const).map(position => command("table-row-" + position, position === "before" ? "上方插入行" : "下方插入行", () => current().insertTableRow(position), true, { enabled: activeTable })),
+    ...(["before", "after"] as const).map(position => command("table-column-" + position, position === "before" ? "左侧插入列" : "右侧插入列", () => current().insertTableColumn(position), true, { enabled: activeTable })),
+    command("table-delete-row", "删除行", () => current().deleteTableRow(), true, { enabled: () => activeTable() && Math.max(0, ...tableCells().map(value => value.row + value.rowSpan)) > 1 }), command("table-delete-column", "删除列", () => current().deleteTableColumn(), true, { enabled: () => activeTable() && Math.max(0, ...tableCells().map(value => value.column + value.colSpan)) > 1 }),
+    command("table-merge", "合并单元格", () => current().mergeTableCells(cell()?.row ?? 0, cell()?.column ?? 0, mergeRow - 1, mergeColumn - 1), true, { enabled: () => { const at = cell(), cells = tableCells(); return !!at && mergeRow >= at.row + 1 && mergeColumn >= at.column + 1 && (mergeRow > at.row + 1 || mergeColumn > at.column + 1) && mergeRow <= Math.max(...cells.map(value => value.row + value.rowSpan)) && mergeColumn <= Math.max(...cells.map(value => value.column + value.colSpan)); } }), command("table-split", "拆分单元格", () => current().splitTableCell(), true, { enabled: () => (cell()?.rowSpan ?? 1) > 1 || (cell()?.colSpan ?? 1) > 1 }),
+    command("chart-data", "编辑图表数据…", () => panels?.openChartDialog(), true, { enabled: activeChart }), command("chart-data-focus", "定位图表数据区", () => panels?.focusChartData(), false, { enabled: activeChart }),
+    command("flip-horizontal", "水平翻转", () => current().setSelectionGeometry({ flipH: !state?.selectedObjects.every(object => object.flipH) }), true, { selection: true, active: () => state?.selectedObjects.every(object => object.flipH) ?? false }), command("flip-vertical", "垂直翻转", () => current().setSelectionGeometry({ flipV: !state?.selectedObjects.every(object => object.flipV) }), true, { selection: true, active: () => state?.selectedObjects.every(object => object.flipV) ?? false }),
+    command("inspector", "对象属性", () => panels?.focusInspector(), false, { selection: true }),
+    command("comments", "批注", () => { panels?.toggleComments(); }, false, { active: () => panels?.commentsVisible ?? false }),
+    { id: "present-start", label: "开始放映", immediate: true, enabled: () => !state?.presenting, run: () => startSlideShow(false) }, { id: "present-current", label: "从当前幻灯片开始放映", immediate: true, enabled: () => !state?.presenting, run: () => startSlideShow(true) },
+    command("fit", "幻灯片适应窗口", () => current().stage.resize(), false),
+  ];
+  const registry = createWorkbenchCommandRegistry(specs, () => ({ mode: state?.mode ?? config.mode ?? "edit", composing: composing(), selection: selected(), busy: !!config.busy || !readyState || immediatePrinting || !!state?.presenting }));
+  const unavailable = (): boolean => disposed || !readyState || !!config.busy || !!registry.queue.pending || immediatePrinting || composing();
+  const run = (work: () => void | Promise<unknown>, editing = true): Promise<void> => {
+    if (disposed || composing() || editing && !editable()) return Promise.reject(new DocumentError("InvalidOperation", "当前不能执行该命令。"));
+    return registry.queue.run(async token => { await panels?.flushNotes(); await current().idle(); token.assertCurrent(); if (composing() || editing && !editable()) throw new DocumentError("InvalidOperation", "命令上下文已改变。"); await work(); await current().idle(); });
+  };
+  const execute = (id: string): void => { void registry.executeCommand(id).catch(report); };
+  const add = (parent: HTMLElement, ids: readonly string[]): void => { for (const id of ids) createWorkbenchButton(parent, id, registry, undefined, report); };
+  const selectControl = (parent: HTMLElement, label: string, values: readonly (readonly [string, string])[], value: string, change: (value: string) => void, commandId: string): HTMLSelectElement => {
+    const select = document.createElement("select"); select.setAttribute("aria-label", label); select.dataset.commandId = commandId; for (const [key, text] of values) { const option = document.createElement("option"); option.value = key; option.textContent = text; select.append(option); } select.value = value; select.addEventListener("change", () => change(select.value)); parent.append(select); return select;
+  };
+  const numberControl = (parent: HTMLElement, label: string, value: number, change: (value: number) => void, commandId: string, max = 100): HTMLInputElement => {
+    const field = document.createElement("input"); field.type = "number"; field.min = "1"; field.max = String(max); field.value = String(value); field.setAttribute("aria-label", label); field.dataset.commandId = commandId; field.addEventListener("input", () => { change(Number(field.value)); registry.refresh(); shell?.refresh(); }); parent.append(field); return field;
+  };
+  let mergeRowInput: HTMLInputElement | undefined, mergeColumnInput: HTMLInputElement | undefined, cellKey = "";
+  const tabs: readonly (WorkbenchTabSpec | WorkbenchContextualTabSpec)[] = [
+    { id: "file", label: "文件", render: parent => { for (const [id, label] of [["open", "打开 PPTX"], ["new", "新建演示文稿"], ["export-native", "导出 PPTX"], ["export-pdf", "下载 PDF"], ["export-png", "下载 PNG"], ["print", "打印预览…"]] as const) createWorkbenchButton(parent, id, registry, label, report); } },
+    { id: "home", label: "开始", render: parent => { add(createWorkbenchGroup(parent, "历史"), ["undo", "redo"]); add(createWorkbenchGroup(parent, "幻灯片"), ["add-slide", "duplicate-slide", "delete-slide", "slide-up", "slide-down"]); add(createWorkbenchGroup(parent, "剪贴板与对象"), ["select-all", "copy", "cut", "paste", "clone", "delete"]); add(createWorkbenchGroup(parent, "字体"), ["bold", "italic", "underline"]); add(createWorkbenchGroup(parent, "排列"), ["front", "back", "forward", "backward", "align-left", "align-center", "align-right", "align-top", "align-middle", "align-bottom", "distribute-horizontal", "distribute-vertical", "group", "ungroup"]); } },
+    { id: "insert", label: "插入", editOnly: true, render: parent => { const text = createWorkbenchGroup(parent, "对象"); add(text, ["insert-text"]); selectControl(text, "形状预设", DrawingPresetSchema.options.map(value => [value, shapeNames[value] ?? value] as const), preset, value => { preset = DrawingPresetSchema.parse(value); }, "insert-shape"); add(text, ["insert-shape", "insert-image"]); const table = createWorkbenchGroup(parent, "表格"); numberControl(table, "表格行数", quickRows, value => { quickRows = value; }, "insert-table"); numberControl(table, "表格列数", quickColumns, value => { quickColumns = value; }, "insert-table"); add(table, ["insert-table", "insert-table-dialog"]); const chart = createWorkbenchGroup(parent, "图表"); selectControl(chart, "图表类型", [["column", "柱形图"], ["line", "折线图"], ["pie", "饼图"]], chartKind, value => { chartKind = value as typeof chartKind; }, "insert-chart"); add(chart, ["insert-chart"]); } },
+    { id: "slideshow", label: "幻灯片放映", render: parent => add(parent, ["present-start", "present-current"]) },
+    { id: "review", label: "审阅", render: parent => { add(parent, ["comments"]); const count = document.createElement("span"); count.dataset.doffiCommentCount = ""; parent.append(count); } },
+    { id: "view", label: "视图", render: parent => add(parent, ["fit", "inspector"]) },
+    { id: "table-layout", label: "表格布局", contextual: true, visible: false, render: parent => { add(parent, ["table-row-before", "table-row-after", "table-delete-row", "table-column-before", "table-column-after", "table-delete-column"]); mergeRowInput = numberControl(parent, "合并到行", mergeRow, value => { mergeRow = value; }, "insert-table", 10000); mergeColumnInput = numberControl(parent, "合并到列", mergeColumn, value => { mergeColumn = value; }, "insert-table", 10000); add(parent, ["table-merge", "table-split"]); } },
+    { id: "chart-design", label: "图表设计", contextual: true, visible: false, render: parent => add(parent, ["chart-data", "chart-data-focus"]) },
+    { id: "object-format", label: "对象格式", contextual: true, visible: false, render: parent => add(parent, ["front", "back", "forward", "backward", "align-left", "align-center", "align-right", "align-top", "align-middle", "align-bottom", "flip-horizontal", "flip-vertical", "inspector"]) },
+    ...(options.contextualTabExtensions ?? []),
+  ];
+  shell = createRibbonShell(container, { ...config, kind: "presentation", target: registry, tabs, onModeChange: mode => { void setMode(mode).catch(report); }, onError: report, composing });
+  ensureWorkbenchStyle(shell.element, "doffi-workbench-presentation", presentationWorkbenchStyles); shell.element.insertBefore(alert, shell.content);
+  const center = document.createElement("div"), editorHost = document.createElement("div"); center.className = "wb-ppt-center"; editorHost.className = "wb-editor-host"; editorHost.setAttribute("aria-label", "Presentation v3 文档画布"); center.append(editorHost); shell.content.append(center);
+  const image = document.createElement("input"); image.type = "file"; image.accept = ".png,.jpg,.jpeg,.webp"; image.setAttribute("aria-label", "插入图片文件"); image.className = "wb-ppt-file"; image.dataset.commandId = "insert-image"; shell.element.append(image); image.addEventListener("change", () => { const file = image.files?.[0]; image.value = ""; if (file) void run(() => current().insertImageFile(file)).catch(report); });
+  const openFile = document.createElement("input"); openFile.type = "file"; openFile.accept = ".pptx"; openFile.className = "wb-ppt-file"; openFile.setAttribute("aria-label", "Presentation v3 打开 PPTX"); shell.element.append(openFile); openFile.addEventListener("change", () => { const file = openFile.files?.[0]; openFile.value = ""; if (file && config.hostActions?.onOpenFile) void run(() => config.hostActions!.onOpenFile!(file), false).catch(report); });
+  const openSpec = specs.find(spec => spec.id === "open")!;
+  Object.assign(openSpec, { run: (): void | Promise<unknown> => config.hostActions?.onOpen ? config.hostActions.onOpen() : openFile.click() });
+  editor = mountPresentationV3Editor(editorHost, session, { ...options, mode: config.mode ?? "edit", thumbnails: false, chrome: { toolbar: false, notes: false, collaboration: false }, onError: report, onRequest: () => execute("print") });
+  panels = new PresentationV3WorkbenchPanels({ root: shell.element, content: shell.content, center, editor, target: registry, busy: unavailable, run, onError: report });
+  const summary = document.createElement("span"), controls = document.createElement("div"), zoom = document.createElement("span"); controls.className = "wb-ppt-status-controls"; zoom.setAttribute("aria-label", "当前幻灯片缩放"); shell.status.append(summary, controls); controls.append(zoom); createWorkbenchButton(controls, "fit", registry, undefined, report); createWorkbenchButton(controls, "present-current", registry, "从当前页放映", report);
+  const refresh = (): void => {
+    if (disposed || !editor || !shell) return; state = editor.getState(); config = { ...config, mode: state.mode };
+    const at = cell(), key = at?.cellNodeId ?? ""; if (key !== cellKey) { cellKey = key; mergeRow = (at?.row ?? 0) + 1; mergeColumn = (at?.column ?? 0) + (at?.colSpan ?? 1) + 1; if (mergeRowInput) mergeRowInput.value = String(mergeRow); if (mergeColumnInput) mergeColumnInput.value = String(mergeColumn); }
+    registry.refresh(); shell.update({ mode: state.mode, busy: !!config.busy || !readyState }); shell.setTabs(tabs.map(tab => tab.id === "table-layout" ? { ...tab, visible: state?.mode === "edit" && activeTable() } : tab.id === "chart-design" ? { ...tab, visible: state?.mode === "edit" && activeChart() } : tab.id === "object-format" ? { ...tab, visible: state?.mode === "edit" && activeObject() } : tab));
+    panels?.update(state); summary.textContent = `第 ${state.activeSlideIndex + 1} / ${state.slideCount} 页 · 已选 ${state.selectedObjects.length} 个对象 · ${state.comments.length} 条批注 · ${state.mode === "edit" ? "编辑模式" : "查看模式"}`; zoom.textContent = `${Math.round(state.zoom * 100)}%`;
+    for (const count of shell.element.querySelectorAll<HTMLElement>("[data-doffi-comment-count]")) count.textContent = `${state.comments.length} 条批注`;
+  };
+  const off = editor.subscribe(refresh), offCommands = registry.subscribeCommands(() => { if (editor && panels) { panels.update(editor.getState()); shell?.update({ busy: unavailable() }); } });
+  const zoomObserver = new document.defaultView!.ResizeObserver(() => { if (!disposed && editor) { editor.stage.resize(); zoom.textContent = `${Math.round(editor.getState().zoom * 100)}%`; } }); zoomObserver.observe(editor.stage.element);
+  const keydown = (event: KeyboardEvent): void => {
+    if (event.defaultPrevented || disposed || !event.composedPath().includes(shell!.element)) return;
+    const target = event.composedPath()[0] as HTMLElement;
+    if (!state?.presenting && ["PageUp", "PageDown", "Home", "End"].includes(event.key) && !target.closest("input,textarea,select,button,[contenteditable=true]")) {
+      event.preventDefault(); event.stopPropagation(); const at = state?.activeSlideIndex ?? 0, count = state?.slideCount ?? 0, next = event.key === "Home" ? 0 : event.key === "End" ? count - 1 : at + (event.key === "PageUp" ? -1 : 1);
+      if (next >= 0 && next < count && next !== at) void run(() => current().showSlide(next), false).catch(report); return;
+    }
+    if (event.key !== "F5") return;
+    event.preventDefault(); event.stopPropagation(); if (composing()) { report(new DocumentError("InvalidOperation", "请先完成组合输入。")); return; }
+    execute(event.shiftKey ? "present-current" : "present-start");
+  };
+  shell.element.addEventListener("keydown", keydown, true);
+  async function startSlideShow(fromCurrent: boolean): Promise<void> {
+    if (composing() || disposed) throw new DocumentError("InvalidOperation", "请先完成组合输入。");
+    const e = current(), trigger = (shell!.element.getRootNode() as Document | ShadowRoot).activeElement as HTMLElement | null;
+    // The editor requests fullscreen synchronously; notes are flushed in parallel before navigation.
+    const notes = panels?.flushNotes(); const presenting = e.startSlideShow(fromCurrent, trigger); await Promise.all([notes, presenting]);
+  }
+  async function setMode(mode: WorkbenchMode): Promise<void> {
+    if (disposed || composing() || registry.queue.pending || immediatePrinting) throw new DocumentError("InvalidOperation", "请先完成当前输入或命令。");
+    const generation = ++modeGeneration; await panels?.flushNotes(); if (disposed || generation !== modeGeneration) return;
+    current().setMode(mode); config = { ...config, mode }; shell?.update({ mode }); config.onModeChange?.(mode); refresh();
+  }
+  const ready = Promise.all([editor.ready, panels.ready]).then(() => { if (!disposed) { readyState = true; refresh(); } });
+  const instance: PresentationV3WorkbenchInstance = {
+    element: shell.element, editor, ready, commands: () => registry.commands(), executeCommand: id => registry.executeCommand(id), subscribeCommands: listener => registry.subscribeCommands(listener), setMode, setTab: id => shell?.setTab(id),
+    update(next: WorkbenchUpdate): void { if (disposed) return; if (next.mode !== undefined && next.mode !== state?.mode) void setMode(next.mode).catch(report); config = { ...config, ...next }; shell?.update(next); refresh(); },
+    async flush(): Promise<void> { await registry.queue.settled(); await panels?.flushNotes(); await current().finishTextEdit(); await current().idle(); await session.flush(); },
+    async settled(): Promise<void> { await registry.queue.settled(); await current().idle(); },
+    dispose(): void { if (disposed) return; disposed = true; zoomObserver.disconnect(); off(); offCommands(); registry.dispose(); shell?.element.removeEventListener("keydown", keydown, true); panels?.dispose(); if (document.fullscreenElement === editor?.element) void document.exitFullscreen().catch(() => {}); editor?.dispose(); shell?.dispose(); },
+  };
+  refresh(); return instance;
+}
