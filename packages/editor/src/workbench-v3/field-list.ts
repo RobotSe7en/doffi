@@ -1,6 +1,7 @@
 import { createWorkbenchId } from "./contracts.js";
 import { ensureWorkbenchStyle } from "./style-inject.js";
 import { workbenchChromeStyles } from "./styles.js";
+import { captureWorkbenchScroll } from "./scroll-state.js";
 /** Shared editable Office lists for the ordinary DOM font dialogs. */
 export function attachWorkbenchFieldList(input: HTMLInputElement, values: readonly string[], externalSignal?: AbortSignal, fontPreview = false): { dispose(): void; close(): void } {
   const document = input.ownerDocument, view = document.defaultView!, holder = document.createElement("span"), caret = document.createElement("button"), popup = document.createElement("div");
@@ -13,6 +14,7 @@ export function attachWorkbenchFieldList(input: HTMLInputElement, values: readon
   caret.type = "button"; caret.textContent = "⌄"; caret.tabIndex = -1; caret.setAttribute("aria-label", "展开" + label); caret.setAttribute("aria-expanded", "false");
   input.replaceWith(holder); holder.append(input, caret, popup);
   let active = -1, choices: string[] = [];
+  let scrollChanged: ((event: Event) => boolean) | undefined;
   const close = () => { popup.hidden = true; input.setAttribute("aria-expanded", "false"); caret.setAttribute("aria-expanded", "false"); input.removeAttribute("aria-activedescendant"); };
   const select = (value: string) => { input.value = value; close(); input.dispatchEvent(new view.Event("input", { bubbles: true })); input.dispatchEvent(new view.Event("change", { bubbles: true })); close(); input.focus(); };
   const mark = () => { [...popup.children].forEach((button, index) => button.setAttribute("aria-selected", String(index === active))); const button = popup.children[active] as HTMLElement | undefined; if (button) { input.setAttribute("aria-activedescendant", button.id); const top = button.offsetTop, bottom = top + button.offsetHeight; if (top < popup.scrollTop) popup.scrollTop = top; else if (bottom > popup.scrollTop + popup.clientHeight) popup.scrollTop = bottom - popup.clientHeight; } };
@@ -25,7 +27,7 @@ export function attachWorkbenchFieldList(input: HTMLInputElement, values: readon
     const rect = holder.getBoundingClientRect(), width = Math.min(view.innerWidth - 24, fontPreview ? Math.max(rect.width, 250) : Math.max(rect.width, 90));
     const below = view.innerHeight - rect.bottom - 12, above = rect.top - 12, up = below < 130 && above > below, height = Math.min(260, up ? above : below);
     popup.style.width = width + "px"; popup.style.left = Math.max(12, Math.min(rect.left, view.innerWidth - width - 12)) + "px"; popup.style.top = (up ? Math.max(12, rect.top - Math.min(height, choices.length * 30)) : rect.bottom) + "px"; popup.style.maxHeight = height + "px";
-    popup.hidden = false; input.setAttribute("aria-expanded", "true"); caret.setAttribute("aria-expanded", "true"); mark();
+    popup.hidden = false; input.setAttribute("aria-expanded", "true"); caret.setAttribute("aria-expanded", "true"); mark(); scrollChanged = captureWorkbenchScroll(holder);
   };
   caret.addEventListener("mousedown", event => event.preventDefault(), { signal }); caret.addEventListener("click", () => { if (popup.hidden) open(); else close(); input.focus(); }, { signal });
   input.addEventListener("keydown", event => {
@@ -41,7 +43,9 @@ export function attachWorkbenchFieldList(input: HTMLInputElement, values: readon
   popup.addEventListener("pointerdown", event => event.preventDefault(), { signal });
   popup.addEventListener("mousedown", event => event.preventDefault(), { signal });
   input.addEventListener("blur", close, { signal }); view.addEventListener("blur", close, { signal });
-  input.getRootNode().addEventListener("scroll", event => { if (!event.composedPath().includes(popup)) close(); }, { capture: true, signal });
+  const scroll = (event: Event): void => { if (!popup.hidden && !event.composedPath().includes(popup) && scrollChanged?.(event)) close(); };
+  document.addEventListener("scroll", scroll, { capture: true, signal });
+  const root = input.getRootNode(); if (root !== document) root.addEventListener("scroll", scroll, { capture: true, signal });
   view.addEventListener("resize", close, { signal });
   ensureWorkbenchStyle(holder, "doffi-workbench-chrome", workbenchChromeStyles);
   let disposed = false;
