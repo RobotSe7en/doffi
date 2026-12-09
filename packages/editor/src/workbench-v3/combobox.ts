@@ -139,7 +139,7 @@ export function createWorkbenchComboBox(parent: HTMLElement, options: WorkbenchC
   document.addEventListener("pointerdown", event => { if (!event.composedPath().includes(element)) close(); }, { capture: true, signal });
   const outsideFocus = (event: Event): void => { if (!event.composedPath().includes(element)) close(); };
   document.addEventListener("focusin", outsideFocus, { capture: true, signal });
-  const scroll = (event: Event): void => { if (!popup.hidden && !event.composedPath().includes(popup) && scrollChanged?.(event)) close(); };
+  const scroll = (event: Event): void => { if (!popup.hidden && event.target !== input && !event.composedPath().includes(popup) && scrollChanged?.(event)) close(); };
   document.addEventListener("scroll", scroll, { capture: true, signal }); const root = element.getRootNode(); if (root !== document) { root.addEventListener("scroll", scroll, { capture: true, signal }); root.addEventListener("focusin", outsideFocus, { capture: true, signal }); }
   view.addEventListener("blur", close, { signal }); view.addEventListener("resize", close, { signal });
   const update = (next: Partial<WorkbenchComboBoxOptions>): void => {

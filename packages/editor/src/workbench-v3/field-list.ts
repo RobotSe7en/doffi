@@ -43,7 +43,7 @@ export function attachWorkbenchFieldList(input: HTMLInputElement, values: readon
   popup.addEventListener("pointerdown", event => event.preventDefault(), { signal });
   popup.addEventListener("mousedown", event => event.preventDefault(), { signal });
   input.addEventListener("blur", close, { signal }); view.addEventListener("blur", close, { signal });
-  const scroll = (event: Event): void => { if (!popup.hidden && !event.composedPath().includes(popup) && scrollChanged?.(event)) close(); };
+  const scroll = (event: Event): void => { if (!popup.hidden && event.target !== input && !event.composedPath().includes(popup) && scrollChanged?.(event)) close(); };
   document.addEventListener("scroll", scroll, { capture: true, signal });
   const root = input.getRootNode(); if (root !== document) root.addEventListener("scroll", scroll, { capture: true, signal });
   view.addEventListener("resize", close, { signal });
