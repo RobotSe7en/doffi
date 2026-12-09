@@ -20,11 +20,11 @@ export type PresentationEditorProps = PresentationV3EditorOptions & {
 };
 
 /** Workbench props update chrome without replacing the underlying editor. */
-export type WordWorkbenchProps = import("../workbench-v3/word-workbench.js").WordV3WorkbenchOptions & {
+export type WordWorkbenchProps = Omit<import("../workbench-v3/word-workbench.js").WordV3WorkbenchOptions, "disposeSession"> & {
   readonly onWorkbenchChange?: (workbench: import("../workbench-v3/word-workbench.js").WordV3WorkbenchInstance | undefined) => void;
   readonly onEditorChange?: (editor: WordV3Editor | undefined) => void;
 };
-export type WorkbookWorkbenchProps = import("../workbench-v3/workbook-workbench.js").WorkbookV3WorkbenchOptions & {
+export type WorkbookWorkbenchProps = Omit<import("../workbench-v3/workbook-workbench.js").WorkbookV3WorkbenchOptions, "disposeSession"> & {
   readonly session: WorkbookKernelSession;
   readonly onWorkbenchChange?: (workbench: import("../workbench-v3/workbook-workbench.js").WorkbookV3WorkbenchInstance | undefined) => void;
   readonly onEditorChange?: (editor: WorkbookV3Editor | undefined) => void;

@@ -155,7 +155,7 @@ export class PresentationV3Editor {
       bold: formats.every(value => value.bold), italic: formats.every(value => value.italic), underline: formats.every(value => value.underline),
       mixed: Object.fromEntries((["bold", "italic", "underline"] as const).map(key => [key, formats.some(value => value[key] || value.mixed?.[key]) && !formats.every(value => value[key])])),
     } : null;
-    return { mode: this.mode, presenting: this.presentationMode, canUndo: this.session.canUndo, canRedo: this.session.canRedo,
+    return { mode: this.mode, presenting: this.presentationMode, canUndo: this.session.canUndo, canRedo: this.session.canRedo, canPaste: !!this.clipboard.read(),
       activeSlideIndex: slides.findIndex(slide => slide.chunkId === chunkId), slideCount: slides.length,
       slides: slides.map((slide, index) => {
         const loaded = this.session.getSlide(slide.chunkId), titleObject = loaded?.objects.find(object => object.placeholder?.type === "title" || object.placeholder?.type === "ctrTitle") ?? loaded?.objects.find(object => object.kind === "text");
@@ -231,7 +231,7 @@ export class PresentationV3Editor {
     await this.finishTextEdit(); const chunkId = this.activeChunk();
     const view = this.session.getSlide(chunkId)!;
     const ids = this.selectedNodeIds.filter(id => view.nodes.get(id)?.parentId === view.descriptor.rootNodeId);
-    this.clipboard.copy(chunkId, ids);
+    this.clipboard.copy(chunkId, ids); this.emit();
   }
   async cutSelectedObjects(): Promise<void> {
     this.assertEditable(); await this.copySelectedObjects(); const snapshot = this.clipboard.read();

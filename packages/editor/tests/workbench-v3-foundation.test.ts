@@ -23,7 +23,9 @@ import { createWorkbenchDialog } from ${JSON.stringify(workbenchRepository + "/p
 import { createWorkbenchMenu } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/workbench-v3/menu.ts")};
 import { ensureWorkbenchStyle } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/workbench-v3/style-inject.ts")};
 import { workbenchChromeStyles } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/workbench-v3/styles.ts")};
-window.foundation = { createWorkbenchDialog, createWorkbenchMenu, ensureWorkbenchStyle, workbenchChromeStyles };` });
+import { createRibbonShell } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/workbench-v3/ribbon-shell.ts")};
+import { createWorkbenchCommandRegistry } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/workbench-v3/command-registry.ts")};
+window.foundation = { createWorkbenchDialog, createWorkbenchMenu, ensureWorkbenchStyle, workbenchChromeStyles, createRibbonShell, createWorkbenchCommandRegistry };` });
   try {
     const result = await h.page.evaluate(async () => {
       const api = (window as unknown as Record<string, any>).foundation, host = document.getElementById("host")!, shadow = host.attachShadow({ mode: "open" }), scope = document.createElement("div"); shadow.append(scope);
@@ -36,10 +38,21 @@ window.foundation = { createWorkbenchDialog, createWorkbenchMenu, ensureWorkbenc
       const invalid = dialog.dialog.open && revision === 0 && dialog.dialog.querySelector('[role="alert"]').textContent === "validation";
       const menu = api.createWorkbenchMenu({ container: dialog.dialog, trigger: input, items: () => [{ separator: true }, { label: "禁用", enabled: false }, { separator: true }, { separator: true }, { label: "有效", run() {} }, { separator: true }] });
       menu.open(389, 843); const rect = menu.element.getBoundingClientRect(), separators = menu.element.querySelectorAll('[role="separator"]').length;
-      menu.element.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); const nestedEsc = dialog.dialog.open && menu.element.hidden; menu.dispose();
+      menu.element.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); const nestedEsc = dialog.dialog.open && menu.element.hidden; menu.open(); scope.dispatchEvent(new Event("scroll", { bubbles: false, composed: false })); const shadowScrollClosed = menu.element.hidden; menu.dispose();
       changed = true; input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); await new Promise(yes => setTimeout(yes, 30));
-      return { secure: window.isSecureContext, styles: shadow.querySelectorAll('style[data-doffi-style="test"]').length, invalid, nestedEsc, fits: rect.left >= 8 && rect.right <= 382 && rect.top >= 8 && rect.bottom <= 836, separators, revision, restored, removed: !dialog.dialog.isConnected };
+      let contextual = false;
+      const registry = api.createWorkbenchCommandRegistry([], () => ({ mode: "edit", composing: false, selection: true }));
+      const shell = api.createRibbonShell(scope, { kind: "document", target: registry, mode: "edit", onModeChange() {}, tabs: [{ id: "home", label: "开始", render() {} }, { id: "custom", label: "扩展工具", contextual: true, isVisible: () => contextual, render(panel: HTMLElement) { panel.textContent = "Host extension"; } }] });
+      contextual = true; shell.refresh(); shell.setTab("custom"); const contextualShown = shell.activeTab === "custom"; contextual = false; shell.refresh(); const contextualFallback = shell.activeTab === "home"; shell.dispose(); registry.dispose();
+      return { contextualShown, contextualFallback, secure: window.isSecureContext, styles: shadow.querySelectorAll('style[data-doffi-style="test"]').length, invalid, nestedEsc, shadowScrollClosed, fits: rect.left >= 8 && rect.right <= 382 && rect.top >= 8 && rect.bottom <= 836, separators, revision, restored, removed: !dialog.dialog.isConnected };
     });
-    expect(result).toMatchObject({ secure: false, styles: 1, invalid: true, nestedEsc: true, fits: true, separators: 1, revision: 1, restored: { submitted: true, userChanged: true }, removed: true }); expect(h.errors).toEqual([]);
+    expect(result).toMatchObject({ contextualShown: true, contextualFallback: true, secure: false, styles: 1, invalid: true, nestedEsc: true, shadowScrollClosed: true, fits: true, separators: 1, revision: 1, restored: { submitted: true, userChanged: true }, removed: true }); expect(h.errors).toEqual([]);
   } finally { await h.close(); }
+});
+
+it("serializes tasks enqueued synchronously by state observers and settles the entire chain", async () => {
+  const order: string[] = []; let nested: Promise<void> | undefined, entered = false;
+  const queue = createWorkbenchCommandQueue(() => { if (queue.pending && !entered) { entered = true; nested = queue.run(async () => { order.push("nested"); }); } });
+  const first = queue.run(async () => { order.push("first-start"); await new Promise<void>(yes => setTimeout(yes, 0)); order.push("first-end"); });
+  await queue.settled(); await first; await nested; expect(order).toEqual(["first-start", "first-end", "nested"]); expect(queue.pending).toBe(0); queue.dispose();
 });

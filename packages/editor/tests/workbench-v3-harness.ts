@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { chromium } from "@playwright/test";
 import type { Browser, Page } from "@playwright/test";
 import { build } from "vite";
+import type { Plugin } from "vite";
 import { resolveLocalBrowserExecutable } from "../../../scripts/playwright.mjs";
 
 export const workbenchRepository: string = fileURLToPath(new URL("../../../", import.meta.url));
@@ -12,6 +13,7 @@ export interface WorkbenchBrowserOptions {
   /** Bundled module source. Imports can use absolute repository paths. */
   readonly entry: string;
   readonly viewport?: { readonly width: number; readonly height: number };
+  readonly plugins?: readonly Plugin[];
   readonly hostname?: "127.0.0.1" | "doffi.lan";
 }
 export interface WorkbenchBrowser {
@@ -29,7 +31,7 @@ export async function createWorkbenchV3Browser(options: WorkbenchBrowserOptions)
   const cleanup = async (): Promise<void> => { await browser?.close(); if (server.listening) await new Promise<void>(yes => server.close(() => yes())); await rm(directory, { recursive: true, force: true }); };
   try {
     await writeFile(entry, options.entry);
-    await build({ configFile: false, logLevel: "error", resolve: { alias: {
+    await build({ configFile: false, logLevel: "error", define: { "process.env.NODE_ENV": JSON.stringify("production") }, plugins: options.plugins ? Array.from(options.plugins) : [], resolve: { alias: {
       "@doffi/core": resolve(workbenchRepository, "packages/core/src/index.ts"),
       "@doffi/render": resolve(workbenchRepository, "packages/render/src/index.ts"),
     } }, build: { target: "es2019", minify: false, outDir: resolve(directory, "dist"), lib: { entry, formats: ["iife"], name: "WorkbenchV3Test", fileName: () => "runtime.js" } } });

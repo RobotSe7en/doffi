@@ -115,3 +115,16 @@ it("isolates ShadowRoot instances, host styles and narrow chrome while retaining
 })()`);
   expect(result).toMatchObject({ isolated: true, styleCount: 1, hostUnchanged: true, original: 1, cloned: 2, undone: 1, fits: true, failures: [] });
 });
+
+it("uses the editor clipboard after keyboard copy and routes print from external notes and native text", async () => {
+  const result = await harness.page.evaluate<Record<string, any>>(String.raw`(async()=>{
+    let prints=0;const requests=[];const {instance:w,session:s,failures}=await window.createPresentationWorkbench(undefined,{hostActions:{onPrint:()=>{prints++}},onRequest:kind=>requests.push(kind)}),e=w.editor;
+    const id=await e.insertTextBox('clipboard');await e.idle();e.element.dispatchEvent(new KeyboardEvent('keydown',{key:'c',ctrlKey:true,bubbles:true,composed:true,cancelable:true}));await e.idle();await w.settled();
+    const pasteEnabled=w.commands().find(command=>command.id==='paste').enabled;await w.executeCommand('paste');const objects=s.getSlide(e.stage.activeChunkId).objects.length;
+    const notes=w.element.querySelector('[aria-label="演讲者备注"]');notes.focus();const key=new KeyboardEvent('keydown',{key:'p',ctrlKey:true,bubbles:true,composed:true,cancelable:true});notes.dispatchEvent(key);await w.settled();
+    await e.beginTextEdit(id);const text=e.stage.root.querySelector('[data-presentation-editing]');text.dispatchEvent(new KeyboardEvent('keydown',{key:'p',ctrlKey:true,bubbles:true,composed:true,cancelable:true}));await w.settled();
+    w.update({mode:'readonly'});w.update({mode:'edit'});await w.settled();const lastMode=e.editingMode;
+    await w.dispose();await s.dispose();return{pasteEnabled,objects,prints,requests,prevented:key.defaultPrevented,lastMode,failures};
+  })()`);
+  expect(result).toMatchObject({ pasteEnabled: true, objects: 2, prints: 2, requests: ["print", "print"], prevented: true, lastMode: "edit", failures: [] });
+});

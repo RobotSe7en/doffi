@@ -52,7 +52,8 @@ export function createRibbonShell(container: HTMLElement, options: RibbonShellOp
   const mode = document.createElement("button"); mode.type = "button"; mode.addEventListener("click", () => { try { config.onModeChange(config.mode === "edit" ? "readonly" : "edit"); } catch (error) { config.onError?.(error); } });
   header.append(qat, back, autosave, title, extras, mode);
   tablist.className = "wb-tabs"; tablist.setAttribute("role", "tablist"); tablist.setAttribute("aria-label", "功能区"); panel.className = "wb-ribbon"; content.className = "wb-content"; status.className = "wb-status"; status.setAttribute("role", "status"); root.append(header, tablist, panel, content, status); container.append(root); ensureWorkbenchStyle(root, "doffi-workbench-chrome", workbenchChromeStyles);
-  const allowed = (spec: WorkbenchTabSpec): boolean => spec.visible !== false && !(config.mode === "readonly" && (spec.editOnly || "contextual" in spec));
+  const visible = (spec: WorkbenchTabSpec): boolean => spec.visible !== false && (!("isVisible" in spec) || (spec as WorkbenchContextualTabSpec).isVisible?.() !== false);
+  const allowed = (spec: WorkbenchTabSpec): boolean => visible(spec) && !(config.mode === "readonly" && (spec.editOnly || "contextual" in spec));
   const closeTips = (): void => { tips = false; prefix = ""; for (const tip of tablist.querySelectorAll(".office-keytip")) tip.remove(); };
   function setTab(next: string): void {
     const entry = entries.get(next) ?? Array.from(entries.values()).find(value => value.spec.label === next); if (!entry || !allowed(entry.spec)) return;
@@ -67,7 +68,7 @@ export function createRibbonShell(container: HTMLElement, options: RibbonShellOp
     saveSwitch.disabled = !!config.busy || !config.hostActions?.autosave || !!config.hostActions.autosave.disabled; saveSwitch.setAttribute("aria-checked", String(config.hostActions?.autosave?.enabled ?? false)); saveSwitch.textContent = config.hostActions?.autosave?.enabled ? "开" : "关";
     const collapsed = config.mode === "readonly" && active === "home"; panel.hidden = collapsed; panel.dataset.collapsed = String(collapsed);
     for (const [key, entry] of entries) {
-      entry.button.hidden = entry.spec.visible === false || config.mode === "readonly" && "contextual" in entry.spec;
+      entry.button.hidden = !visible(entry.spec) || config.mode === "readonly" && "contextual" in entry.spec;
       entry.button.disabled = !allowed(entry.spec); entry.button.tabIndex = key === active ? 0 : -1; entry.button.setAttribute("aria-selected", String(key === active)); entry.panel.hidden = key !== active;
       if (key === active && !collapsed && !entry.rendered) { entry.rendered = true; entry.spec.render(entry.panel); }
     }

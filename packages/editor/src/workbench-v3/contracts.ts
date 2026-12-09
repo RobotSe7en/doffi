@@ -35,6 +35,8 @@ export interface WorkbenchTabSpec {
 }
 export interface WorkbenchContextualTabSpec extends WorkbenchTabSpec {
   readonly contextual: true;
+  /** Evaluated on editor state updates without rebuilding the panel. */
+  readonly isVisible?: () => boolean;
 }
 export interface WorkbenchContextMenuItem {
   readonly id?: string;

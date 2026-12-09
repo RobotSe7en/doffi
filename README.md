@@ -103,7 +103,9 @@ const { bytes } = await exportChunkedPackageToOffice(store, { verifyReopen: true
 await writeFile("output.docx", bytes);
 ```
 
-浏览器公开 `mountWordV3Editor`、`mountWorkbookV3Editor`、`mountPresentationV3Editor`；可选的 `@doffi/editor/react` 提供 `WordEditor`、`WorkbookEditor`、`PresentationEditor` 三个薄封装，接收宿主拥有的对应 Kernel 会话。普通 JavaScript 宿主无需 React。原生来源保留在 [DOCX](examples/docx/)、[PPTX](examples/pptx/) 与 [XLSX](examples/xlsx/)。
+浏览器公开 `mountWordV3Editor`、`mountWorkbookV3Editor`、`mountPresentationV3Editor`；可选的 `@doffi/editor/react` 提供 `WordEditor`、`WorkbookEditor`、`PresentationEditor` 三个薄封装，接收宿主拥有的对应 Kernel 会话。普通 JavaScript 宿主无需 React。
+
+完整 SDK 工作台另提供 `mountWordV3Workbench`、`mountWorkbookV3Workbench`、`mountPresentationV3Workbench`；可选 React 入口提供 `WordWorkbench`、`WorkbookWorkbench`、`PresentationWorkbench`。三格式共用 DOM 工作台、命令状态、Office 选项卡和原生对话框；宿主只需提供会话与文件回调。React 的标题、模式、忙碌状态和回调更新保留同一画布，外部会话由宿主释放，详见[接入说明](docs/workbench.md#v3-sdk-公共工作台)。原生来源保留在 [DOCX](examples/docx/)、[PPTX](examples/pptx/) 与 [XLSX](examples/xlsx/)。
 
 ### 开发与验证
 

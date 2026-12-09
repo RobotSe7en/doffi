@@ -70,9 +70,11 @@ export function mountWorkbookV3Workbench(container: HTMLElement, session: Workbo
   const specs: WorkbenchCommandSpec[] = [];
   const add = (id: string, label: string, action: () => Promise<unknown> | unknown, editing = true, enabled?: () => boolean, reason?: () => string): void => { specs.push({ id, label, editing, ...(enabled ? { enabled } : {}), ...(reason ? { reason } : {}), run: () => perform(action) }); };
   const whole = (id: string, label: string, action: () => Promise<unknown> | unknown, enabled: () => boolean = () => true): void => add(id, label, action, true, () => structural() && enabled(), structureReason);
+  let preparedHostDepth = 0;
   const hostAction = (key: "onNew" | "onOpen" | "onExportNative" | "onExportPdf" | "onExportPng" | "onPrint"): WorkbenchHostAction | undefined => config.hostActions?.[key];
+  const invokePreparedHost = async (action: WorkbenchHostAction | undefined): Promise<void> => { preparedHostDepth++; try { await action?.(); } finally { preparedHostDepth--; } };
   const fileInput = document.createElement("input"); fileInput.type = "file"; fileInput.accept = ".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"; fileInput.hidden = true; fileInput.setAttribute("aria-label", "打开 XLSX 文件"); fileInput.addEventListener("change", () => { const file = fileInput.files?.[0]; fileInput.value = ""; if (file && config.hostActions?.onOpenFile) { const callback = config.hostActions.onOpenFile; void run(() => callback(file)).catch(report); } });
-  for (const [id, label, key] of [["new", "新建工作簿", "onNew"], ["export-native", "导出 XLSX", "onExportNative"], ["export-pdf", "导出 PDF", "onExportPdf"], ["export-png", "导出 PNG", "onExportPng"]] as const) add(id, label, () => hostAction(key)?.(), false, () => !!hostAction(key), () => "宿主未配置此文件操作");
+  for (const [id, label, key] of [["new", "新建工作簿", "onNew"], ["export-native", "导出 XLSX", "onExportNative"], ["export-pdf", "导出 PDF", "onExportPdf"], ["export-png", "导出 PNG", "onExportPng"]] as const) add(id, label, () => invokePreparedHost(hostAction(key)), false, () => !!hostAction(key), () => "宿主未配置此文件操作");
   specs.push({ id: "open", label: "打开 XLSX", immediate: true, enabled: () => !!config.hostActions?.onOpen || !!config.hostActions?.onOpenFile, reason: () => "宿主未配置此文件操作", run: () => { if (config.hostActions?.onOpen) return config.hostActions.onOpen(); fileInput.click(); return undefined; } });
   specs.push({ id: "print", label: "打印预览", immediate: true, enabled: () => !!config.hostActions?.onPrint, reason: () => "宿主未配置打印操作", run: () => config.hostActions?.onPrint?.() });
   add("undo", "撤销", () => editor.undo(), true, () => state.canUndo); add("redo", "重做", () => editor.redo(), true, () => state.canRedo);
@@ -121,21 +123,23 @@ export function mountWorkbookV3Workbench(container: HTMLElement, session: Workbo
     layout.prepend(panels.formula); main.append(panels.find); layout.append(panels.review, panels.diagnostics, panels.sheets); panels.setAgentRuns(agentRuns); for (const issue of pendingDiagnostics) panels.diagnostic(issue); pendingDiagnostics.length = 0; if (pendingFonts) panels.fontDiagnostics(pendingFonts); pendingFonts = undefined;
     await editor.clipboardReady(); if (disposed) return; initialized = true; refresh();
   });
+  let modeGeneration = 0;
   async function applyMode(next: WorkbenchMode, notify: boolean): Promise<void> {
+    const generation = ++modeGeneration;
     if (next !== "readonly" && next !== "edit") throw new DocumentError("InvalidOperation", "未知工作台模式。");
     if (disposed || composing()) throw new DocumentError("InvalidOperation", "请先完成当前输入。");
     if (next === mode) return;
-    await run(() => { editor.setMode(next); mode = next; config = { ...config, mode: next }; refresh(); if (notify) config.onModeChange?.(next); });
+    await run(() => { if (generation !== modeGeneration) return; editor.setMode(next); mode = next; config = { ...config, mode: next }; refresh(); if (notify) config.onModeChange?.(next); });
   }
   function setMode(next: WorkbenchMode): Promise<void> { return applyMode(next, true); }
   refresh();
   return { element: shell.element, editor, ready,
     commands: () => target.commands(), executeCommand: id => target.executeCommand(id), subscribeCommands: listener => target.subscribeCommands(listener), setMode,
     setTab(id: string): void { shell?.setTab(id); refresh(); },
-    update(next: WorkbenchUpdate): void { if (disposed) return; config = { ...config, ...next }; shell?.update({ ...next, mode }); if (next.mode !== undefined && next.mode !== mode) void applyMode(next.mode, false).catch(report); refresh(); },
-    async flush(): Promise<void> { await ready; await run(async () => {}); },
-    async settled(): Promise<void> { await ready; await target.queue.settled(); await editor.settled(); await editor.clipboardReady(); },
-    setAgentRuns(ids: readonly string[]): void { if (disposed) return; agentRuns = Array.from(new Set(ids)); panels?.setAgentRuns(agentRuns); },
+    update(next: WorkbenchUpdate): void { if (disposed) return; config = { ...config, ...next }; shell?.update({ ...next, mode }); if (next.mode !== undefined) void applyMode(next.mode, false).catch(report); refresh(); },
+    async flush(): Promise<void> { await ready; if (preparedHostDepth) await prepare(); else await run(async () => {}); },
+    async settled(): Promise<void> { await ready; if (!preparedHostDepth) await target.queue.settled(); await editor.settled(); await editor.clipboardReady(); await panels?.settled(); },
+    setAgentRuns(ids: readonly string[]): void { if (disposed) return; const next = Array.from(new Set(ids)); if (next.length === agentRuns.length && next.every((id, index) => id === agentRuns[index])) return; agentRuns = next; panels?.setAgentRuns(agentRuns); },
     async dispose(): Promise<void> { if (disposed) return; disposed = true; target.dispose(); cleanup.splice(0).forEach(off => off()); panels?.dispose(); pendingDiagnostics.length = 0; pendingFonts = undefined; buffer = undefined; shell?.dispose(); await editor.dispose(); },
   };
 }

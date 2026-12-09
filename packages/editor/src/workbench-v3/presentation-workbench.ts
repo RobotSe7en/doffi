@@ -24,7 +24,7 @@ export interface PresentationV3WorkbenchInstance extends WorkbenchInstance<Prese
 const shapeNames: Readonly<Record<string, string>> = { rect: "矩形", roundRect: "圆角矩形", ellipse: "椭圆", triangle: "三角形", diamond: "菱形", parallelogram: "平行四边形", trapezoid: "梯形", pentagon: "五边形", hexagon: "六边形", rightArrow: "右箭头", leftArrow: "左箭头", upArrow: "上箭头", downArrow: "下箭头", leftRightArrow: "双向箭头", chevron: "燕尾箭头", line: "直线", arc: "弧形" };
 export function mountPresentationV3Workbench(container: HTMLElement, session: PresentationKernelSession, options: PresentationV3WorkbenchOptions = {}): PresentationV3WorkbenchInstance {
   const document = container.ownerDocument;
-  let editor: PresentationV3Editor | undefined, panels: PresentationV3WorkbenchPanels | undefined, shell: RibbonShell | undefined, state: PresentationV3EditorState | undefined, disposed = false, readyState = false, copied = false, immediatePrinting = false, modeGeneration = 0, config: PresentationV3WorkbenchOptions = { ...options, mode: options.mode ?? "edit" };
+  let editor: PresentationV3Editor | undefined, panels: PresentationV3WorkbenchPanels | undefined, shell: RibbonShell | undefined, state: PresentationV3EditorState | undefined, disposed = false, readyState = false, immediatePrinting = false, modeGeneration = 0, preparedHostDepth = 0, config: PresentationV3WorkbenchOptions = { ...options, mode: options.mode ?? "edit" };
   let preset: Extract<PresentationObject, { kind: "geometry" }>["preset"] = "rect", chartKind: "column" | "line" | "pie" = "column", quickRows = 2, quickColumns = 2, mergeRow = 1, mergeColumn = 2;
   const report = (error: unknown): void => { if (disposed) return; if (config.onError) config.onError(error); else { alert.textContent = error instanceof Error ? error.message : String(error); alert.hidden = false; } };
   const alert = document.createElement("div"); alert.className = "wb-error"; alert.setAttribute("role", "alert"); alert.hidden = true;
@@ -41,7 +41,7 @@ export function mountPresentationV3Workbench(container: HTMLElement, session: Pr
   };
   const cell = (): PresentationV3TableCellRef | undefined => state?.activeTableCell ?? tableCells()[0];
   const command = (id: string, label: string, work: () => void | Promise<unknown>, editing = true, extra: Omit<WorkbenchCommandSpec, "id" | "label" | "run" | "editing"> = {}): WorkbenchCommandSpec => ({ id, label, editing, ...extra, run: async () => { await panels?.flushNotes(); await current().idle(); await work(); await current().idle(); } });
-  const host = (id: string, label: string, key: keyof Pick<WorkbenchHostActions, "onNew" | "onOpen" | "onExportNative" | "onExportPdf" | "onExportPng" | "onPrint">): WorkbenchCommandSpec => command(id, label, () => config.hostActions?.[key]?.(), false, { enabled: () => !!config.hostActions?.[key] || key === "onOpen" && !!config.hostActions?.onOpenFile, reason: () => "宿主未配置" + label, ...(key === "onPrint" ? { immediate: true } : {}) });
+  const host = (id: string, label: string, key: keyof Pick<WorkbenchHostActions, "onNew" | "onOpen" | "onExportNative" | "onExportPdf" | "onExportPng" | "onPrint">): WorkbenchCommandSpec => command(id, label, async () => { preparedHostDepth++; try { await config.hostActions?.[key]?.(); } finally { preparedHostDepth--; } }, false, { enabled: () => !!config.hostActions?.[key] || key === "onOpen" && !!config.hostActions?.onOpenFile, reason: () => "宿主未配置" + label, ...(key === "onPrint" ? { immediate: true } : {}) });
   const specs: WorkbenchCommandSpec[] = [
     host("new", "新建演示文稿", "onNew"), host("open", "打开 PPTX", "onOpen"), host("export-native", "下载 PPTX", "onExportNative"), host("export-pdf", "下载 PDF", "onExportPdf"), host("export-png", "下载 PNG", "onExportPng"), { id: "print", label: "打印预览", immediate: true, enabled: () => !!config.hostActions?.onPrint, reason: () => "宿主未配置打印预览", run: () => {
       immediatePrinting = true;
@@ -51,7 +51,7 @@ export function mountPresentationV3Workbench(container: HTMLElement, session: Pr
     command("add-slide", "新建幻灯片", () => current().addSlide()), command("duplicate-slide", "复制幻灯片", () => current().duplicateSlide()), command("delete-slide", "删除幻灯片", () => current().deleteSlide(), true, { enabled: () => (state?.slideCount ?? 0) > 1 }),
     command("slide-up", "上移幻灯片", () => current().reorderSlide(state?.slides[(state?.activeSlideIndex ?? 0) - 1]?.chunkId), true, { enabled: () => (state?.activeSlideIndex ?? 0) > 0 }), command("slide-down", "下移幻灯片", () => current().reorderSlide(state?.slides[(state?.activeSlideIndex ?? 0) + 2]?.chunkId), true, { enabled: () => (state?.activeSlideIndex ?? 0) + 1 < (state?.slideCount ?? 0) }),
     command("select-all", "全选对象", async () => { const e = current(); await e.finishTextEdit(); const chunkId = e.stage.activeChunkId, view = chunkId ? session.getSlide(chunkId) : undefined; e.select(view?.objects.filter(object => view.nodes.get(object.nodeId)?.parentId === view.descriptor.rootNodeId).map(object => object.nodeId) ?? []); }, false),
-    command("copy", "复制对象", async () => { await current().copySelectedObjects(); copied = true; }, false, { selection: true }), command("cut", "剪切对象", async () => { await current().cutSelectedObjects(); copied = true; }, true, { selection: true }), command("paste", "粘贴对象", () => current().pasteObjects(), true, { enabled: () => copied, reason: () => "请先复制或剪切对象" }), command("clone", "克隆对象", () => current().duplicateSelectedObjects(), true, { selection: true }), command("delete", "删除对象", () => current().deleteSelection(), true, { selection: true }),
+    command("copy", "复制对象", async () => { await current().copySelectedObjects(); }, false, { selection: true }), command("cut", "剪切对象", async () => { await current().cutSelectedObjects(); }, true, { selection: true }), command("paste", "粘贴对象", () => current().pasteObjects(), true, { enabled: () => !!state?.canPaste, reason: () => "请先复制或剪切对象" }), command("clone", "克隆对象", () => current().duplicateSelectedObjects(), true, { selection: true }), command("delete", "删除对象", () => current().deleteSelection(), true, { selection: true }),
     ...(["bold", "italic", "underline"] as const).map(field => command(field, field === "bold" ? "加粗" : field === "italic" ? "斜体" : "下划线", () => current().toggleFormat(field), true, { enabled: () => !!(state?.textEditing ?? state?.selectionTextFormat), active: () => { const format = state?.textEditing ?? state?.selectionTextFormat; return format?.mixed?.[field] ? "mixed" : format?.[field] ?? false; } })),
     command("front", "置顶", () => current().bringToFront(), true, { selection: true }), command("back", "置底", () => current().sendToBack(), true, { selection: true }), command("forward", "上移一层", () => current().bringForward(), true, { selection: true }), command("backward", "下移一层", () => current().sendBackward(), true, { selection: true }),
     ...(["left", "center", "right", "top", "middle", "bottom"] as const).map(axis => command("align-" + axis, ({ left: "左对齐", center: "水平居中", right: "右对齐", top: "顶端对齐", middle: "垂直居中", bottom: "底端对齐" })[axis], () => current().alignSelected(axis), true, { selection: true })),
@@ -103,7 +103,7 @@ export function mountPresentationV3Workbench(container: HTMLElement, session: Pr
   const openFile = document.createElement("input"); openFile.type = "file"; openFile.accept = ".pptx"; openFile.className = "wb-ppt-file"; openFile.setAttribute("aria-label", "Presentation v3 打开 PPTX"); shell.element.append(openFile); openFile.addEventListener("change", () => { const file = openFile.files?.[0]; openFile.value = ""; if (file && config.hostActions?.onOpenFile) void run(() => config.hostActions!.onOpenFile!(file), false).catch(report); });
   const openSpec = specs.find(spec => spec.id === "open")!;
   Object.assign(openSpec, { run: (): void | Promise<unknown> => config.hostActions?.onOpen ? config.hostActions.onOpen() : openFile.click() });
-  editor = mountPresentationV3Editor(editorHost, session, { ...options, mode: config.mode ?? "edit", thumbnails: false, chrome: { toolbar: false, notes: false, collaboration: false }, onError: report, onRequest: () => execute("print") });
+  editor = mountPresentationV3Editor(editorHost, session, { ...options, mode: config.mode ?? "edit", thumbnails: false, chrome: { toolbar: false, notes: false, collaboration: false }, onError: report, onRequest: () => requestPrint() });
   panels = new PresentationV3WorkbenchPanels({ root: shell.element, content: shell.content, center, editor, target: registry, busy: unavailable, run, onError: report });
   const summary = document.createElement("span"), controls = document.createElement("div"), zoom = document.createElement("span"); controls.className = "wb-ppt-status-controls"; zoom.setAttribute("aria-label", "当前幻灯片缩放"); shell.status.append(summary, controls); controls.append(zoom); createWorkbenchButton(controls, "fit", registry, undefined, report); createWorkbenchButton(controls, "present-current", registry, "从当前页放映", report);
   const refresh = (): void => {
@@ -115,8 +115,10 @@ export function mountPresentationV3Workbench(container: HTMLElement, session: Pr
   };
   const off = editor.subscribe(refresh), offCommands = registry.subscribeCommands(() => { if (editor && panels) { panels.update(editor.getState()); shell?.update({ busy: unavailable() }); } });
   const zoomObserver = new document.defaultView!.ResizeObserver(() => { if (!disposed && editor) { editor.stage.resize(); zoom.textContent = `${Math.round(editor.getState().zoom * 100)}%`; } }); zoomObserver.observe(editor.stage.element);
+  const requestPrint = (): void => { config.onRequest?.("print"); execute("print"); };
   const keydown = (event: KeyboardEvent): void => {
     if (event.defaultPrevented || disposed || !event.composedPath().includes(shell!.element)) return;
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "p") { event.preventDefault(); event.stopPropagation(); if (!event.isComposing && !composing()) requestPrint(); return; }
     const target = event.composedPath()[0] as HTMLElement;
     if (!state?.presenting && ["PageUp", "PageDown", "Home", "End"].includes(event.key) && !target.closest("input,textarea,select,button,[contenteditable=true]")) {
       event.preventDefault(); event.stopPropagation(); const at = state?.activeSlideIndex ?? 0, count = state?.slideCount ?? 0, next = event.key === "Home" ? 0 : event.key === "End" ? count - 1 : at + (event.key === "PageUp" ? -1 : 1);
@@ -135,15 +137,15 @@ export function mountPresentationV3Workbench(container: HTMLElement, session: Pr
   }
   async function setMode(mode: WorkbenchMode): Promise<void> {
     if (disposed || composing() || registry.queue.pending || immediatePrinting) throw new DocumentError("InvalidOperation", "请先完成当前输入或命令。");
-    const generation = ++modeGeneration; await panels?.flushNotes(); if (disposed || generation !== modeGeneration) return;
+    const generation = ++modeGeneration; if (mode === current().editingMode) return; await panels?.flushNotes(); if (disposed || generation !== modeGeneration) return;
     current().setMode(mode); config = { ...config, mode }; shell?.update({ mode }); config.onModeChange?.(mode); refresh();
   }
   const ready = Promise.all([editor.ready, panels.ready]).then(() => { if (!disposed) { readyState = true; refresh(); } });
   const instance: PresentationV3WorkbenchInstance = {
     element: shell.element, editor, ready, commands: () => registry.commands(), executeCommand: id => registry.executeCommand(id), subscribeCommands: listener => registry.subscribeCommands(listener), setMode, setTab: id => shell?.setTab(id),
-    update(next: WorkbenchUpdate): void { if (disposed) return; if (next.mode !== undefined && next.mode !== state?.mode) void setMode(next.mode).catch(report); config = { ...config, ...next }; shell?.update(next); refresh(); },
-    async flush(): Promise<void> { await registry.queue.settled(); await panels?.flushNotes(); await current().finishTextEdit(); await current().idle(); await session.flush(); },
-    async settled(): Promise<void> { await registry.queue.settled(); await current().idle(); },
+    update(next: WorkbenchUpdate): void { if (disposed) return; if (next.mode !== undefined) void setMode(next.mode).catch(report); config = { ...config, ...next }; shell?.update(next); refresh(); },
+    async flush(): Promise<void> { if (!preparedHostDepth) await registry.queue.settled(); await panels?.flushNotes(); await current().finishTextEdit(); await current().idle(); await session.flush(); },
+    async settled(): Promise<void> { if (!preparedHostDepth) await registry.queue.settled(); await current().idle(); },
     dispose(): void { if (disposed) return; disposed = true; zoomObserver.disconnect(); off(); offCommands(); registry.dispose(); shell?.element.removeEventListener("keydown", keydown, true); panels?.dispose(); if (document.fullscreenElement === editor?.element) void document.exitFullscreen().catch(() => {}); editor?.dispose(); shell?.dispose(); },
   };
   refresh(); return instance;

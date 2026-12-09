@@ -28,14 +28,14 @@ it("mounts isolated accessible chrome outside the two-canvas editor and updates 
       const counts = { nodes: root.querySelectorAll("*").length, canvases: canvases.length, cells: root.querySelectorAll("td,th,[data-row][data-column]").length, reviewInside: !!root.querySelector("[data-doffi-workbook-review]") };
       wb.setTab("data"); await wb.setMode("readonly"); const fallback = wb.element.querySelector('[role="tab"][aria-selected="true"]').textContent, collapsed = wb.element.querySelector(".wb-ribbon").hidden, dataDisabled = wb.element.querySelector('[role="tab"][aria-controls$="-data"]').disabled;
       wb.setTab("view"); const viewExpanded = !wb.element.querySelector(".wb-ribbon").hidden;
-      await wb.setMode("edit"); wb.update({ title: "已更新", className: "host-theme" });
+      await wb.setMode("edit"); wb.update({ mode: "readonly" }); wb.update({ mode: "edit" }); await wb.settled(); const lastModeWins = wb.editor.currentMode === "edit"; wb.update({ title: "已更新", className: "host-theme" });
       const sameCanvas = root === wb.editor.element && canvases.every((canvas, index) => canvas === root.querySelectorAll("canvas")[index]);
       const firstLabel = host.querySelector("header h1").textContent, secondLabel = second.host.querySelector("header h1").textContent;
       await wb.dispose(); const disabled = wb.commands().every((command: any) => !command.enabled); let rejected = false; try { await wb.executeCommand("copy"); } catch (error: any) { rejected = error.code === "InvalidOperation"; }
       const externalSessionAlive = (await session.getCell("s1", 0, 0)).value === 0, removed = !host.querySelector(".doffi-wb-root"); await second.wb.dispose(); await session.dispose(); await second.session.dispose();
-      return { counts, uniqueIds: new Set(ids).size === ids.length, fallback, collapsed, dataDisabled, viewExpanded, sameCanvas, firstLabel, secondLabel, disabled, rejected, externalSessionAlive, removed, insecure: !window.isSecureContext };
+      return { lastModeWins, counts, uniqueIds: new Set(ids).size === ids.length, fallback, collapsed, dataDisabled, viewExpanded, sameCanvas, firstLabel, secondLabel, disabled, rejected, externalSessionAlive, removed, insecure: !window.isSecureContext };
     });
-    expect(result).toMatchObject({ counts: { canvases: 2, cells: 0, reviewInside: false }, uniqueIds: true, fallback: "开始", collapsed: true, dataDisabled: true, viewExpanded: true, sameCanvas: true, firstLabel: "已更新", secondLabel: "第二工作簿", disabled: true, rejected: true, externalSessionAlive: true, removed: true, insecure: true }); expect(result.counts.nodes).toBeLessThan(100); expect(h.errors).toEqual([]);
+    expect(result).toMatchObject({ lastModeWins: true, counts: { canvases: 2, cells: 0, reviewInside: false }, uniqueIds: true, fallback: "开始", collapsed: true, dataDisabled: true, viewExpanded: true, sameCanvas: true, firstLabel: "已更新", secondLabel: "第二工作簿", disabled: true, rejected: true, externalSessionAlive: true, removed: true, insecure: true }); expect(result.counts.nodes).toBeLessThan(100); expect(h.errors).toEqual([]);
   } finally { await h.close(); }
 });
 
@@ -54,11 +54,11 @@ it("serializes delayed commits and native paste, keeps formula provenance and ga
       hold = false; release?.(); await wb.settled(); const pasted = await session.getCell("s1", 0, 0); await session.undo(); const formulaBeforePaste = await session.getCell("s1", 0, 0); await session.redo();
       await editor.beginEdit(1, 0, "floating"); const floatingDisabled = wb.commands().filter((command: any) => ["apply-style", "insert-row", "merge"].includes(command.id)).every((command: any) => !command.enabled);
       editor.floatingEditor.element.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true })); let refused = false; try { await wb.setMode("readonly"); } catch (error: any) { refused = error.code === "InvalidOperation"; }
-      const imeDisabled = wb.commands().every((command: any) => !command.enabled); editor.floatingEditor.element.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true })); editor.cancelEdit(); await wb.settled(); const enabledAfter = wb.commands().find((command: any) => command.id === "insert-row").enabled;
+      const imeDisabled = wb.commands().every((command: any) => !command.enabled); editor.floatingEditor.element.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true })); editor.cancelEdit(); await wb.settled(); const enabledAfter = wb.commands().find((command: any) => command.id === "insert-row").enabled, formulaAfterCancel = formula.value;
       formula.focus(); formula.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true })); formula.value = "中文草稿"; formula.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: true })); const held = formula.value, formulaImeDisabled = wb.commands().every((command: any) => !command.enabled); formula.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true })); formula.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-      await wb.dispose(); await session.dispose(); return { disabledWhilePending, pasteCaptured: paste.defaultPrevented, pasted: pasted.formula, formulaBeforePaste: formulaBeforePaste.formula, floatingDisabled, refused, imeDisabled, enabledAfter, held, formulaImeDisabled };
+      await wb.dispose(); await session.dispose(); return { formulaAfterCancel, disabledWhilePending, pasteCaptured: paste.defaultPrevented, pasted: pasted.formula, formulaBeforePaste: formulaBeforePaste.formula, floatingDisabled, refused, imeDisabled, enabledAfter, held, formulaImeDisabled };
     });
-    expect(result).toMatchObject({ disabledWhilePending: true, pasteCaptured: true, pasted: "=SUM(C1:C2)", formulaBeforePaste: "=SUM(B1:B2)", floatingDisabled: true, refused: true, imeDisabled: true, enabledAfter: true, held: "中文草稿", formulaImeDisabled: true }); expect(h.errors).toEqual([]);
+    expect(result).toMatchObject({ formulaAfterCancel: "=SUM(C1:C2)", disabledWhilePending: true, pasteCaptured: true, pasted: "=SUM(C1:C2)", formulaBeforePaste: "=SUM(B1:B2)", floatingDisabled: true, refused: true, imeDisabled: true, enabledAfter: true, held: "中文草稿", formulaImeDisabled: true }); expect(h.errors).toEqual([]);
   } finally { await h.close(); }
 });
 
@@ -124,5 +124,19 @@ it("opens bounded loaded-tile find from Ctrl+F and commits drafts before host ex
       await wb.dispose(); await session.dispose(); return { exported, printed, immediate, found, loaded, after, aborted, bounded: bounds.length, sameCanvas };
     });
     expect(result).toMatchObject({ exported: "=SUM(B1:B2)", printed: 99, immediate: true, found: true, aborted: true, bounded: 3, sameCanvas: true }); expect(result.after).toEqual(result.loaded); expect(h.errors).toEqual([]);
+  } finally { await h.close(); }
+});
+
+it("keeps review selection on chrome updates and allows an export callback to flush its prepared input", async () => {
+  const h = await createWorkbenchV3Browser({ entry });
+  try {
+    const result = await h.page.evaluate(async () => {
+      const w = window as unknown as Record<string, any>, book = await w.createBook(), { wb, session } = book;
+      await session.applyRemoteOps([1, 2].map(seq => ({ opId: { actor: "reviewer", seq }, clock: 600 + seq, chunkId: "s1.t0.0", branchId: "sug:branch" + seq, actorKind: "agent", payload: { kind: "map-set", nodeId: "0." + seq, key: "cell", value: { sheetId: "s1", row: seq, column: 0, cell: { value: seq } } } }))); await wb.settled();
+      wb.setAgentRuns(["run-a", "run-b"]); const picker = wb.element.querySelector('[aria-label="建议分支"]') as HTMLSelectElement; picker.value = "sug:branch2"; wb.setAgentRuns(["run-a", "run-b"]); wb.update({ title: "Updated" }); const preserved = wb.element.querySelector('[aria-label="建议分支"]').value === "sug:branch2";
+      let exports = 0; wb.update({ hostActions: { onExportNative: async () => { await wb.flush(); await wb.settled(); exports++; } } }); await wb.executeCommand("export-native");
+      await wb.dispose(); await session.dispose(); return { preserved, exports };
+    });
+    expect(result).toEqual({ preserved: true, exports: 1 }); expect(h.errors).toEqual([]);
   } finally { await h.close(); }
 });

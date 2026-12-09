@@ -2,6 +2,34 @@
 
 R1-09 在已有预览、选择和批注交互上增加多批注请求、宿主交接、固定提案导入、候选差异及整批应用。普通 JavaScript 和可选 React 包装使用同一界面。文档源、事务、锚点及历史仍由 `core` 会话管理；模型执行、身份和正式存储由宿主负责。
 
+## v3 SDK 公共工作台
+
+阶段 2 的公共工作台以 DOM 为权威实现，React 复用相同挂载函数。原有 `WordEditor`／`WorkbookEditor`／`PresentationEditor` 保持不变。普通 JS 入口没有 React、Office 或 Node 依赖；样式随 JS 输出，按 Document／ShadowRoot 单次注入。
+
+```ts
+import { mountWordV3Workbench } from "@doffi/editor";
+
+// 会话与文件字节由宿主授权、创建和管理。
+const workbench = mountWordV3Workbench(container, {
+  session,
+  title: "协作.docx",
+  mode: "readonly",
+  hostActions: { onOpen: chooseFile, onExportNative: saveDocx },
+});
+await workbench.ready;
+workbench.update({ title: "新标题.docx", mode: "edit" });
+await workbench.executeCommand("bold"); // 需有选区；不可用时明确拒绝。
+await workbench.dispose(); // 默认保留宿主会话。
+```
+
+工作簿与演示文稿的调用形式是 `mountWorkbookV3Workbench(container, session, options)` 和 `mountPresentationV3Workbench(container, session, options)`。通过 `commands()`／`subscribeCommands()` 读取选区、只读、IME、在途与卸载状态；未知或禁用命令以 `InvalidOperation` 拒绝。`setTab()`、`setMode()`、`update()` 增量更新 chrome。宿主可通过 `contextualTabExtensions` 的 `isVisible()` 和 `contextMenuExtensions` 注册真实功能，SDK 不放置尚未实现的选项卡。
+
+React 入口的三个 `*Workbench` 接收同名选项及 `session`、`onWorkbenchChange`、`onEditorChange`；`title`／`mode`／`busy`／`activeTab`／`hostActions`／`className` 可响应更新，不重建会话或画布。省略 `mode` 时由工作台管理模式；传入 `mode` 的宿主用 `onModeChange` 回写。构造期的画布、资源、字体与扩展配置随会话挂载，React 卸载始终保留外部会话。三组件可在无 DOM 的 Node 环境 SSR。
+
+原生、PDF／PNG、打开和新建由 `WorkbenchHostActions` 连接宿主；未配置的操作禁用并显示原因。Word 默认内置系统打印与打印预览，使用目标文档中的实际 Shadow DOM，支持显式页数、节点和排版预算。工作簿和 PPT 的 `onPrint` 应先同步打开窗口，再等待 `workbench.flush()`，以保留浏览器用户手势；普通导出回调调用前已经提交草稿。工作簿的可撤回 Agent 任务 ID 通过 `agentRunIds`／`setAgentRuns()` 由宿主显式提供。
+
+范围和当前源验证见 [V1 → v3 迁移清单](v3-feature-migration.md)。下面 R1-09 内容保留为 V1 历史设计，不是当前 v3 的公共 API，也不表示阶段 5～8 的宿主请求／提案 UI 已恢复。
+
 ## 核心 API
 
 `createDocumentSession(model, options)` 返回 `DocumentSession`，包含原有 `DocumentEditingSession` 方法及以下入口：

@@ -1,8 +1,0 @@
-import { useEffect, useRef, useState } from "react";
-interface Props { readonly chunkId: string | undefined; readonly value: string; readonly disabled: boolean; readonly onCommit: (chunkId: string, text: string) => void; readonly onComposingChange: (composing: boolean) => void }
-export function NotesBar({ chunkId, value, disabled, onCommit, onComposingChange }: Props) {
-  const [draft, setDraft] = useState(value), dirty = useRef(false), composing = useRef(false), pendingBlur = useRef(false), owner = useRef(chunkId), focused = useRef(false);
-  useEffect(() => { if (!composing.current && (!focused.current || owner.current !== chunkId)) { setDraft(value); dirty.current = false; owner.current = chunkId; } }, [chunkId, value]);
-  const commit = (text: string): void => { if (composing.current) { pendingBlur.current = true; return; } if (dirty.current && owner.current) { dirty.current = false; onCommit(owner.current, text); } };
-  return <section className="ppt-wb-notes"><div><strong>演讲者备注</strong><span>离开输入框后保存到当前页</span></div><textarea aria-label="演讲者备注" value={draft} disabled={disabled || !chunkId} placeholder="添加演讲者备注…" onFocus={() => { focused.current = true; owner.current = chunkId; }} onChange={event => { setDraft(event.currentTarget.value); dirty.current = true; }} onBlur={event => { focused.current = false; commit(event.currentTarget.value); }} onCompositionStart={() => { composing.current = true; onComposingChange(true); }} onCompositionEnd={event => { composing.current = false; onComposingChange(false); if (pendingBlur.current) { pendingBlur.current = false; commit(event.currentTarget.value); } }} /></section>;
-}

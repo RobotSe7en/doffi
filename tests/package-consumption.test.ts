@@ -163,8 +163,8 @@ test("independent Vite 8 JavaScript host builds core/render/editor without React
   buildHost(consumer, `
 import { createWordKernelSession, createWorkbookKernelSession, createPresentationKernelSession, InMemoryChunkStore } from "@doffi/core";
 import { mountVirtualizedWordCanvas, CanvasWorkbookSurface, PresentationV3Stage } from "@doffi/render";
-import { mountWordV3Editor, mountWorkbookV3Editor, mountPresentationV3Editor } from "@doffi/editor";
-window.consumerApi = { createWordKernelSession, createWorkbookKernelSession, createPresentationKernelSession, InMemoryChunkStore, mountVirtualizedWordCanvas, CanvasWorkbookSurface, PresentationV3Stage, mountWordV3Editor, mountWorkbookV3Editor, mountPresentationV3Editor };
+import { mountWordV3Editor, mountWorkbookV3Editor, mountPresentationV3Editor, mountWordV3Workbench, mountWorkbookV3Workbench, mountPresentationV3Workbench } from "@doffi/editor";
+window.consumerApi = { createWordKernelSession, createWorkbookKernelSession, createPresentationKernelSession, InMemoryChunkStore, mountVirtualizedWordCanvas, CanvasWorkbookSurface, PresentationV3Stage, mountWordV3Editor, mountWorkbookV3Editor, mountPresentationV3Editor, mountWordV3Workbench, mountWorkbookV3Workbench, mountPresentationV3Workbench };
 `);
   expect(existsSync(join(consumer, "node_modules/react"))).toBe(false);
 });
@@ -174,22 +174,25 @@ test("independent React 19 host builds all three thin wrappers and checks public
   buildHost(reactConsumer, `
 import { createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { WordEditor, WorkbookEditor, PresentationEditor } from "@doffi/editor/react";
+import { WordEditor, WorkbookEditor, PresentationEditor, WordWorkbench, WorkbookWorkbench, PresentationWorkbench } from "@doffi/editor/react";
 window.mountEditors = sessions => {
  const root = createRoot(document.getElementById("host"));
- root.render(createElement("div", null, createElement(WordEditor, {session:sessions.word}), createElement(WorkbookEditor, {session:sessions.workbook}), createElement(PresentationEditor, {session:sessions.presentation})));
+ root.render(createElement("div", null, createElement(WordEditor, {session:sessions.word}), createElement(WorkbookEditor, {session:sessions.workbook}), createElement(PresentationEditor, {session:sessions.presentation}), createElement(WordWorkbench, {session:sessions.word}), createElement(WorkbookWorkbench, {session:sessions.workbook}), createElement(PresentationWorkbench, {session:sessions.presentation})));
  return () => root.unmount();
 };
 `);
   writeFileSync(join(reactConsumer, "contract.ts"), `
 import { createElement } from "react";
-import { WordEditor, WorkbookEditor, PresentationEditor } from "@doffi/editor/react";
+import { WordEditor, WorkbookEditor, PresentationEditor, WordWorkbench, WorkbookWorkbench, PresentationWorkbench } from "@doffi/editor/react";
 import type { WordKernelSession, WorkbookKernelSession, PresentationKernelSession } from "@doffi/core";
 import { importDocxToChunkedPackage, exportChunkedPackageToDocx, importPptxToChunkedPackage, exportChunkedPackageToPptx, importXlsxToChunkedPackage, exportChunkedPackageToXlsx } from "@doffi/office";
 declare const word: WordKernelSession, workbook: WorkbookKernelSession, presentation: PresentationKernelSession;
 createElement(WordEditor, {session:word, mode:"edit", onEditorChange(editor) { editor?.dispose(); }});
 createElement(WorkbookEditor, {session:workbook, mode:"edit", onEditorChange(editor) { editor?.dispose(); }});
 createElement(PresentationEditor, {session:presentation, mode:"edit", onEditorChange(editor) { editor?.dispose(); }});
+createElement(WordWorkbench, {session:word, mode:"edit", title:"Word", onWorkbenchChange(workbench) { workbench?.commands(); }});
+createElement(WorkbookWorkbench, {session:workbook, mode:"edit", title:"Workbook", onWorkbenchChange(workbench) { workbench?.setAgentRuns([]); }});
+createElement(PresentationWorkbench, {session:presentation, mode:"edit", title:"Slides", onWorkbenchChange(workbench) { void workbench?.flush(); }});
 void [importDocxToChunkedPackage,exportChunkedPackageToDocx,importPptxToChunkedPackage,exportChunkedPackageToPptx,importXlsxToChunkedPackage,exportChunkedPackageToXlsx];
 // @ts-expect-error Retired monolithic import result is not public.
 import type { DocxImportResult } from "@doffi/office";
@@ -198,6 +201,6 @@ import { createDocumentSession } from "@doffi/core";
 // @ts-expect-error Package internals cannot be consumed.
 type HiddenEditor = typeof import("@doffi/editor/dist/index.js");
 `);
-  writeFileSync(join(reactConsumer, "tsconfig.json"), JSON.stringify({ compilerOptions: { target: "ES2019", module: "NodeNext", moduleResolution: "NodeNext", strict: true, noEmit: true, types: [], lib: ["ES2022", "DOM", "DOM.Iterable"] }, files: ["contract.ts"] }));
+  writeFileSync(join(reactConsumer, "tsconfig.json"), JSON.stringify({ compilerOptions: { target: "ES2019", module: "NodeNext", moduleResolution: "NodeNext", strict: true, exactOptionalPropertyTypes: true, noUncheckedIndexedAccess: true, verbatimModuleSyntax: true, noEmit: true, types: [], lib: ["ES2022", "DOM", "DOM.Iterable"] }, files: ["contract.ts"] }));
   run(process.execPath, [join(reactConsumer, "node_modules/typescript/bin/tsc"), "--project", "tsconfig.json"], reactConsumer);
 }, 180_000);

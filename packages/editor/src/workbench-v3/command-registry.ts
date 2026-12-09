@@ -15,10 +15,12 @@ export function createWorkbenchCommandQueue(onChange: () => void = () => {}): Wo
     run<T>(work: (token: WorkbenchQueueToken) => Promise<T> | T): Promise<T> {
       if (disposed) return Promise.reject(new DocumentError("InvalidOperation", "工作台已卸载。"));
       const at = generation, token: WorkbenchQueueToken = { generation: at, current: () => !disposed && generation === at, assertCurrent() { if (!this.current()) throw new DocumentError("InvalidOperation", "工作台上下文已切换。"); } };
-      pending++; onChange();
+      pending++;
       const task = tail.then(async () => { token.assertCurrent(); const result = await work(token); token.assertCurrent(); return result; });
-      tail = task.catch(() => {});
-      return task.finally(() => { pending--; onChange(); });
+      const finished = task.finally(() => { pending--; onChange(); });
+      tail = finished.catch(() => {});
+      onChange();
+      return finished;
     },
     invalidate(): void { generation++; onChange(); },
     async settled(): Promise<void> { while (pending) await tail; },

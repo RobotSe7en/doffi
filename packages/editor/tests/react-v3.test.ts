@@ -70,3 +70,102 @@ window.reactV3 = { components, createElement, createRoot, flushSync };`);
     expect(errors).toEqual([]);
   } finally { await browser?.close(); if (server.listening) await new Promise<void>(resolve => server.close(() => resolve())); await rm(directory, { recursive: true, force: true }); }
 }, 120_000);
+
+it("renders all workbench wrappers on Node without DOM globals", async () => {
+  const { createRequire } = await import("node:module"), require = createRequire(resolve(repository, "apps/playground/package.json"));
+  const { createElement } = require("react"), { renderToString } = require("react-dom/server");
+  const components = await import("../src/react-v3/workbenches.js");
+  expect(typeof window).toBe("undefined"); expect(typeof document).toBe("undefined");
+  for (const Component of [components.WordWorkbench, components.WorkbookWorkbench, components.PresentationWorkbench]) {
+    const html = renderToString(createElement(Component, { session: {}, title: "SSR", className: "ssr-workbench" }));
+    expect(html).toContain('<div class="ssr-workbench"');
+  }
+});
+
+it("updates three real React workbenches without remounting and shares Plain JS commands and session ownership", async () => {
+  const { createWorkbenchV3Browser } = await import("./workbench-v3-harness.js");
+  const harness = await createWorkbenchV3Browser({ entry: `
+import * as core from ${JSON.stringify(resolve(repository, "packages/core/src/index.ts"))};
+import * as plain from ${JSON.stringify(resolve(repository, "packages/editor/src/workbench-v3/index.ts"))};
+import * as components from ${JSON.stringify(resolve(repository, "packages/editor/src/react-v3/workbenches.ts"))};
+import { initializeBlankWorkbook } from ${JSON.stringify(resolve(repository, "apps/playground/src/workbook/blank-xlsx.ts"))};
+import { createElement } from ${JSON.stringify(resolve(repository, "apps/playground/node_modules/react/index.js"))};
+import { createRoot } from ${JSON.stringify(resolve(repository, "apps/playground/node_modules/react-dom/client.js"))};
+import { flushSync } from ${JSON.stringify(resolve(repository, "apps/playground/node_modules/react-dom/index.js"))};
+window.workbenchReact = { core, plain, components, initializeBlankWorkbook, createElement, createRoot, flushSync };` });
+  try {
+    expect(harness.errors).toEqual([]);
+    const result = await harness.page.evaluate(async () => {
+      const { core, plain, components, initializeBlankWorkbook, createElement, createRoot, flushSync } = (window as unknown as Record<string, any>).workbenchReact, results = [];
+      for (const [name, kind] of [["Word", "document"], ["Workbook", "workbook"], ["Presentation", "presentation"]]) {
+        const documentId = "react-" + kind;
+        let store: any, session: any;
+        if (kind === "workbook") { store = new core.InMemoryWorkbookChunkStore({ formatVersion: 2, documentId, kind: "workbook", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} }); await initializeBlankWorkbook(store, documentId); session = core.createWorkbookKernelSession({ store, actorId: "react", clientOptions: { inlineFallback: true } }); }
+        else {
+          const source = kind === "document" ? core.createWordDocument({ documentId }) : core.createPresentation({ documentId }), plan = core[kind === "document" ? "createWordChunkPlan" : "createPresentationChunkPlan"](core.openDocument(source, { kind }));
+          store = new core.InMemoryChunkStore(plan.manifest); await store.writeStyles(plan.styles.tokens, plan.styles.themeCss); for (const snapshot of plan.snapshots) await store.commitChunkSnapshot(snapshot.chunkId, core.encodeChunkSnapshot(snapshot), Math.max(0, ...snapshot.operations.map((op: any) => op.clock)));
+          session = core[kind === "document" ? "createWordKernelSession" : "createPresentationKernelSession"]({ store, actorId: "react", clientOptions: { inlineFallback: true } });
+        }
+        await session.open();
+        if (kind === "document") await session.insertText("paragraph-1", 0, "React seed");
+        else if (kind === "workbook") await session.setCell(session.getStyles().workbook.sheets[0].sheetId, 0, 0, { value: "React seed" });
+        else await session.insertTextBox(session.getSlides()[0].chunkId, "React seed", { x: 20, y: 20, width: 180, height: 60 });
+        const host = document.getElementById("host")!, nativeHost = document.createElement("div"), reactHost = document.createElement("div"); host.replaceChildren(nativeHost, reactHost); nativeHost.style.cssText = reactHost.style.cssText = "width:100%;height:700px";
+        const nativeOptions = { mode: "readonly", hostActions: { onExportNative() {} } }, native = kind === "document" ? plain.mountWordV3Workbench(nativeHost, { ...nativeOptions, session }) : plain["mount" + name + "V3Workbench"](nativeHost, session, nativeOptions);
+        await native.ready;
+        const initial: unknown[] = [], latest: unknown[] = [], failures: string[] = []; let mounted: any, oldExports = 0, newExports = 0;
+        const root = createRoot(reactHost), Component = components[name + "Workbench"];
+        const props = { session, mode: "readonly", title: "Initial", onWorkbenchChange(value: any) { initial.push(value); if (value) mounted = value; }, hostActions: { onExportNative() { oldExports++; } }, onError(error: unknown) { failures.push(String(error)); } };
+        flushSync(() => root.render(createElement(Component, props))); await new Promise<void>(yes => setTimeout(yes, 0)); await mounted.ready;
+        const editor = mounted.editor, surface = kind === "document" ? editor.canvas.element : kind === "workbook" ? editor.surface.element : editor.stage.element, paper = kind === "document" ? editor.canvas.stage.querySelector(".word-v3-page") : kind === "workbook" ? editor.surface.element.querySelector("canvas") : editor.stage.slide;
+        flushSync(() => root.render(createElement(Component, { ...props, mode: "edit", title: "Updated", className: "updated", hostActions: { onExportNative() { newExports++; } }, onWorkbenchChange(value: unknown) { latest.push(value); } })));
+        await new Promise<void>(yes => setTimeout(yes, 50)); await native.setMode("edit");
+        const identity = mounted.editor === editor && surface === (kind === "document" ? editor.canvas.element : kind === "workbook" ? editor.surface.element : editor.stage.element) && paper === (kind === "document" ? editor.canvas.stage.querySelector(".word-v3-page") : kind === "workbook" ? editor.surface.element.querySelector("canvas") : editor.stage.slide);
+        const commandIds = mounted.commands().map((command: any) => command.id), sameCommands = JSON.stringify(commandIds) === JSON.stringify(native.commands().map((command: any) => command.id));
+        await mounted.executeCommand("export-native"); await mounted.executeCommand("undo"); await (native.editor.idle?.() ?? native.editor.settled()); await native.executeCommand("redo");
+        const title = mounted.element.querySelector("h1").textContent, mode = editor.getState().mode, classes = mounted.element.classList.contains("updated");
+        flushSync(() => root.unmount()); await new Promise<void>(yes => setTimeout(yes, 20));
+        const externalAlive = !!session.getStyles(); await native.dispose(); await session.dispose();
+        results.push({ name, identity, sameCommands, title, mode, classes, oldExports, newExports, initial: initial.length, latest: latest.length, cleared: latest[0] === undefined, externalAlive, empty: !reactHost.childNodes.length, failures });
+      }
+      return results;
+    });
+    expect(result).toHaveLength(3);
+    for (const item of result) expect(item).toMatchObject({ identity: true, sameCommands: true, title: "Updated", mode: "edit", classes: true, oldExports: 0, newExports: 1, initial: 1, latest: 1, cleared: true, externalAlive: true, empty: true, failures: [] });
+    expect(harness.errors).toEqual([]);
+  } finally { await harness.close(); }
+});
+
+it("resets omitted busy props, ignores old readiness errors and disposes when host mount callbacks throw", async () => {
+  const { createWorkbenchV3Browser } = await import("./workbench-v3-harness.js");
+  const harness = await createWorkbenchV3Browser({ plugins: [{ name: "controlled-workbench-lifetimes", enforce: "pre",
+    resolveId(source, importer) { if (importer?.endsWith("/react-v3/workbenches.ts") && /\/workbench-v3\/(word|workbook|presentation)-workbench\.js$/.test(source)) return "\0workbench-lifetime:" + source; return null; },
+    load(id) {
+      if (!id.startsWith("\0workbench-lifetime:")) return null;
+      const kind = /\/(word|workbook|presentation)-workbench/.exec(id)![1]!, name = kind[0]!.toUpperCase() + kind.slice(1);
+      return `export function mount${name}V3Workbench(container,sessionOrOptions,options){const marker=document.createElement('span');container.append(marker);let resolve,reject;const ready=new Promise((a,b)=>{resolve=a;reject=b});const instance={element:marker,editor:{},ready,resolve,reject,disposed:0,options:options??sessionOrOptions,update(next){Object.assign(this.options,next)},setAgentRuns(){},dispose(){this.disposed++;marker.remove();return Promise.resolve()}};(window.workbenchLifetimes??=[]).push(instance);return instance}`;
+    },
+  }], entry: `import * as components from ${JSON.stringify(resolve(repository, "packages/editor/src/react-v3/workbenches.ts"))};
+import {createElement,Component} from ${JSON.stringify(resolve(repository, "apps/playground/node_modules/react/index.js"))};
+import {createRoot} from ${JSON.stringify(resolve(repository, "apps/playground/node_modules/react-dom/client.js"))};
+import {flushSync} from ${JSON.stringify(resolve(repository, "apps/playground/node_modules/react-dom/index.js"))};
+window.workbenchLifecycle={components,createElement,Component,createRoot,flushSync};` });
+  try {
+    const results = await harness.page.evaluate(async () => {
+      const w = window as unknown as Record<string, any>, { components, createElement, Component, createRoot, flushSync } = w.workbenchLifecycle, results = [];
+      for (const name of ["WordWorkbench", "WorkbookWorkbench", "PresentationWorkbench"]) {
+        const host = document.createElement("div"); document.body.append(host); const root = createRoot(host), currentErrors: string[] = [], session = {};
+        flushSync(() => root.render(createElement(components[name], { session: {}, busy: true, onError() {} }))); const old = w.workbenchLifetimes[w.workbenchLifetimes.length - 1];
+        flushSync(() => root.render(createElement(components[name], { session, busy: true, onError(error: Error) { currentErrors.push(error.message); } }))); const active = w.workbenchLifetimes[w.workbenchLifetimes.length - 1];
+        old.reject(new Error("old ready")); active.resolve(); await new Promise<void>(yes => setTimeout(yes, 0));
+        flushSync(() => root.render(createElement(components[name], { session, onError(error: Error) { currentErrors.push(error.message); } }))); const busyReset = active.options.busy === false; flushSync(() => root.unmount());
+        const caught: string[] = []; class Boundary extends Component { state = { failed: false }; static getDerivedStateFromError(): { failed: boolean } { return { failed: true }; } componentDidCatch(error: Error): void { caught.push(error.message); } render(): unknown { return this.state.failed ? null : this.props.children; } }
+        const broken = createRoot(host), before = w.workbenchLifetimes.length; flushSync(() => broken.render(createElement(Boundary, null, createElement(components[name], { session: {}, onWorkbenchChange() { throw new Error("host callback"); } })))); await new Promise<void>(yes => setTimeout(yes, 0));
+        const released = w.workbenchLifetimes.slice(before).every((instance: any) => instance.disposed === 1); flushSync(() => broken.unmount()); host.remove();
+        results.push({ name, busyReset, currentErrors, oldDisposed: old.disposed, activeDisposed: active.disposed, released, caught });
+      }
+      return results;
+    });
+    expect(results).toHaveLength(3); for (const result of results) expect(result).toMatchObject({ busyReset: true, currentErrors: [], oldDisposed: 1, activeDisposed: 1, released: true, caught: ["host callback"] }); expect(harness.errors).toEqual([]);
+  } finally { await harness.close(); }
+});

@@ -40,6 +40,7 @@ export interface PresentationV3EditorState {
   readonly presenting: boolean;
   readonly canUndo: boolean;
   readonly canRedo: boolean;
+  readonly canPaste: boolean;
   readonly activeSlideIndex: number;
   readonly slideCount: number;
   readonly slides: readonly {

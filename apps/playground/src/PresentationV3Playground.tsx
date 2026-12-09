@@ -1,86 +1,67 @@
 import { useEffect, useRef, useState } from "react";
 import { createOpaqueId, createPresentationKernelSession, InMemoryChunkStore, createPresentation, createPresentationChunkPlan, openDocument, encodeChunkManifest, encodeChunkSnapshot } from "@doffi/core";
 import type { PresentationKernelSession } from "@doffi/core";
-import { mountPresentationV3Editor } from "@doffi/editor";
-import type { PresentationV3Editor, PresentationV3EditorState } from "@doffi/editor";
+import type { PresentationV3WorkbenchInstance } from "@doffi/editor";
+import { PresentationWorkbench } from "@doffi/editor/react";
 import { importPptxToChunkedPackage, exportChunkedPackageToPptx } from "@doffi/office";
 import { downloadBytes } from "./download.js";
 import { renderV3Output } from "./v3-output.js";
 import { wordWebFonts } from "./word-web-fonts.js";
-import { PresentationRibbon } from "./presentation/PresentationRibbon.js";
-import { SlideThumbRail } from "./presentation/SlideThumbRail.js";
-import { InspectorPanel } from "./presentation/InspectorPanel.js";
-import { NotesBar } from "./presentation/NotesBar.js";
-import "./presentation/workbench.css";
-interface Opened { readonly store: InMemoryChunkStore; readonly session: PresentationKernelSession; editor?: PresentationV3Editor; off?: () => void }
+import { createV3HostControls } from "./v3-host-controls.js";
+interface OpenedPresentation { readonly store: InMemoryChunkStore; readonly session: PresentationKernelSession; workbench?: PresentationV3WorkbenchInstance }
 const examples = [
   ["01-rich-text.pptx", "富文本与字体"], ["02-theme-placeholders.pptx", "主题与占位符"], ["03-masters-layouts.pptx", "母版与版式"], ["04-shapes.pptx", "预设形状"], ["05-groups.pptx", "组合对象"], ["06-connectors.pptx", "连接线"], ["07-images.pptx", "图片"], ["08-table-merges.pptx", "表格与合并"], ["09-charts.pptx", "三类图表"], ["10-notes.pptx", "演讲者备注"], ["11-classic-comments.pptx", "经典批注"], ["12-modern-comments.pptx", "现代批注"], ["13-multi-slide.pptx", "多页演示文稿"],
 ] as const;
+/** The host owns authorized bytes, codecs, fonts and session lifetime. */
 export function PresentationV3Playground({ initialFile, onBack }: { readonly initialFile?: File; readonly onBack: () => void }) {
-  const host = useRef<HTMLDivElement>(null), active = useRef<Opened | undefined>(undefined), generation = useRef(0), mode = useRef<"readonly" | "edit">("readonly"), queue = useRef<Promise<unknown>>(Promise.resolve()), composing = useRef(false);
-  const [busy, setBusy] = useState(true), [editing, setEditing] = useState(false), [error, setError] = useState(""), [name, setName] = useState("新建演示文稿.pptx");
-  const [editor, setEditor] = useState<PresentationV3Editor | undefined>(undefined), [state, setState] = useState<PresentationV3EditorState | undefined>(undefined), [commentsOpen, setCommentsOpen] = useState(false), [notesComposing, setNotesComposing] = useState(false), [example, setExample] = useState("");
+  const active = useRef<OpenedPresentation | undefined>(undefined), generation = useRef(0), abort = useRef<AbortController | undefined>(undefined), fileInput = useRef<HTMLInputElement | undefined>(undefined);
+  const [opened, setOpened] = useState<OpenedPresentation | undefined>(undefined), [mode, setMode] = useState<"readonly" | "edit">("readonly"), [busy, setBusy] = useState(true), [name, setName] = useState("新建演示文稿.pptx"), [error, setError] = useState("");
   const report = (failure: unknown): void => setError(failure instanceof Error ? failure.message : String(failure));
-  const run = (work: () => Promise<unknown> | void): void => {
-    const token = generation.current;
-    queue.current = queue.current.catch(() => {}).then(async () => {
-      if (token !== generation.current) return;
-      if (composing.current || active.current?.editor?.getState().textEditing?.composing) throw new Error("请先完成当前中文输入。");
-      await work(); await active.current?.editor?.idle();
-    }).catch(failure => { if (token === generation.current) report(failure); });
-  };
-  async function release(value: Opened | undefined): Promise<void> { if (value) { value.off?.(); value.editor?.dispose(); await value.session.dispose(); } }
-  async function open(file?: File): Promise<void> {
+  async function release(value: OpenedPresentation | undefined): Promise<void> { if (value) { await value.workbench?.dispose(); await value.session.dispose(); } }
+  async function open(file?: File, example?: string): Promise<void> {
     if (file && file.size > 64 * 1024 * 1024) { report(new Error("文件不得超过 64 MiB。")); return; }
-    const token = ++generation.current; setBusy(true); setError(""); setEditor(undefined); setState(undefined); mode.current = "readonly"; setEditing(false); setCommentsOpen(false); const old = active.current; active.current = undefined; let next: Opened | undefined;
+    const token = ++generation.current; abort.current?.abort(); const controller = new AbortController(); abort.current = controller;
+    setBusy(true); setError(""); setMode("readonly"); setOpened(undefined); const previous = active.current; active.current = undefined; let next: OpenedPresentation | undefined;
     try {
-      await release(old); const documentId = createOpaqueId(), store = new InMemoryChunkStore({ formatVersion: 2, documentId, kind: "presentation", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
-      if (file) await importPptxToChunkedPackage(new Uint8Array(await file.arrayBuffer()), store, { documentId });
-      else { const plan = createPresentationChunkPlan(openDocument(createPresentation({ documentId }), { kind: "presentation" })); await store.writeManifest(encodeChunkManifest(plan.manifest)); await store.writeStyles(plan.styles.tokens, plan.styles.themeCss); for (const snapshot of plan.snapshots) await store.commitChunkSnapshot(snapshot.chunkId, encodeChunkSnapshot(snapshot), Math.max(0, ...snapshot.operations.map(op => op.clock))); }
-      if (token !== generation.current || !host.current) return;
+      await release(previous); const documentId = createOpaqueId(), store = new InMemoryChunkStore({ formatVersion: 2, documentId, kind: "presentation", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
+      if (file || example) {
+        const response = example ? await fetch("pptx/" + example, { signal: controller.signal }) : undefined;
+        if (response && !response.ok) throw new Error("示例文档加载失败。");
+        await importPptxToChunkedPackage(new Uint8Array(file ? await file.arrayBuffer() : await response!.arrayBuffer()), store, { documentId });
+      } else {
+        const plan = createPresentationChunkPlan(openDocument(createPresentation({ documentId }), { kind: "presentation" })); await store.writeManifest(encodeChunkManifest(plan.manifest)); await store.writeStyles(plan.styles.tokens, plan.styles.themeCss);
+        for (const snapshot of plan.snapshots) await store.commitChunkSnapshot(snapshot.chunkId, encodeChunkSnapshot(snapshot), Math.max(0, ...snapshot.operations.map(op => op.clock)));
+      }
+      if (token !== generation.current) return;
       next = { store, session: createPresentationKernelSession({ actorId: "playground-human", store, clientOptions: { inlineFallback: true } }) }; await next.session.open();
-      if (token !== generation.current || !host.current) { await release(next); return; }
-      active.current = next;
-      const mounted = mountPresentationV3Editor(host.current, next.session, { mode: "readonly", thumbnails: false, chrome: { toolbar: false, notes: false, collaboration: false }, stage: { fonts: wordWebFonts }, onError: failure => { if (token === generation.current) report(failure); } });
-      next.editor = mounted; next.off = mounted.subscribe(snapshot => { if (token === generation.current) { setState(snapshot); setEditing(snapshot.mode === "edit"); } }); setEditor(mounted); await mounted.ready;
-      if (token === generation.current) { setName(file?.name ?? "新建演示文稿.pptx"); setBusy(false); }
+      if (token !== generation.current) { await release(next); return; }
+      active.current = next; setName(file?.name ?? example ?? "新建演示文稿.pptx"); setOpened(next);
     } catch (failure) { if (active.current === next) active.current = undefined; await release(next).catch(() => {}); if (token === generation.current) { report(failure); setBusy(false); } }
   }
-  useEffect(() => { void open(initialFile); return () => { generation.current++; const old = active.current; active.current = undefined; void release(old).catch(() => {}); }; }, []);
-  useEffect(() => {
-    const keydown = (event: KeyboardEvent): void => { if (!event.defaultPrevented && event.key === "F5" && active.current?.editor) { event.preventDefault(); event.stopPropagation(); run(() => active.current?.editor?.setPresentationMode(true, true)); } };
-    window.addEventListener("keydown", keydown, true); return () => window.removeEventListener("keydown", keydown, true);
-  }, []);
-  function changeMode(): void {
-    if (composing.current || active.current?.editor?.getState().textEditing?.composing) { report(new Error("请先完成当前中文输入。")); return; }
-    try { const next = mode.current === "edit" ? "readonly" : "edit"; active.current?.editor?.setMode(next); mode.current = next; setEditing(next === "edit"); } catch (failure) { report(failure); }
-  }
+  useEffect(() => { void open(initialFile); return () => { generation.current++; abort.current?.abort(); const value = active.current; active.current = undefined; void release(value).catch(() => {}); }; }, []);
   async function save(): Promise<void> {
-    const value = active.current; if (!value || busy) return; setBusy(true); setError("");
-    try { await value.editor?.finishTextEdit(); await value.editor?.idle(); await value.session.flush(); const result = await exportChunkedPackageToPptx(value.store); downloadBytes(result.bytes, name.replace(/\.pptx$/i, "") + ".pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"); }
-    finally { if (active.current === value) setBusy(false); }
+    const value = active.current; if (!value) return; setBusy(true); setError("");
+    try { await value.workbench?.editor.finishTextEdit(); await value.workbench?.editor.idle(); await value.session.flush(); const result = await exportChunkedPackageToPptx(value.store); if (active.current === value) downloadBytes(result.bytes, name.replace(/\.pptx$/i, "") + ".pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"); }
+    catch (failure) { if (active.current === value) report(failure); } finally { if (active.current === value) setBusy(false); }
   }
   async function output(format: "pdf" | "png", print = false): Promise<void> {
-    const value = active.current; if (!value || busy) return; setBusy(true); setError("");
-    try { await value.editor?.finishTextEdit(); await value.editor?.idle(); await value.session.flush(); await renderV3Output(value.store, name, format, print); }
-    finally { if (active.current === value) setBusy(false); }
+    const value = active.current; if (!value) return;
+    const popup = print ? window.open("", "_blank") : undefined;
+    if (print && !popup) { report(new Error("请允许弹出打印窗口。")); return; }
+    setBusy(true); setError("");
+    try {
+      if (print) await value.workbench?.flush();
+      else { await value.workbench?.editor.finishTextEdit(); await value.workbench?.editor.idle(); }
+      await value.session.flush();
+      if (active.current === value) await renderV3Output(value.store, name, format, print, popup); else popup?.close();
+    } catch (failure) { popup?.close(); if (active.current === value) report(failure); } finally { if (active.current === value) setBusy(false); }
   }
-  async function openExample(path: string): Promise<void> {
-    if (!path) return; const token = generation.current; setBusy(true); setError("");
-    try { const response = await fetch("pptx/" + path); if (!response.ok) throw new Error("示例文稿加载失败。"); const blob = await response.blob(); if (token === generation.current) await open(new File([blob], path, { type: "application/vnd.openxmlformats-officedocument.presentationml.presentation" })); }
-    catch (failure) { if (token === generation.current) { report(failure); setBusy(false); } }
-  }
-  const inputComposing = notesComposing || !!state?.textEditing?.composing;
-  const disabled = busy || inputComposing || !editor || state?.mode !== "edit", chunkId = state?.slides[state.activeSlideIndex]?.chunkId;
-  return <main className="v3-workbench ppt-wb-app">
-    <header className="ppt-wb-header"><strong className="ppt-wb-brand">Presentation v3</strong><span className="ppt-wb-name" title={name}>{name}</span>
-      <button type="button" className="ppt-wb-mode" disabled={busy} onClick={changeMode}>{editing ? "切换查看" : "切换编辑"}</button>
-      <button type="button" disabled={busy} onClick={() => run(() => open())}>新建演示文稿</button><label className="ppt-wb-upload">打开 PPTX<input className="ppt-wb-file-input" aria-label="Presentation v3 打开 PPTX" type="file" accept=".pptx" disabled={busy} onChange={event => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ""; if (file) { setExample(""); run(() => open(file)); } }} /></label>
-      <select aria-label="Presentation 示例文稿" value={example} disabled={busy} onChange={event => { const path = event.currentTarget.value; setExample(path); run(() => openExample(path)); }}><option value="">选择示例文稿</option>{examples.map(([path, title]) => <option key={path} value={path}>{title}</option>)}</select>
-      <button type="button" disabled={busy} onClick={() => run(save)}>下载 PPTX</button><button type="button" disabled={busy} onClick={() => run(() => output("pdf", true))}>打印预览</button><button type="button" disabled={busy} onClick={() => run(() => output("pdf"))}>下载 PDF</button><button type="button" disabled={busy} onClick={() => run(() => output("png"))}>下载 PNG</button><button type="button" onClick={onBack}>返回首页</button>
-    </header>
-    <PresentationRibbon editor={editor} state={state} busy={busy || inputComposing} run={run} onComments={() => setCommentsOpen(value => !value)} />
-    {busy && <p role="status" className="ppt-wb-message">正在准备演示文稿…</p>}{error && <p role="alert" className="ppt-wb-message ppt-wb-error">{error}</p>}
-    <div className="ppt-wb-body"><SlideThumbRail editor={editor} state={state} disabled={disabled} run={run} onError={report} /><div className="ppt-wb-center"><div ref={host} aria-label="Presentation v3 文档画布" className="ppt-wb-canvas" /><NotesBar chunkId={chunkId} value={state?.notes ?? ""} disabled={busy || !editor || state?.mode !== "edit" || !!state?.textEditing?.composing} onComposingChange={value => { composing.current = value; setNotesComposing(value); }} onCommit={(id, text) => { const session = active.current?.session; if (session) run(() => session.setNotes(id, text)); }} /><div className="ppt-wb-status" role="status"><span>第 {(state?.activeSlideIndex ?? -1) + 1} / {state?.slideCount ?? 0} 页</span><span>已选 {state?.selectedObjects.length ?? 0} 个对象</span><span>视图 {Math.round((state?.zoom ?? 1) * 100)}%</span><span>{state?.comments.length ?? 0} 条批注</span><span>{editing ? "编辑模式" : "查看模式"}</span></div></div><InspectorPanel editor={editor} state={state} disabled={disabled} commentsOpen={commentsOpen} onComments={() => setCommentsOpen(value => !value)} run={run} /></div>
+  return <main className="v3-workbench" style={{ height: "100dvh", minHeight: 0, position: "relative" }}>
+    {opened && <PresentationWorkbench session={opened.session} title={name} mode={mode} busy={busy} stage={{ fonts: wordWebFonts }} onModeChange={setMode} onError={report}
+      onWorkbenchChange={workbench => { if (!workbench) return; opened.workbench = workbench; void workbench.ready.then(() => { if (active.current === opened && opened.workbench === workbench) setBusy(false); }, failure => { if (active.current === opened && opened.workbench === workbench) { report(failure); setBusy(false); } }); }}
+      hostActions={{ onNew: () => open(), onOpen: () => fileInput.current?.click(), onOpenFile: file => open(file), onExportNative: save, onExportPdf: () => output("pdf"), onExportPng: () => output("png"), onPrint: () => output("pdf", true), onBack,
+        headerExtras: () => createV3HostControls({ kind: "Presentation", extension: "pptx", exampleLabel: "Presentation 示例文稿", examples, busy, onFile: file => { void open(file); }, onExample: path => { void open(undefined, path); }, onInput: input => { fileInput.current = input; } }) }} />}
+    {!opened && <div role="status">正在准备文档…<button onClick={onBack}>返回首页</button><button onClick={() => void open()}>新建演示文稿</button></div>}
+    {error && <div role="alert" style={{ position: "absolute", bottom: 32, left: 8, right: 8, zIndex: 20, background: "#fff0f0", color: "#9b1c1c", padding: 8 }}>{error}<button aria-label="关闭错误提示" onClick={() => setError("")}>×</button></div>}
   </main>;
 }
