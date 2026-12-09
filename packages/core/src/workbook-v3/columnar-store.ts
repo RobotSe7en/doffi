@@ -66,7 +66,7 @@ export class ColumnarWorkbookStore {
                     this.rowHeights.get(sheet.sheetId)!.set(row, 0);
                 }
         }
-        for (const size of shared.axisSizes ?? []) { if (size.pixels === null) this.resetAxisSize(size.sheetId, size.axis, size.index); else this.setAxisSize(size.sheetId, size.axis, size.index, size.pixels); }
+        for (const size of shared.axisSizes ?? []) { if (size.pixels === null) this.resetAxisSize(size.sheetId, size.axis, size.index); else this.setAxisSize(size.sheetId, size.axis, size.index, size.pixels); if (size.hidden !== undefined) this.setAxisHidden(size.sheetId, size.axis, size.index, size.hidden); }
     }
     resetAxisSize(sheetId: string, axis: "row" | "column", index: number): void {
         const sheet = this.sheet(sheetId), metadata = sheet.metadata as unknown as import("../contracts/workbook.js").WorkbookSheet | undefined;
@@ -93,6 +93,19 @@ export class ColumnarWorkbookStore {
             this.hiddenColumns.get(sheetId)!.set(index, pixels === 0);
             if (pixels > 0) this.measurementColumnWidths.get(sheetId)!.set(index, pixels);
             this.columnWidths.get(sheetId)!.set(index, pixels);
+        }
+        this.revision++;
+    }
+    setAxisHidden(sheetId: string, axis: "row" | "column", index: number, hidden: boolean): void {
+        const sheet = this.sheet(sheetId);
+        if (!["row", "column"].includes(axis) || !Number.isInteger(index) || index < 0 || index >= (axis === "row" ? sheet.rowCount : sheet.columnCount) || typeof hidden !== "boolean") throw new Error("Invalid workbook axis visibility.");
+        if (axis === "row") {
+            this.hiddenRows.get(sheetId)!.set(index, hidden);
+            const tree = this.rowHeights.get(sheetId)!;
+            tree.set(index, hidden || this.filteredRows.get(sheetId)!.get(index) ? 0 : this.baseRowHeights.get(sheetId)!.get(index) ?? Math.max(tree.defaultSize, this.measuredRows.get(sheetId)!.get(index) ?? 0));
+        } else {
+            this.hiddenColumns.get(sheetId)!.set(index, hidden);
+            this.columnWidths.get(sheetId)!.set(index, hidden ? 0 : this.measurementColumnWidths.get(sheetId)!.get(index));
         }
         this.revision++;
     }

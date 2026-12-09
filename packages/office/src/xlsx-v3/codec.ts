@@ -1,3 +1,4 @@
+import { patchWorkbookStyles } from "./styles-patch.js";
 import { patchWorkbookStructure, pruneUnchangedStructuralCells, readStructuralSharedStrings, refreshStructuralSharedStringCount } from "./structural-patch.js";
 import { readNativeVisualRules } from "./visual-rules.js";
 import { patchWorksheetAxisSizes } from "./axis-patch.js";
@@ -233,7 +234,7 @@ export async function importXlsxToChunkedPackage(bytes: Uint8Array, store: Workb
         nativeParts[path] = { ...asset, mimeType };
         assetIndex[asset.sha256] = { mimeType, byteLength: asset.byteLength };
     }
-    const workbook: WorkbookV3SharedData = { ...shared, ...(visualRules.length ? { visualRules } : {}), ...(richTextCells.length ? { richTextCells } : {}), sheets: sheetPlans, sourceSheets: native.sheets.map(sheet => ({ sheetId: sheet.sheetId, name: sheet.name })), strings: engine.strings.snapshot(), formulaIndex: [...formulaIndex.values()], nativeParts, nativeWorkbookPart: native.part, nativeMetadata, assets: Object.fromEntries(drawings.assets.map(asset => [asset.path, { sha256: asset.sha256, mimeType: asset.mimeType, byteLength: drawings.files.get(asset.path)!.length }])), ...content.html() ? { auxiliaryContent: content.html()! } : {} }, chunkIndex: ChunkManifest["chunkIndex"] = {};
+    const workbook: WorkbookV3SharedData = { ...shared, cellStyles: styles.cellStyles(), ...(visualRules.length ? { visualRules } : {}), ...(richTextCells.length ? { richTextCells } : {}), sheets: sheetPlans, sourceSheets: native.sheets.map(sheet => ({ sheetId: sheet.sheetId, name: sheet.name })), strings: engine.strings.snapshot(), formulaIndex: [...formulaIndex.values()], nativeParts, nativeWorkbookPart: native.part, nativeMetadata, assets: Object.fromEntries(drawings.assets.map(asset => [asset.path, { sha256: asset.sha256, mimeType: asset.mimeType, byteLength: drawings.files.get(asset.path)!.length }])), ...content.html() ? { auxiliaryContent: content.html()! } : {} }, chunkIndex: ChunkManifest["chunkIndex"] = {};
     for (const id of engine.tiles.keys())
         chunkIndex[id] = { snapshotPath: `chunks/${id}.snap.bin` };
     const manifest: ChunkManifest = { formatVersion: 2, documentId: options.documentId, kind: "workbook", outline: sheetPlans.filter(s => s.tileIds[0]).map(s => ({ nodeId: s.sheetId, chunkId: s.tileIds[0]!, title: s.name, level: 0 })), chunkIndex, assetIndex, versionVector: {} };
@@ -280,7 +281,8 @@ export async function exportChunkedPackageToXlsx(store: WorkbookV3PackageStore, 
             if (state)
                 filterStates.set(sheet.sheetId, state.state);
         }
-        const changed = structure.changed || priorCalculated.length > 0 || filterStates.size > 0 || [...session.store.tiles.values()].some(tile => tile.clocks.size > 0);
+        const stylesChanged = patchWorkbookStyles(files, shared, session.getStyles().themeCss, limits.xml);
+        const changed = stylesChanged || structure.changed || priorCalculated.length > 0 || filterStates.size > 0 || [...session.store.tiles.values()].some(tile => tile.clocks.size > 0);
         const chartUpdates = changed ? refreshWorkbookChartCaches(files, shared, session.store, filterStates, limits) : { references: 0, points: 0, calculatedCells: [] };
         const calculated = [...priorCalculated, ...chartUpdates.calculatedCells];
         let structuralStrings: readonly string[] | undefined;
@@ -301,7 +303,7 @@ export async function exportChunkedPackageToXlsx(store: WorkbookV3PackageStore, 
             const filter = await session.readFilterState(sheet.sheetId);
             if (filter)
                 filterStates.set(sheet.sheetId, filter.state);
-            const sizes = shared.axisSizes?.filter(size => size.sheetId === sheet.sheetId && size.pixels !== null) ?? [];
+            const sizes = shared.axisSizes?.filter(size => size.sheetId === sheet.sheetId && (size.pixels !== null || size.hidden !== undefined)) ?? [];
             if ((edits.size || filter || sizes.length) && sheet.nativePart) {
                 const source = files.get(sheet.nativePart);
                 if (!source)

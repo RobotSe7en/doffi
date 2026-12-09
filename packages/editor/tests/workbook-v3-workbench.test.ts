@@ -119,7 +119,7 @@ describe("Workbook v3 workbench public interaction API", () => {
         e.select({from:{row:10,column:0},to:{row:10,column:0}});await step("insertRows",()=>e.insertRows(10,1));const rowMoved=(await s.getCell(id,11,0)).value;
         const canUndo=e.getState().canUndo;await step("undo",()=>e.undo());const rowRestored=(await s.getCell(id,10,0)).value,canRedo=e.getState().canRedo;await step("redo",()=>e.redo());await step("deleteRows",()=>e.deleteRows(10,1));
         await step("insertColumns",()=>e.insertColumns(0,1));const columnMoved=(await s.getCell(id,10,1)).value;await step("deleteColumns",()=>e.deleteColumns(0,1));
-        e.select({from:{row:10,column:0},to:{row:11,column:1}});await step("mergeSelection",()=>e.mergeSelection());const merges=s.getStyles().workbook.sheets.find(sheet=>sheet.sheetId===id).metadata.merges.slice();
+        e.select({from:{row:10,column:0},to:{row:11,column:1}});await step("mergeSelection",()=>e.mergeSelection({ coveredContent: "clear" }));const merges=s.getStyles().workbook.sheets.find(sheet=>sheet.sheetId===id).metadata.merges.slice();
         await step("undo",()=>e.undo());const mergeUndo=(await s.getCell(id,11,1)).value;await step("redo",()=>e.redo());await step("unmergeSelection",()=>e.unmergeSelection());const unmerged=s.getStyles().workbook.sheets.find(sheet=>sheet.sheetId===id).metadata.merges.length;
         await step("undo",()=>e.undo());await step("undo",()=>e.undo());
         await step("setFreezeAtActiveCell",()=>e.setFreezeAtActiveCell());const frozen={rows:e.surface.axisMetrics.frozenRows,columns:e.surface.axisMetrics.frozenColumns};await step("clearFreeze",()=>e.clearFreeze());
