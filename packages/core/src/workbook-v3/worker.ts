@@ -4,8 +4,10 @@ declare const URL: new (url: string, base: string) => {
 };
 import { WorkbookKernelSession } from "./workbook-session.js";
 import type { WorkbookKernelSessionOptions } from "./workbook-session.js";
-import type { KernelMessageEndpoint } from "../worker/protocol.js";
+import { DocumentError } from "../errors.js";
+import type { KernelAbortSignal, KernelMessageEndpoint } from "../worker/protocol.js";
 import type { ActorPresence } from "../kernel/types.js";
+declare const AbortController: new () => { readonly signal: KernelAbortSignal; abort(): void };
 const PROTOCOL = "doffi-workbook-kernel-v3";
 const methods = ["open", "ensureChunksLoaded", "ensureViewport", "projectViewport", "querySheetAxisMetrics", "resolveAxisWindow", "queryAxisPosition", "queryDrawingPositions", "readPreviewAsset", "readChartData", "getCell", "setCell", "setCells", "setAxisSize", "setAxisSizes", "insertRows", "deleteRows", "insertColumns", "deleteColumns", "mergeCells", "unmergeCells", "setFreeze", "addSheet", "deleteSheet", "renameSheet", "findCellEdge", "sortRows", "filterRows", "clearFilter", "readFilterState", "readConditionalRules", "readVisualRules", "readCalculatedCells", "sortRange", "cutRange", "applyRemoteOps", "undo", "redo", "acceptBranch", "rejectBranch", "acceptHunk", "rejectHunk", "revertAgentRun", "flush", "dispose"] as const;
 const storageMethods = ["readManifest", "writeManifest", "readStyles", "writeStyles", "readChunk", "writeChunkDelta", "commitChunkSnapshot", "readRange", "putAsset", "listOverlays", "readOverlay", "writeOverlay"] as const;
@@ -99,18 +101,25 @@ export function createWorkbookWorkerSession(options: WorkbookKernelSessionOption
     const pending = new Map<number, {
         resolve(value: unknown): void;
         reject(error: Error): void;
-        timer: unknown;
+        cleanup(): void;
     }>(), change = new Set<(ids: readonly string[]) => void>(), presence = new Set<(p: ActorPresence) => void>();
     let next = 0, disposed = false;
     const summary: WorkbookWorkerSummary = {};
-    const request = (method: string, args: unknown[]): Promise<unknown> => {
+    const request = (method: string, args: unknown[], signal?: KernelAbortSignal): Promise<unknown> => {
+        if (signal?.aborted) return Promise.reject(new DocumentError("OperationCancelled", "Workbook request was cancelled."));
         if (disposed)
             return Promise.reject(new Error("Workbook Worker disposed."));
         if (pending.size >= (config.maxPendingRequests ?? 64))
             return Promise.reject(new Error("Workbook Worker pending request budget exceeded."));
         checkMessage(args, config.maxMessageBytes);
         const id = ++next;
-        return new Promise((resolve, reject) => { const timer = platform.setTimeout(() => { pending.delete(id); reject(new Error("Workbook Worker request timed out.")); }, config.requestTimeoutMs ?? 30000); pending.set(id, { resolve, reject, timer }); endpoint.postMessage({ protocol: PROTOCOL, kind: "call", id, method, args }); });
+        return new Promise((resolve, reject) => {
+            const cancel = (): void => { const task = pending.get(id); if (!task) return; pending.delete(id); task.cleanup(); endpoint.postMessage({ protocol: PROTOCOL, kind: "cancel", id }); reject(new DocumentError("OperationCancelled", "Workbook request was cancelled or timed out.")); };
+            const timer = platform.setTimeout(cancel, config.requestTimeoutMs ?? 30000);
+            const cleanup = (): void => { platform.clearTimeout(timer); signal?.removeEventListener("abort", cancel); };
+            pending.set(id, { resolve, reject, cleanup }); signal?.addEventListener("abort", cancel, { once: true });
+            try { endpoint.postMessage({ protocol: PROTOCOL, kind: "call", id, method, args }); } catch (error) { pending.delete(id); cleanup(); reject(error); }
+        });
     };
     const onMessage = (event: {
         readonly data: unknown;
@@ -129,7 +138,7 @@ export function createWorkbookWorkerSession(options: WorkbookKernelSessionOption
             if (!task)
                 return;
             pending.delete(message.id);
-            platform.clearTimeout(task.timer);
+            task.cleanup();
             if (message.error)
                 task.reject(new Error(message.error));
             else {
@@ -194,7 +203,8 @@ export function createWorkbookWorkerSession(options: WorkbookKernelSessionOption
                     if (key === "open" && options.transport)
                         await options.transport.connect(decodeChunkManifest(await options.store.readManifest()).documentId);
                     try {
-                        return await request(String(key), args);
+                        const signalIndex = key === "readChartData" ? 1 : key === "readPreviewAsset" ? 2 : undefined;
+                        return await request(String(key), signalIndex === undefined ? args : args.slice(0, signalIndex), signalIndex === undefined ? undefined : args[signalIndex] as KernelAbortSignal | undefined);
                     }
                     finally {
                         if (key === "dispose") {
@@ -207,7 +217,7 @@ export function createWorkbookWorkerSession(options: WorkbookKernelSessionOption
                             change.clear();
                             presence.clear();
                             for (const task of pending.values()) {
-                                platform.clearTimeout(task.timer);
+                                task.cleanup();
                                 task.reject(new Error("Workbook Worker disposed."));
                             }
                             pending.clear();
@@ -254,6 +264,7 @@ export function createWorkbookSessionWorkerServer(endpoint: KernelMessageEndpoin
         } });
     const sendEvent = (event: string, value: unknown): void => endpoint.postMessage({ protocol: PROTOCOL, kind: "event", event, value }, buffers(value));
     let queue = Promise.resolve();
+    const controllers = new Map<number, InstanceType<typeof AbortController>>();
     const onMessage = (event: {
         readonly data: unknown;
     }): void => {
@@ -292,9 +303,12 @@ export function createWorkbookSessionWorkerServer(endpoint: KernelMessageEndpoin
             session?.sendPresence(message.value as Omit<ActorPresence, "actorId" | "actorKind">);
             return;
         }
+        if (message.kind === "cancel" && message.id !== undefined) { controllers.get(message.id)?.abort(); return; }
         if (message.kind !== "call" || message.id === undefined)
             return;
-        queue = queue.catch(() => { }).then(async () => {
+        const controller = (message.method === "readChartData" || message.method === "readPreviewAsset") ? new AbortController() : undefined;
+        if (controller) controllers.set(message.id, controller);
+        const execute = async (): Promise<void> => {
             try {
                 let result: unknown;
                 if (message.method === "initialize") {
@@ -313,7 +327,7 @@ export function createWorkbookSessionWorkerServer(endpoint: KernelMessageEndpoin
                     if (!session || !methods.includes(message.method as typeof methods[number]))
                         throw new Error("Unsupported Workbook Worker method.");
                     const callable = session[message.method as typeof methods[number]] as (...args: unknown[]) => Promise<unknown>;
-                    result = await callable.apply(session, message.args ?? []);
+                    result = await callable.apply(session, controller ? [...message.args ?? [], controller.signal] : message.args ?? []);
                 }
                 const summary: WorkbookWorkerSummary = {};
                 if (message.method !== "initialize" && message.method !== "dispose") {
@@ -341,8 +355,12 @@ export function createWorkbookSessionWorkerServer(endpoint: KernelMessageEndpoin
             }
             catch (error) {
                 endpoint.postMessage({ protocol: PROTOCOL, kind: "response", id: message.id, error: String(error) });
-            }
-        });
+            } finally { if (controller) controllers.delete(message.id!); }
+        };
+        // Authorized immutable media reads cannot change tiles or history. Let
+        // them overlap after prior mutations, without blocking viewport calls.
+        if (message.method === "readPreviewAsset") void queue.catch(() => {}).then(execute);
+        else queue = queue.catch(() => {}).then(execute);
     };
     endpoint.addEventListener("message", onMessage);
     return () => {
@@ -350,6 +368,8 @@ export function createWorkbookSessionWorkerServer(endpoint: KernelMessageEndpoin
         for (const task of stores.values())
             task.reject(new Error("Worker server disposed."));
         stores.clear();
+        for (const controller of controllers.values()) controller.abort();
+        controllers.clear();
         void session?.dispose();
     };
 }

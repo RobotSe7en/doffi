@@ -1,18 +1,49 @@
 import type { WorkbookSnapshot } from "../runtime.js";
-import type { WorkbookMetadata, WorkbookObject, WorkbookDrawingMarker } from "../contracts/workbook.js";
+import type { WorkbookMetadata, WorkbookObject, WorkbookDrawingMarker, WorkbookDrawingAnchor } from "../contracts/workbook.js";
 import type { Annotation } from "../contracts/annotations.js";
 import type { WorkbookV3SharedData } from "./types.js";
-import { workbookV3SheetMetadata, workbookV3ShiftIndex } from "./structure.js";
+import { workbookV3SheetMetadata, workbookV3ShiftIndex, workbookV3ShiftRange } from "./structure.js";
+import type { WorkbookV3AxisEdit } from "./structure.js";
+import { AxisDimensions } from "../workbook/axis-dimensions.js";
+import { excelColumnWidthPixels } from "./fenwick.js";
 import { rewriteFormula } from "../workbook/formula-rewrite.js";
 
-function overrideVisibility<T extends { from: number; to: number }>(runs: readonly T[], value: T): T[] {
-  const index = value.from;
-  const current = runs.find(run => run.from <= index && run.to >= index);
-  const result = runs.flatMap(run => run.to < index || run.from > index ? [run] : [
-    ...(run.from < index ? [{ ...run, to: index - 1 }] : []), ...(run.to > index ? [{ ...run, from: index + 1 }] : []),
-  ]);
-  result.push({ ...current, ...value });
-  return result.sort((a, b) => a.from - b.from);
+function overrideVisibility<T extends { from: number; to: number }>(runs: readonly T[], overrides: readonly T[]): T[] {
+  const result: T[] = [], sorted = [...overrides].sort((a, b) => a.from - b.from);
+  let index = 0;
+  for (const run of runs) {
+    while (index < sorted.length && sorted[index]!.from < run.from) result.push(sorted[index++]!);
+    let from = run.from;
+    while (index < sorted.length && sorted[index]!.from <= run.to) {
+      const value = sorted[index++]!;
+      if (from < value.from) result.push({ ...run, from, to: value.from - 1 });
+      result.push({ ...run, ...value }); from = value.from + 1;
+    }
+    if (from <= run.to) result.push({ ...run, from });
+  }
+  result.push(...sorted.slice(index));
+  return result;
+}
+
+export function shiftWorkbookV3DrawingAnchor(anchor: WorkbookDrawingAnchor, edit: WorkbookV3AxisEdit, key: string): WorkbookDrawingAnchor {
+  if (anchor.kind === "absolute") return anchor;
+  const offset = edit.axis === "row" ? "offsetYPt" : "offsetXPt", offsets = edit.drawingOffsets?.[key];
+  const move = (point: WorkbookDrawingMarker): WorkbookDrawingMarker => ({ ...point, [edit.axis]: Math.min(edit.axis === "row" ? 1048575 : 16383, workbookV3ShiftIndex(point[edit.axis], edit) ?? edit.index) });
+  if (anchor.kind === "one-cell") return { ...anchor, from: move(anchor.from) };
+  const from = anchor.moveWithCells ? move(anchor.from) : { ...anchor.from };
+  const to = anchor.sizeWithCells ? move(anchor.to) : { ...anchor.to, [edit.axis]: Math.max(0, Math.min(edit.axis === "row" ? 1048575 : 16383, anchor.to[edit.axis] + from[edit.axis] - anchor.from[edit.axis])) };
+  if (offsets) { from[offset] = offsets.fromPt; to[offset] = offsets.toPt; }
+  return { ...anchor, from, to };
+}
+
+/** Sparse transaction geometry uses the same source widths as the Worker.
+ * It does not allocate full worksheet axes just to preserve two markers. */
+export function workbookV3DrawingAxis(shared: WorkbookV3SharedData, sheetId: string, axis: "row" | "column", digitWidth: number): AxisDimensions {
+  const source = shared.sheets.find(sheet => sheet.sheetId === sheetId)!, sheet = workbookV3SheetMetadata(source);
+  const defaultSize = axis === "row" ? sheet.defaultRowsHidden ? 0 : (source.defaultRowHeight ?? 20) * .75 : (source.defaultColumnWidth ?? excelColumnWidthPixels(sheet.defaultColumnWidth, digitWidth, sheet.defaultColumnWidthUnit)) * .75;
+  const runs = axis === "row" ? sheet.rowDimensions.map(run => ({ from: run.from, to: run.to, sizePt: (run.hidden ?? sheet.defaultRowsHidden) ? 0 : run.heightPt ?? defaultSize })) : sheet.columnDimensions.map(run => ({ from: run.from, to: run.to, sizePt: run.hidden ? 0 : run.width === undefined ? defaultSize : excelColumnWidthPixels(run.width, digitWidth) * .75 }));
+  const overrides = (shared.axisSizes ?? []).filter(size => size.sheetId === sheetId && size.axis === axis && size.pixels !== null).map(size => ({ from: size.index, to: size.index, sizePt: size.pixels! * .75 }));
+  return new AxisDimensions(axis === "row" ? 1048576 : 16384, defaultSize, overrideVisibility(runs, overrides));
 }
 
 /** A transient read projection for shared Office painters. It contains no cell
@@ -50,10 +81,7 @@ export function projectWorkbookV3Preview(shared: WorkbookV3SharedData, documentI
   };
   const objects = (native?.objects ?? []).map(object => {
     let anchor = object.anchor;
-    for (const edit of shared.axisEdits ?? []) if (edit.sheetId === object.sheetId && anchor.kind !== "absolute") {
-      const move = (point: WorkbookDrawingMarker) => ({ ...point, [edit.axis]: Math.min(edit.axis === "row" ? 1048575 : 16383, workbookV3ShiftIndex(point[edit.axis], edit) ?? edit.index) });
-      anchor = { ...anchor, from: move(anchor.from), ...(anchor.kind === "two-cell" ? { to: move(anchor.to) } : {}) };
-    }
+    for (const edit of shared.axisEdits ?? []) if (edit.sheetId === object.sheetId) anchor = shiftWorkbookV3DrawingAnchor(anchor, edit, "object:" + object.nodeId);
     return { ...object, anchor } as WorkbookObject;
   });
   const charts = (native?.charts ?? []).map(chart => {
@@ -66,17 +94,38 @@ export function projectWorkbookV3Preview(shared: WorkbookV3SharedData, documentI
     };
     return visit(chart) as typeof chart;
   });
-  const { annotations = [], ...metadata } = native ?? {};
+  const { annotations: sourceAnnotations = [], ...metadata } = native ?? {};
+  const annotations = sourceAnnotations.map(annotation => {
+    if (annotation.anchor.kind !== "cells") return annotation;
+    let ranges = annotation.anchor.ranges;
+    for (const edit of shared.axisEdits ?? []) if (edit.sheetId === annotation.anchor.sheetId) ranges = ranges.flatMap(range => { const moved = workbookV3ShiftRange(range, edit); return moved ? [moved] : []; });
+    return { ...annotation, anchor: { ...annotation.anchor, ranges }, ...(!ranges.length ? { status: "needs_reanchor" as const } : {}) };
+  });
+  const noteSheets = new Map(sourceAnnotations.flatMap(annotation => annotation.anchor.kind === "cells" ? [[annotation.annotationId, annotation.anchor.sheetId] as const] : []));
+  const comments = (native?.comments ?? []).map(comment => {
+    if (comment.format !== "classic") return comment;
+    const shift = (anchor: WorkbookDrawingAnchor, key: string): WorkbookDrawingAnchor => {
+      for (const edit of shared.axisEdits ?? []) if (edit.sheetId === noteSheets.get(comment.annotationId)) anchor = shiftWorkbookV3DrawingAnchor(anchor, edit, key + comment.annotationId);
+      return anchor;
+    };
+    return { ...comment, ...(comment.box ? { box: { ...comment.box, anchor: shift(comment.box.anchor, "comment:") } } : {}), ...(comment.commentPrBox ? { commentPrBox: { ...comment.commentPrBox, anchor: shift(comment.commentPrBox.anchor, "commentPr:") } } : {}) };
+  });
   const sheets = shared.sheets.map(workbookV3SheetMetadata);
+  const sizes = new Map<string, NonNullable<WorkbookV3SharedData["axisSizes"]>[number][]>();
   for (const size of shared.axisSizes ?? []) {
-    const sheet = sheets.find(sheet => sheet.sheetId === size.sheetId);
-    if (!sheet || size.pixels === null) continue;
-    if (size.axis === "row") sheet.rowDimensions = overrideVisibility(sheet.rowDimensions, { from: size.index, to: size.index, hidden: size.pixels === 0 });
-    else sheet.columnDimensions = overrideVisibility(sheet.columnDimensions, { from: size.index, to: size.index, unit: "characters", hidden: size.pixels === 0 });
+    if (size.pixels === null) continue;
+    const values = sizes.get(size.sheetId) ?? []; values.push(size); sizes.set(size.sheetId, values);
+  }
+  for (const sheet of sheets) {
+    const values = sizes.get(sheet.sheetId) ?? [];
+    sheet.rowDimensions = overrideVisibility(sheet.rowDimensions, values.filter(size => size.axis === "row").map(size => ({ from: size.index, to: size.index, hidden: size.pixels === 0 })));
+    sheet.columnDimensions = overrideVisibility(sheet.columnDimensions, values.filter(size => size.axis === "column").map(size => ({ from: size.index, to: size.index, unit: "characters" as const, hidden: size.pixels === 0 })));
+    const filter = shared.filterOverrides?.[sheet.sheetId];
+    if (filter) { if (filter.state.autoFilter) sheet.autoFilter = filter.state.autoFilter; else delete sheet.autoFilter; }
   }
   return {
     manifest: { format: "doffi", formatVersion: 1, kind: "workbook", documentId, revision, chunks: [], styles: ["styles/theme.css"], metadata: "metadata.json", annotations: "annotations.json", assets: Object.entries(shared.assets ?? {}).map(([path, asset]) => ({ path, sha256: asset.sha256, mimeType: asset.mimeType })), ...(shared.auxiliaryContent ? { content: "content.html" } : {}) },
-    metadata: { ...(shared.locale ? { locale: shared.locale } : {}), workbook: { calculationMode: "auto", activeSheetId: shared.sheets[0]!.sheetId, ...metadata, dateSystem: shared.dateSystem, numberFormats: (shared.numberFormats ?? []) as unknown as WorkbookMetadata["numberFormats"], names: (shared.definedNames ?? []) as unknown as WorkbookMetadata["names"], sheets, objects, charts } },
+    metadata: { ...(shared.locale ? { locale: shared.locale } : {}), workbook: { calculationMode: "auto", activeSheetId: shared.sheets[0]!.sheetId, ...metadata, dateSystem: shared.dateSystem, numberFormats: (shared.numberFormats ?? []) as unknown as WorkbookMetadata["numberFormats"], names: (shared.definedNames ?? []) as unknown as WorkbookMetadata["names"], sheets, objects, charts, comments } },
     styles: [{ path: "styles/theme.css", css: themeCss }], annotations,
     ...(shared.auxiliaryContent ? { content: { path: "content.html", html: shared.auxiliaryContent } } : {}),
   };

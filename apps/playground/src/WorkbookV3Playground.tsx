@@ -56,7 +56,7 @@ export function WorkbookV3Playground({ initialFile, onBack }: { readonly initial
       if (file) { const css = next.session.getStyles().themeCss.toLowerCase(), requested = new Set(wordWebFonts.flatMap(font => [font.family, ...font.aliases].filter(family => css.includes(family.toLowerCase())))); await loadWordWebFonts(document, wordWebFonts, requested); }
       if (token !== generation.current || !host.current) { await release(next); return; }
       active.current = next;
-      next.editor = mountWorkbookV3Editor(host.current, next.session, { mode: "readonly", chrome: { footer: false, review: false }, onError: failure => { if (token === generation.current) report(failure); }, onDiagnostic: issue => {
+      next.editor = mountWorkbookV3Editor(host.current, next.session, { mode: "readonly", chrome: { footer: false, review: false }, onSheetChange: () => { if (token === generation.current) { setPreviewMessages([]); setFontMessages([]); } }, onError: failure => { if (token === generation.current) report(failure); }, onDiagnostic: issue => {
         const message = previewIssueLabels[issue.reason]; if (token === generation.current && message) setPreviewMessages(previous => previous.includes(message) ? previous : [...previous, message]);
       }, onFontDiagnostics: fonts => {
         if (token !== generation.current) return;

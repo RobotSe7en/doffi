@@ -52,11 +52,11 @@ it("projects a native visible classic note without exposing raw VML or creating 
   const harness = await createWorkbookUIBrowser({ rows: 100, columns: 20, formulas: 20, importBytes: writeOpcZip(files) });
   try {
     const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{
-      await window.openWorkbook();const e=window.__workbookUIEditor,s=window.workbookSession,layer=e.surface.element.querySelector('[data-workbook-v3-drawings]'),root=layer?.shadowRoot,box=root?.querySelector('[data-office-view="workbook-note-box"]'),before=s.previewRevision,text=box?.textContent??'',notes=root?.querySelectorAll('[data-office-view="workbook-note-box"]').length??0;
+      await window.openWorkbook();const e=window.__workbookUIEditor,s=window.workbookSession,layer=e.surface.element.querySelector('[data-workbook-v3-drawings]'),root=layer?.shadowRoot,box=root?.querySelector('[data-office-view="workbook-note-box"]'),before=s.previewRevision,text=box?.textContent??'',notes=root?.querySelectorAll('[data-office-view="workbook-note-box"]').length??0;const area=root?.querySelector('[data-office-view="workbook-note"] [style*="flex-direction"]'),r=area?.getBoundingClientRect(),hit=r&&document.elementFromPoint(r.x+2,r.y+2),hitInNote=!!hit&&!!box?.contains(hit),pointer=area&&getComputedStyle(area).pointerEvents;
       e.surface.scroller.scrollBy(32,24);await e.surface.settled();const unchanged=before===s.previewRevision&&!s.canUndo,raw=root?.querySelectorAll('shape,shapetype,ClientData').length??0,cells=e.element.querySelectorAll('td,tr').length;
-      await e.dispose();await s.dispose();return{text,notes,unchanged,raw,cells,errors:window.__workbookErrors};
+      await e.dispose();await s.dispose();return{text,notes,unchanged,raw,cells,hitInNote,pointer,errors:window.__workbookErrors};
     })()`);
-    expect(result.notes).toBeGreaterThan(0); expect(result.text).toContain("预算😀禰󠄀"); expect(result.unchanged).toBe(true); expect(result.raw).toBe(0); expect(result.cells).toBe(0); expect(result.errors).toEqual([]); expect(harness.errors).toEqual([]);
+    expect(result.hitInNote).toBe(false); expect(result.pointer).toBe("none"); expect(result.notes).toBeGreaterThan(0); expect(result.text).toContain("预算😀禰󠄀"); expect(result.unchanged).toBe(true); expect(result.raw).toBe(0); expect(result.cells).toBe(0); expect(result.errors).toEqual([]); expect(harness.errors).toEqual([]);
   } finally { await harness.close(); }
 }, 120000);
 
@@ -85,10 +85,10 @@ it("bounds connected object sources and image reads while scrolling hundreds of 
       shared.auxiliaryContent=template.innerHTML;await store.writeStyles(tokens,themeCss+'[data-office-kind="text"] p,[data-office-kind="text"] span{font-family:"Doffi Missing Preview Face"!important;--office-font-ascii:"Doffi Missing Preview Face";--office-font-eastAsia:"Doffi Missing Preview Face"}');await s.dispose();const v=window.workbookV3,session=v.createWorkbookKernelSession({actorId:'many-drawings',store,clientOptions:{createWorker:()=>new Worker('/worker.js')}});await session.open();
       let observer;const watched=new Set(),count=root=>{let total=0;for(const element of root.querySelectorAll('*')){total++;if(element.shadowRoot){if(observer&&!watched.has(element.shadowRoot)){watched.add(element.shadowRoot);observer.observe(element.shadowRoot,{childList:true,subtree:true})}total+=count(element.shadowRoot)}}return total},reads=store.readRange.bind(store);let assetReads=0;store.readRange=async(...args)=>{assetReads++;return reads(...args)};
       let peak=0;observer=new MutationObserver(()=>{peak=Math.max(peak,count(document.getElementById('host')))});observer.observe(document.getElementById('host'),{childList:true,subtree:true});
-      const fontReports=[];e=new v.WorkbookV3Editor(document.getElementById('host'),session,{onError:error=>window.__workbookErrors.push(String(error)),onFontDiagnostics:fonts=>fontReports.push(...fonts)});await e.ready;await e.surface.settled();const initialReads=assetReads,layer=e.surface.element.querySelector('[data-workbook-v3-drawings]'),first=layer.shadowRoot.querySelectorAll('[data-office-view="workbook-drawing"]').length;
-      e.surface.scroller.scrollTo(0,e.surface.scroller.maxTop);await e.surface.settled();const last=[...layer.shadowRoot.querySelectorAll('[data-office-view="workbook-drawing"]')].map(node=>node.dataset.sourceNodeId);e.surface.scroller.scrollTo(0,0);await e.surface.settled();peak=Math.max(peak,count(e.element));const afterReads=assetReads,cells=e.element.querySelectorAll('td,tr').length;observer.disconnect();await e.dispose();await session.dispose();return{first,last,peak,initialReads,afterReads,cells,fontReports,empty:document.getElementById('host').childElementCount,errors:window.__workbookErrors};
+      const fontReports=[];e=new v.WorkbookV3Editor(document.getElementById('host'),session,{onError:error=>window.__workbookErrors.push(String(error)),onFontDiagnostics:fonts=>fontReports.push(...fonts)});await e.ready;const readyImages=e.surface.element.querySelector('[data-workbook-v3-drawings]').shadowRoot.querySelectorAll('img').length;await e.surface.settled();let offscreenClones=0,sourceParses=0;const cloneNode=Node.prototype.cloneNode,html=Object.getOwnPropertyDescriptor(Element.prototype,'innerHTML');Node.prototype.cloneNode=function(deep){if(deep&&this.dataset?.nodeId?.includes('-offscreen-'))offscreenClones++;return cloneNode.call(this,deep)};Object.defineProperty(Element.prototype,'innerHTML',{...html,set(value){if(this.localName==='template'&&String(value).includes('workbook-content'))sourceParses++;html.set.call(this,value)}});for(let i=0;i<3;i++){e.surface.scroller.scrollBy(0,120);await e.surface.settled()}await session.setCell(e.surface.sheetId,0,0,{value:42});await e.surface.settled();const hot={offscreenClones,sourceParses};Node.prototype.cloneNode=cloneNode;Object.defineProperty(Element.prototype,'innerHTML',html);e.surface.scroller.scrollTo(0,0);await e.surface.settled();const initialReads=assetReads,layer=e.surface.element.querySelector('[data-workbook-v3-drawings]'),first=layer.shadowRoot.querySelectorAll('[data-office-view="workbook-drawing"]').length;
+      e.surface.scroller.scrollTo(0,e.surface.scroller.maxTop);await e.surface.settled();const last=[...layer.shadowRoot.querySelectorAll('[data-office-view="workbook-drawing"]')].map(node=>node.dataset.sourceNodeId);e.surface.scroller.scrollTo(0,0);await e.surface.settled();peak=Math.max(peak,count(e.element));const afterReads=assetReads,cells=e.element.querySelectorAll('td,tr').length;observer.disconnect();await e.dispose();await session.dispose();return{first,last,peak,initialReads,afterReads,cells,fontReports,hot,readyImages,empty:document.getElementById('host').childElementCount,errors:window.__workbookErrors};
     })()`);
-    expect(result.fontReports).toEqual(expect.arrayContaining([expect.objectContaining({ requestedFamily: "Doffi Missing Preview Face", substituted: true })])); expect(result.first).toBe(3); expect(result.last).toEqual(expect.arrayContaining([expect.stringContaining("-offscreen-299")])); expect(result.last.length).toBeLessThan(12);
+    expect(result.readyImages).toBe(1); expect(result.hot).toEqual({ offscreenClones: 0, sourceParses: 0 }); expect(result.fontReports).toEqual(expect.arrayContaining([expect.objectContaining({ requestedFamily: "Doffi Missing Preview Face", substituted: true })])); expect(result.first).toBe(3); expect(result.last).toEqual(expect.arrayContaining([expect.stringContaining("-offscreen-299")])); expect(result.last.length).toBeLessThan(12);
     expect(result.peak).toBeLessThan(1000); expect(result.initialReads).toBe(1); expect(result.afterReads).toBe(1); expect(result.cells).toBe(0); expect(result.empty).toBe(0); expect(result.errors).toEqual([]); expect(harness.errors).toEqual([]);
   } finally { await harness.close(); }
 }, 120000);
@@ -167,5 +167,45 @@ it("uses current hidden/explicit dimensions for markers beyond stored cells and 
     expect(result.before[0]).toEqual(result.cell); expect(result.changed[1].top - result.before[1].top).toBeCloseTo(24, 8); expect(result.changed[2].top - result.before[2].top).toBeCloseTo(24, 8);
     expect(result.undo).toEqual(result.before); expect(result.unauthorized).toBe(true); expect(result.oversized).toBe(true); expect(result.afterReads).toBe(result.reads);
     expect(result.digest).toBe(0); expect(result.errors).toEqual([]); expect(harness.errors).toEqual([]);
+  } finally { await harness.close(); }
+}, 120000);
+
+it("displays cold and newly scrolled CAS pictures without hashes, overlaps image reads and skips blank sheets", async () => {
+  const harness = await createWorkbookUIBrowser({ rows: 100, columns: 20, formulas: 20, importBytes: new Uint8Array(await readFile(new URL("../../../examples/xlsx/08-images-shapes.xlsx", import.meta.url))) });
+  try {
+    const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{
+      await window.openWorkbook();const old=window.__workbookUIEditor,s=window.workbookSession,store=window.workbookStore;await old.dispose();
+      const {tokens,themeCss}=await store.readStyles(),shared=tokens.workbook.data,native=shared.nativeMetadata,template=document.createElement('template');template.innerHTML=shared.auxiliaryContent;
+      const content=template.content.querySelector('[data-office-kind="workbook-content"]'),original=native.objects.find(object=>object.kind==='image'),source=[...content.children].find(node=>node.dataset.nodeId===original.nodeId);
+      for(let i=0;i<4;i++){
+        const canvas=document.createElement('canvas');canvas.width=2;canvas.height=2;const context=canvas.getContext('2d');context.fillStyle='rgb('+(30+i*50)+',20,80)';context.fillRect(0,0,2,2);const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png')),bytes=new Uint8Array(await blob.arrayBuffer()),path='assets/scroll-probe-'+i+'.png',asset=await store.putAsset(bytes,'image/png');shared.assets[path]={...asset,mimeType:'image/png'};
+        const clone=source.cloneNode(true);for(const node of [clone,...clone.querySelectorAll('[data-node-id]')])node.dataset.nodeId+='-cold-'+i;clone.querySelector('img').setAttribute('src',path);native.objects.push({...original,nodeId:clone.dataset.nodeId,nativeId:'cold-'+i,anchor:{kind:'absolute',xPt:20+i*80,yPt:2000,widthPt:50,heightPt:50}});content.append(clone)
+      }
+      shared.auxiliaryContent=template.innerHTML;await store.writeStyles(tokens,themeCss);await s.dispose();
+      let active=0,peak=0,reads=0;const read=store.readRange.bind(store);store.readRange=async(...args)=>{active++;reads++;peak=Math.max(peak,active);try{await new Promise(resolve=>setTimeout(resolve,20));return await read(...args)}finally{active--}};
+      const v=window.workbookV3,session=v.createWorkbookKernelSession({actorId:'cold-pictures',store,clientOptions:{createWorker:()=>new Worker('/worker.js')}});await session.open();window.__workbookUIDigestCalls=0;
+      const sheets=[],editor=new v.WorkbookV3Editor(document.getElementById('host'),session,{onSheetChange:sheet=>sheets.push(sheet),onError:error=>window.__workbookErrors.push(String(error))});await editor.ready;
+      const layer=editor.surface.element.querySelector('[data-workbook-v3-drawings]'),readyImages=layer.shadowRoot.querySelectorAll('img').length,coldDigest=window.__workbookUIDigestCalls;
+      editor.surface.scroller.scrollTo(0,2000/.75-100);await editor.surface.settled();const images=[...layer.shadowRoot.querySelectorAll('img')],visibleImages=images.length,decoded=images.every(image=>image.complete&&image.naturalWidth>0),scrollDigest=window.__workbookUIDigestCalls;
+      const blank=await session.addSheet('blank');await editor.setSheet(blank);let blankFrames=0;editor.surface.element.addEventListener('workbook-v3-drawings',()=>blankFrames++);for(let i=0;i<3;i++){editor.surface.scroller.scrollBy(0,120);await editor.surface.settled()}
+      const blankImages=layer.shadowRoot.querySelectorAll('img').length,blankFrameCount=blankFrames;await editor.setSheet(shared.sheets[0].sheetId);const afterSwitch=layer.shadowRoot.querySelectorAll('img').length;
+      await editor.dispose();await session.dispose();return{readyImages,coldDigest,visibleImages,decoded,scrollDigest,reads,peak,blankFrames:blankFrameCount,blankImages,afterSwitch,sheets,blank,errors:window.__workbookErrors};
+    })()`);
+    expect(result.readyImages).toBe(1); expect(result.coldDigest).toBe(0); expect(result.visibleImages).toBe(4); expect(result.decoded).toBe(true); expect(result.scrollDigest).toBe(0);
+    expect(result.reads).toBe(5); expect(result.peak).toBe(4); expect(result.blankFrames).toBe(0); expect(result.blankImages).toBe(0); expect(result.afterSwitch).toBe(1); expect(result.sheets[1]).toBe(result.blank);
+    expect(result.errors).toEqual([]); expect(harness.errors).toEqual([]);
+  } finally { await harness.close(); }
+}, 120000);
+
+it("reuses current chart bindings and measured SVG on scroll, then invalidates them after edit and Undo", async () => {
+  const harness = await createWorkbookUIBrowser({ rows: 100, columns: 20, formulas: 20, importBytes: new Uint8Array(await readFile(new URL("../../../examples/xlsx/07-three-charts.xlsx", import.meta.url))) });
+  try {
+    const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{
+      await window.openWorkbook();const e=window.__workbookUIEditor,s=window.workbookSession,send=Worker.prototype.postMessage,range=Range.prototype.getBoundingClientRect;let chartReads=0,textMeasures=0;
+      Worker.prototype.postMessage=function(message,...rest){if(message?.method==='readChartData')chartReads++;return send.call(this,message,...rest)};Range.prototype.getBoundingClientRect=function(){textMeasures++;return range.call(this)};
+      const text=()=>e.surface.element.querySelector('[data-workbook-v3-drawings]').shadowRoot.textContent,before=text();for(let i=0;i<3;i++){e.surface.scroller.scrollBy(0,12);await e.surface.settled()}const scroll={chartReads,textMeasures};
+      await s.setCell(e.surface.sheetId,1,1,{value:12345});await e.surface.settled();const editedReads=chartReads,edited=text();await s.undo();await e.surface.settled();const undo=text();Worker.prototype.postMessage=send;Range.prototype.getBoundingClientRect=range;await e.dispose();await s.dispose();return{scroll,editedReads,chartReads,before,edited,undo,errors:window.__workbookErrors};
+    })()`);
+    expect(result.scroll).toEqual({ chartReads: 0, textMeasures: 0 }); expect(result.editedReads).toBe(1); expect(result.chartReads).toBe(2); expect(result.edited).not.toBe(result.before); expect(result.undo).toBe(result.before); expect(result.errors).toEqual([]); expect(harness.errors).toEqual([]);
   } finally { await harness.close(); }
 }, 120000);

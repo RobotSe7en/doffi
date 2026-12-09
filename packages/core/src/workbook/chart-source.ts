@@ -15,9 +15,10 @@ const now = (): number => platform.performance?.now() ?? Date.now();
 export interface WorkbookChartReadLimits {
   readonly maxCharts: number; readonly maxReferences: number; readonly maxPoints: number; readonly maxCodeUnits: number;
   readonly maxFormulaCells: number; readonly maxFormulaSteps: number;
+  readonly maxDependencyTiles?: number;
 }
 export const DEFAULT_CHART_READ_LIMITS: WorkbookChartReadLimits = Object.freeze({ maxCharts: 128, maxReferences: 5000, maxPoints: 50_000, maxCodeUnits: 8 * 1024 * 1024,
-  maxFormulaCells: 250_000, maxFormulaSteps: 5_000_000 });
+  maxFormulaCells: 250_000, maxFormulaSteps: 5_000_000, maxDependencyTiles: 1024 });
 export interface WorkbookChartReadRequest extends WorkbookChartReadLimits {
   readonly documentId: string; readonly revision: number; readonly chartIds: readonly string[];
 }
@@ -54,7 +55,7 @@ function cancelled(signal: { readonly aborted: boolean }): void {
 }
 function limits(input: WorkbookChartReadLimits): WorkbookChartReadLimits {
   const result = { maxCharts: input.maxCharts, maxReferences: input.maxReferences, maxPoints: input.maxPoints, maxCodeUnits: input.maxCodeUnits,
-    maxFormulaCells: input.maxFormulaCells, maxFormulaSteps: input.maxFormulaSteps };
+    maxFormulaCells: input.maxFormulaCells, maxFormulaSteps: input.maxFormulaSteps, maxDependencyTiles: input.maxDependencyTiles ?? DEFAULT_CHART_READ_LIMITS.maxDependencyTiles! };
   if (!Object.values(result).every(value => Number.isSafeInteger(value) && value > 0)) throw new DocumentError("InvalidOperation", "Chart read budgets must be positive safe integers.");
   return result;
 }
@@ -144,7 +145,7 @@ export function createWorkbookChartSource(model: WorkbookModel, calculation?: Wo
     let evaluator: WorkbookScalarEvaluator | undefined;
     const evaluated = new Map<string, WorkbookScalarResult>();
     const currentFormula = (sheetId: string, row: number, column: number): WorkbookScalarResult => {
-      const key = JSON.stringify([sheetId, row, column]), cached = evaluated.get(key);
+      const key = `${sheetId}\0${row}\0${column}`, cached = evaluated.get(key);
       if (cached) return cached;
       if (steps >= budget.maxFormulaSteps) throw new DocumentError("ResourceLimitExceeded", "Chart formulas exceed their cumulative step budget.");
       const evaluatorLimits = { maxSteps: budget.maxFormulaSteps, maxCells: budget.maxFormulaCells, maxCodeUnits: budget.maxCodeUnits, maxWindowCells: 256 };
@@ -161,7 +162,7 @@ export function createWorkbookChartSource(model: WorkbookModel, calculation?: Wo
       for (const chart of pending) {
         const refs: (WorkbookChartReferenceSlot & { data: WorkbookChartReferenceData })[] = [];
         for (const { slot, resolved } of chart.entries) {
-          if (resolved.kind !== "ranges") { refs.push(Object.freeze({ ...slot, data: resolved })); continue; }
+          if (resolved.kind !== "ranges") { refs.push({ ...slot, data: resolved }); continue; }
           const areas: { range: DeepReadonly<WorkbookReferenceArea>; cells: readonly WorkbookChartCell[] }[] = [];
           for (const range of resolved.areas) {
             const sheet: DeepReadonly<WorkbookSheet> = sheets.get(range.sheetId)!;
@@ -177,25 +178,25 @@ export function createWorkbookChartSource(model: WorkbookModel, calculation?: Wo
               const stored = new Map(model.readWindow({ sheetId: range.sheetId, row, column, rows, columns }).map(cell => [cell.row * 16_384 + cell.column, cell]));
               for (let r = row; r < row + rows; r++) for (let c = column; c < column + columns; c++) {
                 const cell = stored.get(r * 16_384 + c), result = cell?.formula ? currentFormula(range.sheetId, r, c) : undefined;
-                const value = result?.kind === "value" ? result.value : result ? Object.freeze({ type: "blank" as const }) : cell?.value ?? Object.freeze({ type: "blank" as const });
-                const issue = result?.kind === "unavailable" ? Object.freeze({ reason: result.reason, ...(result.functionName ? { functionName: result.functionName } : {}) }) : undefined;
+                const value = result?.kind === "value" ? result.value : result ? { type: "blank" as const } : cell?.value ?? { type: "blank" as const };
+                const issue = result?.kind === "unavailable" ? { reason: result.reason, ...(result.functionName ? { functionName: result.functionName } : {}) } : undefined;
                 const numberFormatId = workbookCellFormat(sheet, { row: r, column: c }, cell).numberFormatId;
                 account((value.type === "text" || value.type === "error" ? value.value.length : 0) + (numberFormatId?.length ?? 0) + (issue?.reason.length ?? 0) + (issue?.functionName?.length ?? 0));
-                cells.push(Object.freeze({ row: r, column: c, value, state: result ? result.kind === "value" ? cachedValues ? cell!.formula!.cacheState : "valid" : "unavailable" : "constant", ...(issue ? { issue } : {}),
-                  ...(numberFormatId === undefined ? {} : { numberFormatId }), rowHidden: filteredRows?.has(r) || hidden(sheet.rowDimensions, r, sheet.defaultRowsHidden), columnHidden: hidden(sheet.columnDimensions, c) }));
+                cells.push({ row: r, column: c, value, state: result ? result.kind === "value" ? cachedValues ? cell!.formula!.cacheState : "valid" : "unavailable" : "constant", ...(issue ? { issue } : {}),
+                  ...(numberFormatId === undefined ? {} : { numberFormatId }), rowHidden: filteredRows?.has(r) || hidden(sheet.rowDimensions, r, sheet.defaultRowsHidden), columnHidden: hidden(sheet.columnDimensions, c) });
                 if (now() - checkpoint >= 8) { await new Promise<void>(resolve => platform.setTimeout(resolve, 0)); checkpoint = now(); cancelled(signal); }
               }
               visited += rows * columns;
               if (visited < points && visited - yielded >= 256) { yielded = visited; await new Promise<void>(resolve => platform.setTimeout(resolve, 0)); }
             }
-            areas.push(Object.freeze({ range, cells: Object.freeze(cells) }));
+            areas.push({ range, cells: cells });
           }
-          refs.push(Object.freeze({ ...slot, data: Object.freeze({ kind: "cells", areas: Object.freeze(areas) }) }));
+          refs.push({ ...slot, data: { kind: "cells", areas: areas } });
         }
-        results.push(Object.freeze({ chartId: chart.chartId, sheetId: chart.sheetId, references: Object.freeze(refs) }));
+        results.push({ chartId: chart.chartId, sheetId: chart.sheetId, references: refs });
       }
       cancelled(signal);
-      return Object.freeze({ documentId: snapshot.manifest.documentId, revision: snapshot.manifest.revision, charts: Object.freeze(results) });
+      return { documentId: snapshot.manifest.documentId, revision: snapshot.manifest.revision, charts: results };
     } finally { evaluator?.dispose(); evaluated.clear(); }
   } });
 }

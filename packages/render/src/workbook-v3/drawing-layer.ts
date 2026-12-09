@@ -3,7 +3,7 @@ import type { WorkbookAxisPosition, WorkbookAxisWindow, WorkbookDrawingAnchor, W
 import { WorkbookContentSources } from "../workbook/content-source.js";
 import { workbookDrawingRect } from "../workbook/drawing.js";
 import type { WorkbookDrawingDimensions } from "../workbook/drawing.js";
-import { layoutWorkbookDrawings } from "../workbook/drawing-layout.js";
+import { layoutWorkbookDrawings, WorkbookDrawingLayoutCache } from "../workbook/drawing-layout.js";
 import type { WorkbookDrawingDiagnostic, WorkbookDrawingLayout } from "../workbook/drawing-layout.js";
 import type { WorkbookViewportLayout, WorkbookPane } from "../workbook/viewport.js";
 import type { WorkbookWindowFrame } from "../workbook/window-loader.js";
@@ -26,7 +26,15 @@ export class WorkbookV3DrawingLayer {
   private active: WorkbookDrawingLayout | undefined;
   private controller: AbortController | undefined;
   private queue: Promise<void> = Promise.resolve();
-  private geometryKey = "";
+  private geometryKey: { sheetId: string; version: number; revision: number } | undefined;
+  private readonly cache = new WorkbookDrawingLayoutCache();
+  private snapshotShared: ReturnType<WorkbookKernelSession["getStyles"]>["workbook"] | undefined;
+  private contentShared: ReturnType<WorkbookKernelSession["getStyles"]>["workbook"] | undefined;
+  private readonly contentSheets = new Set<string>();
+  private sourceHtml: string | undefined;
+  private themeCss: string | undefined;
+  private themeClass: string | undefined;
+  private formatter: ReturnType<typeof createWorkbookNumberFormatter> | undefined;
   private geometryGeneration = 0;
   private extent = { width: 0, height: 0 };
   private disposed = false;
@@ -41,14 +49,31 @@ export class WorkbookV3DrawingLayer {
     measureRoot.append(this.style, this.source); root.append(measurement, this.view); container.append(this.element);
   }
   cancel(): void { this.geometryGeneration++; this.controller?.abort(); }
+  hasContent(sheetId: string): boolean {
+    const shared = this.session.getStyles().workbook;
+    if (shared !== this.contentShared) {
+      this.contentSheets.clear(); this.contentShared = shared;
+      const native = shared.nativeMetadata as unknown as Partial<WorkbookSnapshot["metadata"]["workbook"]> & { annotations?: WorkbookSnapshot["annotations"] } | undefined;
+      for (const object of native?.objects ?? []) this.contentSheets.add(object.sheetId);
+      const notes = new Set((native?.comments ?? []).filter(comment => comment.format === "classic" && comment.box?.visible).map(comment => comment.annotationId));
+      const annotations = notes.size && shared.axisEdits?.length ? projectWorkbookV3Preview(shared, this.session.getManifest().documentId, this.session.previewRevision, this.session.getStyles().themeCss).annotations : native?.annotations ?? [];
+      for (const annotation of annotations) if (notes.has(annotation.annotationId) && annotation.status !== "needs_reanchor" && annotation.anchor.kind === "cells") this.contentSheets.add(annotation.anchor.sheetId);
+    }
+    return this.contentSheets.has(sheetId);
+  }
+  clearView(): void { this.cancel(); this.cache.clear(); this.active?.dispose(); this.active = undefined; this.view.replaceChildren(); this.extent = { width: 0, height: 0 }; this.geometryKey = undefined; }
+  invalidateFonts(): void { this.cache.clear(); this.probes.clear(); }
   get contentExtent(): { width: number; height: number } { return this.extent; }
   async prepareGeometry(sheetId: string, version: number): Promise<{ width: number; height: number }> {
     const generation = ++this.geometryGeneration;
-    const key = JSON.stringify([sheetId, version, this.session.previewRevision]);
-    if (key === this.geometryKey) return this.extent;
-    const styles = this.session.getStyles(), snapshot = projectWorkbookV3Preview(styles.workbook, this.session.getManifest().documentId, this.session.previewRevision, styles.themeCss);
+    const revision = this.session.previewRevision;
+    if (this.geometryKey?.sheetId === sheetId && this.geometryKey.version === version && this.geometryKey.revision === revision) return this.extent;
+    const styles = this.session.getStyles();
+    const snapshot = this.snapshot && this.snapshotShared === styles.workbook && this.themeCss === styles.themeCss
+      ? { ...this.snapshot, manifest: { ...this.snapshot.manifest, revision } }
+      : projectWorkbookV3Preview(styles.workbook, this.session.getManifest().documentId, revision, styles.themeCss);
     const objects = (snapshot.metadata.workbook.objects ?? []).filter(object => object.sheetId === sheetId);
-    const ids = new Set(snapshot.annotations.filter(annotation => annotation.anchor.kind === "cells" && annotation.anchor.sheetId === sheetId).map(annotation => annotation.annotationId));
+    const ids = new Set(snapshot.annotations.filter(annotation => annotation.status !== "needs_reanchor" && annotation.anchor.kind === "cells" && annotation.anchor.sheetId === sheetId).map(annotation => annotation.annotationId));
     const anchors: WorkbookDrawingAnchor[] = [...objects.map(object => object.anchor), ...(snapshot.metadata.workbook.comments ?? []).flatMap(comment => ids.has(comment.annotationId) && comment.format === "classic" && comment.box?.visible ? [comment.box.anchor] : [])];
     if (anchors.length > 5000) throw new DocumentError("ResourceLimitExceeded", "Worksheet objects exceed their source budget.");
     const coordinates = new Map<string, { row: number; column: number }>();
@@ -58,14 +83,22 @@ export class WorkbookV3DrawingLayer {
     const markers = [...coordinates.values()], rows = new Map<number, number>(), columns = new Map<number, number>();
     const positions: WorkbookAxisPosition[] = [];
     for (let index = 0; index < markers.length; index += 10000) positions.push(...await this.session.queryDrawingPositions(sheetId, markers.slice(index, index + 10000)));
-    if (this.disposed || generation !== this.geometryGeneration || key !== JSON.stringify([sheetId, version, this.session.previewRevision])) throw new DocumentError("OperationCancelled", "Drawing geometry became stale.");
+    if (this.disposed || generation !== this.geometryGeneration || revision !== this.session.previewRevision) throw new DocumentError("OperationCancelled", "Drawing geometry became stale.");
     for (let index = 0; index < markers.length; index++) { rows.set(markers[index]!.row, positions[index]!.top * .75); columns.set(markers[index]!.column, positions[index]!.left * .75); }
     const position = (values: ReadonlyMap<number, number>, index: number): number => { const value = values.get(index); if (value === undefined) throw new DocumentError("InvalidOperation", "A drawing marker has no current axis projection."); return value; };
     const dimensions: WorkbookDrawingDimensions = { rows: { position: index => position(rows, index) }, columns: { position: index => position(columns, index) } };
     let width = 0, height = 0;
     for (const anchor of anchors) { const rect = workbookDrawingRect(anchor, dimensions); width = Math.max(width, (rect.x + rect.width) / .75); height = Math.max(height, (rect.y + rect.height) / .75); }
-    this.sources?.dispose(); this.sources = new WorkbookContentSources(this.element.ownerDocument, snapshot);
-    this.style.textContent = styles.themeCss; this.snapshot = snapshot; this.dimensions = dimensions; this.extent = { width, height }; this.geometryKey = key;
+    const sourceChanged = !this.sources || this.sourceHtml !== styles.workbook.auxiliaryContent || this.themeClass !== snapshot.metadata.workbook.themeCssClass;
+    if (sourceChanged) { this.sources?.dispose(); this.sources = new WorkbookContentSources(this.element.ownerDocument, snapshot); this.sourceHtml = styles.workbook.auxiliaryContent; this.themeClass = snapshot.metadata.workbook.themeCssClass; this.cache.clear(); }
+    else this.sources!.setRevision(revision);
+    if (this.themeCss !== styles.themeCss) { this.style.textContent = styles.themeCss; this.themeCss = styles.themeCss; this.cache.clear(); }
+    if (this.snapshotShared?.nativeMetadata !== styles.workbook.nativeMetadata) this.cache.clear();
+    if (this.snapshot?.manifest.revision !== revision || this.snapshotShared !== styles.workbook) this.cache.clearCharts();
+    if (!this.formatter || this.snapshotShared !== styles.workbook) {
+      this.formatter?.dispose(); this.formatter = createWorkbookNumberFormatter({ dateSystem: snapshot.metadata.workbook.dateSystem, ...(this.hostLocale ? { hostLocale: this.hostLocale } : {}), ...(snapshot.metadata.locale ? { documentLocale: snapshot.metadata.locale } : {}) });
+    }
+    this.snapshotShared = styles.workbook; this.snapshot = snapshot; this.dimensions = dimensions; this.extent = { width, height }; this.geometryKey = { sheetId, version, revision };
     return this.extent;
   }
   render(sheetId: string, metrics: WorkbookSheetAxisMetrics, axis: WorkbookAxisWindow, position: { left: number; top: number }, size: { width: number; height: number }): Promise<void> {
@@ -87,14 +120,15 @@ export class WorkbookV3DrawingLayer {
       pane("frozenColumns", 0, fixedHeight, fixedWidth, size.height - fixedHeight, false, true); pane("body", fixedWidth, fixedHeight, size.width - fixedWidth, size.height - fixedHeight, false, false);
       const layout: WorkbookViewportLayout = { widthPt: size.width * .75, heightPt: size.height * .75, panes, scrollLeftPt: position.left * .75, scrollTopPt: position.top * .75, maxScrollLeftPt: metrics.totalWidth * .75, maxScrollTopPt: metrics.totalHeight * .75, cellCount: 0 };
       const frame: WorkbookWindowFrame = { sheetId, documentId: snapshot.manifest.documentId, revision: snapshot.manifest.revision, layout, projections: [], sourceCoordinates: [], storedCellCount: 0, completeRows: [], skewColumns: [], getCell: () => undefined };
-      const assetSource = { snapshot, readAsset: async (request: { documentId: string; revision: number; path: string; maxBytes: number }) => ({ documentId: request.documentId, revision: request.revision, path: request.path, bytes: await this.session.readPreviewAsset(request.path, request.maxBytes) }) };
-      const chartSource = { snapshot, read: (request: Parameters<WorkbookKernelSession["readChartData"]>[0]) => this.session.readChartData(request) };
-      const formatter = createWorkbookNumberFormatter({ dateSystem: snapshot.metadata.workbook.dateSystem, ...(this.hostLocale ? { hostLocale: this.hostLocale } : {}), ...(snapshot.metadata.locale ? { documentLocale: snapshot.metadata.locale } : {}) });
+      const assetSource = { snapshot, readAsset: async (request: { documentId: string; revision: number; path: string; maxBytes: number }) => ({ documentId: request.documentId, revision: request.revision, path: request.path, bytes: await this.session.readPreviewAsset(request.path, request.maxBytes, controller.signal) }) };
+      const chartSource = { snapshot, read: (request: Parameters<WorkbookKernelSession["readChartData"]>[0]) => this.session.readChartData(request, controller.signal) };
+      const formatter = this.formatter!;
       let candidate: WorkbookDrawingLayout | undefined;
       try {
-        candidate = await layoutWorkbookDrawings({ source: this.source, view: this.source, fontProbes: this.probes }, snapshot, frame, dimensions, sources, assetSource, chartSource, formatter, controller.signal, {}, false, paths => this.assets.prepare(assetSource, paths, controller.signal));
+        candidate = await layoutWorkbookDrawings({ source: this.source, view: this.source, fontProbes: this.probes }, snapshot, frame, dimensions, sources, assetSource, chartSource, formatter, controller.signal, {}, false, paths => this.assets.prepare(assetSource, paths, controller.signal), this.cache);
         if (this.disposed || controller.signal.aborted || this.snapshot !== snapshot) { candidate.dispose(); return; }
-        for (const fragment of candidate.element.querySelectorAll<HTMLElement>('[data-office-view="workbook-drawing"]')) fragment.style.pointerEvents = "none";
+        candidate.element.style.pointerEvents = "none";
+        for (const fragment of candidate.element.querySelectorAll<HTMLElement>('[style*="pointer-events"]')) fragment.style.pointerEvents = "none";
         const previous = this.active; this.view.replaceChildren(candidate.element); this.active = candidate; previous?.dispose();
         this.extent = { width: candidate.extent.widthPt / .75, height: candidate.extent.heightPt / .75 };
         for (const issue of candidate.diagnostics) this.diagnostic?.(issue);
@@ -102,9 +136,9 @@ export class WorkbookV3DrawingLayer {
         this.element.dispatchEvent(new CustomEvent("workbook-v3-drawings", { bubbles: true, detail: { objects: candidate.objects.length, notes: candidate.notes.length } }));
       } catch (error) {
         candidate?.dispose(); if (!this.disposed && !controller.signal.aborted) { this.active?.dispose(); this.active = undefined; this.view.replaceChildren(); throw error; }
-      } finally { formatter.dispose(); }
+      }
     });
     this.queue = pending; return pending;
   }
-  dispose(): void { if (this.disposed) return; this.disposed = true; this.cancel(); this.active?.dispose(); this.sources?.dispose(); this.assets.dispose(); this.probes.clear(); this.element.remove(); this.source.replaceChildren(); this.view.replaceChildren(); }
+  dispose(): void { if (this.disposed) return; this.disposed = true; this.cancel(); this.active?.dispose(); this.sources?.dispose(); this.assets.dispose(); this.cache.clear(); this.formatter?.dispose(); this.probes.clear(); this.element.remove(); this.source.replaceChildren(); this.view.replaceChildren(); }
 }

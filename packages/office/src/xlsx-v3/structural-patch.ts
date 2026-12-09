@@ -1,6 +1,7 @@
-import { DocumentError, rewriteWorkbookFormula } from "@doffi/core";
+import { DocumentError, rewriteWorkbookFormula, projectWorkbookV3Preview } from "@doffi/core";
 import type { DocumentReadLimits, WorkbookCoordinate, WorkbookDefinedName, WorkbookSheet, WorkbookTable, WorkbookV3Cell, WorkbookV3SharedData, WorkbookV3Sheet } from "@doffi/core";
 import { SaxesParser } from "saxes";
+import { patchNativeDrawingAnchors } from "./drawing-patch.js";
 import { openOpcFiles } from "../ooxml/package.js";
 import { relativePart, relationshipPartPath } from "../ooxml/opc-paths.js";
 import { attr, child, deleteXmlAttr, elements, PKG, R, S, setXmlAttr, text, xml } from "../ooxml/xml.js";
@@ -294,7 +295,13 @@ export function patchWorkbookStructure(files: Map<string, Uint8Array>, value: Wo
   const owners = new Map<string, NativeSheet>();
   const assign = (part: string, owner: NativeSheet): void => { if (owners.has(part)) return; owners.set(part, owner); for (const relation of opc.relationships(part).values()) if (!relation.external && /\.(?:xml|vml)$/i.test(relation.target)) assign(relation.target, owner); };
   native.sheets.forEach(sheet => { if (currentParts.has(sheet.part)) assign(sheet.part, sheet); });
-  for (const [part, owner] of owners) { const source = files.get(part); if (!source) continue; files.set(part, encodeUtf8(patchCoordinates(decodeUtf8(source), owner, edits, renames, limits))); }
+  const preview = projectWorkbookV3Preview(shared, "native-export", 0, "");
+  for (const [part, owner] of owners) {
+    const source = files.get(part); if (!source) continue;
+    const patched = patchCoordinates(decodeUtf8(source), owner, edits, renames, limits);
+    const sheetId = shared.sheets.find(sheet => sheet.nativePart === owner.part)?.sheetId ?? owner.sheetId;
+    files.set(part, encodeUtf8(edits.length ? patchNativeDrawingAnchors(patched, sheetId, preview.metadata.workbook, preview.annotations) : patched));
+  }
   for (const { sheet } of sheets) {
     let source = decodeUtf8(files.get(sheet.nativePart)!);
     const removed = new Set<string>();

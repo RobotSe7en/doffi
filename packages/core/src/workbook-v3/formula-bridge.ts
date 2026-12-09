@@ -66,7 +66,8 @@ export class WorkbookFormulaBridge {
             if (cell.value === null && cell.formula === undefined)
                 return undefined;
             const value: WorkbookValue = cell.value === null ? { type: "blank" } : cell.error ? { type: "error", value: cell.value as "#REF!" } : typeof cell.value === "number" ? { type: "number", value: cell.value } : typeof cell.value === "boolean" ? { type: "boolean", value: cell.value } : { type: "text", value: cell.value };
-            return { sheetId, row, column, value, html: "", text: cell.value === null ? "" : String(cell.value), ...(cell.formula ? { formula: { expression: cell.formula, cacheState: "stale" } } : {}) };
+            const style = store.styles.get(cell.styleId ?? 0) as { cssClass?: string; numberFormatId?: string } | null;
+            return { sheetId, row, column, value, html: "", text: cell.value === null ? "" : String(cell.value), ...(cell.formula ? { formula: { expression: cell.formula, cacheState: "stale" } } : {}), ...(style?.cssClass ? { cssClass: style.cssClass } : {}), ...(style?.numberFormatId ? { formatId: style.numberFormatId } : {}) };
         };
         this.model = { kind: "workbook", snapshot, getNode: () => undefined, getAsset: () => undefined, getCell, readWindow: query => {
                 const result: WorkbookCell[] = [];
@@ -189,6 +190,12 @@ export class WorkbookFormulaBridge {
                     areas.push(...this.requiredAreas([formula.at]));
                 }
         return areas;
+    }
+    formulaLocations(areas: readonly WorkbookReferenceArea[]): WorkbookReferenceLocation[] {
+        this.ensureIndex();
+        const owners = new Set<string>();
+        for (const area of areas) for (const owner of this.locations.query(area, () => {})) owners.add(owner);
+        return [...owners].map(owner => this.formulas.get(owner)!.at);
     }
     formulaIndex() { return [...this.formulas.values()].map(({ at, expression }) => ({ ...at, expression })); }
     recalculate(changes: readonly WorkbookReferenceLocation[]): readonly WorkbookReferenceLocation[] {

@@ -4,11 +4,16 @@ import type { WorkbookKernelSession, WorkbookV3SharedData } from "../src/workboo
 import { DEFAULT_CHART_READ_LIMITS } from "../src/workbook/chart-source.js";
 import type { WorkbookChartReadResponse } from "../src/workbook/chart-source.js";
 import { WorkbookSheetSchema } from "../src/contracts/workbook.js";
+import type { WorkbookMetadata, WorkbookObject } from "../src/contracts/workbook.js";
+import type { Annotation } from "../src/contracts/annotations.js";
+import { Worker } from "node:worker_threads";
+import type { KernelMessageEndpoint } from "../src/worker/protocol.js";
 
 async function fixture(literal = false, sourceSheets = true, options: {
   formulaIndex?: WorkbookV3SharedData["formulaIndex"];
   metadata?: WorkbookV3SharedData["sheets"][number]["metadata"];
   populate?: (engine: ColumnarWorkbookStore) => void;
+  native?: Partial<WorkbookMetadata> & { annotations?: Annotation[] };
 } = {}) {
   const shared: WorkbookV3SharedData = {
     sheets: [{ sheetId: "s1", name: "Data", rowCount: 1000, columnCount: 12, tileIds: ["s1.t0.0", "s1.t1.0", "s1.t2.0"], ...(options.metadata ? { metadata: options.metadata } : {}) }, { sheetId: "s2", name: "View", rowCount: 10, columnCount: 10, tileIds: [] }], strings: [""], styles: [null], dateSystem: "1900",
@@ -17,7 +22,8 @@ async function fixture(literal = false, sourceSheets = true, options: {
     nativeMetadata: {
       objects: [{ nodeId: "chart-node", sheetId: "s2", kind: "chart", chartId: "chart", locked: true, printable: true, anchor: { kind: "absolute", xPt: 0, yPt: 0, widthPt: 300, heightPt: 180 } }],
       charts: [{ chartId: "chart", nodeId: "chart-node", kind: "column", legend: "none", showLabels: true, categories: { kind: "literal", valueType: "text", count: 1, points: [{ index: 0, value: "当前数据" }] }, series: [{ seriesId: "series", values: literal ? { kind: "literal", valueType: "number", count: 3, points: [{ index: 0, value: -3 }, { index: 2, value: 4 }] } : { expression: "=Data!$B$301", valueType: "number", cache: { state: "imported", count: 1, points: [{ index: 0, value: 99999 }] } } }] }],
-    },
+      ...options.native,
+    } as unknown as NonNullable<WorkbookV3SharedData["nativeMetadata"]>,
   };
   const engine = new ColumnarWorkbookStore(shared); engine.setCell("s1", 0, 0, { value: "first" }); engine.setCell("s1", 300, 0, { value: 5 }); engine.setCell("s1", 300, 1, { value: 99999, formula: "=A301*2" }); engine.setCell("s1", 600, 2, { value: "unrelated cold data" });
   for (const at of shared.formulaIndex ?? []) engine.setCell(at.sheetId, at.row, at.column, { value: 99999, formula: at.expression });
@@ -48,6 +54,88 @@ it.each([["SUM", 12, 14], ["AVERAGE", 6, 7]] as const)("evaluates %s over newly 
     await session.setCell("s1", 600, 0, { value: 7 });
     expect((await firstValue(session)).value).toEqual({ type: "number", value: edited });
     await session.undo(); expect((await firstValue(session)).value).toEqual({ type: "number", value: initial });
+  } finally { await session.dispose(); }
+});
+
+it("cancels active and queued chart reads in the real Worker without blocking viewport RPC", async () => {
+  const initial = await fixture(false, true, { formulaIndex: [{ sheetId: "s1", row: 300, column: 1, expression: "=SUM(A601:A602)" }] }); await initial.session.dispose();
+  const listeners = new Map<Function, (data: unknown) => void>();
+  const worker = new Worker(`const {parentPort}=require('node:worker_threads');import(${JSON.stringify(new URL("../dist/workbook-v3/worker.js", import.meta.url).href)}).then(({createWorkbookSessionWorkerServer})=>createWorkbookSessionWorkerServer({postMessage:(m,t)=>parentPort.postMessage(m,t),addEventListener:(_,f)=>parentPort.on('message',data=>f({data})),removeEventListener:()=>{}}));`, { eval: true });
+  const endpoint: KernelMessageEndpoint = { postMessage: (message, buffers) => worker.postMessage(message, buffers as ArrayBuffer[]), addEventListener(_, listener) { const fn = (data: unknown) => listener({ data }); listeners.set(listener, fn); worker.on("message", fn); }, removeEventListener(_, listener) { worker.off("message", listeners.get(listener)!); }, terminate: () => { void worker.terminate(); } };
+  const session = createWorkbookKernelSession({ store: initial.store, actorId: "cancel-worker", clientOptions: { createWorker: () => endpoint } });
+  let release!: () => void, started!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; }), begin = new Promise<void>(resolve => { started = resolve; }), original = initial.store.readChunk.bind(initial.store);
+  const spy = vi.spyOn(initial.store, "readChunk").mockImplementation(async id => { if (id === "s1.t2.0") { started(); await gate; } return original(id); });
+  try {
+    await session.open();
+    const controller = new AbortController(), queued = new AbortController(), request = { ...DEFAULT_CHART_READ_LIMITS, documentId: "preview", revision: 0, chartIds: ["chart"] };
+    const reading = session.readChartData(request, controller.signal); const rejected = expect(reading).rejects.toThrow(/cancel/i); await begin;
+    const second = session.readChartData(request, queued.signal); const queuedRejection = expect(second).rejects.toThrow(/cancel/i); queued.abort(); controller.abort();
+    await rejected; await queuedRejection;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try { expect((await Promise.race([session.querySheetAxisMetrics("s1"), new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("Cancelled chart still blocks the Worker")), 5000); })])).sheetId).toBe("s1"); }
+    finally { clearTimeout(timer); }
+    expect(session.canUndo).toBe(false); expect(spy.mock.calls.filter(([id]) => id === "s1.t2.0")).toHaveLength(1);
+  } finally { release(); await session.dispose(); spy.mockRestore(); }
+});
+
+it.each(["row", "column"] as const)("preserves independent move/size flags and note anchors across unequal %s dimensions", async axis => {
+  const marker = (index: number) => ({ row: index, column: index, offsetXPt: 3, offsetYPt: 4 });
+  const flags = [[true, true], [true, false], [false, false], [false, true]] as const;
+  const objects: WorkbookObject[] = flags.map(([moveWithCells, sizeWithCells], index) => ({ nodeId: "fixed-" + index, sheetId: "s1", kind: "text", locked: false, printable: true, anchor: { kind: "two-cell", from: marker(2), to: marker(5), moveWithCells, sizeWithCells } }));
+  const annotation: Annotation = { annotationId: "note", documentId: "preview", baseRevision: 0, status: "open", instruction: "note", anchor: { kind: "cells", sheetId: "s1", ranges: [{ from: { row: 2, column: 2 }, to: { row: 2, column: 2 } }] } };
+  const box = { anchor: objects[0]!.anchor, visible: true, printable: true, locked: false, lockText: false, defaultSize: false, disabled: false, autoFill: false, autoLine: false, autoScale: false, justifyLastLine: false };
+  const { session, store } = await fixture(false, true, { native: { objects, comments: [{ annotationId: "note", format: "classic", box }], annotations: [annotation] }, metadata: { defaultColumnWidth: 8.43, rowDimensions: [{ from: 0, to: 0, heightPt: 30 }, { from: 3, to: 3, heightPt: 45 }], columnDimensions: [{ from: 0, to: 0, width: 20, unit: "characters" }, { from: 3, to: 3, width: 30, unit: "characters" }] } });
+  const project = (s: WorkbookKernelSession) => projectWorkbookV3Preview(s.getStyles().workbook, "preview", s.previewRevision, "");
+  const rects = async (s: WorkbookKernelSession) => Promise.all(project(s).metadata.workbook.objects!.map(async object => {
+    if (object.anchor.kind !== "two-cell") throw new Error("Missing two-cell anchor");
+    const [from, to] = await s.queryDrawingPositions("s1", [object.anchor.from, object.anchor.to]);
+    const dimension = axis === "row" ? "top" : "left", offset = axis === "row" ? "offsetYPt" : "offsetXPt";
+    const start = from![dimension] * .75 + object.anchor.from[offset]; return { start, size: to![dimension] * .75 + object.anchor.to[offset] - start };
+  }));
+  try {
+    const source = JSON.stringify(session.getStyles().workbook.nativeMetadata), before = await rects(session), insert = axis === "row" ? session.insertRows.bind(session) : session.insertColumns.bind(session);
+    await insert("s1", 0); const moved = await rects(session);
+    flags.forEach(([move, size], i) => { if (!move) expect(moved[i]!.start).toBeCloseTo(before[i]!.start); else expect(moved[i]!.start).toBeGreaterThan(before[i]!.start); if (!size) expect(moved[i]!.size).toBeCloseTo(before[i]!.size); });
+    await insert("s1", 4); const resized = await rects(session);
+    flags.forEach(([, size], i) => { if (!size) expect(resized[i]!.size).toBeCloseTo(before[i]!.size); else expect(resized[i]!.size).toBeGreaterThan(moved[i]!.size); });
+    const projected = project(session); expect(projected.annotations[0]!.anchor).toMatchObject({ ranges: [{ from: { [axis]: 3 } }] });
+    expect(projected.metadata.workbook.comments![0]!).toMatchObject({ box: { anchor: { from: { [axis]: 3 }, to: { [axis]: 7 } } } });
+    await session.undo(); await session.undo(); expect(await rects(session)).toEqual(before);
+    await session.redo(); await session.redo(); expect(await rects(session)).toEqual(resized); expect(JSON.stringify(session.getStyles().workbook.nativeMetadata)).toBe(source);
+    await session.flush(); const reopened = createWorkbookKernelSession({ store, actorId: "anchors-reopen", clientOptions: { inlineFallback: true } }); await reopened.open();
+    try { expect(await rects(reopened)).toEqual(resized); } finally { await reopened.dispose(); }
+  } finally { await session.dispose(); }
+});
+
+it.each([["SUM", 17], ["AVERAGE", 17 / 3]] as const)("evaluates sparse whole-column %s without charging implicit blanks", async (fn, expected) => {
+  const { session, store } = await fixture(false, true, {
+    formulaIndex: [{ sheetId: "s1", row: 300, column: 1, expression: `=${fn}(A:A)` }],
+    populate: engine => { engine.setCell("s1", 600, 0, { value: 5 }); engine.setCell("s1", 601, 0, { value: 7 }); },
+  });
+  const spy = vi.spyOn(store, "readChunk");
+  try {
+    await expect(session.readChartData({ ...DEFAULT_CHART_READ_LIMITS, maxDependencyTiles: 1, documentId: "preview", revision: 0, chartIds: ["chart"] })).rejects.toThrow(/tile budget/);
+    expect(spy).not.toHaveBeenCalled();
+    expect((await firstValue(session)).value).toEqual({ type: "number", value: expected });
+    expect(session.previewRevision).toBe(0); expect(session.canUndo).toBe(false);
+  } finally { await session.dispose(); }
+});
+
+it.each(["SUBTOTAL(9,A2:A5)", "SUBTOTAL(109,A2:A5)"])("uses the current filter for chart formula %s through clear/Undo", async expression => {
+  const { session } = await fixture(false, true, {
+    formulaIndex: [{ sheetId: "s1", row: 300, column: 1, expression: "=" + expression }],
+    metadata: { defaultColumnWidth: 8.43, autoFilter: { range: { from: { row: 0, column: 0 }, to: { row: 4, column: 0 } }, columns: [] } },
+    populate: engine => [10, 20, 30, 40].forEach((value, i) => engine.setCell("s1", i + 1, 0, { value })),
+  });
+  try {
+    expect((await firstValue(session)).value).toEqual({ type: "number", value: 100 });
+    await session.filterRows("s1", 0, { operator: "gt", value: 20 });
+    expect((await session.getCell("s1", 300, 1)).value).toBe(70);
+    expect((await firstValue(session)).value).toEqual({ type: "number", value: 70 });
+    await session.clearFilter("s1"); expect((await firstValue(session)).value).toEqual({ type: "number", value: 100 });
+    await session.undo(); expect((await firstValue(session)).value).toEqual({ type: "number", value: 70 });
+    await session.undo(); expect((await firstValue(session)).value).toEqual({ type: "number", value: 100 });
   } finally { await session.dispose(); }
 });
 
