@@ -221,7 +221,7 @@
 
 ### 交付范围与架构
 
-实施基线为 main `b13f8bd9`，最终可执行源码为 `466a041c`，分支保持 `feat/v3-migration-workbench`。Wave 0 冻结公共契约并通过门禁后，三个独立 worktree 分别完成 Word、Workbook、Presentation；本地合回后已删除这三个临时 worktree。未向 main 提交、合并、push 或发布 npm 包。
+实施基线为 main `b13f8bd9`，首次交付可执行源码为 `466a041c`，分支保持 `feat/v3-migration-workbench`。Wave 0 冻结公共契约并通过门禁后，三个独立 worktree 分别完成 Word、Workbook、Presentation；本地合回后已删除这三个临时 worktree。未向 main 提交、合并、push 或发布 npm 包。
 
 `@doffi/editor` 提供三格式 `mount*V3Workbench`、统一命令状态与串行队列、原生对话框、菜单、Office 选项卡、隔离样式与 Word 打印助手。功能区、公式栏、缩略图、备注、检查器及协作审阅条均在原编辑画布外；底层会话仍是唯一文档源。普通入口零 React、Office、Node 依赖；所有样式随 TS／JS 输出，按 Document／ShadowRoot 和 styleId 单次注入。实例 ID 使用模块计数器，Alt Key Tips、菜单、ARIA 与焦点相互隔离。
 
@@ -392,28 +392,9 @@ Ubuntu i3 已执行的功能与结构验证通过，Apple M5 性能门禁待复�
 
 另保留早一源码轮次 `accepted-all-tests` 的既有 Core CPU fuzz 超限：`258.47241799999983ms`（阈值 `<250ms`，全轮 1467 通过／1 时延失败，退出 1）；按约定单独复测一次为 `262.917316ms`（6 通过／1 时延失败，退出 1），未改断言。后续因修正 PPT 文件输入名称而执行的最终源码全量轮为 1468 通过；这不删除前述原始失败，也不代替 M5 性能验收。
 
-### 开发期失败记录与修复
+### 开发期修复摘要
 
-以下记录保留了原始非零退出码，均发生在最终源码验收前；不是通过重跑隐藏的最终失败。类型／夹具修正没有放宽原功能断言。Wave 0 最早一次 `dialog.reportValidity` 编译探查未经过计时器，仅有 `.cache/v3-stage2/wave0-build.log`，不补造墙钟时间；随后有计时的所有构建／测试见完整表。
-
-| 记录名 | 根因及修复 |
-| --- | --- |
-| `wave0-build` | Word 新增 print／goto 请求后旧宿主的 find／replace 状态未收窄，补明确分支 |
-| `wave0-tests` | PPT 退出同页重复加载重建画布，改为跳过同页；Word 新夹具改用源规范允许的 span |
-| `word-source-build` | 隐藏字段 string／boolean 联合按严格布尔收窄 |
-| `presentation-source-build` | 临时 worktree 依赖路径未装配，导致模块解析级联报错；修正临时环境 |
-| `wave2-sdk-regressions` | PPT 干净备注 blur 不应提交；Workbook 诊断夹具改从实际 readVisualRules 响应注入 |
-| `wave2-merged-types` | 浏览器 any 泛型调用及 find 可能返回 undefined，补严格类型检查 |
-| `wave2-react-output` | 共享 Vite Harness 补 React 所需 NODE_ENV 替换 |
-| `wave2-react-output-fixed` | 空文档没有可撤销历史，测试先建立真实编辑再验证 Undo |
-| `wave2-react-output-final` | 空工作簿夹具与初始化 documentId 统一 |
-| `wave2-integration`／`wave2-edge-regressions` | 结构操作后重新点击动态表格工具；整段链接不能包裹段落标记，修正源投影并做 DOCX 重开；取消浮动输入恢复公式栏并等待活动格读取 |
-| `wave2-source-regressions` | 新增 DOCX 重开夹具补宿主 documentId |
-| `wave2-final-integration` | 旧实例 ready 拒绝迟到进入新宿主错误栏，补实例 alive 与身份守卫 |
-| `wave2-host-types` | 输出预算假存储补完整合法样式 token 映射 |
-| `accepted-smoke` | 宿主与 PPT SDK 文件输入框用了同一可访问名称，打开 PPTX 时查询歧义；SDK 输入框改为“打开 PPTX 文件”，增加宿主插槽并存与 onOpenFile 交接回归，原 Smoke 脚本未改且随后通过；失败报告另存 `/tmp/doffi-stage2-accepted-smoke-report.json` |
-| `verified-e2e-2` | 最终稳定性第 2 次读到 NaN，立即停止后续命令；独立浏览器探针确认旧表格脱离文档时 computed border 为空。几何查询与读取改为同一浏览器任务，保留全部原断言；首个文件按钮同步 busy／ready 并补回归，修复后重新顺序验收，未靠原样重试隐藏 |
-| `clipboard-disposal-repro` | 刻意先红：在途读取的会话订阅卸载后仍为 1；修复为立即退订，11 项 Word SDK 回归随后通过 |
+早期非零退出轮次涉及只读／编辑同页重挂载、备注空写、动态表格操作、整段链接的段落标记、浮动输入恢复、迟到 ready、文件插槽名称、脱离文档的几何句柄与剪贴板退订；后续源码已修复并通过相关回归。临时 worktree 的依赖装配、类型及夹具修正不再逐条展开。有计时的原始命令、耗时和退出码仍保留在下表，未将旧失败改记为通过；未经过计时器的最早 `dialog.reportValidity` 编译探查仅保留 `.cache/v3-stage2/wave0-build.log`，不补造时间。i3 性能失败及其阈值、负载另表原样保留。
 
 ### 保留的边界与下一阶段
 
@@ -509,3 +490,54 @@ LAN HTTP 的系统剪贴板读取仍受浏览器授权约束：Word 尽力使用
 | documentation-checks | `python3 /tmp/doffi-stage2-doc-check.py && git diff --check` | 0.036 | 0 |
 
 文档收口：README、AGENTS、工作台说明与本清单的 118 个本地链接均存在，`git diff --check` 通过。
+
+
+## 终审 v2 定点修复（2026-12-09，基于 `694fde17`）
+
+本次修复源码提交为 `a3bd158dfc8bc26e03b7c377deab6ddd76db47a5`，只在 `feat/v3-migration-workbench` 本地提交。没有合并 main、push、发包或开始阶段 3；`scripts/` 未变，仍为 16 个；未复制仓库外压力 DOCX、设置 `DOFFI_UPDATE_ACCEPTANCE=1`、新增摘要计算或整串序列化防御。上述开发期临时 worktree 失败说明已精简，历史命令耗时、退出码与 i3 性能失败证据保留。
+
+修复范围：
+
+- Workbook／PPT 使用目标模式与 generation 去重，先处理同目标请求再检查 IME／在途命令；失败回滚目标模式，PPT 在备注提交后重新校验。受控 update 不触发模式通知、不提前提交配置。React 只更新变化字段，挂载 commit 不重复 update，busy 缺省恢复 false，className 由外层 div 独占；Playground 文件控件和 hostActions 保持同一 DOM／引用，回调从当前 ref 读取。
+- 命令直读不写快照或广播，refresh 按字段比较。Ribbon 控件扫描限于 header／panel／status 与显式受管节点，不覆盖文档画布或菜单；复用 specs 标签并接入无文本、aria-hidden 的 Office SVG。三格式 390px 均检查页面无横向溢出。Key Tips 不改变 tab 可访问名，Document 级登记包含 ShadowRoot 实例；对话框处理隐藏页签校验、ShadowRoot 触发焦点及卸载不回焦。
+- Word 按正文 DFS 顺序计算选区，跨正文选区跳过非正文 story，续段头的 CSS／列表状态每次扫描只解析一次，run 只合并格式。打印前置验证显式预算、按页面 setup 输出 pt 尺寸并释放提前结束路径；外部 HTML 恢复删除线和非透明高亮。恢复表格内边距右键定位、原生对象禁用菜单、表格网格 beforeOpen、图表目录文案、缩放边界和单页跳转禁用；大纲／目录／表格坐标与 refresh 去掉重复热路径。系统打印入口始终执行 system，配置宿主 onPrint 时快捷键仍交给宿主。
+- Workbook 优先读取当前系统剪贴板，规定情况再用会话缓冲；消息预算采用两段 UTF-8 快路径。选区 key 包含活动端点，反向选区刷新公式栏并清除 chosenStyle；样式引用缓存、工作表字段比较和 readiness／刷新守卫保留异步 busy 通知。
+- PPT 打开／插图同步触发文件选择，全屏启动中提前退出会恢复页码、工具区和焦点；合并终点输入独立于合并命令可用性。批注状态、建议和对象类型恢复中文，摘要变化更新选择器。复用传入状态和最近缩略图状态，舞台 onResize 只在 scale 变化时通知，工作台不另建 ResizeObserver。三格式相关快捷键保持 Alt／Shift 修饰键边界。
+
+额外复现并修复：Word 原生 dialog 关闭会在 close 事件前恢复旧 DOM 选区；提交操作不再自行回焦后，该旧选区曾覆盖新表格首段落。现在由关闭后的 restoreFocus 在宿主选择 epoch 未变时恢复本次提交的源选区，再统一回焦。链接／表格 Enter、校验、取消与 Undo 原回归均通过。
+
+### 顺序验证
+
+环境为 Linux `6.17.0-22-generic`、Intel Core i3-10100 KVM 虚拟机、Node `v24.13.0`、pnpm `10.28.2`、Chromium `156.0.8078.4`。下列命令按 1 → 2 → 3 → 4 顺序独占执行；未降低阈值、负载或断言。原始 stdout／stderr 和 `/usr/bin/time` 耗时／退出码保存在 `.cache/v3-terminal-v2/`。
+
+1. `pnpm run build && pnpm run check:boundaries && pnpm run check:compat && pnpm run typecheck:built`
+2. `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/workbench-v3-foundation.test.ts packages/editor/tests/word-v3-sdk-workbench.test.ts packages/editor/tests/workbook-v3-sdk-workbench.test.ts packages/editor/tests/presentation-v3-sdk-workbench.test.ts packages/editor/tests/react-v3.test.ts packages/editor/tests/word-v3-workbench.test.ts packages/editor/tests/word-v3-clipboard.test.ts packages/editor/tests/workbook-v3-workbench.test.ts packages/editor/tests/presentation-v3-workbench.test.ts packages/office/tests/docx-v3-editor-contract.test.ts tests/playground-v3-output.test.ts tests/playground-v3-workbench.test.ts tests/package-consumption.test.ts`
+3. `node scripts/v3-wave-b-smoke.mjs`
+4. `ls -1 scripts | wc -l`、`git diff --check`；另核对分支、禁止摘要新增、脚本差异、压力文件路径与 acceptance 环境变量。
+
+| 记录名／命令 | 墙钟秒 | 退出码 | 结果 |
+| --- | ---: | ---: | --- |
+| `01-static-fixed`：命令 1 | 56.03 | 0 | 构建、依赖边界、ES2019 静态兼容和应用／工具类型检查通过 |
+| `02-regressions`：命令 2 | 99.99 | 0 | **13 文件／91 项通过**，含独立打包消费与 Office 导出重开 |
+| `03-smoke`：命令 3 | 6.78 | 0 | `passed: true`，LAN HTTP／非 secure context，三格式 opened／sameCanvas 均 true，2 个 classic Worker，Word 打印 1 页，`errors: []` |
+| `04-scripts`：脚本数量 | 0.00 | 0 | **16** |
+| `04-diff`：差异空白检查 | 0.01 | 0 | 通过 |
+| `04-constraints`：内联分支／约束检查 | 0.05 | 0 | 分支、脚本、摘要新增及环境检查通过 |
+| `04-doc-audit`：内联 Markdown 本地链接与差异检查 | 0.03 | 0 | 本清单 39 个本地链接存在，`git diff --check` 通过 |
+
+### 本次前置检查与失败记录
+
+下列五文件定向命令指：`pnpm exec vitest run --maxWorkers=1 packages/editor/tests/workbench-v3-foundation.test.ts packages/editor/tests/word-v3-sdk-workbench.test.ts packages/editor/tests/workbook-v3-sdk-workbench.test.ts packages/editor/tests/presentation-v3-sdk-workbench.test.ts packages/editor/tests/react-v3.test.ts`。原始记录由 `/tmp/doffi-v2-*` 复制保留至同一 `.cache/v3-terminal-v2/`，没有将失败改记为通过。
+
+| 记录名／实际命令 | 墙钟秒 | 退出码 | 原因或结果 |
+| --- | ---: | ---: | --- |
+| `doffi-v2-typecheck`：`pnpm exec tsc --build tsconfig.json` | 11.31 | 2 | 对象 text 为布局配置而非字符串，摘要改从源节点读取 |
+| `doffi-v2-early`：五文件定向命令 | 22.13 | 1 | 28／31 通过；className、单页 goto 与零预算错误码的旧断言需按任务要求更新 |
+| `doffi-v2-focused`：五文件定向命令 | 24.51 | 1 | 35／38 通过；发现 Word dialog 旧选区回焦竞态，并修正 PPT 建议测试的 API 使用及实际备注写入后的画布身份断言时点 |
+| `doffi-v2-dialog-diagnostic`：`pnpm exec vitest run --maxWorkers=1 packages/editor/tests/word-v3-sdk-workbench.test.ts -t 'uses native link and table dialogs'` | 2.53 | 1 | 定点复现关闭后选区回到 p0，表格上下文隐藏 |
+| `doffi-v2-focused-fixed`：五文件定向命令 | 24.31 | 0 | **5 文件／38 项通过** |
+| `01-static`：命令 1 | 57.67 | 2 | 构建／边界／兼容已通过；工具类型检查发现新增测试的未使用变量，删除后重启顺序验证 |
+
+当前源码 **Apple M5 性能验收仍待复跑**。本次功能与正确性通过不代替性能门禁，也不重写历史 i3 超限值、历史 M5 证据或未验证的精确旧浏览器／系统 IME／原生 Office 范围。
+
+文档记录写入后的最终差异复核另存 `.cache/v3-terminal-v2/04-final-diff.{log,time}`，保留其实际耗时和退出码。
