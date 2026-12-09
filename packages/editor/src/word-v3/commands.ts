@@ -1,10 +1,10 @@
 import { lexer } from "css-tree";
-import { DocumentError } from "@doffi/core";
+import { DocumentError, wordStage3MarkKeys } from "@doffi/core";
 import { tokenizeWordFieldArgs } from "@doffi/render";
 import { wordV3ListState, wordV3NodePath, wordV3SelectionFormat, wordV3TableCells, wordV3TableContext } from "./state.js";
 import type { WordV3Fields } from "./fields.js";
 import type { WordV3Point } from "./selection.js";
-import type { ItemRangeAnchor, MovableContainerAnchor, WordFormat, WordKernelSession, WordNodeTarget, WordParagraphProperties } from "@doffi/core";
+import type { ItemRangeAnchor, MovableContainerAnchor, WordFormat, WordKernelSession, WordNodeTarget, WordParagraphProperties, WordTabStops, WordStyleInput, WordNumberingInput } from "@doffi/core";
 import type { WordV3Selection } from "./selection.js";
 export class WordV3Commands {
   private pendingTyping: { key: string; format: WordFormat } | undefined;
@@ -17,7 +17,7 @@ export class WordV3Commands {
   private async applySelectionFormat(format: WordFormat | "clear"): Promise<void> {
     const caret = this.caretKey();
     if (caret) {
-      const value = format === "clear" ? Object.fromEntries(["bold", "italic", "underline", "strike", "background", "color", "fontSize", "ascii", "hAnsi", "eastAsia", "cs", "hyperlink"].map(key => [key, null])) : format;
+      const value = format === "clear" ? Object.fromEntries(wordStage3MarkKeys.map(key => [key, null])) : format;
       if (format === "clear") { const defaults = wordV3SelectionFormat(this.session, this.selection.range, undefined, false); if (defaults) for (const key of ["bold", "italic", "underline", "strike", "color", "background", "fontSize"] as const) Object.assign(value, { [key]: defaults[key] }); }
       this.pendingTyping = { key: caret, format: { ...this.typingFormat, ...value } }; return;
     }
@@ -27,7 +27,7 @@ export class WordV3Commands {
       const point = await this.logicalPoint({ chunkId: part.chunkId, nodeId: part.node.nodeId, offset: part.from });
       ranges.push({ target: { chunkId: point.chunkId, nodeId: point.nodeId }, from: point.offset, to: point.offset + part.to - part.from });
     }
-    await this.session.formatTextRanges(ranges, format);
+    if(format==="clear") await this.session.clearFormatting(ranges,{resetParagraph:true}); else await this.session.formatTextRanges(ranges,format);
   }
   private async logicalPoint(point: WordV3Point): Promise<WordV3Point> {
     let current = point, offset = point.offset;
@@ -43,6 +43,19 @@ export class WordV3Commands {
       offset += this.session.getChunk(ref.chunkId)?.nodes.get(ref.nodeId)?.text?.length ?? 0; current = { ...ref, offset: 0 };
     }
   }
+  async paragraphTargets(): Promise<readonly WordNodeTarget[]> { const targets:WordNodeTarget[]=[],seen=new Set<string>();for(const part of await this.selection.parts()){const point=await this.logicalPoint({chunkId:part.chunkId,nodeId:part.node.nodeId,offset:0}),key=point.chunkId+":"+point.nodeId;if(!seen.has(key)){seen.add(key);targets.push(point);}}if(!targets.length)targets.push(await this.logicalPoint(this.focus()));return targets; }
+  async ranges():Promise<readonly {target:WordNodeTarget;from:number;to:number}[]>{const ranges=[];for(const part of await this.selection.parts()){const point=await this.logicalPoint({chunkId:part.chunkId,nodeId:part.node.nodeId,offset:part.from});ranges.push({target:point,from:point.offset,to:point.offset+part.to-part.from});}return ranges;}
+  setParagraphTabStops(config:WordTabStops):Promise<void>{return this.run(async()=>this.session.setParagraphTabStops(await this.paragraphTargets(),config));}
+  formatParagraphMark(format:WordFormat):Promise<void>{return this.run(async()=>this.session.formatParagraphMark(await this.paragraphTargets(),format));}
+  changeCase(mode:"sentence"|"lower"|"upper"|"title"|"toggle"):Promise<void>{return this.run(async()=>this.session.changeCase(await this.ranges(),mode));}
+  applyStyle(styleId:string):Promise<void>{return this.run(async()=>this.session.applyStyle(await this.paragraphTargets(),styleId,{ranges:await this.ranges()}));}
+  setSelectedList(numberingId:string|null,level=0,options?:{restart?:boolean;continuePrevious?:boolean}):Promise<void>{return this.run(async()=>this.session.setListNumbering(await this.paragraphTargets(),numberingId,level,options));}
+  defineWordStyle(input:WordStyleInput):Promise<void>{return this.run(()=>this.session.defineWordStyle(input));}
+  defineWordNumbering(input:WordNumberingInput,image?:{bytes:Uint8Array;mimeType?:string}):Promise<void>{return this.run(()=>this.session.defineWordNumbering(input,image));}
+  private painter: {format:WordFormat;paragraph:WordParagraphProperties} | undefined;
+  formatPainterMode:"off"|"once"|"sticky"="off";
+  setFormatPainter(mode:"off"|"once"|"sticky"):void{if(mode==="off"){this.painter=undefined;this.formatPainterMode=mode;return;}const state=wordV3SelectionFormat(this.session,this.selection.range);if(!state)return;this.painter={format:Object.fromEntries(wordStage3MarkKeys.filter(key=>key!=="hyperlink"&&state[key]!==undefined).map(key=>[key,state[key]])) as WordFormat,paragraph:{properties:Object.fromEntries(Object.entries(state.paragraphProperties).filter(([key])=>/^(?:margin-|text-indent|text-align|line-height|break-|widows|orphans|border|background-color|--word-(?:paragraph|contextual|kinsoku|word-wrap|auto-space|overflow-punctuation|top-line|distributed|line-rule))/.test(key)))}};this.formatPainterMode=mode;}
+  async applyFormatPainter():Promise<void>{if(!this.painter||this.formatPainterMode==="off")return;const snapshot=this.painter;await this.run(async()=>this.session.applyFormatSnapshot(await this.ranges(),await this.paragraphTargets(),snapshot));if(this.formatPainterMode==="once")this.setFormatPainter("off");}
   private focus(): WordV3Point { const point = this.selection.range?.focus; if (!point) throw new DocumentError("InvalidOperation", "Select a Word paragraph first."); return point; }
   async toggleMark(key: "bold" | "italic" | "underline" | "strike"): Promise<void> {
     return this.run(() => { const pending = this.typingFormat, active = pending && Object.prototype.hasOwnProperty.call(pending, key) ? pending[key] === true : wordV3SelectionFormat(this.session, this.selection.range)?.[key] ?? false; return this.applySelectionFormat({ [key]: !active }); });
@@ -67,7 +80,7 @@ export class WordV3Commands {
   setParagraphStyle(styleId: string): Promise<void>;
   setParagraphStyle(target: WordNodeTarget, styleId: string): Promise<void>;
   setParagraphStyle(targetOrStyle: WordNodeTarget, styleId?: string): Promise<void> {
-    return this.run(async () => { const target = styleId === undefined ? await this.logicalPoint(this.focus()) : targetOrStyle; await this.session.setParagraphStyle(target, styleId ?? targetOrStyle as string); });
+    return this.run(async () => { const target = styleId === undefined ? await this.paragraphTargets() : targetOrStyle; await this.session.setParagraphStyle(target, styleId ?? targetOrStyle as string); });
   }
   heading(target: WordNodeTarget, level: 1 | 2 | 3 | 4 | 5 | 6): Promise<void> { return this.setParagraphStyle(target, "Heading" + level); }
   setParagraphProperties(properties: WordParagraphProperties): Promise<void>;
@@ -75,7 +88,7 @@ export class WordV3Commands {
   setParagraphProperties(targetOrProperties: WordNodeTarget | WordParagraphProperties, properties?: WordParagraphProperties): Promise<void> {
     return this.run(async () => {
       const point = properties === undefined ? await this.logicalPoint(this.focus()) : typeof targetOrProperties === "string" ? { chunkId: this.session.getStyles().word.nodeChunks[targetOrProperties] ?? this.session.loadedChunkIds.find(id => this.session.getChunk(id)?.nodes.has(targetOrProperties))!, nodeId: targetOrProperties, offset: 0 } : { ...targetOrProperties as Exclude<WordNodeTarget, string>, offset: 0 };
-      const target = await this.logicalPoint(point);
+      const target = properties === undefined ? await this.paragraphTargets() : await this.logicalPoint(point);
       await this.session.setParagraphProperties(target, properties ?? targetOrProperties as WordParagraphProperties);
     });
   }
@@ -85,15 +98,15 @@ export class WordV3Commands {
       const definitions = this.session.getStyles().word.metadata.word?.numbering ?? [], current = definitions.find(value => value.numberingId === list.numberingId);
       const clear = kind === null || current?.levels.find(level => level.level === list.level)?.format === kind;
       const id = clear ? null : definitions.find(value => value.levels[0]?.format === kind)?.numberingId ?? "doffi-" + kind;
-      await this.session.setListNumbering(target, id, clear ? 0 : list.level);
+      await this.session.setListNumbering(await this.paragraphTargets(), id, clear ? 0 : list.level);
     });
   }
   indentList(delta: number): Promise<void> {
     return this.run(async () => {
       if (!Number.isInteger(delta)) throw new DocumentError("InvalidOperation", "List indentation must be an integer.");
       const target = await this.logicalPoint(this.focus()), node = this.session.getChunk(target.chunkId)!.nodes.get(target.nodeId)!, list = wordV3ListState(this.session, node), id = list.numberingId;
-      if (!id) throw new DocumentError("InvalidOperation", "Select a list paragraph first.");
-      await this.session.setListNumbering(target, id, Math.max(0, Math.min(8, list.level + delta)));
+      if (!id) {const state=wordV3SelectionFormat(this.session,this.selection.range),left=parseFloat(state?.paragraphProperties["margin-left"]??"0")||0;await this.session.setParagraphProperties(await this.paragraphTargets(),{properties:{"margin-left":(left+delta*24)+"pt"}});return;}
+      await this.session.setListNumbering(await this.paragraphTargets(), id, Math.max(0, Math.min(8, list.level + delta)));
     });
   }
   insertTableAtSelection(rows: number, cols: number): Promise<string> {

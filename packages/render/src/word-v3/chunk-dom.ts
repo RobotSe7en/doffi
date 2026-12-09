@@ -1,4 +1,5 @@
-import { DocumentError, encodeThemeCss, wordChunkAssetReferences, wordScriptRole, WordMetadataSchema } from "@doffi/core";
+import { wordMarkCssEntries, wordDecorationRun, wordHasDecorationOverride } from "@doffi/core";
+import { DocumentError, encodeThemeCss, wordChunkAssetReferences, WordMetadataSchema } from "@doffi/core";
 import type { ContentDocumentModel, DeepReadonly, WordChunkDescriptor, WordChunkView, WordInlineRun, WordMetadata, WordNodeView, WordSourceElement, WordSourceNode, WordStyles, WordRecord } from "@doffi/core";
 import { composeWordV3ChunkFields } from "./field-eval.js";
 import { wordV3FieldsFromRecords } from "./field-records.js";
@@ -247,42 +248,17 @@ function createElement(document: Document, tag: string, attrs: Readonly<Record<s
   const node = document.createElement(tag); attributes(node, attrs, assets); return node;
 }
 function runMarks(element: HTMLElement, run: WordInlineRun): void {
-  let any = false;
-  for (const _ in run.marks) { any = true; break; }
-  if (!any) return;
-  let decorationChanged = false, hasScriptFont = false;
-  for (const key in run.marks) {
-    const value = run.marks[key], scriptFont = key === "ascii" || key === "hAnsi" || key === "eastAsia" || key === "cs";
-    if (scriptFont && value !== undefined) hasScriptFont = true;
-    if (run.sourceMarks?.[key] === value) continue;
-    if ((key === "underline" || key === "strike") && value !== undefined) decorationChanged = true;
-    if (key === "bold") element.style.fontWeight = value === true ? "bold" : "normal";
-    if (key === "italic") element.style.fontStyle = value === true ? "italic" : "normal";
-    if (key === "background") element.style.backgroundColor = value === null ? "transparent" : String(value);
-    if (key === "color") element.style.color = value === null ? "inherit" : String(value);
-    if (key === "fontSize") element.style.fontSize = value === null ? "inherit" : typeof value === "number" ? value + "pt" : String(value);
-    if (scriptFont) element.style.setProperty("--word-font-" + key, value === null ? "initial" : String(value));
-  }
-  if (decorationChanged) {
-    const underline = (run.marks.underline !== undefined ? run.marks.underline : run.sourceMarks?.underline) === true;
-    const strike = (run.marks.strike !== undefined ? run.marks.strike : run.sourceMarks?.strike) === true;
-    element.style.textDecorationLine = underline ? strike ? "underline line-through" : "underline" : strike ? "line-through" : "none";
-    element.style.setProperty("--office-font-decoration-reset", "all");
-  }
-  if (hasScriptFont) {
-    let role: string | undefined;
-    for (const item of run.path) if (item.attributes["data-word-script"]) role = item.attributes["data-word-script"];
-    role ??= wordScriptRole(String.fromCodePoint(run.text.codePointAt(0) ?? 32));
-    element.style.fontFamily = `var(--word-font-${role},var(--word-font-ascii,inherit))`;
-  }
+  for (const [key, value] of wordMarkCssEntries(run.marks, run.sourceMarks, run.text, run.path)) element.style.setProperty(key, value);
 }
 
 export function instantiateWordNode(document: Document, node: WordNodeView, assets: ReadonlyMap<string, string>): HTMLElement {
   if (node.properties.opaque) return sourceNode(document, node.properties.opaque as unknown as WordSourceElement, assets) as HTMLElement;
   const element = createElement(document, node.tagName, node.attributes, assets);
   if (node.runs) {
+    const resetDecoration=wordHasDecorationOverride(node.runs);if(resetDecoration){element.style.textDecoration="none";element.style.textDecorationLine="none";}
     let path: readonly WordSourceElement[] = [], parents: HTMLElement[] = [element];
-    for (const run of node.runs) {
+    for (const originalRun of node.runs) {
+      const run=wordDecorationRun(originalRun,resetDecoration);
       let shared = 0;
       while (shared < path.length && shared < run.path.length && path[shared]!.tagName === run.path[shared]!.tagName && sameLanguageValue(path[shared]!.attributes, run.path[shared]!.attributes)) shared++;
       parents.length = shared + 1;
@@ -297,6 +273,11 @@ export function instantiateWordNode(document: Document, node: WordNodeView, asse
       span.dataset.wordFrom = String(run.from - (projection?.from ?? 0)); span.dataset.wordTo = String(run.to - (projection?.from ?? 0));
       if (projection && projection.nodeId !== node.nodeId && run.from === projection.from) span.dataset.nodeId = projection.nodeId;
       runMarks(span, run);
+      if (run.embed?.kind === "paragraph-mark") {
+        const marker = sourceNode(document, run.embed.source, assets) as HTMLElement;
+        for (const [key, value] of wordMarkCssEntries(run.marks, run.sourceMarks, run.text, run.path)) marker.style.setProperty(key, value);
+        element.append(marker); path = run.path; continue;
+      }
       span.appendChild(run.embed ? sourceNode(document, run.embed.source, assets) : document.createTextNode(run.text));
       parents[parents.length - 1]!.append(span); path = run.path;
     }
@@ -349,9 +330,12 @@ export function validateWordChunkRecord(record: WordRecord): void {
     schema = schema.element;
   } else if (record.field === "nativeFragments") schema = WordMetadataSchema.shape.nativeContent.unwrap().shape.fragments.element;
   else if (record.field === "styleDefinitions") {
-    const definition = value as unknown as { style?: unknown; css?: unknown };
+    const definition = value as unknown as { styleId?: string; deleted?: boolean; style?: unknown; css?: unknown };
+    if (definition?.deleted === true && typeof definition.styleId === "string") return;
     if (!definition || typeof definition.css !== "string" || !WordMetadataSchema.shape.styles.element.safeParse(definition.style).success) throw new DocumentError("InvalidDocument", "Invalid Word style definition record.");
     encodeThemeCss(definition.css);
+  } else if (record.field === "numberingDefinitions") {
+    const definition = value as Record<string, unknown>, { css, assets: _assets, ...native } = definition; if (!WordMetadataSchema.shape.numbering.element.safeParse(native).success) throw new DocumentError("InvalidDocument", "Invalid Word numbering definition."); if (typeof css === "string") encodeThemeCss(css);
   } else return; // Review/history records are not rendering metadata.
   if (schema && !schema.safeParse(value).success) throw new DocumentError("InvalidDocument", "Invalid Word metadata record: " + record.field);
   if (value && typeof value === "object") { const fields = validatedRecords.get(value) ?? new Set<string>(); fields.add(record.field); validatedRecords.set(value, fields); }
@@ -363,7 +347,7 @@ function layoutModel(styles: WordStyles, view: WordChunkView, descriptor: WordCh
   const fields: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
   for (const record of records) {
     validateWordChunkRecord(record);
-    if (!recordFields.has(record.field) || record.field === "fields") continue;
+    if (!recordFields.has(record.field) || record.field === "fields" || record.field === "tabs") continue;
     const values = fields[record.field] as unknown[] | undefined;
     if (values) values.push(record.value); else fields[record.field] = [...((metadata.word as unknown as Record<string, unknown[]> | undefined)?.[record.field] ?? []), record.value];
   }
@@ -566,7 +550,7 @@ export async function createWordChunkDom(document: Document, parent: HTMLElement
     }
     const linkedStyles = new Set(word?.numbering.flatMap(d => d.levels.map(l => l.pStyle).filter(Boolean)) ?? []);
     const hasNumbering = Boolean(scope.querySelector("[data-word-numbering]")) || [...scope.querySelectorAll<HTMLElement>("[data-word-style]")].some(e => linkedStyles.has(e.dataset.wordStyle));
-    const numberingFonts = hasNumbering ? composeWordNumbering(scoped, word, hosted, probes, undefined, descriptor.numberingStart) : []; await checkpoint();
+    const numberingFonts = hasNumbering ? composeWordNumbering(scoped, word, hosted, probes, undefined, descriptor.numberingStart, assets) : []; await checkpoint();
     const fonts = [...textFonts, ...numberingFonts];
     decorate(scoped, word, scope); await checkpoint();
     const hasTable = Boolean(scope.querySelector("table"));

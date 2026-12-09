@@ -1,3 +1,4 @@
+import { overlayWordDefinitions, wordDefinitionRecord } from "./definition-overlay.js";
 import { DocumentError } from "../errors.js";
 import { encode } from "../document/package.js";
 import type { DocumentPackage } from "../runtime.js";
@@ -61,6 +62,7 @@ function joinWordViews(views: readonly WordChunkView[]): readonly WordChunkView[
 }
 /** The complete HTML package exists only at the native export boundary. */
 export function assembleWordPackage(documentId: string, styles: WordStyles, views: readonly WordChunkView[], assets: ReadonlyMap<string, Uint8Array>): DocumentPackage {
+  styles = overlayWordDefinitions(styles, styles, views);
   views = joinWordViews(views);
   const logicalNodes = new Map(views.flatMap(view => [...view.nodes]));
   const chunks = new Map(views.map(view => [view.chunkId, view])), live = new Set<string>();
@@ -130,22 +132,7 @@ export function assembleWordPackage(documentId: string, styles: WordStyles, view
       const value = record.value as Record<string, unknown>;
       if (record.field === "review" || record.field === "section-review" || record.field === "fieldRemovals")
         continue;
-      if (record.field === "numberingDefinitions") {
-        const definition = record.value as unknown as WordMetadata["numbering"][number];
-        if (!metadata.word.numbering.some(n => n.numberingId === definition.numberingId)) metadata.word.numbering.push(definition);
-        continue;
-      }
-      if (record.field === "styleDefinitions") {
-        const definition = value as unknown as {
-          style: NonNullable<typeof metadata.word>["styles"][number];
-          css: string;
-        };
-        if (!metadata.word.styles.some(s => s.styleId === definition.style.styleId)) {
-          metadata.word.styles.push(definition.style);
-          styleDefinitions.push(definition.css);
-        }
-        continue;
-      }
+      if (wordDefinitionRecord(record)) continue;
       if (typeof value.nodeId === "string" && !live.has(value.nodeId))
         continue;
       if (record.field === "nativeFragments") {

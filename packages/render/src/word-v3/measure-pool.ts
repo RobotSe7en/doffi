@@ -201,6 +201,7 @@ export class OffscreenMeasurePool {
     this.theme = existing ?? host.ownerDocument.createElement("style");
     if (!existing) { encodeThemeCss(session.getStyles().themeCss); this.theme.dataset.sdkSourceStyles = ""; this.theme.textContent = session.getStyles().themeCss; host.append(this.theme); }
   }
+  clearStyleCaches(): void { this.languageCache.clear(); this.languageStyles = undefined; this.measuredSources.clear(); this.progress.clear(); }
   get pendingCount(): number { return this.jobs.size; }
   get measuredChunkIds(): readonly string[] { return [...this.results.keys()]; }
   get(chunkId: string): WordMeasuredChunk | undefined { return this.results.get(chunkId); }

@@ -61,11 +61,14 @@ export interface WordChunkDescriptor {
     readonly total: number;
   };
   readonly numberingStart: Readonly<Record<string, readonly number[]>>;
+  readonly numberingEffects?: Readonly<Record<string, readonly {readonly increment:number;readonly reset?:number}[]>>;
   readonly seqStart?: Readonly<Record<string, number>>;
   /** Derived counter transforms, so preceding edits propagate through cold chunks without loading them. */
   readonly seqEffects?: Readonly<Record<string, { readonly reset?: number; readonly increment: number }>>;
 }
 export interface WordRecord {
+  readonly versionClock?: number;
+  readonly versionActor?: string;
   readonly field: string;
   readonly index: number;
   readonly value: KernelValue;
@@ -177,11 +180,14 @@ export interface WordClipboardImage {
   readonly alt?: string;
 }
 export interface WordClipboardRun {
+  readonly styleId?: string;
   readonly text?: string;
-  readonly marks?: Readonly<Pick<import("./word-session.js").WordFormat, "bold" | "italic" | "underline" | "strike" | "background" | "color" | "fontSize" | "ascii" | "hAnsi" | "eastAsia" | "cs" | "hyperlink">>;
+  readonly marks?: Readonly<Omit<import("./word-session.js").WordFormat,"revision">>;
   readonly image?: WordClipboardImage;
 }
 export interface WordClipboardParagraph {
+  readonly tabs?: import("./word-session.js").WordTabStops;
+  readonly paragraphMark?: Readonly<Record<string,string>>;
   readonly kind: "paragraph";
   readonly runs: readonly WordClipboardRun[];
   readonly styleId?: string;
@@ -191,10 +197,12 @@ export interface WordClipboardParagraph {
 }
 export interface WordClipboardTable {
   readonly kind: "table";
+  readonly styleId?: string;
+  readonly properties?: Readonly<Record<string,string>>;
   readonly widths?: readonly number[];
-  readonly rows: readonly (readonly { readonly paragraphs: readonly WordClipboardParagraph[]; readonly colspan?: number; readonly rowspan?: number }[])[];
+  readonly rows: readonly (readonly { readonly paragraphs: readonly WordClipboardParagraph[]; readonly colspan?: number; readonly rowspan?: number; readonly properties?:Readonly<Record<string,string>> }[])[];
 }
-export interface WordClipboardContent { readonly version: 1; readonly blocks: readonly (WordClipboardParagraph | WordClipboardTable)[] }
+export interface WordClipboardContent { readonly version: 1 | 2; readonly blocks: readonly (WordClipboardParagraph | WordClipboardTable)[]; readonly styles?: readonly import("./word-session.js").WordStyleInput[]; readonly numbering?: readonly import("../contracts/word.js").WordMetadata["numbering"][number][] }
 export type WordPasteMode = "keepSource" | "mergeFormat" | "plainText";
 export interface WordClipboardPoint { readonly chunkId: string; readonly nodeId: string; readonly offset: number }
 export interface WordClipboardRange { readonly anchor: WordClipboardPoint; readonly focus: WordClipboardPoint }
@@ -202,3 +210,5 @@ export interface WordClipboardRange { readonly anchor: WordClipboardPoint; reado
 export function cleanWordClipboardText(value: string): string {
   return value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffc]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, "");
 }
+/** The native paragraph-mark embed has no user text width. */
+export function wordParagraphContentEnd(node:WordNodeView):number{const last=node.runs?.[node.runs.length-1];return last?.embed?.kind==="paragraph-mark"?last.from:node.text?.length??0;}

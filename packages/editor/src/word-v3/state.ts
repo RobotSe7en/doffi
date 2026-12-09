@@ -1,5 +1,5 @@
-import { DEFAULT_DOCUMENT_READ_LIMITS, SourceStyleResolver } from "@doffi/core";
-import type { KernelValue, SourceStyleNode, WordChunkView, WordKernelSession, WordNodeView, WordSourceElement } from "@doffi/core";
+import { DEFAULT_DOCUMENT_READ_LIMITS, SourceStyleResolver, wordCssMarks, wordStage3MarkKeys } from "@doffi/core";
+import type { WordFormat, WordTabStops, KernelValue, SourceStyleNode, WordChunkView, WordKernelSession, WordNodeView, WordSourceElement } from "@doffi/core";
 import type { VirtualizedWordCanvas } from "@doffi/render";
 import type { WordV3EditorMode } from "./editor.js";
 import type { WordV3Point, WordV3Range } from "./selection.js";
@@ -8,12 +8,17 @@ export interface WordV3TableCellContext {
   readonly chunkId: string; readonly tableId: string; readonly cellNodeId: string;
   readonly row: number; readonly col: number; readonly rowSpan: number; readonly colSpan: number;
 }
-export type WordV3MixedFormatKey = "bold" | "italic" | "underline" | "strike" | "fontFamily" | "fontSize" | "color" | "background" | "hyperlink" | "align" | "styleId" | "numberingId";
-export interface WordV3SelectionFormat {
+export type WordV3MixedFormatKey = Exclude<keyof WordFormat,"revision"> | "characterProperties" | "paragraphProperties" | "tabs" | "outlineLevel" | "bold" | "italic" | "underline" | "strike" | "fontFamily" | "fontSize" | "color" | "background" | "hyperlink" | "align" | "styleId" | "numberingId";
+export interface WordV3SelectionFormat extends Omit<WordFormat,"revision"|"bold"|"italic"|"underline"|"strike"|"background"|"color"|"fontSize"|"hyperlink"> {
+  readonly characterProperties: Readonly<Record<string,string>>;
+  readonly paragraphProperties: Readonly<Record<string,string>>;
+  readonly tabs: WordTabStops;
+  readonly outlineLevel: number | null;
+  readonly themeColors: readonly string[];
   readonly mixed: Readonly<Partial<Record<WordV3MixedFormatKey, boolean>>>;
   readonly range: WordV3Range; readonly collapsed: boolean;
   readonly paragraphId: string; readonly chunkId: string;
-  readonly align: "left" | "right" | "center" | "justify";
+  readonly align: "left" | "right" | "center" | "justify" | "distributed";
   readonly styleId: string; readonly numberingId: string | null; readonly listLevel: number;
   readonly bold: boolean; readonly italic: boolean; readonly underline: boolean; readonly strike: boolean;
   readonly color: string | null; readonly background: string | null;
@@ -99,18 +104,21 @@ function paragraphHead(session: WordKernelSession, node: WordNodeView, chunkId: 
   }
   return { node, chunkId };
 }
-interface ParagraphFormat { readonly format: WordV3SelectionFormat; readonly marks: Readonly<Record<string, KernelValue>> }
+interface ParagraphFormat { readonly resolver: SourceStyleResolver; readonly format: WordV3SelectionFormat; readonly marks: Readonly<Record<string, KernelValue>> }
 type ParagraphFormats = Map<string, Map<string, ParagraphFormat>>;
 function paragraphFormat(session: WordKernelSession, range: WordV3Range, node: WordNodeView, chunkId: string, resolver: SourceStyleResolver): ParagraphFormat {
   const head = paragraphHead(session, node, chunkId), paragraph = head.node, css = paragraphCss(session, head.chunkId, paragraph, resolver), list = wordV3ListState(session, paragraph);
   const align = css["text-align"], family = (role: string): string | null => css["--word-font-" + role] ?? css["font-family"] ?? null;
   const marks: Readonly<Record<string, KernelValue>> = {
-    bold: /bold|^[6-9]00$/.test(css["font-weight"] ?? ""), italic: css["font-style"] === "italic", underline: (css["text-decoration-line"] ?? "").includes("underline"), strike: (css["text-decoration-line"] ?? "").includes("line-through"), color: css.color ?? null, background: css["background-color"] ?? null, fontSize: css["font-size"] ?? null,
+    ...wordCssMarks(css),
+    bold: /bold|^[6-9]00$/.test(css["font-weight"] ?? ""), italic: css["font-style"] === "italic", underline: (css["text-decoration-line"] ?? "").includes("underline"), strike: css["--word-dstrike"] !== "1" && (css["text-decoration-line"] ?? "").includes("line-through"), color: css.color ?? null, background: css["background-color"] ?? null, fontSize: css["font-size"] ?? null,
     ...Object.fromEntries(["ascii", "hAnsi", "eastAsia", "cs"].map(role => [role, family(role)])),
   };
-  return { marks, format: { range, collapsed: range.anchor.chunkId === range.focus.chunkId && range.anchor.nodeId === range.focus.nodeId && range.anchor.offset === range.focus.offset, mixed: {},
-    paragraphId: paragraph.nodeId, chunkId: head.chunkId, align: align === "center" || align === "right" || align === "justify" ? align : "left", styleId: paragraph.attributes["data-word-style"] ?? session.getStyles().word.metadata.word?.styles.find(style => style.kind === "paragraph" && style.default)?.styleId ?? "Normal", numberingId: list.numberingId, listLevel: list.level,
-    bold: /bold|^[6-9]00$/.test(css["font-weight"] ?? ""), italic: css["font-style"] === "italic", underline: (css["text-decoration-line"] ?? "").includes("underline"), strike: (css["text-decoration-line"] ?? "").includes("line-through"),
+  const theme=session.getStyles().word.metadata.word?.theme?.colors;
+  const themeColors=theme?["lt1","dk1","lt2","dk2","accent1","accent2","accent3","accent4","accent5","accent6"].map((key,index)=>"#"+((theme as Readonly<Record<string,string>>)[key]??["ffffff","000000","e7e6e6","44546a","4472c4","ed7d31","a5a5a5","ffc000","5b9bd5","70ad47"][index])):[];
+  return { resolver, marks, format: { ...marks as WordFormat, characterProperties:css, paragraphProperties:css, outlineLevel:paragraph.attributes["data-word-outline-level"]!==undefined?(Number(paragraph.attributes["data-word-outline-level"])<9?Number(paragraph.attributes["data-word-outline-level"]):null):/^h[1-6]$/.test(paragraph.tagName)?Number(paragraph.tagName[1])-1:null,tabs:session.getStyles().word.metadata.word?.tabs.find(t=>t.paragraphNodeId===paragraph.nodeId)??{defaultInterval:36,stops:[]},themeColors,range, collapsed: range.anchor.chunkId === range.focus.chunkId && range.anchor.nodeId === range.focus.nodeId && range.anchor.offset === range.focus.offset, mixed: {},
+    paragraphId: paragraph.nodeId, chunkId: head.chunkId, align: css["--word-distributed"] === "1" ? "distributed" : align === "center" || align === "right" || align === "justify" ? align : "left", styleId: paragraph.attributes["data-word-style"] ?? session.getStyles().word.metadata.word?.styles.find(style => style.kind === "paragraph" && style.default)?.styleId ?? "Normal", numberingId: list.numberingId, listLevel: list.level,
+    bold: /bold|^[6-9]00$/.test(css["font-weight"] ?? ""), italic: css["font-style"] === "italic", underline: (css["text-decoration-line"] ?? "").includes("underline"), strike: css["--word-dstrike"] !== "1" && (css["text-decoration-line"] ?? "").includes("line-through"),
     color: css.color ?? null, background: css["background-color"] ?? null, fontSize: css["font-size"] ?? null, fontFamily: family("eastAsia") ?? family("ascii") ?? family("hAnsi"), hyperlink: null } };
 }
 function readParagraphFormat(cache: ParagraphFormats, session: WordKernelSession, range: WordV3Range, node: WordNodeView, chunkId: string, resolver: SourceStyleResolver): ParagraphFormat {
@@ -118,8 +126,9 @@ function readParagraphFormat(cache: ParagraphFormats, session: WordKernelSession
   let format = formats.get(head.node.nodeId); if (!format) { format = paragraphFormat(session, range, head.node, head.chunkId, resolver); formats.set(head.node.nodeId, format); } return format;
 }
 function runFormat(base: ParagraphFormat, run: NonNullable<WordNodeView["runs"]>[number] | undefined): WordV3SelectionFormat {
-  const marks = { ...base.marks, ...run?.sourceMarks, ...run?.marks }, string = (key: string): string | null => typeof marks[key] === "string" ? marks[key] as string : null;
-  return { ...base.format, bold: marks.bold === true, italic: marks.italic === true, underline: marks.underline === true, strike: marks.strike === true,
+  const pathCss:Record<string,string>={}; for(const path of run?.path??[]) {for(const name of (path.attributes.class??"").split(/\s+/))Object.assign(pathCss,base.resolver.specifiedClass(name));}
+  const marks: Record<string,KernelValue> = { ...base.marks, ...run?.sourceMarks, ...wordCssMarks(pathCss),...(pathCss["font-weight"]!==undefined?{bold:/bold|^[6-9]00$/.test(pathCss["font-weight"])}:{}),...(pathCss["font-style"]!==undefined?{italic:pathCss["font-style"]==="italic"}:{}), ...run?.marks }, string = (key: string): string | null => typeof marks[key] === "string" ? marks[key] as string : null;
+  return { ...base.format, ...Object.fromEntries(wordStage3MarkKeys.map(key=>[key,marks[key]])), characterProperties:{...base.format.characterProperties,...pathCss}, bold: marks.bold === true, italic: marks.italic === true, underline: marks.underline === true, strike: marks.dstrike !== true && marks.strike === true,
     color: string("color"), background: string("background"), fontSize: typeof marks.fontSize === "string" || typeof marks.fontSize === "number" ? marks.fontSize : null, fontFamily: string("eastAsia") ?? string("ascii") ?? string("hAnsi"), hyperlink: string("hyperlink") };
 }
 function wordV3PointFormat(session: WordKernelSession, range: WordV3Range | undefined, resolver?: SourceStyleResolver, includeMarks = true, cache: ParagraphFormats = new Map()): WordV3SelectionFormat | null {
@@ -133,7 +142,7 @@ function wordV3PointFormat(session: WordKernelSession, range: WordV3Range | unde
   return runFormat(base, node.runs?.find(value => value.from <= offset && value.to > offset) ?? node.runs?.[node.runs.length - 1]);
 }
 
-const mixedKeys: readonly WordV3MixedFormatKey[] = ["bold", "italic", "underline", "strike", "fontFamily", "fontSize", "color", "background", "hyperlink", "align", "styleId", "numberingId"];
+const mixedKeys: readonly WordV3MixedFormatKey[] = [...wordStage3MarkKeys, "outlineLevel","bold", "italic", "underline", "strike", "fontFamily", "fontSize", "color", "background", "hyperlink", "align", "styleId", "numberingId"];
 /** Read only loaded projections. A cold interval in the selected story is conservatively mixed. */
 export function wordV3SelectionFormat(session: WordKernelSession, range: WordV3Range | undefined, resolver?: SourceStyleResolver, includeMarks = true): WordV3SelectionFormat | null {
   if (!range) return null;

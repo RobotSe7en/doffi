@@ -1,14 +1,15 @@
-import { cleanWordClipboardText, validateWordClipboardContent } from "@doffi/core";
+import { cleanWordClipboardText, wordParagraphContentEnd, validateWordClipboardContent, wordStage3MarkKeys, wordCssMarks, wordCssProperties, SourceStyleResolver, DEFAULT_DOCUMENT_READ_LIMITS } from "@doffi/core";
 import type { WordClipboardContent, WordClipboardParagraph, WordClipboardRun, WordClipboardTable, WordKernelSession, WordNodeView } from "@doffi/core";
 import type { WordV3Selection } from "./selection.js";
 export interface WordV3PasteData { readonly text?: string; readonly html?: string; readonly content?: WordClipboardContent }
 const escape = (text: string): string => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-const markKeys = ["bold", "italic", "underline", "strike", "background", "color", "fontSize", "ascii", "hAnsi", "eastAsia", "cs", "hyperlink"] as const;
+const markKeys = wordStage3MarkKeys;
 /** Bounded synchronous source projection. No asset bytes are read or hashed here. */
 export function wordV3ClipboardContent(session: WordKernelSession, selection: WordV3Selection): WordClipboardContent | undefined {
   const ordered = selection.ordered(); if (!ordered) return undefined;
   const [start, end] = ordered, descriptors = session.getStyles().word.chunks, a = descriptors.findIndex(d => d.chunkId === start.chunkId), b = descriptors.findIndex(d => d.chunkId === end.chunkId);
   if (a < 0 || b < a || b - a >= 4) return undefined;
+  const shared=session.getStyles(),resolver=new SourceStyleResolver([shared.themeCss],DEFAULT_DOCUMENT_READ_LIMITS),usedStyles=new Set<string>(),usedNumbering=new Set<string>();
   const blocks: (WordClipboardParagraph | WordClipboardTable)[] = []; let count = 0;
   const selected = (chunkId: string, node: WordNodeView): { from: number; to: number } | undefined => {
     const point = { chunkId, nodeId: node.nodeId, offset: 0 };
@@ -19,17 +20,19 @@ export function wordV3ClipboardContent(session: WordKernelSession, selection: Wo
     const runs: WordClipboardRun[] = [];
     for (const run of node.runs ?? []) {
       const from = Math.max(range.from, run.from), to = Math.min(range.to, run.to); if (to <= from) continue;
-      const values = { ...run.sourceMarks, ...run.marks }, marks = Object.fromEntries(markKeys.filter(key => values[key] !== undefined && values[key] !== null && (typeof values[key] !== "string" || !/[;{}]|url\s*\(|expression\s*\(/i.test(values[key] as string)) && (key !== "hyperlink" || typeof values[key] === "string" && /^(?:https?:|mailto:)/i.test(values[key] as string))).map(key => [key, values[key]]));
+      const css:Record<string,string>={}; for(const path of run.path) { for(const name of (path.attributes.class??"").split(/\s+/))Object.assign(css,resolver.specifiedClass(name));Object.assign(css,wordCssProperties(path.attributes.style??"")); } const characterStyle = [...run.path].reverse().map(path=>path.attributes["data-word-style"]).find(id=>shared.word.metadata.word!.styles.some(style=>style.styleId===id&&style.kind==="character"));if(characterStyle)usedStyles.add(characterStyle);
+      const values: Record<string, import("@doffi/core").KernelValue> = { ...wordCssMarks(css), ...(css["font-weight"]!==undefined?{bold:/bold|^[6-9]00$/.test(css["font-weight"])}:{}), ...(css["font-style"]!==undefined?{italic:css["font-style"]==="italic"}:{}), ...(css["text-decoration-line"]!==undefined?{underline:css["text-decoration-line"].includes("underline"),strike:css["--word-dstrike"]!=="1"&&css["text-decoration-line"].includes("line-through")}:{}), ...Object.fromEntries(["ascii","hAnsi","eastAsia","cs"].filter(role=>css["--word-font-"+role]!==undefined).map(role=>[role,css["--word-font-"+role]])),...run.sourceMarks, ...run.marks }, marks = Object.fromEntries(markKeys.filter(key => values[key] !== undefined && values[key] !== null && (typeof values[key] !== "string" || !/[;{}]|url\s*\(|expression\s*\(/i.test(values[key] as string)) && (key !== "hyperlink" || typeof values[key] === "string" && /^(?:https?:|mailto:)/i.test(values[key] as string))).map(key => [key, values[key]]));
       if (run.embed?.kind === "img") {
         const attrs = run.embed.source.attributes, ref = session.getStyles().word.assets[attrs.src ?? ""];
-        if (ref) runs.push({ image: { path: ref.path, sha256: ref.sha256, mimeType: ref.mimeType, width: dimension(attrs.width), height: dimension(attrs.height), ...(attrs.alt ? { alt: attrs.alt } : {}) }, marks });
-      } else if (!run.embed) runs.push({ text: cleanWordClipboardText(run.text.slice(from - run.from, to - run.from)), marks });
+        if (ref) runs.push({ ...(characterStyle?{styleId:characterStyle}:{}), image: { path: ref.path, sha256: ref.sha256, mimeType: ref.mimeType, width: dimension(attrs.width), height: dimension(attrs.height), ...(attrs.alt ? { alt: attrs.alt } : {}) }, marks });
+      } else if (!run.embed) runs.push({ ...(characterStyle?{styleId:characterStyle}:{}), text: cleanWordClipboardText(run.text.slice(from - run.from, to - run.from)), marks });
       else if (run.embed.kind === "tab" || run.embed.kind === "br") runs.push({ text: run.embed.kind === "tab" ? "\t" : "\n", marks });
     }
-    if (start.chunkId === end.chunkId && start.nodeId === end.nodeId && (start.offset > 0 || end.offset < node.text!.length)) return { kind: "paragraph", runs };
+    if (start.chunkId === end.chunkId && start.nodeId === end.nodeId && (start.offset > 0 || end.offset < wordParagraphContentEnd(node))) return { kind: "paragraph", runs };
     const properties: Record<string, string> = {};
-    for (const [key, val] of Object.entries(node.properties)) if (key.startsWith("css:") && ["text-align", "line-height", "text-indent", "margin-left", "margin-right", "margin-top", "margin-bottom", "padding-left", "direction"].includes(key.slice(4)) && typeof val === "string") properties[key.slice(4)] = val;
-    return { kind: "paragraph", runs, ...(node.attributes["data-word-style"] ? { styleId: node.attributes["data-word-style"] } : {}), ...(Object.keys(properties).length ? { properties } : {}), ...(node.attributes["data-word-numbering"] ? { numberingId: node.attributes["data-word-numbering"], level: Number.isInteger(Number(node.attributes["data-word-level"])) ? Math.min(8, Math.max(0, Number(node.attributes["data-word-level"]))) : 0 } : {}) };
+    for (const [key, val] of Object.entries(node.properties)) if (key.startsWith("css:") && /^(?:text-align|line-height|text-indent|margin-|padding-|direction|border|background-color|break-|widows|orphans|--word-)/.test(key.slice(4)) && typeof val === "string") properties[key.slice(4)] = val;
+    const tabs=shared.word.metadata.word!.tabs.find(tab=>tab.paragraphNodeId===node.nodeId), paragraphMark=node.runs?.find(run=>run.embed?.kind==="paragraph-mark")?.embed?.source.attributes.style;
+    return { kind: "paragraph", runs, ...(tabs?{tabs:{defaultInterval:tabs.defaultInterval,stops:tabs.stops}}:{}), ...(paragraphMark?{paragraphMark:wordCssProperties(paragraphMark)}:{}), ...(node.attributes["data-word-style"] ? { styleId: node.attributes["data-word-style"] } : {}), ...(Object.keys(properties).length ? { properties } : {}), ...(node.attributes["data-word-numbering"] ? { numberingId: node.attributes["data-word-numbering"], level: Number.isInteger(Number(node.attributes["data-word-level"])) ? Math.min(8, Math.max(0, Number(node.attributes["data-word-level"]))) : 0 } : {}) };
   };
   for (let i = a; i <= b; i++) {
     const descriptor = descriptors[i]!; if (descriptor.sectionIndex === undefined) continue;
@@ -40,11 +43,11 @@ export function wordV3ClipboardContent(session: WordKernelSession, selection: Wo
       if (node.kind === "table") {
         const rows = node.children.flatMap(n => n.kind === "row" ? [n] : n.children.filter(n => n.kind === "row")), paras: WordNodeView[] = [];
         const collect = (n: WordNodeView): void => { if (n.text !== undefined) paras.push(n); else n.children.forEach(collect); }; collect(node);
-        if (paras.length && paras.every(p => { const r = selected(view.chunkId, p); return r?.from === 0 && r.to === p.text!.length; })) {
+        if (paras.length && paras.every(p => { const r = selected(view.chunkId, p); return r?.from === 0 && r.to >= wordParagraphContentEnd(p); })) {
           count += paras.length;
-          blocks.push({ kind: "table", ...(Array.isArray(node.properties.grid) ? { widths: node.properties.grid as readonly number[] } : {}), rows: rows.map(row => row.children.filter(n => n.kind === "cell").map(cell => {
+          blocks.push({ kind: "table",...(node.attributes["data-word-style"]?{styleId:node.attributes["data-word-style"]}:{}),properties:Object.fromEntries(Object.entries(node.properties).filter(([key,value])=>key.startsWith("css:")&&typeof value==="string").map(([key,value])=>[key.slice(4),value as string])), ...(Array.isArray(node.properties.grid) ? { widths: node.properties.grid as readonly number[] } : {}), rows: rows.map(row => row.children.filter(n => n.kind === "cell").map(cell => {
             const children: WordNodeView[] = []; const collectCell = (n: WordNodeView): void => { if (n.text !== undefined) children.push(n); else n.children.forEach(collectCell); }; collectCell(cell);
-            return { paragraphs: children.map(p => paragraph(p, { from: 0, to: p.text!.length })), ...(cell.attributes.colspan ? { colspan: Number(cell.attributes.colspan) } : {}), ...(cell.attributes.rowspan ? { rowspan: Number(cell.attributes.rowspan) } : {}) };
+            return { properties:Object.fromEntries(Object.entries(cell.properties).filter(([key,value])=>key.startsWith("css:")&&typeof value==="string").map(([key,value])=>[key.slice(4),value as string])), paragraphs: children.map(p => paragraph(p, { from: 0, to: p.text!.length })), ...(cell.attributes.colspan ? { colspan: Number(cell.attributes.colspan) } : {}), ...(cell.attributes.rowspan ? { rowspan: Number(cell.attributes.rowspan) } : {}) };
           })) }); return;
         }
       }
@@ -52,8 +55,20 @@ export function wordV3ClipboardContent(session: WordKernelSession, selection: Wo
     };
     view.blocks.forEach(visit); if (count > 500) return undefined;
   }
-  const result = { version: 1 as const, blocks }; try { validateWordClipboardContent(result); return result; } catch { return undefined; }
+  const collect=(paragraph:WordClipboardParagraph):void=>{if(paragraph.styleId)usedStyles.add(paragraph.styleId);if(paragraph.numberingId)usedNumbering.add(paragraph.numberingId);};for(const block of blocks)if(block.kind==="paragraph")collect(block);else {if(block.styleId)usedStyles.add(block.styleId);for(const row of block.rows)for(const cell of row)cell.paragraphs.forEach(collect);}
+  const definitions=shared.word.metadata.word!.styles,queue=[...usedStyles];for(let index=0;index<queue.length;index++){const definition=definitions.find(style=>style.styleId===queue[index]);for(const ref of[definition?.basedOn,definition?.nextStyleId,definition?.linkedStyleId])if(ref&&!usedStyles.has(ref)){usedStyles.add(ref);queue.push(ref);}}
+  const runKey=(key:string):boolean=>/^(?:font-|color$|background-color$|text-(?:decoration|transform)|vertical-align$|letter-spacing$|word-spacing$|--word-(?:font|run|kerning|language|bold|italic|opentype|dstrike|underline)|--office-)/.test(key);
+  const styles=definitions.filter(style=>usedStyles.has(style.styleId)&&style.kind!=="numbering").map(style=>{const css=resolver.classStyle(style.cssClass),font=resolver.classStyle(style.runCssClass??style.cssClass);return{styleId:style.styleId,kind:style.kind as "paragraph"|"character"|"table",...Object.fromEntries(["name","aliases","basedOn","nextStyleId","linkedStyleId","outlineLevel","qFormat","uiPriority"].filter(key=>(style as Record<string,unknown>)[key]!==undefined).map(key=>[key,(style as Record<string,unknown>)[key]])),font:Object.fromEntries(Object.entries(font).filter(([key])=>runKey(key))),paragraph:Object.fromEntries(Object.entries(css).filter(([key])=>!runKey(key))),...(style.conditions?{conditions:style.conditions.map(condition=>({region:condition.region,properties:resolver.classStyle(condition.cssClass)}))}:{})};});
+  const result = { version: 2 as const, blocks, ...(styles.length?{styles}:{}),...(usedNumbering.size?{numbering:shared.word.metadata.word!.numbering.filter(n=>usedNumbering.has(n.numberingId))}:{}) }; try { validateWordClipboardContent(result); return result; } catch { return undefined; }
 }
+/** Explicit copy boundary: source projection above remains synchronous and never reads media. */
+export async function authorizeWordV3ClipboardImages(session: WordKernelSession, content: WordClipboardContent): Promise<WordClipboardContent> {
+  const assets = new Map<string, Uint8Array>(); let total = 0;
+  const paragraph = async (p: WordClipboardParagraph): Promise<WordClipboardParagraph> => { const runs: WordClipboardRun[] = []; for (const run of p.runs) { if (!run.image || run.image.bytes) { runs.push(run); continue; } const image = run.image, ref = session.getStyles().word.assets[image.path ?? ""]; if (!ref || ref.sha256 !== image.sha256) throw new Error("Clipboard image is not authorized by this document."); let bytes = assets.get(ref.sha256); if (!bytes) { if (ref.byteLength + total > 64 * 1024 * 1024) throw new Error("Word clipboard media exceeds 64 MiB."); bytes = new Uint8Array((await session.loadAsset(ref.sha256)).bytes); total += bytes.length; assets.set(ref.sha256, bytes); } runs.push({ ...run, image: { ...image, bytes } }); } return { ...p, runs }; };
+  const blocks: (WordClipboardParagraph | WordClipboardTable)[] = []; for (const block of content.blocks) { if (block.kind === "paragraph") blocks.push(await paragraph(block)); else { const rows: Array<Array<WordClipboardTable["rows"][number][number]>> = []; for (const row of block.rows) { const cells: Array<WordClipboardTable["rows"][number][number]> = []; for (const cell of row) { const paragraphs: WordClipboardParagraph[] = []; for (const p of cell.paragraphs) paragraphs.push(await paragraph(p)); cells.push({ ...cell, paragraphs }); } rows.push(cells); } blocks.push({ ...block, rows }); } } const result = { ...content, blocks }; validateWordClipboardContent(result); return result;
+}
+function clipboardJson(content: WordClipboardContent): string { return JSON.stringify(content, (_key, value: unknown) => { if (!(value instanceof Uint8Array)) return value; let binary = ""; for (let offset = 0; offset < value.length; offset += 8192) binary += String.fromCharCode(...Array.from(value.subarray(offset,offset+8192))); return { wordBytes: btoa(binary) }; }); }
+function clipboardJsonRevive(key: string, value: unknown): unknown { if (key !== "bytes" || !value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== 1 || typeof (value as {wordBytes?:unknown}).wordBytes !== "string") return value; const encoded = (value as {wordBytes:string}).wordBytes; if (encoded.length > 16 * 1024 * 1024 || encoded.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(encoded)) throw new Error("Invalid Word clipboard media encoding."); const binary = atob(encoded), bytes = new Uint8Array(binary.length); for(let index=0;index<bytes.length;index++) bytes[index]=binary.charCodeAt(index); return bytes; }
 /** Semantic HTML is useful to other apps; the escaped data attribute preserves all four font roles internally. */
 export function wordV3ClipboardHtml(content: WordClipboardContent): string {
   const p = (paragraph: WordClipboardParagraph): string => "<p>" + paragraph.runs.map(run => {
@@ -62,7 +77,7 @@ export function wordV3ClipboardHtml(content: WordClipboardContent): string {
     let value = escape(cleanWordClipboardText(run.text ?? "")).replace(/\n/g, "<br>"); if (m.bold) value = "<strong>" + value + "</strong>"; if (m.italic) value = "<em>" + value + "</em>"; if (m.underline) value = "<u>" + value + "</u>"; if (m.strike) value = "<s>" + value + "</s>";
     if (styles) value = '<span style="' + escape(styles) + '">' + value + "</span>"; if (m.hyperlink) value = '<a href="' + escape(m.hyperlink) + '">' + value + "</a>"; return value;
   }).join("") + "</p>";
-  return '<div data-doffi-word-v3-clipboard="' + escape(JSON.stringify(content)) + '">' + content.blocks.map(block => block.kind === "paragraph" ? p(block) : "<table>" + block.rows.map(row => "<tr>" + row.map(cell => '<td colspan="' + (cell.colspan ?? 1) + '" rowspan="' + (cell.rowspan ?? 1) + '">' + cell.paragraphs.map(p).join("") + "</td>").join("") + "</tr>").join("") + "</table>").join("") + "</div>";
+  return '<div data-doffi-word-v3-clipboard="' + escape(clipboardJson(content)) + '">' + content.blocks.map(block => block.kind === "paragraph" ? p(block) : "<table>" + block.rows.map(row => "<tr>" + row.map(cell => '<td colspan="' + (cell.colspan ?? 1) + '" rowspan="' + (cell.rowspan ?? 1) + '">' + cell.paragraphs.map(p).join("") + "</td>").join("") + "</tr>").join("") + "</table>").join("") + "</div>";
 }
 export function parseWordV3Clipboard(data: WordV3PasteData | WordClipboardContent | string, document: Document): WordClipboardContent {
   if (typeof data === "string") data = { text: data };
@@ -73,7 +88,7 @@ export function parseWordV3Clipboard(data: WordV3PasteData | WordClipboardConten
     const parsed = new document.defaultView!.DOMParser().parseFromString(data.html, "text/html"), internal = parsed.querySelector("[data-doffi-word-v3-clipboard]");
     if (internal) {
       let value: unknown;
-      try { value = JSON.parse(internal.getAttribute("data-doffi-word-v3-clipboard")!); }
+      try { value = JSON.parse(internal.getAttribute("data-doffi-word-v3-clipboard")!, clipboardJsonRevive); }
       catch (error) { if (!(error instanceof SyntaxError)) throw error; }
       if (value !== undefined) { validateWordClipboardContent(value); return value; }
     }
@@ -88,6 +103,7 @@ export function parseWordV3Clipboard(data: WordV3PasteData | WordClipboardConten
       const marks: Record<string, any> = { ...inherited };
       if (["b", "strong"].includes(tag)) marks.bold = true; if (["i", "em"].includes(tag)) marks.italic = true; if (tag === "u") marks.underline = true; if (["s", "del", "strike"].includes(tag)) marks.strike = true;
       const style = e.style;
+      const values:Record<string,string>={}; for(let index=0;index<style.length;index++){const key=style.item(index);values[key]=style.getPropertyValue(key);} Object.assign(marks,wordCssMarks(Object.fromEntries(Object.entries(values).filter(([key,value])=>key!=="background-color"||!/^(?:transparent|rgba\(0,\s*0,\s*0,\s*0\))$/i.test(value)))));
       if (!/url\s*\(|expression\s*\(|javascript:|vbscript:/i.test(e.getAttribute("style") ?? "")) {
         if (/bold|^[6-9]00$/.test(style.fontWeight)) marks.bold = true; if (style.fontStyle === "italic") marks.italic = true; if ((style.textDecoration.includes("underline") || style.textDecorationLine.includes("underline"))) marks.underline = true;
         if (style.textDecoration.includes("line-through") || style.textDecorationLine.includes("line-through")) marks.strike = true;
