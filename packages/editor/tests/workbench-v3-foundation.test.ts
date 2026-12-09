@@ -46,12 +46,13 @@ window.foundation = { createWorkbenchDialog, createWorkbenchMenu, ensureWorkbenc
       const hiddenInvalidShown = !hiddenPanel.hidden && shadow.activeElement === required; hiddenDialog.dispose();
       const dynamic = api.createWorkbenchDialog(document, { title: "动态页签", container: scope });
       const panels = [dynamic.tab("一"), dynamic.tab("二"), dynamic.tab("三")]; dynamic.setTabDisabled(1, true); dynamic.show();
+      const initialTab = dynamic.activeTab === 0 && !panels[0].hidden && panels[1].hidden && panels[2].hidden;
       const tabButtons = dynamic.dialog.querySelectorAll('[role="tab"]'); tabButtons[0].focus(); tabButtons[0].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
       const skipped = dynamic.activeTab === 2 && shadow.activeElement === tabButtons[2]; dynamic.setTabHidden(2, true); const fallback = dynamic.activeTab === 0 && panels[2].hidden;
       dynamic.setTabDisabled(0, true); const emptyTabs = dynamic.activeTab === -1 && panels.every((panel: HTMLElement) => panel.hidden);
       dynamic.setTabDisabled(1, false); const restoredTab = dynamic.activeTab === 1 && !panels[1].hidden && tabButtons[1].tabIndex === 0;
       dynamic.setTabHidden(2, false); tabButtons[1].dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true, cancelable: true })); const endTab = dynamic.activeTab === 2;
-      const dynamicTabs = skipped && fallback && emptyTabs && restoredTab && endTab; dynamic.dispose();
+      const dynamicTabs = initialTab && skipped && fallback && emptyTabs && restoredTab && endTab; dynamic.dispose();
       let disposedRestore = 0; const doomed = api.createWorkbenchDialog(document, { title: "卸载", container: scope, restoreFocus() { disposedRestore++; } }); doomed.show(); doomed.dispose(); await new Promise(yes => setTimeout(yes, 30));
       trigger.focus(); const implicit = api.createWorkbenchDialog(document, { title: "影子焦点", container: scope }); implicit.show(); implicit.close(); await new Promise(yes => setTimeout(yes, 30)); const shadowTriggerRestored = shadow.activeElement === trigger;
       let contextual = false;
