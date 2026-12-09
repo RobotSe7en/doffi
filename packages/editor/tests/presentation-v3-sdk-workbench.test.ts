@@ -11,9 +11,9 @@ window.createPresentationWorkbench = async (host = document.getElementById("host
  const documentId = core.createOpaqueId(), plan = core.createPresentationChunkPlan(core.openDocument(core.createPresentation({documentId}), {kind:"presentation"})), store = new core.InMemoryChunkStore(plan.manifest);
  await store.writeStyles(plan.styles.tokens, plan.styles.themeCss);
  for(const snapshot of plan.snapshots) await store.commitChunkSnapshot(snapshot.chunkId,core.encodeChunkSnapshot(snapshot),Math.max(0,...snapshot.operations.map(op=>op.clock)));
- const session = core.createPresentationKernelSession({actorId:"browser-human",store,clientOptions:{inlineFallback:true}});await session.open();
+ const relay = new core.InMemorySyncRelay(), session = core.createPresentationKernelSession({actorId:"browser-human",store,transport:relay.createTransport(),clientOptions:{inlineFallback:true}});await session.open();
  const failures=[], instance = workbench.mountPresentationV3Workbench(host,session,{mode:"edit",...options,onError:error=>failures.push(error.message)});await instance.ready;
- return {instance,session,store,failures};
+ return {instance,session,store,failures,relay};
 };` });
 });
 beforeEach(async () => { await harness.page.reload(); });
@@ -114,9 +114,9 @@ it("isolates ShadowRoot instances, host styles and narrow chrome while retaining
  await e.insertImageFile(new File([png],'tiny.png',{type:'image/png'}));await e.idle();const original=a.session.getSlide(e.stage.activeChunkId).objects.filter(o=>o.kind==='image').length;
  await a.instance.executeCommand('clone');const cloned=a.session.getSlide(e.stage.activeChunkId).objects.filter(o=>o.kind==='image').length;await a.instance.executeCommand('undo');const undone=a.session.getSlide(e.stage.activeChunkId).objects.filter(o=>o.kind==='image').length;
  await a.instance.executeCommand('insert-table-dialog');const d=a.instance.element.querySelector('dialog'),rect=d.getBoundingClientRect(),fits=rect.left>=0&&rect.right<=390;d.dispatchEvent(new Event('cancel',{cancelable:true}));
- await a.instance.dispose();await b.instance.dispose();await a.session.dispose();await b.session.dispose();return{isolated,styleCount,hostUnchanged,original,cloned,undone,fits,failures:[...a.failures,...b.failures]};
+ await a.instance.dispose();await b.instance.dispose();await a.session.dispose();await b.session.dispose();return{scrollWidth:document.documentElement.scrollWidth,isolated,styleCount,hostUnchanged,original,cloned,undone,fits,failures:[...a.failures,...b.failures]};
 })()`);
-  expect(result).toMatchObject({ isolated: true, styleCount: 1, hostUnchanged: true, original: 1, cloned: 2, undone: 1, fits: true, failures: [] });
+  expect(result).toMatchObject({ scrollWidth: 390, isolated: true, styleCount: 1, hostUnchanged: true, original: 1, cloned: 2, undone: 1, fits: true, failures: [] });
 });
 
 it("uses the editor clipboard after keyboard copy and routes print from external notes and native text", async () => {
@@ -130,4 +130,56 @@ it("uses the editor clipboard after keyboard copy and routes print from external
     await w.dispose();await s.dispose();return{pasteEnabled,objects,prints,requests,prevented:key.defaultPrevented,lastMode,failures};
   })()`);
   expect(result).toMatchObject({ pasteEnabled: true, objects: 2, prints: 2, requests: ["print", "print"], prevented: true, lastMode: "edit", failures: [] });
+});
+
+it("preserves file gestures and lets invalid merge endpoints recover while gating tracked controls", async () => {
+  const result = await harness.page.evaluate(async () => {
+    const w = window as unknown as Record<string, any>, { instance: wb, session, failures } = await w.createPresentationWorkbench(undefined, { hostActions: { onOpenFile() {} } }), e = wb.editor;
+    const open = wb.element.querySelector('[aria-label="打开 PPTX 文件"]'), image = wb.element.querySelector('[aria-label="插入图片文件"]'); let opened = 0, images = 0; open.click = () => { opened++; }; image.click = () => { images++; };
+    const first = wb.executeCommand("open"), openSync = opened === 1; await first; const second = wb.executeCommand("insert-image"), imageSync = images === 1; await second;
+    await e.insertTable(2, 2); await e.idle(); wb.setTab("table-layout"); const row = wb.element.querySelector('[aria-label="合并到行"]'), col = wb.element.querySelector('[aria-label="合并到列"]');
+    row.value = "999"; row.dispatchEvent(new Event("input")); const invalid = !row.disabled && !col.disabled && !wb.commands().find((c: any) => c.id === "table-merge").enabled;
+    row.value = "1"; row.dispatchEvent(new Event("input")); const recovered = !row.disabled && !col.disabled && wb.commands().find((c: any) => c.id === "table-merge").enabled;
+    const rail = wb.element.querySelector(".wb-ppt-rail-actions"); await wb.setMode("readonly"); const readonly = Array.from(rail.querySelectorAll("button")).every((b: any) => b.disabled) && image.disabled;
+    wb.update({ busy: true }); const busy = Array.from(wb.element.querySelectorAll('.wb-status [data-command-id],.wb-ppt-rail-actions [data-command-id]')).every((b: any) => b.disabled);
+    wb.update({ busy: false }); await wb.setMode("edit"); const enabled = !rail.querySelector('[data-command-id="add-slide"]').disabled && !image.disabled;
+    await wb.dispose(); await session.dispose(); return { openSync, imageSync, invalid, recovered, readonly, busy, enabled, failures };
+  });
+  expect(result).toEqual({ openSync: true, imageSync: true, invalid: true, recovered: true, readonly: true, busy: true, enabled: true, failures: [] });
+});
+
+it("aborts fullscreen startup after an early exit during text flush or first-slide loading", async () => {
+  const result = await harness.page.evaluate(async () => {
+    const w = window as unknown as Record<string, any>, results = [];
+    for (const phase of ["finishTextEdit", "showSlide"]) {
+      const { instance: wb, session, failures } = await w.createPresentationWorkbench(), e = wb.editor;
+      await e.addSlide(); await e.idle(); const notes = wb.element.querySelector('[aria-label="演讲者备注"]'); notes.focus();
+      let full: Element | null = null, entered: () => void = () => {}, release: () => void = () => {};
+      const started = new Promise<void>(yes => { entered = yes; }), gate = new Promise<void>(yes => { release = yes; }), descriptor = Object.getOwnPropertyDescriptor(document, "fullscreenElement");
+      Object.defineProperty(document, "fullscreenElement", { configurable: true, get: () => full }); e.element.requestFullscreen = () => { full = e.element; return Promise.resolve(); };
+      const original = e[phase].bind(e); let held = false; e[phase] = async (...args: any[]) => { if (!held) { held = true; entered(); await gate; } return original(...args); };
+      try {
+        const pending = e.startSlideShow(false, notes); await started; full = null; document.dispatchEvent(new Event("fullscreenchange")); release(); await pending; e[phase] = original;
+        results.push({ phase, presenting: e.getState().presenting, index: e.getState().activeSlideIndex, notes: !notes.closest("section").hidden, focused: document.activeElement === notes, failures });
+      } finally { if (descriptor) Object.defineProperty(document, "fullscreenElement", descriptor); else delete (document as unknown as Record<string, unknown>).fullscreenElement; await wb.dispose(); await session.dispose(); }
+    }
+    return results;
+  });
+  expect(result).toHaveLength(2); for (const item of result) expect(item).toMatchObject({ presenting: false, index: 1, notes: true, focused: true, failures: [] });
+});
+
+it("shows Chinese inspector labels and updates status zoom through stage resize notifications", async () => {
+  await harness.page.setViewportSize({ width: 1280, height: 900 });
+  const result = await harness.page.evaluate(async () => {
+    const w = window as unknown as Record<string, any>, current = await w.createPresentationWorkbench(), { instance: wb, session } = current, e = wb.editor; w.resizeWorkbench = current;
+    const id = await e.insertTextBox("摘要文本"); await e.insertShape("rect"); const chunkId = e.stage.activeChunkId;
+    await session.addAnnotation(chunkId, { kind: "node-item", nodeId: id }, "中文批注");
+    await session.flush(); const agent = w.presentationWorkbenchAPI.createPresentationKernelSession({ actorId: "cn-agent", actorKind: "agent", agentRunId: "cn-run", store: current.store, transport: current.relay.createTransport(), clientOptions: { inlineFallback: true } }); await agent.open(); await agent.insertText({ chunkId, nodeId: id }, 0, "建议"); await session.idle(); await e.idle(); await agent.dispose();
+    await wb.executeCommand("comments"); const picker = wb.element.querySelector('[aria-label="选择对象"]');
+    return { status: wb.element.querySelector(".wb-ppt-comment small").textContent, suggestion: wb.element.querySelector("[data-hunk-id]").textContent, labels: Array.from(picker.options).map((option: any) => option.textContent), zoom: wb.element.querySelector('[aria-label="当前幻灯片缩放"]').textContent };
+  });
+  expect(result).toMatchObject({ status: "待处理" }); expect(result.suggestion).toContain("文稿修改建议"); expect(result.labels.some((text: string) => text.includes("文本框") && text.includes("摘要文本"))).toBe(true); expect(result.labels.some((text: string) => text.includes("形状"))).toBe(true);
+  await harness.page.setViewportSize({ width: 900, height: 700 });
+  await expect.poll(() => harness.page.locator('[aria-label="当前幻灯片缩放"]').textContent()).not.toBe(result.zoom);
+  const resized = await harness.page.evaluate(async () => { const { instance: wb, session, failures } = (window as unknown as Record<string, any>).resizeWorkbench; const correct = wb.element.querySelector('[aria-label="当前幻灯片缩放"]').textContent === `${Math.round(wb.editor.stage.scale * 100)}%`; await wb.dispose(); await session.dispose(); return { correct, failures }; }); expect(resized).toEqual({ correct: true, failures: [] });
 });

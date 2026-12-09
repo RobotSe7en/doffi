@@ -99,3 +99,18 @@ export function createOfficeIcon(name: OfficeIconName, size = 18, document: Docu
   icon.setAttribute("viewBox", "0 0 24 24"); icon.setAttribute("width", String(size)); icon.setAttribute("height", String(size)); icon.setAttribute("aria-hidden", "true");
   const path = document.createElementNS(icon.namespaceURI, "path"); path.setAttribute("d", paths[name]); path.setAttribute("fill", "none"); path.setAttribute("stroke", "currentColor"); path.setAttribute("stroke-width", "1.6"); icon.append(path); return icon;
 }
+
+/** Shared Office command artwork; labels remain owned by the command specs. */
+export function workbenchCommandIcon(id: string): OfficeIconName | undefined {
+  return commandIcons[id] ?? (/^table-(?:row|column)-/.test(id) ? /delete/.test(id) ? "deleteCells" : "insertCells" : undefined);
+}
+const commandIcons: Readonly<Record<string, OfficeIconName>> = {
+  new: "file", open: "folder", "export-native": "download", "export-pdf": "pdf", "export-png": "image", print: "print", "print-system": "print",
+  undo: "undo", redo: "redo", copy: "copy", cut: "cut", paste: "paste", "paste-merge": "paste", "paste-plain": "paste",
+  bold: "textEffects", italic: "pen", underline: "fontBorder", strike: "eraser", highlight: "highlight", "clear-highlight": "eraser", "clear-format": "clearFormat",
+  "align-left": "left", "align-center": "center", "align-right": "right", "align-justify": "justify", "list-bullet": "list", "list-decimal": "numbering", "indent-less": "outdent", "indent-more": "indent",
+  image: "image", "insert-image": "image", "page-break": "pageBreak", link: "link", comment: "comment", comments: "comment", review: "proof", "review-accept": "check", "review-reject": "close", outline: "panel", find: "search", replace: "replace",
+  "directory-scan": "search", "directory-update": "refresh", "table-dialog": "table", "insert-table": "table", "insert-table-dialog": "table", merge: "merge", unmerge: "table", "table-merge": "merge", "table-split": "table",
+  "apply-style": "cellStyles", "insert-row": "insertCells", "insert-column": "insertCells", "delete-row": "deleteCells", "delete-column": "deleteCells", "sort-ascending": "sort", "sort-descending": "sort", filter: "sortFilter", "clear-filter": "reset", freeze: "grid", unfreeze: "grid",
+  "add-slide": "newSlide", "duplicate-slide": "copy", "delete-slide": "deleteCells", "slide-up": "arrow", "slide-down": "arrow", "select-all": "cursor", clone: "copy", delete: "close", "insert-text": "textBox", "insert-shape": "shapes", "insert-chart": "chart", "chart-data": "chart", "chart-data-focus": "chart", group: "arrange", ungroup: "arrange", front: "arrange", back: "arrange", forward: "arrange", backward: "arrange", inspector: "panel", fit: "slides", "present-start": "slides", "present-current": "slides",
+};

@@ -86,10 +86,12 @@ export function parseWordV3Clipboard(data: WordV3PasteData | WordClipboardConten
       if (["img", "script", "style", "iframe", "object", "embed"].includes(tag)) return [];
       if (tag === "br") return [{ text: "\n", marks: inherited }];
       const marks: Record<string, any> = { ...inherited };
-      if (["b", "strong"].includes(tag)) marks.bold = true; if (["i", "em"].includes(tag)) marks.italic = true; if (tag === "u") marks.underline = true;
+      if (["b", "strong"].includes(tag)) marks.bold = true; if (["i", "em"].includes(tag)) marks.italic = true; if (tag === "u") marks.underline = true; if (["s", "del", "strike"].includes(tag)) marks.strike = true;
       const style = e.style;
       if (!/url\s*\(|expression\s*\(|javascript:|vbscript:/i.test(e.getAttribute("style") ?? "")) {
         if (/bold|^[6-9]00$/.test(style.fontWeight)) marks.bold = true; if (style.fontStyle === "italic") marks.italic = true; if ((style.textDecoration.includes("underline") || style.textDecorationLine.includes("underline"))) marks.underline = true;
+        if (style.textDecoration.includes("line-through") || style.textDecorationLine.includes("line-through")) marks.strike = true;
+        if (style.backgroundColor && !/^(?:transparent|rgba\(0,\s*0,\s*0,\s*0\))$/i.test(style.backgroundColor) && !/[;{}]|url\s*\(|expression\s*\(/i.test(style.backgroundColor)) marks.background = style.backgroundColor;
         if (style.color && !/[;{}]|url\s*\(|expression\s*\(/i.test(style.color)) marks.color = style.color; if (style.fontSize && !/[;{}]|url\s*\(|expression\s*\(/i.test(style.fontSize)) marks.fontSize = style.fontSize;
         if (style.fontFamily && !/[;{}]|url\s*\(|expression\s*\(/i.test(style.fontFamily)) for (const role of ["ascii", "hAnsi", "eastAsia", "cs"]) marks[role] = style.fontFamily;
       }

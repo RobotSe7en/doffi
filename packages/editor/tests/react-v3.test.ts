@@ -113,25 +113,53 @@ window.workbenchReact = { core, plain, components, initializeBlankWorkbook, crea
         const host = document.getElementById("host")!, nativeHost = document.createElement("div"), reactHost = document.createElement("div"); host.replaceChildren(nativeHost, reactHost); nativeHost.style.cssText = reactHost.style.cssText = "width:100%;height:700px";
         const nativeOptions = { mode: "readonly", hostActions: { onExportNative() {} } }, native = kind === "document" ? plain.mountWordV3Workbench(nativeHost, { ...nativeOptions, session }) : plain["mount" + name + "V3Workbench"](nativeHost, session, nativeOptions);
         await native.ready;
-        const initial: unknown[] = [], latest: unknown[] = [], failures: string[] = []; let mounted: any, oldExports = 0, newExports = 0;
+        const initial: unknown[] = [], latest: unknown[] = [], failures: string[] = []; let mounted: any, oldExports = 0, newExports = 0, controlledModeNotifications = 0;
         const root = createRoot(reactHost), Component = components[name + "Workbench"];
-        const props = { session, mode: "readonly", title: "Initial", onWorkbenchChange(value: any) { initial.push(value); if (value) mounted = value; }, hostActions: { onExportNative() { oldExports++; } }, onError(error: unknown) { failures.push(String(error)); } };
+        const extra = document.createElement("input"), props = { onModeChange() { controlledModeNotifications++; }, session, mode: "readonly", title: "Initial", onWorkbenchChange(value: any) { initial.push(value); if (value) mounted = value; }, hostActions: { headerExtras: extra, onExportNative() { oldExports++; } }, onError(error: unknown) { failures.push(String(error)); } };
         flushSync(() => root.render(createElement(Component, props))); await new Promise<void>(yes => setTimeout(yes, 0)); await mounted.ready;
         const editor = mounted.editor, surface = kind === "document" ? editor.canvas.element : kind === "workbook" ? editor.surface.element : editor.stage.element, paper = kind === "document" ? editor.canvas.stage.querySelector(".word-v3-page") : kind === "workbook" ? editor.surface.element.querySelector("canvas") : editor.stage.slide;
-        flushSync(() => root.render(createElement(Component, { ...props, mode: "edit", title: "Updated", className: "updated", hostActions: { onExportNative() { newExports++; } }, onWorkbenchChange(value: unknown) { latest.push(value); } })));
+        const currentProps = { ...props, mode: "edit", title: "Updated", className: "updated", hostActions: { headerExtras: extra, onExportNative() { newExports++; } }, onWorkbenchChange(value: unknown) { latest.push(value); } };
+        flushSync(() => root.render(createElement(Component, currentProps)));
         await new Promise<void>(yes => setTimeout(yes, 50)); await native.setMode("edit");
+        const controlledSilent = controlledModeNotifications === 0;
         const identity = mounted.editor === editor && surface === (kind === "document" ? editor.canvas.element : kind === "workbook" ? editor.surface.element : editor.stage.element) && paper === (kind === "document" ? editor.canvas.stage.querySelector(".word-v3-page") : kind === "workbook" ? editor.surface.element.querySelector("canvas") : editor.stage.slide);
+        let modeRace = true, composingUpdate = true, modeEchoes = 0;
+        const originalUpdate = mounted.update.bind(mounted), updates: any[] = []; mounted.update = (update: any) => { updates.push(update); originalUpdate(update); };
+        const extras = mounted.element.querySelector(".wb-header-extras"), extraChanges: MutationRecord[] = [], observer = new MutationObserver(records => extraChanges.push(...records)); observer.observe(extras, { childList: true, subtree: true });
+        if (kind !== "document") {
+          const input = mounted.element.querySelector(kind === "workbook" ? '[aria-label="公式栏"]' : '[aria-label="演讲者备注"]'); input.focus(); input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+          flushSync(() => root.render(createElement(Component, { ...currentProps, title: "Composing", busy: true, onModeChange() { modeEchoes++; } })));
+          composingUpdate = failures.length === 0 && updates.every(update => !("mode" in update));
+          input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true })); input.blur(); await mounted.settled();
+          flushSync(() => root.render(createElement(Component, currentProps)));
+          let release: () => void = () => {}; const gate = new Promise<void>(yes => { release = yes; });
+          const owner = kind === "workbook" ? editor : session, key = kind === "workbook" ? "settled" : "setNotes", original = owner[key].bind(owner);
+          owner[key] = async (...args: any[]) => { await gate; return original(...args); };
+          if (kind === "presentation") { input.value = "pending notes"; input.dispatchEvent(new Event("input", { bubbles: true })); }
+          const pending = mounted.setMode("readonly");
+          flushSync(() => root.render(createElement(Component, { ...currentProps, title: "Pending", busy: true })));
+          release(); await pending; owner[key] = original;
+          modeRace = editor.getState().mode === "readonly" && updates.every(update => !("mode" in update)) && failures.length === 0;
+          flushSync(() => root.render(createElement(Component, currentProps))); await mounted.setMode("edit");
+          let finish: () => void = () => {}, enter: () => void = () => {}; const waiting = new Promise<void>(yes => { finish = yes; }), entered = new Promise<void>(yes => { enter = yes; });
+          const commandProps = { ...currentProps, hostActions: { ...currentProps.hostActions, onExportNative: () => { enter(); return waiting; } } };
+          flushSync(() => root.render(createElement(Component, commandProps))); const command = mounted.executeCommand("export-native"); await entered;
+          flushSync(() => root.render(createElement(Component, { ...commandProps, title: "Command", busy: true }))); finish(); await command;
+          modeRace &&= updates.every(update => !("mode" in update)) && failures.length === 0;
+          flushSync(() => root.render(createElement(Component, currentProps)));
+        }
+        await Promise.resolve(); observer.disconnect(); const stableExtras = extras.firstElementChild === extra && extraChanges.length === 0;
         const commandIds = mounted.commands().map((command: any) => command.id), sameCommands = JSON.stringify(commandIds) === JSON.stringify(native.commands().map((command: any) => command.id));
         await mounted.executeCommand("export-native"); await mounted.executeCommand("undo"); await (native.editor.idle?.() ?? native.editor.settled()); await native.executeCommand("redo");
-        const title = mounted.element.querySelector("h1").textContent, mode = editor.getState().mode, classes = mounted.element.classList.contains("updated");
+        const title = mounted.element.querySelector("h1").textContent, mode = editor.getState().mode, classes = reactHost.firstElementChild!.classList.contains("updated") && !mounted.element.classList.contains("updated");
         flushSync(() => root.unmount()); await new Promise<void>(yes => setTimeout(yes, 20));
         const externalAlive = !!session.getStyles(); await native.dispose(); await session.dispose();
-        results.push({ name, identity, sameCommands, title, mode, classes, oldExports, newExports, initial: initial.length, latest: latest.length, cleared: latest[0] === undefined, externalAlive, empty: !reactHost.childNodes.length, failures });
+        results.push({ name, controlledSilent, modeRace, composingUpdate, modeEchoes, stableExtras, identity, sameCommands, title, mode, classes, oldExports, newExports, initial: initial.length, latest: latest.length, cleared: latest[0] === undefined, externalAlive, empty: !reactHost.childNodes.length, failures });
       }
       return results;
     });
     expect(result).toHaveLength(3);
-    for (const item of result) expect(item).toMatchObject({ identity: true, sameCommands: true, title: "Updated", mode: "edit", classes: true, oldExports: 0, newExports: 1, initial: 1, latest: 1, cleared: true, externalAlive: true, empty: true, failures: [] });
+    for (const item of result) expect(item).toMatchObject({ controlledSilent: true, modeRace: true, composingUpdate: true, modeEchoes: 0, stableExtras: true, identity: true, sameCommands: true, title: "Updated", mode: "edit", classes: true, oldExports: 0, newExports: 1, initial: 1, latest: 1, cleared: true, externalAlive: true, empty: true, failures: [] });
     expect(harness.errors).toEqual([]);
   } finally { await harness.close(); }
 });
@@ -143,7 +171,7 @@ it("resets omitted busy props, ignores old readiness errors and disposes when ho
     load(id) {
       if (!id.startsWith("\0workbench-lifetime:")) return null;
       const kind = /\/(word|workbook|presentation)-workbench/.exec(id)![1]!, name = kind[0]!.toUpperCase() + kind.slice(1);
-      return `export function mount${name}V3Workbench(container,sessionOrOptions,options){const marker=document.createElement('span');container.append(marker);let resolve,reject;const ready=new Promise((a,b)=>{resolve=a;reject=b});const instance={element:marker,editor:{},ready,resolve,reject,disposed:0,options:options??sessionOrOptions,update(next){Object.assign(this.options,next)},setAgentRuns(){},dispose(){this.disposed++;marker.remove();return Promise.resolve()}};(window.workbenchLifetimes??=[]).push(instance);return instance}`;
+      return `export function mount${name}V3Workbench(container,sessionOrOptions,options){const marker=document.createElement('span');container.append(marker);let resolve,reject;const ready=new Promise((a,b)=>{resolve=a;reject=b});const instance={element:marker,editor:{},ready,resolve,reject,disposed:0,options:options??sessionOrOptions,updates:[],update(next){this.updates.push(next);Object.assign(this.options,next)},setAgentRuns(){},dispose(){this.disposed++;marker.remove();return Promise.resolve()}};(window.workbenchLifetimes??=[]).push(instance);return instance}`;
     },
   }], entry: `import * as components from ${JSON.stringify(resolve(repository, "packages/editor/src/react-v3/workbenches.ts"))};
 import {createElement,Component} from ${JSON.stringify(resolve(repository, "apps/playground/node_modules/react/index.js"))};
@@ -157,15 +185,15 @@ window.workbenchLifecycle={components,createElement,Component,createRoot,flushSy
         const host = document.createElement("div"); document.body.append(host); const root = createRoot(host), currentErrors: string[] = [], session = {};
         flushSync(() => root.render(createElement(components[name], { session: {}, busy: true, onError() {} }))); const old = w.workbenchLifetimes[w.workbenchLifetimes.length - 1];
         flushSync(() => root.render(createElement(components[name], { session, busy: true, onError(error: Error) { currentErrors.push(error.message); } }))); const active = w.workbenchLifetimes[w.workbenchLifetimes.length - 1];
-        old.reject(new Error("old ready")); active.resolve(); await new Promise<void>(yes => setTimeout(yes, 0));
+        const noMountUpdate = active.updates.length === 0; old.reject(new Error("old ready")); active.resolve(); await new Promise<void>(yes => setTimeout(yes, 0));
         flushSync(() => root.render(createElement(components[name], { session, onError(error: Error) { currentErrors.push(error.message); } }))); const busyReset = active.options.busy === false; flushSync(() => root.unmount());
         const caught: string[] = []; class Boundary extends Component { state = { failed: false }; static getDerivedStateFromError(): { failed: boolean } { return { failed: true }; } componentDidCatch(error: Error): void { caught.push(error.message); } render(): unknown { return this.state.failed ? null : this.props.children; } }
         const broken = createRoot(host), before = w.workbenchLifetimes.length; flushSync(() => broken.render(createElement(Boundary, null, createElement(components[name], { session: {}, onWorkbenchChange() { throw new Error("host callback"); } })))); await new Promise<void>(yes => setTimeout(yes, 0));
         const released = w.workbenchLifetimes.slice(before).every((instance: any) => instance.disposed === 1); flushSync(() => broken.unmount()); host.remove();
-        results.push({ name, busyReset, currentErrors, oldDisposed: old.disposed, activeDisposed: active.disposed, released, caught });
+        results.push({ name, noMountUpdate, busyReset, currentErrors, oldDisposed: old.disposed, activeDisposed: active.disposed, released, caught });
       }
       return results;
     });
-    expect(results).toHaveLength(3); for (const result of results) expect(result).toMatchObject({ busyReset: true, currentErrors: [], oldDisposed: 1, activeDisposed: 1, released: true, caught: ["host callback"] }); expect(harness.errors).toEqual([]);
+    expect(results).toHaveLength(3); for (const result of results) expect(result).toMatchObject({ noMountUpdate: true, busyReset: true, currentErrors: [], oldDisposed: 1, activeDisposed: 1, released: true, caught: ["host callback"] }); expect(harness.errors).toEqual([]);
   } finally { await harness.close(); }
 });

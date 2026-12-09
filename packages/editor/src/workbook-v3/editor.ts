@@ -247,7 +247,7 @@ export class WorkbookV3Editor {
   private key(event: KeyboardEvent, run: (action: () => Promise<unknown>) => void): void {
     if (inputTarget(event.target) || this.floating?.isComposing || event.isComposing) return;
     const command = event.ctrlKey || event.metaKey, key = event.key.toLowerCase();
-    if (command && (key === "f" || key === "p")) { event.preventDefault(); this.options.onRequest?.(key === "f" ? "find" : "print"); return; }
+    if (command && !event.altKey && !event.shiftKey && (key === "f" || key === "p")) { event.preventDefault(); this.options.onRequest?.(key === "f" ? "find" : "print"); return; }
     if (command && ["c", "x", "v"].includes(key)) return;
     if (command && ["z", "y"].includes(key)) { if (this.mode === "edit") { event.preventDefault(); run(() => key === "y" || event.shiftKey ? this.session.redo() : this.session.undo()); } return; }
     if (command && key === "a") { event.preventDefault(); this.select({ from: { row: 0, column: 0 }, to: { row: this.surface.axisMetrics.rowCount - 1, column: this.surface.axisMetrics.columnCount - 1 } }); return; }

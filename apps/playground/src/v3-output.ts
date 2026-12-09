@@ -31,7 +31,7 @@ export async function renderV3Output(store: ChunkPackageStore, name: string, for
     }
     const request = { format, ...(format === "png" ? { pageIndex: 0 } : {}), envelope: { format: "doffi-chunked-envelope", version: 1, manifestBase64: base64(manifestBytes), ...styles, chunks, assets } };
     // JSON is charged by UTF-8 bytes, including names, CSS and escaped content.
-    const body = JSON.stringify(request); if (new TextEncoder().encode(body).byteLength > MAX_MESSAGE_BYTES) overBudget();
+    const body = JSON.stringify(request); if (body.length > MAX_MESSAGE_BYTES || (body.length * 3 > MAX_MESSAGE_BYTES && new TextEncoder().encode(body).byteLength > MAX_MESSAGE_BYTES)) overBudget();
     const response = await fetch("/__doffi/convert", { method: "POST", headers: { "Content-Type": "application/json", "X-Doffi-Dev": "1" }, body });
     const result = await response.json();
     if (!response.ok || !result.ok) throw new Error(result.error?.message ?? "输出失败。");

@@ -3,7 +3,8 @@ export const workbenchChromeStyles: string = `
 .doffi-wb-root[data-kind=workbook]{--wb-accent:#107c41}.doffi-wb-root[data-kind=presentation]{--wb-accent:#b7472a}
 .doffi-wb-root *,.doffi-wb-dialog *,.doffi-wb-menu *{box-sizing:border-box}
 .doffi-wb-root [hidden],.doffi-wb-dialog [hidden],.doffi-wb-menu [hidden]{display:none!important}
-.doffi-wb-root button,.doffi-wb-dialog button,.doffi-wb-menu button{font:inherit;color:inherit;border:1px solid #d5d9df;border-radius:4px;background:#fff;padding:4px 8px;cursor:pointer;white-space:nowrap}
+.doffi-wb-root button,.doffi-wb-dialog button,.doffi-wb-menu button{font:inherit;color:inherit;border:1px solid #d5d9df;border-radius:4px;background:#fff;padding:4px 8px;cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;gap:4px}
+.doffi-wb-root svg{flex-shrink:0}
 .doffi-wb-root button:disabled,.doffi-wb-dialog button:disabled,.doffi-wb-menu button:disabled{opacity:.45;cursor:default}
 .doffi-wb-root button:hover:not(:disabled),.doffi-wb-menu button:hover:not(:disabled){background:#e7eef8}
 .doffi-wb-root button[aria-pressed=true],.doffi-wb-root button[aria-pressed=mixed]{background:#dce8f9;border-color:var(--wb-accent)}
@@ -12,6 +13,7 @@ export const workbenchChromeStyles: string = `
 .doffi-wb-root .wb-titlebar{display:flex;align-items:center;gap:8px;min-height:40px;padding:4px 10px;background:#f7f7f7;border-bottom:1px solid #ddd;flex-wrap:wrap}
 .doffi-wb-root .wb-titlebar h1{font:600 13px system-ui,sans-serif;margin:0;flex:1;min-width:40px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .doffi-wb-root .wb-qat,.doffi-wb-root .wb-header-extras,.doffi-wb-root .wb-autosave{display:flex;align-items:center;gap:4px}
+.doffi-wb-root .wb-qat{flex-wrap:wrap;min-width:0;max-width:100%}.doffi-wb-root .wb-header-extras{min-width:0;max-width:100%}
 .doffi-wb-root .wb-tabs{display:flex;gap:3px;overflow-x:auto;flex:none;padding:0 8px;background:#fafafa;border-bottom:1px solid #ddd}
 .doffi-wb-root .wb-tabs button{position:relative;border:0;border-bottom:3px solid transparent;border-radius:0;padding:7px 12px;background:transparent}
 .doffi-wb-root .wb-tabs button[aria-selected=true]{color:var(--wb-accent);border-bottom-color:var(--wb-accent)}

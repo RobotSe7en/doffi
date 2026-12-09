@@ -9,6 +9,7 @@ import { createWorkbenchCommandRegistry } from "./command-registry.js";
 import type { WorkbenchCommandRegistry, WorkbenchCommandSpec } from "./command-registry.js";
 import type { WorkbenchCommandState, WorkbenchContextualTabSpec, WorkbenchHostActions, WorkbenchInstance, WorkbenchMode, WorkbenchOptions, WorkbenchTabSpec, WorkbenchUpdate } from "./contracts.js";
 import { createRibbonShell, createWorkbenchButton, createWorkbenchGroup } from "./ribbon-shell.js";
+import { workbenchCommandIcon } from "./icons.js";
 import type { RibbonShell } from "./ribbon-shell.js";
 import { ensureWorkbenchStyle } from "./style-inject.js";
 import { createWorkbenchMenu } from "./menu.js";
@@ -36,6 +37,13 @@ class WordWorkbench implements WordV3WorkbenchInstance {
   private state: WordV3EditorState;
   private config: WorkbenchUpdate;
   private loaded = false;
+  private syncing = false;
+  private readonly commandSpecs: readonly WorkbenchCommandSpec[];
+  private readonly tableCoordinates: HTMLElement[] = [];
+  private renderedDirectories: typeof this.directories | undefined;
+  private readonly jump: HTMLButtonElement;
+  private readonly smaller: HTMLButtonElement;
+  private readonly larger: HTMLButtonElement;
   private disposed = false;
   private epoch = 0;
   private commentsVisible = true;
@@ -56,11 +64,12 @@ class WordWorkbench implements WordV3WorkbenchInstance {
   constructor(container: HTMLElement, private readonly options: WordV3WorkbenchOptions) {
     const document = container.ownerDocument, editorHost = document.createElement("div"); editorHost.className = "wb-editor-host"; editorHost.dataset.doffiWordEditorHost = ""; container.append(editorHost);
     this.config = { title: options.title ?? "新建文档", mode: options.mode ?? "readonly", ...(options.busy === undefined ? {} : { busy: options.busy }), ...(options.hostActions ? { hostActions: options.hostActions } : {}), ...(options.activeTab ? { activeTab: options.activeTab } : {}), ...(options.className === undefined ? {} : { className: options.className }) };
-    this.editor = mountWordV3Editor(editorHost, { ...options, mode: this.config.mode!, disposeSession: false, onError: error => this.report(error), onRequest: request => { options.onRequest?.(request); if (this.disposed) return; if (request === "find" || request === "replace") this.panels.showFind(request === "replace"); else if (request === "link") void this.executeCommand("link").catch(error => this.report(error)); else if (request === "goto") this.goto.focus(); else if (request === "print") void this.executeCommand("print").catch(error => this.report(error)); } });
+    this.editor = mountWordV3Editor(editorHost, { ...options, mode: this.config.mode!, disposeSession: false, onError: error => this.report(error), onRequest: request => { options.onRequest?.(request); if (this.disposed) return; if (request === "find" || request === "replace") this.panels.showFind(request === "replace"); else if (request === "link") void this.executeCommand("link").catch(error => this.report(error)); else if (request === "goto") this.goto.focus(); else if (request === "print") void this.executeCommand(this.host().onPrint ? "print" : "print-system").catch(error => this.report(error)); } });
     this.state = this.editor.getState();
     this.imageInput = document.createElement("input"); this.imageInput.type = "file"; this.imageInput.accept = ".png,.jpg,.jpeg,.gif,.webp,.svg"; this.imageInput.hidden = true; this.imageInput.setAttribute("aria-label", "Word 插入图片"); this.imageInput.addEventListener("change", () => { const file = this.imageInput.files?.[0]; this.imageInput.value = ""; if (file) void this.run(() => this.editor.commands.insertImageFile(file)).catch(error => this.report(error)); });
     this.fileInput = document.createElement("input"); this.fileInput.type = "file"; this.fileInput.accept = ".docx"; this.fileInput.hidden = true; this.fileInput.setAttribute("aria-label", "Word 打开 DOCX"); this.fileInput.addEventListener("change", () => { const file = this.fileInput.files?.[0]; this.fileInput.value = ""; if (file && this.config.hostActions?.onOpenFile) void this.run(async () => { await this.config.hostActions!.onOpenFile!(file); }, false, false).catch(error => this.report(error)); });
-    this.registry = createWorkbenchCommandRegistry(this.specs(), () => ({ mode: this.editor.mode, composing: this.state.composing, selection: !!this.state.selection, busy: !this.loaded || !!this.config.busy }));
+    this.commandSpecs = this.specs();
+    this.registry = createWorkbenchCommandRegistry(this.commandSpecs, () => ({ mode: this.editor.mode, composing: this.state.composing, selection: !!this.state.selection, busy: !this.loaded || !!this.config.busy }));
     this.shell = createRibbonShell(container, { ...this.config, kind: "document", target: this.registry, tabs: [], composing: () => this.state.composing, onModeChange: mode => { this.setMode(mode); options.onModeChange?.(mode); }, onError: error => this.report(error) });
     this.element = this.shell.element; ensureWorkbenchStyle(this.element, "doffi-workbench-word", wordWorkbenchStyles);
     const body = document.createElement("div"); body.className = "wb-word-body"; this.shell.content.append(body); body.append(editorHost); this.element.append(this.imageInput, this.fileInput);
@@ -68,13 +77,13 @@ class WordWorkbench implements WordV3WorkbenchInstance {
     this.menus.push(createWordV3WorkbenchContextMenu({ container: this.element, editor: this.editor, target: this.registry, ...(options.contextMenuExtensions ? { extensions: options.contextMenuExtensions } : {}), onError: error => this.report(error) }));
     const part = (): HTMLElement => { const element = document.createElement("span"); element.className = "wb-word-status-part"; this.shell.status.append(element); return element; };
     const summary = part(); this.statusPage = document.createElement("span"); this.statusMode = document.createElement("span"); this.statusTable = document.createElement("span"); this.statusCounts = document.createElement("span"); this.statusCounts.className = "wb-word-status-counts"; summary.append(this.statusPage, this.statusMode, this.statusTable, this.statusCounts);
-    const controls = part(), form = document.createElement("form"); form.setAttribute("aria-label", "转到页面"); this.goto = document.createElement("input"); this.goto.type = "number"; this.goto.min = "1"; this.goto.value = "1"; this.goto.setAttribute("aria-label", "目标页码"); const jump = document.createElement("button"); jump.type = "submit"; jump.textContent = "转到"; form.append(this.goto, jump); form.addEventListener("submit", event => { event.preventDefault(); const page = Number(this.goto.value); if (!Number.isInteger(page) || page < 1 || page > this.state.pageCount) { this.report(new DocumentError("InvalidOperation", "页码超出文档范围。")); return; } void this.run(() => this.editor.canvas.jumpToPage(page - 1), false).catch(error => this.report(error)); }); controls.append(form);
-    const smaller = document.createElement("button"), larger = document.createElement("button"); smaller.type = larger.type = "button"; smaller.textContent = "−"; smaller.setAttribute("aria-label", "缩小"); larger.textContent = "+"; larger.setAttribute("aria-label", "放大"); smaller.addEventListener("click", () => { void this.setZoom(this.state.zoom - .25); }); larger.addEventListener("click", () => { void this.setZoom(this.state.zoom + .25); });
+    const controls = part(), form = document.createElement("form"); form.setAttribute("aria-label", "转到页面"); this.goto = document.createElement("input"); this.goto.type = "number"; this.goto.min = "1"; this.goto.value = "1"; this.goto.setAttribute("aria-label", "目标页码"); const jump = document.createElement("button"); this.jump = jump; jump.type = "submit"; jump.textContent = "转到"; form.append(this.goto, jump); form.addEventListener("submit", event => { event.preventDefault(); const page = Number(this.goto.value); if (!Number.isInteger(page) || page < 1 || page > this.state.pageCount) { this.report(new DocumentError("InvalidOperation", "页码超出文档范围。")); return; } void this.run(() => this.editor.canvas.jumpToPage(page - 1), false).catch(error => this.report(error)); }); controls.append(form);
+    const smaller = document.createElement("button"), larger = document.createElement("button"); this.smaller = smaller; this.larger = larger; smaller.type = larger.type = "button"; smaller.textContent = "−"; smaller.setAttribute("aria-label", "缩小"); larger.textContent = "+"; larger.setAttribute("aria-label", "放大"); smaller.addEventListener("click", () => { void this.setZoom(this.state.zoom - .25); }); larger.addEventListener("click", () => { void this.setZoom(this.state.zoom + .25); });
     this.zoom = document.createElement("input"); this.zoom.type = "range"; this.zoom.min = "25"; this.zoom.max = "300"; this.zoom.step = "1"; this.zoom.setAttribute("aria-label", "Word 缩放"); this.zoom.addEventListener("input", () => { void this.setZoom(Number(this.zoom.value) / 100); }); this.zoomLabel = document.createElement("span"); controls.append(smaller, this.zoom, larger, this.zoomLabel);
     const pointer = (): void => { this.epoch++; }, key = (event: KeyboardEvent): void => { if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(event.key) || (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") this.epoch++; };
     this.editor.canvas.stage.addEventListener("pointerdown", pointer); this.editor.canvas.stage.addEventListener("keydown", key); this.offs.push(() => { this.editor.canvas.stage.removeEventListener("pointerdown", pointer); this.editor.canvas.stage.removeEventListener("keydown", key); });
     this.offs.push(this.editor.subscribe(state => { this.state = state; this.refresh(); }));
-    this.offs.push(this.registry.subscribeCommands(() => { if (this.panels) this.panels.refresh(this.state); }));
+    this.offs.push(this.registry.subscribeCommands(() => { if (!this.syncing) this.refresh(); }));
     this.shell.setTabs(this.tabs());
     this.editor.review.element.style.display = "none";
     this.ready = this.editor.ready.then(() => { if (!this.disposed) { this.loaded = true; this.refresh(); } }); this.refresh();
@@ -96,7 +105,7 @@ class WordWorkbench implements WordV3WorkbenchInstance {
     const file = (id: string, label: string, key: "onNew" | "onOpen" | "onExportNative" | "onExportPdf" | "onExportPng"): WorkbenchCommandSpec => ({ id, label, enabled: () => key === "onOpen" ? !!(this.host().onOpen || this.host().onOpenFile) : !!this.host()[key], reason: () => "宿主未配置此文件操作", immediate: key === "onOpen", run: async () => { if (key === "onOpen" && !this.host().onOpen && this.host().onOpenFile) { this.fileInput.click(); return; } if (key === "onOpen") { await this.host().onOpen?.(); return; } await editor.idle(); await this.host()[key]?.(); } });
     const commands: WorkbenchCommandSpec[] = [file("new", "新建", "onNew"), file("open", "打开 DOCX", "onOpen"), file("export-native", "导出 DOCX", "onExportNative"), file("export-pdf", "导出 PDF", "onExportPdf"), file("export-png", "导出 PNG", "onExportPng"),
       { id: "print", label: "打印预览", immediate: true, run: () => { const print = this.host().onPrint; return print ? print() : printWordV3Session(editor.session, { mode: "preview", prepare: () => editor.idle(), document: this.element.ownerDocument, title: this.config.title ?? "打印预览", ...(this.options.canvas?.fonts ? { fonts: this.options.canvas.fonts } : {}) }); } },
-      { id: "print-system", label: "系统打印", immediate: true, run: () => { const print = this.host().onPrint; return print ? print() : printWordV3Session(editor.session, { mode: "system", prepare: () => editor.idle(), document: this.element.ownerDocument, ...(this.options.canvas?.fonts ? { fonts: this.options.canvas.fonts } : {}) }); } },
+      { id: "print-system", label: "系统打印", immediate: true, run: () => { return printWordV3Session(editor.session, { mode: "system", prepare: () => editor.idle(), document: this.element.ownerDocument, ...(this.options.canvas?.fonts ? { fonts: this.options.canvas.fonts } : {}) }); } },
       edit("undo", "撤销", () => editor.commands.undo(), () => this.state.canUndo), edit("redo", "重做", () => editor.commands.redo(), () => this.state.canRedo),
       { id: "copy", label: "复制", enabled: text, run: () => editor.copySelection() }, edit("cut", "剪切", () => editor.cutSelection(), text), edit("paste", "保留源格式", () => editor.pasteWithMode("keepSource")), edit("paste-merge", "合并格式", () => editor.pasteWithMode("mergeFormat")), edit("paste-plain", "仅保留文本", () => editor.pasteWithMode("plainText")),
       ...(["bold", "italic", "underline", "strike"] as const).map((mark, index) => edit(mark, ["加粗", "斜体", "下划线", "删除线"][index]!, () => editor.commands.toggleMark(mark), selected, () => this.state.selection?.mixed[mark] ? "mixed" : this.state.selection?.[mark] ?? false)),
@@ -130,7 +139,7 @@ class WordWorkbench implements WordV3WorkbenchInstance {
     if (paragraph) { this.editor.selection.set({ chunkId: before.chunkId, nodeId: paragraph.nodeId, offset: 0 }); this.editor.changedSelection(); }
   }
   private async insertTable(rows: number, columns: number): Promise<void> { const epoch = this.epoch, id = await this.editor.commands.insertTableAtSelection(rows, columns); if (this.disposed || epoch !== this.epoch) return; const chunkId = this.editor.session.loadedChunkIds.find(chunk => this.editor.session.getChunk(chunk)?.nodes.has(id)), table = chunkId ? this.editor.session.getChunk(chunkId)?.nodes.get(id) : undefined, target = table ? firstWordWorkbenchParagraph(table) : undefined; if (chunkId && target) { this.editor.selection.set({ chunkId, nodeId: target.nodeId, offset: 0 }); this.editor.changedSelection(); await this.editor.canvas.jumpToNode(id, chunkId); } }
-  private button(parent: HTMLElement, id: string, label?: string): HTMLButtonElement { return createWorkbenchButton(parent, id, this.registry, label, error => this.report(error)); }
+  private button(parent: HTMLElement, id: string, label?: string): HTMLButtonElement { return createWorkbenchButton(parent, id, this.registry, label ?? this.commandSpecs.find(spec => spec.id === id)!.label, error => this.report(error), workbenchCommandIcon(id)); }
   private value(id: string): string { return this.drafts.get(id) ?? this.controls.get(id)?.value ?? ""; }
   private field(parent: HTMLElement, id: string, label: string, values?: readonly (readonly [string, string])[], type = "text"): HTMLInputElement | HTMLSelectElement {
     const document = parent.ownerDocument, wrap = document.createElement("label"), input = values ? document.createElement("select") : document.createElement("input"); wrap.textContent = label; input.setAttribute("aria-label", label); input.dataset.commandId = id;
@@ -145,7 +154,7 @@ class WordWorkbench implements WordV3WorkbenchInstance {
       { id: "references", label: "引用", keyTip: "S", editOnly: true, render: panel => { const group = createWorkbenchGroup(panel, "目录"); const select = this.field(group, "directory-choice", "文档目录", []); select.removeAttribute("data-command-id"); select.addEventListener("change", () => { this.directoryId = select.value; this.registry.refresh(); }); for (const id of ["directory-scan", "directory-update"]) this.button(group, id); this.refreshDirectoryControl(); } },
       { id: "review", label: "审阅", keyTip: "R", render: panel => { const group = createWorkbenchGroup(panel, "批注与修订"); for (const id of ["comment", "comments", "review", "review-accept", "review-reject"]) this.button(group, id); } },
       { id: "view", label: "视图", keyTip: "W", render: panel => { const group = createWorkbenchGroup(panel, "视图"); this.button(group, "outline"); const label = panel.ownerDocument.createElement("label"), input = panel.ownerDocument.createElement("input"); label.textContent = "缩放"; input.type = "number"; input.min = "25"; input.max = "300"; input.value = String(Math.round(this.state.zoom * 100)); input.setAttribute("aria-label", "文档缩放百分比"); input.addEventListener("change", () => { void this.setZoom(Number(input.value) / 100); }); label.append(input); group.append(label); this.controls.set("zoom-view", input); } },
-      { id: "table-layout", label: "表格布局", keyTip: "JL", contextual: true, visible: !!this.state.inTable && this.editor.mode === "edit", render: panel => { const group = createWorkbenchGroup(panel, "表格布局"); for (const id of ["table-row-before", "table-row-after", "table-row-delete", "table-column-before", "table-column-after", "table-column-delete", "table-merge", "table-split"]) this.button(group, id); const coordinate = panel.ownerDocument.createElement("span"); coordinate.dataset.doffiWordTableCoordinates = ""; group.append(coordinate); } },
+      { id: "table-layout", label: "表格布局", keyTip: "JL", contextual: true, isVisible: () => !!this.state.inTable && this.editor.mode === "edit", render: panel => { const group = createWorkbenchGroup(panel, "表格布局"); for (const id of ["table-row-before", "table-row-after", "table-row-delete", "table-column-before", "table-column-after", "table-column-delete", "table-merge", "table-split"]) this.button(group, id); const coordinate = panel.ownerDocument.createElement("span"); coordinate.dataset.doffiWordTableCoordinates = ""; this.tableCoordinates.push(coordinate); group.append(coordinate); } },
       ...(this.options.contextualTabExtensions ?? []),
     ];
   }
@@ -159,18 +168,13 @@ class WordWorkbench implements WordV3WorkbenchInstance {
     const editing = createWorkbenchGroup(panel, "编辑"); this.button(editing, "find"); this.button(editing, "replace"); this.refreshFields();
   }
   private renderTableMenu(parent: HTMLElement): void {
-    const trigger = parent.ownerDocument.createElement("button"); trigger.type = "button"; trigger.textContent = "表格"; trigger.dataset.commandId = "table-dialog"; parent.append(trigger); const menu = createWorkbenchMenu({ container: this.element, trigger, label: "插入表格菜单", items: () => [{ id: "table-dialog", label: "插入表格…", enabled: this.commands().find(command => command.id === "table-dialog")?.enabled ?? false, run: () => this.executeCommand("table-dialog") }], onError: error => this.report(error) });
-    const originalOpen = menu.open;
-    const augment = (): void => {
-      if (menu.element.hidden || menu.element.querySelector(".wb-word-table-grid")) return;
+    const trigger = parent.ownerDocument.createElement("button"); trigger.type = "button"; trigger.textContent = "表格"; trigger.dataset.commandId = "table-dialog"; parent.append(trigger);
+    this.menus.push(createWorkbenchMenu({ container: this.element, trigger, label: "插入表格菜单", items: () => [{ id: "table-dialog", label: "插入表格…", enabled: this.commands().find(command => command.id === "table-dialog")?.enabled ?? false, run: () => this.executeCommand("table-dialog") }], onError: error => this.report(error), beforeOpen: (element, close) => {
       const document = parent.ownerDocument, caption = document.createElement("div"), grid = document.createElement("div"); caption.className = "wb-word-grid-caption"; caption.textContent = "选择表格行列"; grid.className = "wb-word-table-grid"; grid.setAttribute("role", "group"); grid.setAttribute("aria-label", "快速插入表格");
-      for (let row = 1; row <= 8; row++) for (let column = 1; column <= 8; column++) { const button = document.createElement("button"); button.type = "button"; button.setAttribute("role", "menuitem"); button.setAttribute("aria-label", `${row} 行 ${column} 列`); button.dataset.tableRows = String(row); button.dataset.tableColumns = String(column); const highlight = (): void => { caption.textContent = `${row} × ${column} 表格`; for (const cell of grid.querySelectorAll<HTMLButtonElement>("button")) cell.dataset.highlighted = String(Number(cell.dataset.tableRows) <= row && Number(cell.dataset.tableColumns) <= column); }; button.addEventListener("pointerenter", highlight); button.addEventListener("focus", highlight); button.addEventListener("click", () => { menu.close(); void this.run(() => this.insertTable(row, column)).catch(error => this.report(error)); }); grid.append(button); }
-      menu.element.prepend(caption, grid);
-      const bounds = menu.element.getBoundingClientRect(), view = document.defaultView!; menu.element.style.left = Math.max(8, Math.min(bounds.left, view.innerWidth - bounds.width - 8)) + "px"; menu.element.style.top = Math.max(8, Math.min(bounds.top, view.innerHeight - bounds.height - 8)) + "px";
-    };
-    // Shared menu owns trigger listeners; append the quick grid after each open.
-    const click = (): void => augment(), key = (event: KeyboardEvent): void => { if (event.key === "ArrowDown" || event.key === "ArrowUp") augment(); };
-    trigger.addEventListener("click", click); trigger.addEventListener("keydown", key); this.offs.push(() => { trigger.removeEventListener("click", click); trigger.removeEventListener("keydown", key); }); this.menus.push({ ...menu, open(x?: number, y?: number): void { originalOpen(x, y); augment(); } });
+      const cells: HTMLButtonElement[] = [];
+      for (let row = 1; row <= 8; row++) for (let column = 1; column <= 8; column++) { const button = document.createElement("button"); button.type = "button"; button.setAttribute("role", "menuitem"); button.setAttribute("aria-label", `${row} 行 ${column} 列`); button.dataset.tableRows = String(row); button.dataset.tableColumns = String(column); const highlight = (): void => { caption.textContent = `${row} × ${column} 表格`; for (const cell of cells) cell.dataset.highlighted = String(Number(cell.dataset.tableRows) <= row && Number(cell.dataset.tableColumns) <= column); }; button.addEventListener("pointerenter", highlight); button.addEventListener("focus", highlight); button.addEventListener("click", () => { close(); void this.run(() => this.insertTable(row, column)).catch(error => this.report(error)); }); cells.push(button); grid.append(button); }
+      element.prepend(caption, grid);
+    } }));
   }
   private refreshFields(): void {
     const selected = this.state.selection, active = (this.element.getRootNode() as Document | ShadowRoot).activeElement;
@@ -183,25 +187,36 @@ class WordWorkbench implements WordV3WorkbenchInstance {
     if (this.directoryStyles !== styles || views.length !== this.directoryViews.length || views.some((view, i) => view !== this.directoryViews[i])) {
       this.directoryStyles = styles; this.directoryViews = views;
       const records = views.flatMap(view => view.records), removed = new Set(records.filter(record => record.field === "fieldRemovals").flatMap(record => record.value as readonly string[])), fields = new Map([...(styles.word.metadata.word?.fields ?? []), ...records.filter(record => record.field === "fields").map(record => record.value as unknown as { nodeId: string; instruction: string })].map(field => [field.nodeId, field]));
-      this.directories = Array.from(fields.values()).flatMap(field => { const kind = tokenizeWordFieldArgs(field.instruction)[0]?.toUpperCase(); return !removed.has(field.nodeId) && ["TOC", "INDEX", "TOA", "BIBLIOGRAPHY"].includes(kind ?? "") ? [{ id: field.nodeId, label: kind === "TOC" ? "目录" : kind === "INDEX" ? "索引" : kind === "TOA" ? "引文目录" : "参考文献" }] : []; });
+      this.directories = Array.from(fields.values()).flatMap(field => { const args = tokenizeWordFieldArgs(field.instruction), kind = args[0]?.toUpperCase(); return !removed.has(field.nodeId) && ["TOC", "INDEX", "TOA", "BIBLIOGRAPHY"].includes(kind ?? "") ? [{ id: field.nodeId, label: kind === "TOC" ? args.includes("\\c") ? "图表目录" : "目录" : kind === "INDEX" ? "索引" : kind === "TOA" ? "引文目录" : "参考文献" }] : []; });
       if (!this.directories.some(field => field.id === this.directoryId)) this.directoryId = this.directories[0]?.id ?? "";
     }
       const select = this.controls.get("directory-choice") as HTMLSelectElement | undefined;
-      const signature = JSON.stringify(this.directories);
-      if (select && select.dataset.directorySignature !== signature) { select.dataset.directorySignature = signature; select.replaceChildren(); if (!this.directories.length) { const option = select.ownerDocument.createElement("option"); option.textContent = "未发现目录"; option.value = ""; select.append(option); } for (const [index, field] of this.directories.entries()) { const option = select.ownerDocument.createElement("option"); option.value = field.id; option.textContent = field.label + " " + (index + 1); select.append(option); } select.value = this.directoryId; select.disabled = !this.directories.length || !!this.config.busy || this.state.composing; }
+      if (select && this.renderedDirectories !== this.directories) { this.renderedDirectories = this.directories; select.replaceChildren(); if (!this.directories.length) { const option = select.ownerDocument.createElement("option"); option.textContent = "未发现目录"; option.value = ""; select.append(option); } for (const [index, field] of this.directories.entries()) { const option = select.ownerDocument.createElement("option"); option.value = field.id; option.textContent = field.label + " " + (index + 1); select.append(option); } select.value = this.directoryId; }
+      if (select) select.disabled = !this.directories.length || !this.loaded || !!this.config.busy || this.state.composing || this.registry.queue.pending > 0;
   }
   private refresh(): void {
-    if (this.disposed || !this.shell || !this.panels || !this.statusPage) return;
-    const { activeTab: _activeTab, ...chrome } = this.config; this.shell.update({ ...chrome, busy: !this.loaded || !!this.config.busy }); this.shell.setTabs(this.tabs()); this.registry.refresh(); this.panels.refresh(this.state); this.refreshFields(); this.refreshDirectoryControl();
-    this.statusPage.textContent = `第 ${this.state.pageIndex + 1} / ${this.state.pageCount} 页`; this.statusMode.textContent = this.editor.mode === "edit" ? "编辑" : "查看"; const table = this.state.inTable; this.statusTable.textContent = table ? `表格 · 第 ${table.row + 1} 行，第 ${table.col + 1} 列` : ""; this.statusCounts.textContent = `修订 ${this.state.counts.revisions} · 批注 ${this.state.counts.annotations}`; this.goto.max = String(this.state.pageCount); this.goto.disabled = !this.loaded || !!this.config.busy || this.state.composing; this.zoom.disabled = !this.loaded || !!this.config.busy || this.state.composing; this.zoom.value = String(Math.round(this.state.zoom * 100)); this.zoomLabel.textContent = Math.round(this.state.zoom * 100) + "%";
-    for (const coordinate of this.element.querySelectorAll<HTMLElement>("[data-doffi-word-table-coordinates]")) coordinate.textContent = table ? `${table.row + 1} 行 ${table.col + 1} 列` : "";
+    if (this.disposed || this.syncing || !this.shell || !this.panels || !this.statusPage) return; this.syncing = true;
+    try {
+      const disabled = !this.loaded || !!this.config.busy || this.state.composing || this.registry.queue.pending > 0;
+      const { activeTab: _activeTab, ...chrome } = this.config; this.registry.refresh(); this.shell.update({ ...chrome, busy: disabled }); this.panels.refresh(this.state); this.refreshFields(); this.refreshDirectoryControl();
+      this.statusPage.textContent = `第 ${this.state.pageIndex + 1} / ${this.state.pageCount} 页`; this.statusMode.textContent = this.editor.mode === "edit" ? "编辑" : "查看"; const table = this.state.inTable; this.statusTable.textContent = table ? `表格 · 第 ${table.row + 1} 行，第 ${table.col + 1} 列` : ""; this.statusCounts.textContent = `修订 ${this.state.counts.revisions} · 批注 ${this.state.counts.annotations}`;
+      this.goto.max = String(this.state.pageCount); this.goto.disabled = this.jump.disabled = disabled || this.state.pageCount <= 1;
+      this.zoom.disabled = disabled; this.smaller.disabled = disabled || this.state.zoom <= .25; this.larger.disabled = disabled || this.state.zoom >= 3;
+      const zoomView = this.controls.get("zoom-view"); if (zoomView) zoomView.disabled = disabled;
+      this.zoom.value = String(Math.round(this.state.zoom * 100)); this.zoomLabel.textContent = Math.round(this.state.zoom * 100) + "%";
+      for (const coordinate of this.tableCoordinates) coordinate.textContent = table ? `${table.row + 1} 行 ${table.col + 1} 列` : "";
+    } finally { this.syncing = false; }
   }
   commands(): readonly WorkbenchCommandState[] { return this.registry.commands(); }
   executeCommand(id: string): Promise<void> { return this.registry.executeCommand(id); }
   subscribeCommands(listener: (commands: readonly WorkbenchCommandState[]) => void): () => void { return this.registry.subscribeCommands(listener); }
-  setMode(mode: WorkbenchMode): void { if (this.disposed || this.registry.queue.pending || this.state.composing) throw new DocumentError("InvalidOperation", "请等待当前命令或组合输入完成。"); this.editor.setMode(mode); this.config = { ...this.config, mode }; this.state = this.editor.getState(); this.refresh(); }
-  setTab(id: string): void { this.shell.setTab(id); }
-  update(options: WorkbenchUpdate): void { if (this.disposed) return; if (options.mode && options.mode !== this.editor.mode) this.setMode(options.mode); this.config = { ...this.config, ...options }; this.shell.update(options); this.refresh(); }
+  private applyMode(mode: WorkbenchMode): void {
+    if (this.disposed || this.registry.queue.pending || this.state.composing) throw new DocumentError("InvalidOperation", "请等待当前命令或组合输入完成。");
+    this.syncing = true; try { this.editor.setMode(mode); this.config = { ...this.config, mode }; this.state = this.editor.getState(); } finally { this.syncing = false; }
+  }
+  setMode(mode: WorkbenchMode): void { this.applyMode(mode); this.refresh(); }
+  setTab(id: string): void { this.shell.setTab(id); this.refresh(); }
+  update(options: WorkbenchUpdate): void { if (this.disposed) return; if (options.mode && options.mode !== this.editor.mode) this.applyMode(options.mode); this.config = { ...this.config, ...options }; if (options.activeTab) this.shell.setTab(options.activeTab); this.refresh(); }
   async dispose(): Promise<void> { if (this.disposed) return; this.disposed = true; this.registry.dispose(); this.offs.splice(0).forEach(off => off()); this.menus.splice(0).forEach(menu => menu.dispose()); this.panels.dispose(); this.shell.dispose(); await this.editor.dispose(); if (this.options.disposeSession) await this.editor.session.dispose(); }
 }
 export function mountWordV3Workbench(container: HTMLElement, options: WordV3WorkbenchOptions): WordV3WorkbenchInstance { return new WordWorkbench(container, options); }

@@ -7,8 +7,10 @@ beforeAll(async () => {
   harness = await createWorkbenchV3Browser({ hostname: "doffi.lan", entry: `
 import * as core from ${JSON.stringify(workbenchRepository + "/packages/core/src/index.ts")};
 import { mountWordV3Workbench } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/workbench-v3/word-workbench.ts")};
+import { wordV3SelectionFormat } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/word-v3/state.ts")};
+import { parseWordV3Clipboard } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/word-v3/clipboard.ts")};
 import { printWordV3Session } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/workbench-v3/word-print.ts")};
-window.wordSDK = { ...core, mountWordV3Workbench, printWordV3Session };
+window.wordSDK = { ...core, mountWordV3Workbench, printWordV3Session, wordV3SelectionFormat, parseWordV3Clipboard };
 window.wordMounts = [];
 window.openWordWorkbench = async (options = {}) => {
  const a = window.wordSDK, id = 'word-sdk-' + window.wordMounts.length, enc = new TextEncoder(), dec = new TextDecoder(), files = new Map(a.createWordDocument({documentId:id}));
@@ -63,7 +65,7 @@ describe("Word v3 public SDK workbench", () => {
     expect(await harness.page.evaluate(() => (window as unknown as Record<string, any>).currentWord.e.getState().selection.hyperlink)).toBe("https://example.com"); await command("undo");
     await command("link"); await harness.page.keyboard.press("Escape"); expect(await harness.page.evaluate(() => (window as unknown as Record<string, any>).currentWord.session.canUndo)).toBe(false);
     await command("table-dialog"); const dialog = harness.page.getByRole("dialog", { name: "插入表格", exact: true }); await dialog.getByLabel("表格行数", { exact: true }).fill("0"); await dialog.getByLabel("表格行数", { exact: true }).press("Enter"); expect(await dialog.isVisible()).toBe(true); await dialog.getByLabel("表格行数", { exact: true }).fill("2"); await dialog.getByLabel("表格列数", { exact: true }).fill("3"); await dialog.getByLabel("表格列数", { exact: true }).press("Enter"); await dialog.waitFor({ state: "detached" });
-    expect(await harness.page.getByRole("tab", { name: "表格布局", exact: true }).isVisible()).toBe(true); await harness.page.keyboard.press("Alt"); await harness.page.keyboard.press("j"); await harness.page.keyboard.press("l"); expect(await harness.page.getByRole("tab", { name: "表格布局", exact: true }).getAttribute("aria-selected")).toBe("true");
+    expect(await harness.page.getByRole("tab", { name: "表格布局", exact: true }).isVisible(), JSON.stringify(await harness.page.evaluate(() => { const m = (window as unknown as Record<string, any>).currentWord; return { state: m.e.getState(), range: m.e.selection.range, active: document.activeElement?.tagName }; }))).toBe(true); await harness.page.keyboard.press("Alt"); await harness.page.keyboard.press("j"); await harness.page.keyboard.press("l"); expect(await harness.page.getByRole("tab", { name: "表格布局", exact: true }).getAttribute("aria-selected")).toBe("true");
     expect(await harness.page.evaluate(() => (window as unknown as Record<string, any>).currentWord.e.canvas.stage.querySelectorAll("td,th").length)).toBe(6); await command("undo"); expect(await harness.page.evaluate(() => (window as unknown as Record<string, any>).currentWord.e.canvas.stage.querySelectorAll("td,th").length)).toBe(0);
   });
   it("offers the 8 by 8 quick table grid and real contextual table operations", async () => {
@@ -101,27 +103,28 @@ describe("Word v3 public SDK workbench", () => {
       const key = async (value: string, extra: Record<string, boolean> = {}): Promise<void> => { stage.dispatchEvent(new KeyboardEvent("keydown", { key: value, ctrlKey: true, bubbles: true, cancelable: true, ...extra })); await e.idle(); };
       const alignments: string[] = []; for (const value of ["e", "l", "r", "j"]) { await key(value); alignments.push(e.getState().selection.align); }
       await e.commands.setFontSize("16px"); await key("]"); await key("]"); const size = e.getState().selection.fontSize; await key("["); const smaller = e.getState().selection.fontSize;
+      stage.dispatchEvent(new KeyboardEvent("keydown", { key: "¡", code: "Digit1", ctrlKey: true, altKey: true, bubbles: true, cancelable: true })); await e.idle(); const digitHeading = e.getState().selection.styleId;
       const styles: string[] = []; for (const value of ["1", "2", "3"]) { await key(value, { altKey: true }); styles.push(e.getState().selection.styleId); } await key("n", { shiftKey: true }); styles.push(e.getState().selection.styleId);
       const lines: unknown[] = []; for (const value of ["1", "2", "5"]) { await key(value); const point = e.selection.range.focus; lines.push(m.session.getChunk(point.chunkId).nodes.get(point.nodeId).properties["css:line-height"]); }
       await key("Enter"); const pageBreak = Array.from(m.session.getChunk("s0.c0").nodes.values()).some((node: any) => node.runs?.some((run: any) => run.embed?.source.attributes["data-word-break"] === "page"));
-      await key("g"); const gotoFocused = document.activeElement?.getAttribute("aria-label") === "目标页码"; return { alignments, size, smaller, styles, lines, pageBreak, gotoFocused };
+      await key("g"); const gotoFocused = e.getState().pageCount <= 1 ? m.wb.element.querySelector('[aria-label="目标页码"]').disabled : document.activeElement?.getAttribute("aria-label") === "目标页码"; return { digitHeading, alignments, size, smaller, styles, lines, pageBreak, gotoFocused };
     });
-    expect(result).toMatchObject({ alignments: ["center", "left", "right", "justify"], size: 14, smaller: 13, styles: ["Heading1", "Heading2", "Heading3", "Normal"], lines: ["1", "2", "1.5"], pageBreak: true, gotoFocused: true });
+    expect(result).toMatchObject({ digitHeading: "Heading1", alignments: ["center", "left", "right", "justify"], size: 14, smaller: 13, styles: ["Heading1", "Heading2", "Heading3", "Normal"], lines: ["1", "2", "1.5"], pageBreak: true, gotoFocused: true });
   });
   it("prints live shadow pages into the destination iframe, cleans afterprint, previews, and rejects zero budgets", async () => {
     await open();
     const result = await harness.page.evaluate(async () => {
       const w = window as unknown as Record<string, any>, m = w.currentWord; let captured: unknown;
       const pending = w.wordSDK.printWordV3Session(m.session, { mode: "system", document });
-      const frame = document.querySelector<HTMLIFrameElement>("[data-doffi-print-frame]")!; frame.contentWindow!.print = () => { const host = frame.contentDocument!.body.firstElementChild as HTMLElement; captured = { pages: host.shadowRoot!.querySelectorAll(".word-v3-page").length, pageRule: frame.contentDocument!.head.textContent!.includes("@page") }; frame.contentWindow!.dispatchEvent(new Event("afterprint")); };
-      await pending; let budget = ""; try { await w.wordSDK.printWordV3Session(m.session, { maxPages: 0 }); } catch (error) { budget = (error as { code: string }).code; } return { captured, budget, frames: document.querySelectorAll("[data-doffi-print-frame]").length };
-    }); expect(result.captured).toMatchObject({ pageRule: true }); expect((result.captured as { pages: number }).pages).toBeGreaterThan(0); expect(result).toMatchObject({ budget: "ResourceLimitExceeded", frames: 0 });
+      const frame = document.querySelector<HTMLIFrameElement>("[data-doffi-print-frame]")!; frame.contentWindow!.print = () => { const host = frame.contentDocument!.body.firstElementChild as HTMLElement; captured = { pages: host.shadowRoot!.querySelectorAll(".word-v3-page").length, pageRule: /@page doffi_print_0\{size:[\d.]+pt [\d.]+pt;margin:0\}/.test(frame.contentDocument!.head.textContent!) }; frame.contentWindow!.dispatchEvent(new Event("afterprint")); };
+      await pending; let budget = ""; try { await w.wordSDK.printWordV3Session(m.session, { maxPages: 0 }); } catch (error) { budget = (error as { code: string }).code; } let nodes = ""; try { await w.wordSDK.printWordV3Session(m.session, { maxPrintNodes: 1 }); } catch (error) { nodes = (error as { code: string }).code; } return { captured, budget, nodes, frames: document.querySelectorAll("[data-doffi-print-frame]").length };
+    }); expect(result.captured).toMatchObject({ pageRule: true }); expect((result.captured as { pages: number }).pages).toBeGreaterThan(0); expect(result).toMatchObject({ budget: "InvalidOperation", nodes: "ResourceLimitExceeded", frames: 0 });
     const popupEvent = harness.page.waitForEvent("popup"); await harness.page.getByRole("button", { name: "打印预览", exact: true }).click(); const popup = await popupEvent; await popup.locator("[data-print-pages]").waitFor(); expect(Number(await popup.locator("[data-print-pages]").getAttribute("data-print-pages"))).toBeGreaterThan(0); await popup.close();
   });
   it("stays within a narrow viewport, preserves focus and releases every command and owned DOM on dispose", async () => {
     await harness.page.setViewportSize({ width: 390, height: 844 }); await open(); await command("link");
     const dialog = harness.page.getByRole("dialog", { name: "编辑链接", exact: true }), bounds = await dialog.boundingBox(); expect(bounds!.x).toBeGreaterThanOrEqual(0); expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(390); await harness.page.keyboard.press("Escape");
-    const result = await harness.page.evaluate(async () => { const m = (window as unknown as Record<string, any>).currentWord, session = m.session; await m.wb.dispose(); const allDisabled = m.wb.commands().every((command: any) => !command.enabled); let error = ""; try { await m.wb.executeCommand("bold"); } catch (reason) { error = (reason as { code: string }).code; } return { allDisabled, error, roots: m.host.querySelectorAll(".doffi-wb-root").length, dialogs: document.querySelectorAll(".doffi-wb-dialog").length, menus: document.querySelectorAll(".doffi-wb-menu").length, externalAlive: session.getStyles().word.chunks.length > 0 }; }); expect(result).toEqual({ allDisabled: true, error: "InvalidOperation", roots: 0, dialogs: 0, menus: 0, externalAlive: true }); expect(harness.errors).toEqual([]); await harness.page.setViewportSize({ width: 1280, height: 900 });
+    const result = await harness.page.evaluate(async () => { const m = (window as unknown as Record<string, any>).currentWord, session = m.session, scrollWidth = document.documentElement.scrollWidth; await m.wb.dispose(); const allDisabled = m.wb.commands().every((command: any) => !command.enabled); let error = ""; try { await m.wb.executeCommand("bold"); } catch (reason) { error = (reason as { code: string }).code; } return { scrollWidth, allDisabled, error, roots: m.host.querySelectorAll(".doffi-wb-root").length, dialogs: document.querySelectorAll(".doffi-wb-dialog").length, menus: document.querySelectorAll(".doffi-wb-menu").length, externalAlive: session.getStyles().word.chunks.length > 0 }; }); expect(result).toEqual({ scrollWidth: 390, allDisabled: true, error: "InvalidOperation", roots: 0, dialogs: 0, menus: 0, externalAlive: true }); expect(harness.errors).toEqual([]); await harness.page.setViewportSize({ width: 1280, height: 900 });
   });
 });
 
@@ -139,4 +142,59 @@ it("releases pending clipboard guards immediately on disposal and rejects the la
     } finally { if (previous) Object.defineProperty(navigator, "clipboard", previous); else delete (navigator as unknown as Record<string, unknown>).clipboard; }
   });
   expect(result).toEqual({ before: 1, afterDispose: 0, afterRead: 0, late: "RevisionConflict" }); expect(harness.errors).toEqual([]);
+});
+
+it("ignores cold non-body stories, preserves external strike/highlight and gates zoom and single-page navigation", async () => {
+  const result = await harness.page.evaluate(async () => {
+    const w = window as unknown as Record<string, any>, m = await w.openWordWorkbench({ paragraphs: ["same", "same"] }), a = w.wordSDK;
+    await m.session.ensureChunksLoaded(["s0.c0", "s0.c1"]);
+    const styles = m.session.getStyles(), descriptors = styles.word.chunks, story = { ...descriptors[0], chunkId: "cold-header", sectionIndex: undefined };
+    const facade = new Proxy(m.session, { get(target, key) { if (key === "getStyles") return () => ({ ...styles, word: { ...styles.word, chunks: [descriptors[0], story, ...descriptors.slice(1)] } }); const value = Reflect.get(target, key); return typeof value === "function" ? value.bind(target) : value; } });
+    const before = m.session.loadedChunkIds.slice(), format = a.wordV3SelectionFormat(facade, { anchor: { chunkId: "s0.c0", nodeId: "p0", offset: 0 }, focus: { chunkId: "s0.c1", nodeId: "p1", offset: 4 } });
+    const content = a.parseWordV3Clipboard({ html: '<p><s>A</s><del>B</del><strike>C</strike><span style="text-decoration:line-through;background-color:#ffff00">D</span><span style="background-color:transparent">E</span><span style="background-color:rgba(0,0,0,0)">F</span></p>' }, document);
+    const runs = content.blocks[0].runs, strike = runs.slice(0, 4).every((run: any) => run.marks.strike), highlight = runs[3].marks.background, clear = runs.slice(4).every((run: any) => !run.marks.background);
+    m.e.selection.set({ chunkId: "s0.c0", nodeId: "p0", offset: 0 }); m.e.changedSelection();
+    const data = new DataTransfer(); data.setData("text/html", '<p><s style="background-color:#ffff00">paste</s></p>'); data.setData("text/plain", "paste"); m.e.canvas.stage.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data })); await m.e.idle();
+    const pasted = m.session.getChunk("s0.c0").nodes.get("p0").runs.find((run: any) => run.text.includes("paste"));
+    const single = m.wb.element.querySelector('[aria-label="目标页码"]').disabled && m.wb.element.querySelector('form[aria-label="转到页面"] button').disabled;
+    await m.e.setZoom(.25); const min = m.wb.element.querySelector('[aria-label="缩小"]').disabled; await m.e.setZoom(3); const max = m.wb.element.querySelector('[aria-label="放大"]').disabled;
+    m.wb.setTab("view"); m.wb.update({ busy: true }); const busy = ["Word 缩放", "文档缩放百分比", "缩小", "放大"].every(label => m.wb.element.querySelector('[aria-label="' + label + '"]').disabled);
+    return { mixed: format.mixed, unchanged: before.join() === m.session.loadedChunkIds.join(), strike, highlight, clear, pasted: pasted?.marks, single, min, max, busy };
+  });
+  expect(result).toMatchObject({ mixed: {}, unchanged: true, strike: true, highlight: "rgb(255, 255, 0)", clear: true, pasted: { strike: true, background: "rgb(255, 255, 0)" }, single: true, min: true, max: true, busy: true });
+});
+
+it("keeps body Alt tips accessible and counts ShadowRoot instances while leaving native menus gated", async () => {
+  await open(); await harness.page.evaluate(() => { (document.activeElement as HTMLElement)?.blur(); });
+  await harness.page.keyboard.press("Alt");
+  expect(await harness.page.getByRole("tab", { name: "开始", exact: true }).count()).toBe(1);
+  expect(await harness.page.locator('.office-keytip[aria-hidden="true"]').count()).toBe(6);
+  await harness.page.keyboard.press("Escape");
+  const result = await harness.page.evaluate(async () => {
+    const w = window as unknown as Record<string, any>, m = w.currentWord;
+    const node = m.e.canvas.stage.querySelector('[data-node-id="p0"]'), native = document.createElement("span"); native.dataset.wordNativeObject = ""; native.textContent = "native"; node.append(native);
+    native.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, composed: true, clientX: 30, clientY: 30 })); m.wb.update({ title: "Refresh menu" });
+    const menuDisabled = Array.from(m.wb.element.querySelectorAll('.doffi-wb-menu [data-command-id]')).filter((button: any) => button.dataset.commandId !== "copy").every((button: any) => button.disabled);
+    await m.e.commands.insertTableAtSelection(1, 1); await m.e.idle();
+    let table = m.e.canvas.stage.querySelector("td");
+    const tableId = table.getAttribute("data-node-id"), cellSource = m.session.getChunk("s0.c0").nodes.get(tableId), paragraph = cellSource.children.find((node: any) => node.text !== undefined);
+    await m.session.insertText(paragraph.nodeId, 0, "cell"); await m.e.idle(); table = m.e.canvas.stage.querySelector("td"); table.prepend(document.createTextNode(" "));
+    m.e.selection.set({ chunkId: "s0.c0", nodeId: "p0", offset: 0 }); m.e.changedSelection(); table.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, composed: true, clientX: 50, clientY: 100 }));
+    const cellHit = !!table && m.e.getState().inTable?.cellNodeId === table.getAttribute("data-node-id") && m.e.selection.range.focus.offset === 0;
+    const shadowHost = document.createElement("div"); document.body.append(shadowHost); const shadow = shadowHost.attachShadow({ mode: "open" }), container = document.createElement("div"); container.style.height = "600px"; shadow.append(container); await w.openWordWorkbench({ container });
+    (document.activeElement as HTMLElement)?.blur(); document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Alt", bubbles: true })); document.body.dispatchEvent(new KeyboardEvent("keyup", { key: "Alt", bubbles: true }));
+    return { menuDisabled, cellHit, multiTips: document.querySelectorAll(".office-keytip").length + shadow.querySelectorAll(".office-keytip").length, icons: Array.from(m.wb.element.querySelectorAll("svg")).every((icon: any) => icon.getAttribute("aria-hidden") === "true" && icon.textContent === "") };
+  });
+  expect(result).toMatchObject({ menuDisabled: true, cellHit: true, multiTips: 0, icons: true });
+});
+
+it("labels TOC caption directories and updates their disabled state without rebuilding options", async () => {
+  const result = await harness.page.evaluate(async () => {
+    const w = window as unknown as Record<string, any>, m = await w.openWordWorkbench(), styles = m.session.getStyles();
+    const original = m.session.getStyles.bind(m.session), modified = { ...styles, word: { ...styles.word, metadata: { ...styles.word.metadata, word: { ...styles.word.metadata.word, fields: [{ nodeId: "caption-toc", instruction: 'TOC \\c "Figure"' }] } } } };
+    m.session.getStyles = () => modified; m.wb.setTab("references"); const select = m.wb.element.querySelector('[aria-label="文档目录"]'), option = select.firstElementChild;
+    const label = option.textContent; m.wb.update({ busy: true }); const disabled = select.disabled; m.wb.update({ busy: false }); const enabled = !select.disabled, stable = option === select.firstElementChild; m.session.getStyles = original;
+    return { label, disabled, enabled, stable };
+  });
+  expect(result).toEqual({ label: "图表目录 1", disabled: true, enabled: true, stable: true });
 });

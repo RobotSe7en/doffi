@@ -5,7 +5,8 @@ import { createWorkbenchV3Browser, workbenchRepository } from "./workbench-v3-ha
 it("gates commands, deduplicates state and rejects stale queued work", async () => {
   let mode: "readonly" | "edit" = "edit", composing = false, selection = true, count = 0;
   const registry = createWorkbenchCommandRegistry([{ id: "bold", label: "加粗", editing: true, selection: true, run: () => { count++; } }], () => ({ mode, composing, selection }));
-  let broadcasts = 0; registry.subscribeCommands(() => broadcasts++); registry.refresh(); registry.refresh(); expect(broadcasts).toBe(1);
+  let broadcasts = 0; registry.subscribeCommands(() => { broadcasts++; registry.commands(); }); registry.refresh(); registry.refresh(); expect(broadcasts).toBe(1);
+  composing = true; const prior = broadcasts; expect(registry.commands()[0]?.enabled).toBe(false); expect(broadcasts).toBe(prior); registry.refresh(); expect(broadcasts).toBe(prior + 1); composing = false;
   await registry.executeCommand("bold"); expect(count).toBe(1);
   for (const gate of [() => { mode = "readonly"; }, () => { mode = "edit"; composing = true; }, () => { composing = false; selection = false; }]) { gate(); expect(registry.commands()[0]?.enabled).toBe(false); await expect(registry.executeCommand("bold")).rejects.toMatchObject({ code: "InvalidOperation" }); }
   await expect(registry.executeCommand("missing")).rejects.toMatchObject({ code: "InvalidOperation" }); registry.dispose();
@@ -40,14 +41,20 @@ window.foundation = { createWorkbenchDialog, createWorkbenchMenu, ensureWorkbenc
       menu.open(389, 843); const rect = menu.element.getBoundingClientRect(), separators = menu.element.querySelectorAll('[role="separator"]').length;
       menu.element.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); const nestedEsc = dialog.dialog.open && menu.element.hidden; menu.open(); scope.dispatchEvent(new Event("scroll", { bubbles: false, composed: false })); const shadowScrollClosed = menu.element.hidden; menu.dispose();
       changed = true; input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); await new Promise(yes => setTimeout(yes, 30));
+      const hiddenDialog = api.createWorkbenchDialog(document, { title: "隐藏校验", container: scope, onSubmit() {} });
+      hiddenDialog.tab("常规"); const hiddenPanel = hiddenDialog.tab("高级"), required = document.createElement("input"); required.required = true; hiddenPanel.append(required); hiddenDialog.show(); hiddenDialog.footer.querySelector(".primary").click();
+      const hiddenInvalidShown = !hiddenPanel.hidden && shadow.activeElement === required; hiddenDialog.dispose();
+      let disposedRestore = 0; const doomed = api.createWorkbenchDialog(document, { title: "卸载", container: scope, restoreFocus() { disposedRestore++; } }); doomed.show(); doomed.dispose(); await new Promise(yes => setTimeout(yes, 30));
+      trigger.focus(); const implicit = api.createWorkbenchDialog(document, { title: "影子焦点", container: scope }); implicit.show(); implicit.close(); await new Promise(yes => setTimeout(yes, 30)); const shadowTriggerRestored = shadow.activeElement === trigger;
       let contextual = false;
       const registry = api.createWorkbenchCommandRegistry([], () => ({ mode: "edit", composing: false, selection: true }));
       const shell = api.createRibbonShell(scope, { kind: "document", target: registry, mode: "edit", onModeChange() {}, tabs: [{ id: "home", label: "开始", render() {} }, { id: "custom", label: "扩展工具", contextual: true, isVisible: () => contextual, render(panel: HTMLElement) { panel.textContent = "Host extension"; } }] });
+      const canvasControl = document.createElement("button"), menuControl = document.createElement("button"), unmanagedMenu = document.createElement("div"); canvasControl.dataset.commandId = menuControl.dataset.commandId = "native"; unmanagedMenu.className = "doffi-wb-menu"; unmanagedMenu.append(menuControl); shell.content.append(canvasControl); shell.element.append(unmanagedMenu); shell.refresh(); const unmanagedUnchanged = !canvasControl.disabled && !menuControl.disabled;
       const fileButton = shell.header.querySelector("button")!; shell.update({ busy: true }); const busyFileDisabled = fileButton.disabled; shell.update({ busy: false }); const idleFileEnabled = !fileButton.disabled;
       contextual = true; shell.refresh(); shell.setTab("custom"); const contextualShown = shell.activeTab === "custom"; contextual = false; shell.refresh(); const contextualFallback = shell.activeTab === "home"; shell.dispose(); registry.dispose();
-      return { busyFileDisabled, idleFileEnabled, contextualShown, contextualFallback, secure: window.isSecureContext, styles: shadow.querySelectorAll('style[data-doffi-style="test"]').length, invalid, nestedEsc, shadowScrollClosed, fits: rect.left >= 8 && rect.right <= 382 && rect.top >= 8 && rect.bottom <= 836, separators, revision, restored, removed: !dialog.dialog.isConnected };
+      return { hiddenInvalidShown, disposedRestore, shadowTriggerRestored, unmanagedUnchanged, busyFileDisabled, idleFileEnabled, contextualShown, contextualFallback, secure: window.isSecureContext, styles: shadow.querySelectorAll('style[data-doffi-style="test"]').length, invalid, nestedEsc, shadowScrollClosed, fits: rect.left >= 8 && rect.right <= 382 && rect.top >= 8 && rect.bottom <= 836, separators, revision, restored, removed: !dialog.dialog.isConnected };
     });
-    expect(result).toMatchObject({ busyFileDisabled: true, idleFileEnabled: true, contextualShown: true, contextualFallback: true, secure: false, styles: 1, invalid: true, nestedEsc: true, shadowScrollClosed: true, fits: true, separators: 1, revision: 1, restored: { submitted: true, userChanged: true }, removed: true }); expect(h.errors).toEqual([]);
+    expect(result).toMatchObject({ hiddenInvalidShown: true, disposedRestore: 0, shadowTriggerRestored: true, unmanagedUnchanged: true, busyFileDisabled: true, idleFileEnabled: true, contextualShown: true, contextualFallback: true, secure: false, styles: 1, invalid: true, nestedEsc: true, shadowScrollClosed: true, fits: true, separators: 1, revision: 1, restored: { submitted: true, userChanged: true }, removed: true }); expect(h.errors).toEqual([]);
   } finally { await h.close(); }
 });
 

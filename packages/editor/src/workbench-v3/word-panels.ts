@@ -37,7 +37,7 @@ export class WordV3WorkbenchPanels {
   private readonly next: HTMLButtonElement;
   private readonly stop: HTMLButtonElement;
   private readonly toggleReplace: HTMLButtonElement;
-  private outlineSignature = "";
+  private lastOutline: WordV3EditorState["outline"] = [];
   private controller: AbortController | undefined;
   private result: WordV3FindResult | undefined;
   private active = 0;
@@ -102,11 +102,18 @@ export class WordV3WorkbenchPanels {
     if (this.disposed) return;
     const blocked = this.options.busy() || state.composing;
     this.findSubmit.disabled = blocked || this.working || !this.query.value; this.replaceCurrent.disabled = blocked || this.working || state.mode !== "edit" || !this.result?.matches.length; this.replaceAll.disabled = blocked || this.working || state.mode !== "edit" || !this.query.value; this.previous.disabled = this.next.disabled = blocked || this.working || !this.result?.matches.length; this.stop.hidden = !this.working;
-    const signature = JSON.stringify(state.outline.map(item => [item.chunkId, item.nodeId, item.title, item.level, item.loaded]));
-    if (signature !== this.outlineSignature) { this.outlineSignature = signature; this.outlineList.replaceChildren(); const list = this.outline.ownerDocument.createElement("ol"); for (const item of state.outline) { const li = this.outline.ownerDocument.createElement("li"), button = this.outline.ownerDocument.createElement("button"); button.type = "button"; button.textContent = item.title || "未命名标题"; button.title = item.title; button.style.paddingLeft = (Math.max(1, Math.min(6, item.level)) - 1) * 12 + 5 + "px"; if (!item.loaded) { const badge = this.outline.ownerDocument.createElement("small"); badge.textContent = "按需打开"; button.append(badge); } button.addEventListener("click", () => { void this.options.run(() => this.options.editor.canvas.jumpToNode(item.nodeId, item.chunkId), false, false).catch(this.options.onError); }); li.append(button); list.append(li); } if (!state.outline.length) list.textContent = "应用标题样式后，这里会显示文档大纲。"; this.outlineList.append(list); }
+    const sameOutline = state.outline === this.lastOutline || state.outline.length === this.lastOutline.length && state.outline.every((item, i) => { const previous = this.lastOutline[i]!; return item.chunkId === previous.chunkId && item.nodeId === previous.nodeId && item.title === previous.title && item.level === previous.level && item.loaded === previous.loaded; });
+    if (!sameOutline) { this.lastOutline = state.outline; this.outlineList.replaceChildren(); const list = this.outline.ownerDocument.createElement("ol"); for (const item of state.outline) { const li = this.outline.ownerDocument.createElement("li"), button = this.outline.ownerDocument.createElement("button"); button.type = "button"; button.textContent = item.title || "未命名标题"; button.title = item.title; button.style.paddingLeft = (Math.max(1, Math.min(6, item.level)) - 1) * 12 + 5 + "px"; if (!item.loaded) { const badge = this.outline.ownerDocument.createElement("small"); badge.textContent = "按需打开"; button.append(badge); } button.addEventListener("click", () => { void this.options.run(() => this.options.editor.canvas.jumpToNode(item.nodeId, item.chunkId), false, false).catch(this.options.onError); }); li.append(button); list.append(li); } if (!state.outline.length) list.textContent = "应用标题样式后，这里会显示文档大纲。"; this.outlineList.append(list); }
   }
   private dialog(title: string, onSubmit: () => Promise<unknown>, submitLabel = "确定"): WorkbenchDialog {
-    const editor = this.options.editor, dialog = createWorkbenchDialog(this.options.container.ownerDocument, { title, container: this.options.container, selectionKey: this.options.selectionEpoch, submitLabel, onSubmit: () => this.options.run(onSubmit), restoreFocus: (_submitted, changed) => { if (!changed && !this.disposed) { editor.canvas.stage.focus({ preventScroll: true }); editor.input.restore(); } } }); this.dialogs.add(dialog); dialog.dialog.addEventListener("close", () => this.dialogs.delete(dialog)); return dialog;
+    const editor = this.options.editor; let submittedRange: typeof editor.selection.range;
+    const dialog = createWorkbenchDialog(this.options.container.ownerDocument, { title, container: this.options.container, selectionKey: this.options.selectionEpoch, submitLabel, onSubmit: async () => { await this.options.run(onSubmit, true, false); submittedRange = editor.selection.range; }, restoreFocus: (submitted, changed) => {
+      if (!changed && !this.disposed) {
+        // Native dialog close restores the old DOM selection before its close event.
+        if (submitted && submittedRange) { editor.selection.set(submittedRange.anchor, submittedRange.focus); editor.changedSelection(); }
+        editor.canvas.stage.focus({ preventScroll: true }); editor.input.restore();
+      }
+    } }); this.dialogs.add(dialog); dialog.dialog.addEventListener("close", () => this.dialogs.delete(dialog)); return dialog;
   }
   openLink(): void {
     const editor = this.options.editor, document = this.options.container.ownerDocument, input = document.createElement("input"); input.type = "text"; input.setAttribute("aria-label", "链接地址"); input.placeholder = "https:// 或 mailto:"; input.value = editor.getState().selection?.hyperlink ?? "";

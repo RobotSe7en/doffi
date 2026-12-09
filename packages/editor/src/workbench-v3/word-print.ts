@@ -1,11 +1,13 @@
 import { DocumentError } from "@doffi/core";
 import type { WordKernelSession } from "@doffi/core";
-import { renderWordV3Print } from "@doffi/render";
+import { renderLimits, renderWordV3Print } from "@doffi/render";
 import type { WordV3PrintDocument, WordV3PrintOptions } from "@doffi/render";
 export interface WordV3SessionPrintOptions extends Omit<WordV3PrintOptions, "container"> { readonly mode?: "system" | "preview"; readonly title?: string; readonly prepare?: () => Promise<void> }
 /** Print into the destination document so its live shadow trees reach print. */
 export async function printWordV3Session(session: WordKernelSession, options: WordV3SessionPrintOptions = {}): Promise<void> {
-  for (const key of ["maxPages", "maxPrintNodes", "maxNodes", "maxLayoutPasses"] as const) if (options[key] !== undefined && (!Number.isSafeInteger(options[key]) || options[key]! <= 0)) throw new DocumentError("ResourceLimitExceeded", "Word 打印预算无效：" + key);
+  const explicitBudgets: { maxPages?: number; maxPrintNodes?: number; maxNodes?: number; maxLayoutPasses?: number } = {};
+  for (const key of ["maxPages", "maxPrintNodes", "maxNodes", "maxLayoutPasses"] as const) if (options[key] !== undefined) explicitBudgets[key] = options[key];
+  renderLimits(explicitBudgets);
   const document = options.document ?? globalThis.document, view = document?.defaultView;
   if (!view) throw new DocumentError("InvalidOperation", "Word 打印需要浏览器文档。");
   let iframe: HTMLIFrameElement | undefined, popup: Window | null = null, printed: WordV3PrintDocument | undefined, timer: number | undefined, destination: Document, target: Window, cleaned = false;
@@ -22,14 +24,13 @@ export async function printWordV3Session(session: WordKernelSession, options: Wo
     if (!preview) timer = view.setTimeout(cleanup, 60000);
     const { mode: _mode, title: _title, prepare, ...budgets } = options;
     await (prepare ? prepare() : session.idle());
-    if (cleaned || popup?.closed) return;
+    if (cleaned || popup?.closed) { cleanup(); return; }
     printed = await renderWordV3Print(session, { ...budgets, document: destination, container: destination.body });
-    if (cleaned || popup?.closed) { printed.dispose(); return; }
+    if (cleaned || popup?.closed) { printed.dispose(); cleanup(); return; }
     const pageStyle = destination.createElement("style"), rules: string[] = [];
-    printed.pages.forEach((page, index) => { const name = "doffi_print_" + index, rect = page.getBoundingClientRect(); page.style.page = name; rules.push(`@page ${name}{size:${rect.width}px ${rect.height}px;margin:0}`); });
+    printed.pages.forEach((page, index) => { const name = "doffi_print_" + index, { width, height } = printed!.layout.page(index).setup; page.style.page = name; rules.push(`@page ${name}{size:${width}pt ${height}pt;margin:0}`); });
     pageStyle.textContent = rules.join("\n") + "@media print{[data-print-controls]{display:none!important}body{margin:0}}"; destination.head.append(pageStyle);
-    const marker = destination.createElement("div"); marker.dataset.printPages = String(printed.pages.length);
-    if (preview) { marker.dataset.printControls = ""; const button = destination.createElement("button"); button.type = "button"; button.textContent = "打印"; button.addEventListener("click", () => target.print()); marker.append(button, destination.createTextNode(` 共 ${printed.pages.length} 页`)); destination.body.prepend(marker); }
+    if (preview) { const marker = destination.createElement("div"); marker.dataset.printPages = String(printed.pages.length); marker.dataset.printControls = ""; const button = destination.createElement("button"); button.type = "button"; button.textContent = "打印"; button.addEventListener("click", () => target.print()); marker.append(button, destination.createTextNode(` 共 ${printed.pages.length} 页`)); destination.body.prepend(marker); }
     else { target.focus(); target.print(); }
   } catch (error) { cleanup(); if (preview) popup?.close(); throw error; }
 }

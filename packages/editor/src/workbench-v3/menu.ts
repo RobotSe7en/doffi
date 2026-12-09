@@ -6,6 +6,7 @@ export interface WorkbenchMenuOptions {
   readonly container: HTMLElement;
   readonly trigger?: HTMLElement;
   readonly items: () => readonly WorkbenchContextMenuItem[];
+  readonly beforeOpen?: (element: HTMLElement, close: () => void) => void;
   readonly restoreFocus?: () => void;
   readonly onError?: (error: unknown) => void;
   readonly label?: string;
@@ -35,6 +36,7 @@ export function createWorkbenchMenu(options: WorkbenchMenuOptions): WorkbenchMen
       button.addEventListener("click", () => { close(); try { void Promise.resolve(item.run?.()).catch(options.onError ?? (() => {})); } catch (error) { options.onError?.(error); } }); element.append(button);
     }
     options.container.append(element); ensureWorkbenchStyle(element, "doffi-workbench-chrome", workbenchChromeStyles); element.hidden = false;
+    options.beforeOpen?.(element, () => close());
     const rect = options.trigger?.getBoundingClientRect(), top = y ?? rect?.bottom ?? 8, left = x ?? rect?.left ?? 8, box = element.getBoundingClientRect();
     element.style.left = Math.max(8, Math.min(left, view.innerWidth - box.width - 8)) + "px";
     element.style.top = Math.max(8, Math.min(top + box.height > view.innerHeight - 8 && y === undefined && rect ? rect.top - box.height : top, view.innerHeight - box.height - 8)) + "px";

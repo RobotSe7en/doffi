@@ -7,6 +7,7 @@ import { createWorkbenchCommandRegistry } from "./command-registry.js";
 import type { WorkbenchCommandRegistry, WorkbenchCommandSpec, WorkbenchQueueToken } from "./command-registry.js";
 import type { WorkbenchHostAction, WorkbenchInstance, WorkbenchMode, WorkbenchOptions, WorkbenchTabSpec, WorkbenchUpdate } from "./contracts.js";
 import { createRibbonShell, createWorkbenchButton, createWorkbenchGroup } from "./ribbon-shell.js";
+import { workbenchCommandIcon } from "./icons.js";
 import type { RibbonShell } from "./ribbon-shell.js";
 import { ensureWorkbenchStyle } from "./style-inject.js";
 import { workbookWorkbenchStyles } from "./workbook-styles.js";
@@ -30,7 +31,8 @@ const inputTarget = (target: EventTarget | null): boolean => { const element = t
 /** Reusable Office chrome over one host-owned Workbook kernel and two canvases. */
 export function mountWorkbookV3Workbench(container: HTMLElement, session: WorkbookKernelSession, options: WorkbookV3WorkbenchOptions = {}): WorkbookV3WorkbenchInstance {
   const document = container.ownerDocument, editorHost = document.createElement("div"), layout = document.createElement("div"), main = document.createElement("div"), errorBox = document.createElement("div"), errorText = document.createElement("span"), dismissError = document.createElement("button");
-  let config: WorkbookV3WorkbenchOptions = options, mode: WorkbenchMode = options.mode ?? "edit", initialized = false, disposed = false, shell: RibbonShell | undefined, panels: WorkbookV3Panels | undefined, registry: WorkbenchCommandRegistry | undefined, buffer: string | undefined, activeStyle = 0, chosenStyle: number | undefined, rowHeight = "20", columnWidth = "72", filterValue = "", stylePicker: HTMLSelectElement | undefined, styleSignature = "", stateKey = "", agentRuns = options.agentRunIds ?? [];
+  let config: WorkbookV3WorkbenchOptions = options, mode: WorkbenchMode = options.mode ?? "edit", initialized = false, disposed = false, shell: RibbonShell | undefined, panels: WorkbookV3Panels | undefined, registry: WorkbenchCommandRegistry | undefined, buffer: string | undefined, activeStyle = 0, chosenStyle: number | undefined, rowHeight = "20", columnWidth = "72", filterValue = "", stylePicker: HTMLSelectElement | undefined, stateKey = "", agentRuns = options.agentRunIds ?? [];
+  let targetMode: WorkbenchMode = mode, syncing = false, lastStyles: readonly KernelValue[] | undefined, lastStyleLabels: readonly string[] | undefined;
   const first = session.getStyles().workbook.sheets.find(sheet => sheet.sheetId === options.sheetId) ?? session.getStyles().workbook.sheets[0]!;
   let state: WorkbookV3EditorState = { mode, canUndo: session.canUndo, canRedo: session.canRedo, activeSheetId: first.sheetId, sheets: session.getStyles().workbook.sheets, selection: { from: { row: 0, column: 0 }, to: { row: 0, column: 0 } }, address: "A1", summary: { totalCells: 1, truncated: false }, editing: false, composing: false };
   const pendingDiagnostics: { readonly reason: string }[] = []; let pendingFonts: readonly FontResolution[] | undefined;
@@ -39,12 +41,14 @@ export function mountWorkbookV3Workbench(container: HTMLElement, session: Workbo
   const report = (error: unknown): void => { if (disposed) return; errorText.textContent = error instanceof Error ? error.message : String(error); errorBox.hidden = false; config.onError?.(error); };
   const composing = (): boolean => !!panels?.composing || !!editor.floatingEditor?.isComposing;
   function refresh(): void {
-    if (disposed) return;
-    if (initialized) { state = editor.getState(); mode = state.mode; }
-    const key = state.activeSheetId + ":" + state.address; if (key !== stateKey) { stateKey = key; chosenStyle = undefined; }
-    registry?.refresh(); const busy = !!config.busy || !initialized || !!registry?.queue.pending;
-    shell?.update({ mode, busy }); panels?.update(state, busy);
-    if (stylePicker) { const styles = session.getStyles().workbook.styles, signature = JSON.stringify(styles.map((value, index) => [index, styleLabel(value, index, config.styleLabels)])); if (signature !== styleSignature) { styleSignature = signature; stylePicker.replaceChildren(); styles.forEach((style, index) => { const option = document.createElement("option"); option.value = String(index); option.textContent = styleLabel(style, index, config.styleLabels); stylePicker!.append(option); }); } stylePicker.value = String(chosenStyle ?? activeStyle); }
+    if (disposed || syncing) return; syncing = true;
+    try {
+      if (initialized) { state = editor.getState(); mode = state.mode; }
+      const key = state.activeSheetId + ":" + state.address + ":" + state.selection.to.row + ":" + state.selection.to.column; if (key !== stateKey) { stateKey = key; chosenStyle = undefined; }
+      registry?.refresh(); const busy = !!config.busy || !initialized || !!registry?.queue.pending;
+      shell?.update({ mode, busy }); panels?.update(state, busy);
+      if (stylePicker) { const styles = session.getStyles().workbook.styles; if (styles !== lastStyles || config.styleLabels !== lastStyleLabels) { lastStyles = styles; lastStyleLabels = config.styleLabels; stylePicker.replaceChildren(); styles.forEach((style, index) => { const option = document.createElement("option"); option.value = String(index); option.textContent = styleLabel(style, index, config.styleLabels); stylePicker!.append(option); }); } stylePicker.value = String(chosenStyle ?? activeStyle); }
+    } finally { syncing = false; }
   }
   const editor = mountWorkbookV3Editor(editorHost, session, { ...options, mode, chrome: { footer: false, review: false },
     onRequest: request => { if (disposed) return; config.onRequest?.(request); if (request === "find") panels?.showFind(); else void registry?.executeCommand("print").catch(report); },
@@ -52,13 +56,14 @@ export function mountWorkbookV3Workbench(container: HTMLElement, session: Workbo
     onDiagnostic: issue => { if (disposed) return; if (panels) panels.diagnostic(issue); else if (pendingDiagnostics.length < 100) pendingDiagnostics.push(issue); config.onDiagnostic?.(issue); },
     onFontDiagnostics: fonts => { if (disposed) return; if (panels) panels.fontDiagnostics(fonts); else pendingFonts = fonts; config.onFontDiagnostics?.(fonts); }, onError: report,
   });
+  function assertReady(token?: WorkbenchQueueToken): void {
+    token?.assertCurrent(); if (disposed || composing()) throw new DocumentError("InvalidOperation", "请先完成当前输入。");
+  }
   async function prepare(token?: WorkbenchQueueToken, runOptions?: WorkbookWorkbenchRunOptions): Promise<void> {
-    if (disposed || composing()) throw new DocumentError("InvalidOperation", "请先完成当前输入。");
-    await editor.settled(); token?.assertCurrent();
-    if (disposed || composing()) throw new DocumentError("InvalidOperation", "请先完成当前输入。");
+    assertReady(token);
+    await editor.settled(); assertReady(token);
     if (runOptions?.commitInput !== false) { if (panels) await panels.commitDraft(); else await editor.floatingEditor?.commit(); }
-    await editor.settled(); await editor.clipboardReady(); token?.assertCurrent();
-    if (disposed || composing()) throw new DocumentError("InvalidOperation", "工作台上下文已失效。");
+    await editor.settled(); await editor.clipboardReady(); assertReady(token);
   }
   async function perform<T>(action: () => Promise<T> | T, token?: WorkbenchQueueToken, runOptions?: WorkbookWorkbenchRunOptions): Promise<T> { await prepare(token, runOptions); const result = await action(); await editor.settled(); await editor.clipboardReady(); token?.assertCurrent(); refresh(); return result; }
   function run<T>(action: () => Promise<T> | T, runOptions?: WorkbookWorkbenchRunOptions): Promise<T> {
@@ -84,7 +89,13 @@ export function mountWorkbookV3Workbench(container: HTMLElement, session: Workbo
   }
   add("copy", "复制", async () => { buffer = await editor.copySelection(); await writeSystemClipboard(buffer); }, false);
   add("cut", "剪切", async () => { buffer = await editor.cutSelection(); await writeSystemClipboard(buffer); });
-  add("paste", "粘贴", async () => { let text = buffer; if (text === undefined) { try { text = await document.defaultView?.navigator.clipboard?.readText(); } catch { /* Native paste remains available. */ } } if (text === undefined) throw new DocumentError("UnsupportedFeature", "浏览器不允许读取系统剪贴板，请使用 Ctrl/⌘+V。"); if (new TextEncoder().encode(text).byteLength > 64 * 1024 * 1024) throw new DocumentError("ResourceLimitExceeded", "剪贴板内容超过 64 MiB。"); await editor.paste(text); }, true, () => buffer !== undefined || !!document.defaultView?.navigator.clipboard?.readText, () => "请先复制单元格，或使用 Ctrl/⌘+V 粘贴外部内容");
+  add("paste", "粘贴", async () => {
+    let text: string | undefined; try { text = await document.defaultView?.navigator.clipboard?.readText(); } catch { /* Fall back to the bounded session clipboard. */ }
+    if (text === undefined || text === "" && buffer !== undefined) text = buffer;
+    if (text === undefined) throw new DocumentError("UnsupportedFeature", "浏览器不允许读取系统剪贴板，请使用 Ctrl/⌘+V。");
+    const limit = 64 * 1024 * 1024; if (text.length > limit || (text.length * 3 > limit && new TextEncoder().encode(text).byteLength > limit)) throw new DocumentError("ResourceLimitExceeded", "剪贴板内容超过 64 MiB。");
+    await editor.paste(text);
+  }, true, () => buffer !== undefined || !!document.defaultView?.navigator.clipboard?.readText, () => "请先复制单元格，或使用 Ctrl/⌘+V 粘贴外部内容");
   whole("apply-style", "应用样式", () => editor.applyStyleToSelection(chosenStyle ?? activeStyle), () => session.getStyles().workbook.styles.length > 0 && state.summary.totalCells <= 1024);
   whole("merge", "合并单元格", () => editor.mergeSelection(), () => state.summary.totalCells > 1); whole("unmerge", "取消合并", () => editor.unmergeSelection());
   whole("insert-row", "插入行", () => editor.insertRows()); whole("delete-row", "删除行", () => editor.deleteRows()); whole("insert-column", "插入列", () => editor.insertColumns()); whole("delete-column", "删除列", () => editor.deleteColumns());
@@ -98,10 +109,10 @@ export function mountWorkbookV3Workbench(container: HTMLElement, session: Workbo
   add("find", "查找", () => panels?.showFind(), false);
   registry = createWorkbenchCommandRegistry(specs, () => ({ mode, composing: composing(), selection: true, busy: !initialized || !!config.busy }));
   const target = registry;
-  const controls = (parent: HTMLElement, ids: readonly string[]): void => { for (const id of ids) createWorkbenchButton(parent, id, target, undefined, report); };
+  const controls = (parent: HTMLElement, ids: readonly string[]): void => { for (const id of ids) createWorkbenchButton(parent, id, target, specs.find(spec => spec.id === id)!.label, report, workbenchCommandIcon(id)); };
   const input = (parent: HTMLElement, label: string, value: string, change: (value: string) => void, command: string, type = "text"): HTMLInputElement => { const field = document.createElement("input"); field.type = type; field.value = value; field.setAttribute("aria-label", label); field.dataset.commandId = command; field.addEventListener("input", () => change(field.value)); parent.append(field); return field; };
   const tabs: readonly WorkbenchTabSpec[] = [
-    { id: "file", label: "文件", render(panel): void { controls(createWorkbenchGroup(panel, "文件"), ["new", "open", "export-native", "export-pdf", "export-png"]); createWorkbenchButton(createWorkbenchGroup(panel, "打印"), "print", target, "预览并打印", report); } },
+    { id: "file", label: "文件", render(panel): void { controls(createWorkbenchGroup(panel, "文件"), ["new", "open", "export-native", "export-pdf", "export-png"]); createWorkbenchButton(createWorkbenchGroup(panel, "打印"), "print", target, "预览并打印", report, "print"); } },
     { id: "home", label: "开始", render(panel): void {
       controls(createWorkbenchGroup(panel, "剪贴板与历史"), ["undo", "redo", "copy", "cut", "paste"]);
       const style = createWorkbenchGroup(panel, "单元格"); stylePicker = document.createElement("select"); stylePicker.className = "wb-book-style"; stylePicker.setAttribute("aria-label", "工作簿样式"); stylePicker.dataset.commandId = "apply-style"; stylePicker.addEventListener("change", () => { chosenStyle = Number(stylePicker!.value); }); style.append(stylePicker); controls(style, ["apply-style", "merge", "unmerge"]);
@@ -113,7 +124,7 @@ export function mountWorkbookV3Workbench(container: HTMLElement, session: Workbo
   ];
   shell = createRibbonShell(container, { ...options, kind: "workbook", mode, busy: true, target, tabs, onModeChange: next => { void setMode(next).catch(report); }, onError: report, composing });
   shell.content.append(layout); layout.prepend(errorBox); shell.element.append(fileInput); ensureWorkbenchStyle(shell.element, "doffi-workbench-workbook", workbookWorkbenchStyles);
-  const cleanup: (() => void)[] = [target.subscribeCommands(() => { if (!disposed) { const busy = !!config.busy || !initialized || target.queue.pending > 0; shell?.update({ mode, busy }); panels?.update(state, busy); } }), editor.subscribe(snapshot => { state = snapshot; if (initialized) refresh(); }), session.onChange(() => { if (disposed) return; panels?.sourceChanged(); refresh(); })];
+  const cleanup: (() => void)[] = [target.subscribeCommands(() => refresh()), editor.subscribe(snapshot => { state = snapshot; if (initialized) refresh(); }), session.onChange(() => { if (disposed) return; panels?.sourceChanged(); refresh(); })];
   const paste = (event: ClipboardEvent): void => { if (disposed || !target.queue.pending || mode !== "edit" || editor.floatingEditor || inputTarget(event.target)) return; const text = event.clipboardData?.getData("text/plain"); if (text === undefined) return; event.preventDefault(); event.stopPropagation(); void run(() => editor.paste(text)).catch(report); };
   const copied = (event: ClipboardEvent): void => { if (event.defaultPrevented && event.clipboardData) { buffer = event.clipboardData.getData("text/plain"); refresh(); } };
   editorHost.addEventListener("compositionstart", refresh); editorHost.addEventListener("compositionend", refresh); cleanup.push(() => { editorHost.removeEventListener("compositionstart", refresh); editorHost.removeEventListener("compositionend", refresh); });
@@ -125,18 +136,20 @@ export function mountWorkbookV3Workbench(container: HTMLElement, session: Workbo
   });
   let modeGeneration = 0;
   async function applyMode(next: WorkbenchMode, notify: boolean): Promise<void> {
-    const generation = ++modeGeneration;
     if (next !== "readonly" && next !== "edit") throw new DocumentError("InvalidOperation", "未知工作台模式。");
-    if (disposed || composing()) throw new DocumentError("InvalidOperation", "请先完成当前输入。");
-    if (next === mode) return;
-    await run(() => { if (generation !== modeGeneration) return; editor.setMode(next); mode = next; config = { ...config, mode: next }; refresh(); if (notify) config.onModeChange?.(next); });
+    if (disposed) throw new DocumentError("InvalidOperation", "工作台已卸载。");
+    if (next === targetMode) return;
+    if (composing()) throw new DocumentError("InvalidOperation", "请先完成当前输入。");
+    targetMode = next; const generation = ++modeGeneration;
+    try { await run(() => { if (generation !== modeGeneration) return; editor.setMode(next); mode = next; config = { ...config, mode: next }; if (notify) config.onModeChange?.(next); }); }
+    catch (error) { if (generation === modeGeneration) targetMode = mode; throw error; }
   }
   function setMode(next: WorkbenchMode): Promise<void> { return applyMode(next, true); }
   refresh();
   return { element: shell.element, editor, ready,
     commands: () => target.commands(), executeCommand: id => target.executeCommand(id), subscribeCommands: listener => target.subscribeCommands(listener), setMode,
     setTab(id: string): void { shell?.setTab(id); refresh(); },
-    update(next: WorkbenchUpdate): void { if (disposed) return; config = { ...config, ...next }; shell?.update({ ...next, mode }); if (next.mode !== undefined) void applyMode(next.mode, false).catch(report); refresh(); },
+    update(next: WorkbenchUpdate): void { if (disposed) return; const { mode: nextMode, ...rest } = next; config = { ...config, ...rest }; shell?.update(rest); if (nextMode !== undefined && nextMode !== targetMode) void applyMode(nextMode, false).catch(report); refresh(); },
     async flush(): Promise<void> { await ready; if (preparedHostDepth) await prepare(); else await run(async () => {}); },
     async settled(): Promise<void> { await ready; if (!preparedHostDepth) await target.queue.settled(); await editor.settled(); await editor.clipboardReady(); await panels?.settled(); },
     setAgentRuns(ids: readonly string[]): void { if (disposed) return; const next = Array.from(new Set(ids)); if (next.length === agentRuns.length && next.every((id, index) => id === agentRuns[index])) return; agentRuns = next; panels?.setAgentRuns(agentRuns); },

@@ -140,3 +140,19 @@ it("keeps review selection on chrome updates and allows an export callback to fl
     expect(result).toEqual({ preserved: true, exports: 1 }); expect(h.errors).toEqual([]);
   } finally { await h.close(); }
 });
+
+it("refreshes the active endpoint for reversed selections and prefers current system clipboard text", async () => {
+  const h = await createWorkbenchV3Browser({ entry });
+  try {
+    const result = await h.page.evaluate(async () => {
+      const w = window as unknown as Record<string, any>, { wb, session } = await w.createBook(), e = wb.editor;
+      e.select({ from: { row: 0, column: 0 }, to: { row: 2, column: 2 } }); await wb.settled(); const formula = wb.element.querySelector('[aria-label="公式栏"]'), style = wb.element.querySelector('[aria-label="工作簿样式"]'), forward = formula.value;
+      style.value = "1"; style.dispatchEvent(new Event("change")); e.select({ from: { row: 2, column: 2 }, to: { row: 0, column: 0 } }); await wb.settled(); const reverse = formula.value, reset = style.value;
+      const previous = Object.getOwnPropertyDescriptor(navigator, "clipboard"); Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async () => {}, readText: async () => "fresh external" } });
+      try { e.select({ from: { row: 0, column: 0 }, to: { row: 0, column: 0 } }); await wb.executeCommand("copy"); e.select({ from: { row: 5, column: 5 }, to: { row: 5, column: 5 } }); await wb.executeCommand("paste"); const value = (await session.getCell("s1", 5, 5)).value;
+        await wb.dispose(); await session.dispose(); return { forward, reverse, reset, value };
+      } finally { if (previous) Object.defineProperty(navigator, "clipboard", previous); else delete (navigator as unknown as Record<string, unknown>).clipboard; }
+    });
+    expect(result).toEqual({ forward: "42", reverse: "0", reset: "0", value: "fresh external" }); expect(h.errors).toEqual([]);
+  } finally { await h.close(); }
+});

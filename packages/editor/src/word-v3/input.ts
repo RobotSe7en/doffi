@@ -188,7 +188,7 @@ export class WordV3Input {
     const modifier = event.metaKey || event.ctrlKey, key = event.key.toLowerCase();
     const invoke = (work: () => Promise<unknown>): void => { event.preventDefault(); this.capture(); void work().catch(error => this.host.error(error)); };
     const commands = this.host.commands;
-    if (modifier && (key === "p" || key === "g")) { event.preventDefault(); this.host.request?.(key === "p" ? "print" : "goto"); }
+    if (modifier && !event.altKey && !event.shiftKey && (key === "p" || key === "g")) { event.preventDefault(); this.host.request?.(key === "p" ? "print" : "goto"); }
     else if (this.host.editable && modifier && event.key === "Enter") invoke(() => commands.insertPageBreak());
     else if (this.host.editable && modifier && !event.altKey && ["e", "l", "r", "j"].includes(key)) invoke(() => commands.setParagraphProperties({ align: key === "e" ? "center" : key === "l" ? "left" : key === "r" ? "right" : "justify" }));
     else if (this.host.editable && modifier && ["[", "]"].includes(key)) invoke(() => {
@@ -196,7 +196,7 @@ export class WordV3Input {
       const size = typeof raw === "number" ? raw : raw ? parseFloat(raw) * (/px$/i.test(raw) ? .75 : 1) : 12;
       return commands.setFontSize(Math.min(1638, Math.max(1, (Number.isFinite(size) ? size : 12) + (key === "]" ? 1 : -1))));
     });
-    else if (this.host.editable && modifier && event.altKey && ["1", "2", "3"].includes(key)) invoke(() => commands.setParagraphStyle("Heading" + key));
+    else if (this.host.editable && modifier && event.altKey && !event.shiftKey && (["1", "2", "3"].includes(key) || /^Digit[123]$/.test(event.code))) invoke(() => commands.setParagraphStyle("Heading" + (/^Digit[123]$/.test(event.code) ? event.code.slice(-1) : key)));
     else if (this.host.editable && modifier && event.shiftKey && key === "n") invoke(() => commands.setParagraphStyle(this.host.session.getStyles().word.metadata.word?.styles.find(style => style.default && style.kind === "paragraph")?.styleId ?? "Normal"));
     else if (this.host.editable && modifier && !event.altKey && ["1", "2", "5"].includes(key)) invoke(() => commands.setParagraphProperties({ lineHeight: key === "5" ? 1.5 : Number(key) }));
     else if (modifier && key === "v" && event.shiftKey) { this.pendingPlainTextPasteUntil = Date.now() + 500; }

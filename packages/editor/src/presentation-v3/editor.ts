@@ -101,7 +101,7 @@ export class PresentationV3Editor {
     this.listen(this.stage.root, "pointercancel", () => this.cancelDrag());
     this.listen(this.stage.root, "dblclick", event => { if (this.mode === "readonly" || this.presentationMode) return; const target = (event.target as Element).closest<HTMLElement>("[data-presentation-object]"); if (!target || target.dataset.presentationInherited) return; const cell = (event.target as Element).closest<HTMLElement>("[data-presentation-table-cell]"); void this.beginTextEdit(target.dataset.nodeId!, cell?.dataset.nodeId).catch(error => this.report(error)); });
     this.listen(this.element, "keydown", event => this.keydown(event as KeyboardEvent));
-    this.listen(document, "fullscreenchange", () => { if (!document.fullscreenElement && this.ownedFullscreen) { this.ownedFullscreen = false; void this.setPresentationMode(false).catch(error => this.report(error)); } });
+    this.listen(document, "fullscreenchange", () => { if (!document.fullscreenElement && this.ownedFullscreen) { this.ownedFullscreen = false; if (!this.presentationMode) return; void this.setPresentationMode(false).catch(error => this.report(error)); } });
     this.offs.push(this.stage.onSlide(view => this.onSlide(view)), session.onChange(() => { if (!this.disposed) { this.renderCollaboration(); this.refreshTableCell(); void session.idle().then(() => this.emit()).catch(error => this.report(error)); } }));
     if (session.options.transport) this.offs.push(session.options.transport.onPresence(presence => this.setPresence(presence)));
     session.getPresence().forEach(p => this.presences.set(p.actorId, p)); this.setMode(this.mode);
@@ -436,7 +436,20 @@ export class PresentationV3Editor {
     // Request fullscreen before the first await; cold first slides must not consume activation.
     let fullscreen: Promise<void> | undefined;
     if (this.element.requestFullscreen) { this.ownedFullscreen = true; try { fullscreen = this.element.requestFullscreen(); } catch (error) { this.ownedFullscreen = false; throw error; } }
-    try { if (fullscreen) await fullscreen; await this.finishTextEdit(); this.commitNotes(); if (!fromCurrent && this.getState().activeSlideIndex !== 0) await this.showSlide(0); this.presentationMode = true; this.updateChromeVisibility(); this.element.focus({ preventScroll: true }); this.stage.resize(); this.emit(); }
+    const exited = (): boolean => this.disposed || !!fullscreen && (!this.ownedFullscreen || this.element.ownerDocument.fullscreenElement !== this.element);
+    const restore = async (): Promise<void> => {
+      if (this.disposed) return;
+      const at = this.returnSlideIndex; this.presentationMode = false; this.ownedFullscreen = false; this.updateChromeVisibility();
+      if (at !== undefined && this.getState().activeSlideIndex !== at) await this.showSlide(at);
+      const focus = this.returnTrigger; this.returnSlideIndex = undefined; this.returnTrigger = null;
+      if (!this.disposed) { (focus?.isConnected ? focus : this.element).focus({ preventScroll: true }); this.stage.resize(); this.emit(); }
+    };
+    try {
+      if (fullscreen) await fullscreen; await this.finishTextEdit(); if (exited()) { await restore(); return; }
+      this.commitNotes(); if (!fromCurrent && this.getState().activeSlideIndex !== 0) await this.showSlide(0);
+      if (exited()) { await restore(); return; }
+      this.presentationMode = true; this.updateChromeVisibility(); this.element.focus({ preventScroll: true }); this.stage.resize(); this.emit();
+    }
     catch (error) { this.ownedFullscreen = false; this.presentationMode = false; if (this.element.ownerDocument.fullscreenElement === this.element) await this.element.ownerDocument.exitFullscreen(); this.updateChromeVisibility(); this.emit(); throw error; }
   }
   async setPresentationMode(enabled: boolean, fullscreen = false): Promise<void> {
@@ -453,7 +466,7 @@ export class PresentationV3Editor {
   }
   private keydown(event: KeyboardEvent): void {
     if (event.isComposing || this.input?.isComposing || this.notesComposing) return;
-    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "p") { event.preventDefault(); this.options.onRequest?.("print"); return; }
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "p") { event.preventDefault(); this.options.onRequest?.("print"); return; }
     const target = event.composedPath()[0] as HTMLElement; if (target.tagName === "TEXTAREA" || target.tagName === "INPUT" || target.isContentEditable) return;
     const ctrl = event.ctrlKey || event.metaKey, key = event.key.toLowerCase();
     if (key === "escape") { if (this.presentationMode) void this.setPresentationMode(false); this.select([]); return; }

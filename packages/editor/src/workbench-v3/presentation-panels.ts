@@ -1,10 +1,11 @@
 import { createOpaqueId, DocumentError, PresentationDataSetSchema } from "@doffi/core";
-import type { PresentationMetadata, SlideChunkView, SuggestionHunk } from "@doffi/core";
+import type { PresentationMetadata, SlideChunkView, SlideNodeView, SuggestionHunk } from "@doffi/core";
 import { PresentationThumbnailStrip } from "@doffi/render";
 import type { PresentationV3Editor, PresentationV3EditorState, PresentationV3ObjectSummary } from "../presentation-v3/index.js";
 import { createWorkbenchDialog } from "./dialog.js";
 import type { WorkbenchDialog } from "./dialog.js";
 import type { WorkbenchCommandTarget } from "./contracts.js";
+import { workbenchCommandIcon } from "./icons.js";
 import { createWorkbenchButton } from "./ribbon-shell.js";
 
 type ChartData = Omit<PresentationMetadata["dataSets"][number], "dataSetId">;
@@ -16,12 +17,14 @@ export interface PresentationWorkbenchPanelOptions {
   readonly center: HTMLElement;
   readonly editor: PresentationV3Editor;
   readonly target: WorkbenchCommandTarget;
+  readonly commandLabels: ReadonlyMap<string, string>;
+  readonly trackControls: (element: HTMLElement) => void;
   readonly busy: () => boolean;
   readonly run: (work: () => void | Promise<unknown>, editing?: boolean) => Promise<void>;
   readonly onError: (error: unknown) => void;
 }
-function source(editor: PresentationV3Editor): ChartSource | undefined {
-  const state = editor.getState(), chunkId = state.slides[state.activeSlideIndex]?.chunkId, view = chunkId ? editor.session.getSlide(chunkId) : undefined;
+function source(editor: PresentationV3Editor, state = editor.getState()): ChartSource | undefined {
+  const chunkId = state.slides[state.activeSlideIndex]?.chunkId, view = chunkId ? editor.session.getSlide(chunkId) : undefined;
   if (!chunkId || !view || state.selectedObjects.length !== 1) return undefined;
   const chart = (view.records.charts as unknown as PresentationMetadata["charts"] | undefined)?.find(item => item.nodeId === state.selectedObjects[0]?.nodeId);
   const data = (view.records.dataSets as unknown as PresentationMetadata["dataSets"] | undefined)?.find(item => item.dataSetId === chart?.dataSetId);
@@ -108,6 +111,7 @@ export class PresentationV3WorkbenchPanels {
   private readonly addComment: HTMLButtonElement;
   private readonly unsubs: (() => void)[] = [];
   private readonly dialogs = new Set<WorkbenchDialog>();
+  private lastState: PresentationV3EditorState;
   private chartForm: ChartForm | undefined;
   private chartKey = "";
   private selectionKey = "";
@@ -122,15 +126,16 @@ export class PresentationV3WorkbenchPanels {
   private disposed = false;
   constructor(private readonly options: PresentationWorkbenchPanelOptions) {
     const { root, content, center, editor, target, onError } = options, document = root.ownerDocument;
+    this.lastState = editor.getState();
     this.rail = document.createElement("aside"); this.rail.className = "wb-ppt-rail"; this.rail.setAttribute("aria-label", "幻灯片导航");
     const heading = document.createElement("div"); heading.className = "wb-ppt-rail-heading"; heading.textContent = "幻灯片"; this.railCount = document.createElement("span"); heading.append(this.railCount); this.rail.append(heading);
-    const actions = document.createElement("div"); actions.className = "wb-ppt-rail-actions"; this.rail.append(actions); for (const id of ["add-slide", "duplicate-slide", "delete-slide", "slide-up", "slide-down"]) createWorkbenchButton(actions, id, target, undefined, onError);
+    const actions = document.createElement("div"); actions.className = "wb-ppt-rail-actions"; this.rail.append(actions); for (const id of ["add-slide", "duplicate-slide", "delete-slide", "slide-up", "slide-down"]) createWorkbenchButton(actions, id, target, options.commandLabels.get(id)!, onError, workbenchCommandIcon(id)); options.trackControls(actions);
     const thumbHost = document.createElement("div"); thumbHost.className = "wb-ppt-thumbnails"; this.rail.append(thumbHost); content.prepend(this.rail);
     this.thumbnails = new PresentationThumbnailStrip(thumbHost, editor.session, { width: 150, maxEntries: 64, maxBytes: 24_000_000,
       onSelect: id => { void options.run(async () => { await this.flushNotes(); await editor.showSlide(id); }, false).catch(onError); },
       imageSource: sha => Array.from(editor.stage.slide?.querySelectorAll<HTMLImageElement>("img[data-asset-sha256]") ?? []).find(image => image.dataset.assetSha256 === sha && image.complete && image.naturalWidth > 0), onError,
     });
-    const observer = new document.defaultView!.MutationObserver(() => this.decorateThumbnails(editor.getState())); observer.observe(this.thumbnails.element, { childList: true, subtree: true }); this.unsubs.push(() => observer.disconnect()); this.ready = this.thumbnails.ready.then(() => this.decorateThumbnails(editor.getState()));
+    const observer = new document.defaultView!.MutationObserver(() => this.decorateThumbnails(this.lastState)); observer.observe(this.thumbnails.element, { childList: true, subtree: true }); this.unsubs.push(() => observer.disconnect()); this.ready = this.thumbnails.ready.then(() => this.decorateThumbnails(this.lastState));
     this.notesSection = document.createElement("section"); this.notesSection.className = "wb-ppt-notes"; const noteTitle = document.createElement("div"); noteTitle.className = "wb-ppt-notes-header"; noteTitle.textContent = "演讲者备注"; const hint = document.createElement("span"); hint.textContent = "离开输入框后保存到当前页"; noteTitle.append(hint); this.notes = document.createElement("textarea"); this.notes.setAttribute("aria-label", "演讲者备注"); this.notes.placeholder = "添加演讲者备注…"; this.notesSection.append(noteTitle, this.notes); center.append(this.notesSection);
     this.notes.addEventListener("input", () => { this.noteDirty = true; });
     this.notes.addEventListener("blur", () => {
@@ -207,24 +212,29 @@ export class PresentationV3WorkbenchPanels {
     const signature = JSON.stringify([view?.chunkId, state.comments, suggestions, runs]);
     if (signature !== this.reviewKey) {
       this.reviewKey = signature; this.commentList.replaceChildren(); this.suggestionList.replaceChildren(); const document = this.options.root.ownerDocument;
-      for (const annotation of state.comments) { const article = document.createElement("article"), body = document.createElement("p"), status = document.createElement("small"); article.className = "wb-ppt-comment"; article.dataset.annotationId = annotation.annotationId; body.textContent = annotation.body; status.textContent = annotation.status; article.append(body, status); const action = button(article, annotation.status === "resolved" ? "重新打开批注" : "解决批注", () => { if (!view) return; void this.options.run(() => this.options.editor.session.updateAnnotation(view.chunkId, annotation.annotationId, { status: annotation.status === "resolved" ? "open" : "resolved" })).catch(this.options.onError); }); action.dataset.pptEditControl = ""; this.commentList.append(article); }
+      for (const annotation of state.comments) { const article = document.createElement("article"), body = document.createElement("p"), status = document.createElement("small"); article.className = "wb-ppt-comment"; article.dataset.annotationId = annotation.annotationId; body.textContent = annotation.body; status.textContent = ({ open: "待处理", resolved: "已解决", closed: "已关闭", needs_reanchor: "待重新定位" })[annotation.status]; article.append(body, status); const action = button(article, annotation.status === "resolved" ? "重新打开批注" : "解决批注", () => { if (!view) return; void this.options.run(() => this.options.editor.session.updateAnnotation(view.chunkId, annotation.annotationId, { status: annotation.status === "resolved" ? "open" : "resolved" })).catch(this.options.onError); }); action.dataset.pptEditControl = ""; this.commentList.append(article); }
       if (!state.comments.length) { const empty = document.createElement("p"); empty.textContent = "当前页没有批注。"; this.commentList.append(empty); }
       const branches = new Map<string, SuggestionHunk[]>(); for (const hunk of suggestions) { const list = branches.get(hunk.branchId) ?? []; list.push(hunk); branches.set(hunk.branchId, list); }
-      for (const [branch, hunks] of branches) { const group = document.createElement("article"); group.className = "wb-ppt-comment"; group.dataset.branchId = branch; title(group, "建议 " + branch.slice(4), "h3"); button(group, "接受整支建议", () => { void this.options.run(() => this.options.editor.acceptBranch(branch as `sug:${string}`)).catch(this.options.onError); }).dataset.pptEditControl = ""; button(group, "拒绝整支建议", () => { void this.options.run(() => this.options.editor.rejectBranch(branch as `sug:${string}`)).catch(this.options.onError); }).dataset.pptEditControl = ""; for (const hunk of hunks) { const item = document.createElement("div"); item.dataset.hunkId = hunk.hunkId; item.textContent = hunk.operation.payload.kind; button(item, "接受建议", () => { void this.options.run(() => this.options.editor.acceptHunk(hunk)).catch(this.options.onError); }).dataset.pptEditControl = ""; button(item, "拒绝建议", () => { void this.options.run(() => this.options.editor.rejectHunk(hunk)).catch(this.options.onError); }).dataset.pptEditControl = ""; group.append(item); } this.suggestionList.append(group); }
+      for (const [branch, hunks] of branches) { const group = document.createElement("article"); group.className = "wb-ppt-comment"; group.dataset.branchId = branch; title(group, "建议 " + branch.slice(4), "h3"); button(group, "接受整支建议", () => { void this.options.run(() => this.options.editor.acceptBranch(branch as `sug:${string}`)).catch(this.options.onError); }).dataset.pptEditControl = ""; button(group, "拒绝整支建议", () => { void this.options.run(() => this.options.editor.rejectBranch(branch as `sug:${string}`)).catch(this.options.onError); }).dataset.pptEditControl = ""; for (const hunk of hunks) { const item = document.createElement("div"); item.dataset.hunkId = hunk.hunkId; item.textContent = "文稿修改建议"; button(item, "接受建议", () => { void this.options.run(() => this.options.editor.acceptHunk(hunk)).catch(this.options.onError); }).dataset.pptEditControl = ""; button(item, "拒绝建议", () => { void this.options.run(() => this.options.editor.rejectHunk(hunk)).catch(this.options.onError); }).dataset.pptEditControl = ""; group.append(item); } this.suggestionList.append(group); }
       for (const [run] of runs) { const item = document.createElement("div"); item.textContent = "Agent " + run; button(item, "撤回本次直写", () => { void this.options.run(() => this.options.editor.revertAgentRun(run)).catch(this.options.onError); }).dataset.pptEditControl = ""; this.suggestionList.append(item); }
       if (!suggestions.length && !runs.length) { const empty = document.createElement("p"); empty.textContent = "没有待审建议。"; this.suggestionList.append(empty); }
     }
     for (const control of this.inspector.querySelectorAll<HTMLButtonElement>("[data-ppt-edit-control]")) control.disabled = unavailable;
   }
   update(state: PresentationV3EditorState): void {
-    if (this.disposed) return; const unavailable = this.options.busy() || state.mode !== "edit" || state.presenting || state.notesComposing || !!state.textEditing?.composing, chunkId = state.slides[state.activeSlideIndex]?.chunkId, view = chunkId ? this.options.editor.session.getSlide(chunkId) : undefined;
+    if (this.disposed) return; this.lastState = state; const unavailable = this.options.busy() || state.mode !== "edit" || state.presenting || state.notesComposing || !!state.textEditing?.composing, chunkId = state.slides[state.activeSlideIndex]?.chunkId, view = chunkId ? this.options.editor.session.getSlide(chunkId) : undefined;
     this.selectionKey = state.selectedObjects.map(object => object.nodeId).join("\u0000"); this.railCount.textContent = String(state.slideCount); this.rail.hidden = state.presenting; this.notesSection.hidden = state.presenting; this.inspector.hidden = state.presenting; this.decorateThumbnails(state);
     if (this.noteOwner !== chunkId) { this.noteOwner = chunkId; this.notes.value = state.notes; this.noteDirty = false; this.commentDraft.value = ""; } else if (!this.noteDirty && !this.noteComposing && this.notes !== (this.notes.getRootNode() as Document | ShadowRoot).activeElement) this.notes.value = state.notes;
     this.notes.readOnly = state.mode !== "edit" || state.presenting; this.notes.disabled = this.options.busy() && !this.noteComposing || !!state.textEditing?.composing || !chunkId;
-    const objects = view?.objects.filter(object => view.nodes.get(object.nodeId)?.parentId === view.descriptor.rootNodeId) ?? [], pickerKey = JSON.stringify(objects.map(object => [object.nodeId, object.kind, object.name]));
-    if (pickerKey !== this.pickerKey) { this.pickerKey = pickerKey; this.picker.replaceChildren(); for (const [index, object] of objects.entries()) { const option = this.picker.ownerDocument.createElement("option"); option.value = object.nodeId; option.textContent = `${index + 1}. ${object.name ?? object.kind}`; this.picker.append(option); } }
+    const objects = view?.objects.filter(object => view.nodes.get(object.nodeId)?.parentId === view.descriptor.rootNodeId) ?? [];
+    const text = (node: SlideNodeView | undefined): string => node?.text ?? node?.children.map(child => text(child)).join("") ?? "";
+    const labels = objects.map(object => {
+      const kind = ({ text: "文本框", geometry: "形状", image: "图片", connector: "连接线", table: "表格", chart: "图表", group: "组合" })[object.kind];
+      const summary = object.name || text(view?.nodes.get(object.nodeId)).trim(); return kind + (summary ? " · " + summary.slice(0, 48) : "");
+    }), pickerKey = objects.map((object, i) => object.nodeId + "\u0000" + labels[i]).join("\u0001");
+    if (pickerKey !== this.pickerKey) { this.pickerKey = pickerKey; this.picker.replaceChildren(); for (const [index, object] of objects.entries()) { const option = this.picker.ownerDocument.createElement("option"); option.value = object.nodeId; option.textContent = `${index + 1}. ${labels[index]}`; this.picker.append(option); } }
     for (const option of this.picker.options) option.selected = state.selectedObjects.some(object => object.nodeId === option.value); this.picker.disabled = this.options.busy() || state.presenting || state.notesComposing || !!state.textEditing?.composing;
-    this.properties.hidden = !state.selectedObjects.length; this.fields.forEach(field => field.update(state, unavailable)); const chart = source(this.options.editor), chartKey = chart ? chart.chunkId + "\u0000" + chart.chart.chartId : "";
+    this.properties.hidden = !state.selectedObjects.length; this.fields.forEach(field => field.update(state, unavailable)); const chart = source(this.options.editor, state), chartKey = chart ? chart.chunkId + "\u0000" + chart.chart.chartId : "";
     if (chartKey !== this.chartKey) { this.chartKey = chartKey; this.chartHost.replaceChildren(); this.chartForm = chart ? new ChartForm(this.chartHost, chart, (owner, data) => this.applyChart(owner, data), this.options.onError, true) : undefined; }
     if (chart) this.chartForm?.update(chart, unavailable); this.commentDraft.disabled = unavailable; this.addComment.disabled = unavailable || !this.commentDraft.value.trim(); this.updateReviews(state, view, unavailable);
   }

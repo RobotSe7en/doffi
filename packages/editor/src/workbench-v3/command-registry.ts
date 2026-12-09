@@ -48,7 +48,7 @@ export interface WorkbenchCommandRegistry extends WorkbenchCommandTarget {
 export function createWorkbenchCommandRegistry(specs: readonly WorkbenchCommandSpec[], gates: () => WorkbenchCommandGates): WorkbenchCommandRegistry {
   const seen = new Set<string>();
   for (const spec of specs) { if (seen.has(spec.id)) throw new DocumentError("InvalidOperation", "重复命令：" + spec.id); seen.add(spec.id); }
-  let immediatePending = false, disposed = false, snapshot: readonly WorkbenchCommandState[] = [], signature = "";
+  let immediatePending = false, disposed = false, snapshot: readonly WorkbenchCommandState[] = [];
   const listeners = new Set<(commands: readonly WorkbenchCommandState[]) => void>();
   const states = (): readonly WorkbenchCommandState[] => {
     const gate = disposed ? { mode: "readonly" as const, composing: false, selection: false } : gates();
@@ -58,12 +58,13 @@ export function createWorkbenchCommandRegistry(specs: readonly WorkbenchCommandS
       return { id: spec.id, label: spec.label, enabled: reason === undefined, ...(reason === undefined ? {} : { reason }), ...(active === undefined ? {} : { active }) };
     });
   };
-  const refresh = (): void => { const next = states(), key = JSON.stringify(next); if (key === signature) return; snapshot = next; signature = key; for (const listener of listeners) listener(snapshot); };
+  const sameCommands = (a: readonly WorkbenchCommandState[], b: readonly WorkbenchCommandState[]): boolean => a.length === b.length && a.every((command, i) => { const previous = b[i]!; return command.id === previous.id && command.label === previous.label && command.enabled === previous.enabled && command.active === previous.active && command.reason === previous.reason; });
+  const refresh = (): void => { const next = states(); if (sameCommands(next, snapshot)) return; snapshot = next; for (const listener of listeners) listener(snapshot); };
   const queue = createWorkbenchCommandQueue(refresh);
   refresh();
   return {
     queue, refresh,
-    commands(): readonly WorkbenchCommandState[] { refresh(); return snapshot; },
+    commands(): readonly WorkbenchCommandState[] { return states(); },
     executeCommand(id: string): Promise<void> {
       refresh(); const state = snapshot.find(value => value.id === id), spec = specs.find(value => value.id === id);
       if (!spec || !state?.enabled) return Promise.reject(new DocumentError("InvalidOperation", state?.reason ?? "未知命令：" + id));

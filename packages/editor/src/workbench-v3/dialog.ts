@@ -37,13 +37,13 @@ export function createWorkbenchDialog(document: Document, options: WorkbenchDial
   const choices: { button: HTMLButtonElement; panel: HTMLDivElement }[] = [];
   const select = (index: number): void => { choices.forEach((item, i) => { item.button.setAttribute("aria-selected", String(i === index)); item.button.tabIndex = i === index ? 0 : -1; item.panel.hidden = i !== index; }); };
   const showError = (reason: unknown): void => { alert.textContent = reason instanceof Error ? reason.message : String(reason); alert.hidden = false; };
-  const dispose = (): void => { if (disposed) return; disposed = true; stopLabels?.(); stopLabels = undefined; dialog.remove(); };
+  const dispose = (): void => { if (disposed) return; disposed = true; if (dialog.open) dialog.close(); stopLabels?.(); stopLabels = undefined; dialog.remove(); };
   const close = (): void => { if (!busy && dialog.open) dialog.close(); else if (!busy) dispose(); };
   const restore = (): void => {
     const changed = options.selectionKey ? options.selectionKey() !== selection : false;
     if (options.restoreFocus) options.restoreFocus(submitted, changed); else if (!changed && trigger?.isConnected) trigger.focus({ preventScroll: true });
   };
-  dialog.addEventListener("close", () => { restore(); dispose(); });
+  dialog.addEventListener("close", () => { if (!disposed) restore(); dispose(); });
   dialog.addEventListener("cancel", event => { event.preventDefault(); close(); });
   dialog.addEventListener("keydown", event => {
     if (event.key !== "Enter" || event.isComposing || event.defaultPrevented || (event.target as Element).matches("textarea,select,button")) return;
@@ -55,7 +55,7 @@ export function createWorkbenchDialog(document: Document, options: WorkbenchDial
     accept.addEventListener("click", () => {
       if (busy || disposed) return;
       const invalid = Array.from(dialog.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>("input,select,textarea")).find(field => !field.checkValidity());
-      if (invalid) { invalid.reportValidity(); showError(invalid.validationMessage); return; }
+      if (invalid) { const index = choices.findIndex(item => item.panel.contains(invalid)); if (index >= 0) select(index); invalid.reportValidity(); showError(invalid.validationMessage); return; }
       busy = true; accept.disabled = cancel.disabled = true; alert.hidden = true;
       void Promise.resolve().then(options.onSubmit).then(() => { if (!disposed) { submitted = true; busy = false; dialog.close(); } }, reason => { if (!disposed) { busy = false; accept.disabled = cancel.disabled = false; showError(reason); } });
     });
@@ -67,7 +67,7 @@ export function createWorkbenchDialog(document: Document, options: WorkbenchDial
       button.addEventListener("click", () => select(index)); button.addEventListener("keydown", event => { if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return; event.preventDefault(); const next = event.key === "Home" ? 0 : event.key === "End" ? choices.length - 1 : (index + (event.key === "ArrowRight" ? 1 : -1) + choices.length) % choices.length; select(next); choices[next]!.button.focus(); }); return panel;
     },
     show(): void {
-      if (disposed || dialog.open) return; trigger ??= document.activeElement as HTMLElement | null; selection = options.selectionKey?.();
+      if (disposed || dialog.open) return; trigger ??= ((options.container?.getRootNode() as Document | ShadowRoot | undefined)?.activeElement ?? document.activeElement) as HTMLElement | null; selection = options.selectionKey?.();
       (options.container ?? document.body).append(dialog); ensureWorkbenchStyle(dialog, "doffi-workbench-chrome", workbenchChromeStyles); stopLabels = observeOfficeCheckboxLabels(dialog);
       try { dialog.showModal(); (Array.from(content.querySelectorAll<HTMLElement>("input:not(:disabled),textarea:not(:disabled),select:not(:disabled)")).find(field => !field.closest("[hidden]")) ?? footer.querySelector<HTMLElement>("button.primary:not(:disabled)") ?? dialog.querySelector<HTMLElement>("button:not(:disabled)") ?? dialog).focus(); } catch (error) { dispose(); throw error; }
     }, close, error: showError, dispose,

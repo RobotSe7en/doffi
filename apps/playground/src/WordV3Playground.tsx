@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createOpaqueId, createWordDocument, createWordChunkPlan, createWordKernelSession, encodeChunkManifest, encodeChunkSnapshot, InMemoryChunkStore, openDocument } from "@doffi/core";
 import type { WordKernelSession } from "@doffi/core";
 import type { WordV3WorkbenchInstance } from "@doffi/editor";
@@ -16,7 +16,7 @@ const examples = [
 ] as const;
 /** The host owns authorized bytes, codecs, fonts and session lifetime. */
 export function WordV3Playground({ initialFile, onBack }: { readonly initialFile?: File; readonly onBack: () => void }) {
-  const active = useRef<OpenedWord | undefined>(undefined), generation = useRef(0), abort = useRef<AbortController | undefined>(undefined), fileInput = useRef<HTMLInputElement | undefined>(undefined);
+  const active = useRef<OpenedWord | undefined>(undefined), generation = useRef(0), abort = useRef<AbortController | undefined>(undefined);
   const [opened, setOpened] = useState<OpenedWord | undefined>(undefined), [mode, setMode] = useState<"readonly" | "edit">("readonly"), [busy, setBusy] = useState(true), [name, setName] = useState("新建文档.docx"), [error, setError] = useState("");
   const report = (failure: unknown): void => setError(failure instanceof Error ? failure.message : String(failure));
   async function release(value: OpenedWord | undefined): Promise<void> { if (value) { await value.workbench?.dispose(); await value.session.dispose(); } }
@@ -51,11 +51,18 @@ export function WordV3Playground({ initialFile, onBack }: { readonly initialFile
     try { await value.workbench?.editor.idle(); await value.session.flush(); if (active.current === value) await renderV3Output(value.store, name, format); }
     catch (failure) { if (active.current === value) report(failure); } finally { if (active.current === value) setBusy(false); }
   }
+  const callbacksRef = useRef({ open, save, output, onBack }); callbacksRef.current = { open, save, output, onBack };
+  const controls = useMemo(() => createV3HostControls({ kind: "Word", extension: "docx", exampleLabel: "Word 示例文档", examples, busy,
+    onFile: file => { void callbacksRef.current.open(file); }, onExample: path => { void callbacksRef.current.open(undefined, path); },
+  }), []);
+  const hostActions = useMemo(() => ({ onNew: () => callbacksRef.current.open(), onOpen: () => controls.input.click(), onOpenFile: (file: File) => callbacksRef.current.open(file),
+    onExportNative: () => callbacksRef.current.save(), onExportPdf: () => callbacksRef.current.output("pdf"), onExportPng: () => callbacksRef.current.output("png"), onBack: () => callbacksRef.current.onBack(), headerExtras: controls.element,
+  }), [controls]);
+  useEffect(() => controls.setBusy(busy), [controls, busy]);
   return <main className="v3-workbench" style={{ height: "100dvh", minHeight: 0, position: "relative" }}>
     {opened && <WordWorkbench session={opened.session} title={name} mode={mode} busy={busy} canvas={{ fonts: wordWebFonts }} onModeChange={setMode} onError={report}
       onWorkbenchChange={workbench => { if (!workbench) return; opened.workbench = workbench; void workbench.ready.then(() => { if (active.current === opened && opened.workbench === workbench) setBusy(false); }, failure => { if (active.current === opened && opened.workbench === workbench) { report(failure); setBusy(false); } }); }}
-      hostActions={{ onNew: () => open(), onOpen: () => fileInput.current?.click(), onOpenFile: file => open(file), onExportNative: save, onExportPdf: () => output("pdf"), onExportPng: () => output("png"), onBack,
-        headerExtras: () => createV3HostControls({ kind: "Word", extension: "docx", exampleLabel: "Word 示例文档", examples, busy, onFile: file => { void open(file); }, onExample: path => { void open(undefined, path); }, onInput: input => { fileInput.current = input; } }) }} />}
+      hostActions={hostActions} />}
     {!opened && <div role="status">正在准备文档…<button onClick={onBack}>返回首页</button><button onClick={() => void open()}>新建文档</button></div>}
     {error && <div role="alert" style={{ position: "absolute", bottom: 32, left: 8, right: 8, zIndex: 20, background: "#fff0f0", color: "#9b1c1c", padding: 8 }}>{error}<button aria-label="关闭错误提示" onClick={() => setError("")}>×</button></div>}
   </main>;

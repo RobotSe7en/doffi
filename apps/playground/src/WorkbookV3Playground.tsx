@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createOpaqueId, createWorkbookKernelSession, InMemoryWorkbookChunkStore } from "@doffi/core";
 import type { WorkbookKernelSession } from "@doffi/core";
 import type { WorkbookV3WorkbenchInstance } from "@doffi/editor";
@@ -14,7 +14,7 @@ interface OpenedWorkbook { readonly store: InMemoryWorkbookChunkStore; readonly 
 const examples = [["01-values-text.xlsx", "数值与文本"], ["02-styles-dates.xlsx", "样式与日期"], ["03-structure.xlsx", "行列与合并"], ["04-formulas-names.xlsx", "公式与名称"], ["05-native-table.xlsx", "原生表格"], ["06-rules-validation.xlsx", "条件格式与验证"], ["07-three-charts.xlsx", "基础图表"], ["08-images-shapes.xlsx", "图片与形状"], ["09-classic-notes.xlsx", "经典批注"], ["10-modern-threads.xlsx", "现代批注"], ["11-print-layout.xlsx", "打印布局"], ["12-multi-sheet-filter.xlsx", "多表筛选"], ["13-date-1904.xlsx", "1904 日期"], ["14-preserved-formulas.xlsx", "公式保真"], ["15-ten-thousand-rows.xlsx", "一万行数据"], ["16-sparse-far-cell.xlsx", "稀疏远端单元格"]] as const;
 /** The host owns authorized bytes, codecs, fonts and session lifetime. */
 export function WorkbookV3Playground({ initialFile, onBack }: { readonly initialFile?: File; readonly onBack: () => void }) {
-  const active = useRef<OpenedWorkbook | undefined>(undefined), generation = useRef(0), abort = useRef<AbortController | undefined>(undefined), fileInput = useRef<HTMLInputElement | undefined>(undefined);
+  const active = useRef<OpenedWorkbook | undefined>(undefined), generation = useRef(0), abort = useRef<AbortController | undefined>(undefined);
   const [opened, setOpened] = useState<OpenedWorkbook | undefined>(undefined), [mode, setMode] = useState<"readonly" | "edit">("readonly"), [busy, setBusy] = useState(true), [name, setName] = useState("新建工作簿.xlsx"), [error, setError] = useState(""), [blank, setBlank] = useState(true);
   const report = (failure: unknown): void => setError(failure instanceof Error ? failure.message : String(failure));
   async function release(value: OpenedWorkbook | undefined): Promise<void> { if (value) { await value.workbench?.dispose(); await value.session.dispose(); } }
@@ -57,11 +57,18 @@ export function WorkbookV3Playground({ initialFile, onBack }: { readonly initial
       if (active.current === value) await renderV3Output(value.store, name, format, print, popup); else popup?.close();
     } catch (failure) { popup?.close(); if (active.current === value) report(failure); } finally { if (active.current === value) setBusy(false); }
   }
+  const callbacksRef = useRef({ open, save, output, onBack }); callbacksRef.current = { open, save, output, onBack };
+  const controls = useMemo(() => createV3HostControls({ kind: "Workbook", extension: "xlsx", exampleLabel: "工作簿示例", examples, busy,
+    onFile: file => { void callbacksRef.current.open(file); }, onExample: path => { void callbacksRef.current.open(undefined, path); },
+  }), []);
+  const hostActions = useMemo(() => ({ onNew: () => callbacksRef.current.open(), onOpen: () => controls.input.click(), onOpenFile: (file: File) => callbacksRef.current.open(file),
+    onExportNative: () => callbacksRef.current.save(), onExportPdf: () => callbacksRef.current.output("pdf"), onExportPng: () => callbacksRef.current.output("png"), onPrint: () => callbacksRef.current.output("pdf", true), onBack: () => callbacksRef.current.onBack(), headerExtras: controls.element,
+  }), [controls]);
+  useEffect(() => controls.setBusy(busy), [controls, busy]);
   return <main className="v3-workbench" style={{ height: "100dvh", minHeight: 0, position: "relative" }}>
     {opened && <WorkbookWorkbench session={opened.session} title={name} mode={mode} busy={busy} {...(blank ? { styleLabels: blankWorkbookStyleLabels } : {})} onModeChange={setMode} onError={report}
       onWorkbenchChange={workbench => { if (!workbench) return; opened.workbench = workbench; void workbench.ready.then(() => { if (active.current === opened && opened.workbench === workbench) setBusy(false); }, failure => { if (active.current === opened && opened.workbench === workbench) { report(failure); setBusy(false); } }); }}
-      hostActions={{ onNew: () => open(), onOpen: () => fileInput.current?.click(), onOpenFile: file => open(file), onExportNative: save, onExportPdf: () => output("pdf"), onExportPng: () => output("png"), onPrint: () => output("pdf", true), onBack,
-        headerExtras: () => createV3HostControls({ kind: "Workbook", extension: "xlsx", exampleLabel: "工作簿示例", examples, busy, onFile: file => { void open(file); }, onExample: path => { void open(undefined, path); }, onInput: input => { fileInput.current = input; } }) }} />}
+      hostActions={hostActions} />}
     {!opened && <div role="status">正在准备文档…<button onClick={onBack}>返回首页</button><button onClick={() => void open()}>新建工作簿</button></div>}
     {error && <div role="alert" style={{ position: "absolute", bottom: 32, left: 8, right: 8, zIndex: 20, background: "#fff0f0", color: "#9b1c1c", padding: 8 }}>{error}<button aria-label="关闭错误提示" onClick={() => setError("")}>×</button></div>}
   </main>;
