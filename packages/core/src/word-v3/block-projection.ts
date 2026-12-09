@@ -336,6 +336,13 @@ function markHtml(run: WordInlineRun, content: string, identity: string, ids: Se
     role ??= wordScriptRole(String.fromCodePoint(run.text.codePointAt(0) ?? 32));
     css.push(`font-family:var(--word-font-${role},var(--word-font-ascii,inherit))`);
   }
+  // The paragraph mark is a structural empty span directly owned by P/H.
+  // Formatting belongs on that span; wrapping it (especially in a link) would
+  // produce an invalid persisted source on native reopen.
+  if (run.embed?.kind === "paragraph-mark") {
+    const source = run.embed.source, style = [source.attributes.style, ...css].filter(Boolean).join(";");
+    return open({ tagName: source.tagName, attributes: { ...source.attributes, ...(style ? { style } : {}) } }) + `</${source.tagName}>`;
+  }
   const allocate = (candidate: string): string => {
     let nodeId = candidate, suffix = 0;
     while (ids.has(nodeId)) nodeId = candidate + "-" + ++suffix;

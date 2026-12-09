@@ -1,6 +1,6 @@
 # V1 → v3 用户功能迁移清单
 
-核对日期：2026-12-08；2026-12-09 的审查修复补记见文末。冻结对照：清理前主线 `a0573aacf72074ed021a24d457335e855fabadb9`；本轮起点 `f0fb57bd`（#46）；实施分支 `feat/v3-migration-excel-preview`。以当前 v3 为唯一实现主线，历史版本仅用于核对真实行为与迁移有效测试，不恢复旧 Session、单 HTML 持久化包或全量单元格 DOM。
+核对日期：2026-12-09。冻结对照：清理前主线 `a0573aacf72074ed021a24d457335e855fabadb9`；阶段 0／1 起点 `f0fb57bd`（#46），历史分支 `feat/v3-migration-excel-preview`；阶段 2 基于 main `b13f8bd9`，实施分支 `feat/v3-migration-workbench`。当前源的实现与验证见文末阶段 2 记录。以当前 v3 为唯一实现主线，历史版本仅用于核对真实行为与迁移有效测试，不恢复旧 Session、单 HTML 持久化包或全量单元格 DOM。
 
 本清单登记已有用户功能的迁移工作，不替换 R1／R2／R3 编号、放宽既有性能门槛或重写历史验收。旧 [Office 覆盖表](office-feature-coverage.md)及[功能缺口](office-feature-gaps.md)记录的是 V1 阶段；其中的“已完成”和指向已删除代码的引用不能作为 v3 完成证明。
 
@@ -15,7 +15,7 @@
 
 每一项按 **来源保留 → 预览 → 事务/命令 → 工作台入口 → Undo/Redo → 原生导出重开 → 组合/性能证据**核对，分别登记，全部满足该项声明范围后才关闭。读取与预览不能产生文档修改或历史；字体、几何与图片加载失败要明确报告。所有缓存属于当前会话/视图，迟到结果不得进入新工作表。
 
-阶段：0 清单；1 Excel 对象预览；2 SDK 公共工作台；3 三格式日常编辑；4 Word 页面/对象；5 Excel 完整流程；6 PPT 高级编辑；7 Word 引用/审阅/高级阅读；8 三格式整体验收。阶段 2～8 为后续工作，本轮只实施 0、1。
+阶段：0 清单；1 Excel 对象预览；2 SDK 公共工作台；3 三格式日常编辑；4 Word 页面/对象；5 Excel 完整流程；6 PPT 高级编辑；7 Word 引用/审阅/高级阅读；8 三格式整体验收。阶段 0／1 的历史记录保留；本轮交付阶段 2，阶段 3～8 继续开放，不以公共工作台交付提前关闭后续能力。
 
 性能验收环境决定（2026-12-09）：用户明确当前 i3 运行在虚拟机中，性能不足，后续性能门槛由 MacBook Air M5 验证。保留既有阈值、负载、断言和本机测量记录；当前源的 M5 性能验收待执行。继续迁移及必要的功能、正确性验证，不再把当前 i3 虚拟机的时延超限作为继续实施的阻塞项。
 
@@ -24,17 +24,17 @@
 | 清单项 | 当前状态 | 剩余工作与验收点 | 阶段 |
 | --- | --- | --- | --- |
 | C01 普通 JS / React 编辑器挂载 | 已有 | 保持宿主 Session 所有权、卸载释放、实例隔离；持续独立包消费检查 | 8 |
-| C02 SDK 可复用完整工作台 | 缺实现 | 将 Playground 功能区迁入 SDK 公共组件；宿主无需复制 TSX/CSS；普通 JS 与可选 React 同行为 | 2 |
-| C03 Office 选项卡和上下文选项卡 | 部分 | 当前为简化功能区；恢复实际可执行的选项卡及选区驱动的上下文工具 | 2 |
-| C04 命令状态、混合格式和异步可用性 | 部分 | 统一当前选区、只读、IME、在途命令和卸载状态；缺能力不得映射到近似命令 | 2、3 |
-| C05 菜单、属性对话框和焦点恢复 | 部分 | 恢复 V1 有效对话框，键盘提交/取消、焦点顺序、保留后续用户选区、单步撤销 | 2、3 |
+| C02 SDK 可复用完整工作台 | 阶段 2 完成 | 三格式 Plain JS 工作台、薄 React 包装、SSR、独立打包消费及 Playground 薄宿主已交付；当前源 M5 性能另列待复测 | 2 |
+| C03 Office 选项卡和上下文选项卡 | 阶段 2 完成 | 真实可执行选项卡、只读折叠／回退与选区驱动上下文工具已交付；后续能力未放置占位选项卡 | 2 |
+| C04 命令状态、混合格式和异步可用性 | 部分；阶段 2 已交付 | 已统一选区、只读、IME、在途命令和卸载门控，Word／PPT 当前格式混合态；阶段 3 继续补高级格式与完整命令等价，不用近似命令代替缺失能力 | 2、3 |
+| C05 菜单、属性对话框和焦点恢复 | 部分；阶段 2 已交付 | 公共菜单、原生对话框及本阶段链接／表格／行列尺寸／重命名／图表数据窗口已交付，含键盘、校验、焦点与单步撤销；阶段 3 高级属性窗口仍开放 | 2、3 |
 | C06 字体/字号与主题色菜单 | 部分 | 字体分组、可输入筛选、小数字号、缺字体提示、主题色和可逆悬停预览 | 3 |
-| C07 右键菜单与快捷键 | 部分 | 迁回 Word 已完成的正文/表格/对象右键与 Alt Key Tips；PPT/Excel 原本不完整的范围另记 | 2、7 |
-| C08 文件/打印入口与宿主回调 | 部分 | 保持三格式原生/PDF/PNG 输出；恢复可复用工作台回调、Word 系统打印，核对输出限制 | 2、8 |
+| C07 右键菜单与快捷键 | 部分；阶段 2 已交付 | Word 正文／表格／行内图片右键、隔离的 1～2 字符 Alt Key Tips、已有真实命令快捷键已迁回；阶段 7 高级阅读／引用范围仍开放，不宣称完整 PPT／Excel 右键 | 2、7 |
+| C08 文件/打印入口与宿主回调 | 部分；阶段 2 已交付 | 三格式宿主文件回调、Word 系统打印／预览、输出前草稿提交及 64 MiB 消息预算已交付；阶段 8 输出组合、跨环境和 M5 性能闭环仍开放 | 2、8 |
 | C09 批注、建议覆层和宿主协作 | 部分 | 保持 v3 永久锚点与建议分支；核对勾选、上下文、资源、接受/拒绝及单次 Agent 撤回的产品入口 | 5～8 |
 | C10 只读/编辑切换及资源释放 | 已有 | 保留同画布、只读保护、取消、Worker/监听器/URL 释放及来源不变测试 | 8 |
 
-当前依据：[React 入口](../packages/editor/src/react.ts)、[Word 工作台](../apps/playground/src/WordV3Playground.tsx)、[Excel 工作台](../apps/playground/src/WorkbookV3Playground.tsx)、[PPT 工作台](../apps/playground/src/PresentationV3Playground.tsx)。V1 依据为冻结版本的 [`react-office`](https://github.com/RobotSe7en/doffi/tree/a0573aacf72074ed021a24d457335e855fabadb9/packages/editor/src/react-office) 和 [`workbench.ts`](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/packages/editor/src/workbench.ts)。
+当前 SDK 依据：[Plain JS 公共入口](../packages/editor/src/workbench-v3/index.ts)、[React 包装](../packages/editor/src/react-v3/workbenches.ts)、[Word 工作台](../packages/editor/src/workbench-v3/word-workbench.ts)、[Excel 工作台](../packages/editor/src/workbench-v3/workbook-workbench.ts)、[PPT 工作台](../packages/editor/src/workbench-v3/presentation-workbench.ts)。Playground 三格式页面仅作薄宿主接入示例。V1 依据为冻结版本的 [`react-office`](https://github.com/RobotSe7en/doffi/tree/a0573aacf72074ed021a24d457335e855fabadb9/packages/editor/src/react-office) 和 [`workbench.ts`](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/packages/editor/src/workbench.ts)。
 
 ## Word
 
@@ -74,7 +74,7 @@
 | W32 内容控件 | 缺入口/缺实现 | 恢复已声明控件的创建、属性设置和填写，保留控件边界、选择和原生重开；不扩展任意表单运行时 | 7 |
 | W33 文字/对象/区域选择 | 部分 | 核对左侧行选择、对象和矩形区域选择、V1 已有的多选子集及相应批注行为；完整非连续文字编辑原本未验收 | 4、7 |
 
-当前依据：[v3 命令](../packages/editor/src/word-v3/commands.ts)、[输入](../packages/editor/src/word-v3/input.ts)、[功能区](../apps/playground/src/word/WordRibbon.tsx)、[修订](../packages/editor/src/word-v3/review.ts)。V1 依据：冻结版本的 [`word-command-types.ts`](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/packages/editor/src/rich-text/word-command-types.ts) 与对应 router、controls、`tests/browser/word-parity-*.spec.ts`；历史原生证据见 [Word 实机记录](native-office-macos-acceptance.md)。
+当前依据：[v3 命令](../packages/editor/src/word-v3/commands.ts)、[输入](../packages/editor/src/word-v3/input.ts)、[功能区](../packages/editor/src/workbench-v3/word-workbench.ts)、[修订](../packages/editor/src/word-v3/review.ts)。V1 依据：冻结版本的 [`word-command-types.ts`](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/packages/editor/src/rich-text/word-command-types.ts) 与对应 router、controls、`tests/browser/word-parity-*.spec.ts`；历史原生证据见 [Word 实机记录](native-office-macos-acceptance.md)。
 
 ## Excel
 
@@ -103,7 +103,7 @@
 | X21 单元格/绘图超链接 | 缺入口/部分实现 | 保留原生链接不等于能够查看/创建/修改/移除；恢复授权导航和相应选区交互 | 5 |
 | X22 填充与清除 | 部分 | 当前基础填充柄已有；核对公式/数列/格式等模式、清除内容/格式/批注及合并/引用/规则联动；快速填充模式识别原本未实现 | 3、5 |
 
-当前依据：[Canvas](../packages/render/src/workbook-v3/canvas-surface.ts)、[编辑器](../packages/editor/src/workbook-v3/editor.ts)、[功能区](../apps/playground/src/workbook/WorkbookRibbon.tsx)。V1 依据：[编辑验收矩阵](workbook-editing-acceptance.md)、冻结版本的 [`workbook`](https://github.com/RobotSe7en/doffi/tree/a0573aacf72074ed021a24d457335e855fabadb9/packages/editor/src/workbook) 及相应浏览器/原生组合测试。历史阶段验收不能直接关闭这些迁移项。
+当前依据：[Canvas](../packages/render/src/workbook-v3/canvas-surface.ts)、[编辑器](../packages/editor/src/workbook-v3/editor.ts)、[功能区](../packages/editor/src/workbench-v3/workbook-workbench.ts)。V1 依据：[编辑验收矩阵](workbook-editing-acceptance.md)、冻结版本的 [`workbook`](https://github.com/RobotSe7en/doffi/tree/a0573aacf72074ed021a24d457335e855fabadb9/packages/editor/src/workbook) 及相应浏览器/原生组合测试。历史阶段验收不能直接关闭这些迁移项。
 
 ## PowerPoint
 
@@ -126,7 +126,7 @@
 | P15 协作建议与定义作用域 | 部分 | 保持分支覆层；补页面/全局宿主入口、定义权限、间接影响和差异审查 | 6、8 |
 | P16 文稿尺寸与幻灯片背景 | 缺入口/部分实现 | 恢复当前文稿尺寸、页面背景及主题继承的设置和预览/输出一致性 | 6 |
 
-当前依据：[编辑器](../packages/editor/src/presentation-v3/editor.ts)、[功能区](../apps/playground/src/presentation/PresentationRibbon.tsx)、[属性面板](../apps/playground/src/presentation/InspectorPanel.tsx)。V1 依据：冻结版本的 [`presentation-editor.ts`](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/packages/editor/src/presentation-editor.ts) 及 `presentation/*-controls.ts`；旧宿主协议示例要随对应阶段改写，不能继续调用已退役 API。
+当前依据：[编辑器](../packages/editor/src/presentation-v3/editor.ts)、[功能区](../packages/editor/src/workbench-v3/presentation-workbench.ts)、[属性面板](../packages/editor/src/workbench-v3/presentation-panels.ts)。V1 依据：冻结版本的 [`presentation-editor.ts`](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/packages/editor/src/presentation-editor.ts) 及 `presentation/*-controls.ts`；旧宿主协议示例要随对应阶段改写，不能继续调用已退役 API。
 
 ## 不作为 V1 恢复项
 
@@ -140,7 +140,7 @@
 | 身份/鉴权、模型运行、网络房间和正式云存储 | 继续由宿主提供，SDK 不接入 Enterprise 私有数据 |
 | 精确旧浏览器、OS IME、原生 Office/WPS 实机 | 按实际环境分别记录；自动化或历史通过不代替本轮实机证据 |
 
-## 本轮实现与验证
+## 阶段 0／1 实现与验证（历史记录）
 
 阶段 0 已建立上述登记与历史状态提示。阶段 1 使用当前 v3 Kernel 的授权资源和有界几何/图表读取，复用第一方绘图、图片、图表和备注框布局；不反序列化完整工作簿、不重新导入 Office、不建立可编辑的第二文档源。图表读取在 Worker 内解析当前引用、按预算装载依赖并计算，未解析/不可求值的内容保留诊断而不读取历史图表缓存。
 
@@ -205,7 +205,7 @@
 
 三处问题均由本地回归先复现，再作最小修复：删除唯一可见经典备注的锚定行时清空旧对象视图及滚动扩展，Undo／Redo 恢复相应状态；固定对象的结构事务前后统一使用不含瞬态筛选行的源行列轴，避免无关插删行写入 `-30pt` 偏移；原生输出仅在有轴编辑和相关部件时投影预览，仅对 drawing／VML／comments 关系目标补写锚点，并复用 XML 解析入口、限制 UTF-8 字节数、节点及深度、拒绝 DTD。保留原有坐标／公式重写和原生对象 XML。
 
-最终源码在当前 Linux i3 虚拟机通过包构建、架构边界、静态兼容、应用／工具类型检查，以及 Core 预览／结构、XLSX 绘图往返／结构和 Chromium 对象预览 **5 文件／72 项测试**。覆盖四组移动／缩放标志、筛选后无关行插入／删除、Undo／Redo 和分块包重开、备注视图与滚动范围清理／恢复、无轴编辑时零预览投影、仅对相关部件补写锚点，以及 UTF-8 字节／节点／深度／DTD 边界。39 个本地文档链接与 `git diff --check` 通过；日志为 `.cache/neon-review/followup-final-{build,tests}.log` 和 `followup-types.log`。本次未重跑全仓、容量或 M5 性能验收，阶段 2 未开始。
+最终源码在当前 Linux i3 虚拟机通过包构建、架构边界、静态兼容、应用／工具类型检查，以及 Core 预览／结构、XLSX 绘图往返／结构和 Chromium 对象预览 **5 文件／72 项测试**。覆盖四组移动／缩放标志、筛选后无关行插入／删除、Undo／Redo 和分块包重开、备注视图与滚动范围清理／恢复、无轴编辑时零预览投影、仅对相关部件补写锚点，以及 UTF-8 字节／节点／深度／DTD 边界。39 个本地文档链接与 `git diff --check` 通过；日志为 `.cache/neon-review/followup-final-{build,tests}.log` 和 `followup-types.log`。该次修复尚未重跑全仓、容量或 M5 性能验收，当时阶段 2 未开始；后续阶段 2 记录见下节。
 
 ### Apple M5 竞态修复与最终源验收（2026-12-09）
 
@@ -216,3 +216,373 @@
 - **构建与静态检查**：`pnpm run build`、`pnpm run check:boundaries`、`pnpm run check:compat`、`pnpm run typecheck:built` 与 `git diff --check` 全部通过。
 - **连续稳定性与相关测试**：`packages/render/tests/workbook-v3-drawings-browser.test.ts` 连续 **5/5 次**全部通过（每次 11/11）；Core 预览／结构、XLSX 绘图／结构、浏览器对象预览及 Playground 工作台共 **6 文件／76 项测试**全部通过。
 - **默认 1,000 万格 UI 基准**（`node scripts/phase3-2-workbook-ui-benchmark.mjs`）：**`passed: true`** — 冷启动 `106.0ms`（`<2000ms`）、单格编辑 `3.8ms`（`<50ms`）、模式切换 `0.4ms`（`<50ms`）、单次绘制最大 `4.5ms`（`<16ms`）、滚动帧间隔 p50/p95 `16.7 / 16.8ms`（`<25ms`）、掉帧 `0`、丢弃请求 `0`、峰值 DOM `15`、热路径 `assetDigest` `0`。当前 Chromium 功能与 M5 基准不代替全仓回归、其他浏览器引擎、OS IME 或原生 Office／WPS 实机验收。
+
+## 阶段 2：SDK 公共工作台实现与验证
+
+### 交付范围与架构
+
+实施基线为 main `b13f8bd9`，首次交付可执行源码为 `466a041c`，分支保持 `feat/v3-migration-workbench`。Wave 0 冻结公共契约并通过门禁后，三个独立 worktree 分别完成 Word、Workbook、Presentation；本地合回后已删除这三个临时 worktree。未向 main 提交、合并、push 或发布 npm 包。
+
+`@doffi/editor` 提供三格式 `mount*V3Workbench`、统一命令状态与串行队列、原生对话框、菜单、Office 选项卡、隔离样式与 Word 打印助手。功能区、公式栏、缩略图、备注、检查器及协作审阅条均在原编辑画布外；底层会话仍是唯一文档源。普通入口零 React、Office、Node 依赖；所有样式随 TS／JS 输出，按 Document／ShadowRoot 和 styleId 单次注入。实例 ID 使用模块计数器，Alt Key Tips、菜单、ARIA 与焦点相互隔离。
+
+`@doffi/editor/react` 新增三个 `*Workbench` 薄包装，原有三个 `*Editor` 保持不变。回调通过 ref 更新，响应属性增量更新，SSR 不访问 DOM；卸载保留外部会话。Playground 三格式页面改用同一 SDK，仅负责文件／示例／新建、授权 Office 转换、字体与返回操作，旧的专用 TSX／CSS 已删除。
+
+Word 恢复文件、开始、插入、引用、审阅、视图及表格布局上下文工具，含混合格式、三种粘贴、8×8 快速表格、正文／表格／行内图片右键、1～2 字符 Key Tips、快捷键、查找替换、大纲与页码跳转。打印直接在目标文档渲染真实 Shadow DOM，预算失败及关闭路径释放 iframe／预览资源。整段超链接同时修复了段落标记不能被链接包裹的源投影规则，并增加原生 DOCX 导出重开与 Undo／Redo 回归。
+
+Workbook 外置公式栏、工作表标签、诊断、查找和协作审阅条，保留两张 Canvas、零单元格 DOM。命令、公式／浮动输入提交和在途粘贴共用串行队列；IME 与浮动整格编辑门控、切表诊断清理／恢复、取消草稿与审阅分支选择均有回归。PPT 外置虚拟缩略图、备注、属性与图表数据、批注／建议工具；表格、图表、对象上下文按选区显隐，支持混合格式与属性、F5／Shift+F5、四方向翻页、退出恢复页码与焦点。全屏请求保留同步用户激活，退出不恢复内部工具栏。
+
+输出保留宿主原生／PDF／PNG 回调，打印先同步打开窗口再提交草稿；转换前同时验证预计资产编码与完整 JSON 的 UTF-8 字节数，64 MiB 超限不发送、关闭预开窗口。预览 URL 在异常或窗口实际关闭时释放。卸载立即解除在途剪贴板读取的会话订阅，迟到结果以 `RevisionConflict` 拒绝。标题栏首个文件按钮在 busy 时禁用、空闲时恢复可用；Playground 的表格几何在同一次浏览器求值中解析并读取当前 DOM，避免后台分页替换后旧句柄失效。
+
+C02、C03 在阶段 2 声明范围内完成；C04、C05、C07、C08 仅登记阶段 2 已交付子集，阶段 3／7／8 剩余项继续开放。C09 保持当前 v3 批注、修订、建议分支入口，没有恢复 V1 单体 `workbench.ts` 请求／提案 UI。无真实命令的 Word 绘图／设计／布局／邮件、PPT 切换／动画／录制、Excel 自动化等选项卡未加入。
+
+### 回归测试与环境
+
+| 测试 | 本阶段覆盖 |
+| --- | --- |
+| [共享底座](../packages/editor/tests/workbench-v3-foundation.test.ts)（3 项） | 五维门控、状态去重、generation、同步观察者重入串行队列、LAN HTTP、ShadowRoot 样式／滚动、菜单／对话框键盘、首个按钮 busy／idle 与上下文扩展 |
+| [Word SDK](../packages/editor/tests/word-v3-sdk-workbench.test.ts)（11 项） | 双实例、只读／同画布、混合格式／冷片、Key Tips、正文／表格／图片菜单、剪贴板／迟到读取、表格／链接事务、快捷键、系统／预览打印预算、窄屏与释放 |
+| [Workbook SDK](../packages/editor/tests/workbook-v3-sdk-workbench.test.ts)（6 项） | 两 Canvas／零单元格 DOM、延迟 Worker／粘贴／公式队列、浮动／IME 门控、诊断、尺寸／重命名对话框、查找、宿主输出与审阅状态 |
+| [PPT SDK](../packages/editor/tests/presentation-v3-sdk-workbench.test.ts)（7 项） | 三类上下文、文本／属性混合态、表格／图表事务、外部备注 IME、全屏／焦点、图片克隆 Undo、双实例／窄屏、剪贴板／打印、宿主文件插槽名称隔离与 onOpenFile 交接 |
+| [React](../packages/editor/tests/react-v3.test.ts)（4 项，保留原 Editor 回归） | 三组件 Node SSR、真实 Plain JS 同行为、增量 props／回调、不重挂载、外部会话、迟到 ready 与异常回调清理 |
+| [独立包](../tests/package-consumption.test.ts)（4 项，扩展原测试） | 五包许可证与退役路径、独立 Plain JS ES2019 零 React、React 19 与严格公共声明、Node 消费 |
+| [Playground](../tests/playground-v3-workbench.test.ts)（5 项） | 三格式编辑／原生重开、LAN HTTP、同画布、诊断切表、Word Key Tips／右键／链接 Enter 与 Esc；原断言保留 |
+| [输出预算](../tests/playground-v3-output.test.ts)（3 项） | 超限零资产读取／零发送、UTF-8 JSON 字节、弹窗及 URL 异常／关闭清理 |
+| [原生 Word 合约](../packages/office/tests/docx-v3-editor-contract.test.ts) | 整段链接与段落标记投影、原生导出重开和历史恢复 |
+
+环境为 Ubuntu 25.10 x86_64、Linux `6.17.0-22-generic`、KVM 虚拟机、Intel Core i3-10100 @ 3.60GHz（8 逻辑 CPU）、Node `v24.13.0`。实际 Chromium 版本及四项基准原始指标见下表。使用仓库 [OFL 字体清单](../apps/playground/src/assets/word-fonts/sources.json) 的 Doffi Serif SC／Sans SC／Fangsong SC／Kai SC；`fonts/local/` 不存在，没有下载或打包私有字体。共享浏览器 Harness 以 ES2019 构建并提供 LAN HTTP、classic Worker 和仓库字体。
+
+所有验证严格顺序独占执行。计时器记录真实墙钟秒数与原始退出码；完整机器记录在 `/tmp/doffi-stage2-results.json`，每条日志为 `/tmp/doffi-stage2-<记录名>.log`。基准原始报告位于 `.cache/v3-stage2/reports/`；原脚本输出路径通过本地符号链接指向该目录，没有修改脚本。`scripts/` 保持 16 项；外部 `/home/danny/stress-600p.docx` 未复制或纳入 Git，压测仅以 `DOFFI_STRESS_DOCX` 指定并读取。所有运行均未设置 `DOFFI_UPDATE_ACCEPTANCE=1`，没有调整阈值、负载或断言。
+
+### 最终源码命令耗时与退出码
+
+| 记录名／顺序 | 实际命令 | 墙钟秒 | 退出码 | 结果 |
+| --- | --- | --- | --- | --- |
+| delivery-stress-file | `ls -lh /home/danny/stress-600p.docx` | 0.005 | 0 | 通过 |
+| delivery-clean-build | `pnpm exec tsc --build --clean && pnpm run build` | 68.549 | 0 | 通过 |
+| delivery-boundaries | `pnpm run check:boundaries` | 1.997 | 0 | 通过 |
+| delivery-compat | `pnpm run check:compat` | 3.697 | 0 | 通过 |
+| delivery-types | `pnpm run typecheck:built` | 32.639 | 0 | 通过 |
+| delivery-playground-build | `pnpm --filter @doffi/playground build` | 9.742 | 0 | 通过 |
+| delivery-scripts-count | `ls -1 scripts \| wc -l` | 0.005 | 0 | 16 |
+| delivery-all-tests | `pnpm exec vitest run --maxWorkers=1` | 420.072 | 0 | Test Files  138 passed (138); Tests  1468 passed (1468) |
+| delivery-e2e-1 | `pnpm exec vitest run --maxWorkers=1 tests/playground-v3-workbench.test.ts` | 21.556 | 0 | Test Files  1 passed (1); Tests  5 passed (5) |
+| delivery-e2e-2 | `pnpm exec vitest run --maxWorkers=1 tests/playground-v3-workbench.test.ts` | 21.505 | 0 | Test Files  1 passed (1); Tests  5 passed (5) |
+| delivery-e2e-3 | `pnpm exec vitest run --maxWorkers=1 tests/playground-v3-workbench.test.ts` | 22.881 | 0 | Test Files  1 passed (1); Tests  5 passed (5) |
+| delivery-node-render | `(cd packages/node && npx vitest run tests/render-service.test.ts)` | 4.88 | 0 | Test Files  1 passed (1); Tests  1 passed (1) |
+| delivery-smoke | `node scripts/v3-wave-b-smoke.mjs` | 7.535 | 0 | passed: true, Chromium 156.0.8078.4 |
+| delivery-word-benchmark | `DOFFI_STRESS_DOCX=/home/danny/stress-600p.docx node scripts/phase2-4-word-acceptance.mjs` | 266.856 | 1 | 见下列原始指标与分类 |
+| delivery-workbook-benchmark | `node scripts/phase3-2-workbook-ui-benchmark.mjs` | 13.123 | 1 | 见下列原始指标与分类 |
+| delivery-presentation-benchmark | `node scripts/phase4-2-presentation-ui-benchmark.mjs` | 8.01 | 0 | 见下列原始指标与分类 |
+| delivery-node-benchmark | `node scripts/phase5-1-node-benchmark.mjs` | 10.593 | 1 | 见下列原始指标与分类 |
+| delivery-diff-check | `git diff --check` | 0.006 | 0 | 通过 |
+
+### 四项基准实测
+
+浏览器为 Chromium `156.0.8078.4`。以下毫秒数直接读取原始 JSON，未改变阈值或失败退出码。
+
+#### Word：三组样本
+
+| 样本 | 完整文档时延 ms | 编辑时延 ms | 页／目录／修订／DOM／摘要 | 编辑结构／卸载／错误 | passed |
+| --- | --- | --- | --- | --- | --- |
+| synthetic-complex-1760-pages | {"coldMs": 400.59999990463257, "tocMs": 1604.0999999046326, "styleMs": 63.299999952316284, "mergeMs": 75.89999997615814, "revisionsMs": 49.199999928474426} | {"modeMaxMs": 5.300000071525574, "typingMaxMs": 28.399999976158142, "reviewMaxMs": 44.60000002384186, "widthDragMs": 172.20000004768372} | {"tocEntries": 662, "revisionCount": 220, "revisionRecordsAfter": 0, "physicalPages": 1803, "peakDom": 6397, "digestCalls": 0, "errors": []} | {"peakDom": 2139, "selectAllColdPreserved": true, "coldBodyChunksBefore": 127, "coldBodyChunksAfterAll": 126, "modePreserved": true, "selectionCanvasConstant": true, "modeChildListMutations": 0, "coldSelectionAssetDigestCalls": 0, "digestCalls": 0, "disposedPins": 0, "disposedDom": 0, "disposedListeners": true, "selectionReadChunks": ["s0.c133"], "errors": []} | false |
+| stress-600p.docx | {"coldMs": 454.7000000476837, "tocMs": null, "styleMs": 83.79999995231628, "mergeMs": 94.39999997615814, "revisionsMs": 424.40000009536743} | {"modeMaxMs": 4.399999976158142, "typingMaxMs": 87.30000007152557, "reviewMaxMs": 72.89999997615814, "widthDragMs": 164.29999995231628} | {"tocEntries": 0, "revisionCount": 220, "revisionRecordsAfter": 0, "physicalPages": 811, "peakDom": 2388, "digestCalls": 0, "errors": []} | {"peakDom": 3963, "selectAllColdPreserved": true, "coldBodyChunksBefore": 302, "coldBodyChunksAfterAll": 301, "modePreserved": true, "selectionCanvasConstant": true, "modeChildListMutations": 0, "coldSelectionAssetDigestCalls": 0, "digestCalls": 0, "disposedPins": 0, "disposedDom": 0, "disposedListeners": true, "selectionReadChunks": ["s0.c303"], "errors": []} | false |
+| stress-600p.docx:in-memory-native-TOC-variant | {"coldMs": 390, "tocMs": 1462, "styleMs": 125, "mergeMs": 107.79999995231628, "revisionsMs": 500.8000000715256} | {"modeMaxMs": 4.799999952316284, "typingMaxMs": 27.199999928474426, "reviewMaxMs": 51.799999952316284, "widthDragMs": 552.3999999761581} | {"tocEntries": 661, "revisionCount": 220, "revisionRecordsAfter": 0, "physicalPages": 839, "peakDom": 7254, "digestCalls": 0, "errors": []} | {"peakDom": 4121, "selectAllColdPreserved": true, "coldBodyChunksBefore": 332, "coldBodyChunksAfterAll": 331, "modePreserved": true, "selectionCanvasConstant": true, "modeChildListMutations": 0, "coldSelectionAssetDigestCalls": 0, "digestCalls": 0, "disposedPins": 0, "disposedDom": 0, "disposedListeners": true, "selectionReadChunks": ["s0.c336"], "errors": []} | false |
+
+阈值保持：冷开 <1500ms、TOC <1000ms、样式／合并 <50ms、修订 <300ms、模式／输入 <50ms、审阅 <30ms、DOM <8000、热路径摘要 0。原件不假定包含 TOC；TOC 变体仅在内存中插入，外部文件保持原样。三组 `selectAllColdPreserved` 均为 true；全选的读片列表仅含既有断言允许的末片，中间冷片未预热。完整逐次输入／模式／审阅样本和全部布尔断言位于 `.cache/v3-stage2/reports/v3-phase2-4/metrics.json`。
+
+#### Workbook：默认 1,000 万格
+
+| 原始字段 | 实测值 |
+| --- | --- |
+| rows | 500000 |
+| columns | 20 |
+| actualCells | 10000000 |
+| formulas | 5000 |
+| preparationMs | 830.0720699999999 |
+| coldMs | 326.89999997615814 |
+| editMs | 18.199999928474426 |
+| modeMs | 0.6000000238418579 |
+| viewportPaintMs | [9.899999976158142,4.399999976158142,5.799999952316284,4,4.199999928474426,12.200000047683716,8.700000047683716,5.100000023841858,5.5,3.600000023841858,4.399999976158142,5.200000047683716,9.699999928474426,9.300000071525574,4.300000071525574,5.199999928474426,4.699999928474426,4.900000095367432,5.300000071525574,3.100000023841858,3.5,3.1999999284744263,3.4000000953674316,3.6999999284744263,6.199999928474426,8.599999904632568,2.899999976158142,8,16.199999928474426,5.700000047683716,5.200000047683716,5.799999952316284,8.699999928474426,6.200000047683716,7.100000023841858,8.100000023841858,10.700000047683716,3.899999976158142,3.799999952316284,5,6.300000071525574,7.200000047683716,6.899999976158142,6.400000095367432,5.600000023841858,5.800000071525574,10.899999976158142,8.5,9,4.299999952316284,4.700000047683716,3.600000023841858,4.600000023841858,11.200000047683716,2.799999952316284,3.200000047683716,4.5,3.4000000953674316,4.600000023841858,8.800000071525574,9.899999976158142,4.600000023841858,4.299999952316284,9.100000023841858,7.899999976158142,4.600000023841858,4.899999976158142,12,8.700000047683716,3.600000023841858,4.899999976158142,3,5.200000047683716,3.200000047683716,3.899999976158142,2.899999976158142,3.0999999046325684,3.399999976158142,3,2.700000047683716,4.700000047683716,3.200000047683716,3,3.4000000953674316,2.899999976158142,3.100000023841858,4,2.799999952316284,3.8000000715255737,2.600000023841858,2.9000000953674316,3,3.399999976158142,2.9000000953674316,2.5,3.200000047683716,2.899999976158142,2.6999999284744263,2.9000000953674316,3.799999952316284,3.200000047683716,5.5,6.800000071525574,3.100000023841858,3.1999999284744263,10.799999952316284,6,5.700000047683716,6.5,6.899999976158142,4.200000047683716,3,3,16.5,10,5.100000023841858,3.299999952316284,3.1999999284744263,7.300000071525574,6.5] |
+| frameIntervals | {"p50":16.699999999999818,"p95":16.799999999999272,"dropped":0,"count":360} |
+| peakDom | 15 |
+| digest | 0 |
+| sameCanvas | true |
+| sameIME | true |
+| heldIME | true |
+| imeValue | 中文输入 |
+| formula | 100 |
+| bottomReachable | true |
+| pasteUndo | true |
+| filled | 7 |
+| resized | 95 |
+| filtered | true |
+| sorted | true |
+| branchBefore | 1 |
+| accepted | true |
+| reverted | true |
+| mergedHit | true |
+| frozen | true |
+| disposed | true |
+| droppedRequests | 0 |
+| errors | [] |
+| pageErrors | [] |
+| diagnostics | [] |
+| passed | false |
+
+阈值保持：冷开 <2000ms、编辑／模式 <50ms、每次 viewportPaint <16ms、帧间隔 p95 <25ms、掉帧 <=3、DOM <100、热路径摘要 0。完整报告为 `.cache/v3-stage2/reports/v3-phase3-2/metrics.json`。
+
+#### Presentation：200 页
+
+| 原始字段 | 实测值 |
+| --- | --- |
+| workload | {"slides":200,"highDefinitionPointers":200,"width":4096,"height":2304,"imageByteLength":42599,"imageSha256":"2f22570f712d90f98079065b4005f43683c0443b99cc87ed273e491c210b933e","charts":200,"audioPointers":10,"videoPointers":10,"nativeAudioBytes":16044,"nativeVideoBytes":732,"masterInheritance":true} |
+| coldOpenMs | 211.89999997615814 |
+| coldSlide150Ms | 11 |
+| slideSwitchesMs | [10.299999952316284,10.100000023841858,7.399999976158142,10.700000047683716,6.100000023841858,10.799999952316284,7.899999976158142,12.5] |
+| modeSwitchMs | 1.899999976158142 |
+| frameP50Ms | 16.699999999999818 |
+| frameP95Ms | 16.799999999999727 |
+| droppedFrames | 1 |
+| peakBytes | 42211674 |
+| peakThumbs | 64 |
+| peakThumbDom | 12 |
+| mountedSlides | 1 |
+| sameStage | true |
+| imeUncommitted | true |
+| imeCommitted | true |
+| playback | [{"kind":"audio","streaming":true,"time":0.014888,"duration":1},{"kind":"video","streaming":true,"time":0.250091,"duration":0.250091}] |
+| nonImageBinaryReads | 0 |
+| hotAssetDigestCalls | 0 |
+| digestThroughDispose | 0 |
+| disposed | {"dom":0,"thumbs":0,"thumbnailBytes":0,"mediaBytes":0} |
+| pageErrors | [] |
+| error | null |
+| passed | true |
+| source | {"files":["packages/editor/src/presentation-v3/clipboard.ts","packages/editor/src/presentation-v3/editor.ts","packages/editor/src/presentation-v3/index.ts","packages/editor/src/presentation-v3/state.ts","packages/editor/src/presentation-v3/text-input.ts","packages/render/src/presentation-v3/chart-thumbnail.ts","packages/render/src/presentation-v3/index.ts","packages/render/src/presentation-v3/media-scheduler.ts","packages/render/src/presentation-v3/print-v3.ts","packages/render/src/presentation-v3/scene.ts","packages/render/src/presentation-v3/slide-painter.ts","packages/render/src/presentation-v3/slide-stage.ts","packages/render/src/presentation-v3/text-layout.ts","packages/render/src/presentation-v3/thumbnail-strip.ts"],"sha256":"89e7a3a25be67fd565cf2df55cc2a0f31e296f776c08ca997f4bdc3857b5a403"} |
+
+阈值保持：冷开 <1000ms、冷跳／每次切页 <30ms、模式 <50ms、帧间隔 p95 <25ms、掉帧比例 <0.1、峰值 <150,000,000B、缩略图缓存 <=64／挂载 <15、仅一页 live slide、热路径摘要 0。完整报告为 `.cache/v3-stage2/reports/phase4-2-presentation-ui/metrics.json`。
+
+#### Node：大纲与三格式流水线
+
+| 原始字段 | 实测值 |
+| --- | --- |
+| date | 2026-12-09 13:47:59 |
+| node | v24.13.0 |
+| cpu | Intel(R) Core(TM) i3-10100 CPU @ 3.60GHz |
+| outlines | [{"kind":"document","load":{"chunks":100},"ms":6.287996999999905,"readChunk":0,"assetDigest":0,"chunks":100},{"kind":"presentation","load":{"slides":200},"ms":14.543831000000864,"readChunk":0,"assetDigest":0,"chunks":200}] |
+| pipelines | [] |
+| passed | false |
+
+大纲阈值保持每格式 <10ms、readChunk／assetDigest 为 0；完整报告为 `.cache/v3-stage2/reports/phase5-1-node/node.json`。若该脚本在大纲时延断言提前退出，后续 `pipelines: []` 表示流水线未执行，不能据此宣称其通过。
+
+### 结果判定与 M5 待复测
+
+最终源码的全量 138 文件／1468 项、连续三次 Playground（每次 5 项）、Node 渲染服务以及 LAN HTTP Smoke 均通过。Smoke 三格式 `sameCanvas === true`、Workbook 两 Canvas／零单元格 DOM、Word 打印页数标记和 classic Worker 均通过，`errors === []`。四项基准的原始退出码分别为 **1／1／0／1**，判定如下。
+
+| 基准／样本 | 失败性质或通过范围 |
+| --- | --- |
+| Word synthetic-complex-1760-pages | 仅时延：tocMs=1604.0999999046326ms（要求 <1000ms）；styleMs=63.299999952316284ms（要求 <50ms）；mergeMs=75.89999997615814ms（要求 <50ms）；reviewMaxMs=44.60000002384186ms（要求 <30ms）。其余功能、DOM、摘要、冷片与卸载指标符合原断言 |
+| Word stress-600p.docx | 仅时延：styleMs=83.79999995231628ms（要求 <50ms）；mergeMs=94.39999997615814ms（要求 <50ms）；revisionsMs=424.40000009536743ms（要求 <300ms）；typingMaxMs=87.30000007152557ms（要求 <50ms）；reviewMaxMs=72.89999997615814ms（要求 <30ms）。其余功能、DOM、摘要、冷片与卸载指标符合原断言 |
+| Word stress-600p.docx:in-memory-native-TOC-variant | 仅时延：tocMs=1462ms（要求 <1000ms）；styleMs=125ms（要求 <50ms）；mergeMs=107.79999995231628ms（要求 <50ms）；revisionsMs=500.8000000715256ms（要求 <300ms）；reviewMaxMs=51.799999952316284ms（要求 <30ms）。其余功能、DOM、摘要、冷片与卸载指标符合原断言 |
+| Workbook 1,000 万格 | 仅时延：120 次绘制中 `16.199999928474426 / 16.5ms` 超出 `<16ms`；其余功能与结构实测值符合原断言 |
+| PPT 200 页 | 全项通过，包含时延、媒体流、缓存／挂载预算、摘要及卸载归零 |
+| Node | Word 大纲 `6.287996999999905ms`；PPT 大纲 `14.543831000000864ms` 超过 `<10ms`，两者原始读片／摘要计数均为 0。脚本在 PPT 时延断言退出，**Workbook 大纲、Workbook 末格语义读取及三格式流水线未执行**；`pipelines: []` 不作为通过证据 |
+
+Ubuntu i3 已执行的功能与结构验证通过，Apple M5 性能门禁待复测。Node 本轮未执行的范围也须在 M5 上补齐；不能据当前结果宣称四项完整性能／容量闭环通过。
+
+另保留早一源码轮次 `accepted-all-tests` 的既有 Core CPU fuzz 超限：`258.47241799999983ms`（阈值 `<250ms`，全轮 1467 通过／1 时延失败，退出 1）；按约定单独复测一次为 `262.917316ms`（6 通过／1 时延失败，退出 1），未改断言。后续因修正 PPT 文件输入名称而执行的最终源码全量轮为 1468 通过；这不删除前述原始失败，也不代替 M5 性能验收。
+
+### 开发期修复摘要
+
+早期非零退出轮次涉及只读／编辑同页重挂载、备注空写、动态表格操作、整段链接的段落标记、浮动输入恢复、迟到 ready、文件插槽名称、脱离文档的几何句柄与剪贴板退订；后续源码已修复并通过相关回归。临时 worktree 的依赖装配、类型及夹具修正不再逐条展开。有计时的原始命令、耗时和退出码仍保留在下表，未将旧失败改记为通过；未经过计时器的最早 `dialog.reportValidity` 编译探查仅保留 `.cache/v3-stage2/wave0-build.log`，不补造时间。i3 性能失败及其阈值、负载另表原样保留。
+
+### 保留的边界与下一阶段
+
+Apple M5 性能门禁待复测。上述 Chromium 自动化未替代精确 Chrome 109／Firefox 115 ESR、其他操作系统 IME、原生 Microsoft Office／WPS 实机或视觉全矩阵验收；ES2019 与 CSS 静态门禁不等于这些实机已经验证。
+
+当前 v3 形状 Schema 实际提供 16 种预设，本阶段选择器完整暴露这 16 种，未为计划中的“17 种”增加无实现占位。Workbook 样式入口应用已有格式 token，并可用现有 token 名称／宿主标签展示；高级原生命名样式的创建、修改、关联与精确应用继续列在阶段 3，不把首个或近似子格式当作完整原生命名样式流程。Word 高级字体／段落窗口、特殊粘贴与引用／阅读，以及 PPT／Excel 完整右键不在本阶段闭包内。
+
+LAN HTTP 的系统剪贴板读取仍受浏览器授权约束：Word 尽力使用系统 API，允许时读取，否则使用有界会话缓冲；没有可用内容时给出 Ctrl／⌘+V 指引，不伪报成功。文件／导出未配置宿主回调的命令明确禁用并报告原因。SDK 不恢复身份、正式存储或模型运行，当前批注／修订／建议入口不代表 C09 后续请求／提案 UI 已完成。
+
+### 其余有计时的前置／开发期与文档命令
+
+下表保留最终轮以外的全部计时记录（包含失败、诊断、先红后绿、被新源码替代的轮次和文档检查），记录名对应原始日志；已停止的旧轮次不补造未执行项。最终轮已在上表单列。
+
+| 记录名 | 实际命令 | 墙钟秒 | 退出码 |
+| --- | --- | --- | --- |
+| wave0-build | `pnpm run build` | 16.032 | 2 |
+| wave0-build-fixed | `pnpm run build` | 12.821 | 0 |
+| wave0-boundaries | `pnpm run check:boundaries` | 1.902 | 0 |
+| wave0-compat | `pnpm run check:compat` | 3.532 | 0 |
+| wave0-types | `pnpm run typecheck:built` | 31.384 | 0 |
+| wave0-tests | `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/word-v3-workbench.test.ts packages/editor/tests/workbook-v3-workbench.test.ts packages/editor/tests/presentation-v3-workbench.test.ts packages/editor/tests/workbench-v3-foundation.test.ts` | 21.469 | 1 |
+| wave0-tests-fixed | `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/word-v3-workbench.test.ts packages/editor/tests/workbook-v3-workbench.test.ts packages/editor/tests/presentation-v3-workbench.test.ts packages/editor/tests/workbench-v3-foundation.test.ts` | 20.655 | 0 |
+| wave0-freeze-build | `pnpm run build` | 16.673 | 0 |
+| wave0-freeze-types | `pnpm run typecheck:built` | 31.517 | 0 |
+| wave0-final-build | `pnpm run build` | 17.158 | 0 |
+| wave0-final-tests | `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/word-v3-workbench.test.ts packages/editor/tests/workbook-v3-workbench.test.ts packages/editor/tests/presentation-v3-workbench.test.ts packages/editor/tests/workbench-v3-foundation.test.ts` | 21.426 | 0 |
+| wave0-input-regressions | `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/word-v3-clipboard.test.ts packages/editor/tests/word-v3-complete-interaction.test.ts packages/editor/tests/presentation-v3-interaction-closure-browser.test.ts` | 17.446 | 0 |
+| dialog-followup | `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/workbench-v3-foundation.test.ts` | 2.938 | 0 |
+| word-source-build | `pnpm exec tsc --build packages/editor/tsconfig.json` | 29.138 | 2 |
+| workbook-source-build | `pnpm exec tsc --build packages/editor/tsconfig.json` | 29.726 | 0 |
+| presentation-source-build | `pnpm exec tsc --build packages/editor/tsconfig.json` | 25.483 | 2 |
+| wave2-merged-build | `pnpm run build` | 17.524 | 0 |
+| wave2-sdk-regressions | `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/word-v3-sdk-workbench.test.ts packages/editor/tests/workbook-v3-sdk-workbench.test.ts packages/editor/tests/presentation-v3-sdk-workbench.test.ts packages/editor/tests/workbench-v3-foundation.test.ts` | 15.753 | 1 |
+| wave2-merged-types | `pnpm run typecheck:built` | 31.578 | 2 |
+| wave2-sdk-regressions-fixed | `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/word-v3-sdk-workbench.test.ts packages/editor/tests/workbook-v3-sdk-workbench.test.ts packages/editor/tests/presentation-v3-sdk-workbench.test.ts packages/editor/tests/workbench-v3-foundation.test.ts` | 14.987 | 0 |
+| wave2-host-build | `pnpm run build` | 16.138 | 0 |
+| wave2-react-output | `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/react-v3.test.ts tests/playground-v3-output.test.ts` | 6.004 | 1 |
+| wave2-react-output-fixed | `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/react-v3.test.ts tests/playground-v3-output.test.ts` | 6.138 | 1 |
+| wave2-react-output-final | `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/react-v3.test.ts tests/playground-v3-output.test.ts` | 5.894 | 1 |
+| wave2-integration | `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/react-v3.test.ts tests/playground-v3-output.test.ts tests/playground-v3-workbench.test.ts` | 83.204 | 1 |
+| wave2-edge-regressions | `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/react-v3.test.ts packages/editor/tests/workbench-v3-foundation.test.ts packages/editor/tests/workbook-v3-sdk-workbench.test.ts packages/editor/tests/presentation-v3-sdk-workbench.test.ts tests/playground-v3-workbench.test.ts` | 63.548 | 1 |
+| wave2-correctness-build | `pnpm run build` | 22.0 | 0 |
+| wave2-source-regressions | `pnpm exec vitest run --maxWorkers=1 packages/office/tests/docx-v3-editor-contract.test.ts packages/editor/tests/workbook-v3-sdk-workbench.test.ts packages/editor/tests/presentation-v3-sdk-workbench.test.ts packages/editor/tests/workbench-v3-foundation.test.ts tests/playground-v3-output.test.ts` | 14.937 | 1 |
+| wave2-final-integration-build | `pnpm run build` | 15.827 | 0 |
+| wave2-final-integration | `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/react-v3.test.ts packages/editor/tests/workbench-v3-foundation.test.ts packages/editor/tests/word-v3-sdk-workbench.test.ts packages/editor/tests/workbook-v3-sdk-workbench.test.ts packages/editor/tests/presentation-v3-sdk-workbench.test.ts packages/office/tests/docx-v3-editor-contract.test.ts tests/playground-v3-output.test.ts tests/playground-v3-workbench.test.ts` | 42.138 | 1 |
+| wave2-host-types | `pnpm run typecheck:built` | 31.278 | 2 |
+| wave2-ready-build | `pnpm run build` | 15.862 | 0 |
+| wave2-ready-regressions | `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/react-v3.test.ts packages/editor/tests/workbench-v3-foundation.test.ts packages/editor/tests/word-v3-sdk-workbench.test.ts packages/editor/tests/workbook-v3-sdk-workbench.test.ts packages/editor/tests/presentation-v3-sdk-workbench.test.ts packages/office/tests/docx-v3-editor-contract.test.ts tests/playground-v3-output.test.ts tests/playground-v3-workbench.test.ts` | 42.76 | 0 |
+| wave2-package-consumption | `pnpm exec vitest run --maxWorkers=1 tests/package-consumption.test.ts` | 28.227 | 0 |
+| wave2-types-final | `pnpm run typecheck:built` | 31.587 | 0 |
+| wave2-boundaries | `pnpm run check:boundaries` | 1.846 | 0 |
+| wave2-compat | `pnpm run check:compat` | 3.608 | 0 |
+| final-stress-file | `ls -lh /home/danny/stress-600p.docx` | 0.005 | 0 |
+| final-clean-build | `pnpm exec tsc --build --clean && pnpm run build` | 65.965 | 0 |
+| final-boundaries | `pnpm run check:boundaries` | 1.913 | 0 |
+| final-compat | `pnpm run check:compat` | 3.68 | 0 |
+| final-types | `pnpm run typecheck:built` | 31.449 | 0 |
+| final-playground-build | `pnpm --filter @doffi/playground build` | 9.722 | 0 |
+| final-scripts-count | `ls -1 scripts \| wc -l` | 0.006 | 0 |
+| final-all-tests | `pnpm exec vitest run --maxWorkers=1` | 395.082 | 0 |
+| clipboard-disposal-repro | `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/word-v3-sdk-workbench.test.ts -t "releases pending clipboard guards"` | 2.679 | 1 |
+| clipboard-disposal-fixed | `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/word-v3-sdk-workbench.test.ts` | 4.282 | 0 |
+| verified-stress-file | `ls -lh /home/danny/stress-600p.docx` | 0.005 | 0 |
+| verified-clean-build | `pnpm exec tsc --build --clean && pnpm run build` | 65.544 | 0 |
+| verified-boundaries | `pnpm run check:boundaries` | 1.897 | 0 |
+| verified-compat | `pnpm run check:compat` | 3.611 | 0 |
+| verified-types | `pnpm run typecheck:built` | 32.041 | 0 |
+| verified-playground-build | `pnpm --filter @doffi/playground build` | 9.421 | 0 |
+| verified-scripts-count | `ls -1 scripts \| wc -l` | 0.005 | 0 |
+| verified-all-tests | `pnpm exec vitest run --maxWorkers=1` | 404.668 | 0 |
+| verified-e2e-1 | `pnpm exec vitest run --maxWorkers=1 tests/playground-v3-workbench.test.ts` | 20.014 | 0 |
+| verified-e2e-2 | `pnpm exec vitest run --maxWorkers=1 tests/playground-v3-workbench.test.ts` | 20.007 | 1 |
+| geometry-race-diagnostic | `pnpm exec vitest run --maxWorkers=1 tests/playground-v3-workbench.test.ts -t "edits Word text, lists and tables"` | 9.065 | 0 |
+| geometry-detached-probe | `node /tmp/doffi-stage2-stale-geometry.mjs` | 1.057 | 0 |
+| geometry-readiness-fixed | `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/workbench-v3-foundation.test.ts tests/playground-v3-workbench.test.ts` | 22.65 | 0 |
+| accepted-stress-file | `ls -lh /home/danny/stress-600p.docx` | 0.005 | 0 |
+| accepted-clean-build | `pnpm exec tsc --build --clean && pnpm run build` | 69.31 | 0 |
+| accepted-boundaries | `pnpm run check:boundaries` | 1.984 | 0 |
+| accepted-compat | `pnpm run check:compat` | 3.667 | 0 |
+| accepted-types | `pnpm run typecheck:built` | 32.742 | 0 |
+| accepted-playground-build | `pnpm --filter @doffi/playground build` | 9.748 | 0 |
+| accepted-scripts-count | `ls -1 scripts \| wc -l` | 0.005 | 0 |
+| accepted-all-tests | `pnpm exec vitest run --maxWorkers=1` | 413.421 | 1 |
+| accepted-core-fuzz-recheck | `pnpm exec vitest run --maxWorkers=1 packages/core/tests/kernel-crdt-fuzz.test.ts` | 3.34 | 1 |
+| accepted-e2e-1 | `pnpm exec vitest run --maxWorkers=1 tests/playground-v3-workbench.test.ts` | 20.455 | 0 |
+| accepted-e2e-2 | `pnpm exec vitest run --maxWorkers=1 tests/playground-v3-workbench.test.ts` | 20.242 | 0 |
+| accepted-e2e-3 | `pnpm exec vitest run --maxWorkers=1 tests/playground-v3-workbench.test.ts` | 20.319 | 0 |
+| accepted-node-render | `(cd packages/node && npx vitest run tests/render-service.test.ts)` | 5.164 | 0 |
+| accepted-smoke | `node scripts/v3-wave-b-smoke.mjs` | 6.365 | 1 |
+| ppt-host-input-fixed | `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/presentation-v3-sdk-workbench.test.ts` | 4.0 | 0 |
+| ppt-host-input-build | `pnpm run build` | 18.087 | 0 |
+| ppt-host-input-smoke | `node scripts/v3-wave-b-smoke.mjs` | 7.123 | 0 |
+| documentation-checks | `python3 /tmp/doffi-stage2-doc-check.py && git diff --check` | 0.036 | 0 |
+
+文档收口：README、AGENTS、工作台说明与本清单的 118 个本地链接均存在，`git diff --check` 通过。
+
+
+## 终审 v2 定点修复（2026-12-09，基于 `694fde17`）
+
+本次修复源码提交为 `a3bd158dfc8bc26e03b7c377deab6ddd76db47a5`，只在 `feat/v3-migration-workbench` 本地提交。没有合并 main、push、发包或开始阶段 3；`scripts/` 未变，仍为 16 个；未复制仓库外压力 DOCX、设置 `DOFFI_UPDATE_ACCEPTANCE=1`、新增摘要计算或整串序列化防御。上述开发期临时 worktree 失败说明已精简，历史命令耗时、退出码与 i3 性能失败证据保留。
+
+修复范围：
+
+- Workbook／PPT 使用目标模式与 generation 去重，先处理同目标请求再检查 IME／在途命令；失败回滚目标模式，PPT 在备注提交后重新校验。受控 update 不触发模式通知、不提前提交配置。React 只更新变化字段，挂载 commit 不重复 update，busy 缺省恢复 false，className 由外层 div 独占；Playground 文件控件和 hostActions 保持同一 DOM／引用，回调从当前 ref 读取。
+- 命令直读不写快照或广播，refresh 按字段比较。Ribbon 控件扫描限于 header／panel／status 与显式受管节点，不覆盖文档画布或菜单；复用 specs 标签并接入无文本、aria-hidden 的 Office SVG。三格式 390px 均检查页面无横向溢出。Key Tips 不改变 tab 可访问名，Document 级登记包含 ShadowRoot 实例；对话框处理隐藏页签校验、ShadowRoot 触发焦点及卸载不回焦。
+- Word 按正文 DFS 顺序计算选区，跨正文选区跳过非正文 story，续段头的 CSS／列表状态每次扫描只解析一次，run 只合并格式。打印前置验证显式预算、按页面 setup 输出 pt 尺寸并释放提前结束路径；外部 HTML 恢复删除线和非透明高亮。恢复表格内边距右键定位、原生对象禁用菜单、表格网格 beforeOpen、图表目录文案、缩放边界和单页跳转禁用；大纲／目录／表格坐标与 refresh 去掉重复热路径。系统打印入口始终执行 system，配置宿主 onPrint 时快捷键仍交给宿主。
+- Workbook 优先读取当前系统剪贴板，规定情况再用会话缓冲；消息预算采用两段 UTF-8 快路径。选区 key 包含活动端点，反向选区刷新公式栏并清除 chosenStyle；样式引用缓存、工作表字段比较和 readiness／刷新守卫保留异步 busy 通知。
+- PPT 打开／插图同步触发文件选择，全屏启动中提前退出会恢复页码、工具区和焦点；合并终点输入独立于合并命令可用性。批注状态、建议和对象类型恢复中文，摘要变化更新选择器。复用传入状态和最近缩略图状态，舞台 onResize 只在 scale 变化时通知，工作台不另建 ResizeObserver。三格式相关快捷键保持 Alt／Shift 修饰键边界。
+
+额外复现并修复：Word 原生 dialog 关闭会在 close 事件前恢复旧 DOM 选区；提交操作不再自行回焦后，该旧选区曾覆盖新表格首段落。现在由关闭后的 restoreFocus 在宿主选择 epoch 未变时恢复本次提交的源选区，再统一回焦。链接／表格 Enter、校验、取消与 Undo 原回归均通过。
+
+### 顺序验证
+
+环境为 Linux `6.17.0-22-generic`、Intel Core i3-10100 KVM 虚拟机、Node `v24.13.0`、pnpm `10.28.2`、Chromium `156.0.8078.4`。下列命令按 1 → 2 → 3 → 4 顺序独占执行；未降低阈值、负载或断言。原始 stdout／stderr 和 `/usr/bin/time` 耗时／退出码保存在 `.cache/v3-terminal-v2/`。
+
+1. `pnpm run build && pnpm run check:boundaries && pnpm run check:compat && pnpm run typecheck:built`
+2. `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/workbench-v3-foundation.test.ts packages/editor/tests/word-v3-sdk-workbench.test.ts packages/editor/tests/workbook-v3-sdk-workbench.test.ts packages/editor/tests/presentation-v3-sdk-workbench.test.ts packages/editor/tests/react-v3.test.ts packages/editor/tests/word-v3-workbench.test.ts packages/editor/tests/word-v3-clipboard.test.ts packages/editor/tests/workbook-v3-workbench.test.ts packages/editor/tests/presentation-v3-workbench.test.ts packages/office/tests/docx-v3-editor-contract.test.ts tests/playground-v3-output.test.ts tests/playground-v3-workbench.test.ts tests/package-consumption.test.ts`
+3. `node scripts/v3-wave-b-smoke.mjs`
+4. `ls -1 scripts | wc -l`、`git diff --check`；另核对分支、禁止摘要新增、脚本差异、压力文件路径与 acceptance 环境变量。
+
+| 记录名／命令 | 墙钟秒 | 退出码 | 结果 |
+| --- | ---: | ---: | --- |
+| `01-static-fixed`：命令 1 | 56.03 | 0 | 构建、依赖边界、ES2019 静态兼容和应用／工具类型检查通过 |
+| `02-regressions`：命令 2 | 99.99 | 0 | **13 文件／91 项通过**，含独立打包消费与 Office 导出重开 |
+| `03-smoke`：命令 3 | 6.78 | 0 | `passed: true`，LAN HTTP／非 secure context，三格式 opened／sameCanvas 均 true，2 个 classic Worker，Word 打印 1 页，`errors: []` |
+| `04-scripts`：脚本数量 | 0.00 | 0 | **16** |
+| `04-diff`：差异空白检查 | 0.01 | 0 | 通过 |
+| `04-constraints`：内联分支／约束检查 | 0.05 | 0 | 分支、脚本、摘要新增及环境检查通过 |
+| `04-doc-audit`：内联 Markdown 本地链接与差异检查 | 0.03 | 0 | 本清单 39 个本地链接存在，`git diff --check` 通过 |
+
+### 本次前置检查与失败记录
+
+下列五文件定向命令指：`pnpm exec vitest run --maxWorkers=1 packages/editor/tests/workbench-v3-foundation.test.ts packages/editor/tests/word-v3-sdk-workbench.test.ts packages/editor/tests/workbook-v3-sdk-workbench.test.ts packages/editor/tests/presentation-v3-sdk-workbench.test.ts packages/editor/tests/react-v3.test.ts`。原始记录由 `/tmp/doffi-v2-*` 复制保留至同一 `.cache/v3-terminal-v2/`，没有将失败改记为通过。
+
+| 记录名／实际命令 | 墙钟秒 | 退出码 | 原因或结果 |
+| --- | ---: | ---: | --- |
+| `doffi-v2-typecheck`：`pnpm exec tsc --build tsconfig.json` | 11.31 | 2 | 对象 text 为布局配置而非字符串，摘要改从源节点读取 |
+| `doffi-v2-early`：五文件定向命令 | 22.13 | 1 | 28／31 通过；className、单页 goto 与零预算错误码的旧断言需按任务要求更新 |
+| `doffi-v2-focused`：五文件定向命令 | 24.51 | 1 | 35／38 通过；发现 Word dialog 旧选区回焦竞态，并修正 PPT 建议测试的 API 使用及实际备注写入后的画布身份断言时点 |
+| `doffi-v2-dialog-diagnostic`：`pnpm exec vitest run --maxWorkers=1 packages/editor/tests/word-v3-sdk-workbench.test.ts -t 'uses native link and table dialogs'` | 2.53 | 1 | 定点复现关闭后选区回到 p0，表格上下文隐藏 |
+| `doffi-v2-focused-fixed`：五文件定向命令 | 24.31 | 0 | **5 文件／38 项通过** |
+| `01-static`：命令 1 | 57.67 | 2 | 构建／边界／兼容已通过；工具类型检查发现新增测试的未使用变量，删除后重启顺序验证 |
+
+当前源码 **Apple M5 性能验收仍待复跑**。本次功能与正确性通过不代替性能门禁，也不重写历史 i3 超限值、历史 M5 证据或未验证的精确旧浏览器／系统 IME／原生 Office 范围。
+
+文档记录写入后的最终差异复核另存 `.cache/v3-terminal-v2/04-final-diff.{log,time}`，保留其实际耗时和退出码。
+
+## Apple M5 性能验收收口（2026-12-09，当前源码 `c717aea3`）
+
+在已推送的阶段 2 源码 `c717aea3`（在 `a3bd158d`／`d68f7d13` 之上最小修复 Word 原生对话框选区回滚与 PPT 全屏 `Escape` 竞态；该源码此前已在同机完成 `pnpm run build`、`check:boundaries`、`check:compat`、`typecheck:built`、13 个回归文件／91 项测试以及 `node scripts/v3-wave-b-smoke.mjs` 验证）上，严格按顺序独占执行四项官方 v3 性能基准及 Core CRDT 耗时检查。没有放宽任何阈值、负载或断言，未设置 `DOFFI_UPDATE_ACCEPTANCE=1`，未新增脚本（`scripts/` 仍为 16 个），未合并 `main`、发包或开始阶段 3。
+
+环境为 macOS Darwin `27.2.0` arm64（`Apple M5`）、Node `v24.16.0`、pnpm `10.28.2`、Chromium `158.0.8127.108`。仓库本地 `fonts/local/` 存在（被 Git 忽略、不进提交和包产物），浏览器基准同时使用 [OFL 字体清单](../apps/playground/src/assets/word-fonts/sources.json)（如 `phase3-2` 记录 `Doffi Sans SC`）。外部 `stress-600p.docx` 在本机不存在（`DOFFI_STRESS_DOCX` 未设置，也未复制到仓库中）。
+
+### 顺序验证（Apple M5）
+
+| 顺序 | 实际命令 | `/usr/bin/time -p` real 秒 | 退出码 | 结果 |
+| ---: | --- | ---: | ---: | --- |
+| 1 | `pnpm run build` | 4.43 | 0 | 构建与 Playground 打包通过 |
+| 2 | `node scripts/phase2-4-word-acceptance.mjs` | 11.43 | 0 | `passed: true`（`synthetic-complex-1760-pages`，`realOriginalMeasured: false`） |
+| 3 | `node scripts/phase3-2-workbook-ui-benchmark.mjs` | 8.23 | 0 | `passed: true`（1,000 万格，5,000 公式） |
+| 4 | `node scripts/phase4-2-presentation-ui-benchmark.mjs` | 4.55 | 0 | `passed: true`（200 页，4K 图片与音视频指针） |
+| 5 | `node scripts/phase5-1-node-benchmark.mjs` | 7.46 | 0 | `passed: true`（三格式大纲与三格式 Node 流水线全过） |
+| 6 | `pnpm exec vitest run --maxWorkers=1 packages/core/tests/kernel-crdt-fuzz.test.ts` | 1.17 | 0 | 7／7 通过（5,000 次中间编辑 + 200 Peritext marks `57.64ms`／用例 `59ms`，阈值 `<250ms`） |
+
+### 四项基准 M5 实测指标
+
+#### Word（`synthetic-complex-1760-pages`，`.cache/v3-phase2-4/metrics.json`）
+
+- 完整文档 `complete`：`coldMs: 170.89999985694885`（<1500）、`tocMs: 456.2999999523163`（<1000）、`styleMs: 14.599999904632568`（<50）、`mergeMs: 13.399999856948853`（<50）、`revisionsMs: 14.900000095367432`（<300）、`tocEntries: 662`、`revisionCount: 220`、`revisionRecordsAfter: 0`、`physicalPages: 1804`、`peakDom: 6397`（<8000）、`digestCalls: 0`、`styleRestored: true`、`mergeTextRestored: true`、`anchorsStable: true`、`threadVisible: true`、`resolved: true`、`errors: []`、`passed: true`。
+- 编辑器 `editor`：`modeMaxMs: 0.8999998569488525`（<50）、`typingMaxMs: 8`（<50）、`reviewMaxMs: 8.799999952316284`（<30）、`widthDragMs: 149.29999995231628`、`peakDom: 2139`、`selectAllColdPreserved: true`、`coldBodyChunksBefore: 127`、`coldBodyChunksAfterAll: 126`、`selectionReadChunks: ["s0.c133"]`、`selectionCanvasConstant: true`、`modeChildListMutations: 0`、`coldSelectionAssetDigestCalls: 0`、`digestCalls: 0`、`disposedPins: 0`、`disposedDom: 0`、`disposedListeners: true`、`pages: 1804`、`errors: []`、`passed: true`。
+
+#### Workbook（默认 1,000 万格，`.cache/v3-phase3-2/metrics.json`）
+
+- 规模与结构：`rows: 500000`、`columns: 20`、`actualCells: 10000000`、`formulas: 5000`、`preparationMs: 297.690541`、`reads: 1`、`sameCanvas: true`、`sameIME: true`、`heldIME: true`、`imeValue: "中文输入"`、`formula: 100`、`bottomReachable: true`、`pasteUndo: true`、`filled: 7`、`resized: 95`、`filtered: true`、`sorted: true`、`branchBefore: 1`、`accepted: true`、`reverted: true`、`mergedHit: true`、`frozen: true`、`disposed: true`、`droppedRequests: 0`。
+- 时延与预算：`coldMs: 104.20000004768372`（<2000）、`editMs: 3.799999952316284`（<50）、`modeMs: 0.5`（<50）、120 次 `viewportPaintMs` 为 `min=1.2000000476837158`／`p95=4.5`／`max=4.799999952316284`（<16）、`frameIntervals: {"p50": 16.699999999999818, "p95": 16.799999999999727, "dropped": 0, "count": 360}`（p95 <25、dropped <=3）、`peakDom: 15`（<100）、`digest: 0`、`diagnostics: []`、`errors: []`、`pageErrors: []`、`passed: true`。
+
+#### Presentation（200 页，`.cache/phase4-2-presentation-ui/metrics.json`）
+
+- 时延与帧率：`coldOpenMs: 81.79999995231628`（<1000）、`coldSlide150Ms: 3.200000047683716`（<30）、8 次 `slideSwitchesMs` 为 `min=1.1999998092651367`／`max=2.6000001430511475`（<30）、`modeSwitchMs: 0.7000000476837158`、`frameP50Ms: 16.699999999999818`、`frameP95Ms: 16.700000000000273`（<25）、`droppedFrames: 0`（比例 <0.1）。
+- 内存、缓存与清理：`peakBytes: 42211674`（<150,000,000）、`peakThumbs: 64`（<=64）、`peakThumbDom: 12`、`mountedSlides: 1`、`sameStage: true`、`imeUncommitted: true`、`imeCommitted: true`、`nonImageBinaryReads: 0`、`hotAssetDigestCalls: 0`、`digestThroughDispose: 0`、`disposed: {"dom": 0, "thumbs": 0, "thumbnailBytes": 0, "mediaBytes": 0}`、`pageErrors: []`、`error: null`、`source.sha256: "09ac900da68d4247008ea279eb683931641ae9215640dcc878822a4fc54553a1"`、`passed: true`。
+
+#### Node（三格式大纲与流水线，`.cache/phase5-1-node/node.json`）
+
+- 大纲：`document`（100 chunks）`1.8489169999999149ms`、`presentation`（200 slides）`1.9456249999998363ms`、`workbook`（`500000 x 20`、`10000000` cells、1954 chunks）`4.033750000000509ms`；三格式均 `<10ms`，且 `readChunk: 0`、`assetDigest: 0`。
+- 流水线：`docx` `775.3121249999995ms`（`ops: 1, exportBytes: 5888, pdfBytes: 80415, pages: 1`）、`xlsx` `708.5692920000001ms`（`ops: 1, exportBytes: 4538, pdfBytes: 44303, pages: 1`）、`pptx` `917.3353749999997ms`（`ops: 1, exportBytes: 6196, pdfBytes: 56866, pages: 1`）；生命周期均为 `["browser-open", "context-open", "context-close", "browser-close"]`，`passed: true`。
+
+### 覆盖边界说明
+
+- 以上四项基准及 Core fuzz 在 Apple M5 当前源码 `c717aea3` 上全部通过；Ubuntu Core i3 历史失败证据与 `92570476` 历史记录均原样保留。
+- `phase2-4` 在本机覆盖 `synthetic-complex-1760-pages`（`realOriginalMeasured: false`）；Ubuntu 机器上的外部 `/home/danny/stress-600p.docx` 未在本机出现且未写入仓库，若需在 M5 补测外部文件，可在提供外部路径后通过 `DOFFI_STRESS_DOCX=<path> node scripts/phase2-4-word-acceptance.mjs` 执行。
+- 精确 Chrome 109 / Firefox 115、系统级 OS IME 与原生 Microsoft Office / WPS 运行时仍属未验证范围。

@@ -23,6 +23,19 @@ async function fixture(paragraphs: readonly string[], continuation = false) {
 }
 function commands(session: WordKernelSession) { const selection = new WordV3Selection(session); return { selection, commands: new WordV3Commands(session, selection, work => work()) }; }
 
+it("reports mixed marks and applies true to a mixed selection without loading intervening cold chunks", async () => {
+  const { store, session } = await fixture(['<span data-node-id="bold-run" style="font-weight:bold">AB</span>CD', "cold", "last"]), c = commands(session);
+  c.selection.set({ chunkId: "s0.c0", nodeId: "p0", offset: 0 }, { chunkId: "s0.c0", nodeId: "p0", offset: 4 });
+  expect(wordV3SelectionFormat(session, c.selection.range)).toMatchObject({ bold: false, mixed: { bold: true } });
+  await c.commands.toggleMark("bold"); expect(wordV3SelectionFormat(session, c.selection.range)).toMatchObject({ bold: true });
+  await session.undo();
+  await session.ensureChunksLoaded(["s0.c2"]); const reads = vi.spyOn(store, "readChunk");
+  c.selection.set({ chunkId: "s0.c0", nodeId: "p0", offset: 0 }, { chunkId: "s0.c2", nodeId: "p2", offset: 4 });
+  const state = wordV3SelectionFormat(session, c.selection.range);
+  expect(state?.bold).toBe(false); expect(Object.values(state!.mixed).every(Boolean)).toBe(true); expect(Object.keys(state!.mixed)).toHaveLength(12); expect(reads).not.toHaveBeenCalled();
+  await session.dispose();
+});
+
 it("finds only complete logical paragraphs, preserves UTF-16 and bounds cold scans", async () => {
   const { store, session } = await fixture(["alpha😀", "beta alpha", "outside alpha"], true), read = vi.spyOn(store, "readChunk"), finder = new WordV3Find(session);
   expect(await finder.find("alpha")).toMatchObject({ matches: [], skippedIncompleteParagraphs: 1 });

@@ -31,6 +31,8 @@ export class PresentationV3Stage {
   private readonly themeStyle: HTMLStyleElement;
   private readonly observers: (() => void)[] = [];
   private readonly listeners = new Set<(view: SlideChunkView) => void>();
+  private readonly resizeListeners = new Set<(scale: number) => void>();
+  private lastScale = 1;
   private readonly ownMedia: boolean;
   private readonly fontProbes = new FontProbeCache();
   private fontResults: readonly FontResolution[] = [];
@@ -70,6 +72,7 @@ export class PresentationV3Stage {
   get scale(): number { return this.activePage ? Number(this.activePage.dataset.presentationScale ?? 1) : 1; }
   get mountedSlideCount(): number { return this.viewport.querySelectorAll(".presentation-v3-slide").length; }
   onSlide(listener: (view: SlideChunkView) => void): () => void { this.listeners.add(listener); return () => this.listeners.delete(listener); }
+  onResize(listener: (scale: number) => void): () => void { this.resizeListeners.add(listener); return () => { this.resizeListeners.delete(listener); }; }
   /** Keep the active input DOM alive during IME and local reconciliation. */
   holdRendering(hold: boolean): void { this.held = hold; if (!hold && this.dirty) { this.dirty = false; void this.refresh().catch(error => this.options.onError?.(error)); } }
   async refresh(): Promise<void> { if (this.requestedId) await this.showSlide(this.requestedId); }
@@ -109,7 +112,7 @@ export class PresentationV3Stage {
   }
   auditFonts(): readonly FontResolution[] { if (!this.activePage) return []; this.fontResults = resolvePreviewFontsInScope(this.element.ownerDocument, this.activePage, "[data-office-font-role]", this.fontProbes); return this.fontResults; }
   objectElement(nodeId: string): HTMLElement | undefined { return [...this.activePage?.querySelectorAll<HTMLElement>("[data-presentation-object]") ?? []].find(node => node.dataset.nodeId === nodeId); }
-  resize(): void { if (!this.activePage || !this.currentScene) return; const width = this.element.clientWidth || this.currentScene.width * 4 / 3, height = this.element.clientHeight || this.currentScene.height * 4 / 3, scale = Math.max(.01, Math.min(width / (this.currentScene.width * 4 / 3), height / (this.currentScene.height * 4 / 3))); this.activePage.style.transform = `scale(${scale})`; this.activePage.style.left = (width - this.currentScene.width * 4 / 3 * scale) / 2 + "px"; this.activePage.style.top = (height - this.currentScene.height * 4 / 3 * scale) / 2 + "px"; this.activePage.dataset.presentationScale = String(scale); }
-  dispose(): void { if (this.disposed) return; this.disposed = true; this.generation++; for (const off of this.observers.splice(0)) off(); if (this.frame) this.element.ownerDocument.defaultView!.cancelAnimationFrame(this.frame); this.frame = 0; if (this.ownMedia) this.media.dispose(); else this.media.beginSlide(); this.listeners.clear(); this.fontProbes.clear(); this.fontResults = []; this.viewport.replaceChildren(); this.root.replaceChildren(); this.element.remove(); this.activePage = undefined; this.currentScene = undefined; }
+  resize(): void { if (!this.activePage || !this.currentScene) return; const width = this.element.clientWidth || this.currentScene.width * 4 / 3, height = this.element.clientHeight || this.currentScene.height * 4 / 3, scale = Math.max(.01, Math.min(width / (this.currentScene.width * 4 / 3), height / (this.currentScene.height * 4 / 3))); this.activePage.style.transform = `scale(${scale})`; this.activePage.style.left = (width - this.currentScene.width * 4 / 3 * scale) / 2 + "px"; this.activePage.style.top = (height - this.currentScene.height * 4 / 3 * scale) / 2 + "px"; this.activePage.dataset.presentationScale = String(scale); if (scale !== this.lastScale) { this.lastScale = scale; this.resizeListeners.forEach(listener => listener(scale)); } }
+  dispose(): void { if (this.disposed) return; this.disposed = true; this.generation++; for (const off of this.observers.splice(0)) off(); if (this.frame) this.element.ownerDocument.defaultView!.cancelAnimationFrame(this.frame); this.frame = 0; if (this.ownMedia) this.media.dispose(); else this.media.beginSlide(); this.listeners.clear(); this.resizeListeners.clear(); this.fontProbes.clear(); this.fontResults = []; this.viewport.replaceChildren(); this.root.replaceChildren(); this.element.remove(); this.activePage = undefined; this.currentScene = undefined; }
 }
 export function mountPresentationV3Stage(container: HTMLElement, session: PresentationKernelSession, options?: PresentationV3StageOptions): PresentationV3Stage { return new PresentationV3Stage(container, session, options); }

@@ -30,9 +30,12 @@ async function open(kind: "Word" | "Excel" | "PPT"): Promise<{ page: Page; error
   expect(await page.evaluate(() => isSecureContext)).toBe(false);
   await page.getByRole("button", { name: "切换编辑", exact: true }).click(); return { page, errors };
 }
+async function workbenchTab(page: Page, name: string): Promise<void> { await page.getByRole("tablist", { name: "功能区", exact: true }).getByRole("tab", { name, exact: true }).click(); }
+function quickAction(page: Page, name: string) { return page.getByRole("toolbar", { name: "快速访问", exact: true }).getByRole("button", { name, exact: true }); }
 async function download(page: Page, extension: string): Promise<Uint8Array> {
   const waiting = page.waitForEvent("download"); await page.getByRole("button", { name: "下载 " + extension, exact: true }).click();
-  const path = await (await waiting).path(); if (!path) throw new Error("Missing Office download."); return new Uint8Array(await readFile(path));
+  const downloaded = await Promise.race([waiting, page.getByRole("alert").first().waitFor({ state: "visible" }).then(async () => { throw new Error("Export failed: " + await page.getByRole("alert").allTextContents()); })]);
+  const path = await downloaded.path(); if (!path) throw new Error("Missing Office download."); return new Uint8Array(await readFile(path));
 }
 async function wordCaret(page: Page, text = "", end = true, cell = false, all = false): Promise<void> {
   await page.waitForFunction(options => { const stage = document.querySelector("[data-word-v3-canvas]")?.shadowRoot?.querySelector('[role="textbox"]'); return !!stage && [...stage.querySelectorAll(options.cell ? "td p,td h1" : ".word-v3-body p,.word-v3-body h1,.word-v3-body h2")].some(node => !options.text || node.textContent?.includes(options.text)); }, { text, cell });
@@ -49,13 +52,13 @@ async function wordText(page: Page): Promise<string> { return page.locator("[dat
 async function workbookAddress(page: Page, address: string): Promise<void> {
   const input = page.getByRole("textbox", { name: "名称框", exact: true });
   await input.fill(address); await input.press("Enter");
-  await expect.poll(() => page.locator(".workbook-wb-status").textContent()).toContain("选区 " + address);
-  await page.waitForFunction(() => document.activeElement?.matches("[data-workbook-v3]") === true && !(document.querySelector(".workbook-wb-name") as HTMLInputElement | null)?.disabled);
+  await expect.poll(() => page.locator('[data-doffi-workbench="workbook"] footer[role="status"]').textContent()).toContain("选区 " + address);
+  await page.waitForFunction(() => document.activeElement?.matches("[data-workbook-v3]") === true && !(document.querySelector('[data-doffi-workbench="workbook"] [aria-label="名称框"]') as HTMLInputElement | null)?.disabled);
 }
 async function workbookFormula(page: Page, value: string): Promise<void> {
   const input = page.getByRole("textbox", { name: "公式栏", exact: true });
   await input.fill(value); await input.press("Enter");
-  await page.waitForFunction(() => document.activeElement?.matches("[data-workbook-v3]") === true && !(document.querySelector(".workbook-wb-formula") as HTMLInputElement | null)?.disabled);
+  await page.waitForFunction(() => document.activeElement?.matches("[data-workbook-v3]") === true && !(document.querySelector('[data-doffi-workbench="workbook"] [aria-label="公式栏"]') as HTMLInputElement | null)?.disabled);
 }
 async function clipboard(page: Page, type: "copy" | "paste", text = ""): Promise<string> {
   return page.locator("[data-workbook-v3-editor]").evaluate((element, data) => { const transfer = new DataTransfer(); if (data.text) transfer.setData("text/plain", data.text); element.querySelector<HTMLElement>("[data-workbook-v3]")!.dispatchEvent(new ClipboardEvent(data.type, { bubbles: true, cancelable: true, clipboardData: transfer })); return transfer.getData("text/plain"); }, { type, text });
@@ -74,37 +77,48 @@ it("edits Word text, lists and tables, replaces atomically and reopens the DOCX 
     await wordCaret(page, "needle needle"); await page.keyboard.press("Enter");
     await page.getByRole("button", { name: "有序列表", exact: true }).click();
     await page.keyboard.type("decimal item");
+    await workbenchTab(page, "插入");
+    await page.getByRole("button", { name: "表格", exact: true }).click();
+    await page.getByRole("menuitem", { name: "插入表格…", exact: true }).click();
     await page.getByRole("spinbutton", { name: "表格行数", exact: true }).fill("2");
     await page.getByRole("spinbutton", { name: "表格列数", exact: true }).fill("2");
     await page.getByRole("button", { name: "插入表格", exact: true }).click();
     await page.locator("[data-word-v3-canvas] .word-v3-stage td").first().waitFor();
-    await wordCaret(page, "", false, true); await page.getByRole("button", { name: "在下方插入行", exact: true }).click();
+    await wordCaret(page, "", false, true); await workbenchTab(page, "表格布局"); await page.getByRole("button", { name: "在下方插入行", exact: true }).click();
     await expect.poll(() => page.locator("[data-word-v3-canvas] .word-v3-stage table tr").count()).toBe(3);
-    await wordCaret(page, "", false, true); await page.getByRole("button", { name: "删除当前行", exact: true }).click();
+    await wordCaret(page, "", false, true); await workbenchTab(page, "表格布局"); await page.getByRole("button", { name: "删除当前行", exact: true }).click();
     await expect.poll(() => page.locator("[data-word-v3-canvas] .word-v3-stage table tr").count()).toBe(2);
-    await wordCaret(page, "", false, true); await page.getByRole("button", { name: "在右侧插入列", exact: true }).click();
+    await wordCaret(page, "", false, true); await workbenchTab(page, "表格布局"); await page.getByRole("button", { name: "在右侧插入列", exact: true }).click();
     await expect.poll(() => page.locator("[data-word-v3-canvas] .word-v3-stage table tr").first().locator("td").count()).toBe(3);
-    await wordCaret(page, "", false, true); await page.getByRole("button", { name: "删除当前列", exact: true }).click();
+    await wordCaret(page, "", false, true); await workbenchTab(page, "表格布局"); await page.getByRole("button", { name: "删除当前列", exact: true }).click();
     await expect.poll(() => page.locator("[data-word-v3-canvas] .word-v3-stage table tr").first().locator("td").count()).toBe(2);
     await page.locator("[data-word-v3-canvas]").evaluate(element => {
       const root = element.shadowRoot!, stage = root.querySelector<HTMLElement>('[role="textbox"]')!, cells = stage.querySelectorAll("td p"); stage.focus();
       const range = document.createRange(); range.setStart(cells[0]!, 0); range.setEnd(cells[1]!, 0);
       const selection = (root as ShadowRoot & { getSelection?: () => Selection }).getSelection?.() ?? document.getSelection()!; selection.removeAllRanges(); selection.addRange(range); document.dispatchEvent(new Event("selectionchange"));
     });
+    await workbenchTab(page, "表格布局");
     await page.getByRole("button", { name: "合并单元格", exact: true }).click();
+    await workbenchTab(page, "表格布局");
     await page.getByRole("button", { name: "拆分单元格", exact: true }).click();
     await expect.poll(() => page.locator("[data-word-v3-canvas] .word-v3-stage table tr").first().locator("td").count()).toBe(2);
-    const tableGeometry = () => page.locator("[data-word-v3-canvas] .word-v3-stage table").first().evaluate(table => ({ width: table.getBoundingClientRect().width, border: parseFloat(getComputedStyle(table.querySelector("td")!).borderTopWidth) }));
+    // Resolve and measure in one browser task: a locator's captured table can
+    // detach when the virtual page replaces its inner fragments before evaluate.
+    const tableGeometry = () => page.evaluate(() => {
+      const table = document.querySelector("[data-word-v3-canvas]")?.shadowRoot?.querySelector(".word-v3-stage table"), cell = table?.querySelector("td");
+      return table && cell ? { width: table.getBoundingClientRect().width, border: parseFloat(getComputedStyle(cell).borderTopWidth) } : { width: 0, border: 0 };
+    });
     await expect.poll(async () => (await tableGeometry()).width).toBeGreaterThan(200); expect((await tableGeometry()).border).toBeGreaterThan(0);
     await page.getByRole("button", { name: "切换查看", exact: true }).click();
     await expect.poll(async () => (await tableGeometry()).width).toBeGreaterThan(200); expect((await tableGeometry()).border).toBeGreaterThan(0);
     await page.getByRole("button", { name: "切换编辑", exact: true }).click();
+    await workbenchTab(page, "开始");
     await page.getByRole("button", { name: "替换", exact: true }).click();
     await page.getByRole("textbox", { name: "Word 查找内容", exact: true }).fill("needle");
     await page.getByRole("textbox", { name: "Word 替换内容", exact: true }).fill("replaced");
     await page.getByRole("button", { name: "全部替换", exact: true }).click();
     await expect.poll(() => wordText(page)).toContain("replaced replaced");
-    await page.getByRole("button", { name: "撤销", exact: true }).click(); await expect.poll(() => wordText(page)).toContain("needle needle");
+    await quickAction(page, "撤销").click(); await expect.poll(() => wordText(page)).toContain("needle needle");
     await page.getByRole("button", { name: "关闭查找", exact: true }).click(); await wordCaret(page, "needle needle");
     const nativePaste = await page.locator("[data-word-v3-canvas]").evaluate(element => {
       const stage = element.shadowRoot!.querySelector<HTMLElement>('[role="textbox"]')!;
@@ -114,6 +128,7 @@ it("edits Word text, lists and tables, replaces atomically and reopens the DOCX 
     });
     expect(nativePaste).toBe(true); await expect.poll(() => wordText(page)).toContain("LAN plain"); expect(await wordText(page)).not.toContain("RICH_HTML");
     await wordCaret(page, "Workbench title", true, false, true);
+    await workbenchTab(page, "插入");
     await page.getByRole("button", { name: "插入链接", exact: true }).click();
     await page.getByRole("textbox", { name: "链接地址", exact: true }).fill("https://example.com/workbench");
     await page.getByRole("button", { name: "应用链接", exact: true }).click();
@@ -129,7 +144,7 @@ it("edits Word text, lists and tables, replaces atomically and reopens the DOCX 
       expect(nodes.flatMap(node => node.runs ?? []).some(run => ({ ...run.sourceMarks, ...run.marks }).hyperlink === "https://example.com/workbench")).toBe(true);
     } finally { await session.dispose(); }
     await page.getByLabel("Word v3 打开 DOCX", { exact: true }).setInputFiles({ name: "roundtrip.docx", mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", buffer: Buffer.from(bytes) });
-    await expect.poll(() => page.locator(".word-wb-document-name").textContent()).toBe("roundtrip.docx");
+    await expect.poll(() => page.locator('[data-doffi-workbench="document"] header h1').textContent()).toBe("roundtrip.docx");
     await page.waitForFunction(() => !(document.querySelector("header button") as HTMLButtonElement).disabled);
     await expect.poll(async () => (await tableGeometry()).width).toBeGreaterThan(200); expect((await tableGeometry()).border).toBeGreaterThan(0);
     expect(errors).toEqual([]);
@@ -149,12 +164,12 @@ it("creates a local workbook, preserves styled formulas and relative copies, the
     const styles = page.getByRole("combobox", { name: "工作簿样式", exact: true });
     const styleId = await styles.locator("option").evaluateAll(options => (options as HTMLOptionElement[]).find(option => /^\d+$/.test(option.value) && option.value !== "0")?.value); expect(styleId).toBeDefined(); await styles.selectOption(styleId!); await page.getByRole("button", { name: "应用样式", exact: true }).click();
     await workbookAddress(page, "B3"); await expect.poll(() => page.getByRole("textbox", { name: "公式栏", exact: true }).inputValue()).toBe("=SUM(A1:A2)");
-    await expect.poll(() => page.locator(".workbook-wb-status").textContent()).toContain("选区 B3");
+    await expect.poll(() => page.locator('[data-doffi-workbench="workbook"] footer[role="status"]').textContent()).toContain("选区 B3");
     const tsv = await clipboard(page, "copy"); expect(tsv).toBe("30"); await workbookAddress(page, "C3"); await clipboard(page, "paste", tsv);
     await expect.poll(() => page.getByRole("textbox", { name: "公式栏", exact: true }).inputValue()).toBe("=SUM(B1:B2)");
-    await page.getByRole("button", { name: "撤销", exact: true }).click(); await workbookAddress(page, "C3"); await expect.poll(() => page.getByRole("textbox", { name: "公式栏", exact: true }).inputValue()).toBe("");
-    await page.getByRole("button", { name: "重做", exact: true }).click();
-    await workbookAddress(page, "A1:B3"); await page.getByRole("button", { name: "降序排序", exact: true }).click();
+    await quickAction(page, "撤销").click(); await workbookAddress(page, "C3"); await expect.poll(() => page.getByRole("textbox", { name: "公式栏", exact: true }).inputValue()).toBe("");
+    await quickAction(page, "重做").click();
+    await workbookAddress(page, "A1:B3"); await workbenchTab(page, "数据"); await page.getByRole("button", { name: "降序排序", exact: true }).click();
     await page.getByRole("button", { name: "按活动列筛选", exact: true }).click(); await page.getByRole("button", { name: "清除筛选", exact: true }).click();
     const counts = await page.locator("[data-workbook-v3-editor]").evaluate(element => ({ nodes: element.querySelectorAll("*").length, canvases: element.querySelectorAll("canvas").length, cells: element.querySelectorAll("td,th,[data-row][data-column]").length }));
     expect(counts.nodes).toBeLessThan(100); expect(counts.canvases).toBe(2); expect(counts.cells).toBe(0);
@@ -181,7 +196,7 @@ it("edits presentation objects and notes, clones atomically, exits fullscreen an
     expect(await page.locator(".presentation-v3-editor [role=toolbar]").count()).toBe(0);
   };
   try {
-    expect(await page.locator("header button").first().textContent()).toBe("切换查看");
+    expect(await page.getByRole("button", { name: "切换查看", exact: true }).count()).toBe(1);
     expect(await page.getByRole("textbox", { name: "演讲者备注", exact: true }).count()).toBe(1);
     const stage = await page.locator(".presentation-v3-stage").elementHandle();
     const paper = await page.locator(".presentation-v3-stage .presentation-v3-slide").elementHandle();
@@ -190,6 +205,7 @@ it("edits presentation objects and notes, clones atomically, exits fullscreen an
     expect(await stage!.evaluate(element => element === document.querySelector(".presentation-v3-stage"))).toBe(true);
     expect(await paper!.evaluate(element => element === document.querySelector(".presentation-v3-stage")!.shadowRoot!.querySelector(".presentation-v3-slide"))).toBe(true);
 
+    await workbenchTab(page, "插入");
     await page.getByRole("button", { name: "插入文本框", exact: true }).click();
     await page.locator('[data-presentation-object="text"]').first().dblclick();
     await page.locator('[data-presentation-editing="true"]').fill("工作台文字𠀀");
@@ -202,6 +218,7 @@ it("edits presentation objects and notes, clones atomically, exits fullscreen an
       await page.getByLabel(label, { exact: true }).press("Enter");
     }
     await page.getByRole("button", { name: "插入表格", exact: true }).click();
+    await workbenchTab(page, "表格布局");
     await page.getByRole("button", { name: "下方插入行", exact: true }).click();
     await page.getByRole("button", { name: "右侧插入列", exact: true }).click();
     await page.getByRole("button", { name: "合并单元格", exact: true }).click();
@@ -209,6 +226,7 @@ it("edits presentation objects and notes, clones atomically, exits fullscreen an
     await page.getByRole("button", { name: "删除行", exact: true }).click();
     await page.getByRole("button", { name: "删除列", exact: true }).click();
 
+    await workbenchTab(page, "插入");
     await page.getByRole("button", { name: "插入图表", exact: true }).click();
     const chartNodeId = await page.locator('[data-presentation-object="chart"]').getAttribute("data-node-id");
     expect(chartNodeId).toBeTruthy();
@@ -219,23 +237,26 @@ it("edits presentation objects and notes, clones atomically, exits fullscreen an
     await page.getByRole("button", { name: "应用图表数据", exact: true }).click();
     await page.getByLabel("插入图片文件", { exact: true }).setInputFiles({ name: "pending.png", mimeType: "image/png", buffer: Buffer.from(tinyPng()) });
     await expect.poll(() => page.locator('[data-presentation-object="image"] img').evaluateAll(images => images.filter(image => (image as HTMLImageElement).naturalWidth > 0).length)).toBe(1);
+    await workbenchTab(page, "审阅");
     await page.getByRole("button", { name: "批注", exact: true }).click();
     await page.getByLabel("新批注", { exact: true }).fill("图片批注");
     await page.getByRole("button", { name: "添加批注", exact: true }).click();
     await page.getByRole("button", { name: "解决批注", exact: true }).click();
     await page.getByRole("button", { name: "重新打开批注", exact: true }).click();
+    await workbenchTab(page, "开始");
     await page.getByRole("button", { name: "全选对象", exact: true }).click();
     const before = await objects().count(); expect(before).toBe(5);
     // No save/download/flush before cloning: image bytes remain in the session's pending CAS.
     await page.getByRole("button", { name: "克隆对象", exact: true }).click();
     await expect.poll(() => objects().count()).toBe(before * 2);
     await expect.poll(() => page.locator('[data-presentation-object="image"] img').evaluateAll(images => images.filter(image => (image as HTMLImageElement).naturalWidth > 0).length)).toBe(2);
-    await page.getByRole("button", { name: "撤销", exact: true }).click();
+    await quickAction(page, "撤销").click();
     await expect.poll(() => objects().count()).toBe(before);
     await expect.poll(() => page.locator('[data-presentation-object="image"] img').evaluateAll(images => images.filter(image => (image as HTMLImageElement).naturalWidth > 0).length)).toBe(1);
 
     const notes = page.getByRole("textbox", { name: "演讲者备注", exact: true });
     await notes.fill("宿主备注𠀀"); await notes.blur();
+    await workbenchTab(page, "幻灯片放映");
     await page.getByRole("button", { name: "开始放映", exact: true }).click(); await fullscreen();
     await notes.focus(); await page.keyboard.press("F5"); await fullscreen();
     expect(await page.getByRole("textbox", { name: "演讲者备注", exact: true }).count()).toBe(1);
@@ -272,18 +293,45 @@ it("clears chart diagnostics when switching to an existing blank worksheet and r
     await page.getByRole("combobox", { name: "工作簿示例", exact: true }).selectOption("07-three-charts.xlsx");
     await page.waitForFunction(() => (document.querySelector("header button") as HTMLButtonElement | null)?.disabled === false);
     await page.getByRole("button", { name: "切换编辑", exact: true }).click();
-    const original = (await page.getByRole("tab").first().textContent())!;
+    const sheetTabs = page.getByRole("tablist", { name: "工作表", exact: true }).getByRole("tab");
+    const original = (await sheetTabs.first().textContent())!;
     await page.getByRole("button", { name: "新增工作表", exact: true }).click();
-    await expect.poll(() => page.getByRole("tab").count()).toBe(2);
-    const blank = (await page.getByRole("tab").last().textContent())!;
-    await page.getByRole("tab", { name: original, exact: true }).click();
+    await expect.poll(() => sheetTabs.count()).toBe(2);
+    const blank = (await sheetTabs.last().textContent())!;
+    await page.getByRole("tablist", { name: "工作表", exact: true }).getByRole("tab", { name: original, exact: true }).click();
     await workbookAddress(page, "B2"); await workbookFormula(page, "=DOFFI_UNSUPPORTED(1)");
-    const messages = () => page.locator(".workbook-wb-font-notes p").allTextContents();
+    const messages = () => page.locator("[data-doffi-workbook-diagnostics] p").allTextContents();
     await expect.poll(messages).toContain("部分图表数据无法计算。");
-    await page.getByRole("tab", { name: blank, exact: true }).click();
+    await page.getByRole("tablist", { name: "工作表", exact: true }).getByRole("tab", { name: blank, exact: true }).click();
     await expect.poll(messages).not.toContain("部分图表数据无法计算。");
-    await page.getByRole("tab", { name: original, exact: true }).click();
+    await page.getByRole("tablist", { name: "工作表", exact: true }).getByRole("tab", { name: original, exact: true }).click();
     await expect.poll(messages).toContain("部分图表数据无法计算。");
+    expect(errors).toEqual([]);
+  } finally { await page.close(); }
+});
+
+it("uses Word key tips, body/table context menus and transactional link dialogs through the SDK host", async () => {
+  const { page, errors } = await open("Word");
+  try {
+    await wordCaret(page); await page.keyboard.type("SDK link text");
+    const seed = await download(page, "DOCX");
+    await page.getByLabel("Word v3 打开 DOCX", { exact: true }).setInputFiles({ name: "seed.docx", mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", buffer: Buffer.from(seed) });
+    await expect.poll(() => page.locator('[data-doffi-workbench="document"] header h1').textContent()).toBe("seed.docx");
+    await page.getByRole("button", { name: "切换编辑", exact: true }).click(); await wordCaret(page, "SDK link text", true, false, true);
+    expect(await quickAction(page, "撤销").isEnabled()).toBe(false);
+    await page.keyboard.press("Alt"); expect(await page.locator(".office-keytip").count()).toBeGreaterThan(0); await page.keyboard.press("n");
+    expect(await page.getByRole("tablist", { name: "功能区", exact: true }).getByRole("tab", { selected: true }).textContent()).toBe("插入");
+    await page.getByRole("button", { name: "插入链接", exact: true }).click(); const address = page.getByRole("textbox", { name: "链接地址", exact: true }); await address.fill("https://example.com/cancel"); await address.press("Escape");
+    expect(await page.getByRole("dialog").count()).toBe(0); expect(await quickAction(page, "撤销").isEnabled()).toBe(false);
+    await wordCaret(page, "SDK link text", true, false, true); await page.getByRole("button", { name: "插入链接", exact: true }).click(); await address.fill("https://example.com/sdk"); await address.press("Enter");
+    await expect.poll(() => page.getByRole("dialog").count()).toBe(0); await expect.poll(() => quickAction(page, "撤销").isEnabled()).toBe(true);
+    const bytes = await download(page, "DOCX"), store = new InMemoryChunkStore({ formatVersion: 2, documentId: "sdk-link", kind: "document", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} }); await importDocxToChunkedPackage(bytes, store, { documentId: "sdk-link" });
+    const session = createWordKernelSession({ store, actorId: "verify", clientOptions: { inlineFallback: true } }); await session.open();
+    try { expect(session.loadedChunkIds.flatMap(id => Array.from(session.getChunk(id)!.nodes.values())).flatMap(node => node.runs ?? []).some(run => ({ ...run.sourceMarks, ...run.marks }).hyperlink === "https://example.com/sdk")).toBe(true); } finally { await session.dispose(); }
+    await page.locator("[data-word-v3-canvas] .word-v3-body p").first().click({ button: "right" }); const context = page.getByRole("menu", { name: "Word 上下文菜单", exact: true }); await context.waitFor(); expect(await context.getByRole("menuitem", { name: "复制", exact: true }).count()).toBe(1); await page.keyboard.press("Escape"); expect(await context.count()).toBe(0);
+    await wordCaret(page, "SDK link text"); await page.getByRole("button", { name: "表格", exact: true }).click(); await page.getByRole("menuitem", { name: "2 行 2 列", exact: true }).click();
+    await page.locator("[data-word-v3-canvas] td").first().click({ button: "right" }); await context.waitFor(); expect(await context.getByRole("menuitem", { name: "在下方插入行", exact: true }).count()).toBe(1); await page.keyboard.press("Escape");
+    await page.keyboard.press("Alt"); await page.keyboard.press("j"); await page.keyboard.press("l"); expect(await page.getByRole("tablist", { name: "功能区", exact: true }).getByRole("tab", { selected: true }).textContent()).toBe("表格布局");
     expect(errors).toEqual([]);
   } finally { await page.close(); }
 });

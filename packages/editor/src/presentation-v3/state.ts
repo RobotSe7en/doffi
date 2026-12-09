@@ -30,6 +30,7 @@ export interface PresentationV3TableCellRef {
   readonly colSpan: number;
 }
 export interface PresentationV3TextFormatState {
+  readonly mixed?: { readonly bold?: boolean; readonly italic?: boolean; readonly underline?: boolean };
   readonly bold: boolean;
   readonly italic: boolean;
   readonly underline: boolean;
@@ -39,6 +40,7 @@ export interface PresentationV3EditorState {
   readonly presenting: boolean;
   readonly canUndo: boolean;
   readonly canRedo: boolean;
+  readonly canPaste: boolean;
   readonly activeSlideIndex: number;
   readonly slideCount: number;
   readonly slides: readonly {
@@ -55,6 +57,8 @@ export interface PresentationV3EditorState {
     readonly to: number;
     readonly composing: boolean;
   }) | null;
+  readonly notesComposing: boolean;
+  readonly selectionTextFormat: PresentationV3TextFormatState | null;
   readonly notes: string;
   readonly comments: readonly SlideAnnotation[];
   readonly zoom: number;
@@ -66,20 +70,19 @@ export function presentationV3ReadTextFormat(view: SlideChunkView, nodeId: strin
   const root = view.nodes.get(nodeId), length = root?.text?.length ?? 0;
   if (!root) return { bold: false, italic: false, underline: false };
   if (from === to) { from = Math.max(0, from - 1); to = Math.min(length, from + 1); }
-  const result = { bold: true, italic: true, underline: true }; let seen = false;
+  const result = { bold: true, italic: true, underline: true }, any = { bold: false, italic: false, underline: false }; let seen = false;
   const visit = (node: SlideNodeView, offset: number): void => {
     if (node.from !== undefined && node.to !== undefined) {
       const start = Math.max(from - offset, 0), end = Math.min(to - offset, node.to - node.from);
       if (end <= start) return;
       seen = true; const source = fallback(node), a = node.from + start, b = node.from + end;
       for (const field of ["bold", "italic", "underline"] as const) {
-        if (!result[field]) continue;
         const marks = view.projection.marks.filter(mark => mark.key === field && mark.from < b && mark.to > a);
         const boundaries = [...new Set([a, b, ...marks.flatMap(mark => [Math.max(a, mark.from), Math.min(b, mark.to)])])].sort((one, two) => one - two);
         for (let index = 0; index + 1 < boundaries.length; index++) {
           const point = boundaries[index]!, end = boundaries[index + 1]!;
           const mark = marks.find(mark => mark.from <= point && mark.to >= end);
-          if (!(mark ? mark.value === true : source[field])) { result[field] = false; break; }
+          const value = mark ? mark.value === true : source[field]; result[field] = result[field] && value; any[field] = any[field] || value;
         }
       }
       return;
@@ -88,7 +91,7 @@ export function presentationV3ReadTextFormat(view: SlideChunkView, nodeId: strin
     for (const child of node.children) { visit(child, at); at += child.text?.length ?? 0; }
   };
   visit(root, 0);
-  return seen ? result : fallback(root);
+  return seen ? { ...result, mixed: { bold: any.bold && !result.bold, italic: any.italic && !result.italic, underline: any.underline && !result.underline } } : fallback(root);
 }
 
 export function presentationV3TableCells(view: SlideChunkView, tableNodeId: string): readonly PresentationV3TableCellRef[] {

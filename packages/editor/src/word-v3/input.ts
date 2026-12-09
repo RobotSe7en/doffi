@@ -4,17 +4,21 @@ import type { WordClipboardContent, WordPasteMode, WordKernelSession, WordFormat
 import type { VirtualizedWordCanvas } from "@doffi/render";
 import { wordV3DomBoundary, wordV3DomPage, wordV3DomPoint, wordV3NativeSelection } from "./selection.js";
 import type { WordV3Point, WordV3Selection } from "./selection.js";
+import type { WordV3Commands } from "./commands.js";
+import { wordV3SelectionFormat } from "./state.js";
 import type { WordV3Pins } from "./table-resize.js";
 export interface WordV3InputHost {
   readonly session: WordKernelSession; readonly canvas: VirtualizedWordCanvas; readonly selection: WordV3Selection; readonly pins: WordV3Pins;
   readonly editable: boolean;
+  readonly commands: WordV3Commands;
+  compositionChanged(): void;
   readonly typingFormat?: WordFormat | undefined;
   advanceTyping?(point: WordV3Point): void;
   clearTypingFormat?(): void;
   run<T>(work: () => Promise<T>): Promise<T>;
   changedSelection(): void;
   toggleMark(key: "bold" | "italic" | "underline"): Promise<void>;
-  request?(request: "link" | "find" | "replace"): void;
+  request?(request: "link" | "find" | "replace" | "print" | "goto"): void;
   refresh(): Promise<void>;
   error(error: unknown): void;
 }
@@ -25,6 +29,7 @@ export class WordV3Input {
   private segment: NativeSegment | undefined;
   private composition: NativeSegment | undefined;
   private endingComposition = false;
+  private compositionActive = false;
   private disposed = false;
   private selectionSuspensions = 0;
   private pendingPlainTextPasteUntil = 0;
@@ -50,7 +55,7 @@ export class WordV3Input {
       this.execute(() => this.paste(data, plain ? "plainText" : "keepSource"));
     });
   }
-  get composing(): boolean { return !!this.composition || this.endingComposition; }
+  get composing(): boolean { return this.compositionActive || !!this.composition || this.endingComposition; }
   private execute(work: () => Promise<unknown>): void { void this.host.run(work).catch(error => this.host.error(error)); }
   capture(): boolean {
     if (this.selectionSuspensions) return false;
@@ -77,14 +82,15 @@ export class WordV3Input {
   }
   private startComposition(): void {
     if (!this.host.editable) return;
-    this.composition = this.nativeSegment(); this.segment = undefined;
+    this.composition = this.nativeSegment(); this.compositionActive = true; this.segment = undefined;
     if (this.composition) this.host.pins.pin("composition", this.composition.point, this.composition.pageIndex);
+    this.host.compositionChanged();
   }
   private endComposition(): void {
-    const segment = this.composition; if (!segment) return;
+    const segment = this.composition; this.compositionActive = false; if (!segment) { this.host.compositionChanged(); return; }
     this.composition = undefined; this.endingComposition = true;
     this.execute(async () => {
-      try { await this.reconcile(segment); } finally { this.endingComposition = false; this.host.pins.release("composition"); }
+      try { await this.reconcile(segment); } finally { this.endingComposition = false; this.host.pins.release("composition"); this.host.compositionChanged(); }
     });
   }
   private async reconcile(segment: NativeSegment): Promise<void> {
@@ -180,7 +186,20 @@ export class WordV3Input {
     if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(event.key)) this.host.clearTypingFormat?.();
     if (this.composing || event.isComposing || event.keyCode === 229) return;
     const modifier = event.metaKey || event.ctrlKey, key = event.key.toLowerCase();
-    if (modifier && key === "v" && event.shiftKey) { this.pendingPlainTextPasteUntil = Date.now() + 500; }
+    const invoke = (work: () => Promise<unknown>): void => { event.preventDefault(); this.capture(); void work().catch(error => this.host.error(error)); };
+    const commands = this.host.commands;
+    if (modifier && !event.altKey && !event.shiftKey && (key === "p" || key === "g")) { event.preventDefault(); this.host.request?.(key === "p" ? "print" : "goto"); }
+    else if (this.host.editable && modifier && event.key === "Enter") invoke(() => commands.insertPageBreak());
+    else if (this.host.editable && modifier && !event.altKey && ["e", "l", "r", "j"].includes(key)) invoke(() => commands.setParagraphProperties({ align: key === "e" ? "center" : key === "l" ? "left" : key === "r" ? "right" : "justify" }));
+    else if (this.host.editable && modifier && ["[", "]"].includes(key)) invoke(() => {
+      const pending = this.host.typingFormat, raw = pending && Object.prototype.hasOwnProperty.call(pending, "fontSize") ? pending.fontSize : wordV3SelectionFormat(this.host.session, this.host.selection.range)?.fontSize;
+      const size = typeof raw === "number" ? raw : raw ? parseFloat(raw) * (/px$/i.test(raw) ? .75 : 1) : 12;
+      return commands.setFontSize(Math.min(1638, Math.max(1, (Number.isFinite(size) ? size : 12) + (key === "]" ? 1 : -1))));
+    });
+    else if (this.host.editable && modifier && event.altKey && !event.shiftKey && (["1", "2", "3"].includes(key) || /^Digit[123]$/.test(event.code))) invoke(() => commands.setParagraphStyle("Heading" + (/^Digit[123]$/.test(event.code) ? event.code.slice(-1) : key)));
+    else if (this.host.editable && modifier && event.shiftKey && key === "n") invoke(() => commands.setParagraphStyle(this.host.session.getStyles().word.metadata.word?.styles.find(style => style.default && style.kind === "paragraph")?.styleId ?? "Normal"));
+    else if (this.host.editable && modifier && !event.altKey && ["1", "2", "5"].includes(key)) invoke(() => commands.setParagraphProperties({ lineHeight: key === "5" ? 1.5 : Number(key) }));
+    else if (modifier && key === "v" && event.shiftKey) { this.pendingPlainTextPasteUntil = Date.now() + 500; }
     else if (modifier && (key === "f" || key === "h" || this.host.editable && key === "k")) { event.preventDefault(); this.host.request?.(key === "k" ? "link" : key === "h" ? "replace" : "find"); }
     else if (this.host.editable && modifier && ["b", "i", "u"].includes(key)) {
       event.preventDefault(); this.capture();
@@ -246,5 +265,5 @@ export class WordV3Input {
     this.host.selection.set(point); this.host.pins.release("focus"); this.host.changedSelection();
   }
 
-  dispose(): void { this.disposed = true; this.segment = undefined; this.composition = undefined; this.endingComposition = false; for (const unsub of this.unsubs) unsub(); this.host.pins.release("composition"); this.host.pins.release("focus"); }
+  dispose(): void { this.disposed = true; this.segment = undefined; this.composition = undefined; this.compositionActive = false; this.endingComposition = false; for (const unsub of this.unsubs) unsub(); this.host.pins.release("composition"); this.host.pins.release("focus"); }
 }

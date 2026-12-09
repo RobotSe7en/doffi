@@ -8,7 +8,9 @@ export interface WordV3TableCellContext {
   readonly chunkId: string; readonly tableId: string; readonly cellNodeId: string;
   readonly row: number; readonly col: number; readonly rowSpan: number; readonly colSpan: number;
 }
+export type WordV3MixedFormatKey = "bold" | "italic" | "underline" | "strike" | "fontFamily" | "fontSize" | "color" | "background" | "hyperlink" | "align" | "styleId" | "numberingId";
 export interface WordV3SelectionFormat {
+  readonly mixed: Readonly<Partial<Record<WordV3MixedFormatKey, boolean>>>;
   readonly range: WordV3Range; readonly collapsed: boolean;
   readonly paragraphId: string; readonly chunkId: string;
   readonly align: "left" | "right" | "center" | "justify";
@@ -21,6 +23,7 @@ export interface WordV3OutlineItem { readonly chunkId: string; readonly nodeId: 
 export interface WordV3NumberingOption { readonly numberingId: string; readonly kind: "bullet" | "decimal" | "other"; readonly levels: number; readonly builtin: boolean }
 export interface WordV3EditorState {
   readonly zoom: number;
+  readonly composing: boolean;
   readonly mode: WordV3EditorMode; readonly canUndo: boolean; readonly canRedo: boolean;
   readonly selection: WordV3SelectionFormat | null; readonly inTable: WordV3TableCellContext | null;
   readonly availableNumbering: readonly WordV3NumberingOption[];
@@ -81,35 +84,84 @@ function paragraphCss(session: WordKernelSession, chunkId: string, node: WordNod
   const style = styles.word.metadata.word?.styles.find(value => value.styleId === node.attributes["data-word-style"]);
   return resolver.get({ tag: "span", attrs: { class: [style?.runCssClass, style?.components?.r].filter(Boolean).join(" ") }, parent });
 }
+function collectParagraphs(view: WordChunkView): WordNodeView[] {
+  const nodes: WordNodeView[] = [];
+  const collect = (node: WordNodeView): void => { if (node.text !== undefined) nodes.push(node); node.children.forEach(collect); };
+  view.blocks.forEach(collect); return nodes;
+}
+function paragraphHead(session: WordKernelSession, node: WordNodeView, chunkId: string): { node: WordNodeView; chunkId: string } {
+  const visited = new Map<string, Set<string>>();
+  while (node.properties.continuationOf) {
+    const ref = node.properties.continuationOf as unknown as { chunkId: string; nodeId: string };
+    let ids = visited.get(ref.chunkId); if (!ids) visited.set(ref.chunkId, ids = new Set()); if (ids.has(ref.nodeId)) break; ids.add(ref.nodeId);
+    const previous = session.getChunk(ref.chunkId)?.nodes.get(ref.nodeId); if (!previous) break;
+    node = previous; chunkId = ref.chunkId;
+  }
+  return { node, chunkId };
+}
+interface ParagraphFormat { readonly format: WordV3SelectionFormat; readonly marks: Readonly<Record<string, KernelValue>> }
+type ParagraphFormats = Map<string, Map<string, ParagraphFormat>>;
+function paragraphFormat(session: WordKernelSession, range: WordV3Range, node: WordNodeView, chunkId: string, resolver: SourceStyleResolver): ParagraphFormat {
+  const head = paragraphHead(session, node, chunkId), paragraph = head.node, css = paragraphCss(session, head.chunkId, paragraph, resolver), list = wordV3ListState(session, paragraph);
+  const align = css["text-align"], family = (role: string): string | null => css["--word-font-" + role] ?? css["font-family"] ?? null;
+  const marks: Readonly<Record<string, KernelValue>> = {
+    bold: /bold|^[6-9]00$/.test(css["font-weight"] ?? ""), italic: css["font-style"] === "italic", underline: (css["text-decoration-line"] ?? "").includes("underline"), strike: (css["text-decoration-line"] ?? "").includes("line-through"), color: css.color ?? null, background: css["background-color"] ?? null, fontSize: css["font-size"] ?? null,
+    ...Object.fromEntries(["ascii", "hAnsi", "eastAsia", "cs"].map(role => [role, family(role)])),
+  };
+  return { marks, format: { range, collapsed: range.anchor.chunkId === range.focus.chunkId && range.anchor.nodeId === range.focus.nodeId && range.anchor.offset === range.focus.offset, mixed: {},
+    paragraphId: paragraph.nodeId, chunkId: head.chunkId, align: align === "center" || align === "right" || align === "justify" ? align : "left", styleId: paragraph.attributes["data-word-style"] ?? session.getStyles().word.metadata.word?.styles.find(style => style.kind === "paragraph" && style.default)?.styleId ?? "Normal", numberingId: list.numberingId, listLevel: list.level,
+    bold: /bold|^[6-9]00$/.test(css["font-weight"] ?? ""), italic: css["font-style"] === "italic", underline: (css["text-decoration-line"] ?? "").includes("underline"), strike: (css["text-decoration-line"] ?? "").includes("line-through"),
+    color: css.color ?? null, background: css["background-color"] ?? null, fontSize: css["font-size"] ?? null, fontFamily: family("eastAsia") ?? family("ascii") ?? family("hAnsi"), hyperlink: null } };
+}
+function readParagraphFormat(cache: ParagraphFormats, session: WordKernelSession, range: WordV3Range, node: WordNodeView, chunkId: string, resolver: SourceStyleResolver): ParagraphFormat {
+  const head = paragraphHead(session, node, chunkId); let formats = cache.get(head.chunkId); if (!formats) cache.set(head.chunkId, formats = new Map());
+  let format = formats.get(head.node.nodeId); if (!format) { format = paragraphFormat(session, range, head.node, head.chunkId, resolver); formats.set(head.node.nodeId, format); } return format;
+}
+function runFormat(base: ParagraphFormat, run: NonNullable<WordNodeView["runs"]>[number] | undefined): WordV3SelectionFormat {
+  const marks = { ...base.marks, ...run?.sourceMarks, ...run?.marks }, string = (key: string): string | null => typeof marks[key] === "string" ? marks[key] as string : null;
+  return { ...base.format, bold: marks.bold === true, italic: marks.italic === true, underline: marks.underline === true, strike: marks.strike === true,
+    color: string("color"), background: string("background"), fontSize: typeof marks.fontSize === "string" || typeof marks.fontSize === "number" ? marks.fontSize : null, fontFamily: string("eastAsia") ?? string("ascii") ?? string("hAnsi"), hyperlink: string("hyperlink") };
+}
+function wordV3PointFormat(session: WordKernelSession, range: WordV3Range | undefined, resolver?: SourceStyleResolver, includeMarks = true, cache: ParagraphFormats = new Map()): WordV3SelectionFormat | null {
+  if (!range) return null;
+  const point = range.focus, view = session.getChunk(point.chunkId), node = view?.nodes.get(point.nodeId); if (!node || !view) return null;
+  const base = readParagraphFormat(cache, session, range, node, point.chunkId, resolver ?? formattingResolver(session)); if (!includeMarks) return base.format;
+  const chunks = session.getStyles().word.chunks, anchorChunk = chunks.findIndex(value => value.chunkId === range.anchor.chunkId), focusChunk = chunks.findIndex(value => value.chunkId === point.chunkId);
+  const nodes = anchorChunk === focusChunk ? collectParagraphs(view) : [];
+  const forward = anchorChunk < focusChunk || anchorChunk === focusChunk && (range.anchor.nodeId === point.nodeId ? range.anchor.offset < point.offset : nodes.findIndex(node => node.nodeId === range.anchor.nodeId) < nodes.findIndex(node => node.nodeId === point.nodeId));
+  const offset = !base.format.collapsed && forward && point.offset > 0 ? point.offset - 1 : point.offset;
+  return runFormat(base, node.runs?.find(value => value.from <= offset && value.to > offset) ?? node.runs?.[node.runs.length - 1]);
+}
+
+const mixedKeys: readonly WordV3MixedFormatKey[] = ["bold", "italic", "underline", "strike", "fontFamily", "fontSize", "color", "background", "hyperlink", "align", "styleId", "numberingId"];
+/** Read only loaded projections. A cold interval in the selected story is conservatively mixed. */
 export function wordV3SelectionFormat(session: WordKernelSession, range: WordV3Range | undefined, resolver?: SourceStyleResolver, includeMarks = true): WordV3SelectionFormat | null {
   if (!range) return null;
-  const point = range.focus, node = session.getChunk(point.chunkId)?.nodes.get(point.nodeId); if (!node) return null;
-  let paragraph = node, chunkId = point.chunkId;
-  const visited = new Set<string>();
-  while (paragraph.properties.continuationOf) {
-    const ref = paragraph.properties.continuationOf as unknown as { chunkId: string; nodeId: string }, key = JSON.stringify(ref);
-    if (visited.has(key)) break; visited.add(key);
-    const previous = session.getChunk(ref.chunkId)?.nodes.get(ref.nodeId); if (!previous) break;
-    paragraph = previous; chunkId = ref.chunkId;
+  const sharedResolver = resolver ?? formattingResolver(session), paragraphs: ParagraphFormats = new Map(), base = wordV3PointFormat(session, range, sharedResolver, includeMarks, paragraphs);
+  if (!base || base.collapsed || !includeMarks) return base;
+  const descriptors = session.getStyles().word.chunks, index = (point: WordV3Point): number => descriptors.findIndex(chunk => chunk.chunkId === point.chunkId);
+  const order = (point: WordV3Point): number => { const view = session.getChunk(point.chunkId); return view ? collectParagraphs(view).findIndex(node => node.nodeId === point.nodeId) : -1; };
+  let from = range.anchor, to = range.focus;
+  if (index(from) > index(to) || index(from) === index(to) && (order(from) > order(to) || from.nodeId === to.nodeId && from.offset > to.offset)) [from, to] = [to, from];
+  const mixed: Partial<Record<WordV3MixedFormatKey, boolean>> = {}, first = index(from), last = index(to);
+  if (first < 0 || last < 0) return base;
+  const body = descriptors[first]!.sectionIndex !== undefined && descriptors[last]!.sectionIndex !== undefined;
+  outer: for (let i = first; i <= last; i++) {
+    const descriptor = descriptors[i]!; if (body && descriptor.sectionIndex === undefined) continue;
+    const view = session.getChunk(descriptor.chunkId); if (!view) { for (const key of mixedKeys) mixed[key] = true; break; }
+    const nodes = collectParagraphs(view), a = i === first ? nodes.findIndex(node => node.nodeId === from.nodeId) : 0, b = i === last ? nodes.findIndex(node => node.nodeId === to.nodeId) : nodes.length - 1;
+    if (a < 0 || b < 0) continue;
+    for (let at = a; at <= b; at++) {
+      const node = nodes[at]!, start = i === first && node.nodeId === from.nodeId ? from.offset : 0, end = i === last && node.nodeId === to.nodeId ? to.offset : node.text!.length;
+      if (end <= start) continue;
+      const format = readParagraphFormat(paragraphs, session, range, node, view.chunkId, sharedResolver);
+      const compare = (value: WordV3SelectionFormat): void => { for (const key of mixedKeys) if (value[key] !== base[key]) mixed[key] = true; };
+      const runs = node.runs?.filter(run => run.from < end && run.to > start) ?? [];
+      if (!runs.length) compare(format.format); else for (const run of runs) compare(runFormat(format, run));
+      if (mixedKeys.every(key => mixed[key])) break outer;
+    }
   }
-  const collapsed = range.anchor.chunkId === point.chunkId && range.anchor.nodeId === point.nodeId && range.anchor.offset === point.offset;
-  const chunks = session.getStyles().word.chunks, anchorChunk = chunks.findIndex(value => value.chunkId === range.anchor.chunkId), focusChunk = chunks.findIndex(value => value.chunkId === point.chunkId);
-  const ids = anchorChunk === focusChunk ? [...session.getChunk(point.chunkId)!.nodes.keys()] : [];
-  const forward = anchorChunk < focusChunk || anchorChunk === focusChunk && (range.anchor.nodeId === point.nodeId ? range.anchor.offset < point.offset : ids.indexOf(range.anchor.nodeId) < ids.indexOf(point.nodeId));
-  const offset = !collapsed && forward && point.offset > 0 ? point.offset - 1 : point.offset;
-  const run = node.runs?.find(value => value.from <= offset && value.to > offset) ?? node.runs?.[node.runs.length - 1];
-  const css = paragraphCss(session, chunkId, paragraph, resolver ?? formattingResolver(session));
-  const marks: Readonly<Record<string, KernelValue>> = {
-    bold: /bold|^[6-9]00$/.test(css["font-weight"] ?? ""), italic: css["font-style"] === "italic", underline: (css["text-decoration-line"] ?? "").includes("underline"), strike: (css["text-decoration-line"] ?? "").includes("line-through"),
-    color: css.color ?? null, background: css["background-color"] ?? null, fontSize: css["font-size"] ?? null,
-    ...Object.fromEntries(["ascii", "hAnsi", "eastAsia", "cs"].map(role => [role, css["--word-font-" + role] ?? css["font-family"] ?? null])), ...(includeMarks ? run?.sourceMarks : {}), ...(includeMarks ? run?.marks : {}),
-  };
-  const string = (key: string): string | null => typeof marks[key] === "string" ? marks[key] as string : null;
-  const align = css["text-align"], list = wordV3ListState(session, paragraph);
-  return { range, collapsed,
-    paragraphId: paragraph.nodeId, chunkId, align: align === "center" || align === "right" || align === "justify" ? align : "left", styleId: paragraph.attributes["data-word-style"] ?? session.getStyles().word.metadata.word?.styles.find(style => style.kind === "paragraph" && style.default)?.styleId ?? "Normal", numberingId: list.numberingId, listLevel: list.level,
-    bold: marks.bold === true, italic: marks.italic === true, underline: marks.underline === true, strike: marks.strike === true,
-    color: string("color"), background: string("background"), fontFamily: string("eastAsia") ?? string("ascii") ?? string("hAnsi"), fontSize: typeof marks.fontSize === "string" || typeof marks.fontSize === "number" ? marks.fontSize : null, hyperlink: string("hyperlink") };
+  return { ...base, mixed, bold: base.bold && !mixed.bold, italic: base.italic && !mixed.italic, underline: base.underline && !mixed.underline, strike: base.strike && !mixed.strike };
 }
 
 /** Derived summaries are retained per editor and invalidated by projection identity. */
@@ -151,6 +203,6 @@ export class WordV3StateReader {
     }
     const logicalHeight = canvas.layout.totalHeightPx(), physicalHeight = Number.parseFloat(canvas.stage.style.height) || logicalHeight;
     const scrollY = physicalHeight > 0 ? canvas.element.scrollTop * (logicalHeight / physicalHeight) : canvas.element.scrollTop;
-    return { zoom: canvas.zoom ?? 1, mode, canUndo: session.canUndo, canRedo: session.canRedo, selection: this.selection, inTable: this.inTable, availableNumbering: this.numbering, pageIndex: canvas.layout.pageAtScrollY(scrollY), pageCount: canvas.layout.pageCount(), outline: this.outline, counts: this.counts };
+    return { zoom: canvas.zoom ?? 1, composing: false, mode, canUndo: session.canUndo, canRedo: session.canRedo, selection: this.selection, inTable: this.inTable, availableNumbering: this.numbering, pageIndex: canvas.layout.pageAtScrollY(scrollY), pageCount: canvas.layout.pageCount(), outline: this.outline, counts: this.counts };
   }
 }
