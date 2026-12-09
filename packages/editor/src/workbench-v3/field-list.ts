@@ -15,7 +15,7 @@ export function attachWorkbenchFieldList(input: HTMLInputElement, values: readon
   let active = -1, choices: string[] = [];
   const close = () => { popup.hidden = true; input.setAttribute("aria-expanded", "false"); caret.setAttribute("aria-expanded", "false"); input.removeAttribute("aria-activedescendant"); };
   const select = (value: string) => { input.value = value; close(); input.dispatchEvent(new view.Event("input", { bubbles: true })); input.dispatchEvent(new view.Event("change", { bubbles: true })); close(); input.focus(); };
-  const mark = () => { [...popup.children].forEach((button, index) => button.setAttribute("aria-selected", String(index === active))); const button = popup.children[active] as HTMLElement | undefined; if (button) { input.setAttribute("aria-activedescendant", button.id); button.scrollIntoView({ block: "nearest" }); } };
+  const mark = () => { [...popup.children].forEach((button, index) => button.setAttribute("aria-selected", String(index === active))); const button = popup.children[active] as HTMLElement | undefined; if (button) { input.setAttribute("aria-activedescendant", button.id); const top = button.offsetTop, bottom = top + button.offsetHeight; if (top < popup.scrollTop) popup.scrollTop = top; else if (bottom > popup.scrollTop + popup.clientHeight) popup.scrollTop = bottom - popup.clientHeight; } };
   const open = (filter = "") => {
     if (input.disabled || signal.aborted) return;
     choices = values.filter(value => value.toLowerCase().includes(filter.toLowerCase())); active = choices.indexOf(input.value); popup.replaceChildren();

@@ -79,7 +79,7 @@ export function createWorkbenchComboBox(parent: HTMLElement, options: WorkbenchC
   const mark = (): void => {
     popup.querySelectorAll<HTMLElement>('[role="option"]').forEach((button, index) => button.setAttribute("aria-selected", String(index === active || active < 0 && choices[index] === current)));
     const button = popup.querySelectorAll<HTMLElement>('[role="option"]')[active];
-    if (button) { input.setAttribute("aria-activedescendant", button.id); button.scrollIntoView({ block: "nearest" }); hover(choices[active]!); }
+    if (button) { input.setAttribute("aria-activedescendant", button.id); const top = button.offsetTop, bottom = top + button.offsetHeight; if (top < popup.scrollTop) popup.scrollTop = top; else if (bottom > popup.scrollTop + popup.clientHeight) popup.scrollTop = bottom - popup.clientHeight; hover(choices[active]!); }
     else input.removeAttribute("aria-activedescendant");
   };
   const render = (): void => {
