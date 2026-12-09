@@ -53,3 +53,6 @@ export function PresentationEditor(props: PresentationEditorProps): ReactElement
   }, [props.session, props.mode, props.stage, props.thumbnails]);
   return createElement("div", { ref: container, className: props.className });
 }
+
+export { WordWorkbench, WorkbookWorkbench, PresentationWorkbench } from "./react-v3/workbenches.js";
+export type { WordWorkbenchProps, WorkbookWorkbenchProps, PresentationWorkbenchProps } from "./react-v3/contracts.js";
