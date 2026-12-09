@@ -70,6 +70,8 @@ it("keeps native size ranges and primitive advanced marks backward compatible", 
   expect(Object.keys(wordSizeNames)).toHaveLength(16); expect(parseOfficeFontSize("document", "小五")).toBe(9);
   for (const [kind, good, bad] of [["document", "1638", "1638.5"], ["workbook", "409", "409.5"], ["presentation", "3600", "3600.1"]] as const) { expect(parseOfficeFontSize(kind, good)).toBe(Number(good)); expect(parseOfficeFontSize(kind, bad)).toBeUndefined(); }
   expect(parseOfficeFontSize("presentation", "4000", "dialog")).toBe(4000); expect(parseOfficeFontSize("presentation", "4000.1", "dialog")).toBeUndefined(); expect(parseOfficeFontSize("workbook", "11.1")).toBeUndefined();
+  expect(parseOfficeFontSize("document", "11.50000000001")).toBeUndefined(); expect(parseOfficeFontSize("workbook", "11.50000000001")).toBeUndefined(); expect(parseOfficeFontSize("presentation", "11.10000000001")).toBeUndefined();
+  expect(parseOfficeFontSize("document", "11.5000")).toBe(11.5); expect(parseOfficeFontSize("presentation", "11.1000")).toBe(11.1);
   const { KernelOpPayloadSchema } = await import("../../core/src/chunk-package/schema.js");
   const { encodeChunkSnapshot, decodeChunkSnapshot } = await import("../../core/src/chunk-package/codec.js");
   const { encodeSyncFrame, decodeSyncFrame } = await import("../../core/src/chunk-package/sync-codec.js");
@@ -102,7 +104,10 @@ window.daily = { ...combo, ...color, ...pane, createWorkbenchDialog, attachWorkb
       let loads = 0, source = 0; const hovered: (string | null)[] = [], commits: string[] = [];
       const combo = api.createWorkbenchComboBox(parent, { label: "字体", value: "宋体", options: ["Arial", "Missing Font"], themeFonts: ["主题字体一"], recentFonts: ["最近字体"], fontPreview: true, missingFonts: ["Missing Font"], fonts: [{ family: "Missing Font", aliases: [], load: async () => { loads++; return new ArrayBuffer(0); } }], commit(value: string) { commits.push(value); source++; }, onHover: (value: string | null) => hovered.push(value) });
       combo.open(); const groups = Array.from(combo.popup.querySelectorAll(".wb-option-section")).map((n: any) => n.textContent), missing = combo.popup.querySelector('[title^="字体缺失"]');
-      missing.dispatchEvent(new PointerEvent("pointerenter")); combo.close(); await new Promise(yes => setTimeout(yes, 90)); const cancelled = loads === 0 && hovered[hovered.length - 1] === null && source === 0;
+      missing.dispatchEvent(new PointerEvent("pointerenter"));
+      const hoverCount = hovered.length; combo.setValue("宋体"); combo.setDisabled(false); combo.update({ value: "宋体", disabled: false });
+      const stableUpdate = !combo.popup.hidden && combo.popup.querySelector('[title^="字体缺失"]') === missing && hovered.length === hoverCount;
+      combo.close(); await new Promise(yes => setTimeout(yes, 90)); const cancelled = loads === 0 && hovered[hovered.length - 1] === null && source === 0;
       combo.open(); combo.popup.querySelector('[title^="字体缺失"]').dispatchEvent(new PointerEvent("pointerenter")); await new Promise(yes => setTimeout(yes, 90)); const debounced = loads === 1; combo.close();
       combo.input.value = "Arial"; combo.input.dispatchEvent(new Event("input", { bubbles: true })); const filtered = combo.popup.querySelectorAll('[role="option"]').length === 1;
       combo.input.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true })); const active = combo.input.getAttribute("aria-activedescendant");
@@ -111,6 +116,12 @@ window.daily = { ...combo, ...color, ...pane, createWorkbenchDialog, attachWorkb
       const colors: string[] = [], previews: (string | null)[] = []; const color = api.createWorkbenchColorMenu(parent, { label: "字色", themeColors: () => Array(10).fill("#123456"), apply: (value: string) => colors.push(value), onHover: (value: string | null) => previews.push(value) });
       color.open(); const matrix = color.popup.querySelector(".wb-color-grid"), swatches = matrix.querySelectorAll("button"); const count = swatches.length, dynamic = swatches[0].dataset.color === "#123456"; swatches[1].focus(); swatches[1].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true })); const gridKey = shadow.activeElement === swatches[11];
       const hex = color.popup.querySelector('input[type="text"]'); hex.value = "#aBcD12"; color.popup.querySelector(".wb-custom-color button").click(); await new Promise(yes => setTimeout(yes, 0)); const custom = colors[0] === "#abcd12" && previews[previews.length - 1] === null;
+      color.setValue("#000000"); color.button.click(); await new Promise(yes => setTimeout(yes, 0)); const recentColor = colors[1] === "#abcd12";
+      color.open(); color.popup.querySelector(".wb-color-swatch").focus(); color.setDisabled(false); color.setValue("#000000"); const colorStable = !color.popup.hidden;
+      combo.input.focus(); const colorBlur = color.popup.hidden && previews[previews.length - 1] === null;
+      combo.toggle.click(); const comboFocus = shadow.activeElement === combo.input; triggerFocus();
+      function triggerFocus(): void { const outside = document.createElement("button"); parent.append(outside); outside.focus(); outside.remove(); }
+      const comboBlur = combo.popup.hidden && hovered[hovered.length - 1] === null;
       const highlight = api.createWorkbenchColorMenu(parent, { label: "突出显示", highlight: true, apply() {} }); highlight.open(); const highlights = highlight.popup.querySelectorAll(".wb-highlight-grid button").length; highlight.dispose();
       const trigger = document.createElement("button"); parent.append(trigger); trigger.focus(); let closed = 0;
       const first = api.createWorkbenchDockedPane(document, { title: "样式", container: parent, trigger, onClose() { closed++; } }); const second = api.createWorkbenchDockedPane(document, { title: "列表", container: parent, trigger }); const exclusive = !first.panel.isConnected && second.panel.isConnected && closed === 1;
@@ -119,8 +130,8 @@ window.daily = { ...combo, ...color, ...pane, createWorkbenchDialog, attachWorkb
       let launched = 0; const registry = api.createWorkbenchCommandRegistry([{ id: "font-dialog", label: "字体", editing: true, run() { launched++; } }], () => ({ mode: "readonly", composing: false, selection: true }));
       const shell = api.createRibbonShell(parent, { kind: "document", target: registry, mode: "edit", onModeChange() {}, tabs: [{ id: "home", label: "开始", render(panel: HTMLElement) { api.createWorkbenchGroup(panel, "字体", { id: "font-dialog", target: registry }); } }] }); shell.refresh(); const gated = shell.panel.querySelector(".wb-group-launcher").disabled; shell.dispose(); registry.dispose();
       combo.open(); combo.dispose(); color.dispose(); first.dispose(); second.dispose();
-      return { groups, cancelled, debounced, filtered, active: !!active, committed, count, dynamic, gridKey, custom, highlights, exclusive, paneFocus, fieldDisposed, fieldId: !!fieldId, gated, launched, disposed: !combo.element.isConnected && !color.element.isConnected, secure: window.isSecureContext };
+      return { stableUpdate, recentColor, colorStable, colorBlur, comboFocus, comboBlur, groups, cancelled, debounced, filtered, active: !!active, committed, count, dynamic, gridKey, custom, highlights, exclusive, paneFocus, fieldDisposed, fieldId: !!fieldId, gated, launched, disposed: !combo.element.isConnected && !color.element.isConnected, secure: window.isSecureContext };
     });
-    expect(result).toMatchObject({ groups: ["主题字体", "最近使用的字体", "常用中文字体", "西文与系统字体"], cancelled: true, debounced: true, filtered: true, active: true, committed: true, count: 60, dynamic: true, gridKey: true, custom: true, highlights: 15, exclusive: true, paneFocus: true, fieldDisposed: true, fieldId: true, gated: true, launched: 0, disposed: true, secure: false }); expect(h.errors).toEqual([]);
+    expect(result).toMatchObject({ stableUpdate: true, recentColor: true, colorStable: true, colorBlur: true, comboFocus: true, comboBlur: true, groups: ["主题字体", "最近使用的字体", "常用中文字体", "西文与系统字体"], cancelled: true, debounced: true, filtered: true, active: true, committed: true, count: 60, dynamic: true, gridKey: true, custom: true, highlights: 15, exclusive: true, paneFocus: true, fieldDisposed: true, fieldId: true, gated: true, launched: 0, disposed: true, secure: false }); expect(h.errors).toEqual([]);
   } finally { await h.close(); }
 });

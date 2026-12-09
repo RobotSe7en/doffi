@@ -18,9 +18,10 @@ export function parseOfficeFontSize(kind: "document" | "presentation" | "workboo
   const text = raw.trim();
   if (kind === "document" && Object.prototype.hasOwnProperty.call(wordSizeNames, text)) return wordSizeNames[text];
   if (!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(text)) return undefined;
-  const size = Number(text), scale = kind === "presentation" ? 10 : 2;
+  const size = Number(text), fraction = text.split(".")[1] ?? "";
+  const exactStep = kind === "presentation" ? /^\d?0*$/.test(fraction) : /^(?:[05]0*)?$/.test(fraction);
   const max = kind === "document" ? 1638 : kind === "workbook" ? 409 : surface === "dialog" ? 4000 : 3600;
-  return Number.isFinite(size) && size >= 1 && size <= max && Math.abs(Math.round(size * scale) - size * scale) < 1e-8 ? size : undefined;
+  return Number.isFinite(size) && size >= 1 && size <= max && exactStep ? size : undefined;
 }
 export interface OfficeNumberFormatState { readonly numberFormatBuiltinId?: number; readonly numberFormatCode?: string }
 export const officeNumberPresets = [
