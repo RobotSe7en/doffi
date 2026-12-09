@@ -14,6 +14,7 @@ const workbench = mountWordV3Workbench(container, {
   session,
   title: "协作.docx",
   mode: "readonly",
+  fonts: hostFonts, // 宿主授权的 WordWebFont 定义，按需加载。
   hostActions: { onOpen: chooseFile, onExportNative: saveDocx },
 });
 await workbench.ready;
@@ -26,9 +27,33 @@ await workbench.dispose(); // 默认保留宿主会话。
 
 工作簿与演示文稿的调用形式是 `mountWorkbookV3Workbench(container, session, options)` 和 `mountPresentationV3Workbench(container, session, options)`。通过 `commands()`／`subscribeCommands()` 读取选区、只读、IME、在途与卸载状态；未知或禁用命令以 `InvalidOperation` 拒绝。`setTab()`、`setMode()`、`update()` 增量更新 chrome。宿主可通过 `contextualTabExtensions` 的 `isVisible()` 和 `contextMenuExtensions` 注册真实功能，SDK 不放置尚未实现的选项卡。
 
-React 入口的三个 `*Workbench` 接收同名选项及 `session`、`onWorkbenchChange`、`onEditorChange`；`title`／`mode`／`busy`／`activeTab`／`hostActions`／`className` 可响应更新，不重建会话或画布。省略 `mode` 时由工作台管理模式；传入 `mode` 的宿主用 `onModeChange` 回写。构造期的画布、资源、字体与扩展配置随会话挂载，React 卸载始终保留外部会话。三组件可在无 DOM 的 Node 环境 SSR。
+React 入口的三个 `*Workbench` 接收同名选项及 `session`、`onWorkbenchChange`、`onEditorChange`；`title`／`mode`／`busy`／`activeTab`／`hostActions`／`className`／`fonts`／`missingFonts` 可响应更新，不重建会话或画布。省略 `mode` 时由工作台管理模式；传入 `mode` 的宿主用 `onModeChange` 回写。构造期的画布、资源与扩展配置随会话挂载；工作台字体菜单的 `fonts`／`missingFonts` 增量更新不重建画布，省略已传入的字体配置时清空菜单的宿主配置，React 卸载始终保留外部会话。三组件可在无 DOM 的 Node 环境 SSR。
 
 原生、PDF／PNG、打开和新建由 `WorkbenchHostActions` 连接宿主；未配置的操作禁用并显示原因。Word 默认内置系统打印与打印预览，使用目标文档中的实际 Shadow DOM，支持显式页数、节点和排版预算。工作簿和 PPT 的 `onPrint` 应先同步打开窗口，再等待 `workbench.flush()`，以保留浏览器用户手势；普通导出回调调用前已经提交草稿。工作簿的可撤回 Agent 任务 ID 通过 `agentRunIds`／`setAgentRuns()` 由宿主显式提供。
+
+公共控件均从普通 JS 入口导出，样式在所属 Document／ShadowRoot 中隔离注入，ID 使用 `createWorkbenchId()`，LAN HTTP 不需要 `crypto.randomUUID()`：
+
+| 组件 | 接入与行为 |
+| --- | --- |
+| `createWorkbenchComboBox(parent, options)` | `options` 接收数组或读取函数；`commit` 应用一个值，`section` 分组，`onHover(value|null)` 做可逆视图预览；`fonts` 提供授权字体，`missingFonts` 仅提示且保留源字体名。支持筛选、键盘、60 ms 防抖字体样本与显式用户触发的可选本机字体枚举；返回 `update`、`setValue`、`setOptions`、`setDisabled`、`open`、`close`、`dispose`。 |
+| `parseOfficeFontSize(kind, raw, surface?)` | Word 中文初号～八号及 1～1638 pt／0.5 步长；Excel 1～409／0.5；PPT Ribbon 1～3600／0.1、字体对话框 1～4000／0.1。非法输入返回 `undefined`，不截断或近似。 |
+| `createWorkbenchColorMenu(parent, options)` | 动态 10×6 主题色矩阵、标准色、15 色 Word 突出显示、自定义 hex／颜色输入与自动／无颜色／无填充；分裂按钮保留最近应用色，`onHover(color|null)` 不写文档。“自动”沿用冻结 V1 的默认黑色（`#000000`）语义。 |
+| `attachWorkbenchFieldList(input, values, signal?, fontPreview?)` | 给原生属性输入框附加可筛选列表，保留输入框身份；释放后恢复原始 ARIA 属性和 DOM 位置。 |
+| `createWorkbenchDockedPane(document, options)` | `body` 放置格式内容，`show`／`close`／`dispose` 管理生命周期；同一容器同侧互斥，关闭或 Esc 恢复焦点，卸载不触发文档修改。 |
+| `createWorkbenchGroup(parent, label, launcher?)`、`createWorkbenchSplitButton` | 启动器和主按钮使用 `{id,target}` 连接统一命令状态，菜单项仍执行同一事务命令。 |
+| `createWorkbenchDialog(document, options)` | 支持 `width`、`extraFooterButtons`、多页签与异步提交；`selectTab`／`setTabDisabled`／`setTabHidden` 控制页签，隐藏页签中的非法字段会自动切页并聚焦。 |
+
+预览回调必须在关闭、失焦、Esc、提交、滚动、IME 开始和卸载时还原；回调属于视图层，不能写 Kernel、增加 Undo 或改源字体名。上传／粘贴图片仍由宿主授权字节，经格式校验与 CAS 资源入口处理。
+
+阶段 3 的日常格式入口继续通过 `commands()` 和 `executeCommand(id)` 暴露，属性窗口先编辑草稿，确认后提交一个事务和一个 Undo 步骤。菜单和窗口的命令状态跟随当前选区、混合格式、只读、IME 与异步在途状态；不能执行时提供原因。
+
+| 格式 | 工作台入口与命令示例 |
+| --- | --- |
+| Word | 开始页提供字体／中文字号、颜色、字符效果、段落、样式库、列表与格式刷。`font-dialog` 打开字体双页签，`paragraph-dialog` 打开段落三页签，`tabs-dialog` 设置制表位，`paragraph-borders` 设置边框和底纹；`styles-pane`／`list-pane` 管理样式和编号，`paste-special` 提供五种选择性粘贴。`format-marks` 是视图开关，格式刷单击一次、双击连续、Esc 退出。 |
+| Excel | 开始页提供字体、对齐、数字、命名单元格样式、单元格结构、填充与清除。`format-cells` 打开六页签设置单元格格式，`decimal-increase`／`decimal-decrease` 调整小数位，`named-style-new` 新建原生命名样式，`sheet-manager` 管理移动、复制和可见性；`fill-down`／`fill-right`／`fill-up`／`fill-left` 与 `fill-series` 填充，`clear-all`／`clear-contents`／`clear-formats` 清除。同步格式应用保留 1024 格上限，超限显示明确提示。 |
+| PowerPoint | 开始页支持文字选区及未进入文字编辑态的单个／多个文本对象整体格式。`font-dialog` 提供字体、字符间距双页签，`paragraph-dialog` 设置段落和文本框布局；`text-bullet`／`text-numbering` 设置列表，`text-level-down`／`text-level-up` 调整级别，`text-align-*` 设置水平对齐，`line-spacing`／`text-anchor` 打开行距和垂直对齐菜单。 |
+
+Word 高级东亚排版和文本效果、Excel 局部单元格富文本及规则／表的复杂结构组合、PPT 文字方向／分栏／高级列表与母版深层继承仍按迁移清单保留给后续阶段。
 
 范围和当前源验证见 [V1 → v3 迁移清单](v3-feature-migration.md)。下面 R1-09 内容保留为 V1 历史设计，不是当前 v3 的公共 API，也不表示阶段 5～8 的宿主请求／提案 UI 已恢复。
 

@@ -1,6 +1,6 @@
 # V1 → v3 用户功能迁移清单
 
-核对日期：2026-12-09。冻结对照：清理前主线 `a0573aacf72074ed021a24d457335e855fabadb9`；阶段 0／1 起点 `f0fb57bd`（#46），历史分支 `feat/v3-migration-excel-preview`；阶段 2 基于 main `b13f8bd9`，实施分支 `feat/v3-migration-workbench`。当前源的实现与验证见文末阶段 2 记录。以当前 v3 为唯一实现主线，历史版本仅用于核对真实行为与迁移有效测试，不恢复旧 Session、单 HTML 持久化包或全量单元格 DOM。
+核对日期：2026-12-09。冻结对照：清理前主线 `a0573aacf72074ed021a24d457335e855fabadb9`；阶段 0／1 起点 `f0fb57bd`（#46），历史分支 `feat/v3-migration-excel-preview`；阶段 2 基于 main `b13f8bd9`，实施分支 `feat/v3-migration-workbench`。阶段 3 基于 main `f1cd5b63`，本地分支 `feat/v3-migration-daily-editing`，当前实现源码 `9883f7ff`；实现与验证见文末阶段 3 记录。以当前 v3 为唯一实现主线，历史版本仅用于核对真实行为与迁移有效测试，不恢复旧 Session、单 HTML 持久化包或全量单元格 DOM。
 
 本清单登记已有用户功能的迁移工作，不替换 R1／R2／R3 编号、放宽既有性能门槛或重写历史验收。旧 [Office 覆盖表](office-feature-coverage.md)及[功能缺口](office-feature-gaps.md)记录的是 V1 阶段；其中的“已完成”和指向已删除代码的引用不能作为 v3 完成证明。
 
@@ -15,7 +15,7 @@
 
 每一项按 **来源保留 → 预览 → 事务/命令 → 工作台入口 → Undo/Redo → 原生导出重开 → 组合/性能证据**核对，分别登记，全部满足该项声明范围后才关闭。读取与预览不能产生文档修改或历史；字体、几何与图片加载失败要明确报告。所有缓存属于当前会话/视图，迟到结果不得进入新工作表。
 
-阶段：0 清单；1 Excel 对象预览；2 SDK 公共工作台；3 三格式日常编辑；4 Word 页面/对象；5 Excel 完整流程；6 PPT 高级编辑；7 Word 引用/审阅/高级阅读；8 三格式整体验收。阶段 0／1 的历史记录保留；本轮交付阶段 2，阶段 3～8 继续开放，不以公共工作台交付提前关闭后续能力。
+阶段：0 清单；1 Excel 对象预览；2 SDK 公共工作台；3 三格式日常编辑；4 Word 页面/对象；5 Excel 完整流程；6 PPT 高级编辑；7 Word 引用/审阅/高级阅读；8 三格式整体验收。阶段 0／1 的历史记录保留；阶段 2 的公共工作台已交付；本轮交付阶段 3 的日常编辑范围，阶段 4～8 及本表明确保留的后续范围继续开放。
 
 性能验收环境决定（2026-12-09）：用户明确当前 i3 运行在虚拟机中，性能不足，后续性能门槛由 MacBook Air M5 验证。保留既有阈值、负载、断言和本机测量记录；当前源的 M5 性能验收待执行。继续迁移及必要的功能、正确性验证，不再把当前 i3 虚拟机的时延超限作为继续实施的阻塞项。
 
@@ -26,9 +26,9 @@
 | C01 普通 JS / React 编辑器挂载 | 已有 | 保持宿主 Session 所有权、卸载释放、实例隔离；持续独立包消费检查 | 8 |
 | C02 SDK 可复用完整工作台 | 阶段 2 完成 | 三格式 Plain JS 工作台、薄 React 包装、SSR、独立打包消费及 Playground 薄宿主已交付；当前源 M5 性能另列待复测 | 2 |
 | C03 Office 选项卡和上下文选项卡 | 阶段 2 完成 | 真实可执行选项卡、只读折叠／回退与选区驱动上下文工具已交付；后续能力未放置占位选项卡 | 2 |
-| C04 命令状态、混合格式和异步可用性 | 部分；阶段 2 已交付 | 已统一选区、只读、IME、在途命令和卸载门控，Word／PPT 当前格式混合态；阶段 3 继续补高级格式与完整命令等价，不用近似命令代替缺失能力 | 2、3 |
-| C05 菜单、属性对话框和焦点恢复 | 部分；阶段 2 已交付 | 公共菜单、原生对话框及本阶段链接／表格／行列尺寸／重命名／图表数据窗口已交付，含键盘、校验、焦点与单步撤销；阶段 3 高级属性窗口仍开放 | 2、3 |
-| C06 字体/字号与主题色菜单 | 部分 | 字体分组、可输入筛选、小数字号、缺字体提示、主题色和可逆悬停预览 | 3 |
+| C04 命令状态、混合格式和异步可用性 | 阶段 3 已交付；后续开放 | 三格式本阶段完整命令、混合态与选区／只读／IME／在途门控，含 Word 高级格式、Excel 单元格与 PPT 整框／多对象文字回显；阶段 4～7 新命令随各阶段接入 | 2、3、4～7 |
+| C05 菜单、属性对话框和焦点恢复 | 阶段 3 已交付；后续开放 | 本阶段原生属性窗口与停靠窗格、动态禁用／隐藏页签校验切页、键盘焦点恢复和单步撤销已交付；页面／绘图／高级表格／数据规则／母版窗口保留后续阶段 | 2、3、4～7 |
+| C06 字体/字号与主题色菜单 | 阶段 3 完成 | 分组／最近／中文／系统字体、输入筛选与按需本机枚举，宿主字体增量更新、缺字体提示；中文号字与各格式精确范围／步长；动态 10×6 主题色、标准色、15 色突出显示、自定义／自动／无色及可逆悬停，零源修改／零 Undo；M5 性能另列待复测 | 3 |
 | C07 右键菜单与快捷键 | 部分；阶段 2 已交付 | Word 正文／表格／行内图片右键、隔离的 1～2 字符 Alt Key Tips、已有真实命令快捷键已迁回；阶段 7 高级阅读／引用范围仍开放，不宣称完整 PPT／Excel 右键 | 2、7 |
 | C08 文件/打印入口与宿主回调 | 部分；阶段 2 已交付 | 三格式宿主文件回调、Word 系统打印／预览、输出前草稿提交及 64 MiB 消息预算已交付；阶段 8 输出组合、跨环境和 M5 性能闭环仍开放 | 2、8 |
 | C09 批注、建议覆层和宿主协作 | 部分 | 保持 v3 永久锚点与建议分支；核对勾选、上下文、资源、接受/拒绝及单次 Agent 撤回的产品入口 | 5～8 |
@@ -41,11 +41,11 @@
 | 清单项 | 当前状态 | 剩余工作与验收点 | 阶段 |
 | --- | --- | --- | --- |
 | W01 正文输入、UTF-16、跨段落选择/拆并 | 已有 | 保持虚拟正文、冷片选区、中文组合输入、Undo/Redo；OS IME 实机证据单列 | 8 |
-| W02 粗斜体、下划线、删除线、字色与高亮 | 已有 | 保持光标待输入格式和选区格式；补混合状态及格式窗口等价检查 | 3 |
-| W03 高级字体与中文排版 | 缺入口/部分实现 | 上下标、双删除线、隐藏文字、18 种下划线、字符间距/升降、OpenType、着重号、拼音/带圈字/首字下沉/东亚版式 | 3、7 |
-| W04 完整段落窗口与制表位 | 缺入口 | 首行/悬挂缩进、段前段后、精确行距、分页控制、大纲级别与制表位 | 3 |
-| W05 样式库、样式编辑和格式刷 | 部分 | 当前只提供有限样式选择；恢复定义/修改样式、格式刷一次/连续、样式悬停预览 | 3 |
-| W06 编号与多级列表 | 部分 | 保持基础两类列表；恢复预设、自定义编号、重启/续编、图片项目符号及关联样式 | 3、7 |
+| W02 粗斜体、下划线、删除线、字色与高亮 | 阶段 3 完成 | 光标 typingFormat、选区混合态、增减字号、五种大小写、光标／选区／全段清格式及字符边框／底纹，含事务、Undo/Redo、画布与 DOCX 重开 | 3 |
+| W03 高级字体与中文排版 | 阶段 3 已交付；后续开放 | 上下标／单双删除线互斥、隐藏文字、18 种下划线与颜色、缩放／间距／升降／字距／网格、OpenType 五项、四字体角色及复杂文字字号／字重／倾斜、三语言、五态着重号、大小写互斥、paragraphMark 和纯视图 ¶ 已交付；拼音／带圈字／首字下沉／chineseLayout 留阶段 7，文本效果归 W23 | 3、7 |
+| W04 完整段落窗口与制表位 | 阶段 3 完成 | 段落三页签、分散对齐／正文与 0～8 大纲级别／缩进间距／行距／分页四项／中文版式六项；七种快捷边框与边框底纹双页签；制表位窗口及真实 Tab embed，普通段落缩进 ±24pt，批量单步历史与 DOCX 重开 | 3 |
+| W05 样式库、样式编辑和格式刷 | 阶段 3 完成 | 快速样式库及可逆段落预览、根据格式创建样式、管理窗格；段落／字符／表格样式新建修改、删除并跨冷热 chunk 全文替换、关系／排序／默认与 13 条件区域、恢复继承；格式刷 once／sticky／Esc，含 run 与 paragraph；源 CSS／画布刷新及 DOCX 重开 | 3 |
+| W06 编号与多级列表 | 阶段 3 已交付；后续开放 | 六种预设、1～9 级、已有列表应用／续编／重启、自定义九级属性与关联样式、四种内置及上传 PNG 图片项目符号（校验→CAS→按需水合）、跨 chunk numberingEffects；大纲视图联动与 W31 全矩阵留阶段 7 | 3、7 |
 | W07 页面设置、分节和分栏 | 缺入口/部分实现 | 页边距、纸张、方向、连续/奇偶页节、栏设置、垂直对齐及行号；预览/编辑/输出同几何 | 4 |
 | W08 页眉、页脚和页码 | 缺入口 | 双击故事切换、上下文工具、首页/奇偶页、链接前节、页码创建与格式；原生重开 | 4 |
 | W09 页面背景、水印与边框 | 缺入口 | 页面颜色、水印、普通和艺术边框；不改变正文内容 | 4 |
@@ -56,7 +56,7 @@
 | W14 形状、文本框和连接线 | 缺入口/缺实现 | 插入与文字/外观、端点绑定、几何及批注锚点；原生可编辑输出 | 4 |
 | W15 八类已声明图表与数学公式 | 缺入口/缺实现 | 当前保留/渲染基础不算内部编辑；恢复图表数据/属性、公式结构和对应对话框 | 4、7 |
 | W16 查找替换和定位 | 部分 | 基础查找替换已有；恢复通配符、特殊字符、定位、全部替换原子历史 | 7 |
-| W17 富格式/选择性粘贴 | 部分 | 核对来源样式、编号、表格、对象、注释和跨文档资源；恢复选择性粘贴窗口，避免内部格式字段丢失 | 3、7 |
+| W17 富格式/选择性粘贴 | 阶段 3 已交付；后续开放 | 五种选择性粘贴、阶段 3 字符／段落属性、来源样式与编号、表格及行内图片；跨文档授权图片字节经校验与 CAS，mergeFormat 按 V1 剥离字族／字号／字色／底纹并保留强调与链接；批注／浮动对象／脚注尾注／域等复杂语义留阶段 7 | 3、7 |
 | W18 脚注尾注 | 缺入口 | 创建/编辑/导航、编号设置和分隔线，源引用与故事同步 | 7 |
 | W19 书签、交叉引用和题注 | 缺入口 | 创建/管理与更新引用，图表目录和页码同步 | 7 |
 | W20 目录及其他目录域刷新 | 部分 | 已有目录扫描/刷新；恢复目录创建、选项和页码/链接用户流程 | 7 |
@@ -86,9 +86,9 @@
 | X04 形状与文本框预览 | 本轮恢复 | 已声明预设、主题外观和富文本；共享绘制器及有界可见对象层 | 1 |
 | X05 原生可见经典备注框 | 本轮恢复 | 复用共享备注框绘制；完整线程面板和隐藏备注悬停交互仍属 X16 | 1、5 |
 | X06 输入、公式栏、名称框和 IME | 已有 | 保持输入提交序列及焦点；不把支持单元格输入等同于局部富文本编辑 | 8 |
-| X07 套用已有样式 | 已有 | 核对 1024 格应用限制及大选区提示；不能代替创建/修改单元格格式 | 3 |
-| X08 完整单元格格式工具 | 缺入口/缺实现 | 字体、字号、粗斜体、颜色、填充、边框、数字格式/小数位、对齐、换行、旋转；共享命名样式关联 | 3 |
-| X09 工作表/行列/合并/冻结 | 部分 | 基础操作已有；补工作表移动/复制/显隐、行列隐藏/恢复和 V1 结构组合 | 3、5 |
+| X07 套用已有样式 | 阶段 3 完成 | 保留 1024 格同步格式上限和明确提示；原生命名单元格样式 definitions／names／bindings 的查看、应用、新建、修改、删除及六个 apply 标志精准传播，含 styles.xml 导出重开 | 3 |
+| X08 完整单元格格式工具 | 阶段 3 完成 | Ribbon 字体／对齐／数字与六页签格式窗口：12 数字分类、五种下划线、13 边框线型及斜线、17 图案与纯色／无／线性及路径渐变、旋转／竖排，保护页只读；Canvas 换行、删除线、双线、缩字、fill／justify／distributed 和样式即时刷新；手术式 styles.xml 重开；局部富文本仍属 X06 | 3 |
+| X09 工作表/行列/合并/冻结 | 阶段 3 已交付；后续开放 | 工作表移动／独立 nativePart 复制与名称冲突、三态可见性且至少留一张可见表；行列独立隐藏／恢复原尺寸、插入 before／after／none 格式继承、合并 reject／clear；智能表／名称／规则／批注／绘图复杂结构全组合留阶段 5 | 3、5 |
 | X10 排序与筛选 | 部分 | 当前单键及等值筛选已有；恢复多键、条件/显示值、表内筛选及外围公式/合并语义 | 5 |
 | X11 查找替换 | 部分 | 当前仅检索已加载片；补全表/全工作簿、值/公式、整格匹配、替换和取消 | 5 |
 | X12 复制、剪切和选择性粘贴 | 部分 | 保持公式/样式基本复制；迁回 HTML、内部规则/表/名称/批注/对象、跳空和剪切引用联动 | 5 |
@@ -101,7 +101,7 @@
 | X19 网格缩放与对象坐标 | 缺入口/待复验 | 当前没有完整网格缩放流程；后续同步命中、浮动输入、对象及冻结裁剪 | 5 |
 | X20 人机建议与批注提交流程 | 部分 | 保持 Kernel 分支能力；核对区域/表/全局上下文、产品入口及对象权限 | 5、8 |
 | X21 单元格/绘图超链接 | 缺入口/部分实现 | 保留原生链接不等于能够查看/创建/修改/移除；恢复授权导航和相应选区交互 | 5 |
-| X22 填充与清除 | 部分 | 当前基础填充柄已有；核对公式/数列/格式等模式、清除内容/格式/批注及合并/引用/规则联动；快速填充模式识别原本未实现 | 3、5 |
+| X22 填充与清除 | 阶段 3 已交付；后续开放 | 四方向填充与填充柄、等差数列、合并逻辑种子和禁止截断、公式引用重写、source／preserve／formatsOnly 三模式及 all／contents／formats 清除与重算、单步历史；清批注及规则／表深层组合留阶段 5；快速填充模式识别原本未实现 | 3、5 |
 
 当前依据：[Canvas](../packages/render/src/workbook-v3/canvas-surface.ts)、[编辑器](../packages/editor/src/workbook-v3/editor.ts)、[功能区](../packages/editor/src/workbench-v3/workbook-workbench.ts)。V1 依据：[编辑验收矩阵](workbook-editing-acceptance.md)、冻结版本的 [`workbook`](https://github.com/RobotSe7en/doffi/tree/a0573aacf72074ed021a24d457335e855fabadb9/packages/editor/src/workbook) 及相应浏览器/原生组合测试。历史阶段验收不能直接关闭这些迁移项。
 
@@ -113,7 +113,7 @@
 | P02 幻灯片新增/复制/删除/排序 | 已有 | 保持备注、资源、身份克隆及一次历史 | 8 |
 | P03 文本/形状/图片/表格/三类图表插入 | 已有 | 仅已声明类型；核对原生导出可编辑及 Undo/Redo | 8 |
 | P04 几何、排列、对齐与分布 | 已有 | 保持多选、拖动/缩放/旋转、翻转和单次提交；吸附等历史未完成项不冒充迁移回归 | 8 |
-| P05 文字字体、段落与属性窗口 | 部分 | 当前粗斜体/下划线已有；补字体字号颜色、对齐、段落/文字布局和格式回显 | 3、6 |
+| P05 文字字体、段落与属性窗口 | 阶段 3 已交付；后续开放 | 字体 Ribbon／双页签、五种下划线与删除线组合、字体角色和直设颜色、字号及间距、清格式；多段拆并与 li、段落／列表／行距间距、autoFit／wrap／anchor、编辑态实时布局、单／多对象整框混合态与批量格式、可逆预览、PPTX 重开；文字方向／分栏／高级列表及主题母版深层继承留阶段 6 | 3、6 |
 | P06 对象外观和图片裁剪 | 部分 | 当前基础填充/描边已有；补完整已声明外观、裁剪、相对缩放与主题关联 | 6 |
 | P07 组合与连接线 | 缺入口/部分实现 | 组合/取消组合 API 已有；补界面、端点绑定、组内选择和几何联动 | 6 |
 | P08 表格结构与外观 | 部分 | 当前结构已有；补表格/单元格外观、精确尺寸、对齐方向及样式入口 | 6 |
@@ -590,7 +590,7 @@ LAN HTTP 的系统剪贴板读取仍受浏览器授权约束：Word 尽力使用
 
 ## 阶段 3：三格式日常编辑实现与验证
 
-2026-12-09 开始实施；基于 main `f1cd5b63`，本地分支 `feat/v3-migration-daily-editing`。V1 `a0573aacf72074ed021a24d457335e855fabadb9` 仅用于核对行为。此段记录随实施更新，尚未关闭阶段 3 清单项。
+2026-12-09 开始实施；基于 main `f1cd5b63`，本地分支 `feat/v3-migration-daily-editing`。V1 `a0573aacf72074ed021a24d457335e855fabadb9` 仅用于核对行为。这是 Wave 0 开始时的记录；阶段 3 的完成范围及当前源码验收见下文收口记录。
 
 环境为 Ubuntu KVM 虚拟机、Intel Core i3-10100 @ 3.60 GHz（8 个逻辑 CPU）、Node 24.13.0、pnpm 10.28.2。外部原始压测文件 `/home/danny/stress-600p.docx` 存在，未复制进仓库；仅由规定环境变量传入官方 Word 基准。原始日志及环境记录位于 `.cache/v3-stage3/`。所有构建、类型检查、测试与基准采用全局独占锁串行执行，每条命令均由 `/usr/bin/time -p` 测量并保留 `RAW_EXIT_CODE`；没有设置 `DOFFI_UPDATE_ACCEPTANCE=1`，不调整负载或阈值。
 
@@ -627,3 +627,1625 @@ Wave 0 最终补充验证（与上表同一顺序独占规则）：
 | `wave0-14-diff.log` | `git diff --check` | 0.00 | 0 |
 
 最终构建、类型检查和 7 条公共功能／DrawingML 测试均退出 0。三格式专项实施从该 Wave 0 提交派生，公共文件在 Wave 1 冻结。
+
+### 本地实现与功能验收收口（源码 `9883f7ff`）
+
+阶段 3 的本地功能范围已完成。Word `2fbfdf8b`、Workbook `e1d7dfe0`、Presentation `93f7d9f9` 按此顺序合回 `feat/v3-migration-daily-editing`；宿主透传与集成修复提交为 `9883f7ff`。三个 `/tmp/doffi-stage3-*` 临时 worktree 已删除，其他既有 worktree 未动。未向 main 提交或合并，main 仍为 `f1cd5b63`；未 push、发布包或开始阶段 4。
+
+共享层由主代理统一修改和提交，专项 Worker 只应用明确 SHA 的共享修复，不各自编辑公共实现。保留 `formatVersion: 2`、字符串 mark key 编码和旧哨兵兼容；新增 26 个 mark 只使用原始类型。Plain JS 工作台仍无 React／Office／Node 依赖。新增控件、`fonts`／`missingFonts` 与命令入口见[工作台说明](workbench.md)。React 和三格式 Playground 透传字体；增量更新保留会话和画布。
+
+Word 的实时画布与导出投影共用 mark→CSS 规则；样式、编号、制表位使用不可变导入基线加记录 overlay，修改、删除、重复设置及 Undo/Redo 均幂等。已覆盖高级字体、段落标记、正文大纲级别、三页签段落、边框底纹、真实 Tab、三类样式与跨冷热片删除替换、13 条件表格区域、九级列表、CAS 图片项目符号、格式刷、可逆预览、编辑标记和五项选择性粘贴。显式异步复制才读取授权图片字节，跨文档粘贴仍先校验格式再写 CAS；`mergeFormat` 保留强调语义。
+
+Excel 保留 1024 格同步格式限制、两张网格 Canvas 和零单元格 DOM。已覆盖原生命名样式六个 apply 分组、样式同批 preflight、远端同步与历史、六页签格式及 Canvas 线条／缩字／换行／对齐、数字小数位、独立 worksheet 克隆、可见性、独立隐藏尺寸、插入格式来源、合并覆盖策略、四向填充及清除重算。styles.xml 补写保留旧索引、默认 fills、dxf／表样式／扩展与 XSD 顺序。不同 peer 同时分配相同数值 styleId 且内容冲突时整批报 `RevisionConflict`，不静默覆盖；复杂结构组合仍按阶段 5 保留。
+
+PPT 已覆盖字体与段落／文本布局窗口、原生颜色和西文字体角色同步、五种下划线与删除线组合、多段拆并、真实 `ul/ol/li`、编辑态实时布局、文本框自适应／换行／垂直对齐，以及未进入文本编辑态的单／多对象混合格式和批量应用。生成列表标记使用私有视图所有权且不可编辑，不进入源文本偏移或导出。字符格式、祖先样式清除和文本框缩放复位均走单步事务。
+
+本轮全部功能与非时延回归通过：整仓 **149 文件／1581 项**，独立 Plain JS／React 19／Node 包消费 **4 项**、输出 **3 项**、工作台 **8 项连续三次**、Node 渲染服务及 Smoke 均退出 0。Smoke 在 LAN HTTP 实测三格式同画布、两个 classic Worker、Word 打印一页且 `errors: []`。LAN 回归禁用 `crypto.randomUUID` 和 `navigator.clipboard`；实际系统 ClipboardItem 传输另用同一测试服务的可信 `127.0.0.1` 上下文，LAN 的内部剪贴板与窗口入口保持覆盖。
+
+**当前源码 Apple M5 性能验收：待复测**。本机为 Ubuntu `6.17.0-22-generic`、Intel Core i3-10100 KVM（8 个逻辑 CPU）、Node `24.13.0`、pnpm `10.28.2`、Chromium `156.0.8078.4`。外部 `/home/danny/stress-600p.docx` 只通过规定环境变量交给 Word 官方基准，未复制进仓库。脚本仍为 16 项；没有设置 `DOFFI_UPDATE_ACCEPTANCE=1`，没有修改基准脚本、阈值、负载或断言。
+
+### 开发期先红后绿与覆盖边界
+
+- 公共字体菜单修复稳定状态更新误关菜单、键盘滚动牵动 Ribbon、迟到滚动通知和长字体输入框内部滚动；修复 ShadowRoot 失焦、动态页签重新启用与首次页签可见性。字体权限拒绝、迟到返回及 dispose 均有回归。所有这些修复由主代理统一提交。
+- Word 修复导入祖先字体／装饰影响实际绘制的问题；六个旧绘制断言改查真实 `.sdk-word-text-run` 叶子，期望均保留。四字体角色的初始负例误把与 Normal 相同的东亚字体当作丢失，最终用四个不同角色并验证默认继承。图片系统剪贴板初测在 LAN 缺少 ClipboardItem，最终区分可信系统接口测试和 LAN 回退测试；未改浏览器安全条件。
+- Workbook 开发期发现并修复样式注册 preflight、命名样式默认行格式 Undo 的浅拷贝、远端补偿与 peer 样式冲突、原生继承 apply 标志、缺少 styles.xml 的最小原生包及克隆部件。大批复制／填充使用既有预算内的 tile 标量批次，原有格式 1024 格和 setCells 上限没有放宽。最终专项 **56 文件／588 项**通过。
+- PPT 开发期修复直接颜色被继承覆盖、西文字体角色、点／虚线下划线与删除线、祖先格式清除、`li` 标记与源偏移、编辑态文本框布局及晚到字体加载。真实键盘 Ctrl/Meta+A 明确选择源文本，跳过生成标记。最终专项 **18 文件／146 项**通过。
+- 集成首轮整仓 `final-07` 为 1578／1581，通过后仍保留三个失败原日志：Word Ctrl+A 只更新模型、旧原生光标随后覆盖全选；PPTX 旧负例不再产生不等 Latin 角色；React 测试 HTTP 未声明 UTF-8 导致中文字号键误解码。分别补同步原生选区、独立 HANSI 赋值和测试服务 UTF-8，拒绝断言及全部生命周期断言保持不变。定向 **55／55** 后，当前源码整仓 **1581／1581**、工作台连续三次 **8／8**通过。PPT 首次只读挂载也补了未创建字体控件的存在检查。
+- 集成诊断 `integration-08` 曾仍使用修改前构建产物，原失败保留；随后先重建再复验。最终约束收集器 `final-39` 遇到历史 root APT 缓存 `.cache/r2-apt/lists/partial` 的读权限错误；`final-40` 明确验证该旧目录对当前用户不可写并仅排除该目录，扫描其他路径，未改该缓存或产品断言。
+- 保留 `word-18` 的 i3 520 行挂载 **415.8000000715256ms**（原 `<400ms`）失败及 Wave 0 的 CRDT 时延失败。当前源码 `final-38` 的 CRDT **7／7**通过：五副本 10,024 操作为 **1846.43ms**（生成 268.26／合并 602.01），10,100 次顺序／中间编辑 **39.32ms**、平均 **0.003893ms/op**；5,000 次中间编辑与 200 marks 为 **242.58ms**；确认擦除 51,200 字节后快照 **51,763 → 830 字节**。不以本次通过抹去早期波动。
+
+W03 的拼音／带圈字／首字下沉／chineseLayout 和 W23 文本效果、W06 大纲联动与 W31 排版全矩阵、W17 批注／浮动对象／脚注尾注／域剪贴板保留阶段 7；X06 局部富文本与 X09／X22 的规则、表、名称、批注及绘图复杂组合保留原阶段；P05 文字方向、分栏、高级列表及主题／母版深层继承保留阶段 6。不把本次原生 ZIP/XML 重开等同于 Microsoft Office／WPS、系统 OS IME、精确 Chrome 109／Firefox 115 或 Apple M5 的实机验收。
+
+### 四项官方基准的 i3 失败分类
+
+四条官方命令各运行一次，原始退出码依次为 **1／1／0／1**。完整新报告复制至 `.cache/v3-stage3/final-{word,workbook,presentation,node}-metrics.json`；旧缓存报告另存 `prior-*.json`，没有拿旧指标冒充本次结果。分类依据及约束结果另存 `final-constraints-and-classification.json`。
+
+- **Word**：`realOriginalMeasured: true`，原始样本及既定 TOC 内存变体都实际测量。三个来源的还原、锚点、修订、剪贴板、IME、表格拖动、Agent、DOM、零摘要与释放等已执行正确性项均通过，`errors: []`。未过的是 TOC、样式、合并、修订、输入或审阅时延；原始样本没有假设存在 TOC，故其 `tocMs: null`／`tocApplicable: false` 如实保留。
+- **Excel**：10,000,000 格／5,000 公式，全部功能、像素、Canvas／IME 身份、公式、结构、Agent、释放和零摘要项通过；帧间隔 p95 为 16.8ms、掉帧 0。仅 120 次 viewport paint 中 **3 次**未达原 `<16ms`，最大 **19.899999976158142ms**；不把 p95 通过当作 every-frame 通过。
+- **PPT**：官方 200 页基准本机通过，原始报告 `passed: true`。这不代替新字符／窗口组合的 M5 验收。
+- **Node**：已测文档大纲 **5.61266599999999ms**、PPT 大纲 **10.922919000000547ms**；两者 `readChunk: 0`、`assetDigest: 0`。PPT 超过原 `<10ms` 后，原脚本提前终止，**Workbook 大纲和三个原生／PDF 流水线基准未执行，`pipelines: []`**。未改脚本去绕过断言，也未为时延反复重跑；独立 Node 包消费和渲染服务功能回归已通过，未测性能留待 M5。
+
+### 当前源码的顺序独占验收
+
+以下命令在源码 `9883f7ff` 上按编号顺序独占运行。real 为 `/usr/bin/time -p` 的墙钟秒，等待全局锁的时间不计入命令；stdout／stderr、原始退出码与报告位于 `.cache/v3-stage3/`。失败项保持原退出码，未把基准失败写成通过。
+
+| 日志 | 实际命令 | real 秒 | 原始退出码 | 结果 |
+| --- | --- | ---: | ---: | --- |
+| `final-20-current-clean-build.log` | `bash -c 'pnpm exec tsc --build --clean && pnpm run build'` | 69.65 | 0 | 清理后全量构建通过 |
+| `final-21-current-boundaries.log` | `pnpm run check:boundaries` | 2.02 | 0 | 依赖边界通过 |
+| `final-22-current-compat.log` | `pnpm run check:compat` | 3.75 | 0 | ES2019／CSS／LAN 规则通过 |
+| `final-23-current-typecheck.log` | `pnpm run typecheck:built` | 33.35 | 0 | 类型检查通过 |
+| `final-24-current-playground-build.log` | `pnpm --filter @doffi/playground build` | 9.55 | 0 | Playground 构建通过 |
+| `final-25-current-script-count.log` | `bash -c 'stage3_script_count=$(ls -1 scripts \| wc -l); printf "scripts=%s\n" "$stage3_script_count"; test "$stage3_script_count" -eq 16'` | 0.00 | 0 | scripts = 16 |
+| `final-26-current-all-tests.log` | `pnpm exec vitest run --maxWorkers=1` | 478.39 | 0 | 149 文件／1581 项通过 |
+| `final-27-package-consumption.log` | `pnpm exec vitest run --maxWorkers=1 tests/package-consumption.test.ts` | 29.73 | 0 | 独立 JS／React 19／Node 消费 4 项通过 |
+| `final-28-playground-output.log` | `pnpm exec vitest run --maxWorkers=1 tests/playground-v3-output.test.ts` | 1.76 | 0 | 输出回归 3 项通过 |
+| `final-29-workbench-repeat1.log` | `pnpm exec vitest run --maxWorkers=1 tests/playground-v3-workbench.test.ts` | 32.55 | 0 | 工作台第 1 次 8／8 |
+| `final-30-workbench-repeat2.log` | `pnpm exec vitest run --maxWorkers=1 tests/playground-v3-workbench.test.ts` | 32.92 | 0 | 工作台第 2 次 8／8 |
+| `final-31-workbench-repeat3.log` | `pnpm exec vitest run --maxWorkers=1 tests/playground-v3-workbench.test.ts` | 32.71 | 0 | 工作台第 3 次 8／8 |
+| `final-32-node-render-service.log` | `bash -c '(cd packages/node && npx vitest run tests/render-service.test.ts)'` | 5.13 | 0 | Node 渲染服务通过 |
+| `final-33-smoke.log` | `node scripts/v3-wave-b-smoke.mjs` | 7.12 | 0 | Smoke passed，errors: [] |
+| `final-34-word-benchmark.log` | `env DOFFI_STRESS_DOCX=/home/danny/stress-600p.docx node scripts/phase2-4-word-acceptance.mjs` | 279.44 | 1 | 时延未过；原始样本实际测量 |
+| `final-35-workbook-benchmark.log` | `node scripts/phase3-2-workbook-ui-benchmark.mjs` | 12.40 | 1 | 3／120 次 paint 时延未过 |
+| `final-36-presentation-benchmark.log` | `node scripts/phase4-2-presentation-ui-benchmark.mjs` | 7.21 | 0 | 200 页基准通过 |
+| `final-37-node-benchmark.log` | `node scripts/phase5-1-node-benchmark.mjs` | 9.90 | 1 | PPT 大纲时延未过；后续未测 |
+| `final-38-kernel-crdt-metrics.log` | `pnpm exec vitest run --maxWorkers=1 --silent=false packages/core/tests/kernel-crdt-fuzz.test.ts` | 3.20 | 0 | CRDT 7／7 及原始指标通过 |
+| `final-39-constraints-and-classification.log` | `python3 -` | 18.69 | 1 | 旧 APT 缓存读权限导致收集器失败 |
+| `final-40-constraints-and-classification.log` | `python3 -` | 0.13 | 0 | 约束与失败分类检查通过 |
+| `final-41-markdown-links.log` | `python3 - (inline local Markdown link audit; full source in log)` | 0.05 | 0 | 新增／修改 3 个 Markdown、67 个本地链接均存在 |
+| `final-42-final-diff.log` | `git diff --check` | 0.00 | 0 | 最终差异空白检查 |
+
+### 全部开发期命令、真实耗时和退出码
+
+开发期记录按日志名分组列示，字典序不代表三个 Worker 的全局开始顺序；每条验证实际都使用同一独占锁。公共层、各专项和集成的所有先红后绿记录均保留。内联 `python3 -` 检查的 stdin 程序保存在对应原始日志；完整命令映射另见 `validation-ledger.json`。
+
+<details>
+<summary>展开全部 255 条验证记录及命令字典</summary>
+
+| 命令编号 | 实际命令 |
+| --- | --- |
+| K001 | `bash -c 'pnpm exec tsc --build --clean && pnpm run build'` |
+| K002 | `pnpm run check:boundaries` |
+| K003 | `pnpm run check:compat` |
+| K004 | `pnpm run typecheck:built` |
+| K005 | `pnpm --filter @doffi/playground build` |
+| K006 | `bash -c 'stage3_script_count=$(ls -1 scripts \| wc -l); printf "scripts=%s\n" "$stage3_script_count"; test "$stage3_script_count" -eq 16'` |
+| K007 | `pnpm exec vitest run --maxWorkers=1` |
+| K008 | `pnpm exec vitest run --maxWorkers=1 tests/package-consumption.test.ts` |
+| K009 | `pnpm exec vitest run --maxWorkers=1 tests/playground-v3-output.test.ts` |
+| K010 | `pnpm exec vitest run --maxWorkers=1 tests/playground-v3-workbench.test.ts` |
+| K011 | `bash -c '(cd packages/node && npx vitest run tests/render-service.test.ts)'` |
+| K012 | `node scripts/v3-wave-b-smoke.mjs` |
+| K013 | `env DOFFI_STRESS_DOCX=/home/danny/stress-600p.docx node scripts/phase2-4-word-acceptance.mjs` |
+| K014 | `node scripts/phase3-2-workbook-ui-benchmark.mjs` |
+| K015 | `node scripts/phase4-2-presentation-ui-benchmark.mjs` |
+| K016 | `node scripts/phase5-1-node-benchmark.mjs` |
+| K017 | `pnpm exec vitest run --maxWorkers=1 --silent=false packages/core/tests/kernel-crdt-fuzz.test.ts` |
+| K018 | `python3 -` |
+| K019 | `python3 - (inline local Markdown link audit; full source in log)` |
+| K020 | `git diff --check` |
+| K021 | `pnpm exec vitest run --maxWorkers=1 tests/playground-v3-workbench.test.ts -t "daily formatting\|Excel appearance\|multiple PPT"` |
+| K022 | `pnpm run build` |
+| K023 | `pnpm exec vitest run --maxWorkers=1 tests/playground-v3-workbench.test.ts -t "daily formatting\|multiple PPT"` |
+| K024 | `pnpm exec vitest run --maxWorkers=1 tests/playground-v3-workbench.test.ts -t "daily formatting"` |
+| K025 | `pnpm exec vitest run --maxWorkers=1 tests/playground-v3-workbench.test.ts packages/editor/tests/react-v3.test.ts packages/office/tests/pptx-chunk-roundtrip.test.ts` |
+| K026 | `node --check .cache/v3-stage3/react-wrapper-bundle.js` |
+| K027 | `node -e 'const fs = require("node:fs"), vm = require("node:vm"); new vm.Script(fs.readFileSync(".cache/v3-stage3/react-wrapper-bundle.js", "utf8"), {filename:"react-wrapper-bundle.js"});'` |
+| K028 | `pnpm exec vitest run --maxWorkers=1 --silent=false packages/editor/tests/react-v3.test.ts -t "exports three v3 React wrappers"` |
+| K029 | `pnpm --filter @doffi/core build` |
+| K030 | `pnpm exec vitest run --maxWorkers=1 packages/core/tests/presentation-v3-daily-editing.test.ts packages/core/tests/presentation-v3-atomic-edits.test.ts packages/core/tests/presentation-v3-session.test.ts` |
+| K031 | `pnpm exec vitest run --maxWorkers=1 packages/office/tests/pptx-v3-daily-editing.test.ts packages/office/tests/pptx-v3-fidelity.test.ts packages/editor/tests/presentation-v3-sdk-workbench.test.ts` |
+| K032 | `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/presentation-v3-sdk-workbench.test.ts` |
+| K033 | `pnpm exec vitest run --maxWorkers=1 packages/core/tests/presentation-v3-daily-editing.test.ts packages/editor/tests/presentation-v3-sdk-workbench.test.ts packages/office/tests/pptx-v3-daily-editing.test.ts` |
+| K034 | `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/presentation-v3-sdk-workbench.test.ts packages/core/tests/presentation-v3-daily-editing.test.ts` |
+| K035 | `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/presentation-v3-sdk-workbench.test.ts packages/core/tests/presentation-v3-daily-editing.test.ts packages/office/tests/pptx-v3-daily-editing.test.ts` |
+| K036 | `pnpm exec vitest run --maxWorkers=1 packages/core/tests/presentation-v3-daily-editing.test.ts packages/core/tests/presentation-v3-atomic-edits.test.ts packages/core/tests/presentation-v3-session.test.ts packages/render/tests/presentation-v3-chart-thumbnail.test.ts packages/render/tests/presentation-v3-print.test.ts packages/render/tests/presentation-v3-background-fit-browser.test.ts packages/render/tests/presentation-v3-media.test.ts packages/render/tests/presentation-v3-scene.test.ts packages/render/tests/presentation-v3-text-layout.test.ts packages/editor/tests/presentation-v3-interaction-closure-browser.test.ts packages/editor/tests/presentation-v3-sdk-workbench.test.ts packages/editor/tests/presentation-v3-browser.test.ts packages/editor/tests/presentation-v3-workbench.test.ts packages/office/tests/pptx-v3-daily-editing.test.ts packages/office/tests/pptx-v3-fidelity.test.ts packages/office/tests/pptx-v3-fidelity-regression.test.ts packages/office/tests/drawingml-list-level.test.ts` |
+| K037 | `pnpm exec vitest run --maxWorkers=1 packages/core/tests/presentation-v3-daily-editing.test.ts` |
+| K038 | `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/presentation-v3-sdk-workbench.test.ts packages/render/tests/presentation-v3-background-fit-browser.test.ts` |
+| K039 | `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/presentation-v3-sdk-workbench.test.ts packages/render/tests/presentation-v3-background-fit-browser.test.ts packages/render/tests/drawingml-lists.test.ts` |
+| K040 | `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/presentation-v3-sdk-workbench.test.ts -t "real numbered li"` |
+| K041 | `pnpm exec vitest run --maxWorkers=1 packages/core/tests/presentation-v3-daily-editing.test.ts packages/core/tests/presentation-v3-atomic-edits.test.ts packages/core/tests/presentation-v3-session.test.ts packages/render/tests/presentation-v3-chart-thumbnail.test.ts packages/render/tests/presentation-v3-print.test.ts packages/render/tests/presentation-v3-background-fit-browser.test.ts packages/render/tests/presentation-v3-media.test.ts packages/render/tests/presentation-v3-scene.test.ts packages/render/tests/presentation-v3-text-layout.test.ts packages/render/tests/drawingml-lists.test.ts packages/editor/tests/presentation-v3-interaction-closure-browser.test.ts packages/editor/tests/presentation-v3-sdk-workbench.test.ts packages/editor/tests/presentation-v3-browser.test.ts packages/editor/tests/presentation-v3-workbench.test.ts packages/office/tests/pptx-v3-daily-editing.test.ts packages/office/tests/pptx-v3-fidelity.test.ts packages/office/tests/pptx-v3-fidelity-regression.test.ts packages/office/tests/drawingml-list-level.test.ts` |
+| K042 | `bash -c 'count=$(ls -1 scripts \| wc -l); printf "scripts=%s\n" "$count"; test "$count" -eq 16'` |
+| K043 | `pnpm install --offline --frozen-lockfile --ignore-scripts` |
+| K044 | `pnpm exec vitest run --maxWorkers=1 packages/office/tests/pptx-v3-fidelity.test.ts` |
+| K045 | `pnpm exec vitest run --maxWorkers=1 packages/office/tests/drawingml-list-level.test.ts packages/office/tests/pptx-v3-fidelity.test.ts` |
+| K046 | `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/word-v3-font-strut.test.ts` |
+| K047 | `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/workbench-v3-foundation.test.ts packages/editor/tests/word-v3-font-strut.test.ts` |
+| K048 | `pnpm exec vitest run --maxWorkers=1 packages/render/tests/drawingml-lists.test.ts packages/office/tests/drawingml-list-level.test.ts` |
+| K049 | `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/workbench-v3-foundation.test.ts` |
+| K050 | `pnpm exec vitest run --maxWorkers=1 packages/render/tests/drawingml-lists.test.ts` |
+| K051 | `pnpm exec vitest run --maxWorkers=1 packages/core/tests/kernel-crdt-fuzz.test.ts packages/office/tests/pptx-v3-fidelity.test.ts packages/editor/tests/workbench-v3-foundation.test.ts` |
+| K052 | `pnpm exec vitest run --maxWorkers=1 --silent=false packages/core/tests/kernel-crdt-fuzz.test.ts packages/office/tests/pptx-v3-fidelity.test.ts packages/editor/tests/workbench-v3-foundation.test.ts` |
+| K053 | `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/workbench-v3-foundation.test.ts packages/office/tests/pptx-v3-fidelity.test.ts` |
+| K054 | `pnpm exec tsc --build packages/core/tsconfig.json` |
+| K055 | `pnpm exec tsc --build packages/core/tsconfig.json packages/render/tsconfig.json` |
+| K056 | `pnpm exec tsc --build packages/editor/tsconfig.json` |
+| K057 | `pnpm exec vitest run --maxWorkers=1 packages/core/tests/word-v3-daily-editing.test.ts packages/core/tests/word-v3-field-indices.test.ts` |
+| K058 | `pnpm exec vitest run --maxWorkers=1 packages/core/tests/word-v3-daily-editing.test.ts packages/core/tests/word-v3-field-indices.test.ts packages/office/tests/docx-v3-daily-editing.test.ts packages/editor/tests/word-v3-sdk-workbench.test.ts` |
+| K059 | `pnpm exec tsc --build tsconfig.json` |
+| K060 | `pnpm exec vitest run --maxWorkers=1 packages/core/tests/word-v3-daily-editing.test.ts packages/core/tests/word-v3-field-indices.test.ts packages/office/tests/docx-v3-daily-editing.test.ts packages/editor/tests/word-v3-sdk-workbench.test.ts packages/editor/tests/word-v3-clipboard.test.ts` |
+| K061 | `pnpm exec vitest run --maxWorkers=1 packages/core/tests/word-v3-daily-editing.test.ts packages/editor/tests/word-v3-sdk-workbench.test.ts packages/editor/tests/word-v3-clipboard.test.ts` |
+| K062 | `pnpm exec vitest run --maxWorkers=1 packages/core/tests/word-v3 packages/render/tests/word-v3 packages/editor/tests/word-v3 packages/office/tests/docx-v3` |
+| K063 | `pnpm exec vitest run --maxWorkers=1 packages/core/tests/word-v3-session.test.ts packages/editor/tests/word-v3-sdk-workbench.test.ts packages/editor/tests/word-v3-clipboard.test.ts --testNamePattern 'compound.Agent\|built-in.numbering\|missing.selected\|ancestor.font.strut\|format.painter\|internal.v2'` |
+| K064 | `pnpm exec vitest run --maxWorkers=1 packages/core/tests/word-v3-daily-editing.test.ts packages/office/tests/docx-v3-daily-editing.test.ts packages/editor/tests/word-v3-sdk-workbench.test.ts packages/editor/tests/word-v3-font-strut.test.ts` |
+| K065 | `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/word-v3-sdk-workbench.test.ts --testNamePattern 'ancestor.decorations\|missing.selected\|fonts.added'` |
+| K066 | `pnpm exec vitest run --maxWorkers=1 packages/core/tests/word-v3-daily-editing.test.ts packages/office/tests/docx-v3-daily-editing.test.ts packages/editor/tests/word-v3-clipboard.test.ts` |
+| K067 | `pnpm exec vitest run --maxWorkers=1 packages/office/tests/docx-v3-daily-editing.test.ts` |
+| K068 | `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/word-v3-sdk-workbench.test.ts` |
+| K069 | `pnpm exec vitest run --maxWorkers=1 packages/core/tests/word-v3-daily-editing.test.ts packages/office/tests/docx-v3-daily-editing.test.ts packages/editor/tests/word-v3-sdk-workbench.test.ts --testNamePattern 'rejects.malformed\|exports/reopens\|negative.paragraph\|missing.selected\|quick.style'` |
+| K070 | `pnpm exec vitest run --maxWorkers=1 packages/core/tests/word-v3-daily-editing.test.ts packages/office/tests/docx-v3-daily-editing.test.ts packages/editor/tests/word-v3-sdk-workbench.test.ts` |
+| K071 | `pnpm exec vitest run --maxWorkers=1 packages/core/tests/word packages/render/tests/word packages/editor/tests/word packages/office/tests/docx` |
+| K072 | `pnpm exec vitest run --maxWorkers=1 packages/core/tests/workbook-v3-daily-editing.test.ts` |
+| K073 | `pnpm exec vitest run --maxWorkers=1 packages/core/tests/workbook-v3-daily-editing.test.ts packages/core/tests/workbook-v3-structure.test.ts` |
+| K074 | `pnpm exec vitest run --maxWorkers=1 packages/core/tests/workbook-v3-daily-editing.test.ts packages/office/tests/xlsx-v3-daily-editing.test.ts packages/office/tests/xlsx-v3-structure.test.ts` |
+| K075 | `pnpm exec vitest run --maxWorkers=1 packages/core/tests/workbook-v3-daily-editing.test.ts packages/office/tests/xlsx-v3-daily-editing.test.ts packages/render/tests/workbook-v3-daily-canvas-browser.test.ts packages/editor/tests/workbook-v3-daily-workbench.test.ts` |
+| K076 | `pnpm exec vitest run --maxWorkers=1 packages/render/tests/workbook-v3-daily-canvas-browser.test.ts packages/editor/tests/workbook-v3-daily-workbench.test.ts` |
+| K077 | `pnpm exec vitest run --maxWorkers=1 packages/core/tests/workbook-v3-daily-editing.test.ts packages/office/tests/xlsx-v3-daily-editing.test.ts packages/render/tests/workbook-v3-daily-canvas-browser.test.ts` |
+| K078 | `pnpm exec vitest run --maxWorkers=1 packages/core/tests/workbook*.test.ts packages/office/tests/xlsx*.test.ts packages/render/tests/workbook*.test.ts packages/editor/tests/workbook*.test.ts` |
+| K079 | `pnpm exec vitest run --maxWorkers=1 packages/core/tests/workbook-v3-daily-editing.test.ts packages/core/tests/workbook-v3-worker.test.ts packages/office/tests/xlsx-v3-drawings-regression.test.ts packages/render/tests/workbook-v3-canvas-browser.test.ts packages/editor/tests/workbook-v3-daily-workbench.test.ts` |
+| K080 | `pnpm exec vitest run --maxWorkers=1 packages/office/tests/xlsx-v3-daily-editing.test.ts` |
+| K081 | `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/workbook-v3-daily-workbench.test.ts` |
+| K082 | `pnpm exec vitest run --maxWorkers=1 packages/core/tests/workbook-v3-daily-editing.test.ts -t compensates` |
+| K083 | `pnpm exec vitest run --maxWorkers=1 packages/core/tests/workbook-v3-daily-editing.test.ts -t "compensates\|syncs a serialized"` |
+| K084 | `git diff HEAD --check` |
+
+| 日志 | 命令编号 | real 秒 | 原始退出码 |
+| --- | --- | ---: | ---: |
+| `final-01-clean-build.log` | K001 | 69.19 | 0 |
+| `final-02-boundaries.log` | K002 | 2.07 | 0 |
+| `final-03-compat.log` | K003 | 3.70 | 0 |
+| `final-04-typecheck.log` | K004 | 33.44 | 0 |
+| `final-05-playground-build.log` | K005 | 9.59 | 0 |
+| `final-06-script-count.log` | K006 | 0.00 | 0 |
+| `final-07-all-tests.log` | K007 | 514.34 | 1 |
+| `final-20-current-clean-build.log` | K001 | 69.65 | 0 |
+| `final-21-current-boundaries.log` | K002 | 2.02 | 0 |
+| `final-22-current-compat.log` | K003 | 3.75 | 0 |
+| `final-23-current-typecheck.log` | K004 | 33.35 | 0 |
+| `final-24-current-playground-build.log` | K005 | 9.55 | 0 |
+| `final-25-current-script-count.log` | K006 | 0.00 | 0 |
+| `final-26-current-all-tests.log` | K007 | 478.39 | 0 |
+| `final-27-package-consumption.log` | K008 | 29.73 | 0 |
+| `final-28-playground-output.log` | K009 | 1.76 | 0 |
+| `final-29-workbench-repeat1.log` | K010 | 32.55 | 0 |
+| `final-30-workbench-repeat2.log` | K010 | 32.92 | 0 |
+| `final-31-workbench-repeat3.log` | K010 | 32.71 | 0 |
+| `final-32-node-render-service.log` | K011 | 5.13 | 0 |
+| `final-33-smoke.log` | K012 | 7.12 | 0 |
+| `final-34-word-benchmark.log` | K013 | 279.44 | 1 |
+| `final-35-workbook-benchmark.log` | K014 | 12.40 | 1 |
+| `final-36-presentation-benchmark.log` | K015 | 7.21 | 0 |
+| `final-37-node-benchmark.log` | K016 | 9.90 | 1 |
+| `final-38-kernel-crdt-metrics.log` | K017 | 3.20 | 0 |
+| `final-39-constraints-and-classification.log` | K018 | 18.69 | 1 |
+| `final-40-constraints-and-classification.log` | K018 | 0.13 | 0 |
+| `final-41-markdown-links.log` | K019 | 0.05 | 0 |
+| `final-42-final-diff.log` | K020 | 0.00 | 0 |
+| `integration-01-clean-build.log` | K001 | 84.83 | 0 |
+| `integration-02-boundaries.log` | K002 | 2.24 | 0 |
+| `integration-03-compat.log` | K003 | 4.07 | 0 |
+| `integration-04-typecheck.log` | K004 | 45.59 | 0 |
+| `integration-05-playground-build.log` | K005 | 10.10 | 0 |
+| `integration-06-script-count.log` | K006 | 0.00 | 0 |
+| `integration-07-daily-hosts-development.log` | K021 | 82.27 | 1 |
+| `integration-08-daily-hosts-development.log` | K021 | 74.61 | 1 |
+| `integration-09-development-build.log` | K022 | 19.41 | 0 |
+| `integration-10-word-ppt-host-development.log` | K023 | 40.99 | 1 |
+| `integration-11-word-host-development.log` | K024 | 8.41 | 0 |
+| `integration-12-development-build.log` | K022 | 17.05 | 0 |
+| `integration-13-failed-regressions.log` | K025 | 44.00 | 1 |
+| `integration-14-react-bundle-syntax.log` | K026 | 0.07 | 0 |
+| `integration-15-react-classic-syntax.log` | K027 | 0.07 | 0 |
+| `integration-16-react-exception-location.log` | K028 | 2.46 | 1 |
+| `integration-17-failed-regressions-green.log` | K025 | 43.49 | 0 |
+| `integration-18-source-diff.log` | K020 | 0.00 | 0 |
+| `integration-19-stress-scan-diagnostic.log` | K018 | 0.09 | 0 |
+| `presentation-001-core-build.log` | K029 | 7.49 | 1 |
+| `presentation-002-build.log` | K022 | 50.84 | 2 |
+| `presentation-003-core-tests.log` | K030 | 4.76 | 0 |
+| `presentation-004-build.log` | K022 | 12.32 | 2 |
+| `presentation-005-build.log` | K022 | 24.05 | 0 |
+| `presentation-006-ui-office-tests.log` | K031 | 8.58 | 1 |
+| `presentation-007-ui-tests.log` | K032 | 5.79 | 1 |
+| `presentation-008-daily-tests.log` | K033 | 8.07 | 1 |
+| `presentation-009-build.log` | K022 | 19.51 | 2 |
+| `presentation-010-daily-tests.log` | K033 | 8.27 | 1 |
+| `presentation-011-build.log` | K022 | 43.01 | 0 |
+| `presentation-012-daily-tests.log` | K033 | 8.40 | 0 |
+| `presentation-013-sdk-core-tests.log` | K034 | 1.99 | 1 |
+| `presentation-014-sdk-core-tests.log` | K034 | 9.08 | 1 |
+| `presentation-015-build.log` | K022 | 23.11 | 0 |
+| `presentation-016-daily-tests.log` | K035 | 10.51 | 1 |
+| `presentation-017-sdk-core-tests.log` | K034 | 9.19 | 0 |
+| `presentation-018-build.log` | K022 | 28.74 | 0 |
+| `presentation-019-boundaries.log` | K002 | 1.97 | 0 |
+| `presentation-020-compat.log` | K003 | 3.83 | 0 |
+| `presentation-021-types.log` | K004 | 33.51 | 2 |
+| `presentation-022-build.log` | K022 | 19.65 | 0 |
+| `presentation-023-boundaries.log` | K002 | 2.02 | 0 |
+| `presentation-024-compat.log` | K003 | 3.81 | 0 |
+| `presentation-025-types.log` | K004 | 33.78 | 0 |
+| `presentation-026-all-format-tests.log` | K036 | 44.06 | 1 |
+| `presentation-027-build.log` | K022 | 17.54 | 0 |
+| `presentation-028-boundaries.log` | K002 | 2.08 | 0 |
+| `presentation-029-compat.log` | K003 | 3.78 | 0 |
+| `presentation-030-types.log` | K004 | 33.85 | 0 |
+| `presentation-031-all-format-tests.log` | K036 | 41.67 | 0 |
+| `presentation-032-build.log` | K022 | 23.18 | 0 |
+| `presentation-033-boundaries.log` | K002 | 2.03 | 0 |
+| `presentation-034-compat.log` | K003 | 3.71 | 0 |
+| `presentation-035-types.log` | K004 | 34.04 | 0 |
+| `presentation-036-build.log` | K022 | 23.17 | 0 |
+| `presentation-037-boundaries.log` | K002 | 2.05 | 0 |
+| `presentation-038-compat.log` | K003 | 3.84 | 0 |
+| `presentation-039-types.log` | K004 | 33.30 | 0 |
+| `presentation-040-core-safety-sync.log` | K037 | 2.06 | 0 |
+| `presentation-041-build.log` | K022 | 42.90 | 0 |
+| `presentation-042-boundaries.log` | K002 | 2.01 | 0 |
+| `presentation-043-compat.log` | K003 | 3.84 | 0 |
+| `presentation-044-types.log` | K004 | 33.26 | 0 |
+| `presentation-045-build.log` | K022 | 17.03 | 0 |
+| `presentation-046-boundaries.log` | K002 | 2.10 | 0 |
+| `presentation-047-compat.log` | K003 | 3.91 | 0 |
+| `presentation-048-types.log` | K004 | 33.81 | 0 |
+| `presentation-049-all-format-tests.log` | K036 | 42.65 | 0 |
+| `presentation-050-diff-check.log` | K020 | 0.00 | 0 |
+| `presentation-051-live-layout-lists.log` | K038 | 10.97 | 1 |
+| `presentation-052-build.log` | K022 | 16.94 | 2 |
+| `presentation-053-build.log` | K022 | 24.46 | 0 |
+| `presentation-054-live-layout-fonts-lists.log` | K039 | 12.98 | 1 |
+| `presentation-055-live-layout-fonts-lists.log` | K039 | 16.12 | 1 |
+| `presentation-056-numbered-selection.log` | K040 | 3.41 | 1 |
+| `presentation-057-numbered-selection.log` | K040 | 15.03 | 1 |
+| `presentation-058-numbered-selection.log` | K040 | 4.44 | 1 |
+| `presentation-059-numbered-selection.log` | K040 | 3.44 | 0 |
+| `presentation-060-final-build.log` | K022 | 26.83 | 0 |
+| `presentation-061-final-boundaries.log` | K002 | 2.12 | 0 |
+| `presentation-062-final-compat.log` | K003 | 4.14 | 0 |
+| `presentation-063-final-typecheck.log` | K004 | 45.24 | 0 |
+| `presentation-064-final-format-tests.log` | K041 | 46.85 | 0 |
+| `presentation-065-final-diff-check.log` | K020 | 0.00 | 0 |
+| `presentation-066-final-script-count.log` | K042 | 0.00 | 0 |
+| `setup-presentation-install.log` | K043 | 0.91 | 0 |
+| `setup-word-install.log` | K043 | 0.82 | 0 |
+| `setup-workbook-install.log` | K043 | 0.85 | 0 |
+| `shared-01-native-strike.log` | K044 | 2.22 | 0 |
+| `shared-02-native-list.log` | K045 | 2.76 | 0 |
+| `shared-03-word-font-strut.log` | K046 | 2.55 | 0 |
+| `shared-04-stable-controls.log` | K047 | 5.08 | 1 |
+| `shared-05-shadow-focus.log` | K047 | 5.18 | 0 |
+| `shared-06-popup-scroll.log` | K047 | 5.53 | 0 |
+| `shared-07-queued-scroll.log` | K047 | 6.15 | 0 |
+| `shared-08-drawingml-list-markers.log` | K048 | 2.94 | 0 |
+| `shared-09-dynamic-tabs.log` | K049 | 3.66 | 0 |
+| `shared-10-local-fonts.log` | K049 | 4.47 | 0 |
+| `shared-11-input-scroll.log` | K049 | 3.59 | 0 |
+| `shared-12-list-marker-editability.log` | K050 | 1.98 | 0 |
+| `shared-13-initial-dialog-tab.log` | K049 | 6.30 | 0 |
+| `wave0-01-build.log` | K022 | 45.73 | 2 |
+| `wave0-02-build.log` | K022 | 4.63 | 1 |
+| `wave0-03-build.log` | K022 | 17.03 | 0 |
+| `wave0-04-boundaries.log` | K002 | 2.16 | 0 |
+| `wave0-05-compat.log` | K003 | 3.84 | 0 |
+| `wave0-06-typecheck.log` | K004 | 33.91 | 0 |
+| `wave0-07-tests.log` | K051 | 9.65 | 1 |
+| `wave0-08-tests.log` | K051 | 7.39 | 0 |
+| `wave0-09-tests-metrics.log` | K052 | 9.52 | 1 |
+| `wave0-10-typecheck.log` | K004 | 36.28 | 2 |
+| `wave0-11-build.log` | K022 | 17.28 | 0 |
+| `wave0-12-typecheck.log` | K004 | 34.71 | 0 |
+| `wave0-13-functional.log` | K053 | 4.98 | 0 |
+| `wave0-14-diff.log` | K020 | 0.00 | 0 |
+| `wave0-15-diff.log` | K020 | 0.01 | 0 |
+| `word-01-build.log` | K022 | 21.45 | 1 |
+| `word-02-core-build.log` | K054 | 3.35 | 1 |
+| `word-03-core-render-build.log` | K055 | 21.97 | 2 |
+| `word-04-editor-build.log` | K056 | 29.20 | 2 |
+| `word-05-editor-build.log` | K056 | 22.35 | 2 |
+| `word-06-editor-build.log` | K056 | 11.44 | 0 |
+| `word-07-core-tests.log` | K057 | 3.76 | 1 |
+| `word-08-core-tests.log` | K057 | 2.87 | 1 |
+| `word-09-build.log` | K022 | 49.13 | 0 |
+| `word-10-daily-tests.log` | K058 | 8.48 | 1 |
+| `word-11-build.log` | K022 | 43.29 | 0 |
+| `word-12-ts-build.log` | K059 | 7.59 | 0 |
+| `word-13-daily-tests.log` | K060 | 20.23 | 1 |
+| `word-14-fixes-tests.log` | K061 | 15.26 | 1 |
+| `word-15-ts-build.log` | K059 | 29.59 | 2 |
+| `word-16-ts-build.log` | K059 | 29.12 | 0 |
+| `word-17-build.log` | K022 | 24.78 | 0 |
+| `word-18-all-word-tests.log` | K062 | 129.52 | 1 |
+| `word-19-ts-build.log` | K059 | 17.30 | 0 |
+| `word-20-focused-tests.log` | K063 | 6.89 | 1 |
+| `word-21-ts-build.log` | K059 | 30.10 | 0 |
+| `word-22-focused-tests.log` | K064 | 15.52 | 1 |
+| `word-23-diagnostics-tests.log` | K065 | 4.01 | 1 |
+| `word-24-ts-build.log` | K059 | 30.49 | 0 |
+| `word-25-native-tests.log` | K066 | 10.03 | 1 |
+| `word-26-native-test.log` | K067 | 2.29 | 1 |
+| `word-27-native-roles.log` | K067 | 2.40 | 1 |
+| `word-28-sdk-tests.log` | K068 | 39.53 | 1 |
+| `word-29-ts-build.log` | K059 | 11.08 | 0 |
+| `word-30-focused-tests.log` | K069 | 36.10 | 1 |
+| `word-31-focused-tests.log` | K070 | 12.43 | 0 |
+| `word-32-command-tests.log` | K068 | 15.37 | 1 |
+| `word-33-sdk-tests.log` | K068 | 15.24 | 1 |
+| `word-34-build.log` | K022 | 24.64 | 0 |
+| `word-35-ts-build.log` | K059 | 30.51 | 2 |
+| `word-36-ts-build.log` | K059 | 11.97 | 0 |
+| `word-37-clipboard-native-tests.log` | K066 | 11.46 | 0 |
+| `word-38-sdk-tests.log` | K068 | 10.00 | 1 |
+| `word-39-scroll-diagnostics.log` | K068 | 10.36 | 1 |
+| `word-40-build.log` | K022 | 18.10 | 0 |
+| `word-41-build.log` | K022 | 23.77 | 0 |
+| `word-42-build.log` | K022 | 20.46 | 0 |
+| `word-43-sdk-tests.log` | K068 | 9.55 | 1 |
+| `word-44-all-word-tests.log` | K071 | 178.96 | 1 |
+| `word-45-final-build.log` | K022 | 17.84 | 0 |
+| `word-46-final-boundaries.log` | K002 | 2.37 | 0 |
+| `word-47-final-compat.log` | K003 | 3.87 | 0 |
+| `word-48-final-typecheck.log` | K004 | 41.73 | 0 |
+| `word-49-all-word-tests.log` | K071 | 146.51 | 0 |
+| `word-50-diff-check.log` | K020 | 0.01 | 0 |
+| `word-51-script-count.log` | K042 | 0.00 | 0 |
+| `workbook-01-core-build.log` | K029 | 7.19 | 1 |
+| `workbook-02-build.log` | K022 | 69.06 | 0 |
+| `workbook-03-build.log` | K022 | 29.59 | 2 |
+| `workbook-04-core-daily.log` | K072 | 1.91 | 1 |
+| `workbook-05-build.log` | K022 | 31.02 | 2 |
+| `workbook-06-core-daily-structure.log` | K073 | 2.23 | 1 |
+| `workbook-07-build.log` | K022 | 43.09 | 0 |
+| `workbook-08-daily-native.log` | K074 | 8.81 | 1 |
+| `workbook-09-build.log` | K022 | 42.27 | 0 |
+| `workbook-10-build.log` | K022 | 17.17 | 0 |
+| `workbook-11-daily-all.log` | K075 | 43.72 | 1 |
+| `workbook-12-build.log` | K022 | 43.85 | 0 |
+| `workbook-13-daily-browser.log` | K076 | 11.40 | 1 |
+| `workbook-14-daily-capacity-native-canvas.log` | K077 | 23.98 | 0 |
+| `workbook-15-build.log` | K022 | 41.94 | 0 |
+| `workbook-16-all-format-tests.log` | K078 | 144.77 | 1 |
+| `workbook-17-build.log` | K022 | 43.85 | 0 |
+| `workbook-18-fixes-regression.log` | K079 | 45.91 | 0 |
+| `workbook-19-native-followers-red.log` | K080 | 2.87 | 1 |
+| `workbook-20-native-followers-green.log` | K080 | 2.86 | 0 |
+| `workbook-21-four-direction-ui.log` | K081 | 11.69 | 0 |
+| `workbook-22-build.log` | K022 | 29.64 | 0 |
+| `workbook-23-core-daily.log` | K072 | 17.49 | 0 |
+| `workbook-24-final-build.log` | K022 | 44.48 | 0 |
+| `workbook-25-boundaries.log` | K002 | 2.11 | 0 |
+| `workbook-26-compat.log` | K003 | 3.72 | 0 |
+| `workbook-27-typecheck.log` | K004 | 33.70 | 2 |
+| `workbook-28-final-build.log` | K022 | 17.18 | 0 |
+| `workbook-29-final-boundaries.log` | K002 | 1.99 | 0 |
+| `workbook-30-final-compat.log` | K003 | 3.85 | 0 |
+| `workbook-31-final-typecheck.log` | K004 | 38.47 | 2 |
+| `workbook-32-optional-native-styles-red.log` | K080 | 2.99 | 1 |
+| `workbook-33-optional-native-styles-green.log` | K080 | 2.95 | 1 |
+| `workbook-34-optional-native-styles-green.log` | K080 | 3.04 | 0 |
+| `workbook-35-final-build.log` | K022 | 20.15 | 0 |
+| `workbook-36-final-boundaries.log` | K002 | 2.14 | 0 |
+| `workbook-37-final-compat.log` | K003 | 4.08 | 0 |
+| `workbook-38-final-typecheck.log` | K004 | 34.73 | 0 |
+| `workbook-39-all-format-tests.log` | K078 | 151.05 | 0 |
+| `workbook-40-diff-check.log` | K020 | 0.01 | 0 |
+| `workbook-41-named-default-history-red.log` | K082 | 1.23 | 1 |
+| `workbook-42-named-default-history-red.log` | K082 | 1.29 | 1 |
+| `workbook-43-named-default-remote-history.log` | K083 | 1.47 | 1 |
+| `workbook-44-named-default-remote-history-green.log` | K083 | 1.45 | 0 |
+| `workbook-45-final-build.log` | K022 | 26.95 | 0 |
+| `workbook-46-final-boundaries.log` | K002 | 2.01 | 0 |
+| `workbook-47-final-compat.log` | K003 | 3.81 | 0 |
+| `workbook-48-final-typecheck.log` | K004 | 34.25 | 0 |
+| `workbook-49-all-format-tests.log` | K078 | 159.84 | 0 |
+| `workbook-50-diff-check.log` | K020 | 0.01 | 0 |
+| `workbook-51-final-build.log` | K022 | 24.23 | 0 |
+| `workbook-52-final-boundaries.log` | K002 | 2.11 | 0 |
+| `workbook-53-final-compat.log` | K003 | 3.84 | 0 |
+| `workbook-54-final-typecheck.log` | K004 | 34.22 | 0 |
+| `workbook-55-all-format-tests.log` | K078 | 203.54 | 0 |
+| `workbook-56-diff-check.log` | K020 | 0.00 | 0 |
+| `workbook-57-script-count.log` | K042 | 0.00 | 0 |
+| `workbook-58-staged-diff-check.log` | K084 | 0.01 | 0 |
+
+</details>
+
+### 本次四项基准原始 JSON
+
+以下直接嵌入本次新生成并复制的原始 JSON，保留全部采样、false／null 和未执行数组；不使用历史报告补齐空缺。
+
+<details>
+<summary>Word：原始文件与既定内存 TOC 变体（final-word-metrics.json）</summary>
+
+```json
+{
+  "measuredAt": "2026-12-09T11:18:07.967Z",
+  "runtime": "v24.13.0",
+  "cpu": "Intel(R) Core(TM) i3-10100 CPU @ 3.60GHz",
+  "browserVersion": "156.0.8078.4",
+  "realOriginalMeasured": true,
+  "stagedCore": false,
+  "compatibility": "Chromium only; no OS IME, exact Chrome109/Firefox115 or native Office runtime claim",
+  "results": [
+    {
+      "source": "synthetic-complex-1760-pages",
+      "variant": "native complex begin/end TOC with nested PAGEREF caches",
+      "complete": {
+        "source": "synthetic-complex-1760-pages",
+        "coldMs": 378.8000000715256,
+        "tocMs": 1595,
+        "tocApplicable": true,
+        "styleMs": 59.60000002384186,
+        "mergeMs": 49,
+        "styleRestored": true,
+        "mergeTextRestored": true,
+        "revisionsMs": 46.799999952316284,
+        "tocEntries": 662,
+        "revisionCount": 220,
+        "revisionRecordsAfter": 0,
+        "physicalPages": 1803,
+        "anchorsStable": true,
+        "threadVisible": true,
+        "resolved": true,
+        "peakDom": 6398,
+        "digestCalls": 0,
+        "errors": [],
+        "limits": {
+          "coldMs": 1500,
+          "tocMs": 1000,
+          "styleMs": 50,
+          "mergeMs": 50,
+          "revisionsMs": 300,
+          "peakDom": 8000
+        },
+        "passed": false
+      },
+      "editor": {
+        "source": "synthetic-complex-1760-pages",
+        "selectAllColdPreserved": true,
+        "coldBodyChunksBefore": 127,
+        "coldBodyChunksAfterAll": 126,
+        "coldCopyExact": true,
+        "coldSelectionAssetDigestCalls": 0,
+        "selectionReadChunks": [
+          "s0.c133"
+        ],
+        "splitCommitted": true,
+        "mergeCommitted": true,
+        "nativeUndo": true,
+        "nativeRedo": true,
+        "presenceVisible": true,
+        "modeMaxMs": 5.700000047683716,
+        "typingMaxMs": 26.59999990463257,
+        "modePreserved": true,
+        "typingCommitted": true,
+        "activePreserved": true,
+        "compositionPreserved": true,
+        "compositionSelectionViewport": true,
+        "compositionCommitted": true,
+        "imeEmbedsRetained": true,
+        "allExact": true,
+        "clipboardExact": true,
+        "mountedBeforeAll": 12,
+        "mountedAfterAll": 12,
+        "selectionCanvasConstant": true,
+        "selectionBitmapBounded": true,
+        "shiftCrossChunk": true,
+        "shiftClipboardExact": true,
+        "shiftTextExact": true,
+        "targetPage": 500,
+        "measuredPages": 1803,
+        "shiftTextLength": 12833,
+        "tableWidthPersisted": true,
+        "rowHeightPersisted": true,
+        "dragReopened": true,
+        "widthDragMs": 144.39999997615814,
+        "overlayVisible": true,
+        "acceptedDom": true,
+        "agentTableVisible": true,
+        "agentPreservedFocus": true,
+        "modeChildListMutations": 0,
+        "reviewMaxMs": 41.699999928474426,
+        "reviewSamplesMs": [
+          41.699999928474426,
+          19.799999952316284,
+          16.799999952316284,
+          29
+        ],
+        "modeSamplesMs": [
+          0.09999990463256836,
+          3.4000000953674316,
+          3.1999999284744263,
+          4.200000047683716,
+          5.199999928474426,
+          3.4000000953674316,
+          5.299999952316284,
+          5.700000047683716,
+          5.5,
+          5.599999904632568,
+          5.200000047683716,
+          4.700000047683716,
+          3,
+          3,
+          2.899999976158142,
+          3,
+          3,
+          3,
+          3.299999952316284,
+          3
+        ],
+        "typingSamplesMs": [
+          25.299999952316284,
+          21.90000009536743,
+          24.799999952316284,
+          22,
+          22.299999952316284,
+          21.90000009536743,
+          26.59999990463257,
+          24.100000023841858,
+          21.600000023841858,
+          21.100000023841858
+        ],
+        "accepted": true,
+        "rejected": true,
+        "concurrentHuman": true,
+        "reverted": true,
+        "digestCalls": 0,
+        "peakDom": 2140,
+        "pinBeforeDispose": 4,
+        "disposedPins": 0,
+        "disposedDom": 0,
+        "disposedListeners": true,
+        "pages": 1804,
+        "errors": [],
+        "imeMethod": "Chromium composition events + native editable DOM buffer, not OS IME",
+        "passed": false
+      },
+      "passed": false
+    },
+    {
+      "source": "stress-600p.docx",
+      "variant": "unmodified original; no native TOC is assumed",
+      "complete": {
+        "source": "stress-600p.docx",
+        "coldMs": 447.89999997615814,
+        "tocMs": null,
+        "tocApplicable": false,
+        "styleMs": 192.5,
+        "mergeMs": 100.89999997615814,
+        "styleRestored": true,
+        "mergeTextRestored": true,
+        "revisionsMs": 1526.8999999761581,
+        "tocEntries": 0,
+        "revisionCount": 220,
+        "revisionRecordsAfter": 0,
+        "physicalPages": 811,
+        "anchorsStable": true,
+        "threadVisible": true,
+        "resolved": true,
+        "peakDom": 1901,
+        "digestCalls": 0,
+        "errors": [],
+        "limits": {
+          "coldMs": 1500,
+          "tocMs": 1000,
+          "styleMs": 50,
+          "mergeMs": 50,
+          "revisionsMs": 300,
+          "peakDom": 8000
+        },
+        "passed": false
+      },
+      "editor": {
+        "source": "stress-600p.docx",
+        "selectAllColdPreserved": true,
+        "coldBodyChunksBefore": 302,
+        "coldBodyChunksAfterAll": 301,
+        "coldCopyExact": true,
+        "coldSelectionAssetDigestCalls": 0,
+        "selectionReadChunks": [
+          "s0.c303"
+        ],
+        "splitCommitted": true,
+        "mergeCommitted": true,
+        "nativeUndo": true,
+        "nativeRedo": true,
+        "presenceVisible": true,
+        "modeMaxMs": 4.300000071525574,
+        "typingMaxMs": 114.5,
+        "modePreserved": true,
+        "typingCommitted": true,
+        "activePreserved": true,
+        "compositionPreserved": true,
+        "compositionSelectionViewport": true,
+        "compositionCommitted": true,
+        "imeEmbedsRetained": true,
+        "allExact": true,
+        "clipboardExact": true,
+        "mountedBeforeAll": 12,
+        "mountedAfterAll": 12,
+        "selectionCanvasConstant": true,
+        "selectionBitmapBounded": true,
+        "shiftCrossChunk": true,
+        "shiftClipboardExact": true,
+        "shiftTextExact": true,
+        "targetPage": 500,
+        "measuredPages": 811,
+        "shiftTextLength": 550571,
+        "tableWidthPersisted": true,
+        "rowHeightPersisted": true,
+        "dragReopened": true,
+        "widthDragMs": 198.5,
+        "overlayVisible": true,
+        "acceptedDom": true,
+        "agentTableVisible": true,
+        "agentPreservedFocus": true,
+        "modeChildListMutations": 0,
+        "reviewMaxMs": 67.29999995231628,
+        "reviewSamplesMs": [
+          67.29999995231628,
+          43.300000071525574,
+          46.39999997615814,
+          55.60000002384186
+        ],
+        "modeSamplesMs": [
+          0.09999990463256836,
+          3.100000023841858,
+          2.600000023841858,
+          2.600000023841858,
+          2.600000023841858,
+          2.799999952316284,
+          2.5,
+          2.5,
+          2.600000023841858,
+          3.399999976158142,
+          2.899999976158142,
+          3.100000023841858,
+          2.700000047683716,
+          2.6999999284744263,
+          2.600000023841858,
+          2.799999952316284,
+          2.8000000715255737,
+          3.299999952316284,
+          4.300000071525574,
+          3.1999999284744263
+        ],
+        "typingSamplesMs": [
+          48.5,
+          58.90000009536743,
+          42.699999928474426,
+          40.89999997615814,
+          43.10000002384186,
+          46.200000047683716,
+          114.5,
+          46.39999997615814,
+          49.200000047683716,
+          41.5
+        ],
+        "accepted": true,
+        "rejected": true,
+        "concurrentHuman": true,
+        "reverted": true,
+        "digestCalls": 0,
+        "peakDom": 3918,
+        "pinBeforeDispose": 4,
+        "disposedPins": 0,
+        "disposedDom": 0,
+        "disposedListeners": true,
+        "pages": 811,
+        "errors": [],
+        "imeMethod": "Chromium composition events + native editable DOM buffer, not OS IME",
+        "passed": false
+      },
+      "passed": false
+    },
+    {
+      "source": "stress-600p.docx:in-memory-native-TOC-variant",
+      "variant": "explicit authorized in-memory native TOC insertion and plain preface; original file remains untouched",
+      "originalHeadingCount": 661,
+      "complete": {
+        "source": "stress-600p.docx:in-memory-native-TOC-variant",
+        "coldMs": 393.10000002384186,
+        "tocMs": 2185.1999999284744,
+        "tocApplicable": true,
+        "styleMs": 139,
+        "mergeMs": 104.39999997615814,
+        "styleRestored": true,
+        "mergeTextRestored": true,
+        "revisionsMs": 1337.5,
+        "tocEntries": 661,
+        "revisionCount": 220,
+        "revisionRecordsAfter": 0,
+        "physicalPages": 840,
+        "anchorsStable": true,
+        "threadVisible": true,
+        "resolved": true,
+        "peakDom": 7255,
+        "digestCalls": 0,
+        "errors": [],
+        "limits": {
+          "coldMs": 1500,
+          "tocMs": 1000,
+          "styleMs": 50,
+          "mergeMs": 50,
+          "revisionsMs": 300,
+          "peakDom": 8000
+        },
+        "passed": false
+      },
+      "editor": {
+        "source": "stress-600p.docx:in-memory-native-TOC-variant",
+        "selectAllColdPreserved": true,
+        "coldBodyChunksBefore": 332,
+        "coldBodyChunksAfterAll": 331,
+        "coldCopyExact": true,
+        "coldSelectionAssetDigestCalls": 0,
+        "selectionReadChunks": [
+          "s0.c336"
+        ],
+        "splitCommitted": true,
+        "mergeCommitted": true,
+        "nativeUndo": true,
+        "nativeRedo": true,
+        "presenceVisible": true,
+        "modeMaxMs": 3.600000023841858,
+        "typingMaxMs": 45.300000071525574,
+        "modePreserved": true,
+        "typingCommitted": true,
+        "activePreserved": true,
+        "compositionPreserved": true,
+        "compositionSelectionViewport": true,
+        "compositionCommitted": true,
+        "imeEmbedsRetained": true,
+        "allExact": true,
+        "clipboardExact": true,
+        "mountedBeforeAll": 12,
+        "mountedAfterAll": 12,
+        "selectionCanvasConstant": true,
+        "selectionBitmapBounded": true,
+        "shiftCrossChunk": true,
+        "shiftClipboardExact": true,
+        "shiftTextExact": true,
+        "targetPage": 500,
+        "measuredPages": 852,
+        "shiftTextLength": 523863,
+        "tableWidthPersisted": true,
+        "rowHeightPersisted": true,
+        "dragReopened": true,
+        "widthDragMs": 208.59999990463257,
+        "overlayVisible": true,
+        "acceptedDom": true,
+        "agentTableVisible": true,
+        "agentPreservedFocus": true,
+        "modeChildListMutations": 0,
+        "reviewMaxMs": 61,
+        "reviewSamplesMs": [
+          61,
+          41.89999997615814,
+          41.299999952316284,
+          53.299999952316284
+        ],
+        "modeSamplesMs": [
+          0.10000002384185791,
+          3.200000047683716,
+          2.6999999284744263,
+          2.600000023841858,
+          2.5,
+          2.700000047683716,
+          2.6999999284744263,
+          3.600000023841858,
+          2.700000047683716,
+          2.799999952316284,
+          2.5,
+          2.799999952316284,
+          2.700000047683716,
+          2.700000047683716,
+          2.5,
+          2.6999999284744263,
+          2.8000000715255737,
+          2.5999999046325684,
+          2.600000023841858,
+          2.600000023841858
+        ],
+        "typingSamplesMs": [
+          45.300000071525574,
+          42.299999952316284,
+          42.60000002384186,
+          41.699999928474426,
+          41,
+          40.10000002384186,
+          44,
+          40.700000047683716,
+          42.09999990463257,
+          39.90000009536743
+        ],
+        "accepted": true,
+        "rejected": true,
+        "concurrentHuman": true,
+        "reverted": true,
+        "digestCalls": 0,
+        "peakDom": 4103,
+        "pinBeforeDispose": 4,
+        "disposedPins": 0,
+        "disposedDom": 0,
+        "disposedListeners": true,
+        "pages": 852,
+        "errors": [],
+        "imeMethod": "Chromium composition events + native editable DOM buffer, not OS IME",
+        "passed": false
+      },
+      "passed": false
+    }
+  ],
+  "passed": false
+}
+```
+
+</details>
+
+<details>
+<summary>Workbook：1000 万格／5000 公式（final-workbook-metrics.json）</summary>
+
+```json
+{
+  "date": "2026-12-09T11:18:20.406Z",
+  "node": "v24.13.0",
+  "cpu": "Intel(R) Core(TM) i3-10100 CPU @ 3.60GHz",
+  "browser": "156.0.8078.4",
+  "execution": "actual Chromium + native Playwright wheel input; classic static Web Worker + transferable DWV2; synthetic DOM composition events",
+  "rows": 500000,
+  "columns": 20,
+  "actualCells": 10000000,
+  "formulas": 5000,
+  "preparationMs": 734.908628,
+  "fontEvidence": {
+    "family": "Doffi Sans SC",
+    "version": "Version 2.004;hotconv 1.0.118;makeotfexe 2.5.65603",
+    "sha256": "c56c2b7c06b08610a65bbf52f63bcdffcb8033779c9c671af381613fd260c268",
+    "license": "SIL-OFL-1.1",
+    "source": "https://deb.debian.org/debian/pool/main/f/fonts-noto-cjk/fonts-noto-cjk_20240730+repack1-1_all.deb",
+    "file": "apps/playground/src/assets/word-fonts/sans-regular.woff2"
+  },
+  "coldMs": 337.2000000476837,
+  "reads": 1,
+  "scalePixel": [
+    255,
+    230,
+    230,
+    255
+  ],
+  "barPixel": [
+    54,
+    164,
+    106,
+    255
+  ],
+  "iconPixel": [
+    212,
+    75,
+    75,
+    255
+  ],
+  "modeMs": 0.3999999761581421,
+  "sameCanvas": true,
+  "sameIME": true,
+  "heldIME": true,
+  "imeValue": "中文输入",
+  "editMs": 15.800000071525574,
+  "formula": 100,
+  "bottomReachable": true,
+  "maxCSSHeight": 100,
+  "peakDom": 15,
+  "scrollPosition": {
+    "top": 5760,
+    "left": 480
+  },
+  "frameIntervals": {
+    "p50": 16.699999999999818,
+    "p95": 16.799999999999727,
+    "dropped": 0,
+    "count": 364
+  },
+  "viewportPaintMs": [
+    10.5,
+    4.600000023841858,
+    5.399999976158142,
+    4.299999952316284,
+    4.100000023841858,
+    12.299999952316284,
+    8.5,
+    6.899999976158142,
+    4.299999952316284,
+    3.5,
+    4.800000071525574,
+    3.1999999284744263,
+    3.5,
+    3.299999952316284,
+    3.100000023841858,
+    6,
+    13.900000095367432,
+    7.100000023841858,
+    4.899999976158142,
+    4.5,
+    9.899999976158142,
+    6.5,
+    6.699999928474426,
+    6.799999952316284,
+    6.5,
+    11.599999904632568,
+    7.200000047683716,
+    6,
+    17.300000071525574,
+    3.1999999284744263,
+    4.400000095367432,
+    13.5,
+    8.599999904632568,
+    4.900000095367432,
+    8.300000071525574,
+    12.700000047683716,
+    2.8000000715255737,
+    3.3000000715255737,
+    4.200000047683716,
+    12,
+    7.200000047683716,
+    3.5999999046325684,
+    4.399999976158142,
+    13.900000095367432,
+    4.900000095367432,
+    17.700000047683716,
+    4,
+    3,
+    4,
+    6.399999976158142,
+    3.600000023841858,
+    5.300000071525574,
+    14.200000047683716,
+    5.700000047683716,
+    7.700000047683716,
+    10.299999952316284,
+    11.899999976158142,
+    2.899999976158142,
+    3.399999976158142,
+    4.299999952316284,
+    10.199999928474426,
+    9,
+    7.5,
+    8.100000023841858,
+    8.800000071525574,
+    4.700000047683716,
+    9.199999928474426,
+    9.5,
+    8.100000023841858,
+    9.600000023841858,
+    3.3000000715255737,
+    4.100000023841858,
+    19.899999976158142,
+    7.600000023841858,
+    10.300000071525574,
+    11.299999952316284,
+    7,
+    2.8000000715255737,
+    5,
+    8.699999928474426,
+    12.399999976158142,
+    6.700000047683716,
+    5.399999976158142,
+    7.5,
+    7,
+    3.299999952316284,
+    3.600000023841858,
+    9.799999952316284,
+    11.800000071525574,
+    8.600000023841858,
+    7.899999976158142,
+    5.200000047683716,
+    8.300000071525574,
+    5.599999904632568,
+    10.700000047683716,
+    11.700000047683716,
+    7.700000047683716,
+    2.799999952316284,
+    10.299999952316284,
+    8.799999952316284,
+    7.399999976158142,
+    11.700000047683716,
+    10.799999952316284,
+    6.600000023841858,
+    6.300000071525574,
+    7,
+    12.899999976158142,
+    8.400000095367432,
+    5.600000023841858,
+    9.600000023841858,
+    10.799999952316284,
+    2.899999976158142,
+    4,
+    4.100000023841858,
+    3.299999952316284,
+    3.299999952316284,
+    3.5,
+    4.399999976158142,
+    4,
+    2.899999976158142
+  ],
+  "droppedRequests": 0,
+  "pasteUndo": true,
+  "filled": 7,
+  "resized": 95,
+  "filtered": true,
+  "sorted": true,
+  "branchBefore": 1,
+  "accepted": true,
+  "reverted": true,
+  "mergedHit": true,
+  "frozen": true,
+  "disposed": true,
+  "digest": 0,
+  "diagnostics": [],
+  "errors": [],
+  "pageErrors": [],
+  "thresholds": {
+    "coldMs": 2000,
+    "editMs": 50,
+    "modeMs": 50,
+    "viewportPaintMs": 16,
+    "dom": 100,
+    "hotAssetDigestCalls": 0,
+    "frameP95Ms": 25,
+    "maxDroppedFrames": 3
+  },
+  "passed": false
+}
+```
+
+</details>
+
+<details>
+<summary>Presentation：200 页（final-presentation-metrics.json）</summary>
+
+```json
+{
+  "coldOpenMs": 215.60000002384186,
+  "coldSlide150Ms": 10.300000071525574,
+  "slideSwitchesMs": [
+    10.100000023841858,
+    8.800000071525574,
+    9.199999928474426,
+    10.800000071525574,
+    7.100000023841858,
+    10.399999976158142,
+    8.399999976158142,
+    9.5
+  ],
+  "modeSwitchMs": 2.100000023841858,
+  "sameStage": true,
+  "firstThumbs": 9,
+  "firstDom": 170,
+  "coldReads": [
+    "slide.0",
+    "slide.1",
+    "slide.2",
+    "slide.3",
+    "slide.4",
+    "slide.5",
+    "slide.6",
+    "slide.7",
+    "slide.8"
+  ],
+  "coldMediaReads": [
+    [
+      "2f22570f712d90f98079065b4005f43683c0443b99cc87ed273e491c210b933e",
+      0,
+      42599
+    ],
+    [
+      "0df94c63943ba7a8211985fae6855d153c7b364c2264b8bdb366227b2e57de65",
+      0,
+      68
+    ]
+  ],
+  "coldPlayable": [
+    {
+      "sha": "b7d1ac9356fbac0369dd08100edd8999d5fa666bc39c58da7042f233203362e8",
+      "mime": "audio/wav"
+    },
+    {
+      "sha": "080460c438f4ebc98b7f265b5cd5f556c95cda0df66e0bc0d7a1f3ec3b86fb04",
+      "mime": "video/webm"
+    }
+  ],
+  "playback": [
+    {
+      "kind": "audio",
+      "streaming": true,
+      "time": 0.001776,
+      "duration": 1
+    },
+    {
+      "kind": "video",
+      "streaming": true,
+      "time": 0.0535,
+      "duration": 0.250044
+    }
+  ],
+  "nonImageBinaryReads": 0,
+  "peakBytes": 42211674,
+  "peakThumbs": 64,
+  "peakThumbDom": 12,
+  "mountedSlides": 1,
+  "imeUncommitted": true,
+  "imeCommitted": true,
+  "hotAssetDigestCalls": 0,
+  "digestThroughDispose": 0,
+  "disposed": {
+    "dom": 0,
+    "thumbs": 0,
+    "thumbnailBytes": 0,
+    "mediaBytes": 0
+  },
+  "frameIntervals": [
+    16.59999999999991,
+    16.699999999999818,
+    33.40000000000009,
+    16.59999999999991,
+    16.700000000000273,
+    16.699999999999818,
+    16.699999999999818,
+    16.600000000000364,
+    16.699999999999818,
+    16.59999999999991,
+    16.700000000000273,
+    16.699999999999818,
+    16.699999999999818,
+    16.600000000000364,
+    16.699999999999818,
+    16.59999999999991,
+    16.700000000000273,
+    16.699999999999818,
+    16.59999999999991,
+    16.700000000000273,
+    16.699999999999818,
+    16.699999999999818,
+    16.600000000000364,
+    16.59999999999991,
+    16.699999999999818,
+    16.700000000000273,
+    16.699999999999818,
+    16.699999999999818,
+    16.600000000000364,
+    16.699999999999818,
+    16.59999999999991,
+    16.700000000000273,
+    16.59999999999991,
+    16.699999999999818,
+    16.700000000000273,
+    16.699999999999818,
+    16.59999999999991,
+    16.700000000000273,
+    16.699999999999818,
+    16.59999999999991,
+    16.700000000000273,
+    16.699999999999818,
+    16.59999999999991,
+    16.700000000000273,
+    16.699999999999818,
+    16.699999999999818,
+    16.5,
+    16.700000000000273,
+    16.699999999999818,
+    16.700000000000273,
+    16.59999999999991,
+    16.699999999999818,
+    16.700000000000273,
+    16.699999999999818,
+    16.59999999999991,
+    16.59999999999991,
+    16.700000000000273,
+    16.699999999999818,
+    16.700000000000273,
+    16.59999999999991,
+    16.699999999999818,
+    16.700000000000273,
+    16.699999999999818,
+    16.59999999999991,
+    16.700000000000273,
+    16.699999999999818,
+    16.600000000000364,
+    16.699999999999818,
+    16.599999999999454,
+    16.700000000000728,
+    16.699999999999818,
+    16.599999999999454,
+    16.700000000000728,
+    16.599999999999454,
+    16.800000000000182,
+    16.600000000000364,
+    16.699999999999818,
+    16.599999999999454,
+    16.700000000000728,
+    16.699999999999818,
+    16.599999999999454,
+    16.700000000000728,
+    16.699999999999818,
+    16.599999999999454,
+    16.700000000000728,
+    16.699999999999818,
+    16.699999999999818,
+    16.600000000000364,
+    16.599999999999454,
+    16.699999999999818,
+    16.700000000000728,
+    16.599999999999454,
+    16.699999999999818,
+    16.700000000000728,
+    16.699999999999818,
+    16.599999999999454,
+    16.700000000000728,
+    16.699999999999818,
+    16.599999999999454,
+    16.700000000000728,
+    16.699999999999818,
+    16.599999999999454,
+    16.600000000000364,
+    16.800000000000182,
+    16.599999999999454,
+    16.700000000000728,
+    16.599999999999454,
+    16.699999999999818,
+    16.700000000000728,
+    16.699999999999818,
+    16.599999999999454,
+    16.700000000000728,
+    16.599999999999454,
+    16.699999999999818,
+    16.700000000000728,
+    16.699999999999818,
+    16.599999999999454,
+    16.700000000000728,
+    16.599999999999454
+  ],
+  "rafTimes": [
+    2994.3,
+    3010.9,
+    3027.6,
+    3061,
+    3077.6,
+    3094.3,
+    3111,
+    3127.7,
+    3144.3,
+    3161,
+    3177.6,
+    3194.3,
+    3211,
+    3227.7,
+    3244.3,
+    3261,
+    3277.6,
+    3294.3,
+    3311,
+    3327.6,
+    3344.3,
+    3361,
+    3377.7,
+    3394.3,
+    3410.9,
+    3427.6,
+    3444.3,
+    3461,
+    3477.7,
+    3494.3,
+    3511,
+    3527.6,
+    3544.3,
+    3560.9,
+    3577.6,
+    3594.3,
+    3611,
+    3627.6,
+    3644.3,
+    3661,
+    3677.6,
+    3694.3,
+    3711,
+    3727.6,
+    3744.3,
+    3761,
+    3777.7,
+    3794.2,
+    3810.9,
+    3827.6,
+    3844.3,
+    3860.9,
+    3877.6,
+    3894.3,
+    3911,
+    3927.6,
+    3944.2,
+    3960.9,
+    3977.6,
+    3994.3,
+    4010.9,
+    4027.6,
+    4044.3,
+    4061,
+    4077.6,
+    4094.3,
+    4111,
+    4127.6,
+    4144.3,
+    4160.9,
+    4177.6,
+    4194.3,
+    4210.9,
+    4227.6,
+    4244.2,
+    4261,
+    4277.6,
+    4294.3,
+    4310.9,
+    4327.6,
+    4344.3,
+    4360.9,
+    4377.6,
+    4394.3,
+    4410.9,
+    4427.6,
+    4444.3,
+    4461,
+    4477.6,
+    4494.2,
+    4510.9,
+    4527.6,
+    4544.2,
+    4560.9,
+    4577.6,
+    4594.3,
+    4610.9,
+    4627.6,
+    4644.3,
+    4660.9,
+    4677.6,
+    4694.3,
+    4710.9,
+    4727.5,
+    4744.3,
+    4760.9,
+    4777.6,
+    4794.2,
+    4810.9,
+    4827.6,
+    4844.3,
+    4860.9,
+    4877.6,
+    4894.2,
+    4910.9,
+    4927.6,
+    4944.3,
+    4960.9,
+    4977.6,
+    4994.2
+  ],
+  "scrollWork": [
+    0.2999999523162842,
+    0.10000002384185791,
+    0.30000007152557373,
+    0.30000007152557373,
+    0.3999999761581421,
+    0.20000004768371582,
+    0.2999999523162842,
+    0.19999992847442627,
+    0.19999992847442627,
+    0.20000004768371582,
+    0.30000007152557373,
+    0.20000004768371582,
+    0.30000007152557373,
+    0.20000004768371582,
+    0.19999992847442627,
+    0.2999999523162842,
+    0.20000004768371582,
+    0.2999999523162842,
+    0.20000004768371582,
+    0.30000007152557373,
+    0.20000004768371582,
+    0.19999992847442627,
+    0.30000007152557373,
+    0.2999999523162842,
+    0.19999992847442627,
+    0.40000009536743164,
+    0.2999999523162842,
+    0.3999999761581421,
+    0.3999999761581421,
+    0.20000004768371582,
+    0.19999992847442627,
+    0.19999992847442627,
+    0.19999992847442627,
+    0.3999999761581421,
+    0.3999999761581421,
+    0.3999999761581421,
+    0.40000009536743164,
+    0.3999999761581421,
+    0.20000004768371582,
+    0.40000009536743164,
+    0.19999992847442627,
+    0.2999999523162842,
+    0.2999999523162842,
+    0.2999999523162842,
+    0.3999999761581421,
+    0.3999999761581421,
+    0.20000004768371582,
+    0.2999999523162842,
+    0.3999999761581421,
+    0.30000007152557373,
+    0.2999999523162842,
+    0.2999999523162842,
+    0.2999999523162842,
+    0.2999999523162842,
+    0.40000009536743164,
+    0.3999999761581421,
+    0.2999999523162842,
+    0.2999999523162842,
+    0.30000007152557373,
+    0.2999999523162842,
+    0.40000009536743164,
+    0.3999999761581421,
+    0.2999999523162842,
+    0.30000007152557373,
+    0.2999999523162842,
+    0.3999999761581421,
+    0.2999999523162842,
+    0.2999999523162842,
+    0.19999992847442627,
+    0.2999999523162842,
+    0.2999999523162842,
+    0.30000007152557373,
+    0.2999999523162842,
+    0.20000004768371582,
+    0.30000007152557373,
+    0.20000004768371582,
+    0.2999999523162842,
+    0.2999999523162842,
+    0.20000004768371582,
+    0.10000002384185791,
+    0.30000007152557373,
+    0.3999999761581421,
+    0.20000004768371582,
+    0.19999992847442627,
+    0.2999999523162842,
+    0.2999999523162842,
+    0.30000007152557373,
+    0.2999999523162842,
+    0.20000004768371582,
+    0.2999999523162842,
+    0.3999999761581421,
+    0.3999999761581421,
+    0.2999999523162842,
+    0.2999999523162842,
+    0.19999992847442627,
+    0.2999999523162842,
+    0.19999992847442627,
+    0.2999999523162842,
+    0.2999999523162842,
+    0.19999992847442627,
+    0.19999992847442627,
+    0.20000004768371582,
+    0.20000004768371582,
+    0.30000007152557373,
+    0.19999992847442627,
+    0.30000007152557373,
+    0.30000007152557373,
+    0.30000007152557373,
+    0.30000007152557373,
+    0.10000002384185791,
+    0.2999999523162842,
+    0.20000004768371582,
+    0.30000007152557373,
+    0.20000004768371582,
+    0.30000007152557373,
+    0.2999999523162842,
+    0.20000004768371582,
+    0.19999992847442627,
+    0.20000004768371582,
+    0.20000004768371582
+  ],
+  "frameP50Ms": 16.699999999999818,
+  "frameP95Ms": 16.700000000000728,
+  "droppedFrames": 1,
+  "error": null,
+  "pageErrors": [],
+  "environment": {
+    "measuredAt": "2026-12-09T11:18:27.686Z",
+    "node": "v24.13.0",
+    "browser": "156.0.8078.4",
+    "platform": "linux",
+    "arch": "x64",
+    "cpu": "Intel(R) Core(TM) i3-10100 CPU @ 3.60GHz",
+    "ime": "Actual Chromium DOM composition events; OS input method hardware is unverified",
+    "exactLegacyBrowsers": "unverified"
+  },
+  "workload": {
+    "slides": 200,
+    "highDefinitionPointers": 200,
+    "width": 4096,
+    "height": 2304,
+    "imageByteLength": 42599,
+    "imageSha256": "2f22570f712d90f98079065b4005f43683c0443b99cc87ed273e491c210b933e",
+    "charts": 200,
+    "audioPointers": 10,
+    "videoPointers": 10,
+    "nativeAudioBytes": 16044,
+    "nativeVideoBytes": 732,
+    "masterInheritance": true
+  },
+  "thresholds": {
+    "coldOpenMs": 1000,
+    "coldSlide150Ms": 30,
+    "allSlideSwitchesMs": 30,
+    "frameP95Ms": 25,
+    "droppedFrameFraction": 0.1,
+    "maxBytes": 150000000,
+    "maxThumbs": 64,
+    "hotAssetDigestCalls": 0
+  },
+  "passed": true,
+  "source": {
+    "files": [
+      "packages/editor/src/presentation-v3/clipboard.ts",
+      "packages/editor/src/presentation-v3/editor.ts",
+      "packages/editor/src/presentation-v3/index.ts",
+      "packages/editor/src/presentation-v3/state.ts",
+      "packages/editor/src/presentation-v3/text-input.ts",
+      "packages/render/src/presentation-v3/chart-thumbnail.ts",
+      "packages/render/src/presentation-v3/index.ts",
+      "packages/render/src/presentation-v3/media-scheduler.ts",
+      "packages/render/src/presentation-v3/print-v3.ts",
+      "packages/render/src/presentation-v3/scene.ts",
+      "packages/render/src/presentation-v3/slide-painter.ts",
+      "packages/render/src/presentation-v3/slide-stage.ts",
+      "packages/render/src/presentation-v3/text-layout.ts",
+      "packages/render/src/presentation-v3/thumbnail-strip.ts"
+    ],
+    "sha256": "946986ffc0412313dbb06e00b37e7cb1f77cf74e3ded61c76a3c3c8e6cd90d8d"
+  }
+}
+```
+
+</details>
+
+<details>
+<summary>Node：大纲时延失败后提前退出（final-node-metrics.json）</summary>
+
+```json
+{
+  "passed": false,
+  "date": "2026-12-09 19:18:30",
+  "node": "v24.13.0",
+  "cpu": "Intel(R) Core(TM) i3-10100 CPU @ 3.60GHz",
+  "outlines": [
+    {
+      "kind": "document",
+      "load": {
+        "chunks": 100
+      },
+      "ms": 5.61266599999999,
+      "readChunk": 0,
+      "assetDigest": 0,
+      "chunks": 100
+    },
+    {
+      "kind": "presentation",
+      "load": {
+        "slides": 200
+      },
+      "ms": 10.922919000000547,
+      "readChunk": 0,
+      "assetDigest": 0,
+      "chunks": 200
+    }
+  ],
+  "pipelines": []
+}
+```
+
+</details>
+
+当前代码的所有功能与已执行非时延检查通过；基准未执行部分及 M5 性能仍保持上述待复测状态。**当前源码 Apple M5 性能验收：待复测**。
