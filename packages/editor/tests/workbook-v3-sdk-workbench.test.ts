@@ -1,0 +1,124 @@
+import { expect, it } from "vitest";
+import { createWorkbenchV3Browser, workbenchRepository } from "./workbench-v3-harness.js";
+
+const entry = `
+import * as core from ${JSON.stringify(workbenchRepository + "/packages/core/src/index.ts")};
+import { mountWorkbookV3Workbench } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/workbench-v3/workbook-workbench.ts")};
+window.workbookSDK = { core, mountWorkbookV3Workbench };
+window.createBook = async (options = {}) => {
+ const {InMemoryWorkbookChunkStore, createColumnarTile, encodeWorkbookTile, createWorkbookKernelSession, CellValueType} = core;
+ if (!window.fixedBookFont) { const face = new FontFace("Doffi Sans SC", "url(/fonts/sans-regular.woff2)"); await face.load(); document.fonts.add(face); window.fixedBookFont = face; }
+ const store = new InMemoryWorkbookChunkStore({formatVersion:2,documentId:'sdk-book-'+Math.random(),kind:'workbook',outline:[],chunkIndex:{'s1.t0.0':{snapshotPath:'chunks/s1.t0.0.snap.bin'}},assetIndex:{},versionVector:{}});
+ const data={dateSystem:'1900',sheets:[{sheetId:'s1',name:'Sheet1',rowCount:1000,columnCount:20,defaultRowHeight:20,defaultColumnWidth:72,tileIds:['s1.t0.0']},{sheetId:'s2',name:'Sheet2',rowCount:100,columnCount:20,defaultRowHeight:20,defaultColumnWidth:72,tileIds:[]}],strings:[''],styles:[{cssClass:'base'},{cssClass:'bold',name:'强调'}]};
+ await store.writeStyles({colors:{},fonts:{},styles:{},numbering:{},workbook:{format:'doffi-workbook-chunks',version:1,data}},'.base{font-family:"Doffi Sans SC",sans-serif;font-size:11pt}.bold{font-weight:700}');
+ const tile=createColumnarTile(0,0);for(let row=0;row<30;row++)for(let column=0;column<8;column++){let at=column*256+row;tile.types[at]=CellValueType.Number;tile.numbers[at]=row*20+column;}
+ await store.commitChunkSnapshot('s1.t0.0',encodeWorkbookTile(tile),0);
+ const session=createWorkbookKernelSession({actorId:'sdk-human',store,clientOptions:{workerUrl:'/workbook-worker.js'}});await session.open();
+ const host=document.createElement('div');host.style.cssText='height:720px;min-height:0;flex:1;min-width:0';document.getElementById('host').append(host);
+ const wb=mountWorkbookV3Workbench(host,session,{mode:'edit',...options});await wb.ready;await wb.settled();return{store,session,host,wb};
+};`;
+
+it("mounts isolated accessible chrome outside the two-canvas editor and updates modes without remounting", async () => {
+  const h = await createWorkbenchV3Browser({ entry, hostname: "doffi.lan" });
+  try {
+    const result = await h.page.evaluate(async () => {
+      const w = window as unknown as Record<string, any>, { wb, session, host } = await w.createBook({ title: "第一工作簿" }), second = await w.createBook({ title: "第二工作簿" });
+      const root = wb.editor.element, canvases = Array.from(root.querySelectorAll("canvas")), ids = Array.from(document.querySelectorAll("[id]")).map((node: any) => node.id);
+      const counts = { nodes: root.querySelectorAll("*").length, canvases: canvases.length, cells: root.querySelectorAll("td,th,[data-row][data-column]").length, reviewInside: !!root.querySelector("[data-doffi-workbook-review]") };
+      wb.setTab("data"); await wb.setMode("readonly"); const fallback = wb.element.querySelector('[role="tab"][aria-selected="true"]').textContent, collapsed = wb.element.querySelector(".wb-ribbon").hidden, dataDisabled = wb.element.querySelector('[role="tab"][aria-controls$="-data"]').disabled;
+      wb.setTab("view"); const viewExpanded = !wb.element.querySelector(".wb-ribbon").hidden;
+      await wb.setMode("edit"); wb.update({ title: "已更新", className: "host-theme" });
+      const sameCanvas = root === wb.editor.element && canvases.every((canvas, index) => canvas === root.querySelectorAll("canvas")[index]);
+      const firstLabel = host.querySelector("header h1").textContent, secondLabel = second.host.querySelector("header h1").textContent;
+      await wb.dispose(); const disabled = wb.commands().every((command: any) => !command.enabled); let rejected = false; try { await wb.executeCommand("copy"); } catch (error: any) { rejected = error.code === "InvalidOperation"; }
+      const externalSessionAlive = (await session.getCell("s1", 0, 0)).value === 0, removed = !host.querySelector(".doffi-wb-root"); await second.wb.dispose(); await session.dispose(); await second.session.dispose();
+      return { counts, uniqueIds: new Set(ids).size === ids.length, fallback, collapsed, dataDisabled, viewExpanded, sameCanvas, firstLabel, secondLabel, disabled, rejected, externalSessionAlive, removed, insecure: !window.isSecureContext };
+    });
+    expect(result).toMatchObject({ counts: { canvases: 2, cells: 0, reviewInside: false }, uniqueIds: true, fallback: "开始", collapsed: true, dataDisabled: true, viewExpanded: true, sameCanvas: true, firstLabel: "已更新", secondLabel: "第二工作簿", disabled: true, rejected: true, externalSessionAlive: true, removed: true, insecure: true }); expect(result.counts.nodes).toBeLessThan(100); expect(h.errors).toEqual([]);
+  } finally { await h.close(); }
+});
+
+it("serializes delayed commits and native paste, keeps formula provenance and gates floating/IME editing", async () => {
+  const h = await createWorkbenchV3Browser({ entry });
+  try {
+    const result = await h.page.evaluate(async () => {
+      const w = window as unknown as Record<string, any>, book = await w.createBook(), { session } = book; await book.wb.dispose();
+      let release: (() => void) | undefined, entered: (() => void) | undefined; const gate = new Promise<void>(yes => { release = yes; }), started = new Promise<void>(yes => { entered = yes; }), original = session.setCell.bind(session); let hold = true;
+      const facade = new Proxy(session, { get(target, key) { return key === "setCell" ? async (...args: unknown[]) => { if (hold) { entered?.(); await gate; } return original(...args); } : Reflect.get(target, key); } });
+      const wb = w.workbookSDK.mountWorkbookV3Workbench(book.host, facade, { mode: "edit" }); await wb.ready; const editor = wb.editor, formula = wb.element.querySelector('[aria-label="公式栏"]') as HTMLInputElement;
+      editor.select({ from: { row: 0, column: 0 }, to: { row: 0, column: 0 } }); await wb.settled(); formula.focus(); formula.value = "=SUM(B1:B2)"; formula.dispatchEvent(new Event("input", { bubbles: true }));
+      formula.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); await started;
+      const disabledWhilePending = wb.commands().filter((command: any) => ["apply-style", "insert-row", "sort-descending", "copy"].includes(command.id)).every((command: any) => !command.enabled);
+      const data = new DataTransfer(); data.setData("text/plain", "=SUM(C1:C2)"); const paste = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data }); editor.surface.element.dispatchEvent(paste);
+      hold = false; release?.(); await wb.settled(); const pasted = await session.getCell("s1", 0, 0); await session.undo(); const formulaBeforePaste = await session.getCell("s1", 0, 0); await session.redo();
+      await editor.beginEdit(1, 0, "floating"); const floatingDisabled = wb.commands().filter((command: any) => ["apply-style", "insert-row", "merge"].includes(command.id)).every((command: any) => !command.enabled);
+      editor.floatingEditor.element.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true })); let refused = false; try { await wb.setMode("readonly"); } catch (error: any) { refused = error.code === "InvalidOperation"; }
+      const imeDisabled = wb.commands().every((command: any) => !command.enabled); editor.floatingEditor.element.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true })); editor.cancelEdit(); await wb.settled(); const enabledAfter = wb.commands().find((command: any) => command.id === "insert-row").enabled;
+      formula.focus(); formula.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true })); formula.value = "中文草稿"; formula.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: true })); const held = formula.value, formulaImeDisabled = wb.commands().every((command: any) => !command.enabled); formula.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true })); formula.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      await wb.dispose(); await session.dispose(); return { disabledWhilePending, pasteCaptured: paste.defaultPrevented, pasted: pasted.formula, formulaBeforePaste: formulaBeforePaste.formula, floatingDisabled, refused, imeDisabled, enabledAfter, held, formulaImeDisabled };
+    });
+    expect(result).toMatchObject({ disabledWhilePending: true, pasteCaptured: true, pasted: "=SUM(C1:C2)", formulaBeforePaste: "=SUM(B1:B2)", floatingDisabled: true, refused: true, imeDisabled: true, enabledAfter: true, held: "中文草稿", formulaImeDisabled: true }); expect(h.errors).toEqual([]);
+  } finally { await h.close(); }
+});
+
+it("restores diagnostics per sheet and source and hosts real suggestion review outside the grid", async () => {
+  const h = await createWorkbenchV3Browser({ entry });
+  try {
+    const result = await h.page.evaluate(async () => {
+      const w = window as unknown as Record<string, any>, book = await w.createBook(), { session } = book; await book.wb.dispose();
+      const project = session.projectViewport.bind(session), facade = new Proxy(session, { get(target, key) { return key === "projectViewport" ? async (...args: any[]) => { const value = await project(...args); return args[0].sheetId === "s1" ? { ...value, issues: [...value.issues, { ruleId: "producer-case", reason: "unavailable-cell" }] } : value; } : Reflect.get(target, key); } });
+      const wb = w.workbookSDK.mountWorkbookV3Workbench(book.host, facade, { mode: "edit" }); await wb.ready; await wb.settled();
+      const diagnostics = wb.element.querySelector("[data-doffi-workbook-diagnostics]"); const first = diagnostics.textContent.includes("部分图表数据无法计算。");
+      wb.editor.options.onFontDiagnostics([{ requestedFamily: "Unavailable", selectedFamily: "system-ui", substituted: true, missingCharacters: [], glyphAuditComplete: true }]);
+      const firstFont = diagnostics.textContent.includes("Unavailable → system-ui");
+      const sheetTabs = wb.element.querySelector('[role="tablist"][aria-label="工作表"]'); Array.from<HTMLButtonElement>(sheetTabs.querySelectorAll("button")).find((button: any) => button.textContent === "Sheet2").click(); await wb.settled(); const cleared = diagnostics.hidden && !diagnostics.textContent.includes("无法计算") && !diagnostics.textContent.includes("Unavailable");
+      Array.from<HTMLButtonElement>(sheetTabs.querySelectorAll("button")).find((button: any) => button.textContent === "Sheet1").click(); await wb.settled(); const restored = diagnostics.textContent.includes("部分图表数据无法计算。");
+      await session.applyRemoteOps([{ opId: { actor: "agent", seq: 1 }, clock: 500, chunkId: "s1.t0.0", branchId: "sug:review", actorKind: "agent", payload: { kind: "map-set", nodeId: "0.0", key: "cell", value: { sheetId: "s1", row: 0, column: 0, cell: { value: 777 } } } }]); await wb.settled();
+      const review = wb.element.querySelector("[data-doffi-workbook-review]"), outside = !wb.editor.element.contains(review), pending = !review.hidden;
+      Array.from<HTMLButtonElement>(review.querySelectorAll("button")).find((button: any) => button.textContent === "接受当前格").click(); await wb.settled(); const accepted = (await session.getCell("s1", 0, 0)).value; await session.undo(); const undone = (await session.getCell("s1", 0, 0)).value;
+      wb.setAgentRuns(["host-authorized-run"]); const taskEntry = review.textContent.includes("host-authorized-run") && review.textContent.includes("撤回任务");
+      await wb.dispose(); await session.dispose(); return { first, firstFont, cleared, restored, outside, pending, accepted, undone, taskEntry };
+    });
+    expect(result).toEqual({ first: true, firstFont: true, cleared: true, restored: true, outside: true, pending: true, accepted: 777, undone: 0, taskEntry: true }); expect(h.errors).toEqual([]);
+  } finally { await h.close(); }
+});
+
+it("applies row/column and rename dialogs in one undo, cancels without history and fits a narrow viewport", async () => {
+  const h = await createWorkbenchV3Browser({ entry, viewport: { width: 390, height: 844 } });
+  try {
+    await h.page.evaluate(async () => { const w = window as unknown as Record<string, any>; w.book = await w.createBook(); });
+    await h.page.getByRole("button", { name: "设置行高…", exact: true }).click();
+    const dialog = h.page.getByRole("dialog", { name: "设置行高", exact: true }); await dialog.getByRole("spinbutton", { name: "行高", exact: true }).fill("33"); await dialog.getByRole("spinbutton", { name: "行高", exact: true }).press("Enter"); await dialog.waitFor({ state: "detached" });
+    const row = await h.page.evaluate(async () => { const w = window as unknown as Record<string, any>, { wb, session } = w.book; await wb.settled(); const after = await session.queryAxisPosition("s1", 0, 0); await wb.executeCommand("undo"); const before = await session.queryAxisPosition("s1", 0, 0); return { after: after.height, before: before.height, focused: document.activeElement === wb.editor.surface.element }; });
+    expect(row).toEqual({ after: 33, before: 20, focused: true });
+    await h.page.getByRole("button", { name: "设置列宽…", exact: true }).click(); const column = h.page.getByRole("dialog", { name: "设置列宽", exact: true }); await column.getByRole("spinbutton", { name: "列宽", exact: true }).fill("111"); await column.getByRole("spinbutton", { name: "列宽", exact: true }).press("Escape"); await column.waitFor({ state: "detached" });
+    const canceled = await h.page.evaluate(async () => { const w = window as unknown as Record<string, any>, { session } = w.book; return { width: (await session.queryAxisPosition("s1", 0, 0)).width, canUndo: session.canUndo }; }); expect(canceled).toEqual({ width: 72, canUndo: false });
+    await h.page.getByRole("button", { name: "重命名…", exact: true }).click(); const rename = h.page.getByRole("dialog", { name: "重命名工作表", exact: true }); const box = await rename.boundingBox(); expect(box!.x).toBeGreaterThanOrEqual(16); expect(box!.x + box!.width).toBeLessThanOrEqual(374);
+    await rename.getByRole("textbox", { name: "工作表名称", exact: true }).fill("名字/非法"); await rename.getByRole("textbox", { name: "工作表名称", exact: true }).press("Enter"); await rename.getByRole("alert").waitFor({ state: "visible" });
+    await rename.getByRole("textbox", { name: "工作表名称", exact: true }).fill("已重命名"); await rename.getByRole("textbox", { name: "工作表名称", exact: true }).press("Enter"); await rename.waitFor({ state: "detached" });
+    const final = await h.page.evaluate(async () => { const w = window as unknown as Record<string, any>, { wb, session } = w.book; await wb.settled(); const name = session.getStyles().workbook.sheets[0].name; await wb.executeCommand("undo"); const undone = session.getStyles().workbook.sheets[0].name; const fits = document.documentElement.scrollWidth <= 390, internal = { nodes: wb.editor.element.querySelectorAll("*").length, canvases: wb.editor.element.querySelectorAll("canvas").length }; await wb.dispose(); await session.dispose(); return { name, undone, fits, internal }; });
+    expect(final).toMatchObject({ name: "已重命名", undone: "Sheet1", fits: true, internal: { canvases: 2 } }); expect(final.internal.nodes).toBeLessThan(100); expect(h.errors).toEqual([]);
+  } finally { await h.close(); }
+});
+
+it("opens bounded loaded-tile find from Ctrl+F and commits drafts before host export and synchronous print handoff", async () => {
+  const h = await createWorkbenchV3Browser({ entry });
+  try {
+    const result = await h.page.evaluate(async () => {
+      const w = window as unknown as Record<string, any>, book = await w.createBook(), { wb, session } = book; let exported: unknown, printed: unknown, synchronousPrint = false;
+      const editor = wb.editor, canvases = Array.from(editor.element.querySelectorAll("canvas"));
+      wb.update({ hostActions: { onExportNative: async () => { exported = (await session.getCell("s1", 0, 0)).formula; }, onPrint: async () => { synchronousPrint = true; await wb.flush(); printed = (await session.getCell("s1", 0, 0)).value; } } });
+      const formula = wb.element.querySelector('[aria-label="公式栏"]'); editor.select({ from: { row: 0, column: 0 }, to: { row: 0, column: 0 } }); await wb.settled(); formula.focus(); formula.value = "=SUM(B1:B2)"; formula.dispatchEvent(new Event("input", { bubbles: true })); await wb.executeCommand("export-native");
+      formula.focus(); formula.value = "99"; formula.dispatchEvent(new Event("input", { bubbles: true })); const printing = wb.executeCommand("print"), immediate = synchronousPrint; await printing;
+      const loaded = session.loadedChunkIds.slice(); editor.surface.element.focus(); editor.surface.element.dispatchEvent(new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true, cancelable: true }));
+      const find = wb.element.querySelector('[aria-label="工作表查找面板"]'), query = find.querySelector('[aria-label="工作表查找"]'); query.value = "2"; query.dispatchEvent(new Event("input", { bubbles: true })); find.querySelector("form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); await wb.settled();
+      // Navigation to the first result is queued after search publication.
+      await new Promise<void>(yes => setTimeout(yes, 0)); await wb.settled();
+      const found = !find.hidden && find.textContent.includes("/") && find.querySelectorAll(".wb-book-find-results button").length > 0, after = session.loadedChunkIds.slice();
+      const controller = new AbortController(); controller.abort(); let aborted = false; try { await editor.findInActiveSheet("2", { signal: controller.signal }); } catch (error: any) { aborted = error.name === "AbortError"; }
+      const bounds = await editor.findInActiveSheet("2", { maxMatches: 3 }), sameCanvas = canvases.every((canvas, index) => canvas === editor.element.querySelectorAll("canvas")[index]);
+      await wb.dispose(); await session.dispose(); return { exported, printed, immediate, found, loaded, after, aborted, bounded: bounds.length, sameCanvas };
+    });
+    expect(result).toMatchObject({ exported: "=SUM(B1:B2)", printed: 99, immediate: true, found: true, aborted: true, bounded: 3, sameCanvas: true }); expect(result.after).toEqual(result.loaded); expect(h.errors).toEqual([]);
+  } finally { await h.close(); }
+});
