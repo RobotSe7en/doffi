@@ -63,8 +63,10 @@ export class CanvasWorkbookSurface {
     const native = session.getStyles().workbook.nativeMetadata as unknown as { objects?: readonly unknown[]; comments?: readonly { format: string; box?: { visible?: boolean } }[] } | undefined;
     if (native?.objects?.length || native?.comments?.some(comment => comment.format === "classic" && comment.box?.visible)) this.drawings = new WorkbookV3DrawingLayer(this.element, session, options.hostLocale, issue => options.onDiagnostic?.({ ruleId: "chartId" in issue ? issue.chartId : issue.nodeId, reason: issue.code }), fonts => options.onFontDiagnostics?.(fonts));
     const win = doc.defaultView!;
-    if (typeof win.ResizeObserver === "function") { this.resizeObserver = new win.ResizeObserver(() => { this.resize(); this.invalidate(); }); this.resizeObserver.observe(this.element); }
-    const resize = (): void => { this.resize(); this.invalidate(); }; win.addEventListener("resize", resize); this.cleanup.push(() => win.removeEventListener("resize", resize));
+    this.resize();
+    const resize = (): void => { const width = this.width, height = this.height, dpr = this.dpr; this.resize(); if (this.width !== width || this.height !== height || this.dpr !== dpr) this.invalidate(); };
+    if (typeof win.ResizeObserver === "function") { this.resizeObserver = new win.ResizeObserver(resize); this.resizeObserver.observe(this.element); }
+    win.addEventListener("resize", resize); this.cleanup.push(() => win.removeEventListener("resize", resize));
     this.cleanup.push(session.onChange(() => { this.metricsVersion++; this.refreshSheetCatalog(); this.suggestions = session.suggestions(); this.invalidate(); }));
     const fontsChanged = (): void => { this.painter?.clearTextCache(); this.drawings?.invalidateFonts(); this.invalidate(); }; doc.fonts?.addEventListener("loadingdone", fontsChanged); this.cleanup.push(() => doc.fonts?.removeEventListener("loadingdone", fontsChanged));
     this.ready = this.setSheet(options.sheetId ?? session.getStyles().workbook.sheets[0]!.sheetId);

@@ -206,3 +206,13 @@
 三处问题均由本地回归先复现，再作最小修复：删除唯一可见经典备注的锚定行时清空旧对象视图及滚动扩展，Undo／Redo 恢复相应状态；固定对象的结构事务前后统一使用不含瞬态筛选行的源行列轴，避免无关插删行写入 `-30pt` 偏移；原生输出仅在有轴编辑和相关部件时投影预览，仅对 drawing／VML／comments 关系目标补写锚点，并复用 XML 解析入口、限制 UTF-8 字节数、节点及深度、拒绝 DTD。保留原有坐标／公式重写和原生对象 XML。
 
 最终源码在当前 Linux i3 虚拟机通过包构建、架构边界、静态兼容、应用／工具类型检查，以及 Core 预览／结构、XLSX 绘图往返／结构和 Chromium 对象预览 **5 文件／72 项测试**。覆盖四组移动／缩放标志、筛选后无关行插入／删除、Undo／Redo 和分块包重开、备注视图与滚动范围清理／恢复、无轴编辑时零预览投影、仅对相关部件补写锚点，以及 UTF-8 字节／节点／深度／DTD 边界。39 个本地文档链接与 `git diff --check` 通过；日志为 `.cache/neon-review/followup-final-{build,tests}.log` 和 `followup-types.log`。本次未重跑全仓、容量或 M5 性能验收，阶段 2 未开始。
+
+### Apple M5 竞态修复与最终源验收（2026-12-09）
+
+在 Apple M5（macOS arm64、Node `v24.16.0`、Chromium `158.0.8127.108`）复验 `a3f2420e` 时，[真实浏览器预览](../packages/render/tests/workbook-v3-drawings-browser.test.ts) 的冷开／滚动图片用例稳定触发 `expected 6 to be 5`：原因是在高速 M5 设备上，[Canvas 表面](../packages/render/src/workbook-v3/canvas-surface.ts)构造挂出 `ResizeObserver` 后，首帧初始回调在首屏图片 `readRange` 延迟期间到达且尺寸未变，仍无条件调用 `invalidate()` 取消了在途读取并迫使重试。
+
+最小修复为在 `CanvasWorkbookSurface` 构造时同步执行一次 `this.resize()`，并在 `ResizeObserver` 与 `window.resize` 回调中仅当 `width`、`height` 或 `dpr` 实际变化时才触发 `invalidate()`。最终源码在 Apple M5 上顺序实测结果如下：
+
+- **构建与静态检查**：`pnpm run build`、`pnpm run check:boundaries`、`pnpm run check:compat`、`pnpm run typecheck:built` 与 `git diff --check` 全部通过。
+- **连续稳定性与相关测试**：`packages/render/tests/workbook-v3-drawings-browser.test.ts` 连续 **5/5 次**全部通过（每次 11/11）；Core 预览／结构、XLSX 绘图／结构、浏览器对象预览及 Playground 工作台共 **6 文件／76 项测试**全部通过。
+- **默认 1,000 万格 UI 基准**（`node scripts/phase3-2-workbook-ui-benchmark.mjs`）：**`passed: true`** — 冷启动 `106.0ms`（`<2000ms`）、单格编辑 `3.8ms`（`<50ms`）、模式切换 `0.4ms`（`<50ms`）、单次绘制最大 `4.5ms`（`<16ms`）、滚动帧间隔 p50/p95 `16.7 / 16.8ms`（`<25ms`）、掉帧 `0`、丢弃请求 `0`、峰值 DOM `15`、热路径 `assetDigest` `0`。当前 Chromium 功能与 M5 基准不代替全仓回归、其他浏览器引擎、OS IME 或原生 Office／WPS 实机验收。
