@@ -24,7 +24,7 @@ export function fitPresentationV3Text(content: HTMLElement, properties: DrawingT
   readonly width: number; readonly height: number; readonly anchor: string; readonly rotated: boolean;
   readonly resize: (width: number, height: number) => void; readonly maxPasses?: number;
 }): void {
-  const view = content.ownerDocument.defaultView!, targets = [...content.querySelectorAll<HTMLElement>("p,span")], fonts = targets.map(node => { const css = view.getComputedStyle(node), size = parseFloat(css.fontSize); return { node, size, line: Number.isFinite(parseFloat(css.lineHeight)) ? parseFloat(css.lineHeight) : size * 1.2 }; });
+  const view = content.ownerDocument.defaultView!, targets = [...content.querySelectorAll<HTMLElement>("p,li,span")], fonts = targets.map(node => { const css = view.getComputedStyle(node), size = parseFloat(css.fontSize); return { node, size, line: Number.isFinite(parseFloat(css.lineHeight)) ? parseFloat(css.lineHeight) : size * 1.2 }; });
   const reduction = properties.lineSpacingReduction ?? 0, maxPasses = input.maxPasses ?? 12; let scale = properties.fontScale ?? 1, width = input.width, height = input.height;
   const apply = (): void => { for (const font of fonts) { font.node.style.fontSize = font.size * scale + "px"; if (reduction || scale !== 1) font.node.style.lineHeight = font.line * scale * (1 - reduction) + "px"; } content.dataset.presentationFontScale = String(scale); };
   const hanging = (): void => { if (!input.rotated && content.style.writingMode !== "vertical-rl") applyPresentationHangingPunctuation(content); };

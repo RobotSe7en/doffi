@@ -6,6 +6,9 @@ import type { DocumentNode } from "../runtime.js";
 import { isValidCssPropertyValue, normalizeCss, removeInlineStyle, setInlineStyles } from "../document/css.js";
 import { DEFAULT_DOCUMENT_READ_LIMITS } from "../document/validation.js";
 import { DocumentError } from "../errors.js";
+import { SourceStyleResolver } from "../document/source-css.js";
+import type { SourceStyleNode } from "../document/source-css.js";
+import { isTextBoundary } from "../document/text.js";
 import { validateAssetFormat } from "../document/assets.js";
 import { AssetCacheManager } from "../chunk-package/asset-cache.js";
 import type { CachedAsset } from "../chunk-package/asset-cache.js";
@@ -15,11 +18,11 @@ import { decodeSyncFrame, encodeSyncFrame } from "../chunk-package/sync-codec.js
 import type { ChunkManifest } from "../chunk-package/schema.js";
 import { createKernelClient } from "../worker/kernel-worker-client.js";
 import type { KernelClient, KernelClientOptions } from "../worker/kernel-worker-client.js";
-import type { ActorPresence, BranchId, ChunkProjectionSnapshot, ItemRangeAnchor, ItemSpan, KernelActorOptions, KernelApplyResult, KernelMarkKey, KernelOpOptions, KernelOpPayload, KernelValue, OpEnvelope, SyncTransport } from "../kernel/types.js";
+import type { ActorPresence, BranchId, ChunkProjectionSnapshot, ItemId, ItemRangeAnchor, ItemSpan, KernelActorOptions, KernelApplyResult, KernelMarkKey, KernelOpOptions, KernelOpPayload, KernelValue, OpEnvelope, SyncTransport } from "../kernel/types.js";
 import type { PresentationMetadata, PresentationObject } from "../contracts/presentation.js";
 import { presentationPositionBetween, presentationPositionValid, validatePresentationSharedData } from "./schema.js";
 import { presentationStore, readPresentationStyles, setPresentationStyles } from "./storage.js";
-import { projectSlideChunk, SlideTextIndex, slideMarkStyle } from "./slide-projection.js";
+import { projectSlideChunk, SlideTextIndex, slideMarkStyle, slideMarksStyle } from "./slide-projection.js";
 import { PRESENTATION_TEXT_START, PRESENTATION_TEXT_END, presentationItem, presentationValue } from "./types.js";
 import type { PresentationCasReference, PresentationV3ObjectInput, PresentationPackageStore, PresentationStyles, SlideAnnotation, SlideChunkDescriptor, SlideChunkView, SlideNodeView } from "./types.js";
 export interface PresentationKernelSessionOptions extends KernelActorOptions {
@@ -41,7 +44,13 @@ export type PresentationAtomicEdit =
     | { readonly kind: "deleteObject"; readonly target: PresentationNodeTarget }
     | { readonly kind: "reorderObject"; readonly target: PresentationNodeTarget; readonly beforeNodeId?: string }
     | { readonly kind: "ungroupObject"; readonly target: PresentationNodeTarget }
-    | { readonly kind: "replaceText"; readonly target: PresentationNodeTarget; readonly from: number; readonly to: number; readonly text: string }
+    | { readonly kind: "replaceText"; readonly target: PresentationNodeTarget; readonly from: number; readonly to: number; readonly text: string; readonly format?: PresentationTextFormat; readonly paragraphNodeId?: string }
+    | { readonly kind: "clearTextFormat"; readonly target: PresentationNodeTarget; readonly from: number; readonly to: number }
+    | { readonly kind: "splitParagraph"; readonly target: PresentationNodeTarget; readonly offset: number; readonly paragraphIndex?: number; readonly to?: number }
+    | { readonly kind: "mergeParagraphs"; readonly target: PresentationNodeTarget; readonly paragraphIndex: number }
+    | { readonly kind: "setParagraphProperties"; readonly target: PresentationNodeTarget; readonly paragraphIndices: readonly number[] | "all"; readonly properties: PresentationParagraphProperties }
+    | { readonly kind: "setParagraphList"; readonly target: PresentationNodeTarget; readonly paragraphIndices: readonly number[] | "all"; readonly listKind: "none" | "bullet" | "number"; readonly level?: number }
+    | { readonly kind: "setTextBoxProperties"; readonly target: PresentationNodeTarget; readonly changes: PresentationTextBoxProperties }
     | { readonly kind: "formatText"; readonly target: PresentationNodeTarget; readonly from: number; readonly to: number; readonly format: PresentationTextFormat };
 export interface PresentationAtomicEditOptions extends KernelOpOptions {
     /** Optional local identity guard for ItemId-to-offset projections. The
@@ -52,12 +61,31 @@ export interface PresentationTextFormat {
     readonly bold?: boolean | null;
     readonly italic?: boolean | null;
     readonly underline?: boolean | null;
+    readonly strike?: boolean | null;
+    readonly underlineStyle?: "none" | "solid" | "double" | "dotted" | "dashed" | null;
+    readonly verticalAlign?: "baseline" | "super" | "sub" | null;
+    readonly fontVariant?: "normal" | "small-caps" | null;
+    readonly textTransform?: "none" | "uppercase" | null;
+    readonly letterSpacing?: number | null;
     readonly color?: string | null;
     readonly fontSize?: number | string | null;
     readonly ascii?: string | null;
     readonly hAnsi?: string | null;
     readonly eastAsia?: string | null;
     readonly cs?: string | null;
+}
+export interface PresentationParagraphProperties {
+    readonly textAlign?: "left" | "center" | "right" | "justify" | null;
+    readonly lineHeight?: number | null;
+    readonly marginTop?: number | null;
+    readonly marginBottom?: number | null;
+    readonly marginLeft?: number | null;
+    readonly textIndent?: number | null;
+}
+export interface PresentationTextBoxProperties {
+    readonly autoFit?: "none" | "normal" | "shape" | null;
+    readonly wrap?: boolean | null;
+    readonly anchor?: "t" | "ctr" | "b" | null;
 }
 interface Loaded {
     readonly projection: ChunkProjectionSnapshot;
@@ -82,6 +110,7 @@ class SlideTransaction {
     readonly operations: OpEnvelope[] = [];
     readonly inverse: Inverse[] = [];
     private readonly registers = new Map<string, KernelValue | undefined>();
+    private readonly locations = new Map<string, { parentId: string | null; position: string }>();
     constructor(readonly session: PresentationKernelSession, readonly options: KernelOpOptions = {}) { }
     op(chunkId: string, payload: KernelOpPayload, inverse?: KernelOpPayload): OpEnvelope { const op = this.session.allocate(chunkId, payload, this.options); this.operations.push(op); if (inverse)
         this.inverse.unshift({ chunkId, payload: inverse }); return op; }
@@ -91,10 +120,10 @@ class SlideTransaction {
         this.registers.set(id, undefined);
         if (previous !== undefined) this.op(chunkId, { kind: "map-delete", nodeId, key: field }, { kind: "map-set", nodeId, key: field, value: previous });
     }
-    create(chunkId: string, nodeId: string, parentId: string | null, position: string, tagName: string): void { this.op(chunkId, { kind: "tree-create", nodeId, parentId, position, nodeKind: tagName === "#text" ? "text" : "element" }, { kind: "tree-delete", nodeId, deleted: true }); this.set(chunkId, nodeId, "tagName", tagName); this.set(chunkId, nodeId, "sourceIdentity", tagName !== "#text"); if (tagName !== "#text")
+    create(chunkId: string, nodeId: string, parentId: string | null, position: string, tagName: string): void { this.locations.set(JSON.stringify([chunkId, nodeId]), { parentId, position }); this.op(chunkId, { kind: "tree-create", nodeId, parentId, position, nodeKind: tagName === "#text" ? "text" : "element" }, { kind: "tree-delete", nodeId, deleted: true }); this.set(chunkId, nodeId, "tagName", tagName); this.set(chunkId, nodeId, "sourceIdentity", tagName !== "#text"); if (tagName !== "#text")
         this.set(chunkId, nodeId, "attr:data-node-id", nodeId); }
     deleted(chunkId: string, nodeId: string, deleted: boolean): void { const old = this.session.loadedChunk(chunkId).projection.nodes.find(n => n.nodeId === nodeId)?.deleted ?? false; this.op(chunkId, { kind: "tree-delete", nodeId, deleted }, { kind: "tree-delete", nodeId, deleted: old }); }
-    move(chunkId: string, nodeId: string, parentId: string | null, position: string): void { const old = this.session.loadedChunk(chunkId).projection.nodes.find(n => n.nodeId === nodeId) ?? fail("Unknown object."); this.op(chunkId, { kind: "tree-move", nodeId, parentId, position }, { kind: "tree-move", nodeId, parentId: old.parentId, position: old.position }); }
+    move(chunkId: string, nodeId: string, parentId: string | null, position: string): void { const id = JSON.stringify([chunkId, nodeId]), old = this.locations.get(id) ?? this.session.loadedChunk(chunkId).projection.nodes.find(n => n.nodeId === nodeId) ?? fail("Unknown object."); this.locations.set(id, { parentId, position }); this.op(chunkId, { kind: "tree-move", nodeId, parentId, position }, { kind: "tree-move", nodeId, parentId: old.parentId, position: old.position }); }
     insert(chunkId: string, from: number, text: string): OpEnvelope { const index = this.session.loadedChunk(chunkId).index, op = this.op(chunkId, { kind: "text-insert", left: from > 0 ? index.itemAt(from - 1) : null, right: from < index.length ? index.itemAt(from) : null, text }); this.inverse.unshift({ chunkId, payload: { kind: "text-delete", spans: [{ start: op.opId, length: text.length }] } }); return op; }
     delete(chunkId: string, spans: readonly ItemSpan[]): void { if (!spans.length)
         return; const op = this.op(chunkId, { kind: "text-delete", spans }); this.inverse.unshift({ chunkId, payload: { kind: "text-restore", spans, deletion: op.opId } }); }
@@ -136,6 +165,10 @@ export class PresentationKernelSession {
     constructor(readonly options: PresentationKernelSessionOptions) { if (!options.actorId)
         fail("An actor identity is required."); this.store = presentationStore(options.store); this.client = options.client ?? createKernelClient({ ...options.clientOptions, actorId: options.actorId, ...(options.actorKind ? { actorKind: options.actorKind } : {}), ...(options.allowDirectCommit !== undefined ? { allowDirectCommit: options.allowDirectCommit } : {}), ...(options.initialSequence !== undefined ? { initialSequence: options.initialSequence } : {}), ...(options.initialClock !== undefined ? { initialClock: options.initialClock } : {}) }); this.assetCache = options.assetCache ?? new AssetCacheManager({ maxBytes: 128 * 1024 * 1024 }); if (this.assetCache.maxBytes > 150 * 1024 * 1024)
         fail("Presentation media cache exceeds the 150 MiB budget."); }
+    private applyLocalOperations(operations: readonly OpEnvelope[]): Promise<KernelApplyResult> {
+        for (const op of operations) if (op.payload.kind === "mark") slideMarkStyle(op.payload.key, op.payload.value);
+        return this.client.applyLocalOps(operations);
+    }
     private ready(): void { if (!this.opened || this.disposed)
         fail("The presentation session is not open."); }
     private enqueue<T>(work: () => Promise<T>): Promise<T> { const result = this.queue.then(work); this.queue = result.catch(() => undefined); return result; }
@@ -194,7 +227,7 @@ export class PresentationKernelSession {
             this.runs.set(op.agentRunId, chunks);
         }
     } }
-    private cache(projection: ChunkProjectionSnapshot): Loaded { const index = new SlideTextIndex(projection), projected = projectSlideChunk(projection, this.styles, index), value = { projection, index, view: { ...projected, descriptor: { ...projected.descriptor, commentCount: projected.annotations.length } } }; this.loaded.set(projection.chunkId, value); return value; }
+    private cache(projection: ChunkProjectionSnapshot): Loaded { for (const mark of projection.marks) slideMarkStyle(mark.key, mark.value); for (const hunk of projection.suggestions) if (hunk.operation.payload.kind === "mark") slideMarkStyle(hunk.operation.payload.key, hunk.operation.payload.value); const index = new SlideTextIndex(projection), projected = projectSlideChunk(projection, this.styles, index), value = { projection, index, view: { ...projected, descriptor: { ...projected.descriptor, commentCount: projected.annotations.length } } }; this.loaded.set(projection.chunkId, value); return value; }
     private async ensure(chunkId: string): Promise<SlideChunkView> {
         this.ready();
         const loaded = this.loaded.get(chunkId);
@@ -208,6 +241,7 @@ export class PresentationKernelSession {
         const promise = (async () => {
             const stored = await this.store.readChunk(chunkId), tail = stored.opLog?.length ? decodeOpLogFrame(stored.opLog) : [];
             if (tail.some(op => op.chunkId !== chunkId)) fail("The slide delta has another chunk identity.");
+            for (const op of tail) if (op.payload.kind === "mark") slideMarkStyle(op.payload.key, op.payload.value);
             const projection = await this.client.loadChunk(chunkId, stored.snapshot ?? encodeChunkSnapshot({ formatVersion: 2, chunkId, operations: [], versionVector: {} }));
             this.observe(tail);
             for (const op of tail) this.history.observe(op);
@@ -290,7 +324,7 @@ export class PresentationKernelSession {
             const chunkId = tx.operations[0]!.chunkId, root = this.styles.presentation.slides.find(slide => slide.chunkId === chunkId)!.rootNodeId;
             tx.op(chunkId, { kind: "map-set", nodeId: root, key: `presentation-command:${key(tx.operations[0]!.opId)}`, value: tx.operations.map(op => key(op.opId)) });
         }
-        await this.finish(await this.client.applyLocalOps(tx.operations));
+        await this.finish(await this.applyLocalOperations(tx.operations));
         this.undoStack.push({ chunks: [...new Set(tx.operations.map(op => op.chunkId))], inverse: tx.inverse, branch: tx.operations[0]!.branchId });
         this.redoStack.length = 0;
     } return value; }); }
@@ -327,8 +361,14 @@ export class PresentationKernelSession {
                     const id = JSON.stringify([command.target.chunkId, command.target.nodeId]), ranges = replaced.get(id) ?? [];
                     if (ranges.some(range => command.from < range.to && command.to > range.from)) fail("Atomic text replacements must not overlap.");
                     ranges.push({ from: command.from, to: command.to }); replaced.set(id, ranges);
-                    await this.writeText(tx, command.target, command.from, command.to, command.text);
+                    await this.writeText(tx, command.target, command.from, command.to, command.text, command.format, command.paragraphNodeId);
                 } else if (command.kind === "formatText") await this.writeTextFormat(tx, command.target, command.from, command.to, command.format);
+                else if (command.kind === "clearTextFormat") await this.writeClearTextFormat(tx, command.target, command.from, command.to);
+                else if (command.kind === "splitParagraph") await this.writeSplitParagraph(tx, command.target, command.offset, command.paragraphIndex, command.to);
+                else if (command.kind === "mergeParagraphs") await this.writeMergeParagraphs(tx, command.target, command.paragraphIndex);
+                else if (command.kind === "setParagraphProperties") await this.writeParagraphProperties(tx, command.target, command.paragraphIndices, command.properties);
+                else if (command.kind === "setParagraphList") await this.writeParagraphList(tx, command.target, command.paragraphIndices, command.listKind, command.level);
+                else if (command.kind === "setTextBoxProperties") await this.writeTextBoxProperties(tx, command.target, command.changes);
                 else fail("Unknown presentation command.");
             }
         }, options);
@@ -508,30 +548,252 @@ export class PresentationKernelSession {
         if (![from, to].every(Number.isSafeInteger) || from < 0 || to < from || to > text.length)
             fail("Text range is outside its object.");
         for (const offset of [from, to])
-            if (offset > 0 && offset < text.length && /[\ud800-\udbff]/.test(text[offset - 1]!) && /[\udc00-\udfff]/.test(text[offset]!))
+            if (!isTextBoundary(text, offset))
                 fail("Text range splits a UTF-16 surrogate pair.");
         let offset = 0;
         return this.leaves(node).flatMap(leaf => { const length = leaf.text?.length ?? 0, a = Math.max(from, offset), b = Math.min(to, offset + length), include = b > a || from === to && from >= offset && from <= offset + length; const result = include ? [{ leaf, from: leaf.from! + a - offset, to: leaf.from! + b - offset }] : []; offset += length; return result; });
     }
     replaceText(target: PresentationNodeTarget, from: number, to: number, text: string, options?: KernelOpOptions): Promise<void> { return this.applyAtomicEdits([{ kind: "replaceText", target, from, to, text }], options); }
-    private async writeText(tx: SlideTransaction, target: PresentationNodeTarget, from: number, to: number, text: string): Promise<void> { validText(text); const node = await this.target(target), ranges = this.ranges(node, from, to); if (!ranges.length) {
-        if (from || to)
-            fail("No editable text exists.");
-        this.createText(tx, target.chunkId, target.nodeId, text);
-        return;
-    } for (const range of ranges)
-        tx.delete(target.chunkId, this.loadedChunk(target.chunkId).index.spans(range.from, range.to)); if (text)
-        tx.insert(target.chunkId, ranges[0]!.from, text); }
+    private async writeText(tx: SlideTransaction, target: PresentationNodeTarget, from: number, to: number, text: string, format?: PresentationTextFormat, paragraphNodeId?: string): Promise<void> {
+        validText(text); const node = await this.target(target); let ranges = this.ranges(node, from, to);
+        if (from === to && paragraphNodeId) { let offset = 0, found = false; for (const paragraph of this.paragraphs(node)) { if (paragraph.nodeId === paragraphNodeId) { ranges = this.ranges(paragraph, from - offset, to - offset); found = true; break; } offset += paragraph.text?.length ?? 0; } if (!found) fail("The insertion paragraph no longer exists."); }
+        if (format) await this.writeTextFormat(tx, target, from, from, format);
+        let inserted: OpEnvelope | undefined;
+        if (!ranges.length) { if (from || to) fail("No editable text exists."); this.createText(tx, target.chunkId, target.nodeId, text); const op = [...tx.operations].reverse().find(op => op.payload.kind === "text-insert"); if (op) inserted = { ...op, opId: presentationItem(op.opId, 1) }; }
+        else { for (const range of ranges) tx.delete(target.chunkId, this.loadedChunk(target.chunkId).index.spans(range.from, range.to)); if (text) inserted = tx.insert(target.chunkId, ranges[0]!.from, text); }
+        if (inserted && text && format) for (const [field, value] of Object.entries({ ...format, ...(format.ascii !== undefined ? { hAnsi: format.ascii } : {}), ...(format.underline !== undefined && format.underlineStyle === undefined ? { underlineStyle: format.underline ? "solid" : "none" } : {}), ...(format.underlineStyle !== undefined ? { underline: format.underlineStyle !== null && format.underlineStyle !== "none" } : {}) })) {
+            const payload = { kind: "mark" as const, start: inserted.opId, end: presentationItem(inserted.opId, text.length - 1), key: field as KernelMarkKey, value: field === "fontSize" && typeof value === "string" ? parseFloat(value) : value!, expand: "after" as const };
+            tx.op(target.chunkId, payload, { ...payload, value: null });
+        }
+    }
     insertText(target: PresentationNodeTarget, at: number, text: string, options?: KernelOpOptions): Promise<void> { return this.replaceText(target, at, at, text, options); }
     deleteText(target: PresentationNodeTarget, from: number, to: number, options?: KernelOpOptions): Promise<void> { return this.replaceText(target, from, to, "", options); }
     formatText(target: PresentationNodeTarget, from: number, to: number, format: PresentationTextFormat, options?: KernelOpOptions): Promise<void> { return this.applyAtomicEdits([{ kind: "formatText", target, from, to, format }], options); }
-    private async writeTextFormat(tx: SlideTransaction, target: PresentationNodeTarget, from: number, to: number, format: PresentationTextFormat): Promise<void> { if (!format || typeof format !== "object" || Array.isArray(format)) fail("Invalid text format."); const node = await this.target(target), ranges = this.ranges(node, from, to); for (const range of ranges)
-        for (const [field, value] of Object.entries(format)) {
-            if (!["bold", "italic", "underline", "color", "fontSize", "ascii", "hAnsi", "eastAsia", "cs"].includes(field) || value === undefined)
-                fail("Unknown or missing text format.");
+    private async writeTextFormat(tx: SlideTransaction, target: PresentationNodeTarget, from: number, to: number, format: PresentationTextFormat): Promise<void> {
+        if (!format || typeof format !== "object" || Array.isArray(format)) fail("Invalid text format.");
+        const node = await this.target(target), ranges = this.ranges(node, from, to), normalized = { ...format, ...(format.ascii !== undefined ? { hAnsi: format.ascii } : {}), ...(format.underline !== undefined && format.underlineStyle === undefined ? { underlineStyle: format.underline ? "solid" : "none" } : {}) };
+        for (const [field, value] of Object.entries(normalized)) {
+            if (value === undefined || !["bold", "italic", "underline", "strike", "underlineStyle", "verticalAlign", "fontVariant", "textTransform", "letterSpacing", "color", "fontSize", "ascii", "hAnsi", "eastAsia", "cs"].includes(field)) fail("Unknown or missing text format.");
+            if (value !== null) {
+                if (["bold", "italic", "underline", "strike"].includes(field) && typeof value !== "boolean") fail("Invalid text format flag.");
+                if (field === "underlineStyle" && !["none", "solid", "double", "dotted", "dashed"].includes(String(value)) || field === "verticalAlign" && !["baseline", "super", "sub"].includes(String(value)) || field === "fontVariant" && !["normal", "small-caps"].includes(String(value)) || field === "textTransform" && !["none", "uppercase"].includes(String(value))) fail("Invalid text format value.");
+                if (field === "letterSpacing" && (typeof value !== "number" || !Number.isFinite(value) || Math.abs(value) > 1000 || Math.abs(value * 10 - Math.round(value * 10)) > 1e-8)) fail("Character spacing must be -1000..1000 pt in 0.1 pt steps.");
+                if (field === "fontSize") { const size = typeof value === "string" && /^(?:\d+(?:\.\d*)?|\.\d+)(?:pt)?$/.test(value) ? parseFloat(value) : value; if (typeof size !== "number" || !Number.isFinite(size) || size < 1 || size > 4000 || Math.abs(size * 10 - Math.round(size * 10)) > 1e-8) fail("Font size must be 1..4000 pt in 0.1 pt steps."); }
+                if (["ascii", "hAnsi", "eastAsia", "cs", "color"].includes(field) && (typeof value !== "string" || !value.trim() || /[;{}!]|url\(/i.test(value))) fail("Invalid text font or color.");
+            }
             normalizeCss(slideMarkStyle(field, value), "declarationList", DEFAULT_DOCUMENT_READ_LIMITS, { nodes: 0 });
-            tx.mark(target.chunkId, range.from, range.to, field as KernelMarkKey, value);
-        } }
+            for (const range of ranges) tx.mark(target.chunkId, range.from, range.to, field as KernelMarkKey, field === "fontSize" && typeof value === "string" ? parseFloat(value) : value);
+        }
+        if (!(node.text?.length) && Object.keys(normalized).length) {
+            const css = this.css(tx, target.chunkId, node), resolver = new SourceStyleResolver([], DEFAULT_DOCUMENT_READ_LIMITS), source: SourceStyleNode = { tag: node.tagName, attrs: { ...node.attributes, style: css }, parent: undefined }, prior = resolver.get(source), lines = prior["text-decoration-line"] ?? "none";
+            const baseline = [{ key: "underline", value: lines.split(" ").includes("underline") }, { key: "strike", value: lines.split(" ").includes("line-through") }, { key: "underlineStyle", value: lines.includes("underline") ? prior["text-decoration-style"] ?? "solid" : "none" }];
+            const declarations = resolver.specified({ tag: "span", attrs: { style: slideMarksStyle([...baseline, ...Object.entries(normalized).map(([key, value]) => ({ key, value: value ?? null }))]) }, parent: undefined });
+            tx.set(target.chunkId, node.nodeId, "attr:style", setInlineStyles(css, Object.entries(declarations), DEFAULT_DOCUMENT_READ_LIMITS));
+        }
+        const decorationGroups: ("underline" | "line-through")[] = [];
+        if (format.underline !== undefined || format.underlineStyle !== undefined) decorationGroups.push("underline");
+        if (format.strike !== undefined) decorationGroups.push("line-through");
+        if (decorationGroups.length) await this.writeClearTextFormat(tx, target, from, to, decorationGroups);
+        if (format.underlineStyle !== undefined) for (const range of ranges) tx.mark(target.chunkId, range.from, range.to, "underline", format.underlineStyle !== null && format.underlineStyle !== "none");
+    }
+    private paragraphs(node: SlideNodeView): SlideNodeView[] { return ["p", "li", "h1", "h2", "h3", "h4", "h5", "h6"].includes(node.tagName) ? [node] : node.children.flatMap(child => this.paragraphs(child)); }
+    private chosenParagraphs(node: SlideNodeView, indices: readonly number[] | "all"): SlideNodeView[] {
+        const paragraphs = this.paragraphs(node);
+        if (indices === "all") return paragraphs;
+        if (!Array.isArray(indices) || indices.some(index => !Number.isSafeInteger(index) || index < 0 || index >= paragraphs.length)) fail("Invalid paragraph indices.");
+        return [...new Set(indices)].map(index => paragraphs[index]!);
+    }
+    private css(tx: SlideTransaction, chunkId: string, node: SlideNodeView): string {
+        const prior = [...tx.operations].reverse().find(op => op.chunkId === chunkId && op.payload.kind === "map-set" && op.payload.nodeId === node.nodeId && op.payload.key === "attr:style");
+        return prior?.payload.kind === "map-set" ? String(prior.payload.value) : node.attributes.style ?? "";
+    }
+    private cloneShell(tx: SlideTransaction, chunkId: string, node: SlideNodeView, parentId: string | null, position: string): string {
+        const id = this.id(node.tagName === "#text" ? "text" : "text-shell"); tx.create(chunkId, id, parentId, position, node.tagName);
+        for (const [key, value] of Object.entries(node.attributes)) if (key !== "data-node-id" && key !== "id") tx.set(chunkId, id, "attr:" + key, value);
+        for (const [key, value] of Object.entries(node.properties)) if (!["tagName", "sourceIdentity", "object", "textStart", "textEnd"].includes(key) && !key.startsWith("attr:")) tx.set(chunkId, id, key, value);
+        const loaded = this.loadedChunk(chunkId), links = loaded.view.records.hyperlinks as unknown as PresentationMetadata["hyperlinks"] | undefined, link = links?.find(link => link.nodeId === node.nodeId);
+        if (link) { const rootId = loaded.view.descriptor.rootNodeId, prior = [...tx.operations].reverse().find(op => op.chunkId === chunkId && op.payload.kind === "map-set" && op.payload.nodeId === rootId && op.payload.key === "record:hyperlinks"), current = prior?.payload.kind === "map-set" ? prior.payload.value as unknown as PresentationMetadata["hyperlinks"] : links!; tx.set(chunkId, rootId, "record:hyperlinks", presentationValue([...current, { ...link, nodeId: id }])); }
+        return id;
+    }
+    /** Split only tree shells and their boundary references. All visible text
+     * ItemIds, marks and range anchors retain their permanent identities. */
+    private splitTextNode(tx: SlideTransaction, chunkId: string, node: SlideNodeView, at: number, parentId: string | null, position: string): string {
+        const id = this.cloneShell(tx, chunkId, node, parentId, position), loaded = this.loadedChunk(chunkId);
+        if (node.from !== undefined && node.to !== undefined) {
+            const boundary = tx.insert(chunkId, node.from + at, PRESENTATION_TEXT_END + PRESENTATION_TEXT_START);
+            tx.set(chunkId, id, "textStart", presentationValue(presentationItem(boundary.opId, 1)));
+            tx.set(chunkId, id, "textEnd", node.properties.textEnd!);
+            tx.set(chunkId, node.nodeId, "textEnd", presentationValue(boundary.opId));
+            return id;
+        }
+        let offset = 0;
+        for (const child of node.children) {
+            const length = child.text?.length ?? 0, pos = loaded.projection.nodes.find(n => n.nodeId === child.nodeId)!.position;
+            if (offset >= at) tx.move(chunkId, child.nodeId, id, pos);
+            else if (offset + length > at) this.splitTextNode(tx, chunkId, child, at - offset, id, pos);
+            offset += length;
+        }
+        return id;
+    }
+    splitParagraph(target: PresentationNodeTarget, offset: number, options?: KernelOpOptions): Promise<void> { return this.applyAtomicEdits([{ kind: "splitParagraph", target, offset }], options); }
+    private async writeSplitParagraph(tx: SlideTransaction, target: PresentationNodeTarget, offset: number, paragraphIndex?: number, to = offset): Promise<void> {
+        const node = await this.target(target); const selected = this.ranges(node, offset, to); for (const range of selected) tx.delete(target.chunkId, this.loadedChunk(target.chunkId).index.spans(range.from, range.to));
+        let paragraphs = this.paragraphs(node), cursor = 0, paragraph: SlideNodeView | undefined;
+        if (!paragraphs.length) {
+            const first = this.id("paragraph"), position = presentationPositionBetween(); tx.create(target.chunkId, first, node.nodeId, position, "p");
+            for (const child of node.children) tx.move(target.chunkId, child.nodeId, first, this.loadedChunk(target.chunkId).projection.nodes.find(n => n.nodeId === child.nodeId)!.position);
+            const shell: SlideNodeView = { nodeId: first, tagName: "p", attributes: {}, properties: {}, sourceIdentity: true, parentId: node.nodeId, children: node.children, text: node.text ?? "" };
+            const second = this.splitTextNode(tx, target.chunkId, shell, offset, node.nodeId, presentationPositionBetween(position));
+            if (!node.children.length) { this.createText(tx, target.chunkId, first, ""); this.createText(tx, target.chunkId, second, ""); } return;
+        }
+        for (const [index, candidate] of paragraphs.entries()) { if (paragraphIndex === index || paragraphIndex === undefined && offset <= cursor + (candidate.text?.length ?? 0)) { paragraph = candidate; break; } cursor += candidate.text?.length ?? 0; }
+        if (!paragraph || offset < cursor || offset > cursor + (paragraph.text?.length ?? 0)) fail("Invalid paragraph split offset.");
+        const loaded = this.loadedChunk(target.chunkId), source = loaded.projection.nodes.find(n => n.nodeId === paragraph!.nodeId)!, siblings = loaded.projection.nodes.filter(n => n.parentId === source.parentId && !n.deleted), next = siblings[siblings.findIndex(n => n.nodeId === source.nodeId) + 1];
+        const currentParagraph = paragraph ?? fail("Missing paragraph."), id = this.splitTextNode(tx, target.chunkId, currentParagraph, offset - cursor, currentParagraph.parentId, presentationPositionBetween(source.position, next?.position));
+        if (!currentParagraph.children.length) this.createText(tx, target.chunkId, id, "");
+    }
+    mergeParagraphs(target: PresentationNodeTarget, paragraphIndex: number, options?: KernelOpOptions): Promise<void> { return this.applyAtomicEdits([{ kind: "mergeParagraphs", target, paragraphIndex }], options); }
+    private async writeMergeParagraphs(tx: SlideTransaction, target: PresentationNodeTarget, paragraphIndex: number): Promise<void> {
+        const node = await this.target(target), paragraphs = this.paragraphs(node);
+        if (!Number.isSafeInteger(paragraphIndex) || paragraphIndex < 1 || paragraphIndex >= paragraphs.length) fail("Invalid paragraph merge index.");
+        const previous = paragraphs[paragraphIndex - 1]!, current = paragraphs[paragraphIndex]!, loaded = this.loadedChunk(target.chunkId);
+        const cell = (node: SlideNodeView): string | undefined => { let source: SlideNodeView | undefined = node; while (source) { if (["td", "th"].includes(source.tagName)) return source.nodeId; source = source.parentId ? loaded.view.nodes.get(source.parentId) : undefined; } return undefined; };
+        if (cell(previous) !== cell(current)) fail("Paragraphs in different table cells cannot be merged.");
+        let position = loaded.projection.nodes.filter(n => n.parentId === previous.nodeId && !n.deleted).slice(-1)[0]?.position;
+        for (const child of current.children) { position = presentationPositionBetween(position); tx.move(target.chunkId, child.nodeId, previous.nodeId, position); }
+        tx.deleted(target.chunkId, current.nodeId, true);
+        const parent = current.parentId ? loaded.view.nodes.get(current.parentId) : undefined;
+        if (parent && ["ul", "ol"].includes(parent.tagName) && parent.children.length === 1) tx.deleted(target.chunkId, parent.nodeId, true);
+    }
+    setParagraphProperties(target: PresentationNodeTarget, paragraphIndices: readonly number[] | "all", properties: PresentationParagraphProperties, options?: KernelOpOptions): Promise<void> { return this.applyAtomicEdits([{ kind: "setParagraphProperties", target, paragraphIndices, properties }], options); }
+    private async writeParagraphProperties(tx: SlideTransaction, target: PresentationNodeTarget, paragraphIndices: readonly number[] | "all", properties: PresentationParagraphProperties): Promise<void> {
+        const node = await this.target(target), paragraphs = this.chosenParagraphs(node, paragraphIndices), entries: [string, string][] = [];
+        if (!properties || typeof properties !== "object" || Array.isArray(properties)) fail("Invalid paragraph properties.");
+        const names: Record<string, string> = { textAlign: "text-align", lineHeight: "line-height", marginTop: "margin-top", marginBottom: "margin-bottom", marginLeft: "margin-left", textIndent: "text-indent" };
+        for (const [key, value] of Object.entries(properties)) {
+            if (!names[key] || value === undefined) fail("Unknown paragraph property.");
+            if (value !== null && (key === "textAlign" ? !["left", "center", "right", "justify"].includes(String(value)) : typeof value !== "number" || !Number.isFinite(value) || (key === "lineHeight" ? value < .1 || value > 20 : Math.abs(value) > 10000 || ["marginTop", "marginBottom"].includes(key) && value < 0))) fail("Invalid paragraph property value.");
+            if (value !== null) entries.push([names[key]!, String(value) + (key === "textAlign" || key === "lineHeight" ? "" : "pt")]);
+        }
+        for (const paragraph of paragraphs) {
+            let css = this.css(tx, target.chunkId, paragraph);
+            for (const [key, value] of Object.entries(properties)) if (value === null) css = removeInlineStyle(css, names[key]!, DEFAULT_DOCUMENT_READ_LIMITS);
+            tx.set(target.chunkId, paragraph.nodeId, "attr:style", normalizeCss(setInlineStyles(css, entries, DEFAULT_DOCUMENT_READ_LIMITS), "declarationList", DEFAULT_DOCUMENT_READ_LIMITS, { nodes: 0 }));
+        }
+    }
+    setParagraphList(target: PresentationNodeTarget, paragraphIndices: readonly number[] | "all", kind: "none" | "bullet" | "number", level = 0, options?: KernelOpOptions): Promise<void> { return this.applyAtomicEdits([{ kind: "setParagraphList", target, paragraphIndices, listKind: kind, level }], options); }
+    private async writeParagraphList(tx: SlideTransaction, target: PresentationNodeTarget, paragraphIndices: readonly number[] | "all", kind: "none" | "bullet" | "number", level = 0): Promise<void> {
+        if (!["none", "bullet", "number"].includes(kind) || !Number.isSafeInteger(level) || level < 0 || level > 8) fail("Invalid paragraph list kind or level.");
+        const root = await this.target(target), chosen = new Set(this.chosenParagraphs(root, paragraphIndices).map(p => p.nodeId)), loaded = this.loadedChunk(target.chunkId), handled = new Set<string>();
+        const native = (node: SlideNodeView): { position: string } => loaded.projection.nodes.find(n => n.nodeId === node.nodeId)!;
+        const format = (paragraph: SlideNodeView): void => {
+            tx.set(target.chunkId, paragraph.nodeId, "tagName", kind === "none" ? "p" : "li"); tx.set(target.chunkId, paragraph.nodeId, "attr:data-office-level", String(level));
+            for (const key of ["data-office-bullet", "data-office-numbering", "data-office-list-none"]) tx.remove(target.chunkId, paragraph.nodeId, "attr:" + key);
+            tx.set(target.chunkId, paragraph.nodeId, "attr:" + (kind === "none" ? "data-office-list-none" : kind === "bullet" ? "data-office-bullet" : "data-office-numbering"), kind === "none" ? "true" : kind === "bullet" ? "•" : "arabicPeriod");
+            tx.set(target.chunkId, paragraph.nodeId, "attr:style", setInlineStyles(this.css(tx, target.chunkId, paragraph), [["margin-left", kind === "none" ? "0pt" : (level + 1) * 18 + "pt"], ["text-indent", kind === "none" ? "0pt" : "-12pt"]], DEFAULT_DOCUMENT_READ_LIMITS));
+        };
+        for (const paragraph of this.chosenParagraphs(root, paragraphIndices)) {
+            if (handled.has(paragraph.nodeId)) continue;
+            const parent = (paragraph.parentId ? loaded.view.nodes.get(paragraph.parentId) : undefined) ?? fail("Paragraph has no source parent.");
+            if (["ul", "ol"].includes(parent.tagName)) {
+                const outer = (parent.parentId ? loaded.view.nodes.get(parent.parentId) : undefined) ?? fail("List has no source parent.");
+                const siblings = outer.children, before = siblings[siblings.indexOf(parent) - 1], after = siblings[siblings.indexOf(parent) + 1]; let position = before ? native(before).position : undefined, group: string | undefined, prior = "", usedOriginal = false;
+                for (const child of parent.children) {
+                    const selected = chosen.has(child.nodeId), tag = selected ? kind === "none" ? "p" : kind === "bullet" ? "ul" : "ol" : parent.tagName;
+                    if (selected) { format(child); handled.add(child.nodeId); }
+                    if (tag === "p") { position = presentationPositionBetween(position, after ? native(after).position : undefined); tx.move(target.chunkId, child.nodeId, outer.nodeId, position); group = undefined; }
+                    else {
+                        if (!group || prior !== tag) { position = presentationPositionBetween(position, after ? native(after).position : undefined); group = this.id("list"); tx.create(target.chunkId, group, outer.nodeId, position, tag); tx.set(target.chunkId, group, "attr:style", "list-style-type:none;margin:0;padding:0"); }
+                        tx.move(target.chunkId, child.nodeId, group, native(child).position); usedOriginal = true;
+                    }
+                    prior = tag;
+                }
+                tx.deleted(target.chunkId, parent.nodeId, true); void usedOriginal;
+            } else {
+                if (kind === "none") { format(paragraph); handled.add(paragraph.nodeId); continue; }
+                const siblings = parent.children, start = siblings.indexOf(paragraph), run: SlideNodeView[] = [];
+                for (let i = start; i < siblings.length && chosen.has(siblings[i]!.nodeId); i++) run.push(siblings[i]!);
+                const first = native(paragraph), previous = siblings[start - 1], position = presentationPositionBetween(previous ? native(previous).position : undefined, first.position), list = this.id("list");
+                tx.create(target.chunkId, list, parent.nodeId, position, kind === "bullet" ? "ul" : "ol"); tx.set(target.chunkId, list, "attr:style", "list-style-type:none;margin:0;padding:0");
+                for (const child of run) { format(child); handled.add(child.nodeId); tx.move(target.chunkId, child.nodeId, list, native(child).position); }
+            }
+        }
+    }
+    setTextBoxProperties(target: PresentationNodeTarget, changes: PresentationTextBoxProperties, options?: KernelOpOptions): Promise<void> { return this.applyAtomicEdits([{ kind: "setTextBoxProperties", target, changes }], options); }
+    private async writeTextBoxProperties(tx: SlideTransaction, target: PresentationNodeTarget, changes: PresentationTextBoxProperties): Promise<void> {
+        const node = await this.target(target), object = node.properties.object as unknown as PresentationObject | undefined;
+        if (!object || object.kind !== "text" && object.kind !== "geometry") return fail("Text layout requires a text box or shape.");
+        if (!changes || typeof changes !== "object" || Array.isArray(changes)) fail("Invalid text box properties.");
+        const text = { ...object.text };
+        for (const [key, value] of Object.entries(changes)) {
+            if (!["autoFit", "wrap", "anchor"].includes(key) || value === undefined || value !== null && (key === "autoFit" ? !["none", "normal", "shape"].includes(String(value)) : key === "wrap" ? typeof value !== "boolean" : !["t", "ctr", "b"].includes(String(value)))) fail("Invalid text box property.");
+            if (key === "autoFit") { if (value === null) delete text.autoFit; else text.autoFit = value as "none" | "normal" | "shape"; if (value !== "normal") { delete text.fontScale; delete text.lineSpacingReduction; } }
+            if (key === "wrap") { if (value === null) delete text.wrap; else text.wrap = value as boolean; }
+        }
+        tx.set(target.chunkId, target.nodeId, "object", presentationValue({ ...object, text }));
+        let css = this.css(tx, target.chunkId, node);
+        if (changes.anchor !== undefined) css = changes.anchor === null ? removeInlineStyle(css, "--office-text-anchor", DEFAULT_DOCUMENT_READ_LIMITS) : setInlineStyles(css, [["--office-text-anchor", changes.anchor]], DEFAULT_DOCUMENT_READ_LIMITS);
+        if (changes.wrap !== undefined) css = changes.wrap === null ? removeInlineStyle(css, "white-space", DEFAULT_DOCUMENT_READ_LIMITS) : setInlineStyles(css, [["white-space", changes.wrap ? "pre-wrap" : "nowrap"]], DEFAULT_DOCUMENT_READ_LIMITS);
+        tx.set(target.chunkId, target.nodeId, "attr:style", css);
+    }
+    clearTextFormat(target: PresentationNodeTarget, from: number, to: number, options?: KernelOpOptions): Promise<void> { return this.applyAtomicEdits([{ kind: "clearTextFormat", target, from, to }], options); }
+    private async writeClearTextFormat(tx: SlideTransaction, target: PresentationNodeTarget, from: number, to: number, decorationGroups?: readonly ("underline" | "line-through")[]): Promise<void> {
+        const root = await this.target(target), ranges = this.ranges(root, from, to);
+        const fields: KernelMarkKey[] = ["bold", "italic", "underline", "strike", "underlineStyle", "verticalAlign", "fontVariant", "textTransform", "letterSpacing", "color", "fontSize", "ascii", "hAnsi", "eastAsia", "cs"];
+        const view = this.loadedChunk(target.chunkId).view, resolver = new SourceStyleResolver([this.styles.themeCss], DEFAULT_DOCUMENT_READ_LIMITS), sources = new Map<string, SourceStyleNode>();
+        const source = (node: SlideNodeView): SourceStyleNode => { const prior = sources.get(node.nodeId); if (prior) return prior; const parent = node.parentId ? view.nodes.get(node.parentId) : undefined, value: SourceStyleNode = { tag: node.tagName, attrs: node.attributes, parent: parent ? source(parent) : undefined }; sources.set(node.nodeId, value); return value; };
+        if (decorationGroups && !ranges.some(range => decorationGroups.some(line => (resolver.get(source(range.leaf))["text-decoration-line"] ?? "").split(" ").includes(line)))) return;
+        if (!decorationGroups) for (const range of ranges) for (const field of fields) tx.mark(target.chunkId, range.from, range.to, field, null);
+        const strip = (id: string, node: SlideNodeView): void => {
+            let css = node.attributes.style ?? "";
+            if (decorationGroups) {
+                const effective = resolver.get(source(node)), lines = (effective["text-decoration-line"] ?? "none").split(" ").filter(line => line !== "none" && !decorationGroups.includes(line as "underline" | "line-through"));
+                css = setInlineStyles(css, [["text-decoration-line", lines.join(" ") || "none"], ["--office-font-decoration-reset", decorationGroups.join(" ")], ...(decorationGroups.includes("underline") ? [["--office-underline", "none"] as [string, string]] : []), ...(decorationGroups.includes("line-through") ? [["--office-strike", "none"] as [string, string]] : [])], DEFAULT_DOCUMENT_READ_LIMITS);
+                tx.set(target.chunkId, id, "attr:style", css);
+                if (decorationGroups.includes("underline") && node.tagName === "u" || decorationGroups.includes("line-through") && ["s", "del"].includes(node.tagName)) tx.set(target.chunkId, id, "tagName", "span");
+                return;
+            }
+            const keys = css.split(";").map(part => part.slice(0, part.indexOf(":" )).trim()).filter(key => /^(?:font(?:-|$)|text-decoration(?:-|$)|letter-spacing$|vertical-align$|text-transform$|color$|--office-(?:font-|text-(?:color|source|reference-prefix|alpha|lum-mod|lum-off|tint|shade)|underline$|strike$))/.test(key));
+            for (const key of keys) css = removeInlineStyle(css, key, DEFAULT_DOCUMENT_READ_LIMITS);
+            tx.set(target.chunkId, id, "attr:style", css);
+            if (node.tagName === "span" || ["b", "strong", "em", "i", "u", "s", "del", "sup", "sub"].includes(node.tagName)) { tx.remove(target.chunkId, id, "attr:class"); tx.set(target.chunkId, id, "tagName", "span"); }
+        };
+        // Partition imported inline ancestors around selected fragments, then
+        // strip only the selected shells. No characters are deleted/reinserted.
+        type Piece = { id: string; selected: boolean };
+        let offset = 0;
+        const partition = (node: SlideNodeView): Piece[] => {
+            const length = node.text?.length ?? 0, start = offset;
+            if (node.from !== undefined && node.to !== undefined) {
+                offset += length;
+                const cuts = [...new Set([0, length, Math.max(0, Math.min(length, from - start)), Math.max(0, Math.min(length, to - start))])].sort((a, b) => a - b);
+                if (cuts.length < 2) return [{ id: node.nodeId, selected: from <= start && to >= start }];
+                const boundaries = new Map<number, ItemId>();
+                for (const cut of cuts.slice(1, -1)) boundaries.set(cut, tx.insert(target.chunkId, node.from + cut, PRESENTATION_TEXT_END + PRESENTATION_TEXT_START).opId);
+                return cuts.slice(0, -1).map((at, index) => {
+                    const end = cuts[index + 1]!, id = index === 0 ? node.nodeId : this.cloneShell(tx, target.chunkId, node, node.parentId, presentationPositionBetween());
+                    tx.set(target.chunkId, id, "textStart", boundaries.has(at) ? presentationValue(presentationItem(boundaries.get(at)!, 1)) : node.properties.textStart!); tx.set(target.chunkId, id, "textEnd", boundaries.has(end) ? presentationValue(boundaries.get(end)!) : node.properties.textEnd!);
+                    return { id, selected: start + at >= from && start + end <= to };
+                });
+            }
+            const children = node.children.flatMap(partition);
+            if (["p", "li", "h1", "h2", "h3", "h4", "h5", "h6"].includes(node.tagName) || node.nodeId === root.nodeId || ["ul", "ol", "table", "tr", "td", "th", "tbody"].includes(node.tagName)) {
+                let position: string | undefined; for (const child of children) { position = presentationPositionBetween(position); tx.move(target.chunkId, child.id, node.nodeId, position); }
+                if (start >= from && start + length <= to) strip(node.nodeId, node);
+                return [{ id: node.nodeId, selected: false }];
+            }
+            const groups: { selected: boolean; children: string[] }[] = [];
+            for (const child of children) { const last = groups[groups.length - 1]; if (last && last.selected === child.selected) last.children.push(child.id); else groups.push({ selected: child.selected, children: [child.id] }); }
+            if (!groups.length) return [{ id: node.nodeId, selected: false }];
+            return groups.map((group, index) => {
+                const id = index === 0 ? node.nodeId : this.cloneShell(tx, target.chunkId, node, node.parentId, presentationPositionBetween());
+                let position: string | undefined; for (const child of group.children) { position = presentationPositionBetween(position); tx.move(target.chunkId, child, id, position); }
+                if (group.selected) strip(id, node);
+                return { id, selected: group.selected };
+            });
+        };
+        partition(root);
+    }
     setNotes(chunkId: string, text: string, options?: KernelOpOptions): Promise<void> { return this.edit(async (tx) => { validText(text); const view = await this.ensure(chunkId), stories = (view.records.stories ?? []) as unknown as PresentationMetadata["stories"], notes = stories.find(s => s.kind === "notes"); if (notes) {
         const node = view.nodes.get(notes.bodyNodeId ?? notes.rootNodeId) ?? fail("Notes source is absent.");
         const ranges = this.ranges(node, 0, node.text?.length ?? 0);
@@ -995,7 +1257,7 @@ export class PresentationKernelSession {
             if (from && to && to.offset >= from.offset)
                 tx.mark(chunkId, from.offset, to.offset + 1, payload.key, payload.value);
         }
-    } await this.finish(await this.client.applyLocalOps(tx.operations)); destination.push({ chunks: entry.chunks, branch: entry.branch, inverse: tx.inverse }); return true; }); }
+    } await this.finish(await this.applyLocalOperations(tx.operations)); destination.push({ chunks: entry.chunks, branch: entry.branch, inverse: tx.inverse }); return true; }); }
     undo(): Promise<boolean> { return this.compensate(this.undoStack, this.redoStack); }
     redo(): Promise<boolean> { return this.compensate(this.redoStack, this.undoStack); }
     private manage(kind: "acceptBranch" | "rejectBranch" | "acceptHunk" | "rejectHunk", branchId: `sug:${string}`, hunkId?: string): Promise<void> {
@@ -1010,7 +1272,7 @@ export class PresentationKernelSession {
                     const snapshot = decodeChunkSnapshot(await this.client.exportChunkSnapshot(chunkId));
                     candidate.loadChunk({ ...snapshot, operations: snapshot.operations.filter(op => op.branchId !== branchId || selected.has(key(op.opId)) || byId.get(key(op.opId))?.status !== "pending") });
                 }
-                result = await this.client.applyLocalOps(candidate.manageSuggestionBranch({ kind: accept ? "acceptBranch" : "rejectBranch", branchId }).operations);
+                result = await this.applyLocalOperations(candidate.manageSuggestionBranch({ kind: accept ? "acceptBranch" : "rejectBranch", branchId }).operations);
             }
             else
                 result = await this.client.manageSuggestionBranch(hunkId ? { kind: kind as "acceptHunk" | "rejectHunk", branchId, hunkId } : { kind: kind as "acceptBranch" | "rejectBranch", branchId });
@@ -1023,7 +1285,7 @@ export class PresentationKernelSession {
                         aliases.push(this.allocate(op.chunkId, { kind: "map-set", nodeId: this.loadedChunk(op.chunkId).view.descriptor.rootNodeId, key: `presentation-item-alias:${key(op.opId)}`, value: presentationValue(maps) }, { branchId: "main" }));
                 }
             if (aliases.length) {
-                const extra = await this.client.applyLocalOps(aliases);
+                const extra = await this.applyLocalOperations(aliases);
                 await this.finish({ applied: result.applied + extra.applied, changedChunkIds: [...new Set([...result.changedChunkIds, ...extra.changedChunkIds])], operations: [...result.operations, ...extra.operations], versionVector: extra.versionVector });
             }
             else
@@ -1084,7 +1346,7 @@ export class PresentationKernelSession {
                 if (/^on/i.test(field) || ["href", "srcdoc"].includes(field) || field === "src" && (typeof p.value !== "string" || !p.value.startsWith("assets/") || p.value.includes("..")))
                     fail("Unsafe remote source attribute.");
             }
-            if (p.kind === "map-set" && p.key === "tagName" && (typeof p.value !== "string" || !["div", "p", "span", "section", "table", "tbody", "thead", "tfoot", "tr", "td", "th", "img", "br", "col", "colgroup", "#text"].includes(p.value)))
+            if (p.kind === "map-set" && p.key === "tagName" && (typeof p.value !== "string" || !["div", "p", "li", "ul", "ol", "h1", "h2", "h3", "h4", "h5", "h6", "span", "section", "table", "tbody", "thead", "tfoot", "tr", "td", "th", "img", "br", "col", "colgroup", "#text"].includes(p.value)))
                 fail("Unsafe remote element name.");
             if (p.kind === "map-set" && p.key === "slidePosition" && !presentationPositionValid(p.value))
                 fail("Invalid remote slide order.");

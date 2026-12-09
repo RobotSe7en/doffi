@@ -1,6 +1,6 @@
 import { DocumentError } from "@doffi/core";
 import type { PresentationKernelSession, SlideChunkView } from "@doffi/core";
-import { resolvePreviewFontsInScope } from "../fonts.js";
+import { resolvePreviewFontsInScope, loadWordWebFonts, collectDocumentFontNames } from "../fonts.js";
 import type { WordWebFont } from "../fonts.js";
 import type { FontResolution } from "../contracts.js";
 import { FontProbeCache } from "../font-probe-cache.js";
@@ -28,6 +28,7 @@ export class PresentationV3Stage {
   readonly media: PresentationMediaScheduler;
   readonly ready: Promise<void>;
   private readonly builder: PresentationV3SceneBuilder;
+  private configuredFonts: readonly WordWebFont[] | undefined;
   private readonly themeStyle: HTMLStyleElement;
   private readonly observers: (() => void)[] = [];
   private readonly listeners = new Set<(view: SlideChunkView) => void>();
@@ -49,7 +50,7 @@ export class PresentationV3Stage {
   private dirty = false;
   constructor(container: HTMLElement, readonly session: PresentationKernelSession, readonly options: PresentationV3StageOptions = {}) {
     const document = container.ownerDocument;
-    this.element = document.createElement("div"); this.element.className = "presentation-v3-stage"; this.element.style.cssText = "position:relative;width:100%;height:100%;min-height:240px"; container.append(this.element);
+    this.configuredFonts = options.fonts; this.element = document.createElement("div"); this.element.className = "presentation-v3-stage"; this.element.style.cssText = "position:relative;width:100%;height:100%;min-height:240px"; container.append(this.element);
     this.root = this.element.attachShadow({ mode: "open" }); const style = document.createElement("style"), theme = document.createElement("style"); style.textContent = PRESENTATION_V3_BASE_CSS; theme.textContent = session.getStyles().themeCss; this.themeStyle = theme;
     this.viewport = document.createElement("div"); this.viewport.className = "presentation-v3-viewport";
     this.interactionLayer = document.createElement("div"); this.interactionLayer.className = "presentation-v3-overlay";
@@ -88,7 +89,7 @@ export class PresentationV3Stage {
       const styles = this.session.getStyles();
       if (this.themeStyle.textContent !== styles.themeCss) this.themeStyle.textContent = styles.themeCss;
       const scene = this.builder.build(view, styles);
-      await loadPresentationV3Fonts(this.element.ownerDocument, scene, this.options.fonts);
+      await loadPresentationV3Fonts(this.element.ownerDocument, scene, this.configuredFonts);
       if (this.disposed || generation !== this.generation) return;
       const page = this.element.ownerDocument.createElement("section"); page.dataset.officeKind = "slide"; page.dataset.slideChunkId = id; page.dataset.nodeId = view.descriptor.rootNodeId;
       page.className = "presentation-v3-slide";
@@ -110,8 +111,21 @@ export class PresentationV3Stage {
   private observeMedia(work: Promise<unknown>, element: HTMLElement): void {
     const safe = work.catch(error => { if (!this.disposed && element.isConnected) { element.dataset.mediaError = "true"; element.setAttribute("aria-label", "媒体不可用"); this.options.onError?.(error); } }); this.mediaWork.push(safe);
   }
-  auditFonts(): readonly FontResolution[] { if (!this.activePage) return []; this.fontResults = resolvePreviewFontsInScope(this.element.ownerDocument, this.activePage, "[data-office-font-role]", this.fontProbes); return this.fontResults; }
+  auditFonts(applyFallbacks = true): readonly FontResolution[] {
+    if (!this.activePage) return [];
+    const families = applyFallbacks ? [] : [...this.activePage.querySelectorAll<HTMLElement>("[data-office-font-role]")].map(node => ({ node, family: node.style.fontFamily }));
+    this.fontResults = resolvePreviewFontsInScope(this.element.ownerDocument, this.activePage, "[data-office-font-role]", this.fontProbes);
+    for (const { node, family } of families) { if (family) node.style.fontFamily = family; else node.style.removeProperty("font-family"); }
+    return this.fontResults;
+  }
   objectElement(nodeId: string): HTMLElement | undefined { return [...this.activePage?.querySelectorAll<HTMLElement>("[data-presentation-object]") ?? []].find(node => node.dataset.nodeId === nodeId); }
+  async loadTextFonts(families: readonly string[]): Promise<void> {
+    if (!this.configuredFonts?.length || !families.length) return;
+    const requested = collectDocumentFontNames({ html: "", styles: [{ css: families.map(family => "font-family:" + family).join(";") }] });
+    if (!requested.size) return;
+    await loadWordWebFonts(this.element.ownerDocument, this.configuredFonts, requested); this.fontProbes.clear();
+  }
+  setFonts(fonts: readonly WordWebFont[]): void { this.fontProbes.clear(); this.configuredFonts = fonts; if (this.activePage) void this.refresh().catch(error => this.options.onError?.(error)); }
   resize(): void { if (!this.activePage || !this.currentScene) return; const width = this.element.clientWidth || this.currentScene.width * 4 / 3, height = this.element.clientHeight || this.currentScene.height * 4 / 3, scale = Math.max(.01, Math.min(width / (this.currentScene.width * 4 / 3), height / (this.currentScene.height * 4 / 3))); this.activePage.style.transform = `scale(${scale})`; this.activePage.style.left = (width - this.currentScene.width * 4 / 3 * scale) / 2 + "px"; this.activePage.style.top = (height - this.currentScene.height * 4 / 3 * scale) / 2 + "px"; this.activePage.dataset.presentationScale = String(scale); if (scale !== this.lastScale) { this.lastScale = scale; this.resizeListeners.forEach(listener => listener(scale)); } }
   dispose(): void { if (this.disposed) return; this.disposed = true; this.generation++; for (const off of this.observers.splice(0)) off(); if (this.frame) this.element.ownerDocument.defaultView!.cancelAnimationFrame(this.frame); this.frame = 0; if (this.ownMedia) this.media.dispose(); else this.media.beginSlide(); this.listeners.clear(); this.resizeListeners.clear(); this.fontProbes.clear(); this.fontResults = []; this.viewport.replaceChildren(); this.root.replaceChildren(); this.element.remove(); this.activePage = undefined; this.currentScene = undefined; }
 }

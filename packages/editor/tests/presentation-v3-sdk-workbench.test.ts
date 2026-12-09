@@ -1,3 +1,6 @@
+import { presentationV3ReadTextFormat } from "../src/presentation-v3/state.js";
+import { readFile } from "node:fs/promises";
+import { readDocumentZip, writeDocumentZip } from "../../office/src/document-zip.js";
 import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
 import { createWorkbenchV3Browser, workbenchRepository } from "./workbench-v3-harness.js";
 import type { WorkbenchBrowser } from "./workbench-v3-harness.js";
@@ -6,11 +9,13 @@ beforeAll(async () => {
   harness = await createWorkbenchV3Browser({ entry: `
 import * as core from ${JSON.stringify(workbenchRepository + "/packages/core/src/index.ts")};
 import * as workbench from ${JSON.stringify(workbenchRepository + "/packages/editor/src/workbench-v3/presentation-workbench.ts")};
+import * as native from ${JSON.stringify(workbenchRepository + "/packages/office/src/pptx-chunk-codec.ts")};
+window.presentationWorkbenchOffice = native;
 window.presentationWorkbenchAPI = { ...core, ...workbench };
 window.createPresentationWorkbench = async (host = document.getElementById("host"), options = {}) => {
- const documentId = core.createOpaqueId(), plan = core.createPresentationChunkPlan(core.openDocument(core.createPresentation({documentId}), {kind:"presentation"})), store = new core.InMemoryChunkStore(plan.manifest);
- await store.writeStyles(plan.styles.tokens, plan.styles.themeCss);
- for(const snapshot of plan.snapshots) await store.commitChunkSnapshot(snapshot.chunkId,core.encodeChunkSnapshot(snapshot),Math.max(0,...snapshot.operations.map(op=>op.clock)));
+ const documentId = core.createOpaqueId(), plan = core.createPresentationChunkPlan(core.openDocument(core.createPresentation({documentId}), {kind:"presentation"})), store = options.sourceStore ?? new core.InMemoryChunkStore(plan.manifest);
+ if (!options.sourceStore) { await store.writeStyles(plan.styles.tokens, plan.styles.themeCss);
+ for(const snapshot of plan.snapshots) await store.commitChunkSnapshot(snapshot.chunkId,core.encodeChunkSnapshot(snapshot),Math.max(0,...snapshot.operations.map(op=>op.clock))); }
  const relay = new core.InMemorySyncRelay(), session = core.createPresentationKernelSession({actorId:"browser-human",store,transport:relay.createTransport(),clientOptions:{inlineFallback:true}});await session.open();
  const failures=[], instance = workbench.mountPresentationV3Workbench(host,session,{mode:"edit",...options,onError:error=>failures.push(error.message)});await instance.ready;
  return {instance,session,store,failures,relay};
@@ -182,4 +187,155 @@ it("shows Chinese inspector labels and updates status zoom through stage resize 
   await harness.page.setViewportSize({ width: 900, height: 700 });
   await expect.poll(() => harness.page.locator('[aria-label="当前幻灯片缩放"]').textContent()).not.toBe(result.zoom);
   const resized = await harness.page.evaluate(async () => { const { instance: wb, session, failures } = (window as unknown as Record<string, any>).resizeWorkbench; const correct = wb.element.querySelector('[aria-label="当前幻灯片缩放"]').textContent === `${Math.round(wb.editor.stage.scale * 100)}%`; await wb.dispose(); await session.dispose(); return { correct, failures }; }); expect(resized).toEqual({ correct: true, failures: [] });
+});
+
+it("opens complete daily dialogs over LAN HTTP without UUID/clipboard, validates hidden tabs and commits selected objects in one undo", async () => {
+  const result = await harness.page.evaluate(async () => {
+    const global = window as unknown as Record<string, any>; Object.defineProperty(crypto, "randomUUID", { configurable: true, value: undefined }); Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
+    const { instance: wb, session: s, failures } = await global.createPresentationWorkbench(), e = wb.editor;
+    const a = await e.insertTextBox("First中文"), b = await e.insertTextBox("Second中文"); e.select([a, b]); await e.idle(); const chunk = e.stage.activeChunkId, before = s.getSlide(chunk), original = s.client.applyLocalOps.bind(s.client); let calls = 0; s.client.applyLocalOps = (...args: any[]) => { calls++; return original(...args); };
+    await wb.executeCommand("font-dialog"); const dialog = wb.element.querySelector('dialog') as HTMLDialogElement;
+    const set = (label: string, value: string) => { const field = dialog.querySelector('[aria-label="' + label + '"]') as HTMLInputElement; field.value = value; field.dispatchEvent(new Event("input", { bubbles: true })); return field; };
+    const size = set("字号（磅）", "3999.9"), interval = set("间距（磅）", "-1001"); dialog.querySelector<HTMLButtonElement>('button.primary')!.click(); await new Promise(resolve => setTimeout(resolve, 0));
+    const hiddenValidation = dialog.open && dialog.querySelector('[role=tab][aria-selected=true]')?.textContent === "字符间距", noPreviewMutation = before === s.getSlide(chunk) && calls === 0;
+    set("间距（磅）", "-2.1"); set("西文字体", "Liberation Serif"); set("中文字体", "Noto Serif CJK SC"); set("字体颜色", "#123456");
+    const underline = dialog.querySelector<HTMLSelectElement>('[aria-label="下划线样式"]')!; underline.value = "dotted"; underline.dispatchEvent(new Event("change")); const strike = dialog.querySelector<HTMLInputElement>('[aria-label="删除线"]')!; strike.checked = true; strike.dispatchEvent(new Event("change"));
+    dialog.querySelector<HTMLButtonElement>('button.primary')!.click(); await new Promise(resolve => setTimeout(resolve, 0)); await wb.settled(); await e.idle(); const fontCalls = calls, formatted = e.getState().selectionTextFormat;
+    await wb.executeCommand("undo"); await e.idle(); const undone = e.getState().selectionTextFormat.fontSize; await wb.executeCommand("redo"); await e.idle();
+    calls = 0; await wb.executeCommand("paragraph-dialog"); const layout = wb.element.querySelector('dialog') as HTMLDialogElement;
+    const change = (label: string, value: string, type = "change") => { const field = layout.querySelector('[aria-label="' + label + '"]') as HTMLInputElement; field.value = value; field.dispatchEvent(new Event(type, { bubbles: true })); };
+    change("水平对齐", "justify"); change("列表类型", "number"); change("行距倍数", "1.5", "input"); change("段前间距（磅）", "6", "input"); change("段后间距（磅）", "8", "input"); change("文本自适应", "normal"); change("文本换行", "false"); change("垂直对齐", "ctr"); layout.querySelector<HTMLButtonElement>('button.primary')!.click(); await new Promise(resolve => setTimeout(resolve, 0)); await wb.settled(); await e.idle();
+    const layoutCalls = calls, state = e.getState().selectionTextFormat, html = global.presentationWorkbenchAPI.slideNodeHtml(s.getSlide(chunk).roots[0], s.getSlide(chunk).projection);
+    await wb.executeCommand("undo"); await e.idle(); const noList = !global.presentationWorkbenchAPI.slideNodeHtml(s.getSlide(chunk).roots[0], s.getSlide(chunk).projection).includes("<ol");
+    await wb.dispose(); await s.dispose(); return { hiddenValidation, noPreviewMutation, max: size.max, step: size.step, spacingMin: interval.min, fontCalls, formatted, undone, layoutCalls, state, noList, html, failures };
+  });
+  expect(result).toMatchObject({ hiddenValidation: true, noPreviewMutation: true, max: "4000", step: ".1", spacingMin: "-1000", fontCalls: 1, formatted: { fontSize: 3999.9, ascii: "Liberation Serif", hAnsi: "Liberation Serif", eastAsia: "Noto Serif CJK SC", color: "#123456", strike: true, underlineStyle: "dotted", letterSpacing: -2.1 }, undone: 18, layoutCalls: 1, state: { textAlign: "justify", listKind: "number", lineHeight: 1.5, spaceBefore: 6, spaceAfter: 8, autoFit: "normal", wrap: false, textAnchor: "ctr" }, noList: true, failures: [] });
+  expect(result.html).toContain("<li"); expect(result.html).toContain("--office-text-color:#123456");
+});
+
+it("keeps paragraph/list structure during Enter, Backspace, typing format and undo while preserving an active IME buffer", async () => {
+  await harness.page.evaluate(async () => { const global = window as unknown as Record<string, any>; global.dailyPpt = await global.createPresentationWorkbench(); const e = global.dailyPpt.instance.editor, id = await e.insertTextBox("ABCD"); global.dailyPpt.id = id; await e.beginTextEdit(id); const root = e.stage.slide.querySelector('[contenteditable=true]'), text = root.querySelector('[data-office-font-role]').firstChild, range = document.createRange(); range.setStart(text, 2); range.collapse(true); const selection = e.stage.root.getSelection?.() ?? document.getSelection(); selection.removeAllRanges(); selection.addRange(range); root.focus(); });
+  await harness.page.keyboard.press("Enter");
+  await harness.page.waitForFunction(() => { const { instance: wb, session: s, id } = (window as unknown as Record<string, any>).dailyPpt; return s.getSlide(wb.editor.stage.activeChunkId).nodes.get(id).children.length === 2; });
+  await harness.page.keyboard.type("新");
+  const afterTyping = await harness.page.evaluate(async () => { const { instance: wb, session: s, id } = (window as unknown as Record<string, any>).dailyPpt; await wb.editor.idle(); const root = wb.editor.stage.slide.querySelector('[contenteditable=true]'); return { paragraphs: root.querySelectorAll("p").length, source: s.getSlide(wb.editor.stage.activeChunkId).nodes.get(id).children.map((node: any) => node.text) }; });
+  expect(afterTyping).toEqual({ paragraphs: 2, source: ["AB", "新CD"] });
+  await harness.page.evaluate(() => { const e = (window as unknown as Record<string, any>).dailyPpt.instance.editor, p = e.stage.slide.querySelector('[contenteditable=true]').querySelectorAll('p')[1], range = document.createRange(); range.selectNodeContents(p); range.collapse(true); const selection = e.stage.root.getSelection?.() ?? document.getSelection(); selection.removeAllRanges(); selection.addRange(range); });
+  await harness.page.keyboard.press("Backspace");
+  await harness.page.waitForFunction(() => { const { instance: wb, session: s, id } = (window as unknown as Record<string, any>).dailyPpt; return s.getSlide(wb.editor.stage.activeChunkId).nodes.get(id).children.length === 1; });
+  await harness.page.keyboard.press("Control+z");
+  await harness.page.waitForFunction(() => { const { instance: wb, session: s, id } = (window as unknown as Record<string, any>).dailyPpt; return s.getSlide(wb.editor.stage.activeChunkId).nodes.get(id).children.length === 2; });
+  await harness.page.evaluate(() => { const e = (window as unknown as Record<string, any>).dailyPpt.instance.editor, p = e.stage.slide.querySelector('[contenteditable=true]').querySelectorAll('p')[1], text = p.querySelector('[data-office-font-role]').firstChild, range = document.createRange(); range.setStart(text, 1); range.collapse(true); const selection = e.stage.root.getSelection?.() ?? document.getSelection(); selection.removeAllRanges(); selection.addRange(range); });
+  const result = await harness.page.evaluate(async () => {
+    const { instance: wb, session: s, id, failures } = (window as unknown as Record<string, any>).dailyPpt, e = wb.editor, chunk = e.stage.activeChunkId;
+    await e.formatSelection({ bold: true, color: "#aabbcc" }); const beforeTyping = s.getSlide(chunk), root = e.stage.slide.querySelector('[contenteditable=true]');
+    root.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true })); const disabled = wb.commands().every((command: any) => !command.enabled); root.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true })); await e.idle();
+    root.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: (() => { const data = new DataTransfer(); data.setData("text/plain", "字"); return data; })() })); await e.idle();
+    const written = [...root.querySelectorAll("[data-office-font-role]")].find((node: Element) => node.textContent === "字"), typedStyle = written ? { bold: getComputedStyle(written).fontWeight, color: getComputedStyle(written).color } : null; const typed = s.getSlide(chunk).nodes.get(id).text, html = (window as unknown as Record<string, any>).presentationWorkbenchAPI.slideNodeHtml(s.getSlide(chunk).nodes.get(id), s.getSlide(chunk).projection), noTypingHistory = beforeTyping !== s.getSlide(chunk);
+    await e.finishTextEdit(); await wb.executeCommand("undo"); await e.idle(); const undone = s.getSlide(chunk).nodes.get(id).text; await wb.dispose(); await s.dispose(); return { disabled, typed, html, undone, noTypingHistory, typedStyle, failures };
+  });
+  expect(result.disabled).toBe(true); expect(result.typed).toContain("新字"); expect(result.undone).not.toContain("字"); expect(result.html).toContain("--office-text-color:#aabbcc"); expect(result.typedStyle).toEqual({ bold: "700", color: "rgb(170, 187, 204)" }); expect(result.failures).toEqual([]);
+});
+
+it("previews C06 fonts/colors without source or history and restores exact mounted styles on close, IME and disposal", async () => {
+  const result = await harness.page.evaluate(async () => {
+    const { instance: wb, session: s, failures } = await (window as unknown as Record<string, any>).createPresentationWorkbench(), e = wb.editor, id = await e.insertTextBox("Preview中文"); await e.idle(); e.select([id]);
+    const before = s.getSlide(e.stage.activeChunkId), prior = [...(e.stage.slide as HTMLElement).querySelectorAll<HTMLElement>("[data-office-font-role]")].map(node => node.getAttribute("style"));
+    const toggle = (wb.element as HTMLElement).querySelector<HTMLButtonElement>('[aria-label="展开字体"]')!; toggle.click(); const option = [...(wb.element as HTMLElement).querySelectorAll<HTMLElement>('[role=option]')].find(node => node.textContent === "Liberation Serif")!; option.dispatchEvent(new PointerEvent("pointerenter")); const previewed = (e.stage.slide as HTMLElement).querySelector<HTMLElement>('[data-office-font-role]')!.style.fontFamily.includes("Liberation Serif"), untouched = before === s.getSlide(e.stage.activeChunkId);
+    toggle.click(); const restored = prior.every((style, i) => (e.stage.slide as HTMLElement).querySelectorAll<HTMLElement>('[data-office-font-role]')[i]!.getAttribute("style") === style);
+    const colors = (wb.element as HTMLElement).querySelector<HTMLButtonElement>('[aria-label="展开字体颜色"]')!; colors.click(); const swatch = (wb.element as HTMLElement).querySelector<HTMLElement>('[data-color="#4472c4"]')!; swatch.dispatchEvent(new PointerEvent("pointerenter")); const painted = (e.stage.slide as HTMLElement).querySelector<HTMLElement>('[data-office-font-role]')!.style.color;
+    e.element.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true })); const imeRestored = prior.every((style, i) => (e.stage.slide as HTMLElement).querySelectorAll<HTMLElement>('[data-office-font-role]')[i]!.getAttribute("style") === style);
+    colors.click(); await wb.dispose(); const clean = !wb.element.isConnected; await s.dispose(); return { previewed, untouched, restored, painted, imeRestored, clean, failures };
+  });
+  expect(result).toMatchObject({ previewed: true, untouched: true, restored: true, painted: "rgb(68, 114, 196)", imeRestored: true, clean: true, failures: [] });
+});
+
+it("reads effective imported theme fonts/colors before text editing, reports real missing faces, batches mixed objects and natively reopens dialog edits", async () => {
+  const native = Array.from(await readFile(workbenchRepository + "/examples/pptx/02-theme-placeholders.pptx"));
+  const result = await harness.page.evaluate(async source => {
+    const global = window as unknown as Record<string, any>, api = global.presentationWorkbenchAPI, office = global.presentationWorkbenchOffice;
+    const store = new api.InMemoryChunkStore({ formatVersion: 2, documentId: "imported-theme", kind: "presentation", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} }); await office.importPptxToChunkedPackage(Uint8Array.from(source), store, { documentId: "imported-theme" });
+    const { instance: wb, session: s, failures } = await global.createPresentationWorkbench(undefined, { sourceStore: store }), e = wb.editor, chunk = e.stage.activeChunkId, id = s.getSlide(chunk).objects.find((o: any) => o.kind === "text").nodeId; e.select([id]); await e.idle();
+    const inherited = e.getState().selectionTextFormat, notEditing = !e.getState().textEditing;
+    await e.formatSelection({ ascii: '"Doffi Missing Font 29"', eastAsia: '"Doffi Missing Font 29"' }); await e.idle(); const missingSource = e.getState().selectionTextFormat.fontFamily, missing = e.stage.fonts.some((font: any) => font.requestedFamily === "Doffi Missing Font 29" && font.substituted);
+    (wb.element as HTMLElement).querySelector<HTMLButtonElement>('[aria-label="展开字体"]')!.click(); const missingBadge = [...(wb.element as HTMLElement).querySelectorAll<HTMLElement>('[role=option]')].some(node => node.textContent?.includes("Doffi Missing Font 29") && node.textContent.includes("缺失")); (wb.element as HTMLElement).querySelector<HTMLButtonElement>('[aria-label="展开字体"]')!.click(); await wb.executeCommand("undo"); await e.idle();
+    const other = await e.insertTextBox("Other中文"); await e.formatSelection({ fontSize: 18, ascii: '"Liberation Serif"', color: "#aabbcc" }); e.select([id, other]); await e.idle(); const mixed = e.getState().selectionTextFormat.mixed;
+    await wb.executeCommand("font-dialog"); const dialog = (wb.element as HTMLElement).querySelector<HTMLDialogElement>('dialog')!; for (const [label, value] of [["西文字体", "Liberation Serif"], ["中文字体", "Noto Serif CJK SC"], ["字号（磅）", "22.5"], ["字体颜色", "#123456"]]) { const input = dialog.querySelector<HTMLInputElement>('[aria-label="' + label + '"]')!; input.value = value!; input.dispatchEvent(new Event("input", { bubbles: true })); } dialog.querySelector<HTMLButtonElement>('button.primary')!.click(); await new Promise(resolve => setTimeout(resolve, 0)); await wb.settled(); await e.idle(); await wb.flush();
+    const output = await office.exportChunkedPackageToPptx(store), reopened = new api.InMemoryChunkStore({ formatVersion: 2, documentId: "ui-native", kind: "presentation", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} }); await office.importPptxToChunkedPackage(output.bytes, reopened, { documentId: "ui-native" }); const again = api.createPresentationKernelSession({ actorId: "ui-native", store: reopened, clientOptions: { inlineFallback: true } }); await again.open(); const view = again.getSlide(again.loadedChunkIds[0]), html = view.roots.map((node: any) => api.slideNodeHtml(node, view.projection)).join(""); await again.dispose();
+    await wb.dispose(); await s.dispose(); return { inherited, notEditing, missingSource, missing, missingBadge, mixed, html, bytes: Array.from(output.bytes) as number[], failures };
+  }, native);
+  expect(result).toMatchObject({ inherited: { fontSize: 24, ascii: "Liberation Sans", eastAsia: "Noto Sans CJK SC", fontFamily: "Noto Sans CJK SC" }, notEditing: true, missingSource: "Doffi Missing Font 29", missing: true, missingBadge: true, mixed: { fontSize: true, fontFamily: true, color: true }, failures: [] });
+  // slide1 uses layout2/master2/theme2, whose independent accent1 is C0504D.
+  expect(result.inherited.color.toLowerCase()).toBe("#c0504d"); expect(result.html.toLowerCase()).toContain("#123456"); expect(result.html).toContain("Liberation Serif"); const xml = new TextDecoder().decode(new Map(readDocumentZip(Uint8Array.from(result.bytes), { container: "opc" })).get("ppt/slides/slide1.xml")!); expect(xml).toContain('sz="2250"'); expect(xml).toContain('val="123456"');
+});
+
+it("preserves 1.15 paragraph spacing when the dialog changes only alignment and clears imported autofit scale atomically", async () => {
+  const fixture = new Map(readDocumentZip(new Uint8Array(await readFile(workbenchRepository + "/examples/pptx/02-theme-placeholders.pptx")), { container: "opc" })), xml = new TextDecoder().decode(fixture.get("ppt/slides/slide1.xml"));
+  fixture.set("ppt/slides/slide1.xml", new TextEncoder().encode(xml.replace('<a:pPr>', '<a:pPr><a:lnSpc><a:spcPct val="115000"/></a:lnSpc>').replace('<a:noAutofit/>', '<a:normAutofit fontScale="50000" lnSpcReduction="25000"/>')));
+  const result = await harness.page.evaluate(async source => {
+    const global = window as unknown as Record<string, any>, api = global.presentationWorkbenchAPI, store = new api.InMemoryChunkStore({ formatVersion: 2, documentId: "native-spacing", kind: "presentation", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} }); await global.presentationWorkbenchOffice.importPptxToChunkedPackage(Uint8Array.from(source), store, { documentId: "native-spacing" });
+    const { instance: wb, session: s, failures } = await global.createPresentationWorkbench(undefined, { sourceStore: store }), e = wb.editor, chunk = e.stage.activeChunkId, id = s.getSlide(chunk).objects.find((object: any) => object.kind === "text").nodeId; e.select([id]); await e.idle(); await e.beginTextEdit(id); const surface = e.stage.slide.querySelector('[contenteditable=true]'), selected = document.createRange(); selected.selectNodeContents(surface); const nativeSelection = e.stage.root.getSelection?.() ?? document.getSelection(); nativeSelection.removeAllRanges(); nativeSelection.addRange(selected); await e.formatSelection({ fontSize: 30 }); await e.idle(); const scaledFont = parseFloat(getComputedStyle(surface.querySelector('[data-office-font-role]')).fontSize);
+    await wb.executeCommand("paragraph-dialog"); const dialog = (wb.element as HTMLElement).querySelector<HTMLDialogElement>('dialog')!, field = dialog.querySelector<HTMLInputElement>('[aria-label="行距倍数"]')!, before = field.value, alignment = dialog.querySelector<HTMLSelectElement>('[aria-label="水平对齐"]')!; alignment.value = "right"; alignment.dispatchEvent(new Event("change")); dialog.querySelector<HTMLButtonElement>('button.primary')!.click(); await new Promise(resolve => setTimeout(resolve, 0)); await wb.settled(); await e.idle();
+    const accepted = !dialog.isConnected, paragraph = e.getState().selectionTextFormat, priorObject = s.getSlide(chunk).nodes.get(id).properties.object;
+    await e.setParagraphAndTextLayout({ textBox: { autoFit: "none", wrap: false, anchor: "b" } }); await e.idle(); const liveLayout = { sameInput: surface === e.stage.slide.querySelector('[contenteditable=true]'), anchor: surface.style.justifyContent, wrap: surface.style.whiteSpace, font: parseFloat(getComputedStyle(surface.querySelector('[data-office-font-role]')).fontSize) }; const cleared = s.getSlide(chunk).nodes.get(id).properties.object.text, scale = Number(e.stage.objectElement(id).querySelector('[data-presentation-text-object]').dataset.presentationFontScale); await wb.executeCommand("undo"); await e.idle(); const restored = s.getSlide(chunk).nodes.get(id).properties.object.text; await wb.dispose(); await s.dispose(); return { before, accepted, paragraph, priorObject, cleared, scale, restored, scaledFont, liveLayout, failures };
+  }, Array.from(writeDocumentZip(fixture, { container: "opc" })));
+  expect(result).toMatchObject({ before: "1.15", accepted: true, paragraph: { textAlign: "right", lineHeight: 1.15 }, priorObject: { text: { autoFit: "normal", fontScale: .5, lineSpacingReduction: .25 } }, cleared: { autoFit: "none", wrap: false }, scale: 1, scaledFont: 20, liveLayout: { sameInput: true, anchor: "flex-end", wrap: "pre", font: 40 }, restored: { autoFit: "normal", fontScale: .5, lineSpacingReduction: .25 }, failures: [] });
+  expect(result.cleared).not.toHaveProperty("fontScale"); expect(result.cleared).not.toHaveProperty("lineSpacingReduction");
+});
+
+it("turns off imported ancestor underline/strike only on the selected fragment in canvas and native DrawingML, retaining adjacent runs", async () => {
+  const result = await harness.page.evaluate(async () => {
+    const global = window as unknown as Record<string, any>, api = global.presentationWorkbenchAPI, files = new Map<string, Uint8Array>(api.createPresentation({ documentId: "ancestor-decoration" })), decoder = new TextDecoder(), encoder = new TextEncoder(), metadata = JSON.parse(decoder.decode(files.get("metadata.json")));
+    metadata.presentation.objects.push({ kind: "text", nodeId: "ancestor-text" }); files.set("metadata.json", encoder.encode(JSON.stringify(metadata))); files.set("content.html", encoder.encode(decoder.decode(files.get("content.html")).replace('</section><section', '<div data-node-id="ancestor-text" data-office-kind="text" data-office-x="20" data-office-y="20" data-office-width="300" data-office-height="100"><p data-node-id="ancestor-p"><span data-node-id="ancestor-run" style="font-size:24pt;text-decoration-line:underline line-through;text-decoration-style:dotted;--office-underline:dotted;--office-strike:single">ABCDE</span></p></div></section><section')));
+    const plan = api.createPresentationChunkPlan(api.openDocument(files, { kind: "presentation" })), store = new api.InMemoryChunkStore(plan.manifest); await store.writeStyles(plan.styles.tokens, plan.styles.themeCss); for (const snapshot of plan.snapshots) await store.commitChunkSnapshot(snapshot.chunkId, api.encodeChunkSnapshot(snapshot), 0);
+    const { instance: wb, session: s, failures } = await global.createPresentationWorkbench(undefined, { sourceStore: store }), e = wb.editor, chunk = e.stage.activeChunkId; await e.beginTextEdit("ancestor-text"); const surface = e.stage.slide.querySelector('[contenteditable=true]'), text = surface.querySelector('[data-office-font-role]').firstChild, range = document.createRange(); range.setStart(text, 1); range.setEnd(text, 4); const selection = e.stage.root.getSelection?.() ?? document.getSelection(); selection.removeAllRanges(); selection.addRange(range);
+    await wb.executeCommand("underline"); await e.idle(); const afterUnderline = e.getState().textEditing, selected = [...(surface as HTMLElement).querySelectorAll<HTMLElement>('[data-office-font-role]')].find(node => node.textContent === "BCD")!, lines: string[] = []; for (let node: HTMLElement | null = selected; node && node !== surface; node = node.parentElement) lines.push(node.style.textDecorationLine);
+    await s.flush(); const output = await global.presentationWorkbenchOffice.exportChunkedPackageToPptx(store); await wb.executeCommand("strike"); await e.idle(); const bothOff = e.getState().textEditing; await s.undo(); await e.idle(); await e.finishTextEdit(); await s.undo(); await e.idle(); const restored = api.slideNodeHtml(s.getSlide(chunk).nodes.get("ancestor-text"), s.getSlide(chunk).projection); await wb.dispose(); await s.dispose(); return { afterUnderline, bothOff, lines, restored, bytes: Array.from(output.bytes) as number[], failures };
+  });
+  expect(result).toMatchObject({ afterUnderline: { underline: false, strike: true }, bothOff: { underline: false, strike: false }, failures: [] }); expect(result.lines.every(line => !line.split(" ").includes("underline"))).toBe(true); expect(result.lines).toContain("line-through"); expect(result.restored).toContain("text-decoration-line:underline line-through"); const xml = new TextDecoder().decode(new Map(readDocumentZip(Uint8Array.from(result.bytes), { container: "opc" })).get("ppt/slides/slide1.xml")!); const selectedRun = xml.match(/<a:r>[\s\S]*?<\/a:r>/g)?.find(run => run.includes("<a:t>BCD</a:t>")); expect(selectedRun).toContain('u="none"'); expect(selectedRun).toContain('strike="sngStrike"'); expect(xml).toContain('u="dotted"');
+});
+
+it("reads retained point/pixel string font-size marks as exact numeric format state", async () => {
+  const api = await import("@doffi/core"), plan = api.createPresentationChunkPlan(api.openDocument(api.createPresentation({ documentId: "string-format-state" }), { kind: "presentation" })), store = new api.InMemoryChunkStore(plan.manifest); await store.writeStyles(plan.styles.tokens, plan.styles.themeCss); for (const snapshot of plan.snapshots) await store.commitChunkSnapshot(snapshot.chunkId, api.encodeChunkSnapshot(snapshot), 0);
+  const session = api.createPresentationKernelSession({ actorId: "string-state", store, clientOptions: { inlineFallback: true } }); await session.open();
+  try { const chunkId = session.loadedChunkIds[0]!, nodeId = await session.insertTextBox(chunkId, "AB", { x: 0, y: 0, width: 100, height: 40 }), view = session.getSlide(chunkId)!, leaf = [...view.nodes.values()].find(node => node.tagName === "#text" && node.text === "AB")!;
+    for (const [value, expected] of [["24px", 18], ["24.5pt", 24.5]] as const) expect(presentationV3ReadTextFormat({ ...view, projection: { ...view.projection, marks: [{ key: "fontSize", value, from: leaf.from!, to: leaf.to! }] } }, nodeId, 0, 2).fontSize).toBe(expected);
+  } finally { await session.dispose(); }
+});
+
+it("paints and edits real numbered li paragraphs without importing generated labels into source offsets or text", async () => {
+  await harness.page.evaluate(async () => {
+    const global = window as unknown as Record<string, any>; global.numberedPpt = await global.createPresentationWorkbench(); const e = global.numberedPpt.instance.editor, id = await e.insertTextBox("ABCD"); global.numberedPpt.id = id; await e.setParagraphAndTextLayout({ listKind: "number", listLevel: 1 }); await e.idle(); await e.beginTextEdit(id);
+    const root = e.stage.slide.querySelector('[contenteditable=true]'), text = root.querySelector('[data-office-font-role]').firstChild, range = document.createRange(); range.setStart(text, 2); range.collapse(true); const selection = e.stage.root.getSelection?.() ?? document.getSelection(); selection.removeAllRanges(); selection.addRange(range); root.focus();
+  });
+  await harness.page.keyboard.press("Enter"); await harness.page.waitForFunction(() => { const { instance: wb, session: s, id } = (window as unknown as Record<string, any>).numberedPpt; return s.getSlide(wb.editor.stage.activeChunkId).nodes.get(id).children[0].children.length === 2; }); await harness.page.keyboard.type("X"); await harness.page.evaluate(async () => { await (window as unknown as Record<string, any>).numberedPpt.instance.editor.idle(); }); await harness.page.keyboard.press("Control+A");
+  const result = await harness.page.evaluate(async () => {
+    const { instance: wb, session: s, id, failures } = (window as unknown as Record<string, any>).numberedPpt, e = wb.editor; const root = e.stage.slide.querySelector('[contenteditable=true]'), labels = [...root.querySelectorAll('.sdk-ppt-marker')].map((node: Element) => node.textContent), formatRange = e.getState().textEditing; await wb.executeCommand("bold"); await e.idle(); await e.finishTextEdit(); await wb.flush(); const text = s.getSlide(e.stage.activeChunkId).nodes.get(id).text, parts = s.getSlide(e.stage.activeChunkId).nodes.get(id).children[0].children.map((node: any) => node.text); await wb.dispose(); await s.dispose(); return { labels, text, parts, from: formatRange.from, to: formatRange.to, failures };
+  });
+  expect(result).toEqual({ labels: ["1.", "2."], text: "ABXCD", parts: ["AB", "XCD"], from: 0, to: 5, failures: [] });
+});
+
+it("loads late authorized fonts before direct combo and dialog commits while preserving the active input", async () => {
+  const result = await harness.page.evaluate<Record<string, any>>(String.raw`(async()=>{
+ const {instance:w,session:s,failures}=await window.createPresentationWorkbench(),e=w.editor,id=await e.insertTextBox('Authorized font');await e.idle();await e.beginTextEdit(id);
+ const input=e.stage.slide.querySelector('[contenteditable=true]'),stage=e.stage.element;let first=0,second=0;const bytes=await fetch('/fonts/sans-regular.woff2').then(r=>r.arrayBuffer());
+ const fonts=[{family:'P05 Late Combo',aliases:[],load:async()=>{first++;return bytes}},{family:'P05 Late Dialog',aliases:[],load:async()=>{second++;return bytes}}];
+ w.update({fonts});await w.settled();const before={first,second};
+ const range=document.createRange();range.selectNodeContents(input);document.getSelection().removeAllRanges();document.getSelection().addRange(range);input.dispatchEvent(new Event('selectionchange',{bubbles:true}));document.dispatchEvent(new Event('selectionchange'));
+ const combo=w.element.querySelector('input[aria-label="字体"]');combo.value='P05 Late Combo';combo.dispatchEvent(new Event('input',{bubbles:true}));combo.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));await w.settled();
+ const afterCombo={first,second,loaded:document.fonts.check('18pt "P05 Late Combo"'),family:e.getState().textEditing.ascii,same:input===e.stage.slide.querySelector('[contenteditable=true]')};
+ await w.executeCommand('font-dialog');const dialog=w.element.querySelector('dialog'),field=dialog.querySelector('[aria-label="西文字体"]');field.value='P05 Late Dialog';field.dispatchEvent(new Event('input',{bubbles:true}));dialog.querySelector('.wb-dialog-footer button:last-child').click();await new Promise(r=>setTimeout(r,0));await w.settled();
+ const afterDialog={first,second,loaded:document.fonts.check('18pt "P05 Late Dialog"'),family:e.getState().textEditing.ascii,same:input===e.stage.slide.querySelector('[contenteditable=true]')&&stage===e.stage.element};await w.dispose();await s.dispose();return {before,afterCombo,afterDialog,failures};
+})()`);
+  expect(result).toMatchObject({ before: { first: 0, second: 0 }, afterCombo: { first: 1, second: 0, loaded: true, family: "P05 Late Combo", same: true }, afterDialog: { first: 1, second: 1, loaded: true, family: "P05 Late Dialog", same: true }, failures: [] });
+});
+
+it("rejects a pending font command when its selected object changes during authorized font loading", async () => {
+  const result = await harness.page.evaluate<Record<string, any>>(String.raw`(async()=>{
+ const {instance:w,session:s,failures}=await window.createPresentationWorkbench(),e=w.editor,a=await e.insertTextBox('first'),b=await e.insertTextBox('second');await e.idle();e.select([a]);
+ const bytes=await fetch('/fonts/sans-regular.woff2').then(r=>r.arrayBuffer());let loaded,release;const waiting=new Promise(r=>loaded=r),gate=new Promise(r=>release=r);
+ w.update({fonts:[{family:'P05 Delayed Font',aliases:[],load:async()=>{loaded();await gate;return bytes}}]});await w.settled();const prior=s.getSlide(e.stage.activeChunkId);
+ const pending=e.formatSelection({ascii:'"P05 Delayed Font"'}).then(()=>'',error=>error.code);await waiting;e.select([b]);release();const code=await pending;await e.idle();const unchanged=s.getSlide(e.stage.activeChunkId)===prior;await w.dispose();await s.dispose();return {code,unchanged,failures};
+})()`);
+  expect(result).toEqual({ code: "RevisionConflict", unchanged: true, failures: [] });
 });
