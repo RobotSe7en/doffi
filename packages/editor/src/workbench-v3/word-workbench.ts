@@ -79,7 +79,7 @@ class WordWorkbench implements WordV3WorkbenchInstance {
     this.editor.review.element.style.display = "none";
     this.ready = this.editor.ready.then(() => { if (!this.disposed) { this.loaded = true; this.refresh(); } }); this.refresh();
   }
-  private report(error: unknown): void { this.options.onError?.(error); }
+  private report(error: unknown): void { if (!this.disposed) this.options.onError?.(error); }
   private async run(work: () => Promise<unknown>, editing = true, restore = true): Promise<void> {
     if (this.disposed || !this.loaded || this.config.busy || this.state.composing || editing && !this.editor.editable) throw new DocumentError("InvalidOperation", "当前不能执行此操作。");
     const epoch = this.epoch;
