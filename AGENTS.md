@@ -12,6 +12,12 @@
 
 ## Current implementation order
 
+- On 2026-12-09 the user requested fixing all Neon review findings on `feat/v3-migration-excel-preview`, including the smaller caching, allocation and duplicate-check cleanups. Keep this work limited to those fixes and related verification; do not start migration stage 2. The current-source fixes and evidence are recorded at the end of [the v3 migration checklist](docs/v3-feature-migration.md).
+
+- On 2026-12-09 the user clarified that the current Intel Core i3 environment is a virtual machine with insufficient performance; subsequent v3 performance gates will be validated on a MacBook Air M5. Continue v3 feature migration without requiring this i3 VM to meet timing gates first. Preserve existing thresholds, workloads, assertions and measured failures; record current-source M5 performance acceptance as pending until actually run. Continue necessary functional and correctness checks locally.
+
+- The user's follow-up Neon report records Apple M5 performance passing at `92570476`. This is external evidence for that commit; the three follow-up boundary fixes still require an M5 rerun. Keep the evidence and local functional verification in [the v3 migration checklist](docs/v3-feature-migration.md).
+
 - On 2026-11-14 the user prioritized the DOCX complete-document plan on `feat/docx-complete`. The eight stages and fixed R01～R19 checklist are complete as of 2026-11-18. See [the DOCX handoff](docs/docx-complete-handoff.md) for scope and verification. Compatible import preserves unmodeled native content for native export and supplies usable previews or explicit placeholders. Strict import remains available, and malformed, unsafe or over-budget inputs fail. The declared layout targets Word and eight common chart families are editable. Cloud services, realtime collaboration, VBA, mail merge and intelligent proofing are excluded. Use targeted related tests and local stage commits, and push only when requested. The user owns the PR and review. Independent agent reviews, A/B tests and remote full CI are outside this DOCX handoff. Existing R3 stage gates apply when that work resumes.
 
 - When resuming iteration 3, read [the execution handoff](docs/workbook-reading-handoff.md) for the current branch/PR, completed checks and remaining reading work. Keep it consistent with [iteration 3](docs/iteration-3.md); the handoff does not relax any stage gate.

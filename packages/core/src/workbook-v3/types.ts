@@ -57,6 +57,8 @@ export interface WorkbookV3Asset {
     readonly mimeType: string;
 }
 export interface WorkbookV3SharedData {
+    /** Immutable native sheet names used to project references after catalog edits. */
+    readonly sourceSheets?: readonly { readonly sheetId: string; readonly name: string }[];
     readonly catalogStamp?: import("./structure.js").WorkbookV3CatalogStamp;
     readonly axisEdits?: readonly import("./structure.js").WorkbookV3AxisEdit[];
     readonly sheets: readonly WorkbookV3Sheet[];

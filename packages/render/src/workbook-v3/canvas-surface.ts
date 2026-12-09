@@ -7,6 +7,8 @@ import { DecodedWorkbookViewport } from "./viewport-decoder.js";
 import type { WorkbookViewportCell } from "./viewport-decoder.js";
 import { parseStrictCssColor } from "../drawing/color.js";
 import { LogicalWorkbookScroller } from "./logical-scroller.js";
+import { WorkbookV3DrawingLayer } from "./drawing-layer.js";
+import type { FontResolution } from "../contracts.js";
 export interface WorkbookCanvasSelection { readonly from: { readonly row: number; readonly column: number }; readonly to: { readonly row: number; readonly column: number } }
 export type WorkbookCanvasHitRegion = "cell" | "rowHeader" | "colHeader" | "fillHandle" | "filterButton" | "corner";
 export interface WorkbookCanvasHit { readonly row: number; readonly column: number; readonly region: WorkbookCanvasHitRegion; readonly resize?: "row" | "column" }
@@ -14,6 +16,8 @@ export interface CanvasWorkbookSurfaceOptions {
   readonly sheetId?: string; readonly hostLocale?: string; readonly inertia?: boolean; readonly visualRules?: readonly WorkbookV3VisualRule[];
   readonly onFrame?: (info: { readonly durationMs: number; readonly cells: number; readonly dropped: number }) => void;
   readonly onDiagnostic?: (issue: { readonly ruleId: string; readonly reason: string; readonly row?: number; readonly column?: number }) => void;
+  readonly onFontDiagnostics?: (fonts: readonly FontResolution[]) => void;
+  readonly onSheetChange?: (sheetId: string) => void;
   readonly onError?: (error: unknown) => void;
 }
 interface AxisItem { index: number; offset: number; size: number; screen: number }
@@ -43,8 +47,11 @@ export class CanvasWorkbookSurface {
   private presence: readonly ActorPresence[] = []; private suggestions: readonly OpEnvelope[] = []; private references: readonly WorkbookRange[] = [];
   private width = 1; private height = 1; private dpr = 1; private disposed = false; private scheduled = 0; private generation = 0; private dropped = 0;
   private metricsVersion = 0; private fetchedMetricsVersion = -1;
+  private sheetGeneration = 0;
   private presenceFrame = 0;
   private pending: Promise<void> = Promise.resolve(); private resizeObserver: ResizeObserver | undefined;
+  private readonly drawings: WorkbookV3DrawingLayer | undefined;
+  private drawingExtent = { width: 0, height: 0 };
   constructor(readonly container: HTMLElement, readonly session: WorkbookKernelSession, readonly options: CanvasWorkbookSurfaceOptions = {}) {
     const doc = container.ownerDocument;
     this.element = doc.createElement("div"); this.element.dataset.workbookV3 = ""; this.element.tabIndex = 0; this.element.setAttribute("role", "grid"); this.element.setAttribute("aria-label", "工作表");
@@ -53,11 +60,15 @@ export class CanvasWorkbookSurface {
     for (const [canvas, name] of [[this.gridCanvas, "grid"], [this.interactionCanvas, "interaction"]] as const) { canvas.dataset.workbookLayer = name; canvas.style.cssText = "position:absolute;left:0;top:0;width:100%;height:100%"; canvas.setAttribute("aria-hidden", "true"); this.element.append(canvas); }
     const grid = this.gridCanvas.getContext("2d"), overlay = this.interactionCanvas.getContext("2d"); if (!grid || !overlay) throw new Error("Workbook v3 needs standard Canvas 2D."); this.grid = grid; this.overlay = overlay;
     container.append(this.element); this.scroller = new LogicalWorkbookScroller(this.element, { onScroll: () => this.invalidate(), ...(options.inertia === undefined ? {} : { inertia: options.inertia }) });
+    const native = session.getStyles().workbook.nativeMetadata as unknown as { objects?: readonly unknown[]; comments?: readonly { format: string; box?: { visible?: boolean } }[] } | undefined;
+    if (native?.objects?.length || native?.comments?.some(comment => comment.format === "classic" && comment.box?.visible)) this.drawings = new WorkbookV3DrawingLayer(this.element, session, options.hostLocale, issue => options.onDiagnostic?.({ ruleId: "chartId" in issue ? issue.chartId : issue.nodeId, reason: issue.code }), fonts => options.onFontDiagnostics?.(fonts));
     const win = doc.defaultView!;
-    if (typeof win.ResizeObserver === "function") { this.resizeObserver = new win.ResizeObserver(() => { this.resize(); this.invalidate(); }); this.resizeObserver.observe(this.element); }
-    const resize = (): void => { this.resize(); this.invalidate(); }; win.addEventListener("resize", resize); this.cleanup.push(() => win.removeEventListener("resize", resize));
+    this.resize();
+    const resize = (): void => { const width = this.width, height = this.height, dpr = this.dpr; this.resize(); if (this.width !== width || this.height !== height || this.dpr !== dpr) this.invalidate(); };
+    if (typeof win.ResizeObserver === "function") { this.resizeObserver = new win.ResizeObserver(resize); this.resizeObserver.observe(this.element); }
+    win.addEventListener("resize", resize); this.cleanup.push(() => win.removeEventListener("resize", resize));
     this.cleanup.push(session.onChange(() => { this.metricsVersion++; this.refreshSheetCatalog(); this.suggestions = session.suggestions(); this.invalidate(); }));
-    const fontsChanged = (): void => { this.painter?.clearTextCache(); this.invalidate(); }; doc.fonts?.addEventListener("loadingdone", fontsChanged); this.cleanup.push(() => doc.fonts?.removeEventListener("loadingdone", fontsChanged));
+    const fontsChanged = (): void => { this.painter?.clearTextCache(); this.drawings?.invalidateFonts(); this.invalidate(); }; doc.fonts?.addEventListener("loadingdone", fontsChanged); this.cleanup.push(() => doc.fonts?.removeEventListener("loadingdone", fontsChanged));
     this.ready = this.setSheet(options.sheetId ?? session.getStyles().workbook.sheets[0]!.sheetId);
   }
   get sheetId(): string { return this.sheet.sheetId; }
@@ -77,31 +88,41 @@ export class CanvasWorkbookSurface {
   }
   async setSheet(sheetId: string): Promise<void> {
     const sheet = this.session.getStyles().workbook.sheets.find(s => s.sheetId === sheetId); if (!sheet) throw new Error("Unknown worksheet.");
+    const generation = ++this.sheetGeneration;
+    this.drawings?.clearView(); this.drawingExtent = { width: 0, height: 0 };
     this.generation++; this.metricsVersion++; this.sheet = sheet; this.refreshSheetCatalog(); this.mergeBoxes.clear();
+    this.options.onSheetChange?.(sheetId);
     this.painter?.dispose(); const styles = this.session.getStyles(); this.painter = new WorkbookCanvasCellPainter(this.element.ownerDocument, styles.workbook, styles.themeCss, this.options.hostLocale);
     const targetMetricsVersion = this.metricsVersion;
-    this.metrics = await this.session.querySheetAxisMetrics(sheetId); if (this.disposed) return;
+    const metrics = await this.session.querySheetAxisMetrics(sheetId); if (this.disposed || generation !== this.sheetGeneration) return; this.metrics = metrics;
     this.fetchedMetricsVersion = targetMetricsVersion;
     this.element.setAttribute("aria-rowcount", String(this.metrics.rowCount)); this.element.setAttribute("aria-colcount", String(this.metrics.columnCount));
-    this.resize(); this.scroller.scrollTo(0, 0); this.setSelection({ from: { row: 0, column: 0 }, to: { row: 0, column: 0 } }); await this.refresh();
+    this.resize(); this.scroller.scrollTo(0, 0, false); this.setSelection({ from: { row: 0, column: 0 }, to: { row: 0, column: 0 } }); await this.refresh();
+    if (!this.disposed && generation === this.sheetGeneration) await this.finishPaint();
   }
   resize(): void {
-    if (this.disposed) return; const rect = this.element.getBoundingClientRect(); this.width = Math.max(1, rect.width); this.height = Math.max(1, rect.height); this.dpr = Math.max(1, this.element.ownerDocument.defaultView!.devicePixelRatio || 1);
+    if (this.disposed) return; const rect = this.element.getBoundingClientRect(); this.width = Math.max(1, rect.width); this.height = Math.max(1, rect.height); const dpr = Math.max(1, this.element.ownerDocument.defaultView!.devicePixelRatio || 1); if (this.dpr !== dpr) this.drawings?.invalidateFonts(); this.dpr = dpr;
     for (const canvas of [this.gridCanvas, this.interactionCanvas]) {
       const width = Math.round(this.width * this.dpr), height = Math.round(this.height * this.dpr);
       if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
     }
-    if (this.metrics) { const size = this.viewportSize; this.scroller.configure(this.metrics.totalWidth, this.metrics.totalHeight, size.width, size.height); }
+    if (this.metrics) { const size = this.viewportSize; this.scroller.configure(Math.max(this.metrics.totalWidth, this.drawingExtent.width), Math.max(this.metrics.totalHeight, this.drawingExtent.height), size.width, size.height); }
   }
   invalidate(): void {
-    if (this.disposed) return; this.generation++;
+    if (this.disposed) return; this.generation++; this.drawings?.cancel();
     if (this.scheduled) return;
     this.scheduled = this.element.ownerDocument.defaultView!.requestAnimationFrame(() => { this.scheduled = 0; this.pending = this.refresh().catch(error => { if (!this.disposed) this.options.onError?.(error); }); });
   }
   async settled(): Promise<void> {
-    await this.ready; this.scroller.flush();
-    if (this.scheduled) { this.element.ownerDocument.defaultView!.cancelAnimationFrame(this.scheduled); this.scheduled = 0; this.pending = this.refresh(); }
-    await this.pending;
+    await this.ready; await this.finishPaint();
+  }
+  private async finishPaint(): Promise<void> {
+    let pending: Promise<void>;
+    do {
+      this.scroller.flush();
+      if (this.scheduled) { this.element.ownerDocument.defaultView!.cancelAnimationFrame(this.scheduled); this.scheduled = 0; this.pending = this.refresh(); }
+      pending = this.pending; await pending;
+    } while (!this.disposed && (this.scheduled || pending !== this.pending));
   }
   private async refresh(): Promise<void> {
     if (this.disposed || !this.metrics) return;
@@ -109,13 +130,21 @@ export class CanvasWorkbookSurface {
     let metrics = fetchMetrics ? await this.session.querySheetAxisMetrics(sheetId) : this.metrics;
     if (this.disposed || request !== this.generation) { this.dropped++; return; }
     if (fetchMetrics) this.fetchedMetricsVersion = targetVersion;
-    if (metrics.totalWidth !== this.metrics.totalWidth || metrics.totalHeight !== this.metrics.totalHeight) this.scroller.configure(metrics.totalWidth, metrics.totalHeight, size.width, size.height);
+    const drawings = this.drawings?.hasContent(sheetId) ? this.drawings : undefined;
+    const clearDrawings = !drawings && this.drawings && (this.drawings.hasView || this.drawingExtent.width !== 0 || this.drawingExtent.height !== 0);
+    if (clearDrawings) { this.drawings!.clearView(); this.drawingExtent = { width: 0, height: 0 }; }
+    if (drawings) {
+      try { this.drawingExtent = await drawings.prepareGeometry(sheetId, targetVersion); }
+      catch (error) { if (this.disposed || request !== this.generation) return; throw error; }
+      if (this.disposed || request !== this.generation) { this.dropped++; return; }
+    }
+    if (drawings || clearDrawings || metrics.totalWidth !== this.metrics.totalWidth || metrics.totalHeight !== this.metrics.totalHeight) this.scroller.configure(Math.max(metrics.totalWidth, this.drawingExtent.width), Math.max(metrics.totalHeight, this.drawingExtent.height), size.width, size.height);
     const position = this.scroller.position;
     const axis = await this.session.resolveAxisWindow(sheetId, position.top, position.left, size.width, size.height);
     if (this.disposed || request !== this.generation) { this.dropped++; return; }
     if (axis.totalWidth !== metrics.totalWidth || axis.totalHeight !== metrics.totalHeight) {
       metrics = { ...metrics, totalWidth: axis.totalWidth, totalHeight: axis.totalHeight };
-      this.scroller.configure(metrics.totalWidth, metrics.totalHeight, size.width, size.height);
+      this.scroller.configure(Math.max(metrics.totalWidth, this.drawingExtent.width), Math.max(metrics.totalHeight, this.drawingExtent.height), size.width, size.height);
     }
     const data: DecodedWorkbookViewport[] = [], queries = groups(axis.rows).flatMap(row => groups(axis.cols).map(col => ({ sheetId, row: row.first, rows: row.count, column: col.first, columns: col.count })));
     for (let start = 0; start < queries.length; start += 8) {
@@ -181,7 +210,11 @@ export class CanvasWorkbookSurface {
       }
     }
     if (this.disposed || request !== this.generation) { this.dropped++; return; }
-    this.metrics = metrics; this.frames = data; this.cellCache.clear(); this.conditional = conditional; this.nativeRules = nativeRules; this.nativeCells = nativeCells; this.mergeBoxes = mergeBoxes; this.assignAxis(axis); const before = performance.now(); this.paint(); this.options.onFrame?.({ durationMs: performance.now() - before, cells: axis.rows.length * axis.cols.length, dropped: this.dropped });
+    this.metrics = metrics; this.frames = data; this.cellCache.clear(); this.conditional = conditional; this.nativeRules = nativeRules; this.nativeCells = nativeCells; this.mergeBoxes = mergeBoxes; this.assignAxis(axis); const before = performance.now(); this.paint();
+    if (drawings) await drawings.render(sheetId, metrics, axis, position, size);
+    if (this.disposed || request !== this.generation) return;
+    if (drawings) { this.drawingExtent = drawings.contentExtent; this.scroller.configure(Math.max(metrics.totalWidth, this.drawingExtent.width), Math.max(metrics.totalHeight, this.drawingExtent.height), size.width, size.height); }
+    this.options.onFrame?.({ durationMs: performance.now() - before, cells: axis.rows.length * axis.cols.length, dropped: this.dropped });
     this.element.dispatchEvent(new CustomEvent("workbook-v3-frame"));
   }
   private assignAxis(axis: WorkbookAxisWindow): void {
@@ -326,6 +359,6 @@ export class CanvasWorkbookSurface {
     if (row >= this.metrics.frozenRows) { if (align === "start" || box.top < top + this.metrics.frozenHeight) top = box.top - this.metrics.frozenHeight; else if (box.top + box.height > top + size.height) top = box.top + box.height - size.height; }
     this.scroller.scrollTo(left, top); await this.refresh();
   }
-  dispose(): void { if (this.disposed) return; this.disposed = true; this.generation++; if (this.scheduled) this.element.ownerDocument.defaultView!.cancelAnimationFrame(this.scheduled); this.scheduled = 0; if (this.presenceFrame) this.element.ownerDocument.defaultView!.cancelAnimationFrame(this.presenceFrame); this.presenceFrame = 0; this.resizeObserver?.disconnect(); this.cleanup.splice(0).forEach(fn => fn()); this.scroller.dispose(); this.painter?.dispose(); this.frames = []; this.richText.clear(); this.sheetAnnotations = []; this.nativeRules.clear(); this.nativeCells.clear(); this.cellCache.clear(); this.rows = []; this.cols = []; this.mergeBoxes.clear(); this.gridCanvas.width = this.gridCanvas.height = this.interactionCanvas.width = this.interactionCanvas.height = 0; this.element.replaceChildren(); this.element.remove(); }
+  dispose(): void { if (this.disposed) return; this.disposed = true; this.drawings?.dispose(); this.generation++; if (this.scheduled) this.element.ownerDocument.defaultView!.cancelAnimationFrame(this.scheduled); this.scheduled = 0; if (this.presenceFrame) this.element.ownerDocument.defaultView!.cancelAnimationFrame(this.presenceFrame); this.presenceFrame = 0; this.resizeObserver?.disconnect(); this.cleanup.splice(0).forEach(fn => fn()); this.scroller.dispose(); this.painter?.dispose(); this.frames = []; this.richText.clear(); this.sheetAnnotations = []; this.nativeRules.clear(); this.nativeCells.clear(); this.cellCache.clear(); this.rows = []; this.cols = []; this.mergeBoxes.clear(); this.gridCanvas.width = this.gridCanvas.height = this.interactionCanvas.width = this.interactionCanvas.height = 0; this.element.replaceChildren(); this.element.remove(); }
 }
 export function mountCanvasWorkbookSurface(container: HTMLElement, session: WorkbookKernelSession, options?: CanvasWorkbookSurfaceOptions): CanvasWorkbookSurface { return new CanvasWorkbookSurface(container, session, options); }

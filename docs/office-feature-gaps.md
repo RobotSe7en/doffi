@@ -1,5 +1,7 @@
 # Word PowerPoint Excel 预览与编辑功能缺口
 
+> 本页保留 V1 阶段的覆盖与历史验收，不能直接表示 Wave C 清理后的 v3 用户功能。当前迁移状态、缺失入口和逐阶段关闭条件见 [V1 → v3 迁移清单](v3-feature-migration.md)。
+
 核对日期：2026-11-25。源码基准：`0c96afe`，分支 `fix/native-office-macos-acceptance`。桌面对照为本机 macOS 上的 Microsoft Word、PowerPoint、Excel 16.114.1，网页为当前 Playground 和 SDK。
 
 2026-11-26～2026-11-27 Word 补充：`feat/word-native-gap-closure` 修复 COMP-01、UI-01、UI-02 及右对齐绕居中对象，并按 Microsoft Word 16.114.1 1:1 补齐两轮能力：第一轮涵盖拼音指南（`<w:r><w:ruby>`）、带圈字符、首字下沉、经典与 `w14` 文字特效、东亚版式（双行合一／纵横混排／调整宽度）、Word 主题／颜色／字体方案与 10 套样式集、页面背景色、独立页面边框弹窗、页面垂直对齐与页面行号、表格斜线表头／拆分表格／平均分布／自动调整与表内公式实时计算、动态域求值、通配符／特殊字符查找替换与定位、文档比较（生成原生修订）、文档保护限制编辑、简单标记视图、大纲编排视图、沉浸式阅读器、网格线、拆分窗口、双击页眉／页脚上下文选项卡、400% 状态栏缩放、高级符号插入、文档属性及原生系统打印入口；第二轮进一步补齐学术引文来源管理（`<b:Sources>` 与 5 种常见格式）／书目（`CITATION`/`BIBLIOGRAPHY`）、索引（`XE`/`INDEX` 双栏与页码压缩）、引文目录（`TA`/`TOA` 点状前导符与 `passim`）、高级域与格式开关（`IF`/`COMPARE`/`SET`/`QUOTE`/`SYMBOL`/`STYLEREF`/`TEMPLATE`/`DOCPROPERTY`/`\#`/`\*` 及嵌套子域）、17 种艺术页面边框、渐变三维艺术字（`w14:gradFill`/`bevel`/`scene3d`）、图片项目符号（`<w:numPicBullet>` 与 VML 兼容导入）、内置封面页库、文档部件／自动图文集、附加文档模板与本地默认模板、绘制表格模式、分组字体菜单＋零修订可逆悬停实时预览、完整「选择性粘贴」弹窗、段落直达制表位、表格／对象多选项卡属性窗、`Alt` Key Tips、自动调整列宽 `<colgroup>` 及多相邻浮动图形并发绕排收敛。按用户明确决定不做内置多语言自动断字词典。实机与内置浏览器对照见 [Word 1:1 视觉对齐与缺口深度收口](native-office-macos-acceptance.md#2026-11-27-word-11-视觉对齐与缺口深度收口)。本次没有重做 PPT／Excel 清单验收。

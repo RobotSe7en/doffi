@@ -1,12 +1,16 @@
-import { DocumentError } from "@doffi/core";
+import { DEFAULT_DOCUMENT_READ_LIMITS, DocumentError, SourceStyleResolver } from "@doffi/core";
 import type { WorkbookSnapshot } from "@doffi/core";
 import { packagePath } from "../preview-package.js";
 import { markViewNode } from "../view-nodes.js";
+import { workbookDrawingOrientation } from "./drawing-view.js";
+import type { WorkbookDrawingOrientation } from "./drawing-view.js";
 
 export interface WorkbookContentProjection {
   readonly nodes: number;
   readonly assets: readonly { readonly nodeId: string; readonly path: string }[];
   get(nodeId: string): HTMLElement | undefined;
+  order(nodeId: string): number;
+  release(nodeId: string): void;
   dispose(): void;
 }
 const tags = new Set(["article", "section", "div", "p", "span", "strong", "em", "u", "s", "sub", "sup", "br", "img"]);
@@ -20,7 +24,9 @@ function invalid(): never { throw new DocumentError("InvalidDocument", "Workbook
  * the owning preview surface supplies that validated stylesheet separately.
  * Only requested object/story subtrees are connected for CSS measurement. */
 export class WorkbookContentSources {
-  readonly identity: Readonly<{ documentId: string; revision: number }>;
+  private version: Readonly<{ documentId: string; revision: number }>;
+  get identity(): Readonly<{ documentId: string; revision: number }> { return this.version; }
+  setRevision(revision: number): void { this.check(); this.version = { documentId: this.version.documentId, revision }; }
   private root: HTMLElement | undefined;
   private readonly roots = new Map<string, HTMLElement>();
   private readonly images = new Map<string, string>();
@@ -28,7 +34,7 @@ export class WorkbookContentSources {
   private readonly themeCssClass: string;
   private disposed = false;
   constructor(private readonly document: Document, snapshot: WorkbookSnapshot, maxNodes: number = 100_000, maxCodeUnits: number = 8 * 1024 * 1024) {
-    this.identity = Object.freeze({ documentId: snapshot.manifest.documentId, revision: snapshot.manifest.revision });
+    this.version = { documentId: snapshot.manifest.documentId, revision: snapshot.manifest.revision };
     this.themeCssClass = snapshot.metadata.workbook.themeCssClass ?? "";
     if (![maxNodes, maxCodeUnits].every(value => Number.isSafeInteger(value) && value > 0)) throw new DocumentError("InvalidOperation", "Auxiliary source budgets must be positive safe integers.");
     const content = snapshot.content;
@@ -41,6 +47,7 @@ export class WorkbookContentSources {
     const root = candidates[0]!;
     if (!root.dataset.nodeId) invalid();
     const stack = [{ node: root as Node, depth: 0 }], ids = new Set<string>(), assets = new Set(snapshot.manifest.assets.map(asset => asset.path));
+    const inlineStyles = new SourceStyleResolver([], { ...DEFAULT_DOCUMENT_READ_LIMITS, maxFileBytes: Math.max(DEFAULT_DOCUMENT_READ_LIMITS.maxFileBytes, maxCodeUnits * 4), maxPackageBytes: Math.max(DEFAULT_DOCUMENT_READ_LIMITS.maxPackageBytes, maxCodeUnits * 4) });
     let count = 0;
     while (stack.length) {
       const { node, depth } = stack.pop()!;
@@ -51,6 +58,9 @@ export class WorkbookContentSources {
       if (!id || ids.has(id) || element.namespaceURI !== "http://www.w3.org/1999/xhtml" || !tags.has(element.localName)) invalid();
       ids.add(id!);
       for (const attribute of element.attributes) if (attribute.namespaceURI || !globals.has(attribute.name) && !/^(?:data-[a-z0-9-]+|aria-[a-z-]+)$/.test(attribute.name) && !(element.localName === "img" && imageAttributes.has(attribute.name))) invalid();
+      // A v3 host may supply chunk bytes directly. Admit inline CSS before any
+      // source subtree becomes connected, including escaped URL functions.
+      const style = element.getAttribute("style"); if (style) inlineStyles.specified({ tag: element.localName, attrs: { style }, parent: undefined });
       if (element.localName === "img") {
         const src = element.getAttribute("src"); if (!src) invalid();
         let path: string;
@@ -71,8 +81,9 @@ export class WorkbookContentSources {
     this.root = root;
   }
   private check(): void { if (this.disposed) throw new DocumentError("InvalidOperation", "This workbook auxiliary source has been disposed."); }
+  orientation(nodeId: string): WorkbookDrawingOrientation { this.check(); const source = this.roots.get(nodeId); if (!source) throw new DocumentError("InvalidOperation", "A drawing source is absent."); return workbookDrawingOrientation(source); }
 
-  project(scope: HTMLElement, rootIds: readonly string[], maxNodes = 50_000): WorkbookContentProjection {
+  project(scope: HTMLElement, rootIds: readonly string[], maxNodes = 50_000, lazy = false): WorkbookContentProjection {
     this.check();
     if (!scope.isConnected || scope.ownerDocument !== this.document || !this.document.defaultView || !Number.isSafeInteger(maxNodes) || maxNodes < 1) throw new DocumentError("InvalidOperation", "Auxiliary measurement requires a connected source surface and a positive node budget.");
     if (rootIds.length > 5000) throw new DocumentError("ResourceLimitExceeded", "An auxiliary projection exceeds its root budget.");
@@ -84,24 +95,31 @@ export class WorkbookContentSources {
     wrapper.className = this.themeCssClass;
     const root = this.root?.cloneNode(false) as HTMLElement | undefined;
     let nodes = root ? 2 : 1;
+    const retained = new Map<string, { element: HTMLElement; count: number; ids: string[] }>(), order = new Map([...this.roots.keys()].map((id, index) => [id, index]));
+    const materialize = (id: string): void => {
+      if (!root || retained.has(id) || !selected.has(id)) return;
+      const source = this.roots.get(id)!; const stack = [source as Node]; let count = 0;
+      while (stack.length) { const node = stack.pop()!; if (nodes + ++count > maxNodes) throw new DocumentError("ResourceLimitExceeded", "Workbook auxiliary projection exceeds its node budget."); stack.push(...node.childNodes); }
+      const clone = source.cloneNode(true) as HTMLElement, ids: string[] = [];
+      for (const element of [clone, ...clone.querySelectorAll<HTMLElement>("[data-node-id]")]) { const nodeId = element.dataset.nodeId!; ids.push(nodeId); byId.set(nodeId, element); }
+      nodes += count; retained.set(id, { element: clone, count, ids }); root.append(clone);
+    };
     if (root) {
       byId.set(root.dataset.nodeId!, root); wrapper.append(root);
       // Preserve source order, regardless of selection/request order.
       for (const [id, source] of this.roots) if (selected.has(id)) {
-        const stack = [source as Node];
-        while (stack.length) { const node = stack.pop()!; if (++nodes > maxNodes) throw new DocumentError("ResourceLimitExceeded", "Workbook auxiliary projection exceeds its node budget."); stack.push(...node.childNodes); }
-        const clone = source.cloneNode(true) as HTMLElement;
-        for (const element of [clone, ...clone.querySelectorAll<HTMLElement>("[data-node-id]")]) {
-          const nodeId = element.dataset.nodeId!, path = this.images.get(nodeId); byId.set(nodeId, element);
+        for (const element of [source, ...source.querySelectorAll<HTMLElement>("[data-node-id]")]) {
+          const nodeId = element.dataset.nodeId!, path = this.images.get(nodeId);
           if (path) assets.push(Object.freeze({ nodeId, path }));
         }
-        root.append(clone);
+        if (!lazy) materialize(id);
       }
     }
     if (nodes > maxNodes) throw new DocumentError("ResourceLimitExceeded", "Workbook auxiliary projection exceeds its node budget.");
     let disposed = false;
-    const projection: WorkbookContentProjection = Object.freeze({ nodes, assets: Object.freeze(assets), get(nodeId: string) {
+    const projection: WorkbookContentProjection = Object.freeze({ get nodes() { return nodes; }, assets: Object.freeze(assets), order: (nodeId: string) => order.get(nodeId) ?? -1, release(nodeId: string) { const entry = retained.get(nodeId); if (!entry) return; entry.element.remove(); for (const id of entry.ids) byId.delete(id); nodes -= entry.count; retained.delete(nodeId); }, get(nodeId: string) {
       if (disposed) throw new DocumentError("InvalidOperation", "This workbook auxiliary projection has been disposed.");
+      materialize(nodeId);
       return byId.get(nodeId);
     }, dispose: () => { if (!disposed) { disposed = true; wrapper.remove(); wrapper.replaceChildren(); byId.clear(); this.active.delete(projection); } } });
     scope.append(wrapper); this.active.add(projection); return projection;

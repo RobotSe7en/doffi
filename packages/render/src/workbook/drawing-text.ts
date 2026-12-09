@@ -65,7 +65,7 @@ function createTextBody(source: HTMLElement, nodeId: string, maxNodes: number, p
   const reset = "--office-font-decoration-reset", elements = [source, ...source.querySelectorAll<HTMLElement>("*")];
   if (elements.length > maxNodes) throw new DocumentError("ResourceLimitExceeded", "Drawing text exceeds its source node budget.");
   const explicit = elements.some(element => { const value = view.getComputedStyle(element).getPropertyValue(reset).trim().toLowerCase(); return value !== "" && value !== "none"; });
-  const resolver = explicit ? createSourceStyleResolver(document) : undefined;
+  const resolver = explicit ? createSourceStyleResolver(document, new Set(), source.getRootNode() as Document | ShadowRoot) : undefined;
   const projectStyle = resolver ? createDomStyleProjector(true) : undefined;
   const decoration = new WeakMap<HTMLElement, Readonly<Record<string, string>>>();
   const effective = (original: HTMLElement): Readonly<Record<string, string>> => {

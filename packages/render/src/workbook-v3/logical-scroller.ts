@@ -11,6 +11,7 @@ export class LogicalWorkbookScroller {
   readonly vertical: HTMLDivElement; readonly horizontal: HTMLDivElement;
   private readonly vThumb: HTMLDivElement; private readonly hThumb: HTMLDivElement;
   private width = 1; private height = 1; private totalWidth = 1; private totalHeight = 1;
+  private verticalLength = 0; private horizontalLength = 0;
   private top = 0; private left = 0; private frame = 0; private velocityX = 0; private velocityY = 0; private disposed = false;
   private readonly cleanup: (() => void)[] = [];
   constructor(readonly host: HTMLElement, readonly options: LogicalWorkbookScrollerOptions) {
@@ -52,15 +53,21 @@ export class LogicalWorkbookScroller {
   get maxLeft(): number { return Math.max(0, this.totalWidth - this.width); }
   configure(totalWidth: number, totalHeight: number, width: number, height: number): void {
     if (![totalWidth, totalHeight, width, height].every(value => Number.isFinite(value) && value >= 0)) throw new Error("Invalid logical scroll extent.");
+    width = Math.max(1, width); height = Math.max(1, height);
+    if (totalWidth === this.totalWidth && totalHeight === this.totalHeight && width === this.width && height === this.height) return;
+    if (width !== this.width || height !== this.height || !this.verticalLength || !this.horizontalLength) { this.verticalLength = this.vertical.clientHeight; this.horizontalLength = this.horizontal.clientWidth; }
     const left = this.left, top = this.top;
-    this.totalWidth = totalWidth; this.totalHeight = totalHeight; this.width = Math.max(1, width); this.height = Math.max(1, height);
+    this.totalWidth = totalWidth; this.totalHeight = totalHeight; this.width = width; this.height = height;
     this.left = Math.max(0, Math.min(this.maxLeft, left)); this.top = Math.max(0, Math.min(this.maxTop, top)); this.paint();
     if (left !== this.left || top !== this.top) this.schedule();
   }
   scrollBy(left: number, top: number): void { this.scrollTo(this.left + left, this.top + top); }
-  scrollTo(left: number, top: number): void {
+  scrollTo(left: number, top: number, notify = true): void {
     if (this.disposed || !Number.isFinite(left) || !Number.isFinite(top)) return;
-    this.left = Math.max(0, Math.min(this.maxLeft, left)); this.top = Math.max(0, Math.min(this.maxTop, top)); this.paint(); this.schedule();
+    if (!notify) { this.stopInertia(); if (this.frame) this.host.ownerDocument.defaultView!.cancelAnimationFrame(this.frame); this.frame = 0; }
+    left = Math.max(0, Math.min(this.maxLeft, left)); top = Math.max(0, Math.min(this.maxTop, top));
+    if (left === this.left && top === this.top) return;
+    this.left = left; this.top = top; this.paint(); if (notify) this.schedule();
   }
   /** Deliver the current coalesced position before a caller awaits painting. */
   flush(): void {
@@ -84,7 +91,7 @@ export class LogicalWorkbookScroller {
   private stopInertia(): void { this.velocityX = 0; this.velocityY = 0; }
   private paint(): void {
     for (const [bar, thumb, total, view, value, vertical] of [[this.vertical, this.vThumb, this.totalHeight, this.height, this.top, true], [this.horizontal, this.hThumb, this.totalWidth, this.width, this.left, false]] as const) {
-      const track = vertical ? bar.clientHeight : bar.clientWidth, { size, offset } = workbookScrollbarThumb(total, view, track, value);
+      const track = vertical ? this.verticalLength : this.horizontalLength, { size, offset } = workbookScrollbarThumb(total, view, track, value);
       thumb.style[vertical ? "height" : "width"] = size + "px"; thumb.style[vertical ? "top" : "left"] = offset + "px";
       bar.setAttribute("aria-valuemin", "0"); bar.setAttribute("aria-valuemax", String(Math.max(0, total - view))); bar.setAttribute("aria-valuenow", String(value));
     }

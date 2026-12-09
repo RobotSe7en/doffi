@@ -29,6 +29,23 @@ import type { ActorPresence, BranchId, ItemId, KernelValue, OpEnvelope, SyncTran
 import type { WorkbookV3Cell, WorkbookV3SharedData, WorkbookV3PackageStore, WorkbookViewport, WorkbookViewportFrame, WorkbookSheetAxisMetrics, WorkbookAxisWindow, WorkbookAxisPosition } from "./types.js";
 import { checkWorkbookCell, workbookTileId } from "./types.js";
 import { tileOffset, createColumnarTile } from "./tile.js";
+import { createWorkbookChartSource } from "../workbook/chart-source.js";
+import type { WorkbookChartReadRequest, WorkbookChartReadResponse } from "../workbook/chart-source.js";
+import { projectWorkbookV3Preview, shiftWorkbookV3DrawingAnchor, workbookV3DrawingAxis } from "./preview.js";
+import type { WorkbookDrawingAnchor } from "../contracts/workbook.js";
+import { DocumentError } from "../errors.js";
+import type { WorkbookSnapshot } from "../runtime.js";
+import type { KernelAbortSignal } from "../worker/protocol.js";
+import { WorkbookDependencyIndex } from "../workbook/dependency-index.js";
+function waitForPreviewRead<T>(work: Promise<T>, signal?: KernelAbortSignal): Promise<T> {
+    if (!signal) return work;
+    return new Promise((resolve, reject) => {
+        const cancel = (): void => { signal.removeEventListener("abort", cancel); reject(new DocumentError("OperationCancelled", "Preview loading was cancelled.")); };
+        signal.addEventListener("abort", cancel, { once: true });
+        work.then(value => { signal.removeEventListener("abort", cancel); resolve(value); }, error => { signal.removeEventListener("abort", cancel); reject(error); });
+        if (signal.aborted) cancel();
+    });
+}
 const cellKey = (sheetId: string, row: number, column: number): string => `${sheetId}\0${row}\0${column}`;
 const sameWorkbookCell = (a: WorkbookV3Cell, b: WorkbookV3Cell): boolean => a.value === b.value && a.formula === b.formula && a.styleId === b.styleId && a.error === b.error;
 type StructuralScan = { readonly kind: "scope"; readonly range: WorkbookV3Range } | { readonly kind: "formulas" } | { readonly kind: "sheet"; readonly sheetId: string };
@@ -59,6 +76,10 @@ export interface WorkbookKernelSessionOptions {
 }
 /** Tile bases never become CRDT maps: only edited coordinates carry OpEnvelope/LWW stamps. */
 export class WorkbookKernelSession {
+    private viewRevision = 0;
+    private chartPreview: { revision: number; snapshot: WorkbookSnapshot } | undefined;
+    private chartTiles: { chunks: ChunkManifest["chunkIndex"]; index: WorkbookDependencyIndex } | undefined;
+    get previewRevision(): number { return this.viewRevision; }
     private manifest!: ChunkManifest;
     private tokens!: ChunkStyleTokens;
     private themeCss = "";
@@ -110,7 +131,7 @@ export class WorkbookKernelSession {
         this.tokens = styles.tokens;
         this.themeCss = styles.themeCss;
         const shared = readWorkbookV3Styles(this.tokens);
-        this.sharedStyles = shared;
+        this.sharedStyles = shared; this.chartPreview = undefined; this.chartTiles = undefined;
         this.engine = new ColumnarWorkbookStore(shared);
         for (const size of shared.axisSizes ?? []) this.axisSizes.set(this.axisKey(size.sheetId, size.axis, size.index), size);
         this.formulas = new WorkbookFormulaBridge(this.engine, this.options.hostLocale);
@@ -242,6 +263,45 @@ export class WorkbookKernelSession {
     }
     async querySheetAxisMetrics(sheetId: string): Promise<WorkbookSheetAxisMetrics> { this.check(); return this.engine.querySheetAxisMetrics(sheetId); }
     async queryAxisPosition(sheetId: string, row: number, column: number): Promise<WorkbookAxisPosition> { this.check(); return this.engine.queryAxisPosition(sheetId, row, column); }
+    async queryDrawingPositions(sheetId: string, coordinates: readonly { row: number; column: number }[]): Promise<readonly WorkbookAxisPosition[]> { this.check(); return this.engine.queryDrawingPositions(sheetId, coordinates); }
+    async readPreviewAsset(path: string, maxBytes: number, signal?: KernelAbortSignal): Promise<Uint8Array> {
+        this.check(); const asset = this.sharedStyles.assets?.[path];
+        if (!asset || !Number.isSafeInteger(maxBytes) || maxBytes < 1 || asset.byteLength > maxBytes) throw new Error("Preview asset is undeclared or exceeds its byte budget.");
+        const bytes = await waitForPreviewRead(this.options.store.readRange(asset.sha256, 0, asset.byteLength), signal);
+        this.check(); if (bytes.length !== asset.byteLength) throw new Error("Incomplete preview asset."); return bytes;
+    }
+    async readChartData(request: WorkbookChartReadRequest, signal?: KernelAbortSignal): Promise<WorkbookChartReadResponse> {
+        this.check(); const revision = this.viewRevision, engine = this.engine;
+        const guard = (): void => {
+            this.check();
+            if (signal?.aborted) throw new DocumentError("OperationCancelled", "Chart read was cancelled.");
+            if (revision !== this.viewRevision || engine !== this.engine) throw new DocumentError("RevisionConflict", "Chart source changed during its read.");
+        };
+        guard();
+        if (!this.chartPreview || this.chartPreview.revision !== revision) this.chartPreview = { revision, snapshot: projectWorkbookV3Preview({ ...this.sharedStyles, axisSizes: [...this.axisSizes.values()], filterOverrides: this.filterState.snapshot() }, this.manifest.documentId, revision, this.themeCss) };
+        const snapshot = this.chartPreview.snapshot, base = this.formulas.model;
+        // Scalar ranges need the descriptors of tiles loaded during prepare.
+        const model = { ...base, snapshot: () => ({ ...snapshot, manifest: { ...snapshot.manifest, chunks: base.snapshot().manifest.chunks } }) };
+        const source = createWorkbookChartSource(model, undefined, undefined, async sheetId => ({ has: (row: number) => { const state = engine.filteredRows.get(sheetId); return !!state && row < state.length && state.get(row); } }), async (areas, budget) => {
+            const points = this.formulas.formulaLocations(areas);
+            const required = [...areas, ...this.formulas.requiredAreas(points, "upstream")], tiles = new Set<string>();
+            // A sparse whole-column dependency costs its indexed tiles, not a
+            // million implicit blanks. Scalar evaluation separately counts reads.
+            if (this.chartTiles?.chunks !== this.manifest.chunkIndex) {
+                const entries = Object.keys(this.manifest.chunkIndex).flatMap(id => {
+                    const match = /^(.*)\.t(\d+)\.(\d+)$/.exec(id); if (!match) return [];
+                    const row = Number(match[2]) * 256, column = Number(match[3]) * 32;
+                    return [{ owner: id, area: { sheetId: match[1]!, from: { row, column }, to: { row: row + 255, column: column + 31 } } }];
+                });
+                this.chartTiles = { chunks: this.manifest.chunkIndex, index: new WorkbookDependencyIndex(entries, guard) };
+            }
+            for (const area of required) for (const id of this.chartTiles.index.query(area, guard)) { tiles.add(id); if (tiles.size > budget.maxDependencyTiles!) throw new DocumentError("ResourceLimitExceeded", "Chart dependencies exceed their tile budget."); }
+            guard();
+            await waitForPreviewRead(this.ensureChunksLoaded([...tiles]), signal);
+            guard();
+        });
+        const result = await source.read(request, signal ?? { aborted: false }); guard(); return result;
+    }
     async resolveAxisWindow(sheetId: string, scrollTopPx: number, scrollLeftPx: number, viewportWidthPx: number, viewportHeightPx: number): Promise<WorkbookAxisWindow> { this.check(); return this.engine.resolveAxisWindow(sheetId, scrollTopPx, scrollLeftPx, viewportWidthPx, viewportHeightPx); }
     async projectViewport(query: WorkbookViewport): Promise<WorkbookViewportFrame> { await this.ensureViewport(query); return this.engine.projectViewport(query); }
     async getCell(sheetId: string, row: number, column: number): Promise<WorkbookV3Cell> {
@@ -331,7 +391,7 @@ export class WorkbookKernelSession {
         this.validateCatalogOperation(op); this.sequence++; this.clock++; return op;
     }
     private rebuildCatalog(catalog: WorkbookV3Catalog, stamp: NonNullable<WorkbookV3SharedData["catalogStamp"]>): void {
-        const old = this.engine, shared: WorkbookV3SharedData = { ...old.shared, ...catalog, catalogStamp: stamp, strings: old.strings.snapshot(), styles: old.styles.snapshot() };
+        const old = this.engine, shared: WorkbookV3SharedData = { ...old.shared, ...catalog, catalogStamp: stamp, sourceSheets: old.shared.sourceSheets ?? old.shared.sheets.map(sheet => ({ sheetId: sheet.sheetId, name: sheet.name })), strings: old.strings.snapshot(), styles: old.styles.snapshot() };
         const engine = new ColumnarWorkbookStore(shared), ids = new Set(catalog.sheets.map(sheet => sheet.sheetId));
         for (const [id, tile] of old.tiles) if ([...ids].some(sheetId => id.startsWith(sheetId + ".t"))) engine.tiles.set(id, tile);
         const formulas = new WorkbookFormulaBridge(engine, this.options.hostLocale);
@@ -402,7 +462,7 @@ export class WorkbookKernelSession {
                 return rewriteFormula(formula, { ...from, sheet: origin }, { ...to, sheet: target }, { kind: "axis", sheet: sheet.name, axis, action, index, count });
             };
             const newHeaders: { sheetId: string; row: number; column: number; cell: WorkbookV3Cell }[] = [];
-            await this.structuralEdit(catalog => ({ ...catalog, axisEdits: [...catalog.axisEdits, edit], sheets: catalog.sheets.map(s => {
+            await this.structuralEdit(catalog => { const next = { ...catalog, axisEdits: [...catalog.axisEdits, edit], sheets: catalog.sheets.map(s => {
                 if (s.sheetId !== sheetId) return { ...s, metadata: workbookV3ShiftMetadata(workbookV3SheetMetadata(s) as unknown as KernelValue, undefined, (expression, from, to) => rewrite(expression, { sheetId: s.sheetId, ...from }, { sheetId: s.sheetId, ...to })) };
                 const metadata = workbookV3ShiftMetadata(workbookV3SheetMetadata(s) as unknown as KernelValue, edit, (expression, from, to) => rewrite(expression, { sheetId, ...from }, { sheetId, ...to })) as unknown as ReturnType<typeof workbookV3SheetMetadata>;
                 metadata.rowDimensions = axis === "row" ? metadata.rowDimensions.flatMap(run => { const range = workbookV3ShiftRange({ from: { row: run.from, column: 0 }, to: { row: run.to, column: 0 } }, edit); return range ? [{ ...run, from: range.from.row, to: range.to.row }] : []; }) : metadata.rowDimensions;
@@ -424,11 +484,35 @@ export class WorkbookKernelSession {
                 });
                 if (metadata.tables === undefined) delete metadata.tables;
                 return { ...s, [axis === "row" ? "rowCount" : "columnCount"]: size + (action === "insert" ? count : -count), metadata: metadata as unknown as KernelValue };
-            }), axisSizes: catalog.axisSizes.flatMap(size => { if (size.sheetId !== sheetId || size.axis !== axis) return [size]; const next = workbookV3ShiftIndex(size.index, edit); return next === undefined ? [] : [{ ...size, index: next }]; }), filterOverrides: Object.fromEntries(Object.entries(catalog.filterOverrides).map(([id, value]) => [id, id === sheetId ? { ...value, state: { autoFilter: (workbookV3ShiftMetadata(value.state.autoFilter as unknown as KernelValue, edit) ?? null) as unknown as WorkbookV3FilterState["autoFilter"] } } : value])), definedNames: (catalog.definedNames as unknown as { expression: string; sheetId?: string; origin: { row: number; column: number } }[]).map(name => { const scope = name.sheetId ?? this.engine.shared.sheets[0]!.sheetId, from = { sheetId: scope, ...name.origin }, to = scope === sheetId ? { ...from, [axis]: workbookV3ShiftIndex(from[axis], edit) ?? index } : from; return { ...name, origin: { row: to.row, column: to.column }, expression: rewrite(name.expression, from, to) }; }) as unknown as KernelValue, richTextCells: catalog.richTextCells.flatMap(cell => { if (cell.sheetId !== sheetId) return [cell]; const next = workbookV3ShiftIndex(cell[axis], edit); return next === undefined ? [] : [{ ...cell, [axis]: next }]; }), visualRules: catalog.visualRules.map(rule => rule.sheetId === sheetId ? workbookV3ShiftMetadata(rule as unknown as KernelValue, edit, (expression, from, to) => rewrite(expression, { sheetId, ...from }, { sheetId, ...to })) as unknown as typeof rule : rule).filter(Boolean) }), at => {
+            }), axisSizes: catalog.axisSizes.flatMap(size => { if (size.sheetId !== sheetId || size.axis !== axis) return [size]; const next = workbookV3ShiftIndex(size.index, edit); return next === undefined ? [] : [{ ...size, index: next }]; }), filterOverrides: Object.fromEntries(Object.entries(catalog.filterOverrides).map(([id, value]) => [id, id === sheetId ? { ...value, state: { autoFilter: (workbookV3ShiftMetadata(value.state.autoFilter as unknown as KernelValue, edit) ?? null) as unknown as WorkbookV3FilterState["autoFilter"] } } : value])), definedNames: (catalog.definedNames as unknown as { expression: string; sheetId?: string; origin: { row: number; column: number } }[]).map(name => { const scope = name.sheetId ?? this.engine.shared.sheets[0]!.sheetId, from = { sheetId: scope, ...name.origin }, to = scope === sheetId ? { ...from, [axis]: workbookV3ShiftIndex(from[axis], edit) ?? index } : from; return { ...name, origin: { row: to.row, column: to.column }, expression: rewrite(name.expression, from, to) }; }) as unknown as KernelValue, richTextCells: catalog.richTextCells.flatMap(cell => { if (cell.sheetId !== sheetId) return [cell]; const next = workbookV3ShiftIndex(cell[axis], edit); return next === undefined ? [] : [{ ...cell, [axis]: next }]; }), visualRules: catalog.visualRules.map(rule => rule.sheetId === sheetId ? workbookV3ShiftMetadata(rule as unknown as KernelValue, edit, (expression, from, to) => rewrite(expression, { sheetId, ...from }, { sheetId, ...to })) as unknown as typeof rule : rule).filter(Boolean) }; return { ...next, axisEdits: [...catalog.axisEdits, this.drawingAxisEdit(edit, next)] }; }, at => {
                 const next = at.sheetId === sheetId ? workbookV3ShiftIndex(at[axis], edit) : at[axis]; if (next === undefined) return undefined;
                 const location = { ...at, [axis]: next }; return { ...location, cell: at.cell.formula ? { ...at.cell, formula: rewrite(at.cell.formula, at, location) } : at.cell };
             }, { kind: "sheet", sheetId }, () => newHeaders);
         });
+    }
+    private drawingAxisEdit(edit: WorkbookV3AxisEdit, catalog: WorkbookV3Catalog): WorkbookV3AxisEdit {
+        const beforeShared = { ...this.sharedStyles, axisSizes: [...this.axisSizes.values()] };
+        const snapshot = projectWorkbookV3Preview(beforeShared, this.manifest.documentId, this.viewRevision, this.themeCss);
+        const anchors: { key: string; anchor: WorkbookDrawingAnchor }[] = (snapshot.metadata.workbook.objects ?? []).filter(object => object.sheetId === edit.sheetId).map(object => ({ key: "object:" + object.nodeId, anchor: object.anchor }));
+        const ids = new Set(snapshot.annotations.filter(annotation => annotation.anchor.kind === "cells" && annotation.anchor.sheetId === edit.sheetId).map(annotation => annotation.annotationId));
+        for (const comment of snapshot.metadata.workbook.comments ?? []) if (comment.format === "classic" && ids.has(comment.annotationId)) {
+            if (comment.box) anchors.push({ key: "comment:" + comment.annotationId, anchor: comment.box.anchor });
+            if (comment.commentPrBox) anchors.push({ key: "commentPr:" + comment.annotationId, anchor: comment.commentPrBox.anchor });
+        }
+        const fixed = anchors.filter((item): item is { key: string; anchor: Extract<WorkbookDrawingAnchor, { kind: "two-cell" }> } => item.anchor.kind === "two-cell" && (!item.anchor.moveWithCells || !item.anchor.sizeWithCells));
+        if (!fixed.length) return edit;
+        const before = workbookV3DrawingAxis(beforeShared, edit.sheetId, edit.axis, this.engine.maximumDigitWidthPx);
+        const after = workbookV3DrawingAxis({ ...this.sharedStyles, ...catalog }, edit.sheetId, edit.axis, this.engine.maximumDigitWidthPx), offsets: Record<string, { fromPt: number; toPt: number }> = {};
+        const offset = edit.axis === "row" ? "offsetYPt" : "offsetXPt";
+        for (const { key, anchor } of fixed) {
+            const next = shiftWorkbookV3DrawingAnchor(anchor, edit, key) as typeof anchor;
+            const from = before.position(anchor.from[edit.axis]), to = before.position(anchor.to[edit.axis]);
+            const start = anchor.moveWithCells ? after.position(next.from[edit.axis]) + anchor.from[offset] : from + anchor.from[offset];
+            const end = anchor.sizeWithCells ? after.position(next.to[edit.axis]) + anchor.to[offset] : start + to + anchor.to[offset] - from - anchor.from[offset];
+            const fromPt = start - after.position(next.from[edit.axis]), toPt = end - after.position(next.to[edit.axis]);
+            if (fromPt !== next.from[offset] || toPt !== next.to[offset]) offsets[key] = { fromPt, toPt };
+        }
+        return Object.keys(offsets).length ? { ...edit, drawingOffsets: offsets } : edit;
     }
     mergeCells(range: WorkbookV3Range): Promise<void> { return this.changeMerge(range, true); }
     unmergeCells(range: WorkbookV3Range): Promise<void> { return this.changeMerge(range, false); }
@@ -697,8 +781,10 @@ export class WorkbookKernelSession {
                 changed.push(this.engine.tileId(at.sheetId, at.row, at.column));
         if (send && ops.length)
             this.options.transport?.sendSyncFrame(encodeSyncFrame({ kind: "opBatch", operations: ops }));
-        if (changed.length)
+        if (changed.length) {
+            this.viewRevision++;
             this.listeners.forEach(listener => listener([...new Set(changed)]));
+        }
     }
     private async loadAreas(areas: readonly import("../workbook/reference.js").WorkbookReferenceArea[]): Promise<void> {
         const required = new Set<string>();

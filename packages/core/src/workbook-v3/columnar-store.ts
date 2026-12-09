@@ -6,6 +6,8 @@ import { createColumnarTile, readTileCell, tileOffset, writeTileCell, tileByteLe
 import { StringInternPool, StyleTable } from "./string-pool.js";
 import { BitSet } from "./bitset.js";
 import { FenwickTree, excelColumnWidthPixels } from "./fenwick.js";
+import { AxisDimensions } from "../workbook/axis-dimensions.js";
+import { workbookV3SheetMetadata } from "./structure.js";
 export class ColumnarWorkbookStore {
     readonly tiles = new Map<string, ColumnarTile>();
     readonly strings: StringInternPool;
@@ -183,6 +185,23 @@ export class ColumnarWorkbookStore {
         if (row >= sheet.rowCount || column >= sheet.columnCount) throw new Error("Axis coordinate is outside the sheet.");
         const rows = this.rowHeights.get(sheetId)!, cols = this.columnWidths.get(sheetId)!;
         return { top: rows.prefix(row), left: cols.prefix(column), height: rows.get(row), width: cols.get(column) };
+    }
+    /** Drawing markers can lie beyond the last stored cell. Sparse native runs
+     * extend the current Worker axes without allocating full worksheet trees. */
+    queryDrawingPositions(sheetId: string, coordinates: readonly { row: number; column: number }[]): readonly WorkbookAxisPosition[] {
+        const sheet = this.sheet(sheetId);
+        if (!Array.isArray(coordinates) || coordinates.length > 10000) throw new Error("Drawing markers exceed their coordinate budget.");
+        for (const at of coordinates) checkWorkbookCoordinate(at.row, at.column);
+        const rows = this.rowHeights.get(sheetId)!, cols = this.columnWidths.get(sheetId)!;
+        let metadata: ReturnType<typeof workbookV3SheetMetadata> | undefined, tailRows: AxisDimensions | undefined, tailCols: AxisDimensions | undefined;
+        const tail = (axis: "row" | "column"): AxisDimensions => {
+            metadata ??= workbookV3SheetMetadata(sheet);
+            if (axis === "row") return tailRows ??= new AxisDimensions(1048576, metadata.defaultRowsHidden ? 0 : sheet.defaultRowHeight ?? 20, metadata.rowDimensions.map(run => ({ from: run.from, to: run.to, sizePt: (run.hidden ?? metadata!.defaultRowsHidden) ? 0 : run.heightPt === undefined ? sheet.defaultRowHeight ?? 20 : run.heightPt / .75 })));
+            const width = sheet.defaultColumnWidth ?? excelColumnWidthPixels(metadata.defaultColumnWidth, this.maximumDigitWidthPx, metadata.defaultColumnWidthUnit);
+            return tailCols ??= new AxisDimensions(16384, width, metadata.columnDimensions.map(run => ({ from: run.from, to: run.to, sizePt: run.hidden ? 0 : run.width === undefined ? width : excelColumnWidthPixels(run.width, this.maximumDigitWidthPx) })));
+        };
+        const position = (tree: FenwickTree, axis: "row" | "column", index: number): number => index <= tree.length ? tree.prefix(index) : tree.prefix(tree.length) + tail(axis).position(index) - tail(axis).position(tree.length);
+        return coordinates.map(at => ({ top: position(rows, "row", at.row), left: position(cols, "column", at.column), height: at.row < rows.length ? rows.get(at.row) : tail("row").size(at.row), width: at.column < cols.length ? cols.get(at.column) : tail("column").size(at.column) }));
     }
     resolveAxisWindow(sheetId: string, scrollTopPx: number, scrollLeftPx: number, viewportWidthPx: number, viewportHeightPx: number): WorkbookAxisWindow {
         for (const value of [scrollTopPx, scrollLeftPx, viewportWidthPx, viewportHeightPx])

@@ -265,3 +265,25 @@ it("edits presentation objects and notes, clones atomically, exits fullscreen an
     expect(errors).toEqual([]);
   } finally { await page.close(); }
 }, 120000);
+
+it("clears chart diagnostics when switching to an existing blank worksheet and restores them on return", async () => {
+  const { page, errors } = await open("Excel");
+  try {
+    await page.getByRole("combobox", { name: "工作簿示例", exact: true }).selectOption("07-three-charts.xlsx");
+    await page.waitForFunction(() => (document.querySelector("header button") as HTMLButtonElement | null)?.disabled === false);
+    await page.getByRole("button", { name: "切换编辑", exact: true }).click();
+    const original = (await page.getByRole("tab").first().textContent())!;
+    await page.getByRole("button", { name: "新增工作表", exact: true }).click();
+    await expect.poll(() => page.getByRole("tab").count()).toBe(2);
+    const blank = (await page.getByRole("tab").last().textContent())!;
+    await page.getByRole("tab", { name: original, exact: true }).click();
+    await workbookAddress(page, "B2"); await workbookFormula(page, "=DOFFI_UNSUPPORTED(1)");
+    const messages = () => page.locator(".workbook-wb-font-notes p").allTextContents();
+    await expect.poll(messages).toContain("部分图表数据无法计算。");
+    await page.getByRole("tab", { name: blank, exact: true }).click();
+    await expect.poll(messages).not.toContain("部分图表数据无法计算。");
+    await page.getByRole("tab", { name: original, exact: true }).click();
+    await expect.poll(messages).toContain("部分图表数据无法计算。");
+    expect(errors).toEqual([]);
+  } finally { await page.close(); }
+});

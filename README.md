@@ -53,15 +53,17 @@ SDK 管理分块文档、选区、批注、建议覆层和 OpLog。宿主提供�
 
 以下状态均限于各格式已声明的支持范围；完整 OOXML 兼容性仍需逐项验收。
 
+当前 v3 用户功能迁移及入口缺口见 [V1 → v3 迁移清单](docs/v3-feature-migration.md)。下表及 [Office 功能覆盖表](docs/office-feature-coverage.md)包含历史阶段能力，不能直接作为 v3 界面等价证明。
+
 逐项状态见 [Office 功能覆盖表](docs/office-feature-coverage.md)，按 DOCX、PPTX、XLSX 记录功能项、完成状态、预览与编辑支持及依据。
 
 | 格式 | 读取与预览 | 编辑与协作 | 原生输出与独立闭环 |
 | --- | --- | --- | --- |
-| Word / DOCX | 段落、样式、表格、图片、字段、经典批注与文字修订 | 富文本与中文输入、选择批注、提案差异、统一历史 | 可编辑 DOCX、PDF/PNG、JS/React/Node 打包与重开已完成 |
-| PPT / PPTX | 主题、母版、布局、对象、三类基础图表、备注与两类批注 | 对象、文字、表格、定义、图表、批注及页面／全局提案 | 可编辑 PPTX、PDF/PNG、外部编辑与独立打包已完成 |
-| Excel / XLSX | 样式、公式源、智能表、规则、图表、绘图、经典备注与现代线程 | 单元格、结构、排序筛选、表与规则、绘图、批注、提案及增量计算已完成 | Playground 可下载可编辑 XLSX、文档包及 PDF/PNG。CLI 支持工作簿打印。JS/React/Node 独立打包已接入 CI |
+| Word / DOCX | 段落、样式、表格、图片、字段、经典批注与文字修订 | 基础文字、列表、表格、批注与修订审阅；高级排版、对象及引用工具待迁移 | DOCX、PDF/PNG、JS/React/Node 打包与重开链路已接通 |
+| PPT / PPTX | 主题、母版、布局、对象、三类基础图表、备注与两类批注 | 基础对象、文字、表格、图表数据、备注与批注；主题、母版等高级入口待迁移 | PPTX、PDF/PNG 与独立打包链路已接通；历史外部编辑证据另见验收文档 |
+| Excel / XLSX | Canvas 网格、样式、公式源与规则；图表、图片、形状、文本框及可见经典备注框预览已恢复 | 单元格、行列、合并、基础排序筛选；高级数据、对象与批注编辑入口待迁移 | Playground 可下载可编辑 XLSX、文档包及 PDF/PNG；CLI 支持工作簿打印；独立打包已接入检查 |
 
-Excel 编辑阶段已通过最终源的日常与容量验收，覆盖一万行、20 万实际单元格、2 万公式及固定资源下的四引擎读取／编辑。范围与证据见[读取验收](docs/workbook-reading-acceptance.md)、[编辑验收矩阵](docs/workbook-editing-acceptance.md)及 [PR #31](https://github.com/RobotSe7en/doffi/pull/31)。
+V1 Excel 编辑阶段的历史验收覆盖一万行、20 万实际单元格、2 万公式及固定资源下的四引擎读取／编辑；当前 v3 用户功能迁移状态以上述清单为准。范围与证据见[读取验收](docs/workbook-reading-acceptance.md)、[编辑验收矩阵](docs/workbook-editing-acceptance.md)及 [PR #31](https://github.com/RobotSe7en/doffi/pull/31)。
 
 自动外部 Office 验收使用固定的 LibreOffice 25.8.1.1。[macOS 桌面 Office 抽样](docs/native-office-macos-acceptance.md)记录 Word、PowerPoint 和 Excel 的实际编辑、重存、已知差异，以及删除合并区域首行／首列的 Excel 对照。Excel 网页版名称语义观测仅适用于所记录的案例。WPS 尚未实机验证。R1-15 达智集成验证延期，R1-16 的宿主验收仍有未完成项。正式宿主存储、多人实时共同编辑与发布准备见[整体计划](docs/implementation-plan.md)。
 
