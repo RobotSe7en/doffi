@@ -3,6 +3,8 @@ import { ensureWorkbenchStyle } from "./style-inject.js";
 import { workbenchChromeStyles } from "./styles.js";
 export interface WorkbenchDialogOptions {
   readonly title: string;
+  readonly width?: string;
+  readonly extraFooterButtons?: readonly { readonly label: string; readonly run: () => void | Promise<unknown>; readonly disabled?: boolean }[];
   readonly container?: HTMLElement;
   readonly trigger?: HTMLElement | null;
   readonly submitLabel?: string;
@@ -15,6 +17,10 @@ export interface WorkbenchDialog {
   readonly content: HTMLDivElement;
   readonly footer: HTMLDivElement;
   tab(label: string): HTMLDivElement;
+  selectTab(tab: number | string): void;
+  setTabDisabled(tab: number | string, disabled: boolean): void;
+  setTabHidden(tab: number | string, hidden: boolean): void;
+  readonly activeTab: number;
   show(): void;
   close(): void;
   error(reason: unknown): void;
@@ -30,12 +36,15 @@ export function observeOfficeCheckboxLabels(root: HTMLElement): () => void {
 }
 export function createWorkbenchDialog(document: Document, options: WorkbenchDialogOptions): WorkbenchDialog {
   const dialog = document.createElement("dialog"), heading = document.createElement("h2"), content = document.createElement("div"), footer = document.createElement("div"), tabs = document.createElement("div"), alert = document.createElement("p"), id = createWorkbenchId();
+  if (options.width) dialog.style.width = options.width;
   dialog.className = "doffi-wb-dialog"; heading.id = id + "-title"; heading.textContent = options.title; dialog.setAttribute("aria-labelledby", heading.id);
   content.className = "wb-dialog-content"; footer.className = "wb-dialog-footer"; tabs.className = "wb-dialog-tabs"; tabs.setAttribute("role", "tablist"); tabs.setAttribute("aria-label", options.title + "选项"); tabs.hidden = true;
   alert.setAttribute("role", "alert"); alert.hidden = true; dialog.append(heading, tabs, content, alert, footer);
   let stopLabels: (() => void) | undefined, busy = false, disposed = false, submitted = false, trigger = options.trigger, selection: unknown;
   const choices: { button: HTMLButtonElement; panel: HTMLDivElement }[] = [];
-  const select = (index: number): void => { choices.forEach((item, i) => { item.button.setAttribute("aria-selected", String(i === index)); item.button.tabIndex = i === index ? 0 : -1; item.panel.hidden = i !== index; }); };
+  let active = 0;
+  const indexOf = (tab: number | string): number => typeof tab === "number" ? tab : choices.findIndex(item => item.button.textContent === tab);
+  const select = (index: number): void => { if (index < 0) { active = -1; for (const item of choices) { item.button.setAttribute("aria-selected", "false"); item.button.tabIndex = -1; item.panel.hidden = true; } return; } if (!choices[index] || choices[index]!.button.disabled || choices[index]!.button.hidden) return; active = index; choices.forEach((item, i) => { item.button.setAttribute("aria-selected", String(i === index)); item.button.tabIndex = i === index ? 0 : -1; item.panel.hidden = i !== index; }); };
   const showError = (reason: unknown): void => { alert.textContent = reason instanceof Error ? reason.message : String(reason); alert.hidden = false; };
   const dispose = (): void => { if (disposed) return; disposed = true; if (dialog.open) dialog.close(); stopLabels?.(); stopLabels = undefined; dialog.remove(); };
   const close = (): void => { if (!busy && dialog.open) dialog.close(); else if (!busy) dispose(); };
@@ -49,22 +58,29 @@ export function createWorkbenchDialog(document: Document, options: WorkbenchDial
     if (event.key !== "Enter" || event.isComposing || event.defaultPrevented || (event.target as Element).matches("textarea,select,button")) return;
     const primary = footer.querySelector<HTMLButtonElement>("button.primary:not(:disabled)"); if (primary) { event.preventDefault(); primary.click(); }
   });
+  for (const extra of options.extraFooterButtons ?? []) {
+    const button = document.createElement("button"); button.type = "button"; button.textContent = extra.label; button.className = "wb-dialog-extra"; button.disabled = !!extra.disabled;
+    button.addEventListener("click", () => { if (!busy) void Promise.resolve().then(extra.run).catch(showError); }); footer.append(button);
+  }
   if (options.onSubmit) {
     const cancel = document.createElement("button"), accept = document.createElement("button"); cancel.type = accept.type = "button"; cancel.textContent = "取消"; accept.textContent = options.submitLabel ?? "确定"; accept.className = "primary"; footer.append(cancel, accept);
     cancel.addEventListener("click", close);
     accept.addEventListener("click", () => {
       if (busy || disposed) return;
       const invalid = Array.from(dialog.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>("input,select,textarea")).find(field => !field.checkValidity());
-      if (invalid) { const index = choices.findIndex(item => item.panel.contains(invalid)); if (index >= 0) select(index); invalid.reportValidity(); showError(invalid.validationMessage); return; }
+      if (invalid) { const index = choices.findIndex(item => item.panel.contains(invalid)); if (index >= 0) { choices[index]!.button.hidden = false; choices[index]!.button.disabled = false; select(index); } invalid.focus(); invalid.reportValidity(); showError(invalid.validationMessage); return; }
       busy = true; accept.disabled = cancel.disabled = true; alert.hidden = true;
       void Promise.resolve().then(options.onSubmit).then(() => { if (!disposed) { submitted = true; busy = false; dialog.close(); } }, reason => { if (!disposed) { busy = false; accept.disabled = cancel.disabled = false; showError(reason); } });
     });
   }
   return { dialog, content, footer,
+    get activeTab(): number { return active; }, selectTab(tab): void { select(indexOf(tab)); },
+    setTabDisabled(tab, disabled): void { const item = choices[indexOf(tab)]; if (!item) return; item.button.disabled = disabled; if (disabled && !item.panel.hidden) select(choices.findIndex(choice => !choice.button.disabled && !choice.button.hidden)); },
+    setTabHidden(tab, hidden): void { const item = choices[indexOf(tab)]; if (!item) return; item.button.hidden = hidden; if (hidden && !item.panel.hidden) select(choices.findIndex(choice => !choice.button.disabled && !choice.button.hidden)); },
     tab(label: string): HTMLDivElement {
       const button = document.createElement("button"), panel = document.createElement("div"), index = choices.length;
       button.type = "button"; button.textContent = label; button.id = id + "-tab-" + index; panel.id = id + "-panel-" + index; button.setAttribute("role", "tab"); button.setAttribute("aria-controls", panel.id); panel.setAttribute("role", "tabpanel"); panel.setAttribute("aria-labelledby", button.id); tabs.hidden = false; tabs.append(button); content.append(panel); choices.push({ button, panel }); select(0);
-      button.addEventListener("click", () => select(index)); button.addEventListener("keydown", event => { if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return; event.preventDefault(); const next = event.key === "Home" ? 0 : event.key === "End" ? choices.length - 1 : (index + (event.key === "ArrowRight" ? 1 : -1) + choices.length) % choices.length; select(next); choices[next]!.button.focus(); }); return panel;
+      button.addEventListener("click", () => select(index)); button.addEventListener("keydown", event => { if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return; event.preventDefault(); const available = choices.filter(item => !item.button.disabled && !item.button.hidden), at = available.findIndex(item => item.button === button), next = event.key === "Home" ? 0 : event.key === "End" ? available.length - 1 : (at + (event.key === "ArrowRight" ? 1 : -1) + available.length) % available.length, item = available[next]; if (item) { select(choices.indexOf(item)); item.button.focus(); } }); return panel;
     },
     show(): void {
       if (disposed || dialog.open) return; trigger ??= ((options.container?.getRootNode() as Document | ShadowRoot | undefined)?.activeElement ?? document.activeElement) as HTMLElement | null; selection = options.selectionKey?.();

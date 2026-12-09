@@ -10,23 +10,25 @@ export interface WorkbenchMenuOptions {
   readonly restoreFocus?: () => void;
   readonly onError?: (error: unknown) => void;
   readonly label?: string;
+  readonly onClose?: () => void;
 }
 export interface WorkbenchMenu { readonly element: HTMLElement; open(x?: number, y?: number): void; close(restoreFocus?: boolean): void; dispose(): void }
 export function createWorkbenchMenu(options: WorkbenchMenuOptions): WorkbenchMenu {
   const document = options.container.ownerDocument, view = document.defaultView!, element = document.createElement("div"), id = createWorkbenchId();
   element.className = "doffi-wb-menu"; element.id = id; element.setAttribute("role", "menu"); element.setAttribute("aria-label", options.label ?? "操作菜单"); element.hidden = true; element.tabIndex = -1;
   let controller: AbortController | undefined, disposed = false;
-  const close = (restoreFocus = false): void => { controller?.abort(); controller = undefined; element.hidden = true; element.remove(); options.trigger?.setAttribute("aria-expanded", "false"); if (restoreFocus) { if (options.restoreFocus) options.restoreFocus(); else options.trigger?.focus({ preventScroll: true }); } };
+  const close = (restoreFocus = false): void => { controller?.abort(); controller = undefined; element.hidden = true; element.remove(); options.onClose?.(); options.trigger?.setAttribute("aria-expanded", "false"); if (restoreFocus) { if (options.restoreFocus) options.restoreFocus(); else options.trigger?.focus({ preventScroll: true }); } };
   const focusable = (): HTMLButtonElement[] => Array.from(element.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"));
-  element.addEventListener("pointerdown", event => event.preventDefault()); element.addEventListener("mousedown", event => event.preventDefault());
+  element.addEventListener("pointerdown", event => { if (!(event.target as Element).matches("input,textarea,select")) event.preventDefault(); }); element.addEventListener("mousedown", event => { if (!(event.target as Element).matches("input,textarea,select")) event.preventDefault(); });
   element.addEventListener("keydown", event => {
     if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(true); return; }
+    if ((event.target as Element).matches("input,textarea,select")) return;
     const items = focusable(), index = items.indexOf((element.getRootNode() as Document | ShadowRoot).activeElement as HTMLButtonElement);
     if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) { event.preventDefault(); event.stopPropagation(); const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : (index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length; items[next]?.focus(); }
     else if (event.key === "Enter" || event.key === " ") { event.preventDefault(); event.stopPropagation(); items[index]?.click(); }
   });
   const open = (x?: number, y?: number): void => {
-    if (disposed) return; close(); controller = new view.AbortController(); const signal = controller.signal; element.replaceChildren();
+    if (disposed || options.trigger?.matches(":disabled")) return; close(); controller = new view.AbortController(); const signal = controller.signal; element.replaceChildren();
     const cleaned: WorkbenchContextMenuItem[] = [];
     for (const item of options.items()) { if (item.separator && (!cleaned.length || cleaned[cleaned.length - 1]?.separator)) continue; cleaned.push(item); }
     if (cleaned[cleaned.length - 1]?.separator) cleaned.pop();

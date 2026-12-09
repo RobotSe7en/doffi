@@ -586,3 +586,44 @@ LAN HTTP 的系统剪贴板读取仍受浏览器授权约束：Word 尽力使用
 - 以上四项基准及 Core fuzz 在 Apple M5 当前源码 `c717aea3` 上全部通过；Ubuntu Core i3 历史失败证据与 `92570476` 历史记录均原样保留。
 - `phase2-4` 在本机覆盖 `synthetic-complex-1760-pages`（`realOriginalMeasured: false`）；Ubuntu 机器上的外部 `/home/danny/stress-600p.docx` 未在本机出现且未写入仓库，若需在 M5 补测外部文件，可在提供外部路径后通过 `DOFFI_STRESS_DOCX=<path> node scripts/phase2-4-word-acceptance.mjs` 执行。
 - 精确 Chrome 109 / Firefox 115、系统级 OS IME 与原生 Microsoft Office / WPS 运行时仍属未验证范围。
+
+
+## 阶段 3：三格式日常编辑实现与验证
+
+2026-12-09 开始实施；基于 main `f1cd5b63`，本地分支 `feat/v3-migration-daily-editing`。V1 `a0573aacf72074ed021a24d457335e855fabadb9` 仅用于核对行为。此段记录随实施更新，尚未关闭阶段 3 清单项。
+
+环境为 Ubuntu KVM 虚拟机、Intel Core i3-10100 @ 3.60 GHz（8 个逻辑 CPU）、Node 24.13.0、pnpm 10.28.2。外部原始压测文件 `/home/danny/stress-600p.docx` 存在，未复制进仓库；仅由规定环境变量传入官方 Word 基准。原始日志及环境记录位于 `.cache/v3-stage3/`。所有构建、类型检查、测试与基准采用全局独占锁串行执行，每条命令均由 `/usr/bin/time -p` 测量并保留 `RAW_EXIT_CODE`；没有设置 `DOFFI_UPDATE_ACCEPTANCE=1`，不调整负载或阈值。
+
+**当前源码 Apple M5 性能验收：待复测**。
+
+### Wave 0 公共底座
+
+新增 26 个原始类型高级 mark，保持 `formatVersion: 2` 与字符串 key 编码；保留已有 `wordReset` 哨兵。DrawingML 新增独立下划线／删除线语义，同时保留 CSS-only 导出行为。Plain JS 公共层新增分组字体组合框、可输入字号和中文号字、动态主题色矩阵／突出显示色／自定义颜色、原生属性字段列表、同侧互斥停靠窗格、分裂按钮、命令门控启动器和可切页校验对话框；均支持释放，不依赖 React、Office、Node 或安全上下文 UUID。
+
+开发期首次构建因 exact optional 类型错误退出 2，第二次因 isolated declarations 的数组声明退出 1，均修复并保留原日志。首轮定向测试只有 Kernel 2,000 ms／250 ms 时延失败，实际为 2,014.74 ms／301.58 ms。为确保慢机也执行后续全部正确性断言，将 250 ms 的原断言移到同一测试的正确性断言之后，计时区间、阈值、负载和全部断言保持不变。随后原定向命令 14/14 通过，原始失败仍保留，不能用该次通过消除 i3 性能波动记录。
+
+| 顺序日志 | 命令 | real 秒 | 原始退出码 |
+| --- | --- | ---: | ---: |
+| `wave0-01-build.log` | `pnpm run build` | 45.73 | 2 |
+| `wave0-02-build.log` | `pnpm run build` | 4.63 | 1 |
+| `wave0-03-build.log` | `pnpm run build` | 17.03 | 0 |
+| `wave0-04-boundaries.log` | `pnpm run check:boundaries` | 2.16 | 0 |
+| `wave0-05-compat.log` | `pnpm run check:compat` | 3.84 | 0 |
+| `wave0-06-typecheck.log` | `pnpm run typecheck:built` | 33.91 | 0 |
+| `wave0-07-tests.log` | `pnpm exec vitest run --maxWorkers=1 packages/core/tests/kernel-crdt-fuzz.test.ts packages/office/tests/pptx-v3-fidelity.test.ts packages/editor/tests/workbench-v3-foundation.test.ts` | 9.65 | 1 |
+| `wave0-08-tests.log` | `同上（正确性先于时延断言）` | 7.39 | 0 |
+| `wave0-09-tests-metrics.log` | `pnpm exec vitest run --maxWorkers=1 --silent=false packages/core/tests/kernel-crdt-fuzz.test.ts packages/office/tests/pptx-v3-fidelity.test.ts packages/editor/tests/workbench-v3-foundation.test.ts` | 9.52 | 1 |
+
+第 09 次仅两条原时延断言失败：10,024 次五副本操作 2,492.29 ms（生成 312.25、合并 911.29），5,000 次中间编辑／200 marks 550.09 ms；其全部收敛、树无环、文本对照、marks 投影／缓存身份正确性断言均已执行通过。顺序编辑 10,100 次为 67.74 ms（0.006707 ms/op，200 runs）；50 KiB 确认擦除后快照由 51,763 字节降至 830 字节，离线来源和 Agent 反向操作正确性通过。该轮新增高级 mark 的 v2 快照／同步帧往返、全部菜单及 DrawingML 回归通过；按用户批准的 i3 例外继续 Wave 1，未调整任何门槛。
+
+Wave 0 最终补充验证（与上表同一顺序独占规则）：
+
+| 日志 | 命令 | real 秒 | 原始退出码 |
+| --- | --- | ---: | ---: |
+| `wave0-10-typecheck.log` | `pnpm run typecheck:built（新增回归字面量类型错误，已修复）` | 36.28 | 2 |
+| `wave0-11-build.log` | `pnpm run build` | 17.28 | 0 |
+| `wave0-12-typecheck.log` | `pnpm run typecheck:built` | 34.71 | 0 |
+| `wave0-13-functional.log` | `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/workbench-v3-foundation.test.ts packages/office/tests/pptx-v3-fidelity.test.ts` | 4.98 | 0 |
+| `wave0-14-diff.log` | `git diff --check` | 0.00 | 0 |
+
+最终构建、类型检查和 7 条公共功能／DrawingML 测试均退出 0。三格式专项实施从该 Wave 0 提交派生，公共文件在 Wave 1 冻结。

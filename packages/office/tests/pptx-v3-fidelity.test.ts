@@ -31,3 +31,14 @@ it("reopens edited paint and atomically cloned live text, shape, table and image
     await again.dispose();
   }
 });
+
+it("exports independent dotted/dashed underlines with strikes while retaining CSS-only semantics", async () => {
+  const { runProperties } = await import("../src/drawingml/text-export.js");
+  for (const [underline, native] of [["single", "sng"], ["double", "dbl"], ["dotted", "dotted"], ["dashed", "dash"], ["none", "none"]]) {
+    const css = { "text-decoration-line": "underline line-through", "text-decoration-style": underline === "dotted" ? "dotted" : "dashed", "--office-underline": underline!, "--office-strike": "single" };
+    const result = runProperties(css, css);
+    expect(result).toContain('u="' + native + '"'); expect(result).toContain('strike="sngStrike"');
+  }
+  expect(runProperties({ "text-decoration-line": "underline line-through", "text-decoration-style": "double" }, { "text-decoration-line": "underline line-through" })).toContain('strike="dblStrike"');
+  expect(() => runProperties({ "text-decoration-line": "line-through", "text-decoration-style": "dotted" }, { "text-decoration-line": "line-through" })).toThrow();
+});

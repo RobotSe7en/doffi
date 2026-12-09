@@ -148,9 +148,11 @@ describe("first-party run-compressed FugueMax kernel", () => {
     }
     const elapsed = performance.now() - started;
     console.info(`kernel middle edits=5000 marks=200 seed=0x15f00d elapsedMs=${elapsed.toFixed(2)} runs=${k.text("c").runCount}`);
-    expect(elapsed).toBeLessThan(250); expect(k.projectChunk("c").text).toBe(expected);
+    expect(k.projectChunk("c").text).toBe(expected);
     expect(marks.project(k.text("c"))).toEqual(k.projectChunk("c").marks);
     expect(marks.project(k.text("c"))).toBe(marks.project(k.text("c"))); expect(marks.segments(k.text("c"))).toBe(marks.segments(k.text("c")));
+    // Check correctness before the unchanged timing gate so slow hosts report both.
+    expect(elapsed).toBeLessThan(250);
   });
 
   it("erases 50KiB confirmed ordinary text while retaining Agent inverses and offline origins", () => {

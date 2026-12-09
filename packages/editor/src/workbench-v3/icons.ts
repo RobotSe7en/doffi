@@ -1,4 +1,16 @@
 const paths = {
+  launcher: "M5 5h14v14 M9 9l10 10 M12 19h7v-7",
+  superscript: "M3 9l8 12 M11 9 3 21 M15 3h6v3l-6 5h6",
+  subscript: "M3 3l8 12 M11 3 3 15 M15 13h6v3l-6 5h6",
+  growFont: "M2 20 8 4l6 16 M4 14h8 M19 4v8 M15 8h8",
+  shrinkFont: "M2 20 8 4l6 16 M4 14h8 M16 8h7",
+  changeCase: "M1 20 6 5l5 15 M3 15h6 M15 12c6-4 7 9 1 8-4-1-2-5 4-4",
+  paragraphMark: "M14 21V3H9a5 5 0 0 0 0 10h5 M19 3v18",
+  decimalsMore: "M3 13h.1 M7 9v8h4V9Z M14 9v8h4V9Z M14 21h8 M19 18l3 3-3 3",
+  decimalsLess: "M3 13h.1 M7 9v8h4V9Z M14 21h8 M17 18l-3 3 3 3",
+  wrapText: "M3 5h18 M3 11h14a3 3 0 0 1 0 6H9 M12 14l-3 3 3 3 M3 21h3",
+  spacing: "M3 6h18 M3 18h18 M12 8v8 M9 11l3-3 3 3 M9 13l3 3 3-3",
+
   newSlide: "M3 5h19v16H3Z M7 10h11 M7 14h5",
   word: "M7 2h14v20H7Z",
   excel: "M7 2h14v20H7Z",
@@ -107,6 +119,8 @@ export function workbenchCommandIcon(id: string): OfficeIconName | undefined {
 const commandIcons: Readonly<Record<string, OfficeIconName>> = {
   new: "file", open: "folder", "export-native": "download", "export-pdf": "pdf", "export-png": "image", print: "print", "print-system": "print",
   undo: "undo", redo: "redo", copy: "copy", cut: "cut", paste: "paste", "paste-merge": "paste", "paste-plain": "paste",
+  "format-painter": "brush", "font-dialog": "launcher", "paragraph-dialog": "launcher", "format-cells": "launcher", "paste-special": "paste",
+  superscript: "superscript", subscript: "subscript", "font-grow": "growFont", "font-shrink": "shrinkFont", "increase-font-size": "growFont", "decrease-font-size": "shrinkFont", "change-case": "changeCase", "char-border": "fontBorder", "char-shading": "fill", "show-formatting-marks": "paragraphMark", "paragraph-borders": "table", "paragraph-shading": "fill", "align-distributed": "distributed", "line-spacing": "lineSpacing", "text-anchor": "verticalCenter", "decimal-increase": "decimalsMore", "decimal-decrease": "decimalsLess", "increase-decimals": "decimalsMore", "decrease-decimals": "decimalsLess", "wrap-text": "wrapText", "text-direction": "textDirection", "cell-styles": "cellStyles", "fill-down": "fill", "fill-up": "fill", "fill-left": "fill", "fill-right": "fill", clear: "eraser",
   bold: "textEffects", italic: "pen", underline: "fontBorder", strike: "eraser", highlight: "highlight", "clear-highlight": "eraser", "clear-format": "clearFormat",
   "align-left": "left", "align-center": "center", "align-right": "right", "align-justify": "justify", "list-bullet": "list", "list-decimal": "numbering", "indent-less": "outdent", "indent-more": "indent",
   image: "image", "insert-image": "image", "page-break": "pageBreak", link: "link", comment: "comment", comments: "comment", review: "proof", "review-accept": "check", "review-reject": "close", outline: "panel", find: "search", replace: "replace",
