@@ -42,3 +42,12 @@ it("exports independent dotted/dashed underlines with strikes while retaining CS
   expect(runProperties({ "text-decoration-line": "underline line-through", "text-decoration-style": "double" }, { "text-decoration-line": "underline line-through" })).toContain('strike="dblStrike"');
   expect(() => runProperties({ "text-decoration-line": "line-through", "text-decoration-style": "dotted" }, { "text-decoration-line": "line-through" })).toThrow();
 });
+
+
+it("re-exports native strike enums with independently dotted underlines after import", async () => {
+  const { runProperties } = await import("../src/drawingml/text-export.js");
+  for (const strike of ["noStrike", "sngStrike", "dblStrike"]) {
+    const css = { "text-decoration-line": strike === "noStrike" ? "underline" : "underline line-through", "text-decoration-style": "dotted", "--office-underline": "dotted", "--office-strike": strike };
+    expect(runProperties(css, css)).toContain('strike="' + strike + '"');
+  }
+});
