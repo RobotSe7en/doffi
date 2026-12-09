@@ -124,3 +124,19 @@ describe("Word v3 public SDK workbench", () => {
     const result = await harness.page.evaluate(async () => { const m = (window as unknown as Record<string, any>).currentWord, session = m.session; await m.wb.dispose(); const allDisabled = m.wb.commands().every((command: any) => !command.enabled); let error = ""; try { await m.wb.executeCommand("bold"); } catch (reason) { error = (reason as { code: string }).code; } return { allDisabled, error, roots: m.host.querySelectorAll(".doffi-wb-root").length, dialogs: document.querySelectorAll(".doffi-wb-dialog").length, menus: document.querySelectorAll(".doffi-wb-menu").length, externalAlive: session.getStyles().word.chunks.length > 0 }; }); expect(result).toEqual({ allDisabled: true, error: "InvalidOperation", roots: 0, dialogs: 0, menus: 0, externalAlive: true }); expect(harness.errors).toEqual([]); await harness.page.setViewportSize({ width: 1280, height: 900 });
   });
 });
+
+it("releases pending clipboard guards immediately on disposal and rejects the late read", async () => {
+  await open();
+  const result = await harness.page.evaluate(async () => {
+    const m = (window as unknown as Record<string, any>).currentWord, subscribe = m.session.subscribe.bind(m.session); let listeners = 0, finish: ((items: ClipboardItem[]) => void) | undefined;
+    m.session.subscribe = (listener: (ids: readonly string[]) => void) => { listeners++; const off = subscribe(listener); return () => { listeners--; off(); }; };
+    const previous = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { read: () => new Promise<ClipboardItem[]>(yes => { finish = yes; }) } });
+    try {
+      const pending = m.e.pasteWithMode("plainText").then(() => "applied", (error: { code: string }) => error.code), before = listeners;
+      await m.wb.dispose(); const afterDispose = listeners; finish?.([]); const late = await pending;
+      return { before, afterDispose, afterRead: listeners, late };
+    } finally { if (previous) Object.defineProperty(navigator, "clipboard", previous); else delete (navigator as unknown as Record<string, unknown>).clipboard; }
+  });
+  expect(result).toEqual({ before: 1, afterDispose: 0, afterRead: 0, late: "RevisionConflict" }); expect(harness.errors).toEqual([]);
+});

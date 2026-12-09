@@ -18,7 +18,9 @@ const workbench = mountWordV3Workbench(container, {
 });
 await workbench.ready;
 workbench.update({ title: "新标题.docx", mode: "edit" });
-await workbench.executeCommand("bold"); // 需有选区；不可用时明确拒绝。
+if (workbench.commands().find(command => command.id === "bold")?.enabled) {
+  await workbench.executeCommand("bold"); // 用户有选区时执行；不可用命令明确拒绝。
+}
 await workbench.dispose(); // 默认保留宿主会话。
 ```
 

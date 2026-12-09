@@ -57,6 +57,7 @@ export class WordV3Editor {
   private scheduled: number | undefined;
   private disposed = false;
   private selectionGeneration = 0;
+  private readonly clipboardGuards = new Set<() => void>();
   private localClipboard: { content?: WordClipboardContent; text: string } | undefined;
   private structureDirty = true;
   private editing = 0;
@@ -285,8 +286,9 @@ export class WordV3Editor {
   paste(data: WordV3PasteData | WordClipboardContent | string, mode: WordPasteMode = "keepSource"): Promise<void> { return this.run(() => this.input.paste(data, mode)); }
   private clipboardGuard(): () => void {
     const selection = JSON.stringify(this.selection.range); let changed = false;
-    const off = this.session.subscribe(() => { changed = true; });
-    return () => { off(); if (this.disposed || changed || selection !== JSON.stringify(this.selection.range)) throw new DocumentError("RevisionConflict", "剪贴板操作期间文档或选区已改变。"); };
+    const off = this.session.subscribe(() => { changed = true; }); let active = true;
+    const release = (): void => { if (!active) return; active = false; off(); this.clipboardGuards.delete(release); }; this.clipboardGuards.add(release);
+    return () => { release(); if (this.disposed || changed || selection !== JSON.stringify(this.selection.range)) throw new DocumentError("RevisionConflict", "剪贴板操作期间文档或选区已改变。"); };
   }
   private async copyToClipboard(): Promise<void> {
     if (this.disposed || this.input.composing || !this.selection.range) throw new DocumentError("InvalidOperation", "请选择可复制的内容并完成组合输入。");
@@ -342,7 +344,7 @@ export class WordV3Editor {
     if (this.disposed) return; this.disposed = true; this.selectionGeneration++;
     if (this.scheduled !== undefined) this.canvas.element.ownerDocument.defaultView!.cancelAnimationFrame(this.scheduled);
     this.stateListeners.clear(); this.observer.disconnect(); this.selectionResize?.disconnect(); this.unsubs.splice(0).forEach(unsubscribe => unsubscribe()); this.input.dispose(); this.tableResize.dispose(); this.collaboration.dispose(); this.annotations.dispose(); this.review.dispose(); this.pins.dispose(); this.selection.clear();
-    this.selectionLayer.width = 0; this.selectionLayer.height = 0; this.selectionLayer.remove(); this.resizeLayer.replaceChildren(); this.resizeLayer.remove(); this.localClipboard = undefined; this.dirty.clear(); for (const asset of this.media.values()) { if (asset.owned) URL.revokeObjectURL(asset.url); asset.release(); } this.media.clear(); for (const release of this.pendingMediaReleases.values()) release(); this.pendingMediaReleases.clear(); this.canvas.dispose();
+    this.selectionLayer.width = 0; this.selectionLayer.height = 0; this.selectionLayer.remove(); this.resizeLayer.replaceChildren(); this.resizeLayer.remove(); for (const release of this.clipboardGuards) release(); this.clipboardGuards.clear(); this.localClipboard = undefined; this.dirty.clear(); for (const asset of this.media.values()) { if (asset.owned) URL.revokeObjectURL(asset.url); asset.release(); } this.media.clear(); for (const release of this.pendingMediaReleases.values()) release(); this.pendingMediaReleases.clear(); this.canvas.dispose();
     await this.operationQueue; await this.refreshQueue;
     if (this.options.disposeSession) await this.session.dispose();
   }
