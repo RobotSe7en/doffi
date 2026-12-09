@@ -133,9 +133,14 @@ export class PresentationV3WorkbenchPanels {
     const observer = new document.defaultView!.MutationObserver(() => this.decorateThumbnails(editor.getState())); observer.observe(this.thumbnails.element, { childList: true, subtree: true }); this.unsubs.push(() => observer.disconnect()); this.ready = this.thumbnails.ready.then(() => this.decorateThumbnails(editor.getState()));
     this.notesSection = document.createElement("section"); this.notesSection.className = "wb-ppt-notes"; const noteTitle = document.createElement("div"); noteTitle.className = "wb-ppt-notes-header"; noteTitle.textContent = "演讲者备注"; const hint = document.createElement("span"); hint.textContent = "离开输入框后保存到当前页"; noteTitle.append(hint); this.notes = document.createElement("textarea"); this.notes.setAttribute("aria-label", "演讲者备注"); this.notes.placeholder = "添加演讲者备注…"; this.notesSection.append(noteTitle, this.notes); center.append(this.notesSection);
     this.notes.addEventListener("input", () => { this.noteDirty = true; });
-    this.notes.addEventListener("blur", () => { if (this.noteComposing) { this.notePendingBlur = true; return; } void options.run(() => this.flushNotes()).catch(onError); });
+    this.notes.addEventListener("blur", () => {
+      if (this.noteComposing) { this.notePendingBlur = true; return; }
+      // Fullscreen focuses the editor after startSlideShow already captured the
+      // notes draft. A clean blur must not queue an editing command in show mode.
+      if (this.noteDirty) void options.run(() => this.flushNotes(), false).catch(onError);
+    });
     this.notes.addEventListener("compositionstart", () => { this.noteComposing = true; editor.setExternalNotesComposing(true); });
-    this.notes.addEventListener("compositionend", () => { this.noteComposing = false; editor.setExternalNotesComposing(false); if (this.notePendingBlur) { this.notePendingBlur = false; void options.run(() => this.flushNotes()).catch(onError); } });
+    this.notes.addEventListener("compositionend", () => { this.noteComposing = false; editor.setExternalNotesComposing(false); if (this.notePendingBlur) { this.notePendingBlur = false; if (this.noteDirty) void options.run(() => this.flushNotes(), false).catch(onError); } });
     this.inspector = document.createElement("aside"); this.inspector.className = "wb-ppt-inspector"; this.inspector.setAttribute("aria-label", "对象属性检查器"); this.inspector.tabIndex = -1; this.inspector.dataset.mobileOpen = "false"; content.append(this.inspector);
     title(this.inspector, "属性检查器"); const close = button(this.inspector, "收起属性检查器", () => { this.inspector.dataset.mobileOpen = "false"; editor.element.focus(); }); close.setAttribute("aria-label", "收起属性检查器");
     const pickerLabel = document.createElement("label"); pickerLabel.textContent = "当前页对象"; this.picker = document.createElement("select"); this.picker.multiple = true; this.picker.size = 4; this.picker.setAttribute("aria-label", "选择对象"); pickerLabel.append(this.picker); this.inspector.append(pickerLabel);

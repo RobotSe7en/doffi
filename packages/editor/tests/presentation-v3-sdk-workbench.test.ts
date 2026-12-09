@@ -82,7 +82,7 @@ it("keeps notes drafts bound to their slide and blocks commands during external 
 it("captures F5 and Shift+F5 in notes/text, navigates all arrow directions and restores origin and focus", async () => {
   const page = harness.page;
   await page.evaluate(String.raw`(async()=>{window.current=await window.createPresentationWorkbench();const{instance:w}=window.current;await w.executeCommand('add-slide');await w.executeCommand('add-slide');await w.editor.showSlide(1);await w.editor.idle();})()`);
-  const notes = page.getByRole("textbox", { name: "演讲者备注", exact: true }); await notes.focus(); await page.keyboard.press("F5");
+  const notes = page.getByRole("textbox", { name: "演讲者备注", exact: true }); await notes.fill("放映前备注𠀀"); await notes.focus(); await page.keyboard.press("F5");
   await page.waitForFunction(() => !!document.fullscreenElement);
   expect(await page.evaluate(() => (window as unknown as Record<string, any>).current.instance.editor.getState().activeSlideIndex)).toBe(0);
   await page.keyboard.press("ArrowDown"); await page.waitForFunction(() => (window as unknown as Record<string, any>).current.instance.editor.getState().activeSlideIndex === 1);
@@ -90,6 +90,7 @@ it("captures F5 and Shift+F5 in notes/text, navigates all arrow directions and r
   await page.keyboard.press("Escape"); await page.waitForFunction(() => !document.fullscreenElement);
   await page.waitForFunction(() => (window as unknown as Record<string, any>).current.instance.editor.getState().activeSlideIndex === 1);
   expect(await notes.evaluate(element => element === element.ownerDocument.activeElement)).toBe(true);
+  expect(await notes.inputValue()).toBe("放映前备注𠀀");
   await notes.focus(); await page.keyboard.press("Shift+F5"); await page.waitForFunction(() => !!document.fullscreenElement);
   expect(await page.evaluate(() => (window as unknown as Record<string, any>).current.instance.editor.getState().activeSlideIndex)).toBe(1);
   await page.keyboard.press("Escape"); await page.waitForFunction(() => !document.fullscreenElement);
