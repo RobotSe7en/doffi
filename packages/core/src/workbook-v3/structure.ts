@@ -1,4 +1,7 @@
-import { WorkbookDefinedNameSchema, WorkbookSheetSchema, WorkbookCoordinateSchema } from "../contracts/workbook.js";
+import { WorkbookCellStylesSchema } from "../contracts/workbook-cell-styles.js";
+import { encodeThemeCss } from "../chunk-package/codec.js";
+import { StyleTable } from "./string-pool.js";
+import { WorkbookDefinedNameSchema, WorkbookSheetSchema, WorkbookCoordinateSchema, WorkbookNumberFormatSchema } from "../contracts/workbook.js";
 import type { WorkbookSheet, WorkbookRange } from "../contracts/workbook.js";
 import { ItemIdSchema } from "../chunk-package/schema.js";
 import { parseFormula } from "../workbook/formula.js";
@@ -15,6 +18,10 @@ export interface WorkbookV3AxisEdit {
 }
 export interface WorkbookV3Catalog {
   readonly sheets: readonly WorkbookV3Sheet[];
+  readonly styles?: readonly KernelValue[];
+  readonly numberFormats?: KernelValue;
+  readonly cellStyles?: import("../contracts/workbook-cell-styles.js").WorkbookCellStyles;
+  readonly themeCss?: string;
   readonly axisSizes: NonNullable<WorkbookV3SharedData["axisSizes"]>;
   readonly filterOverrides: NonNullable<WorkbookV3SharedData["filterOverrides"]>;
   readonly formulaIndex: NonNullable<WorkbookV3SharedData["formulaIndex"]>;
@@ -29,7 +36,12 @@ export function workbookV3SheetMetadata(sheet: WorkbookV3Sheet): WorkbookSheet {
   return { ...metadata, columnDimensions: metadata.columnDimensions.map(run => ({ ...run, unit: run.unit ?? "characters" })) };
 }
 export function validateWorkbookV3Catalog(value: WorkbookV3Catalog, _shared: WorkbookV3SharedData): void {
-  if (!value || Object.keys(value).sort().join() !== "axisEdits,axisSizes,definedNames,filterOverrides,formulaIndex,richTextCells,sheets,visualRules") throw new Error("Invalid workbook catalog.");
+  const keys = ["axisEdits", "axisSizes", "definedNames", "filterOverrides", "formulaIndex", "richTextCells", "sheets", "visualRules"], optional = ["styles", "numberFormats", "cellStyles", "themeCss"];
+  if (!value || keys.some(key => !Object.prototype.hasOwnProperty.call(value, key)) || Object.keys(value).some(key => !keys.includes(key) && !optional.includes(key))) throw new Error("Invalid workbook catalog.");
+  if (value.styles !== undefined) { if (!Array.isArray(value.styles) || !value.styles.length) throw new Error("Invalid catalog styles."); new StyleTable(value.styles); for (const style of value.styles) if (style && typeof style === "object" && !Array.isArray(style)) { const entry = style as { css?: unknown; cssClass?: unknown }; if (entry.css !== undefined) { if (typeof entry.css !== "string") throw new Error("Invalid inline cell style."); encodeThemeCss(".cell{" + entry.css + "}"); } if (entry.cssClass !== undefined && (typeof entry.cssClass !== "string" || entry.cssClass.split(/\s+/).filter(Boolean).some(token => !/^[A-Za-z_][A-Za-z0-9_-]*$/.test(token)))) throw new Error("Invalid cell style class."); } }
+  if (value.numberFormats !== undefined) { if (!Array.isArray(value.numberFormats)) throw new Error("Invalid catalog number formats."); const ids = new Set<string>(); for (const format of value.numberFormats) { const parsed = WorkbookNumberFormatSchema.parse(format); if (ids.has(parsed.formatId)) throw new Error("Duplicate number format."); ids.add(parsed.formatId); } }
+  if (value.cellStyles !== undefined) WorkbookCellStylesSchema.parse(value.cellStyles);
+  if (value.themeCss !== undefined) encodeThemeCss(value.themeCss);
   if (!Array.isArray(value.sheets) || !value.sheets.length || !Array.isArray(value.axisSizes) || !Array.isArray(value.formulaIndex) || !Array.isArray(value.richTextCells) || !Array.isArray(value.visualRules)) throw new Error("Invalid workbook catalog lists.");
   const ids = new Set<string>(), names = new Set<string>();
   for (const sheet of value.sheets) {
@@ -39,6 +51,7 @@ export function validateWorkbookV3Catalog(value: WorkbookV3Catalog, _shared: Wor
     ids.add(sheet.sheetId); names.add(sheet.name.toLowerCase());
     if (!/^[A-Za-z0-9_-]+$/.test(sheet.sheetId) || !Number.isSafeInteger(sheet.rowCount) || sheet.rowCount < 1 || sheet.rowCount > 1048576 || !Number.isSafeInteger(sheet.columnCount) || sheet.columnCount < 1 || sheet.columnCount > 16384 || !Array.isArray(sheet.tileIds) || sheet.tileIds.some((id: string) => !id.startsWith(sheet.sheetId + ".t"))) throw new Error("Invalid workbook catalog scope.");
   }
+  if (!value.sheets.some(sheet => workbookV3SheetMetadata(sheet).visibility === "visible")) throw new Error("At least one worksheet must remain visible.");
   for (const formula of value.formulaIndex) {
     if (!formula || Object.keys(formula).sort().join() !== "column,expression,row,sheetId" || !ids.has(formula.sheetId)) throw new Error("Invalid catalog formula.");
     WorkbookCoordinateSchema.parse({ row: formula.row, column: formula.column }); parseFormula(formula.expression, formula);
@@ -50,6 +63,7 @@ export function validateWorkbookV3Catalog(value: WorkbookV3Catalog, _shared: Wor
   for (const size of value.axisSizes) {
     const sheet = value.sheets.find(sheet => sheet.sheetId === size?.sheetId);
     if (!size || !sheet || !["row", "column"].includes(size.axis) || !Number.isSafeInteger(size.index) || size.index < 0 || size.index >= (size.axis === "row" ? sheet.rowCount : sheet.columnCount) || size.pixels !== null && (!Number.isFinite(size.pixels) || size.pixels < 0 || size.pixels > (size.axis === "row" ? 409 / .75 : 1785)) || !Number.isSafeInteger(size.clock) || size.clock < 0) throw new Error("Invalid catalog axis size.");
+    if (size.hidden !== undefined && typeof size.hidden !== "boolean") throw new Error("Invalid axis visibility.");
     ItemIdSchema.parse(size.opId);
   }
   for (const cell of value.richTextCells) { if (!cell || !ids.has(cell.sheetId) || typeof cell.text !== "string" || !Array.isArray(cell.runs) || cell.runs.some((run: { text?: unknown }) => !run || typeof run.text !== "string")) throw new Error("Invalid rich cell catalog."); WorkbookCoordinateSchema.parse({ row: cell.row, column: cell.column }); }

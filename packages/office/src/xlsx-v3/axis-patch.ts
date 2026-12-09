@@ -4,8 +4,8 @@ import type { WorkbookV3AxisSize } from "@doffi/core";
  * records. Column runs are expanded only into 16,384 shared references. */
 export function patchWorksheetAxisSizes(source: string, sizes: readonly WorkbookV3AxisSize[], measurementWidth?: (index: number) => number): string {
   if (!sizes.length) return source;
-  const rows = new Map<number, number>(sizes.flatMap(size => size.axis === "row" && size.pixels !== null ? [[size.index, size.pixels] as const] : []));
-  const columns = sizes.filter(size => size.axis === "column" && size.pixels !== null), planes: (string | undefined)[] = Array(16384);
+  const rows = new Map<number, WorkbookV3AxisSize>(sizes.flatMap(size => size.axis === "row" && (size.pixels !== null || size.hidden !== undefined) ? [[size.index, size] as const] : []));
+  const columns = sizes.filter(size => size.axis === "column" && (size.pixels !== null || size.hidden !== undefined)), planes: (string | undefined)[] = Array(16384);
   const parser = new SaxesParser({ xmlns: true, position: true }), patches: { start: number; end: number; text: string }[] = [];
   let prefix = "", depth = 0, colsStart = -1, colsEnd = -1, dataStart = -1, dataEnd = -1, dataOpen = "", dataName = "", colsOpen = "", colsName = "", dataSelf = false, rowIndex = -1;
   const q = (name: string) => prefix + name;
@@ -13,7 +13,14 @@ export function patchWorksheetAxisSizes(source: string, sizes: readonly Workbook
     for (const key of keys) head = head.replace(new RegExp("\\s+" + key + "\\s*=\\s*([\"'])[\\s\\S]*?\\1", "g"), "");
     return head;
   };
-  const rowXml = (index: number, pixels: number) => `<${q("row")} r="${index + 1}" ht="${pixels * .75}" customHeight="1"${pixels === 0 ? ' hidden="1"' : ""}/>`;
+  const apply = (head: string, size: WorkbookV3AxisSize, row: boolean): string => {
+    let output = head;
+    if (size.pixels !== null) { output = strip(output, row ? ["ht", "customHeight"] : ["width", "customWidth", "bestFit"]); const pixels = size.pixels; const width = pixels === 0 ? measurementWidth ? Math.round(measurementWidth(size.index) / 7 * 256) / 256 : Number(/\bwidth\s*=\s*["']([^"']+)/.exec(head)?.[1] ?? 8.43) : Math.round(pixels / 7 * 256) / 256; output = output.replace(/\s*\/?>$/, end => (row ? ` ht="${pixels * .75}" customHeight="1"` : ` width="${width}" customWidth="1"`) + end); }
+    const hidden = size.hidden ?? (size.pixels !== null ? size.pixels === 0 : undefined);
+    if (hidden !== undefined) { output = strip(output, ["hidden"]); if (hidden) output = output.replace(/\s*\/?>$/, end => ' hidden="1"' + end); }
+    return output;
+  };
+  const rowXml = (index: number, size: WorkbookV3AxisSize) => apply(`<${q("row")} r="${index + 1}"/>`, size, true);
   parser.on("doctype", () => { throw new Error("DTD forbidden."); });
   parser.on("opentag", tag => {
     depth++; const start = source.lastIndexOf("<", parser.position - 1), head = source.slice(start, parser.position);
@@ -29,9 +36,9 @@ export function patchWorksheetAxisSizes(source: string, sizes: readonly Workbook
       rowIndex = tag.attributes.r ? Number(tag.attributes.r.value) - 1 : rowIndex + 1;
       const before = [...rows.keys()].filter(index => index < rowIndex).sort((a, b) => a - b);
       if (before.length) patches.push({ start, end: start, text: before.map(index => { const xml = rowXml(index, rows.get(index)!); rows.delete(index); return xml; }).join("") });
-      const pixels = rows.get(rowIndex);
-      if (pixels !== undefined) {
-        const text = strip(head, ["ht", "customHeight", "hidden"]).replace(/\s*\/?>$/, end => ` ht="${pixels * .75}" customHeight="1"${pixels === 0 ? ' hidden="1"' : ""}` + end);
+      const size = rows.get(rowIndex);
+      if (size !== undefined) {
+        const text = apply(head, size, true);
         patches.push({ start, end: parser.position, text }); rows.delete(rowIndex);
       }
     }
@@ -47,9 +54,8 @@ export function patchWorksheetAxisSizes(source: string, sizes: readonly Workbook
   if (pending) patches.push(dataSelf ? { start: dataStart, end: dataEnd, text: dataOpen.replace(/\s*\/>$/, ">") + pending + `</${dataName}>` } : { start: dataEnd, end: dataEnd, text: pending });
   if (columns.length) {
     for (const size of columns) {
-      if (size.pixels === null) continue;
-      const head = strip(planes[size.index] ?? `<${q("col")}/>`, ["min", "max", "width", "customWidth", "hidden", "bestFit"]), width = size.pixels === 0 ? measurementWidth ? Math.round(measurementWidth(size.index) / 7 * 256) / 256 : Number(/\bwidth\s*=\s*["']([^"']+)/.exec(planes[size.index] ?? "")?.[1] ?? 8.43) : Math.round(size.pixels / 7 * 256) / 256;
-      planes[size.index] = head.replace(/\s*\/?>$/, ` width="${width}" customWidth="1"${size.pixels === 0 ? ' hidden="1"' : ""}/>`);
+      const head = strip(planes[size.index] ?? `<${q("col")}/>`, ["min", "max"]);
+      planes[size.index] = apply(head, size, false);
     }
     const runs: string[] = [];
     for (let index = 0; index < planes.length;) {

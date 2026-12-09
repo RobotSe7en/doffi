@@ -62,7 +62,7 @@ export class WorkbookCanvasCellPainter {
     const firstFamily = unquote(family.split(",")[0]!.trim());
     const font = (role: string | undefined): string => role && unquote(role) !== firstFamily ? `${prefix}"${unquote(role)}",${family}` : base;
     const result = { size, base, ascii: font(style["--office-font-ascii"]), eastAsia: font(style["--office-font-east-asia"]),
-      rotation: Number(style["--office-cell-text-rotation"] ?? 0), wrap: style["--office-cell-wrap-text"] === "true" || style["white-space"] === "normal" };
+      rotation: Number(style["--office-cell-text-rotation"] ?? 0), wrap: (style["--office-cell-wrap"] ?? style["--office-cell-wrap-text"]) !== undefined ? (style["--office-cell-wrap"] ?? style["--office-cell-wrap-text"]) === "true" : style["white-space"] === "normal" };
     this.textStyles.set(style, result); return result;
   }
   constructor(readonly document: Document, readonly shared: WorkbookV3SharedData, themeCss: string, hostLocale?: string) {
@@ -143,15 +143,15 @@ export class WorkbookCanvasCellPainter {
   }
   text(ctx: CanvasRenderingContext2D, box: WorkbookCanvasRect, cell: WorkbookViewportCell, style: SourceStyleMap, clip: WorkbookCanvasRect = box): void {
     if (cell.value === null) return;
-    const face = this.textStyle(style), fontSize = face.size, baseFont = face.base, rotation = face.rotation, wrap = face.wrap;
+    let face = this.textStyle(style), fontSize = face.size; const baseFont = face.base, rotation = face.rotation, wrap = face.wrap, shrinkToFit = style["--office-cell-shrink-to-fit"] === "true";
     const raw = this.shared.styles[cell.styleId], entry = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as { numberFormatId?: string } : {};
     let text: string, displayColor: string | undefined;
-    const cacheKey = `${typeof cell.value}:${String(cell.value)}\0${cell.styleId}\0${style["--doffi-number-format-id"] ?? ""}\0${box.width}\0${baseFont}`; let cached = this.textCache.get(cacheKey);
+    const cacheKey = `${typeof cell.value}:${String(cell.value)}\0${cell.styleId}\0${style["--doffi-number-format-id"] ?? ""}\0${box.width}\0${baseFont}\0${shrinkToFit ? "shrink" : "normal"}`; let cached = this.textCache.get(cacheKey);
     if (cached) { text = cached.text; displayColor = cached.color; this.textCache.delete(cacheKey); this.textCache.set(cacheKey, cached); }
     else {
     this.useFont(ctx, baseFont);
     if (typeof cell.value === "number" || typeof cell.value === "string") {
-      const display = this.formatter.format(cell.value, (style["--doffi-number-format-id"] ?? entry.numberFormatId) ? this.formats.get((style["--doffi-number-format-id"] ?? entry.numberFormatId)!) : undefined, { availableWidth: Math.max(0, box.width - 6), measure: value => ctx.measureText(value).width });
+      const display = this.formatter.format(cell.value, (style["--doffi-number-format-id"] ?? entry.numberFormatId) ? this.formats.get((style["--doffi-number-format-id"] ?? entry.numberFormatId)!) : undefined, { availableWidth: shrinkToFit ? 1e9 : Math.max(0, box.width - 6), measure: value => ctx.measureText(value).width });
       text = display.kind === "overflow" ? "#".repeat(Math.max(1, Math.floor((box.width - 4) / Math.max(1, ctx.measureText("#").width)))) : display.parts.map(part => part.kind === "text" ? part.text : part.kind === "space" ? " " : part.character.repeat(Math.min(100, Math.max(1, Math.floor(box.width / Math.max(1, ctx.measureText(part.character).width)))))).join("");
       if (display.color) displayColor = display.color.kind === "named" ? display.color.name : DEFAULT_WORKBOOK_INDEXED_COLORS[display.color.index];
     } else text = cell.value ? "TRUE" : "FALSE";
@@ -162,18 +162,23 @@ export class WorkbookCanvasCellPainter {
     // cells instead of parsing a base face, saving it, then restoring it after
     // every role-font draw. Wrapping and rotated text retain their base metrics.
     this.useFont(ctx, wrap || rotation && rotation !== 255 ? baseFont : /[\u2e80-\u9fff\uf900-\ufaff]/.test(text) ? face.eastAsia : face.ascii);
+    if (shrinkToFit && !wrap && !rotation) {
+      const width = ctx.measureText(text).width, available = Math.max(1, box.width - 6);
+      if (width > available) { const scale = Math.max(1 / fontSize, available / width); fontSize *= scale; const scaled = (font: string): string => font.replace(/[\d.]+px /, fontSize + "px "); face = { ...face, size: fontSize, base: scaled(face.base), ascii: scaled(face.ascii), eastAsia: scaled(face.eastAsia) }; this.useFont(ctx, /[\u2e80-\u9fff\uf900-\ufaff]/.test(text) ? face.eastAsia : face.ascii); }
+    }
     const general = typeof cell.value === "number" ? "right" : typeof cell.value === "boolean" ? "center" : "left";
     const native = style["--office-cell-horizontal"], css = style["text-align"];
     const horizontal = native === "general" ? general : native ?? (style["--doffi-explicit-text-align"] === "true" && css && !["start", "initial", "inherit"].includes(css) ? css : general);
     const alignment = horizontal === "right" ? "right" : horizontal === "center" || horizontal === "centerContinuous" ? "center" : "left";
     const indent = Number(style["--office-cell-indent"] ?? 0) * fontSize * .8, xx = alignment === "right" ? box.x + box.width - 3 - indent : alignment === "center" ? box.x + box.width / 2 : box.x + 3 + indent;
     const vertical = style["--office-cell-vertical"] ?? "bottom", lineHeight = fontSize * 1.2;
-    const hasUnderline = /underline/.test(style["text-decoration-line"] ?? "") || !["none", undefined].includes(style["--office-font-underline"]);
+    const hasUnderline = style["--office-font-underline"] !== undefined ? style["--office-font-underline"] !== "none" : /underline/.test(style["text-decoration-line"] ?? "");
+    const hasStrike = style["--office-font-strike"] !== undefined ? style["--office-font-strike"] === "true" : /line-through/.test(style["text-decoration-line"] ?? "");
     const fillStyle = displayColor ?? this.color(style, "--office-cell-foreground", style.color ?? "#20252d");
     // Plain scalar glyphs whose measured ink fits the cell need no per-cell
     // Canvas save/clip stack. Other cells retain the complete clipping path.
     if (this.paintFont?.context === ctx && typeof cell.value !== "string" && !wrap && !rotation && !text.includes("\n")
-      && !hasUnderline) {
+      && !hasUnderline && !hasStrike && !shrinkToFit && !["fill", "justify", "distributed"].includes(horizontal)) {
       const yy = vertical === "top" ? box.y + 2 : vertical === "center" ? box.y + Math.max(0, (box.height - lineHeight) / 2) : box.y + Math.max(2, box.height - lineHeight - 2);
       let bounds = cached?.bounds;
       if (!bounds || bounds.font !== this.paintFont.font) {
@@ -189,6 +194,7 @@ export class WorkbookCanvasCellPainter {
     const savedFont = this.paintFont?.font;
     ctx.save(); ctx.beginPath(); ctx.rect(clip.x, clip.y, clip.width, clip.height); ctx.clip();
     ctx.fillStyle = fillStyle; ctx.textAlign = alignment; ctx.textBaseline = "top";
+    if (horizontal === "fill" && text && !rotation) { const width = ctx.measureText(text).width; if (width > 0) text = text.repeat(Math.min(2048, Math.max(1, Math.ceil((box.width - 6) / width)))); }
     const lines: string[] = [];
     if (rotation === 255) lines.push(...Array.from(text));
     else for (const source of text.split("\n")) {
@@ -203,16 +209,21 @@ export class WorkbookCanvasCellPainter {
       // Choose the native east-Asian role for CJK runs while preserving source
       // font names. The shared formatter owns date/locale semantics.
       this.useFont(ctx, /[\u2e80-\u9fff\uf900-\ufaff]/.test(line) ? face.eastAsia : face.ascii);
-      ctx.fillText(line, px, yy + i * lineHeight);
+      const spacing = horizontal === "distributed" ? Array.from(line) : horizontal === "justify" && /\s/.test(line) ? line.split(/(?<=\s)/) : undefined;
+      let paintedWidth = hasUnderline || hasStrike || spacing ? ctx.measureText(line).width : 0;
+      if (spacing && spacing.length > 1 && paintedWidth < box.width - 6) { const gap = (box.width - 6 - paintedWidth) / (spacing.length - 1); let position = box.x + 3; for (const part of spacing) { ctx.fillText(part, position, yy + i * lineHeight); position += ctx.measureText(part).width + gap; } paintedWidth = box.width - 6; }
+      else ctx.fillText(line, px, yy + i * lineHeight);
+      if (hasStrike) { const start = ctx.textAlign === "right" ? px - paintedWidth : ctx.textAlign === "center" ? px - paintedWidth / 2 : px; ctx.strokeStyle = ctx.fillStyle; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(start, yy + i * lineHeight + fontSize * .5); ctx.lineTo(start + paintedWidth, yy + i * lineHeight + fontSize * .5); ctx.stroke(); }
       if (hasUnderline) {
-        const accounting = /Accounting/.test(style["--office-font-underline"] ?? ""), width = accounting ? box.width - 6 : ctx.measureText(line).width, start = accounting ? box.x + 3 : ctx.textAlign === "right" ? px - width : ctx.textAlign === "center" ? px - width / 2 : px;
+        const accounting = /Accounting/.test(style["--office-font-underline"] ?? ""), width = accounting ? box.width - 6 : paintedWidth, start = accounting ? box.x + 3 : ctx.textAlign === "right" ? px - width : ctx.textAlign === "center" ? px - width / 2 : px;
         ctx.strokeStyle = ctx.fillStyle; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(start, yy + (i + 1) * lineHeight - 1); ctx.lineTo(start + width, yy + (i + 1) * lineHeight - 1); ctx.stroke();
+        if (["double", "doubleAccounting"].includes(style["--office-font-underline"] ?? "")) { ctx.beginPath(); ctx.moveTo(start, yy + (i + 1) * lineHeight + 1); ctx.lineTo(start + width, yy + (i + 1) * lineHeight + 1); ctx.stroke(); }
       }
     });
     ctx.restore(); if (this.paintFont?.context === ctx && savedFont !== undefined) this.paintFont.font = savedFont;
   }
   richText(ctx: CanvasRenderingContext2D, box: WorkbookCanvasRect, runs: readonly { readonly text: string; readonly cssClass?: string }[], base: SourceStyleMap, clip: WorkbookCanvasRect = box): void {
-    const wrap = base["--office-cell-wrap-text"] === "true", lines: { text: string; style: SourceStyleMap; width: number; size: number }[][] = [[]];
+    const wrap = (base["--office-cell-wrap"] ?? base["--office-cell-wrap-text"]) === "true", lines: { text: string; style: SourceStyleMap; width: number; size: number }[][] = [[]];
     let width = 0;
     const font = (style: SourceStyleMap, char: string): string => {
       const code = char.codePointAt(0) ?? 0, role = code < 128 ? "ascii" : code >= 0x2e80 && code <= 0xa4cf || code >= 0xac00 && code <= 0xd7af || code >= 0x20000 && code <= 0x323af ? "east-asia" : code >= 0x590 && code <= 0xdff ? "complex-script" : "h-ansi";
@@ -234,7 +245,13 @@ export class WorkbookCanvasCellPainter {
     ctx.save(); ctx.beginPath(); ctx.rect(clip.x, clip.y, clip.width, clip.height); ctx.clip(); ctx.textBaseline = "alphabetic"; ctx.textAlign = "left";
     for (const [index, line] of lines.entries()) {
       const lineWidth = line.reduce((sum, unit) => sum + unit.width, 0), height = heights[index]!; let xx = horizontal === "right" ? box.x + box.width - lineWidth - 3 : horizontal === "center" ? box.x + (box.width - lineWidth) / 2 : box.x + 3;
-      for (const unit of line) { this.useFont(ctx, font(unit.style, unit.text)); ctx.fillStyle = this.color(unit.style, "--office-cell-foreground", unit.style.color ?? "#20252d"); ctx.fillText(unit.text, xx, yy + height - 3); if (/underline/.test(unit.style["text-decoration-line"] ?? "") || !["none", undefined].includes(unit.style["--office-font-underline"])) { ctx.strokeStyle = ctx.fillStyle; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(xx, yy + height - 1); ctx.lineTo(xx + unit.width, yy + height - 1); ctx.stroke(); } xx += unit.width; }
+      for (const unit of line) {
+        this.useFont(ctx, font(unit.style, unit.text)); ctx.fillStyle = this.color(unit.style, "--office-cell-foreground", unit.style.color ?? "#20252d"); ctx.fillText(unit.text, xx, yy + height - 3);
+        const underline = unit.style["--office-font-underline"], hasUnderline = underline !== undefined ? underline !== "none" : /underline/.test(unit.style["text-decoration-line"] ?? ""), strike = unit.style["--office-font-strike"] !== undefined ? unit.style["--office-font-strike"] === "true" : /line-through/.test(unit.style["text-decoration-line"] ?? "");
+        const stroke = (y: number, start: number, width: number): void => { ctx.strokeStyle = ctx.fillStyle; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(start, y); ctx.lineTo(start + width, y); ctx.stroke(); };
+        if (hasUnderline) { const accounting = /Accounting/.test(underline ?? ""), start = accounting ? box.x + 3 : xx, width = accounting ? box.width - 6 : unit.width; stroke(yy + height - 1, start, width); if (["double", "doubleAccounting"].includes(underline ?? "")) stroke(yy + height + 1, start, width); }
+        if (strike) stroke(yy + height - 3 - unit.size * .35, xx, unit.width); xx += unit.width;
+      }
       yy += height;
     }
     ctx.restore(); if (this.paintFont?.context === ctx && savedFont !== undefined) this.paintFont.font = savedFont;

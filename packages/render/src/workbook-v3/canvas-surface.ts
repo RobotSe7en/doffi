@@ -34,6 +34,8 @@ export class CanvasWorkbookSurface {
   private readonly grid: CanvasRenderingContext2D; private readonly overlay: CanvasRenderingContext2D;
   private readonly cleanup: (() => void)[] = [];
   private painter!: WorkbookCanvasCellPainter;
+  private painterThemeCss = "";
+  private previewProperties: Readonly<Record<string, string>> | undefined;
   private metrics!: WorkbookSheetAxisMetrics; private sheet!: WorkbookV3Sheet; private metadata: Partial<WorkbookSheet> = {};
   private rows: AxisItem[] = []; private cols: AxisItem[] = []; private frames: DecodedWorkbookViewport[] = [];
   private readonly cellCache = new Map<string, WorkbookViewportCell>();
@@ -92,7 +94,7 @@ export class CanvasWorkbookSurface {
     this.drawings?.clearView(); this.drawingExtent = { width: 0, height: 0 };
     this.generation++; this.metricsVersion++; this.sheet = sheet; this.refreshSheetCatalog(); this.mergeBoxes.clear();
     this.options.onSheetChange?.(sheetId);
-    this.painter?.dispose(); const styles = this.session.getStyles(); this.painter = new WorkbookCanvasCellPainter(this.element.ownerDocument, styles.workbook, styles.themeCss, this.options.hostLocale);
+    this.painter?.dispose(); const styles = this.session.getStyles(); this.painter = new WorkbookCanvasCellPainter(this.element.ownerDocument, styles.workbook, styles.themeCss, this.options.hostLocale); this.painterThemeCss = styles.themeCss;
     const targetMetricsVersion = this.metricsVersion;
     const metrics = await this.session.querySheetAxisMetrics(sheetId); if (this.disposed || generation !== this.sheetGeneration) return; this.metrics = metrics;
     this.fetchedMetricsVersion = targetMetricsVersion;
@@ -124,7 +126,11 @@ export class CanvasWorkbookSurface {
       pending = this.pending; await pending;
     } while (!this.disposed && (this.scheduled || pending !== this.pending));
   }
+  setFormatPreview(properties: Readonly<Record<string, string>> | undefined): void { if (!properties && !this.previewProperties) return; this.previewProperties = properties; this.invalidate(); }
+  readCellStyle(styleId: number): SourceStyleMap { this.ensurePainter(); return this.painter.style(styleId, this.metadata.defaultCssClass); }
+  private ensurePainter(): void { const styles = this.session.getStyles(); if (this.painter && styles.workbook === this.painter.shared && styles.themeCss === this.painterThemeCss) return; this.painter?.dispose(); this.painter = new WorkbookCanvasCellPainter(this.element.ownerDocument, styles.workbook, styles.themeCss, this.options.hostLocale); this.painterThemeCss = styles.themeCss; this.cellCache.clear(); }
   private async refresh(): Promise<void> {
+    this.ensurePainter();
     if (this.disposed || !this.metrics) return;
     const request = ++this.generation, sheetId = this.sheetId, size = this.viewportSize, targetVersion = this.metricsVersion, fetchMetrics = this.fetchedMetricsVersion !== targetVersion;
     let metrics = fetchMetrics ? await this.session.querySheetAxisMetrics(sheetId) : this.metrics;
@@ -227,7 +233,7 @@ export class CanvasWorkbookSurface {
     return [{ x: HEADER_WIDTH, y: HEADER_HEIGHT, width: fixedW, height: fixedH, frozenRow: true, frozenColumn: true }, { x: HEADER_WIDTH + fixedW, y: HEADER_HEIGHT, width: size.width - fixedW, height: fixedH, frozenRow: true, frozenColumn: false }, { x: HEADER_WIDTH, y: HEADER_HEIGHT + fixedH, width: fixedW, height: size.height - fixedH, frozenRow: false, frozenColumn: true }, { x: HEADER_WIDTH + fixedW, y: HEADER_HEIGHT + fixedH, width: size.width - fixedW, height: size.height - fixedH, frozenRow: false, frozenColumn: false }].filter(pane => pane.width > 0 && pane.height > 0);
   }
   private value(row: number, column: number): WorkbookViewportCell { const key = `${row}.${column}`, cached = this.cellCache.get(key); if (cached) return cached; for (const frame of this.frames) { const value = frame.at(row, column); if (value) { this.cellCache.set(key, value); return value; } } return { type: 0, flags: 0, styleId: 0, value: null }; }
-  private styleFor(row: number, column: number, styleId: number): SourceStyleMap { const base = this.painter.style(styleId, this.metadata.defaultCssClass), patch = this.conditional.get(`${row}.${column}`); return patch ? { ...base, ...patch } : base; }
+  private styleFor(row: number, column: number, styleId: number): SourceStyleMap { const base = this.painter.style(styleId, this.metadata.defaultCssClass), patch = this.conditional.get(`${row}.${column}`); const style = patch ? { ...base, ...patch } : base; const selected = this.selection; return this.previewProperties && row >= Math.min(selected.from.row, selected.to.row) && row <= Math.max(selected.from.row, selected.to.row) && column >= Math.min(selected.from.column, selected.to.column) && column <= Math.max(selected.from.column, selected.to.column) ? { ...style, ...this.previewProperties } : style; }
   private paint(): void {
     const ctx = this.grid; ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0); ctx.clearRect(0, 0, this.width, this.height); ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, this.width, this.height);
     const stored = (this.session.getStyles().workbook as unknown as { visualRules?: readonly (WorkbookV3VisualRule & { dialect?: string })[] }).visualRules ?? [];
@@ -271,7 +277,7 @@ export class CanvasWorkbookSurface {
           }
         }
         let clip = textBox;
-        if (typeof item.cell.value === "string" && style["--office-cell-wrap-text"] !== "true" && !Number(style["--office-cell-text-rotation"] ?? 0)) {
+        if (typeof item.cell.value === "string" && (style["--office-cell-wrap"] ?? style["--office-cell-wrap-text"]) !== "true" && !Number(style["--office-cell-text-rotation"] ?? 0)) {
           let right = item.box.x + item.box.width;
           for (const col of this.cols) { if (col.index <= item.column || (col.index < this.metrics.frozenColumns) !== pane.frozenColumn) continue; if (this.value(item.row, col.index).value !== null || mergeRanges.some(range => inWorkbookRange(item.row, col.index, range))) break; right = col.screen + col.size; }
           clip = { ...item.box, width: Math.max(item.box.width, right - item.box.x) };

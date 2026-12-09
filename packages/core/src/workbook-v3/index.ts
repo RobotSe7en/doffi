@@ -16,3 +16,7 @@ export * from "./sort-order.js";
 export * from "./visual-rules.js";
 
 export { projectWorkbookV3Preview } from "./preview.js";
+
+export * from "./styles.js";
+export * from "./fill.js";
+export { workbookV3SheetMetadata } from "./structure.js";

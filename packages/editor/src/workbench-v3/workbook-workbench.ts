@@ -1,3 +1,4 @@
+import { createWorkbookDailyControls } from "./workbook-daily.js";
 import { DocumentError } from "@doffi/core";
 import type { FontResolution } from "@doffi/render";
 import type { KernelValue, WorkbookKernelSession } from "@doffi/core";
@@ -35,6 +36,7 @@ export function mountWorkbookV3Workbench(container: HTMLElement, session: Workbo
   let targetMode: WorkbenchMode = mode, syncing = false, lastStyles: readonly KernelValue[] | undefined, lastStyleLabels: readonly string[] | undefined;
   const first = session.getStyles().workbook.sheets.find(sheet => sheet.sheetId === options.sheetId) ?? session.getStyles().workbook.sheets[0]!;
   let state: WorkbookV3EditorState = { mode, canUndo: session.canUndo, canRedo: session.canRedo, activeSheetId: first.sheetId, sheets: session.getStyles().workbook.sheets, selection: { from: { row: 0, column: 0 }, to: { row: 0, column: 0 } }, address: "A1", summary: { totalCells: 1, truncated: false }, editing: false, composing: false };
+  let daily: ReturnType<typeof createWorkbookDailyControls> | undefined;
   const pendingDiagnostics: { readonly reason: string }[] = []; let pendingFonts: readonly FontResolution[] | undefined;
   editorHost.className = "wb-editor-host"; editorHost.setAttribute("aria-label", "Workbook v3 文档画布"); layout.className = "wb-book-layout"; main.className = "wb-book-main"; main.append(editorHost); layout.append(main);
   errorBox.className = "wb-book-diagnostic-error"; errorBox.setAttribute("role", "alert"); errorBox.hidden = true; dismissError.type = "button"; dismissError.textContent = "×"; dismissError.setAttribute("aria-label", "关闭错误"); dismissError.addEventListener("click", () => { errorBox.hidden = true; }); errorBox.append(errorText, dismissError);
@@ -46,15 +48,15 @@ export function mountWorkbookV3Workbench(container: HTMLElement, session: Workbo
       if (initialized) { state = editor.getState(); mode = state.mode; }
       const key = state.activeSheetId + ":" + state.address + ":" + state.selection.to.row + ":" + state.selection.to.column; if (key !== stateKey) { stateKey = key; chosenStyle = undefined; }
       registry?.refresh(); const busy = !!config.busy || !initialized || !!registry?.queue.pending;
-      shell?.update({ mode, busy }); panels?.update(state, busy);
+      shell?.update({ mode, busy }); panels?.update(state, busy); daily?.update();
       if (stylePicker) { const styles = session.getStyles().workbook.styles; if (styles !== lastStyles || config.styleLabels !== lastStyleLabels) { lastStyles = styles; lastStyleLabels = config.styleLabels; stylePicker.replaceChildren(); styles.forEach((style, index) => { const option = document.createElement("option"); option.value = String(index); option.textContent = styleLabel(style, index, config.styleLabels); stylePicker!.append(option); }); } stylePicker.value = String(chosenStyle ?? activeStyle); }
     } finally { syncing = false; }
   }
   const editor = mountWorkbookV3Editor(editorHost, session, { ...options, mode, chrome: { footer: false, review: false },
-    onRequest: request => { if (disposed) return; config.onRequest?.(request); if (request === "find") panels?.showFind(); else void registry?.executeCommand("print").catch(report); },
+    onRequest: request => { if (disposed) return; config.onRequest?.(request); if (request === "find") panels?.showFind(); else if (request === "format-cells") void registry?.executeCommand("format-cells").catch(report); else void registry?.executeCommand("print").catch(report); },
     onSheetChange: sheetId => { if (disposed) return; panels?.sheetChanged(); pendingDiagnostics.length = 0; pendingFonts = undefined; config.onSheetChange?.(sheetId); },
     onDiagnostic: issue => { if (disposed) return; if (panels) panels.diagnostic(issue); else if (pendingDiagnostics.length < 100) pendingDiagnostics.push(issue); config.onDiagnostic?.(issue); },
-    onFontDiagnostics: fonts => { if (disposed) return; if (panels) panels.fontDiagnostics(fonts); else pendingFonts = fonts; config.onFontDiagnostics?.(fonts); }, onError: report,
+    onFontDiagnostics: fonts => { if (disposed) return; daily?.fontDiagnostics(fonts.filter(font => font.substituted).map(font => font.requestedFamily)); if (panels) panels.fontDiagnostics(fonts); else pendingFonts = fonts; config.onFontDiagnostics?.(fonts); }, onError: report,
   });
   function assertReady(token?: WorkbenchQueueToken): void {
     token?.assertCurrent(); if (disposed || composing()) throw new DocumentError("InvalidOperation", "请先完成当前输入。");
@@ -107,6 +109,8 @@ export function mountWorkbookV3Workbench(container: HTMLElement, session: Workbo
   whole("freeze", "冻结窗格", () => editor.setFreezeAtActiveCell()); whole("unfreeze", "取消冻结", () => editor.clearFreeze());
   whole("add-sheet", "新增工作表", () => editor.addSheet()); whole("rename-sheet", "重命名工作表", () => editor.renameSheet(panels?.sheetName ?? ""), () => !!panels?.sheetName.trim() && panels.sheetName !== state.sheets.find(sheet => sheet.sheetId === state.activeSheetId)?.name); whole("rename-sheet-dialog", "重命名工作表…", () => panels?.openRenameDialog()); whole("delete-sheet", "删除工作表", () => editor.deleteSheet(), () => state.sheets.length > 1);
   add("find", "查找", () => panels?.showFind(), false);
+  daily = createWorkbookDailyControls({ editor, session, state: () => state, target: () => registry!, root: () => shell?.element ?? container, config: () => config, run, perform: action => perform(action), report });
+  specs.push(...daily.specs);
   registry = createWorkbenchCommandRegistry(specs, () => ({ mode, composing: composing(), selection: true, busy: !initialized || !!config.busy }));
   const target = registry;
   const controls = (parent: HTMLElement, ids: readonly string[]): void => { for (const id of ids) createWorkbenchButton(parent, id, target, specs.find(spec => spec.id === id)!.label, report, workbenchCommandIcon(id)); };
@@ -115,7 +119,7 @@ export function mountWorkbookV3Workbench(container: HTMLElement, session: Workbo
     { id: "file", label: "文件", render(panel): void { controls(createWorkbenchGroup(panel, "文件"), ["new", "open", "export-native", "export-pdf", "export-png"]); createWorkbenchButton(createWorkbenchGroup(panel, "打印"), "print", target, "预览并打印", report, "print"); } },
     { id: "home", label: "开始", render(panel): void {
       controls(createWorkbenchGroup(panel, "剪贴板与历史"), ["undo", "redo", "copy", "cut", "paste"]);
-      const style = createWorkbenchGroup(panel, "单元格"); stylePicker = document.createElement("select"); stylePicker.className = "wb-book-style"; stylePicker.setAttribute("aria-label", "工作簿样式"); stylePicker.dataset.commandId = "apply-style"; stylePicker.addEventListener("change", () => { chosenStyle = Number(stylePicker!.value); }); style.append(stylePicker); controls(style, ["apply-style", "merge", "unmerge"]);
+      const style = createWorkbenchGroup(panel, "已有单元格格式"); stylePicker = document.createElement("select"); stylePicker.className = "wb-book-style"; stylePicker.setAttribute("aria-label", "工作簿样式"); stylePicker.title = "应用文档中已有的单元格格式；命名单元格样式请使用样式库。"; stylePicker.dataset.commandId = "apply-style"; stylePicker.addEventListener("change", () => { chosenStyle = Number(stylePicker!.value); }); style.append(stylePicker); controls(style, ["apply-style"]); daily!.render(panel);
       const axes = createWorkbenchGroup(panel, "行与列 · 像素"); controls(axes, ["insert-row", "delete-row", "insert-column", "delete-column"]); const row = input(axes, "行高", rowHeight, value => { rowHeight = value; }, "row-height", "number"), column = input(axes, "列宽", columnWidth, value => { columnWidth = value; }, "column-width", "number"); row.className = column.className = "wb-book-axis"; row.min = column.min = "0"; row.max = String(409 / .75); column.max = "1785"; controls(axes, ["row-height", "column-width", "row-height-dialog", "column-width-dialog"]); controls(createWorkbenchGroup(panel, "编辑"), ["find"]);
     } },
     { id: "data", label: "数据", editOnly: true, render(panel): void { const group = createWorkbenchGroup(panel, "排序与筛选"); controls(group, ["sort-ascending", "sort-descending"]); const value = input(group, "筛选值", filterValue, value => { filterValue = value; }, "filter"); value.className = "wb-book-filter"; value.placeholder = "留空使用活动格"; controls(group, ["filter", "clear-filter"]); } },
@@ -131,7 +135,7 @@ export function mountWorkbookV3Workbench(container: HTMLElement, session: Workbo
   editorHost.addEventListener("paste", paste, true); editorHost.addEventListener("copy", copied); editorHost.addEventListener("cut", copied); cleanup.push(() => { editorHost.removeEventListener("paste", paste, true); editorHost.removeEventListener("copy", copied); editorHost.removeEventListener("cut", copied); });
   const ready = editor.ready.then(async () => {
     if (disposed) return; state = editor.getState(); panels = createWorkbookV3Panels({ root: shell!.element, editor, session, target, status: shell!.status, run, report, refreshCommands: refresh, onActiveStyle: id => { activeStyle = id; refresh(); } });
-    layout.prepend(panels.formula); main.append(panels.find); layout.append(panels.review, panels.diagnostics, panels.sheets); panels.setAgentRuns(agentRuns); for (const issue of pendingDiagnostics) panels.diagnostic(issue); pendingDiagnostics.length = 0; if (pendingFonts) panels.fontDiagnostics(pendingFonts); pendingFonts = undefined;
+    layout.prepend(panels.formula); main.append(panels.find); layout.append(panels.review, panels.diagnostics, panels.sheets); const manage = document.createElement("button"); manage.type = "button"; manage.dataset.commandId = "sheet-manager"; manage.textContent = "工作表管理…"; manage.addEventListener("click", () => { void target.executeCommand("sheet-manager").catch(report); }); panels.sheets.append(manage); panels.setAgentRuns(agentRuns); for (const issue of pendingDiagnostics) panels.diagnostic(issue); pendingDiagnostics.length = 0; if (pendingFonts) panels.fontDiagnostics(pendingFonts); pendingFonts = undefined;
     await editor.clipboardReady(); if (disposed) return; initialized = true; refresh();
   });
   let modeGeneration = 0;
@@ -153,6 +157,6 @@ export function mountWorkbookV3Workbench(container: HTMLElement, session: Workbo
     async flush(): Promise<void> { await ready; if (preparedHostDepth) await prepare(); else await run(async () => {}); },
     async settled(): Promise<void> { await ready; if (!preparedHostDepth) await target.queue.settled(); await editor.settled(); await editor.clipboardReady(); await panels?.settled(); },
     setAgentRuns(ids: readonly string[]): void { if (disposed) return; const next = Array.from(new Set(ids)); if (next.length === agentRuns.length && next.every((id, index) => id === agentRuns[index])) return; agentRuns = next; panels?.setAgentRuns(agentRuns); },
-    async dispose(): Promise<void> { if (disposed) return; disposed = true; target.dispose(); cleanup.splice(0).forEach(off => off()); panels?.dispose(); pendingDiagnostics.length = 0; pendingFonts = undefined; buffer = undefined; shell?.dispose(); await editor.dispose(); },
+    async dispose(): Promise<void> { if (disposed) return; disposed = true; target.dispose(); cleanup.splice(0).forEach(off => off()); daily?.dispose(); panels?.dispose(); pendingDiagnostics.length = 0; pendingFonts = undefined; buffer = undefined; shell?.dispose(); await editor.dispose(); },
   };
 }

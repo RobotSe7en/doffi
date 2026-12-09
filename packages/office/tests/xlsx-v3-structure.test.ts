@@ -49,14 +49,14 @@ describe("XLSX v3 current structural source and native reopens", () => {
   });
   it("persists merge/unmerge and frozen panes without rebuilding unrelated native parts", async () => {
     const target = await opened(), s = target.session, first = s.getStyles().workbook.sheets[0]!, original = unzipSync(source());
-    await s.mergeCells({ sheetId: first.sheetId, from: { row: 2, column: 2 }, to: { row: 3, column: 3 } }); await s.setFreeze(first.sheetId, 1, 1);
+    await s.mergeCells({ sheetId: first.sheetId, from: { row: 2, column: 2 }, to: { row: 3, column: 3 } }, { coveredContent: "clear" }); await s.setFreeze(first.sheetId, 1, 1);
     await twice(target, (next, bytes) => {
       const metadata = next.getStyles().workbook.sheets[0]!.metadata as unknown as WorkbookSheet;
       expect(metadata.merges).toContainEqual({ from: { row: 2, column: 2 }, to: { row: 3, column: 3 } }); expect(metadata.frozen).toEqual({ rows: 1, columns: 1 });
       expect(unzipSync(bytes)["xl/styles.xml"]).toEqual(original["xl/styles.xml"]);
     });
     const cleared = await opened(); const sheet = cleared.session.getStyles().workbook.sheets[0]!.sheetId;
-    await cleared.session.mergeCells({ sheetId: sheet, from: { row: 2, column: 2 }, to: { row: 3, column: 3 } }); await cleared.session.unmergeCells({ sheetId: sheet, from: { row: 2, column: 2 }, to: { row: 3, column: 3 } }); await cleared.session.setFreeze(sheet, 1, 1); await cleared.session.setFreeze(sheet, 0, 0);
+    await cleared.session.mergeCells({ sheetId: sheet, from: { row: 2, column: 2 }, to: { row: 3, column: 3 } }, { coveredContent: "clear" }); await cleared.session.unmergeCells({ sheetId: sheet, from: { row: 2, column: 2 }, to: { row: 3, column: 3 } }); await cleared.session.setFreeze(sheet, 1, 1); await cleared.session.setFreeze(sheet, 0, 0);
     await twice(cleared, next => { const metadata = next.getStyles().workbook.sheets[0]!.metadata as unknown as WorkbookSheet; expect(metadata.merges).toHaveLength(0); expect(metadata.frozen).toEqual({ rows: 0, columns: 0 }); });
   });
   it("shifts native coordinates/formulas while retaining untouched rich runs", async () => {
