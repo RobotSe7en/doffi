@@ -541,3 +541,48 @@ LAN HTTP 的系统剪贴板读取仍受浏览器授权约束：Word 尽力使用
 当前源码 **Apple M5 性能验收仍待复跑**。本次功能与正确性通过不代替性能门禁，也不重写历史 i3 超限值、历史 M5 证据或未验证的精确旧浏览器／系统 IME／原生 Office 范围。
 
 文档记录写入后的最终差异复核另存 `.cache/v3-terminal-v2/04-final-diff.{log,time}`，保留其实际耗时和退出码。
+
+## Apple M5 性能验收收口（2026-12-09，当前源码 `c717aea3`）
+
+在已推送的阶段 2 源码 `c717aea3`（在 `a3bd158d`／`d68f7d13` 之上最小修复 Word 原生对话框选区回滚与 PPT 全屏 `Escape` 竞态；该源码此前已在同机完成 `pnpm run build`、`check:boundaries`、`check:compat`、`typecheck:built`、13 个回归文件／91 项测试以及 `node scripts/v3-wave-b-smoke.mjs` 验证）上，严格按顺序独占执行四项官方 v3 性能基准及 Core CRDT 耗时检查。没有放宽任何阈值、负载或断言，未设置 `DOFFI_UPDATE_ACCEPTANCE=1`，未新增脚本（`scripts/` 仍为 16 个），未合并 `main`、发包或开始阶段 3。
+
+环境为 macOS Darwin `27.2.0` arm64（`Apple M5`）、Node `v24.16.0`、pnpm `10.28.2`、Chromium `158.0.8127.108`。仓库本地 `fonts/local/` 存在（被 Git 忽略、不进提交和包产物），浏览器基准同时使用 [OFL 字体清单](../apps/playground/src/assets/word-fonts/sources.json)（如 `phase3-2` 记录 `Doffi Sans SC`）。外部 `stress-600p.docx` 在本机不存在（`DOFFI_STRESS_DOCX` 未设置，也未复制到仓库中）。
+
+### 顺序验证（Apple M5）
+
+| 顺序 | 实际命令 | `/usr/bin/time -p` real 秒 | 退出码 | 结果 |
+| ---: | --- | ---: | ---: | --- |
+| 1 | `pnpm run build` | 4.43 | 0 | 构建与 Playground 打包通过 |
+| 2 | `node scripts/phase2-4-word-acceptance.mjs` | 11.43 | 0 | `passed: true`（`synthetic-complex-1760-pages`，`realOriginalMeasured: false`） |
+| 3 | `node scripts/phase3-2-workbook-ui-benchmark.mjs` | 8.23 | 0 | `passed: true`（1,000 万格，5,000 公式） |
+| 4 | `node scripts/phase4-2-presentation-ui-benchmark.mjs` | 4.55 | 0 | `passed: true`（200 页，4K 图片与音视频指针） |
+| 5 | `node scripts/phase5-1-node-benchmark.mjs` | 7.46 | 0 | `passed: true`（三格式大纲与三格式 Node 流水线全过） |
+| 6 | `pnpm exec vitest run --maxWorkers=1 packages/core/tests/kernel-crdt-fuzz.test.ts` | 1.17 | 0 | 7／7 通过（5,000 次中间编辑 + 200 Peritext marks `57.64ms`／用例 `59ms`，阈值 `<250ms`） |
+
+### 四项基准 M5 实测指标
+
+#### Word（`synthetic-complex-1760-pages`，`.cache/v3-phase2-4/metrics.json`）
+
+- 完整文档 `complete`：`coldMs: 170.89999985694885`（<1500）、`tocMs: 456.2999999523163`（<1000）、`styleMs: 14.599999904632568`（<50）、`mergeMs: 13.399999856948853`（<50）、`revisionsMs: 14.900000095367432`（<300）、`tocEntries: 662`、`revisionCount: 220`、`revisionRecordsAfter: 0`、`physicalPages: 1804`、`peakDom: 6397`（<8000）、`digestCalls: 0`、`styleRestored: true`、`mergeTextRestored: true`、`anchorsStable: true`、`threadVisible: true`、`resolved: true`、`errors: []`、`passed: true`。
+- 编辑器 `editor`：`modeMaxMs: 0.8999998569488525`（<50）、`typingMaxMs: 8`（<50）、`reviewMaxMs: 8.799999952316284`（<30）、`widthDragMs: 149.29999995231628`、`peakDom: 2139`、`selectAllColdPreserved: true`、`coldBodyChunksBefore: 127`、`coldBodyChunksAfterAll: 126`、`selectionReadChunks: ["s0.c133"]`、`selectionCanvasConstant: true`、`modeChildListMutations: 0`、`coldSelectionAssetDigestCalls: 0`、`digestCalls: 0`、`disposedPins: 0`、`disposedDom: 0`、`disposedListeners: true`、`pages: 1804`、`errors: []`、`passed: true`。
+
+#### Workbook（默认 1,000 万格，`.cache/v3-phase3-2/metrics.json`）
+
+- 规模与结构：`rows: 500000`、`columns: 20`、`actualCells: 10000000`、`formulas: 5000`、`preparationMs: 297.690541`、`reads: 1`、`sameCanvas: true`、`sameIME: true`、`heldIME: true`、`imeValue: "中文输入"`、`formula: 100`、`bottomReachable: true`、`pasteUndo: true`、`filled: 7`、`resized: 95`、`filtered: true`、`sorted: true`、`branchBefore: 1`、`accepted: true`、`reverted: true`、`mergedHit: true`、`frozen: true`、`disposed: true`、`droppedRequests: 0`。
+- 时延与预算：`coldMs: 104.20000004768372`（<2000）、`editMs: 3.799999952316284`（<50）、`modeMs: 0.5`（<50）、120 次 `viewportPaintMs` 为 `min=1.2000000476837158`／`p95=4.5`／`max=4.799999952316284`（<16）、`frameIntervals: {"p50": 16.699999999999818, "p95": 16.799999999999727, "dropped": 0, "count": 360}`（p95 <25、dropped <=3）、`peakDom: 15`（<100）、`digest: 0`、`diagnostics: []`、`errors: []`、`pageErrors: []`、`passed: true`。
+
+#### Presentation（200 页，`.cache/phase4-2-presentation-ui/metrics.json`）
+
+- 时延与帧率：`coldOpenMs: 81.79999995231628`（<1000）、`coldSlide150Ms: 3.200000047683716`（<30）、8 次 `slideSwitchesMs` 为 `min=1.1999998092651367`／`max=2.6000001430511475`（<30）、`modeSwitchMs: 0.7000000476837158`、`frameP50Ms: 16.699999999999818`、`frameP95Ms: 16.700000000000273`（<25）、`droppedFrames: 0`（比例 <0.1）。
+- 内存、缓存与清理：`peakBytes: 42211674`（<150,000,000）、`peakThumbs: 64`（<=64）、`peakThumbDom: 12`、`mountedSlides: 1`、`sameStage: true`、`imeUncommitted: true`、`imeCommitted: true`、`nonImageBinaryReads: 0`、`hotAssetDigestCalls: 0`、`digestThroughDispose: 0`、`disposed: {"dom": 0, "thumbs": 0, "thumbnailBytes": 0, "mediaBytes": 0}`、`pageErrors: []`、`error: null`、`source.sha256: "09ac900da68d4247008ea279eb683931641ae9215640dcc878822a4fc54553a1"`、`passed: true`。
+
+#### Node（三格式大纲与流水线，`.cache/phase5-1-node/node.json`）
+
+- 大纲：`document`（100 chunks）`1.8489169999999149ms`、`presentation`（200 slides）`1.9456249999998363ms`、`workbook`（`500000 x 20`、`10000000` cells、1954 chunks）`4.033750000000509ms`；三格式均 `<10ms`，且 `readChunk: 0`、`assetDigest: 0`。
+- 流水线：`docx` `775.3121249999995ms`（`ops: 1, exportBytes: 5888, pdfBytes: 80415, pages: 1`）、`xlsx` `708.5692920000001ms`（`ops: 1, exportBytes: 4538, pdfBytes: 44303, pages: 1`）、`pptx` `917.3353749999997ms`（`ops: 1, exportBytes: 6196, pdfBytes: 56866, pages: 1`）；生命周期均为 `["browser-open", "context-open", "context-close", "browser-close"]`，`passed: true`。
+
+### 覆盖边界说明
+
+- 以上四项基准及 Core fuzz 在 Apple M5 当前源码 `c717aea3` 上全部通过；Ubuntu Core i3 历史失败证据与 `92570476` 历史记录均原样保留。
+- `phase2-4` 在本机覆盖 `synthetic-complex-1760-pages`（`realOriginalMeasured: false`）；Ubuntu 机器上的外部 `/home/danny/stress-600p.docx` 未在本机出现且未写入仓库，若需在 M5 补测外部文件，可在提供外部路径后通过 `DOFFI_STRESS_DOCX=<path> node scripts/phase2-4-word-acceptance.mjs` 执行。
+- 精确 Chrome 109 / Firefox 115、系统级 OS IME 与原生 Microsoft Office / WPS 运行时仍属未验证范围。
