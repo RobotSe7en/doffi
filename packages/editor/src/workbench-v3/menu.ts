@@ -44,10 +44,13 @@ export function createWorkbenchMenu(options: WorkbenchMenuOptions): WorkbenchMen
     element.style.top = Math.max(8, Math.min(top + box.height > view.innerHeight - 8 && y === undefined && rect ? rect.top - box.height : top, view.innerHeight - box.height - 8)) + "px";
     options.trigger?.setAttribute("aria-expanded", "true"); focusable()[0]?.focus({ preventScroll: true });
     document.addEventListener("pointerdown", event => { if (!event.composedPath().includes(element) && !event.composedPath().includes(options.trigger!)) close(); }, { capture: true, signal });
+    const outsideFocus = (event: Event): void => { if (!event.composedPath().includes(element) && !event.composedPath().includes(options.trigger!)) close(); };
+    document.addEventListener("focusin", outsideFocus, { capture: true, signal });
+    const root = options.container.getRootNode(); if (root !== document) root.addEventListener("focusin", outsideFocus, { capture: true, signal });
     view.addEventListener("blur", () => close(), { signal }); view.addEventListener("resize", () => close(), { signal });
     const onScroll = (event: Event): void => { if (event.target !== element && !element.contains(event.target as Node)) close(); };
     document.addEventListener("scroll", onScroll, { capture: true, signal });
-    const root = options.container.getRootNode(); if (root !== document) root.addEventListener("scroll", onScroll, { capture: true, signal });
+    if (root !== document) root.addEventListener("scroll", onScroll, { capture: true, signal });
   };
   const prevent = (event: Event): void => event.preventDefault(), toggle = (): void => { if (element.hidden) open(); else close(true); };
   const key = (event: KeyboardEvent): void => { if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); open(); if (event.key === "ArrowUp") focusable().slice(-1)[0]?.focus(); } };
