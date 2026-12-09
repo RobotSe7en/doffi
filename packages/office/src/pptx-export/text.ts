@@ -155,9 +155,10 @@ export class PresentationTextWriter {
                     flush();
                     if (child.tag === "li") {
                         const inline = child.children.filter(n => !element(n) || !["ul", "ol"].includes(n.tag));
-                        write(child, inline, level);
+                        const childLevel = Number(child.attrs["data-office-level"] ?? level);
+                        write(child, inline, childLevel);
                         for (const list of children(child).filter(n => ["ul", "ol"].includes(n.tag)))
-                            walk(list, Math.min(8, level + 1));
+                            walk(list, Math.min(8, childLevel + 1));
                     }
                     else
                         write(child);
