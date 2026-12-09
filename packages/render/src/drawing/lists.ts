@@ -30,7 +30,7 @@ export function decorateDrawingLists(box: HTMLElement, account: (n: number) => v
   const view = document.defaultView!;
   const counters = new Map<string, number>();
   const bulletFonts = new Map<string, string>();
-  const paragraphs = [...box.querySelectorAll<HTMLElement>("p")];
+  const paragraphs = [...box.querySelectorAll<HTMLElement>("p,li")];
   const prepared: {
     paragraph: HTMLElement;
     marker: HTMLElement;
