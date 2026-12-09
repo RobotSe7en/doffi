@@ -491,7 +491,8 @@ export class WorkbookKernelSession {
         });
     }
     private drawingAxisEdit(edit: WorkbookV3AxisEdit, catalog: WorkbookV3Catalog): WorkbookV3AxisEdit {
-        const snapshot = projectWorkbookV3Preview({ ...this.sharedStyles, axisSizes: [...this.axisSizes.values()] }, this.manifest.documentId, this.viewRevision, this.themeCss);
+        const beforeShared = { ...this.sharedStyles, axisSizes: [...this.axisSizes.values()] };
+        const snapshot = projectWorkbookV3Preview(beforeShared, this.manifest.documentId, this.viewRevision, this.themeCss);
         const anchors: { key: string; anchor: WorkbookDrawingAnchor }[] = (snapshot.metadata.workbook.objects ?? []).filter(object => object.sheetId === edit.sheetId).map(object => ({ key: "object:" + object.nodeId, anchor: object.anchor }));
         const ids = new Set(snapshot.annotations.filter(annotation => annotation.anchor.kind === "cells" && annotation.anchor.sheetId === edit.sheetId).map(annotation => annotation.annotationId));
         for (const comment of snapshot.metadata.workbook.comments ?? []) if (comment.format === "classic" && ids.has(comment.annotationId)) {
@@ -500,13 +501,14 @@ export class WorkbookKernelSession {
         }
         const fixed = anchors.filter((item): item is { key: string; anchor: Extract<WorkbookDrawingAnchor, { kind: "two-cell" }> } => item.anchor.kind === "two-cell" && (!item.anchor.moveWithCells || !item.anchor.sizeWithCells));
         if (!fixed.length) return edit;
+        const before = workbookV3DrawingAxis(beforeShared, edit.sheetId, edit.axis, this.engine.maximumDigitWidthPx);
         const after = workbookV3DrawingAxis({ ...this.sharedStyles, ...catalog }, edit.sheetId, edit.axis, this.engine.maximumDigitWidthPx), offsets: Record<string, { fromPt: number; toPt: number }> = {};
-        const dimension = edit.axis === "row" ? "top" : "left", offset = edit.axis === "row" ? "offsetYPt" : "offsetXPt";
+        const offset = edit.axis === "row" ? "offsetYPt" : "offsetXPt";
         for (const { key, anchor } of fixed) {
             const next = shiftWorkbookV3DrawingAnchor(anchor, edit, key) as typeof anchor;
-            const [from, to] = this.engine.queryDrawingPositions(edit.sheetId, [anchor.from, anchor.to]);
-            const start = anchor.moveWithCells ? after.position(next.from[edit.axis]) + anchor.from[offset] : from![dimension] * .75 + anchor.from[offset];
-            const end = anchor.sizeWithCells ? after.position(next.to[edit.axis]) + anchor.to[offset] : start + to![dimension] * .75 + anchor.to[offset] - from![dimension] * .75 - anchor.from[offset];
+            const from = before.position(anchor.from[edit.axis]), to = before.position(anchor.to[edit.axis]);
+            const start = anchor.moveWithCells ? after.position(next.from[edit.axis]) + anchor.from[offset] : from + anchor.from[offset];
+            const end = anchor.sizeWithCells ? after.position(next.to[edit.axis]) + anchor.to[offset] : start + to + anchor.to[offset] - from - anchor.from[offset];
             const fromPt = start - after.position(next.from[edit.axis]), toPt = end - after.position(next.to[edit.axis]);
             if (fromPt !== next.from[offset] || toPt !== next.to[offset]) offsets[key] = { fromPt, toPt };
         }

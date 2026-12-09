@@ -1,5 +1,6 @@
-import type { WorkbookDrawingAnchor, WorkbookMetadata, Annotation, DeepReadonly } from "@doffi/core";
-import { SaxesParser } from "saxes";
+import { DocumentError } from "@doffi/core";
+import type { WorkbookDrawingAnchor, WorkbookMetadata, Annotation, DeepReadonly, DocumentReadLimits } from "@doffi/core";
+import { nativeXmlParser } from "./native-xml.js";
 import { address } from "../xlsx-export/xml.js";
 const XDR = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing", VML = "urn:schemas-microsoft-com:vml", X = "urn:schemas-microsoft-com:office:excel";
 interface Slot { name: string; marker?: "from" | "to"; start: number; end: number }
@@ -11,7 +12,7 @@ interface RecordFrame { kind: "drawing" | "vml" | "comment"; id?: string; ref?: 
 
 /** Replace only native anchor scalars. Geometry comes from the same current
  * projection as preview; rich object XML and unrelated bytes remain intact. */
-export function patchNativeDrawingAnchors(source: string, sheetId: string, workbook: DeepReadonly<WorkbookMetadata>, annotations: readonly DeepReadonly<Annotation>[]): string {
+export function patchNativeDrawingAnchors(source: string, sheetId: string, workbook: DeepReadonly<WorkbookMetadata>, annotations: readonly DeepReadonly<Annotation>[], limits: DocumentReadLimits): string {
   const objects = new Map((workbook.objects ?? []).filter(object => object.sheetId === sheetId && object.nativeId).map(object => [object.nativeId!, object.anchor]));
   const comments = new Map((workbook.comments ?? []).filter(comment => comment.format === "classic").map(comment => [comment.annotationId, comment]));
   const notes = new Map(annotations.flatMap(annotation => {
@@ -20,8 +21,9 @@ export function patchNativeDrawingAnchors(source: string, sheetId: string, workb
   }));
   if (!objects.size && !notes.size) return source;
   const patches: { start: number; end: number; text: string }[] = [], stack: Frame[] = [];
-  const stream = new SaxesParser({ xmlns: true, position: true });
+  const stream = nativeXmlParser(source, limits); let nodes = 0;
   stream.on("opentag", tag => {
+    if (++nodes > limits.maxNodes || stack.length >= limits.maxDepth) throw new DocumentError("ResourceLimitExceeded", "Native drawing XML exceeds its node or depth budget.");
     const parent = stack.at(-1), attrs = Object.fromEntries(Object.values(tag.attributes).map(value => [value.local, value.value]));
     let record = parent?.record;
     if (tag.uri === XDR && ["absoluteAnchor", "oneCellAnchor", "twoCellAnchor"].includes(tag.local)) record = { kind: "drawing", slots: [] };

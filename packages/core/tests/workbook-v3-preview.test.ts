@@ -108,6 +108,32 @@ it.each(["row", "column"] as const)("preserves independent move/size flags and n
   } finally { await session.dispose(); }
 });
 
+it.each(["insert", "delete"] as const)("keeps drawing source anchors unchanged after an unrelated row %s under a filter", async action => {
+  const marker = (row: number) => ({ row, column: 2, offsetXPt: 0, offsetYPt: 0 });
+  const flags = [[true, true], [true, false], [false, false], [false, true]] as const;
+  const objects: WorkbookObject[] = flags.map(([moveWithCells, sizeWithCells], index) => ({ nodeId: "filtered-" + index, sheetId: "s1", kind: "text", locked: false, printable: true, anchor: { kind: "two-cell", from: marker(3), to: marker(5), moveWithCells, sizeWithCells } }));
+  const { session, store } = await fixture(false, true, {
+    native: { objects },
+    metadata: { defaultColumnWidth: 8.43, autoFilter: { range: { from: { row: 0, column: 0 }, to: { row: 4, column: 0 } }, columns: [] } },
+    populate: engine => [10, 20, 30, 40].forEach((value, i) => engine.setCell("s1", i + 1, 0, { value })),
+  });
+  const anchors = (s: WorkbookKernelSession) => projectWorkbookV3Preview(s.getStyles().workbook, "preview", s.previewRevision, "").metadata.workbook.objects!.map(object => object.anchor);
+  try {
+    const before = anchors(session);
+    await session.filterRows("s1", 0, { operator: "gt", value: 20 });
+    expect((await session.queryDrawingPositions("s1", [marker(3)]))[0]!.top).toBe(20);
+    if (action === "insert") await session.insertRows("s1", 10); else await session.deleteRows("s1", 10);
+    expect(anchors(session)).toEqual(before);
+    expect(session.getStyles().workbook.axisEdits!.at(-1)!.drawingOffsets).toBeUndefined();
+    await session.undo(); expect(anchors(session)).toEqual(before);
+    await session.redo(); expect(anchors(session)).toEqual(before);
+    await session.flush();
+    const reopened = createWorkbookKernelSession({ store, actorId: "filtered-reopen", clientOptions: { inlineFallback: true } }); await reopened.open();
+    try { expect(anchors(reopened)).toEqual(before); await reopened.clearFilter("s1"); expect(anchors(reopened)).toEqual(before); }
+    finally { await reopened.dispose(); }
+  } finally { await session.dispose(); }
+});
+
 it.each([["SUM", 17], ["AVERAGE", 17 / 3]] as const)("evaluates sparse whole-column %s without charging implicit blanks", async (fn, expected) => {
   const { session, store } = await fixture(false, true, {
     formulaIndex: [{ sheetId: "s1", row: 300, column: 1, expression: `=${fn}(A:A)` }],

@@ -1,6 +1,6 @@
 import { DocumentError, rewriteWorkbookFormula, projectWorkbookV3Preview } from "@doffi/core";
 import type { DocumentReadLimits, WorkbookCoordinate, WorkbookDefinedName, WorkbookSheet, WorkbookTable, WorkbookV3Cell, WorkbookV3SharedData, WorkbookV3Sheet } from "@doffi/core";
-import { SaxesParser } from "saxes";
+import { nativeXmlParser as parser } from "./native-xml.js";
 import { patchNativeDrawingAnchors } from "./drawing-patch.js";
 import { openOpcFiles } from "../ooxml/package.js";
 import { relativePart, relationshipPartPath } from "../ooxml/opc-paths.js";
@@ -61,12 +61,6 @@ function setAttribute(head: string, name: string, value: string | undefined): st
 function node(name: string, uri: string, parent: XmlNode, attrs: Readonly<Record<string, string>>, content: (XmlNode | string)[] = []): XmlNode {
   return { name, uri, part: parent.part, namespaces: parent.namespaces, attrs: new Map(Object.entries(attrs).map(([key, value]) => [" " + key, value])), content };
 }
-function parser(source: string, limits: DocumentReadLimits): SaxesParser<{ xmlns: true; position: true }> {
-  if (source.length > limits.maxFileBytes) throw new DocumentError("ResourceLimitExceeded", "Native structural XML exceeds its byte budget.");
-  const result = new SaxesParser({ xmlns: true, position: true });
-  result.on("doctype", () => invalid("DTD is forbidden in native structural XML.")); result.on("error", error => { throw error; }); return result;
-}
-
 /** Rewrite native coordinates without reserializing text, appearance, extensions
  * or relationship payloads. Formula grammar/references remain first-party. */
 function patchCoordinates(source: string, owner: NativeSheet | undefined, edits: readonly AxisEdit[], names: readonly { from: string; to?: string }[], limits: DocumentReadLimits): string {
@@ -292,15 +286,21 @@ export function patchWorkbookStructure(files: Map<string, Uint8Array>, value: Wo
     defined!.content.push(node("definedName", S, defined!, { name: xstring(name.name), ...(scope !== undefined ? { localSheetId: String(scope) } : {}), ...(name.hidden ? { hidden: "1" } : {}), ...(name.description ? { comment: xstring(name.description) } : {}) }, [name.expression.replace(/^=/, "")]));
   }
   files.set(native.part, encodeUtf8(serializeXml(root))); files.set(relationshipPath, encodeUtf8(serializeXml(relationships)));
-  const owners = new Map<string, NativeSheet>();
-  const assign = (part: string, owner: NativeSheet): void => { if (owners.has(part)) return; owners.set(part, owner); for (const relation of opc.relationships(part).values()) if (!relation.external && /\.(?:xml|vml)$/i.test(relation.target)) assign(relation.target, owner); };
+  const owners = new Map<string, NativeSheet>(), drawingParts = new Set<string>();
+  const assign = (part: string, owner: NativeSheet): void => {
+    if (owners.has(part)) return; owners.set(part, owner);
+    for (const relation of opc.relationships(part).values()) if (!relation.external && /\.(?:xml|vml)$/i.test(relation.target)) {
+      if ([R + "/drawing", R + "/vmlDrawing", R + "/comments"].includes(relation.type)) drawingParts.add(relation.target);
+      assign(relation.target, owner);
+    }
+  };
   native.sheets.forEach(sheet => { if (currentParts.has(sheet.part)) assign(sheet.part, sheet); });
-  const preview = projectWorkbookV3Preview(shared, "native-export", 0, "");
+  const preview = edits.length && drawingParts.size ? projectWorkbookV3Preview(shared, "native-export", 0, "") : undefined;
   for (const [part, owner] of owners) {
     const source = files.get(part); if (!source) continue;
     const patched = patchCoordinates(decodeUtf8(source), owner, edits, renames, limits);
     const sheetId = shared.sheets.find(sheet => sheet.nativePart === owner.part)?.sheetId ?? owner.sheetId;
-    files.set(part, encodeUtf8(edits.length ? patchNativeDrawingAnchors(patched, sheetId, preview.metadata.workbook, preview.annotations) : patched));
+    files.set(part, encodeUtf8(preview && drawingParts.has(part) ? patchNativeDrawingAnchors(patched, sheetId, preview.metadata.workbook, preview.annotations, limits) : patched));
   }
   for (const { sheet } of sheets) {
     let source = decodeUtf8(files.get(sheet.nativePart)!);

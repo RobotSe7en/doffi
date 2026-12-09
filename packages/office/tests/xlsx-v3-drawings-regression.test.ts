@@ -1,9 +1,12 @@
 import { readFileSync } from "node:fs";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
-import { createWorkbookKernelSession, InMemoryWorkbookChunkStore, projectWorkbookV3Preview } from "@doffi/core";
+import { createWorkbookKernelSession, DEFAULT_DOCUMENT_READ_LIMITS, InMemoryWorkbookChunkStore, projectWorkbookV3Preview } from "@doffi/core";
+import * as core from "@doffi/core";
 import type { WorkbookDrawingAnchor, WorkbookKernelSession } from "@doffi/core";
 import { exportChunkedPackageToXlsx, importXlsxToChunkedPackage } from "../src/xlsx-v3/codec.js";
+import * as drawingPatch from "../src/xlsx-v3/drawing-patch.js";
+import { patchWorkbookStructure } from "../src/xlsx-v3/structural-patch.js";
 const source = (name: string) => unzipSync(new Uint8Array(readFileSync(new URL("../../../examples/xlsx/" + name + ".xlsx", import.meta.url))));
 async function open(bytes: Uint8Array) {
   const store = new InMemoryWorkbookChunkStore({ formatVersion: 2, documentId: "drawing-edits", kind: "workbook", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
@@ -21,6 +24,36 @@ function unequalAxes(files: Record<string, Uint8Array>): void {
   const path = "xl/worksheets/sheet1.xml";
   files[path] = strToU8(strFromU8(files[path]!).replace("<sheetData>", '<cols><col min="1" max="1" width="20" customWidth="1"/><col min="4" max="4" width="30" customWidth="1"/></cols><sheetData>').replace('<row r="1">', '<row r="1" ht="30" customHeight="1">').replace("</sheetData>", '<row r="4" ht="45" customHeight="1"/><row r="12"><c r="L12"><v>1</v></c></row></sheetData>'));
 }
+it.each(["08-images-shapes", "09-classic-notes", "07-three-charts"])("only parses drawing/note parts for anchor updates in %s", async name => {
+  const files = source(name), { session } = await open(zipSync(files));
+  const projection = vi.spyOn(core, "projectWorkbookV3Preview"), anchors = vi.spyOn(drawingPatch, "patchNativeDrawingAnchors");
+  try {
+    const sheet = session.getStyles().workbook.sheets[0]!.sheetId;
+    await session.renameSheet(sheet, "Renamed"); projection.mockClear();
+    patchWorkbookStructure(new Map(Object.entries(files)), session.getStyles().workbook, DEFAULT_DOCUMENT_READ_LIMITS);
+    expect(projection).not.toHaveBeenCalled(); expect(anchors).not.toHaveBeenCalled();
+    await session.insertRows(sheet, 0); anchors.mockClear();
+    patchWorkbookStructure(new Map(Object.entries(files)), session.getStyles().workbook, DEFAULT_DOCUMENT_READ_LIMITS);
+    expect(anchors.mock.calls.length).toBeGreaterThan(0);
+    for (const [xml] of anchors.mock.calls) {
+      expect(xml).not.toMatch(/<sheetData\b|<c:chartSpace\b|<table\b/);
+      expect(xml).toMatch(/<(?:\w+:)?wsDr\b|<comments\b|<xml\b/);
+    }
+  } finally { projection.mockRestore(); anchors.mockRestore(); await session.dispose(); }
+});
+
+it("enforces XML byte, node, depth and DTD limits when patching native drawing anchors", async () => {
+  const files = source("08-images-shapes"), { session } = await open(zipSync(files));
+  try {
+    const snapshot = preview(session), xml = strFromU8(files["xl/drawings/drawing1.xml"]!), sheet = session.getStyles().workbook.sheets[0]!.sheetId;
+    for (const override of [{ maxFileBytes: strToU8(xml).byteLength - 1 }, { maxNodes: 1 }, { maxDepth: 1 }]) {
+      expect(() => drawingPatch.patchNativeDrawingAnchors(xml, sheet, snapshot.metadata.workbook, snapshot.annotations, { ...DEFAULT_DOCUMENT_READ_LIMITS, ...override })).toThrow(expect.objectContaining({ code: "ResourceLimitExceeded" }));
+    }
+    const dtd = xml.replace(/<\?xml[^>]*\?>/, "");
+    expect(() => drawingPatch.patchNativeDrawingAnchors("<!DOCTYPE wsDr>" + dtd, sheet, snapshot.metadata.workbook, snapshot.annotations, DEFAULT_DOCUMENT_READ_LIMITS)).toThrow(/DTD/);
+  } finally { await session.dispose(); }
+});
+
 it.each(["twoCell", "oneCell", "absolute"])("keeps %s drawing response, physical dimensions and untouched native object XML through two exports", async mode => {
   const files = source("08-images-shapes"); unequalAxes(files); const drawing = "xl/drawings/drawing1.xml";
   files[drawing] = strToU8(strFromU8(files[drawing]!).replace('editAs="twoCell"', `editAs="${mode}"`));

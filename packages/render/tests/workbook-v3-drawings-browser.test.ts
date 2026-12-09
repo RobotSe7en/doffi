@@ -48,15 +48,21 @@ it("rejects executable attributes and external inline CSS before connecting chun
 it("projects a native visible classic note without exposing raw VML or creating grid cell DOM", async () => {
   const files = new Map(readDocumentZip(new Uint8Array(await readFile(new URL("../../../examples/xlsx/09-classic-notes.xlsx", import.meta.url)))));
   const part = "xl/drawings/comments.vml";
-  files.set(part, new TextEncoder().encode(new TextDecoder().decode(files.get(part)).replace("visibility:hidden", "visibility:visible")));
+  files.set(part, new TextEncoder().encode(new TextDecoder().decode(files.get(part)).replace("visibility:hidden", "visibility:visible").replace("5, 20, 5, 4", "30, 20, 100, 4")));
   const harness = await createWorkbookUIBrowser({ rows: 100, columns: 20, formulas: 20, importBytes: writeOpcZip(files) });
   try {
     const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{
       await window.openWorkbook();const e=window.__workbookUIEditor,s=window.workbookSession,layer=e.surface.element.querySelector('[data-workbook-v3-drawings]'),root=layer?.shadowRoot,box=root?.querySelector('[data-office-view="workbook-note-box"]'),before=s.previewRevision,text=box?.textContent??'',notes=root?.querySelectorAll('[data-office-view="workbook-note-box"]').length??0;const area=root?.querySelector('[data-office-view="workbook-note"] [style*="flex-direction"]'),r=area?.getBoundingClientRect(),hit=r&&document.elementFromPoint(r.x+2,r.y+2),hitInNote=!!hit&&!!box?.contains(hit),pointer=area&&getComputedStyle(area).pointerEvents;
       e.surface.scroller.scrollBy(32,24);await e.surface.settled();const unchanged=before===s.previewRevision&&!s.canUndo,raw=root?.querySelectorAll('shape,shapetype,ClientData').length??0,cells=e.element.querySelectorAll('td,tr').length;
-      await e.dispose();await s.dispose();return{text,notes,unchanged,raw,cells,hitInNote,pointer,errors:window.__workbookErrors};
+      const extentBefore={left:e.surface.scroller.maxLeft,top:e.surface.scroller.maxTop},count=()=>root.querySelectorAll('[data-office-view="workbook-note-box"]').length;
+      await s.deleteRows(e.surface.sheetId,1,1);await e.surface.settled();const afterDelete=count(),extentAfter={left:e.surface.scroller.maxLeft,top:e.surface.scroller.maxTop},size=e.surface.viewportSize,metrics=e.surface.axisMetrics,gridExtent={left:Math.max(0,metrics.totalWidth-size.width),top:Math.max(0,metrics.totalHeight-size.height)};
+      await s.undo();await e.surface.settled();const afterUndo=count(),restoredExtent={left:e.surface.scroller.maxLeft,top:e.surface.scroller.maxTop};await s.redo();await e.surface.settled();const afterRedo=count();
+      await e.dispose();await s.dispose();return{text,notes,unchanged,raw,cells,hitInNote,pointer,afterDelete,afterUndo,afterRedo,extentBefore,extentAfter,gridExtent,restoredExtent,errors:window.__workbookErrors};
     })()`);
     expect(result.hitInNote).toBe(false); expect(result.pointer).toBe("none"); expect(result.notes).toBeGreaterThan(0); expect(result.text).toContain("预算😀禰󠄀"); expect(result.unchanged).toBe(true); expect(result.raw).toBe(0); expect(result.cells).toBe(0); expect(result.errors).toEqual([]); expect(harness.errors).toEqual([]);
+    expect(result.afterDelete).toBe(0); expect(result.afterUndo).toBe(result.notes); expect(result.afterRedo).toBe(0);
+    expect(result.extentBefore.left).toBeGreaterThan(result.extentAfter.left); expect(result.extentBefore.top).toBeGreaterThan(result.extentAfter.top);
+    expect(result.extentAfter).toEqual(result.gridExtent); expect(result.restoredExtent).toEqual(result.extentBefore);
   } finally { await harness.close(); }
 }, 120000);
 

@@ -129,12 +129,14 @@ export class CanvasWorkbookSurface {
     if (this.disposed || request !== this.generation) { this.dropped++; return; }
     if (fetchMetrics) this.fetchedMetricsVersion = targetVersion;
     const drawings = this.drawings?.hasContent(sheetId) ? this.drawings : undefined;
+    const clearDrawings = !drawings && this.drawings && (this.drawings.hasView || this.drawingExtent.width !== 0 || this.drawingExtent.height !== 0);
+    if (clearDrawings) { this.drawings!.clearView(); this.drawingExtent = { width: 0, height: 0 }; }
     if (drawings) {
       try { this.drawingExtent = await drawings.prepareGeometry(sheetId, targetVersion); }
       catch (error) { if (this.disposed || request !== this.generation) return; throw error; }
       if (this.disposed || request !== this.generation) { this.dropped++; return; }
     }
-    if (drawings || metrics.totalWidth !== this.metrics.totalWidth || metrics.totalHeight !== this.metrics.totalHeight) this.scroller.configure(Math.max(metrics.totalWidth, this.drawingExtent.width), Math.max(metrics.totalHeight, this.drawingExtent.height), size.width, size.height);
+    if (drawings || clearDrawings || metrics.totalWidth !== this.metrics.totalWidth || metrics.totalHeight !== this.metrics.totalHeight) this.scroller.configure(Math.max(metrics.totalWidth, this.drawingExtent.width), Math.max(metrics.totalHeight, this.drawingExtent.height), size.width, size.height);
     const position = this.scroller.position;
     const axis = await this.session.resolveAxisWindow(sheetId, position.top, position.left, size.width, size.height);
     if (this.disposed || request !== this.generation) { this.dropped++; return; }

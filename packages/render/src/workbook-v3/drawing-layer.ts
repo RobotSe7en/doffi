@@ -63,6 +63,7 @@ export class WorkbookV3DrawingLayer {
   }
   clearView(): void { this.cancel(); this.cache.clear(); this.active?.dispose(); this.active = undefined; this.view.replaceChildren(); this.extent = { width: 0, height: 0 }; this.geometryKey = undefined; }
   invalidateFonts(): void { this.cache.clear(); this.probes.clear(); }
+  get hasView(): boolean { return this.view.hasChildNodes(); }
   get contentExtent(): { width: number; height: number } { return this.extent; }
   async prepareGeometry(sheetId: string, version: number): Promise<{ width: number; height: number }> {
     const generation = ++this.geometryGeneration;
