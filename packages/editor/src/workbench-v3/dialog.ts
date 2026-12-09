@@ -45,6 +45,7 @@ export function createWorkbenchDialog(document: Document, options: WorkbenchDial
   let active = 0;
   const indexOf = (tab: number | string): number => typeof tab === "number" ? tab : choices.findIndex(item => item.button.textContent === tab);
   const select = (index: number): void => { if (index < 0) { active = -1; for (const item of choices) { item.button.setAttribute("aria-selected", "false"); item.button.tabIndex = -1; item.panel.hidden = true; } return; } if (!choices[index] || choices[index]!.button.disabled || choices[index]!.button.hidden) return; active = index; choices.forEach((item, i) => { item.button.setAttribute("aria-selected", String(i === index)); item.button.tabIndex = i === index ? 0 : -1; item.panel.hidden = i !== index; }); };
+  const reconcileTabs = (): void => { const current = choices[active]; if (!current || current.button.disabled || current.button.hidden) select(choices.findIndex(item => !item.button.disabled && !item.button.hidden)); };
   const showError = (reason: unknown): void => { alert.textContent = reason instanceof Error ? reason.message : String(reason); alert.hidden = false; };
   const dispose = (): void => { if (disposed) return; disposed = true; if (dialog.open) dialog.close(); stopLabels?.(); stopLabels = undefined; dialog.remove(); };
   const close = (): void => { if (!busy && dialog.open) dialog.close(); else if (!busy) dispose(); };
@@ -75,11 +76,11 @@ export function createWorkbenchDialog(document: Document, options: WorkbenchDial
   }
   return { dialog, content, footer,
     get activeTab(): number { return active; }, selectTab(tab): void { select(indexOf(tab)); },
-    setTabDisabled(tab, disabled): void { const item = choices[indexOf(tab)]; if (!item) return; item.button.disabled = disabled; if (disabled && !item.panel.hidden) select(choices.findIndex(choice => !choice.button.disabled && !choice.button.hidden)); },
-    setTabHidden(tab, hidden): void { const item = choices[indexOf(tab)]; if (!item) return; item.button.hidden = hidden; if (hidden && !item.panel.hidden) select(choices.findIndex(choice => !choice.button.disabled && !choice.button.hidden)); },
+    setTabDisabled(tab, disabled): void { const item = choices[indexOf(tab)]; if (!item) return; item.button.disabled = disabled; reconcileTabs(); },
+    setTabHidden(tab, hidden): void { const item = choices[indexOf(tab)]; if (!item) return; item.button.hidden = hidden; reconcileTabs(); },
     tab(label: string): HTMLDivElement {
       const button = document.createElement("button"), panel = document.createElement("div"), index = choices.length;
-      button.type = "button"; button.textContent = label; button.id = id + "-tab-" + index; panel.id = id + "-panel-" + index; button.setAttribute("role", "tab"); button.setAttribute("aria-controls", panel.id); panel.setAttribute("role", "tabpanel"); panel.setAttribute("aria-labelledby", button.id); tabs.hidden = false; tabs.append(button); content.append(panel); choices.push({ button, panel }); select(0);
+      button.type = "button"; button.textContent = label; button.id = id + "-tab-" + index; panel.id = id + "-panel-" + index; panel.hidden = true; button.setAttribute("role", "tab"); button.setAttribute("aria-controls", panel.id); button.setAttribute("aria-selected", "false"); button.tabIndex = -1; panel.setAttribute("role", "tabpanel"); panel.setAttribute("aria-labelledby", button.id); tabs.hidden = false; tabs.append(button); content.append(panel); choices.push({ button, panel }); reconcileTabs();
       button.addEventListener("click", () => select(index)); button.addEventListener("keydown", event => { if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return; event.preventDefault(); const available = choices.filter(item => !item.button.disabled && !item.button.hidden), at = available.findIndex(item => item.button === button), next = event.key === "Home" ? 0 : event.key === "End" ? available.length - 1 : (at + (event.key === "ArrowRight" ? 1 : -1) + available.length) % available.length, item = available[next]; if (item) { select(choices.indexOf(item)); item.button.focus(); } }); return panel;
     },
     show(): void {

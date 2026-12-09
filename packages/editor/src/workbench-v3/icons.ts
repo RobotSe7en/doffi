@@ -117,6 +117,10 @@ export function workbenchCommandIcon(id: string): OfficeIconName | undefined {
   return commandIcons[id] ?? (/^table-(?:row|column)-/.test(id) ? /delete/.test(id) ? "deleteCells" : "insertCells" : undefined);
 }
 const commandIcons: Readonly<Record<string, OfficeIconName>> = {
+  "vertical-super": "superscript", "vertical-sub": "subscript", "format-marks": "paragraphMark", "styles-pane": "styles", "style-from-selection": "quickStyles", "list-pane": "list", "tabs-dialog": "textDirection",
+  "clear-text-format": "clearFormat", "font-color": "palette", "fill-color": "fill", "character-spacing": "spacing", "text-bullet": "list", "text-numbering": "numbering", "text-level-down": "outdent", "text-level-up": "indent", "text-align-left": "left", "text-align-center": "center", "text-align-right": "right", "text-align-justify": "justify",
+  "vertical-top": "verticalTop", "vertical-center": "verticalCenter", "vertical-bottom": "verticalBottom", "merge-center": "merge", "merge-clear": "merge", "named-style-new": "cellStyles", "named-style-menu": "cellStyles", "sheet-manager": "table",
+  "format-数字": "decimalsMore", "format-对齐": "center", "format-字体": "fontBorder", "format-边框": "table", "format-填充": "fill", "clear-all": "eraser", "clear-contents": "eraser", "clear-formats": "clearFormat", "fill-series": "fill",
   new: "file", open: "folder", "export-native": "download", "export-pdf": "pdf", "export-png": "image", print: "print", "print-system": "print",
   undo: "undo", redo: "redo", copy: "copy", cut: "cut", paste: "paste", "paste-merge": "paste", "paste-plain": "paste",
   "format-painter": "brush", "font-dialog": "launcher", "paragraph-dialog": "launcher", "format-cells": "launcher", "paste-special": "paste",

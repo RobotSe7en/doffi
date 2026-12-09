@@ -42,8 +42,16 @@ window.foundation = { createWorkbenchDialog, createWorkbenchMenu, ensureWorkbenc
       menu.element.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); const nestedEsc = dialog.dialog.open && menu.element.hidden; menu.open(); scope.dispatchEvent(new Event("scroll", { bubbles: false, composed: false })); const shadowScrollClosed = menu.element.hidden; menu.dispose();
       changed = true; input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); await new Promise(yes => setTimeout(yes, 30));
       const hiddenDialog = api.createWorkbenchDialog(document, { title: "隐藏校验", container: scope, onSubmit() {} });
-      hiddenDialog.tab("常规"); const hiddenPanel = hiddenDialog.tab("高级"), required = document.createElement("input"); required.required = true; hiddenPanel.append(required); hiddenDialog.show(); hiddenDialog.footer.querySelector(".primary").click();
+      hiddenDialog.tab("常规"); const hiddenPanel = hiddenDialog.tab("高级"), required = document.createElement("input"); required.required = true; hiddenPanel.append(required); hiddenDialog.setTabHidden("高级", true); hiddenDialog.setTabDisabled("高级", true); hiddenDialog.show(); hiddenDialog.footer.querySelector(".primary").click();
       const hiddenInvalidShown = !hiddenPanel.hidden && shadow.activeElement === required; hiddenDialog.dispose();
+      const dynamic = api.createWorkbenchDialog(document, { title: "动态页签", container: scope });
+      const panels = [dynamic.tab("一"), dynamic.tab("二"), dynamic.tab("三")]; dynamic.setTabDisabled(1, true); dynamic.show();
+      const tabButtons = dynamic.dialog.querySelectorAll('[role="tab"]'); tabButtons[0].focus(); tabButtons[0].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
+      const skipped = dynamic.activeTab === 2 && shadow.activeElement === tabButtons[2]; dynamic.setTabHidden(2, true); const fallback = dynamic.activeTab === 0 && panels[2].hidden;
+      dynamic.setTabDisabled(0, true); const emptyTabs = dynamic.activeTab === -1 && panels.every((panel: HTMLElement) => panel.hidden);
+      dynamic.setTabDisabled(1, false); const restoredTab = dynamic.activeTab === 1 && !panels[1].hidden && tabButtons[1].tabIndex === 0;
+      dynamic.setTabHidden(2, false); tabButtons[1].dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true, cancelable: true })); const endTab = dynamic.activeTab === 2;
+      const dynamicTabs = skipped && fallback && emptyTabs && restoredTab && endTab; dynamic.dispose();
       let disposedRestore = 0; const doomed = api.createWorkbenchDialog(document, { title: "卸载", container: scope, restoreFocus() { disposedRestore++; } }); doomed.show(); doomed.dispose(); await new Promise(yes => setTimeout(yes, 30));
       trigger.focus(); const implicit = api.createWorkbenchDialog(document, { title: "影子焦点", container: scope }); implicit.show(); implicit.close(); await new Promise(yes => setTimeout(yes, 30)); const shadowTriggerRestored = shadow.activeElement === trigger;
       let contextual = false;
@@ -52,9 +60,9 @@ window.foundation = { createWorkbenchDialog, createWorkbenchMenu, ensureWorkbenc
       const canvasControl = document.createElement("button"), menuControl = document.createElement("button"), unmanagedMenu = document.createElement("div"); canvasControl.dataset.commandId = menuControl.dataset.commandId = "native"; unmanagedMenu.className = "doffi-wb-menu"; unmanagedMenu.append(menuControl); shell.content.append(canvasControl); shell.element.append(unmanagedMenu); shell.refresh(); const unmanagedUnchanged = !canvasControl.disabled && !menuControl.disabled;
       const fileButton = shell.header.querySelector("button")!; shell.update({ busy: true }); const busyFileDisabled = fileButton.disabled; shell.update({ busy: false }); const idleFileEnabled = !fileButton.disabled;
       contextual = true; shell.refresh(); shell.setTab("custom"); const contextualShown = shell.activeTab === "custom"; contextual = false; shell.refresh(); const contextualFallback = shell.activeTab === "home"; shell.dispose(); registry.dispose();
-      return { hiddenInvalidShown, disposedRestore, shadowTriggerRestored, unmanagedUnchanged, busyFileDisabled, idleFileEnabled, contextualShown, contextualFallback, secure: window.isSecureContext, styles: shadow.querySelectorAll('style[data-doffi-style="test"]').length, invalid, nestedEsc, shadowScrollClosed, fits: rect.left >= 8 && rect.right <= 382 && rect.top >= 8 && rect.bottom <= 836, separators, revision, restored, removed: !dialog.dialog.isConnected };
+      return { dynamicTabs, hiddenInvalidShown, disposedRestore, shadowTriggerRestored, unmanagedUnchanged, busyFileDisabled, idleFileEnabled, contextualShown, contextualFallback, secure: window.isSecureContext, styles: shadow.querySelectorAll('style[data-doffi-style="test"]').length, invalid, nestedEsc, shadowScrollClosed, fits: rect.left >= 8 && rect.right <= 382 && rect.top >= 8 && rect.bottom <= 836, separators, revision, restored, removed: !dialog.dialog.isConnected };
     });
-    expect(result).toMatchObject({ hiddenInvalidShown: true, disposedRestore: 0, shadowTriggerRestored: true, unmanagedUnchanged: true, busyFileDisabled: true, idleFileEnabled: true, contextualShown: true, contextualFallback: true, secure: false, styles: 1, invalid: true, nestedEsc: true, shadowScrollClosed: true, fits: true, separators: 1, revision: 1, restored: { submitted: true, userChanged: true }, removed: true }); expect(h.errors).toEqual([]);
+    expect(result).toMatchObject({ dynamicTabs: true, hiddenInvalidShown: true, disposedRestore: 0, shadowTriggerRestored: true, unmanagedUnchanged: true, busyFileDisabled: true, idleFileEnabled: true, contextualShown: true, contextualFallback: true, secure: false, styles: 1, invalid: true, nestedEsc: true, shadowScrollClosed: true, fits: true, separators: 1, revision: 1, restored: { submitted: true, userChanged: true }, removed: true }); expect(h.errors).toEqual([]);
   } finally { await h.close(); }
 });
 
@@ -116,6 +124,9 @@ window.daily = { ...combo, ...color, ...pane, createWorkbenchDialog, attachWorkb
       combo.input.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true })); const active = combo.input.getAttribute("aria-activedescendant");
       combo.input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); await new Promise(yes => setTimeout(yes, 0));
       const committed = commits[0] === "Arial" && hovered[hovered.length - 1] === null;
+      combo.input.value = "Doffi Missing Daily Font ".repeat(12); combo.input.focus({ preventScroll: true }); combo.open(); combo.input.scrollLeft = 400;
+      await new Promise(yes => setTimeout(yes, 40)); const inputScroll = combo.input.scrollLeft > 0 && !combo.popup.hidden;
+      combo.close(); combo.input.value = "Arial";
       const oldHeight = document.body.style.minHeight; document.body.style.minHeight = "2000px";
       window.scrollTo(0, 20); combo.open(); await new Promise(yes => setTimeout(yes, 40));
       const queuedScroll = window.scrollY === 20 && !combo.popup.hidden;
@@ -132,6 +143,14 @@ window.daily = { ...combo, ...color, ...pane, createWorkbenchDialog, attachWorkb
       function triggerFocus(): void { const outside = document.createElement("button"); parent.append(outside); outside.focus(); outside.remove(); }
       const comboBlur = combo.popup.hidden && hovered[hovered.length - 1] === null;
       const highlight = api.createWorkbenchColorMenu(parent, { label: "突出显示", highlight: true, apply() {} }); highlight.open(); const highlights = highlight.popup.querySelectorAll(".wb-highlight-grid button").length; highlight.dispose();
+      let permission = "denied", localCalls = 0, releaseLocal: ((faces: { family: string }[]) => void) | undefined;
+      Object.defineProperty(navigator, "permissions", { configurable: true, value: { query: async () => ({ state: permission }) } });
+      Object.defineProperty(window, "queryLocalFonts", { configurable: true, value: () => { localCalls++; return localCalls === 1 ? Promise.resolve([{ family: "System Face" }]) : new Promise(yes => { releaseLocal = yes; }); } });
+      const local = api.createWorkbenchComboBox(parent, { label: "系统字体", options: ["Arial"], queryLocalFonts: true, commit() {} }); local.open();
+      const moreLocal = (): HTMLButtonElement => Array.from(local.popup.querySelectorAll("button")).find((button: any) => button.textContent === "更多系统字体…") as HTMLButtonElement;
+      moreLocal().click(); await new Promise(yes => setTimeout(yes, 0)); const deniedFonts = localCalls === 0 && local.element.querySelector('[role="alert"]').textContent.includes("已被拒绝");
+      permission = "granted"; moreLocal().click(); await new Promise(yes => setTimeout(yes, 0)); const systemFonts = localCalls === 1 && Array.from(local.popup.querySelectorAll('[role="option"]')).some((button: any) => button.textContent === "System Face");
+      moreLocal().click(); await new Promise(yes => setTimeout(yes, 0)); local.dispose(); releaseLocal?.([{ family: "Late Face" }]); await new Promise(yes => setTimeout(yes, 0)); const lateLocalDisposed = !local.element.isConnected && !parent.textContent.includes("Late Face");
       const trigger = document.createElement("button"); parent.append(trigger); trigger.focus(); let closed = 0;
       const first = api.createWorkbenchDockedPane(document, { title: "样式", container: parent, trigger, onClose() { closed++; } }); const second = api.createWorkbenchDockedPane(document, { title: "列表", container: parent, trigger }); const exclusive = !first.panel.isConnected && second.panel.isConnected && closed === 1;
       second.panel.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); const paneFocus = shadow.activeElement === trigger;
@@ -139,8 +158,8 @@ window.daily = { ...combo, ...color, ...pane, createWorkbenchDialog, attachWorkb
       let launched = 0; const registry = api.createWorkbenchCommandRegistry([{ id: "font-dialog", label: "字体", editing: true, run() { launched++; } }], () => ({ mode: "readonly", composing: false, selection: true }));
       const shell = api.createRibbonShell(parent, { kind: "document", target: registry, mode: "edit", onModeChange() {}, tabs: [{ id: "home", label: "开始", render(panel: HTMLElement) { api.createWorkbenchGroup(panel, "字体", { id: "font-dialog", target: registry }); } }] }); shell.refresh(); const gated = shell.panel.querySelector(".wb-group-launcher").disabled; shell.dispose(); registry.dispose();
       combo.open(); combo.dispose(); color.dispose(); first.dispose(); second.dispose();
-      return { queuedScroll, movedScroll, internalScroll, stableUpdate, recentColor, colorStable, colorBlur, comboFocus, comboBlur, groups, cancelled, debounced, filtered, active: !!active, committed, count, dynamic, gridKey, custom, highlights, exclusive, paneFocus, fieldDisposed, fieldId: !!fieldId, gated, launched, disposed: !combo.element.isConnected && !color.element.isConnected, secure: window.isSecureContext };
+      return { inputScroll, deniedFonts, systemFonts, lateLocalDisposed, queuedScroll, movedScroll, internalScroll, stableUpdate, recentColor, colorStable, colorBlur, comboFocus, comboBlur, groups, cancelled, debounced, filtered, active: !!active, committed, count, dynamic, gridKey, custom, highlights, exclusive, paneFocus, fieldDisposed, fieldId: !!fieldId, gated, launched, disposed: !combo.element.isConnected && !color.element.isConnected, secure: window.isSecureContext };
     });
-    expect(result).toMatchObject({ queuedScroll: true, movedScroll: true, internalScroll: true, stableUpdate: true, recentColor: true, colorStable: true, colorBlur: true, comboFocus: true, comboBlur: true, groups: ["主题字体", "最近使用的字体", "常用中文字体", "西文与系统字体"], cancelled: true, debounced: true, filtered: true, active: true, committed: true, count: 60, dynamic: true, gridKey: true, custom: true, highlights: 15, exclusive: true, paneFocus: true, fieldDisposed: true, fieldId: true, gated: true, launched: 0, disposed: true, secure: false }); expect(h.errors).toEqual([]);
+    expect(result).toMatchObject({ inputScroll: true, deniedFonts: true, systemFonts: true, lateLocalDisposed: true, queuedScroll: true, movedScroll: true, internalScroll: true, stableUpdate: true, recentColor: true, colorStable: true, colorBlur: true, comboFocus: true, comboBlur: true, groups: ["主题字体", "最近使用的字体", "常用中文字体", "西文与系统字体"], cancelled: true, debounced: true, filtered: true, active: true, committed: true, count: 60, dynamic: true, gridKey: true, custom: true, highlights: 15, exclusive: true, paneFocus: true, fieldDisposed: true, fieldId: true, gated: true, launched: 0, disposed: true, secure: false }); expect(h.errors).toEqual([]);
   } finally { await h.close(); }
 });
