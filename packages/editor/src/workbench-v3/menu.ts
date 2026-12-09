@@ -2,6 +2,7 @@ import { createWorkbenchId } from "./contracts.js";
 import type { WorkbenchContextMenuItem } from "./contracts.js";
 import { ensureWorkbenchStyle } from "./style-inject.js";
 import { workbenchChromeStyles } from "./styles.js";
+import { captureWorkbenchScroll } from "./scroll-state.js";
 export interface WorkbenchMenuOptions {
   readonly container: HTMLElement;
   readonly trigger?: HTMLElement;
@@ -48,7 +49,8 @@ export function createWorkbenchMenu(options: WorkbenchMenuOptions): WorkbenchMen
     document.addEventListener("focusin", outsideFocus, { capture: true, signal });
     const root = options.container.getRootNode(); if (root !== document) root.addEventListener("focusin", outsideFocus, { capture: true, signal });
     view.addEventListener("blur", () => close(), { signal }); view.addEventListener("resize", () => close(), { signal });
-    const onScroll = (event: Event): void => { if (event.target !== element && !element.contains(event.target as Node)) close(); };
+    const scrollChanged = captureWorkbenchScroll(options.trigger ?? options.container);
+    const onScroll = (event: Event): void => { if (event.target !== element && !element.contains(event.target as Node) && scrollChanged(event)) close(); };
     document.addEventListener("scroll", onScroll, { capture: true, signal });
     if (root !== document) root.addEventListener("scroll", onScroll, { capture: true, signal });
   };

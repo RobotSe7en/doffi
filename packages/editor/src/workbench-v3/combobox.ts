@@ -4,6 +4,7 @@ import { createWorkbenchId } from "./contracts.js";
 import { CJK_FONTS } from "./font-presets.js";
 import { ensureWorkbenchStyle } from "./style-inject.js";
 import { workbenchChromeStyles } from "./styles.js";
+import { captureWorkbenchScroll } from "./scroll-state.js";
 export type WorkbenchValues<T> = readonly T[] | (() => readonly T[]);
 export interface WorkbenchComboBoxOptions {
   readonly label: string;
@@ -43,6 +44,7 @@ export function createWorkbenchComboBox(parent: HTMLElement, options: WorkbenchC
   const controller = new view.AbortController(), signal = controller.signal;
   let config = options, current = options.value ?? "", dirty = false, active = -1, disposed = false, pending = false, epoch = 0, timer: number | undefined, choices: string[] = [], localFonts: string[] = [], recent: string[] = [];
   let hovered: string | null = null, initialized = false;
+  let scrollChanged: ((event: Event) => boolean) | undefined;
   element.className = "wb-combobox " + (options.className ?? "");
   input.type = "text"; input.spellcheck = false; input.autocomplete = "off"; input.setAttribute("role", "combobox"); input.setAttribute("aria-autocomplete", "list"); input.setAttribute("aria-controls", id); input.setAttribute("aria-expanded", "false");
   toggle.type = "button"; toggle.textContent = "▾"; toggle.tabIndex = -1; toggle.setAttribute("aria-controls", id); toggle.setAttribute("aria-haspopup", "listbox");
@@ -118,7 +120,7 @@ export function createWorkbenchComboBox(parent: HTMLElement, options: WorkbenchC
     const rect = element.getBoundingClientRect(), width = Math.min(view.innerWidth - 16, Math.max(rect.width, font() ? 280 : 110)), below = view.innerHeight - rect.bottom - 8, above = rect.top - 8, up = below < 160 && above > below, height = Math.max(40, Math.min(360, up ? above : below));
     popup.style.width = width + "px"; popup.style.maxHeight = height + "px"; popup.style.left = Math.max(8, Math.min(rect.left, view.innerWidth - width - 8)) + "px"; popup.style.top = Math.max(8, up ? rect.top - Math.min(popup.scrollHeight, height) : rect.bottom) + "px";
   };
-  const open = (): void => { if (disposed || input.disabled) return; popup.hidden = false; input.setAttribute("aria-expanded", "true"); toggle.setAttribute("aria-expanded", "true"); render(); position(); };
+  const open = (): void => { if (disposed || input.disabled) return; popup.hidden = false; input.setAttribute("aria-expanded", "true"); toggle.setAttribute("aria-expanded", "true"); render(); position(); scrollChanged = captureWorkbenchScroll(element); };
   const syncDisabled = (): void => { input.disabled = toggle.disabled = !!config.disabled || pending; element.setAttribute("aria-disabled", String(input.disabled)); if (input.disabled) close(); };
   const prevent = (event: Event): void => { if (!(event.target as Element).matches('input[type="color"],input[type="text"]')) event.preventDefault(); };
   popup.addEventListener("pointerdown", prevent, { signal }); popup.addEventListener("mousedown", prevent, { signal });
@@ -137,7 +139,7 @@ export function createWorkbenchComboBox(parent: HTMLElement, options: WorkbenchC
   document.addEventListener("pointerdown", event => { if (!event.composedPath().includes(element)) close(); }, { capture: true, signal });
   const outsideFocus = (event: Event): void => { if (!event.composedPath().includes(element)) close(); };
   document.addEventListener("focusin", outsideFocus, { capture: true, signal });
-  const scroll = (event: Event): void => { if (!event.composedPath().includes(popup)) close(); };
+  const scroll = (event: Event): void => { if (!popup.hidden && !event.composedPath().includes(popup) && scrollChanged?.(event)) close(); };
   document.addEventListener("scroll", scroll, { capture: true, signal }); const root = element.getRootNode(); if (root !== document) { root.addEventListener("scroll", scroll, { capture: true, signal }); root.addEventListener("focusin", outsideFocus, { capture: true, signal }); }
   view.addEventListener("blur", close, { signal }); view.addEventListener("resize", close, { signal });
   const update = (next: Partial<WorkbenchComboBoxOptions>): void => {
