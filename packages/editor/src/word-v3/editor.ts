@@ -325,7 +325,7 @@ export class WordV3Editor {
     if (!this.editable || this.input.composing) throw new DocumentError("InvalidOperation", "当前不能粘贴。");
     if (!data && this.localClipboard) data = { text: this.localClipboard.text, ...(this.localClipboard.content ? { content: this.localClipboard.content } : {}) };
     if (!data) throw new DocumentError("UnsupportedFeature", "浏览器不允许读取系统剪贴板，请使用 Ctrl/⌘+V。");
-    await this.paste(mode === "plainText" ? { text: data.text ?? "" } : data, mode);
+    await this.paste(mode === "plainText" && data.text !== undefined ? { text: data.text } : data, mode);
   }
   selectInlineImage(element: HTMLImageElement): void {
     if (!this.canvas.stage.contains(element) || element.closest("[data-word-native-object]")) throw new DocumentError("InvalidOperation", "图片不是可编辑行内对象。");

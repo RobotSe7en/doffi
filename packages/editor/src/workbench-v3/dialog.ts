@@ -54,7 +54,8 @@ export function createWorkbenchDialog(document: Document, options: WorkbenchDial
     cancel.addEventListener("click", close);
     accept.addEventListener("click", () => {
       if (busy || disposed) return;
-      if (Array.from(dialog.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>("input,select,textarea")).some(field => !field.reportValidity())) return;
+      const invalid = Array.from(dialog.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>("input,select,textarea")).find(field => !field.checkValidity());
+      if (invalid) { invalid.reportValidity(); showError(invalid.validationMessage); return; }
       busy = true; accept.disabled = cancel.disabled = true; alert.hidden = true;
       void Promise.resolve().then(options.onSubmit).then(() => { if (!disposed) { submitted = true; busy = false; dialog.close(); } }, reason => { if (!disposed) { busy = false; accept.disabled = cancel.disabled = false; showError(reason); } });
     });
@@ -68,7 +69,7 @@ export function createWorkbenchDialog(document: Document, options: WorkbenchDial
     show(): void {
       if (disposed || dialog.open) return; trigger ??= document.activeElement as HTMLElement | null; selection = options.selectionKey?.();
       (options.container ?? document.body).append(dialog); ensureWorkbenchStyle(dialog, "doffi-workbench-chrome", workbenchChromeStyles); stopLabels = observeOfficeCheckboxLabels(dialog);
-      try { dialog.showModal(); (dialog.querySelector<HTMLElement>("input:not(:disabled),textarea:not(:disabled),select:not(:disabled),button:not(:disabled)") ?? dialog).focus(); } catch (error) { dispose(); throw error; }
+      try { dialog.showModal(); (Array.from(content.querySelectorAll<HTMLElement>("input:not(:disabled),textarea:not(:disabled),select:not(:disabled)")).find(field => !field.closest("[hidden]")) ?? footer.querySelector<HTMLElement>("button.primary:not(:disabled)") ?? dialog.querySelector<HTMLElement>("button:not(:disabled)") ?? dialog).focus(); } catch (error) { dispose(); throw error; }
     }, close, error: showError, dispose,
   };
 }

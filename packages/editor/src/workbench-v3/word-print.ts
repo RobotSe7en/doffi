@@ -2,7 +2,7 @@ import { DocumentError } from "@doffi/core";
 import type { WordKernelSession } from "@doffi/core";
 import { renderWordV3Print } from "@doffi/render";
 import type { WordV3PrintDocument, WordV3PrintOptions } from "@doffi/render";
-export interface WordV3SessionPrintOptions extends Omit<WordV3PrintOptions, "container"> { readonly mode?: "system" | "preview"; readonly title?: string }
+export interface WordV3SessionPrintOptions extends Omit<WordV3PrintOptions, "container"> { readonly mode?: "system" | "preview"; readonly title?: string; readonly prepare?: () => Promise<void> }
 /** Print into the destination document so its live shadow trees reach print. */
 export async function printWordV3Session(session: WordKernelSession, options: WordV3SessionPrintOptions = {}): Promise<void> {
   for (const key of ["maxPages", "maxPrintNodes", "maxNodes", "maxLayoutPasses"] as const) if (options[key] !== undefined && (!Number.isSafeInteger(options[key]) || options[key]! <= 0)) throw new DocumentError("ResourceLimitExceeded", "Word 打印预算无效：" + key);
@@ -20,7 +20,9 @@ export async function printWordV3Session(session: WordKernelSession, options: Wo
     destination.title = options.title ?? "打印预览"; destination.body.style.margin = "0";
     target.addEventListener(preview ? "beforeunload" : "afterprint", cleanup);
     if (!preview) timer = view.setTimeout(cleanup, 60000);
-    const { mode: _mode, title: _title, ...budgets } = options;
+    const { mode: _mode, title: _title, prepare, ...budgets } = options;
+    await (prepare ? prepare() : session.idle());
+    if (cleaned || popup?.closed) return;
     printed = await renderWordV3Print(session, { ...budgets, document: destination, container: destination.body });
     if (cleaned || popup?.closed) { printed.dispose(); return; }
     const pageStyle = destination.createElement("style"), rules: string[] = [];

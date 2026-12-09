@@ -192,7 +192,7 @@ export class WordV3Input {
     else if (this.host.editable && modifier && event.key === "Enter") invoke(() => commands.insertPageBreak());
     else if (this.host.editable && modifier && !event.altKey && ["e", "l", "r", "j"].includes(key)) invoke(() => commands.setParagraphProperties({ align: key === "e" ? "center" : key === "l" ? "left" : key === "r" ? "right" : "justify" }));
     else if (this.host.editable && modifier && ["[", "]"].includes(key)) invoke(() => {
-      const raw = wordV3SelectionFormat(this.host.session, this.host.selection.range)?.fontSize;
+      const pending = this.host.typingFormat, raw = pending && Object.prototype.hasOwnProperty.call(pending, "fontSize") ? pending.fontSize : wordV3SelectionFormat(this.host.session, this.host.selection.range)?.fontSize;
       const size = typeof raw === "number" ? raw : raw ? parseFloat(raw) * (/px$/i.test(raw) ? .75 : 1) : 12;
       return commands.setFontSize(Math.min(1638, Math.max(1, (Number.isFinite(size) ? size : 12) + (key === "]" ? 1 : -1))));
     });
