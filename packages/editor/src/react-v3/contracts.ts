@@ -19,7 +19,8 @@ export type PresentationEditorProps = PresentationV3EditorOptions & {
   readonly onEditorChange?: (editor: PresentationV3Editor | undefined) => void;
 };
 
-/** Workbench props update chrome without replacing the underlying editor. */
+/** Workbench props, including host fonts and missing-font diagnostics, update
+ * chrome without replacing the underlying editor. */
 export type WordWorkbenchProps = Omit<import("../workbench-v3/word-workbench.js").WordV3WorkbenchOptions, "disposeSession"> & {
   readonly onWorkbenchChange?: (workbench: import("../workbench-v3/word-workbench.js").WordV3WorkbenchInstance | undefined) => void;
   readonly onEditorChange?: (editor: WordV3Editor | undefined) => void;

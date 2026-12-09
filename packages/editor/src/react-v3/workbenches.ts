@@ -8,6 +8,8 @@ import type { WordWorkbenchProps, WorkbookWorkbenchProps, PresentationWorkbenchP
 
 function changedProps(previous: WorkbenchUpdate, props: WorkbenchUpdate, defaultTitle = "未命名"): WorkbenchUpdate {
   return {
+    ...(props.fonts === previous.fonts ? {} : { fonts: props.fonts ?? [] }),
+    ...(props.missingFonts === previous.missingFonts ? {} : { missingFonts: props.missingFonts ?? [] }),
     ...(props.title === previous.title ? {} : { title: props.title ?? defaultTitle }),
     ...(props.mode === previous.mode || props.mode === undefined ? {} : { mode: props.mode }),
     ...(props.busy === previous.busy ? {} : { busy: props.busy ?? false }),
@@ -33,7 +35,7 @@ export function WordWorkbench(props: WordWorkbenchProps): ReactElement {
   useEffect(() => {
     const { className: _className, ...options } = props, update = changedProps(prevRef.current, options, "新建文档"); prevRef.current = props;
     try { if (Object.keys(update).length) instance.current?.update(update); } catch (error) { latest.current.onError?.(error); }
-  }, [props.session, props.title, props.mode, props.busy, props.activeTab, props.hostActions]);
+  }, [props.session, props.title, props.mode, props.busy, props.activeTab, props.hostActions, props.fonts, props.missingFonts]);
   return createElement("div", { ref: container, className: props.className, style: { height: "100%", minHeight: 0 } });
 }
 export function WorkbookWorkbench(props: WorkbookWorkbenchProps): ReactElement {
@@ -53,7 +55,7 @@ export function WorkbookWorkbench(props: WorkbookWorkbenchProps): ReactElement {
   useEffect(() => {
     const { className: _className, ...options } = props, previous = prevRef.current, update = changedProps(previous, options); prevRef.current = props;
     try { if (Object.keys(update).length) instance.current?.update(update); if (props.agentRunIds !== previous.agentRunIds) instance.current?.setAgentRuns(props.agentRunIds ?? []); } catch (error) { latest.current.onError?.(error); }
-  }, [props.session, props.title, props.mode, props.busy, props.activeTab, props.hostActions, props.agentRunIds]);
+  }, [props.session, props.title, props.mode, props.busy, props.activeTab, props.hostActions, props.fonts, props.missingFonts, props.agentRunIds]);
   return createElement("div", { ref: container, className: props.className, style: { height: "100%", minHeight: 0 } });
 }
 export function PresentationWorkbench(props: PresentationWorkbenchProps): ReactElement {
@@ -69,6 +71,6 @@ export function PresentationWorkbench(props: PresentationWorkbenchProps): ReactE
   useEffect(() => {
     const { className: _className, ...options } = props, update = changedProps(prevRef.current, options); prevRef.current = props;
     try { if (Object.keys(update).length) instance.current?.update(update); } catch (error) { latest.current.onError?.(error); }
-  }, [props.session, props.title, props.mode, props.busy, props.activeTab, props.hostActions]);
+  }, [props.session, props.title, props.mode, props.busy, props.activeTab, props.hostActions, props.fonts, props.missingFonts]);
   return createElement("div", { ref: container, className: props.className, style: { height: "100%", minHeight: 0 } });
 }

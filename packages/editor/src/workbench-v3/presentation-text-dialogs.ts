@@ -74,8 +74,8 @@ export class PresentationV3TextTools {
     if (this.font && this.font.input.disabled === enabled("font-family")) this.font.setDisabled(!enabled("font-family")); if (this.size && this.size.input.disabled === enabled("font-size")) this.size.setDisabled(!enabled("font-size")); if (this.color && this.color.button.disabled === enabled("font-color")) this.color.setDisabled(!enabled("font-color"));
     if (!enabled("font-dialog") || !enabled("paragraph-dialog")) this.menus.forEach(menu => menu.close());
     const family = state.mixed?.fontFamily ? "" : state.fontFamily ?? state.ascii ?? "", size = state.mixed?.fontSize ? "" : state.fontSize === undefined ? "" : String(state.fontSize);
-    if (this.font?.input.value !== family && this.font?.input !== (this.font?.input.getRootNode() as Document | ShadowRoot).activeElement) this.font?.setValue(family);
-    if (this.size?.input.value !== size && this.size?.input !== (this.size?.input.getRootNode() as Document | ShadowRoot).activeElement) this.size?.setValue(size);
+    if (this.font && this.font.input.value !== family && this.font.input !== (this.font.input.getRootNode() as Document | ShadowRoot).activeElement) this.font.setValue(family);
+    if (this.size && this.size.input.value !== size && this.size.input !== (this.size.input.getRootNode() as Document | ShadowRoot).activeElement) this.size.setValue(size);
     if (this.color && this.color.button.dataset.currentColor !== state.color) { this.color.button.dataset.currentColor = state.color ?? ""; this.color.setValue(state.color ?? "#000000"); }
     for (const dialog of this.dialogs) { if (this.host.state()?.mode !== "edit" || this.host.state()?.textEditing?.composing) dialog.close(); }
   }

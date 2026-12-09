@@ -163,8 +163,8 @@ test("independent Vite 8 JavaScript host builds core/render/editor without React
   buildHost(consumer, `
 import { createWordKernelSession, createWorkbookKernelSession, createPresentationKernelSession, InMemoryChunkStore } from "@doffi/core";
 import { mountVirtualizedWordCanvas, CanvasWorkbookSurface, PresentationV3Stage } from "@doffi/render";
-import { mountWordV3Editor, mountWorkbookV3Editor, mountPresentationV3Editor, mountWordV3Workbench, mountWorkbookV3Workbench, mountPresentationV3Workbench } from "@doffi/editor";
-window.consumerApi = { createWordKernelSession, createWorkbookKernelSession, createPresentationKernelSession, InMemoryChunkStore, mountVirtualizedWordCanvas, CanvasWorkbookSurface, PresentationV3Stage, mountWordV3Editor, mountWorkbookV3Editor, mountPresentationV3Editor, mountWordV3Workbench, mountWorkbookV3Workbench, mountPresentationV3Workbench };
+import { mountWordV3Editor, mountWorkbookV3Editor, mountPresentationV3Editor, mountWordV3Workbench, mountWorkbookV3Workbench, mountPresentationV3Workbench, createWorkbenchComboBox, createWorkbenchColorMenu, createWorkbenchDockedPane, parseOfficeFontSize } from "@doffi/editor";
+window.consumerApi = { createWordKernelSession, createWorkbookKernelSession, createPresentationKernelSession, InMemoryChunkStore, mountVirtualizedWordCanvas, CanvasWorkbookSurface, PresentationV3Stage, mountWordV3Editor, mountWorkbookV3Editor, mountPresentationV3Editor, mountWordV3Workbench, mountWorkbookV3Workbench, mountPresentationV3Workbench, createWorkbenchComboBox, createWorkbenchColorMenu, createWorkbenchDockedPane, parseOfficeFontSize };
 `);
   expect(existsSync(join(consumer, "node_modules/react"))).toBe(false);
 });
@@ -185,14 +185,16 @@ window.mountEditors = sessions => {
 import { createElement } from "react";
 import { WordEditor, WorkbookEditor, PresentationEditor, WordWorkbench, WorkbookWorkbench, PresentationWorkbench } from "@doffi/editor/react";
 import type { WordKernelSession, WorkbookKernelSession, PresentationKernelSession } from "@doffi/core";
+import type { WordWebFont } from "@doffi/render";
 import { importDocxToChunkedPackage, exportChunkedPackageToDocx, importPptxToChunkedPackage, exportChunkedPackageToPptx, importXlsxToChunkedPackage, exportChunkedPackageToXlsx } from "@doffi/office";
 declare const word: WordKernelSession, workbook: WorkbookKernelSession, presentation: PresentationKernelSession;
+declare const fonts: readonly WordWebFont[];
 createElement(WordEditor, {session:word, mode:"edit", onEditorChange(editor) { editor?.dispose(); }});
 createElement(WorkbookEditor, {session:workbook, mode:"edit", onEditorChange(editor) { editor?.dispose(); }});
 createElement(PresentationEditor, {session:presentation, mode:"edit", onEditorChange(editor) { editor?.dispose(); }});
-createElement(WordWorkbench, {session:word, mode:"edit", title:"Word", onWorkbenchChange(workbench) { workbench?.commands(); }});
-createElement(WorkbookWorkbench, {session:workbook, mode:"edit", title:"Workbook", onWorkbenchChange(workbench) { workbench?.setAgentRuns([]); }});
-createElement(PresentationWorkbench, {session:presentation, mode:"edit", title:"Slides", onWorkbenchChange(workbench) { void workbench?.flush(); }});
+createElement(WordWorkbench, {session:word, fonts, missingFonts:["Uninstalled source font"], mode:"edit", title:"Word", onWorkbenchChange(workbench) { workbench?.commands(); }});
+createElement(WorkbookWorkbench, {session:workbook, fonts, missingFonts:["Uninstalled source font"], mode:"edit", title:"Workbook", onWorkbenchChange(workbench) { workbench?.setAgentRuns([]); }});
+createElement(PresentationWorkbench, {session:presentation, fonts, missingFonts:["Uninstalled source font"], mode:"edit", title:"Slides", onWorkbenchChange(workbench) { void workbench?.flush(); }});
 void [importDocxToChunkedPackage,exportChunkedPackageToDocx,importPptxToChunkedPackage,exportChunkedPackageToPptx,importXlsxToChunkedPackage,exportChunkedPackageToXlsx];
 // @ts-expect-error Retired monolithic import result is not public.
 import type { DocxImportResult } from "@doffi/office";

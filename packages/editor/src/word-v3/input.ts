@@ -210,7 +210,7 @@ export class WordV3Input {
       event.preventDefault(); this.capture();
       void this.host.toggleMark(key === "b" ? "bold" : key === "i" ? "italic" : "underline").catch(error => this.host.error(error));
     }
-    else if (modifier && key === "a") { event.preventDefault(); this.execute(async () => { await this.host.selection.selectAll(); this.host.changedSelection(); }); }
+    else if (modifier && key === "a") { event.preventDefault(); this.execute(async () => { await this.host.selection.selectAll(); this.host.changedSelection(); this.restore(); }); }
     else if (this.host.editable && modifier && (key === "z" || key === "y")) { event.preventDefault(); this.execute(() => key === "y" || event.shiftKey ? this.host.session.redo() : this.host.session.undo()); }
     else if (this.host.editable && event.key === "Enter") { event.preventDefault(); this.capture(); this.execute(() => this.split()); }
     else if (this.host.editable && (event.key === "Backspace" || event.key === "Delete")) { event.preventDefault(); this.capture(); this.execute(() => this.remove(event.key === "Backspace")); }
