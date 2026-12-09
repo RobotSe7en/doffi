@@ -21,7 +21,10 @@ afterAll(async () => { await harness?.close(); });
 
 it("shows real contextual tabs and preserves one stage and slide across readonly/edit modes", async () => {
   const result = await harness.page.evaluate<Record<string, any>>(String.raw`(async()=>{
- const {instance:w,session:s,failures}=await window.createPresentationWorkbench(), e=w.editor;
+ let openedName='';
+ const {instance:w,session:s,failures}=await window.createPresentationWorkbench(document.getElementById('host'),{hostActions:{onOpenFile:file=>{openedName=file.name},headerExtras:()=>{const input=document.createElement('input');input.type='file';input.setAttribute('aria-label','Presentation v3 打开 PPTX');return input}}}), e=w.editor;
+ const hostFileCount=w.element.querySelectorAll('[aria-label="Presentation v3 打开 PPTX"]').length, sdkFile=w.element.querySelector('[aria-label="打开 PPTX 文件"]');
+ const files=new DataTransfer();files.items.add(new File(['authorized'],'host.pptx'));sdkFile.files=files.files;sdkFile.dispatchEvent(new Event('change'));await w.settled();
  const stage=e.stage.element, slide=e.stage.slide;
  const shape=await e.insertShape('rect');await e.idle();
  const shapeTab=!!w.element.querySelector('[role=tab][id$="object-format"]:not([hidden])');
@@ -32,9 +35,9 @@ it("shows real contextual tabs and preserves one stage and slide across readonly
  const before=e.stage.slide;await w.setMode('edit');const same=stage===e.stage.element&&before===e.stage.slide;
  const ids={shape,table,chart},count=e.element.querySelectorAll('[role=toolbar]').length;
  await w.dispose();const disabled=w.commands().every(c=>!c.enabled);let rejected=false;try{await w.executeCommand('insert-text')}catch(error){rejected=error.code==='InvalidOperation'}
- const sourceAlive=s.getSlides().length===1;await s.dispose();return {shapeTab,tableTab,chartTab,fallback,readonly,same,count,disabled,rejected,sourceAlive,failures,ids};
+ const sourceAlive=s.getSlides().length===1;await s.dispose();return {hostFileCount,openedName,shapeTab,tableTab,chartTab,fallback,readonly,same,count,disabled,rejected,sourceAlive,failures,ids};
 })()`);
-  expect(result).toMatchObject({ shapeTab: true, tableTab: true, chartTab: true, fallback: "开始", readonly: { tab: "开始", collapsed: "true", hidden: true, insert: true }, same: true, count: 0, disabled: true, rejected: true, sourceAlive: true, failures: [] });
+  expect(result).toMatchObject({ hostFileCount: 1, openedName: "host.pptx", shapeTab: true, tableTab: true, chartTab: true, fallback: "开始", readonly: { tab: "开始", collapsed: "true", hidden: true, insert: true }, same: true, count: 0, disabled: true, rejected: true, sourceAlive: true, failures: [] });
   expect(harness.errors).toEqual([]);
 });
 
