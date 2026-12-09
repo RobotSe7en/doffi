@@ -171,7 +171,7 @@ export function runProperties(
         ? nativeStyle === style ? native : (cssUnderlineStyle[style] ?? unsupported("This underline style is outside the PPTX profile."))
         : "none";
     const strike = css["--office-strike"];
-    const independentStrike: Readonly<Record<string, string>> = { none: "noStrike", single: "sngStrike", double: "dblStrike" };
+    const independentStrike: Readonly<Record<string, string>> = { none: "noStrike", single: "sngStrike", double: "dblStrike", noStrike: "noStrike", sngStrike: "sngStrike", dblStrike: "dblStrike" };
     if (strike && independentStrike[strike] !== undefined) attrs.strike = independentStrike[strike];
     else {
       if (line.includes("line-through") && style !== "solid" && style !== "double") unsupported("This strike style is outside the native PPTX text profile.");
