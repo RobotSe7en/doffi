@@ -24,7 +24,7 @@ export function createWorkbenchMenu(options: WorkbenchMenuOptions): WorkbenchMen
     if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(true); return; }
     if ((event.target as Element).matches("input,textarea,select")) return;
     const items = focusable(), index = items.indexOf((element.getRootNode() as Document | ShadowRoot).activeElement as HTMLButtonElement);
-    if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) { event.preventDefault(); event.stopPropagation(); const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : (index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length; items[next]?.focus(); }
+    if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) { event.preventDefault(); event.stopPropagation(); const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : (index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length; const chosen = items[next]; chosen?.focus({ preventScroll: true }); if (chosen) { const box = chosen.getBoundingClientRect(), viewport = element.getBoundingClientRect(); if (box.top < viewport.top) element.scrollTop -= viewport.top - box.top; else if (box.bottom > viewport.bottom) element.scrollTop += box.bottom - viewport.bottom; } }
     else if (event.key === "Enter" || event.key === " ") { event.preventDefault(); event.stopPropagation(); items[index]?.click(); }
   });
   const open = (x?: number, y?: number): void => {
@@ -53,7 +53,7 @@ export function createWorkbenchMenu(options: WorkbenchMenuOptions): WorkbenchMen
     if (root !== document) root.addEventListener("scroll", onScroll, { capture: true, signal });
   };
   const prevent = (event: Event): void => event.preventDefault(), toggle = (): void => { if (element.hidden) open(); else close(true); };
-  const key = (event: KeyboardEvent): void => { if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); open(); if (event.key === "ArrowUp") focusable().slice(-1)[0]?.focus(); } };
+  const key = (event: KeyboardEvent): void => { if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); open(); if (event.key === "ArrowUp") focusable().slice(-1)[0]?.focus({ preventScroll: true }); } };
   options.trigger?.setAttribute("aria-controls", id); options.trigger?.setAttribute("aria-haspopup", "menu"); options.trigger?.setAttribute("aria-expanded", "false"); options.trigger?.addEventListener("pointerdown", prevent); options.trigger?.addEventListener("mousedown", prevent); options.trigger?.addEventListener("click", toggle); options.trigger?.addEventListener("keydown", key);
   return { element, open, close, dispose(): void { disposed = true; close(); options.trigger?.removeEventListener("pointerdown", prevent); options.trigger?.removeEventListener("mousedown", prevent); options.trigger?.removeEventListener("click", toggle); options.trigger?.removeEventListener("keydown", key); } };
 }
