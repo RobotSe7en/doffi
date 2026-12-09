@@ -33,6 +33,7 @@ interface WorkbookV3UISession extends WorkbookKernelSession {
 }
 export interface WorkbookV3EditorOptions extends CanvasWorkbookSurfaceOptions {
   readonly chrome?: WorkbookV3ChromeOptions; readonly mode?: "readonly" | "edit"; readonly disposeSession?: boolean; readonly maxClipboardCells?: number;
+  readonly onRequest?: (request: "find" | "print") => void;
   readonly onSelectionChange?: (selection: WorkbookCanvasSelection) => void;
 }
 const ordered = (selection: WorkbookCanvasSelection): WorkbookCanvasSelection => ({ from: { row: Math.min(selection.from.row, selection.to.row), column: Math.min(selection.from.column, selection.to.column) }, to: { row: Math.max(selection.from.row, selection.to.row), column: Math.max(selection.from.column, selection.to.column) } });
@@ -244,7 +245,9 @@ export class WorkbookV3Editor {
   }
   cancelEdit(): void { this.editGeneration++; this.floating?.dispose(); this.floating = undefined; this.emit(); }
   private key(event: KeyboardEvent, run: (action: () => Promise<unknown>) => void): void {
+    if (inputTarget(event.target) || this.floating?.isComposing || event.isComposing) return;
     const command = event.ctrlKey || event.metaKey, key = event.key.toLowerCase();
+    if (command && (key === "f" || key === "p")) { event.preventDefault(); this.options.onRequest?.(key === "f" ? "find" : "print"); return; }
     if (command && ["c", "x", "v"].includes(key)) return;
     if (command && ["z", "y"].includes(key)) { if (this.mode === "edit") { event.preventDefault(); run(() => key === "y" || event.shiftKey ? this.session.redo() : this.session.undo()); } return; }
     if (command && key === "a") { event.preventDefault(); this.select({ from: { row: 0, column: 0 }, to: { row: this.surface.axisMetrics.rowCount - 1, column: this.surface.axisMetrics.columnCount - 1 } }); return; }

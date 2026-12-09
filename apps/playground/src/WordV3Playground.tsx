@@ -72,7 +72,7 @@ export function WordV3Playground({ initialFile, onBack }: { readonly initialFile
       await next.session.open();
       if (token !== generation.current || !host.current) { await release(next); return; }
       current.current = next;
-      next.editor = mountWordV3Editor(host.current, { session: next.session, mode: mode.current, canvas: { fonts: wordWebFonts }, onRequest: request => { if (token !== generation.current) return; if (request === "link") setLinkRequest(value => value + 1); else setFindMode(request); }, onError: failure => { if (token === generation.current) report(failure); } });
+      next.editor = mountWordV3Editor(host.current, { session: next.session, mode: mode.current, canvas: { fonts: wordWebFonts }, onRequest: request => { if (token !== generation.current) return; if (request === "link") setLinkRequest(value => value + 1); else if (request === "find" || request === "replace") setFindMode(request); }, onError: failure => { if (token === generation.current) report(failure); } });
       await next.editor.ready;
       if (token === generation.current) {
         const mounted = next.editor;

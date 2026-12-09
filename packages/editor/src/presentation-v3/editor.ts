@@ -11,6 +11,7 @@ export interface PresentationV3EditorOptions {
   readonly stage?: PresentationV3StageOptions;
   readonly thumbnails?: boolean;
   readonly chrome?: PresentationV3ChromeOptions;
+  readonly onRequest?: (request: "print") => void;
   readonly onError?: (error: unknown) => void;
   readonly onSelectionChange?: (nodeIds: readonly string[]) => void;
 }
@@ -69,6 +70,8 @@ export class PresentationV3Editor {
   private modeRequest = 0;
   private pendingMode: { readonly mode: "readonly" | "edit"; readonly request: number } | undefined;
   private notesComposing = false;
+  private returnSlideIndex: number | undefined;
+  private returnTrigger: HTMLElement | null = null;
   constructor(container: HTMLElement, readonly session: PresentationKernelSession, readonly options: PresentationV3EditorOptions = {}) {
     const mediaBudget = options.stage?.media?.maxBytes ?? options.stage?.mediaOptions?.maxBytes ?? 120_000_000;
     if (options.thumbnails !== false && mediaBudget + 24_000_000 >= 150_000_000) throw new DocumentError("InvalidOperation", "The combined media and thumbnail budget must stay below 150 MB.");
@@ -145,6 +148,13 @@ export class PresentationV3Editor {
       });
     }
     const selected = this.input?.selection();
+    const formats = view ? this.selectedNodeIds.flatMap(id => {
+      const node = view.nodes.get(id); return node?.text?.length ? [presentationV3ReadTextFormat(view, id, 0, node.text.length, source => this.sourceTextFormat(source))] : [];
+    }) : [];
+    const selectionTextFormat: PresentationV3TextFormatState | null = formats.length ? {
+      bold: formats.every(value => value.bold), italic: formats.every(value => value.italic), underline: formats.every(value => value.underline),
+      mixed: Object.fromEntries((["bold", "italic", "underline"] as const).map(key => [key, formats.some(value => value[key] || value.mixed?.[key]) && !formats.every(value => value[key])])),
+    } : null;
     return { mode: this.mode, presenting: this.presentationMode, canUndo: this.session.canUndo, canRedo: this.session.canRedo,
       activeSlideIndex: slides.findIndex(slide => slide.chunkId === chunkId), slideCount: slides.length,
       slides: slides.map((slide, index) => {
@@ -154,9 +164,10 @@ export class PresentationV3Editor {
       }),
       selectedObjects, activeTableCell: this.activeTableCell ? { ...this.activeTableCell } : null,
       textEditing: this.input && selected ? { nodeId: this.input.target.nodeId, ...selected, composing: this.input.isComposing, ...this.input.getFormatState() } : null,
-      notes: this.notesText(view), comments: view ? [...view.annotations] : [], zoom: this.stage.scale,
+      notesComposing: this.notesComposing, selectionTextFormat, notes: this.notesText(view), comments: view ? [...view.annotations] : [], zoom: this.stage.scale,
     };
   }
+  setExternalNotesComposing(composing: boolean): void { this.notesComposing = composing; if (!composing) this.finishPendingMode(); this.emit(); }
   private assertEditable(): void {
     if (this.disposed || this.mode === "readonly" || this.presentationMode) throw new DocumentError("InvalidOperation", "This presentation is not editable.");
     if (this.input?.isComposing || this.notesComposing) throw new DocumentError("InvalidOperation", "Finish the active IME composition first.");
@@ -418,23 +429,37 @@ export class PresentationV3Editor {
     if (this.thumbnails) this.thumbnails.element.style.display = this.presentationMode ? "none" : "block";
     if (this.notes?.parentElement) this.notes.parentElement.style.display = this.presentationMode || !this.chrome.notes ? "none" : "flex";
   }
+  async startSlideShow(fromCurrent: boolean, trigger: HTMLElement | null = null): Promise<void> {
+    if (this.disposed || this.input?.isComposing || this.notesComposing) throw new DocumentError("InvalidOperation", "Finish IME composition before presenting.");
+    if (this.presentationMode) return;
+    this.returnSlideIndex = this.getState().activeSlideIndex; this.returnTrigger = trigger ?? this.element.ownerDocument.activeElement as HTMLElement | null;
+    // Request fullscreen before the first await; cold first slides must not consume activation.
+    let fullscreen: Promise<void> | undefined;
+    if (this.element.requestFullscreen) { this.ownedFullscreen = true; try { fullscreen = this.element.requestFullscreen(); } catch (error) { this.ownedFullscreen = false; throw error; } }
+    try { if (fullscreen) await fullscreen; await this.finishTextEdit(); this.commitNotes(); if (!fromCurrent && this.getState().activeSlideIndex !== 0) await this.showSlide(0); this.presentationMode = true; this.updateChromeVisibility(); this.element.focus({ preventScroll: true }); this.stage.resize(); this.emit(); }
+    catch (error) { this.ownedFullscreen = false; this.presentationMode = false; if (this.element.ownerDocument.fullscreenElement === this.element) await this.element.ownerDocument.exitFullscreen(); this.updateChromeVisibility(); this.emit(); throw error; }
+  }
   async setPresentationMode(enabled: boolean, fullscreen = false): Promise<void> {
-    if (enabled) { await this.finishTextEdit(); if (this.input?.isComposing || this.notesComposing) throw new DocumentError("InvalidOperation", "Finish IME composition before presenting."); this.commitNotes(); }
-    this.presentationMode = enabled; this.updateChromeVisibility(); this.emit();
-    if (fullscreen && enabled && this.element.requestFullscreen) {
-      this.ownedFullscreen = true;
-      try { await this.element.requestFullscreen(); }
-      catch (error) { this.ownedFullscreen = false; this.presentationMode = false; this.updateChromeVisibility(); this.emit(); throw error; }
-    } else if (!enabled && this.element.ownerDocument.fullscreenElement === this.element) { this.ownedFullscreen = false; await this.element.ownerDocument.exitFullscreen(); }
+    if (enabled && fullscreen) return this.startSlideShow(true);
+    if (enabled) { if (this.input?.isComposing || this.notesComposing) throw new DocumentError("InvalidOperation", "Finish IME composition before presenting."); await this.finishTextEdit(); this.commitNotes(); this.returnSlideIndex = this.getState().activeSlideIndex; this.returnTrigger = this.element.ownerDocument.activeElement as HTMLElement | null; }
+    const wasPresenting = this.presentationMode; this.presentationMode = enabled; this.updateChromeVisibility(); this.emit();
+    if (!enabled) {
+      this.ownedFullscreen = false; if (this.element.ownerDocument.fullscreenElement === this.element) await this.element.ownerDocument.exitFullscreen();
+      const at = this.returnSlideIndex, trigger = this.returnTrigger; this.returnSlideIndex = undefined; this.returnTrigger = null;
+      if (wasPresenting && at !== undefined && at >= 0 && !this.disposed && this.getState().activeSlideIndex !== Math.min(at, this.session.getSlides().length - 1)) await this.showSlide(Math.min(at, this.session.getSlides().length - 1));
+      if (!this.disposed) (trigger?.isConnected ? trigger : this.element).focus({ preventScroll: true });
+    }
     if (enabled) this.element.focus({ preventScroll: true }); this.stage.resize(); this.emit();
   }
   private keydown(event: KeyboardEvent): void {
+    if (event.isComposing || this.input?.isComposing || this.notesComposing) return;
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "p") { event.preventDefault(); this.options.onRequest?.("print"); return; }
     const target = event.composedPath()[0] as HTMLElement; if (target.tagName === "TEXTAREA" || target.tagName === "INPUT" || target.isContentEditable) return;
     const ctrl = event.ctrlKey || event.metaKey, key = event.key.toLowerCase();
     if (key === "escape") { if (this.presentationMode) void this.setPresentationMode(false); this.select([]); return; }
-    if (key === "f5") { event.preventDefault(); void this.setPresentationMode(true, true).catch(error => this.report(error)); return; }
+    if (key === "f5") { event.preventDefault(); void this.startSlideShow(event.shiftKey).catch(error => this.report(error)); return; }
     const slides = this.session.getSlides(), at = slides.findIndex(s => s.chunkId === this.stage.activeChunkId);
-    if (["pageup", "pagedown", "home", "end"].includes(key) || this.presentationMode && ["arrowleft", "arrowright", " "].includes(key)) { event.preventDefault(); const next = key === "home" ? 0 : key === "end" ? slides.length - 1 : at + (["pageup", "arrowleft"].includes(key) ? -1 : 1); if (next >= 0 && next < slides.length) this.run(() => this.showSlide(next)); return; }
+    if (["pageup", "pagedown", "home", "end"].includes(key) || this.presentationMode && ["arrowleft", "arrowright", "arrowup", "arrowdown", " "].includes(key)) { event.preventDefault(); const next = key === "home" ? 0 : key === "end" ? slides.length - 1 : at + (["pageup", "arrowleft", "arrowup"].includes(key) ? -1 : 1); if (next >= 0 && next < slides.length) this.run(() => this.showSlide(next)); return; }
     if (this.mode === "readonly" || this.presentationMode) return;
     if (ctrl && key === "a") { event.preventDefault(); this.select(this.stage.scene?.objects.filter(o => !o.inherited).map(o => o.node.nodeId) ?? []); }
     else if (ctrl && key === "z") { event.preventDefault(); this.run(() => event.shiftKey ? this.session.redo() : this.session.undo()); }

@@ -8,7 +8,9 @@ export interface WordV3TableCellContext {
   readonly chunkId: string; readonly tableId: string; readonly cellNodeId: string;
   readonly row: number; readonly col: number; readonly rowSpan: number; readonly colSpan: number;
 }
+export type WordV3MixedFormatKey = "bold" | "italic" | "underline" | "strike" | "fontFamily" | "fontSize" | "color" | "background" | "hyperlink" | "align" | "styleId" | "numberingId";
 export interface WordV3SelectionFormat {
+  readonly mixed: Readonly<Partial<Record<WordV3MixedFormatKey, boolean>>>;
   readonly range: WordV3Range; readonly collapsed: boolean;
   readonly paragraphId: string; readonly chunkId: string;
   readonly align: "left" | "right" | "center" | "justify";
@@ -21,6 +23,7 @@ export interface WordV3OutlineItem { readonly chunkId: string; readonly nodeId: 
 export interface WordV3NumberingOption { readonly numberingId: string; readonly kind: "bullet" | "decimal" | "other"; readonly levels: number; readonly builtin: boolean }
 export interface WordV3EditorState {
   readonly zoom: number;
+  readonly composing: boolean;
   readonly mode: WordV3EditorMode; readonly canUndo: boolean; readonly canRedo: boolean;
   readonly selection: WordV3SelectionFormat | null; readonly inTable: WordV3TableCellContext | null;
   readonly availableNumbering: readonly WordV3NumberingOption[];
@@ -81,7 +84,7 @@ function paragraphCss(session: WordKernelSession, chunkId: string, node: WordNod
   const style = styles.word.metadata.word?.styles.find(value => value.styleId === node.attributes["data-word-style"]);
   return resolver.get({ tag: "span", attrs: { class: [style?.runCssClass, style?.components?.r].filter(Boolean).join(" ") }, parent });
 }
-export function wordV3SelectionFormat(session: WordKernelSession, range: WordV3Range | undefined, resolver?: SourceStyleResolver, includeMarks = true): WordV3SelectionFormat | null {
+function wordV3PointFormat(session: WordKernelSession, range: WordV3Range | undefined, resolver?: SourceStyleResolver, includeMarks = true): WordV3SelectionFormat | null {
   if (!range) return null;
   const point = range.focus, node = session.getChunk(point.chunkId)?.nodes.get(point.nodeId); if (!node) return null;
   let paragraph = node, chunkId = point.chunkId;
@@ -106,10 +109,48 @@ export function wordV3SelectionFormat(session: WordKernelSession, range: WordV3R
   };
   const string = (key: string): string | null => typeof marks[key] === "string" ? marks[key] as string : null;
   const align = css["text-align"], list = wordV3ListState(session, paragraph);
-  return { range, collapsed,
+  return { range, collapsed, mixed: {},
     paragraphId: paragraph.nodeId, chunkId, align: align === "center" || align === "right" || align === "justify" ? align : "left", styleId: paragraph.attributes["data-word-style"] ?? session.getStyles().word.metadata.word?.styles.find(style => style.kind === "paragraph" && style.default)?.styleId ?? "Normal", numberingId: list.numberingId, listLevel: list.level,
     bold: marks.bold === true, italic: marks.italic === true, underline: marks.underline === true, strike: marks.strike === true,
     color: string("color"), background: string("background"), fontFamily: string("eastAsia") ?? string("ascii") ?? string("hAnsi"), fontSize: typeof marks.fontSize === "string" || typeof marks.fontSize === "number" ? marks.fontSize : null, hyperlink: string("hyperlink") };
+}
+
+const mixedKeys: readonly WordV3MixedFormatKey[] = ["bold", "italic", "underline", "strike", "fontFamily", "fontSize", "color", "background", "hyperlink", "align", "styleId", "numberingId"];
+/** Read only loaded projections. A cold interval is conservatively mixed. */
+export function wordV3SelectionFormat(session: WordKernelSession, range: WordV3Range | undefined, resolver?: SourceStyleResolver, includeMarks = true): WordV3SelectionFormat | null {
+  if (!range) return null;
+  const sharedResolver = resolver ?? formattingResolver(session), base = wordV3PointFormat(session, range, sharedResolver, includeMarks);
+  if (!base || base.collapsed || !includeMarks) return base;
+  const descriptors = session.getStyles().word.chunks, index = (point: WordV3Point): number => descriptors.findIndex(chunk => chunk.chunkId === point.chunkId);
+  const order = (point: WordV3Point): number => Array.from(session.getChunk(point.chunkId)?.nodes.keys() ?? []).indexOf(point.nodeId);
+  let from = range.anchor, to = range.focus;
+  if (index(from) > index(to) || index(from) === index(to) && (order(from) > order(to) || from.nodeId === to.nodeId && from.offset > to.offset)) [from, to] = [to, from];
+  const mixed: Partial<Record<WordV3MixedFormatKey, boolean>> = {};
+  const first = index(from), last = index(to);
+  for (let i = first; i <= last; i++) {
+    const descriptor = descriptors[i]; if (!descriptor) continue;
+    if (!session.getChunk(descriptor.chunkId)) { for (const key of mixedKeys) mixed[key] = true; break; }
+  }
+  if (!Object.keys(mixed).length) {
+    outer: for (let i = first; i <= last; i++) {
+      const view = session.getChunk(descriptors[i]!.chunkId)!;
+      const nodes: WordNodeView[] = [];
+      const collect = (node: WordNodeView): void => { if (node.text !== undefined) nodes.push(node); else node.children.forEach(collect); }; view.blocks.forEach(collect);
+      for (const [at, node] of nodes.entries()) {
+        const a = i === first ? nodes.findIndex(value => value.nodeId === from.nodeId) : 0, b = i === last ? nodes.findIndex(value => value.nodeId === to.nodeId) : nodes.length - 1;
+        if (at < a || at > b) continue;
+        const start = i === first && node.nodeId === from.nodeId ? from.offset : 0, end = i === last && node.nodeId === to.nodeId ? to.offset : node.text!.length;
+        if (end <= start) continue;
+        const points = new Set([start, ...(node.runs ?? []).filter(run => run.from < end && run.to > start).map(run => Math.max(start, run.from))]);
+        for (const offset of points) {
+          const point = { chunkId: view.chunkId, nodeId: node.nodeId, offset }, format = wordV3PointFormat(session, { anchor: point, focus: point }, sharedResolver);
+          if (format) for (const key of mixedKeys) if (format[key] !== base[key]) mixed[key] = true;
+          if (mixedKeys.every(key => mixed[key])) break outer;
+        }
+      }
+    }
+  }
+  return { ...base, mixed, bold: base.bold && !mixed.bold, italic: base.italic && !mixed.italic, underline: base.underline && !mixed.underline, strike: base.strike && !mixed.strike };
 }
 
 /** Derived summaries are retained per editor and invalidated by projection identity. */
@@ -151,6 +192,6 @@ export class WordV3StateReader {
     }
     const logicalHeight = canvas.layout.totalHeightPx(), physicalHeight = Number.parseFloat(canvas.stage.style.height) || logicalHeight;
     const scrollY = physicalHeight > 0 ? canvas.element.scrollTop * (logicalHeight / physicalHeight) : canvas.element.scrollTop;
-    return { zoom: canvas.zoom ?? 1, mode, canUndo: session.canUndo, canRedo: session.canRedo, selection: this.selection, inTable: this.inTable, availableNumbering: this.numbering, pageIndex: canvas.layout.pageAtScrollY(scrollY), pageCount: canvas.layout.pageCount(), outline: this.outline, counts: this.counts };
+    return { zoom: canvas.zoom ?? 1, composing: false, mode, canUndo: session.canUndo, canRedo: session.canRedo, selection: this.selection, inTable: this.inTable, availableNumbering: this.numbering, pageIndex: canvas.layout.pageAtScrollY(scrollY), pageCount: canvas.layout.pageCount(), outline: this.outline, counts: this.counts };
   }
 }

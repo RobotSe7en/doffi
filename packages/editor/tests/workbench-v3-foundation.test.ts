@@ -1,0 +1,45 @@
+import { expect, it } from "vitest";
+import { createWorkbenchCommandQueue, createWorkbenchCommandRegistry } from "../src/workbench-v3/command-registry.js";
+import { createWorkbenchV3Browser, workbenchRepository } from "./workbench-v3-harness.js";
+
+it("gates commands, deduplicates state and rejects stale queued work", async () => {
+  let mode: "readonly" | "edit" = "edit", composing = false, selection = true, count = 0;
+  const registry = createWorkbenchCommandRegistry([{ id: "bold", label: "加粗", editing: true, selection: true, run: () => { count++; } }], () => ({ mode, composing, selection }));
+  let broadcasts = 0; registry.subscribeCommands(() => broadcasts++); registry.refresh(); registry.refresh(); expect(broadcasts).toBe(1);
+  await registry.executeCommand("bold"); expect(count).toBe(1);
+  for (const gate of [() => { mode = "readonly"; }, () => { mode = "edit"; composing = true; }, () => { composing = false; selection = false; }]) { gate(); expect(registry.commands()[0]?.enabled).toBe(false); await expect(registry.executeCommand("bold")).rejects.toMatchObject({ code: "InvalidOperation" }); }
+  await expect(registry.executeCommand("missing")).rejects.toMatchObject({ code: "InvalidOperation" }); registry.dispose();
+  expect(registry.commands()[0]?.enabled).toBe(false);
+  const queue = createWorkbenchCommandQueue(); let release: (() => void) | undefined;
+  const first = queue.run(async token => { await new Promise<void>(yes => { release = yes; }); token.assertCurrent(); });
+  const second = queue.run(() => { count++; });
+  await Promise.resolve(); queue.invalidate(); release?.();
+  await expect(first).rejects.toMatchObject({ code: "InvalidOperation" }); await expect(second).rejects.toMatchObject({ code: "InvalidOperation" }); expect(count).toBe(1); await queue.settled(); queue.dispose();
+});
+
+it("shares scoped chrome in ShadowRoots and preserves native dialog/menu keyboard semantics over LAN HTTP", async () => {
+  const h = await createWorkbenchV3Browser({ hostname: "doffi.lan", viewport: { width: 390, height: 844 }, entry: `
+import { createWorkbenchDialog } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/workbench-v3/dialog.ts")};
+import { createWorkbenchMenu } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/workbench-v3/menu.ts")};
+import { ensureWorkbenchStyle } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/workbench-v3/style-inject.ts")};
+import { workbenchChromeStyles } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/workbench-v3/styles.ts")};
+window.foundation = { createWorkbenchDialog, createWorkbenchMenu, ensureWorkbenchStyle, workbenchChromeStyles };` });
+  try {
+    const result = await h.page.evaluate(async () => {
+      const api = (window as unknown as Record<string, any>).foundation, host = document.getElementById("host")!, shadow = host.attachShadow({ mode: "open" }), scope = document.createElement("div"); shadow.append(scope);
+      api.ensureWorkbenchStyle(scope, "test", api.workbenchChromeStyles); api.ensureWorkbenchStyle(scope, "test", api.workbenchChromeStyles);
+      const trigger = document.createElement("button"); trigger.textContent = "trigger"; scope.append(trigger); trigger.focus();
+      let revision = 0, changed = false, restored: unknown;
+      const dialog = api.createWorkbenchDialog(document, { title: "测试", container: scope, trigger, selectionKey: () => changed, restoreFocus: (submitted: boolean, userChanged: boolean) => { restored = { submitted, userChanged }; }, onSubmit: () => { if (!changed) throw new Error("validation"); revision++; } });
+      const input = document.createElement("input"); input.setAttribute("aria-label", "值"); dialog.content.append(input); dialog.show();
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); await new Promise(yes => setTimeout(yes, 0));
+      const invalid = dialog.dialog.open && revision === 0 && dialog.dialog.querySelector('[role="alert"]').textContent === "validation";
+      const menu = api.createWorkbenchMenu({ container: dialog.dialog, trigger: input, items: () => [{ separator: true }, { label: "禁用", enabled: false }, { separator: true }, { separator: true }, { label: "有效", run() {} }, { separator: true }] });
+      menu.open(389, 843); const rect = menu.element.getBoundingClientRect(), separators = menu.element.querySelectorAll('[role="separator"]').length;
+      menu.element.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); const nestedEsc = dialog.dialog.open && menu.element.hidden; menu.dispose();
+      changed = true; input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); await new Promise(yes => setTimeout(yes, 30));
+      return { secure: window.isSecureContext, styles: shadow.querySelectorAll('style[data-doffi-style="test"]').length, invalid, nestedEsc, fits: rect.left >= 8 && rect.right <= 382 && rect.top >= 8 && rect.bottom <= 836, separators, revision, restored, removed: !dialog.dialog.isConnected };
+    });
+    expect(result).toMatchObject({ secure: false, styles: 1, invalid: true, nestedEsc: true, fits: true, separators: 1, revision: 1, restored: { submitted: true, userChanged: true }, removed: true }); expect(h.errors).toEqual([]);
+  } finally { await h.close(); }
+});

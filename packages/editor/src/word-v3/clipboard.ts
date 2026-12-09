@@ -3,7 +3,7 @@ import type { WordClipboardContent, WordClipboardParagraph, WordClipboardRun, Wo
 import type { WordV3Selection } from "./selection.js";
 export interface WordV3PasteData { readonly text?: string; readonly html?: string; readonly content?: WordClipboardContent }
 const escape = (text: string): string => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-const markKeys = ["bold", "italic", "underline", "color", "fontSize", "ascii", "hAnsi", "eastAsia", "cs", "hyperlink"] as const;
+const markKeys = ["bold", "italic", "underline", "strike", "background", "color", "fontSize", "ascii", "hAnsi", "eastAsia", "cs", "hyperlink"] as const;
 /** Bounded synchronous source projection. No asset bytes are read or hashed here. */
 export function wordV3ClipboardContent(session: WordKernelSession, selection: WordV3Selection): WordClipboardContent | undefined {
   const ordered = selection.ordered(); if (!ordered) return undefined;
@@ -58,8 +58,8 @@ export function wordV3ClipboardContent(session: WordKernelSession, selection: Wo
 export function wordV3ClipboardHtml(content: WordClipboardContent): string {
   const p = (paragraph: WordClipboardParagraph): string => "<p>" + paragraph.runs.map(run => {
     if (run.image) return escape(run.image.alt ?? "[Image]");
-    const m = run.marks ?? {}, styles = [m.color ? `color:${m.color}` : "", m.fontSize ? `font-size:${typeof m.fontSize === "number" ? m.fontSize + "pt" : m.fontSize}` : "", m.ascii ? `font-family:${m.ascii}` : ""].filter(Boolean).join(";");
-    let value = escape(cleanWordClipboardText(run.text ?? "")).replace(/\n/g, "<br>"); if (m.bold) value = "<strong>" + value + "</strong>"; if (m.italic) value = "<em>" + value + "</em>"; if (m.underline) value = "<u>" + value + "</u>";
+    const m = run.marks ?? {}, styles = [m.background ? `background-color:${m.background}` : "",m.color ? `color:${m.color}` : "", m.fontSize ? `font-size:${typeof m.fontSize === "number" ? m.fontSize + "pt" : m.fontSize}` : "", m.ascii ? `font-family:${m.ascii}` : ""].filter(Boolean).join(";");
+    let value = escape(cleanWordClipboardText(run.text ?? "")).replace(/\n/g, "<br>"); if (m.bold) value = "<strong>" + value + "</strong>"; if (m.italic) value = "<em>" + value + "</em>"; if (m.underline) value = "<u>" + value + "</u>"; if (m.strike) value = "<s>" + value + "</s>";
     if (styles) value = '<span style="' + escape(styles) + '">' + value + "</span>"; if (m.hyperlink) value = '<a href="' + escape(m.hyperlink) + '">' + value + "</a>"; return value;
   }).join("") + "</p>";
   return '<div data-doffi-word-v3-clipboard="' + escape(JSON.stringify(content)) + '">' + content.blocks.map(block => block.kind === "paragraph" ? p(block) : "<table>" + block.rows.map(row => "<tr>" + row.map(cell => '<td colspan="' + (cell.colspan ?? 1) + '" rowspan="' + (cell.rowspan ?? 1) + '">' + cell.paragraphs.map(p).join("") + "</td>").join("") + "</tr>").join("") + "</table>").join("") + "</div>";

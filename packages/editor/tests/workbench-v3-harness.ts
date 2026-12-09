@@ -1,0 +1,53 @@
+import { createServer } from "node:http";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { resolve, extname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { chromium } from "@playwright/test";
+import type { Browser, Page } from "@playwright/test";
+import { build } from "vite";
+import { resolveLocalBrowserExecutable } from "../../../scripts/playwright.mjs";
+
+export const workbenchRepository: string = fileURLToPath(new URL("../../../", import.meta.url));
+export interface WorkbenchBrowserOptions {
+  /** Bundled module source. Imports can use absolute repository paths. */
+  readonly entry: string;
+  readonly viewport?: { readonly width: number; readonly height: number };
+  readonly hostname?: "127.0.0.1" | "doffi.lan";
+}
+export interface WorkbenchBrowser {
+  readonly page: Page;
+  readonly browser: Browser;
+  readonly errors: string[];
+  readonly url: string;
+  close(): Promise<void>;
+}
+/** Shared real HTTP + ES2019 browser harness; all generated files stay in cache. */
+export async function createWorkbenchV3Browser(options: WorkbenchBrowserOptions): Promise<WorkbenchBrowser> {
+  const cache = resolve(workbenchRepository, ".cache/v3-stage2"); await mkdir(cache, { recursive: true });
+  const directory = await mkdtemp(resolve(cache, "browser-")), entry = resolve(directory, "entry.ts"), server = createServer();
+  let browser: Browser | undefined;
+  const cleanup = async (): Promise<void> => { await browser?.close(); if (server.listening) await new Promise<void>(yes => server.close(() => yes())); await rm(directory, { recursive: true, force: true }); };
+  try {
+    await writeFile(entry, options.entry);
+    await build({ configFile: false, logLevel: "error", resolve: { alias: {
+      "@doffi/core": resolve(workbenchRepository, "packages/core/src/index.ts"),
+      "@doffi/render": resolve(workbenchRepository, "packages/render/src/index.ts"),
+    } }, build: { target: "es2019", minify: false, outDir: resolve(directory, "dist"), lib: { entry, formats: ["iife"], name: "WorkbenchV3Test", fileName: () => "runtime.js" } } });
+    const script = await readFile(resolve(directory, "dist/runtime.js"));
+    server.on("request", (request, response) => {
+      void (async () => {
+        const path = (request.url ?? "/").split("?")[0]!;
+        if (path === "/runtime.js") { response.setHeader("Content-Type", "text/javascript"); response.end(script); return; }
+        if (path === "/workbook-worker.js") { response.setHeader("Content-Type", "text/javascript"); response.end(await readFile(resolve(workbenchRepository, "packages/core/dist/workbook-v3/workbook-worker.js"))); return; }
+        if (/^\/fonts\/[\w.-]+\.(woff2?|ttf|otf)$/.test(path)) { response.setHeader("Content-Type", "font/" + extname(path).slice(1)); response.end(await readFile(resolve(workbenchRepository, "apps/playground/src/assets/word-fonts", path.slice(7)))); return; }
+        response.setHeader("Content-Type", "text/html; charset=utf-8"); response.end('<!doctype html><meta charset="utf-8"><body style="margin:0"><div id="host" style="width:100%;height:100vh"></div><script src="/runtime.js"></script>');
+      })().catch(error => { response.statusCode = 500; response.end(String(error)); });
+    });
+    await new Promise<void>((yes, no) => { server.once("error", no); server.listen(0, "127.0.0.1", yes); });
+    const address = server.address(); if (!address || typeof address === "string") throw new Error("Browser harness has no HTTP address.");
+    const executablePath = resolveLocalBrowserExecutable(); browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}), args: ["--host-resolver-rules=MAP doffi.lan 127.0.0.1", "--no-proxy-server"] });
+    const page = await browser.newPage({ viewport: options.viewport ?? { width: 1280, height: 900 } }), errors: string[] = [], url = "http://" + (options.hostname ?? "127.0.0.1") + ":" + address.port;
+    page.on("pageerror", error => errors.push(error.message)); await page.goto(url);
+    return { page, browser, errors, url, close: cleanup };
+  } catch (error) { await cleanup(); throw error; }
+}

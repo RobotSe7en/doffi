@@ -12,6 +12,8 @@
 
 ## Current implementation order
 
+- On 2026-12-09 the user authorized v3 migration stage 2 on `feat/v3-migration-workbench`, based on main `b13f8bd9`. Implement the Plain JS SDK workbench and thin React wrappers, preserving all current canvases and the declared V1 stage-2 behavior. Wave 0 freezes shared contracts before exactly three isolated Word/Workbook/Presentation worktrees. All builds, tests and benchmarks run sequentially with original thresholds and raw timing/exit-code logs; M5 performance acceptance remains pending. Do not push, publish, merge main, add scripts, copy the external stress DOCX or set `DOFFI_UPDATE_ACCEPTANCE=1`. Stage 2 is in progress; C02/C03 are not yet closed.
+
 - On 2026-12-09 the user requested fixing all Neon review findings on `feat/v3-migration-excel-preview`, including the smaller caching, allocation and duplicate-check cleanups. Keep this work limited to those fixes and related verification; do not start migration stage 2. The current-source fixes and evidence are recorded at the end of [the v3 migration checklist](docs/v3-feature-migration.md).
 
 - On 2026-12-09 the user clarified that the current Intel Core i3 environment is a virtual machine with insufficient performance; subsequent v3 performance gates will be validated on a MacBook Air M5. Continue v3 feature migration without requiring this i3 VM to meet timing gates first. Preserve existing thresholds, workloads, assertions and measured failures; record current-source M5 performance acceptance as pending until actually run. Continue necessary functional and correctness checks locally.
