@@ -42,7 +42,7 @@ export function createWorkbenchComboBox(parent: HTMLElement, options: WorkbenchC
   const element = document.createElement("div"), input = document.createElement("input"), toggle = document.createElement("button"), popup = document.createElement("div"), alert = document.createElement("span");
   const controller = new view.AbortController(), signal = controller.signal;
   let config = options, current = options.value ?? "", dirty = false, active = -1, disposed = false, pending = false, epoch = 0, timer: number | undefined, choices: string[] = [], localFonts: string[] = [], recent: string[] = [];
-  let hovered: string | null = null;
+  let hovered: string | null = null, initialized = false;
   element.className = "wb-combobox " + (options.className ?? "");
   input.type = "text"; input.spellcheck = false; input.autocomplete = "off"; input.setAttribute("role", "combobox"); input.setAttribute("aria-autocomplete", "list"); input.setAttribute("aria-controls", id); input.setAttribute("aria-expanded", "false");
   toggle.type = "button"; toggle.textContent = "▾"; toggle.tabIndex = -1; toggle.setAttribute("aria-controls", id); toggle.setAttribute("aria-haspopup", "listbox");
@@ -123,7 +123,7 @@ export function createWorkbenchComboBox(parent: HTMLElement, options: WorkbenchC
   const prevent = (event: Event): void => { if (!(event.target as Element).matches('input[type="color"],input[type="text"]')) event.preventDefault(); };
   popup.addEventListener("pointerdown", prevent, { signal }); popup.addEventListener("mousedown", prevent, { signal });
   toggle.addEventListener("pointerdown", event => event.preventDefault(), { signal }); toggle.addEventListener("mousedown", event => event.preventDefault(), { signal });
-  toggle.addEventListener("click", () => { if (popup.hidden) { dirty = false; input.value = current; open(); } else close(); }, { signal });
+  toggle.addEventListener("click", () => { if (popup.hidden) { dirty = false; input.value = current; open(); input.focus({ preventScroll: true }); } else close(); }, { signal });
   popup.addEventListener("pointerleave", () => hover(null), { signal });
   input.addEventListener("input", () => { dirty = true; active = -1; clearError(); open(); }, { signal });
   input.addEventListener("keydown", event => {
@@ -135,10 +135,14 @@ export function createWorkbenchComboBox(parent: HTMLElement, options: WorkbenchC
   }, { signal });
   input.addEventListener("blur", () => { hover(null); if (dirty && !disposed) void apply(); close(); }, { signal });
   document.addEventListener("pointerdown", event => { if (!event.composedPath().includes(element)) close(); }, { capture: true, signal });
+  const outsideFocus = (event: Event): void => { if (!event.composedPath().includes(element)) close(); };
+  document.addEventListener("focusin", outsideFocus, { capture: true, signal });
   const scroll = (event: Event): void => { if (!event.composedPath().includes(popup)) close(); };
-  document.addEventListener("scroll", scroll, { capture: true, signal }); const root = element.getRootNode(); if (root !== document) root.addEventListener("scroll", scroll, { capture: true, signal });
+  document.addEventListener("scroll", scroll, { capture: true, signal }); const root = element.getRootNode(); if (root !== document) { root.addEventListener("scroll", scroll, { capture: true, signal }); root.addEventListener("focusin", outsideFocus, { capture: true, signal }); }
   view.addEventListener("blur", close, { signal }); view.addEventListener("resize", close, { signal });
   const update = (next: Partial<WorkbenchComboBoxOptions>): void => {
+    if (disposed || initialized && Object.entries(next).every(([key, value]) => key === "disabled" ? !!config.disabled === !!value : config[key as keyof WorkbenchComboBoxOptions] === value)) return;
+    initialized = true;
     hover(null); config = { ...config, ...next }; input.setAttribute("aria-label", config.label); input.placeholder = config.label; toggle.setAttribute("aria-label", "展开" + config.label); popup.setAttribute("aria-label", config.label + "选项");
     if (next.value !== undefined) { current = next.value; if (!dirty) input.value = config.displayValue?.(current) ?? current; }
     if (config.commandId) input.dataset.commandId = toggle.dataset.commandId = config.commandId; clearError(); syncDisabled(); if (!popup.hidden) { render(); position(); }
