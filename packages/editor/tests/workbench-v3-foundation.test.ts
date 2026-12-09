@@ -43,10 +43,11 @@ window.foundation = { createWorkbenchDialog, createWorkbenchMenu, ensureWorkbenc
       let contextual = false;
       const registry = api.createWorkbenchCommandRegistry([], () => ({ mode: "edit", composing: false, selection: true }));
       const shell = api.createRibbonShell(scope, { kind: "document", target: registry, mode: "edit", onModeChange() {}, tabs: [{ id: "home", label: "开始", render() {} }, { id: "custom", label: "扩展工具", contextual: true, isVisible: () => contextual, render(panel: HTMLElement) { panel.textContent = "Host extension"; } }] });
+      const fileButton = shell.header.querySelector("button")!; shell.update({ busy: true }); const busyFileDisabled = fileButton.disabled; shell.update({ busy: false }); const idleFileEnabled = !fileButton.disabled;
       contextual = true; shell.refresh(); shell.setTab("custom"); const contextualShown = shell.activeTab === "custom"; contextual = false; shell.refresh(); const contextualFallback = shell.activeTab === "home"; shell.dispose(); registry.dispose();
-      return { contextualShown, contextualFallback, secure: window.isSecureContext, styles: shadow.querySelectorAll('style[data-doffi-style="test"]').length, invalid, nestedEsc, shadowScrollClosed, fits: rect.left >= 8 && rect.right <= 382 && rect.top >= 8 && rect.bottom <= 836, separators, revision, restored, removed: !dialog.dialog.isConnected };
+      return { busyFileDisabled, idleFileEnabled, contextualShown, contextualFallback, secure: window.isSecureContext, styles: shadow.querySelectorAll('style[data-doffi-style="test"]').length, invalid, nestedEsc, shadowScrollClosed, fits: rect.left >= 8 && rect.right <= 382 && rect.top >= 8 && rect.bottom <= 836, separators, revision, restored, removed: !dialog.dialog.isConnected };
     });
-    expect(result).toMatchObject({ contextualShown: true, contextualFallback: true, secure: false, styles: 1, invalid: true, nestedEsc: true, shadowScrollClosed: true, fits: true, separators: 1, revision: 1, restored: { submitted: true, userChanged: true }, removed: true }); expect(h.errors).toEqual([]);
+    expect(result).toMatchObject({ busyFileDisabled: true, idleFileEnabled: true, contextualShown: true, contextualFallback: true, secure: false, styles: 1, invalid: true, nestedEsc: true, shadowScrollClosed: true, fits: true, separators: 1, revision: 1, restored: { submitted: true, userChanged: true }, removed: true }); expect(h.errors).toEqual([]);
   } finally { await h.close(); }
 });
 

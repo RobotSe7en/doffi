@@ -102,7 +102,12 @@ it("edits Word text, lists and tables, replaces atomically and reopens the DOCX 
     await workbenchTab(page, "表格布局");
     await page.getByRole("button", { name: "拆分单元格", exact: true }).click();
     await expect.poll(() => page.locator("[data-word-v3-canvas] .word-v3-stage table tr").first().locator("td").count()).toBe(2);
-    const tableGeometry = () => page.locator("[data-word-v3-canvas] .word-v3-stage table").first().evaluate(table => ({ width: table.getBoundingClientRect().width, border: parseFloat(getComputedStyle(table.querySelector("td")!).borderTopWidth) }));
+    // Resolve and measure in one browser task: a locator's captured table can
+    // detach when the virtual page replaces its inner fragments before evaluate.
+    const tableGeometry = () => page.evaluate(() => {
+      const table = document.querySelector("[data-word-v3-canvas]")?.shadowRoot?.querySelector(".word-v3-stage table"), cell = table?.querySelector("td");
+      return table && cell ? { width: table.getBoundingClientRect().width, border: parseFloat(getComputedStyle(cell).borderTopWidth) } : { width: 0, border: 0 };
+    });
     await expect.poll(async () => (await tableGeometry()).width).toBeGreaterThan(200); expect((await tableGeometry()).border).toBeGreaterThan(0);
     await page.getByRole("button", { name: "切换查看", exact: true }).click();
     await expect.poll(async () => (await tableGeometry()).width).toBeGreaterThan(200); expect((await tableGeometry()).border).toBeGreaterThan(0);

@@ -62,7 +62,7 @@ export function createRibbonShell(container: HTMLElement, options: RibbonShellOp
   function refresh(): void {
     if (disposed) return;
     const current = entries.get(active); if (!current || !allowed(current.spec)) active = "home";
-    title.textContent = config.title ?? "未命名"; root.dataset.mode = config.mode ?? "edit";
+    title.textContent = config.title ?? "未命名"; root.dataset.mode = config.mode ?? "edit"; file.disabled = !!config.busy;
     mode.textContent = config.mode === "edit" ? "切换查看" : "切换编辑"; mode.setAttribute("aria-label", mode.textContent); mode.disabled = !!config.busy || !!config.composing?.();
     back.hidden = !config.hostActions?.onBack; back.disabled = !!config.busy; autosave.hidden = !config.hostActions?.autosave;
     saveSwitch.disabled = !!config.busy || !config.hostActions?.autosave || !!config.hostActions.autosave.disabled; saveSwitch.setAttribute("aria-checked", String(config.hostActions?.autosave?.enabled ?? false)); saveSwitch.textContent = config.hostActions?.autosave?.enabled ? "开" : "关";
