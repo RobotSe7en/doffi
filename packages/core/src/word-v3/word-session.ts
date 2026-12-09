@@ -1,3 +1,6 @@
+import { builtinWordStyle, compileWordStyle, compileWordNumbering, validateWordFormat, validateWordProperties } from "./daily-format.js";
+import { overlayWordDefinitions } from "./definition-overlay.js";
+import { wordCssMarks, wordMarkCssEntries, wordStage3MarkKeys, wordMarkResetValue } from "./mark-css.js";
 import { planWordFieldRefresh, planWordTocRefresh } from "./toc-plan.js";
 import { createWordFieldLinesResult, createWordTocResult } from "./toc.js";
 import type { DeepReadonly } from "../runtime.js";
@@ -29,7 +32,7 @@ import { wordTableLayout } from "./table-layout.js";
 import { wordCssProperties, wordSequenceEffect } from "./chunk-model.js";
 import { projectWordChunk, WordTextIndex } from "./block-projection.js";
 import { readWordStyles, setWordStyles, wordStore, wordValue } from "./storage.js";
-import { cleanWordClipboardText, WORD_V3_OBJECT, WORD_V3_SEPARATOR } from "./types.js";
+import { cleanWordClipboardText, wordParagraphContentEnd, WORD_V3_OBJECT, WORD_V3_SEPARATOR } from "./types.js";
 import type { WordChunkDescriptor, WordClipboardContent, WordClipboardParagraph, WordClipboardRange, WordClipboardRun, WordPasteMode, WordAnnotation, WordAnnotationView, WordChunkView, WordEmbed, WordInlineOrigin, WordNodeView, WordPackageStore, WordSourceElement, WordStyles } from "./types.js";
 export type WordNodeTarget = string | {
   readonly chunkId: string;
@@ -52,22 +55,30 @@ export interface WordTextRangeEdit {
   readonly text?: string;
 }
 export interface WordFormat {
-  readonly bold?: boolean | null;
-  readonly italic?: boolean | null;
-  readonly underline?: boolean | null;
-  readonly strike?: boolean | null;
-  readonly background?: string | null;
-  readonly color?: string | null;
-  readonly fontSize?: string | number | null;
-  readonly ascii?: string | null;
-  readonly hAnsi?: string | null;
-  readonly eastAsia?: string | null;
-  readonly cs?: string | null;
-  readonly hyperlink?: string | null;
-  readonly revision?: KernelValue;
+  readonly bold?: boolean | null; readonly italic?: boolean | null; readonly underline?: boolean | null; readonly strike?: boolean | null; readonly dstrike?: boolean | null;
+  readonly background?: string | null; readonly color?: string | null; readonly fontSize?: string | number | null;
+  readonly ascii?: string | null; readonly hAnsi?: string | null; readonly eastAsia?: string | null; readonly cs?: string | null; readonly hyperlink?: string | null; readonly revision?: KernelValue;
+  readonly underlineStyle?: string | null; readonly underlineColor?: string | null; readonly verticalAlign?: "baseline" | "super" | "sub" | null;
+  readonly fontVariant?: "normal" | "small-caps" | null; readonly textTransform?: "none" | "uppercase" | null;
+  readonly letterSpacing?: number | string | null; readonly charScale?: number | null; readonly charPosition?: number | null;
+  readonly vanish?: boolean | null; readonly emphasis?: "none" | "dot" | "comma" | "circle" | "underDot" | null; readonly charBorder?: string | null; readonly runShading?: string | null;
+  readonly kerning?: number | string | null; readonly snapToGrid?: boolean | null; readonly openTypeLigatures?: string | null; readonly openTypeNumSpacing?: string | null; readonly openTypeNumForm?: string | null; readonly openTypeStylisticSet?: string | number | null; readonly openTypeContextualAlternates?: boolean | null;
+  readonly csFontSize?: number | string | null; readonly csBold?: boolean | null; readonly csItalic?: boolean | null;
+  readonly langVal?: string | null; readonly langEastAsia?: string | null; readonly langBidi?: string | null;
 }
+export interface WordTabStops { readonly defaultInterval: number; readonly stops: readonly { readonly position: number; readonly alignment: "left" | "center" | "right" | "decimal" | "clear"; readonly leader: "none" | "dot" | "hyphen" | "underscore" | "heavy" | "middleDot" }[] }
+export interface WordStyleInput {
+  readonly styleId: string; readonly name?: string; readonly aliases?: string; readonly kind: "paragraph" | "character" | "table";
+  readonly basedOn?: string | null; readonly nextStyleId?: string | null; readonly linkedStyleId?: string | null; readonly outlineLevel?: number | null; readonly qFormat?: boolean; readonly uiPriority?: number; readonly default?: boolean;
+  readonly font?: Readonly<Record<string, string | null>>; readonly paragraph?: Readonly<Record<string, string | null>>; readonly table?: Readonly<Record<string, string | null>>;
+  readonly conditions?: readonly { readonly region: NonNullable<WordMetadata["styles"][number]["conditions"]>[number]["region"]; readonly properties?: Readonly<Record<string,string | null>>; readonly clear?: boolean }[];
+  readonly resetFont?: boolean; readonly resetParagraph?: boolean; readonly resetTable?: boolean;
+}
+export interface WordNumberingInput { readonly numberingId: string; readonly preset?: "disc" | "circle" | "square" | "decimal" | "lowerLetter" | "upperRoman"; readonly levels?: readonly { readonly level: number; readonly start: number; readonly format: WordMetadata["numbering"][number]["levels"][number]["format"]; readonly text: string; readonly suffix: "tab" | "space" | "nothing"; readonly font?: string; readonly indent?: number; readonly hanging?: number; readonly pStyle?: string; readonly isLgl?: boolean; readonly pictureBulletAssetPath?: string; readonly pictureBulletWidthPt?: number; readonly pictureBulletHeightPt?: number }[] }
+
 export interface WordParagraphProperties {
-  readonly align?: "left" | "right" | "center" | "justify";
+  readonly align?: "left" | "right" | "center" | "justify" | "distributed";
+  readonly outlineLevel?: number | null;
   readonly lineHeight?: string | number;
   readonly indent?: string | number;
   readonly properties?: Readonly<Record<string, string | null>>;
@@ -103,30 +114,29 @@ export function validateWordClipboardContent(value: unknown): asserts value is W
   const string = (v: unknown): void => { if (typeof v !== "string" || v.length > 2000000) fail("Invalid Word clipboard text."); characters += v.length; };
   const paragraph = (v: unknown): void => {
     if (++blocks > 10000) fail("Word clipboard exceeds its block budget.");
-    const p = object(v, ["kind", "runs", "styleId", "properties", "numberingId", "level"]);
+    const p = object(v, ["kind", "runs", "styleId", "properties", "numberingId", "level", "tabs", "paragraphMark"]);
     if (p.kind !== "paragraph" || !Array.isArray(p.runs)) fail("Invalid Word clipboard paragraph.");
     for (const key of ["styleId", "numberingId"]) if (p[key] !== undefined) string(p[key]);
     if (p.level !== undefined && (!Number.isInteger(p.level) || p.level < 0 || p.level > 8)) fail("Invalid clipboard list level.");
     if (p.properties !== undefined) {
       if (!p.properties || typeof p.properties !== "object" || Array.isArray(p.properties)) fail("Invalid clipboard paragraph properties.");
       for (const [key, val] of Object.entries(p.properties)) {
-        if (!["text-align", "line-height", "text-indent", "margin-left", "margin-right", "margin-top", "margin-bottom", "padding-left", "direction"].includes(key)) fail("Unsupported clipboard paragraph property.");
+        if (!key.startsWith("--word-") && !isValidCssPropertyValue(key, String(val))) fail("Unsupported clipboard paragraph property.");
         string(val); if (/[;{}]|url\s*\(|expression\s*\(/i.test(val as string)) fail("Unsafe clipboard paragraph property.");
       }
     }
+    if (p.paragraphMark !== undefined) validateWordProperties(p.paragraphMark);
+    if (p.tabs !== undefined) { const tabs = object(p.tabs, ["defaultInterval", "stops"]); if (!Number.isFinite(tabs.defaultInterval) || tabs.defaultInterval < 6 || tabs.defaultInterval > 400 || !Array.isArray(tabs.stops) || tabs.stops.length > 1000) fail("Invalid clipboard tab stops."); for (const entry of tabs.stops) { const stop = object(entry,["position","alignment","leader"]); if (!Number.isFinite(stop.position) || stop.position < 0 || stop.position > 1000 || !["left","center","right","decimal","clear"].includes(stop.alignment) || !["none","dot","hyphen","underscore","heavy","middleDot"].includes(stop.leader)) fail("Invalid clipboard tab stop."); } }
     for (const entry of p.runs) {
       if (++runs > 100000) fail("Word clipboard exceeds its run budget.");
-      const run = object(entry, ["text", "marks", "image"]);
+      const run = object(entry, ["text", "marks", "image", "styleId"]);
+      if (run.styleId !== undefined) string(run.styleId);
       if ((run.text === undefined) === (run.image === undefined)) fail("A clipboard run needs text or one image.");
       if (run.text !== undefined) string(run.text);
       if (run.marks !== undefined) {
-        const marks = object(run.marks, ["bold", "italic", "underline", "strike", "background", "color", "fontSize", "ascii", "hAnsi", "eastAsia", "cs", "hyperlink"]);
-        for (const [key, val] of Object.entries(marks)) {
-          if (["bold", "italic", "underline", "strike"].includes(key)) { if (typeof val !== "boolean") fail("Invalid clipboard mark."); }
-          else if (key === "fontSize" && typeof val === "number") { if (!Number.isFinite(val) || val <= 0 || val > 10000) fail("Invalid clipboard font size."); }
-          else { string(val); if (/[;{}]|url\s*\(|expression\s*\(/i.test(val as string)) fail("Unsafe clipboard mark."); }
-          if (key === "hyperlink" && !/^(?:https?:|mailto:)/i.test(val as string)) fail("Unsafe clipboard hyperlink.");
-        }
+        const marks = object(run.marks, wordStage3MarkKeys);
+        validateWordFormat(marks as WordFormat);
+
       }
       if (run.image !== undefined) {
         const image = object(run.image, ["bytes", "sha256", "path", "mimeType", "width", "height", "alt"]);
@@ -138,21 +148,25 @@ export function validateWordClipboardContent(value: unknown): asserts value is W
       }
     }
   };
-  const content = object(value, ["version", "blocks"]);
-  if (content.version !== 1 || !Array.isArray(content.blocks)) fail("Unknown Word clipboard version.");
+  const content = object(value, ["version", "blocks", "styles", "numbering"]);
+  if (content.version !== 1 && content.version !== 2 || !Array.isArray(content.blocks)) fail("Unknown Word clipboard version.");
+  if (content.styles !== undefined) { if (!Array.isArray(content.styles) || content.styles.length > 1000) fail("Clipboard style budget exceeded."); for (const definition of content.styles) { const input=object(definition,["styleId","name","aliases","kind","basedOn","nextStyleId","linkedStyleId","outlineLevel","qFormat","uiPriority","default","font","paragraph","table","conditions","resetFont","resetParagraph","resetTable"]); for(const role of ["font","paragraph","table"])if(input[role])validateWordProperties(input[role]); } }
+  if(content.numbering!==undefined&&(!Array.isArray(content.numbering)||content.numbering.length>1000))fail("Clipboard numbering budget exceeded.");
   for (const block of content.blocks) {
     if (block?.kind === "paragraph") paragraph(block);
     else {
       if (++blocks > 10000) fail("Word clipboard exceeds its block budget.");
-      const table = object(block, ["kind", "rows", "widths"]);
+      const table = object(block, ["kind", "rows", "widths", "styleId", "properties"]);
       if (table.kind !== "table" || !Array.isArray(table.rows) || !table.rows.length || table.rows.length > 10000) fail("Invalid clipboard table.");
       if (table.widths !== undefined && (!Array.isArray(table.widths) || !table.widths.length || table.widths.length > 10000 || table.widths.some((n: number) => !Number.isFinite(n) || n <= 0))) fail("Invalid clipboard table grid.");
+      if(table.styleId!==undefined)string(table.styleId);if(table.properties!==undefined)validateWordProperties(table.properties);
       let cells = 0, columns = 0;
       for (const row of table.rows) {
         if (!Array.isArray(row) || !row.length || (cells += row.length) > 10000) fail("Invalid clipboard table row.");
         let rowColumns = 0;
         for (const entry of row) {
-          const cell = object(entry, ["paragraphs", "colspan", "rowspan"]);
+          const cell = object(entry, ["paragraphs", "colspan", "rowspan", "properties"]);
+          if(cell.properties!==undefined)validateWordProperties(cell.properties);
           for (const key of ["colspan", "rowspan"]) if (cell[key] !== undefined && (!Number.isInteger(cell[key]) || cell[key] < 1 || cell[key] > 10000)) fail("Invalid clipboard cell span.");
           if (!Array.isArray(cell.paragraphs) || !cell.paragraphs.length) fail("Invalid clipboard cell paragraphs.");
           cell.paragraphs.forEach(paragraph); rowColumns += cell.colspan ?? 1;
@@ -250,6 +264,7 @@ export class WordKernelSession {
   private readonly pendingLoads = new Map<string, Promise<WordChunkView>>();
   private manifest!: ChunkManifest;
   private styles!: WordStyles;
+  private baseStyles!: WordStyles;
   private outline: ChunkManifest["outline"] = [];
   private formattingResolver?: {
     theme: string;
@@ -295,6 +310,7 @@ export class WordKernelSession {
       fail("A Word session needs a document package.");
     const styles = await this.store.readStyles();
     this.styles = readWordStyles(styles.tokens, styles.themeCss);
+    this.baseStyles = this.styles;
     for (const target of Object.values(this.styles.word.bookmarkTargets ?? {})) this.bookmarkTargetChunks.add(target.chunkId);
     for (const [id, chunks] of Object.entries(this.styles.word.collaboration?.agentRunChunks ?? {}))
       this.agentRunChunks.set(id, new Set(chunks));
@@ -444,22 +460,8 @@ export class WordKernelSession {
     const assets = wordChunkAssetReferences(value.view).filter(ref => !this.styles.word.assets[ref.path]);
     if (assets.length)
       this.styles = setWordStyles(this.styles.tokens, this.styles.themeCss, { ...this.styles.word, assets: { ...this.styles.word.assets, ...Object.fromEntries(assets.map(ref => [ref.path, ref])) } });
-    for (const record of value.view.records) {
-      if (record.field === "numberingDefinitions") {
-        const definition = record.value as unknown as WordMetadata["numbering"][number], word = this.styles.word.metadata.word;
-        if (word && !word.numbering.some(n => n.numberingId === definition.numberingId) && (this.ownBranch() === "main" || !projection.suggestions.some(h => h.branchId === this.ownBranch() && h.status === "pending" && h.operation.payload.kind === "map-set" && h.operation.payload.key === `record:numberingDefinitions:${definition.numberingId}`)))
-          this.styles = setWordStyles(this.styles.tokens, this.styles.themeCss, { ...this.styles.word, metadata: { ...this.styles.word.metadata, word: { ...word, numbering: [...word.numbering, definition] } } });
-      }
-      if (record.field === "styleDefinitions") {
-        const definition = record.value as unknown as {
-          style: WordMetadata["styles"][number];
-          css: string;
-        }, word = this.styles.word.metadata.word;
-        if ((this.ownBranch() === "main" || !projection.suggestions.some(h => h.branchId === this.ownBranch() && h.status === "pending" && h.operation.payload.kind === "map-set" && h.operation.payload.key === `record:styleDefinitions:${definition.style.styleId}`)) && word && !word.styles.some(s => s.styleId === definition.style.styleId))
-          this.styles = setWordStyles(this.styles.tokens, this.styles.themeCss + "\n" + definition.css, { ...this.styles.word, metadata: { ...this.styles.word.metadata, word: { ...word, styles: [...word.styles, definition.style] } } });
-      }
-    }
     this.loaded.set(projection.chunkId, value);
+    this.styles = overlayWordDefinitions(this.baseStyles, this.styles, this.styles.word.chunks.flatMap(d => { const loaded = this.loaded.get(d.chunkId); if(!loaded)return[];if(this.ownBranch()==="main")return[loaded.view];const pending=new Set(loaded.projection.suggestions.filter(h=>h.branchId===this.ownBranch()&&h.status==="pending"&&(h.operation.payload.kind==="map-set"||h.operation.payload.kind==="map-delete")).map(h=>(h.operation.payload as {key:string}).key));const values=new Set(Object.entries(loaded.projection.properties[d.rootNodeId]??{}).filter(([key])=>pending.has(key)).map(([,value])=>value));return[{...loaded.view,records:loaded.view.records.filter(record=>!values.has(record as unknown as KernelValue))}]; }));
     this.updateOutline(projection.chunkId, value.view);
     this.updateFieldIndices(value.view);
     for (const op of projection.suggestions)
@@ -512,6 +514,10 @@ export class WordKernelSession {
         chunks = next;
       }
     }
+    const definitions = new Map((shared.metadata.word?.numbering ?? []).map(d=>[d.numberingId,d])), effects: Record<string,{increment:number;reset?:number}[]> = Object.create(null);
+    for(const node of view.nodes.values()) { if(node.text===undefined||node.attributes["data-word-numbering-off"]==="true")continue;const linked=(shared.metadata.word?.numbering??[]).flatMap(d=>d.levels.filter(l=>l.pStyle&&l.pStyle===node.attributes["data-word-style"]).map(l=>({id:d.numberingId,level:l.level})))[0],id=node.attributes["data-word-numbering"]??linked?.id,level=Number(node.attributes["data-word-level"]??linked?.level??0),definition=id?definitions.get(id):undefined;if(!id||!definition)continue;const list=effects[id]??=Array.from({length:9},()=>({increment:0}));list[level]!.increment++;for(const deeper of definition.levels)if(deeper.level>level&&deeper.restart!==0&&(deeper.restart===undefined||deeper.restart-1>=level))list[deeper.level]={reset:deeper.start-1,increment:0}; }
+    const sameEffects=(a:WordChunkDescriptor["numberingEffects"],b:WordChunkDescriptor["numberingEffects"]):boolean=>Object.keys(a??{}).length===Object.keys(b??{}).length&&Object.entries(a??{}).every(([id,values])=>b?.[id]?.length===values.length&&values.every((value,index)=>value.increment===b[id]![index]?.increment&&value.reset===b[id]![index]?.reset));
+    if(!sameEffects(descriptor.numberingEffects,effects)) {const next=[...chunks],at=next.findIndex(d=>d.chunkId===view.chunkId);next[at]={...next[at]!,numberingEffects:effects};const state:Record<string,number[]> = Object.fromEntries(Object.entries(descriptor.numberingStart).map(([id,values])=>[id,[...values]]));for(let index=at;index<next.length;index++){const chunk=next[index]!;if(index>at&&(Object.keys(state).length!==Object.keys(chunk.numberingStart).length||Object.entries(state).some(([id,values])=>values.length!==chunk.numberingStart[id]?.length||values.some((value,index)=>value!==chunk.numberingStart[id]?.[index])))){next[index]={...chunk,numberingStart:Object.fromEntries(Object.entries(state).map(([id,values])=>[id,[...values]]))};this.derivedChangedChunks.add(chunk.chunkId);}for(const[id,changes]of Object.entries(chunk.numberingEffects??{})){const counters=state[id]??=Array.from({length:9},(_,level)=>(definitions.get(id)?.levels.find(l=>l.level===level)?.start??1)-1);changes.forEach((change,level)=>counters[level]=(change.reset??counters[level]??0)+change.increment);}}chunks=next;}
     if (bookmarkTargets !== shared.bookmarkTargets || chunks !== shared.chunks) this.styles = setWordStyles(this.styles.tokens, this.styles.themeCss, { ...shared, chunks, ...(bookmarkTargets ? { bookmarkTargets } : {}) });
   }
   private updateOutline(chunkId: string, view: WordChunkView): void {
@@ -661,8 +667,9 @@ export class WordKernelSession {
     if (!text) return;
     const op = tx.insert(chunkId, at, text);
     if (!format) return;
+    validateWordFormat(format);
     const defaults = Object.values(format).some(value => value === null) ? this.paragraphDefaults(chunkId, node) : {};
-    for (const [key, value] of Object.entries(format)) if (value !== undefined) tx.op(chunkId, { kind: "mark", start: item(op, 0), end: item(op, text.length - 1), key: key as KernelMarkKey, value: value === null ? defaults[key] ?? { wordReset: true } : value, expand: "after", context: [] });
+    for (const [key, value] of Object.entries(format)) if (value !== undefined) tx.op(chunkId, { kind: "mark", start: item(op, 0), end: item(op, text.length - 1), key: key as KernelMarkKey, value: value === null ? defaults[key] ?? wordMarkResetValue(key) : value, expand: "after", context: [] });
   }
   insertText(target: WordNodeTarget, offset: number, text: string, options: KernelOpOptions & { readonly format?: WordFormat } = {}): Promise<void> {
     return this.edit(async (tx) => {
@@ -724,10 +731,28 @@ export class WordKernelSession {
     if (!["keepSource", "mergeFormat", "plainText"].includes(mode)) fail("Unknown Word paste mode.");
     if (mode === "plainText") content = { version: 1, blocks: content.blocks.flatMap(block => block.kind === "paragraph" ? [{ kind: "paragraph" as const, runs: [{ text: block.runs.map(run => run.text ?? run.image?.alt ?? "").join("") }] }] : block.rows.map(row => ({ kind: "paragraph" as const, runs: [{ text: row.map(cell => cell.paragraphs.map(p => p.runs.map(r => r.text ?? r.image?.alt ?? "").join("")).join("\n")).join("\t") }] }))) };
     else {
-      const copyParagraph = (p: WordClipboardParagraph): WordClipboardParagraph => ({ ...p, ...(p.properties ? { properties: { ...p.properties } } : {}), runs: p.runs.map(run => ({ ...run, ...(run.marks ? { marks: { ...run.marks } } : {}), ...(run.image ? { image: { ...run.image, ...(run.image.bytes ? { bytes: new Uint8Array(run.image.bytes) } : {}) } } : {}) })) });
-      content = { version: 1, blocks: content.blocks.map(block => block.kind === "paragraph" ? copyParagraph(block) : { ...block, ...(block.widths ? { widths: [...block.widths] } : {}), rows: block.rows.map(row => row.map(cell => ({ ...cell, paragraphs: cell.paragraphs.map(copyParagraph) }))) }) };
+      const copyParagraph = (p: WordClipboardParagraph): WordClipboardParagraph => ({ ...p, ...(p.tabs ? { tabs: { defaultInterval: p.tabs.defaultInterval, stops: p.tabs.stops.map(stop => ({...stop})) } } : {}), ...(p.paragraphMark ? { paragraphMark: {...p.paragraphMark} } : {}), ...(p.properties ? { properties: { ...p.properties } } : {}), runs: p.runs.map(run => ({ ...run, ...(run.marks ? { marks: { ...run.marks } } : {}), ...(run.image ? { image: { ...run.image, ...(run.image.bytes ? { bytes: new Uint8Array(run.image.bytes) } : {}) } } : {}) })) });
+      content = { ...content, blocks: content.blocks.map(block => block.kind === "paragraph" ? copyParagraph(block) : { ...block, ...(block.widths ? { widths: [...block.widths] } : {}), rows: block.rows.map(row => row.map(cell => ({ ...cell, paragraphs: cell.paragraphs.map(copyParagraph) }))) }) };
     }
     return this.edit(async tx => {
+      const importedStyles = new Map<string,string>();
+      if(content.styles?.length && mode === "keepSource") {
+        const chunkId=this.definitionChunk();await this.ensure(chunkId);
+        const resolver=new SourceStyleResolver([this.styles.themeCss],DEFAULT_DOCUMENT_READ_LIMITS),inputs=new Map(content.styles.map(input=>[input.styleId,input]));
+        for(const input of content.styles){const existing=this.styles.word.metadata.word?.styles.find(style=>style.styleId===input.styleId),current=existing?resolver.classStyle(existing.cssClass):{};const conflict=existing&&(existing.kind!==input.kind||existing.name!==input.name||Object.entries({...input.font,...input.paragraph,...input.table}).some(([key,value])=>value!==null&&current[key]!==value));importedStyles.set(input.styleId,conflict?this.newId("style"):input.styleId);}
+        const alias=(id:string|null|undefined):string|null=>id?(importedStyles.get(id)??(this.styles.word.metadata.word?.styles.some(style=>style.styleId===id)?id:null)):null;
+        let working=this.styles;
+        const placeholders:WordMetadata["styles"][number][]=content.styles.flatMap(input=>{const id=importedStyles.get(input.styleId)!;return working.word.metadata.word!.styles.some(style=>style.styleId===id)?[]:[{styleId:id,kind:input.kind,cssClass:"word-v3-style-"+id.replace(/[^A-Za-z0-9_-]/g,"_"),...(alias(input.basedOn)?{basedOn:alias(input.basedOn)!}:{})}];});
+        working=setWordStyles(working.tokens,working.themeCss,{...working.word,metadata:{...working.word.metadata,word:{...working.word.metadata.word!,styles:[...working.word.metadata.word!.styles,...placeholders]}}});
+        const done=new Set<string>(),active=new Set<string>();
+        const add=(id:string):void=>{if(done.has(id))return;if(active.has(id))fail("Clipboard style inheritance is cyclic.");active.add(id);const input=inputs.get(id)!;if(input.basedOn&&inputs.has(input.basedOn))add(input.basedOn);const mapped=importedStyles.get(id)!;if(!this.styles.word.metadata.word!.styles.some(style=>style.styleId===mapped)){
+          const definition=compileWordStyle(working,{...input,styleId:mapped,basedOn:alias(input.basedOn),nextStyleId:alias(input.nextStyleId),linkedStyleId:alias(input.linkedStyleId),default:false});
+          tx.set(chunkId,this.root(chunkId),`record:styleDefinitions:${mapped}`,{field:"styleDefinitions",versionClock:this.clock+1,versionActor:this.options.actorId,index:1000000,value:definition});
+          working=setWordStyles(working.tokens,working.themeCss+"\n"+definition.css,{...working.word,metadata:{...working.word.metadata,word:{...working.word.metadata.word!,styles:working.word.metadata.word!.styles.map(style=>style.styleId===mapped?definition.style:style)}}});
+        }active.delete(id);done.add(id);};for(const id of inputs.keys())add(id);
+      }
+      const importedNumbering = new Map<string,string>();
+      if(content.numbering?.length && mode === "keepSource") {const chunkId=this.definitionChunk();await this.ensure(chunkId);for(const definition of content.numbering){const alias=this.styles.word.metadata.word?.numbering.some(n=>n.numberingId===definition.numberingId)?this.newId("numbering"):definition.numberingId;importedNumbering.set(definition.numberingId,alias);tx.set(chunkId,this.root(chunkId),`record:numberingDefinitions:${alias}`,{field:"numberingDefinitions",versionClock:this.clock+1,versionActor:this.options.actorId,index:1000000,value:{...definition,numberingId:alias}});}}
       const descriptors = this.styles.word.chunks, order = new Map(descriptors.map((d, i) => [d.chunkId, i]));
       const endpoints = [range.anchor, range.focus];
       for (const point of endpoints) { const { node } = await this.target(point); this.textRange(node, point.offset); }
@@ -763,13 +788,15 @@ export class WordKernelSession {
       }
       const blocks = content.blocks;
       const defaults = mode === "mergeFormat" ? this.paragraphDefaults(chunkId, node) : {};
-      const inline = (p: WordClipboardParagraph): string => p.runs.map(run => run.image && mode !== "plainText" ? WORD_V3_OBJECT : cleanWordClipboardText(run.text ?? "")).join("");
+      const inline = (p: WordClipboardParagraph): string => p.runs.map(run => run.image && mode !== "plainText" ? WORD_V3_OBJECT : cleanWordClipboardText(run.text ?? "")).join("") + (mode === "keepSource" && p.paragraphMark ? WORD_V3_OBJECT : "");
       const applyRuns = (id: string, p: WordClipboardParagraph, op: OpEnvelope, base: number, isolateCut: boolean): void => {
+        const origins = [...((tx.value(chunkId, id, "origins") ?? []) as unknown as WordInlineOrigin[])];
         let offset = base; const embeds = [...((tx.value(chunkId, id, "embeds") ?? []) as unknown as WordEmbed[])];
         for (const run of p.runs) {
           const text = run.image && mode !== "plainText" ? WORD_V3_OBJECT : cleanWordClipboardText(run.text ?? ""), from = offset; offset += text.length;
+          if (mode === "keepSource" && run.styleId && text.length) { const mapped = importedStyles.get(run.styleId) ?? run.styleId, style = this.styles.word.metadata.word?.styles.find(style => style.styleId === mapped) ?? content.styles?.find(style => style.styleId === run.styleId); if (!style || style.kind !== "character") fail("Unknown clipboard character style."); const cssClass = "cssClass" in style ? style.cssClass : "word-v3-style-" + mapped.replace(/[^A-Za-z0-9_-]/g,"_"); origins.unshift({ start: item(op,from), end: item(op,offset-1), path: [{kind:"element",tagName:"span",attributes:{"data-node-id":this.newId("style-run"),"data-word-style":mapped,class:cssClass},children:[]}] }); }
           const asset = images.get(run); if (asset) embeds.push({ itemId: item(op, from), kind: "img", path: [], ...asset });
-          const marks = mode === "plainText" ? {} : mode === "mergeFormat" ? { ...defaults, ...(run.marks?.hyperlink ? { hyperlink: run.marks.hyperlink } : {}) } : run.marks ?? {};
+          const marks = mode === "plainText" ? {} : mode === "mergeFormat" ? { ...defaults, ...Object.fromEntries(Object.entries(run.marks??{}).filter(([key])=>!["ascii","hAnsi","eastAsia","cs","fontSize","color","background","runShading"].includes(key))) } : run.marks ?? {};
           if (isolateCut && text.length && mode !== "plainText") {
             for (const key of cutActiveMarks) {
               if (Object.prototype.hasOwnProperty.call(run.marks ?? {}, key)) continue;
@@ -780,17 +807,20 @@ export class WordKernelSession {
           }
           if (text.length) for (const [key, value] of Object.entries(marks)) if (value !== undefined && value !== null) tx.op(chunkId, { kind: "mark", start: item(op, from), end: item(op, offset - 1), key: key as KernelMarkKey, value, expand: "none", context: [] });
         }
+        if (mode === "keepSource" && p.paragraphMark) embeds.push({ itemId: item(op,offset), kind:"paragraph-mark", path:[], source:{kind:"element",tagName:"span",attributes:{"data-node-id":this.newId("mark"),"data-word-paragraph-mark":"true",style:Object.entries(p.paragraphMark).map(([key,value])=>key+":"+value).join(";")},children:[]} });
+        if (origins.length) tx.set(chunkId,id,"origins",origins);
         tx.set(chunkId, id, "embeds", embeds);
       };
       const applyParagraph = (id: string, p: WordClipboardParagraph): void => {
         if (mode !== "keepSource") return;
+        if (p.tabs) tx.set(chunkId,this.root(chunkId),`record:tabs:${id}`,{field:"tabs",versionClock:this.clock+1,versionActor:this.options.actorId,index:1000000,value:{paragraphNodeId:id,...p.tabs}});
         if (p.styleId) {
-          const style = this.styles.word.metadata.word?.styles.find(style => style.styleId === p.styleId);
-          if (style) { tx.set(chunkId, id, "attr:data-word-style", p.styleId); tx.set(chunkId, id, "attr:class", style.cssClass); const nextTag = style.outlineLevel !== undefined && style.outlineLevel < 6 ? `h${style.outlineLevel + 1}` : "p"; if (tx.value(chunkId, id, "tagName") !== nextTag) tx.set(chunkId, id, "tagName", nextTag); }
+          const mapped=importedStyles.get(p.styleId)??p.styleId;const style = (mapped!==p.styleId?undefined:this.styles.word.metadata.word?.styles.find(style => style.styleId === p.styleId)) ?? content.styles?.find(style=>style.styleId===p.styleId);
+          if (style) { tx.set(chunkId, id, "attr:data-word-style", importedStyles.get(p.styleId)??p.styleId); tx.set(chunkId, id, "attr:class", "cssClass" in style ? style.cssClass : "word-v3-style-"+(importedStyles.get(p.styleId)??p.styleId)); const nextTag = style.outlineLevel != null && style.outlineLevel < 6 ? `h${style.outlineLevel + 1}` : "p"; if (tx.value(chunkId, id, "tagName") !== nextTag) tx.set(chunkId, id, "tagName", nextTag); if(style.outlineLevel!=null)tx.set(chunkId,id,"attr:data-word-outline-level",String(style.outlineLevel));else tx.removeKey(chunkId,id,"attr:data-word-outline-level"); }
         }
         for (const [key, val] of Object.entries(p.properties ?? {})) tx.set(chunkId, id, `css:${key}`, val);
         if (p.numberingId) {
-          if (this.styles.word.metadata.word?.numbering.some(n => n.numberingId === p.numberingId)) { tx.set(chunkId, id, "attr:data-word-numbering", p.numberingId); tx.set(chunkId, id, "attr:data-word-level", String(p.level ?? 0)); }
+          if (this.styles.word.metadata.word?.numbering.some(n => n.numberingId === p.numberingId) || importedNumbering.has(p.numberingId)) { tx.set(chunkId, id, "attr:data-word-numbering", importedNumbering.get(p.numberingId)??p.numberingId); tx.set(chunkId, id, "attr:data-word-level", String(p.level ?? 0)); }
           else tx.set(chunkId, id, "css:margin-left", `${18 * ((p.level ?? 0) + 1)}pt`);
         }
       };
@@ -831,11 +861,13 @@ export class WordKernelSession {
       for (const entry of flow) {
         if (entry.kind === "table-marker") {
           const table = entry.table, tableId = this.newId("table"); prevPos = this.between(prevPos, nextPos); tx.create(chunkId, tableId, source.parentId, prevPos, "table", "table");
+          if(mode==="keepSource"){for(const[key,value]of Object.entries(table.properties??{}))tx.set(chunkId,tableId,"css:"+key,value);if(table.styleId){const id=importedStyles.get(table.styleId)??table.styleId,style=this.styles.word.metadata.word?.styles.find(s=>s.styleId===id);tx.set(chunkId,tableId,"attr:data-word-style",id);tx.set(chunkId,tableId,"attr:class",style?.cssClass??"word-v3-style-"+id);}}
           const columns = Math.max(...table.rows.map(row => row.reduce((sum, cell) => sum + (cell.colspan ?? 1), 0))); tx.set(chunkId, tableId, "grid", table.widths ?? Array(columns).fill(72));
           for (let r = 0; r < table.rows.length; r++) {
             const row = this.newId("row"); tx.create(chunkId, row, tableId, String(r).padStart(8, "0"), "row", "tr");
             for (let c = 0; c < table.rows[r]!.length; c++) {
               const cell = table.rows[r]![c]!, cellId = this.newId("cell"); tx.create(chunkId, cellId, row, String(c).padStart(8, "0"), "cell", "td");
+              if(mode==="keepSource")for(const[key,value]of Object.entries(cell.properties??{}))tx.set(chunkId,cellId,"css:"+key,value);
               if (cell.colspan) tx.set(chunkId, cellId, "attr:colspan", String(cell.colspan)); if (cell.rowspan) tx.set(chunkId, cellId, "attr:rowspan", String(cell.rowspan));
               const cellText = cell.paragraphs.map(inline).join(WORD_V3_SEPARATOR + WORD_V3_SEPARATOR), cellOp = tx.insert(chunkId, loaded.index.length, WORD_V3_SEPARATOR + cellText + WORD_V3_SEPARATOR); let cellOffset = 1;
               for (let p = 0; p < cell.paragraphs.length; p++) {
@@ -864,7 +896,7 @@ export class WordKernelSession {
       return cursor;
     });
   }
-  private paragraphDefaults(chunkId: string, node: WordNodeView): Readonly<Record<string, KernelValue>> {
+  private paragraphDefaults(chunkId: string, node: WordNodeView, resetParagraph = false): Readonly<Record<string, KernelValue>> {
     if (!this.formattingResolver || this.formattingResolver.theme !== this.styles.themeCss) {
       const defaults = new SourceStyleResolver([this.styles.themeCss], DEFAULT_DOCUMENT_READ_LIMITS), base = defaults.get({ tag: "span", attrs: { class: this.styles.word.metadata.word?.defaultRunCssClass ?? "" }, parent: undefined }), initial: Record<string, string> = {};
       for (const [key, value] of Object.entries(base))
@@ -883,10 +915,9 @@ export class WordKernelSession {
       const id = loaded.projection.nodes.find(n => n.nodeId === current!.nodeId)?.parentId;
       current = id ? loaded.view.nodes.get(id) : undefined;
     }
-    for (const current of chain)
-      parent = { tag: current.tagName, attrs: current.attributes, parent };
+    for (const current of chain) { const attrs={...current.attributes};if(resetParagraph&&current.nodeId===node.nodeId)delete attrs.style; parent = { tag: current.tagName, attrs, parent }; }
     const style = this.styles.word.metadata.word?.styles.find(s => s.styleId === node.attributes["data-word-style"]), css = this.formattingResolver.resolver.get({ tag: "span", attrs: { class: [style?.runCssClass, style?.components?.r].filter(Boolean).join(" ") }, parent }), family = css["font-family"] ?? "serif";
-    return { bold: /bold|^[6-9]00$/.test(css["font-weight"] ?? ""), italic: css["font-style"] === "italic", underline: (css["text-decoration-line"] ?? "").includes("underline"), strike: (css["text-decoration-line"] ?? "").includes("line-through"), background: css["background-color"] ?? "transparent", color: css.color ?? "#000000", fontSize: css["font-size"] ?? "12pt", ...Object.fromEntries(["ascii", "hAnsi", "eastAsia", "cs"].map(role => [role, css[`--word-font-${role}`] ?? family])) };
+    return { ...wordCssMarks(css), bold: /bold|^[6-9]00$/.test(css["font-weight"] ?? ""), italic: css["font-style"] === "italic", underline: (css["text-decoration-line"] ?? "").includes("underline"), strike: (css["text-decoration-line"] ?? "").includes("line-through"), background: css["background-color"] ?? "transparent", color: css.color ?? "#000000", fontSize: css["font-size"] ?? "12pt", ...Object.fromEntries(["ascii", "hAnsi", "eastAsia", "cs"].map(role => [role, css[`--word-font-${role}`] ?? family])) };
   }
   formatText(target: WordNodeTarget, from: number, to: number, format: WordFormat | "clear", options: KernelOpOptions = {}): Promise<void> {
     return this.formatTextRanges([{ target, from, to }], format, options);
@@ -894,16 +925,18 @@ export class WordKernelSession {
   /** A cross-paragraph format command commits and compensates as one operation. */
   formatTextRanges(ranges: readonly Pick<WordTextRangeEdit, "target" | "from" | "to">[], format: WordFormat | "clear", options: KernelOpOptions = {}): Promise<void> {
     return this.edit(async tx => {
-      const values = format === "clear" ? Object.fromEntries(["bold", "italic", "underline", "strike", "background", "color", "fontSize", "ascii", "hAnsi", "eastAsia", "cs", "hyperlink"].map(key => [key, null])) : format;
+      const values = format === "clear" ? Object.fromEntries(wordStage3MarkKeys.map(key => [key, null])) : format;
       if (values.strike !== undefined && values.strike !== null && typeof values.strike !== "boolean") fail("Invalid strike mark.");
       if (values.background !== undefined && values.background !== null && (typeof values.background !== "string" || !isValidCssPropertyValue("background-color", values.background) || /[;{}!]|var\(/i.test(values.background))) fail("Invalid highlight color.");
+      validateWordFormat(values);
+      const normalized = { ...values, ...(values.dstrike === true ? { strike: false } : {}), ...(values.strike === true ? { dstrike: false } : {}), ...(values.fontVariant === "small-caps" ? { textTransform: "none" } : {}), ...(values.textTransform === "uppercase" ? { fontVariant: "normal" } : {}) };
       const parts = [];
       for (const range of ranges) parts.push(...await this.textParts(range.target, range.from, range.to));
       for (const part of parts) {
-        const defaults = Object.values(values).some(value => value === null) ? this.paragraphDefaults(part.chunkId, part.node) : {};
-        for (const [key, value] of Object.entries(values))
+        const defaults = Object.values(normalized).some(value => value === null) ? this.paragraphDefaults(part.chunkId, part.node) : {};
+        for (const [key, value] of Object.entries(normalized))
           if (value !== undefined)
-            tx.mark(part.chunkId, part.node.from! + part.from, part.node.from! + part.to, key as KernelMarkKey, value === null ? defaults[key] ?? { wordReset: true } : value);
+            tx.mark(part.chunkId, part.node.from! + part.from, part.node.from! + part.to, key as KernelMarkKey, value === null ? defaults[key] ?? wordMarkResetValue(key) : value);
       }
     }, options);
   }
@@ -1058,65 +1091,149 @@ export class WordKernelSession {
   mergeParagraphs(left: WordNodeTarget, right: WordNodeTarget): Promise<void> {
     return this.edit(tx => this.joinParagraphs(tx, [left, right]));
   }
-  setParagraphStyle(target: WordNodeTarget, styleId: string): Promise<void> {
-    return this.edit(async (tx) => {
-      const { chunkId, node } = (await this.fragments(target))[0]!, word = this.styles.word.metadata.word;
-      if (!word)
-        fail("The Word style catalog is missing.");
-      if (styleId === "正文")
-        styleId = word.styles.find(s => s.kind === "paragraph" && s.default)?.styleId ?? "Normal";
-      const localized = /^标题\s?([1-6])$/.exec(styleId);
-      if (localized)
-        styleId = `Heading${localized[1]}`;
-      let style = word.styles.find(s => s.styleId === styleId);
-      if (!style) {
-        const heading = /^Heading([1-6])$/.exec(styleId);
-        if (!heading)
-          fail("Unknown paragraph style.");
-        const level = Number(heading[1]), base = word.styles.find(s => s.kind === "paragraph" && s.default)?.styleId ?? word.styles.find(s => s.kind === "paragraph")?.styleId;
-        style = { styleId, kind: "paragraph", cssClass: `word-v3-heading-${level}`, outlineLevel: level - 1, ...(base ? { basedOn: base, nextStyleId: base } : {}) };
-        const css = `.${style.cssClass}{font-weight:bold;font-size:${[24, 18, 14, 12, 11, 10][level - 1]}pt}`;
-        tx.set(chunkId, this.styles.word.chunks.find(d => d.chunkId === chunkId)!.rootNodeId, `record:styleDefinitions:${styleId}`, { field: "styleDefinitions", index: 1000000 + this.serial, value: { style, css } });
+  setParagraphStyle(target: WordNodeTarget | readonly WordNodeTarget[], styleId: string): Promise<void> { return this.applyStyle(target,styleId === "正文" ? this.styles.word.metadata.word?.styles.find(s=>s.default&&s.kind==="paragraph")?.styleId??"Normal" : styleId.replace(/^标题\s?([1-6])$/, "Heading$1")); }
+  setParagraphProperties(target: WordNodeTarget | readonly WordNodeTarget[], properties: WordParagraphProperties): Promise<void> {
+    return this.edit(async tx => {
+      const css = { ...properties.properties, ...(properties.align ? { "text-align":properties.align === "distributed" ? "justify" : properties.align, "--word-distributed":properties.align === "distributed" ? "1" : "0" } : {}), ...(properties.lineHeight !== undefined ? { "line-height":String(properties.lineHeight) } : {}), ...(properties.indent !== undefined ? { "text-indent":typeof properties.indent === "number" ? properties.indent + "pt" : properties.indent } : {}) };
+      validateWordProperties(css);
+      if(properties.outlineLevel!==undefined && properties.outlineLevel!==null && (!Number.isInteger(properties.outlineLevel)||properties.outlineLevel<0||properties.outlineLevel>8))fail("Outline level must be 0–8 or body text.");
+      for(const {chunkId,node} of await this.paragraphTargets(target)) {
+        for(const [key,value] of Object.entries(css))value===null?tx.removeKey(chunkId,node.nodeId,`css:${key}`):tx.set(chunkId,node.nodeId,`css:${key}`,value);
+        if(properties.outlineLevel!==undefined) { tx.set(chunkId,node.nodeId,"attr:data-word-outline-level",properties.outlineLevel===null?"9":String(properties.outlineLevel));tx.set(chunkId,node.nodeId,"tagName",properties.outlineLevel!==null&&properties.outlineLevel<6?"h"+(properties.outlineLevel+1):"p"); }
       }
-      tx.set(chunkId, node.nodeId, "attr:data-word-style", styleId);
-      tx.set(chunkId, node.nodeId, "attr:class", style.cssClass);
-      const level = style.outlineLevel;
-      tx.set(chunkId, node.nodeId, "tagName", level !== undefined && level < 6 ? `h${level + 1}` : "p");
     });
   }
-  setParagraphProperties(target: WordNodeTarget, properties: WordParagraphProperties): Promise<void> {
-    return this.edit(async (tx) => {
-      const { chunkId, node } = await this.target(target);
-      const css = { ...properties.properties, ...(properties.align ? { "text-align": properties.align } : {}), ...(properties.lineHeight !== undefined ? { "line-height": String(properties.lineHeight) } : {}), ...(properties.indent !== undefined ? { "text-indent": typeof properties.indent === "number" ? properties.indent + "pt" : properties.indent } : {}) };
-      for (const [key, value] of Object.entries(css))
-        value === null ? tx.removeKey(chunkId, node.nodeId, `css:${key}`) : tx.set(chunkId, node.nodeId, `css:${key}`, value);
+  setListNumbering(target: WordNodeTarget | readonly WordNodeTarget[], numberingId: string | null, level = 0, options: {restart?:boolean;continuePrevious?:boolean} = {}): Promise<void> {
+    return this.edit(async tx => {
+      if(!Number.isInteger(level)||level<0||level>8)fail("List level must be 0–8.");
+      const parts=await this.paragraphTargets(target);
+      if(numberingId && options.continuePrevious) { const first=parts[0]; if(first) { const descriptors=this.styles.word.chunks,at=descriptors.findIndex(d=>d.chunkId===first.chunkId); for(let index=at;index>=0;index--) { await this.ensure(descriptors[index]!.chunkId);const nodes=[...this.loadedChunk(descriptors[index]!.chunkId).view.nodes.values()].filter(n=>n.text!==undefined),stop=index===at?nodes.findIndex(n=>n.nodeId===first.node.nodeId):nodes.length;const prior=nodes.slice(0,stop).reverse().find(n=>n.attributes["data-word-numbering"]);if(prior){numberingId=prior.attributes["data-word-numbering"]!;break;} } } }
+      let definition=numberingId?this.styles.word.metadata.word?.numbering.find(n=>n.numberingId===numberingId):undefined;
+      if(numberingId&&!definition&&!["doffi-bullet","doffi-circle","doffi-square","doffi-decimal","doffi-lowerLetter","doffi-upperRoman"].includes(numberingId))fail("Unknown list definition.");
+      if(numberingId && (!definition || options.restart)) { const root=parts[0]?.chunkId??this.definitionChunk();await this.ensure(root);const id=options.restart?this.newId("numbering"):numberingId;const next=definition?{...definition,numberingId:id}:compileWordNumbering({numberingId:id,preset:numberingId.includes("bullet")?"disc":numberingId.includes("circle")?"circle":numberingId.includes("square")?"square":numberingId.includes("lowerLetter")?"lowerLetter":numberingId.includes("upperRoman")?"upperRoman":"decimal"});tx.set(root,this.root(root),`record:numberingDefinitions:${id}`,{field:"numberingDefinitions",versionClock:this.clock+1,versionActor:this.options.actorId,index:1000000,value:next});numberingId=id; }
+      for(const {chunkId,node} of parts) { if(numberingId===null){tx.removeKey(chunkId,node.nodeId,"attr:data-word-numbering");tx.removeKey(chunkId,node.nodeId,"attr:data-word-level");tx.set(chunkId,node.nodeId,"attr:data-word-numbering-off","true");}else{tx.removeKey(chunkId,node.nodeId,"attr:data-word-numbering-off");tx.set(chunkId,node.nodeId,"attr:data-word-numbering",numberingId);tx.set(chunkId,node.nodeId,"attr:data-word-level",String(level));} }
     });
   }
-  setListNumbering(target: WordNodeTarget, numberingId: string | null, level = 0): Promise<void> {
-    return this.edit(async (tx) => {
-      const { chunkId, node } = await this.target(target);
-      if (numberingId === null) {
-        tx.removeKey(chunkId, node.nodeId, "attr:data-word-numbering");
-        tx.removeKey(chunkId, node.nodeId, "attr:data-word-level");
-        tx.set(chunkId, node.nodeId, "attr:data-word-numbering-off", "true");
+  private root(chunkId: string): string { return this.styles.word.chunks.find(d => d.chunkId === chunkId)!.rootNodeId; }
+  private definitionChunk(): string { return this.styles.word.chunks.find(d => d.sectionIndex !== undefined)?.chunkId ?? this.styles.word.chunks[0]!.chunkId; }
+  private async paragraphTargets(targets: WordNodeTarget | readonly WordNodeTarget[]): Promise<{ chunkId: string; node: WordNodeView }[]> {
+    const result: { chunkId: string; node: WordNodeView }[] = [], seen = new Set<string>();
+    for (const target of Array.isArray(targets) ? targets : [targets as WordNodeTarget]) for (const part of await this.fragments(target)) {
+      const key = part.chunkId + ":" + part.node.nodeId; if (!seen.has(key)) { seen.add(key); result.push(part); }
+    }
+    return result;
+  }
+  applyFormatSnapshot(ranges: readonly Pick<WordTextRangeEdit,"target"|"from"|"to">[],targets:readonly WordNodeTarget[],snapshot:{format:WordFormat;paragraph:WordParagraphProperties}):Promise<void>{return this.edit(async tx=>{validateWordFormat(snapshot.format);validateWordProperties(snapshot.paragraph.properties??{});for(const range of ranges)for(const part of await this.textParts(range.target,range.from,range.to))for(const[key,value]of Object.entries(snapshot.format))if(value!==undefined)tx.mark(part.chunkId,part.node.from!+part.from,part.node.from!+part.to,key as KernelMarkKey,value??wordMarkResetValue(key));for(const{chunkId,node}of await this.paragraphTargets(targets))for(const[key,value]of Object.entries(snapshot.paragraph.properties??{}))if(value!==null)tx.set(chunkId,node.nodeId,"css:"+key,value);});}
+  clearFormatting(ranges: readonly Pick<WordTextRangeEdit,"target" | "from" | "to">[], options: { resetParagraph?: boolean } = {}): Promise<void> {
+    return this.edit(async tx => {
+      for (const range of ranges) for (const part of await this.textParts(range.target,range.from,range.to)) {
+        const defaults = this.paragraphDefaults(part.chunkId,part.node,!!options.resetParagraph&&part.from===0&&part.to>=wordParagraphContentEnd(part.node));
+        for (const key of wordStage3MarkKeys) tx.mark(part.chunkId,part.node.from!+part.from,part.node.from!+part.to,key, defaults[key] ?? wordMarkResetValue(key));
+        if (options.resetParagraph && part.from === 0 && part.to >= wordParagraphContentEnd(part.node)) for (const key of Object.keys(part.node.properties)) if (key.startsWith("css:")) tx.removeKey(part.chunkId,part.node.nodeId,key);
       }
-      else {
-        tx.removeKey(chunkId, node.nodeId, "attr:data-word-numbering-off");
-        if (!Number.isInteger(level) || level < 0 || level > 8)
-          fail("Unknown list definition or invalid level.");
-        if (!this.styles.word.metadata.word?.numbering.some(n => n.numberingId === numberingId)) {
-          if (!["doffi-bullet", "doffi-decimal"].includes(numberingId) || !this.styles.word.metadata.word)
-            fail("Unknown list definition or invalid level.");
-          const bullet = numberingId === "doffi-bullet";
-          const definition: WordMetadata["numbering"][number] = {
-            numberingId, multiLevelType: "multilevel",
-            levels: Array.from({ length: 9 }, (_, index) => ({ level: index, start: 1, format: bullet ? "bullet" : "decimal", text: bullet ? ["•", "◦", "▪"][index % 3]! : `%${index + 1}.`, suffix: "tab", cssClass: `${numberingId}-${index}` })),
-          };
-          tx.set(chunkId, this.styles.word.chunks.find(d => d.chunkId === chunkId)!.rootNodeId, `record:numberingDefinitions:${numberingId}`, { field: "numberingDefinitions", index: 1000000 + this.serial, value: wordValue(definition) });
+    });
+  }
+  formatParagraphMark(targets: WordNodeTarget | readonly WordNodeTarget[], format: WordFormat): Promise<void> {
+    return this.edit(async tx => {
+      validateWordFormat(format);
+      for (const {chunkId,node} of await this.paragraphTargets(targets)) {
+        const embeds = [...(node.properties.embeds ?? []) as unknown as WordEmbed[]], index = embeds.findIndex(e => e.kind === "paragraph-mark"), prior = embeds[index];
+        const styles = { ...wordCssProperties(prior?.source.attributes.style ?? ""), ...Object.fromEntries(wordMarkCssEntries(format as Readonly<Record<string,KernelValue>>)) }, source: WordSourceElement = { kind:"element",tagName:"span",attributes:{ ...(prior?.source.attributes ?? {"data-node-id":this.newId("mark"),"data-word-paragraph-mark":"true"}), style:Object.entries(styles).map(([k,v]) => k+":"+v).join(";") },children:[] };
+        if (prior) embeds[index] = {...prior,source};
+        else { const op = tx.insert(chunkId,node.to!,WORD_V3_OBJECT); embeds.push({itemId:op.opId,kind:"paragraph-mark",source,path:[]}); }
+        tx.set(chunkId,node.nodeId,"embeds",embeds);
+      }
+    });
+  }
+  insertTab(target: WordNodeTarget, offset: number): Promise<void> {
+    return this.edit(async tx => { const part = (await this.textParts(target,offset))[0]!, op = tx.insert(part.chunkId,part.node.from!+part.from,WORD_V3_OBJECT), source: WordSourceElement = {kind:"element",tagName:"span",attributes:{"data-node-id":this.newId("tab"),"data-word-tab":"true"},children:[]}; tx.set(part.chunkId,part.node.nodeId,"embeds",[...(part.node.properties.embeds ?? []) as unknown as WordEmbed[],{itemId:op.opId,kind:"tab",source,path:[]}]); });
+  }
+  setParagraphTabStops(targets: WordNodeTarget | readonly WordNodeTarget[], config: WordTabStops): Promise<void> {
+    return this.edit(async tx => {
+      if (!Number.isFinite(config.defaultInterval) || config.defaultInterval < 6 || config.defaultInterval > 400 || config.stops.length > 1000) fail("Invalid default tab interval (6–400pt).");
+      const stops = new Map<number,WordTabStops["stops"][number]>();
+      for (const stop of config.stops) { if (!Number.isFinite(stop.position) || stop.position < 0 || stop.position > 1000 || !["left","center","right","decimal","clear"].includes(stop.alignment) || !["none","dot","hyphen","underscore","heavy","middleDot"].includes(stop.leader)) fail("Invalid tab stop."); stops.set(stop.position,stop); }
+      for (const {chunkId,node} of await this.paragraphTargets(targets)) tx.set(chunkId,this.root(chunkId),`record:tabs:${node.nodeId}`,{field:"tabs",versionClock:this.clock+1,versionActor:this.options.actorId,index:1000000,value:{paragraphNodeId:node.nodeId,defaultInterval:config.defaultInterval,stops:[...stops.values()].sort((a,b)=>a.position-b.position)}});
+    });
+  }
+  changeCase(ranges: readonly Pick<WordTextRangeEdit,"target" | "from" | "to">[], mode: "sentence" | "lower" | "upper" | "title" | "toggle"): Promise<void> {
+    return this.edit(async tx => {
+      if (!["sentence","lower","upper","title","toggle"].includes(mode)) fail("Unknown case conversion.");
+      for (const range of ranges) for (const part of await this.textParts(range.target,range.from,range.to)) {
+        let wordStart = true, sentenceStart = true;
+        for (const run of part.node.runs ?? []) {
+          if (run.embed) continue;
+          const from = Math.max(run.from,part.from), to = Math.min(run.to,part.to); if (to <= from) continue;
+          const text = run.text.slice(from-run.from,to-run.from);
+          let offset = from;
+          for (const char of Array.from(text)) {
+            const letter = char.toLowerCase() !== char.toUpperCase();
+            const next = mode === "upper" ? char.toUpperCase() : mode === "lower" ? char.toLowerCase() : mode === "toggle" ? char === char.toUpperCase() ? char.toLowerCase() : char.toUpperCase() : mode === "title" ? wordStart ? char.toUpperCase() : char.toLowerCase() : sentenceStart ? char.toUpperCase() : char.toLowerCase();
+            if (letter) { wordStart = false; sentenceStart = false; } else if (/\s|[-–—]/u.test(char)) wordStart = true;
+            if (/[.!?。！？]/u.test(char)) sentenceStart = true;
+            if (next !== char) { tx.delete(part.chunkId,this.loadedChunk(part.chunkId).index.spans(part.node.from!+offset,part.node.from!+offset+char.length)); this.insertFormatted(tx,part.chunkId,part.node,part.node.from!+offset,next,{...run.sourceMarks,...run.marks} as WordFormat); }
+            offset += char.length;
+          }
         }
-        tx.set(chunkId, node.nodeId, "attr:data-word-numbering", numberingId);
-        tx.set(chunkId, node.nodeId, "attr:data-word-level", String(level));
       }
+    });
+  }
+  defineWordStyle(input: WordStyleInput): Promise<void> {
+    return this.edit(async tx => { const chunkId = this.definitionChunk(); await this.ensure(chunkId); const definition = compileWordStyle(this.styles,input); tx.set(chunkId,this.root(chunkId),`record:styleDefinitions:${input.styleId}`,{field:"styleDefinitions",versionClock:this.clock+1,versionActor:this.options.actorId,index:1000000,value:definition}); });
+  }
+  deleteWordStyle(styleId: string, replacementStyleId: string): Promise<void> {
+    return this.edit(async tx => {
+      const styles = this.styles.word.metadata.word!.styles, old = styles.find(s=>s.styleId===styleId), replacement = styles.find(s=>s.styleId===replacementStyleId);
+      if (!old || !replacement || old === replacement || old.kind !== replacement.kind || old.default || ["Normal","DefaultParagraphFont","TableNormal"].includes(styleId)) fail("Choose a different replacement of the same kind; default styles cannot be deleted.");
+      for (const descriptor of this.styles.word.chunks) await this.ensure(descriptor.chunkId);
+      const source = (value: WordSourceElement): WordSourceElement => ({...value,attributes:value.attributes["data-word-style"]===styleId ? {...value.attributes,"data-word-style":replacementStyleId,class:(value.attributes.class??"").split(/\s+/).filter(c=>c!==old.cssClass&&c!==old.runCssClass).concat(replacement.cssClass).join(" ")} : value.attributes,children:value.children.map(child=>child.kind==="element"?source(child):child)});
+      for (const [chunkId,loaded] of this.loaded) for (const node of loaded.view.nodes.values()) {
+        if (node.attributes["data-word-style"]===styleId) { tx.set(chunkId,node.nodeId,"attr:data-word-style",replacementStyleId); tx.set(chunkId,node.nodeId,"attr:class",(node.attributes.class??"").split(/\s+/).filter(c=>c!==old.cssClass&&c!==old.runCssClass).concat(replacement.cssClass).join(" ")); }
+        if (node.properties.origins) { const origins = node.properties.origins as unknown as WordInlineOrigin[]; if (origins.some(o=>o.path.some(p=>p.attributes["data-word-style"]===styleId))) tx.set(chunkId,node.nodeId,"origins",origins.map(o=>({...o,path:o.path.map(source)}))); }
+        if (node.properties.embeds) { const embeds = node.properties.embeds as unknown as WordEmbed[]; if (embeds.some(e=>e.path.some(p=>p.attributes["data-word-style"]===styleId))) tx.set(chunkId,node.nodeId,"embeds",embeds.map(e=>({...e,source:source(e.source),path:e.path.map(source)}))); }
+      }
+      const chunkId = this.definitionChunk();
+      for (const style of styles) if (style.basedOn===styleId || style.nextStyleId===styleId || style.linkedStyleId===styleId) { const next = compileWordStyle(this.styles,{styleId:style.styleId,kind:style.kind as "paragraph"|"character"|"table",...(style.basedOn===styleId?{basedOn:replacementStyleId}:{}),...(style.nextStyleId===styleId?{nextStyleId:replacementStyleId}:{}),...(style.linkedStyleId===styleId?{linkedStyleId:null}:{})}); tx.set(chunkId,this.root(chunkId),`record:styleDefinitions:${style.styleId}`,{field:"styleDefinitions",versionClock:this.clock+1,versionActor:this.options.actorId,index:1000000,value:next}); }
+      tx.set(chunkId,this.root(chunkId),`record:styleDefinitions:${styleId}`,{field:"styleDefinitions",versionClock:this.clock+1,versionActor:this.options.actorId,index:1000000,value:{styleId,deleted:true}});
+    });
+  }
+  applyStyle(targets: WordNodeTarget | readonly WordNodeTarget[], styleId: string, options: {clearDirectFormatting?:boolean;ranges?:readonly Pick<WordTextRangeEdit,"target"|"from"|"to">[]} = {}): Promise<void> {
+    return this.edit(async tx => {
+      let style = this.styles.word.metadata.word?.styles.find(s=>s.styleId===styleId);
+      if (!style) { const chunkId=this.definitionChunk(); await this.ensure(chunkId); const input=builtinWordStyle(styleId);const definition=compileWordStyle(this.styles,input.basedOn==="Normal"&&!this.styles.word.metadata.word?.styles.some(s=>s.styleId==="Normal")?{...input,basedOn:this.styles.word.metadata.word?.styles.find(s=>s.kind===input.kind&&s.default)?.styleId??null}:input); style=definition.style; tx.set(chunkId,this.root(chunkId),`record:styleDefinitions:${styleId}`,{field:"styleDefinitions",versionClock:this.clock+1,versionActor:this.options.actorId,index:1000000,value:definition}); }
+      if (style.kind === "character") {
+        const ranges = options.ranges ?? (await this.paragraphTargets(targets)).map(p=>({target:{chunkId:p.chunkId,nodeId:p.node.nodeId},from:0,to:p.node.text!.length}));
+        for (const range of ranges) for (const part of await this.textParts(range.target,range.from,range.to)) {
+          const loaded=this.loadedChunk(part.chunkId), origins:WordInlineOrigin[]=[];
+          for (const run of part.node.runs ?? []) {
+            if (run.embed) continue;
+            const a=Math.max(run.from,part.from),b=Math.min(run.to,part.to), spans=[[run.from,Math.min(run.to,a),false],[a,b,true],[Math.max(run.from,b),run.to,false]] as const;
+            for(const [from,to,selected] of spans) if(to>from) { const path=selected?[...run.path,{kind:"element" as const,tagName:"span",attributes:{"data-node-id":this.newId("style-run"),"data-word-style":styleId,class:style.cssClass},children:[]}]:run.path; origins.push({start:loaded.index.itemAt(part.node.from!+from),end:loaded.index.itemAt(part.node.from!+to-1),path}); }
+          }
+          tx.set(part.chunkId,part.node.nodeId,"origins",origins);
+        }
+      } else for (const {chunkId,node} of await this.paragraphTargets(targets)) {
+        let id=node.nodeId;
+        if(style.kind==="table") { const projection=this.loadedChunk(chunkId).projection; let current=projection.nodes.find(n=>n.nodeId===id); while(current && current.nodeKind!=="table") current=projection.nodes.find(n=>n.nodeId===current!.parentId); if(!current) fail("Select a table."); id=current.nodeId; }
+        tx.set(chunkId,id,"attr:data-word-style",styleId); tx.set(chunkId,id,"attr:class",style.cssClass);
+        if(style.kind==="paragraph") { tx.set(chunkId,id,"tagName",style.outlineLevel!==undefined&&style.outlineLevel<6?"h"+(style.outlineLevel+1):"p"); if(style.outlineLevel!==undefined)tx.set(chunkId,id,"attr:data-word-outline-level",String(style.outlineLevel)); else tx.removeKey(chunkId,id,"attr:data-word-outline-level"); }
+        if(options.clearDirectFormatting) for(const key of Object.keys(node.properties))if(key.startsWith("css:"))tx.removeKey(chunkId,id,key);
+      }
+    });
+  }
+  defineWordNumbering(input: WordNumberingInput, imageAsset?: {bytes:Uint8Array;mimeType?:string}, targets?: readonly WordNodeTarget[], level=0): Promise<void> {
+    return this.edit(async tx => {
+      const chunkId=this.definitionChunk();await this.ensure(chunkId);
+      if (!Number.isInteger(level) || level < 0 || level > 8) fail("List level must be 0–8.");
+      compileWordNumbering(input);
+      for(const rule of input.levels??[]){if(rule.pictureBulletAssetPath&&!imageAsset&&this.styles.word.assets[rule.pictureBulletAssetPath]?.mimeType!=="image/png")fail("Picture bullets require an authorized PNG asset.");if(rule.pStyle&&!this.styles.word.metadata.word?.styles.some(style=>style.styleId===rule.pStyle&&style.kind==="paragraph"))fail("A numbering style association must reference a paragraph style.");}
+      if(imageAsset&&imageAsset.bytes.byteLength>16*1024*1024)throw new DocumentError("ResourceLimitExceeded","Picture bullet exceeds 16MiB.");
+      if(targets)await this.paragraphTargets(targets);
+      let image: {path:string;width:number;height:number}|undefined;
+      let imageReferences: Record<string, import("./types.js").WordCasReference> = {};
+      if(imageAsset) { const mime=imageAsset.mimeType??"image/png";if(mime!=="image/png")fail("Picture bullets require PNG.");validateAssetFormat({path:"assets/pending",mimeType:mime,sha256:""},imageAsset.bytes);const stored=await this.store.putAsset(imageAsset.bytes,mime),sha=stored.sha256,path=`assets/${sha}.png`;image={path,width:9,height:9};const ref={sha256:sha,mimeType:mime,byteLength:imageAsset.bytes.byteLength,path};imageReferences={[path]:ref};this.styles=setWordStyles(this.styles.tokens,this.styles.themeCss,{...this.styles.word,assets:{...this.styles.word.assets,[path]:ref}});this.manifest={...this.manifest,assetIndex:{...this.manifest.assetIndex,[sha]:{mimeType:mime,byteLength:imageAsset.bytes.byteLength}}}; }
+      const definition=compileWordNumbering(input,image);tx.set(chunkId,this.root(chunkId),`record:numberingDefinitions:${input.numberingId}`,{field:"numberingDefinitions",versionClock:this.clock+1,versionActor:this.options.actorId,index:1000000,value:{...definition,assets:imageReferences}});
+      if(targets)for(const {chunkId:targetChunk,node} of await this.paragraphTargets(targets)){tx.set(targetChunk,node.nodeId,"attr:data-word-numbering",input.numberingId);tx.set(targetChunk,node.nodeId,"attr:data-word-level",String(level));tx.removeKey(targetChunk,node.nodeId,"attr:data-word-numbering-off");}
     });
   }
   private paragraph(tx: WordTransaction, chunkId: string, parentId: string, position: string, at: number): string {
@@ -1557,12 +1674,12 @@ export class WordKernelSession {
                   if (replacement)
                     tx.set(chunkId, root, `inline-format:${revision.nodeId}`, replacement);
                   const css = { ...wordCssProperties(before.attributes?.style ?? ""), ...before.properties };
-                  const values: WordFormat = { bold: /bold|^[6-9]00$/.test(css["font-weight"] ?? ""), italic: css["font-style"] === "italic", underline: (css["text-decoration-line"] ?? "").includes("underline"), strike: (css["text-decoration-line"] ?? "").includes("line-through"), background: css["background-color"] ?? "transparent", color: css.color ?? null, fontSize: css["font-size"] ?? null, ascii: css["--word-font-ascii"] ?? null, hAnsi: css["--word-font-hAnsi"] ?? null, eastAsia: css["--word-font-eastAsia"] ?? null, cs: css["--word-font-cs"] ?? null };
+                  const values: WordFormat = { ...Object.fromEntries(wordStage3MarkKeys.filter(key=>key!=="hyperlink").map(key=>[key,null])),...wordCssMarks(css), bold: /bold|^[6-9]00$/.test(css["font-weight"] ?? ""), italic: css["font-style"] === "italic", underline: (css["text-decoration-line"] ?? "").includes("underline"), strike: (css["text-decoration-line"] ?? "").includes("line-through"), background: css["background-color"] ?? "transparent", color: css.color ?? null, fontSize: css["font-size"] ?? null, ascii: css["--word-font-ascii"] ?? null, hAnsi: css["--word-font-hAnsi"] ?? null, eastAsia: css["--word-font-eastAsia"] ?? null, cs: css["--word-font-cs"] ?? null };
                   for (const origin of origins.filter(o => o.path.some(p => p.attributes["data-node-id"] === revision.nodeId))) {
                     const range = loaded.index.range(origin.start, origin.end);
                     if (range)
                       for (const [name, value] of Object.entries(values))
-                        tx.mark(chunkId, range.from, range.to, name as KernelMarkKey, value);
+                        tx.mark(chunkId, range.from, range.to, name as KernelMarkKey, value === null ? wordMarkResetValue(name) : value);
                   }
                 }
               }
@@ -1916,22 +2033,8 @@ export class WordKernelSession {
       for (const [chunkId, loaded] of this.loaded) {
         const view = this.ownBranch() === "main" ? loaded.view : projectWordChunk((await this.client.querySemanticSlice({ chunkIds: [chunkId], branchId: "main" })).chunks[0]!, this.styles);
         main.push(view);
-        for (const record of view.records) {
-          if (record.field === "numberingDefinitions") {
-            const definition = record.value as unknown as WordMetadata["numbering"][number], word = this.styles.word.metadata.word;
-            if (word && !word.numbering.some(n => n.numberingId === definition.numberingId))
-              this.styles = setWordStyles(this.styles.tokens, this.styles.themeCss, { ...this.styles.word, metadata: { ...this.styles.word.metadata, word: { ...word, numbering: [...word.numbering, definition] } } });
-          }
-          if (record.field === "styleDefinitions") {
-            const { style, css } = record.value as unknown as {
-              style: WordMetadata["styles"][number];
-              css: string;
-            }, word = this.styles.word.metadata.word;
-            if (word && !word.styles.some(s => s.styleId === style.styleId))
-              this.styles = setWordStyles(this.styles.tokens, this.styles.themeCss + "\n" + css, { ...this.styles.word, metadata: { ...this.styles.word.metadata, word: { ...word, styles: [...word.styles, style] } } });
-          }
-        }
       }
+      this.styles = overlayWordDefinitions(this.baseStyles, this.styles, main);
       for (const view of main) this.updateFieldIndices(view);
       this.derivedChangedChunks.clear();
       for (const chunkId of this.loaded.keys())

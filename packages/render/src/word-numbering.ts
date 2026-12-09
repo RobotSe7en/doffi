@@ -56,6 +56,7 @@ export function composeWordNumbering(
   probes: FontProbeCache,
   assetUrls?: ReadonlyMap<string, string>,
   numberingStart?: Readonly<Record<string, readonly number[]>>,
+  assetReferences?: ReadonlyMap<string, string>,
 ): readonly FontResolution[] {
   if (!word?.numbering.length) return [];
   const view = document.defaultView!,
@@ -109,10 +110,12 @@ export function composeWordNumbering(
         ? assetUrls?.get(rule.pictureBulletAssetPath)
         : undefined;
       let hasContent = false;
-      if (picUrl) {
+      const picSha = rule.pictureBulletAssetPath ? assetReferences?.get(rule.pictureBulletAssetPath) : undefined;
+      if (picUrl || picSha) {
         const img = document.createElement("img");
         img.className = "sdk-picture-bullet";
-        img.src = picUrl;
+        if (picUrl) img.src = picUrl;
+        if (picSha) img.dataset.wordAssetSha256 = picSha;
         img.alt = "";
         const w = rule.pictureBulletWidthPt ?? 9;
         const h = rule.pictureBulletHeightPt ?? 9;

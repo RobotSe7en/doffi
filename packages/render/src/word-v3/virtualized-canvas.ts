@@ -1,3 +1,4 @@
+import { WordFormattingMarks } from "./formatting-marks.js";
 import { DocumentError, encodeThemeCss } from "@doffi/core";
 import type { WordChunkView, WordKernelSession } from "@doffi/core";
 import type { FontResolution } from "../contracts.js";
@@ -35,6 +36,11 @@ export class VirtualizedWordCanvas {
   readonly ready: Promise<void>;
   readonly overscan: number;
   private readonly root: ShadowRoot;
+  private readonly themeStyle: HTMLStyleElement;
+  private styleWord: unknown;
+  private readonly formattingMarks: WordFormattingMarks;
+  get showFormattingMarks(): boolean { return this.formattingMarks.visible; }
+  setShowFormattingMarks(visible: boolean): void { this.formattingMarks.setVisible(visible); }
   private readonly painter: WordPagePainter;
   private readonly mounted = new Map<number, Mounted>();
   private mountedNodeCount = 0;
@@ -86,9 +92,11 @@ export class VirtualizedWordCanvas {
     this.element.style.cssText = "height:100%;overflow:auto;position:relative;background:#e8ebef;overflow-anchor:none";
     this.root = this.element.attachShadow({ mode: "open" });
     const sheet = document.createElement("style"); sheet.textContent = WORD_V3_CSS;
-    const theme = document.createElement("style"); theme.dataset.sdkSourceStyles = ""; encodeThemeCss(session.getStyles().themeCss); theme.textContent = session.getStyles().themeCss;
+    const theme = this.themeStyle = document.createElement("style"); theme.dataset.sdkSourceStyles = ""; encodeThemeCss(session.getStyles().themeCss); theme.textContent = session.getStyles().themeCss;
     this.stage = document.createElement("div"); this.stage.className = "word-v3-stage";
     this.root.append(sheet, theme, this.stage); host.append(this.element);
+    this.styleWord = session.getStyles().word.metadata.word;
+    this.formattingMarks = new WordFormattingMarks(this.stage);
     this.layout = new WordLayoutIndex(session.getStyles().word);
     this.ready = new Promise<void>((resolve, reject) => { this.resolveReady = resolve; this.rejectReady = reject; });
     // A separate host within the same shadow tree shares exactly the same CSS.
@@ -254,6 +262,7 @@ export class VirtualizedWordCanvas {
         mounted.page.element.style.top = this.pagePhysicalTop(band.rect.y) + "px";
         this.painter.fields(mounted.page.element, band);
       }
+      this.formattingMarks.paint();
       const visible = this.layout.pageAtScrollY(this.element.scrollTop / this.scale), current = this.mounted.get(visible);
       const blankResolved = this.layout.page(visible).chunkSlices.every(slice => this.measurePool.get(slice.chunkId)?.metrics.estimated === false);
       if (!this.readyDone && current && (current.fragments.length || blankResolved)) { this.readyDone = true; this.resolveReady(); this.background(); }
@@ -334,6 +343,11 @@ export class VirtualizedWordCanvas {
     this.extent(); if (delta) this.element.scrollTop = (top + delta) * this.scale;
   }
   async invalidateChunks(chunkIds: readonly string[]): Promise<void> {
+    const styles = this.session.getStyles();
+    if (this.themeStyle.textContent !== styles.themeCss || this.styleWord !== styles.word.metadata.word) {
+      encodeThemeCss(styles.themeCss); this.themeStyle.textContent = styles.themeCss; this.styleWord = styles.word.metadata.word;
+      this.measurePool.clearStyleCaches(); chunkIds = [...new Set([...chunkIds, ...this.measurePool.measuredChunkIds])];
+    }
     const active = new Set([...this.mounted.values()].flatMap(m => [...m.page.element.querySelectorAll<HTMLElement>("[data-word-chunk-id]")].map(e => e.dataset.wordChunkId!)));
     const adopted = chunkIds.filter(id => this.adoptedSources.has(id) && this.adoptedSources.get(id) === this.session.getChunk(id) && this.measurePool.get(id)?.metrics.estimated === false);
     for (const id of chunkIds) this.adoptedSources.delete(id);
@@ -365,7 +379,7 @@ export class VirtualizedWordCanvas {
     if (this.scheduled !== undefined) view.cancelAnimationFrame(this.scheduled);
     if (this.backgroundTimer !== undefined) view.clearTimeout(this.backgroundTimer);
     this.observer?.disconnect(); this.element.removeEventListener("scroll", this.onScroll);
-    this.measurePool.dispose(); for (const i of this.mounted.keys()) this.unmount(i); this.pins.clear(); this.adoptedSources.clear(); this.painter.dispose(); this.root.replaceChildren(); this.element.remove();
+    this.formattingMarks.dispose(); this.measurePool.dispose(); for (const i of this.mounted.keys()) this.unmount(i); this.pins.clear(); this.adoptedSources.clear(); this.painter.dispose(); this.root.replaceChildren(); this.element.remove();
     if (!this.readyDone) { this.readyDone = true; this.rejectReady(new DocumentError("OperationCancelled", "Canvas disposed before first paint.")); }
   }
 }

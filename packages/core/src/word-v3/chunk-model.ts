@@ -1,3 +1,4 @@
+import { wordCssMarks, wordNativeMarkProperties } from "./mark-css.js";
 import { parse, type DefaultTreeAdapterTypes as Tree } from "parse5";
 import { parse as parseCss, generate } from "css-tree";
 import { createDocumentKernel } from "../kernel/document-kernel.js";
@@ -144,6 +145,7 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
         styleLinks.set(level.pStyle, { numberingId: definition.numberingId, level: level.level });
   const sequence: Record<string, number> = Object.create(null), sequenceFields = new Map((metadata.word?.fields ?? []).map(field => [field.nodeId, field]));
   let sequenceEffects: Record<string, { reset?: number; increment: number }> = Object.create(null);
+  let numberingEffects: Record<string,{increment:number;reset?:number}[]> = Object.create(null);
   const snapshotNumbers = (): Record<string, readonly number[]> => Object.fromEntries(Object.entries(numbers).map(([key, value]) => [key, [...value]]));
   const countNumbers = (node: Tree.Node): void => {
     if (element(node)) { const field = sequenceFields.get(id(node) ?? ""), seq = field ? wordSequenceInstruction(field.instruction) : undefined;
@@ -154,9 +156,10 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
       if (key && definition && rule && a["data-word-numbering-off"] !== "true") {
         const counters = numbers[key] ??= Array.from({ length: 9 }, (_, index) => (definition.levels.find(l => l.level === index)?.start ?? 1) - 1);
         counters[level] = (counters[level] ?? rule.start - 1) + 1;
+        const effects=numberingEffects[key]??=Array.from({length:9},()=>({increment:0}));effects[level]!.increment++;
         for (const deeper of definition.levels)
           if (deeper.level > level && deeper.restart !== 0 && (deeper.restart === undefined || deeper.restart - 1 >= level))
-            counters[deeper.level] = deeper.start - 1;
+            {counters[deeper.level] = deeper.start - 1;effects[deeper.level]={reset:deeper.start-1,increment:0};}
       }
     }
     if ("childNodes" in node)
@@ -164,8 +167,8 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
         countNumbers(child);
   };
   const add = (chunkId: string, ownerNodeId: string, roots: Tree.Element[], sectionIndex: number | undefined, storyIds: readonly string[], tableRows?: WordChunkDescriptor["tableRows"]): void => {
-    const seqStart = { ...sequence }; sequenceEffects = Object.create(null);
-    const descriptor: WordChunkDescriptor = { chunkId, rootNodeId: `word-chunk-${chunkId}`, ownerNodeId, topNodeIds: roots.map(root => id(root) ?? ""), storyIds, numberingStart: snapshotNumbers(), ...(Object.keys(seqStart).length ? { seqStart } : {}), seqEffects: sequenceEffects, ...(sectionIndex === undefined ? {} : { sectionIndex }), ...(tableRows ? { tableRows } : {}) };
+    const seqStart = { ...sequence }; sequenceEffects = Object.create(null); numberingEffects=Object.create(null);
+    const descriptor: WordChunkDescriptor = { chunkId, rootNodeId: `word-chunk-${chunkId}`, ownerNodeId, topNodeIds: roots.map(root => id(root) ?? ""), storyIds, numberingStart: snapshotNumbers(), numberingEffects, ...(Object.keys(seqStart).length ? { seqStart } : {}), seqEffects: sequenceEffects, ...(sectionIndex === undefined ? {} : { sectionIndex }), ...(tableRows ? { tableRows } : {}) };
     descriptors.push(descriptor);
     nodeChunks[ownerNodeId] ??= chunkId;
     work.set(chunkId, roots);
@@ -345,7 +348,7 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
             // inheritance remains a shared style reference, so changing Heading works.
             const css = Object.assign({}, ...piece.path.map(p => wordCssProperties(p.attributes.style ?? ""))) as Record<string, string>;
             const effective = resolver.get(styleNode(piece.node ?? node)), base = resolver.get(styleNode(node));
-            for (const property of ["font-weight", "font-style", "text-decoration-line", "background-color", "color", "font-size", "--word-font-ascii", "--word-font-hAnsi", "--word-font-eastAsia", "--word-font-cs"])
+            for (const property of ["font-weight", "font-style", "text-decoration-line", "background-color", "color", "font-size", "--word-font-ascii", "--word-font-hAnsi", "--word-font-eastAsia", "--word-font-cs",...Object.values(wordNativeMarkProperties),"vertical-align","font-variant","text-transform","letter-spacing","text-decoration-color"])
               if (css[property] === undefined && effective[property] !== undefined && effective[property] !== base[property])
                 css[property] = effective[property]!;
             const mark = (key: KernelMarkKey, value: KernelValue): void => {
@@ -363,7 +366,7 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
               mark("italic", css["font-style"] === "italic");
             if (css["text-decoration-line"] !== undefined) {
               mark("underline", css["text-decoration-line"].includes("underline"));
-              mark("strike", css["text-decoration-line"].includes("line-through"));
+              mark("strike", css["--word-dstrike"] !== "1" && css["text-decoration-line"].includes("line-through"));
             }
             if (css["background-color"] !== undefined) mark("background", css["background-color"]);
             if (css.color !== undefined)
@@ -373,6 +376,7 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
             for (const role of ["ascii", "hAnsi", "eastAsia", "cs"] as const)
               if (css[`--word-font-${role}`] !== undefined)
                 mark(role, css[`--word-font-${role}`]!);
+            for (const [key, value] of Object.entries(wordCssMarks(css))) mark(key as KernelMarkKey, value);
             const revision = piece.path.map(p => revisionNodes.get(p.attributes["data-node-id"] ?? "")).find(Boolean);
             if (revision)
               mark("revision", revision.revisionId ?? revision.nodeId);
@@ -398,7 +402,7 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
         set(nodeId, "origins", origins);
         set(nodeId, "embeds", embeds);
         const level = /^h[1-6]$/.test(node.tagName) ? Number(node.tagName[1]) : attrs(node)["data-word-outline-level"] ? Number(attrs(node)["data-word-outline-level"]) + 1 : 0;
-        if (level)
+        if (level > 0 && level <= 9)
           outline.push({ nodeId, chunkId: descriptor.chunkId, level, title: model.getNode(nodeId)?.text ?? flattened.map(p => p.embed ? "" : p.text).join("") });
       }
       else {

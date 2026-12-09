@@ -12,3 +12,8 @@ export type { WordDirectoryLine, WordTocEntry } from "./toc.js";
 
 export { planWordFieldRefresh, planWordTocRefresh } from "./toc-plan.js";
 export type { WordTocPlan, WordTocField, WordTocNodeChange } from "./toc-plan.js";
+
+export { wordMarkCssEntries, wordDecorationRun, wordHasDecorationOverride, wordCssMarks, wordStage3MarkKeys, wordNativeMarkProperties, wordUnderlineStyles } from "./mark-css.js";
+
+export type { WordTabStops, WordStyleInput, WordNumberingInput } from "./word-session.js";
+export { builtinWordStyle } from "./daily-format.js";

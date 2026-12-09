@@ -1,3 +1,4 @@
+import { WordV3LivePreview } from "./live-preview.js";
 import { DocumentError } from "@doffi/core";
 import type { WordFormat } from "@doffi/core";
 import { WordV3Find } from "./find.js";
@@ -5,7 +6,7 @@ import type { WordV3FindMatch, WordV3FindOptions, WordV3FindResult } from "./fin
 import { WordV3StateReader } from "./state.js";
 import type { WordV3EditorState } from "./state.js";
 import type { WordV3Point } from "./selection.js";
-import { wordV3ClipboardContent, wordV3ClipboardHtml } from "./clipboard.js";
+import { wordV3ClipboardContent, wordV3ClipboardHtml, authorizeWordV3ClipboardImages } from "./clipboard.js";
 import type { WordV3PasteData } from "./clipboard.js";
 import { reconcileWordV3Fragments } from "./dom.js";
 import { mountVirtualizedWordCanvas } from "@doffi/render";
@@ -26,11 +27,12 @@ export interface WordV3EditorOptions {
   readonly canvas?: VirtualizedWordCanvasOptions;
   readonly onError?: (error: unknown) => void;
   readonly disposeSession?: boolean;
-  readonly onRequest?: (request: "link" | "find" | "replace" | "print" | "goto") => void;
+  readonly onRequest?: (request: "link" | "find" | "replace" | "print" | "goto" | "font" | "paste-special") => void;
 }
 /** One virtual canvas is shared by both modes. The host retains storage, identity and networking. */
 export class WordV3Editor {
   readonly canvas: VirtualizedWordCanvas;
+  readonly livePreview: WordV3LivePreview;
   readonly selection: WordV3Selection;
   readonly pins: WordV3Pins;
   readonly commands: WordV3Commands;
@@ -78,6 +80,7 @@ export class WordV3Editor {
     this.fields = new WordV3Fields(this.session, this.canvas, work => this.run(work));
     this.annotations = new WordV3Annotations(this.session, this.canvas, this.selection, work => this.run(work), () => this.editable, error => this.error(error));
     this.input = new WordV3Input(this);
+    this.livePreview = new WordV3LivePreview(this);
     this.tableResize = new WordV3TableResize(this.canvas, this.session, this.pins, async ids => { ids.forEach(id => this.dirty.add(id)); await this.refresh(); }, error => this.error(error));
     this.unsubs.push(this.session.subscribe(ids => { ids.forEach(id => this.dirty.add(id)); this.schedule(true); }));
     if (this.session.options.transport) this.unsubs.push(this.session.options.transport.onPresence(() => this.schedule(true)));
@@ -98,7 +101,7 @@ export class WordV3Editor {
   getState(): WordV3EditorState {
     const state = this.stateReader.read(this.session, this.canvas, this.currentMode, this.selection.range), pending = this.typingFormat;
     if (!state.selection || !pending) return { ...state, composing: this.input.composing, zoom: this.canvas.zoom };
-    const selection = { ...state.selection };
+    const selection = { ...state.selection, ...pending, bold:pending.bold??state.selection.bold,italic:pending.italic??state.selection.italic,underline:pending.underline??state.selection.underline,strike:pending.strike??state.selection.strike };
     for (const key of ["bold", "italic", "underline", "strike"] as const) if (Object.prototype.hasOwnProperty.call(pending, key)) selection[key] = pending[key] === true;
     for (const key of ["color", "background", "fontSize", "hyperlink"] as const) if (pending[key] !== undefined) Object.assign(selection, { [key]: pending[key] });
     const family = pending.eastAsia ?? pending.ascii; if (family !== undefined) selection.fontFamily = family?.replace(/^"(.*)"$/, "$1") ?? null;
@@ -112,7 +115,7 @@ export class WordV3Editor {
   private emitState(): void { if (!this.stateListeners.size || this.disposed) return; const state = this.getState(); for (const listener of this.stateListeners) listener(state); }
   compositionChanged(): void { this.emitState(); }
   toggleMark(key: "bold" | "italic" | "underline"): Promise<void> { return this.commands.toggleMark(key); }
-  request(request: "link" | "find" | "replace" | "print" | "goto"): void {
+  request(request: "link" | "find" | "replace" | "print" | "goto" | "font" | "paste-special"): void {
     this.options.onRequest?.(request);
     this.canvas.element.dispatchEvent(new CustomEvent("word-v3-request", { bubbles: true, composed: true, detail: { kind: request } }));
   }
@@ -277,6 +280,7 @@ export class WordV3Editor {
     this.refreshQueue = task.catch(error => this.error(error)); return task;
   }
   run<T>(work: () => Promise<T>): Promise<T> {
+    this.livePreview.clear();
     const task = this.operationQueue.then(async () => { if (this.disposed) throw new Error("Word v3 editor is disposed."); const resume = this.input.suspendSelection(); this.editing++;
       try { const result = await work(); this.editing--; await this.refresh(); return result; }
       catch (error) { if (this.editing) this.editing--; throw error; }
@@ -295,13 +299,15 @@ export class WordV3Editor {
     const check = this.clipboardGuard(); let text: string;
     try { text = await this.selection.text(); } catch (error) { check(); throw error; } check();
     if (text.length > 32 * 1024 * 1024) throw new DocumentError("ResourceLimitExceeded", "剪贴板内容超过 64 MiB。");
-    const content = wordV3ClipboardContent(this.session, this.selection); this.localClipboard = { text, ...(content ? { content } : {}) };
+    let content = wordV3ClipboardContent(this.session, this.selection); if (content) { const mediaGuard = this.clipboardGuard(); try { content = await authorizeWordV3ClipboardImages(this.session, content); } finally { mediaGuard(); } } this.localClipboard = { text, ...(content ? { content } : {}) };
     const document = this.canvas.element.ownerDocument, view = document.defaultView!, clipboard = view.navigator.clipboard;
     try {
       if (clipboard?.write && view.ClipboardItem) { const entries: Record<string, Blob> = { "text/plain": new Blob([text], { type: "text/plain" }) }; if (content) entries["text/html"] = new Blob([wordV3ClipboardHtml(content)], { type: "text/html" }); await clipboard.write([new view.ClipboardItem(entries)]); return; }
     } catch { /* A session buffer is still available on LAN HTTP. */ }
     const textarea = document.createElement("textarea"); textarea.value = text; textarea.style.cssText = "position:fixed;left:-10000px;top:0"; document.body.append(textarea);
-    const resume = this.input.suspendSelection(); try { textarea.select(); document.execCommand("copy"); } finally { textarea.remove(); resume(); this.canvas.stage.focus({ preventScroll: true }); this.input.restore(); }
+    const nativeCopy = (event: ClipboardEvent): void => { if (!event.clipboardData) return; event.clipboardData.setData("text/plain", text); if (content) event.clipboardData.setData("text/html", wordV3ClipboardHtml(content)); event.preventDefault(); };
+    document.addEventListener("copy",nativeCopy);
+    const resume = this.input.suspendSelection(); try { textarea.select(); document.execCommand("copy"); } finally { document.removeEventListener("copy",nativeCopy); textarea.remove(); resume(); this.canvas.stage.focus({ preventScroll: true }); this.input.restore(); }
   }
   copySelection(): Promise<void> { return this.copyToClipboard(); }
   async cutSelection(): Promise<void> {
@@ -329,6 +335,7 @@ export class WordV3Editor {
     if (!data) throw new DocumentError("UnsupportedFeature", "浏览器不允许读取系统剪贴板，请使用 Ctrl/⌘+V。");
     await this.paste(mode === "plainText" && data.text !== undefined ? { text: data.text } : data, mode);
   }
+  async pasteImage():Promise<void>{const clipboard=this.canvas.element.ownerDocument.defaultView!.navigator.clipboard;if(!clipboard?.read)throw new DocumentError("UnsupportedFeature","浏览器不允许读取图片剪贴板，请使用上传图片。");const guard=this.clipboardGuard();let image:Blob|undefined;try{for(const item of await clipboard.read())for(const type of ["image/png","image/jpeg"])if(item.types.includes(type)){image=await item.getType(type);break;}}finally{guard();}if(!image)throw new DocumentError("InvalidOperation","剪贴板中没有 PNG/JPEG 图片。");if(image.size>16*1024*1024)throw new DocumentError("ResourceLimitExceeded","粘贴图片超过16MiB。");const bytes=new Uint8Array(await image.arrayBuffer()),point=this.selection.range?.focus;if(!point)throw new DocumentError("InvalidOperation","请先选择插入位置。");await this.commands.insertImage(point,point.offset,bytes,image.type);}
   selectInlineImage(element: HTMLImageElement): void {
     if (!this.canvas.stage.contains(element) || element.closest("[data-word-native-object]")) throw new DocumentError("InvalidOperation", "图片不是可编辑行内对象。");
     const chunkId = element.closest<HTMLElement>("[data-word-chunk-id]")?.dataset.wordChunkId, sha = element.dataset.wordAssetSha256;
@@ -343,7 +350,7 @@ export class WordV3Editor {
   async dispose(): Promise<void> {
     if (this.disposed) return; this.disposed = true; this.selectionGeneration++;
     if (this.scheduled !== undefined) this.canvas.element.ownerDocument.defaultView!.cancelAnimationFrame(this.scheduled);
-    this.stateListeners.clear(); this.observer.disconnect(); this.selectionResize?.disconnect(); this.unsubs.splice(0).forEach(unsubscribe => unsubscribe()); this.input.dispose(); this.tableResize.dispose(); this.collaboration.dispose(); this.annotations.dispose(); this.review.dispose(); this.pins.dispose(); this.selection.clear();
+    this.livePreview.dispose(); this.stateListeners.clear(); this.observer.disconnect(); this.selectionResize?.disconnect(); this.unsubs.splice(0).forEach(unsubscribe => unsubscribe()); this.input.dispose(); this.tableResize.dispose(); this.collaboration.dispose(); this.annotations.dispose(); this.review.dispose(); this.pins.dispose(); this.selection.clear();
     this.selectionLayer.width = 0; this.selectionLayer.height = 0; this.selectionLayer.remove(); this.resizeLayer.replaceChildren(); this.resizeLayer.remove(); for (const release of this.clipboardGuards) release(); this.clipboardGuards.clear(); this.localClipboard = undefined; this.dirty.clear(); for (const asset of this.media.values()) { if (asset.owned) URL.revokeObjectURL(asset.url); asset.release(); } this.media.clear(); for (const release of this.pendingMediaReleases.values()) release(); this.pendingMediaReleases.clear(); this.canvas.dispose();
     await this.operationQueue; await this.refreshQueue;
     if (this.options.disposeSession) await this.session.dispose();

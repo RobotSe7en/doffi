@@ -1,4 +1,4 @@
-import { wordScriptRole } from "../word-script.js";
+import { wordMarkCssEntries, wordDecorationRun, wordHasDecorationOverride } from "./mark-css.js";
 import { DocumentError } from "../errors.js";
 import { escapeHtmlWithCr as escapeHtml } from "../internal/html-utils.js";
 import type { ChunkProjectionSnapshot, ItemId, ItemSpan, KernelTextRun, KernelValue } from "../kernel/types.js";
@@ -186,7 +186,7 @@ function paragraphRuns(node: {
     while (eventIndex < events.length && events[eventIndex]!.at <= a) {
       const event = events[eventIndex++]!, value = event.mark.value;
       if (event.add)
-        active[event.mark.key] = value && typeof value === "object" && !Array.isArray(value) && (value as Record<string, KernelValue>).wordReset === true ? ["bold", "italic", "underline", "strike"].includes(event.mark.key) ? false : null : value;
+        active[event.mark.key] = value && typeof value === "object" && !Array.isArray(value) && (value as Record<string, KernelValue>).wordReset === true ? ["bold", "italic", "underline", "strike", "dstrike", "vanish", "snapToGrid", "openTypeContextualAlternates", "csBold", "csItalic"].includes(event.mark.key) ? false : null : value;
       else
         delete active[event.mark.key];
     }
@@ -248,7 +248,7 @@ export function projectWordChunk(snapshot: ChunkProjectionSnapshot, _styles: Wor
     for (const [key, value] of Object.entries(root.properties))
       if (key.startsWith("record:"))
         records.push(value as unknown as WordRecord);
-  const headings = [...nodes.values()].filter(node => /^h[1-6]$/.test(node.tagName) && !node.properties.continuationOf).map(node => ({ nodeId: node.nodeId, chunkId: snapshot.chunkId, level: Number(node.tagName[1]), title: wordNativeText(node).replace(/\ufffc/g, "") }));
+  const headings = [...nodes.values()].filter(node => (/^h[1-6]$/.test(node.tagName) || /^[0-8]$/.test(node.attributes["data-word-outline-level"] ?? "")) && !node.properties.continuationOf).map(node => ({ nodeId: node.nodeId, chunkId: snapshot.chunkId, level: /^h[1-6]$/.test(node.tagName) ? Number(node.tagName[1]) : Number(node.attributes["data-word-outline-level"])+1, title: wordNativeText(node).replace(/\ufffc/g, "") }));
   const annotations: WordAnnotationView[] = [];
   for (const props of Object.values(properties))
     if (props.annotation) {
@@ -303,39 +303,7 @@ function markHtml(run: WordInlineRun, content: string, identity: string, ids: Se
   let any = false;
   for (const _ in marks) { any = true; break; }
   if (!any && typeof target !== "string") return content;
-  const css: string[] = [];
-  let decorationChanged = false, hasScriptFont = false;
-  for (const key in marks) {
-    const value = marks[key], scriptFont = key === "ascii" || key === "hAnsi" || key === "eastAsia" || key === "cs";
-    if (run.sourceMarks && run.sourceMarks[key] === value)
-      continue;
-    if ((key === "underline" || key === "strike") && value !== undefined) decorationChanged = true;
-    if (scriptFont && value !== undefined) hasScriptFont = true;
-    if (key === "bold")
-      css.push(`font-weight:${value === true ? "bold" : "normal"}`);
-    else if (key === "italic")
-      css.push(`font-style:${value === true ? "italic" : "normal"}`);
-    else if (key === "background")
-      css.push(`background-color:${value === null ? "transparent" : String(value)}`);
-    else if (key === "color")
-      css.push(`color:${value === null ? "inherit" : String(value)}`);
-    else if (key === "fontSize")
-      css.push(`font-size:${value === null ? "inherit" : typeof value === "number" ? value + "pt" : String(value)}`);
-    else if (scriptFont)
-      css.push(`--word-font-${key}:${value === null ? "initial" : String(value)}`);
-  }
-  if (decorationChanged) {
-    const underline = (marks.underline !== undefined ? marks.underline : run.sourceMarks?.underline) === true;
-    const strike = (marks.strike !== undefined ? marks.strike : run.sourceMarks?.strike) === true;
-    css.push("text-decoration-line:" + (underline ? strike ? "underline line-through" : "underline" : strike ? "line-through" : "none"));
-    css.push("--office-font-decoration-reset:all");
-  }
-  if (hasScriptFont) {
-    let role: string | undefined;
-    for (const item of run.path) if (item.attributes["data-word-script"]) role = item.attributes["data-word-script"];
-    role ??= wordScriptRole(String.fromCodePoint(run.text.codePointAt(0) ?? 32));
-    css.push(`font-family:var(--word-font-${role},var(--word-font-ascii,inherit))`);
-  }
+  const css = wordMarkCssEntries(marks, run.sourceMarks, run.text, run.path).map(([key, value]) => key + ":" + value);
   // The paragraph mark is a structural empty span directly owned by P/H.
   // Formatting belongs on that span; wrapping it (especially in a link) would
   // produce an invalid persisted source on native reopen.
@@ -363,16 +331,23 @@ export function wordNodeHtml(node: WordNodeView, resolve: (chunkIds: readonly st
   if (node.properties.opaque)
     return wordSourceHtml(node.properties.opaque as unknown as WordSourceElement, resolve, undefined, ids);
   let body = "";
+  const resetDecoration = node.runs ? wordHasDecorationOverride(node.runs) : false;
+  if(resetDecoration)node={...node,attributes:{...node.attributes,style:[node.attributes.style,"text-decoration:none;text-decoration-line:none"].filter(Boolean).join(";")}};
   if (node.runs) {
     let path: readonly WordSourceElement[] = [];
-    for (const run of node.runs) {
+    const seenPathIds = new Set<string>();
+    for (const originalRun of node.runs) {
+      const run = wordDecorationRun(originalRun, resetDecoration);
       let shared = 0;
       while (shared < path.length && shared < run.path.length && pathKey(path[shared]!) === pathKey(run.path[shared]!))
         shared++;
       for (let i = path.length - 1; i >= shared; i--)
         body += `</${path[i]!.tagName}>`;
       for (let i = shared; i < run.path.length; i++)
-        body += open(run.path[i]!);
+        { const source=run.path[i]!, id=source.attributes["data-node-id"];let current=source;
+          if(id&&seenPathIds.has(id)){let alias=id+"-v3-path-"+run.from+"-"+i;while(ids.has(alias))alias+="_";ids.add(alias);current={...source,attributes:{...source.attributes,"data-node-id":alias}};}
+          if(id)seenPathIds.add(id);body += open(current);
+        }
       body += markHtml(run, run.embed ? wordSourceHtml(run.embed.source, resolve, undefined, ids) : escapeHtml(run.text), `${node.nodeId}-v3-${run.from}`, ids, links);
       path = run.path;
     }

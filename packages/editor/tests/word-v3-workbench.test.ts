@@ -32,7 +32,7 @@ it("reports mixed marks and applies true to a mixed selection without loading in
   await session.ensureChunksLoaded(["s0.c2"]); const reads = vi.spyOn(store, "readChunk");
   c.selection.set({ chunkId: "s0.c0", nodeId: "p0", offset: 0 }, { chunkId: "s0.c2", nodeId: "p2", offset: 4 });
   const state = wordV3SelectionFormat(session, c.selection.range);
-  expect(state?.bold).toBe(false); expect(Object.values(state!.mixed).every(Boolean)).toBe(true); expect(Object.keys(state!.mixed)).toHaveLength(12); expect(reads).not.toHaveBeenCalled();
+  expect(state?.bold).toBe(false); expect(Object.values(state!.mixed).every(Boolean)).toBe(true); expect(Object.keys(state!.mixed)).toHaveLength(43); expect(reads).not.toHaveBeenCalled();
   await session.dispose();
 });
 
@@ -137,7 +137,7 @@ it("publishes cold-safe state, performs atomic replaceAll and preserves LAN nati
       stage.focus(); editor.input.restore(); const bold = new KeyboardEvent("keydown", { key: "b", ctrlKey: true, bubbles: true, cancelable: true }); stage.dispatchEvent(bold); await editor.idle();
       const off = !editor.getState().selection.bold;
       await editor.commands.toggleMark("strike"); await editor.commands.toggleMark("underline"); await editor.commands.setHighlightColor("#ffff00"); await editor.idle();
-      const readPaint = (): { strike: boolean; underline: boolean; highlight: boolean } => { const span = [...stage.querySelectorAll<HTMLElement>("[data-word-source-node]")].find(node => node.textContent?.includes("alpha"))!; const style = getComputedStyle(span); return { strike: style.textDecorationLine.includes("line-through"), underline: style.textDecorationLine.includes("underline"), highlight: style.backgroundColor === "rgb(255, 255, 0)" }; };
+      const readPaint = (): { strike: boolean; underline: boolean; highlight: boolean } => { const span = [...stage.querySelectorAll<HTMLElement>("[data-word-source-node]")].find(node => node.textContent?.includes("alpha"))!; const style = getComputedStyle(span.querySelector<HTMLElement>(".sdk-word-text-run") ?? span); return { strike: style.textDecorationLine.includes("line-through"), underline: style.textDecorationLine.includes("underline"), highlight: style.backgroundColor === "rgb(255, 255, 0)" }; };
       const editingPaint = readPaint(); const page = stage.querySelector<HTMLElement>(".word-v3-page")!, pageWidth = page.getBoundingClientRect().width; await editor.setZoom(1.5); const zoomRatio = page.getBoundingClientRect().width / pageWidth, samePage = stage.querySelector(".word-v3-page") === page, zoomState = editor.getState().zoom; editor.setMode("readonly"); await editor.idle(); const readonlyPaint = readPaint(); editor.setMode("edit"); await editor.setZoom(1);
       await editor.commands.undo(); await editor.commands.undo(); await editor.commands.undo(); await editor.idle();
       const replaced = await editor.replaceAll("alpha", "beta"), after = (await session.readParagraph("p0")).text; await editor.commands.undo(); const undone = (await session.readParagraph("p0")).text;

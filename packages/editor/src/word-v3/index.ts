@@ -24,3 +24,5 @@ export type { WordV3PasteData } from "./clipboard.js";
 export type { WordV3EditorState, WordV3SelectionFormat, WordV3OutlineItem, WordV3NumberingOption, WordV3TableCellContext } from "./state.js";
 export { WordV3Find } from "./find.js";
 export type { WordV3FindMatch, WordV3FindOptions, WordV3FindResult } from "./find.js";
+
+export { WordV3LivePreview } from "./live-preview.js";

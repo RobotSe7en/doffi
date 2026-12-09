@@ -66,7 +66,7 @@ describe("Word v3 native rich clipboard", () => {
     try {
       await session.formatText("p0", 0, 1, { color: "#ff0000" });
       await session.pasteContent(range(0), rich, { mode: "plainText" }); expect(session.getChunk("s0.c0")!.nodes.get("p0")!.runs!.some(r => r.marks.hyperlink)).toBe(false); await session.undo();
-      await session.pasteContent(range(0), rich, { mode: "mergeFormat" }); const run = session.getChunk("s0.c0")!.nodes.get("p0")!.runs!.find(r => r.text.includes("中文"))!; expect(run.marks.bold).toBe(false); expect(run.marks.hyperlink).toBe("https://example.test/doc"); await session.undo();
+      await session.pasteContent(range(0), rich, { mode: "mergeFormat" }); const run = session.getChunk("s0.c0")!.nodes.get("p0")!.runs!.find(r => r.text.includes("中文"))!; expect(run.marks.bold).toBe(true); expect(run.marks.hyperlink).toBe("https://example.test/doc"); await session.undo();
       await session.pasteContent(range(0), { version: 1, blocks: [{ kind: "paragraph", numberingId: "foreign-list", level: 2, runs: [{ text: "list" }] }] }); expect(session.getChunk("s0.c0")!.nodes.get("p0")!.attributes["data-word-numbering"]).toBeUndefined(); expect(session.getChunk("s0.c0")!.nodes.get("p0")!.properties["css:margin-left"]).toBe("54pt"); await session.undo();
       const table = await session.insertTable("p0", 1, 1), cellP = session.getChunk("s0.c0")!.nodes.get(table)!.children[0]!.children[0]!.children[0]!;
       await session.insertText(cellP.nodeId, 0, "cell"); const prior = session.getChunk("s0.c0")!;
@@ -210,7 +210,7 @@ describe("Word v3 native rich clipboard", () => {
           const content = api.parseWordV3Clipboard({ html }, document); cleaned.push(content);
           const point = { chunkId: "s0.c0", nodeId: "p1", offset: 0 }; await session.pasteContent({ anchor: point, focus: point }, content); await session.undo();
         }
-        let invalidJson = false; try { api.parseWordV3Clipboard({ html: '<div data-doffi-word-v3-clipboard=\'{"version":2,"blocks":[]}\'><p>invalid</p></div>' }, document); } catch { invalidJson = true; }
+        let invalidJson = false; try { api.parseWordV3Clipboard({ html: '<div data-doffi-word-v3-clipboard=\'{"version":3,"blocks":[]}\'><p>invalid</p></div>' }, document); } catch { invalidJson = true; }
         await session.dispose(); return { copied, cleaned, invalidJson };
       }, await wordStoreData(store));
       const block = result.copied.blocks[0]; expect(block.runs[0].marks).toEqual({ ascii: "Arial", hAnsi: "Liberation Serif", eastAsia: "FandolSong", cs: "Noto Sans" }); expect(block.runs[1].image).toMatchObject({ width: 120, height: 96 }); expect(block.runs[2].image).toMatchObject({ width: 96, height: 120 }); expect(block.level).toBe(8);
@@ -236,4 +236,19 @@ describe("Word v3 native rich clipboard", () => {
       expect(result).toEqual({ sanitized: true, multiline: true, prevented: true, native: true, once: true, readonly: true, readonlyCut: true, errors: [] });
     } finally { await harness.close(); }
   }, 120000);
+});
+
+it("carries all daily advanced marks and source style/numbering definitions in internal v2 clipboard",async()=>{const{session}=await fixture();try{await session.defineWordStyle({styleId:"ClipboardDaily",name:"Clipboard daily",kind:"paragraph",basedOn:"Normal",font:{color:"#123456"}});await session.setParagraphStyle("p0","ClipboardDaily");await session.defineWordNumbering({numberingId:"clipboard-list",preset:"lowerLetter"});await session.setListNumbering("p0","clipboard-list",2);await session.formatText("p0",0,2,{dstrike:true,underlineStyle:"wave",charScale:125,charPosition:-5,vanish:true,langEastAsia:"zh-CN",openTypeStylisticSet:"20"});const selection=new WordV3Selection(session);selection.set({chunkId:"s0.c0",nodeId:"p0",offset:0},{chunkId:"s0.c0",nodeId:"p0",offset:13});const content=wordV3ClipboardContent(session,selection)!;expect(content.version).toBe(2);expect(content.styles?.some(s=>s.styleId==="ClipboardDaily")).toBe(true);expect(content.numbering?.some(n=>n.numberingId==="clipboard-list")).toBe(true);const point={chunkId:"s0.c0",nodeId:"p1",offset:0};await session.pasteContent({anchor:point,focus:point},content);expect(session.getChunk("s0.c0")!.nodes.get("p1")!.runs?.[0]?.marks).toMatchObject({dstrike:true,underlineStyle:"wave",charScale:125,charPosition:-5,vanish:true,langEastAsia:"zh-CN",openTypeStylisticSet:"20"});await session.undo();expect(session.getChunk("s0.c0")!.nodes.get("p1")!.text).toBe("tail");}finally{await session.dispose();}});
+
+it("copies character style definitions, advanced run values, tab stops and paragraph mark formatting through v2", async () => {
+  const source = await fixture(), target = await fixture('<p data-node-id="p0">target</p>');
+  try {
+    await source.session.defineWordStyle({ styleId: "ClipboardCharacter", kind: "character", font: { "font-weight": "bold", color: "#123456", "--word-run-native-w": "120" } });
+    await source.session.applyStyle("p0", "ClipboardCharacter", { ranges: [{ target: "p0", from: 0, to: 6 }] });
+    await source.session.setParagraphTabStops("p0", { defaultInterval: 48, stops: [{ position: 96, alignment: "decimal", leader: "dot" }] });
+    await source.session.formatParagraphMark("p0", { fontSize: 24, italic: true });
+    const selection = new WordV3Selection(source.session), p = source.session.getChunk("s0.c0")!.nodes.get("p0")!; selection.set({ chunkId: "s0.c0", nodeId: "p0", offset: 0 }, { chunkId: "s0.c0", nodeId: "p0", offset: p.text!.length });
+    const copied = wordV3ClipboardContent(source.session, selection)!; expect(copied.styles?.some(style => style.styleId === "ClipboardCharacter")).toBe(true); const block = copied.blocks[0]!; expect(block.kind).toBe("paragraph"); if (block.kind !== "paragraph") throw new Error("paragraph expected"); expect(block.runs[0]).toMatchObject({ styleId: "ClipboardCharacter", marks: { bold: true, color: "#123456", charScale: 120 } }); expect(block.tabs).toMatchObject({ defaultInterval: 48 }); expect(block.paragraphMark).toMatchObject({ "font-size": "24pt", "font-style": "italic" });
+    await target.session.defineWordStyle({ styleId: "ClipboardCharacter", kind: "character", font: { color: "#abcdef" } }); await target.session.pasteContent(range(0, 6), copied); const pasted = target.session.getChunk("s0.c0")!.nodes.get("p0")!, run = pasted.runs!.find(run => run.text.includes("prefix"))!; expect(run.marks).toMatchObject({ bold: true, color: "#123456", charScale: 120 }); const mapped = run.path.find(path => path.attributes["data-word-style"])!.attributes["data-word-style"]; expect(mapped).not.toBe("ClipboardCharacter"); expect(target.session.getStyles().word.metadata.word!.styles.some(style => style.styleId === mapped)).toBe(true); expect(target.session.getStyles().word.metadata.word!.tabs.find(tab => tab.paragraphNodeId === "p0")).toMatchObject({ defaultInterval: 48 }); expect(pasted.runs!.find(run => run.embed?.kind === "paragraph-mark")?.embed?.source.attributes.style).toContain("font-size:24pt"); await target.session.undo(); expect(target.session.getChunk("s0.c0")!.nodes.get("p0")!.text).toBe("target"); expect(target.session.getStyles().word.metadata.word!.tabs).toHaveLength(0); await target.session.redo(); expect(target.session.getChunk("s0.c0")!.nodes.get("p0")!.text).toContain("prefix suffix");
+  } finally { await source.session.dispose(); await target.session.dispose(); }
 });
