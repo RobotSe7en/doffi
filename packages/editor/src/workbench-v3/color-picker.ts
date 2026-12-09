@@ -71,7 +71,7 @@ export function createWorkbenchColorMenu(parent: HTMLElement, options: Workbench
     if (!grid?.matches(".wb-color-grid,.wb-highlight-grid")) return;
     const cells = Array.from(grid.querySelectorAll<HTMLButtonElement>("button")), at = cells.indexOf(active as HTMLButtonElement), columns = grid.matches(".wb-highlight-grid") ? 5 : 10;
     const delta = event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : event.key === "ArrowUp" ? -columns : columns;
-    event.preventDefault(); event.stopImmediatePropagation(); cells[Math.max(0, Math.min(cells.length - 1, at + delta))]?.focus();
+    event.preventDefault(); event.stopImmediatePropagation(); const chosen = cells[Math.max(0, Math.min(cells.length - 1, at + delta))]; chosen?.focus({ preventScroll: true }); if (chosen) { const box = chosen.getBoundingClientRect(), viewport = menu.element.getBoundingClientRect(); if (box.top < viewport.top) menu.element.scrollTop -= viewport.top - box.top; else if (box.bottom > viewport.bottom) menu.element.scrollTop += box.bottom - viewport.bottom; }
   }, { capture: true, signal });
   const open = (): void => { if (!disposed && !button.disabled) menu.open(); };
   const sync = (): void => {
