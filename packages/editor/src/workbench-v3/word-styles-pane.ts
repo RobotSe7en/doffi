@@ -17,6 +17,14 @@ export class WordStylesPane {
         const catalog = wordDialogChoice(body, "文档样式", [["", "新建样式"], ...known.filter(s => s.kind !== "numbering").map(s => [s.styleId, s.name ?? s.styleId] as const)], source?.styleId ?? "");
         catalog.addEventListener("change", () => this.open(catalog.value));
         const name = wordDialogField(body, "名称", fromSelection ? "新样式" : source?.name ?? source?.styleId ?? "新样式"), aliases = wordDialogField(body, "别名", source?.aliases ?? ""), kind = wordDialogChoice(body, "样式类型", [["paragraph", "段落"], ["character", "字符"], ["table", "表格"]], source?.kind ?? "paragraph"), same = known.filter(s => s.kind === kind.value && s.styleId !== source?.styleId), base = wordDialogChoice(body, "基于样式", [["", "无"], ...same.map(s => [s.styleId, s.name ?? s.styleId] as const)], source?.basedOn ?? ""), next = wordDialogChoice(body, "后续段落样式", [["", "无"], ...known.filter(s => s.kind === "paragraph").map(s => [s.styleId, s.name ?? s.styleId] as const)], source?.nextStyleId ?? ""), linked = wordDialogChoice(body, "链接样式", [["", "无"], ...known.map(s => [s.styleId, s.name ?? s.styleId] as const)], source?.linkedStyleId ?? ""), outline = wordDialogChoice(body, "大纲级别", [["", "正文文本"], ...Array.from({ length: 9 }, (_, n) => [String(n), n + 1 + " 级"] as const)], source?.outlineLevel === undefined ? "" : String(source.outlineLevel)), qformat = wordDialogFlag(body, "在快速样式库中显示", source?.qFormat !== false), priority = wordDialogField(body, "显示优先级", String(source?.uiPriority ?? 99), "number", 0, 65535, "1"), defaultStyle = wordDialogFlag(body, "默认样式", fromSelection ? false : source?.default ?? false);
+        kind.addEventListener("change", () => {
+            const selected = base.value;
+            base.replaceChildren();
+            for (const [id, title] of [["", "无"], ...known.filter(style => style.kind === kind.value && style.styleId !== source?.styleId).map(style => [style.styleId, style.name ?? style.styleId])]) {
+                const option = document.createElement("option"); option.value = id!; option.textContent = title!; base.append(option);
+            }
+            base.value = Array.from(base.options).some(option => option.value === selected) ? selected : "";
+        });
         const inputs = new Map<string, HTMLInputElement | HTMLSelectElement>();
         const field = (group: HTMLElement, key: string, label: string, type = "text"): void => { const input = wordDialogField(group, label, key==="font-size"?String(parseFloat(css[key]??"12")*(/px$/.test(css[key]??"")?.75:1)):css[key] ?? "", key==="font-size"?"number":type);if(key==="font-size"){input.min="1";input.max="1638";input.step=".5";} inputs.set(key, input); };
         const font = document.createElement("fieldset");
@@ -76,8 +84,8 @@ export class WordStylesPane {
         button("应用", async () => { if (source)
             await editor.commands.applyStyle(source.styleId); });
         const replacement = wordDialogChoice(body, "删除后的替代样式", known.filter(s => s.kind === source?.kind && s.styleId !== source?.styleId).map(s => [s.styleId, s.name ?? s.styleId] as const));
-        button("删除并替换全文引用", async () => { if (source)
-            await editor.session.deleteWordStyle(source.styleId, replacement.value); });
+        button("删除并替换全文引用", async () => { if (source) {
+            await editor.session.deleteWordStyle(source.styleId, replacement.value); this.open(replacement.value); } });
         const builtins = document.createElement("div");
         builtins.style.gridColumn = "1/-1";
         body.append(builtins);

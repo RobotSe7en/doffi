@@ -1,6 +1,7 @@
 import { createOfficeIcon, workbenchCommandIcon } from "./icons.js";
-import { builtinWordStyle, SourceStyleResolver, DEFAULT_DOCUMENT_READ_LIMITS } from "@doffi/core";
+import { wordCssMarks, builtinWordStyle, SourceStyleResolver, DEFAULT_DOCUMENT_READ_LIMITS } from "@doffi/core";
 import { loadWordWebFonts } from "@doffi/render";
+import type { WordFormat } from "@doffi/core";
 import type { WordWebFont } from "@doffi/render";
 import type { WordV3Editor } from "../word-v3/editor.js";
 import { createWorkbenchComboBox } from "./combobox.js";
@@ -16,6 +17,10 @@ import type { WorkbenchCommandTarget, WorkbenchContextMenuItem } from "./contrac
 import { WordDailyDialogs } from "./word-dialogs.js";
 import { WordStylesPane } from "./word-styles-pane.js";
 import { WordListPane } from "./word-list-pane.js";
+function wordCssToFormat(css: Readonly<Record<string, string | null>>): WordFormat {
+    const values = Object.fromEntries(Object.entries(css).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
+    return { ...wordCssMarks(values), ...(values["font-weight"] !== undefined ? { bold: /bold|^[6-9]00$/.test(values["font-weight"]) } : {}), ...(values["font-style"] !== undefined ? { italic: values["font-style"] === "italic" } : {}), ...(values["text-decoration-line"] !== undefined ? { underline: values["text-decoration-line"].includes("underline"), strike: values["text-decoration-line"].includes("line-through") } : {}), ...Object.fromEntries(["ascii", "hAnsi", "eastAsia", "cs"].filter(role => values["--word-font-" + role] !== undefined).map(role => [role, values["--word-font-" + role]])) } as WordFormat;
+}
 export class WordDailyWorkbench {
     private combos: WorkbenchComboBox[] = [];
     private colors: WorkbenchColorMenu[] = [];
@@ -123,23 +128,21 @@ export class WordDailyWorkbench {
         this.colors[1].setValue(state.background); if(this.combos[0])this.combos[0].input.placeholder=state?.mixed.fontFamily?"混合":"";
         if(this.combos[1])this.combos[1].input.placeholder=state?.mixed.fontSize?"混合":"";
         this.colors.forEach((picker,index)=>{const mixed=index===0?!!state?.mixed.color:!!state?.mixed.background;picker.button.style.borderBottomStyle=mixed?"dashed":"solid";picker.button.setAttribute("aria-valuetext",mixed?"混合":index===0?state?.color??"":state?.background??"");});
-        this.refreshGallery(); }
+        this.refreshGallery();
+        for (const button of this.gallery?.querySelectorAll<HTMLButtonElement>("button[data-word-style]") ?? []) { button.disabled = !enabled; button.setAttribute("aria-pressed", String(button.dataset.wordStyle === state?.styleId)); }
+    }
     private refreshGallery(): void { if (!this.gallery)
         return; const styles = this.editor.session.getStyles(); if (this.galleryCatalog === styles)
         return; this.galleryCatalog = styles; this.gallery.replaceChildren(); const known = styles.word.metadata.word!.styles, entries = new Map(["Normal", "NoSpacing", "Heading1", "Heading2", "Heading3", "Heading4", "Heading5", "Heading6", "Title", "Subtitle", "Quote", "IntenseQuote", "Strong", "Emphasis"].map(id => [id, builtinWordStyle(id).name ?? id])); for (const style of known)
-        if (style.kind !== "numbering")
+        if (style.qFormat === false) entries.delete(style.styleId); else if (style.kind !== "numbering")
             entries.set(style.styleId, style.name ?? style.styleId); const resolver = new SourceStyleResolver([styles.themeCss], DEFAULT_DOCUMENT_READ_LIMITS); for (const [id, label] of entries) {
         const b = this.gallery.ownerDocument.createElement("button");
         b.type = "button";
         b.textContent = label;
-        b.dataset.commandId = "paragraph-style";
         b.dataset.wordStyle = id;
         const style = known.find(s => s.styleId === id);
         const css = style ? resolver.classStyle(style.cssClass) : builtinWordStyle(id).font ?? {};
-        b.addEventListener("pointerenter", () => this.editor.livePreview.paragraph(Object.fromEntries(Object.entries(css).filter((entry): entry is [
-            string,
-            string
-        ] => typeof entry[1] === "string"))));
+        b.addEventListener("pointerenter", () => { if ((style?.kind ?? builtinWordStyle(id).kind) === "character") this.editor.livePreview.format(wordCssToFormat(css)); else this.editor.livePreview.paragraph(Object.fromEntries(Object.entries(css).filter((entry): entry is [string, string] => typeof entry[1] === "string"))); });
         b.addEventListener("pointerleave", () => this.editor.livePreview.clear());
         b.addEventListener("click", () => { this.editor.livePreview.clear(); void this.run(() => this.editor.commands.applyStyle(id)).catch(this.error); });
         this.gallery.append(b);

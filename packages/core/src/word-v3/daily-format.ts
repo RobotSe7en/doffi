@@ -155,6 +155,7 @@ export function compileWordNumbering(input: WordNumberingInput, image?: {
     path: string;
     width: number;
     height: number;
+    level?: number;
 }): WordMetadata["numbering"][number] & {
     css: string;
 } {
@@ -166,7 +167,7 @@ export function compileWordNumbering(input: WordNumberingInput, image?: {
         fail("A list needs 1–9 distinct levels.");
     const css: string[] = [];
     const levels = definitions.map(level => { if(level.text.length>4096||/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ud800-\udfff\ufffe\uffff]/u.test(level.text))fail("Invalid numbering text.");
-        const { font, indent, hanging, ...native } = level; const properties = { ...(font ? { "font-family": JSON.stringify(font) } : {}), ...(indent !== undefined ? { "margin-left": indent + "pt" } : {}), ...(hanging !== undefined ? { "text-indent": -hanging + "pt" } : {}) }; validateWordProperties(properties); const value = { ...native, cssClass: input.numberingId + "-" + level.level, ...(image ? { pictureBulletAssetPath: image.path, pictureBulletWidthPt: image.width, pictureBulletHeightPt: image.height } : {}) }; const parsed = WordNumberLevelSchema.safeParse(value); if (!parsed.success)
+        const { font, indent, hanging, pictureBullet, ...native } = level; const properties = { ...(font ? { "font-family": JSON.stringify(font) } : {}), ...(indent !== undefined ? { "margin-left": indent + "pt" } : {}), ...(hanging !== undefined ? { "text-indent": -hanging + "pt" } : {}) }; validateWordProperties(properties); const value = { ...native, cssClass: input.numberingId + "-" + level.level, ...(image && (pictureBullet || image.level === level.level) ? { pictureBulletAssetPath: image.path, pictureBulletWidthPt: image.width, pictureBulletHeightPt: image.height } : {}) }; const parsed = WordNumberLevelSchema.safeParse(value); if (!parsed.success)
         fail("Invalid list level."); css.push(`.${value.cssClass}{${cssText(properties)}}`); css.push(`[data-word-numbering="${input.numberingId}"][data-word-level="${level.level}"]{${cssText(Object.fromEntries(Object.entries(properties).filter(([key]) => key !== "font-family")))}}`); return parsed.data!; });
     return { numberingId: input.numberingId, multiLevelType: "multilevel", levels, css: css.join("\n") };
 }

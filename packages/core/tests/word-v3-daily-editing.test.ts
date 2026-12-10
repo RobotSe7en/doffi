@@ -1,3 +1,4 @@
+import { overlayWordDefinitions } from "../src/word-v3/definition-overlay.js";
 import { describe, expect, it, vi } from "vitest";
 import { createWordDocument, openDocument, createWordChunkPlan, createWordKernelSession, encodeChunkSnapshot, InMemoryChunkStore, wordNodeHtml, wordMarkCssEntries, assembleWordPackage, SourceStyleResolver, DEFAULT_DOCUMENT_READ_LIMITS } from "../src/index.js";
 import type { WordFormat } from "../src/index.js";
@@ -189,3 +190,114 @@ finally {
 it("keeps baseline plus definition overlays stable regardless of cold legacy record load order",async()=>{const{session,store,plan}=await dailyWord();try{await session.defineWordStyle({styleId:"Versioned",kind:"paragraph",font:{color:"#123456"}});const initial=session.getStyles(),cold=plan.styles.word.chunks[2]!,record={field:"styleDefinitions",index:1000001,value:{style:initial.word.metadata.word!.styles.find(style=>style.styleId==="Versioned")!,css:initial.themeCss.split("\n/*doffi-word-overlay*/\n")[1]??""}};const snapshot=plan.snapshots.find(snapshot=>snapshot.chunkId===cold.chunkId)!;const operations=[...snapshot.operations];const last=operations[operations.length-1]!;operations.push({...last,opId:{actor:last.opId.actor,seq:last.opId.seq+1},clock:last.clock+1,payload:{kind:"map-set",nodeId:cold.rootNodeId,key:"record:styleDefinitions:Versioned",value:record as any}});await store.commitChunkSnapshot(cold.chunkId,encodeChunkSnapshot({...snapshot,operations}),0);await session.defineWordStyle({styleId:"Versioned",kind:"paragraph",font:{color:"#654321"}});const before=session.getStyles().themeCss;await session.ensureChunksLoaded([cold.chunkId]);expect(session.getStyles().themeCss).toBe(before);expect(new SourceStyleResolver([session.getStyles().themeCss],DEFAULT_DOCUMENT_READ_LIMITS).classStyle("word-v3-style-Versioned").color).toBe("#654321");}finally{await session.dispose();}});
 
 it("retains a created derived style's own formatting when deleting its base style", async () => { const { session } = await dailyWord(); try { await session.defineWordStyle({ styleId: "BaseDelete", kind: "paragraph", font: { color: "#123456" } }); await session.defineWordStyle({ styleId: "DerivedDelete", kind: "paragraph", basedOn: "BaseDelete", font: { "font-style": "italic", color: "#654321" } }); const before = session.getStyles().themeCss; await session.deleteWordStyle("BaseDelete", "Normal"); const styles = session.getStyles(), derived = styles.word.metadata.word!.styles.find(style => style.styleId === "DerivedDelete")!; expect(derived.basedOn).toBe("Normal"); expect(new SourceStyleResolver([styles.themeCss], DEFAULT_DOCUMENT_READ_LIMITS).classStyle(derived.cssClass)).toMatchObject({ "font-style": "italic", color: "#654321" }); await session.undo(); expect(session.getStyles().themeCss).toBe(before); } finally { await session.dispose(); } });
+
+
+it("reenables underline after explicit none and clear without replacing double underline on adjacent runs", async () => {
+    const { session } = await dailyWord('<p data-node-id="p0">abcd</p>');
+    try {
+        await session.formatText("p0", 0, 2, { underlineStyle: "double" });
+        await session.formatText("p0", 2, 4, { underlineStyle: "none" });
+        await session.formatText("p0", 0, 4, { underline: true });
+        let node = session.getChunk("s0.c0")!.nodes.get("p0")!;
+        expect(node.runs!.map(run => [run.text, run.marks.underline, run.marks.underlineStyle])).toEqual([["ab", true, "double"], ["cd", true, "single"]]);
+        await session.clearFormatting([{ target: "p0", from: 0, to: 4 }]);
+        await session.formatText("p0", 0, 4, { underline: true });
+        node = session.getChunk("s0.c0")!.nodes.get("p0")!;
+        expect(node.runs!.every(run => run.marks.underline === true && run.marks.underlineStyle === "single")).toBe(true);
+        await session.formatText("p0", 0, 4, { underline: false });
+        await session.insertText("p0", 2, "X", { format: { underline: true } });
+        expect(session.getChunk("s0.c0")!.nodes.get("p0")!.runs!.find(run => run.text === "X")!.marks).toMatchObject({ underline: true, underlineStyle: "single" });
+        await session.applyFormatSnapshot([{ target: "p0", from: 0, to: 1 }], [], { format: { underline: true }, paragraph: {} });
+        expect(session.getChunk("s0.c0")!.nodes.get("p0")!.runs![0]!.marks).toMatchObject({ underline: true, underlineStyle: "single" });
+        expect(Object.fromEntries(wordMarkCssEntries({ underline: true }, { underline: false, underlineStyle: "none" }))).toMatchObject({ "--word-underline-style": "single", "text-decoration-style": "solid", "text-decoration-line": "underline" });
+    } finally { await session.dispose(); }
+});
+
+it("preserves persisted custom styles across cold c20 tabs/numbering edits and later definition loading, editing and deletion", async () => {
+    const { session, store } = await dailyWord(Array.from({ length: 22 }, (_, i) => `<p data-node-id="p${i}">paragraph ${i}</p>`).join(""));
+    await session.defineWordStyle({ styleId: "ColdStyle", kind: "paragraph", basedOn: "Normal", font: { color: "#123456" }, paragraph: { "margin-left": "17pt" } });
+    await session.flush(); await session.dispose();
+    const read = vi.spyOn(store, "readChunk");
+    const cold = createWordKernelSession({ store, actorId: "cold-overlay", clientOptions: { inlineFallback: true } });
+    await cold.open({ initialChunkIds: ["s0.c20"] });
+    try {
+        const color = (): string | undefined => new SourceStyleResolver([cold.getStyles().themeCss], DEFAULT_DOCUMENT_READ_LIMITS).classStyle("word-v3-style-ColdStyle").color;
+        expect(color()).toBe("#123456");
+        await cold.setParagraphTabStops({ chunkId: "s0.c20", nodeId: "p20" }, { defaultInterval: 48, stops: [{ position: 96, alignment: "right", leader: "dot" }] });
+        await cold.setListNumbering({ chunkId: "s0.c20", nodeId: "p20" }, "doffi-circle");
+        const counters = cold.getStyles().word.chunks[21]!.numberingStart["doffi-circle"];
+        expect(counters?.[0]).toBe(1);
+        expect(color()).toBe("#123456");
+        expect(read.mock.calls.map(call => call[0])).toEqual(["s0.c20"]);
+        await cold.flush();
+        const reopened = createWordKernelSession({ store, actorId: "cold-reopen", clientOptions: { inlineFallback: true } }); await reopened.open({ initialChunkIds: ["s0.c20"] });
+        expect(new SourceStyleResolver([reopened.getStyles().themeCss], DEFAULT_DOCUMENT_READ_LIMITS).classStyle("word-v3-style-ColdStyle").color).toBe("#123456"); await reopened.dispose();
+        await cold.ensureChunksLoaded(["s0.c0"]);
+        expect(color()).toBe("#123456");
+        await cold.defineWordStyle({ styleId: "ColdStyle", kind: "paragraph", font: { color: "#654321" } });
+        expect(color()).toBe("#654321");
+        const theme = cold.getStyles().themeCss; await cold.flush(); await cold.flush(); expect(cold.getStyles().themeCss).toBe(theme);
+        expect(theme.match(/\/\*doffi-word-overlay:styles\*\//g)).toHaveLength(1);
+        expect(theme.match(/\/\*doffi-word-overlay:numbering:doffi-circle\*\//g)).toHaveLength(1);
+        await cold.deleteWordStyle("ColdStyle", "Normal"); await cold.flush();
+        expect(cold.getStyles().themeCss).not.toContain("word-v3-style-ColdStyle");
+    } finally { read.mockRestore(); await cold.dispose(); }
+});
+
+it("merges memoized definition fields into current indices and authorized non-overlay assets", async () => {
+    const { session, plan } = await dailyWord();
+    try {
+        await session.defineWordStyle({ styleId: "Memo", kind: "paragraph", font: { color: "#123456" } });
+        const views = session.loadedChunkIds.map(id => session.getChunk(id)!);
+        const initial = overlayWordDefinitions(plan.styles, session.getStyles(), views);
+        const chunks = initial.word.chunks.map((chunk, i) => i ? chunk : { ...chunk, numberingStart: { saved: [9] } }), bookmarkTargets = { added: { chunkId: "s0.c0", startNodeId: "p0", blockNodeId: "p0" } }, resource = { path: "assets/other.png", sha256: "a".repeat(64), mimeType: "image/png", byteLength: 1 };
+        const current = { ...initial, word: { ...initial.word, chunks, bookmarkTargets, assets: { ...initial.word.assets, [resource.path]: resource } } };
+        expect(overlayWordDefinitions(plan.styles, current, views)).toBe(current);
+        expect(current.word.chunks).toBe(chunks); expect(current.word.bookmarkTargets).toBe(bookmarkTargets); expect(current.word.assets[resource.path]).toBe(resource);
+    } finally { await session.dispose(); }
+});
+
+it.each(["insert", "delete", "replace", "ranges"])("protects trailing paragraph-mark identities during %s text commands", async mode => {
+    const { session } = await dailyWord('<p data-node-id="p0">abc</p>');
+    try {
+        await session.formatParagraphMark("p0", { bold: true });
+        const before = session.getChunk("s0.c0")!.nodes.get("p0")!, id = before.runs!.find(run => run.embed?.kind === "paragraph-mark")!.embed!.itemId;
+        if (mode === "insert") await session.insertText("p0", before.text!.length, "X");
+        else if (mode === "delete") await session.deleteText("p0", 0, before.text!.length);
+        else if (mode === "replace") await session.replaceText("p0", 0, before.text!.length, "X");
+        else await session.replaceTextRanges([{ target: "p0", from: 0, to: before.text!.length, text: "X" }]);
+        const node = session.getChunk("s0.c0")!.nodes.get("p0")!;
+        expect(node.runs!.filter(run => run.embed?.kind === "paragraph-mark")).toHaveLength(1);
+        expect(node.runs!.at(-1)!.embed!.itemId).toEqual(id);
+        expect(node.text).toBe(mode === "delete" ? "\ufffc" : mode === "insert" ? "abcX\ufffc" : "X\ufffc");
+        await session.undo(); expect(session.getChunk("s0.c0")!.nodes.get("p0")!.text).toBe(before.text);
+    } finally { await session.dispose(); }
+});
+
+it.each([1, 2])("does not introduce an interior paragraph-mark when pasting %i paragraphs", async count => {
+    const { session } = await dailyWord('<p data-node-id="p0">abcd</p>');
+    try {
+        await session.formatParagraphMark("p0", { italic: true });
+        await session.pasteContent({ anchor: { chunkId: "s0.c0", nodeId: "p0", offset: 2 }, focus: { chunkId: "s0.c0", nodeId: "p0", offset: 2 } }, { version: 1, blocks: Array.from({ length: count }, () => ({ kind: "paragraph" as const, runs: [{ text: "X" }], paragraphMark: { "font-weight": "bold" } })) });
+        const paragraphs = [...session.getChunk("s0.c0")!.nodes.values()].filter(node => node.text !== undefined);
+        expect(paragraphs).toHaveLength(count);
+        for (const node of paragraphs) for (const run of node.runs ?? []) if (run.embed?.kind === "paragraph-mark") expect(run.to).toBe(node.text!.length);
+        expect(paragraphs.map(node => node.text)).toContain(count === 1 ? "abXcd\ufffc" : "Xcd\ufffc");
+    } finally { await session.dispose(); }
+});
+
+it("removes heading tag/outline on style replacement and batches contiguous case changes", async () => {
+    const { session } = await dailyWord('<p data-node-id="p0">' + "abcdef".repeat(80) + '</p>');
+    try {
+        await session.defineWordStyle({ styleId: "CustomHeading", kind: "paragraph", basedOn: "Normal", outlineLevel: 2 }); await session.applyStyle("p0", "CustomHeading");
+        await session.deleteWordStyle("CustomHeading", "Normal");
+        const paragraph = session.getChunk("s0.c0")!.nodes.get("p0")!;
+        expect(paragraph.tagName).toBe("p"); expect(paragraph.attributes["data-word-outline-level"]).toBeUndefined(); expect(session.readOutline()).toHaveLength(0);
+        const apply = vi.spyOn((session as any).client, "applyLocalOps");
+        await session.changeCase([{ target: "p0", from: 0, to: 480 }], "upper");
+        const operations = apply.mock.calls.flatMap(call => call[0] as any[]);
+        expect(operations.filter(op => op.payload.kind === "text-insert" || op.payload.kind === "text-delete")).toHaveLength(2);
+        expect(session.getChunk("s0.c0")!.nodes.get("p0")!.text).toBe("ABCDEF".repeat(80));
+        await session.undo(); expect(session.getChunk("s0.c0")!.nodes.get("p0")!.text).toBe("abcdef".repeat(80));
+    } finally { await session.dispose(); }
+});

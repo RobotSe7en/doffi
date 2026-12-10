@@ -13,17 +13,18 @@ export function createWordFontControls(
   apply: (properties: ReadonlyMap<string, string>, paragraphMark?: boolean) => Promise<void>,
   _onError: (error: unknown) => void,
   availableFonts: readonly string[] = [],
-  restoreFocus?: () => void,
+  restoreFocus?: (submitted: boolean, userChangedSelection: boolean) => void,
+  selectionKey?: () => unknown,
 ): {
   open(): void;
   dispose(): void;
 } {
   const document = before.ownerDocument;
-  let panel: HTMLElement | undefined, controller: AbortController | undefined;
+  let panel: HTMLElement | undefined, controller: AbortController | undefined, ui: ReturnType<typeof createWorkbenchDialog> | undefined;
   const close = (): void => {
     controller?.abort();
-    if (panel instanceof HTMLDialogElement && panel.open) panel.close();
-    panel?.remove();
+    ui?.dispose();
+    ui = undefined;
     panel = undefined;
   };
   function open(): void {
@@ -31,13 +32,12 @@ export function createWordFontControls(
     controller = new AbortController();
     const signal = controller.signal,
       state = read();
-    const ui = createWorkbenchDialog(document, { title:"字体",container:parent,onSubmit:async()=>submit(),restoreFocus:()=>{if(restoreFocus)restoreFocus();else before.focus({preventScroll:true});} });
-    ui.dialog.style.width = "675px";
-    ui.content.style.minHeight = "574px";
-    panel = ui.dialog;
+    const current = ui = createWorkbenchDialog(document, { title:"字体",container:parent,onSubmit:async()=>submit(), ...(selectionKey ? { selectionKey } : {}),restoreFocus:(submitted, changed)=>{if(restoreFocus)restoreFocus(submitted, changed);else if (!changed) before.focus({preventScroll:true});} });
+    current.dialog.style.width = "675px";
+    current.content.style.minHeight = "574px";
+    panel = current.dialog;
     panel.addEventListener("close",()=>{controller?.abort();panel=undefined;});
-    panel.addEventListener("cancel", event => { event.preventDefault(); close(); }, { signal });
-    const fontTab = ui.tab("字体"), advancedTab = ui.tab("高级");
+    const fontTab = current.tab("字体"), advancedTab = current.tab("高级");
     const fontGrid = document.createElement("div"), effects = document.createElement("fieldset"), preview = document.createElement("div");
     fontGrid.className = "dialog-grid"; fontGrid.style.gridTemplateColumns = "minmax(120px,224px) 124px 70px"; effects.innerHTML = "<legend>效果</legend>";
     preview.className = "dialog-preview"; preview.textContent = "微软卓越　AaBbCc";
@@ -296,6 +296,7 @@ export function createWordFontControls(
     emphasisInput.value = native["--word-run-native-em"] ?? "";
     const emphasis = emphasisInput.parentElement!;
     const rgb = /^rgb\(\s*(\d+)[, ]+\s*(\d+)[, ]+\s*(\d+)\s*\)$/.exec(state.color ?? "");
+    background.value = state.runShading ?? native["--word-run-shading"] ?? "";
     color.value = /^#[0-9a-f]{6}$/i.test(state.color ?? "") ? state.color! : rgb ? "#" + rgb.slice(1).map(value => Number(value).toString(16).padStart(2, "0")).join("") : "#000000"; color.type = "color"; color.style.width = "100%";
     colors.append(colorsLegend, color.parentElement!, underline.parentElement!, underlineColor, emphasis);
     fontTab.insertBefore(colors, effects);
@@ -419,6 +420,7 @@ export function createWordFontControls(
     posAmount.addEventListener(
       "input",
       () => {
+        posAmount.setCustomValidity("");
         if (Number(posAmount.value) > 0 && (!posMode.value || posMode.value === "normal")) {
           posMode.value = "raised";
           changed.add(posMode);
@@ -490,10 +492,10 @@ export function createWordFontControls(
         && !CSS.supports("color", underlineColorInput.value.trim())) {
         underlineColorInput.setCustomValidity("请输入有效颜色，或留空使用自动颜色。");
       }
-      const invalid = allFields.find(field=>!field.checkValidity()); if(invalid){const tabs=[fontTab,advancedTab];const index=tabs.findIndex(tab=>tab.contains(invalid));if(index>=0)ui.selectTab(index);invalid.reportValidity();throw new Error(invalid.validationMessage);}
+      const invalid = allFields.find(field=>!field.checkValidity()); if(invalid){const tabs=[fontTab,advancedTab];const index=tabs.findIndex(tab=>tab.contains(invalid));if(index>=0)current.selectTab(index);invalid.reportValidity();throw new Error(invalid.validationMessage);}
       if (changed.has(size) && size.value) {
         const points = wordSizeNames[size.value] ?? Number(size.value);
-        if (!Number.isFinite(points) || points < 1 || points > 1638 || !Number.isInteger(points * 2)) { size.setCustomValidity("请输入 1～1638 磅的有效字号。"); ui.selectTab(0); size.reportValidity(); throw new Error(size.validationMessage); }
+        if (!Number.isFinite(points) || points < 1 || points > 1638 || !Number.isInteger(points * 2)) { size.setCustomValidity("请输入 1～1638 磅的有效字号。"); current.selectTab(0); size.reportValidity(); throw new Error(size.validationMessage); }
         size.value = String(points);
       }
       if ((changed.has(posMode) || changed.has(posAmount)) && posMode.value && posMode.value !== "normal") {
@@ -504,38 +506,38 @@ export function createWordFontControls(
           throw new Error(posAmount.validationMessage);
         }
       }
-      for (const field of allFields) if (!changed.has(field) && field.type !== "checkbox") field.value = "";
+      const readField = (field: HTMLInputElement | HTMLSelectElement): string => changed.has(field) ? field.value : "";
       const basis = mark.checked ? read(true) : state;
       const properties = new Map<string, string>();
-      if (family.value.trim()) {
-        const font = JSON.stringify(family.value.trim());
+      if (readField(family).trim()) {
+        const font = JSON.stringify(readField(family).trim());
         properties.set("font-family", font);
         for (const role of ["ascii", "hAnsi", "eastAsia", "cs"])
           properties.set("--word-font-" + role, font);
       }
-      if (size.value) properties.set("font-size", size.value + "pt");
+      if (readField(size)) properties.set("font-size", readField(size) + "pt");
       for (const { role, input } of roles)
-        if (input.value.trim())
-          properties.set("--word-font-" + role, JSON.stringify(input.value.trim()));
-      if (weight.value) properties.set("font-weight", weight.value);
-      if (italic.value) properties.set("font-style", italic.value);
-      if (vertical.value) properties.set("vertical-align", vertical.value);
-      if (spacing.value) properties.set("letter-spacing", spacing.value + "pt");
-      if (scale.value) properties.set("--word-run-native-w", scale.value);
+        if (readField(input).trim())
+          properties.set("--word-font-" + role, JSON.stringify(readField(input).trim()));
+      if (readField(weight)) properties.set("font-weight", readField(weight));
+      if (readField(italic)) properties.set("font-style", readField(italic));
+      if (readField(vertical)) properties.set("vertical-align", readField(vertical));
+      if (readField(spacing)) properties.set("letter-spacing", readField(spacing) + "pt");
+      if (readField(scale)) properties.set("--word-run-native-w", readField(scale));
       if (changed.has(underlineColorInput)) properties.set("text-decoration-color", underlineColorInput.value.trim() || "currentColor");
       if (changed.has(color) && color.value.trim()) properties.set("color", color.value.trim());
-      if (background.value.trim()) properties.set("background-color", background.value.trim());
-      if (underline.value || strike.value) {
+      if (changed.has(background)) properties.set("--word-run-shading", background.value.trim() || "transparent");
+      if (readField(underline) || readField(strike)) {
         const lines = [
-          ...(underline.value
-            ? underline.value === "none"
+          ...(readField(underline)
+            ? readField(underline) === "none"
               ? []
               : ["underline"]
             : basis.underline
               ? ["underline"]
               : []),
-          ...(strike.value
-            ? strike.value === "none"
+          ...(readField(strike)
+            ? readField(strike) === "none"
               ? []
               : ["line-through"]
             : basis.strike
@@ -543,23 +545,23 @@ export function createWordFontControls(
               : []),
         ];
         properties.set("text-decoration-line", lines.join(" ") || "none");
-        if (underline.value) {
+        if (readField(underline)) {
           const ooxmlUnderline =
-            underline.value === "solid"
+            readField(underline) === "solid"
               ? "single"
-              : underline.value === "dashed"
+              : readField(underline) === "dashed"
                 ? "dash"
-                : underline.value === "wavy"
+                : readField(underline) === "wavy"
                   ? "wave"
-                  : underline.value;
+                  : readField(underline);
           const cssStyle =
-            underline.value === "double"
+            readField(underline) === "double"
               ? "double"
-              : underline.value === "dotted" || underline.value === "dottedHeavy"
+              : readField(underline) === "dotted" || readField(underline) === "dottedHeavy"
                 ? "dotted"
-                : underline.value === "wavy" ||
-                    underline.value === "wavyHeavy" ||
-                    underline.value === "wavyDouble"
+                : readField(underline) === "wavy" ||
+                    readField(underline) === "wavyHeavy" ||
+                    readField(underline) === "wavyDouble"
                   ? "wavy"
                   : [
                         "dashed",
@@ -570,54 +572,54 @@ export function createWordFontControls(
                         "dashDotHeavy",
                         "dotDotDash",
                         "dashDotDotHeavy",
-                      ].includes(underline.value)
+                      ].includes(readField(underline))
                     ? "dashed"
                     : "solid";
           properties.set("--word-underline-style", ooxmlUnderline);
-          if (underline.value !== "none") properties.set("text-decoration-style", cssStyle);
+          if (readField(underline) !== "none") properties.set("text-decoration-style", cssStyle);
         }
       }
       if (doubleStrikeBox.dataset.changed)
         properties.set("--word-dstrike", doubleStrikeBox.checked ? "1" : "0");
       if (hiddenBox.dataset.changed)
         properties.set("--word-run-native-vanish", hiddenBox.checked ? "1" : "0");
-      if (emphasisInput.value) properties.set("--word-run-native-em", emphasisInput.value);
-      if (posMode.value || posAmount.value) {
+      if (readField(emphasisInput)) properties.set("--word-run-native-em", readField(emphasisInput));
+      if (changed.has(posMode) || changed.has(posAmount)) {
         const mode = posMode.value || "normal";
         const amount = Number(posAmount.value || "0");
         const halfPoints =
           mode === "normal" ? 0 : Math.round(amount * 2) * (mode === "lowered" ? -1 : 1);
         properties.set("--word-run-native-position", String(halfPoints));
       }
-      if (ligaturesSelect.value) properties.set("--word-opentype-ligatures", ligaturesSelect.value);
-      if (numSpacingSelect.value)
-        properties.set("--word-opentype-num-spacing", numSpacingSelect.value);
-      if (numFormSelect.value) properties.set("--word-opentype-num-form", numFormSelect.value);
-      if (stylisticSelect.value)
-        properties.set("--word-opentype-stylistic-set", stylisticSelect.value);
+      if (readField(ligaturesSelect)) properties.set("--word-opentype-ligatures", readField(ligaturesSelect));
+      if (readField(numSpacingSelect))
+        properties.set("--word-opentype-num-spacing", readField(numSpacingSelect));
+      if (readField(numFormSelect)) properties.set("--word-opentype-num-form", readField(numFormSelect));
+      if (readField(stylisticSelect))
+        properties.set("--word-opentype-stylistic-set", readField(stylisticSelect));
       if (context.dataset.changed)
         properties.set("--word-opentype-contextual-alternates", context.checked ? "1" : "0");
-      if (caps.value) {
-        properties.set("font-variant", caps.value === "small-caps" ? "small-caps" : "normal");
-        properties.set("text-transform", caps.value === "uppercase" ? "uppercase" : "none");
+      if (readField(caps)) {
+        properties.set("font-variant", readField(caps) === "small-caps" ? "small-caps" : "normal");
+        properties.set("text-transform", readField(caps) === "uppercase" ? "uppercase" : "none");
       }
-      if (complexSize.value) properties.set("--word-font-size-cs", complexSize.value + "pt");
-      if (complexBold.value) properties.set("--word-bold-cs", complexBold.value);
-      if (complexItalic.value) properties.set("--word-italic-cs", complexItalic.value);
-      if (kern.value) properties.set("--word-kerning-threshold", kern.value + "pt");
+      if (readField(complexSize)) properties.set("--word-font-size-cs", readField(complexSize) + "pt");
+      if (readField(complexBold)) properties.set("--word-bold-cs", readField(complexBold));
+      if (readField(complexItalic)) properties.set("--word-italic-cs", readField(complexItalic));
+      if (readField(kern)) properties.set("--word-kerning-threshold", readField(kern) + "pt");
       if (snap.dataset.changed) properties.set("--word-run-snap-to-grid", snap.checked ? "1" : "0");
       for (const { role, input } of languages)
-        if (input.value.trim())
-          properties.set("--word-language-" + role, JSON.stringify(input.value.trim()));
+        if (readField(input).trim())
+          properties.set("--word-language-" + role, JSON.stringify(readField(input).trim()));
       if (properties.size) await apply(properties, mark.checked);
     };
-    
+
 
     size.addEventListener("input", () => size.setCustomValidity(""), { signal });
     if(state.mixed.bold||state.mixed.italic)shape.value="";
     const mixedFields:Readonly<Record<string,keyof typeof state.mixed>>={"ASCII 字体":"ascii","高位 ANSI 字体":"hAnsi","东亚字体":"eastAsia","复杂文字字体":"cs","字符字号（磅）":"fontSize","字符字重":"bold","字符倾斜":"italic","字符下划线":"underlineStyle","字符删除线":"strike","字符位置":"verticalAlign","字符大小写":"fontVariant","字符间距（磅）":"letterSpacing","字符缩放（百分比）":"charScale","位置磅值":"charPosition","字符颜色":"color","字符底纹":"runShading","复杂文字字号（磅）":"csFontSize","复杂文字字重":"csBold","复杂文字倾斜":"csItalic","西文语言":"langVal","东亚语言":"langEastAsia","复杂文字语言":"langBidi","双删除线":"dstrike","删除线":"strike","隐藏":"vanish","小型大写字母":"fontVariant","全部大写字母":"textTransform","上标":"verticalAlign","下标":"verticalAlign","使用上下文替换":"openTypeContextualAlternates","连字":"openTypeLigatures","数字间距":"openTypeNumSpacing","数字形式":"openTypeNumForm","样式集":"openTypeStylisticSet"};
-    for(const field of panel.querySelectorAll<HTMLInputElement|HTMLSelectElement>("input,select")){const key=mixedFields[field.getAttribute("aria-label")??""];if(key&&state.mixed[key]){field.setAttribute("aria-valuetext","混合");if(field instanceof document.defaultView!.HTMLInputElement&&field.type==="checkbox")field.indeterminate=true;else{field.value="";if(field instanceof document.defaultView!.HTMLInputElement)field.placeholder="混合";}}}
-    ui.show();
+    for(const field of panel.querySelectorAll<HTMLInputElement|HTMLSelectElement>("input,select")){const key=mixedFields[field.getAttribute("aria-label")??""];if(key&&state.mixed[key]){field.setAttribute("aria-valuetext","混合");if(field instanceof document.defaultView!.HTMLInputElement&&field.type==="checkbox")field.indeterminate=true;else if(field.type === "color"){field.dataset.mixed="true";}else{field.value="";if(field instanceof document.defaultView!.HTMLInputElement)field.placeholder="混合";}}}
+    current.show();
   }
   return { open, dispose: close };
 }

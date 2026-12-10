@@ -66,6 +66,13 @@ export interface WordFormat {
   readonly csFontSize?: number | string | null; readonly csBold?: boolean | null; readonly csItalic?: boolean | null;
   readonly langVal?: string | null; readonly langEastAsia?: string | null; readonly langBidi?: string | null;
 }
+/** Normalize underline toggles against each run, preserving explicit native styles. */
+function underlineFormat(values: WordFormat, effective: Readonly<Record<string, KernelValue>> = {}): WordFormat {
+  if (values.underline === false && values.underlineStyle === undefined) return { ...values, underlineStyle: "none" };
+  if (values.underlineStyle !== undefined && values.underline === undefined) return { ...values, underline: values.underlineStyle !== null && values.underlineStyle !== "none" };
+  if (values.underline === true && values.underlineStyle === undefined && (effective.underlineStyle === "none" || effective.underline !== true && !effective.underlineStyle)) return { ...values, underlineStyle: "single" };
+  return values;
+}
 export interface WordTabStops { readonly defaultInterval: number; readonly stops: readonly { readonly position: number; readonly alignment: "left" | "center" | "right" | "decimal" | "clear"; readonly leader: "none" | "dot" | "hyphen" | "underscore" | "heavy" | "middleDot" }[] }
 export interface WordStyleInput {
   readonly styleId: string; readonly name?: string; readonly aliases?: string; readonly kind: "paragraph" | "character" | "table";
@@ -74,7 +81,7 @@ export interface WordStyleInput {
   readonly conditions?: readonly { readonly region: NonNullable<WordMetadata["styles"][number]["conditions"]>[number]["region"]; readonly properties?: Readonly<Record<string,string | null>>; readonly clear?: boolean }[];
   readonly resetFont?: boolean; readonly resetParagraph?: boolean; readonly resetTable?: boolean;
 }
-export interface WordNumberingInput { readonly numberingId: string; readonly preset?: "disc" | "circle" | "square" | "decimal" | "lowerLetter" | "upperRoman"; readonly levels?: readonly { readonly level: number; readonly start: number; readonly format: WordMetadata["numbering"][number]["levels"][number]["format"]; readonly text: string; readonly suffix: "tab" | "space" | "nothing"; readonly font?: string; readonly indent?: number; readonly hanging?: number; readonly pStyle?: string; readonly isLgl?: boolean; readonly pictureBulletAssetPath?: string; readonly pictureBulletWidthPt?: number; readonly pictureBulletHeightPt?: number }[] }
+export interface WordNumberingInput { readonly numberingId: string; readonly preset?: "disc" | "circle" | "square" | "decimal" | "lowerLetter" | "upperRoman"; readonly levels?: readonly { readonly level: number; readonly start: number; readonly format: WordMetadata["numbering"][number]["levels"][number]["format"]; readonly text: string; readonly suffix: "tab" | "space" | "nothing"; readonly font?: string; readonly indent?: number; readonly hanging?: number; readonly pStyle?: string; readonly isLgl?: boolean; readonly pictureBullet?: boolean; readonly pictureBulletAssetPath?: string; readonly pictureBulletWidthPt?: number; readonly pictureBulletHeightPt?: number }[] }
 
 export interface WordParagraphProperties {
   readonly align?: "left" | "right" | "center" | "justify" | "distributed";
@@ -515,7 +522,9 @@ export class WordKernelSession {
       }
     }
     const definitions = new Map((shared.metadata.word?.numbering ?? []).map(d=>[d.numberingId,d])), effects: Record<string,{increment:number;reset?:number}[]> = Object.create(null);
-    for(const node of view.nodes.values()) { if(node.text===undefined||node.attributes["data-word-numbering-off"]==="true")continue;const linked=(shared.metadata.word?.numbering??[]).flatMap(d=>d.levels.filter(l=>l.pStyle&&l.pStyle===node.attributes["data-word-style"]).map(l=>({id:d.numberingId,level:l.level})))[0],id=node.attributes["data-word-numbering"]??linked?.id,level=Number(node.attributes["data-word-level"]??linked?.level??0),definition=id?definitions.get(id):undefined;if(!id||!definition)continue;const list=effects[id]??=Array.from({length:9},()=>({increment:0}));list[level]!.increment++;for(const deeper of definition.levels)if(deeper.level>level&&deeper.restart!==0&&(deeper.restart===undefined||deeper.restart-1>=level))list[deeper.level]={reset:deeper.start-1,increment:0}; }
+    const styleLinks = new Map<string, { id: string; level: number }>();
+    for (const definition of definitions.values()) for (const level of definition.levels) if (level.pStyle && !styleLinks.has(level.pStyle)) styleLinks.set(level.pStyle, { id: definition.numberingId, level: level.level });
+    if (definitions.size || descriptor.numberingEffects) for(const node of view.nodes.values()) { if(node.text===undefined||node.attributes["data-word-numbering-off"]==="true")continue;const linked=styleLinks.get(node.attributes["data-word-style"]??""),id=node.attributes["data-word-numbering"]??linked?.id,level=Number(node.attributes["data-word-level"]??linked?.level??0),definition=id?definitions.get(id):undefined;if(!id||!definition)continue;const list=effects[id]??=Array.from({length:9},()=>({increment:0}));list[level]!.increment++;for(const deeper of definition.levels)if(deeper.level>level&&deeper.restart!==0&&(deeper.restart===undefined||deeper.restart-1>=level))list[deeper.level]={reset:deeper.start-1,increment:0}; }
     const sameEffects=(a:WordChunkDescriptor["numberingEffects"],b:WordChunkDescriptor["numberingEffects"]):boolean=>Object.keys(a??{}).length===Object.keys(b??{}).length&&Object.entries(a??{}).every(([id,values])=>b?.[id]?.length===values.length&&values.every((value,index)=>value.increment===b[id]![index]?.increment&&value.reset===b[id]![index]?.reset));
     if(!sameEffects(descriptor.numberingEffects,effects)) {const next=[...chunks],at=next.findIndex(d=>d.chunkId===view.chunkId);next[at]={...next[at]!,numberingEffects:effects};const state:Record<string,number[]> = Object.fromEntries(Object.entries(descriptor.numberingStart).map(([id,values])=>[id,[...values]]));for(let index=at;index<next.length;index++){const chunk=next[index]!;if(index>at&&(Object.keys(state).length!==Object.keys(chunk.numberingStart).length||Object.entries(state).some(([id,values])=>values.length!==chunk.numberingStart[id]?.length||values.some((value,index)=>value!==chunk.numberingStart[id]?.[index])))){next[index]={...chunk,numberingStart:Object.fromEntries(Object.entries(state).map(([id,values])=>[id,[...values]]))};this.derivedChangedChunks.add(chunk.chunkId);}for(const[id,changes]of Object.entries(chunk.numberingEffects??{})){const counters=state[id]??=Array.from({length:9},(_,level)=>(definitions.get(id)?.levels.find(l=>l.level===level)?.start??1)-1);changes.forEach((change,level)=>counters[level]=(change.reset??counters[level]??0)+change.increment);}}chunks=next;}
     if (bookmarkTargets !== shared.bookmarkTargets || chunks !== shared.chunks) this.styles = setWordStyles(this.styles.tokens, this.styles.themeCss, { ...shared, chunks, ...(bookmarkTargets ? { bookmarkTargets } : {}) });
@@ -665,8 +674,11 @@ export class WordKernelSession {
   }
   private insertFormatted(tx: WordTransaction, chunkId: string, node: WordNodeView, at: number, text: string, format?: WordFormat): void {
     if (!text) return;
+    at = Math.min(at, node.from! + wordParagraphContentEnd(node));
     const op = tx.insert(chunkId, at, text);
     if (!format) return;
+    const run = node.runs?.find(run => run.from <= at - node.from! && run.to >= at - node.from!);
+    format = underlineFormat(format, { ...run?.sourceMarks, ...run?.marks });
     validateWordFormat(format);
     const defaults = Object.values(format).some(value => value === null) ? this.paragraphDefaults(chunkId, node) : {};
     for (const [key, value] of Object.entries(format)) if (value !== undefined) tx.op(chunkId, { kind: "mark", start: item(op, 0), end: item(op, text.length - 1), key: key as KernelMarkKey, value: value === null ? defaults[key] ?? wordMarkResetValue(key) : value, expand: "after", context: [] });
@@ -682,7 +694,7 @@ export class WordKernelSession {
   deleteText(target: WordNodeTarget, from: number, to: number, options: KernelOpOptions = {}): Promise<void> {
     return this.edit(async (tx) => {
       for (const part of await this.textParts(target, from, to))
-        tx.delete(part.chunkId, this.loadedChunk(part.chunkId).index.spans(part.node.from! + part.from, part.node.from! + part.to));
+        tx.delete(part.chunkId, this.loadedChunk(part.chunkId).index.spans(part.node.from! + Math.min(part.from, wordParagraphContentEnd(part.node)), part.node.from! + Math.min(part.to, wordParagraphContentEnd(part.node))));
     }, options);
   }
   replaceText(target: WordNodeTarget, from: number, to: number, text: string, options: KernelOpOptions & { readonly format?: WordFormat } = {}): Promise<void> {
@@ -691,8 +703,8 @@ export class WordKernelSession {
       if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ud800-\udfff\ufffc]/u.test(text))
         fail("Use Word object and paragraph commands for control characters.");
       for (const part of parts)
-        tx.delete(part.chunkId, this.loadedChunk(part.chunkId).index.spans(part.node.from! + part.from, part.node.from! + part.to));
-      this.insertFormatted(tx, start.chunkId, start.node, start.node.from! + start.from, text, options.format);
+        tx.delete(part.chunkId, this.loadedChunk(part.chunkId).index.spans(part.node.from! + Math.min(part.from, wordParagraphContentEnd(part.node)), part.node.from! + Math.min(part.to, wordParagraphContentEnd(part.node))));
+      this.insertFormatted(tx, start.chunkId, start.node, start.node.from! + Math.min(start.from, wordParagraphContentEnd(start.node)), text, options.format);
     }, options);
   }
   /** Validate every range before applying one operation batch and one undo step.
@@ -719,8 +731,8 @@ export class WordKernelSession {
         await this.joinParagraphs(tx, ranges.map(range => range.target));
       for (const { parts, start, text } of prepared) {
         for (const part of parts)
-          tx.delete(part.chunkId, this.loadedChunk(part.chunkId).index.spans(part.node.from! + part.from, part.node.from! + part.to));
-        if (text) tx.insert(start.chunkId, start.node.from! + start.from, text);
+          tx.delete(part.chunkId, this.loadedChunk(part.chunkId).index.spans(part.node.from! + Math.min(part.from, wordParagraphContentEnd(part.node)), part.node.from! + Math.min(part.to, wordParagraphContentEnd(part.node))));
+        if (text) tx.insert(start.chunkId, start.node.from! + Math.min(start.from, wordParagraphContentEnd(start.node)), text);
       }
     }, options);
   }
@@ -788,8 +800,8 @@ export class WordKernelSession {
       }
       const blocks = content.blocks;
       const defaults = mode === "mergeFormat" ? this.paragraphDefaults(chunkId, node) : {};
-      const inline = (p: WordClipboardParagraph): string => p.runs.map(run => run.image && mode !== "plainText" ? WORD_V3_OBJECT : cleanWordClipboardText(run.text ?? "")).join("") + (mode === "keepSource" && p.paragraphMark ? WORD_V3_OBJECT : "");
-      const applyRuns = (id: string, p: WordClipboardParagraph, op: OpEnvelope, base: number, isolateCut: boolean): void => {
+      const inline = (p: WordClipboardParagraph, includeMark = true): string => p.runs.map(run => run.image && mode !== "plainText" ? WORD_V3_OBJECT : cleanWordClipboardText(run.text ?? "")).join("") + (includeMark && mode === "keepSource" && p.paragraphMark ? WORD_V3_OBJECT : "");
+      const applyRuns = (id: string, p: WordClipboardParagraph, op: OpEnvelope, base: number, isolateCut: boolean, includeMark = true): void => {
         const origins = [...((tx.value(chunkId, id, "origins") ?? []) as unknown as WordInlineOrigin[])];
         let offset = base; const embeds = [...((tx.value(chunkId, id, "embeds") ?? []) as unknown as WordEmbed[])];
         for (const run of p.runs) {
@@ -807,7 +819,7 @@ export class WordKernelSession {
           }
           if (text.length) for (const [key, value] of Object.entries(marks)) if (value !== undefined && value !== null) tx.op(chunkId, { kind: "mark", start: item(op, from), end: item(op, offset - 1), key: key as KernelMarkKey, value, expand: "none", context: [] });
         }
-        if (mode === "keepSource" && p.paragraphMark) embeds.push({ itemId: item(op,offset), kind:"paragraph-mark", path:[], source:{kind:"element",tagName:"span",attributes:{"data-node-id":this.newId("mark"),"data-word-paragraph-mark":"true",style:Object.entries(p.paragraphMark).map(([key,value])=>key+":"+value).join(";")},children:[]} });
+        if (includeMark && mode === "keepSource" && p.paragraphMark) embeds.push({ itemId: item(op,offset), kind:"paragraph-mark", path:[], source:{kind:"element",tagName:"span",attributes:{"data-node-id":this.newId("mark"),"data-word-paragraph-mark":"true",style:Object.entries(p.paragraphMark).map(([key,value])=>key+":"+value).join(";")},children:[]} });
         if (origins.length) tx.set(chunkId,id,"origins",origins);
         tx.set(chunkId, id, "embeds", embeds);
       };
@@ -845,10 +857,12 @@ export class WordKernelSession {
       for (let i = 0; i < blocks.length; i++) { const block = blocks[i]!; if (block.kind === "paragraph") flow.push(block); else { if (!flow.length) flow.push({ kind: "paragraph", runs: [] }); flow.push({ kind: "table-marker", table: block }); if (blocks[i + 1]?.kind !== "paragraph") flow.push({ kind: "paragraph", runs: [] }); } }
       if (!flow.length) flow.push({ kind: "paragraph", runs: [] });
       const paragraphFlow = flow.filter((p): p is WordClipboardParagraph => p.kind === "paragraph");
-      const text = paragraphFlow.map(inline).join(WORD_V3_SEPARATOR + WORD_V3_SEPARATOR), op = text ? tx.insert(chunkId, cut, text) : undefined;
       const suffixAt = sameParent ? last.node.from! + end.offset : node.from! + (parts.length === 1 ? end.offset : node.text!.length);
       const leftOrigins = origins.filter(o => (loaded.index.locate(o.start)?.offset ?? Infinity) < cut), rightOrigins = origins.filter(o => (loaded.index.locate(o.end)?.offset ?? -1) >= suffixAt);
       const leftEmbeds = embeds.filter(e => (loaded.index.locate(e.itemId)?.offset ?? Infinity) < cut), rightEmbeds = embeds.filter(e => (loaded.index.locate(e.itemId)?.offset ?? -1) >= suffixAt);
+      const rightHasParagraphMark = rightEmbeds.some(embed => embed.kind === "paragraph-mark");
+      const includeMark = (final: boolean): boolean => !final || end.offset >= wordParagraphContentEnd(last.node) && !rightHasParagraphMark;
+      const text = paragraphFlow.map((entry, index) => inline(entry, includeMark(index === paragraphFlow.length - 1))).join(WORD_V3_SEPARATOR + WORD_V3_SEPARATOR), op = text ? tx.insert(chunkId, cut, text) : undefined;
       const leftPathIds = new Set(leftOrigins.flatMap(origin => origin.path.map(p => p.attributes["data-node-id"])).filter(Boolean)), aliases = new Map<string, string>();
       const reidentify = (path: readonly WordSourceElement[]): readonly WordSourceElement[] => path.map(source => {
         const id = source.attributes["data-node-id"]; if (!id || !leftPathIds.has(id)) return source;
@@ -869,7 +883,7 @@ export class WordKernelSession {
               const cell = table.rows[r]![c]!, cellId = this.newId("cell"); tx.create(chunkId, cellId, row, String(c).padStart(8, "0"), "cell", "td");
               if(mode==="keepSource")for(const[key,value]of Object.entries(cell.properties??{}))tx.set(chunkId,cellId,"css:"+key,value);
               if (cell.colspan) tx.set(chunkId, cellId, "attr:colspan", String(cell.colspan)); if (cell.rowspan) tx.set(chunkId, cellId, "attr:rowspan", String(cell.rowspan));
-              const cellText = cell.paragraphs.map(inline).join(WORD_V3_SEPARATOR + WORD_V3_SEPARATOR), cellOp = tx.insert(chunkId, loaded.index.length, WORD_V3_SEPARATOR + cellText + WORD_V3_SEPARATOR); let cellOffset = 1;
+              const cellText = cell.paragraphs.map(paragraph => inline(paragraph)).join(WORD_V3_SEPARATOR + WORD_V3_SEPARATOR), cellOp = tx.insert(chunkId, loaded.index.length, WORD_V3_SEPARATOR + cellText + WORD_V3_SEPARATOR); let cellOffset = 1;
               for (let p = 0; p < cell.paragraphs.length; p++) {
                 const paragraph = cell.paragraphs[p]!, id = this.newId("p"), length = inline(paragraph).length; tx.create(chunkId, id, cellId, String(p).padStart(8, "0"), "paragraph", "p"); tx.set(chunkId, id, "textRange", { start: item(cellOp, cellOffset - 1), end: item(cellOp, cellOffset + length) }); tx.set(chunkId, id, "origins", []); tx.set(chunkId, id, "embeds", []); applyRuns(id, paragraph, cellOp, cellOffset, false); applyParagraph(id, paragraph); cellOffset += length + 2;
               }
@@ -877,13 +891,17 @@ export class WordKernelSession {
           }
           continue;
         }
-        const length = inline(entry).length, final = pi === paragraphFlow.length - 1;
+        const final = pi === paragraphFlow.length - 1, include = includeMark(final), length = inline(entry, include).length;
         if (pi) { currentId = this.newId("p"); prevPos = this.between(prevPos, nextPos); tx.create(chunkId, currentId, source.parentId, prevPos, "paragraph", "p"); for (const [key, value] of Object.entries(node.properties)) if (key.startsWith("attr:") || key.startsWith("css:")) tx.set(chunkId, currentId, key, value); }
         if (paragraphFlow.length > 1) {
           tx.set(chunkId, currentId, "textRange", { start: pi ? item(op!, offset - 1) : currentRange!.start, end: final ? currentRange!.end : item(op!, offset + length) });
           tx.set(chunkId, currentId, "origins", pi ? final ? suffixOrigins : [] : leftOrigins); tx.set(chunkId, currentId, "embeds", pi ? final ? rightEmbeds : [] : leftEmbeds);
         }
-        if (op) applyRuns(currentId, entry, op, offset, true); if (pi > 0 || start.offset === 0) applyParagraph(currentId, entry);
+        if (op) applyRuns(currentId, entry, op, offset, true, include);
+        if (final && !include && end.offset >= wordParagraphContentEnd(last.node) && mode === "keepSource" && entry.paragraphMark && rightHasParagraphMark) {
+          const currentEmbeds = (tx.value(chunkId, currentId, "embeds") ?? []) as unknown as WordEmbed[];
+          tx.set(chunkId, currentId, "embeds", currentEmbeds.map(embed => embed.kind === "paragraph-mark" ? { ...embed, source: { ...embed.source, attributes: { ...embed.source.attributes, style: Object.entries(entry.paragraphMark!).map(([key, value]) => key + ":" + value).join(";") } } } : embed));
+        } if (pi > 0 || start.offset === 0) applyParagraph(currentId, entry);
         cursor = { chunkId, nodeId: currentId, offset: (pi ? 0 : start.offset) + length }; offset += length + 2; pi++;
       }
       if (assetsChanged) {
@@ -922,6 +940,11 @@ export class WordKernelSession {
   formatText(target: WordNodeTarget, from: number, to: number, format: WordFormat | "clear", options: KernelOpOptions = {}): Promise<void> {
     return this.formatTextRanges([{ target, from, to }], format, options);
   }
+  private markFormatted(tx: WordTransaction, part: { chunkId: string; node: WordNodeView; from: number; to: number }, values: WordFormat): void {
+    const defaults = Object.values(values).some(value => value === null) ? this.paragraphDefaults(part.chunkId, part.node) : {};
+    const ranges = values.underline === true && values.underlineStyle === undefined ? (part.node.runs ?? []).map(run => ({ from: Math.max(part.from, run.from), to: Math.min(part.to, run.to), values: underlineFormat(values, { ...run.sourceMarks, ...run.marks }) })) : [{ from: part.from, to: part.to, values: underlineFormat(values) }];
+    for (const range of ranges) if (range.to > range.from) for (const [key, value] of Object.entries(range.values)) if (value !== undefined) tx.mark(part.chunkId, part.node.from! + range.from, part.node.from! + range.to, key as KernelMarkKey, value === null ? defaults[key] ?? wordMarkResetValue(key) : value);
+  }
   /** A cross-paragraph format command commits and compensates as one operation. */
   formatTextRanges(ranges: readonly Pick<WordTextRangeEdit, "target" | "from" | "to">[], format: WordFormat | "clear", options: KernelOpOptions = {}): Promise<void> {
     return this.edit(async tx => {
@@ -932,12 +955,7 @@ export class WordKernelSession {
       const normalized = { ...values, ...(values.dstrike === true ? { strike: false } : {}), ...(values.strike === true ? { dstrike: false } : {}), ...(values.fontVariant === "small-caps" ? { textTransform: "none" } : {}), ...(values.textTransform === "uppercase" ? { fontVariant: "normal" } : {}) };
       const parts = [];
       for (const range of ranges) parts.push(...await this.textParts(range.target, range.from, range.to));
-      for (const part of parts) {
-        const defaults = Object.values(normalized).some(value => value === null) ? this.paragraphDefaults(part.chunkId, part.node) : {};
-        for (const [key, value] of Object.entries(normalized))
-          if (value !== undefined)
-            tx.mark(part.chunkId, part.node.from! + part.from, part.node.from! + part.to, key as KernelMarkKey, value === null ? defaults[key] ?? wordMarkResetValue(key) : value);
-      }
+      for (const part of parts) this.markFormatted(tx, part, normalized as WordFormat);
     }, options);
   }
   private newId(kind: string): string {
@@ -1123,7 +1141,7 @@ export class WordKernelSession {
     }
     return result;
   }
-  applyFormatSnapshot(ranges: readonly Pick<WordTextRangeEdit,"target"|"from"|"to">[],targets:readonly WordNodeTarget[],snapshot:{format:WordFormat;paragraph:WordParagraphProperties}):Promise<void>{return this.edit(async tx=>{validateWordFormat(snapshot.format);validateWordProperties(snapshot.paragraph.properties??{});for(const range of ranges)for(const part of await this.textParts(range.target,range.from,range.to))for(const[key,value]of Object.entries(snapshot.format))if(value!==undefined)tx.mark(part.chunkId,part.node.from!+part.from,part.node.from!+part.to,key as KernelMarkKey,value??wordMarkResetValue(key));for(const{chunkId,node}of await this.paragraphTargets(targets))for(const[key,value]of Object.entries(snapshot.paragraph.properties??{}))if(value!==null)tx.set(chunkId,node.nodeId,"css:"+key,value);});}
+  applyFormatSnapshot(ranges: readonly Pick<WordTextRangeEdit,"target"|"from"|"to">[],targets:readonly WordNodeTarget[],snapshot:{format:WordFormat;paragraph:WordParagraphProperties}):Promise<void>{return this.edit(async tx=>{validateWordFormat(snapshot.format);validateWordProperties(snapshot.paragraph.properties??{});for(const range of ranges)for(const part of await this.textParts(range.target,range.from,range.to))this.markFormatted(tx,part,snapshot.format);for(const{chunkId,node}of await this.paragraphTargets(targets))for(const[key,value]of Object.entries(snapshot.paragraph.properties??{}))if(value!==null)tx.set(chunkId,node.nodeId,"css:"+key,value);});}
   clearFormatting(ranges: readonly Pick<WordTextRangeEdit,"target" | "from" | "to">[], options: { resetParagraph?: boolean } = {}): Promise<void> {
     return this.edit(async tx => {
       for (const range of ranges) for (const part of await this.textParts(range.target,range.from,range.to)) {
@@ -1165,15 +1183,17 @@ export class WordKernelSession {
           if (run.embed) continue;
           const from = Math.max(run.from,part.from), to = Math.min(run.to,part.to); if (to <= from) continue;
           const text = run.text.slice(from-run.from,to-run.from);
-          let offset = from;
+          let offset = from, changedFrom = from, changedTo = from, replacement = "";
+          const flush = (): void => { if (!replacement) return; tx.delete(part.chunkId, this.loadedChunk(part.chunkId).index.spans(part.node.from! + changedFrom, part.node.from! + changedTo)); this.insertFormatted(tx, part.chunkId, part.node, part.node.from! + changedFrom, replacement, { ...run.sourceMarks, ...run.marks } as WordFormat); replacement = ""; };
           for (const char of Array.from(text)) {
             const letter = char.toLowerCase() !== char.toUpperCase();
             const next = mode === "upper" ? char.toUpperCase() : mode === "lower" ? char.toLowerCase() : mode === "toggle" ? char === char.toUpperCase() ? char.toLowerCase() : char.toUpperCase() : mode === "title" ? wordStart ? char.toUpperCase() : char.toLowerCase() : sentenceStart ? char.toUpperCase() : char.toLowerCase();
             if (letter) { wordStart = false; sentenceStart = false; } else if (/\s|[-–—]/u.test(char)) wordStart = true;
             if (/[.!?。！？]/u.test(char)) sentenceStart = true;
-            if (next !== char) { tx.delete(part.chunkId,this.loadedChunk(part.chunkId).index.spans(part.node.from!+offset,part.node.from!+offset+char.length)); this.insertFormatted(tx,part.chunkId,part.node,part.node.from!+offset,next,{...run.sourceMarks,...run.marks} as WordFormat); }
+            if (next !== char) { if (!replacement) changedFrom = offset; replacement += next; changedTo = offset + char.length; } else flush();
             offset += char.length;
           }
+          flush();
         }
       }
     });
@@ -1188,7 +1208,7 @@ export class WordKernelSession {
       for (const descriptor of this.styles.word.chunks) await this.ensure(descriptor.chunkId);
       const source = (value: WordSourceElement): WordSourceElement => ({...value,attributes:value.attributes["data-word-style"]===styleId ? {...value.attributes,"data-word-style":replacementStyleId,class:(value.attributes.class??"").split(/\s+/).filter(c=>c!==old.cssClass&&c!==old.runCssClass).concat(replacement.cssClass).join(" ")} : value.attributes,children:value.children.map(child=>child.kind==="element"?source(child):child)});
       for (const [chunkId,loaded] of this.loaded) for (const node of loaded.view.nodes.values()) {
-        if (node.attributes["data-word-style"]===styleId) { tx.set(chunkId,node.nodeId,"attr:data-word-style",replacementStyleId); tx.set(chunkId,node.nodeId,"attr:class",(node.attributes.class??"").split(/\s+/).filter(c=>c!==old.cssClass&&c!==old.runCssClass).concat(replacement.cssClass).join(" ")); }
+        if (node.attributes["data-word-style"]===styleId) { tx.set(chunkId,node.nodeId,"attr:data-word-style",replacementStyleId); tx.set(chunkId,node.nodeId,"attr:class",(node.attributes.class??"").split(/\s+/).filter(c=>c!==old.cssClass&&c!==old.runCssClass).concat(replacement.cssClass).join(" ")); if (replacement.kind === "paragraph") { const level = replacement.outlineLevel; tx.set(chunkId,node.nodeId,"tagName",level !== undefined && level < 6 ? `h${level + 1}` : "p"); if (level !== undefined) tx.set(chunkId,node.nodeId,"attr:data-word-outline-level",String(level)); else tx.removeKey(chunkId,node.nodeId,"attr:data-word-outline-level"); } }
         if (node.properties.origins) { const origins = node.properties.origins as unknown as WordInlineOrigin[]; if (origins.some(o=>o.path.some(p=>p.attributes["data-word-style"]===styleId))) tx.set(chunkId,node.nodeId,"origins",origins.map(o=>({...o,path:o.path.map(source)}))); }
         if (node.properties.embeds) { const embeds = node.properties.embeds as unknown as WordEmbed[]; if (embeds.some(e=>e.path.some(p=>p.attributes["data-word-style"]===styleId))) tx.set(chunkId,node.nodeId,"embeds",embeds.map(e=>({...e,source:source(e.source),path:e.path.map(source)}))); }
       }
@@ -1229,9 +1249,9 @@ export class WordKernelSession {
       for(const rule of input.levels??[]){if(rule.pictureBulletAssetPath&&!imageAsset&&this.styles.word.assets[rule.pictureBulletAssetPath]?.mimeType!=="image/png")fail("Picture bullets require an authorized PNG asset.");if(rule.pStyle&&!this.styles.word.metadata.word?.styles.some(style=>style.styleId===rule.pStyle&&style.kind==="paragraph"))fail("A numbering style association must reference a paragraph style.");}
       if(imageAsset&&imageAsset.bytes.byteLength>16*1024*1024)throw new DocumentError("ResourceLimitExceeded","Picture bullet exceeds 16MiB.");
       if(targets)await this.paragraphTargets(targets);
-      let image: {path:string;width:number;height:number}|undefined;
+      let image: {path:string;width:number;height:number;level?:number}|undefined;
       let imageReferences: Record<string, import("./types.js").WordCasReference> = {};
-      if(imageAsset) { const mime=imageAsset.mimeType??"image/png";if(mime!=="image/png")fail("Picture bullets require PNG.");validateAssetFormat({path:"assets/pending",mimeType:mime,sha256:""},imageAsset.bytes);const stored=await this.store.putAsset(imageAsset.bytes,mime),sha=stored.sha256,path=`assets/${sha}.png`;image={path,width:9,height:9};const ref={sha256:sha,mimeType:mime,byteLength:imageAsset.bytes.byteLength,path};imageReferences={[path]:ref};this.styles=setWordStyles(this.styles.tokens,this.styles.themeCss,{...this.styles.word,assets:{...this.styles.word.assets,[path]:ref}});this.manifest={...this.manifest,assetIndex:{...this.manifest.assetIndex,[sha]:{mimeType:mime,byteLength:imageAsset.bytes.byteLength}}}; }
+      if(imageAsset) { const mime=imageAsset.mimeType??"image/png";if(mime!=="image/png")fail("Picture bullets require PNG.");validateAssetFormat({path:"assets/pending",mimeType:mime,sha256:""},imageAsset.bytes);const stored=await this.store.putAsset(imageAsset.bytes,mime),sha=stored.sha256,path=`assets/${sha}.png`;image={path,width:9,height:9,level};const ref={sha256:sha,mimeType:mime,byteLength:imageAsset.bytes.byteLength,path};imageReferences={[path]:ref};this.styles=setWordStyles(this.styles.tokens,this.styles.themeCss,{...this.styles.word,assets:{...this.styles.word.assets,[path]:ref}});this.manifest={...this.manifest,assetIndex:{...this.manifest.assetIndex,[sha]:{mimeType:mime,byteLength:imageAsset.bytes.byteLength}}}; }
       const definition=compileWordNumbering(input,image);tx.set(chunkId,this.root(chunkId),`record:numberingDefinitions:${input.numberingId}`,{field:"numberingDefinitions",versionClock:this.clock+1,versionActor:this.options.actorId,index:1000000,value:{...definition,assets:imageReferences}});
       if(targets)for(const {chunkId:targetChunk,node} of await this.paragraphTargets(targets)){tx.set(targetChunk,node.nodeId,"attr:data-word-numbering",input.numberingId);tx.set(targetChunk,node.nodeId,"attr:data-word-level",String(level));tx.removeKey(targetChunk,node.nodeId,"attr:data-word-numbering-off");}
     });

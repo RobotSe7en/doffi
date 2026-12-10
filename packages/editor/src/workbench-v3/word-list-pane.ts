@@ -1,3 +1,4 @@
+import { SourceStyleResolver, DEFAULT_DOCUMENT_READ_LIMITS } from "@doffi/core";
 import type { WordNumberingInput, WordNumberLevel } from "@doffi/core";
 import type { WordV3Editor } from "../word-v3/editor.js";
 import { createWorkbenchDockedPane } from "./dock-pane.js";
@@ -11,18 +12,21 @@ export class WordListPane {
         this.pane?.dispose();
         const editor = this.editor, document = this.container.ownerDocument, definitions = editor.session.getStyles().word.metadata.word!.numbering, selected = definitions.find(d => d.numberingId === editor.getState().selection?.numberingId), pane = this.pane = createWorkbenchDockedPane(document, { title: "项目符号和编号", ariaLabel: "列表设置", container: this.container, width: "350px" }), body = pane.body;
         body.classList.add("dialog-grid");
+        const resolver = new SourceStyleResolver([editor.session.getStyles().themeCss], DEFAULT_DOCUMENT_READ_LIMITS);
+        const readLevel = (value: WordNumberLevel): NonNullable<WordNumberingInput["levels"]>[number] => { const css = resolver.classStyle(value.cssClass); return { ...value, indent: parseFloat(css["margin-left"] ?? "") || 0, hanging: -(parseFloat(css["text-indent"] ?? "") || 0), font: (css["font-family"] ?? "").replace(/^["']|["']$/g, ""), pictureBullet: !!value.pictureBulletAssetPath } as NonNullable<WordNumberingInput["levels"]>[number]; };
         const existing = wordDialogChoice(body, "已有列表", [["", "新建列表"], ...definitions.map(d => [d.numberingId, d.numberingId] as const)], selected?.numberingId ?? ""), draft: Array<NonNullable<WordNumberingInput["levels"]>[number]> = Array.from({ length: 9 }, (_, level) => ({ level, start: selected?.levels.find(l => l.level === level)?.start ?? 1, format: selected?.levels.find(l => l.level === level)?.format ?? "decimal", text: selected?.levels.find(l => l.level === level)?.text ?? `%${level + 1}.`, suffix: selected?.levels.find(l => l.level === level)?.suffix ?? "tab", indent: (level + 1) * 18, hanging: 18 }));
+        for (const value of selected?.levels ?? []) draft[value.level] = readLevel(value);
         const level = wordDialogChoice(body, "级别", Array.from({ length: 9 }, (_, n) => [String(n), String(n + 1)] as const), "0"), start = wordDialogField(body, "起始编号", "1", "number", 0, 2147483647, "1"), format = wordDialogChoice(body, "编号格式", [["decimal", "1, 2, 3"], ["lowerLetter", "a, b, c"], ["upperLetter", "A, B, C"], ["lowerRoman", "i, ii, iii"], ["upperRoman", "I, II, III"], ["bullet", "项目符号"], ["none", "无"]], "decimal"), text = wordDialogField(body, "编号文字", "%1."), suffix = wordDialogChoice(body, "编号之后", [["tab", "制表符"], ["space", "空格"], ["nothing", "无"]], "tab"), font = wordDialogField(body, "编号字体", ""), indent = wordDialogField(body, "文本缩进（磅）", "18", "number", 0, 1000), hanging = wordDialogField(body, "悬挂缩进（磅）", "18", "number", 0, 1000), pstyle = wordDialogChoice(body, "关联段落样式", [["", "无"], ...editor.session.getStyles().word.metadata.word!.styles.filter(s => s.kind === "paragraph").map(s => [s.styleId, s.name ?? s.styleId] as const)], ""), legal = wordDialogFlag(body, "法定编号", false);
         let active = 0, image: {
             bytes: Uint8Array;
             mimeType?: string;
         } | undefined;
-        const save = (): void => { draft[active] = { level: active, start: Number(start.value), format: format.value as WordNumberLevel["format"], text: text.value, suffix: suffix.value as WordNumberLevel["suffix"], font: font.value, indent: Number(indent.value), hanging: Number(hanging.value), ...(pstyle.value ? { pStyle: pstyle.value } : {}), isLgl: legal.checked }; };
+        const save = (): void => { draft[active] = { ...draft[active]!, level: active, start: Number(start.value), format: format.value as WordNumberLevel["format"], text: text.value, suffix: suffix.value as WordNumberLevel["suffix"], font: font.value, indent: Number(indent.value), hanging: Number(hanging.value), ...(pstyle.value ? { pStyle: pstyle.value } : {}), isLgl: legal.checked }; };
         const load = (): void => { const value = draft[active]!; start.value = String(value.start); format.value = value.format; text.value = value.text; suffix.value = value.suffix; font.value = value.font ?? ""; indent.value = String(value.indent ?? 18); hanging.value = String(value.hanging ?? 18); pstyle.value = value.pStyle ?? ""; legal.checked = !!value.isLgl; };
         level.addEventListener("change", () => { save(); active = Number(level.value); load(); });
         existing.addEventListener("change", () => { const definition = definitions.find(d => d.numberingId === existing.value); if (definition) {
             for (const value of definition.levels)
-                draft[value.level] = { ...draft[value.level]!, ...value } as NonNullable<WordNumberingInput["levels"]>[number];
+                draft[value.level] = readLevel(value);
             active = 0;
             level.value = "0";
             load();
@@ -69,7 +73,7 @@ export class WordListPane {
             ctx.lineTo(4, 22);
             ctx.closePath();
             ctx.fill();
-        } const blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob(b => b ? resolve(b) : reject(new Error("无法生成图片项目符号。")), "image/png")); image = { bytes: new Uint8Array(await blob.arrayBuffer()), mimeType: "image/png" }; format.value = "bullet"; text.value = "•"; };
+        } const blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob(b => b ? resolve(b) : reject(new Error("无法生成图片项目符号。")), "image/png")); image = { bytes: new Uint8Array(await blob.arrayBuffer()), mimeType: "image/png" }; draft[active] = { ...draft[active]!, pictureBullet: true }; format.value = "bullet"; text.value = "•"; };
         for (const [id, label] of ["蓝色菱形", "绿色对勾", "金色星标", "橙红箭头"].entries()) {
             const b = document.createElement("button");
             b.type = "button";
@@ -80,7 +84,7 @@ export class WordListPane {
         const file = wordDialogField(pictures, "上传 PNG 项目符号", "", "file");
         file.accept = "image/png";
         file.addEventListener("change", () => { const selected = file.files?.[0]; if(selected&&selected.size>16*1024*1024){this.error(new Error("图片项目符号超过16MiB。"));return;} if (selected)
-            void selected.arrayBuffer().then(bytes => { image = { bytes: new Uint8Array(bytes), mimeType: "image/png" }; format.value = "bullet"; text.value = "•"; }, this.error); });
+            void selected.arrayBuffer().then(bytes => { image = { bytes: new Uint8Array(bytes), mimeType: "image/png" }; draft[active] = { ...draft[active]!, pictureBullet: true }; format.value = "bullet"; text.value = "•"; }, this.error); });
         load();
     }
     dispose(): void { this.pane?.dispose(); }

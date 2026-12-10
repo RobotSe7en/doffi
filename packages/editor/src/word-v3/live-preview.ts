@@ -18,7 +18,7 @@ export class WordV3LivePreview {
         if (!chunkId)
             continue;
         const start = { chunkId, nodeId: span.dataset.wordSourceNode!, offset: Number(span.dataset.wordFrom) }, end = { ...start, offset: Number(span.dataset.wordTo) };
-        if (this.editor.selection.compare(end, from) >= 0 && this.editor.selection.compare(start, to) <= 0)
+        if (this.editor.selection.compare(from, to) < 0 ? this.editor.selection.compare(end, from) > 0 && this.editor.selection.compare(start, to) < 0 : this.editor.selection.compare(end, from) >= 0 && this.editor.selection.compare(start, to) <= 0)
             this.set(span, css);
     } }
     paragraph(properties: Readonly<Record<string, string>> | null): void { this.clear(); if (!properties)
