@@ -6,13 +6,16 @@ const entry = `
 import * as core from ${JSON.stringify(workbenchRepository + "/packages/core/src/index.ts")};
 import {mountWorkbookV3Workbench} from ${JSON.stringify(workbenchRepository + "/packages/editor/src/workbench-v3/workbook-workbench.ts")};
 import {importXlsxToChunkedPackage,exportChunkedPackageToXlsx} from ${JSON.stringify(workbenchRepository + "/packages/office/src/xlsx-v3/codec.ts")};
+import {createWorkbookFormatDialog} from ${JSON.stringify(workbenchRepository + "/packages/editor/src/workbench-v3/workbook-format-dialog.ts")};
+import {resolvePreviewFontsInScope} from ${JSON.stringify(workbenchRepository + "/packages/render/src/index.ts")};
+window.dialogApi={createWorkbookFormatDialog,resolvePreviewFontsInScope};
 window.createDaily = async()=>{
  const store=new core.InMemoryWorkbookChunkStore({formatVersion:2,documentId:'daily-ui',kind:'workbook',outline:[],chunkIndex:{},assetIndex:{},versionVector:{}});
  await importXlsxToChunkedPackage(new Uint8Array(${JSON.stringify(Array.from(bytes))}),store,{documentId:'daily-ui'});
  let session=core.createWorkbookKernelSession({actorId:'seed',store,clientOptions:{inlineFallback:true}});await session.open();let sheet=session.getStyles().workbook.sheets[0].sheetId;await session.setCell(sheet,0,0,{value:1234.567});await session.flush();await session.dispose();
  session=core.createWorkbookKernelSession({actorId:'daily',store,clientOptions:{workerUrl:'/workbook-worker.js'}});await session.open();let loads=0;
  const fonts=[{family:'Doffi Sans SC',aliases:['Daily Font'],load:async()=>{loads++;return(await fetch('/fonts/sans-regular.woff2')).arrayBuffer()}}];
- const wb=mountWorkbookV3Workbench(document.getElementById('host'),session,{mode:'edit',fonts,onError:error=>window.reported.push(String(error))});await wb.ready;await wb.settled();
+ const wb=mountWorkbookV3Workbench(window.mountRoot??document.getElementById('host'),session,{mode:'edit',fonts,onError:error=>window.reported.push(String(error))});await wb.ready;await wb.settled();
  const css=async(row=0,column=0)=>{const cell=await session.getCell(sheet,row,column),{workbook,themeCss}=session.getStyles(),e=workbook.styles[cell.styleId||0],r=new core.SourceStyleResolver([themeCss],core.DEFAULT_DOCUMENT_READ_LIMITS);return r.get({tag:'td',attrs:{class:e?.cssClass||'',style:e?.css||''},parent:{tag:'section',attrs:{class:'xlsx-theme'},parent:undefined}})};
  window.daily={core,store,session,wb,fonts,css,sheet,loads:()=>loads,export:async()=>{await session.flush();const result=await exportChunkedPackageToXlsx(store),next=new core.InMemoryWorkbookChunkStore({formatVersion:2,documentId:'reopen',kind:'workbook',outline:[],chunkIndex:{},assetIndex:{},versionVector:{}});await importXlsxToChunkedPackage(result.bytes,next,{documentId:'reopen'});const s=core.createWorkbookKernelSession({actorId:'reopen',store:next,clientOptions:{inlineFallback:true}});await s.open();const resultStyles=s.getStyles(),cell=await s.getCell(resultStyles.workbook.sheets[0].sheetId,0,0);await s.dispose();return{styles:resultStyles,cell}}};return window.daily;
 }; window.reported=[];
@@ -91,5 +94,33 @@ it("fills from the full original two-dimensional seed with real handle drags in 
     await h.page.evaluate(async () => { const d = (window as any).daily; for (const [row, value] of [[0, 2], [2, 4]]) await d.session.setCell(d.dragSheet, row, 0, { value }); for (const row of [0, 2]) await d.session.mergeCells({ sheetId: d.dragSheet, from: { row, column: 0 }, to: { row: row + 1, column: 1 } }); d.wb.editor.select({ from: { row: 0, column: 0 }, to: { row: 7, column: 1 } }); await d.wb.settled(); await d.wb.executeCommand("fill-series"); });
     const dialog = h.page.getByRole("dialog", { name: "数列填充", exact: true }); expect(await dialog.getByRole("combobox", { name: "数列方向", exact: true }).inputValue()).toBe("row"); await dialog.getByRole("button", { name: "确定", exact: true }).click(); await dialog.waitFor({ state: "detached" });
     const result = await h.page.evaluate(async () => { const d = (window as any).daily; await d.wb.settled(); const values = await Promise.all([4, 6].map(async row => (await d.session.getCell(d.dragSheet, row, 0)).value)); await d.wb.dispose(); await d.session.dispose(); return { values, errors: (window as any).reported }; }); expect(result.values).toEqual([6, 8]); expect(result.errors).toEqual([]); expect(h.errors).toEqual([]);
+  } finally { await h.close(); }
+});
+
+it("echoes built-in number formats safely and initializes/updates both font roles in dialog previews", async () => {
+  const h = await createWorkbenchV3Browser({ entry });
+  try {
+    const result = await h.page.evaluate(async () => {
+      const w = window as any; await w.createDaily(); const d = w.daily, state = { ...d.wb.editor.getState().format, numberFormatCode: "", numberFormatBuiltinId: 10, ascii: '"Arial"', eastAsia: '"宋体"', fontSize: 15 };
+      const dialog = w.dialogApi.createWorkbookFormatDialog({ root: d.wb.element, state, shared: d.session.getStyles().workbook, apply: async () => {}, selectionKey: () => "same", restoreFocus() {} }); dialog.show();
+      const code = dialog.dialog.querySelector('[aria-label="数字格式代码"]').value, category = dialog.dialog.querySelector('[aria-label="数字分类"]').value, preview = dialog.dialog.querySelector('[aria-label="字体预览"]'), initialized = preview.style.fontFamily === 'Arial, 宋体' && preview.style.fontSize === "15pt";
+      const cjk = dialog.dialog.querySelector('[aria-label="中文字体"]'); cjk.value = "楷体"; cjk.dispatchEvent(new Event("change", { bubbles: true })); const changed = preview.style.fontFamily.includes("楷体");
+      dialog.dispose(); const unsupported = w.dialogApi.createWorkbookFormatDialog({ root: d.wb.element, state: { ...state, numberFormatBuiltinId: 163 }, shared: d.session.getStyles().workbook, apply: async () => {}, selectionKey: () => "same", restoreFocus() {} }); const unknown = unsupported.dialog.querySelector('[aria-label="数字格式代码"]').value; unsupported.dispose();
+      await d.session.formatRanges([{ sheetId: d.sheet, from: { row: 0, column: 0 }, to: { row: 0, column: 0 } }], {}, { numberFormatBuiltinId: 10 }); await d.wb.settled(); await d.wb.executeCommand("named-style-new"); const named = d.wb.element.querySelector('dialog [aria-label="数字格式"]').value;
+      await d.wb.dispose(); await d.session.dispose(); return { code, category, initialized, changed, unknown, named, errors: w.reported };
+    });
+    expect(result).toEqual({ code: "0.00%", category: "百分比", initialized: true, changed: true, unknown: "", named: "0.00%", errors: [] }); expect(h.errors).toEqual([]);
+  } finally { await h.close(); }
+});
+it("loads mixed-case hosted families and diagnoses missing fonts inside a ShadowRoot", async () => {
+  const h = await createWorkbenchV3Browser({ entry });
+  try {
+    await h.page.evaluate(async () => { const w = window as any, shadow = document.getElementById("host")!.attachShadow({ mode: "open" }); w.mountRoot = document.createElement("div"); shadow.append(w.mountRoot); await w.createDaily(); });
+    const font = h.page.getByRole("combobox", { name: "字体", exact: true }); await font.fill("DaIlY FoNt"); await font.press("Enter");
+    const result = await h.page.evaluate(async () => {
+      const w = window as any, d = w.daily; await d.wb.settled(); const sample = document.createElement("span"); sample.id = "missing-shadow-font"; sample.style.fontFamily = '"Missing Shadow Family"'; sample.textContent = "Aa 字样"; w.mountRoot.append(sample); const reports = w.dialogApi.resolvePreviewFontsInScope(document, w.mountRoot, "#" + sample.id); sample.remove();
+      const loaded = d.loads() > 0, missing = reports.some((report: any) => report.requestedFamily === "Missing Shadow Family" && report.substituted); await d.wb.dispose(); await d.session.dispose(); return { loaded, missing, errors: w.reported };
+    });
+    expect(result).toEqual({ loaded: true, missing: true, errors: [] }); expect(h.errors).toEqual([]);
   } finally { await h.close(); }
 });

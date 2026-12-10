@@ -10,6 +10,7 @@ import type { WorkbookModel, WorkbookSnapshot, WorkbookCell } from "../runtime.j
 import type { WorkbookMetadata, WorkbookSheet, WorkbookValue } from "../contracts/workbook.js";
 import type { ColumnarWorkbookStore } from "./columnar-store.js";
 import { CellValueType, workbookTileId } from "./types.js";
+import type { WorkbookV3SharedData } from "./types.js";
 import { tileOffset } from "./tile.js";
 const key = (at: WorkbookReferenceLocation): string => `${at.sheetId}\0${at.row}\0${at.column}`;
 /** The existing scalar grammar/functions, dependency rectangles, date and locale rules
@@ -83,6 +84,9 @@ export class WorkbookFormulaBridge {
             this.register({ sheetId: formula.sheetId, row: formula.row, column: formula.column }, formula.expression);
         this.ensureIndex();
         this.formatter = createWorkbookNumberFormatter({ dateSystem: store.shared.dateSystem, ...(hostLocale ? { hostLocale } : {}), ...(store.shared.locale ? { documentLocale: store.shared.locale } : {}) });
+    }
+    updateNumberFormats(numberFormats: WorkbookV3SharedData["numberFormats"]): void {
+        this.metadata.numberFormats = (numberFormats ?? []) as WorkbookMetadata["numberFormats"];
     }
     registerTile(sheetId: string, tileId: string): void {
         const tile = this.store.tiles.get(tileId);
