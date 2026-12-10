@@ -1,3 +1,4 @@
+import { wordParagraphContentEnd } from "@doffi/core";
 import { parseWordV3Clipboard, wordV3ClipboardContent, wordV3ClipboardHtml } from "./clipboard.js";
 import type { WordV3PasteData } from "./clipboard.js";
 import type { WordClipboardContent, WordPasteMode, WordKernelSession, WordFormat } from "@doffi/core";
@@ -149,7 +150,8 @@ export class WordV3Input {
     const format = this.host.typingFormat;
     if (from.chunkId === to.chunkId && from.nodeId === to.nodeId) await this.host.session.replaceText(from, from.offset, to.offset, text, format ? { format } : {});
     else await this.host.selection.replace(text);
-    const point = { ...from, offset: from.offset + text.length }; this.host.selection.set(point); if (format) this.host.advanceTyping?.(point);
+    const node = this.host.session.getChunk(from.chunkId)?.nodes.get(from.nodeId);
+    const point = { ...from, offset: Math.min(from.offset + text.length, node ? wordParagraphContentEnd(node) : from.offset + text.length) }; this.host.selection.set(point); if (format) this.host.advanceTyping?.(point);
   }
   private async split(): Promise<void> {
     const ordered = this.host.selection.ordered(); if (!ordered) return;

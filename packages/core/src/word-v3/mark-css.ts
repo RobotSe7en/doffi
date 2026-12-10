@@ -42,10 +42,11 @@ export function wordMarkCssEntries(marks: Readonly<Record<string, KernelValue>>,
                 css.push(["text-decoration-style", /double/i.test(text) ? "double" : /^dotted/i.test(text) ? "dotted" : /dash/i.test(text) ? "dashed" : /wav/i.test(text) ? "wavy" : "solid"]);
         }
     }
-    if (marks.underline === false)
+    if (marks.underline === false && sourceMarks.underline !== false && marks.underlineStyle === undefined)
         css.push(["--word-underline-style", "none"]);
     if (decoration) {
-        const effective = { ...sourceMarks, ...marks }, underline = marks.underline === false ? false : effective.underlineStyle !== undefined && effective.underlineStyle !== null ? effective.underlineStyle !== "none" : effective.underline === true, strike = effective.dstrike === true || effective.strike === true;
+        const effective = { ...sourceMarks, ...marks }, underline = marks.underline === false ? false : marks.underline === true && effective.underlineStyle === "none" ? true : effective.underlineStyle !== undefined && effective.underlineStyle !== null ? effective.underlineStyle !== "none" : effective.underline === true, strike = effective.dstrike === true || effective.strike === true;
+        if (marks.underline === true && effective.underlineStyle === "none") css.push(["--word-underline-style", "single"], ["text-decoration-style", "solid"]);
         css.push(["text-decoration-line", [underline ? "underline" : "", strike ? "line-through" : ""].filter(Boolean).join(" ") || "none"], ["--office-font-decoration-reset", "all"]);
     }
     if (font) {

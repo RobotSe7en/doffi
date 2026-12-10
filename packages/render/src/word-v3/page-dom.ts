@@ -14,7 +14,7 @@ import { wordPx } from "./layout-index.js";
 import type { WordLayoutIndex } from "./layout-index.js";
 import type { OffscreenMeasurePool, WordPageFragment } from "./measure-pool.js";
 
-export const WORD_V3_CSS = `:host{display:block;font-family:serif;font-size:12pt}*{box-sizing:border-box}.word-v3-stage{position:relative;margin:0 auto}.word-v3-page{position:absolute;isolation:isolate;overflow:hidden;background:white;box-shadow:0 1px 5px #0003}.word-v3-body{position:absolute;overflow:hidden;z-index:0}.word-v3-behind{position:absolute;inset:0;z-index:-1;pointer-events:none}.word-v3-front{position:absolute;inset:0;z-index:2;pointer-events:none}.word-v3-front [data-node-id],.word-v3-behind [data-node-id]{pointer-events:auto}.word-v3-fragment{position:absolute;display:flow-root}.word-v3-fragment>*:not(.sdk-word-floating-table){margin-top:0!important;margin-bottom:0!important}.sdk-story-label{display:none}.sdk-auxiliary{display:block}.sdk-page-gap{visibility:hidden}.sdk-field-display.sdk-field-lines{display:block;width:100%}.sdk-field-line{display:flex;align-items:baseline;box-sizing:border-box}.sdk-field-line-leader{flex:1;opacity:.75;overflow:hidden}.sdk-page-story{position:absolute;overflow:hidden}.word-v3-fragment img{max-width:100%}.word-v3-page [data-word-break]{display:none}`;
+export const WORD_V3_CSS = `[data-word-source-node][style*="--word-run-shading"]{background-color:var(--word-run-shading)}:host{display:block;font-family:serif;font-size:12pt}*{box-sizing:border-box}.word-v3-stage{position:relative;margin:0 auto}.word-v3-page{position:absolute;isolation:isolate;overflow:hidden;background:white;box-shadow:0 1px 5px #0003}.word-v3-body{position:absolute;overflow:hidden;z-index:0}.word-v3-behind{position:absolute;inset:0;z-index:-1;pointer-events:none}.word-v3-front{position:absolute;inset:0;z-index:2;pointer-events:none}.word-v3-front [data-node-id],.word-v3-behind [data-node-id]{pointer-events:auto}.word-v3-fragment{position:absolute;display:flow-root}.word-v3-fragment>*:not(.sdk-word-floating-table){margin-top:0!important;margin-bottom:0!important}.sdk-story-label{display:none}.sdk-auxiliary{display:block}.sdk-page-gap{visibility:hidden}.sdk-field-display.sdk-field-lines{display:block;width:100%}.sdk-field-line{display:flex;align-items:baseline;box-sizing:border-box}.sdk-field-line-leader{flex:1;opacity:.75;overflow:hidden}.sdk-page-story{position:absolute;overflow:hidden}.word-v3-fragment img{max-width:100%}.word-v3-page [data-word-break]{display:none}`;
 export function createWordV3ChunkLayer(document: Document, chunkId: string, layer: "body" | "behind" | "front", view: WordChunkView | undefined, descriptor: WordChunkDescriptor, styles: WordStyles): { chunk: HTMLElement; flow: HTMLElement } {
   const chunk = document.createElement("div"), article = document.createElement("article"), main = document.createElement("div"), flow = document.createElement("section");
   chunk.dataset.wordChunkId = chunkId; chunk.dataset.wordLayer = layer;
@@ -61,6 +61,13 @@ export class WordPagePainter {
     }
     await this.stories(page, band);
     this.fields(page, band);
+    // Text composition clears ancestor backgrounds; paint native shading on the
+    // owned leaf only when no highlight occupies its background.
+    for (const run of page.querySelectorAll<HTMLElement>('.sdk-word-text-run[style*="--word-run-shading"]')) {
+      const shading = run.style.getPropertyValue("--word-run-shading").trim(), background = run.style.backgroundColor;
+      if (shading && (!background || background === "transparent" || background === "rgba(0, 0, 0, 0)")) run.style.backgroundColor = shading;
+    }
+
     const metadata = this.session.getStyles().word.metadata, section = metadata.sections[band.sectionIndex]!;
     composeWordPageBorders(document, page, page, front, { pageId: "word-v3-" + band.pageIndex, index: band.pageIndex, sectionId: section.sectionId, number: band.pageIndex + 1, label: String(band.pageIndex + 1), rect: { x: 0, y: 0, width: band.setup.width, height: band.setup.height }, setup: band.setup, blank: false }, section.pageBorders, band.sectionPageIndex === 0, metadata.word);
     const releases: (() => void)[] = []; let dead = false;

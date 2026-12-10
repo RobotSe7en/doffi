@@ -8,8 +8,9 @@ export class WordFormattingMarks {
         if (!this.visible)
             return;
         const view = this.stage.ownerDocument.defaultView!, viewport=(this.stage.getRootNode() as ShadowRoot).host as HTMLElement,stageBox=this.stage.getBoundingClientRect(),viewportBox=viewport.getBoundingClientRect(),ratio = view.devicePixelRatio || 1, height = Math.max(1,viewport.clientHeight), width = this.stage.clientWidth;
-        this.canvas.style.top=Math.max(0,viewportBox.top-stageBox.top)+"px";
-        const box = new DOMRect(stageBox.left,viewportBox.top,width,height);
+        const topOffset = Math.max(0, viewportBox.top - stageBox.top);
+        this.canvas.style.top = topOffset + "px";
+        const box = new DOMRect(stageBox.left, stageBox.top + topOffset, width, height);
         this.canvas.width = Math.ceil(width * ratio);
         this.canvas.height = Math.ceil(height * ratio);
         this.canvas.style.width = width + "px";
@@ -20,10 +21,12 @@ export class WordFormattingMarks {
         ctx.scale(ratio, ratio);
         ctx.fillStyle = "#63758b";
         ctx.strokeStyle = "#63758b";
-        const label = (text: string, rect: DOMRect, size = 12): void => { if (rect.bottom < box.top || rect.top > box.top + height)
+        const label = (text: string, rect: DOMRectReadOnly, size = 12): void => { if (rect.bottom < box.top || rect.top > box.top + height)
             return; ctx.font = size + "px sans-serif"; ctx.fillText(text, rect.left - box.left, rect.bottom - box.top - 2); };
         for (const run of this.stage.querySelectorAll<HTMLElement>("[data-word-source-node]")) {
-            const rect=run.getBoundingClientRect();if(rect.bottom<box.top||rect.top>box.bottom)continue;
+            let rect = run.getBoundingClientRect();
+            if (!rect.width && !rect.height) { const range = this.stage.ownerDocument.createRange(); range.selectNodeContents(run); rect = range.getBoundingClientRect(); }
+            if(rect.bottom<box.top||rect.top>box.bottom)continue;
             const css = view.getComputedStyle(run), walker = this.stage.ownerDocument.createTreeWalker(run, 4);
             for (let current = walker.nextNode(); current; current = walker.nextNode()) {
                 const text = current as Text;
@@ -45,7 +48,16 @@ export class WordFormattingMarks {
             }
         }
         for (const paragraph of this.stage.querySelectorAll<HTMLElement>("p,h1,h2,h3,h4,h5,h6")) {
-            const last = paragraph.lastElementChild ?? paragraph, r = last.getBoundingClientRect();
+            const range = this.stage.ownerDocument.createRange();
+            range.selectNodeContents(paragraph); range.collapse(false);
+            let r = Array.from(range.getClientRects()).filter(rect => rect.height > 0).pop();
+            if (!r) {
+                const walker = this.stage.ownerDocument.createTreeWalker(paragraph, 4); let last: Text | undefined;
+                for (let current = walker.nextNode(); current; current = walker.nextNode()) if ((current as Text).length) last = current as Text;
+                if (last) { range.setStart(last, last.length); range.collapse(true); r = Array.from(range.getClientRects()).filter(rect => rect.height > 0).pop(); }
+            }
+            if (!r) r = paragraph.querySelector("br")?.getBoundingClientRect();
+            if (!r || !r.height) { range.selectNodeContents(paragraph); r = Array.from(range.getClientRects()).find(rect => rect.height > 0) ?? paragraph.getBoundingClientRect(); }
             label("¶", new DOMRect(r.right, r.top, 0, r.height), 12);
         }
     }

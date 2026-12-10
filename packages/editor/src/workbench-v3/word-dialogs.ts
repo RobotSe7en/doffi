@@ -1,4 +1,4 @@
-import { wordCssMarks, wordCssProperties, wordMarkCssEntries, wordStage3MarkKeys } from "@doffi/core";
+import { SourceStyleResolver, DEFAULT_DOCUMENT_READ_LIMITS, wordCssMarks, wordCssProperties, wordMarkCssEntries, wordStage3MarkKeys } from "@doffi/core";
 import type { WordFormat, WordTabStops } from "@doffi/core";
 import { loadWordWebFonts } from "@doffi/render";
 import type { WordWebFont } from "@doffi/render";
@@ -28,7 +28,7 @@ export class WordDailyDialogs {
         dispose(): void;
     } | undefined;
     constructor(private readonly container: HTMLElement, private readonly editor: WordV3Editor, private readonly run: (work: () => Promise<unknown>) => Promise<void>, private readonly fonts: () => readonly string[], private readonly webFonts: () => readonly WordWebFont[]) { }
-    private dialog(title: string, submit: () => Promise<unknown>, tabs?: () => void): WorkbenchDialog { const editor = this.editor, range = editor.selection.range; const ui = createWorkbenchDialog(this.container.ownerDocument, { title, width: "650px", container: this.container, onSubmit: () => this.run(submit), ...(tabs ? { extraFooterButtons: [{ label: "制表位…", run: tabs }] } : {}), restoreFocus: () => { if (range) {
+    private dialog(title: string, submit: () => Promise<unknown>, tabs?: () => void): WorkbenchDialog { const editor = this.editor, range = editor.selection.range; const ui = createWorkbenchDialog(this.container.ownerDocument, { title, width: "650px", container: this.container, onSubmit: () => this.run(submit), ...(tabs ? { extraFooterButtons: [{ label: "制表位…", run: tabs }] } : {}), selectionKey: () => JSON.stringify(editor.selection.range), restoreFocus: (_submitted, userChangedSelection) => { if (!userChangedSelection && range) {
             const resume = editor.input.suspendSelection();
             try {
                 editor.selection.set(range.anchor, range.focus);
@@ -39,15 +39,16 @@ export class WordDailyDialogs {
                 resume();
             }
         } } }); this.dialogs.add(ui); ui.dialog.addEventListener("close", () => this.dialogs.delete(ui)); return ui; }
-    openFont(): void { this.font?.dispose(); const editor = this.editor; this.font = createWordFontControls(this.container, this.container.firstElementChild as HTMLElement, (paragraphMark = false) => { const state = editor.getState().selection; if (!state)
+    openFont(): void { this.font?.dispose(); const editor = this.editor, range = editor.selection.range; this.font = createWordFontControls(this.container, this.container.firstElementChild as HTMLElement, (paragraphMark = false) => { const state = editor.getState().selection; if (!state)
         throw new Error("请先选择文字。"); if (!paragraphMark)
-        return { ...state, characterProperties: { ...state.characterProperties, ...Object.fromEntries(wordMarkCssEntries(state as unknown as Readonly<Record<string, import("@doffi/core").KernelValue>>)) } }; const node = editor.session.getChunk(state.chunkId)?.nodes.get(state.paragraphId), embed = node?.runs?.find(r => r.embed?.kind === "paragraph-mark")?.embed; const css = wordCssProperties(embed?.source.attributes.style ?? ""); return { ...state, ...wordCssMarks(css), characterProperties: css }; }, async (properties, mark) => { const css = Object.fromEntries(properties), format = { ...wordCssMarks(css), ...(css["font-weight"] !== undefined ? { bold: /bold|^[6-9]00$/.test(css["font-weight"]) } : {}), ...(css["font-style"] !== undefined ? { italic: css["font-style"] === "italic" } : {}), ...(css["text-decoration-line"] !== undefined ? { underline: css["text-decoration-line"].includes("underline"), strike: css["text-decoration-line"].includes("line-through") } : {}), ...Object.fromEntries(["ascii", "hAnsi", "eastAsia", "cs"].filter(role => css["--word-font-" + role] !== undefined).map(role => [role, css["--word-font-" + role]])) } as WordFormat; await this.run(async () => { const requested = new Set([format.ascii, format.hAnsi, format.eastAsia, format.cs].filter((value): value is string => typeof value === "string").map(value => value.replace(/^["\']|["\']$/g, "").toLowerCase())); if (requested.size) await loadWordWebFonts(this.container.ownerDocument, this.webFonts(), requested); await (mark ? editor.commands.formatParagraphMark(format) : editor.commands.format(format)); }); }, () => { }, this.fonts(), () => { const resume = editor.input.suspendSelection(); try {
+        return { ...state, characterProperties: { ...state.characterProperties, ...Object.fromEntries(wordMarkCssEntries(state as unknown as Readonly<Record<string, import("@doffi/core").KernelValue>>)) } }; const node = editor.session.getChunk(state.chunkId)?.nodes.get(state.paragraphId), embed = node?.runs?.find(r => r.embed?.kind === "paragraph-mark")?.embed; const css = wordCssProperties(embed?.source.attributes.style ?? ""); return { ...state, ...wordCssMarks(css), characterProperties: css }; }, async (properties, mark) => { const css = Object.fromEntries(properties), format = { ...wordCssMarks(css), ...(css["font-weight"] !== undefined ? { bold: /bold|^[6-9]00$/.test(css["font-weight"]) } : {}), ...(css["font-style"] !== undefined ? { italic: css["font-style"] === "italic" } : {}), ...(css["text-decoration-line"] !== undefined ? { underline: css["text-decoration-line"].includes("underline"), strike: css["text-decoration-line"].includes("line-through") } : {}), ...Object.fromEntries(["ascii", "hAnsi", "eastAsia", "cs"].filter(role => css["--word-font-" + role] !== undefined).map(role => [role, css["--word-font-" + role]])) } as WordFormat; await this.run(async () => { const requested = new Set([format.ascii, format.hAnsi, format.eastAsia, format.cs].filter((value): value is string => typeof value === "string").map(value => value.replace(/^["\']|["\']$/g, "").toLowerCase())); if (requested.size) await loadWordWebFonts(this.container.ownerDocument, this.webFonts(), requested); await (mark ? editor.commands.formatParagraphMark(format) : editor.commands.format(format)); }); }, () => { }, this.fonts(), (_submitted, userChangedSelection) => { if (userChangedSelection) return; const resume = editor.input.suspendSelection(); try {
+        if (range) editor.selection.set(range.anchor, range.focus);
         editor.canvas.stage.focus({ preventScroll: true });
         editor.input.restore();
     }
     finally {
         resume();
-    } }); this.font.open(); }
+    } }, () => JSON.stringify(editor.selection.range)); this.font.open(); }
     openStyleFromSelection(): void {
         const state = this.editor.getState().selection;
         if (!state) throw new Error("请先选择文字。");
@@ -102,7 +103,7 @@ export class WordDailyDialogs {
         outline = bind("outlineLevel", wordDialogChoice(first, "大纲级别", [["body", "正文文本"], ...Array.from({ length: 9 }, (_, n) => [String(n), n + 1 + " 级"] as const)], current.outlineLevel === null ? "body" : String(current.outlineLevel)));
         for (const [key, label] of [["margin-left", "左缩进（磅）"], ["margin-right", "右缩进（磅）"], ["margin-top", "段前（磅）"], ["margin-bottom", "段后（磅）"]])
             bind(key!, wordDialogField(first, label!, String(parseFloat(css[key!] ?? "0") || 0), "number", key!.startsWith("margin-") && ["margin-left", "margin-right"].includes(key!) ? -1584 : 0, 1584));
-        const special = wordDialogChoice(first, "特殊格式", [["none", "无"], ["firstLine", "首行缩进"], ["hanging", "悬挂缩进"]], parseFloat(css["text-indent"] ?? "0") < 0 ? "hanging" : "firstLine"), indent = bind("text-indent", wordDialogField(first, "缩进值（磅）", String(Math.abs(parseFloat(css["text-indent"] ?? "0") || 0)), "number", 0, 1584));
+        const special = wordDialogChoice(first, "特殊格式", [["none", "无"], ["firstLine", "首行缩进"], ["hanging", "悬挂缩进"]], parseFloat(css["text-indent"] ?? "0") < 0 ? "hanging" : parseFloat(css["text-indent"] ?? "0") > 0 ? "firstLine" : "none"), indent = bind("text-indent", wordDialogField(first, "缩进值（磅）", String(Math.abs(parseFloat(css["text-indent"] ?? "0") || 0)), "number", 0, 1584));
         special.addEventListener("change", () => changed.add("text-indent"));
         const rule = bind("--word-line-rule", wordDialogChoice(first, "行距类型", [["auto", "多倍行距"], ["exact", "固定值"], ["atLeast", "最小值"]], css["--word-line-rule"] ?? "auto")), line = bind("line-height", wordDialogField(first, "设置值", String(parseFloat(css["line-height"] ?? "1") || 1), "number", .1, 1584, "any"));
         const flag = (tab: HTMLElement, key: string, label: string, yes = "1", no = "0"): void => { const input = bind(key, wordDialogFlag(tab, label, (css[key] ?? no) === yes)); input.dataset.yes = yes; input.dataset.no = no; };
@@ -136,10 +137,34 @@ export class WordDailyDialogs {
         button.addEventListener("click", run);
         ui.content.append(button);
     } refresh(); ui.show(); }
-    openBorders(): void { const current = this.editor.getState().selection; if (!current)
-        return; let line: HTMLSelectElement, color: HTMLInputElement, width: HTMLInputElement, fill: HTMLInputElement, noFill: HTMLInputElement; const sides = new Map<string, HTMLInputElement>(); const ui = this.dialog("边框和底纹", async () => { const properties: Record<string, string> = { "background-color": noFill.checked ? "transparent" : fill.value }; for (const [side, check] of sides)
-        properties["border-" + side] = check.checked ? `${width.value}pt ${line.value} ${color.value}` : "0pt none #000000"; await this.editor.commands.setParagraphProperties({ properties }); }); const border = ui.tab("边框"), shading = ui.tab("底纹"); line = wordDialogChoice(border, "线型", [["solid", "单线"], ["double", "双线"], ["dotted", "点线"], ["dashed", "虚线"]], "solid"); width = wordDialogField(border, "段落边框宽度（磅）", ".5", "number", 0, 24, ".25"); color = wordDialogField(border, "段落边框颜色", "#000000", "color"); for (const [side, label] of [["top", "上框线"], ["bottom", "下框线"], ["left", "左框线"], ["right", "右框线"]])
-        sides.set(side!, wordDialogFlag(border, label!, !!current.paragraphProperties["border-" + side])); fill = wordDialogField(shading, "段落底纹颜色", "#ffffff", "color"); noFill = wordDialogFlag(shading, "无颜色", current.paragraphProperties["background-color"] === "transparent"); ui.show(); }
+    openBorders(): void {
+        const current = this.editor.getState().selection;
+        if (!current) return;
+        const node = this.editor.session.getChunk(current.chunkId)?.nodes.get(current.paragraphId), resolver = new SourceStyleResolver([this.editor.session.getStyles().themeCss], DEFAULT_DOCUMENT_READ_LIMITS);
+        const css: Record<string, string> = { ...current.paragraphProperties };
+        for (const name of (node?.attributes.class ?? "").split(/\s+/).filter(Boolean)) Object.assign(css, resolver.classStyle(name));
+        Object.assign(css, wordCssProperties(node?.attributes.style ?? ""));
+        const bg = css["background-color"], sides = new Map<string, HTMLInputElement>();
+        let bordersChanged = false, fillChanged = false;
+        const ui = this.dialog("边框和底纹", async () => {
+            const properties: Record<string, string> = {};
+            if (fillChanged) properties["background-color"] = noFill.checked ? "transparent" : fill.value;
+            if (bordersChanged) for (const [side, check] of sides) properties["border-" + side] = check.checked ? `${width.value}pt ${line.value} ${color.value}` : "0pt none #000000";
+            if (Object.keys(properties).length) await this.editor.commands.setParagraphProperties({ properties });
+        });
+        const border = ui.tab("边框"), shading = ui.tab("底纹");
+        const line = wordDialogChoice(border, "线型", [["solid", "单线"], ["double", "双线"], ["dotted", "点线"], ["dashed", "虚线"]], "solid"), width = wordDialogField(border, "段落边框宽度（磅）", ".5", "number", 0, 24, ".25"), color = wordDialogField(border, "段落边框颜色", "#000000", "color");
+        for (const [side, label] of [["top", "上框线"], ["bottom", "下框线"], ["left", "左框线"], ["right", "右框线"]]) {
+            const raw = css["border-" + side];
+            sides.set(side!, wordDialogFlag(border, label!, Boolean(raw && !/^\s*(?:none|0(?:pt|px)?\s+none)\b/i.test(raw))));
+        }
+        const fill = wordDialogField(shading, "段落底纹颜色", /^#[0-9a-f]{6}$/i.test(bg ?? "") ? bg! : "#ffffff", "color"), noFill = wordDialogFlag(shading, "无颜色", !bg || bg === "transparent" || bg === "rgba(0, 0, 0, 0)");
+        for (const event of ["input", "change"]) {
+            border.addEventListener(event, () => { bordersChanged = true; });
+            shading.addEventListener(event, () => { fillChanged = true; });
+        }
+        ui.show();
+    }
     openPasteSpecial(): void { let choice: HTMLSelectElement; const ui = this.dialog("选择性粘贴", async () => { const value = choice.value; if (value === "image")
         await this.editor.pasteImage();
     else

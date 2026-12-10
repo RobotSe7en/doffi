@@ -58,7 +58,7 @@ export class WordV3Commands {
   async applyFormatPainter():Promise<void>{if(!this.painter||this.formatPainterMode==="off")return;const snapshot=this.painter;await this.run(async()=>this.session.applyFormatSnapshot(await this.ranges(),await this.paragraphTargets(),snapshot));if(this.formatPainterMode==="once")this.setFormatPainter("off");}
   private focus(): WordV3Point { const point = this.selection.range?.focus; if (!point) throw new DocumentError("InvalidOperation", "Select a Word paragraph first."); return point; }
   async toggleMark(key: "bold" | "italic" | "underline" | "strike"): Promise<void> {
-    return this.run(() => { const pending = this.typingFormat, active = pending && Object.prototype.hasOwnProperty.call(pending, key) ? pending[key] === true : wordV3SelectionFormat(this.session, this.selection.range)?.[key] ?? false; return this.applySelectionFormat({ [key]: !active }); });
+    return this.run(() => { const pending = this.typingFormat, active = pending && Object.prototype.hasOwnProperty.call(pending, key) ? pending[key] === true : wordV3SelectionFormat(this.session, this.selection.range)?.[key] ?? false; return this.applySelectionFormat(key === "underline" ? { underline: !active, underlineStyle: !active ? "single" : "none" } : { [key]: !active }); });
   }
   setFontFamily(family: string): Promise<void> {
     if (!family.trim() || /[;{}\u0000-\u001f]/.test(family)) return Promise.reject(new DocumentError("InvalidOperation", "Invalid font family."));
