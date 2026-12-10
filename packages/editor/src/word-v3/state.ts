@@ -159,7 +159,7 @@ export function wordV3SelectionFormat(session: WordKernelSession, range: WordV3R
   const body = descriptors[first]!.sectionIndex !== undefined && descriptors[last]!.sectionIndex !== undefined;
   outer: for (let i = first; i <= last; i++) {
     const descriptor = descriptors[i]!; if (body && descriptor.sectionIndex === undefined) continue;
-    const view = session.getChunk(descriptor.chunkId); if (!view) { for (const key of mixedKeys) mixed[key] = true; break; }
+    const view = session.getChunk(descriptor.chunkId); if (!view) { for (const key of mixedKeys) mixed[key] = true; for (const key of [...Object.keys(base.paragraphProperties), "background-color", "margin-left", "margin-right", "margin-top", "margin-bottom", "text-indent", "line-height", "--word-line-rule", "text-align", "break-before", "break-after", "break-inside", "widows", "orphans", "--word-paragraph-snap-to-grid", "--word-contextual-spacing", "--word-kinsoku", "--word-word-wrap", "--word-overflow-punctuation", "--word-top-line-punctuation", "--word-auto-space-de", "--word-auto-space-dn"]) mixedParagraphProperties[key] = true; break; }
     const nodes = collectParagraphs(view), a = i === first ? nodes.findIndex(node => node.nodeId === from.nodeId) : 0, b = i === last ? nodes.findIndex(node => node.nodeId === to.nodeId) : nodes.length - 1;
     if (a < 0 || b < 0) continue;
     for (let at = a; at <= b; at++) {

@@ -335,7 +335,7 @@ it("cycles multilevel bullets, builds hierarchical numbering and keeps pictures 
  const levels=[0,1,2].map(level=>({level,start:1,format:"bullet" as const,text:"•",suffix:"tab" as const,pictureBullet:level!==1}));
  const value=compileWordNumbering({numberingId:"pictures",levels},undefined,new Map([[0,{path:"assets/a.png",width:9,height:9}],[2,{path:"assets/b.png",width:9,height:9}]]));
  expect(value.levels.map(l=>l.pictureBulletAssetPath)).toEqual(["assets/a.png",undefined,"assets/b.png"]);
- const cleared=compileWordNumbering({numberingId:"cleared",levels:value.levels.map(l=>({...l,pictureBullet:false}))});expect(cleared.levels.every(l=>!l.pictureBulletAssetPath)).toBe(true);
+ const cleared=compileWordNumbering({numberingId:"cleared",levels:value.levels.map(l=>({level:l.level,start:l.start,format:l.format,text:l.text,suffix:l.suffix,pictureBullet:false,...(l.pictureBulletAssetPath?{pictureBulletAssetPath:l.pictureBulletAssetPath,pictureBulletWidthPt:9,pictureBulletHeightPt:9}:{})}))});expect(cleared.levels.every(l=>!l.pictureBulletAssetPath)).toBe(true);
 });
 
 it("rebinds restarted numbering CSS and applies following cold paragraphs once while preserving levels",async()=>{
