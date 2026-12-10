@@ -355,7 +355,7 @@ it("runs Word daily formatting, lists, tab stops and paste-special through the t
     await wordCaret(page, "Daily Workflow", true, false, true);
     await page.locator('.wb-style-gallery [data-word-style="Quote"]').click();
     await page.getByRole("button", { name: "项目符号选项", exact: true }).click();
-    await page.getByRole("menuitem", { name: "circle", exact: true }).click();
+    await page.getByRole("menuitem", { name: "○ 空心圆点", exact: true }).click();
     await wordCaret(page, "Daily Workflow", true, false, true);
     await page.locator('button[data-command-id="font-dialog"]:visible').first().click();
     const font = page.getByRole("dialog", { name: "字体", exact: true });
