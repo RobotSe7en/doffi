@@ -3,11 +3,12 @@ import { DocumentError, SlideTextIndex, isDocumentTextBoundary } from "@doffi/co
 import type { ItemId, PresentationAtomicEdit, PresentationKernelSession, PresentationNodeTarget, PresentationTextFormat, SlideChunkView, SlideNodeView } from "@doffi/core";
 import { presentationV3ReadTextFormat, presentationV3FormatFromScene } from "./state.js";
 import type { PresentationV3TextFormatState } from "./state.js";
-export interface PresentationTextInputOptions { readonly onSelectionChange?: () => void; readonly onCommit?: () => void; readonly onError?: (error: unknown) => void; readonly onClose?: () => void; readonly onCompositionEnd?: () => void }
+export interface PresentationTextInputOptions { readonly onSelectionChange?: () => void; readonly onCommit?: (formatChanged?: boolean) => void; readonly onError?: (error: unknown) => void; readonly onClose?: () => void; readonly onCompositionEnd?: () => void }
 export interface PresentationTextSelection { readonly from: number; readonly to: number }
+const emptyCaretNodes = new WeakSet<Node>();
 function contentText(root: HTMLElement): string {
   const read = (node: Node): string => {
-    if (isPresentationV3GeneratedNode(node)) return "";
+    if (isPresentationV3GeneratedNode(node) || emptyCaretNodes.has(node)) return "";
     if (node.nodeType === 3) return node.textContent ?? "";
     if (node.nodeType !== 1) return "";
     const element = node as HTMLElement;
@@ -20,7 +21,7 @@ function contentOffset(root: HTMLElement, target: Node, offset: number): number 
   let at = 0, found: number | undefined;
   const visit = (node: Node): void => {
     if (found !== undefined) return;
-    if (isPresentationV3GeneratedNode(node)) { if (node === target || node.contains(target)) found = at; return; }
+    if (isPresentationV3GeneratedNode(node) || emptyCaretNodes.has(node)) { if (node === target || node.contains(target)) found = at; return; }
     if (node === target) { found = at + (node.nodeType === 3 ? offset : [...node.childNodes].slice(0, offset).reduce((sum, child) => sum + contentTextNode(child), 0)); return; }
     if (node.nodeType === 3) { at += node.textContent?.length ?? 0; return; }
     if (node.nodeType !== 1) return;
@@ -28,7 +29,7 @@ function contentOffset(root: HTMLElement, target: Node, offset: number): number 
     for (const child of [...node.childNodes]) visit(child);
     const element = node as HTMLElement; if (element.tagName === "DIV" && element !== root && !element.dataset.nodeId && element.nextSibling) at++;
   };
-  const contentTextNode = (node: Node): number => isPresentationV3GeneratedNode(node) ? 0 : node.nodeType === 3 ? node.textContent?.length ?? 0 : node.nodeType === 1 && (node as Element).tagName === "BR" ? 1 : [...node.childNodes].reduce((sum, child) => sum + contentTextNode(child), 0);
+  const contentTextNode = (node: Node): number => isPresentationV3GeneratedNode(node) || emptyCaretNodes.has(node) ? 0 : node.nodeType === 3 ? node.textContent?.length ?? 0 : node.nodeType === 1 && (node as Element).tagName === "BR" ? 1 : [...node.childNodes].reduce((sum, child) => sum + contentTextNode(child), 0);
   visit(root); return found ?? at;
 }
 function diff(before: string, after: string): { from: number; to: number; text: string } {
@@ -61,7 +62,7 @@ export class PresentationV3TextInput {
   private lastSelection: PresentationTextSelection | undefined;
   private items: readonly ItemId[] = [];
   constructor(readonly element: HTMLElement, readonly session: PresentationKernelSession, readonly target: PresentationNodeTarget, readonly options: PresentationTextInputOptions = {}) {
-    this.base = this.node().text ?? ""; this.observedBuffer = this.base; this.items = this.identities(); element.contentEditable = "true"; element.spellcheck = false; element.dataset.presentationEditing = "true"; element.style.outline = "1px solid #2563eb";
+    this.base = this.node().text ?? ""; this.observedBuffer = this.base; this.items = this.identities(); element.contentEditable = "true"; element.spellcheck = false; element.dataset.presentationEditing = "true"; element.style.outline = "1px solid #2563eb"; this.ensureEmptyParagraphs();
     const start = (): void => { this.bufferEpoch++; this.composing = true; this.options.onSelectionChange?.(); };
     const end = (): void => { this.composing = false; this.capture(true); void this.queue.then(() => this.options.onCompositionEnd?.()).catch(error => this.options.onError?.(error)); };
     const input = (event: Event): void => { if (!this.composing && !(event as InputEvent).isComposing) this.capture(true); };
@@ -109,7 +110,8 @@ export class PresentationV3TextInput {
   private capture(native = false): void {
     if (this.closed || this.composing) return;
     if (native) this.bufferEpoch++;
-    const after = contentText(this.element), epoch = this.bufferEpoch, capturedFormat = { ...this.typingFormat }, paragraphNodeId = this.nativeParagraphNodeId();
+    const after = contentText(this.element), epoch = this.bufferEpoch, capturedFormat = Object.keys(this.typingFormat).length ? { ...this.typingFormat } : undefined, paragraphNodeId = this.nativeParagraphNodeId();
+    const anchor = this.nativeSelection()?.anchorNode, role = (anchor?.nodeType === 1 ? anchor as Element : anchor?.parentElement)?.closest<HTMLElement>("[data-office-font-role]")?.dataset.officeFontRole;
     if (after === this.observedBuffer && (!native || !this.pendingHistory && !this.needsReconcile)) return;
     this.observedBuffer = after;
     this.queue = this.queue.catch(() => {}).then(async () => {
@@ -121,10 +123,16 @@ export class PresentationV3TextInput {
         const from = selected.length ? Math.min(...selected) : left && positions.has(key(left)) ? positions.get(key(left))! + 1 : right && positions.has(key(right)) ? positions.get(key(right))! : 0;
         const ranges: { from: number; to: number }[] = [];
         for (const at of selected.sort((a, b) => a - b)) { const last = ranges[ranges.length - 1]; if (last?.to === at) last.to++; else ranges.push({ from: at, to: at + 1 }); }
-        return ranges.length <= 1 ? [{ kind: "replaceText", target: this.target, from, to: ranges[0]?.to ?? from, text: patch.text, format, ...(paragraphNodeId ? { paragraphNodeId } : {}) }] : [...ranges.slice().reverse().map(range => ({ kind: "replaceText" as const, target: this.target, ...range, text: "" })), ...(patch.text ? [{ kind: "replaceText" as const, target: this.target, from, to: from, text: patch.text, format, ...(paragraphNodeId ? { paragraphNodeId } : {}) }] : [])];
+        return ranges.length <= 1 ? [{ kind: "replaceText", target: this.target, from, to: ranges[0]?.to ?? from, text: patch.text, ...(format ? { format } : {}), ...(paragraphNodeId ? { paragraphNodeId } : {}) }] : [...ranges.slice().reverse().map(range => ({ kind: "replaceText" as const, target: this.target, ...range, text: "" })), ...(patch.text ? [{ kind: "replaceText" as const, target: this.target, from, to: from, text: patch.text, ...(format ? { format } : {}), ...(paragraphNodeId ? { paragraphNodeId } : {}) }] : [])];
       });
       const currentIds = new Set(committed.before.map(key)), inserted = committed.after.filter(id => id.actor === this.session.options.actorId && !currentIds.has(key(id)));
-      this.base = after; this.items = [...previous.slice(0, patch.from), ...inserted, ...previous.slice(patch.to)]; this.needsReconcile = true; this.reconcile(epoch); this.options.onCommit?.();
+      const sameScript = role === "ascii" && !/[^\u0000-\u007f]/u.test(patch.text + this.base.slice(Math.max(0, patch.from - 1), Math.min(this.base.length, patch.to + 1)));
+      this.base = after; this.items = [...previous.slice(0, patch.from), ...inserted, ...previous.slice(patch.to)];
+      // Preserve the native caret only when the source and editable DOM remain
+      // equivalent. Other scripts conservatively rebuild their font-role spans.
+      const autoFit = this.element.dataset.presentationTextAutoFit;
+      const equivalent = !capturedFormat && !this.needsReconcile && autoFit !== "normal" && autoFit !== "shape" && sameScript && !this.element.querySelector("div:not([data-node-id]),br:not([data-node-id])") && committed.after.length === this.items.length && committed.after.every((id, index) => key(id) === key(this.items[index]!));
+      this.needsReconcile = !equivalent; if (!equivalent) this.reconcile(epoch); this.options.onCommit?.(!!capturedFormat);
     }).catch(error => {
       this.observedBuffer = this.base;
       this.options.onError?.(error);
@@ -160,16 +168,16 @@ export class PresentationV3TextInput {
     return { from, to: contentOffset(this.element, range.endContainer, range.endOffset) };
   }
   private caret(at: number, root: HTMLElement = this.element): { node: Node; offset: number } {
-    const walker = this.element.ownerDocument.createTreeWalker(root, 1 | 4, { acceptNode: node => isPresentationV3GeneratedNode(node) ? 2 : 1 }); let last: Text | undefined;
+    const walker = this.element.ownerDocument.createTreeWalker(root, 1 | 4, { acceptNode: node => isPresentationV3GeneratedNode(node) || emptyCaretNodes.has(node) ? 2 : 1 }); let last: Text | undefined;
     for (let current = walker.nextNode(); current; current = walker.nextNode()) {
       if (current.nodeType === 3) { const text = current as Text; if (at <= text.length) return { node: text, offset: Math.max(0, at) }; at -= text.length; last = text; }
       else if ((current as Element).tagName === "BR") { if (at <= 1) return { node: current.parentNode!, offset: [...current.parentNode!.childNodes].findIndex(child => child === current) + (at ? 1 : 0) }; at--; }
     }
-    return last ? { node: last, offset: last.length } : { node: root, offset: root.childNodes.length };
+    return last ? { node: last, offset: last.length } : { node: root, offset: 0 };
   }
   private select(selected: PresentationTextSelection, paragraphIndex?: number): void {
     const range = this.element.ownerDocument.createRange(), paragraphs = [...this.element.querySelectorAll<HTMLElement>("p,li,h1,h2,h3,h4,h5,h6")];
-    if (paragraphIndex !== undefined && paragraphs[paragraphIndex]) { const start = this.caret(0, paragraphs[paragraphIndex]!); range.setStart(start.node, start.offset); range.collapse(true); }
+    if (paragraphIndex !== undefined && paragraphs[paragraphIndex]) { const paragraph = paragraphs[paragraphIndex]!, offset = paragraphs.slice(0, paragraphIndex).reduce((sum, node) => sum + contentText(node).length, 0), length = contentText(paragraph).length, start = this.caret(Math.max(0, Math.min(length, selected.from - offset)), paragraph), end = this.caret(Math.max(0, Math.min(length, selected.to - offset)), paragraph); range.setStart(start.node, start.offset); range.setEnd(end.node, end.offset); }
     else { const start = this.caret(selected.from), end = this.caret(selected.to); range.setStart(start.node, start.offset); range.setEnd(end.node, end.offset); }
     const selection = this.nativeSelection(); selection?.removeAllRanges(); selection?.addRange(range); this.lastSelection = selected;
   }
@@ -178,8 +186,13 @@ export class PresentationV3TextInput {
   }
   private renderSource(selected: PresentationTextSelection, paragraphIndex?: number): void {
     const view = this.session.getSlide(this.target.chunkId)!, styles = this.session.getStyles(); this.sceneBuilder ??= new PresentationV3SceneBuilder(styles);
-    this.formatScene = this.sceneBuilder.build(view, styles); this.formatStyles = styles; renderPresentationV3TextContent(this.element, this.formatScene, this.node());
+    this.formatScene = this.sceneBuilder.build(view, styles); this.formatStyles = styles; renderPresentationV3TextContent(this.element, this.formatScene, this.node()); this.ensureEmptyParagraphs();
     this.base = this.node().text ?? ""; this.items = this.identities(); this.observedBuffer = this.base; this.select(selected, paragraphIndex);
+  }
+  private ensureEmptyParagraphs(): void {
+    for (const paragraph of this.element.querySelectorAll<HTMLElement>("p,li,h1,h2,h3,h4,h5,h6")) if (!contentText(paragraph) && ![...paragraph.querySelectorAll("br")].some(node => emptyCaretNodes.has(node))) {
+      const br = paragraph.ownerDocument.createElement("br"); emptyCaretNodes.add(br); br.dataset.presentationEmptyCaret = "true"; paragraph.append(br);
+    }
   }
   async format(format: PresentationTextFormat): Promise<void> {
     if (this.composing || this.closed) return; this.capture(); await this.queue; const selected = this.selection(), items = this.items.slice(selected.from, selected.to);
@@ -189,12 +202,12 @@ export class PresentationV3TextInput {
       for (const at of offsets) { const last = ranges[ranges.length - 1]; if (last?.to === at) last.to++; else ranges.push({ from: at, to: at + 1 }); }
       return ranges.map(range => ({ kind: "formatText", target: this.target, ...range, format }));
     });
-    this.renderSource(selected); this.options.onCommit?.();
+    this.renderSource(selected); this.options.onCommit?.(true);
   }
   async clearFormat(): Promise<void> {
     if (this.composing || this.closed) return; this.capture(); await this.queue; const selected = this.selection();
     if (selected.from === selected.to) { this.typingFormat = { bold: false, italic: false, underline: false, strike: false, underlineStyle: "none", verticalAlign: "baseline", fontVariant: "normal", textTransform: "none", letterSpacing: 0, color: null, fontSize: null, ascii: null, hAnsi: null, eastAsia: null, cs: null }; this.options.onSelectionChange?.(); return; }
-    await this.session.clearTextFormat(this.target, selected.from, selected.to); this.renderSource(selected); this.options.onCommit?.();
+    await this.session.clearTextFormat(this.target, selected.from, selected.to); this.renderSource(selected); this.options.onCommit?.(true);
   }
   private nativeParagraphNodeId(): string | undefined { const selection = this.nativeSelection(), range = selection?.rangeCount ? selection.getRangeAt(0) : undefined, node = range?.startContainer.nodeType === 1 ? range.startContainer as Element : range?.startContainer.parentElement; return node?.closest<HTMLElement>("p,li,h1,h2,h3,h4,h5,h6")?.dataset.nodeId; }
   paragraphAtSelection(): { index: number; start: number } {
@@ -215,14 +228,14 @@ export class PresentationV3TextInput {
       this.renderSource({ from: selected.from, to: selected.from }, merge ? undefined : paragraph.index + 1); this.options.onCommit?.(); this.options.onSelectionChange?.();
     }); this.formatQueue = work.catch(() => {}); return work;
   }
-  refreshSource(): void { this.renderSource(this.selection()); this.options.onCommit?.(); }
+  refreshSource(): void { this.renderSource(this.selection()); this.options.onCommit?.(true); }
   private reconcile(epoch: number): void {
     if (this.closed || this.composing || epoch !== this.bufferEpoch) return;
-    const selected = this.selection(), current = this.identities(), positions = new Map(current.map((id, index) => [key(id), index])), left = this.items.slice(0, selected.from).reverse().find(id => positions.has(key(id))), right = this.items.slice(selected.from).find(id => positions.has(key(id)));
+    const selected = this.selection(), paragraph = this.paragraphAtSelection(), current = this.identities(), positions = new Map(current.map((id, index) => [key(id), index])), left = this.items.slice(0, selected.from).reverse().find(id => positions.has(key(id))), right = this.items.slice(selected.from).find(id => positions.has(key(id)));
     let at = left ? positions.get(key(left))! + 1 : right ? positions.get(key(right))! : Math.min(selected.from, current.length);
     this.base = this.node().text ?? ""; this.items = current; this.observedBuffer = this.base; this.needsReconcile = false;
     while (at > 0 && !isDocumentTextBoundary(this.base, at)) at--;
-    this.renderSource({ from: at, to: at });
+    this.renderSource({ from: at, to: at }, paragraph.index);
   }
   private history(redo: boolean): Promise<void> {
     if (this.closed || this.composing) return Promise.resolve();
@@ -230,7 +243,7 @@ export class PresentationV3TextInput {
     const work = this.queue.catch(() => {}).then(async () => {
       if (this.closed) return;
       await (redo ? this.session.redo() : this.session.undo());
-      this.needsReconcile = true; this.reconcile(epoch); this.options.onCommit?.();
+      this.needsReconcile = true; this.reconcile(epoch); this.options.onCommit?.(true);
     }).finally(() => { this.pendingHistory--; });
     this.queue = work.catch(error => { this.options.onError?.(error); });
     return work;

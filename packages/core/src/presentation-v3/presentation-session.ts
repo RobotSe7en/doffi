@@ -104,12 +104,27 @@ interface History {
 const fail = (message: string): never => { throw new DocumentError("InvalidOperation", message); };
 const validText = (text: string): void => { if (typeof text !== "string" || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\ud800-\udfff\ufffe\uffff]/u.test(text))
     fail("Text contains invalid Unicode or source controls."); };
+function validatePresentationTextFormat(format: PresentationTextFormat): void {
+    if (!format || typeof format !== "object" || Array.isArray(format)) fail("Invalid text format.");
+    for (const [field, value] of Object.entries(format)) {
+            if (value === undefined || !["bold", "italic", "underline", "strike", "underlineStyle", "verticalAlign", "fontVariant", "textTransform", "letterSpacing", "color", "fontSize", "ascii", "hAnsi", "eastAsia", "cs"].includes(field)) fail("Unknown or missing text format.");
+            if (value !== null) {
+                if (["bold", "italic", "underline", "strike"].includes(field) && typeof value !== "boolean") fail("Invalid text format flag.");
+                if (field === "underlineStyle" && !["none", "solid", "double", "dotted", "dashed"].includes(String(value)) || field === "verticalAlign" && !["baseline", "super", "sub"].includes(String(value)) || field === "fontVariant" && !["normal", "small-caps"].includes(String(value)) || field === "textTransform" && !["none", "uppercase"].includes(String(value))) fail("Invalid text format value.");
+                if (field === "letterSpacing" && (typeof value !== "number" || !Number.isFinite(value) || Math.abs(value) > 1000 || Math.abs(value * 10 - Math.round(value * 10)) > 1e-8)) fail("Character spacing must be -1000..1000 pt in 0.1 pt steps.");
+                if (field === "fontSize") { const size = typeof value === "string" && /^(?:\d+(?:\.\d*)?|\.\d+)(?:pt)?$/.test(value) ? parseFloat(value) : value; if (typeof size !== "number" || !Number.isFinite(size) || size < 1 || size > 4000 || Math.abs(size * 10 - Math.round(size * 10)) > 1e-8) fail("Font size must be 1..4000 pt in 0.1 pt steps."); }
+                if (["ascii", "hAnsi", "eastAsia", "cs", "color"].includes(field) && (typeof value !== "string" || !value.trim() || /[;{}!]|url\(/i.test(value))) fail("Invalid text font or color.");
+            }
+            normalizeCss(slideMarkStyle(field, value), "declarationList", DEFAULT_DOCUMENT_READ_LIMITS, { nodes: 0 });
+    }
+}
 const imported = (op: OpEnvelope): boolean => op.actorKind === "system" && op.opId.actor.startsWith("presentation-import:");
 const key = itemKey;
 class SlideTransaction {
     readonly operations: OpEnvelope[] = [];
     readonly inverse: Inverse[] = [];
     private readonly registers = new Map<string, KernelValue | undefined>();
+    private readonly insertions = new Map<string, OpEnvelope>();
     private readonly locations = new Map<string, { parentId: string | null; position: string }>();
     constructor(readonly session: PresentationKernelSession, readonly options: KernelOpOptions = {}) { }
     op(chunkId: string, payload: KernelOpPayload, inverse?: KernelOpPayload): OpEnvelope { const op = this.session.allocate(chunkId, payload, this.options); this.operations.push(op); if (inverse)
@@ -124,7 +139,12 @@ class SlideTransaction {
         this.set(chunkId, nodeId, "attr:data-node-id", nodeId); }
     deleted(chunkId: string, nodeId: string, deleted: boolean): void { const old = this.session.loadedChunk(chunkId).projection.nodes.find(n => n.nodeId === nodeId)?.deleted ?? false; this.op(chunkId, { kind: "tree-delete", nodeId, deleted }, { kind: "tree-delete", nodeId, deleted: old }); }
     move(chunkId: string, nodeId: string, parentId: string | null, position: string): void { const id = JSON.stringify([chunkId, nodeId]), old = this.locations.get(id) ?? this.session.loadedChunk(chunkId).projection.nodes.find(n => n.nodeId === nodeId) ?? fail("Unknown object."); this.locations.set(id, { parentId, position }); this.op(chunkId, { kind: "tree-move", nodeId, parentId, position }, { kind: "tree-move", nodeId, parentId: old.parentId, position: old.position }); }
-    insert(chunkId: string, from: number, text: string): OpEnvelope { const index = this.session.loadedChunk(chunkId).index, op = this.op(chunkId, { kind: "text-insert", left: from > 0 ? index.itemAt(from - 1) : null, right: from < index.length ? index.itemAt(from) : null, text }); this.inverse.unshift({ chunkId, payload: { kind: "text-delete", spans: [{ start: op.opId, length: text.length }] } }); return op; }
+    insert(chunkId: string, from: number, text: string): OpEnvelope {
+        const index = this.session.loadedChunk(chunkId).index, previous = this.insertions.get(`${chunkId}:${from}`);
+        const op = this.op(chunkId, { kind: "text-insert", left: previous ? presentationItem(previous.opId, (previous.payload as { text: string }).text.length - 1) : from > 0 ? index.itemAt(from - 1) : null, right: from < index.length ? index.itemAt(from) : null, text });
+        this.insertions.set(`${chunkId}:${from}`, op);
+        this.inverse.unshift({ chunkId, payload: { kind: "text-delete", spans: [{ start: op.opId, length: text.length }] } }); return op;
+    }
     delete(chunkId: string, spans: readonly ItemSpan[]): void { if (!spans.length)
         return; const op = this.op(chunkId, { kind: "text-delete", spans }); this.inverse.unshift({ chunkId, payload: { kind: "text-restore", spans, deletion: op.opId } }); }
     mark(chunkId: string, from: number, to: number, field: KernelMarkKey, value: KernelValue): void { if (to <= from)
@@ -557,33 +577,35 @@ export class PresentationKernelSession {
     private async writeText(tx: SlideTransaction, target: PresentationNodeTarget, from: number, to: number, text: string, format?: PresentationTextFormat, paragraphNodeId?: string): Promise<void> {
         validText(text); const node = await this.target(target); let ranges = this.ranges(node, from, to);
         if (from === to && paragraphNodeId) { let offset = 0, found = false; for (const paragraph of this.paragraphs(node)) { if (paragraph.nodeId === paragraphNodeId) { ranges = this.ranges(paragraph, from - offset, to - offset); found = true; break; } offset += paragraph.text?.length ?? 0; } if (!found) fail("The insertion paragraph no longer exists."); }
-        if (format) await this.writeTextFormat(tx, target, from, from, format);
+        if (format && Object.keys(format).length) validatePresentationTextFormat(format);
+        else format = undefined;
         let inserted: OpEnvelope | undefined;
         if (!ranges.length) { if (from || to) fail("No editable text exists."); this.createText(tx, target.chunkId, target.nodeId, text); const op = [...tx.operations].reverse().find(op => op.payload.kind === "text-insert"); if (op) inserted = { ...op, opId: presentationItem(op.opId, 1) }; }
-        else { for (const range of ranges) tx.delete(target.chunkId, this.loadedChunk(target.chunkId).index.spans(range.from, range.to)); if (text) inserted = tx.insert(target.chunkId, ranges[0]!.from, text); }
+        else {
+            for (const range of ranges) tx.delete(target.chunkId, this.loadedChunk(target.chunkId).index.spans(range.from, range.to));
+            if (text) {
+                const clear: ("underline" | "line-through")[] = [];
+                if (format?.underline === false || format?.underlineStyle === "none") clear.push("underline");
+                if (format?.strike === false) clear.push("line-through");
+                if (clear.length) inserted = await this.writeClearTextFormat(tx, target, from, from, clear, { leafId: ranges[0]!.leaf.nodeId, text });
+                inserted ??= tx.insert(target.chunkId, ranges[0]!.from, text);
+            }
+        }
         if (inserted && text && format) for (const [field, value] of Object.entries({ ...format, ...(format.ascii !== undefined ? { hAnsi: format.ascii } : {}), ...(format.underline !== undefined && format.underlineStyle === undefined ? { underlineStyle: format.underline ? "solid" : "none" } : {}), ...(format.underlineStyle !== undefined ? { underline: format.underlineStyle !== null && format.underlineStyle !== "none" } : {}) })) {
             const payload = { kind: "mark" as const, start: inserted.opId, end: presentationItem(inserted.opId, text.length - 1), key: field as KernelMarkKey, value: field === "fontSize" && typeof value === "string" ? parseFloat(value) : value!, expand: "after" as const };
-            tx.op(target.chunkId, payload, { ...payload, value: null });
+            // These marks belong exclusively to newly allocated characters.
+            // Deleting/restoring those items already undoes/redoes their format;
+            // a separate inverse mark would address deleted tail items on redo.
+            tx.op(target.chunkId, payload);
         }
     }
     insertText(target: PresentationNodeTarget, at: number, text: string, options?: KernelOpOptions): Promise<void> { return this.replaceText(target, at, at, text, options); }
     deleteText(target: PresentationNodeTarget, from: number, to: number, options?: KernelOpOptions): Promise<void> { return this.replaceText(target, from, to, "", options); }
     formatText(target: PresentationNodeTarget, from: number, to: number, format: PresentationTextFormat, options?: KernelOpOptions): Promise<void> { return this.applyAtomicEdits([{ kind: "formatText", target, from, to, format }], options); }
     private async writeTextFormat(tx: SlideTransaction, target: PresentationNodeTarget, from: number, to: number, format: PresentationTextFormat): Promise<void> {
-        if (!format || typeof format !== "object" || Array.isArray(format)) fail("Invalid text format.");
+        validatePresentationTextFormat(format);
         const node = await this.target(target), ranges = this.ranges(node, from, to), normalized = { ...format, ...(format.ascii !== undefined ? { hAnsi: format.ascii } : {}), ...(format.underline !== undefined && format.underlineStyle === undefined ? { underlineStyle: format.underline ? "solid" : "none" } : {}) };
-        for (const [field, value] of Object.entries(normalized)) {
-            if (value === undefined || !["bold", "italic", "underline", "strike", "underlineStyle", "verticalAlign", "fontVariant", "textTransform", "letterSpacing", "color", "fontSize", "ascii", "hAnsi", "eastAsia", "cs"].includes(field)) fail("Unknown or missing text format.");
-            if (value !== null) {
-                if (["bold", "italic", "underline", "strike"].includes(field) && typeof value !== "boolean") fail("Invalid text format flag.");
-                if (field === "underlineStyle" && !["none", "solid", "double", "dotted", "dashed"].includes(String(value)) || field === "verticalAlign" && !["baseline", "super", "sub"].includes(String(value)) || field === "fontVariant" && !["normal", "small-caps"].includes(String(value)) || field === "textTransform" && !["none", "uppercase"].includes(String(value))) fail("Invalid text format value.");
-                if (field === "letterSpacing" && (typeof value !== "number" || !Number.isFinite(value) || Math.abs(value) > 1000 || Math.abs(value * 10 - Math.round(value * 10)) > 1e-8)) fail("Character spacing must be -1000..1000 pt in 0.1 pt steps.");
-                if (field === "fontSize") { const size = typeof value === "string" && /^(?:\d+(?:\.\d*)?|\.\d+)(?:pt)?$/.test(value) ? parseFloat(value) : value; if (typeof size !== "number" || !Number.isFinite(size) || size < 1 || size > 4000 || Math.abs(size * 10 - Math.round(size * 10)) > 1e-8) fail("Font size must be 1..4000 pt in 0.1 pt steps."); }
-                if (["ascii", "hAnsi", "eastAsia", "cs", "color"].includes(field) && (typeof value !== "string" || !value.trim() || /[;{}!]|url\(/i.test(value))) fail("Invalid text font or color.");
-            }
-            normalizeCss(slideMarkStyle(field, value), "declarationList", DEFAULT_DOCUMENT_READ_LIMITS, { nodes: 0 });
-            for (const range of ranges) tx.mark(target.chunkId, range.from, range.to, field as KernelMarkKey, field === "fontSize" && typeof value === "string" ? parseFloat(value) : value);
-        }
+        for (const [field, value] of Object.entries(normalized)) for (const range of ranges) tx.mark(target.chunkId, range.from, range.to, field as KernelMarkKey, field === "fontSize" && typeof value === "string" ? parseFloat(value) : value!);
         if (!(node.text?.length) && Object.keys(normalized).length) {
             const css = this.css(tx, target.chunkId, node), resolver = new SourceStyleResolver([], DEFAULT_DOCUMENT_READ_LIMITS), source: SourceStyleNode = { tag: node.tagName, attrs: { ...node.attributes, style: css }, parent: undefined }, prior = resolver.get(source), lines = prior["text-decoration-line"] ?? "none";
             const baseline = [{ key: "underline", value: lines.split(" ").includes("underline") }, { key: "strike", value: lines.split(" ").includes("line-through") }, { key: "underlineStyle", value: lines.includes("underline") ? prior["text-decoration-style"] ?? "solid" : "none" }];
@@ -626,12 +648,17 @@ export class PresentationKernelSession {
             tx.set(chunkId, node.nodeId, "textEnd", presentationValue(boundary.opId));
             return id;
         }
-        let offset = 0;
+        let offset = 0, leftChildren = 0, rightChildren = 0;
         for (const child of node.children) {
             const length = child.text?.length ?? 0, pos = loaded.projection.nodes.find(n => n.nodeId === child.nodeId)!.position;
-            if (offset >= at) tx.move(chunkId, child.nodeId, id, pos);
-            else if (offset + length > at) this.splitTextNode(tx, chunkId, child, at - offset, id, pos);
+            if (offset >= at) { tx.move(chunkId, child.nodeId, id, pos); rightChildren++; }
+            else if (offset + length > at) { this.splitTextNode(tx, chunkId, child, at - offset, id, pos); leftChildren++; rightChildren++; }
+            else leftChildren++;
             offset += length;
+        }
+        if (["p", "li", "h1", "h2", "h3", "h4", "h5", "h6"].includes(node.tagName)) {
+            if (!leftChildren) this.createText(tx, chunkId, node.nodeId, "");
+            if (!rightChildren) this.createText(tx, chunkId, id, "");
         }
         return id;
     }
@@ -643,14 +670,20 @@ export class PresentationKernelSession {
             const first = this.id("paragraph"), position = presentationPositionBetween(); tx.create(target.chunkId, first, node.nodeId, position, "p");
             for (const child of node.children) tx.move(target.chunkId, child.nodeId, first, this.loadedChunk(target.chunkId).projection.nodes.find(n => n.nodeId === child.nodeId)!.position);
             const shell: SlideNodeView = { nodeId: first, tagName: "p", attributes: {}, properties: {}, sourceIdentity: true, parentId: node.nodeId, children: node.children, text: node.text ?? "" };
-            const second = this.splitTextNode(tx, target.chunkId, shell, offset, node.nodeId, presentationPositionBetween(position));
-            if (!node.children.length) { this.createText(tx, target.chunkId, first, ""); this.createText(tx, target.chunkId, second, ""); } return;
+            this.splitTextNode(tx, target.chunkId, shell, offset, node.nodeId, presentationPositionBetween(position)); return;
         }
         for (const [index, candidate] of paragraphs.entries()) { if (paragraphIndex === index || paragraphIndex === undefined && offset <= cursor + (candidate.text?.length ?? 0)) { paragraph = candidate; break; } cursor += candidate.text?.length ?? 0; }
         if (!paragraph || offset < cursor || offset > cursor + (paragraph.text?.length ?? 0)) fail("Invalid paragraph split offset.");
+        if (to > offset) {
+            let start = 0;
+            const firstIndex = paragraphs.indexOf(paragraph!), lastIndex = paragraphs.findIndex(candidate => { start += candidate.text?.length ?? 0; return to <= start; });
+            if (lastIndex > firstIndex) {
+                for (const middle of paragraphs.slice(firstIndex + 1, lastIndex)) tx.deleted(target.chunkId, middle.nodeId, true);
+                return;
+            }
+        }
         const loaded = this.loadedChunk(target.chunkId), source = loaded.projection.nodes.find(n => n.nodeId === paragraph!.nodeId)!, siblings = loaded.projection.nodes.filter(n => n.parentId === source.parentId && !n.deleted), next = siblings[siblings.findIndex(n => n.nodeId === source.nodeId) + 1];
-        const currentParagraph = paragraph ?? fail("Missing paragraph."), id = this.splitTextNode(tx, target.chunkId, currentParagraph, offset - cursor, currentParagraph.parentId, presentationPositionBetween(source.position, next?.position));
-        if (!currentParagraph.children.length) this.createText(tx, target.chunkId, id, "");
+        const currentParagraph = paragraph ?? fail("Missing paragraph."); this.splitTextNode(tx, target.chunkId, currentParagraph, offset - cursor, currentParagraph.parentId, presentationPositionBetween(source.position, next?.position));
     }
     mergeParagraphs(target: PresentationNodeTarget, paragraphIndex: number, options?: KernelOpOptions): Promise<void> { return this.applyAtomicEdits([{ kind: "mergeParagraphs", target, paragraphIndex }], options); }
     private async writeMergeParagraphs(tx: SlideTransaction, target: PresentationNodeTarget, paragraphIndex: number): Promise<void> {
@@ -737,7 +770,7 @@ export class PresentationKernelSession {
         tx.set(target.chunkId, target.nodeId, "attr:style", css);
     }
     clearTextFormat(target: PresentationNodeTarget, from: number, to: number, options?: KernelOpOptions): Promise<void> { return this.applyAtomicEdits([{ kind: "clearTextFormat", target, from, to }], options); }
-    private async writeClearTextFormat(tx: SlideTransaction, target: PresentationNodeTarget, from: number, to: number, decorationGroups?: readonly ("underline" | "line-through")[]): Promise<void> {
+    private async writeClearTextFormat(tx: SlideTransaction, target: PresentationNodeTarget, from: number, to: number, decorationGroups?: readonly ("underline" | "line-through")[], insertion?: { readonly leafId: string; readonly text: string }): Promise<OpEnvelope | undefined> {
         const root = await this.target(target), ranges = this.ranges(root, from, to);
         const fields: KernelMarkKey[] = ["bold", "italic", "underline", "strike", "underlineStyle", "verticalAlign", "fontVariant", "textTransform", "letterSpacing", "color", "fontSize", "ascii", "hAnsi", "eastAsia", "cs"];
         const view = this.loadedChunk(target.chunkId).view, resolver = new SourceStyleResolver([this.styles.themeCss], DEFAULT_DOCUMENT_READ_LIMITS), sources = new Map<string, SourceStyleNode>();
@@ -761,20 +794,28 @@ export class PresentationKernelSession {
         // Partition imported inline ancestors around selected fragments, then
         // strip only the selected shells. No characters are deleted/reinserted.
         type Piece = { id: string; selected: boolean };
-        let offset = 0;
+        let offset = 0, inserted: OpEnvelope | undefined;
         const partition = (node: SlideNodeView): Piece[] => {
             const length = node.text?.length ?? 0, start = offset;
             if (node.from !== undefined && node.to !== undefined) {
                 offset += length;
                 const cuts = [...new Set([0, length, Math.max(0, Math.min(length, from - start)), Math.max(0, Math.min(length, to - start))])].sort((a, b) => a - b);
-                if (cuts.length < 2) return [{ id: node.nodeId, selected: from <= start && to >= start }];
+                const insertHere = insertion?.leafId === node.nodeId;
+                const newPiece = (): Piece => {
+                    const id = this.createText(tx, target.chunkId, node.parentId ?? root.nodeId, insertion!.text);
+                    const op = [...tx.operations].reverse().find(op => op.payload.kind === "text-insert")!;
+                    inserted = { ...op, opId: presentationItem(op.opId, 1) }; return { id, selected: true };
+                };
+                if (cuts.length < 2) return insertHere ? [newPiece(), { id: node.nodeId, selected: false }] : [{ id: node.nodeId, selected: from <= start && to >= start }];
                 const boundaries = new Map<number, ItemId>();
                 for (const cut of cuts.slice(1, -1)) boundaries.set(cut, tx.insert(target.chunkId, node.from + cut, PRESENTATION_TEXT_END + PRESENTATION_TEXT_START).opId);
-                return cuts.slice(0, -1).map((at, index) => {
+                const pieces = cuts.slice(0, -1).flatMap((at, index): Piece[] => {
                     const end = cuts[index + 1]!, id = index === 0 ? node.nodeId : this.cloneShell(tx, target.chunkId, node, node.parentId, presentationPositionBetween());
                     tx.set(target.chunkId, id, "textStart", boundaries.has(at) ? presentationValue(presentationItem(boundaries.get(at)!, 1)) : node.properties.textStart!); tx.set(target.chunkId, id, "textEnd", boundaries.has(end) ? presentationValue(boundaries.get(end)!) : node.properties.textEnd!);
-                    return { id, selected: start + at >= from && start + end <= to };
+                    return [...(insertHere && start + at === from ? [newPiece()] : []), { id, selected: start + at >= from && start + end <= to }];
                 });
+                if (insertHere && start + length === from) pieces.push(newPiece());
+                return pieces;
             }
             const children = node.children.flatMap(partition);
             if (["p", "li", "h1", "h2", "h3", "h4", "h5", "h6"].includes(node.tagName) || node.nodeId === root.nodeId || ["ul", "ol", "table", "tr", "td", "th", "tbody"].includes(node.tagName)) {
@@ -793,6 +834,7 @@ export class PresentationKernelSession {
             });
         };
         partition(root);
+        return inserted;
     }
     setNotes(chunkId: string, text: string, options?: KernelOpOptions): Promise<void> { return this.edit(async (tx) => { validText(text); const view = await this.ensure(chunkId), stories = (view.records.stories ?? []) as unknown as PresentationMetadata["stories"], notes = stories.find(s => s.kind === "notes"); if (notes) {
         const node = view.nodes.get(notes.bodyNodeId ?? notes.rootNodeId) ?? fail("Notes source is absent.");
