@@ -1,6 +1,6 @@
 import { readWorkbookV3SelectionFormat } from "./format-state.js";
 import type { WorkbookV3SelectionFormat } from "./format-state.js";
-import { copyWorkbookFormula, DocumentError, workbookTileId } from "@doffi/core";
+import { workbookSeriesUnit, copyWorkbookFormula, DocumentError, workbookTileId } from "@doffi/core";
 import type { ActorPresence, BranchId, WorkbookKernelSession, WorkbookCellValue, WorkbookV3Cell, WorkbookV3Range } from "@doffi/core";
 import { CanvasWorkbookSurface, DecodedWorkbookViewport } from "@doffi/render";
 import type { CanvasWorkbookSurfaceOptions, WorkbookCanvasHit, WorkbookCanvasSelection } from "@doffi/render";
@@ -34,7 +34,7 @@ export interface WorkbookV3UISession extends WorkbookKernelSession {
   setAxisSize(sheetId: string, axis: "row" | "column", index: number, pixels: number): Promise<readonly string[]>;
 }
 export interface WorkbookV3EditorOptions extends CanvasWorkbookSurfaceOptions {
-  readonly chrome?: WorkbookV3ChromeOptions; readonly mode?: "readonly" | "edit"; readonly disposeSession?: boolean; readonly maxClipboardCells?: number;
+  readonly defaultFillFormat?: "source" | "preserve" | "formatsOnly"; readonly chrome?: WorkbookV3ChromeOptions; readonly mode?: "readonly" | "edit"; readonly disposeSession?: boolean; readonly maxClipboardCells?: number;
   readonly onRequest?: (request: "find" | "print" | "format-cells") => void;
   readonly onSelectionChange?: (selection: WorkbookCanvasSelection) => void;
 }
@@ -42,6 +42,7 @@ const ordered = (selection: WorkbookCanvasSelection): WorkbookCanvasSelection =>
 const inputTarget = (target: EventTarget | null): boolean => { const element = target as HTMLElement | null; return !!element && typeof element.closest === "function" && !!element.closest("input,textarea,select,button,[contenteditable=true]"); };
 const cellInput = (value: string): WorkbookV3Cell => value.startsWith("=") ? { value: null, formula: value } : value === "" ? { value: null } : /^(?:[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)$/i.test(value) && Number.isFinite(Number(value)) ? { value: Number(value) } : /^(TRUE|FALSE)$/i.test(value) ? { value: value.toUpperCase() === "TRUE" } : { value };
 export class WorkbookV3Editor {
+  defaultFillFormat: "source" | "preserve" | "formatsOnly";
   readonly element: HTMLDivElement; readonly surface: CanvasWorkbookSurface; readonly ready: Promise<void>;
   private readonly session: WorkbookV3UISession; private readonly view: HTMLDivElement; private readonly sheetTabs: HTMLSelectElement | undefined; private readonly review: HTMLDivElement | undefined;
   private readonly cleanup: (() => void)[] = []; private readonly peers = new Map<string, ActorPresence>();
@@ -62,7 +63,7 @@ export class WorkbookV3Editor {
     void task.then(() => this.inputCommits.delete(task), () => this.inputCommits.delete(task)); return task;
   }
   constructor(readonly container: HTMLElement, session: WorkbookKernelSession, readonly options: WorkbookV3EditorOptions = {}) {
-    this.session = session as WorkbookV3UISession; this.mode = options.mode ?? "edit"; const doc = container.ownerDocument;
+    this.defaultFillFormat=options.defaultFillFormat??"source"; this.session = session as WorkbookV3UISession; this.mode = options.mode ?? "edit"; const doc = container.ownerDocument;
     this.element = doc.createElement("div"); this.element.dataset.workbookV3Editor = ""; this.element.style.cssText = "position:relative;display:flex;flex-direction:column;width:100%;height:100%;min-height:150px";
     this.view = doc.createElement("div"); this.view.style.cssText = "position:relative;flex:1;min-height:100px";
     this.element.append(this.view); container.append(this.element);
@@ -104,7 +105,7 @@ export class WorkbookV3Editor {
       if (gesture.deferred) this.prepareClipboard();
       if (this.mode !== "edit") return;
       if (gesture.hit.resize && gesture.size !== undefined) { const size = Math.max(0, gesture.size + (gesture.hit.resize === "row" ? event.clientY - gesture.startY : event.clientX - gesture.startX)); run(() => this.session.setAxisSize(this.surface.sheetId, gesture.hit.resize!, gesture.hit.resize === "row" ? gesture.hit.row : gesture.hit.column, size)); }
-      else if (gesture.hit.region === "fillHandle") run(() => this.fill(gesture.selection, this.surface.currentSelection));
+      else if (gesture.hit.region === "fillHandle") run(() => this.fill(gesture.selection, this.surface.currentSelection, {format:this.defaultFillFormat}));
     });
     listen(this.surface.interactionCanvas, "pointercancel", () => { this.gesture = undefined; });
     listen(this.surface.element, "copy", event => { if (this.floating || inputTarget(event.target)) return; event.preventDefault(); if (this.clipboardError) { this.options.onError?.(this.clipboardError); return; } event.clipboardData?.setData("text/plain", this.clipboard); this.captureClipboard(this.clipboard, false); });
@@ -401,12 +402,15 @@ export class WorkbookV3Editor {
     this.surface.invalidate(); await this.surface.settled(); this.prepareClipboard();
   }
   async clear(): Promise<void> { await this.clearSelection("contents"); }
-  async fill(source: WorkbookCanvasSelection, target: WorkbookCanvasSelection, options?: import("@doffi/core").WorkbookV3FillOptions): Promise<void> {
+  async fill(source: WorkbookCanvasSelection, target: WorkbookCanvasSelection, options?: Partial<import("@doffi/core").WorkbookV3FillOptions>): Promise<void> {
     if (this.mode !== "edit") return;
     const from = ordered(source), to = ordered(target); if (this.selectionCellCount(from) > 250000 || this.selectionCellCount(to) > 250000) throw new DocumentError("ResourceLimitExceeded", "填充超过单步 250000 格预算。"); const axis = options?.axis ?? (to.from.row !== from.from.row || to.to.row !== from.to.row ? "row" : "column");
     let mode: "copy" | "series" = "copy";
-    if (!options) { const rows = from.to.row - from.from.row + 1, columns = from.to.column - from.from.column + 1; if (axis === "row" && rows > 1 && columns === 1 || axis === "column" && columns > 1 && rows === 1) { const first = await this.session.getCell(this.surface.sheetId, from.from.row, from.from.column), second = await this.session.getCell(this.surface.sheetId, from.from.row + (axis === "row" ? 1 : 0), from.from.column + (axis === "column" ? 1 : 0)); if (typeof first.value === "number" && typeof second.value === "number" && !first.formula && !second.formula) mode = "series"; } }
-    await this.change(() => this.session.fillRange(this.surface.sheetId, from, to, options ?? { mode, axis, format: "source" }));
+    if (options?.mode === undefined) {
+      const merges=(this.session.getStyles().workbook.sheets.find(sheet=>sheet.sheetId===this.surface.sheetId)!.metadata as unknown as {merges?:readonly import("@doffi/core").WorkbookRange[]})?.merges??[],other=axis==="row"?"column":"row",firstMerge=merges.find(merge=>merge.from.row===from.from.row&&merge.from.column===from.from.column),logicalLine=from.from[other]===from.to[other]||firstMerge?.to[other]===from.to[other];
+      if(logicalLine){const unit=workbookSeriesUnit(from,merges,axis);if(from.to[axis]-from.from[axis]+1>=2*unit){const first=await this.session.getCell(this.surface.sheetId,from.from.row,from.from.column),second=await this.session.getCell(this.surface.sheetId,from.from.row+(axis==="row"?unit:0),from.from.column+(axis==="column"?unit:0));if(typeof first.value==="number"&&typeof second.value==="number"&&!first.formula&&!second.formula)mode="series";}}
+    }
+    await this.change(() => this.session.fillRange(this.surface.sheetId, from, to, {mode:options?.mode??mode,axis,format:options?.format??this.defaultFillFormat}));
   }
   async reviewBranch(branchId: `sug:${string}`, accept: boolean, hunkId?: string): Promise<void> { if (this.mode !== "edit") return; if (hunkId) await (accept ? this.session.acceptHunk(branchId, hunkId) : this.session.rejectHunk(branchId, hunkId)); else await (accept ? this.session.acceptBranch(branchId) : this.session.rejectBranch(branchId)); }
   async revertAgentRun(agentRunId: string): Promise<void> { if (this.mode === "edit") await this.session.revertAgentRun(agentRunId); }
