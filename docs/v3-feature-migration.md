@@ -1,6 +1,6 @@
 # V1 → v3 用户功能迁移清单
 
-核对日期：2026-12-10。冻结对照：清理前主线 `a0573aacf72074ed021a24d457335e855fabadb9`；阶段 0／1 起点 `f0fb57bd`（#46），历史分支 `feat/v3-migration-excel-preview`；阶段 2 基于 main `b13f8bd9`，实施分支 `feat/v3-migration-workbench`。阶段 3 基于 main `f1cd5b63`，本地分支 `feat/v3-migration-daily-editing`，当前修复源码 `a02c561d`（初始阶段 3 实现 `9883f7ff`）；实现与验证见文末阶段 3 记录。以当前 v3 为唯一实现主线，历史版本仅用于核对真实行为与迁移有效测试，不恢复旧 Session、单 HTML 持久化包或全量单元格 DOM。
+核对日期：2026-12-10。冻结对照：清理前主线 `a0573aacf72074ed021a24d457335e855fabadb9`；阶段 0／1 起点 `f0fb57bd`（#46），历史分支 `feat/v3-migration-excel-preview`；阶段 2 基于 main `b13f8bd9`，实施分支 `feat/v3-migration-workbench`。阶段 3 基于 main `f1cd5b63`，本地分支 `feat/v3-migration-daily-editing`，当前收口源码 `1b7957e1`（上一轮修复 `a02c561d`；初始阶段 3 实现 `9883f7ff`）；实现与验证见文末阶段 3 记录。以当前 v3 为唯一实现主线，历史版本仅用于核对真实行为与迁移有效测试，不恢复旧 Session、单 HTML 持久化包或全量单元格 DOM。
 
 本清单登记已有用户功能的迁移工作，不替换 R1／R2／R3 编号、放宽既有性能门槛或重写历史验收。旧 [Office 覆盖表](office-feature-coverage.md)及[功能缺口](office-feature-gaps.md)记录的是 V1 阶段；其中的“已完成”和指向已删除代码的引用不能作为 v3 完成证明。
 
@@ -2305,5 +2305,98 @@ W03 的拼音／带圈字／首字下沉／chineseLayout 和 W23 文本效果、
 Core CRDT fuzz：7／7 通过，退出 0。五副本 10,024 操作为 1950.41ms（生成 285.47ms／合并 653.18ms）；10,100 次顺序／中间编辑 39.95ms，平均 0.003956ms/op；5,000 次中间编辑／200 marks 为 233.05ms；确认擦除 51,200 字节后快照 51,763 → 830 字节。原阈值和所有收敛／历史／快照断言保持不变。
 
 约束核对：scripts 文件数仍为 **16**，本轮没有修改 scripts、基准阈值、负载或断言，没有设置 `DOFFI_UPDATE_ACCEPTANCE=1`；外部 `/home/danny/stress-600p.docx` 只交给官方 Word 基准，未复制进仓库；`fonts/local/` 和该 DOCX 均未进入提交。当前报告的全部已测热路径摘要计数保持 **0**，详见 `final-constraints.json`。原生重开及浏览器自动化不等于 Microsoft Office／WPS、OS IME、精确旧版浏览器或 M5 实机验收；原有后续阶段保留项继续开放。
+
+**当前源码 Apple M5 性能验收：待复测**。
+
+
+### 阶段 3 100% V1 复原收口（2026-12-10，源码 `1b7957e1`）
+
+本轮从用户指定的 `feat/v3-migration-daily-editing` / `26fa6f73` 继续。共享 Wave 0 为 `d7964776`，Word 为 `45dcb2c2`，Workbook 为 `8c88736a`，Presentation 为 `4c638aad`；三份临时 worktree 从 Wave 0 提交创建，文件集合两两交集为空，并按 Word → Workbook → Presentation 顺序合回。三份临时 worktree 和本轮临时分支已删除，原有其它 worktree 保留。`80145988` 更新共享 E2E 和跨文档组合回归；`1b7957e1` 补齐冷分片段落混合态及测试类型标注，是本轮最终实施／测试源码。main 未修改，没有 push、publish、合并 main 或启动阶段 4。
+
+**当前源码 Apple M5 性能验收：待复测**。本轮“100%”限于用户列出的阶段 3 日常格式和交互收口计划；既有阶段 4～8、原生 Office／WPS、OS IME 和精确旧浏览器实机边界继续保留。此前 `a02c561d` 及历史 M5 结果不替代本轮源码的 M5 验收。
+
+实施及自动回归范围：
+
+- 共享控件（B4、G1、M9）：ComboBox 聚焦错误不随普通 update 丢失；高亮仅保留 15 色和无颜色；透明色条为 `#d0d0d0`。共享 CSS 一次补齐混合色条、样式列表／样本砖块、段落／边框／填充预览和 Excel 8×4 调色板。Wave 0 构建与 foundation 6 项通过后才创建 worktree。
+- Word（B1～B3、M1～M6、G2～G16）：分开段落和 run CSS；多段及冷分片段落混合态不加载中间冷块；从 baseline 和持久 styles 同步剥离覆写／删除样式的全部旧类，保留 WeakMap 和单 styles 块；样式四标志、语言、条带、cell／row 及五组件条件区域可编辑、剪贴板传递并原生重开。补齐九级符号／层次编号、各级独立图片与清除、JPEG/WebP、冷块后续列表保留级别和单步撤销、重启／跨文档编号 CSS；叶级底纹和可逆预览覆盖保留页与高亮优先。补齐 Ribbon、折叠光标单词大小写、键盘格式快照、原生图片文件粘贴、上下文窗口、段落／边框／制表位预览及样式管理流程。
+- Workbook（G17～G21、M7）：32 色快捷填充及预览、双下划线／删除线预览、数字分类说明、旋转冲突反馈和中文缺色错误；保留规定的 textbox 和始终可见数字代码。命名样式嵌套窗口同步外层值与基准，清理旧颜色别名，保留其它组与原生绑定；切换工作表／操作清理复制名称冲突。Ribbon 混合态及默认色条、样式 active、10 磅大字号步进、可配置当前填充格式和合并逻辑种子均有回归。单格可打开填充菜单配置格式模式，实际填充命令继续各自门控。
+- Presentation（G22～G23、M8）：上标／下标及五种下划线的命令和裂开菜单、正确 active／mixed、大字号步进、字体窗口入口、RGB 回显、互斥 indeterminate 清理、双页签预览和 40pt 预览上限；PPTX 重开继续显示上标 active。
+
+两处必要的同波依赖补修仍保持互斥：Word 的 `asset-references.ts` 原先只收集 PNG，新增 JPEG/WebP 定义若不补收集会在无快照 flush 的原生导出中缺失引用；PPT 的 `presentation-v3/state.ts` 原先只识别 super/sub，需要把原生重开的正／负百分比基线读为上／下标。未修改共享 `styles.ts` 的 Wave 1 内容。文件集合原始记录为 `.cache/v3-stage3-100pct/file-isolation.json`。
+
+7 项防踩坑均有当前源测试：无格式快照的 Ctrl/⌘+Shift+V 不 preventDefault；样式名读取 `<small>` 并验证 `AaBbCcDd` 样本；已有样式类型禁用、新建后刷新基于样式且保留 select；共享 E2E 使用 `○ 空心圆点`；选择性粘贴保留 size=5 及 html/formatted/plain/unicode/image；Excel 指定字段继续为 textbox；图片项目符号仍为 9pt×9pt，制表位按钮为“设置”，格式刷退出还原“格式刷”。
+
+最终源码构建、边界、兼容、完整类型检查和全仓 **151 文件／1664 项全部通过**（增加 35 项用例，无新增测试文件；原始退出码 0，real 505.67s）。独立 Plain JS／React 19／Node 消费 4 项、三格式原生输出重开 3 项、工作台 8 项连续三轮、foundation 6 项连续三轮、Node 渲染服务、LAN HTTP Smoke（errors: []）和 Core CRDT fuzz 7 项均通过。全仓及后续功能／基准命令执行时工作区干净，账本记录的源码均为 `1b7957e1`。
+
+所有本机命令串行执行；验证命令逐条由 `/usr/bin/time -p` 计时。原始 stdout/stderr、`.time`、每条命令 JSON、完整 `validation-ledger.jsonl` / `validation-ledger.json` 和 Vitest `final-vitest.json` 保存于 `.cache/v3-stage3-100pct/`。下表保留最终源码那轮命令的原始值，先前同名结果以 attempt 后缀独立保留。
+
+| 原始日志 | 实际命令 | real / user / sys（秒） | 原始退出码 |
+| --- | --- | ---: | ---: |
+| `final-01-diff-attempt2.log` | `git diff --check main...HEAD` | 0.03 / 0.02 / 0.00 | 0 |
+| `final-02-build-attempt3.log` | `pnpm run build` | 16.86 / 27.54 / 1.96 | 0 |
+| `final-03-boundaries-attempt2.log` | `pnpm run check:boundaries` | 2.05 / 3.14 / 0.16 | 0 |
+| `final-04-compat-attempt2.log` | `pnpm run check:compat` | 3.76 / 5.17 / 0.25 | 0 |
+| `final-05-typecheck-attempt2.log` | `pnpm run typecheck:built` | 33.99 / 52.18 / 2.13 | 0 |
+| `final-06-all-tests.log` | `pnpm exec vitest run --maxWorkers=1 --reporter=verbose --reporter=json --outputFile=.cache/v3-stage3-100pct/final-vitest.json` | 505.67 / 562.92 / 62.66 | 0 |
+| `final-07-package-consumption.log` | `pnpm exec vitest run --maxWorkers=1 tests/package-consumption.test.ts` | 30.95 / 41.12 / 3.01 | 0 |
+| `final-08-playground-output.log` | `pnpm exec vitest run --maxWorkers=1 tests/playground-v3-output.test.ts` | 1.81 / 1.84 / 0.39 | 0 |
+| `final-09-workbench-repeat1.log` | `pnpm exec vitest run --maxWorkers=1 tests/playground-v3-workbench.test.ts` | 32.98 / 23.56 / 5.75 | 0 |
+| `final-10-workbench-repeat2.log` | `pnpm exec vitest run --maxWorkers=1 tests/playground-v3-workbench.test.ts` | 32.96 / 23.39 / 5.80 | 0 |
+| `final-11-workbench-repeat3.log` | `pnpm exec vitest run --maxWorkers=1 tests/playground-v3-workbench.test.ts` | 33.36 / 24.28 / 5.70 | 0 |
+| `final-12-foundation-repeat1.log` | `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/workbench-v3-foundation.test.ts` | 4.69 / 5.03 / 0.85 | 0 |
+| `final-13-foundation-repeat2.log` | `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/workbench-v3-foundation.test.ts` | 4.66 / 4.93 / 0.82 | 0 |
+| `final-14-foundation-repeat3.log` | `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/workbench-v3-foundation.test.ts` | 4.70 / 4.86 / 0.77 | 0 |
+| `final-15-node-render-service.log` | `(cwd: packages/node) pnpm exec vitest run tests/render-service.test.ts` | 5.27 / 3.94 / 0.77 | 0 |
+| `final-16-lan-smoke.log` | `node scripts/v3-wave-b-smoke.mjs` | 7.03 / 6.96 / 1.39 | 0 |
+| `final-17-core-crdt-fuzz.log` | `pnpm exec vitest run --maxWorkers=1 --silent=false packages/core/tests/kernel-crdt-fuzz.test.ts` | 3.15 / 3.97 / 0.27 | 0 |
+| `final-18-word-benchmark.log` | `env DOFFI_STRESS_DOCX=/home/danny/stress-600p.docx node scripts/phase2-4-word-acceptance.mjs` | 280.73 / 58.02 / 5.19 | 1 |
+| `final-19-workbook-benchmark.log` | `node scripts/phase3-2-workbook-ui-benchmark.mjs` | 12.40 / 11.37 / 2.91 | 1 |
+| `final-20-presentation-benchmark.log` | `node scripts/phase4-2-presentation-ui-benchmark.mjs` | 7.23 / 4.86 / 0.55 | 0 |
+| `final-21-node-benchmark.log` | `node scripts/phase5-1-node-benchmark.mjs` | 13.79 / 17.59 / 0.81 | 1 |
+
+四项官方基准各实际运行一次，原始退出码 **1 / 1 / 0 / 1**；没有修改脚本、阈值、负载或断言，没有为本机 i3 时延继续调优。报告写入时间均晚于各自命令开始时间，fresh-report 全为 true；覆盖前报告保存在 `prior-*-metrics.json`，本轮原始报告为 `final-*-metrics.json`，没有用旧缓存冒充本次结果。
+
+| 本轮原始 JSON | SHA-256 | fresh-report |
+| --- | --- | --- |
+| `final-word-metrics.json` | `d7c473b89a5ead99adc64f5762317882bd9eb14397180153d75cac1e379a8b07` | true |
+| `final-workbook-metrics.json` | `d0aca0449984d24e079b27032af1f21a4aac167b4be8790b0c9e1fca48aeff1a` | true |
+| `final-presentation-metrics.json` | `71e3fcbf228fffcb892c0fd7dd403004e6976fce47c43fdb3b9bcb2b74926f7b` | true |
+| `final-node-metrics.json` | `c3990ee774b3fb6f5cc97ab3d4935fc5acb9cc32778e93e3f43d778022cef02a` | true |
+
+- **Word**：`realOriginalMeasured: true`，实际测量合成 1760 页来源、未修改外部原稿和内存 TOC 变体。三个来源的源还原、锚点／修订、剪贴板、IME、表格、Agent、DOM 和释放等非时延条件通过，errors 均为空。原始外部样本没有原生 TOC，原样保留 `tocMs: null` / `tocApplicable: false`。失败时延：合成 TOC 1608.6000000238419ms（原 <1000）、样式 56.700000047683716ms、合并 51.199999928474426ms（原 <50）；原稿样式 197.79999995231628ms、合并 102ms、修订 1598.6999999284744ms（原 <300）、输入最大 92.39999997615814ms（原 <50）；TOC 变体 TOC 1755.3999999761581ms、样式 147.20000004768372ms、合并 108.70000004768372ms、修订 1651.7000000476837ms。三来源审阅最大 32.300000071525574 / 58.799999952316284 / 52.89999997615814ms，未达原 <30ms。
+- **Workbook**：500,000 行／10,000,000 格／5,000 公式，功能、像素、Canvas／IME 身份、结构、Agent、释放与零摘要条件通过；帧间隔 p95 为 16.700000000000728ms，掉帧 0。120 次 paint 中 3 次为 16.899999976158142 / 18.5 / 16.199999928474426ms，未满足原 every-frame <16ms，不能用 p95 通过替代逐帧门禁。
+- **Presentation**：200 页官方基准 passed=true；冷开 213.80000007152557ms、冷跳第 150 页 9.899999976158142ms、帧间隔 p95 16.799999999999272ms、掉帧 2，原门禁全部通过。
+- **Node**：实际测量三个大纲：Word 6.360910999999987ms、PPT 5.422692000000097ms、Workbook 10.430534999999509ms，均 readChunk=0、assetDigest=0。Workbook 超过原 <10ms 后按原断言提前退出；**三个原生／PDF 流水线性能测量未执行，pipelines: []**。独立 Node 包消费和渲染服务已通过功能验证，不能替代这部分待复测的性能证据。
+
+Core CRDT fuzz 原始输出：五副本 10,024 操作 1849.99ms（生成 262.06ms／合并 601.13ms）；10,100 次顺序／中间编辑 42.79ms，平均 0.004237ms/op；5,000 次中间编辑／200 marks 为 227.06ms；擦除 51,200 字节后快照 51,763 → 830 字节。保留全部原阈值、收敛、历史与快照断言。
+
+开发期原始失败保留：520 行挂载曾实测 **413.39999997615814ms / 原 <400ms**（`word-extra-tests-repeat.log`），没有调优或放宽。其它失败包括新增循环／只读类型、简写 padding 与展开属性的断言、缺失 JPEG/WebP 收集器、未生成叶级 wrapper 的新夹具、datalist textbox 角色和样式菜单角色、嵌套颜色别名／默认透明色条／单格填充菜单门控、Worker 代理未采用测试中的方法替换、PPTX 百分比基线，以及样式删除后再读取样本的测试时序。产品问题和测试夹具／类型问题分别修复，当前全仓通过；未删除任何先红后绿或 i3 原始测量。
+
+<details>
+<summary>开发期失败命令原始退出码与计时（完整命令及 stdout/stderr 见同名 JSON／log）</summary>
+
+| 保留日志 | real / user / sys（秒） | 原始退出码 |
+| --- | ---: | ---: |
+| `word-build.log` | 21.08 / 34.34 / 1.04 | 1 |
+| `word-build-attempt2.log` | 49.25 / 71.22 / 1.83 | 2 |
+| `word-core-tests.log` | 28.91 / 25.88 / 3.13 | 1 |
+| `word-core-tests2.log` | 18.15 / 15.03 / 1.58 | 1 |
+| `word-extra-tests-repeat.log` | 18.43 / 15.04 / 1.66 | 1 |
+| `word-targeted-final.log` | 41.04 / 30.67 / 3.68 | 1 |
+| `word-leaf-test.log` | 2.50 / 3.00 / 0.44 | 1 |
+| `workbook-build.log` | 49.16 / 71.34 / 1.97 | 2 |
+| `workbook-tests.log` | 73.27 / 14.21 / 1.97 | 1 |
+| `workbook-tests-expanded.log` | 83.34 / 22.73 / 3.20 | 1 |
+| `workbook-targeted-debug.log` | 9.57 / 8.87 / 1.23 | 1 |
+| `workbook-tests-final.log` | 25.51 / 23.57 / 3.16 | 1 |
+| `workbook-conflict-diagnostic-attempt2.log` | 3.58 / 3.19 / 0.45 | 1 |
+| `workbook-conflict-debug2-attempt2.log` | 2.64 / 2.94 / 0.43 | 1 |
+| `ppt-tests-expanded.log` | 13.65 / 7.60 / 1.33 | 1 |
+| `wave2-combination-check.log` | 24.22 / 18.07 / 2.45 | 1 |
+| `final-05-typecheck.log` | 33.46 / 51.43 / 2.10 | 2 |
+
+</details>
+
+约束核对：scripts 仍为 **16**，相对 `26fa6f73` 无 scripts 差异；未设置 `DOFFI_UPDATE_ACCEPTANCE=1`；外部 `/home/danny/stress-600p.docx` 仅交给官方基准，未复制／提交外部原稿或 fonts/local。`definition-overlay.ts` WeakMap、`state.ts` 的 this.resolver、Word galleryCatalog 和 Workbook lastProbe 守卫保持。全部已测热路径摘要计数为 **0**；每个原始 JSON 的计数路径与 fresh 状态见 `final-constraints.json`。完整本机通过不代表未执行的 Node 流水线性能或新的原生 Office／WPS、OS IME、精确旧浏览器实机证据。
 
 **当前源码 Apple M5 性能验收：待复测**。
