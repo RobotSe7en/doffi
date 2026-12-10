@@ -32,7 +32,7 @@ export function createWorkbenchColorMenu(parent: HTMLElement, options: Workbench
   let config = options, color = options.value ?? (options.highlight ? "#ffff00" : "#000000"), disposed = false, chosen = false, recent = color;
   element.className = "wb-color-picker wb-split-button"; button.type = toggle.type = "button"; toggle.textContent = "▾"; element.append(button, toggle); parent.append(element);
   const end = (): void => config.onHover?.(null);
-  const apply = (value: string): void => { if (disposed || button.disabled) return; end(); menu.close(); color = recent = value; chosen = true; sync(); void Promise.resolve().then(() => config.apply(value)).catch(config.onError ?? (() => {})); };
+  const apply = (value: string): void => { if (disposed || button.disabled) return; end(); menu.close(); color = recent = value; config = { ...config, value }; chosen = true; sync(); void Promise.resolve().then(() => config.apply(value)).catch(config.onError ?? (() => {})); };
   const menu = createWorkbenchMenu({ container: element, trigger: options.split === false ? button : toggle, label: options.label, items: () => [], onClose: end, ...(options.onError ? { onError: options.onError } : {}),
     beforeOpen(popup) {
       popup.classList.add("wb-color-menu");
@@ -83,7 +83,7 @@ export function createWorkbenchColorMenu(parent: HTMLElement, options: Workbench
   button.addEventListener("pointerdown", event => event.preventDefault(), { signal }); button.addEventListener("mousedown", event => event.preventDefault(), { signal });
   button.addEventListener("click", () => { if (config.split !== false) apply(recent); }, { signal });
   const update = (next: Partial<WorkbenchColorMenuOptions>): void => {
-    if (disposed || Object.entries(next).every(([key, value]) => key === "disabled" ? !!config.disabled === !!value : config[key as keyof WorkbenchColorMenuOptions] === value)) return;
+    if (disposed || Object.entries(next).every(([key, value]) => key === "value" ? color === value : key === "disabled" ? !!config.disabled === !!value : config[key as keyof WorkbenchColorMenuOptions] === value)) return;
     end(); config = { ...config, ...next }; if (next.value !== undefined) { color = next.value; if (!chosen) recent = color; } menu.close(); sync();
   };
   sync(); return { element, button, toggle, popup: menu.element, update, setValue: value => update({ value }), setDisabled: disabled => update({ disabled }), open, close: () => menu.close(), dispose(): void { if (disposed) return; disposed = true; menu.dispose(); controller.abort(); element.remove(); } };

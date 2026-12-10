@@ -71,13 +71,12 @@ export function createWorkbenchComboBox(parent: HTMLElement, options: WorkbenchC
       const error = await config.commit(next);
       if (disposed) return false;
       if (typeof error === "string") { dirty = true; report(error); return false; }
-      current = next; dirty = false; input.value = config.displayValue?.(next) ?? next; clearError();
+      current = next; config = { ...config, value: next }; dirty = false; input.value = config.displayValue?.(next) ?? next; clearError();
       if (font()) recent = [next, ...recent.filter(value => value !== next)].slice(0, 12);
       return true;
     } catch (error) { if (!disposed) { dirty = true; report(error); config.onError?.(error); } return false; }
     finally { pending = false; if (!disposed) syncDisabled(); }
   };
-  const section = (value: string): string => config.section?.(value) ?? (font() ? values(config.themeFonts).includes(value) ? "主题字体" : [...values(config.recentFonts), ...recent].includes(value) ? "最近使用的字体" : (CJK_FONTS as readonly string[]).includes(value) ? "常用中文字体" : "西文与系统字体" : "");
   const mark = (): void => {
     popup.querySelectorAll<HTMLElement>('[role="option"]').forEach((button, index) => button.setAttribute("aria-selected", String(index === active || active < 0 && choices[index] === current)));
     const button = popup.querySelectorAll<HTMLElement>('[role="option"]')[active];
@@ -86,14 +85,17 @@ export function createWorkbenchComboBox(parent: HTMLElement, options: WorkbenchC
   };
   const render = (): void => {
     hover(null); popup.replaceChildren();
-    const all = Array.from(new Set([...(font() ? [...values(config.themeFonts), ...values(config.recentFonts), ...recent, ...CJK_FONTS] : []), ...values(config.options), ...localFonts]));
+    const themeList = values(config.themeFonts), recentList = [...values(config.recentFonts), ...recent], themeSet = new Set(themeList.map(value => value.toLowerCase())), recentSet = new Set(recentList.map(value => value.toLowerCase())), cjkSet = new Set(CJK_FONTS.map(value => value.toLowerCase())), fontList = values(config.fonts), missingSet = new Set(values(config.missingFonts).map(value => value.toLowerCase()));
+    const groupOf = (value: string): string => config.section?.(value) ?? (font() ? themeSet.has(value.toLowerCase()) ? "主题字体" : recentSet.has(value.toLowerCase()) ? "最近使用的字体" : cjkSet.has(value.toLowerCase()) ? "常用中文字体" : "西文与系统字体" : "");
+    const all = Array.from(new Set([...(font() ? [...themeList, ...recentList, ...CJK_FONTS] : []), ...values(config.options), ...localFonts]));
     choices = all.filter(value => !dirty || value.toLocaleLowerCase().includes(input.value.toLocaleLowerCase()));
-    if (font() || config.section) { const groups = new Map<string, string[]>(); for (const value of choices) { const key = section(value); if (!groups.has(key)) groups.set(key, []); groups.get(key)!.push(value); } choices = Array.from(groups.values()).flat(); }
+    let grouped: [string, string][] = choices.map(value => [groupOf(value), value]);
+    if (font() || config.section) { const groups = new Map<string, [string, string][]>(); for (const item of grouped) { if (!groups.has(item[0])) groups.set(item[0], []); groups.get(item[0])!.push(item); } grouped = Array.from(groups.values()).flat(); choices = grouped.map(item => item[1]); }
     let prior: string | undefined;
-    choices.forEach((value, index) => {
-      const group = section(value); if (group && group !== prior) { const heading = document.createElement("div"); heading.className = "wb-option-section"; heading.textContent = group; heading.setAttribute("role", "presentation"); popup.append(heading); } prior = group;
+    grouped.forEach(([group, value], index) => {
+      if (group && group !== prior) { const heading = document.createElement("div"); heading.className = "wb-option-section"; heading.textContent = group; heading.setAttribute("role", "presentation"); popup.append(heading); } prior = group;
       const button = document.createElement("button"); button.type = "button"; button.tabIndex = -1; button.setAttribute("role", "option"); button.id = id + "-" + index; button.textContent = value;
-      if (font()) { button.style.fontFamily = resolveWordWebFontPreview(values(config.fonts), config.previewFamily?.(value) ?? value).stack; if (values(config.missingFonts).some(name => name.toLowerCase() === value.toLowerCase())) { const missing = document.createElement("span"); missing.className = "wb-font-missing"; missing.textContent = "缺失"; button.append(missing); button.title = "字体缺失：" + value + "；预览使用替代字体，源字体名保持不变"; button.setAttribute("aria-label", value + "（字体缺失）"); } }
+      if (font()) { button.style.fontFamily = resolveWordWebFontPreview(fontList, config.previewFamily?.(value) ?? value).stack; if (missingSet.has(value.toLowerCase())) { const missing = document.createElement("span"); missing.className = "wb-font-missing"; missing.textContent = "缺失"; button.append(missing); button.title = "字体缺失：" + value + "；预览使用替代字体，源字体名保持不变"; button.setAttribute("aria-label", value + "（字体缺失）"); } }
       button.addEventListener("pointerenter", () => { active = index; mark(); });
       button.addEventListener("click", () => { dirty = true; void apply(value); }); popup.append(button);
     });
@@ -125,7 +127,7 @@ export function createWorkbenchComboBox(parent: HTMLElement, options: WorkbenchC
   const prevent = (event: Event): void => { if (!(event.target as Element).matches('input[type="color"],input[type="text"]')) event.preventDefault(); };
   popup.addEventListener("pointerdown", prevent, { signal }); popup.addEventListener("mousedown", prevent, { signal });
   toggle.addEventListener("pointerdown", event => event.preventDefault(), { signal }); toggle.addEventListener("mousedown", event => event.preventDefault(), { signal });
-  toggle.addEventListener("click", () => { if (popup.hidden) { dirty = false; input.value = current; open(); input.focus({ preventScroll: true }); } else close(); }, { signal });
+  toggle.addEventListener("click", () => { if (popup.hidden) { dirty = false; input.value = config.displayValue?.(current) ?? current; open(); input.focus({ preventScroll: true }); } else close(); }, { signal });
   popup.addEventListener("pointerleave", () => hover(null), { signal });
   input.addEventListener("input", () => { dirty = true; active = -1; clearError(); open(); }, { signal });
   input.addEventListener("keydown", event => {
@@ -143,12 +145,13 @@ export function createWorkbenchComboBox(parent: HTMLElement, options: WorkbenchC
   document.addEventListener("scroll", scroll, { capture: true, signal }); const root = element.getRootNode(); if (root !== document) { root.addEventListener("scroll", scroll, { capture: true, signal }); root.addEventListener("focusin", outsideFocus, { capture: true, signal }); }
   view.addEventListener("blur", close, { signal }); view.addEventListener("resize", close, { signal });
   const update = (next: Partial<WorkbenchComboBoxOptions>): void => {
-    if (disposed || initialized && Object.entries(next).every(([key, value]) => key === "disabled" ? !!config.disabled === !!value : config[key as keyof WorkbenchComboBoxOptions] === value)) return;
+    if (disposed || initialized && Object.entries(next).every(([key, value]) => key === "value" ? current === value : key === "disabled" ? !!config.disabled === !!value : config[key as keyof WorkbenchComboBoxOptions] === value)) return;
     initialized = true;
     hover(null); config = { ...config, ...next }; input.setAttribute("aria-label", config.label); input.placeholder = config.label; toggle.setAttribute("aria-label", "展开" + config.label); popup.setAttribute("aria-label", config.label + "选项");
-    if (next.value !== undefined) { current = next.value; if (!dirty) input.value = config.displayValue?.(current) ?? current; }
+    if (next.value !== undefined && next.value !== current) { current = next.value; if (input !== (element.getRootNode() as Document | ShadowRoot).activeElement) { dirty = false; input.value = config.displayValue?.(current) ?? current; clearError(); } }
     if (config.commandId) input.dataset.commandId = toggle.dataset.commandId = config.commandId; clearError(); syncDisabled(); if (!popup.hidden) { render(); position(); }
   };
+  input.value = config.displayValue?.(current) ?? current;
   update(options);
   return { element, input, toggle, popup, update, setValue: value => update({ value }), setOptions: options => update({ options }), setDisabled: disabled => update({ disabled }), open, close,
     dispose(): void { if (disposed) return; disposed = true; close(); controller.abort(); element.remove(); } };

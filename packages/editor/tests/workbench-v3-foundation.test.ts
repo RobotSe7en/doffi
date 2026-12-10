@@ -131,14 +131,15 @@ window.daily = { ...combo, ...color, ...pane, createWorkbenchDialog, attachWorkb
       const oldHeight = document.body.style.minHeight; document.body.style.minHeight = "2000px";
       window.scrollTo(0, 20); combo.open(); await new Promise(yes => setTimeout(yes, 40));
       const queuedScroll = window.scrollY === 20 && !combo.popup.hidden;
-      window.scrollTo(0, 40); await new Promise(yes => setTimeout(yes, 40));
+      window.scrollTo(0, 40); await new Promise<void>(yes => requestAnimationFrame(() => requestAnimationFrame(() => yes())));
+      const scrollDeadline = performance.now() + 300; while (!combo.popup.hidden && performance.now() < scrollDeadline) await new Promise(yes => setTimeout(yes, 10));
       const movedScroll = combo.popup.hidden && hovered[hovered.length - 1] === null;
       window.scrollTo(0, 0); document.body.style.minHeight = oldHeight; await new Promise(yes => setTimeout(yes, 40));
       const colors: string[] = [], previews: (string | null)[] = []; const color = api.createWorkbenchColorMenu(parent, { label: "字色", themeColors: () => Array(10).fill("#123456"), apply: (value: string) => colors.push(value), onHover: (value: string | null) => previews.push(value) });
       color.open(); const matrix = color.popup.querySelector(".wb-color-grid"), swatches = matrix.querySelectorAll("button"); const count = swatches.length, dynamic = swatches[0].dataset.color === "#123456"; swatches[1].focus(); swatches[1].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true })); const gridKey = shadow.activeElement === swatches[11];
       const hex = color.popup.querySelector('input[type="text"]'); hex.value = "#aBcD12"; color.popup.querySelector(".wb-custom-color button").click(); await new Promise(yes => setTimeout(yes, 0)); const custom = colors[0] === "#abcd12" && previews[previews.length - 1] === null;
       color.setValue("#000000"); color.button.click(); await new Promise(yes => setTimeout(yes, 0)); const recentColor = colors[1] === "#abcd12";
-      color.open(); color.popup.querySelector(".wb-color-swatch").focus(); color.setDisabled(false); color.setValue("#000000"); const colorStable = !color.popup.hidden;
+      color.setValue("#000000"); color.open(); color.popup.querySelector(".wb-color-swatch").focus(); color.setDisabled(false); color.setValue("#000000"); const colorStable = !color.popup.hidden;
       combo.input.focus(); const colorBlur = color.popup.hidden && previews[previews.length - 1] === null;
       combo.toggle.click(); const comboFocus = shadow.activeElement === combo.input; triggerFocus();
       function triggerFocus(): void { const outside = document.createElement("button"); parent.append(outside); outside.focus(); outside.remove(); }
@@ -162,5 +163,49 @@ window.daily = { ...combo, ...color, ...pane, createWorkbenchDialog, attachWorkb
       return { inputScroll, deniedFonts, systemFonts, lateLocalDisposed, queuedScroll, movedScroll, internalScroll, stableUpdate, recentColor, colorStable, colorBlur, comboFocus, comboBlur, groups, cancelled, debounced, filtered, active: !!active, committed, count, dynamic, gridKey, custom, highlights, exclusive, paneFocus, fieldDisposed, fieldId: !!fieldId, gated, launched, disposed: !combo.element.isConnected && !color.element.isConnected, secure: window.isSecureContext };
     });
     expect(result).toMatchObject({ inputScroll: true, deniedFonts: true, systemFonts: true, lateLocalDisposed: true, queuedScroll: true, movedScroll: true, internalScroll: true, stableUpdate: true, recentColor: true, colorStable: true, colorBlur: true, comboFocus: true, comboBlur: true, groups: ["主题字体", "最近使用的字体", "常用中文字体", "西文与系统字体"], cancelled: true, debounced: true, filtered: true, active: true, committed: true, count: 60, dynamic: true, gridKey: true, custom: true, highlights: 15, exclusive: true, paneFocus: true, fieldDisposed: true, fieldId: true, gated: true, launched: 0, disposed: true, secure: false }); expect(h.errors).toEqual([]);
+  } finally { await h.close(); }
+});
+
+
+it("restores committed control values and closes dialogs before later focus or selection changes", async () => {
+  const h = await createWorkbenchV3Browser({ entry: `
+import { createWorkbenchComboBox } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/workbench-v3/combobox.ts")};
+import { createWorkbenchColorMenu } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/workbench-v3/color-picker.ts")};
+import { createWorkbenchDialog } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/workbench-v3/dialog.ts")};
+import { loadWordWebFonts } from ${JSON.stringify(workbenchRepository + "/packages/render/src/fonts.ts")};
+window.regressions = { createWorkbenchComboBox, createWorkbenchColorMenu, createWorkbenchDialog, loadWordWebFonts };` });
+  try {
+    const result = await h.page.evaluate(async () => {
+      const api = (window as unknown as Record<string, any>).regressions, parent = document.getElementById("host")!;
+      const tick = (): Promise<void> => new Promise(yes => setTimeout(yes, 30));
+      const combo = api.createWorkbenchComboBox(parent, { label: "字体", value: "宋体", options: ["宋体", "Arial"], displayValue: (value: string) => "显示 " + value, commit: (value: string) => value === "bad" ? "invalid font" : undefined });
+      combo.input.value = "Arial"; combo.input.dispatchEvent(new Event("input")); combo.input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" })); await tick();
+      combo.setValue("宋体"); const restored = combo.input.value === "显示 宋体";
+      combo.input.focus(); combo.input.value = "Ar"; combo.input.dispatchEvent(new Event("input")); const option = combo.popup.querySelector('[role="option"]'); combo.setValue("宋体");
+      const dirty = combo.input.value === "Ar" && !combo.popup.hidden && combo.popup.querySelector('[role="option"]') === option;
+      combo.input.value = "bad"; combo.input.dispatchEvent(new Event("input")); combo.input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" })); await tick(); combo.setValue("宋体");
+      const invalid = combo.input.getAttribute("aria-invalid") === "true" && !combo.element.querySelector('[role="alert"]').hidden;
+      combo.toggle.click(); const display = combo.input.value === "显示 宋体"; combo.close();
+      const colorResults: boolean[] = [];
+      for (const split of [false, true]) {
+        const color = api.createWorkbenchColorMenu(parent, { label: "颜色", value: "#123456", split, apply() {} }); color.open(); color.popup.querySelector('[data-color="#ff0000"]').click(); await tick(); color.setValue("#123456"); color.open();
+        colorResults.push(color.button.style.borderBottomColor === (split ? "rgb(255, 0, 0)" : "rgb(18, 52, 86)") && color.popup.querySelector('input[type="text"]').value === "#123456"); color.dispose();
+      }
+      const trigger = document.createElement("button"), next = document.createElement("button"); parent.append(trigger, next);
+      const dialogResults: boolean[] = [];
+      for (const submit of [false, true]) {
+        let selection = 0, restores = 0;
+        const ui = api.createWorkbenchDialog(document, { title: "焦点", trigger, selectionKey: () => selection, restoreFocus(_submitted: boolean, changed: boolean) { restores++; if (!changed) trigger.focus(); }, onSubmit() {} }); ui.show();
+        if (submit) { ui.footer.querySelector(".primary").click(); await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); }
+        else ui.footer.querySelector("button").click();
+        const synchronous = restores === 1 && document.activeElement === trigger;
+        selection++; next.focus(); await tick(); dialogResults.push(synchronous && restores === 1 && document.activeElement === next);
+      }
+      let direct = 0, fallback = 0;
+      await api.loadWordWebFonts(document, [{ family: "MiXeD Hosted", aliases: ["MiXeD Alias"], load() { direct++; return new ArrayBuffer(0); } }, { family: "Doffi Sans SC", aliases: [], load() { fallback++; return new ArrayBuffer(0); } }], new Set(["MIXED ALIAS"]));
+      combo.dispose(); trigger.remove(); next.remove(); return { restored, dirty, invalid, display, colorResults, dialogResults, direct, fallback };
+    });
+    expect(result).toEqual({ restored: true, dirty: true, invalid: true, display: true, colorResults: [true, true], dialogResults: [true, true], direct: 1, fallback: 0 });
+    expect(h.errors).toEqual([]);
   } finally { await h.close(); }
 });
