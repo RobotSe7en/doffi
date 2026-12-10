@@ -9,6 +9,6 @@ export function wordChunkAssetReferences(view: WordChunkView): readonly WordCasR
       if (embed && path && embed.sha256 && embed.mimeType && embed.byteLength !== undefined)
         result.set(path, { path, sha256: embed.sha256, mimeType: embed.mimeType, byteLength: embed.byteLength });
     }
-  for (const record of view.records) if (record.field === "numberingDefinitions") { const assets = (record.value as unknown as {assets?:Readonly<Record<string,WordCasReference>>}).assets; for (const ref of Object.values(assets??{})) if (/^[a-f0-9]{64}$/.test(ref.sha256) && ref.mimeType === "image/png" && Number.isSafeInteger(ref.byteLength) && ref.byteLength > 0) result.set(ref.path,ref); }
+  for (const record of view.records) if (record.field === "numberingDefinitions") { const assets = (record.value as unknown as {assets?:Readonly<Record<string,WordCasReference>>}).assets; for (const ref of Object.values(assets??{})) if (/^[a-f0-9]{64}$/.test(ref.sha256) && ["image/png","image/jpeg","image/webp"].includes(ref.mimeType) && Number.isSafeInteger(ref.byteLength) && ref.byteLength > 0) result.set(ref.path,ref); }
   return [...result.values()];
 }

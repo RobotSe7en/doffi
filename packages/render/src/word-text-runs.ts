@@ -172,6 +172,10 @@ export function composeWordTextRuns(
     const wrapper = markViewNode(document.createElement("span"), "unwrap");
     wrapper.className = "sdk-word-text-run";
     for (const [name, value] of Object.entries(values)) wrapper.style.setProperty(name, value);
+    const shading = values["--word-run-shading"];
+    if (shading && shading !== "transparent" && (!values["background-color"] || ["transparent", "rgba(0, 0, 0, 0)"].includes(values["background-color"]!))) {
+      values["background-color"] = shading; wrapper.style.setProperty("background-color", shading); wrapper.style.setProperty("--sdk-word-authored-background", shading);
+    }
     if (review) {
       wrapper.dataset.sdkWordTextReview = review;
       const lines = (values["text-decoration-line"] ?? "none")

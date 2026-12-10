@@ -86,8 +86,9 @@ export class WordDailyDialogs {
                 properties["text-indent"] = type === "none" ? "0pt" : (type === "hanging" ? -Math.abs(Number(indent.value)) : Math.abs(Number(indent.value))) + "pt";
             }
             if (changed.has("line-height") || changed.has("--word-line-rule")) {
-                properties["--word-line-rule"] = rule.value;
-                properties["line-height"] = line.value + (rule.value === "auto" ? "" : "pt");
+                const preset = ({single:"1",oneHalf:"1.5",double:"2"} as Record<string,string>)[rule.value];
+                properties["--word-line-rule"] = preset ? "auto" : rule.value;
+                properties["line-height"] = preset ?? line.value + (rule.value === "auto" ? "" : "pt");
             }
             if (properties.widows)
                 properties.orphans = properties.widows;
@@ -98,15 +99,15 @@ export class WordDailyDialogs {
         const first = ui.tab("缩进和间距"), second = ui.tab("换行和分页"), third = ui.tab("中文版式");
         for (const tab of [first, second, third])
             tab.className = "dialog-grid";
-        const bind = <T extends HTMLInputElement | HTMLSelectElement>(key: string, input: T): T => { fields.set(key, input); input.addEventListener("change", () => changed.add(key)); return input; };
+        const bind = <T extends HTMLInputElement | HTMLSelectElement>(key: string, input: T): T => { fields.set(key, input); input.addEventListener("change", () => changed.add(key)); input.addEventListener("input", () => changed.add(key)); if(current.mixedParagraphProperties?.[key]){input.setAttribute("aria-valuetext","混合");input.dataset.mixed="true";if(input instanceof input.ownerDocument.defaultView!.HTMLInputElement){if(input.type==="checkbox")input.indeterminate=true;else{input.value="";input.placeholder="混合";}}} return input; };
         bind("text-align", wordDialogChoice(first, "对齐方式", [["left", "左对齐"], ["center", "居中"], ["right", "右对齐"], ["justify", "两端对齐"], ["distributed", "分散对齐"]], current.align));
         outline = bind("outlineLevel", wordDialogChoice(first, "大纲级别", [["body", "正文文本"], ...Array.from({ length: 9 }, (_, n) => [String(n), n + 1 + " 级"] as const)], current.outlineLevel === null ? "body" : String(current.outlineLevel)));
         for (const [key, label] of [["margin-left", "左缩进（磅）"], ["margin-right", "右缩进（磅）"], ["margin-top", "段前（磅）"], ["margin-bottom", "段后（磅）"]])
             bind(key!, wordDialogField(first, label!, String(parseFloat(css[key!] ?? "0") || 0), "number", key!.startsWith("margin-") && ["margin-left", "margin-right"].includes(key!) ? -1584 : 0, 1584));
         const special = wordDialogChoice(first, "特殊格式", [["none", "无"], ["firstLine", "首行缩进"], ["hanging", "悬挂缩进"]], parseFloat(css["text-indent"] ?? "0") < 0 ? "hanging" : parseFloat(css["text-indent"] ?? "0") > 0 ? "firstLine" : "none"), indent = bind("text-indent", wordDialogField(first, "缩进值（磅）", String(Math.abs(parseFloat(css["text-indent"] ?? "0") || 0)), "number", 0, 1584));
         special.addEventListener("change", () => changed.add("text-indent"));
-        const rule = bind("--word-line-rule", wordDialogChoice(first, "行距类型", [["auto", "多倍行距"], ["exact", "固定值"], ["atLeast", "最小值"]], css["--word-line-rule"] ?? "auto")), line = bind("line-height", wordDialogField(first, "设置值", String(parseFloat(css["line-height"] ?? "1") || 1), "number", .1, 1584, "any"));
-        const flag = (tab: HTMLElement, key: string, label: string, yes = "1", no = "0"): void => { const input = bind(key, wordDialogFlag(tab, label, (css[key] ?? no) === yes)); input.dataset.yes = yes; input.dataset.no = no; };
+        const rule = bind("--word-line-rule", wordDialogChoice(first, "行距类型", [["single", "单倍行距"], ["oneHalf", "1.5 倍行距"], ["double", "2 倍行距"], ["auto", "多倍行距"], ["exact", "固定值"], ["atLeast", "最小值"]], css["--word-line-rule"] ?? "auto")), line = bind("line-height", wordDialogField(first, "设置值", String(parseFloat(css["line-height"] ?? "1") || 1), "number", .1, 1584, "any"));
+        const flag = (tab: HTMLElement, key: string, label: string, yes = "1", no = "0"): void => { const input = bind(key, wordDialogFlag(tab, label, (css[key] ?? (["--word-paragraph-snap-to-grid","widows","--word-kinsoku","--word-overflow-punctuation","--word-auto-space-de","--word-auto-space-dn"].includes(key) ? yes : no)) === yes)); input.dataset.yes = yes; input.dataset.no = no; };
         flag(first, "--word-contextual-spacing", "相同样式的段落之间不添加间距");
         flag(first, "--word-paragraph-snap-to-grid", "如果定义了文档网格，则对齐到网格");
         flag(second, "widows", "孤行控制", "2", "1");
@@ -115,13 +116,17 @@ export class WordDailyDialogs {
         flag(second, "break-before", "段前分页", "page", "auto");
         for (const [key, label, yes, no] of [["--word-kinsoku", "按中文习惯控制首尾字符"], ["--word-word-wrap", "允许西文在单词中间换行", "0", "1"], ["--word-overflow-punctuation", "允许标点溢出边界"], ["--word-top-line-punctuation", "压缩行首标点"], ["--word-auto-space-de", "自动调整中文与西文的间距"], ["--word-auto-space-dn", "自动调整中文与数字的间距"]])
             flag(third, key!, label!, yes ?? "1", no ?? "0");
+        rule.addEventListener("change", () => { const preset = ({single:"1",oneHalf:"1.5",double:"2"} as Record<string,string>)[rule.value]; if(preset)line.value=preset; });
+        const preview = ui.content.ownerDocument.createElement("div"), sample = ui.content.ownerDocument.createElement("div"); preview.className="paragraph-preview"; preview.setAttribute("aria-label","段落预览"); sample.textContent="中文段落预览 AaBbCcDd\n缩进、间距与对齐效果"; preview.append(sample); ui.content.append(preview);
+        const updatePreview = (): void => { sample.style.whiteSpace="pre-wrap"; for(const key of ["text-align","margin-left","margin-right","margin-top","margin-bottom","line-height"]){const field=fields.get(key)!;if(!field.value)continue;sample.style.setProperty(key,field.value+(key.startsWith("margin-")?"pt":key==="line-height" && ["exact","atLeast"].includes(rule.value)?"pt":""));} sample.style.textIndent=(special.value==="none"?0:(special.value==="hanging"?-1:1)*Number(indent.value))+"pt"; };
+        for(const event of ["input","change"])ui.content.addEventListener(event,updatePreview);updatePreview();
         ui.show();
     }
     openTabs(): void { const state = this.editor.getState().selection; if (!state)
-        return; const draft = new Map(state.tabs.stops.map(stop => [stop.position, stop])); let interval: HTMLInputElement, list: HTMLSelectElement, position: HTMLInputElement, alignment: HTMLSelectElement, leader: HTMLSelectElement; const ui = this.dialog("制表位", async () => this.editor.commands.setParagraphTabStops({ defaultInterval: Number(interval.value), stops: [...draft.values()].sort((a, b) => a.position - b.position) })); interval = wordDialogField(ui.content, "默认制表位（磅）", String(state.tabs.defaultInterval), "number", 6, 400); list = wordDialogChoice(ui.content, "现有制表位", []); position = wordDialogField(ui.content, "制表位位置（磅）", "0", "number", 0, 1000); alignment = wordDialogChoice(ui.content, "对齐方式", [["left", "左对齐"], ["center", "居中"], ["right", "右对齐"], ["decimal", "小数点对齐"]], "left"); leader = wordDialogChoice(ui.content, "前导符", [["none", "无"], ["dot", "点线"], ["hyphen", "虚线"], ["underscore", "下划线"]], "none"); const refresh = (): void => { list.replaceChildren(); for (const stop of [...draft.values()].sort((a, b) => a.position - b.position)) {
+        return; const draft = new Map(state.tabs.stops.map(stop => [stop.position, stop])); let interval: HTMLInputElement, list: HTMLSelectElement, position: HTMLInputElement, alignment: HTMLSelectElement, leader: HTMLSelectElement; const ui = this.dialog("制表位", async () => this.editor.commands.setParagraphTabStops({ defaultInterval: Number(interval.value), stops: [...draft.values()].sort((a, b) => a.position - b.position) })); interval = wordDialogField(ui.content, "默认制表位（磅）", String(state.tabs.defaultInterval), "number", 6, 400); list = wordDialogChoice(ui.content, "现有制表位", []); position = wordDialogField(ui.content, "制表位位置（磅）", "144", "number", 0, 1000); alignment = wordDialogChoice(ui.content, "对齐方式", [["left", "左对齐"], ["center", "居中"], ["right", "右对齐"], ["decimal", "小数点对齐"]], "left"); leader = wordDialogChoice(ui.content, "前导符", [["none", "无"], ["dot", "点线"], ["hyphen", "虚线"], ["underscore", "下划线"]], "none"); const refresh = (): void => { list.replaceChildren(); if(!draft.size){const empty=ui.content.ownerDocument.createElement("option");empty.value="";empty.textContent="（暂无自定义制表位）";list.append(empty);} for (const stop of [...draft.values()].sort((a, b) => a.position - b.position)) {
         const option = ui.content.ownerDocument.createElement("option");
         option.value = String(stop.position);
-        option.textContent = String(stop.position);
+        option.textContent = `${stop.position} pt — ${{left:"左对齐",center:"居中",right:"右对齐",decimal:"小数点对齐",clear:"清除"}[stop.alignment]} (${{none:"无",dot:"点线",hyphen:"虚线",underscore:"下划线",heavy:"粗线",middleDot:"中点"}[stop.leader]})`;
         list.append(option);
     } }; list.addEventListener("change", () => { const stop = draft.get(Number(list.value)); if (stop) {
         position.value = String(stop.position);
@@ -130,7 +135,7 @@ export class WordDailyDialogs {
     } }); for (const [label, run] of [["设置", () => { if (!position.checkValidity()) {
                 position.reportValidity();
                 return;
-            } draft.set(Number(position.value), { position: Number(position.value), alignment: alignment.value as WordTabStops["stops"][number]["alignment"], leader: leader.value as WordTabStops["stops"][number]["leader"] }); refresh(); }], ["删除", () => { draft.delete(Number(list.value)); refresh(); }], ["全部清除", () => { draft.clear(); refresh(); }]] as const) {
+            } draft.set(Number(position.value), { position: Number(position.value), alignment: alignment.value as WordTabStops["stops"][number]["alignment"], leader: leader.value as WordTabStops["stops"][number]["leader"] }); refresh(); }], ["删除", () => { if(list.value !== "") draft.delete(Number(list.value)); refresh(); }], ["全部清除", () => { draft.clear(); refresh(); }]] as const) {
         const button = ui.content.ownerDocument.createElement("button");
         button.type = "button";
         button.textContent = label;
@@ -153,22 +158,28 @@ export class WordDailyDialogs {
             if (Object.keys(properties).length) await this.editor.commands.setParagraphProperties({ properties });
         });
         const border = ui.tab("边框"), shading = ui.tab("底纹");
-        const line = wordDialogChoice(border, "线型", [["solid", "单线"], ["double", "双线"], ["dotted", "点线"], ["dashed", "虚线"]], "solid"), width = wordDialogField(border, "段落边框宽度（磅）", ".5", "number", 0, 24, ".25"), color = wordDialogField(border, "段落边框颜色", "#000000", "color");
+        const initialBorder=Object.entries(css).find(([key,value])=>/^border-(top|bottom|left|right)$/.test(key)&&!value.includes("none"))?.[1]??"", initialLine=/\b(solid|double|dotted|dashed)\b/.exec(initialBorder)?.[1]??"solid", initialWidth=/([\d.]+)(pt|px)/.exec(initialBorder), initialColor=/#(?:[0-9a-f]{6})\b/i.exec(initialBorder)?.[0]??"#000000";
+        const preset=wordDialogChoice(border,"边框预设",[["custom","自定义"],["box","方框"],["none","无"]],"custom");
+        const line = wordDialogChoice(border, "线型", [["solid", "单线"], ["double", "双线"], ["dotted", "点线"], ["dashed", "虚线"]], initialLine), width = wordDialogField(border, "段落边框宽度（磅）", initialWidth?String(Number(initialWidth[1])*(initialWidth[2]==="px"?.75:1)):".5", "number", 0, 24, ".25"), color = wordDialogField(border, "段落边框颜色", initialColor, "color");
         for (const [side, label] of [["top", "上框线"], ["bottom", "下框线"], ["left", "左框线"], ["right", "右框线"]]) {
             const raw = css["border-" + side];
             sides.set(side!, wordDialogFlag(border, label!, Boolean(raw && !/^\s*(?:none|0(?:pt|px)?\s+none)\b/i.test(raw))));
         }
         const fill = wordDialogField(shading, "段落底纹颜色", /^#[0-9a-f]{6}$/i.test(bg ?? "") ? bg! : "#ffffff", "color"), noFill = wordDialogFlag(shading, "无颜色", !bg || bg === "transparent" || bg === "rgba(0, 0, 0, 0)");
+        const borderPreview=ui.content.ownerDocument.createElement("div"), shadingPreview=ui.content.ownerDocument.createElement("div"); borderPreview.className="border-preview";shadingPreview.className="shading-preview";borderPreview.textContent=shadingPreview.textContent="中文段落 AaBbCcDd";borderPreview.setAttribute("aria-label","边框预览");shadingPreview.setAttribute("aria-label","底纹预览");border.append(borderPreview);shading.append(shadingPreview);
+        const updatePreview=():void=>{for(const [side,check]of sides)borderPreview.style.setProperty("border-"+side,check.checked?`${width.value}pt ${line.value} ${color.value}`:"none");shadingPreview.style.backgroundColor=noFill.checked?"transparent":fill.value;};
+        preset.addEventListener("change",()=>{if(preset.value!=="custom")for(const check of sides.values())check.checked=preset.value==="box";updatePreview();});
         for (const event of ["input", "change"]) {
+            border.addEventListener(event,updatePreview);shading.addEventListener(event,updatePreview);
             border.addEventListener(event, () => { bordersChanged = true; });
             shading.addEventListener(event, () => { fillChanged = true; });
         }
-        ui.show();
+        updatePreview(); ui.show();
     }
     openPasteSpecial(): void { let choice: HTMLSelectElement; const ui = this.dialog("选择性粘贴", async () => { const value = choice.value; if (value === "image")
         await this.editor.pasteImage();
     else
-        await this.editor.pasteWithMode(value === "html" ? "keepSource" : value === "formatted" ? "mergeFormat" : "plainText"); }); choice = wordDialogChoice(ui.content, "粘贴为", [["html", "HTML（保留源格式）"], ["formatted", "带格式文本（合并格式）"], ["plain", "无格式文本"], ["unicode", "无格式 Unicode 文本"], ["image", "图片（PNG / JPEG）"]], "html"); ui.show(); }
+        await this.editor.pasteWithMode(value === "html" ? "keepSource" : value === "formatted" ? "mergeFormat" : "plainText"); }); choice = wordDialogChoice(ui.content, "粘贴为", [["html", "HTML（保留源格式）"], ["formatted", "带格式文本（合并格式）"], ["plain", "无格式文本"], ["unicode", "无格式 Unicode 文本"], ["image", "图片（PNG / JPEG / WebP）"]], "html"); choice.size=5; const result=ui.content.ownerDocument.createElement("div");result.className="dialog-preview";const describe=():void=>{result.textContent="结果："+({html:"保留源文字、段落和样式格式。",formatted:"使用目标格式，保留基本文字效果。",plain:"仅粘贴文字。",unicode:"仅粘贴 Unicode 文字。",image:"插入剪贴板中的图片。"} as Record<string,string>)[choice.value];};choice.addEventListener("change",describe);describe();ui.content.append(result); ui.show(); }
     dispose(): void { this.font?.dispose(); for (const dialog of this.dialogs)
         dialog.dispose(); this.dialogs.clear(); }
 }

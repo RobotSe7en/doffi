@@ -19,7 +19,7 @@ export class WordV3LivePreview {
             continue;
         const start = { chunkId, nodeId: span.dataset.wordSourceNode!, offset: Number(span.dataset.wordFrom) }, end = { ...start, offset: Number(span.dataset.wordTo) };
         if (this.editor.selection.compare(from, to) < 0 ? this.editor.selection.compare(end, from) > 0 && this.editor.selection.compare(start, to) < 0 : this.editor.selection.compare(end, from) >= 0 && this.editor.selection.compare(start, to) <= 0)
-            this.set(span, css);
+            { this.set(span, css); for (const run of span.querySelectorAll<HTMLElement>(".sdk-word-text-run")) this.set(run, css); }
     } }
     paragraph(properties: Readonly<Record<string, string>> | null): void { this.clear(); if (!properties)
         return; const range = this.editor.selection.ordered(); if (!range)
@@ -29,7 +29,7 @@ export class WordV3LivePreview {
             continue;
         const point = { chunkId, nodeId: node.dataset.nodeId!, offset: 0 }, view = this.editor.session.getChunk(chunkId)?.nodes.get(point.nodeId);
         if (view && this.editor.selection.compare({ ...point, offset: view.text?.length ?? 0 }, range[0]) >= 0 && this.editor.selection.compare(point, range[1]) <= 0)
-            this.set(node, properties);
+            { this.set(node, properties); const runProperties = Object.fromEntries(Object.entries(properties).filter(([key]) => /^(?:font-|color$|text-decoration|letter-spacing|word-spacing|--word-font-)/.test(key))); for (const run of node.querySelectorAll<HTMLElement>("[data-word-source-node],.sdk-word-text-run")) this.set(run, runProperties); }
     } }
     clear(): void { for (const [element, style] of this.originals)
         if (style === null)

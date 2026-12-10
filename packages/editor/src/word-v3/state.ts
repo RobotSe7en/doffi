@@ -10,6 +10,8 @@ export interface WordV3TableCellContext {
 }
 export type WordV3MixedFormatKey = Exclude<keyof WordFormat,"revision"> | "characterProperties" | "paragraphProperties" | "tabs" | "outlineLevel" | "bold" | "italic" | "underline" | "strike" | "fontFamily" | "fontSize" | "color" | "background" | "hyperlink" | "align" | "styleId" | "numberingId";
 export interface WordV3SelectionFormat extends Omit<WordFormat,"revision"|"bold"|"italic"|"underline"|"strike"|"background"|"color"|"fontSize"|"hyperlink"> {
+  readonly paragraphBackground: string | null;
+  readonly mixedParagraphProperties?: Readonly<Partial<Record<string, boolean>>>;
   readonly characterProperties: Readonly<Record<string,string>>;
   readonly paragraphProperties: Readonly<Record<string,string>>;
   readonly tabs: WordTabStops;
@@ -80,14 +82,14 @@ function formattingResolver(session: WordKernelSession): SourceStyleResolver {
   for (const [key, value] of Object.entries(base)) if (key.startsWith("--word-font-") || ["color", "background-color", "font-family", "font-size", "font-weight", "font-style", "text-decoration-line"].includes(key)) initial[key] = value;
   return new SourceStyleResolver([styles.themeCss], DEFAULT_DOCUMENT_READ_LIMITS, new Set(), { initial });
 }
-function paragraphCss(session: WordKernelSession, chunkId: string, node: WordNodeView, resolver: SourceStyleResolver): Readonly<Record<string, string>> {
+function paragraphCss(session: WordKernelSession, chunkId: string, node: WordNodeView, resolver: SourceStyleResolver): { pCss: Readonly<Record<string,string>>; rCss: Readonly<Record<string,string>> } {
   const view = session.getChunk(chunkId)!, styles = session.getStyles(), root = styles.word.chunks.find(value => value.chunkId === chunkId)!.rootNodeId;
   const ancestry = session.loadedChunk(chunkId).projection.properties[root]?.styleAncestry as unknown as readonly WordSourceElement[] | undefined;
   let parent: SourceStyleNode | undefined;
   for (const source of ancestry ?? []) parent = { tag: source.tagName, attrs: source.attributes, parent };
   for (const source of wordV3NodePath(view, node.nodeId)) parent = { tag: source.tagName, attrs: source.attributes, parent };
   const style = styles.word.metadata.word?.styles.find(value => value.styleId === node.attributes["data-word-style"]);
-  return resolver.get({ tag: "span", attrs: { class: [style?.runCssClass, style?.components?.r].filter(Boolean).join(" ") }, parent });
+  return { pCss: resolver.get(parent!), rCss: resolver.get({ tag: "span", attrs: { class: [style?.runCssClass, style?.components?.r].filter(Boolean).join(" ") }, parent }) };
 }
 function collectParagraphs(view: WordChunkView): WordNodeView[] {
   const nodes: WordNodeView[] = [];
@@ -107,8 +109,8 @@ function paragraphHead(session: WordKernelSession, node: WordNodeView, chunkId: 
 interface ParagraphFormat { readonly resolver: SourceStyleResolver; readonly format: WordV3SelectionFormat; readonly marks: Readonly<Record<string, KernelValue>> }
 type ParagraphFormats = Map<string, Map<string, ParagraphFormat>>;
 function paragraphFormat(session: WordKernelSession, range: WordV3Range, node: WordNodeView, chunkId: string, resolver: SourceStyleResolver): ParagraphFormat {
-  const head = paragraphHead(session, node, chunkId), paragraph = head.node, css = paragraphCss(session, head.chunkId, paragraph, resolver), list = wordV3ListState(session, paragraph);
-  const align = css["text-align"], family = (role: string): string | null => css["--word-font-" + role] ?? css["font-family"] ?? null;
+  const head = paragraphHead(session, node, chunkId), paragraph = head.node, { pCss, rCss: css } = paragraphCss(session, head.chunkId, paragraph, resolver), list = wordV3ListState(session, paragraph);
+  const align = pCss["text-align"], family = (role: string): string | null => css["--word-font-" + role] ?? css["font-family"] ?? null;
   const marks: Readonly<Record<string, KernelValue>> = {
     ...wordCssMarks(css),
     bold: /bold|^[6-9]00$/.test(css["font-weight"] ?? ""), italic: css["font-style"] === "italic", underline: (css["text-decoration-line"] ?? "").includes("underline"), strike: css["--word-dstrike"] !== "1" && (css["text-decoration-line"] ?? "").includes("line-through"), color: css.color ?? null, background: css["background-color"] ?? null, fontSize: css["font-size"] ?? null,
@@ -116,8 +118,8 @@ function paragraphFormat(session: WordKernelSession, range: WordV3Range, node: W
   };
   const theme=session.getStyles().word.metadata.word?.theme?.colors;
   const themeColors=theme?["lt1","dk1","lt2","dk2","accent1","accent2","accent3","accent4","accent5","accent6"].map((key,index)=>"#"+((theme as Readonly<Record<string,string>>)[key]??["ffffff","000000","e7e6e6","44546a","4472c4","ed7d31","a5a5a5","ffc000","5b9bd5","70ad47"][index])):[];
-  return { resolver, marks, format: { ...marks as WordFormat, characterProperties:css, paragraphProperties:css, outlineLevel:paragraph.attributes["data-word-outline-level"]!==undefined?(Number(paragraph.attributes["data-word-outline-level"])<9?Number(paragraph.attributes["data-word-outline-level"]):null):/^h[1-6]$/.test(paragraph.tagName)?Number(paragraph.tagName[1])-1:null,tabs:session.getStyles().word.metadata.word?.tabs.find(t=>t.paragraphNodeId===paragraph.nodeId)??{defaultInterval:36,stops:[]},themeColors,range, collapsed: range.anchor.chunkId === range.focus.chunkId && range.anchor.nodeId === range.focus.nodeId && range.anchor.offset === range.focus.offset, mixed: {},
-    paragraphId: paragraph.nodeId, chunkId: head.chunkId, align: css["--word-distributed"] === "1" ? "distributed" : align === "center" || align === "right" || align === "justify" ? align : "left", styleId: paragraph.attributes["data-word-style"] ?? session.getStyles().word.metadata.word?.styles.find(style => style.kind === "paragraph" && style.default)?.styleId ?? "Normal", numberingId: list.numberingId, listLevel: list.level,
+  return { resolver, marks, format: { ...marks as WordFormat, characterProperties:css, paragraphProperties:pCss, paragraphBackground:pCss["background-color"] ?? null, outlineLevel:paragraph.attributes["data-word-outline-level"]!==undefined?(Number(paragraph.attributes["data-word-outline-level"])<9?Number(paragraph.attributes["data-word-outline-level"]):null):/^h[1-6]$/.test(paragraph.tagName)?Number(paragraph.tagName[1])-1:null,tabs:session.getStyles().word.metadata.word?.tabs.find(t=>t.paragraphNodeId===paragraph.nodeId)??{defaultInterval:36,stops:[]},themeColors,range, collapsed: range.anchor.chunkId === range.focus.chunkId && range.anchor.nodeId === range.focus.nodeId && range.anchor.offset === range.focus.offset, mixed: {},
+    paragraphId: paragraph.nodeId, chunkId: head.chunkId, align: pCss["--word-distributed"] === "1" ? "distributed" : align === "center" || align === "right" || align === "justify" ? align : "left", styleId: paragraph.attributes["data-word-style"] ?? session.getStyles().word.metadata.word?.styles.find(style => style.kind === "paragraph" && style.default)?.styleId ?? "Normal", numberingId: list.numberingId, listLevel: list.level,
     bold: /bold|^[6-9]00$/.test(css["font-weight"] ?? ""), italic: css["font-style"] === "italic", underline: (css["text-decoration-line"] ?? "").includes("underline"), strike: css["--word-dstrike"] !== "1" && (css["text-decoration-line"] ?? "").includes("line-through"),
     color: css.color ?? null, background: css["background-color"] ?? null, fontSize: css["font-size"] ?? null, fontFamily: family("eastAsia") ?? family("ascii") ?? family("hAnsi"), hyperlink: null } };
 }
@@ -152,7 +154,7 @@ export function wordV3SelectionFormat(session: WordKernelSession, range: WordV3R
   const order = (point: WordV3Point): number => { const view = session.getChunk(point.chunkId); return view ? collectParagraphs(view).findIndex(node => node.nodeId === point.nodeId) : -1; };
   let from = range.anchor, to = range.focus;
   if (index(from) > index(to) || index(from) === index(to) && (order(from) > order(to) || from.nodeId === to.nodeId && from.offset > to.offset)) [from, to] = [to, from];
-  const mixed: Partial<Record<WordV3MixedFormatKey, boolean>> = {}, first = index(from), last = index(to);
+  const mixedParagraphProperties: Partial<Record<string,boolean>> = {}, mixed: Partial<Record<WordV3MixedFormatKey, boolean>> = {}, first = index(from), last = index(to);
   if (first < 0 || last < 0) return base;
   const body = descriptors[first]!.sectionIndex !== undefined && descriptors[last]!.sectionIndex !== undefined;
   outer: for (let i = first; i <= last; i++) {
@@ -164,13 +166,13 @@ export function wordV3SelectionFormat(session: WordKernelSession, range: WordV3R
       const node = nodes[at]!, start = i === first && node.nodeId === from.nodeId ? from.offset : 0, end = i === last && node.nodeId === to.nodeId ? to.offset : node.text!.length;
       if (end <= start) continue;
       const format = readParagraphFormat(paragraphs, session, range, node, view.chunkId, sharedResolver);
-      const compare = (value: WordV3SelectionFormat): void => { for (const key of mixedKeys) if (value[key] !== base[key]) mixed[key] = true; };
+      const compare = (value: WordV3SelectionFormat): void => { for (const key of new Set([...Object.keys(base.paragraphProperties), ...Object.keys(value.paragraphProperties)])) if (base.paragraphProperties[key] !== value.paragraphProperties[key]) mixedParagraphProperties[key] = true; for (const key of mixedKeys) if (value[key] !== base[key]) mixed[key] = true; };
       const runs = node.runs?.filter(run => run.from < end && run.to > start) ?? [];
       if (!runs.length) compare(format.format); else for (const run of runs) compare(runFormat(format, run));
       if (mixedKeys.every(key => mixed[key])) break outer;
     }
   }
-  return { ...base, mixed, bold: base.bold && !mixed.bold, italic: base.italic && !mixed.italic, underline: base.underline && !mixed.underline, strike: base.strike && !mixed.strike };
+  return { ...base, mixed, mixedParagraphProperties, bold: base.bold && !mixed.bold, italic: base.italic && !mixed.italic, underline: base.underline && !mixed.underline, strike: base.strike && !mixed.strike };
 }
 
 /** Derived summaries are retained per editor and invalidated by projection identity. */

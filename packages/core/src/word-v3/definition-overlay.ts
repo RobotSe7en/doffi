@@ -48,6 +48,11 @@ export function overlayWordDefinitions(base: WordStyles, current: WordStyles, vi
         return current;
     const styles = new Map(initial.styles.map(s => [s.styleId, s])), numbering = new Map(initial.numbering.map(n => [n.numberingId, n])), tabs = new Map(initial.tabs.map(t => [t.paragraphNodeId, t])), css = new Map<string, string>();
     const persisted = persistedCss(base.themeCss);
+    const overwritten = new Set<string>();
+    const classes = (style: NonNullable<WordStyles["word"]["metadata"]["word"]>["styles"][number] | undefined): void => { if (style) for (const name of [style.cssClass, style.runCssClass, ...Object.values(style.components ?? {}), ...(style.conditions ?? []).flatMap(c => [c.cssClass, ...Object.values(c.components ?? {})])]) if (name) overwritten.add(name); };
+    for (const record of records) if (record.field === "styleDefinitions") { const value = record.value as unknown as { styleId?: string; style?: WordMetadata["styles"][number] }; classes(initial.styles.find(s => s.styleId === (value.style?.styleId ?? value.styleId))); classes(value.style); }
+    const strip = (source: string): string => source.replace(/([^{}]+)\{([^{}]*)\}/g, (rule, selector: string) => [...selector.matchAll(/\.([A-Za-z0-9_-]+)/g)].some(match => overwritten.has(match[1]!)) ? "" : rule);
+    persisted.baseline = strip(persisted.baseline); persisted.styles = strip(persisted.styles);
     let stylesChanged = false;
     for (const record of records) {
             if(record.versionClock!==undefined&&(!Number.isSafeInteger(record.versionClock)||record.versionClock<0)||record.versionActor!==undefined&&typeof record.versionActor!=="string")throw new DocumentError("InvalidDocument","Invalid Word definition version.");
@@ -102,25 +107,25 @@ export function overlayWordDefinitions(base: WordStyles, current: WordStyles, vi
         const resolver = new SourceStyleResolver([baseline, persisted.styles, ...css.values()], DEFAULT_DOCUMENT_READ_LIMITS), cache = new Map<string, {
             p: Record<string, string>;
             r: Record<string, string>;
-            table: Record<string, string>;
+            table: Record<string, string>; cell: Record<string, string>; row: Record<string, string>;
         }>(), active = new Set<string>();
         const resolve = (id: string): {
             p: Record<string, string>;
             r: Record<string, string>;
-            table: Record<string, string>;
+            table: Record<string, string>; cell: Record<string, string>; row: Record<string, string>;
         } => { const known = cache.get(id); if (known)
             return known; if (active.has(id))
-            throw new DocumentError("InvalidDocument","Cyclic Word style definitions."); active.add(id); const style = styles.get(id)!; const parent = style.basedOn && styles.has(style.basedOn) ? resolve(style.basedOn) : { p: {}, r: {}, table: {} }; const combined = { ...resolver.specifiedClass(style.cssClass), ...(style.runCssClass ? resolver.specifiedClass(style.runCssClass) : {}) }; const runKey = (key: string): boolean => /^(?:font-|color$|background-color$|text-(?:decoration|transform)|vertical-align$|letter-spacing$|word-spacing$|--word-(?:font|run|kerning|language|bold|italic|opentype|dstrike|underline)|--office-)/.test(key); const ownP = style.components?.p ? resolver.specifiedClass(style.components.p) : Object.fromEntries(Object.entries(combined).filter(([key]) => !runKey(key))), ownR = style.components?.r ? resolver.specifiedClass(style.components.r) : Object.fromEntries(Object.entries(combined).filter(([key]) => runKey(key))), ownTable = style.components?.table ? resolver.specifiedClass(style.components.table) : {}; const result = { p: { ...parent.p, ...ownP }, r: style.kind === "table" ? { ...parent.r, ...ownR } : applyWordStyleRun(parent.r, ownR), table: { ...parent.table, ...ownTable } }; active.delete(id); cache.set(id, result); return result; };
+            throw new DocumentError("InvalidDocument","Cyclic Word style definitions."); active.add(id); const style = styles.get(id)!; const parent = style.basedOn && styles.has(style.basedOn) ? resolve(style.basedOn) : { p: {}, r: {}, table: {}, cell: {}, row: {} }; const combined = { ...resolver.specifiedClass(style.cssClass), ...(style.runCssClass ? resolver.specifiedClass(style.runCssClass) : {}) }; const runKey = (key: string): boolean => /^(?:font-|color$|background-color$|text-(?:decoration|transform)|vertical-align$|letter-spacing$|word-spacing$|--word-(?:font|run|kerning|language|bold|italic|opentype|dstrike|underline)|--office-)/.test(key); const ownP = style.components?.p ? resolver.specifiedClass(style.components.p) : Object.fromEntries(Object.entries(combined).filter(([key]) => !runKey(key))), ownR = style.components?.r ? resolver.specifiedClass(style.components.r) : Object.fromEntries(Object.entries(combined).filter(([key]) => runKey(key))), ownTable = style.components?.table ? resolver.specifiedClass(style.components.table) : {}; const result = { p: { ...parent.p, ...ownP }, r: style.kind === "table" ? { ...parent.r, ...ownR } : applyWordStyleRun(parent.r, ownR), table: { ...parent.table, ...ownTable }, cell: { ...parent.cell, ...(style.components?.cell ? resolver.specifiedClass(style.components.cell) : {}) }, row: { ...parent.row, ...(style.components?.row ? resolver.specifiedClass(style.components.row) : {}) } }; active.delete(id); cache.set(id, result); return result; };
         const flattened: string[] = [];
         for (const style of styles.values()) {
             const result = resolve(style.styleId);
-            flattened.push(`.${style.cssClass}{${Object.entries({ ...result.p, ...result.r, ...result.table }).map(([key, value]) => key + ":" + value).join(";")}}`);
+            flattened.push(`.${style.cssClass}{${Object.entries({ ...result.p, ...result.r, ...result.table, ...result.cell, ...result.row }).map(([key, value]) => key + ":" + value).join(";")}}`);
             if (style.runCssClass)
                 flattened.push(`.${style.runCssClass}{${Object.entries(result.r).map(([key, value]) => key + ":" + value).join(";")}}`);
         }
         // Preserve each style's own component and conditional rules for future edits.
         const emitted = new Set<string>();
-        for (const style of styles.values()) for (const name of [...Object.values(style.components ?? {}), ...(style.conditions ?? []).map(condition => condition.cssClass)]) {
+        for (const style of styles.values()) for (const name of [...Object.values(style.components ?? {}), ...(style.conditions ?? []).flatMap(condition => [condition.cssClass, ...Object.values(condition.components ?? {})])]) {
             if (!name || emitted.has(name)) continue;
             emitted.add(name);
             flattened.push(`.${name}{${Object.entries(resolver.specifiedClass(name)).map(([key, value]) => key + ":" + value).join(";")}}`);

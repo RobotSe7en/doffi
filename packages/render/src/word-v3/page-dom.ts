@@ -61,13 +61,6 @@ export class WordPagePainter {
     }
     await this.stories(page, band);
     this.fields(page, band);
-    // Text composition clears ancestor backgrounds; paint native shading on the
-    // owned leaf only when no highlight occupies its background.
-    for (const run of page.querySelectorAll<HTMLElement>('.sdk-word-text-run[style*="--word-run-shading"]')) {
-      const shading = run.style.getPropertyValue("--word-run-shading").trim(), background = run.style.backgroundColor;
-      if (shading && (!background || background === "transparent" || background === "rgba(0, 0, 0, 0)")) run.style.backgroundColor = shading;
-    }
-
     const metadata = this.session.getStyles().word.metadata, section = metadata.sections[band.sectionIndex]!;
     composeWordPageBorders(document, page, page, front, { pageId: "word-v3-" + band.pageIndex, index: band.pageIndex, sectionId: section.sectionId, number: band.pageIndex + 1, label: String(band.pageIndex + 1), rect: { x: 0, y: 0, width: band.setup.width, height: band.setup.height }, setup: band.setup, blank: false }, section.pageBorders, band.sectionPageIndex === 0, metadata.word);
     const releases: (() => void)[] = []; let dead = false;
