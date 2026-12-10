@@ -54,6 +54,7 @@ export function createWorkbenchColorMenu(parent: HTMLElement, options: Workbench
         heading("标准色"); const standards = document.createElement("div"); standards.className = "wb-color-grid"; popup.append(standards); for (const value of standardColors) choice(standards, value, value, true);
       }
       if (config.highlight || config.fill) choice(popup, "transparent", config.fill ? "无填充" : "无颜色");
+      if (!config.highlight) {
       heading("自定义颜色"); const custom = document.createElement("div"), picker = document.createElement("input"), hex = document.createElement("input"), accept = document.createElement("button"); custom.className = "wb-custom-color";
       picker.type = "color"; picker.setAttribute("aria-label", config.label + "自定义颜色"); picker.value = /^#[0-9a-f]{6}$/i.test(color) ? color : "#000000";
       hex.type = "text"; hex.setAttribute("aria-label", "十六进制颜色"); hex.pattern = "#[0-9a-fA-F]{6}"; hex.value = picker.value; hex.maxLength = 7; hex.required = true;
@@ -62,6 +63,7 @@ export function createWorkbenchColorMenu(parent: HTMLElement, options: Workbench
       hex.addEventListener("input", () => { if (/^#[0-9a-f]{6}$/i.test(hex.value)) config.onHover?.(hex.value); });
       hex.addEventListener("keydown", event => { if (event.key === "Enter") { event.preventDefault(); event.stopPropagation(); accept.click(); } });
       custom.append(picker, hex, accept); popup.append(custom);
+      }
     },
   });
   menu.element.addEventListener("pointerleave", end, { signal });
@@ -75,7 +77,7 @@ export function createWorkbenchColorMenu(parent: HTMLElement, options: Workbench
   }, { capture: true, signal });
   const open = (): void => { if (!disposed && !button.disabled) menu.open(); };
   const sync = (): void => {
-    button.textContent = config.label; const indicator = config.split === false ? color : recent; button.style.borderBottom = "3px solid " + (/^#[0-9a-f]{6}$/i.test(indicator) ? indicator : "transparent"); button.disabled = toggle.disabled = !!config.disabled;
+    button.textContent = config.label; const indicator = config.split === false ? color : recent; button.style.borderBottom = "3px solid " + (/^#[0-9a-f]{6}$/i.test(indicator) ? indicator : indicator === "transparent" ? "#d0d0d0" : "transparent"); button.disabled = toggle.disabled = !!config.disabled;
     button.setAttribute("aria-label", config.label); toggle.setAttribute("aria-label", "展开" + config.label); toggle.hidden = config.split === false;
     if (config.commandId) button.dataset.commandId = toggle.dataset.commandId = config.commandId;
     if (config.disabled) menu.close();

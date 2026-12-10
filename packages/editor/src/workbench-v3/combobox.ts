@@ -148,8 +148,8 @@ export function createWorkbenchComboBox(parent: HTMLElement, options: WorkbenchC
     if (disposed || initialized && Object.entries(next).every(([key, value]) => key === "value" ? current === value : key === "disabled" ? !!config.disabled === !!value : config[key as keyof WorkbenchComboBoxOptions] === value)) return;
     initialized = true;
     hover(null); config = { ...config, ...next }; input.setAttribute("aria-label", config.label); input.placeholder = config.label; toggle.setAttribute("aria-label", "展开" + config.label); popup.setAttribute("aria-label", config.label + "选项");
-    if (next.value !== undefined && next.value !== current) { current = next.value; if (input !== (element.getRootNode() as Document | ShadowRoot).activeElement) { dirty = false; input.value = config.displayValue?.(current) ?? current; clearError(); } }
-    if (config.commandId) input.dataset.commandId = toggle.dataset.commandId = config.commandId; clearError(); syncDisabled(); if (!popup.hidden) { render(); position(); }
+    if (next.value !== undefined && next.value !== current) { current = next.value; if (!dirty && input !== (element.getRootNode() as Document | ShadowRoot).activeElement) { dirty = false; input.value = config.displayValue?.(current) ?? current; clearError(); } }
+    if (config.commandId) input.dataset.commandId = toggle.dataset.commandId = config.commandId; if (config.disabled) clearError(); syncDisabled(); if (!popup.hidden) { render(); position(); }
   };
   input.value = config.displayValue?.(current) ?? current;
   update(options);
