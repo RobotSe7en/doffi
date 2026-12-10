@@ -1,11 +1,13 @@
 import { expect, it, vi } from "vitest";
 import { createPresentation, openDocument, createPresentationChunkPlan, createPresentationKernelSession, InMemoryChunkStore, encodeChunkSnapshot, slideNodeHtml, encodeSyncFrame, decodeChunkManifest, InMemorySyncRelay } from "../src/index.js";
 import type { SyncTransport, OpEnvelope } from "../src/kernel/types.js";
+import { slideMarksStyle } from "../src/presentation-v3/slide-projection.js";
 import type { PresentationTextFormat } from "../src/presentation-v3/index.js";
-async function fixture(imported = false, decorated = false, transport?: SyncTransport) {
+async function fixture(imported = false, decorated = false, transport?: SyncTransport, unwrapped = false) {
   const files = new Map(createPresentation({ documentId: "daily-ppt" }));
   if (imported) { const decoder = new TextDecoder(), encoder = new TextEncoder(), metadata = JSON.parse(decoder.decode(files.get("metadata.json"))); metadata.presentation.objects.push({ kind: "text", nodeId: "imported-text" }); files.set("metadata.json", encoder.encode(JSON.stringify(metadata))); files.set("content.html", encoder.encode(decoder.decode(files.get("content.html")).replace('</section><section', '<div data-node-id="imported-text" data-office-kind="text" data-office-x="20" data-office-y="20" data-office-width="200" data-office-height="100"><p data-node-id="imported-p"><span data-node-id="imported-span" style="font-size:32pt;font-weight:bold;color:#ff0000">ABCDE</span></p></div></section><section'))); }
-  if (decorated) { const decoder = new TextDecoder(); files.set("content.html", new TextEncoder().encode(decoder.decode(files.get("content.html")).replace('style="font-size:32pt;', 'style="text-decoration-line:underline line-through;text-decoration-style:dotted;--office-underline:dotted;--office-strike:single;font-size:32pt;'))); }
+  if (decorated) { const decoder = new TextDecoder(); files.set("content.html", new TextEncoder().encode(decoder.decode(files.get("content.html")).replace('style="font-size:32pt;', 'style="text-decoration-line:underline line-through;text-decoration-style:dotted;--office-underline:dotted;--office-strike:single;font-size:32pt;').replace('<span data-node-id="imported-span"', '<u data-node-id="imported-span"').replace('</span></p>', '</u></p>'))); }
+  if (unwrapped) files.set("content.html", new TextEncoder().encode(new TextDecoder().decode(files.get("content.html")).replace('<p data-node-id="imported-p">', "").replace('</span></p>', '</span>')));
   const plan = createPresentationChunkPlan(openDocument(files, { kind: "presentation" })), store = new InMemoryChunkStore(plan.manifest); await store.writeStyles(plan.styles.tokens, plan.styles.themeCss);
   for (const snapshot of plan.snapshots) await store.commitChunkSnapshot(snapshot.chunkId, encodeChunkSnapshot(snapshot), 0);
   const session = createPresentationKernelSession({ actorId: "daily", store, ...(transport ? { transport } : {}), clientOptions: { inlineFallback: true } }); await session.open();
@@ -101,4 +103,70 @@ it("synchronizes new list shells, advanced formatting, structural typing and und
     const html = () => slideNodeHtml(peer.getSlide(target.chunkId)!.nodes.get(target.nodeId)!, peer.getSlide(target.chunkId)!.projection); expect(html()).toContain("<ol"); expect(html().match(/<li /g)).toHaveLength(2); expect(html()).toContain('data-office-level="3"'); expect(html()).toContain("--office-text-color:#123456"); expect(html()).toContain("--office-underline:dotted"); expect(peer.getSlide(target.chunkId)!.nodes.get(target.nodeId)!.text).toBe("AB𠀀CD");
     await session.undo(); await peer.idle(); expect(html()).not.toContain("--office-text-color:#123456"); expect(html().match(/<li /g)).toHaveLength(2); expect(peer.canUndo).toBe(false);
   } finally { await peer.dispose(); await session.dispose(); }
+});
+
+it("keeps both sides editable at paragraph boundaries", async () => {
+  for (const at of [0, 6]) {
+    const { session, target, node } = await fixture();
+    try {
+      await session.splitParagraph(target, at);
+      const paragraphs = node().children.filter(child => child.tagName === "p"); expect(paragraphs).toHaveLength(2);
+      for (const paragraph of paragraphs) {
+        const length = paragraph.text?.length ?? 0;
+        await session.insertText({ ...target, nodeId: paragraph.nodeId }, length, "X");
+      }
+      expect(node().children.map(child => child.text)).toEqual(at ? ["AB𠀀CDX", "X"] : ["X", "AB𠀀CDX"]);
+      await session.undo(); await session.undo(); await session.undo(); expect(node().text).toBe("AB𠀀CD"); expect(node().children).toHaveLength(1);
+    } finally { await session.dispose(); }
+  }
+});
+it("adds editable empty leaves when splitting initially unwrapped text at either boundary", async () => {
+  for (const at of [0, 5]) {
+    const { session, target, node } = await fixture(true, false, undefined, true);
+    try {
+      await session.splitParagraph(target, at); expect(node().children.map(child => child.text)).toEqual(at ? ["ABCDE", ""] : ["", "ABCDE"]);
+      for (const paragraph of node().children) await session.insertText({ ...target, nodeId: paragraph.nodeId }, paragraph.text?.length ?? 0, "X");
+      expect(node().children.map(child => child.text)).toEqual(at ? ["ABCDEX", "X"] : ["X", "ABCDEX"]);
+      await session.undo(); await session.undo(); await session.undo(); expect(node().text).toBe("ABCDE"); expect(node().children[0]!.tagName).toBe("span");
+    } finally { await session.dispose(); }
+  }
+});
+it("replaces cross-paragraph selections with one paragraph boundary and removes fully covered middle paragraphs", async () => {
+  const { session, target, node } = await fixture();
+  try {
+    await session.splitParagraph(target, 2); await session.splitParagraph(target, 4);
+    expect(node().children.map(child => child.text)).toEqual(["AB", "𠀀", "CD"]);
+    await session.applyAtomicEdits([{ kind: "splitParagraph", target, offset: 1, to: 5, paragraphIndex: 0 }]);
+    expect(node().children.map(child => child.text)).toEqual(["A", "D"]);
+    await session.insertText({ ...target, nodeId: node().children[1]!.nodeId }, 0, "X"); expect(node().children.map(child => child.text)).toEqual(["A", "XD"]);
+    await session.undo(); await session.undo(); expect(node().children.map(child => child.text)).toEqual(["AB", "𠀀", "CD"]);
+  } finally { await session.dispose(); }
+});
+it("inserts unadorned text between imported decorated shells with atomic undo and replay", async () => {
+  const { session, target, node, html, store } = await fixture(true, true);
+  try {
+    const before = html();
+    await session.applyAtomicEdits([{ kind: "replaceText", target, from: 2, to: 2, text: "X", format: { underline: false, strike: false } }]);
+    expect(node().text).toBe("ABXCDE"); expect(html()).toMatch(/text-decoration-line:none[^>]*><span[^>]*>X</); expect(html().match(/text-decoration-line:underline line-through/g)).toHaveLength(2);
+    await session.undo(); expect(node().text).toBe("ABCDE"); expect(html()).toBe(before);
+    await session.redo(); expect(node().text).toBe("ABXCDE"); expect(html()).toMatch(/text-decoration-line:none[^>]*><span[^>]*>X</); await session.undo(); await session.redo(); expect(html()).toMatch(/text-decoration-line:none[^>]*><span[^>]*>X</); await session.flush();
+    const reopened = createPresentationKernelSession({ actorId: "replay", store, clientOptions: { inlineFallback: true } }); await reopened.open();
+    try { const view = reopened.getSlide(target.chunkId)!; expect(view.nodes.get(target.nodeId)!.text).toBe("ABXCDE"); expect(slideNodeHtml(view.nodes.get(target.nodeId)!, view.projection)).toMatch(/text-decoration-line:none[^>]*><span[^>]*>X</); } finally { await reopened.dispose(); }
+    await session.applyAtomicEdits([{ kind: "replaceText", target, from: 0, to: 0, text: "Y", format: {} }]); expect(node().text).toBe("YABXCDE");
+  } finally { await session.dispose(); }
+});
+it("chains multiple insertions at the same source offset and replays their formatting with one undo step", async () => {
+  const { session, target, node, html } = await fixture();
+  try {
+    await session.applyAtomicEdits([{ kind: "replaceText", target, from: 2, to: 2, text: "X", format: { bold: true } }, { kind: "replaceText", target, from: 2, to: 2, text: "Y", format: { italic: true } }]);
+    expect(node().text).toBe("ABXY𠀀CD"); expect(html()).toMatch(/font-weight:bold[^>]*>X</); expect(html()).toMatch(/font-style:italic[^>]*>Y</);
+    await session.undo(); expect(node().text).toBe("AB𠀀CD"); await session.redo(); expect(node().text).toBe("ABXY𠀀CD"); expect(html()).toMatch(/font-weight:bold[^>]*>X</); expect(html()).toMatch(/font-style:italic[^>]*>Y</);
+  } finally { await session.dispose(); }
+});
+it("resolves underline style independently of mark declaration order and still validates overridden values", () => {
+  const marks = [{ key: "underlineStyle", value: "dotted" }, { key: "underline", value: true }, { key: "strike", value: true }] as const;
+  for (const order of [marks, [...marks].reverse()]) {
+    const css = slideMarksStyle(order); expect(css).toContain("--office-underline:dotted"); expect(css).not.toContain("--office-underline:single"); expect(css).toContain("text-decoration-line:underline line-through");
+  }
+  expect(() => slideMarksStyle([{ key: "underlineStyle", value: "unsafe" }, { key: "underlineStyle", value: "dotted" }])).toThrow(/Invalid presentation/);
 });

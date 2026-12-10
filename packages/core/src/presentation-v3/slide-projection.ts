@@ -160,18 +160,26 @@ export function slideMarkStyle(key: string, value: KernelValue): string {
     if (key === "underline") return `text-decoration-line:${value === true ? "underline" : "none"};--office-underline:${value === true ? "single" : "none"}`;
     if (key === "strike") return `text-decoration-line:${value === true ? "line-through" : "none"};--office-strike:${value === true ? "single" : "none"}`;
     if (key === "underlineStyle") return `text-decoration-style:${value && value !== "none" ? value : "solid"};--office-underline:${value === "solid" ? "single" : value ?? "none"}`;
-    if (key === "fontSize") return `font-size:${value === null ? "inherit" : String(value) + (typeof value === "number" ? "pt" : "")}`;
-    if (key === "color") return value === null ? "color:inherit;--office-text-source:direct;--office-text-color:currentColor;--office-text-color-transforms:none;--office-text-alpha:1;--office-text-lum-mod:1;--office-text-lum-off:0;--office-text-tint:0;--office-text-shade:1" : `color:${value};--office-text-color:${value};--office-text-source:direct;--office-text-color-transforms:none;--office-text-alpha:1;--office-text-lum-mod:1;--office-text-lum-off:0;--office-text-tint:0;--office-text-shade:1`;
-    if (["ascii", "hAnsi", "eastAsia", "cs"].includes(key)) return `--office-font-${key === "eastAsia" ? "east-asia" : key === "hAnsi" ? "h-ansi" : key === "cs" ? "complex-script" : key}:${value ?? "initial"}`;
+    if (key === "fontSize") return `font-size:${String(value) + (typeof value === "number" ? "pt" : "")}`;
+    if (key === "color") return `color:${value};--office-text-color:${value};--office-text-source:direct;--office-text-color-transforms:none;--office-text-alpha:1;--office-text-lum-mod:1;--office-text-lum-off:0;--office-text-tint:0;--office-text-shade:1`;
+    if (["ascii", "hAnsi", "eastAsia", "cs"].includes(key)) return `--office-font-${key === "eastAsia" ? "east-asia" : key === "hAnsi" ? "h-ansi" : key === "cs" ? "complex-script" : key}:${value}`;
     const property = ({ verticalAlign: "vertical-align", fontVariant: "font-variant", textTransform: "text-transform", letterSpacing: "letter-spacing" } as Record<string, string>)[key];
-    if (property) return `${property}:${value === null ? ({ verticalAlign: "baseline", fontVariant: "normal", textTransform: "none", letterSpacing: "0pt" } as Record<string, string>)[key] : String(value) + (key === "letterSpacing" && typeof value === "number" ? "pt" : "")}`;
+    if (property) return `${property}:${String(value) + (key === "letterSpacing" && typeof value === "number" ? "pt" : "")}`;
     return "";
 }
 export function slideMarksStyle(marks: readonly { readonly key: string; readonly value: KernelValue }[]): string {
     const values = Object.fromEntries(marks.map(mark => [mark.key, mark.value]));
     const decorations = marks.some(mark => mark.value !== null && ["underline", "strike", "underlineStyle"].includes(mark.key));
     const under = values.underlineStyle !== undefined ? values.underlineStyle !== null && values.underlineStyle !== "none" : values.underline === true;
-    return marks.map(mark => slideMarkStyle(mark.key, mark.value)).filter(Boolean).join(";") + (decorations ? `;text-decoration-line:${[under ? "underline" : "", values.strike === true ? "line-through" : ""].filter(Boolean).join(" ") || "none"}` : "");
+    // Validate every synchronized mark even when another declaration overrides it.
+    const declarations = marks.map(mark => ({ key: mark.key, css: slideMarkStyle(mark.key, mark.value) })).filter(mark => !["underline", "underlineStyle", "strike"].includes(mark.key)).map(mark => mark.css).filter(Boolean);
+    if (decorations) {
+        if (values.underlineStyle !== undefined && values.underlineStyle !== null) declarations.push(slideMarkStyle("underlineStyle", values.underlineStyle));
+        else if (values.underline !== undefined && values.underline !== null) declarations.push(slideMarkStyle("underline", values.underline));
+        if (values.strike !== undefined && values.strike !== null) declarations.push(slideMarkStyle("strike", values.strike));
+        declarations.push(`text-decoration-line:${[under ? "underline" : "", values.strike === true ? "line-through" : ""].filter(Boolean).join(" ") || "none"}`);
+    }
+    return declarations.join(";");
 }
 export function slideNodeHtml(node: SlideNodeView, projection: ChunkProjectionSnapshot, used = new Set(projection.nodes.map(n => n.nodeId))): string {
     if (node.tagName === "#text") {

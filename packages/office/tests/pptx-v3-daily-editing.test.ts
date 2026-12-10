@@ -2,6 +2,26 @@ import { expect, it } from "vitest";
 import { strFromU8, unzipSync } from "fflate";
 import { createPresentation, createPresentationChunkPlan, createPresentationKernelSession, InMemoryChunkStore, encodeChunkSnapshot, openDocument, slideNodeHtml } from "@doffi/core";
 import { exportChunkedPackageToPptx, importPptxToChunkedPackage } from "../src/pptx-chunk-codec.js";
+it("exports explicit underline and strike removal over retained native dotted and single-strike values", async () => {
+  const plan = createPresentationChunkPlan(openDocument(createPresentation({ documentId: "clear-native" }), { kind: "presentation" })), store = new InMemoryChunkStore(plan.manifest); await store.writeStyles(plan.styles.tokens, plan.styles.themeCss);
+  for (const snapshot of plan.snapshots) await store.commitChunkSnapshot(snapshot.chunkId, encodeChunkSnapshot(snapshot), 0);
+  const session = createPresentationKernelSession({ store, actorId: "clear-native", clientOptions: { inlineFallback: true } }); await session.open();
+  try {
+    const chunkId = session.loadedChunkIds[0]!, nodeId = await session.insertTextBox(chunkId, "Native", { x: 10, y: 10, width: 200, height: 80 });
+    await session.formatText({ chunkId, nodeId }, 0, 6, { underlineStyle: "dotted", strike: true }); await session.flush();
+    const native = await exportChunkedPackageToPptx(store), original = strFromU8(unzipSync(native.bytes)["ppt/slides/slide1.xml"]!); expect(original).toContain('u="dotted"'); expect(original).toContain('strike="sngStrike"');
+    const reopenedStore = new InMemoryChunkStore({ formatVersion: 2, documentId: "clear-native-reopen", kind: "presentation", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
+    await importPptxToChunkedPackage(native.bytes, reopenedStore, { documentId: "clear-native-reopen" });
+    const reopened = createPresentationKernelSession({ store: reopenedStore, actorId: "clear", clientOptions: { inlineFallback: true } }); await reopened.open();
+    try {
+      const currentId = reopened.loadedChunkIds[0]!, view = reopened.getSlide(currentId)!, object = view.objects.find(object => object.kind === "text")!;
+      await reopened.formatText({ chunkId: currentId, nodeId: object.nodeId }, 0, 6, { underline: false, strike: false }); await reopened.flush();
+      const output = await exportChunkedPackageToPptx(reopenedStore), xml = strFromU8(unzipSync(output.bytes)["ppt/slides/slide1.xml"]!);
+      expect(xml).toContain('u="none"'); expect(xml).toContain('strike="noStrike"'); expect(xml).not.toContain('u="dotted"'); expect(xml).not.toContain('strike="sngStrike"');
+      await importPptxToChunkedPackage(output.bytes, new InMemoryChunkStore({ formatVersion: 2, documentId: "clear-final", kind: "presentation", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} }), { documentId: "clear-final" });
+    } finally { await reopened.dispose(); }
+  } finally { await session.dispose(); }
+});
 it("reopens all five underline styles with strike, direct theme color overrides, native fonts, character effects and paragraph/list/text layout", async () => {
   const plan = createPresentationChunkPlan(openDocument(createPresentation({ documentId: "daily-output" }), { kind: "presentation" })), store = new InMemoryChunkStore(plan.manifest); await store.writeStyles(plan.styles.tokens, plan.styles.themeCss);
   for (const snapshot of plan.snapshots) await store.commitChunkSnapshot(snapshot.chunkId, encodeChunkSnapshot(snapshot), 0);

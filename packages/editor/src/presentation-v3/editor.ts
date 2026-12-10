@@ -63,6 +63,7 @@ export class PresentationV3Editor {
   private drag: Drag | undefined;
   private dragFrame = 0;
   private input: PresentationV3TextInput | undefined;
+  private fontAuditSource: { readonly chunkId: string; readonly styles: ReturnType<PresentationKernelSession["getStyles"]>; readonly declarations: ReadonlySet<string> } | undefined;
   private readonly previewStyles = new Map<HTMLElement, string | null>();
   private queue: Promise<unknown> = Promise.resolve();
   private disposed = false;
@@ -182,8 +183,8 @@ export class PresentationV3Editor {
   async toggleFormat(field: "bold" | "italic" | "underline" | "strike"): Promise<void> {
     this.assertEditable();
     if (this.input) { await this.input.toggleFormat(field); this.emit(); return; }
-    const view = this.session.getSlide(this.activeChunk())!, nodes = this.selectedNodeIds.map(id => view.nodes.get(id)).filter((node): node is SlideNodeView => !!node?.text?.length);
-    const active = nodes.length > 0 && nodes.every(node => presentationV3ReadTextFormat(view, node.nodeId, 0, node.text!.length, source => this.sourceTextFormat(source))[field]);
+    const view = this.session.getSlide(this.activeChunk())!, all = this.textNodes(), nonEmpty = all.filter(node => !!node.text?.length), nodes = nonEmpty.length ? nonEmpty : all;
+    const active = nodes.length > 0 && nodes.every(node => presentationV3ReadTextFormat(view, node.nodeId, 0, node.text?.length ?? 0, source => this.sourceTextFormat(source))[field]);
     await this.formatSelection({ [field]: !active }); this.emit();
   }
   async setSelectionStyle(patch: PresentationV3ObjectStylePatch): Promise<void> {
@@ -331,10 +332,21 @@ export class PresentationV3Editor {
   async showSlide(indexOrId: number | string): Promise<void> { if (this.input?.isComposing || this.notesComposing) throw new DocumentError("InvalidOperation", "Finish the active IME composition before switching slides."); await this.finishTextEdit(); if (this.input?.isComposing || this.notesComposing) throw new DocumentError("InvalidOperation", "Finish the active IME composition before switching slides."); this.cancelDrag(); this.selected.clear(); this.activeTableCell = null; await this.stage.showSlide(indexOrId); }
   select(nodeIds: readonly string[]): void { this.previewTextFormat(null); const available = new Set((this.stage.activeChunkId ? this.session.getSlide(this.stage.activeChunkId)?.objects : [])?.map(object => object.nodeId) ?? []); this.selected.clear(); nodeIds.forEach(id => { if (available.has(id)) this.selected.add(id); }); if (!this.activeTableCell || !this.selected.has(this.activeTableCell.tableNodeId)) this.activeTableCell = null; this.options.onSelectionChange?.(this.selectedNodeIds); this.decorate(); this.emit(); const id = this.selectedNodeIds[0]; if (id) this.session.sendPresence({ chunkId: this.stage.activeChunkId!, anchor: { kind: "node-item", nodeId: id }, status: "idle" }); }
   private onSlide(view: SlideChunkView): void {
-    this.stage.auditFonts(false);
+    this.auditSourceFonts(view);
     this.thumbnails?.setActive(view.chunkId); const stories = view.records.stories as unknown as readonly { kind: string; rootNodeId: string; bodyNodeId?: string }[] | undefined, notes = stories?.find(s => s.kind === "notes");
     if (this.notes && this.element.ownerDocument.activeElement !== this.notes) this.notes.value = notes ? view.nodes.get(notes.bodyNodeId ?? notes.rootNodeId)?.text ?? "" : "";
     for (const id of this.selected) if (!view.nodes.has(id)) this.selected.delete(id); this.refreshTableCell(); this.decorate(); this.renderCollaboration(); this.emit();
+  }
+  private auditSourceFonts(view: SlideChunkView, force = false): void {
+    const styles = this.session.getStyles(), declarations = new Set<string>();
+    for (const node of view.nodes.values()) declarations.add(JSON.stringify([node.tagName, node.attributes.class ?? "", node.attributes.style ?? ""]));
+    for (const mark of view.projection.marks) if (mark.value !== null) declarations.add(JSON.stringify([mark.key, mark.value]));
+    const prior = this.fontAuditSource, changed = !prior || prior.chunkId !== view.chunkId || prior.styles !== styles || prior.declarations.size !== declarations.size || [...declarations].some(value => !prior.declarations.has(value));
+    this.fontAuditSource = { chunkId: view.chunkId, styles, declarations };
+    // Text offsets and character contents may move during native typing without
+    // changing any font/style declaration. Explicit formatting still forces an
+    // audit, while a different slide, stylesheet or declaration is never skipped.
+    if (force || !this.input || changed) this.stage.auditFonts(false);
   }
   setPresence(presence: ActorPresence): void { this.presences.set(presence.actorId, presence); this.decorate(); }
   private decorate(): void {
@@ -400,7 +412,7 @@ export class PresentationV3Editor {
     if (this.mode === "readonly" || this.presentationMode) return; await this.finishTextEdit(); this.select([nodeId]); const object = this.stage.objectElement(nodeId); const element = cellNodeId ? [...object?.querySelectorAll<HTMLElement>("[data-presentation-table-cell]") ?? []].find(c => c.dataset.nodeId === cellNodeId) : object?.querySelector<HTMLElement>("[data-presentation-text-object]");
     if (!element) throw new DocumentError("InvalidOperation", "This object has no editable text surface."); this.stage.holdRendering(true);
     if (cellNodeId) this.trackTableCell(nodeId, cellNodeId);
-    this.input = new PresentationV3TextInput(element, this.session, this.target(cellNodeId ?? nodeId), { onSelectionChange: () => this.emit(), onCommit: () => { this.stage.auditFonts(false); this.thumbnails?.invalidate(this.stage.activeChunkId!); this.decorate(); this.emit(); }, onError: error => this.report(error), onClose: () => { this.input = undefined; this.stage.holdRendering(false); this.emit(); }, onCompositionEnd: () => this.finishPendingMode() }); this.decorate(); this.emit();
+    this.input = new PresentationV3TextInput(element, this.session, this.target(cellNodeId ?? nodeId), { onSelectionChange: () => this.emit(), onCommit: formatChanged => { const view = this.session.getSlide(this.stage.activeChunkId!); if (view) this.auditSourceFonts(view, !!formatChanged); this.thumbnails?.invalidate(this.stage.activeChunkId!); this.decorate(); this.emit(); }, onError: error => this.report(error), onClose: () => { this.input = undefined; this.stage.holdRendering(false); const view = this.session.getSlide(this.stage.activeChunkId!); if (view) this.auditSourceFonts(view, true); this.emit(); }, onCompositionEnd: () => this.finishPendingMode() }); this.decorate(); this.emit();
   }
   async finishTextEdit(shouldClose: () => boolean = () => true): Promise<void> { if (this.input?.isComposing || !shouldClose()) return; const input = this.input; if (!input) return; await input.finish(shouldClose); if (!input.isClosed || !shouldClose()) return; if (this.input === input) { this.input = undefined; this.stage.holdRendering(false); } }
   async formatSelection(format: PresentationTextFormat): Promise<void> {
