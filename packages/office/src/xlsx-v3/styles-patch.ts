@@ -1,6 +1,6 @@
 import { DocumentError, SourceStyleResolver } from "@doffi/core";
 import type { DocumentReadLimits, WorkbookV3SharedData, WorkbookCellStyles, WorkbookStyleApplication, KernelValue, SourceStyleMap } from "@doffi/core";
-import { font, fill, border, alignment, pattern } from "../xlsx-export/style-values.js";
+import { font, fill, border, alignment, pattern, flag } from "../xlsx-export/style-values.js";
 import { empty } from "../export/xml.js";
 import { element, xstring } from "../xlsx-export/xml.js";
 import { XlsxStyles } from "../xlsx/styles.js";
@@ -41,8 +41,9 @@ export function patchWorkbookStyles(files: Map<string, Uint8Array>, shared: Work
     files.set(relationshipsPath, encodeUtf8(serializeXml(relationships))); files.set("[Content_Types].xml", encodeUtf8(serializeXml(types)));
   }
   const lists = new Map<string, string[]>(["numFmts", "fonts", "fills", "borders", "cellStyleXfs", "cellXfs", "cellStyles"].map(name => [name, [...containers.get(name)?.items ?? []]]));
-  if (!lists.get("fills")!.length) lists.get("fills")!.push(pattern("none"), pattern("gray125"));
   const qualify = (xml: string): string => prefix ? xml.replace(/<(\/?)([A-Za-z][\w]*)(?=[\s/>])/g, "<$1" + prefix + "$2") : xml;
+  if (!lists.get("fills")!.length) lists.get("fills")!.push(qualify(pattern("none")));
+  if (lists.get("fills")!.length < 2) lists.get("fills")!.push(qualify(pattern("gray125")));
   const intern = (name: string, xml: string): number => { const values = lists.get(name)!, source = qualify(xml); let index = values.indexOf(source); if (index < 0) { if (values.length >= 65490) throw new DocumentError("ResourceLimitExceeded", "Native style component table is full."); index = values.length; values.push(source); } return index; };
   const numberFormats = new Map<string, number>(); let maximum = 163;
   for (const raw of lists.get("numFmts")!) { const match = /\bnumFmtId\s*=\s*["'](\d+)/.exec(raw); if (match) maximum = Math.max(maximum, Number(match[1])); }
@@ -50,12 +51,18 @@ export function patchWorkbookStyles(files: Map<string, Uint8Array>, shared: Work
   const namedIds = new Map<string, number>(), nativeNamedCount = containers.get("cellStyleXfs")?.items.length ?? 0; let nextNamed = nativeNamedCount;
   for (const definition of model.definitions) { const match = /^xlsx-style-definition-(\d+)$/.exec(definition.styleId), id = match && Number(match[1]) < nativeNamedCount ? Number(match[1]) : nextNamed++; if (id >= 65490) throw new DocumentError("ResourceLimitExceeded", "Native named style table is full."); namedIds.set(definition.styleId, id); }
   const loss = (_message: string): void => { /* Compiler's bounded native appearance contract supplies deterministic editable fallback. */ };
-  const format = (record: ReturnType<typeof entry>, parent?: number, apply?: WorkbookStyleApplication): string => { const node = project(record), raw = resolver.specified(node), css = resolver.get(node), groups = apply ? Object.fromEntries(fields.map(([name, key]) => ["apply" + name, Number(apply[key])])) : { applyFont: 1, applyFill: 1, applyBorder: 1, applyAlignment: 1, applyNumberFormat: 1 };
-    return qualify(element("xf", alignment(css, loss), { numFmtId: numberFormats.get(record.numberFormatId ?? "") ?? 0, fontId: intern("fonts", font(raw, css, "cell", loss)), fillId: intern("fills", fill(raw, css) || pattern("none")), borderId: intern("borders", border(raw, css, loss) || "<border/>"), xfId: parent, ...groups })); };
+  const format = (record: ReturnType<typeof entry>, parent?: number, apply?: WorkbookStyleApplication, nativeXf?: string): string => { const node = project(record), raw = resolver.specified(node), css = resolver.get(node), groups = apply ? Object.fromEntries(fields.map(([name, key]) => ["apply" + name, Number(apply[key])])) : { applyFont: 1, applyFill: 1, applyBorder: 1, applyAlignment: 1, applyNumberFormat: 1 };
+    const protection = nativeXf?.match(/<(?:[A-Za-z_][\w.-]*:)?protection\b[^>]*?(?:\/>|>[\s\S]*?<\/(?:[A-Za-z_][\w.-]*:)?protection\s*>)/)?.[0], applyProtection = nativeXf?.match(/\s+applyProtection\s*=\s*(["'])[^"']*\1/)?.[0];
+    if (applyProtection) delete (groups as Record<string, unknown>).applyProtection;
+    let result = qualify(element("xf", alignment(css, loss), { numFmtId: numberFormats.get(record.numberFormatId ?? "") ?? 0, fontId: intern("fonts", font(raw, css, "cell", loss)), fillId: intern("fills", fill(raw, css) || pattern("none")), borderId: intern("borders", border(raw, css, loss) || "<border/>"), xfId: parent, quotePrefix: flag(css["--office-cell-quote-prefix"]), ...groups }));
+    if (applyProtection) result = result.replace(/^(<[^>]+)(>)/, "$1" + applyProtection + "$2");
+    if (protection) result = result.replace(new RegExp("</" + prefix + "xf>$"), protection + "</" + prefix + "xf>");
+    return result; };
   // A valid XLSX may omit all component tables. Reserve their default index
   // before compiling a new colored/font style, so untouched s=0 cells stay default.
   const baseline = project(native.cellFormats[0]!); if (!lists.get("fonts")!.length) intern("fonts", font(original.specified(baseline), original.get(baseline), "cell", loss)); if (!lists.get("borders")!.length) intern("borders", border(original.specified(baseline), original.get(baseline), loss) || "<border/>"); if (!lists.get("cellXfs")!.length) for (const before of native.cellFormats) lists.get("cellXfs")!.push(format(before));
-  if (namedChanged) { for (const definition of model.definitions) { const id = namedIds.get(definition.styleId)!; while (lists.get("cellStyleXfs")!.length <= id) lists.get("cellStyleXfs")!.push(qualify('<xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>')); lists.get("cellStyleXfs")![id] = format(definition, undefined, definition.apply); } lists.set("cellStyles", model.names.map(name => qualify(empty("cellStyle", { name: xstring(name.name), xfId: namedIds.get(name.styleId), builtinId: name.builtinId, iLevel: name.level, hidden: Number(name.hidden), customBuiltin: Number(name.customBuiltin) })))); }
+  if (namedChanged) { for (const definition of model.definitions) { const id = namedIds.get(definition.styleId)!; while (lists.get("cellStyleXfs")!.length <= id) lists.get("cellStyleXfs")!.push(qualify('<xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>')); const previous = sourceModel.definitions.find(before => before.styleId === definition.styleId);
+      if (!previous || previous.numberFormatId !== definition.numberFormatId || JSON.stringify(previous.apply) !== JSON.stringify(definition.apply) || stable(resolver.specifiedClass(definition.cssClass)) !== stable(original.specifiedClass(previous.cssClass))) lists.get("cellStyleXfs")![id] = format(definition, undefined, definition.apply); } lists.set("cellStyles", model.names.map(name => qualify(empty("cellStyle", { name: xstring(name.name), xfId: namedIds.get(name.styleId), builtinId: name.builtinId, iLevel: name.level, hidden: Number(name.hidden), customBuiltin: Number(name.customBuiltin) })))); }
   // Match the V1 exporter: deleting a named alias must leave worksheet
   // defaults unambiguous on reopen, including files with no original style part.
   if (!model.names.some(name => name.builtinId === 0)) {
@@ -64,7 +71,7 @@ export function patchWorkbookStyles(files: Map<string, Uint8Array>, shared: Work
     const used = new Set(model.names.map(name => name.name.toUpperCase())); let name = "Normal", suffix = 2; while (used.has(name.toUpperCase())) name = "Normal " + suffix++;
     lists.get("cellStyles")!.push(qualify(empty("cellStyle", { name, xfId: id, builtinId: 0 })));
   }
-  for (const { value, index } of changedStyles) { const record = entry(value), binding = (record.cssClass ?? "").split(/\s+/).map(token => model.bindings.find(binding => binding.cssClass === token) ?? model.definitions.find(definition => definition.cssClass === token)).find(Boolean); const parent = binding ? namedIds.get(binding.styleId) : undefined; const table = lists.get("cellXfs")!; while (table.length <= index) table.push(qualify('<xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>')); table[index] = format(record, parent, binding ? model.bindings.includes(binding as WorkbookCellStyles["bindings"][number]) ? binding.apply : { font: false, fill: false, border: false, alignment: false, numberFormat: false, protection: false } : undefined); }
+  for (const { value, index } of changedStyles) { const record = entry(value), binding = (record.cssClass ?? "").split(/\s+/).map(token => model.bindings.find(binding => binding.cssClass === token) ?? model.definitions.find(definition => definition.cssClass === token)).find(Boolean); const parent = binding ? namedIds.get(binding.styleId) : undefined; const table = lists.get("cellXfs")!; while (table.length <= index) table.push(qualify('<xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>')); table[index] = format(record, parent, binding ? model.bindings.includes(binding as WorkbookCellStyles["bindings"][number]) ? binding.apply : { font: false, fill: false, border: false, alignment: false, numberFormat: false, protection: false } : undefined, record.nativeStyleIndex === undefined ? undefined : containers.get("cellXfs")?.items[record.nativeStyleIndex]); }
   const body = order.map(name => { const items = lists.get(name); if (!items) return containers.get(name)?.source ?? ""; if (!items.length && !containers.has(name)) return ""; const head = containers.get(name)?.head ?? `<${prefix}${name}>`; return head.replace(/\s+count\s*=\s*(["'])[^"']*\1/g, "").replace(/\s*\/?>$/, ` count="${items.length}">`) + items.join("") + `</${prefix}${name}>`; }).join("");
   files.set(part, encodeUtf8(source.slice(0, rootEnd).replace(/\/>$/, ">") + body + (rootSelfClosing ? `</${prefix}styleSheet>` : "") + source.slice(rootStart))); return true;
 }

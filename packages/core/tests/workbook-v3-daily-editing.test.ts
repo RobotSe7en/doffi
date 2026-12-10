@@ -140,3 +140,40 @@ it("hides and restores all 10000 actual-data rows without applying the formattin
   const { session: s } = await fixture({ sheets: [{ sheetId: "s", name: "Sheet1", rowCount: 10000, columnCount: 20, tileIds: ["s.t0.0", "s.t1.0"] }, { sheetId: "t", name: "Sheet2", rowCount: 1000, columnCount: 20, tileIds: [] }] }), indices = Array.from({ length: 10000 }, (_, index) => index);
   await s.setAxisHidden("s", "row", indices, true); expect((await s.queryAxisPosition("s", 9999, 0)).height).toBe(0); await s.undo(); expect((await s.queryAxisPosition("s", 9999, 0)).height).toBe(20); await s.redo(); await s.setAxisHidden("s", "row", indices, false); expect((await s.queryAxisPosition("s", 9999, 0)).height).toBe(20); await s.dispose();
 });
+
+
+it("updates appearance and numeric projections in place while preserving formula and axis identities", async () => {
+  const { session: s } = await fixture(), engine = s.store, bridge = (s as any).formulas, rows = engine.rowHeights.get("s"), columns = engine.columnWidths.get("s");
+  await s.formatRanges([range(0, 0)], { color: "#123456" }, { numberFormatCode: "0.00%" });
+  expect(s.store).toBe(engine); expect((s as any).formulas).toBe(bridge); expect(engine.rowHeights.get("s")).toBe(rows); expect(engine.columnWidths.get("s")).toBe(columns);
+  const format = bridge.model.snapshot().metadata.workbook.numberFormats.find((format: any) => format.code === "0.00%"); expect(format).toBeDefined(); expect(bridge.model.getCell("s", 0, 0).formatId).toBe(format.formatId);
+  await s.adjustDecimals([range(0, 0)], 1); expect(s.store).toBe(engine); expect(bridge.model.snapshot().metadata.workbook.numberFormats.some((format: any) => format.code === "0.000%")).toBe(true);
+  await s.setAxisSizes("s", "row", [2], 33); await s.setAxisHidden("s", "row", [2], true); expect(s.store).toBe(engine); expect(rows!.get(2)).toBe(0); await s.undo(); expect(s.store).toBe(engine); expect(rows!.get(2)).toBe(33); await s.redo(); expect(rows!.get(2)).toBe(0); await s.undo(); await s.undo(); expect(rows!.get(2)).toBe(20);
+  await s.dispose();
+});
+it("does not mutate retained named-style definitions or apply leaves when redefining and undoing", async () => {
+  const { session: s } = await fixture(), apply = { font: true, fill: true, border: true, alignment: true, numberFormat: true, protection: true };
+  const definition = { styleId: "named-history", cssClass: "named-history", numberFormatId: "num-0", apply };
+  await s.defineNamedCellStyle(definition, { color: "#112233" }); const original = s.getStyles().workbook.cellStyles!, retained = original.definitions[0]!;
+  await s.defineNamedCellStyle({ ...definition, apply: { ...apply, fill: false } }, { color: "#445566" }, { numberFormatCode: "0.000" });
+  expect(original.definitions[0]).toBe(retained); expect(retained.apply.fill).toBe(true); expect(retained.numberFormatId).toBe("num-0"); await s.undo(); expect(s.getStyles().workbook.cellStyles!.definitions[0]).toEqual(definition); await s.redo(); expect(s.getStyles().workbook.cellStyles!.definitions[0]!.apply.fill).toBe(false); await s.dispose();
+});
+it("validates forged remote catalog CSS, formula coordinates and expressions despite incremental validation", async () => {
+  const { session: s } = await fixture(); await s.formatRanges([range(0, 0)], { color: "#123456" });
+  const catalog = () => structuredClone((s as any).catalog()), operation = (value: unknown) => ({ opId: { actor: "remote", seq: 900 }, clock: 900, chunkId: "s.t0.0", branchId: "main", actorKind: "human", payload: { kind: "map-set", nodeId: "workbook-catalog", key: "catalog", value } }) as any;
+  const forged = [catalog(), catalog(), catalog(), catalog(), catalog()]; forged[0].themeCss += '\n.bad{background-image:url(https://unauthorized.test/a)}'; forged[1].styles.push({ css: "background-image:url(https://unauthorized.test/a)" }); forged[2].formulaIndex[0].sheetId = "missing"; forged[3].formulaIndex[0].row = -1; forged[4].formulaIndex[0].expression = "=A1+";
+  const before = s.previewRevision; for (const value of forged) { await expect(s.applyRemoteOps([operation(value)])).rejects.toThrow(); expect(s.previewRevision).toBe(before); } await s.dispose();
+});
+it("copies inserted-column appearance only from existing persisted and unflushed tiles in a 500000-row sheet", async () => {
+  const { session: s } = await fixture({ sheets: [{ sheetId: "s", name: "Sparse", rowCount: 500000, columnCount: 20, tileIds: ["s.t0.0", "s.t1.0"] }], styles: [null, { css: "color:#123456" }] });
+  await s.setCell("s", 499999, 2, { value: "memory", styleId: 1 }); expect(s.getStyles().workbook.sheets[0]!.tileIds).not.toContain("s.t1953.0");
+  const engine = s.store, getCell = engine.getCell.bind(engine); let reads = 0; engine.getCell = (...args) => { reads++; return getCell(...args); };
+  await s.insertColumns("s", 2, 1, { formatSource: "after" }); expect(reads).toBeLessThan(100); expect((await s.getCell("s", 499999, 2)).styleId).toBe(1); expect((await s.getCell("s", 499999, 3)).value).toBe("memory"); await s.undo(); expect((await s.getCell("s", 499999, 2)).value).toBe("memory"); await s.dispose();
+});
+
+it("replays remote visibility catalogs and their undo/redo without replacing the receiving axes or formula bridge", async () => {
+  const a = await fixture(), b = await fixture(), frames: Uint8Array[] = [], transport = { connect: async () => {}, disconnect() {}, sendSyncFrame(frame: Uint8Array) { frames.push(frame); }, sendPresence() {}, onSyncFrame: () => () => {}, onPresence: () => () => {} };
+  await a.session.dispose(); const left = createWorkbookKernelSession({ actorId: "remote-axis", store: a.store, clientOptions: { inlineFallback: true }, transport }), right = b.session; await left.open();
+  const engine = right.store, rows = engine.rowHeights.get("s"), bridge = (right as any).formulas, sync = async () => { for (const bytes of frames.splice(0)) { const message = decodeSyncFrame(bytes); if (message.kind === "opBatch") await right.applyRemoteOps(message.operations); } expect(right.store).toBe(engine); expect(engine.rowHeights.get("s")).toBe(rows); expect((right as any).formulas).toBe(bridge); };
+  await left.setAxisSizes("s", "row", [3], 41); await sync(); await left.setAxisHidden("s", "row", [3], true); await sync(); expect(rows!.get(3)).toBe(0); await left.undo(); await sync(); expect(rows!.get(3)).toBe(41); await left.redo(); await sync(); expect(rows!.get(3)).toBe(0); await left.undo(); await sync(); await left.undo(); await sync(); expect(rows!.get(3)).toBe(20); await left.dispose(); await right.dispose();
+});

@@ -45,6 +45,8 @@ export interface WorkbookV3Sheet {
     readonly nativePart?: string;
     /** Authorized source worksheet cloned to a distinct native part on export. */
     readonly sourceNativePart?: string;
+    /** Stable native identities survive copied-sheet table/column edits and source deletion. */
+    readonly copiedTableSources?: readonly { readonly tableId: string; readonly sourceTableId: string; readonly columns: readonly { readonly columnId: string; readonly sourceColumnId: string }[] }[];
     readonly filteredRowRanges?: readonly {
         readonly from: number;
         readonly to: number;

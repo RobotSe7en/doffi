@@ -11,7 +11,7 @@ import { workbookV3SheetMetadata } from "./structure.js";
 export class ColumnarWorkbookStore {
     readonly tiles = new Map<string, ColumnarTile>();
     readonly strings: StringInternPool;
-    readonly styles: StyleTable;
+    styles: StyleTable;
     readonly hiddenRows = new Map<string, BitSet>();
     readonly filteredRows = new Map<string, BitSet>();
     readonly hiddenColumns = new Map<string, BitSet>();
@@ -21,7 +21,7 @@ export class ColumnarWorkbookStore {
     private readonly baseRowHeights = new Map<string, Map<number, number>>();
     private readonly measuredRows = new Map<string, Map<number, number>>();
     revision = 0;
-    constructor(readonly shared: WorkbookV3SharedData, readonly maximumDigitWidthPx = 7) {
+    constructor(public shared: WorkbookV3SharedData, readonly maximumDigitWidthPx = 7) {
         this.strings = new StringInternPool(shared.strings);
         this.styles = new StyleTable(shared.styles);
         for (const sheet of shared.sheets) {
@@ -67,6 +67,11 @@ export class ColumnarWorkbookStore {
                 }
         }
         for (const size of shared.axisSizes ?? []) { if (size.pixels === null) this.resetAxisSize(size.sheetId, size.axis, size.index); else this.setAxisSize(size.sheetId, size.axis, size.index, size.pixels); if (size.hidden !== undefined) this.setAxisHidden(size.sheetId, size.axis, size.index, size.hidden); }
+    }
+    updateAppearance(shared: WorkbookV3SharedData): void {
+        this.shared = shared;
+        this.styles = new StyleTable(shared.styles);
+        this.revision++;
     }
     resetAxisSize(sheetId: string, axis: "row" | "column", index: number): void {
         const sheet = this.sheet(sheetId), metadata = sheet.metadata as unknown as import("../contracts/workbook.js").WorkbookSheet | undefined;

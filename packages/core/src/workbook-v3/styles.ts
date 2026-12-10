@@ -66,9 +66,8 @@ export function normalizeWorkbookProperties(input: Readonly<Record<string, strin
   return properties;
 }
 export const workbookCssDeclarations = (properties: Readonly<Record<string, string>>): string => Object.entries(properties).map(([key, value]) => key + ":" + value).join(";");
-export function workbookRawStyle(shared: WorkbookV3SharedData, themeCss: string, styleId: number): Record<string, string> {
+export function workbookRawStyle(shared: WorkbookV3SharedData, themeCss: string, styleId: number, resolver = new SourceStyleResolver([themeCss], DEFAULT_DOCUMENT_READ_LIMITS, new Set())): Record<string, string> {
   const raw = shared.styles[styleId], entry = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as { cssClass?: string; css?: string } : {};
-  const resolver = new SourceStyleResolver([themeCss], DEFAULT_DOCUMENT_READ_LIMITS, new Set());
   return { ...resolver.specified({ tag: "td", attrs: { class: entry.cssClass ?? "", style: entry.css ?? "" }, parent: undefined }) };
 }
 export function workbookStyleRecord(value: KernelValue): { cssClass?: string; css?: string; numberFormatId?: string } { return value && typeof value === "object" && !Array.isArray(value) ? value as { cssClass?: string; css?: string; numberFormatId?: string } : {}; }

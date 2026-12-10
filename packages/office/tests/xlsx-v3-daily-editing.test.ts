@@ -51,3 +51,43 @@ it("creates a missing native style part only after a real format edit and expand
     await s.dispose(); const next = await open(output), id = next.session.getStyles().workbook.sheets[0]!.sheetId; expect(await css(next.session, id, 0, 0)).toMatchObject({ "--office-cell-foreground-color": "#123456", "font-size": "22pt" }); expect((await css(next.session, id, 1, 0))["font-size"]).toBe(before["font-size"]); await next.session.dispose();
   }
 });
+
+it("copies current cleared cells without reviving their original native values", async () => {
+  const current = await open(source("05-native-table")), s = current.session, original = s.getStyles().workbook.sheets[0]!;
+  await s.clearRanges([{ sheetId: original.sheetId, from: { row: 1, column: 0 }, to: { row: 1, column: 0 } }], "contents");
+  const copy = await s.copySheet(original.sheetId, "Cleared copy"); await s.deleteSheet(original.sheetId); await s.flush();
+  const output = await exportChunkedPackageToXlsx(current.store); await s.dispose(); const next = await open(output.bytes), copied = next.session.getStyles().workbook.sheets.find(sheet => sheet.name === "Cleared copy")!;
+  expect((await next.session.getCell(copied.sheetId, 1, 0)).value).toBeNull(); expect(copy).not.toBe(original.sheetId); await next.session.dispose();
+});
+it("keeps table and column identities through double copying, source deletion and inserted/deleted columns", async () => {
+  const parts = unzipSync(source("05-native-table"));
+  const current = await open(zipSync(parts)), s = current.session, original = s.getStyles().workbook.sheets[0]!, first = await s.copySheet(original.sheetId, "Copy once"), second = await s.copySheet(first, "Copy twice"), originalTable = (original.metadata as unknown as WorkbookSheet).tables![0]!;
+  const before = s.getStyles().workbook.sheets.find(sheet => sheet.sheetId === second)!.copiedTableSources![0]!; expect(before.sourceTableId).toBe(originalTable.tableId); expect(before.columns.map(column => column.sourceColumnId)).toEqual(originalTable.columns.map(column => column.columnId));
+  await s.deleteSheet(original.sheetId); await s.deleteSheet(first); await s.insertColumns(second, originalTable.range.from.column + 1, 1, { formatSource: "none" }); await s.deleteColumns(second, originalTable.range.from.column, 1); await s.flush();
+  const output = await exportChunkedPackageToXlsx(current.store), files = unzipSync(output.bytes), tableXml = Object.entries(files).filter(([part]) => /^xl\/tables\/[^/]+\.xml$/.test(part)).map(([, bytes]) => xml(bytes, "table.xml", DEFAULT_DOCUMENT_READ_LIMITS, { nodes: 0 }));
+  expect(tableXml).toHaveLength(1); const columns = elements(child(tableXml[0], "tableColumns", S), "tableColumn", S), originalIds = originalTable.columns.map(column => Number(column.columnId.replace("column-", "")));
+  expect(Number(attr(columns[0], "id", ""))).toBeGreaterThan(Math.max(...originalIds)); expect(columns.slice(1).map(column => Number(attr(column, "id", "")))).toEqual(originalIds.slice(1));
+  const next = await open(output.bytes); expect(next.session.getStyles().workbook.sheets.some(sheet => sheet.name === "Copy twice")).toBe(true); await next.session.dispose(); await s.dispose();
+});
+it("removes tableParts entirely when all native tables are removed from a copied sheet", async () => {
+  const current = await open(source("05-native-table")), s = current.session, original = s.getStyles().workbook.sheets[0]!, copiedId = await s.copySheet(original.sheetId, "No tables"), table = (original.metadata as unknown as WorkbookSheet).tables![0]!;
+  await s.insertColumns(copiedId, s.getStyles().workbook.sheets.find(sheet => sheet.sheetId === copiedId)!.columnCount, 1, { formatSource: "none" }); await s.deleteColumns(copiedId, table.range.from.column, table.range.to.column - table.range.from.column + 1); await s.deleteSheet(original.sheetId); await s.flush();
+  const output = await exportChunkedPackageToXlsx(current.store), files = unzipSync(output.bytes); for (const [part, bytes] of Object.entries(files)) if (/^xl\/worksheets\/[^/]+\.xml$/.test(part)) expect(strFromU8(bytes)).not.toMatch(/<tableParts\b/);
+  const next = await open(output.bytes); expect((next.session.getStyles().workbook.sheets.find(sheet => sheet.name === "No tables")!.metadata as unknown as WorkbookSheet).tables ?? []).toEqual([]); await next.session.dispose(); await s.dispose();
+});
+it("qualifies a missing second fill and preserves native quotePrefix/protection when rewriting an existing xf", async () => {
+  const parts = unzipSync(source("02-styles-dates")), part = "xl/styles.xml";
+  let raw = strFromU8(parts[part]!); raw = raw.replace(/<fills\b[^>]*>[\s\S]*?<\/fills>/, '<fills count="1"><fill><patternFill patternType="none"/></fill></fills>').replace(/\bfillId="\d+"/g, 'fillId="0"');
+  raw = raw.replace(/(<cellXfs\b[^>]*>)\s*(?:<xf\b[^>]*\/>|<xf\b[^>]*>[\s\S]*?<\/xf>)/, '$1<xf numFmtId="0" fontId="0" fillId="0" borderId="0" quotePrefix="1" applyProtection="1"><protection hidden="0" locked="1"/></xf>');
+  raw = raw.replace(/<(\/?)([A-Za-z][\w]*)(?=[\s/>])/g, '<$1x:$2').replace('xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"', 'xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'); parts[part] = strToU8(raw);
+  const current = await open(zipSync(parts)), s = current.session, shared = s.getStyles().workbook, styles = shared.styles.map((value, index) => index ? value : { ...value as object, css: "font-weight:bold" }), files = new Map(Object.entries(parts));
+  expect(patchWorkbookStyles(files, { ...shared, styles }, s.getStyles().themeCss, DEFAULT_DOCUMENT_READ_LIMITS)).toBe(true); const patched = strFromU8(files.get(part)!), root = children(files.get(part)!);
+  expect(elements(child(root, "fills", S), "fill", S).slice(0, 2).map(fill => attr(child(fill, "patternFill", S), "patternType", ""))).toEqual(["none", "gray125"]); expect(patched).toContain('<x:fill><x:patternFill patternType="gray125"/></x:fill>');
+  const xf = elements(child(root, "cellXfs", S), "xf", S)[0]!; expect(attr(xf, "quotePrefix", "")).toBe("1"); expect(attr(xf, "applyProtection", "")).toBe("1"); expect(patched).toContain('<x:protection hidden="0" locked="1"/>'); expect(patched).not.toContain("x:x:");
+  const next = await open(zipSync(Object.fromEntries(files))); await next.session.dispose(); await s.dispose();
+});
+it("keeps unmodified native cellStyleXf bytes when only named aliases change", async () => {
+  const parts = unzipSync(source("02-styles-dates")), current = await open(zipSync(parts)), s = current.session, shared = s.getStyles().workbook, model = shared.cellStyles!, files = new Map(Object.entries(parts)), original = strFromU8(parts["xl/styles.xml"]!).match(/<cellStyleXfs\b[^>]*>([\s\S]*?)<\/cellStyleXfs>/)![1];
+  const names = model.names.map((name, index) => index ? name : { ...name, name: name.name + " alias" }); expect(patchWorkbookStyles(files, { ...shared, cellStyles: { ...model, names } }, s.getStyles().themeCss, DEFAULT_DOCUMENT_READ_LIMITS)).toBe(true);
+  expect(strFromU8(files.get("xl/styles.xml")!)).toContain(original); const next = await open(zipSync(Object.fromEntries(files))); await next.session.dispose(); await s.dispose();
+});
