@@ -53,6 +53,8 @@ export class WordV3Input {
       const e = event as ClipboardEvent; e.preventDefault();
       const plain = this.pendingPlainTextPasteUntil >= Date.now(); this.pendingPlainTextPasteUntil = 0;
       if (!host.editable || this.composing) return; this.capture();
+      const image = Array.from(e.clipboardData?.files ?? []).find(file => ["image/png","image/jpeg","image/webp"].includes(file.type));
+      if (image && !plain) { void host.commands.insertImageFile(image).catch(error=>host.error(error)); return; }
       const text = e.clipboardData?.getData("text/plain") ?? "", data = plain ? { text } : { text, html: e.clipboardData?.getData("text/html") ?? "" };
       this.execute(() => this.paste(data, plain ? "plainText" : "keepSource"));
     });
@@ -206,7 +208,8 @@ export class WordV3Input {
     else if (this.host.editable && modifier && event.altKey && !event.shiftKey && (["1", "2", "3"].includes(key) || /^Digit[123]$/.test(event.code))) invoke(() => commands.setParagraphStyle("Heading" + (/^Digit[123]$/.test(event.code) ? event.code.slice(-1) : key)));
     else if (this.host.editable && modifier && event.shiftKey && key === "n") invoke(() => commands.setParagraphStyle(this.host.session.getStyles().word.metadata.word?.styles.find(style => style.default && style.kind === "paragraph")?.styleId ?? "Normal"));
     else if (this.host.editable && modifier && !event.altKey && ["1", "2", "5"].includes(key)) invoke(() => commands.setParagraphProperties({ lineHeight: key === "5" ? 1.5 : Number(key) }));
-    else if (modifier && key === "v" && event.shiftKey) { this.pendingPlainTextPasteUntil = Date.now() + 500; }
+    else if (this.host.editable && modifier && !event.altKey && event.shiftKey && key === "c") { event.preventDefault(); this.capture(); commands.copyKeyboardFormat(); }
+    else if (modifier && key === "v" && event.shiftKey) { if (this.host.editable && commands.hasKeyboardFormat) { this.pendingPlainTextPasteUntil=0; invoke(() => commands.pasteKeyboardFormat()); } else this.pendingPlainTextPasteUntil = Date.now() + 500; }
     else if (modifier && (key === "f" || key === "h" || this.host.editable && key === "k")) { event.preventDefault(); this.host.request?.(key === "k" ? "link" : key === "h" ? "replace" : "find"); }
     else if (this.host.editable && modifier && ["b", "i", "u"].includes(key)) {
       event.preventDefault(); this.capture();

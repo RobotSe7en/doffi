@@ -47,14 +47,22 @@ export class WordV3Commands {
   async ranges():Promise<readonly {target:WordNodeTarget;from:number;to:number}[]>{const ranges=[];for(const part of await this.selection.parts()){const point=await this.logicalPoint({chunkId:part.chunkId,nodeId:part.node.nodeId,offset:part.from});ranges.push({target:point,from:point.offset,to:point.offset+part.to-part.from});}return ranges;}
   setParagraphTabStops(config:WordTabStops):Promise<void>{return this.run(async()=>this.session.setParagraphTabStops(await this.paragraphTargets(),config));}
   formatParagraphMark(format:WordFormat):Promise<void>{return this.run(async()=>this.session.formatParagraphMark(await this.paragraphTargets(),format));}
-  changeCase(mode:"sentence"|"lower"|"upper"|"title"|"toggle"):Promise<void>{return this.run(async()=>this.session.changeCase(await this.ranges(),mode));}
-  applyStyle(styleId:string):Promise<void>{return this.run(async()=>this.session.applyStyle(await this.paragraphTargets(),styleId,{ranges:await this.ranges()}));}
-  setSelectedList(numberingId:string|null,level=0,options?:{restart?:boolean;continuePrevious?:boolean}):Promise<void>{return this.run(async()=>this.session.setListNumbering(await this.paragraphTargets(),numberingId,level,options));}
+  changeCase(mode:"sentence"|"lower"|"upper"|"title"|"toggle"):Promise<void>{return this.run(async()=>{const ranges=await this.ranges(),point=this.focus();await this.session.changeCase(ranges.length?ranges:[{target:point,from:point.offset,to:point.offset}],mode);});}
+  applyStyle(styleId:string):Promise<void>{return this.run(async()=>this.session.applyStyle(await this.paragraphTargets(),styleId,{clearDirectFormatting:true,ranges:await this.ranges()}));}
+  setSelectedList(numberingId:string|null,level=0,options?:{restart?:boolean;continuePrevious?:boolean;includeFollowingGroup?:boolean}):Promise<void>{return this.run(async()=>this.session.setListNumbering(await this.paragraphTargets(),numberingId,level,options));}
   defineWordStyle(input:WordStyleInput):Promise<void>{return this.run(()=>this.session.defineWordStyle(input));}
   defineWordNumbering(input:WordNumberingInput,image?:{bytes:Uint8Array;mimeType?:string}):Promise<void>{return this.run(()=>this.session.defineWordNumbering(input,image));}
+  private keyboardFormat: {format:WordFormat;paragraph:WordParagraphProperties} | undefined;
+  get hasKeyboardFormat(): boolean { return !!this.keyboardFormat; }
+  copyKeyboardFormat(): void { this.keyboardFormat = this.captureFormatSnapshot(); }
+  pasteKeyboardFormat(): Promise<void> { const snapshot = this.keyboardFormat; return this.run(async () => { if (snapshot) await this.session.applyFormatSnapshot(await this.ranges(), await this.paragraphTargets(), snapshot); }); }
   private painter: {format:WordFormat;paragraph:WordParagraphProperties} | undefined;
   formatPainterMode:"off"|"once"|"sticky"="off";
-  setFormatPainter(mode:"off"|"once"|"sticky"):void{if(mode==="off"){this.painter=undefined;this.formatPainterMode=mode;return;}const state=wordV3SelectionFormat(this.session,this.selection.range);if(!state)return;this.painter={format:Object.fromEntries(wordStage3MarkKeys.filter(key=>key!=="hyperlink"&&state[key]!==undefined).map(key=>[key,state[key]])) as WordFormat,paragraph:{properties:Object.fromEntries(Object.entries(state.paragraphProperties).filter(([key])=>/^(?:margin-|text-indent|text-align|line-height|break-|widows|orphans|border|background-color|--word-(?:paragraph|contextual|kinsoku|word-wrap|auto-space|overflow-punctuation|top-line|distributed|line-rule))/.test(key)))}};this.formatPainterMode=mode;}
+  private captureFormatSnapshot(): {format:WordFormat;paragraph:WordParagraphProperties} | undefined {
+    const state=wordV3SelectionFormat(this.session,this.selection.range); if(!state)return undefined;
+    return {format:Object.fromEntries(wordStage3MarkKeys.filter(key=>key!=="hyperlink"&&state[key]!==undefined).map(key=>[key,state[key]])) as WordFormat,paragraph:{properties:Object.fromEntries(Object.entries(state.paragraphProperties).filter(([key])=>/^(?:margin-|text-indent|text-align|line-height|break-|widows|orphans|border|background-color|--word-(?:paragraph|contextual|kinsoku|word-wrap|auto-space|overflow-punctuation|top-line|distributed|line-rule))/.test(key)))}};
+  }
+  setFormatPainter(mode:"off"|"once"|"sticky"):void { this.painter=mode==="off"?undefined:this.captureFormatSnapshot();this.formatPainterMode=this.painter?mode:"off"; }
   async applyFormatPainter():Promise<void>{if(!this.painter||this.formatPainterMode==="off")return;const snapshot=this.painter;await this.run(async()=>this.session.applyFormatSnapshot(await this.ranges(),await this.paragraphTargets(),snapshot));if(this.formatPainterMode==="once")this.setFormatPainter("off");}
   private focus(): WordV3Point { const point = this.selection.range?.focus; if (!point) throw new DocumentError("InvalidOperation", "Select a Word paragraph first."); return point; }
   async toggleMark(key: "bold" | "italic" | "underline" | "strike"): Promise<void> {
@@ -96,7 +104,8 @@ export class WordV3Commands {
     return this.run(async () => {
       const target = await this.logicalPoint(this.focus()), node = this.session.getChunk(target.chunkId)!.nodes.get(target.nodeId)!, list = wordV3ListState(this.session, node);
       const definitions = this.session.getStyles().word.metadata.word?.numbering ?? [], current = definitions.find(value => value.numberingId === list.numberingId);
-      const clear = kind === null || current?.levels.find(level => level.level === list.level)?.format === kind;
+      const format = current?.levels.find(level => level.level === list.level)?.format;
+      const clear = kind === null || (kind === "decimal" ? !!format && format !== "bullet" && format !== "none" : format === kind);
       const id = clear ? null : definitions.find(value => value.levels[0]?.format === kind)?.numberingId ?? "doffi-" + kind;
       await this.session.setListNumbering(await this.paragraphTargets(), id, clear ? 0 : list.level);
     });
@@ -106,7 +115,7 @@ export class WordV3Commands {
       if (!Number.isInteger(delta)) throw new DocumentError("InvalidOperation", "List indentation must be an integer.");
       const target = await this.logicalPoint(this.focus()), node = this.session.getChunk(target.chunkId)!.nodes.get(target.nodeId)!, list = wordV3ListState(this.session, node), id = list.numberingId;
       if (!id) {const state=wordV3SelectionFormat(this.session,this.selection.range),left=parseFloat(state?.paragraphProperties["margin-left"]??"0")||0;await this.session.setParagraphProperties(await this.paragraphTargets(),{properties:{"margin-left":(left+delta*24)+"pt"}});return;}
-      await this.session.setListNumbering(await this.paragraphTargets(), id, Math.max(0, Math.min(8, list.level + delta)));
+      await this.session.setListNumbering(await this.paragraphTargets(), list.level === 0 && delta < 0 ? null : id, Math.max(0, Math.min(8, list.level + delta)));
     });
   }
   insertTableAtSelection(rows: number, cols: number): Promise<string> {

@@ -306,3 +306,10 @@ describe("Word v3 actual Chromium", () => {
     expect(result).toEqual({ rejected: 4, found: 1 });
   });
 });
+
+
+it("repaints native run shading on a retained page without overriding highlights",async()=>{
+ await install(await store(plan('<p data-node-id="p0">shading sample</p>')));
+ const result=await harness.page.evaluate<Record<string,any>>(`(async()=>{const w=window.wordV3,session=w.createWordKernelSession({actorId:'retained-shading',store:window.testStore,clientOptions:{inlineFallback:true}});await session.open();const host=document.getElementById('host'),canvas=new w.VirtualizedWordCanvas(host,session,{background:false,fonts:window.wordV3Fonts});try{await canvas.ready;await canvas.measureAll();await canvas.syncViewport();const page=canvas.stage.querySelector('.word-v3-page');const update=async(format)=>{await session.formatText('p0',0,7,format);await canvas.invalidateChunks(['s0.c0']);await canvas.measureAll();await canvas.syncViewport();const run=canvas.stage.querySelector('.sdk-word-text-run');return{background:getComputedStyle(run).backgroundColor,authored:run.style.getPropertyValue('--sdk-word-authored-background'),same:page===canvas.stage.querySelector('.word-v3-page')}};return{shaded:await update({runShading:'#aabbcc'}),highlighted:await update({background:'#ffff00'})};}finally{canvas.dispose();await session.dispose();host.replaceChildren();}})()`);
+ expect(result.shaded).toMatchObject({background:"rgb(170, 187, 204)",authored:"#aabbcc",same:true});expect(result.highlighted).toMatchObject({background:"rgb(255, 255, 0)",same:true});
+});

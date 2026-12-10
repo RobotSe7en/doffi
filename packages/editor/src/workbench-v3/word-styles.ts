@@ -22,4 +22,6 @@ export const wordWorkbenchStyles: string = `
 .doffi-wb-menu .wb-word-grid-caption{padding:4px 8px;font-size:12px}
 @media(max-width:680px){.doffi-wb-root[data-kind=document] .wb-word-outline{width:165px;flex-basis:165px}.doffi-wb-root[data-kind=document] .wb-word-find{right:4px;top:4px;max-width:calc(100% - 8px)}.doffi-wb-root[data-kind=document] .wb-word-status-counts{display:none}}
 @media(max-width:390px){.doffi-wb-root[data-kind=document] .wb-word-outline{position:absolute;left:0;top:0;bottom:0;z-index:25;box-shadow:3px 0 12px #0002}.doffi-wb-root[data-kind=document] .wb-word-status-part{gap:3px}}
+
+[data-word-format-painter]{cursor:crosshair!important}[data-word-format-painter] *{cursor:crosshair!important}
 `;

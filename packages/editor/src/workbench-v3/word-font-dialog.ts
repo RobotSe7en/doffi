@@ -431,7 +431,7 @@ export function createWordFontControls(
     intervalGroup.append(posMode.parentElement!, posAmount.parentElement!);
     const kernLabel = document.createElement("label"), kernBox = document.createElement("input"); kernBox.type = "checkbox"; kernBox.checked = Number(kern.value) > 0; kernLabel.append(kernBox, "为字体调整字间距:"); intervalGroup.append(kernLabel, kern.parentElement!);
     kern.parentElement!.firstChild!.textContent = "磅或更大"; kernBox.addEventListener("change", () => { kern.value = kernBox.checked ? "12" : "0"; changed.add(kern); }, { signal });
-    const snapLabel = document.createElement("label"), snap = document.createElement("input"); snap.type = "checkbox"; snap.checked = native["--word-run-snap-to-grid"] !== "0"; snap.addEventListener("change", () => { snap.dataset.changed = "1"; }, { signal }); snapLabel.append(snap, "定义文档网格时对齐网格"); snapLabel.style.gridColumn = "1/-1"; intervalGroup.append(snapLabel);
+    const snapLabel = document.createElement("label"), snap = document.createElement("input"); snap.type = "checkbox"; snap.setAttribute("aria-label","定义文档网格时对齐网格"); snap.checked = native["--word-run-snap-to-grid"] !== "0"; snap.addEventListener("change", () => { snap.dataset.changed = "1"; }, { signal }); snapLabel.append(snap, "定义文档网格时对齐网格"); snapLabel.style.gridColumn = "1/-1"; intervalGroup.append(snapLabel);
     const layoutGroup = document.createElement("fieldset"), layoutTitle = document.createElement("legend"); layoutTitle.textContent = "高级版式"; layoutGroup.append(layoutTitle);
     const ligaturesOptions: [string, string][] = [
       ["none", "无"],
@@ -502,7 +502,7 @@ export function createWordFontControls(
         const amount = Number(posAmount.value);
         if (!Number.isFinite(amount) || amount < 0 || amount > 1585 || !Number.isInteger(amount * 2)) {
           posAmount.setCustomValidity("请输入 0～1585 磅的有效偏移值（步长 0.5 磅）。");
-          posAmount.reportValidity();
+          current.selectTab(1); posAmount.reportValidity();
           throw new Error(posAmount.validationMessage);
         }
       }
@@ -617,8 +617,8 @@ export function createWordFontControls(
 
     size.addEventListener("input", () => size.setCustomValidity(""), { signal });
     if(state.mixed.bold||state.mixed.italic)shape.value="";
-    const mixedFields:Readonly<Record<string,keyof typeof state.mixed>>={"ASCII 字体":"ascii","高位 ANSI 字体":"hAnsi","东亚字体":"eastAsia","复杂文字字体":"cs","字符字号（磅）":"fontSize","字符字重":"bold","字符倾斜":"italic","字符下划线":"underlineStyle","字符删除线":"strike","字符位置":"verticalAlign","字符大小写":"fontVariant","字符间距（磅）":"letterSpacing","字符缩放（百分比）":"charScale","位置磅值":"charPosition","字符颜色":"color","字符底纹":"runShading","复杂文字字号（磅）":"csFontSize","复杂文字字重":"csBold","复杂文字倾斜":"csItalic","西文语言":"langVal","东亚语言":"langEastAsia","复杂文字语言":"langBidi","双删除线":"dstrike","删除线":"strike","隐藏":"vanish","小型大写字母":"fontVariant","全部大写字母":"textTransform","上标":"verticalAlign","下标":"verticalAlign","使用上下文替换":"openTypeContextualAlternates","连字":"openTypeLigatures","数字间距":"openTypeNumSpacing","数字形式":"openTypeNumForm","样式集":"openTypeStylisticSet"};
-    for(const field of panel.querySelectorAll<HTMLInputElement|HTMLSelectElement>("input,select")){const key=mixedFields[field.getAttribute("aria-label")??""];if(key&&state.mixed[key]){field.setAttribute("aria-valuetext","混合");if(field instanceof document.defaultView!.HTMLInputElement&&field.type==="checkbox")field.indeterminate=true;else if(field.type === "color"){field.dataset.mixed="true";}else{field.value="";if(field instanceof document.defaultView!.HTMLInputElement)field.placeholder="混合";}}}
+    const mixedFields:Readonly<Record<string,keyof typeof state.mixed>>={"ASCII 字体":"ascii","高位 ANSI 字体":"hAnsi","东亚字体":"eastAsia","复杂文字字体":"cs","字符字号（磅）":"fontSize","字符字重":"bold","字符倾斜":"italic","字符下划线":"underlineStyle","下划线颜色":"underlineColor","着重号":"emphasis","字距调整起始字号（磅）":"kerning","定义文档网格时对齐网格":"snapToGrid","字符删除线":"strike","字符位置":"verticalAlign","字符大小写":"fontVariant","字符间距（磅）":"letterSpacing","字符缩放（百分比）":"charScale","位置磅值":"charPosition","字符颜色":"color","字符底纹":"runShading","复杂文字字号（磅）":"csFontSize","复杂文字字重":"csBold","复杂文字倾斜":"csItalic","西文语言":"langVal","东亚语言":"langEastAsia","复杂文字语言":"langBidi","双删除线":"dstrike","删除线":"strike","隐藏":"vanish","小型大写字母":"fontVariant","全部大写字母":"textTransform","上标":"verticalAlign","下标":"verticalAlign","使用上下文替换":"openTypeContextualAlternates","连字":"openTypeLigatures","数字间距":"openTypeNumSpacing","数字形式":"openTypeNumForm","样式集":"openTypeStylisticSet"};
+    for(const field of panel.querySelectorAll<HTMLInputElement|HTMLSelectElement>("input,select")){const key=mixedFields[field.getAttribute("aria-label")??""];if(key&&(state.mixed[key] || field.getAttribute("aria-label")==="字符下划线" && state.mixed.underline)){field.setAttribute("aria-valuetext","混合");if(field instanceof document.defaultView!.HTMLInputElement&&field.type==="checkbox")field.indeterminate=true;else if(field.type === "color"){field.dataset.mixed="true";}else{field.value="";if(field instanceof document.defaultView!.HTMLInputElement)field.placeholder="混合";}}}
     current.show();
   }
   return { open, dispose: close };

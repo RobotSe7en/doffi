@@ -301,3 +301,59 @@ it("removes heading tag/outline on style replacement and batches contiguous case
         await session.undo(); expect(session.getChunk("s0.c0")!.nodes.get("p0")!.text).toBe("abcdef".repeat(80));
     } finally { await session.dispose(); }
 });
+
+
+it("clears persisted style components across sessions without baseline CSS leaking back", async () => {
+  const {session,store}=await dailyWord();
+  await session.defineWordStyle({styleId:"ResetPersisted",kind:"paragraph",font:{color:"#123456","word-spacing":"2pt"},paragraph:{"margin-left":"31pt","background-color":"#ddeeff"}});
+  await session.flush();await session.dispose();
+  const next=createWordKernelSession({store,actorId:"reset-persisted",clientOptions:{inlineFallback:true}});await next.open();
+  try {
+    await next.defineWordStyle({styleId:"ResetPersisted",kind:"paragraph",resetFont:true,resetParagraph:true});
+    const style=next.getStyles().word.metadata.word!.styles.find(s=>s.styleId==="ResetPersisted")!,resolver=new SourceStyleResolver([next.getStyles().themeCss],DEFAULT_DOCUMENT_READ_LIMITS);
+    expect(resolver.specifiedClass(style.components!.r!).color).toBeUndefined();expect(resolver.specifiedClass(style.components!.p!)["margin-left"]).toBeUndefined();
+    expect(next.getStyles().themeCss).not.toContain("#123456");expect(next.getStyles().themeCss.match(/\/\*doffi-word-overlay:styles\*\//g)).toHaveLength(1);
+    await next.deleteWordStyle("ResetPersisted","Normal");expect(next.getStyles().themeCss).not.toContain("word-v3-style-ResetPersisted");
+  } finally {await next.dispose();}
+});
+
+it("keeps native style flags, band sizes and all five conditional components", async()=>{
+ const {session}=await dailyWord();try{
+ await session.defineWordStyle({styleId:"FiveParts",kind:"table",hidden:true,semiHidden:true,unhideWhenUsed:true,locked:true,rowBandSize:2,columnBandSize:3,cell:{padding:"4pt","background-color":"#abcdef"},row:{"break-inside":"avoid","--word-row-repeat-header":"1"},conditions:[{region:"firstRow",paragraph:{"margin-top":"2pt"},font:{color:"#123456"},table:{border:"1pt solid #000000"},cell:{padding:"6pt"},row:{"--word-table-row-height":"20pt"}}]});
+ const style=session.getStyles().word.metadata.word!.styles.find(s=>s.styleId==="FiveParts")!,resolver=new SourceStyleResolver([session.getStyles().themeCss],DEFAULT_DOCUMENT_READ_LIMITS);
+ expect(style).toMatchObject({hidden:true,semiHidden:true,unhideWhenUsed:true,locked:true,rowBandSize:2,columnBandSize:3});
+ for(const role of ["p","r","table","cell","row"]as const)expect(style.conditions![0]!.components![role]).toBeTruthy();
+ expect(resolver.specifiedClass(style.components!.cell!)["padding-left"]).toBe("4pt");expect(resolver.specifiedClass(style.conditions![0]!.components!.row!)["--word-table-row-height"]).toBe("20pt");
+ await session.defineWordStyle({styleId:"FiveParts",kind:"table",resetTable:true,conditions:[{region:"firstRow",clear:true}]});expect(session.getStyles().themeCss).not.toContain("word-v3-style-FiveParts-firstRow");
+ }finally{await session.dispose();}
+});
+
+it("cycles multilevel bullets, builds hierarchical numbering and keeps pictures on explicitly chosen levels",async()=>{
+ const {compileWordNumbering}=await import("../src/word-v3/daily-format.js");
+ expect(compileWordNumbering({numberingId:"cycle",preset:"circle"}).levels.slice(0,4).map(l=>l.text)).toEqual(["◦","▪","•","◦"]);
+ expect(compileWordNumbering({numberingId:"hierarchy",preset:"decimal"}).levels[2]!.text).toBe("%1.%2.%3.");
+ const levels=[0,1,2].map(level=>({level,start:1,format:"bullet" as const,text:"•",suffix:"tab" as const,pictureBullet:level!==1}));
+ const value=compileWordNumbering({numberingId:"pictures",levels},undefined,new Map([[0,{path:"assets/a.png",width:9,height:9}],[2,{path:"assets/b.png",width:9,height:9}]]));
+ expect(value.levels.map(l=>l.pictureBulletAssetPath)).toEqual(["assets/a.png",undefined,"assets/b.png"]);
+ const cleared=compileWordNumbering({numberingId:"cleared",levels:value.levels.map(l=>({...l,pictureBullet:false}))});expect(cleared.levels.every(l=>!l.pictureBulletAssetPath)).toBe(true);
+});
+
+it("rebinds restarted numbering CSS and applies following cold paragraphs once while preserving levels",async()=>{
+ const {session}=await dailyWord();try{
+ await session.defineWordNumbering({numberingId:"Original",levels:[0,1,2].map(level=>({level,start:1,format:"decimal"as const,text:`%${level+1}.`,suffix:"tab"as const,indent:42+level*18,hanging:9,font:"Arial"}))});
+ for(const [i,id]of ["p0","p1","p2"].entries())await session.setListNumbering(id,"Original",i);
+ await session.setListNumbering("p0","Original",0,{restart:true,includeFollowingGroup:true});
+ const nodes=["p0","p1","p2"].map((id,i)=>session.getChunk("s0.c"+i)!.nodes.get(id)!),id=nodes[0]!.attributes["data-word-numbering"]!;
+ expect(nodes.map(n=>n.attributes["data-word-numbering"])).toEqual([id,id,id]);expect(nodes.map(n=>n.attributes["data-word-level"])).toEqual(["0","1","2"]);
+ const definition=session.getStyles().word.metadata.word!.numbering.find(n=>n.numberingId===id)!,resolver=new SourceStyleResolver([session.getStyles().themeCss],DEFAULT_DOCUMENT_READ_LIMITS);expect(resolver.classStyle(definition.levels[1]!.cssClass)).toMatchObject({"margin-left":"60pt","text-indent":"-9pt","font-family":'"Arial"'});
+ await session.undo();expect(session.getChunk("s0.c2")!.nodes.get("p2")!.attributes["data-word-numbering"]).toBe("Original");
+ }finally{await session.dispose();}
+});
+
+it("changes the Unicode word at a collapsed caret and undoes the whole word",async()=>{const{session}=await dailyWord();try{await session.changeCase([{target:"p0",from:14,to:14}],"upper");expect(session.getChunk("s0.c0")!.nodes.get("p0")!.text).toBe("ab𠀀 CD. next WORD");await session.undo();expect(session.getChunk("s0.c0")!.nodes.get("p0")!.text).toBe("ab𠀀 CD. next word");}finally{await session.dispose();}});
+
+it.each([["jpg","image/jpeg"],["webp","image/webp"]])("accepts authorized %s picture bullets at multiple levels",async(extension,mimeType)=>{const{readOnlyFiles}=await import("./read-only-fixtures.js"),{session}=await dailyWord();try{const bytes=readOnlyFiles("fidelity").get("assets/sample."+extension)!;await session.defineWordNumbering({numberingId:"MultiImage",levels:[0,1,2].map(level=>({level,start:1,format:"bullet"as const,text:"•",suffix:"tab"as const,pictureBullet:level!==1}))},new Map([[0,{bytes,mimeType}],[2,{bytes,mimeType}]]));const levels=session.getStyles().word.metadata.word!.numbering.find(n=>n.numberingId==="MultiImage")!.levels;expect(levels[0]!.pictureBulletAssetPath).toMatch(new RegExp("\\."+extension+"$"));expect(levels[1]!.pictureBulletAssetPath).toBeUndefined();expect(levels[2]!.pictureBulletWidthPt).toBe(9);}finally{await session.dispose();}});
+
+it("strips imported baseline classes before resetting or deleting their definitions",async()=>{const {compileWordStyle}=await import("../src/word-v3/daily-format.js"),{setWordStyles}=await import("../src/word-v3/storage.js"),{session,plan}=await dailyWord();try{const imported={styleId:"ImportedReset",kind:"paragraph" as const,cssClass:"imported-reset",runCssClass:"imported-reset-r",components:{p:"imported-reset-p",r:"imported-reset-r"}},base=setWordStyles(plan.styles.tokens,plan.styles.themeCss+"\n.imported-reset{margin-left:47pt;color:#ab1234}.imported-reset-p{margin-left:47pt}.imported-reset-r{color:#ab1234}",{...plan.styles.word,metadata:{...plan.styles.word.metadata,word:{...plan.styles.word.metadata.word!,styles:[...plan.styles.word.metadata.word!.styles,imported]}}});const definition=compileWordStyle(base,{styleId:"ImportedReset",kind:"paragraph",resetFont:true,resetParagraph:true}),view=session.getChunk("s0.c0")!,views=[{...view,records:[{field:"styleDefinitions",index:0,value:definition as any}]}],current=overlayWordDefinitions(base,base,views);expect(current.themeCss).not.toContain("#ab1234");expect(current.themeCss).not.toContain("47pt");expect(overlayWordDefinitions(base,current,views)).toBe(current);const removed=overlayWordDefinitions(base,current,[{...view,records:[{field:"styleDefinitions",index:1,value:{styleId:"ImportedReset",deleted:true}}]}]);expect(removed.themeCss).not.toContain("imported-reset");}finally{await session.dispose();}});
+
+it("preserves cross-document numbering CSS when clipboard identifiers collide",async()=>{const{session:source}=await dailyWord(),{session:target}=await dailyWord();try{await source.defineWordNumbering({numberingId:"SharedList",levels:[{level:0,start:1,format:"decimal",text:"%1.",suffix:"tab",font:"Arial",indent:42,hanging:9}]});await target.defineWordNumbering({numberingId:"SharedList",preset:"circle"});const definition=source.getStyles().word.metadata.word!.numbering.find(n=>n.numberingId==="SharedList")!,point={chunkId:"s0.c0",nodeId:"p0",offset:0};await target.pasteContent({anchor:point,focus:point},{version:2,blocks:[{kind:"paragraph",numberingId:"SharedList",level:0,runs:[{text:"copied"}]}],numbering:[{...definition,css:source.getStyles().themeCss} as any]});const imported=target.getStyles().word.metadata.word!.numbering.find(n=>n.numberingId!=="SharedList")!,resolver=new SourceStyleResolver([target.getStyles().themeCss],DEFAULT_DOCUMENT_READ_LIMITS);expect(resolver.classStyle(imported.levels[0]!.cssClass)).toMatchObject({"margin-left":"42pt","text-indent":"-9pt","font-family":'"Arial"'});}finally{await source.dispose();await target.dispose();}});
