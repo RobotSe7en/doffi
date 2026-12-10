@@ -195,17 +195,21 @@ window.regressions = { createWorkbenchComboBox, createWorkbenchColorMenu, create
       const dialogResults: boolean[] = [];
       for (const submit of [false, true]) {
         let selection = 0, restores = 0;
-        const ui = api.createWorkbenchDialog(document, { title: "焦点", trigger, selectionKey: () => selection, restoreFocus(_submitted: boolean, changed: boolean) { restores++; if (!changed) trigger.focus(); }, onSubmit() {} }); ui.show();
+        const ui = api.createWorkbenchDialog(document, { title: "焦点", trigger, selectionKey: () => selection, restoreFocus(_submitted: boolean, changed: boolean) { restores++; if (!changed) trigger.focus(); }, onSubmit() {} }); const closed = new Promise<void>(yes => ui.dialog.addEventListener("close", () => yes(), { once: true })); ui.show();
         if (submit) { ui.footer.querySelector(".primary").click(); await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); }
         else ui.footer.querySelector("button").click();
         const synchronous = restores === 1 && document.activeElement === trigger;
-        selection++; next.focus(); await tick(); dialogResults.push(synchronous && restores === 1 && document.activeElement === next);
+        selection++; next.focus(); await closed; dialogResults.push(synchronous && restores === 1 && document.activeElement === next);
       }
       let direct = 0, fallback = 0;
       await api.loadWordWebFonts(document, [{ family: "MiXeD Hosted", aliases: ["MiXeD Alias"], load() { direct++; return new ArrayBuffer(0); } }, { family: "Doffi Sans SC", aliases: [], load() { fallback++; return new ArrayBuffer(0); } }], new Set(["MIXED ALIAS"]));
-      combo.dispose(); trigger.remove(); next.remove(); return { restored, dirty, invalid, display, colorResults, dialogResults, direct, fallback };
+      const reads = { theme: 0, recent: 0, fonts: 0, missing: 0 }, grouped = api.createWorkbenchComboBox(parent, { label: "分组", fontPreview: true, options: ["theme", "recent", "Arial"], themeFonts: () => { reads.theme++; return ["THEME"]; }, recentFonts: () => { reads.recent++; return ["RECENT"]; }, fonts: () => { reads.fonts++; return []; }, missingFonts: () => { reads.missing++; return ["ARIAL"]; }, commit() {} });
+      grouped.open(); const oncePerRender = Object.values(reads).every(value => value === 1) && grouped.popup.querySelector('[aria-label="Arial（字体缺失）"]') !== null; grouped.dispose();
+      let groups = 0; const sections = api.createWorkbenchComboBox(parent, { label: "选项", options: ["one", "two"], section: () => { groups++; return "group"; }, commit() {} }); sections.open(); const groupedOnce = groups === 2; sections.dispose();
+      let externalRestores = 0; const external = api.createWorkbenchDialog(document, { title: "外部关闭", restoreFocus() { externalRestores++; } }); const externalClosed = new Promise<void>(yes => external.dialog.addEventListener("close", () => yes(), { once: true })); external.show(); external.dialog.close(); await externalClosed; const externalClose = externalRestores === 1 && !external.dialog.isConnected;
+      combo.dispose(); trigger.remove(); next.remove(); return { restored, dirty, invalid, display, colorResults, dialogResults, direct, fallback, oncePerRender, groupedOnce, externalClose };
     });
-    expect(result).toEqual({ restored: true, dirty: true, invalid: true, display: true, colorResults: [true, true], dialogResults: [true, true], direct: 1, fallback: 0 });
+    expect(result).toEqual({ restored: true, dirty: true, invalid: true, display: true, colorResults: [true, true], dialogResults: [true, true], direct: 1, fallback: 0, oncePerRender: true, groupedOnce: true, externalClose: true });
     expect(h.errors).toEqual([]);
   } finally { await h.close(); }
 });
