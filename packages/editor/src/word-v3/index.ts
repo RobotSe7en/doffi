@@ -1,5 +1,5 @@
 export { mountWordV3Editor, WordV3Editor } from "./editor.js";
-export type { WordV3EditorOptions, WordV3EditorMode } from "./editor.js";
+export type { WordV3ChromeOptions, WordV3EditorOptions, WordV3EditorMode } from "./editor.js";
 export { WordV3Selection, wordV3DomPoint, wordV3DomBoundary } from "./selection.js";
 export type { WordV3Point, WordV3Range, WordV3TextPart } from "./selection.js";
 export { WordV3Commands } from "./commands.js";

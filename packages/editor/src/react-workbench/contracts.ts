@@ -1,0 +1,92 @@
+import type { ReactNode } from "react";
+import type { WordWebFont } from "@doffi/render";
+export type WorkbenchKind = "document" | "workbook" | "presentation";
+export type WorkbenchMode = "readonly" | "edit";
+export interface WorkbenchCommandState {
+  readonly id: string;
+  readonly label: string;
+  readonly enabled: boolean;
+  readonly active?: boolean | "mixed";
+  readonly reason?: string;
+}
+export interface WorkbenchCommandTarget {
+  commands(): readonly WorkbenchCommandState[];
+  executeCommand(id: string): Promise<void>;
+  subscribeCommands(listener: (commands: readonly WorkbenchCommandState[]) => void): () => void;
+}
+export type WorkbenchHostAction = () => void | Promise<unknown>;
+export interface WorkbenchHostActions {
+  readonly onNew?: WorkbenchHostAction;
+  readonly onOpen?: WorkbenchHostAction;
+  readonly onOpenFile?: (file: File) => void | Promise<unknown>;
+  readonly onExportNative?: WorkbenchHostAction;
+  readonly onExportPdf?: WorkbenchHostAction;
+  readonly onExportPng?: WorkbenchHostAction;
+  readonly onPrint?: WorkbenchHostAction;
+  readonly onBack?: WorkbenchHostAction;
+  readonly autosave?: { readonly enabled: boolean; readonly disabled?: boolean; onChange(enabled: boolean): void };
+  readonly headerExtras?: ReactNode;
+}
+export interface WorkbenchTabSpec {
+  readonly id: string;
+  readonly label: string;
+  readonly keyTip?: string;
+  readonly editOnly?: boolean;
+  readonly visible?: boolean;
+  render(): ReactNode;
+}
+export interface WorkbenchContextualTabSpec extends WorkbenchTabSpec {
+  readonly contextual: true;
+  /** Evaluated on editor state updates without rebuilding the panel. */
+  readonly isVisible?: () => boolean;
+}
+export interface WorkbenchContextMenuItem {
+  readonly id?: string;
+  readonly label?: string;
+  readonly separator?: boolean;
+  readonly enabled?: boolean;
+  readonly reason?: string;
+  readonly active?: boolean | "mixed";
+  readonly run?: () => void | Promise<unknown>;
+}
+export type WorkbenchContextMenuExtension = (context: { readonly kind: WorkbenchKind; readonly target: Element | null; readonly mode: WorkbenchMode; readonly commands: readonly WorkbenchCommandState[] }) => readonly WorkbenchContextMenuItem[];
+export interface WorkbenchUpdate {
+  readonly fonts?: readonly WordWebFont[];
+  readonly missingFonts?: readonly string[];
+  readonly title?: string;
+  readonly mode?: WorkbenchMode;
+  readonly busy?: boolean;
+  readonly activeTab?: string;
+  readonly hostActions?: WorkbenchHostActions;
+  readonly className?: string;
+}
+export interface WorkbenchOptions extends WorkbenchUpdate {
+  readonly contextualTabExtensions?: readonly WorkbenchContextualTabSpec[];
+  readonly contextMenuExtensions?: readonly WorkbenchContextMenuExtension[];
+  readonly onModeChange?: (mode: WorkbenchMode) => void;
+  readonly onError?: (error: unknown) => void;
+}
+export interface WorkbenchInstance<TEditor> extends WorkbenchCommandTarget {
+  readonly element: HTMLElement | null;
+  readonly editor: TEditor;
+  readonly ready: Promise<void>;
+  setMode(mode: WorkbenchMode): void | Promise<void>;
+  setTab(id: string): void;
+  dispose(): void | Promise<void>;
+}
+let nextInstance = 0;
+export function createWorkbenchId(): string { return "doffi-wb-" + ++nextInstance; }
+
+import type { PresentationKernelSession, WorkbookKernelSession } from "@doffi/core";
+import type { WordV3Editor, WordV3EditorOptions } from "../word-v3/index.js";
+import type { WorkbookV3Editor, WorkbookV3EditorOptions } from "../workbook-v3/index.js";
+import type { PresentationV3Editor, PresentationV3EditorOptions } from "../presentation-v3/index.js";
+export interface WordV3WorkbenchInstance extends WorkbenchInstance<WordV3Editor> {}
+export interface WorkbookV3WorkbenchInstance extends WorkbenchInstance<WorkbookV3Editor> { settled(): Promise<void>; flush(): Promise<void>; setAgentRuns(ids: readonly string[]): void; }
+export interface PresentationV3WorkbenchInstance extends WorkbenchInstance<PresentationV3Editor> { settled(): Promise<void>; flush(): Promise<void>; }
+export type WordEditorProps = WordV3EditorOptions & { readonly className?: string; readonly onEditorChange?: (editor: WordV3Editor | undefined) => void };
+export type WorkbookEditorProps = WorkbookV3EditorOptions & { readonly session: WorkbookKernelSession; readonly className?: string; readonly onEditorChange?: (editor: WorkbookV3Editor | undefined) => void };
+export type PresentationEditorProps = PresentationV3EditorOptions & { readonly session: PresentationKernelSession; readonly className?: string; readonly onEditorChange?: (editor: PresentationV3Editor | undefined) => void };
+export type WordWorkbenchProps = Omit<WordV3EditorOptions, "disposeSession"> & WorkbenchOptions & { readonly onWorkbenchChange?: (workbench: WordV3WorkbenchInstance | undefined) => void; readonly onEditorChange?: (editor: WordV3Editor | undefined) => void };
+export type WorkbookWorkbenchProps = Omit<WorkbookV3EditorOptions, "chrome" | "disposeSession"> & WorkbenchOptions & { readonly session: WorkbookKernelSession; readonly styleLabels?: readonly string[]; readonly agentRunIds?: readonly string[]; readonly onWorkbenchChange?: (workbench: WorkbookV3WorkbenchInstance | undefined) => void; readonly onEditorChange?: (editor: WorkbookV3Editor | undefined) => void };
+export type PresentationWorkbenchProps = Omit<PresentationV3EditorOptions, "mode" | "thumbnails" | "chrome"> & WorkbenchOptions & { readonly session: PresentationKernelSession; readonly onWorkbenchChange?: (workbench: PresentationV3WorkbenchInstance | undefined) => void; readonly onEditorChange?: (editor: PresentationV3Editor | undefined) => void };

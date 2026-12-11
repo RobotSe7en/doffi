@@ -21,7 +21,9 @@ import { WordV3Fields } from "./fields.js";
 import { WordV3Annotations } from "./annotations.js";
 import { WordV3Collaboration } from "./collaboration-ui.js";
 export type WordV3EditorMode = "readonly" | "edit";
+export interface WordV3ChromeOptions { readonly newAnnotationButton?: boolean; }
 export interface WordV3EditorOptions {
+  readonly chrome?: WordV3ChromeOptions;
   readonly session: WordKernelSession;
   readonly mode?: WordV3EditorMode;
   readonly canvas?: VirtualizedWordCanvasOptions;
@@ -78,7 +80,7 @@ export class WordV3Editor {
     this.collaboration = new WordV3Collaboration(this.session, this.canvas, this.selection, work => this.run(work), error => this.error(error));
     this.review = new WordV3Review(this.session, this.canvas, work => this.run(work), () => this.editable, error => this.error(error));
     this.fields = new WordV3Fields(this.session, this.canvas, work => this.run(work));
-    this.annotations = new WordV3Annotations(this.session, this.canvas, this.selection, work => this.run(work), () => this.editable, error => this.error(error));
+    this.annotations = new WordV3Annotations(this.session, this.canvas, this.selection, work => this.run(work), () => this.editable, error => this.error(error), options.chrome?.newAnnotationButton !== false);
     this.input = new WordV3Input(this);
     this.livePreview = new WordV3LivePreview(this);
     this.tableResize = new WordV3TableResize(this.canvas, this.session, this.pins, async ids => { ids.forEach(id => this.dirty.add(id)); await this.refresh(); }, error => this.error(error));

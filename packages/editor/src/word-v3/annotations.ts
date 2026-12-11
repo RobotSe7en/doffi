@@ -30,7 +30,7 @@ export class WordV3Annotations {
   private readonly bodyChunks = new Map<string, string>();
   private hadHighlights = false;
   constructor(readonly session: WordKernelSession, readonly canvas: VirtualizedWordCanvas, readonly selection: WordV3Selection,
-    private readonly run: <T>(work: () => Promise<T>) => Promise<T>, private readonly editable: () => boolean, private readonly error: (error: unknown) => void) {
+    private readonly run: <T>(work: () => Promise<T>) => Promise<T>, private readonly editable: () => boolean, private readonly error: (error: unknown) => void, private readonly showNewAnnotationButton: boolean = true) {
     const document = canvas.element.ownerDocument;
     this.element = document.createElement("div"); this.element.dataset.wordV3Annotations = "";
     this.element.contentEditable = "false"; this.element.style.cssText = "position:absolute;inset:0;pointer-events:none;z-index:7";
@@ -38,6 +38,7 @@ export class WordV3Annotations {
     this.highlights.style.cssText = "position:absolute;left:0;top:0;pointer-events:none";
     this.markers = document.createElement("div");
     this.toolbar = document.createElement("button"); this.toolbar.type = "button"; this.toolbar.textContent = "新建批注"; this.toolbar.dataset.wordV3NewAnnotation = "";
+    this.toolbar.hidden = !this.showNewAnnotationButton || !this.editable();
     this.toolbar.style.cssText = "position:absolute;right:16px;pointer-events:auto";
     this.toolbar.addEventListener("pointerdown", event => event.preventDefault()); this.toolbar.addEventListener("click", () => this.openComposer());
     this.thread = document.createElement("aside"); this.thread.dataset.wordV3AnnotationThread = ""; this.thread.setAttribute("aria-label", "批注线程");
@@ -123,7 +124,7 @@ export class WordV3Annotations {
   }
   renderStructure(): void {
     if (this.disposed) return;
-    this.markerEntries.splice(0); this.markers.replaceChildren(); this.toolbar.hidden = !this.editable();
+    this.markerEntries.splice(0); this.markers.replaceChildren(); this.toolbar.hidden = !this.showNewAnnotationButton || !this.editable();
     for (const annotation of this.annotations()) {
       if (annotation.replyTo || annotation.status === "closed") continue;
       const nodeId = annotation.range?.nodeId ?? annotation.ranges?.[0]?.nodeId ?? (annotation.anchor.kind === "node-item" ? annotation.anchor.nodeId : undefined);
