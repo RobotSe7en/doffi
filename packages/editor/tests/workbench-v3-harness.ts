@@ -15,6 +15,7 @@ export interface WorkbenchBrowserOptions {
   readonly viewport?: { readonly width: number; readonly height: number };
   readonly plugins?: readonly Plugin[];
   readonly hostname?: "127.0.0.1" | "doffi.lan";
+  readonly reactMode?: "production" | "development";
 }
 export interface WorkbenchBrowser {
   readonly page: Page;
@@ -31,7 +32,7 @@ export async function createWorkbenchV3Browser(options: WorkbenchBrowserOptions)
   const cleanup = async (): Promise<void> => { await browser?.close(); if (server.listening) await new Promise<void>(yes => server.close(() => yes())); await rm(directory, { recursive: true, force: true }); };
   try {
     await writeFile(entry, options.entry);
-    await build({ configFile: false, logLevel: "error", oxc: { jsx: { development: false } }, define: { "process.env.NODE_ENV": JSON.stringify("production") }, plugins: options.plugins ? Array.from(options.plugins) : [], resolve: { alias: [
+    await build({ configFile: false, logLevel: "error", oxc: { jsx: { development: false } }, define: { "process.env.NODE_ENV": JSON.stringify(options.reactMode ?? "production") }, plugins: options.plugins ? Array.from(options.plugins) : [], resolve: { alias: [
       { find: /^react$/, replacement: resolve(workbenchRepository, "apps/playground/node_modules/react/index.js") },
       { find: /^react\/jsx-runtime$/, replacement: resolve(workbenchRepository, "apps/playground/node_modules/react/jsx-runtime.js") },
       { find: /^react\/jsx-dev-runtime$/, replacement: resolve(workbenchRepository, "apps/playground/node_modules/react/jsx-dev-runtime.js") },
