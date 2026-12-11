@@ -28,7 +28,7 @@ window.openWordWorkbench = async (options = {}) => {
  const errors=[],adapter=mountReactWorkbench(host,a.WordWorkbench,{session,mode:options.mode??'edit',title:'Word SDK',onError:error=>errors.push(error.message),...(options.workbench??{})}),handle=adapter.handle;
  const wb=new Proxy(handle,{get(target,key){if(key==='update')return partial=>adapter.update(partial);if(key==='dispose')return()=>adapter.dispose();const value=target[key];if(key==='executeCommand')return async(...args)=>{const result=await value.apply(target,args);adapter.update({});return result;};if(key==='setMode'||key==='setTab')return(...args)=>{let result;flushSync(()=>result=value.apply(target,args));return result;};return typeof value==='function'?value.bind(target):value;}});await wb.ready;
  const e=wb.editor;e.selection.set({chunkId:'s0.c0',nodeId:'p0',offset:0},{chunkId:'s0.c0',nodeId:'p0',offset:4});e.changedSelection();await e.idle();
- const mounted={wb,e,session,store,errors,host};window.wordMounts.push(mounted);window.currentWord=mounted;return mounted;
+ const mounted={wb,e,session,store,errors,host,adapter};window.wordMounts.push(mounted);window.currentWord=mounted;return mounted;
 };` });
 });
 afterAll(async () => { await harness?.close(); });
@@ -450,4 +450,9 @@ it("keeps a paragraph draft mounted beneath its independent tab-stop dialog", as
  await tabs.getByRole("button",{name:"取消",exact:true}).click(); await tabs.waitFor({state:"detached"}); await browserExpect(paragraph.getByLabel("段后（磅）",{exact:true})).toHaveValue("8");
  await paragraph.getByRole("button",{name:"确定",exact:true}).click(); await paragraph.waitFor({state:"detached"}); expect(await harness.page.evaluate(()=>(window as any).currentWord.session.getChunk("s0.c0").nodes.get("p0").properties["css:margin-bottom"])).toBe("8pt");
  await command("undo"); expect(await harness.page.evaluate(()=>(window as any).currentWord.session.canUndo)).toBe(false); expect(harness.errors).toEqual([]);
+});
+
+it("replaces a disposed external Word session before rendering its eager tab panels", async () => {
+ await open(); const result=await harness.page.evaluate(async()=>{const w=window as any,first=w.currentWord,second=await w.openWordWorkbench(); await second.adapter.handle.dispose(); second.adapter.unmount(); const canvas=first.e.canvas.element; await first.adapter.handle.dispose(); await first.session.dispose(); let replacement:any; first.adapter.update({session:second.session,onWorkbenchChange:(value:any)=>{replacement=value;}}); await replacement.ready; await replacement.editor.idle(); const value={newCanvas:replacement.editor.canvas.element!==canvas,oldRemoved:!canvas.isConnected,body:!!replacement.editor.canvas.stage.querySelector('[data-node-id="p0"]'),errors:first.errors}; await first.adapter.dispose(); await second.session.dispose(); w.wordMounts=[]; return value;});
+ expect(result).toEqual({newCanvas:true,oldRemoved:true,body:true,errors:[]}); expect(harness.errors).toEqual([]);
 });
