@@ -25,7 +25,7 @@ function MountedDialog(props: OfficeDialogProps): ReactElement {
   const tabs = props.tabs ?? [], hidden = (i: number): boolean => i !== forced && (!!tabs[i]?.hidden || !!props.hiddenTabs?.some(value => value === i || value === tabs[i]?.label)), disabled = (i: number): boolean => i !== forced && (!!tabs[i]?.disabled || !!props.disabledTabs?.some(value => value === i || value === tabs[i]?.label));
   const select = (i: number): void => { setActive(i); props.onTabChange?.(i); };
   useEffect(() => { if (props.activeTab !== undefined) setActive(props.activeTab); }, [props.activeTab]);
-  useEffect(() => { if (tabs.length && (hidden(active) || disabled(active))) { const next = tabs.findIndex((_, i) => !hidden(i) && !disabled(i)); setActive(next); } }, [tabs, props.hiddenTabs, props.disabledTabs, active]);
+  useEffect(() => { if (tabs.length && (active < 0 || !tabs[active] || hidden(active) || disabled(active))) { const next = tabs.findIndex((_, i) => !hidden(i) && !disabled(i)); setActive(next); } }, [tabs, props.hiddenTabs, props.disabledTabs, active]);
   const restore = useRef<((submitted: boolean) => void) | null>(null);
   const close = (submitted = false): void => { if (closed.current || pending.current) return; closed.current = true; latest.current.onCleanup?.(); ref.current?.close(); const restoreFocus = restore.current; latest.current.onClose(); restoreFocus?.(submitted); };
   useEffect(() => {
