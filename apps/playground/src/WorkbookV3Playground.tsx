@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createOpaqueId, createWorkbookKernelSession, InMemoryWorkbookChunkStore } from "@doffi/core";
 import type { WorkbookKernelSession } from "@doffi/core";
-import type { WorkbookV3WorkbenchInstance } from "@doffi/editor";
+import type { WorkbookV3WorkbenchInstance } from "@doffi/editor/react";
 import { WorkbookWorkbench } from "@doffi/editor/react";
 import { importXlsxToChunkedPackage, exportChunkedPackageToXlsx } from "@doffi/office";
 import { downloadBytes } from "./download.js";
 import { renderV3Output } from "./v3-output.js";
 import { wordWebFonts } from "./word-web-fonts.js";
-import { createV3HostControls } from "./v3-host-controls.js";
+import { V3HostControls } from "./V3HostControls.js";
 import { loadWordWebFonts } from "@doffi/render";
 import { blankWorkbookStyleLabels, initializeBlankWorkbook } from "./workbook/blank-xlsx.js";
 interface OpenedWorkbook { readonly store: InMemoryWorkbookChunkStore; readonly session: WorkbookKernelSession; workbench?: WorkbookV3WorkbenchInstance }
@@ -58,13 +58,11 @@ export function WorkbookV3Playground({ initialFile, onBack }: { readonly initial
     } catch (failure) { popup?.close(); if (active.current === value) report(failure); } finally { if (active.current === value) setBusy(false); }
   }
   const callbacksRef = useRef({ open, save, output, onBack }); callbacksRef.current = { open, save, output, onBack };
-  const controls = useMemo(() => createV3HostControls({ kind: "Workbook", extension: "xlsx", exampleLabel: "工作簿示例", examples, busy,
-    onFile: file => { void callbacksRef.current.open(file); }, onExample: path => { void callbacksRef.current.open(undefined, path); },
-  }), []);
-  const hostActions = useMemo(() => ({ onNew: () => callbacksRef.current.open(), onOpen: () => controls.input.click(), onOpenFile: (file: File) => callbacksRef.current.open(file),
-    onExportNative: () => callbacksRef.current.save(), onExportPdf: () => callbacksRef.current.output("pdf"), onExportPng: () => callbacksRef.current.output("png"), onPrint: () => callbacksRef.current.output("pdf", true), onBack: () => callbacksRef.current.onBack(), headerExtras: controls.element,
-  }), [controls]);
-  useEffect(() => controls.setBusy(busy), [controls, busy]);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const hostActions = useMemo(() => ({ onNew: () => callbacksRef.current.open(), onOpen: () => fileInputRef.current?.click(), onOpenFile: (file: File) => callbacksRef.current.open(file),
+    onExportNative: () => callbacksRef.current.save(), onExportPdf: () => callbacksRef.current.output("pdf"), onExportPng: () => callbacksRef.current.output("png"), onPrint: () => callbacksRef.current.output("pdf", true), onBack: () => callbacksRef.current.onBack(), headerExtras: <V3HostControls fileInputRef={fileInputRef} kind="Workbook" extension="xlsx" exampleLabel="工作簿示例" examples={examples} busy={busy}
+      onFile={file => { void callbacksRef.current.open(file); }} onExample={path => { void callbacksRef.current.open(undefined, path); }} />,
+  }), [busy]);
   return <main className="v3-workbench" style={{ height: "100dvh", minHeight: 0, position: "relative" }}>
     {opened && <WorkbookWorkbench fonts={wordWebFonts} session={opened.session} title={name} mode={mode} busy={busy} {...(blank ? { styleLabels: blankWorkbookStyleLabels } : {})} onModeChange={setMode} onError={report}
       onWorkbenchChange={workbench => { if (!workbench) return; opened.workbench = workbench; void workbench.ready.then(() => { if (active.current === opened && opened.workbench === workbench) setBusy(false); }, failure => { if (active.current === opened && opened.workbench === workbench) { report(failure); setBusy(false); } }); }}

@@ -1,0 +1,18 @@
+export { WordWorkbench } from "./word/WordWorkbench.js";
+export { WorkbookWorkbench } from "./workbook/WorkbookWorkbench.js";
+export { PresentationWorkbench } from "./presentation/PresentationWorkbench.js";
+export * from "./contracts.js";
+export * from "./command-registry.js";
+export * from "./font-presets.js";
+export * from "./word-print.js";
+export * from "./scroll-state.js";
+export * from "./style-inject.js";
+export * from "./OfficeChrome.js";
+export * from "./RibbonPrimitives.js";
+export * from "./OfficeMenu.js";
+export * from "./OfficeColorMenu.js";
+export * from "./OfficeComboBox.js";
+export * from "./OfficeDialog.js";
+export * from "./OfficeFieldList.js";
+export * from "./OfficeDockedPane.js";
+export * from "./icons.js";

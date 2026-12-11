@@ -232,7 +232,18 @@ it("refreshes visible source CSS on style edits/undo and exposes locked and sing
  await open();const result=await harness.page.evaluate(async()=>{const m=(window as any).currentWord,e=m.e;await m.session.defineWordStyle({styleId:"Daily",kind:"paragraph",basedOn:"Normal",font:{color:"#123456"}});await e.commands.applyStyle("Daily");await e.idle();const theme=e.canvas.element.shadowRoot.querySelector('style[data-sdk-source-styles]'),before=theme.textContent;await m.session.defineWordStyle({styleId:"Daily",kind:"paragraph",font:{color:"#654321"}});await e.idle();const updated=theme.textContent===m.session.getStyles().themeCss&&theme.textContent!==before;await e.commands.undo();await e.idle();const restored=theme.textContent===before;e.commands.setFormatPainter("once");e.selection.set({chunkId:"s0.c1",nodeId:"p1",offset:0},{chunkId:"s0.c1",nodeId:"p1",offset:3});e.changedSelection();await e.commands.applyFormatPainter();const once=e.commands.formatPainterMode;e.commands.setFormatPainter("sticky");await e.commands.applyFormatPainter();const sticky=e.commands.formatPainterMode;e.canvas.stage.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}));return{updated,restored,once,sticky,off:e.commands.formatPainterMode,errors:m.errors};});expect(result).toEqual({updated:true,restored:true,once:"off",sticky:"sticky",off:"off",errors:[]});
 });
 it("reports a genuinely missing selected source font without changing its authored family",async()=>{await open();await harness.page.evaluate(async()=>{const m=(window as any).currentWord;await m.e.commands.setFontFamily("Doffi Missing Daily Font");await m.e.idle();});await harness.page.getByRole("combobox",{name:"字体",exact:true}).press("ArrowDown");await expect.poll(()=>harness.page.getByRole("option",{name:"Doffi Missing Daily Font（字体缺失）",exact:true}).count()).toBe(1);await harness.page.keyboard.press("Escape");expect(await harness.page.evaluate(()=>(window as any).currentWord.e.getState().selection.fontFamily)).toContain("Doffi Missing Daily Font");});
-it("locks the format painter with a real double click and releases it with Escape",async()=>{await open();await harness.page.getByRole("button",{name:"格式刷",exact:true}).dblclick();expect(await harness.page.evaluate(()=>(window as any).currentWord.e.commands.formatPainterMode)).toBe("sticky");await harness.page.evaluate(()=>(window as any).currentWord.e.canvas.stage.focus());await harness.page.keyboard.press("Escape");expect(await harness.page.evaluate(()=>(window as any).currentWord.e.commands.formatPainterMode)).toBe("off");expect(await harness.page.getByRole("button",{name:"格式刷",exact:true}).getAttribute("aria-pressed")).toBe("false");});
+it("locks the format painter with a real double click and releases it with Escape",async()=>{
+ await open(); await harness.page.getByRole("button",{name:"格式刷",exact:true}).dblclick();
+ expect(await harness.page.evaluate(()=>(window as any).currentWord.e.commands.formatPainterMode)).toBe("sticky");
+ const stickyCursor=await harness.page.evaluate(()=>{const stage=(window as any).currentWord.e.canvas.stage as HTMLElement,descendant=stage.querySelector("[data-word-source-node]") as HTMLElement;return{stage:getComputedStyle(stage).cursor,descendant:getComputedStyle(descendant).cursor};});
+ expect(stickyCursor).toEqual({stage:"crosshair",descendant:"crosshair"});
+ await harness.page.evaluate(()=>(window as any).currentWord.e.canvas.stage.focus()); await harness.page.keyboard.press("Escape");
+ expect(await harness.page.evaluate(()=>(window as any).currentWord.e.commands.formatPainterMode)).toBe("off");
+ expect(await harness.page.getByRole("button",{name:"格式刷",exact:true}).getAttribute("aria-pressed")).toBe("false");
+ const restoredCursor=await harness.page.evaluate(()=>{const stage=(window as any).currentWord.e.canvas.stage as HTMLElement,descendant=stage.querySelector("[data-word-source-node]") as HTMLElement;return{stage:getComputedStyle(stage).cursor,descendant:getComputedStyle(descendant).cursor};});
+ expect(restoredCursor.stage).not.toBe("crosshair");expect(restoredCursor.descendant).not.toBe("crosshair");
+});
+
 it("shrinks an imported ancestor font strut after direct font-size edits and clear formatting",async()=>{const result=await harness.page.evaluate(async()=>{const m=await(window as any).openWordWorkbench({paragraphs:['<span data-node-id="large" style="font-size:48pt">ABCD</span>']}),e=m.e;const height=()=>e.canvas.stage.querySelector('[data-node-id="p0"]').getBoundingClientRect().height,before=height();await e.commands.setFontSize(12);await e.idle();const edited=height();await e.commands.clearFormatting();await e.idle();return{before,edited,cleared:height()};});expect(result.edited).toBeLessThan(30);expect(result.edited).toBeLessThan(result.before*.5);expect(result.cleared).toBeLessThan(30);});
 
 
@@ -455,4 +466,14 @@ it("keeps a paragraph draft mounted beneath its independent tab-stop dialog", as
 it("replaces a disposed external Word session before rendering its eager tab panels", async () => {
  await open(); const result=await harness.page.evaluate(async()=>{const w=window as any,first=w.currentWord,second=await w.openWordWorkbench(); await second.adapter.handle.dispose(); second.adapter.unmount(); const canvas=first.e.canvas.element; await first.adapter.handle.dispose(); await first.session.dispose(); let replacement:any; first.adapter.update({session:second.session,onWorkbenchChange:(value:any)=>{replacement=value;}}); await replacement.ready; await replacement.editor.idle(); const value={newCanvas:replacement.editor.canvas.element!==canvas,oldRemoved:!canvas.isConnected,body:!!replacement.editor.canvas.stage.querySelector('[data-node-id="p0"]'),errors:first.errors}; await first.adapter.dispose(); await second.session.dispose(); w.wordMounts=[]; return value;});
  expect(result).toEqual({newCanvas:true,oldRemoved:true,body:true,errors:[]}); expect(harness.errors).toEqual([]);
+});
+
+it("keeps native property launchers first among their visible command controls", async () => {
+ await open();
+ for (const [commandId,title] of [["font-dialog","字体"],["paragraph-dialog","段落"]] as const) {
+  await harness.page.locator('button[data-command-id="'+commandId+'"]:visible').first().click();
+  const dialog=harness.page.getByRole("dialog",{name:title,exact:true}); await browserExpect(dialog).toBeVisible();
+  await dialog.getByRole("button",{name:"取消",exact:true}).click(); await dialog.waitFor({state:"detached"});
+ }
+ expect(harness.errors).toEqual([]);
 });

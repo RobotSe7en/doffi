@@ -105,7 +105,7 @@ await writeFile("output.docx", bytes);
 
 浏览器公开 `mountWordV3Editor`、`mountWorkbookV3Editor`、`mountPresentationV3Editor`；可选的 `@doffi/editor/react` 提供 `WordEditor`、`WorkbookEditor`、`PresentationEditor` 三个薄封装，接收宿主拥有的对应 Kernel 会话。普通 JavaScript 宿主无需 React。
 
-完整 SDK 工作台另提供 `mountWordV3Workbench`、`mountWorkbookV3Workbench`、`mountPresentationV3Workbench`；可选 React 入口提供 `WordWorkbench`、`WorkbookWorkbench`、`PresentationWorkbench`。三格式共用 DOM 工作台、命令状态、Office 选项卡和原生对话框；宿主只需提供会话与文件回调。React 的标题、模式、忙碌状态和回调更新保留同一画布，外部会话由宿主释放，详见[接入说明](docs/workbench.md#v3-sdk-公共工作台)。原生来源保留在 [DOCX](examples/docx/)、[PPTX](examples/pptx/) 与 [XLSX](examples/xlsx/)。
+完整 Office 工作台统一从 `@doffi/editor/react` 导入 `WordWorkbench`、`WorkbookWorkbench`、`PresentationWorkbench`，使用原生 React 控件和恢复的 V1 紧凑 macOS Office 操作样式。Plain JS 工作台及 DOM 控件工厂已移除；普通 JS 宿主继续使用零 React 核心编辑器 `mount*V3Editor`。标题、模式、忙碌状态、字体和宿主回调更新保留同一画布，外部会话由宿主释放。React 18/19、Node SSR、ShadowRoot 和 LAN HTTP 接入详见[接入说明](docs/workbench.md#v3-sdk-公共工作台)。原生来源保留在 [DOCX](examples/docx/)、[PPTX](examples/pptx/) 与 [XLSX](examples/xlsx/)。
 
 ### 开发与验证
 
@@ -141,7 +141,7 @@ flowchart TD
 packages/
   core/             文档模型、严格契约、事务、公式、锚点与历史
   render/           共享预览、字体、分页与源投影
-  editor/           普通 JS 工作台、输入适配及可选 React 包装
+  editor/           零 React 核心编辑器、输入适配及 React 工作台
   office/           ZIP/XML 适配、原生 Office 导入导出
   node/             无状态 API、CLI、受管理的 Chromium 与 PDF/PNG
 apps/playground/    独立 React + Vite 演示宿主
@@ -151,7 +151,7 @@ scripts/            构建、打包、原生参考与验收工具
 tests/              边界、兼容门禁及独立打包消费检查
 ```
 
-各包通过公开入口消费能力。`core` 与 `office` 可用于浏览器及 Node，普通 JavaScript 工作台不要求 React；React 包装位于可选的 `@doffi/editor/react` 入口。
+各包通过公开入口消费能力。`core` 与 `office` 可用于浏览器及 Node；`@doffi/editor` 主入口提供零 React 核心编辑器，完整 React 工作台和共享控件位于可选的 `@doffi/editor/react` 入口。
 
 ## 文档
 

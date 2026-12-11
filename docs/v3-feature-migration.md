@@ -2,6 +2,8 @@
 
 核对日期：2026-12-11。冻结对照：清理前主线 `a0573aacf72074ed021a24d457335e855fabadb9`；阶段 0／1 起点 `f0fb57bd`（#46），历史分支 `feat/v3-migration-excel-preview`；阶段 2 基于 main `b13f8bd9`，实施分支 `feat/v3-migration-workbench`。阶段 3 基于 main `f1cd5b63`，本地分支 `feat/v3-migration-daily-editing`，当前最终收口源码 `6ecc529c`（上一轮 100% 收口 `1b7957e1`；review 修复 `a02c561d`；初始阶段 3 实现 `9883f7ff`）；实现与验证见文末阶段 3 记录。以当前 v3 为唯一实现主线，历史版本仅用于核对真实行为与迁移有效测试，不恢复旧 Session、单 HTML 持久化包或全量单元格 DOM。
 
+本轮 React 工作台与 V1 操作样式恢复基于 main `9d90b0e1`，实施分支 `feat/v3-react-workbench-v1-style`；本轮实现、完整验收及开发期失败另见文末，既有阶段 2／3 与 M5 历史证据保持原样。
+
 本清单登记已有用户功能的迁移工作，不替换 R1／R2／R3 编号、放宽既有性能门槛或重写历史验收。旧 [Office 覆盖表](office-feature-coverage.md)及[功能缺口](office-feature-gaps.md)记录的是 V1 阶段；其中的“已完成”和指向已删除代码的引用不能作为 v3 完成证明。
 
 ## 状态与关闭条件
@@ -24,7 +26,7 @@
 | 清单项 | 当前状态 | 剩余工作与验收点 | 阶段 |
 | --- | --- | --- | --- |
 | C01 普通 JS / React 编辑器挂载 | 已有 | 保持宿主 Session 所有权、卸载释放、实例隔离；持续独立包消费检查 | 8 |
-| C02 SDK 可复用完整工作台 | 阶段 2 完成 | 三格式 Plain JS 工作台、薄 React 包装、SSR、独立打包消费及 Playground 薄宿主已交付；当前源 M5 性能另列待复测 | 2 |
+| C02 SDK 可复用完整工作台 | 阶段 2 完成 | 完整工作台已迁为原生 React，统一从 @doffi/editor/react 提供；主入口保持零 React 核心编辑器。Plain JS 工作台已退役，V1 紧凑样式已恢复；当前源 M5 性能待复测 | 2 |
 | C03 Office 选项卡和上下文选项卡 | 阶段 2 完成 | 真实可执行选项卡、只读折叠／回退与选区驱动上下文工具已交付；后续能力未放置占位选项卡 | 2 |
 | C04 命令状态、混合格式和异步可用性 | 阶段 3 已交付；后续开放 | 三格式本阶段完整命令、混合态与选区／只读／IME／在途门控，含 Word 高级格式、Excel 单元格与 PPT 整框／多对象文字回显；阶段 4～7 新命令随各阶段接入 | 2、3、4～7 |
 | C05 菜单、属性对话框和焦点恢复 | 阶段 3 已交付；后续开放 | 本阶段原生属性窗口与停靠窗格、动态禁用／隐藏页签校验切页、键盘焦点恢复和单步撤销已交付；页面／绘图／高级表格／数据规则／母版窗口保留后续阶段 | 2、3、4～7 |
@@ -34,7 +36,7 @@
 | C09 批注、建议覆层和宿主协作 | 部分 | 保持 v3 永久锚点与建议分支；核对勾选、上下文、资源、接受/拒绝及单次 Agent 撤回的产品入口 | 5～8 |
 | C10 只读/编辑切换及资源释放 | 已有 | 保留同画布、只读保护、取消、Worker/监听器/URL 释放及来源不变测试 | 8 |
 
-当前 SDK 依据：[Plain JS 公共入口](../packages/editor/src/workbench-v3/index.ts)、[React 包装](../packages/editor/src/react-v3/workbenches.ts)、[Word 工作台](../packages/editor/src/workbench-v3/word-workbench.ts)、[Excel 工作台](../packages/editor/src/workbench-v3/workbook-workbench.ts)、[PPT 工作台](../packages/editor/src/workbench-v3/presentation-workbench.ts)。Playground 三格式页面仅作薄宿主接入示例。V1 依据为冻结版本的 [`react-office`](https://github.com/RobotSe7en/doffi/tree/a0573aacf72074ed021a24d457335e855fabadb9/packages/editor/src/react-office) 和 [`workbench.ts`](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/packages/editor/src/workbench.ts)。
+当前 SDK 依据：[零 React 核心编辑器入口](../packages/editor/src/index.ts)、[React 工作台入口](../packages/editor/src/react-workbench/index.ts)、[Word 工作台](../packages/editor/src/react-workbench/word/WordWorkbench.tsx)、[Excel 工作台](../packages/editor/src/react-workbench/workbook/WorkbookWorkbench.tsx)、[PPT 工作台](../packages/editor/src/react-workbench/presentation/PresentationWorkbench.tsx)。Playground 三格式页面仅作薄宿主接入示例。V1 依据为冻结版本的 [`react-office`](https://github.com/RobotSe7en/doffi/tree/a0573aacf72074ed021a24d457335e855fabadb9/packages/editor/src/react-office) 和 [`workbench.ts`](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/packages/editor/src/workbench.ts)。
 
 ## Word
 
@@ -74,7 +76,7 @@
 | W32 内容控件 | 缺入口/缺实现 | 恢复已声明控件的创建、属性设置和填写，保留控件边界、选择和原生重开；不扩展任意表单运行时 | 7 |
 | W33 文字/对象/区域选择 | 部分 | 核对左侧行选择、对象和矩形区域选择、V1 已有的多选子集及相应批注行为；完整非连续文字编辑原本未验收 | 4、7 |
 
-当前依据：[v3 命令](../packages/editor/src/word-v3/commands.ts)、[输入](../packages/editor/src/word-v3/input.ts)、[功能区](../packages/editor/src/workbench-v3/word-workbench.ts)、[修订](../packages/editor/src/word-v3/review.ts)。V1 依据：冻结版本的 [`word-command-types.ts`](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/packages/editor/src/rich-text/word-command-types.ts) 与对应 router、controls、`tests/browser/word-parity-*.spec.ts`；历史原生证据见 [Word 实机记录](native-office-macos-acceptance.md)。
+当前依据：[v3 命令](../packages/editor/src/word-v3/commands.ts)、[输入](../packages/editor/src/word-v3/input.ts)、[功能区](../packages/editor/src/react-workbench/word/WordWorkbench.tsx)、[修订](../packages/editor/src/word-v3/review.ts)。V1 依据：冻结版本的 [`word-command-types.ts`](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/packages/editor/src/rich-text/word-command-types.ts) 与对应 router、controls、`tests/browser/word-parity-*.spec.ts`；历史原生证据见 [Word 实机记录](native-office-macos-acceptance.md)。
 
 ## Excel
 
@@ -103,7 +105,7 @@
 | X21 单元格/绘图超链接 | 缺入口/部分实现 | 保留原生链接不等于能够查看/创建/修改/移除；恢复授权导航和相应选区交互 | 5 |
 | X22 填充与清除 | 阶段 3 已交付；后续开放 | 四方向填充与填充柄、等差数列、合并逻辑种子和禁止截断、公式引用重写、source／preserve／formatsOnly 三模式及 all／contents／formats 清除与重算、单步历史；清批注及规则／表深层组合留阶段 5；快速填充模式识别原本未实现 | 3、5 |
 
-当前依据：[Canvas](../packages/render/src/workbook-v3/canvas-surface.ts)、[编辑器](../packages/editor/src/workbook-v3/editor.ts)、[功能区](../packages/editor/src/workbench-v3/workbook-workbench.ts)。V1 依据：[编辑验收矩阵](workbook-editing-acceptance.md)、冻结版本的 [`workbook`](https://github.com/RobotSe7en/doffi/tree/a0573aacf72074ed021a24d457335e855fabadb9/packages/editor/src/workbook) 及相应浏览器/原生组合测试。历史阶段验收不能直接关闭这些迁移项。
+当前依据：[Canvas](../packages/render/src/workbook-v3/canvas-surface.ts)、[编辑器](../packages/editor/src/workbook-v3/editor.ts)、[功能区](../packages/editor/src/react-workbench/workbook/WorkbookWorkbench.tsx)。V1 依据：[编辑验收矩阵](workbook-editing-acceptance.md)、冻结版本的 [`workbook`](https://github.com/RobotSe7en/doffi/tree/a0573aacf72074ed021a24d457335e855fabadb9/packages/editor/src/workbook) 及相应浏览器/原生组合测试。历史阶段验收不能直接关闭这些迁移项。
 
 ## PowerPoint
 
@@ -126,7 +128,7 @@
 | P15 协作建议与定义作用域 | 部分 | 保持分支覆层；补页面/全局宿主入口、定义权限、间接影响和差异审查 | 6、8 |
 | P16 文稿尺寸与幻灯片背景 | 缺入口/部分实现 | 恢复当前文稿尺寸、页面背景及主题继承的设置和预览/输出一致性 | 6 |
 
-当前依据：[编辑器](../packages/editor/src/presentation-v3/editor.ts)、[功能区](../packages/editor/src/workbench-v3/presentation-workbench.ts)、[属性面板](../packages/editor/src/workbench-v3/presentation-panels.ts)。V1 依据：冻结版本的 [`presentation-editor.ts`](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/packages/editor/src/presentation-editor.ts) 及 `presentation/*-controls.ts`；旧宿主协议示例要随对应阶段改写，不能继续调用已退役 API。
+当前依据：[编辑器](../packages/editor/src/presentation-v3/editor.ts)、[功能区](../packages/editor/src/react-workbench/presentation/PresentationWorkbench.tsx)、[属性面板](../packages/editor/src/react-workbench/presentation/PresentationPanels.tsx)。V1 依据：冻结版本的 [`presentation-editor.ts`](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/packages/editor/src/presentation-editor.ts) 及 `presentation/*-controls.ts`；旧宿主协议示例要随对应阶段改写，不能继续调用已退役 API。
 
 ## 不作为 V1 恢复项
 
@@ -2516,3 +2518,43 @@ Core CRDT fuzz 原始输出：五副本 10,024 操作 1849.99ms（生成 262.06m
 
 - 上表 Ubuntu Core i3 历史失败证据与 `realOriginalMeasured: true` 记录原样保留；本机 `phase2-4` 仅测量 `synthetic-complex-1760-pages`（`realOriginalMeasured: false`，外部 `stress-600p.docx` 不在本机且未复制进仓库）。
 - 精确 Chrome 109 / Firefox 115 ESR、真实系统 OS IME、原生 Microsoft Office / WPS 运行时以及阶段 4～8 预留项仍保持既有边界。
+
+## 原生 React 工作台与 V1 macOS Office 操作样式恢复（2026-12-11）
+
+本轮基于 main `9d90b0e1d1d5535070b58eb18039de71d4dc286f`，本地分支 `feat/v3-react-workbench-v1-style`。阶段 2／3 的工作台功能迁为原生 React；阶段 4 未开启，未推送、发布或合并 main。历史 i3 失败与 M5 验收记录保留，不能代替本次源码的性能验收。
+
+### 交付与合并顺序
+
+- Wave 0：`53a9de01f1ebe27aeb74deb585a96dae4877d3a8` 冻结 React 契约、命令队列、共享控件、V1 样式与浏览器 harness；构建、边界、兼容和 built 类型门禁通过。后续共享修订按精确 SHA 同步，轨道没有直接修改共享文件。
+- Word：实现 `069d6d12`，会话替换修订 `ebbb47b6`；共享修订后的轨道功能验证源 `c5a8d7dd`，57/57 通过。
+- Workbook：实现 `b044d42a`，共享修订后的轨道验证源 `16add1fe`，25/25 通过，包含在途字体加载结束后不再写入已释放工作台的回归。
+- Presentation：实现验证源 `c263b5da`，32/32 通过，包含版本化 React 投影确认和已释放会话替换回归。
+- QAT 紧凑图标修订 `440a13cc` 单独提交并同步到三轨；随后严格按 Word `a2cecde3` → Workbook `a1d84441` → Presentation `fd6e0e17` 合并，三个本轮临时 worktree 与轨道分支已清理。既有其他 worktree 未更改。
+
+`@doffi/editor` 主入口只导出三格式零 React 核心编辑器。完整工作台、共享 React 控件、纯逻辑辅助函数和类型统一由 `@doffi/editor/react` 提供。删除原 `workbench-v3/` 36 个文件、`react-v3/` 2 个文件与 Playground 的旧 DOM 宿主控件；删除前先执行 tsc clean 并清除两个旧 dist 目录，独立 tarball 验收检查无残留。React peer 及其 optional 配置保持不变，SDK 没有引入 react-dom，锁文件和 scripts 未修改。
+
+功能保留阶段 2／3 的命令与混合态、可逆预览、属性窗口／嵌套窗口、停靠窗格、Word Key Tips 与右键菜单、Workbook 串行输入／公式／建议审阅、Presentation 虚拟缩略图／备注／检查器／放映及输出前草稿提交。React props 增量更新保留画布，外部会话由宿主拥有，SSR 和真实 development React 19 StrictMode 双挂载均有自动化覆盖。Word 的重复浮动批注按钮通过最小 `WordV3ChromeOptions` 扩展隐藏，独立编辑器默认行为保留。
+
+样式对照冻结 V1 `a0573aac`：三格式 1440px 实测标题栏／选项卡／功能区／状态栏为 **40／32／74／25px**；Ribbon 没有 fieldset，快速访问保留精确 ARIA 名称并隐藏文字；嵌套字体工具同样采用紧凑图标。Word 样式卡片宽度和样本文字边界有自动化断言，390px 页面滚动宽度为 **390px**，`data-compact="true"`。截图和实测数据保存在 `.cache/v3-react-workbench/screenshots/`，首轮视觉检查保留在 `initial-visual/`。
+
+### 开发期失败与修正
+
+完整原始 stdout/stderr、退出码和 real/user/sys 在 `.cache/v3-react-workbench/development-results.json`、三轨 `results.json`、对应日志与 SHA256SUMS 中。没有把开发期失败改记为首轮全绿：
+
+- Wave 0 首次构建因未使用类型导入退出 2；共享修订曾有一次 JSX 编辑语法错误，修正后构建通过。动态页签“全部禁用后重新启用”、外部组合框值投影、列表滚动与关闭重开焦点均补齐回归。
+- Vitest 的 NODE_ENV=test 使 Vite 8 默认生成 jsxDEV，而 harness 使用 production React；通过显式 production JSX 转换修复。X/P 首轮因此失败的所有用例、原始日志和退出码保留。
+- 三轨开发期的 React 提交时序、表单事件、选择恢复、在途队列、备注与格式窗口投影问题均保留原失败；没有调整底层性能、阈值、负载或断言。
+- Wave 2 首次 built 类型检查因测试元组索引退出 2，修正为精确元组。新增字体／Quote 检查补上了合法格式选区，Workbook 命令清单按其实际 `format-cells` 入口核对。
+- 集成发现共享分组把属性启动器排在菜单后，首个 font-dialog／paragraph-dialog 控件会误开菜单；恢复启动器原有 DOM 顺序，补入 Word SDK 回归。一次窄测仍消费未重建的 Playground dist，其失败也保留；重建后公共三文件 19/19 通过。
+- 最终视觉复查补齐嵌套字体菜单文字隐藏；格式刷十字光标需在正文自身 ShadowRoot 内注入 Word 样式，修复前 computed cursor 为 auto，修复后及 Esc 恢复均有窄回归，原失败保留在 `track-word-integration/`。
+- 服务重启中断了 `development-wave2-build-1` 的退出码捕获；日志保留 real 68.22／user 96.73／sys 3.25，原退出码记为未知，没有从输出推断为 0。后续独立构建／类型检查通过，最终源码仍按下表重新做干净构建。
+
+### 最终源码严格串行验收
+
+<!-- react-workbench-acceptance:start -->
+
+最终实现／测试源码冻结后按用户给定顺序执行；完成后的原始账本记录于此。
+
+<!-- react-workbench-acceptance:end -->
+
+**当前源码 Apple M5 性能验收：待复测**。

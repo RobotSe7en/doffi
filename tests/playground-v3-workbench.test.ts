@@ -34,7 +34,18 @@ async function open(kind: "Word" | "Excel" | "PPT"): Promise<{ page: Page; error
   await page.goto(origin); await page.getByRole("button", { name: "新建 " + kind, exact: true }).click();
   await page.waitForFunction(() => (document.querySelector("header button") as HTMLButtonElement | null)?.disabled === false);
   expect(await page.evaluate(() => isSecureContext)).toBe(false);
-  await page.getByRole("button", { name: "切换编辑", exact: true }).click(); return { page, errors };
+  await page.getByRole("button", { name: "切换编辑", exact: true }).click();
+  await expect.poll(() => page.locator(".wb-ribbon").isVisible()).toBe(true);
+  const geometry = await page.locator(".wb-ribbon").evaluate(element => ({ height: element.getBoundingClientRect().height, nativeGroups: element.querySelectorAll("fieldset.wb-group").length, compactFontLabels: [...element.querySelectorAll(".font-group .ribbon-font-selects .ribbon-tool > span:last-child")].every(label => getComputedStyle(label).display === "none") }));
+  expect(geometry.height).toBeLessThanOrEqual(90); expect(geometry.nativeGroups).toBe(0); expect(geometry.compactFontLabels).toBe(true);
+  if (kind === "Word") {
+    expect(await page.locator("[data-word-v3-new-annotation]").isVisible()).toBe(false);
+    const cards = await page.locator(".wb-style-gallery > button").evaluateAll(elements => elements.map(element => { const sample = element.querySelector(".wb-style-sample"); const card = element.getBoundingClientRect(), text = sample?.getBoundingClientRect(); return { width: card.width, fits: !text || text.left >= card.left && text.right <= card.right }; }));
+    expect(cards.length).toBeGreaterThan(1); expect(cards.every(card => card.width <= 77 && card.fits)).toBe(true);
+    await wordCaret(page);
+    await expect.poll(() => page.locator('.wb-style-gallery [data-word-style="Quote"]').isEnabled()).toBe(true);
+  }
+  return { page, errors };
 }
 async function workbenchTab(page: Page, name: string): Promise<void> { await page.getByRole("tablist", { name: "功能区", exact: true }).getByRole("tab", { name, exact: true }).click(); }
 function quickAction(page: Page, name: string) { return page.getByRole("toolbar", { name: "快速访问", exact: true }).getByRole("button", { name, exact: true }); }

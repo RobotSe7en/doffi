@@ -191,4 +191,7 @@ export const workbenchChromeStyles: string = `
 @media(max-width:390px){.doffi-wb-root .wb-qat button{padding:2px}.doffi-wb-root .wb-header-extras select{width:110px}.doffi-wb-root .wb-titlebar .wb-mode{padding:3px 7px}.doffi-wb-root .wb-tabs button{padding:5px 7px}}
 .doffi-wb-menu.wb-combobox-options{max-height:360px;min-width:110px}
 .doffi-wb-root .wb-qat .ribbon-tool>span:last-child{display:none}
+.doffi-wb-root .ribbon-font-selects .ribbon-tool,.doffi-wb-root .ribbon-icon-row .ribbon-tool{width:23px;height:24px;min-height:24px;padding:2px;justify-content:center}
+.doffi-wb-root .ribbon-font-selects .ribbon-tool>span:last-child,.doffi-wb-root .ribbon-icon-row .ribbon-tool>span:last-child{display:none}
+.doffi-wb-root .ribbon-font-selects .wb-split-toggle,.doffi-wb-root .ribbon-icon-row .wb-split-toggle,.doffi-wb-root .ribbon-font-selects .wb-color-picker>button:last-of-type,.doffi-wb-root .ribbon-icon-row .wb-color-picker>button:last-of-type{width:12px;min-width:12px;padding:2px 0}
 `;

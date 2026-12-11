@@ -1,7 +1,6 @@
 import { expect, it } from "vitest";
-import { createWorkbenchCommandQueue, createWorkbenchCommandRegistry } from "../src/workbench-v3/command-registry.js";
-import { createWorkbenchV3Browser, workbenchRepository } from "./workbench-v3-harness.js";
-
+import { createWorkbenchCommandQueue, createWorkbenchCommandRegistry } from "../src/react-workbench/command-registry.js";
+import { createWorkbenchV3Browser, workbenchRepository, reactWorkbenchTestHelpers } from "./workbench-v3-harness.js";
 it("gates commands, deduplicates state and rejects stale queued work", async () => {
   let mode: "readonly" | "edit" = "edit", composing = false, selection = true, count = 0;
   const registry = createWorkbenchCommandRegistry([{ id: "bold", label: "加粗", editing: true, selection: true, run: () => { count++; } }], () => ({ mode, composing, selection }));
@@ -18,55 +17,6 @@ it("gates commands, deduplicates state and rejects stale queued work", async () 
   await expect(first).rejects.toMatchObject({ code: "InvalidOperation" }); await expect(second).rejects.toMatchObject({ code: "InvalidOperation" }); expect(count).toBe(1); await queue.settled(); queue.dispose();
 });
 
-it("shares scoped chrome in ShadowRoots and preserves native dialog/menu keyboard semantics over LAN HTTP", async () => {
-  const h = await createWorkbenchV3Browser({ hostname: "doffi.lan", viewport: { width: 390, height: 844 }, entry: `
-import { createWorkbenchDialog } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/workbench-v3/dialog.ts")};
-import { createWorkbenchMenu } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/workbench-v3/menu.ts")};
-import { ensureWorkbenchStyle } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/workbench-v3/style-inject.ts")};
-import { workbenchChromeStyles } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/workbench-v3/styles.ts")};
-import { createRibbonShell } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/workbench-v3/ribbon-shell.ts")};
-import { createWorkbenchCommandRegistry } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/workbench-v3/command-registry.ts")};
-window.foundation = { createWorkbenchDialog, createWorkbenchMenu, ensureWorkbenchStyle, workbenchChromeStyles, createRibbonShell, createWorkbenchCommandRegistry };` });
-  try {
-    const result = await h.page.evaluate(async () => {
-      const api = (window as unknown as Record<string, any>).foundation, host = document.getElementById("host")!, shadow = host.attachShadow({ mode: "open" }), scope = document.createElement("div"); shadow.append(scope);
-      api.ensureWorkbenchStyle(scope, "test", api.workbenchChromeStyles); api.ensureWorkbenchStyle(scope, "test", api.workbenchChromeStyles);
-      const trigger = document.createElement("button"); trigger.textContent = "trigger"; scope.append(trigger); trigger.focus();
-      let revision = 0, changed = false, restored: unknown;
-      const dialog = api.createWorkbenchDialog(document, { title: "测试", container: scope, trigger, selectionKey: () => changed, restoreFocus: (submitted: boolean, userChanged: boolean) => { restored = { submitted, userChanged }; }, onSubmit: () => { if (!changed) throw new Error("validation"); revision++; } });
-      const input = document.createElement("input"); input.setAttribute("aria-label", "值"); dialog.content.append(input); dialog.show();
-      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); await new Promise(yes => setTimeout(yes, 0));
-      const invalid = dialog.dialog.open && revision === 0 && dialog.dialog.querySelector('[role="alert"]').textContent === "validation";
-      const menu = api.createWorkbenchMenu({ container: dialog.dialog, trigger: input, items: () => [{ separator: true }, { label: "禁用", enabled: false }, { separator: true }, { separator: true }, { label: "有效", run() {} }, { separator: true }] });
-      menu.open(389, 843); const rect = menu.element.getBoundingClientRect(), separators = menu.element.querySelectorAll('[role="separator"]').length;
-      menu.element.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); const nestedEsc = dialog.dialog.open && menu.element.hidden; menu.open(); scope.dispatchEvent(new Event("scroll", { bubbles: false, composed: false })); const shadowScrollClosed = menu.element.hidden; menu.dispose();
-      changed = true; input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); await new Promise(yes => setTimeout(yes, 30));
-      const hiddenDialog = api.createWorkbenchDialog(document, { title: "隐藏校验", container: scope, onSubmit() {} });
-      hiddenDialog.tab("常规"); const hiddenPanel = hiddenDialog.tab("高级"), required = document.createElement("input"); required.required = true; hiddenPanel.append(required); hiddenDialog.setTabHidden("高级", true); hiddenDialog.setTabDisabled("高级", true); hiddenDialog.show(); hiddenDialog.footer.querySelector(".primary").click();
-      const hiddenInvalidShown = !hiddenPanel.hidden && shadow.activeElement === required; hiddenDialog.dispose();
-      const dynamic = api.createWorkbenchDialog(document, { title: "动态页签", container: scope });
-      const panels = [dynamic.tab("一"), dynamic.tab("二"), dynamic.tab("三")]; dynamic.setTabDisabled(1, true); dynamic.show();
-      const initialTab = dynamic.activeTab === 0 && !panels[0].hidden && panels[1].hidden && panels[2].hidden;
-      const tabButtons = dynamic.dialog.querySelectorAll('[role="tab"]'); tabButtons[0].focus(); tabButtons[0].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
-      const skipped = dynamic.activeTab === 2 && shadow.activeElement === tabButtons[2]; dynamic.setTabHidden(2, true); const fallback = dynamic.activeTab === 0 && panels[2].hidden;
-      dynamic.setTabDisabled(0, true); const emptyTabs = dynamic.activeTab === -1 && panels.every((panel: HTMLElement) => panel.hidden);
-      dynamic.setTabDisabled(1, false); const restoredTab = dynamic.activeTab === 1 && !panels[1].hidden && tabButtons[1].tabIndex === 0;
-      dynamic.setTabHidden(2, false); tabButtons[1].dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true, cancelable: true })); const endTab = dynamic.activeTab === 2;
-      const dynamicTabs = initialTab && skipped && fallback && emptyTabs && restoredTab && endTab; dynamic.dispose();
-      let disposedRestore = 0; const doomed = api.createWorkbenchDialog(document, { title: "卸载", container: scope, restoreFocus() { disposedRestore++; } }); doomed.show(); doomed.dispose(); await new Promise(yes => setTimeout(yes, 30));
-      trigger.focus(); const implicit = api.createWorkbenchDialog(document, { title: "影子焦点", container: scope }); implicit.show(); implicit.close(); await new Promise(yes => setTimeout(yes, 30)); const shadowTriggerRestored = shadow.activeElement === trigger;
-      let contextual = false;
-      const registry = api.createWorkbenchCommandRegistry([], () => ({ mode: "edit", composing: false, selection: true }));
-      const shell = api.createRibbonShell(scope, { kind: "document", target: registry, mode: "edit", onModeChange() {}, tabs: [{ id: "home", label: "开始", render() {} }, { id: "custom", label: "扩展工具", contextual: true, isVisible: () => contextual, render(panel: HTMLElement) { panel.textContent = "Host extension"; } }] });
-      const canvasControl = document.createElement("button"), menuControl = document.createElement("button"), unmanagedMenu = document.createElement("div"); canvasControl.dataset.commandId = menuControl.dataset.commandId = "native"; unmanagedMenu.className = "doffi-wb-menu"; unmanagedMenu.append(menuControl); shell.content.append(canvasControl); shell.element.append(unmanagedMenu); shell.refresh(); const unmanagedUnchanged = !canvasControl.disabled && !menuControl.disabled;
-      const fileButton = shell.header.querySelector("button")!; shell.update({ busy: true }); const busyFileDisabled = fileButton.disabled; shell.update({ busy: false }); const idleFileEnabled = !fileButton.disabled;
-      contextual = true; shell.refresh(); shell.setTab("custom"); const contextualShown = shell.activeTab === "custom"; contextual = false; shell.refresh(); const contextualFallback = shell.activeTab === "home"; shell.dispose(); registry.dispose();
-      return { dynamicTabs, hiddenInvalidShown, disposedRestore, shadowTriggerRestored, unmanagedUnchanged, busyFileDisabled, idleFileEnabled, contextualShown, contextualFallback, secure: window.isSecureContext, styles: shadow.querySelectorAll('style[data-doffi-style="test"]').length, invalid, nestedEsc, shadowScrollClosed, fits: rect.left >= 8 && rect.right <= 382 && rect.top >= 8 && rect.bottom <= 836, separators, revision, restored, removed: !dialog.dialog.isConnected };
-    });
-    expect(result).toMatchObject({ dynamicTabs: true, hiddenInvalidShown: true, disposedRestore: 0, shadowTriggerRestored: true, unmanagedUnchanged: true, busyFileDisabled: true, idleFileEnabled: true, contextualShown: true, contextualFallback: true, secure: false, styles: 1, invalid: true, nestedEsc: true, shadowScrollClosed: true, fits: true, separators: 1, revision: 1, restored: { submitted: true, userChanged: true }, removed: true }); expect(h.errors).toEqual([]);
-  } finally { await h.close(); }
-});
-
 it("serializes tasks enqueued synchronously by state observers and settles the entire chain", async () => {
   const order: string[] = []; let nested: Promise<void> | undefined, entered = false;
   const queue = createWorkbenchCommandQueue(() => { if (queue.pending && !entered) { entered = true; nested = queue.run(async () => { order.push("nested"); }); } });
@@ -75,7 +25,7 @@ it("serializes tasks enqueued synchronously by state observers and settles the e
 });
 
 it("keeps native size ranges and primitive advanced marks backward compatible", async () => {
-  const { wordSizeNames, parseOfficeFontSize } = await import("../src/workbench-v3/font-presets.js");
+  const { wordSizeNames, parseOfficeFontSize } = await import("../src/react-workbench/font-presets.js");
   expect(Object.keys(wordSizeNames)).toHaveLength(16); expect(parseOfficeFontSize("document", "小五")).toBe(9);
   for (const [kind, good, bad] of [["document", "1638", "1638.5"], ["workbook", "409", "409.5"], ["presentation", "3600", "3600.1"]] as const) { expect(parseOfficeFontSize(kind, good)).toBe(Number(good)); expect(parseOfficeFontSize(kind, bad)).toBeUndefined(); }
   expect(parseOfficeFontSize("presentation", "4000", "dialog")).toBe(4000); expect(parseOfficeFontSize("presentation", "4000.1", "dialog")).toBeUndefined(); expect(parseOfficeFontSize("workbook", "11.1")).toBeUndefined();
@@ -96,151 +46,156 @@ it("keeps native size ranges and primitive advanced marks backward compatible", 
   expect(decodeSyncFrame(encodeSyncFrame({ kind: "opBatch", operations: [operation] }))).toEqual({ kind: "opBatch", operations: [operation] });
 });
 
-it("provides grouped reversible font menus, theme palettes and releasable panes in an insecure ShadowRoot", async () => {
-  const h = await createWorkbenchV3Browser({ hostname: "doffi.lan", viewport: { width: 640, height: 760 }, entry: `
-import * as combo from ${JSON.stringify(workbenchRepository + "/packages/editor/src/workbench-v3/combobox.ts")};
-import * as color from ${JSON.stringify(workbenchRepository + "/packages/editor/src/workbench-v3/color-picker.ts")};
-import * as pane from ${JSON.stringify(workbenchRepository + "/packages/editor/src/workbench-v3/dock-pane.ts")};
-import { createWorkbenchDialog } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/workbench-v3/dialog.ts")};
-import { attachWorkbenchFieldList } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/workbench-v3/field-list.ts")};
-import { createWorkbenchGroup, createRibbonShell } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/workbench-v3/ribbon-shell.ts")};
-import { createWorkbenchCommandRegistry } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/workbench-v3/command-registry.ts")};
-window.daily = { ...combo, ...color, ...pane, createWorkbenchDialog, attachWorkbenchFieldList, createWorkbenchGroup, createRibbonShell, createWorkbenchCommandRegistry };` });
+const sharedEntry: string = reactWorkbenchTestHelpers + `
+import {useState} from "react";
+import { OfficeChrome } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/react-workbench/OfficeChrome.tsx")};
+import { OfficeDialog } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/react-workbench/OfficeDialog.tsx")};
+import { OfficeMenu } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/react-workbench/OfficeMenu.tsx")};
+import { OfficeComboBox } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/react-workbench/OfficeComboBox.tsx")};
+import { OfficeColorMenu } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/react-workbench/OfficeColorMenu.tsx")};
+import { OfficeFieldList } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/react-workbench/OfficeFieldList.tsx")};
+import { OfficeDockedPane } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/react-workbench/OfficeDockedPane.tsx")};
+import { RibbonGroup } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/react-workbench/RibbonPrimitives.tsx")};
+import { createWorkbenchCommandRegistry } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/react-workbench/command-registry.ts")};
+import { ensureWorkbenchStyle } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/react-workbench/style-inject.ts")};
+import { workbenchChromeStyles } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/react-workbench/styles.ts")};
+import { loadWordWebFonts } from ${JSON.stringify(workbenchRepository + "/packages/render/src/fonts.ts")};
+const shadow = document.getElementById("host").attachShadow({mode:"open"}), parent = document.createElement("div"); parent.className="doffi-wb-root"; shadow.append(parent);
+function mount(Component, initial) { const host=document.createElement("div"); parent.append(host); const root=createRoot(host); let props=initial; const render=()=>flushSync(()=>root.render(createElement(Component,props))); render(); return {host, update(next){props={...props,...next};render()}, dispose(){flushSync(()=>root.unmount());host.remove()}}; }
+window.shared = { useState, OfficeChrome,OfficeDialog,OfficeMenu,OfficeComboBox,OfficeColorMenu,OfficeFieldList,OfficeDockedPane,RibbonGroup,createWorkbenchCommandRegistry,ensureWorkbenchStyle,workbenchChromeStyles,loadWordWebFonts,createElement,flushSync,mount,shadow,parent,setReactControlValue };
+`;
+
+it("shares React chrome in ShadowRoots with native dialog/menu keyboard behavior over LAN HTTP", async () => {
+  const h = await createWorkbenchV3Browser({ hostname: "doffi.lan", viewport: { width: 390, height: 844 }, entry: sharedEntry });
   try {
     const result = await h.page.evaluate(async () => {
-      const api = (window as unknown as Record<string, any>).daily, shadow = document.getElementById("host")!.attachShadow({ mode: "open" }), parent = document.createElement("div"); shadow.append(parent); parent.className = "doffi-wb-root";
+      const a = (window as unknown as Record<string, any>).shared, tick = (): Promise<void> => new Promise(yes => setTimeout(yes, 30));
+      a.ensureWorkbenchStyle(a.parent, "test", a.workbenchChromeStyles); a.ensureWorkbenchStyle(a.parent, "test", a.workbenchChromeStyles);
+      const trigger = document.createElement("button"); a.parent.append(trigger); trigger.focus();
+      let revision = 0, changed = false, restored: unknown, dialog: any;
+      dialog = a.mount(a.OfficeDialog, { open: true, title: "测试", trigger, selectionKey: () => changed, restoreFocus: (submitted: boolean, userChanged: boolean) => { restored = { submitted, userChanged }; }, onClose: () => dialog.update({ open: false }), onSubmit: () => { if (!changed) throw new Error("validation"); revision++; }, children: a.createElement("input", { "aria-label": "值" }) });
+      const input = dialog.host.querySelector("input"); input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); await tick();
+      const invalid = dialog.host.querySelector("dialog").open && revision === 0 && dialog.host.querySelector('[role="alert"]').textContent === "validation";
+      let menu: any; menu = a.mount(a.OfficeMenu, { open: true, position: { x: 389, y: 843 }, onClose: () => menu.update({ open: false }), items: [{ separator: true }, { label: "禁用", enabled: false }, { separator: true }, { separator: true }, { label: "有效" }, { separator: true }] });
+      // A nested native dialog owns its menu in the same ShadowRoot.
+      dialog.host.querySelector("dialog").append(menu.host);
+      const popup = menu.host.querySelector('[role="menu"]'), rect = popup.getBoundingClientRect(), separators = popup.querySelectorAll('[role="separator"]').length;
+      popup.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); const nestedEsc = dialog.host.querySelector("dialog").open && !menu.host.querySelector('[role="menu"]');
+      menu.update({ open: true }); a.parent.dispatchEvent(new Event("scroll", { bubbles: false, composed: false })); await tick(); const shadowScrollClosed = !menu.host.querySelector('[role="menu"]'); menu.dispose();
+      changed = true; input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); await tick();
+      const hidden = a.mount(a.OfficeDialog, { open: true, title: "隐藏校验", onClose() {}, onSubmit() {}, hiddenTabs: [1], disabledTabs: [1], tabs: [{ label: "常规", content: null }, { label: "高级", content: a.createElement("input", { required: true }) }] });
+      a.flushSync(() => hidden.host.querySelector(".primary").click()); const required = hidden.host.querySelector("input"), hiddenInvalidShown = !required.closest('[role="tabpanel"]').hidden && a.shadow.activeElement === required; hidden.dispose();
+      const dynamic = a.mount(a.OfficeDialog, { open: true, title: "动态页签", activeTab: 0, onClose() {}, disabledTabs: [1], tabs: ["一", "二", "三"].map(label => ({ label, content: label })) });
+      const panels = [...dynamic.host.querySelectorAll('[role="tabpanel"]')], buttons = [...dynamic.host.querySelectorAll('[role="tab"]')];
+      const initial = !panels[0].hidden && panels[1].hidden && panels[2].hidden; buttons[0].focus(); a.flushSync(() => buttons[0].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true })));
+      const skipped = !panels[2].hidden && a.shadow.activeElement === buttons[2]; dynamic.update({ hiddenTabs: [2] }); const fallback = !panels[0].hidden && panels[2].hidden;
+      dynamic.update({ disabledTabs: [0, 1] }); const empty = panels.every((panel: any) => panel.hidden); dynamic.update({ disabledTabs: [0] }); const resumed = !panels[1].hidden;
+      dynamic.update({ hiddenTabs: [] }); a.flushSync(() => buttons[1].dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true, cancelable: true }))); const end = !panels[2].hidden; dynamic.dispose();
+      let disposedRestore = 0; const doomed = a.mount(a.OfficeDialog, { open: true, title: "卸载", onClose() {}, restoreFocus() { disposedRestore++; } }); doomed.dispose(); await tick();
+      trigger.focus(); let implicit: any; implicit = a.mount(a.OfficeDialog, { open: true, title: "影子焦点", onClose: () => implicit.update({ open: false }) }); a.flushSync(() => implicit.host.querySelector('button').click()); const shadowTriggerRestored = a.shadow.activeElement === trigger; implicit.dispose();
+      let contextual = false; const registry = a.createWorkbenchCommandRegistry([], () => ({ mode: "edit", composing: false, selection: true }));
+      const tabs = [{ id: "home", label: "开始", render: () => null }, { id: "custom", label: "扩展工具", contextual: true, isVisible: () => contextual, render: () => "Host extension" }];
+      const shell = a.mount(a.OfficeChrome, { kind: "document", target: registry, mode: "edit", tabs, children: a.createElement("button", { "data-command-id": "native" }, "native") });
+      const contextualNode = shell.host.querySelector('[id$="tab-custom"]'), initialHidden = contextualNode.hidden;
+      contextual = true; shell.update({ activeTab: "custom" }); const contextualShown = contextualNode.getAttribute("aria-selected") === "true"; contextual = false; shell.update({ title: "Updated" }); const contextualFallback = shell.host.querySelector('[role="tab"][aria-selected="true"]').textContent === "开始" && contextualNode.hidden;
+      shell.update({ busy: true }); const busyFileDisabled = shell.host.querySelector("header button").disabled; shell.update({ busy: false }); const idleFileEnabled = !shell.host.querySelector("header button").disabled;
+      const compactQat = [...shell.host.querySelectorAll(".wb-qat .ribbon-tool > span:last-child")].every((element: any) => getComputedStyle(element).display === "none");
+      const unmanagedUnchanged = !shell.host.querySelector('[data-command-id="native"]').disabled, fitsWidth = document.documentElement.scrollWidth <= 390;
+      shell.dispose(); registry.dispose(); dialog.dispose();
+      return { invalid, nestedEsc, shadowScrollClosed, fits: rect.left >= 8 && rect.right <= 382 && rect.top >= 8 && rect.bottom <= 836, separators, revision, restored, hiddenInvalidShown, dynamicTabs: initial && skipped && fallback && empty && resumed && end, disposedRestore, shadowTriggerRestored, contextualShown, contextualFallback, initialHidden, busyFileDisabled, idleFileEnabled, unmanagedUnchanged, fitsWidth, compactQat, secure: isSecureContext, styles: a.shadow.querySelectorAll('style[data-doffi-style="test"]').length };
+    });
+    expect(result).toMatchObject({ invalid: true, nestedEsc: true, shadowScrollClosed: true, fits: true, separators: 1, revision: 1, restored: { submitted: true, userChanged: true }, hiddenInvalidShown: true, dynamicTabs: true, disposedRestore: 0, shadowTriggerRestored: true, contextualShown: true, contextualFallback: true, initialHidden: true, busyFileDisabled: true, idleFileEnabled: true, unmanagedUnchanged: true, fitsWidth: true, compactQat: true, secure: false, styles: 1 }); expect(h.errors).toEqual([]);
+  } finally { await h.close(); }
+});
+
+it("provides grouped reversible React font palettes, native field lists and releasable panes in insecure ShadowRoots", async () => {
+  const h = await createWorkbenchV3Browser({ hostname: "doffi.lan", viewport: { width: 640, height: 760 }, entry: sharedEntry });
+  try {
+    const result = await h.page.evaluate(async () => {
+      const a = (window as unknown as Record<string, any>).shared, tick = (ms = 30): Promise<void> => new Promise(yes => setTimeout(yes, ms));
       Object.defineProperty(crypto, "randomUUID", { configurable: true, value: undefined }); Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
-      const ribbon = document.createElement("div"); ribbon.className = "wb-ribbon"; ribbon.style.cssText = "width:180px;height:65px;flex:none"; parent.append(ribbon);
       let loads = 0, source = 0; const hovered: (string | null)[] = [], commits: string[] = [];
-      const combo = api.createWorkbenchComboBox(ribbon, { label: "字体", value: "宋体", options: ["Arial", "Missing Font"], themeFonts: ["主题字体一"], recentFonts: ["最近字体"], fontPreview: true, missingFonts: ["Missing Font"], fonts: [{ family: "Missing Font", aliases: [], load: async () => { loads++; return new ArrayBuffer(0); } }], commit(value: string) { commits.push(value); source++; }, onHover: (value: string | null) => hovered.push(value) });
-      combo.open(); combo.input.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true, cancelable: true }));
-      const internalScroll = combo.popup.scrollTop > 0 && ribbon.scrollLeft === 0 && ribbon.scrollTop === 0;
-      const groups = Array.from(combo.popup.querySelectorAll(".wb-option-section")).map((n: any) => n.textContent), missing = combo.popup.querySelector('[title^="字体缺失"]');
-      missing.dispatchEvent(new PointerEvent("pointerenter"));
-      const hoverCount = hovered.length; combo.setValue("宋体"); combo.setDisabled(false); combo.update({ value: "宋体", disabled: false });
-      const stableUpdate = !combo.popup.hidden && combo.popup.querySelector('[title^="字体缺失"]') === missing && hovered.length === hoverCount;
-      combo.close(); await new Promise(yes => setTimeout(yes, 90)); const cancelled = loads === 0 && hovered[hovered.length - 1] === null && source === 0;
-      combo.open(); combo.popup.querySelector('[title^="字体缺失"]').dispatchEvent(new PointerEvent("pointerenter")); await new Promise(yes => setTimeout(yes, 90)); const debounced = loads === 1; combo.close();
-      combo.input.value = "Arial"; combo.input.dispatchEvent(new Event("input", { bubbles: true })); const filtered = combo.popup.querySelectorAll('[role="option"]').length === 1;
-      combo.input.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true })); const active = combo.input.getAttribute("aria-activedescendant");
-      combo.input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); await new Promise(yes => setTimeout(yes, 0));
-      const committed = commits[0] === "Arial" && hovered[hovered.length - 1] === null;
-      combo.input.value = "Doffi Missing Daily Font ".repeat(12); combo.input.focus({ preventScroll: true }); combo.open(); combo.input.scrollLeft = 400;
-      await new Promise(yes => setTimeout(yes, 40)); const inputScroll = combo.input.scrollLeft > 0 && !combo.popup.hidden;
-      combo.close(); combo.input.value = "Arial";
-      const oldHeight = document.body.style.minHeight; document.body.style.minHeight = "2000px";
-      window.scrollTo(0, 20); combo.open(); await new Promise(yes => setTimeout(yes, 40));
-      const queuedScroll = window.scrollY === 20 && !combo.popup.hidden;
-      window.scrollTo(0, 40); await new Promise<void>(yes => requestAnimationFrame(() => requestAnimationFrame(() => yes())));
-      const scrollDeadline = performance.now() + 300; while (!combo.popup.hidden && performance.now() < scrollDeadline) await new Promise(yes => setTimeout(yes, 10));
-      const movedScroll = combo.popup.hidden && hovered[hovered.length - 1] === null;
-      window.scrollTo(0, 0); document.body.style.minHeight = oldHeight; await new Promise(yes => setTimeout(yes, 40));
-      const colors: string[] = [], previews: (string | null)[] = []; const color = api.createWorkbenchColorMenu(parent, { label: "字色", themeColors: () => Array(10).fill("#123456"), apply: (value: string) => colors.push(value), onHover: (value: string | null) => previews.push(value) });
-      color.open(); const matrix = color.popup.querySelector(".wb-color-grid"), swatches = matrix.querySelectorAll("button"); const count = swatches.length, dynamic = swatches[0].dataset.color === "#123456"; swatches[1].focus(); swatches[1].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true })); const gridKey = shadow.activeElement === swatches[11];
-      const hex = color.popup.querySelector('input[type="text"]'); hex.value = "#aBcD12"; color.popup.querySelector(".wb-custom-color button").click(); await new Promise(yes => setTimeout(yes, 0)); const custom = colors[0] === "#abcd12" && previews[previews.length - 1] === null;
-      color.setValue("#000000"); color.button.click(); await new Promise(yes => setTimeout(yes, 0)); const recentColor = colors[1] === "#abcd12";
-      color.setValue("#000000"); color.open(); color.popup.querySelector(".wb-color-swatch").focus(); color.setDisabled(false); color.setValue("#000000"); const colorStable = !color.popup.hidden;
-      combo.input.focus(); const colorBlur = color.popup.hidden && previews[previews.length - 1] === null;
-      combo.toggle.click(); const comboFocus = shadow.activeElement === combo.input; triggerFocus();
-      function triggerFocus(): void { const outside = document.createElement("button"); parent.append(outside); outside.focus(); outside.remove(); }
-      const comboBlur = combo.popup.hidden && hovered[hovered.length - 1] === null;
-      const highlight = api.createWorkbenchColorMenu(parent, { label: "突出显示", highlight: true, apply() {} }); highlight.open(); const highlights = highlight.popup.querySelectorAll(".wb-highlight-grid button").length; const noCustomHighlight = !highlight.popup.querySelector(".wb-custom-color") && !highlight.popup.textContent.includes("自定义颜色"); highlight.setValue("transparent"); const transparentBar = highlight.button.style.borderBottomColor === "rgb(208, 208, 208)"; highlight.dispose();
+      const combo = a.mount(a.OfficeComboBox, { label: "字体", value: "宋体", options: ["Arial", "Missing Font"], themeFonts: ["主题字体一"], recentFonts: ["最近字体"], fontPreview: true, missingFonts: ["Missing Font"], fonts: [{ family: "Missing Font", aliases: [], load: async () => { loads++; return new ArrayBuffer(0); } }], commit(value: string) { commits.push(value); source++; }, onHover: (value: string | null) => hovered.push(value) });
+      const input = combo.host.querySelector("input"), toggle = combo.host.querySelector("button"); a.flushSync(() => toggle.click());
+      const groups = [...combo.host.querySelectorAll(".wb-option-section")].map((element: any) => element.textContent), missing = combo.host.querySelector('[title^="字体缺失"]');
+      missing.dispatchEvent(new PointerEvent("pointerover", { bubbles: true })); await tick(10); const hoverCount = hovered.length; combo.update({ value: "宋体", disabled: false });
+      const stableUpdate = !!combo.host.querySelector(".wb-combobox-options") && combo.host.querySelector('[title^="字体缺失"]') === missing && hovered.length === hoverCount;
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); await tick(90); const cancelled = loads === 0 && hovered[hovered.length - 1] === null && source === 0;
+      a.flushSync(() => toggle.click()); combo.host.querySelector('[title^="字体缺失"]').dispatchEvent(new PointerEvent("pointerover", { bubbles: true })); await tick(90); const debounced = loads === 1;
+      input.focus(); a.setReactControlValue(input, "Arial"); await tick(); const filtered = combo.host.querySelectorAll('[role="option"]').length === 1;
+      a.flushSync(() => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true }))); const active = !!input.getAttribute("aria-activedescendant");
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); await tick(); const committed = commits[0] === "Arial" && hovered[hovered.length - 1] === null;
+      a.flushSync(() => toggle.click()); input.value = "Doffi Missing Daily Font ".repeat(12); input.scrollLeft = 400; await tick(); const inputScroll = input.scrollLeft > 0 && !!combo.host.querySelector(".wb-combobox-options");
+      a.flushSync(() => input.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true, cancelable: true }))); await tick(); const popup = combo.host.querySelector(".wb-combobox-options"), internalScroll = popup.scrollTop > 0 && a.parent.scrollLeft === 0;
+      a.flushSync(() => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+      const oldHeight = document.body.style.minHeight; document.body.style.minHeight = "2000px"; window.scrollTo(0, 20); a.flushSync(() => toggle.click()); await tick(40);
+      const queuedScroll = window.scrollY === 20 && !!combo.host.querySelector(".wb-combobox-options"); window.scrollTo(0, 40); await new Promise<void>(yes => requestAnimationFrame(() => requestAnimationFrame(() => yes()))); await tick(40);
+      const movedScroll = !combo.host.querySelector(".wb-combobox-options") && hovered[hovered.length - 1] === null; window.scrollTo(0, 0); document.body.style.minHeight = oldHeight; await tick(40);
       let permission = "denied", localCalls = 0, releaseLocal: ((faces: { family: string }[]) => void) | undefined;
       Object.defineProperty(navigator, "permissions", { configurable: true, value: { query: async () => ({ state: permission }) } });
       Object.defineProperty(window, "queryLocalFonts", { configurable: true, value: () => { localCalls++; return localCalls === 1 ? Promise.resolve([{ family: "System Face" }]) : new Promise(yes => { releaseLocal = yes; }); } });
-      const local = api.createWorkbenchComboBox(parent, { label: "系统字体", options: ["Arial"], queryLocalFonts: true, commit() {} }); local.open();
-      const moreLocal = (): HTMLButtonElement => Array.from(local.popup.querySelectorAll("button")).find((button: any) => button.textContent === "更多系统字体…") as HTMLButtonElement;
-      moreLocal().click(); await new Promise(yes => setTimeout(yes, 0)); const deniedFonts = localCalls === 0 && local.element.querySelector('[role="alert"]').textContent.includes("已被拒绝");
-      permission = "granted"; moreLocal().click(); await new Promise(yes => setTimeout(yes, 0)); const systemFonts = localCalls === 1 && Array.from(local.popup.querySelectorAll('[role="option"]')).some((button: any) => button.textContent === "System Face");
-      moreLocal().click(); await new Promise(yes => setTimeout(yes, 0)); local.dispose(); releaseLocal?.([{ family: "Late Face" }]); await new Promise(yes => setTimeout(yes, 0)); const lateLocalDisposed = !local.element.isConnected && !parent.textContent.includes("Late Face");
-      const trigger = document.createElement("button"); parent.append(trigger); trigger.focus(); let closed = 0;
-      const first = api.createWorkbenchDockedPane(document, { title: "样式", container: parent, trigger, onClose() { closed++; } }); const second = api.createWorkbenchDockedPane(document, { title: "列表", container: parent, trigger }); const exclusive = !first.panel.isConnected && second.panel.isConnected && closed === 1;
-      second.panel.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); const paneFocus = shadow.activeElement === trigger;
-      const field = document.createElement("input"); parent.append(field); const list = api.attachWorkbenchFieldList(field, ["初号", "小五"]); const fieldId = field.getAttribute("aria-controls"); list.dispose(); const fieldDisposed = field.parentNode === parent && field.getAttribute("aria-controls") === null;
-      let launched = 0; const registry = api.createWorkbenchCommandRegistry([{ id: "font-dialog", label: "字体", editing: true, run() { launched++; } }], () => ({ mode: "readonly", composing: false, selection: true }));
-      const shell = api.createRibbonShell(parent, { kind: "document", target: registry, mode: "edit", onModeChange() {}, tabs: [{ id: "home", label: "开始", render(panel: HTMLElement) { api.createWorkbenchGroup(panel, "字体", { id: "font-dialog", target: registry }); } }] }); shell.refresh(); const gated = shell.panel.querySelector(".wb-group-launcher").disabled; shell.dispose(); registry.dispose();
-      combo.open(); combo.dispose(); color.dispose(); first.dispose(); second.dispose();
-      return { inputScroll, deniedFonts, systemFonts, lateLocalDisposed, queuedScroll, movedScroll, internalScroll, stableUpdate, recentColor, colorStable, colorBlur, comboFocus, comboBlur, groups, cancelled, debounced, filtered, active: !!active, committed, count, dynamic, gridKey, custom, highlights, noCustomHighlight, transparentBar, exclusive, paneFocus, fieldDisposed, fieldId: !!fieldId, gated, launched, disposed: !combo.element.isConnected && !color.element.isConnected, secure: window.isSecureContext };
+      const local = a.mount(a.OfficeComboBox, { label: "系统字体", options: ["Arial"], queryLocalFonts: true, commit() {} }); a.flushSync(() => local.host.querySelector("button").click());
+      local.host.querySelector(".wb-combobox-more").click(); await tick(); const deniedFonts = localCalls === 0 && local.host.querySelector('[role="alert"]').textContent.includes("已被拒绝");
+      permission = "granted"; local.host.querySelector(".wb-combobox-more").click(); await tick(); const systemFonts = localCalls === 1 && [...local.host.querySelectorAll('[role="option"]')].some((element: any) => element.textContent === "System Face");
+      local.host.querySelector(".wb-combobox-more").click(); await tick(); local.dispose(); releaseLocal?.([{ family: "Late Face" }]); await tick(); const lateLocalDisposed = !a.parent.textContent.includes("Late Face");
+      const colors: string[] = [], previews: (string | null)[] = []; const color = a.mount(a.OfficeColorMenu, { label: "字色", themeColors: () => Array(10).fill("#123456"), apply: (value: string) => colors.push(value), onHover: (value: string | null) => previews.push(value) });
+      a.flushSync(() => color.host.querySelector('[aria-label="展开字色"]').click()); const palette = color.host.querySelector(".wb-color-grid"), swatches = palette.querySelectorAll("button"), count = swatches.length, dynamic = swatches[0].dataset.color === "#123456";
+      swatches[1].focus(); swatches[1].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true })); const gridKey = a.shadow.activeElement === swatches[11];
+      a.setReactControlValue(color.host.querySelector('input[type="text"]'), "#aBcD12"); await tick(); color.host.querySelector(".wb-custom-color button").click(); await tick(); const custom = colors[0] === "#abcd12" && previews[previews.length - 1] === null;
+      color.update({ value: "#000000" }); color.host.querySelector("button").click(); await tick(); const recentColor = colors[1] === "#abcd12";
+      a.flushSync(() => color.host.querySelector('[aria-label="展开字色"]').click()); color.update({ value: "#000000", disabled: false }); const colorStable = !!color.host.querySelector(".wb-color-menu"); input.focus(); await tick(); const colorBlur = !color.host.querySelector(".wb-color-menu") && previews[previews.length - 1] === null;
+      const highlight = a.mount(a.OfficeColorMenu, { label: "突出显示", highlight: true, value: "transparent", apply() {} }); a.flushSync(() => highlight.host.querySelector('[aria-label="展开突出显示"]').click());
+      const highlights = highlight.host.querySelectorAll(".wb-highlight-grid button").length, noCustomHighlight = !highlight.host.querySelector(".wb-custom-color"), transparentBar = highlight.host.querySelector("button").style.borderBottomColor === "rgb(208, 208, 208)"; highlight.dispose();
+      let fieldDraft = "", writes = 0; const field = a.mount(a.OfficeFieldList, { label: "字号", values: ["初号", "小五"], value: "12", onChange(value: string) { fieldDraft = value; } });
+      const fieldId = !!field.host.querySelector("input").getAttribute("aria-controls"); a.setReactControlValue(field.host.querySelector("input"), "14.5"); await tick(); const immediate = fieldDraft === "14.5"; field.dispose(); const fieldDisposed = !field.host.isConnected && writes === 0;
+      const trigger = document.createElement("button"); a.parent.append(trigger); trigger.focus(); let paneClosed = 0, pane: any;
+      pane = a.mount(a.OfficeDockedPane, { open: true, title: "样式", trigger, onClose() { paneClosed++; pane.update({ open: false }); } }); pane.host.querySelector("section").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); const paneFocus = a.shadow.activeElement === trigger; pane.dispose();
+      let showSecond = (): void => {}, pairClosed = 0;
+      function PanePair(): unknown { const [first, setFirst] = a.useState(true), [second, setSecond] = a.useState(false); showSecond = () => setSecond(true); return a.createElement("div", null, a.createElement(a.OfficeDockedPane, { open: first, title: "第一个窗格", trigger, onClose() { pairClosed++; setFirst(false); } }), a.createElement(a.OfficeDockedPane, { open: second, title: "第二个窗格", trigger, onClose() { setSecond(false); } })); }
+      const pair = a.mount(PanePair, {}); a.flushSync(() => showSecond()); await tick(); const exclusive = pairClosed === 1 && !pair.host.querySelector('[aria-label="第一个窗格"]') && !!pair.host.querySelector('[aria-label="第二个窗格"]'); pair.dispose();
+      const registry = a.createWorkbenchCommandRegistry([{ id: "font-dialog", label: "字体", editing: true, run() { writes++; } }], () => ({ mode: "readonly", composing: false, selection: true }));
+      const group = a.mount(a.OfficeChrome, { kind: "document", target: registry, mode: "edit", tabs: [{ id: "home", label: "开始", render: () => a.createElement(a.RibbonGroup, { title: "字体", launcher: { id: "font-dialog", label: "字体选项", target: registry } }) }] });
+      const gated = group.host.querySelector(".wb-group-launcher").disabled; group.dispose(); registry.dispose(); combo.dispose(); color.dispose();
+      return { groups, stableUpdate, cancelled, debounced, filtered, active, committed, inputScroll, internalScroll, queuedScroll, movedScroll, exclusive, deniedFonts, systemFonts, lateLocalDisposed, count, dynamic, gridKey, custom, recentColor, colorStable, colorBlur, highlights, noCustomHighlight, transparentBar, fieldId, immediate, fieldDisposed, paneClosed, paneFocus, gated, writes, secure: isSecureContext };
     });
-    expect(result).toMatchObject({ inputScroll: true, deniedFonts: true, systemFonts: true, lateLocalDisposed: true, queuedScroll: true, movedScroll: true, internalScroll: true, stableUpdate: true, recentColor: true, colorStable: true, colorBlur: true, comboFocus: true, comboBlur: true, groups: ["主题字体", "最近使用的字体", "常用中文字体", "西文与系统字体"], cancelled: true, debounced: true, filtered: true, active: true, committed: true, count: 60, dynamic: true, gridKey: true, custom: true, highlights: 15, noCustomHighlight: true, transparentBar: true, exclusive: true, paneFocus: true, fieldDisposed: true, fieldId: true, gated: true, launched: 0, disposed: true, secure: false }); expect(h.errors).toEqual([]);
+    expect(result).toMatchObject({ groups: ["主题字体", "最近使用的字体", "常用中文字体", "西文与系统字体"], stableUpdate: true, cancelled: true, debounced: true, filtered: true, active: true, committed: true, inputScroll: true, internalScroll: true, queuedScroll: true, movedScroll: true, exclusive: true, deniedFonts: true, systemFonts: true, lateLocalDisposed: true, count: 60, dynamic: true, gridKey: true, custom: true, recentColor: true, colorStable: true, colorBlur: true, highlights: 15, noCustomHighlight: true, transparentBar: true, fieldId: true, immediate: true, fieldDisposed: true, paneClosed: 1, paneFocus: true, gated: true, writes: 0, secure: false }); expect(h.errors).toEqual([]);
   } finally { await h.close(); }
 });
 
-
-it("restores committed control values and closes dialogs before later focus or selection changes", async () => {
-  const h = await createWorkbenchV3Browser({ entry: `
-import { createWorkbenchComboBox } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/workbench-v3/combobox.ts")};
-import { createWorkbenchColorMenu } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/workbench-v3/color-picker.ts")};
-import { createWorkbenchDialog } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/workbench-v3/dialog.ts")};
-import { loadWordWebFonts } from ${JSON.stringify(workbenchRepository + "/packages/render/src/fonts.ts")};
-window.regressions = { createWorkbenchComboBox, createWorkbenchColorMenu, createWorkbenchDialog, loadWordWebFonts };` });
+it("retains dirty/invalid React controls, source font aliases, and committed recent colors", async () => {
+  const h = await createWorkbenchV3Browser({ entry: sharedEntry });
   try {
     const result = await h.page.evaluate(async () => {
-      const api = (window as unknown as Record<string, any>).regressions, parent = document.getElementById("host")!;
-      const tick = (): Promise<void> => new Promise(yes => setTimeout(yes, 30));
-      const combo = api.createWorkbenchComboBox(parent, { label: "字体", value: "宋体", options: ["宋体", "Arial"], displayValue: (value: string) => "显示 " + value, commit: (value: string) => value === "bad" ? "invalid font" : undefined });
-      combo.input.value = "Arial"; combo.input.dispatchEvent(new Event("input")); combo.input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" })); await tick();
-      combo.setValue("宋体"); const restored = combo.input.value === "显示 宋体";
-      combo.input.focus(); combo.input.value = "Ar"; combo.input.dispatchEvent(new Event("input")); const option = combo.popup.querySelector('[role="option"]'); combo.setValue("宋体");
-      const dirty = combo.input.value === "Ar" && !combo.popup.hidden && combo.popup.querySelector('[role="option"]') === option;
-      combo.input.value = "bad"; combo.input.dispatchEvent(new Event("input")); combo.input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" })); await tick(); combo.update({ value: "宋体", options: ["Arial", "宋体", "新字体"] });
-      const invalid = combo.input.getAttribute("aria-invalid") === "true" && !combo.element.querySelector('[role="alert"]').hidden;
-      combo.toggle.click(); const display = combo.input.value === "显示 宋体"; combo.close();
-      const colorResults: boolean[] = [];
-      for (const split of [false, true]) {
-        const color = api.createWorkbenchColorMenu(parent, { label: "颜色", value: "#123456", split, apply() {} }); color.open(); color.popup.querySelector('[data-color="#ff0000"]').click(); await tick(); color.setValue("#123456"); color.open();
-        colorResults.push(color.button.style.borderBottomColor === (split ? "rgb(255, 0, 0)" : "rgb(18, 52, 86)") && color.popup.querySelector('input[type="text"]').value === "#123456"); color.dispose();
-      }
-      const trigger = document.createElement("button"), next = document.createElement("button"); parent.append(trigger, next);
-      const dialogResults: boolean[] = [];
-      for (const submit of [false, true]) {
-        let selection = 0, restores = 0;
-        const ui = api.createWorkbenchDialog(document, { title: "焦点", trigger, selectionKey: () => selection, restoreFocus(_submitted: boolean, changed: boolean) { restores++; if (!changed) trigger.focus(); }, onSubmit() {} }); const closed = new Promise<void>(yes => ui.dialog.addEventListener("close", () => yes(), { once: true })); ui.show();
-        if (submit) { ui.footer.querySelector(".primary").click(); await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); }
-        else ui.footer.querySelector("button").click();
-        const synchronous = restores === 1 && document.activeElement === trigger;
-        selection++; next.focus(); await closed; dialogResults.push(synchronous && restores === 1 && document.activeElement === next);
-      }
-      let direct = 0, fallback = 0;
-      await api.loadWordWebFonts(document, [{ family: "MiXeD Hosted", aliases: ["MiXeD Alias"], load() { direct++; return new ArrayBuffer(0); } }, { family: "Doffi Sans SC", aliases: [], load() { fallback++; return new ArrayBuffer(0); } }], new Set(["MIXED ALIAS"]));
-      const reads = { theme: 0, recent: 0, fonts: 0, missing: 0 }, grouped = api.createWorkbenchComboBox(parent, { label: "分组", fontPreview: true, options: ["theme", "recent", "Arial"], themeFonts: () => { reads.theme++; return ["THEME"]; }, recentFonts: () => { reads.recent++; return ["RECENT"]; }, fonts: () => { reads.fonts++; return []; }, missingFonts: () => { reads.missing++; return ["ARIAL"]; }, commit() {} });
-      grouped.open(); const oncePerRender = Object.values(reads).every(value => value === 1) && grouped.popup.querySelector('[aria-label="Arial（字体缺失）"]') !== null; grouped.dispose();
-      let groups = 0; const sections = api.createWorkbenchComboBox(parent, { label: "选项", options: ["one", "two"], section: () => { groups++; return "group"; }, commit() {} }); sections.open(); const groupedOnce = groups === 2; sections.dispose();
-      let externalRestores = 0; const external = api.createWorkbenchDialog(document, { title: "外部关闭", restoreFocus() { externalRestores++; } }); const externalClosed = new Promise<void>(yes => external.dialog.addEventListener("close", () => yes(), { once: true })); external.show(); external.dialog.close(); await externalClosed; const externalClose = externalRestores === 1 && !external.dialog.isConnected;
-      combo.dispose(); trigger.remove(); next.remove(); return { restored, dirty, invalid, display, colorResults, dialogResults, direct, fallback, oncePerRender, groupedOnce, externalClose };
+      const a = (window as unknown as Record<string, any>).shared, tick = (): Promise<void> => new Promise(yes => setTimeout(yes, 30));
+      const combo = a.mount(a.OfficeComboBox, { label: "字体", value: "宋体", options: ["宋体", "Arial"], displayValue: (value: string) => "显示 " + value, commit: (value: string) => value === "bad" ? "invalid font" : undefined });
+      const input = combo.host.querySelector("input"); a.setReactControlValue(input, "Arial"); input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); await tick(); combo.update({ value: "Arial" }); combo.update({ value: "宋体" }); const restored = input.value === "显示 宋体";
+      input.focus(); a.setReactControlValue(input, "Ar"); await tick(); const option = combo.host.querySelector('[role="option"]'); combo.update({ value: "宋体" }); const dirty = input.value === "Ar" && combo.host.querySelector('[role="option"]') === option;
+      a.setReactControlValue(input, "bad"); input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); await tick(); combo.update({ value: "宋体", options: ["Arial", "宋体", "新字体"] }); const invalid = input.getAttribute("aria-invalid") === "true" && !!combo.host.querySelector('[role="alert"]');
+      a.flushSync(() => combo.host.querySelector("button").click()); const display = input.value === "显示 宋体";
+      const colorResults: boolean[] = []; for (const split of [false, true]) { const color = a.mount(a.OfficeColorMenu, { label: "颜色", value: "#123456", split, apply() {} }); a.flushSync(() => color.host.querySelector(split ? '[aria-label="展开颜色"]' : "button").click()); color.host.querySelector('[data-color="#ff0000"]').click(); await tick(); color.update({ value: "#123456" }); a.flushSync(() => color.host.querySelector(split ? '[aria-label="展开颜色"]' : "button").click()); colorResults.push(color.host.querySelector("button").style.borderBottomColor === (split ? "rgb(255, 0, 0)" : "rgb(18, 52, 86)") && color.host.querySelector('input[type="text"]').value === "#123456"); color.dispose(); }
+      let direct = 0, fallback = 0; await a.loadWordWebFonts(document, [{ family: "MiXeD Hosted", aliases: ["MiXeD Alias"], load() { direct++; return new ArrayBuffer(0); } }, { family: "Doffi Sans SC", aliases: [], load() { fallback++; return new ArrayBuffer(0); } }], new Set(["MIXED ALIAS"]));
+      const reads = { theme: 0, recent: 0, fonts: 0, missing: 0 }, grouped = a.mount(a.OfficeComboBox, { label: "分组", fontPreview: true, options: ["theme", "recent", "Arial"], themeFonts: () => { reads.theme++; return ["THEME"]; }, recentFonts: () => { reads.recent++; return ["RECENT"]; }, fonts: () => { reads.fonts++; return []; }, missingFonts: () => { reads.missing++; return ["ARIAL"]; }, commit() {} }); a.flushSync(() => grouped.host.querySelector("button").click()); const oncePerRender = Object.values(reads).every(value => value === 1) && !!grouped.host.querySelector('[aria-label="Arial（字体缺失）"]'); grouped.dispose();
+      let groups = 0; const sections = a.mount(a.OfficeComboBox, { label: "选项", options: ["one", "two"], section: () => { groups++; return "group"; }, commit() {} }); a.flushSync(() => sections.host.querySelector("button").click()); const groupedOnce = groups === 2; sections.dispose(); combo.dispose();
+      return { restored, dirty, invalid, display, colorResults, direct, fallback, oncePerRender, groupedOnce };
     });
-    expect(result).toEqual({ restored: true, dirty: true, invalid: true, display: true, colorResults: [true, true], dialogResults: [true, true], direct: 1, fallback: 0, oncePerRender: true, groupedOnce: true, externalClose: true });
-    expect(h.errors).toEqual([]);
+    expect(result).toEqual({ restored: true, dirty: true, invalid: true, display: true, colorResults: [true, true], direct: 1, fallback: 0, oncePerRender: true, groupedOnce: true }); expect(h.errors).toEqual([]);
   } finally { await h.close(); }
 });
 
-
-it("removes dialogs before restoring focus while retaining queued native close events", async () => {
-  const h = await createWorkbenchV3Browser({ entry: `
-import { createWorkbenchDialog } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/workbench-v3/dialog.ts")};
-window.createDialog = createWorkbenchDialog;` });
+it("unmounts closed React dialogs before focus restoration and isolates queued native close events", async () => {
+  const h = await createWorkbenchV3Browser({ entry: sharedEntry });
   try {
     const result = await h.page.evaluate(async () => {
-      const create = (window as unknown as Record<string, any>).createDialog, container = document.getElementById("host")!;
-      const results: unknown[] = [];
+      const a = (window as unknown as Record<string, any>).shared, results: unknown[] = [], tick = (): Promise<void> => new Promise(yes => setTimeout(yes, 30));
+      const trigger = document.createElement("button"), next = document.createElement("button"); a.parent.append(trigger, next);
       for (const submit of [false, true]) {
-        let next: any, closed = 0, restored = 0, resolve!: () => void;
-        const done = new Promise<void>(yes => { resolve = yes; });
-        const first = create(document, { title: "旧窗口", container, ...(submit ? { onSubmit: async () => {} } : {}), restoreFocus: (submitted: boolean) => {
-          restored++; const removed = !first.dialog.isConnected;
-          next = create(document, { title: "新窗口", container }); next.show();
-          results.push({ removed, current: container.querySelector("dialog") === next.dialog, submitted }); resolve();
-        } });
-        first.dialog.addEventListener("close", () => { closed++; }); first.show();
-        if (submit) first.footer.querySelector(".primary").click(); else first.close();
-        await done; await new Promise(yes => setTimeout(yes, 40));
-        results.push({ closed, restored, nextOpen: next.dialog.open, current: container.querySelector("dialog") === next.dialog }); next.dispose();
+        let dialog: any, following: any, closed = 0, restores = 0, selection = 0;
+        dialog = a.mount(a.OfficeDialog, { open: true, title: "旧窗口", trigger, selectionKey: () => selection, onClose: () => dialog.update({ open: false }), ...(submit ? { onSubmit: async () => {} } : {}), restoreFocus: (submitted: boolean, changed: boolean) => { restores++; const removed = !dialog.host.querySelector("dialog"); if (!changed) trigger.focus(); following = a.mount(a.OfficeDialog, { open: true, title: "新窗口", onClose() {}, children: a.createElement("button", { "data-next-focus": "" }, "next focus") }); results.push({ removed, submitted, changed }); } });
+        const element = dialog.host.querySelector("dialog"); element.addEventListener("close", () => { closed++; }); dialog.host.querySelector(submit ? ".primary" : "button").click(); if (submit) { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); } await tick();
+        selection++; const nextControl = following.host.querySelector("[data-next-focus]"); nextControl.focus(); await tick(); results.push({ closed, restores, nextOpen: !!following.host.querySelector("dialog[open]"), focusStable: a.shadow.activeElement === nextControl }); following.dispose(); dialog.dispose();
       }
-      return results;
+      let externalRestores = 0, external: any; external = a.mount(a.OfficeDialog, { open: true, title: "外部关闭", onClose: () => external.update({ open: false }), restoreFocus() { externalRestores++; } }); external.host.querySelector("dialog").close(); await tick(); const externalClose = externalRestores === 1 && !external.host.querySelector("dialog"); external.dispose(); return { results, externalClose };
     });
-    expect(result).toEqual([
-      { removed: true, current: true, submitted: false }, { closed: 1, restored: 1, nextOpen: true, current: true },
-      { removed: true, current: true, submitted: true }, { closed: 1, restored: 1, nextOpen: true, current: true },
-    ]); expect(h.errors).toEqual([]);
+    expect(result).toEqual({ results: [{ removed: true, submitted: false, changed: false }, { closed: 1, restores: 1, nextOpen: true, focusStable: true }, { removed: true, submitted: true, changed: false }, { closed: 1, restores: 1, nextOpen: true, focusStable: true }], externalClose: true }); expect(h.errors).toEqual([]);
   } finally { await h.close(); }
 });

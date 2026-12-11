@@ -12,7 +12,7 @@ import type { WorkbenchCommandRegistry, WorkbenchCommandSpec } from "../command-
 import type { WordWorkbenchProps, WordV3WorkbenchInstance, WorkbenchCommandState, WorkbenchHostActions, WorkbenchMode, WorkbenchTabSpec, WorkbenchContextualTabSpec } from "../contracts.js";
 import { createWorkbenchId } from "../contracts.js";
 import { OfficeChrome } from "../OfficeChrome.js";
-import { useWorkbenchStyle } from "../style-inject.js";
+import { ensureWorkbenchStyle, useWorkbenchStyle } from "../style-inject.js";
 import { printWordV3Session } from "../word-print.js";
 import { officeSizePresets } from "../font-presets.js";
 import { RibbonGroup, RibbonTool, RibbonRow, RibbonStack } from "../RibbonPrimitives.js";
@@ -34,6 +34,7 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
     const options=this.getOptions(); this.activeTab=options.activeTab??"home";
     this.imageInput=imageInput;this.fileInput=fileInput;
     this.editor=mountWordV3Editor(hostElement,{...options,canvas:{...options.canvas,...(options.fonts?{fonts:options.fonts}:{})},mode:options.mode??"readonly",chrome:{newAnnotationButton:false},disposeSession:false,onError:e=>this.report(e),onRequest:request=>{this.getOptions().onRequest?.(request);if(this.disposed)return;if(request==="find"||request==="replace")this.showFind(request==="replace");else if(request==="goto")this.goto();else void this.executeCommand(request==="font"?"font-dialog":request==="paste-special"?"paste-special":request==="print"?(this.host().onPrint?"print":"print-system"):"link").catch(e=>this.report(e));}});
+    ensureWorkbenchStyle(this.editor.canvas.stage,"doffi-workbench-word",wordWorkbenchStyles);
     this.state=this.editor.getState();this.editor.review.element.style.display="none";
     this.registry=createWorkbenchCommandRegistry(this.specs(),()=>({mode:this.editor.mode,composing:this.state.composing,selection:!!this.state.selection,busy:!this.loaded||!!this.getOptions().busy}));
     const image=():void=>{const file=this.imageInput.files?.[0];this.imageInput.value="";if(file)void this.run(()=>this.editor.commands.insertImageFile(file)).catch(e=>this.report(e));},file=():void=>{const selected=this.fileInput.files?.[0];this.fileInput.value="";if(selected&&this.host().onOpenFile)void this.run(async()=>{await this.host().onOpenFile!(selected);},false,false).catch(e=>this.report(e));};
