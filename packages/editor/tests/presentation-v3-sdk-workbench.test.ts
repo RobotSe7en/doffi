@@ -30,6 +30,7 @@ window.createPresentationWorkbench = async (host = document.getElementById("host
  for(const snapshot of plan.snapshots) await store.commitChunkSnapshot(snapshot.chunkId,core.encodeChunkSnapshot(snapshot),Math.max(0,...snapshot.operations.map(op=>op.clock))); }
  const relay = new core.InMemorySyncRelay(), session = core.createPresentationKernelSession({actorId:"browser-human",store,transport:relay.createTransport(),clientOptions:{inlineFallback:true}});await session.open();
  const failures=[], instance = mountPresentationWorkbench(host,session,{mode:"edit",...options,onError:error=>failures.push(error.message)});await instance.ready;
+ await instance.executeCommand("notes");
  return {instance,session,store,failures,relay};
 };` });
 });
@@ -40,6 +41,7 @@ it("shows real contextual tabs and preserves one stage and slide across readonly
   const result = await harness.page.evaluate<Record<string, any>>(String.raw`(async()=>{
  let openedName='';
  const {instance:w,session:s,failures}=await window.createPresentationWorkbench(document.getElementById('host'),{hostActions:{onOpenFile:file=>{openedName=file.name},headerExtras:window.presentationWorkbenchAPI.createElement('input',{type:'file','aria-label':'Presentation v3 打开 PPTX'})}}), e=w.editor;
+ window.flushReact(()=>w.element.querySelector('[aria-label="文件菜单"]').click());
  const hostFileCount=w.element.querySelectorAll('[aria-label="Presentation v3 打开 PPTX"]').length, sdkFile=w.element.querySelector('[aria-label="打开 PPTX 文件"]');
  const files=new DataTransfer();files.items.add(new File(['authorized'],'host.pptx'));sdkFile.files=files.files;window.flushReact(()=>sdkFile.dispatchEvent(new Event('change',{bubbles:true})));await w.settled();
  const stage=e.stage.element, slide=e.stage.slide;
@@ -101,7 +103,7 @@ it("keeps notes drafts bound to their slide and blocks commands during external 
 
 it("captures F5 and Shift+F5 in notes/text, navigates all arrow directions and restores origin and focus", async () => {
   const page = harness.page;
-  await page.evaluate(String.raw`(async()=>{window.current=await window.createPresentationWorkbench();const{instance:w}=window.current;await w.executeCommand('add-slide');await w.executeCommand('add-slide');await w.editor.showSlide(1);await w.editor.idle();})()`);
+  await page.evaluate(String.raw`(async()=>{window.current=await window.createPresentationWorkbench();const{instance:w}=window.current;await w.executeCommand('add-slide');await w.executeCommand('add-slide');await w.editor.showSlide(1);await w.editor.idle();await w.settled();})()`);
   const notes = page.getByRole("textbox", { name: "演讲者备注", exact: true }); await notes.fill("放映前备注𠀀"); await notes.focus(); await page.keyboard.press("F5");
   await page.waitForFunction(() => !!document.fullscreenElement);
   expect(await page.evaluate(() => (window as unknown as Record<string, any>).current.instance.editor.getState().activeSlideIndex)).toBe(0);
@@ -109,6 +111,7 @@ it("captures F5 and Shift+F5 in notes/text, navigates all arrow directions and r
   await page.keyboard.press("ArrowUp"); await page.waitForFunction(() => (window as unknown as Record<string, any>).current.instance.editor.getState().activeSlideIndex === 0);
   await page.keyboard.press("Escape"); await page.waitForFunction(() => !document.fullscreenElement);
   await page.waitForFunction(() => (window as unknown as Record<string, any>).current.instance.editor.getState().activeSlideIndex === 1);
+  await page.evaluate(()=>(window as any).current.instance.settled());
   expect(await notes.evaluate(element => element === element.ownerDocument.activeElement)).toBe(true);
   expect(await notes.inputValue()).toBe("放映前备注𠀀");
   await notes.focus(); await page.keyboard.press("Shift+F5"); await page.waitForFunction(() => !!document.fullscreenElement);
@@ -358,11 +361,11 @@ it("provides sub/superscript and split underlines with V1 large size steps and P
  expect(result).toMatchObject({grown:110,shrunk:100,sub:true,superState:true,subCleared:true,underline:true,reopenedActive:true,failures:[]});for(const label of ["单线","双线","点线","虚线","无","其他下划线…"])expect(result.labels.some(value=>value.includes(label))).toBe(true);expect(result.html).toContain("vertical-align:30%");expect(result.html).toContain("text-decoration-style:double");expect(harness.errors).toEqual([]);
 });
 
-it("keeps new dialog previews after an old queued close and leaves mixed spacing menus inactive", async () => {
+it("keeps new dialog previews after an old queued close and leaves mixed spacing fields untouched", async () => {
   const result = await harness.page.evaluate(async () => {
     const { instance: wb, session: s, failures } = await (window as any).createPresentationWorkbench(), e = wb.editor;
     const a = await e.insertTextBox("preview"); await e.formatSelection({ letterSpacing: 0 }); const b = await e.insertTextBox("other"); await e.formatSelection({ letterSpacing: 3 }); window.flushReact(()=>e.select([a, b])); await e.idle();
-    window.flushReact(()=>wb.element.querySelector('[aria-label="字符间距"]').click()); const inactive = !wb.element.querySelector('[role=menu] [aria-checked="true"]'); window.flushReact(()=>e.element.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })));
+    await wb.executeCommand("font-dialog"); const mixedDialog=wb.element.querySelector("dialog"),spacing=mixedDialog.querySelector('[aria-label="间距（磅）"]'),inactive=spacing.value===""&&spacing.dataset.mixed==="true"; window.flushReact(()=>mixedDialog.dispatchEvent(new Event("cancel",{cancelable:true})));
     window.flushReact(()=>e.select([a])); await e.idle(); await wb.executeCommand("font-dialog"); const first = wb.element.querySelector("dialog"); window.flushReact(()=>first.dispatchEvent(new Event("cancel", { cancelable: true }))); await wb.executeCommand("font-dialog"); const next = wb.element.querySelector("dialog"), size = next.querySelector('[aria-label="字号（磅）"]'); window.setReactControlValue(size, "26");
     const leaf = e.stage.slide.querySelector('[data-office-font-role]'), preview = leaf.style.fontSize; await new Promise(yes => setTimeout(yes, 40)); const retained = leaf.style.fontSize === preview, newDialog = !first.isConnected && next.open; window.flushReact(()=>next.dispatchEvent(new Event("cancel", { cancelable: true }))); await wb.dispose(); await s.dispose(); return { inactive, retained, newDialog, preview, failures };
   }); expect(result).toMatchObject({ inactive: true, retained: true, newDialog: true, preview: "26pt", failures: [] }); expect(harness.errors).toEqual([]);
@@ -385,15 +388,98 @@ it("restores the compact V1 ribbon geometry without clipping contextual controls
 
 it("replaces a disposed host session without reading it during React render", async () => {
   const result = await harness.page.evaluate(async () => {
-    const global = window as any, first = await global.createPresentationWorkbench(), secondHost = document.createElement("div"); secondHost.style.cssText = "width:800px;height:600px"; document.body.append(secondHost);
-    const second = await global.createPresentationWorkbench(secondHost); await second.instance.dispose();
-    const oldEditor = first.instance.editor; await first.session.dispose(); let staleReads = 0, next: any;
-    first.session.getStyles = () => { staleReads++; throw new Error("Disposed session read from render"); };
-    first.session.getSlide = () => { staleReads++; throw new Error("Disposed session slide read from render"); };
-    first.instance.update({ session: second.session, onWorkbenchChange: (handle: any) => { if (handle) next = handle; } });
-    await next.ready; const replaced = next.editor !== oldEditor && next.editor.session === second.session;
-    await first.instance.dispose(); await second.session.dispose(); secondHost.remove();
-    return { replaced, staleReads, failures: [...first.failures, ...second.failures] };
+    const global = window as any,
+      first = await global.createPresentationWorkbench(),
+      secondHost = document.createElement("div");
+    secondHost.style.cssText = "width:800px;height:600px";
+    document.body.append(secondHost);
+    const second = await global.createPresentationWorkbench(secondHost);
+    await second.instance.dispose();
+    const oldEditor = first.instance.editor;
+    await first.session.dispose();
+    let staleReads = 0,
+      next: any;
+    first.session.getStyles = () => {
+      staleReads++;
+      throw new Error("Disposed session read from render");
+    };
+    first.session.getSlide = () => {
+      staleReads++;
+      throw new Error("Disposed session slide read from render");
+    };
+    first.instance.update({
+      session: second.session,
+      onWorkbenchChange: (handle: any) => {
+        if (handle) next = handle;
+      },
+    });
+    await next.ready;
+    const replaced =
+      next.editor !== oldEditor && next.editor.session === second.session;
+    await first.instance.dispose();
+    await second.session.dispose();
+    secondHost.remove();
+    return {
+      replaced,
+      staleReads,
+      failures: [...first.failures, ...second.failures],
+    };
   });
-  expect(result).toEqual({ replaced: true, staleReads: 0, failures: [] }); expect(harness.errors).toEqual([]);
+  expect(result).toEqual({ replaced: true, staleReads: 0, failures: [] });
+  expect(harness.errors).toEqual([]);
+});
+
+it("distinguishes slide and arrangement actions, maps table deletes and stacks file rows", async () => {
+  const result = await harness.page.evaluate(async () => {
+    const {
+        instance: wb,
+        session,
+        failures,
+      } = await (window as any).createPresentationWorkbench(),
+      root = wb.element;
+    const paths = (ids: string[]) =>
+      ids.map((id) =>
+        root
+          .querySelector('button[data-command-id="' + id + '"] path')
+          ?.getAttribute("d"),
+      );
+    const slides = paths(["slide-up", "slide-down"]);
+    (root.querySelector('button[aria-label="排列"]') as HTMLButtonElement).click();
+    await wb.settled();
+    const arrange = paths([
+        "front",
+        "back",
+        "forward",
+        "backward",
+        "group",
+        "ungroup",
+      ]);
+    wb.setTab("file");
+    await wb.settled();
+    const rows = [
+        ...root.querySelectorAll('[id$="panel-file"] .ribbon-icon-row'),
+      ].map((row: any) => row.getBoundingClientRect().top),
+      labels = [
+        ...root.querySelectorAll(
+          '[id$="panel-file"] .ribbon-tool > span:last-child',
+        ),
+      ].every((node: any) => getComputedStyle(node).display !== "none");
+    await wb.editor.insertTable(2, 2);
+    await wb.editor.idle();
+    await wb.settled();
+    wb.setTab("table-layout");
+    const deletes = paths(["table-delete-row", "table-delete-column"]);
+    await wb.dispose();
+    await session.dispose();
+    return { slides, arrange, rows, labels, deletes, failures };
+  });
+  for (const paths of [result.slides, result.arrange, result.deletes]) {
+    expect(paths.every(Boolean)).toBe(true);
+    expect(new Set(paths).size).toBe(paths.length);
+  }
+  expect(result.rows).toHaveLength(2);
+  expect(result.rows[1]).toBeGreaterThan(result.rows[0]!);
+  expect(result.labels).toBe(true);
+  expect(result.failures).toEqual([]);
+  expect(harness.errors).toEqual([]);
 });

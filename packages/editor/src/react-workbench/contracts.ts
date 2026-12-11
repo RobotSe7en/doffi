@@ -12,7 +12,9 @@ export interface WorkbenchCommandState {
 export interface WorkbenchCommandTarget {
   commands(): readonly WorkbenchCommandState[];
   executeCommand(id: string): Promise<void>;
-  subscribeCommands(listener: (commands: readonly WorkbenchCommandState[]) => void): () => void;
+  subscribeCommands(
+    listener: (commands: readonly WorkbenchCommandState[]) => void,
+  ): () => void;
 }
 export type WorkbenchHostAction = () => void | Promise<unknown>;
 export interface WorkbenchHostActions {
@@ -24,7 +26,11 @@ export interface WorkbenchHostActions {
   readonly onExportPng?: WorkbenchHostAction;
   readonly onPrint?: WorkbenchHostAction;
   readonly onBack?: WorkbenchHostAction;
-  readonly autosave?: { readonly enabled: boolean; readonly disabled?: boolean; onChange(enabled: boolean): void };
+  readonly autosave?: {
+    readonly enabled: boolean;
+    readonly disabled?: boolean;
+    onChange(enabled: boolean): void;
+  };
   readonly headerExtras?: ReactNode;
 }
 export interface WorkbenchTabSpec {
@@ -49,7 +55,12 @@ export interface WorkbenchContextMenuItem {
   readonly active?: boolean | "mixed";
   readonly run?: () => void | Promise<unknown>;
 }
-export type WorkbenchContextMenuExtension = (context: { readonly kind: WorkbenchKind; readonly target: Element | null; readonly mode: WorkbenchMode; readonly commands: readonly WorkbenchCommandState[] }) => readonly WorkbenchContextMenuItem[];
+export type WorkbenchContextMenuExtension = (context: {
+  readonly kind: WorkbenchKind;
+  readonly target: Element | null;
+  readonly mode: WorkbenchMode;
+  readonly commands: readonly WorkbenchCommandState[];
+}) => readonly WorkbenchContextMenuItem[];
 export interface WorkbenchUpdate {
   readonly fonts?: readonly WordWebFont[];
   readonly missingFonts?: readonly string[];
@@ -75,18 +86,77 @@ export interface WorkbenchInstance<TEditor> extends WorkbenchCommandTarget {
   dispose(): void | Promise<void>;
 }
 let nextInstance = 0;
-export function createWorkbenchId(): string { return "doffi-wb-" + ++nextInstance; }
+export function createWorkbenchId(): string {
+  return "doffi-wb-" + ++nextInstance;
+}
 
-import type { PresentationKernelSession, WorkbookKernelSession } from "@doffi/core";
+import type {
+  PresentationKernelSession,
+  WorkbookKernelSession,
+} from "@doffi/core";
 import type { WordV3Editor, WordV3EditorOptions } from "../word-v3/index.js";
-import type { WorkbookV3Editor, WorkbookV3EditorOptions } from "../workbook-v3/index.js";
-import type { PresentationV3Editor, PresentationV3EditorOptions } from "../presentation-v3/index.js";
+import type {
+  WorkbookV3Editor,
+  WorkbookV3EditorOptions,
+} from "../workbook-v3/index.js";
+import type {
+  PresentationV3Editor,
+  PresentationV3EditorOptions,
+} from "../presentation-v3/index.js";
 export interface WordV3WorkbenchInstance extends WorkbenchInstance<WordV3Editor> {}
-export interface WorkbookV3WorkbenchInstance extends WorkbenchInstance<WorkbookV3Editor> { settled(): Promise<void>; flush(): Promise<void>; setAgentRuns(ids: readonly string[]): void; }
-export interface PresentationV3WorkbenchInstance extends WorkbenchInstance<PresentationV3Editor> { settled(): Promise<void>; flush(): Promise<void>; }
-export type WordEditorProps = WordV3EditorOptions & { readonly className?: string; readonly onEditorChange?: (editor: WordV3Editor | undefined) => void };
-export type WorkbookEditorProps = WorkbookV3EditorOptions & { readonly session: WorkbookKernelSession; readonly className?: string; readonly onEditorChange?: (editor: WorkbookV3Editor | undefined) => void };
-export type PresentationEditorProps = PresentationV3EditorOptions & { readonly session: PresentationKernelSession; readonly className?: string; readonly onEditorChange?: (editor: PresentationV3Editor | undefined) => void };
-export type WordWorkbenchProps = Omit<WordV3EditorOptions, "disposeSession"> & WorkbenchOptions & { readonly onWorkbenchChange?: (workbench: WordV3WorkbenchInstance | undefined) => void; readonly onEditorChange?: (editor: WordV3Editor | undefined) => void };
-export type WorkbookWorkbenchProps = Omit<WorkbookV3EditorOptions, "chrome" | "disposeSession"> & WorkbenchOptions & { readonly session: WorkbookKernelSession; readonly styleLabels?: readonly string[]; readonly agentRunIds?: readonly string[]; readonly onWorkbenchChange?: (workbench: WorkbookV3WorkbenchInstance | undefined) => void; readonly onEditorChange?: (editor: WorkbookV3Editor | undefined) => void };
-export type PresentationWorkbenchProps = Omit<PresentationV3EditorOptions, "mode" | "thumbnails" | "chrome"> & WorkbenchOptions & { readonly session: PresentationKernelSession; readonly onWorkbenchChange?: (workbench: PresentationV3WorkbenchInstance | undefined) => void; readonly onEditorChange?: (editor: PresentationV3Editor | undefined) => void };
+export interface WorkbookV3WorkbenchInstance extends WorkbenchInstance<WorkbookV3Editor> {
+  settled(): Promise<void>;
+  flush(): Promise<void>;
+  setAgentRuns(ids: readonly string[]): void;
+}
+export interface PresentationV3WorkbenchInstance extends WorkbenchInstance<PresentationV3Editor> {
+  settled(): Promise<void>;
+  flush(): Promise<void>;
+}
+export type WordEditorProps = WordV3EditorOptions & {
+  readonly className?: string;
+  readonly onEditorChange?: (editor: WordV3Editor | undefined) => void;
+};
+export type WorkbookEditorProps = WorkbookV3EditorOptions & {
+  readonly session: WorkbookKernelSession;
+  readonly className?: string;
+  readonly onEditorChange?: (editor: WorkbookV3Editor | undefined) => void;
+};
+export type PresentationEditorProps = PresentationV3EditorOptions & {
+  readonly session: PresentationKernelSession;
+  readonly className?: string;
+  readonly onEditorChange?: (editor: PresentationV3Editor | undefined) => void;
+};
+export type WordWorkbenchProps = Omit<WordV3EditorOptions, "disposeSession"> &
+  WorkbenchOptions & {
+    readonly onWorkbenchChange?: (
+      workbench: WordV3WorkbenchInstance | undefined,
+    ) => void;
+    readonly onEditorChange?: (editor: WordV3Editor | undefined) => void;
+  };
+export type WorkbookWorkbenchProps = Omit<
+  WorkbookV3EditorOptions,
+  "chrome" | "disposeSession"
+> &
+  WorkbenchOptions & {
+    readonly session: WorkbookKernelSession;
+    readonly styleLabels?: readonly string[];
+    readonly agentRunIds?: readonly string[];
+    readonly onWorkbenchChange?: (
+      workbench: WorkbookV3WorkbenchInstance | undefined,
+    ) => void;
+    readonly onEditorChange?: (editor: WorkbookV3Editor | undefined) => void;
+  };
+export type PresentationWorkbenchProps = Omit<
+  PresentationV3EditorOptions,
+  "mode" | "thumbnails" | "chrome"
+> &
+  WorkbenchOptions & {
+    readonly session: PresentationKernelSession;
+    readonly onWorkbenchChange?: (
+      workbench: PresentationV3WorkbenchInstance | undefined,
+    ) => void;
+    readonly onEditorChange?: (
+      editor: PresentationV3Editor | undefined,
+    ) => void;
+  };

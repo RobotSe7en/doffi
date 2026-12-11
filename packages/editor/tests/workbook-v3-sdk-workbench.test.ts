@@ -3,7 +3,7 @@ import { createWorkbenchV3Browser, workbenchRepository, reactWorkbenchTestHelper
 
 const entry = `
 ${reactWorkbenchTestHelpers}
-window.setReactControlValue = setReactControlValue;
+window.setReactControlValue = setReactControlValue; window.flushReact=flushSync;
 
 import * as core from ${JSON.stringify(workbenchRepository + "/packages/core/src/index.ts")};
 import { WorkbookWorkbench } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/react-workbench/workbook/WorkbookWorkbench.tsx")};
@@ -95,11 +95,13 @@ it("applies row/column and rename dialogs in one undo, cancels without history a
   const h = await createWorkbenchV3Browser({ entry, viewport: { width: 390, height: 844 } });
   try {
     await h.page.evaluate(async () => { const w = window as unknown as Record<string, any>; w.book = await w.createBook(); });
-    await h.page.getByRole("button", { name: "设置行高…", exact: true }).click();
+    await h.page.getByRole("button", {name:"格式",exact:true}).click();
+    await h.page.getByRole("menuitem", { name: "设置行高…", exact: true }).click();
     const dialog = h.page.getByRole("dialog", { name: "设置行高", exact: true }); await dialog.getByRole("spinbutton", { name: "行高", exact: true }).fill("33"); await dialog.getByRole("spinbutton", { name: "行高", exact: true }).press("Enter"); await dialog.waitFor({ state: "detached" });
     const row = await h.page.evaluate(async () => { const w = window as unknown as Record<string, any>, { wb, session } = w.book; await wb.settled(); const after = await session.queryAxisPosition("s1", 0, 0); await wb.executeCommand("undo"); const before = await session.queryAxisPosition("s1", 0, 0); return { after: after.height, before: before.height, focused: document.activeElement === wb.editor.surface.element }; });
     expect(row).toEqual({ after: 33, before: 20, focused: true });
-    await h.page.getByRole("button", { name: "设置列宽…", exact: true }).click(); const column = h.page.getByRole("dialog", { name: "设置列宽", exact: true }); await column.getByRole("spinbutton", { name: "列宽", exact: true }).fill("111"); await column.getByRole("spinbutton", { name: "列宽", exact: true }).press("Escape"); await column.waitFor({ state: "detached" });
+    await h.page.getByRole("button", {name:"格式",exact:true}).click();
+    await h.page.getByRole("menuitem", { name: "设置列宽…", exact: true }).click(); const column = h.page.getByRole("dialog", { name: "设置列宽", exact: true }); await column.getByRole("spinbutton", { name: "列宽", exact: true }).fill("111"); await column.getByRole("spinbutton", { name: "列宽", exact: true }).press("Escape"); await column.waitFor({ state: "detached" });
     const canceled = await h.page.evaluate(async () => { const w = window as unknown as Record<string, any>, { session } = w.book; return { width: (await session.queryAxisPosition("s1", 0, 0)).width, canUndo: session.canUndo }; }); expect(canceled).toEqual({ width: 72, canUndo: false });
     await h.page.getByRole("button", { name: "重命名…", exact: true }).click(); const rename = h.page.getByRole("dialog", { name: "重命名工作表", exact: true }); const box = await rename.boundingBox(); expect(box!.x).toBeGreaterThanOrEqual(16); expect(box!.x + box!.width).toBeLessThanOrEqual(374);
     await rename.getByRole("textbox", { name: "工作表名称", exact: true }).fill("名字/非法"); await rename.getByRole("textbox", { name: "工作表名称", exact: true }).press("Enter"); await rename.getByRole("alert").waitFor({ state: "visible" });
@@ -150,7 +152,7 @@ it("refreshes the active endpoint for reversed selections and prefers current sy
   try {
     const result = await h.page.evaluate(async () => {
       const w = window as unknown as Record<string, any>, { wb, session } = await w.createBook(), e = wb.editor;
-      e.select({ from: { row: 0, column: 0 }, to: { row: 2, column: 2 } }); await wb.settled(); const formula = wb.element.querySelector('[aria-label="公式栏"]'), style = wb.element.querySelector('[aria-label="工作簿样式"]'), forward = formula.value;
+      e.select({ from: { row: 0, column: 0 }, to: { row: 2, column: 2 } }); await wb.settled(); window.flushReact(()=>wb.element.querySelector('button[aria-label="命名单元格样式"]').click()); const formula = wb.element.querySelector('[aria-label="公式栏"]'), style = wb.element.querySelector('[aria-label="工作簿样式"]'), forward = formula.value;
       (window as any).setReactControlValue(style, "1"); style.dispatchEvent(new Event("change")); e.select({ from: { row: 2, column: 2 }, to: { row: 0, column: 0 } }); await wb.settled(); const reverse = formula.value, reset = style.value;
       const previous = Object.getOwnPropertyDescriptor(navigator, "clipboard"); Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async () => {}, readText: async () => "fresh external" } });
       try { e.select({ from: { row: 0, column: 0 }, to: { row: 0, column: 0 } }); await wb.executeCommand("copy"); e.select({ from: { row: 5, column: 5 }, to: { row: 5, column: 5 } }); await wb.executeCommand("paste"); const value = (await session.getCell("s1", 5, 5)).value;
@@ -167,9 +169,9 @@ it("restores the compact V1 ribbon without clipping either Cells row or adding c
     const result = await h.page.evaluate(async () => {
       const w = window as any, {wb,session} = await w.createBook();
       const ribbon = wb.element.querySelector('.wb-ribbon'), box = ribbon.getBoundingClientRect();
-      const controls = Array.from<HTMLElement>(ribbon.querySelectorAll('.workbook-cells [data-command-id],.workbook-cells .wb-book-axis'));
+      const controls = Array.from<HTMLElement>(ribbon.querySelectorAll('.workbook-cells button[aria-haspopup=menu]'));
       const visible = controls.map(control => control.getBoundingClientRect()).filter(rect => rect.height > 0);
-      const editor = wb.editor.element, result = {height:box.height, fields:wb.element.querySelectorAll('fieldset.wb-group').length, rowsVisible:visible.length >= 10 && visible.every(rect=>rect.top>=box.top && rect.bottom<=box.bottom), nodes:editor.querySelectorAll('*').length, canvases:editor.querySelectorAll('canvas').length, cells:editor.querySelectorAll('td,th,[data-row][data-column]').length};
+      const editor = wb.editor.element, result = {height:box.height, fields:wb.element.querySelectorAll('fieldset.wb-group').length, rowsVisible:visible.length === 3 && visible.every(rect=>rect.top>=box.top && rect.bottom<=box.bottom), nodes:editor.querySelectorAll('*').length, canvases:editor.querySelectorAll('canvas').length, cells:editor.querySelectorAll('td,th,[data-row][data-column]').length};
       await wb.dispose(); await session.dispose(); return result;
     });
     expect(result.height).toBeLessThanOrEqual(90); expect(result.fields).toBe(0); expect(result.rowsVisible).toBe(true); expect(result.nodes).toBeLessThan(100); expect(result.canvases).toBe(2); expect(result.cells).toBe(0); expect(h.errors).toEqual([]);
@@ -192,4 +194,72 @@ it("disposes a pending hosted-font format without mutating the host-owned sessio
     });
     expect(result.revision).toBe(result.previous); expect(result.value).toBe(0); expect(result.disabled).toBe(true); expect(result.removed).toBe(true); expect(h.errors).toEqual([]);
   } finally { await h.close(); }
+});
+
+it("keeps text menus readable and uses distinct row, column and number-format artwork", async () => {
+  const h = await createWorkbenchV3Browser({ entry });
+  try {
+    const result = await h.page.evaluate(async () => {
+      const m = await (window as any).createBook(),
+        root = m.wb.element;
+      const menus = [
+        "边框",
+        "方向",
+        "命名单元格样式",
+        "插入",
+        "删除",
+        "格式",
+      ].map((label) => {
+        const b = root.querySelector('button[aria-label="' + label + '"]');
+        return {
+          label,
+          width: b.getBoundingClientRect().width,
+          client: b.clientWidth,
+          scroll: b.scrollWidth,
+        };
+      });
+      const paths = (ids: string[]) =>
+        ids.map((id) =>
+          root
+            .querySelector(
+              'button[data-command-id="' + id + '"] path',
+            )
+            ?.getAttribute("d"),
+        );
+      (root.querySelector('button[aria-label="格式"]') as HTMLButtonElement).click();
+      await m.wb.settled();
+      const dimensions = paths([
+          "row-height",
+          "column-width",
+          "row-height-dialog",
+          "column-width-dialog",
+        ]),
+        operations: (string|null|undefined)[] = [];
+      for (const label of ["插入", "删除"]) {
+        (root.querySelector('button[aria-label="' + label + '"]') as HTMLButtonElement).click();
+        await m.wb.settled();
+        operations.push(...paths(label === "插入" ? ["insert-row-before", "insert-column-before"] : ["delete-row", "delete-column"]));
+      }
+      const numbers = paths(["numberAccounting", "numberPercent", "number-comma"]);
+      await m.wb.dispose();
+      await m.session.dispose();
+      return { menus, dimensions, operations, numbers };
+    });
+    expect(
+      result.menus.every(
+        (item) => item.width > 23 && item.client >= item.scroll,
+      ),
+    ).toBe(true);
+    for (const paths of [
+      result.dimensions,
+      result.operations,
+      result.numbers,
+    ]) {
+      expect(paths.every(Boolean), JSON.stringify({menus:result.menus,dimensions:result.dimensions,operations:result.operations,numbers:result.numbers})).toBe(true);
+      expect(new Set(paths).size).toBe(paths.length);
+    }
+    expect(h.errors).toEqual([]);
+  } finally {
+    await h.close();
+  }
 });

@@ -48,6 +48,8 @@ it("keeps native size ranges and primitive advanced marks backward compatible", 
 
 const sharedEntry: string = reactWorkbenchTestHelpers + `
 import {useState} from "react";
+import {OfficeRibbonCatalog} from ${JSON.stringify(workbenchRepository + "/packages/editor/src/react-workbench/OfficeRibbonCatalog.tsx")};
+import {ribbonCatalog} from ${JSON.stringify(workbenchRepository + "/packages/editor/src/react-workbench/ribbon-catalog.ts")};
 import { OfficeChrome } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/react-workbench/OfficeChrome.tsx")};
 import { OfficeDialog } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/react-workbench/OfficeDialog.tsx")};
 import { OfficeMenu } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/react-workbench/OfficeMenu.tsx")};
@@ -62,7 +64,7 @@ import { workbenchChromeStyles } from ${JSON.stringify(workbenchRepository + "/p
 import { loadWordWebFonts } from ${JSON.stringify(workbenchRepository + "/packages/render/src/fonts.ts")};
 const shadow = document.getElementById("host").attachShadow({mode:"open"}), parent = document.createElement("div"); parent.className="doffi-wb-root"; shadow.append(parent);
 function mount(Component, initial) { const host=document.createElement("div"); parent.append(host); const root=createRoot(host); let props=initial; const render=()=>flushSync(()=>root.render(createElement(Component,props))); render(); return {host, update(next){props={...props,...next};render()}, dispose(){flushSync(()=>root.unmount());host.remove()}}; }
-window.shared = { useState, OfficeChrome,OfficeDialog,OfficeMenu,OfficeComboBox,OfficeColorMenu,OfficeFieldList,OfficeDockedPane,RibbonGroup,createWorkbenchCommandRegistry,ensureWorkbenchStyle,workbenchChromeStyles,loadWordWebFonts,createElement,flushSync,mount,shadow,parent,setReactControlValue };
+window.shared = {OfficeRibbonCatalog,ribbonCatalog, useState, OfficeChrome,OfficeDialog,OfficeMenu,OfficeComboBox,OfficeColorMenu,OfficeFieldList,OfficeDockedPane,RibbonGroup,createWorkbenchCommandRegistry,ensureWorkbenchStyle,workbenchChromeStyles,loadWordWebFonts,createElement,flushSync,mount,shadow,parent,setReactControlValue };
 `;
 
 it("shares React chrome in ShadowRoots with native dialog/menu keyboard behavior over LAN HTTP", async () => {
@@ -98,7 +100,7 @@ it("shares React chrome in ShadowRoots with native dialog/menu keyboard behavior
       const shell = a.mount(a.OfficeChrome, { kind: "document", target: registry, mode: "edit", tabs, children: a.createElement("button", { "data-command-id": "native" }, "native") });
       const contextualNode = shell.host.querySelector('[id$="tab-custom"]'), initialHidden = contextualNode.hidden;
       contextual = true; shell.update({ activeTab: "custom" }); const contextualShown = contextualNode.getAttribute("aria-selected") === "true"; contextual = false; shell.update({ title: "Updated" }); const contextualFallback = shell.host.querySelector('[role="tab"][aria-selected="true"]').textContent === "开始" && contextualNode.hidden;
-      shell.update({ busy: true }); const busyFileDisabled = shell.host.querySelector("header button").disabled; shell.update({ busy: false }); const idleFileEnabled = !shell.host.querySelector("header button").disabled;
+      shell.update({ busy: true }); const busyFileDisabled = shell.host.querySelector('header button[aria-label="文件菜单"]').disabled; shell.update({ busy: false }); const idleFileEnabled = !shell.host.querySelector('header button[aria-label="文件菜单"]').disabled;
       const compactQat = [...shell.host.querySelectorAll(".wb-qat .ribbon-tool > span:last-child")].every((element: any) => getComputedStyle(element).display === "none");
       const unmanagedUnchanged = !shell.host.querySelector('[data-command-id="native"]').disabled, fitsWidth = document.documentElement.scrollWidth <= 390;
       shell.dispose(); registry.dispose(); dialog.dispose();
@@ -145,7 +147,7 @@ it("provides grouped reversible React font palettes, native field lists and rele
       color.update({ value: "#000000" }); color.host.querySelector("button").click(); await tick(); const recentColor = colors[1] === "#abcd12";
       a.flushSync(() => color.host.querySelector('[aria-label="展开字色"]').click()); color.update({ value: "#000000", disabled: false }); const colorStable = !!color.host.querySelector(".wb-color-menu"); input.focus(); await tick(); const colorBlur = !color.host.querySelector(".wb-color-menu") && previews[previews.length - 1] === null;
       const highlight = a.mount(a.OfficeColorMenu, { label: "突出显示", highlight: true, value: "transparent", apply() {} }); a.flushSync(() => highlight.host.querySelector('[aria-label="展开突出显示"]').click());
-      const highlights = highlight.host.querySelectorAll(".wb-highlight-grid button").length, noCustomHighlight = !highlight.host.querySelector(".wb-custom-color"), transparentBar = highlight.host.querySelector("button").style.borderBottomColor === "rgb(208, 208, 208)"; highlight.dispose();
+      const highlights = highlight.host.querySelectorAll(".wb-highlight-grid button").length, noCustomHighlight = !highlight.host.querySelector(".wb-custom-color"), transparentBar = highlight.host.querySelector(".wb-color-symbol").style.borderBottomColor === "rgb(208, 208, 208)"; highlight.dispose();
       let fieldDraft = "", writes = 0; const field = a.mount(a.OfficeFieldList, { label: "字号", values: ["初号", "小五"], value: "12", onChange(value: string) { fieldDraft = value; } });
       const fieldId = !!field.host.querySelector("input").getAttribute("aria-controls"); a.setReactControlValue(field.host.querySelector("input"), "14.5"); await tick(); const immediate = fieldDraft === "14.5"; field.dispose(); const fieldDisposed = !field.host.isConnected && writes === 0;
       const trigger = document.createElement("button"); a.parent.append(trigger); trigger.focus(); let paneClosed = 0, pane: any;
@@ -172,7 +174,7 @@ it("retains dirty/invalid React controls, source font aliases, and committed rec
       input.focus(); a.setReactControlValue(input, "Ar"); await tick(); const option = combo.host.querySelector('[role="option"]'); combo.update({ value: "宋体" }); const dirty = input.value === "Ar" && combo.host.querySelector('[role="option"]') === option;
       a.setReactControlValue(input, "bad"); input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); await tick(); combo.update({ value: "宋体", options: ["Arial", "宋体", "新字体"] }); const invalid = input.getAttribute("aria-invalid") === "true" && !!combo.host.querySelector('[role="alert"]');
       a.flushSync(() => combo.host.querySelector("button").click()); const display = input.value === "显示 宋体";
-      const colorResults: boolean[] = []; for (const split of [false, true]) { const color = a.mount(a.OfficeColorMenu, { label: "颜色", value: "#123456", split, apply() {} }); a.flushSync(() => color.host.querySelector(split ? '[aria-label="展开颜色"]' : "button").click()); color.host.querySelector('[data-color="#ff0000"]').click(); await tick(); color.update({ value: "#123456" }); a.flushSync(() => color.host.querySelector(split ? '[aria-label="展开颜色"]' : "button").click()); colorResults.push(color.host.querySelector("button").style.borderBottomColor === (split ? "rgb(255, 0, 0)" : "rgb(18, 52, 86)") && color.host.querySelector('input[type="text"]').value === "#123456"); color.dispose(); }
+      const colorResults: boolean[] = []; for (const split of [false, true]) { const color = a.mount(a.OfficeColorMenu, { label: "颜色", value: "#123456", split, apply() {} }); a.flushSync(() => color.host.querySelector(split ? '[aria-label="展开颜色"]' : "button").click()); color.host.querySelector('[data-color="#ff0000"]').click(); await tick(); color.update({ value: "#123456" }); a.flushSync(() => color.host.querySelector(split ? '[aria-label="展开颜色"]' : "button").click()); colorResults.push(color.host.querySelector(".wb-color-symbol").style.borderBottomColor === (split ? "rgb(255, 0, 0)" : "rgb(18, 52, 86)") && color.host.querySelector('input[type="text"]').value === "#123456"); color.dispose(); }
       let direct = 0, fallback = 0; await a.loadWordWebFonts(document, [{ family: "MiXeD Hosted", aliases: ["MiXeD Alias"], load() { direct++; return new ArrayBuffer(0); } }, { family: "Doffi Sans SC", aliases: [], load() { fallback++; return new ArrayBuffer(0); } }], new Set(["MIXED ALIAS"]));
       const reads = { theme: 0, recent: 0, fonts: 0, missing: 0 }, grouped = a.mount(a.OfficeComboBox, { label: "分组", fontPreview: true, options: ["theme", "recent", "Arial"], themeFonts: () => { reads.theme++; return ["THEME"]; }, recentFonts: () => { reads.recent++; return ["RECENT"]; }, fonts: () => { reads.fonts++; return []; }, missingFonts: () => { reads.missing++; return ["ARIAL"]; }, commit() {} }); a.flushSync(() => grouped.host.querySelector("button").click()); const oncePerRender = Object.values(reads).every(value => value === 1) && !!grouped.host.querySelector('[aria-label="Arial（字体缺失）"]'); grouped.dispose();
       let groups = 0; const sections = a.mount(a.OfficeComboBox, { label: "选项", options: ["one", "two"], section: () => { groups++; return "group"; }, commit() {} }); a.flushSync(() => sections.host.querySelector("button").click()); const groupedOnce = groups === 2; sections.dispose(); combo.dispose();
@@ -198,4 +200,178 @@ it("unmounts closed React dialogs before focus restoration and isolates queued n
     });
     expect(result).toEqual({ results: [{ removed: true, submitted: false, changed: false }, { closed: 1, restores: 1, nextOpen: true, focusStable: true }, { removed: true, submitted: true, changed: false }, { closed: 1, restores: 1, nextOpen: true, focusStable: true }], externalClose: true }); expect(h.errors).toEqual([]);
   } finally { await h.close(); }
+});
+
+it("keeps menu, nested combo options and secondary dialog styles inside the React chrome", async () => {
+  const h = await createWorkbenchV3Browser({ entry: sharedEntry });
+  try {
+    const result = await h.page.evaluate(() => {
+      const a = (window as any).shared;
+      a.ensureWorkbenchStyle(
+        a.parent,
+        "doffi-workbench-chrome",
+        a.workbenchChromeStyles,
+      );
+      const menu = a.mount(
+        () =>
+          a.createElement(
+            "div",
+            { className: "wb-titlebar" },
+            a.createElement(
+              "div",
+              { className: "wb-qat" },
+              a.createElement(a.OfficeMenu, {
+                open: true,
+                label: "文件",
+                items: [{ label: "打开" }],
+                onClose() {},
+              }),
+            ),
+          ),
+        {},
+      );
+      const cs = getComputedStyle(
+        menu.host.querySelector('[role="menu"] button'),
+      );
+      const menuStyle = {
+        display: cs.display,
+        align: cs.justifyContent,
+        padding: cs.padding,
+        background: cs.backgroundColor,
+      };
+      menu.dispose();
+      const combo = a.mount(a.OfficeComboBox, {
+        label: "字体",
+        options: ["Arial"],
+        commit() {},
+      });
+      a.flushSync(() => combo.host.querySelector("button").click());
+      const option = combo.host.querySelector('[role="option"]'),
+        os = getComputedStyle(option),
+        optionStyle = { padding: os.padding, minHeight: os.minHeight };
+      combo.dispose();
+      const dialog = a.mount(a.OfficeDialog, {
+        open: true,
+        title: "格式",
+        onClose() {},
+        onSubmit() {},
+        extraFooterButtons: [{ label: "格式…", run() {} }],
+      });
+      const secondary = [
+        ...dialog.host.querySelectorAll("button:not(.primary)"),
+      ].map((b: any) => {
+        const s = getComputedStyle(b);
+        return {
+          border: s.borderTopWidth,
+          color: s.borderTopColor,
+          background: s.backgroundColor,
+        };
+      });
+      dialog.dispose();
+      const icons = ["document", "workbook", "presentation"].map((kind) => {
+        const shell = a.mount(a.OfficeChrome, {
+          kind,
+          title: "Title",
+          tabs: [{ id: "home", label: "开始", render: () => null }],
+          hostActions: { onBack() {} },
+        });
+        const heading = shell.host.querySelector(".wb-title-heading"),
+          path = heading.querySelector("svg").getAttribute("data-office-icon"),
+          home = !!shell.host.querySelector(
+            'button[aria-label="返回首页"] svg',
+          );
+        shell.dispose();
+        return { path, home };
+      });
+      return { menuStyle, optionStyle, secondary, icons };
+    });
+    expect(result.menuStyle).toMatchObject({
+      display: "flex",
+      padding: "5px 14px",
+      background: "rgb(255, 255, 255)",
+    });
+    expect(["flex-start", "flow-start"]).toContain(result.menuStyle.align);
+    expect(result.optionStyle).toEqual({
+      padding: "3px 12px",
+      minHeight: "27px",
+    });
+    expect(result.secondary).toHaveLength(2);
+    expect(
+      result.secondary.every(
+        (item) =>
+          item.border === "1px" &&
+          item.background === "rgb(239, 239, 239)",
+      ),
+    ).toBe(true);
+    expect(new Set(result.icons.map((item) => item.path)).size).toBe(3);
+    expect(result.icons.every((item) => item.home)).toBe(true);
+    expect(h.errors).toEqual([]);
+  } finally {
+    await h.close();
+  }
+});
+
+it("reuses grouped combo catalogs when parent value arrays are recreated", async () => {
+  const h = await createWorkbenchV3Browser({ entry: sharedEntry });
+  try {
+    const result = await h.page.evaluate(() => {
+      const a = (window as any).shared;
+      let sections = 0;
+      const section = () => {
+        sections++;
+        return "group";
+      };
+      const combo = a.mount(a.OfficeComboBox, {
+        label: "选项",
+        options: ["one", "two"],
+        themeFonts: [],
+        recentFonts: [],
+        fonts: [],
+        missingFonts: [],
+        section,
+        commit() {},
+      });
+      const initial = sections;
+      combo.update({
+        options: ["one", "two"],
+        themeFonts: [],
+        recentFonts: [],
+        fonts: [],
+        missingFonts: [],
+      });
+      const same = sections;
+      combo.update({ options: ["one", "two", "three"] });
+      const changed = sections;
+      combo.dispose();
+      return { initial, same, changed };
+    });
+    expect(result).toEqual({ initial: 2, same: 2, changed: 5 });
+    expect(h.errors).toEqual([]);
+  } finally {
+    await h.close();
+  }
+});
+
+
+it("keeps every staged V1 control inert unless its current command is explicitly supported",async()=>{
+ const h=await createWorkbenchV3Browser({entry:sharedEntry});
+ try{
+ const result=await h.page.evaluate(()=>{
+ const a=(window as any).shared,called:string[]=[],target={commands:()=>[{id:"sheet-manager",label:"工作表管理",enabled:true}],executeCommand:(id:string)=>{called.push(id);return Promise.resolve();},subscribeCommands:()=>()=>{}};
+ let controls=0,groups=0;const missing:string[]=[];
+ for(const [kind,tabs]of Object.entries(a.ribbonCatalog))for(const tab of Object.keys(tabs as object)){
+ const mounted=a.mount(a.OfficeRibbonCatalog,{kind,tab,target});
+ for(const button of mounted.host.querySelectorAll("button")){controls++;if(button.dataset.commandId?.startsWith("deferred:")&&!button.disabled)missing.push(button.ariaLabel);if(button.disabled)button.click();}
+ groups+=mounted.host.querySelectorAll(".ribbon-group").length;
+ if(kind==="workbook"&&tab==="数据")for(const label of["组合","取消组合"]){const button=mounted.host.querySelector('[aria-label="'+label+'"]');if(!button.disabled)missing.push(label);}
+ mounted.dispose();}
+ return {controls,groups,missing,called};});
+ expect(result.controls).toBeGreaterThan(400);expect(result.groups).toBeGreaterThan(100);expect(result.missing).toEqual([]);expect(result.called).toEqual([]);expect(h.errors).toEqual([]);
+ }finally{await h.close();}
+});
+
+
+it("keeps host file-menu controls visible on 390px screens",async()=>{
+ const h=await createWorkbenchV3Browser({entry:sharedEntry,viewport:{width:390,height:844}});
+ try{const result=await h.page.evaluate(()=>{const a=(window as any).shared,m=a.mount(a.OfficeChrome,{kind:"document",tabs:[],hostActions:{headerExtras:a.createElement("select",{"aria-label":"宿主示例"},a.createElement("option",{value:"one"},"示例一"))}});a.flushSync(()=>m.host.querySelector('[aria-label="文件菜单"]').click());const input=m.host.querySelector('[aria-label="宿主示例"]'),box=input.getBoundingClientRect();const value={width:box.width,height:box.height};m.dispose();return value;});expect(result.width).toBeGreaterThan(0);expect(result.height).toBeGreaterThan(0);expect(h.errors).toEqual([]);}finally{await h.close();}
 });

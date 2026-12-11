@@ -59,9 +59,9 @@ describe("Word v3 public SDK workbench", () => {
   });
   it("scopes Alt key tips to the focused workbench and suppresses them for dialogs and composition", async () => {
     await open(); await harness.page.evaluate(async () => { const w = window as unknown as Record<string, any>; const first = w.currentWord; await w.openWordWorkbench(); first.e.canvas.stage.focus(); w.currentWord = first; });
-    await harness.page.keyboard.press("Alt"); expect(await harness.page.locator(".office-keytip").count()).toBe(6); await harness.page.keyboard.press("n"); expect(await harness.page.getByRole("tab", { name: "插入", exact: true }).first().getAttribute("aria-selected")).toBe("true");
+    await harness.page.keyboard.press("Alt"); expect(await harness.page.locator(".office-keytip").count()).toBe(9); await harness.page.keyboard.press("n"); expect(await harness.page.getByRole("tab", { name: "插入", exact: true }).first().getAttribute("aria-selected")).toBe("true");
     await command("link"); await harness.page.keyboard.press("Alt"); expect(await harness.page.locator(".office-keytip").count()).toBe(0); await harness.page.keyboard.press("Escape");
-    await harness.page.evaluate(() => { const e = (window as unknown as Record<string, any>).currentWord.e; e.canvas.stage.focus(); e.input.restore(); e.canvas.stage.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true })); });
+    await harness.page.evaluate(() => { const e = (window as unknown as Record<string, any>).currentWord.e; e.canvas.stage.focus(); e.input.restore(); (window as any).flushSync(()=>e.canvas.stage.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }))); });
     await harness.page.keyboard.press("Alt"); expect(await harness.page.locator(".office-keytip").count()).toBe(0); expect(await harness.page.getByRole("button", { name: "切换查看", exact: true }).first().isDisabled()).toBe(true);
     await harness.page.evaluate(async () => { const e = (window as unknown as Record<string, any>).currentWord.e; e.canvas.stage.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true })); await e.idle(); });
   });
@@ -169,7 +169,7 @@ it("ignores cold non-body stories, preserves external strike/highlight and gates
     const pasted = m.session.getChunk("s0.c0").nodes.get("p0").runs.find((run: any) => run.text.includes("paste"));
     const single = m.wb.element.querySelector('[aria-label="目标页码"]').disabled && m.wb.element.querySelector('form[aria-label="转到页面"] button').disabled;
     await m.e.setZoom(.25); await new Promise(yes=>requestAnimationFrame(yes)); const min = m.wb.element.querySelector('[aria-label="缩小"]').disabled; await m.e.setZoom(3); await new Promise(yes=>requestAnimationFrame(yes)); const max = m.wb.element.querySelector('[aria-label="放大"]').disabled;
-    m.wb.setTab("view"); m.wb.update({ busy: true }); const busy = ["Word 缩放", "文档缩放百分比", "缩小", "放大"].every(label => m.wb.element.querySelector('[aria-label="' + label + '"]').disabled);
+    m.wb.setTab("view"); m.wb.update({ busy: true }); const busy = ["Word 缩放", "缩放", "缩小", "放大"].every(label => m.wb.element.querySelector('button[aria-label="' + label + '"],input[aria-label="' + label + '"]').disabled);
     return { mixed: format.mixed, unchanged: before.join() === m.session.loadedChunkIds.join(), strike, highlight, clear, pasted: pasted?.marks, single, min, max, busy };
   });
   expect(result).toMatchObject({ mixed: {}, unchanged: true, strike: true, highlight: "rgb(255, 255, 0)", clear: true, pasted: { strike: true, background: "rgb(255, 255, 0)" }, single: true, min: true, max: true, busy: true });
@@ -179,7 +179,7 @@ it("keeps body Alt tips accessible and counts ShadowRoot instances while leaving
   await open(); await harness.page.evaluate(() => { (document.activeElement as HTMLElement)?.blur(); });
   await harness.page.keyboard.press("Alt");
   expect(await harness.page.getByRole("tab", { name: "开始", exact: true }).count()).toBe(1);
-  expect(await harness.page.locator('.office-keytip[aria-hidden="true"]').count()).toBe(6);
+  expect(await harness.page.locator('.office-keytip[aria-hidden="true"]').count()).toBe(9);
   await harness.page.keyboard.press("Escape");
   const result = await harness.page.evaluate(async () => {
     const w = window as unknown as Record<string, any>, m = w.currentWord;
@@ -194,7 +194,7 @@ it("keeps body Alt tips accessible and counts ShadowRoot instances while leaving
     const cellHit = !!table && m.e.getState().inTable?.cellNodeId === table.getAttribute("data-node-id") && m.e.selection.range.focus.offset === 0;
     const shadowHost = document.createElement("div"); document.body.append(shadowHost); const shadow = shadowHost.attachShadow({ mode: "open" }), container = document.createElement("div"); container.style.height = "600px"; shadow.append(container); await w.openWordWorkbench({ container });
     (document.activeElement as HTMLElement)?.blur(); document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Alt", bubbles: true })); document.body.dispatchEvent(new KeyboardEvent("keyup", { key: "Alt", bubbles: true }));
-    return { menuDisabled, cellHit, multiTips: document.querySelectorAll(".office-keytip").length + shadow.querySelectorAll(".office-keytip").length, icons: Array.from(m.wb.element.querySelectorAll("svg")).every((icon: any) => icon.getAttribute("aria-hidden") === "true" && icon.textContent === "") };
+    return { menuDisabled, cellHit, multiTips: document.querySelectorAll(".office-keytip").length + shadow.querySelectorAll(".office-keytip").length, icons: Array.from(m.wb.element.querySelectorAll("svg")).every((icon: any) => icon.getAttribute("aria-hidden") === "true" && !icon.querySelector("title,desc")) };
   });
   expect(result).toMatchObject({ menuDisabled: true, cellHit: true, multiTips: 0, icons: true });
 });
@@ -203,7 +203,7 @@ it("labels TOC caption directories and updates their disabled state without rebu
   const result = await harness.page.evaluate(async () => {
     const w = window as unknown as Record<string, any>, m = await w.openWordWorkbench(), styles = m.session.getStyles();
     const original = m.session.getStyles.bind(m.session), modified = { ...styles, word: { ...styles.word, metadata: { ...styles.word.metadata, word: { ...styles.word.metadata.word, fields: [{ nodeId: "caption-toc", instruction: 'TOC \\c "Figure"' }] } } } };
-    m.session.getStyles = () => modified; m.wb.setTab("references"); const select = m.wb.element.querySelector('[aria-label="文档目录"]'), option = select.firstElementChild;
+    m.session.getStyles = () => modified; m.wb.setTab("references"); (window as any).flushSync(()=>m.wb.element.querySelector('button[aria-label="目录"]').click()); const select = m.wb.element.querySelector('[aria-label="文档目录"]'), option = select.firstElementChild;
     const label = option.textContent; m.wb.update({ busy: true }); const disabled = select.disabled; m.wb.update({ busy: false }); const enabled = !select.disabled, stable = option === select.firstElementChild; m.session.getStyles = original;
     return { label, disabled, enabled, stable };
   });
@@ -426,7 +426,7 @@ it("keeps a reopened font dialog active after the previous native close event", 
   await open(); const result = await harness.page.evaluate(async () => {
     const m = (window as any).currentWord;
     (window as any).flushSync(() => { void m.wb.executeCommand("font-dialog"); }); await Promise.resolve(); await new Promise(yes => setTimeout(yes, 0));
-    const old = m.wb.element.querySelector("dialog"); (window as any).flushSync(() => old.querySelector(".wb-dialog-footer button").click());
+    const old = m.wb.element.querySelector("dialog"); (window as any).flushSync(() => old.querySelector(".wb-dialog-footer button:not(:disabled)").click());
     await m.wb.executeCommand("font-dialog"); await new Promise(yes => setTimeout(yes, 0));
     const current = m.wb.element.querySelector("dialog"), sameTask = old !== current && !old.isConnected;
     await new Promise(yes => setTimeout(yes, 40)); const input = current.querySelector('[aria-label="字符颜色"]'); (window as any).setReactControlValue(input, "#123456"); current.querySelector("button.primary").click();
@@ -476,4 +476,231 @@ it("keeps native property launchers first among their visible command controls",
   await dialog.getByRole("button",{name:"取消",exact:true}).click(); await dialog.waitFor({state:"detached"});
  }
  expect(harness.errors).toEqual([]);
+});
+
+it("defers controlled modes through pending commands and IME without replaying unchanged props", async () => {
+  const result = await harness.page.evaluate(async () => {
+    const w = window as any,
+      changes: string[] = [],
+      m = await w.openWordWorkbench({
+        workbench: {
+          mode: "edit",
+          onModeChange: (mode: string) => changes.push(mode),
+        },
+      }),
+      canvas = m.e.canvas.element;
+    const tick = () => new Promise((yes) => setTimeout(yes, 40));
+    let release: (() => void) | undefined;
+    const work = m.wb.registry.queue.run(
+      () =>
+        new Promise<void>((yes) => {
+          release = yes;
+        }),
+    );
+    await Promise.resolve();
+    m.adapter.update({ mode: "readonly" });
+    await tick();
+    const pendingMode = m.e.mode;
+    release!();
+    await work;
+    await tick();
+    const settledMode = m.e.mode;
+    m.wb.setMode("edit");
+    m.adapter.update({ title: "Title only", busy: false });
+    await tick();
+    const unchangedMode = m.e.mode;
+    m.adapter.update({ mode: "edit" });
+    await tick();
+    m.e.canvas.stage.focus();
+    m.e.input.restore();
+    w.flushSync(() =>
+      m.e.canvas.stage.dispatchEvent(
+        new CompositionEvent("compositionstart", { bubbles: true }),
+      ),
+    );
+    m.adapter.update({ mode: "readonly" });
+    await tick();
+    const composingMode = m.e.mode,
+      composing = m.e.getState().composing;
+    w.flushSync(() =>
+      m.e.canvas.stage.dispatchEvent(
+        new CompositionEvent("compositionend", { bubbles: true }),
+      ),
+    );
+    await m.e.idle();
+    await tick();
+    return {
+      pendingMode,
+      settledMode,
+      unchangedMode,
+      composingMode,
+      composing,
+      finalMode: m.e.mode,
+      sameCanvas: canvas === m.e.canvas.element,
+      changes,
+      errors: m.errors,
+    };
+  });
+  expect(result).toEqual({
+    pendingMode: "edit",
+    settledMode: "readonly",
+    unchangedMode: "edit",
+    composingMode: "edit",
+    composing: true,
+    finalMode: "readonly",
+    sameCanvas: true,
+    changes: [],
+    errors: [],
+  });
+  expect(harness.errors).toEqual([]);
+});
+
+it("preserves the user tab on unrelated props and applies only the latest deferred mode", async () => {
+  const result = await harness.page.evaluate(async () => {
+    const w = window as any,
+      m = await w.openWordWorkbench({ workbench: { activeTab: "home" } }),
+      root = m.wb.element,
+      tick = () => new Promise((yes) => setTimeout(yes, 30));
+    m.wb.setTab("review");
+    m.adapter.update({
+      title: "Changed",
+      busy: true,
+      hostActions: {},
+      fonts: [],
+      missingFonts: [],
+      className: "host-theme",
+    });
+    await tick();
+    const selected = root.querySelector(
+      '[role="tab"][aria-selected="true"]',
+    ).textContent;
+    m.adapter.update({ busy: false, activeTab: "insert" });
+    await tick();
+    const requested = root.querySelector(
+      '[role="tab"][aria-selected="true"]',
+    ).textContent;
+    let release: (() => void) | undefined;
+    const work = m.wb.registry.queue.run(
+      () =>
+        new Promise<void>((yes) => {
+          release = yes;
+        }),
+    );
+    await Promise.resolve();
+    m.adapter.update({ mode: "readonly" });
+    await tick();
+    m.adapter.update({ mode: "edit" });
+    release!();
+    await work;
+    await tick();
+    return { selected, requested, mode: m.e.mode, errors: m.errors };
+  });
+  expect(result).toEqual({
+    selected: "审阅",
+    requested: "插入",
+    mode: "edit",
+    errors: [],
+  });
+  expect(harness.errors).toEqual([]);
+});
+
+it("renders distinct paragraph commands, an insert-table icon and readable review labels", async () => {
+  await open();
+  const result = await harness.page.evaluate(() => {
+    const w = window as any,
+      m = w.currentWord,
+      root = m.wb.element;
+    const paths = ["多级列表", "行距", "段落边框"].map((label) =>
+      root
+        .querySelector('button[aria-label="' + label + '"] path')
+        .getAttribute("d"),
+    );
+    m.wb.setTab("insert");
+    const tableIcon = !!root.querySelector(
+      'button[aria-label="表格"] svg[height="32"]',
+    );
+    m.wb.setTab("review");
+    const labels = ["comment", "comments"].map((id) => {
+      const b = root.querySelector(
+        '.wb-ribbon button[data-command-id="' + id + '"]',
+      );
+      return {
+        visible: getComputedStyle(b.lastElementChild).display !== "none",
+        path: b.querySelector("svg").innerHTML,
+      };
+    });
+    return {
+      distinct: new Set(paths).size,
+      tableIcon,
+      labels,
+      errors: m.errors,
+    };
+  });
+  expect(result.distinct).toBe(3);
+  expect(result.tableIcon).toBe(true);
+  expect(result.labels.every((item) => item.visible)).toBe(true);
+  expect(result.labels[0]!.path).not.toBe(result.labels[1]!.path);
+  expect(result.errors).toEqual([]);
+});
+
+it("keeps the compact styles menu fully inside its group and opens style management", async () => {
+  await open();
+  try {
+    for (const width of [960, 900, 390]) {
+      await harness.page.setViewportSize({ width, height: 900 });
+      await browserExpect(
+        harness.page.locator(".doffi-wb-root"),
+      ).toHaveAttribute("data-compact", "true");
+      const more = harness.page.getByRole("button", {
+        name: "更多样式",
+        exact: true,
+      });
+      await more.scrollIntoViewIfNeeded();
+      const bounds = await more.evaluate((button) => {
+        const b = button.getBoundingClientRect(),
+          g = button.closest(".styles-group")!.getBoundingClientRect();
+        return {
+          left: b.left - g.left,
+          right: b.right - g.left,
+          width: g.width,
+        };
+      });
+      expect(bounds.left).toBeGreaterThanOrEqual(0);
+      expect(bounds.right).toBeLessThanOrEqual(bounds.width);
+      await more.click();
+      await harness.page
+        .getByRole("menuitem", { name: "管理样式…", exact: true })
+        .click();
+      await browserExpect(
+        harness.page.getByLabel("样式管理", { exact: true }),
+      ).toBeVisible();
+      await harness.page
+        .getByRole("button", { name: "关闭样式", exact: true })
+        .click();
+    }
+    expect(harness.errors).toEqual([]);
+  } finally {
+    await harness.page.setViewportSize({ width: 1280, height: 900 });
+  }
+});
+
+
+it("keeps every font control inside the dialog on desktop and 390px screens",async()=>{
+ await open();
+ for(const [width,height]of [[1440,1000],[390,844]]){
+  await harness.page.setViewportSize({width:width!,height:height!});await command("font-dialog");
+  const ui=harness.page.getByRole("dialog",{name:"字体",exact:true});
+  const result=await ui.evaluate(dialog=>{const bounds=dialog.getBoundingClientRect(),controls=Array.from(dialog.querySelectorAll("input,select,[role=combobox]")).map(node=>node.getBoundingClientRect()).filter(box=>box.width&&box.height);return {left:bounds.left,right:bounds.right,overflow:controls.filter(box=>box.left<bounds.left||box.right>bounds.right).length,scroll:document.documentElement.scrollWidth};});
+  expect(result.left).toBeGreaterThanOrEqual(0);expect(result.right).toBeLessThanOrEqual(width!);expect(result.overflow).toBe(0);expect(result.scroll).toBe(width);
+  await harness.page.screenshot({path:".cache/react-workbench-review-fixes/word-font-"+width+".jpg",type:"jpeg",quality:90});
+  await ui.getByRole("button",{name:"取消",exact:true}).click();
+ }
+ expect(harness.errors).toEqual([]);
+});
+
+
+it("matches V1 layout groups and keeps their pending launchers disabled",async()=>{
+ await open();
+ const result=await harness.page.evaluate(()=>{const m=(window as any).currentWord;m.wb.setTab("layout");const panel=m.wb.element.querySelector('[id$="-panel-layout"]');return {widths:Array.from(panel.querySelectorAll('.ribbon-group')).map((node:any)=>node.getBoundingClientRect().width),launchers:Array.from(panel.querySelectorAll('.ribbon-dialog-launcher')).map((button:any)=>button.disabled)};});
+ expect(result.widths).toEqual([346,250,259]);expect(result.launchers).toEqual([true,true]);expect(harness.errors).toEqual([]);
 });

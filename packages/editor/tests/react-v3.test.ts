@@ -127,9 +127,11 @@ it("updates native React workbenches without rebuilding canvases and keeps props
         const readFont = async (): Promise<boolean> => { const input = mounted.element.querySelector('[role="combobox"][aria-label="字体"]'), toggle = input.parentElement.querySelector('button'); flushSync(() => toggle.click()); await tick(); const found = !!mounted.element.querySelector('[aria-label="Authorized Host Font（字体缺失）"]'); flushSync(() => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))); return found; };
         const fontUpdate = await readFont(), fontIdentity = mounted.editor === editor;
         flushSync(() => root.render(createElement(Component, current))); await tick(); const fontsReset = !(await readFont());
+        flushSync(()=>mounted.element.querySelector('[aria-label="文件菜单"]').click());
         const extras = mounted.element.querySelector(".wb-header-extras"), extraNode = extras.firstElementChild, mutations: MutationRecord[] = [], observer = new MutationObserver(records => mutations.push(...records)); observer.observe(extras, { childList: true, subtree: true });
         let modeCalls = 0, composingUpdate = true, modeRace = true; const originalMode = editor.setMode.bind(editor); editor.setMode = (...args: any[]) => { modeCalls++; return originalMode(...args); };
         if (kind !== "document") {
+          if(kind === "presentation")await mounted.executeCommand("notes");
           const input = mounted.element.querySelector(kind === "workbook" ? '[aria-label="公式栏"]' : '[aria-label="演讲者备注"]'); input.focus(); input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
           flushSync(() => root.render(createElement(Component, { ...current, title: "Composing", busy: true }))); await tick(); composingUpdate = modeCalls === 0 && failures.length === 0;
           input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true })); input.blur(); await mounted.settled(); flushSync(() => root.render(createElement(Component, current))); await tick();
@@ -170,7 +172,7 @@ it("resets omitted busy props, ignores retired-session ready failures, releases 
         flushSync(() => root.render(createElement(components[name], { session: sessions[0], busy: true, onError: error }))); const old = w.editorLifetimes[w.editorLifetimes.length - 1];
         flushSync(() => root.render(createElement(components[name], { session: sessions[1], busy: true, onError: error }))); const active = w.editorLifetimes[w.editorLifetimes.length - 1], count = w.editorLifetimes.length;
         old.reject(new Error("old ready")); await active.resolve(); await tick(); flushSync(() => root.render(createElement(components[name], { session: sessions[1], onError: error }))); await tick();
-        const busyReset = !(host.querySelector("header button") as HTMLButtonElement).disabled, stable = w.editorLifetimes.length === count; flushSync(() => root.unmount()); await tick();
+        const busyReset = !(host.querySelector('header button[aria-label="文件菜单"]') as HTMLButtonElement).disabled, stable = w.editorLifetimes.length === count; flushSync(() => root.unmount()); await tick();
         const thrown: { callback: string; caught: string[]; released: boolean }[] = [];
         for (const callback of ["onWorkbenchChange", "onEditorChange"]) {
           const caught: string[] = []; class Boundary extends Component { state = { failed: false }; static getDerivedStateFromError(): { failed: boolean } { return { failed: true }; } componentDidCatch(reason: Error): void { caught.push(reason.message); } render(): unknown { return this.state.failed ? null : this.props.children; } }

@@ -45,13 +45,17 @@ declare function saveDocx(): Promise<void>;
 
 样式参照冻结 V1 [`react-office`](https://github.com/RobotSe7en/doffi/tree/a0573aacf72074ed021a24d457335e855fabadb9/packages/editor/src/react-office)：40px 标题栏、32px 选项卡、74px 圆角白卡功能区、无 fieldset 外框的分组分隔线、两行紧凑图标与大小按钮层级、固定卡宽且可横向滚动的 Word 样式库、25px 状态栏。Word 工作台隐藏画布内重复的“新建批注”按钮；独立 `WordEditor` 默认保留它，也可配置 `chrome: { newAnnotationButton: false }`。
 
+阶段 4～8 的常规功能区页签、分组、画廊及可由当前表格选区判断的上下文外观已提前展示，未迁移的命令灰色禁用。只有明确等价的当前命令参与执行，未知入口不会按旧 ID 或近似名称转发。Word 在队列／IME 结束后应用最后一次受控模式变更，标题或忙碌状态刷新保留当前页签。
+
+PPT 默认保留完整画布；“视图 → 备注”展开备注区，“开始 → 排列 → 对象属性”或对象格式页签展开检查器。缩略图上的幻灯片操作在悬停／键盘聚焦时显示。Workbook 的已有样式、尺寸和编辑入口收纳于对应下拉菜单，保持事务及撤销语义。
+
 样式在所属 Document／ShadowRoot 中单次 append 注入，使用 `.doffi-wb-root`、`.doffi-wb-menu`、`.doffi-wb-dialog` 作用域。菜单使用 fixed 定位并钳制视口边界；窗口使用原生 `<dialog>` 和 `showModal()`；不需要 portal 或 `react-dom`。Word 的 Alt Key Tips 按实例隔离，支持 1～2 字符，上下文、组合输入和弹窗状态参与门控。LAN HTTP 不要求安全上下文 UUID 或剪贴板 API。
 
 以下公共组件及其 Props 类型从 `@doffi/editor/react` 导出：
 
 | 组件 | 行为 |
 | --- | --- |
-| `OfficeChrome` | 标题、快速访问、模式、选项卡、功能区、内容与状态栏；首个按钮固定为文件菜单 |
+| `OfficeChrome` | 标题、快速访问、模式、选项卡、功能区、内容与状态栏；自动保存、首页、保存与撤销等快速访问；通过“文件菜单”访问文件操作及宿主额外入口 |
 | `RibbonGroup` / `RibbonTool` / `RibbonSplitButton` / `RibbonRow` / `RibbonStack` / `RibbonDivider` | 统一命令状态、选区保护、启动器与两行布局 |
 | `OfficeMenu` | 受控菜单、分隔线清理、活动复选菜单项、键盘导航、外部点击／所属根滚动关闭 |
 | `OfficeComboBox` | 字体分组、筛选、最近使用、缺字体提示、60ms 防抖加载、显式用户触发本机枚举与可逆悬停 |
@@ -66,7 +70,7 @@ declare function saveDocx(): Promise<void>;
 
 ## 文件、打印与日常格式
 
-新建、打开、原生导出、PDF／PNG、返回首页和自动保存通过 `WorkbenchHostActions` 连接宿主。`headerExtras` 接收 ReactNode；未配置的操作禁用并显示原因。Word 默认提供系统打印／打印预览，使用目标文档中的真实 Shadow DOM，并保留页数、节点和排版预算及 afterprint／URL 清理。Workbook／Presentation 的 `onPrint` 应先同步打开窗口，再等待 `workbench.flush()`，保留浏览器用户手势。
+新建、打开、原生导出、PDF／PNG、返回首页和自动保存通过 `WorkbenchHostActions` 连接宿主。`headerExtras` 接收 ReactNode，显示在标题栏“文件菜单”内；未配置的操作禁用并显示原因。Word 默认提供系统打印／打印预览，使用目标文档中的真实 Shadow DOM，并保留页数、节点和排版预算及 afterprint／URL 清理。Workbook／Presentation 的 `onPrint` 应先同步打开窗口，再等待 `workbench.flush()`，保留浏览器用户手势。
 
 | 格式 | 已迁移的阶段 2／3 入口 |
 | --- | --- |
@@ -74,4 +78,4 @@ declare function saveDocx(): Promise<void>;
 | Workbook | Canvas 网格、公式栏／名称框、字体／对齐／数字、六页签单元格格式、嵌套命名样式窗口、工作表移动／独立复制／可见性、行高列宽、填充／清除、诊断和建议审阅 |
 | Presentation | 虚拟缩略图、单页舞台、外部备注、对象检查器、字体／段落文本布局、表格／图表数据、对象排列、批注与 F5 放映 |
 
-工作簿仍使用两张 Canvas、零单元格 DOM 和有界节点；React 只负责工作台界面。图像上传经宿主授权字节、格式校验和 CAS 资源接口处理。宿主授权的 `agentRunIds` 才进入 Workbook 的单次任务撤回入口。功能和性能证据见 [迁移清单](v3-feature-migration.md)；阶段 4～8 预留项、真实 OS IME 与精确旧浏览器／原生 Office 的未验证边界保持原记录。
+工作簿仍使用两张 Canvas、零单元格 DOM 和有界节点；React 只负责工作台界面。图像上传经宿主授权字节、格式校验和 CAS 资源接口处理。宿主授权的 `agentRunIds` 才进入 Workbook 的单次任务撤回入口。功能和性能证据见 [迁移清单](v3-feature-migration.md)；阶段 4～8 的底层功能、真实 OS IME 与精确旧浏览器／原生 Office 的未验证边界保持原记录。
