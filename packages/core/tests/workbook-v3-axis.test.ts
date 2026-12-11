@@ -34,3 +34,13 @@ describe("Worker-owned axis projections", () => {
     expect(() => engine.queryAxisPosition("s", 3, 0)).toThrow();
   });
 });
+
+it("reprojects measured font axes without touching tiles, explicit sizes, hidden axes or filters",()=>{
+ const shared:WorkbookV3SharedData={sheets:[{sheetId:"s",name:"S",rowCount:5,columnCount:4,tileIds:[],defaultRowHeight:20,metadata:{defaultColumnWidth:12,defaultColumnWidthUnit:"characters",defaultRowsHidden:false,rowDimensions:[{from:1,to:1,hidden:true},{from:2,to:2,heightPt:30}],columnDimensions:[{from:1,to:1,hidden:true}],frozen:{rows:0,columns:0}}}],strings:[""],styles:[null],dateSystem:"1900",axisSizes:[{sheetId:"s",axis:"column",index:2,pixels:111,opId:{actor:"view",seq:1},clock:1}]};
+ const engine=new ColumnarWorkbookStore(shared),tiles=engine.tiles;
+ engine.setLayoutMetrics(8.7,24);
+ expect(engine.queryAxisPosition("s",0,0)).toEqual({top:0,left:0,width:104,height:24});
+ expect(engine.queryAxisPosition("s",1,1)).toMatchObject({height:0,width:0});
+ expect(engine.queryAxisPosition("s",2,2)).toMatchObject({top:24,left:104,height:40,width:111});
+ expect(engine.tiles).toBe(tiles);expect(engine.shared).toBe(shared);
+});

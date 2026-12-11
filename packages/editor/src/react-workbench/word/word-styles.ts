@@ -160,15 +160,23 @@ export const wordWorkbenchStyles: string = `
   cursor: crosshair !important;
 }
 .doffi-wb-root[data-kind="document"] .wb-editor-host {
-  padding-top: 24px;
-  background: #ebebef;
+  padding: 0;
+  background: #eceef1;
 }
+.doffi-wb-root[data-kind="document"] [data-word-v3-canvas] {
+  padding: 24px;
+  box-sizing: border-box;
+  background: #eceef1 !important;
+}
+.doffi-wb-root[data-kind="document"] .wb-word-status-part.wb-status-summary{gap:18px}
+.doffi-wb-root[data-kind="document"] .wb-word-status-part.wb-status-controls{gap:2px;flex-wrap:nowrap}
 .doffi-wb-root[data-kind="document"] .wb-word-status-part form {
   display: none;
 }
 .doffi-wb-root[data-kind="document"]
   .wb-word-status-part
   form[data-open="true"],
+.doffi-wb-root[data-kind="document"] .wb-word-status-part form[data-multiple="true"],
 .doffi-wb-root[data-kind="document"] .wb-word-status-part form:focus-within {
   display: flex;
 }

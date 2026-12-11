@@ -21,7 +21,7 @@ export function PresentationV3Playground({ initialFile, onBack }: { readonly ini
   async function open(file?: File, example?: string): Promise<void> {
     if (file && file.size > 64 * 1024 * 1024) { report(new Error("文件不得超过 64 MiB。")); return; }
     const token = ++generation.current; abort.current?.abort(); const controller = new AbortController(); abort.current = controller;
-    setBusy(true); setError(""); setMode("readonly"); setOpened(undefined); const previous = active.current; active.current = undefined; let next: OpenedPresentation | undefined;
+    setBusy(true); setError(""); setMode("edit"); setOpened(undefined); const previous = active.current; active.current = undefined; let next: OpenedPresentation | undefined;
     try {
       await release(previous); const documentId = createOpaqueId(), store = new InMemoryChunkStore({ formatVersion: 2, documentId, kind: "presentation", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
       if (file || example) {

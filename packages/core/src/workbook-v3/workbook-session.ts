@@ -279,6 +279,13 @@ export class WorkbookKernelSession {
             }
         await this.ensureChunksLoaded(ids);
     }
+    /** Host-measured local font axes; no source mutation, revision or undo entry. */
+    async setLayoutMetrics(maximumDigitWidthPx: number, minimumRowHeightPx = 0): Promise<void> {
+        this.check();
+        if (!Number.isFinite(maximumDigitWidthPx) || maximumDigitWidthPx <= 0 || maximumDigitWidthPx > 100 || !Number.isFinite(minimumRowHeightPx) || minimumRowHeightPx < 0 || minimumRowHeightPx > 546) throw new DocumentError("InvalidOperation", "Invalid workbook font metrics.");
+        if (this.engine.maximumDigitWidthPx === maximumDigitWidthPx && this.engine.minimumRowHeightPx === minimumRowHeightPx) return;
+        this.engine.setLayoutMetrics(maximumDigitWidthPx, minimumRowHeightPx);
+    }
     async querySheetAxisMetrics(sheetId: string): Promise<WorkbookSheetAxisMetrics> { this.check(); return this.engine.querySheetAxisMetrics(sheetId); }
     async queryAxisPosition(sheetId: string, row: number, column: number): Promise<WorkbookAxisPosition> { this.check(); return this.engine.queryAxisPosition(sheetId, row, column); }
     async queryDrawingPositions(sheetId: string, coordinates: readonly { row: number; column: number }[]): Promise<readonly WorkbookAxisPosition[]> { this.check(); return this.engine.queryDrawingPositions(sheetId, coordinates); }
@@ -556,7 +563,7 @@ export class WorkbookKernelSession {
             this.axisSizes.clear(); for (const [key, size] of next) this.axisSizes.set(key, size);
             return;
         }
-        const engine = new ColumnarWorkbookStore(shared), ids = new Set(catalog.sheets.map(sheet => sheet.sheetId));
+        const engine = new ColumnarWorkbookStore(shared, old.maximumDigitWidthPx, old.minimumRowHeightPx), ids = new Set(catalog.sheets.map(sheet => sheet.sheetId));
         for (const [id, tile] of old.tiles) if ([...ids].some(sheetId => id.startsWith(sheetId + ".t"))) engine.tiles.set(id, tile);
         const formulas = new WorkbookFormulaBridge(engine, this.options.hostLocale);
         for (const sheet of catalog.sheets) for (const [id] of engine.tiles) if (id.startsWith(sheet.sheetId + ".t")) formulas.registerTile(sheet.sheetId, id);

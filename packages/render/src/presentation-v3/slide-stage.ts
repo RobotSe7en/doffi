@@ -1,6 +1,10 @@
 import { DocumentError } from "@doffi/core";
 import type { PresentationKernelSession, SlideChunkView } from "@doffi/core";
-import { resolvePreviewFontsInScope, loadWordWebFonts, collectDocumentFontNames } from "../fonts.js";
+import {
+  resolvePreviewFontsInScope,
+  loadWordWebFonts,
+  collectDocumentFontNames,
+} from "../fonts.js";
 import type { WordWebFont } from "../fonts.js";
 import type { FontResolution } from "../contracts.js";
 import { FontProbeCache } from "../font-probe-cache.js";
@@ -8,9 +12,16 @@ import { PresentationMediaScheduler } from "./media-scheduler.js";
 import type { PresentationMediaSchedulerOptions } from "./media-scheduler.js";
 import { PresentationV3SceneBuilder } from "./scene.js";
 import type { PresentationV3Scene } from "./scene.js";
-import { PRESENTATION_V3_BASE_CSS, loadPresentationV3Fonts, paintPresentationV3Slide } from "./slide-painter.js";
+import {
+  PRESENTATION_V3_BASE_CSS,
+  loadPresentationV3Fonts,
+  paintPresentationV3Slide,
+  paintPresentationV3Story,
+} from "./slide-painter.js";
 
 export interface PresentationV3StageOptions {
+  /** Office workbench paper, notes and comments in a scrollable document plane. */
+  readonly layout?: "fit" | "document";
   readonly initialSlide?: number | string;
   readonly fonts?: readonly WordWebFont[];
   readonly media?: PresentationMediaScheduler;
@@ -34,6 +45,9 @@ export class PresentationV3Stage {
   private readonly listeners = new Set<(view: SlideChunkView) => void>();
   private readonly resizeListeners = new Set<(scale: number) => void>();
   private lastScale = 1;
+  private requestedZoom: number | undefined;
+  private documentPlane: HTMLElement | undefined;
+  private readonly reviewChunks = new Set<string>();
   private readonly ownMedia: boolean;
   private readonly fontProbes = new FontProbeCache();
   private fontResults: readonly FontResolution[] = [];
@@ -48,85 +62,491 @@ export class PresentationV3Stage {
   private frame = 0;
   private held = false;
   private dirty = false;
-  constructor(container: HTMLElement, readonly session: PresentationKernelSession, readonly options: PresentationV3StageOptions = {}) {
+  constructor(
+    container: HTMLElement,
+    readonly session: PresentationKernelSession,
+    readonly options: PresentationV3StageOptions = {},
+  ) {
     const document = container.ownerDocument;
-    this.configuredFonts = options.fonts; this.element = document.createElement("div"); this.element.className = "presentation-v3-stage"; this.element.style.cssText = "position:relative;width:100%;height:100%;min-height:240px"; container.append(this.element);
-    this.root = this.element.attachShadow({ mode: "open" }); const style = document.createElement("style"), theme = document.createElement("style"); style.textContent = PRESENTATION_V3_BASE_CSS; theme.textContent = session.getStyles().themeCss; this.themeStyle = theme;
-    this.viewport = document.createElement("div"); this.viewport.className = "presentation-v3-viewport";
-    this.interactionLayer = document.createElement("div"); this.interactionLayer.className = "presentation-v3-overlay";
-    this.root.append(style, theme, this.viewport); this.builder = new PresentationV3SceneBuilder(session.getStyles());
-    this.ownMedia = !options.media; this.media = options.media ?? new PresentationMediaScheduler(session, options.mediaOptions);
+    this.configuredFonts = options.fonts;
+    this.element = document.createElement("div");
+    this.element.className = "presentation-v3-stage";
+    this.element.style.cssText =
+      "position:relative;width:100%;height:100%;min-height:240px";
+    container.append(this.element);
+    this.root = this.element.attachShadow({ mode: "open" });
+    const style = document.createElement("style"),
+      theme = document.createElement("style");
+    style.textContent = PRESENTATION_V3_BASE_CSS;
+    theme.textContent = session.getStyles().themeCss;
+    this.themeStyle = theme;
+    this.viewport = document.createElement("div");
+    this.viewport.className = "presentation-v3-viewport";
+    this.interactionLayer = document.createElement("div");
+    this.interactionLayer.className = "presentation-v3-overlay";
+    if (options.layout === "document") {
+      this.element.style.cssText =
+        "position:relative;width:100%;height:100%;min-height:240px;display:flex;flex-direction:column;overflow:auto;background:#eceef1";
+      style.textContent +=
+        ".presentation-v3-viewport{position:relative;inset:auto;flex:none;margin-block:auto;overflow:visible}.presentation-v3-document{position:absolute;transform-origin:0 0;padding:24px;box-sizing:border-box}.presentation-v3-document>.presentation-v3-slide{position:relative;left:0;top:0;margin:0 0 24px!important}.presentation-v3-document .presentation-v3-comments{display:none}.sdk-ppt-notes,.sdk-ppt-comments{font:14px sans-serif;white-space:pre-wrap;background:#fff;padding:12px;margin:12px 0}.sdk-ppt-notes summary{font-weight:bold;cursor:pointer}.sdk-ppt-comments p{margin:0;line-height:1.2}.sdk-ppt-comments .comment-meta{font:11px sans-serif}";
+    }
+    this.root.append(style, theme, this.viewport);
+    this.builder = new PresentationV3SceneBuilder(session.getStyles());
+    this.ownMedia = !options.media;
+    this.media =
+      options.media ??
+      new PresentationMediaScheduler(session, options.mediaOptions);
     const view = document.defaultView!;
-    const observer = new view.ResizeObserver(() => { if (!this.frame) this.frame = view.requestAnimationFrame(() => { this.frame = 0; this.resize(); }); }); observer.observe(this.element); this.observers.push(() => observer.disconnect());
-    this.observers.push(session.onChange(ids => {
-      if (this.requestedId && (ids.includes(this.requestedId) || !session.getSlides().some(s => s.chunkId === this.requestedId))) {
-        if (this.held) { this.dirty = true; return; }
-        if (!this.refreshPending) { this.refreshPending = true; void Promise.resolve().then(() => { this.refreshPending = false; if (!this.disposed) return this.showSlide(session.getSlides().some(s => s.chunkId === this.requestedId) ? this.requestedId! : 0); return undefined; }).catch(error => options.onError?.(error)); }
-      }
-    }));
+    const observer = new view.ResizeObserver(() => {
+      if (!this.frame)
+        this.frame = view.requestAnimationFrame(() => {
+          this.frame = 0;
+          this.resize();
+        });
+    });
+    observer.observe(this.element);
+    this.observers.push(() => observer.disconnect());
+    this.observers.push(
+      session.onChange((ids) => {
+        if (
+          this.requestedId &&
+          (ids.includes(this.requestedId) ||
+            (this.options.layout === "document" &&
+              ids.some((id) =>
+                this.session
+                  .getSlides()
+                  .some(
+                    (slide) =>
+                      slide.chunkId === id && ((slide.commentCount ?? 0) > 0 || this.reviewChunks.has(id)),
+                  ),
+              )) ||
+            !session.getSlides().some((s) => s.chunkId === this.requestedId))
+        ) {
+          if (this.held) {
+            this.dirty = true;
+            return;
+          }
+          if (!this.refreshPending) {
+            this.refreshPending = true;
+            void Promise.resolve()
+              .then(() => {
+                this.refreshPending = false;
+                if (!this.disposed)
+                  return this.showSlide(
+                    session
+                      .getSlides()
+                      .some((s) => s.chunkId === this.requestedId)
+                      ? this.requestedId!
+                      : 0,
+                  );
+                return undefined;
+              })
+              .catch((error) => options.onError?.(error));
+          }
+        }
+      }),
+    );
     this.ready = this.showSlide(options.initialSlide ?? 0);
   }
-  get fonts(): readonly FontResolution[] { return this.fontResults; }
-  get slide(): HTMLElement | undefined { return this.activePage; }
-  get scene(): PresentationV3Scene | undefined { return this.currentScene; }
-  get activeChunkId(): string | undefined { return this.currentScene?.view.chunkId; }
-  get scale(): number { return this.activePage ? Number(this.activePage.dataset.presentationScale ?? 1) : 1; }
-  get mountedSlideCount(): number { return this.viewport.querySelectorAll(".presentation-v3-slide").length; }
-  onSlide(listener: (view: SlideChunkView) => void): () => void { this.listeners.add(listener); return () => this.listeners.delete(listener); }
-  onResize(listener: (scale: number) => void): () => void { this.resizeListeners.add(listener); return () => { this.resizeListeners.delete(listener); }; }
+  get fonts(): readonly FontResolution[] {
+    return this.fontResults;
+  }
+  get slide(): HTMLElement | undefined {
+    return this.activePage;
+  }
+  get scene(): PresentationV3Scene | undefined {
+    return this.currentScene;
+  }
+  get activeChunkId(): string | undefined {
+    return this.currentScene?.view.chunkId;
+  }
+  get scale(): number {
+    return this.activePage
+      ? Number(this.activePage.dataset.presentationScale ?? 1)
+      : 1;
+  }
+  get mountedSlideCount(): number {
+    return this.viewport.querySelectorAll(".presentation-v3-slide").length;
+  }
+  onSlide(listener: (view: SlideChunkView) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+  onResize(listener: (scale: number) => void): () => void {
+    this.resizeListeners.add(listener);
+    return () => {
+      this.resizeListeners.delete(listener);
+    };
+  }
   /** Keep the active input DOM alive during IME and local reconciliation. */
-  holdRendering(hold: boolean): void { this.held = hold; if (!hold && this.dirty) { this.dirty = false; void this.refresh().catch(error => this.options.onError?.(error)); } }
-  async refresh(): Promise<void> { if (this.requestedId) await this.showSlide(this.requestedId); }
-  async settled(): Promise<void> { await this.work; await Promise.all(this.mediaWork); }
+  holdRendering(hold: boolean): void {
+    this.held = hold;
+    if (!hold && this.dirty) {
+      this.dirty = false;
+      void this.refresh().catch((error) => this.options.onError?.(error));
+    }
+  }
+  async refresh(): Promise<void> {
+    if (this.requestedId) await this.showSlide(this.requestedId);
+  }
+  async settled(): Promise<void> {
+    await this.work;
+    await Promise.all(this.mediaWork);
+  }
   async showSlide(indexOrChunkId: number | string): Promise<void> {
-    if (this.disposed) throw new DocumentError("InvalidOperation", "Presentation stage is disposed.");
-    const slides = this.session.getSlides(), id = typeof indexOrChunkId === "number" ? slides[indexOrChunkId]?.chunkId : indexOrChunkId;
-    if (!id || !slides.some(s => s.chunkId === id)) throw new DocumentError("InvalidOperation", "Slide index is outside the presentation.");
-    if (this.held && id === this.requestedId) { this.dirty = true; return; }
-    this.requestedId = id; const generation = ++this.generation, mediaGeneration = this.media.beginSlide();
+    if (this.disposed)
+      throw new DocumentError(
+        "InvalidOperation",
+        "Presentation stage is disposed.",
+      );
+    const slides = this.session.getSlides(),
+      id =
+        typeof indexOrChunkId === "number"
+          ? slides[indexOrChunkId]?.chunkId
+          : indexOrChunkId;
+    if (!id || !slides.some((s) => s.chunkId === id))
+      throw new DocumentError(
+        "InvalidOperation",
+        "Slide index is outside the presentation.",
+      );
+    if (this.held && id === this.requestedId) {
+      this.dirty = true;
+      return;
+    }
+    this.requestedId = id;
+    const generation = ++this.generation,
+      mediaGeneration = this.media.beginSlide();
     const operation = (async () => {
-      const view = await this.session.loadSlide(id); if (this.disposed || generation !== this.generation) return;
-      const styles = this.session.getStyles();
-      if (this.themeStyle.textContent !== styles.themeCss) this.themeStyle.textContent = styles.themeCss;
-      const scene = this.builder.build(view, styles);
-      await loadPresentationV3Fonts(this.element.ownerDocument, scene, this.configuredFonts);
+      const view = await this.session.loadSlide(id);
       if (this.disposed || generation !== this.generation) return;
-      const page = this.element.ownerDocument.createElement("section"); page.dataset.officeKind = "slide"; page.dataset.slideChunkId = id; page.dataset.nodeId = view.descriptor.rootNodeId;
+      const styles = this.session.getStyles();
+      if (this.themeStyle.textContent !== styles.themeCss)
+        this.themeStyle.textContent = styles.themeCss;
+      const scene = this.builder.build(view, styles);
+      await loadPresentationV3Fonts(
+        this.element.ownerDocument,
+        scene,
+        this.configuredFonts,
+      );
+      if (this.disposed || generation !== this.generation) return;
+      const document = this.element.ownerDocument;
+      const page = document.createElement("section");
+      page.dataset.officeKind = "slide";
+      page.dataset.slideChunkId = id;
+      page.dataset.nodeId = view.descriptor.rootNodeId;
       page.className = "presentation-v3-slide";
       this.mediaWork = [];
-      this.currentScene = scene; this.activePage = page; this.viewport.replaceChildren(page); page.append(this.interactionLayer);
-      paintPresentationV3Slide(page, scene, { assets: styles.presentation.assets, media: this.media, generation: mediaGeneration,
-        observeMedia: (work, element) => this.observeMedia(work, element), insertBefore: this.interactionLayer });
+      this.fontResults = [];
+      this.currentScene = scene;
+      this.activePage = page;
+      if (this.options.layout === "document") {
+        this.documentPlane = document.createElement("div");
+        this.documentPlane.className = "presentation-v3-document";
+        this.documentPlane.append(page);
+        this.viewport.replaceChildren(this.documentPlane);
+      } else this.viewport.replaceChildren(page);
+      page.append(this.interactionLayer);
+      paintPresentationV3Slide(page, scene, {
+        assets: styles.presentation.assets,
+        media: this.media,
+        generation: mediaGeneration,
+        observeMedia: (work, element) => this.observeMedia(work, element),
+        insertBefore: this.interactionLayer,
+      });
+      if (this.documentPlane) {
+        const stories = view.records.stories as unknown as
+          | readonly { kind: string; rootNodeId: string; bodyNodeId?: string }[]
+          | undefined;
+        const notes = stories?.find((story) => story.kind === "notes");
+        if (notes) {
+          const details = document.createElement("details"),
+            summary = document.createElement("summary"),
+            body = document.createElement("p");
+          details.className = "sdk-ppt-notes";
+          summary.textContent = "演讲者备注";
+          body.textContent =
+            view.nodes.get(notes.bodyNodeId ?? notes.rootNodeId)?.text ?? "";
+          details.append(summary, body);
+          details.addEventListener("toggle", () => this.resize());
+          this.documentPlane.append(details);
+        }
+        const reviewViews: SlideChunkView[] = [];
+        this.reviewChunks.clear();
+        for (const descriptor of slides)
+          if (descriptor.chunkId === id || (descriptor.commentCount ?? 0) > 0) {
+            const review =
+              descriptor.chunkId === id
+                ? view
+                : await this.session.loadSlide(descriptor.chunkId);
+            if (this.disposed || generation !== this.generation) return;
+            reviewViews.push(review);
+            this.reviewChunks.add(descriptor.chunkId);
+          }
+        if (reviewViews.some((review) => review.annotations.length)) {
+          const comments = document.createElement("section");
+          comments.className = "sdk-ppt-comments";
+          comments.setAttribute("aria-label", "文档批注预览");
+          let storyNodes = 0;
+          for (const review of reviewViews) {
+            const reviewScene =
+              review === view ? scene : this.builder.build(review, styles);
+            await loadPresentationV3Fonts(
+              document,
+              reviewScene,
+              this.configuredFonts,
+            );
+            if (this.disposed || generation !== this.generation) return;
+            for (const annotation of review.annotations) {
+              const card = document.createElement("section"),
+                meta = document.createElement("p");
+              meta.className = "comment-meta";
+              meta.textContent = [
+                annotation.original?.author?.name,
+                annotation.original?.date,
+                annotation.status === "open" ? "待处理" : annotation.status,
+              ]
+                .filter(Boolean)
+                .join(" · ");
+              card.append(meta);
+              if (
+                annotation.original &&
+                "bodyNodeId" in annotation.original &&
+                annotation.original.bodyNodeId
+              )
+                paintPresentationV3Story(
+                  card,
+                  reviewScene,
+                  annotation.original.bodyNodeId,
+                  styles.themeCss,
+                );
+              else {
+                const body = document.createElement("p");
+                body.textContent = annotation.body;
+                card.append(body);
+              }
+              for (const reply of annotation.original?.replies ?? []) {
+                const replyMeta = document.createElement("p");
+                replyMeta.className = "comment-meta";
+                replyMeta.textContent =
+                  [reply.author?.name, reply.date].filter(Boolean).join(" · ") +
+                  "：";
+                card.append(replyMeta);
+                if ("bodyNodeId" in reply && reply.bodyNodeId)
+                  paintPresentationV3Story(
+                    card,
+                    reviewScene,
+                    reply.bodyNodeId,
+                    styles.themeCss,
+                  );
+                else if ("body" in reply) {
+                  const text = document.createElement("p");
+                  text.textContent = String(reply.body);
+                  card.append(text);
+                }
+              }
+              storyNodes += card.querySelectorAll("*").length + 1;
+              if (storyNodes > (this.options.maxNodes ?? 50000)) throw new DocumentError("ResourceLimitExceeded", "Presentation comment preview exceeds its DOM node budget.");
+              comments.append(card);
+            }
+          }
+          this.documentPlane.append(comments);
+          resolvePreviewFontsInScope(
+            document,
+            comments,
+            "[data-office-font-role]",
+            this.fontProbes,
+          );
+        }
+        const resolutions = this.auditFonts(true),
+          substitutions = resolutions.filter((font) => font.substituted);
+        if (substitutions.length) {
+          const note = document.createElement("p");
+          note.className = "sdk-font-note";
+          note.style.cssText =
+            "font:12px sans-serif;color:#694800;margin:12px 0 0";
+          note.textContent =
+            "字体替代：" +
+            substitutions
+              .map((font) => font.requestedFamily + " → " + font.selectedFamily)
+              .join("；") +
+            "。";
+          this.documentPlane.append(note);
+        }
+      }
       this.resize();
-      const count = page.querySelectorAll("*").length;
-      if (count > (this.options.maxNodes ?? 50000)) { page.replaceChildren(); throw new DocumentError("ResourceLimitExceeded", "The active slide exceeds its DOM node budget."); }
-      this.listeners.forEach(listener => listener(view));
+      const count = (this.documentPlane ?? page).querySelectorAll("*").length;
+      if (count > (this.options.maxNodes ?? 50000)) {
+        page.replaceChildren();
+        throw new DocumentError(
+          "ResourceLimitExceeded",
+          "The active slide exceeds its DOM node budget.",
+        );
+      }
+      this.listeners.forEach((listener) => listener(view));
       if (this.options.prewarm !== false) {
-        const index = slides.findIndex(s => s.chunkId === id);
-        void this.session.ensureChunksLoaded([slides[index - 1]?.chunkId, slides[index + 1]?.chunkId].filter((s): s is string => !!s)).catch(error => this.options.onError?.(error));
+        const index = slides.findIndex((s) => s.chunkId === id);
+        void this.session
+          .ensureChunksLoaded(
+            [slides[index - 1]?.chunkId, slides[index + 1]?.chunkId].filter(
+              (s): s is string => !!s,
+            ),
+          )
+          .catch((error) => this.options.onError?.(error));
       }
     })();
-    this.work = operation; await operation;
+    this.work = operation;
+    await operation;
   }
   private observeMedia(work: Promise<unknown>, element: HTMLElement): void {
-    const safe = work.catch(error => { if (!this.disposed && element.isConnected) { element.dataset.mediaError = "true"; element.setAttribute("aria-label", "媒体不可用"); this.options.onError?.(error); } }); this.mediaWork.push(safe);
+    const safe = work.catch((error) => {
+      if (!this.disposed && element.isConnected) {
+        element.dataset.mediaError = "true";
+        element.setAttribute("aria-label", "媒体不可用");
+        this.options.onError?.(error);
+      }
+    });
+    this.mediaWork.push(safe);
   }
   auditFonts(applyFallbacks = true): readonly FontResolution[] {
     if (!this.activePage) return [];
-    const families = applyFallbacks ? [] : [...this.activePage.querySelectorAll<HTMLElement>("[data-office-font-role]")].map(node => ({ node, family: node.style.fontFamily }));
-    this.fontResults = resolvePreviewFontsInScope(this.element.ownerDocument, this.activePage, "[data-office-font-role]", this.fontProbes);
-    for (const { node, family } of families) { if (family) node.style.fontFamily = family; else node.style.removeProperty("font-family"); }
+    const families = applyFallbacks
+      ? []
+      : [
+          ...this.activePage.querySelectorAll<HTMLElement>(
+            "[data-office-font-role]",
+          ),
+        ].map((node) => ({ node, family: node.style.fontFamily }));
+    const resolved = resolvePreviewFontsInScope(
+      this.element.ownerDocument,
+      this.activePage,
+      "[data-office-font-role]",
+      this.fontProbes,
+    );
+    const diagnostics = new Map(
+      (!applyFallbacks && this.documentPlane ? this.fontResults : []).map(
+        (font) => [font.requestedFamily + "\0" + font.selectedFamily, font],
+      ),
+    );
+    for (const font of resolved)
+      diagnostics.set(font.requestedFamily + "\0" + font.selectedFamily, font);
+    this.fontResults = [...diagnostics.values()];
+    for (const { node, family } of families) {
+      if (family) node.style.fontFamily = family;
+      else node.style.removeProperty("font-family");
+    }
     return this.fontResults;
   }
-  objectElement(nodeId: string): HTMLElement | undefined { return [...this.activePage?.querySelectorAll<HTMLElement>("[data-presentation-object]") ?? []].find(node => node.dataset.nodeId === nodeId); }
+  objectElement(nodeId: string): HTMLElement | undefined {
+    return [
+      ...(this.activePage?.querySelectorAll<HTMLElement>(
+        "[data-presentation-object]",
+      ) ?? []),
+    ].find((node) => node.dataset.nodeId === nodeId);
+  }
   async loadTextFonts(families: readonly string[]): Promise<void> {
     if (!this.configuredFonts?.length || !families.length) return;
-    const requested = collectDocumentFontNames({ html: "", styles: [{ css: families.map(family => "font-family:" + family).join(";") }] });
+    const requested = collectDocumentFontNames({
+      html: "",
+      styles: [
+        { css: families.map((family) => "font-family:" + family).join(";") },
+      ],
+    });
     if (!requested.size) return;
-    await loadWordWebFonts(this.element.ownerDocument, this.configuredFonts, requested); this.fontProbes.clear();
+    await loadWordWebFonts(
+      this.element.ownerDocument,
+      this.configuredFonts,
+      requested,
+    );
+    this.fontProbes.clear();
   }
-  setFonts(fonts: readonly WordWebFont[]): void { this.fontProbes.clear(); this.configuredFonts = fonts; if (this.activePage) void this.refresh().catch(error => this.options.onError?.(error)); }
-  resize(): void { if (!this.activePage || !this.currentScene) return; const width = this.element.clientWidth || this.currentScene.width * 4 / 3, height = this.element.clientHeight || this.currentScene.height * 4 / 3, scale = Math.max(.01, Math.min(width / (this.currentScene.width * 4 / 3), height / (this.currentScene.height * 4 / 3))); this.activePage.style.transform = `scale(${scale})`; this.activePage.style.left = (width - this.currentScene.width * 4 / 3 * scale) / 2 + "px"; this.activePage.style.top = (height - this.currentScene.height * 4 / 3 * scale) / 2 + "px"; this.activePage.dataset.presentationScale = String(scale); if (scale !== this.lastScale) { this.lastScale = scale; this.resizeListeners.forEach(listener => listener(scale)); } }
-  dispose(): void { if (this.disposed) return; this.disposed = true; this.generation++; for (const off of this.observers.splice(0)) off(); if (this.frame) this.element.ownerDocument.defaultView!.cancelAnimationFrame(this.frame); this.frame = 0; if (this.ownMedia) this.media.dispose(); else this.media.beginSlide(); this.listeners.clear(); this.resizeListeners.clear(); this.fontProbes.clear(); this.fontResults = []; this.viewport.replaceChildren(); this.root.replaceChildren(); this.element.remove(); this.activePage = undefined; this.currentScene = undefined; }
+  setFonts(fonts: readonly WordWebFont[]): void {
+    this.fontProbes.clear();
+    this.configuredFonts = fonts;
+    if (this.activePage)
+      void this.refresh().catch((error) => this.options.onError?.(error));
+  }
+  /** Changes only the view; undefined restores the initial Office fit rule. */
+  setZoom(value?: number): void {
+    if (
+      value !== undefined &&
+      (!Number.isFinite(value) || value < 0.25 || value > 4)
+    )
+      throw new DocumentError(
+        "InvalidOperation",
+        "Slide zoom must be between 25% and 400%.",
+      );
+    this.requestedZoom = value;
+    this.resize();
+  }
+  resize(): void {
+    if (!this.activePage || !this.currentScene) return;
+    const width = this.element.clientWidth || (this.currentScene.width * 4) / 3,
+      height = this.element.clientHeight || (this.currentScene.height * 4) / 3;
+    const pageWidth = (this.currentScene.width * 4) / 3,
+      pageHeight = (this.currentScene.height * 4) / 3;
+    const documentMode = !!this.documentPlane;
+    const scale =
+      this.requestedZoom ??
+      (documentMode
+        ? Math.max(
+            0.5,
+            Math.min(
+              1,
+              Math.floor(
+                Math.min(width / (pageWidth + 48), height / (pageHeight + 48)) *
+                  20,
+              ) / 20,
+            ),
+          )
+        : Math.max(0.01, Math.min(width / pageWidth, height / pageHeight)));
+    if (this.documentPlane) {
+      this.activePage.style.transform = "none";
+      this.activePage.style.left = "0";
+      this.activePage.style.top = "0";
+      this.documentPlane.style.width = pageWidth + 48 + "px";
+      this.documentPlane.style.transform = `scale(${scale})`;
+      this.documentPlane.style.left =
+        Math.max(0, (width - (pageWidth + 48) * scale) / 2) + "px";
+      this.viewport.style.width =
+        Math.max(width, (pageWidth + 48) * scale) + "px";
+      this.viewport.style.height =
+        this.documentPlane.offsetHeight * scale + "px";
+    } else {
+      this.activePage.style.transform = `scale(${scale})`;
+      this.activePage.style.left = (width - pageWidth * scale) / 2 + "px";
+      this.activePage.style.top = (height - pageHeight * scale) / 2 + "px";
+    }
+    this.activePage.dataset.presentationScale = String(scale);
+    if (scale !== this.lastScale) {
+      this.lastScale = scale;
+      this.resizeListeners.forEach((listener) => listener(scale));
+    }
+  }
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.generation++;
+    for (const off of this.observers.splice(0)) off();
+    if (this.frame)
+      this.element.ownerDocument.defaultView!.cancelAnimationFrame(this.frame);
+    this.frame = 0;
+    if (this.ownMedia) this.media.dispose();
+    else this.media.beginSlide();
+    this.listeners.clear();
+    this.resizeListeners.clear();
+    this.fontProbes.clear();
+    this.fontResults = [];
+    this.viewport.replaceChildren();
+    this.root.replaceChildren();
+    this.element.remove();
+    this.activePage = undefined;
+    this.currentScene = undefined;
+  }
 }
-export function mountPresentationV3Stage(container: HTMLElement, session: PresentationKernelSession, options?: PresentationV3StageOptions): PresentationV3Stage { return new PresentationV3Stage(container, session, options); }
+export function mountPresentationV3Stage(
+  container: HTMLElement,
+  session: PresentationKernelSession,
+  options?: PresentationV3StageOptions,
+): PresentationV3Stage {
+  return new PresentationV3Stage(container, session, options);
+}

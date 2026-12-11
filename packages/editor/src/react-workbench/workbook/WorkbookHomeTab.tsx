@@ -105,7 +105,7 @@ export function WorkbookHomeTab({
   controller: c,
 }: WorkbookHomeTabProps): ReactElement {
   const format = c.state.format,
-    font = (format?.fontFamily ?? "")
+    font = (format?.eastAsia ?? format?.fontFamily ?? "")
       .split(",")[0]!
       .trim()
       .replace(/^['"]|['"]$/g, ""),

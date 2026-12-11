@@ -556,7 +556,8 @@ export function PresentationPanels({
     const r = runtime,
       document = rail.current.ownerDocument,
       strip = new PresentationThumbnailStrip(rail.current, r.editor.session, {
-        width: 110,
+        width: document.defaultView!.innerWidth <= 1100 ? 68 : 102,
+        pitch: document.defaultView!.innerWidth <= 1100 ? 80 : 100,
         maxEntries: 64,
         maxBytes: 24000000,
         onSelect: (id) => {
@@ -595,7 +596,14 @@ export function PresentationPanels({
           title =
             String(state!.slides.indexOf(slide) + 1) +
             ". " +
-            (slide.title || "幻灯片");
+            (() => {
+              const source = runtime?.editor.session
+                .getSlides()
+                .find((s) => s.chunkId === slide.chunkId)?.slide;
+              return source
+                ? source.name + (source.hidden ? "（隐藏）" : "")
+                : slide.title || "幻灯片";
+            })();
         if (caption && caption.textContent !== title)
           caption.textContent = title;
         item.title =

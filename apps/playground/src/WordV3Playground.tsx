@@ -23,7 +23,7 @@ export function WordV3Playground({ initialFile, onBack }: { readonly initialFile
   async function open(file?: File, example?: string): Promise<void> {
     if (file && file.size > 64 * 1024 * 1024) { report(new Error("文件不得超过 64 MiB。")); return; }
     const token = ++generation.current; abort.current?.abort(); const controller = new AbortController(); abort.current = controller;
-    setBusy(true); setError(""); setMode("readonly"); setOpened(undefined); const previous = active.current; active.current = undefined; let next: OpenedWord | undefined;
+    setBusy(true); setError(""); setMode("edit"); setOpened(undefined); const previous = active.current; active.current = undefined; let next: OpenedWord | undefined;
     try {
       await release(previous); const documentId = createOpaqueId(), store = new InMemoryChunkStore({ formatVersion: 2, documentId, kind: "document", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
       if (file || example) {
@@ -37,7 +37,7 @@ export function WordV3Playground({ initialFile, onBack }: { readonly initialFile
       if (token !== generation.current) return;
       next = { store, session: createWordKernelSession({ actorId: "playground-human", store, clientOptions: { inlineFallback: true } }) }; await next.session.open();
       if (token !== generation.current) { await release(next); return; }
-      active.current = next; setName(file?.name ?? example ?? "新建文档.docx"); setOpened(next);
+      active.current = next; setName(file?.name ?? example ?? "未命名文档"); setOpened(next);
     } catch (failure) { if (active.current === next) active.current = undefined; await release(next).catch(() => {}); if (token === generation.current) { report(failure); setBusy(false); } }
   }
   useEffect(() => { void open(initialFile); return () => { generation.current++; abort.current?.abort(); const value = active.current; active.current = undefined; void release(value).catch(() => {}); }; }, []);

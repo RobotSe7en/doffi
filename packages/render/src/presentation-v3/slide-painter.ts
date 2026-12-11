@@ -1,4 +1,4 @@
-import { DocumentError, evaluatePresentationCustomGeometry, evaluatePresentationPreset, slideMarksStyle } from "@doffi/core";
+import { SourceStyleResolver, DEFAULT_DOCUMENT_READ_LIMITS, DocumentError, evaluatePresentationCustomGeometry, evaluatePresentationPreset, slideMarksStyle } from "@doffi/core";
 import type { PresentationCasReference, PresentationGeometry, SlideNodeView, SourceStyleNode } from "@doffi/core";
 import { createDrawingGeometryView } from "../drawing-geometry.js";
 import { formatChartNumber } from "../presentation/chart.js";
@@ -155,13 +155,25 @@ function presentationSourceNode(document: Document, node: SlideNodeView, scene: 
     return element;
   }
 
-function decoratePresentationText(content: HTMLElement): void {
+/** Read-only story projection through the same source CSS and mark renderer as slide text. */
+export function paintPresentationV3Story(container: HTMLElement, scene: PresentationV3Scene, nodeId: string, themeCss: string): void {
+  const root=scene.view.nodes.get(nodeId);if(!root)return;
+  const sources=new Map(scene.sources);
+  const article:SourceStyleNode={tag:"article",attrs:{class:"presentation-default"},parent:undefined};
+  const parent:SourceStyleNode={tag:"section",attrs:{class:"sdk-ppt-comments"},parent:article};
+  const resolver=new SourceStyleResolver([".sdk-ppt-comments{font-family:sans-serif;font-size:14px}p{margin:0;line-height:1.2}",themeCss],DEFAULT_DOCUMENT_READ_LIMITS);
+  const visit=(node:SlideNodeView,owner:SourceStyleNode):void=>{const source={tag:node.tagName,attrs:node.attributes,parent:owner};sources.set(node.nodeId,source);node.children.forEach(child=>visit(child,source));};visit(root,parent);
+  container.append(presentationSourceNode(container.ownerDocument,root,{...scene,sources,resolver}));decoratePresentationText(container,false);
+}
+
+function decoratePresentationText(content: HTMLElement, typographyEnabled = true): void {
     const document = content.ownerDocument, view = document.defaultView!, walker = document.createTreeWalker(content, view.NodeFilter.SHOW_TEXT), texts: Text[] = [];
     for (let node = walker.nextNode(); node; node = walker.nextNode()) if (node.textContent) texts.push(node as Text);
     for (const text of texts) {
       const parent = text.parentElement!, computed = view.getComputedStyle(parent), fragment = document.createDocumentFragment();
       for (const segment of officeFontSegments(text.data)) { const span = document.createElement("span"); span.dataset.officeFontRole = segment.role; span.textContent = segment.text; if (computed.getPropertyValue("--office-text-color").trim()) span.style.color = resolvedColor(document, computed, "--office-text"); const family = computed.getPropertyValue("--office-font-" + segment.role).trim(); if (family) span.style.fontFamily = family; fragment.append(span); } text.replaceWith(fragment);
     }
+    if (!typographyEnabled) return;
     const typography = new PresentationTypography(); for (const p of content.querySelectorAll<HTMLElement>("p,li")) typography.prepareParagraph(p);
   }
 

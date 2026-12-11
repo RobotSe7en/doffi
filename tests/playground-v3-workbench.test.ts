@@ -31,10 +31,10 @@ async function disableSecureContextApis(page: Page): Promise<void> {
 async function open(kind: "Word" | "Excel" | "PPT"): Promise<{ page: Page; errors: string[] }> {
   const page = await browser.newPage({ viewport: { width: 1600, height: 1100 } }); page.setDefaultTimeout(30000); await disableSecureContextApis(page);
   const errors: string[] = []; page.on("pageerror", error => errors.push(error.message));
-  await page.goto(origin); await page.getByRole("button", { name: "新建 " + kind, exact: true }).click();
+  await page.goto(origin); if(kind === "Excel") {await page.getByRole("link",{name:"试用 Workbook v3",exact:true}).click();} else await page.getByRole("button", { name: "新建 " + kind, exact: true }).click();
   await page.waitForFunction(() => (document.querySelector('header button[aria-label="返回首页"]') as HTMLButtonElement | null)?.disabled === false);
   expect(await page.evaluate(() => isSecureContext)).toBe(false);
-  await page.getByRole("button", { name: "切换编辑", exact: true }).click();
+  if(await page.getByRole("button", { name: "切换编辑", exact: true }).isVisible()) await page.getByRole("button", { name: "切换编辑", exact: true }).click();
   await expect.poll(() => page.locator(".wb-ribbon").isVisible()).toBe(true);
   const geometry = await page.locator(".wb-ribbon").evaluate(element => ({ height: element.getBoundingClientRect().height, nativeGroups: element.querySelectorAll("fieldset.wb-group").length, compactFontLabels: [...element.querySelectorAll(".font-group .ribbon-font-selects .ribbon-tool > span:last-child")].every(label => getComputedStyle(label).display === "none") }));
   expect(geometry.height).toBeLessThanOrEqual(90); expect(geometry.nativeGroups).toBe(0); expect(geometry.compactFontLabels).toBe(true);
@@ -134,7 +134,7 @@ it("edits Word text, lists and tables, replaces atomically and reopens the DOCX 
     await expect.poll(async () => (await tableGeometry()).width).toBeGreaterThan(200); expect((await tableGeometry()).border).toBeGreaterThan(0);
     await page.getByRole("button", { name: "切换查看", exact: true }).click();
     await expect.poll(async () => (await tableGeometry()).width).toBeGreaterThan(200); expect((await tableGeometry()).border).toBeGreaterThan(0);
-    await page.getByRole("button", { name: "切换编辑", exact: true }).click();
+    if(await page.getByRole("button", { name: "切换编辑", exact: true }).isVisible()) await page.getByRole("button", { name: "切换编辑", exact: true }).click();
     await workbenchTab(page, "开始");
     await page.getByRole("button", { name: "替换", exact: true }).click();
     await page.getByRole("textbox", { name: "Word 查找内容", exact: true }).fill("needle");
@@ -178,9 +178,9 @@ it("creates a local workbook, preserves styled formulas and relative copies, the
   const page = await browser.newPage({ viewport: { width: 1600, height: 1100 } }), errors: string[] = [], downloads: string[] = [];
   page.setDefaultTimeout(30000); await disableSecureContextApis(page); page.on("pageerror", error => errors.push(error.message)); page.on("request", request => { if (/\.xlsx(?:\?|$)/i.test(request.url())) downloads.push(request.url()); });
   try {
-    await page.goto(origin); await page.getByRole("button", { name: "新建 Excel", exact: true }).click();
+    await page.goto(origin);await page.getByRole("link",{name:"试用 Workbook v3",exact:true}).click();
     await page.waitForFunction(() => (document.querySelector('header button[aria-label="返回首页"]') as HTMLButtonElement | null)?.disabled === false); expect(downloads).toEqual([]);
-    await page.getByRole("button", { name: "切换编辑", exact: true }).click();
+    if(await page.getByRole("button", { name: "切换编辑", exact: true }).isVisible()) await page.getByRole("button", { name: "切换编辑", exact: true }).click();
     await workbookAddress(page, "A1:B3");
     for (const [address, value] of [["A1", "10"], ["A2", "20"], ["A3", "30"], ["B1", "1"], ["B2", "2"], ["B3", "=SUM(A1:A2)"]]) { await workbookAddress(page, address!); await workbookFormula(page, value!); }
     await workbookAddress(page, "B3"); await expect.poll(() => page.getByRole("textbox", { name: "公式栏", exact: true }).inputValue()).toBe("=SUM(A1:A2)");
@@ -222,13 +222,13 @@ it("edits presentation objects and notes, clones atomically, exits fullscreen an
     expect(await page.locator(".presentation-v3-editor [role=toolbar]").count()).toBe(0);
   };
   try {
-    expect(await page.getByRole("button", { name: "切换查看", exact: true }).count()).toBe(1);
+    await page.getByRole("button",{name:"文件菜单",exact:true}).click(); expect(await page.getByRole("menuitem",{name:"切换查看",exact:true}).count()).toBe(1); await page.keyboard.press("Escape");
     await workbenchTab(page,"视图"); await page.getByRole("button",{name:"备注",exact:true}).click();
     expect(await page.getByRole("textbox", { name: "演讲者备注", exact: true }).count()).toBe(1);
     const stage = await page.locator(".presentation-v3-stage").elementHandle();
     const paper = await page.locator(".presentation-v3-stage .presentation-v3-slide").elementHandle();
-    await page.getByRole("button", { name: "切换查看", exact: true }).click();
-    await page.getByRole("button", { name: "切换编辑", exact: true }).click();
+    await page.getByRole("button",{name:"文件菜单",exact:true}).click(); await page.getByRole("menuitem",{name:"切换查看",exact:true}).click();
+    await page.getByRole("button",{name:"文件菜单",exact:true}).click(); await page.getByRole("menuitem",{name:"切换编辑",exact:true}).click();
     expect(await stage!.evaluate(element => element === document.querySelector(".presentation-v3-stage"))).toBe(true);
     expect(await paper!.evaluate(element => element === document.querySelector(".presentation-v3-stage")!.shadowRoot!.querySelector(".presentation-v3-slide"))).toBe(true);
 
@@ -326,10 +326,10 @@ it("clears chart diagnostics when switching to an existing blank worksheet and r
     await page.getByRole("button",{name:"文件菜单",exact:true}).click();
     await page.getByRole("combobox", { name: "工作簿示例", exact: true }).selectOption("07-three-charts.xlsx");
     await page.waitForFunction(() => (document.querySelector('header button[aria-label="返回首页"]') as HTMLButtonElement | null)?.disabled === false);
-    await page.getByRole("button", { name: "切换编辑", exact: true }).click();
+    if(await page.getByRole("button", { name: "切换编辑", exact: true }).isVisible()) await page.getByRole("button", { name: "切换编辑", exact: true }).click();
     const sheetTabs = page.getByRole("tablist", { name: "工作表", exact: true }).getByRole("tab");
     const original = (await sheetTabs.first().textContent())!;
-    await page.getByRole("button", { name: "新增工作表", exact: true }).click();
+    await page.getByRole("tablist",{name:"工作表",exact:true}).click({button:"right"}); await page.getByRole("button", { name: "新增工作表", exact: true }).click(); await page.keyboard.press("Escape");
     await expect.poll(() => sheetTabs.count()).toBe(2);
     const blank = (await sheetTabs.last().textContent())!;
     await page.getByRole("tablist", { name: "工作表", exact: true }).getByRole("tab", { name: original, exact: true }).click();
@@ -352,7 +352,7 @@ it("uses Word key tips, body/table context menus and transactional link dialogs 
     await page.getByRole("button",{name:"文件菜单",exact:true}).click();
     await page.getByLabel("Word v3 打开 DOCX", { exact: true }).setInputFiles({ name: "seed.docx", mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", buffer: Buffer.from(seed) });
     await expect.poll(() => page.locator('[data-doffi-workbench="document"] header h1').textContent()).toBe("seed.docx");
-    await page.getByRole("button", { name: "切换编辑", exact: true }).click(); await wordCaret(page, "SDK link text", true, false, true);
+    if(await page.getByRole("button", { name: "切换编辑", exact: true }).isVisible()) await page.getByRole("button", { name: "切换编辑", exact: true }).click(); await wordCaret(page, "SDK link text", true, false, true);
     expect(await quickAction(page, "撤销").isEnabled()).toBe(false);
     await page.keyboard.press("Alt"); expect(await page.locator(".office-keytip").count()).toBeGreaterThan(0); await page.keyboard.press("n");
     expect(await page.getByRole("tablist", { name: "功能区", exact: true }).getByRole("tab", { selected: true }).textContent()).toBe("插入");

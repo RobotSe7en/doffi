@@ -1,3 +1,4 @@
+import { OfficeIcon } from "../icons.js";
 import { WordTableDesign, WordTableLayout } from "./WordTableTabs.js";
 import { OfficeRibbonCatalog } from "../OfficeRibbonCatalog.js";
 import { OfficeRibbonMenu } from "../OfficeRibbonMenu.js";
@@ -119,6 +120,7 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
           ).catch((e) => this.report(e));
       },
     });
+    this.editor.canvas.stage.style.outline = "none";
     ensureWorkbenchStyle(
       this.editor.canvas.stage,
       "doffi-workbench-word",
@@ -191,6 +193,21 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
     this.ready = this.editor.ready.then(() => {
       if (!this.disposed) {
         this.loaded = true;
+        if (this.editor.mode === "edit" && !this.editor.selection.range) {
+          const node = this.editor.canvas.stage.querySelector<HTMLElement>(
+              "[data-word-source-node]",
+            ),
+            chunk = node?.closest<HTMLElement>("[data-word-chunk-id]");
+          if (node?.dataset.wordSourceNode && chunk?.dataset.wordChunkId) {
+            const point = {
+              chunkId: chunk.dataset.wordChunkId,
+              nodeId: node.dataset.wordSourceNode,
+              offset: 0,
+            };
+            this.editor.selection.set(point, point);
+            this.editor.changedSelection();
+          }
+        }
         this.refresh();
       }
     });
@@ -1300,21 +1317,37 @@ export function WordWorkbench(props: WordWorkbenchProps): ReactElement {
   };
   const status = (
     <>
-      <span className="wb-word-status-part">
-        <span>{`第 ${(state?.pageIndex ?? 0) + 1} / ${state?.pageCount ?? 0} 页`}</span>
-        <span>{e?.mode === "edit" ? "编辑" : "查看"}</span>
-        <span>
+      <span className="wb-word-status-part wb-status-summary">
+        <span>{`共 ${state?.pageCount ?? 0} 页`}</span>
+        <span>简体中文(中国大陆)</span>
+        <span className="wb-visually-hidden">
+          {`第 ${(state?.pageIndex ?? 0) + 1} / ${state?.pageCount ?? 0} 页 · ${e?.mode === "edit" ? "编辑" : "查看"} · 修订 ${state?.counts.revisions ?? 0} · 批注 ${state?.counts.annotations ?? 0}`}
           {state?.inTable
-            ? `表格 · 第 ${state.inTable.row + 1} 行，第 ${state.inTable.col + 1} 列`
+            ? ` · 表格 · 第 ${state.inTable.row + 1} 行，第 ${state.inTable.col + 1} 列`
             : ""}
         </span>
-        <span className="wb-word-status-counts">
-          修订 {state?.counts.revisions ?? 0} · 批注{" "}
-          {state?.counts.annotations ?? 0}
-        </span>
       </span>
-      <span className="wb-word-status-part">
+      <span className="wb-word-status-part wb-status-controls">
+        <button
+          type="button"
+          title="页面视图"
+          aria-label="页面视图"
+          aria-pressed="true"
+          disabled={disabled}
+          onClick={() => runtime?.setZoom(state?.zoom ?? 1)}
+        >
+          <OfficeIcon name="file" size={14} />
+        </button>
+        <button
+          type="button"
+          title="连续视图尚未迁移"
+          aria-label="连续视图"
+          disabled
+        >
+          <OfficeIcon name="globe" size={14} />
+        </button>
         <form
+          data-multiple={(state?.pageCount ?? 0) > 1}
           aria-label="转到页面"
           onSubmit={(event) => {
             event.preventDefault();
@@ -1376,9 +1409,11 @@ export function WordWorkbench(props: WordWorkbenchProps): ReactElement {
           disabled={disabled || (state?.zoom ?? 1) >= 3}
           onClick={() => runtime?.setZoom((state?.zoom ?? 1) + 0.25)}
         >
-          +
+          ＋
         </button>
-        <span>{Math.round((state?.zoom ?? 1) * 100)}%</span>
+        <span className="wb-zoom-number">
+          {Math.round((state?.zoom ?? 1) * 100)}%
+        </span>
       </span>
     </>
   );

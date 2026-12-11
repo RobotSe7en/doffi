@@ -7,6 +7,7 @@ import type { PresentationV3Scene, PresentationV3SceneObject } from "./scene.js"
 
 export interface PresentationThumbnailStripOptions {
   readonly width?: number;
+  readonly pitch?: number;
   readonly overscan?: number;
   readonly maxEntries?: number;
   readonly maxBytes?: number;
@@ -93,8 +94,8 @@ export class PresentationThumbnailStrip {
   private readonly maxBytes: number;
   constructor(container: HTMLElement, readonly session: PresentationKernelSession, readonly options: PresentationThumbnailStripOptions = {}) {
     this.maxBytes = options.maxBytes ?? 24_000_000;
-    this.width = options.width ?? 200; const size = session.getStyles().presentation.metadata.presentation.size; this.height = Math.max(1, Math.round(this.width * size.height / size.width)); this.pitch = this.height + 30;
-    if (!Number.isFinite(this.width) || this.width < 16 || this.width > 1024 || !Number.isSafeInteger(options.overscan ?? 2) || (options.overscan ?? 2) < 0 || (options.overscan ?? 2) > 10) throw new DocumentError("InvalidOperation", "Invalid thumbnail viewport.");
+    this.width = options.width ?? 200; const size = session.getStyles().presentation.metadata.presentation.size; this.height = Math.max(1, Math.round(this.width * size.height / size.width)); this.pitch = options.pitch ?? this.height + 30;
+    if (!Number.isFinite(this.pitch) || this.pitch < this.height || this.pitch > 2048 || !Number.isFinite(this.width) || this.width < 16 || this.width > 1024 || !Number.isSafeInteger(options.overscan ?? 2) || (options.overscan ?? 2) < 0 || (options.overscan ?? 2) > 10) throw new DocumentError("InvalidOperation", "Invalid thumbnail viewport.");
     const document = container.ownerDocument; this.element = document.createElement("nav"); this.element.className = "presentation-v3-thumbnails"; this.element.setAttribute("aria-label", "幻灯片缩略图"); this.element.style.cssText = `position:relative;overflow:auto;height:100%;min-height:120px;width:${this.width + 24}px;background:#f1f3f6`;
     this.track = document.createElement("div"); this.track.style.cssText = "position:relative;width:100%"; this.element.append(this.track); container.append(this.element); this.builder = new PresentationV3SceneBuilder(session.getStyles()); this.cache = new PresentationThumbnailCache(options.maxEntries, options.maxBytes);
     const schedule = (): void => { if (!this.frame && !this.disposed) this.frame = document.defaultView!.requestAnimationFrame(() => { this.frame = 0; void this.refresh().catch(error => options.onError?.(error)); }); };

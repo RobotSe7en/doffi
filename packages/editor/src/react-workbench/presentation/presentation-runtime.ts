@@ -767,7 +767,7 @@ export function createPresentationRuntime(
       enabled: () => !state?.presenting,
       run: () => startSlideShow(true),
     },
-    command("fit", "幻灯片适应窗口", () => current().stage.resize(), false),
+    command("fit", "幻灯片适应窗口", () => current().stage.setZoom(), false),
   ];
 
   const registry = createWorkbenchCommandRegistry(specs, () => ({
@@ -849,6 +849,7 @@ export function createPresentationRuntime(
   editor = mountPresentationV3Editor(hostElement, session, {
     ...options,
     stage: {
+      layout: "document",
       ...options.stage,
       ...(options.fonts ? { fonts: options.fonts } : {}),
     },

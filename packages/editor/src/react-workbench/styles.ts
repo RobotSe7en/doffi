@@ -1430,7 +1430,7 @@ export const workbenchChromeStyles: string = /* css */ `
   gap: 8px;
   height: 25px;
   min-height: 25px;
-  padding: 2px 14px;
+  padding: 2px 16px;
   border-top: 1px solid #ddd;
   background: #f5f5f5;
   color: #666;
@@ -1440,9 +1440,16 @@ export const workbenchChromeStyles: string = /* css */ `
   white-space: nowrap;
 }
 
+.doffi-wb-root .wb-status-summary {display:flex;align-items:center;gap:18px;min-width:0;overflow:hidden}
+.doffi-wb-root .wb-status-controls {display:flex;align-items:center;gap:2px}
+.doffi-wb-root .wb-status button {display:inline-flex;align-items:center;justify-content:center;padding:3px 6px;border:0;border-radius:0;background:transparent;font:inherit;color:inherit;cursor:pointer}
+.doffi-wb-root .wb-status button[aria-pressed=true] {background:#dedede}
+.doffi-wb-root .wb-status button:disabled {opacity:.35;cursor:default}
+.doffi-wb-root .wb-zoom-number {min-width:42px;text-align:right}
+.doffi-wb-root .wb-visually-hidden {position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
 .doffi-wb-root .wb-status input[type="range"] {
   appearance: none;
-  width: 100px;
+  width: 120px;
   height: 2px;
   min-height: 2px;
   background: #bbb;
@@ -1485,15 +1492,16 @@ export const workbenchChromeStyles: string = /* css */ `
 .doffi-wb-root .wb-combobox > input {
   border-radius: 3px 0 0 3px;
   border: 0;
-  width: 100px;
+  width: 100%;
+  flex: 1;
   padding: 2px 5px;
   min-width: 0;
   font-size: 11px;
 }
 
-.doffi-wb-root .font-size-field > input {
-  width: 50px;
-}
+.doffi-wb-root .font-family-field {width:100px}
+.doffi-wb-root .font-size-field {width:54px}
+.doffi-wb-root .font-size-field > input {width:100%}
 
 .doffi-wb-root .wb-combobox > button {
   border-radius: 0;

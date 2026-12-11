@@ -3,16 +3,18 @@ export const presentationWorkbenchStyles: string = `
   position: relative;
   display: flex;
   flex-direction: column;
-  flex: 0 0 134px;
-  width: 134px;
+  flex: 0 0 135px;
+  width: 135px;
   min-height: 0;
-  background: #f3f3f3;
+  align-self: flex-start;
+  height: calc(100% - 43px);
+  background: #f5f5f5;
   border-right: 0;
 }
 .doffi-wb-root[data-kind="presentation"] .wb-ppt-rail-heading {
   display: flex;
   justify-content: space-between;
-  padding: 16px 14px 8px;
+  padding: 18px 14px 8px;
   font-weight: 400;
   font-size: 11px;
   color: #616161;
@@ -48,6 +50,8 @@ export const presentationWorkbenchStyles: string = `
   flex: 1;
   min-width: 0;
   min-height: 0;
+  padding-bottom: 43px;
+  background: #eceef1;
 }
 .doffi-wb-root[data-kind="presentation"] .wb-ppt-notes {
   background: #fff;
@@ -249,7 +253,7 @@ export const presentationWorkbenchStyles: string = `
 .doffi-wb-root[data-kind="presentation"]
   .wb-ppt-thumbnails
   .presentation-v3-thumbnails {
-  background: #f3f3f3 !important;
+  background: #f5f5f5 !important;
   width: 134px !important;
 }
 .doffi-wb-root[data-kind="presentation"]
@@ -263,8 +267,8 @@ export const presentationWorkbenchStyles: string = `
   display: none;
 }
 .doffi-wb-root[data-kind="presentation"] .wb-editor-host {
-  padding: 28px 46px 110px;
-  background: #ebebef;
+  padding: 0 2px;
+  background: #eceef1;
 }
 .doffi-wb-root[data-kind="presentation"]
   .wb-ppt-rail:hover
@@ -293,6 +297,8 @@ export const presentationWorkbenchStyles: string = `
   > span {
   background: #fae9e2;
 }
+@media(max-width:1100px){.doffi-wb-root[data-kind="presentation"] .wb-ppt-rail{flex-basis:105px;width:105px}.doffi-wb-root[data-kind="presentation"] .wb-ppt-thumbnails .presentation-v3-thumbnails{width:105px!important}.doffi-wb-root[data-kind="presentation"] .wb-ppt-thumbnails button{width:82px!important;height:74px!important}.doffi-wb-root[data-kind="presentation"] .wb-ppt-thumbnails canvas{width:68px!important;height:38.25px!important;margin:4px auto}}
+@media(max-width:800px){.doffi-wb-root[data-kind="presentation"] .wb-ppt-rail{flex-basis:100px;width:100px}.doffi-wb-root[data-kind="presentation"] .wb-ppt-thumbnails .presentation-v3-thumbnails{width:100px!important}}
 `;
 
 export const presentationRibbonStyles: string = `

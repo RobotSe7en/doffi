@@ -322,6 +322,19 @@ export function OfficeChrome(props: OfficeChromeProps): ReactElement {
               }
               {...(props.onError ? { onError: props.onError } : {})}
             >
+              {props.kind !== "document" && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={props.busy || props.composing}
+                  onClick={() => {
+                    setFileOpen(false);
+                    props.onModeChange?.(mode === "edit" ? "readonly" : "edit");
+                  }}
+                >
+                  {mode === "edit" ? "切换查看" : "切换编辑"}
+                </button>
+              )}
               <div className="wb-header-extras">
                 {props.hostActions?.headerExtras}
               </div>
@@ -355,6 +368,7 @@ export function OfficeChrome(props: OfficeChromeProps): ReactElement {
           <button
             type="button"
             className="wb-mode"
+            hidden={props.kind !== "document"}
             aria-label={mode === "edit" ? "切换查看" : "切换编辑"}
             disabled={props.busy || props.composing}
             onClick={() =>

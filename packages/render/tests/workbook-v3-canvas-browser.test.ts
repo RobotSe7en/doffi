@@ -128,9 +128,9 @@ describe("Workbook v3 Canvas browser", () => {
     const harness = await createWorkbookUIBrowser({ rows: 100, columns: 20, formulas: 20, freezeRows: 6, freezeColumns: 7 });
     try {
       const result = await harness.page.evaluate(`(async()=>{
-        await window.openWorkbook();const e=window.__workbookUIEditor,s=e.surface,before=s.cellRect(4,5),hidden=[s.cellRect(5,0),s.cellRect(0,6)],edge=s.cellRect(6,7);s.scroller.scrollBy(72,20);await s.settled();const after=s.cellRect(4,5),hit=s.hitTest(edge.x+4,edge.y+4),frozen=s.hitTest(before.x+4,before.y+4);await e.dispose();await window.workbookSession.dispose();return {before,after,hidden,edge,hit,frozen};
-      })()`) as { before: unknown; after: unknown; hidden: unknown[]; edge: { x: number; y: number }; hit: { row: number; column: number }; frozen: { row: number; column: number } };
-      expect(result.hidden).toEqual([undefined, undefined]); expect(result.after).toEqual(result.before); expect(result.edge).toMatchObject({ x: 480, y: 124 }); expect(result.hit).toMatchObject({ row: 7, column: 8 }); expect(result.frozen).toMatchObject({ row: 4, column: 5 });
+        await window.openWorkbook();const e=window.__workbookUIEditor,s=e.surface,rowHeight=(await window.workbookSession.queryAxisPosition("s1",0,0)).height,before=s.cellRect(4,5),hidden=[s.cellRect(5,0),s.cellRect(0,6)],edge=s.cellRect(6,7);s.scroller.scrollBy(72,rowHeight);await s.settled();const after=s.cellRect(4,5),hit=s.hitTest(edge.x+4,edge.y+4),frozen=s.hitTest(before.x+4,before.y+4);await e.dispose();await window.workbookSession.dispose();return {before,after,hidden,edge,hit,frozen,rowHeight};
+      })()`) as { rowHeight: number; before: unknown; after: unknown; hidden: unknown[]; edge: { x: number; y: number }; hit: { row: number; column: number }; frozen: { row: number; column: number } };
+      expect(result.hidden).toEqual([undefined, undefined]); expect(result.after).toEqual(result.before); expect(result.edge).toMatchObject({ x: 480, y: 24 + result.rowHeight * 5 }); expect(result.hit).toMatchObject({ row: 7, column: 8 }); expect(result.frozen).toMatchObject({ row: 4, column: 5 });
     } finally { await harness.close(); }
   });
   it("imports legacy and x14 native XML into the real Worker, paints signed/custom rules, edits and exports native rules losslessly", async () => {

@@ -1,3 +1,4 @@
+import { OfficeIcon } from "../icons.js";
 import { OfficeRibbonCatalog } from "../OfficeRibbonCatalog.js";
 import { OfficeRibbonMenu } from "../OfficeRibbonMenu.js";
 import { completeRibbonTabs } from "../ribbon-tabs.js";
@@ -456,24 +457,77 @@ export function PresentationWorkbench(
   ];
   const status = (
     <>
-      <span>
-        {state
-          ? `第 ${state.activeSlideIndex + 1} / ${state.slideCount} 页 · 已选 ${state.selectedObjects.length} 个对象 · ${state.comments.length} 条批注 · ${mode === "edit" ? "编辑模式" : "查看模式"}`
-          : "正在打开…"}
+      <span className="wb-status-summary">
+        <span>{state ? `${state.slideCount} 张幻灯片` : "正在打开…"}</span>
+        <span>简体中文(中国大陆)</span>
+        <span className="wb-visually-hidden">
+          {state
+            ? `第 ${state.activeSlideIndex + 1} / ${state.slideCount} 页 · 已选 ${state.selectedObjects.length} 个对象 · ${state.comments.length} 条批注 · ${mode === "edit" ? "编辑模式" : "查看模式"}`
+            : ""}
+        </span>
       </span>
-      <div className="wb-ppt-status-controls">
-        <span aria-label="当前幻灯片缩放">
+      <div className="wb-status-controls wb-ppt-status-controls">
+        <button
+          type="button"
+          aria-label="从当前幻灯片放映"
+          disabled={busy}
+          onClick={() =>
+            void runtime?.registry
+              .executeCommand("present-current")
+              .catch(runtime.report)
+          }
+        >
+          <OfficeIcon name="slides" size={15} />
+        </button>
+        <button
+          type="button"
+          aria-label="缩小"
+          disabled={busy || (state?.zoom ?? 1) <= 0.25}
+          onClick={() =>
+            runtime?.editor.stage.setZoom(
+              Math.max(0.25, (state?.zoom ?? 1) - 0.25),
+            )
+          }
+        >
+          −
+        </button>
+        <input
+          type="range"
+          aria-label="幻灯片缩放"
+          min={25}
+          max={400}
+          step={1}
+          value={Math.round((state?.zoom ?? 1) * 100)}
+          disabled={busy}
+          onChange={(event) =>
+            runtime?.editor.stage.setZoom(
+              Number(event.currentTarget.value) / 100,
+            )
+          }
+        />
+        <button
+          type="button"
+          aria-label="放大"
+          disabled={busy || (state?.zoom ?? 1) >= 4}
+          onClick={() =>
+            runtime?.editor.stage.setZoom(
+              Math.min(4, (state?.zoom ?? 1) + 0.25),
+            )
+          }
+        >
+          ＋
+        </button>
+        <span className="wb-zoom-number" aria-label="当前幻灯片缩放">
           {Math.round((state?.zoom ?? 1) * 100)}%
         </span>
-        {tools(["fit"])}
-        {runtime && (
-          <RibbonTool
-            commandId="present-current"
-            label="从当前页放映"
-            target={runtime.registry}
-            onError={runtime.report}
-          />
-        )}
+        <button
+          type="button"
+          aria-label="幻灯片适应窗口"
+          disabled={busy}
+          onClick={() => runtime?.editor.stage.setZoom()}
+        >
+          <OfficeIcon name="slides" size={14} />
+        </button>
       </div>
     </>
   );

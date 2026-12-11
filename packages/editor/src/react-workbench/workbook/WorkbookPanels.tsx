@@ -1,6 +1,8 @@
 import { useRef, useState } from "react";
 import type { ReactElement } from "react";
 import { DocumentError } from "@doffi/core";
+import { OfficeMenu } from "../OfficeMenu.js";
+import { OfficeIcon } from "../icons.js";
 import { OfficeDialog } from "../OfficeDialog.js";
 import { WorkbookFormatDialog } from "./WorkbookFormatDialog.js";
 import { WorkbookStyleDialog } from "./WorkbookStyleDialog.js";
@@ -60,7 +62,6 @@ export function WorkbookFormulaBar({
           }
         }}
       />
-      <span aria-hidden="true">ƒx</span>
       <button
         type="button"
         aria-label="取消公式"
@@ -79,6 +80,9 @@ export function WorkbookFormulaBar({
       >
         ✓
       </button>
+      <span className="wb-book-fx" aria-hidden="true">
+        ƒx
+      </span>
       <input
         className="wb-book-input"
         aria-label="公式栏"
@@ -127,6 +131,7 @@ export function WorkbookFormulaBar({
 export function WorkbookSheetBar({
   controller: c,
 }: WorkbookPanelProps): ReactElement {
+  const [menu, setMenu] = useState<{ x: number; y: number } | undefined>();
   const visible = c.state.sheets.filter(
       (sheet) =>
         !["hidden", "veryHidden"].includes(
@@ -136,7 +141,21 @@ export function WorkbookSheetBar({
     ),
     disabled = busy(c) || c.mode !== "edit";
   return (
-    <div className="wb-book-sheets" data-doffi-workbook-sheets="">
+    <div
+      className="wb-book-sheets"
+      data-doffi-workbook-sheets=""
+      onContextMenu={(event) => {
+        event.preventDefault();
+        setMenu({ x: event.clientX, y: event.clientY });
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "F10" && event.shiftKey) {
+          event.preventDefault();
+          const r = event.currentTarget.getBoundingClientRect();
+          setMenu({ x: r.left + 8, y: r.top });
+        }
+      }}
+    >
       <div className="wb-book-sheet-tabs" role="tablist" aria-label="工作表">
         {visible.map((sheet, index) => (
           <button
@@ -188,73 +207,82 @@ export function WorkbookSheetBar({
           </button>
         ))}
       </div>
-      <button
-        type="button"
-        disabled={disabled || c.state.editing || c.composing}
-        onClick={() => execute(c, "add-sheet")}
-      >
-        新增工作表
-      </button>
-      <input
-        className="wb-book-sheet-name"
-        aria-label="工作表名称"
-        maxLength={31}
-        value={c.sheetName}
-        disabled={disabled || c.state.editing || c.composing}
-        onChange={(event) => {
-          c.sheetName = event.currentTarget.value;
-          c.refresh();
-        }}
-        onKeyDown={(event) => {
-          if (event.key === "Enter" && !event.nativeEvent.isComposing) {
-            event.preventDefault();
-            execute(c, "rename-sheet");
-          } else if (event.key === "Escape") {
-            event.preventDefault();
-            c.sheetName =
-              c.state.sheets.find(
-                (sheet) => sheet.sheetId === c.state.activeSheetId,
-              )?.name ?? "";
-            c.focusGrid();
-            c.notify();
-          }
-        }}
-      />
-      <button
-        type="button"
-        disabled={
-          !c.commands().find((command) => command.id === "rename-sheet")
-            ?.enabled
-        }
-        onClick={() => execute(c, "rename-sheet")}
-      >
-        重命名工作表
-      </button>
-      <button
-        type="button"
-        disabled={disabled || c.state.editing || c.composing}
-        onClick={() => execute(c, "rename-sheet-dialog")}
-      >
-        重命名…
-      </button>
-      <button
-        type="button"
-        disabled={disabled || c.state.editing || c.state.sheets.length <= 1}
-        onClick={() => execute(c, "delete-sheet")}
-      >
-        删除工作表
-      </button>
-      <button
-        type="button"
-        data-command-id="sheet-manager"
-        disabled={
-          !c.commands().find((command) => command.id === "sheet-manager")
-            ?.enabled
-        }
-        onClick={() => execute(c, "sheet-manager")}
-      >
-        工作表管理…
-      </button>
+      {menu && (
+        <OfficeMenu
+          open
+          position={menu}
+          onClose={() => setMenu(undefined)}
+          label="工作表操作"
+        >
+          <button
+            type="button"
+            disabled={disabled || c.state.editing || c.composing}
+            onClick={() => execute(c, "add-sheet")}
+          >
+            新增工作表
+          </button>
+          <input
+            className="wb-book-sheet-name"
+            aria-label="工作表名称"
+            maxLength={31}
+            value={c.sheetName}
+            disabled={disabled || c.state.editing || c.composing}
+            onChange={(event) => {
+              c.sheetName = event.currentTarget.value;
+              c.refresh();
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                execute(c, "rename-sheet");
+              } else if (event.key === "Escape") {
+                event.preventDefault();
+                c.sheetName =
+                  c.state.sheets.find(
+                    (sheet) => sheet.sheetId === c.state.activeSheetId,
+                  )?.name ?? "";
+                c.focusGrid();
+                c.notify();
+              }
+            }}
+          />
+          <button
+            type="button"
+            disabled={
+              !c.commands().find((command) => command.id === "rename-sheet")
+                ?.enabled
+            }
+            onClick={() => execute(c, "rename-sheet")}
+          >
+            重命名工作表
+          </button>
+          <button
+            type="button"
+            disabled={disabled || c.state.editing || c.composing}
+            onClick={() => execute(c, "rename-sheet-dialog")}
+          >
+            重命名…
+          </button>
+          <button
+            type="button"
+            disabled={disabled || c.state.editing || c.state.sheets.length <= 1}
+            onClick={() => execute(c, "delete-sheet")}
+          >
+            删除工作表
+          </button>
+          <button
+            type="button"
+            data-command-id="sheet-manager"
+            disabled={
+              !c.commands().find((command) => command.id === "sheet-manager")
+                ?.enabled
+            }
+            onClick={() => execute(c, "sheet-manager")}
+          >
+            工作表管理…
+          </button>
+        </OfficeMenu>
+      )}
     </div>
   );
 }
@@ -564,15 +592,45 @@ export function WorkbookStatus({
     );
   return (
     <>
-      <span>{c.mode === "edit" ? "编辑" : "查看"}</span>
-      <span>选区 {c.state.address}</span>
-      <div className="wb-book-statistics" aria-live="polite">
+      <span className="wb-status-summary">
+        <span>就绪</span>
+        <span className="wb-visually-hidden">
+          {c.mode === "edit" ? "编辑" : "查看"} · 选区 {c.state.address} ·{" "}
+          {number(sheet?.rowCount)} 行 × {number(sheet?.columnCount)} 列
+        </span>
+      </span>
+      <span
+        className="wb-book-statistics wb-visually-hidden"
+        aria-live="polite"
+      >
         {summary.truncated
           ? `统计已截断 · 选区共 ${number(summary.totalCells)} 格（统计上限 1024 格）`
           : `计数 ${number(summary.count)} 数值 ${number(summary.numericCount)} 求和 ${number(summary.sum)} 均值 ${number(summary.average)} 最小 ${number(summary.min)} 最大 ${number(summary.max)}`}
-      </div>
-      <span aria-label="工作表尺寸">
-        {number(sheet?.rowCount)} 行 × {number(sheet?.columnCount)} 列
+      </span>
+      <span className="wb-status-controls">
+        <button type="button" aria-label="普通视图" aria-pressed="true">
+          <OfficeIcon name="grid" size={14} />
+        </button>
+        <button
+          type="button"
+          aria-label="缩小"
+          disabled
+          title="工作簿缩放尚未迁移"
+        >
+          −
+        </button>
+        <input
+          type="range"
+          aria-label="工作簿缩放"
+          min={25}
+          max={400}
+          value={100}
+          disabled
+        />
+        <button type="button" aria-label="放大" disabled>
+          ＋
+        </button>
+        <span className="wb-zoom-number">100%</span>
       </span>
     </>
   );

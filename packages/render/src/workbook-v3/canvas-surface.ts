@@ -48,6 +48,7 @@ export class CanvasWorkbookSurface {
   private selection: WorkbookCanvasSelection = { from: { row: 0, column: 0 }, to: { row: 0, column: 0 } };
   private presence: readonly ActorPresence[] = []; private suggestions: readonly OpEnvelope[] = []; private references: readonly WorkbookRange[] = [];
   private width = 1; private height = 1; private dpr = 1; private disposed = false; private scheduled = 0; private generation = 0; private dropped = 0;
+  private fontMetricsDirty = true;
   private metricsVersion = 0; private fetchedMetricsVersion = -1;
   private sheetGeneration = 0;
   private presenceFrame = 0;
@@ -70,7 +71,7 @@ export class CanvasWorkbookSurface {
     if (typeof win.ResizeObserver === "function") { this.resizeObserver = new win.ResizeObserver(resize); this.resizeObserver.observe(this.element); }
     win.addEventListener("resize", resize); this.cleanup.push(() => win.removeEventListener("resize", resize));
     this.cleanup.push(session.onChange(() => { this.metricsVersion++; this.refreshSheetCatalog(); this.suggestions = session.suggestions(); this.invalidate(); }));
-    const fontsChanged = (): void => { this.painter?.clearTextCache(); this.drawings?.invalidateFonts(); this.invalidate(); }; doc.fonts?.addEventListener("loadingdone", fontsChanged); this.cleanup.push(() => doc.fonts?.removeEventListener("loadingdone", fontsChanged));
+    const fontsChanged = (): void => { this.fontMetricsDirty = true; this.painter?.clearTextCache(); this.drawings?.invalidateFonts(); this.invalidate(); }; doc.fonts?.addEventListener("loadingdone", fontsChanged); this.cleanup.push(() => doc.fonts?.removeEventListener("loadingdone", fontsChanged));
     this.ready = this.setSheet(options.sheetId ?? session.getStyles().workbook.sheets[0]!.sheetId);
   }
   get sheetId(): string { return this.sheet.sheetId; }
@@ -95,6 +96,9 @@ export class CanvasWorkbookSurface {
     this.generation++; this.metricsVersion++; this.sheet = sheet; this.refreshSheetCatalog(); this.mergeBoxes.clear();
     this.options.onSheetChange?.(sheetId);
     this.painter?.dispose(); const styles = this.session.getStyles(); this.painter = new WorkbookCanvasCellPainter(this.element.ownerDocument, styles.workbook, styles.themeCss, this.options.hostLocale); this.painterThemeCss = styles.themeCss;
+    const fontMetrics = this.painter.layoutMetrics(this.metadata.defaultCssClass ?? "");
+    await this.session.setLayoutMetrics(fontMetrics.maximumDigitWidthPx, fontMetrics.minimumRowHeightPx);
+    this.fontMetricsDirty = false;
     const targetMetricsVersion = this.metricsVersion;
     const metrics = await this.session.querySheetAxisMetrics(sheetId); if (this.disposed || generation !== this.sheetGeneration) return; this.metrics = metrics;
     this.fetchedMetricsVersion = targetMetricsVersion;
@@ -128,10 +132,11 @@ export class CanvasWorkbookSurface {
   }
   setFormatPreview(properties: Readonly<Record<string, string>> | undefined): void { if (!properties && !this.previewProperties) return; this.previewProperties = properties; this.invalidate(); }
   readCellStyle(styleId: number): SourceStyleMap { this.ensurePainter(); return this.painter.style(styleId, this.metadata.defaultCssClass); }
-  private ensurePainter(): void { const styles = this.session.getStyles(); if (this.painter && styles.workbook === this.painter.shared && styles.themeCss === this.painterThemeCss) return; this.painter?.dispose(); this.painter = new WorkbookCanvasCellPainter(this.element.ownerDocument, styles.workbook, styles.themeCss, this.options.hostLocale); this.painterThemeCss = styles.themeCss; this.cellCache.clear(); }
+  private ensurePainter(): void { const styles = this.session.getStyles(); if (this.painter && styles.workbook === this.painter.shared && styles.themeCss === this.painterThemeCss) return; this.painter?.dispose(); this.painter = new WorkbookCanvasCellPainter(this.element.ownerDocument, styles.workbook, styles.themeCss, this.options.hostLocale); this.painterThemeCss = styles.themeCss; this.cellCache.clear(); this.fontMetricsDirty = true; }
   private async refresh(): Promise<void> {
     this.ensurePainter();
     if (this.disposed || !this.metrics) return;
+    if (this.fontMetricsDirty) {this.fontMetricsDirty=false;const metrics=this.painter.layoutMetrics(this.metadata.defaultCssClass ?? "");await this.session.setLayoutMetrics(metrics.maximumDigitWidthPx,metrics.minimumRowHeightPx);this.metricsVersion++; if(this.disposed)return;}
     const request = ++this.generation, sheetId = this.sheetId, size = this.viewportSize, targetVersion = this.metricsVersion, fetchMetrics = this.fetchedMetricsVersion !== targetVersion;
     let metrics = fetchMetrics ? await this.session.querySheetAxisMetrics(sheetId) : this.metrics;
     if (this.disposed || request !== this.generation) { this.dropped++; return; }

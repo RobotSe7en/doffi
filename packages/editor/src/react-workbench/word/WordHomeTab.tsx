@@ -339,12 +339,15 @@ export function WordHomeTab({ runtime: r }: WordHomeTabProps): ReactElement {
           <OfficeComboBox
             label="字体"
             className="font-family-field"
-            placeholder={s?.mixed.fontFamily ? "混合" : ""}
+            placeholder={s?.mixed.ascii || s?.mixed.hAnsi ? "混合" : ""}
             inputRef={family}
             value={
-              s?.mixed.fontFamily
+              s?.mixed.ascii || s?.mixed.hAnsi
                 ? ""
-                : (s?.fontFamily ?? "").replace(/^["']|["']$/g, "")
+                : (s?.ascii ?? s?.hAnsi ?? s?.fontFamily ?? "").replace(
+                    /^["']|["']$/g,
+                    "",
+                  )
             }
             options={names}
             fonts={fonts}

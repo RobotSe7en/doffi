@@ -11,23 +11,38 @@ export const workbookWorkbenchStyles: string = `
 .doffi-wb-root .wb-book-formula {
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 4px 8px;
+  gap: 0;
+  padding: 0;
+  height: 28px;
   flex: none;
   background: #fff;
-  border-bottom: 1px solid #d8dde4;
+  border-bottom: 1px solid #dce0e6;
   min-width: 0;
 }
 .doffi-wb-root .wb-book-formula .wb-book-name {
-  width: 110px;
+  width: 114px;
   flex: none;
+  border: 0;
+  border-right: 1px solid #ddd;
+  border-radius: 0;
+  padding: 4px 8px;
 }
 .doffi-wb-root .wb-book-formula .wb-book-input {
   flex: 1;
   min-width: 40px;
+  border: 0;
+  border-radius: 0;
+  padding: 4px 6px;
 }
 .doffi-wb-root .wb-book-formula button {
-  padding: 2px 7px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #7c8586;
+  width: 26px;
+  height: 26px;
+  font-size: 20px;
+  border-radius: 0;
 }
 .doffi-wb-root .wb-book-main {
   display: flex;
@@ -43,30 +58,35 @@ export const workbookWorkbenchStyles: string = `
 .doffi-wb-root .wb-book-sheets {
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 4px 8px;
+  gap: 0;
+  padding: 0 6px;
+  height: 28px;
   min-width: 0;
-  flex-wrap: wrap;
-  background: #fff;
+  flex-wrap: nowrap;
+  background: #f3f3f3;
   border-top: 1px solid #d8dde4;
   flex: none;
 }
 .doffi-wb-root .wb-book-sheet-tabs {
   display: flex;
-  gap: 3px;
+  gap: 0;
   overflow-x: auto;
   flex: 1;
   min-width: 100px;
 }
 .doffi-wb-root .wb-book-sheet-tabs button {
   border: 0;
-  border-bottom: 2px solid transparent;
+  border-bottom: 3px solid transparent;
+  background: transparent;
+  padding: 4px 14px;
+  font-size: 12px;
   border-radius: 0;
 }
 .doffi-wb-root .wb-book-sheet-tabs button[aria-selected="true"] {
   color: #107c41;
   border-bottom-color: #107c41;
-  background: #edf7f1;
+  background: #fff;
+  font-weight: 600;
 }
 .doffi-wb-root .wb-book-sheet-name {
   width: 120px;
@@ -285,4 +305,5 @@ export const workbookWorkbenchStyles: string = `
   flex-direction: row;
   gap: 4px;
 }
+.doffi-wb-root .wb-book-fx {font:italic 20px Georgia,serif;color:#bbc0c2;flex:none;width:28px;text-align:center}
 `;
