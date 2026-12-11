@@ -189,4 +189,5 @@ export const workbenchChromeStyles: string = `
 @media(max-width:1080px){.doffi-wb-root .wb-titlebar{grid-template-columns:auto minmax(0,1fr)}.doffi-wb-root .wb-titlebar h1{text-align:left}.doffi-wb-root .wb-header-actions{grid-column:1/-1;justify-content:flex-end}.doffi-wb-root .wb-header-extras{flex-wrap:wrap}}
 @media(max-width:680px){.doffi-wb-root .wb-titlebar{padding:3px 7px;gap:3px}.doffi-wb-root .wb-titlebar h1{font-size:11px}.doffi-wb-root .wb-qat{gap:0}.doffi-wb-root .wb-autosave{display:none}.doffi-wb-root .wb-header-actions{gap:3px}.doffi-wb-root .wb-status{padding:2px 8px;font-size:10px;gap:3px}.doffi-wb-root .wb-status input[type=range]{width:65px}}
 @media(max-width:390px){.doffi-wb-root .wb-qat button{padding:2px}.doffi-wb-root .wb-header-extras select{width:110px}.doffi-wb-root .wb-titlebar .wb-mode{padding:3px 7px}.doffi-wb-root .wb-tabs button{padding:5px 7px}}
+.doffi-wb-menu.wb-combobox-options{max-height:360px;min-width:110px}
 `;
