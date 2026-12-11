@@ -150,3 +150,22 @@ it.each(["preserve","formatsOnly"])("uses the current %s format mode for real ha
 
 
 it("infers numeric series from two merged logical seeds when only a fill format is supplied",async()=>{const h=await createWorkbenchV3Browser({entry});try{const result=await h.page.evaluate(async()=>{await(window as any).createDaily();const d=(window as any).daily,e=d.wb.editor,sheet=await d.session.addSheet("合并种子");await e.setSheet(sheet);for(const [row,value]of [[0,2],[2,4]] as const){await d.session.setCell(sheet,row,0,{value});await d.session.mergeCells({sheetId:sheet,from:{row,column:0},to:{row:row+1,column:1}});}await e.fill({from:{row:0,column:0},to:{row:3,column:1}},{from:{row:0,column:0},to:{row:7,column:1}},{format:"preserve"});const values=[];for(const row of [4,6])values.push((await d.session.getCell(sheet,row,0)).value);await d.wb.executeCommand("undo");const undone=(await d.session.getCell(sheet,4,0)).value;await d.wb.dispose();await d.session.dispose();return{values,undone,errors:(window as any).reported};});expect(result).toEqual({values:[6,8],undone:null,errors:[]});expect(h.errors).toEqual([]);}finally{await h.close();}});
+
+it("synchronizes nested named-style fills and resets tint/alpha on an outer solid color", async () => {
+  const h = await createWorkbenchV3Browser({ entry });
+  try {
+    await h.page.evaluate(async () => { await (window as any).createDaily(); });
+    for (const kind of ["none", "solid", "linear", "darkGrid"]) {
+      await h.page.evaluate(async () => { await (window as any).daily.wb.executeCommand("named-style-new"); });
+      const outer = h.page.getByRole("dialog", { name: "新建命名单元格样式", exact: true }); await outer.getByRole("textbox", { name: "样式名称", exact: true }).fill("填充同步-" + kind); await outer.getByRole("textbox", { name: "填充颜色", exact: true }).fill("#112233");
+      await outer.getByRole("button", { name: "格式…", exact: true }).click(); const inner = h.page.getByRole("dialog", { name: "设置单元格格式", exact: true }); await inner.getByRole("tab", { name: "填充", exact: true }).click(); await inner.getByLabel("填充方式", { exact: true }).selectOption(kind);
+      if (kind !== "none") { await inner.getByRole("textbox", { name: "填充前景色", exact: true }).fill("#445566"); await inner.getByRole("textbox", { name: "填充背景色", exact: true }).fill("#ffffff"); }
+      await inner.getByRole("button", { name: "确定", exact: true }).click(); await inner.waitFor({ state: "detached" });
+      if (kind === "none" || kind === "solid") expect(await outer.getByRole("textbox", { name: "填充颜色", exact: true }).inputValue()).toBe(kind === "none" ? "transparent" : "#445566");
+      if (kind === "solid") await outer.getByRole("textbox", { name: "填充颜色", exact: true }).fill("#778899");
+      await outer.getByRole("button", { name: "确定", exact: true }).click(); await outer.waitFor({ state: "detached" });
+    }
+    const result = await h.page.evaluate(async () => { const d = (window as any).daily, s = d.session.getStyles(), resolver = new d.core.SourceStyleResolver([s.themeCss], d.core.DEFAULT_DOCUMENT_READ_LIMITS), fills = Object.fromEntries(s.workbook.cellStyles.names.filter((n: any) => n.name.startsWith("填充同步-")).map((n: any) => { const definition = s.workbook.cellStyles.definitions.find((v: any) => v.styleId === n.styleId); return [n.name.slice(5), resolver.specifiedClass(definition.cssClass)]; })); await d.wb.dispose(); await d.session.dispose(); return { fills, errors: (window as any).reported }; });
+    expect(result.fills.none).toMatchObject({ "background-color": "transparent", "--office-cell-fill-kind": "none", "--office-cell-fill-color": "initial" }); expect(result.fills.solid).toMatchObject({ "background-color": "#778899", "--office-cell-fill-color": "#778899", "--office-cell-fill-tint": "0", "--office-cell-fill-native-alpha": "initial" }); for (const kind of ["linear", "darkGrid"]) expect(result.fills[kind]["background-color"]).toBeUndefined(); expect(result.errors).toEqual([]); expect(h.errors).toEqual([]);
+  } finally { await h.close(); }
+});
