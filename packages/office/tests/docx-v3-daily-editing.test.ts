@@ -104,8 +104,9 @@ it.each([false, true])("preserves unflushed picture bullet assets when editing l
   try {
     const png = new Uint8Array(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64"));
     await session.defineWordNumbering({ numberingId: "EditPictures", levels: [0, 1].map(level => ({ level, start: 1, format: "bullet" as const, text: "•", suffix: "tab" as const, pictureBullet: level === 0 })) }, new Map([[0, { bytes: png, mimeType: "image/png" }]]), ["p0"]);
-    const first = session.getStyles().word.metadata.word!.numbering.find(n => n.numberingId === "EditPictures")!;
-    await session.defineWordNumbering({ ...first, levels: first.levels.map(l => ({ ...l, indent: l.level === 1 ? 42 : 18, ...(l.level === 1 ? { pictureBullet: newPicture } : {}) })) }, newPicture ? new Map([[1, { bytes: png, mimeType: "image/png" }]]) : undefined, ["p0"]);
+    const first = session.getStyles().word.metadata.word!.numbering.find(n => n.numberingId === "EditPictures")!, nextPng = (await import("../../core/tests/read-only-fixtures.js")).readOnlyFiles("fidelity").get("assets/sample.png")!;
+    await session.defineWordNumbering({ ...first, levels: first.levels.map(l => ({ ...l, indent: l.level === 1 ? 42 : 18, ...(l.level === 1 ? { pictureBullet: newPicture } : {}) })) }, newPicture ? new Map([[1, { bytes: nextPng, mimeType: "image/png" }]]) : undefined, ["p0"]);
+    if (newPicture) { const levels = session.getStyles().word.metadata.word!.numbering.find(n => n.numberingId === "EditPictures")!.levels; expect(levels[0]!.pictureBulletAssetPath).not.toBe(levels[1]!.pictureBulletAssetPath); }
     const verify = async () => {
       const output = await exportChunkedPackageToDocx(store), model = openDocument(importDocx(output.bytes, { documentId: "edited-pictures" }), { kind: "document" }), definitions = model.snapshot().metadata.word!.numbering;
       expect(definitions.some(n => n.levels[0]?.pictureBulletAssetPath && (!newPicture || n.levels[1]?.pictureBulletAssetPath))).toBe(true);
