@@ -28,7 +28,7 @@ it("rewrites moved and outside formulas, merge metadata and dimensions atomicall
   await s.undo(); expect((await s.getCell("s1", 0, 0)).value).toBe(2); await s.redo();
   await s.insertColumns("s1", 0); expect((await s.getCell("s1", 2, 2)).formula).toBe("=B2");
   const range = { sheetId: "s1", from: { row: 1, column: 1 }, to: { row: 2, column: 2 } };
-  await s.mergeCells(range); expect((s.getStyles().workbook.sheets[0]!.metadata as any).merges).toHaveLength(1); expect((await s.getCell("s1", 2, 2)).formula).toBeUndefined();
+  await s.mergeCells(range, { coveredContent: "clear" }); expect((s.getStyles().workbook.sheets[0]!.metadata as any).merges).toHaveLength(1); expect((await s.getCell("s1", 2, 2)).formula).toBeUndefined();
   await s.undo(); expect((await s.getCell("s1", 2, 2)).formula).toBe("=B2");
   await s.renameSheet("s1", "新 名称"); expect((await s.getCell("s2", 0, 0)).formula).toBe("='新 名称'!B2");
   await s.flush(); await s.dispose(); const next = createWorkbookKernelSession({ store, actorId: "next", clientOptions: { inlineFallback: true } }); await next.open(); expect(next.getStyles().workbook.sheets[0]!.name).toBe("新 名称"); expect((await next.getCell("s2", 0, 0)).formula).toBe("='新 名称'!B2"); await next.dispose();
@@ -53,7 +53,7 @@ it("loads touched cold bases for remote structural cell writes and retains unrel
   const b = createWorkbookKernelSession({ store: right, actorId: "b", clientOptions: { inlineFallback: true } }); await a.open(); await b.open();
   await a.setCell("s1", 301, 0, { value: 3 });
   for (const frame of frames.splice(0)) { const decoded = decodeSyncFrame(frame); if (decoded.kind === "opBatch") await b.applyRemoteOps(decoded.operations); }
-  await a.mergeCells({ sheetId: "s1", from: { row: 300, column: 0 }, to: { row: 301, column: 0 } });
+  await a.mergeCells({ sheetId: "s1", from: { row: 300, column: 0 }, to: { row: 301, column: 0 } }, { coveredContent: "clear" });
   for (const frame of frames) { const decoded = decodeSyncFrame(frame); if (decoded.kind === "opBatch") await b.applyRemoteOps(decoded.operations); }
   expect((await b.getCell("s1", 300, 0)).value).toBe(4); expect((await b.getCell("s1", 301, 0)).value).toBe(null); await a.dispose(); await b.dispose();
 });
@@ -102,7 +102,7 @@ it("renames using only indexed formula tiles and deletes without reading survivi
 it("scans only the merge rectangle and refreshes dependent formulas in cold tiles", async () => {
   const store = await fixture(), read = vi.spyOn(store, "readChunk"), s = createWorkbookKernelSession({ store, actorId: "h", clientOptions: { inlineFallback: true } }); await s.open(); read.mockClear();
   const cells = vi.spyOn(s.store, "getCell");
-  await s.mergeCells({ sheetId: "s1", from: { row: 0, column: 0 }, to: { row: 0, column: 1 } });
+  await s.mergeCells({ sheetId: "s1", from: { row: 0, column: 0 }, to: { row: 0, column: 1 } }, { coveredContent: "clear" });
   expect(cells.mock.calls.filter(([id]) => id === "s1").every(([, row, column]) => row === 0 && column <= 1)).toBe(true);
   expect(read.mock.calls.map(([id]) => id)).toEqual(["s2.t2.0"]);
   expect((await s.getCell("s1", 0, 1)).value).toBeNull(); expect((await s.getCell("s2", 600, 0)).value).toBe(0);
@@ -149,7 +149,7 @@ it("materializes the surviving empty sheet catalog tile before flush", async () 
   const store = new InMemoryWorkbookChunkStore({ formatVersion: 2, documentId: "empty-structure", kind: "workbook", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
   await store.writeStyles({ colors: {}, fonts: {}, styles: {}, numbering: {}, workbook: { format: "doffi-workbook-chunks", version: 1, data: { sheets: ["s1", "s2"].map(sheetId => ({ sheetId, name: sheetId, rowCount: 1000, columnCount: 26, tileIds: [] })), strings: [""], styles: [null], dateSystem: "1900" } } }, "");
   const write = vi.spyOn(store, "writeChunkDelta"), s = createWorkbookKernelSession({ store, actorId: "h", clientOptions: { inlineFallback: true } }); await s.open();
-  await s.deleteSheet("s1"); await s.mergeCells({ sheetId: "s2", from: { row: 800, column: 10 }, to: { row: 801, column: 11 } }); const added = await s.addSheet(); await s.clearFilter(added); await s.flush();
+  await s.deleteSheet("s1"); await s.mergeCells({ sheetId: "s2", from: { row: 800, column: 10 }, to: { row: 801, column: 11 } }, { coveredContent: "clear" }); const added = await s.addSheet(); await s.clearFilter(added); await s.flush();
   expect(write.mock.calls.map(([id]) => id)).toEqual(["s2.t0.0", added + ".t0.0"]);
   expect(Object.keys(s.getManifest().chunkIndex).sort()).toEqual(["s2.t0.0", added + ".t0.0"].sort()); await s.dispose();
   const next = createWorkbookKernelSession({ store, actorId: "next", clientOptions: { inlineFallback: true } }); await next.open();

@@ -138,6 +138,7 @@ it("rejects unequal Latin roles explicitly instead of dropping HANSI", async () 
     await s.open();
     const object = s.getSlide("slide.0")!.objects.find(o => o.kind === "text")!;
     await s.formatText({ chunkId: "slide.0", nodeId: object.nodeId }, 0, 1, { ascii: '"Arial"', hAnsi: '"Times New Roman"' });
+    await s.formatText({ chunkId: "slide.0", nodeId: object.nodeId }, 0, 1, { hAnsi: '"Times New Roman"' });
     await s.flush();
     await s.dispose();
     await expect(exportChunkedPackageToPptx(target)).rejects.toThrow(/one Latin font slot/);

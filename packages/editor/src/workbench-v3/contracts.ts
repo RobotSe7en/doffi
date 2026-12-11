@@ -1,3 +1,4 @@
+import type { WordWebFont } from "@doffi/render";
 export type WorkbenchKind = "document" | "workbook" | "presentation";
 export type WorkbenchMode = "readonly" | "edit";
 export interface WorkbenchCommandState {
@@ -49,6 +50,8 @@ export interface WorkbenchContextMenuItem {
 }
 export type WorkbenchContextMenuExtension = (context: { readonly kind: WorkbenchKind; readonly target: Element | null; readonly mode: WorkbenchMode; readonly commands: readonly WorkbenchCommandState[] }) => readonly WorkbenchContextMenuItem[];
 export interface WorkbenchUpdate {
+  readonly fonts?: readonly WordWebFont[];
+  readonly missingFonts?: readonly string[];
   readonly title?: string;
   readonly mode?: WorkbenchMode;
   readonly busy?: boolean;

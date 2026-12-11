@@ -36,6 +36,7 @@ export interface WorkbookV3EditorState {
   readonly selection: WorkbookCanvasSelection;
   readonly address: string;
   readonly summary: WorkbookV3SelectionSummary;
+  readonly format?: import("./format-state.js").WorkbookV3SelectionFormat;
   readonly editing: boolean;
   readonly composing: boolean;
   readonly formulaInput?: string;

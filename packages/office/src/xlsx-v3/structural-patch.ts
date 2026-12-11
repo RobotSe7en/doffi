@@ -1,5 +1,6 @@
-import { DocumentError, rewriteWorkbookFormula, projectWorkbookV3Preview } from "@doffi/core";
-import type { DocumentReadLimits, WorkbookCoordinate, WorkbookDefinedName, WorkbookSheet, WorkbookTable, WorkbookV3Cell, WorkbookV3SharedData, WorkbookV3Sheet } from "@doffi/core";
+import { patchWorksheetAxisSizes } from "./axis-patch.js";
+import { DocumentError, rewriteWorkbookFormula, projectWorkbookV3Preview, workbookV3SheetMetadata, excelColumnWidthPixels } from "@doffi/core";
+import type { DocumentReadLimits, WorkbookCoordinate, WorkbookDefinedName, WorkbookSheet, WorkbookTable, WorkbookV3Cell, WorkbookV3SharedData, WorkbookV3Sheet, WorkbookV3AxisSize } from "@doffi/core";
 import { nativeXmlParser as parser } from "./native-xml.js";
 import { patchNativeDrawingAnchors } from "./drawing-patch.js";
 import { openOpcFiles } from "../ooxml/package.js";
@@ -227,6 +228,24 @@ function reachableParts(files: ReadonlyMap<string, Uint8Array>, limits: Document
   return reachable;
 }
 
+/** New axis positions have no native row/col element to move. Materialize
+ * only authored inherited dimensions there, leaving all other native runs intact. */
+function patchInsertedAxisDimensions(source: string, sheet: WorkbookV3Sheet, edits: readonly AxisEdit[]): string {
+  const metadata = workbookV3SheetMetadata(sheet), sizes = new Map<string, WorkbookV3AxisSize>();
+  for (let index = 0; index < edits.length; index++) {
+    const edit = edits[index]!; if (edit.sheetId !== sheet.sheetId || edit.action !== "insert") continue;
+    let first: number | undefined = edit.index, last: number | undefined = edit.index + edit.count - 1;
+    for (const next of edits.slice(index + 1)) if (next.sheetId === sheet.sheetId && next.axis === edit.axis && first !== undefined && last !== undefined) {
+      if (next.action === "delete" && first >= next.index && last < next.index + next.count) { first = last = undefined; break; }
+      first = shifted(first, next) ?? next.index; last = shifted(last, next) ?? next.index - 1;
+    }
+    if (first === undefined || last === undefined || first > last) continue;
+    if (edit.axis === "row") for (const run of metadata.rowDimensions) { const from = Math.max(first, run.from), to = Math.min(last, run.to); if (run.heightPt === undefined && run.hidden === undefined) continue; for (let at = from; at <= to; at++) sizes.set("row:" + at, { sheetId: sheet.sheetId, axis: "row", index: at, pixels: run.heightPt === undefined ? null : run.heightPt / .75, ...(run.hidden === undefined ? {} : { hidden: run.hidden }), opId: { actor: "native-insert", seq: 1 }, clock: 0 }); }
+    else for (const run of metadata.columnDimensions) { const from = Math.max(first, run.from), to = Math.min(last, run.to); if (run.width === undefined && run.hidden === undefined) continue; for (let at = from; at <= to; at++) sizes.set("column:" + at, { sheetId: sheet.sheetId, axis: "column", index: at, pixels: run.width === undefined ? null : excelColumnWidthPixels(run.width), ...(run.hidden === undefined ? {} : { hidden: run.hidden }), opId: { actor: "native-insert", seq: 1 }, clock: 0 }); }
+  }
+  return sizes.size ? patchWorksheetAxisSizes(source, [...sizes.values()]) : source;
+}
+
 /** Returns export-local native paths; source catalog/bytes are never rewritten. */
 export function patchWorkbookStructure(files: Map<string, Uint8Array>, value: WorkbookV3SharedData, limits: DocumentReadLimits): { readonly workbook: WorkbookV3SharedData; readonly changed: boolean; readonly sheetOrAxisChanged: boolean } {
   const shared = value as StructuralShared, opc = openOpcFiles(files, { limits }, { nodes: 0 }), native = readWorkbook(opc), root = opc.read(native.part), list = child(root, "sheets", S)!;
@@ -244,8 +263,37 @@ export function patchWorkbookStructure(files: Map<string, Uint8Array>, value: Wo
   const usedIds = new Set(elements(relationships, "Relationship", PKG).map(relation => attr(relation, "Id", "")!));
   let serial = 0, maximumId = Math.max(...native.sheets.map(sheet => sheet.nativeId));
   const sheets = shared.sheets.map(sheet => {
-    let part = sheet.nativePart;
-    if (!part) { do { part = native.part.split("/").slice(0, -1).concat("worksheets", `doffi-sheet-${++serial}.xml`).join("/"); } while (files.has(part)); files.set(part, encodeUtf8(`<worksheet xmlns="${S}"><sheetViews><sheetView workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="${(sheet.defaultRowHeight ?? 20) * .75}"/><sheetData><row r="${sheet.rowCount}"><c r="${address({ row: sheet.rowCount - 1, column: sheet.columnCount - 1 })}" s="0"/></row></sheetData></worksheet>`)); types.content.push(node("Override", CT, types, { PartName: "/" + part, ContentType: worksheetType })); }
+    let part = sheet.nativePart, projectedMetadata = sheet.metadata;
+    if (!part) {
+      do { part = native.part.split("/").slice(0, -1).concat("worksheets", `doffi-sheet-${++serial}.xml`).join("/"); } while (files.has(part));
+      if (sheet.sourceNativePart) {
+        const source = files.get(sheet.sourceNativePart); if (!source || !shared.nativeParts?.[sheet.sourceNativePart]) invalid("Copied worksheet source is not an authorized native part.");
+        const copied = xml(source, sheet.sourceNativePart, limits, { nodes: 0 }), copiedRels = node("Relationships", PKG, copied, {}), retained = new Set<string>(), metadata = { ...workbookV3SheetMetadata(sheet), tables: [...workbookV3SheetMetadata(sheet).tables ?? []] };
+        // Cells come exclusively from the copied sheet's current tiles. Native row
+        // formatting shells are preserved; their row numbers do not yet shift for
+        // subsequent insert/delete edits performed on a copied worksheet.
+        const sheetData = child(copied, "sheetData", S);
+        if (sheetData) sheetData.content.splice(0, sheetData.content.length, ...elements(sheetData, "row", S).filter(row => {
+          row.content.splice(0, row.content.length, ...row.content.filter(item => typeof item === "string" || item.uri !== S || item.name !== "c"));
+          return [...row.attrs.keys()].some(key => !["r", "spans"].includes(key.slice(key.lastIndexOf(" ") + 1)));
+        }));
+        let tableSerial = Math.max(0, ...[...files.keys()].filter(path => /\/tables\//.test(path) && /\.xml$/.test(path)).map(path => { try { return Number(attr(xml(files.get(path)!, path, limits, { nodes: 0 }), "id", "")) || 0; } catch { return 0; } }));
+        for (const relation of opc.relationships(sheet.sourceNativePart).values()) {
+          if (relation.type === R + "/hyperlink") { copiedRels.content.push(node("Relationship", PKG, copiedRels, { Id: relation.id, Type: relation.type, Target: relation.external ? relation.target : relativePart(part, relation.target), ...(relation.external ? { TargetMode: "External" } : {}) })); retained.add(relation.id); }
+          else if (relation.type === R + "/table" && !relation.external) {
+            const raw = files.get(relation.target); if (!raw) invalid("Copied native table is missing."); const tableRoot = xml(raw, relation.target, limits, { nodes: 0 }), originalId = "table-" + attr(tableRoot, "id", ""), mapping = sheet.copiedTableSources?.find(mapping => mapping.sourceTableId === originalId), index = metadata.tables.findIndex(table => table.tableId === mapping?.tableId), table = metadata.tables[index]; if (!table || !mapping) continue;
+            const id = ++tableSerial, tablePart = native.part.split("/").slice(0, -1).concat("tables", `doffi-table-${id}.xml`).join("/");
+            setXmlAttr(tableRoot, " id", String(id)); const projected = { ...table, tableId: "table-" + id, columns: table.columns.map(column => ({ ...column, columnId: mapping.columns.find(source => source.columnId === column.columnId)?.sourceColumnId ?? column.columnId })) }; metadata.tables[index] = projected;
+            files.set(tablePart, patchTable(encodeUtf8(serializeXml(tableRoot)), projected, limits)); types.content.push(node("Override", CT, types, { PartName: "/" + tablePart, ContentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml" }));
+            copiedRels.content.push(node("Relationship", PKG, copiedRels, { Id: relation.id, Type: relation.type, Target: relativePart(part, tablePart) })); retained.add(relation.id);
+          }
+        }
+        copied.content.splice(0, copied.content.length, ...copied.content.filter(item => typeof item === "string" || !["drawing", "legacyDrawing", "legacyDrawingHF", "picture", "oleObjects", "controls", "extLst"].includes(item.name)));
+        const tableParts = child(copied, "tableParts", S); if (tableParts) { tableParts.content.splice(0, tableParts.content.length, ...elements(tableParts, "tablePart", S).filter(item => retained.has(attr(item, "id", R) ?? ""))); if (tableParts.content.length) setXmlAttr(tableParts, " count", String(tableParts.content.length)); else copied.content.splice(copied.content.indexOf(tableParts), 1); }
+        files.set(part, encodeUtf8(serializeXml(copied))); if (copiedRels.content.length) files.set(relationshipPartPath(part), encodeUtf8(serializeXml(copiedRels))); projectedMetadata = metadata as unknown as WorkbookV3Sheet["metadata"];
+      } else files.set(part, encodeUtf8(`<worksheet xmlns="${S}"><sheetViews><sheetView workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="${(sheet.defaultRowHeight ?? 20) * .75}"/><sheetData><row r="${sheet.rowCount}"><c r="${address({ row: sheet.rowCount - 1, column: sheet.columnCount - 1 })}" s="0"/></row></sheetData></worksheet>`));
+      types.content.push(node("Override", CT, types, { PartName: "/" + part, ContentType: worksheetType }));
+    }
     const original = originalByPart.get(part), oldNode = original ? originals[native.sheets.indexOf(original)]! : undefined;
     let relationId = oldNode ? attr(oldNode, "id", R)! : "";
     if (!relationId) do { relationId = "doffi-sheet-" + ++serial; } while (usedIds.has(relationId)); usedIds.add(relationId);
@@ -254,11 +302,13 @@ export function patchWorkbookStructure(files: Map<string, Uint8Array>, value: Wo
     const metadata = sheet.metadata as unknown as WorkbookSheet | undefined;
     if (metadata?.visibility && metadata.visibility !== "visible") setXmlAttr(written, " state", metadata.visibility); else deleteXmlAttr(written, " state");
     relationships.content.push(node("Relationship", PKG, relationships, { Id: relationId, Type: R + "/worksheet", Target: relativePart(native.part, part) }));
-    return { sheet: { ...sheet, nativePart: part }, written, original };
+    return { sheet: { ...sheet, nativePart: part, ...(projectedMetadata ? { metadata: projectedMetadata } : {}) }, written, original };
   });
   list.content.splice(0, list.content.length, ...sheets.map(item => item.written));
   const oldToNew = new Map(native.sheets.flatMap((sheet, index) => { const next = sheets.findIndex(item => item.sheet.nativePart === sheet.part); return next >= 0 ? [[index, next] as const] : []; }));
-  for (const view of elements(child(root, "bookViews", S), "workbookView", S)) for (const key of ["activeTab", "firstSheet"]) if (attr(view, key, "") !== undefined) setXmlAttr(view, " " + key, String(oldToNew.get(Number(attr(view, key, ""))) ?? 0));
+  const visibleIndex = sheets.findIndex(item => ((item.sheet.metadata as unknown as WorkbookSheet | undefined)?.visibility ?? "visible") === "visible");
+  let views = child(root, "bookViews", S); if (!views) { views = node("bookViews", S, root, {}); const at = root.content.indexOf(list); root.content.splice(at, 0, views); } if (!elements(views, "workbookView", S).length) views.content.push(node("workbookView", S, views, {}));
+  for (const view of elements(views, "workbookView", S)) for (const key of ["activeTab", "firstSheet"]) { const mapped = oldToNew.get(Number(attr(view, key, "") ?? 0)), next = mapped !== undefined && ((sheets[mapped]?.sheet.metadata as unknown as WorkbookSheet | undefined)?.visibility ?? "visible") === "visible" ? mapped : visibleIndex; setXmlAttr(view, " " + key, String(next)); }
   const names = native.sheets.flatMap(sheet => { const current = sheets.find(item => item.sheet.nativePart === sheet.part); return current?.sheet.name === sheet.name ? [] : [{ from: sheet.name, ...(current ? { to: current.sheet.name } : {}) }]; });
   // Temporary names avoid clobbering references during an actual name swap.
   const usedNames = new Set([...native.sheets.map(sheet => sheet.name.toLowerCase()), ...shared.sheets.map(sheet => sheet.name.toLowerCase())]); let renameSerial = 0;
@@ -313,7 +363,7 @@ export function patchWorkbookStructure(files: Map<string, Uint8Array>, value: Wo
     if (removed.size) {
       const relPath = relationshipPartPath(sheet.nativePart), rels = opc.read(relPath); rels.content.splice(0, rels.content.length, ...rels.content.filter(item => typeof item === "string" || !removed.has(attr(item, "Id", "") ?? ""))); files.set(relPath, encodeUtf8(serializeXml(rels))); source = removeTableReferences(source, removed, limits);
     }
-    files.set(sheet.nativePart, encodeUtf8(patchWorksheetMetadata(source, sheet, limits)));
+    files.set(sheet.nativePart, encodeUtf8(patchInsertedAxisDimensions(patchWorksheetMetadata(source, sheet, limits), sheet, shared.axisEdits ?? [])));
   }
   files.set("[Content_Types].xml", encodeUtf8(serializeXml(types)));
   const reachable = reachableParts(files, limits);

@@ -22,8 +22,14 @@ beforeAll(async () => {
   browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}), args: ["--no-proxy-server", "--host-resolver-rules=MAP doffi.lan 127.0.0.1"] });
 }, 120000);
 afterAll(async () => { await browser?.close(); await server?.close(); });
+async function disableSecureContextApis(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    Object.defineProperty(crypto, "randomUUID", { configurable: true, value: undefined });
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
+  });
+}
 async function open(kind: "Word" | "Excel" | "PPT"): Promise<{ page: Page; errors: string[] }> {
-  const page = await browser.newPage({ viewport: { width: 1600, height: 1100 } }); page.setDefaultTimeout(30000);
+  const page = await browser.newPage({ viewport: { width: 1600, height: 1100 } }); page.setDefaultTimeout(30000); await disableSecureContextApis(page);
   const errors: string[] = []; page.on("pageerror", error => errors.push(error.message));
   await page.goto(origin); await page.getByRole("button", { name: "新建 " + kind, exact: true }).click();
   await page.waitForFunction(() => (document.querySelector("header button") as HTMLButtonElement | null)?.disabled === false);
@@ -43,7 +49,13 @@ async function wordCaret(page: Page, text = "", end = true, cell = false, all = 
     const root = element.shadowRoot!, stage = root.querySelector<HTMLElement>('[role="textbox"]')!;
     const candidates = [...stage.querySelectorAll<HTMLElement>(options.cell ? "td p,td h1" : ".word-v3-body p,.word-v3-body h1,.word-v3-body h2")];
     const target = candidates.find(node => !options.text || node.textContent?.includes(options.text)); if (!target) throw new Error("Word paragraph unavailable.");
-    stage.focus(); const range = document.createRange(); range.selectNodeContents(target); if (!options.all) range.collapse(!options.end);
+    stage.focus(); const range = document.createRange(), walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT), texts: Text[] = [];
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) if (node.parentElement?.closest("[data-word-source-node]")) texts.push(node as Text);
+    if (texts.length) {
+      const first = texts[0]!, last = texts[texts.length - 1]!;
+      range.setStart(options.all || !options.end ? first : last, options.all || !options.end ? 0 : last.length);
+      range.setEnd(options.all || options.end ? last : first, options.all || options.end ? last.length : 0);
+    } else { range.selectNodeContents(target); if (!options.all) range.collapse(!options.end); }
     const selection = (root as ShadowRoot & { getSelection?: () => Selection }).getSelection?.() ?? document.getSelection()!; selection.removeAllRanges(); selection.addRange(range);
     document.dispatchEvent(new Event("selectionchange"));
   }, { text, end, cell, all });
@@ -70,8 +82,8 @@ it("edits Word text, lists and tables, replaces atomically and reopens the DOCX 
   const { page, errors } = await open("Word");
   try {
     await wordCaret(page); await page.keyboard.type("Workbench title");
-    await page.getByRole("combobox", { name: "段落样式", exact: true }).selectOption("Heading1");
-    await expect.poll(() => page.getByRole("combobox", { name: "段落样式", exact: true }).inputValue()).toBe("Heading1");
+    await page.locator('.wb-style-gallery [data-word-style="Heading1"]').click();
+    await expect.poll(() => page.locator('[data-word-v3-canvas] [data-word-style="Heading1"]').count()).toBeGreaterThan(0);
     await wordCaret(page, "Workbench title"); await page.keyboard.press("Enter"); await page.keyboard.type("needle needle");
     await page.getByRole("button", { name: "无序列表", exact: true }).click();
     await wordCaret(page, "needle needle"); await page.keyboard.press("Enter");
@@ -152,7 +164,7 @@ it("edits Word text, lists and tables, replaces atomically and reopens the DOCX 
 }, 120000);
 it("creates a local workbook, preserves styled formulas and relative copies, then reopens XLSX", async () => {
   const page = await browser.newPage({ viewport: { width: 1600, height: 1100 } }), errors: string[] = [], downloads: string[] = [];
-  page.setDefaultTimeout(30000); page.on("pageerror", error => errors.push(error.message)); page.on("request", request => { if (/\.xlsx(?:\?|$)/i.test(request.url())) downloads.push(request.url()); });
+  page.setDefaultTimeout(30000); await disableSecureContextApis(page); page.on("pageerror", error => errors.push(error.message)); page.on("request", request => { if (/\.xlsx(?:\?|$)/i.test(request.url())) downloads.push(request.url()); });
   try {
     await page.goto(origin); await page.getByRole("button", { name: "新建 Excel", exact: true }).click();
     await page.waitForFunction(() => (document.querySelector("header button") as HTMLButtonElement | null)?.disabled === false); expect(downloads).toEqual([]);
@@ -335,3 +347,190 @@ it("uses Word key tips, body/table context menus and transactional link dialogs 
     expect(errors).toEqual([]);
   } finally { await page.close(); }
 });
+
+it("runs Word daily formatting, lists, tab stops and paste-special through the thin host and reopens DOCX", async () => {
+  const { page, errors } = await open("Word");
+  try {
+    await wordCaret(page); await page.keyboard.type("Daily Workflow");
+    await wordCaret(page, "Daily Workflow", true, false, true);
+    await page.locator('.wb-style-gallery [data-word-style="Quote"]').click();
+    await page.getByRole("button", { name: "项目符号选项", exact: true }).click();
+    await page.getByRole("menuitem", { name: "○ 空心圆点", exact: true }).click();
+    await wordCaret(page, "Daily Workflow", true, false, true);
+    await page.locator('button[data-command-id="font-dialog"]:visible').first().click();
+    const font = page.getByRole("dialog", { name: "字体", exact: true });
+    await font.getByLabel("字符字号（磅）", { exact: true }).fill("14.5");
+    await font.getByLabel("字符下划线", { exact: true }).selectOption("dashDotHeavy");
+    await font.getByLabel("双删除线", { exact: true }).check();
+    await font.getByRole("button", { name: "确定", exact: true }).click(); await font.waitFor({ state: "hidden" });
+    await quickAction(page, "撤销").click(); await quickAction(page, "重做").click();
+    await wordCaret(page, "Daily Workflow", true, false, true);
+    await page.locator('button[data-command-id="paragraph-dialog"]:visible').first().click();
+    const paragraph = page.getByRole("dialog", { name: "段落", exact: true });
+    await paragraph.getByLabel("对齐方式", { exact: true }).selectOption("center");
+    await paragraph.getByLabel("左缩进（磅）", { exact: true }).fill("12");
+    await paragraph.getByRole("tab", { name: "换行和分页", exact: true }).click();
+    await paragraph.getByRole("checkbox", { name: "与下段同页", exact: true }).check();
+    await paragraph.getByRole("button", { name: "确定", exact: true }).click(); await paragraph.waitFor({ state: "hidden" });
+    await wordCaret(page, "Daily Workflow");
+    await page.locator('button[data-command-id="paragraph-dialog"]:visible').first().click();
+    await paragraph.getByRole("button", { name: "制表位…", exact: true }).click();
+    const tabs = page.getByRole("dialog", { name: "制表位", exact: true });
+    await tabs.getByLabel("默认制表位（磅）", { exact: true }).fill("48");
+    await tabs.getByLabel("制表位位置（磅）", { exact: true }).fill("72");
+    await tabs.getByLabel("对齐方式", { exact: true }).selectOption("right");
+    await tabs.getByLabel("前导符", { exact: true }).selectOption("dot");
+    await tabs.getByRole("button", { name: "设置", exact: true }).click();
+    await tabs.getByRole("button", { name: "确定", exact: true }).click(); await tabs.waitFor({ state: "hidden" });
+    await paragraph.getByRole("button", { name: "取消", exact: true }).click(); await paragraph.waitFor({ state: "hidden" });
+    await wordCaret(page, "Daily Workflow"); await page.keyboard.press("Tab"); await page.keyboard.type(" Tail");
+    await expect.poll(() => page.locator('[data-word-v3-canvas] [data-word-tab="true"]').count()).toBeGreaterThan(0);
+    await wordCaret(page, "Daily Workflow"); await page.keyboard.press("Control+A");
+    await page.locator('button[data-command-id="copy"]:visible').first().click();
+    await wordCaret(page, "Daily Workflow");
+    await page.getByRole("button", { name: "粘贴选项", exact: true }).click();
+    await page.getByRole("menuitem", { name: /选择性粘贴/ }).click();
+    const paste = page.getByRole("dialog", { name: "选择性粘贴", exact: true });
+    expect(await paste.getByLabel("粘贴为", { exact: true }).locator("option").count()).toBe(5);
+    await paste.getByLabel("粘贴为", { exact: true }).selectOption("unicode");
+    await paste.getByRole("button", { name: "确定", exact: true }).click(); await paste.waitFor({ state: "hidden" });
+    const bytes = await download(page, "DOCX"), store = new InMemoryChunkStore({ formatVersion: 2, documentId: "daily-word-host", kind: "document", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
+    await importDocxToChunkedPackage(bytes, store, { documentId: "daily-word-host" });
+    const session = createWordKernelSession({ store, actorId: "verify", clientOptions: { inlineFallback: true } }); await session.open();
+    try {
+      await session.ensureChunksLoaded(session.getStyles().word.chunks.map(chunk => chunk.chunkId));
+      const nodes = session.loadedChunkIds.flatMap(id => [...session.getChunk(id)!.nodes.values()]), runs = nodes.flatMap(node => node.runs ?? []);
+      expect(nodes.map(node => node.text ?? "").join(" ")).toContain("Daily Workflow");
+      expect(runs.some(run => run.embed?.kind === "tab")).toBe(true);
+      expect(runs.some(run => ({ ...run.sourceMarks, ...run.marks }).underlineStyle === "dashDotHeavy")).toBe(true);
+      expect(runs.some(run => ({ ...run.sourceMarks, ...run.marks }).dstrike === true)).toBe(true);
+      expect(session.getStyles().word.metadata.word!.numbering.some(definition => definition.levels.some(level => level.format === "bullet"))).toBe(true);
+      expect(session.getStyles().word.metadata.word!.tabs.some(config => config.stops.some(stop => stop.position === 72 && stop.alignment === "right"))).toBe(true);
+    } finally { await session.dispose(); }
+    expect(errors).toEqual([]);
+  } finally { await page.close(); }
+}, 120000);
+
+async function ribbonMenu(page: Page, label: string): Promise<void> {
+  const button = page.getByRole("button", { name: label, exact: true });
+  await button.scrollIntoViewIfNeeded();
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  await button.click();
+}
+it("runs Excel appearance, named styles, fill/clear and copied hidden sheets and reopens XLSX", async () => {
+  const { page, errors } = await open("Excel");
+  try {
+    for (const [address, value] of [["A1", "10"], ["A2", "20"], ["C1", "=SUM(A1:A2)"]]) { await workbookAddress(page, address!); await workbookFormula(page, value!); }
+    await workbookAddress(page, "A1:A2");
+    await page.locator('button[data-command-id="format-字体"]:visible').first().click();
+    const format = page.getByRole("dialog", { name: "设置单元格格式", exact: true });
+    expect(await format.getByRole("tab").count()).toBe(6);
+    await format.getByLabel("字号（磅）", { exact: true }).fill("14.5");
+    await format.getByLabel("字形", { exact: true }).selectOption("boldItalic");
+    await format.getByLabel("下划线", { exact: true }).selectOption("doubleAccounting");
+    await format.getByLabel("文字颜色", { exact: true }).fill("#003366");
+    await format.getByRole("tab", { name: "对齐", exact: true }).click();
+    await format.getByLabel("水平对齐", { exact: true }).selectOption("distributed");
+    await format.getByLabel("自动换行", { exact: true }).selectOption("true");
+    await format.getByRole("tab", { name: "数字", exact: true }).click();
+    await format.getByLabel("数字格式代码", { exact: true }).fill("0.000");
+    await format.getByRole("tab", { name: "填充", exact: true }).click();
+    await format.getByLabel("填充方式", { exact: true }).selectOption("solid");
+    await format.getByLabel("填充前景色", { exact: true }).fill("#ddeeff");
+    await format.getByRole("tab", { name: "保护", exact: true }).click();
+    expect(await format.getByLabel("锁定", { exact: true }).isDisabled()).toBe(true);
+    expect(await format.getByLabel("隐藏", { exact: true }).isDisabled()).toBe(true);
+    await format.getByRole("button", { name: "确定", exact: true }).click(); await format.waitFor({ state: "hidden" });
+    await expect.poll(() => page.getByRole("combobox", { name: "字号", exact: true }).inputValue()).toBe("14.5");
+    await quickAction(page, "撤销").click();
+    await expect.poll(() => page.getByRole("combobox", { name: "字号", exact: true }).inputValue()).not.toBe("14.5");
+    await quickAction(page, "重做").click();
+    await expect.poll(() => page.getByRole("combobox", { name: "字号", exact: true }).inputValue()).toBe("14.5");
+    await page.getByRole("button", { name: "增加小数位数", exact: true }).click();
+    await page.getByRole("button", { name: "减少小数位数", exact: true }).click();
+    await ribbonMenu(page, "命名单元格样式");
+    await page.getByRole("menuitem", { name: "新建命名单元格样式…", exact: true }).click();
+    const style = page.getByRole("dialog", { name: "新建命名单元格样式", exact: true });
+    await style.getByLabel("样式名称", { exact: true }).fill("DailyAccent");
+    await style.getByRole("button", { name: "确定", exact: true }).click(); await style.waitFor({ state: "hidden" });
+    await ribbonMenu(page, "命名单元格样式"); await page.getByRole("menuitem", { name: "应用：DailyAccent", exact: true }).click();
+    await workbookAddress(page, "A1:A3"); await ribbonMenu(page, "填充");
+    await page.getByRole("menuitem", { name: "向下填充", exact: true }).click();
+    await workbookAddress(page, "A3"); await expect.poll(() => page.getByRole("textbox", { name: "公式栏", exact: true }).inputValue()).toBe("10");
+    await workbookAddress(page, "A2"); await ribbonMenu(page, "清除");
+    await page.getByRole("menuitem", { name: "清除内容", exact: true }).click();
+    await expect.poll(() => page.getByRole("textbox", { name: "公式栏", exact: true }).inputValue()).toBe("");
+    const manage = async (): Promise<void> => { await ribbonMenu(page, "格式"); await page.getByRole("menuitem", { name: "工作表管理…", exact: true }).click(); };
+    await manage(); const sheets = page.getByRole("dialog", { name: "工作表管理", exact: true });
+    await sheets.getByLabel("工作表操作", { exact: true }).selectOption("copy");
+    await sheets.getByLabel("工作表名称", { exact: true }).fill("Daily Copy");
+    await sheets.getByRole("button", { name: "确定", exact: true }).click(); await sheets.waitFor({ state: "hidden" });
+    await expect.poll(() => page.getByRole("tab", { name: "Daily Copy", exact: true }).count()).toBe(1);
+    await manage(); await sheets.getByLabel("工作表可见性", { exact: true }).selectOption("hidden");
+    await sheets.getByRole("button", { name: "确定", exact: true }).click(); await sheets.waitFor({ state: "hidden" });
+    await expect.poll(() => page.getByRole("tab", { name: "Daily Copy", exact: true }).count()).toBe(0);
+    const bytes = await download(page, "XLSX"), store = new InMemoryWorkbookChunkStore({ formatVersion: 2, documentId: "daily-excel-host", kind: "workbook", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} }); await importXlsxToChunkedPackage(bytes, store, { documentId: "daily-excel-host" });
+    const session = createWorkbookKernelSession({ store, actorId: "verify", clientOptions: { inlineFallback: true } }); await session.open();
+    try {
+      const shared = session.getStyles().workbook, copy = shared.sheets.find(sheet => sheet.name === "Daily Copy")!;
+      expect(copy).toBeDefined(); expect((copy.metadata as unknown as { visibility: string }).visibility).toBe("hidden");
+      expect((await session.getCell(copy.sheetId, 0, 0)).value).toBe(10); expect((await session.getCell(copy.sheetId, 1, 0)).value).toBeNull(); expect((await session.getCell(copy.sheetId, 2, 0)).value).toBe(10);
+      expect((await session.getCell(copy.sheetId, 0, 2)).value).toBe(10);
+      expect(shared.cellStyles?.names.some(name => name.name === "DailyAccent")).toBe(true);
+      expect(session.getStyles().themeCss.toLowerCase()).toContain("#ddeeff");
+    } finally { await session.dispose(); }
+    const dom = await page.locator("[data-workbook-v3-editor]").evaluate(element => ({ canvases: element.querySelectorAll("canvas").length, cells: element.querySelectorAll("td,th,[data-row][data-column]").length }));
+    expect(dom).toEqual({ canvases: 2, cells: 0 }); expect(errors).toEqual([]);
+  } finally { await page.close(); }
+}, 120000);
+
+it("formats multiple PPT text objects, edits paragraphs and reopens the current native presentation", async () => {
+  const { page, errors } = await open("PPT");
+  try {
+    await workbenchTab(page, "插入"); await page.getByRole("button", { name: "插入文本框", exact: true }).click();
+    const object = page.locator('[data-presentation-object="text"]').first(); await object.dblclick();
+    const editing = page.locator('[data-presentation-editing="true"]'); await editing.fill("Alpha"); await editing.press("End"); await editing.press("Enter"); await page.keyboard.type("Beta");
+    await expect.poll(() => editing.locator("p,li").count()).toBeGreaterThanOrEqual(2);
+    await editing.press("Escape"); await workbenchTab(page, "开始");
+    await page.locator('button[data-command-id="clone"]:visible').first().click();
+    await expect.poll(() => page.locator('[data-presentation-object="text"]').count()).toBe(2);
+    await page.locator('button[data-command-id="select-all"]:visible').first().click();
+    await page.locator('button[data-command-id="font-dialog"]:visible').first().click();
+    const font = page.getByRole("dialog", { name: "字体", exact: true });
+    await font.getByLabel("西文字体", { exact: true }).fill("Arial");
+    await font.getByLabel("中文字体", { exact: true }).fill("Noto Serif CJK SC");
+    await font.getByLabel("字号（磅）", { exact: true }).fill("22.5");
+    await font.getByLabel("字体颜色", { exact: true }).fill("#123456");
+    await font.getByLabel("下划线样式", { exact: true }).selectOption("dotted");
+    await font.getByLabel("删除线", { exact: true }).check();
+    await font.getByRole("tab", { name: "字符间距", exact: true }).click();
+    await font.getByLabel("间距（磅）", { exact: true }).fill("1.2");
+    await font.getByRole("button", { name: "确定", exact: true }).click(); await font.waitFor({ state: "hidden" });
+    await expect.poll(() => page.getByRole("combobox", { name: "字号", exact: true }).inputValue()).toBe("22.5");
+    await quickAction(page, "撤销").click(); await quickAction(page, "重做").click();
+    await page.locator('button[data-command-id="paragraph-dialog"]:visible').first().click();
+    const paragraph = page.getByRole("dialog", { name: "段落和文本布局", exact: true });
+    await paragraph.getByLabel("水平对齐", { exact: true }).selectOption("center");
+    await paragraph.getByLabel("列表类型", { exact: true }).selectOption("bullet");
+    await paragraph.getByLabel("行距倍数", { exact: true }).fill("1.5");
+    await paragraph.getByLabel("段前间距（磅）", { exact: true }).fill("10");
+    await paragraph.getByRole("tab", { name: "文本布局", exact: true }).click();
+    await paragraph.getByLabel("文本自适应", { exact: true }).selectOption("normal");
+    await paragraph.getByLabel("文本换行", { exact: true }).selectOption("true");
+    await paragraph.getByLabel("垂直对齐", { exact: true }).selectOption("ctr");
+    await paragraph.getByRole("button", { name: "确定", exact: true }).click(); await paragraph.waitFor({ state: "hidden" });
+    await expect.poll(() => page.locator(".presentation-v3-stage li").count()).toBeGreaterThanOrEqual(4);
+    const bytes = await download(page, "PPTX"), store = new InMemoryChunkStore({ formatVersion: 2, documentId: "daily-ppt-host", kind: "presentation", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
+    await importPptxToChunkedPackage(bytes, store, { documentId: "daily-ppt-host", mode: "compatible" });
+    const session = createPresentationKernelSession({ store, actorId: "verify", clientOptions: { inlineFallback: true } }); await session.open();
+    try {
+      const slide = session.getSlide(session.loadedChunkIds[0]!)!, nodes = [...slide.nodes.values()], styles = nodes.map(node => node.attributes.style ?? "").join(";");
+      expect(slide.objects.filter(item => item.kind === "text")).toHaveLength(2);
+      expect(nodes.map(node => node.text ?? "").join(" ")).toContain("Alpha"); expect(nodes.map(node => node.text ?? "").join(" ")).toContain("Beta");
+      expect(styles.toLowerCase()).toContain("#123456"); expect(styles).toContain("Arial"); expect(styles).toContain("22.5pt");
+      expect(nodes.some(node => !!node.attributes["data-office-bullet"] || node.tagName === "li")).toBe(true);
+      expect(slide.objects.filter(item => item.kind === "text").every(item => item.text?.autoFit === "normal")).toBe(true);
+    } finally { await session.dispose(); }
+    expect(errors).toEqual([]);
+  } finally { await page.close(); }
+}, 120000);

@@ -82,7 +82,7 @@ export class PresentationV3SceneBuilder {
       const addSources = (child: SlideNodeView, parent: SourceStyleNode): void => {
         if (child.tagName === "#text") return;
         let inheritedSource = parent;
-        if (child.tagName === "p") {
+        if (child.tagName === "p" || child.tagName === "li") {
           const role = definition.placeholder?.type, style = role === "title" || role === "ctrTitle" ? master.titleStyle : role === "body" ? master.bodyStyle : master.otherStyle;
           if (style) inheritedSource = { tag: "p", attrs: { class: style + " " + style + "-level-" + (child.attributes["data-office-level"] ?? "0") }, parent };
         }

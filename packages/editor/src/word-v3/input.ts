@@ -1,3 +1,4 @@
+import { wordParagraphContentEnd } from "@doffi/core";
 import { parseWordV3Clipboard, wordV3ClipboardContent, wordV3ClipboardHtml } from "./clipboard.js";
 import type { WordV3PasteData } from "./clipboard.js";
 import type { WordClipboardContent, WordPasteMode, WordKernelSession, WordFormat } from "@doffi/core";
@@ -5,7 +6,7 @@ import type { VirtualizedWordCanvas } from "@doffi/render";
 import { wordV3DomBoundary, wordV3DomPage, wordV3DomPoint, wordV3NativeSelection } from "./selection.js";
 import type { WordV3Point, WordV3Selection } from "./selection.js";
 import type { WordV3Commands } from "./commands.js";
-import { wordV3SelectionFormat } from "./state.js";
+import { wordV3SelectionFormat, wordV3TableContext, wordV3TableCells, wordV3ListState } from "./state.js";
 import type { WordV3Pins } from "./table-resize.js";
 export interface WordV3InputHost {
   readonly session: WordKernelSession; readonly canvas: VirtualizedWordCanvas; readonly selection: WordV3Selection; readonly pins: WordV3Pins;
@@ -18,7 +19,7 @@ export interface WordV3InputHost {
   run<T>(work: () => Promise<T>): Promise<T>;
   changedSelection(): void;
   toggleMark(key: "bold" | "italic" | "underline"): Promise<void>;
-  request?(request: "link" | "find" | "replace" | "print" | "goto"): void;
+  request?(request: "link" | "find" | "replace" | "print" | "goto" | "font" | "paste-special"): void;
   refresh(): Promise<void>;
   error(error: unknown): void;
 }
@@ -42,6 +43,7 @@ export class WordV3Input {
     listen(stage, "compositionstart", () => this.startComposition());
     listen(stage, "compositionend", () => this.endComposition());
     listen(stage, "keydown", event => this.keydown(event as KeyboardEvent));
+    listen(stage, "pointerup", () => { if(host.editable && !this.composing && host.commands.formatPainterMode!=="off") {this.capture();void host.commands.applyFormatPainter().then(()=>host.changedSelection(),error=>host.error(error));} });
     listen(stage, "pointerdown", event => this.pointerdown(event as PointerEvent));
     listen(stage, "focusout", event => { if (!stage.contains((event as FocusEvent).relatedTarget as Node | null)) host.pins.release("focus"); });
     listen(doc, "selectionchange", () => { if (!this.composing && this.capture()) host.changedSelection(); });
@@ -51,6 +53,8 @@ export class WordV3Input {
       const e = event as ClipboardEvent; e.preventDefault();
       const plain = this.pendingPlainTextPasteUntil >= Date.now(); this.pendingPlainTextPasteUntil = 0;
       if (!host.editable || this.composing) return; this.capture();
+      const image = Array.from(e.clipboardData?.files ?? []).find(file => ["image/png","image/jpeg","image/webp"].includes(file.type));
+      if (image && !plain) { void host.commands.insertImageFile(image).catch(error=>host.error(error)); return; }
       const text = e.clipboardData?.getData("text/plain") ?? "", data = plain ? { text } : { text, html: e.clipboardData?.getData("text/html") ?? "" };
       this.execute(() => this.paste(data, plain ? "plainText" : "keepSource"));
     });
@@ -148,7 +152,8 @@ export class WordV3Input {
     const format = this.host.typingFormat;
     if (from.chunkId === to.chunkId && from.nodeId === to.nodeId) await this.host.session.replaceText(from, from.offset, to.offset, text, format ? { format } : {});
     else await this.host.selection.replace(text);
-    const point = { ...from, offset: from.offset + text.length }; this.host.selection.set(point); if (format) this.host.advanceTyping?.(point);
+    const node = this.host.session.getChunk(from.chunkId)?.nodes.get(from.nodeId);
+    const point = { ...from, offset: Math.min(from.offset + text.length, node ? wordParagraphContentEnd(node) : from.offset + text.length) }; this.host.selection.set(point); if (format) this.host.advanceTyping?.(point);
   }
   private async split(): Promise<void> {
     const ordered = this.host.selection.ordered(); if (!ordered) return;
@@ -188,7 +193,11 @@ export class WordV3Input {
     const modifier = event.metaKey || event.ctrlKey, key = event.key.toLowerCase();
     const invoke = (work: () => Promise<unknown>): void => { event.preventDefault(); this.capture(); void work().catch(error => this.host.error(error)); };
     const commands = this.host.commands;
-    if (modifier && !event.altKey && !event.shiftKey && (key === "p" || key === "g")) { event.preventDefault(); this.host.request?.(key === "p" ? "print" : "goto"); }
+    if (event.key === "Escape") { this.host.commands.setFormatPainter("off"); this.host.changedSelection(); return; }
+    if (this.host.editable && modifier && !event.altKey && !event.shiftKey && key === "d") {event.preventDefault();this.host.request?.("font");}
+    else if (this.host.editable && modifier && event.altKey && key === "v") {event.preventDefault();this.host.request?.("paste-special");}
+    else if (this.host.editable && event.key === "Tab") {event.preventDefault();this.capture();this.execute(async()=>{const context=this.host.selection.range?.focus;if(!context)return;const cell=wordV3TableContext(this.host.session,context);if(cell){const table=this.host.session.getChunk(cell.chunkId)?.nodes.get(cell.tableId),cells=table?wordV3TableCells(table).cells:[],at=cells.findIndex(c=>c.node.nodeId===cell.cellNodeId),next=cells[at+(event.shiftKey?-1:1)];if(next){const find=(node:import("@doffi/core").WordNodeView):import("@doffi/core").WordNodeView|undefined=>node.text!==undefined?node:node.children.map(find).find(Boolean);const paragraph=find(next.node);if(paragraph){this.host.selection.set({chunkId:cell.chunkId,nodeId:paragraph.nodeId,offset:0});this.host.changedSelection();this.restore();}}return;}const node=this.host.session.getChunk(context.chunkId)?.nodes.get(context.nodeId),list=node?wordV3ListState(this.host.session,node):undefined;if(context.offset===0&&list?.numberingId){await this.host.session.setListNumbering(await this.host.commands.paragraphTargets(),list.numberingId,Math.max(0,Math.min(8,list.level+(event.shiftKey?-1:1))));return;}await this.host.session.insertTab(context,context.offset);this.host.selection.set({...context,offset:context.offset+1});this.host.changedSelection();});}
+    else if (modifier && !event.altKey && !event.shiftKey && (key === "p" || key === "g")) { event.preventDefault(); this.host.request?.(key === "p" ? "print" : "goto"); }
     else if (this.host.editable && modifier && event.key === "Enter") invoke(() => commands.insertPageBreak());
     else if (this.host.editable && modifier && !event.altKey && ["e", "l", "r", "j"].includes(key)) invoke(() => commands.setParagraphProperties({ align: key === "e" ? "center" : key === "l" ? "left" : key === "r" ? "right" : "justify" }));
     else if (this.host.editable && modifier && ["[", "]"].includes(key)) invoke(() => {
@@ -199,13 +208,14 @@ export class WordV3Input {
     else if (this.host.editable && modifier && event.altKey && !event.shiftKey && (["1", "2", "3"].includes(key) || /^Digit[123]$/.test(event.code))) invoke(() => commands.setParagraphStyle("Heading" + (/^Digit[123]$/.test(event.code) ? event.code.slice(-1) : key)));
     else if (this.host.editable && modifier && event.shiftKey && key === "n") invoke(() => commands.setParagraphStyle(this.host.session.getStyles().word.metadata.word?.styles.find(style => style.default && style.kind === "paragraph")?.styleId ?? "Normal"));
     else if (this.host.editable && modifier && !event.altKey && ["1", "2", "5"].includes(key)) invoke(() => commands.setParagraphProperties({ lineHeight: key === "5" ? 1.5 : Number(key) }));
-    else if (modifier && key === "v" && event.shiftKey) { this.pendingPlainTextPasteUntil = Date.now() + 500; }
+    else if (this.host.editable && modifier && !event.altKey && event.shiftKey && key === "c") { event.preventDefault(); this.capture(); commands.copyKeyboardFormat(); }
+    else if (modifier && key === "v" && event.shiftKey) { if (this.host.editable && commands.hasKeyboardFormat) { this.pendingPlainTextPasteUntil=0; invoke(() => commands.pasteKeyboardFormat()); } else this.pendingPlainTextPasteUntil = Date.now() + 500; }
     else if (modifier && (key === "f" || key === "h" || this.host.editable && key === "k")) { event.preventDefault(); this.host.request?.(key === "k" ? "link" : key === "h" ? "replace" : "find"); }
     else if (this.host.editable && modifier && ["b", "i", "u"].includes(key)) {
       event.preventDefault(); this.capture();
       void this.host.toggleMark(key === "b" ? "bold" : key === "i" ? "italic" : "underline").catch(error => this.host.error(error));
     }
-    else if (modifier && key === "a") { event.preventDefault(); this.execute(async () => { await this.host.selection.selectAll(); this.host.changedSelection(); }); }
+    else if (modifier && key === "a") { event.preventDefault(); this.execute(async () => { await this.host.selection.selectAll(); this.host.changedSelection(); this.restore(); }); }
     else if (this.host.editable && modifier && (key === "z" || key === "y")) { event.preventDefault(); this.execute(() => key === "y" || event.shiftKey ? this.host.session.redo() : this.host.session.undo()); }
     else if (this.host.editable && event.key === "Enter") { event.preventDefault(); this.capture(); this.execute(() => this.split()); }
     else if (this.host.editable && (event.key === "Backspace" || event.key === "Delete")) { event.preventDefault(); this.capture(); this.execute(() => this.remove(event.key === "Backspace")); }

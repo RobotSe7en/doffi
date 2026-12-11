@@ -2,7 +2,7 @@ import { DocumentError } from "@doffi/core";
 import type { ContentDocumentModel, SourceStyleNode } from "@doffi/core";
 import type { RenderLimits } from "./contracts.js";
 import { createSourceStyleResolver } from "./source-style-probe.js";
-import { markViewNode, ownViewAttribute, ownViewStyle } from "./view-nodes.js";
+import { markViewNode, ownViewAttribute, ownViewStyle, viewStyleSource } from "./view-nodes.js";
 
 /** Native runs have one font box. HTML ancestors would otherwise retain their
  * old large strut, highlight, decoration or superscript after an inner edit.
@@ -30,11 +30,12 @@ export function composeWordTextRuns(
     snapshot.html.includes("--word-underline-style") ||
     snapshot.styles.some((style) => style.css.includes("--word-underline-style"));
   const resetSelector =
-    '[data-word-reset-text="true"],[data-word-current-format="true"],[data-word-run-overlay="true"],ins,del';
+    '[data-word-reset-text="true"],[data-word-current-format="true"],[data-word-run-overlay="true"],[data-word-source-node][style],ins,del';
   const matchesReset = (node: HTMLElement): boolean =>
     node.hasAttribute("data-word-reset-text") ||
     node.hasAttribute("data-word-current-format") ||
     node.hasAttribute("data-word-run-overlay") ||
+    node.hasAttribute("data-word-source-node") && node.hasAttribute("style") ||
     node.localName === "ins" ||
     node.localName === "del";
   // Owned view attributes never become persisted source; scoped recomposition clears stale state.
@@ -81,9 +82,15 @@ export function composeWordTextRuns(
   const project = (node: HTMLElement): SourceStyleNode => {
     let value = projections.get(node);
     if (!value) {
+      // V3 mark spans are authored projections without source node IDs. Read
+      // their admitted inline marks before flattening ancestor font boxes;
+      // model-only lookup would discard the actual current font and effects.
+      const authored = viewStyleSource(node) ?? node;
       value = {
         tag: node.localName,
-        attrs: node.dataset.nodeId ? (model.getNode(node.dataset.nodeId)?.attributes ?? {}) : {},
+        attrs: node.hasAttribute("data-word-source-node")
+          ? Object.fromEntries([...authored.attributes].map(attribute => [attribute.name, attribute.value]))
+          : node.dataset.nodeId ? (model.getNode(node.dataset.nodeId)?.attributes ?? {}) : {},
         parent: node.parentElement ? project(node.parentElement) : undefined,
       };
       projections.set(node, value);
@@ -165,6 +172,10 @@ export function composeWordTextRuns(
     const wrapper = markViewNode(document.createElement("span"), "unwrap");
     wrapper.className = "sdk-word-text-run";
     for (const [name, value] of Object.entries(values)) wrapper.style.setProperty(name, value);
+    const shading = values["--word-run-shading"];
+    if (shading && shading !== "transparent" && (!values["background-color"] || ["transparent", "rgba(0, 0, 0, 0)"].includes(values["background-color"]!))) {
+      values["background-color"] = shading; wrapper.style.setProperty("background-color", shading); wrapper.style.setProperty("--sdk-word-authored-background", shading);
+    }
     if (review) {
       wrapper.dataset.sdkWordTextReview = review;
       const lines = (values["text-decoration-line"] ?? "none")

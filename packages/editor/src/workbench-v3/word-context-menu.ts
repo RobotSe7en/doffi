@@ -21,7 +21,7 @@ export function createWordV3WorkbenchContextMenu(options: WordWorkbenchContextMe
       const state = states.get(id);
       return { id, label: state?.label ?? id, enabled: !!state?.enabled && !(native && id !== "copy"), ...(state?.reason ? { reason: state.reason } : {}), run: () => target.executeCommand(id) };
     };
-    const items: WorkbenchContextMenuItem[] = image ? [item("cut"), item("copy"), item("delete-image")] : [item("cut"), item("copy"), item("paste"), item("paste-merge"), item("paste-plain"), { separator: true }, item("clear-format"), { separator: true }, item("link"), item("comment")];
+    const items: WorkbenchContextMenuItem[] = image ? [item("cut"), item("copy"), item("delete-image")] : [item("cut"), item("copy"), item("paste"), item("paste-merge"), item("paste-plain"), { separator: true }, item("clear-format"), item("font-dialog"), item("paragraph-dialog"), item("paste-special"), { separator: true }, item("link"), item("comment")];
     if (!image && hit?.closest("td,th")) items.push({ separator: true }, ...["table-row-before", "table-row-after", "table-row-delete", "table-column-before", "table-column-after", "table-column-delete", "table-merge", "table-split"].map(item));
     for (const extension of options.extensions ?? []) items.push(...extension({ kind: "document", target: hit, mode: editor.mode, commands }));
     return items;

@@ -43,6 +43,10 @@ export interface WorkbookV3Sheet {
     readonly columnCount: number;
     readonly tileIds: readonly string[];
     readonly nativePart?: string;
+    /** Authorized source worksheet cloned to a distinct native part on export. */
+    readonly sourceNativePart?: string;
+    /** Stable native identities survive copied-sheet table/column edits and source deletion. */
+    readonly copiedTableSources?: readonly { readonly tableId: string; readonly sourceTableId: string; readonly columns: readonly { readonly columnId: string; readonly sourceColumnId: string }[] }[];
     readonly filteredRowRanges?: readonly {
         readonly from: number;
         readonly to: number;
@@ -64,6 +68,7 @@ export interface WorkbookV3SharedData {
     readonly sheets: readonly WorkbookV3Sheet[];
     readonly strings: readonly string[];
     readonly styles: readonly KernelValue[];
+    readonly cellStyles?: import("../contracts/workbook-cell-styles.js").WorkbookCellStyles;
     readonly assets?: Readonly<Record<string, WorkbookV3Asset>>;
     readonly visualRules?: readonly import("./visual-rules.js").WorkbookV3NativeVisualRule[];
     readonly richTextCells?: readonly WorkbookV3RichTextCell[];
@@ -168,6 +173,8 @@ export interface WorkbookV3AxisSize {
     readonly index: number;
     /** null is a stamped reset to the original native/automatic dimension. */
     readonly pixels: number | null;
+    /** Visibility is independent of the retained unhidden dimension. */
+    readonly hidden?: boolean;
     readonly opId: import("../kernel/types.js").ItemId;
     readonly clock: number;
 }

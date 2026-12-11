@@ -1,7 +1,7 @@
 export { decorate } from "./decorate.js";
 export { renderWorkbookPrint } from "./workbook/print.js";
 export type { WorkbookPrintDocument, WorkbookPrintOptions } from "./workbook/print.js";
-export { resolvePreviewFonts, collectDocumentFontNames, hasUnloadedWordWebFonts, loadWordWebFonts, resolveWordWebFontPreview } from "./fonts.js";
+export { resolvePreviewFonts, resolvePreviewFontsInScope, collectDocumentFontNames, hasUnloadedWordWebFonts, loadWordWebFonts, resolveWordWebFontPreview } from "./fonts.js";
 export type { WordWebFont, FontResolution } from "./fonts.js";
 export { DEFAULT_RENDER_LIMITS, renderLimits } from "./contracts.js";
 export type * from "./contracts.js";

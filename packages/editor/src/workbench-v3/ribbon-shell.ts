@@ -1,3 +1,5 @@
+import { createWorkbenchMenu } from "./menu.js";
+import type { WorkbenchContextMenuItem } from "./contracts.js";
 import { createWorkbenchId } from "./contracts.js";
 import type { WorkbenchCommandState, WorkbenchCommandTarget, WorkbenchContextualTabSpec, WorkbenchKind, WorkbenchMode, WorkbenchTabSpec, WorkbenchUpdate } from "./contracts.js";
 import { ensureWorkbenchStyle } from "./style-inject.js";
@@ -34,8 +36,16 @@ export function createWorkbenchButton(parent: HTMLElement, id: string, target: W
   button.addEventListener("pointerdown", event => event.preventDefault()); button.addEventListener("mousedown", event => event.preventDefault());
   button.addEventListener("click", () => { void target.executeCommand(id).catch(onError); }); parent.append(button); return button;
 }
-export function createWorkbenchGroup(parent: HTMLElement, label: string): HTMLElement {
-  const group = parent.ownerDocument.createElement("fieldset"), legend = parent.ownerDocument.createElement("legend"); group.className = "wb-group"; legend.textContent = label; group.append(legend); parent.append(group); return group;
+export interface WorkbenchGroupLauncher { readonly id: string; readonly target: WorkbenchCommandTarget; readonly label?: string; readonly onError?: (error: unknown) => void }
+export function createWorkbenchGroup(parent: HTMLElement, label: string, launcher?: WorkbenchGroupLauncher): HTMLElement {
+  const group = parent.ownerDocument.createElement("fieldset"), legend = parent.ownerDocument.createElement("legend"); group.className = "wb-group"; legend.textContent = label; group.append(legend); if (launcher) { const button = createWorkbenchButton(group, launcher.id, launcher.target, launcher.label ?? label + "选项", launcher.onError, "launcher"); button.className = "wb-group-launcher"; button.setAttribute("aria-label", launcher.label ?? label + "选项"); } parent.append(group); return group;
+}
+export interface WorkbenchSplitButtonOptions extends WorkbenchGroupLauncher { readonly items: () => readonly WorkbenchContextMenuItem[]; readonly icon?: OfficeIconName }
+export function createWorkbenchSplitButton(parent: HTMLElement, options: WorkbenchSplitButtonOptions): { readonly element: HTMLElement; readonly button: HTMLButtonElement; readonly toggle: HTMLButtonElement; readonly menu: ReturnType<typeof createWorkbenchMenu>; dispose(): void } {
+  const element = parent.ownerDocument.createElement("span"); element.className = "wb-split-button"; parent.append(element);
+  const button = createWorkbenchButton(element, options.id, options.target, options.label, options.onError, options.icon), toggle = parent.ownerDocument.createElement("button"); toggle.type = "button"; toggle.textContent = "▾"; toggle.dataset.commandId = options.id; toggle.setAttribute("aria-label", "展开" + (options.label ?? options.id)); element.append(toggle);
+  const menu = createWorkbenchMenu({ container: element, trigger: toggle, ...(options.label ? { label: options.label } : {}), items: options.items, ...(options.onError ? { onError: options.onError } : {}) });
+  return { element, button, toggle, menu, dispose(): void { menu.dispose(); element.remove(); } };
 }
 function updateCommandControls(root: HTMLElement, commands: readonly WorkbenchCommandState[]): void {
   const states = new Map(commands.map(command => [command.id, command]));

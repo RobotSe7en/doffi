@@ -15,3 +15,5 @@ export type { PresentationV3ChartThumbnailPlan } from "./chart-thumbnail.js";
 
 export { renderPresentationV3Print } from "./print-v3.js";
 export type { PresentationV3PrintOptions, PresentationV3PrintDocument } from "./print-v3.js";
+
+export { renderPresentationV3TextContent, isPresentationV3GeneratedNode } from "./slide-painter.js";

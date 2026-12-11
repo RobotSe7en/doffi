@@ -162,20 +162,22 @@ export function runProperties(
       unsupported("Overline text is outside the native PPTX profile.");
     }
     const native = css["--office-underline"];
+    const independentUnderline: Readonly<Record<string, string>> = { none: "none", single: "sng", double: "dbl", dotted: "dotted", dashed: "dash" };
+    // Existing imported DrawingML uses sng/dbl/dash; retain that CSS-only path.
     const nativeStyle = native ? nativeUnderlineStyle[native] : undefined;
-    attrs.u = line.includes("underline")
-      ? nativeStyle === style
-        ? native
-        : (cssUnderlineStyle[style] ?? unsupported("This underline style is outside the PPTX profile."))
-      : "none";
-    if (line.includes("line-through") && style !== "solid" && style !== "double") {
-      unsupported("This strike style is outside the native PPTX text profile.");
+    attrs.u = css["text-decoration-line"] !== undefined && !line.includes("underline") ? "none" : native && independentUnderline[native] !== undefined
+      ? independentUnderline[native]
+      : line.includes("underline")
+        ? nativeStyle === style ? native : (cssUnderlineStyle[style] ?? unsupported("This underline style is outside the PPTX profile."))
+        : "none";
+    const strike = css["--office-strike"];
+    const independentStrike: Readonly<Record<string, string>> = { none: "noStrike", single: "sngStrike", double: "dblStrike", noStrike: "noStrike", sngStrike: "sngStrike", dblStrike: "dblStrike" };
+    if (css["text-decoration-line"] !== undefined && !line.includes("line-through")) attrs.strike = "noStrike";
+    else if (strike && independentStrike[strike] !== undefined) attrs.strike = independentStrike[strike];
+    else {
+      if (line.includes("line-through") && style !== "solid" && style !== "double") unsupported("This strike style is outside the native PPTX text profile.");
+      attrs.strike = line.includes("line-through") ? style === "double" ? "dblStrike" : "sngStrike" : "noStrike";
     }
-    attrs.strike = line.includes("line-through")
-      ? style === "double"
-        ? "dblStrike"
-        : "sngStrike"
-      : "noStrike";
   }
   if (own.color !== undefined || own["--office-text-color"] !== undefined) {
     const hasNative = css["--office-text-color"] !== undefined;

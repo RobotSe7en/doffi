@@ -9,7 +9,7 @@ import type { KernelAbortSignal, KernelMessageEndpoint } from "../worker/protoco
 import type { ActorPresence } from "../kernel/types.js";
 declare const AbortController: new () => { readonly signal: KernelAbortSignal; abort(): void };
 const PROTOCOL = "doffi-workbook-kernel-v3";
-const methods = ["open", "ensureChunksLoaded", "ensureViewport", "projectViewport", "querySheetAxisMetrics", "resolveAxisWindow", "queryAxisPosition", "queryDrawingPositions", "readPreviewAsset", "readChartData", "getCell", "setCell", "setCells", "setAxisSize", "setAxisSizes", "insertRows", "deleteRows", "insertColumns", "deleteColumns", "mergeCells", "unmergeCells", "setFreeze", "addSheet", "deleteSheet", "renameSheet", "findCellEdge", "sortRows", "filterRows", "clearFilter", "readFilterState", "readConditionalRules", "readVisualRules", "readCalculatedCells", "sortRange", "cutRange", "applyRemoteOps", "undo", "redo", "acceptBranch", "rejectBranch", "acceptHunk", "rejectHunk", "revertAgentRun", "flush", "dispose"] as const;
+const methods = ["open", "ensureChunksLoaded", "ensureViewport", "projectViewport", "querySheetAxisMetrics", "resolveAxisWindow", "queryAxisPosition", "queryDrawingPositions", "readPreviewAsset", "readChartData", "getCell", "setCell", "setCells", "formatRanges", "applyNamedCellStyle", "defineNamedCellStyle", "setNamedCellStyleName", "removeNamedCellStyleName", "adjustDecimals", "moveSheet", "copySheet", "updateSheet", "setSheetVisibility", "setAxisHidden", "clearRanges", "fillRange", "setAxisSize", "setAxisSizes", "insertRows", "deleteRows", "insertColumns", "deleteColumns", "mergeCells", "unmergeCells", "setFreeze", "addSheet", "deleteSheet", "renameSheet", "findCellEdge", "sortRows", "filterRows", "clearFilter", "readFilterState", "readConditionalRules", "readVisualRules", "readCalculatedCells", "sortRange", "cutRange", "applyRemoteOps", "undo", "redo", "acceptBranch", "rejectBranch", "acceptHunk", "rejectHunk", "revertAgentRun", "flush", "dispose"] as const;
 const storageMethods = ["readManifest", "writeManifest", "readStyles", "writeStyles", "readChunk", "writeChunkDelta", "commitChunkSnapshot", "readRange", "putAsset", "listOverlays", "readOverlay", "writeOverlay"] as const;
 export const DEFAULT_WORKBOOK_WORKER_URL = "./workbook-worker.js";
 export function resolveDefaultWorkbookWorkerUrl(): string { return new URL("./workbook-worker.js?no-inline", import.meta.url).href; }
@@ -29,6 +29,7 @@ type Message = {
     args?: unknown[];
     value?: unknown;
     error?: string;
+    documentError?: import("../contracts/events.js").DocumentErrorData;
     event?: string;
 };
 const platform = globalThis as unknown as {
@@ -140,7 +141,7 @@ export function createWorkbookWorkerSession(options: WorkbookKernelSessionOption
             pending.delete(message.id);
             task.cleanup();
             if (message.error)
-                task.reject(new Error(message.error));
+                task.reject(message.documentError ? new DocumentError(message.documentError.code, message.documentError.message, message.documentError.details) : new Error(message.error));
             else {
                 const result = message.value as {
                     result: unknown;
@@ -203,7 +204,7 @@ export function createWorkbookWorkerSession(options: WorkbookKernelSessionOption
                     if (key === "open" && options.transport)
                         await options.transport.connect(decodeChunkManifest(await options.store.readManifest()).documentId);
                     try {
-                        const signalIndex = key === "readChartData" ? 1 : key === "readPreviewAsset" ? 2 : undefined;
+                        const signalIndex = key === "readChartData" ? 1 : key === "readPreviewAsset" ? 2 : key === "fillRange" ? 4 : undefined;
                         return await request(String(key), signalIndex === undefined ? args : args.slice(0, signalIndex), signalIndex === undefined ? undefined : args[signalIndex] as KernelAbortSignal | undefined);
                     }
                     finally {
@@ -243,6 +244,7 @@ export function createWorkbookSessionWorkerServer(endpoint: KernelMessageEndpoin
     let session: WorkbookKernelSession | undefined, nextStore = 0;
     let sentUndo: boolean | undefined, sentRedo: boolean | undefined;
     let sentLoadedCatalog: ReturnType<WorkbookKernelSession["getStyles"]>["workbook"]["catalogStamp"] | undefined;
+    let sentThemeCss: string | undefined;
     let sentShared: ReturnType<WorkbookKernelSession["getStyles"]>["workbook"] | undefined;
     let sentManifest: ReturnType<WorkbookKernelSession["getManifest"]> | undefined, sentLoaded = -1, sentSuggestions = -1;
     const stores = new Map<number, {
@@ -306,7 +308,7 @@ export function createWorkbookSessionWorkerServer(endpoint: KernelMessageEndpoin
         if (message.kind === "cancel" && message.id !== undefined) { controllers.get(message.id)?.abort(); return; }
         if (message.kind !== "call" || message.id === undefined)
             return;
-        const controller = (message.method === "readChartData" || message.method === "readPreviewAsset") ? new AbortController() : undefined;
+        const controller = (message.method === "readChartData" || message.method === "readPreviewAsset" || message.method === "fillRange") ? new AbortController() : undefined;
         if (controller) controllers.set(message.id, controller);
         const execute = async (): Promise<void> => {
             try {
@@ -320,7 +322,7 @@ export function createWorkbookSessionWorkerServer(endpoint: KernelMessageEndpoin
                         transport: boolean;
                     };
                     session = new WorkbookKernelSession({ actorId: input.actorId, ...(input.actorKind ? { actorKind: input.actorKind } : {}), ...(input.allowDirectCommit === undefined ? {} : { allowDirectCommit: input.allowDirectCommit }), ...(input.hostLocale ? { hostLocale: input.hostLocale } : {}), store: store as WorkbookKernelSessionOptions["store"], ...(input.transport ? { transport: { connect: async () => { }, disconnect() { }, sendSyncFrame: frame => sendEvent("sync", frame), sendPresence: value => sendEvent("sendPresence", value), onSyncFrame: listener => { sync.add(listener); return () => { sync.delete(listener); }; }, onPresence: listener => { presences.add(listener); return () => { presences.delete(listener); }; } } } : {}) });
-                    session.onChange(ids => { sendEvent("previewRevision", session!.previewRevision); const styles = session!.getStyles(); if (styles.workbook !== sentShared) { sentShared = styles.workbook; sendEvent("styles", styles); } sendEvent("change", ids); });
+                    session.onChange(ids => { sendEvent("previewRevision", session!.previewRevision); const styles = session!.getStyles(); if (styles.workbook !== sentShared || styles.themeCss !== sentThemeCss) { sentShared = styles.workbook; sentThemeCss = styles.themeCss; sendEvent("styles", styles); } sendEvent("change", ids); });
                     session.onPresence(value => sendEvent("presence", value));
                 }
                 else {
@@ -338,7 +340,7 @@ export function createWorkbookSessionWorkerServer(endpoint: KernelMessageEndpoin
                         summary.manifest = manifest;
                         sentManifest = manifest;
                     }
-                    if (force || message.method === "flush" || sentShared !== current.getStyles().workbook) { summary.styles = current.getStyles(); sentShared = current.getStyles().workbook; }
+                    if (force || message.method === "flush" || sentShared !== current.getStyles().workbook || sentThemeCss !== current.getStyles().themeCss) { summary.styles = current.getStyles(); sentShared = current.getStyles().workbook; sentThemeCss = current.getStyles().themeCss; }
                     if (force || sentUndo !== current.canUndo) summary.canUndo = sentUndo = current.canUndo;
                     if (force || sentRedo !== current.canRedo) summary.canRedo = sentRedo = current.canRedo;
                     if (force || sentLoaded !== current.store.tiles.size || sentLoadedCatalog !== current.getStyles().workbook.catalogStamp) {
@@ -354,7 +356,7 @@ export function createWorkbookSessionWorkerServer(endpoint: KernelMessageEndpoin
                 endpoint.postMessage({ protocol: PROTOCOL, kind: "response", id: message.id, value: { result, ...(Object.keys(summary).length ? { summary } : {}) } }, buffers(result));
             }
             catch (error) {
-                endpoint.postMessage({ protocol: PROTOCOL, kind: "response", id: message.id, error: String(error) });
+                endpoint.postMessage({ protocol: PROTOCOL, kind: "response", id: message.id, error: String(error), ...(error instanceof DocumentError ? { documentError: error.toJSON() } : {}) });
             } finally { if (controller) controllers.delete(message.id!); }
         };
         // Authorized immutable media reads cannot change tiles or history. Let

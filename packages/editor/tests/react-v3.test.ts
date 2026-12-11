@@ -39,8 +39,8 @@ window.reactV3 = { components, createElement, createRoot, flushSync };`);
     } }], build: { target: "es2019", outDir: resolve(directory, "dist"), lib: { entry, formats: ["iife"], name: "ReactV3Test", fileName: () => "test.js" } } });
     const script = await readFile(resolve(directory, "dist/test.js"));
     server.on("request", (request, response) => {
-      response.setHeader("Content-Type", request.url === "/test.js" ? "text/javascript" : "text/html");
-      response.end(request.url === "/test.js" ? script : '<!doctype html><div id="host"></div><script src="/test.js"></script>');
+      response.setHeader("Content-Type", request.url === "/test.js" ? "text/javascript; charset=utf-8" : "text/html; charset=utf-8");
+      response.end(request.url === "/test.js" ? script : '<!doctype html><meta charset="utf-8"><div id="host"></div><script src="/test.js"></script>');
     });
     await new Promise<void>((yes, no) => { server.once("error", no); server.listen(0, "127.0.0.1", yes); });
     const executablePath = resolveLocalBrowserExecutable();
@@ -125,6 +125,14 @@ window.workbenchReact = { core, plain, components, initializeBlankWorkbook, crea
         const identity = mounted.editor === editor && surface === (kind === "document" ? editor.canvas.element : kind === "workbook" ? editor.surface.element : editor.stage.element) && paper === (kind === "document" ? editor.canvas.stage.querySelector(".word-v3-page") : kind === "workbook" ? editor.surface.element.querySelector("canvas") : editor.stage.slide);
         let modeRace = true, composingUpdate = true, modeEchoes = 0;
         const originalUpdate = mounted.update.bind(mounted), updates: any[] = []; mounted.update = (update: any) => { updates.push(update); originalUpdate(update); };
+        const hostFonts = [{ family: "Authorized Host Font", aliases: ["Host Alias"], load: async () => new ArrayBuffer(0) }], missingFonts = ["Unavailable Source Font"];
+        flushSync(() => root.render(createElement(Component, { ...currentProps, fonts: hostFonts, missingFonts })));
+        await new Promise<void>(yes => setTimeout(yes, 0));
+        const fontUpdate = updates.some(update => update.fonts === hostFonts && update.missingFonts === missingFonts);
+        const fontIdentity = mounted.editor === editor && surface === (kind === "document" ? editor.canvas.element : kind === "workbook" ? editor.surface.element : editor.stage.element);
+        flushSync(() => root.render(createElement(Component, currentProps)));
+        await new Promise<void>(yes => setTimeout(yes, 0));
+        const fontsReset = updates.some(update => update.fonts?.length === 0 && update.missingFonts?.length === 0);
         const extras = mounted.element.querySelector(".wb-header-extras"), extraChanges: MutationRecord[] = [], observer = new MutationObserver(records => extraChanges.push(...records)); observer.observe(extras, { childList: true, subtree: true });
         if (kind !== "document") {
           const input = mounted.element.querySelector(kind === "workbook" ? '[aria-label="公式栏"]' : '[aria-label="演讲者备注"]'); input.focus(); input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
@@ -154,12 +162,12 @@ window.workbenchReact = { core, plain, components, initializeBlankWorkbook, crea
         const title = mounted.element.querySelector("h1").textContent, mode = editor.getState().mode, classes = reactHost.firstElementChild!.classList.contains("updated") && !mounted.element.classList.contains("updated");
         flushSync(() => root.unmount()); await new Promise<void>(yes => setTimeout(yes, 20));
         const externalAlive = !!session.getStyles(); await native.dispose(); await session.dispose();
-        results.push({ name, controlledSilent, modeRace, composingUpdate, modeEchoes, stableExtras, identity, sameCommands, title, mode, classes, oldExports, newExports, initial: initial.length, latest: latest.length, cleared: latest[0] === undefined, externalAlive, empty: !reactHost.childNodes.length, failures });
+        results.push({ name, fontUpdate, fontIdentity, fontsReset, controlledSilent, modeRace, composingUpdate, modeEchoes, stableExtras, identity, sameCommands, title, mode, classes, oldExports, newExports, initial: initial.length, latest: latest.length, cleared: latest[0] === undefined, externalAlive, empty: !reactHost.childNodes.length, failures });
       }
       return results;
     });
     expect(result).toHaveLength(3);
-    for (const item of result) expect(item).toMatchObject({ controlledSilent: true, modeRace: true, composingUpdate: true, modeEchoes: 0, stableExtras: true, identity: true, sameCommands: true, title: "Updated", mode: "edit", classes: true, oldExports: 0, newExports: 1, initial: 1, latest: 1, cleared: true, externalAlive: true, empty: true, failures: [] });
+    for (const item of result) expect(item).toMatchObject({ fontUpdate: true, fontIdentity: true, fontsReset: true, controlledSilent: true, modeRace: true, composingUpdate: true, modeEchoes: 0, stableExtras: true, identity: true, sameCommands: true, title: "Updated", mode: "edit", classes: true, oldExports: 0, newExports: 1, initial: 1, latest: 1, cleared: true, externalAlive: true, empty: true, failures: [] });
     expect(harness.errors).toEqual([]);
   } finally { await harness.close(); }
 });

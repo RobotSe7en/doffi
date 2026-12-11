@@ -1,11 +1,14 @@
+import { PresentationV3SceneBuilder, renderPresentationV3TextContent, isPresentationV3GeneratedNode } from "@doffi/render";
 import { DocumentError, SlideTextIndex, isDocumentTextBoundary } from "@doffi/core";
 import type { ItemId, PresentationAtomicEdit, PresentationKernelSession, PresentationNodeTarget, PresentationTextFormat, SlideChunkView, SlideNodeView } from "@doffi/core";
-import { presentationV3ReadTextFormat } from "./state.js";
+import { presentationV3ReadTextFormat, presentationV3FormatFromScene } from "./state.js";
 import type { PresentationV3TextFormatState } from "./state.js";
-export interface PresentationTextInputOptions { readonly onSelectionChange?: () => void; readonly onCommit?: () => void; readonly onError?: (error: unknown) => void; readonly onClose?: () => void; readonly onCompositionEnd?: () => void }
+export interface PresentationTextInputOptions { readonly onSelectionChange?: () => void; readonly onCommit?: (formatChanged?: boolean) => void; readonly onError?: (error: unknown) => void; readonly onClose?: () => void; readonly onCompositionEnd?: () => void }
 export interface PresentationTextSelection { readonly from: number; readonly to: number }
+const emptyCaretNodes = new WeakSet<Node>();
 function contentText(root: HTMLElement): string {
   const read = (node: Node): string => {
+    if (isPresentationV3GeneratedNode(node) || emptyCaretNodes.has(node)) return "";
     if (node.nodeType === 3) return node.textContent ?? "";
     if (node.nodeType !== 1) return "";
     const element = node as HTMLElement;
@@ -13,6 +16,21 @@ function contentText(root: HTMLElement): string {
     return [...element.childNodes].map(read).join("") + (element.tagName === "DIV" && element !== root && !element.dataset.nodeId && element.nextSibling ? "\n" : "");
   };
   return read(root).replace(/\r\n?/g, "\n");
+}
+function contentOffset(root: HTMLElement, target: Node, offset: number): number {
+  let at = 0, found: number | undefined;
+  const visit = (node: Node): void => {
+    if (found !== undefined) return;
+    if (isPresentationV3GeneratedNode(node) || emptyCaretNodes.has(node)) { if (node === target || node.contains(target)) found = at; return; }
+    if (node === target) { found = at + (node.nodeType === 3 ? offset : [...node.childNodes].slice(0, offset).reduce((sum, child) => sum + contentTextNode(child), 0)); return; }
+    if (node.nodeType === 3) { at += node.textContent?.length ?? 0; return; }
+    if (node.nodeType !== 1) return;
+    if ((node as Element).tagName === "BR") { at++; return; }
+    for (const child of [...node.childNodes]) visit(child);
+    const element = node as HTMLElement; if (element.tagName === "DIV" && element !== root && !element.dataset.nodeId && element.nextSibling) at++;
+  };
+  const contentTextNode = (node: Node): number => isPresentationV3GeneratedNode(node) || emptyCaretNodes.has(node) ? 0 : node.nodeType === 3 ? node.textContent?.length ?? 0 : node.nodeType === 1 && (node as Element).tagName === "BR" ? 1 : [...node.childNodes].reduce((sum, child) => sum + contentTextNode(child), 0);
+  visit(root); return found ?? at;
 }
 function diff(before: string, after: string): { from: number; to: number; text: string } {
   let from = 0, to = before.length, end = after.length;
@@ -37,16 +55,30 @@ export class PresentationV3TextInput {
   private bufferEpoch = 0;
   private pendingHistory = 0;
   private needsReconcile = false;
+  private typingFormat: PresentationTextFormat = {};
+  private sceneBuilder: PresentationV3SceneBuilder | undefined;
+  private formatScene: import("@doffi/render").PresentationV3Scene | undefined;
+  private formatStyles: import("@doffi/core").PresentationStyles | undefined;
+  private lastSelection: PresentationTextSelection | undefined;
   private items: readonly ItemId[] = [];
   constructor(readonly element: HTMLElement, readonly session: PresentationKernelSession, readonly target: PresentationNodeTarget, readonly options: PresentationTextInputOptions = {}) {
-    this.base = this.node().text ?? ""; this.observedBuffer = this.base; this.items = this.identities(); element.contentEditable = "true"; element.spellcheck = false; element.dataset.presentationEditing = "true"; element.style.outline = "1px solid #2563eb";
+    this.base = this.node().text ?? ""; this.observedBuffer = this.base; this.items = this.identities(); element.contentEditable = "true"; element.spellcheck = false; element.dataset.presentationEditing = "true"; element.style.outline = "1px solid #2563eb"; this.ensureEmptyParagraphs();
     const start = (): void => { this.bufferEpoch++; this.composing = true; this.options.onSelectionChange?.(); };
     const end = (): void => { this.composing = false; this.capture(true); void this.queue.then(() => this.options.onCompositionEnd?.()).catch(error => this.options.onError?.(error)); };
     const input = (event: Event): void => { if (!this.composing && !(event as InputEvent).isComposing) this.capture(true); };
-    const keydown = (event: KeyboardEvent): void => { event.stopPropagation(); if ((event.ctrlKey || event.metaKey) && ["z", "y"].includes(event.key.toLowerCase()) && !this.composing) { event.preventDefault(); void this.history(event.key.toLowerCase() === "y" || event.shiftKey); return; } if (event.key === "Escape" && !this.composing) { event.preventDefault(); void this.finish(); } if ((event.ctrlKey || event.metaKey) && ["b", "i", "u"].includes(event.key.toLowerCase())) { event.preventDefault(); const field = event.key.toLowerCase() === "b" ? "bold" : event.key.toLowerCase() === "i" ? "italic" : "underline"; void this.toggleFormat(field).catch(error => this.options.onError?.(error)); } };
+    const keydown = (event: KeyboardEvent): void => {
+      event.stopPropagation(); if (this.composing || event.isComposing) return;
+      if ((event.ctrlKey || event.metaKey) && ["z", "y"].includes(event.key.toLowerCase())) { event.preventDefault(); void this.history(event.key.toLowerCase() === "y" || event.shiftKey); return; }
+      if (event.key === "Escape") { event.preventDefault(); void this.finish(); }
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") { event.preventDefault(); this.typingFormat = {}; this.select({ from: 0, to: contentText(this.element).length }); this.options.onSelectionChange?.(); return; }
+      if ((event.ctrlKey || event.metaKey) && ["b", "i", "u"].includes(event.key.toLowerCase())) { event.preventDefault(); const field = event.key.toLowerCase() === "b" ? "bold" : event.key.toLowerCase() === "i" ? "italic" : "underline"; void this.toggleFormat(field).catch(error => this.options.onError?.(error)); }
+      if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void this.editParagraph(false).catch(error => this.options.onError?.(error)); }
+      if (event.key === "Backspace") { const selected = this.selection(), paragraph = this.paragraphAtSelection(); if (selected.from === selected.to && paragraph.index > 0 && selected.from === paragraph.start) { event.preventDefault(); void this.editParagraph(true).catch(error => this.options.onError?.(error)); } }
+    };
+    const beforeinput = (event: InputEvent): void => { if (!this.composing && !event.isComposing && event.inputType === "insertParagraph") { event.preventDefault(); void this.editParagraph(false).catch(error => this.options.onError?.(error)); } };
     const paste = (event: ClipboardEvent): void => { const text = event.clipboardData?.getData("text/plain"); if (text === undefined) return; event.preventDefault(); const selection = this.selection(); this.replaceNative(selection, text); this.capture(true); };
-    this.listen("compositionstart", start); this.listen("compositionend", end); this.listen("input", input); this.listen("keydown", keydown); this.listen("paste", paste);
-    const selectionChanged = (): void => { if (!this.closed) this.options.onSelectionChange?.(); };
+    this.listen("beforeinput", beforeinput); this.listen("compositionstart", start); this.listen("compositionend", end); this.listen("input", input); this.listen("keydown", keydown); this.listen("paste", paste);
+    const selectionChanged = (): void => { if (!this.closed) { const selected = this.selection(); if (!this.composing && this.lastSelection && (selected.from !== this.lastSelection.from || selected.to !== this.lastSelection.to)) this.typingFormat = {}; this.lastSelection = selected; this.options.onSelectionChange?.(); } };
     element.ownerDocument.addEventListener("selectionchange", selectionChanged);
     this.off.push(() => element.ownerDocument.removeEventListener("selectionchange", selectionChanged));
     const root = element.getRootNode();
@@ -78,22 +110,29 @@ export class PresentationV3TextInput {
   private capture(native = false): void {
     if (this.closed || this.composing) return;
     if (native) this.bufferEpoch++;
-    const after = contentText(this.element), epoch = this.bufferEpoch;
+    const after = contentText(this.element), epoch = this.bufferEpoch, capturedFormat = Object.keys(this.typingFormat).length ? { ...this.typingFormat } : undefined, paragraphNodeId = this.nativeParagraphNodeId();
+    const anchor = this.nativeSelection()?.anchorNode, role = (anchor?.nodeType === 1 ? anchor as Element : anchor?.parentElement)?.closest<HTMLElement>("[data-office-font-role]")?.dataset.officeFontRole;
     if (after === this.observedBuffer && (!native || !this.pendingHistory && !this.needsReconcile)) return;
     this.observedBuffer = after;
     this.queue = this.queue.catch(() => {}).then(async () => {
       if (this.closed) return;
       if (after === this.base) { if (this.needsReconcile) this.reconcile(epoch); return; }
-      const patch = diff(this.base, after), previous = this.items;
+      const patch = diff(this.base, after), previous = this.items, format = capturedFormat;
       const committed = await this.applyMapped((_view, current) => {
         const positions = new Map(current.map((id, i) => [key(id), i])), left = previous.slice(0, patch.from).reverse().find(id => positions.has(key(id))), right = previous.slice(patch.to).find(id => positions.has(key(id))), selected = previous.slice(patch.from, patch.to).map(id => positions.get(key(id))).filter((n): n is number => n !== undefined);
         const from = selected.length ? Math.min(...selected) : left && positions.has(key(left)) ? positions.get(key(left))! + 1 : right && positions.has(key(right)) ? positions.get(key(right))! : 0;
         const ranges: { from: number; to: number }[] = [];
         for (const at of selected.sort((a, b) => a - b)) { const last = ranges[ranges.length - 1]; if (last?.to === at) last.to++; else ranges.push({ from: at, to: at + 1 }); }
-        return ranges.length <= 1 ? [{ kind: "replaceText", target: this.target, from, to: ranges[0]?.to ?? from, text: patch.text }] : [...ranges.slice().reverse().map(range => ({ kind: "replaceText" as const, target: this.target, ...range, text: "" })), ...(patch.text ? [{ kind: "replaceText" as const, target: this.target, from, to: from, text: patch.text }] : [])];
+        return ranges.length <= 1 ? [{ kind: "replaceText", target: this.target, from, to: ranges[0]?.to ?? from, text: patch.text, ...(format ? { format } : {}), ...(paragraphNodeId ? { paragraphNodeId } : {}) }] : [...ranges.slice().reverse().map(range => ({ kind: "replaceText" as const, target: this.target, ...range, text: "" })), ...(patch.text ? [{ kind: "replaceText" as const, target: this.target, from, to: from, text: patch.text, ...(format ? { format } : {}), ...(paragraphNodeId ? { paragraphNodeId } : {}) }] : [])];
       });
       const currentIds = new Set(committed.before.map(key)), inserted = committed.after.filter(id => id.actor === this.session.options.actorId && !currentIds.has(key(id)));
-      this.base = after; this.items = [...previous.slice(0, patch.from), ...inserted, ...previous.slice(patch.to)]; if (this.needsReconcile) this.reconcile(epoch); this.options.onCommit?.();
+      const sameScript = role === "ascii" && !/[^\u0000-\u007f]/u.test(patch.text + this.base.slice(Math.max(0, patch.from - 1), Math.min(this.base.length, patch.to + 1)));
+      this.base = after; this.items = [...previous.slice(0, patch.from), ...inserted, ...previous.slice(patch.to)];
+      // Preserve the native caret only when the source and editable DOM remain
+      // equivalent. Other scripts conservatively rebuild their font-role spans.
+      const autoFit = this.element.dataset.presentationTextAutoFit;
+      const equivalent = !capturedFormat && !this.needsReconcile && autoFit !== "normal" && autoFit !== "shape" && sameScript && !this.element.querySelector("div:not([data-node-id]),br:not([data-node-id])") && committed.after.length === this.items.length && committed.after.every((id, index) => key(id) === key(this.items[index]!));
+      this.needsReconcile = !equivalent; if (!equivalent) this.reconcile(epoch); this.options.onCommit?.(!!capturedFormat);
     }).catch(error => {
       this.observedBuffer = this.base;
       this.options.onError?.(error);
@@ -105,13 +144,16 @@ export class PresentationV3TextInput {
   }
   getFormatState(): PresentationV3TextFormatState {
     const selected = this.selection(), view = this.session.getSlide(this.target.chunkId)!;
-    return presentationV3ReadTextFormat(view, this.target.nodeId, selected.from, selected.to, node => {
-      const leaf = [...this.element.querySelectorAll<HTMLElement>("[data-presentation-text-leaf]")].find(element => element.dataset.presentationTextLeaf === node.nodeId) ?? this.element;
-      const style = this.element.ownerDocument.defaultView!.getComputedStyle(leaf);
-      return { bold: style.fontWeight === "bold" || Number(style.fontWeight) >= 600, italic: style.fontStyle === "italic" || style.fontStyle === "oblique", underline: style.textDecorationLine.split(" ").includes("underline") };
-    });
+    const source = presentationV3ReadTextFormat(view, this.target.nodeId, selected.from, selected.to, node => this.sourceFormat(node));
+    const typing = Object.fromEntries(Object.entries(this.typingFormat).filter(([, value]) => value !== null)); if (typeof typing.fontSize === "string") typing.fontSize = parseFloat(typing.fontSize);
+    return selected.from === selected.to ? { ...source, ...typing, ...(this.typingFormat.ascii ? { fontFamily: this.typingFormat.ascii.replace(/^"|"$/g, ""), ascii: this.typingFormat.ascii.replace(/^"|"$/g, ""), hAnsi: this.typingFormat.ascii.replace(/^"|"$/g, "") } : {}) } as PresentationV3TextFormatState : source;
   }
-  toggleFormat(field: "bold" | "italic" | "underline"): Promise<void> {
+  sourceFormat(node: SlideNodeView): PresentationV3TextFormatState {
+    const view = this.session.getSlide(this.target.chunkId)!, styles = this.session.getStyles(); this.sceneBuilder ??= new PresentationV3SceneBuilder(styles);
+    if (this.formatScene?.view !== view || this.formatStyles !== styles) { this.formatScene = this.sceneBuilder.build(view, styles); this.formatStyles = styles; }
+    return presentationV3FormatFromScene(this.formatScene, node);
+  }
+  toggleFormat(field: "bold" | "italic" | "underline" | "strike"): Promise<void> {
     const work = this.formatQueue.catch(() => {}).then(async () => {
       if (this.composing || this.closed) return;
       this.capture(); await this.queue;
@@ -120,39 +162,80 @@ export class PresentationV3TextInput {
     this.formatQueue = work.catch(() => {}); return work;
   }
   selection(): PresentationTextSelection {
-    const selection = this.nativeSelection(); if (!selection?.rangeCount) return { from: 0, to: this.base.length };
-    const range = selection.getRangeAt(0); if (!this.element.contains(range.startContainer) || !this.element.contains(range.endContainer)) return { from: 0, to: this.base.length };
-    const before = range.cloneRange(); before.selectNodeContents(this.element); before.setEnd(range.startContainer, range.startOffset); const from = before.toString().length;
-    return { from, to: from + range.toString().length };
+    const selection = this.nativeSelection(); if (!selection?.rangeCount) return this.lastSelection ?? { from: 0, to: this.base.length };
+    const range = selection.getRangeAt(0); if (!this.element.contains(range.startContainer) || !this.element.contains(range.endContainer)) return this.lastSelection ?? { from: 0, to: this.base.length };
+    const from = contentOffset(this.element, range.startContainer, range.startOffset);
+    return { from, to: contentOffset(this.element, range.endContainer, range.endOffset) };
   }
-  private replaceNative(selection: PresentationTextSelection, text: string): void {
-    const current = contentText(this.element); this.element.textContent = current.slice(0, selection.from) + text + current.slice(selection.to); const node = this.element.firstChild;
-    if (node) { const range = this.element.ownerDocument.createRange(); range.setStart(node, Math.min(node.textContent?.length ?? 0, selection.from + text.length)); range.collapse(true); const nativeSelection = this.nativeSelection(); nativeSelection?.removeAllRanges(); nativeSelection?.addRange(range); }
+  private caret(at: number, root: HTMLElement = this.element): { node: Node; offset: number } {
+    const walker = this.element.ownerDocument.createTreeWalker(root, 1 | 4, { acceptNode: node => isPresentationV3GeneratedNode(node) || emptyCaretNodes.has(node) ? 2 : 1 }); let last: Text | undefined;
+    for (let current = walker.nextNode(); current; current = walker.nextNode()) {
+      if (current.nodeType === 3) { const text = current as Text; if (at <= text.length) return { node: text, offset: Math.max(0, at) }; at -= text.length; last = text; }
+      else if ((current as Element).tagName === "BR") { if (at <= 1) return { node: current.parentNode!, offset: [...current.parentNode!.childNodes].findIndex(child => child === current) + (at ? 1 : 0) }; at--; }
+    }
+    return last ? { node: last, offset: last.length } : { node: root, offset: 0 };
+  }
+  private select(selected: PresentationTextSelection, paragraphIndex?: number): void {
+    const range = this.element.ownerDocument.createRange(), paragraphs = [...this.element.querySelectorAll<HTMLElement>("p,li,h1,h2,h3,h4,h5,h6")];
+    if (paragraphIndex !== undefined && paragraphs[paragraphIndex]) { const paragraph = paragraphs[paragraphIndex]!, offset = paragraphs.slice(0, paragraphIndex).reduce((sum, node) => sum + contentText(node).length, 0), length = contentText(paragraph).length, start = this.caret(Math.max(0, Math.min(length, selected.from - offset)), paragraph), end = this.caret(Math.max(0, Math.min(length, selected.to - offset)), paragraph); range.setStart(start.node, start.offset); range.setEnd(end.node, end.offset); }
+    else { const start = this.caret(selected.from), end = this.caret(selected.to); range.setStart(start.node, start.offset); range.setEnd(end.node, end.offset); }
+    const selection = this.nativeSelection(); selection?.removeAllRanges(); selection?.addRange(range); this.lastSelection = selected;
+  }
+  private replaceNative(selected: PresentationTextSelection, text: string): void {
+    const range = this.element.ownerDocument.createRange(), start = this.caret(selected.from), end = this.caret(selected.to); range.setStart(start.node, start.offset); range.setEnd(end.node, end.offset); range.deleteContents(); const node = this.element.ownerDocument.createTextNode(text); range.insertNode(node); this.select({ from: selected.from + text.length, to: selected.from + text.length });
+  }
+  private renderSource(selected: PresentationTextSelection, paragraphIndex?: number): void {
+    const view = this.session.getSlide(this.target.chunkId)!, styles = this.session.getStyles(); this.sceneBuilder ??= new PresentationV3SceneBuilder(styles);
+    this.formatScene = this.sceneBuilder.build(view, styles); this.formatStyles = styles; renderPresentationV3TextContent(this.element, this.formatScene, this.node()); this.ensureEmptyParagraphs();
+    this.base = this.node().text ?? ""; this.items = this.identities(); this.observedBuffer = this.base; this.select(selected, paragraphIndex);
+  }
+  private ensureEmptyParagraphs(): void {
+    for (const paragraph of this.element.querySelectorAll<HTMLElement>("p,li,h1,h2,h3,h4,h5,h6")) if (!contentText(paragraph) && ![...paragraph.querySelectorAll("br")].some(node => emptyCaretNodes.has(node))) {
+      const br = paragraph.ownerDocument.createElement("br"); emptyCaretNodes.add(br); br.dataset.presentationEmptyCaret = "true"; paragraph.append(br);
+    }
   }
   async format(format: PresentationTextFormat): Promise<void> {
-    if (this.composing) return; this.capture(); await this.queue; const selected = this.selection(), items = this.items.slice(selected.from, selected.to);
+    if (this.composing || this.closed) return; this.capture(); await this.queue; const selected = this.selection(), items = this.items.slice(selected.from, selected.to);
+    if (selected.from === selected.to) { this.typingFormat = { ...this.typingFormat, ...format, ...(format.ascii !== undefined ? { hAnsi: format.ascii } : {}) }; this.options.onSelectionChange?.(); return; }
     await this.applyMapped((_view, current) => {
       const positions = new Map(current.map((id, index) => [key(id), index])), offsets = items.map(id => positions.get(key(id))).filter((at): at is number => at !== undefined).sort((a, b) => a - b), ranges: { from: number; to: number }[] = [];
       for (const at of offsets) { const last = ranges[ranges.length - 1]; if (last?.to === at) last.to++; else ranges.push({ from: at, to: at + 1 }); }
       return ranges.map(range => ({ kind: "formatText", target: this.target, ...range, format }));
     });
-    const selection = this.nativeSelection(), range = selection?.rangeCount ? selection.getRangeAt(0) : undefined;
-    if (!range || range.collapsed || !this.element.contains(range.commonAncestorContainer)) return;
-    const span = this.element.ownerDocument.createElement("span");
-    if (format.bold !== undefined) span.style.fontWeight = format.bold ? "bold" : "normal";
-    if (format.italic !== undefined) span.style.fontStyle = format.italic ? "italic" : "normal";
-    if (format.underline !== undefined) span.style.textDecorationLine = format.underline ? "underline" : "none";
-    if (typeof format.color === "string") span.style.color = format.color;
-    if (format.fontSize !== undefined && format.fontSize !== null) span.style.fontSize = String(format.fontSize) + (typeof format.fontSize === "number" ? "pt" : "");
-    span.append(range.extractContents()); range.insertNode(span); range.selectNodeContents(span); selection?.removeAllRanges(); selection?.addRange(range);
+    this.renderSource(selected); this.options.onCommit?.(true);
   }
+  async clearFormat(): Promise<void> {
+    if (this.composing || this.closed) return; this.capture(); await this.queue; const selected = this.selection();
+    if (selected.from === selected.to) { this.typingFormat = { bold: false, italic: false, underline: false, strike: false, underlineStyle: "none", verticalAlign: "baseline", fontVariant: "normal", textTransform: "none", letterSpacing: 0, color: null, fontSize: null, ascii: null, hAnsi: null, eastAsia: null, cs: null }; this.options.onSelectionChange?.(); return; }
+    await this.session.clearTextFormat(this.target, selected.from, selected.to); this.renderSource(selected); this.options.onCommit?.(true);
+  }
+  private nativeParagraphNodeId(): string | undefined { const selection = this.nativeSelection(), range = selection?.rangeCount ? selection.getRangeAt(0) : undefined, node = range?.startContainer.nodeType === 1 ? range.startContainer as Element : range?.startContainer.parentElement; return node?.closest<HTMLElement>("p,li,h1,h2,h3,h4,h5,h6")?.dataset.nodeId; }
+  paragraphAtSelection(): { index: number; start: number } {
+    const selected = this.selection(), range = this.nativeSelection()?.rangeCount ? this.nativeSelection()!.getRangeAt(0) : undefined, native = range?.startContainer.nodeType === 1 ? range.startContainer as Element : range?.startContainer.parentElement, current = native?.closest("p,li,h1,h2,h3,h4,h5,h6"), paragraphs = [...this.element.querySelectorAll("p,li,h1,h2,h3,h4,h5,h6")];
+    let start = 0; for (const [index, paragraph] of paragraphs.entries()) { const length = contentText(paragraph as HTMLElement).length; if (paragraph === current || !current && selected.from <= start + length) return { index, start }; start += length; } return { index: 0, start: 0 };
+  }
+  paragraphIndices(): readonly number[] {
+    const selected = this.selection(), paragraphs: SlideNodeView[] = [], visit = (node: SlideNodeView): void => { if (["p", "li", "h1", "h2", "h3", "h4", "h5", "h6"].includes(node.tagName)) paragraphs.push(node); else node.children.forEach(visit); }; visit(this.node());
+    if (selected.from === selected.to) return [this.paragraphAtSelection().index];
+    let offset = 0; return paragraphs.flatMap((node, index) => { const start = offset; offset += node.text?.length ?? 0; return offset > selected.from && start < selected.to ? [index] : []; });
+  }
+  private editParagraph(merge: boolean): Promise<void> {
+    const work = this.formatQueue.catch(() => {}).then(async () => {
+      if (this.closed || this.composing) return; this.capture(); await this.queue;
+      const selected = this.selection(), paragraph = this.paragraphAtSelection();
+      if (merge) await this.session.mergeParagraphs(this.target, paragraph.index);
+      else await this.session.applyAtomicEdits([{ kind: "splitParagraph", target: this.target, offset: selected.from, to: selected.to, paragraphIndex: paragraph.index }]);
+      this.renderSource({ from: selected.from, to: selected.from }, merge ? undefined : paragraph.index + 1); this.options.onCommit?.(); this.options.onSelectionChange?.();
+    }); this.formatQueue = work.catch(() => {}); return work;
+  }
+  refreshSource(): void { this.renderSource(this.selection()); this.options.onCommit?.(true); }
   private reconcile(epoch: number): void {
     if (this.closed || this.composing || epoch !== this.bufferEpoch) return;
-    const selected = this.selection(), current = this.identities(), positions = new Map(current.map((id, index) => [key(id), index])), left = this.items.slice(0, selected.from).reverse().find(id => positions.has(key(id))), right = this.items.slice(selected.from).find(id => positions.has(key(id)));
+    const selected = this.selection(), paragraph = this.paragraphAtSelection(), current = this.identities(), positions = new Map(current.map((id, index) => [key(id), index])), left = this.items.slice(0, selected.from).reverse().find(id => positions.has(key(id))), right = this.items.slice(selected.from).find(id => positions.has(key(id)));
     let at = left ? positions.get(key(left))! + 1 : right ? positions.get(key(right))! : Math.min(selected.from, current.length);
-    this.base = this.node().text ?? ""; this.items = current; this.observedBuffer = this.base; this.element.textContent = this.base; this.needsReconcile = false;
+    this.base = this.node().text ?? ""; this.items = current; this.observedBuffer = this.base; this.needsReconcile = false;
     while (at > 0 && !isDocumentTextBoundary(this.base, at)) at--;
-    const node = this.element.firstChild; if (node) { const range = this.element.ownerDocument.createRange(); range.setStart(node, Math.min(at, this.base.length)); range.collapse(true); const selection = this.nativeSelection(); selection?.removeAllRanges(); selection?.addRange(range); }
+    this.renderSource({ from: at, to: at }, paragraph.index);
   }
   private history(redo: boolean): Promise<void> {
     if (this.closed || this.composing) return Promise.resolve();
@@ -160,14 +243,15 @@ export class PresentationV3TextInput {
     const work = this.queue.catch(() => {}).then(async () => {
       if (this.closed) return;
       await (redo ? this.session.redo() : this.session.undo());
-      this.needsReconcile = true; this.reconcile(epoch); this.options.onCommit?.();
+      this.needsReconcile = true; this.reconcile(epoch); this.options.onCommit?.(true);
     }).finally(() => { this.pendingHistory--; });
     this.queue = work.catch(error => { this.options.onError?.(error); });
     return work;
   }
-  async idle(): Promise<void> { await this.queue; await this.formatQueue; }
+  focusSelection(): void { const selected = this.lastSelection ?? this.selection(); this.element.focus({ preventScroll: true }); this.select(selected); }
+  async idle(): Promise<void> { for (;;) { const input = this.queue, format = this.formatQueue; await input; await format; if (input === this.queue && format === this.formatQueue) break; } if (this.needsReconcile && !this.composing && contentText(this.element) === this.base) this.reconcile(this.bufferEpoch); }
   get isComposing(): boolean { return this.composing; }
   get isClosed(): boolean { return this.closed; }
   async finish(shouldClose: () => boolean = () => true): Promise<void> { if (this.closed || this.composing || !shouldClose()) return; this.capture(); await this.queue.catch(() => {}); await this.formatQueue; if (this.composing || !shouldClose()) return; this.dispose(); this.options.onClose?.(); }
-  dispose(): void { if (this.closed) return; this.closed = true; for (const off of this.off.splice(0)) off(); this.element.removeAttribute("contenteditable"); this.element.removeAttribute("data-presentation-editing"); this.element.style.outline = ""; }
+  dispose(): void { if (this.closed) return; this.closed = true; for (const off of this.off.splice(0)) off(); this.element.removeAttribute("contenteditable"); this.element.removeAttribute("data-presentation-editing"); this.element.style.outline = ""; this.typingFormat = {}; this.items = []; this.base = this.observedBuffer = ""; this.lastSelection = undefined; this.formatScene = undefined; this.formatStyles = undefined; this.sceneBuilder = undefined; }
 }

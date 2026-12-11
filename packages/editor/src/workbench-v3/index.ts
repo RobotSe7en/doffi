@@ -10,3 +10,8 @@ export * from "./icons.js";
 export * from "./word-workbench.js";
 export * from "./workbook-workbench.js";
 export * from "./presentation-workbench.js";
+export * from "./font-presets.js";
+export * from "./combobox.js";
+export * from "./color-picker.js";
+export * from "./field-list.js";
+export * from "./dock-pane.js";

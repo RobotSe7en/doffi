@@ -65,7 +65,7 @@ export function PresentationV3Playground({ initialFile, onBack }: { readonly ini
   }), [controls]);
   useEffect(() => controls.setBusy(busy), [controls, busy]);
   return <main className="v3-workbench" style={{ height: "100dvh", minHeight: 0, position: "relative" }}>
-    {opened && <PresentationWorkbench session={opened.session} title={name} mode={mode} busy={busy} stage={{ fonts: wordWebFonts }} onModeChange={setMode} onError={report}
+    {opened && <PresentationWorkbench fonts={wordWebFonts} session={opened.session} title={name} mode={mode} busy={busy} stage={{ fonts: wordWebFonts }} onModeChange={setMode} onError={report}
       onWorkbenchChange={workbench => { if (!workbench) return; opened.workbench = workbench; void workbench.ready.then(() => { if (active.current === opened && opened.workbench === workbench) setBusy(false); }, failure => { if (active.current === opened && opened.workbench === workbench) { report(failure); setBusy(false); } }); }}
       hostActions={hostActions} />}
     {!opened && <div role="status">正在准备文档…<button onClick={onBack}>返回首页</button><button onClick={() => void open()}>新建演示文稿</button></div>}

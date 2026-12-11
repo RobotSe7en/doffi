@@ -166,7 +166,7 @@ function selectWordWebFonts(fonts: readonly WordWebFont[], requested?: ReadonlyS
   }
   const chosen = new Set<WordWebFont>();
   const addDirect = (key: string): boolean => {
-    const hits = byName.get(key);
+    const hits = byName.get(key.toLowerCase());
     if (!hits?.length) return false;
     const primary = hits.filter((item) => !item.fallbackOnly);
     for (const item of primary.length ? primary : hits) chosen.add(item);
@@ -183,7 +183,7 @@ function selectWordWebFonts(fonts: readonly WordWebFont[], requested?: ReadonlyS
   }
   const addCategory = (preferred: readonly string[], fallback: string): void => {
     for (const name of preferred) {
-      const hits = byName.get(name)?.filter((item) => !item.fallbackOnly);
+      const hits = byName.get(name.toLowerCase())?.filter((item) => !item.fallbackOnly);
       if (hits?.length) { for (const item of hits) chosen.add(item); return; }
     }
     addDirect(fallback);

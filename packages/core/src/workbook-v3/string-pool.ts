@@ -76,3 +76,6 @@ function ownStyle(value: KernelValue): KernelValue {
         result[key] = ownStyle((value as Record<string, KernelValue>)[key]!);
     return Object.freeze(result);
 }
+
+/** Stable cold-path identity for a small appearance record. */
+export function workbookV3StyleKey(value: KernelValue): string { return JSON.stringify(ownStyle(value)); }
