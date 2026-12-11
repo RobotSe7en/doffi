@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactElement, RefObject } from "react";
 import { loadWordWebFonts, resolveWordWebFontPreview } from "@doffi/render";
 import type { WordWebFont } from "@doffi/render";
@@ -14,11 +14,12 @@ export interface OfficeComboBoxProps {
   readonly onHover?: (value: string | null) => void; readonly onError?: (error: unknown) => void; readonly more?: { readonly label: string; readonly run: () => void | Promise<unknown> }; readonly queryLocalFonts?: boolean;
   readonly openRequest?: number; readonly inputRef?: RefObject<HTMLInputElement | null>;
 }
+const useSafeLayoutEffect = typeof document === "undefined" ? useEffect : useLayoutEffect;
 function values<T>(source: WorkbenchValues<T> | undefined): readonly T[] { return typeof source === "function" ? source() : source ?? []; }
 export function OfficeComboBox(props: OfficeComboBoxProps): ReactElement {
   const [id] = useState(createWorkbenchId), input = useRef<HTMLInputElement | null>(null), holder = useRef<HTMLSpanElement | null>(null), latest = useRef(props), epoch = useRef(0), dirty = useRef(false), mounted = useRef(false), [text, setText] = useState(props.displayValue?.(props.value ?? "") ?? props.value ?? ""), [open, setOpen] = useState(false), [filter, setFilter] = useState(""), [active, setActive] = useState(-1), [error, setError] = useState<string | null>(null), [pending, setPending] = useState(false), [recent, setRecent] = useState<readonly string[]>([]), [local, setLocal] = useState<readonly string[]>([]); latest.current = props;
   const end = (): void => { epoch.current++; latest.current.onHover?.(null); }, close = (): void => { end(); setOpen(false); setActive(-1); };
-  useEffect(() => { if (!dirty.current) setText(props.displayValue?.(props.value ?? "") ?? props.value ?? ""); }, [props.value, props.displayValue]);
+  useSafeLayoutEffect(() => { if (!dirty.current) setText(props.displayValue?.(props.value ?? "") ?? props.value ?? ""); }, [props.value, props.displayValue]);
   useEffect(() => { if (props.disabled) close(); }, [props.disabled]);
   useEffect(() => { if (props.openRequest) { setFilter(""); setOpen(true); input.current?.focus(); input.current?.select(); } }, [props.openRequest]);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; end(); }; }, []);
