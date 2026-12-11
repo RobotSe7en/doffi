@@ -80,6 +80,7 @@ export class ColumnarWorkbookStore {
     }
     /** Transient font measurements change projection axes, never persisted cells or history. */
     setLayoutMetrics(maximumDigitWidthPx: number, minimumRowHeightPx: number): void {
+        const columnMetricsChanged = this.maximumDigitWidthPx !== maximumDigitWidthPx;
         this.maximumDigitWidthPx = maximumDigitWidthPx;
         this.minimumRowHeightPx = minimumRowHeightPx;
         for (const sheet of this.shared.sheets) {
@@ -91,6 +92,7 @@ export class ColumnarWorkbookStore {
                 for (const [row, height] of measured)
                     this.setMeasuredRowHeight(id, row, height);
             }
+            if (!columnMetricsChanged) continue;
             const metadata = sheet.metadata as unknown as import("../contracts/workbook.js").WorkbookSheet | undefined;
             const widths = this.measurementColumnWidths.get(id)!, columns = this.columnWidths.get(id)!, sizes = this.columnSizes.get(id)!, nativeWidths = new Map<number, number>();
             const defaultWidth = sheet.defaultColumnWidth ?? (metadata ? excelColumnWidthPixels(metadata.defaultColumnWidth, maximumDigitWidthPx, metadata.defaultColumnWidthUnit) : 64);

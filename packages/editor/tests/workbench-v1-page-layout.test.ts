@@ -171,8 +171,9 @@ it("keeps one slide mounted while the Office plane shows native notes, document 
       const text={nodeId:"review-probe-text",sourceIdentity:false,tagName:"#text",attributes:{},properties:{},parentId:bodyId,children:[],text:"Probe测试"};
       const nodes=new Map(review.nodes);nodes.set(bodyId,{...root,attributes:{...root.attributes,style:"--office-font-ascii:monospace;--office-font-east-asia:serif;--office-text-color:#cc1122"},children:[text]});
       const descriptors=Array.from({length:20},(_,i)=>({...review.descriptor,chunkId:"review-"+i,commentCount:1}));
+      const reviewViews=new Map(descriptors.map(descriptor=>[descriptor.chunkId,{...review,chunkId:descriptor.chunkId,nodes,descriptor}]));
       const requested:string[]=[];
-      const proxy=new Proxy(session,{get(target,key){if(key==="getSlides")return()=>[{...slides[0],commentCount:0},...descriptors];if(key==="loadSlide")return async(id:string)=>{requested.push(id);return id.startsWith("review-")?{...review,chunkId:id,nodes,descriptor:descriptors.find(d=>d.chunkId===id)}:{...await load(id),annotations:[]};};const value=target[key];return typeof value==="function"?value.bind(target):value;}});
+      const proxy=new Proxy(session,{get(target,key){if(key==="getSlides")return()=>[{...slides[0],commentCount:0},...descriptors];if(key==="loadSlide")return async(id:string)=>{requested.push(id);return id.startsWith("review-")?reviewViews.get(id):{...await load(id),annotations:[]};};const value=target[key];return typeof value==="function"?value.bind(target):value;}});
       const host=document.createElement("div");host.style.cssText="width:800px;height:600px";document.body.append(host);
       const options={layout:"document",prewarm:false,maxNodes:50000};const stage=mountPresentationV3Stage(host,proxy,options);await stage.ready;
       const initial=requested.filter(id=>id.startsWith("review-")).length;
@@ -183,11 +184,20 @@ it("keeps one slide mounted while the Office plane shows native notes, document 
       const expanded=requested.filter(id=>id.startsWith("review-")).length;
       descriptors.push(...descriptors.splice(0,8));await stage.refresh();
       const cached=stage.reviews.size,evicted=!stage.reviews.has("review-0");
-      options.maxNodes=1;let rejected=false;try{await stage.refresh();}catch(error:any){rejected=error.code==="ResourceLimitExceeded";}
-      const remaining=stage.root.querySelector(".presentation-v3-document").childElementCount;stage.dispose();host.remove();
-      return {initial,repeated,expanded,cached,evicted,styles,rejected,remaining};
+      const groups=(current:any)=>[...current.root.querySelectorAll(".sdk-ppt-comments > [data-review-chunk-id]")].map((group:any)=>group.dataset.reviewChunkId);
+      // Reset to a fresh four-page window; direct jumps must include the active page.
+      stage.dispose();const jumped=mountPresentationV3Stage(host,proxy,options);await jumped.ready;
+      await jumped.showSlide("review-19");const late=groups(jumped),lateCache=jumped.reviews.size;
+      const lateGroup=jumped.root.querySelector('[data-review-chunk-id="review-19"]');
+      [...jumped.root.querySelectorAll("button")].find((button:any)=>button.textContent==="更多批注").click();await jumped.settled();
+      const expandedLate=groups(jumped),retained=lateGroup===jumped.root.querySelector('[data-review-chunk-id="review-19"]');
+      await jumped.showSlide("review-9");const inWindow=groups(jumped);
+      await jumped.showSlide(slides[0].chunkId);const unannotated=groups(jumped),released=!jumped.reviews.has("review-19");
+      options.maxNodes=1;let rejected=false;try{await jumped.refresh();}catch(error:any){rejected=error.code==="ResourceLimitExceeded";}
+      const remaining=jumped.root.querySelector(".presentation-v3-document").childElementCount;jumped.dispose();host.remove();
+      return {initial,repeated,expanded,cached,evicted,styles,rejected,remaining,late,lateCache,expandedLate,retained,inWindow,unannotated,released};
     });
-    expect(bounded).toEqual({initial:4,repeated:4,expanded:8,cached:8,evicted:true,styles:{ascii:"monospace",east:"serif",color:"rgb(204, 17, 34)"},rejected:true,remaining:0});
+    expect(bounded).toEqual({initial:4,repeated:4,expanded:8,cached:8,evicted:true,styles:{ascii:"monospace",east:"serif",color:"rgb(204, 17, 34)"},rejected:true,remaining:0,late:["review-8","review-9","review-10","review-19"],lateCache:4,expandedLate:["review-8","review-9","review-10","review-11","review-12","review-13","review-14","review-19"],retained:true,inWindow:["review-8","review-9","review-10","review-11","review-12","review-13","review-14","review-15"],unannotated:["review-8","review-9","review-10","review-11","review-12","review-13","review-14","review-15"],released:true});
     await h.page
       .getByRole("slider", { name: "幻灯片缩放", exact: true })
       .press("End");

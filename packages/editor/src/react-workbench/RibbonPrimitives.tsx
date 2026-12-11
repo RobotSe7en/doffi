@@ -18,7 +18,7 @@ export function useWorkbenchCommands(
 ): readonly WorkbenchCommandState[] {
   const context = useContext(WorkbenchCommandContext);
   const shared = context?.target === target ? context : null;
-  const [commands, setCommands] = useState<readonly WorkbenchCommandState[]>(() => target?.commands() ?? []);
+  const [commands, setCommands] = useState<readonly WorkbenchCommandState[]>(() => shared ? [] : target?.commands() ?? []);
   useEffect(() => {
     if (shared) return;
     if (!target) {

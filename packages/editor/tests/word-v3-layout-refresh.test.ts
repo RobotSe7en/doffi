@@ -1,6 +1,39 @@
 import { expect, it } from "vitest";
 import { wordStoreData } from "../../../scripts/word-v3-browser-harness.mjs";
 import { createWordV3EditorBrowser, syntheticWordV3EditorStore } from "../../../scripts/phase2-3-word-editor-benchmark.mjs";
+import { InMemoryChunkStore } from "@doffi/core";
+import { importDocxToChunkedPackage } from "@doffi/office";
+import { completeDocxV3Fixture } from "../../office/tests/docx-v3-complete-fixture.js";
+
+it("keeps paragraph tabs local and never pins an unmounted logical selection endpoint after a native DOCX edit", async () => {
+  const store=new InMemoryChunkStore({formatVersion:2,documentId:"local-tabs",kind:"document",outline:[],chunkIndex:{},assetIndex:{},versionVector:{}});
+  await importDocxToChunkedPackage(completeDocxV3Fixture({headings:40,pages:40,revisions:0,tableRows:0,preface:true}),store,{documentId:"local-tabs",blocksPerChunk:5});
+  const harness=await createWordV3EditorBrowser();
+  try {
+    const result=await harness.page.evaluate(async data=>{
+      const w=window as unknown as Record<string,any>,session=w.wordV3.createWordKernelSession({actorId:"tabs",store:await w.wordV3Store(data),clientOptions:{inlineFallback:true}});await session.open();
+      const editor=w.WordV3Editor.mountWordV3Editor(document.getElementById("host"),{session,mode:"edit",canvas:{background:false,fonts:w.wordV3Fonts}});await editor.ready;await editor.canvas.measureAll();
+      const canvas=editor.canvas,first=session.readOutline()[0],last=session.readOutline().at(-1);await canvas.jumpToNode(first.nodeId,first.chunkId);await editor.idle();
+      const clear=canvas.measurePool.clearStyleCaches.bind(canvas.measurePool);let globalClears=0;
+      canvas.measurePool.clearStyleCaches=()=>{globalClears++;return clear();};
+      await session.insertText(first.nodeId,0,"\t");await editor.idle();
+      await session.setParagraphTabStops(first.nodeId,{defaultInterval:36,stops:[{position:72,alignment:"left",leader:"none"}]});await editor.idle();
+      const tabClears=globalClears,host=document.createElement("div");host.style.cssText="width:1000px;height:700px";document.body.append(host);
+      const fresh=w.wordV3.mountVirtualizedWordCanvas(host,session,{background:false,fonts:w.wordV3Fonts});await fresh.ready;await fresh.measureAll();await canvas.measureAll();
+      const geometry=(c:any)=>c.layout.chunkIds.map((id:string)=>{const r=c.measurePool.get(id);return [r.metrics,r.fragments];});
+      const normalize=(value:any)=>JSON.stringify(value,(_key,item)=>typeof item==="number"?Math.round(item*1e6)/1e6:item);
+      const editEqual=normalize(geometry(canvas))===normalize(geometry(fresh));editor.setMode("readonly");await editor.idle();const previewEqual=normalize(geometry(canvas))===normalize(geometry(fresh));editor.setMode("edit");fresh.dispose();host.remove();
+      await canvas.jumpToNode(first.nodeId,first.chunkId);await editor.idle();
+      editor.selection.set({...first,offset:0});editor.input.restore();canvas.stage.focus();await new Promise(yes=>requestAnimationFrame(yes));
+      const pin=canvas.pinBlock.bind(canvas),calls:string[]=[];canvas.pinBlock=(chunkId:string,...args:any[])=>{calls.push(chunkId);return pin(chunkId,...args);};
+      const unmounted=!canvas.stage.querySelector('[data-word-source-node="'+last.nodeId+'"]');editor.selection.set({...first,offset:0},{...last,offset:0});
+      await session.insertText(first.nodeId,0,"前");await editor.idle();
+      const pinnedColdEndpoint=calls.includes(last.chunkId),focus=editor.selection.range.focus.nodeId===last.nodeId;
+      await editor.dispose();await session.dispose();return {tabClears,editEqual,previewEqual,unmounted,pinnedColdEndpoint,focus};
+    },await wordStoreData(store));
+    expect(result).toEqual({tabClears:0,editEqual:true,previewEqual:true,unmounted:true,pinnedColdEndpoint:false,focus:true});
+  } finally {await harness.close();}
+},30000);
 
 it("reuses only a converged unchanged suffix and matches fresh preview/edit layout, including new heading CSS", async () => {
   const harness = await createWordV3EditorBrowser();

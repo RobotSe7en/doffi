@@ -67,11 +67,11 @@ export class WorkbookCanvasCellPainter {
       sourceFamily =
         style["font-family"] ??
         '"Liberation Sans","Noto Sans CJK SC",sans-serif';
-    const family = this.resolvedFamily(sourceFamily, size);
+    const family = this.resolvedFamily(sourceFamily);
     const prefix = `${style["font-style"] ?? "normal"} ${style["font-weight"] ?? "normal"} ${size}px `,
       base = prefix + family;
     const firstFamily = unquote(sourceFamily.split(",")[0]!.trim());
-    const font = (role: string | undefined): string => role && unquote(role) !== firstFamily ? prefix + this.resolvedFamily(JSON.stringify(unquote(role)), size) : base;
+    const font = (role: string | undefined): string => role && unquote(role) !== firstFamily ? prefix + this.resolvedFamily(JSON.stringify(unquote(role))) : base;
     const result = {
       size,
       base,
@@ -88,24 +88,22 @@ export class WorkbookCanvasCellPainter {
     this.textStyles.set(style, result);
     return result;
   }
-  private resolvedFamily(family: string, size: number): string {
-    const key = family + "/" + size, cached = this.resolvedFamilies.get(key);
+  private resolvedFamily(family: string): string {
+    const cached = this.resolvedFamilies.get(family);
     if (cached)
       return cached;
     const result = resolvePreviewFontFamily(this.document, family, this.fontProbes);
-    this.resolvedFamilies.set(key, result.stack);
+    this.resolvedFamilies.set(family, result.stack);
     this.fontResults.set(result.resolution.requestedFamily, result.resolution);
     return result.stack;
   }
   get fontDiagnostics(): readonly FontResolution[] { return [...this.fontResults.values()]; }
-  resolveFont(family: string): readonly FontResolution[] { this.resolvedFamily(JSON.stringify(family), 16); return this.fontDiagnostics; }
+  resolveFont(family: string): readonly FontResolution[] { this.resolvedFamily(JSON.stringify(family)); return this.fontDiagnostics; }
   layoutMetrics(sheetClass: string): {
     maximumDigitWidthPx: number;
     minimumRowHeightPx: number;
   } {
     const style = this.style(0, sheetClass), face = this.textStyle(style), ctx = this.fontProbes.canvas(() => this.document.createElement("canvas").getContext("2d")!);
-    ctx.font = face.base;
-    let digit = Math.max(...[..."0123456789"].map(value => ctx.measureText(value).width));
     const native = this.shared.nativeMetadata as unknown as {
       columnWidthFontCssClass?: string;
       themeCssClass?: string;
@@ -114,8 +112,10 @@ export class WorkbookCanvasCellPainter {
       const root = { tag: "div", attrs: { class: native.themeCssClass ?? "" }, parent: undefined };
       const source = { tag: "span", attrs: { class: native.columnWidthFontCssClass }, parent: root };
       ctx.font = this.textStyle(this.resolver.get(source)).base;
-      digit = Math.max(...[..."0123456789"].map(value => ctx.measureText(value).width));
+    } else {
+      ctx.font = face.base;
     }
+    const digit = Math.max(...[..."0123456789"].map(value => ctx.measureText(value).width));
     ctx.font = face.ascii;
     const metrics = ctx.measureText("M"), height = (metrics.fontBoundingBoxAscent ?? face.size * .8) + (metrics.fontBoundingBoxDescent ?? face.size * .2);
     return { maximumDigitWidthPx: digit, minimumRowHeightPx: Math.ceil(height + 2) };

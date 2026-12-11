@@ -290,6 +290,9 @@ export class PresentationV3Stage {
         }
         const descriptors = slides.filter(slide => (slide.commentCount ?? 0) > 0 || slide.chunkId === id && view.annotations.length > 0);
         const requested = descriptors.slice(0,this.reviewLimit);
+        const activeReview = descriptors.findIndex(slide => slide.chunkId === id);
+        // Keep the active slide inside the bounded preview, in document order.
+        if (activeReview >= this.reviewLimit) requested[requested.length - 1] = descriptors[activeReview]!;
         const live = new Set(requested.map(slide=>slide.chunkId));
         for (const key of this.reviews.keys()) if (!live.has(key)) this.reviews.delete(key);
         const reviewViews = await Promise.all(requested.map(descriptor => descriptor.chunkId === id ? view : this.reviews.get(descriptor.chunkId)?.view ?? this.session.loadSlide(descriptor.chunkId)));

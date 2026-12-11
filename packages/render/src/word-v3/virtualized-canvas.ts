@@ -344,8 +344,13 @@ export class VirtualizedWordCanvas {
   }
   async invalidateChunks(chunkIds: readonly string[]): Promise<void> {
     const styles = this.session.getStyles();
-    if (this.themeStyle.textContent !== styles.themeCss || this.styleWord !== styles.word.metadata.word) {
-      encodeThemeCss(styles.themeCss); this.themeStyle.textContent = styles.themeCss; this.styleWord = styles.word.metadata.word;
+    const previous = this.styleWord as Record<string, unknown> | undefined, word = styles.word.metadata.word;
+    // Tab stops belong to their dirty paragraph chunks, including newly loaded
+    // records. Only global metadata changes invalidate every measured chunk.
+    const globalMetadataChanged = previous !== word && (!previous || !word || Object.keys(previous).length !== Object.keys(word).length || Object.entries(word).some(([key, value]) => key !== "tabs" && value !== previous[key]));
+    this.styleWord = word;
+    if (this.themeStyle.textContent !== styles.themeCss || globalMetadataChanged) {
+      encodeThemeCss(styles.themeCss); this.themeStyle.textContent = styles.themeCss;
       this.measurePool.clearStyleCaches(); chunkIds = [...new Set([...chunkIds, ...this.measurePool.measuredChunkIds])];
     }
     const active = new Set([...this.mounted.values()].flatMap(m => [...m.page.element.querySelectorAll<HTMLElement>("[data-word-chunk-id]")].map(e => e.dataset.wordChunkId!)));

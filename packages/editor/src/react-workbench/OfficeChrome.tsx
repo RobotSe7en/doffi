@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactElement, ReactNode, RefObject } from "react";
 import type {
   WorkbenchCommandTarget,
@@ -194,6 +194,7 @@ export function OfficeChrome(props: OfficeChromeProps): ReactElement {
     };
   }, [props.kind]);
   const commands = useWorkbenchCommands(props.target);
+  const commandContext = useMemo(() => ({ target: props.target, commands }), [props.target, commands]);
   const command = (id: string) => commands.find((item) => item.id === id);
   const invoke = (id: string): void => {
     void props.target?.executeCommand(id).catch(props.onError ?? (() => {}));
@@ -205,7 +206,7 @@ export function OfficeChrome(props: OfficeChromeProps): ReactElement {
         ? "XLSX"
         : "PPTX";
   return (
-    <WorkbenchCommandContext.Provider value={{ target: props.target, commands }}>
+    <WorkbenchCommandContext.Provider value={commandContext}>
     <section
       ref={(element) => {
         root.current = element;

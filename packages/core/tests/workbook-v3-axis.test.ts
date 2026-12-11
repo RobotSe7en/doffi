@@ -93,3 +93,20 @@ it("reprojects measured font axes without touching tiles, explicit sizes, hidden
  expect(engine.queryAxisPosition("s",2,2)).toMatchObject({top:24,left:104,height:40,width:111});
  expect(engine.tiles).toBe(tiles);expect(engine.shared).toBe(shared);
 });
+
+it("skips native column projection when only row metrics change and reprojects once digit width changes", () => {
+  let nativeReads=0;
+  const shared:WorkbookV3SharedData={sheets:[{sheetId:"s",name:"S",rowCount:5,columnCount:4,tileIds:[],defaultRowHeight:20,metadata:{defaultColumnWidth:12,defaultColumnWidthUnit:"characters",rowDimensions:[],get columnDimensions(){nativeReads++;return [{from:1,to:1,width:10},{from:3,to:3,width:9,hidden:true}];}}}],strings:[""],styles:[null],dateSystem:"1900"};
+  const engine=new ColumnarWorkbookStore(shared),widths=engine.measurementColumnWidths.get("s")!,columns=engine.columnWidths.get("s")!;
+  engine.setAxisSize("s","column",2,111);
+  const project=vi.spyOn(widths,"setDefaultSize"),write=vi.spyOn(columns,"set");nativeReads=0;
+  engine.setLayoutMetrics(7,24);engine.setLayoutMetrics(7,24);
+  expect(nativeReads).toBe(0);expect(project).not.toHaveBeenCalled();expect(write).not.toHaveBeenCalled();
+  expect(engine.queryAxisPosition("s",0,0)).toMatchObject({width:84,height:24});
+  engine.setLayoutMetrics(8,24);
+  expect(nativeReads).toBe(1);expect(project).toHaveBeenCalledTimes(1);
+  expect(engine.queryAxisPosition("s",0,0)).toMatchObject({width:96,height:24});
+  expect(engine.queryAxisPosition("s",0,1).width).toBe(80);
+  expect(engine.queryAxisPosition("s",0,2).width).toBe(111);
+  expect(engine.queryAxisPosition("s",0,3).width).toBe(0);expect(widths.get(3)).toBe(72);
+});

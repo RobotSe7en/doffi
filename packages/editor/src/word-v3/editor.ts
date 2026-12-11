@@ -12,7 +12,7 @@ import { reconcileWordV3Fragments } from "./dom.js";
 import { mountVirtualizedWordCanvas } from "@doffi/render";
 import type { VirtualizedWordCanvas, VirtualizedWordCanvasOptions } from "@doffi/render";
 import type { WordClipboardContent, WordPasteMode, WordKernelSession } from "@doffi/core";
-import { paintWordV3Selection, WordV3Selection } from "./selection.js";
+import { paintWordV3Selection, WordV3Selection, wordV3DomBoundary, wordV3DomPage } from "./selection.js";
 import { WordV3Pins, WordV3TableResize } from "./table-resize.js";
 import { WordV3Input } from "./input.js";
 import { WordV3Commands } from "./commands.js";
@@ -272,7 +272,10 @@ export class WordV3Editor {
           this.structureDirty = true; this.decorate(); decorated = true; this.input.restore();
           const active = (this.canvas.stage.getRootNode() as ShadowRoot).activeElement;
           const restored = this.selection.range?.focus;
-          if (this.editable && restored && (active === this.canvas.stage || this.canvas.stage.contains(active))) this.pins.pin("focus", restored);
+          if (this.editable && restored && (active === this.canvas.stage || this.canvas.stage.contains(active))) {
+            const boundary = wordV3DomBoundary(this.canvas.stage, restored);
+            if (boundary) this.pins.pin("focus", restored, wordV3DomPage(boundary.node));
+          }
           this.collaboration.sendPresence("typing");
         } finally { resume(); }
       }

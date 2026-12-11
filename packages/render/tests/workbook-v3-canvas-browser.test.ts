@@ -37,6 +37,36 @@ describe("Workbook v3 Canvas browser", () => {
       expect(result).toMatchObject({inserts:0,layouts:0,metricsCalls:0,afterFormat:1,afterFonts:1});expect(result.minimum).toBe(result.referenceMinimum);expect(harness.errors).toEqual([]);
     } finally {await harness.close();}
   });
+  it("shares family resolution across sizes and measures only the chosen column font", async () => {
+    const harness=await createWorkbookUIBrowser({rows:100,columns:20,formulas:20});
+    try {
+      const result=await harness.page.evaluate(async()=>{
+        await window.openWorkbook();const s=window.workbookSession,v=window.workbookV3,shared=s.getStyles().workbook;
+        const painter=new v.WorkbookCanvasCellPainter(document,shared,"");
+        const watch=painter.fontProbes.watch.bind(painter.fontProbes);let resolutions=0;
+        painter.fontProbes.watch=(fonts:any)=>{resolutions++;return watch(fonts);};
+        const canvas=document.createElement("canvas"),ctx=canvas.getContext("2d")!,fonts:string[]=[],fill=ctx.fillText;
+        ctx.fillText=function(...args:Parameters<typeof fill>){fonts.push(this.font);return fill.apply(this,args);};
+        painter.resolveFont("Uninstalled Size Probe");
+        for(const size of [11,13,17])painter.text(ctx,{x:0,y:0,width:180,height:40},{type:1,flags:0,styleId:0,value:123},{"font-family":'"Uninstalled Size Probe"',"--office-font-ascii":'"Uninstalled Size Probe"',"--office-font-east-asia":'"Uninstalled Size Probe"',"font-size":size+"px"});
+        const acrossSizes=resolutions;painter.clearTextCache();painter.resolveFont("Uninstalled Size Probe");const afterClear=resolutions;painter.dispose();
+        const measure=(native:boolean)=>{
+          const data={...shared,nativeMetadata:native?{columnWidthFontCssClass:"width-font",themeCssClass:"xlsx-theme"}:{}};
+          const p=new v.WorkbookCanvasCellPainter(document,data,'.sheet{font-family:serif;font-size:30px}.width-font{font-family:monospace;font-size:18px}');
+          p.fontProbes.watch(document.fonts);
+          const probe=p.fontProbes.canvas(()=>document.createElement("canvas").getContext("2d")),read=probe.measureText;let digits=0;
+          probe.measureText=function(value:string){if(/^[0-9]$/.test(value))digits++;return read.call(this,value);};
+          const metrics=p.layoutMetrics("sheet"),reference=document.createElement("canvas").getContext("2d")!;reference.font=native?"18px monospace":"30px serif";
+          const expected=Math.max(...[..."0123456789"].map(value=>reference.measureText(value).width));p.dispose();return {digits,width:metrics.maximumDigitWidthPx,expected,height:metrics.minimumRowHeightPx};
+        };
+        const native=measure(true),fallback=measure(false);await window.__workbookUIEditor.dispose();await s.dispose();
+        return {acrossSizes,afterClear,fontSizes:fonts.map(font=>parseFloat(font)),native,fallback};
+      });
+      expect(result.acrossSizes).toBe(1);expect(result.afterClear).toBe(2);expect(result.fontSizes).toEqual([11,13,17]);
+      for(const metrics of [result.native,result.fallback]){expect(metrics.digits).toBe(10);expect(metrics.width).toBeCloseTo(metrics.expected,5);}
+      expect(result.native.height).toBe(result.fallback.height);expect(harness.errors).toEqual([]);
+    } finally {await harness.close();}
+  });
   it("paints two canvases, frozen panes and merged geometry with constant DOM; reaches the final row", async () => {
     const harness = await createWorkbookUIBrowser({ rows: 100, columns: 20, formulas: 20 });
     try {

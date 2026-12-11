@@ -41,7 +41,10 @@ function mergeOverlay(current: WordStyles, overlay: DefinitionOverlay): WordStyl
 export function overlayWordDefinitions(base: WordStyles, current: WordStyles, views: readonly WordChunkView[]): WordStyles {
     const records = views.flatMap(view => view.records.filter(wordDefinitionRecord)).sort((a,b)=>(a.versionClock??0)-(b.versionClock??0)||((a.versionActor??"")<(b.versionActor??"")?-1:(a.versionActor??"")>(b.versionActor??"")?1:0)||a.index-b.index);
     const cached = overlays.get(base);
-    if (cached && cached.records.length === records.length && records.every((record, i) => record === cached.records[i])) return mergeOverlay(current, cached.value);
+    if (cached && cached.records.length === records.length && records.every((record, i) => equalDefinition(record, cached.records[i]))) {
+        cached.records = records;
+        return mergeOverlay(current, cached.value);
+    }
     let assets: WordStyles["word"]["assets"] = {};
     const initial = base.word.metadata.word;
     if (!initial)
@@ -133,18 +136,21 @@ export function overlayWordDefinitions(base: WordStyles, current: WordStyles, vi
         persisted.styles = flattened.join("\n");
     }
     const previous = current.word.metadata.word;
+    const priorStyles = new Map(previous?.styles.map(style => [style.styleId, style]));
+    const priorNumbering = new Map(previous?.numbering.map(definition => [definition.numberingId, definition]));
+    const priorTabs = new Map(previous?.tabs.map(tab => [tab.paragraphNodeId, tab]));
     for (const [id, value] of styles) {
-        const prior = previous?.styles.find(style => style.styleId === id);
+        const prior = priorStyles.get(id);
         if (prior && equalDefinition(prior, value))
             styles.set(id, prior);
     }
     for (const [id, value] of numbering) {
-        const prior = previous?.numbering.find(definition => definition.numberingId === id);
+        const prior = priorNumbering.get(id);
         if (prior && equalDefinition(prior, value))
             numbering.set(id, prior);
     }
     for (const [id, value] of tabs) {
-        const prior = previous?.tabs.find(tab => tab.paragraphNodeId === id);
+        const prior = priorTabs.get(id);
         if (prior && equalDefinition(prior, value))
             tabs.set(id, prior);
     }
