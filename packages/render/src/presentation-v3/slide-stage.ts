@@ -1,3 +1,4 @@
+import { SourceStyleResolver, DEFAULT_DOCUMENT_READ_LIMITS } from "@doffi/core";
 import { DocumentError } from "@doffi/core";
 import type { PresentationKernelSession, SlideChunkView } from "@doffi/core";
 import {
@@ -17,6 +18,7 @@ import {
   loadPresentationV3Fonts,
   paintPresentationV3Slide,
   paintPresentationV3Story,
+  createPresentationV3StoryContext,
 } from "./slide-painter.js";
 
 export interface PresentationV3StageOptions {
@@ -48,6 +50,11 @@ export class PresentationV3Stage {
   private requestedZoom: number | undefined;
   private documentPlane: HTMLElement | undefined;
   private readonly reviewChunks = new Set<string>();
+  private reviewLimit = 4;
+  private reviewTheme = "";
+  private reviewResolver: SourceStyleResolver | undefined;
+  private readonly reviews = new Map<string, {view: SlideChunkView; element: HTMLElement; fonts: readonly FontResolution[]}>();
+  private documentHeight = 0;
   private readonly ownMedia: boolean;
   private readonly fontProbes = new FontProbeCache();
   private fontResults: readonly FontResolution[] = [];
@@ -106,8 +113,19 @@ export class PresentationV3Stage {
     });
     observer.observe(this.element);
     this.observers.push(() => observer.disconnect());
+    const planeObserver = new view.ResizeObserver(entries => {
+      this.documentHeight = entries[0]!.contentRect.height + 48;
+      this.resize();
+    });
+    if (options.layout === "document") {
+      this.documentPlane = document.createElement("div");
+      this.documentPlane.className = "presentation-v3-document";
+      this.viewport.append(this.documentPlane); planeObserver.observe(this.documentPlane);
+    }
+    this.observers.push(() => planeObserver.disconnect());
     this.observers.push(
       session.onChange((ids) => {
+        for (const id of ids) this.reviews.delete(id);
         if (
           this.requestedId &&
           (ids.includes(this.requestedId) ||
@@ -239,12 +257,8 @@ export class PresentationV3Stage {
       this.fontResults = [];
       this.currentScene = scene;
       this.activePage = page;
-      if (this.options.layout === "document") {
-        this.documentPlane = document.createElement("div");
-        this.documentPlane.className = "presentation-v3-document";
-        this.documentPlane.append(page);
-        this.viewport.replaceChildren(this.documentPlane);
-      } else this.viewport.replaceChildren(page);
+      if (this.documentPlane) this.documentPlane.replaceChildren(page);
+      else this.viewport.replaceChildren(page);
       page.append(this.interactionLayer);
       paintPresentationV3Slide(page, scene, {
         assets: styles.presentation.assets,
@@ -270,32 +284,27 @@ export class PresentationV3Stage {
           details.addEventListener("toggle", () => this.resize());
           this.documentPlane.append(details);
         }
-        const reviewViews: SlideChunkView[] = [];
-        this.reviewChunks.clear();
-        for (const descriptor of slides)
-          if (descriptor.chunkId === id || (descriptor.commentCount ?? 0) > 0) {
-            const review =
-              descriptor.chunkId === id
-                ? view
-                : await this.session.loadSlide(descriptor.chunkId);
-            if (this.disposed || generation !== this.generation) return;
-            reviewViews.push(review);
-            this.reviewChunks.add(descriptor.chunkId);
-          }
-        if (reviewViews.some((review) => review.annotations.length)) {
+        if (!this.reviewResolver || this.reviewTheme !== styles.themeCss) {
+          this.reviews.clear(); this.reviewTheme = styles.themeCss;
+          this.reviewResolver = new SourceStyleResolver([".sdk-ppt-comments{font-family:sans-serif;font-size:14px}p{margin:0;line-height:1.2}",styles.themeCss],DEFAULT_DOCUMENT_READ_LIMITS);
+        }
+        const descriptors = slides.filter(slide => (slide.commentCount ?? 0) > 0 || slide.chunkId === id && view.annotations.length > 0);
+        const requested = descriptors.slice(0,this.reviewLimit);
+        const live = new Set(requested.map(slide=>slide.chunkId));
+        for (const key of this.reviews.keys()) if (!live.has(key)) this.reviews.delete(key);
+        const reviewViews = await Promise.all(requested.map(descriptor => descriptor.chunkId === id ? view : this.reviews.get(descriptor.chunkId)?.view ?? this.session.loadSlide(descriptor.chunkId)));
+        if (this.disposed || generation !== this.generation) return;
+        this.reviewChunks.clear(); requested.forEach(slide=>this.reviewChunks.add(slide.chunkId));
+        if (reviewViews.some(review=>review.annotations.length)) {
           const comments = document.createElement("section");
-          comments.className = "sdk-ppt-comments";
-          comments.setAttribute("aria-label", "文档批注预览");
+          comments.className = "sdk-ppt-comments"; comments.setAttribute("aria-label","文档批注预览");
+          this.documentPlane.append(comments);
           let storyNodes = 0;
           for (const review of reviewViews) {
-            const reviewScene =
-              review === view ? scene : this.builder.build(review, styles);
-            await loadPresentationV3Fonts(
-              document,
-              reviewScene,
-              this.configuredFonts,
-            );
-            if (this.disposed || generation !== this.generation) return;
+            const cached = this.reviews.get(review.chunkId);
+            if (cached?.view === review) { comments.append(cached.element); continue; }
+            const reviewScene = createPresentationV3StoryContext(review,this.reviewResolver);
+            const group = document.createElement("div"); group.dataset.reviewChunkId = review.chunkId; comments.append(group);
             for (const annotation of review.annotations) {
               const card = document.createElement("section"),
                 meta = document.createElement("p");
@@ -307,7 +316,7 @@ export class PresentationV3Stage {
               ]
                 .filter(Boolean)
                 .join(" · ");
-              card.append(meta);
+              card.append(meta); group.append(card);
               if (
                 annotation.original &&
                 "bodyNodeId" in annotation.original &&
@@ -317,7 +326,6 @@ export class PresentationV3Stage {
                   card,
                   reviewScene,
                   annotation.original.bodyNodeId,
-                  styles.themeCss,
                 );
               else {
                 const body = document.createElement("p");
@@ -336,7 +344,6 @@ export class PresentationV3Stage {
                     card,
                     reviewScene,
                     reply.bodyNodeId,
-                    styles.themeCss,
                   );
                 else if ("body" in reply) {
                   const text = document.createElement("p");
@@ -346,16 +353,17 @@ export class PresentationV3Stage {
               }
               storyNodes += card.querySelectorAll("*").length + 1;
               if (storyNodes > (this.options.maxNodes ?? 50000)) throw new DocumentError("ResourceLimitExceeded", "Presentation comment preview exceeds its DOM node budget.");
-              comments.append(card);
+
             }
+            await loadPresentationV3Fonts(document,reviewScene,this.configuredFonts);
+            if (this.disposed || generation !== this.generation) return;
+            const fonts = resolvePreviewFontsInScope(document,group,"[data-office-font-role]",this.fontProbes);
+            this.reviews.set(review.chunkId,{view:review,element:group,fonts});
           }
-          this.documentPlane.append(comments);
-          resolvePreviewFontsInScope(
-            document,
-            comments,
-            "[data-office-font-role]",
-            this.fontProbes,
-          );
+          if (requested.length < descriptors.length) {
+            const more = document.createElement("button"); more.type="button"; more.textContent="更多批注";
+            more.addEventListener("click",()=>{this.reviewLimit += 4; void this.refresh().catch(error=>this.options.onError?.(error));}); comments.append(more);
+          }
         }
         const resolutions = this.auditFonts(true),
           substitutions = resolutions.filter((font) => font.substituted);
@@ -372,11 +380,11 @@ export class PresentationV3Stage {
             "。";
           this.documentPlane.append(note);
         }
-      }
+      } else this.auditFonts(false);
       this.resize();
       const count = (this.documentPlane ?? page).querySelectorAll("*").length;
       if (count > (this.options.maxNodes ?? 50000)) {
-        page.replaceChildren();
+        (this.documentPlane ?? page).replaceChildren(); this.reviews.clear();
         throw new DocumentError(
           "ResourceLimitExceeded",
           "The active slide exceeds its DOM node budget.",
@@ -393,7 +401,13 @@ export class PresentationV3Stage {
           )
           .catch((error) => this.options.onError?.(error));
       }
-    })();
+    })().catch(error => {
+      if (generation === this.generation) {
+        (this.documentPlane ?? this.viewport).replaceChildren(); this.reviews.clear();
+        this.activePage = undefined; this.currentScene = undefined;
+      }
+      throw error;
+    });
     this.work = operation;
     await operation;
   }
@@ -423,7 +437,7 @@ export class PresentationV3Stage {
       this.fontProbes,
     );
     const diagnostics = new Map(
-      (!applyFallbacks && this.documentPlane ? this.fontResults : []).map(
+      [...(!applyFallbacks ? this.fontResults : []), ...[...this.reviews.values()].flatMap(review=>review.fonts)].map(
         (font) => [font.requestedFamily + "\0" + font.selectedFamily, font],
       ),
     );
@@ -461,6 +475,7 @@ export class PresentationV3Stage {
   }
   setFonts(fonts: readonly WordWebFont[]): void {
     this.fontProbes.clear();
+    this.reviews.clear();
     this.configuredFonts = fonts;
     if (this.activePage)
       void this.refresh().catch((error) => this.options.onError?.(error));
@@ -510,7 +525,7 @@ export class PresentationV3Stage {
       this.viewport.style.width =
         Math.max(width, (pageWidth + 48) * scale) + "px";
       this.viewport.style.height =
-        this.documentPlane.offsetHeight * scale + "px";
+        (this.documentHeight || pageHeight + 48) * scale + "px";
     } else {
       this.activePage.style.transform = `scale(${scale})`;
       this.activePage.style.left = (width - pageWidth * scale) / 2 + "px";
@@ -536,6 +551,7 @@ export class PresentationV3Stage {
     this.resizeListeners.clear();
     this.fontProbes.clear();
     this.fontResults = [];
+    this.reviews.clear();
     this.viewport.replaceChildren();
     this.root.replaceChildren();
     this.element.remove();

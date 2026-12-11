@@ -2,11 +2,25 @@
 export class FenwickTree {
     private readonly tree: Float64Array;
     private readonly deltas: Float64Array;
-    constructor(readonly length: number, readonly defaultSize: number) {
+    private implicitSize: number;
+    get defaultSize(): number { return this.implicitSize; }
+    constructor(readonly length: number, defaultSize: number) {
         if (!Number.isSafeInteger(length) || length < 0 || length > 1048576 || !Number.isFinite(defaultSize) || defaultSize < 0)
             throw new Error("Invalid axis dimensions.");
+        this.implicitSize = defaultSize;
         this.tree = new Float64Array(length + 1);
         this.deltas = new Float64Array(length);
+    }
+    /** Change implicit sizes in place; explicit entries keep their absolute size. */
+    setDefaultSize(size: number, fixed: ReadonlySet<number>): void {
+        if (!Number.isFinite(size) || size < 0)
+            throw new Error("Invalid size.");
+        const change = size - this.defaultSize;
+        if (change === 0)
+            return;
+        this.implicitSize = size;
+        for (const index of fixed)
+            this.set(index, this.get(index) - change);
     }
     get(index: number): number { this.check(index); return this.defaultSize + this.deltas[index]!; }
     set(index: number, size: number): void {

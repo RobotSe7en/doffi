@@ -1800,10 +1800,6 @@ export const workbenchChromeStyles: string = /* css */ `
   display: none;
 }
 
-.doffi-wb-root[data-compact="true"] .styles-group .wb-styles-pane-tool {
-  display: none;
-}
-
 .doffi-wb-root[data-compact="true"] .styles-group .wb-group-launcher {
   display: none;
 }
@@ -2096,43 +2092,10 @@ export const workbenchChromeStyles: string = /* css */ `
   color: #fff;
 }
 
-.doffi-wb-dialog .dialog-options {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px 30px;
-}
-
 .doffi-wb-dialog .dialog-stack {
   display: flex;
   flex-direction: column;
   gap: 12px;
-}
-
-.doffi-wb-dialog .dialog-list {
-  height: 155px;
-  overflow: auto;
-  border: 1px solid #ccc;
-  background: #fff;
-}
-
-.doffi-wb-dialog .dialog-list button {
-  display: block;
-  width: 100%;
-  border: 0;
-  border-radius: 0;
-  text-align: left;
-  background: white;
-  color: #222;
-  font: inherit;
-  padding: 2px 8px;
-}
-
-.doffi-wb-dialog .dialog-list button:hover {
-  background: #dce8f7;
-}
-
-.doffi-wb-dialog .dialog-list button[aria-selected="true"] {
-  background: #dce8f7;
 }
 
 .doffi-wb-dialog .wb-font-colors {
@@ -2389,9 +2352,6 @@ export const workbenchChromeStyles: string = /* css */ `
   }
   .doffi-wb-dialog .dialog-grid {
     grid-template-columns: 1fr 1fr;
-  }
-  .doffi-wb-dialog .dialog-options {
-    gap: 10px;
   }
   .doffi-wb-dialog .dialog-preview {
     margin-inline: 0;

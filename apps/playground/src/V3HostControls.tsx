@@ -10,6 +10,11 @@ export interface V3HostControlsProps {
   readonly onFile: (file: File) => void;
   readonly onExample: (path: string) => void;
 }
+export function V3HostFileInput(props: Pick<V3HostControlsProps, "fileInputRef" | "kind" | "extension" | "busy" | "onFile">): ReactElement {
+  return <input ref={props.fileInputRef} type="file" accept={"." + props.extension}
+    disabled={props.busy} aria-label={`${props.kind} v3 打开 ${props.extension.toUpperCase()}`} hidden
+    onChange={event => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ""; if (file) props.onFile(file); }} />;
+}
 export function V3HostControls(props: V3HostControlsProps): ReactElement {
   return (
     <div
@@ -22,22 +27,9 @@ export function V3HostControls(props: V3HostControlsProps): ReactElement {
         flexWrap: "wrap",
       }}
     >
-      <label className="v3-host-open" style={{ cursor: "pointer" }}>
+      <button type="button" className="v3-host-open" disabled={props.busy} onClick={() => props.fileInputRef.current?.click()}>
         打开 {props.extension.toUpperCase()}
-        <input
-          ref={props.fileInputRef}
-          type="file"
-          accept={"." + props.extension}
-          disabled={props.busy}
-          aria-label={`${props.kind} v3 打开 ${props.extension.toUpperCase()}`}
-          style={{ display: "none" }}
-          onChange={(event) => {
-            const file = event.currentTarget.files?.[0];
-            event.currentTarget.value = "";
-            if (file) props.onFile(file);
-          }}
-        />
-      </label>
+      </button>
       <select
         aria-label={props.exampleLabel}
         disabled={props.busy}

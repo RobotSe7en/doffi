@@ -52,16 +52,15 @@ function values<T>(source: WorkbenchValues<T> | undefined): readonly T[] {
 function useStableValues<T>(
   source: WorkbenchValues<T> | undefined,
 ): readonly T[] {
-  const next = useMemo(() => values(source), [source]);
-  const [stable, setStable] = useState(next);
+  const next = values(source);
+  const stable = useRef(next);
   if (
-    stable.length !== next.length ||
-    !stable.every((value, index) => Object.is(value, next[index]))
+    stable.current.length !== next.length ||
+    !stable.current.every((value, index) => Object.is(value, next[index]))
   ) {
-    setStable(next);
-    return next;
+    stable.current = next;
   }
-  return stable;
+  return stable.current;
 }
 export function OfficeComboBox(props: OfficeComboBoxProps): ReactElement {
   const [id] = useState(createWorkbenchId),

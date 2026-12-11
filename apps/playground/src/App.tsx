@@ -86,21 +86,8 @@ export function App() {
           if (file) open(file);
         }}
       />
-      <nav
-        style={{
-          position: "absolute",
-          top: 20,
-          right: 24,
-          zIndex: 4,
-          display: "flex",
-          gap: 16,
-        }}
-      >
-        <a href="?word-v3=1">试用 Word v3</a>
-        <a href="?workbook-v3=1">试用 Workbook v3</a>
-        <a href="?presentation-v3=1">试用 Presentation v3</a>
-      </nav>
       <WelcomeScreen
+        navigation={<nav aria-label="v3 工作台" style={{ display: "flex", gap: 16, flexWrap: "wrap" }}><a href="?word-v3=1">试用 Word v3</a><a href="?workbook-v3=1">试用 Workbook v3</a><a href="?presentation-v3=1">试用 Presentation v3</a></nav>}
         busy={busy}
         error={error}
         onNew={(kind) => setOpened({ kind })}

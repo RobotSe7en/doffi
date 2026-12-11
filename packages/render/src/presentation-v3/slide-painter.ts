@@ -1,5 +1,5 @@
-import { SourceStyleResolver, DEFAULT_DOCUMENT_READ_LIMITS, DocumentError, evaluatePresentationCustomGeometry, evaluatePresentationPreset, slideMarksStyle } from "@doffi/core";
-import type { PresentationCasReference, PresentationGeometry, SlideNodeView, SourceStyleNode } from "@doffi/core";
+import { SourceStyleResolver, DocumentError, evaluatePresentationCustomGeometry, evaluatePresentationPreset, slideMarksStyle } from "@doffi/core";
+import type { PresentationCasReference, PresentationGeometry, SlideNodeView, SlideChunkView, SourceStyleNode } from "@doffi/core";
 import { createDrawingGeometryView } from "../drawing-geometry.js";
 import { formatChartNumber } from "../presentation/chart.js";
 import { renderBasicChart } from "../chart.js";
@@ -18,7 +18,7 @@ import type { PresentationV3Scene, PresentationV3SceneObject } from "./scene.js"
 
 export const PRESENTATION_V3_BASE_CSS = `:host{display:block;position:relative;width:100%;height:100%;min-height:240px;background:#e6e8ed;overflow:hidden;color:#111}*{box-sizing:border-box}.presentation-v3-viewport{position:absolute;inset:0;overflow:hidden}.presentation-v3-slide{position:absolute;transform-origin:0 0;background:white;overflow:hidden;isolation:isolate}.presentation-v3-object{position:absolute;box-sizing:border-box;margin:0;padding:0;transform-origin:50% 50%}.presentation-v3-text{position:absolute;display:flex;flex-direction:column;white-space:pre-wrap;overflow-wrap:anywhere}.presentation-v3-text p,.presentation-v3-text li{margin:0;flex-shrink:0}.presentation-v3-text ul,.presentation-v3-text ol{list-style:none;margin:0;padding:0;flex-shrink:0}.presentation-v3-slide img{max-width:100%;max-height:100%}.presentation-v3-comments{position:absolute;inset:0;pointer-events:none}.presentation-v3-comment{position:absolute;width:18px;height:18px;border-radius:50%;background:#fbbf24;color:#111;text-align:center;font:12px sans-serif;pointer-events:auto}.presentation-v3-overlay{position:absolute;inset:0;pointer-events:none}.sdk-story-label{display:none}`;
 
-export async function loadPresentationV3Fonts(document: Document, scene: PresentationV3Scene, fonts?: readonly WordWebFont[]): Promise<void> {
+export async function loadPresentationV3Fonts(document: Document, scene: Pick<PresentationV3Scene, "view" | "sources" | "resolver">, fonts?: readonly WordWebFont[]): Promise<void> {
   if (!fonts?.length) return;
   const declarations: string[] = [];
   for (const source of scene.sources.values()) for (const [key, value] of Object.entries(scene.resolver.get(source)))
@@ -133,7 +133,7 @@ class SlidePainter {
   }
 }
 
-function presentationSourceNode(document: Document, node: SlideNodeView, scene: PresentationV3Scene): Node {
+function presentationSourceNode(document: Document, node: SlideNodeView, scene: Pick<PresentationV3Scene, "view" | "sources" | "resolver">): Node {
     if (node.tagName === "#text") {
       const fragment = document.createDocumentFragment(), from = node.from, to = node.to;
       const marks = from === undefined || to === undefined ? [] : scene.view.projection.marks.filter(m => m.from < to && m.to > from);
@@ -155,15 +155,27 @@ function presentationSourceNode(document: Document, node: SlideNodeView, scene: 
     return element;
   }
 
-/** Read-only story projection through the same source CSS and mark renderer as slide text. */
-export function paintPresentationV3Story(container: HTMLElement, scene: PresentationV3Scene, nodeId: string, themeCss: string): void {
-  const root=scene.view.nodes.get(nodeId);if(!root)return;
-  const sources=new Map(scene.sources);
-  const article:SourceStyleNode={tag:"article",attrs:{class:"presentation-default"},parent:undefined};
-  const parent:SourceStyleNode={tag:"section",attrs:{class:"sdk-ppt-comments"},parent:article};
-  const resolver=new SourceStyleResolver([".sdk-ppt-comments{font-family:sans-serif;font-size:14px}p{margin:0;line-height:1.2}",themeCss],DEFAULT_DOCUMENT_READ_LIMITS);
-  const visit=(node:SlideNodeView,owner:SourceStyleNode):void=>{const source={tag:node.tagName,attrs:node.attributes,parent:owner};sources.set(node.nodeId,source);node.children.forEach(child=>visit(child,source));};visit(root,parent);
-  container.append(presentationSourceNode(container.ownerDocument,root,{...scene,sources,resolver}));decoratePresentationText(container,false);
+/** One resolver and source map per loaded review page, shared by its stories/replies. */
+export function createPresentationV3StoryContext(view: SlideChunkView, resolver: SourceStyleResolver): Pick<PresentationV3Scene, "view" | "sources" | "resolver"> {
+  const sources = new Map<string, SourceStyleNode>();
+  const article: SourceStyleNode = {tag:"article",attrs:{class:"presentation-default"},parent:undefined};
+  const parent: SourceStyleNode = {tag:"section",attrs:{class:"sdk-ppt-comments"},parent:article};
+  const visit = (node: SlideNodeView, owner: SourceStyleNode): void => {
+    const source = {tag:node.tagName,attrs:node.attributes,parent:owner}; sources.set(node.nodeId,source);
+    node.children.forEach(child=>visit(child,source));
+  };
+  for (const annotation of view.annotations) {
+    const original = annotation.original;
+    const ids = [original && "bodyNodeId" in original ? original.bodyNodeId : undefined, ...(original?.replies ?? []).map(reply=>"bodyNodeId" in reply ? reply.bodyNodeId : undefined)];
+    for (const id of ids) { const root = id ? view.nodes.get(id) : undefined; if (root) visit(root,parent); }
+  }
+  return {view,sources,resolver};
+}
+/** The container must be connected before role fonts and colors are projected. */
+export function paintPresentationV3Story(container: HTMLElement, scene: Pick<PresentationV3Scene, "view" | "sources" | "resolver">, nodeId: string): void {
+  const root=scene.view.nodes.get(nodeId); if (!root) return;
+  const story = presentationSourceNode(container.ownerDocument,root,scene) as HTMLElement;
+  container.append(story); decoratePresentationText(story,false);
 }
 
 function decoratePresentationText(content: HTMLElement, typographyEnabled = true): void {

@@ -117,7 +117,11 @@ it("captures F5 and Shift+F5 in notes/text, navigates all arrow directions and r
   await notes.focus(); await page.keyboard.press("Shift+F5"); await page.waitForFunction(() => !!document.fullscreenElement);
   expect(await page.evaluate(() => (window as unknown as Record<string, any>).current.instance.editor.getState().activeSlideIndex)).toBe(1);
   await page.keyboard.press("Escape"); await page.waitForFunction(() => !document.fullscreenElement);
+  await page.evaluate(() => (window as any).current.instance.settled());
   await page.evaluate(String.raw`(async()=>{const w=window.current.instance;const id=await w.editor.insertTextBox('text');await w.editor.beginTextEdit(id);})()`);
+  const textSurface = page.locator('[contenteditable="true"]');
+  await textSurface.click();
+  expect(await textSurface.evaluate(element => (element.getRootNode() as ShadowRoot).activeElement === element)).toBe(true);
   await page.keyboard.press("F5"); await page.waitForFunction(() => !!document.fullscreenElement); await page.keyboard.press("Escape"); await page.waitForFunction(() => !document.fullscreenElement);
   expect(await page.locator(".presentation-v3-editor [role=toolbar]").count()).toBe(0);
   expect(await page.evaluate(() => (window as unknown as Record<string, any>).current.failures)).toEqual([]);

@@ -7,7 +7,7 @@ import { importXlsxToChunkedPackage, exportChunkedPackageToXlsx } from "@doffi/o
 import { downloadBytes } from "./download.js";
 import { renderV3Output } from "./v3-output.js";
 import { wordWebFonts } from "./word-web-fonts.js";
-import { V3HostControls } from "./V3HostControls.js";
+import { V3HostControls, V3HostFileInput } from "./V3HostControls.js";
 import { loadWordWebFonts } from "@doffi/render";
 import { blankWorkbookStyleLabels, initializeBlankWorkbook } from "./workbook/blank-xlsx.js";
 interface OpenedWorkbook { readonly store: InMemoryWorkbookChunkStore; readonly session: WorkbookKernelSession; workbench?: WorkbookV3WorkbenchInstance }
@@ -64,6 +64,7 @@ export function WorkbookV3Playground({ initialFile, onBack }: { readonly initial
       onFile={file => { void callbacksRef.current.open(file); }} onExample={path => { void callbacksRef.current.open(undefined, path); }} />,
   }), [busy]);
   return <main className="v3-workbench" style={{ height: "100dvh", minHeight: 0, position: "relative" }}>
+    <V3HostFileInput fileInputRef={fileInputRef} kind="Workbook" extension="xlsx" busy={busy} onFile={file => { void callbacksRef.current.open(file); }} />
     {opened && <WorkbookWorkbench fonts={wordWebFonts} session={opened.session} title={name} mode={mode} busy={busy} {...(blank ? { styleLabels: blankWorkbookStyleLabels } : {})} onModeChange={setMode} onError={report}
       onWorkbenchChange={workbench => { if (!workbench) return; opened.workbench = workbench; void workbench.ready.then(() => { if (active.current === opened && opened.workbench === workbench) setBusy(false); }, failure => { if (active.current === opened && opened.workbench === workbench) { report(failure); setBusy(false); } }); }}
       hostActions={hostActions} />}

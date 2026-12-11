@@ -1,5 +1,6 @@
-import { measureWorkbookColumnFont } from "../workbook/column-font.js";
-import { resolvePreviewFontsInScope } from "../fonts.js";
+import { FontProbeCache } from "../font-probe-cache.js";
+import type { FontResolution } from "../contracts.js";
+import { resolvePreviewFontFamily } from "../fonts.js";
 import { createWorkbookNumberFormatter, DEFAULT_DOCUMENT_READ_LIMITS, DEFAULT_WORKBOOK_INDEXED_COLORS, SourceStyleResolver } from "@doffi/core";
 import type { SourceStyleMap, WorkbookDisplayFormat, WorkbookNumberFormatter, WorkbookRange, WorkbookV3SharedData } from "@doffi/core";
 import { drawingGradientLine } from "../drawing-gradient.js";
@@ -37,6 +38,7 @@ export class WorkbookCanvasCellPainter {
   private readonly patterns = new Map<string, CanvasPattern>();
   private textStyles = new WeakMap<SourceStyleMap, CanvasTextStyle>();
   private readonly resolvedFamilies = new Map<string,string>();
+  private readonly fontResults = new Map<string, FontResolution>();
   private readonly canvasFonts = new Map<string, string>();
   private paintFont: { readonly context: CanvasRenderingContext2D; font: string } | undefined;
   /** One synchronous painter owns the context during a cell batch. Reading the
@@ -68,7 +70,7 @@ export class WorkbookCanvasCellPainter {
     const family = this.resolvedFamily(sourceFamily, size);
     const prefix = `${style["font-style"] ?? "normal"} ${style["font-weight"] ?? "normal"} ${size}px `,
       base = prefix + family;
-    const firstFamily = unquote(family.split(",")[0]!.trim());
+    const firstFamily = unquote(sourceFamily.split(",")[0]!.trim());
     const font = (role: string | undefined): string => role && unquote(role) !== firstFamily ? prefix + this.resolvedFamily(JSON.stringify(unquote(role)), size) : base;
     const result = {
       size,
@@ -87,59 +89,47 @@ export class WorkbookCanvasCellPainter {
     return result;
   }
   private resolvedFamily(family: string, size: number): string {
-    const key = family + "/" + size,
-      cached = this.resolvedFamilies.get(key);
-    if (cached) return cached;
-    const probe = this.document.createElement("span"),
-      host = this.document.createElement("div");
-    host.style.cssText =
-      "position:absolute;visibility:hidden;pointer-events:none;left:-10000px";
-    probe.style.fontFamily = family;
-    probe.style.fontSize = size + "px";
-    probe.textContent = "0123456789中文";
-    host.append(probe);
-    this.document.body.append(host);
-    try {
-      resolvePreviewFontsInScope(this.document, host, "span");
-      const resolved =
-        this.document.defaultView!.getComputedStyle(probe).fontFamily;
-      this.resolvedFamilies.set(key, resolved);
-      return resolved;
-    } finally {
-      host.remove();
-    }
+    const key = family + "/" + size, cached = this.resolvedFamilies.get(key);
+    if (cached)
+      return cached;
+    const result = resolvePreviewFontFamily(this.document, family, this.fontProbes);
+    this.resolvedFamilies.set(key, result.stack);
+    this.fontResults.set(result.resolution.requestedFamily, result.resolution);
+    return result.stack;
   }
+  get fontDiagnostics(): readonly FontResolution[] { return [...this.fontResults.values()]; }
+  resolveFont(family: string): readonly FontResolution[] { this.resolvedFamily(JSON.stringify(family), 16); return this.fontDiagnostics; }
   layoutMetrics(sheetClass: string): {
     maximumDigitWidthPx: number;
     minimumRowHeightPx: number;
   } {
-    const style = this.style(0, sheetClass),
-      face = this.textStyle(style),
-      ctx = this.document.createElement("canvas").getContext("2d")!;
+    const style = this.style(0, sheetClass), face = this.textStyle(style), ctx = this.fontProbes.canvas(() => this.document.createElement("canvas").getContext("2d")!);
     ctx.font = face.base;
     let digit = Math.max(...[..."0123456789"].map(value => ctx.measureText(value).width));
-    const native = this.shared.nativeMetadata as unknown as {columnWidthFontCssClass?:string;themeCssClass?:string} | undefined;
+    const native = this.shared.nativeMetadata as unknown as {
+      columnWidthFontCssClass?: string;
+      themeCssClass?: string;
+    } | undefined;
     if (native?.columnWidthFontCssClass) {
-      const wrapper=this.document.createElement("div"), shadow=wrapper.attachShadow({mode:"open"}), css=this.document.createElement("style"), scope=this.document.createElement("div");
-      wrapper.style.cssText="position:absolute;visibility:hidden;left:-10000px";css.textContent=this.themeCss;shadow.append(css,scope);this.document.body.append(wrapper);
-      try {digit=measureWorkbookColumnFont(scope,{...native,sheets:this.shared.sheets.map(sheet=>({...(sheet.metadata as unknown as Record<string, unknown>),sheetId:sheet.sheetId}))} as unknown as import("@doffi/core").WorkbookMetadata,this.shared.sheets[0]!.sheetId).maximumDigitWidthPx;} finally {wrapper.remove();}
+      const root = { tag: "div", attrs: { class: native.themeCssClass ?? "" }, parent: undefined };
+      const source = { tag: "span", attrs: { class: native.columnWidthFontCssClass }, parent: root };
+      ctx.font = this.textStyle(this.resolver.get(source)).base;
+      digit = Math.max(...[..."0123456789"].map(value => ctx.measureText(value).width));
     }
-    const probe = this.document.createElement("span");
-    probe.style.cssText =
-      "position:absolute;visibility:hidden;white-space:nowrap;font:" +
-      face.ascii;
-    probe.textContent = "M";
-    this.document.body.append(probe);
-    try {
-      return {
-        maximumDigitWidthPx: digit,
-        minimumRowHeightPx: Math.ceil(probe.getBoundingClientRect().height + 2),
-      };
-    } finally {
-      probe.remove();
-    }
+    ctx.font = face.ascii;
+    const metrics = ctx.measureText("M"), height = (metrics.fontBoundingBoxAscent ?? face.size * .8) + (metrics.fontBoundingBoxDescent ?? face.size * .2);
+    return { maximumDigitWidthPx: digit, minimumRowHeightPx: Math.ceil(height + 2) };
   }
-  constructor(readonly document: Document, readonly shared: WorkbookV3SharedData, readonly themeCss: string, hostLocale?: string) {
+  layoutFontKey(sheetClass: string): string {
+    const style = this.style(0, sheetClass), native = this.shared.nativeMetadata as unknown as {
+      columnWidthFontCssClass?: string;
+      themeCssClass?: string;
+    } | undefined;
+    const root = { tag: "div", attrs: { class: native?.themeCssClass ?? "" }, parent: undefined };
+    const widthStyle = native?.columnWidthFontCssClass ? this.resolver.get({ tag: "span", attrs: { class: native.columnWidthFontCssClass }, parent: root }) : style;
+    return JSON.stringify([style, widthStyle].map(face => ["font-family", "font-size", "font-weight", "font-style", "--office-font-ascii", "--office-font-east-asia"].map(key => face[key])));
+  }
+  constructor(readonly document: Document, readonly shared: WorkbookV3SharedData, readonly themeCss: string, hostLocale?: string, private readonly fontProbes: FontProbeCache = new FontProbeCache()) {
     // Spreadsheet cells are single-line unless wrapping is authored. The
     // HTML resolver's normal white-space default otherwise measures every
     // character and wraps cells which have no native wrapText instruction.
@@ -351,6 +341,6 @@ export class WorkbookCanvasCellPainter {
       else { ctx.translate(x, y); ctx.rotate(icon === "down" ? Math.PI : icon === "right" ? Math.PI / 2 : 0); ctx.beginPath(); ctx.moveTo(0, -6); ctx.lineTo(6, 1); ctx.lineTo(2, 1); ctx.lineTo(2, 6); ctx.lineTo(-2, 6); ctx.lineTo(-2, 1); ctx.lineTo(-6, 1); ctx.closePath(); ctx.fill(); } ctx.restore();
     }
   }
-  clearTextCache(): void { this.resolvedFamilies.clear(); this.textStyles = new WeakMap(); this.textCache.clear(); this.textCacheUnits = 0; }
+  clearTextCache(): void { this.resolvedFamilies.clear(); this.fontResults.clear(); this.textStyles = new WeakMap(); this.textCache.clear(); this.textCacheUnits = 0; }
   dispose(): void { this.clearTextCache(); this.formatter.dispose(); this.styles.clear(); this.patterns.clear(); this.canvasFonts.clear(); }
 }

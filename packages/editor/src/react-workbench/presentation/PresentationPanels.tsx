@@ -555,9 +555,10 @@ export function PresentationPanels({
     setChartRequest(null);
     const r = runtime,
       document = rail.current.ownerDocument,
+      narrow = document.defaultView!.matchMedia("(max-width: 1100px)"),
       strip = new PresentationThumbnailStrip(rail.current, r.editor.session, {
-        width: document.defaultView!.innerWidth <= 1100 ? 68 : 102,
-        pitch: document.defaultView!.innerWidth <= 1100 ? 80 : 100,
+        width: narrow.matches ? 68 : 102,
+        pitch: narrow.matches ? 80 : 100,
         maxEntries: 64,
         maxBytes: 24000000,
         onSelect: (id) => {
@@ -585,21 +586,20 @@ export function PresentationPanels({
       const state = r.state,
         active = state?.slides[state.activeSlideIndex]?.chunkId;
       if (active) strip.setActive(active);
+      const positions = new Map(state?.slides.map((slide,index)=>[slide.chunkId,{slide,index}]));
+      const catalog = new Map(r.editor.session.getSlides().map(slide=>[slide.chunkId,slide.slide]));
       for (const item of strip.element.querySelectorAll<HTMLButtonElement>(
         "[data-slide-chunk-id]",
       )) {
-        const slide = state?.slides.find(
-          (slide) => slide.chunkId === item.dataset.slideChunkId,
-        );
-        if (!slide) continue;
+        const entry = positions.get(item.dataset.slideChunkId!);
+        if (!entry) continue;
+        const {slide,index} = entry;
         const caption = item.lastElementChild,
           title =
-            String(state!.slides.indexOf(slide) + 1) +
+            String(index + 1) +
             ". " +
             (() => {
-              const source = runtime?.editor.session
-                .getSlides()
-                .find((s) => s.chunkId === slide.chunkId)?.slide;
+              const source = catalog.get(slide.chunkId);
               return source
                 ? source.name + (source.hidden ? "（隐藏）" : "")
                 : slide.title || "幻灯片";
@@ -614,6 +614,8 @@ export function PresentationPanels({
         else delete item.dataset.commentCount;
       }
     };
+    const resizeStrip = (): void => { void strip.setViewport(narrow.matches ? 68 : 102,narrow.matches ? 80 : 100).then(decorate).catch(r.report); };
+    narrow.addEventListener("change",resizeStrip);
     const observer = new document.defaultView!.MutationObserver(decorate);
     observer.observe(strip.element, { childList: true, subtree: true });
     const off = r.editor.subscribe(decorate);
@@ -624,6 +626,7 @@ export function PresentationPanels({
       disposed.current = true;
       off();
       observer.disconnect();
+      narrow.removeEventListener("change",resizeStrip);
       strip.dispose();
       noteComposing.current = false;
     };

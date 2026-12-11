@@ -47,10 +47,10 @@ describe("Workbook v3 editor browser", () => {
       expect(await harness.page.evaluate(async () => (await window.workbookSession.getCell("s1", 4, 2)).value)).toBe(42);
       const row = await harness.page.evaluate(() => window.__workbookUIEditor.surface.cellRect(4, 0));
       await harness.page.mouse.move(20, row.y + row.height - 1); await harness.page.mouse.down(); await harness.page.mouse.move(20, row.y + row.height + 14, { steps: 4 }); await harness.page.mouse.up(); await harness.page.evaluate(() => window.__workbookUIEditor.settled());
-      expect(await harness.page.evaluate(async () => (await window.workbookSession.queryAxisPosition("s1", 4, 0)).height)).toBe(35);
+      expect(await harness.page.evaluate(async () => (await window.workbookSession.queryAxisPosition("s1", 4, 0)).height)).toBe(row.height + 15);
       const column = await harness.page.evaluate(() => window.__workbookUIEditor.surface.cellRect(0, 1));
       await harness.page.mouse.move(column.x + column.width - 1, 12); await harness.page.mouse.down(); await harness.page.mouse.move(column.x + column.width + 13, 12, { steps: 4 }); await harness.page.mouse.up(); await harness.page.evaluate(() => window.__workbookUIEditor.settled());
-      expect(await harness.page.evaluate(async () => (await window.workbookSession.queryAxisPosition("s1", 0, 1)).width)).toBe(86);
+      expect(await harness.page.evaluate(async () => (await window.workbookSession.queryAxisPosition("s1", 0, 1)).width)).toBe(column.width + 14);
       const drag = await harness.page.evaluate(async () => { const e = window.__workbookUIEditor; e.select({ from: { row: 10, column: 0 }, to: { row: 10, column: 0 } }); await e.paste("1\n3"); e.select({ from: { row: 10, column: 0 }, to: { row: 11, column: 0 } }); return { start: e.surface.cellRect(11, 0), end: e.surface.cellRect(13, 0) }; });
       await harness.page.mouse.move(drag.start.x + drag.start.width - 1, drag.start.y + drag.start.height - 1); await harness.page.mouse.down(); await harness.page.mouse.move(drag.end.x + 30, drag.end.y + drag.end.height - 2, { steps: 6 }); await harness.page.mouse.up(); await harness.page.evaluate(() => window.__workbookUIEditor.settled());
       expect(await harness.page.evaluate(async () => (await window.workbookSession.getCell("s1", 13, 0)).value)).toBe(7);

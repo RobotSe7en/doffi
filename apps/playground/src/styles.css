@@ -106,10 +106,11 @@ a { color: var(--accent); }
 
 /* Public entry: examples and local-file opening, with the same visual language. */
 .welcome { min-width: 0; }
-.welcome-header { max-width: 1140px; height: 72px; padding: 0 30px; margin: 0 auto; display: flex; align-items: center; justify-content: space-between; }
+.welcome-header { max-width: 1140px; min-height: 72px; height: auto; gap: 12px; flex-wrap: wrap; padding: 0 30px; margin: 0 auto; display: flex; align-items: center; justify-content: space-between; }
 .welcome-header>a:first-child { display: flex; align-items: center; gap: 18px; text-decoration: none; color: #7c8ba3; font-size: 12px; }
 .welcome-header img { width: 105px; height: 53px; object-fit: contain; }
 .welcome-header>a:first-child>span { border-left: 1px solid var(--line); padding-left: 18px; }
+.welcome-header-links { display: flex; align-items: center; justify-content: flex-end; gap: 16px; flex-wrap: wrap; }
 .source-link { display: flex; align-items: center; gap: 7px; color: #72819a; text-decoration: none; font-size: 12px; }
 .welcome-hero { padding: 60px 24px 52px; border-top: 1px solid #eef1f7; text-align: center; }
 .welcome-eyebrow { color: #5079be; font-size: 10px; font-weight: 600; letter-spacing: 2px; }
@@ -208,7 +209,7 @@ a { color: var(--accent); }
   .toolbar-group { padding-right: 3px; }
   .view-mode { margin-left: 0; }
   .view-mode select { font-size: 10px; }
-  .welcome-header { height: 61px; padding: 0 20px; }
+  .welcome-header { min-height: 61px; height: auto; padding: 0 20px; }
   .welcome-header img { width: 85px; height: 44px; }
   .welcome-header>a:first-child { gap: 11px; }
   .welcome-header>a:first-child>span { padding-left: 11px; font-size: 10px; }

@@ -1,5 +1,6 @@
-import { mkdir, readFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { expect, it } from "vitest";
+import { readDocumentZip, writeOpcZip } from "../../office/src/document-zip.js";
 import {
   createWorkbenchV3Browser,
   workbenchRepository,
@@ -78,14 +79,6 @@ window.start=async()=>{
       expect(geometry.bold).toBe("700");
       expect(geometry.italic).toBe("italic");
     }
-    await mkdir(workbenchRepository + "/.cache/v1-full-page", {
-      recursive: true,
-    });
-    await h.page.screenshot({
-      path: workbenchRepository + "/.cache/v1-full-page/word-layout.jpg",
-      type: "jpeg",
-      quality: 90,
-    });
     const print = await h.page.evaluate(async () => {
       const v = (window as any).visual;
       const result = await v.renderWordV3Print(v.session, {
@@ -122,7 +115,8 @@ it("keeps one slide mounted while the Office plane shows native notes, document 
  import {InMemoryChunkStore,createPresentationKernelSession} from "@doffi/core";
  import {importPptxToChunkedPackage} from ${JSON.stringify(workbenchRepository + "/packages/office/src/pptx-chunk-codec.ts")};
  import {PresentationWorkbench} from ${JSON.stringify(workbenchRepository + "/packages/editor/src/react-workbench/presentation/PresentationWorkbench.tsx")};
- window.start=async()=>{const store=new InMemoryChunkStore({formatVersion:2,documentId:"visual-ppt",kind:"presentation",outline:[],chunkIndex:{},assetIndex:{},versionVector:{}});await importPptxToChunkedPackage(Uint8Array.from(atob(${JSON.stringify(bytes.toString("base64"))}),c=>c.charCodeAt(0)),store,{documentId:"visual-ppt"});const session=createPresentationKernelSession({store,actorId:"visual",clientOptions:{inlineFallback:true}});await session.open();const adapter=mountReactWorkbench(document.getElementById("host"),PresentationWorkbench,{session,mode:"edit"});await adapter.handle.ready;window.visual={session,adapter};};`,
+ import {mountPresentationV3Stage} from "@doffi/render";
+ window.start=async()=>{const store=new InMemoryChunkStore({formatVersion:2,documentId:"visual-ppt",kind:"presentation",outline:[],chunkIndex:{},assetIndex:{},versionVector:{}});await importPptxToChunkedPackage(Uint8Array.from(atob(${JSON.stringify(bytes.toString("base64"))}),c=>c.charCodeAt(0)),store,{documentId:"visual-ppt"});const session=createPresentationKernelSession({store,actorId:"visual",clientOptions:{inlineFallback:true}});await session.open();const adapter=mountReactWorkbench(document.getElementById("host"),PresentationWorkbench,{session,mode:"edit"});await adapter.handle.ready;window.visual={session,adapter,mountPresentationV3Stage};};`,
   });
   try {
     await h.page.evaluate(async () => {
@@ -156,6 +150,44 @@ it("keeps one slide mounted while the Office plane shows native notes, document 
       reply: true,
       notesGap: 12,
     });
+    const reuse = await h.page.evaluate(async () => {
+      const {session,adapter}=(window as any).visual,stage=adapter.handle.editor.stage;
+      const group=stage.root.querySelector(".sdk-ppt-comments > div"),load=session.loadSlide.bind(session),audit=stage.auditFonts.bind(stage),build=stage.builder.build.bind(stage.builder);
+      let loads=0,audits=0,builds=0;session.loadSlide=async(...args:any[])=>{loads++;return load(...args);};stage.auditFonts=(...args:any[])=>{audits++;return audit(...args);};stage.builder.build=(...args:any[])=>{builds++;return build(...args);};
+      await stage.showSlide(1);await stage.showSlide(0);
+      const reused=group===stage.root.querySelector(".sdk-ppt-comments > div");session.loadSlide=load;stage.auditFonts=audit;stage.builder.build=build;
+      return {loads,audits,builds,reused};
+    });
+    expect(reuse).toEqual({loads:2,audits:2,builds:2,reused:true});
+    for(const [width,pitch] of [[1280,100],[768,80],[1280,100]]){
+      await h.page.setViewportSize({width:width!,height:960});
+      await expect.poll(()=>h.page.locator('.wb-ppt-thumbnails button').evaluateAll(items=>items.length>1?parseFloat((items[1] as HTMLElement).style.top)-parseFloat((items[0] as HTMLElement).style.top):0)).toBe(pitch);
+      expect(await h.page.locator('.wb-ppt-thumbnails button').first().evaluate(element=>element.getBoundingClientRect().height)).toBeLessThanOrEqual(pitch!);
+    }
+    const bounded = await h.page.evaluate(async () => {
+      const {session,mountPresentationV3Stage}=(window as any).visual,slides=session.getSlides(),load=session.loadSlide.bind(session);
+      const views=await Promise.all(slides.map((slide:any)=>load(slide.chunkId))),review=views.find((view:any)=>view.annotations.some((a:any)=>a.original?.bodyNodeId));
+      const annotation=review.annotations.find((a:any)=>a.original?.bodyNodeId),bodyId=annotation.original.bodyNodeId,root=review.nodes.get(bodyId);
+      const text={nodeId:"review-probe-text",sourceIdentity:false,tagName:"#text",attributes:{},properties:{},parentId:bodyId,children:[],text:"Probe测试"};
+      const nodes=new Map(review.nodes);nodes.set(bodyId,{...root,attributes:{...root.attributes,style:"--office-font-ascii:monospace;--office-font-east-asia:serif;--office-text-color:#cc1122"},children:[text]});
+      const descriptors=Array.from({length:20},(_,i)=>({...review.descriptor,chunkId:"review-"+i,commentCount:1}));
+      const requested:string[]=[];
+      const proxy=new Proxy(session,{get(target,key){if(key==="getSlides")return()=>[{...slides[0],commentCount:0},...descriptors];if(key==="loadSlide")return async(id:string)=>{requested.push(id);return id.startsWith("review-")?{...review,chunkId:id,nodes,descriptor:descriptors.find(d=>d.chunkId===id)}:{...await load(id),annotations:[]};};const value=target[key];return typeof value==="function"?value.bind(target):value;}});
+      const host=document.createElement("div");host.style.cssText="width:800px;height:600px";document.body.append(host);
+      const options={layout:"document",prewarm:false,maxNodes:50000};const stage=mountPresentationV3Stage(host,proxy,options);await stage.ready;
+      const initial=requested.filter(id=>id.startsWith("review-")).length;
+      const ascii=stage.root.querySelector('.sdk-ppt-comments [data-review-chunk-id=review-0] [data-presentation-text-leaf] [data-office-font-role="ascii"]'),east=stage.root.querySelector('.sdk-ppt-comments [data-review-chunk-id=review-0] [data-presentation-text-leaf] [data-office-font-role="east-asia"]');
+      const styles={ascii:ascii.style.fontFamily,east:east.style.fontFamily,color:getComputedStyle(ascii).color};
+      await stage.refresh();const repeated=requested.filter(id=>id.startsWith("review-")).length;
+      [...stage.root.querySelectorAll("button")].find((button:any)=>button.textContent==="更多批注").click();await stage.settled();
+      const expanded=requested.filter(id=>id.startsWith("review-")).length;
+      descriptors.push(...descriptors.splice(0,8));await stage.refresh();
+      const cached=stage.reviews.size,evicted=!stage.reviews.has("review-0");
+      options.maxNodes=1;let rejected=false;try{await stage.refresh();}catch(error:any){rejected=error.code==="ResourceLimitExceeded";}
+      const remaining=stage.root.querySelector(".presentation-v3-document").childElementCount;stage.dispose();host.remove();
+      return {initial,repeated,expanded,cached,evicted,styles,rejected,remaining};
+    });
+    expect(bounded).toEqual({initial:4,repeated:4,expanded:8,cached:8,evicted:true,styles:{ascii:"monospace",east:"serif",color:"rgb(204, 17, 34)"},rejected:true,remaining:0});
     await h.page
       .getByRole("slider", { name: "幻灯片缩放", exact: true })
       .press("End");
@@ -169,3 +201,24 @@ it("keeps one slide mounted while the Office plane shows native notes, document 
     await h.close();
   }
 }, 60000);
+
+it("starts editing in body text when the first page has a background textbox", async () => {
+  const files=new Map(readDocumentZip(new Uint8Array(await readFile(workbenchRepository+"/examples/docx/01-text-numbering.docx"))));
+  const xml=new TextDecoder().decode(files.get("word/document.xml"));
+  const drawing='<w:r><w:drawing xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wp:anchor distT="25400" distB="38100" distL="38100" distR="50800" simplePos="0" relativeHeight="1" behindDoc="1" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:align>center</wp:align></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>152400</wp:posOffset></wp:positionV><wp:extent cx="1524000" cy="1016000"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:wrapNone/><wp:docPr id="1" name="Native shape"/><wp:cNvGraphicFramePr/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:cNvSpPr/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1524000" cy="1016000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="FACC15"/></a:solidFill><a:ln><a:noFill/></a:ln></wps:spPr><wps:txbx><w:txbxContent><w:p><w:r><w:t>Background text</w:t></w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>';
+  files.set("word/document.xml",new TextEncoder().encode(xml.replace(/<w:body>[\s\S]*<\/w:body>/,'<w:body><w:p>'+drawing+'<w:r><w:t>Body first</w:t></w:r></w:p><w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr></w:body>')));
+  const bytes=writeOpcZip(files);
+  const h=await createWorkbenchV3Browser({entry:reactWorkbenchTestHelpers+`
+import {InMemoryChunkStore,createWordKernelSession} from "@doffi/core";
+import {importDocxToChunkedPackage} from ${JSON.stringify(workbenchRepository+"/packages/office/src/docx-chunk-codec.ts")};
+import {WordWorkbench} from ${JSON.stringify(workbenchRepository+"/packages/editor/src/react-workbench/word/WordWorkbench.tsx")};
+import {renderWordV3Print} from "@doffi/render";
+window.start=async()=>{const store=new InMemoryChunkStore({formatVersion:2,documentId:"background",kind:"document",outline:[],chunkIndex:{},assetIndex:{},versionVector:{}});await importDocxToChunkedPackage(Uint8Array.from(atob(${JSON.stringify(Buffer.from(bytes).toString("base64"))}),c=>c.charCodeAt(0)),store,{documentId:"background"});const session=createWordKernelSession({store,actorId:"body-caret",clientOptions:{inlineFallback:true}});await session.open();const adapter=mountReactWorkbench(document.getElementById("host"),WordWorkbench,{session,mode:"edit"});await adapter.handle.ready;window.background={session,adapter,renderWordV3Print};};`});
+  try{
+    await h.page.evaluate(async()=>{await (window as any).start();});
+    const result=await h.page.evaluate(()=>{const {adapter}=(window as any).background,e=adapter.handle.editor,stage=e.canvas.stage,point=e.selection.range.focus;const background=stage.querySelector('.word-v3-behind [data-word-source-node]');return {background:!!background,firstIsBehind:stage.querySelector('[data-word-source-node]')===background,body:!!stage.querySelector('.word-v3-body [data-word-source-node="'+point.nodeId+'"]')};});
+    expect(result).toEqual({background:true,firstIsBehind:true,body:true});
+    const printed=await h.page.evaluate(async()=>{const {session,renderWordV3Print}=(window as any).background,print=await renderWordV3Print(session,{document});try{return print.pages[0].querySelector(".word-v3-behind").textContent.includes("Background text");}finally{print.dispose();}});
+    expect(printed).toBe(true);expect(h.errors).toEqual([]);
+  }finally{await h.close();}
+},60000);

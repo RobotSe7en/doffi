@@ -132,6 +132,7 @@ export function WorkbookSheetBar({
   controller: c,
 }: WorkbookPanelProps): ReactElement {
   const [menu, setMenu] = useState<{ x: number; y: number } | undefined>();
+  const run = (id: string): void => { setMenu(undefined); execute(c, id); };
   const visible = c.state.sheets.filter(
       (sheet) =>
         !["hidden", "veryHidden"].includes(
@@ -217,7 +218,7 @@ export function WorkbookSheetBar({
           <button
             type="button"
             disabled={disabled || c.state.editing || c.composing}
-            onClick={() => execute(c, "add-sheet")}
+            onClick={() => run("add-sheet")}
           >
             新增工作表
           </button>
@@ -234,7 +235,7 @@ export function WorkbookSheetBar({
             onKeyDown={(event) => {
               if (event.key === "Enter" && !event.nativeEvent.isComposing) {
                 event.preventDefault();
-                execute(c, "rename-sheet");
+                run("rename-sheet");
               } else if (event.key === "Escape") {
                 event.preventDefault();
                 c.sheetName =
@@ -252,21 +253,21 @@ export function WorkbookSheetBar({
               !c.commands().find((command) => command.id === "rename-sheet")
                 ?.enabled
             }
-            onClick={() => execute(c, "rename-sheet")}
+            onClick={() => run("rename-sheet")}
           >
             重命名工作表
           </button>
           <button
             type="button"
             disabled={disabled || c.state.editing || c.composing}
-            onClick={() => execute(c, "rename-sheet-dialog")}
+            onClick={() => run("rename-sheet-dialog")}
           >
             重命名…
           </button>
           <button
             type="button"
             disabled={disabled || c.state.editing || c.state.sheets.length <= 1}
-            onClick={() => execute(c, "delete-sheet")}
+            onClick={() => run("delete-sheet")}
           >
             删除工作表
           </button>
@@ -277,7 +278,7 @@ export function WorkbookSheetBar({
               !c.commands().find((command) => command.id === "sheet-manager")
                 ?.enabled
             }
-            onClick={() => execute(c, "sheet-manager")}
+            onClick={() => run("sheet-manager")}
           >
             工作表管理…
           </button>

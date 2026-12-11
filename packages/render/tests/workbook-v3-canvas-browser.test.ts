@@ -11,6 +11,32 @@ const nativeVisualWorksheet = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalo
 
 // Every test launches actual Chromium; no jsdom canvas/IME substitutes.
 describe("Workbook v3 Canvas browser", () => {
+  it("resolves new Canvas fonts without DOM probes and skips unchanged layout RPCs", async () => {
+    const harness = await createWorkbookUIBrowser({ rows: 100, columns: 20, formulas: 20 });
+    try {
+      const result = await harness.page.evaluate(async () => {
+        await window.openWorkbook();
+        const s=window.workbookSession,surface=window.__workbookUIEditor.surface,v=window.workbookV3;
+        const painter=new v.WorkbookCanvasCellPainter(document,s.getStyles().workbook,s.getStyles().themeCss),canvas=document.createElement("canvas"),ctx=canvas.getContext("2d")!;
+        const append=document.body.append,rect=Element.prototype.getBoundingClientRect;
+        let inserts=0,layouts=0,minimum=0,face="";
+        document.body.append=function(...nodes){inserts++;return append.apply(this,nodes);};
+        Element.prototype.getBoundingClientRect=function(){layouts++;return rect.call(this);};
+        try {
+          minimum=painter.layoutMetrics("").minimumRowHeightPx;face=painter.textStyle(painter.style(0)).ascii;
+          for(const size of [11,13,17])painter.text(ctx,{x:0,y:0,width:180,height:40},{type:1,flags:0,styleId:0,value:123},{...painter.style(0),"font-family":'"Uninstalled Probe Font"',"--office-font-ascii":'"Uninstalled Probe Font"',"font-size":size+"pt"});
+        } finally {document.body.append=append;Element.prototype.getBoundingClientRect=rect;}
+        const reference=document.createElement("span");reference.style.cssText="position:absolute;visibility:hidden;font:"+face;reference.textContent="M";document.body.append(reference);const referenceMinimum=Math.ceil(reference.getBoundingClientRect().height+2);reference.remove();painter.dispose();
+        let metricsCalls=0,axisCalls=0;
+        surface.session=new Proxy(s,{get(target,key){const value=target[key];if(typeof value!=="function")return value;return (...args: any[])=>{if(key==="setLayoutMetrics")metricsCalls++;if(key==="querySheetAxisMetrics")axisCalls++;return value.apply(target,args);};}});
+        await s.formatRanges([{sheetId:"s1",from:{row:0,column:0},to:{row:0,column:0}}],{"background-color":"#ccddff"});await surface.settled();
+        const afterFormat=axisCalls;document.fonts.dispatchEvent(new Event("loadingdone"));await surface.settled();
+        const afterFonts=axisCalls;surface.session=s;await window.__workbookUIEditor.dispose();await s.dispose();
+        return {inserts,layouts,metricsCalls,afterFormat,afterFonts,minimum,referenceMinimum};
+      });
+      expect(result).toMatchObject({inserts:0,layouts:0,metricsCalls:0,afterFormat:1,afterFonts:1});expect(result.minimum).toBe(result.referenceMinimum);expect(harness.errors).toEqual([]);
+    } finally {await harness.close();}
+  });
   it("paints two canvases, frozen panes and merged geometry with constant DOM; reaches the final row", async () => {
     const harness = await createWorkbookUIBrowser({ rows: 100, columns: 20, formulas: 20 });
     try {

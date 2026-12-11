@@ -451,8 +451,20 @@ export class OffscreenMeasurePool {
     const finalEndnotes = finalUnit ? [...this.endnoteReferences.values()].filter(value => this.endnoteTarget(value.sectionIndex) === job.id).sort((a, b) => this.index.chunkIds.indexOf(a.chunkId) - this.index.chunkIds.indexOf(b.chunkId) || a.order - b.order).map(value => value.reference) : [];
     const references = view.records.filter(r => r.field === "noteReferences").map(r => r.value as unknown as NonNullable<WordMetadata["noteReferences"]>[number]).filter(r => ids.has(r.nodeId));
     const noteIds = new Set([...references, ...finalEndnotes].map(r => r.noteId)), storyIds = new Set((styles.word.metadata.word?.notes ?? []).filter(n => noteIds.has(n.noteId) || (references.length || finalEndnotes.length) && n.type && n.type !== "normal").map(n => n.storyId));
-    const storyDescriptors = styles.word.chunks.filter(d => d.sectionIndex === undefined && d.storyIds.some(id => storyIds.has(id)));
-    const loadedStories = storyDescriptors.length ? await abortableWordRead(this.session.ensureChunksLoaded(storyDescriptors.map(d => d.chunkId)), job.controller.signal) : [];
+    const includeDrawings = (records: WordChunkView["records"], owners?: ReadonlySet<string>): void => {
+      for (const record of records) if (record.field === "drawings") {
+        const drawing = record.value as unknown as {nodeId: string; textStoryId?: string};
+        if (drawing.textStoryId && (!owners || owners.has(drawing.nodeId))) storyIds.add(drawing.textStoryId);
+      }
+    };
+    includeDrawings(view.records, ids);
+    const loadedStories: WordChunkView[] = [], loadedIds = new Set<string>();
+    for (;;) {
+      const pending = styles.word.chunks.filter(d => d.sectionIndex === undefined && !loadedIds.has(d.chunkId) && d.storyIds.some(id => storyIds.has(id)));
+      if (!pending.length) break;
+      const loaded = await abortableWordRead(this.session.ensureChunksLoaded(pending.map(d => d.chunkId)), job.controller.signal);
+      for (const story of loaded) { loadedIds.add(story.chunkId); loadedStories.push(story); includeDrawings(story.records); }
+    }
     if (job.cancelled || this.disposed) return undefined;
     const roots = new Set(styles.word.metadata.word?.stories.filter(s => storyIds.has(s.storyId)).map(s => s.rootNodeId));
     const storyViews: WordChunkView[] = loadedStories.map(v => ({ ...v, blocks: v.blocks.filter(b => roots.has(b.nodeId)) }));

@@ -22,6 +22,49 @@ beforeAll(async () => {
   browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}), args: ["--no-proxy-server", "--host-resolver-rules=MAP doffi.lan 127.0.0.1"] });
 }, 120000);
 afterAll(async () => { await browser?.close(); await server?.close(); });
+
+it.each([
+  ["Word", "docx", "examples/docx/01-text-numbering.docx"],
+  ["Excel", "xlsx", "examples/xlsx/03-structure.xlsx"],
+  ["PPT", "pptx", "examples/pptx/13-multi-slide.pptx"],
+] as const)("opens %s files from the header and from a closing file menu", async (kind, extension, path) => {
+  const {page,errors}=await open(kind);
+  try {
+    const bytes=await readFile(resolve(repository,path));
+    const headerChooser=page.waitForEvent("filechooser");
+    await page.getByRole("button",{name:"选择本地文件",exact:true}).click();
+    const header=await headerChooser;
+    expect(await header.element().evaluate(element=>element.isConnected)).toBe(true);
+    await header.setFiles({name:`header-open.${extension}`,mimeType:"application/octet-stream",buffer:bytes});
+    await expect.poll(()=>page.locator(".wb-title-heading h1").textContent()).toBe(`header-open.${extension}`);
+    await expect.poll(async()=>({enabled:await page.locator(".wb-open").isEnabled(),alerts:await page.getByRole("alert").allTextContents(),errors}),{timeout:10000}).toEqual({enabled:true,alerts:[],errors:[]});
+    await page.getByRole("button",{name:"文件菜单",exact:true}).click();
+    const menuChooser=page.waitForEvent("filechooser");
+    await page.getByRole("menu",{name:"文件菜单",exact:true}).locator('[data-command-id="open"]').click();
+    const menu=await menuChooser;
+    expect(await menu.element().evaluate(element=>element.isConnected)).toBe(true);
+    await menu.setFiles({name:`menu-open.${extension}`,mimeType:"application/octet-stream",buffer:bytes});
+    await expect.poll(()=>page.locator(".wb-title-heading h1").textContent()).toBe(`menu-open.${extension}`);
+    await expect.poll(async()=>({enabled:await page.locator(".wb-open").isEnabled(),alerts:await page.getByRole("alert").allTextContents(),errors}),{timeout:10000}).toEqual({enabled:true,alerts:[],errors:[]});
+    expect(errors).toEqual([]);
+  } finally {await page.close();}
+});
+
+it("keeps homepage navigation and GitHub clickable and announces one file error",async()=>{
+  const page=await browser.newPage();
+  try {
+    await page.goto(origin);
+    for(const width of [1440,1140,768,390]){
+      await page.setViewportSize({width,height:960});
+      expect(await page.locator('.source-link').evaluate(element=>{const r=element.getBoundingClientRect();return document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)?.closest('a')===element;})).toBe(true);
+      for(const link of await page.getByRole('navigation',{name:'v3 工作台'}).getByRole('link').all()) expect(await link.isVisible()).toBe(true);
+    }
+    await page.getByLabel("打开 Office 文件",{exact:true}).setInputFiles({name:"unsupported.zip",mimeType:"application/zip",buffer:Buffer.from("unsupported")});
+    await expect.poll(()=>page.getByRole("alert").count()).toBe(1);
+    const error=await page.getByRole("alert").textContent();
+    expect(await page.getByText(error!,{exact:true}).count()).toBe(1);
+  } finally {await page.close();}
+});
 async function disableSecureContextApis(page: Page): Promise<void> {
   await page.addInitScript(() => {
     Object.defineProperty(crypto, "randomUUID", { configurable: true, value: undefined });
@@ -329,7 +372,7 @@ it("clears chart diagnostics when switching to an existing blank worksheet and r
     if(await page.getByRole("button", { name: "切换编辑", exact: true }).isVisible()) await page.getByRole("button", { name: "切换编辑", exact: true }).click();
     const sheetTabs = page.getByRole("tablist", { name: "工作表", exact: true }).getByRole("tab");
     const original = (await sheetTabs.first().textContent())!;
-    await page.getByRole("tablist",{name:"工作表",exact:true}).click({button:"right"}); await page.getByRole("button", { name: "新增工作表", exact: true }).click(); await page.keyboard.press("Escape");
+    await page.getByRole("tablist",{name:"工作表",exact:true}).click({button:"right"}); await page.getByRole("button", { name: "新增工作表", exact: true }).click(); await expect.poll(()=>page.getByRole("menu",{name:"工作表操作",exact:true}).count()).toBe(0);
     await expect.poll(() => sheetTabs.count()).toBe(2);
     const blank = (await sheetTabs.last().textContent())!;
     await page.getByRole("tablist", { name: "工作表", exact: true }).getByRole("tab", { name: original, exact: true }).click();

@@ -10,7 +10,7 @@ import type {
 import { createWorkbenchId } from "./contracts.js";
 import { useWorkbenchStyle } from "./style-inject.js";
 import { workbenchChromeStyles } from "./styles.js";
-import { RibbonTool, useWorkbenchCommands } from "./RibbonPrimitives.js";
+import { RibbonTool, useWorkbenchCommands, WorkbenchCommandContext } from "./RibbonPrimitives.js";
 import { OfficeMenu } from "./OfficeMenu.js";
 import { OfficeIcon } from "./icons.js";
 const useSafeLayoutEffect =
@@ -205,6 +205,7 @@ export function OfficeChrome(props: OfficeChromeProps): ReactElement {
         ? "XLSX"
         : "PPTX";
   return (
+    <WorkbenchCommandContext.Provider value={{ target: props.target, commands }}>
     <section
       ref={(element) => {
         root.current = element;
@@ -466,7 +467,7 @@ export function OfficeChrome(props: OfficeChromeProps): ReactElement {
             aria-labelledby={id + "-tab-" + tab.id}
             hidden={selected !== tab.id}
           >
-            {tab.render()}
+            {selected === tab.id && tab.render()}
           </div>
         ))}
       </div>
@@ -475,5 +476,6 @@ export function OfficeChrome(props: OfficeChromeProps): ReactElement {
         {props.status}
       </footer>
     </section>
+    </WorkbenchCommandContext.Provider>
   );
 }

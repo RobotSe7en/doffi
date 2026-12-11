@@ -208,6 +208,7 @@ export async function importXlsxToChunkedPackage(bytes: Uint8Array, store: Workb
             metadata.autoFilter = autoFilter;
         sheetRecords.push({ source: sheet, root });
         const tileIds = [...engine.tiles.keys()].filter(id => id.startsWith(sheet.sheetId + ".t"));
+        for (const merge of metadata.merges) { maxRow = Math.max(maxRow, merge.to.row); maxCol = Math.max(maxCol, merge.to.column); }
         sheetPlans[index] = { sheetId: sheet.sheetId, name: sheet.name, rowCount: Math.max(maxRow + 1, 1), columnCount: Math.max(maxCol + 1, 1), tileIds, nativePart: sheet.part, filteredRowRanges, defaultRowHeight: metadata.defaultRowHeightPt / .75, metadata: metadata as unknown as KernelValue };
     }
     if (declaredReferences !== undefined && sharedReferences !== declaredReferences)

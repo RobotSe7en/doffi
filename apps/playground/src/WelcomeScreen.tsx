@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { DragEvent } from "react";
+import type { DragEvent, ReactNode } from "react";
 import { OfficeIcon as Icon } from "@doffi/editor/react";
 import { brandLogo } from "./brand.js";
 
@@ -91,9 +91,11 @@ export function WelcomeScreen({
   onSample,
   onChooseFile,
   onFile,
+  navigation,
 }: {
   busy: boolean;
   error: string;
+  navigation?: ReactNode;
   onNew(kind: PlaygroundKind): void;
   onSample(kind: PlaygroundKind): void;
   onChooseFile(): void;
@@ -113,6 +115,8 @@ export function WelcomeScreen({
           <img src={brandLogo} alt="" />
           <span>Playground</span>
         </a>
+        <div className="welcome-header-links">
+        {navigation}
         <a
           className="source-link"
           href="https://github.com/RobotSe7en/doffi"
@@ -121,6 +125,7 @@ export function WelcomeScreen({
         >
           GitHub <Icon name="external" size={14} />
         </a>
+        </div>
       </header>
       <section className="welcome-hero">
         <span className="welcome-eyebrow">DOFFI PLAYGROUND</span>
@@ -153,7 +158,7 @@ export function WelcomeScreen({
             打开自己的文件
           </button>
         </div>
-        {docxDiagnostics && <p>{docxDiagnostics}</p>}
+        {docxDiagnostics && <p role="alert">{docxDiagnostics}</p>}
       </section>
       <section className="welcome-samples" id="sample-documents">
         <div className="welcome-container">
@@ -216,7 +221,6 @@ export function WelcomeScreen({
       <section className="welcome-upload welcome-container">
         <h2>打开自己的文件</h2>
         <p>支持 .docx、.xlsx 和 .pptx。</p>
-        {docxDiagnostics && <p>{docxDiagnostics}</p>}
         <div
           className={"upload-zone" + (dragging ? " dragging" : "")}
           onDragOver={(event) => {

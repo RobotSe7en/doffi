@@ -2,7 +2,6 @@ import { OfficeIcon } from "../icons.js";
 import type { OfficeIconName } from "../icons.js";
 import { useEffect, useRef, useState } from "react";
 import type { ReactElement, ReactNode } from "react";
-import { resolvePreviewFontsInScope } from "@doffi/render";
 import {
   RibbonGroup,
   RibbonTool,
@@ -22,7 +21,6 @@ import {
   officeNumberLabel,
   defaultThemeColors,
 } from "../font-presets.js";
-import { createWorkbenchId } from "../contracts.js";
 import type { WorkbenchContextMenuItem } from "../contracts.js";
 import {
   WorkbookController,
@@ -95,7 +93,7 @@ function MenuTool({
           onClose={() => setOpen(false)}
           onError={c.report}
         >
-          {children && <div className="wb-menu-form">{children}</div>}
+          {children && <div className="wb-menu-form" onClick={event => { if ((event.target as Element).closest("button[data-command-id]")) setOpen(false); }}>{children}</div>}
         </OfficeMenu>
       )}
     </span>
@@ -158,26 +156,10 @@ export function WorkbookHomeTab({
     )
       return;
     probe.current = { font, fonts: config.fonts };
-    const root = c.element;
-    if (!root) return;
-    const sample = root.ownerDocument.createElement("span");
-    sample.id = createWorkbenchId();
-    sample.style.cssText = "position:fixed;left:-10000px;font-size:12pt";
-    sample.style.fontFamily = JSON.stringify(font);
-    sample.textContent = "Aa 字样";
-    root.append(sample);
     const previous = Array.from(c.missingFonts).sort().join("\n");
-    try {
-      for (const report of resolvePreviewFontsInScope(
-        root.ownerDocument,
-        root,
-        "#" + sample.id,
-      ))
-        if (report.substituted) c.missingFonts.add(report.requestedFamily);
-        else c.missingFonts.delete(report.requestedFamily);
-    } finally {
-      sample.remove();
-    }
+    for (const report of c.editor.surface.resolveCellFont(font))
+      if (report.substituted) c.missingFonts.add(report.requestedFamily);
+      else c.missingFonts.delete(report.requestedFamily);
     if (previous !== Array.from(c.missingFonts).sort().join("\n")) c.notify();
   }, [font, config.fonts, c]);
   const names = Array.from(

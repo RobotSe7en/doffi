@@ -7,7 +7,7 @@ import { exportChunkedPackageToDocx, importDocxToChunkedPackage } from "@doffi/o
 import { downloadBytes } from "./download.js";
 import { renderV3Output } from "./v3-output.js";
 import { wordWebFonts } from "./word-web-fonts.js";
-import { V3HostControls } from "./V3HostControls.js";
+import { V3HostControls, V3HostFileInput } from "./V3HostControls.js";
 interface OpenedWord { readonly store: InMemoryChunkStore; readonly session: WordKernelSession; workbench?: WordV3WorkbenchInstance }
 const examples = [
   ["01-text-numbering.docx", "文字与编号"], ["02-table-merges.docx", "表格与合并"], ["03-images.docx", "图片"],
@@ -58,6 +58,7 @@ export function WordV3Playground({ initialFile, onBack }: { readonly initialFile
       onFile={file => { void callbacksRef.current.open(file); }} onExample={path => { void callbacksRef.current.open(undefined, path); }} />,
   }), [busy]);
   return <main className="v3-workbench" style={{ height: "100dvh", minHeight: 0, position: "relative" }}>
+    <V3HostFileInput fileInputRef={fileInputRef} kind="Word" extension="docx" busy={busy} onFile={file => { void callbacksRef.current.open(file); }} />
     {opened && <WordWorkbench fonts={wordWebFonts} session={opened.session} title={name} mode={mode} busy={busy} canvas={{ fonts: wordWebFonts }} onModeChange={setMode} onError={report}
       onWorkbenchChange={workbench => { if (!workbench) return; opened.workbench = workbench; void workbench.ready.then(() => { if (active.current === opened && opened.workbench === workbench) setBusy(false); }, failure => { if (active.current === opened && opened.workbench === workbench) { report(failure); setBusy(false); } }); }}
       hostActions={hostActions} />}

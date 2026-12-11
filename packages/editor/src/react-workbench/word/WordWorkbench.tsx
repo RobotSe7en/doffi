@@ -195,7 +195,7 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
         this.loaded = true;
         if (this.editor.mode === "edit" && !this.editor.selection.range) {
           const node = this.editor.canvas.stage.querySelector<HTMLElement>(
-              "[data-word-source-node]",
+              ".word-v3-body [data-word-source-node]",
             ),
             chunk = node?.closest<HTMLElement>("[data-word-chunk-id]");
           if (node?.dataset.wordSourceNode && chunk?.dataset.wordChunkId) {

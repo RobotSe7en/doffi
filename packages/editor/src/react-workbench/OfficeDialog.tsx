@@ -143,11 +143,11 @@ function MountedDialog(props: OfficeDialogProps): ReactElement {
       dialog
     ).focus();
     return () => {
+      if (!closed.current) latest.current.onCleanup?.();
       closed.current = true;
       restore.current = null;
       dialog.removeEventListener("cancel", cancel);
       dialog.removeEventListener("close", nativeClose);
-      latest.current.onCleanup?.();
       if (dialog.open) dialog.close();
     };
   }, []);

@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import type { ReactElement, ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
+import type { Context, ReactElement, ReactNode } from "react";
 import type {
   WorkbenchCommandState,
   WorkbenchCommandTarget,
@@ -8,20 +8,26 @@ import type {
 import { OfficeIcon, workbenchCommandIcon } from "./icons.js";
 import type { OfficeIconName } from "./icons.js";
 import { OfficeMenu } from "./OfficeMenu.js";
+interface WorkbenchCommands {
+  readonly target: WorkbenchCommandTarget | null | undefined;
+  readonly commands: readonly WorkbenchCommandState[];
+}
+export const WorkbenchCommandContext: Context<WorkbenchCommands | null> = createContext<WorkbenchCommands | null>(null);
 export function useWorkbenchCommands(
   target?: WorkbenchCommandTarget | null,
 ): readonly WorkbenchCommandState[] {
-  const [commands, setCommands] = useState<readonly WorkbenchCommandState[]>(
-    [],
-  );
+  const context = useContext(WorkbenchCommandContext);
+  const shared = context?.target === target ? context : null;
+  const [commands, setCommands] = useState<readonly WorkbenchCommandState[]>(() => target?.commands() ?? []);
   useEffect(() => {
+    if (shared) return;
     if (!target) {
       setCommands([]);
       return;
     }
     return target.subscribeCommands(setCommands);
-  }, [target]);
-  return commands;
+  }, [target, !!shared]);
+  return shared?.commands ?? commands;
 }
 export interface RibbonToolProps {
   readonly target?: WorkbenchCommandTarget | null;
