@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactElement, ReactNode, RefObject } from "react";
 import type { WorkbenchCommandTarget, WorkbenchContextualTabSpec, WorkbenchKind, WorkbenchOptions, WorkbenchTabSpec } from "./contracts.js";
 import { createWorkbenchId } from "./contracts.js";
@@ -6,6 +6,7 @@ import { useWorkbenchStyle } from "./style-inject.js";
 import { workbenchChromeStyles } from "./styles.js";
 import { RibbonTool } from "./RibbonPrimitives.js";
 import { OfficeMenu } from "./OfficeMenu.js";
+const useSafeLayoutEffect = typeof document === "undefined" ? useEffect : useLayoutEffect;
 const wordInstances = new WeakMap<Document, Set<HTMLElement>>();
 export interface OfficeChromeProps extends WorkbenchOptions {
   readonly kind: WorkbenchKind; readonly target?: WorkbenchCommandTarget | null; readonly tabs: readonly (WorkbenchTabSpec | WorkbenchContextualTabSpec)[];
@@ -21,8 +22,8 @@ export function OfficeChrome(props: OfficeChromeProps): ReactElement {
   const requested = props.activeTab ?? active, current = props.tabs.find(tab => tab.id === requested), selected = current && allowed(current) ? requested : "home", collapsed = mode === "readonly" && selected === "home";
   const select = (value: string): void => { const tab = latest.current.tabs.find(item => item.id === value); if (!tab || !allowed(tab)) return; setActive(value); latest.current.onTabChange?.(value); setTips(false); prefix.current = ""; };
   useWorkbenchStyle(root, "doffi-workbench-chrome", workbenchChromeStyles);
-  useEffect(() => { if (props.activeTab) setActive(props.activeTab); }, [props.activeTab]);
-  useEffect(() => { if (selected !== active) setActive(selected); if (selected !== requested) props.onTabChange?.(selected); }, [selected, active, requested]);
+  useSafeLayoutEffect(() => { if (props.activeTab) setActive(props.activeTab); }, [props.activeTab]);
+  useSafeLayoutEffect(() => { if (selected !== active) setActive(selected); if (selected !== requested) props.onTabChange?.(selected); }, [selected, active, requested]);
   useEffect(() => {
     const element = root.current!; const view = element.ownerDocument.defaultView!, measure = (): void => { const value = element.getBoundingClientRect().width <= 960; setCompact(value); latest.current.onCompactChange?.(value); }; measure(); const observer = new view.ResizeObserver(measure); observer.observe(element); return () => observer.disconnect();
   }, []);
