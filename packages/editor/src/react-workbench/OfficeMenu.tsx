@@ -22,7 +22,7 @@ export function OfficeMenu(props: OfficeMenuProps): ReactElement | null {
     if (props.focusFirst !== false) menu.querySelector<HTMLElement>("button:not(:disabled)")?.focus({ preventScroll: true });
     const outside = (event: Event): void => { if (!event.composedPath().includes(menu) && (!anchor || !event.composedPath().includes(anchor))) latest.current.onClose(); };
     const root = menu.getRootNode(), changed = captureWorkbenchScroll(anchor ?? menu);
-    const scroll = (event: Event): void => { if (!menu.contains(event.target as Node) && changed(event)) latest.current.onClose(); };
+    const scroll = (event: Event): void => { if (!menu.contains(event.target as Node) && !(event.target instanceof view.Element && event.target.matches("input,textarea")) && changed(event)) latest.current.onClose(); };
     const close = (): void => latest.current.onClose();
     document.addEventListener("pointerdown", outside, true); document.addEventListener("focusin", outside, true); document.addEventListener("scroll", scroll, true);
     if (root !== document) { root.addEventListener("scroll", scroll, true); root.addEventListener("focusin", outside, true); }
@@ -37,6 +37,6 @@ export function OfficeMenu(props: OfficeMenuProps): ReactElement | null {
     if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); props.onClose(); props.anchorRef?.current?.focus({ preventScroll: true }); return; }
     if ((event.target as Element).matches("input,textarea,select")) return;
     const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")), at = buttons.indexOf((event.currentTarget.getRootNode() as Document | ShadowRoot).activeElement as HTMLButtonElement);
-    if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) { event.preventDefault(); event.stopPropagation(); const next = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1 : (at + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length; buttons[next]?.focus({ preventScroll: true }); buttons[next]?.scrollIntoView({ block: "nearest" }); }
+    if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) { event.preventDefault(); event.stopPropagation(); const next = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1 : (at + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length; buttons[next]?.focus({ preventScroll: true }); const chosen = buttons[next]; if (chosen) { const box = chosen.getBoundingClientRect(), viewport = event.currentTarget.getBoundingClientRect(); if (box.top < viewport.top) event.currentTarget.scrollTop -= viewport.top - box.top; else if (box.bottom > viewport.bottom) event.currentTarget.scrollTop += box.bottom - viewport.bottom; } }
   }}>{cleaned.map((item, index) => item.separator ? <div key={index} role="separator" /> : <button key={index} type="button" role={item.active === undefined ? "menuitem" : "menuitemcheckbox"} aria-checked={item.active} data-command-id={item.id} title={item.reason} disabled={item.enabled === false} onClick={() => { props.onClose(); try { void Promise.resolve(item.run?.()).catch(props.onError ?? (() => {})); } catch (error) { props.onError?.(error); } }}>{item.label ?? item.id}</button>)}{props.children}</div>;
 }
