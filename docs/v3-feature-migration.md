@@ -2553,7 +2553,71 @@ Core CRDT fuzz 原始输出：五副本 10,024 操作 1849.99ms（生成 262.06m
 
 <!-- react-workbench-acceptance:start -->
 
-最终实现／测试源码冻结后按用户给定顺序执行；完成后的原始账本记录于此。
+最终实现／测试源码为 **`6d9ddfadfd30cb81cff57ab228e70f2bbc5544c4`**（主体集成 `28d8b7d3`，随后仅修正 Word 样式文件末尾空行）。首次整分支 diff 检查在 `28d8b7d3` 因该空行退出 **2**，原日志保留在 `final-attempt1-01-diff-check.log`；没有覆盖或改记。以下为修正后的最终源码顺序账本。
+
+环境：`Linux-6.17.0-22-generic-x86_64-with-glibc2.42`，`Intel(R) Core(TM) i3-10100 CPU @ 3.60GHz`，Node `v24.13.0`，pnpm `10.28.2`，Chromium `156.0.8078.4`。所有列出的测试／基准命令严格串行，以 `/usr/bin/time -p` 捕获完整 stdout/stderr、real/user/sys 和原始退出码。
+
+| 顺序 | 实际命令 | real / user / sys 秒 | 原始退出码 | 结果与边界 |
+| --- | --- | ---: | ---: | --- |
+| 01-diff-check | `git diff --check main...HEAD` | 0.02 / 0.02 / 0.00 | 0 | 通过 |
+| 02-scripts | `test "$(ls -1 scripts \| wc -l)" -eq 16 && test -z "$(git diff main -- scripts)"` | 0.00 / 0.00 / 0.00 | 0 | 16 个，main 零差异 |
+| 03-build | `pnpm exec tsc --build --clean && pnpm run build` | 72.89 / 105.85 / 4.34 | 0 | 干净构建及 Playground 打包通过 |
+| 04-boundaries | `pnpm run check:boundaries` | 2.15 / 3.36 / 0.18 | 0 | 通过 |
+| 05-compat | `pnpm run check:compat` | 4.05 / 5.66 / 0.25 | 0 | ES2019／Chrome109／Firefox115 ESR／LAN 静态门禁通过 |
+| 06-typecheck | `pnpm run typecheck:built` | 36.85 / 56.81 / 2.27 | 0 | 通过 |
+| 07-full-suite | `pnpm exec vitest run --maxWorkers=1` | 552.57 / 590.23 / 66.10 | 1 | 150/151 文件、1688/1689 用例通过；唯一失败 412.10000002384186ms / <400ms，见下文 |
+| 08-package-consumption | `pnpm exec vitest run --maxWorkers=1 tests/package-consumption.test.ts` | 33.07 / 43.81 / 3.16 | 0 | 4/4；零 React 主入口、React19、Node、声明与退役文件检查 |
+| 09-playground-output | `pnpm exec vitest run --maxWorkers=1 tests/playground-v3-output.test.ts` | 1.87 / 2.00 / 0.36 | 0 | 3/3；原生输出与重开 |
+| 10-workbench-1 | `pnpm exec vitest run --maxWorkers=1 tests/playground-v3-workbench.test.ts` | 43.62 / 25.70 / 6.20 | 0 | 8/8；连续三轮中的第 1 轮 |
+| 10-workbench-2 | `pnpm exec vitest run --maxWorkers=1 tests/playground-v3-workbench.test.ts` | 42.56 / 24.71 / 6.00 | 0 | 8/8；连续三轮中的第 2 轮 |
+| 10-workbench-3 | `pnpm exec vitest run --maxWorkers=1 tests/playground-v3-workbench.test.ts` | 41.75 / 25.03 / 5.92 | 0 | 8/8；连续三轮中的第 3 轮 |
+| 11-foundation-1 | `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/workbench-v3-foundation.test.ts` | 6.10 / 6.74 / 1.03 | 0 | 7/7；连续三轮中的第 1 轮 |
+| 11-foundation-2 | `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/workbench-v3-foundation.test.ts` | 7.67 / 6.99 / 1.07 | 0 | 7/7；连续三轮中的第 2 轮 |
+| 11-foundation-3 | `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/workbench-v3-foundation.test.ts` | 6.19 / 6.58 / 1.07 | 0 | 7/7；连续三轮中的第 3 轮 |
+| 12-presentation-1 | `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/presentation-v3-sdk-workbench.test.ts` | 12.61 / 5.57 / 0.96 | 0 | 24/24；连续三轮中的第 1 轮 |
+| 12-presentation-2 | `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/presentation-v3-sdk-workbench.test.ts` | 12.69 / 5.39 / 0.93 | 0 | 24/24；连续三轮中的第 2 轮 |
+| 12-presentation-3 | `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/presentation-v3-sdk-workbench.test.ts` | 12.54 / 5.47 / 0.91 | 0 | 24/24；连续三轮中的第 3 轮 |
+| 13-node-render | `(cd packages/node && pnpm exec vitest run tests/render-service.test.ts)` | 6.50 / 4.25 / 0.79 | 0 | 1/1 |
+| 14-lan-smoke | `node scripts/v3-wave-b-smoke.mjs` | 8.46 / 7.19 / 1.37 | 0 | passed=true；三格式 sameCanvas；2 classic Worker；打印1页；errors=[] |
+| 15-core-crdt | `pnpm exec vitest run --maxWorkers=1 --silent=false packages/core/tests/kernel-crdt-fuzz.test.ts` | 3.38 / 4.20 / 0.29 | 0 | 单次7/7；日志 243.38ms / <250ms |
+| 16-benchmark-word | `env DOFFI_STRESS_DOCX=/home/danny/stress-600p.docx node scripts/phase2-4-word-acceptance.mjs` | 299.67 / 60.56 / 5.69 | 1 | 单次；realOriginalMeasured=true；保留 i3 耗时失败 |
+| 17-benchmark-workbook | `node scripts/phase3-2-workbook-ui-benchmark.mjs` | 12.87 / 11.95 / 3.19 | 0 | 单次通过；peakDom15；paint最大13ms |
+| 18-benchmark-presentation | `node scripts/phase4-2-presentation-ui-benchmark.mjs` | 7.64 / 5.06 / 0.56 | 未知 | 单次报告 passed=true；原退出码未知（捕获会话143），未重跑 |
+| 19-benchmark-node | `node scripts/phase5-1-node-benchmark.mjs` | 13.93 / 17.34 / 0.80 | 1 | 单次；Workbook大纲10.900523ms / <10ms；pipelines=[] |
+
+**全仓验收没有全绿。** `packages/render/tests/word-v3-browser.test.ts:127` 的未改动 520 行表格用例在首个耗时断言测得 **412.10000002384186ms / 原 <400ms**，全仓原退出码为 **1**；该用例后续断言因首个时间断言失败没有执行，不能声称它们已通过。没有修改阈值、负载或断言，没有调优底层或重跑求绿；依照既定 i3 性能口径，保留失败后继续其余验收。全部其余已执行用例通过。
+
+独立 CRDT 按要求只运行一次，7/7 通过：五副本 10,024 操作日志 1947.59ms，10,100 次顺序／中间编辑 48.83ms，5,000 次中间编辑加 200 marks 为 243.38ms，擦除 51,200 字节后快照 51,763 → 830 字节。
+
+**Presentation 原始退出码未捕获，不能记为 0。** 执行会话在完整 JSON 和 `/usr/bin/time -p` 输出生成后以 **143** 中断，Python 捕获账本没有收到该子命令的原始退出码；原日志、fresh JSON、7.64／5.06／0.56 秒和捕获中断记录均保留。JSON `passed: true`、`error: null`、`pageErrors: []` 是报告内容，不替代未知退出码。没有重新执行该基准。后续尚未运行的 Node 基准单独继续一次，源码未改变。
+
+### 四项基准及 fresh 报告
+
+运行 Word 基准前一次性备份四项旧报告为 `previous-benchmark-*.json`，保留各自 SHA-256 和原 mtime；四项本次报告 mtime 均晚于其命令启动时间，逐字节复制为 `fresh-benchmark-*.json`。`official-single-runs.json` 记录独立 CRDT 和四项基准各一次；没有以重复运行取得绿色结果。
+
+| fresh 报告 | SHA-256 | JSON passed |
+| --- | --- | --- |
+| `fresh-benchmark-word.json` | `7740e80a7f33f3d41ccdefa4b7657130b6e4b058f0ed602524627c260c619b24` | `false` |
+| `fresh-benchmark-workbook.json` | `210e958c9e7479e5bdf1acf56cf88d49a250a71d5c9a14b9caa99920467f43ce` | `true` |
+| `fresh-benchmark-presentation.json` | `aac6d54c7f5ed588b770564fb6f8851989f38abeb2d4f6586217618b8d7d8005` | `true` |
+| `fresh-benchmark-node.json` | `66f725389efc506ef790e9a7a82eba5e3a833741a92dc9201989b18bd1346a9c` | `false` |
+
+- **Word**：`realOriginalMeasured: true`，`stagedCore: false`。测量 synthetic-complex-1760-pages、外部原稿以及脚本既有的内存 TOC 变体；原稿未修改、未复制入库。三个样本的已报告非时延功能布尔量均满足，`errors: []`、原修订记录清至 0、完整阅读 DOM 峰值分别为 6398／1901／7255（原 <8000）。保留所有时延超限：合成样本 TOC 2294.7999999523163ms、样式102.19999992847443ms、合并71.20000004768372ms；原稿样式212.5ms、合并103ms、修订1588.3999999761581ms、输入最大104.70000004768372ms、审阅最大65.60000002384186ms；内存变体 TOC2387.0999999046326ms、样式224.19999992847443ms、合并157.19999992847443ms、修订1745.7000000476837ms。完整原始样本与原阈值均在 fresh JSON。
+- **Workbook**：单次 `passed: true`，500,000 行／10,000,000 实际格／5,000 公式；cold 308.7000000476837ms、edit 15.800000071525574ms、mode 0.5ms，120 次 paint 最大 13ms（原 <16ms），frame p95 16.700000000000728ms，peakDom 15（原 <100），零单元格 DOM 约束通过，`errors: []`、`pageErrors: []`、摘要0。
+- **Presentation**：报告 `passed: true`，原始退出码未知，保留捕获143边界。200页，cold 174.69999992847443ms、冷跳第150页 13.5ms、切页最大 14.899999976158142ms、frame p95 16.700000000000728ms；峰值 42211674B，最多64缓存缩略图／12挂载缩略图／1个舞台；释放后 DOM、缩略图和媒体字节均为0，`pageErrors: []`。
+- **Node**：三大纲已测，document 8.19938500000012ms、presentation 5.587195000000065ms、workbook **10.900523000000248ms / 原 <10ms**；三者 `readChunk: 0`、`assetDigest: 0`。最后一项时间断言提前停止，所以 **`pipelines: []`，三格式性能流水线均未测**，不能用独立 Node 功能测试代替该性能覆盖。
+
+本轮 **15 个实际采样的热路径摘要计数均为 0**；另有2个阈值常量0单独登记，不计入实际采样。完整 JSON 路径见 `final-constraints.json`。没有放宽任何 scripts 中的阈值、负载、断言或删减工作量。
+
+### 约束与证据归档
+
+scripts 仍为 **16 个**，逐文件 SHA-256 与 main `9d90b0e1d1d5535070b58eb18039de71d4dc286f` 相同；`git diff main -- scripts`、锁文件与 editor package.json 差异均为空，React peer `>=18.2.0 <20` 且 optional=true，没有 react-dom runtime／peer 依赖。源码和新 tarball 中两个退役目录均不存在，旧 DOM 宿主文件已删除。`fonts/local/` 没有跟踪文件，未自动下载字体。
+
+外部 `/home/danny/stress-600p.docx` 首尾 SHA-256 均为 **`74c6f8467971c7c6ab192ca89b089ad8eab1344fe8a519d377820334628de6df`**，大小 84899B，Git 未跟踪该原稿；没有设置 `DOFFI_UPDATE_ACCEPTANCE=1`。
+
+本地证据目录为 `.cache/v3-react-workbench/`：完整 `results.json`、`environment.json`、`final-constraints.json`、`SHA256SUMS`；原始失败账本 `final-attempt1-results.json`、`development-results.json`、三轨账本及 `track-word-integration/`；捕获中断单列 `capture-interruption.json`，全仓时间失败单列 `full-suite-timing-exception.json`。日志不截断，旧报告、首次失败和原退出码均保留。
+
+本轮未增加原生 Office／WPS、真实 OS IME、精确 Chrome109／Firefox115 ESR 实机或当前源码 Apple M5 性能证据。没有开启阶段4、推送、发布或合并 main。当前分支保留供用户审阅与 M5 复测。
 
 <!-- react-workbench-acceptance:end -->
 
