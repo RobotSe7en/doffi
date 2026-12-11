@@ -157,19 +157,24 @@ export function wordV3SelectionFormat(session: WordKernelSession, range: WordV3R
   const mixedParagraphProperties: Partial<Record<string,boolean>> = {}, mixed: Partial<Record<WordV3MixedFormatKey, boolean>> = {}, first = index(from), last = index(to);
   if (first < 0 || last < 0) return base;
   const body = descriptors[first]!.sectionIndex !== undefined && descriptors[last]!.sectionIndex !== undefined;
-  outer: for (let i = first; i <= last; i++) {
+  for (let i = first; i <= last; i++) {
     const descriptor = descriptors[i]!; if (body && descriptor.sectionIndex === undefined) continue;
     const view = session.getChunk(descriptor.chunkId); if (!view) { for (const key of mixedKeys) mixed[key] = true; for (const key of [...Object.keys(base.paragraphProperties), "background-color", "margin-left", "margin-right", "margin-top", "margin-bottom", "text-indent", "line-height", "--word-line-rule", "text-align", "break-before", "break-after", "break-inside", "widows", "orphans", "--word-paragraph-snap-to-grid", "--word-contextual-spacing", "--word-kinsoku", "--word-word-wrap", "--word-overflow-punctuation", "--word-top-line-punctuation", "--word-auto-space-de", "--word-auto-space-dn"]) mixedParagraphProperties[key] = true; break; }
     const nodes = collectParagraphs(view), a = i === first ? nodes.findIndex(node => node.nodeId === from.nodeId) : 0, b = i === last ? nodes.findIndex(node => node.nodeId === to.nodeId) : nodes.length - 1;
     if (a < 0 || b < 0) continue;
     for (let at = a; at <= b; at++) {
       const node = nodes[at]!, start = i === first && node.nodeId === from.nodeId ? from.offset : 0, end = i === last && node.nodeId === to.nodeId ? to.offset : node.text!.length;
-      if (end <= start) continue;
+      if (end <= start && node.text!.length !== 0) continue;
       const format = readParagraphFormat(paragraphs, session, range, node, view.chunkId, sharedResolver);
-      const compare = (value: WordV3SelectionFormat): void => { for (const key of new Set([...Object.keys(base.paragraphProperties), ...Object.keys(value.paragraphProperties)])) if (base.paragraphProperties[key] !== value.paragraphProperties[key]) mixedParagraphProperties[key] = true; for (const key of mixedKeys) if (value[key] !== base[key]) mixed[key] = true; };
-      const runs = node.runs?.filter(run => run.from < end && run.to > start) ?? [];
-      if (!runs.length) compare(format.format); else for (const run of runs) compare(runFormat(format, run));
-      if (mixedKeys.every(key => mixed[key])) break outer;
+      const props = format.format.paragraphProperties;
+      for (const key in base.paragraphProperties) if (base.paragraphProperties[key] !== props[key]) mixedParagraphProperties[key] = true;
+      for (const key in props) if (base.paragraphProperties[key] !== props[key]) mixedParagraphProperties[key] = true;
+      for (const key of ["outlineLevel", "align", "styleId", "numberingId"] as const) if (format.format[key] !== base[key]) mixed[key] = true;
+      if (!mixedKeys.every(key => mixed[key])) {
+        const compare = (value: WordV3SelectionFormat): void => { for (const key of mixedKeys) if (value[key] !== base[key]) mixed[key] = true; };
+        const runs = node.runs?.filter(run => run.from < end && run.to > start) ?? [];
+        if (!runs.length) compare(format.format); else for (const run of runs) compare(runFormat(format, run));
+      }
     }
   }
   return { ...base, mixed, mixedParagraphProperties, bold: base.bold && !mixed.bold, italic: base.italic && !mixed.italic, underline: base.underline && !mixed.underline, strike: base.strike && !mixed.strike };

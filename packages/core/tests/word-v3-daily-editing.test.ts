@@ -1,6 +1,6 @@
 import { overlayWordDefinitions } from "../src/word-v3/definition-overlay.js";
 import { describe, expect, it, vi } from "vitest";
-import { createWordDocument, openDocument, createWordChunkPlan, createWordKernelSession, encodeChunkSnapshot, InMemoryChunkStore, wordNodeHtml, wordMarkCssEntries, assembleWordPackage, SourceStyleResolver, DEFAULT_DOCUMENT_READ_LIMITS } from "../src/index.js";
+import { createWordDocument, openDocument, createWordChunkPlan, createWordKernelSession, encodeChunkSnapshot, decodeChunkSnapshot, InMemoryChunkStore, wordNodeHtml, wordMarkCssEntries, assembleWordPackage, SourceStyleResolver, DEFAULT_DOCUMENT_READ_LIMITS } from "../src/index.js";
 import type { WordFormat } from "../src/index.js";
 const encode = (s: string) => new TextEncoder().encode(s), decode = (b: Uint8Array) => new TextDecoder().decode(b);
 export async function dailyWord(html = '<p data-node-id="p0">ab𠀀 CD. next word</p><p data-node-id="p1">second</p><p data-node-id="p2">cold</p>') {
@@ -360,3 +360,71 @@ it("preserves cross-document numbering CSS when clipboard identifiers collide",a
 
 
 it("loads a following list group lazily across cold chunks and undoes it in one step",async()=>{const{session,store}=await dailyWord();await session.defineWordNumbering({numberingId:"ColdGroup",preset:"decimal"});for(const[i,id]of ["p0","p1","p2"].entries())await session.setListNumbering(id,"ColdGroup",i);await session.flush();await session.dispose();const next=createWordKernelSession({store,actorId:"cold-group",clientOptions:{inlineFallback:true}});await next.open();try{expect(next.getChunk("s0.c2")).toBeUndefined();await next.setListNumbering("p0","ColdGroup",0,{restart:true,includeFollowingGroup:true});const nodes=["p0","p1","p2"].map((id,i)=>next.getChunk("s0.c"+i)!.nodes.get(id)!);expect(new Set(nodes.map(n=>n.attributes["data-word-numbering"])).size).toBe(1);expect(nodes.map(n=>n.attributes["data-word-level"])).toEqual(["0","1","2"]);await next.undo();expect(next.canUndo).toBe(false);expect(next.getChunk("s0.c2")!.nodes.get("p2")!.attributes["data-word-numbering"]).toBe("ColdGroup");}finally{await next.dispose();}});
+
+it.each(["define", "apply"] as const)("%s changes selected list levels while preserving implicit following levels and unordered targets", async method => {
+  const seeded = await dailyWord();
+  await seeded.session.defineWordNumbering({ numberingId: "Group", preset: "decimal" });
+  for (const [i, id] of ["p0", "p1", "p2"].entries()) await seeded.session.setListNumbering(id, "Group", i === 1 ? 1 : 0);
+  await seeded.session.flush(); await seeded.session.dispose();
+  const chunk = await seeded.store.readChunk("s0.c2"), snapshot = decodeChunkSnapshot(chunk.snapshot!);
+  // Model an existing persisted implicit-zero paragraph without changing production APIs.
+  await seeded.store.commitChunkSnapshot("s0.c2", encodeChunkSnapshot({ ...snapshot, operations: snapshot.operations.filter(op => !(op.payload.kind === "map-set" && op.payload.key === "attr:data-word-level")) }), Math.max(...snapshot.operations.map(op => op.clock)));
+  const session = createWordKernelSession({ store: seeded.store, actorId: "implicit-list", clientOptions: { inlineFallback: true } }); await session.open();
+  try {
+    await session.ensureChunksLoaded(["s0.c0", "s0.c1", "s0.c2"]);
+    const nodes = () => ["p0", "p1", "p2"].map((id, i) => session.getChunk("s0.c" + i)!.nodes.get(id)!);
+    const before = nodes().map(node => ({ ...node.attributes }));
+    expect(before[2]!["data-word-level"]).toBeUndefined();
+    const apply = (targets: string[]) => method === "define" ? session.defineWordNumbering({ numberingId: "Group", preset: "decimal" }, undefined, targets, 2, { includeFollowingGroup: true }) : session.setListNumbering(targets, "Group", 2, { includeFollowingGroup: true });
+    await apply(["p0"]); expect(nodes().map(n => n.attributes["data-word-level"])).toEqual(["2", "1", "0"]);
+    await session.undo(); expect(nodes().map(n => n.attributes)).toEqual(before);
+    await apply(["p2", "p0"]); expect(nodes().map(n => n.attributes["data-word-level"])).toEqual(["2", "1", "2"]);
+    await session.undo(); expect(nodes().map(n => n.attributes)).toEqual(before);
+    await session.setListNumbering("p0", null, 2, { includeFollowingGroup: true });
+    expect(nodes().every(n => n.attributes["data-word-numbering-off"] === "true" && n.attributes["data-word-numbering"] === undefined && n.attributes["data-word-level"] === undefined)).toBe(true);
+    await session.undo(); expect(nodes().map(n => n.attributes)).toEqual(before);
+  } finally { await session.dispose(); }
+});
+
+it("clears every expanded border and padding property in base and conditional table components", async () => {
+  const { session } = await dailyWord();
+  try {
+    await session.defineWordStyle({ styleId: "ClearShorthand", kind: "table", table: { border: "1pt solid #123456" }, cell: { padding: "4pt", border: "2pt dashed #abcdef" }, conditions: [{ region: "firstRow", table: { border: "3pt double #123456" }, cell: { padding: "6pt", border: "1pt solid #654321" } }] });
+    const before = session.getStyles().themeCss;
+    await session.defineWordStyle({ styleId: "ClearShorthand", kind: "table", table: { border: null }, cell: { padding: null, border: null }, conditions: [{ region: "firstRow", table: { border: null }, cell: { padding: null, border: null } }] });
+    const styles = session.getStyles(), style = styles.word.metadata.word!.styles.find(s => s.styleId === "ClearShorthand")!, resolver = new SourceStyleResolver([styles.themeCss], DEFAULT_DOCUMENT_READ_LIMITS);
+    for (const name of [style.components!.table!, style.components!.cell!, style.conditions![0]!.components!.table!, style.conditions![0]!.components!.cell!]) expect(Object.keys(resolver.specifiedClass(name)).filter(k => /^(border|padding)/.test(k))).toEqual([]);
+    await session.undo(); expect(session.getStyles().themeCss).toBe(before);
+  } finally { await session.dispose(); }
+});
+
+it("rejects clipboard selector injection and strips unauthorized numbering pictures without committing invalid input", async () => {
+  const { session } = await dailyWord();
+  try {
+    const point = { chunkId: "s0.c0", nodeId: "p0", offset: 0 }, range = { anchor: point, focus: point }, blocks = [{ kind: "paragraph" as const, numberingId: "Safe", level: 0, runs: [{ text: "paste" }] }];
+    const level = { level: 0, start: 1, format: "bullet" as const, text: "•", suffix: "tab" as const, cssClass: "source-level", pictureBulletAssetPath: "assets/private.png", pictureBulletWidthPt: 9, pictureBulletHeightPt: 9 };
+    const before = session.getChunk("s0.c0");
+    for (const definition of [null, { numberingId: 'x"]{color:red}/*', levels: [level] }, { numberingId: "Safe", levels: [] }, { numberingId: "Safe", levels: Array(10).fill(level) }]) await expect(session.pasteContent(range, { version: 2, blocks, numbering: [definition] } as any)).rejects.toMatchObject({ code: "InvalidOperation" });
+    expect(session.getChunk("s0.c0")).toBe(before); expect(session.canUndo).toBe(false);
+    await session.pasteContent(range, { version: 2, blocks, numbering: [{ numberingId: "Safe", levels: [level] }] });
+    const imported = session.getStyles().word.metadata.word!.numbering.find(n => n.numberingId === "Safe")!.levels[0]!;
+    expect(imported.pictureBulletAssetPath).toBeUndefined(); expect(imported.pictureBulletWidthPt).toBeUndefined(); expect(imported.pictureBulletHeightPt).toBeUndefined();
+    await session.undo(); expect(session.getChunk("s0.c0")!.nodes.get("p0")!.text).toBe(before!.nodes.get("p0")!.text);
+  } finally { await session.dispose(); }
+});
+
+it("keeps restarted and pasted numbering CSS authored so Heading1 typography continues to win", async () => {
+  const { session } = await dailyWord();
+  try {
+    await session.defineWordStyle({ styleId: "Heading1", kind: "paragraph", font: { "font-size": "28pt", color: "#123456" } }); await session.applyStyle("p0", "Heading1");
+    await session.defineWordNumbering({ numberingId: "Authored", levels: [{ level: 0, start: 1, format: "decimal", text: "%1.", suffix: "tab", indent: 42, hanging: 9, font: "Arial" }] });
+    await session.setListNumbering("p0", "Authored", 0, { restart: true });
+    const definition = session.getStyles().word.metadata.word!.numbering.find(n => n.numberingId !== "Authored")!, point = { chunkId: "s0.c0", nodeId: "p0", offset: 0 };
+    await session.pasteContent({ anchor: point, focus: point }, { version: 2, blocks: [{ kind: "paragraph", styleId: "Heading1", numberingId: definition.numberingId, level: 0, runs: [{ text: "heading" }] }], numbering: [{ ...definition, css: session.getStyles().themeCss } as any] });
+    const styles = session.getStyles(), resolver = new SourceStyleResolver([styles.themeCss], DEFAULT_DOCUMENT_READ_LIMITS), node = session.getChunk("s0.c0")!.nodes.get("p0")!;
+    for (const n of styles.word.metadata.word!.numbering.filter(n => n.numberingId !== "Authored")) {
+      const props = resolver.specifiedClass(n.levels[0]!.cssClass); expect(props).toMatchObject({ "margin-left": "42pt", "text-indent": "-9pt", "font-family": '"Arial"' }); expect(props["font-size"]).toBeUndefined(); expect(props.color).toBeUndefined();
+    }
+    expect(resolver.get({ tag: node.tagName, attrs: node.attributes, parent: undefined })).toMatchObject({ "font-size": "28pt", color: "#123456", "margin-left": "42pt" });
+  } finally { await session.dispose(); }
+});

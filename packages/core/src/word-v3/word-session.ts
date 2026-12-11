@@ -160,7 +160,13 @@ export function validateWordClipboardContent(value: unknown): asserts value is W
   const content = object(value, ["version", "blocks", "styles", "numbering"]);
   if (content.version !== 1 && content.version !== 2 || !Array.isArray(content.blocks)) fail("Unknown Word clipboard version.");
   if (content.styles !== undefined) { if (!Array.isArray(content.styles) || content.styles.length > 1000) fail("Clipboard style budget exceeded."); for (const definition of content.styles) { const input=object(definition,["styleId","name","aliases","kind","basedOn","nextStyleId","linkedStyleId","outlineLevel","qFormat","uiPriority","default","hidden","semiHidden","unhideWhenUsed","locked","rowBandSize","columnBandSize","cell","row","font","paragraph","table","conditions","resetFont","resetParagraph","resetTable"]); for(const role of ["font","paragraph","table","cell","row"])if(input[role])validateWordProperties(input[role]); } }
-  if(content.numbering!==undefined&&(!Array.isArray(content.numbering)||content.numbering.length>1000))fail("Clipboard numbering budget exceeded.");
+  if (content.numbering !== undefined) {
+    if (!Array.isArray(content.numbering) || content.numbering.length > 1000) fail("Clipboard numbering budget exceeded.");
+    for (const definition of content.numbering) {
+      const entry = object(definition, ["numberingId", "name", "multiLevelType", "numStyleLink", "styleLink", "levels", "css"]);
+      if (typeof entry.numberingId !== "string" || !/^[A-Za-z0-9_-]+$/.test(entry.numberingId) || !Array.isArray(entry.levels) || !entry.levels.length || entry.levels.length > 9) fail("Invalid clipboard numbering definition.");
+    }
+  }
   for (const block of content.blocks) {
     if (block?.kind === "paragraph") paragraph(block);
     else {
@@ -753,7 +759,16 @@ export class WordKernelSession {
       if(content.styles?.length && mode === "keepSource") {
         const chunkId=this.definitionChunk();await this.ensure(chunkId);
         const resolver=new SourceStyleResolver([this.styles.themeCss],DEFAULT_DOCUMENT_READ_LIMITS),inputs=new Map(content.styles.map(input=>[input.styleId,input]));
-        for(const input of content.styles){const existing=this.styles.word.metadata.word?.styles.find(style=>style.styleId===input.styleId),current=existing?resolver.classStyle(existing.cssClass):{};const conflict=existing&&(existing.kind!==input.kind||existing.name!==input.name||Object.entries({...input.font,...input.paragraph,...input.table}).some(([key,value])=>value!==null&&current[key]!==value));importedStyles.set(input.styleId,conflict?this.newId("style"):input.styleId);}
+        for (const input of content.styles) {
+          const existing = this.styles.word.metadata.word?.styles.find(style => style.styleId === input.styleId), current = existing ? resolver.specifiedClass(existing.cssClass) : {};
+          const conflict = existing && (existing.kind !== input.kind || existing.name !== input.name ||
+            (["p", "r", "table", "cell", "row"] as const).some(role => {
+              const props = existing.components?.[role] ? resolver.specifiedClass(existing.components[role]!) : current;
+              return Object.entries(input[role === "p" ? "paragraph" : role === "r" ? "font" : role] ?? {}).some(([key, value]) => value !== null && props[key] !== value);
+            }) || (["qFormat", "hidden", "semiHidden", "unhideWhenUsed", "locked"] as const).some(key => Boolean(existing[key]) !== Boolean(input[key])) ||
+            existing.rowBandSize !== input.rowBandSize || existing.columnBandSize !== input.columnBandSize);
+          importedStyles.set(input.styleId, conflict ? this.newId("style") : input.styleId);
+        }
         const alias=(id:string|null|undefined):string|null=>id?(importedStyles.get(id)??(this.styles.word.metadata.word?.styles.some(style=>style.styleId===id)?id:null)):null;
         let working=this.styles;
         const placeholders:WordMetadata["styles"][number][]=content.styles.flatMap(input=>{const id=importedStyles.get(input.styleId)!;return working.word.metadata.word!.styles.some(style=>style.styleId===id)?[]:[{styleId:id,kind:input.kind,cssClass:"word-v3-style-"+id.replace(/[^A-Za-z0-9_-]/g,"_"),...(alias(input.basedOn)?{basedOn:alias(input.basedOn)!}:{})}];});
@@ -766,7 +781,22 @@ export class WordKernelSession {
         }active.delete(id);done.add(id);};for(const id of inputs.keys())add(id);
       }
       const importedNumbering = new Map<string,string>();
-      if(content.numbering?.length && mode === "keepSource") {const chunkId=this.definitionChunk();await this.ensure(chunkId);for(const definition of content.numbering){const alias=this.styles.word.metadata.word?.numbering.some(n=>n.numberingId===definition.numberingId)?this.newId("numbering"):definition.numberingId;importedNumbering.set(definition.numberingId,alias);tx.set(chunkId,this.root(chunkId),`record:numberingDefinitions:${alias}`,{field:"numberingDefinitions",versionClock:this.clock+1,versionActor:this.options.actorId,index:1000000,value:rebindWordNumbering(definition,alias,(definition as typeof definition & {css?:string}).css ?? this.styles.themeCss)});}}
+      if (content.numbering?.length && mode === "keepSource") {
+        const chunkId = this.definitionChunk(); await this.ensure(chunkId);
+        for (const definition of content.numbering) {
+          const alias = this.styles.word.metadata.word?.numbering.some(n => n.numberingId === definition.numberingId) ? this.newId("numbering") : definition.numberingId;
+          const levels = definition.levels.map(level => {
+            const copy = { ...level };
+            if (!copy.pictureBulletAssetPath || !this.styles.word.assets[copy.pictureBulletAssetPath]) {
+              delete copy.pictureBulletAssetPath; delete copy.pictureBulletWidthPt; delete copy.pictureBulletHeightPt;
+            }
+            return copy;
+          });
+          const next = rebindWordNumbering({ ...definition, levels }, alias, (definition as typeof definition & { css?: string }).css ?? this.styles.themeCss);
+          importedNumbering.set(definition.numberingId, alias);
+          tx.set(chunkId, this.root(chunkId), `record:numberingDefinitions:${alias}`, { field: "numberingDefinitions", versionClock: this.clock + 1, versionActor: this.options.actorId, index: 1000000, value: { ...next, assets: this.numberingAssets(next.levels) } });
+        }
+      }
       const descriptors = this.styles.word.chunks, order = new Map(descriptors.map((d, i) => [d.chunkId, i]));
       const endpoints = [range.anchor, range.focus];
       for (const point of endpoints) { const { node } = await this.target(point); this.textRange(node, point.offset); }
@@ -1131,8 +1161,8 @@ export class WordKernelSession {
       if(numberingId && options.continuePrevious) { const first=parts[0]; if(first) { const descriptors=this.styles.word.chunks,at=descriptors.findIndex(d=>d.chunkId===first.chunkId); for(let index=at;index>=0;index--) { await this.ensure(descriptors[index]!.chunkId);const nodes=[...this.loadedChunk(descriptors[index]!.chunkId).view.nodes.values()].filter(n=>n.text!==undefined),stop=index===at?nodes.findIndex(n=>n.nodeId===first.node.nodeId):nodes.length;const prior=nodes.slice(0,stop).reverse().find(n=>n.attributes["data-word-numbering"]);if(prior){numberingId=prior.attributes["data-word-numbering"]!;break;} } } }
       let definition=numberingId?this.styles.word.metadata.word?.numbering.find(n=>n.numberingId===numberingId):undefined;
       if(numberingId&&!definition&&!["doffi-bullet","doffi-circle","doffi-square","doffi-decimal","doffi-lowerLetter","doffi-upperRoman"].includes(numberingId))fail("Unknown list definition.");
-      if(numberingId && (!definition || options.restart)) { const root=parts[0]?.chunkId??this.definitionChunk();await this.ensure(root);const id=options.restart?this.newId("numbering"):numberingId;const next=definition?rebindWordNumbering(definition,id,this.styles.themeCss):compileWordNumbering({numberingId:id,preset:numberingId.includes("bullet")?"disc":numberingId.includes("circle")?"circle":numberingId.includes("square")?"square":numberingId.includes("lowerLetter")?"lowerLetter":numberingId.includes("upperRoman")?"upperRoman":"decimal"});tx.set(root,this.root(root),`record:numberingDefinitions:${id}`,{field:"numberingDefinitions",versionClock:this.clock+1,versionActor:this.options.actorId,index:1000000,value:next});numberingId=id; }
-      for(const {chunkId,node} of [...parts,...following]) { if(numberingId===null){tx.removeKey(chunkId,node.nodeId,"attr:data-word-numbering");tx.removeKey(chunkId,node.nodeId,"attr:data-word-level");tx.set(chunkId,node.nodeId,"attr:data-word-numbering-off","true");}else{tx.removeKey(chunkId,node.nodeId,"attr:data-word-numbering-off");tx.set(chunkId,node.nodeId,"attr:data-word-numbering",numberingId);tx.set(chunkId,node.nodeId,"attr:data-word-level",String(options.includeFollowingGroup && node.attributes["data-word-level"] !== undefined ? Number(node.attributes["data-word-level"]) : level));} }
+      if(numberingId && (!definition || options.restart)) { const root=parts[0]?.chunkId??this.definitionChunk();await this.ensure(root);const id=options.restart?this.newId("numbering"):numberingId;const next=definition?rebindWordNumbering(definition,id,this.styles.themeCss):compileWordNumbering({numberingId:id,preset:numberingId.includes("bullet")?"disc":numberingId.includes("circle")?"circle":numberingId.includes("square")?"square":numberingId.includes("lowerLetter")?"lowerLetter":numberingId.includes("upperRoman")?"upperRoman":"decimal"});tx.set(root,this.root(root),`record:numberingDefinitions:${id}`,{field:"numberingDefinitions",versionClock:this.clock+1,versionActor:this.options.actorId,index:1000000,value:{...next,assets:this.numberingAssets(next.levels)}});numberingId=id; }
+      this.assignList(tx, parts, numberingId, level); this.assignList(tx, following, numberingId);
     });
   }
   private root(chunkId: string): string { return this.styles.word.chunks.find(d => d.chunkId === chunkId)!.rootNodeId; }
@@ -1272,18 +1302,36 @@ export class WordKernelSession {
         assets[path]={sha256:stored.sha256,mimeType:mime,byteLength:upload.bytes.byteLength,path}; images.set(at,{path,width:9,height:9});
       }
       if(images.size){this.styles=setWordStyles(this.styles.tokens,this.styles.themeCss,{...this.styles.word,assets:{...this.styles.word.assets,...assets}});this.manifest={...this.manifest,assetIndex:{...this.manifest.assetIndex,...Object.fromEntries(Object.values(assets).map(ref=>[ref.sha256,{mimeType:ref.mimeType,byteLength:ref.byteLength}]))}};}
-      const definition=compileWordNumbering(input,undefined,images);tx.set(chunkId,this.root(chunkId),`record:numberingDefinitions:${input.numberingId}`,{field:"numberingDefinitions",versionClock:this.clock+1,versionActor:this.options.actorId,index:1000000,value:{...definition,assets}});
-      for(const {chunkId:targetChunk,node} of [...parts,...following]){tx.set(targetChunk,node.nodeId,"attr:data-word-numbering",input.numberingId);tx.set(targetChunk,node.nodeId,"attr:data-word-level",String(options.includeFollowingGroup && node.attributes["data-word-level"] !== undefined?Number(node.attributes["data-word-level"]):level));tx.removeKey(targetChunk,node.nodeId,"attr:data-word-numbering-off");}
+      const definition=compileWordNumbering(input,undefined,images);
+      Object.assign(assets, this.numberingAssets(definition.levels));
+      tx.set(chunkId,this.root(chunkId),`record:numberingDefinitions:${input.numberingId}`,{field:"numberingDefinitions",versionClock:this.clock+1,versionActor:this.options.actorId,index:1000000,value:{...definition,assets}});
+      this.assignList(tx, parts, input.numberingId, level); this.assignList(tx, following, input.numberingId);
     });
   }
+  private numberingAssets(levels: WordMetadata["numbering"][number]["levels"]): Record<string, import("./types.js").WordCasReference> {
+    const assets: Record<string, import("./types.js").WordCasReference> = {};
+    for (const rule of levels) if (rule.pictureBulletAssetPath && this.styles.word.assets[rule.pictureBulletAssetPath]) assets[rule.pictureBulletAssetPath] = this.styles.word.assets[rule.pictureBulletAssetPath]!;
+    return assets;
+  }
+  private assignList(tx: WordTransaction, parts: readonly {chunkId:string;node:WordNodeView}[], numberingId: string | null, level?: number): void {
+    for (const {chunkId, node} of parts) {
+      if (numberingId === null) {
+        tx.removeKey(chunkId, node.nodeId, "attr:data-word-numbering"); tx.removeKey(chunkId, node.nodeId, "attr:data-word-level"); tx.set(chunkId, node.nodeId, "attr:data-word-numbering-off", "true");
+      } else {
+        const raw = node.attributes["data-word-level"], own = raw !== undefined && /^[0-8]$/.test(raw) ? Number(raw) : 0;
+        tx.removeKey(chunkId, node.nodeId, "attr:data-word-numbering-off"); tx.set(chunkId, node.nodeId, "attr:data-word-numbering", numberingId); tx.set(chunkId, node.nodeId, "attr:data-word-level", String(level ?? own));
+      }
+    }
+  }
   private async followingListParts(parts: readonly {chunkId:string;node:WordNodeView}[]): Promise<{chunkId:string;node:WordNodeView}[]> {
+    const selected = new Set(parts.map(part => part.chunkId + ":" + part.node.nodeId));
     const last=parts[parts.length-1], result: {chunkId:string;node:WordNodeView}[]=[]; if(!last) return result;
     const id=last.node.attributes["data-word-numbering"], parent=this.loadedChunk(last.chunkId).projection.nodes.find(n=>n.nodeId===last.node.nodeId)?.parentId; if(!id) return result;
     const descriptors=this.styles.word.chunks, start=descriptors.findIndex(d=>d.chunkId===last.chunkId);
     for(let i=start;i<descriptors.length;i++){
       const descriptor=descriptors[i]!; if(i>start && descriptor.sectionIndex!==descriptors[start]!.sectionIndex) break;
-      await this.ensure(descriptor.chunkId); const nodes=[...this.loadedChunk(descriptor.chunkId).view.nodes.values()].filter(n=>n.text!==undefined), offset=i===start?nodes.findIndex(n=>n.nodeId===last.node.nodeId)+1:0;
-      for(const node of nodes.slice(offset)) { const nodeParent=this.loadedChunk(descriptor.chunkId).projection.nodes.find(n=>n.nodeId===node.nodeId)?.parentId, sameParent=nodeParent===parent || parent===descriptors[start]!.rootNodeId && nodeParent===descriptor.rootNodeId; if(node.attributes["data-word-numbering"]!==id || !sameParent) return result; result.push({chunkId:descriptor.chunkId,node}); }
+      await this.ensure(descriptor.chunkId); const loaded=this.loadedChunk(descriptor.chunkId), parentById=new Map(loaded.projection.nodes.map(n=>[n.nodeId,n.parentId])), nodes=[...loaded.view.nodes.values()].filter(n=>n.text!==undefined), offset=i===start?nodes.findIndex(n=>n.nodeId===last.node.nodeId)+1:0;
+      for(const node of nodes.slice(offset)) { const nodeParent=parentById.get(node.nodeId), sameParent=nodeParent===parent || parent===descriptors[start]!.rootNodeId && nodeParent===descriptor.rootNodeId; if(node.attributes["data-word-numbering"]!==id || !sameParent) return result; if (!selected.has(descriptor.chunkId + ":" + node.nodeId)) result.push({chunkId:descriptor.chunkId,node}); }
     }
     return result;
   }

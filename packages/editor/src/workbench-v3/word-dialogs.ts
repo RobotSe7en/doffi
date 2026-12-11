@@ -1,4 +1,4 @@
-import { SourceStyleResolver, DEFAULT_DOCUMENT_READ_LIMITS, wordCssMarks, wordCssProperties, wordMarkCssEntries, wordStage3MarkKeys } from "@doffi/core";
+import { wordCssMarks, wordCssProperties, wordMarkCssEntries, wordStage3MarkKeys } from "@doffi/core";
 import type { WordFormat, WordTabStops } from "@doffi/core";
 import { loadWordWebFonts } from "@doffi/render";
 import type { WordWebFont } from "@doffi/render";
@@ -74,39 +74,53 @@ export class WordDailyDialogs {
                 if (key === "outlineLevel")
                     continue;
                 const field = fields.get(key);
-                if (!field)
+                if (!field || field.type !== "checkbox" && field.value === "")
                     continue;
                 properties[key] = field.type === "checkbox" ? (field as HTMLInputElement).checked ? field.dataset.yes! : field.dataset.no! : field.value;
             }
             for (const key of ["margin-left", "margin-right", "margin-top", "margin-bottom", "text-indent"])
                 if (properties[key] !== undefined)
                     properties[key] += "pt";
-            if (changed.has("text-indent")) {
+            if (changed.has("text-indent") && indent.value !== "") {
                 const type = special.value;
                 properties["text-indent"] = type === "none" ? "0pt" : (type === "hanging" ? -Math.abs(Number(indent.value)) : Math.abs(Number(indent.value))) + "pt";
             }
             if (changed.has("line-height") || changed.has("--word-line-rule")) {
                 const preset = ({single:"1",oneHalf:"1.5",double:"2"} as Record<string,string>)[rule.value];
-                properties["--word-line-rule"] = preset ? "auto" : rule.value;
-                properties["line-height"] = preset ?? line.value + (rule.value === "auto" ? "" : "pt");
+                delete properties["line-height"]; delete properties["--word-line-rule"];
+                if (preset || line.value !== "") {
+                    properties["--word-line-rule"] = preset ? "auto" : rule.value || "auto";
+                    properties["line-height"] = preset ?? line.value + (["", "auto"].includes(rule.value) ? "" : "pt");
+                }
             }
             if (properties.widows)
                 properties.orphans = properties.widows;
             const align = properties["text-align"];
             delete properties["text-align"];
-            await this.editor.commands.setParagraphProperties({ properties, ...(align ? { align: align as "left" | "right" | "center" | "justify" | "distributed" } : {}), ...(changed.has("outlineLevel") ? { outlineLevel: outline.value === "body" ? null : Number(outline.value) } : {}) });
+            await this.editor.commands.setParagraphProperties({ properties, ...(align ? { align: align as "left" | "right" | "center" | "justify" | "distributed" } : {}), ...(changed.has("outlineLevel") && outline.value !== "" ? { outlineLevel: outline.value === "body" ? null : Number(outline.value) } : {}) });
         }, () => this.openTabs());
         const first = ui.tab("缩进和间距"), second = ui.tab("换行和分页"), third = ui.tab("中文版式");
         for (const tab of [first, second, third])
             tab.className = "dialog-grid";
-        const bind = <T extends HTMLInputElement | HTMLSelectElement>(key: string, input: T): T => { fields.set(key, input); input.addEventListener("change", () => changed.add(key)); input.addEventListener("input", () => changed.add(key)); if(current.mixedParagraphProperties?.[key]){input.setAttribute("aria-valuetext","混合");input.dataset.mixed="true";if(input instanceof input.ownerDocument.defaultView!.HTMLInputElement){if(input.type==="checkbox")input.indeterminate=true;else{input.value="";input.placeholder="混合";}}} return input; };
+        const bind = <T extends HTMLInputElement | HTMLSelectElement>(key: string, input: T): T => {
+            fields.set(key, input); input.addEventListener("change", () => changed.add(key)); input.addEventListener("input", () => changed.add(key));
+            const mixed = key === "outlineLevel" ? !!current.mixed.outlineLevel : key === "text-align" ? !!(current.mixed.align || current.mixedParagraphProperties?.[key]) : !!current.mixedParagraphProperties?.[key];
+            if (mixed) {
+                input.setAttribute("aria-valuetext", "混合"); input.dataset.mixed = "true";
+                if (input instanceof input.ownerDocument.defaultView!.HTMLInputElement) { if (input.type === "checkbox") input.indeterminate = true; else { input.value = ""; input.placeholder = "混合"; } }
+                else { const option = input.ownerDocument.createElement("option"); option.value = ""; option.textContent = "混合"; input.prepend(option); input.value = ""; }
+            }
+            return input;
+        };
         bind("text-align", wordDialogChoice(first, "对齐方式", [["left", "左对齐"], ["center", "居中"], ["right", "右对齐"], ["justify", "两端对齐"], ["distributed", "分散对齐"]], current.align));
         outline = bind("outlineLevel", wordDialogChoice(first, "大纲级别", [["body", "正文文本"], ...Array.from({ length: 9 }, (_, n) => [String(n), n + 1 + " 级"] as const)], current.outlineLevel === null ? "body" : String(current.outlineLevel)));
         for (const [key, label] of [["margin-left", "左缩进（磅）"], ["margin-right", "右缩进（磅）"], ["margin-top", "段前（磅）"], ["margin-bottom", "段后（磅）"]])
             bind(key!, wordDialogField(first, label!, String(parseFloat(css[key!] ?? "0") || 0), "number", key!.startsWith("margin-") && ["margin-left", "margin-right"].includes(key!) ? -1584 : 0, 1584));
         const special = wordDialogChoice(first, "特殊格式", [["none", "无"], ["firstLine", "首行缩进"], ["hanging", "悬挂缩进"]], parseFloat(css["text-indent"] ?? "0") < 0 ? "hanging" : parseFloat(css["text-indent"] ?? "0") > 0 ? "firstLine" : "none"), indent = bind("text-indent", wordDialogField(first, "缩进值（磅）", String(Math.abs(parseFloat(css["text-indent"] ?? "0") || 0)), "number", 0, 1584));
         special.addEventListener("change", () => changed.add("text-indent"));
-        const rule = bind("--word-line-rule", wordDialogChoice(first, "行距类型", [["single", "单倍行距"], ["oneHalf", "1.5 倍行距"], ["double", "2 倍行距"], ["auto", "多倍行距"], ["exact", "固定值"], ["atLeast", "最小值"]], css["--word-line-rule"] ?? "auto")), line = bind("line-height", wordDialogField(first, "设置值", String(parseFloat(css["line-height"] ?? "1") || 1), "number", .1, 1584, "any"));
+        const rule = bind("--word-line-rule", wordDialogChoice(first, "行距类型", [["single", "单倍行距"], ["oneHalf", "1.5 倍行距"], ["double", "2 倍行距"], ["auto", "多倍行距"], ["exact", "固定值"], ["atLeast", "最小值"]], (css["--word-line-rule"] ?? "auto") === "auto" ? ({"1":"single","1.5":"oneHalf","2":"double"} as Record<string,string>)[css["line-height"] ?? ""] ?? "auto" : css["--word-line-rule"]!)), line = bind("line-height", wordDialogField(first, "设置值", String(parseFloat(css["line-height"] ?? "1") || 1), "number", .1, 1584, "any"));
+        const updateLineRule = (): void => { const preset = ({single:"1",oneHalf:"1.5",double:"2"} as Record<string,string>)[rule.value]; if (rule.value === "" || preset && Number(line.value) !== Number(preset)) { rule.value = "auto"; changed.add("--word-line-rule"); } };
+        line.addEventListener("input", updateLineRule); line.addEventListener("change", updateLineRule);
         const flag = (tab: HTMLElement, key: string, label: string, yes = "1", no = "0"): void => { const input = bind(key, wordDialogFlag(tab, label, (css[key] ?? (["--word-paragraph-snap-to-grid","widows","--word-kinsoku","--word-overflow-punctuation","--word-auto-space-de","--word-auto-space-dn"].includes(key) ? yes : no)) === yes)); input.dataset.yes = yes; input.dataset.no = no; };
         flag(first, "--word-contextual-spacing", "相同样式的段落之间不添加间距");
         flag(first, "--word-paragraph-snap-to-grid", "如果定义了文档网格，则对齐到网格");
@@ -145,10 +159,15 @@ export class WordDailyDialogs {
     openBorders(): void {
         const current = this.editor.getState().selection;
         if (!current) return;
-        const node = this.editor.session.getChunk(current.chunkId)?.nodes.get(current.paragraphId), resolver = new SourceStyleResolver([this.editor.session.getStyles().themeCss], DEFAULT_DOCUMENT_READ_LIMITS);
-        const css: Record<string, string> = { ...current.paragraphProperties };
-        for (const name of (node?.attributes.class ?? "").split(/\s+/).filter(Boolean)) Object.assign(css, resolver.classStyle(name));
-        Object.assign(css, wordCssProperties(node?.attributes.style ?? ""));
+        const node = this.editor.session.getChunk(current.chunkId)?.nodes.get(current.paragraphId);
+        const css: Record<string, string> = { ...current.paragraphProperties, ...wordCssProperties(node?.attributes.style ?? "") };
+        const normalizeColor = (value: string, fallback: string): string => {
+            if (/^#[0-9a-f]{6}$/i.test(value)) return value;
+            if (/^#[0-9a-f]{3}$/i.test(value)) return "#" + [...value.slice(1)].map(v => v + v).join("");
+            const rgb = /^rgb\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)$/i.exec(value);
+            return rgb ? "#" + rgb.slice(1).map(v => Math.min(255, Number(v)).toString(16).padStart(2, "0")).join("") : fallback;
+        };
+        const sideCss = (side: string): string => css["border-" + side] !== undefined ? css["border-" + side]! : `${css[`border-${side}-width`] ?? "0pt"} ${css[`border-${side}-style`] ?? "none"} ${css[`border-${side}-color`] ?? "#000000"}`;
         const bg = css["background-color"], sides = new Map<string, HTMLInputElement>();
         let bordersChanged = false, fillChanged = false;
         const ui = this.dialog("边框和底纹", async () => {
@@ -158,14 +177,16 @@ export class WordDailyDialogs {
             if (Object.keys(properties).length) await this.editor.commands.setParagraphProperties({ properties });
         });
         const border = ui.tab("边框"), shading = ui.tab("底纹");
-        const initialBorder=Object.entries(css).find(([key,value])=>/^border-(top|bottom|left|right)$/.test(key)&&!value.includes("none"))?.[1]??"", initialLine=/\b(solid|double|dotted|dashed)\b/.exec(initialBorder)?.[1]??"solid", initialWidth=/([\d.]+)(pt|px)/.exec(initialBorder), initialColor=/#(?:[0-9a-f]{6})\b/i.exec(initialBorder)?.[0]??"#000000";
+        const initialBorder=["top","bottom","left","right"].map(sideCss).find(value=>!value.includes("none"))??"", initialLine=/\b(solid|double|dotted|dashed)\b/.exec(initialBorder)?.[1]??"solid", initialWidth=/([\d.]+)(pt|px)/.exec(initialBorder), initialColor=normalizeColor(/#(?:[0-9a-f]{6}|[0-9a-f]{3})\b|rgb\([^)]*\)/i.exec(initialBorder)?.[0]??"", "#000000");
         const preset=wordDialogChoice(border,"边框预设",[["custom","自定义"],["box","方框"],["none","无"]],"custom");
         const line = wordDialogChoice(border, "线型", [["solid", "单线"], ["double", "双线"], ["dotted", "点线"], ["dashed", "虚线"]], initialLine), width = wordDialogField(border, "段落边框宽度（磅）", initialWidth?String(Number(initialWidth[1])*(initialWidth[2]==="px"?.75:1)):".5", "number", 0, 24, ".25"), color = wordDialogField(border, "段落边框颜色", initialColor, "color");
         for (const [side, label] of [["top", "上框线"], ["bottom", "下框线"], ["left", "左框线"], ["right", "右框线"]]) {
-            const raw = css["border-" + side];
+            const raw = sideCss(side!);
             sides.set(side!, wordDialogFlag(border, label!, Boolean(raw && !/^\s*(?:none|0(?:pt|px)?\s+none)\b/i.test(raw))));
         }
-        const fill = wordDialogField(shading, "段落底纹颜色", /^#[0-9a-f]{6}$/i.test(bg ?? "") ? bg! : "#ffffff", "color"), noFill = wordDialogFlag(shading, "无颜色", !bg || bg === "transparent" || bg === "rgba(0, 0, 0, 0)");
+        const syncPreset = (): void => { const checked = [...sides.values()].filter(check => check.checked).length; preset.value = checked === 4 ? "box" : checked === 0 ? "none" : "custom"; };
+        syncPreset(); for (const check of sides.values()) check.addEventListener("change", syncPreset);
+        const fill = wordDialogField(shading, "段落底纹颜色", normalizeColor(bg ?? "", "#ffffff"), "color"), noFill = wordDialogFlag(shading, "无颜色", !bg || bg === "transparent" || bg === "rgba(0, 0, 0, 0)");
         const borderPreview=ui.content.ownerDocument.createElement("div"), shadingPreview=ui.content.ownerDocument.createElement("div"); borderPreview.className="border-preview";shadingPreview.className="shading-preview";borderPreview.textContent=shadingPreview.textContent="中文段落 AaBbCcDd";borderPreview.setAttribute("aria-label","边框预览");shadingPreview.setAttribute("aria-label","底纹预览");border.append(borderPreview);shading.append(shadingPreview);
         const updatePreview=():void=>{for(const [side,check]of sides)borderPreview.style.setProperty("border-"+side,check.checked?`${width.value}pt ${line.value} ${color.value}`:"none");shadingPreview.style.backgroundColor=noFill.checked?"transparent":fill.value;};
         preset.addEventListener("change",()=>{if(preset.value!=="custom")for(const check of sides.values())check.checked=preset.value==="box";updatePreview();});

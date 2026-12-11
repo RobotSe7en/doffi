@@ -52,7 +52,7 @@ export function overlayWordDefinitions(base: WordStyles, current: WordStyles, vi
     const classes = (style: NonNullable<WordStyles["word"]["metadata"]["word"]>["styles"][number] | undefined): void => { if (style) for (const name of [style.cssClass, style.runCssClass, ...Object.values(style.components ?? {}), ...(style.conditions ?? []).flatMap(c => [c.cssClass, ...Object.values(c.components ?? {})])]) if (name) overwritten.add(name); };
     for (const record of records) if (record.field === "styleDefinitions") { const value = record.value as unknown as { styleId?: string; style?: WordMetadata["styles"][number] }; classes(initial.styles.find(s => s.styleId === (value.style?.styleId ?? value.styleId))); classes(value.style); }
     const strip = (source: string): string => source.replace(/([^{}]+)\{([^{}]*)\}/g, (rule, selector: string) => [...selector.matchAll(/\.([A-Za-z0-9_-]+)/g)].some(match => overwritten.has(match[1]!)) ? "" : rule);
-    persisted.baseline = strip(persisted.baseline); persisted.styles = strip(persisted.styles);
+    if (overwritten.size) { persisted.baseline = strip(persisted.baseline); persisted.styles = strip(persisted.styles); }
     let stylesChanged = false;
     for (const record of records) {
             if(record.versionClock!==undefined&&(!Number.isSafeInteger(record.versionClock)||record.versionClock<0)||record.versionActor!==undefined&&typeof record.versionActor!=="string")throw new DocumentError("InvalidDocument","Invalid Word definition version.");

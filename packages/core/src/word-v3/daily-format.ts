@@ -1,7 +1,7 @@
 import { applyWordStyleRun } from "../word-style-context.js";
 import { encodeThemeCss } from "../chunk-package/codec.js";
 import { DocumentError } from "../errors.js";
-import { SourceStyleResolver } from "../document/source-css.js";
+import { SourceStyleResolver, expandSourceCssProperty } from "../document/source-css.js";
 import { isValidCssPropertyValue } from "../document/css.js";
 import { DEFAULT_DOCUMENT_READ_LIMITS } from "../document/validation.js";
 import { WordNumberLevelSchema, WordStyleSchema } from "../contracts/word.js";
@@ -108,7 +108,7 @@ export function compileWordStyle(styles: WordStyles, input: WordStyleInput): {
     const roleFor = (key: string): "p" | "r" | "table" | "cell" | "row" => input.kind === "table" && /^(?:--word-row-repeat-header|--word-table-row-height|break-inside)/.test(key) ? "row" : input.kind === "table" && /^(?:padding|vertical-align|--word-border-(?:tl2br|tr2bl))/.test(key) ? "cell" : input.kind === "table" && /^(?:border|width|table-|--word-table|--word-border-inside)/.test(key) ? "table" : /^(?:font-|color$|background-color$|text-decoration|text-transform|letter-spacing|word-spacing|vertical-align|--office-|--word-(?:font|run|kerning|language|bold|italic|opentype|dstrike|underline))/.test(key) ? "r" : "p";
     const own = (role: "p" | "r" | "table" | "cell" | "row", reset: boolean | undefined, changes: Readonly<Record<string, string | null>> | undefined): Record<string, string> => {
         const prior = reset ? {} : old?.components?.[role] ? { ...resolver.specifiedClass(old.components[role]!) } : Object.fromEntries(Object.entries(current).filter(([key]) => roleFor(key) === role));
-        for (const [k, v] of Object.entries(changes ?? {})) v === null ? delete prior[k] : prior[k] = v;
+        for (const [k, v] of Object.entries(changes ?? {})) if (v === null) { delete prior[k]; for (const [key] of expandSourceCssProperty(k, "initial")) delete prior[key]; } else prior[k] = v;
         validateWordProperties(prior); return prior;
     };
     const fontChanges={...input.font};if(input.font?.["font-family"]!==undefined)for(const role of["ascii","hAnsi","eastAsia","cs"])if(fontChanges["--word-font-"+role]===undefined)fontChanges["--word-font-"+role]=input.font["font-family"]!;
@@ -139,7 +139,7 @@ export function compileWordStyle(styles: WordStyles, input: WordStyleInput): {
             const reset = role === "r" ? condition.resetFont : role === "p" ? condition.resetParagraph : condition.resetTable;
             const props = reset ? {} : { ...(prior?.components?.[role] ? resolver.specifiedClass(prior.components[role]!) : Object.fromEntries(Object.entries(prior ? resolver.specifiedClass(prior.cssClass) : {}).filter(([key]) => roleFor(key) === role))) };
             const changes = { ...Object.fromEntries(Object.entries(condition.properties ?? {}).filter(([key]) => roleFor(key) === role)), ...condition[role === "p" ? "paragraph" : role === "r" ? "font" : role] };
-            for (const [key,value] of Object.entries(changes)) value === null ? delete props[key] : props[key] = value;
+            for (const [key,value] of Object.entries(changes)) if (value === null) { delete props[key]; for (const [name] of expandSourceCssProperty(key, "initial")) delete props[name]; } else props[key] = value;
             validateWordProperties(props); Object.assign(merged, props); conditionRules.set(components[role], props);
         }
         conditions.set(condition.region, { region: condition.region, cssClass: name, components }); conditionRules.set(name, merged);
@@ -177,7 +177,17 @@ export function compileWordNumbering(input: WordNumberingInput, image?: {
 
 /** Rebind every level and its authored CSS when a list receives a new identity. */
 export function rebindWordNumbering(definition: NonNullable<WordStyles["word"]["metadata"]["word"]>["numbering"][number], numberingId: string, sourceCss: string): WordMetadata["numbering"][number] & { css: string } {
+    if (!/^[A-Za-z0-9_-]+$/.test(numberingId)) fail("Invalid numbering identifier.");
     const resolver = new SourceStyleResolver([sourceCss], DEFAULT_DOCUMENT_READ_LIMITS), css: string[] = [];
-    const levels = definition.levels.map(level => { const props = resolver.classStyle(level.cssClass), cssClass = numberingId + "-" + level.level; css.push(`.${cssClass}{${cssText(props)}}`, `[data-word-numbering="${numberingId}"][data-word-level="${level.level}"]{${cssText(Object.fromEntries(Object.entries(props).filter(([key]) => key !== "font-family")))}}`); return { ...level, cssClass }; });
-    return { ...definition, numberingId, levels, css: css.join("\n") };
+    const levels = definition.levels.map(level => {
+        if (!level || typeof level !== "object" || Array.isArray(level)) fail("Invalid list level.");
+        const props = resolver.specifiedClass(level.cssClass), cssClass = numberingId + "-" + level.level;
+        validateWordProperties(props);
+        const parsed = WordNumberLevelSchema.safeParse({ ...level, cssClass });
+        if (!parsed.success) fail("Invalid list level.");
+        css.push(`.${cssClass}{${cssText(props)}}`, `[data-word-numbering="${numberingId}"][data-word-level="${level.level}"]{${cssText(Object.fromEntries(Object.entries(props).filter(([key]) => key !== "font-family")))}}`);
+        return parsed.data!;
+    });
+    const reboundCss = css.join("\n"); encodeThemeCss(reboundCss);
+    return { ...definition, numberingId, levels, css: reboundCss };
 }

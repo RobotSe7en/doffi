@@ -98,3 +98,21 @@ it("exports five-component table styles, flags and bands and reopens their nativ
  }finally{await session.dispose();}});
 
 it.each([["jpg","image/jpeg"],["webp","image/webp"]])("exports and reopens %s picture numbering",async(extension,mimeType)=>{const{readOnlyFiles}=await import("../../core/tests/read-only-fixtures.js"),{session,store}=await seed();try{await session.defineWordNumbering({numberingId:"NativePicture",levels:[{level:0,start:1,format:"bullet",text:"•",suffix:"tab",pictureBullet:true}]},{bytes:readOnlyFiles("fidelity").get("assets/sample."+extension)!,mimeType},["p2"]);const bytes=(await exportChunkedPackageToDocx(store)).bytes,model=openDocument(importDocx(bytes,{documentId:"picture-"+extension}),{kind:"document"});expect(model.snapshot().metadata.word!.numbering.some(n=>n.levels.some(l=>l.pictureBulletAssetPath?.endsWith("."+extension)))).toBe(true);}finally{await session.dispose();}});
+
+it.each([false, true])("preserves unflushed picture bullet assets when editing levels and restarting (new picture: %s)", async newPicture => {
+  const { session, store } = await seed();
+  try {
+    const png = new Uint8Array(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64"));
+    await session.defineWordNumbering({ numberingId: "EditPictures", levels: [0, 1].map(level => ({ level, start: 1, format: "bullet" as const, text: "•", suffix: "tab" as const, pictureBullet: level === 0 })) }, new Map([[0, { bytes: png, mimeType: "image/png" }]]), ["p0"]);
+    const first = session.getStyles().word.metadata.word!.numbering.find(n => n.numberingId === "EditPictures")!;
+    await session.defineWordNumbering({ ...first, levels: first.levels.map(l => ({ ...l, indent: l.level === 1 ? 42 : 18, ...(l.level === 1 ? { pictureBullet: newPicture } : {}) })) }, newPicture ? new Map([[1, { bytes: png, mimeType: "image/png" }]]) : undefined, ["p0"]);
+    const verify = async () => {
+      const output = await exportChunkedPackageToDocx(store), model = openDocument(importDocx(output.bytes, { documentId: "edited-pictures" }), { kind: "document" }), definitions = model.snapshot().metadata.word!.numbering;
+      expect(definitions.some(n => n.levels[0]?.pictureBulletAssetPath && (!newPicture || n.levels[1]?.pictureBulletAssetPath))).toBe(true);
+      expect(Object.keys(model.snapshot().manifest.assets).length).toBeGreaterThan(0);
+      expect(strFromU8(unzipSync(output.bytes)["word/numbering.xml"]!)).toContain("numPicBullet");
+    };
+    await verify();
+    await session.setListNumbering("p0", "EditPictures", 0, { restart: true }); await verify();
+  } finally { await session.dispose(); }
+});

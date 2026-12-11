@@ -127,7 +127,7 @@ export class WordDailyWorkbench {
         this.colors[0].setValue(state.color); if (this.colors[1] && state?.background)
         this.colors[1].setValue(state.background); this.colors[2]?.setValue(state?.paragraphBackground ?? "transparent"); if(this.combos[0])this.combos[0].input.placeholder=state?.mixed.fontFamily?"混合":"";
         if(this.combos[1])this.combos[1].input.placeholder=state?.mixed.fontSize?"混合":"";
-        this.colors.forEach((picker,index)=>{const mixed=index===0?!!state?.mixed.color:index===1?!!state?.mixed.background:!!state?.mixedParagraphProperties?.["background-color"];picker.button.style.borderBottomStyle=mixed?"dashed":"solid";picker.button.setAttribute("aria-valuetext",mixed?"混合":index===0?state?.color??"":state?.background??"");});
+        this.colors.forEach((picker,index)=>{const mixed=index===0?!!state?.mixed.color:index===1?!!state?.mixed.background:!!state?.mixedParagraphProperties?.["background-color"];picker.button.style.borderBottomStyle=mixed?"dashed":"solid";picker.button.setAttribute("aria-valuetext",mixed?"混合":index===0?state?.color??"":index===1?state?.background??"":state?.paragraphBackground??"");});
         const painter = this.root().querySelector<HTMLButtonElement>('[data-command-id="format-painter"]'); const painterLabel = this.editor.commands.formatPainterMode === "sticky" ? "格式刷（已锁定，按 Esc 退出）" : "格式刷";
         if(painter){ painter.setAttribute("aria-label",painterLabel);painter.title=painterLabel; const text=painter.lastChild;if(text?.nodeType===3)text.textContent=painterLabel; }
         if(this.editor.commands.formatPainterMode === "off") delete this.editor.canvas.stage.dataset.wordFormatPainter; else this.editor.canvas.stage.dataset.wordFormatPainter=this.editor.commands.formatPainterMode;

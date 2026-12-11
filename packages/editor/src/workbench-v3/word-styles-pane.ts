@@ -49,21 +49,56 @@ export class WordStylesPane {
         const table = document.createElement("fieldset");
         table.innerHTML = "<legend>表格与条件区域</legend>";
         body.append(table);
-        field(table, "border", "边框");
-        field(table, "background-color", "底纹");
-        field(table, "padding", "单元格边距");
         const resetTable = wordDialogFlag(table, "恢复表格继承", false), region = wordDialogChoice(table, "条件表格区域", [["", "整个样式"], ...regions.map((r,i) => [r, ["整个表格","首行","末行","首列","末列","奇数列条带","偶数列条带","奇数行条带","偶数行条带","右上角单元格","左上角单元格","右下角单元格","左下角单元格"][i]!] as const)], ""), conditionClear = wordDialogFlag(table, "删除并重置选定区域", false), conditionFill = wordDialogField(table, "区域底纹", ""), conditionBorder = wordDialogField(table, "区域边框", ""), conditionBold = wordDialogFlag(table, "区域文字加粗", false);
         const tableFields: {role:"table"|"cell"|"row";key:string;input:HTMLInputElement|HTMLSelectElement}[]=[];
-        const extraField=(role:"table"|"cell"|"row",key:string,label:string):void=>{const props=source?.components?.[role]?resolver.specifiedClass(source.components[role]!):{},input=wordDialogField(table,label,props[key]??"");tableFields.push({role,key,input});};
+        const borderValue = (props: Readonly<Record<string, string | null>>): string => {
+            if (Object.prototype.hasOwnProperty.call(props, "border")) return props.border ?? "";
+            for (const side of ["top", "bottom", "left", "right"]) if (props[`border-${side}-style`] && props[`border-${side}-style`] !== "none") return `${props[`border-${side}-width`] ?? "0pt"} ${props[`border-${side}-style`]} ${props[`border-${side}-color`] ?? "#000000"}`;
+            return "";
+        };
+        const extraField=(role:"table"|"cell"|"row",key:string,label:string):void=>{const props=source?.components?.[role]?resolver.specifiedClass(source.components[role]!):{},input=wordDialogField(table,label,props[key]??(key==="padding"?props["padding-top"]:key==="border"?borderValue(props):"")??"");tableFields.push({role,key,input});};
         extraField("cell","background-color","单元格底纹");extraField("cell","border","单元格边框");extraField("cell","padding","单元格边距（磅）");extraField("table","border","外边框");
         for(const [key,label,values]of [["break-inside","跨页断行",[["","继承"],["auto","允许"],["avoid","禁止"]]],["--word-row-repeat-header","重复表头",[["","继承"],["1","是"],["0","否"]]]] as const){const props=source?.components?.row?resolver.specifiedClass(source.components.row):{};tableFields.push({role:"row",key,input:wordDialogChoice(table,label,values,props[key]??"")});}
         const rowBand=wordDialogField(table,"行条带大小",String(source?.rowBandSize??1),"number",0,65535,"1"),columnBand=wordDialogField(table,"列条带大小",String(source?.columnBandSize??1),"number",0,65535,"1");
         const componentInputs=new Map<"paragraph"|"font"|"table"|"cell"|"row",HTMLInputElement>();for(const [role,label]of [["paragraph","段落"],["font","字体"],["table","表格"],["cell","单元格"],["row","行"]]as const)componentInputs.set(role,wordDialogField(table,"区域"+label+"格式",""));
-        const conditionDrafts=new Map<string,NonNullable<WordStyleInput["conditions"]>[number]>();let activeRegion="";
-        const saveCondition=():void=>{if(!activeRegion)return;conditionDrafts.set(activeRegion,{region:activeRegion as typeof regions[number],clear:conditionClear.checked,...Object.fromEntries([...componentInputs].map(([role,input])=>[role,wordCssProperties(input.value)])),cell:{...wordCssProperties(componentInputs.get("cell")!.value),"background-color":conditionFill.value||null,border:conditionBorder.value||null},font:{...wordCssProperties(componentInputs.get("font")!.value),"font-weight":conditionBold.checked?"bold":"normal"}});};
-        region.addEventListener("change",()=>{saveCondition();activeRegion=region.value;const draft=conditionDrafts.get(activeRegion),condition=source?.conditions?.find(c=>c.region===activeRegion),values=condition?resolver.classStyle(condition.cssClass):{};conditionFill.value=draft?.cell?.["background-color"]??values["background-color"]??"";conditionBorder.value=draft?.cell?.border??values.border??"";conditionBold.checked=(draft?.font?.["font-weight"]??values["font-weight"])==="bold";conditionClear.checked=!!draft?.clear;for(const [role,input]of componentInputs){const name=condition?.components?.[role==="paragraph"?"p":role==="font"?"r":role],props=draft?.[role]??(name?resolver.specifiedClass(name):{});input.value=Object.entries(props).map(([k,v])=>k+":"+v).join(";");}});
-        const deleteCondition=document.createElement("button");deleteCondition.type="button";deleteCondition.textContent="删除当前条件格式";deleteCondition.addEventListener("click",()=>{if(region.value){conditionClear.checked=true;saveCondition();}});table.append(deleteCondition);
-        const refreshKind=():void=>{table.hidden=kind.value!=="table";next.parentElement!.hidden=outline.parentElement!.hidden=kind.value!=="paragraph";const selected=linked.value;linked.replaceChildren();for(const [id,title]of [["","无"],...known.filter(s=>s.styleId!==source?.styleId&&s.kind===(kind.value==="paragraph"?"character":kind.value==="character"?"paragraph":"__none")).map(s=>[s.styleId,s.name??s.styleId])]){const option=document.createElement("option");option.value=id!;option.textContent=title!;linked.append(option);}linked.value=selected;};kind.addEventListener("change",refreshKind);refreshKind();
+        const conditionDrafts = new Map<string, NonNullable<WordStyleInput["conditions"]>[number]>();
+        let activeRegion = "", regionDirty = false;
+        const regionTouched = new Set<"fill" | "border" | "bold">();
+        const saveCondition = (): void => {
+            if (!activeRegion || !regionDirty) return;
+            if (conditionClear.checked) { conditionDrafts.set(activeRegion, { region: activeRegion as typeof regions[number], clear: true }); return; }
+            const prior = conditionDrafts.get(activeRegion), components = Object.fromEntries([...componentInputs].map(([role, input]) => [role, {
+                ...Object.fromEntries(Object.entries(prior?.[role] ?? {}).filter(([, value]) => value === null)), ...wordCssProperties(input.value),
+            }])) as Record<"paragraph" | "font" | "table" | "cell" | "row", Record<string, string | null>>;
+            if (regionTouched.has("fill")) components.cell["background-color"] = conditionFill.value || null;
+            if (regionTouched.has("border")) { if (!conditionBorder.value) for (const key of Object.keys(components.cell)) if (key.startsWith("border-")) delete components.cell[key]; components.cell.border = conditionBorder.value || null; }
+            if (regionTouched.has("bold")) components.font["font-weight"] = conditionBold.checked ? "bold" : "normal";
+            conditionDrafts.set(activeRegion, { region: activeRegion as typeof regions[number], ...components });
+        };
+        const clearRegionInputs = (): void => { conditionFill.value = conditionBorder.value = ""; conditionBold.checked = false; for (const input of componentInputs.values()) input.value = ""; };
+        for (const event of ["input", "change"]) {
+            for (const [key, input] of [["fill", conditionFill], ["border", conditionBorder], ["bold", conditionBold]] as const) input.addEventListener(event, () => { regionDirty = true; regionTouched.add(key); });
+            for (const [role, input] of componentInputs) input.addEventListener(event, () => { regionDirty = true; if (role === "cell") { regionTouched.delete("fill"); regionTouched.delete("border"); } if (role === "font") regionTouched.delete("bold"); });
+            conditionClear.addEventListener(event, () => { regionDirty = true; if (conditionClear.checked) clearRegionInputs(); });
+        }
+        region.addEventListener("change", () => {
+            saveCondition(); activeRegion = region.value; regionDirty = false; regionTouched.clear();
+            const draft = conditionDrafts.get(activeRegion), condition = source?.conditions?.find(c => c.region === activeRegion);
+            conditionClear.checked = !!draft?.clear;
+            if (draft?.clear) { clearRegionInputs(); return; }
+            const cell = condition ? resolver.specifiedClass(condition.components?.cell ?? condition.cssClass) : {}, font = condition ? resolver.specifiedClass(condition.components?.r ?? condition.cssClass) : {};
+            const value = (props: Readonly<Record<string, string | null>> | undefined, key: string, fallback: string): string => props && Object.prototype.hasOwnProperty.call(props, key) ? props[key] ?? "" : fallback;
+            conditionFill.value = value(draft?.cell, "background-color", cell["background-color"] ?? "");
+            conditionBorder.value = value(draft?.cell, "border", borderValue(draft?.cell ?? cell));
+            conditionBold.checked = value(draft?.font, "font-weight", font["font-weight"] ?? "") === "bold";
+            for (const [role, input] of componentInputs) {
+                const name = condition?.components?.[role === "paragraph" ? "p" : role === "font" ? "r" : role], props = draft?.[role] ?? (name ? resolver.specifiedClass(name) : {});
+                input.value = Object.entries(props).filter(([, v]) => typeof v === "string").map(([k, v]) => k + ":" + v).join(";");
+            }
+        });
+        const deleteCondition = document.createElement("button"); deleteCondition.type = "button"; deleteCondition.textContent = "删除当前条件格式";
+        deleteCondition.addEventListener("click", () => { if (region.value) { conditionClear.checked = true; regionDirty = true; clearRegionInputs(); saveCondition(); } }); table.append(deleteCondition);
+        const refreshKind=():void=>{table.hidden=kind.value!=="table";paragraph.hidden=kind.value==="character";linked.parentElement!.hidden=kind.value==="table";next.parentElement!.hidden=outline.parentElement!.hidden=kind.value!=="paragraph";const selected=linked.value;linked.replaceChildren();for(const [id,title]of [["","无"],...known.filter(s=>s.styleId!==source?.styleId&&s.kind===(kind.value==="paragraph"?"character":kind.value==="character"?"paragraph":"__none")).map(s=>[s.styleId,s.name??s.styleId])]){const option=document.createElement("option");option.value=id!;option.textContent=title!;linked.append(option);}linked.value=selected;};kind.addEventListener("change",refreshKind);refreshKind();
         for(const {input}of tableFields)input.addEventListener("change",()=>{input.dataset.changed="true";});
         const changed = new Set<string>();
         for (const [key, input] of inputs)
@@ -94,7 +129,7 @@ export class WordStylesPane {
                 }
             }
             saveCondition(); const roles={table:tableProperties,cell:{} as Record<string,string|null>,row:{} as Record<string,string|null>};for(const {role,key,input}of tableFields)if(input.dataset.changed)roles[role][key]=input.value?key==="padding"&&!/[A-Za-z%]/.test(input.value)?input.value+"pt":input.value:null;
-            const input: WordStyleInput = { styleId: id, name: name.value, aliases: aliases.value, kind: kind.value as WordStyleInput["kind"], basedOn: base.value || null, nextStyleId: next.value || null, linkedStyleId: linked.value || null, outlineLevel: outline.value === "" ? null : Number(outline.value), qFormat: qformat.checked, uiPriority: Number(priority.value), default: defaultStyle.checked, ...Object.fromEntries(Object.entries(flags).map(([key,input])=>[key,input.checked])),...(kind.value==="table"?{rowBandSize:Number(rowBand.value),columnBandSize:Number(columnBand.value),cell:roles.cell,row:roles.row}:{}), font: fontProperties, paragraph: paragraphProperties, table: tableProperties, resetFont: resetFont.checked, resetParagraph: resetParagraph.checked, resetTable: resetTable.checked, ...(conditionDrafts.size ? {conditions:[...conditionDrafts.values()]} : {}) };
+            const input: WordStyleInput = { styleId: id, name: name.value, aliases: aliases.value, kind: kind.value as WordStyleInput["kind"], basedOn: base.value || null, linkedStyleId: linked.value || null, qFormat: qformat.checked, uiPriority: Number(priority.value), default: defaultStyle.checked, ...Object.fromEntries(Object.entries(flags).map(([key,input])=>[key,input.checked])),...(kind.value==="table"?{rowBandSize:Number(rowBand.value),columnBandSize:Number(columnBand.value),cell:roles.cell,row:roles.row}:{}), font: fontProperties, ...(kind.value!=="character"?{paragraph:paragraphProperties,outlineLevel:outline.value===""?null:Number(outline.value),nextStyleId:next.value||null,resetParagraph:resetParagraph.checked}:{}), table: tableProperties, resetFont: resetFont.checked, resetTable: resetTable.checked, ...(conditionDrafts.size ? {conditions:[...conditionDrafts.values()]} : {}) };
             await editor.session.defineWordStyle(input);
             this.open(id);
         });
@@ -102,7 +137,7 @@ export class WordStylesPane {
             await editor.commands.applyStyle(source.styleId); });
         const replacement = wordDialogChoice(body, "删除后的替代样式", known.filter(s => s.kind === source?.kind && s.styleId !== source?.styleId).map(s => [s.styleId, s.name ?? s.styleId] as const));
         const deleteButton=button("删除并替换全文引用", async () => { if (source) {
-            await editor.session.deleteWordStyle(source.styleId, replacement.value); this.open(replacement.value); } }); deleteButton.disabled=!source||!!source.default||!replacement.options.length||fromSelection;
+            await editor.session.deleteWordStyle(source.styleId, replacement.value); this.open(replacement.value); } }); deleteButton.disabled=!source||!!source.default||["Normal","DefaultParagraphFont","TableNormal"].includes(source.styleId)||!replacement.options.length||fromSelection;
         const builtins = document.createElement("div");
         builtins.style.gridColumn = "1/-1";
         body.append(builtins);
