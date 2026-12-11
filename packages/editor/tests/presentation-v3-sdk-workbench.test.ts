@@ -21,7 +21,7 @@ window.createPresentationWorkbench = async (host = document.getElementById("host
  return {instance,session,store,failures,relay};
 };` });
 });
-beforeEach(async () => { await harness.page.reload(); });
+beforeEach(async () => { await harness.page.setViewportSize({ width: 1280, height: 900 }); await harness.page.reload(); });
 afterAll(async () => { await harness?.close(); });
 
 it("shows real contextual tabs and preserves one stage and slide across readonly/edit modes", async () => {

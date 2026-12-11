@@ -48,14 +48,14 @@ export function createWorkbenchDialog(document: Document, options: WorkbenchDial
   const reconcileTabs = (): void => { const current = choices[active]; if (!current || current.button.disabled || current.button.hidden) select(choices.findIndex(item => !item.button.disabled && !item.button.hidden)); };
   const showError = (reason: unknown): void => { alert.textContent = reason instanceof Error ? reason.message : String(reason); alert.hidden = false; };
   const dispose = (): void => { if (disposed) return; disposed = true; if (dialog.open) dialog.close(); stopLabels?.(); stopLabels = undefined; dialog.remove(); };
-  const close = (): void => { if (!busy && dialog.open) { dialog.close(); restoreOnce(); } else if (!busy) dispose(); };
+  const close = (): void => { if (!busy && dialog.open) { dispose(); restoreOnce(); } else if (!busy) dispose(); };
   const restore = (): void => {
     const changed = options.selectionKey ? options.selectionKey() !== selection : false;
     if (options.restoreFocus) options.restoreFocus(submitted, changed); else if (!changed && trigger?.isConnected) trigger.focus({ preventScroll: true });
   };
   let restored = false;
   const restoreOnce = (): void => { if (restored) return; restored = true; restore(); };
-  dialog.addEventListener("close", () => { if (!disposed) { restoreOnce(); dispose(); } });
+  dialog.addEventListener("close", () => { if (!disposed) { dispose(); restoreOnce(); } });
   dialog.addEventListener("cancel", event => { event.preventDefault(); close(); });
   dialog.addEventListener("keydown", event => {
     if (event.key !== "Enter" || event.isComposing || event.defaultPrevented || (event.target as Element).matches("textarea,select,button")) return;
@@ -73,7 +73,7 @@ export function createWorkbenchDialog(document: Document, options: WorkbenchDial
       const invalid = Array.from(dialog.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>("input,select,textarea")).find(field => !field.checkValidity());
       if (invalid) { const index = choices.findIndex(item => item.panel.contains(invalid)); if (index >= 0) { choices[index]!.button.hidden = false; choices[index]!.button.disabled = false; select(index); } invalid.focus(); invalid.reportValidity(); showError(invalid.validationMessage); return; }
       busy = true; accept.disabled = cancel.disabled = true; alert.hidden = true;
-      void Promise.resolve().then(options.onSubmit).then(() => { if (!disposed) { submitted = true; busy = false; dialog.close(); restoreOnce(); } }, reason => { if (!disposed) { busy = false; accept.disabled = cancel.disabled = false; showError(reason); } });
+      void Promise.resolve().then(options.onSubmit).then(() => { if (!disposed) { submitted = true; busy = false; dispose(); restoreOnce(); } }, reason => { if (!disposed) { busy = false; accept.disabled = cancel.disabled = false; showError(reason); } });
     });
   }
   return { dialog, content, footer,

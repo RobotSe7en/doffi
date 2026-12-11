@@ -86,7 +86,7 @@ export class PresentationV3TextTools {
   }
   private dialog(title: string, submit: () => Promise<void>): WorkbenchDialog {
     const key = this.key(), editor = this.host.editor(), ui = createWorkbenchDialog(this.host.root().ownerDocument, { title, width: "574px", container: this.host.root(), selectionKey: () => this.key(), restoreFocus: (_submitted, changed) => { editor.previewTextFormat(null); if (!changed && !this.disposed) editor.focusTextSelection(); }, onSubmit: async () => { editor.previewTextFormat(null); if (key !== this.key()) throw new DocumentError("RevisionConflict", "属性窗口打开后选区已改变，请重新打开。" ); await this.host.run(() => { if (key !== this.key()) throw new DocumentError("RevisionConflict", "属性命令等待期间选区已改变，请重新打开。" ); return submit(); }); } });
-    this.dialogs.add(ui); ui.dialog.addEventListener("close", () => { editor.previewTextFormat(null); this.dialogs.delete(ui); }); return ui;
+    this.dialogs.add(ui); ui.dialog.addEventListener("close", () => { this.dialogs.delete(ui); if (!this.dialogs.size) editor.previewTextFormat(null); }); return ui;
   }
   openFontDialog(tab: "字体" | "字符间距" = "字体"): void {
     const state = this.state(), changed: Record<string, unknown> = {}, disposers: (() => void)[] = [];

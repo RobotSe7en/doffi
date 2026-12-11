@@ -36,7 +36,8 @@ export function createWordFontControls(
     current.dialog.style.width = "675px";
     current.content.style.minHeight = "574px";
     panel = current.dialog;
-    panel.addEventListener("close",()=>{controller?.abort();panel=undefined;});
+    const ownController = controller, ownPanel = panel;
+    panel.addEventListener("close",()=>{ownController.abort();if(panel===ownPanel)panel=undefined;});
     const fontTab = current.tab("字体"), advancedTab = current.tab("高级");
     const fontGrid = document.createElement("div"), effects = document.createElement("fieldset"), preview = document.createElement("div");
     fontGrid.className = "dialog-grid"; fontGrid.style.gridTemplateColumns = "minmax(120px,224px) 124px 70px"; effects.innerHTML = "<legend>效果</legend>";

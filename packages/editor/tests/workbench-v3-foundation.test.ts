@@ -213,3 +213,34 @@ window.regressions = { createWorkbenchComboBox, createWorkbenchColorMenu, create
     expect(h.errors).toEqual([]);
   } finally { await h.close(); }
 });
+
+
+it("removes dialogs before restoring focus while retaining queued native close events", async () => {
+  const h = await createWorkbenchV3Browser({ entry: `
+import { createWorkbenchDialog } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/workbench-v3/dialog.ts")};
+window.createDialog = createWorkbenchDialog;` });
+  try {
+    const result = await h.page.evaluate(async () => {
+      const create = (window as unknown as Record<string, any>).createDialog, container = document.getElementById("host")!;
+      const results: unknown[] = [];
+      for (const submit of [false, true]) {
+        let next: any, closed = 0, restored = 0, resolve!: () => void;
+        const done = new Promise<void>(yes => { resolve = yes; });
+        const first = create(document, { title: "旧窗口", container, ...(submit ? { onSubmit: async () => {} } : {}), restoreFocus: (submitted: boolean) => {
+          restored++; const removed = !first.dialog.isConnected;
+          next = create(document, { title: "新窗口", container }); next.show();
+          results.push({ removed, current: container.querySelector("dialog") === next.dialog, submitted }); resolve();
+        } });
+        first.dialog.addEventListener("close", () => { closed++; }); first.show();
+        if (submit) first.footer.querySelector(".primary").click(); else first.close();
+        await done; await new Promise(yes => setTimeout(yes, 40));
+        results.push({ closed, restored, nextOpen: next.dialog.open, current: container.querySelector("dialog") === next.dialog }); next.dispose();
+      }
+      return results;
+    });
+    expect(result).toEqual([
+      { removed: true, current: true, submitted: false }, { closed: 1, restored: 1, nextOpen: true, current: true },
+      { removed: true, current: true, submitted: true }, { closed: 1, restored: 1, nextOpen: true, current: true },
+    ]); expect(h.errors).toEqual([]);
+  } finally { await h.close(); }
+});
