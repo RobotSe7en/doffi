@@ -25,4 +25,3 @@ export const wordWorkbenchStyles: string = `
 
 [data-word-format-painter]{cursor:crosshair!important}[data-word-format-painter] *{cursor:crosshair!important}
 `;
-
