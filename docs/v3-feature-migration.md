@@ -2400,3 +2400,74 @@ Core CRDT fuzz 原始输出：五副本 10,024 操作 1849.99ms（生成 262.06m
 约束核对：scripts 仍为 **16**，相对 `26fa6f73` 无 scripts 差异；未设置 `DOFFI_UPDATE_ACCEPTANCE=1`；外部 `/home/danny/stress-600p.docx` 仅交给官方基准，未复制／提交外部原稿或 fonts/local。`definition-overlay.ts` WeakMap、`state.ts` 的 this.resolver、Word galleryCatalog 和 Workbook lastProbe 守卫保持。全部已测热路径摘要计数为 **0**；每个原始 JSON 的计数路径与 fresh 状态见 `final-constraints.json`。完整本机通过不代表未执行的 Node 流水线性能或新的原生 Office／WPS、OS IME、精确旧浏览器实机证据。
 
 **当前源码 Apple M5 性能验收：待复测**。
+
+
+### 阶段 3 最终收口补丁（2026-12-11，基于 `54aee43b`）
+本轮按用户计划直接在 `feat/v3-migration-daily-editing` 实施，未使用子代理或临时 worktree。共享弹窗 `9452d6b1` → Word `ba4ea405` → Workbook `b61669ec` → Presentation `2debd166` 顺序提交；`37aea442` 加强两份不同 PNG 的原生资产回归，`6ecc529c` 修正新增测试的严格类型，是最终实现／测试源码。后续提交仅记录验收文档。没有 push、publish、提交／合并 main 或启动阶段 4。
+用户列出的 7 项 P1、5 项 P2 和 3 处微性能清理均已实现，并增加 **17 项自动回归**（没有新增测试文件）。本轮功能收口不等同于全部性能门禁通过；下列 i3 原始失败继续保留，等待 M5 复测。
+- **共享弹窗及闭包**：关闭和成功提交先同步 dispose／移除，再恢复焦点；直接 dispose 不恢复焦点，原生 close 监听仍收到队列事件。字体窗回调只释放自己的 controller／panel；PPT 旧 close 不清新窗预览；Presentation beforeEach 恢复默认 1280×900。foundation 新回归覆盖成功提交／close 后立刻打开新窗及排队 close 事件，Word／PPT 浏览器回归覆盖旧回调隔离。
+- **Word 列表及资产**：窗格按当前 listLevel 打开，已有／续编命令透传后续组选项。选中 parts 应用请求级别，following 保留各自有效级别（缺省为 0），排除乱序重叠目标；一次事务和 Undo 完整恢复。定义编辑／重启保存仍被引用的既有 CAS 资产；不 flush 即导出 DOCX，再 importDocx 重开，验证旧级别和新级别的不同 PNG 均保留。清除图片的级别不带入死引用。
+- **Word 样式及剪贴板**：null 简写清除同时删除 border／padding／margin 的展开键；表格窗格删除重复控件，兼容展开属性，按五角色管理条件区域，仅实际编辑才保存草稿，保留显式 null 和 clear、手填 CSS 与继承。字符样式不发送段落／大纲／后续样式，保护三个基础样式。编号标识符、属性和 level 经校验并编码 CSS，剥离未经目标文档授权的图片路径；生成及重绑仅使用 specifiedClass，避免默认值压过 Heading1。样式复制按组件传递、按角色检测冲突，布尔标志归一化并覆盖条带大小。端到端验证同文档无误报冲突、跨文档五组件及条件格式不污染。
+- **Word 窗口及状态**：段落底纹 aria-valuetext、级联边框及颜色／预设回显、行距预设与编辑回退、混合 select 和空值提交防护、字符位置混合态均补齐。共享渲染器回归同时检查编辑及 readonly 预览下的标题字号／字色和行内取消边框。段落属性比较移到 run 外，每段双遍键比较、无 Set 分配；空段参与混合态，非空尾段 offset 0 不被放宽纳入；run 混合已饱和仍继续检查段落混合态。CSS 正则扫描增加 overwritten.size 守卫，following 列表按 chunk 建 parentById，移除内层 find。
+- **Workbook／Presentation**：命名样式内外层同步无填充／纯色／渐变／图案，外层色重置 tint／native alpha；三个 split 控件补图标，PPT 混合字符间距无错误 active。第 11 项原测试及断言未改，通过缓存中的临时 Vitest transform 另跑 900×700；默认 1280×900 及三轮完整文件均通过。
+环境：Ubuntu VM / Intel Core i3-10100，Node `v24.13.0`，pnpm `10.28.2`，Chromium `156.0.8078.4`；fonts/local 不存在，继续使用仓库既有 OFL 字体。 本轮验收命令严格串行，均由 `/usr/bin/time -p` 保存 stdout／stderr、real／user／sys 和原始退出码；未控制宿主其它后台任务，不据此把失败归因或改记为通过。
+完整账本与原始日志位于 `.cache/v3-stage3-100pct-polish/`：`results.json`、`development-results.json`、`environment.json`、`final-constraints.json` 及 `SHA256SUMS`。全仓测试 **151 文件 / 1681 项通过**；独立 Plain JS／React 19／Node 消费 4 项、原生输出重开 3 项、工作台 8 项连续三轮、foundation 7 项连续三轮、Presentation 22 项连续三轮、Node 渲染服务和 LAN HTTP Smoke 均通过。Smoke 三格式 sameCanvas=true、2 个 classic Worker、wordPrintPages=1、errors=[]。
+| 日志 | 实际命令 | real / user / sys（秒） | 原始退出码 |
+| --- | --- | ---: | ---: |
+| `diff-check.log` | `git diff --check main...HEAD` | 0.03 / 0.02 / 0.00 | 0 |
+| `scripts-count.log` | `test "$(ls -1 scripts \| wc -l)" -eq 16 && test -z "$(git diff 54aee43b -- scripts)" && ls -1 scripts \| wc -l` | 0.01 / 0.00 / 0.00 | 0 |
+| `build.log` | `pnpm run build` | 12.71 / 19.79 / 1.58 | 0 |
+| `boundaries.log` | `pnpm run check:boundaries` | 2.10 / 3.19 / 0.16 | 0 |
+| `compat.log` | `pnpm run check:compat` | 3.95 / 5.41 / 0.26 | 0 |
+| `types.log` | `pnpm run typecheck:built` | 34.62 / 52.78 / 2.22 | 0 |
+| `vitest.log` | `pnpm exec vitest run --maxWorkers=1` | 535.05 / 585.55 / 64.89 | 0 |
+| `package-consumption.log` | `pnpm exec vitest run --maxWorkers=1 tests/package-consumption.test.ts` | 32.51 / 42.42 / 3.07 | 0 |
+| `playground-output.log` | `pnpm exec vitest run --maxWorkers=1 tests/playground-v3-output.test.ts` | 1.80 / 2.02 / 0.32 | 0 |
+| `workbench-1.log` | `pnpm exec vitest run --maxWorkers=1 tests/playground-v3-workbench.test.ts` | 36.38 / 24.92 / 6.17 | 0 |
+| `workbench-2.log` | `pnpm exec vitest run --maxWorkers=1 tests/playground-v3-workbench.test.ts` | 35.56 / 25.91 / 6.11 | 0 |
+| `workbench-3.log` | `pnpm exec vitest run --maxWorkers=1 tests/playground-v3-workbench.test.ts` | 33.85 / 23.74 / 5.79 | 0 |
+| `foundation-1.log` | `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/workbench-v3-foundation.test.ts` | 5.95 / 5.46 / 1.01 | 0 |
+| `foundation-2.log` | `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/workbench-v3-foundation.test.ts` | 6.02 / 5.79 / 1.07 | 0 |
+| `foundation-3.log` | `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/workbench-v3-foundation.test.ts` | 5.68 / 6.00 / 0.93 | 0 |
+| `presentation-1.log` | `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/presentation-v3-sdk-workbench.test.ts` | 10.50 / 5.33 / 0.93 | 0 |
+| `presentation-2.log` | `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/presentation-v3-sdk-workbench.test.ts` | 11.75 / 5.27 / 0.93 | 0 |
+| `presentation-3.log` | `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/presentation-v3-sdk-workbench.test.ts` | 10.73 / 5.34 / 0.92 | 0 |
+| `node-render.log` | `(cd packages/node && pnpm exec vitest run tests/render-service.test.ts)` | 5.59 / 3.93 / 0.87 | 0 |
+| `smoke.log` | `node scripts/v3-wave-b-smoke.mjs` | 7.35 / 7.14 / 1.42 | 0 |
+| `crdt-fuzz.log` | `pnpm exec vitest run --maxWorkers=1 --silent=false packages/core/tests/kernel-crdt-fuzz.test.ts` | 3.27 / 4.13 / 0.32 | 1 |
+| `benchmark-word.log` | `env DOFFI_STRESS_DOCX=/home/danny/stress-600p.docx node scripts/phase2-4-word-acceptance.mjs` | 320.88 / 62.42 / 6.17 | 1 |
+| `benchmark-workbook.log` | `node scripts/phase3-2-workbook-ui-benchmark.mjs` | 12.63 / 11.23 / 2.86 | 1 |
+| `benchmark-presentation.log` | `node scripts/phase4-2-presentation-ui-benchmark.mjs` | 7.41 / 4.95 / 0.54 | 0 |
+| `benchmark-node.log` | `node scripts/phase5-1-node-benchmark.mjs` | 14.89 / 18.65 / 0.85 | 1 |
+
+四项官方基准各实际运行一次，退出码 **1 / 1 / 0 / 1**。旧报告覆盖前备份为 `previous-benchmark-*.json`，本轮报告为 `fresh-benchmark-*.json`；每个 fresh-report 的生成时间均晚于命令开始时间。脚本、阈值、负载及原有断言未改，未重跑求绿或在 i3 上调时延。
+| 本轮 JSON | SHA-256 | fresh-report |
+| --- | --- | --- |
+| `fresh-benchmark-word.json` | `0b50f4c576104c097aa6d13ba1484095b4a82605429c280793f0c0859745bc95` | true |
+| `fresh-benchmark-workbook.json` | `5166514d3c3e4455f5cec5c47a57ea987bce4d6744d498a44eaaddda8654bb1b` | true |
+| `fresh-benchmark-presentation.json` | `43ee1a54e15b362bc8ba71427cc3db283ec2587fe08f8a80496047f25d4461a3` | true |
+| `fresh-benchmark-node.json` | `5407b0f205b8a4e78551fdb8802ebf5e325026ed3b476eb9c9abb68777c0f330` | true |
+
+**Word**：realOriginalMeasured=true，实际测量合成来源、未修改外部原稿与内存 TOC 变体；非时延条件全部通过，三组 errors=[]，源恢复／Undo、锚点修订、冷片／剪贴板／IME／表格／Agent／DOM／释放条件均保留。外部原稿无原生 TOC，tocApplicable=false、tocMs=null，不冒充已测原生 TOC。下表为本次原始毫秒值；冷首屏、DOM、模式切换均在原门槛内，其余时延按原断言判定。
+| 指标 / 原门槛 | 合成 1760 页来源 | 外部原稿 | 内存 TOC 变体 |
+| --- | ---: | ---: | ---: |
+| TOC <1000 | 1674.1999999284744 | 不适用 | 1681.5 |
+| 样式 <50 | 64.70000004768372 | 211.89999997615814 | 150.5 |
+| 合并 <50 | 56.60000002384186 | 101.5 | 145.60000002384186 |
+| 修订 <300 | 44.10000002384186 | 1654.1999999284744 | 1707.6000000238419 |
+| 输入 max <50 | 30.5 | 95 | 40.39999997615814 |
+| 审阅 max <30 | 41.60000002384186 | 227.5 | 57.200000047683716 |
+
+**Workbook**：500,000 行／10,000,000 实际单元格／5,000 公式，非时延条件通过，errors=[]、pageErrors=[]；frame p95=16.700000000000728ms，掉帧 0。120 次逐帧 paint 中 1 次超限，原值为 `[17.59999990463257]`ms，原要求 every-frame <16ms；不能以 p95 通过替代逐帧门禁。
+**Presentation**：200 页官方基准 passed=true；冷开 246.80000007152557ms，冷跳第 150 页 9.800000071525574ms，frame p95=16.800000000000182ms，掉帧 1；所有原门禁通过。
+**Node**：三种大纲均完成测量，下表原门槛均为 <10ms，readChunk／assetDigest 均为 0。Workbook 时延断言失败后按原脚本停止，**pipelines=[]，DOCX／XLSX／PPTX 三条流水线性能测量未执行**；已通过的独立包消费和渲染功能测试不替代这部分性能证据。
+| 大纲 | 原始毫秒值 | readChunk | assetDigest |
+| --- | ---: | ---: | ---: |
+| document | 7.4079320000000735 | 0 | 0 |
+| presentation | 6.572806000000128 | 0 | 0 |
+| workbook | 11.193718000000445 | 0 | 0 |
+
+**Core CRDT fuzz 单独实跑保留失败**：该文件在全仓测试中通过；后续指定的 `--silent=false` 独立运行是 6/7 通过、退出 1。五副本 10,024 操作 1876.54ms（生成 300.62ms／合并 569.01ms），10,100 次顺序／中间编辑 41.35ms；5,000 次中间编辑／200 marks 为 **272.7491530000002ms / 原 <250ms**，正确性断言先通过，随后仅时间断言失败。擦除 51,200 字节后快照 51,763 → 830 字节。保留全部原始输出、退出码 1 和阈值；没有重跑求绿或调优。后续四项基准在此计时失败记录后继续串行执行。
+开发期失败及修正均保留在同名日志和 `development-results.json`：首轮新夹具缺少列表定义、误用快照资产接口；随后改用持久 Kernel 夹具建隐式 0 级；新渲染测试没有叶级 wrapper、空段夹具的尾 chunk 未加载；无填充外层实际回显 transparent；最终新增测试的数组索引／exactOptionalPropertyTypes 两处类型问题。类型检查退出 2 的完整首轮账本在 `attempt1/`，更正后重新从构建开始最终源验收。此前记录的 413.39999997615814ms / 原 <400ms 挂载失败、全部既有 i3／M5 历史结果及其覆盖边界均未删除或改记。
+约束核对：scripts 仍为 **16**，逐文件 SHA-256 与 `54aee43b` 完全相同；未设置 DOFFI_UPDATE_ACCEPTANCE=1。外部原稿 SHA-256 `74c6f8467971c7c6ab192ca89b089ad8eab1344fe8a519d377820334628de6df`，前后未改变，未复制入库；fonts/local 没有跟踪文件。全部 17 个已测热路径摘要计数均为 **0**，完整 JSON 路径及 fresh 状态见 `final-constraints.json`。没有新增原生 Office／WPS、真实 OS IME 或精确旧浏览器实机证据；本轮 Chromium 自动化不代替这些既有边界。
+**当前源码 Apple M5 性能验收：待复测**。保留当前分支；等待 MacBook Air M5 对本次源码复测全绿后，再决定是否合并 main。
