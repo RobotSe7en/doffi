@@ -1,15 +1,22 @@
 import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
-import { createWorkbenchV3Browser, workbenchRepository } from "./workbench-v3-harness.js";
+import { createWorkbenchV3Browser, workbenchRepository, reactWorkbenchTestHelpers } from "./workbench-v3-harness.js";
 const bytes = new Uint8Array(readFileSync(new URL("../../../examples/xlsx/02-styles-dates.xlsx", import.meta.url)));
 const entry = `
+${reactWorkbenchTestHelpers}
+window.setReactControlValue = setReactControlValue;
+
 import {DocumentError as DialogError} from "@doffi/core";
 import * as core from ${JSON.stringify(workbenchRepository + "/packages/core/src/index.ts")};
-import {mountWorkbookV3Workbench} from ${JSON.stringify(workbenchRepository + "/packages/editor/src/workbench-v3/workbook-workbench.ts")};
+import {WorkbookWorkbench} from ${JSON.stringify(workbenchRepository + "/packages/editor/src/react-workbench/workbook/WorkbookWorkbench.tsx")};
 import {importXlsxToChunkedPackage,exportChunkedPackageToXlsx} from ${JSON.stringify(workbenchRepository + "/packages/office/src/xlsx-v3/codec.ts")};
-import {createWorkbookFormatDialog} from ${JSON.stringify(workbenchRepository + "/packages/editor/src/workbench-v3/workbook-format-dialog.ts")};
+import {WorkbookFormatDialog} from ${JSON.stringify(workbenchRepository + "/packages/editor/src/react-workbench/workbook/WorkbookFormatDialog.tsx")};
 import {resolvePreviewFontsInScope} from ${JSON.stringify(workbenchRepository + "/packages/render/src/index.ts")};
-import {createWorkbookSheetDialog} from ${JSON.stringify(workbenchRepository + "/packages/editor/src/workbench-v3/workbook-sheet-dialog.ts")};
+import {WorkbookSheetDialog} from ${JSON.stringify(workbenchRepository + "/packages/editor/src/react-workbench/workbook/WorkbookSheetDialog.tsx")};
+function mountWorkbookWorkbench(container, session, options = {}) { const adapter = mountReactWorkbench(container, WorkbookWorkbench, { ...options, session }); const handle = adapter.handle; return new Proxy(handle, { get(target, key) { if (key === "update") return next => adapter.update(next); if (key === "dispose") return () => adapter.dispose(); if (key === "setTab") return id => flushSync(() => target.setTab(id)); if (key === "setAgentRuns") return ids => flushSync(() => target.setAgentRuns(ids)); const value = Reflect.get(target, key, target); return typeof value === "function" ? value.bind(target) : value; } }); }
+function mountDialog(Component, options) { const container = document.createElement("div"); options.root.append(container); const root = createRoot(container); const dispose = () => { flushSync(() => root.unmount()); container.remove(); }; flushSync(() => root.render(createElement(Component, { ...options, open: true, onClose: dispose }))); const dialog = container.querySelector("dialog"); return { dialog, show() {}, dispose }; }
+function createWorkbookFormatDialog(options) { return mountDialog(WorkbookFormatDialog, options); }
+function createWorkbookSheetDialog(root, session, editor, run) { return mountDialog(WorkbookSheetDialog, {root, session, editor, run}); }
 window.dialogApi={createWorkbookFormatDialog,createWorkbookSheetDialog,resolvePreviewFontsInScope,DialogError};
 window.createDaily = async()=>{
  const store=new core.InMemoryWorkbookChunkStore({formatVersion:2,documentId:'daily-ui',kind:'workbook',outline:[],chunkIndex:{},assetIndex:{},versionVector:{}});
@@ -17,7 +24,7 @@ window.createDaily = async()=>{
  let session=core.createWorkbookKernelSession({actorId:'seed',store,clientOptions:{inlineFallback:true}});await session.open();let sheet=session.getStyles().workbook.sheets[0].sheetId;await session.setCell(sheet,0,0,{value:1234.567});await session.flush();await session.dispose();
  session=core.createWorkbookKernelSession({actorId:'daily',store,clientOptions:{workerUrl:'/workbook-worker.js'}});await session.open();let loads=0;
  const fonts=[{family:'Doffi Sans SC',aliases:['Daily Font'],load:async()=>{loads++;return(await fetch('/fonts/sans-regular.woff2')).arrayBuffer()}}];
- const wb=mountWorkbookV3Workbench(window.mountRoot??document.getElementById('host'),session,{mode:'edit',fonts,onError:error=>window.reported.push(String(error))});await wb.ready;await wb.settled();
+ const wb=mountWorkbookWorkbench(window.mountRoot??document.getElementById('host'),session,{mode:'edit',fonts,onError:error=>window.reported.push(String(error))});await wb.ready;await wb.settled();
  const css=async(row=0,column=0)=>{const cell=await session.getCell(sheet,row,column),{workbook,themeCss}=session.getStyles(),e=workbook.styles[cell.styleId||0],r=new core.SourceStyleResolver([themeCss],core.DEFAULT_DOCUMENT_READ_LIMITS);return r.get({tag:'td',attrs:{class:e?.cssClass||'',style:e?.css||''},parent:{tag:'section',attrs:{class:'xlsx-theme'},parent:undefined}})};
  window.daily={core,store,session,wb,fonts,css,sheet,loads:()=>loads,export:async()=>{await session.flush();const result=await exportChunkedPackageToXlsx(store),next=new core.InMemoryWorkbookChunkStore({formatVersion:2,documentId:'reopen',kind:'workbook',outline:[],chunkIndex:{},assetIndex:{},versionVector:{}});await importXlsxToChunkedPackage(result.bytes,next,{documentId:'reopen'});const s=core.createWorkbookKernelSession({actorId:'reopen',store:next,clientOptions:{inlineFallback:true}});await s.open();const resultStyles=s.getStyles(),cell=await s.getCell(resultStyles.workbook.sheets[0].sheetId,0,0);await s.dispose();return{styles:resultStyles,cell}}};return window.daily;
 }; window.reported=[];
@@ -106,7 +113,7 @@ it("echoes built-in number formats safely and initializes/updates both font role
       const w = window as any; await w.createDaily(); const d = w.daily, state = { ...d.wb.editor.getState().format, numberFormatCode: "", numberFormatBuiltinId: 10, ascii: '"Arial"', eastAsia: '"宋体"', fontSize: 15 };
       const dialog = w.dialogApi.createWorkbookFormatDialog({ root: d.wb.element, state, shared: d.session.getStyles().workbook, apply: async () => {}, selectionKey: () => "same", restoreFocus() {} }); dialog.show();
       const code = dialog.dialog.querySelector('[aria-label="数字格式代码"]').value, category = dialog.dialog.querySelector('[aria-label="数字分类"]').value, preview = dialog.dialog.querySelector('[aria-label="字体预览"]'), initialized = preview.style.fontFamily === 'Arial, 宋体' && preview.style.fontSize === "15pt";
-      const cjk = dialog.dialog.querySelector('[aria-label="中文字体"]'); cjk.value = "楷体"; cjk.dispatchEvent(new Event("change", { bubbles: true })); const changed = preview.style.fontFamily.includes("楷体");
+      const cjk = dialog.dialog.querySelector('[aria-label="中文字体"]'); (window as any).setReactControlValue(cjk, "楷体"); cjk.dispatchEvent(new Event("change", { bubbles: true })); const changed = preview.style.fontFamily.includes("楷体");
       dialog.dispose(); const unsupported = w.dialogApi.createWorkbookFormatDialog({ root: d.wb.element, state: { ...state, numberFormatBuiltinId: 163 }, shared: d.session.getStyles().workbook, apply: async () => {}, selectionKey: () => "same", restoreFocus() {} }); const unknown = unsupported.dialog.querySelector('[aria-label="数字格式代码"]').value; unsupported.dispose();
       await d.session.formatRanges([{ sheetId: d.sheet, from: { row: 0, column: 0 }, to: { row: 0, column: 0 } }], {}, { numberFormatBuiltinId: 10 }); await d.wb.settled(); await d.wb.executeCommand("named-style-new"); const named = d.wb.element.querySelector('dialog [aria-label="数字格式"]').value;
       await d.wb.dispose(); await d.session.dispose(); return { code, category, initialized, changed, unknown, named, errors: w.reported };
