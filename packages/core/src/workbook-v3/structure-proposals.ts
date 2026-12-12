@@ -10,6 +10,7 @@ import type { WorkbookV3CellOperationValue } from "./cell-operations.js";
 import { workbookTileId } from "./types.js";
 
 const sheetId = z.string().min(1), index = z.number().int().min(0).max(1048576);
+const newSheetId = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,239}$/);
 const schema = z.discriminatedUnion("kind", [
     z.strictObject({ kind: z.literal("axis"), sheetId, axis: z.enum(["row", "column"]), action: z.enum(["insert", "delete"]),
         index, count: z.number().int().min(1).max(1048576), formatSource: z.enum(["before", "after", "none"]).optional() }),
@@ -19,6 +20,11 @@ const schema = z.discriminatedUnion("kind", [
     z.strictObject({ kind: z.literal("rename"), sheetId, name: WorkbookSheetSchema.shape.name,
         visibility: z.enum(["visible", "hidden", "veryHidden"]).optional() }),
     z.strictObject({ kind: z.literal("deleteSheet"), sheetId }),
+    z.strictObject({ kind: z.literal("addSheet"), sheetId, newSheetId, beforeSheetId: sheetId.optional(), name: WorkbookSheetSchema.shape.name.optional() }),
+    z.strictObject({ kind: z.literal("copySheet"), sheetId, newSheetId, beforeSheetId: sheetId.optional(), name: WorkbookSheetSchema.shape.name,
+        nameConflicts: z.array(z.strictObject({ nameId: z.string(), name: z.string() })).optional() }),
+    z.strictObject({ kind: z.literal("axisHidden"), sheetId, axis: z.enum(["row", "column"]),
+        indices: z.array(index).min(1).max(250000), hidden: z.boolean() }),
     z.strictObject({ kind: z.literal("moveSheet"), sheetId, beforeSheetId: sheetId.optional() }),
     z.strictObject({ kind: z.literal("visibility"), sheetId, visibility: z.enum(["visible", "hidden", "veryHidden"]) }),
 ]);
@@ -77,6 +83,8 @@ export function rebaseSuggestion(op: OpEnvelope, origin: WorkbookProposalOrigin,
     if (payload.key === "structure") {
         let command = structureProposal(op);
         if (!current.sheets.some(sheet => sheet.sheetId === command.sheetId)) return lost;
+        const beforeSheetId = "beforeSheetId" in command ? command.beforeSheetId : undefined;
+        if (beforeSheetId !== undefined && !current.sheets.some(sheet => sheet.sheetId === beforeSheetId)) return lost;
         for (const edit of transition) {
             if (edit.sheetId !== command.sheetId) continue;
             if (command.kind === "axis" && command.axis === edit.axis) {
@@ -84,6 +92,10 @@ export function rebaseSuggestion(op: OpEnvelope, origin: WorkbookProposalOrigin,
                 if (index === undefined || command.action === "delete" &&
                     workbookV3ShiftIndex(command.index + command.count - 1, edit) !== index + command.count - 1) return lost;
                 command = { ...command, index };
+            } else if (command.kind === "axisHidden" && command.axis === edit.axis) {
+                const indices = command.indices.flatMap(index => workbookV3ShiftIndex(index, edit) ?? []);
+                if (indices.length !== command.indices.length) return lost;
+                command = { ...command, indices };
             } else if (command.kind === "merge") {
                 const range = workbookV3ShiftRange(command.range, edit);
                 if (!range) return lost;

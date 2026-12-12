@@ -1023,11 +1023,28 @@ export class WorkbookKernelSession {
     private async setFreezeNow(sheetId: string, rows: number, columns: number): Promise<void> {
         const sheet = this.engine.sheet(sheetId); if (!Number.isSafeInteger(rows) || !Number.isSafeInteger(columns) || rows < 0 || columns < 0 || rows >= sheet.rowCount || columns >= sheet.columnCount) throw new Error("Invalid frozen pane."); await this.structuralEdit(catalog => ({ ...catalog, sheets: catalog.sheets.map(s => s.sheetId === sheetId ? { ...s, metadata: { ...workbookV3SheetMetadata(s), frozen: { rows, columns } } as unknown as KernelValue } : s) }));
     }
-    addSheet(name?: string, options: { beforeSheetId?: string } = {}): Promise<string> { return this.mutate(async () => {
-        let index = 1; while (this.engine.shared.sheets.some(s => s.name.toLowerCase() === `sheet${index}`.toLowerCase())) index++;
-        const sheetId = `sheet-${this.options.actorId.replace(/[^A-Za-z0-9_-]/g, "_")}-${this.sequence + 1}`, sheet = { sheetId, name: name ?? `Sheet${index}`, rowCount: 1000, columnCount: 26, tileIds: [] };
-        await this.structuralEdit(catalog => { const sheets = [...catalog.sheets], index = options.beforeSheetId === undefined ? sheets.length : sheets.findIndex(sheet => sheet.sheetId === options.beforeSheetId); if (index < 0) throw new DocumentError("InvalidOperation", "Unknown worksheet insertion target."); sheets.splice(index, 0, sheet); return { ...catalog, sheets }; }); return sheetId;
-    }); }
+    async addSheet(name?: string, options: { beforeSheetId?: string } = {}): Promise<string> {
+        const before = options.beforeSheetId;
+        if (this.options.actorKind === "agent") {
+            const newSheetId = this.appearanceId("sheet");
+            await this.proposeStructure({ kind: "addSheet", sheetId: this.engine.shared.sheets[0]!.sheetId, newSheetId,
+                ...(name === undefined ? {} : { name }), ...(before === undefined ? {} : { beforeSheetId: before }) });
+            return newSheetId;
+        }
+        return this.mutate(() => this.addSheetNow(`sheet-${this.options.actorId.replace(/[^A-Za-z0-9_-]/g, "_")}-${this.sequence + 1}`, name, before));
+    }
+    private async addSheetNow(sheetId: string, name?: string, beforeSheetId?: string): Promise<string> {
+        await this.structuralEdit(catalog => {
+            let number = 1;
+            while (catalog.sheets.some(sheet => sheet.name.toLowerCase() === "sheet" + number)) number++;
+            const sheet = { sheetId, name: name ?? "Sheet" + number, rowCount: 1000, columnCount: 26, tileIds: [] };
+            const sheets = [...catalog.sheets], index = beforeSheetId === undefined ? sheets.length : sheets.findIndex(item => item.sheetId === beforeSheetId);
+            if (index < 0) throw new DocumentError("InvalidOperation", "Unknown worksheet insertion target.");
+            sheets.splice(index, 0, sheet);
+            return { ...catalog, sheets };
+        });
+        return sheetId;
+    }
     moveSheet(sheetId: string, beforeSheetId?: string): Promise<void> {
         if (this.options.actorKind === "agent") return this.proposeStructure({ kind: "moveSheet", sheetId, ...(beforeSheetId ? { beforeSheetId } : {}) });
         return this.mutate(() => this.moveSheetNow(sheetId, beforeSheetId));
@@ -1042,9 +1059,20 @@ export class WorkbookKernelSession {
     private async setSheetVisibilityNow(sheetId: string, visibility: "visible" | "hidden" | "veryHidden"): Promise<void> {
         this.engine.sheet(sheetId); if (!["visible", "hidden", "veryHidden"].includes(visibility)) throw new DocumentError("InvalidOperation", "Invalid worksheet visibility."); await this.structuralEdit(catalog => ({ ...catalog, sheets: catalog.sheets.map(sheet => sheet.sheetId === sheetId ? { ...sheet, metadata: { ...workbookV3SheetMetadata(sheet), visibility } as unknown as KernelValue } : sheet) }));
     }
-    copySheet(sheetId: string, name: string, options: { beforeSheetId?: string; nameConflicts?: readonly { nameId: string; name: string }[] } = {}): Promise<string> { const config = { ...options, nameConflicts: options.nameConflicts?.map(choice => ({ ...choice })) }; return this.mutate(async () => {
+    async copySheet(sheetId: string, name: string, options: { beforeSheetId?: string; nameConflicts?: readonly { nameId: string; name: string }[] } = {}): Promise<string> {
+        const config = { ...(options.beforeSheetId !== undefined ? { beforeSheetId: options.beforeSheetId } : {}),
+            ...(options.nameConflicts ? { nameConflicts: options.nameConflicts.map(choice => ({ ...choice })) } : {}) };
+        if (this.options.actorKind === "agent") {
+            const newSheetId = this.appearanceId("sheet");
+            await this.proposeStructure({ kind: "copySheet", sheetId, newSheetId, name, ...config });
+            return newSheetId;
+        }
+        return this.mutate(() => this.copySheetNow(sheetId, name, this.appearanceId("sheet"), config));
+    }
+    private async copySheetNow(sheetId: string, name: string, addedId: string,
+        config: { beforeSheetId?: string | undefined; nameConflicts?: readonly { nameId: string; name: string }[] | undefined }): Promise<string> {
         const source = this.engine.sheet(sheetId); WorkbookSheetSchema.shape.name.parse(name); if (this.engine.shared.sheets.some(sheet => sheet.name.toUpperCase() === name.toUpperCase())) throw new DocumentError("InvalidOperation", "工作表名称已存在。"); if (config.beforeSheetId !== undefined) this.engine.sheet(config.beforeSheetId);
-        await this.ensureChunksLoaded(source.tileIds); const addedId = this.appearanceId("sheet"), catalog = this.catalog(), plan = prepareWorkbookSheetCopy(catalog.sheets.map(workbookV3SheetMetadata), catalog.definedNames as unknown as import("../contracts/workbook.js").WorkbookDefinedName[], workbookV3SheetMetadata(source), name, addedId, config.nameConflicts ?? [], () => this.appearanceId("sheet-copy"));
+        await this.ensureChunksLoaded(source.tileIds); const catalog = this.catalog(), plan = prepareWorkbookSheetCopy(catalog.sheets.map(workbookV3SheetMetadata), catalog.definedNames as unknown as import("../contracts/workbook.js").WorkbookDefinedName[], workbookV3SheetMetadata(source), name, addedId, config.nameConflicts ?? [], () => this.appearanceId("sheet-copy"));
         const cells: { sheetId: string; row: number; column: number; cell: WorkbookV3Cell }[] = [];
         for (const [id, tile] of this.engine.tiles) if (id.startsWith(sheetId + ".t")) for (let at = 0; at < tile.types.length; at++) if (tile.types[at] || tile.styleIds[at]) { const row = tile.tileRow * 256 + at % 256, column = tile.tileCol * 32 + Math.floor(at / 256), cell = this.engine.getCell(sheetId, row, column); cells.push({ sheetId: addedId, row, column, cell: cell.formula ? { ...cell, value: null, formula: plan.rewrite(cell.formula, { row, column }) } : { ...cell } }); if (cells.length >= 1000000) throw new DocumentError("ResourceLimitExceeded", "工作表复制超过单步操作预算。"); }
         const copiedTableSources = plan.tableSources.map(mapping => {
@@ -1053,13 +1081,27 @@ export class WorkbookKernelSession {
         });
         const { nativePart, sourceNativePart, ...base } = source, added = { ...base, sheetId: addedId, name, tileIds: [], ...((nativePart ?? sourceNativePart) ? { sourceNativePart: nativePart ?? sourceNativePart } : {}), metadata: plan.metadata as unknown as KernelValue, copiedTableSources };
         await this.structuralEdit(before => { const sheets = [...before.sheets], at = config.beforeSheetId === undefined ? sheets.length : sheets.findIndex(sheet => sheet.sheetId === config.beforeSheetId); sheets.splice(at, 0, added); return { ...before, sheets, definedNames: [...before.definedNames as unknown as KernelValue[], ...plan.names as unknown as KernelValue[]], axisSizes: [...before.axisSizes, ...before.axisSizes.filter(size => size.sheetId === sheetId).map(size => ({ ...size, sheetId: addedId }))], richTextCells: [...before.richTextCells, ...before.richTextCells.filter(cell => cell.sheetId === sheetId).map(cell => ({ ...cell, sheetId: addedId }))], ...(before.filterOverrides[sheetId] ? { filterOverrides: { ...before.filterOverrides, [addedId]: before.filterOverrides[sheetId]! } } : {}) }; }, undefined, undefined, () => cells); return addedId;
-    }); }
-    setAxisHidden(sheetId: string, axis: "row" | "column", indices: readonly number[], hidden: boolean): Promise<void> { const owned = [...new Set(indices)]; return this.mutate(async () => {
-        const sheet = this.engine.sheet(sheetId); if (!["row", "column"].includes(axis) || typeof hidden !== "boolean" || !owned.length || owned.length > 250000 || owned.some(index => !Number.isSafeInteger(index) || index < 0 || index >= (axis === "row" ? sheet.rowCount : sheet.columnCount))) throw new DocumentError("InvalidOperation", "行列隐藏操作超过有效范围或单步 250000 项预算。");
-        const catalog = this.catalog(), updates = new Map(catalog.axisSizes.map(size => [this.axisKey(size.sheetId, size.axis, size.index), size]));
-        for (const index of owned) { const key = this.axisKey(sheetId, axis, index), previous = updates.get(key); updates.set(key, { ...previous, sheetId, axis, index, pixels: previous?.pixels ?? null, hidden, opId: { actor: this.options.actorId, seq: this.sequence + 1 }, clock: this.clock + 1 }); }
-        await this.structuralEdit(before => ({ ...before, axisSizes: [...updates.values()] }));
-    }); }
+    }
+    setAxisHidden(sheetId: string, axis: "row" | "column", indices: readonly number[], hidden: boolean): Promise<void> {
+        const owned = [...new Set(indices)];
+        if (this.options.actorKind === "agent") return this.proposeStructure({ kind: "axisHidden", sheetId, axis, indices: owned, hidden });
+        return this.mutate(() => this.setAxisHiddenNow(sheetId, axis, owned, hidden));
+    }
+    private async setAxisHiddenNow(sheetId: string, axis: "row" | "column", indices: readonly number[], hidden: boolean): Promise<void> {
+        const sheet = this.engine.sheet(sheetId);
+        if (!["row", "column"].includes(axis) || typeof hidden !== "boolean" || !indices.length || indices.length > 250000 ||
+            indices.some(index => !Number.isSafeInteger(index) || index < 0 || index >= (axis === "row" ? sheet.rowCount : sheet.columnCount)))
+            throw new DocumentError("InvalidOperation", "行列隐藏操作超过有效范围或单步 250000 项预算。");
+        await this.structuralEdit(catalog => {
+            const updates = new Map(catalog.axisSizes.map(size => [this.axisKey(size.sheetId, size.axis, size.index), size]));
+            for (const index of indices) {
+                const key = this.axisKey(sheetId, axis, index), previous = updates.get(key);
+                updates.set(key, { ...previous, sheetId, axis, index, pixels: previous?.pixels ?? null, hidden,
+                    opId: { actor: this.options.actorId, seq: this.sequence + 1 }, clock: this.clock + 1 });
+            }
+            return { ...catalog, axisSizes: [...updates.values()] };
+        });
+    }
     updateSheet(sheetId: string, changes: { name?: string; visibility?: "visible" | "hidden" | "veryHidden" }): Promise<void> { return this.changeSheet(sheetId, changes.name ?? this.engine.sheet(sheetId).name, changes.visibility); }
     renameSheet(sheetId: string, name: string): Promise<void> { return this.changeSheet(sheetId, name); }
     deleteSheet(sheetId: string): Promise<void> { return this.changeSheet(sheetId); }
@@ -1159,6 +1201,7 @@ export class WorkbookKernelSession {
             if (!overlay.has(key)) {
                 overlay.set(key, op);
                 this.overlays.set(op.branchId, overlay);
+                if (op.payload.kind === "map-set" && op.payload.key === "structure") this.ensureMetadataTile(op.chunkId);
                 if (!this.origins.has(key)) this.origins.set(key, this.proposalOrigin());
                 this.suggestionChanged(this.projectProposal(op).operation);
             }
@@ -1893,6 +1936,9 @@ export class WorkbookKernelSession {
             case "freeze": return this.setFreezeNow(command.sheetId, command.rows, command.columns);
             case "rename": return this.changeSheetNow(command.sheetId, command.name, command.visibility);
             case "deleteSheet": return this.changeSheetNow(command.sheetId);
+            case "addSheet": await this.addSheetNow(command.newSheetId, command.name, command.beforeSheetId); return;
+            case "copySheet": await this.copySheetNow(command.sheetId, command.name, command.newSheetId, command); return;
+            case "axisHidden": return this.setAxisHiddenNow(command.sheetId, command.axis, command.indices, command.hidden);
             case "moveSheet": return this.moveSheetNow(command.sheetId, command.beforeSheetId);
             case "visibility": return this.setSheetVisibilityNow(command.sheetId, command.visibility);
         }
