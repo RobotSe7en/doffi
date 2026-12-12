@@ -38,6 +38,7 @@ export interface ColumnarTile {
 }
 export interface WorkbookV3Sheet {
     readonly rulesChanged?: boolean;
+    readonly ruleVersions?: Readonly<Record<string,string>>;
     readonly hyperlinksChanged?: boolean;
     readonly tableVersions?: Readonly<Record<string, string>>;
     readonly objectHyperlinks?: readonly import("../contracts/workbook.js").WorkbookObjectHyperlink[];

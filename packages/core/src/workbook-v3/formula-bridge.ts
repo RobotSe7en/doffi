@@ -90,6 +90,19 @@ export class WorkbookFormulaBridge {
         this.ensureIndex();
         this.formatter = createWorkbookNumberFormatter({ dateSystem: store.shared.dateSystem, ...(hostLocale ? { hostLocale } : {}), ...(store.shared.locale ? { documentLocale: store.shared.locale } : {}) });
     }
+    /** Evaluate an input in isolation, including custom validation formulas
+     * referring to the proposed value. The live columnar cell is never mutated. */
+    withCandidate(sheetId:string,row:number,column:number,input:WorkbookV3Cell):WorkbookModel {
+        const value=this.scalarCell(sheetId,row,column,input), base=this.model;
+        return {...base,getCell:(id,r,c)=>id===sheetId && r===row && c===column?value:base.getCell(id,r,c),
+            readWindow: query=>{
+                const items=base.readWindow(query);
+                if (query.sheetId!==sheetId||row<query.row||row>=query.row+query.rows||column<query.column||column>=query.column+query.columns) return items;
+                const result=items.filter(c=>c.row!==row||c.column!==column);
+                if(value)result.push(value);
+                return result;
+            }};
+    }
     private scalarCell(sheetId: string, row: number, column: number, cell: WorkbookV3Cell): WorkbookCell | undefined {
             if (cell.value === null && cell.formula === undefined)
                 return undefined;

@@ -45,3 +45,48 @@ describe("Node v3 complete current-source render assembly", () => {
     });
 
 });
+
+it("assembles current range threads and replies and excludes removed bodies without damaging adjacent objects", async () => {
+    const store = await nativeStore("xlsx", "xlsx/10-modern-threads.xlsx");
+    const session = createWorkbookKernelSession({ actorId: "comment-print", store, clientOptions: {inlineFallback:true} });
+    await session.open();
+    const threads = () => session.getStyles().workbook.sheets[0]!.commentThreads!;
+    const sheetId = session.getStyles().workbook.sheets[0]!.sheetId;
+    const dropped = threads()[0]!;
+    const range = {from:{row:7,column:1},to:{row:9,column:2}};
+    try {
+        await session.editComment(sheetId, {kind:"delete",id:dropped.id,version:dropped.version});
+        await session.editComment(sheetId, {kind:"add",format:"modern",range,author:"甲",text:"新预算 & <b>正文</b>"});
+        const target = () => {
+            const last = threads().at(-1)!;
+            return {id:last.id,version:last.version};
+        };
+        await session.editComment(sheetId, {kind:"reply",...target(),author:"乙",text:"已核对"});
+        await session.editComment(sheetId, {kind:"resolve",...target(),resolved:true});
+        await session.flush();
+    } finally { await session.dispose(); }
+    const files = await assembleWorkbookForRender(store);
+    const current = openDocument(files, {kind:"workbook"}).snapshot();
+    expect(current.annotations).toHaveLength(2);
+    expect(current.annotations.some(a => a.annotationId === dropped.id)).toBe(false);
+    const created = current.annotations.find(a => a.author?.name === "甲")!;
+    expect(created).toMatchObject({status:"resolved",anchor:{kind:"cells",sheetId,ranges:[range]},replies:[{author:{name:"乙"}}]});
+    expect(current.content!.html).toContain("新预算 &amp; &lt;b&gt;正文&lt;/b&gt;");
+    expect(current.content!.html).toContain("已核对");
+    expect(current.metadata.workbook.comments).toHaveLength(2);
+});
+
+it("assembles a new classic note without a pre-existing auxiliary part", async () => {
+    const store = await nativeStore("xlsx","xlsx/01-values-text.xlsx");
+    const session = createWorkbookKernelSession({actorId:"notes",store,clientOptions:{inlineFallback:true}});
+    await session.open();
+    try {
+        await session.editComment(session.getStyles().workbook.sheets[0]!.sheetId, {kind:"add",format:"classic",author:"A",text:"印刷",
+            range:{from:{row:1,column:1},to:{row:1,column:1}}});
+        await session.flush();
+    } finally { await session.dispose(); }
+    const snapshot = openDocument(await assembleWorkbookForRender(store),{kind:"workbook"}).snapshot();
+    expect(snapshot.content!.html).toContain("印刷");
+    expect(snapshot.annotations).toHaveLength(1);
+    expect(snapshot.metadata.workbook.comments![0]?.format).toBe("classic");
+});

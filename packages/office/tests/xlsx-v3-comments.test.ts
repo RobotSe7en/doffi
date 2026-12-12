@@ -52,6 +52,7 @@ it("round trips a new thread alongside the original classic rich note, undo and 
     await s.redo();expect(head().status).toBe("resolved");
     const bytes=await book.save();
     expect(strFromU8(unzipSync(bytes)["xl/comments/comment1.xml"]!)).toContain("Noto Sans CJK SC");
+    expect(strFromU8(unzipSync(bytes)["xl/drawings/comments.vml"]!)).toContain("margin-left:80pt;margin-top:30pt;width:150pt;height:75pt");
     const reopened=await open(bytes);
     expect(reopened.threads()).toHaveLength(2);
     expect(reopened.threads().find(t=>t.format==="modern")).toMatchObject({status:"resolved",root:{text:"预算 & 费用"},replies:[{text:"核实完成"}]});

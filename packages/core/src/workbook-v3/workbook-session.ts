@@ -4,6 +4,7 @@ import { clearContent, planContentTransfer, destinationArea, containsPoint, encl
 import type { WorkbookClearOptions, WorkbookGridPaste, WorkbookPasteOptions, WorkbookPasteTarget } from "./range-content.js";
 import { ownWorkbookRecord, areaKey } from "./owned-record.js";
 import { editName, type WorkbookNameEdit } from "./names.js";
+import { changeRule, containsValidation } from "./rules.js";
 import { changePrint } from "./print.js";
 import { cloneWorkbookComments, editWorkbookComments, commentEditSchema, type WorkbookV3CommentEdit } from "./comments.js";
 import { structureCommand, structureProposal, rebaseSuggestion } from "./structure-proposals.js";
@@ -1105,6 +1106,12 @@ export class WorkbookKernelSession {
         const overlaps = (r: typeof range): boolean => r.from.row <= to.row && r.to.row >= from.row && r.from.column <= to.column && r.to.column >= from.column;
         await this.structuralEdit(catalog => ({ ...catalog, ...(centerStyles ? { styles: centerStyles } : {}), ...(centerModel ? { cellStyles: centerModel, themeCss: centerTheme! } : {}), sheets: catalog.sheets.map(s => { if (s.sheetId !== range.sheetId) return s; const metadata = workbookV3SheetMetadata(s), merges = metadata.merges.filter(r => !overlaps({ ...r, sheetId: s.sheetId })); for (const prior of metadata.merges.filter(r => overlaps({ ...r, sheetId: s.sheetId }))) if (merge && (prior.from.row < from.row || prior.from.column < from.column || prior.to.row > to.row || prior.to.column > to.column)) throw new Error("A merge cannot partially overlap another merge."); return { ...s, metadata: { ...metadata, merges: merge ? [...merges, { from, to }] : merges } as unknown as KernelValue }; }) }), at => merge && at.sheetId === range.sheetId && at.row >= from.row && at.row <= to.row && at.column >= from.column && at.column <= to.column && (at.row !== from.row || at.column !== from.column) ? { ...at, cell: { value: null, ...(at.cell.styleId !== undefined ? { styleId: at.cell.styleId } : {}) } } : at, { kind: "scope", range }, () => centerCell ? [centerCell] : []);
     }
+    editRule(sheetId:string, edit:import("./rules.js").WorkbookRuleEdit):Promise<void> {
+        const command=structureCommand({kind:"rules",sheetId,edit});
+        if(this.options.actorKind==="agent")return this.proposeStructure(command);
+        if(command.kind!=="rules")throw new Error("Invalid rule request.");
+        return this.mutate(()=>this.structuralEdit(catalog=>changeRule(catalog,sheetId,command.edit)));
+    }
     setPrintSettings(sheetId:string,print:import("../contracts/workbook.js").WorkbookPrint,version:string|null=this.engine.sheet(sheetId).printVersion??null):Promise<void> {
         const command=structureCommand({kind:"print",sheetId,print,version});
         if (this.options.actorKind==="agent") return this.proposeStructure(command);
@@ -1891,18 +1898,36 @@ export class WorkbookKernelSession {
             return result;
         });
     }
-    async readConditionalRules(sheetId: string, coordinates: readonly { readonly row: number; readonly column: number }[], signal?: KernelAbortSignal): Promise<WorkbookRuleReadResponse> {
+    async validateCellInput(sheetId:string,row:number,column:number,value:WorkbookV3Cell) {
+        this.check();
+        await this.writeQueue;
+        const rule=containsValidation(this.engine.sheet(sheetId),row,column);
+        if (!rule || rule.kind==="none") return;
+        const response=await this.projectRules(sheetId,[{row,column}],undefined,{...value});
+        return response.cells[0]?.validation;
+    }
+    readConditionalRules(sheetId:string,coordinates:readonly {readonly row:number;readonly column:number}[],signal?:KernelAbortSignal):Promise<WorkbookRuleReadResponse> {
+        return this.projectRules(sheetId,coordinates,signal);
+    }
+    private async projectRules(sheetId: string, coordinates: readonly { readonly row: number; readonly column: number }[], signal?: KernelAbortSignal,candidate?:WorkbookV3Cell): Promise<WorkbookRuleReadResponse> {
         this.check(); this.engine.sheet(sheetId);
         if (!Array.isArray(coordinates) || coordinates.length > DEFAULT_WORKBOOK_RULE_LIMITS.maxCells) throw new Error("Rule viewport exceeds its cell budget.");
         for (const coordinate of coordinates) this.engine.tileId(sheetId, coordinate.row, coordinate.column);
-        const model = this.formulas.model, snapshot = model.snapshot(), sheet = snapshot.metadata.workbook.sheets.find(sheet => sheet.sheetId === sheetId)!;
+        const model = candidate ? this.formulas.withCandidate(sheetId,coordinates[0]!.row,coordinates[0]!.column,candidate) : this.formulas.model;
+        const snapshot = model.snapshot(), sheet = snapshot.metadata.workbook.sheets.find(sheet => sheet.sheetId === sheetId)!;
         const sampled = new Map<string, WorkbookScaleStatistics>();
-        const watch = [...sheet.conditionalRules ?? [], ...sheet.dataValidations ?? []].flatMap(rule => rule.ranges.map(range => ({ sheetId, ...range })));
+        const relevant = [...sheet.conditionalRules ?? [], ...sheet.dataValidations ?? []].filter(rule=>rule.ranges.some(r=>
+            coordinates.some(c=>c.row>=r.from.row && c.row<=r.to.row && c.column>=r.from.column && c.column<=r.to.column)));
+        const watch = relevant.flatMap(rule => rule.ranges.map(range => ({ sheetId, ...range })));
         return this.background(watch, signal, async task => {
         const areas: import("../workbook/reference.js").WorkbookReferenceArea[] = coordinates.map(coordinate => ({ sheetId, from: coordinate, to: coordinate }));
         const intersects = (rule: { readonly ranges: readonly import("../runtime.js").DeepReadonly<import("../contracts/workbook.js").WorkbookRange>[] }, coordinate: { readonly row: number; readonly column: number }): boolean => rule.ranges.some(range => coordinate.row >= range.from.row && coordinate.row <= range.to.row && coordinate.column >= range.from.column && coordinate.column <= range.to.column);
         let steps = 0;
-        for (const rule of [...sheet.conditionalRules ?? [], ...sheet.dataValidations ?? []]) {
+        if (candidate?.formula) {
+            const at={sheetId,...coordinates[0]!};
+            workbookExpressionDependencies(model,parseFormula(candidate.formula,at),at,()=>{if(++steps>DEFAULT_WORKBOOK_RULE_LIMITS.maxSteps)throw new Error("Rule dependency budget exceeded.");},area=>areas.push(area));
+        }
+        for (const rule of relevant) {
             const matched = coordinates.filter(coordinate => intersects(rule, coordinate));
             if (!matched.length) continue;
             if (rule.kind === "colorScale") {
@@ -1925,6 +1950,7 @@ export class WorkbookKernelSession {
             cells += (area.to.row - area.from.row + 1) * (area.to.column - area.from.column + 1);
             if (cells > DEFAULT_WORKBOOK_RULE_LIMITS.maxValues) throw new Error("Rule dependency range exceeds its value budget.");
         }
+        task.watch([...unique.values()]);
         await this.loadAreas([...unique.values()]);
         const current = model.snapshot();
         task.guard();
@@ -2288,6 +2314,7 @@ export class WorkbookKernelSession {
             }
             case "table": await this.editTableNow(command.sheetId, command.edit); return;
             case "hyperlink": return this.structuralEdit(catalog => editWorkbookLink(catalog, this.engine.shared, command.sheetId, command.edit));
+            case "rules":return this.structuralEdit(catalog=>changeRule(catalog,command.sheetId,command.edit));
             case "print":return this.structuralEdit(catalog=>changePrint(catalog,command.sheetId,command.print,command.version));
             case "comment": return this.structuralEdit(catalog=>editWorkbookComments(catalog,command));
             case "axis": return this.changeAxisNow(command.sheetId, command.axis, command.action, command.index, command.count, command.formatSource);

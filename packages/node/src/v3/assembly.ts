@@ -1,5 +1,5 @@
 import { DetachedChunkStore } from "./detached-store.js";
-import { DocumentError, createWorkbookKernelSession, assetDigest, CellValueType } from "@doffi/core";
+import { DocumentError, projectWorkbookV3Preview, createWorkbookKernelSession, assetDigest, CellValueType } from "@doffi/core";
 import type { ChunkPackageStore, DocumentPackage, WorkbookDocumentMetadata, WorkbookSheet, WorkbookV3SharedData, KernelValue, WorkbookV3Cell, AssetDescriptor, WorkbookChunkDescriptor } from "@doffi/core";
 const bytes = (value: string): Uint8Array => new TextEncoder().encode(value);
 const escape = (value: string): string => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/\r/g, "&#13;");
@@ -68,14 +68,10 @@ export async function assembleWorkbookForRenderSession(store: ChunkPackageStore,
     await session.open();
     try {
         const shared = session.getStyles().workbook;
-        for (const sheet of shared.sheets) {
-            cancelled(options);
-            await session.ensureChunksLoaded(sheet.tileIds);
-        }
         const manifest = (await import("@doffi/core")).decodeChunkManifest(await store.readManifest()), files = new Map<string, Uint8Array>(), descriptors: WorkbookChunkDescriptor[] = [];
-        const native = (shared.nativeMetadata ?? {}) as Record<string, KernelValue>, annotations = native.annotations ?? [];
-        const extra = { ...native };
-        delete extra.annotations;
+        const preview = projectWorkbookV3Preview(shared, manifest.documentId, 0, session.getStyles().themeCss);
+        const annotations = preview.annotations, auxiliaryContent = preview.content?.html;
+        const extra = { ...preview.metadata.workbook } as WorkbookDocumentMetadata["workbook"];
         const sheets = shared.sheets.map(sheet => ({ sheetId: sheet.sheetId, name: sheet.name, visibility: "visible", defaultRowHeightPt: (sheet.defaultRowHeight ?? 20) * .75, defaultColumnWidth: 8.43, defaultCssClass: "cell-default", rowDimensions: [], columnDimensions: [], merges: [], frozen: { rows: 0, columns: 0 }, showGridLines: true, rightToLeft: false, ...(sheet.metadata ?? {}) as Partial<WorkbookSheet> })) as WorkbookSheet[];
         const sizes = (shared as unknown as {
             axisSizes?: readonly {
@@ -111,22 +107,6 @@ export async function assembleWorkbookForRenderSession(store: ChunkPackageStore,
         for (const cell of richText)
             if (!Array.isArray(cell.runs) || cell.runs.map(run => run.text).join("") !== cell.text)
                 throw new DocumentError("InvalidDocument", "A rich cell projection disagrees with its text source.");
-        for (const sheet of shared.sheets) {
-            const target = sheets.find(target => target.sheetId === sheet.sheetId)!;
-            let first = -1;
-            for (let row = 0; row <= sheet.rowCount; row++) {
-                const hidden = row < sheet.rowCount && session.store.filteredRows.get(sheet.sheetId)!.get(row);
-                if (hidden && first < 0)
-                    first = row;
-                if (!hidden && first >= 0) {
-                    target.rowDimensions = replaceDimension(target.rowDimensions, { from: first, to: row - 1, hidden: true });
-                    first = -1;
-                }
-            }
-            const state = await session.readFilterState(sheet.sheetId);
-            if (state?.state.autoFilter)
-                target.autoFilter = state.state.autoFilter;
-        }
         const assets: AssetDescriptor[] = [];
         const readAsset = budgetedAssetReader(store, options, files);
         for (const [path, ref] of Object.entries(shared.assets ?? {})) {
@@ -139,6 +119,7 @@ export async function assembleWorkbookForRenderSession(store: ChunkPackageStore,
         for (const sheet of shared.sheets)
             for (const id of sheet.tileIds) {
                 cancelled(options);
+                await session.ensureChunksLoaded([id]);
                 const tile = session.store.tiles.get(id);
                 if (!tile)
                     throw new DocumentError("InvalidDocument", "A render Tile was not loaded.");
@@ -164,12 +145,29 @@ export async function assembleWorkbookForRenderSession(store: ChunkPackageStore,
                 files.set(path, source);
                 descriptors.push({ sheetId: sheet.sheetId, row: tile.tileRow * 256, column: tile.tileCol * 32, path, sha256: assetDigest(source) });
             }
+        for (const sheet of shared.sheets) {
+            const target = sheets.find(target => target.sheetId === sheet.sheetId)!;
+            let first = -1;
+            for (let row = 0; row <= sheet.rowCount; row++) {
+                const hidden = row < sheet.rowCount && session.store.filteredRows.get(sheet.sheetId)!.get(row);
+                if (hidden && first < 0)
+                    first = row;
+                if (!hidden && first >= 0) {
+                    target.rowDimensions = replaceDimension(target.rowDimensions, { from: first, to: row - 1, hidden: true });
+                    first = -1;
+                }
+            }
+            const state = await session.readFilterState(sheet.sheetId);
+            if (state?.state.autoFilter)
+                target.autoFilter = state.state.autoFilter;
+            else if (state) delete target.autoFilter;
+        }
         files.set("styles.css", bytes(session.getStyles().themeCss || '.cell-default{font-family:serif;font-size:11pt}'));
         files.set("metadata.json", bytes(JSON.stringify(metadata)));
         files.set("annotations.json", bytes(JSON.stringify(annotations)));
-        if (shared.auxiliaryContent)
-            files.set("content.html", bytes(shared.auxiliaryContent));
-        files.set("manifest.json", bytes(JSON.stringify({ format: "doffi", formatVersion: 1, documentId: manifest.documentId, kind: "workbook", revision: 0, chunks: descriptors, styles: ["styles.css"], metadata: "metadata.json", annotations: "annotations.json", assets, ...shared.auxiliaryContent ? { content: "content.html" } : {} })));
+        if (auxiliaryContent)
+            files.set("content.html", bytes(auxiliaryContent));
+        files.set("manifest.json", bytes(JSON.stringify({ format: "doffi", formatVersion: 1, documentId: manifest.documentId, kind: "workbook", revision: 0, chunks: descriptors, styles: ["styles.css"], metadata: "metadata.json", annotations: "annotations.json", assets, ...auxiliaryContent ? { content: "content.html" } : {} })));
         total(files, maximum);
         const visualRules = (shared as unknown as { readonly visualRules?: readonly unknown[] }).visualRules;
         return { files, session, hasVisualRules: !!visualRules?.length };

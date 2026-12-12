@@ -1,4 +1,6 @@
 export * from "./types.js";
+export { workbookRuleVersion, containsValidation } from "./rules.js";
+export type { WorkbookRuleEdit } from "./rules.js";
 export * from "./tile.js";
 export * from "./string-pool.js";
 export * from "./bitset.js";
