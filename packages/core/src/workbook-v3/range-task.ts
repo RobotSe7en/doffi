@@ -94,8 +94,15 @@ export async function* scanTiles(store: ColumnarWorkbookStore, area: WorkbookV3R
  * half a million strings, each run and merge is interruptible. */
 async function sortPermutation(order: Uint32Array, compare: (a: number, b: number) => number, task: RangeTask): Promise<Uint32Array> {
     const step = 4096;
+    // Imported sheets often consist of long ordered runs interrupted by
+    // isolated edits. Reuse those runs, including strictly descending ones.
     for (let from = 0; from < order.length; from += step) {
-        order.subarray(from, from + step).sort(compare);
+        const end = Math.min(from + step, order.length);
+        const descending = from + 1 < end && compare(order[from]!, order[from + 1]!) > 0;
+        let i = from + 1;
+        while (i < end && (compare(order[i - 1]!, order[i]!) > 0) === descending) i++;
+        if (i < end) order.subarray(from, end).sort(compare);
+        else if (descending) order.subarray(from, end).reverse();
         await task.checkpoint();
     }
     if (order.length <= step) return order;
@@ -103,6 +110,16 @@ async function sortPermutation(order: Uint32Array, compare: (a: number, b: numbe
     for (let width = step; width < order.length; width *= 2) {
         for (let from = 0; from < order.length; from += width * 2) {
             const mid = Math.min(from + width, order.length), end = Math.min(mid + width, order.length);
+            const forward = mid === end || compare(order[mid - 1]!, order[mid]!) <= 0;
+            if (forward || compare(order[end - 1]!, order[from]!) < 0) {
+                if (forward) output.set(order.subarray(from, end), from);
+                else {
+                    output.set(order.subarray(mid, end), from);
+                    output.set(order.subarray(from, mid), from + end - mid);
+                }
+                await task.checkpoint();
+                continue;
+            }
             let a = from, b = mid;
             for (let i = from; i < end; i++) {
                 if (i % step === 0) await task.checkpoint();
@@ -121,39 +138,77 @@ export async function rowPermutation(store: ColumnarWorkbookStore, range: Workbo
     if (!Number.isInteger(records) || !keys.length || keys.length > 64 ||
         keys.some(key => !Number.isInteger(key.column) || key.column < range.from.column || key.column > range.to.column ||
             key.descending !== undefined && typeof key.descending !== "boolean")) throw new DocumentError("InvalidOperation", "Invalid sort key.");
-    const comparisons: ((a: number, b: number) => number)[] = [];
-    for (const key of keys) {
-        const types = new Uint8Array(records), numbers = new Float64Array(records), strings = new Uint32Array(records);
-        const column = key.column, input = { ...range, from: { ...range.from, column }, to: { ...range.to, column } };
+    let sorted: Uint32Array = new Uint32Array(records);
+    for (let i = 0; i < records; i++) sorted[i] = i;
+    const unique = keys.filter((key, i) => keys.findIndex(other => key.column === other.column) === i);
+    // Bound temporary values independently of the number of keys. Once a
+    // prefix has been sorted, only its equal-value groups need refinement.
+    let ranks: Uint32Array | undefined;
+    for (let cursor = 0; cursor < unique.length;) {
+        const firstKey = unique[cursor]!;
+        let left = firstKey.column, right = left;
+        const group = [];
+        while (cursor < unique.length && group.length < 4) {
+            const key = unique[cursor]!;
+            if ((key.column >>> 5) !== (left >>> 5)) break;
+            left = Math.min(left, key.column);
+            right = Math.max(right, key.column);
+            group.push({ ...key, types: new Uint8Array(records), numbers: new Float64Array(records), strings: new Uint32Array(records) });
+            cursor++;
+        }
+        const input = { ...range, from: { ...range.from, column: left }, to: { ...range.to, column: right } };
         for await (const { tile, row, endRow } of scan(input, task)) {
             if (!tile) continue;
-            for (let i = Math.ceil((row - first) / stride); first + i * stride < endRow; i++) {
-                const at = tileOffset(first + i * stride, column), type = tile.types[at]!;
-                if (type === CellValueType.Formula) {
-                    const value = tile.cachedValues?.get(at);
-                    types[i] = typeof value === "number" ? CellValueType.Number : typeof value === "boolean" ? CellValueType.Boolean :
-                        typeof value === "string" ? tile.cachedErrors?.has(at) ? CellValueType.Error : CellValueType.String : CellValueType.Blank;
-                    numbers[i] = typeof value === "number" ? value : value === true ? 1 : 0;
-                    if (typeof value === "string") strings[i] = store.strings.intern(value);
-                } else {
-                    types[i] = type;
-                    numbers[i] = tile.numbers[at]!;
-                    strings[i] = tile.stringIds[at]!;
+            for (const {column, types, numbers, strings} of group) {
+                const start = Math.ceil((row - first) / stride);
+                if (stride === 1 && !tile.formulaAstIds) {
+                    const at = tileOffset(row, column), until = at + endRow - row;
+                    types.set(tile.types.subarray(at, until), start);
+                    numbers.set(tile.numbers.subarray(at, until), start);
+                    strings.set(tile.stringIds.subarray(at, until), start);
+                    continue;
+                }
+                for (let i = start; first + i * stride < endRow; i++) {
+                    const at = tileOffset(first + i * stride, column), type = tile.types[at]!;
+                    if (type === CellValueType.Formula) {
+                        const value = tile.cachedValues?.get(at);
+                        types[i] = typeof value === "number" ? CellValueType.Number : typeof value === "boolean" ? CellValueType.Boolean :
+                            typeof value === "string" ? tile.cachedErrors?.has(at) ? CellValueType.Error : CellValueType.String : CellValueType.Blank;
+                        numbers[i] = typeof value === "number" ? value : value === true ? 1 : 0;
+                        if (typeof value === "string") strings[i] = store.strings.intern(value);
+                    } else {
+                        types[i] = type;
+                        numbers[i] = tile.numbers[at]!;
+                        strings[i] = tile.stringIds[at]!;
+                    }
                 }
             }
         }
-        const compare = createColumnarSortComparison(types, numbers, strings, store.strings, locale);
-        comparisons.push((a, b) => compare(a, b, !!key.descending));
-    }
-    const order = new Uint32Array(records);
-    for (let i = 0; i < records; i++) order[i] = i;
-    const sorted = await sortPermutation(order, (a, b) => {
-        for (const compare of comparisons) {
-            const result = compare(a, b);
-            if (result) return result;
+        const comparisons = group.map(key => {
+            const compare = createColumnarSortComparison(key.types, key.numbers, key.strings, store.strings, locale);
+            return (a: number, b: number) => compare(a, b, !!key.descending);
+        });
+        const prefix = ranks;
+        const compareKeys = (a: number, b: number) => {
+            if (prefix && prefix[a] !== prefix[b]) return prefix[a]! - prefix[b]!;
+            for (const compare of comparisons) {
+                const result = compare(a, b);
+                if (result) return result;
+            }
+            return 0;
+        };
+        sorted = await sortPermutation(sorted, (a, b) => compareKeys(a, b) || a - b, task);
+        if (cursor < unique.length) {
+            ranks = new Uint32Array(records);
+            let rank = 0;
+            for (let i = 1; i < records; i++) {
+                if ((i & 4095) === 0) await task.checkpoint();
+                if (compareKeys(sorted[i - 1]!, sorted[i]!)) rank++;
+                ranks[sorted[i]!] = rank;
+            }
+            if (rank === records - 1) break;
         }
-        return a - b;
-    }, task);
+    }
     if (stride === 1 && first === 0) return sorted;
     const expanded = new Uint32Array(count);
     for (let i = 0; i < count; i++) expanded[i] = first + sorted[Math.floor(i / stride)]! * stride + i % stride;
