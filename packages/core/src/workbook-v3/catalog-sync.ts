@@ -52,10 +52,16 @@ export function composeCatalog(current: WorkbookV3Catalog, change: CatalogChange
 /** The 256-op paging target must not split a catalog from its compensating
  * writes. Keep the original message bounds even for stored, older catalogs. */
 export function* catchUpBatches(ops: readonly OpEnvelope[]): Generator<readonly OpEnvelope[]> {
-    for (let from = 0; from < ops.length && from < 1024;) {
+    for (let from = 0; from < ops.length;) {
         let end = from;
-        while (end < ops.length && end < 1024 && end - from < 256) {
+        while (end < ops.length && end - from < 256) {
             const op = ops[end]!;
+            // A range envelope can contain a whole-sheet permutation. Keep
+            // it self-contained even when catching up several saved sorts.
+            if (op.payload.kind === "map-set" && op.payload.key === "range") {
+                if (end === from) end++;
+                break;
+            }
             let size = 1;
             if (op.payload.kind === "map-set" && op.payload.key === "catalog") {
                 const { writeCount } = op.payload.value as unknown as CatalogChange;

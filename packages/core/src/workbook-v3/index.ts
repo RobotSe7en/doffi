@@ -21,3 +21,6 @@ export * from "./styles.js";
 export * from "./fill.js";
 export { workbookV3SheetMetadata } from "./structure.js";
 export { prepareWorkbookTileReplay } from "./tile-replay.js";
+
+export type { WorkbookFindQuery, WorkbookFindOptions, WorkbookFindPage } from "./range-plan.js";
+export type { SortColumn as WorkbookSortColumn } from "./range-task.js";
