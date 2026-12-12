@@ -94,7 +94,14 @@ export class WorkbookFormulaBridge {
      * referring to the proposed value. The live columnar cell is never mutated. */
     withCandidate(sheetId:string,row:number,column:number,input:WorkbookV3Cell):WorkbookModel {
         const value=this.scalarCell(sheetId,row,column,input), base=this.model;
-        return {...base,getCell:(id,r,c)=>id===sheetId && r===row && c===column?value:base.getCell(id,r,c),
+        // Checking a single candidate must not trigger the color-scale or
+        // icon statistics for the entire column under the active cell.
+        const snapshot=():WorkbookSnapshot=>{
+            const source=base.snapshot(), book=source.metadata.workbook;
+            const sheets=book.sheets.map(sheet=>sheet.sheetId===sheetId ? {...sheet,conditionalRules:[]} : sheet);
+            return {...source,metadata:{...source.metadata,workbook:{...book,sheets}}};
+        };
+        return {...base,snapshot,getCell:(id,r,c)=>id===sheetId && r===row && c===column?value:base.getCell(id,r,c),
             readWindow: query=>{
                 const items=base.readWindow(query);
                 if (query.sheetId!==sheetId||row<query.row||row>=query.row+query.rows||column<query.column||column>=query.column+query.columns) return items;

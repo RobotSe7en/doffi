@@ -1,4 +1,5 @@
 import { SaxesParser } from "saxes";
+import { parseWorkbookFormula, printWorkbookFormula } from "@doffi/core";
 import type { WorkbookV3Cell } from "@doffi/core";
 const escape = (s: string): string => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 function address(row: number, column: number): string {
@@ -7,7 +8,14 @@ function address(row: number, column: number): string {
         name = String.fromCharCode(65 + (n - 1) % 26) + name;
     return name + (row + 1);
 }
-function cellXml(row: number, column: number, cell: WorkbookV3Cell, prefix: string): string { const q = (name: string) => prefix + name, v = cell.value, formula = cell.formula ? `<${q("f")}>${escape(cell.formula.slice(1))}</${q("f")}>` : "", type = cell.error ? ' t="e"' : typeof v === "string" ? cell.formula ? ' t="str"' : ' t="inlineStr"' : typeof v === "boolean" ? ' t="b"' : "", style = cell.styleId ? ` s="${cell.styleId}"` : ""; return `<${q("c")} r="${address(row, column)}"${type}${style}>${formula}${typeof v === "string" && !cell.formula ? `<${q("is")}><${q("t")} xml:space="preserve">${escape(v)}</${q("t")}></${q("is")}>` : v === null ? "" : `<${q("v")}>${escape(typeof v === "boolean" ? v ? "1" : "0" : String(v))}</${q("v")}>`}</${q("c")}>`; }
+// Excel's editable shorthand is not a stored current-row selector. Use the
+// formula parser to leave literal text, quoted names and escapes intact.
+export function nativeFormula(expression:string,row:number,column:number):string {
+    if (!expression.includes("[@")) return expression.slice(1);
+    const origin={row,column};
+    return printWorkbookFormula(parseWorkbookFormula(expression,origin),origin).slice(1);
+}
+function cellXml(row: number, column: number, cell: WorkbookV3Cell, prefix: string): string { const q = (name: string) => prefix + name, v = cell.value, formula = cell.formula ? `<${q("f")}>${escape(nativeFormula(cell.formula,row,column))}</${q("f")}>` : "", type = cell.error ? ' t="e"' : typeof v === "string" ? cell.formula ? ' t="str"' : ' t="inlineStr"' : typeof v === "boolean" ? ' t="b"' : "", style = cell.styleId ? ` s="${cell.styleId}"` : ""; return `<${q("c")} r="${address(row, column)}"${type}${style}>${formula}${typeof v === "string" && !cell.formula ? `<${q("is")}><${q("t")} xml:space="preserve">${escape(v)}</${q("t")}></${q("is")}>` : v === null ? "" : `<${q("v")}>${escape(typeof v === "boolean" ? v ? "1" : "0" : String(v))}</${q("v")}>`}</${q("c")}>`; }
 function preserveCellResidual(original: string, replacement: string): string {
     const parser = new SaxesParser({ xmlns: false, position: true });
     let depth = 0, openEnd = 0, start = -1;

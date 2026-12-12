@@ -5,7 +5,7 @@ import { clearContent, planContentTransfer, destinationArea, containsPoint, encl
 import type { WorkbookClearOptions, WorkbookGridPaste, WorkbookPasteOptions, WorkbookPasteTarget } from "./range-content.js";
 import { ownWorkbookRecord, areaKey } from "./owned-record.js";
 import { editName, type WorkbookNameEdit } from "./names.js";
-import { changeRule, containsValidation } from "./rules.js";
+import { changeRule, containsValidation, workbookRuleVersion } from "./rules.js";
 import { changePrint } from "./print.js";
 import { cloneWorkbookComments, editWorkbookComments, commentEditSchema, type WorkbookV3CommentEdit } from "./comments.js";
 import { structureCommand, structureProposal, rebaseSuggestion } from "./structure-proposals.js";
@@ -598,7 +598,22 @@ export class WorkbookKernelSession {
     async setCell(sheetId: string, row: number, column: number, cell: WorkbookV3Cell, options: {
         readonly branchId?: BranchId;
         readonly agentRunId?: string;
+        readonly validated?: { readonly id:string; readonly version:string; readonly cell:string };
     } = {}): Promise<readonly string[]> {
+        if (options.validated) {
+            const expected = { ...options.validated };
+            const entry = { sheetId, row, column, cell: { ...cell } };
+            const scope = { ...options };
+            return this.mutate(async () => {
+                await this.getCell(sheetId, row, column);
+                const sheet = this.engine.sheet(sheetId);
+                const rule = containsValidation(sheet, row, column);
+                if (rule?.ruleId !== expected.id || workbookRuleVersion(sheet, rule.ruleId) !== expected.version ||
+                    this.validationCellStamp(sheetId, row, column) !== expected.cell)
+                    throw new DocumentError("RevisionConflict", "验证期间目标单元格或规则已被修改。");
+                return this.applyCellEdits([entry], scope);
+            });
+        }
         return this.setCells([{ sheetId, row, column, cell }], options);
     }
     async setCells(edits: readonly { readonly sheetId: string; readonly row: number; readonly column: number; readonly cell: WorkbookV3Cell }[], options: { readonly branchId?: BranchId; readonly agentRunId?: string } = {}): Promise<readonly string[]> {
@@ -1901,13 +1916,22 @@ export class WorkbookKernelSession {
             return result;
         });
     }
+    private validationCellStamp(sheetId:string,row:number,column:number):string {
+        const id=this.engine.tileId(sheetId,row,column);
+        const stamp=this.engine.tiles.get(id)?.clocks.get(tileOffset(row,column));
+        const batch=this.journal.winner(id,row,column);
+        return this.canonicalCellStamp(batch && (!stamp || winsCell(batch,stamp)) ? batch.opId : stamp,{sheetId,row,column});
+    }
     async validateCellInput(sheetId:string,row:number,column:number,value:WorkbookV3Cell) {
         this.check();
         await this.writeQueue;
         const rule=containsValidation(this.engine.sheet(sheetId),row,column);
         if (!rule || rule.kind==="none") return;
+        const version=workbookRuleVersion(this.engine.sheet(sheetId),rule.ruleId);
         const response=await this.projectRules(sheetId,[{row,column}],undefined,{...value});
-        return response.cells[0]?.validation;
+        const validation=response.cells[0]?.validation;
+        if (!validation) return;
+        return {...validation,validated:{id:rule.ruleId,version,cell:this.validationCellStamp(sheetId,row,column)}};
     }
     readConditionalRules(sheetId:string,coordinates:readonly {readonly row:number;readonly column:number}[],signal?:KernelAbortSignal):Promise<WorkbookRuleReadResponse> {
         return this.projectRules(sheetId,coordinates,signal);

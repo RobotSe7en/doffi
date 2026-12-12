@@ -180,6 +180,8 @@ export class WorkbookV3Editor {
       if(!latest || this.disposed || this.mode!=="edit" || this.surface.sheetId!==sheetId ||
         containsValidation(latest,row,column)?.ruleId!==rule.ruleId || workbookRuleVersion(sheet,rule.ruleId)!==workbookRuleVersion(latest,rule.ruleId))
         throw new DocumentError("RevisionConflict","验证规则或目标已经改变，请重新输入。");
+      await this.session.setCell(sheetId,row,column,value,{validated:result.validated});
+      return;
     }
     await this.session.setCell(sheetId,row,column,value);
   }

@@ -1,3 +1,4 @@
+import { nativeFormula } from "./patch.js";
 import { patchWorkbookObjects } from "./object-patch.js";
 import { writeCellLinks, writeObjectLinks } from "./hyperlink-patch.js";
 import { builtInPrintNames,writePrintProperties,writePrintOptions } from "./print-patch.js";
@@ -227,12 +228,12 @@ function patchTable(source: Uint8Array, table: WorkbookTable, limits: DocumentRe
   for (const [key, enabled] of Object.entries({ showFirstColumn: table.showFirstColumn, showLastColumn: table.showLastColumn,
       showRowStripes: table.rowStripes, showColumnStripes: table.columnStripes })) setXmlAttr(style, " " + key, enabled ? "1" : "0");
   if (table.style || child(root, "tableStyleInfo", S)) replaceChild(root, "tableStyleInfo", style);
-  columns.content.splice(0, columns.content.length, ...table.columns.map(column => {
+  columns.content.splice(0, columns.content.length, ...table.columns.map((column,index) => {
     const original = originals.get(column.columnId), next = original ?? node("tableColumn", S, columns, { id: String(++maximum) });
     setXmlAttr(next, " name", xstring(column.name)); setXmlAttr(next, " totalsRowFunction", column.totalFunction);
     if (column.totalLabel !== undefined) setXmlAttr(next, " totalsRowLabel", xstring(column.totalLabel)); else deleteXmlAttr(next, " totalsRowLabel");
-    replaceChild(next, "calculatedColumnFormula", column.calculatedFormula ? node("calculatedColumnFormula", S, next, {}, [column.calculatedFormula.slice(1)]) : undefined);
-    replaceChild(next, "totalsRowFormula", column.totalFormula ? node("totalsRowFormula", S, next, {}, [column.totalFormula.slice(1)]) : undefined);
+    replaceChild(next, "calculatedColumnFormula", column.calculatedFormula ? node("calculatedColumnFormula", S, next, {}, [nativeFormula(column.calculatedFormula, table.range.from.row + Number(table.header), table.range.from.column+index)]) : undefined);
+    replaceChild(next, "totalsRowFormula", column.totalFormula ? node("totalsRowFormula", S, next, {}, [nativeFormula(column.totalFormula, table.range.to.row, table.range.from.column+index)]) : undefined);
     return next;
   })); setXmlAttr(columns, " count", String(table.columns.length));
   replaceChild(root, "autoFilter", table.autoFilter ? xml(encodeUtf8(autoFilter(table.autoFilter).replace("<autoFilter", `<autoFilter xmlns="${S}"`)), "table-filter.xml", limits, { nodes: 0 }) : undefined);

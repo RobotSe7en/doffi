@@ -19,6 +19,12 @@ function description(op:OpEnvelope):string {
   if (op.payload.kind!=="map-set" || op.payload.key!=="structure") return "工作簿";
   const command=op.payload.value as unknown as WorkbookStructureCommand;
   switch(command.kind) {
+    case "table":return "智能表 · "+(command.edit.kind==="create"?location(command.edit.range):command.edit.tableId);
+    case "drawing":return "绘图 · "+command.edit.nodeId;
+    case "hyperlink":return "超链接 · "+(command.edit.kind==="cell"?location(command.edit.range):command.edit.nodeId);
+    case "print":return "页面设置 · "+command.sheetId;
+    case "definedName":return "名称 · "+(command.edit.kind==="define"?command.edit.definition.name:command.edit.nameId);
+    case "rules":return (command.edit.kind==="validation"?"数据验证":"条件格式或规则")+" · "+("rule" in command.edit?command.edit.rule.ruleId:command.edit.ruleId);
     case "comment":return "批注 · "+("range" in command.edit ? location(command.edit.range):command.edit.id);
     case "merge":return (command.merge?"合并 ":"取消合并 ")+location(command.range);
     case "axis":return (command.action==="insert"?"插入":"删除")+command.count+(command.axis==="row"?"行":"列")+" · "+(command.index+1);
@@ -36,24 +42,56 @@ export function WorkbookReviewBar({controller:c}:WorkbookPanelProps): ReactEleme
     const all=c.session.suggestions();
     return {all,branches:Array.from(new Set(all.map(op=>op.branchId as Branch)))};
   },[c.session,c.session.suggestionVersion]);
-  const runs=Array.from(new Set([...c.agentRuns,...all.flatMap(op=>op.agentRunId?[op.agentRunId]:[]),...(host?.runs?.map(r=>r.agentRunId)??[])]));
+  const runs=useMemo(()=>Array.from(new Set([...c.agentRuns,...all.flatMap(op=>op.agentRunId?[op.agentRunId]:[]),...(host?.runs?.map(r=>r.agentRunId)??[])])),[all,c.agentRuns,host?.runs]);
   const branch=branches.find(id=>id===selected) ?? branches[0];
   const pending=useMemo(()=>branch ? all.filter(op=>op.branchId===branch):[],[all,branch]);
   const ready=c.initialized && !c.config().busy && !c.registry.queue.pending && !c.composing && !c.state.composing;
   const editable=ready && c.mode==="edit";
   const areas=c.editor.selectionRanges(), range=areas[0]!,sheetId=c.state.activeSheetId;
-  const sheet=branch && c.session.getStyles().workbook.sheets.find(s=>s.sheetId===sheetId);
-  const table=sheet && workbookV3SheetMetadata(sheet).tables?.find(t=>within(t.range,range.from.row,range.from.column));
-  const region=(op:OpEnvelope) => {
-    const at=cell(op);
-    return !!at && at.sheetId===sheetId && (scope==="table" && table ? within(table.range,at.row,at.column):areas.some(a=>within(a,at.row,at.column)));
-  };
-  const visible=scope==="global"?pending:pending.filter(region);
+  const data=branch ? c.session.getStyles().workbook:undefined;
+  const sheet=data?.sheets.find(s=>s.sheetId===sheetId);
+  const metadata=useMemo(()=>sheet && workbookV3SheetMetadata(sheet),[sheet]);
+  const table=metadata?.tables?.find(t=>within(t.range,range.from.row,range.from.column));
+  const visible=useMemo(()=>{
+    if(scope==="global") return pending;
+    if(scope==="table" && !table) return [];
+    const selected=table && scope==="table"?table.range:range;
+    const overlaps=(r:WorkbookRange)=>r.from.row<=selected.to.row && r.to.row>=selected.from.row &&
+      r.from.column<=selected.to.column && r.to.column>=selected.from.column;
+    return pending.filter(op=>{
+      const at=cell(op);
+      if(at) return at.sheetId===sheetId && within(selected,at.row,at.column);
+      if(op.payload.kind!=="map-set" || op.payload.key!=="structure")return false;
+      const change=op.payload.value as unknown as WorkbookStructureCommand;
+      if(change.sheetId!==sheetId)return false;
+      switch(change.kind) {
+        case "merge": return overlaps(change.range);
+        case "hyperlink":return change.edit.kind==="cell" && overlaps(change.edit.range);
+        case "comment":return "range" in change.edit && overlaps(change.edit.range);
+        case "table":{
+          const edit=change.edit;
+          if(edit.kind==="create")return overlaps(edit.range);
+          const prior=metadata?.tables?.find(t=>t.tableId===edit.tableId);
+          return !!prior && overlaps(prior.range) || edit.kind==="update" && !!edit.range && overlaps(edit.range);
+        }
+        case "rules":{
+          const edit=change.edit;
+          if("rule" in edit)return edit.rule.ranges.some(overlaps);
+          if(edit.kind==="visual")return edit.ranges.some(overlaps);
+          const rule=metadata?.conditionalRules?.find(r=>r.ruleId===edit.ruleId) ??
+            metadata?.dataValidations?.find(r=>r.ruleId===edit.ruleId) ??
+            data?.visualRules?.find(r=>r.sheetId===sheetId && r.ruleId===edit.ruleId);
+          return rule?.ranges.some(overlaps) ?? false;
+        }
+        default:return false;
+      }
+    });
+  },[scope,pending,table,sheetId,metadata,data?.visualRules,range.from.row,range.to.row,range.from.column,range.to.column]);
   const activeIndex=Math.max(0,visible.findIndex(op=>identity(op)===chosen));
   const current=visible[activeIndex];
   const pageSize=100, start=Math.floor(activeIndex/pageSize)*pageSize;
   const grant=host?.branches.find(b=>b.branchId===branch);
-  const permissions=grant && new Map(grant.hunks.map(h=>[h.hunkId,h]));
+  const permissions=useMemo(()=>grant && new Map(grant.hunks.map(h=>[h.hunkId,h])),[grant]);
   const canReview=(items:readonly OpEnvelope[])=>editable && items.length>0 && (!host || !!host.onReview && !!grant?.canReview &&
     items.every(item=>{const h=permissions?.get(identity(item));return !!h && !h.disabledReason;}));
   function review(items:readonly OpEnvelope[],accept:boolean) {

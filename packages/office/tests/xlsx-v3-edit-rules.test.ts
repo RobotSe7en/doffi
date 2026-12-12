@@ -63,3 +63,23 @@ it("checks all seven validation types without mutating the live cell, preserves 
     expect(await s.validateCellInput(id,8,4,{value:2})).toMatchObject({state:"unavailable"});
     await s.dispose();
 });
+
+it("rechecks the actual cell clock in the write queue after asynchronous validation prompts", async () => {
+    const {s,id,sheet}=await open();
+    try {
+        const rule={...common,kind:"whole" as const,operator:"greaterThan" as const,formulas:["=0"],errorStyle:"warning" as const};
+        await s.editRule(id,{kind:"validation",version:null,rule});
+        const input={value:-1};
+        const initial=(await s.validateCellInput(id,8,4,input))!.validated;
+        await s.setCell(id,8,5,{value:87});
+        await s.setCell(id,8,4,input,{validated:initial});
+        const other={value:-4}, checked=(await s.validateCellInput(id,8,4,other))!.validated;
+        await s.setCell(id,8,4,{value:7});
+        await expect(s.setCell(id,8,4,other,{validated:checked})).rejects.toMatchObject({code:"RevisionConflict"});
+        const after=(await s.validateCellInput(id,8,4,other))!.validated;
+        await s.editRule(id,{kind:"validation",version:workbookRuleVersion(sheet(),rule.ruleId),rule:{...rule,errorStyle:"stop"}});
+        await expect(s.setCell(id,8,4,other,{validated:after})).rejects.toMatchObject({code:"RevisionConflict"});
+        expect((await s.getCell(id,8,4)).value).toBe(7);
+        expect((await s.getCell(id,8,5)).value).toBe(87);
+    } finally {await s.dispose();}
+});

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createOpaqueId, createWorkbookKernelSession, InMemoryWorkbookChunkStore } from "@doffi/core";
-import type { WorkbookKernelSession, KernelMessageEndpoint } from "@doffi/core";
+import type { WorkbookLink, WorkbookKernelSession, KernelMessageEndpoint } from "@doffi/core";
 import type { WorkbookV3WorkbenchInstance } from "@doffi/editor/react";
 import { WorkbookWorkbench } from "@doffi/editor/react";
 import { importXlsxInWorker, exportXlsxInWorker } from "@doffi/office";
@@ -66,10 +66,22 @@ export function WorkbookV3Playground({ initialFile, onBack }: { readonly initial
   }), [busy]);
   return <main className="v3-workbench" style={{ height: "100dvh", minHeight: 0, position: "relative" }}>
     <V3HostFileInput fileInputRef={fileInputRef} kind="Workbook" extension="xlsx" busy={busy} onFile={file => { void callbacksRef.current.open(file); }} />
-    {opened && <WorkbookWorkbench fonts={wordWebFonts} session={opened.session} title={name} mode={mode} busy={busy} {...(blank ? { styleLabels: blankWorkbookStyleLabels } : {})} onModeChange={setMode} onError={report}
+    {opened && <WorkbookWorkbench onOpenHyperlink={openWorkbookLink} fonts={wordWebFonts} session={opened.session} title={name} mode={mode} busy={busy} {...(blank ? { styleLabels: blankWorkbookStyleLabels } : {})} onModeChange={setMode} onError={report}
       onWorkbenchChange={workbench => { if (!workbench) return; opened.workbench = workbench; void workbench.ready.then(() => { if (active.current === opened && opened.workbench === workbench) setBusy(false); }, failure => { if (active.current === opened && opened.workbench === workbench) { report(failure); setBusy(false); } }); }}
       hostActions={hostActions} />}
     {!opened && <div role="status">正在准备文档…<button onClick={onBack}>返回首页</button><button onClick={() => void open()}>新建工作簿</button></div>}
     {error && <div role="alert" style={{ position: "absolute", bottom: 32, left: 8, right: 8, zIndex: 20, background: "#fff0f0", color: "#9b1c1c", padding: 8 }}>{error}<button aria-label="关闭错误提示" onClick={() => setError("")}>×</button></div>}
   </main>;
+}
+
+// Local references stay inside the editor. External navigation is always a
+// user action and receives neither a handle to the host nor its referrer.
+export function openWorkbookLink(link: WorkbookLink): boolean {
+  if (!link.url) return !!link.location;
+  let target: URL;
+  try { target = new URL(link.url); } catch { return false; }
+  if (!["https:", "http:", "mailto:"].includes(target.protocol) || target.username || target.password) return false;
+  if (!window.confirm("在外部打开以下链接？\n" + target.href)) return false;
+  window.open(target.href, "_blank", "noopener,noreferrer");
+  return true;
 }
