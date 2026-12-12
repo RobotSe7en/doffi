@@ -126,7 +126,7 @@ export async function importWithScratch(bytes: Uint8Array, store: WorkbookV3Pack
             declaredReferences = integer(stringRoot, "count");
     }
     const sheetPlans: StreamingSheet[] = native.sheets.map(s => ({ sheetId: s.sheetId, name: s.name, rowCount: 1048576, columnCount: 16384, tileIds: [], nativePart: s.part }));
-    const shared: WorkbookV3SharedData = { sheets: sheetPlans, strings: [""], styles: styles.cellFormats.map((format, index) => ({ nativeStyleIndex: index, ...format }) as unknown as KernelValue), dateSystem: native.dateSystem, ...properties.locale ? { locale: properties.locale } : {}, definedNames: native.names as unknown as KernelValue, numberFormats: styles.numberFormats() as unknown as KernelValue };
+    const shared: WorkbookV3SharedData = { sheets: sheetPlans, strings: [""], styles: styles.cellFormats.map((format, index) => ({ nativeStyleIndex: index, ...format }) as unknown as KernelValue), dateSystem: native.dateSystem, ...properties.locale ? { locale: properties.locale } : {}, definedNames: native.names as unknown as KernelValue };
     const engine = new ColumnarWorkbookStore(shared), formulaIndex = new Map<string, {
         sheetId: string;
         row: number;
@@ -300,7 +300,9 @@ export async function importWithScratch(bytes: Uint8Array, store: WorkbookV3Pack
         const commentThreads=commentIndex.get(sheet.sheetId);
         if (commentThreads) sheetPlans[index]={...sheet,commentThreads};
     }
-    const nativeMetadata = JSON.parse(JSON.stringify({ themeCssClass: "xlsx-theme", calculationMode: native.calculationMode, activeSheetId: native.activeSheetId, dateSystem: native.dateSystem, names: native.names, cellStyles: styles.cellStyles(), numberFormats: styles.numberFormats(), columnWidthFontCssClass: styles.columnWidthFontCssClass(), objects: drawings.objects, objectHyperlinks: drawings.hyperlinks, charts: drawings.charts.definitions, tableStyles: tableStyles.definitions, defaultTableStyle: tableStyles.defaultStyle, stories: content.stories, comments: comments.comments, commentAuthors: comments.authors, annotations: comments.annotations })) as KernelValue;
+    // Table and rule references register differential number formats lazily.
+    const numberFormats = styles.numberFormats();
+    const nativeMetadata = JSON.parse(JSON.stringify({ themeCssClass: "xlsx-theme", calculationMode: native.calculationMode, activeSheetId: native.activeSheetId, dateSystem: native.dateSystem, names: native.names, cellStyles: styles.cellStyles(), numberFormats, columnWidthFontCssClass: styles.columnWidthFontCssClass(), objects: drawings.objects, objectHyperlinks: drawings.hyperlinks, charts: drawings.charts.definitions, tableStyles: tableStyles.definitions, defaultTableStyle: tableStyles.defaultStyle, stories: content.stories, comments: comments.comments, commentAuthors: comments.authors, annotations: comments.annotations })) as KernelValue;
     // Strip local save locations before the first content-addressed write.
     const filteredWorkbook = native.filteredRoot && encodeUtf8(serializeXml(native.filteredRoot, undefined, S));
     // Validate all retained XML before storing bytes. Native residuals preserve every
@@ -335,7 +337,7 @@ export async function importWithScratch(bytes: Uint8Array, store: WorkbookV3Pack
         }
         sheetPlans[i] = {...sheet, nativeRows: {...index, segments, byteLength: compressed.length, method: entry.method, size: entry.size, crc: entry.crc}};
     }
-    const workbook: WorkbookV3SharedData = { ...shared, cellStyles: styles.cellStyles(), ...(visualRules.length ? { visualRules } : {}), ...(richTextCells.length ? { richTextCells } : {}), sheets: sheetPlans, sourceSheets: native.sheets.map(sheet => ({ sheetId: sheet.sheetId, name: sheet.name })), strings: engine.strings.snapshot(), formulaIndex: [...formulaIndex.values()], nativeParts, nativeWorkbookPart: native.part, nativeMetadata, assets: Object.fromEntries(drawings.assets.map(asset => [asset.path, { sha256: asset.sha256, mimeType: asset.mimeType, byteLength: drawings.files.get(asset.path)!.length }])), ...content.html() ? { auxiliaryContent: content.html()! } : {} }, chunkIndex: ChunkManifest["chunkIndex"] = {};
+    const workbook: WorkbookV3SharedData = { ...shared, numberFormats: numberFormats as unknown as KernelValue, cellStyles: styles.cellStyles(), ...(visualRules.length ? { visualRules } : {}), ...(richTextCells.length ? { richTextCells } : {}), sheets: sheetPlans, sourceSheets: native.sheets.map(sheet => ({ sheetId: sheet.sheetId, name: sheet.name })), strings: engine.strings.snapshot(), formulaIndex: [...formulaIndex.values()], nativeParts, nativeWorkbookPart: native.part, nativeMetadata, assets: Object.fromEntries(drawings.assets.map(asset => [asset.path, { sha256: asset.sha256, mimeType: asset.mimeType, byteLength: drawings.files.get(asset.path)!.length }])), ...content.html() ? { auxiliaryContent: content.html()! } : {} }, chunkIndex: ChunkManifest["chunkIndex"] = {};
     for (const id of chunkIds)
         chunkIndex[id] = { snapshotPath: `chunks/${id}.snap.bin` };
     const manifest: ChunkManifest = { formatVersion: 2, documentId: options.documentId, kind: "workbook", outline: sheetPlans.filter(s => s.tileIds[0]).map(s => ({ nodeId: s.sheetId, chunkId: s.tileIds[0]!, title: s.name, level: 0 })), chunkIndex, assetIndex, versionVector: {} };

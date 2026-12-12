@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { it, expect } from "vitest";
 import { InMemoryWorkbookChunkStore, createWorkbookKernelSession, projectWorkbookV3Preview, workbookV3SheetMetadata } from "@doffi/core";
 import { importXlsxToChunkedPackage, exportChunkedPackageToXlsx } from "../src/xlsx-v3/codec.js";
@@ -18,6 +19,18 @@ async function open(input: string | Uint8Array) {
     };
     return { session, sheetId: sheet().sheetId, metadata, save };
 }
+it("includes number formats first referenced by Excel table totals in the render catalog", async () => {
+    const parts = unzipSync(readFileSync(new URL("../../../examples/xlsx/05-native-table.xlsx", import.meta.url)));
+    const table = "xl/tables/table1.xml", styles = "xl/styles.xml";
+    parts[table] = strToU8(strFromU8(parts[table]!).replace('totalsRowFunction="sum"', 'totalsRowFunction="sum" totalsRowDxfId="0"'));
+    parts[styles] = strToU8(strFromU8(parts[styles]!).replace("<dxf>", '<dxf><numFmt numFmtId="176" formatCode="#,##0.00"/>'));
+    const book = await open(zipSync(parts));
+    try {
+        const formatId = book.metadata().tables![0]!.columns[3]!.totalStyle?.numberFormatId;
+        expect(formatId).toBe("dxf-num-0");
+        expect(book.session.getStyles().workbook.numberFormats).toContainEqual({ formatId, code: "#,##0.00" });
+    } finally { await book.session.dispose(); }
+});
 it("round trips table criteria on the table part and leaves the totals row visible", async () => {
     const book = await open("05-native-table");
     const table = book.metadata().tables![0]!;
