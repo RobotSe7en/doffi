@@ -672,6 +672,9 @@ export function WorkbookHomeTab({
             c.items([
               "sort-ascending",
               "sort-descending",
+              "sort-settings",
+              "filter-settings",
+              "reapply-filter",
               "filter",
               "clear-filter",
             ])

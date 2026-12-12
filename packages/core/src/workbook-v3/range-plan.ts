@@ -25,7 +25,7 @@ export function encodeWords(values: Uint32Array): string {
     }
     return decodeText(codes);
 }
-function decodeWords(value: string, n: number): Uint32Array {
+export function decodeWords(value: string, n: number): Uint32Array {
     if (value.length !== n * 4) throw new Error("Invalid workbook batch length.");
     const words = new Uint32Array(n);
     for (let i = 0; i < n; i++) {

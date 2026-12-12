@@ -168,7 +168,7 @@ export function WorkbookWorkbench(props: WorkbookWorkbenchProps): ReactElement {
           target={c}
           onError={onError}
           renderCommand={(id, label, icon, large) =>
-            id === "filters" && ["筛选", "清除"].includes(label) ? (
+            id === "filters" && label === "筛选" ? (
               <OfficeRibbonMenu
                 label={label}
                 icon={icon}
@@ -191,7 +191,7 @@ export function WorkbookWorkbench(props: WorkbookWorkbenchProps): ReactElement {
                     }}
                   />
                 )}
-                {controls([label === "清除" ? "clear-filter" : "filter"])}
+                {controls(["filter", "filter-settings", "reapply-filter", "clear-filter"])}
               </OfficeRibbonMenu>
             ) : undefined
           }

@@ -4,6 +4,7 @@ import { DocumentError } from "@doffi/core";
 import { OfficeMenu } from "../OfficeMenu.js";
 import { OfficeIcon } from "../icons.js";
 import { OfficeDialog } from "../OfficeDialog.js";
+import { WorkbookDataDialog } from "./WorkbookDataDialog.js";
 import { WorkbookFormatDialog } from "./WorkbookFormatDialog.js";
 import { WorkbookStyleDialog } from "./WorkbookStyleDialog.js";
 import { WorkbookSheetDialog } from "./WorkbookSheetDialog.js";
@@ -746,6 +747,7 @@ export function WorkbookDialogs({
           c.notify();
         }}
       />
+      {c.dataDialog && <WorkbookDataDialog controller={c} />}
       {c.zoomDialog && <ZoomDialog controller={c} />}
       {c.axisDialog && <AxisDialog controller={c} />}
       {c.renameDialog && <RenameDialog controller={c} />}

@@ -305,3 +305,43 @@ it("finds and replaces matches on two sheets through the worker with a single un
     expect(h.errors).toEqual([]);
   } finally { await h.close(); }
 });
+
+it("submits two sort keys and a displayed-value filter using the Data ribbon without changing the header", async () => {
+  const h = await createWorkbenchV3Browser({ entry });
+  try {
+    await h.page.evaluate(async () => {
+      const w = window as unknown as Record<string, any>, { wb, session } = w.book = await w.createBook();
+      await session.setCells([[1, 1], [2, 1], [3, 0]].map(([row, value]) => ({
+        sheetId: "s1", row, column: 0, cell: { value },
+      })));
+      wb.editor.select({ from: { row: 3, column: 1 }, to: { row: 0, column: 0 } });
+      wb.setTab("data");
+      await wb.settled();
+    });
+    await h.page.getByRole("button", { name: "排序", exact: true }).click();
+    const sort = h.page.getByRole("dialog", { name: "自定义排序" });
+    await sort.getByLabel("数据包含标题").check();
+    await sort.getByRole("button", { name: "添加条件" }).click();
+    await sort.getByLabel("顺序 2").selectOption("desc");
+    await sort.getByRole("button", { name: "确定" }).click();
+    await sort.waitFor({ state: "detached" });
+    await h.page.getByRole("button", { name: "筛选", exact: true }).click();
+    await h.page.getByRole("button", { name: "条件筛选…", exact: true }).click();
+    const filter = h.page.getByRole("dialog", { name: "条件筛选" });
+    await h.page.evaluate(async () => { await (window as unknown as Record<string,any>).book.wb.settled(); });
+    await expect.poll(() => filter.count()).toBe(1);
+    await filter.getByRole("textbox", { name: "显示值", exact: true }).fill("1");
+    await filter.getByRole("button", { name: "确定" }).click();
+    await filter.waitFor({ state: "detached" });
+    const result = await h.page.evaluate(async () => {
+      const { wb, session } = (window as unknown as Record<string, any>).book;
+      const values = () => Promise.all([0, 1, 2, 3].map(async row => (await session.getCell("s1", row, 1)).value));
+      const sorted = await values(), hidden = (await session.queryAxisPosition("s1", 1, 0)).height;
+      await session.undo(); const restored = (await session.queryAxisPosition("s1", 1, 0)).height;
+      await session.undo(); const original = await values(); await wb.dispose(); await session.dispose();
+      return { sorted, hidden, restored, original };
+    });
+    expect(result).toEqual({ sorted: [1, 61, 41, 21], hidden: 0, restored: 23, original: [1, 21, 41, 61] });
+    expect(h.errors).toEqual([]);
+  } finally { await h.close(); }
+});

@@ -135,8 +135,8 @@ export const excel: Readonly<Record<string, readonly RibbonCatalogSection[]>> = 
       ["排序", "sort", "sortSettings"],
       ["筛选", "list", "filters"],
       stack(
-        ["清除", "eraser", "filters"],
-        ["重新应用", "refresh", "filters"],
+        ["清除", "eraser", "clearFilter"],
+        ["重新应用", "refresh", "reapplyFilter"],
         ["高级", "list", "filters"],
       ),
     ],

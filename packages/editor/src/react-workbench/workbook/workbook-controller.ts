@@ -1,4 +1,6 @@
+import { parseRange } from "./workbook-ranges.js";
 import {
+  workbookV3SheetMetadata,
   DocumentError,
   workbookFillSeedCount,
   workbookSeriesUnit,
@@ -86,6 +88,8 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
   sheetDialog = false;
   zoomDialog = false;
   seriesDialog = false;
+  dataDialog: "sort" | "filter" | undefined;
+  worksheetFilter: import("@doffi/core").WorkbookAutoFilter | null = null;
   axisDialog: WorkbookAxisSnapshot | null = null;
   renameDialog: { readonly sheetId: string; readonly name: string } | null =
     null;
@@ -759,6 +763,15 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
       () => editor.sortSelection(true),
       () => state().selection.from.row !== state().selection.to.row,
     );
+    whole("sort-settings", "自定义排序…", () => { this.dataDialog = "sort"; this.notify(); });
+    whole("filter-settings", "条件筛选…", async () => {
+      const sheet = state().sheets.find(item => item.sheetId === state().activeSheetId)!;
+      const record = await session.readFilterState(sheet.sheetId);
+      this.worksheetFilter = record ? record.state.autoFilter : workbookV3SheetMetadata(sheet).autoFilter ?? null;
+      this.dataDialog = "filter";
+      this.notify();
+    });
+    whole("reapply-filter", "重新应用筛选", () => session.reapplyFilter(state().activeSheetId));
     whole("filter", "按活动列筛选", () =>
       this.filterValue === ""
         ? editor.filterByActiveColumn()
@@ -1237,26 +1250,7 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
   }
   navigate(address: string): void {
     void this.run(async () => {
-      const match =
-        /^\$?([A-Z]{1,3})\$?([1-9]\d*)(?::\$?([A-Z]{1,3})\$?([1-9]\d*))?$/i.exec(
-          address.trim(),
-        );
-      if (!match)
-        throw new DocumentError(
-          "InvalidOperation",
-          "请输入 A1 或 A1:B3 形式的地址。",
-        );
-      const point = (
-          letters: string,
-          digits: string,
-        ): { row: number; column: number } => {
-          let column = 0;
-          for (const letter of letters.toUpperCase())
-            column = column * 26 + letter.charCodeAt(0) - 64;
-          return { row: Number(digits) - 1, column: column - 1 };
-        },
-        from = point(match[1]!, match[2]!),
-        to = match[3] ? point(match[3], match[4]!) : from;
+      const { from, to } = parseRange(address);
       this.editor.select({ from, to });
       await this.editor.surface.scrollToCell(to.row, to.column);
       await this.editor.clipboardReady();

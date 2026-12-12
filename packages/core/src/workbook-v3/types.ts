@@ -50,6 +50,8 @@ export interface WorkbookV3Sheet {
     readonly sourceNativePart?: string;
     /** Stable native identities survive copied-sheet table/column edits and source deletion. */
     readonly copiedTableSources?: readonly { readonly tableId: string; readonly sourceTableId: string; readonly columns: readonly { readonly columnId: string; readonly sourceColumnId: string }[] }[];
+    /** Derived row visibility, packed at 24 bits per word. */
+    readonly filteredRowMask?: string;
     readonly filteredRowRanges?: readonly {
         readonly from: number;
         readonly to: number;

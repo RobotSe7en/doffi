@@ -7,7 +7,7 @@ import { CellValueType } from "./types.js";
 
 // Select only requested order statistics, with three-way partitions for
 // repeated values. The typed buffer is local and discarded after sampling.
-async function select(values: Float64Array, length: number, rank: number, task: RangeTask): Promise<number> {
+export async function select(values: Float64Array, length: number, rank: number, task: RangeTask): Promise<number> {
     let left = 0, right = length - 1;
     while (left < right) {
         const a = values[left]!, b = values[(left + right) >>> 1]!, c = values[right]!;
