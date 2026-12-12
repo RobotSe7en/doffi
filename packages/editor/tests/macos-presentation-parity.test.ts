@@ -108,3 +108,33 @@ it("MAC-PPT-TINY keeps subpixel native group text, images and zero-height rules 
     expect(await browser.page.evaluate(`errors`)).toEqual([]);
   } finally { await close(); }
 });
+
+it("MAC-PPT-SHOW skips hidden slides unless explicitly started there and restores focus and the editing slide", async () => {
+  await fixture("13-multi-slide", () => {});
+  try {
+    const result = await browser.page.evaluate<Record<string, any>>(`(async()=>{
+      const trigger = document.body.appendChild(document.createElement("button"));
+      Object.defineProperty(e.element, "requestFullscreen", { value: undefined });
+      const at = () => e.getState().activeSlideIndex;
+      const key = async key => {
+        e.element.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+        await e.idle();
+        return at();
+      };
+      await e.showSlide(1);
+      await e.startSlideShow(true, trigger);
+      const current = [at(), await key("PageDown"), await key("ArrowRight"), await key(" "), await key("Escape")];
+      await e.startSlideShow(false, trigger);
+      const beginning = [at(), await key("End"), await key("Home"), await key("Escape")];
+      const focus = document.activeElement === trigger;
+      const editing = await key("End");
+      await e.startSlideShow(true, trigger);
+      const hidden = [at(), await key("PageUp"), await key("End"), await key("Escape")];
+      await e.startSlideShow(false, trigger);
+      const restart = [at(), await key("End"), await key("Escape")];
+      trigger.remove();
+      return { current, beginning, focus, editing, hidden, restart, history: s.canUndo, errors };
+    })()`);
+    expect(result).toEqual({ current: [1,1,1,1,1], beginning: [0,1,0,1], focus: true, editing: 2, hidden: [2,1,2,2], restart: [0,1,2], history:false, errors:[] });
+  } finally { await close(); }
+});

@@ -47,6 +47,7 @@ export class PresentationV3Stage {
   private readonly listeners = new Set<(view: SlideChunkView) => void>();
   private readonly resizeListeners = new Set<(scale: number) => void>();
   private lastScale = 1;
+  private presenting = false;
   private requestedZoom: number | undefined;
   private documentPlane: HTMLElement | undefined;
   private readonly reviewChunks = new Set<string>();
@@ -97,6 +98,11 @@ export class PresentationV3Stage {
       style.textContent +=
         ".presentation-v3-viewport{position:relative;inset:auto;flex:none;margin-block:auto;overflow:visible}.presentation-v3-document{position:absolute;transform-origin:0 0;padding:24px;box-sizing:border-box}.presentation-v3-document>.presentation-v3-slide{position:relative;left:0;top:0;margin:0 0 24px!important}.presentation-v3-document .presentation-v3-comments{display:none}.sdk-ppt-notes,.sdk-ppt-comments{font:14px sans-serif;white-space:pre-wrap;background:#fff;padding:12px;margin:12px 0}.sdk-ppt-notes summary{font-weight:bold;cursor:pointer}.sdk-ppt-comments p{margin:0;line-height:1.2}.sdk-ppt-comments .comment-meta{font:11px sans-serif}";
     }
+    style.textContent += ":host([data-presenting]){overflow:hidden!important;background:#000!important}" +
+      ":host([data-presenting]) .presentation-v3-document{padding:0}" +
+      ":host([data-presenting]) .presentation-v3-document>:not(.presentation-v3-slide)," +
+      ":host([data-presenting]) .presentation-v3-overlay{display:none!important}" +
+      ":host([data-presenting]) .presentation-v3-slide{margin:0!important;box-shadow:none}";
     this.root.append(style, theme, this.viewport);
     this.builder = new PresentationV3SceneBuilder(session.getStyles());
     this.ownMedia = !options.media;
@@ -501,6 +507,13 @@ export class PresentationV3Stage {
     this.requestedZoom = value;
     this.resize();
   }
+  setPresenting(enabled: boolean): void {
+    if (this.presenting === enabled) return;
+    this.presenting = enabled;
+    this.element.toggleAttribute("data-presenting", enabled);
+    if (enabled) this.element.scrollTo(0, 0);
+    this.resize();
+  }
   resize(): void {
     if (!this.activePage || !this.currentScene) return;
     const width = this.element.clientWidth || (this.currentScene.width * 4) / 3,
@@ -509,7 +522,7 @@ export class PresentationV3Stage {
       pageHeight = (this.currentScene.height * 4) / 3;
     const documentMode = !!this.documentPlane;
     const scale =
-      this.requestedZoom ??
+      this.presenting ? Math.min(width / pageWidth, height / pageHeight) : this.requestedZoom ??
       (documentMode
         ? Math.max(
             0.5,
@@ -526,14 +539,15 @@ export class PresentationV3Stage {
       this.activePage.style.transform = "none";
       this.activePage.style.left = "0";
       this.activePage.style.top = "0";
-      this.documentPlane.style.width = pageWidth + 48 + "px";
+      const paperWidth = pageWidth + (this.presenting ? 0 : 48);
+      this.documentPlane.style.width = paperWidth + "px";
       this.documentPlane.style.transform = `scale(${scale})`;
       this.documentPlane.style.left =
-        Math.max(0, (width - (pageWidth + 48) * scale) / 2) + "px";
+        Math.max(0, (width - paperWidth * scale) / 2) + "px";
       this.viewport.style.width =
-        Math.max(width, (pageWidth + 48) * scale) + "px";
+        Math.max(width, paperWidth * scale) + "px";
       this.viewport.style.height =
-        (this.documentHeight || pageHeight + 48) * scale + "px";
+        (this.presenting ? pageHeight : this.documentHeight || pageHeight + 48) * scale + "px";
     } else {
       this.activePage.style.transform = `scale(${scale})`;
       this.activePage.style.left = (width - pageWidth * scale) / 2 + "px";

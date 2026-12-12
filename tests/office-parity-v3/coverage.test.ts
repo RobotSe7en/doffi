@@ -31,3 +31,16 @@ it("retains executable v3 destinations for every mapped macOS 1:1 regression fam
     expect(registered.every(test => !test.disabled), item.id + " must not be skipped or expected to fail").toBe(true);
   }
 });
+
+it("keeps each desktop Office checklist link paired with its actual v3 test file", () => {
+  const root = resolve(import.meta.dirname, "../..");
+  const checklist = readFileSync(resolve(root, "docs/v3-office-parity-checklist.md"), "utf8");
+  const lines = readFileSync(resolve(root, "tests/office-parity-v3/manifest.ts"), "utf8").split("\n");
+  const rows = [...checklist.matchAll(/^\| \[(MAC-[\w-]+)\]\(\.\.\/tests\/office-parity-v3\/manifest\.ts#L(\d+)\) .*?\]\(\.\.\/(packages\/[^)]+\.test\.ts)\)/gm)];
+  expect(rows.map(row => row[1])).toEqual(macosParityCases.map(entry => entry.id));
+  for (const [index, row] of rows.entries()) {
+    const entry = macosParityCases[index]!;
+    expect(lines[Number(row[2]) - 1], entry.id).toContain('"' + entry.id + '"');
+    expect(row[3], entry.id).toBe(entry.newPath);
+  }
+});

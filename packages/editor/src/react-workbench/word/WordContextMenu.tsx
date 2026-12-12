@@ -21,6 +21,7 @@ export function WordContextMenu({
   const [hit, setHit] = useState<{
     target: Element;
     image: boolean;
+    drawing: string | undefined;
     native: boolean;
     x: number;
     y: number;
@@ -39,7 +40,11 @@ export function WordContextMenu({
         const native = !!target.closest("[data-word-native-object]"),
           img = target.closest<HTMLImageElement>("img[data-word-asset-sha256]");
         try {
-          if (img && !native) e.selectInlineImage(img);
+          const objectId = target.closest<HTMLElement>("[data-sdk-word-object]")?.dataset.sdkWordObject;
+          const drawing = objectId && e.session.getDrawings().find(d => d.nodeId === objectId);
+          if (drawing) {
+            if (!r.selectedDrawingIds.includes(drawing.nodeId)) r.drawing.select([drawing.nodeId]);
+          } else if (img && !native) e.selectInlineImage(img);
           else if (target.closest("td,th")) {
             const cell = target.closest("td,th"),
               focus = e.selection.range?.focus;
@@ -73,6 +78,7 @@ export function WordContextMenu({
             epoch: ++contextEpoch.current,
             target,
             image: !!img && !native,
+            drawing: drawing ? drawing.kind : undefined,
             native,
             x: event.clientX,
             y: event.clientY,
@@ -101,7 +107,16 @@ export function WordContextMenu({
       run: () => r.executeCommand(id),
     };
   };
-  const items: WorkbenchContextMenuItem[] = hit.image
+  const items: WorkbenchContextMenuItem[] = hit.drawing
+    ? [
+        item("cut-drawings"), item("copy-drawings"), item("paste-drawings"), item("delete-drawings"),
+        { separator: true },
+        ...(hit.drawing === "chart" ? [{ ...item("drawing-properties"), label:"编辑图表…" }] : []),
+        ...(["shape","textBox"].includes(hit.drawing) ? [item("edit-drawing-text")] : []),
+        item("drawing-forward"), item("drawing-backward"), item("group-drawings"), item("ungroup-drawing"),
+        { ...item("drawing-properties"), label:"设置对象格式…" }, item("selection-pane"),
+      ]
+    : hit.image
     ? [item("cut"), item("copy"), item("delete-image")]
     : [
         item("cut"),
@@ -109,16 +124,18 @@ export function WordContextMenu({
         item("paste"),
         item("paste-merge"),
         item("paste-plain"),
+        ...(r.pasteDrawings ? [item("paste-drawings")] : []),
         { separator: true },
         item("clear-format"),
         item("font-dialog"),
         item("paragraph-dialog"),
+        item("ruby"), item("enclosed"), item("drop-cap"), item("paragraph-sort"),
         item("paste-special"),
         { separator: true },
         item("link"),
         item("comment"),
       ];
-  if (!hit.image && hit.target.closest("td,th"))
+  if (!hit.drawing && !hit.image && hit.target.closest("td,th"))
     items.push(
       { separator: true },
       ...[

@@ -169,6 +169,12 @@ function ParagraphDialog({
   const current = useRef(r.editor.getState().selection!).current,
     css = current.paragraphProperties,
     changed = useRef(new Set<string>());
+  const [unitPt] = useState(() => {
+    const paragraph = r.editor.canvas.stage.querySelector<HTMLElement>('[data-node-id="' + CSS.escape(current.paragraphId) + '"]');
+    if (paragraph) return parseFloat(getComputedStyle(paragraph).fontSize) * .75;
+    const size = String(current.fontSize ?? "");
+    return (parseFloat(size) || 12) * (size.endsWith("px") ? .75 : 1);
+  });
   const initial: Record<string, string> = {
     ...Object.fromEntries(
       [
@@ -239,6 +245,18 @@ function ParagraphDialog({
       {...(min === undefined ? {} : { min })}
       {...(max === undefined ? {} : { max })}
       {...(step ? { step } : {})}
+    />
+  );
+  const relativeField = (key: string, label: string, signed = false): ReactElement => (
+    <WordField
+      label={label}
+      type="number"
+      step="any"
+      min={signed ? -1584 / unitPt : 0}
+      max={1584 / unitPt}
+      mixed={!!current.mixedParagraphProperties?.[key]}
+      value={draft[key] ? String(Number((Number(draft[key]) / unitPt).toFixed(4))) : ""}
+      onChange={value => set(key, value === "" ? "" : String(Number((Number(value) * unitPt).toFixed(5))))}
     />
   );
   const choice = (
@@ -343,10 +361,14 @@ function ParagraphDialog({
           (_, n) => [String(n), n + 1 + " 级"] as const,
         ),
       ])}
-      {field("margin-left", "左缩进（磅）", "number", -1584, 1584)}
-      {field("margin-right", "右缩进（磅）", "number", -1584, 1584)}
-      {field("margin-top", "段前（磅）", "number", 0, 1584)}
-      {field("margin-bottom", "段后（磅）", "number", 0, 1584)}
+      {relativeField("margin-left", "左侧（字符）", true)}
+      {relativeField("margin-right", "右侧（字符）", true)}
+      {relativeField("margin-top", "段前（行）")}
+      {relativeField("margin-bottom", "段后（行）")}
+      {field("margin-left", "左缩进（磅）", "number", -1584, 1584, "any")}
+      {field("margin-right", "右缩进（磅）", "number", -1584, 1584, "any")}
+      {field("margin-top", "段前（磅）", "number", 0, 1584, "any")}
+      {field("margin-bottom", "段后（磅）", "number", 0, 1584, "any")}
       <WordField
         label="特殊格式"
         value={special}
@@ -426,6 +448,7 @@ function ParagraphDialog({
       runtime={r}
       title="段落"
       slot="paragraph"
+      width="580px"
       tabs={[
         { label: "缩进和间距", content: first },
         {

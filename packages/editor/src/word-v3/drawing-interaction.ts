@@ -40,21 +40,25 @@ export class WordV3DrawingInteraction {
     if(event.button!==0)return;
     const id=frame.dataset.sdkWordObject!;
     event.preventDefault();event.stopImmediatePropagation();
-    const next=event.ctrlKey||event.metaKey?this.selected.includes(id)?this.selected.filter(value=>value!==id):[...this.selected,id]:this.selected.includes(id)?this.selected:[id];
+    const next=event.shiftKey||event.ctrlKey||event.metaKey?this.selected.includes(id)?this.selected.filter(value=>value!==id):[...this.selected,id]:this.selected.includes(id)?this.selected:[id];
     this.select(next);this.editor.canvas.stage.focus({preventScroll:true});
     if(this.editor.editable&&this.selected.includes(id))this.begin(event,"move");
   };
   private doubleClick=(event:MouseEvent):void=>{
     const target=event.composedPath()[0] as Element,frame=target.closest?.<HTMLElement>("[data-sdk-word-object]");
+    if (frame) this.editText(frame.dataset.sdkWordObject!, event);
+  };
+  editText(nodeId: string, event?: MouseEvent): void {
+    const frame = this.frame(nodeId);
     if(!frame||!this.editor.editable)return;
     const root=frame.querySelector<HTMLElement>(".sdk-word-drawing-text");if(!root)return;
     const span=root.querySelector<HTMLElement>("[data-word-source-node]");
     if(!span)return;
     const id=span.dataset.wordSourceNode!,session=this.editor.session,chunkId=session.loadedChunkIds.find(chunk=>session.getChunk(chunk)?.nodes.has(id));
     if(!chunkId)return;
-    event.preventDefault();event.stopImmediatePropagation();this.cancelGesture?.();this.endText();
+    event?.preventDefault();event?.stopImmediatePropagation();this.cancelGesture?.();this.endText();
     root.dataset.wordChunkId=chunkId;root.contentEditable="true";this.textRoot=root;this.textObject=frame.dataset.sdkWordObject;
-    const document=root.ownerDocument as Document&{caretRangeFromPoint?(x:number,y:number):Range|null},hit=document.caretRangeFromPoint?.(event.clientX,event.clientY),point=hit&&root.contains(hit.startContainer)?wordV3DomPoint(this.editor.canvas.stage,hit.startContainer,hit.startOffset):undefined;
+    const document=root.ownerDocument as Document&{caretRangeFromPoint?(x:number,y:number):Range|null},hit=event && document.caretRangeFromPoint?.(event.clientX,event.clientY),point=hit&&root.contains(hit.startContainer)?wordV3DomPoint(this.editor.canvas.stage,hit.startContainer,hit.startOffset):undefined;
     this.editor.selection.set(point??{chunkId,nodeId:id,offset:Number(span.dataset.wordFrom??0)});this.editor.canvas.stage.focus({preventScroll:true});this.editor.input.restore();this.editor.changedSelection();this.paint();
   };
   private endText():void {if(this.textRoot)this.textRoot.contentEditable="false";this.textRoot=undefined;this.textObject=undefined;}
@@ -67,8 +71,17 @@ export class WordV3DrawingInteraction {
       void this.editor.run(()=>this.editor.session.updateDrawings(this.topLevel().map(drawing=>({nodeId:drawing.nodeId,changes:this.moved(drawing,dx,dy)})))).catch(error=>this.editor.error(error));
     }
   };
+  selectedRoots(): readonly string[] {
+    return this.selected.length < 2 ? this.selected : this.topLevel().map(drawing => drawing.nodeId);
+  }
   private topLevel(): readonly DeepReadonly<WordDrawing>[] {
-    return this.editor.session.getDrawings().filter(drawing=>this.selected.includes(drawing.nodeId)&&!this.selected.some(parent=>parent!==drawing.nodeId&&this.frame(parent)?.contains(this.frame(drawing.nodeId))));
+    const parents = this.editor.session.drawingParents(), selected = new Set(this.selected);
+    return this.editor.session.getDrawings().filter(drawing => {
+      if (!selected.has(drawing.nodeId)) return false;
+      for (let parent = parents.get(drawing.nodeId); parent; parent = parents.get(parent))
+        if (selected.has(parent)) return false;
+      return true;
+    });
   }
   private moved(drawing:DeepReadonly<WordDrawing>,dx:number,dy:number,clearH=dx!==0,clearV=dy!==0):WordDrawingChanges {
     const frame=this.frame(drawing.nodeId),resolvedX=Number(frame?.dataset.sdkWordPositionX),resolvedY=Number(frame?.dataset.sdkWordPositionY);
@@ -104,8 +117,9 @@ export class WordV3DrawingInteraction {
         }
       }
     }
+    for (const frame of this.editor.canvas.stage.querySelectorAll<HTMLElement>("[data-sdk-word-selected]")) frame.removeAttribute("data-sdk-word-selected");
     this.element.replaceChildren();const canvas=this.editor.canvas,bounds=canvas.element.getBoundingClientRect();
-    for(const id of this.selected){if(id===this.textObject)continue;const frame=this.frame(id);if(!frame)continue;const rect=frame.getBoundingClientRect();if(!rect.width&&!rect.height)continue;const box=this.element.ownerDocument.createElement("div");box.dataset.wordDrawingSelection=id;box.style.cssText=`position:absolute;left:${rect.left-bounds.left+canvas.element.scrollLeft}px;top:${rect.top-bounds.top+canvas.element.scrollTop}px;width:${rect.width}px;height:${rect.height}px;border:1px solid #2f5496;box-sizing:border-box;pointer-events:none`;
+    for(const id of this.selected){if(id===this.textObject)continue;const frame=this.frame(id);if(!frame)continue;frame.dataset.sdkWordSelected="";const rect=frame.getBoundingClientRect();if(!rect.width&&!rect.height)continue;const box=this.element.ownerDocument.createElement("div");box.dataset.wordDrawingSelection=id;box.style.cssText=`position:absolute;left:${rect.left-bounds.left+canvas.element.scrollLeft}px;top:${rect.top-bounds.top+canvas.element.scrollTop}px;width:${rect.width}px;height:${rect.height}px;border:1px solid #2f5496;box-sizing:border-box;pointer-events:none`;
       if(this.editor.editable)for(const corner of["nw","ne","sw","se"]){const handle=this.element.ownerDocument.createElement("button");handle.type="button";handle.setAttribute("aria-label","缩放对象 "+corner);handle.style.cssText=`position:absolute;width:9px;height:9px;min-width:0;padding:0;border:1px solid #2f5496;background:white;pointer-events:auto;${corner.includes("n")?"top":"bottom"}:-5px;${corner.includes("w")?"left":"right"}:-5px;cursor:${corner}-resize`;handle.addEventListener("pointerdown",event=>{event.preventDefault();event.stopPropagation();if(!this.selected.includes(id))this.select([id]);this.begin(event,"resize",corner);});box.append(handle);}this.element.append(box);
     }
   }

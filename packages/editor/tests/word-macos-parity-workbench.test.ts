@@ -1,3 +1,4 @@
+import { checkMacOfficeChrome } from "../../../tests/office-parity-v3/workbench-chrome.js";
 import { readFile } from "node:fs/promises";
 import { expect, it } from "vitest";
 import { readDocumentZip, writeOpcZip } from "../../office/src/document-zip.js";
@@ -13,7 +14,7 @@ async function openMacParityWorkbench(input?: Uint8Array) {
   const h = await createWorkbenchV3Browser({ viewport: { width: 1440, height: 1000 }, entry: `
 ${reactWorkbenchTestHelpers}
 import {InMemoryChunkStore,createWordKernelSession} from "@doffi/core";
-import {importDocxToChunkedPackage} from ${JSON.stringify(workbenchRepository + "/packages/office/src/docx-chunk-codec.ts")};
+import {exportChunkedPackageToDocx,importDocxToChunkedPackage} from ${JSON.stringify(workbenchRepository + "/packages/office/src/docx-chunk-codec.ts")};
 import {WordWorkbench} from ${JSON.stringify(workbenchRepository + "/packages/editor/src/react-workbench/word/WordWorkbench.tsx")};
 window.start=async()=>{
  const store=new InMemoryChunkStore({formatVersion:2,documentId:"macos-parity-ui",kind:"document",outline:[],chunkIndex:{},assetIndex:{},versionVector:{}});
@@ -21,7 +22,17 @@ window.start=async()=>{
  const session=createWordKernelSession({store,actorId:"macos-parity",clientOptions:{inlineFallback:true}});await session.open();
  const fonts=[{family:"Doffi Sans SC",aliases:["Noto Sans CJK SC"],fallbackOnly:true,load:()=>fetch("/fonts/sans-regular.woff2").then(r=>r.arrayBuffer())}];
  const errors=[],adapter=mountReactWorkbench(document.getElementById("host"),WordWorkbench,{session,mode:"edit",fonts,onError:error=>{errors.push(String(error));(window.macErrorStacks??=[]).push(error.stack)}});await adapter.handle.ready;
- window.mac={adapter,session,store,errors,select:(from=0,to=0)=>{const e=adapter.handle.editor,chunk=session.getStyles().word.chunks.find(c=>c.sectionIndex===0),view=session.getChunk(chunk.chunkId),node=[...view.nodes.values()].find(n=>n.text!==undefined&&n.text.length>=Math.max(1,to));const point={chunkId:chunk.chunkId,nodeId:node.nodeId,offset:from};e.selection.set(point,{...point,offset:to});e.changedSelection();e.input.restore();return point;}};
+ window.mac={adapter,session,store,errors,async exportBytes(){
+   await session.flush();return Array.from((await exportChunkedPackageToDocx(store)).bytes);
+ },async reopen(){
+   await session.flush();
+   const {bytes}=await exportChunkedPackageToDocx(store);
+   const roundtrip=new InMemoryChunkStore({formatVersion:2,documentId:"reopen",kind:"document",outline:[],chunkIndex:{},assetIndex:{},versionVector:{}});
+   await importDocxToChunkedPackage(bytes,roundtrip,{documentId:"reopen"});
+   const next=createWordKernelSession({store:roundtrip,actorId:"check",clientOptions:{inlineFallback:true}});
+   await next.open();
+   try{return await next.readDrawings()}finally{await next.dispose()}
+ },select:(from=0,to=0)=>{const e=adapter.handle.editor,chunk=session.getStyles().word.chunks.find(c=>c.sectionIndex===0),view=session.getChunk(chunk.chunkId),node=[...view.nodes.values()].find(n=>n.text!==undefined&&n.text.length>=Math.max(1,to));const point={chunkId:chunk.chunkId,nodeId:node.nodeId,offset:from};e.selection.set(point,{...point,offset:to});e.changedSelection();e.input.restore();return point;}};
  window.mac.select();
 };` });
   await h.page.evaluate(async () => { await (window as any).start(); });
@@ -313,5 +324,362 @@ it("macOS protection: host readonly blocks commands and stale dialog submits whi
     expect(await page.evaluate(()=>{const s=(window as any).mac.session;return {styles:JSON.stringify(s.getStyles()),vector:s.getVersionVector(),undo:s.canUndo};})).toEqual(before);await dialog.getByRole("button",{name:"取消",exact:true}).click();
     await page.evaluate(()=>(window as any).mac.adapter.handle.setMode("edit"));await page.getByRole("button",{name:"保护",exact:true}).click();await dialog.getByLabel("编辑限制",{exact:true}).selectOption("readOnly");await dialog.getByLabel("启动强制保护",{exact:true}).check();await dialog.getByRole("button",{name:"确定",exact:true}).click();await dialog.waitFor({state:"hidden"});expect(await page.evaluate(()=>{const e=(window as any).mac.adapter.handle.editor;return {mode:e.mode,editable:e.editable};})).toEqual({mode:"edit",editable:false});expect(await page.getByRole("button",{name:"保护",exact:true}).isEnabled()).toBe(true);
     await page.getByRole("button",{name:"保护",exact:true}).click();await dialog.getByLabel("编辑限制",{exact:true}).selectOption("none");await dialog.getByRole("button",{name:"确定",exact:true}).click();await dialog.waitFor({state:"hidden"});expect(await page.evaluate(()=>(window as any).mac.adapter.handle.editor.editable)).toBe(true);expect(await page.evaluate(()=>(window as any).mac.errors)).toEqual([]);expect(h.errors).toEqual([]);
+  } finally {await h.close();}
+});
+
+it("MAC-READ finds UTF-16 ranges, counts the whole body in readonly and switches continuous view without an edit", async () => {
+  const h = await openMacParityWorkbench(macosWordDocx(
+    wordParagraph(wordRun("阅读标题"), '<w:outlineLvl w:val="1"/>') +
+    wordParagraph(wordRun("😀 Alpha ") + wordRun("Beta alpha", "<w:b/>"))));
+  const page = h.page;
+  try {
+    await page.evaluate(async () => {
+      const wb = (window as any).mac.adapter.handle;
+      await wb.setMode("readonly"); await wb.executeCommand("find");
+    });
+    const query = page.getByLabel("Word 查找内容", {exact:true});
+    const offsets = () => page.evaluate(() => (window as any).mac.adapter.handle.editor.selection.ordered()?.map((p:any) => p.offset));
+    await query.fill("Alpha Beta");
+    await page.getByLabel("下一个匹配").click();
+    await expect.poll(offsets).toEqual([3,13]);
+    await query.fill("alpha");
+    await page.getByLabel("上一个匹配").click();
+    await expect.poll(offsets).toEqual([14,19]);
+    await page.getByLabel("区分大小写", {exact:true}).check();
+    await query.press("Enter");
+    await expect.poll(offsets).toEqual([14,19]);
+    await page.getByLabel("关闭查找").click();
+    await page.getByRole("tab",{name:"视图",exact:true}).click();
+    await page.getByRole("button",{name:"导航窗格",exact:true}).click();
+    await page.locator("[data-doffi-word-outline]").getByText("阅读标题").click({timeout:3000});
+    await page.getByRole("tab",{name:"审阅",exact:true}).click();
+    await page.getByRole("button",{name:"字数统计",exact:true}).click({timeout:3000});
+    const stats = page.getByRole("region",{name:"字数统计",exact:true});
+    await expect.poll(()=>stats.locator("p").allTextContents()).toEqual(["字数 7","字符数（计空格） 22","字符数（不计空格） 19","段落 2"]);
+    await page.getByLabel("连续视图",{exact:true}).click();
+    await expect.poll(()=>page.evaluate(()=>(window as any).mac.adapter.handle.editor.canvas.layoutMode)).toBe("continuous");
+    await page.getByRole("button",{name:"页面视图",exact:true}).last().click();
+    await expect.poll(()=>page.evaluate(()=>(window as any).mac.adapter.handle.editor.canvas.layoutMode)).toBe("pages");
+    await page.waitForFunction(()=>!(window as any).mac.adapter.handle.registry.queue.pending);
+    await page.evaluate(()=> (window as any).mac.adapter.handle.setMode("edit"));
+    expect(await stats.isVisible()).toBe(false);
+    expect(await page.evaluate(()=>{const {session,errors}=(window as any).mac;return [session.canUndo, errors]})).toEqual([false,[]]);
+  } finally { await h.close(); }
+});
+
+it("MAC-PARAGRAPH converts character and line units at the paragraph font size with cancel and one undo", async () => {
+  const h = await openMacParityWorkbench(macosWordDocx(wordParagraph(wordRun("第一段")) + wordParagraph(wordRun("下一段"))));
+  const page = h.page;
+  try {
+    const current = () => page.evaluate(() => {
+      const { adapter, session } = (window as any).mac, e = adapter.handle.editor;
+      const node = e.canvas.stage.querySelector('[data-node-id="' + CSS.escape(e.getState().selection.paragraphId) + '"]');
+      const css = getComputedStyle(node);
+      // V3 places the measured block on an absolute fragment and clears its margins.
+      const rect = node.getBoundingClientRect(), body = node.closest(".word-v3-body");
+      const next = body.querySelectorAll("p[data-node-id]")[1].getBoundingClientRect();
+      return { font: parseFloat(css.fontSize) * .75, left: (rect.left - body.getBoundingClientRect().left) * .75, bottom: (next.top - rect.bottom) * .75, undo: session.canUndo };
+    });
+    const before = await current();
+    const show = () => page.evaluate(() => (window as any).mac.adapter.handle.executeCommand("paragraph-dialog"));
+    await show();
+    const dialog = page.getByRole("dialog",{name:"段落",exact:true});
+    expect((await dialog.boundingBox())?.width).toBe(580);
+    await dialog.getByRole("tab",{name:"换行和分页"}).click();
+    expect(await dialog.getByRole("checkbox").first().evaluate(el=>getComputedStyle(el.parentElement!).flexDirection)).toBe("row");
+    await dialog.getByRole("tab",{name:"缩进和间距"}).click();
+    const left = dialog.getByLabel("左侧（字符）");
+    await left.fill("2");
+    await dialog.press("Escape");
+    expect(await current()).toEqual(before);
+    await show();
+    await left.fill("1.5");
+    await dialog.getByLabel("段后（行）").fill("1.2");
+    await dialog.getByRole("button",{name:"确定",exact:true}).click();
+    await expect.poll(async ()=>(await current()).left).toBeCloseTo(before.font*1.5,1);
+    expect((await current()).bottom).toBeCloseTo(before.font*1.2,1);
+    await page.evaluate(()=>(window as any).mac.adapter.handle.executeCommand("undo"));
+    await expect.poll(current).toEqual(before);
+  } finally { await h.close(); }
+});
+
+it("MAC-GROUP moves and deletes selected group ancestors only once and restores the native children in one undo", async () => {
+  const h = await openMacParityWorkbench(macosWordDocx(wordParagraph(wordRun("AB"))));
+  const page = h.page, pane = page.getByRole("region",{name:"选择窗格",exact:true}), options = pane.getByRole("option");
+  try {
+    await page.evaluate(async () => {
+      const { adapter,session,select } = (window as any).mac;
+      const point = select(1);
+      for (const x of [0,110]) await session.insertWordDrawing(point,1,{
+        geometry:{x,y:0,width:100,height:50,rotation:0,flipH:false,flipV:false},
+        layout:{mode:"floating",wrap:"none"},object:{kind:"shape",preset:"rect",...(x ? {text:"组内文字"} : {})},
+      });
+      await adapter.handle.editor.idle(); await adapter.handle.executeCommand("selection-pane");
+    });
+    const geometry = () => page.evaluate(() => (window as any).mac.session.getDrawings().map((d:any)=>[d.kind,d.geometry.x]).sort((a:any,b:any)=>b[0].localeCompare(a[0])||a[1]-b[1]));
+    const command = (id:string) => page.evaluate(id=>(window as any).mac.adapter.handle.executeCommand(id),id);
+    await options.first().click();
+    await options.nth(1).click({modifiers:["Shift"]});
+    expect(await pane.locator('[aria-selected=true]').count()).toBe(2);
+    await page.getByRole("button",{name:"组合",exact:true}).click({timeout:3000});
+    await expect.poll(()=>options.count()).toBe(3);
+    const before = await geometry();
+    expect(before).toEqual([["shape",0],["shape",110],["group",0]]);
+    expect(await page.evaluate(async ()=>(await (window as any).mac.reopen()).map((d:any)=>d.kind).sort())).toEqual(["group","shape","shape"]);
+    await options.first().click();
+    expect(await options.first().innerText()).toMatch(/^组合/);
+    await options.nth(1).click({modifiers:["Shift"]});
+    expect(await pane.locator('[aria-selected=true]').count()).toBe(2);
+    await page.evaluate(()=>{const stage=(window as any).mac.adapter.handle.editor.canvas.stage;stage.focus();stage.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowRight",bubbles:true}));});
+    await expect.poll(geometry).toEqual([["shape",0],["shape",110],["group",1]]);
+    await command("undo");
+    expect(await geometry()).toEqual(before);
+    await pane.getByRole("button",{name:"复制对象",exact:true}).click();
+    await expect.poll(()=>options.count()).toBe(6);
+    expect((await geometry()).filter(([kind]:string[])=>kind==="group")).toEqual([["group",0],["group",12]]);
+    const copies = await page.evaluate(async ()=>(await (window as any).mac.reopen()).filter((d:any)=>d.textStoryId).map((d:any)=>d.textStoryId));
+    expect(new Set(copies).size).toBe(2);
+    await command("undo");
+    await expect.poll(()=>options.count()).toBe(3);
+    await options.first().click();
+    await options.nth(1).click({modifiers:["Shift"]});
+    await options.first().press("Delete");
+    await expect.poll(()=>options.count()).toBe(0);
+    expect(await geometry()).toEqual([]);
+    await command("undo");
+    await expect.poll(()=>options.count()).toBe(3);
+    expect(await geometry()).toEqual(before);
+    await options.first().click(); await options.first().press("ArrowDown");
+    expect(await options.nth(1).getAttribute("aria-selected")).toBe("true");
+    await options.first().click(); await command("ungroup-drawing");
+    expect(await geometry()).toEqual([["shape",0],["shape",110]]);
+    expect(await page.evaluate(async ()=>(await (window as any).mac.reopen()).map((d:any)=>d.kind))).toEqual(["shape","shape"]);
+    await command("undo"); expect(await geometry()).toEqual(before);
+    expect(await page.evaluate(()=>(window as any).mac.errors)).toEqual([]);
+  } finally {await h.close();}
+});
+
+it("MAC-FONT keeps double underline color and character scale through validation, continuous preview, DOCX and undo", async () => {
+  const h = await openMacParityWorkbench(macosWordDocx(wordParagraph(wordRun("Scale",'<w:u w:val="double" w:color="224466"/><w:w w:val="125"/>'))));
+  const page = h.page;
+  try {
+    await page.evaluate(async()=>{
+      const m=(window as any).mac;
+      await m.adapter.handle.executeCommand("view-continuous");
+      m.select(0,5);
+      await m.adapter.handle.executeCommand("font-dialog");
+    });
+    const dialog = page.getByRole("dialog",{name:"字体",exact:true});
+    expect(await dialog.getByLabel("字符下划线",{exact:true}).inputValue()).toBe("double");
+    const color = dialog.getByLabel("下划线颜色",{exact:true});
+    expect(await color.inputValue()).toMatch(/#224466|rgb\(34, 68, 102\)/i);
+    await color.fill("#cc3300");
+    await dialog.getByRole("tab",{name:"高级",exact:true}).click();
+    const scale = dialog.getByLabel("字符缩放（百分比）",{exact:true});
+    expect(await scale.inputValue()).toBe("125");
+    await scale.fill("601");
+    const submit = dialog.getByRole("button",{name:"确定",exact:true});
+    await submit.click(); expect(await dialog.isVisible()).toBe(true);
+    expect(await page.evaluate(()=>(window as any).mac.session.canUndo)).toBe(false);
+    await scale.fill("75"); await submit.click(); await dialog.waitFor({state:"hidden",timeout:3000});
+    const bytes = new Uint8Array(await page.evaluate(()=>(window as any).mac.exportBytes()));
+    const xml = new TextDecoder().decode(readDocumentZip(bytes).get("word/document.xml"));
+    expect(xml).toContain('w:w w:val="75"');
+    expect(xml).toMatch(/<w:u\b(?=[^>]*w:val="double")(?=[^>]*w:color="cc3300")/i);
+    for (const properties of xml.match(/<w:rPr>[\s\S]*?<\/w:rPr>/g)??[]) expect((properties.match(/<w:dstrike\b/g)??[]).length).toBeLessThanOrEqual(1);
+    await page.evaluate(()=>(window as any).mac.adapter.handle.executeCommand("undo"));
+    expect(await page.evaluate(()=>(window as any).mac.session.canUndo)).toBe(false);
+    const reopened = await openMacParityWorkbench(bytes);
+    try {
+      await reopened.page.evaluate(()=>(window as any).mac.adapter.handle.executeCommand("view-continuous"));
+      for (const mode of ["readonly","edit"]) {
+        await reopened.page.evaluate(mode=>(window as any).mac.adapter.handle.setMode(mode),mode);
+        const span = reopened.page.locator(".sdk-word-run-width > span").first();
+        await span.waitFor({timeout:3000});
+        expect(await span.evaluate(el=>[getComputedStyle(el).textDecorationColor,getComputedStyle(el).transform])).toEqual(["rgb(204, 51, 0)","matrix(0.75, 0, 0, 1, 0, 0)"]);
+      }
+    } finally {await reopened.close();}
+  } finally { await h.close(); }
+});
+
+it("MAC-OBJECT edits picture crop and chart design from contextual tabs and reopens both native objects", async () => {
+  const parts = new Map(readDocumentZip(new Uint8Array(await readFile("examples/docx/03-images.docx"))));
+  const pptx = readDocumentZip(new Uint8Array(await readFile("examples/pptx/09-charts.pptx")));
+  const modify = (path:string,find:string,replace:string) => parts.set(path,new TextEncoder().encode(new TextDecoder().decode(parts.get(path)).replace(find,replace+find)));
+  parts.set("word/charts/chart1.xml",new TextEncoder().encode(new TextDecoder().decode(pptx.get("ppt/charts/chart1.xml")).replace(/<c:externalData[\s\S]*?<\/c:externalData>/,"")));
+  modify("word/_rels/document.xml.rels","</Relationships>",'<Relationship Id="macChart" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="charts/chart1.xml"/>');
+  modify("[Content_Types].xml","</Types>",'<Override PartName="/word/charts/chart1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>');
+  modify("word/document.xml","<w:sectPr",'<w:p><w:r><w:drawing xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><wp:inline><wp:extent cx="3810000" cy="2540000"/><wp:docPr id="99" name="chart1"/><wp:cNvGraphicFramePr/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="macChart"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>');
+  const h = await openMacParityWorkbench(writeOpcZip(parts)), page=h.page;
+  try {
+    await page.evaluate(()=>(window as any).mac.adapter.handle.executeCommand("selection-pane"));
+    for (const [kind,tab,command,field,value] of [
+      ["image","图片格式","裁剪与属性","左侧裁剪（%）","10"],
+      ["chart","图表设计","编辑图表","图表标题","本季收入"],
+    ] as const) {
+      await page.evaluate(async kind=>{
+        const {adapter,session}=(window as any).mac;
+        const canvas = adapter.handle.editor.canvas;
+        const first = canvas.stage.querySelector("[data-word-source-node]");
+        await canvas.measureAll(); await adapter.handle.editor.idle();
+        if (!first || !first.isConnected) throw new Error("Lost pinned source while adding media");
+        adapter.handle.drawing.select([session.getDrawings().find((d:any)=>d.kind===kind).nodeId]);
+      },kind);
+      const id = await page.evaluate(()=>(window as any).mac.adapter.handle.drawing.selectedIds[0]);
+      const frame = page.locator('[data-sdk-word-object="'+id+'"]').first();
+      await frame.dispatchEvent("contextmenu",{clientX:250,clientY:200,button:2},{timeout:3000});
+      const menu = page.getByRole("menu",{name:"Word 上下文菜单",exact:true});
+      await menu.waitFor({timeout:3000});
+      for (const label of ["剪切","复制","删除对象","前移一层","后移一层","设置对象格式…","选择窗格",...(kind==="chart"?["编辑图表…"]:[])])
+        expect(await menu.getByRole("menuitem",{name:label,exact:true}).isEnabled({timeout:2000})).toBe(true);
+      await page.keyboard.press("Escape");
+      await menu.waitFor({state:"hidden",timeout:3000});
+      await page.getByRole("tab",{name:tab,exact:true}).waitFor({timeout:3000});
+      await page.getByRole("button",{name:command,exact:true}).click({timeout:3000});
+      const dialog = page.getByRole("dialog",{name:"对象布局与属性",exact:true});
+      await dialog.getByLabel(field,{exact:true}).fill(value);
+      await dialog.getByRole("button",{name:"确定",exact:true}).click();
+      await dialog.waitFor({state:"hidden",timeout:3000});
+    }
+    const result = await page.evaluate(()=>(window as any).mac.reopen());
+    expect(result.some((d:any)=>d.kind==="image" && d.crop?.left===.1)).toBe(true);
+    expect(result.find((d:any)=>d.kind==="chart").chart.title).toBe("本季收入");
+    expect(await page.evaluate(()=>(window as any).mac.errors)).toEqual([]);
+  } finally {await h.close();}
+});
+
+it("MAC-CHROME-WORD keeps native Home dimensions and collapses the style gallery at 1100px", async () => {
+  const h = await openMacParityWorkbench();
+  try { await checkMacOfficeChrome(h.page, true); } finally { await h.close(); }
+});
+
+it.each(["04-styles-sections","05-long-page-break"])("MAC-NAV preserves measured paper, selection and history when switching views on %s", async file => {
+  const h = await openMacParityWorkbench(new Uint8Array(await readFile("examples/docx/" + file + ".docx")));
+  const page = h.page;
+  try {
+    const snapshot = () => page.evaluate(async ()=>{
+      const {adapter,session} = (window as any).mac, e=adapter.handle.editor;
+      await e.idle();
+      const pages = Array.from({length:e.canvas.layout.pageCount()},(_,i)=>{
+        const paper = e.canvas.layout.page(i);
+        return [paper.rect.width,paper.rect.height,paper.rect.y];
+      });
+      return {pages,selection:e.selection.ordered(),undo:session.canUndo};
+    });
+    await page.evaluate(()=> (window as any).mac.adapter.handle.editor.canvas.measureAll());
+    const before = await snapshot();
+    expect(before.pages.length).toBeGreaterThanOrEqual(file.startsWith("05")?3:2);
+    expect(before.pages[1]![2] - before.pages[0]![2] - before.pages[0]![1]).toBeGreaterThan(20);
+    const target = file.startsWith("05") ? 3 : 2;
+    for(const mode of ["readonly","edit","readonly","edit"]) {
+      await page.evaluate(async mode=>{
+        const wb=(window as any).mac.adapter.handle;
+        await wb.registry.queue.settled(); wb.setMode(mode); await wb.editor.idle();
+      },mode);
+      const input = page.getByLabel("目标页码",{exact:true});
+      await input.fill(String(target)); await input.press("Enter");
+      await expect.poll(()=>page.evaluate(index=>{
+        const canvas=(window as any).mac.adapter.handle.editor.canvas;
+        const paper=canvas.stage.querySelector('[data-word-page-index="'+index+'"]');
+        return paper ? Math.abs(paper.getBoundingClientRect().top-canvas.element.getBoundingClientRect().top) : Infinity;
+      },target-1)).toBeLessThan(24);
+      expect(await snapshot()).toEqual(before);
+      await page.evaluate(async ()=>{
+        const wb=(window as any).mac.adapter.handle;
+        await wb.registry.queue.settled(); await wb.editor.canvas.jumpToPage(0);
+      });
+    }
+    expect(await page.evaluate(()=>(window as any).mac.errors)).toEqual([]);
+  } finally {await h.close();}
+});
+
+it("MAC-CLIPBOARD cuts a shape with text via its own menu and pastes an independent editable copy", async () => {
+  const h = await openMacParityWorkbench(macosWordDocx(wordParagraph(wordRun("AB"))));
+  const page = h.page;
+  try {
+    const original = await page.evaluate(async()=>{
+      const {adapter,session,select}=(window as any).mac;
+      const point=select(1);
+      const id = await session.insertWordDrawing(point,1,{
+        geometry:{x:0,y:0,width:120,height:50,rotation:0,flipH:false,flipV:false},
+        layout:{mode:"floating",wrap:"none"},object:{kind:"shape",preset:"rect",text:"独立文字"},
+      });
+      await adapter.handle.editor.idle();
+      return id;
+    });
+    const frame = page.locator('[data-sdk-word-object="'+original+'"]').first();
+    const menu = page.getByRole("menu",{name:"Word 上下文菜单",exact:true});
+    await frame.dispatchEvent("contextmenu",{clientX:300,clientY:260,button:2},{timeout:3000});
+    expect(await menu.getByRole("menuitem",{name:"编辑文字",exact:true}).isEnabled({timeout:3000})).toBe(true);
+    await menu.getByRole("menuitem",{name:"剪切",exact:true}).click();
+    await expect.poll(()=>frame.count()).toBe(0);
+    await page.locator(".word-v3-body [data-word-source-node]").first().dispatchEvent("contextmenu",{clientX:310,clientY:220,button:2});
+    await menu.getByRole("menuitem",{name:"粘贴对象",exact:true}).click({timeout:3000});
+    await expect.poll(()=>page.locator(".sdk-word-drawing-text").first().textContent({timeout:2000})).toContain("独立文字");
+    const result=await page.evaluate(()=>(window as any).mac.reopen());
+    expect(result.map((d:any)=>d.kind)).toEqual(["shape"]);
+    expect(await page.evaluate(()=>(window as any).mac.session.getDrawings()[0].nodeId)).not.toBe(original);
+    await page.evaluate(async()=>{
+      const {adapter}=(window as any).mac;
+      await adapter.handle.executeCommand("undo");
+      await adapter.handle.executeCommand("undo");
+    });
+    expect(await page.evaluate(()=>(window as any).mac.session.getDrawings()[0].nodeId)).toBe(original);
+    expect(await page.evaluate(()=>(window as any).mac.errors)).toEqual([]);
+  } finally { await h.close(); }
+});
+
+it("MAC-ISOLATION keeps Word font commands, preview, tab navigation and color popup position local to an independent host", async () => {
+  const h = await openMacParityWorkbench(macosWordDocx(wordParagraph(wordRun("Example")))), page = h.page;
+  try {
+    await page.setViewportSize({width:1920,height:1080});
+    await page.evaluate(async()=>{
+      const w=window as any;
+      const first=document.getElementById("host")!;
+      first.id="first"; first.style.height="520px";
+      const second=document.body.appendChild(document.createElement("div"));
+      second.id="host"; second.style.cssText="width:100%;height:520px";
+      const outside=document.body.appendChild(document.createElement("button"));
+      outside.id="outside"; outside.className="ribbon-tool"; outside.textContent="outside";
+      const style=document.head.appendChild(document.createElement("style"));
+      style.textContent="#outside{background-color:rgb(255,0,0);font-size:21px}";
+      w.first=w.mac;
+      await w.start();
+      w.first.select(0,7);
+    });
+    const first=page.locator("#first"), second=page.locator("#host");
+    const font=first.getByRole("combobox",{name:"字体",exact:true});
+    const other=second.getByRole("combobox",{name:"字体",exact:true});
+    const before=await other.inputValue();
+    expect(await font.getAttribute("aria-controls")).not.toBe(await other.getAttribute("aria-controls"));
+    expect(await page.locator("#outside").evaluate(el=>[getComputedStyle(el).backgroundColor,getComputedStyle(el).fontSize]))
+      .toEqual(["rgb(255, 0, 0)","21px"]);
+    await font.fill("Arial"); await font.press("Enter");
+    await expect.poll(()=>page.evaluate(()=>(window as any).first.session.canUndo)).toBe(true);
+    expect(await font.inputValue()).toBe("Arial");
+    expect(await other.inputValue()).toBe(before);
+    const button=first.getByRole("button",{name:"展开文字颜色",exact:true});
+    await button.click({timeout:3000});
+    const popup=first.getByRole("menu",{name:"文字颜色",exact:true});
+    await popup.waitFor({timeout:3000});
+    const trigger=(await button.boundingBox())!;
+    await expect.poll(async()=>{
+      const gap=(await popup.boundingBox())!.y-trigger.y-trigger.height;
+      return gap>=0 && gap<8;
+    }).toBe(true);
+    expect(await second.getByRole("menu").count()).toBe(0);
+    await page.keyboard.press("Escape");
+    await popup.waitFor({state:"hidden",timeout:3000});
+    await page.evaluate(()=>(window as any).first.adapter.handle.setMode("readonly"));
+    await font.waitFor({state:"hidden",timeout:3000});
+    expect(await first.getByRole("button",{name:"加粗",exact:true}).isVisible()).toBe(false);
+    await second.getByRole("tab",{name:"开始",exact:true}).press("End");
+    const view=second.getByRole("tab",{name:"视图",exact:true});
+    expect(await view.evaluate(el=>el.matches(":focus"))).toBe(true);
+    expect(await view.getAttribute("aria-selected")).toBe("true");
+    await page.evaluate(()=>(window as any).first.adapter.handle.setMode("edit"));
+    expect(await font.inputValue()).toBe("Arial");
+    expect(await page.evaluate(()=>{const w=window as any;return [w.mac.session.canUndo,...w.mac.errors,...w.first.errors];})).toEqual([false]);
+    expect(h.errors).toEqual([]);
   } finally {await h.close();}
 });

@@ -964,7 +964,6 @@ export function wordPunctuationLayout(
             guard.contentEditable = "false";
             guard.setAttribute("aria-hidden", "true");
             guard.style.cssText = "font-size:0;line-height:0;letter-spacing:0";
-            guard.textContent = "\u2060";
           }
           target.parentNode!.insertBefore(guard, target);
         }

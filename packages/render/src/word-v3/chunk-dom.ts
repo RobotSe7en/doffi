@@ -604,9 +604,6 @@ export async function createWordChunkDom(document: Document, parent: HTMLElement
       || ((styles.themeCss.includes("--word-row-") || flow.querySelector('[style*="--word-row-"]')) && flow.querySelector('td[rowspan],th[rowspan]')));
     const continuationCells = continuation ? composeWordContinuationCells(scoped, bridge.model, limits, rowSpacing, options.rowOffset ?? 0, options.totalRows) : emptyNoop;
     const centeredWrap = drawings.active || floatingTables.active ? wordCenterWrap(scoped, bridge.model, limits) : emptyCenteredWrap;
-    // The pool is offscreen and hidden, while exclusion geometry deliberately
-    // ignores authored invisible text. Override only the affected unit.
-    if (centeredWrap.active) flow.style.visibility = "visible";
     const punctuation = wordPunctuationLayout(scoped, word, new Set(), limits, true), widths = wordRunWidthLayout(scoped, limits), tabs = scope.querySelector("[data-word-tab]") ? wordTabLayout(scoped, word ?? { tabs: [] } as unknown as WordMetadata) : emptyTabs;
     const grid = applyWordGrid(scoped, flow, bridge.metadata.sections[0]!, limits, word);
     widths.measure(flow); tabs.measure(flow); punctuation.measure(flow); grid?.measure();

@@ -1,3 +1,4 @@
+import { checkMacOfficeChrome } from "../../../tests/office-parity-v3/workbench-chrome.js";
 import { presentationV3ReadTextFormat } from "../src/presentation-v3/state.js";
 import { readFile } from "node:fs/promises";
 import { readDocumentZip, writeDocumentZip } from "../../office/src/document-zip.js";
@@ -486,4 +487,23 @@ it("distinguishes slide and arrangement actions, maps table deletes and stacks f
   expect(result.labels).toBe(true);
   expect(result.failures).toEqual([]);
   expect(harness.errors).toEqual([]);
+});
+
+it("MAC-CHROME-PPT keeps native Home dimensions, fits the slide and exits via the show controls", async () => {
+  const page=harness.page;
+  await page.evaluate(async () => {
+    const w=window as any;
+    w.current=await w.createPresentationWorkbench();
+    w.current.instance.editor.stage.setZoom(2);
+  });
+  await checkMacOfficeChrome(page);
+  await page.getByRole("button",{name:"幻灯片适应窗口",exact:true}).click();
+  await expect.poll(()=>page.evaluate(()=>(window as any).current.instance.editor.stage.scale)).not.toBe(2);
+  await page.getByRole("button",{name:"从当前幻灯片放映",exact:true}).click();
+  const toolbar=page.getByRole("toolbar",{name:"幻灯片放映",exact:true});
+  await toolbar.waitFor({timeout:3000});
+  expect(await toolbar.getByRole("button",{name:"下一张"}).isDisabled()).toBe(true);
+  await toolbar.getByRole("button",{name:"退出放映"}).click();
+  await page.waitForFunction(()=>!document.fullscreenElement);
+  expect(await page.evaluate(()=>(window as any).current.instance.editor.getState().presenting)).toBe(false);
 });

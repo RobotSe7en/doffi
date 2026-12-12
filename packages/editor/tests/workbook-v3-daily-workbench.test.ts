@@ -1,3 +1,4 @@
+import { checkMacOfficeChrome } from "../../../tests/office-parity-v3/workbench-chrome.js";
 import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 import { createWorkbenchV3Browser, workbenchRepository, reactWorkbenchTestHelpers } from "./workbench-v3-harness.js";
@@ -175,4 +176,142 @@ it("synchronizes nested named-style fills and resets tint/alpha on an outer soli
     const result = await h.page.evaluate(async () => { const d = (window as any).daily, s = d.session.getStyles(), resolver = new d.core.SourceStyleResolver([s.themeCss], d.core.DEFAULT_DOCUMENT_READ_LIMITS), fills = Object.fromEntries(s.workbook.cellStyles.names.filter((n: any) => n.name.startsWith("填充同步-")).map((n: any) => { const definition = s.workbook.cellStyles.definitions.find((v: any) => v.styleId === n.styleId); return [n.name.slice(5), resolver.specifiedClass(definition.cssClass)]; })); await d.wb.dispose(); await d.session.dispose(); return { fills, errors: (window as any).reported }; });
     expect(result.fills.none).toMatchObject({ "background-color": "transparent", "--office-cell-fill-kind": "none", "--office-cell-fill-color": "initial" }); expect(result.fills.solid).toMatchObject({ "background-color": "#778899", "--office-cell-fill-color": "#778899", "--office-cell-fill-tint": "0", "--office-cell-fill-native-alpha": "initial" }); for (const kind of ["linear", "darkGrid"]) expect(result.fills[kind]["background-color"]).toBeUndefined(); expect(result.errors).toEqual([]); expect(h.errors).toEqual([]);
   } finally { await h.close(); }
+});
+
+it("MAC-XLSX-ZOOM scales the grid, selects B1 at 125% and keeps formula input and undo aligned", async () => {
+  const h = await createWorkbenchV3Browser({ entry });
+  try {
+    await h.page.evaluate(async () => { await (window as any).createDaily(); });
+    const read = () => h.page.evaluate(async () => {
+      const { wb, session, sheet } = (window as any).daily;
+      await wb.settled();
+      const surface = wb.editor.surface;
+      const cell = surface.cellRect(0, 1), rect = surface.element.getBoundingClientRect();
+      const ratio = rect.width / surface.element.clientWidth;
+      return { width: cell.width * ratio, x: rect.left + (cell.x + cell.width / 2) * ratio, y: rect.top + (cell.y + cell.height / 2) * ratio,
+        undo: session.canUndo, selection: wb.editor.selection.from, cell: await session.getCell(sheet, 0, 1) };
+    });
+    const before = await read();
+    await h.page.getByRole("button", { name: "放大", exact: true }).click();
+    const zoomed = await read();
+    expect(zoomed.width / before.width).toBeCloseTo(1.25, 2);
+    await h.page.mouse.click(zoomed.x, zoomed.y);
+    expect(await read()).toMatchObject({ selection: { row: 0, column: 1 }, undo: false });
+    const formula = h.page.getByLabel("公式栏", { exact: true });
+    await formula.fill("=2*9");
+    await formula.press("Enter");
+    expect((await read()).cell).toMatchObject({ value: 18, formula: "=2*9" });
+    const selection = (await read()).selection;
+    await h.page.getByRole("button", { name: "缩小", exact: true }).click();
+    expect(await read()).toMatchObject({ width: before.width, selection });
+    await h.page.evaluate(async () => { await (window as any).daily.session.undo(); });
+    expect(await read()).toMatchObject({ cell: before.cell, undo: false });
+    expect(h.errors).toEqual([]);
+  } finally { await h.close(); }
+});
+
+it("MAC-XLSX-NUMBER applies all twelve Office formats to a range and reopens each XLSX with a single undo", async () => {
+  const h = await createWorkbenchV3Browser({ entry });
+  try {
+    await h.page.evaluate(async () => {
+      const d = await (window as any).createDaily();
+      await d.session.setCell(d.sheet, 0, 0, {value: 12.3});
+      d.wb.editor.select({ from: { row: 0, column: 0 }, to: { row: 1, column: 0 } });
+      await d.wb.settled();
+    });
+    for (const [id, code, builtin] of [
+      ["numberGeneral", "General", 0], ["numberNumber", "0.00", 2], ["numberCurrency", "¥#,##0.00"],
+      ["numberAccounting", '_ ¥* #,##0.00_ ;_ ¥* -#,##0.00_ ;_ ¥* "-"??_ ;_ @_ '],
+      ["numberShortDate", "yyyy/m/d"], ["numberLongDate", 'yyyy"年"m"月"d"日"'], ["numberTime", "h:mm:ss", 21],
+      ["numberPercent", "0.00%", 10], ["numberFraction", "# ?/?", 12], ["numberScientific", "0.00E+00", 11],
+      ["numberText", "@", 49], ["number-comma", "#,##0.00", 4],
+    ] as const) {
+      const r = await h.page.evaluate(async id => {
+        const d = (window as any).daily;
+        const cells = () => Promise.all([0,1].map(row => d.session.getCell(d.sheet, row, 0)));
+        const format = (styles: any, cell: any) => {
+          const book = styles.workbook, key = book.styles[cell.styleId ?? 0]?.numberFormatId;
+          return book.numberFormats.find((x: any) => x.formatId === key);
+        };
+        const before = await cells();
+        await d.wb.executeCommand(id); await d.wb.settled();
+        const edited = await cells(), reopened = await d.export();
+        const formats = edited.map(cell => format(d.session.getStyles(), cell));
+        await d.session.undo(); await d.wb.settled();
+        return { before, edited, formats, native: format(reopened.styles, reopened.cell), value: reopened.cell.value, restored: await cells() };
+      }, id);
+      expect(r.formats.map((f: any) => f?.code), id).toEqual([code, code]);
+      expect(r.edited[0].value, id).toBe(12.3);
+      expect(r.value, id).toBe(12.3);
+      expect(r.native?.code === code || builtin !== undefined && r.native?.builtinId === builtin, id + JSON.stringify(r.native)).toBe(true);
+      expect(r.restored, id).toEqual(r.before);
+    }
+    expect(h.errors).toEqual([]);
+  } finally { await h.close(); }
+});
+
+it("MAC-CHROME-EXCEL keeps native Home dimensions, view zoom and reset outside document history", async () => {
+  const h = await createWorkbenchV3Browser({ entry }), page = h.page;
+  try {
+    await page.evaluate(async () => { await (window as any).createDaily(); });
+    await checkMacOfficeChrome(page);
+    await page.getByRole("tab",{name:"视图",exact:true}).click();
+    await page.getByRole("button",{name:"缩放",exact:true}).click({timeout:3000});
+    const dialog = page.getByRole("dialog",{name:"缩放",exact:true});
+    await dialog.getByRole("spinbutton").fill("75");
+    await dialog.getByRole("button",{name:"确定",exact:true}).click();
+    const slider = page.getByRole("slider",{name:"工作簿缩放"});
+    await expect.poll(()=>slider.inputValue()).toBe("75");
+    await page.getByRole("button",{name:"100%",exact:true}).click();
+    await expect.poll(()=>slider.inputValue()).toBe("100");
+    expect(await page.evaluate(()=>(window as any).daily.session.canUndo)).toBe(false);
+  } finally { await h.close(); }
+});
+
+it("MAC-XLSX-DIALOG keeps the format modal visible and routes number and formula buttons through shared history", async () => {
+  const h = await createWorkbenchV3Browser({ entry, viewport:{width:1600,height:1000} }), page = h.page;
+  try {
+    await page.evaluate(async()=>{ await (window as any).createDaily(); });
+    const read = () => page.evaluate(async()=>{
+      const {session,wb,sheet}=(window as any).daily;
+      await wb.settled();
+      return {cell:await session.getCell(sheet,0,0), undo:session.canUndo};
+    });
+    const before = await read(), formats = page.getByRole("combobox",{name:"数字格式",exact:true});
+    expect(await formats.isEnabled({timeout:3000})).toBe(true);
+    await page.getByRole("button",{name:"格式",exact:true}).click({timeout:3000});
+    await page.getByRole("menuitem",{name:"设置单元格格式…",exact:true}).click({timeout:3000});
+    const dialog = page.getByRole("dialog",{name:"设置单元格格式",exact:true});
+    await dialog.waitFor({timeout:3000});
+    expect(await dialog.evaluate(el=>{
+      const r=el.getBoundingClientRect();
+      const root=el.getRootNode() as ShadowRoot;
+      return (el as HTMLDialogElement).open && el.matches(":modal") && r.width>0 && r.height>0 &&
+        el.contains(root.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    })).toBe(true);
+    expect(await dialog.getByRole("tab").allTextContents()).toEqual(["数字","对齐","字体","边框","填充","保护"]);
+    await dialog.getByRole("tab",{name:"字体",exact:true}).click();
+    expect(await dialog.getByLabel("西文字体",{exact:true}).isVisible()).toBe(true);
+    await dialog.getByRole("button",{name:"取消",exact:true}).click();
+    expect(await read()).toEqual(before);
+    await formats.fill("货币"); await formats.press("Enter");
+    await expect.poll(()=>formats.inputValue()).toBe("货币");
+    const formatted = await read();
+    expect(formatted.undo).toBe(true);
+    expect(formatted.cell.styleId).not.toBe(before.cell.styleId);
+    const input = page.getByLabel("公式栏",{exact:true});
+    await input.fill("42");
+    await page.getByRole("button",{name:"确认公式",exact:true}).click();
+    await expect.poll(async()=>(await read()).cell.value).toBe(42);
+    await input.fill("cancelled");
+    await page.getByRole("button",{name:"取消公式",exact:true}).click();
+    await expect.poll(()=>input.inputValue()).toBe("42");
+    expect((await read()).cell.value).toBe(42);
+    const undo = () => page.evaluate(()=>(window as any).daily.wb.executeCommand("undo"));
+    await undo(); expect(await read()).toEqual(formatted);
+    await undo(); expect(await read()).toEqual(before);
+    expect(await page.locator(".wb-status").evaluate(el=>el.getBoundingClientRect().bottom)).toBeLessThanOrEqual(1001);
+    expect(await page.evaluate(()=>(window as any).reported)).toEqual([]);
+    expect(h.errors).toEqual([]);
+  } finally {await h.close();}
 });

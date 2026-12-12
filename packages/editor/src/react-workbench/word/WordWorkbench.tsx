@@ -1,3 +1,4 @@
+import { drawingTab } from "./WordDrawingPanel.js";
 import { OfficeIcon } from "../icons.js";
 import { WordTableDesign, WordTableLayout } from "./WordTableTabs.js";
 import { OfficeRibbonCatalog } from "../OfficeRibbonCatalog.js";
@@ -65,9 +66,10 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
   reviewVisible = false;
   outlineVisible = false;
   findVisible = false;
+  statisticsVisible = false;
   replacing = false;
   gridlines = false;
-  layoutMode: "pages" | "draft" = "pages";
+  layoutMode: "pages" | "draft" | "continuous" = "pages";
   focusMode = false;
   outlineArrange = false;
   immersiveVisible = false;
@@ -75,6 +77,7 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
   drawTableActive = false;
   selectionPaneVisible = false;
   selectedDrawingIds: readonly string[] = [];
+  pasteDrawings?: () => Promise<readonly string[]>;
   zoomFit: "single" | "multiple" | "width" | null = null;
   activeStoryKind: "header" | "footer" | null = null;
   private bodyRange: typeof this.editor.selection.range;
@@ -135,7 +138,11 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
           ).catch((e) => this.report(e));
       },
     });
-    this.drawing = new WordV3DrawingInteraction(this.editor, ids => { this.selectedDrawingIds=ids;if(ids.length)this.activeTab="drawing-format";this.refresh(); });
+    this.drawing = new WordV3DrawingInteraction(this.editor, ids => { this.selectedDrawingIds = ids;
+      const tab = drawingTab(this);
+      if (tab) this.activeTab = tab;
+      else if (["drawing-format","picture-format","chart-design"].includes(this.activeTab)) this.activeTab = "home";
+      this.refresh(); });
     this.editor.canvas.stage.style.outline = "none";
     ensureWorkbenchStyle(
       this.editor.canvas.stage,
@@ -428,6 +435,7 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
         "请等待当前命令或组合输入完成。",
       );
     this.editor.setMode(mode);
+    this.statisticsVisible = false;
     this.state = this.editor.getState();
     if (
       mode === "readonly" &&
@@ -441,11 +449,13 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
     this.refresh();
   }
   showFind(replacing: boolean): void {
+    this.statisticsVisible = false;
     this.findVisible = true;
     this.replacing = replacing;
     this.refresh();
   }
   toggleOutline(): void {
+    this.statisticsVisible = false;
     this.outlineVisible = !this.outlineVisible;
     this.refresh();
   }
@@ -1385,10 +1395,10 @@ export function WordWorkbench(props: WordWorkbenchProps): ReactElement {
   const status = (
     <>
       <span className="wb-word-status-part wb-status-summary">
-        <span>{runtime?.layoutMode === "draft" ? "草稿视图" : `共 ${state?.pageCount ?? 0} 页`}</span>
+        <span>{runtime?.layoutMode === "continuous" ? "连续视图" : runtime?.layoutMode === "draft" ? "草稿视图" : `共 ${state?.pageCount ?? 0} 页`}</span>
         <span>简体中文(中国大陆)</span>
         <span className="wb-visually-hidden">
-          {`${runtime?.layoutMode === "draft" ? "草稿" : `第 ${(state?.pageIndex ?? 0) + 1} / ${state?.pageCount ?? 0} 页`} · ${e?.mode === "edit" ? "编辑" : "查看"} · 修订 ${state?.counts.revisions ?? 0} · 批注 ${state?.counts.annotations ?? 0}`}
+          {`${runtime?.layoutMode === "continuous" ? "连续视图" : runtime?.layoutMode === "draft" ? "草稿" : `第 ${(state?.pageIndex ?? 0) + 1} / ${state?.pageCount ?? 0} 页`} · ${e?.mode === "edit" ? "编辑" : "查看"} · 修订 ${state?.counts.revisions ?? 0} · 批注 ${state?.counts.annotations ?? 0}`}
           {state?.inTable
             ? ` · 表格 · 第 ${state.inTable.row + 1} 行，第 ${state.inTable.col + 1} 列`
             : ""}
@@ -1407,9 +1417,11 @@ export function WordWorkbench(props: WordWorkbenchProps): ReactElement {
         </button>
         <button
           type="button"
-          title="连续视图尚未迁移"
+          title="连续视图"
           aria-label="连续视图"
-          disabled
+          aria-pressed={runtime?.layoutMode === "continuous"}
+          disabled={disabled}
+          onClick={() => void runtime?.executeCommand("view-continuous").catch(error=>runtime?.report(error))}
         >
           <OfficeIcon name="globe" size={14} />
         </button>
@@ -1441,11 +1453,11 @@ export function WordWorkbench(props: WordWorkbenchProps): ReactElement {
             min={1}
             max={state?.pageCount ?? 1}
             defaultValue="1"
-            disabled={disabled || runtime?.layoutMode === "draft" || (state?.pageCount ?? 0) <= 1}
+            disabled={disabled || runtime?.layoutMode !== "pages" || (state?.pageCount ?? 0) <= 1}
           />
           <button
             type="submit"
-            disabled={disabled || runtime?.layoutMode === "draft" || (state?.pageCount ?? 0) <= 1}
+            disabled={disabled || runtime?.layoutMode !== "pages" || (state?.pageCount ?? 0) <= 1}
           >
             转到
           </button>
@@ -1518,7 +1530,16 @@ export function WordWorkbench(props: WordWorkbenchProps): ReactElement {
             render: () => <WordTableDesign runtime={runtime} />,
           },
           table,
-          {id:"drawing-format",label:"形状格式",contextual:true,isVisible:()=>!!runtime?.selectedDrawingIds.length,render:()=> <RibbonGroup title="形状">{tool("drawing-properties","布局和属性")}{tool("selection-pane")}</RibbonGroup>},
+          ...([["drawing-format","形状格式","布局和属性"],["picture-format","图片格式","裁剪与属性"],["chart-design","图表设计","编辑图表"]] as const)
+            .map(([id,label,action])=>({
+              id, label, contextual:true,
+              isVisible:()=>!!runtime && drawingTab(runtime)===id,
+              render:()=> <>
+                <RibbonGroup title={label}>{tool("drawing-properties",action)}</RibbonGroup>
+                <RibbonGroup title="排列">{tool("selection-pane")}{tool("drawing-forward")}{tool("drawing-backward")}</RibbonGroup>
+                <RibbonGroup title="组合">{tool("group-drawings")}{tool("ungroup-drawing")}</RibbonGroup>
+              </>,
+            })),
           { id:"header-footer", label:"页眉和页脚", contextual:true, isVisible:()=>!!runtime?.activeStoryKind,render:()=> <RibbonGroup title="页眉和页脚">{tool("edit-header")}{tool("edit-footer")}{tool("close-story")}</RibbonGroup> },
           ...(props.contextualTabExtensions ?? []),
         ],

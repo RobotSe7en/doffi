@@ -1,4 +1,4 @@
-/** Only Microsoft Office macOS 1:1 observations from 2026-11-25–27.
+/** Only Microsoft Office macOS 1:1 observations from 2026-11-24–27.
  * V1 is provenance, never a runtime dependency or an Office image oracle. */
 export const macosParityBaseline = "a0573aacf72074ed021a24d457335e855fabadb9";
 export const macosParityCases = [
@@ -743,7 +743,7 @@ export const macosParityCases = [
     "oldPath": "tests/browser/word-parity-wave2.spec.ts",
     "oldCase": "cover-page metadata remains in the same transaction as its editable content, through two strict native reopens and Undo",
     "newPath": "packages/office/tests/macos-word-cover-properties.test.ts",
-    "newCase": "MAC-",
+    "newCase": "MAC-COVER-PROPERTIES exports",
     "variants": 1
   },
   {
@@ -783,7 +783,183 @@ export const macosParityCases = [
     "oldPath": "apps/playground/src/WordParityOverlays.tsx",
     "oldCase": "comparison migration follow-up: host file budgets/cancellation and ordered body text use isolated current Kernel source, excluding auxiliary stories",
     "newPath": "packages/office/tests/macos-word-comparison-reader.test.ts",
-    "newCase": "MAC-",
+    "newCase": "MAC-WORD-COMPARE-DOCX",
     "variants": 2
+  },
+  {
+    "id": "MAC-PAGES",
+    "oldPath": "tests/browser/workspace.spec.ts",
+    "oldCase": "05-long-page-break.docx physical pages, all body paragraphs and inline page break",
+    "newPath": "packages/render/tests/macos-word-pages.test.ts",
+    "variants": 1,
+    "newCase": "MAC-PAGES"
+  },
+  {
+    "id": "MAC-NAV",
+    "oldPath": "tests/browser/workspace.spec.ts",
+    "oldCase": "Word preview keeps separate paper geometry after editing and repeated mode switches, and navigation scrolls to measured paper",
+    "newPath": "packages/editor/tests/word-macos-parity-workbench.test.ts",
+    "variants": 2,
+    "newCase": "MAC-NAV"
+  },
+  {
+    "id": "MAC-READ",
+    "oldPath": "tests/browser/pagination.spec.ts",
+    "oldCase": "Word reading navigation keeps precise UTF-16 ranges and leaves history unchanged",
+    "newPath": "packages/editor/tests/word-macos-parity-workbench.test.ts",
+    "variants": 1,
+    "newCase": "MAC-READ"
+  },
+  {
+    "id": "MAC-READ-WORKSPACE",
+    "oldPath": "tests/browser/workspace.spec.ts",
+    "oldCase": "Word preview exposes find, heading navigation and statistics without entering editing",
+    "newPath": "packages/editor/tests/word-macos-parity-workbench.test.ts",
+    "variants": 1,
+    "newCase": "MAC-READ"
+  },
+  {
+    "id": "MAC-READ-PUBLIC",
+    "oldPath": "tests/browser/workbench.spec.ts",
+    "oldCase": "public Word reading commands follow the active preview or editor without changing source or history",
+    "newPath": "packages/editor/tests/word-macos-parity-workbench.test.ts",
+    "variants": 1,
+    "newCase": "MAC-READ"
+  },
+  {
+    "id": "MAC-PARAGRAPH",
+    "oldPath": "tests/browser/workspace.spec.ts",
+    "oldCase": "native paragraph dialog shows current values, cancels without an edit and converts character and line units in one undo",
+    "newPath": "packages/editor/tests/word-macos-parity-workbench.test.ts",
+    "variants": 1,
+    "newCase": "MAC-PARAGRAPH"
+  },
+  {
+    "id": "MAC-FONT-EDIT",
+    "oldPath": "tests/browser/pagination.spec.ts",
+    "oldCase": "font dialog edits underline color and character scale with native reopen, preview and undo",
+    "newPath": "packages/editor/tests/word-macos-parity-workbench.test.ts",
+    "variants": 1,
+    "newCase": "MAC-FONT keeps"
+  },
+  {
+    "id": "MAC-GROUP",
+    "oldPath": "tests/browser/pagination.spec.ts",
+    "oldCase": "Word selection pane selects grouped objects and deletes ancestors once with atomic undo",
+    "newPath": "packages/editor/tests/word-macos-parity-workbench.test.ts",
+    "variants": 1,
+    "newCase": "MAC-GROUP"
+  },
+  {
+    "id": "MAC-OBJECT",
+    "oldPath": "packages/editor/src/react-office/OfficeRibbon.tsx",
+    "oldCase": "图片格式、图表设计与原生属性",
+    "newPath": "packages/editor/tests/word-macos-parity-workbench.test.ts",
+    "variants": 1,
+    "newCase": "MAC-OBJECT"
+  },
+  {
+    "id": "MAC-CLIPBOARD",
+    "oldPath": "packages/editor/src/rich-text.ts",
+    "oldCase": "Word 对象右键剪切、复制、删除与编辑文字",
+    "newPath": "packages/editor/tests/word-macos-parity-workbench.test.ts",
+    "variants": 1,
+    "newCase": "MAC-CLIPBOARD"
+  },
+  {
+    "id": "MAC-PPT-SHOW",
+    "oldPath": "tests/browser/workspace.spec.ts",
+    "oldCase": "PowerPoint starts a read-only slide show from the current slide or the beginning",
+    "newPath": "packages/editor/tests/macos-presentation-parity.test.ts",
+    "variants": 1,
+    "newCase": "MAC-PPT-SHOW"
+  },
+  {
+    "id": "MAC-CHROME-WORD",
+    "oldPath": "tests/browser/workspace.spec.ts",
+    "oldCase": "the SDK Office ribbon owns its styles, preview behavior and independent instance navigation",
+    "newPath": "packages/editor/tests/word-macos-parity-workbench.test.ts",
+    "variants": 1,
+    "newCase": "MAC-CHROME-WORD"
+  },
+  {
+    "id": "MAC-CHROME-PPT",
+    "oldPath": "tests/browser/workspace.spec.ts",
+    "oldCase": "the SDK Office ribbon owns its styles, preview behavior and independent instance navigation",
+    "newPath": "packages/editor/tests/presentation-v3-sdk-workbench.test.ts",
+    "variants": 1,
+    "newCase": "MAC-CHROME-PPT"
+  },
+  {
+    "id": "MAC-CHROME-EXCEL",
+    "oldPath": "tests/browser/workspace.spec.ts",
+    "oldCase": "the SDK Office ribbon owns its styles, preview behavior and independent instance navigation",
+    "newPath": "packages/editor/tests/workbook-v3-daily-workbench.test.ts",
+    "variants": 1,
+    "newCase": "MAC-CHROME-EXCEL"
+  },
+  {
+    "id": "MAC-XLSX-ZOOM",
+    "oldPath": "tests/browser/workbook-playground.spec.ts",
+    "oldCase": "Playground Excel zoom resizes the grid and keeps pointer selection and formula editing aligned",
+    "newPath": "packages/editor/tests/workbook-v3-daily-workbench.test.ts",
+    "variants": 1,
+    "newCase": "MAC-XLSX-ZOOM"
+  },
+  {
+    "id": "MAC-XLSX-NUMBER",
+    "oldPath": "packages/editor/tests/office-appearance-commands.test.ts",
+    "oldCase": "Office numeric presets preserve content, export the chosen format and restore the source in one undo",
+    "newPath": "packages/editor/tests/workbook-v3-daily-workbench.test.ts",
+    "variants": 12,
+    "newCase": "MAC-XLSX-NUMBER"
+  },
+  {
+    "id": "MAC-XLSX-RESAVE",
+    "oldPath": "packages/office/tests/xlsx-excel-resave.test.ts",
+    "oldCase": "desktop Excel save metadata",
+    "newPath": "packages/office/tests/macos-excel-resave.test.ts",
+    "variants": 1,
+    "newCase": "desktop Excel save metadata"
+  },
+  {
+    "id": "MAC-XLSX-INVALID",
+    "oldPath": "packages/office/tests/xlsx-excel-resave.test.ts",
+    "oldCase": "rejects unsupported Excel",
+    "newPath": "packages/office/tests/macos-excel-resave.test.ts",
+    "variants": 5,
+    "newCase": "rejects unsupported Excel"
+  },
+  {
+    "id": "MAC-XLSX-MERGE",
+    "oldPath": "packages/office/tests/xlsx-excel-resave.test.ts",
+    "oldCase": "matches desktop Excel when deleting the leading merged",
+    "newPath": "packages/office/tests/macos-excel-resave.test.ts",
+    "variants": 2,
+    "newCase": "matches desktop Excel when deleting the leading merged"
+  },
+  {
+    "id": "MAC-OFFICE-REOPEN",
+    "oldPath": "docs/native-office-macos-acceptance.md",
+    "oldCase": "2026-11-24 public DOCX, PPTX and XLSX import, export and SDK reopen",
+    "newPath": "packages/node/tests/macos-office-roundtrip.test.ts",
+    "variants": 41,
+    "newCase": "MAC-OFFICE-REOPEN"
+  },
+  {
+    "id": "MAC-ISOLATION",
+    "oldPath": "tests/browser/workspace.spec.ts",
+    "oldCase": "the SDK Office ribbon owns its styles, preview behavior and independent instance navigation",
+    "newPath": "packages/editor/tests/word-macos-parity-workbench.test.ts",
+    "variants": 1,
+    "newCase": "MAC-ISOLATION"
+  },
+  {
+    "id": "MAC-XLSX-DIALOG",
+    "oldPath": "tests/browser/workspace.spec.ts",
+    "oldCase": "Excel workspace opens its native modal above hidden SDK panels and formula buttons use the shared history",
+    "newPath": "packages/editor/tests/workbook-v3-daily-workbench.test.ts",
+    "variants": 1,
+    "newCase": "MAC-XLSX-DIALOG"
   }
 ] as const;

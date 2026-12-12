@@ -114,7 +114,7 @@ export class WordV3Editor {
     const family = pending.eastAsia ?? pending.ascii; if (family !== undefined) selection.fontFamily = family?.replace(/^"(.*)"$/, "$1") ?? null;
     return { ...state, composing: this.input.composing, selection, zoom: this.canvas.zoom };
   }
-  async setLayoutMode(mode: "pages" | "draft"): Promise<void> {
+  async setLayoutMode(mode: "pages" | "draft" | "continuous"): Promise<void> {
     if (this.input.composing) throw new DocumentError("InvalidOperation", "请先完成组合输入。");
     await this.run(async () => {
       await this.refreshQueue;

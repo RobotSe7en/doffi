@@ -68,10 +68,12 @@ export class PresentationV3Editor {
   private queue: Promise<unknown> = Promise.resolve();
   private disposed = false;
   private presentationMode = false;
+  private showControls: HTMLElement | undefined;
   private ownedFullscreen = false;
   private modeRequest = 0;
   private pendingMode: { readonly mode: "readonly" | "edit"; readonly request: number } | undefined;
   private notesComposing = false;
+  private showStartId: string | undefined;
   private returnSlideIndex: number | undefined;
   private returnTrigger: HTMLElement | null = null;
   constructor(container: HTMLElement, readonly session: PresentationKernelSession, readonly options: PresentationV3EditorOptions = {}) {
@@ -124,7 +126,9 @@ export class PresentationV3Editor {
     this.listeners.add(listener); listener(this.getState()); return () => this.listeners.delete(listener);
   }
   private emit(): void {
-    if (this.disposed || !this.listeners.size) return;
+    if (this.disposed) return;
+    if (this.presentationMode) this.syncShowControls();
+    if (!this.listeners.size) return;
     const state = this.getState();
     for (const listener of this.listeners) { try { listener(state); } catch (error) { this.report(error); } }
   }
@@ -489,7 +493,43 @@ export class PresentationV3Editor {
   async acceptHunk(hunk: SuggestionHunk): Promise<void> { await this.session.acceptHunk(hunk.branchId, hunk.hunkId); }
   async rejectHunk(hunk: SuggestionHunk): Promise<void> { await this.session.rejectHunk(hunk.branchId, hunk.hunkId); }
   async revertAgentRun(runId: string): Promise<void> { await this.session.revertAgentRun(runId); }
+  private playableSlides() {
+    return this.session.getSlides().filter(item => !item.slide.hidden || item.chunkId === this.showStartId);
+  }
+  private navigateSlides(key: string): void {
+    const slides = this.presentationMode ? this.playableSlides() : this.session.getSlides();
+    const at = slides.findIndex(item => item.chunkId === this.stage.activeChunkId);
+    const next = key === "home" ? 0 : key === "end" ? slides.length - 1 : at + (["pageup", "arrowleft", "arrowup"].includes(key) ? -1 : 1);
+    const target = slides[next];
+    if (target && next !== at) this.run(() => this.showSlide(target.chunkId));
+  }
+  private syncShowControls(): void {
+    if (!this.showControls) {
+      const doc = this.element.ownerDocument, controls = doc.createElement("div");
+      controls.setAttribute("role", "toolbar");
+      controls.setAttribute("aria-label", "幻灯片放映");
+      controls.style.cssText = "position:absolute;left:16px;bottom:16px;z-index:10;display:flex;gap:6px;background:#202020d9;border-radius:6px;padding:5px";
+      for (const [label, key] of [["上一张","pageup"],["下一张","pagedown"],["退出放映","escape"]] as const) {
+        const button = doc.createElement("button");
+        button.type = "button"; button.textContent = label;
+        button.style.cssText = "font:13px sans-serif;padding:5px 10px;border:0;border-radius:3px";
+        button.onclick = () => {
+          if (key === "escape") void this.setPresentationMode(false).catch(error => this.report(error));
+          else { this.element.focus({ preventScroll:true }); this.navigateSlides(key); }
+        };
+        controls.append(button);
+      }
+      this.stage.element.parentElement!.append(controls);
+      this.showControls = controls;
+    }
+    const slides = this.playableSlides(), at = slides.findIndex(item => item.chunkId === this.stage.activeChunkId);
+    const buttons = this.showControls.querySelectorAll("button");
+    buttons[0]!.disabled = at <= 0;
+    buttons[1]!.disabled = at < 0 || at >= slides.length - 1;
+  }
   private updateChromeVisibility(): void {
+    this.stage.setPresenting(this.presentationMode);
+    if (!this.presentationMode) { this.showControls?.remove(); this.showControls = undefined; }
     if (this.toolbar) this.toolbar.style.display = this.presentationMode || !this.chrome.toolbar ? "none" : "flex";
     if (this.collaboration) this.collaboration.style.display = this.presentationMode || !this.chrome.collaboration ? "none" : "block";
     if (this.thumbnails) this.thumbnails.element.style.display = this.presentationMode ? "none" : "block";
@@ -498,6 +538,8 @@ export class PresentationV3Editor {
   async startSlideShow(fromCurrent: boolean, trigger: HTMLElement | null = null): Promise<void> {
     if (this.disposed || this.input?.isComposing || this.notesComposing) throw new DocumentError("InvalidOperation", "Finish IME composition before presenting.");
     if (this.presentationMode) return;
+    const start = fromCurrent ? this.stage.activeChunkId : this.session.getSlides().find(item => !item.slide.hidden)?.chunkId;
+    if (!start) return;
     this.returnSlideIndex = this.getState().activeSlideIndex; this.returnTrigger = trigger ?? this.element.ownerDocument.activeElement as HTMLElement | null;
     // Request fullscreen before the first await; cold first slides must not consume activation.
     let fullscreen: Promise<void> | undefined;
@@ -512,15 +554,16 @@ export class PresentationV3Editor {
     };
     try {
       if (fullscreen) await fullscreen; await this.finishTextEdit(); if (exited()) { await restore(); return; }
-      this.commitNotes(); if (!fromCurrent && this.getState().activeSlideIndex !== 0) await this.showSlide(0);
+      this.commitNotes(); if (this.stage.activeChunkId !== start) await this.showSlide(start);
       if (exited()) { await restore(); return; }
-      this.presentationMode = true; this.updateChromeVisibility(); this.element.focus({ preventScroll: true }); this.stage.resize(); this.emit();
+      this.showStartId = start; this.presentationMode = true; this.updateChromeVisibility(); this.element.focus({ preventScroll: true }); this.stage.resize(); this.emit();
     }
     catch (error) { this.ownedFullscreen = false; this.presentationMode = false; if (this.element.ownerDocument.fullscreenElement === this.element) await this.element.ownerDocument.exitFullscreen(); this.updateChromeVisibility(); this.emit(); throw error; }
   }
   async setPresentationMode(enabled: boolean, fullscreen = false): Promise<void> {
     if (enabled && fullscreen) return this.startSlideShow(true);
     if (enabled) { if (this.input?.isComposing || this.notesComposing) throw new DocumentError("InvalidOperation", "Finish IME composition before presenting."); await this.finishTextEdit(); this.commitNotes(); this.returnSlideIndex = this.getState().activeSlideIndex; this.returnTrigger = this.element.ownerDocument.activeElement as HTMLElement | null; }
+    this.showStartId = enabled ? this.stage.activeChunkId : undefined;
     const wasPresenting = this.presentationMode; this.presentationMode = enabled; this.updateChromeVisibility(); this.emit();
     if (!enabled) {
       this.ownedFullscreen = false; if (this.element.ownerDocument.fullscreenElement === this.element) await this.element.ownerDocument.exitFullscreen();
@@ -543,8 +586,12 @@ export class PresentationV3Editor {
     const ctrl = event.ctrlKey || event.metaKey, key = event.key.toLowerCase();
     if (key === "escape") { if (this.presentationMode) void this.setPresentationMode(false); this.select([]); return; }
     if (key === "f5") { event.preventDefault(); void this.startSlideShow(event.shiftKey).catch(error => this.report(error)); return; }
-    const slides = this.session.getSlides(), at = slides.findIndex(s => s.chunkId === this.stage.activeChunkId);
-    if (["pageup", "pagedown", "home", "end"].includes(key) || this.presentationMode && ["arrowleft", "arrowright", "arrowup", "arrowdown", " "].includes(key)) { event.preventDefault(); const next = key === "home" ? 0 : key === "end" ? slides.length - 1 : at + (["pageup", "arrowleft", "arrowup"].includes(key) ? -1 : 1); if (next >= 0 && next < slides.length) this.run(() => this.showSlide(next)); return; }
+    if (key === " " && this.showControls?.contains(target)) return;
+    if (["pageup", "pagedown", "home", "end"].includes(key) || this.presentationMode && ["arrowleft", "arrowright", "arrowup", "arrowdown", " "].includes(key)) {
+      event.preventDefault();
+      this.navigateSlides(key);
+      return;
+    }
     if (this.mode === "readonly" || this.presentationMode) return;
     if (ctrl && key === "a") { event.preventDefault(); this.select(this.stage.scene?.objects.filter(o => !o.inherited).map(o => o.node.nodeId) ?? []); }
     else if (ctrl && key === "z") { event.preventDefault(); this.run(() => event.shiftKey ? this.session.redo() : this.session.undo()); }

@@ -342,7 +342,7 @@ export function WordFontDialog({
     color: draft.color,
     textTransform: flags.allCaps ? "uppercase" : "none",
     fontVariant: flags.smallCaps ? "small-caps" : "normal",
-    textDecoration: [
+    textDecorationLine: [
       draft.underline && draft.underline !== "none" ? "underline" : "",
       draft.strike === "line-through" ? "line-through" : "",
     ]

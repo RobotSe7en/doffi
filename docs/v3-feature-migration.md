@@ -1,5 +1,7 @@
 # V1 → v3 用户功能迁移清单
 
+2026-12-12 后续复核已将 macOS Microsoft Office 对照范围扩展至 11 月 24～27 日。最新实现、对应回归、Ubuntu 计时失败和待实机复验项见[Word、Excel、PowerPoint 逐项核对表](v3-office-parity-checklist.md)。下文的首轮结果仍按当时范围保留。
+
 2026-12-12 追加授权：优先完成 [macOS Office 1:1 专题迁移](v3-office-parity-migration.md)，不再以原阶段顺序阻塞其相关能力；仅覆盖此前集中进行的 macOS Microsoft Office 还原及配套有效回归，不整体恢复全部 V1 或 LibreOffice 专项。必须重写到当前 Kernel、渲染器、工作台，保留有效断言；不恢复旧 Session／旧文档模型，不以选择器替换代替迁移。用户允许本任务并行使用子智能体；当前源码原生 macOS 复验留到专题全部迁移完成后。
 
 核对日期：2026-12-11。冻结对照：清理前主线 `a0573aacf72074ed021a24d457335e855fabadb9`；阶段 0／1 起点 `f0fb57bd`（#46），历史分支 `feat/v3-migration-excel-preview`；阶段 2 基于 main `b13f8bd9`，实施分支 `feat/v3-migration-workbench`。阶段 3 基于 main `f1cd5b63`，本地分支 `feat/v3-migration-daily-editing`，当前最终收口源码 `6ecc529c`（上一轮 100% 收口 `1b7957e1`；review 修复 `a02c561d`；初始阶段 3 实现 `9883f7ff`）；实现与验证见文末阶段 3 记录。以当前 v3 为唯一实现主线，历史版本仅用于核对真实行为与迁移有效测试，不恢复旧 Session、单 HTML 持久化包或全量单元格 DOM。
@@ -2831,3 +2833,9 @@ Core fuzz 的 5 副本／10,024 ops 为 543.44ms（<2000）；10,100 顺序／�
 实现完成后的统一本地检查与原生延期项以专题记录为准。LibreOffice 专项、历史原生证据和固定性能门槛保持原记录。用户随后追加授权将本批迁移提交并推送到 `feat/v3-react-workbench-v1-style`；实现提交基于 `f118c561`，不合并 main 或发布包。
 
 最终本地结果：构建／边界／兼容性／完整类型及 LAN HTTP Smoke 通过；31 个专题及架构入口共 223 项全部通过。全仓 184 文件、1943／1944 通过，唯一失败为原 520 行表格测量 513ms／<400ms 的 i3 VM 时限，保留原始退出 1，不调整门槛或单独重跑求绿。Core CRDT fuzz 7／7、独立 JS／React 19／Node 消费与原生输出／重开通过；全仓 Word synthetic wrapper 的两个 digest 计数均为 0。首轮 173 文件／1915 项的 9 项失败、633.6ms／<400ms 和 36.39999997615814ms／<30ms 等首错仍在专题记录与 `.cache/macos-parity/`。当前源码 macOS Microsoft Office 实机及四项官方 M5 性能验收待统一复验；不据本批宣称完整全状态逐像素认证或阶段 4～8 整体完成。
+
+## 2026-12-12 · Mac 版 Microsoft Office 扩展复核
+
+基于 `fa4aa385` 在当前分支补齐 Word 分页、连续视图、只读导航与统计、段落／字体、组合及上下文，Excel 重存元数据、合并删除、数字格式、弹窗／公式栏和缩放，PowerPoint 隐藏页与放映，以及三格式工作台和 41 个公开文件的原生导出重开。V1 与当前断言的 120 条映射、各次失败、支持边界和 Mac 实机步骤见[专题核对表](v3-office-parity-checklist.md)。
+
+Ubuntu 合计核对 41 个相关测试文件，435 项通过。全仓复跑为 187 文件、2,008／2,009 通过，唯一失败是 520 行表格 465.59999990463257ms，原门槛低于 400ms。其后补齐两条独立工作台场景并修复色板 Esc，相关 6 文件 83 项、构建、完整类型、边界、兼容性与 LAN HTTP Smoke 均通过。保留首次 502.39999997615814ms 以及此前全部记录。本轮无原生 macOS 或 M5 验收。

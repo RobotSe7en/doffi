@@ -78,7 +78,7 @@ export function OfficeChrome(props: OfficeChromeProps): ReactElement {
     const element = root.current!;
     const view = element.ownerDocument.defaultView!,
       measure = (): void => {
-        const value = element.getBoundingClientRect().width <= 960;
+        const value = element.clientWidth <= (latest.current.kind === "document" ? 1400 : 960);
         setCompact(value);
         latest.current.onCompactChange?.(value);
       };

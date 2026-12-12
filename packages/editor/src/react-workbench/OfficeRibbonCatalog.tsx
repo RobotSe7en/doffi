@@ -1,3 +1,4 @@
+import { Fragment } from "react";
 import type { ReactElement, ReactNode } from "react";
 import type { WorkbenchCommandTarget, WorkbenchKind } from "./contracts.js";
 import {
@@ -33,6 +34,7 @@ const commandIds: Readonly<
     "w:replace": "replace",
   },
   workbook: {
+    zoom: "zoom", zoom100: "zoom100",
     sortAscending: "sort-ascending",
     sortDescending: "sort-descending",
     worksheets: "sheet-manager",
@@ -301,7 +303,7 @@ export function OfficeRibbonCatalog(
                   </div>
                 );
               if ("wordIndentSpacing" in column)
-                return props.renderCommand?.("wordIndentSpacing", "缩进和间距", "lineSpacing", false) ?? (
+                return <Fragment key={index}>{props.renderCommand?.("wordIndentSpacing", "缩进和间距", "lineSpacing", false) ?? (
                   <div key={index} className="wb-ribbon-spacing">
                     {[
                       ["左缩进", "右缩进"],
@@ -324,7 +326,7 @@ export function OfficeRibbonCatalog(
                       </RibbonStack>
                     ))}
                   </div>
-                );
+                )}</Fragment>;
               return item(column, true, index);
             })}
           </RibbonGroup>

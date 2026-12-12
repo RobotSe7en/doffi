@@ -226,7 +226,9 @@ export class OffscreenMeasurePool {
     this.element = host.ownerDocument.createElement("div"); this.element.dataset.wordMeasurePool = "";
     if (index.draft) this.element.dataset.wordLayoutMode = "draft";
     this.element.setAttribute("aria-hidden", "true");
-    this.element.style.cssText = "position:absolute;left:-100000px;top:0;visibility:hidden;pointer-events:none;contain:layout style;display:block";
+    // The paginator checks inherited visibility when looking for overflowing
+    // text and explicit breaks. Suppress paint without hiding the measured runs.
+    this.element.style.cssText = "position:absolute;left:-100000px;top:0;opacity:0;pointer-events:none;contain:layout style;display:block";
     host.append(this.element);
     this.scheduler = new WordTaskScheduler(host.ownerDocument.defaultView!);
     const root = host.getRootNode(), existing = root instanceof ShadowRoot ? root.querySelector<HTMLStyleElement>("style[data-sdk-source-styles]") : undefined;
@@ -598,7 +600,10 @@ export class OffscreenMeasurePool {
       const flow = dom.flow; dom.scope.style.width = width + "px";
       if (this.index.draft) flow.style.width = width + "px";
       if (this.index.draft) {
-        for (const element of flow.querySelectorAll<HTMLElement>("[data-word-break]")) { element.dataset.wordDraftBreak = element.dataset.wordBreak!; element.removeAttribute("data-word-break"); }
+        for (const element of flow.querySelectorAll<HTMLElement>("[data-word-break]")) {
+          if (!this.index.view.continuous) element.dataset.wordDraftBreak = element.dataset.wordBreak!;
+          element.removeAttribute("data-word-break");
+        }
         for (const element of flow.querySelectorAll<HTMLElement>("p,h1,h2,h3,h4,h5,h6,table,tr,td,th")) {
           element.style.breakBefore = "auto"; element.style.pageBreakBefore = "auto"; element.style.breakAfter = "auto"; element.style.pageBreakAfter = "auto";
           element.style.breakInside = "auto"; element.style.pageBreakInside = "auto"; element.style.orphans = "1"; element.style.widows = "1";

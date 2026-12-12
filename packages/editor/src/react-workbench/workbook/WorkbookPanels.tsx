@@ -583,6 +583,11 @@ export function WorkbookFindPanel({
 export function WorkbookStatus({
   controller: c,
 }: WorkbookPanelProps): ReactElement {
+  const zoom = Math.round(c.editor.surface.zoom * 100);
+  const setZoom = (percent: number): void => {
+    c.editor.surface.setZoom(Math.max(25, Math.min(400, percent)) / 100);
+    c.notify();
+  };
   const number = (value: number | undefined): string =>
       value === undefined
         ? "—"
@@ -615,8 +620,8 @@ export function WorkbookStatus({
         <button
           type="button"
           aria-label="缩小"
-          disabled
-          title="工作簿缩放尚未迁移"
+          disabled={busy(c) || zoom <= 25}
+          onClick={() => setZoom(zoom - 25)}
         >
           −
         </button>
@@ -625,13 +630,14 @@ export function WorkbookStatus({
           aria-label="工作簿缩放"
           min={25}
           max={400}
-          value={100}
-          disabled
+          value={zoom}
+          disabled={busy(c)}
+          onChange={(event) => setZoom(Number(event.currentTarget.value))}
         />
-        <button type="button" aria-label="放大" disabled>
+        <button type="button" aria-label="放大" disabled={busy(c) || zoom >= 400} onClick={() => setZoom(zoom + 25)}>
           ＋
         </button>
-        <span className="wb-zoom-number">100%</span>
+        <span className="wb-zoom-number">{zoom}%</span>
       </span>
     </>
   );
@@ -712,11 +718,27 @@ export function WorkbookDialogs({
           c.notify();
         }}
       />
+      {c.zoomDialog && <ZoomDialog controller={c} />}
       {c.axisDialog && <AxisDialog controller={c} />}
       {c.renameDialog && <RenameDialog controller={c} />}
     </>
   );
 }
+function ZoomDialog({ controller: c }: WorkbookPanelProps): ReactElement {
+  const [percent, setPercent] = useState(String(Math.round(c.editor.surface.zoom * 100)));
+  return (
+    <OfficeDialog open title="缩放" width="320px"
+      onClose={() => { c.zoomDialog = false; c.notify(); }}
+      onSubmit={() => c.editor.surface.setZoom(Number(percent) / 100)}
+    >
+      <label>缩放比例（%）
+        <input type="number" min={25} max={400} required value={percent}
+          onChange={event => setPercent(event.currentTarget.value)} />
+      </label>
+    </OfficeDialog>
+  );
+}
+
 function AxisDialog({ controller: c }: WorkbookPanelProps): ReactElement {
   const source = c.axisDialog!,
     label = source.axis === "row" ? "行高" : "列宽",

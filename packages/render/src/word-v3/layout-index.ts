@@ -63,7 +63,7 @@ export interface WordPageBand {
   readonly hasHeader: boolean;
   readonly hasFooter: boolean;
 }
-export interface WordLayoutViewOptions { readonly draftWidthPx?: number }
+export interface WordLayoutViewOptions { readonly draftWidthPx?: number; readonly continuous?: boolean }
 interface Entry { descriptor: WordChunkDescriptor; group: number; local: number; metrics: WordChunkLayout; blocks: Map<string, WordBlockMetrics> }
 interface Group { sectionIndex: number; setup: DeepReadonly<PageSetup>; pitch: number; entries: Entry[]; heights: Fenwick }
 /** Two levels of prefix sums: chunk advances within a section, then rounded

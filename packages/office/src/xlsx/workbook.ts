@@ -17,6 +17,8 @@ export interface NativeSheet {
   filterName?: { readonly range: WorkbookRange; readonly inferredScope: boolean };
 }
 export interface NativeWorkbook {
+  /** Present only when validated desktop save metadata must be omitted from residuals. */
+  readonly filteredRoot?: XmlNode;
   readonly part: string;
   readonly dateSystem: WorkbookMetadata["dateSystem"];
   readonly calculationMode: WorkbookMetadata["calculationMode"];
@@ -172,5 +174,5 @@ export function readWorkbook(opc: OpcPackage): NativeWorkbook {
         hidden: boolean(node, "hidden"), ...(value(node, "comment") === undefined ? {} : { description: spreadsheetText(value(node, "comment")!, node) }) });
     }
   }
-  return { part, dateSystem: boolean(props, "date1904") ? "1904" : "1900", calculationMode, activeSheetId: sheets[activeIndex]!.sheetId, sheets, names };
+  return { part, ...(source !== root ? { filteredRoot: root } : {}), dateSystem: boolean(props, "date1904") ? "1904" : "1900", calculationMode, activeSheetId: sheets[activeIndex]!.sheetId, sheets, names };
 }

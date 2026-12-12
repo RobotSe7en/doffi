@@ -101,6 +101,25 @@ export function OfficeColorMenu(props: OfficeColorMenuProps): ReactElement {
   useEffect(() => {
     if (props.disabled) close();
   }, [props.disabled]);
+  // Opening the palette by pointer deliberately keeps the text selection
+  // focused. Escape can therefore originate in the document, outside the menu.
+  useEffect(() => {
+    const trigger = anchor.current;
+    if (!open || !trigger) return;
+    const owner = trigger.closest("[data-doffi-workbench]");
+    const escape = (event: KeyboardEvent): void => {
+      if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
+      const path = event.composedPath();
+      const menu = trigger.parentElement?.querySelector(".wb-color-menu");
+      if (menu && path.includes(menu)) return;
+      if (owner && !path.includes(owner) && event.target !== trigger.ownerDocument.body) return;
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+    };
+    trigger.ownerDocument.addEventListener("keydown", escape, true);
+    return () => trigger.ownerDocument.removeEventListener("keydown", escape, true);
+  }, [open]);
   useEffect(() => () => end(), []);
   const apply = (color: string): void => {
       close();

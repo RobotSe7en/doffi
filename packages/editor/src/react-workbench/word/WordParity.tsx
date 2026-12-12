@@ -1,3 +1,4 @@
+import { DrawingPropertiesDialog, SelectionPane, changeDrawingOrder } from "./WordDrawingPanel.js";
 import { useEffect, useRef, useState } from "react";
 import type { ReactElement } from "react";
 import { saveWordV3DefaultTemplate, resetWordV3DefaultTemplate } from "../../word-v3/default-template.js";
@@ -31,6 +32,8 @@ async function insertField(r: WordWorkbenchRuntime, instruction: string, result 
 }
 export const wordParityCommandIds: Readonly<Record<string, string>> = {
   wordThemeMenu: "theme", wordColorSchemeMenu: "theme-colors", wordFontSchemeMenu: "theme-fonts", wordParaSpacingMenu: "paragraph-spacing",
+  "w:groupDrawings":"group-drawings", "w:bringForward":"drawing-forward", "w:sendBackward":"drawing-backward",
+  wordWrapMenu:"drawing-properties", wordRotateMenu:"drawing-properties",
   "w:selectionPane":"selection-pane", "wordShapeMenu":"shape-gallery", "w:drawingSettings":"drawing-properties",
   "w:editHeader":"edit-header", "w:editFooter":"edit-footer",
   "w:pageBorders": "page-borders", wordPageColorMenu: "page-color", "w:pageSettings": "page-settings",
@@ -41,6 +44,7 @@ export const wordParityCommandIds: Readonly<Record<string, string>> = {
   "w:markIndexEntry": "mark-index", "w:insertIndex": "insert-index", "w:markToaCitation": "mark-toa", "w:insertToa": "insert-toa",
   "w:templateSettings": "template-settings", "w:saveDefaultTemplate": "save-default-template", "w:coverPage": "cover-page", "w:quickParts": "quick-parts",
   prevComment:"previous-comment",nextComment:"next-comment",resolveComment:"resolve-comment",deleteComment:"delete-comment",
+  "w:wordCount":"word-count",
   "w:insertBlankPage":"blank-page",
   "w:toggleTrackChanges": "track-changes", "w:protection": "protection", "w:compare": "compare-documents", compareDocx: "compare-documents",
   gridlines: "gridlines", focusMode: "focus-mode", immersiveReader: "immersive-reader", splitWindow: "split-window", "w:outlineView": "outline-arrange",
@@ -51,13 +55,41 @@ export function wordParitySpecs(r: WordWorkbenchRuntime): readonly WorkbenchComm
   const dialog = (id: string, label: string, slot = id, requiresSelection = true): WorkbenchCommandSpec => ({ id, label, editing: true, enabled: requiresSelection ? selected : () => true, run: () => r.openDialog(id==="insert-citation"&&!e.session.getStyles().word.metadata.word?.bibliography?.sources.length?"citations":slot) });
   const view = (id: string, label: string, key: "gridlines" | "focusMode" | "outlineArrange" | "splitVisible"): WorkbenchCommandSpec => ({ id, label, active: () => r[key], run: () => { r[key] = !r[key]; r.refresh(); } });
   return [
-    ...(["pages","draft"] as const).map(mode=>({id:"view-"+mode,label:mode==="pages"?"页面视图":"草稿",active:()=>r.layoutMode===mode,run:async()=>{await e.setLayoutMode(mode);r.layoutMode=mode;r.refresh();}})),
+    { id: "word-count", label: "字数统计", active: () => r.statisticsVisible, run: () => {
+      r.statisticsVisible = !r.statisticsVisible; r.findVisible = false; r.outlineVisible = false; r.refresh();
+    } },
+    ...(["pages","draft","continuous"] as const).map(mode=>({id:"view-"+mode,label:mode==="pages"?"页面视图":mode==="continuous"?"连续视图":"草稿",active:()=>r.layoutMode===mode,run:async()=>{await e.setLayoutMode(mode);r.layoutMode=mode;r.zoomFit=null;r.refresh();}})),
     ...([-1,1] as const).map((direction,index)=>({id:index?"next-comment":"previous-comment",label:index?"下一条批注":"上一条批注",enabled:()=>r.state.counts.annotations>0,run:async()=>{r.commentsVisible=true;e.annotations.element.style.display="";await e.annotations.navigate(direction);r.refresh();}})),
     ...(["resolve","delete"] as const).map((action,index)=>({id:action+"-comment",label:index?"删除":"解决",enabled:()=>e.canComment&&r.state.counts.annotations>0,run:()=>e.run(async()=>{const id=e.annotations.selectedAnnotationId??e.session.getAnnotations()[0]?.annotationId;if(!id)throw new DocumentError("InvalidOperation","请选择批注。");if(action==="resolve")await e.session.resolveAnnotation(id);else await e.session.removeAnnotation(id);})})),
     {id:"paragraph-sort",label:"排序",editing:true,enabled:selected,run:()=>r.openDialog("paragraph-sort")},
     {id:"compare-documents",label:"比较",editing:true,run:()=>r.openDialog("compare-documents")},
     {id:"selection-pane",label:"选择窗格",active:()=>r.selectionPaneVisible,run:async()=>{await e.session.readDrawings();r.selectionPaneVisible=!r.selectionPaneVisible;r.refresh();}},
     {id:"shape-gallery",label:"形状",editing:true,enabled:selected,run:()=>r.openDialog("shape-gallery")},
+    { id:"duplicate-drawings", label:"复制对象", editing:true, enabled:()=>r.selectedDrawingIds.length>0,
+      run:async()=>{ const paste = await e.session.copyDrawings(r.drawing.selectedRoots()); r.drawing.select(await paste()); } },
+    ...(["copy", "cut"] as const).map(action=>({
+      id:action+"-drawings", label:action==="cut"?"剪切":"复制", editing:action==="cut",
+      enabled:()=>r.selectedDrawingIds.length>0, run:async()=>{
+        const ids = r.drawing.selectedRoots();
+        r.pasteDrawings = await e.session.copyDrawings(ids);
+        if (action==="cut") { await e.session.removeDrawings(ids); r.drawing.select([]); }
+        r.refresh();
+      },
+    })),
+    { id:"paste-drawings", label:"粘贴对象", editing:true, enabled:()=>!!r.pasteDrawings,
+      run:async()=>{if(r.pasteDrawings) r.drawing.select(await r.pasteDrawings());} },
+    { id:"delete-drawings", label:"删除对象", editing:true, enabled:()=>r.selectedDrawingIds.length>0,
+      run:async()=>{await e.session.removeDrawings(r.drawing.selectedRoots());r.drawing.select([]);} },
+    { id:"edit-drawing-text", label:"编辑文字", editing:true,
+      enabled:()=>r.selectedDrawingIds.length===1&&e.session.getDrawings().some(d=>d.nodeId===r.selectedDrawingIds[0]&&"textStoryId" in d&&!!d.textStoryId),
+      run:()=>r.drawing.editText(r.selectedDrawingIds[0]!) },
+    { id:"group-drawings",label:"组合",editing:true,enabled:()=>r.selectedDrawingIds.length>=2&&r.drawing.selectedRoots().length>=2,
+      run:async()=>r.drawing.select([await e.session.groupDrawings(r.drawing.selectedRoots())]) },
+    { id:"ungroup-drawing",label:"取消组合",editing:true,
+      enabled:()=>r.selectedDrawingIds.length===1 && e.session.getDrawings().some(d=>d.nodeId===r.selectedDrawingIds[0]&&d.kind==="group"),
+      run:async()=>r.drawing.select(await e.session.ungroupDrawing(r.selectedDrawingIds[0]!)) },
+    { id:"drawing-forward",label:"前移一层",editing:true,enabled:()=>r.selectedDrawingIds.length===1,run:()=>changeDrawingOrder(r,-1) },
+    { id:"drawing-backward",label:"后移一层",editing:true,enabled:()=>r.selectedDrawingIds.length===1,run:()=>changeDrawingOrder(r,1) },
     {id:"drawing-properties",label:"对象布局",editing:true,enabled:()=>r.selectedDrawingIds.length>0,run:()=>r.openDialog("drawing-properties")},
     {id:"text-to-table",label:"将文字转换成表格…",editing:true,enabled:selected,run:()=>r.openDialog("text-to-table")},
     {id:"table-to-text-dialog",label:"转换为文本",editing:true,enabled:()=>!!r.state.inTable,run:()=>r.openDialog("table-to-text")},
@@ -233,18 +265,6 @@ function TableSortDialog({runtime:r}:{readonly runtime:WordWorkbenchRuntime}):Re
 const shapePresets=["rect","roundRect","ellipse","triangle","diamond","parallelogram","trapezoid","pentagon","hexagon","rightArrow","leftArrow","upArrow","downArrow","leftRightArrow","chevron","line"] as const;
 function ShapeGalleryDialog({runtime:r}:{readonly runtime:WordWorkbenchRuntime}):ReactElement {
  const [preset,setPreset]=useState<(typeof shapePresets)[number]>("rect"),[text,setText]=useState("");return <WordDialogFrame runtime={r} slot="shape-gallery" title="插入形状" onSubmit={async()=>{const point=wordParityPoint(r),id=await r.editor.session.insertWordDrawing(point,point.offset,{geometry:{x:36,y:24,width:120,height:72,rotation:0,flipH:false,flipV:false},layout:{mode:"floating",horizontal:"column",vertical:"paragraph",wrap:"square",zOrder:r.editor.session.getDrawings().length+1},object:{kind:"shape",preset,text},properties:{"background-color":"#d9e2f3","border":"1pt solid #2f5496"}});r.drawing.select([id]);}}><div className="wb-word-shape-gallery" role="group" aria-label="形状库">{shapePresets.map(shape=><button key={shape} type="button" aria-pressed={shape===preset} onClick={()=>setPreset(shape)}>{shape}</button>)}</div><WordField label="形状文字" value={text} onChange={setText}/></WordDialogFrame>;
-}
-function DrawingPropertiesDialog({runtime:r}:{readonly runtime:WordWorkbenchRuntime}):ReactElement {
- const drawing=r.editor.session.getDrawings().find(value=>r.selectedDrawingIds.includes(value.nodeId));
- const [values,setValues]=useState(()=>({x:String(drawing?.geometry.x??0),y:String(drawing?.geometry.y??0),width:String(drawing?.geometry.width??120),height:String(drawing?.geometry.height??72),rotation:String(drawing?.geometry.rotation??0)})),[wrap,setWrap]=useState(drawing?.layout.wrap??"square");
- return <WordDialogFrame runtime={r} slot="drawing-properties" title="对象布局与属性" onSubmit={async()=>{if(!drawing)throw new DocumentError("InvalidOperation","请选择绘图对象。");await r.editor.session.updateDrawing(drawing.nodeId,{geometry:{...drawing.geometry,...Object.fromEntries(Object.entries(values).map(([key,value])=>[key,Number(value)]))},layout:{wrap}});}} tabs={[{label:"位置和大小",content:<>{(Object.keys(values) as (keyof typeof values)[]).map(key=><WordField key={key} label={key} type="number" value={values[key]} onChange={value=>setValues({...values,[key]:value})}/>)}</>},{label:"文字环绕",content:<WordField label="环绕方式" value={wrap} onChange={value=>setWrap(value as typeof wrap)}>{wordOptions([["none","浮于文字上方"],["square","四周型"],["tight","紧密型"],["topAndBottom","上下型"]])}</WordField>}]}/>;
-}
-function SelectionPane({runtime:r}:{readonly runtime:WordWorkbenchRuntime}):ReactElement {
- const [renaming,setRenaming]=useState(false),[name,setName]=useState("");
- const drawings=[...r.editor.session.getDrawings()].sort((a,b)=>(b.layout.zOrder??0)-(a.layout.zOrder??0)||a.nodeId.localeCompare(b.nodeId)),selected=drawings.find(drawing=>r.selectedDrawingIds.includes(drawing.nodeId));
- const action=(work:()=>Promise<unknown>):void=>{void r.run(work).catch(error=>r.report(error));};
- const order=(delta:-1|1):void=>{if(!selected)return;const at=drawings.findIndex(drawing=>drawing.nodeId===selected.nodeId),neighbor=drawings[at+delta];if(neighbor)action(()=>r.editor.session.updateDrawing(selected.nodeId,{zOrder:Math.max(0,(neighbor.layout.zOrder??0)-delta)}));};
- return <aside className="wb-word-outline wb-word-selection-pane" role="region" aria-label="选择窗格"><div className="wb-word-panel-heading"><h2>选择窗格</h2><button type="button" onClick={()=>{r.selectionPaneVisible=false;r.refresh();}}>关闭选择窗格</button></div><div role="listbox" aria-label="文档对象" aria-multiselectable="true">{drawings.map(drawing=><div key={drawing.nodeId}><button role="option" type="button" aria-selected={r.selectedDrawingIds.includes(drawing.nodeId)} onClick={event=>{r.drawing.select(event.ctrlKey||event.metaKey?r.selectedDrawingIds.includes(drawing.nodeId)?r.selectedDrawingIds.filter(id=>id!==drawing.nodeId):[...r.selectedDrawingIds,drawing.nodeId]:[drawing.nodeId]);r.refresh();}}>{(drawing.name??drawing.kind)+(drawing.layout.hidden?"（已隐藏）":"")}</button><button type="button" aria-label={(drawing.layout.hidden?"显示 ":"隐藏 ")+(drawing.name??drawing.kind)} disabled={!r.editor.editable} onClick={()=>action(()=>r.editor.session.updateDrawing(drawing.nodeId,{hidden:!drawing.layout.hidden}))}>{drawing.layout.hidden?"显示":"隐藏"}</button></div>)}</div><button type="button" disabled={!selected||!r.editor.editable} onClick={()=>{setName(selected?.name??"");setRenaming(true);}}>重命名</button>{renaming&&<input aria-label="对象名称" value={name} onChange={event=>setName(event.currentTarget.value)} onKeyDown={event=>{if(event.key==="Enter"&&selected){event.preventDefault();action(()=>r.editor.session.updateDrawing(selected.nodeId,{name}));setRenaming(false);}}}/>}<button type="button" disabled={!r.editor.editable} onClick={()=>action(()=>r.editor.session.updateDrawings(drawings.filter(drawing=>drawing.layout.hidden).map(drawing=>({nodeId:drawing.nodeId,changes:{hidden:false}}))))}>全部显示</button><button type="button" disabled={!selected||!r.editor.editable} onClick={()=>order(-1)}>上移一层</button><button type="button" disabled={!selected||!r.editor.editable} onClick={()=>order(1)}>下移一层</button><button type="button" disabled={!selected||!r.editor.editable} onClick={()=>r.openDialog("drawing-properties")}>属性</button><button type="button" disabled={!selected||!r.editor.editable} onClick={()=>action(()=>r.editor.session.removeDrawing(selected!.nodeId))}>删除对象</button></aside>;
 }
 function TableConversionDialog({runtime:r,toTable}:{readonly runtime:WordWorkbenchRuntime;readonly toTable:boolean}):ReactElement {
  const [separator,setSeparator]=useState(",");return <WordDialogFrame runtime={r} slot={toTable?"text-to-table":"table-to-text"} title={toTable?"将文字转换成表格":"表格转换成文本"} onSubmit={async()=>{if(toTable)await r.editor.session.textToTable(await r.editor.commands.paragraphTargets(),separator==="tab"?"\t":separator);else{const cell=r.state.inTable;if(!cell)throw new DocumentError("InvalidOperation","请选择表格。");await r.editor.session.tableToText({chunkId:cell.chunkId,nodeId:cell.tableId},separator==="tab"?"\t":separator);}}}><WordField label="分隔符" value={separator} onChange={setSeparator}>{wordOptions([[",","逗号"],["tab","制表符"],[";","分号"]])}</WordField></WordDialogFrame>;

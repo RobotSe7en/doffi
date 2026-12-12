@@ -25,7 +25,7 @@ export function wordMarkCssEntries(marks: Readonly<Record<string, KernelValue>>,
         const value = marks[key];
         if (value === undefined || sourceMarks[key] === value)
             continue;
-        if (["underline", "strike", "dstrike", "underlineStyle"].includes(key))
+        if (["underline", "strike", "dstrike", "underlineStyle", "underlineColor"].includes(key))
             decoration = true;
         if (key === "bold" || key === "italic")
             css.push([key === "bold" ? "font-weight" : "font-style", value === true ? key === "bold" ? "bold" : "italic" : key === "bold" ? "normal" : "normal"]);
@@ -97,7 +97,7 @@ export function wordMarkResetValue(key: string): KernelValue {
         return key.startsWith("lang") ? "und" : resets[key]!;
     return { wordReset: true };
 }
-export function wordHasDecorationOverride(runs: readonly import("./types.js").WordInlineRun[]): boolean { return runs.some(run => ["underline", "strike", "dstrike", "underlineStyle"].some(key => run.marks[key] !== undefined && run.marks[key] !== run.sourceMarks?.[key])); }
+export function wordHasDecorationOverride(runs: readonly import("./types.js").WordInlineRun[]): boolean { return runs.some(run => ["underline", "strike", "dstrike", "underlineStyle", "underlineColor"].some(key => run.marks[key] !== undefined && run.marks[key] !== run.sourceMarks?.[key])); }
 /** CSS decorations propagate from ancestors; rebuild them on each effective run. */
 export function wordDecorationRun(run: import("./types.js").WordInlineRun, reset: boolean): import("./types.js").WordInlineRun {
     if (!reset)

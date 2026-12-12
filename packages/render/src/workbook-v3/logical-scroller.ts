@@ -4,7 +4,7 @@ export function workbookScrollbarThumb(total: number, viewport: number, track: n
   const size = Math.min(track, Math.max(22, track * Math.min(1, viewport / Math.max(1, total))));
   return { size, offset: total > viewport ? Math.min(1, position / (total - viewport)) * (track - size) : 0 };
 }
-export interface LogicalWorkbookScrollerOptions { readonly onScroll: (position: WorkbookScrollPosition) => void; readonly inertia?: boolean }
+export interface LogicalWorkbookScrollerOptions { readonly onScroll: (position: WorkbookScrollPosition) => void; readonly inertia?: boolean; readonly zoom?: () => number }
 /** Scroll positions are JS doubles. DOM tracks remain viewport sized, so neither
  * CSS height limits nor device-pixel rounding can truncate the worksheet. */
 export class LogicalWorkbookScroller {
@@ -31,7 +31,7 @@ export class LogicalWorkbookScroller {
       const move = (event: PointerEvent): void => {
         if (!dragging || dragging.pointer !== event.pointerId) return;
         const length = vertical ? bar.clientHeight : bar.clientWidth, thumbLength = vertical ? thumb.clientHeight : thumb.clientWidth;
-        const value = dragging.value + ((vertical ? event.clientY : event.clientX) - dragging.start) / Math.max(1, length - thumbLength) * (vertical ? this.maxTop : this.maxLeft);
+        const value = dragging.value + ((vertical ? event.clientY : event.clientX) - dragging.start) / Math.max(1, (length - thumbLength) * (this.options.zoom?.() ?? 1)) * (vertical ? this.maxTop : this.maxLeft);
         this.scrollTo(vertical ? this.left : value, vertical ? value : this.top);
       };
       const up = (): void => { dragging = undefined; };
@@ -41,7 +41,7 @@ export class LogicalWorkbookScroller {
     };
     [this.vertical, this.vThumb] = track(true); [this.horizontal, this.hThumb] = track(false);
     const wheel = (event: WheelEvent): void => {
-      event.preventDefault(); const scale = event.deltaMode === 1 ? 20 : event.deltaMode === 2 ? this.height : 1;
+      event.preventDefault(); const scale = event.deltaMode === 1 ? 20 : event.deltaMode === 2 ? this.height : 1 / (this.options.zoom?.() ?? 1);
       const dx = (event.shiftKey && !event.deltaX ? event.deltaY : event.deltaX) * scale, dy = (event.shiftKey && !event.deltaX ? 0 : event.deltaY) * scale;
       this.scrollBy(dx, dy);
       if (this.options.inertia && event.deltaMode !== 0) { this.velocityX = dx * .25; this.velocityY = dy * .25; }

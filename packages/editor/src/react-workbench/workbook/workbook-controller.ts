@@ -84,6 +84,7 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
   formatDialog: WorkbookFormatSnapshot | null = null;
   styleDialog: { readonly name?: string } | null = null;
   sheetDialog = false;
+  zoomDialog = false;
   seriesDialog = false;
   axisDialog: WorkbookAxisSnapshot | null = null;
   renameDialog: { readonly sheetId: string; readonly name: string } | null =
@@ -782,6 +783,8 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
       () => editor.deleteSheet(),
       () => state().sheets.length > 1,
     );
+    add("zoom", "缩放", () => { this.zoomDialog = true; this.notify(); }, false);
+    add("zoom100", "100%", () => { editor.surface.setZoom(1); this.notify(); }, false);
     add("find", "查找", () => this.showFind(), false);
     {
       const editable = (): boolean =>

@@ -66,7 +66,7 @@ export class CanvasWorkbookSurface {
     this.gridCanvas = doc.createElement("canvas"); this.interactionCanvas = doc.createElement("canvas");
     for (const [canvas, name] of [[this.gridCanvas, "grid"], [this.interactionCanvas, "interaction"]] as const) { canvas.dataset.workbookLayer = name; canvas.style.cssText = "position:absolute;left:0;top:0;width:100%;height:100%"; canvas.setAttribute("aria-hidden", "true"); this.element.append(canvas); }
     const grid = this.gridCanvas.getContext("2d"), overlay = this.interactionCanvas.getContext("2d"); if (!grid || !overlay) throw new Error("Workbook v3 needs standard Canvas 2D."); this.grid = grid; this.overlay = overlay;
-    container.append(this.element); this.scroller = new LogicalWorkbookScroller(this.element, { onScroll: () => this.invalidate(), ...(options.inertia === undefined ? {} : { inertia: options.inertia }) });
+    container.append(this.element); this.scroller = new LogicalWorkbookScroller(this.element, { zoom: () => this.zoom, onScroll: () => this.invalidate(), ...(options.inertia === undefined ? {} : { inertia: options.inertia }) });
     const native = session.getStyles().workbook.nativeMetadata as unknown as { objects?: readonly unknown[]; comments?: readonly { format: string; box?: { visible?: boolean } }[] } | undefined;
     if (native?.objects?.length || native?.comments?.some(comment => comment.format === "classic" && comment.box?.visible)) this.drawings = new WorkbookV3DrawingLayer(this.element, session, options.hostLocale, issue => options.onDiagnostic?.({ ruleId: "chartId" in issue ? issue.chartId : issue.nodeId, reason: issue.code }), fonts => options.onFontDiagnostics?.(fonts));
     const win = doc.defaultView!;
@@ -110,8 +110,30 @@ export class CanvasWorkbookSurface {
     this.resize(); this.scroller.scrollTo(0, 0, false); this.setSelection({ from: { row: 0, column: 0 }, to: { row: 0, column: 0 } }); await this.refresh();
     if (!this.disposed && generation === this.sheetGeneration) await this.finishPaint();
   }
+  private scale = 1;
+  get zoom(): number { return this.scale; }
+  /** Keep axis geometry and scroll offsets in worksheet pixels. The canvases,
+   * drawings and floating input share a single transform and physical viewport. */
+  setZoom(scale: number): void {
+    if (!Number.isFinite(scale) || scale < 0.25 || scale > 4) throw new RangeError("Workbook zoom must be between 25% and 400%.");
+    if (this.disposed || this.scale === scale) return;
+    this.scale = scale;
+    const style = this.element.style;
+    style.transformOrigin = "top left";
+    style.transform = scale === 1 ? "" : "scale(" + scale + ")";
+    style.width = style.height = 100 / scale + "%";
+    style.minHeight = 100 / scale + "px";
+    this.resize();
+    this.invalidate();
+  }
   resize(): void {
-    if (this.disposed) return; const rect = this.element.getBoundingClientRect(); this.width = Math.max(1, rect.width); this.height = Math.max(1, rect.height); const dpr = Math.max(1, this.element.ownerDocument.defaultView!.devicePixelRatio || 1); if (this.dpr !== dpr) this.drawings?.invalidateFonts(); this.dpr = dpr;
+    if (this.disposed) return;
+    const rect = this.element.getBoundingClientRect();
+    this.width = Math.max(1, rect.width / this.scale);
+    this.height = Math.max(1, rect.height / this.scale);
+    const dpr = Math.max(1, this.element.ownerDocument.defaultView!.devicePixelRatio || 1) * this.scale;
+    if (this.dpr !== dpr) this.drawings?.invalidateFonts();
+    this.dpr = dpr;
     for (const canvas of [this.gridCanvas, this.interactionCanvas]) {
       const width = Math.round(this.width * this.dpr), height = Math.round(this.height * this.dpr);
       if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }

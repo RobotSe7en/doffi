@@ -2,6 +2,7 @@ import { OfficeRibbonCatalog } from "../OfficeRibbonCatalog.js";
 import { useEffect, useRef, useState } from "react";
 import type { ReactElement } from "react";
 import type { WordNodeView } from "@doffi/core";
+import { wordStatistics, type WordStatistics } from "../../word-v3/statistics.js";
 import type { WordV3FindResult } from "../../word-v3/find.js";
 import { OfficeMenu } from "../OfficeMenu.js";
 import { OfficeIcon } from "../icons.js";
@@ -137,6 +138,41 @@ function InsertPanel({
     />
   );
 }
+function StatisticsPanel({ runtime: r }: { readonly runtime: WordWorkbenchRuntime }): ReactElement {
+  const [stats, setStats] = useState<WordStatistics>();
+  useEffect(() => {
+    let request: AbortController;
+    const refresh = (): void => {
+      request?.abort();
+      request = new AbortController();
+      const { signal } = request;
+      void wordStatistics(r.editor.session, signal).then(result => {
+        if (!signal.aborted) setStats(result);
+      }).catch(error => { if (!signal.aborted) r.report(error); });
+    };
+    const unsubscribe = r.editor.session.subscribe(refresh);
+    refresh();
+    return () => { request.abort(); unsubscribe(); };
+  }, [r]);
+  return (
+    <section className="wb-word-find" aria-label="字数统计">
+      <div className="wb-word-panel-heading">
+        <h2>字数统计</h2>
+        <button type="button" aria-label="关闭字数统计" onClick={() => {
+          r.statisticsVisible = false; r.refresh();
+          r.editor.canvas.stage.focus({ preventScroll: true });
+        }}>×</button>
+      </div>
+      <div role="status">{stats ? <>
+        <p>字数 {stats.words}</p>
+        <p>字符数（计空格） {stats.characters}</p>
+        <p>字符数（不计空格） {stats.charactersWithoutSpaces}</p>
+        <p>段落 {stats.paragraphs}</p>
+      </> : "正在统计…"}</div>
+    </section>
+  );
+}
+
 function SupportingPanels({
   runtime: r,
 }: {
@@ -144,7 +180,7 @@ function SupportingPanels({
 }): ReactElement {
   const [query, setQuery] = useState(""),
     [replacement, setReplacement] = useState(""),
-    [full, setFull] = useState(false),
+    [full, setFull] = useState(true),
     [sensitive, setSensitive] = useState(false),
     [working, setWorking] = useState(false),
     [result, setResult] = useState<WordV3FindResult | null>(null),
@@ -177,7 +213,7 @@ function SupportingPanels({
       input.current?.select();
     }
   }, [r.findVisible, r.replacing]);
-  const search = async (): Promise<void> => {
+  const search = async (backwards = false): Promise<void> => {
     if (!query || working) return;
     const at = ++generation.current,
       c = new AbortController();
@@ -196,11 +232,12 @@ function SupportingPanels({
           });
           if (!alive.current || at !== generation.current) return;
           setResult(found);
-          setActive(0);
-          if (found.matches[0]) await r.editor.scrollToMatch(found.matches[0]);
+          const index = backwards ? Math.max(0, found.matches.length - 1) : 0;
+          setActive(index);
+          if (found.matches[index]) await r.editor.scrollToMatch(found.matches[index]);
           setMessage(
             found.matches.length
-              ? `1 / ${found.matches.length} 项${found.truncated ? "（达到上限）" : ""}`
+              ? `${index + 1} / ${found.matches.length} 项${found.truncated ? "（达到上限）" : ""}`
               : `未找到匹配内容${found.skippedIncompleteParagraphs ? `（跳过 ${found.skippedIncompleteParagraphs} 个未完整加载的续段）` : ""}`,
           );
         },
@@ -273,6 +310,7 @@ function SupportingPanels({
     working;
   return (
     <>
+      {r.statisticsVisible && <StatisticsPanel runtime={r} />}
       <aside
         className="wb-word-outline"
         data-doffi-word-outline=""
@@ -436,16 +474,16 @@ function SupportingPanels({
             <button
               type="button"
               aria-label="上一个匹配"
-              disabled={disabled || !result?.matches.length}
-              onClick={() => void navigate(-1)}
+              disabled={disabled || !query}
+              onClick={() => void (result ? navigate(-1) : search(true))}
             >
               ↑
             </button>
             <button
               type="button"
               aria-label="下一个匹配"
-              disabled={disabled || !result?.matches.length}
-              onClick={() => void navigate(1)}
+              disabled={disabled || !query}
+              onClick={() => void (result ? navigate(1) : search())}
             >
               ↓
             </button>
@@ -460,6 +498,14 @@ function SupportingPanels({
               停止查找
             </button>
           </div>
+          {!!result?.matches.length && <ol aria-label="查找结果">
+            {result.matches.slice(Math.max(0,active-10),active+11).map((match,local)=>{
+              const index = Math.max(0,active-10)+local;
+              return <li key={index}><button type="button" disabled={disabled}
+                aria-current={index===active ? "true" : undefined}
+                onClick={()=>void navigate(index-active)}>{index+1} · {match.text.slice(0,100)}</button></li>;
+            })}
+          </ol>}
         </form>
       </section>
     </>
