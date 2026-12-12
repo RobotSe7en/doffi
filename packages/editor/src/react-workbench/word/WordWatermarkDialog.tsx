@@ -48,7 +48,7 @@ export function WordWatermarkDialog({ runtime: r }: { runtime: WordWorkbenchRunt
             aria-label="水印图片"
             type="file"
             required
-            accept="image/png,image/jpeg,image/gif,image/webp"
+            accept="image/png,image/jpeg,image/webp"
             onChange={(event) => setImage(event.currentTarget.files?.[0])}
           />
         </label>

@@ -1,7 +1,8 @@
 import { cleanWordClipboardText, wordParagraphContentEnd, validateWordClipboardContent, wordStage3MarkKeys, wordCssMarks, wordCssProperties, SourceStyleResolver, DEFAULT_DOCUMENT_READ_LIMITS } from "@doffi/core";
-import type { WordClipboardContent, WordClipboardParagraph, WordClipboardRun, WordClipboardTable, WordKernelSession, WordNodeView } from "@doffi/core";
+import { htmlClipboardImage } from "./clipboard-images.js";
+import type { WordClipboardImage, WordClipboardContent, WordClipboardParagraph, WordClipboardRun, WordClipboardTable, WordKernelSession, WordNodeView } from "@doffi/core";
 import type { WordV3Selection } from "./selection.js";
-export interface WordV3PasteData { readonly text?: string; readonly html?: string; readonly content?: WordClipboardContent }
+export interface WordV3PasteData { readonly images?: readonly Blob[]; readonly text?: string; readonly html?: string; readonly content?: WordClipboardContent }
 const escape = (text: string): string => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 const markKeys = wordStage3MarkKeys;
 /** Bounded synchronous source projection. No asset bytes are read or hashed here. */
@@ -79,13 +80,18 @@ export function wordV3ClipboardHtml(content: WordClipboardContent): string {
   }).join("") + "</p>";
   return '<div data-doffi-word-v3-clipboard="' + escape(clipboardJson(content)) + '">' + content.blocks.map(block => block.kind === "paragraph" ? p(block) : "<table>" + block.rows.map(row => "<tr>" + row.map(cell => '<td colspan="' + (cell.colspan ?? 1) + '" rowspan="' + (cell.rowspan ?? 1) + '">' + cell.paragraphs.map(p).join("") + "</td>").join("") + "</tr>").join("") + "</table>").join("") + "</div>";
 }
-export function parseWordV3Clipboard(data: WordV3PasteData | WordClipboardContent | string, document: Document): WordClipboardContent {
+export function parseWordV3Clipboard(data: WordV3PasteData | WordClipboardContent | string, document: Document, images:readonly WordClipboardImage[]=[]): WordClipboardContent {
   if (typeof data === "string") data = { text: data };
   if ("version" in data) { validateWordClipboardContent(data); return data; }
   if (data.content) { validateWordClipboardContent(data.content); return data.content; }
   if (data.html) {
     if (data.html.length > 16 * 1024 * 1024) throw new Error("Word clipboard HTML exceeds its budget.");
-    const parsed = new document.defaultView!.DOMParser().parseFromString(data.html, "text/html"), internal = parsed.querySelector("[data-doffi-word-v3-clipboard]");
+    // An inert template keeps every external HTML resource disconnected,
+    // including srcset and nested frames before the allow-list walk.
+    const template = document.createElement("template");
+    template.innerHTML=data.html;
+    const parsed = template.content, internal = parsed.querySelector("[data-doffi-word-v3-clipboard]");
+    let nextImage=0;
     if (internal) {
       let value: unknown;
       try { value = JSON.parse(internal.getAttribute("data-doffi-word-v3-clipboard")!, clipboardJsonRevive); }
@@ -98,7 +104,11 @@ export function parseWordV3Clipboard(data: WordV3PasteData | WordClipboardConten
       if (root.nodeType === 3) return [{ text: cleanWordClipboardText(root.textContent ?? ""), marks: inherited }];
       if (root.nodeType !== 1) return [];
       const e = root as HTMLElement, tag = e.tagName.toLowerCase();
-      if (["img", "script", "style", "iframe", "object", "embed"].includes(tag)) return [];
+      if (tag==="img") {
+        const image=htmlClipboardImage(e,()=>images[nextImage++]);
+        return image?[{image}]:[];
+      }
+      if (["script", "style", "iframe", "object", "embed"].includes(tag)) return [];
       if (tag === "br") return [{ text: "\n", marks: inherited }];
       const marks: Record<string, any> = { ...inherited };
       if (["b", "strong"].includes(tag)) marks.bold = true; if (["i", "em"].includes(tag)) marks.italic = true; if (tag === "u") marks.underline = true; if (["s", "del", "strike"].includes(tag)) marks.strike = true;
@@ -121,8 +131,8 @@ export function parseWordV3Clipboard(data: WordV3PasteData | WordClipboardConten
       if (e.tagName === "LI") properties["margin-left"] = `${18 * (level + 1)}pt`;
       return { kind: "paragraph", runs: inline(e), ...(Object.keys(properties).length ? { properties } : {}), ...(/^H[1-6]$/.test(e.tagName) ? { styleId: "Heading" + e.tagName.slice(1) } : {}) };
     };
-    const visit = (root: HTMLElement): void => {
-      let pending: Node[] = []; const flush = (): void => { if (pending.length) { const runs = pending.flatMap(node => inline(node)); if (runs.some(run => run.text?.trim())) blocks.push({ kind: "paragraph", runs }); pending = []; } };
+    const visit = (root: HTMLElement|DocumentFragment): void => {
+      let pending: Node[] = []; const flush = (): void => { if (pending.length) { const runs = pending.flatMap(node => inline(node)); if (runs.some(run => run.image || run.text?.trim())) blocks.push({ kind: "paragraph", runs }); pending = []; } };
       for (const child of root.childNodes) {
         if (child.nodeType !== 1) { pending.push(child); continue; }
         const e = child as HTMLElement;
@@ -140,7 +150,11 @@ export function parseWordV3Clipboard(data: WordV3PasteData | WordClipboardConten
       }
       flush();
     };
-    visit(parsed.body); const result = { version: 1 as const, blocks }; validateWordClipboardContent(result); if (blocks.length) return result;
+    visit(parsed); const result = { version: 1 as const, blocks }; validateWordClipboardContent(result); if (blocks.length) return result;
+  }
+  if(images.length) {
+    const result:WordClipboardContent={version:1,blocks:[{kind:"paragraph",runs:images.map(image=>({image}))}]};
+    validateWordClipboardContent(result);return result;
   }
   const result = { version: 1 as const, blocks: cleanWordClipboardText(data.text ?? "").split(/\r\n|\n/).map(text => ({ kind: "paragraph" as const, runs: [{ text }] })) }; validateWordClipboardContent(result); return result;
 }

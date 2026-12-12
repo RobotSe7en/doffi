@@ -1,3 +1,4 @@
+import { clipboardRasterTypes } from "./clipboard-images.js";
 import { WordV3LivePreview } from "./live-preview.js";
 import { DocumentError } from "@doffi/core";
 import type { WordFormat } from "@doffi/core";
@@ -351,11 +352,17 @@ export class WordV3Editor {
       const clipboard = this.canvas.element.ownerDocument.defaultView!.navigator.clipboard;
       if (clipboard?.read) {
         const items = await clipboard.read();
-        for (const item of items) for (const type of ["text/html", "text/plain"]) if (item.types.includes(type)) {
+        const images:Blob[]=[];
+        for (const item of items) {
+          const raster=mode!=="plainText" && item.types.find(type=>clipboardRasterTypes.includes(type));
+          if(raster) {const image=await item.getType(raster);images.push(image);bytes+=image.size;}
+          for (const type of ["text/html", "text/plain"]) if (item.types.includes(type)) {
           const blob = await item.getType(type); bytes += blob.size;
           if (bytes > 64 * 1024 * 1024) throw new DocumentError("ResourceLimitExceeded", "剪贴板内容超过 64 MiB。");
           data = { ...data, [type === "text/html" ? "html" : "text"]: await blob.text() };
+          }
         }
+        if(images.length) data={...data,images};
       }
     } catch (error) { if (error instanceof DocumentError) { check(); throw error; } }
     check();
