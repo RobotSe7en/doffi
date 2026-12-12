@@ -105,9 +105,9 @@ if (parentPort) {
         let inputPeak = 0;
         const range={sheetId:"sheet-1",from:{row:0,column:0},to:{row:rows-1,column:18}};
         const progress = async (label, command) => {
-          let finished=false, spins=0, longestViewport=0, longestInput=0, slowestCycle=0;
+          let finished=false, spins=0, longestViewport=0, longestInput=0, slowestCycle=0, operationMs=0;
           const start=performance.now();
-          const task=command().then(value=>({value}), error=>({error})).finally(()=>{finished=true;});
+          const task=command().then(value=>({value}), error=>({error})).finally(()=>{operationMs=performance.now()-start; finished=true;});
           while (!finished) {
             const cursor=performance.now(),row=(spins*12121)%(rows-26);
             const view=await verified.projectViewport({sheetId:"sheet-1",row,column:0,rows:25,columns:20});
@@ -123,7 +123,8 @@ if (parentPort) {
             await new Promise(done=>setTimeout(done,16));
           }
           const result=await task;
-          console.log({label,spins,longestViewport,longestInput,slowestCycle,elapsed:performance.now()-start,peak:workers.verify.peak,resident:verified.loadedChunkIds.length});
+          times[label] = operationMs;
+          console.log({label,spins,longestViewport,longestInput,slowestCycle,operationMs,elapsed:performance.now()-start,peak:workers.verify.peak,resident:verified.loadedChunkIds.length});
           if ("error" in result) throw result.error;
           inputPeak=Math.max(inputPeak,longestInput);
           assert.ok(spins>0);
@@ -131,12 +132,19 @@ if (parentPort) {
         };
         await progress("filter",()=>verified.filterRows("sheet-1",0,{operator:"gt",value:25}));
         await verified.clearFilter("sheet-1");
-        await progress("find",()=>verified.findCells(range,{text:"500018",wholeCell:true}));
+        const query = {text:String(rows+18),wholeCell:true};
+        const found = await progress("find",()=>verified.findCells(range,query));
+        assert.deepEqual([...found.coordinates],[rows-1,18]);
+        assert.equal(await progress("replace",()=>verified.replaceAll(range,query,"-135")),1);
+        assert.equal((await verified.getCell("sheet-1",rows-1,18)).value,-135);
         await progress("sort",()=>verified.sortRange(range,[{column:0,descending:true},{column:1}]));
         assert.equal((await verified.getCell("sheet-1",0,0)).value,rows);
         assert.equal((await verified.getCell("sheet-1",0,19)).value,rows+1);
+        assert.equal((await verified.getCell("sheet-1",0,18)).value,-135);
         await verified.flush();
         assert.ok(inputPeak < 50,"unrelated foreground input reached "+inputPeak+"ms");
+        assert.ok(times.filter < 300,"filter reached "+times.filter+"ms");
+        assert.ok(times.sort < 300,"multikey sort reached "+times.sort+"ms");
       } finally { await verified.dispose(); }
     } else await verified.dispose();
     const result = {rows,cells:reopened.cells,formulas:reopened.formulas,tiles:reopened.chunkIds.length,inputBytes,outputBytes,reads,times,workers,processRss:rss,hostMaxGap:maxGap,hostSamples:total};

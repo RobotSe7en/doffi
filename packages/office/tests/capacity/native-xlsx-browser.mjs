@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { preview } from "vite";
 import { chromium } from "@playwright/test";
 import { resolveLocalBrowserOptions } from "../../../../scripts/playwright.mjs";
 import { largeWorkbook } from "./large-xlsx.mjs";
 
 const cache = ".cache/stage4-8/";
+mkdirSync(cache,{recursive:true});
 const path = cache+"native-500000.xlsx", saved = cache+"native-browser-"+process.pid+".xlsx";
 if (!existsSync(path)) writeFileSync(path,largeWorkbook());
 const server = await preview({root:"apps/playground",configFile:false,preview:{host:"127.0.0.1",port:0,open:false}});
