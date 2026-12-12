@@ -4,6 +4,9 @@ import type { RibbonBindings } from "../ribbon-structure.js";
 export const wordBindings: RibbonBindings = {
   commands: {
     ...wordParityCommandIds,
+    "w:insertTextBox":"insert-text-box",
+    "w:insertConnector":"insert-connector",
+    "w:selectRegion":"drawing-region",
     "w:watermark": "word-watermark",
     wordPageNumberMenu: "word-page-number",
     "w:pageBreak": "page-break",

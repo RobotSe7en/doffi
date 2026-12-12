@@ -206,7 +206,14 @@ export class WordV3Editor {
       if (node?.text === "") { const span = element.ownerDocument.createElement("span"); span.dataset.wordSourceNode = node.nodeId; span.dataset.wordFrom = "0"; span.dataset.wordTo = "0"; span.append(element.ownerDocument.createTextNode("")); element.append(span); }
     }
   }
-  private paint(): void { if (!this.disposed) { paintWordV3Selection(this.canvas.stage, this.selection, this.selectionLayer, this.canvas.element); this.annotations.paint(); this.review.paint(); this.emitState(); } }
+  private overlay:((ctx:CanvasRenderingContext2D,viewport:HTMLElement)=>void)|undefined;
+  setSelectionOverlay(painter:((ctx:CanvasRenderingContext2D,viewport:HTMLElement)=>void)|undefined):void {this.overlay=painter;}
+  repaintSelection():void {
+    if(this.disposed)return;
+    paintWordV3Selection(this.canvas.stage,this.selection,this.selectionLayer,this.canvas.element);
+    if(this.overlay)this.overlay(this.selectionLayer.getContext("2d")!,this.canvas.element);
+  }
+  private paint(): void { if (!this.disposed) { this.repaintSelection(); this.annotations.paint(); this.review.paint(); this.emitState(); } }
   private paintStructure(decorated = false): void {
     if (this.disposed) return;
     this.structureDirty = false; if (!decorated) this.decorate(); this.releaseUnusedMedia(); this.collaboration.render(); this.annotations.renderStructure(); this.review.renderStructure(); this.paintTableHandles();

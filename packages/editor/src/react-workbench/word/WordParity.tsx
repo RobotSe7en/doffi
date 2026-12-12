@@ -1,3 +1,4 @@
+import {DrawingAlignMenu,DrawingRotateMenu} from "./WordDrawingActions.js";
 import { WordBreaksMenu, PageSettingsDialog } from "./WordPageSetup.js";
 import { DrawingPropertiesDialog, SelectionPane, changeDrawingOrder } from "./WordDrawingPanel.js";
 import { useEffect, useRef, useState } from "react";
@@ -34,7 +35,7 @@ async function insertField(r: WordWorkbenchRuntime, instruction: string, result 
 export const wordParityCommandIds: Readonly<Record<string, string>> = {
   wordThemeMenu: "theme", wordColorSchemeMenu: "theme-colors", wordFontSchemeMenu: "theme-fonts", wordParaSpacingMenu: "paragraph-spacing",
   "w:groupDrawings":"group-drawings", "w:bringForward":"drawing-forward", "w:sendBackward":"drawing-backward",
-  wordWrapMenu:"drawing-properties", wordRotateMenu:"drawing-properties",
+  wordWrapMenu:"drawing-properties", wordRotateMenu:"drawing-rotate",wordAlignMenu:"drawing-align",
   "w:selectionPane":"selection-pane", "wordShapeMenu":"shape-gallery", "w:drawingSettings":"drawing-properties",
   "w:editHeader":"edit-header", "w:editFooter":"edit-footer",
   "w:pageBorders": "page-borders", wordPageColorMenu: "page-color", "w:pageSettings": "page-settings",
@@ -257,6 +258,8 @@ function ParagraphSortDialog({runtime:r}:{readonly runtime:WordWorkbenchRuntime}
 export function wordParityCatalogControl(r:WordWorkbenchRuntime,id:string,label:string,icon:OfficeIconName,large:boolean):ReactElement|undefined {
  const section=wordParitySection(r),setup=section.pageSetup??r.editor.session.getStyles().word.metadata.pageSetup;
  const update=(changes:Parameters<typeof r.editor.session.setWordSection>[1]):Promise<void>=>r.run(()=>r.editor.session.setWordSection(section.sectionId,changes));
+ if(id==="wordRotateMenu")return <DrawingRotateMenu runtime={r} icon={icon} label={label} large={large}/>;
+ if(id==="wordAlignMenu")return <DrawingAlignMenu runtime={r} icon={icon} label={label} large={large}/>;
  if(id==="wordBreaksMenu")return <WordBreaksMenu runtime={r} icon={icon} label={label} large={large}/>;
  if(id==="wordPageColorMenu")return <span className="wb-word-page-color-menu"><OfficeColorMenu label={label} commandId="page-color" fill value={"#"+(r.editor.session.getStyles().word.metadata.word?.pageBackground?.color??"ffffff")} disabled={!r.editor.editable} themeColors={r.state.selection?.themeColors??[]} apply={color=>r.run(()=>r.editor.session.setWordOptions({pageBackground:color==="none"||color==="auto"?null:{color:color.replace(/^#/,"")}}))} onError={error=>r.report(error)}/></span>;
  if(id==="wordMarginsMenu")return <WordMenuButton label={label} icon={icon} large={large} runtime={r} commandId="page-margins" items={()=>[["普通",72],["窄",36],["适中",54],["宽",108]].map(([name,margin])=>({label:String(name),run:()=>update({pageSetup:{...setup,margins:{top:Number(margin),right:Number(margin),bottom:Number(margin),left:Number(margin)}}})}))}/>;

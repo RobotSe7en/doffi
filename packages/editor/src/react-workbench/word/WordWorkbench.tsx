@@ -1,3 +1,4 @@
+import { DrawingAlignMenu, DrawingRotateMenu, InsertTextBoxDialog, ConnectorDialog, wordDrawingActions } from "./WordDrawingActions.js";
 import { installTableEraser } from "./WordAdvancedTable.js";
 import { WordWatermarkDialog } from "./WordWatermarkDialog.js";
 import { PageNumberDialog, StoryControls, type StoryVariant } from "./WordStoryControls.js";
@@ -1029,6 +1030,7 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
       ),
       ...this.dailySpecs(),
       ...wordParitySpecs(this),
+      ...wordDrawingActions(this),
       {id:"word-watermark",label:"水印",editing:true,run:()=>this.openDialog("word-watermark")},
       {id:"word-page-number",label:"页码",editing:true,run:()=>this.openDialog("word-page-number")},
       {id:"edit-header",label:"页眉",editing:true,run:()=>this.openStory("header")},
@@ -1567,8 +1569,16 @@ export function WordWorkbench(props: WordWorkbenchProps): ReactElement {
                 <RibbonGroup title={label}>
                   {tool("drawing-properties",action)}
                   {id==="drawing-format" && tool("edit-drawing-text")}
+                  {id==="picture-format" && tool("drawing-crop")}
+                  {id==="drawing-format" && tool("edit-connector")}
+                  {tool("comment")}
                 </RibbonGroup>
                 <RibbonGroup title="排列">{tool("selection-pane")}{tool("drawing-forward")}{tool("drawing-backward")}</RibbonGroup>
+                {runtime&&<RibbonGroup title="对象位置">
+                  <DrawingRotateMenu runtime={runtime} icon="refresh" label="旋转" large/>
+                  <DrawingAlignMenu runtime={runtime} icon="left" label="对齐" large/>
+                  {tool("drawing-front")}{tool("drawing-back")}{tool("drawing-region")}
+                </RibbonGroup>}
                 <RibbonGroup title="组合">{tool("group-drawings")}{tool("ungroup-drawing")}</RibbonGroup>
               </>,
             })),
@@ -1613,6 +1623,8 @@ export function WordWorkbench(props: WordWorkbenchProps): ReactElement {
           <WordContextMenu runtime={runtime} />
           <WordParagraphDialogs runtime={runtime} />
           <WordParityDialogs runtime={runtime} />
+          {runtime.dialog==="insert-text-box"&&<InsertTextBoxDialog runtime={runtime}/>}
+          {(runtime.dialog==="insert-connector"||runtime.dialog==="edit-connector")&&<ConnectorDialog runtime={runtime}/>}
           {runtime.dialog==="word-watermark" && <WordWatermarkDialog runtime={runtime}/>}
           {runtime.dialog==="word-page-number" && <PageNumberDialog runtime={runtime}/>}
           {runtime.dialog === "font" && <WordFontDialog runtime={runtime} />}

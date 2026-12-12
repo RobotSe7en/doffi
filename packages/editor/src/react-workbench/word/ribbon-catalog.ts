@@ -15,6 +15,7 @@ export const word: Readonly<Record<string, readonly RibbonCatalogSection[]>> = {
       "插图",
       ["图片", "image", "w:insertImage"],
       ["形状", "shapes", "wordShapeMenu"],
+      ["连接线","arrow","w:insertConnector"],
       ["图标", "shapes"],
       ["3D 模型", "shapes"],
       ["SmartArt", "diagram"],
@@ -77,6 +78,7 @@ export const word: Readonly<Record<string, readonly RibbonCatalogSection[]>> = {
     [
       "排列",
       ["位置", "grid", "w:drawingSettings"],
+      ["选择区域","grid","w:selectRegion"],
       ["自动换行", "lineSpacing", "wordWrapMenu"],
       stack(
         ["前移一层", "arrow", "w:bringForward"],
@@ -84,7 +86,7 @@ export const word: Readonly<Record<string, readonly RibbonCatalogSection[]>> = {
         ["选择窗格", "panel", "w:selectionPane"],
       ),
       stack(
-        ["对齐", "left", "w:drawingSettings"],
+        ["对齐", "left", "wordAlignMenu"],
         ["组合", "grid", "w:groupDrawings"],
         ["旋转", "refresh", "wordRotateMenu"],
       ),
