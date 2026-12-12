@@ -1,4 +1,4 @@
-import { editWorkbookComments, commentEditSchema, type WorkbookV3CommentEdit } from "./comments.js";
+import { cloneWorkbookComments, editWorkbookComments, commentEditSchema, type WorkbookV3CommentEdit } from "./comments.js";
 import { structureCommand, structureProposal, rebaseSuggestion } from "./structure-proposals.js";
 import type { WorkbookStructureCommand, WorkbookStructureProposalOptions, WorkbookSuggestionAnchor, WorkbookProposalOrigin } from "./structure-proposals.js";
 import type { BitSet } from "./bitset.js";
@@ -1081,7 +1081,9 @@ export class WorkbookKernelSession {
             const inherited = source.copiedTableSources?.find(previous => previous.tableId === mapping.sourceTableId);
             return inherited ? { ...mapping, sourceTableId: inherited.sourceTableId, columns: mapping.columns.map(column => ({ ...column, sourceColumnId: inherited.columns.find(previous => previous.columnId === column.sourceColumnId)?.sourceColumnId ?? column.sourceColumnId })) } : mapping;
         });
-        const { nativePart, sourceNativePart, ...base } = source, added = { ...base, sheetId: addedId, name, tileIds: [], ...((nativePart ?? sourceNativePart) ? { sourceNativePart: nativePart ?? sourceNativePart } : {}), metadata: plan.metadata as unknown as KernelValue, copiedTableSources };
+        const comments = cloneWorkbookComments(source, catalog.axisEdits);
+        const { nativePart, sourceNativePart, ...base } = source, added = { ...base, sheetId: addedId, name, tileIds: [],
+            ...(comments.length ? { commentThreads: comments, commentAxis: catalog.axisEdits.length, commentsChanged: true } : {}), ...((nativePart ?? sourceNativePart) ? { sourceNativePart: nativePart ?? sourceNativePart } : {}), metadata: plan.metadata as unknown as KernelValue, copiedTableSources };
         await this.structuralEdit(before => { const sheets = [...before.sheets], at = config.beforeSheetId === undefined ? sheets.length : sheets.findIndex(sheet => sheet.sheetId === config.beforeSheetId); sheets.splice(at, 0, added); return { ...before, sheets, definedNames: [...before.definedNames as unknown as KernelValue[], ...plan.names as unknown as KernelValue[]], axisSizes: [...before.axisSizes, ...before.axisSizes.filter(size => size.sheetId === sheetId).map(size => ({ ...size, sheetId: addedId }))], richTextCells: [...before.richTextCells, ...before.richTextCells.filter(cell => cell.sheetId === sheetId).map(cell => ({ ...cell, sheetId: addedId }))], ...(before.filterOverrides[sheetId] ? { filterOverrides: { ...before.filterOverrides, [addedId]: before.filterOverrides[sheetId]! } } : {}) }; }, undefined, undefined, () => cells); return addedId;
     }
     setAxisHidden(sheetId: string, axis: "row" | "column", indices: readonly number[], hidden: boolean): Promise<void> {
