@@ -103,6 +103,9 @@ export const PresentationDataSetSchema = z.strictObject({
 });
 export type PresentationDataSet = z.infer<typeof PresentationDataSetSchema>;
 export const PresentationChartSchema = ChartAppearanceSchema.extend({
+  // PowerPoint writes these defaults back on an ordinary title edit.
+  roundedCorners: z.boolean().optional(),
+  nativeStyle: z.literal(2).optional(),
   chartId: IdentifierSchema,
   nodeId: IdentifierSchema,
   dataSetId: IdentifierSchema,

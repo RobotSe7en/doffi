@@ -167,3 +167,21 @@ describe("macOS PowerPoint parity through the current v3 Kernel and codec", () =
     } finally { await kernel.dispose(); }
   });
 });
+
+it("retains PowerPoint's chart preset and rounded frame on strict reopen after native editing", async () => {
+  const parts = unzipSync(new Uint8Array(await readFile(new URL("../../../examples/pptx/09-charts.pptx", import.meta.url))));
+  const path = "ppt/charts/chart1.xml";
+  parts[path] = strToU8(strFromU8(parts[path]!).replace("<c:chart>", '<c:roundedCorners val="1"/><c:style val="2"/><c:chart>'));
+  const first = await session(zipSync(parts));
+  try {
+    const output = await exportChunkedPackageToPptx(first.store);
+    const native = strFromU8(unzipSync(output.bytes)[path]!);
+    expect(native).toContain('<c:roundedCorners val="1"/>');
+    expect(native).toContain('<c:style val="2"/>');
+    const second = await session(output.bytes);
+    try {
+      const charts = second.kernel.getSlide(second.kernel.loadedChunkIds[0]!)!.records.charts ?? [];
+      expect(charts).toContainEqual(expect.objectContaining({ nativeStyle: 2, roundedCorners: true }));
+    } finally { await second.kernel.dispose(); }
+  } finally { await first.kernel.dispose(); }
+});

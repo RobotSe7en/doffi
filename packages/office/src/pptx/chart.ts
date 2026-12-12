@@ -12,8 +12,8 @@ export function importChart(context: Context, reference: XmlNode, frame: Html): 
   const path = context.relation(reference.part, attr(reference, "id", R), "chart").target;
   const source = context.part(path, "drawingml.chart", "chartSpace", C);
   check(source, ["date1904", "lang", "roundedCorners", "style", "clrMapOvr", "chart", "spPr", "txPr", "externalData", "printSettings", "extLst"], C);
-  if (flag(source, "roundedCorners")) unsupported(source, "Rounded chart frames are not supported.");
-  if (child(source, "style", C)) unsupported(source, "Preset chart style IDs require an explicit style mapping.");
+  const preset = child(source, "style", C);
+  if (preset && integer(preset, "val") !== 2) unsupported(source, "Preset chart style IDs require an explicit style mapping.");
   const external = child(source, "externalData", C);
   let book: ReturnType<typeof constants> | undefined, workbookPath: string | undefined;
   if (external) {
@@ -36,6 +36,8 @@ export function importChart(context: Context, reference: XmlNode, frame: Html): 
   const highLow = child(native, "hiLowLines", C);
   if (highLow && !child(child(child(highLow, "spPr", C), "ln", A), "noFill", A)) unsupported(highLow, "High/low chart lines are not supported.");
   const id = context.id("chart"), definition: PresentationChart = { chartId: id, nodeId: frame.attrs["data-node-id"]!, dataSetId: "", kind, legend: "none", showLabels: false };
+  if (preset) definition.nativeStyle = 2;
+  if (child(source, "roundedCorners", C)) definition.roundedCorners = flag(source, "roundedCorners");
   const markerFlags = kind === "line" ? elements(native, "marker", C) : [];
   if (markerFlags.length > 1) fail(native, "A chart marker flag is repeated.");
   const markerFlag = chartMarkerFlag(markerFlags[0]);

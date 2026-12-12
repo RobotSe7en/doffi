@@ -123,6 +123,7 @@ class SlidePainter {
       };
       const chartScene = renderChart(node, chartStyle, data, g.width, g.height, this.prefix + "chart-" + ++this.svgSerial,
         () => {}, { rotationDegrees: g.rotation, flipH: g.flipH, flipV: g.flipV });
+      if (chart.roundedCorners) node.style.borderRadius = chartScene.svg.style.borderRadius = "5pt";
       node.append(chartScene.svg);
       return;
     }
