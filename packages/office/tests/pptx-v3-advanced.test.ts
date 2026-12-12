@@ -485,6 +485,12 @@ it("uses unique master and layout numbers plus native notes-body placeholders on
       const theme = (path: string) => part(path).match(/Target="[^"]*\/(theme\d+\.xml)"/)?.[1];
       const noteTheme = theme("notesMasters/_rels/notesMaster1.xml.rels");
       expect(noteTheme).toBeDefined();
+      const assigned = [noteTheme, ...[1, 2].map((i) => theme("slideMasters/_rels/slideMaster" + i + ".xml.rels"))];
+      expect(new Set(assigned).size).toBe(3);
+      expect(Object.keys(files).filter((path) => /^ppt\/theme\/theme\d+\.xml$/.test(path)).sort()).toEqual(
+        assigned.map((name) => "ppt/theme/" + name).sort(),
+      );
+      for (const name of assigned) expect(part("theme/" + name)).toBe(part("theme/" + noteTheme));
       for (const index of [1, 2]) {
         expect(theme("slideMasters/_rels/slideMaster" + index + ".xml.rels")).not.toBe(noteTheme);
         expect(part("notesSlides/_rels/notesSlide" + index + ".xml.rels")).toContain(

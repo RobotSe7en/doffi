@@ -9,7 +9,7 @@ import { mainPart, nativeNamespaces, pmlType, PresentationExportContext, relativ
 import type { NativeSurface } from "./pptx-export/context.js";
 import { PresentationDrawingWriter } from "./pptx-export/drawing.js";
 import { PresentationTextWriter } from "./pptx-export/text.js";
-import { background, colorMap, textStyle, writeThemes } from "./pptx-export/themes.js";
+import { background, colorMap, masterThemeCopies, textStyle, writeThemes } from "./pptx-export/themes.js";
 import type { PptxExportOptions, PptxExportResult } from "./pptx-export/types.js";
 import { emu } from "./pptx-export/values.js";
 export type { PptxExportOptions, PptxExportReport, PptxExportResult, PptxAnnotationLoss, UnexportedPptxAnnotation } from "./pptx-export/types.js";
@@ -60,25 +60,21 @@ export function exportPptx(document: ContentDocumentModel, options: PptxExportOp
             notesSurfaceByStoryId.set(surface.definitionId, surface);
         }
     }
-    // PowerPoint repairs files where slide and notes masters target the
-    // same theme part. Keep their logical theme shared until serialization.
     // Hand-authored notes may have no explicit master. PowerPoint still
     // expects a presentation-owned master and a relationship from each page.
     const implicitNotes = !notesMasters.length ? ctx.surfaces.find(surface => surface.kind === "notes") : undefined;
     const notesMasterParts = notesMasters.map(master => master.part);
-    const slideThemes = new Set(masters.map(master => master.themeId));
-    const notesThemes = new Map<string, string>();
-    for (const { themeId } of implicitNotes ? [implicitNotes] : notesMasters) {
-        if (slideThemes.has(themeId) && !notesThemes.has(themeId))
-            notesThemes.set(themeId, "ppt/theme/theme" + (ctx.p.themes.length + notesThemes.size + 1) + ".xml");
-    }
+    const { byMaster, copies } = masterThemeCopies(ctx.p, implicitNotes?.themeId);
+    const relateTheme = (part: string, themeId: string): void => {
+        ctx.opc.relate(part, "theme", relativePart(part, byMaster.get(part) ?? ctx.themePart(themeId)));
+    };
     if (implicitNotes) {
         const path = "ppt/notesMasters/notesMaster1.xml";
         const master = ctx.opc.part(path, pmlType("notesMaster"));
         master.add(declaration + "<p:notesMaster" + nativeNamespaces + "><p:cSld>" + drawings.notesMasterTree() +
             "</p:cSld>" + colorMap(ctx, implicitNotes, true) + "</p:notesMaster>");
         master.finish();
-        ctx.opc.relate(path, "theme", relativePart(path, notesThemes.get(implicitNotes.themeId) ?? ctx.themePart(implicitNotes.themeId)));
+        relateTheme(path, implicitNotes.themeId);
         notesMasterParts.push(path);
     }
     const slidesById = new Map(ctx.p.slides.map(slide => [slide.slideId, slide]));
@@ -111,7 +107,7 @@ export function exportPptx(document: ContentDocumentModel, options: PptxExportOp
         const part = ctx.opc.part(surface.part, pmlType(({ slide: "slide", master: "slideMaster", layout: "slideLayout", "notes-master": "notesMaster", notes: "notesSlide" }[surface.kind])));
         part.add(declaration + "<p:" + tag + nativeNamespaces + attributes(attrs) + "><p:cSld" + attributes({ name: slide?.name ?? layout?.name ?? surface.node.attrs["data-office-name"] }) + ">" + content.get(surface.part)! + "</p:cSld>" + colorMap(ctx, surface, surface.kind === "master" || surface.kind === "notes-master"));
         if (surface.kind === "master") {
-            ctx.opc.relate(surface.part, "theme", relativePart(surface.part, ctx.themePart(surface.themeId)));
+            relateTheme(surface.part, surface.themeId);
             part.add("<p:sldLayoutIdLst>");
             for (const child of layoutsByMasterId.get(surface.definitionId) ?? [])
                 part.add(empty("p:sldLayoutId", { id: 2147483648 + masters.length + layoutIndexById.get(child.definitionId)!, "r:id": ctx.opc.relate(surface.part, "slideLayout", relativePart(surface.part, child.part)) }));
@@ -126,7 +122,7 @@ export function exportPptx(document: ContentDocumentModel, options: PptxExportOp
                 ctx.opc.relate(surface.part, "notesSlide", relativePart(surface.part, notes.part));
         }
         else if (surface.kind === "notes-master")
-            ctx.opc.relate(surface.part, "theme", relativePart(surface.part, notesThemes.get(surface.themeId) ?? ctx.themePart(surface.themeId)));
+            relateTheme(surface.part, surface.themeId);
         else if (story?.kind === "notes") {
             const owner = slideSurfaceById.get(story.slideId)!;
             ctx.opc.relate(surface.part, "slide", relativePart(surface.part, owner.part));
@@ -167,7 +163,7 @@ export function exportPptx(document: ContentDocumentModel, options: PptxExportOp
         main.add(empty("p:sldId", { id: slide.nativeSlideId!, "r:id": ctx.opc.relate(mainPart, "slide", relativePart(mainPart, slide.part)) }));
     main.add("</p:sldIdLst>" + empty("p:sldSz", { cx: emu(ctx.p.size.width, 914400, 51206400), cy: emu(ctx.p.size.height, 914400, 51206400) }) + empty("p:notesSz", { cx: emu((ctx.p.notesSize ?? ctx.p.size).width, 1), cy: emu((ctx.p.notesSize ?? ctx.p.size).height, 1) }) + "</p:presentation>");
     main.finish();
-    writeThemes(ctx, notesThemes);
+    writeThemes(ctx, copies);
     const core = ctx.opc.part("docProps/core.xml", "application/vnd.openxmlformats-package.core-properties+xml");
     core.add(declaration + '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>' + escapeXml(ctx.snapshot.metadata.title ?? "") + "</dc:title><dc:language>" + escapeXml(ctx.snapshot.metadata.locale ?? "") + "</dc:language></cp:coreProperties>");
     core.finish();
