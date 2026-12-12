@@ -1,4 +1,4 @@
-import { firstStoryParagraph, resolveSection, storyUsers, type PageStoryOptions, type PageNumberOptions, type PageStory } from "./page-stories.js";
+import { type WordWatermark, watermarkFrame, storyEmbeds, firstStoryParagraph, resolveSection, storyUsers, type PageStoryOptions, type PageNumberOptions, type PageStory } from "./page-stories.js";
 import { sectionIndexAt } from "./section-runs.js";
 import { drawingEntries, type DrawingEntry } from "./drawing-directory.js";
 import { ReviewIndex } from "../kernel/review-index.js";
@@ -230,6 +230,7 @@ export function validateWordClipboardContent(value: unknown): asserts value is W
   }
 }
 interface DrawingStoryCopy {
+  readonly children?: ReadonlyMap<string,DrawingStoryCopy>;
   readonly blocks: readonly WordNodeView[];
   readonly records: WordChunkView["records"];
 }
@@ -1476,6 +1477,31 @@ export class WordKernelSession {
       return this.createPageStory(tx,target,text);
     });
   }
+  private async storySource(id:string,ancestors:readonly string[]=[]):Promise<DrawingStoryCopy> {
+    if(ancestors.length>=64 || ancestors.includes(id)) return fail("A Word story cannot contain itself.");
+    const {view,root}=await this.pageStory(id), children=new Map<string,DrawingStoryCopy>();
+    const nodes=new Set(storyEmbeds(root).map(item=>item.id));
+    for(const record of view.records) {
+      if(record.field!=="drawings") continue;
+      const drawing=record.value as unknown as WordDrawing;
+      if(nodes.has(drawing.nodeId) && "textStoryId" in drawing && drawing.textStoryId)
+        children.set(drawing.textStoryId,await this.storySource(drawing.textStoryId,[...ancestors,id]));
+    }
+    return {blocks:root.children,records:view.records,children};
+  }
+  private async discardOrphanHeader(tx:WordTransaction,id:string):Promise<void> {
+    for(const section of this.styles.word.metadata.sections) for(const key of ["headers","footers"] as const) {
+      const owner=this.definitionChunk();
+      const pending=tx.value(owner,this.root(owner),"record:sectionProperties:"+section.sectionId+":"+key) as unknown as {value:{value:DocumentSection["headers"]}} | undefined;
+      if(Object.values(pending?.value.value??section[key]??{}).includes(id)) return;
+    }
+    const {chunkId,root}=await this.pageStory(id),owner=this.definitionChunk();
+    const definitions=this.drawingDefinitions(chunkId);
+    const drawings=storyEmbeds(root).map(item=>item.id).filter(id=>definitions.has(id));
+    if(drawings.length) await this.removeDrawingSet(tx,drawings);
+    tx.deleted(chunkId,root.nodeId);
+    tx.set(owner,this.root(owner),"record:storyRemovals:"+id,{field:"storyRemovals",index:1000000,value:{storyId:id}});
+  }
   linkWordStoryToPrevious(target:PageStoryOptions, linked:boolean):Promise<void> {
     return this.edit(async tx=>{
       const {prior,id,previous}=resolveSection(this.styles.word,target);
@@ -1484,9 +1510,9 @@ export class WordKernelSession {
       if(linked) {
         const storyId=prior??this.createPageStory(tx,{...target,sectionId:previous!.sectionId},"").storyId;
         this.setStoryReference(tx,target,storyId);
+        if(id && id!==storyId) await this.discardOrphanHeader(tx,id);
       } else if (!id || id===prior) {
-        const content=id?await this.pageStory(id):undefined;
-        this.createPageStory(tx,target,content?{blocks:content.root.children,records:content.view.records}:"");
+        this.createPageStory(tx,target,id?await this.storySource(id):"");
       }
     },{permission:"settings"});
   }
@@ -1499,16 +1525,72 @@ export class WordKernelSession {
       // explicit native override when the previous section has contents.
       if(prior) this.createPageStory(tx,target,"");
       else this.setStoryReference(tx,target);
-      if(storyUsers(shared,id).length!==1 || shared.metadata.sections.some(section=>
-        [...Object.values(section.headers??{}),...Object.values(section.footers??{})].filter(value=>value===id).length>1)) return;
-      const {chunkId,root}=await this.pageStory(id);
-      tx.deleted(chunkId,root.nodeId);
-      tx.set(owner,this.root(owner),"record:storyRemovals:"+id,{field:"storyRemovals",index:1000000,value:{storyId:id}});
+      await this.discardOrphanHeader(tx,id);
+    },{permission:"settings"});
+  }
+  private async pageSlot(tx:WordTransaction,options:PageStoryOptions) {
+    const {id}=resolveSection(this.styles.word,options);
+    if(id) {
+      const story=await this.pageStory(id),p=story.paragraph??fail("页眉或页脚没有可编辑段落。");
+      return {chunkId:story.chunkId,nodeId:p.nodeId,itemId:tx.insert(story.chunkId,p.from!+wordParagraphContentEnd(p),WORD_V3_OBJECT).opId};
+    }
+    const {chunkId,nodeId}=this.createPageStory(tx,options,null);
+    const range=tx.value(chunkId,nodeId,"textRange") as unknown as WordParagraphItemRange;
+    return {chunkId,nodeId,itemId:{actor:range.start.actor,seq:range.start.seq+1}};
+  }
+  async setWordWatermark(sectionId:string,input:WordWatermark|null):Promise<void> {
+    const mark=input?{...input}:null;
+    const base={sectionId,kind:"header" as const,variant:"default" as const};
+    resolveSection(this.styles.word,base);
+    const image=mark?.kind==="image"?await this.storeImage(mark.bytes.slice(),mark.mimeType):undefined;
+    const frame=mark?watermarkFrame(mark,image?image.width/image.height:4):undefined;
+    return this.edit(async tx=>{
+      const {section}=resolveSection(this.styles.word,base);
+      const owner=this.definitionChunk(),seen=new Set<string>();
+      await this.ensure(owner);
+      for(const variant of ["default","first","even"] as const) {
+        const target={...base,variant}, {id,prior}=resolveSection(this.styles.word,target);
+        if(id) {
+          if(seen.has(id)) continue;
+          seen.add(id);
+          const {chunkId,root,paragraph}=await this.pageStory(id);
+          const records=this.drawingDefinitions(chunkId);
+          const marked=storyEmbeds(root).filter(entry=>records.get(entry.id)?.record.value.watermark);
+          if(marked.length) {
+            await this.removeDrawingSet(tx,marked.map(entry=>entry.id));
+            if(!mark && !prior && root.children.length===1 && paragraph?.text===WORD_V3_OBJECT.repeat(marked.length)
+              && storyUsers(this.styles.word,id).length===1 && Object.values(section.headers??{}).filter(v=>v===id).length===1) {
+              this.setStoryReference(tx,target);
+              tx.deleted(chunkId,root.nodeId);
+              tx.set(owner,this.root(owner),"record:storyRemovals:"+id,{field:"storyRemovals",index:1000000,value:{storyId:id}});
+            }
+          }
+        }
+        if(!mark || !frame || (variant==="first"&&!section.differentFirstPage) || (variant==="even"&&!this.styles.word.metadata.word?.evenAndOddHeaders)) continue;
+        const {chunkId,nodeId,itemId}=await this.pageSlot(tx,target),drawingId=this.newId("watermark");
+        const textStoryId=mark.kind==="text"?this.createDrawingStory(tx,chunkId,mark.text):undefined;
+        if(textStoryId && mark.kind==="text") {
+          const record=tx.value(chunkId,this.root(chunkId),"record:storyDefinitions:"+textStoryId) as unknown as {value:{paragraphId:string}};
+          const p=record.value.paragraphId, size=Math.max(1,Math.min(frame.geometry.height*.65,frame.geometry.width/(Array.from(mark.text).length+1)));
+          tx.set(chunkId,p,"css:text-align","center");
+          tx.set(chunkId,p,"css:color","#c0c0c0");
+          tx.set(chunkId,p,"css:font-size",size+"pt");
+        }
+        const value=WordDrawingSchema.parse({...frame,nodeId:drawingId,name:"DoffiWatermark-"+drawingId,
+          ...(textStoryId?{kind:"textBox",textStoryId,text:{wrap:false,vertical:"middle",autoFit:"none"}}:{kind:"image"})});
+        const source:WordSourceElement={kind:"element",tagName:image?"img":"span",
+          attributes:{"data-node-id":drawingId,"data-word-drawing":value.kind,
+            ...(image?{src:image.path,alt:"水印"}:{style:"--office-line-kind:none;--office-fill-kind:none"})},
+          children:image?[]:[{kind:"text",text:WORD_V3_OBJECT}]};
+        const embeds=(tx.value(chunkId,nodeId,"embeds")??[]) as unknown as WordEmbed[];
+        tx.set(chunkId,nodeId,"embeds",[...embeds,{itemId,kind:"drawing",source,path:[],...image?.asset}]);
+        tx.set(chunkId,this.root(chunkId),"record:drawings:"+drawingId,{field:"drawings",index:1000000+this.serial,value});
+      }
     },{permission:"settings"});
   }
   insertPageNumber(options:PageNumberOptions):Promise<void> {
     return this.edit(async tx=>{
-      const {id,section}=resolveSection(this.styles.word,options);
+      const {section}=resolveSection(this.styles.word,options);
       if(options.field!=="PAGE" && options.field!=="NUMPAGES" && options.field!=="none") fail("Invalid Word page field.");
       const parsed=DocumentSectionSchema.parse({...section,...(options.start!=null?{pageNumberStart:options.start}:{}),
         ...(options.format?{pageNumberFormat:options.format}:{})});
@@ -1519,18 +1601,7 @@ export class WordKernelSession {
       if(options.format) this.sectionValue(tx,section.sectionId,"pageNumberFormat",parsed.pageNumberFormat);
       if(options.field==="none") return;
       this.activateVariant(tx,options);
-      let chunkId:string,nodeId:string,itemId:ItemId;
-      if(id) {
-        const story=await this.pageStory(id),p=story.paragraph??fail("页眉或页脚没有可编辑段落。");
-        chunkId=story.chunkId;nodeId=p.nodeId;
-        const end=p.from!+wordParagraphContentEnd(p);
-        itemId=tx.insert(chunkId,end,WORD_V3_OBJECT).opId;
-      } else {
-        const created=this.createPageStory(tx,options,null);
-        chunkId=created.chunkId;nodeId=created.nodeId;
-        const range=tx.value(chunkId,nodeId,"textRange") as unknown as WordParagraphItemRange;
-        itemId={actor:range.start.actor,seq:range.start.seq+1};
-      }
+      const {chunkId,nodeId,itemId}=await this.pageSlot(tx,options);
       const fieldId=this.newId("field"),source:WordSourceElement={kind:"element",tagName:"span",attributes:{"data-node-id":fieldId,"data-word-field":"simple"},children:[{kind:"text",text:String(options.field==="PAGE"?options.start??1:1)}]};
       const embeds=(tx.value(chunkId,nodeId,"embeds")??[]) as unknown as WordEmbed[];
       tx.set(chunkId,nodeId,"embeds",[...embeds,{itemId,kind:"field",source,path:[]}]);
@@ -2038,11 +2109,13 @@ export class WordKernelSession {
       };
       append(rootNodeId, content.blocks);
       for (const { field, value } of content.records) {
-        const record = value as unknown as { nodeId: string; endNodeId?: string; resultNodeIds?: string[]; styleContexts?: { nodeId: string }[] };
+        const record = value as unknown as { nodeId: string; textStoryId?: string; endNodeId?: string; resultNodeIds?: string[]; styleContexts?: { nodeId: string }[] };
         const nodeId = ids.get(record.nodeId);
         if (!nodeId) continue;
+        const nested=record.textStoryId && content.children?.get(record.textStoryId);
         tx.set(chunkId, root, "record:" + field + ":" + nodeId, {
           field, index: 1000000 + this.serial, value: { ...record, nodeId,
+            ...(nested?{textStoryId:this.createDrawingStory(tx,chunkId,nested)}:{}),
             ...(record.endNodeId ? { endNodeId: fresh(record.endNodeId) } : {}),
             ...(record.resultNodeIds ? { resultNodeIds: record.resultNodeIds.map(fresh) } : {}),
             ...(record.styleContexts ? { styleContexts: record.styleContexts.map(ctx => ({ ...ctx, nodeId: fresh(ctx.nodeId) })) } : {}),
@@ -2359,7 +2432,8 @@ export class WordKernelSession {
     }, measurements ? { expectedVersionVector: measurements.expectedVersionVector } : {});
   }
   removeDrawing(nodeId:string):Promise<void>{return this.removeDrawings([nodeId]);}
-  removeDrawings(nodeIds:readonly string[]):Promise<void>{return this.edit(async tx=>{
+  removeDrawings(nodeIds:readonly string[]):Promise<void>{return this.edit(tx=>this.removeDrawingSet(tx,nodeIds));}
+  private async removeDrawingSet(tx:WordTransaction,nodeIds:readonly string[]):Promise<void> {
     if(nodeIds.length>10000)fail("Drawing deletion budget exceeded.");
     const selected=new Set(nodeIds), owners=await this.drawingOwners(selected), chunks=new Set(owners.values());
     const parents = new Map([...chunks].flatMap(chunk => drawingEntries(this.loadedChunk(chunk).view).map(entry => [entry.nodeId, entry.parentId] as const)));
@@ -2389,7 +2463,7 @@ export class WordKernelSession {
         tx.deleted(storyOwner,story.rootNodeId);
       }
     }
-  });}
+  }
   private rows(table: WordNodeView): WordNodeView[] {
     return table.children.flatMap(child => child.kind === "row" ? [child] : child.children.filter(n => n.kind === "row"));
   }
@@ -2569,10 +2643,7 @@ export class WordKernelSession {
       tx.set(chunkId, node.nodeId, "embeds", [...(node.properties.embeds as unknown as WordEmbed[] ?? []), embed]);
     });
   }
-  async insertImage(target: WordNodeTarget, offset: number, bytes: Uint8Array, mimeType: string, dimensions: {
-    readonly width?: number;
-    readonly height?: number;
-  } = {}): Promise<string> {
+  private async storeImage(bytes:Uint8Array,mimeType:string,dimensions:{width?:number;height?:number}={}) {
     this.ready();
     validateAssetFormat({ path: "assets/pending", mimeType, sha256: "" }, bytes);
     const intrinsic = wordImageSize(bytes, mimeType), width = dimensions.width ?? (dimensions.height && intrinsic ? dimensions.height * intrinsic.width / intrinsic.height : intrinsic?.width), height = dimensions.height ?? (dimensions.width && intrinsic ? dimensions.width * intrinsic.height / intrinsic.width : intrinsic?.height);
@@ -2587,6 +2658,13 @@ export class WordKernelSession {
       if (!indexed.assetIndex[asset.sha256]) await this.store.writeManifest(encodeChunkManifest({ ...indexed, assetIndex: { ...indexed.assetIndex, [asset.sha256]: { mimeType, byteLength: asset.byteLength } } }));
     }
     this.manifest = { ...this.manifest, assetIndex: { ...this.manifest.assetIndex, [asset.sha256]: { mimeType, byteLength: asset.byteLength } } };
+    return {width,height,asset,path};
+  }
+  async insertImage(target: WordNodeTarget, offset: number, bytes: Uint8Array, mimeType: string, dimensions: {
+    readonly width?: number;
+    readonly height?: number;
+  } = {}): Promise<string> {
+    const {width,height,asset,path}=await this.storeImage(bytes,mimeType,dimensions);
     const attributes: Record<string, string> = { "data-node-id": this.newId("image"), src: path, alt: "" };
     attributes.width = String(width);
     attributes.height = String(height);

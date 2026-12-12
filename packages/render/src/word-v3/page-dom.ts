@@ -1,4 +1,4 @@
-import { countWordBody, DocumentError } from "@doffi/core";
+import { countWordBody, DocumentError, wordNativeText } from "@doffi/core";
 import type { WordChunkDescriptor, WordChunkView, WordKernelSession, WordNodeView, WordSourceNode, WordStyles } from "@doffi/core";
 import type { WordWebFont } from "../fonts.js";
 import { composeWordPageBorders } from "../word-page-borders.js";
@@ -105,7 +105,7 @@ export class WordPagePainter {
       this.lineNumbers(page, band, verticalInset);
       composeWordPageBorders(document, page, page, front, { pageId: "word-v3-" + band.pageIndex, index: band.pageIndex, sectionId: section.sectionId, number: band.pageIndex + 1, label: String(band.pageIndex + 1), rect: { x: 0, y: 0, width: band.setup.width, height: band.setup.height }, setup: band.setup, blank: false }, section.pageBorders, band.sectionPageIndex === 0, metadata.word);
     }
-    const releases: (() => void)[] = [], activated = new WeakSet<HTMLImageElement>(); let dead = false;
+    const releases = new Map<HTMLImageElement,()=>void>(), activated = new WeakSet<HTMLImageElement>(); let dead = false;
     return { get element(): HTMLElement { return page; }, reuseSurface: (surface: HTMLElement): void => {
       if (surface === page) return;
       surface.className = page.className; surface.style.cssText = page.style.cssText; surface.dataset.wordPageIndex = page.dataset.wordPageIndex!;
@@ -116,9 +116,10 @@ export class WordPagePainter {
       surface.replaceChildren(...page.childNodes);
       const storySignature = this.storySignatures.get(page); if (storySignature) this.storySignatures.set(surface, storySignature);
       page = surface;
-    }, dispose: (removeElement = true) => { if (dead) return; dead = true; for (const release of releases) release(); if (removeElement) page.remove(); }, ...{
+    }, dispose: (removeElement = true) => { if (dead) return; dead = true; for (const release of releases.values()) release(); if (removeElement) page.remove(); }, ...{
       // The canvas explicitly starts media after committing a page to the stage.
       activate: async () => {
+        for(const [image,release] of releases) if(!page.contains(image)) { release(); releases.delete(image); }
         for (const image of page.querySelectorAll<HTMLImageElement>("img[data-word-asset-sha256]")) {
           if (activated.has(image)) continue;
           activated.add(image);
@@ -139,9 +140,9 @@ export class WordPagePainter {
             await pending;
           }
           const entry = this.media.get(sha);
-          if (!entry || dead || this.disposed) { if (entry && !entry.refs) this.release(sha, entry); continue; }
+          if (!entry || dead || this.disposed || !page.contains(image)) { if (entry && !entry.refs) this.release(sha, entry); continue; }
           entry.refs++; image.src = entry.url;
-          releases.push(() => { if (--entry.refs === 0) this.release(sha, entry); });
+          releases.set(image,() => { if (--entry.refs === 0) this.release(sha, entry); });
         }
       },
     } };
@@ -193,21 +194,22 @@ export class WordPagePainter {
   /** Refresh only changed auxiliary source while an input pin retains body DOM.
    * Compare immutable story views and layout inputs without serializing HTML. Never load body
    * chunks outside the referenced stories. The canvas defers this during IME. */
-  async refreshStories(page: HTMLElement, band: WordPageBand, maxStoryNodes: number = this.pool.limits.maxNodes): Promise<void> {
-    if (this.index.draft) return;
+  async refreshStories(page: HTMLElement, band: WordPageBand, maxStoryNodes: number = this.pool.limits.maxNodes): Promise<boolean> {
+    if (this.index.draft) return false;
     const snapshot = await this.storySnapshot(band), { signature } = snapshot, old = this.storySignatures.get(page);
-    if (old && old.length === signature.length && old.every((item, i) => item === signature[i])) return;
+    if (old && old.length === signature.length && old.every((item, i) => item === signature[i])) return false;
     // Only a changed story needs its own node budget. The remaining page
     // allowance already excludes every existing descendant of this surface.
-    for (const root of page.querySelectorAll(":scope > .sdk-page-story")) maxStoryNodes += root.querySelectorAll("*").length + 1;
+    for (const root of page.querySelectorAll(":scope > .sdk-page-story,:scope > [data-word-watermark]")) maxStoryNodes += root.querySelectorAll("*").length + 1;
     const candidate = page.ownerDocument.createElement("div");
     await this.stories(candidate, band, snapshot);
     if (candidate.querySelectorAll("*").length > maxStoryNodes) throw new DocumentError("ResourceLimitExceeded", "Word page stories exceed the mounted node budget.");
     await this.fields(candidate, band, maxStoryNodes);
     if (candidate.querySelectorAll("*").length > maxStoryNodes) throw new DocumentError("ResourceLimitExceeded", "Word page stories exceed the mounted node budget.");
-    for (const root of page.querySelectorAll(":scope > .sdk-page-story")) root.remove();
+    for (const root of page.querySelectorAll(":scope > .sdk-page-story,:scope > [data-word-watermark]")) root.remove();
     page.append(...candidate.childNodes);
     const next = this.storySignatures.get(candidate); if (next) this.storySignatures.set(page, next);
+    return true;
   }
   private async storySnapshot(band: WordPageBand) {
     const stories: { kind: "header" | "footer"; id: string; parts: { descriptor: WordChunkDescriptor; view: WordChunkView; blocks: readonly WordNodeView[] }[] }[] = [];
@@ -226,10 +228,29 @@ export class WordPagePainter {
       if (parts.some(part => part.blocks.length)) stories.push({ kind, id, parts });
       values.push(kind, id, story?.rootNodeId, ...views);
     }
-    return { styles, section, stories, signature: values };
+    const marks=new Map<string,{drawing:ReturnType<WordKernelSession["getDrawings"]>[number];text?:string}>();
+    for(const story of stories) for(const {view,blocks} of story.parts) {
+      if(story.kind!=="header") continue;
+      const belongs=(node:WordNodeView,id:string):boolean=>!!node.runs?.some(run=>run.embed?.source.attributes["data-node-id"]===id)||node.children.some(child=>belongs(child,id));
+      for(const record of view.records) {
+        if(record.field!=="drawings") continue;
+        const drawing=record.value as unknown as ReturnType<WordKernelSession["getDrawings"]>[number];
+        if(!drawing.watermark || drawing.layout.hidden || !blocks.some(block=>belongs(block,drawing.nodeId))) continue;
+        if(drawing.kind==="image") marks.set(drawing.nodeId,{drawing});
+        else if ("textStoryId" in drawing && drawing.textStoryId) {
+          const textStory=styles.word.metadata.word?.stories.find(s=>s.storyId===drawing.textStoryId);
+          if(!textStory) continue;
+          const views=await this.session.ensureChunksLoaded(styles.word.chunks.filter(c=>c.storyIds.includes(textStory.storyId)).map(c=>c.chunkId));
+          const content=(node:WordNodeView):string=>node.runs?wordNativeText(node):node.children.map(content).join("");
+          const text=views.map(v=>v.nodes.get(textStory.rootNodeId)).map(root=>root?content(root):"").join("");
+          marks.set(drawing.nodeId,{drawing,text});values.push(...views);
+        }
+      }
+    }
+    return { styles, section, stories, marks, signature: values };
   }
   private async stories(page: HTMLElement, band: WordPageBand, prepared?: Awaited<ReturnType<WordPagePainter["storySnapshot"]>>): Promise<void> {
-    const { styles, section, stories, signature } = prepared ?? await this.storySnapshot(band);
+    const { styles, section, stories, marks, signature } = prepared ?? await this.storySnapshot(band);
     if (!stories.length) { this.storySignatures.set(page, signature); return; }
     const assets = new Map(Object.values(styles.word.assets).map(a => [a.path, a.sha256]));
     for (const { kind, id, parts } of stories) {
@@ -240,6 +261,22 @@ export class WordPagePainter {
         chunk.dataset.wordStoryId = id;
         for (const block of blocks) flow.append(instantiateWordNode(page.ownerDocument, block, assets));
         root.append(chunk);
+      }
+      if(marks.size && kind==="header") for(const node of root.querySelectorAll<HTMLElement>("[data-word-drawing]")) {
+        const mark=marks.get(node.dataset.nodeId!);
+        if(!mark) continue;
+        const {width,height,rotation}=mark.drawing.geometry;
+        node.dataset.wordWatermark=id;
+        node.setAttribute("aria-hidden","true");
+        node.style.cssText="position:absolute;left:50%;top:50%;z-index:-1;display:flex;align-items:center;justify-content:center;white-space:nowrap;color:#c0c0c0;pointer-events:none;";
+        node.style.width=width+"pt";
+        node.style.height=height+"pt";
+        node.style.transform="translate(-50%,-50%) rotate("+rotation+"deg)";
+        if(mark.text!==undefined) {
+          node.textContent=mark.text;
+          node.style.fontSize=Math.max(1,Math.min(height*.65,width/(Array.from(mark.text).length+1)))+"pt";
+        }
+        page.append(node);
       }
       root.dataset.wordStoryChunks = parts.map(part => part.view.chunkId).join(" ");
       page.append(root);

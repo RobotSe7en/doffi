@@ -159,3 +159,87 @@ it("links header variants, detaches without losing text, numbers pages, and remo
     await session.dispose();
   }
 });
+
+it("W09 keeps the watermark in a header and round-trips an image replacement without touching body or existing header text", async () => {
+  const { session, store } = await dailyWord(source, 1);
+  const sectionId = session.getStyles().word.metadata.sections[0]!.sectionId;
+  try {
+    await session.insertWordStory(sectionId, "header", "default", "Retained");
+    await session.setWordWatermark(sectionId, { kind: "text", text: "草稿" });
+    const native = async () => {
+      await session.flush();
+      const { bytes } = await exportChunkedPackageToDocx(store);
+      const zip = unzipSync(bytes),
+        headers = Object.keys(zip)
+          .filter((file) => /^word\/header\d+\.xml$/.test(file))
+          .map((file) => strFromU8(zip[file]!))
+          .join("");
+      expect(strFromU8(zip["word/document.xml"]!)).not.toContain("DoffiWatermark");
+      expect(headers).toContain("Retained");
+      const copy = await reopenPages(bytes);
+      try {
+        await copy.ensureChunksLoaded(copy.getStyles().word.chunks.map((c) => c.chunkId));
+        return { headers, drawings: copy.getDrawings().filter((d) => d.watermark) };
+      } finally {
+        await copy.dispose();
+      }
+    };
+    const first = await native();
+    expect(first.headers).toContain("草稿");
+    expect(first.drawings).toMatchObject([{ kind: "textBox", layout: { behindText: true } }]);
+    const bytes = Uint8Array.from(
+      Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+        "base64",
+      ),
+    );
+    await session.setWordWatermark(sectionId, {
+      kind: "image",
+      bytes,
+      mimeType: "image/png",
+      width: 125,
+      rotation: 20,
+    });
+    const next = await native();
+    expect(next.headers).not.toContain("草稿");
+    expect(next.drawings).toMatchObject([{ kind: "image", geometry: { width: 125, rotation: 20 } }]);
+    await session.setWordWatermark(sectionId, null);
+    expect((await native()).drawings).toEqual([]);
+    await session.undo();
+    expect(session.getDrawings()).toMatchObject([{ kind: "image", watermark: true }]);
+    await session.redo();
+    expect(session.getDrawings()).toEqual([]);
+    expect((await session.readParagraph("p0")).text).toBe("First");
+  } finally {
+    await session.dispose();
+  }
+});
+
+it("W09 clones text watermark stories when unlinking sections, then relinks without dangling drawings", async () => {
+  const { session, store } = await dailyWord(source, 1);
+  try {
+    const first = session.getStyles().word.metadata.sections[0]!.sectionId;
+    await session.setWordWatermark(first, { kind: "text", text: "原稿" });
+    const next = await session.insertSectionBreak("p1", 0, "nextPage");
+    const target = { sectionId: next.sectionId, kind: "header" as const, variant: "default" as const };
+    await session.linkWordStoryToPrevious(target, false);
+    expect(session.getDrawings().filter((d) => d.watermark)).toHaveLength(2);
+    await session.flush();
+    const both = await reopenPages((await exportChunkedPackageToDocx(store)).bytes);
+    try {
+      expect(both.getStyles().word.metadata.word?.stories.filter((s) => s.kind === "textBox")).toHaveLength(2);
+    } finally {
+      await both.dispose();
+    }
+    await session.linkWordStoryToPrevious(target, true);
+    await session.flush();
+    const one = await reopenPages((await exportChunkedPackageToDocx(store)).bytes);
+    try {
+      expect(one.getStyles().word.metadata.word?.stories.filter((s) => s.kind === "textBox")).toHaveLength(1);
+    } finally {
+      await one.dispose();
+    }
+  } finally {
+    await session.dispose();
+  }
+});

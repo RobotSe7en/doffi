@@ -381,7 +381,8 @@ export class VirtualizedWordCanvas {
             }
           }
           protectedMount.page.element.style.top = this.pagePhysicalTop(band.rect.y) + "px";
-          if (!this.layoutHeld) await this.painter.refreshStories(surface, band, maxPageNodes - pageNodes);
+          if (!this.layoutHeld && await this.painter.refreshStories(surface, band, maxPageNodes - pageNodes))
+            void protectedMount.page.activate().catch(error => this.error(error));
           if (version !== this.paintVersion) { this.rerender = true; break; }
           await this.painter.fields(surface, band, maxPageNodes);
           const nodeCount = surface.querySelectorAll("*").length + 1;

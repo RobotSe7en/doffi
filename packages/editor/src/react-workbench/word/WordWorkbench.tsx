@@ -1,3 +1,4 @@
+import { WordWatermarkDialog } from "./WordWatermarkDialog.js";
 import { PageNumberDialog, StoryControls, type StoryVariant } from "./WordStoryControls.js";
 import { drawingTab } from "./WordDrawingPanel.js";
 import { OfficeIcon } from "../icons.js";
@@ -1023,6 +1024,7 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
       ),
       ...this.dailySpecs(),
       ...wordParitySpecs(this),
+      {id:"word-watermark",label:"水印",editing:true,run:()=>this.openDialog("word-watermark")},
       {id:"word-page-number",label:"页码",editing:true,run:()=>this.openDialog("word-page-number")},
       {id:"edit-header",label:"页眉",editing:true,run:()=>this.openStory("header")},
       {id:"edit-footer",label:"页脚",editing:true,run:()=>this.openStory("footer")},
@@ -1605,6 +1607,7 @@ export function WordWorkbench(props: WordWorkbenchProps): ReactElement {
           <WordContextMenu runtime={runtime} />
           <WordParagraphDialogs runtime={runtime} />
           <WordParityDialogs runtime={runtime} />
+          {runtime.dialog==="word-watermark" && <WordWatermarkDialog runtime={runtime}/>}
           {runtime.dialog==="word-page-number" && <PageNumberDialog runtime={runtime}/>}
           {runtime.dialog === "font" && <WordFontDialog runtime={runtime} />}
         </>

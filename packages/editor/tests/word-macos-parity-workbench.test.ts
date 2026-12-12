@@ -1108,3 +1108,35 @@ it("W08 inserts a native page field and edits first-page header independently", 
     await h.close();
   }
 });
+
+it("W09 edits text and image watermarks behind the page without retaining empty header DOM",async()=>{
+ const h=await openMacParityWorkbench(),page=h.page;
+ try {
+   await page.getByRole("tab",{name:"设计",exact:true}).click();
+   const dialog=page.getByRole("dialog",{name:"水印",exact:true});
+   const open=()=>page.getByRole("button",{name:"水印",exact:true}).click();
+   const submit=async()=>{
+     await dialog.getByRole("button",{name:"确定",exact:true}).click();
+     await dialog.waitFor({state:"hidden",timeout:3000});
+   };
+   await open();
+   await dialog.getByLabel("水印文字").fill("初稿");
+   await submit();
+   const mark=page.locator("[data-word-watermark]").first();
+   await mark.waitFor({timeout:3000});
+   expect(await mark.textContent()).toBe("初稿");
+   expect(await mark.evaluate(node=>getComputedStyle(node).zIndex)).toBe("-1");
+   await open();
+   await dialog.getByLabel("水印类型").selectOption("image");
+   await dialog.getByLabel("水印图片").setInputFiles({name:"watermark.png",mimeType:"image/png",buffer:Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=","base64")});
+   await submit();
+   await expect.poll(()=>mark.evaluate(node=>(node as HTMLImageElement).naturalWidth)).toEqual(1);
+   await open();
+   await dialog.getByLabel("水印类型").selectOption("none");
+   await submit();
+   await mark.waitFor({state:"detached",timeout:3000});
+   expect(await page.locator('.sdk-page-story[data-office-story="header"]').count()).toBe(0);
+   expect(await page.evaluate(()=>(window as any).mac.errors)).toEqual([]);
+   expect(h.errors).toEqual([]);
+ } finally {await h.close();}
+});
