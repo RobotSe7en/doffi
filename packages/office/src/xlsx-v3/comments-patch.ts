@@ -1,8 +1,9 @@
+import { VML, VML_EXCEL } from "../xlsx/vml-notes.js";
 import { createOpaqueId, DocumentError, workbookCommentThreads } from "@doffi/core";
 import type { WorkbookV3CommentThread as Thread, WorkbookV3SharedData, DocumentReadLimits } from "@doffi/core";
 import { openOpcFiles } from "../ooxml/package.js";
 import { relativePart, relationshipPartPath } from "../ooxml/opc-paths.js";
-import { attr, child, elements, S, PKG, R, xml } from "../ooxml/xml.js";
+import { attr, child, elements, text, S, PKG, R, xml } from "../ooxml/xml.js";
 import type { XmlNode } from "../ooxml/xml.js";
 import { serializeXml } from "../ooxml/serialize.js";
 import { encodeUtf8, decodeUtf8 } from "../ooxml/codecs.js";
@@ -52,6 +53,45 @@ function noteShape(t:Thread,i:number) {
     return '<v:shape id="_x0000_s'+(1025+i)+'" type="#_x0000_t202" style="position:absolute;width:144pt;height:79pt;z-index:'+(1+i)+';visibility:hidden" fillcolor="#ffffe1" o:insetmode="auto"><v:fill color2="#ffffe1"/><v:shadow on="t" color="black" obscured="t"/><v:path o:connecttype="none"/><v:textbox style="mso-direction-alt:auto"><div style="text-align:left"/></v:textbox><x:ClientData ObjectType="Note"><x:MoveWithCells/><x:SizeWithCells/><x:Anchor>'+[x,10,y,2,x+3,20,y+4,4].join(", ")+'</x:Anchor><x:AutoFill>False</x:AutoFill><x:Row>'+row+'</x:Row><x:Column>'+column+'</x:Column></x:ClientData></v:shape>';
 }
 const vmlStart='<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel"><o:shapelayout v:ext="edit"><o:idmap v:ext="edit" data="1"/></o:shapelayout><v:shapetype id="_x0000_t202" coordsize="21600,21600" o:spt="202" path="m,l,21600r21600,l21600,xe"><v:stroke joinstyle="miter"/><v:path gradientshapeok="t" o:connecttype="rect"/></v:shapetype>';
+// Keep VML anchors and appearances for existing notes. The structural adapter
+// has already moved the shape and its clientData when an axis was edited.
+function mergeNoteShapes(old: XmlNode | undefined, threads: readonly Thread[], parse: (xml: string) => XmlNode) {
+    if (!old) return vmlStart + threads.map(noteShape).join("") + "</xml>";
+    const ids = new Set<string>(), notes = new Map<string, XmlNode>();
+    for (const item of elements(old, undefined, VML)) {
+        const id = attr(item, "id", "");
+        if (id) ids.add(id);
+        if (item.name !== "shape") continue;
+        const data = child(item, "ClientData", VML_EXCEL);
+        const row = data && child(data, "Row", VML_EXCEL), column = data && child(data, "Column", VML_EXCEL);
+        if (row && column) notes.set(address({row: Number(text(row)), column: Number(text(column))}), item);
+    }
+    const root: XmlNode = { ...old, content: old.content.filter(item =>
+        typeof item === "string" || item.uri !== VML || item.name !== "shape") };
+    let next = 0;
+    const used = new Set<XmlNode>();
+    for (const t of threads) {
+        const at = t.range!.from;
+        const prior = t.original && (notes.get(address(at)) ?? notes.get(address(t.original)));
+        if (prior && !used.has(prior)) {
+            const data = child(prior, "ClientData", VML_EXCEL)!;
+            child(data, "Row", VML_EXCEL)!.content.splice(0, Infinity, String(at.row));
+            child(data, "Column", VML_EXCEL)!.content.splice(0, Infinity, String(at.column));
+            root.content.push(prior);
+            used.add(prior);
+            continue;
+        }
+        while (ids.has("_x0000_s" + (1025 + next))) next++;
+        const generated = parse(vmlStart + noteShape(t, next++) + "</xml>");
+        if (!ids.has("_x0000_t202")) {
+            ids.add("_x0000_t202");
+            root.content.push(child(generated, "shapetype", VML)!);
+        }
+        root.content.push(child(generated, "shape", VML)!);
+    }
+    return serializeXml(root);
+}
+
 function threadedXml(t:Thread, source:ReadonlyMap<string,XmlNode>):string {
     return [t.root,...t.replies].map(m=>{
         const old=source.get(m.id), mentions=!m.edited && old && child(old,"mentions",TC);
@@ -67,7 +107,7 @@ function legacyXml(threads:readonly Thread[],old:ReadonlyMap<string,XmlNode>):st
     const comments=threads.map(t=>{
         const modern=t.format==="modern", author=modern?"tc="+t.root.id:t.root.author;
         if (!authors.has(author)) authors.set(author,authors.size);
-        const ref=address(t.range!.from), original=!modern && t.original ? old.get(address(t.original)):undefined;
+        const ref=address(t.range!.from), original=!modern && t.original ? old.get(ref) ?? old.get(address(t.original)):undefined;
         const rich=!t.root.edited && original && child(original,"text",S);
         const pr=original && child(original,"commentPr",S);
         const legacy=modern?"[Threaded comment]\n\n"+[t.root,...t.replies].map(m=>m.author+"\n    "+m.text).join("\n\n"):t.root.text;
@@ -121,9 +161,17 @@ export function patchWorkbookComments(files:Map<string,Uint8Array>,shared:Workbo
         }
         const modern=threads.filter(t=>t.format==="modern");
         const oldLegacy=opc.related(owner,"comments"),oldVml=opc.related(owner,"vmlDrawing");
-        if (oldLegacy && oldVml && !sheet.commentsChanged && !shared.axisEdits?.length) continue;
+
         const notes=new Map<string,XmlNode>(),messages=new Map<string,XmlNode>();
         if (oldLegacy) for (const node of elements(child(opc.read(oldLegacy),"commentList",S),"comment",S)) notes.set(attr(node,"ref","")!,node);
+        if (oldLegacy && oldVml && !sheet.commentsChanged && !shared.axisEdits?.length) {
+            const authors = elements(child(opc.read(oldLegacy), "authors", S), "author", S).map(a => text(a).toUpperCase());
+            if (modern.every(t => {
+                const note = notes.get(address(t.range!.from));
+                return note && authors[Number(attr(note, "authorId", ""))] === "TC=" + t.root.id.toUpperCase()
+                    && attr(note, "uid", XR)?.toUpperCase() === t.root.id.toUpperCase();
+            })) continue;
+        }
         const oldThreads=opc.related(owner,"threadedComment");
         if (oldThreads) for (const n of elements(opc.read(oldThreads),"threadedComment",TC)) messages.set(attr(n,"id","")!.toUpperCase(),n);
         const legacy=part(owner,R+"/comments","xl/comments"+index+".xml","application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml",!!threads.length);
@@ -138,7 +186,7 @@ export function patchWorkbookComments(files:Map<string,Uint8Array>,shared:Workbo
         }
         if (legacy && vml) {
             save(legacy.path,legacyXml(threads,notes));
-            files.set(vml.path,encodeUtf8(vmlStart+threads.map(noteShape).join("")+"</xml>"));
+            files.set(vml.path,encodeUtf8(mergeNoteShapes(oldVml ? opc.read(oldVml) : undefined,threads,parse)));
         }
         if (!!oldVml!==!!vml) {
             const source=decodeUtf8(files.get(owner)!);

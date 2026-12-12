@@ -1,3 +1,4 @@
+import { projectCommentStories } from "./comment-projection.js";
 import type { WorkbookSnapshot } from "../runtime.js";
 import type { WorkbookMetadata, WorkbookObject, WorkbookDrawingMarker, WorkbookDrawingAnchor } from "../contracts/workbook.js";
 import type { Annotation } from "../contracts/annotations.js";
@@ -126,10 +127,13 @@ export function projectWorkbookV3Preview(shared: WorkbookV3SharedData, documentI
     const filter = shared.filterOverrides?.[sheet.sheetId];
     if (filter) { if (filter.state.autoFilter) sheet.autoFilter = filter.state.autoFilter; else delete sheet.autoFilter; }
   }
+  const current = projectCommentStories(shared, documentId, revision, annotations, comments, metadata);
+  const auxiliaryContent = current?.html ?? shared.auxiliaryContent;
   return {
-    manifest: { format: "doffi", formatVersion: 1, kind: "workbook", documentId, revision, chunks: [], styles: ["styles/theme.css"], metadata: "metadata.json", annotations: "annotations.json", assets: Object.entries(shared.assets ?? {}).map(([path, asset]) => ({ path, sha256: asset.sha256, mimeType: asset.mimeType })), ...(shared.auxiliaryContent ? { content: "content.html" } : {}) },
-    metadata: { ...(shared.locale ? { locale: shared.locale } : {}), workbook: { calculationMode: "auto", activeSheetId: shared.sheets[0]!.sheetId, ...metadata, dateSystem: shared.dateSystem, ...(shared.cellStyles ? { cellStyles: shared.cellStyles } : {}), numberFormats: (shared.numberFormats ?? []) as unknown as WorkbookMetadata["numberFormats"], names: (shared.definedNames ?? []) as unknown as WorkbookMetadata["names"], sheets, objects, charts, comments } },
-    styles: [{ path: "styles/theme.css", css: themeCss }], annotations,
-    ...(shared.auxiliaryContent ? { content: { path: "content.html", html: shared.auxiliaryContent } } : {}),
+    manifest: { format: "doffi", formatVersion: 1, kind: "workbook", documentId, revision, chunks: [], styles: ["styles/theme.css"], metadata: "metadata.json", annotations: "annotations.json", assets: Object.entries(shared.assets ?? {}).map(([path, asset]) => ({ path, sha256: asset.sha256, mimeType: asset.mimeType })), ...(auxiliaryContent ? { content: "content.html" } : {}) },
+    metadata: { ...(shared.locale ? { locale: shared.locale } : {}), workbook: { calculationMode: "auto", activeSheetId: shared.sheets[0]!.sheetId, ...metadata, dateSystem: shared.dateSystem, ...(shared.cellStyles ? { cellStyles: shared.cellStyles } : {}), numberFormats: (shared.numberFormats ?? []) as unknown as WorkbookMetadata["numberFormats"], names: (shared.definedNames ?? []) as unknown as WorkbookMetadata["names"], sheets, objects, charts, comments: current?.comments ?? comments,
+      ...(current ? { stories: current.stories, commentAuthors: current.commentAuthors } : {}) } },
+    styles: [{ path: "styles/theme.css", css: themeCss }], annotations: current?.annotations ?? annotations,
+    ...(auxiliaryContent ? { content: { path: "content.html", html: auxiliaryContent } } : {}),
   };
 }
