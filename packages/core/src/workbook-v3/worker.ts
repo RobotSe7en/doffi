@@ -192,7 +192,7 @@ export function createWorkbookWorkerSession(options: WorkbookKernelSessionOption
     };
     endpoint.addEventListener("message", onMessage);
     const offSync = options.transport?.onSyncFrame(frame => endpoint.postMessage({ protocol: PROTOCOL, kind: "sync", value: frame })), offPresence = options.transport?.onPresence(value => endpoint.postMessage({ protocol: PROTOCOL, kind: "presence", value }));
-    const initialized = request("initialize", [{ actorId: options.actorId, actorKind: options.actorKind, allowDirectCommit: options.allowDirectCommit, hostLocale: options.hostLocale, transport: !!options.transport, capture: !!options.onLocalOperations, managesAssetIndex: options.store.managesAssetIndex }]);
+    const initialized = request("initialize", [{ actorId: options.actorId, maxResidentTiles: options.maxResidentTiles, actorKind: options.actorKind, allowDirectCommit: options.allowDirectCommit, hostLocale: options.hostLocale, transport: !!options.transport, capture: !!options.onLocalOperations, managesAssetIndex: options.store.managesAssetIndex }]);
     void initialized.catch(() => { });
     const proxy = new Proxy({}, { get(_target, key) {
             if (key === "options")
@@ -263,7 +263,7 @@ export function createWorkbookSessionWorkerServer(endpoint: KernelMessageEndpoin
     let sentLoadedCatalog: ReturnType<WorkbookKernelSession["getStyles"]>["workbook"]["catalogStamp"] | undefined;
     let sentThemeCss: string | undefined;
     let sentShared: ReturnType<WorkbookKernelSession["getStyles"]>["workbook"] | undefined;
-    let sentManifest: ReturnType<WorkbookKernelSession["getManifest"]> | undefined, sentLoaded = -1, sentSuggestions = -1;
+    let sentManifest: ReturnType<WorkbookKernelSession["getManifest"]> | undefined, sentLoaded = -1, sentEvictions = -1, sentSuggestions = -1;
     const deltas: OpEnvelope[] = [];
     const stores = new Map<number, {
         method: string;
@@ -334,13 +334,14 @@ export function createWorkbookSessionWorkerServer(endpoint: KernelMessageEndpoin
                 if (message.method === "initialize") {
                     const input = message.args?.[0] as {
                         actorId: string;
+                        maxResidentTiles?: number;
                         actorKind?: "human" | "agent" | "system";
                         allowDirectCommit?: boolean;
                         hostLocale?: string;
                         transport: boolean;
                         capture: boolean;
                     };
-                    session = new WorkbookKernelSession({ actorId: input.actorId, ...(input.actorKind ? { actorKind: input.actorKind } : {}), ...(input.allowDirectCommit === undefined ? {} : { allowDirectCommit: input.allowDirectCommit }), ...(input.hostLocale ? { hostLocale: input.hostLocale } : {}), store: store as WorkbookKernelSessionOptions["store"], ...(input.capture ? { onLocalOperations: ops => sendEvent("operations", ops) } : {}), ...(input.transport ? { transport: { connect: async () => { }, disconnect() { }, sendSyncFrame: frame => sendEvent("sync", frame), sendPresence: value => sendEvent("sendPresence", value), onSyncFrame: listener => { sync.add(listener); return () => { sync.delete(listener); }; }, onPresence: listener => { presences.add(listener); return () => { presences.delete(listener); }; } } } : {}) });
+                    session = new WorkbookKernelSession({ actorId: input.actorId, ...(input.maxResidentTiles === undefined ? {} : { maxResidentTiles: input.maxResidentTiles }), ...(input.actorKind ? { actorKind: input.actorKind } : {}), ...(input.allowDirectCommit === undefined ? {} : { allowDirectCommit: input.allowDirectCommit }), ...(input.hostLocale ? { hostLocale: input.hostLocale } : {}), store: store as WorkbookKernelSessionOptions["store"], ...(input.capture ? { onLocalOperations: ops => sendEvent("operations", ops) } : {}), ...(input.transport ? { transport: { connect: async () => { }, disconnect() { }, sendSyncFrame: frame => sendEvent("sync", frame), sendPresence: value => sendEvent("sendPresence", value), onSyncFrame: listener => { sync.add(listener); return () => { sync.delete(listener); }; }, onPresence: listener => { presences.add(listener); return () => { presences.delete(listener); }; } } } : {}) });
                     session.onSuggestionDelta(op => deltas.push(op));
                     session.onChange(ids => {
                         if (deltas.length) sendEvent("suggestions", deltas.splice(0));
@@ -365,9 +366,10 @@ export function createWorkbookSessionWorkerServer(endpoint: KernelMessageEndpoin
                     if (force || message.method === "flush" || sentShared !== current.getStyles().workbook || sentThemeCss !== current.getStyles().themeCss) { summary.styles = current.getStyles(); sentShared = current.getStyles().workbook; sentThemeCss = current.getStyles().themeCss; }
                     if (force || sentUndo !== current.canUndo) summary.canUndo = sentUndo = current.canUndo;
                     if (force || sentRedo !== current.canRedo) summary.canRedo = sentRedo = current.canRedo;
-                    if (force || sentLoaded !== current.store.tiles.size || sentLoadedCatalog !== current.getStyles().workbook.catalogStamp) {
+                    if (force || sentLoaded !== current.store.tiles.size || sentEvictions !== current.store.evictionVersion || sentLoadedCatalog !== current.getStyles().workbook.catalogStamp) {
                         summary.loaded = current.loadedChunkIds;
                         sentLoaded = current.store.tiles.size;
+                        sentEvictions = current.store.evictionVersion;
                         sentLoadedCatalog = current.getStyles().workbook.catalogStamp;
                     }
                     if (force || sentSuggestions !== current.suggestionVersion) {

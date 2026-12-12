@@ -106,6 +106,8 @@ export interface WorkbookKernelSessionOptions {
     readonly allowDirectCommit?: boolean;
     readonly hostLocale?: string;
     readonly clientOptions?: WorkbookWorkerClientOptions;
+    /** Limit for clean, reloadable tiles. An explicit request can be larger. */
+    readonly maxResidentTiles?: number;
 }
 /** Tile bases never become CRDT maps: only edited coordinates carry OpEnvelope/LWW stamps. */
 export class WorkbookKernelSession {
@@ -126,6 +128,8 @@ export class WorkbookKernelSession {
     private publishedSequence = 0;
     private clock = 0;
     private disposed = false;
+    private readonly clean = new Set<string>();
+    private writing = false;
     private readonly loads = new Map<string, Promise<void>>();
     private readonly pending = new Map<string, OpEnvelope[]>();
     private readonly history = new BoundedSyncHistory(op => op.actorKind === "system");
@@ -160,8 +164,13 @@ export class WorkbookKernelSession {
     private writeQueue: Promise<void> = Promise.resolve();
     private mutate<T>(work: () => Promise<T>): Promise<T> { const pending = this.writeQueue.then(async () => {
         this.check();
+        this.writing = true;
         try { return await work(); }
-        finally { this.sequence = this.publishedSequence; }
+        finally {
+            this.writing = false;
+            this.sequence = this.publishedSequence;
+            this.trimClean();
+        }
     }); this.writeQueue = pending.then(() => {}, () => {}); return pending; }
     private readonly listeners = new Set<(ids: readonly string[]) => void>();
     private readonly presenceListeners = new Set<(presence: ActorPresence) => void>();
@@ -170,6 +179,8 @@ export class WorkbookKernelSession {
     constructor(readonly options: WorkbookKernelSessionOptions) {
         if (!options.actorId)
             throw new Error("Actor identity required.");
+        if (options.maxResidentTiles !== undefined && (!Number.isSafeInteger(options.maxResidentTiles) || options.maxResidentTiles < 1))
+            throw new Error("Invalid clean tile budget.");
     }
     get canUndo(): boolean { return this.undoSteps.length > 0; }
     get canRedo(): boolean { return this.redoSteps.length > 0; }
@@ -209,12 +220,39 @@ export class WorkbookKernelSession {
             transport.sendSyncFrame(encodeSyncFrame({ kind: "stateVector", versionVector: this.history.vector() }));
         }
     }
+    /** Inline streaming consumers can release their last batch immediately. */
+    releaseCleanTiles(): void { this.check(); this.trimClean([], 0); }
+    /** Tile-relative column-major offsets, including computed cache updates. */
+    *changedTileCells(id: string): Iterable<number> {
+        this.check();
+        const tile = this.engine.tiles.get(id);
+        if (!tile) throw new Error("Load the tile before reading changes.");
+        yield* tile.clocks.keys();
+        for (const at of this.formulas.tileChanges(id) ?? []) if (!tile.clocks.has(at)) yield at;
+    }
+    private trimClean(keep: readonly string[] = [], limit = this.options.maxResidentTiles ?? 64): void {
+        // Nested dependency loads and the commit path must see a stable set
+        // through formula evaluation. The outer caller trims after completion.
+        if (this.writing || this.loads.size || this.clean.size <= limit) return;
+        const retained = new Set(keep);
+        for (const id of this.clean) {
+            if (this.clean.size <= limit) break;
+            if (retained.has(id)) continue;
+            this.clean.delete(id);
+            const tile = this.engine.tiles.get(id);
+            if (!tile || tile.clocks.size || this.pending.has(id) || this.formulas.tileChanges(id)?.size) continue;
+            this.engine.tiles.delete(id);
+            this.engine.evictionVersion++;
+        }
+    }
     async ensureChunksLoaded(ids: readonly string[]): Promise<void> {
         this.check();
         for (let start = 0; start < ids.length; start += 16)
             await Promise.all(ids.slice(start, start + 16).map(async (id) => {
-                if (this.engine.tiles.has(id))
+                if (this.engine.tiles.has(id)) {
+                    if (this.clean.delete(id)) this.clean.add(id);
                     return;
+                }
                 let load = this.loads.get(id);
                 if (!load) {
                     load = this.loadChunk(id);
@@ -224,9 +262,10 @@ export class WorkbookKernelSession {
                     await load;
                 }
                 finally {
-                    this.loads.delete(id);
+                    if (this.loads.get(id) === load) this.loads.delete(id);
                 }
             }));
+        this.trimClean(ids);
     }
     /** Raw snapshot bytes go straight to the tile decoder exactly once. */
     private async loadChunk(id: string): Promise<void> {
@@ -259,6 +298,7 @@ export class WorkbookKernelSession {
             }
         }
         this.engine.tiles.set(id, tile);
+        if (!tile.clocks.size && !operations.length) this.clean.add(id);
         this.formulas.registerTile(sheet.sheetId, id);
         const changed = new Map<string, {
             sheetId: string;
@@ -1548,6 +1588,7 @@ export class WorkbookKernelSession {
         this.presenceListeners.clear();
         this.formulas?.dispose();
         this.engine?.tiles.clear();
+        this.clean.clear();
     }
     private check(): void {
         if (this.disposed)
