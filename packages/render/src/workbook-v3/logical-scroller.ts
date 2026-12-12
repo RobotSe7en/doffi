@@ -24,14 +24,14 @@ export class LogicalWorkbookScroller {
       bar.append(thumb); host.append(bar);
       let dragging: { pointer: number; start: number; value: number } | undefined;
       const down = (event: PointerEvent): void => {
-        event.preventDefault(); this.stopInertia(); const box = bar.getBoundingClientRect(), point = vertical ? event.clientY - box.top : event.clientX - box.left;
+        event.preventDefault(); this.stopInertia(); const box = bar.getBoundingClientRect(), point = vertical ? event.clientY - box.top : this.rtl ? box.right - event.clientX : event.clientX - box.left;
         if (event.target !== thumb) { const ratio = point / Math.max(1, vertical ? box.height : box.width); this.scrollTo(vertical ? this.left : ratio * this.maxLeft, vertical ? ratio * this.maxTop : this.top); }
         dragging = { pointer: event.pointerId, start: vertical ? event.clientY : event.clientX, value: vertical ? this.top : this.left }; bar.setPointerCapture?.(event.pointerId);
       };
       const move = (event: PointerEvent): void => {
         if (!dragging || dragging.pointer !== event.pointerId) return;
         const length = vertical ? bar.clientHeight : bar.clientWidth, thumbLength = vertical ? thumb.clientHeight : thumb.clientWidth;
-        const value = dragging.value + ((vertical ? event.clientY : event.clientX) - dragging.start) / Math.max(1, (length - thumbLength) * (this.options.zoom?.() ?? 1)) * (vertical ? this.maxTop : this.maxLeft);
+        const value = dragging.value + ((vertical ? event.clientY : event.clientX) - dragging.start) * (!vertical && this.rtl ? -1 : 1) / Math.max(1, (length - thumbLength) * (this.options.zoom?.() ?? 1)) * (vertical ? this.maxTop : this.maxLeft);
         this.scrollTo(vertical ? this.left : value, vertical ? value : this.top);
       };
       const up = (): void => { dragging = undefined; };
@@ -42,11 +42,22 @@ export class LogicalWorkbookScroller {
     [this.vertical, this.vThumb] = track(true); [this.horizontal, this.hThumb] = track(false);
     const wheel = (event: WheelEvent): void => {
       event.preventDefault(); const scale = event.deltaMode === 1 ? 20 : event.deltaMode === 2 ? this.height : 1 / (this.options.zoom?.() ?? 1);
-      const dx = (event.shiftKey && !event.deltaX ? event.deltaY : event.deltaX) * scale, dy = (event.shiftKey && !event.deltaX ? 0 : event.deltaY) * scale;
+      const dx = (event.shiftKey && !event.deltaX ? event.deltaY : event.deltaX) * scale * (this.rtl && event.deltaX ? -1 : 1), dy = (event.shiftKey && !event.deltaX ? 0 : event.deltaY) * scale;
       this.scrollBy(dx, dy);
       if (this.options.inertia && event.deltaMode !== 0) { this.velocityX = dx * .25; this.velocityY = dy * .25; }
     };
     host.addEventListener("wheel", wheel, { passive: false }); this.cleanup.push(() => host.removeEventListener("wheel", wheel));
+  }
+  private rtl=false;
+  setRightToLeft(rtl:boolean):void {
+    if (this.rtl===rtl) return;
+    this.rtl=rtl;
+    this.stopInertia();
+    this.vertical.style.left=rtl?"0":"";
+    this.vertical.style.right=rtl?"":"0";
+    this.horizontal.style.left=rtl?"14px":"48px";
+    this.horizontal.style.right=rtl?"48px":"14px";
+    this.paint();
   }
   get position(): WorkbookScrollPosition { return { top: this.top, left: this.left }; }
   get maxTop(): number { return Math.max(0, this.totalHeight - this.height); }
@@ -92,7 +103,7 @@ export class LogicalWorkbookScroller {
   private paint(): void {
     for (const [bar, thumb, total, view, value, vertical] of [[this.vertical, this.vThumb, this.totalHeight, this.height, this.top, true], [this.horizontal, this.hThumb, this.totalWidth, this.width, this.left, false]] as const) {
       const track = vertical ? this.verticalLength : this.horizontalLength, { size, offset } = workbookScrollbarThumb(total, view, track, value);
-      thumb.style[vertical ? "height" : "width"] = size + "px"; thumb.style[vertical ? "top" : "left"] = offset + "px";
+      thumb.style[vertical ? "height" : "width"] = size + "px"; thumb.style[vertical ? "top" : "left"] = (!vertical && this.rtl ? track-size-offset:offset) + "px";
       bar.setAttribute("aria-valuemin", "0"); bar.setAttribute("aria-valuemax", String(Math.max(0, total - view))); bar.setAttribute("aria-valuenow", String(value));
     }
   }

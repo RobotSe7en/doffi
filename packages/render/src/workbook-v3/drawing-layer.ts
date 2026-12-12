@@ -112,6 +112,7 @@ export class WorkbookV3DrawingLayer {
     if (!snapshot || !sources || !dimensions || this.disposed) return Promise.resolve();
     const pending = this.queue.catch(() => {}).then(async () => {
       if (this.disposed || controller.signal.aborted) return;
+      this.element.style.left = snapshot.metadata.workbook.sheets.find(s=>s.sheetId===sheetId)?.rightToLeft ? "14px" : "48px";
       this.element.style.width = size.width + "px"; this.element.style.height = size.height + "px";
       const fixedWidth = Math.min(size.width, metrics.frozenWidth), fixedHeight = Math.min(size.height, metrics.frozenHeight), panes: WorkbookPane[] = [];
       const pane = (kind: WorkbookPane["kind"], left: number, top: number, width: number, height: number, frozenRow: boolean, frozenColumn: boolean): void => {

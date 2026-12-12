@@ -295,6 +295,46 @@ it("checks host grants for cell groups, structural objects and task reversal at 
     expect(h.errors).toEqual([]);
   }finally{await h.close();}
 });
+it("scopes table and validation suggestions by their affected ranges and rechecks individual grants",async()=>{
+  const h=await createWorkbenchV3Browser({entry});
+  try {
+    const result=await h.page.evaluate(async()=>{
+      const w=window as unknown as Record<string,any>, reviewed:string[][]=[];
+      const collaboration={branches:[{branchId:"sug:objects",label:"Agent",scope:"区域",canReview:true,
+        hunks:[{hunkId:"bot:1",label:"表内验证"},{hunkId:"bot:2",label:"另一张表",disabledReason:"需要对象权限"}]}],
+        onReview:async(_id:string,_accept:boolean,ids:string[])=>{reviewed.push(ids);}};
+      const {session,wb}=await w.createBook({hostActions:{collaboration}});
+      const origin={row:7,column:3};
+      await session.editTable("s1",{kind:"create",name:"Rates",range:{from:{row:5,column:2},to:{row:9,column:3}}});
+      const changes=[
+        {kind:"rules",sheetId:"s1",edit:{kind:"validation",version:null,rule:{kind:"whole",ruleId:"limit",formulas:["=1"],operator:"greaterThan",
+          ranges:[{from:origin,to:origin}],origin,allowBlank:true,showInputMessage:true,showErrorMessage:true,errorStyle:"stop",errorTitle:"",error:"",promptTitle:"",prompt:""}}},
+        {kind:"table",sheetId:"s1",edit:{kind:"create",name:"Other",range:{from:{row:12,column:0},to:{row:16,column:2}}}}
+      ];
+      await session.applyRemoteOps(changes.map((value,index)=>({opId:{actor:"bot",seq:index+1},clock:500+index,chunkId:"s1.t0.0",branchId:"sug:objects",
+        actorKind:"agent",agentRunId:"objects",payload:{kind:"map-set",nodeId:"s1",key:"structure",value}})));
+      wb.editor.select({from:{row:6,column:2},to:{row:6,column:2}});
+      await wb.settled();
+      const bar=wb.element.querySelector("[data-doffi-workbook-review]") as HTMLElement;
+      const options=()=>Array.from(bar.querySelectorAll('[aria-label="审阅目标"] option'),o=>o.textContent);
+      const local=options(),scope=bar.querySelector('[aria-label="建议作用域"]') as HTMLSelectElement;
+      scope.value="table";scope.dispatchEvent(new Event("change",{bubbles:true}));
+      await wb.settled();
+      const table=options();
+      const button=(label:string)=>Array.from(bar.querySelectorAll("button")).find(b=>b.textContent===label)!;
+      button("接受当前表项").click();
+      await wb.settled();
+      const blocked=button("接受整支").disabled;
+      scope.value="global";scope.dispatchEvent(new Event("change",{bubbles:true}));
+      await wb.settled();
+      const global=options();
+      await wb.dispose();await session.dispose();
+      return {local,table,global,reviewed,blocked};
+    });
+    expect(result).toEqual({local:[],table:["表内验证"],global:["表内验证","另一张表"],reviewed:[["bot:1"]],blocked:true});
+    expect(h.errors).toEqual([]);
+  } finally {await h.close();}
+});
 it("finds and replaces matches on two sheets through the worker with a single undo", async () => {
   const h = await createWorkbenchV3Browser({ entry });
   try {
