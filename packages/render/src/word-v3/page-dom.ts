@@ -214,7 +214,8 @@ export class WordPagePainter {
     const styles = this.session.getStyles(), section = styles.word.metadata.sections[band.sectionIndex]!, values: unknown[] = [styles.themeCss, styles.word.assets, band.setup.width, band.setup.margins.left, band.setup.margins.right, section.headerDistance, section.footerDistance];
     for (const kind of ["header", "footer"] as const) {
       const refs = kind === "header" ? section.headers : section.footers;
-      const id = section.differentFirstPage && band.sectionPageIndex === 0 && refs?.first ? refs.first : (band.pageIndex % 2 === 1 ? refs?.even : undefined) ?? refs?.default;
+      const id = section.differentFirstPage && band.sectionPageIndex === 0 ? refs?.first :
+        styles.word.metadata.word?.evenAndOddHeaders && band.pageIndex % 2 === 1 ? refs?.even : refs?.default;
       if (!id) { values.push(kind, null); continue; }
       const story = styles.word.metadata.word?.stories.find(item => item.storyId === id), descriptors = styles.word.chunks.filter(item => item.storyIds.includes(id));
       const views = await this.session.ensureChunksLoaded(descriptors.map(item => item.chunkId));

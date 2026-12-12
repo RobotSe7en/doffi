@@ -1076,3 +1076,35 @@ it("previews a rotated Word resize around the opposite corner without publishing
       .toMatchObject({x:150,y:120,width:120,height:60});
   } finally { await h.close(); }
 });
+
+it("W08 inserts a native page field and edits first-page header independently", async () => {
+  const h = await openMacParityWorkbench(), page = h.page;
+  try {
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    await page.getByRole("tab", { name: "插入", exact: true }).click();
+    await button("页码").click({ timeout: 3000 });
+    const dialog = page.getByRole("dialog", { name: "页码与页眉页脚位置" });
+    await dialog.getByLabel("重新编号").check();
+    await dialog.getByLabel("起始页码").fill("5");
+    await dialog.getByLabel("编号格式").selectOption("upperRoman");
+    await dialog.getByLabel("页脚底端距离 (pt)").fill("44");
+    await dialog.getByRole("button", { name:"确定", exact: true }).click();
+    await dialog.waitFor({ state:"hidden", timeout: 3000 });
+    expect(await page.evaluate(() => (window as any).mac.session.getStyles().word.metadata.sections[0])).toMatchObject({
+      pageNumberStart: 5, pageNumberFormat: "upperRoman", footerDistance: 44,
+    });
+    await button("页眉").click();
+    await page.getByLabel("页眉页脚类型").selectOption("first");
+    await page.waitForFunction(() => (window as any).mac.session.getStyles().word.metadata.sections[0].headers.first);
+    expect(await page.getByLabel("首页不同").isChecked()).toBe(true);
+    await button("删除页眉").click();
+    await page.getByRole("tab", { name:"页眉和页脚",exact:true }).waitFor({state:"hidden"});
+    const section = await page.evaluate(() => (window as any).mac.session.getStyles().word.metadata.sections[0]);
+    expect(section.headers.first).toBeUndefined();
+    expect(section.headers.default).toBeTruthy();
+    expect(await page.evaluate(()=>(window as any).mac.errors)).toEqual([]);
+    expect(h.errors).toEqual([]);
+  } finally {
+    await h.close();
+  }
+});

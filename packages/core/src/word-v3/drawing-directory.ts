@@ -13,11 +13,27 @@ export interface DrawingEntry {
   readonly layout: { readonly hidden?: boolean; readonly zOrder?: number };
 }
 
-export function drawingEntry(drawing: DeepReadonly<WordDrawing>, chunkId: string, parentId?: string, storyRootId?: string): DrawingEntry {
-  const { nodeId, kind, name, layout: { hidden, zOrder } } = drawing;
-  return { chunkId, nodeId, kind, ...(name !== undefined ? { name } : {}), ...(parentId ? { parentId } : {}),
+export function drawingEntry(
+  drawing: DeepReadonly<WordDrawing>,
+  chunkId: string,
+  parentId?: string,
+  storyRootId?: string,
+): DrawingEntry {
+  const {
+    nodeId,
+    kind,
+    name,
+    layout: { hidden, zOrder },
+  } = drawing;
+  return {
+    chunkId,
+    nodeId,
+    kind,
+    ...(name !== undefined ? { name } : {}),
+    ...(parentId ? { parentId } : {}),
     ...(storyRootId ? { storyRootId } : {}),
-    layout: { ...(hidden !== undefined ? { hidden } : {}), ...(zOrder !== undefined ? { zOrder } : {}) } };
+    layout: { ...(hidden !== undefined ? { hidden } : {}), ...(zOrder !== undefined ? { zOrder } : {}) },
+  };
 }
 
 const summaries = new WeakMap<WordChunkView, readonly DrawingEntry[]>();
@@ -25,14 +41,16 @@ export function drawingEntries(view: WordChunkView): readonly DrawingEntry[] {
   const cached = summaries.get(view);
   if (cached) return cached;
   const definitions = new Map<string, WordDrawing>();
-  for (const record of view.records) if (record.field === "drawings") {
-    const value = record.value as unknown as WordDrawing;
-    definitions.set(value.nodeId, value);
-  }
+  for (const record of view.records)
+    if (record.field === "drawings") {
+      const value = record.value as unknown as WordDrawing;
+      definitions.set(value.nodeId, value);
+    }
   const entries: DrawingEntry[] = [];
   const source = (node: WordSourceNode, storyRootId?: string, parentId?: string): void => {
     if (node.kind !== "element") return;
-    const id = node.attributes["data-node-id"], drawing = id && definitions.get(id);
+    const id = node.attributes["data-node-id"],
+      drawing = id && definitions.get(id);
     if (drawing) entries.push(drawingEntry(drawing, view.chunkId, parentId, storyRootId));
     for (const child of node.children) source(child, storyRootId, drawing ? drawing.nodeId : parentId);
   };

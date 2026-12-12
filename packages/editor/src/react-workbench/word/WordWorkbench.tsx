@@ -1,3 +1,4 @@
+import { PageNumberDialog, StoryControls, type StoryVariant } from "./WordStoryControls.js";
 import { drawingTab } from "./WordDrawingPanel.js";
 import { OfficeIcon } from "../icons.js";
 import { WordTableDesign, WordTableLayout } from "./WordTableTabs.js";
@@ -79,6 +80,8 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
   selectedDrawingIds: readonly string[] = [];
   pasteDrawings?: () => Promise<readonly string[]>;
   zoomFit: "single" | "multiple" | "width" | null = null;
+  activeStorySectionId: string|undefined;
+  activeStoryVariant: StoryVariant="default";
   activeStoryKind: "header" | "footer" | null = null;
   private bodyRange: typeof this.editor.selection.range;
   dialog: string | null = null;
@@ -213,6 +216,14 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
       const node = (event.target as Element).closest<HTMLElement>(".sdk-page-story");
       const kind = node?.dataset.officeStory;
       if (kind !== "header" && kind !== "footer") return;
+      const page = Number(node?.closest<HTMLElement>("[data-word-page-index]")?.dataset.wordPageIndex);
+      if (Number.isSafeInteger(page)) {
+        const band = this.editor.canvas.layout.page(page), metadata=this.editor.session.getStyles().word.metadata;
+        const section=metadata.sections[band.sectionIndex]!;
+        this.activeStorySectionId=section.sectionId;
+        this.activeStoryVariant=section.differentFirstPage&&band.sectionPageIndex===0?"first":
+          metadata.word?.evenAndOddHeaders&&page%2===1?"even":"default";
+      }
       this.activeStoryKind = kind; this.activeTab = "header-footer"; this.refresh();
     };
     this.editor.canvas.stage.addEventListener("dblclick", story);
@@ -392,11 +403,13 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
       false,
     ).catch((e) => this.report(e));
   }
-  async openStory(kind: "header" | "footer"): Promise<void> {
+  async openStory(kind: "header" | "footer", variant:StoryVariant=this.activeStoryVariant): Promise<void> {
     const e = this.editor, section = wordParitySection(this), shared = e.session.getStyles().word;
     e.tableResize.cancel(); e.pins.release("focus");
     if (!this.activeStoryKind) this.bodyRange = e.selection.range;
-    const storyId = (kind === "header" ? section.headers : section.footers)?.default;
+    const storyId = (kind === "header" ? section.headers : section.footers)?.[variant];
+    if(storyId && variant==="first" && !section.differentFirstPage) await e.session.setWordSection(section.sectionId,{differentFirstPage:true});
+    if(storyId && variant==="even" && !shared.metadata.word?.evenAndOddHeaders) await e.session.setWordOptions({evenAndOddHeaders:true});
     let point: {chunkId:string;nodeId:string;offset:number} | undefined;
     if (storyId) {
       const story = shared.metadata.word?.stories.find(value => value.storyId === storyId);
@@ -408,10 +421,12 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
         if (paragraph) { point = {chunkId:descriptor.chunkId,nodeId:paragraph.nodeId,offset:0}; break; }
       }
     }
-    if (!point) { const inserted = await e.session.insertWordStory(section.sectionId,kind,"default",""); point = {...inserted,offset:0}; }
+    if (!point) { const inserted = await e.session.insertWordStory(section.sectionId,kind,variant,""); point = {...inserted,offset:0}; }
+    this.activeStorySectionId=section.sectionId;this.activeStoryVariant=variant;
     await e.refresh(); this.activeStoryKind=kind;this.activeTab="header-footer";e.selection.set(point);e.changedSelection();e.canvas.stage.focus({preventScroll:true});e.input.restore();this.refresh();
   }
   closeStory(): void {
+    this.activeStorySectionId=undefined; this.activeStoryVariant="default";
     this.activeStoryKind = null; this.activeTab = "insert";
     if (this.bodyRange) this.editor.selection.set(this.bodyRange.anchor,this.bodyRange.focus);
     else { const shared=this.editor.session.getStyles().word,descriptor=shared.chunks.find(value=>value.sectionIndex!==undefined),view=descriptor&&this.editor.session.getChunk(descriptor.chunkId),node=view&&view.blocks.flatMap(block=>firstWordWorkbenchParagraph(block)??[])[0];if(node&&descriptor)this.editor.selection.set({chunkId:descriptor.chunkId,nodeId:node.nodeId,offset:0}); }
@@ -1008,6 +1023,7 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
       ),
       ...this.dailySpecs(),
       ...wordParitySpecs(this),
+      {id:"word-page-number",label:"页码",editing:true,run:()=>this.openDialog("word-page-number")},
       {id:"edit-header",label:"页眉",editing:true,run:()=>this.openStory("header")},
       {id:"edit-footer",label:"页脚",editing:true,run:()=>this.openStory("footer")},
       {id:"close-story",label:"关闭页眉和页脚",run:()=>this.closeStory()},
@@ -1548,7 +1564,7 @@ export function WordWorkbench(props: WordWorkbenchProps): ReactElement {
                 <RibbonGroup title="组合">{tool("group-drawings")}{tool("ungroup-drawing")}</RibbonGroup>
               </>,
             })),
-          { id:"header-footer", label:"页眉和页脚", contextual:true, isVisible:()=>!!runtime?.activeStoryKind,render:()=> <RibbonGroup title="页眉和页脚">{tool("edit-header")}{tool("edit-footer")}{tool("close-story")}</RibbonGroup> },
+          { id:"header-footer", label:"页眉和页脚", contextual:true, isVisible:()=>!!runtime?.activeStoryKind,render:()=> <RibbonGroup title="页眉和页脚">{tool("edit-header")}{tool("edit-footer")}{runtime && <StoryControls runtime={runtime}/>}{tool("close-story")}</RibbonGroup> },
           ...(props.contextualTabExtensions ?? []),
         ],
         runtime,
@@ -1589,6 +1605,7 @@ export function WordWorkbench(props: WordWorkbenchProps): ReactElement {
           <WordContextMenu runtime={runtime} />
           <WordParagraphDialogs runtime={runtime} />
           <WordParityDialogs runtime={runtime} />
+          {runtime.dialog==="word-page-number" && <PageNumberDialog runtime={runtime}/>}
           {runtime.dialog === "font" && <WordFontDialog runtime={runtime} />}
         </>
       )}

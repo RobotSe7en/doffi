@@ -54,7 +54,10 @@ export function overlayWordParity(base: WordStyles, current: WordStyles, records
       const index = sections.findIndex(section => section.sectionId === value.sectionId);
       if (index < 0 && records.some(item => item.field === "sectionStarts" && (item.value as { sectionId?: string }).sectionId === value.sectionId)) continue;
       if (index < 0) throw new Error("Unknown Word section record.");
-      sections[index] = DocumentSectionSchema.parse({...sections[index], [String(value.key)]:value.value});
+      if(value.key==="pageNumberStart" && value.value===null) {
+        const {pageNumberStart: _old, ...currentSection} = sections[index]!;
+        sections[index] = currentSection;
+      } else sections[index] = DocumentSectionSchema.parse({...sections[index], [String(value.key)]:value.value});
     } else if (record.field === "storyDefinitions") {
       const story = value.story as WordMetadata["stories"][number], chunkId = String(value.chunkId), descriptor = base.word.chunks.find(chunk=>chunk.chunkId===chunkId);
       if(story && removedStories.has(story.storyId))continue;
