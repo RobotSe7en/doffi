@@ -1,3 +1,4 @@
+import { workbookCommentThreads, type WorkbookV3CommentThread, type WorkbookV3Sheet, type WorkbookV3SharedData } from "@doffi/core";
 import {
   DocumentError,
   workbookFillSeedCount,
@@ -84,6 +85,29 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
   formatDialog: WorkbookFormatSnapshot | null = null;
   styleDialog: { readonly name?: string } | null = null;
   sheetDialog = false;
+  commentPanel: {id?:string;creating?:"classic"|"modern"}|null=null;
+  private commentCache?:{source:WorkbookV3Sheet["commentThreads"];axes:WorkbookV3SharedData["axisEdits"];sheetId:string;list:readonly WorkbookV3CommentThread[]};
+  comments(): readonly WorkbookV3CommentThread[] {
+    const data=this.session.getStyles().workbook, sheetId=this.state.activeSheetId;
+    const sheet=data.sheets.find(item=>item.sheetId===sheetId), old=this.commentCache;
+    if (old && old.sheetId===sheetId && old.axes===data.axisEdits && old.source===sheet?.commentThreads) return old.list;
+    const list=sheet?workbookCommentThreads(sheet,data.axisEdits):[];
+    this.commentCache={source:sheet?.commentThreads,axes:data.axisEdits,sheetId,list};
+    return list;
+  }
+  commentAt(row:number=this.state.selection.to.row,column:number=this.state.selection.to.column): WorkbookV3CommentThread|undefined {
+    return this.comments().find(t=>t.range && row>=t.range.from.row && row<=t.range.to.row && column>=t.range.from.column && column<=t.range.to.column);
+  }
+  private async stepComment(direction:number): Promise<void> {
+    const list=this.comments(), id=this.commentPanel?.id ?? this.commentAt()?.id, current=list.findIndex(t=>t.id===id);
+    const target=list[(current<0 ? direction>0 ? 0:list.length-1 : current+direction+list.length)%list.length];
+    if (!target) return;
+    this.commentPanel={id:target.id};
+    if (target.range) {
+      this.editor.select(target.range);
+      await this.editor.surface.scrollToCell(target.range.from.row,target.range.from.column);
+    }
+  }
   zoomDialog = false;
   seriesDialog = false;
   axisDialog: WorkbookAxisSnapshot | null = null;
@@ -785,6 +809,18 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
     );
     add("zoom", "缩放", () => { this.zoomDialog = true; this.notify(); }, false);
     add("zoom100", "100%", () => { editor.surface.setZoom(1); this.notify(); }, false);
+    add("comments","显示批注",()=>{
+      const current=this.commentAt() ?? this.comments()[0];
+      this.commentPanel=this.commentPanel ? null : current ? {id:current.id}:{};
+    },false);
+    add("newComment","新建批注",()=>{this.commentPanel={creating:"modern"};});
+    add("newNote","新建备注",()=>{this.commentPanel={creating:"classic"};});
+    add("prevComment","上一条批注",()=>this.stepComment(-1),false,()=>!!this.comments().length);
+    add("nextComment","下一条批注",()=>this.stepComment(1),false,()=>!!this.comments().length);
+    add("deleteComment","删除批注",async()=>{
+      const t=this.commentAt();
+      if (t) await this.session.editComment(this.state.activeSheetId,{kind:"delete",id:t.id,version:t.version});
+    },true,()=>!!this.commentAt());
     add("find", "查找", () => this.showFind(), false);
     {
       const editable = (): boolean =>

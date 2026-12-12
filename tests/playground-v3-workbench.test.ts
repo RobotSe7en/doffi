@@ -680,3 +680,45 @@ it("formats multiple PPT text objects, edits paragraphs and reopens the current 
     expect(errors).toEqual([]);
   } finally { await page.close(); }
 }, 120000);
+
+it("edits modern threads and classic notes through the Excel ribbon and reopens their native export", async()=>{
+  const {page,errors}=await open("Excel");
+  const button=(name:string)=>page.getByRole("button",{name,exact:true});
+  const panel=page.getByRole("complementary",{name:"批注与备注"});
+  const submit=async(text:string)=>{
+    await panel.getByRole("textbox",{name:"批注正文"}).fill(text);
+    await button("保存批注").click();
+    await expect.poll(()=>panel.innerText()).toContain(text);
+  };
+  try {
+    if (await button("切换编辑").isVisible()) await button("切换编辑").click();
+    await workbookAddress(page,"B2:C3");
+    await workbenchTab(page,"审阅");
+    await button("新建批注").click();
+    await submit("预算核查");
+    await button("回复").click();
+    await submit("确认金额");
+    await button("解决线程").click();
+    await button("重新打开").click();
+    await button("编辑正文").click();
+    await submit("核查完成");
+    await workbookAddress(page,"F8");
+    await button("新建备注").click();
+    await submit("明细");
+    await button("上一条").click();
+    await expect.poll(()=>panel.innerText()).toContain("B2:C3");
+    await button("关闭批注窗格").click();
+    const bytes=await download(page,"XLSX");
+    const store=new InMemoryWorkbookChunkStore();
+    await importXlsxToChunkedPackage(bytes,store,{documentId:"workbook-v3"});
+    const s=createWorkbookKernelSession({store,actorId:"reader",clientOptions:{inlineFallback:true}});
+    try {
+      await s.open();
+      const threads=s.getStyles().workbook.sheets[0]!.commentThreads!;
+      expect(threads).toHaveLength(2);
+      expect(threads.find(t=>t.format==="modern")).toMatchObject({status:"open",root:{text:"核查完成"},replies:[{text:"确认金额"}]});
+      expect(threads.find(t=>t.format==="classic")?.root.text).toBe("明细");
+    }finally{await s.dispose();}
+    expect(errors).toEqual([]);
+  }finally{await page.close();}
+},90000);

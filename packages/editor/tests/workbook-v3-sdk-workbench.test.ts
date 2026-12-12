@@ -263,3 +263,34 @@ it("keeps text menus readable and uses distinct row, column and number-format ar
     await h.close();
   }
 });
+
+it("checks host grants for cell groups, structural objects and task reversal at the Workbook review bar",async()=>{
+  const h=await createWorkbenchV3Browser({entry});
+  try{
+    const result=await h.page.evaluate(async()=>{
+      const w=window as unknown as Record<string,any>, reviewed:string[][]=[];
+      const collaboration={branches:[{branchId:"sug:book",label:"Agent",scope:"A1:B1",canReview:true,
+        hunks:[{hunkId:"agent:1",label:"A1"},{hunkId:"agent:2",label:"B1"},{hunkId:"agent:3",label:"冻结",disabledReason:"仅管理员"}]}],
+        runs:[{agentRunId:"book",label:"run",canRevert:false}],
+        onReview:async(_id:string,_accept:boolean,ids:string[])=>{reviewed.push(ids);},onRevertAgentRun:async()=>{throw new Error("unauthorized");}};
+      const {session,wb}=await w.createBook({hostActions:{collaboration}});
+      await session.applyRemoteOps([1,2,3].map(seq=>({opId:{actor:"agent",seq},clock:500+seq,chunkId:"s1.t0.0",branchId:"sug:book",actorKind:"agent",agentRunId:"book",
+        payload:seq===3?{kind:"map-set",nodeId:"s1",key:"structure",value:{kind:"freeze",sheetId:"s1",rows:1,columns:0}}:
+          {kind:"map-set",nodeId:(seq-1)+".0",key:"cell",value:{row:0,column:seq-1,sheetId:"s1",cell:{value:100+seq}}}})));
+      wb.editor.select({from:{row:0,column:0},to:{row:0,column:1}});await wb.settled();
+      const bar=wb.element.querySelector("[data-doffi-workbook-review]") as HTMLElement;
+      const button=(text:string)=>Array.from(bar.querySelectorAll("button")).find(b=>b.textContent===text)!;
+      const blocked=button("接受整支").disabled && button("撤回任务").disabled;
+      button("接受范围 (2)").click(); await wb.settled();
+      const select=(name:string,value:string)=>{const el=bar.querySelector('[aria-label="'+name+'"]') as HTMLSelectElement;
+        el.value=value;el.dispatchEvent(new Event("change",{bubbles:true}));};
+      select("建议作用域","global");await wb.settled();
+      select("审阅目标","agent:3");await wb.settled();
+      const reason=bar.innerText.includes("仅管理员") && button("接受当前对象").disabled;
+      const count=session.suggestions().length;
+      await wb.dispose(); await session.dispose();return {reviewed,blocked,reason,count};
+    });
+    expect(result).toEqual({reviewed:[["agent:1","agent:2"]],blocked:true,reason:true,count:3});
+    expect(h.errors).toEqual([]);
+  }finally{await h.close();}
+});

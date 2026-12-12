@@ -40,7 +40,7 @@ export const excel: Readonly<Record<string, readonly RibbonCatalogSection[]>> = 
     ["迷你图", ["迷你图", "chart"]],
     ["筛选器", ["切片器", "grid"], ["日程表", "grid"]],
     ["链接", ["链接", "link", "hyperlinks"]],
-    ["批注", ["新建批注", "comment", "comments"]],
+    ["批注", ["新建批注", "comment", "newComment"]],
     [
       "文本",
       ["文本框", "textBox", "drawings"],
@@ -168,7 +168,7 @@ export const excel: Readonly<Record<string, readonly RibbonCatalogSection[]>> = 
     ["更改", ["显示更改", "edit"]],
     [
       "批注",
-      ["新建批注", "comment", "comments"],
+      ["新建批注", "comment", "newComment"],
       stack(
         ["删除", "close", "deleteComment"],
         ["上一条批注", "arrow", "prevComment"],
@@ -176,7 +176,7 @@ export const excel: Readonly<Record<string, readonly RibbonCatalogSection[]>> = 
       ),
       ["显示批注", "comment", "comments"],
     ],
-    ["注释", ["注释", "file", "comments"]],
+    ["注释", ["注释", "file", "newNote"]],
     [
       "保护",
       ["保护工作表", "shield"],
