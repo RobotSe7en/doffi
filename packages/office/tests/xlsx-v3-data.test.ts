@@ -242,3 +242,32 @@ it("copies objects anchored in the selected region and keeps the enclosing edit 
     expect((await reopened.session.getCell(id, 2, 2)).value).toBe(value);
     await reopened.session.dispose();
 });
+
+it("stores the Excel current-row selector and accepts the revision identities from an Excel table resave", async () => {
+    const {readDocumentZip,writeOpcZip}=await import("../src/document-zip.js");
+    const source=await open("01-values-text");
+    const {session,sheetId}=source;
+    await session.setCell(sheetId,1,0,{value:9});
+    await session.editTable(sheetId,{kind:"create",name:"Sales",range:{from:{row:0,column:0},to:{row:2,column:1}},
+        columns:[{index:0,name:"Income"},{index:1,name:"Double",calculatedFormula:"=[@Income]*2"}]});
+    const files=new Map(readDocumentZip(await source.save()));
+    const table=Array.from(files.keys()).find(name=>name.startsWith("xl/tables/"))!;
+    const sheet="xl/worksheets/sheet1.xml";
+    const uid="{00000000-000C-0000-FFFF-FFFF00000000}";
+    const xr=' xmlns:xr="http://schemas.microsoft.com/office/spreadsheetml/2014/revision" xr:uid="'+uid+'"';
+    const xr3=' xmlns:xr3="http://schemas.microsoft.com/office/spreadsheetml/2016/revision3" xr3:uid="'+uid+'"';
+    for (const part of [sheet,table]){
+        const text=new TextDecoder().decode(files.get(part)!);
+        expect(text).toContain("[[#This Row],[Income]]");
+        expect(text).not.toContain("[@Income]");
+        const patched=text.replace(/<(?:[\w]+:)?(?:table|autoFilter|hyperlink)\b/g,tag=>tag+xr)
+            .replace(/<(?:[\w]+:)?tableColumn\b/g,tag=>tag+xr3);
+        expect(patched).toContain("xr:uid");
+        files.set(part,new TextEncoder().encode(patched));
+    }
+    const next=await open(writeOpcZip(files));
+    try {
+        expect(next.metadata().tables![0]!.name).toBe("Sales");
+        expect((await next.session.getCell(next.sheetId,1,1)).value).toBe(18);
+    } finally {await next.session.dispose();}
+});

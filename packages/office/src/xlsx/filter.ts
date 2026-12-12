@@ -1,3 +1,4 @@
+import { withoutRevisionUid } from "./excel-metadata.js";
 import { WorkbookDynamicFilterSchema, WorkbookFilterComparisonSchema } from "@doffi/core";
 import type { WorkbookAutoFilter, WorkbookFilterCriterion, WorkbookFilterDate, WorkbookSort } from "@doffi/core";
 import { check, elements, fail, S, unsupported } from "../ooxml/xml.js";
@@ -70,7 +71,7 @@ export function readSort(node: XmlNode | undefined): WorkbookSort | undefined {
 }
 export function readAutoFilter(node: XmlNode | undefined): WorkbookAutoFilter | undefined {
   if (!node) return undefined;
-  attributes(node, ["ref"]); check(node, ["filterColumn", "sortState"], S);
+  attributes(withoutRevisionUid(node), ["ref"]); check(node, ["filterColumn", "sortState"], S);
   const area = range(value(node, "ref") ?? "", node), columns = elements(node, "filterColumn", S).map(item => {
     attributes(item, ["colId", "hiddenButton", "showButton"]); check(item, ["filters", "customFilters", "dynamicFilter", "top10"], S);
     const children = elements(item, undefined, S); if (children.length > 1) fail(item, "A filter column has multiple competing criteria.");
