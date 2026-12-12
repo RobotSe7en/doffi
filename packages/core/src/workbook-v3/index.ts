@@ -24,3 +24,5 @@ export { prepareWorkbookTileReplay } from "./tile-replay.js";
 
 export type { WorkbookFindQuery, WorkbookFindOptions, WorkbookFindPage } from "./range-plan.js";
 export type { SortColumn as WorkbookSortColumn } from "./range-task.js";
+export { workbookAxisTransition } from "./structure-proposals.js";
+export type { WorkbookStructureCommand, WorkbookStructureProposalOptions, WorkbookSuggestionAnchor } from "./structure-proposals.js";
