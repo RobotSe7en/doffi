@@ -205,10 +205,15 @@ it("keeps table options, diagonal borders, row/column dimensions and native char
       maximum: 10,
     });
     await expect(s.setChartAppearance(chunkId, chart, { minimum: 99 })).rejects.toThrow();
-    await s.setChartData(chunkId, chart, {
-      categories: ["first", "second"],
-      series: [{seriesId:"s1",name:"Revised sales",values:[4,7]}],
-    }, { expectedDataVersion: null });
+    await s.setChartData(
+      chunkId,
+      chart,
+      {
+        categories: ["first", "second"],
+        series: [{ seriesId: "s1", name: "Revised sales", values: [4, 7] }],
+      },
+      { expectedDataVersion: null },
+    );
     await s.flush();
     let current = store;
     for (let i = 0; i < 2; i++) {
@@ -440,5 +445,90 @@ it("copies a closed document's formatted objects as one edit, deduplicates resou
     await importPptxToChunkedPackage(firstReopen.bytes, fresh, { documentId: "cross-reopen", mode: "strict" });
   } finally {
     await to.dispose();
+  }
+});
+it("uses unique master and layout numbers plus native notes-body placeholders on newly authored pages", async () => {
+  const { session: s, store, chunkId } = await create("new-presenter-notes");
+  try {
+    await s.editDefinition(chunkId, {
+      kind: "template",
+      surface: "master",
+      action: "clone",
+      sourceId: "master-default",
+      id: "second-master",
+    });
+    await s.editDefinition(chunkId, {
+      kind: "template",
+      surface: "layout",
+      action: "clone",
+      sourceId: "layout-blank",
+      id: "second-layout",
+      parentId: "second-master",
+    });
+    const second = await s.addSlide({ layoutId: "second-layout" });
+    await s.setNotes(chunkId, "First speaker note");
+    await s.setNotes(second, "Second speaker note");
+    await s.flush();
+    let source = store;
+    for (let round = 0; round < 2; round++) {
+      const { bytes } = await exportChunkedPackageToPptx(source);
+      const files = unzipSync(bytes);
+      const part = (path: string) => strFromU8(files["ppt/" + path]!);
+      const all =
+        part("presentation.xml") + part("slideMasters/slideMaster1.xml") + part("slideMasters/slideMaster2.xml");
+      const ids = Array.from(all.matchAll(/<p:sld(?:Master|Layout)Id id="(\d+)"/g), (match) => match[1]);
+      expect(ids.length).toBeGreaterThan(3);
+      expect(new Set(ids).size).toBe(ids.length);
+      expect(part("presentation.xml")).toContain("<p:notesMasterId ");
+      expect(part("_rels/presentation.xml.rels")).toContain('Target="notesMasters/notesMaster1.xml"');
+      expect(part("notesMasters/notesMaster1.xml")).toContain('<p:ph type="body" idx="1"');
+      const theme = (path: string) => part(path).match(/Target="[^"]*\/(theme\d+\.xml)"/)?.[1];
+      const noteTheme = theme("notesMasters/_rels/notesMaster1.xml.rels");
+      expect(noteTheme).toBeDefined();
+      for (const index of [1, 2]) {
+        expect(theme("slideMasters/_rels/slideMaster" + index + ".xml.rels")).not.toBe(noteTheme);
+        expect(part("notesSlides/_rels/notesSlide" + index + ".xml.rels")).toContain(
+          'Target="../notesMasters/notesMaster1.xml"',
+        );
+        const notes = part("notesSlides/notesSlide" + index + ".xml");
+        expect(notes).toContain('<p:ph type="body" idx="1"');
+        expect(notes).not.toContain('txBox="1"');
+      }
+      const documentId = "reopened-notes-" + round;
+      source = new InMemoryChunkStore({
+        formatVersion: 2,
+        documentId,
+        kind: "presentation",
+        outline: [],
+        chunkIndex: {},
+        assetIndex: {},
+        versionVector: {},
+      });
+      const strict = await importPptxToChunkedPackage(bytes, source, { documentId, mode: "strict" });
+      const reopened = createPresentationKernelSession({
+        store: source,
+        actorId: "notes-reader",
+        clientOptions: { inlineFallback: true },
+      });
+      try {
+        await reopened.open();
+        const masters = reopened.getStyles().presentation.metadata.presentation.notesMasters;
+        expect(masters).toHaveLength(1);
+        const slides = await reopened.ensureChunksLoaded(strict.chunkIds);
+        expect(
+          slides.map((slide) => {
+            const notes = (
+              slide.records.stories as unknown as { kind: string; bodyNodeId: string; notesMasterId: string }[]
+            ).find((story) => story.kind === "notes")!;
+            expect(notes.notesMasterId).toBe(masters[0]!.notesMasterId);
+            return slide.nodes.get(notes.bodyNodeId)?.text;
+          }),
+        ).toEqual(["First speaker note", "Second speaker note"]);
+      } finally {
+        await reopened.dispose();
+      }
+    }
+  } finally {
+    await s.dispose();
   }
 });

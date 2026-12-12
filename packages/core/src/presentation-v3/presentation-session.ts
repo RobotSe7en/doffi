@@ -1033,7 +1033,7 @@ export class PresentationKernelSession {
         tx.set(chunkId, root, "attr:data-office-kind", "notes");
         tx.set(chunkId, root, "attr:data-office-story", "notes");
         tx.create(chunkId, body, root, presentationPositionBetween(), "div");
-        tx.set(chunkId, body, "object", presentationValue({ kind: "text", nodeId: body }));
+        tx.set(chunkId, body, "object", presentationValue({ kind: "text", nodeId: body, placeholder: { type: "body", index: 1 } }));
         tx.set(chunkId, body, "attr:data-office-kind", "text");
         for (const [field, value] of Object.entries({ x: 0, y: 0, width: (this.styles.presentation.metadata.presentation.notesSize ?? this.styles.presentation.metadata.presentation.size).width, height: (this.styles.presentation.metadata.presentation.notesSize ?? this.styles.presentation.metadata.presentation.size).height }))
             tx.set(chunkId, body, field, value);

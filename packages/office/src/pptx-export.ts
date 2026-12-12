@@ -62,11 +62,24 @@ export function exportPptx(document: ContentDocumentModel, options: PptxExportOp
     }
     // PowerPoint repairs files where slide and notes masters target the
     // same theme part. Keep their logical theme shared until serialization.
+    // Hand-authored notes may have no explicit master. PowerPoint still
+    // expects a presentation-owned master and a relationship from each page.
+    const implicitNotes = !notesMasters.length ? ctx.surfaces.find(surface => surface.kind === "notes") : undefined;
+    const notesMasterParts = notesMasters.map(master => master.part);
     const slideThemes = new Set(masters.map(master => master.themeId));
     const notesThemes = new Map<string, string>();
-    for (const { themeId } of notesMasters) {
+    for (const { themeId } of implicitNotes ? [implicitNotes] : notesMasters) {
         if (slideThemes.has(themeId) && !notesThemes.has(themeId))
             notesThemes.set(themeId, "ppt/theme/theme" + (ctx.p.themes.length + notesThemes.size + 1) + ".xml");
+    }
+    if (implicitNotes) {
+        const path = "ppt/notesMasters/notesMaster1.xml";
+        const master = ctx.opc.part(path, pmlType("notesMaster"));
+        master.add(declaration + "<p:notesMaster" + nativeNamespaces + "><p:cSld>" + drawings.notesMasterTree() +
+            "</p:cSld>" + colorMap(ctx, implicitNotes, true) + "</p:notesMaster>");
+        master.finish();
+        ctx.opc.relate(path, "theme", relativePart(path, notesThemes.get(implicitNotes.themeId) ?? ctx.themePart(implicitNotes.themeId)));
+        notesMasterParts.push(path);
     }
     const slidesById = new Map(ctx.p.slides.map(slide => [slide.slideId, slide]));
     const storiesById = new Map(ctx.p.stories.map(story => [story.storyId, story]));
@@ -101,7 +114,7 @@ export function exportPptx(document: ContentDocumentModel, options: PptxExportOp
             ctx.opc.relate(surface.part, "theme", relativePart(surface.part, ctx.themePart(surface.themeId)));
             part.add("<p:sldLayoutIdLst>");
             for (const child of layoutsByMasterId.get(surface.definitionId) ?? [])
-                part.add(empty("p:sldLayoutId", { id: 2147483649 + layoutIndexById.get(child.definitionId)!, "r:id": ctx.opc.relate(surface.part, "slideLayout", relativePart(surface.part, child.part)) }));
+                part.add(empty("p:sldLayoutId", { id: 2147483648 + masters.length + layoutIndexById.get(child.definitionId)!, "r:id": ctx.opc.relate(surface.part, "slideLayout", relativePart(surface.part, child.part)) }));
             part.add("</p:sldLayoutIdLst>");
         }
         else if (surface.kind === "layout")
@@ -117,10 +130,8 @@ export function exportPptx(document: ContentDocumentModel, options: PptxExportOp
         else if (story?.kind === "notes") {
             const owner = slideSurfaceById.get(story.slideId)!;
             ctx.opc.relate(surface.part, "slide", relativePart(surface.part, owner.part));
-            if (story.notesMasterId) {
-                const master = notesMasterSurfaceById.get(story.notesMasterId)!;
-                ctx.opc.relate(surface.part, "notesMaster", relativePart(surface.part, master.part));
-            }
+            const master = story.notesMasterId ? notesMasterSurfaceById.get(story.notesMasterId)!.part : notesMasterParts[0]!;
+            ctx.opc.relate(surface.part, "notesMaster", relativePart(surface.part, master));
         }
         if (surface.kind === "master" || surface.kind === "layout" || surface.kind === "notes-master") {
             const hf: Record<string, number> = {};
@@ -145,10 +156,10 @@ export function exportPptx(document: ContentDocumentModel, options: PptxExportOp
     for (const [index, master] of masters.entries())
         main.add(empty("p:sldMasterId", { id: 2147483648 + index, "r:id": ctx.opc.relate(mainPart, "slideMaster", relativePart(mainPart, master.part)) }));
     main.add("</p:sldMasterIdLst>");
-    if (notesMasters.length) {
+    if (notesMasterParts.length) {
         main.add("<p:notesMasterIdLst>");
-        for (const master of notesMasters)
-            main.add(empty("p:notesMasterId", { "r:id": ctx.opc.relate(mainPart, "notesMaster", relativePart(mainPart, master.part)) }));
+        for (const path of notesMasterParts)
+            main.add(empty("p:notesMasterId", { "r:id": ctx.opc.relate(mainPart, "notesMaster", relativePart(mainPart, path)) }));
         main.add("</p:notesMasterIdLst>");
     }
     main.add("<p:sldIdLst>");
