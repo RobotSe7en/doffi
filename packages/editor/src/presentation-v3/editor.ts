@@ -68,7 +68,9 @@ export class PresentationV3Editor {
   private queue: Promise<unknown> = Promise.resolve();
   private disposed = false;
   private presentationMode = false;
-  private showControls: HTMLElement | undefined;
+  private showControls: {
+    element: HTMLElement; status: HTMLElement; previous: HTMLButtonElement; next: HTMLButtonElement;
+  } | undefined;
   private ownedFullscreen = false;
   private modeRequest = 0;
   private pendingMode: { readonly mode: "readonly" | "edit"; readonly request: number } | undefined;
@@ -508,37 +510,49 @@ export class PresentationV3Editor {
       const doc = this.element.ownerDocument, controls = doc.createElement("div");
       controls.setAttribute("role", "toolbar");
       controls.setAttribute("aria-label", "幻灯片放映");
-      controls.style.cssText = "display:flex;align-items:center;gap:6px;background:#202020;color:white;padding:5px 12px";
+      controls.style.cssText = "position:absolute;inset:clamp(10px, 2vw, 24px);display:flex;flex-direction:column;justify-content:space-between;pointer-events:none;color:#e9f0fb;font:14px sans-serif";
+      const header = doc.createElement("div"), footer = doc.createElement("div");
+      header.style.cssText = "display:flex;align-items:center;gap:10px";
+      footer.style.cssText = "display:flex;justify-content:center;gap:10px";
       const status = doc.createElement("span");
       status.setAttribute("role", "status");
       status.setAttribute("aria-live", "polite");
       status.style.cssText = "flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis";
-      controls.append(status);
-      for (const [label, key] of [["上一张","pageup"],["下一张","pagedown"],["退出放映","escape"]] as const) {
+      const makeButton = (label: string, key: string) => {
         const button = doc.createElement("button");
         button.type = "button"; button.textContent = label;
-        button.style.cssText = "font:13px sans-serif;padding:5px 10px;border:0;border-radius:3px";
+        button.style.cssText = "pointer-events:auto;cursor:pointer;font:14px/18px sans-serif;height:36px;box-sizing:border-box;padding:7px 13px;border:1px solid #506485;border-radius:6px;background:#263954;color:#fff";
         button.onclick = () => {
           if (key === "escape") void this.setPresentationMode(false).catch(error => this.report(error));
           else { this.element.focus({ preventScroll:true }); this.navigateSlides(key); }
         };
-        controls.append(button);
-      }
-      // Reserve space above the canvas so the title never obscures the slide.
+        return button;
+      };
+      const previous = makeButton("上一张", "pageup"), next = makeButton("下一张", "pagedown");
+      header.append(status, makeButton("退出放映", "escape"));
+      footer.append(previous, next);
+      controls.append(header, footer);
       this.stage.element.parentElement!.before(controls);
-      this.showControls = controls;
+      this.showControls = { element: controls, status, previous, next };
     }
     const slides = this.playableSlides(), at = slides.findIndex(item => item.chunkId === this.stage.activeChunkId);
-    const status = this.showControls.querySelector('[role="status"]')!;
+    const { status, previous, next } = this.showControls;
     const label = at < 0 ? "" : `${at + 1} / ${slides.length} · ${slides[at]!.slide.name ?? "幻灯片"}`;
     if (status.textContent !== label) status.textContent = label;
-    const buttons = this.showControls.querySelectorAll("button");
-    buttons[0]!.disabled = at <= 0;
-    buttons[1]!.disabled = at < 0 || at >= slides.length - 1;
+    previous.disabled = at <= 0;
+    next.disabled = at < 0 || at >= slides.length - 1;
+    for (const button of [previous, next]) button.style.opacity = button.disabled ? ".42" : "1";
   }
   private updateChromeVisibility(): void {
+    const host = this.stage.element.parentElement!, center = host.parentElement!;
+    // Reserve both toolbars and the 14px gaps outside the fitted slide.
+    const inset = "clamp(10px, 2vw, 24px)";
+    center.style.position = this.presentationMode ? "relative" : "";
+    center.style.background = this.presentationMode ? "#132033" : "";
+    host.style.margin = this.presentationMode ? `calc(${inset} + 50px) ${inset}` : "";
+    host.style.minHeight = this.presentationMode ? "0" : "240px";
     this.stage.setPresenting(this.presentationMode);
-    if (!this.presentationMode) { this.showControls?.remove(); this.showControls = undefined; }
+    if (!this.presentationMode) { this.showControls?.element.remove(); this.showControls = undefined; }
     if (this.toolbar) this.toolbar.style.display = this.presentationMode || !this.chrome.toolbar ? "none" : "flex";
     if (this.collaboration) this.collaboration.style.display = this.presentationMode || !this.chrome.collaboration ? "none" : "block";
     if (this.thumbnails) this.thumbnails.element.style.display = this.presentationMode ? "none" : "block";
@@ -596,7 +610,7 @@ export class PresentationV3Editor {
     if (this.presentationMode && (ctrl || event.altKey)) return;
     if (key === "escape") { if (this.presentationMode) void this.setPresentationMode(false); this.select([]); return; }
     if (key === "f5") { event.preventDefault(); void this.startSlideShow(event.shiftKey).catch(error => this.report(error)); return; }
-    if (key === " " && this.showControls?.contains(target)) return;
+    if (key === " " && this.showControls?.element.contains(target)) return;
     if (["pageup", "pagedown", "home", "end"].includes(key) || this.presentationMode && ["arrowleft", "arrowright", "arrowup", "arrowdown", " "].includes(key)) {
       event.preventDefault();
       this.navigateSlides(key);

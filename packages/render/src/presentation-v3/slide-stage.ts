@@ -98,7 +98,7 @@ export class PresentationV3Stage {
       style.textContent +=
         ".presentation-v3-viewport{position:relative;inset:auto;flex:none;margin-block:auto;overflow:visible}.presentation-v3-document{position:absolute;transform-origin:0 0;padding:24px;box-sizing:border-box}.presentation-v3-document>.presentation-v3-slide{position:relative;left:0;top:0;margin:0 0 24px!important}.presentation-v3-document .presentation-v3-comments{display:none}.sdk-ppt-notes,.sdk-ppt-comments{font:14px sans-serif;white-space:pre-wrap;background:#fff;padding:12px;margin:12px 0}.sdk-ppt-notes summary{font-weight:bold;cursor:pointer}.sdk-ppt-comments p{margin:0;line-height:1.2}.sdk-ppt-comments .comment-meta{font:11px sans-serif}";
     }
-    style.textContent += ":host([data-presenting]){overflow:hidden!important;background:#000!important}" +
+    style.textContent += ":host([data-presenting]){overflow:hidden!important;background:#132033!important}" +
       ":host([data-presenting]) .presentation-v3-document{padding:0}" +
       ":host([data-presenting]) .presentation-v3-document>:not(.presentation-v3-slide)," +
       ":host([data-presenting]) .presentation-v3-overlay{display:none!important}" +

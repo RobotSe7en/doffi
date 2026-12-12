@@ -14,8 +14,8 @@ export interface WordDrawingMeasurements {
 
 export function fixedDrawing(drawing: WordDrawing, measurements?: WordDrawingMeasurements): WordDrawing {
   if (!measurements) {
-    if (drawing.layout.relativeWidth || drawing.layout.relativeHeight)
-      throw new DocumentError("InvalidOperation", "请先测量相对尺寸对象的显示范围。");
+    if (drawing.layout.relativeWidth || drawing.layout.relativeHeight || drawing.layout.alignH || drawing.layout.alignV)
+      throw new DocumentError("InvalidOperation", "请先测量相对尺寸或对齐对象的显示范围。");
     return drawing;
   }
   const box = measurements.boxes.get(drawing.nodeId);

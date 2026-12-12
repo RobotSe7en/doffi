@@ -1,8 +1,9 @@
 import { expect, it } from "vitest";
-import { ColumnarWorkbookStore, createWorkbookKernelSession, InMemoryWorkbookChunkStore, encodeWorkbookTile, adjustWorkbookDecimalCode, workbookFillSeedCount } from "../src/workbook-v3/index.js";
+import { ColumnarWorkbookStore, createWorkbookKernelSession, InMemoryWorkbookChunkStore, decodeWorkbookTile, encodeWorkbookTile, adjustWorkbookDecimalCode, workbookFillSeedCount } from "../src/workbook-v3/index.js";
 import { SourceStyleResolver } from "../src/document/source-css.js";
 import { DEFAULT_DOCUMENT_READ_LIMITS } from "../src/document/validation.js";
 import type { WorkbookV3SharedData, WorkbookKernelSession } from "../src/workbook-v3/index.js";
+import { decodeOpLogFrame, encodeOpLogFrame } from "../src/chunk-package/codec.js";
 import { decodeSyncFrame } from "../src/chunk-package/sync-codec.js";
 const range = (row: number, column: number, endRow = row, endColumn = column) => ({ sheetId: "s", from: { row, column }, to: { row: endRow, column: endColumn } });
 async function fixture(extra: Partial<WorkbookV3SharedData> = {}) {
@@ -20,6 +21,89 @@ it("registers and applies appearance plus number formats in one atomic batch and
   const painted = await css(s, 0, 0); expect(painted["--office-cell-foreground-color"]).toBe("#123456"); expect(painted["--office-cell-foreground-tint"]).toBe("0"); expect(painted["--office-cell-fill-kind"]).toBe("solid"); for (const role of ["ascii", "h-ansi", "east-asia", "complex-script"]) expect(painted["--office-font-" + role]).toBe('"New Face"');
   expect((await s.getCell("s", 0, 0)).styleId).toBe((await s.getCell("s", 1, 0)).styleId); await s.undo(); expect((await s.getCell("s", 0, 0)).value).toBe(2); expect((await s.getCell("s", 0, 0)).styleId).toBeUndefined(); expect(s.canUndo).toBe(false); await s.redo(); await s.flush(); await s.dispose();
   const next = createWorkbookKernelSession({ store, actorId: "next", clientOptions: { inlineFallback: true } }); await next.open(); expect((await css(next, 0, 0))["--office-font-strike"]).toBe("true"); expect((await next.getCell("s", 300, 0)).value).toBe("cold"); await next.dispose();
+});
+it.each([false, true])("replays retired styles only when superseded on the same cold cell and preserves redo (packed %s)", async packed => {
+  const { session, store } = await fixture();
+  const reopen = async () => {
+    const next = createWorkbookKernelSession({ store, actorId: "reader", clientOptions: { inlineFallback: true } });
+    await next.open();
+    return next;
+  };
+  await session.formatRanges([packed ? range(300, 0, 363, 15) : range(300, 0)], {}, { numberFormatCode: "0.000" });
+  const formatted = await session.getCell("s", 300, 0);
+  expect(formatted.styleId).toBeGreaterThan(0);
+  await session.flush();
+  await session.undo();
+  await session.flush();
+  const log = decodeOpLogFrame((await store.readChunk("s.t1.0")).opLog!);
+  expect(log.some(op => op.payload.kind === "map-set" && op.payload.key === "cells")).toBe(packed);
+  const restored = await reopen();
+  expect((await restored.getCell("s", 300, 0)).styleId).toBeUndefined();
+  if (packed) expect((await restored.getCell("s", 363, 15)).styleId ?? 0).toBe(0);
+  expect(restored.getStyles().workbook.styles).toEqual([null]);
+  await restored.dispose();
+
+  // Simulate a truncated log. Never publish the tile if the retired style wins.
+  const read = store.readChunk.bind(store);
+  store.readChunk = async id => {
+    const chunk = await read(id);
+    if (id !== "s.t1.0") return chunk;
+    const ops = decodeOpLogFrame(chunk.opLog!);
+    return { ...chunk, opLog: encodeOpLogFrame(ops.slice(0, -1)) };
+  };
+  const damaged = await reopen();
+  await expect(damaged.getCell("s", 300, 0)).rejects.toThrow("Unknown style ID");
+  expect(damaged.store.tiles.has("s.t1.0")).toBe(false);
+  await damaged.dispose();
+  store.readChunk = read;
+  await session.redo();
+  await session.flush();
+  await session.dispose();
+  const redone = await reopen();
+  expect(await redone.getCell("s", 300, 0)).toEqual(formatted);
+  if (packed) expect((await redone.getCell("s", 363, 15)).styleId).toBe(formatted.styleId);
+  await redone.dispose();
+});
+it("reopens a compacted format followed by undo without allowing a stale or missing compensation", async () => {
+  const { session, store } = await fixture();
+  const id = "s.t1.0";
+  await session.formatRanges([range(300, 0)], {}, { numberFormatCode: "0.000" });
+  await session.flush();
+  const tile = session.store.tiles.get(id)!;
+  const stamp = tile.clocks.get(300 - 256)!;
+  await store.commitChunkSnapshot(id, encodeWorkbookTile(tile), stamp.clock);
+  await session.undo();
+  await session.flush();
+  const pools = { strings: session.store.strings.size, styles: session.store.styles.size };
+  await session.dispose();
+  const read = store.readChunk.bind(store);
+  const data = await read(id);
+  // A standalone snapshot cannot borrow the session's compensation proof.
+  expect(() => decodeWorkbookTile(data.snapshot!, pools)).toThrow("Invalid tile plane value");
+  const compensation = decodeOpLogFrame(data.opLog!);
+  expect(compensation).toHaveLength(1);
+  for (const ops of [compensation, [], [{ ...compensation[0]!, clock: stamp.clock, opId: { actor: stamp.actor, seq: stamp.seq } }]]) {
+    store.readChunk = async key => key === id ? { ...data, opLog: encodeOpLogFrame(ops) } : read(key);
+    const next = createWorkbookKernelSession({ store, actorId: "reader", clientOptions: { inlineFallback: true } });
+    await next.open();
+    if (ops === compensation) expect(await next.getCell("s", 300, 0)).toEqual({ value: "cold" });
+    else {
+      await expect(next.getCell("s", 300, 0)).rejects.toThrow();
+      expect(next.store.tiles.has(id)).toBe(false);
+    }
+    await next.dispose();
+  }
+});
+it("blocks local format undo when a remote cell still uses the new style", async () => {
+  const { session } = await fixture();
+  await session.formatRanges([range(0, 0)], { color: "#123456" });
+  const styleId = (await session.getCell("s", 0, 0)).styleId!;
+  await session.applyRemoteOps([{ opId: { actor: "peer", seq: 1 }, clock: 100, chunkId: "s.t1.0", branchId: "main", actorKind: "human",
+    payload: { kind: "map-set", nodeId: "300.0", key: "cell", value: { sheetId: "s", row: 300, column: 0, cell: { value: "peer", styleId } } } }]);
+  await expect(session.undo()).rejects.toMatchObject({ code: "RevisionConflict" });
+  expect(session.canUndo).toBe(true);
+  for (const row of [0, 300]) expect((await css(session, row, 0)).color).toBe("#123456");
+  await session.dispose();
 });
 it("rejects oversized formatting and invalid native values without allocating styles or history", async () => {
   const { session: s } = await fixture(), before = s.getStyles().workbook;

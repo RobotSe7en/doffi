@@ -5,7 +5,7 @@ export * from "./bitset.js";
 export * from "./fenwick.js";
 export * from "./columnar-store.js";
 export * from "./formula-bridge.js";
-export * from "./codec.js";
+export { encodeWorkbookTile, decodeWorkbookTile, encodeTileSnapshot, decodeTileSnapshot } from "./codec.js";
 export * from "./workbook-session.js";
 export * from "./storage.js";
 export * from "./worker.js";

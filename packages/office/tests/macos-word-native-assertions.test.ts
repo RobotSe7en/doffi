@@ -266,3 +266,46 @@ it("MAC-COMP-01 imported text and empty-paragraph points remain permanent gaps t
     }finally{await next.session.dispose();}
   }finally{await session.dispose();}
 });
+
+it("MAC-COMP-01 retains emoji range, rich reply paragraphs, authors, UTC dates and durable IDs through resolution and two strict reopens", async () => {
+  const {session, store} = await dailyWord('<p data-node-id="p0">正文😀漢\u{e0100}</p>');
+  try {
+    const range = await session.createTextAnchor("p0", 2, 4);
+    const root = await session.addAnnotation(range, "原意见");
+    await session.addAnnotation(range, "第一回复", {replyTo: root});
+    await session.flush();
+    // Supply authoring data in native parts, independently of V3's plain-text command.
+    const parts = unzipSync((await exportChunkedPackageToDocx(store)).bytes);
+    let message = 0;
+    parts["word/comments.xml"] = strToU8(strFromU8(parts["word/comments.xml"]!)
+      .replace(/w:author="[^"]*"/g, () => message++ === 0
+        ? 'w:author="甲" w:initials="A" w:date="2026-11-14T10:00:00+08:00"'
+        : 'w:author="乙" w:date="2026-11-14T03:00:00Z"')
+      .replace(/(<w:p\b[^>]*>)<w:r><w:t[^>]*>第一回复<\/w:t><\/w:r>/,
+        '<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>第一回复</w:t></w:r></w:p>$1<w:r><w:t>第二段漢\u{e0100}</w:t></w:r>'));
+    message = 0;
+    parts["word/commentsExtensible.xml"] = strToU8(strFromU8(parts["word/commentsExtensible.xml"]!)
+      .replace(/<w16cex:commentExtensible /g, () => '<w16cex:commentExtensible w16cex:dateUtc="' +
+        (message++ === 0 ? "2026-11-14T02:00:00.000Z" : "2026-11-14T03:00:00.000Z") + '" '));
+    let bytes: Uint8Array = zipSync(parts);
+    const ids = (source: Uint8Array) => [...nativeText(source, "word/commentsIds.xml").matchAll(/w16cid:durableId="([^"]+)"/g)].map(m => m[1]);
+    const initial = ids(bytes);
+    expect(new Set(initial).size).toBe(2);
+    for (let pass = 0; pass < 2; pass++) {
+      const next = await reopen(bytes, "rich-thread-" + pass);
+      try {
+        const [thread] = next.session.getAnnotations();
+        expect(thread!.range).toMatchObject({ from: 2, to: 4 });
+        expect(thread!.status).toBe(pass ? "resolved" : "open");
+        expect(thread!.original).toMatchObject({ author: {name: "甲"}, date: "2026-11-14T02:00:00.000Z",
+          replies: [{ author: {name: "乙"}, date: "2026-11-14T03:00:00.000Z" }] });
+        await next.session.resolveAnnotation(thread!.annotationId, !pass);
+        await next.session.flush();
+        bytes = (await exportChunkedPackageToDocx(next.store)).bytes;
+        expect(ids(bytes)).toEqual(initial);
+        const xml = nativeText(bytes, "word/comments.xml");
+        expect(xml).toMatch(/<w:b\b[^>]*\/>.*?第一回复.*?<\/w:p><w:p\b.*?第二段漢\u{e0100}/su);
+      } finally { await next.session.dispose(); }
+    }
+  } finally { await session.dispose(); }
+});

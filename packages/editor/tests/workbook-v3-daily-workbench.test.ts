@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 import { createWorkbenchV3Browser, workbenchRepository, reactWorkbenchTestHelpers } from "./workbench-v3-harness.js";
 const bytes = new Uint8Array(readFileSync(new URL("../../../examples/xlsx/02-styles-dates.xlsx", import.meta.url)));
+const values = readFileSync(new URL("../../../examples/xlsx/01-values-text.xlsx", import.meta.url));
 const entry = `
 ${reactWorkbenchTestHelpers}
 window.setReactControlValue = setReactControlValue;
@@ -19,10 +20,10 @@ function mountDialog(Component, options) { const container = document.createElem
 function createWorkbookFormatDialog(options) { return mountDialog(WorkbookFormatDialog, options); }
 function createWorkbookSheetDialog(root, session, editor, run) { return mountDialog(WorkbookSheetDialog, {root, session, editor, run}); }
 window.dialogApi={createWorkbookFormatDialog,createWorkbookSheetDialog,resolvePreviewFontsInScope,DialogError};
-window.createDaily = async()=>{
+window.createDaily = async(originalValues = false)=>{
  const store=new core.InMemoryWorkbookChunkStore({formatVersion:2,documentId:'daily-ui',kind:'workbook',outline:[],chunkIndex:{},assetIndex:{},versionVector:{}});
- await importXlsxToChunkedPackage(new Uint8Array(${JSON.stringify(Array.from(bytes))}),store,{documentId:'daily-ui'});
- let session=core.createWorkbookKernelSession({actorId:'seed',store,clientOptions:{inlineFallback:true}});await session.open();let sheet=session.getStyles().workbook.sheets[0].sheetId;await session.setCell(sheet,0,0,{value:1234.567});await session.flush();await session.dispose();
+ await importXlsxToChunkedPackage(new Uint8Array(originalValues ? ${JSON.stringify(Array.from(values))} : ${JSON.stringify(Array.from(bytes))}),store,{documentId:'daily-ui'});
+ let session=core.createWorkbookKernelSession({actorId:'seed',store,clientOptions:{inlineFallback:true}});await session.open();let sheet=session.getStyles().workbook.sheets[0].sheetId;if(!originalValues)await session.setCell(sheet,0,0,{value:1234.567});await session.flush();await session.dispose();
  session=core.createWorkbookKernelSession({actorId:'daily',store,clientOptions:{workerUrl:'/workbook-worker.js'}});await session.open();let loads=0;
  const fonts=[{family:'Doffi Sans SC',aliases:['Daily Font'],load:async()=>{loads++;return(await fetch('/fonts/sans-regular.woff2')).arrayBuffer()}}];
  const wb=mountWorkbookWorkbench(window.mountRoot??document.getElementById('host'),session,{mode:'edit',fonts,onError:error=>window.reported.push(String(error))});await wb.ready;await wb.settled();
@@ -178,10 +179,10 @@ it("synchronizes nested named-style fills and resets tint/alpha on an outer soli
   } finally { await h.close(); }
 });
 
-it("MAC-XLSX-ZOOM scales the grid, selects B1 at 125% and keeps formula input and undo aligned", async () => {
+it.each(["Enter", "Control+Enter"])("MAC-XLSX-ZOOM %s scales the grid, selects B1 at 125% and keeps formula input and undo aligned", async key => {
   const h = await createWorkbenchV3Browser({ entry });
   try {
-    await h.page.evaluate(async () => { await (window as any).createDaily(); });
+    await h.page.evaluate(async original => { await (window as any).createDaily(original); }, key === "Control+Enter");
     const read = () => h.page.evaluate(async () => {
       const { wb, session, sheet } = (window as any).daily;
       await wb.settled();
@@ -189,21 +190,23 @@ it("MAC-XLSX-ZOOM scales the grid, selects B1 at 125% and keeps formula input an
       const cell = surface.cellRect(0, 1), rect = surface.element.getBoundingClientRect();
       const ratio = rect.width / surface.element.clientWidth;
       return { width: cell.width * ratio, x: rect.left + (cell.x + cell.width / 2) * ratio, y: rect.top + (cell.y + cell.height / 2) * ratio,
-        undo: session.canUndo, selection: wb.editor.selection.from, cell: await session.getCell(sheet, 0, 1) };
+        revision: session.previewRevision, undo: session.canUndo, selection: wb.editor.selection.from, cell: await session.getCell(sheet, 0, 1) };
     });
     const before = await read();
     await h.page.getByRole("button", { name: "放大", exact: true }).click();
     const zoomed = await read();
     expect(zoomed.width / before.width).toBeCloseTo(1.25, 2);
     await h.page.mouse.click(zoomed.x, zoomed.y);
-    expect(await read()).toMatchObject({ selection: { row: 0, column: 1 }, undo: false });
+    expect(await read()).toMatchObject({ selection: { row: 0, column: 1 }, undo: false, revision: before.revision });
     const formula = h.page.getByLabel("公式栏", { exact: true });
     await formula.fill("=2*9");
-    await formula.press("Enter");
-    expect((await read()).cell).toMatchObject({ value: 18, formula: "=2*9" });
+    await formula.press(key);
+    expect(await read()).toMatchObject({ cell: { value: 18, formula: "=2*9" }, revision: before.revision + 1 });
     const selection = (await read()).selection;
+    if (key === "Control+Enter") expect(selection).toEqual({ row: 0, column: 1 });
     await h.page.getByRole("button", { name: "缩小", exact: true }).click();
     expect(await read()).toMatchObject({ width: before.width, selection });
+    if (key === "Control+Enter") expect(await h.page.getByLabel("名称框", { exact: true }).inputValue()).toBe("B1");
     await h.page.evaluate(async () => { await (window as any).daily.session.undo(); });
     expect(await read()).toMatchObject({ cell: before.cell, undo: false });
     expect(h.errors).toEqual([]);
@@ -219,6 +222,36 @@ it("MAC-XLSX-NUMBER applies all twelve Office formats to a range and reopens eac
       d.wb.editor.select({ from: { row: 0, column: 0 }, to: { row: 1, column: 0 } });
       await d.wb.settled();
     });
+    // V1 compared the entire source except the revision manifest. Reopen
+    // durable V3 data and compare every tile, source asset and style token.
+    // Native XML can legitimately be reserialized with different prefixes.
+    const source = () => h.page.evaluate(async () => {
+      const { core, session, store } = (window as any).daily;
+      await session.flush();
+      const saved = core.createWorkbookKernelSession({ store, actorId: "verify-format", clientOptions: { inlineFallback: true } });
+      try {
+        await saved.open();
+        const manifest = core.decodeChunkManifest(await store.readManifest());
+        await saved.ensureChunksLoaded(Object.keys(manifest.chunkIndex));
+        const { tokens, themeCss } = await store.readStyles();
+        const { catalogStamp, ...data } = tokens.workbook.data;
+        // Absent collections and the implicit shared theme have these defaults
+        // until the first catalog edit. Keep all authored values in the comparison.
+        tokens.workbook.data = { axisEdits: [], visualRules: [], richTextCells: [], themeCss, ...data };
+        const binary = (bytes: Uint8Array) => {
+          let s = "";
+          for (let i = 0; i < bytes.length; i += 8192) s += String.fromCharCode(...bytes.subarray(i, i + 8192));
+          return btoa(s);
+        };
+        const tiles: Record<string, string> = {}, assets: Record<string, string> = {};
+        for (const [id, tile] of saved.store.tiles)
+          tiles[id] = binary(core.encodeWorkbookTile({ ...tile, clocks: new Map() }));
+        for (const id of Object.keys(manifest.assetIndex))
+          assets[id] = binary(await store.readRange(id, 0, manifest.assetIndex[id].byteLength));
+        return { tokens, themeCss, tiles, assets };
+      } finally { await saved.dispose(); }
+    });
+    const original = await source();
     for (const [id, code, builtin] of [
       ["numberGeneral", "General", 0], ["numberNumber", "0.00", 2], ["numberCurrency", "¥#,##0.00"],
       ["numberAccounting", '_ ¥* #,##0.00_ ;_ ¥* -#,##0.00_ ;_ ¥* "-"??_ ;_ @_ '],
@@ -245,6 +278,9 @@ it("MAC-XLSX-NUMBER applies all twelve Office formats to a range and reopens eac
       expect(r.value, id).toBe(12.3);
       expect(r.native?.code === code || builtin !== undefined && r.native?.builtinId === builtin, id + JSON.stringify(r.native)).toBe(true);
       expect(r.restored, id).toEqual(r.before);
+      expect(await source(), id).toEqual(original);
+      const undone = await h.page.evaluate(() => (window as any).daily.export());
+      expect(undone.cell, id).toEqual(r.before[0]);
     }
     expect(h.errors).toEqual([]);
   } finally { await h.close(); }

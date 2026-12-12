@@ -31,7 +31,15 @@ export class WordV3DrawingInteraction {
     const live=new Set(this.editor.session.getDrawings().map(drawing=>drawing.nodeId));
     this.selected=[...new Set(ids)].filter(id=>live.has(id));this.changed(this.selected);this.paint();
   }
-  private frame(id: string): HTMLElement | null {return [...this.editor.canvas.stage.querySelectorAll<HTMLElement>('[data-sdk-word-object="'+CSS.escape(id)+'"]')].find(frame=>{const rect=frame.getBoundingClientRect(),css=frame.ownerDocument.defaultView!.getComputedStyle(frame);return (rect.width>0||rect.height>0)&&css.visibility!=="hidden"&&css.display!=="none";})??null;}
+  private visibleFrame(frame: HTMLElement): boolean {
+    const rect = frame.getBoundingClientRect(), css = frame.ownerDocument.defaultView!.getComputedStyle(frame);
+    return (rect.width > 0 || rect.height > 0) && css.visibility !== "hidden" && css.display !== "none";
+  }
+  private frame(id: string): HTMLElement | null {
+    const candidates = this.editor.canvas.stage.querySelectorAll<HTMLElement>('[data-sdk-word-object="' + CSS.escape(id) + '"]');
+    for (const frame of candidates) if (this.visibleFrame(frame)) return frame;
+    return null;
+  }
   private schedule=():void=>{if(this.disposed||this.scheduled!==undefined)return;this.scheduled=this.editor.canvas.element.ownerDocument.defaultView!.requestAnimationFrame(()=>{this.scheduled=undefined;this.paint();});};
   private pointer=(event:PointerEvent):void=>{
     const target=event.composedPath()[0] as Element,frame=target.closest?.<HTMLElement>("[data-sdk-word-object]");
@@ -98,9 +106,17 @@ export class WordV3DrawingInteraction {
   }
   /** Use native point measurements, never the rotated or zoomed screen rectangle. */
   private groupMeasurements(drawings: readonly DeepReadonly<WordDrawing>[]): WordDrawingMeasurements | undefined {
-    if (!drawings.some(d => d.layout.relativeWidth || d.layout.relativeHeight)) return;
+    if (!drawings.some(({ layout }) => layout.relativeWidth || layout.relativeHeight || layout.alignH || layout.alignV)) return;
+    // A drawing can have both a hidden measurement copy and a visible frame.
+    // Inspect mounted objects once for the selection, before any mutation.
+    const selected = new Set(drawings.map(d => d.nodeId));
+    const frames = new Map<string, HTMLElement>();
+    for (const frame of this.editor.canvas.stage.querySelectorAll<HTMLElement>("[data-sdk-word-object]")) {
+      const id = frame.dataset.sdkWordObject!;
+      if (selected.has(id) && !frames.has(id) && this.visibleFrame(frame)) frames.set(id, frame);
+    }
     const boxes = new Map(drawings.map(({ nodeId, geometry, layout }) => {
-      const data = this.frame(nodeId)?.dataset;
+      const data = frames.get(nodeId)?.dataset;
       if ((layout.relativeWidth && data?.sdkWordWidth === undefined) ||
           (layout.relativeHeight && data?.sdkWordHeight === undefined) ||
           (layout.alignH && data?.sdkWordPositionX === undefined) ||
@@ -131,7 +147,7 @@ export class WordV3DrawingInteraction {
   }
   private begin(event:PointerEvent,action:"move"|"resize",corner="se"):void {
     this.cancelGesture?.();const editor=this.editor,drawings=this.topLevel();if(!drawings.length)return;
-    const document=this.element.ownerDocument,originals=drawings.map(drawing=>({drawing,frame:this.frame(drawing.nodeId),transform:this.frame(drawing.nodeId)?.style.transform??""})),origin={x:event.clientX,y:event.clientY};let dx=0,dy=0,ended=false;
+    const document=this.element.ownerDocument,originals=drawings.map(drawing=>{const frame=this.frame(drawing.nodeId);return {drawing,frame,transform:frame?.style.transform??""};}),origin={x:event.clientX,y:event.clientY};let dx=0,dy=0,ended=false;
     const move=(next:PointerEvent):void=>{if(next.pointerId!==event.pointerId)return;dx=(next.clientX-origin.x)*.75/editor.canvas.zoom;dy=(next.clientY-origin.y)*.75/editor.canvas.zoom;if(action==="move")for(const value of originals)if(value.frame)value.frame.style.transform="translate("+(dx*4/3)+"px,"+(dy*4/3)+"px) "+value.transform;this.paint();};
     const cleanup=():void=>{if(ended)return;ended=true;document.removeEventListener("pointermove",move);document.removeEventListener("pointerup",up);document.removeEventListener("pointercancel",cancel);for(const value of originals)if(value.frame)value.frame.style.transform=value.transform;this.cancelGesture=undefined;this.paint();};
     const cancel=(next:PointerEvent):void=>{if(next.pointerId===event.pointerId)cleanup();};

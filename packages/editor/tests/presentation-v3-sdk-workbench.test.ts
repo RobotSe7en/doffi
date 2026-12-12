@@ -503,6 +503,21 @@ it("MAC-CHROME-PPT keeps native Home dimensions, fits the slide and exits via th
   const toolbar=page.getByRole("toolbar",{name:"幻灯片放映",exact:true});
   await toolbar.waitFor({timeout:3000});
   expect(await toolbar.getByRole("button",{name:"下一张"}).isDisabled()).toBe(true);
+  const layout = await toolbar.evaluate(element => {
+    const buttons = [...element.querySelectorAll("button")];
+    const exit = buttons.find(b => b.textContent === "退出放映")!;
+    const style = getComputedStyle(exit);
+    const stage = (window as any).current.instance.editor.stage.element.getBoundingClientRect();
+    return {
+      color: style.color, background: style.backgroundColor,
+      above: exit.getBoundingClientRect().bottom <= stage.top,
+      below: buttons.filter(b => b !== exit).every(b => b.getBoundingClientRect().top >= stage.bottom),
+      width: stage.width, height: stage.height,
+    };
+  });
+  expect(layout).toMatchObject({ color: "rgb(255, 255, 255)", background: "rgb(38, 57, 84)", above: true, below: true });
+  expect(layout.width).toBeGreaterThan(0);
+  expect(layout.height).toBeGreaterThan(0);
   await toolbar.getByRole("button",{name:"退出放映"}).click();
   await page.waitForFunction(()=>!document.fullscreenElement);
   expect(await page.evaluate(()=>(window as any).current.instance.editor.getState().presenting)).toBe(false);

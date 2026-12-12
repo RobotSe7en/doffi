@@ -339,15 +339,22 @@ it("MAC-READ finds UTF-16 ranges, counts the whole body in readonly and switches
     });
     const query = page.getByLabel("Word 查找内容", {exact:true});
     const offsets = () => page.evaluate(() => (window as any).mac.adapter.handle.editor.selection.ordered()?.map((p:any) => p.offset));
+    const pane = page.locator("[data-doffi-word-find]");
+    expect(await page.getByLabel("区分大小写", {exact:true}).evaluate(el => getComputedStyle(el.parentElement!).flexDirection)).toBe("row");
     await query.fill("Alpha Beta");
     await page.getByLabel("下一个匹配").click();
     await expect.poll(offsets).toEqual([3,13]);
+    await expect.poll(() => pane.innerText()).toContain("1 / 1 项");
+    expect(await page.getByRole("dialog", { name: "新建批注" }).count()).toBe(0);
     await query.fill("alpha");
     await page.getByLabel("上一个匹配").click();
     await expect.poll(offsets).toEqual([14,19]);
+    await expect.poll(() => pane.innerText()).toContain("2 / 2 项");
     await page.getByLabel("区分大小写", {exact:true}).check();
     await query.press("Enter");
     await expect.poll(offsets).toEqual([14,19]);
+    await expect.poll(() => pane.innerText()).toContain("1 / 1 项");
+    expect(await page.evaluate(() => (window as any).mac.adapter.handle.editor.editable)).toBe(false);
     await page.getByLabel("关闭查找").click();
     await page.getByRole("tab",{name:"视图",exact:true}).click();
     await page.getByRole("button",{name:"导航窗格",exact:true}).click();
@@ -364,6 +371,42 @@ it("MAC-READ finds UTF-16 ranges, counts the whole body in readonly and switches
     await page.evaluate(()=> (window as any).mac.adapter.handle.setMode("edit"));
     expect(await stats.isVisible()).toBe(false);
     expect(await page.evaluate(()=>{const {session,errors}=(window as any).mac;return [session.canUndo, errors]})).toEqual([false,[]]);
+  } finally { await h.close(); }
+});
+
+it("MAC-READ-PUBLIC routes find and statistics through readonly, editing and readonly without changing source or history", async () => {
+  const h = await openMacParityWorkbench(macosWordDocx(wordParagraph(wordRun("第三季度")))), page = h.page;
+  try {
+    const source = () => page.evaluate(() => {
+      const { session } = (window as any).mac;
+      const styles = session.getStyles();
+      const blocks = styles.word.chunks.map(({ chunkId }: any) => session.getChunk(chunkId)?.blocks);
+      return { styles, blocks, vector: session.getVersionVector(), undo: session.canUndo, redo: session.canRedo };
+    });
+    const before = await source();
+    expect(before.undo).toBe(false);
+    for (const mode of ["readonly", "edit", "readonly"]) {
+      await page.evaluate(async mode => {
+        const wb = (window as any).mac.adapter.handle;
+        await wb.setMode(mode);
+        await wb.executeCommand("find");
+      }, mode);
+      const query = page.getByLabel("Word 查找内容", { exact: true });
+      await query.fill("第三季度");
+      await query.press("Enter");
+      await page.getByRole("button", { name: "1 · 第三季度", exact: true }).click({ timeout: 3000 });
+      await page.evaluate(async () => {
+        const wb = (window as any).mac.adapter.handle;
+        await wb.registry.queue.settled(); await wb.editor.idle();
+        await wb.executeCommand("word-count");
+      });
+      const stats = page.getByRole("region", { name: "字数统计" });
+      await expect.poll(() => stats.innerText({ timeout: 2000 })).toContain("字符数");
+      expect(await page.evaluate(() => (window as any).mac.adapter.handle.editor.editable)).toBe(mode === "edit");
+      expect(await source()).toEqual(before);
+    }
+    expect(await page.evaluate(() => (window as any).mac.errors)).toEqual([]);
+    expect(h.errors).toEqual([]);
   } finally { await h.close(); }
 });
 
@@ -783,23 +826,23 @@ it("MAC-COPY-PARAGRAPHS duplicates selected shapes in their respective paragraph
   } finally { await h.close(); }
 });
 
-it("MAC-RELATIVE-GROUP fixes the displayed canvas in points when grouping and ungrouping and restores percentages in one undo", async () => {
+it.each([true, false])("MAC-RELATIVE-GROUP preserves aligned canvas geometry through grouping and ungrouping (relative width %s)", async relativeWidth => {
   const h = await openMacParityWorkbench(macosWordDocx(wordParagraph(wordRun("AB")))), page = h.page;
   try {
-    const initial = await page.evaluate(async () => {
+    const initial = await page.evaluate(async relativeWidth => {
       const { session, adapter, select } = (window as any).mac, wb = adapter.handle;
       const target = select(1), ids = [];
       for (const x of [90, 120]) ids.push(await session.insertWordDrawing(target, 1, {
         geometry: { x, y: 110, width: 60, height: 50, rotation: 0, flipH: false, flipV: false },
         layout: { mode: "floating", horizontal: "page", vertical: "page", wrap: "none",
-          ...(x === 120 ? { alignH: "center", relativeWidth: { relativeFrom: "page", percent: 25 } } : {}) },
+          ...(x === 120 ? { alignH: "center", ...(relativeWidth ? { relativeWidth: { relativeFrom: "page", percent: 25 } } : {}) } : {}) },
         object: { kind: "shape", preset: "rect" },
       }));
       await wb.editor.setZoom(1.25);
       await wb.editor.idle();
       wb.drawing.select(ids);
       return session.getDrawings();
-    });
+    }, relativeWidth);
     const boxes = () => page.evaluate(async () => {
       const { editor } = (window as any).mac.adapter.handle;
       await editor.idle();
@@ -820,11 +863,13 @@ it("MAC-RELATIVE-GROUP fixes the displayed canvas in points when grouping and un
     const drawings = () => page.evaluate(() => (window as any).mac.session.getDrawings());
     const before = await boxes();
     expect(before).toHaveLength(2);
-    expect(before[1]![2]).toBeCloseTo(595.3 * .25, 1);
+    const width = relativeWidth ? 595.3 * .25 : 60;
+    expect(before[1]![2]).toBeCloseTo(width, 1);
+    expect(before[1]![0]).toBeCloseTo((595.3 - width) / 2, 1);
     await command("group-drawings");
     const grouped = await drawings();
     const group = grouped.find((d: any) => d.kind === "group");
-    expect(group.geometry.width).toBeCloseTo(595.3 * .625 - 90, 1);
+    expect(group.geometry.width).toBeCloseTo((595.3 + width) / 2 - 90, 1);
     expect(grouped.every((d: any) => !d.layout.relativeWidth && !d.layout.alignH)).toBe(true);
     compare(await boxes(), before);
     await command("undo");

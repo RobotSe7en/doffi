@@ -1806,14 +1806,23 @@ export class WordKernelSession {
     const placements: { chunkId: string; nodeId: string; items: { embed: WordEmbed; offset: number }[] }[] = [];
     const definitions = new Map<string, { chunkId: string; original: WordDrawing }>();
     const stories = new Map<string, readonly WordNodeView[]>();
+    let storyRoots: Map<string, string> | undefined;
     for (const { chunkId, node, selected, lookup, offset } of this.drawingAnchors(ids)) {
       const capture = (source: WordSourceElement): void => {
         if (source.attributes["data-word-drawing"]) {
           const id = source.attributes["data-node-id"]!, value = lookup(id).record.value;
           definitions.set(id, { chunkId, original: value });
           if ("textStoryId" in value && value.textStoryId) {
-            const story = this.styles.word.metadata.word?.stories.find(s => s.storyId === value.textStoryId);
-            const paragraphs = story && [...this.loaded.values()].find(c => c.view.nodes.has(story.rootNodeId))?.view.nodes.get(story.rootNodeId)?.children;
+            storyRoots ??= new Map(this.styles.word.metadata.word?.stories.map(s => [s.storyId, s.rootNodeId]));
+            const root = storyRoots.get(value.textStoryId);
+            const owner = root && (this.styles.word.nodeChunks[root] ?? chunkId);
+            let paragraphs = root && owner ? this.loaded.get(owner)?.view.nodes.get(root)?.children : undefined;
+            if (root && !paragraphs) {
+              for (const chunk of this.loaded.values()) {
+                paragraphs = chunk.view.nodes.get(root)?.children;
+                if (paragraphs) break;
+              }
+            }
             if (!paragraphs?.length || paragraphs.some(p => p.kind !== "paragraph" || p.runs?.some(run => run.embed || run.sourceHyperlinkNodeId)))
               fail("复制对象仅支持含普通段落的文本框。");
             stories.set(id, paragraphs);
