@@ -1,7 +1,7 @@
 import { WordChartSchema, WordChartPropertiesSchema } from "./word-chart.js";
 import { z } from "zod";
 import { IdentifierSchema, PackagePathSchema, RevisionSchema } from "./primitives.js";
-import { DrawingGeometrySchema, DrawingPresetSchema } from "./drawing.js";
+import { DrawingGeometrySchema, DrawingPresetSchema, DrawingTextPropertiesSchema } from "./drawing.js";
 export const WordDrawingLayoutSchema = z.strictObject({
   mode: z.enum(["inline", "floating"]),
   horizontal: z
@@ -92,19 +92,7 @@ const connector = z.strictObject({
   startSite: z.number().int().min(0).max(3).optional(),
   endSite: z.number().int().min(0).max(3).optional(),
 });
-export const WordDrawingTextSchema = z.strictObject({
-  insets: z
-    .strictObject({ top: z.number(), right: z.number(), bottom: z.number(), left: z.number() })
-    .optional(),
-  vertical: z.enum(["top", "middle", "bottom"]).optional(),
-  direction: z.enum(["horizontal", "vertical", "vertical270"]).optional(),
-  rotation: z.number().optional(),
-  upright: z.boolean().optional(),
-  wrap: z.boolean().optional(),
-  autoFit: z.enum(["none", "normal", "shape"]).optional(),
-  fontScale: z.number().positive().max(1).optional(),
-  lineSpacingReduction: z.number().min(0).max(1).optional(),
-});
+export const WordDrawingTextSchema = DrawingTextPropertiesSchema;
 const base = {
   nodeId: IdentifierSchema,
   geometry: DrawingGeometrySchema,

@@ -1,5 +1,7 @@
-import { DocumentError, decodeChunkManifest, readWordStyles, readPresentationStyles, readWorkbookV3Styles, readIndexedChunk, createDocumentKernel, projectWordChunk, projectSlideChunk, createWorkbookKernelSession, createWordKernelSession, createPresentationKernelSession, encodeOpLogFrame, encodeSyncFrame, decodeSyncFrame, checkWorkbookCoordinate, workbookTileId, validateKernelValue, WorkbookFormulaBridge, parseWorkbookFormula, printWorkbookFormula, CellValueType } from "@doffi/core";
-import type { ChunkPackageStore, ChunkManifest, KernelValue, OpEnvelope, VersionVector, WordNodeView, WordAnnotationView, WordFormat, WordParagraphProperties, PresentationTextFormat, SlideNodeView, SlideAnnotation, WorkbookV3Cell, SyncTransport, ItemId, KernelTextRun, WorkbookFormulaExpression, WordInlineRun, KernelMarkProjection } from "@doffi/core";
+import { attachConditions, cellTarget, nodeTargets, rebaseChanges } from "./agent-scope.js";
+import type { AgentReadScope, AgentReadTarget } from "./agent-scope.js";
+import { DocumentError, decodeChunkManifest, readWordStyles, readPresentationStyles, readWorkbookV3Styles, workbookSemanticDefinition, readIndexedChunk, createDocumentKernel, projectWordChunk, projectSlideChunk, createWorkbookKernelSession, createWordKernelSession, createPresentationKernelSession, encodeOpLogFrame, encodeSyncFrame, checkWorkbookCoordinate, workbookTileId, validateKernelValue, WorkbookFormulaBridge, parseWorkbookFormula, printWorkbookFormula, CellValueType } from "@doffi/core";
+import type { ChunkPackageStore, ChunkManifest, KernelValue, OpEnvelope, VersionVector, WordNodeView, WordAnnotationView, WordFormat, WordParagraphProperties, PresentationTextFormat, SlideNodeView, SlideAnnotation, WorkbookV3Cell, ItemId, KernelTextRun, WorkbookFormulaExpression, WordInlineRun, KernelMarkProjection } from "@doffi/core";
 import { DetachedChunkStore, assertPackageVersion, sameVector } from "./detached-store.js";
 export { readDocumentOutline } from "./outline.js";
 export type { DocumentOutlineResult, DocumentChunkSummary, DocumentOutlineNode } from "./outline.js";
@@ -12,6 +14,14 @@ export interface ExactPageMapping {
     }[];
 }
 export type SemanticChunkSelector = {
+    readonly objects: { readonly chunkId: string; readonly nodeIds: readonly string[] };
+    readonly maxChunks?: number;
+    readonly maxBytes?: number;
+} | {
+    readonly definition: { readonly kind: import("@doffi/core").SemanticDefinitionKind; readonly id: string; readonly sheetId?: string };
+    readonly maxChunks?: number;
+    readonly maxBytes?: number;
+} | {
     readonly chunkIds: readonly string[];
     readonly maxChunks?: number;
     readonly maxBytes?: number;
@@ -68,6 +78,8 @@ export interface SemanticNode {
     readonly children: readonly SemanticNode[];
 }
 export interface SemanticChunkResult {
+    readonly scope?: AgentReadScope;
+    readonly definition?: KernelValue;
     readonly documentId: string;
     readonly kind: ChunkManifest["kind"];
     readonly versionVector: VersionVector;
@@ -157,10 +169,12 @@ class SemanticReadStore extends DetachedChunkStore {
         return { ...(value.snapshot ? { snapshot: new Uint8Array(value.snapshot) } : {}), ...(value.opLog ? { opLog: new Uint8Array(value.opLog) } : {}) };
     }
 }
-export async function readSemanticChunk(store: ChunkPackageStore, selector: SemanticChunkSelector): Promise<SemanticChunkResult> {
+export function readSemanticChunk(store: ChunkPackageStore, selector: SemanticChunkSelector, options: { concurrency: "scoped" }): Promise<SemanticChunkResult & { readonly scope: AgentReadScope }>;
+export function readSemanticChunk(store: ChunkPackageStore, selector: SemanticChunkSelector, options?: { concurrency?: "strict" | "scoped" }): Promise<SemanticChunkResult>;
+export async function readSemanticChunk(store: ChunkPackageStore, selector: SemanticChunkSelector, options: { concurrency?: "strict" | "scoped" } = {}): Promise<SemanticChunkResult> {
     if (!selector || typeof selector !== "object")
         fail("A semantic selector is required.");
-    exactKeys(selector, "pageRange" in selector ? ["pageRange", "layout", "maxChunks", "maxBytes"] : "chunkIds" in selector ? ["chunkIds", "maxChunks", "maxBytes"] : "nodeIds" in selector ? ["nodeIds", "maxChunks", "maxBytes"] : "sectionRange" in selector ? ["sectionRange", "maxChunks", "maxBytes"] : "slideRange" in selector ? ["slideRange", "maxChunks", "maxBytes"] : ["cells", "maxChunks", "maxBytes"]);
+    exactKeys(selector, "definition" in selector ? ["definition", "maxChunks", "maxBytes"] : "objects" in selector ? ["objects", "maxChunks", "maxBytes"] : "pageRange" in selector ? ["pageRange", "layout", "maxChunks", "maxBytes"] : "chunkIds" in selector ? ["chunkIds", "maxChunks", "maxBytes"] : "nodeIds" in selector ? ["nodeIds", "maxChunks", "maxBytes"] : "sectionRange" in selector ? ["sectionRange", "maxChunks", "maxBytes"] : "slideRange" in selector ? ["slideRange", "maxChunks", "maxBytes"] : ["cells", "maxChunks", "maxBytes"]);
     if ("chunkIds" in selector && (!Array.isArray(selector.chunkIds) || selector.chunkIds.some(id => typeof id !== "string")) || "nodeIds" in selector && (!Array.isArray(selector.nodeIds) || selector.nodeIds.some(id => typeof id !== "string")))
         fail("Semantic identities must be string arrays.");
     const manifest = decodeChunkManifest(await store.readManifest()), shared = await store.readStyles(), maximum = selector.maxChunks ?? 32, maximumBytes = selector.maxBytes ?? 64 * 1024 * 1024;
@@ -168,7 +182,27 @@ export async function readSemanticChunk(store: ChunkPackageStore, selector: Sema
         fail("Invalid semantic chunk budget.");
     if (!Number.isSafeInteger(maximumBytes) || maximumBytes < 1 || maximumBytes > 512 * 1024 * 1024)
         fail("Invalid semantic byte budget.");
-    const common = { documentId: manifest.documentId, kind: manifest.kind, versionVector: manifest.versionVector }, reader = new SemanticReadStore(store, maximum, maximumBytes);
+    const targets: AgentReadTarget[] = [];
+    const scope = options.concurrency === "scoped" ? { documentId: manifest.documentId, versionVector: manifest.versionVector, targets, selector } : undefined;
+    const common = { documentId: manifest.documentId, kind: manifest.kind, versionVector: manifest.versionVector, ...(scope ? { scope } : {}) }, reader = new SemanticReadStore(store, maximum, maximumBytes);
+    if ("definition" in selector) {
+        const request = selector.definition;
+        exactKeys(request, ["kind", "id", "sheetId"]);
+        if (typeof request.id !== "string" || !request.id || request.id.length > 1024) fail("Invalid definition identity.");
+        const { id, kind } = request;
+        let value: unknown;
+        if (manifest.kind === "document" && kind === "style")
+            value = readWordStyles(shared.tokens, shared.themeCss).word.metadata.word?.styles.find(style => style.styleId === id);
+        if (manifest.kind === "presentation" && kind === "master") {
+            const metadata = readPresentationStyles(shared.tokens, shared.themeCss).presentation.metadata.presentation;
+            const master = metadata.masters.find(master => master.masterId === id);
+            if (master) value = { master, theme: metadata.themes.find(theme => theme.themeId === master.themeId) };
+        }
+        if (manifest.kind === "workbook")
+            value = workbookSemanticDefinition(readWorkbookV3Styles(shared.tokens), kind, id, request.sheetId);
+        if (value === undefined) fail("Unknown definition in the requested scope.");
+        return { ...common, chunks: [], definition: value as KernelValue };
+    }
     if ("cells" in selector) {
         if (manifest.kind !== "workbook")
             fail("A cell selector requires a workbook.");
@@ -197,8 +231,10 @@ export async function readSemanticChunk(store: ChunkPackageStore, selector: Sema
             await session.open(query);
             const cells = [];
             for (let row = query.row; row < query.row + query.rows; row++)
-                for (let column = query.column; column < query.column + query.columns; column++)
+                for (let column = query.column; column < query.column + query.columns; column++) {
                     cells.push({ sheetId: query.sheetId, row, column, cell: await session.getCell(query.sheetId, row, column) });
+                    if (scope) targets.push(cellTarget(session, query.sheetId, row, column));
+                }
             return { ...common, chunks: [], cells };
         }
         finally {
@@ -208,9 +244,18 @@ export async function readSemanticChunk(store: ChunkPackageStore, selector: Sema
     let ids: readonly string[];
     if ("chunkIds" in selector)
         ids = selector.chunkIds;
+    else if ("objects" in selector) {
+        exactKeys(selector.objects, ["chunkId", "nodeIds"]);
+        if (manifest.kind === "workbook" || !Array.isArray(selector.objects.nodeIds) || !selector.objects.nodeIds.length
+            || selector.objects.nodeIds.length > 256 || selector.objects.nodeIds.some(id => typeof id !== "string" || !id))
+            fail("An object selector needs owner and node identities.");
+        ids = [selector.objects.chunkId];
+    }
     else if ("nodeIds" in selector) {
         if (manifest.kind !== "document")
             fail("Node selectors currently require Word's permanent node catalog.");
+        if (!Array.isArray(selector.nodeIds) || selector.nodeIds.length > 256 || selector.nodeIds.some(id => typeof id !== "string" || !id))
+            fail("Invalid Word node selection.");
         const word = readWordStyles(shared.tokens, shared.themeCss).word;
         ids = selector.nodeIds.map(id => word.nodeChunks[id] ?? fail("Unknown Word node identity."));
     }
@@ -238,6 +283,7 @@ export async function readSemanticChunk(store: ChunkPackageStore, selector: Sema
     if (!Array.isArray(ids))
         fail("Chunk selection must be an array.");
     ids = [...new Set(ids)];
+    if (scope && "pageRange" in selector) scope.selector = { chunkIds: ids, maxChunks: maximum, maxBytes: maximumBytes };
     if (ids.length > maximum)
         fail("Semantic selection exceeds its chunk budget.");
     for (const id of ids)
@@ -259,6 +305,7 @@ export async function readSemanticChunk(store: ChunkPackageStore, selector: Sema
                         if (cells.length >= 25000)
                             throw new DocumentError("ResourceLimitExceeded", "Semantic blocks exceed their cell budget.");
                         const row = tile.tileRow * 256 + at % 256, column = tile.tileCol * 32 + Math.floor(at / 256);
+                        if (scope) targets.push(cellTarget(session, location.sheetId, row, column));
                         cells.push({ sheetId: location.sheetId, row, column, cell: await session.getCell(location.sheetId, row, column) });
                     }
             }
@@ -277,18 +324,21 @@ export async function readSemanticChunk(store: ChunkPackageStore, selector: Sema
     const presentationStyles = manifest.kind === "presentation" ? readPresentationStyles(shared.tokens, shared.themeCss) : undefined;
     for (const id of ids) {
         const snapshot = await readIndexedChunk(reader, manifest, id), kernel = createDocumentKernel({ actorId: "node-read", allowDirectCommit: true });
-        kernel.loadChunk(snapshot);
+        kernel.loadDecodedChunk(snapshot);
         const projection = kernel.projectChunk(id);
         const node = (value: WordNodeView | SlideNodeView): SemanticNode => ({ nodeId: value.nodeId, ...(value.text === undefined ? {} : { text: value.text, itemIds: sliceRuns(projection.runs, value.from ?? 0, value.to ?? 0) }), attributes: { ...value.attributes }, properties: value.properties, ...(value.from === undefined || value.to === undefined ? {} : { marks: projection.marks.filter(mark => mark.from < value.to! && mark.to > value.from!).map(mark => ({ ...mark, from: Math.max(mark.from, value.from!) - value.from!, to: Math.min(mark.to, value.to!) - value.from! })) }), ...("runs" in value && value.runs ? { runs: value.runs } : {}), children: value.children.map(node) });
         if (wordStyles) {
             const view = projectWordChunk(projection, wordStyles);
-            const selected = "nodeIds" in selector ? selector.nodeIds.map(id => view.nodes.get(id)).filter((v): v is WordNodeView => !!v) : view.blocks;
+            const selected = "nodeIds" in selector ? selector.nodeIds.map(id => view.nodes.get(id)).filter((v): v is WordNodeView => !!v)
+                : "objects" in selector ? selector.objects.nodeIds.map(nodeId => view.nodes.get(nodeId) ?? fail("Unknown Word object.")) : view.blocks;
             chunks.push({ chunkId: id, nodes: selected.map(node), annotations: view.annotations });
         }
         else {
             const view = projectSlideChunk(projection, presentationStyles!);
-            chunks.push({ chunkId: id, nodes: view.roots.map(node), annotations: view.annotations });
+            const selected = "objects" in selector ? selector.objects.nodeIds.map(nodeId => view.nodes.get(nodeId) ?? fail("Unknown slide object.")) : view.roots;
+            chunks.push({ chunkId: id, nodes: selected.map(node), annotations: view.annotations });
         }
+        if (scope) nodeTargets(kernel, id, chunks[chunks.length - 1]!.nodes, targets);
     }
     return { ...common, chunks };
 }
@@ -341,17 +391,41 @@ export interface AgentPatchOptions {
     readonly mode?: "suggestion_overlay" | "direct_commit";
     readonly allowDirectCommit?: boolean;
     readonly maxOperations?: number;
+    readonly concurrency?: "strict" | "scoped";
+    /** Supplied by the authorized host, never taken from a model command. */
+    readonly scope?: AgentReadScope;
+    readonly frames?: "both" | "opLog" | "sync" | "none";
 }
 export interface AgentPatchResult {
+    readonly scope?: AgentReadScope;
     readonly operations: readonly OpEnvelope[];
     readonly opLogFrame: Uint8Array;
     readonly syncFrame: Uint8Array;
     readonly branchId: "main" | `sug:${string}`;
     readonly versionVector: VersionVector;
 }
+export type AgentPatchFrames<F extends AgentPatchOptions["frames"]> =
+    Omit<AgentPatchResult, "syncFrame" | "opLogFrame"> &
+    (F extends "both" | "sync" | undefined ? Pick<AgentPatchResult, "syncFrame"> : {}) &
+    (F extends "both" | "opLog" | undefined ? Pick<AgentPatchResult, "opLogFrame"> : {});
+
+/** Recheck inside the host's authorized transaction before appending. No
+ * mutable store capability, model command or principal is granted by a scope. */
+export async function validateAgentPatchForCommit(store: ChunkPackageStore, patch: AgentPatch, options: Pick<AgentPatchOptions, "scope" | "concurrency"> = {}): Promise<void> {
+    if (options.concurrency !== "scoped") return assertPackageVersion(store, patch.documentId, patch.versionVector);
+    await resolveScope(store, patch, options.scope);
+}
+async function resolveScope(store: ChunkPackageStore, patch: AgentPatch, scope?: AgentReadScope) {
+    if (!scope || scope.documentId !== patch.documentId || !sameVector(scope.versionVector, patch.versionVector))
+        throw new DocumentError("RevisionConflict", "Missing or mismatched semantic read scope.");
+    const latest = await readSemanticChunk(store, scope.selector, { concurrency: "scoped" });
+    return { changes: rebaseChanges(scope, latest.scope, patch.operations), current: latest.scope };
+}
+
 /** A detached Session produces exactly the same first-party commands as a human
  * editor. Host persistence and transport are never invoked for candidate edits. */
-export async function buildOpsFromAgentPatch(store: ChunkPackageStore, patch: AgentPatch, options: AgentPatchOptions): Promise<AgentPatchResult> {
+export function buildOpsFromAgentPatch<F extends AgentPatchOptions["frames"] = "both">(store: ChunkPackageStore, patch: AgentPatch, options: AgentPatchOptions & { readonly frames?: F }): Promise<AgentPatchFrames<F>>;
+export async function buildOpsFromAgentPatch(store: ChunkPackageStore, patch: AgentPatch, options: AgentPatchOptions): Promise<AgentPatchFrames<"none"> & Partial<AgentPatchResult>> {
     if (!options?.actorId || !options.agentRunId || !/^[A-Za-z0-9._:-]+$/.test(options.agentRunId))
         fail("Agent actor and a safe run identity are required.");
     if (options.maxOperations !== undefined && (!Number.isSafeInteger(options.maxOperations) || options.maxOperations < 1 || options.maxOperations > 1000000))
@@ -359,29 +433,33 @@ export async function buildOpsFromAgentPatch(store: ChunkPackageStore, patch: Ag
     if (!patch || !Array.isArray(patch.operations) || patch.operations.length > (options.maxOperations ?? 10000))
         fail("Agent patch exceeds its operation budget.");
     exactKeys(patch, ["documentId", "versionVector", "operations"]);
-    exactKeys(options, ["actorId", "agentRunId", "mode", "allowDirectCommit", "maxOperations"]);
+    exactKeys(options, ["actorId", "agentRunId", "mode", "allowDirectCommit", "maxOperations", "frames", "concurrency", "scope"]);
+    if (!["strict", "scoped"].includes(options.concurrency ?? "strict") || !["both", "opLog", "sync", "none"].includes(options.frames ?? "both"))
+        fail("Unknown concurrency or frame selection.");
     for (const change of patch.operations)
         validatePatchOperation(change);
     validateKernelValue(patch as unknown as KernelValue);
-    const manifest = decodeChunkManifest(await store.readManifest());
-    if (patch.documentId !== manifest.documentId || !sameVector(patch.versionVector, manifest.versionVector))
+    const detached = new DetachedChunkStore(store), manifest = decodeChunkManifest(await detached.readManifest());
+    if (patch.documentId !== manifest.documentId || (options.concurrency !== "scoped" && !sameVector(patch.versionVector, manifest.versionVector)))
         throw new DocumentError("RevisionConflict", "Agent patch targets a stale package version.");
     const mode = options.mode ?? "suggestion_overlay", branchId = mode === "direct_commit" ? "main" : `sug:${options.agentRunId}` as const;
     if (!["suggestion_overlay", "direct_commit"].includes(mode) || mode === "direct_commit" && options.allowDirectCommit !== true)
         fail("Agent direct commit requires explicit host authorization.");
-    const detached = new DetachedChunkStore(store), captured: OpEnvelope[] = [], transport: SyncTransport = { connect: async () => { }, disconnect() { }, sendPresence() { }, onPresence: () => () => { }, onSyncFrame: () => () => { }, sendSyncFrame(bytes) {
-            const frame = decodeSyncFrame(bytes);
-            if (frame.kind === "opBatch")
-                captured.push(...frame.operations);
-        } };
-    const common = { actorId: options.actorId, actorKind: "agent" as const, allowDirectCommit: true, store: detached, transport, clientOptions: { inlineFallback: true } };
-    const session = manifest.kind === "document" ? createWordKernelSession({ ...common, collaborationMode: mode, agentRunId: options.agentRunId }) : manifest.kind === "presentation" ? createPresentationKernelSession({ ...common, collaborationMode: mode, agentRunId: options.agentRunId }) : createWorkbookKernelSession(common);
+    const scoped = options.concurrency === "scoped" ? await resolveScope(detached, patch, options.scope) : undefined;
+    const changes = scoped?.changes ?? patch.operations;
+    const captured: OpEnvelope[] = [];
+    const common = { actorId: options.actorId, actorKind: "agent" as const, allowDirectCommit: true, store: detached, clientOptions: { inlineFallback: true } };
+    const session = manifest.kind === "document" ? createWordKernelSession({ ...common, collaborationMode: mode, agentRunId: options.agentRunId }) : manifest.kind === "presentation" ? createPresentationKernelSession({ ...common, collaborationMode: mode, agentRunId: options.agentRunId }) : createWorkbookKernelSession({ ...common, onLocalOperations(ops) { for (const op of ops) captured.push(op); } });
     try {
-        await session.open();
-        if ("connect" in session)
-            await session.connect();
+        if ("connect" in session) await session.open({ initialChunkIds: [] });
+        else {
+            const cell = changes.find(change => change.op === "cell");
+            await session.open(cell ? { sheetId: cell.sheetId, row: cell.row, column: cell.column, rows: 1, columns: 1 } : undefined);
+        }
         const references = manifest.kind === "workbook" ? new WorkbookFormulaBridge((session as ReturnType<typeof createWorkbookKernelSession>).store) : undefined;
-        for (const change of patch.operations) {
+        const emitted = manifest.kind === "workbook" ? captured : detached.operations;
+        const sources: AgentPatchOperation[] = [];
+        for (const change of changes) {
             if (manifest.kind === "document") {
                 const word = session as ReturnType<typeof createWordKernelSession>;
                 if ((change.op === "replaceText" || change.op === "formatText") && change.chunkId && word.getStyles().word.nodeChunks[change.nodeId] !== change.chunkId)
@@ -417,12 +495,16 @@ export async function buildOpsFromAgentPatch(store: ChunkPackageStore, patch: Ag
             }
             else
                 fail("The patch command is invalid for Workbook.");
+            if (scoped) while (sources.length < emitted.length) sources.push(change);
         }
-        await assertPackageVersion(store, manifest.documentId, manifest.versionVector);
-        const operations = [...new Map([...detached.operations, ...captured].map(op => [JSON.stringify([op.opId.actor, op.opId.seq]), op])).values()];
+        await validateAgentPatchForCommit(store, patch, options);
+        const operations = scoped ? attachConditions(scoped.current, emitted, sources) : emitted;
         if (operations.some(op => op.branchId !== branchId || op.actorKind !== "agent" || op.agentRunId !== options.agentRunId))
             fail("Generated operations lost their Agent attribution.");
-        return { operations, opLogFrame: encodeOpLogFrame(operations), syncFrame: encodeSyncFrame({ kind: "opBatch", operations }), branchId, versionVector: manifest.versionVector };
+        const frames = options.frames ?? "both";
+        return { operations, branchId, versionVector: manifest.versionVector, ...(scoped ? { scope: scoped.current } : {}),
+            ...(frames === "both" || frames === "opLog" ? { opLogFrame: encodeOpLogFrame(operations) } : {}),
+            ...(frames === "both" || frames === "sync" ? { syncFrame: encodeSyncFrame({ kind: "opBatch", operations }) } : {}) };
     }
     catch (error) {
         if (error instanceof DocumentError)

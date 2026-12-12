@@ -345,6 +345,12 @@ export class FugueText {
     }
     return { kind: "text-insert", left, right, text };
   }
+  visibleRuns(from: number, to: number): KernelTextRun[] {
+    return this.deletePayload(from, to).spans.map(({ start, length }) => {
+      const { run, offset } = this.find(start)!;
+      return { start, deleted: false, text: run.text.slice(offset, offset + length) };
+    });
+  }
   deletePayload(from: number, to: number): Extract<KernelOpPayload, { kind: "text-delete" }> {
     if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 0 || to <= from || to > this.visibleLength) invalid("Deletion requires a nonempty UTF-16 range.");
     const spans: ItemSpan[] = [], found = this.visibleAt(from), order = this.order();
@@ -373,6 +379,19 @@ export class FugueText {
     const result: { start: ItemId; length: number; from: number }[] = []; let from = 0;
     for (const run of this.order()) if (!run.deletions.size) { result.push({ start: run.start, length: run.length, from }); from += run.length; }
     return result;
+  }
+  /** Unlike a surviving annotation anchor, a replacement must still own
+   * every item in the original interval, in order, without an insertion. */
+  matchesInterval(span: ItemSpan): boolean {
+    const { start, length } = span;
+    const range = this.positions(start, { actor: start.actor, seq: start.seq + length - 1 });
+    if (!range || range.live !== length) return false;
+    let seq = start.seq;
+    for (const part of this.deletePayload(range.from, range.to).spans) {
+      if (part.start.actor !== start.actor || part.start.seq !== seq) return false;
+      seq += part.length;
+    }
+    return true;
   }
   isSpanVisible(span: ItemSpan): boolean {
     let seq = span.start.seq, remaining = span.length;

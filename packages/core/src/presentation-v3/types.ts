@@ -52,6 +52,7 @@ export interface PresentationSharedData {
     readonly stylePaths: readonly string[];
     readonly assets: Readonly<Record<string, PresentationCasReference>>;
     readonly collaboration?: {
+        readonly pendingHunks?: import("../kernel/review-index.js").ReviewDirectory;
         readonly branchChunks: Readonly<Record<string, readonly string[]>>;
         readonly agentRunChunks: Readonly<Record<string, readonly string[]>>;
     };

@@ -1,6 +1,7 @@
 import { normalizeCss } from "../document/css.js";
 import { DEFAULT_DOCUMENT_READ_LIMITS } from "../document/validation.js";
 import { OpEnvelopeSchema } from "../chunk-package/schema.js";
+import { ReviewDirectorySchema } from "../kernel/review-index.js";
 import { z } from "zod";
 import { DocumentError } from "../errors.js";
 import { validateKernelValue } from "../chunk-package/kernel-value.js";
@@ -69,7 +70,9 @@ export function validatePresentationSharedData(value: unknown): asserts value is
             if (!plain(map) || Object.values(map).some(ids => !Array.isArray(ids) || !ids.every(chunk => typeof chunk === "string" && chunks.has(chunk))))
                 throw new DocumentError("InvalidDocument", "Invalid collaboration chunk index.");
         }
-        if (Object.keys(value.collaboration).some(k => !own({ branchChunks: true, agentRunChunks: true }, k)))
+        if (value.collaboration.pendingHunks !== undefined && ReviewDirectorySchema.parse(value.collaboration.pendingHunks).some(entry => !chunks.has(entry[2])))
+            throw new DocumentError("InvalidDocument", "Invalid hunk routing index.");
+        if (Object.keys(value.collaboration).some(k => !own({ pendingHunks: true, branchChunks: true, agentRunChunks: true }, k)))
             throw new DocumentError("InvalidDocument", "Unknown collaboration field.");
     }
 }

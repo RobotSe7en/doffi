@@ -7,7 +7,7 @@ import type { RibbonCatalogSection } from "../ribbon-catalog.js";
 import type { WordWorkbenchRuntime } from "./WordWorkbench.js";
 const layout: readonly RibbonCatalogSection[] = [
   ["表", ["属性", "table", "table-properties"], ["删除表格", "close", "table-delete"]],
-  ["绘制", ["绘制表格", "pen", "draw-table"], ["擦除", "eraser"]],
+  ["绘制", ["绘制表格", "pen", "draw-table"], ["擦除", "eraser", "erase-table"]],
   [
     "行和列",
     {

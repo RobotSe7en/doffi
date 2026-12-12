@@ -35,6 +35,7 @@ export {
 } from "./contracts/drawing.js";
 export * from "./contracts/presentation.js";
 export type { DrawingTextProperties } from "./contracts/drawing.js";
+export { ChartAppearanceSchema } from "./contracts/chart.js";
 export type { ChartAppearance } from "./contracts/chart.js";
 export * from "./contracts/workbook.js";
 export * from "./contracts/annotations.js";

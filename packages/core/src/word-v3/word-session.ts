@@ -1,3 +1,4 @@
+import { ReviewIndex } from "../kernel/review-index.js";
 import { drawingGroup, fixedDrawing, groupSource, ungroupedGeometry } from "./drawing-groups.js";
 import type { WordDrawingMeasurements } from "./drawing-groups.js";
 import { diffWordText } from "./parity-diff.js";
@@ -36,7 +37,6 @@ import { decodeSyncFrame, encodeSyncFrame } from "../chunk-package/sync-codec.js
 import type { ChunkManifest } from "../chunk-package/schema.js";
 import { ItemRangeAnchorSchema } from "../chunk-package/schema.js";
 import type { ActorPresence, AssetStreamProvider, BranchId, ChunkProjectionSnapshot, ChunkStore, ItemId, ItemRangeAnchor, ItemSpan, KernelActorOptions, KernelApplyResult, KernelMarkKey, KernelOpOptions, KernelOpPayload, KernelValue, MovableContainerAnchor, OpEnvelope, SyncTransport } from "../kernel/types.js";
-import { createDocumentKernel } from "../kernel/document-kernel.js";
 import { itemKey } from "../kernel/fugue-text.js";
 import { expandWordRevisionGroups } from "../word-revision-groups.js";
 import type { WordMetadata } from "../contracts/word.js";
@@ -342,6 +342,8 @@ export class WordKernelSession {
   private readonly bookmarkTargetChunks = new Set<string>();
   private readonly chunkHeadings = new Map<string, WordChunkView["headings"]>();
   private readonly agentRunChunks = new Map<string, Set<string>>();
+  private readonly pendingOperations = new Map<string, OpEnvelope>();
+  private readonly reviews = new ReviewIndex("word-command:");
   private readonly branchChunks = new Map<string, Set<string>>();
   private connected = false;
   private syncError: unknown;
@@ -367,6 +369,7 @@ export class WordKernelSession {
     this.baseStyles = this.styles;
     this.styles.word.chunks.forEach((chunk, index) => this.chunkOrder.set(chunk.chunkId, index));
     for (const target of Object.values(this.styles.word.bookmarkTargets ?? {})) this.bookmarkTargetChunks.add(target.chunkId);
+    this.reviews.seed(this.styles.word.collaboration?.pendingHunks);
     for (const [id, chunks] of Object.entries(this.styles.word.collaboration?.agentRunChunks ?? {}))
       this.agentRunChunks.set(id, new Set(chunks));
     for (const [id, chunks] of Object.entries(this.styles.word.collaboration?.branchChunks ?? {}))
@@ -446,7 +449,9 @@ export class WordKernelSession {
   }
   private observe(operations: readonly OpEnvelope[]): void {
     for (const op of operations) {
-      if (op.actorKind === "agent" && op.agentRunId) {
+      this.reviews.observe(op);
+      if (op.branchId !== "main") this.pendingOperations.set(itemKey(op.opId), op);
+      if (op.branchId === "main" && op.actorKind === "agent" && op.agentRunId) {
         const chunks = this.agentRunChunks.get(op.agentRunId) ?? new Set<string>();
         chunks.add(op.chunkId);
         this.agentRunChunks.set(op.agentRunId, chunks);
@@ -494,6 +499,7 @@ export class WordKernelSession {
       const tail = bytes.opLog?.length ? decodeOpLogFrame(bytes.opLog) : [];
       if (tail.some(op => op.chunkId !== chunkId)) fail("Word delta identity does not match its chunk.");
       let projection = await this.client.loadChunk(chunkId, bytes.snapshot ?? encodeChunkSnapshot({ formatVersion: 2, chunkId, operations: [], versionVector: {} }));
+      for (const hunk of projection.suggestions) if (hunk.status === "pending") this.observe([hunk.operation]);
       this.observe(tail);
       for (const op of tail) this.syncHistory.observe(op);
       if (tail.length) {
@@ -527,8 +533,7 @@ export class WordKernelSession {
     if (inspectDefinitions) this.updateDefinitions(value);
     this.updateOutline(projection.chunkId, value.view);
     this.updateFieldIndices(value.view);
-    for (const op of projection.suggestions)
-      this.observe([op.operation]);
+
     return value;
   }
   /** Project definitions only when this chunk's effective registers changed.
@@ -649,6 +654,8 @@ export class WordKernelSession {
     }
     for (const [id, ops] of chunks)
       await this.store.writeChunkDelta(id, encodeOpLogFrame(ops));
+    for (const op of operations) if (op.payload.kind === "suggestion-status")
+      for (const id of op.payload.hunkIds) this.pendingOperations.delete(id);
   }
   private operationMayIntroduceTable(operation: OpEnvelope): boolean {
     const payload = operation.payload;
@@ -656,9 +663,10 @@ export class WordKernelSession {
     if (payload.kind === "map-set") return payload.key === "tagName" && typeof payload.value === "string" && payload.value.toLowerCase() === "table"
       || payload.key === "opaque" || payload.key === "embeds" && wordSourceHasTable(payload.value);
     if (payload.kind === "suggestion-status" && payload.status === "accepted") {
-      const loaded = this.loaded.get(operation.chunkId); if (!loaded) return true;
-      const ids = new Set(payload.hunkIds), suggestions = loaded.projection.suggestions.filter(hunk => ids.has(hunk.hunkId));
-      return suggestions.length !== ids.size || suggestions.some(hunk => this.operationMayIntroduceTable(hunk.operation));
+      return payload.hunkIds.some(id => {
+        const suggestion = this.pendingOperations.get(id);
+        return !suggestion || this.operationMayIntroduceTable(suggestion);
+      });
     }
     if (payload.kind !== "tree-move" && !(payload.kind === "tree-delete" && !payload.deleted)) return false;
     const loaded = this.loaded.get(operation.chunkId), current = loaded?.view.nodes.get(payload.nodeId);
@@ -2768,55 +2776,22 @@ export class WordKernelSession {
     return this.history(this.redoStack, this.undoStack);
   }
   private manage(kind: "acceptHunk" | "rejectHunk" | "acceptBranch" | "rejectBranch", branchId: `sug:${string}`, hunkId?: string): Promise<void> {
+    return this.reviewSuggestions(branchId, kind === "acceptHunk" || kind === "acceptBranch", hunkId === undefined ? undefined : [hunkId]);
+  }
+  reviewSuggestions(branchId: `sug:${string}`, accept: boolean, ids?: readonly string[]): Promise<void> {
     return this.enqueue(async () => {
-      await this.ensureChunksLoaded([...(this.branchChunks.get(branchId) ?? [])]);
-      const hunks = [...this.loaded.values()].flatMap(loaded => loaded.projection.suggestions).filter(h => h.branchId === branchId), byId = new Map(hunks.map(h => [h.hunkId, h])), accept = kind === "acceptHunk" || kind === "acceptBranch";
-      let result: KernelApplyResult;
-      if (hunkId) {
-        const group = hunks.find(h => {
-          const p = h.operation.payload;
-          return p.kind === "map-set" && p.key.startsWith("word-command:") && Array.isArray(p.value) && p.value.includes(hunkId);
-        });
-        if (group) {
-          // A Word command can contain text + tree + register operations. Review
-          // that set atomically with the existing Phase 1 review algorithm.
-          // This short-lived candidate is discarded immediately after the batch.
-          const selected = new Set([...(group.operation.payload as {
-              value: readonly string[];
-            }).value, group.hunkId]), candidate = createDocumentKernel({ actorId: this.options.actorId, actorKind: this.options.actorKind ?? "human", allowDirectCommit: this.options.allowDirectCommit ?? false, initialSequence: this.sequence, initialClock: this.clock });
-          for (const chunkId of new Set(hunks.filter(h => selected.has(h.hunkId)).map(h => h.chunkId))) {
-            const snapshot = decodeChunkSnapshot(await this.client.exportChunkSnapshot(chunkId));
-            candidate.loadChunk({ ...snapshot, operations: snapshot.operations.filter(op => op.branchId !== branchId || selected.has(itemKey(op.opId)) || byId.get(itemKey(op.opId))?.status !== "pending") });
-          }
-          result = await this.client.applyLocalOps(candidate.manageSuggestionBranch({ kind: accept ? "acceptBranch" : "rejectBranch", branchId }).operations);
-        }
-        else
-          result = await this.client.manageSuggestionBranch({ kind: accept ? "acceptHunk" : "rejectHunk", branchId, hunkId });
-      }
-      else
-        result = await this.client.manageSuggestionBranch({ kind: accept ? "acceptBranch" : "rejectBranch", branchId });
-      this.observe(result.operations);
-      // Map values are deliberately opaque in Phase 1. Word stores typed item
-      // aliases beside its structural properties; the projector selects aliases
-      // by the winning review decision. It never rewrites entire chunk values.
-      const aliases: OpEnvelope[] = [];
-      for (const status of result.operations) {
-        const p = status.payload;
-        if (p.kind !== "suggestion-status" || p.status !== "accepted")
-          continue;
-        const entries = (p.acceptedOps ?? []).flatMap(entry => {
-          const hunk = byId.get(entry.hunkId);
-          return hunk?.operation.payload.kind === "text-insert" ? [{ hunkId: entry.hunkId, source: hunk.operation.opId, target: entry.opId, length: hunk.operation.payload.text.length, clock: status.clock, decision: status.opId }] : [];
-        });
-        if (entries.length) {
-          const root = this.styles.word.chunks.find(d => d.chunkId === status.chunkId)!.rootNodeId;
-          aliases.push(this.allocate(status.chunkId, { kind: "map-set", nodeId: root, key: `word-item-alias:${itemKey(status.opId)}`, value: wordValue(entries) }, { branchId: "main" }));
-        }
-      }
-      if (aliases.length) {
-        const extra = await this.client.applyLocalOps(aliases);
-        result = { applied: result.applied + extra.applied, operations: [...result.operations, ...extra.operations], changedChunkIds: [...new Set([...result.changedChunkIds, ...extra.changedChunkIds])], versionVector: extra.versionVector };
-      }
+      const known = this.branchChunks.get(branchId);
+      // Old single-owner directories can be upgraded without a branch scan.
+      if (ids && known?.size === 1 && ids.some(id => !this.reviews.has(id))) await this.ensureChunksLoaded([...known]);
+      const selection = ids ? this.reviews.select(branchId, ids) : undefined;
+      const chunks = selection?.chunkIds ?? (this.styles.word.collaboration?.pendingHunks === undefined && known
+        ? [...known] : this.reviews.chunks(branchId, known));
+      if (!chunks.length) return;
+      await this.ensureChunksLoaded(chunks);
+      const itemAliases = { prefix: "word" as const, roots: Object.fromEntries(chunks.map(id => [id, this.root(id)])) };
+      const result = await this.client.manageSuggestionBranch(selection
+        ? { kind: accept ? "acceptHunk" : "rejectHunk", branchId, hunkIds: selection.hunkIds, itemAliases }
+        : { kind: accept ? "acceptBranch" : "rejectBranch", branchId, itemAliases });
       await this.finish(result);
     });
   }
@@ -2962,7 +2937,7 @@ export class WordKernelSession {
         const table = descriptor.tableRows ? view.nodes.get(descriptor.tableRows.tableId) : undefined;
         return { ...descriptor, mayHaveTables: view.blocks.some(wordTablePresence), topNodeIds: view.blocks.map(n => n.nodeId), ...(table && descriptor.tableRows ? { tableRows: { ...descriptor.tableRows, to: wordTableLayout(table).rows.length, total: wordTableLayout(table).rows.length } } : {}) };
       });
-      this.styles = setWordStyles(this.styles.tokens, this.styles.themeCss, { ...this.styles.word, chunks, nodeChunks, annotationChunks, annotationFragments, revisionChunks, collaboration: { agentRunChunks: Object.fromEntries([...this.agentRunChunks].map(([id, chunks]) => [id, [...chunks]])), branchChunks: Object.fromEntries([...this.branchChunks].map(([id, chunks]) => [id, [...chunks]])) } });
+      this.styles = setWordStyles(this.styles.tokens, this.styles.themeCss, { ...this.styles.word, chunks, nodeChunks, annotationChunks, annotationFragments, revisionChunks, collaboration: { pendingHunks: this.reviews.directory(), agentRunChunks: Object.fromEntries([...this.agentRunChunks].map(([id, chunks]) => [id, [...chunks]])), branchChunks: Object.fromEntries([...this.branchChunks].map(([id, chunks]) => [id, [...chunks]])) } });
       await this.store.writeStyles(this.styles.tokens, this.styles.themeCss);
       const latest = decodeChunkManifest(await this.store.readManifest()), headings = main.flatMap(v => v.headings);
       const outline = [...latest.outline.filter(entry => !active.has(entry.chunkId)), ...headings].sort((a, b) => this.chunkOrder.get(a.chunkId)! - this.chunkOrder.get(b.chunkId)!);
@@ -2994,7 +2969,7 @@ export class WordKernelSession {
     this.chunkHeadings.clear();
     this.peers.clear();
     this.changeListeners.clear();
-    this.agentRunChunks.clear();
+    this.agentRunChunks.clear(); this.reviews.clear(); this.pendingOperations.clear();
     this.branchChunks.clear();
     this.undoStack.length = 0;
     this.redoStack.length = 0;

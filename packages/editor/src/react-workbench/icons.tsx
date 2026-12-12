@@ -1,5 +1,7 @@
 import type { ReactElement } from "react";
 const paths = {
+  collaboration: "M3 5h11v9H8l-4 4v-4H3Z M16 9h5v10h-2v2l-4-2h-5v-3 M6 9h5",
+  revertRun: "M4 10a8 8 0 1 1 1 7 M4 4v6h6 M12 8v5l3 2",
   launcher: "M5 5h14v14 M9 9l10 10 M12 19h7v-7",
   superscript: "M3 9l8 12 M11 9 3 21 M15 3h6v3l-6 5h6",
   subscript: "M3 3l8 12 M11 3 3 15 M15 13h6v3l-6 5h6",

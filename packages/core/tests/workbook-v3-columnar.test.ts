@@ -46,3 +46,30 @@ it("rejects invalid error payloads and unknown styles before allocating or parti
       { ...envelope, clock: 2, opId: { actor: "r", seq: 2 }, payload: { kind: "map-set", nodeId: "0.1", key: "cell", value: { sheetId: "s1", row: 0, column: 1, cell: { value: 2, styleId: 1000 } } } },
     ])).rejects.toThrow(); expect((await session.getCell("s1", 0, 0)).value).toBe(2); await session.dispose();
 });
+
+it("Wave 0 commits a cross-tile branch in one calculation, notification, batch and undo step", async () => {
+    const sendSyncFrame = vi.fn(), session = createWorkbookKernelSession({ actorId: "human", store: await fixture(),
+        clientOptions: { inlineFallback: true }, transport: { connect: async () => {}, disconnect() {}, sendSyncFrame,
+            sendPresence() {}, onSyncFrame: () => () => {}, onPresence: () => () => {} } });
+    await session.open();
+    const ops = [0, 300, 599].map((row, i) => ({ branchId: "sug:many" as const, agentRunId: "many", actorKind: "agent" as const,
+        opId: { actor: "robot", seq: i + 1 }, clock: i + 2, chunkId: "s1.t" + i + ".0",
+        payload: { kind: "map-set" as const, nodeId: row + ".0", key: "cell", value: { sheetId: "s1", row, column: 0, cell: { value: 20 + i } } } }));
+    await session.applyRemoteOps(ops);
+    const change = vi.fn(), calc = vi.spyOn(WorkbookFormulaBridge.prototype, "recalculate");
+    session.onChange(change); sendSyncFrame.mockClear();
+    const values = () => Promise.all([0, 300, 599].map(row => session.getCell("s1", row, 0).then(cell => cell.value)));
+    await session.acceptBranch("sug:many");
+    expect([calc, change, sendSyncFrame].map(spy => spy.mock.calls.length)).toEqual([1, 1, 1]);
+    expect(await values()).toEqual([20, 21, 22]);
+    expect(session.suggestions()).toEqual([]);
+    await session.undo(); expect(await values()).toEqual([2, 3, 4]); expect(session.canUndo).toBe(false);
+    await session.redo(); expect(await values()).toEqual([20, 21, 22]);
+    await session.applyRemoteOps(ops.map((op, i) => ({ ...op, opId: { actor: "robot", seq: 4 + i }, clock: 50 + i })));
+    change.mockClear(); sendSyncFrame.mockClear(); calc.mockClear();
+    await session.rejectBranch("sug:many");
+    expect([calc, change, sendSyncFrame].map(spy => spy.mock.calls.length)).toEqual([1, 1, 1]);
+    await session.undo(); expect(session.suggestions()).toHaveLength(3);
+    await session.redo(); expect(session.suggestions()).toHaveLength(0);
+    calc.mockRestore(); await session.dispose();
+});

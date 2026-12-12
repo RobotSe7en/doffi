@@ -12,6 +12,7 @@ import { useWorkbenchStyle } from "./style-inject.js";
 import { workbenchChromeStyles } from "./styles.js";
 import { RibbonTool, useWorkbenchCommands, WorkbenchCommandContext } from "./RibbonPrimitives.js";
 import { OfficeMenu } from "./OfficeMenu.js";
+import { CollaborationDrawer } from "./CollaborationDrawer.js";
 import { OfficeIcon } from "./icons.js";
 const useSafeLayoutEffect =
   typeof document === "undefined" ? useEffect : useLayoutEffect;
@@ -193,6 +194,8 @@ export function OfficeChrome(props: OfficeChromeProps): ReactElement {
       view.removeEventListener("blur", blur);
     };
   }, [props.kind]);
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const collaboration = props.hostActions?.collaboration;
   const commands = useWorkbenchCommands(props.target);
   const commandContext = useMemo(() => ({ target: props.target, commands }), [props.target, commands]);
   const command = (id: string) => commands.find((item) => item.id === id);
@@ -358,6 +361,10 @@ export function OfficeChrome(props: OfficeChromeProps): ReactElement {
           <h1>{props.title ?? "未命名"}</h1>
         </div>
         <div className="wb-header-actions">
+          {collaboration && <button type="button" aria-label="协作审阅" title="协作审阅" aria-expanded={reviewOpen}
+            disabled={props.busy || props.composing} onClick={() => setReviewOpen(open => !open)}>
+            <OfficeIcon name="collaboration" size={17} />
+          </button>}
           <button
             type="button"
             aria-label="批注"
@@ -472,7 +479,12 @@ export function OfficeChrome(props: OfficeChromeProps): ReactElement {
           </div>
         ))}
       </div>
-      <div className="wb-content">{props.children}</div>
+      <div className="wb-content">
+        {props.children}
+        {collaboration && reviewOpen && <CollaborationDrawer collaboration={collaboration}
+          disabled={mode === "readonly" || !!props.busy || !!props.composing}
+          onClose={() => setReviewOpen(false)} {...(props.onError ? { onError: props.onError } : {})} />}
+      </div>
       <footer className="wb-status" role="status">
         {props.status}
       </footer>

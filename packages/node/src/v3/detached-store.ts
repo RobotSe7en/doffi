@@ -1,4 +1,4 @@
-import { decodeChunkManifest, decodeOpLogFrame, encodeStyleTokens, encodeThemeCss, DocumentError } from "@doffi/core";
+import { decodeChunkManifest, decodeOpLogFrame, DocumentError } from "@doffi/core";
 import type { ChunkPackageStore, ChunkStyleTokens, OpEnvelope } from "@doffi/core";
 /** Candidate writes are isolated from the host's authoritative package. No
  * digest or durable snapshot is produced while validating an Agent patch. */
@@ -16,18 +16,22 @@ export class DetachedChunkStore implements ChunkPackageStore {
     }>();
     private readonly overlays = new Map<string, Uint8Array>();
     constructor(readonly source: ChunkPackageStore) { }
-    async readManifest(): Promise<Uint8Array> { return (this.manifest ?? await this.source.readManifest()).slice(); }
+    async readManifest(): Promise<Uint8Array> { return (this.manifest ??= await this.source.readManifest()).slice(); }
     async writeManifest(bytes: Uint8Array): Promise<void> { decodeChunkManifest(bytes); this.manifest = bytes.slice(); }
-    async readStyles(): Promise<{
-        tokens: ChunkStyleTokens;
-        themeCss: string;
-    }> { const data = this.styles ?? await this.source.readStyles(); return { tokens: JSON.parse(JSON.stringify(data.tokens)) as ChunkStyleTokens, themeCss: data.themeCss }; }
-    async writeStyles(tokens: ChunkStyleTokens, themeCss: string): Promise<void> { const encodedTokens = encodeStyleTokens(tokens), encodedTheme = encodeThemeCss(themeCss); this.styles = { tokens: JSON.parse(new TextDecoder().decode(encodedTokens)) as ChunkStyleTokens, themeCss: new TextDecoder().decode(encodedTheme) }; }
+    // Session commands replace modified metadata paths. Keep the immutable
+    // shared tree for the lifetime of this candidate, never across requests.
+    async readStyles(): ReturnType<ChunkPackageStore["readStyles"]> {
+        return this.styles ??= await this.source.readStyles();
+    }
+    async writeStyles(tokens: ChunkStyleTokens, themeCss: string): Promise<void> {
+        this.styles = { tokens: { ...tokens }, themeCss };
+    }
     async readChunk(id: string): Promise<{
         snapshot?: Uint8Array;
         opLog?: Uint8Array;
     }> {
-        const item = this.chunks.get(id) ?? await this.source.readChunk(id);
+        let item = this.chunks.get(id);
+        if (!item) { item = await this.source.readChunk(id); this.chunks.set(id, item); }
         return { ...(item.snapshot ? { snapshot: new Uint8Array(item.snapshot) } : {}), ...(item.opLog ? { opLog: new Uint8Array(item.opLog) } : {}) };
     }
     async writeChunkDelta(id: string, bytes: Uint8Array): Promise<void> {

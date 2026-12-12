@@ -36,6 +36,9 @@ export interface OpEnvelope {
   readonly opId: ItemId; readonly clock: number; readonly chunkId: string;
   readonly branchId: BranchId; readonly actorKind: ActorKind;
   readonly agentRunId?: string; readonly payload: KernelOpPayload;
+  /** Optimistic preconditions checked at the host commit and review boundaries,
+   * never during replica replay. null means an unwritten register. */
+  readonly condition?: { readonly previous?: ItemId | null; readonly nodeId?: string; readonly spans?: readonly ItemSpan[]; readonly marks?: readonly ItemId[] };
 }
 export interface ActorPresence {
   readonly actorId: string; readonly actorKind: ActorKind; readonly displayName?: string;
@@ -104,14 +107,26 @@ export interface ChunkProjectionSnapshot {
 export interface KernelApplyResult { readonly applied: number; readonly changedChunkIds: readonly string[]; readonly versionVector: VersionVector; readonly operations: readonly OpEnvelope[] }
 export interface KernelSyncDelta extends KernelApplyResult { readonly presence?: ActorPresence; readonly requestedChunkIds?: readonly string[] }
 export interface OpenKernelSummary { readonly documentId: string; readonly kind: "document" | "presentation" | "workbook"; readonly chunkIds: readonly string[]; readonly outline: DocumentOutline }
-export interface SemanticSliceQuery { readonly chunkIds: readonly string[]; readonly branchId?: BranchId }
+export type SemanticDefinitionKind = "style" | "name" | "table" | "rule" | "master";
+export type SemanticTarget =
+  | { readonly kind: "paragraph" | "object"; readonly chunkId: string; readonly nodeId: string }
+  | { readonly kind: "definition"; readonly chunkId: string; readonly definition: SemanticDefinitionKind; readonly id: string; readonly sheetId?: string | undefined }
+  | { readonly kind: "cells"; readonly chunkId: string; readonly sheetId: string; readonly row: number; readonly column: number; readonly rows: number; readonly columns: number };
+export type SemanticSliceQuery = ViewportProjectionRequest | {
+  readonly targets: readonly SemanticTarget[];
+  readonly branchId?: BranchId;
+};
 export interface SemanticSliceResult { readonly chunks: readonly ChunkProjectionSnapshot[] }
 export interface ViewportProjectionRequest { readonly chunkIds: readonly string[]; readonly branchId?: BranchId }
 /** Binary frame buffer ownership moves to the receiver when sent over Worker RPC. */
 export interface ViewportProjectionTransfer { readonly frame: Uint8Array; readonly chunkIds: readonly string[] }
-export type SuggestionBranchCommand =
+export type SuggestionBranchCommand = {
+  /** Formats with persistent ItemId references in opaque map values. */
+  readonly itemAliases?: { readonly prefix: "word" | "presentation"; readonly roots: Readonly<Record<string, string>> };
+} & (
   | { readonly kind: "acceptBranch" | "rejectBranch"; readonly branchId: `sug:${string}` }
-  | { readonly kind: "acceptHunk" | "rejectHunk"; readonly branchId: `sug:${string}`; readonly hunkId: string };
+  | { readonly kind: "acceptHunk" | "rejectHunk"; readonly branchId: `sug:${string}`; readonly hunkId: string }
+  | { readonly kind: "acceptHunk" | "rejectHunk"; readonly branchId: `sug:${string}`; readonly hunkIds: readonly string[] });
 export interface CompactionStats { readonly runsBefore: number; readonly runsAfter: number; readonly tombstonesRemoved: number }
 export interface KernelActorOptions {
   readonly actorId: string; readonly actorKind?: ActorKind; readonly allowDirectCommit?: boolean;
@@ -122,6 +137,7 @@ export interface KernelOpOptions { readonly branchId?: BranchId; readonly agentR
 export interface KernelCompactionOptions { readonly confirmedVector: VersionVector; readonly activeAnchors?: readonly ItemRangeAnchor[] }
 /** Synchronous pure document state; no transport, storage, agent loop or global room state. */
 export interface DocumentKernel {
+  registerChunk(chunkId: string): void;
   createLocalOp(chunkId: string, payload: KernelOpPayload, options?: KernelOpOptions): OpEnvelope;
   applyLocalOps(operations: readonly OpEnvelope[]): KernelApplyResult;
   applyRemoteOps(operations: readonly OpEnvelope[]): KernelApplyResult;
@@ -139,6 +155,7 @@ export type KernelCodecKind = "ts-pure" | "wasm-single-thread";
 export interface KernelEngine {
   readonly codecKind: KernelCodecKind;
   openPackage(manifestBytes: Uint8Array): Promise<OpenKernelSummary>;
+  registerChunk(chunkId: string): Promise<void>;
   loadChunk(chunkId: string, bytes: Uint8Array): Promise<ChunkProjectionSnapshot>;
   readOutline(): Promise<DocumentOutline>;
   querySemanticSlice(query: SemanticSliceQuery): Promise<SemanticSliceResult>;

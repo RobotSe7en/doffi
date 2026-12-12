@@ -375,3 +375,35 @@ it("keeps host file-menu controls visible on 390px screens",async()=>{
  const h=await createWorkbenchV3Browser({entry:sharedEntry,viewport:{width:390,height:844}});
  try{const result=await h.page.evaluate(()=>{const a=(window as any).shared,m=a.mount(a.OfficeChrome,{kind:"document",tabs:[],hostActions:{headerExtras:a.createElement("select",{"aria-label":"宿主示例"},a.createElement("option",{value:"one"},"示例一"))}});a.flushSync(()=>m.host.querySelector('[aria-label="文件菜单"]').click());const input=m.host.querySelector('[aria-label="宿主示例"]'),box=input.getBoundingClientRect();const value={width:box.width,height:box.height};m.dispose();return value;});expect(result.width).toBeGreaterThan(0);expect(result.height).toBeGreaterThan(0);expect(h.errors).toEqual([]);}finally{await h.close();}
 });
+
+it("Wave 0 routes only selected permitted changes, protects composition and dispatches a single run reversion", async () => {
+  const h = await createWorkbenchV3Browser({ entry: sharedEntry });
+  try {
+    const result = await h.page.evaluate(async () => {
+      const a = (window as any).shared, calls: unknown[] = [];
+      const collaboration = {
+        branches: [{ branchId: "sug:branch", label: "校订", scope: "第 2 节", affectedPages: [7, 8], canReview: true,
+          hunks: [{ hunkId: "one", label: "校正数字" }, { hunkId: "two", label: "修改标题", disabledReason: "没有权限" }] }],
+        runs: [{ agentRunId: "r", label: "校订", canRevert: true }],
+        onReview: async (...args: unknown[]) => { calls.push(args); }, onRevertAgentRun: async (id: string) => { calls.push(id); },
+      };
+      const m = a.mount(a.OfficeChrome, { kind: "document", tabs: [], hostActions: { collaboration } });
+      const click = (node: HTMLButtonElement) => a.flushSync(() => node.click());
+      click(m.host.querySelector('[aria-label="协作审阅"]'));
+      const pane = m.host.querySelector(".wb-collaboration"), checks = pane.querySelectorAll("input");
+      click(checks[0]); const selected = [...checks].map(c => c.checked);
+      m.update({ composing: true });
+      click(pane.querySelector("button"));
+      const blocked = calls.length === 0;
+      m.update({ composing: false });
+      click(pane.querySelector("button"));
+      await new Promise(resolve => setTimeout(resolve, 30));
+      click(pane.querySelector("button:last-child:not(fieldset button)"));
+      const pages = pane.textContent.includes("影响页 7、8");
+      m.dispose();
+      return { selected, calls, blocked, pages };
+    });
+    expect(result).toEqual({ selected: [true, true, false], calls: [["sug:branch", true, ["one"]], "r"], blocked: true, pages: true });
+    expect(h.errors).toEqual([]);
+  } finally { await h.close(); }
+});

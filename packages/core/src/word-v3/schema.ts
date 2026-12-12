@@ -1,3 +1,4 @@
+import { ReviewDirectorySchema } from "../kernel/review-index.js";
 import { z } from "zod";
 import { SuggestionBranchIdSchema } from "../chunk-package/schema.js";
 import { WordNativeContentSchema, WordStyleSchema, WordThemeSchema } from "../contracts/word.js";
@@ -21,7 +22,7 @@ export const WordSharedDataSchema: z.ZodType<WordSharedData> = z.strictObject({
     overlayRules: z.string().optional(),
   }).optional(),
   chunks: z.array(z.strictObject({ chunkId: chunk, rootNodeId: id, ownerNodeId: id, sectionIndex: natural.optional(), storyIds: z.array(id), topNodeIds: z.array(id), mayHaveTables: z.boolean().optional(), hasDirectoryEntries: z.boolean().optional(), tableRows: z.strictObject({ tableId: id, from: natural, to: natural, total: natural }).optional(), numberingStart: z.record(id, z.array(z.number().int().safe())), numberingEffects:z.record(id,z.array(z.strictObject({increment:natural,reset:z.number().int().safe().optional()})).max(9)).optional(), seqStart: z.record(id, z.number().int().safe()).optional(), seqEffects: z.record(id, z.strictObject({ reset: z.number().int().safe().optional(), increment: natural })).optional() })),
-  collaboration: z.strictObject({ agentRunChunks: z.record(id, z.array(chunk)), branchChunks: z.record(SuggestionBranchIdSchema, z.array(chunk)) }).optional(),
+  collaboration: z.strictObject({ pendingHunks: ReviewDirectorySchema.optional(), agentRunChunks: z.record(id, z.array(chunk)), branchChunks: z.record(SuggestionBranchIdSchema, z.array(chunk)) }).optional(),
   bookmarkTargets: z.custom<WordSharedData["bookmarkTargets"]>().optional(),
   nodeChunks: z.custom<WordSharedData["nodeChunks"]>(), assets: z.record(PackagePathSchema, z.strictObject({ path: PackagePathSchema, sha256: z.string().regex(/^[a-f0-9]{64}$/), mimeType: id, byteLength: natural })), stylePaths: z.array(PackagePathSchema), revisionChunks: z.custom<WordSharedData["revisionChunks"]>(), annotationChunks: z.custom<WordSharedData["annotationChunks"]>(), annotationFragments: z.custom<WordSharedData["annotationFragments"]>().optional(), blocksPerChunk: natural.min(1),
 }).superRefine((data, ctx) => {
@@ -48,6 +49,6 @@ export const WordSharedDataSchema: z.ZodType<WordSharedData> = z.strictObject({
         && keys.every(key => Object.prototype.hasOwnProperty.call(target, key) && typeof target[key] === "string" && target[key].length > 0 && target[key].length <= 1024) && chunks.has(target.chunkId));
     if (!valid) ctx.addIssue({ code: "custom", message: "Bookmark targets must reference declared chunks." });
   }
-  if (!record(data.nodeChunks, false) || !record(data.revisionChunks, true) || !record(data.annotationChunks, false) || data.annotationFragments !== undefined && !record(data.annotationFragments, true))
+  if (data.collaboration?.pendingHunks?.some(entry => !chunks.has(entry[2])) || !record(data.nodeChunks, false) || !record(data.revisionChunks, true) || !record(data.annotationChunks, false) || data.annotationFragments !== undefined && !record(data.annotationFragments, true))
     ctx.addIssue({ code: "custom", message: "Word indices must contain safe keys and reference declared chunks." });
 }) as z.ZodType<WordSharedData>;

@@ -127,6 +127,7 @@ export function createKernelClient(options: KernelClientOptions = {}): KernelCli
 }
 function wrap(codecKind: KernelCodecKind, request: (method: KernelMethod, args: readonly unknown[], execution?: KernelExecution) => Promise<unknown>): unknown {
   return { codecKind, request,
+    registerChunk: (id: string) => request("registerChunk", [id]),
     openPackage: (bytes: Uint8Array) => request("openPackage", [bytes]), loadChunk: (id: string, bytes: Uint8Array) => request("loadChunk", [id, bytes]),
     readOutline: () => request("readOutline", []), querySemanticSlice: (query: unknown) => request("querySemanticSlice", [query]),
     applyLocalOps: (ops: unknown) => request("applyLocalOps", [ops]), applyRemoteFrame: (bytes: Uint8Array) => request("applyRemoteFrame", [bytes]),

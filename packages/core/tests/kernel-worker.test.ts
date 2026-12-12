@@ -191,3 +191,67 @@ describe("route C kernel engine and classic Worker", () => {
     expect((await client.openPackage(manifest())).documentId).toBe("test"); await client.dispose();
   });
 });
+
+it("Wave 0 registers one additional chunk and reviews exact multi-hunk commands over Worker RPC", async () => {
+  const [a, b] = channel(), engine = createKernelEngine({ actorId: "review" }), server = createKernelWorkerServer(b, engine);
+  const client = createKernelClient({ actorId: "review", createWorker: () => a });
+  try {
+    await client.openPackage(manifest());
+    const kernel = createDocumentKernel({ actorId: "editor" });
+    kernel.insertText("one", 0, "A");
+    await client.loadChunk("one", encodeChunkSnapshot(kernel.exportChunk("one")));
+    const load = vi.spyOn(engine, "loadChunk"), save = vi.spyOn(engine, "exportChunkSnapshot"), open = vi.spyOn(engine, "openPackage");
+    await client.registerChunk("three");
+    await expect(client.registerChunk("three")).rejects.toThrow();
+    await expect(client.registerChunk("../bad")).rejects.toThrow();
+    expect([open, load, save].map(spy => spy.mock.calls.length)).toEqual([0, 0, 0]);
+    await client.loadChunk("three", encodeChunkSnapshot(kernel.exportChunk("three")));
+    const agent = createDocumentKernel({ actorId: "agent", actorKind: "agent" });
+    const operations = ["one", "three", "one"].map((chunkId, i) =>
+      agent.createLocalOp(chunkId, { kind: "map-set", nodeId: "p", key: "x" + i, value: i }));
+    await client.applyRemoteFrame(encodeSyncFrame({ kind: "opBatch", operations }));
+    const ids = operations.map(op => "5:agent:" + op.opId.seq);
+    const command = { kind: "acceptHunk", branchId: "sug:agent" } as const;
+    await expect(client.manageSuggestionBranch({ ...command, hunkIds: [ids[0]!, "missing"] })).rejects.toThrow();
+    const query = { chunkIds: ["one", "three"] };
+    expect((await client.querySemanticSlice(query)).chunks.every(c => !c.properties.p)).toBe(true);
+    const result = await client.manageSuggestionBranch({ ...command, hunkIds: ids.slice(0, 2) });
+    expect(result.changedChunkIds).toEqual(["one", "three"]);
+    expect((await client.querySemanticSlice(query)).chunks.map(c => c.properties.p)).toEqual([{ x0: 0 }, { x1: 1 }]);
+    expect(save).not.toHaveBeenCalled();
+    expect(load.mock.calls.map(call => call[0])).toEqual(["three"]);
+  } finally { await client.dispose(); server.dispose(); }
+});
+
+it("Wave 0 scopes Worker object subtrees, exact cells and five definition kinds without touching a cold chunk", async () => {
+  const [a, b] = channel(), engine = createKernelEngine(), server = createKernelWorkerServer(b, engine);
+  const client = createKernelClient({ actorId: "reader", createWorker: () => a });
+  try {
+    await client.openPackage(manifest());
+    const source = createDocumentKernel({ actorId: "source" });
+    const kinds = ["style", "name", "table", "rule", "master"] as const;
+    source.applyLocalOps([
+      ...["shape", "child", "outside"].map(nodeId => source.createLocalOp("one", { kind: "tree-create", nodeId,
+        parentId: nodeId === "child" ? "shape" : null, nodeKind: "shape", position: nodeId })),
+      ...kinds.map(kind => source.createLocalOp("one", { kind: "map-set", nodeId: "root", key: "record:" + kind + ":shared", value: { kind } })),
+      source.createLocalOp("one", { kind: "map-set", nodeId: "root", key: "record:style:excluded", value: "cold" }),
+      source.createLocalOp("one", { kind: "map-set", nodeId: "child", key: "width", value: 125 }),
+      ...[0, 1].map(row => source.createLocalOp("one", { kind: "map-set", nodeId: row + ".0", key: "cell", value: { sheetId: "s", row } })),
+    ]);
+    await client.loadChunk("one", encodeChunkSnapshot(source.exportChunk("one")));
+    const load = vi.spyOn(engine, "loadChunk");
+    const { chunks: [slice] } = await client.querySemanticSlice({ targets: [
+      { kind: "object", chunkId: "one", nodeId: "shape" },
+      { kind: "cells", chunkId: "one", sheetId: "s", row: 1, column: 0, rows: 1, columns: 1 },
+      ...kinds.map(definition => ({ kind: "definition" as const, chunkId: "one", definition, id: "shared" })),
+    ] });
+    expect(slice!.nodes.map(node => node.nodeId).sort()).toEqual(["child", "shape"]);
+    expect(slice!.properties.child).toEqual({ width: 125 });
+    expect(slice!.properties["1.0"]).toEqual({ cell: { sheetId: "s", row: 1 } });
+    expect(slice!.properties["0.0"]).toBeUndefined();
+    expect(Object.keys(slice!.properties.root!)).toEqual(kinds.map(kind => "record:" + kind + ":shared"));
+    await expect(client.querySemanticSlice({ targets: [{ kind: "paragraph", chunkId: "two", nodeId: "cold" }] })).rejects.toMatchObject({ code: "InvalidOperation" });
+    await expect(client.querySemanticSlice({ targets: [{ kind: "cells", chunkId: "one", sheetId: "s", row: 0, column: 0, rows: 500000, columns: 10 }] })).rejects.toMatchObject({ code: "ResourceLimitExceeded" });
+    expect(load).not.toHaveBeenCalled();
+  } finally { await client.dispose(); server.dispose(); }
+});

@@ -16,3 +16,4 @@ export * from "./OfficeDialog.js";
 export * from "./OfficeFieldList.js";
 export * from "./OfficeDockedPane.js";
 export * from "./icons.js";
+export * from "./CollaborationDrawer.js";

@@ -293,3 +293,28 @@ it("persists validated paint and clones mixed live objects with one undo and no 
     await s.redo(); expect(ids.every(id => s.getSlide("slide.1")!.nodes.has(id))).toBe(true);
     sha.mockRestore(); await s.flush(); await s.dispose();
 });
+
+it("Wave 0 adds a slide without reloading previous slides and reviews a cold object command by ID", async () => {
+    const data = await store(plan(24)), agent = createPresentationKernelSession({ actorId: "robot", actorKind: "agent",
+        agentRunId: "boxes", store: data, clientOptions: { inlineFallback: true } });
+    await agent.open();
+    const first = await agent.insertTextBox("slide.0", "first", { x: 0, y: 0, width: 80, height: 25 });
+    await agent.insertTextBox("slide.23", "last", { x: 0, y: 0, width: 80, height: 25 });
+    const hunk = agent.getSlide("slide.23")!.suggestions[0]!;
+    await agent.flush(); await agent.dispose();
+    const human = session(data);
+    await human.open({ initialChunkIds: ["slide.2", "slide.3"] });
+    const save = vi.spyOn(human.client, "exportChunkSnapshot"), load = vi.spyOn(human.client, "loadChunk");
+    const open = vi.spyOn(human.client, "openPackage"), read = vi.spyOn(data, "readChunk");
+    const id = await human.addSlide();
+    expect(open).not.toHaveBeenCalled();
+    expect(load.mock.calls.map(c => c[0])).toEqual([id]);
+    await human.acceptHunk(hunk.branchId, hunk.hunkId);
+    expect(read.mock.calls.map(c => c[0])).toEqual([id, "slide.23"]);
+    expect(human.getSlide("slide.23")!.suggestions.every(h => h.status === "accepted")).toBe(true);
+    expect(human.getSlide("slide.0")).toBeUndefined();
+    expect(save).not.toHaveBeenCalled();
+    await human.rejectBranch("sug:boxes");
+    expect(human.getSlide("slide.0")!.nodes.has(first)).toBe(false);
+    await human.dispose();
+});

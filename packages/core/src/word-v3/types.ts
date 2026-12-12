@@ -100,6 +100,7 @@ export interface WordSharedData {
   readonly annotationChunks: Readonly<Record<string, string>>;
   readonly annotationFragments?: Readonly<Record<string, readonly string[]>>;
   readonly collaboration?: {
+    readonly pendingHunks?: import("../kernel/review-index.js").ReviewDirectory;
     readonly agentRunChunks: Readonly<Record<string, readonly string[]>>;
     readonly branchChunks: Readonly<Record<string, readonly string[]>>;
   };

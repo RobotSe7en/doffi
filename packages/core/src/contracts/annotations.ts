@@ -36,8 +36,14 @@ export type Anchor = z.infer<typeof AnchorSchema>;
 export const AnnotationStatusSchema = z.enum(["open", "resolved", "closed", "needs_reanchor"]);
 export type AnnotationStatus = z.infer<typeof AnnotationStatusSchema>;
 
-const author = z.strictObject({ name: z.string(), initials: z.string().optional() });
+const author = z.strictObject({ name: z.string(), initials: z.string().optional(), personId: IdentifierSchema.optional() });
+const thread = {
+  threadId: IdentifierSchema.optional(),
+  nativeKind: z.enum(["classic", "modern"]).optional(),
+  modifiedAt: z.string().max(128).optional(),
+};
 const replyIdentity = {
+  ...thread, parentId: IdentifierSchema.optional(),
   replyId: IdentifierSchema, author: author.optional(), date: z.string().optional(), sourceId: IdentifierSchema.optional(),
   status: z.enum(["open", "resolved", "closed"]).optional(),
 };
@@ -47,6 +53,7 @@ export const AnnotationReplySchema = z.union([
 ]);
 export type AnnotationReply = z.infer<typeof AnnotationReplySchema>;
 const annotationIdentity = {
+  ...thread,
   annotationId: IdentifierSchema,
   documentId: IdentifierSchema,
   baseRevision: RevisionSchema,

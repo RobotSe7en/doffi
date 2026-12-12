@@ -17,7 +17,23 @@ export interface WorkbenchCommandTarget {
   ): () => void;
 }
 export type WorkbenchHostAction = () => void | Promise<unknown>;
+export interface CollaborationBranch {
+  readonly branchId: `sug:${string}`;
+  readonly label: string;
+  readonly scope: string;
+  readonly affectedPages?: readonly (number | string)[];
+  readonly canReview: boolean;
+  readonly hunks: readonly { readonly hunkId: string; readonly label: string; readonly disabledReason?: string }[];
+}
+export interface WorkbenchCollaboration {
+  /** The host supplies a bounded review window and rechecks authorization on submit. */
+  readonly branches: readonly CollaborationBranch[];
+  readonly runs?: readonly { readonly agentRunId: string; readonly label: string; readonly canRevert: boolean }[];
+  readonly onReview?: (branchId: `sug:${string}`, accept: boolean, hunkIds: readonly string[]) => Promise<void>;
+  readonly onRevertAgentRun?: (agentRunId: string) => Promise<void>;
+}
 export interface WorkbenchHostActions {
+  readonly collaboration?: WorkbenchCollaboration;
   readonly onNew?: WorkbenchHostAction;
   readonly onOpen?: WorkbenchHostAction;
   readonly onOpenFile?: (file: File) => void | Promise<unknown>;

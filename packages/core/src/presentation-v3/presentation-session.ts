@@ -1,3 +1,4 @@
+import { ReviewIndex } from "../kernel/review-index.js";
 import { compareOperations, itemKey } from "../kernel/fugue-text.js";
 import { createDocumentKernel } from "../kernel/document-kernel.js";
 import { inverse, multiply, point, presentationTransforms } from "./geometry-transforms.js";
@@ -168,6 +169,7 @@ export class PresentationKernelSession {
     get canRedo(): boolean { return this.redoStack.length > 0; }
     private readonly undoStack: History[] = [];
     private readonly redoStack: History[] = [];
+    private readonly reviews = new ReviewIndex("presentation-command:");
     private readonly branches = new Map<string, Set<string>>();
     private readonly runs = new Map<string, Set<string>>();
     private collaborationDirty = false;
@@ -212,13 +214,14 @@ export class PresentationKernelSession {
         this.history.seed(this.manifest.versionVector, this.styles.presentation.slides.map(s => `presentation-import:${s.chunkId}`));
         this.sequence = Math.max(this.options.initialSequence ?? 0, this.manifest.versionVector[this.options.actorId] ?? 0, this.manifest.allocationHighWater?.actors[this.options.actorId] ?? 0);
         this.clock = Math.max(this.options.initialClock ?? 0, this.manifest.allocationHighWater?.clock ?? 0, ...Object.values(this.manifest.chunkIndex).map(c => c.compactedClock ?? 0));
+        this.reviews.seed(this.styles.presentation.collaboration?.pendingHunks);
         for (const [id, chunks] of Object.entries(this.styles.presentation.collaboration?.branchChunks ?? {}))
             this.branches.set(id, new Set(chunks));
         for (const [id, chunks] of Object.entries(this.styles.presentation.collaboration?.agentRunChunks ?? {}))
             this.runs.set(id, new Set(chunks));
         await this.client.openPackage(bytes);
         this.opened = true;
-        const first = this.getSlides()[0], views = await this.ensureChunksLoaded(options.initialChunkIds ?? (first ? [first.chunkId] : []));
+        const first = options.initialChunkIds ? undefined : this.getSlides()[0], views = await this.ensureChunksLoaded(options.initialChunkIds ?? (first ? [first.chunkId] : []));
         if (this.options.transport) {
             this.unsubs.push(this.options.transport.onSyncFrame(frame => { void this.enqueue(() => this.receive(frame)).catch(error => { this.syncError = error; }); }), this.options.transport.onPresence(p => this.peers.set(p.actorId, p)));
             await this.connect();
@@ -233,6 +236,7 @@ export class PresentationKernelSession {
     onChange(listener: (chunkIds: readonly string[]) => void): () => void { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
     allocate(chunkId: string, payload: KernelOpPayload, options: KernelOpOptions = {}): OpEnvelope { const run = options.agentRunId ?? this.options.agentRunId ?? (this.options.actorKind === "agent" ? this.options.actorId : undefined); const op: OpEnvelope = { opId: { actor: this.options.actorId, seq: ++this.sequence }, clock: ++this.clock, chunkId, branchId: options.branchId ?? this.branch(), actorKind: this.options.actorKind ?? "human", ...(run ? { agentRunId: run } : {}), payload }; this.sequence += (payload.kind === "text-insert" ? payload.text.length : 1) - 1; return op; }
     private observe(operations: readonly OpEnvelope[]): void { for (const op of operations) {
+        this.reviews.observe(op);
         this.clock = Math.max(this.clock, op.clock);
         if (op.opId.actor === this.options.actorId)
             this.sequence = Math.max(this.sequence, opEnd(op));
@@ -241,7 +245,7 @@ export class PresentationKernelSession {
             if (!chunks.has(op.chunkId)) { chunks.add(op.chunkId); this.collaborationDirty = true; }
             this.branches.set(op.branchId, chunks);
         }
-        if (op.agentRunId) {
+        if (op.branchId === "main" && op.actorKind === "agent" && op.agentRunId) {
             const chunks = this.runs.get(op.agentRunId) ?? new Set<string>();
             if (!chunks.has(op.chunkId)) { chunks.add(op.chunkId); this.collaborationDirty = true; }
             this.runs.set(op.agentRunId, chunks);
@@ -263,6 +267,7 @@ export class PresentationKernelSession {
             if (tail.some(op => op.chunkId !== chunkId)) fail("The slide delta has another chunk identity.");
             for (const op of tail) if (op.payload.kind === "mark") slideMarkStyle(op.payload.key, op.payload.value);
             const projection = await this.client.loadChunk(chunkId, stored.snapshot ?? encodeChunkSnapshot({ formatVersion: 2, chunkId, operations: [], versionVector: {} }));
+            for (const hunk of projection.suggestions) if (hunk.status === "pending") this.reviews.observe(hunk.operation);
             this.observe(tail);
             for (const op of tail) this.history.observe(op);
             if (tail.length) await this.client.applyRemoteFrame(encodeSyncFrame({ kind: "opBatch", operations: tail }));
@@ -294,10 +299,12 @@ export class PresentationKernelSession {
         for (const [id, batch] of chunks)
             await this.store.writeChunkDelta(id, encodeOpLogFrame(batch));
         let changed = false;
-        const slides = this.styles.presentation.slides.map(slide => {
+        const changesCatalog = operations.some(({ branchId, payload: p }) => branchId === "main"
+            && (p.kind === "tree-delete" || p.kind === "tree-create" || p.kind === "map-set" && p.key === "slidePosition"));
+        const slides = !changesCatalog ? this.styles.presentation.slides : this.styles.presentation.slides.map(slide => {
             let next = slide;
-            for (const op of operations)
-                if (op.chunkId === slide.chunkId && op.branchId === "main") {
+            for (const op of chunks.get(slide.chunkId) ?? [])
+                if (op.branchId === "main") {
                     const p = op.payload, field = p.kind === "map-set" && p.nodeId === slide.rootNodeId && p.key === "slidePosition" ? "position" : (p.kind === "tree-delete" || p.kind === "tree-create") && p.nodeId === slide.rootNodeId ? "deleted" : undefined;
                     if (!field)
                         continue;
@@ -315,7 +322,7 @@ export class PresentationKernelSession {
             return next;
         });
         if (changed || this.collaborationDirty) {
-            const collaboration = { branchChunks: Object.fromEntries([...this.branches].map(([id, ids]) => [id, [...ids]])), agentRunChunks: Object.fromEntries([...this.runs].map(([id, ids]) => [id, [...ids]])) };
+            const collaboration = { ...this.styles.presentation.collaboration, branchChunks: Object.fromEntries([...this.branches].map(([id, ids]) => [id, [...ids]])), agentRunChunks: Object.fromEntries([...this.runs].map(([id, ids]) => [id, [...ids]])) };
             this.styles = setPresentationStyles(this.styles.tokens, this.styles.themeCss, { ...this.styles.presentation, slides, collaboration, catalogOperations: Object.fromEntries(this.catalogClocks) });
             await this.store.writeStyles(this.styles.tokens, this.styles.themeCss);
             this.collaborationDirty = false;
@@ -1142,18 +1149,12 @@ export class PresentationKernelSession {
         fail("Media range is outside the resource."); return this.store.readRange(ref.sha256, offset, length); }
     async resolvePlayableUrl(ref: PresentationCasReference): Promise<string | undefined> { this.ready(); return this.store.resolvePlayableUrl?.(ref.sha256, ref.mimeType); }
     private async register(descriptor: SlideChunkDescriptor, load = true): Promise<void> {
-        const snapshots = new Map<string, Uint8Array>();
-        for (const id of this.loaded.keys())
-            snapshots.set(id, await this.client.exportChunkSnapshot(id));
         this.styles = setPresentationStyles(this.styles.tokens, this.styles.themeCss, { ...this.styles.presentation, slides: [...this.styles.presentation.slides.filter(s => s.chunkId !== descriptor.chunkId), descriptor] });
         const latest = decodeChunkManifest(await this.store.readManifest());
         this.manifest = { ...latest, chunkIndex: { ...latest.chunkIndex, [descriptor.chunkId]: { snapshotPath: `chunks/${descriptor.chunkId}.snap.bin`, opLogPath: `chunks/${descriptor.chunkId}.oplog.bin` } }, allocationHighWater: { actors: { ...latest.allocationHighWater?.actors, [this.options.actorId]: this.sequence }, clock: this.clock } };
         await this.store.writeManifest(encodeChunkManifest(this.manifest));
         await this.store.writeStyles(this.styles.tokens, this.styles.themeCss);
-        await this.client.openPackage(encodeChunkManifest(this.manifest));
-        this.loaded.clear();
-        for (const [id, bytes] of snapshots)
-            this.cache(await this.client.loadChunk(id, bytes));
+        await this.client.registerChunk(descriptor.chunkId);
         if (load)
             await this.ensure(descriptor.chunkId);
     }
@@ -1311,36 +1312,24 @@ export class PresentationKernelSession {
     } await this.finish(await this.applyLocalOperations(tx.operations)); destination.push({ chunks: entry.chunks, branch: entry.branch, inverse: tx.inverse }); return true; }); }
     undo(): Promise<boolean> { return this.compensate(this.undoStack, this.redoStack); }
     redo(): Promise<boolean> { return this.compensate(this.redoStack, this.undoStack); }
-    private manage(kind: "acceptBranch" | "rejectBranch" | "acceptHunk" | "rejectHunk", branchId: `sug:${string}`, hunkId?: string): Promise<void> {
+    private manage(kind: "acceptHunk" | "rejectHunk" | "acceptBranch" | "rejectBranch", branchId: `sug:${string}`, hunkId?: string): Promise<void> {
+        return this.reviewSuggestions(branchId, kind === "acceptHunk" || kind === "acceptBranch", hunkId === undefined ? undefined : [hunkId]);
+    }
+    reviewSuggestions(branchId: `sug:${string}`, accept: boolean, ids?: readonly string[]): Promise<void> {
         return this.enqueue(async () => {
-            await this.ensureChunksLoaded([...(this.branches.get(branchId) ?? [])]);
-            const hunks = [...this.loaded.values()].flatMap(c => c.projection.suggestions), accept = kind === "acceptBranch" || kind === "acceptHunk";
-            const group = hunkId ? hunks.find(h => h.branchId === branchId && h.operation.payload.kind === "map-set" && h.operation.payload.key.startsWith("presentation-command:") && Array.isArray(h.operation.payload.value) && h.operation.payload.value.includes(hunkId)) : undefined;
-            let result: KernelApplyResult;
-            if (group && group.operation.payload.kind === "map-set" && Array.isArray(group.operation.payload.value)) {
-                const selected = new Set([...group.operation.payload.value as string[], group.hunkId]), byId = new Map(hunks.map(h => [h.hunkId, h])), candidate = createDocumentKernel({ actorId: this.options.actorId, actorKind: this.options.actorKind ?? "human", allowDirectCommit: this.options.allowDirectCommit ?? false, initialSequence: this.sequence, initialClock: this.clock });
-                for (const chunkId of new Set(hunks.filter(h => selected.has(h.hunkId)).map(h => h.chunkId))) {
-                    const snapshot = decodeChunkSnapshot(await this.client.exportChunkSnapshot(chunkId));
-                    candidate.loadChunk({ ...snapshot, operations: snapshot.operations.filter(op => op.branchId !== branchId || selected.has(key(op.opId)) || byId.get(key(op.opId))?.status !== "pending") });
-                }
-                result = await this.applyLocalOperations(candidate.manageSuggestionBranch({ kind: accept ? "acceptBranch" : "rejectBranch", branchId }).operations);
-            }
-            else
-                result = await this.client.manageSuggestionBranch(hunkId ? { kind: kind as "acceptHunk" | "rejectHunk", branchId, hunkId } : { kind: kind as "acceptBranch" | "rejectBranch", branchId });
-            this.observe(result.operations);
-            const aliases: OpEnvelope[] = [];
-            for (const op of result.operations)
-                if (op.payload.kind === "suggestion-status" && op.payload.status === "accepted") {
-                    const maps = (op.payload.acceptedOps ?? []).flatMap(a => { const original = hunks.find(h => h.hunkId === a.hunkId)?.operation; return original?.payload.kind === "text-insert" ? [{ hunkId: a.hunkId, source: original.opId, target: a.opId, length: original.payload.text.length, clock: op.clock, decision: op.opId }] : []; });
-                    if (maps.length)
-                        aliases.push(this.allocate(op.chunkId, { kind: "map-set", nodeId: this.loadedChunk(op.chunkId).view.descriptor.rootNodeId, key: `presentation-item-alias:${key(op.opId)}`, value: presentationValue(maps) }, { branchId: "main" }));
-                }
-            if (aliases.length) {
-                const extra = await this.applyLocalOperations(aliases);
-                await this.finish({ applied: result.applied + extra.applied, changedChunkIds: [...new Set([...result.changedChunkIds, ...extra.changedChunkIds])], operations: [...result.operations, ...extra.operations], versionVector: extra.versionVector });
-            }
-            else
-                await this.finish(result);
+            const known = this.branches.get(branchId);
+            // Old single-owner directories can be upgraded without a branch scan.
+            if (ids && known?.size === 1 && ids.some(id => !this.reviews.has(id))) await this.ensureChunksLoaded([...known]);
+            const selection = ids ? this.reviews.select(branchId, ids) : undefined;
+            const chunks = selection?.chunkIds ?? (this.styles.presentation.collaboration?.pendingHunks === undefined && known
+              ? [...known] : this.reviews.chunks(branchId, known));
+            if (!chunks.length) return;
+            await this.ensureChunksLoaded(chunks);
+            const itemAliases = { prefix: "presentation" as const, roots: Object.fromEntries(chunks.map(id => [id, this.loadedChunk(id).view.descriptor.rootNodeId])) };
+            const result = await this.client.manageSuggestionBranch(selection
+                ? { kind: accept ? "acceptHunk" : "rejectHunk", branchId, hunkIds: selection.hunkIds, itemAliases }
+                : { kind: accept ? "acceptBranch" : "rejectBranch", branchId, itemAliases });
+            await this.finish(result);
         });
     }
     acceptBranch(branchId: `sug:${string}`): Promise<void> { return this.manage("acceptBranch", branchId); }
@@ -1447,7 +1436,7 @@ export class PresentationKernelSession {
                         const ref = node.properties.asset as unknown as PresentationCasReference;
                         assets[ref.path] = ref;
                     }
-            this.styles = setPresentationStyles(this.styles.tokens, this.styles.themeCss, { ...this.styles.presentation, slides, assets, collaboration: { branchChunks: Object.fromEntries([...this.branches].map(([id, chunks]) => [id, [...chunks]])), agentRunChunks: Object.fromEntries([...this.runs].map(([id, chunks]) => [id, [...chunks]])) } });
+            this.styles = setPresentationStyles(this.styles.tokens, this.styles.themeCss, { ...this.styles.presentation, slides, assets, collaboration: { pendingHunks: this.reviews.directory(), branchChunks: Object.fromEntries([...this.branches].map(([id, chunks]) => [id, [...chunks]])), agentRunChunks: Object.fromEntries([...this.runs].map(([id, chunks]) => [id, [...chunks]])) } });
             await this.store.writeStyles(this.styles.tokens, this.styles.themeCss);
             this.collaborationDirty = false;
             const latest = decodeChunkManifest(await this.store.readManifest());
@@ -1482,7 +1471,7 @@ export class PresentationKernelSession {
     }
     catch (error) {
         failure ??= error;
-    } this.loaded.clear(); this.pending.clear(); this.history.clear(); this.branches.clear(); this.runs.clear(); this.peers.clear(); this.catalogClocks.clear(); this.listeners.clear(); this.undoStack.length = 0; this.redoStack.length = 0; this.unsubs.length = 0; this.disposed = true; if (failure !== undefined)
+    } this.loaded.clear(); this.pending.clear(); this.history.clear(); this.branches.clear(); this.runs.clear(); this.reviews.clear(); this.peers.clear(); this.catalogClocks.clear(); this.listeners.clear(); this.undoStack.length = 0; this.redoStack.length = 0; this.unsubs.length = 0; this.disposed = true; if (failure !== undefined)
         throw failure; }
 }
 /** Validate containers before CAS upload, without hash calls or browser codecs. */

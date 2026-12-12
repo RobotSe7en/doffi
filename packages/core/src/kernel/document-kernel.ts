@@ -1,3 +1,5 @@
+import { projectSelection } from "./semantic-slice.js";
+import type { SemanticSelection } from "./semantic-slice.js";
 import { DocumentError } from "../errors.js";
 import { OpEnvelopeSchema, KernelChunkSnapshotSchema, ChunkIdSchema, SuggestionBranchIdSchema } from "../chunk-package/schema.js";
 import type { BranchId, ChunkProjectionSnapshot, CompactionStats, DocumentKernel, ItemId, ItemSpan, KernelActorOptions, KernelApplyResult, KernelChunkSnapshot, KernelCompactionOptions, KernelOpOptions, KernelOpPayload, KernelTextCheckpoint, OpEnvelope, SuggestionBranchCommand, VersionVector } from "./types.js";
@@ -5,7 +7,8 @@ import { compareOperations, FugueText, itemKey, operationWidth, sameItem } from 
 import { KernelLwwMap } from "./lww-map.js";
 import { KernelMovableTree } from "./movable-tree.js";
 import { KernelPeritext } from "./peritext.js";
-import { KernelSuggestionOverlay } from "./suggestion-overlay.js";
+import { AgentHistory } from "./agent-history.js";
+import { ItemAliases, KernelSuggestionOverlay } from "./suggestion-overlay.js";
 import { protectedKernelItems } from "./compaction.js";
 
 class SeenIntervals {
@@ -33,7 +36,7 @@ class SeenIntervals {
   vector(): VersionVector { const result: Record<string, number> = Object.create(null) as Record<string, number>; for (const actor of [...this.actors.keys()].sort()) { const first = this.actors.get(actor)![0]; if (first?.[0] === 1) result[actor] = first[1]; } return result; }
 }
 interface ChunkState {
-  text: FugueText; marks: KernelPeritext; tree: KernelMovableTree; map: KernelLwwMap;
+  history: AgentHistory; text: FugueText; marks: KernelPeritext; tree: KernelMovableTree; map: KernelLwwMap;
   seen: SeenIntervals; textSeen: SeenIntervals; operations: Map<string, OpEnvelope>; compactedSeen: SeenIntervals; checkpoint: KernelTextCheckpoint | undefined;
 }
 function invalid(message: string): never { throw new DocumentError("InvalidOperation", message); }
@@ -63,8 +66,7 @@ export class DocumentKernelState implements DocumentKernel {
   private readonly overlay = new KernelSuggestionOverlay();
   private readonly statusOperations = new Map<string, OpEnvelope>();
   private readonly localOperations = new WeakSet<OpEnvelope>();
-  private readonly suppressedChunks = new Set<string>();
-  private readonly decisionsByHunk = new Map<string, Set<OpEnvelope>>();
+  private readonly agentRunChunks = new Map<string, Map<string, OpEnvelope[]>>();
   private sequence = 0;
   private clock = 0;
   constructor(private readonly actor: KernelActorOptions) {
@@ -75,8 +77,13 @@ export class DocumentKernelState implements DocumentKernel {
   }
   private chunk(id: string): ChunkState {
     let chunk = this.chunks.get(id);
-    if (!chunk) { chunk = { text: new FugueText(), marks: new KernelPeritext(), tree: new KernelMovableTree(), map: new KernelLwwMap(), seen: new SeenIntervals(), textSeen: new SeenIntervals(), operations: new Map(), compactedSeen: new SeenIntervals(), checkpoint: undefined }; this.chunks.set(id, chunk); }
+    if (!chunk) { chunk = { history: new AgentHistory(), text: new FugueText(), marks: new KernelPeritext(), tree: new KernelMovableTree(), map: new KernelLwwMap(), seen: new SeenIntervals(), textSeen: new SeenIntervals(), operations: new Map(), compactedSeen: new SeenIntervals(), checkpoint: undefined }; this.chunks.set(id, chunk); }
     return chunk;
+  }
+  registerChunk(chunkId: string): void {
+    ChunkIdSchema.parse(chunkId);
+    if (this.chunks.has(chunkId)) invalid("Chunk already registered.");
+    this.chunk(chunkId);
   }
   private markContext(chunkId: string): readonly ItemSpan[] {
     const state = this.chunk(chunkId);
@@ -117,32 +124,28 @@ export class DocumentKernelState implements DocumentKernel {
       this.received.add(op.opId, operationWidth(op));
       this.clock = Math.max(this.clock, op.clock); if (op.opId.actor === this.actor.actorId) this.sequence = Math.max(this.sequence, op.opId.seq + operationWidth(op) - 1);
       this.overlay.apply(op);
-      if (op.payload.kind === "suggestion-status") {
-        this.statusOperations.set(key, op);
-        for (const hunk of op.payload.hunkIds) {
-          let decisions = this.decisionsByHunk.get(hunk); if (!decisions) { decisions = new Set(); this.decisionsByHunk.set(hunk, decisions); }
-          decisions.add(op);
-          if (decisions.size > 1) for (const decision of decisions) if (decision.payload.kind === "suggestion-status" && decision.payload.acceptedOps?.length) this.suppressedChunks.add(decision.chunkId);
+      if (op.payload.kind === "suggestion-status") this.statusOperations.set(key, op);
+      if (op.branchId === "main") {
+        if (op.actorKind === "agent" && op.agentRunId) {
+          let chunks = this.agentRunChunks.get(op.agentRunId);
+          if (!chunks) this.agentRunChunks.set(op.agentRunId, chunks = new Map());
+          let list = chunks.get(op.chunkId);
+          if (!list) chunks.set(op.chunkId, list = []);
+          list.push(op);
         }
+        const p = op.payload;
+        state.history.observe(op, p.kind === "map-set" || p.kind === "map-delete" ? state.map.get(p.nodeId, p.key) : undefined);
+        state.text.apply(op); state.marks.apply(op); state.tree.apply(op); state.map.apply(op);
       }
-      if (op.branchId === "main") { state.text.apply(op); state.marks.apply(op); state.tree.apply(op); state.map.apply(op); }
       changed.add(op.chunkId); applied.push(op);
     }
     return { applied: applied.length, changedChunkIds: [...changed].sort(), versionVector: this.versionVector(), operations: applied };
   }
-  private suppressed(): Map<string, OpEnvelope> {
-    const result = new Map<string, OpEnvelope>();
-    for (const status of this.statusOperations.values()) {
-      const p = status.payload; if (p.kind !== "suggestion-status") continue;
-      for (const accepted of p.acceptedOps ?? []) if (this.overlay.statusOperation(accepted.hunkId) !== status) result.set(itemKey(accepted.opId), status);
-    }
-    return result;
-  }
-  private mainTextView(state: ChunkState, suppressed: ReadonlyMap<string, OpEnvelope>): FugueText {
-    if (![...suppressed.keys()].some(key => state.operations.has(key))) return state.text;
-    const aliases = this.decisionAliases(), source = state.text.checkpoint(), text = new FugueText();
-    const mapSpans = (spans: readonly ItemSpan[]): readonly ItemSpan[] => { const mapped = this.remap({ kind: "text-delete", spans }, aliases); return mapped.kind === "text-delete" ? mapped.spans : spans; };
-    const mapItem = (id: ItemId | null): ItemId | null => { const mapped = this.remap({ kind: "text-insert", left: id, right: null, text: "x" }, aliases); return mapped.kind === "text-insert" ? mapped.left : id; };
+  private mainTextView(chunkId: string, state: ChunkState, suppressed: ReadonlyMap<string, OpEnvelope>): FugueText {
+    const decisions = this.overlay.decisionAliases(chunkId) ?? new ItemAliases();
+    const aliases = decisions.values(), source = state.text.checkpoint(), text = new FugueText();
+    const mapSpans = (spans: readonly ItemSpan[]): readonly ItemSpan[] => { const mapped = this.remap({ kind: "text-delete", spans }, decisions); return mapped.kind === "text-delete" ? mapped.spans : spans; };
+    const mapItem = (id: ItemId | null): ItemId | null => { const mapped = this.remap({ kind: "text-insert", left: id, right: null, text: "x" }, decisions); return mapped.kind === "text-insert" ? mapped.left : id; };
     // Conflicting review decisions are infrequent. Rebuild their affected view
     // from compressed run origins, rebasing human descendants/deletions to the
     // winning materialization. The ordinary edit path retains its run tree.
@@ -182,7 +185,7 @@ export class DocumentKernelState implements DocumentKernel {
     }
     text.setIdentityAliases(aliases); return text;
   }
-  text(chunkId: string): FugueText { const state = this.chunk(chunkId); return this.suppressedChunks.has(chunkId) ? this.mainTextView(state, this.suppressed()) : state.text; }
+  text(chunkId: string): FugueText { const state = this.chunk(chunkId); const hidden = this.overlay.suppressed(chunkId); return hidden ? this.mainTextView(chunkId, state, hidden) : state.text; }
   insertText(chunkId: string, index: number, text: string, options?: KernelOpOptions): OpEnvelope {
     const branch = options?.branchId ?? (this.actor.actorKind === "agent" ? agentBranch(options?.agentRunId ?? this.actor.actorId) : "main");
     const block = branch === "main" ? this.text(chunkId) : this.branchText(chunkId, branch);
@@ -193,39 +196,19 @@ export class DocumentKernelState implements DocumentKernel {
     const block = branch === "main" ? this.text(chunkId) : this.branchText(chunkId, branch);
     const op = this.createLocalOp(chunkId, block.deletePayload(from, to), options); this.applyLocalOps([op]); return op;
   }
-  private aliases(): readonly { source: ItemId; target: ItemId; length: number }[] {
-    const result: { source: ItemId; target: ItemId; length: number }[] = [];
-    for (const hunk of this.overlay.hunks()) {
-      const p = this.overlay.statusOperation(hunk.hunkId)?.payload;
-      if (p?.kind !== "suggestion-status" || p.status !== "accepted") continue;
-      const accepted = p.acceptedOps?.find(item => item.hunkId === hunk.hunkId);
-      if (accepted) result.push({ source: hunk.operation.opId, target: accepted.opId, length: operationWidth(hunk.operation) });
-    }
-    return result;
-  }
-  private decisionAliases(): readonly { source: ItemId; target: ItemId; length: number }[] {
-    const result: { source: ItemId; target: ItemId; length: number }[] = [];
-    const hunks = new Map(this.overlay.hunks().map(hunk => [hunk.hunkId, hunk]));
-    for (const status of this.statusOperations.values()) {
-      const p = status.payload; if (p.kind !== "suggestion-status") continue;
-      for (const accepted of p.acceptedOps ?? []) {
-        const winner = this.overlay.statusOperation(accepted.hunkId)?.payload;
-        if (winner?.kind !== "suggestion-status" || winner.status !== "accepted") continue;
-        const target = winner.acceptedOps?.find(item => item.hunkId === accepted.hunkId), hunk = hunks.get(accepted.hunkId);
-        if (target && hunk && hunk.operation.payload.kind === "text-insert" && !sameItem(accepted.opId, target.opId)) result.push({ source: accepted.opId, target: target.opId, length: operationWidth(hunk.operation) });
-      }
-    }
-    return result;
-  }
-  private remap(payload: KernelOpPayload, aliases = this.aliases()): KernelOpPayload {
-    const id = (item: ItemId | null): ItemId | null => { if (item === null) return null; for (const alias of aliases) if (alias.source.actor === item.actor && item.seq >= alias.source.seq && item.seq < alias.source.seq + alias.length) return { actor: alias.target.actor, seq: alias.target.seq + item.seq - alias.source.seq }; return item; };
+  private remap(payload: KernelOpPayload, aliases = this.overlay.aliases): KernelOpPayload {
+    const id = (item: ItemId | null): ItemId | null => {
+      if (!item) return null;
+      const alias = aliases.at(item.actor, item.seq);
+      return alias ? { actor: alias.target.actor, seq: alias.target.seq + item.seq - alias.source.seq } : item;
+    };
     const mapSpans = (input: readonly ItemSpan[]): ItemSpan[] => {
       const spans: ItemSpan[] = [];
       for (const span of input) {
         let seq = span.start.seq, remaining = span.length;
         while (remaining) {
-          const alias = aliases.find(item => item.source.actor === span.start.actor && seq >= item.source.seq && seq < item.source.seq + item.length);
-          const nextBoundary = aliases.filter(item => item.source.actor === span.start.actor && item.source.seq > seq).reduce((minimum, item) => Math.min(minimum, item.source.seq), seq + remaining);
+          const alias = aliases.at(span.start.actor, seq);
+          const nextBoundary = aliases.next(span.start.actor, seq, seq + remaining);
           const length = alias ? Math.min(remaining, alias.source.seq + alias.length - seq) : Math.min(remaining, nextBoundary - seq);
           spans.push({ start: alias ? { actor: alias.target.actor, seq: alias.target.seq + seq - alias.source.seq } : { actor: span.start.actor, seq }, length }); seq += length; remaining -= length;
         }
@@ -239,19 +222,31 @@ export class DocumentKernelState implements DocumentKernel {
   }
   private branchText(chunkId: string, branchId: BranchId): FugueText {
     const text = new FugueText(); text.loadCheckpoint(this.text(chunkId).checkpoint());
-    if (branchId !== "main") for (const op of this.overlay.pending(branchId)) if (op.chunkId === chunkId) text.apply({ ...op, payload: this.remap(op.payload) });
-    text.setIdentityAliases(this.decisionAliases()); return text;
+    if (branchId !== "main") for (const op of this.overlay.pending(branchId, undefined, chunkId)) text.apply({ ...op, payload: this.remap(op.payload) });
+    text.setIdentityAliases(this.overlay.decisionAliases(chunkId)?.values() ?? []); return text;
   }
-  projectChunk(chunkId: string, branchId: BranchId = "main"): ChunkProjectionSnapshot {
-    const state = this.chunk(chunkId), suppressed = this.suppressedChunks.has(chunkId) ? this.suppressed() : undefined, text = branchId === "main" ? suppressed ? this.mainTextView(state, suppressed) : state.text : this.branchText(chunkId, branchId);
+  projectChunk(chunkId: string, branchId: BranchId = "main", selection?: SemanticSelection): ChunkProjectionSnapshot {
+    if (branchId !== "main" && !this.overlay.hasPending(branchId, chunkId)) branchId = "main";
+    const state = this.chunk(chunkId), suppressed = this.overlay.suppressed(chunkId), text = branchId === "main" ? suppressed ? this.mainTextView(chunkId, state, suppressed) : state.text : this.branchText(chunkId, branchId);
     let marks = state.marks, tree = state.tree, map = state.map;
     if (branchId !== "main" || suppressed) {
       marks = new KernelPeritext(); tree = new KernelMovableTree(); map = new KernelLwwMap();
-      const decisions = this.decisionAliases(), ops = [...state.operations.values()].filter(op => op.branchId === "main" && !suppressed?.has(itemKey(op.opId))).map(op => ({ ...op, payload: this.remap(op.payload, decisions) }));
-      if (branchId !== "main") for (const op of this.overlay.pending(branchId)) if (op.chunkId === chunkId) ops.push({ ...op, payload: this.remap(op.payload) });
+      const decisions = this.overlay.decisionAliases(chunkId) ?? new ItemAliases(), ops = [...state.operations.values()].filter(op => op.branchId === "main" && !suppressed?.has(itemKey(op.opId))).map(op => ({ ...op, payload: this.remap(op.payload, decisions) }));
+      if (branchId !== "main") for (const op of this.overlay.pending(branchId, undefined, chunkId)) ops.push({ ...op, payload: this.remap(op.payload) });
       for (const op of ops) { marks.apply(op); tree.apply(op); map.apply(op); }
     }
+    if (selection) return cloneValue(projectSelection(chunkId, selection, tree, map, text, marks));
     return { chunkId, text: text.text(), runs: text.runs(), marks: cloneValue(marks.project(text)), nodes: tree.project().map(node => ({ ...node })), properties: cloneValue(map.project()), suggestions: cloneValue(this.overlay.hunks(chunkId)) };
+  }
+  registerVersions(chunkId: string, nodeId: string): Readonly<Record<string, ItemId>> {
+    return this.chunk(chunkId).map.versions(nodeId);
+  }
+  markVersions(chunkId: string, start: ItemId, end: ItemId): readonly { key: string; from: number; to: number; opId: ItemId }[] {
+    const state = this.chunk(chunkId), range = state.text.positions(start, end);
+    if (!range) return [];
+    return state.marks.segments(state.text).flatMap(({ operation, from, to }) =>
+      operation.payload.kind === "mark" && from < range.to && to > range.from
+        ? [{ key: operation.payload.key, from: Math.max(0, from - range.from), to: Math.min(range.to, to) - range.from, opId: { ...operation.opId } }] : []);
   }
   exportChunk(chunkId: string): KernelChunkSnapshot {
     const state = this.chunk(chunkId);
@@ -279,21 +274,73 @@ export class DocumentKernelState implements DocumentKernel {
   }
   manageSuggestionBranch(command: SuggestionBranchCommand): KernelApplyResult {
     if (this.actor.actorKind === "agent") invalid("Only a human/system actor can decide suggestions.");
-    const accept = command.kind === "acceptHunk" || command.kind === "acceptBranch", hunkId = "hunkId" in command ? command.hunkId : undefined;
-    const selected = this.overlay.hunks(undefined, command.branchId).filter(h => h.status === "pending" && (hunkId === undefined || h.hunkId === hunkId));
-    if (hunkId && !selected.length) return { applied: 0, changedChunkIds: [], versionVector: this.versionVector(), operations: [] };
-    const generated: OpEnvelope[] = [], aliases = [...this.aliases()];
-    const chunks = [...new Set(selected.map(h => h.chunkId))].sort();
-    for (const chunkId of chunks) {
-      const hunks = selected.filter(h => h.chunkId === chunkId), acceptedOps: { hunkId: string; opId: ItemId }[] = [];
-      if (accept) for (const hunk of hunks) {
-        const payload = this.remap(hunk.operation.payload, aliases);
-        // A dependent hunk cannot be accepted while one of its origin hunks remains pending.
-        if (payload.kind === "text-insert" && [payload.left, payload.right].some(id => id !== null && !this.chunk(chunkId).text.has(id) && !aliases.some(alias => alias.target.actor === id.actor && id.seq >= alias.target.seq && id.seq < alias.target.seq + alias.length))) invalid("Accept the prerequisite insertion hunk first.");
-        const op = this.createLocalOp(chunkId, payload, hunk.operation.agentRunId === undefined ? {} : { agentRunId: hunk.operation.agentRunId });
-        generated.push(op); acceptedOps.push({ hunkId: hunk.hunkId, opId: op.opId }); aliases.push({ source: hunk.operation.opId, target: op.opId, length: operationWidth(hunk.operation) });
+    const accept = command.kind === "acceptHunk" || command.kind === "acceptBranch";
+    const ids = "hunkIds" in command ? command.hunkIds : "hunkId" in command ? [command.hunkId] : undefined;
+    if (ids && (!ids.length || new Set(ids).size !== ids.length)) invalid("A review needs distinct hunk identities.");
+    const selected = this.overlay.pending(command.branchId, ids);
+    if (ids && selected.length !== ids.length) {
+      if (ids.length > 1) invalid("The command is incomplete or has already been reviewed.");
+      return this.applyLocalOps([]);
+    }
+    const groups = new Map<string, OpEnvelope[]>();
+    if (accept) for (const op of selected) {
+      const check = op.condition;
+      if (!check) continue;
+      const state = this.chunk(op.chunkId), p = op.payload;
+      if (check.nodeId && !state.tree.project().some(n => n.nodeId === check.nodeId && !n.deleted))
+        throw new DocumentError("RevisionConflict", "The suggested target no longer exists.");
+      if (check.previous !== undefined && (p.kind === "map-set" || p.kind === "map-delete")
+          && !sameItem(check.previous, state.map.get(p.nodeId, p.key)?.opId ?? null))
+        throw new DocumentError("RevisionConflict", "The suggested property was edited.");
+      if (check.marks && p.kind === "mark") {
+        const actual = this.markVersions(op.chunkId, p.start, p.end).filter(mark => mark.key === p.key);
+        if (actual.length !== check.marks.length || check.marks.some((id, i) => !sameItem(id, actual[i]!.opId)))
+          throw new DocumentError("RevisionConflict", "The suggested formatting was edited.");
       }
-      generated.push(this.createLocalOp(chunkId, { kind: "suggestion-status", branchId: command.branchId, hunkIds: hunks.map(h => h.hunkId), status: accept ? "accepted" : "rejected", ...(accept ? { acceptedOps } : {}) }));
+      if (check.spans?.some(span => !state.text.matchesInterval(span)))
+        throw new DocumentError("RevisionConflict", "The suggested text was edited.");
+    }
+    for (const op of selected) {
+      let list = groups.get(op.chunkId);
+      if (!list) groups.set(op.chunkId, list = []);
+      list.push(op);
+    }
+    const generated: OpEnvelope[] = [], aliases = new ItemAliases(this.overlay.aliases);
+    const sequence = this.sequence, clock = this.clock;
+    try {
+      for (const [chunkId, hunks] of groups) {
+        const acceptedOps: { hunkId: string; opId: ItemId }[] = [];
+        const inserted = new ItemAliases();
+        if (accept) for (const hunk of hunks) {
+          const payload = this.remap(hunk.payload, aliases);
+          if (payload.kind === "text-insert" && [payload.left, payload.right].some(id =>
+            id !== null && !this.chunk(chunkId).text.has(id) && !inserted.at(id.actor, id.seq)))
+            invalid("Accept the prerequisite insertion hunk first.");
+          const op = this.createLocalOp(chunkId, payload, hunk.agentRunId === undefined ? {} : { agentRunId: hunk.agentRunId });
+          generated.push(op);
+          acceptedOps.push({ hunkId: itemKey(hunk.opId), opId: op.opId });
+          aliases.set(hunk.opId, operationWidth(hunk), op.opId);
+          if (payload.kind === "text-insert") inserted.set(op.opId, payload.text.length, op.opId);
+        }
+        const status = this.createLocalOp(chunkId, { kind: "suggestion-status", branchId: command.branchId,
+          hunkIds: hunks.map(h => itemKey(h.opId)), status: accept ? "accepted" : "rejected", ...(accept ? { acceptedOps } : {}) });
+        generated.push(status);
+        if (accept && command.itemAliases) {
+          const entries = hunks.flatMap((hunk, i) => hunk.payload.kind === "text-insert" ? [{
+            hunkId: itemKey(hunk.opId), source: hunk.opId, target: acceptedOps[i]!.opId,
+            length: hunk.payload.text.length, clock: status.clock, decision: status.opId,
+          }] : []);
+          if (entries.length) {
+            const root = command.itemAliases.roots[chunkId];
+            if (!root) invalid("Missing review root.");
+            generated.push(this.createLocalOp(chunkId, { kind: "map-set", nodeId: root,
+              key: `${command.itemAliases.prefix}-item-alias:${itemKey(status.opId)}`, value: entries as unknown as import("./types.js").KernelValue }));
+          }
+        }
+      }
+    } catch (error) {
+      this.sequence = sequence; this.clock = clock;
+      throw error;
     }
     return this.applyLocalOps(generated);
   }
@@ -304,42 +351,46 @@ export class DocumentKernelState implements DocumentKernel {
   revertAgentRun(agentRunId: string): KernelApplyResult {
     if (!agentRunId || this.actor.actorKind === "agent") invalid("Agent run reversion requires a human/system actor and a run identity.");
     const generated: OpEnvelope[] = [];
-    for (const [chunkId, state] of this.chunks) {
-      const ordered = [...state.operations.values()].filter(op => op.branchId === "main").sort(compareOperations);
+    for (const [chunkId, operations] of this.agentRunChunks.get(agentRunId) ?? []) {
+      const state = this.chunks.get(chunkId)!;
       const revertedMarks = new Set<string>();
-      for (let index = ordered.length - 1; index >= 0; index--) {
-        const op = ordered[index]!; if (op.actorKind !== "agent" || op.agentRunId !== agentRunId) continue;
+      for (const op of [...operations].sort((a, b) => compareOperations(b, a))) {
         const p = op.payload; let inverse: KernelOpPayload | undefined;
         if (p.kind === "text-insert") inverse = { kind: "text-delete", spans: [{ start: op.opId, length: p.text.length }] };
         else if (p.kind === "text-delete") inverse = { kind: "text-restore", spans: p.spans, deletion: op.opId };
         else if (p.kind === "map-set" || p.kind === "map-delete") {
           const winner = state.map.get(p.nodeId, p.key);
           if (winner?.agentRunId === agentRunId && winner.actorKind === "agent" && sameItem(winner.opId, op.opId)) {
-            const previous = ordered.slice(0, index).reverse().find(item => (item.payload.kind === "map-set" || item.payload.kind === "map-delete") && item.payload.nodeId === p.nodeId && item.payload.key === p.key && (item.actorKind !== "agent" || item.agentRunId !== agentRunId));
+            const previous = state.history.previous(op);
             inverse = previous?.payload.kind === "map-set" ? previous.payload : { kind: "map-delete", nodeId: p.nodeId, key: p.key };
           }
         } else if (p.kind === "tree-create") {
-          const humanLater = ordered.slice(index + 1).some(item => item.actorKind === "human" && "nodeId" in item.payload && (item.payload.nodeId === p.nodeId || "parentId" in item.payload && item.payload.parentId === p.nodeId));
-          if (!humanLater) inverse = { kind: "tree-delete", nodeId: p.nodeId, deleted: true };
+          if (!state.history.humanAfter(p.nodeId, op)) inverse = { kind: "tree-delete", nodeId: p.nodeId, deleted: true };
         } else if (p.kind === "tree-move" || p.kind === "tree-delete") {
-          const later = ordered.slice(index + 1).some(item => "nodeId" in item.payload && item.payload.nodeId === p.nodeId && item.payload.kind === p.kind && (item.actorKind !== "agent" || item.agentRunId !== agentRunId));
-          if (!later) {
-            const previous = ordered.slice(0, index).reverse().find(item => "nodeId" in item.payload && item.payload.nodeId === p.nodeId && (item.payload.kind === "tree-create" || item.payload.kind === p.kind) && (item.actorKind !== "agent" || item.agentRunId !== agentRunId));
+          const register = state.history.tree(p.nodeId, p.kind);
+          if (register?.winner === op) {
+            const previous = register.prior;
             if (p.kind === "tree-delete") inverse = { ...p, deleted: previous?.payload.kind === "tree-delete" ? previous.payload.deleted : false };
             else if (previous?.payload.kind === "tree-create" || previous?.payload.kind === "tree-move") inverse = { ...p, parentId: previous.payload.parentId, position: previous.payload.position };
           }
         } else if (p.kind === "mark") {
           if (revertedMarks.has(p.key)) continue;
           revertedMarks.add(p.key);
-          const previous = new KernelPeritext();
-          for (const item of ordered) if (item.actorKind !== "agent" || item.agentRunId !== agentRunId) previous.apply(item);
-          const current = state.marks.segments(state.text).filter(segment => segment.operation.payload.kind === "mark" && segment.operation.payload.key === p.key && segment.operation.actorKind === "agent" && segment.operation.agentRunId === agentRunId), prior = previous.project(state.text).filter(segment => segment.key === p.key);
-          for (const segment of current) {
-            const boundaries = [...new Set([segment.from, segment.to, ...prior.flatMap(mark => [Math.max(segment.from, Math.min(segment.to, mark.from)), Math.max(segment.from, Math.min(segment.to, mark.to))])])].sort((a, b) => a - b);
-            for (let at = 0; at + 1 < boundaries.length; at++) {
-              const from = boundaries[at]!, to = boundaries[at + 1]!; if (from === to) continue;
-              const value = prior.find(mark => mark.from <= from && mark.to >= to)?.value ?? null;
-              generated.push(this.createLocalOp(chunkId, { kind: "mark", start: state.text.itemAt(from), end: state.text.itemAt(to - 1), key: p.key, value, expand: "none" }));
+          const previous = new KernelPeritext(), active = new KernelPeritext();
+          for (const item of state.history.formatting(p.key)) {
+            active.apply(item);
+            if (item.actorKind !== "agent" || item.agentRunId !== agentRunId) previous.apply(item);
+          }
+          const prior = previous.project(state.text);
+          let at = 0;
+          for (const segment of active.segments(state.text)) {
+            if (segment.operation.actorKind !== "agent" || segment.operation.agentRunId !== agentRunId) continue;
+            for (let from = segment.from; from < segment.to;) {
+              while (prior[at] && prior[at]!.to <= from) at++;
+              const mark = prior[at], covered = mark && mark.from <= from;
+              const to = Math.min(segment.to, covered ? mark.to : mark?.from ?? segment.to);
+              generated.push(this.createLocalOp(chunkId, { kind: "mark", start: state.text.itemAt(from), end: state.text.itemAt(to - 1), key: p.key, value: covered ? mark.value : null, expand: "none" }));
+              from = to;
             }
           }
         }
