@@ -130,6 +130,10 @@ export interface WordParagraphProperties {
   readonly indent?: string | number;
   readonly properties?: Readonly<Record<string, string | null>>;
 }
+// Pending imported revisions are visible review state, not paint data.
+// More owners remain addressable through revisionChunks without keeping
+// an entire document resident when every page contains tracked changes.
+const REVIEW_SOURCE_WINDOW = 32;
 interface Loaded {
   readonly projection: ChunkProjectionSnapshot;
   readonly view: WordChunkView;
@@ -329,6 +333,7 @@ export class WordKernelSession {
   private readonly chunkOrder = new Map<string, number>();
   private readonly definitionRecords = new Map<string, readonly WordRecord[]>();
   private readonly readPins = new Set<() => ReadonlySet<string>>();
+  private readonly reviewSources = new Set<string>();
   private readonly releasing = new Map<string, Promise<boolean>>();
   private releaseCandidates: Set<string> | undefined;
   private readonly pendingLoads = new Map<string, Promise<WordChunkView>>();
@@ -523,6 +528,12 @@ export class WordKernelSession {
         for (const id of candidates) {
           if (id === definition || !this.loaded.has(id) || this.pendingLoads.has(id) ||
             this.definitionRecords.has(id) || held.some(set => set.has(id))) continue;
+          if (this.reviewSources.has(id)) continue;
+          if (this.reviewSources.size < REVIEW_SOURCE_WINDOW &&
+              this.loaded.get(id)!.view.records.some(record => record.field === "revisions")) {
+            this.reviewSources.add(id);
+            continue;
+          }
           const release = this.client.releaseChunk(id).then(async dropped => {
             if (!dropped) return false;
             if (!candidates.has(id) || held.some(set => set.has(id))) {
@@ -586,6 +597,8 @@ export class WordKernelSession {
     if (assets.length)
       this.styles = setWordStyles(this.styles.tokens, this.styles.themeCss, { ...this.styles.word, assets: { ...this.styles.word.assets, ...Object.fromEntries(assets.map(ref => [ref.path, ref])) } });
     this.loaded.set(projection.chunkId, value);
+    if (this.reviewSources.has(projection.chunkId) && !value.view.records.some(record => record.field === "revisions"))
+      this.reviewSources.delete(projection.chunkId);
     if (inspectTables) {
       const at = this.chunkOrder.get(projection.chunkId)!, descriptor = this.styles.word.chunks[at]!;
       const mayHaveTables = value.view.blocks.some(wordTablePresence);
@@ -3450,6 +3463,7 @@ export class WordKernelSession {
     this.assetCache.dispose();
     this.loaded.clear();
     this.readPins.clear();
+    this.reviewSources.clear();
     this.definitionRecords.clear();
     this.chunkOrder.clear();
     this.pendingLoads.clear();
