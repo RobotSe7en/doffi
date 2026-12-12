@@ -92,7 +92,7 @@ try {
       requestAnimationFrame(observe);
     };
     requestAnimationFrame(observe);
-    samples.push(memory());
+    samples.push({ completed: 0, ...memory() });
     const cold = !human.getSlide("slide.449"),
       at = performance.now();
     await editor.showSlide(449);
@@ -151,7 +151,10 @@ try {
       await work();
       return performance.now() - t;
     };
-    let changes = 0;
+    let changes = 0,
+      switches = 0,
+      undone = 0,
+      modeChanges = 0;
     for (let i = 0; i < 120; i++) {
       const index = targets[i % targets.length],
         chunkId = "slide." + index,
@@ -166,13 +169,22 @@ try {
           : undefined;
       const other = i % 10 === 0 ? review.setNotes("slide.0", "Review " + i) : undefined;
       const switchMs = await measure(() => editor.showSlide(index));
+      if (editor.stage.activeChunkId === chunkId) switches++;
+      const priorX = human.getSlide(chunkId).nodes.get(nodeId).properties.x;
+      const editStarted = performance.now();
       const editMs = await measure(() => human.setObjectProperties({ chunkId, nodeId }, { x: 31 + i, y: 100 }));
+      await editor.stage.settled();
+      await nextFrame();
+      const editToFrameMs = performance.now() - editStarted;
       const undoMs = await measure(() => human.undo());
+      if (human.getSlide(chunkId).nodes.get(nodeId).properties.x === priorX) undone++;
       const redoMs = await measure(() => human.redo());
       if (human.getSlide(chunkId).nodes.get(nodeId).properties.x === 31 + i) changes++;
       const modeMs = await measure(async () => {
         editor.setMode("readonly");
+        const readonly = editor.element.dataset.mode === "readonly";
         editor.setMode("edit");
+        if (readonly && editor.element.dataset.mode === "edit") modeChanges++;
       });
       await Promise.all([designer, other]);
       await sync();
@@ -184,8 +196,8 @@ try {
       }
       await editor.stage.settled();
       const feedbackMs = await measure(nextFrame);
-      timings.push({ switchMs, editMs, undoMs, redoMs, modeMs, feedbackMs });
-      if (i % 10 === 9) samples.push(memory());
+      timings.push({ switchMs, editMs, editToFrameMs, undoMs, redoMs, modeMs, feedbackMs });
+      if (i % 10 === 9) samples.push({ completed: i + 1, ...memory() });
     }
     await human.revertAgentRun("design");
     await sync();
@@ -220,6 +232,9 @@ try {
       peakMountedSlides,
       digestCalls,
       changes,
+      switches,
+      undone,
+      modeChanges,
       reverted,
       faults,
     };
@@ -234,6 +249,17 @@ try {
     thumbnails: report.visible.length > 0 && report.visible.length === report.updated.length,
     sequence: report.count.every((n) => n === 501),
     history: report.changes === 120 && report.reverted,
+    longSession:
+      report.switches === 120 &&
+      report.undone === 120 &&
+      report.modeChanges === 120 &&
+      report.timings.length === 120 &&
+      report.timings.every((t) => t.editToFrameMs >= t.editMs),
+    memoryCurve:
+      report.samples.length === 13 &&
+      report.samples.every(
+        (s, i) => s.completed === i * 10 && s.readCounts.length === 3 && s.residentChunks.length === 3,
+      ),
     mounted: report.peakMountedSlides === 1,
     digests: report.digestCalls === 0,
     errors: !errors.length && !report.faults.length,
