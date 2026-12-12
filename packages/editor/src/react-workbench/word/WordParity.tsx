@@ -1,3 +1,4 @@
+import { SYMBOL_GROUPS } from "./word-field-options.js";
 import {referenceBindings, wordReferenceSpecs, WordReferenceDialog} from "./WordReferenceDialogs.js";
 import { WordControlDialog, canFill } from "./WordControlDialog.js";
 import {DrawingAlignMenu,DrawingRotateMenu} from "./WordDrawingActions.js";
@@ -184,14 +185,35 @@ function PageColorDialog({ runtime: r }: { readonly runtime: WordWorkbenchRuntim
   return <WordDialogFrame runtime={r} slot="page-color" title="页面颜色" onSubmit={() => r.editor.session.setWordOptions({ pageBackground: none ? null : { color: color.slice(1) } })}><WordField label="页面颜色" type="color" value={color} onChange={setColor}/><WordFlag label="无颜色" checked={none} onChange={setNone}/></WordDialogFrame>;
 }
 function SymbolDialog({ runtime:r }: {readonly runtime:WordWorkbenchRuntime}):ReactElement {
+  const [group,setGroup]=useState(SYMBOL_GROUPS[0]![0]);
+  const symbols=SYMBOL_GROUPS.find(item=>item[0]===group)![1];
   const [value,setValue] = useState("★");
-  return <WordDialogFrame runtime={r} slot="symbols" title="符号" submitLabel="插入" onSubmit={()=>insertText(r,value)}><div role="group" aria-label="符号库">{["★","☆","✓","×","©","®","™","§","¶","±","÷","∞","α","β","γ","Ω","→","←","↑","↓","℃","€","£","¥"].map(symbol=><button key={symbol} type="button" aria-label={"符号 "+symbol} aria-pressed={value===symbol} onClick={()=>setValue(symbol)}>{symbol}</button>)}</div><WordField label="符号字符" value={value} onChange={setValue}/></WordDialogFrame>;
+  return <WordDialogFrame runtime={r} slot="symbols" title="符号" submitLabel="插入" onSubmit={()=>insertText(r,value)}>
+    <WordField label="符号子集" value={group} onChange={name=>{
+      setGroup(name);setValue(SYMBOL_GROUPS.find(item=>item[0]===name)![1][0]!);
+    }}>{wordOptions(SYMBOL_GROUPS.map(([name])=>[name,name]))}</WordField>
+    <div role="group" aria-label="符号库" style={{display:"grid",gridTemplateColumns:"repeat(10,1fr)"}}>
+      {symbols.map(symbol=><button key={symbol} type="button" aria-label={"符号 "+symbol}
+        aria-pressed={value===symbol} onClick={()=>setValue(symbol)}
+        onDoubleClick={event=>event.currentTarget.form?.requestSubmit()}>{symbol}</button>)}
+    </div>
+    <p>{value&&"U+"+value.codePointAt(0)!.toString(16).toUpperCase().padStart(4,"0")}</p>
+    <WordField label="符号字符" value={value} onChange={setValue} required/>
+  </WordDialogFrame>;
 }
 function TypographyDialog({ runtime:r,kind }: {readonly runtime:WordWorkbenchRuntime;readonly kind:"ruby"|"drop-cap"|"word-art"}):ReactElement {
   const point=r.editor.selection.ordered()?.[0];
   const selected=point?r.editor.session.getChunk(point.chunkId)?.nodes.get(point.nodeId):undefined;
   const previous=selected?.runs?.find(run=>run.from<=point!.offset&&run.to>point!.offset)?.path.find(element=>element.attributes["data-word-ruby"]);
+  const current=r.editor.selection.ordered();
+  const prior=previous&&selected?.runs?.filter(run=>run.path.some(element=>element.attributes["data-node-id"]===previous.attributes["data-node-id"]));
+  const collapsed=current&&current[0].nodeId===current[1].nodeId&&current[0].offset===current[1].offset;
+  const from=collapsed&&prior?.length?prior[0]!.from:point?.offset??0;
+  const to=collapsed&&prior?.length?prior.at(-1)!.to:current?.[1].offset??0;
   const [remove,setRemove]=useState(false);
+  const [align,setAlign]=useState(previous?.attributes["data-word-ruby-align"]??"distributeSpace");
+  const [size,setSize]=useState(previous?.attributes["data-word-ruby-size"]??"6");
+  const [raise,setRaise]=useState(previous?.attributes["data-word-ruby-raise"]??"11");
   const [text,setText] = useState(kind==="word-art"?"艺术字":previous?.attributes["data-word-ruby-text"]??"");
   const [lines,setLines] = useState(String(selected?.properties["css:--word-drop-cap-lines"]??3));
   const [space,setSpace] = useState(String(parseFloat(String(selected?.properties["css:--word-drop-cap-space"]??"6pt"))));
@@ -199,11 +221,26 @@ function TypographyDialog({ runtime:r,kind }: {readonly runtime:WordWorkbenchRun
   const title = kind==="ruby"?"拼音指南":kind==="drop-cap"?"首字下沉":"插入艺术字 (WordArt)";
   return <WordDialogFrame runtime={r} slot={kind} title={title} onSubmit={async()=>{
     const e=r.editor,point=wordParityPoint(r),range=e.selection.ordered();
-    if(kind==="ruby") { if(!range||range[0].chunkId!==range[1].chunkId||range[0].nodeId!==range[1].nodeId||range[0].offset===range[1].offset)throw new DocumentError("InvalidOperation","请选择同一段落中的拼音基文。"); if(remove)await e.session.removeRuby(range[0],range[0].offset,range[1].offset);else await e.session.insertRuby(range[0],range[0].offset,range[1].offset,text); }
+    if(kind==="ruby") { if(!range||range[0].chunkId!==range[1].chunkId||range[0].nodeId!==range[1].nodeId||from===to)throw new DocumentError("InvalidOperation","请选择同一段落中的拼音基文。");
+      if(remove)await e.session.removeRuby(range[0],from,to);
+      else await e.session.insertRuby(range[0],from,to,text,{
+        align:align as "center"|"distributeLetter"|"distributeSpace"|"left"|"right"|"rightVertical",
+        fontSize:Number(size),raise:Number(raise),
+        ...(previous?.attributes["data-word-ruby-lang"]?{languageId:previous.attributes["data-word-ruby-lang"]}:{})
+      }); }
     else if(kind==="drop-cap")await e.session.formatNode(point,{"--word-drop-cap":effect,"--word-drop-cap-lines":lines,"--word-drop-cap-space":space+"pt"});
     else {const format:WordFormat=wordCssMarks(WORDART_PRESETS.find(preset=>preset.id===effect)!.properties) as WordFormat;const end=await e.session.pasteContent({anchor:point,focus:point},{version:1,blocks:[{kind:"paragraph",runs:[{text,marks:format}]}]});e.selection.set(point,end);}
   }}>
-    {kind==="ruby"&&<WordFlag label="移除拼音" checked={remove} onChange={setRemove}/>}
+    {kind==="ruby"&&<>
+      <WordField label="基准文字" value={selected?.text?.slice(from,to)??""} onChange={()=>{}} disabled/>
+      <WordField label="拼音对齐方式" value={align} onChange={setAlign} disabled={remove}>
+        {wordOptions([["distributeSpace","分散对齐（1-2-1）"],["center","居中"],["distributeLetter","分散对齐（0-1-0）"],["left","左对齐"],["right","右对齐"],["rightVertical","右侧纵排"]])}
+      </WordField>
+      <WordField label="拼音字号" type="number" min={4} max={36} step="0.5" value={size} onChange={setSize} disabled={remove}/>
+      <WordField label="拼音偏移量" type="number" min={0} max={72} value={raise} onChange={setRaise} disabled={remove}/>
+      {previous&&<WordFlag label="移除拼音" checked={remove} onChange={setRemove}/>}
+      <ruby>{selected?.text?.slice(from,to)}<rt style={{fontSize:Number(size)+"pt"}}>{remove?"":text}</rt></ruby>
+    </>}
     {kind!=="drop-cap"&&<WordField label={kind==="ruby"?"拼音文字":"艺术字文本"} value={text} onChange={setText} required={!remove} disabled={remove}/>}
     {kind==="drop-cap"?<><WordField label="首字下沉行数" type="number" min={2} max={10} value={lines} onChange={setLines}/><WordField label="距正文 (pt)" type="number" min={0} value={space} onChange={setSpace}/><WordField label="首字下沉设置" value={effect} onChange={setEffect}>{wordOptions([["drop","下沉"],["margin","悬挂于边距"],["none","无"]])}</WordField></>:kind==="word-art"?<WordField label="艺术字样式" value={effect} onChange={setEffect}>{wordOptions(WORDART_PRESETS.map(preset=>[preset.id,preset.label]))}</WordField>:null}
   </WordDialogFrame>;
