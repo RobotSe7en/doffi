@@ -1,3 +1,9 @@
+import { drawingCopySchema } from "./drawing-transfer.js";
+import { drawingChangeSchema } from "./drawings.js";
+import { WorkbookObjectHyperlinkSchema } from "../contracts/workbook.js";
+import { validateWorkbookHyperlink } from "../workbook/hyperlinks.js";
+import { shiftWorkbookPrint } from "./print.js";
+import { threadSchema } from "./comments.js";
 import { WorkbookCellStylesSchema } from "../contracts/workbook-cell-styles.js";
 import { encodeThemeCss } from "../chunk-package/codec.js";
 import { StyleTable } from "./string-pool.js";
@@ -58,6 +64,41 @@ export function validateWorkbookV3Catalog(value: CatalogChange, shared: Workbook
   const ids = new Set<string>(), names = new Set<string>();
   for (const sheet of value.sheets) {
     const metadata = WorkbookSheetSchema.parse(workbookV3SheetMetadata(sheet));
+    for (const link of metadata.hyperlinks ?? []) validateWorkbookHyperlink(link);
+    for (const link of sheet.objectHyperlinks ?? []) validateWorkbookHyperlink(WorkbookObjectHyperlinkSchema.parse(link));
+    if (sheet.drawingCopies) {
+      const copies = new Set<string>();
+      for (const item of sheet.drawingCopies) {
+        const copy = drawingCopySchema.parse(item);
+        if (copies.has(copy.nodeId)) throw new Error("Duplicate drawing.");
+        copies.add(copy.nodeId);
+      }
+    }
+    if (sheet.drawingRemovals && (!Array.isArray(sheet.drawingRemovals) || sheet.drawingRemovals.some((id: unknown) => typeof id !== "string" || !id)))
+      throw new Error("Invalid removed drawing identity.");
+    if (sheet.drawingChanges || sheet.drawingOrder) {
+      const changes = new Set<string>();
+      for (const item of sheet.drawingChanges ?? []) {
+        const entry = drawingChangeSchema.parse(item);
+        if (entry.axis > value.axisEdits.length || changes.has(entry.nodeId)) throw new Error("Invalid drawing change.");
+        changes.add(entry.nodeId);
+      }
+      if (sheet.drawingOrder && (!Array.isArray(sheet.drawingOrder) || sheet.drawingOrder.some((id: unknown) => !id || typeof id !== "string") ||
+          new Set(sheet.drawingOrder).size !== sheet.drawingOrder.length)) throw new Error("Invalid drawing order.");
+    }
+    if (sheet.commentThreads !== undefined) {
+      const existing = shared.sheets.find(s=>s.sheetId===sheet.sheetId);
+      if (sheet.commentThreads !== existing?.commentThreads) {
+        if (!Array.isArray(sheet.commentThreads)) throw new Error("Invalid comment directory.");
+        const ids=new Set<string>();
+        for (const item of sheet.commentThreads) {
+          const t=threadSchema.parse(item);
+          if (ids.has(t.id) || !t.range && t.status!=="needs_reanchor" || t.format==="classic" && t.replies.length)
+              throw new Error("Invalid comment thread.");
+          ids.add(t.id);
+        }
+      }
+    }
     for (const table of metadata.tables ?? []) if (table.columns.length !== table.range.to.column - table.range.from.column + 1 || new Set(table.columns.map(column => column.name.toLowerCase())).size !== table.columns.length) throw new Error("Invalid table columns after structural edit.");
     if (ids.has(sheet.sheetId) || names.has(sheet.name.toLowerCase())) throw new Error("Duplicate workbook sheet.");
     ids.add(sheet.sheetId); names.add(sheet.name.toLowerCase());
@@ -129,6 +170,14 @@ export function workbookV3ShiftMetadata(value: KernelValue, edit: WorkbookV3Axis
   if (ownOrigin && typeof ownOrigin.row === "number" && typeof ownOrigin.column === "number") origin = ownOrigin;
   const result: Record<string, KernelValue> = {};
   for (const [key, item] of Object.entries(object)) {
+    if (key === "location" && typeof item === "string" && !object.url && rewrite) {
+      result.location = rewrite("=" + item, origin, origin).slice(1);
+      continue;
+    }
+    if (edit && key === "print" && item) {
+      result.print = shiftWorkbookPrint(item as unknown as import("../contracts/workbook.js").WorkbookPrint,edit) as unknown as KernelValue;
+      continue;
+    }
     if (edit && key === "frozen" && item && typeof item === "object" && !Array.isArray(item)) {
       const frozen = item as { rows: number; columns: number }, key = edit.axis === "row" ? "rows" : "columns", boundary = frozen[key];
       const shift = edit.index < boundary ? edit.action === "insert" ? edit.count : -Math.min(edit.count, boundary - edit.index) : 0;

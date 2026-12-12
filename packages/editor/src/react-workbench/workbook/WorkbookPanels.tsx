@@ -1,9 +1,17 @@
-import { useRef, useState } from "react";
+import { WorkbookDrawingDialog } from "./WorkbookDrawingDialog.js";
+import { WorkbookPrintDialog } from "./WorkbookPrintDialog.js";
+import { useState } from "react";
 import type { ReactElement } from "react";
 import { DocumentError } from "@doffi/core";
 import { OfficeMenu } from "../OfficeMenu.js";
 import { OfficeIcon } from "../icons.js";
 import { OfficeDialog } from "../OfficeDialog.js";
+import { WorkbookHyperlinkDialog } from "./WorkbookHyperlinkDialog.js";
+import { WorkbookRulesDialog } from "./WorkbookRulesDialog.js";
+import { WorkbookTableDialog } from "./WorkbookTableDialog.js";
+import { WorkbookTransferDialog } from "./WorkbookTransferDialog.js";
+import { WorkbookFormulaDialog } from "./WorkbookFormulaDialog.js";
+import { WorkbookDataDialog } from "./WorkbookDataDialog.js";
 import { WorkbookFormatDialog } from "./WorkbookFormatDialog.js";
 import { WorkbookStyleDialog } from "./WorkbookStyleDialog.js";
 import { WorkbookSheetDialog } from "./WorkbookSheetDialog.js";
@@ -80,9 +88,8 @@ export function WorkbookFormulaBar({
       >
         ✓
       </button>
-      <span className="wb-book-fx" aria-hidden="true">
-        ƒx
-      </span>
+      <button type="button" className="wb-book-fx" aria-label="插入函数" disabled={disabled || c.composing}
+        onClick={() => execute(c, "insert-function")}>ƒx</button>
       <input
         className="wb-book-input"
         aria-label="公式栏"
@@ -287,172 +294,8 @@ export function WorkbookSheetBar({
     </div>
   );
 }
-export function WorkbookReviewBar({
-  controller: c,
-}: WorkbookPanelProps): ReactElement {
-  const branchRef = useRef<HTMLSelectElement | null>(null),
-    runRef = useRef<HTMLSelectElement | null>(null),
-    operations = c.session.suggestions(),
-    branches = Array.from(new Set(operations.map((op) => op.branchId))),
-    selected = c.state.selection,
-    from = {
-      row: Math.min(selected.from.row, selected.to.row),
-      column: Math.min(selected.from.column, selected.to.column),
-    },
-    to = {
-      row: Math.max(selected.from.row, selected.to.row),
-      column: Math.max(selected.from.column, selected.to.column),
-    },
-    hunk = operations.find((op) => {
-      if (op.payload.kind !== "map-set" || op.payload.key !== "cell")
-        return false;
-      const value = op.payload.value as unknown as {
-        sheetId: string;
-        row: number;
-        column: number;
-      };
-      return (
-        value.sheetId === c.state.activeSheetId &&
-        value.row >= from.row &&
-        value.row <= to.row &&
-        value.column >= from.column &&
-        value.column <= to.column
-      );
-    }),
-    runs = Array.from(
-      new Set([
-        ...c.agentRuns,
-        ...operations.flatMap((op) => (op.agentRunId ? [op.agentRunId] : [])),
-      ]),
-    ),
-    disabled = busy(c) || c.mode !== "edit";
-  return (
-    <div
-      className="wb-book-review"
-      data-doffi-workbook-review=""
-      aria-label="建议与 Agent 审阅"
-      hidden={!branches.length && !runs.length}
-    >
-      {!!branches.length && (
-        <>
-          <select
-            ref={branchRef}
-            aria-label="建议分支"
-            defaultValue={branches[0]}
-            disabled={busy(c)}
-          >
-            {branches.map((branch) => (
-              <option key={branch} value={branch}>
-                {branch}
-              </option>
-            ))}
-          </select>
-          <button
-            type="button"
-            disabled={disabled}
-            onClick={() => {
-              void c
-                .run(() =>
-                  c.editor.reviewBranch(
-                    branchRef.current!.value as `sug:${string}`,
-                    true,
-                  ),
-                )
-                .catch(c.report);
-            }}
-          >
-            接受整支
-          </button>
-          <button
-            type="button"
-            disabled={disabled}
-            onClick={() => {
-              void c
-                .run(() =>
-                  c.editor.reviewBranch(
-                    branchRef.current!.value as `sug:${string}`,
-                    false,
-                  ),
-                )
-                .catch(c.report);
-            }}
-          >
-            拒绝整支
-          </button>
-          {hunk && (
-            <>
-              <button
-                type="button"
-                disabled={disabled}
-                onClick={() => {
-                  void c
-                    .run(() =>
-                      c.editor.reviewBranch(
-                        hunk.branchId as `sug:${string}`,
-                        true,
-                        `${hunk.opId.actor}:${hunk.opId.seq}`,
-                      ),
-                    )
-                    .catch(c.report);
-                }}
-              >
-                接受当前格
-              </button>
-              <button
-                type="button"
-                disabled={disabled}
-                onClick={() => {
-                  void c
-                    .run(() =>
-                      c.editor.reviewBranch(
-                        hunk.branchId as `sug:${string}`,
-                        false,
-                        `${hunk.opId.actor}:${hunk.opId.seq}`,
-                      ),
-                    )
-                    .catch(c.report);
-                }}
-              >
-                拒绝当前格
-              </button>
-            </>
-          )}
-        </>
-      )}
-      {!!runs.length && (
-        <>
-          <select
-            ref={runRef}
-            aria-label="撤回 Agent 任务ID"
-            defaultValue={runs[0]}
-          >
-            {runs.map((run) => (
-              <option key={run} value={run}>
-                {run}
-              </option>
-            ))}
-          </select>
-          <button
-            type="button"
-            disabled={disabled}
-            onClick={() => {
-              const id = runRef.current!.value;
-              void c
-                .run(async () => {
-                  await c.editor.revertAgentRun(id);
-                  c.agentRuns = c.agentRuns.filter((run) => run !== id);
-                  c.notify();
-                })
-                .catch(c.report);
-            }}
-          >
-            撤回任务
-          </button>
-        </>
-      )}
-    </div>
-  );
-}
+export { WorkbookReviewBar } from "./WorkbookReviewBar.js";
+
 export function WorkbookDiagnostics({
   controller: c,
 }: WorkbookPanelProps): ReactElement {
@@ -485,7 +328,7 @@ export function WorkbookFindPanel({
       hidden={!c.findOpen}
     >
       <div className="wb-book-find-heading">
-        <strong>查找工作表</strong>
+        <strong>查找和替换</strong>
         <button
           type="button"
           aria-label="关闭查找"
@@ -499,7 +342,25 @@ export function WorkbookFindPanel({
           ×
         </button>
       </div>
-      <p>仅检索当前工作表已加载的分片，最多显示 2000 项。</p>
+      <div className="wb-book-find-options">
+        <select aria-label="查找范围" value={c.searchScope} onChange={event => {
+          c.searchScope = event.currentTarget.value === "sheet" ? "sheet" : "workbook";
+          c.clearMatches(); c.notify();
+        }}>
+          <option value="sheet">当前工作表</option>
+          <option value="workbook">整个工作簿</option>
+        </select>
+        <select aria-label="查找位置" value={c.searchIn} onChange={event => {
+          c.searchIn = event.currentTarget.value === "values" ? "values" : "formulas";
+          c.clearMatches(); c.notify();
+        }}>
+          <option value="values">值</option>
+          <option value="formulas">公式</option>
+        </select>
+        <label><input type="checkbox" checked={c.wholeCell} onChange={event => {
+          c.wholeCell = event.currentTarget.checked; c.clearMatches(); c.notify();
+        }} />单元格匹配</label>
+      </div>
       <form
         onSubmit={(event) => {
           event.preventDefault();
@@ -517,7 +378,7 @@ export function WorkbookFindPanel({
           }}
         />
         <button type="submit" disabled={!c.query || c.searching}>
-          {c.searching ? "正在查找…" : "查找工作表"}
+          {c.searching ? "处理中…" : "查找"}
         </button>
       </form>
       <div className="wb-book-find-options">
@@ -563,6 +424,16 @@ export function WorkbookFindPanel({
           停止
         </button>
       </div>
+      {c.mode === "edit" && <>
+        <div className="wb-book-find-options">
+          <input aria-label="替换为" placeholder="替换为" value={c.replacement} onChange={event => {
+            c.replacement = event.currentTarget.value; c.replaced = undefined; c.notify();
+          }} />
+          <button type="button" disabled={!c.matches.length || c.searching || busy(c)} onClick={() => c.replace(false)}>替换</button>
+          <button type="button" disabled={!c.query || c.searching || busy(c)} onClick={() => c.replace(true)}>全部替换</button>
+        </div>
+        {c.replaced !== undefined && <p role="status">已替换 {c.replaced} 个单元格</p>}
+      </>}
       <div className="wb-book-find-results">
         {c.matches.slice(0, 8).map((match, index) => (
           <button
@@ -572,7 +443,7 @@ export function WorkbookFindPanel({
             disabled={busy(c)}
             onClick={() => c.goMatch(index)}
           >
-            <b>{match.address}</b>
+            <b>{c.searchScope === "workbook" ? (c.state.sheets.find(sheet => sheet.sheetId === match.sheetId)?.name ?? match.sheetId) + "!" : ""}{match.address}</b>
             <span>{match.text.slice(0, 60)}</span>
           </button>
         ))}
@@ -697,6 +568,7 @@ export function WorkbookDialogs({
           c.notify();
         }}
       />
+      {c.printDialog && <WorkbookPrintDialog controller={c}/>}
       <WorkbookSheetDialog
         open={c.sheetDialog}
         session={c.session}
@@ -718,6 +590,13 @@ export function WorkbookDialogs({
           c.notify();
         }}
       />
+      {c.drawingDialog && <WorkbookDrawingDialog key={c.drawingDialog} controller={c} />}
+      {c.linkDialog && <WorkbookHyperlinkDialog controller={c} />}
+      {c.tableDialog && <WorkbookTableDialog controller={c} />}
+      {c.rulesDialog && <WorkbookRulesDialog controller={c} />}
+      {c.transferDialog && <WorkbookTransferDialog controller={c} />}
+      {c.formulaDialog && <WorkbookFormulaDialog controller={c} />}
+      {c.dataDialog && <WorkbookDataDialog controller={c} />}
       {c.zoomDialog && <ZoomDialog controller={c} />}
       {c.axisDialog && <AxisDialog controller={c} />}
       {c.renameDialog && <RenameDialog controller={c} />}

@@ -63,3 +63,5 @@ export const WorkbookTableSchema = z.strictObject({
   ...regionStyles, borderStyle: WorkbookDifferentialSchema.optional(), headerBorderStyle: WorkbookDifferentialSchema.optional(), totalBorderStyle: WorkbookDifferentialSchema.optional(),
 });
 export type WorkbookTable = z.infer<typeof WorkbookTableSchema>;
+
+export type WorkbookTableColumn = z.infer<typeof WorkbookTableColumnSchema>;

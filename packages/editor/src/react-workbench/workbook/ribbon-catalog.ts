@@ -40,7 +40,7 @@ export const excel: Readonly<Record<string, readonly RibbonCatalogSection[]>> = 
     ["迷你图", ["迷你图", "chart"]],
     ["筛选器", ["切片器", "grid"], ["日程表", "grid"]],
     ["链接", ["链接", "link", "hyperlinks"]],
-    ["批注", ["新建批注", "comment", "comments"]],
+    ["批注", ["新建批注", "comment", "newComment"]],
     [
       "文本",
       ["文本框", "textBox", "drawings"],
@@ -87,9 +87,9 @@ export const excel: Readonly<Record<string, readonly RibbonCatalogSection[]>> = 
       "定义的名称",
       ["名称管理器", "bookmark", "names"],
       stack(
-        ["定义名称", "bookmark", "names"],
-        ["在公式中使用", "bookmark", "names"],
-        ["根据所选内容创建", "bookmark", "names"],
+        ["定义名称", "bookmark", "defineName"],
+        ["在公式中使用", "bookmark", "useName"],
+        ["根据所选内容创建", "bookmark", "defineName"],
       ),
     ],
     [
@@ -110,7 +110,7 @@ export const excel: Readonly<Record<string, readonly RibbonCatalogSection[]>> = 
       ["计算选项", "file"],
       stack(
         ["立即计算", "refresh", "recalculate"],
-        ["计算工作表", "refresh", "recalculate"],
+        ["计算工作表", "refresh", "recalculateSheet"],
       ),
     ],
   ],
@@ -135,8 +135,8 @@ export const excel: Readonly<Record<string, readonly RibbonCatalogSection[]>> = 
       ["排序", "sort", "sortSettings"],
       ["筛选", "list", "filters"],
       stack(
-        ["清除", "eraser", "filters"],
-        ["重新应用", "refresh", "filters"],
+        ["清除", "eraser", "clearFilter"],
+        ["重新应用", "refresh", "reapplyFilter"],
         ["高级", "list", "filters"],
       ),
     ],
@@ -168,7 +168,7 @@ export const excel: Readonly<Record<string, readonly RibbonCatalogSection[]>> = 
     ["更改", ["显示更改", "edit"]],
     [
       "批注",
-      ["新建批注", "comment", "comments"],
+      ["新建批注", "comment", "newComment"],
       stack(
         ["删除", "close", "deleteComment"],
         ["上一条批注", "arrow", "prevComment"],
@@ -176,7 +176,7 @@ export const excel: Readonly<Record<string, readonly RibbonCatalogSection[]>> = 
       ),
       ["显示批注", "comment", "comments"],
     ],
-    ["注释", ["注释", "file", "comments"]],
+    ["注释", ["注释", "file", "newNote"]],
     [
       "保护",
       ["保护工作表", "shield"],

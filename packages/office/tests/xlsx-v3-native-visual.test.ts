@@ -18,3 +18,34 @@ it("ignores an x14 identity when its own priority exists, and retains hidden-col
  const store=new InMemoryWorkbookChunkStore();await importXlsxToChunkedPackage(zipSync(Object.fromEntries(source)),store,{documentId:"workbook-v3"});const session=createWorkbookKernelSession({store,actorId:"human",clientOptions:{inlineFallback:true}});await session.open();try{expect(session.getStyles().workbook.visualRules).toHaveLength(4);const sheet=session.getStyles().workbook.sheets[0]!.sheetId,width=session.store.measurementColumnWidths.get(sheet)!.get(0);await session.setAxisSize(sheet,"column",0,0);await session.flush();const output=await exportChunkedPackageToXlsx(store),reopenedStore=new InMemoryWorkbookChunkStore();await importXlsxToChunkedPackage(output.bytes,reopenedStore,{documentId:"workbook-v3"});const reopened=createWorkbookKernelSession({store:reopenedStore,actorId:"second",clientOptions:{inlineFallback:true}});await reopened.open();try{expect(reopened.store.measurementColumnWidths.get(sheet)!.get(0)).toBe(width);expect((await reopened.queryAxisPosition(sheet,0,0)).width).toBe(0);}finally{await reopened.dispose();}}finally{await session.dispose();}
 });
 it("rejects mismatched native paint kinds before any CAS write",async()=>{const files=readDocumentZip(await bytes()),key="xl/worksheets/sheet1.xml",source=new TextDecoder().decode(files.get(key)!);for(const xml of [source.replace('</dataBar></cfRule>','</dataBar><iconSet><cfvo type="num" val="0"/><cfvo type="num" val="3"/><cfvo type="num" val="7"/></iconSet></cfRule>'),source.replace('</x14:iconSet>','</x14:iconSet><x14:dataBar/>')]){const copy=new Map(files);copy.set(key,new TextEncoder().encode(xml));const store=new InMemoryWorkbookChunkStore(),put=vi.spyOn(store,"putAsset");await expect(importXlsxToChunkedPackage(zipSync(Object.fromEntries(copy)),store,{documentId:"workbook-v3"})).rejects.toMatchObject({code:"InvalidDocument"});expect(put).not.toHaveBeenCalled();}});
+
+it("keeps x14 visual parameters and legacy thresholds when editing another rule and promotes the chosen priority",async()=>{
+    const store = new InMemoryWorkbookChunkStore();
+    await importXlsxToChunkedPackage(await bytes(),store,{documentId:"workbook-v3"});
+    const s=createWorkbookKernelSession({store,actorId:"author",clientOptions:{inlineFallback:true}});
+    await s.open();
+    try {
+        const book=s.getStyles().workbook, sheetId=book.sheets[0]!.sheetId;
+        const ext=book.visualRules!.find(r=>r.dialect==="x14" && r.kind==="dataBar")!;
+        const point={row:0,column:4};
+        await s.editRule(sheetId,{kind:"conditional",version:null,colors:["#eef3cc"],rule:{
+            kind:"expression",expression:"=A1>0",ruleId:"new-expression",ranges:[{from:point,to:{row:3,column:4}}],origin:point,priority:5,stopIfTrue:false,
+        }});
+        await s.editRule(sheetId,{kind:"move",ruleId:ext.ruleId,version:ext.ruleId,offset:-1});
+        const version=s.getStyles().workbook.sheets[0]!.ruleVersions![ext.ruleId]!;
+        await s.editRule(sheetId,{kind:"visual",version,ruleId:ext.ruleId,ranges:[...ext.ranges],type:"dataBar",showValue:false,
+            priority:2,reverse:false,color:"#4488CC"});
+        await s.flush();
+        const output=await exportChunkedPackageToXlsx(store);
+        const next=new InMemoryWorkbookChunkStore();
+        await importXlsxToChunkedPackage(output.bytes,next,{documentId:"workbook-v3"});
+        const check=createWorkbookKernelSession({store:next,actorId:"reopen",clientOptions:{inlineFallback:true}});
+        await check.open();
+        try {
+            const rules=check.getStyles().workbook.visualRules!;
+            expect(rules).toHaveLength(4);
+            expect(rules.find(r=>r.dialect==="x14"&&r.kind==="dataBar")).toMatchObject({priority:2,showValue:false,gradient:false,border:true,thresholds:ext.thresholds});
+            expect(rules.find(r=>r.dialect==="legacy"&&r.kind==="iconSet")).toMatchObject({priority:3,percent:true});
+        } finally {await check.dispose();}
+    } finally {await s.dispose();}
+});

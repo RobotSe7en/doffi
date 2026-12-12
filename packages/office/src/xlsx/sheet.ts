@@ -5,7 +5,7 @@ import type { OpcPackage } from "../ooxml/package.js";
 import { address, attributes, boolean, integer, number, one, range, spreadsheetText, value } from "./values.js";
 import { readPrint } from "./print.js";
 import type { NativeSheet } from "./workbook.js";
-import { excelRootAttributes } from "./excel-metadata.js";
+import { excelRootAttributes, withoutRevisionUid } from "./excel-metadata.js";
 import { validatePhoneticProperties } from "./strings.js";
 
 export interface CellStyleReference { readonly cssClass: string; readonly numberFormatId: string }
@@ -70,7 +70,7 @@ function hyperlinks(root: XmlNode, opc: OpcPackage): WorkbookHyperlink[] {
   attributes(parent, []); check(parent, ["hyperlink"], S);
   for (const node of elements(parent, "hyperlink", S)) {
     check(node, [], S);
-    for (const [key] of node.attrs) if (!key.startsWith("http://www.w3.org/2000/xmlns/ ") && ![" ref", " location", " tooltip", " display", R + " id"].includes(key)) unsupported(node);
+    for (const [key] of withoutRevisionUid(node).attrs) if (!key.startsWith("http://www.w3.org/2000/xmlns/ ") && ![" ref", " location", " tooltip", " display", R + " id"].includes(key)) unsupported(node);
     const target: WorkbookHyperlink = { range: range(value(node, "ref") ?? "", node) }, id = attr(node, "id", R);
     if (id !== undefined) {
       const relation = opc.relationships(root.part).get(id);

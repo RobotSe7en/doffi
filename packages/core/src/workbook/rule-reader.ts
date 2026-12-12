@@ -21,7 +21,15 @@ export interface WorkbookRuleReadRequest extends WorkbookRuleReadLimits {
   /** Include current values even at coordinates with no conditional/validation rule. */
   readonly includeCurrent?: boolean;
 }
+export interface WorkbookScaleStatistics {
+  readonly count: number;
+  readonly minimum: number;
+  readonly maximum: number;
+  readonly percentiles: ReadonlyMap<number, number>;
+}
 export interface WorkbookRuleReadOptions {
+  /** Complete, revision-bound scale samples computed by a streaming source. */
+  readonly scaleStatistics?: ReadonlyMap<string, WorkbookScaleStatistics>;
   readonly signal?: { readonly aborted: boolean };
   /** The host supplies a macrotask checkpoint when message-based cancellation
    * must run. Core owns no Worker, timer or event-loop implementation. */
@@ -82,7 +90,11 @@ export async function readWorkbookRules(model: WorkbookModel, input: WorkbookRul
   const snapshot = model.snapshot(), sheet = snapshot.metadata.workbook.sheets.find(sheet => sheet.sheetId === input.sheetId);
   if (input.documentId !== snapshot.manifest.documentId || input.revision !== snapshot.manifest.revision) throw new DocumentError("RevisionConflict", "Workbook rules belong to another source revision.");
   if (!sheet || input.includeCurrent !== undefined && typeof input.includeCurrent !== "boolean" || Object.keys(input).some(key => !["documentId", "revision", "sheetId", "coordinates", "includeCurrent", ...Object.keys(DEFAULT_WORKBOOK_RULE_LIMITS)].includes(key))
-    || Object.keys(options).some(key => !["signal", "yield", "calculation", "cachedValues"].includes(key))
+    || Object.keys(options).some(key => !["signal", "yield", "calculation", "cachedValues", "scaleStatistics"].includes(key))
+    || options.scaleStatistics !== undefined && (!(options.scaleStatistics instanceof Map) ||
+       [...options.scaleStatistics].some(([id, stats]) => typeof id !== "string" || !stats || !Number.isSafeInteger(stats.count) || stats.count < 0 ||
+         stats.count && (!Number.isFinite(stats.minimum) || !Number.isFinite(stats.maximum) || stats.minimum > stats.maximum) ||
+         !(stats.percentiles instanceof Map) || [...stats.percentiles].some(([p, v]) => !Number.isFinite(p) || p < 0 || p > 100 || !Number.isFinite(v))))
     || options.calculation !== undefined && options.cachedValues !== undefined) throw new DocumentError("InvalidOperation", "Invalid workbook rule query.");
   const limits = Object.fromEntries(Object.keys(DEFAULT_WORKBOOK_RULE_LIMITS).map(key => [key, input[key as keyof WorkbookRuleReadLimits]])) as unknown as WorkbookRuleReadLimits;
   if (!Object.values(limits).every(value => Number.isSafeInteger(value) && value > 0) || !Array.isArray(input.coordinates)) throw new DocumentError("InvalidOperation", "Workbook rule queries require coordinates and positive safe-integer budgets.");
@@ -180,8 +192,11 @@ export async function readWorkbookRules(model: WorkbookModel, input: WorkbookRul
       return { ...base, state: compare(rule.operator, value.value, bounds.map(bound => (bound as Extract<WorkbookRuleValue, { kind: "value" }>).value)) ? "match" : "miss" };
     }
     if (value.value.type !== "number") return { ...base, state: "miss" };
-    const data = await scaleSamples(rule); if (!("kind" in data)) return { ...base, state: "unavailable", issue: data };
-    const minimum = data.values[0]!, maximum = data.values.at(-1)!, thresholds: number[] = [];
+    const statistics = options.scaleStatistics?.get(rule.ruleId);
+    if (statistics && !statistics.count) return { ...base, state: "unavailable", issue: { reason: "empty-scale" } };
+    const data = statistics ? undefined : await scaleSamples(rule);
+    if (data && !("kind" in data)) return { ...base, state: "unavailable", issue: data };
+    const minimum = statistics?.minimum ?? data!.values[0]!, maximum = statistics?.maximum ?? data!.values.at(-1)!, thresholds: number[] = [];
     for (const stop of rule.stops) {
       step();
       if (stop.kind === "min") thresholds.push(minimum);
@@ -189,8 +204,14 @@ export async function readWorkbookRules(model: WorkbookModel, input: WorkbookRul
       else if (stop.kind === "number") thresholds.push(stop.value);
       else if (stop.kind === "percent") thresholds.push(interpolate(minimum, maximum, stop.value / 100));
       else if (stop.kind === "percentile") {
-        const index = (data.values.length - 1) * stop.value / 100, lower = Math.floor(index), higher = Math.ceil(index);
-        thresholds.push(interpolate(data.values[lower]!, data.values[higher]!, index - lower));
+        if (statistics) {
+          const value = statistics.percentiles.get(stop.value);
+          if (value === undefined) throw new DocumentError("InvalidOperation", "Missing streamed percentile.");
+          thresholds.push(value);
+        } else {
+          const index = (data!.values.length - 1) * stop.value / 100, lower = Math.floor(index), higher = Math.ceil(index);
+          thresholds.push(interpolate(data!.values[lower]!, data!.values[higher]!, index - lower));
+        }
       } else if (stop.kind === "formula") {
         const result = evaluate(stop.expression, rule), failed = issue(result);
         if (failed) return { ...base, state: "unavailable", issue: failed };

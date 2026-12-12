@@ -208,3 +208,65 @@ describe("Workbook v3 Canvas browser", () => {
     } finally { await harness.close(); }
   });
 });
+
+it("projects native RTL cells, frozen panes, merged hits, handles, keyboard and edit controls without mirroring glyphs",async()=>{
+  const files=new Map(readDocumentZip(new Uint8Array(await readFile(new URL("../../../examples/xlsx/01-values-text.xlsx",import.meta.url)))));
+  const xml=new TextDecoder().decode(files.get("xl/worksheets/sheet1.xml"))
+    .replace('<sheetView workbookViewId="0"/>','<sheetView workbookViewId="0" rightToLeft="1"><pane xSplit="1" ySplit="1" topLeftCell="B2" activePane="bottomRight" state="frozen"/></sheetView>')
+    .replace('<sheetData>','<cols><col min="4" max="4" width="13" hidden="1" customWidth="1"/></cols><sheetData>')
+    .replace('</sheetData>','<row r="500"><c r="AZ500"><v>123</v></c></row></sheetData><mergeCells count="1"><mergeCell ref="E4:G4"/></mergeCells>');
+  files.set("xl/worksheets/sheet1.xml",new TextEncoder().encode(xml));
+  const harness=await createWorkbookUIBrowser({rows:100,columns:20,formulas:20,importBytes:writeOpcZip(files)});
+  try {
+    const result=await harness.page.evaluate(async()=>{
+      await window.openWorkbook();
+      const e=window.__workbookUIEditor,s=window.workbookSession,v=e.surface;
+      const canvas=v.gridCanvas;
+      const a=v.cellRect(0,0),b=v.cellRect(1,1),m=v.cellRect(3,5);
+      const hit=(box:any)=>v.hitTest(box.x+box.width/2,box.y+box.height/2);
+      const corner=v.hitTest(a.x+a.width+20,10),header=v.hitTest(a.x+2,10);
+      const row=v.hitTest(a.x+a.width+20,b.y+6), merged=hit(m),hidden=v.cellRect(1,3);
+      const point={row:1,column:1};
+      e.select({from:point,to:point});
+      const handle=v.hitTest(b.x+2,b.y+b.height-2);
+      v.element.focus();
+      v.element.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowLeft",bubbles:true,cancelable:true}));
+      await e.settled();
+      const left=e.selection.to;
+      v.element.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowRight",bubbles:true,cancelable:true}));
+      await e.settled();
+      const right=e.selection.to;
+      e.setMode("readonly");
+      const same=canvas===v.gridCanvas && v.cellRect(0,0).x===a.x;
+      e.setMode("edit");
+      v.setZoom(1.25);
+      await v.settled();
+      const frozen=v.cellRect(0,0);
+      await v.scrollToCell(499,51,"start");
+      await v.settled();
+      const edge=v.cellRect(499,51),target=hit(edge),frozenAfter=v.cellRect(0,0);
+      const clipped=v.editingRect(499,51);
+      await e.beginEdit(499,51);
+      const input=e.floatingEditor.element.getBoundingClientRect(),host=v.element.getBoundingClientRect();
+      const aligned=Math.abs((input.left-host.left)/v.zoom-clipped.x)<3;
+      e.cancelEdit();
+      const track=v.element.querySelector('[data-workbook-scrollbar="horizontal"]');
+      const thumb=parseFloat(track.firstElementChild.style.left);
+      const visible=v.element.querySelectorAll("canvas").length;
+      const digest=await window.workbookDigest(false);
+      await e.dispose();await s.dispose();
+      return {a,b,m,corner,header,row,merged,hidden,handle,left,right,same,frozen,frozenAfter,edge,target,aligned,thumb,visible,digest};
+    });
+    expect(result.a.x).toBeGreaterThan(result.b.x);
+    expect(result.b.x+result.b.width).toBeCloseTo(result.a.x);
+    expect(result.m.width).toBeGreaterThan(2*result.b.width);
+    expect(result.hidden).toBeUndefined();
+    expect(result).toMatchObject({corner:{region:"corner"},header:{region:"colHeader",column:0,resize:"column"},row:{region:"rowHeader",row:1},
+      merged:{region:"cell",row:3,column:4},handle:{region:"fillHandle"},left:{row:1,column:2},right:{row:1,column:1},same:true,
+      target:{row:499,column:51},aligned:true,visible:2,digest:0});
+    expect(result.frozenAfter).toEqual(result.frozen);
+    expect(result.edge.x+result.edge.width).toBeLessThanOrEqual(result.frozen.x+1);
+    expect(result.thumb).toBeCloseTo(0);
+    expect(harness.errors).toEqual([]);
+  } finally {await harness.close();}
+},30000);

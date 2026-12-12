@@ -26,7 +26,14 @@ export interface WorkbookV3FindMatch {
   readonly value: WorkbookCellValue;
   readonly text: string;
 }
-export interface WorkbookV3FindOptions { readonly caseSensitive?: boolean; readonly maxMatches?: number; readonly signal?: AbortSignal }
+export interface WorkbookV3FindOptions {
+  readonly caseSensitive?: boolean;
+  readonly wholeCell?: boolean;
+  readonly in?: "values" | "formulas";
+  readonly scope?: "sheet" | "workbook";
+  readonly maxMatches?: number;
+  readonly signal?: AbortSignal;
+}
 export interface WorkbookV3EditorState {
   readonly mode: "readonly" | "edit";
   readonly canUndo: boolean;

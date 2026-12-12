@@ -60,7 +60,7 @@ export function validateWorkbookMetadata(workbook: WorkbookMetadata, classes: Re
   return { formats, cellStyleClasses: cellStyles.classes, items: items + formats.size };
 }
 
-function validatePrint(print: WorkbookPrint, classExists: (name: string) => void): number {
+export function validatePrint(print: WorkbookPrint, classExists: (name: string) => void): number {
   let items = print.areas.length + print.rowBreaks.length + print.columnBreaks.length + 1;
   for (const area of print.areas) checkRange(area);
   for (const span of [print.repeatRows, print.repeatColumns]) if (span && span.from > span.to) invalid("Print title ranges must be ordered.");

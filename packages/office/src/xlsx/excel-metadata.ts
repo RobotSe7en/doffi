@@ -13,7 +13,7 @@ const calc = spreadsheet + "2018/calcfeatures";
 const uuid = /^\{[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\}$/i;
 
 /** Validate producer declarations without using them to discard unknown content. */
-export function excelRootAttributes(root: XmlNode, revisionUid = false): void {
+export function excelRootAttributes(root: XmlNode, revisionUid = false, names:readonly string[]=[]): void {
   const ignorable = attr(root, "Ignorable", MC);
   if (ignorable !== undefined && ignorable.trim().split(/[\t\r\n ]+/).some(prefix => !prefix || !Object.hasOwn(root.namespaces, prefix))) {
     fail(root, "A SpreadsheetML ignorable prefix is undeclared.");
@@ -21,7 +21,19 @@ export function excelRootAttributes(root: XmlNode, revisionUid = false): void {
   const uid = attr(root, "uid", COMMENT_REVISION);
   if (revisionUid && uid !== undefined && !uuid.test(uid)) fail(root, "A worksheet revision UID is invalid.");
   const ignored = new Set([MC + " Ignorable", ...(revisionUid ? [COMMENT_REVISION + " uid"] : [])]);
-  attributes({ ...root, attrs: new Map([...root.attrs].filter(([key]) => !ignored.has(key))) }, []);
+  attributes({ ...root, attrs: new Map([...root.attrs].filter(([key]) => !ignored.has(key))) }, names);
+}
+
+// Only strip the producer identity from the attribute validation view.
+// Retain the original XML for a native round trip.
+export function withoutRevisionUid(node:XmlNode): XmlNode {
+  const key=(node.name==="tableColumn" ? spreadsheet+"2016/revision3":COMMENT_REVISION)+" uid";
+  const uid=node.attrs.get(key);
+  if (uid===undefined) return node;
+  if (!uuid.test(uid)) fail(node,"Invalid Excel revision UID.");
+  const attrs=new Map(node.attrs);
+  attrs.delete(key);
+  return {...node,attrs};
 }
 
 /** Excel's local save path and empty revision pointer are producer metadata. */

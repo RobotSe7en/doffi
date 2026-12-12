@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 import { createWorkbenchV3Browser, workbenchRepository, reactWorkbenchTestHelpers } from "./workbench-v3-harness.js";
 
@@ -139,7 +140,7 @@ it("keeps review selection on chrome updates and allows an export callback to fl
     const result = await h.page.evaluate(async () => {
       const w = window as unknown as Record<string, any>, book = await w.createBook(), { wb, session } = book;
       await session.applyRemoteOps([1, 2].map(seq => ({ opId: { actor: "reviewer", seq }, clock: 600 + seq, chunkId: "s1.t0.0", branchId: "sug:branch" + seq, actorKind: "agent", payload: { kind: "map-set", nodeId: "0." + seq, key: "cell", value: { sheetId: "s1", row: seq, column: 0, cell: { value: seq } } } }))); await wb.settled();
-      wb.setAgentRuns(["run-a", "run-b"]); const picker = wb.element.querySelector('[aria-label="建议分支"]') as HTMLSelectElement; picker.value = "sug:branch2"; wb.setAgentRuns(["run-a", "run-b"]); wb.update({ title: "Updated" }); const preserved = wb.element.querySelector('[aria-label="建议分支"]').value === "sug:branch2";
+      wb.setAgentRuns(["run-a", "run-b"]); const picker = wb.element.querySelector('[aria-label="建议分支"]') as HTMLSelectElement; picker.value = "sug:branch2"; picker.dispatchEvent(new Event("change", { bubbles: true })); wb.setAgentRuns(["run-a", "run-b"]); wb.update({ title: "Updated" }); const preserved = wb.element.querySelector('[aria-label="建议分支"]').value === "sug:branch2";
       let exports = 0; wb.update({ hostActions: { onExportNative: async () => { await wb.flush(); await wb.settled(); exports++; } } }); await wb.executeCommand("export-native");
       await wb.dispose(); await session.dispose(); return { preserved, exports };
     });
@@ -262,4 +263,473 @@ it("keeps text menus readable and uses distinct row, column and number-format ar
   } finally {
     await h.close();
   }
+});
+
+it("checks host grants for cell groups, structural objects and task reversal at the Workbook review bar",async()=>{
+  const h=await createWorkbenchV3Browser({entry});
+  try{
+    const result=await h.page.evaluate(async()=>{
+      const w=window as unknown as Record<string,any>, reviewed:string[][]=[];
+      const collaboration={branches:[{branchId:"sug:book",label:"Agent",scope:"A1:B1",canReview:true,
+        hunks:[{hunkId:"agent:1",label:"A1"},{hunkId:"agent:2",label:"B1"},{hunkId:"agent:3",label:"冻结",disabledReason:"仅管理员"}]}],
+        runs:[{agentRunId:"book",label:"run",canRevert:false}],
+        onReview:async(_id:string,_accept:boolean,ids:string[])=>{reviewed.push(ids);},onRevertAgentRun:async()=>{throw new Error("unauthorized");}};
+      const {session,wb}=await w.createBook({hostActions:{collaboration}});
+      await session.applyRemoteOps([1,2,3].map(seq=>({opId:{actor:"agent",seq},clock:500+seq,chunkId:"s1.t0.0",branchId:"sug:book",actorKind:"agent",agentRunId:"book",
+        payload:seq===3?{kind:"map-set",nodeId:"s1",key:"structure",value:{kind:"freeze",sheetId:"s1",rows:1,columns:0}}:
+          {kind:"map-set",nodeId:(seq-1)+".0",key:"cell",value:{row:0,column:seq-1,sheetId:"s1",cell:{value:100+seq}}}})));
+      wb.editor.select({from:{row:0,column:0},to:{row:0,column:1}});await wb.settled();
+      const bar=wb.element.querySelector("[data-doffi-workbook-review]") as HTMLElement;
+      const button=(text:string)=>Array.from(bar.querySelectorAll("button")).find(b=>b.textContent===text)!;
+      const blocked=button("接受整支").disabled && button("撤回任务").disabled;
+      button("接受范围 (2)").click(); await wb.settled();
+      const select=(name:string,value:string)=>{const el=bar.querySelector('[aria-label="'+name+'"]') as HTMLSelectElement;
+        el.value=value;el.dispatchEvent(new Event("change",{bubbles:true}));};
+      select("建议作用域","global");await wb.settled();
+      select("审阅目标","agent:3");await wb.settled();
+      const reason=bar.innerText.includes("仅管理员") && button("接受当前对象").disabled;
+      const count=session.suggestions().length;
+      await wb.dispose(); await session.dispose();return {reviewed,blocked,reason,count};
+    });
+    expect(result).toEqual({reviewed:[["agent:1","agent:2"]],blocked:true,reason:true,count:3});
+    expect(h.errors).toEqual([]);
+  }finally{await h.close();}
+});
+it("scopes table and validation suggestions by their affected ranges and rechecks individual grants",async()=>{
+  const h=await createWorkbenchV3Browser({entry});
+  try {
+    const result=await h.page.evaluate(async()=>{
+      const w=window as unknown as Record<string,any>, reviewed:string[][]=[];
+      const collaboration={branches:[{branchId:"sug:objects",label:"Agent",scope:"区域",canReview:true,
+        hunks:[{hunkId:"bot:1",label:"表内验证"},{hunkId:"bot:2",label:"另一张表",disabledReason:"需要对象权限"}]}],
+        onReview:async(_id:string,_accept:boolean,ids:string[])=>{reviewed.push(ids);}};
+      const {session,wb}=await w.createBook({hostActions:{collaboration}});
+      const origin={row:7,column:3};
+      await session.editTable("s1",{kind:"create",name:"Rates",range:{from:{row:5,column:2},to:{row:9,column:3}}});
+      const changes=[
+        {kind:"rules",sheetId:"s1",edit:{kind:"validation",version:null,rule:{kind:"whole",ruleId:"limit",formulas:["=1"],operator:"greaterThan",
+          ranges:[{from:origin,to:origin}],origin,allowBlank:true,showInputMessage:true,showErrorMessage:true,errorStyle:"stop",errorTitle:"",error:"",promptTitle:"",prompt:""}}},
+        {kind:"table",sheetId:"s1",edit:{kind:"create",name:"Other",range:{from:{row:12,column:0},to:{row:16,column:2}}}}
+      ];
+      await session.applyRemoteOps(changes.map((value,index)=>({opId:{actor:"bot",seq:index+1},clock:500+index,chunkId:"s1.t0.0",branchId:"sug:objects",
+        actorKind:"agent",agentRunId:"objects",payload:{kind:"map-set",nodeId:"s1",key:"structure",value}})));
+      wb.editor.select({from:{row:6,column:2},to:{row:6,column:2}});
+      await wb.settled();
+      const bar=wb.element.querySelector("[data-doffi-workbook-review]") as HTMLElement;
+      const options=()=>Array.from(bar.querySelectorAll('[aria-label="审阅目标"] option'),o=>o.textContent);
+      const local=options(),scope=bar.querySelector('[aria-label="建议作用域"]') as HTMLSelectElement;
+      scope.value="table";scope.dispatchEvent(new Event("change",{bubbles:true}));
+      await wb.settled();
+      const table=options();
+      const button=(label:string)=>Array.from(bar.querySelectorAll("button")).find(b=>b.textContent===label)!;
+      button("接受当前表项").click();
+      await wb.settled();
+      const blocked=button("接受整支").disabled;
+      scope.value="global";scope.dispatchEvent(new Event("change",{bubbles:true}));
+      await wb.settled();
+      const global=options();
+      await wb.dispose();await session.dispose();
+      return {local,table,global,reviewed,blocked};
+    });
+    expect(result).toEqual({local:[],table:["表内验证"],global:["表内验证","另一张表"],reviewed:[["bot:1"]],blocked:true});
+    expect(h.errors).toEqual([]);
+  } finally {await h.close();}
+});
+it("finds and replaces matches on two sheets through the worker with a single undo", async () => {
+  const h = await createWorkbenchV3Browser({ entry });
+  try {
+    const result = await h.page.evaluate(async () => {
+      const win = window as unknown as Record<string, any>, { wb, session } = await win.createBook();
+      await session.setCells([
+        { sheetId: "s1", row: 905, column: 0, cell: { value: "apple" } },
+        { sheetId: "s2", row: 80, column: 4, cell: { value: "APPLE" } },
+      ]);
+      await wb.executeCommand("find");
+      const panel = wb.element.querySelector('[aria-label="工作表查找面板"]');
+      const field = (label: string) => panel.querySelector('[aria-label="' + label + '"]');
+      field("查找范围").value = "workbook";
+      field("查找范围").dispatchEvent(new Event("change", { bubbles: true }));
+      for (const [key, value] of [["工作表查找", "apple"], ["替换为", "lemon"]] as const) {
+        win.setReactControlValue(field(key), value);
+        field(key).dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      panel.querySelector("form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await wb.settled();
+      const results = panel.querySelectorAll(".wb-book-find-results button");
+      const labels = Array.from(results, (button: any) => button.textContent);
+      field("下一个匹配").click();
+      await wb.settled();
+      const next = wb.editor.getState().activeSheetId;
+      Array.from<HTMLElement>(panel.querySelectorAll("button")).find((button: any) => button.textContent === "全部替换")?.click();
+      await wb.settled();
+      const read = async () => [(await session.getCell("s1", 905, 0)).value, (await session.getCell("s2", 80, 4)).value];
+      const after = await read(), note = panel.querySelector('[role="status"]')?.textContent;
+      await session.undo();
+      const before = await read();
+      await wb.dispose(); await session.dispose();
+      return { labels, next, after, before, note };
+    });
+    expect(result).toEqual({
+      labels: ["Sheet1!A906apple", "Sheet2!E81APPLE"], next: "s2",
+      after: ["lemon", "lemon"], before: ["apple", "APPLE"], note: "已替换 2 个单元格",
+    });
+    expect(h.errors).toEqual([]);
+  } finally { await h.close(); }
+});
+
+it("submits two sort keys and a displayed-value filter using the Data ribbon without changing the header", async () => {
+  const h = await createWorkbenchV3Browser({ entry });
+  try {
+    await h.page.evaluate(async () => {
+      const w = window as unknown as Record<string, any>, { wb, session } = w.book = await w.createBook();
+      await session.setCells([[1, 1], [2, 1], [3, 0]].map(([row, value]) => ({
+        sheetId: "s1", row, column: 0, cell: { value },
+      })));
+      wb.editor.select({ from: { row: 3, column: 1 }, to: { row: 0, column: 0 } });
+      wb.setTab("data");
+      await wb.settled();
+    });
+    await h.page.getByRole("button", { name: "排序", exact: true }).click();
+    const sort = h.page.getByRole("dialog", { name: "自定义排序" });
+    await sort.getByLabel("数据包含标题").check();
+    await sort.getByRole("button", { name: "添加条件" }).click();
+    await sort.getByLabel("顺序 2").selectOption("desc");
+    await sort.getByRole("button", { name: "确定" }).click();
+    await sort.waitFor({ state: "detached" });
+    await h.page.getByRole("button", { name: "筛选", exact: true }).click();
+    await h.page.getByRole("button", { name: "条件筛选…", exact: true }).click();
+    const filter = h.page.getByRole("dialog", { name: "条件筛选" });
+    await h.page.evaluate(async () => { await (window as unknown as Record<string,any>).book.wb.settled(); });
+    await expect.poll(() => filter.count()).toBe(1);
+    await filter.getByRole("textbox", { name: "显示值", exact: true }).fill("1");
+    await filter.getByRole("button", { name: "确定" }).click();
+    await filter.waitFor({ state: "detached" });
+    const result = await h.page.evaluate(async () => {
+      const { wb, session } = (window as unknown as Record<string, any>).book;
+      const values = () => Promise.all([0, 1, 2, 3].map(async row => (await session.getCell("s1", row, 1)).value));
+      const sorted = await values(), hidden = (await session.queryAxisPosition("s1", 1, 0)).height;
+      await session.undo(); const restored = (await session.queryAxisPosition("s1", 1, 0)).height;
+      await session.undo(); const original = await values(); await wb.dispose(); await session.dispose();
+      return { sorted, hidden, restored, original };
+    });
+    expect(result).toEqual({ sorted: [1, 61, 41, 21], hidden: 0, restored: 23, original: [1, 21, 41, 61] });
+    expect(h.errors).toEqual([]);
+  } finally { await h.close(); }
+});
+
+it("creates and uses a name, inserts a function and sums from the formula commands", async () => {
+  const h = await createWorkbenchV3Browser({ entry });
+  try {
+    await h.page.evaluate(async () => {
+      const w = window as unknown as Record<string, any>, { wb } = w.book = await w.createBook();
+      wb.editor.select({ from: { row: 30, column: 0 }, to: { row: 30, column: 0 } });
+      await wb.executeCommand("auto-sum");
+      await wb.executeCommand("define-name");
+    });
+    const manager = h.page.getByRole("dialog", { name: "名称管理器" });
+    await manager.getByRole("textbox", { name: "名称", exact: true }).fill("YearlyTotal");
+    await manager.getByRole("button", { name: "确定" }).click();
+    await manager.waitFor({ state: "detached" });
+    await h.page.evaluate(async () => {
+      const { wb } = (window as unknown as Record<string, any>).book;
+      wb.editor.select({ from: { row: 30, column: 2 }, to: { row: 30, column: 2 } });
+      await wb.executeCommand("insert-function");
+    });
+    const functions = h.page.getByRole("dialog", { name: "插入函数" });
+    await functions.getByRole("textbox", { name: "函数参数" }).fill("YearlyTotal,2");
+    await functions.getByRole("button", { name: "确定" }).click();
+    await functions.waitFor({ state: "detached" });
+    const values = await h.page.evaluate(async () => {
+      const { wb, session } = (window as unknown as Record<string, any>).book;
+      await wb.executeCommand("recalculate-sheet"); await wb.executeCommand("recalculate");
+      const cells = [(await session.getCell("s1", 30, 0)).value, (await session.getCell("s1", 30, 2)).value];
+      await wb.dispose(); await session.dispose();
+      return cells;
+    });
+    expect(values).toEqual([8700, 8702]);
+    expect(h.errors).toEqual([]);
+  } finally { await h.close(); }
+});
+
+it("round-trips safe HTML, skips blanks, and clears selected categories through a Worker in one undo", async () => {
+  const h = await createWorkbenchV3Browser({ entry });
+  try {
+    const initial = await h.page.evaluate(async () => {
+      const w = window as unknown as Record<string, any>, { wb, session } = w.book = await w.createBook();
+      let tsv = "";
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+        writeText: async (text: string) => { tsv = text; }, readText: async () => tsv,
+      } });
+      const e = wb.editor;
+      await e.paste("external", {}, '<table><tr><td style="font-weight:bold;background-color:#ffeecc">42</td><td></td></tr>' +
+        '<tr><td colspan="2">=1+1<script>window.invalidPaste=true</script><img src="/should-not-load" onerror="window.invalidPaste=true"/></td></tr></table>');
+      const original = await session.getCell("s1", 0, 0);
+      const text = await session.getCell("s1", 1, 0);
+      e.select({ from: { row: 0, column: 0 }, to: { row: 1, column: 1 } });
+      await wb.executeCommand("copy");
+      const html: string = e.clipboardHTML;
+      e.select({ from: { row: 5, column: 0 }, to: { row: 5, column: 0 } });
+      await wb.executeCommand("paste-special");
+      return { value: original.value, styled: original.styleId > 1, literal: text.value, invalid: !!w.invalidPaste,
+        span: html.includes('colspan="2"'), safe: !/img|script|onerror/.test(html) };
+    });
+    expect(initial).toEqual({ value: 42, styled: true, literal: "=1+1", invalid: false, span: true, safe: true });
+    const dialog = h.page.getByRole("dialog", { name: "选择性粘贴" });
+    await dialog.getByRole("radio", { name: "值", exact: true }).check();
+    await dialog.getByRole("checkbox", { name: "跳过空单元格" }).check();
+    await dialog.getByRole("button", { name: "粘贴" }).click();
+    await dialog.waitFor({ state: "detached" });
+    const pasted = await h.page.evaluate(async () => {
+      const { wb, session } = (window as unknown as Record<string, any>).book;
+      const values = [(await session.getCell("s1", 5, 0)).value, (await session.getCell("s1", 5, 1)).value];
+      await wb.executeCommand("clear-special");
+      return values;
+    });
+    expect(pasted).toEqual([42, 101]);
+    const clear = h.page.getByRole("dialog", { name: "清除选项" });
+    await clear.getByRole("checkbox", { name: "单元格格式" }).check();
+    await clear.getByRole("button", { name: "清除" }).click();
+    await clear.waitFor({ state: "detached" });
+    const restored = await h.page.evaluate(async () => {
+      const { wb, session } = (window as unknown as Record<string, any>).book;
+      const read = async () => (await session.getCell("s1", 5, 0)).value;
+      const cleared = await read(); await wb.executeCommand("undo"); const after = await read();
+      await wb.executeCommand("undo"); const before = await read();
+      await wb.dispose(); await session.dispose();
+      return { cleared, after, before };
+    });
+    expect(restored).toEqual({ cleared: null, after: 42, before: 100 });
+    expect(h.errors).toEqual([]);
+  } finally { await h.close(); }
+});
+
+it("edits hyperlinks and delegates navigation to the latest host grant", async () => {
+  const h = await createWorkbenchV3Browser({ entry });
+  try {
+    await h.page.evaluate(async () => {
+      const w = window as unknown as Record<string, any>, { wb } = w.book = await w.createBook();
+      await wb.executeCommand("hyperlinks");
+    });
+    const dialog = h.page.getByRole("dialog", { name: "超链接" });
+    await dialog.getByRole("textbox", { name: "目标位置" }).fill("Sheet2!B7");
+    await dialog.getByRole("button", { name: "保存链接" }).click();
+    await dialog.waitFor({ state: "detached" });
+    const result = await h.page.evaluate(async () => {
+      const { wb, session } = (window as unknown as Record<string, any>).book;
+      let rejected = false, calls = 0;
+      try { await wb.editor.followHyperlink(); } catch { rejected = true; }
+      const before = wb.editor.surface.sheetId;
+      wb.update({ onOpenHyperlink: (link: { location?: string }) => { calls++; return link.location === "Sheet2!B7"; } });
+      await wb.executeCommand("open-hyperlink");
+      const after = wb.editor.surface.sheetId, current = wb.editor.selection.from;
+      await wb.dispose(); await session.dispose();
+      return { rejected, calls, before, after, current };
+    });
+    expect(result).toEqual({ rejected: true, calls: 1, before: "s1", after: "s2", current: { row: 6, column: 1 } });
+    expect(h.errors).toEqual([]);
+  } finally { await h.close(); }
+});
+
+it("creates a calculated table from the ribbon and edits the style with one undo", async () => {
+  const h = await createWorkbenchV3Browser({ entry });
+  try {
+    await h.page.evaluate(async () => {
+      const w = window as unknown as Record<string, any>, { wb } = w.book = await w.createBook();
+      wb.editor.select({ from: { row: 0, column: 0 }, to: { row: 3, column: 1 } });
+      await wb.settled();
+    });
+    await h.page.getByRole("button", { name: "套用表格格式" }).click();
+    const table = h.page.getByRole("dialog", { name: "创建智能表" });
+    await table.getByRole("textbox", { name: "表名称" }).fill("RegionCosts");
+    await table.getByRole("textbox", { name: "列标题" }).fill("Key");
+    await table.getByRole("spinbutton", { name: "列序号" }).fill("2");
+    await table.getByRole("textbox", { name: "列标题" }).fill("Total");
+    await table.getByRole("textbox", { name: "计算列公式" }).fill("=[@Key]*2");
+    await table.getByRole("button", { name: "确定" }).click();
+    await table.waitFor({ state: "detached" });
+    await h.page.evaluate(async () => {
+      const { wb } = (window as unknown as Record<string, any>).book;
+      await wb.executeCommand("tables");
+    });
+    const manager = h.page.getByRole("dialog", { name: "管理智能表" });
+    await manager.getByLabel("表格样式").selectOption("TableStyleLight3");
+    await manager.getByLabel("镶边行").uncheck();
+    await manager.getByRole("button", { name: "确定" }).click();
+    await manager.waitFor({ state: "detached" });
+    const result = await h.page.evaluate(async () => {
+      const { wb, session } = (window as unknown as Record<string, any>).book;
+      const read = () => session.getStyles().workbook.sheets[0].metadata.tables[0];
+      const formula = (await session.getCell("s1", 2, 1)).value;
+      const style = read().style.name, stripes = read().rowStripes;
+      await wb.executeCommand("undo");
+      const restored = read().style.name;
+      await wb.dispose(); await session.dispose();
+      return { formula, style, stripes, restored };
+    });
+    expect(result).toEqual({ formula: 80, style: "TableStyleLight3", stripes: false, restored: "TableStyleMedium2" });
+    expect(h.errors).toEqual([]);
+  } finally { await h.close(); }
+});
+
+it("edits validation and conditional rules in the workbench and guards real formula-bar input", async () => {
+  const h = await createWorkbenchV3Browser({ entry });
+  try {
+    await h.page.evaluate(async () => {
+      const w = window as unknown as Record<string, any>, { wb } = w.book = await w.createBook();
+      wb.setTab("data"); await wb.settled();
+    });
+    await h.page.getByRole("button", { name: "数据验证", exact: true }).click();
+    const validation = h.page.getByRole("dialog", { name: "数据验证" });
+    await validation.getByLabel("规则类型").selectOption("whole");
+    await validation.getByLabel("应用于").fill("A1:A2");
+    await validation.getByLabel("最小值").fill("1");
+    await validation.getByLabel("最大值").fill("8");
+    await validation.getByLabel("提示内容").fill("整数 1 至 8");
+    await validation.getByLabel("警告样式").selectOption("stop");
+    await validation.getByLabel("警告内容").fill("超出上限");
+    await validation.getByRole("button", { name: "确定" }).click();
+    await validation.waitFor({ state: "detached" });
+    const input = await h.page.evaluate(async () => {
+      const { wb, session } = (window as unknown as Record<string, any>).book;
+      let error = "";
+      try { await wb.editor.commitFormulaInput("12"); } catch (reason) { error = (reason as Error).message; }
+      const rejected = (await session.getCell("s1", 0, 0)).value;
+      await wb.editor.commitFormulaInput("5");
+      const accepted = (await session.getCell("s1", 0, 0)).value;
+      wb.setTab("home"); await wb.settled();
+      return { error, rejected, accepted };
+    });
+    expect(input).toEqual({ error: "超出上限", rejected: 0, accepted: 5 });
+    await h.page.getByRole("button", { name: "条件格式", exact: true }).click();
+    const conditional = h.page.getByRole("dialog", { name: "条件格式规则管理器" });
+    await conditional.getByLabel("规则类型").selectOption("expression");
+    await conditional.getByLabel("应用于").fill("A1:A2");
+    await conditional.getByRole("textbox", { name: "公式", exact: true }).fill("=A1>3");
+    await conditional.getByLabel("为真则停止").check();
+    await conditional.getByRole("button", { name: "确定" }).click();
+    await conditional.waitFor({ state: "detached" });
+    const result = await h.page.evaluate(async () => {
+      const { wb, session } = (window as unknown as Record<string, any>).book;
+      const get = () => session.getStyles().workbook.sheets[0].metadata;
+      const text = get().dataValidations[0].prompt, rule = get().conditionalRules[0];
+      await wb.executeCommand("undo");
+      const remaining = get().conditionalRules?.length ?? 0;
+      await wb.dispose(); await session.dispose();
+      return { text, expression: rule.expression, stop: rule.stopIfTrue, remaining };
+    });
+    expect(result).toEqual({ text: "整数 1 至 8", expression: "=A1>3", stop: true, remaining: 0 });
+    expect(h.errors).toEqual([]);
+  } finally { await h.close(); }
+});
+
+const objectsEntry = entry + `
+import { importXlsxToChunkedPackage } from "${workbenchRepository}/packages/office/src/xlsx-v3/codec.ts";
+window.openObjectWorkbook = async (bytes, freeze) => {
+ const store = new core.InMemoryWorkbookChunkStore();
+ await importXlsxToChunkedPackage(Uint8Array.from(bytes),store,{documentId:"workbook-v3"});
+ // The source examples have only 1×1 and 4×3 used cells. Provide empty scroll
+ // room around the untouched native anchors and chart cells for this viewport.
+ const {tokens,themeCss}=await store.readStyles();
+ const sheet=tokens.workbook.data.sheets[0]; sheet.rowCount=1000;sheet.columnCount=100;
+ await store.writeStyles(tokens,themeCss);
+ const session=core.createWorkbookKernelSession({actorId:"host",store,clientOptions:{workerUrl:"/workbook-worker.js"}}); await session.open();
+ if(freeze)await session.setFreeze(sheet.sheetId,5,2);
+ const host=document.createElement("div"); host.style.cssText="height:720px;flex:1;min-width:0;min-height:0";
+ document.getElementById("host").append(host);
+ const wb=mountWorkbookWorkbench(host,session,{mode:"edit"});await wb.ready;await wb.settled();
+ const editor=wb.editor;editor.surface.setZoom(freeze?1.5:1);await wb.settled();
+ const snapshot=()=>core.projectWorkbookV3Preview(session.getStyles().workbook,"workbook-v3",session.previewRevision,themeCss);
+ window.nativeBook={session,wb,editor,sheet,snapshot};
+ return snapshot().metadata.workbook.objects[0].nodeId;
+};`;
+
+it("moves a native picture across four frozen fragments at 150% and keeps the active input aligned", async () => {
+  const h = await createWorkbenchV3Browser({ entry: objectsEntry });
+  try {
+    const images = [...readFileSync(new URL("../../../examples/xlsx/08-images-shapes.xlsx", import.meta.url))];
+    const nodeId = await h.page.evaluate(bytes => (window as any).openObjectWorkbook(bytes, true), images);
+    const roots = h.page.locator('[data-office-view="workbook-drawing"][data-source-node-id="' + nodeId + '"]');
+    expect(await roots.evaluateAll(nodes => nodes.map(node => node.getAttribute("data-pane")).sort()))
+      .toEqual(["body", "corner", "frozenColumns", "frozenRows"]);
+    const corner = roots.and(h.page.locator('[data-pane="corner"]'));
+    const box = (await corner.boundingBox())!;
+    const x = box.x + box.width * .7, y = box.y + box.height * .7;
+    await h.page.mouse.move(x, y); await h.page.mouse.down();
+    await h.page.mouse.move(x + 36, y + 18, { steps: 3 }); await h.page.mouse.up();
+    const moved = await h.page.evaluate(async () => {
+      const { wb, snapshot, editor } = (window as any).nativeBook;
+      await wb.settled();
+      const object = snapshot().metadata.workbook.objects[0];
+      return { from: object.anchor.from, node: editor.selectedDrawing };
+    });
+    expect(moved.node).toBe(nodeId);
+    expect(moved.from).toEqual({ row: 2, column: 1, offsetXPt: 18, offsetYPt: 9 });
+    await h.page.getByRole("toolbar", { name: "绘图工具" }).getByRole("button", { name: "设置对象格式" }).click();
+    const dialog = h.page.getByRole("dialog", { name: "设置对象格式" });
+    await dialog.getByLabel("旋转角度").fill("0");
+    await dialog.getByLabel("右侧裁剪 (%)").fill("25");
+    await dialog.getByRole("button", { name: "确定" }).click();
+    await dialog.waitFor({ state: "hidden" });
+    const body = roots.and(h.page.locator('[data-pane="body"]'));
+    const handle = (await body.locator('[data-drawing-handle="resize"]').boundingBox())!;
+    await h.page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
+    await h.page.mouse.down(); await h.page.mouse.move(handle.x + handle.width / 2 + 30, handle.y + handle.height / 2 + 12);
+    await h.page.mouse.up();
+    const state = await h.page.evaluate(async () => {
+      const { wb, snapshot, editor, session } = (window as any).nativeBook;
+      await wb.settled();
+      const image = snapshot().metadata.workbook.objects[0];
+      const crop = snapshot().content.html.includes('data-office-crop-right="0.25"');
+      await wb.executeCommand("undo"); await wb.settled();
+      const width = snapshot().metadata.workbook.objects[0].anchor.widthPt;
+      const copied = await editor.copySelection();
+      editor.select({ from: { row: 12, column: 3 }, to: { row: 12, column: 3 } });
+      await editor.paste(copied); await wb.settled();
+      const pasted = snapshot().metadata.workbook.objects.at(-1).anchor.from;
+      await editor.beginEdit(6, 2, "draft");
+      const field = editor.floatingEditor.element;
+      field.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+      const offsets = [];
+      for (const scale of [.75, 2]) {
+        editor.surface.setZoom(scale); await editor.settled();
+        const parent = editor.surface.element.getBoundingClientRect(), input = field.getBoundingClientRect();
+        const box = editor.surface.cellRect(6, 2);
+        offsets.push(Math.max(Math.abs(input.x - parent.x - box.x * scale), Math.abs(input.y - parent.y - box.y * scale)));
+      }
+      const stable = field === editor.floatingEditor.element && editor.floatingEditor.isComposing;
+      field.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+      editor.cancelEdit(); await wb.dispose(); await session.dispose();
+      return { width, crop, stable, offsets, pasted, newWidth: image.anchor.widthPt, newHeight: image.anchor.heightPt };
+    });
+    expect(state).toMatchObject({ width: 160, newWidth: 175, newHeight: 126, crop: true, stable: true, pasted: { row: 12, column: 3 } });
+    expect(Math.max(...state.offsets)).toBeLessThan(.1);
+    expect(h.errors).toEqual([]);
+  } finally { await h.close(); }
+});
+
+it("edits a native chart through its actual drawing frame and updates the Worker source", async () => {
+  const h = await createWorkbenchV3Browser({ entry: objectsEntry });
+  try {
+    const charts = [...readFileSync(new URL("../../../examples/xlsx/07-three-charts.xlsx", import.meta.url))];
+    const nodeId = await h.page.evaluate(bytes => (window as any).openObjectWorkbook(bytes, false), charts);
+    await h.page.locator('[data-source-node-id="' + nodeId + '"] [data-office-view="workbook-drawing-body"]').first().dblclick();
+    const dialog = h.page.getByRole("dialog", { name: "设置图表格式" });
+    await dialog.getByLabel("图表标题").fill("净收入");
+    await dialog.getByLabel("图表类型").selectOption("line");
+    await dialog.getByLabel("系列值区域").fill("Data!$C$2:$C$4");
+    await dialog.getByLabel("纵轴最大值").fill("500");
+    await dialog.getByRole("button", { name: "确定" }).click();
+    await dialog.waitFor({ state: "hidden" });
+    const result = await h.page.evaluate(async () => {
+      const { wb, snapshot, session, editor } = (window as any).nativeBook;
+      await wb.settled();
+      const chart = snapshot().metadata.workbook.charts[0];
+      const root = editor.element.querySelector("[data-workbook-v3-drawings]").shadowRoot;
+      const visible = root.textContent.includes("净收入");
+      await wb.dispose(); await session.dispose();
+      return { kind: chart.kind, maximum: chart.maximum, expression: chart.series[0].values.expression, visible };
+    });
+    expect(result).toEqual({ kind: "line", maximum: 500, expression: "=Data!$C$2:$C$4", visible: true });
+    expect(h.errors).toEqual([]);
+  } finally { await h.close(); }
 });

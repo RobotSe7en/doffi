@@ -1,3 +1,4 @@
+import { excelRootAttributes, withoutRevisionUid } from "./excel-metadata.js";
 import { parseWorkbookFormula, WorkbookTableStyleReferenceSchema, WorkbookTableStyleRegionSchema } from "@doffi/core";
 import type { WorkbookTable, WorkbookTableStyle, WorkbookTableStyleReference } from "@doffi/core";
 import type { OpcPackage } from "../ooxml/package.js";
@@ -70,7 +71,7 @@ export function readTables(root: XmlNode, opc: OpcPackage, styles: XlsxStyles, t
     if (!relation || relation.type !== R + "/table" || relation.external || seen.has(relation.target)) fail(entry, "A table relationship is invalid or repeated.");
     seen.add(relation.target); const node = opc.read(relation.target);
     if (node.uri !== S || node.name !== "table" || opc.contentType(node.part) !== "application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml") fail(node, "The native table part is invalid.");
-    attributes(node, ["id", "name", "displayName", "comment", "ref", "tableType", "headerRowCount", "insertRow", "insertRowShift", "totalsRowCount", "totalsRowShown", "published", "headerRowDxfId", "dataDxfId", "totalsRowDxfId", "headerRowBorderDxfId", "tableBorderDxfId", "totalsRowBorderDxfId", "headerRowCellStyle", "dataCellStyle", "totalsRowCellStyle", "connectionId"]);
+    excelRootAttributes(node, true, ["id", "name", "displayName", "comment", "ref", "tableType", "headerRowCount", "insertRow", "insertRowShift", "totalsRowCount", "totalsRowShown", "published", "headerRowDxfId", "dataDxfId", "totalsRowDxfId", "headerRowBorderDxfId", "tableBorderDxfId", "totalsRowBorderDxfId", "headerRowCellStyle", "dataCellStyle", "totalsRowCellStyle", "connectionId"]);
     check(node, ["autoFilter", "sortState", "tableColumns", "tableStyleInfo"], S);
     if ((value(node, "tableType") ?? "worksheet") !== "worksheet" || integer(node, "connectionId", 0, 2147483647, 0)) unsupported(node, "Query and XML-mapped tables are not supported.");
     if (boolean(node, "insertRow") || boolean(node, "insertRowShift")) unsupported(node, "Native table insertion placeholder rows are not implemented.");
@@ -80,7 +81,7 @@ export function readTables(root: XmlNode, opc: OpcPackage, styles: XlsxStyles, t
     const columnsRoot = one(node, "tableColumns"); if (!columnsRoot) fail(node, "A native table has no columns.");
     attributes(columnsRoot, ["count"]); check(columnsRoot, ["tableColumn"], S);
     const columns = elements(columnsRoot, "tableColumn", S).map((column, index) => {
-      attributes(column, ["id", "name", "totalsRowFunction", "totalsRowLabel", "uniqueName", "queryTableFieldId", "headerRowDxfId", "dataDxfId", "totalsRowDxfId", "headerRowCellStyle", "dataCellStyle", "totalsRowCellStyle"]);
+      attributes(withoutRevisionUid(column), ["id", "name", "totalsRowFunction", "totalsRowLabel", "uniqueName", "queryTableFieldId", "headerRowDxfId", "dataDxfId", "totalsRowDxfId", "headerRowCellStyle", "dataCellStyle", "totalsRowCellStyle"]);
       check(column, ["calculatedColumnFormula", "totalsRowFormula"], S);
       if (value(column, "uniqueName") !== undefined || value(column, "queryTableFieldId") !== undefined) unsupported(column, "External table column identities are not implemented.");
       const id = integer(column, "id", 1, 4294967294), columnName = spreadsheetText(value(column, "name") ?? "", column, 255), totalFunction = value(column, "totalsRowFunction") ?? "none";

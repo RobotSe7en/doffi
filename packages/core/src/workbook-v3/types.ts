@@ -37,6 +37,19 @@ export interface ColumnarTile {
     }>;
 }
 export interface WorkbookV3Sheet {
+    readonly rulesChanged?: boolean;
+    readonly ruleVersions?: Readonly<Record<string,string>>;
+    readonly hyperlinksChanged?: boolean;
+    readonly tableVersions?: Readonly<Record<string, string>>;
+    readonly drawingCopies?: readonly import("./drawing-transfer.js").WorkbookDrawingCopy[];
+    readonly drawingRemovals?: readonly string[];
+    readonly drawingChanges?: readonly import("./drawings.js").WorkbookDrawingChange[];
+    readonly drawingOrder?: readonly string[];
+    readonly objectHyperlinks?: readonly import("../contracts/workbook.js").WorkbookObjectHyperlink[];
+    readonly commentThreads?: readonly import("./comments.js").WorkbookV3CommentThread[];
+    readonly commentAxis?: number;
+    readonly commentsChanged?: boolean;
+    readonly printVersion?: string;
     readonly sheetId: string;
     readonly name: string;
     readonly rowCount: number;
@@ -47,6 +60,8 @@ export interface WorkbookV3Sheet {
     readonly sourceNativePart?: string;
     /** Stable native identities survive copied-sheet table/column edits and source deletion. */
     readonly copiedTableSources?: readonly { readonly tableId: string; readonly sourceTableId: string; readonly columns: readonly { readonly columnId: string; readonly sourceColumnId: string }[] }[];
+    /** Derived row visibility, packed at 24 bits per word. */
+    readonly filteredRowMask?: string;
     readonly filteredRowRanges?: readonly {
         readonly from: number;
         readonly to: number;
@@ -61,6 +76,13 @@ export interface WorkbookV3Asset {
     readonly mimeType: string;
 }
 export interface WorkbookV3SharedData {
+    /** Only the operation-log owners, never the permutation or cell data. */
+    readonly rangeChunks?: readonly string[];
+    /** Original identities remain stable even when a proposal crosses a tile. */
+    readonly pendingStructure?: {
+        readonly origins: readonly import("./structure-proposals.js").WorkbookProposalOrigin[];
+        readonly records: readonly import("./structure-proposals.js").WorkbookProposalRecord[];
+    };
     /** Immutable native sheet names used to project references after catalog edits. */
     readonly sourceSheets?: readonly { readonly sheetId: string; readonly name: string }[];
     /** Still-active direct writes whose previous style has been retired. */
@@ -81,6 +103,7 @@ export interface WorkbookV3SharedData {
     readonly auxiliaryContent?: string;
     readonly definedNames?: KernelValue;
     readonly numberFormats?: KernelValue;
+    readonly calculatedResults?: readonly import("./formula-bridge.js").RangeFormulaUpdate[];
     readonly formulaIndex?: readonly {
         readonly sheetId: string;
         readonly row: number;
@@ -99,6 +122,8 @@ export interface WorkbookV3Plan {
     readonly tiles: ReadonlyMap<string, ColumnarTile>;
 }
 export interface WorkbookV3PackageStore extends ChunkPackageStore {
+    /** Optional complete set of tiles changed since native import. Omit to replay all. */
+    changedChunkIds?(): Promise<readonly string[] | undefined>;
 }
 export interface WorkbookViewport {
     readonly sheetId: string;

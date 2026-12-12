@@ -1,3 +1,6 @@
+import { areaKey } from "./owned-record.js";
+import type { WorkbookScaleStatistics } from "../workbook/rule-reader.js";
+import type { RangeTask } from "./range-task.js";
 import { copyFormula } from "../workbook/formula-rewrite.js";
 import type { WorkbookRange, WorkbookCoordinate } from "../contracts/workbook.js";
 
@@ -122,38 +125,39 @@ export class WorkbookV3VisualRules implements WorkbookV3VisualRuleReader {
     const identities = new Set<string>();
     for (const rule of store.shared.visualRules ?? []) { validateWorkbookV3VisualRule(rule); store.sheet(rule.sheetId); if (identities.has(rule.ruleId)) throw new DocumentError("InvalidDocument", "Duplicate visual rule identity."); identities.add(rule.ruleId); }
   }
-  private async prepare(rule: WorkbookV3NativeVisualRule, coordinates: readonly WorkbookCoordinate[]): Promise<void> {
-    const areas: WorkbookReferenceArea[] = rule.ranges.map(range => ({ sheetId: rule.sheetId, ...range }));
+  private async prepare(rule: WorkbookV3NativeVisualRule, coordinates: readonly WorkbookCoordinate[], streamed: boolean): Promise<void> {
+    const areas: WorkbookReferenceArea[] = streamed ? [] : rule.ranges.map(range => ({ sheetId: rule.sheetId, ...range }));
     let steps = 0;
     const add = (expression: string, coordinate: WorkbookCoordinate): void => { const relocated = copyFormula(expression, rule.origin, coordinate); workbookExpressionDependencies(this.formulas.model, parseFormula(relocated, coordinate), { sheetId: rule.sheetId, ...coordinate }, () => { if (++steps > DEFAULT_WORKBOOK_RULE_LIMITS.maxSteps) throw new DocumentError("ResourceLimitExceeded", "Visual rule dependencies exceed their budget."); }, area => areas.push(area)); };
     for (const threshold of rule.thresholds) if (threshold.type === "formula") add(threshold.expression, rule.origin);
     if (rule.activeFormula) for (const coordinate of coordinates) add(rule.activeFormula, coordinate);
-    const formulaCells = this.formulas.formulaIndex().filter(formula => formula.sheetId === rule.sheetId && inside(rule, formula));
+    const formulaCells = this.formulas.formulaLocations(areas);
     areas.push(...this.formulas.requiredAreas(formulaCells));
-    const unique = new Map(areas.map(area => [JSON.stringify(area), area])); let cells = 0;
+    const unique = new Map(areas.map(area => [areaKey(area), area])); let cells = 0;
     for (const area of unique.values()) { cells += (area.to.row - area.from.row + 1) * (area.to.column - area.from.column + 1); if (cells > DEFAULT_WORKBOOK_RULE_LIMITS.maxValues) throw new DocumentError("ResourceLimitExceeded", "Visual rule sampling exceeds the complete range budget."); }
     await this.loadAreas([...unique.values()]);
   }
-  private async resolve(rule: WorkbookV3NativeVisualRule): Promise<CachedRule> {
+  private async resolve(rule: WorkbookV3NativeVisualRule, task?: RangeTask, statistics?: WorkbookScaleStatistics): Promise<CachedRule> {
     const cached = this.cache.get(rule.ruleId); if (cached?.revision === this.store.revision) { if (cached.reason) throw new DocumentError("UnsupportedFeature", cached.reason); return cached; }
     const evaluator = createWorkbookScalarEvaluator(this.formulas.model, { maxCells: DEFAULT_WORKBOOK_RULE_LIMITS.maxValues, maxSteps: DEFAULT_WORKBOOK_RULE_LIMITS.maxSteps });
     try {
       const samples: number[] = [], seen = new Set<number>(); let steps = 0;
-      for (const range of rule.ranges) for (let row = range.from.row; row <= range.to.row; row++) for (let column = range.from.column; column <= range.to.column; column++) {
+      if (!statistics) for (const range of rule.ranges) for (let row = range.from.row; row <= range.to.row; row++) for (let column = range.from.column; column <= range.to.column; column++) {
+        if (task && seen.size % 256 === 0) await task.checkpoint();
         const key = row * 16384 + column; if (seen.has(key)) continue; seen.add(key);
         const value = evaluator.cell({ sheetId: rule.sheetId, row, column }); steps += value.steps;
         if (steps > DEFAULT_WORKBOOK_RULE_LIMITS.maxSteps || seen.size > DEFAULT_WORKBOOK_RULE_LIMITS.maxValues) throw new DocumentError("ResourceLimitExceeded", "Visual rule evaluation exceeds its budget.");
         if (value.kind === "unavailable") throw new DocumentError("UnsupportedFeature", value.reason);
         if (value.value.type === "number") samples.push(value.value.value);
       }
-      if (!samples.length) throw new DocumentError("UnsupportedFeature", "empty-numeric-range");
-      let minimum = Infinity, maximum = -Infinity; for (const value of samples) { minimum = Math.min(minimum, value); maximum = Math.max(maximum, value); }
+      if (!(statistics?.count ?? samples.length)) throw new DocumentError("UnsupportedFeature", "empty-numeric-range");
+      let minimum = statistics?.minimum ?? Infinity, maximum = statistics?.maximum ?? -Infinity; for (const value of samples) { minimum = Math.min(minimum, value); maximum = Math.max(maximum, value); }
       let sorted: number[] | undefined;
       const threshold = (source: WorkbookV3VisualThreshold): number => {
         switch (source.type) {
           case "min": return minimum; case "max": return maximum; case "autoMin": return Math.min(0, minimum); case "autoMax": return Math.max(0, maximum); case "num": return source.value;
           case "percent": return interpolate(minimum, maximum, source.value / 100);
-          case "percentile": { sorted ??= samples.slice().sort((a, b) => a - b); const index = (sorted.length - 1) * source.value / 100, low = Math.floor(index); return interpolate(sorted[low]!, sorted[Math.min(sorted.length - 1, low + 1)]!, index - low); }
+          case "percentile": { if (statistics) return statistics.percentiles.get(source.value)!; sorted ??= samples.slice().sort((a, b) => a - b); const index = (sorted.length - 1) * source.value / 100, low = Math.floor(index); return interpolate(sorted[low]!, sorted[Math.min(sorted.length - 1, low + 1)]!, index - low); }
           case "formula": {
             if (rule.dialect === "x14" && /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(source.expression.slice(1).trim())) return 0;
             const value = evaluator.evaluate(source.expression, { sheetId: rule.sheetId, ...rule.origin });
@@ -176,7 +180,7 @@ export class WorkbookV3VisualRules implements WorkbookV3VisualRuleReader {
       const result = { revision: this.store.revision, resolved }; this.cache.set(rule.ruleId, result); return result;
     } finally { evaluator.dispose(); }
   }
-  async readVisualRules(sheetId: string, coordinates: readonly WorkbookCoordinate[]): Promise<WorkbookV3VisualRuleReadResponse> {
+  async readVisualRules(sheetId: string, coordinates: readonly WorkbookCoordinate[], task?: RangeTask, samples?: ReadonlyMap<string, WorkbookScaleStatistics>): Promise<WorkbookV3VisualRuleReadResponse> {
     this.store.sheet(sheetId);
     if (!Array.isArray(coordinates) || coordinates.length > DEFAULT_WORKBOOK_RULE_LIMITS.maxCells) throw new DocumentError("ResourceLimitExceeded", "Visual viewport exceeds its coordinate budget.");
     const unique = new Set<string>(); for (const point of coordinates) { this.store.tileId(sheetId, point.row, point.column); const key = `${point.row}.${point.column}`; if (unique.has(key)) throw new DocumentError("InvalidOperation", "Duplicate visual viewport coordinate."); unique.add(key); }
@@ -188,13 +192,13 @@ export class WorkbookV3VisualRules implements WorkbookV3VisualRuleReader {
     for (const definition of definitions) {
       const cached = this.cache.get(definition.ruleId);
       if (cached?.revision === this.store.revision && !definition.activeFormula) continue;
-      try { await this.prepare(definition, coordinates.filter(point => inside(definition, point))); } catch (error) { unavailable.set(definition.ruleId, error instanceof Error ? error.message : "visual-rule-unavailable"); }
+      try { await this.prepare(definition, coordinates.filter(point => inside(definition, point)), !!samples?.has(definition.ruleId)); } catch (error) { unavailable.set(definition.ruleId, error instanceof Error ? error.message : "visual-rule-unavailable"); }
     }
     const revision = this.store.revision;
     const rules: WorkbookV3ResolvedVisualRule[] = [], issues: { ruleId: string; reason: string; row?: number; column?: number }[] = [], resolved = new Map<string, WorkbookV3ResolvedVisualRule>();
     for (const definition of definitions) {
-      try { if (unavailable.has(definition.ruleId)) throw new DocumentError("ResourceLimitExceeded", unavailable.get(definition.ruleId)!); const result = await this.resolve(definition); if (result.resolved) { rules.push(result.resolved); resolved.set(definition.ruleId, result.resolved); } }
-      catch (error) { const reason = error instanceof Error ? error.message : "visual-rule-unavailable"; this.cache.set(definition.ruleId, { revision: this.store.revision, reason }); issues.push({ ruleId: definition.ruleId, reason }); }
+      try { if (unavailable.has(definition.ruleId)) throw new DocumentError("ResourceLimitExceeded", unavailable.get(definition.ruleId)!); const result = await this.resolve(definition, task, samples?.get(definition.ruleId)); if (result.resolved) { rules.push(result.resolved); resolved.set(definition.ruleId, result.resolved); } }
+      catch (error) { task?.guard(); const reason = error instanceof Error ? error.message : "visual-rule-unavailable"; this.cache.set(definition.ruleId, { revision: this.store.revision, reason }); issues.push({ ruleId: definition.ruleId, reason }); }
       if (definition.kind === "iconSet" && definition.dialect === "legacy" && definition.thresholds.slice(1).some(threshold => definition.percent ? ["num", "formula"].includes(threshold.type) : ["percent", "percentile"].includes(threshold.type))) issues.push({ ruleId: definition.ruleId, reason: "legacy-percent-type-ambiguity" });
     }
     const metadata = this.formulas.model.snapshot().metadata.workbook.sheets.find(sheet => sheet.sheetId === sheetId)!;

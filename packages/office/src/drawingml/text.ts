@@ -16,6 +16,7 @@ export interface DrawingTextContext {
   hyperlink(source: XmlNode | undefined, target: Html, part: string): void;
   field(source: XmlNode, target: Html): void;
   readonly eastAsianVertical?: boolean;
+  readonly presentationText?: boolean;
   projection?(nodeId: string, paragraphs: { nodeId: string; start: number; text: string; nativeText: string }[]): void;
 }
 
@@ -161,11 +162,11 @@ export function importTextStyle(context: Pick<DrawingTextContext, "rule">, sourc
   }
 }
 
-export function textBodyProperties(properties: XmlNode, eastAsianVertical = false): { text: DrawingTextProperties; css: Css } {
+export function textBodyProperties(properties: XmlNode, eastAsianVertical = false, presentationText = false): { text: DrawingTextProperties; css: Css } {
   check(properties, ["noAutofit", "normAutofit", "spAutoFit", "prstTxWarp", "scene3d", "sp3d", "extLst"], A);
-  for (const name of ["rot", "numCol", "spcCol"]) if (integer(properties, name, name === "numCol" ? 1 : 0) !== (name === "numCol" ? 1 : 0)) unsupported(properties, "Rotated or multicolumn text bodies are not supported.");
+  for (const name of presentationText ? ["rot"] : ["rot", "numCol", "spcCol"]) if (integer(properties, name, name === "numCol" ? 1 : 0) !== (name === "numCol" ? 1 : 0)) unsupported(properties, "Rotated or multicolumn text bodies are not supported.");
   const direction = value(properties, "vert");
-  if (direction && direction !== "horz" && !(eastAsianVertical && direction === "eaVert") || bool(properties, "rtlCol"))
+  if (direction && direction !== "horz" && !(eastAsianVertical && direction === "eaVert") && !(presentationText && ["eaVert", "vert", "vert270"].includes(direction)) || bool(properties, "rtlCol"))
     unsupported(properties, "This drawing text direction is not supported.");
   const warp = child(properties, "prstTxWarp", A);
   if (warp && value(warp, "prst") !== "textNoShape" || child(properties, "scene3d", A) || child(properties, "sp3d", A)) unsupported(properties, "Text warping and 3D are not supported.");
@@ -183,7 +184,18 @@ export function textBodyProperties(properties: XmlNode, eastAsianVertical = fals
     if (result.fontScale <= 0 || result.fontScale > 1 || result.lineSpacingReduction < 0 || result.lineSpacingReduction > 1) fail(normal, "Text auto-fit scales are invalid.");
   }
   const css: Css = { ...fill(properties, "--office-text-fill") };
-  if (eastAsianVertical && direction) css["--office-text-direction"] = direction;
+  if ((eastAsianVertical || presentationText) && direction) css["--office-text-direction"] = direction;
+  if (presentationText) {
+    if (direction) result.direction = direction === "horz" ? "horizontal" : direction === "vert270" ? "vertical270" : "vertical";
+    if (value(properties, "numCol") !== undefined) {
+      result.columns = integer(properties, "numCol");
+      if (result.columns < 1 || result.columns > 16) fail(properties, "Invalid text column count.");
+    }
+    if (value(properties, "spcCol") !== undefined) {
+      result.columnSpacing = points(properties, "spcCol");
+      if (result.columnSpacing < 0) fail(properties, "Invalid text column spacing.");
+    }
+  }
   if (value(properties, "defTabSz") !== undefined) css["tab-size"] = points(properties, "defTabSz") + "pt";
   for (const [name, side, fallback] of [["lIns", "left", 91440], ["rIns", "right", 91440], ["tIns", "top", 45720], ["bIns", "bottom", 45720]] as const) {
     if (value(properties, name) === undefined) continue;
@@ -202,7 +214,7 @@ export function importText(context: DrawingTextContext, body: XmlNode, target: H
   check(body, ["bodyPr", "lstStyle", "p"], A);
   const properties = child(body, "bodyPr", A);
   if (!properties) fail(body, "A DrawingML text body requires body properties.");
-  const { text: result, css } = textBodyProperties(properties, context.eastAsianVertical);
+  const { text: result, css } = textBodyProperties(properties, context.eastAsianVertical, context.presentationText);
   target.attrs.style = (target.attrs.style ? target.attrs.style + ";" : "") + Object.entries(css).map(([k, v]) => k + ":" + v).join(";");
   const listStyle = context.id("text-style");
   importTextStyle(context, child(body, "lstStyle", A), listStyle);

@@ -18,7 +18,7 @@ const entry = (value: KernelValue): { cssClass?: string; css?: string; numberFor
 const stable = (map: SourceStyleMap): string => JSON.stringify(Object.keys(map).sort().map(key => [key, map[key]]));
 /** Only appearance tables are patched. Native cellXf/dxf indexes and untouched
  * containers (including extensions) retain their original XML bytes. */
-export function patchWorkbookStyles(files: Map<string, Uint8Array>, shared: WorkbookV3SharedData, themeCss: string, limits: DocumentReadLimits): boolean {
+export function patchWorkbookStyles(files: Map<string, Uint8Array>, shared: WorkbookV3SharedData, themeCss: string, limits: DocumentReadLimits, ruleStyles?: Map<string,number>): boolean {
   const opc = openOpcFiles(files, { limits }, { nodes: 0 }), workbookPart = shared.nativeWorkbookPart ?? opc.related("", "officeDocument")!; let part = opc.related(workbookPart, "styles");
   const source = part ? decodeUtf8(files.get(part)!) : '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"></styleSheet>', parser = nativeXmlParser(source, limits), stack: { start: number; end: number; name: string }[] = [], containers = new Map<string, Container>(); let rootEnd = 0, rootStart = -1, rootSelfClosing = false, prefix = "";
   parser.on("opentag", tag => { const start = source.lastIndexOf("<", parser.position - 1); stack.push({ start, end: parser.position, name: tag.local }); if (stack.length === 1) { rootEnd = parser.position; rootSelfClosing = tag.isSelfClosing; prefix = tag.prefix ? tag.prefix + ":" : ""; } });
@@ -32,7 +32,13 @@ export function patchWorkbookStyles(files: Map<string, Uint8Array>, shared: Work
   const sourceModel = (shared.nativeMetadata as unknown as { cellStyles?: WorkbookCellStyles })?.cellStyles ?? native.cellStyles(), model = shared.cellStyles ?? sourceModel;
   const changedStyles = shared.styles.map((value, index) => ({ value, index })).filter(({ value, index }) => { const record = entry(value), before = native.cellFormats[index]; return !before || record.nativeStyleIndex !== index || record.numberFormatId !== before.numberFormatId || stable(resolver.specified(project(record))) !== stable(original.specified(project(before))); });
   const namedChanged = JSON.stringify(model) !== JSON.stringify(sourceModel) || model.definitions.some(definition => stable(resolver.specifiedClass(definition.cssClass)) !== stable(original.specifiedClass(definition.cssClass)));
-  if (!changedStyles.length && !namedChanged) return false;
+  if (ruleStyles) for (const sheet of shared.sheets) if (sheet.rulesChanged) {
+    const metadata=sheet.metadata as unknown as import("@doffi/core").WorkbookSheet;
+    for (const rule of metadata.conditionalRules??[]) if ("cssClass" in rule && rule.cssClass &&
+        /^v3-rule-fill-[0-9A-F]{6}$/.test(rule.cssClass) && !ruleStyles.has(rule.cssClass))
+      ruleStyles.set(rule.cssClass, (containers.get("dxfs")?.items.length ?? 0) + ruleStyles.size);
+  }
+  if (!changedStyles.length && !namedChanged && !ruleStyles?.size) return false;
   if (!part) {
     const directory = workbookPart.slice(0, workbookPart.lastIndexOf("/") + 1); let serial = 1; do { part = directory + "doffi-styles-" + serial++ + ".xml"; } while (files.has(part));
     const relationshipsPath = relationshipPartPath(workbookPart), relationships = opc.read(relationshipsPath), types = opc.read("[Content_Types].xml"), ids = new Set(elements(relationships, "Relationship", PKG).map(relation => attr(relation, "Id", ""))); let id = "doffiStyles"; while (ids.has(id)) id = "doffiStyles" + serial++;
@@ -42,6 +48,11 @@ export function patchWorkbookStyles(files: Map<string, Uint8Array>, shared: Work
   }
   const lists = new Map<string, string[]>(["numFmts", "fonts", "fills", "borders", "cellStyleXfs", "cellXfs", "cellStyles"].map(name => [name, [...containers.get(name)?.items ?? []]]));
   const qualify = (xml: string): string => prefix ? xml.replace(/<(\/?)([A-Za-z][\w]*)(?=[\s/>])/g, "<$1" + prefix + "$2") : xml;
+  if (ruleStyles?.size) {
+    const dxfs=[...containers.get("dxfs")?.items??[]];
+    for (const name of ruleStyles.keys()) dxfs.push(qualify('<dxf><fill><patternFill><bgColor rgb="FF'+name.slice(-6)+'"/></patternFill></fill></dxf>'));
+    lists.set("dxfs",dxfs);
+  }
   if (!lists.get("fills")!.length) lists.get("fills")!.push(qualify(pattern("none")));
   if (lists.get("fills")!.length < 2) lists.get("fills")!.push(qualify(pattern("gray125")));
   const intern = (name: string, xml: string): number => { const values = lists.get(name)!, source = qualify(xml); let index = values.indexOf(source); if (index < 0) { if (values.length >= 65490) throw new DocumentError("ResourceLimitExceeded", "Native style component table is full."); index = values.length; values.push(source); } return index; };

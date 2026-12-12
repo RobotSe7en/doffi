@@ -99,7 +99,7 @@ function references(root: XmlNode, budget: ChartDataBudget): WorkbookChartRefere
 const locationKey = (at: WorkbookReferenceLocation): string => JSON.stringify([at.sheetId, at.row, at.column]);
 /** Reuse the existing first-party reference and topological calculation model,
  * then replace only numRef/strRef caches against current columnar values. */
-export function refreshWorkbookChartCaches(files: Map<string, Uint8Array>, shared: WorkbookV3SharedData, store: ColumnarWorkbookStore, filters: ReadonlyMap<string, WorkbookV3FilterState>, limits: Limits): WorkbookChartCacheUpdate {
+function readChartSources(files: Map<string, Uint8Array>, shared: WorkbookV3SharedData, limits: Limits): ChartSource[] {
     const metadataLimits = { ...limits.xml, maxFileBytes: limits.native.maxMetadataBytes };
     const opc = openOpcFiles(files, { limits: metadataLimits }, { nodes: 0 }, limits.native.maxRetainedNodes), owners = new Map<string, string>();
     for (const sheet of shared.sheets) {
@@ -133,13 +133,43 @@ export function refreshWorkbookChartCaches(files: Map<string, Uint8Array>, share
         if (refs.length)
             sources.push({ part, sheetId, source, references: refs, slots, encoding, utf8Bom });
     }
+    return sources;
+}
+
+export async function refreshNativeChartCaches(files: Map<string, Uint8Array>, shared: WorkbookV3SharedData, session: import("@doffi/core").WorkbookKernelSession, filters: ReadonlyMap<string, WorkbookV3FilterState>, limits: Limits): Promise<WorkbookChartCacheUpdate> {
+    const sources = readChartSources(files, shared, limits);
+    if (!sources.length) return {references:0,points:0,calculatedCells:[]};
+    // A chart may name a distant, otherwise cold sheet. Resolve only its data
+    // dependencies before the synchronous native cache writer projects cells.
+    const bridge = new WorkbookFormulaBridge(session.store);
+    try {
+        const areas = sources.flatMap(chart => chart.references.flatMap(source => {
+            const resolved = bridge.model.resolveReference(source.expression, {sheetId:source.originSheetId ?? chart.sheetId,row:0,column:0});
+            if (resolved.kind !== "ranges") return unavailable(chart.part,"Invalid chart range.");
+            return resolved.areas;
+        }));
+        const required = bridge.requiredAreas(bridge.formulaLocations(areas),"upstream");
+        const indexed = new Set(shared.sheets.flatMap(sheet=>sheet.tileIds)), ids = new Set<string>();
+        for (const area of [...areas,...required]) {
+            for (let row=area.from.row>>>8;row<=area.to.row>>>8;row++)
+                for (let col=area.from.column>>>5;col<=area.to.column>>>5;col++) {
+                    const id = session.store.tileId(area.sheetId,row*256,col*32);
+                    if (indexed.has(id)) ids.add(id);
+                }
+        }
+        if (ids.size) await session.ensureChunksLoaded([...ids]);
+        return refreshWorkbookChartCaches(files,shared,session.store,filters,limits,sources,bridge.formulaLocations([...areas,...required]));
+    } finally { bridge.dispose(); }
+}
+
+export function refreshWorkbookChartCaches(files: Map<string, Uint8Array>, shared: WorkbookV3SharedData, store: ColumnarWorkbookStore, filters: ReadonlyMap<string, WorkbookV3FilterState>, limits: Limits, sources: ChartSource[] = readChartSources(files,shared,limits), locations?: readonly WorkbookReferenceLocation[]): WorkbookChartCacheUpdate {
     if (!sources.length)
         return { references: 0, points: 0, calculatedCells: [] };
     const bridge = new WorkbookFormulaBridge(store);
     try {
         for (const [sheetId, state] of filters)
             bridge.updateAutoFilter(sheetId, state.autoFilter);
-        const calculatedCells = bridge.recalculate(bridge.formulaIndex().map(({ sheetId, row, column }) => ({ sheetId, row, column }))), fresh = new Set(calculatedCells.map(locationKey));
+        const calculatedCells = bridge.recalculate(locations ?? bridge.formulaIndex().map(({ sheetId, row, column }) => ({ sheetId, row, column }))), fresh = new Set(calculatedCells.map(locationKey));
         let pointCount = 0, referenceCount = 0;
         for (const chart of sources) {
             let projectedBytes = nativeTextLength(chart.source, chart.encoding) + (chart.encoding === "utf-8" ? (chart.utf8Bom ? 3 : 0) : 2);

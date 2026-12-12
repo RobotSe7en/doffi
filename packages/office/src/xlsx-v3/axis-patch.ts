@@ -2,12 +2,12 @@ import { SaxesParser } from "saxes";
 import type { WorkbookV3AxisSize } from "@doffi/core";
 /** Surgical dimension edits retain unrelated worksheet bytes and native cell
  * records. Column runs are expanded only into 16,384 shared references. */
-export function patchWorksheetAxisSizes(source: string, sizes: readonly WorkbookV3AxisSize[], measurementWidth?: (index: number) => number): string {
+export function patchWorksheetAxisSizes(source: string, sizes: readonly WorkbookV3AxisSize[], measurementWidth?: (index: number) => number, firstRow = 0): string {
   if (!sizes.length) return source;
   const rows = new Map<number, WorkbookV3AxisSize>(sizes.flatMap(size => size.axis === "row" && (size.pixels !== null || size.hidden !== undefined) ? [[size.index, size] as const] : []));
   const columns = sizes.filter(size => size.axis === "column" && (size.pixels !== null || size.hidden !== undefined)), planes: (string | undefined)[] = Array(16384);
   const parser = new SaxesParser({ xmlns: true, position: true }), patches: { start: number; end: number; text: string }[] = [];
-  let prefix = "", depth = 0, colsStart = -1, colsEnd = -1, dataStart = -1, dataEnd = -1, dataOpen = "", dataName = "", colsOpen = "", colsName = "", dataSelf = false, rowIndex = -1;
+  let prefix = "", depth = 0, colsStart = -1, colsEnd = -1, dataStart = -1, dataEnd = -1, dataOpen = "", dataName = "", colsOpen = "", colsName = "", dataSelf = false, rowIndex = firstRow - 1;
   const q = (name: string) => prefix + name;
   const strip = (head: string, keys: readonly string[]): string => {
     for (const key of keys) head = head.replace(new RegExp("\\s+" + key + "\\s*=\\s*([\"'])[\\s\\S]*?\\1", "g"), "");
