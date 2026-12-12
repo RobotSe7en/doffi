@@ -1,3 +1,4 @@
+import { PresentationObjectTools } from "./PresentationObjectTools.js";
 import { useEffect, useLayoutEffect, useRef } from "react";
 import type { ReactElement } from "react";
 import { DocumentError, type SlideNodeView } from "@doffi/core";
@@ -133,9 +134,11 @@ export function PresentationInspector({runtime,unavailable}:{readonly runtime: P
   };
   const objects =
       view?.objects.filter(
-        (object) =>
-          view.nodes.get(object.nodeId)?.parentId ===
-          view.descriptor.rootNodeId,
+        (object) => {
+          let parent = view.nodes.get(object.nodeId)?.parentId;
+          while (parent && parent !== view.descriptor.rootNodeId) parent = view.nodes.get(parent)?.parentId;
+          return parent === view.descriptor.rootNodeId;
+        },
       ) ?? [],
     text = (node: SlideNodeView | undefined): string =>
       node?.text ?? node?.children.map((child) => text(child)).join("") ?? "";
@@ -177,13 +180,16 @@ return <>
                   object.name || text(view?.nodes.get(object.nodeId)).trim();
               return (
                 <option key={object.nodeId} value={object.nodeId}>
-                  {index + 1}. {kind}
+                  {view?.nodes.get(object.nodeId)?.parentId !== view?.descriptor.rootNodeId ? "↳ " : ""}{index + 1}. {kind}
                   {summary ? " · " + summary.slice(0, 48) : ""}
                 </option>
               );
             })}
           </select>
         </label>
+        {runtime && state && view && state.selectedObjects.length === 1 &&
+          <PresentationObjectTools key={view.chunkId + state.selectedObjects[0]!.nodeId + (state.activeTableCell?.cellNodeId ?? "")}
+            runtime={runtime} view={view} nodeId={state.selectedObjects[0]!.nodeId} disabled={unavailable} />}
         {runtime && state && (
           <section hidden={!state.selectedObjects.length}>
             <h2>位置与尺寸</h2>

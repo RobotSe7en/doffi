@@ -48,3 +48,46 @@ it("round trips shared dimensions, gradients, layouts, slide settings and positi
     }
   } finally { await s.dispose(); }
 });
+it("round trips list metrics, direction, columns, gradients, theme stroke, shadow and unbound endpoints", async () => {
+  const { session: s, store, chunkId } = await create();
+  try {
+    const geometry = { x: 10, y: 10, width: 240, height: 120 };
+    const textId = await s.insertTextBox(chunkId, "动词", geometry), text = { chunkId, nodeId: textId };
+    await s.setTextBoxProperties(text, { direction: "vertical270", columns: 2, columnSpacing: 8 });
+    await s.applyAtomicEdits([{ kind: "setParagraphList", target: text, paragraphIndices: "all", listKind: "number", level: 2, listOptions: { numbering: "romanUcPeriod", start: 4, indent: 39, hanging: 12 } }]);
+    const shape = { chunkId, nodeId: await s.insertObject(chunkId, { object: { kind: "geometry", nodeId: "box", preset: "rect" }, geometry }) };
+    await s.setAppearance(shape, { fill: { kind: "gradient", angle: 45, stops: [{ position: 0, color: "#1177aa" }, { position: 1, color: "#334466", opacity: .5 }] }, stroke: { color: "theme:accent1", dash: "dashDot", width: 2 }, shadow: { color: "#123456", opacity: .4, distance: 8, direction: 45, blur: 4 } });
+    const connector = { chunkId, nodeId: await s.insertObject(chunkId, { object: { kind: "connector", nodeId: "link", routing: "straight" }, geometry }) };
+    await s.bindConnector(connector, { startNodeId: textId, startSite: 0, endNodeId: shape.nodeId, endSite: 2 });
+    await s.unbindConnector(connector, "start");
+    await s.flush();
+    const { xml, target } = await reopen(store);
+    const page = xml("slides/slide1");
+    for (const token of ['numCol="2"', 'spcCol="101600"', 'vert="vert270"', 'type="romanUcPeriod"', 'startAt="4"', '<a:gradFill', '<a:schemeClr val="accent1"', '<a:outerShdw', 'val="dashDot"', '<a:endCxn']) expect(page).toContain(token);
+    expect(page).not.toContain("<a:stCxn");
+    const second = await reopen(target);
+    expect(second.xml("slides/slide1")).toContain('numCol="2"');
+  } finally { await s.dispose(); }
+});
+it("keeps table options, diagonal borders, row/column dimensions and native chart title/data", async () => {
+  const { session: s, store, chunkId } = await create();
+  try {
+    const geometry = { x: 10, y: 10, width: 240, height: 120 };
+    const table = { chunkId, nodeId: await s.insertTable(chunkId, 2, 2, geometry) };
+    const style = { color: "#773322", width: 2, dash: "dash" } as const;
+    await s.setTableCellText(table, 0, 1, "单元格");
+    await s.setTableCellProperties(table, 0, 1, { width: 150, height: 84, direction: "vertical", vertical: "middle", align: "center", fill: { kind: "solid", color: "#ffdd33" }, borders: { down: style, up: style, left: style }, options: { bandRow: true, firstRow: true } });
+    const chart = await s.insertChart(chunkId, "column", { categories: ["a", "b"], series: [{ seriesId: "s1", name: "Sales", values: [1, 3] }] }, geometry);
+    await s.setChartAppearance(chunkId, chart, { kind: "line", title: "Trend", legend: "bottom", showLabels: true, showMajorGridlines: true, minimum: 0, maximum: 10 });
+    await expect(s.setChartAppearance(chunkId, chart, { minimum: 99 })).rejects.toThrow();
+    await s.flush();
+    let current = store;
+    for (let i=0; i<2; i++) {
+      const { xml, target } = await reopen(current);
+      for (const token of ['firstRow="1"', 'bandRow="1"', '<a:lnTlToBr', '<a:lnBlToTr', 'w="1905000"', 'h="1066800"', 'vert="eaVert"', "单元格"]) expect(xml("slides/slide1")).toContain(token);
+      expect(xml("charts/chart1")).toContain("Trend");
+      expect(xml("charts/chart1")).toContain("<c:lineChart>");
+      current = target;
+    }
+  } finally { await s.dispose(); }
+});

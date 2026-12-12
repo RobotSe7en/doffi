@@ -593,6 +593,8 @@ export function createPresentationRuntime(
         !!state?.selectedObjects.some((object) => object.type === "group"),
     }),
     command("insert-text", "插入文本框", () => current().insertTextBox()),
+    command("insert-connector", "插入连接线", () => current().insertConnector()),
+    command("insert-elbow", "插入肘形连接线", () => current().insertConnector("elbow")),
     command("insert-shape", "插入形状", () =>
       current().insertShape(settings.preset),
     ),

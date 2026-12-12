@@ -1,3 +1,4 @@
+import * as paint from "./object-editing.js";
 import { applyDefinition, definitionAffects, definitionPrefix, parseDefinition, projectDefinitions } from "./definitions.js";
 import type { PresentationDefinitionEdit } from "./definitions.js";
 import { ReviewIndex } from "../kernel/review-index.js";
@@ -52,7 +53,7 @@ export type PresentationAtomicEdit =
     | { readonly kind: "splitParagraph"; readonly target: PresentationNodeTarget; readonly offset: number; readonly paragraphIndex?: number; readonly to?: number }
     | { readonly kind: "mergeParagraphs"; readonly target: PresentationNodeTarget; readonly paragraphIndex: number }
     | { readonly kind: "setParagraphProperties"; readonly target: PresentationNodeTarget; readonly paragraphIndices: readonly number[] | "all"; readonly properties: PresentationParagraphProperties }
-    | { readonly kind: "setParagraphList"; readonly target: PresentationNodeTarget; readonly paragraphIndices: readonly number[] | "all"; readonly listKind: "none" | "bullet" | "number"; readonly level?: number }
+    | { readonly kind: "setParagraphList"; readonly target: PresentationNodeTarget; readonly paragraphIndices: readonly number[] | "all"; readonly listKind: "none" | "bullet" | "number"; readonly level?: number; readonly listOptions?: paint.PresentationListOptions }
     | { readonly kind: "setTextBoxProperties"; readonly target: PresentationNodeTarget; readonly changes: PresentationTextBoxProperties }
     | { readonly kind: "formatText"; readonly target: PresentationNodeTarget; readonly from: number; readonly to: number; readonly format: PresentationTextFormat };
 export interface PresentationAtomicEditOptions extends KernelOpOptions {
@@ -88,6 +89,9 @@ export interface PresentationParagraphProperties {
 export interface PresentationTextBoxProperties {
     readonly autoFit?: "none" | "normal" | "shape" | null;
     readonly wrap?: boolean | null;
+    readonly direction?: "horizontal" | "vertical" | "vertical270" | null;
+    readonly columns?: number | null;
+    readonly columnSpacing?: number | null;
     readonly anchor?: "t" | "ctr" | "b" | null;
 }
 interface Loaded {
@@ -483,7 +487,7 @@ export class PresentationKernelSession {
                 else if (command.kind === "splitParagraph") await this.writeSplitParagraph(tx, command.target, command.offset, command.paragraphIndex, command.to);
                 else if (command.kind === "mergeParagraphs") await this.writeMergeParagraphs(tx, command.target, command.paragraphIndex);
                 else if (command.kind === "setParagraphProperties") await this.writeParagraphProperties(tx, command.target, command.paragraphIndices, command.properties);
-                else if (command.kind === "setParagraphList") await this.writeParagraphList(tx, command.target, command.paragraphIndices, command.listKind, command.level);
+                else if (command.kind === "setParagraphList") await this.writeParagraphList(tx, command.target, command.paragraphIndices, command.listKind, command.level, command.listOptions);
                 else if (command.kind === "setTextBoxProperties") await this.writeTextBoxProperties(tx, command.target, command.changes);
                 else fail("Unknown presentation command.");
             }
@@ -820,15 +824,18 @@ export class PresentationKernelSession {
         }
     }
     setParagraphList(target: PresentationNodeTarget, paragraphIndices: readonly number[] | "all", kind: "none" | "bullet" | "number", level = 0, options?: KernelOpOptions): Promise<void> { return this.applyAtomicEdits([{ kind: "setParagraphList", target, paragraphIndices, listKind: kind, level }], options); }
-    private async writeParagraphList(tx: SlideTransaction, target: PresentationNodeTarget, paragraphIndices: readonly number[] | "all", kind: "none" | "bullet" | "number", level = 0): Promise<void> {
+    private async writeParagraphList(tx: SlideTransaction, target: PresentationNodeTarget, paragraphIndices: readonly number[] | "all", kind: "none" | "bullet" | "number", level = 0, listOptions: paint.PresentationListOptions = {}): Promise<void> {
+        const properties = paint.command(paint.list, listOptions);
         if (!["none", "bullet", "number"].includes(kind) || !Number.isSafeInteger(level) || level < 0 || level > 8) fail("Invalid paragraph list kind or level.");
         const root = await this.target(target), chosen = new Set(this.chosenParagraphs(root, paragraphIndices).map(p => p.nodeId)), loaded = this.loadedChunk(target.chunkId), handled = new Set<string>();
         const native = (node: SlideNodeView): { position: string } => loaded.projection.nodes.find(n => n.nodeId === node.nodeId)!;
         const format = (paragraph: SlideNodeView): void => {
             tx.set(target.chunkId, paragraph.nodeId, "tagName", kind === "none" ? "p" : "li"); tx.set(target.chunkId, paragraph.nodeId, "attr:data-office-level", String(level));
-            for (const key of ["data-office-bullet", "data-office-numbering", "data-office-list-none"]) tx.remove(target.chunkId, paragraph.nodeId, "attr:" + key);
-            tx.set(target.chunkId, paragraph.nodeId, "attr:" + (kind === "none" ? "data-office-list-none" : kind === "bullet" ? "data-office-bullet" : "data-office-numbering"), kind === "none" ? "true" : kind === "bullet" ? "•" : "arabicPeriod");
-            tx.set(target.chunkId, paragraph.nodeId, "attr:style", setInlineStyles(this.css(tx, target.chunkId, paragraph), [["margin-left", kind === "none" ? "0pt" : (level + 1) * 18 + "pt"], ["text-indent", kind === "none" ? "0pt" : "-12pt"]], DEFAULT_DOCUMENT_READ_LIMITS));
+            for (const key of ["data-office-bullet", "data-office-numbering", "data-office-numbering-start", "data-office-list-none"]) tx.remove(target.chunkId, paragraph.nodeId, "attr:" + key);
+            tx.set(target.chunkId, paragraph.nodeId, "attr:" + (kind === "none" ? "data-office-list-none" : kind === "bullet" ? "data-office-bullet" : "data-office-numbering"), kind === "none" ? "true" : kind === "bullet" ? properties.bullet ?? "•" : properties.numbering ?? "arabicPeriod");
+            if (kind === "number" && properties.start !== undefined && paragraph.nodeId === chosen.values().next().value)
+                tx.set(target.chunkId, paragraph.nodeId, "attr:data-office-numbering-start", String(properties.start));
+            tx.set(target.chunkId, paragraph.nodeId, "attr:style", setInlineStyles(this.css(tx, target.chunkId, paragraph), [["margin-left", kind === "none" ? "0pt" : (properties.indent ?? (level + 1) * 18) + "pt"], ["text-indent", kind === "none" ? "0pt" : -(properties.hanging ?? 12) + "pt"]], DEFAULT_DOCUMENT_READ_LIMITS));
         };
         for (const paragraph of this.chosenParagraphs(root, paragraphIndices)) {
             if (handled.has(paragraph.nodeId)) continue;
@@ -864,12 +871,18 @@ export class PresentationKernelSession {
         if (!changes || typeof changes !== "object" || Array.isArray(changes)) fail("Invalid text box properties.");
         const text = { ...object.text };
         for (const [key, value] of Object.entries(changes)) {
+            if (key === "columns" || key === "direction" || key === "columnSpacing") {
+                if (value === undefined) fail("Missing layout value.");
+                if (value === null) delete text[key]; else Object.assign(text, paint.command(paint.layout, { [key]: value }));
+                continue;
+            }
             if (!["autoFit", "wrap", "anchor"].includes(key) || value === undefined || value !== null && (key === "autoFit" ? !["none", "normal", "shape"].includes(String(value)) : key === "wrap" ? typeof value !== "boolean" : !["t", "ctr", "b"].includes(String(value)))) fail("Invalid text box property.");
             if (key === "autoFit") { if (value === null) delete text.autoFit; else text.autoFit = value as "none" | "normal" | "shape"; if (value !== "normal") { delete text.fontScale; delete text.lineSpacingReduction; } }
             if (key === "wrap") { if (value === null) delete text.wrap; else text.wrap = value as boolean; }
         }
         tx.set(target.chunkId, target.nodeId, "object", presentationValue({ ...object, text }));
         let css = this.css(tx, target.chunkId, node);
+        if (changes.direction !== undefined) css = changes.direction === null ? removeInlineStyle(css, "--office-text-direction", DEFAULT_DOCUMENT_READ_LIMITS) : setInlineStyles(css, [["--office-text-direction", paint.nativeDirection[changes.direction]]], DEFAULT_DOCUMENT_READ_LIMITS);
         if (changes.anchor !== undefined) css = changes.anchor === null ? removeInlineStyle(css, "--office-text-anchor", DEFAULT_DOCUMENT_READ_LIMITS) : setInlineStyles(css, [["--office-text-anchor", changes.anchor]], DEFAULT_DOCUMENT_READ_LIMITS);
         if (changes.wrap !== undefined) css = changes.wrap === null ? removeInlineStyle(css, "white-space", DEFAULT_DOCUMENT_READ_LIMITS) : setInlineStyles(css, [["white-space", changes.wrap ? "pre-wrap" : "nowrap"]], DEFAULT_DOCUMENT_READ_LIMITS);
         tx.set(target.chunkId, target.nodeId, "attr:style", css);
@@ -1162,6 +1175,16 @@ export class PresentationKernelSession {
         return this.edit(async (tx) => { const view = await this.ensure(chunkId); if (!data.series.length || data.series.some(series => series.values.length !== data.categories.length || series.values.some(value => value !== null && (!Number.isFinite(value) || kind === "pie" && value < 0))) || kind === "pie" && data.series.length !== 1)
             fail("Invalid chart constants."); const chartId = this.id("chart"), dataSetId = this.id("chart-data"), nodeId = this.insert(tx, chunkId, { object: { kind: "chart", nodeId: this.id("chart-object"), chartId }, geometry }); tx.set(chunkId, view.descriptor.rootNodeId, "record:charts", presentationValue([...(view.records.charts ?? []) as unknown as PresentationMetadata["charts"], { chartId, nodeId, dataSetId, kind, legend: "right", showLabels: false }])); tx.set(chunkId, view.descriptor.rootNodeId, "record:dataSets", presentationValue([...(view.records.dataSets ?? []) as unknown as PresentationMetadata["dataSets"], { ...data, dataSetId }])); return chartId; }, options);
     }
+    unbindConnector(target: PresentationNodeTarget, endpoint: "start" | "end" | "both", options?: KernelOpOptions): Promise<void> {
+        return this.edit(async tx => {
+            const node = await this.target(target), object = node.properties.object as unknown as PresentationObject;
+            if (object?.kind !== "connector" || !["start", "end", "both"].includes(endpoint)) return fail("Unknown connector endpoint.");
+            const next = { ...object };
+            if (endpoint !== "end") { delete next.startNodeId; delete next.startSite; }
+            if (endpoint !== "start") { delete next.endNodeId; delete next.endSite; }
+            tx.set(target.chunkId, target.nodeId, "object", presentationValue(next));
+        }, options);
+    }
     bindConnector(target: PresentationNodeTarget, bindings: {
         readonly startNodeId?: string;
         readonly endNodeId?: string;
@@ -1174,6 +1197,104 @@ export class PresentationKernelSession {
                 fail("A connector target must be another slide object."); for (const site of [bindings.startSite, bindings.endSite])
             if (site !== undefined && (!Number.isSafeInteger(site) || site < 0))
                 fail("Invalid connector site."); tx.set(target.chunkId, target.nodeId, "object", presentationValue({ ...object, ...bindings })); this.updateConnectors(tx, target.chunkId, target.nodeId); }, options);
+    }
+    private paint(tx: SlideTransaction, chunkId: string, node: SlideNodeView, prefixes: string[], entries: paint.Entries): void {
+        if (!entries.length) return;
+        let style = this.css(tx, chunkId, node);
+        for (const key of style.matchAll(/(?:^|;)\s*(--office-[\w-]+)\s*:/g))
+            if (prefixes.some(p => key[1]!.startsWith(p + "-"))) style = removeInlineStyle(style, key[1]!, DEFAULT_DOCUMENT_READ_LIMITS);
+        tx.set(chunkId, node.nodeId, "attr:style", setInlineStyles(style, entries, DEFAULT_DOCUMENT_READ_LIMITS));
+    }
+    setAppearance(target: PresentationNodeTarget, changes: paint.PresentationAppearance, options?: KernelOpOptions): Promise<void> {
+        return this.edit(async tx => {
+            const node = await this.target(target), { chunkId, nodeId } = target, object = node.properties.object as unknown as PresentationObject;
+            if (!object) fail("Select an object.");
+            const edit = paint.command(paint.appearance, changes), prefixes: string[] = [], styles: paint.Entries = [];
+            if (edit.fill) { prefixes.push("--office-fill"); styles.push(...paint.fillStyles("--office-fill", edit.fill)); }
+            if (edit.stroke !== undefined) { prefixes.push("--office-line"); styles.push(...paint.lineStyles("--office-line", edit.stroke)); }
+            if (edit.shadow !== undefined) {
+                prefixes.push("--office-shadow");
+                const sh = edit.shadow;
+                styles.push(["--office-shadow-kind", sh ? "outer" : "none"]);
+                if (sh) styles.push(["--office-shadow-color", paint.color(sh.color)], ["--office-shadow-alpha", String(sh.opacity)],
+                    ["--office-shadow-distance", sh.distance + "pt"], ["--office-shadow-direction", String(sh.direction)], ["--office-shadow-blur", sh.blur + "pt"]);
+            }
+            if (edit.crop) {
+                if (object.kind !== "image" || edit.crop.left + edit.crop.right >= 1 || edit.crop.top + edit.crop.bottom >= 1) fail("Invalid image crop.");
+                for (const [key, value] of Object.entries(edit.crop)) tx.set(chunkId, nodeId, "attr:data-office-crop-" + key, String(value));
+            }
+            if (edit.scale) {
+                const { width, height } = this.transforms(chunkId, tx.operations).geometry(nodeId);
+                await this.writeObjectProperties(tx, target, { width: width * edit.scale.x, height: height * edit.scale.y });
+            }
+            this.paint(tx, chunkId, node, prefixes, styles);
+        }, options);
+    }
+    setTableCellProperties(target: PresentationNodeTarget, row: number, column: number, changes: paint.PresentationTableCellEdit, options?: KernelOpOptions): Promise<void> {
+        return this.edit(async tx => {
+            const { chunkId, nodeId } = target, table = await this.target(target), grid = this.tableGrid(table);
+            const cell = grid.grid[row]?.[column]?.node ?? fail("Unknown table cell.");
+            const edit = paint.command(paint.tableCell, changes);
+            const styles: paint.Entries = [], prefixes: string[] = [];
+            if (edit.tableFill) this.paint(tx, chunkId, table.children.find(n => n.tagName === "table") ?? table, ["--office-table-fill"], paint.fillStyles("--office-table-fill", edit.tableFill));
+            if (edit.fill) {
+                prefixes.push("--office-cell-fill"); styles.push(...paint.fillStyles("--office-cell-fill", edit.fill));
+                styles.push(["background-color", edit.fill.kind === "solid" ? paint.color(edit.fill.color) : "transparent"]);
+            }
+            for (const [key, stroke] of Object.entries(edit.borders ?? {})) {
+                const prefix = "--office-cell-border-" + key;
+                prefixes.push(prefix); styles.push(...paint.lineStyles(prefix, stroke));
+                if (["top", "right", "bottom", "left"].includes(key)) styles.push(["border-" + key, !stroke ? "none" :
+                    stroke.width + "pt " + (stroke.dash === "dot" ? "dotted" : !stroke.dash || stroke.dash === "solid" ? "solid" : "dashed") + " " + paint.color(stroke.color)]);
+            }
+            if (edit.vertical) styles.push(["vertical-align", edit.vertical]);
+            if (edit.direction) styles.push(["--office-text-direction", paint.nativeDirection[edit.direction]]);
+            if (edit.align) {
+                styles.push(["text-align", edit.align]);
+                for (const paragraph of this.chosenParagraphs(cell, "all")) this.paint(tx, chunkId, paragraph, [], [["text-align", edit.align]]);
+            }
+            if (edit.width) {
+                const object = table.properties.object as unknown as Extract<PresentationObject, { kind: "table" }>;
+                const next = object.grid.map((w, i) => i === column ? edit.width! : w);
+                tx.set(chunkId, nodeId, "object", presentationValue({ ...object, grid: next }));
+                tx.set(chunkId, nodeId, "width", next.reduce((a,b) => a + b, 0));
+            }
+            if (edit.height) {
+                const source = grid.rows[row]!;
+                this.paint(tx, chunkId, source, [], [["height", edit.height + "pt"]]);
+                const fallback = Number(table.properties.height) / grid.rows.length;
+                tx.set(chunkId, nodeId, "height", grid.rows.reduce((sum,r,i) => sum + (i === row ? edit.height! : Number(/(?:^|;)\s*height:\s*([\d.]+)pt/.exec(r.attributes.style ?? "")?.[1] ?? fallback)), 0));
+            }
+            for (const [key, value] of Object.entries(edit.options ?? {})) tx.set(chunkId, nodeId, "attr:data-office-table-" + key.toLowerCase(), String(value));
+            this.paint(tx, chunkId, cell, prefixes, styles);
+        }, options);
+    }
+    setChartAppearance(chunkId: string, chartId: string, changes: paint.PresentationChartEdit, options?: KernelOpOptions): Promise<void> {
+        return this.edit(async tx => {
+            const view = await this.ensure(chunkId), charts = (view.records.charts ?? []) as unknown as PresentationMetadata["charts"];
+            const current = charts.find(c => c.chartId === chartId) ?? fail("Unknown chart.");
+            const edit = paint.command(paint.chart, changes);
+            const next = { ...current, ...edit };
+            if (next.minimum !== undefined && next.maximum !== undefined && next.minimum >= next.maximum) fail("Invalid chart bounds.");
+            if (next.kind === "pie") {
+                const data = ((view.records.dataSets ?? []) as unknown as PresentationMetadata["dataSets"]).find(d => d.dataSetId === next.dataSetId);
+                if (data?.series.length !== 1 || data.series[0]!.values.some(n => n !== null && n < 0)) fail("A pie chart requires one nonnegative series.");
+            }
+            if (edit.title !== undefined) {
+                validText(edit.title);
+                if (current.titleNodeId) tx.deleted(chunkId, current.titleNodeId, true);
+                delete next.title;
+                delete next.titleNodeId;
+                if (edit.title.length) {
+                    const title = this.id("title");
+                    tx.create(chunkId, title, current.nodeId, presentationPositionBetween(), "p");
+                    this.createText(tx, chunkId, title, edit.title);
+                    next.titleNodeId = title;
+                }
+                next.titleVisible = edit.titleVisible ?? !!edit.title;
+            }
+            tx.set(chunkId, view.descriptor.rootNodeId, "record:charts", presentationValue(charts.map(c => c === current ? next : c)));
+        }, options);
     }
     setChartData(chunkId: string, chartId: string, data: Omit<PresentationMetadata["dataSets"][number], "dataSetId">, options?: KernelOpOptions): Promise<void> { return this.edit(async (tx) => { const view = await this.ensure(chunkId), charts = (view.records.charts ?? []) as unknown as PresentationMetadata["charts"], chart = charts.find(c => c.chartId === chartId) ?? fail("Unknown slide chart."); if (!data.series.length || data.series.some(s => s.values.length !== data.categories.length || s.values.some(v => v !== null && !Number.isFinite(v))))
         fail("Invalid chart constants."); const sets = (view.records.dataSets ?? []) as unknown as PresentationMetadata["dataSets"]; tx.set(chunkId, view.descriptor.rootNodeId, "record:dataSets", presentationValue(sets.map(s => s.dataSetId === chart.dataSetId ? { ...data, dataSetId: chart.dataSetId } : s))); }, options); }

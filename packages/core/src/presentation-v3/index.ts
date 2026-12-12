@@ -1,4 +1,5 @@
 export * from "./types.js";
+export type { PresentationAppearance, PresentationTableCellEdit, PresentationChartEdit, PresentationListOptions } from "./object-editing.js";
 export { PresentationSharedDataSchema, validatePresentationSharedData, presentationPositionBetween, presentationPositionValid } from "./schema.js";
 export { readPresentationStyles, setPresentationStyles, presentationStore } from "./storage.js";
 export { createPresentationChunkPlan } from "./slide-chunk-model.js";

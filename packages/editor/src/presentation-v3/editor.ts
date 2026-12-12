@@ -213,6 +213,15 @@ export class PresentationV3Editor {
     await this.finishTextEdit();
     const id = await this.session.insertObject(this.activeChunk(), { object: { kind: "geometry", nodeId: "shape-" + createOpaqueId(), preset: parsed.data }, geometry: { x: 80, y: 90, width: 180, height: preset === "line" ? 2 : 100 } }); this.select([id]); return id;
   }
+  async insertConnector(routing: "straight" | "elbow" = "straight"): Promise<string> {
+    this.assertEditable(); await this.finishTextEdit();
+    const id = await this.session.insertObject(this.activeChunk(), {
+      object: { kind: "connector", nodeId: "connector-" + createOpaqueId(), routing },
+      geometry: { x: 80, y: 100, width: 180, height: 60 },
+      attributes: { style: "--office-line-kind:solid;--office-line-color:var(--office-theme-accent1);--office-line-width:1.5pt" },
+    });
+    this.select([id]); return id;
+  }
   async insertTable(rows = 2, columns = 2): Promise<string> {
     this.assertEditable(); await this.finishTextEdit();
     const id = await this.session.insertTable(this.activeChunk(), rows, columns, { x: 60, y: 80, width: 300, height: 160 }); this.select([id]);

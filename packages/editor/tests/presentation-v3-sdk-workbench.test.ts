@@ -605,3 +605,25 @@ it("changes the selected text box glyphs with the font field and restores them o
     await page.evaluate(async () => { const { instance, session } = (window as any).glyph; await instance.dispose(); await session.dispose(); });
   }
 });
+it("uses the inspector for nested selection, connector bindings, advanced paint and column edits", async () => {
+  const result = await harness.page.evaluate<Record<string, unknown>>(String.raw`(async()=>{
+    const {instance:w,session:s,failures}=await window.createPresentationWorkbench();
+    const e=w.editor, chunk=s.loadedChunkIds[0], root=w.element;
+    const click=async label=>{const button=[...root.querySelectorAll('.wb-ppt-inspector button')].find(n=>n.textContent===label);if(!button) throw new Error(label);button.click();await w.settled();};
+    const field=(name,value)=>{root.querySelector('.wb-ppt-inspector [name="'+name+'"]').value=value;};
+    const a=await e.insertShape("rect"),b=await e.insertShape("ellipse");await e.idle();
+    e.select([a,b]);await e.groupSelection();await e.idle();
+    const options=[...root.querySelectorAll('[aria-label=选择对象] option')].map(n=>n.value);
+    e.select([a]);await e.idle();field("paint","渐变");field("angle","37");await click("应用填充");
+    const paint=s.getSlide(chunk).nodes.get(a).attributes.style;
+    await w.executeCommand("insert-connector");await e.idle();const line=e.selectedNodeIds[0];
+    field("start",a);await click("更新起点");
+    const before=s.getSlide(chunk).nodes.get(line).properties.object.startNodeId;
+    await click("解绑两端");const after=s.getSlide(chunk).nodes.get(line).properties.object.startNodeId;
+    const text=await e.insertTextBox("正文");await e.idle();field("columns","3");field("gap","11");await click("应用文本布局");
+    const layout=s.getSlide(chunk).nodes.get(text).properties.object.text;
+    await w.executeCommand("undo");await e.idle();const undone=s.getSlide(chunk).nodes.get(text).properties.object.text?.columns;
+    await w.dispose();await s.dispose();return {children:options.includes(a)&&options.includes(b),gradient:paint.includes("--office-fill-angle:37"),bound:before===a,unbound:!after,layout,undo:!undone,failures};
+  })()`);
+  expect(result).toMatchObject({children:true,gradient:true,bound:true,unbound:true,layout:{columns:3,columnSpacing:11},undo:true,failures:[]});
+});

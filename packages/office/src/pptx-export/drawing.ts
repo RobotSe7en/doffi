@@ -131,7 +131,12 @@ export class PresentationDrawingWriter {
             }
         }
         const css = this.ctx.styles.get(table, surface), raw = this.ctx.styles.raw(table, surface);
-        let result = "<a:tbl><a:tblPr>" + fillXml(css, "--office-table-fill", raw) + "</a:tblPr><a:tblGrid>" + grid.map(width => empty("a:gridCol", { w: emu(width, 1) })).join("") + "</a:tblGrid>";
+        const flags: Record<string, number> = {};
+        for (const key of ["firstRow", "lastRow", "firstCol", "lastCol", "bandRow", "bandCol"]) {
+            const value = node.attrs["data-office-table-" + key.toLowerCase()];
+            if (value !== undefined) flags[key] = value === "true" ? 1 : 0;
+        }
+        let result = "<a:tbl><a:tblPr" + attributes(flags) + ">" + fillXml(css, "--office-table-fill", raw) + "</a:tblPr><a:tblGrid>" + grid.map(width => empty("a:gridCol", { w: emu(width, 1) })).join("") + "</a:tblGrid>";
         for (const [rowIndex, row] of rows.entries()) {
             const rowCss = this.ctx.styles.get(row, surface);
             result += "<a:tr" + attributes({ h: emu(points(rowCss.height, rowCss, Number(node.attrs["data-office-height"]) / rows.length), 1) }) + ">";
@@ -149,6 +154,7 @@ export class PresentationDrawingWriter {
                     const attrs: Record<string, string | number> = { anchor: ({ top: "t", middle: "ctr", bottom: "b" }[c["vertical-align"] ?? "top"] ?? "t") };
                     for (const [side, key] of [["left", "marL"], ["right", "marR"], ["top", "marT"], ["bottom", "marB"]])
                         attrs[key!] = emu(points(c["padding-" + side], c, 0), 0, 2147483647);
+                    if (own["--office-text-direction"]) attrs.vert = own["--office-text-direction"];
                     result += "<a:tcPr" + attributes(attrs) + ">";
                     for (const [side, tag] of [["left", "lnL"], ["right", "lnR"], ["top", "lnT"], ["bottom", "lnB"]]) {
                         const prefix = "--office-cell-border-" + side, style = c["border-" + side + "-style"];
@@ -156,6 +162,10 @@ export class PresentationDrawingWriter {
                         if (own["border-" + side + "-style"] !== undefined && !Object.keys(own).some(key => key.startsWith(prefix)))
                             paint = { ...c, [prefix + "-kind"]: style === "none" || style === "hidden" ? "none" : "solid", [prefix + "-width"]: c["border-" + side + "-width"] ?? "0pt", [prefix + "-color"]: c["border-" + side + "-color"] ?? c.color!, [prefix + "-dash"]: style === "dotted" ? "dot" : style === "dashed" ? "dash" : "solid" };
                         result += lineXml(paint, prefix, r, false, "none", "a:" + tag);
+                    }
+                    for (const [side, tag] of [["down", "lnTlToBr"], ["up", "lnBlToTr"]]) {
+                        const prefix = "--office-cell-border-" + side;
+                        if (own[prefix + "-kind"]) result += lineXml(c, prefix, r, false, "none", "a:" + tag);
                     }
                     const paint = c["--office-cell-fill-kind"] ? c : c["background-color"] !== "transparent" ? { ...c, "--office-cell-fill-kind": "solid", "--office-cell-fill-color": c["background-color"]! } : c;
                     result += fillXml(paint, "--office-cell-fill", r) + "</a:tcPr>";

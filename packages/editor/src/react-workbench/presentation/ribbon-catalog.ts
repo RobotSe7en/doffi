@@ -9,6 +9,7 @@ export const ppt: Readonly<Record<string, readonly RibbonCatalogSection[]>> = {
     [
       "插图",
       ["形状", "shapes", "insertShape"],
+      stack(["连接线", "arrow", "connector"], ["肘形连接线", "arrow", "elbow"]),
       ["图标", "shapes"],
       ["3D 模型", "shapes"],
       ["SmartArt", "diagram"],
