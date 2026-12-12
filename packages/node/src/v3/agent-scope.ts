@@ -1,4 +1,4 @@
-import { DocumentError, tileOffset, workbookTileId } from "@doffi/core";
+import { presentationDefinitionScope, DocumentError, tileOffset, workbookTileId } from "@doffi/core";
 import type { DocumentKernelState, ItemId, ItemSpan, OpEnvelope, VersionVector, WorkbookKernelSession } from "@doffi/core";
 import type { AgentPatchOperation, SemanticChunkSelector, SemanticNode } from "./agent-bridge.js";
 
@@ -14,6 +14,7 @@ export interface AgentReadScope {
     readonly versionVector: VersionVector;
     readonly selector: SemanticChunkSelector;
     readonly targets: readonly AgentReadTarget[];
+    readonly definition?: import("./presentation-definitions.js").PresentationDefinitionScope;
 }
 export function cellTarget(session: WorkbookKernelSession, sheetId: string, row: number, column: number): AgentReadTarget {
     const chunkId = workbookTileId(sheetId, row >>> 8, column >>> 5);
@@ -90,6 +91,13 @@ export function rebaseChanges(scope: AgentReadScope, current: AgentReadScope, ch
     const owners = new Map(scope.targets.map(t => [t.nodeId, t.chunkId]));
     const editing = new Set<string>(), fields = new Map<string, Set<string>>();
     const result = changes.map(change => {
+        if (change.op === "definition") {
+            const previous = scope.definition, latest = current.definition;
+            if (!previous || !latest || previous.target !== presentationDefinitionScope(change.definition)
+                || previous.target !== latest.target || Object.keys(previous.versions).some(key => previous.versions[key] !== latest.versions[key]))
+                conflict();
+            return change;
+        }
         if (change.op === "notes") {
             if ("objects" in scope.selector || !scope.targets.some(t => t.chunkId === change.chunkId)) conflict();
             return change;

@@ -33,6 +33,14 @@ export interface WorkbenchCollaboration {
   readonly onRevertAgentRun?: (agentRunId: string) => Promise<void>;
 }
 export interface WorkbenchHostActions {
+  /** Host policy for shared slide, layout and theme definition edits. */
+  readonly canEditPresentationDefinitions?: boolean;
+  readonly onRequestPresentationProposal?: (request: {
+    readonly scope: "slide" | "presentation";
+    readonly chunkId: string;
+    readonly nodeIds: readonly string[];
+    readonly instruction: string;
+  }) => Promise<void>;
   readonly collaboration?: WorkbenchCollaboration;
   readonly onNew?: WorkbenchHostAction;
   readonly onOpen?: WorkbenchHostAction;

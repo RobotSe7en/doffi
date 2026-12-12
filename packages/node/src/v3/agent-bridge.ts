@@ -1,3 +1,4 @@
+import { presentationDefinition, type PresentationDefinitionKind } from "./presentation-definitions.js";
 import { attachConditions, cellTarget, nodeTargets, rebaseChanges } from "./agent-scope.js";
 import type { AgentReadScope, AgentReadTarget } from "./agent-scope.js";
 import { DocumentError, decodeChunkManifest, readWordStyles, readPresentationStyles, readWorkbookV3Styles, workbookSemanticDefinition, readIndexedChunk, createDocumentKernel, projectWordChunk, projectSlideChunk, createWorkbookKernelSession, createWordKernelSession, createPresentationKernelSession, encodeOpLogFrame, encodeSyncFrame, checkWorkbookCoordinate, workbookTileId, validateKernelValue, WorkbookFormulaBridge, parseWorkbookFormula, printWorkbookFormula, CellValueType } from "@doffi/core";
@@ -18,7 +19,7 @@ export type SemanticChunkSelector = {
     readonly maxChunks?: number;
     readonly maxBytes?: number;
 } | {
-    readonly definition: { readonly kind: import("@doffi/core").SemanticDefinitionKind; readonly id: string; readonly sheetId?: string };
+    readonly definition: { readonly kind: import("@doffi/core").SemanticDefinitionKind | PresentationDefinitionKind; readonly id: string; readonly sheetId?: string };
     readonly maxChunks?: number;
     readonly maxBytes?: number;
 } | {
@@ -103,8 +104,8 @@ function exactKeys(value: object, allowed: readonly string[]): void {
 function validatePatchOperation(change: AgentPatchOperation): void {
     if (!change || typeof change !== "object")
         fail("A patch operation must be structured data.");
-    const allowed: Record<string, readonly string[]> = { replaceText: ["op", "nodeId", "chunkId", "from", "to", "text"], formatText: ["op", "nodeId", "chunkId", "from", "to", "format"], paragraph: ["op", "nodeId", "properties"], style: ["op", "nodeId", "styleId"], cell: ["op", "sheetId", "row", "column", "cell"], object: ["op", "chunkId", "nodeId", "properties"], notes: ["op", "chunkId", "text"] };
-    if (!allowed[change.op])
+    const allowed: Record<string, readonly string[]> = { replaceText: ["op", "nodeId", "chunkId", "from", "to", "text"], formatText: ["op", "nodeId", "chunkId", "from", "to", "format"], paragraph: ["op", "nodeId", "properties"], style: ["op", "nodeId", "styleId"], cell: ["op", "sheetId", "row", "column", "cell"], object: ["op", "chunkId", "nodeId", "properties"], definition: ["op", "chunkId", "definition"], notes: ["op", "chunkId", "text"] };
+    if (!Object.prototype.hasOwnProperty.call(allowed, change.op))
         fail("Unknown Agent patch command.");
     exactKeys(change, allowed[change.op]!);
     if (change.op === "formatText")
@@ -193,12 +194,12 @@ export async function readSemanticChunk(store: ChunkPackageStore, selector: Sema
         let value: unknown;
         if (manifest.kind === "document" && kind === "style")
             value = readWordStyles(shared.tokens, shared.themeCss).word.metadata.word?.styles.find(style => style.styleId === id);
-        if (manifest.kind === "presentation" && kind === "master") {
-            const metadata = readPresentationStyles(shared.tokens, shared.themeCss).presentation.metadata.presentation;
-            const master = metadata.masters.find(master => master.masterId === id);
-            if (master) value = { master, theme: metadata.themes.find(theme => theme.themeId === master.themeId) };
+        if (manifest.kind === "presentation") {
+            const result = presentationDefinition(readPresentationStyles(shared.tokens,shared.themeCss),kind,id);
+            if (!result) return fail("Unknown presentation definition.");
+            return {...common,chunks:[],definition:result.value,...(scope ? {scope:{...scope,definition:result.scope}} : {})};
         }
-        if (manifest.kind === "workbook")
+        if (manifest.kind === "workbook" && (kind === "name" || kind === "table" || kind === "rule" || kind === "style"))
             value = workbookSemanticDefinition(readWorkbookV3Styles(shared.tokens), kind, id, request.sheetId);
         if (value === undefined) fail("Unknown definition in the requested scope.");
         return { ...common, chunks: [], definition: value as KernelValue };
@@ -376,6 +377,10 @@ export type AgentPatchOperation = {
     readonly nodeId: string;
     readonly properties: Readonly<Record<string, KernelValue>>;
 } | {
+    readonly op: "definition";
+    readonly chunkId: string;
+    readonly definition: import("@doffi/core").PresentationDefinitionEdit;
+} | {
     readonly op: "notes";
     readonly chunkId: string;
     readonly text: string;
@@ -390,6 +395,8 @@ export interface AgentPatchOptions {
     readonly agentRunId: string;
     readonly mode?: "suggestion_overlay" | "direct_commit";
     readonly allowDirectCommit?: boolean;
+    /** A host grant for shared presentation definitions, independent of direct writes. */
+    readonly allowDefinitionEdits?: boolean;
     readonly maxOperations?: number;
     readonly concurrency?: "strict" | "scoped";
     /** Supplied by the authorized host, never taken from a model command. */
@@ -411,7 +418,9 @@ export type AgentPatchFrames<F extends AgentPatchOptions["frames"]> =
 
 /** Recheck inside the host's authorized transaction before appending. No
  * mutable store capability, model command or principal is granted by a scope. */
-export async function validateAgentPatchForCommit(store: ChunkPackageStore, patch: AgentPatch, options: Pick<AgentPatchOptions, "scope" | "concurrency"> = {}): Promise<void> {
+export async function validateAgentPatchForCommit(store: ChunkPackageStore, patch: AgentPatch, options: Pick<AgentPatchOptions, "scope" | "concurrency" | "allowDefinitionEdits"> = {}): Promise<void> {
+    if (options.allowDefinitionEdits !== true && patch.operations.some(op=>op.op==="definition"))
+        fail("Shared presentation definitions require host authorization.");
     if (options.concurrency !== "scoped") return assertPackageVersion(store, patch.documentId, patch.versionVector);
     await resolveScope(store, patch, options.scope);
 }
@@ -433,11 +442,13 @@ export async function buildOpsFromAgentPatch(store: ChunkPackageStore, patch: Ag
     if (!patch || !Array.isArray(patch.operations) || patch.operations.length > (options.maxOperations ?? 10000))
         fail("Agent patch exceeds its operation budget.");
     exactKeys(patch, ["documentId", "versionVector", "operations"]);
-    exactKeys(options, ["actorId", "agentRunId", "mode", "allowDirectCommit", "maxOperations", "frames", "concurrency", "scope"]);
+    exactKeys(options, ["actorId", "agentRunId", "mode", "allowDirectCommit", "allowDefinitionEdits", "maxOperations", "frames", "concurrency", "scope"]);
     if (!["strict", "scoped"].includes(options.concurrency ?? "strict") || !["both", "opLog", "sync", "none"].includes(options.frames ?? "both"))
         fail("Unknown concurrency or frame selection.");
     for (const change of patch.operations)
         validatePatchOperation(change);
+    if (options.allowDefinitionEdits !== true && patch.operations.some(op=>op.op==="definition"))
+        fail("Shared presentation definitions require host authorization.");
     validateKernelValue(patch as unknown as KernelValue);
     const detached = new DetachedChunkStore(store), manifest = decodeChunkManifest(await detached.readManifest());
     if (patch.documentId !== manifest.documentId || (options.concurrency !== "scoped" && !sameVector(patch.versionVector, manifest.versionVector)))
@@ -449,7 +460,7 @@ export async function buildOpsFromAgentPatch(store: ChunkPackageStore, patch: Ag
     const changes = scoped?.changes ?? patch.operations;
     const captured: OpEnvelope[] = [];
     const common = { actorId: options.actorId, actorKind: "agent" as const, allowDirectCommit: true, store: detached, clientOptions: { inlineFallback: true } };
-    const session = manifest.kind === "document" ? createWordKernelSession({ ...common, collaborationMode: mode, agentRunId: options.agentRunId }) : manifest.kind === "presentation" ? createPresentationKernelSession({ ...common, collaborationMode: mode, agentRunId: options.agentRunId }) : createWorkbookKernelSession({ ...common, onLocalOperations(ops) { for (const op of ops) captured.push(op); } });
+    const session = manifest.kind === "document" ? createWordKernelSession({ ...common, collaborationMode: mode, agentRunId: options.agentRunId }) : manifest.kind === "presentation" ? createPresentationKernelSession({ ...common, allowDefinitionEdits: options.allowDefinitionEdits === true, collaborationMode: mode, agentRunId: options.agentRunId }) : createWorkbookKernelSession({ ...common, onLocalOperations(ops) { for (const op of ops) captured.push(op); } });
     try {
         if ("connect" in session) await session.open({ initialChunkIds: [] });
         else {
@@ -483,6 +494,10 @@ export async function buildOpsFromAgentPatch(store: ChunkPackageStore, patch: Ag
                     await ppt.formatText({ chunkId: change.chunkId, nodeId: change.nodeId }, change.from, change.to, change.format as PresentationTextFormat);
                 else if (change.op === "object")
                     await ppt.setObjectProperties({ chunkId: change.chunkId, nodeId: change.nodeId }, change.properties);
+                else if (change.op === "definition") {
+                    const scope = scoped?.current.definition;
+                    await ppt.editDefinition(change.chunkId,change.definition,scope ? {expectedDefinitionVersion:scope.versions[scope.target] ?? null} : {});
+                }
                 else if (change.op === "notes")
                     await ppt.setNotes(change.chunkId, change.text);
                 else
