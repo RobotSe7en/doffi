@@ -61,10 +61,15 @@ export function sectionRuns(base: WordSharedData, records: readonly WordRecord[]
   return { sections: sorted.map((entry) => entry.section), starts, indexes };
 }
 
-export function sectionIndexAt(shared: WordSharedData, view: WordChunkView, nodeId: string): number {
-  const index = shared.chunks.find((chunk) => chunk.chunkId === view.chunkId)?.sectionIndex ?? 0;
+export function sectionIndexAt(shared: WordSharedData, view: WordChunkView, nodeId: string, index: number): number {
   if (!shared.sectionStarts) return index;
-  const starts = new Map(shared.sectionStarts.map((start, i) => [start.nodeId, i]));
+  const starts = new Map<string, number>();
+  for (let i = index + 1; i < shared.sectionStarts.length; i++) {
+    const start = shared.sectionStarts[i]!;
+    if (start.chunkId !== view.chunkId || !start.nodeId) break;
+    starts.set(start.nodeId, i);
+  }
+  if (!starts.size) return index;
   const contains = (node: WordChunkView["blocks"][number]): boolean =>
     node.nodeId === nodeId || node.children.some(contains);
   let current = index;

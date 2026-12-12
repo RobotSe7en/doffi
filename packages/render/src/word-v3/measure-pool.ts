@@ -44,7 +44,7 @@ interface FloatingTableContext {
   readonly ownerChunkId: string; readonly node: WordNodeView; readonly record?: WordChunkView["records"][number];
   readonly leftPx: number; readonly topPx: number; readonly widthPx: number; readonly heightPx: number; readonly bottomDistancePx: number; readonly remainingChunks: number;
 }
-interface Progress { hasHiddenText: boolean; floatingDrawingIds: Set<string>; context?: ReuseContext; previous?: MeasuredSource; advances: Map<number, number>; fontSamples: { from: number; to: number; values: readonly FontResolution[] }[]; nodes: readonly WordNodeView[]; cursor: number; row: number; rowBatchLimit: number; rowHeightPx?: number; advance: number; initialInset: number; fragments: WordPageFragment[]; blocks: WordBlockMetrics[]; numbering: ReturnType<typeof wordChunkNumberingStarts>; fonts: Map<string, FontResolution> }
+interface Progress { sectionIndex?: number; hasHiddenText: boolean; floatingDrawingIds: Set<string>; context?: ReuseContext; previous?: MeasuredSource; advances: Map<number, number>; fontSamples: { from: number; to: number; values: readonly FontResolution[] }[]; nodes: readonly WordNodeView[]; cursor: number; row: number; rowBatchLimit: number; rowHeightPx?: number; advance: number; initialInset: number; fragments: WordPageFragment[]; blocks: WordBlockMetrics[]; numbering: ReturnType<typeof wordChunkNumberingStarts>; fonts: Map<string, FontResolution> }
 const cancelled = wordMeasureCancelled;
 
 /** Capture only the intersecting text/rows. No full-table clone is attached to
@@ -591,13 +591,14 @@ export class OffscreenMeasurePool {
     }
     this.indexEndnotes(view);
     const descriptor = this.index.descriptor(job.id), pitch = this.index.pitchForChunk(job.id);
-    const starts = currentStyles.word.sectionStarts, sectionIndex = starts
-      ? currentStyles.word.metadata.sections.indexOf(this.session.sectionAt(job.id, node.nodeId))
-      : descriptor.sectionIndex!;
+    // Blocks are consumed in source order. Only a boundary in this chunk
+    // can change its current section, including across table row batches.
+    const starts = this.index.sectionBoundaries(job.id);
+    const sectionIndex = progress.sectionIndex = starts?.get(node.nodeId) ?? progress.sectionIndex ?? descriptor.sectionIndex!;
     const section = currentStyles.word.metadata.sections[sectionIndex]!;
     const setup = !this.index.draft && sectionIndex !== descriptor.sectionIndex
       ? wordPageSetup(section, currentStyles.word.metadata.pageSetup) : this.index.setupForChunk(job.id);
-    const isBoundary = (id:string): boolean => !!starts?.some(start => start.chunkId === job.id && start.nodeId === id);
+    const isBoundary = (id:string): boolean => !!starts?.has(id);
     if (!this.index.draft && isBoundary(node.nodeId) && section.breakType !== "continuous" && progress.row === 0) {
       const absolute = progress.initialInset + progress.advance;
       let first = Math.ceil((absolute - .001)/pitch);

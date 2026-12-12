@@ -1300,8 +1300,8 @@ export class WordKernelSession {
   }
   sectionAt(chunkId: string, nodeId: string): DeepReadonly<DocumentSection> {
     const view = this.getChunk(chunkId);
-    const index = view ? sectionIndexAt(this.styles.word, view, nodeId) :
-      this.styles.word.chunks[this.chunkOrder.get(chunkId)!]?.sectionIndex ?? 0;
+    const initial = this.styles.word.chunks[this.chunkOrder.get(chunkId)!]?.sectionIndex ?? 0;
+    const index = view ? sectionIndexAt(this.styles.word, view, nodeId, initial) : initial;
     return this.styles.word.metadata.sections[index]!;
   }
   insertSectionBreak(target: WordNodeTarget, offset: number, kind: "continuous" | "nextPage" | "evenPage" | "oddPage"): Promise<{chunkId:string;nodeId:string;sectionId:string}> {

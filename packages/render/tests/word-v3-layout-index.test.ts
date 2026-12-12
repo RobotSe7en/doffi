@@ -84,3 +84,14 @@ it("retains measured source and block metrics outside an edited physical section
   expect(layout.page(1).hasHeader).toBe(true);
   expect(layout.getChunk("other").estimated).toBe(true);
 });
+
+it("indexes inner breaks by source and rebuilds if a boundary moves with its section ID intact", () => {
+  const source = index(1).shared, base = source.metadata.sections[0]!;
+  const sections = [base, { ...base, sectionId: "inside", rootNodeId: "inside-root" }];
+  const chunkId = source.chunks[0]!.chunkId;
+  const shared = { ...source, metadata: { ...source.metadata, sections }, sectionStarts: [{chunkId}, {chunkId,nodeId:"start"}] };
+  const layout = new WordLayoutIndex(shared);
+  expect(layout.sectionBoundaries(chunkId)?.get("start")).toBe(1);
+  expect(layout.sectionBoundaries("other")).toBeUndefined();
+  expect(layout.updateSections({...shared, sectionStarts:[{chunkId},{chunkId,nodeId:"other"}]})).toBeUndefined();
+});

@@ -277,4 +277,3 @@ export function ConnectorDialog({ runtime: r }: Props): ReactElement {
     </WordDialogFrame>
   );
 }
-

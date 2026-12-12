@@ -75,6 +75,11 @@ export class WordLayoutIndex {
   private readonly groups: Group[] = [];
   private readonly groupHeights: Fenwick;
   private readonly groupPages: Fenwick;
+  private readonly boundaries = new Map<string, Map<string, number>>();
+  private readonly groupBoundaries = new Map<number, number[]>();
+  sectionBoundaries(chunkId: string): ReadonlyMap<string, number> | undefined {
+    return this.boundaries.get(chunkId);
+  }
   private readonly sectionGroups = new Map<number, number>();
   private readonly bookmarkBlocks = new Map<string, { readonly chunkId: string; readonly blockId: string }>();
   get draft(): boolean { return this.view.draftWidthPx !== undefined || !!this.view.continuous; }
@@ -108,6 +113,17 @@ export class WordLayoutIndex {
       const entry: Entry = { descriptor, group: this.groups.length - 1, local: group.entries.length, metrics, blocks: new Map() };
       group.entries.push(entry); this.entries.set(descriptor.chunkId, entry);
     }
+    for (const [index, start] of shared.sectionStarts?.entries() ?? []) {
+      if (!start.nodeId) continue;
+      const group = this.entry(start.chunkId).group;
+      const byNode = this.boundaries.get(start.chunkId) ?? new Map<string, number>();
+      byNode.set(start.nodeId, index);
+      this.boundaries.set(start.chunkId, byNode);
+      const indexes = this.groupBoundaries.get(group) ?? [];
+      indexes.push(index);
+      this.groupBoundaries.set(group, indexes);
+      this.sectionGroups.set(index, group);
+    }
     for (const group of this.groups) group.heights = new Fenwick(group.entries.map(e => e.metrics.heightPx));
     this.groupPages = new Fenwick(this.groups.map(g => Math.max(1, Math.ceil((g.heights.total() - 0.001) / g.pitch))));
     this.groupHeights = new Fenwick(this.groups.map((g, i) => this.groupPages.values[i]! * g.pitch));
@@ -121,11 +137,14 @@ export class WordLayoutIndex {
     const previous = this.source.metadata, next = shared.metadata;
     if (this.draft || previous.sections.length !== next.sections.length ||
         previous.sections.some((section, i) => section.sectionId !== next.sections[i]?.sectionId)) return;
+    const starts = this.source.sectionStarts;
+    if (starts !== shared.sectionStarts && (starts?.length !== shared.sectionStarts?.length ||
+        starts?.some((start, i) => start.chunkId !== shared.sectionStarts?.[i]?.chunkId ||
+          start.nodeId !== shared.sectionStarts?.[i]?.nodeId))) return;
     const affected: string[] = [];
     for (const [index, group] of this.groups.entries()) {
       const before = previous.sections[group.sectionIndex]!, section = next.sections[group.sectionIndex]!;
-      const changesInside = shared.sectionStarts?.some((start, i) => start.nodeId && previous.sections[i] !== next.sections[i] &&
-        this.entries.get(start.chunkId)?.group === index);
+      const changesInside = this.groupBoundaries.get(index)?.some(i => previous.sections[i] !== next.sections[i]);
       if (before === section && !changesInside && previous.pageSetup === next.pageSetup) continue;
       group.setup = wordPageSetup(section, next.pageSetup);
       group.pitch = wordPx(group.setup.height) + WORD_V3_PAGE_GAP;
@@ -197,7 +216,8 @@ export class WordLayoutIndex {
       top += height; local++;
     }
     let at = g.sectionIndex, within = sectionPageIndex;
-    if (!this.draft) for (const [index, boundary] of this.shared.sectionStarts?.entries() ?? []) {
+    if (!this.draft) for (const index of this.groupBoundaries.get(groupIndex) ?? []) {
+      const boundary = this.shared.sectionStarts![index]!;
       if (!boundary.nodeId) continue;
       const entry = this.entries.get(boundary.chunkId);
       if (entry?.group !== groupIndex) continue;
