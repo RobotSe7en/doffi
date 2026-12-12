@@ -209,6 +209,12 @@ export class VirtualizedWordCanvas {
             reusable.push(result);
         }
       }
+      // Discarding a layout abandons its paint cache before normal LRU
+      // eviction. Hand the outgoing sources back after the new window is
+      // protected, including batches below the normal eight-chunk cutoff.
+      const outgoing = this.measurePool.protectedSources();
+      for (const id of this.releasedPaint) outgoing.add(id);
+      this.releasedPaint.clear();
       this.measurePool.dispose(); this.painter.dispose(); for (const index of this.mounted.keys()) this.unmount(index);
       this.metadataLayout = shared.metadata;
       this.currentLayout = new WordLayoutIndex(shared, this.mode === "draft" ? { draftWidthPx: this.draftWidth() } : { continuous: this.mode === "continuous" });
@@ -221,6 +227,7 @@ export class VirtualizedWordCanvas {
       this.backgroundCursor = 0; this.extent();
       if (anchor && this.layout.chunkIds.includes(anchor)) { await this.measurePool.request(anchor, "viewport"); this.element.scrollTop = this.layout.chunkTop(anchor) * this.scale; }
       await this.syncViewport(); this.background(); this.options.onLayoutChange?.();
+      if (outgoing.size) void this.session.releaseReadChunks?.([...outgoing]).catch(error => this.error(error));
     } finally { this.changingLayout = false; }
   }
   private onScroll = (): void => { this.sweepScrollDelta = 0; this.schedule(); };
@@ -372,7 +379,17 @@ export class VirtualizedWordCanvas {
           const remaining = 7999 - this.root.querySelectorAll("*").length;
           let pageNodes = surface.querySelectorAll("*").length;
           const maxPageNodes = Math.max(0, remaining + pageNodes);
-          if (fragments.length > protectedMount.fragments.length && protectedMount.fragments.every((f, j) => f === fragments[j])) {
+          if (this.layout.draft && !this.layoutHeld && !this.invalidatingChunks.size &&
+              (fragments.length !== protectedMount.fragments.length || fragments.some((f,j)=> f !== protectedMount.fragments[j]))) {
+            const available = Math.min(this.reservedStageNodes - this.mountedNodeCount, remaining);
+            if (this.painter.refinePinnedFlow(surface, band, available)) {
+              protectedMount.fragments = fragments;
+              // After the input lease ends repaint from the canonical flow.
+              protectedMount.signature = "";
+              pageNodes = surface.querySelectorAll("*").length;
+              void protectedMount.page.activate().catch(error => this.error(error));
+            }
+          } else if (fragments.length > protectedMount.fragments.length && protectedMount.fragments.every((f, j) => f === fragments[j])) {
             const available = Math.min(this.reservedStageNodes - this.mountedNodeCount, remaining);
             if (this.painter.appendFragments(protectedMount.page, band, fragments.slice(protectedMount.fragments.length), available)) {
               protectedMount.fragments = fragments;

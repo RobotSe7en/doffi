@@ -65,6 +65,49 @@ export class WordPagePainter {
       }
     }
   }
+  /** In a continuous band the active paragraph can be measured before
+   * preceding chunks. Insert newly discovered prefixes and adjust offsets
+   * without replacing live input nodes or increasing the DOM allowance. */
+  refinePinnedFlow(surface:HTMLElement,band:WordPageBand,budget:number):boolean {
+    if (band.chunkSlices.some(slice => this.index.descriptor(slice.chunkId).tableRows)) return false;
+    const create = () => surface.ownerDocument.createElement("div");
+    const layers = { body: create(), behind: create(), front: create() };
+    this.paintFragments(band,layers);
+    const commit: (()=>void)[] = [];
+    for (const [name,layer] of Object.entries(layers)) {
+      const host=surface.querySelector<HTMLElement>(":scope > .word-v3-"+name)!;
+      let before:Element|null=null;
+      for(const chunk of [...layer.children].reverse() as HTMLElement[]){
+        const existing = [...host.children].find(item => (item as HTMLElement).dataset.wordChunkId===chunk.dataset.wordChunkId);
+        if(!existing){
+          budget-=1+chunk.querySelectorAll("*").length;
+          const next=before;
+          commit.push(()=>host.insertBefore(chunk,next));
+          before=chunk;
+          continue;
+        }
+        before=existing;
+        const flow=existing.querySelector("article > div > section")!;
+        const sources=new Map([...flow.children].map(el=>[(el as HTMLElement).dataset.wordBlockId,el as HTMLElement]));
+        let cursor:Element|null=null;
+        for(const wrapper of [...chunk.querySelector("article > div > section")!.children].reverse() as HTMLElement[]){
+          const source=sources.get(wrapper.dataset.wordBlockId);
+          if(source) {
+            commit.push(()=>{source.style.cssText=wrapper.style.cssText;});
+            cursor=source;
+          } else {
+            budget-=1+wrapper.querySelectorAll("*").length;
+            const next=cursor;
+            commit.push(()=>flow.insertBefore(wrapper,next));
+            cursor=wrapper;
+          }
+        }
+      }
+    }
+    if (budget<0) return false;
+    for(const apply of commit)apply();
+    return true;
+  }
   /** Complete a provisional page without detaching a pinned text node. Only
    * immutable suffixes are eligible. Replacements wait for normal unpin. */
   appendFragments(page: WordPaintedPage, band: WordPageBand, suffix: readonly WordPageFragment[], budget: number): boolean {
