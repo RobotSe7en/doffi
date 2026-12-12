@@ -29,5 +29,20 @@ export function packWorkbookCellOperations(ops: readonly OpEnvelope[]): { readon
     const packed: OpEnvelope = { ...last, payload: { kind: "map-set", nodeId: "workbook-cells", key: "cells", value: { sheetId: first.sheetId, cells } as unknown as KernelValue } };
     for (const op of group) replacement.set(op, packed); others.push(packed);
   }
-  others.sort((a, b) => a.clock - b.clock || a.opId.seq - b.opId.seq); return { operations: others, replacement };
+  others.sort((a, b) => a.clock - b.clock || a.opId.seq - b.opId.seq);
+  // Assign contiguous identities only to envelopes actually sent. Retain
+  // logical clocks and redirect the undo stamps of all packed coordinates.
+  const assigned = new Map<OpEnvelope, OpEnvelope>();
+  for (const [index, op] of others.entries()) {
+    const seq = ops[0]!.opId.seq + index;
+    if (op.opId.seq === seq) continue;
+    const next = { ...op, opId: { actor: op.opId.actor, seq } };
+    others[index] = next;
+    assigned.set(op, next);
+  }
+  for (const op of ops) {
+    const next = assigned.get(replacement.get(op) ?? op);
+    if (next) replacement.set(op, next);
+  }
+  return { operations: others, replacement };
 }

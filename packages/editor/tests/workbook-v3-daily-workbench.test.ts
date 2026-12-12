@@ -1,3 +1,4 @@
+import { readDocumentZip, writeOpcZip } from "../../office/src/document-zip.js";
 import { checkMacOfficeChrome } from "../../../tests/office-parity-v3/workbench-chrome.js";
 import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
@@ -350,4 +351,64 @@ it("MAC-XLSX-DIALOG keeps the format modal visible and routes number and formula
     expect(await page.evaluate(()=>(window as any).reported)).toEqual([]);
     expect(h.errors).toEqual([]);
   } finally {await h.close();}
+});
+
+it("loads a hosted alias once before the standalone WorkbookWorkbench first paints", async () => {
+  const parts = new Map(readDocumentZip(values));
+  const source='Authorized Test Serif', family='SDK Hosted Serif';
+  for(const k of ['xl/styles.xml','xl/theme/theme1.xml'])if(parts.has(k))parts.set(k,new TextEncoder().encode(new TextDecoder().decode(parts.get(k)).replace(/Noto Sans CJK SC|Liberation Sans/g,source)));
+  const input=Array.from(writeOpcZip(parts));
+  const entry=`
+  ${reactWorkbenchTestHelpers}
+  import * as core from '@doffi/core';
+  import {WorkbookWorkbench} from ${JSON.stringify(workbenchRepository + "/packages/editor/src/react-workbench/workbook/WorkbookWorkbench.tsx")};
+  import {importXlsxToChunkedPackage} from ${JSON.stringify(workbenchRepository + "/packages/office/src/xlsx-v3/codec.ts")};
+
+  window.startTest = async ()=>{
+   const store=new core.InMemoryWorkbookChunkStore({formatVersion:2,documentId:'daily-ui',kind:'workbook',outline:[],chunkIndex:{},assetIndex:{},versionVector:{}});
+   await importXlsxToChunkedPackage(new Uint8Array(${JSON.stringify(input)}),store,{documentId:'daily-ui'});
+   const session=core.createWorkbookKernelSession({actorId:'daily',store,clientOptions:{workerUrl:'/workbook-worker.js'}});await session.open();const events=[],errors=[];
+   const family=${JSON.stringify(family)},source=${JSON.stringify(source)};
+   const fonts=[{family,aliases:[source],equivalentAliases:true,load:async()=>{events.push("load");return(await fetch('/fonts/serif-regular.woff2')).arrayBuffer()}}];
+   const metrics=session.setLayoutMetrics.bind(session);session.setLayoutMetrics=(...args)=>{events.push(['metrics',...args]);return metrics(...args)};
+   const app=mountReactWorkbench(document.getElementById('host'),WorkbookWorkbench,{session,mode:"edit",fonts,onError:error=>errors.push(String(error))});
+   const w=app.handle;await w.ready;await w.settled();const surf=w.editor.surface;
+   const values={events,installed:[...document.fonts].some(face=>face.family===family&&face.status==='loaded'),hasAlias:session.getStyles().themeCss.includes(source),effective:surf.resolveCellFont(source),actual:surf.painter.textStyle(surf.painter.style(0)).ascii,canUndo:session.canUndo,errors};await app.dispose();await session.dispose();return values;
+  };
+  `;
+  const h = await createWorkbenchV3Browser({ entry });
+  try {
+    const result = await h.page.evaluate(() => (window as any).startTest());
+    expect(result).toMatchObject({ events: ["load"], installed: true, hasAlias: true,
+      effective: [{ requestedFamily: source, selectedFamily: family, substituted: false }], canUndo: false, errors: [] });
+    expect(result.actual).toContain(family);
+    expect(h.errors).toEqual([]);
+  } finally { await h.close(); }
+}, 90000);
+
+it("paints the visible blank Excel grid at 100% and 125% without extending the stored sheet", async () => {
+  const h = await createWorkbenchV3Browser({ entry, viewport: { width: 1440, height: 1000 } });
+  try {
+    const states = await h.page.evaluate(async () => {
+      const w = window as any;
+      await w.createDaily(true);
+      const { wb, session } = w.daily, surface = wb.editor.surface, states = [];
+      const source = session.getStyles().workbook.sheets[0];
+      for (const zoom of [1, 1.25]) {
+        surface.setZoom(zoom); await surface.settled();
+        const { totalHeight, defaultRowHeight } = surface.axisMetrics;
+        const y = Math.round(24 + totalHeight + defaultRowHeight * 2);
+        const ctx = surface.gridCanvas.getContext("2d");
+        const red = (offset: number) => ctx.getImageData(Math.round(60 * zoom), Math.round((y + offset) * zoom), 1, 1).data[0];
+        states.push({ line: Math.min(red(-1), red(0), red(1)), empty: red(5), hit: surface.hitTest(60, y),
+          same: source === session.getStyles().workbook.sheets[0], undo: session.canUndo });
+      }
+      await wb.dispose(); await session.dispose(); return states;
+    });
+    for (const state of states) {
+      expect(state.line).toBeLessThan(250); expect(state.empty).toBe(255);
+      expect(state.hit).toBeUndefined(); expect(state.same).toBe(true); expect(state.undo).toBe(false);
+    }
+    expect(h.errors).toEqual([]);
+  } finally { await h.close(); }
 });

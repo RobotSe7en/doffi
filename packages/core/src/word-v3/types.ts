@@ -56,6 +56,8 @@ export interface WordChunkDescriptor {
   readonly topNodeIds: readonly string[];
   /** False is a proven table-free source. Missing is unknown for older packages. */
   readonly mayHaveTables?: boolean;
+  /** Unknown on older packages. New packages can read just XE/TA owners for directories. */
+  readonly hasDirectoryEntries?: boolean;
   readonly tableRows?: {
     readonly tableId: string;
     readonly from: number;

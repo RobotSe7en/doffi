@@ -36,6 +36,8 @@ it.each([false, true])("replays retired styles only when superseded on the same 
   await session.undo();
   await session.flush();
   const log = decodeOpLogFrame((await store.readChunk("s.t1.0")).opLog!);
+  expect(session.getManifest().versionVector.human).toBe(4);
+  expect(session.getManifest().allocationHighWater!.actors.human).toBe(4);
   expect(log.some(op => op.payload.kind === "map-set" && op.payload.key === "cells")).toBe(packed);
   const restored = await reopen();
   expect((await restored.getCell("s", 300, 0)).styleId).toBeUndefined();
@@ -260,4 +262,79 @@ it("replays remote visibility catalogs and their undo/redo without replacing the
   await a.session.dispose(); const left = createWorkbookKernelSession({ actorId: "remote-axis", store: a.store, clientOptions: { inlineFallback: true }, transport }), right = b.session; await left.open();
   const engine = right.store, rows = engine.rowHeights.get("s"), bridge = (right as any).formulas, sync = async () => { for (const bytes of frames.splice(0)) { const message = decodeSyncFrame(bytes); if (message.kind === "opBatch") await right.applyRemoteOps(message.operations); } expect(right.store).toBe(engine); expect(engine.rowHeights.get("s")).toBe(rows); expect((right as any).formulas).toBe(bridge); };
   await left.setAxisSizes("s", "row", [3], 41); await sync(); await left.setAxisHidden("s", "row", [3], true); await sync(); expect(rows!.get(3)).toBe(0); await left.undo(); await sync(); expect(rows!.get(3)).toBe(41); await left.redo(); await sync(); expect(rows!.get(3)).toBe(0); await left.undo(); await sync(); await left.undo(); await sync(); expect(rows!.get(3)).toBe(20); await left.dispose(); await right.dispose();
+});
+
+it("protects pending suggestion styles and replays closed suggestions after undo without losing sequence numbers", async () => {
+  for (const decision of ["rejected", "accepted"]) {
+    const { session, store } = await fixture();
+    await session.formatRanges([range(0, 0)], { color: "#123456" });
+    const styleId = (await session.getCell("s", 0, 0)).styleId!;
+    await session.setCell("s", 4, 0, { value: "proposal", styleId }, { branchId: "sug:p" });
+    await expect(session.undo()).rejects.toMatchObject({ code: "RevisionConflict" });
+    expect(session.suggestions()).toHaveLength(1);
+    if (decision === "accepted") { await session.acceptBranch("sug:p"); await session.undo(); }
+    else await session.rejectBranch("sug:p");
+    await session.undo();
+    await session.setCell("s", 3, 0, { value: 77 });
+    await session.flush();
+    const manifest = session.getManifest();
+    expect(manifest.versionVector.human).toBe(manifest.allocationHighWater!.actors.human);
+    await session.dispose();
+    const next = createWorkbookKernelSession({ store, actorId: "reader", clientOptions: { inlineFallback: true } });
+    await next.open();
+    expect(next.suggestions()).toHaveLength(0);
+    expect(await next.getCell("s", 3, 0)).toEqual({ value: 77 });
+    expect(next.getStyles().workbook.styles).toEqual([null]);
+    await next.dispose();
+  }
+});
+
+async function stylePeers() {
+  const a = await fixture(), b = await fixture(), frames: Uint8Array[] = [];
+  await a.session.dispose();
+  const left = createWorkbookKernelSession({ actorId: "a", store: a.store, clientOptions: { inlineFallback: true }, transport: {
+    connect: async () => {}, disconnect() {}, sendSyncFrame: frame => frames.push(frame), sendPresence() {},
+    onSyncFrame: () => () => {}, onPresence: () => () => {},
+  } });
+  const drain = () => frames.splice(0).flatMap(frame => {
+    const message = decodeSyncFrame(frame);
+    return message.kind === "opBatch" ? [...message.operations] : [];
+  });
+  await left.open();
+  await left.formatRanges([range(0, 0)], { color: "#123456" });
+  await b.session.applyRemoteOps(drain());
+  const styleId = (await b.session.getCell("s", 0, 0)).styleId!;
+  await b.session.setCell("s", 300, 0, { value: "peer", styleId });
+  return { left, right: b.session, store: b.store, drain };
+}
+it.each([false, true])("preflights every catalog before applying a catch-up frame (index reused %s)", async reuse => {
+  const { left, right, drain } = await stylePeers();
+  await left.formatRanges([range(1, 0)], { color: "#abcdef" });
+  await left.undo(); await left.undo();
+  if (reuse) await left.formatRanges([range(2, 0)], { color: "#654321" });
+  const ops = drain(), before = right.getStyles().workbook;
+  await expect(right.applyRemoteOps(ops)).rejects.toMatchObject({ code: "RevisionConflict" });
+  expect(right.getStyles().workbook).toBe(before);
+  expect((await css(right, 300, 0)).color).toBe("#123456");
+  await right.setCell("s", 300, 0, { value: "cleared" });
+  await right.applyRemoteOps(ops);
+  expect((await right.getCell("s", 300, 0)).styleId).toBeUndefined();
+  expect(right.getStyles().workbook.styles.length).toBe(reuse ? 2 : 1);
+  await left.dispose(); await right.dispose();
+});
+it.each([false, true])("reopens a peer write superseded after an equal-clock catalog undo (snapshot %s)", async compact => {
+  const { left, right, store, drain } = await stylePeers();
+  const id = "s.t1.0";
+  if (compact) {
+    await right.flush();
+    const tile = right.store.tiles.get(id)!;
+    await store.commitChunkSnapshot(id, encodeWorkbookTile(tile), tile.clocks.get(44)!.clock);
+  }
+  await right.setCell("s", 300, 0, { value: "second" });
+  await left.undo(); await right.applyRemoteOps(drain()); await right.flush();
+  await left.dispose(); await right.dispose();
+  const next = createWorkbookKernelSession({ store, actorId: "reader", clientOptions: { inlineFallback: true } });
+  await next.open();
+  expect(await next.getCell("s", 300, 0)).toEqual({ value: "second" });
+  await next.dispose();
 });

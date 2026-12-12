@@ -67,6 +67,9 @@ it("macOS parity: gridlines, outline, immersive reading, split and page-fit stay
     await page.getByRole("button",{name:"多页",exact:true}).click();
     const multiple=await page.evaluate(()=>(window as any).mac.adapter.handle.editor.canvas.zoom);
     expect(multiple).toBeLessThan(single);expect(single).toBeLessThan(widthZoom);expect(await multipleFit.getAttribute("aria-pressed")).toBe("true");expect(await singleFit.getAttribute("aria-pressed")).toBe("false");
+    await page.getByRole("button",{name:"100%",exact:true}).click();
+    await page.waitForFunction(()=>(window as any).mac.adapter.handle.editor.canvas.zoom === 1);
+    expect(await multipleFit.getAttribute("aria-pressed")).toBe("false");
     await page.getByRole("button",{name:"草稿",exact:true}).click();await page.waitForFunction(()=>(window as any).mac.adapter.handle.editor.canvas.layoutMode==="draft"&&document.querySelector('[data-command-id="view-draft"]')?.getAttribute("aria-pressed")==="true");expect(await page.getByRole("button",{name:"草稿",exact:true}).getAttribute("aria-pressed")).toBe("true");expect(await page.locator(".office-ribbon-panel").getByRole("button",{name:"页面视图",exact:true}).getAttribute("aria-pressed")).toBe("false");await page.locator(".office-ribbon-panel").getByRole("button",{name:"页面视图",exact:true}).click();await page.waitForFunction(()=>(window as any).mac.adapter.handle.editor.canvas.layoutMode==="pages");
     await page.getByRole("button",{name:"专注",exact:true}).click();const exitFocus=page.getByRole("button",{name:"退出专注模式 (Esc)",exact:true});await exitFocus.waitFor();expect(await page.locator(".wb-ribbon").isVisible()).toBe(false);await page.keyboard.press("Escape");await exitFocus.waitFor({state:"hidden"});expect(await page.locator(".wb-ribbon").isVisible()).toBe(true);
     await page.evaluate(async()=>{const r=(window as any).mac.adapter.handle;await r.editor.setZoom(4);});
@@ -365,6 +368,15 @@ it("MAC-READ finds UTF-16 ranges, counts the whole body in readonly and switches
     await expect.poll(()=>stats.locator("p").allTextContents()).toEqual(["字数 7","字符数（计空格） 22","字符数（不计空格） 19","段落 2"]);
     await page.getByLabel("连续视图",{exact:true}).click();
     await expect.poll(()=>page.evaluate(()=>(window as any).mac.adapter.handle.editor.canvas.layoutMode)).toBe("continuous");
+    const dimensions = await page.evaluate(async () => {
+      const { editor } = (window as any).mac.adapter.handle;
+      await editor.idle();
+      const stage = editor.canvas.stage, paper = stage.getBoundingClientRect(), body = stage.querySelector(".word-v3-body").getBoundingClientRect();
+      return { width: paper.width, x: body.left - paper.left, y: body.top - paper.top, body: body.width };
+    });
+    expect(dimensions.width).toBeCloseTo(11906 / 15, 1);
+    expect(dimensions.body).toBeCloseTo(11906 / 15 - 192, 1);
+    expect(dimensions.x).toBeCloseTo(96, 1); expect(dimensions.y).toBeCloseTo(96, 1);
     await page.getByRole("button",{name:"页面视图",exact:true}).last().click();
     await expect.poll(()=>page.evaluate(()=>(window as any).mac.adapter.handle.editor.canvas.layoutMode)).toBe("pages");
     await page.waitForFunction(()=>!(window as any).mac.adapter.handle.registry.queue.pending);
@@ -938,3 +950,45 @@ it("MAC-SHAPE-RIBBON edits an imported text box in place from its contextual tab
     expect(await page.evaluate(() => (window as any).mac.errors)).toEqual([]);
   } finally { await h.close(); }
 });
+
+it("keeps the narrow font picker in view, rejects fractional Word sizes and preserves selection across Tab", async () => {
+  const text = "项目计划于第三季度完成。";
+  const h = await openMacParityWorkbench(macosWordDocx(wordParagraph(wordRun(text))));
+  const { page } = h;
+  try {
+    page.setDefaultTimeout(5000);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(length => (window as any).mac.select(0, length), text.length);
+    await page.getByRole("button", { name: "展开字体", exact: true }).click();
+    const list = page.getByRole("listbox", { name: "字体选项", exact: true });
+    await list.waitFor({ state: "visible" });
+    const box = (await list.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0); expect(box.x + box.width).toBeLessThanOrEqual(390);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+    await list.getByRole("option", { name: "FandolSong", exact: true }).first().click();
+    const size = page.getByRole("combobox", { name: "字号", exact: true }), font = page.getByRole("combobox", { name: "字体", exact: true });
+    const read = () => page.evaluate(async () => {
+      const { adapter, session, errors } = (window as any).mac;
+      await adapter.handle.editor.idle();
+      return { vector: session.getVersionVector(), selection: await adapter.handle.editor.selection.text(), errors };
+    });
+    const before = await read();
+    await size.fill("10.3"); await size.press("Enter");
+    await expect.poll(() => size.getAttribute("aria-invalid")).toBe("true");
+    expect(await read()).toEqual(before);
+    await size.press("Escape"); expect(await size.getAttribute("aria-invalid")).toBe("false");
+    await size.fill("10.5"); await size.press("Enter");
+    await expect.poll(() => size.inputValue()).toBe("五号");
+    await font.fill("FandolK"); await font.press("ArrowDown"); await font.press("Enter");
+    await expect.poll(() => font.inputValue()).toBe("FandolKai");
+    await font.fill("FandolSong"); await font.press("Tab");
+    await expect.poll(() => size.evaluate(el => el.matches(":focus"))).toBe(true);
+    expect(await font.inputValue()).toBe("FandolSong");
+    await size.fill("15.5"); await size.press("Shift+Tab");
+    await expect.poll(() => font.evaluate(el => el.matches(":focus"))).toBe(true);
+    const after = await read();
+    expect(await size.inputValue()).toBe("15.5");
+    expect(after.selection).toBe(text); expect(after.errors).toEqual([]);
+    expect(after.vector).not.toEqual(before.vector);
+  } finally { await h.close(); }
+}, 90000);

@@ -3,6 +3,7 @@ import type { DeepReadonly, PresentationCasReference, PresentationGeometry, Pres
 
 export interface PresentationV3SceneObject {
   readonly definition: DeepReadonly<PresentationObject>;
+  readonly inheritedShape?: Extract<DeepReadonly<PresentationObject>, { kind: "geometry" }>;
   readonly node: SlideNodeView;
   readonly geometry: PresentationGeometry;
   readonly source: SourceStyleNode;
@@ -92,7 +93,9 @@ export class PresentationV3SceneBuilder {
       };
       node.children.forEach(child => addSources(child, source));
       const children = definition.kind === "group" ? node.children.filter(c => objects.has(c.nodeId)).map(child => build(child, inherited, source)) : [];
-      return { definition, node, source, geometry, inherited, children };
+      const inheritedShape = definition.kind === "text" && definition.placeholder
+        ? [...chain].reverse().map(proto => objects.get(proto.nodeId)).find(item => item?.kind === "geometry") : undefined;
+      return { definition, node, source, geometry, inherited, children, ...(inheritedShape?.kind === "geometry" ? { inheritedShape } : {}) };
     };
     const inherited: PresentationV3SceneObject[] = [];
     if (view.descriptor.slide.showMasterShapes !== false) {

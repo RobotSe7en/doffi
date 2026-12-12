@@ -571,7 +571,9 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
     while (source) { const nodeId = id(source); if (nodeId && descriptor.topNodeIds.includes(nodeId)) { blockNodeId = nodeId; break; } source = source.parentNode && element(source.parentNode) ? source.parentNode : undefined; }
     return blockNodeId ? [[bookmark.name, { startNodeId: bookmark.startNodeId, blockNodeId, chunkId: descriptor.chunkId }]] : [];
   }));
-  const word: WordSharedData = { metadata: sharedMetadata, shell, chunks: descriptors, nodeChunks, ...(Object.keys(bookmarkTargets).length ? { bookmarkTargets } : {}), assets: options.assets ?? {}, stylePaths: snapshot.styles.map(s => s.path), revisionChunks, annotationChunks, annotationFragments, blocksPerChunk };
+  const directoryChunks = new Set((metadata.word?.fields ?? []).filter(field => /^\s*(XE|TA)\s/i.test(field.instruction)).map(field => nodeChunks[field.nodeId]));
+  const chunks = descriptors.map(descriptor => ({ ...descriptor, hasDirectoryEntries: directoryChunks.has(descriptor.chunkId) }));
+  const word: WordSharedData = { metadata: sharedMetadata, shell, chunks, nodeChunks, ...(Object.keys(bookmarkTargets).length ? { bookmarkTargets } : {}), assets: options.assets ?? {}, stylePaths: snapshot.styles.map(s => s.path), revisionChunks, annotationChunks, annotationFragments, blocksPerChunk };
   const themeCss = snapshot.styles.map((style, index) => `/*doffi-style:${index}*/\n${style.css}`).join("\n"), styles = setWordStyles({ colors: {}, fonts: {}, styles: {}, numbering: {} }, themeCss, word);
   return { styles, snapshots, manifest: { formatVersion: 2, documentId: snapshot.manifest.documentId, kind: "document", outline, chunkIndex: Object.fromEntries(descriptors.map(d => [d.chunkId, { snapshotPath: `chunks/${d.chunkId}.snap.bin`, opLogPath: `chunks/${d.chunkId}.oplog.bin` }])), assetIndex: Object.fromEntries(Object.values(options.assets ?? {}).map(a => [a.sha256, { mimeType: a.mimeType, byteLength: a.byteLength }])), versionVector: {} } };
 }

@@ -123,6 +123,10 @@ export class PresentationV3TextInput {
       const patch = diff(this.base, after), previous = this.items, format = capturedFormat;
       const committed = await this.applyMapped((_view, current) => {
         const positions = new Map(current.map((id, i) => [key(id), i])), left = previous.slice(0, patch.from).reverse().find(id => positions.has(key(id))), right = previous.slice(patch.to).find(id => positions.has(key(id))), selected = previous.slice(patch.from, patch.to).map(id => positions.get(key(id))).filter((n): n is number => n !== undefined);
+        // Preserve safely mappable concurrent changes. If the entire source
+        // was replaced, offset zero would attach stale input to unrelated text.
+        if (!left && !right && !selected.length && (previous.length || current.length) && patch.text)
+          throw new DocumentError("RevisionConflict", "输入期间文档已变化，无法定位原选区，请重新输入。");
         const from = selected.length ? Math.min(...selected) : left && positions.has(key(left)) ? positions.get(key(left))! + 1 : right && positions.has(key(right)) ? positions.get(key(right))! : 0;
         const ranges: { from: number; to: number }[] = [];
         for (const at of selected.sort((a, b) => a - b)) { const last = ranges[ranges.length - 1]; if (last?.to === at) last.to++; else ranges.push({ from: at, to: at + 1 }); }
@@ -138,6 +142,8 @@ export class PresentationV3TextInput {
       this.needsReconcile = !equivalent; if (!equivalent) this.reconcile(epoch); this.options.onCommit?.(!!capturedFormat);
     }).catch(error => {
       this.observedBuffer = this.base;
+      if (error instanceof DocumentError && error.code === "RevisionConflict" &&
+          this.session.getSlide(this.target.chunkId)?.nodes.has(this.target.nodeId)) this.reconcile(epoch);
       this.options.onError?.(error);
     });
   }

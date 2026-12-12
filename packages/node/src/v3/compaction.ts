@@ -1,5 +1,5 @@
-import { DocumentError, decodeChunkSnapshot, decodeOpLogFrame, encodeChunkSnapshot, encodeOpLogFrame, createDocumentKernel, decodeChunkManifest, readWorkbookV3Styles, decodeWorkbookTile, encodeWorkbookTile, workbookTileId, checkWorkbookCell, checkWorkbookCoordinate, tileOffset, writeTileCell, readTileCell, StringInternPool, StyleTable, TILE_ROWS, TILE_COLS, BoundedSyncHistory, VersionVectorSchema, opEnd, parseWorkbookFormula } from "@doffi/core";
-import type { ChunkPackageStore, ItemRangeAnchor, OpEnvelope, VersionVector, WorkbookV3SharedData, WorkbookV3Cell, WorkbookV3Sheet } from "@doffi/core";
+import { DocumentError, decodeChunkSnapshot, decodeOpLogFrame, encodeChunkSnapshot, encodeOpLogFrame, createDocumentKernel, decodeChunkManifest, readWorkbookV3Styles, prepareWorkbookTileReplay, encodeWorkbookTile, workbookTileId, tileOffset, writeTileCell, readTileCell, StringInternPool, StyleTable, BoundedSyncHistory, VersionVectorSchema, opEnd } from "@doffi/core";
+import type { ChunkPackageStore, ItemRangeAnchor, OpEnvelope, VersionVector, WorkbookV3SharedData } from "@doffi/core";
 export interface MergeOpLogOptions {
     readonly chunkId?: string;
     readonly versionVector?: VersionVector;
@@ -41,7 +41,6 @@ function unique(ops: readonly OpEnvelope[], baseline: readonly OpEnvelope[] = []
 function isTile(bytes: Uint8Array): boolean { return bytes.length >= 4 && bytes[0] === 68 && bytes[1] === 87 && bytes[2] === 84 && bytes[3] === 50; }
 interface WorkbookCompactionContext {
     readonly shared: WorkbookV3SharedData;
-    readonly sheetsById: ReadonlyMap<string, WorkbookV3Sheet>;
     readonly strings: StringInternPool;
     readonly styles: StyleTable;
     readonly formulaIndex: Map<string, NonNullable<WorkbookV3SharedData["formulaIndex"]>[number]>;
@@ -50,7 +49,6 @@ interface WorkbookCompactionContext {
 function createWorkbookCompactionContext(shared: WorkbookV3SharedData): WorkbookCompactionContext {
     return {
         shared,
-        sheetsById: new Map(shared.sheets.map(sheet => [sheet.sheetId, sheet])),
         strings: new StringInternPool(shared.strings),
         styles: new StyleTable(shared.styles),
         formulaIndex: new Map((shared.formulaIndex ?? []).map(formula => [`${formula.sheetId}\0${formula.row}\0${formula.column}`, formula])),
@@ -66,7 +64,9 @@ function buildWorkbookSnapshot(ctx: WorkbookCompactionContext): WorkbookV3Shared
     };
 }
 function mergeTileWithContext(snapshotBytes: Uint8Array, decodedOps: readonly OpEnvelope[], ctx: WorkbookCompactionContext, chunkId: string, vector: VersionVector, confirmation?: VersionVector): Omit<MergedOpLogs, "workbook"> {
-    const tile = decodeWorkbookTile(new Uint8Array(snapshotBytes), { strings: ctx.strings.size, styles: ctx.styles.size });
+    const { tile, cells } = prepareWorkbookTileReplay(snapshotBytes, chunkId, decodedOps, {
+        strings: ctx.strings.size, styles: ctx.styles.size, hasCatalog: !!ctx.shared.catalogStamp,
+    });
     const sheet = ctx.shared.sheets.find(item => workbookTileId(item.sheetId, tile.tileRow, tile.tileCol) === chunkId);
     if (!sheet)
         throw new DocumentError("InvalidDocument", "Tile merge identity is outside the sheet catalog.");
@@ -76,36 +76,23 @@ function mergeTileWithContext(snapshotBytes: Uint8Array, decodedOps: readonly Op
     for (const stamp of tile.clocks.values())
         history.observe({ opId: { actor: stamp.actor, seq: stamp.seq }, clock: stamp.clock, chunkId, branchId: "main", actorKind: "system", payload: { kind: "map-set", nodeId: "receipt", key: "receipt", value: null } });
     for (const op of decodedOps) {
-        if (op.chunkId !== chunkId)
-            throw new DocumentError("InvalidDocument", "A Tile log belongs to another chunk.");
-        if (confirmation && !confirmed(op, confirmation) || op.branchId !== "main" || op.payload.kind !== "map-set" || op.payload.key !== "cell") {
+        const writes = cells.get(op);
+        if (confirmation && !confirmed(op, confirmation) || op.branchId !== "main" || !writes) {
             retained.push(op);
-            if (!confirmation || confirmed(op, confirmation))
-                history.observe(op);
+            if (!confirmation || confirmed(op, confirmation)) history.observe(op);
             continue;
         }
-        const value = op.payload.value as unknown as {
-            sheetId: string;
-            row: number;
-            column: number;
-            cell: WorkbookV3Cell;
-        };
-        if (!value || Object.keys(value).sort().join() !== "cell,column,row,sheetId" || value.sheetId !== sheet.sheetId || !ctx.sheetsById.has(value.sheetId))
-            throw new DocumentError("InvalidDocument", "A merged cell has invalid coordinates.");
-        checkWorkbookCoordinate(value.row, value.column);
-        if (workbookTileId(value.sheetId, Math.floor(value.row / TILE_ROWS), Math.floor(value.column / TILE_COLS)) !== chunkId)
-            throw new DocumentError("InvalidDocument", "A merged cell has invalid coordinates.");
-        checkWorkbookCell(value.cell);
-        if (value.cell.formula)
-            parseWorkbookFormula(value.cell.formula, { row: value.row, column: value.column });
-        ctx.styles.get(value.cell.styleId ?? 0);
-        const at = tileOffset(value.row, value.column), prior = tile.clocks.get(at);
-        if (!prior || prior.clock < op.clock || prior.clock === op.clock && (prior.actor < op.opId.actor || prior.actor === op.opId.actor && prior.seq < op.opId.seq)) {
-            writeTileCell(tile, at, value.cell, ctx.strings);
-            tile.clocks.set(at, { actor: op.opId.actor, seq: op.opId.seq, clock: op.clock });
-            ctx.dirty = true;
+        for (const value of writes) {
+            const at = tileOffset(value.row, value.column), prior = tile.clocks.get(at);
+            if (!prior || prior.clock < op.clock || prior.clock === op.clock && (prior.actor < op.opId.actor || prior.actor === op.opId.actor && prior.seq < op.opId.seq)) {
+                // A retired style has a proven successor, possibly in the unconfirmed tail.
+                const cell = (value.cell.styleId ?? 0) < ctx.styles.size ? value.cell : { ...value.cell, styleId: 0 };
+                writeTileCell(tile, at, cell, ctx.strings);
+                tile.clocks.set(at, { actor: op.opId.actor, seq: op.opId.seq, clock: op.clock });
+                ctx.dirty = true;
+            }
+            touched.set(`${value.sheetId}\0${value.row}\0${value.column}`, value);
         }
-        touched.set(`${value.sheetId}\0${value.row}\0${value.column}`, value);
         history.observe(op);
     }
     for (const [cellKey, at] of touched) {

@@ -1,4 +1,4 @@
-/** Only Microsoft Office macOS 1:1 observations from 2026-11-24–27.
+/** Microsoft Office macOS 1:1 observations and directly associated V1 regressions.
  * V1 is provenance, never a runtime dependency or an Office image oracle. */
 export const macosParityBaseline = "a0573aacf72074ed021a24d457335e855fabadb9";
 export const macosParityCases = [
@@ -111,7 +111,7 @@ export const macosParityCases = [
     "oldPath": "tests/browser/word-parity-wave2.spec.ts",
     "oldCase": "INDEX/TOA source geometry extended to two current measured pages",
     "newPath": "packages/render/tests/macos-word-parity.test.ts",
-    "variants": 1,
+    "variants": 4,
     "newCase": "MAC-WORD-14"
   },
   {
@@ -1009,5 +1009,165 @@ export const macosParityCases = [
     "newPath": "packages/editor/tests/macos-presentation-parity.test.ts",
     "variants": 1,
     "newCase": "MAC-PPT-SHOW-LABEL"
+  },
+  {
+    "id": "MAC-WORD-CHAR-GRID",
+    "oldPath": "tests/browser/pagination.spec.ts",
+    "oldCase": "扩展汉字和变体选择符占一格",
+    "newPath": "packages/render/tests/macos-word-parity.test.ts",
+    "variants": 1,
+    "newCase": "supplementary Han character"
+  },
+  {
+    "id": "MAC-WORD-FULLWIDTH",
+    "oldPath": "tests/browser/pagination.spec.ts",
+    "oldCase": "兼容模式 14／15 居中自动表格",
+    "newPath": "packages/render/tests/macos-word-parity.test.ts",
+    "variants": 2,
+    "newCase": "seventh-character wrap"
+  },
+  {
+    "id": "MAC-WORD-CELL-AUTOFIT",
+    "oldPath": "tests/browser/pagination.spec.ts",
+    "oldCase": "自动列宽与固定列宽",
+    "newPath": "packages/render/tests/macos-word-parity.test.ts",
+    "variants": 1,
+    "newCase": "redistributes automatic cell widths"
+  },
+  {
+    "id": "MAC-WORD-HEADER-COLUMNS",
+    "oldPath": "tests/browser/pagination.spec.ts",
+    "oldCase": "双栏重复表头",
+    "newPath": "packages/render/tests/macos-word-parity.test.ts",
+    "variants": 1,
+    "newCase": "48-row table header"
+  },
+  {
+    "id": "MAC-WORD-DUAL-WRAP",
+    "oldPath": "tests/browser/word-parity-wave2.spec.ts",
+    "oldCase": "两个相邻浮动对象的绕排",
+    "newPath": "packages/render/tests/macos-word-parity.test.ts",
+    "variants": 1,
+    "newCase": "both adjacent 72pt shapes"
+  },
+  {
+    "id": "MAC-WORD-BODY-FIELDS",
+    "oldPath": "tests/browser/word-parity-wave2.spec.ts",
+    "oldCase": "表外公式及过期缓存",
+    "newPath": "packages/render/tests/macos-word-parity.test.ts",
+    "variants": 1,
+    "newCase": "evaluates body formulas"
+  },
+  {
+    "id": "MAC-WORD-MARGIN",
+    "oldPath": "tests/browser/workspace.spec.ts",
+    "oldCase": "纸张左侧选行与反向光标",
+    "newPath": "packages/render/tests/macos-word-parity.test.ts",
+    "variants": 4,
+    "newCase": "selects wrapped lines"
+  },
+  {
+    "id": "MAC-WORD-BOX-LINK",
+    "oldPath": "packages/core/src/session/word-drawing-edit.ts",
+    "oldCase": "剪贴文本框中的书签链接",
+    "newPath": "packages/office/tests/word-v3-textbox-copy.test.ts",
+    "variants": 2,
+    "newCase": "preserves textbox bookmark"
+  },
+  {
+    "id": "MAC-WORD-NARROW-FONT",
+    "oldPath": "tests/browser/workspace.spec.ts",
+    "oldCase": "390px 字体输入与键盘导航",
+    "newPath": "packages/editor/tests/word-macos-parity-workbench.test.ts",
+    "variants": 1,
+    "newCase": "narrow font picker"
+  },
+  {
+    "id": "MAC-XLSX-HOST-FONT",
+    "oldPath": "tests/browser/workbook-preview.spec.ts",
+    "oldCase": "宿主授权字体首次加载",
+    "newPath": "packages/editor/tests/workbook-v3-daily-workbench.test.ts",
+    "variants": 1,
+    "newCase": "loads a hosted alias once"
+  },
+  {
+    "id": "MAC-XLSX-PDF",
+    "oldPath": "tests/browser/workbook-print.spec.ts",
+    "oldCase": "SDK 输出的实际 PDF 页数与内容",
+    "newPath": "packages/node/tests/macos-office-output.test.ts",
+    "variants": 1,
+    "newCase": "MAC-XLSX-PDF"
+  },
+  {
+    "id": "MAC-XLSX-BLANK-GRID",
+    "oldPath": "packages/render/src/workbook/grid-projection.ts",
+    "oldCase": "空白网格的视觉延伸",
+    "newPath": "packages/editor/tests/workbook-v3-daily-workbench.test.ts",
+    "variants": 2,
+    "newCase": "visible blank Excel grid"
+  },
+  {
+    "id": "MAC-PPT-REPORT",
+    "oldPath": "tests/browser/presentation.spec.ts",
+    "oldCase": "PowerPoint 输出页码、标签与域值",
+    "newPath": "packages/node/tests/macos-office-output.test.ts",
+    "variants": 2,
+    "newCase": "MAC-PPT-REPORT"
+  },
+  {
+    "id": "MAC-PPT-LEADING",
+    "oldPath": "tests/browser/presentation.spec.ts",
+    "oldCase": "布局占位符、行距及自动适应",
+    "newPath": "packages/editor/tests/macos-presentation-parity.test.ts",
+    "variants": 2,
+    "newCase": "inherits a rounded placeholder"
+  },
+  {
+    "id": "MAC-PPT-MIXED-FONTS",
+    "oldPath": "tests/browser/presentation.spec.ts",
+    "oldCase": "中西文混排与合成粗体",
+    "newPath": "packages/editor/tests/macos-presentation-parity.test.ts",
+    "variants": 2,
+    "newCase": "Latin/CJK fallback"
+  },
+  {
+    "id": "MAC-PPT-DRAG-SCREEN",
+    "oldPath": "tests/browser/presentation-editor.spec.ts",
+    "oldCase": "组内文字的屏幕位移",
+    "newPath": "packages/editor/tests/macos-presentation-parity.test.ts",
+    "variants": 1,
+    "newCase": "MAC-PPT-TINY"
+  },
+  {
+    "id": "MAC-PPT-IME-STALE",
+    "oldPath": "tests/browser/presentation-editor.spec.ts",
+    "oldCase": "输入法冲突和缩略图异步刷新",
+    "newPath": "packages/editor/tests/presentation-v3-sdk-workbench.test.ts",
+    "variants": 1,
+    "newCase": "unmappable real IME"
+  },
+  {
+    "id": "MAC-PPT-FONT-HISTORY",
+    "oldPath": "tests/browser/workspace.spec.ts",
+    "oldCase": "字体框改变字形与撤销重做",
+    "newPath": "packages/editor/tests/presentation-v3-sdk-workbench.test.ts",
+    "variants": 1,
+    "newCase": "glyphs with the font field"
+  },
+  {
+    "id": "MAC-PPT-FULLSCREEN",
+    "oldPath": "tests/browser/workspace.spec.ts",
+    "oldCase": "宿主和 ShadowRoot 内放映",
+    "newPath": "packages/editor/tests/macos-presentation-parity.test.ts",
+    "variants": 2,
+    "newCase": "tracks real fullscreen"
+  },
+  {
+    "id": "MAC-PPT-CHART-LABELS",
+    "oldPath": "packages/render/src/presentation/chart.ts",
+    "oldCase": "原生图表标题与文字",
+    "newPath": "packages/editor/tests/macos-presentation-parity.test.ts",
+    "variants": 1,
+    "newCase": "slide 2 chart title"
   }
 ] as const;

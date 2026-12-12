@@ -16,7 +16,7 @@ function measure(content: HTMLElement): PresentationV3TextMetrics {
   const blocks = [...content.children].filter((element): element is HTMLElement => element instanceof content.ownerDocument.defaultView!.HTMLElement);
   const availableWidth = Math.max(0, content.clientWidth - left - right), availableHeight = Math.max(0, content.clientHeight - top - bottom);
   if (style.writingMode === "vertical-rl") return { availableWidth, availableHeight, contentWidth: blocks.reduce((sum, node) => sum + node.offsetWidth, 0), contentHeight: Math.max(0, content.scrollHeight - top - bottom) };
-  return { availableWidth, availableHeight, contentWidth: Math.max(0, content.scrollWidth - left - right), contentHeight: Math.max(blocks.reduce((sum, node) => { const css = content.ownerDocument.defaultView!.getComputedStyle(node); return sum + node.offsetHeight + (parseFloat(css.marginTop) || 0) + (parseFloat(css.marginBottom) || 0); }, 0), content.scrollHeight - top - bottom) };
+  return { availableWidth, availableHeight, contentWidth: Math.max(0, content.scrollWidth - left - right), contentHeight: blocks.reduce((sum, node) => { const css = content.ownerDocument.defaultView!.getComputedStyle(node); return sum + node.offsetHeight + (parseFloat(css.marginTop) || 0) + (parseFloat(css.marginBottom) || 0); }, 0) };
 }
 /** Bounded view-only fit over the same source geometry. Native properties remain
  * authoritative; scaling/shape growth never writes an editing operation. */

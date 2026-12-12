@@ -218,6 +218,11 @@ export function validateWordClipboardContent(value: unknown): asserts value is W
     if (characters > 2000000 || media > 16 * 1024 * 1024) fail("Word clipboard exceeds its text or media budget.");
   }
 }
+interface DrawingStoryCopy {
+  readonly blocks: readonly WordNodeView[];
+  readonly records: WordChunkView["records"];
+}
+
 /** Small command-local compensation log. It retains touched registers and item spans only. */
 class WordTransaction {
   private readonly registers = new Map<string, KernelValue | undefined>();
@@ -565,6 +570,12 @@ export class WordKernelSession {
     if (definitions.size || descriptor.numberingEffects) for(const node of view.nodes.values()) { if(node.text===undefined||node.attributes["data-word-numbering-off"]==="true")continue;const linked=styleLinks.get(node.attributes["data-word-style"]??""),id=node.attributes["data-word-numbering"]??linked?.id,level=Number(node.attributes["data-word-level"]??linked?.level??0),definition=id?definitions.get(id):undefined;if(!id||!definition)continue;const list=effects[id]??=Array.from({length:9},()=>({increment:0}));list[level]!.increment++;for(const deeper of definition.levels)if(deeper.level>level&&deeper.restart!==0&&(deeper.restart===undefined||deeper.restart-1>=level))list[deeper.level]={reset:deeper.start-1,increment:0}; }
     const sameEffects=(a:WordChunkDescriptor["numberingEffects"],b:WordChunkDescriptor["numberingEffects"]):boolean=>Object.keys(a??{}).length===Object.keys(b??{}).length&&Object.entries(a??{}).every(([id,values])=>b?.[id]?.length===values.length&&values.every((value,index)=>value.increment===b[id]![index]?.increment&&value.reset===b[id]![index]?.reset));
     if(!sameEffects(descriptor.numberingEffects,effects)) {const next=[...chunks],at=next.findIndex(d=>d.chunkId===view.chunkId);next[at]={...next[at]!,numberingEffects:effects};const state:Record<string,number[]> = Object.fromEntries(Object.entries(descriptor.numberingStart).map(([id,values])=>[id,[...values]]));for(let index=at;index<next.length;index++){const chunk=next[index]!;if(index>at&&(Object.keys(state).length!==Object.keys(chunk.numberingStart).length||Object.entries(state).some(([id,values])=>values.length!==chunk.numberingStart[id]?.length||values.some((value,index)=>value!==chunk.numberingStart[id]?.[index])))){next[index]={...chunk,numberingStart:Object.fromEntries(Object.entries(state).map(([id,values])=>[id,[...values]]))};this.derivedChangedChunks.add(chunk.chunkId);}for(const[id,changes]of Object.entries(chunk.numberingEffects??{})){const counters=state[id]??=Array.from({length:9},(_,level)=>(definitions.get(id)?.levels.find(l=>l.level===level)?.start??1)-1);changes.forEach((change,level)=>counters[level]=(change.reset??counters[level]??0)+change.increment);}}chunks=next;}
+    const hasDirectoryEntries = [...fields.values()].some(field => !removedFields.has(field.nodeId) && /^\s*(XE|TA)\s/i.test(field.instruction));
+    if (hasDirectoryEntries !== descriptor.hasDirectoryEntries) {
+      const next = [...chunks], at = next.findIndex(item => item.chunkId === view.chunkId);
+      next[at] = { ...next[at]!, hasDirectoryEntries };
+      chunks = next;
+    }
     if (bookmarkTargets !== shared.bookmarkTargets || chunks !== shared.chunks) this.styles = setWordStyles(this.styles.tokens, this.styles.themeCss, { ...shared, chunks, ...(bookmarkTargets ? { bookmarkTargets } : {}) });
   }
   private updateOutline(chunkId: string, view: WordChunkView): void {
@@ -1671,24 +1682,66 @@ export class WordKernelSession {
     return result;
   }
   async readDrawings(): Promise<readonly DeepReadonly<WordDrawing>[]> {await this.ensureChunksLoaded(this.styles.word.chunks.map(chunk=>chunk.chunkId));return this.getDrawings();}
-  private createDrawingStory(tx: WordTransaction, chunkId: string, content: string | readonly WordNodeView[]): string {
+  private createDrawingStory(tx: WordTransaction, chunkId: string, content: string | DrawingStoryCopy): string {
     const root = this.root(chunkId), storyId = this.newId("textBox"), rootNodeId = this.newId("story");
     tx.create(chunkId, rootNodeId, root, "z" + storyId, "story", "div");
     tx.set(chunkId, rootNodeId, "attr:data-office-story", "textBox");
     tx.set(chunkId, rootNodeId, "attr:data-story-id", storyId);
     let paragraphId: string | undefined;
     if (typeof content === "string") paragraphId = this.textParagraph(tx, chunkId, rootNodeId, "0", content);
-    else for (const [index, p] of content.entries()) {
-      const id = this.textParagraph(tx, chunkId, rootNodeId, String(index).padStart(8, "0"), p.text ?? "");
-      paragraphId ??= id;
-      for (const [key, value] of Object.entries(p.properties))
-        if (key.startsWith("css:") || (key.startsWith("attr:") && key !== "attr:data-node-id")) tx.set(chunkId, id, key, value);
-      const { start } = tx.value(chunkId, id, "textRange") as unknown as { start: ItemId };
-      for (const run of p.runs ?? []) if (run.to > run.from)
-        for (const [key, value] of Object.entries(run.marks)) tx.op(chunkId, {
-          kind: "mark", start: { actor: start.actor, seq: start.seq + 1 + run.from },
-          end: { actor: start.actor, seq: start.seq + run.to }, key: key as KernelMarkKey, value, expand: "none", context: [],
+    else {
+      // Clone source identities together with their semantic records. A bookmark
+      // link has no URL mark and cannot be reconstructed from formatted text.
+      const ids = new Map<string, string>();
+      const fresh = (original: string): string => {
+        let id = ids.get(original);
+        if (!id) ids.set(original, id = this.newId("box"));
+        return id;
+      };
+      const clone = (source: WordSourceElement): WordSourceElement => {
+        const attributes = { ...source.attributes };
+        for (const key of ["data-node-id", "data-word-field-result"])
+          if (attributes[key]) attributes[key] = fresh(attributes[key]);
+        return { ...source, attributes, children: source.children.map(child => child.kind === "element" ? clone(child) : child) };
+      };
+      const append = (parent: string, nodes: readonly WordNodeView[]): void => {
+        for (const [index, node] of nodes.entries()) {
+          const id = fresh(node.nodeId);
+          tx.create(chunkId, id, parent, String(index).padStart(8, "0"), node.kind, node.tagName);
+          for (const [key, value] of Object.entries(node.properties))
+            if (key.startsWith("css:") || (key.startsWith("attr:") && key !== "attr:data-node-id") || key === "grid" || key === "sourceIdentity" && !value)
+              tx.set(chunkId, id, key, value);
+          if (node.text === undefined) { append(id, node.children); continue; }
+          paragraphId ??= id;
+          const op = tx.insert(chunkId, this.loadedChunk(chunkId).index.length, WORD_V3_SEPARATOR + node.text + WORD_V3_SEPARATOR);
+          tx.set(chunkId, id, "textRange", { start: op.opId, end: item(op, node.text.length + 1) });
+          const origins: WordInlineOrigin[] = [], embeds: WordEmbed[] = [];
+          for (const run of node.runs ?? []) {
+            const start = item(op, run.from + 1), end = item(op, run.to), path = run.path.map(clone);
+            if (run.embed) embeds.push({ ...run.embed, itemId: start, path, source: clone(run.embed.source) });
+            else if (path.length) origins.push({ start, end, path,
+              ...(run.sourceHyperlinkNodeId ? { hyperlinkNodeId: fresh(run.sourceHyperlinkNodeId) } : {}) });
+            for (const [key, value] of Object.entries(run.marks)) tx.op(chunkId, {
+              kind: "mark", start, end, key: key as KernelMarkKey, value, expand: "none", context: [],
+            });
+          }
+          tx.set(chunkId, id, "origins", origins);
+          tx.set(chunkId, id, "embeds", embeds);
+        }
+      };
+      append(rootNodeId, content.blocks);
+      for (const { field, value } of content.records) {
+        const record = value as unknown as { nodeId: string; endNodeId?: string; resultNodeIds?: string[]; styleContexts?: { nodeId: string }[] };
+        const nodeId = ids.get(record.nodeId);
+        if (!nodeId) continue;
+        tx.set(chunkId, root, "record:" + field + ":" + nodeId, {
+          field, index: 1000000 + this.serial, value: { ...record, nodeId,
+            ...(record.endNodeId ? { endNodeId: fresh(record.endNodeId) } : {}),
+            ...(record.resultNodeIds ? { resultNodeIds: record.resultNodeIds.map(fresh) } : {}),
+            ...(record.styleContexts ? { styleContexts: record.styleContexts.map(ctx => ({ ...ctx, nodeId: fresh(ctx.nodeId) })) } : {}),
+          },
         });
+      }
     }
     if (!paragraphId) fail("Missing text box paragraph.");
     tx.set(chunkId, root, "record:storyDefinitions:" + storyId, {
@@ -1805,7 +1858,7 @@ export class WordKernelSession {
     await this.readDrawings();
     const placements: { chunkId: string; nodeId: string; items: { embed: WordEmbed; offset: number }[] }[] = [];
     const definitions = new Map<string, { chunkId: string; original: WordDrawing }>();
-    const stories = new Map<string, readonly WordNodeView[]>();
+    const stories = new Map<string, DrawingStoryCopy>();
     let storyRoots: Map<string, string> | undefined;
     for (const { chunkId, node, selected, lookup, offset } of this.drawingAnchors(ids)) {
       const capture = (source: WordSourceElement): void => {
@@ -1816,16 +1869,16 @@ export class WordKernelSession {
             storyRoots ??= new Map(this.styles.word.metadata.word?.stories.map(s => [s.storyId, s.rootNodeId]));
             const root = storyRoots.get(value.textStoryId);
             const owner = root && (this.styles.word.nodeChunks[root] ?? chunkId);
-            let paragraphs = root && owner ? this.loaded.get(owner)?.view.nodes.get(root)?.children : undefined;
-            if (root && !paragraphs) {
-              for (const chunk of this.loaded.values()) {
-                paragraphs = chunk.view.nodes.get(root)?.children;
-                if (paragraphs) break;
-              }
-            }
-            if (!paragraphs?.length || paragraphs.some(p => p.kind !== "paragraph" || p.runs?.some(run => run.embed || run.sourceHyperlinkNodeId)))
-              fail("复制对象仅支持含普通段落的文本框。");
-            stories.set(id, paragraphs);
+            let view = owner ? this.loaded.get(owner)?.view : undefined;
+            if (root && !view?.nodes.has(root))
+              view = [...this.loaded.values()].find(chunk => chunk.view.nodes.has(root))?.view;
+            const blocks = root ? view?.nodes.get(root)?.children : undefined;
+            const supported = (node: WordNodeView): boolean =>
+              ["paragraph", "table", "container", "row", "cell"].includes(node.kind) &&
+              !node.runs?.some(run => run.embed && !["br", "tab", "field", "img"].includes(run.embed.kind)) &&
+              node.children.every(supported);
+            if (!view || !blocks?.length || !blocks.every(supported)) fail("无法复制文本框中的嵌套对象。");
+            stories.set(id, { blocks, records: view.records });
           }
         }
         for (const child of source.children) if (child.kind === "element") capture(child);

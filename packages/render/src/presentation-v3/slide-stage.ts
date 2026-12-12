@@ -86,6 +86,7 @@ export class PresentationV3Stage {
     const style = document.createElement("style"),
       theme = document.createElement("style");
     style.textContent = PRESENTATION_V3_BASE_CSS;
+    theme.dataset.sdkSourceStyles = "";
     theme.textContent = session.getStyles().themeCss;
     this.themeStyle = theme;
     this.viewport = document.createElement("div");
@@ -394,7 +395,7 @@ export class PresentationV3Stage {
             "。";
           this.documentPlane.append(note);
         }
-      } else this.auditFonts(false);
+      } else this.auditFonts();
       this.resize();
       const count = (this.documentPlane ?? page).querySelectorAll("*").length;
       if (count > (this.options.maxNodes ?? 50000)) {
@@ -435,15 +436,8 @@ export class PresentationV3Stage {
     });
     this.mediaWork.push(safe);
   }
-  auditFonts(applyFallbacks = true): readonly FontResolution[] {
+  auditFonts(resetDiagnostics = true): readonly FontResolution[] {
     if (!this.activePage) return [];
-    const families = applyFallbacks
-      ? []
-      : [
-          ...this.activePage.querySelectorAll<HTMLElement>(
-            "[data-office-font-role]",
-          ),
-        ].map((node) => ({ node, family: node.style.fontFamily }));
     const resolved = resolvePreviewFontsInScope(
       this.element.ownerDocument,
       this.activePage,
@@ -451,17 +445,13 @@ export class PresentationV3Stage {
       this.fontProbes,
     );
     const diagnostics = new Map(
-      [...(!applyFallbacks ? this.fontResults : []), ...[...this.reviews.values()].flatMap(review=>review.fonts)].map(
+      [...(!resetDiagnostics ? this.fontResults : []), ...[...this.reviews.values()].flatMap(review=>review.fonts)].map(
         (font) => [font.requestedFamily + "\0" + font.selectedFamily, font],
       ),
     );
     for (const font of resolved)
       diagnostics.set(font.requestedFamily + "\0" + font.selectedFamily, font);
     this.fontResults = [...diagnostics.values()];
-    for (const { node, family } of families) {
-      if (family) node.style.fontFamily = family;
-      else node.style.removeProperty("font-family");
-    }
     return this.fontResults;
   }
   objectElement(nodeId: string): HTMLElement | undefined {

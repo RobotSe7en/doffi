@@ -1,7 +1,7 @@
 import { DocumentError, wordSequenceInstruction } from "@doffi/core";
 import type { DeepReadonly, WordChunkDescriptor, WordChunkView, WordDocumentMetadata, WordMetadata, WordNodeView, WordSourceNode, WordStyles } from "@doffi/core";
 import { applyWordFieldSwitches, evaluateBibliographyField, evaluateCitationField, evaluateIfOrCompare, evaluateSymbolField, formatIndexField, formatToaField, parseXeInstruction, parseTaInstruction, tokenizeWordFieldArgs } from "../word-fields-eval.js";
-import { evaluateWordTableFormula, evaluateWordTableFormulaFromNode, formatWordDatePicture } from "../word-table-formulas.js";
+import { evaluateWordExpression, evaluateWordTableFormula, evaluateWordTableFormulaFromNode, formatWordDatePicture } from "../word-table-formulas.js";
 import { DEFAULT_RENDER_LIMITS } from "../contracts.js";
 import { markViewNode, ownViewStyle, hideFromViewSelection } from "../view-nodes.js";
 import { wordV3FieldsFromRecords } from "./field-records.js";
@@ -67,7 +67,7 @@ export function evaluateWordV3FieldInstruction(instruction: string, context: Wor
       // The table evaluator owns numeric pictures; applying \# a second time
       // changes percentages and literal prefixes.
       const value = context.tableNode && context.cellNodeId ? evaluateWordTableFormulaFromNode(resolved, context.tableNode, context.cellNodeId)
-        : context.tableElement ? evaluateWordTableFormula(resolved, context.tableElement) : undefined;
+        : context.tableElement ? evaluateWordTableFormula(resolved, context.tableElement) : evaluateWordExpression(resolved);
       return value === undefined ? undefined : applyWordFieldSwitches(value, resolved.replace(/\\#\s+(?:"[^"]*"|[^\s\\]+)/g, ""));
     }
     let value: string | undefined;
@@ -105,7 +105,8 @@ export function evaluateWordV3FieldInstruction(instruction: string, context: Wor
         const parsed = parseTaInstruction(item.instruction), page = context.pageForField?.(item.nodeId) ?? { number: 1, label: "1" };
         return parsed ? [{ ...parsed, pageNumber: page.number, pageLabel: page.label }] : [];
       }), resolved);
-    } else if (kind === "TEMPLATE") value = word?.template?.name ?? word?.template?.target;
+    } else if (kind === "FILENAME") value = (context.metadata?.title?.trim() || "文档") + ".docx";
+    else if (kind === "TEMPLATE") value = word?.template?.name || word?.template?.target || "Normal.dotm";
     else if ((kind === "NUMWORDS" || kind === "NUMCHARS") && context.documentText !== undefined) value = String(kind === "NUMCHARS" ? context.documentText.replace(/\s/g, "").length : (context.documentText.match(/[\p{Script=Han}]|[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*/gu) ?? []).length);
     else if (kind === "XE" || kind === "TA" || kind === "SET" || kind === "TC") return "";
     else value = context.resolve?.(kind, resolved, fieldId);

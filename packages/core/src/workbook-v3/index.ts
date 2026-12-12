@@ -20,3 +20,4 @@ export { projectWorkbookV3Preview } from "./preview.js";
 export * from "./styles.js";
 export * from "./fill.js";
 export { workbookV3SheetMetadata } from "./structure.js";
+export { prepareWorkbookTileReplay } from "./tile-replay.js";

@@ -558,16 +558,20 @@ export class PresentationV3Editor {
     if (this.thumbnails) this.thumbnails.element.style.display = this.presentationMode ? "none" : "block";
     if (this.notes?.parentElement) this.notes.parentElement.style.display = this.presentationMode || !this.chrome.notes ? "none" : "flex";
   }
+  private get presentationRoot(): Document | ShadowRoot {
+    const root = this.element.getRootNode();
+    return "fullscreenElement" in root ? root as Document | ShadowRoot : this.element.ownerDocument;
+  }
   async startSlideShow(fromCurrent: boolean, trigger: HTMLElement | null = null): Promise<void> {
     if (this.disposed || this.input?.isComposing || this.notesComposing) throw new DocumentError("InvalidOperation", "Finish IME composition before presenting.");
     if (this.presentationMode) return;
     const start = fromCurrent ? this.stage.activeChunkId : this.session.getSlides().find(item => !item.slide.hidden)?.chunkId;
     if (!start) return;
-    this.returnSlideIndex = this.getState().activeSlideIndex; this.returnTrigger = trigger ?? this.element.ownerDocument.activeElement as HTMLElement | null;
+    this.returnSlideIndex = this.getState().activeSlideIndex; this.returnTrigger = trigger ?? this.presentationRoot.activeElement as HTMLElement | null;
     // Request fullscreen before the first await; cold first slides must not consume activation.
     let fullscreen: Promise<void> | undefined;
     if (this.element.requestFullscreen) { this.ownedFullscreen = true; try { fullscreen = this.element.requestFullscreen(); } catch (error) { this.ownedFullscreen = false; throw error; } }
-    const exited = (): boolean => this.disposed || !!fullscreen && (!this.ownedFullscreen || this.element.ownerDocument.fullscreenElement !== this.element);
+    const exited = (): boolean => this.disposed || !!fullscreen && (!this.ownedFullscreen || this.presentationRoot.fullscreenElement !== this.element);
     const restore = async (): Promise<void> => {
       if (this.disposed) return;
       const at = this.returnSlideIndex; this.presentationMode = false; this.ownedFullscreen = false; this.updateChromeVisibility();
@@ -581,7 +585,7 @@ export class PresentationV3Editor {
       if (exited()) { await restore(); return; }
       this.showStartId = start; this.presentationMode = true; this.updateChromeVisibility(); this.element.focus({ preventScroll: true }); this.stage.resize(); this.emit();
     }
-    catch (error) { this.ownedFullscreen = false; this.presentationMode = false; if (this.element.ownerDocument.fullscreenElement === this.element) await this.element.ownerDocument.exitFullscreen(); this.updateChromeVisibility(); this.emit(); throw error; }
+    catch (error) { this.ownedFullscreen = false; this.presentationMode = false; if (this.presentationRoot.fullscreenElement === this.element) await this.element.ownerDocument.exitFullscreen(); this.updateChromeVisibility(); this.emit(); throw error; }
   }
   async setPresentationMode(enabled: boolean, fullscreen = false): Promise<void> {
     if (enabled && fullscreen) return this.startSlideShow(true);
@@ -589,7 +593,7 @@ export class PresentationV3Editor {
     this.showStartId = enabled ? this.stage.activeChunkId : undefined;
     const wasPresenting = this.presentationMode; this.presentationMode = enabled; this.updateChromeVisibility(); this.emit();
     if (!enabled) {
-      this.ownedFullscreen = false; if (this.element.ownerDocument.fullscreenElement === this.element) await this.element.ownerDocument.exitFullscreen();
+      this.ownedFullscreen = false; if (this.presentationRoot.fullscreenElement === this.element) await this.element.ownerDocument.exitFullscreen();
       const at = this.returnSlideIndex, trigger = this.returnTrigger; this.returnSlideIndex = undefined; this.returnTrigger = null;
       if (wasPresenting && at !== undefined && at >= 0 && !this.disposed && this.getState().activeSlideIndex !== Math.min(at, this.session.getSlides().length - 1)) await this.showSlide(Math.min(at, this.session.getSlides().length - 1));
       if (!this.disposed) (trigger?.isConnected ? trigger : this.element).focus({ preventScroll: true });
@@ -602,7 +606,7 @@ export class PresentationV3Editor {
     if (event.key === "Escape" && (this.presentationMode || this.ownedFullscreen)) {
       event.preventDefault();
       if (this.presentationMode) void this.setPresentationMode(false);
-      else if (this.element.ownerDocument.fullscreenElement === this.element) void this.element.ownerDocument.exitFullscreen().catch(() => {});
+      else if (this.presentationRoot.fullscreenElement === this.element) void this.element.ownerDocument.exitFullscreen().catch(() => {});
       return;
     }
     const target = event.composedPath()[0] as HTMLElement; if (target.tagName === "TEXTAREA" || target.tagName === "INPUT" || target.isContentEditable) return;

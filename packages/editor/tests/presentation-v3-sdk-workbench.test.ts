@@ -30,7 +30,7 @@ window.createPresentationWorkbench = async (host = document.getElementById("host
  if (!options.sourceStore) { await store.writeStyles(plan.styles.tokens, plan.styles.themeCss);
  for(const snapshot of plan.snapshots) await store.commitChunkSnapshot(snapshot.chunkId,core.encodeChunkSnapshot(snapshot),Math.max(0,...snapshot.operations.map(op=>op.clock))); }
  const relay = new core.InMemorySyncRelay(), session = core.createPresentationKernelSession({actorId:"browser-human",store,transport:relay.createTransport(),clientOptions:{inlineFallback:true}});await session.open();
- const failures=[], instance = mountPresentationWorkbench(host,session,{mode:"edit",...options,onError:error=>failures.push(error.message)});await instance.ready;
+ const failures=[], instance = mountPresentationWorkbench(host,session,{mode:"edit",onError:error=>failures.push(error.message),...options});await instance.ready;
  await instance.executeCommand("notes");
  return {instance,session,store,failures,relay};
 };` });
@@ -521,4 +521,86 @@ it("MAC-CHROME-PPT keeps native Home dimensions, fits the slide and exits via th
   await toolbar.getByRole("button",{name:"退出放映"}).click();
   await page.waitForFunction(()=>!document.fullscreenElement);
   expect(await page.evaluate(()=>(window as any).current.instance.editor.getState().presenting)).toBe(false);
+});
+
+it("keeps an unmappable real IME conflict visible after thumbnails refresh and rejects the stale composition", async () => {
+  const { page } = harness;
+  await page.evaluate(async () => {
+    const w = window as any, current = w.ime = await w.createPresentationWorkbench(undefined, { onError: undefined });
+    const e = current.instance.editor, nodeId = await e.insertTextBox("AB");
+    current.target = { chunkId: e.stage.activeChunkId, nodeId };
+    await e.beginTextEdit(nodeId);
+  });
+  const cdp = await page.context().newCDPSession(page);
+  const source = () => page.evaluate(async () => {
+    const { session, target, instance } = (window as any).ime;
+    await instance.editor.idle(); return session.getSlide(target.chunkId).nodes.get(target.nodeId).text;
+  });
+  try {
+    await page.keyboard.press("End");
+    await cdp.send("Input.imeSetComposition", { text: "中", selectionStart: 1, selectionEnd: 1 });
+    expect(await source()).toBe("AB");
+    await cdp.send("Input.insertText", { text: "中文" });
+    expect(await source()).toBe("AB中文");
+    await cdp.send("Input.imeSetComposition", { text: "迟到", selectionStart: 2, selectionEnd: 2 });
+    await page.evaluate(async () => {
+      const { target, session } = (window as any).ime;
+      const canvas = document.querySelector<HTMLCanvasElement>(".presentation-v3-thumbnails canvas")!;
+      const context = canvas.getContext("2d")!, draw = context.drawImage.bind(context);
+      context.drawImage = ((...args: Parameters<typeof draw>) => {
+        draw(...args); canvas.dataset.refreshed = "true";
+      }) as typeof draw;
+      await session.replaceText(target, 0, 4, "已替换");
+    });
+    await cdp.send("Input.insertText", { text: "迟到" });
+    expect(await source()).toBe("已替换");
+    await page.evaluate(async () => {
+      const { instance } = (window as any).ime;
+      await instance.settled();
+    });
+    await page.locator(".presentation-v3-thumbnails canvas[data-refreshed]").first().waitFor({ state: "visible", timeout: 5000 });
+    await expect.poll(() => page.getByRole("alert").allTextContents()).toEqual([expect.stringContaining("输入期间文档已变化")]);
+    await page.evaluate(() => (window as any).ime.instance.editor.finishTextEdit());
+    expect(await source()).toBe("已替换");
+  } finally {
+    await cdp.detach();
+    await page.evaluate(async () => { const { instance, session } = (window as any).ime; await instance.dispose(); await session.dispose(); });
+  }
+});
+
+it("changes the selected text box glyphs with the font field and restores them on Undo and Redo", async () => {
+  const { page } = harness;
+  await page.evaluate(async () => {
+    const w = window as any;
+    const fonts = [{ family: "FandolKai", aliases: [], load: async () => (await fetch("/fonts/serif-regular.woff2")).arrayBuffer() }];
+    const current = w.glyph = await w.createPresentationWorkbench(undefined, { fonts, stage: { fonts } });
+    const e = current.instance.editor;
+    current.id = await e.insertTextBox("项目进展");
+    await e.idle();
+  });
+  const shot = async () => {
+    const box = await page.evaluate(async () => {
+      const { instance, id } = (window as any).glyph;
+      await instance.editor.idle(); await document.fonts.ready;
+      const node = instance.editor.stage.objectElement(id).querySelector(".presentation-v3-text");
+      const { x, y, width, height } = node.getBoundingClientRect();
+      return { clip: { x, y, width, height }, text: node.textContent };
+    });
+    expect(box.text).toBe("项目进展");
+    return page.screenshot({ clip: box.clip });
+  };
+  try {
+    const font = page.getByRole("combobox", { name: "字体", exact: true });
+    const before = await shot();
+    await font.fill("FandolKai", { timeout: 5000 }); await font.press("Enter");
+    await expect.poll(() => font.inputValue()).toBe("FandolKai");
+    const formatted = await shot(); expect(formatted.equals(before)).toBe(false);
+    await page.evaluate(() => (window as any).glyph.instance.executeCommand("undo"));
+    expect((await shot()).equals(before)).toBe(true);
+    await page.evaluate(() => (window as any).glyph.instance.executeCommand("redo"));
+    expect((await shot()).equals(formatted)).toBe(true);
+    expect(await font.inputValue()).toBe("FandolKai");
+  } finally {
+    await page.evaluate(async () => { const { instance, session } = (window as any).glyph; await instance.dispose(); await session.dispose(); });
+  }
 });

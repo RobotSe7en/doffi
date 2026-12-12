@@ -341,6 +341,7 @@ export function WordHomeTab({ runtime: r }: WordHomeTabProps): ReactElement {
             className="font-family-field"
             placeholder={s?.mixed.ascii || s?.mixed.hAnsi ? "混合" : ""}
             inputRef={family}
+            nextField={size}
             value={
               s?.mixed.ascii || s?.mixed.hAnsi
                 ? ""
@@ -403,6 +404,7 @@ export function WordHomeTab({ runtime: r }: WordHomeTabProps): ReactElement {
             placeholder={s?.mixed.fontSize ? "混合" : ""}
             className="font-size-field"
             inputRef={size}
+            previousField={family}
             value={
               s?.mixed.fontSize ? "" : officeSizeLabel("document", r.points())
             }

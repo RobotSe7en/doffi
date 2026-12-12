@@ -21,6 +21,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-project
       - run: pnpm exec playwright install --with-deps chromium
+      - run: sudo apt-get install -y poppler-utils
       - run: pnpm check:boundaries
       - run: pnpm build
       - run: pnpm check:compat

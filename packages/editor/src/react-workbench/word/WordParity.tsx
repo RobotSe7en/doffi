@@ -48,7 +48,7 @@ export const wordParityCommandIds: Readonly<Record<string, string>> = {
   "w:insertBlankPage":"blank-page",
   "w:toggleTrackChanges": "track-changes", "w:protection": "protection", "w:compare": "compare-documents", compareDocx: "compare-documents",
   gridlines: "gridlines", focusMode: "focus-mode", immersiveReader: "immersive-reader", splitWindow: "split-window", "w:outlineView": "outline-arrange",
-  "zoom:singlePage": "zoom-single", "zoom:multiplePages": "zoom-multiple", "zoom:pageWidth": "zoom-width", "view:pages": "view-pages", "view:continuous": "view-continuous", "view:draft": "view-draft",
+  zoom100: "zoom100", "zoom:singlePage": "zoom-single", "zoom:multiplePages": "zoom-multiple", "zoom:pageWidth": "zoom-width", "view:pages": "view-pages", "view:continuous": "view-continuous", "view:draft": "view-draft",
 };
 export function wordParitySpecs(r: WordWorkbenchRuntime): readonly WorkbenchCommandSpec[] {
   const e = r.editor, selected = (): boolean => !!r.state.selection;
@@ -111,6 +111,7 @@ export function wordParitySpecs(r: WordWorkbenchRuntime): readonly WorkbenchComm
     { id: "save-default-template", label: "设为默认值", run: () => saveDefaultTemplate(r) },
     view("gridlines", "网格线", "gridlines"), view("focus-mode", "专注", "focusMode"), {id:"outline-arrange",label:"大纲",active:()=>r.outlineArrange,run:async()=>{if(!r.outlineArrange)await e.session.ensureChunksLoaded(e.session.getStyles().word.chunks.filter(chunk=>chunk.sectionIndex!==undefined).map(chunk=>chunk.chunkId));r.outlineArrange=!r.outlineArrange;r.refresh();}}, view("split-window", "拆分", "splitVisible"),
     { id: "immersive-reader", label: "沉浸式阅读器", run: async () => { await e.session.ensureChunksLoaded(e.session.getStyles().word.chunks.filter(chunk => chunk.sectionIndex !== undefined).map(chunk => chunk.chunkId)); r.immersiveVisible = true; r.refresh(); } },
+    { id:"zoom100", label:"100%", run:()=>r.setZoom(1) },
     ...(["single", "multiple", "width"] as const).map((fit, index) => ({ id: "zoom-" + fit, label: ["单页", "多页", "页宽"][index]!, active: () => r.zoomFit === fit, run: () => r.fitPages(fit) })),
   ];
 }

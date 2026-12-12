@@ -77,7 +77,7 @@ export class WordLayoutIndex {
   private readonly groupPages: Fenwick;
   private readonly sectionGroups = new Map<number, number>();
   private readonly bookmarkBlocks = new Map<string, { readonly chunkId: string; readonly blockId: string }>();
-  get draft(): boolean { return this.view.draftWidthPx !== undefined; }
+  get draft(): boolean { return this.view.draftWidthPx !== undefined || !!this.view.continuous; }
   constructor(readonly shared: WordSharedData, readonly view: WordLayoutViewOptions = {}) {
     if (view.draftWidthPx !== undefined && (!Number.isFinite(view.draftWidthPx) || view.draftWidthPx <= 0)) throw new DocumentError("InvalidOperation", "Invalid draft width.");
     for (const descriptor of shared.chunks) {
@@ -87,9 +87,11 @@ export class WordLayoutIndex {
       let group = this.groups[this.groups.length - 1];
       if (!group || !this.draft && group.sectionIndex !== sectionIndex) {
         const source = wordPageSetup(section, shared.metadata.pageSetup);
-        // Draft bands are viewport tiles, not document pages. All sections
-        // share a continuous axis and retain their original source metadata.
-        const setup = this.draft ? { ...source, width: view.draftWidthPx! * .75, height: 768, margins: { top: 0, right: 0, bottom: 0, left: 0 } } : source;
+        // Both unpaged modes share one vertical flow. Only draft reflows
+        // against the viewport. Continuous keeps the document's text width.
+        const setup = view.continuous
+          ? { ...source, height: 768, margins: { ...source.margins, top: 0, bottom: 0 } }
+          : this.draft ? { ...source, width: view.draftWidthPx! * .75, height: 768, margins: { top: 0, right: 0, bottom: 0, left: 0 } } : source;
         group = { sectionIndex, setup, pitch: wordPx(setup.height) + (this.draft ? 0 : WORD_V3_PAGE_GAP), entries: [], heights: new Fenwick([]) };
         this.groups.push(group);
       }
@@ -122,7 +124,10 @@ export class WordLayoutIndex {
     return this.groupPages.prefix(e.group) + Math.min(this.groupPages.values[e.group]! - 1, start + localPage);
   }
   firstPageForChunk(id: string): number { return this.pageForChunkOffset(id, 0); }
-  totalHeightPx(): number { return Math.max(0, this.groupHeights.total() - (this.draft ? 0 : WORD_V3_PAGE_GAP)); }
+  totalHeightPx(): number {
+    if (this.view.continuous) return this.groups[0]?.heights.total() ?? 0;
+    return Math.max(0, this.groupHeights.total() - (this.draft ? 0 : WORD_V3_PAGE_GAP));
+  }
   pageCount(): number { return this.groupPages.total(); }
   /** Section totals stay current with Fenwick updates and need no suffix scan. */
   sectionPageCount(sectionIndex: number): number { const group = this.sectionGroups.get(sectionIndex); return group === undefined ? 0 : this.groupPages.values[group]!; }

@@ -2,9 +2,68 @@
 
 2026-12-12，在 `feat/v3-react-workbench-v1-style` 上从 `fa4aa385` 继续复核。以冻结的 V1 `a0573aacf72074ed021a24d457335e855fabadb9`、[11 月 24～27 日桌面验收原始记录](native-office-macos-acceptance.md)、[三款应用操作对照](playground-office-behavior-audit.md#2026-11-24-macos-桌面界面对照)和[首轮迁移记录](v3-office-parity-migration.md)为准。只对照 Mac 版 Microsoft Word、Excel、PowerPoint。沿用现有 Kernel、渲染器、React 工作台和原生文件编解码入口。
 
+## 从 `c66fc581` 开始的审查修复
+
+本轮复核 [V1 原始位置与 V3 回归](#逐项追溯)共 146 条，保留原 126 条并追加 20 条。新增项目覆盖早于专题日期、仍影响 macOS Microsoft Office 对齐的排印和输入行为。以下是按问题归并的 10 项 P1、4 项 P2 及补充断言。编号只用于对照本轮审查。
+
+### 数据及输出完整性
+
+| 核对项 | 修复和验证 |
+| --- | --- |
+| [x] P1 · Excel 两页叠印 | [实际 PDF](../packages/node/tests/macos-office-output.test.ts)保留块级纸面。解析 `11-print-layout.xlsx` 的 PDF，两页 A4 横向均有重复标题和第几页／总页数，记录 2～45 按顺序各一次。 |
+| [x] P1 · 样式目录多次缩短和索引复用 | [同批同步](../packages/core/tests/workbook-v3-daily-editing.test.ts)依序预检 3→2→1 和 3→2→1→2。仍被另一位作者引用时整批拒绝，保留其颜色。 |
+| [x] P1 · 已清除的样式妨碍重开 | [分块重放](../packages/core/src/workbook-v3/tile-replay.ts)比较同一格的写入时钟、作者和序号。仅允许已被覆盖的历史引用，实际生效的非法引用和损坏快照仍会报错。 |
+| [x] P1 · 建议引用已删除样式 | 待审引用阻止撤销。已拒绝或已接受后再撤销的历史建议可保存重开。用 `02-styles-dates.xlsx` [核对原生导出重开](../packages/office/tests/xlsx-chunk-roundtrip.test.ts)后的样式和内容。 |
+| [x] P1 · Core 和 Node 重放结果不同 | [Node 合并与压缩](../packages/node/tests/v3-compaction.test.ts)使用相同的按格判断，保留未确认的日志。覆盖撤销前压缩、直接撤销和批量写入。 |
+| [x] P2 · 拒绝撤销和批量打包造成序号空洞 | 按实际发布的操作分配连续序号，重定向历史记录中的写入标识。检查冲突后再次编辑，以及 1,024 格格式和撤销后的确认向量。 |
+| [x] P1 · 独立宿主 Excel 字体 | [单独挂载工作台](../packages/editor/tests/workbook-v3-daily-workbench.test.ts)，首帧前加载一次授权别名，检查绘制字体、替代诊断和撤销历史。移除 Playground 的重复预加载。 |
+| [x] P2 · PowerPoint 输出页号 | [PDF 与 Node 报告](../packages/node/tests/macos-office-output.test.ts)分别核对 `firstSlideNum` 为 0、7 时的实际文本、页号、页标签和页码域。 |
+
+### Word 与 PowerPoint 显示和交互
+
+| 核对项 | 修复和验证 |
+| --- | --- |
+| [x] P1 · INDEX／TOA 漏项 | [分块测试](../packages/render/tests/macos-word-parity.test.ts)在第二页首段之后放入 Beta。每块 64、4、2、1 段分别核对预览、编辑、打印。新包标明 XE／TA 所在块，老包没有标记时仍能读取。 |
+| [x] P1 · 文本框剪贴丢失内部链接 | [复制、剪切、再次复制及原生重开](../packages/office/tests/word-v3-textbox-copy.test.ts)检查 `w:anchor="dest"`、外链、PAGE、表格、手动换行及 90% 字宽。对暂不能重建的嵌套对象，剪切前报错。 |
+| [x] P1 · 表外公式及过期缓存 | 保留 `= 2026 \* CHINESENUM3` 和缓存 0，TEMPLATE 也给出错误缓存。核对域节点上的“二千〇二十六”和 `CorpTemplate.dotx`，另测 NUMWORDS、NUMCHARS 和 FILENAME。 |
+| [x] P2 · 正文选行和缩放复位 | [页边距选择](../packages/render/tests/macos-word-parity.test.ts)通过 V3 逻辑选区操作。覆盖只读、编辑、两种缩放、软折行、拖选、多击与光标。[工作台](../packages/editor/tests/word-macos-parity-workbench.test.ts)核对多页适配后恢复 100%。 |
+| [x] P1 · PowerPoint 排印 | [布局占位符和混排](../packages/editor/tests/macos-presentation-parity.test.ts)检查圆角、首尾外距、底对齐、36pt 和 54pt 标题的行高，以及适应窗口、文档尺寸、输入和打印的 Calibri、微软雅黑、宋体合成粗体。 |
+| [x] P2 · ShadowRoot 内全屏放映 | 普通文档与 ShadowRoot 都从第二页进入真实全屏，从头播放后停止，检查控制条、退出全屏和返回第二页。 |
+
+### 补充断言及边界
+
+- [x] Word 追加扩展汉字及变体选择符、兼容模式 14／15 的第七字换行、AutoFit、双栏重复表头和 0／84pt 双浮动对象。390px 窄屏字体列表不越界，拒绝 10.3，10.5 回显五号，双向 Tab 后正文选区不变。
+- [x] [PowerPoint 输入与字形](../packages/editor/tests/presentation-v3-sdk-workbench.test.ts)使用 Chromium 的真实输入法组合事件。目标内容被完整替换、原有锚点全部丢失时拒绝迟到输入，缩略图完成后冲突提示仍可见。核对字体切换、撤销和重做的截图，另测组内文字拖动的屏幕位移和源坐标。
+- [x] 本地撤销只核对带写入标识的单元格。单格撤销时无编辑分块的样式读取从 8,192 次降至 0。远端缩减目录仍检查冷分块。Word 页眉页脚复用同一版本的视图和签名。未新增摘要计算，保留持久化与资源边界的原校验。
+- [x] 生产实现使用 V3 Kernel、现有渲染模块和 React 工作台。冻结 V1 提供样例、几何规则和比较依据。C09 仍使用当前批注与建议分支，旧请求和提案工作台继续退役。PPT 审阅页的这一布局差异保留。
+- [ ] 真实 Mac 上复验三款 Microsoft Office 和 Apple M5 性能。私有 11 页 PPT 必须用授权原件逐页核对 1280×721 输出、图片加载失败 0、纵向溢出不超过 2px。完整清单见下方实机验收项。
+
+### 本轮本机验证
+
+Ubuntu i3 虚拟机串行执行。`.cache/review-fix/` 保留开发期记录、每次验证的退出码、耗时、截图和原始结果。复现时遇到的类型错误、Tab 焦点丢失、文本框链接丢失、PPT 字体标记缺失、PDF 分页及坐标精度问题都保留了修复前的记录。工作表范围以外的格式请求仍报 `Invalid workbook range`。补画的空白网格只延续视觉，未扩大可编辑的数据范围。
+
+- `33`～`37` 依赖边界、兼容性、类型与 LAN HTTP 通过。全仓 `pnpm exec vitest run --maxWorkers=1` 用时 852.16 秒，189 个文件，2,058／2,059 项通过，无跳过。唯一失败是 Word 520 行表格的 `511.60000002384186ms`，原门槛为低于 400ms，退出码 1。
+- `38` 单独采集同一场景在计时断言之后的七项功能结果。43 个测量单元、15 页、挂载 174 行、峰值 228 行、10 个重复表头、10 个占位符，末行可见。七项均满足，耗时 `771.8999999761581ms` 仍超标，退出码 1。保留两次计时失败，未改门槛、负载或原断言。
+- `39`～`43`、`46`、`48` 最后调整网格画笔、逐个检查 Word 域节点、收紧 PowerPoint 拖动位移断言后，构建、边界、兼容性、类型和 LAN HTTP 均通过。专项回归 9 个文件 82／82 通过，另加的 XLSX 建议撤销导出用例随原生往返套件 27／27 通过。
+- `47`、`49` 按文件取上述各轮最后一次测试结果，189 个文件共 2,059／2,060 通过，唯一失败仍为 520 行计时。冻结 V1 的 34 个文件、178 个行号已核实。146／146 条记录匹配 305 个实际通过的测试标题，所在 38 个文件 460／460 项通过。标题数用于追溯，不能单独证明每个视觉状态一致。
+
+#### 同机截图复核
+
+`44`、`45` 用本机 Chromium 在 1440×1000 下重拍 14 组公开样例，无页面异常。复用前一批冻结 V1 的同状态截图，记录整页任一 RGBA 通道不同的像素占比。详见本机 `.cache/review-fix/compare.html` 及 `pixels.json`。以下五组展示主要变化。
+
+| 状态 | 修复前 | 修复后 |
+| --- | ---: | ---: |
+| Word 连续视图 | 56.456% | 1.363% |
+| Word 连续视图转只读 | 63.798% | 0.839% |
+| Excel 开始 | 18.953% | 13.468% |
+| Excel 放大一次 | 20.171% | 22.002% |
+| PowerPoint 放映第二张 | 3.000% | 1.619% |
+
+Excel 补画空白网格后初始视图差异减小，放大后差异增加 1.831 个百分点。列宽、网格位置和滚动条仍有偏差。PowerPoint 审阅区保留 V3 协作界面。本轮对比不能证明整套工作台已达到逐像素一致，也不能代替 macOS Microsoft Office 实机验收。
+
 ## 从 `1644dae2` 开始的断言复核
 
-**126 条记录已逐项定位。** [逐项追溯](#逐项追溯)按 V1 测试、实现或验收记录给出原始行号，同时列出 V3 的检查结果。55 条直接比较原场景中的结果，32 条把组合场景拆到不同层或多个用例，39 条补充 V3 的持久化、并发及宿主边界。三类数量按映射统计。参数化测试、共享断言和一个用例内循环的多个输入分别计数，不能把 126 当成独立测试总数。
+**此历史批次定位了 126 条记录。** [逐项追溯](#逐项追溯)按 V1 测试、实现或验收记录给出原始行号，同时列出 V3 的检查结果。55 条直接比较原场景中的结果，32 条把组合场景拆到不同层或多个用例，39 条补充 V3 的持久化、并发及宿主边界。三类数量按映射统计。参数化测试、共享断言和一个用例内循环的多个输入分别计数，不能把 126 当成独立测试总数。
 
 ### 补齐的断言与修复
 
@@ -144,6 +203,8 @@ const targets = new Set(macosParityCases.map(entry => entry.newPath))
 const run = spawnSync("pnpm", [
   "exec", "vitest", "run", "--maxWorkers=1", ...targets,
   "tests/office-parity-v3",
+  "packages/core/tests/workbook-v3-daily-editing.test.ts",
+  "packages/node/tests/v3-compaction.test.ts",
   "packages/editor/tests/macos-presentation-review.test.ts",
   "packages/editor/tests/word-v3-pin-fragments.test.ts",
   "packages/render/tests/word-v3-complete-layout.test.ts"
@@ -187,7 +248,7 @@ JS
 | [MAC-WORD-11](../tests/office-parity-v3/manifest.ts#L86) | 居中绕排配合段落对齐 | [macos-word-layout](../packages/render/tests/macos-word-layout.test.ts) | 通过 | [L10842](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/tests/browser/pagination.spec.ts#L10842) | 直接 · 按段落对齐和网格变体验证左右均有文字且不压住对象 |
 | [MAC-WORD-12](../tests/office-parity-v3/manifest.ts#L94) | 浮动文字继承所在节的行网格 | [macos-word-layout](../packages/render/tests/macos-word-layout.test.ts) | 通过 | [L70](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/tests/browser/pagination.spec.ts#L70) | 直接 · 15.6pt 网格倍数、20pt 固定值及关闭吸附时的独立基线 |
 | [MAC-WORD-13](../tests/office-parity-v3/manifest.ts#L102) | 双删除线、下划线、隐藏文字和高级字符属性 | [macos-word-parity](../packages/render/tests/macos-word-parity.test.ts) | 通过 | [L83](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/tests/browser/word-gap-closure.spec.ts#L83) | 直接 · 分别检查删除线、下划线颜色、隐藏宽度、上移、字框与字形特性 |
-| [MAC-WORD-14](../tests/office-parity-v3/manifest.ts#L110) | 索引与引证目录的页面几何 | [macos-word-parity](../packages/render/tests/macos-word-parity.test.ts) | 通过 | [L319](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/tests/browser/word-parity-wave2.spec.ts#L319) | 扩展 · V1 只检查栏数与引导线，V3 另核对跨页索引和引证的 1、2 页标签 |
+| [MAC-WORD-14](../tests/office-parity-v3/manifest.ts#L110) | 索引与引证目录的页面几何 | [macos-word-parity](../packages/render/tests/macos-word-parity.test.ts) | 通过 | [L319](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/tests/browser/word-parity-wave2.spec.ts#L319) | 扩展 · V1 只检查栏数与引导线，V3 在每块 64、4、2、1 段时分别核对只读、编辑和打印的 1、2 页标签 |
 | [MAC-WORD-15](../tests/office-parity-v3/manifest.ts#L118) | 数字及中文数词等域开关 | [macos-word-fields](../packages/render/tests/macos-word-fields.test.ts) | 通过 | [L14](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/packages/render/tests/word-fields-wave2.test.ts#L14) | 直接 · 对照数值格式、负数、零、大小写与中文数字的字面结果 |
 | [MAC-WORD-16](../tests/office-parity-v3/manifest.ts#L126) | IF、COMPARE、SYMBOL 运算 | [macos-word-fields](../packages/render/tests/macos-word-fields.test.ts) | 通过 | [L31](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/packages/render/tests/word-fields-wave2.test.ts#L31) | 直接 · 保留分词、分支比较、通配与十进制和十六进制字符结果 |
 | [MAC-WORD-17](../tests/office-parity-v3/manifest.ts#L134) | 多级 XE 与 INDEX 页码合并 | [macos-word-fields](../packages/render/tests/macos-word-fields.test.ts) | 通过 | [L49](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/packages/render/tests/word-fields-wave2.test.ts#L49) | 直接 · 多级排序、页码 1–3 合并及交叉参照文字 |
@@ -300,3 +361,23 @@ JS
 | [MAC-RELATIVE-GROUP](../tests/office-parity-v3/manifest.ts#L990) | 按显示位置及尺寸组合和解组，验证 125% 缩放、107pt 高度、导出重开和撤销 | [word-macos-parity-workbench](../packages/editor/tests/word-macos-parity-workbench.test.ts) | 通过 | [L582](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/tests/browser/word-drawing-size-cases.ts#L582) | 分项 · 固定宽度居中及百分比居中在 125% 下保持坐标，解组 107pt 后重开与撤销 |
 | [MAC-PPT-SHOW-KEYS](../tests/office-parity-v3/manifest.ts#L998) | 放映时带 Meta、Ctrl、Alt 的导航键不翻页，保留默认行为 | [macos-presentation-parity](../packages/editor/tests/macos-presentation-parity.test.ts) | 通过 | [L84](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/apps/playground/src/SlideShow.tsx#L84) | 直接 · Meta、Ctrl、Alt 三组按键既不翻页也不阻止默认行为 |
 | [MAC-PPT-SHOW-LABEL](../tests/office-parity-v3/manifest.ts#L1006) | 放映标题栏显示当前序号、可播放总数和页名，包含显式选中的隐藏页 | [macos-presentation-parity](../packages/editor/tests/macos-presentation-parity.test.ts) | 通过 | [L96](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/apps/playground/src/SlideShow.tsx#L96) | 直接 · 页名、1／2 到 2／2、显式隐藏页 3／3 和退出时清除标题 |
+| [MAC-WORD-CHAR-GRID](../tests/office-parity-v3/manifest.ts#L1014) | 扩展汉字和变体选择符占一格 | [macos-word-parity](../packages/render/tests/macos-word-parity.test.ts) | 通过 | [L527](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/tests/browser/pagination.spec.ts#L527) | 直接 · 18pt 汉字使用 14pt 网格，比较两个中心距和三格总宽 |
+| [MAC-WORD-FULLWIDTH](../tests/office-parity-v3/manifest.ts#L1022) | 兼容模式 14／15 居中自动表格 | [macos-word-parity](../packages/render/tests/macos-word-parity.test.ts) | 通过 | [L2375](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/tests/browser/pagination.spec.ts#L2375) | 直接 · 检查居中偏移、表宽以及第七、八个全角字的换行位置 |
+| [MAC-WORD-CELL-AUTOFIT](../tests/office-parity-v3/manifest.ts#L1030) | 自动列宽与固定列宽 | [macos-word-parity](../packages/render/tests/macos-word-parity.test.ts) | 通过 | [L2423](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/tests/browser/pagination.spec.ts#L2423) | 直接 · 固定列为 32、142、110pt，自动列重新分配宽度，总宽仍为 284pt |
+| [MAC-WORD-HEADER-COLUMNS](../tests/office-parity-v3/manifest.ts#L1038) | 双栏重复表头 | [macos-word-parity](../packages/render/tests/macos-word-parity.test.ts) | 通过 | [L4133](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/tests/browser/pagination.spec.ts#L4133) | 直接 · 48 行正文，第一张纸双栏表头等高，横向相距 184px |
+| [MAC-WORD-DUAL-WRAP](../tests/office-parity-v3/manifest.ts#L1046) | 两个相邻浮动对象的绕排 | [macos-word-parity](../packages/render/tests/macos-word-parity.test.ts) | 通过 | [L266](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/tests/browser/word-parity-wave2.spec.ts#L266) [L279](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/tests/browser/word-parity-wave2.spec.ts#L279) | 直接 · 在 0／84pt 插入宽 72pt 的矩形和圆角矩形，检查两者占位并集 |
+| [MAC-WORD-BODY-FIELDS](../tests/office-parity-v3/manifest.ts#L1054) | 表外公式及过期缓存 | [macos-word-parity](../packages/render/tests/macos-word-parity.test.ts) | 通过 | [L193](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/tests/browser/word-parity-wave2.spec.ts#L193) | 扩展 · 原始 CHINESENUM3 指令、星号、字数、字符数和文件名，逐项对照当前正文 |
+| [MAC-WORD-MARGIN](../tests/office-parity-v3/manifest.ts#L1062) | 纸张左侧选行与反向光标 | [macos-word-parity](../packages/render/tests/macos-word-parity.test.ts) | 通过 | [L502](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/tests/browser/workspace.spec.ts#L502) [L600](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/tests/browser/workspace.spec.ts#L600) | 直接 · 编辑和只读，100%／125%，软折行单击、拖选、双击整段和三击全文 |
+| [MAC-WORD-BOX-LINK](../tests/office-parity-v3/manifest.ts#L1070) | 剪贴文本框中的书签链接 | [word-v3-textbox-copy](../packages/office/tests/word-v3-textbox-copy.test.ts) | 通过 | [L229](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/packages/core/src/session/word-drawing-edit.ts#L229) | 扩展 · 复制与剪切后再次复制，检查两次 DOCX 输出的书签目标、URL、域、表格和换行 |
+| [MAC-WORD-NARROW-FONT](../tests/office-parity-v3/manifest.ts#L1078) | 390px 字体输入与键盘导航 | [word-macos-parity-workbench](../packages/editor/tests/word-macos-parity-workbench.test.ts) | 通过 | [L612](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/tests/browser/workspace.spec.ts#L612) [L624](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/tests/browser/workspace.spec.ts#L624) | 直接 · 拒绝 10.3，10.5 回显五号，Tab 与 Shift+Tab 保留正文选区 |
+| [MAC-XLSX-HOST-FONT](../tests/office-parity-v3/manifest.ts#L1086) | 宿主授权字体首次加载 | [workbook-v3-daily-workbench](../packages/editor/tests/workbook-v3-daily-workbench.test.ts) | 通过 | [L35](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/tests/browser/workbook-preview.spec.ts#L35) | 直接 · 直接挂载工作台，别名只加载一次，无替代、无撤销 |
+| [MAC-XLSX-PDF](../tests/office-parity-v3/manifest.ts#L1094) | SDK 输出的实际 PDF 页数与内容 | [macos-office-output](../packages/node/tests/macos-office-output.test.ts) | 通过 | [L22](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/tests/browser/workbook-print.spec.ts#L22) [L28](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/tests/browser/workbook-print.spec.ts#L28) [L32](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/tests/browser/workbook-print.spec.ts#L32) | 直接 · 直接解析两页 A4 横向的标题、页脚与记录 2～45，仅检查 SDK 输出 |
+| [MAC-XLSX-BLANK-GRID](../tests/office-parity-v3/manifest.ts#L1102) | 空白网格的视觉延伸 | [workbook-v3-daily-workbench](../packages/editor/tests/workbook-v3-daily-workbench.test.ts) | 通过 | [L5](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/packages/render/src/workbook/grid-projection.ts#L5) | 扩展 · 100% 和 125% 的 Canvas 像素，文档范围、可编辑边界和历史保持不变 |
+| [MAC-PPT-REPORT](../tests/office-parity-v3/manifest.ts#L1110) | PowerPoint 输出页码、标签与域值 | [macos-office-output](../packages/node/tests/macos-office-output.test.ts) | 通过 | [L75](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/tests/browser/presentation.spec.ts#L75) | 直接 · 对照起始页 0、7 的 PDF 内文、报告页号、标签和 PAGE 域 |
+| [MAC-PPT-LEADING](../tests/office-parity-v3/manifest.ts#L1118) | 布局占位符、行距及自动适应 | [macos-presentation-parity](../packages/editor/tests/macos-presentation-parity.test.ts) | 通过 | [L460](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/tests/browser/presentation.spec.ts#L460) | 直接 · 圆角、底对齐、首尾外距、48／72px 字号及 86.4px 行距 |
+| [MAC-PPT-MIXED-FONTS](../tests/office-parity-v3/manifest.ts#L1126) | 中西文混排与合成粗体 | [macos-presentation-parity](../packages/editor/tests/macos-presentation-parity.test.ts) | 通过 | [L596](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/tests/browser/presentation.spec.ts#L596) | 直接 · 适应窗口、原尺寸、输入和打印，核对纯数字、混排数字和中西文字族 |
+| [MAC-PPT-DRAG-SCREEN](../tests/office-parity-v3/manifest.ts#L1134) | 组内文字的屏幕位移 | [macos-presentation-parity](../packages/editor/tests/macos-presentation-parity.test.ts) | 通过 | [L319](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/tests/browser/presentation-editor.spec.ts#L319) [L322](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/tests/browser/presentation-editor.spec.ts#L322) | 直接 · 真实拖动后同时检查画面位移 40／20px 和源坐标位移 0.03／0.015 |
+| [MAC-PPT-IME-STALE](../tests/office-parity-v3/manifest.ts#L1142) | 输入法冲突和缩略图异步刷新 | [presentation-v3-sdk-workbench](../packages/editor/tests/presentation-v3-sdk-workbench.test.ts) | 通过 | [L167](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/tests/browser/presentation-editor.spec.ts#L167) | 分项 · 原文全部被替换，迟到输入不提交，缩略图重画后仍可见冲突提示 |
+| [MAC-PPT-FONT-HISTORY](../tests/office-parity-v3/manifest.ts#L1150) | 字体框改变字形与撤销重做 | [presentation-v3-sdk-workbench](../packages/editor/tests/presentation-v3-sdk-workbench.test.ts) | 通过 | [L635](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/tests/browser/workspace.spec.ts#L635) | 直接 · 真实文字框截图比较，检查文本不变，撤销和重做分别还原截图 |
+| [MAC-PPT-FULLSCREEN](../tests/office-parity-v3/manifest.ts#L1158) | 宿主和 ShadowRoot 内放映 | [macos-presentation-parity](../packages/editor/tests/macos-presentation-parity.test.ts) | 通过 | [L699](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/tests/browser/workspace.spec.ts#L699) | 扩展 · 在第二页从头放映，检查实际全屏、控制条、恢复第二页和退出全屏 |
+| [MAC-PPT-CHART-LABELS](../tests/office-parity-v3/manifest.ts#L1166) | 原生图表标题与文字 | [macos-presentation-parity](../packages/editor/tests/macos-presentation-parity.test.ts) | 通过 | [L25](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/packages/render/src/presentation/chart.ts#L25) [L34](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/packages/render/src/presentation/chart.ts#L34) | 直接 · 原生标题、图例、分类与数值轴，预览和打印均使用 10pt 缺省标签 |

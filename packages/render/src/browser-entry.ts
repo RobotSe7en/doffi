@@ -107,12 +107,12 @@ window.__doffiRender = {
         const pageId = "presentation-v3-" + index, { width, height } = slide.rect;
         presentationV3!.pages[index]!.style.setProperty("page", pageId);
         printCss += `@page ${pageId}{size:${width}pt ${height}pt;margin:0}`;
-        return { pageId, index, sectionId: slide.slideId, number: index + 1, label: String(index + 1), rect: slide.rect,
+        return { pageId, index, sectionId: slide.slideId, number: slide.number, label: String(slide.number), rect: slide.rect,
           setup: { unit: "pt" as const, width, height, margins: { top: 0, right: 0, bottom: 0, left: 0 } }, blank: false };
       });
       presentationV3PrintStyle.textContent = printCss; document.head.append(presentationV3PrintStyle);
       presentationV3Report = { kind: "presentation", documentId: manifest.documentId, revision: 0, layout: "pages", pages,
-        slides: presentationV3.slides, nodePages: presentationV3.nodePages, fields: [], diagnostics: [], fonts: presentationV3.fonts };
+        slides: presentationV3.slides, nodePages: presentationV3.nodePages, fields: presentationV3.fields, diagnostics: [], fonts: presentationV3.fonts };
       return { ok: true, report: presentationV3Report };
     } catch (reason) { window.__doffiRender.dispose(); return failure(reason); }
   },
@@ -175,7 +175,9 @@ window.__doffiRender = {
     try {
       const report = wordV3Report ?? presentationV3Report ?? workbook?.report;
       if (!report) throw new DocumentError("InvalidOperation", "A document must be rendered before printing.");
-      for (const page of wordV3?.pages ?? presentationV3?.pages ?? workbook?.pages ?? []) page.style.removeProperty("display");
+      for (const page of wordV3?.pages ?? presentationV3?.pages ?? []) page.style.removeProperty("display");
+      // Workbook paper resets all CSS. Removing display would collapse it to an inline box.
+      for (const page of workbook?.pages ?? []) page.style.display = "block";
       return { ok: true, report };
     } catch (reason) { return failure(reason); }
   },

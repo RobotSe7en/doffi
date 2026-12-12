@@ -1,13 +1,13 @@
+import { detectUnitlessLineHeight } from "../typography-shared.js";
 import { SourceStyleResolver, DocumentError, evaluatePresentationCustomGeometry, evaluatePresentationPreset, slideMarksStyle } from "@doffi/core";
 import type { PresentationCasReference, PresentationGeometry, SlideNodeView, SlideChunkView, SourceStyleNode } from "@doffi/core";
 import { createDrawingGeometryView } from "../drawing-geometry.js";
-import { formatChartNumber } from "../presentation/chart.js";
-import { renderBasicChart } from "../chart.js";
+import { renderChart } from "../presentation/chart.js";
 import { resolveConnector } from "../presentation/connectors.js";
 import { decorateDrawingLists, decorateLists, textTransform } from "../presentation/text.js";
 import { PresentationTypography } from "../presentation/typography.js";
 import { officeFontSegments } from "../font-scripts.js";
-import { collectDocumentFontNames, loadWordWebFonts } from "../fonts.js";
+import { collectDocumentFontNames, loadWordWebFonts, resolvePreviewFontsInScope } from "../fonts.js";
 import type { WordWebFont } from "../fonts.js";
 import { svgElement } from "../drawing/svg.js";
 import { svgFill, resolvedColor } from "../drawing/appearance.js";
@@ -16,7 +16,7 @@ import { viewNodeRole } from "../view-nodes.js";
 import { fitPresentationV3Text } from "./text-layout.js";
 import type { PresentationV3Scene, PresentationV3SceneObject } from "./scene.js";
 
-export const PRESENTATION_V3_BASE_CSS = `:host{display:block;position:relative;width:100%;height:100%;min-height:240px;background:#e6e8ed;overflow:hidden;color:#111}*{box-sizing:border-box}.presentation-v3-viewport{position:absolute;inset:0;overflow:hidden}.presentation-v3-slide{position:absolute;transform-origin:0 0;background:white;overflow:hidden;isolation:isolate}.presentation-v3-object{position:absolute;box-sizing:border-box;margin:0;padding:0;transform-origin:50% 50%}.presentation-v3-text{position:absolute;display:flex;flex-direction:column;white-space:pre-wrap;overflow-wrap:anywhere}.presentation-v3-text p,.presentation-v3-text li{margin:0;flex-shrink:0}.presentation-v3-text ul,.presentation-v3-text ol{list-style:none;margin:0;padding:0;flex-shrink:0}.presentation-v3-slide img{max-width:100%;max-height:100%}.presentation-v3-comments{position:absolute;inset:0;pointer-events:none}.presentation-v3-comment{position:absolute;width:18px;height:18px;border-radius:50%;background:#fbbf24;color:#111;text-align:center;font:12px sans-serif;pointer-events:auto}.presentation-v3-overlay{position:absolute;inset:0;pointer-events:none}.sdk-story-label{display:none}`;
+export const PRESENTATION_V3_BASE_CSS = `:host{display:block;position:relative;width:100%;height:100%;min-height:240px;background:#e6e8ed;overflow:hidden;color:#111}*{box-sizing:border-box}.presentation-v3-viewport{position:absolute;inset:0;overflow:hidden}.presentation-v3-slide{position:absolute;transform-origin:0 0;background:white;overflow:hidden;isolation:isolate}.presentation-v3-object{position:absolute;box-sizing:border-box;margin:0;padding:0;transform-origin:50% 50%}.presentation-v3-text{position:absolute;display:flex;flex-direction:column;white-space:pre-wrap;overflow-wrap:anywhere}.presentation-v3-text p,.presentation-v3-text li{margin:0;flex-shrink:0}.presentation-v3-text>p:first-child,td>p:first-child,th>p:first-child{margin-top:0!important}.presentation-v3-text>p:last-child,td>p:last-child,th>p:last-child{margin-bottom:0!important}.presentation-v3-text ul,.presentation-v3-text ol{list-style:none;margin:0;padding:0;flex-shrink:0}.presentation-v3-slide img{max-width:100%;max-height:100%}.presentation-v3-comments{position:absolute;inset:0;pointer-events:none}.presentation-v3-comment{position:absolute;width:18px;height:18px;border-radius:50%;background:#fbbf24;color:#111;text-align:center;font:12px sans-serif;pointer-events:auto}.presentation-v3-overlay{position:absolute;inset:0;pointer-events:none}.sdk-story-label{display:none}`;
 
 export async function loadPresentationV3Fonts(document: Document, scene: Pick<PresentationV3Scene, "view" | "sources" | "resolver">, fonts?: readonly WordWebFont[]): Promise<void> {
   if (!fonts?.length) return;
@@ -101,13 +101,15 @@ class SlidePainter {
     if (definition.kind === "chart") {
       const chart = scene.charts.find(chart => chart.chartId === definition.chartId), data = scene.dataSets.find(data => data.dataSetId === chart?.dataSetId);
       if (!chart || !data) throw new DocumentError("InvalidDocument", "The slide chart data is missing.");
-      const probes: HTMLElement[] = [];
-      const style = (classes?: string | readonly string[]): CSSStyleDeclaration => {
-        let parent: HTMLElement = node;
-        for (const className of typeof classes === "string" ? [classes] : classes?.length ? classes : [""]) { const probe = document.createElement("span"); probe.className = className; probe.style.cssText = "position:absolute;visibility:hidden"; parent.append(probe); probes.push(probe); parent = probe; }
-        return document.defaultView!.getComputedStyle(parent);
-      };
-      try { const chartScene = renderBasicChart(node, chart, data, g.width, g.height, this.prefix + "chart-" + ++this.svgSerial, () => {}, { formatNumber: formatChartNumber, style, orientation: { rotationDegrees: g.rotation, flipH: g.flipH, flipV: g.flipV } }); node.append(chartScene.svg); } finally { probes.forEach(probe => probe.remove()); } return;
+      // The slide's inherited 18pt text default does not apply to chart labels.
+      if (!scene.resolver.specified(object.source)["font-size"]) node.style.fontSize = "10pt";
+      // The native title is a real text subtree. Keep its source runs and
+      // reserve the same plot and legend space as the shared PPT renderer.
+      for (const child of object.node.children) node.append(this.sourceNode(child, scene));
+      const chartScene = renderChart(node, chart, data, g.width, g.height, this.prefix + "chart-" + ++this.svgSerial,
+        () => {}, { rotationDegrees: g.rotation, flipH: g.flipH, flipV: g.flipV });
+      node.append(chartScene.svg);
+      return;
     }
     if (definition.kind === "table") {
       const table = document.createElement("table"); table.style.cssText = "width:100%;height:100%;border-collapse:collapse;table-layout:fixed";
@@ -197,7 +199,21 @@ function decoratePresentationText(content: HTMLElement, typographyEnabled = true
       for (const segment of officeFontSegments(text.data)) { const span = document.createElement("span"); span.dataset.officeFontRole = segment.role; span.dataset.officeScript = segment.role; span.textContent = segment.text; if (computed.getPropertyValue("--office-text-color").trim()) span.style.color = resolvedColor(document, computed, "--office-text"); const family = computed.getPropertyValue("--office-font-" + segment.role).trim(); if (family) span.style.fontFamily = family; fragment.append(span); } text.replaceWith(fragment);
     }
     if (!typographyEnabled) return;
-    const typography = new PresentationTypography(); for (const p of content.querySelectorAll<HTMLElement>("p,li")) typography.prepareParagraph(p);
+    const typography = new PresentationTypography();
+    for (const p of content.querySelectorAll<HTMLElement>("p,li")) {
+      typography.prepareParagraph(p);
+      const css = view.getComputedStyle(p);
+      if (css.getPropertyValue("--office-hanging-punctuation").trim() === "allow-end") p.style.setProperty("hanging-punctuation", "allow-end");
+      if (css.getPropertyValue("--office-ea-line-break").trim() === "false") p.style.lineBreak = "anywhere";
+      if (css.getPropertyValue("--office-line-spacing-rule").trim() !== "proportional") continue;
+      const ratio = detectUnitlessLineHeight(p, view, css);
+      if (ratio && ratio > 0) {
+        p.style.lineHeight = String(Math.round(ratio * 12000) / 10000);
+        // The source resolver materializes inherited declarations on runs.
+        for (const run of p.querySelectorAll<HTMLElement>("span[data-node-id]"))
+          if (Number(run.style.lineHeight) === ratio) run.style.lineHeight = "inherit";
+      }
+    }
   }
 
 function setObjectFrame(node: HTMLElement, g: PresentationGeometry): void {
@@ -205,9 +221,14 @@ function setObjectFrame(node: HTMLElement, g: PresentationGeometry): void {
 }
 function textGeometry(object: PresentationV3SceneObject): { preset: string; adjustments: Record<string, number>; geometry: ReturnType<typeof evaluatePresentationPreset> } {
   const { definition, geometry: g } = object;
-    const preset = definition.kind === "geometry" ? definition.preset : definition.kind === "connector" ? object.node.attributes["data-office-connector-preset"] ?? (definition.routing === "straight" ? "straightConnector1" : "bentConnector3") : "rect";
-    const adjustments = Object.fromEntries(Object.entries(object.node.attributes).filter(([key]) => key.startsWith("data-office-adjust-")).map(([key, value]) => [key.slice(19), Number(value)]));
-    const geometry = definition.kind === "geometry" && definition.customGeometry ? evaluatePresentationCustomGeometry(definition.customGeometry, g.width, g.height) : evaluatePresentationPreset(preset, g.width, g.height, adjustments);
+    const preset = definition.kind === "geometry" ? definition.preset : definition.kind === "connector" ? object.node.attributes["data-office-connector-preset"] ?? (definition.routing === "straight" ? "straightConnector1" : "bentConnector3") : object.inheritedShape?.preset ?? "rect";
+    const adjustments: Record<string, number> = {};
+    for (let source: SourceStyleNode | undefined = object.source; source; source = source.parent) {
+      for (const [key, value] of Object.entries(source.attrs)) if (key.startsWith("data-office-adjust-")) adjustments[key.slice(19)] ??= Number(value);
+      if (!object.inheritedShape || source.attrs["data-node-id"] === object.inheritedShape.nodeId) break;
+    }
+    const custom = definition.kind === "geometry" ? definition.customGeometry : object.inheritedShape?.customGeometry;
+    const geometry = custom ? evaluatePresentationCustomGeometry(custom, g.width, g.height) : evaluatePresentationPreset(preset, g.width, g.height, adjustments);
   return { preset, adjustments, geometry };
 }
 function layoutTextBox(node: HTMLElement, content: HTMLElement, object: PresentationV3SceneObject, preset: string, adjustments: Record<string, number>, geometry: ReturnType<typeof evaluatePresentationPreset>, insets: readonly string[], nextSvgId: () => string, resetGeometry = false): void {
@@ -218,7 +239,8 @@ function layoutTextBox(node: HTMLElement, content: HTMLElement, object: Presenta
     if (computed.getPropertyValue("--office-text-direction").trim() === "eaVert") { content.style.writingMode = "vertical-rl"; content.style.textOrientation = "mixed"; }
   };
   const resize = (width: number, height: number): void => {
-    const updated = definition.kind === "geometry" && definition.customGeometry ? evaluatePresentationCustomGeometry(definition.customGeometry, width, height) : evaluatePresentationPreset(preset, width, height, adjustments);
+    const custom = definition.kind === "geometry" ? definition.customGeometry : object.inheritedShape?.customGeometry;
+    const updated = custom ? evaluatePresentationCustomGeometry(custom, width, height) : evaluatePresentationPreset(preset, width, height, adjustments);
     const replacement = createDrawingGeometryView(document, computed, { preset, geometry: updated, widthPt: width, heightPt: height, id: nextSvgId(), fillFallback: definition.kind === "geometry" ? "#4472c4" : "none", strokeFallback: "none", orientation: { rotationDegrees: g.rotation, flipH: g.flipH, flipV: g.flipV } });
     node.querySelector(":scope > svg")?.replaceWith(replacement); node.style.width = width + "pt"; node.style.height = height + "pt"; place(updated.textRect ?? { x: 0, y: 0, width, height });
   };
@@ -241,6 +263,9 @@ export function renderPresentationV3TextContent(content: HTMLElement, scene: Pre
     if (object.node.attributes["data-office-hidden"] === "true") frame.style.visibility = "hidden";
   }
   content.replaceChildren(...node.children.map(child => presentationSourceNode(content.ownerDocument, child, scene))); decoratePresentationText(content);
+  // Reconciliation replaced only this input subtree. Reapply role choices
+  // without invalidating the entire slide or changing the authored fonts.
+  resolvePreviewFontsInScope(content.ownerDocument, content, "[data-office-font-role]");
   if (object && frame) { const { preset, adjustments, geometry } = textGeometry(object); layoutTextBox(frame, content, object, preset, adjustments, geometry, insets, () => "v3-input-shape-" + ++nextInputShapeId, resetGeometry); }
   decorateDrawingLists(content, () => {});
 }

@@ -92,7 +92,7 @@ export class WordPagePainter {
     page.append(behind, body, front);
     this.paintFragments(band, { body, behind, front });
     if (!this.index.draft) await this.stories(page, band);
-    this.fields(page, band);
+    await this.preparePageFields(page, band);
     const metadata = this.session.getStyles().word.metadata, section = metadata.sections[band.sectionIndex]!;
     if (!this.index.draft && metadata.word?.pageBackground?.color) page.style.backgroundColor = "#" + metadata.word.pageBackground.color;
     const verticalInset = this.index.draft ? 0 : this.verticalInset(band);
@@ -179,18 +179,19 @@ export class WordPagePainter {
    * chunks outside the referenced stories. The canvas defers this during IME. */
   async refreshStories(page: HTMLElement, band: WordPageBand, maxStoryNodes: number = this.pool.limits.maxNodes): Promise<void> {
     if (this.index.draft) return;
-    const signature = await this.storySignature(band), old = this.storySignatures.get(page);
+    const snapshot = await this.storySnapshot(band), { signature } = snapshot, old = this.storySignatures.get(page);
     if (old?.theme === signature.theme && old.value === signature.value) return;
     const candidate = page.ownerDocument.createElement("div");
-    await this.stories(candidate, band);
+    await this.stories(candidate, band, snapshot);
     if (candidate.querySelectorAll("*").length > maxStoryNodes) throw new DocumentError("ResourceLimitExceeded", "Word page stories exceed the mounted node budget.");
-    this.fields(candidate, band, maxStoryNodes);
+    await this.preparePageFields(candidate, band, maxStoryNodes);
     if (candidate.querySelectorAll("*").length > maxStoryNodes) throw new DocumentError("ResourceLimitExceeded", "Word page stories exceed the mounted node budget.");
     for (const root of page.querySelectorAll(":scope > .sdk-page-story")) root.remove();
     page.append(...candidate.childNodes);
     const next = this.storySignatures.get(candidate); if (next) this.storySignatures.set(page, next);
   }
-  private async storySignature(band: WordPageBand): Promise<{ theme: string; value: string }> {
+  private async storySnapshot(band: WordPageBand) {
+    const stories: { kind: "header" | "footer"; id: string; parts: { descriptor: WordChunkDescriptor; view: WordChunkView; blocks: readonly WordNodeView[] }[] }[] = [];
     const styles = this.session.getStyles(), section = styles.word.metadata.sections[band.sectionIndex]!, values: unknown[] = [band.setup.width, band.setup.margins.left, band.setup.margins.right, section.headerDistance, section.footerDistance];
     for (const kind of ["header", "footer"] as const) {
       const refs = kind === "header" ? section.headers : section.footers;
@@ -198,36 +199,72 @@ export class WordPagePainter {
       if (!id) { values.push(kind, null); continue; }
       const story = styles.word.metadata.word?.stories.find(item => item.storyId === id), descriptors = styles.word.chunks.filter(item => item.storyIds.includes(id));
       const views = await this.session.ensureChunksLoaded(descriptors.map(item => item.chunkId));
-      values.push(kind, id, views.map(view => [view.chunkId, (story ? [view.nodes.get(story.rootNodeId)].filter((node): node is WordNodeView => !!node) : view.blocks).map(node => wordNodeHtml(node))]));
+      const parts = views.map((view, index) => ({
+        view, descriptor: descriptors[index]!,
+        blocks: story ? [view.nodes.get(story.rootNodeId)].filter((node): node is WordNodeView => !!node) : view.blocks,
+      }));
+      stories.push({ kind, id, parts });
+      values.push(kind, id, parts.map(({ view, blocks }) => [view.chunkId, blocks.map(node => wordNodeHtml(node))]));
     }
-    return { theme: styles.themeCss, value: JSON.stringify(values) };
+    return { styles, section, stories, signature: { theme: styles.themeCss, value: JSON.stringify(values) } };
   }
-  private async stories(page: HTMLElement, band: WordPageBand): Promise<void> {
-    const styles = this.session.getStyles(), section = styles.word.metadata.sections[band.sectionIndex]!;
+  private async stories(page: HTMLElement, band: WordPageBand, prepared?: Awaited<ReturnType<WordPagePainter["storySnapshot"]>>): Promise<void> {
+    const { styles, section, stories, signature } = prepared ?? await this.storySnapshot(band);
     const assets = new Map(Object.values(styles.word.assets).map(a => [a.path, a.sha256]));
-    for (const kind of ["header", "footer"] as const) {
-      const refs = kind === "header" ? section.headers : section.footers;
-      const id = section.differentFirstPage && band.sectionPageIndex === 0 && refs?.first ? refs.first : (band.pageIndex % 2 === 1 ? refs?.even : undefined) ?? refs?.default;
-      if (!id) continue;
-      const descriptors = styles.word.chunks.filter(d => d.storyIds.includes(id));
-      const views = await this.session.ensureChunksLoaded(descriptors.map(d => d.chunkId));
+    for (const { kind, id, parts } of stories) {
       const root = page.ownerDocument.createElement("div"); root.className = "sdk-page-story"; root.dataset.officeStory = kind;
       root.style.cssText = `left:${wordPx(band.setup.margins.left)}px;width:${wordPx(band.setup.width - band.setup.margins.left - band.setup.margins.right)}px;${kind === "header" ? "top" : "bottom"}:${wordPx((kind === "header" ? section.headerDistance : section.footerDistance) ?? 36)}px`;
-      const story = styles.word.metadata.word?.stories.find(s => s.storyId === id);
-      for (const view of views) {
-        const blocks = story ? [view.nodes.get(story.rootNodeId)].filter((node): node is WordNodeView => !!node) : view.blocks;
-        const descriptor = descriptors.find(item => item.chunkId === view.chunkId)!;
+      for (const { view, descriptor, blocks } of parts) {
         const { chunk, flow } = createWordV3ChunkLayer(page.ownerDocument, view.chunkId, "body", view, descriptor, styles);
         chunk.dataset.wordStoryId = id;
         for (const block of blocks) flow.append(instantiateWordNode(page.ownerDocument, block, assets));
         root.append(chunk);
       }
-      root.dataset.wordStoryChunks = descriptors.map(d => d.chunkId).join(" ");
+      root.dataset.wordStoryChunks = parts.map(part => part.view.chunkId).join(" ");
       page.append(root);
     }
-    this.storySignatures.set(page, await this.storySignature(band));
+    this.storySignatures.set(page, signature);
   }
-  fields(page: HTMLElement, band: WordPageBand, maxNodes: number = this.pool.limits.maxNodes): void {
+  private localFields(page: HTMLElement, band: WordPageBand) {
+    const chunks = new Set(band.chunkSlices.map(s => s.chunkId));
+    for (const story of page.querySelectorAll<HTMLElement>("[data-word-story-chunks]")) for (const id of story.dataset.wordStoryChunks!.split(" ")) chunks.add(id);
+    return wordV3FieldsFromRecords(this.session.getStyles().word.metadata.word?.fields ?? [], [...chunks].flatMap(id => this.session.getChunk(id)?.records ?? []));
+  }
+  private async preparePageFields(page: HTMLElement, band: WordPageBand, maxNodes?: number): Promise<void> {
+    if (this.index.draft) return;
+    const fields = this.localFields(page, band);
+    const counts = fields.some(field => /\bNUM(?:WORDS|CHARS)\b/i.test(field.instruction));
+    const directory = fields.some(field => /^\s*(INDEX|TOA)\b/i.test(field.instruction));
+    if (counts || directory) {
+      const needed = this.session.getStyles().word.chunks.filter(chunk =>
+        (counts && chunk.sectionIndex !== undefined || directory && chunk.hasDirectoryEntries !== false) && !this.session.getChunk(chunk.chunkId));
+      if (needed.length) await this.session.ensureChunksLoaded(needed.map(chunk => chunk.chunkId));
+    }
+    this.fields(page, band, maxNodes, fields);
+  }
+  private readonly counts = new WeakMap<WordChunkView, { words: number; chars: number }>();
+  private documentCounts(): { words: number; chars: number } {
+    let words = 0, chars = 0;
+    for (const id of this.index.chunkIds) {
+      const view = this.session.getChunk(id);
+      if (!view) continue;
+      let counts = this.counts.get(view);
+      if (!counts) {
+        counts = { words: 0, chars: 0 };
+        for (const node of view.nodes.values()) if (node.kind === "paragraph" && node.text) {
+          const text = node.text.replace(/\ufffc/g, " ");
+          const latin = text.replace(/[\u3400-\u9fff\uf900-\ufaff]/g, " ");
+          counts.words += (text.match(/[\u3400-\u9fff\uf900-\ufaff]/g) ?? []).length + (latin.match(/\S+/g) ?? []).length;
+          counts.chars += text.replace(/\s/g, "").length;
+        }
+        this.counts.set(view, counts);
+      }
+      words += counts.words;
+      chars += counts.chars;
+    }
+    return { words, chars };
+  }
+  fields(page: HTMLElement, band: WordPageBand, maxNodes: number = this.pool.limits.maxNodes, prepared?: ReturnType<typeof wordV3FieldsFromRecords>): void {
     if (this.index.draft) return;
     const metadata = this.session.getStyles().word.metadata, section = metadata.sections[band.sectionIndex]!;
     for (const label of page.querySelectorAll<HTMLElement>(".sdk-field-page[data-word-toc-target],[data-word-toc-target] .sdk-field-page,[data-word-toc-target] .sdk-field-line-page")) {
@@ -238,9 +275,10 @@ export class WordPagePainter {
         label.textContent = wordV3PageLabel(this.session, this.index, wordV3NodePage(this.index, chunkId, target, block?.nodeId));
       }
     }
-    const chunks = new Set(band.chunkSlices.map(s => s.chunkId));
-    for (const story of page.querySelectorAll<HTMLElement>("[data-word-story-chunks]")) for (const id of story.dataset.wordStoryChunks!.split(" ")) chunks.add(id);
-    const fields = wordV3FieldsFromRecords(metadata.word?.fields ?? [], [...chunks].flatMap(id => this.session.getChunk(id)?.records ?? []));
+    const local = prepared ?? this.localFields(page, band);
+    const directory = local.some(field => /^\s*(INDEX|TOA)\b/i.test(field.instruction));
+    const fields = directory ? wordV3FieldsFromRecords(local, this.session.getStyles().word.chunks.flatMap(chunk =>
+      chunk.hasDirectoryEntries === false ? [] : this.session.getChunk(chunk.chunkId)?.records ?? [])) : local;
     const fieldMap = new Map(fields.map(field => [field.nodeId, field]));
     const instructionOnly = new Set(fields.flatMap(field => field.instructionFields?.map(item => item.fieldNodeId) ?? []));
     const presentIds = new Set([...page.querySelectorAll<HTMLElement>("[data-node-id]")].map(node => node.dataset.nodeId!));
@@ -252,7 +290,12 @@ export class WordPagePainter {
       const index = wordV3NodePage(this.index, chunkId, fieldId, block?.nodeId);
       return { number: index + 1, label: wordV3PageLabel(this.session, this.index, index) };
     };
+    let counts: { words: number; chars: number } | undefined;
     const resolve = (kind: string, instruction: string): string | undefined => {
+      if (kind === "NUMWORDS" || kind === "NUMCHARS") {
+        counts ??= this.documentCounts();
+        return String(kind === "NUMWORDS" ? counts.words : counts.chars);
+      }
       if (kind === "PAGE") return pageLabel((section.pageNumberStart ?? (band.pageIndex - band.sectionPageIndex + 1)) + band.sectionPageIndex, section.pageNumberFormat ?? "decimal");
       if (kind === "NUMPAGES") return String(this.index.pageCount());
       if (kind === "SECTION") return String(band.sectionIndex + 1);
@@ -272,7 +315,7 @@ export class WordPagePainter {
       const ids = field.resultNodeIds?.length ? field.resultNodeIds : [field.nodeId];
       if (!ids.some(id => presentIds.has(id))) continue;
       if (instructionOnly.has(field.nodeId)) { paintWordV3FieldResult(page, field, "", maxNodes); continue; }
-      if (field.locked) continue;
+      if (field.locked || /^\s*=/.test(field.instruction)) continue;
       // Page/story evaluation also resolves nested PAGE/NUMPAGES instructions.
       // A table formula has already used its complete source matrix in the pool.
       const value = evaluateWordV3FieldInstruction(field.instruction, { metadata, ...(metadata.word ? { word: metadata.word } : {}), fields, fieldMap, get citationOrder() { return citationOrder ?? (citationOrder = buildWordV3CitationOrder(fields)); }, fieldId: field.nodeId, pageForField, resolve });

@@ -94,3 +94,26 @@ describe("Node v3 pure merge and confirmed compaction", () => {
         }
     });
 });
+
+it.each([false, true])("merges compensated Excel styles across a confirmed frontier (snapshot %s)", async precompact => {
+    const store = await nativeStore("xlsx", "xlsx/02-styles-dates.xlsx");
+    const session = createWorkbookKernelSession({ actorId: "writer", store, clientOptions: { inlineFallback: true } });
+    await session.open();
+    const sheet = session.getStyles().workbook.sheets[0]!, id = sheet.tileIds[0]!, at = { row: 0, column: 0 };
+    const before = await session.getCell(sheet.sheetId, 0, 0);
+    await session.formatRanges([{ sheetId: sheet.sheetId, from: at, to: at }], { color: "#123456" });
+    await session.flush();
+    const confirmed = session.getManifest().versionVector;
+    if (precompact) await compactChunkSnapshot(store, confirmed);
+    await session.undo(); await session.flush();
+    const data = await store.readChunk(id);
+    const merged = mergeOpLogs(data.snapshot!, [data.opLog!], { workbook: session.getStyles().workbook, chunkId: id, confirmedVector: confirmed });
+    expect(merged.retainedOperations.some(op => op.payload.kind === "map-set" && op.payload.key === "cell" && op.opId.seq > confirmed.writer!)).toBe(true);
+    await compactChunkSnapshot(store, confirmed);
+    await compactChunkSnapshot(store, session.getManifest().versionVector);
+    await session.dispose();
+    const next = createWorkbookKernelSession({ actorId: "reader", store, clientOptions: { inlineFallback: true } });
+    await next.open();
+    expect(await next.getCell(sheet.sheetId, 0, 0)).toEqual(before);
+    await next.dispose();
+});

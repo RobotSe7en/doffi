@@ -42,6 +42,8 @@ export interface OfficeComboBoxProps {
   readonly queryLocalFonts?: boolean;
   readonly openRequest?: number;
   readonly inputRef?: RefObject<HTMLInputElement | null>;
+  readonly nextField?: RefObject<HTMLInputElement | null>;
+  readonly previousField?: RefObject<HTMLInputElement | null>;
 }
 const useSafeLayoutEffect =
   typeof document === "undefined" ? useEffect : useLayoutEffect;
@@ -68,6 +70,7 @@ export function OfficeComboBox(props: OfficeComboBoxProps): ReactElement {
     holder = useRef<HTMLSpanElement | null>(null),
     latest = useRef(props),
     epoch = useRef(0),
+    transfer = useRef<HTMLInputElement | null>(null),
     dirty = useRef(false),
     mounted = useRef(false),
     [text, setText] = useState(
@@ -90,6 +93,12 @@ export function OfficeComboBox(props: OfficeComboBoxProps): ReactElement {
       setOpen(false);
       setActive(-1);
     };
+  useSafeLayoutEffect(() => {
+    if (pending || !transfer.current) return;
+    const target = transfer.current;
+    transfer.current = null;
+    if (!dirty.current) target.focus();
+  }, [pending]);
   useSafeLayoutEffect(() => {
     if (!dirty.current)
       setText(props.displayValue?.(props.value ?? "") ?? props.value ?? "");
@@ -321,7 +330,14 @@ export function OfficeComboBox(props: OfficeComboBoxProps): ReactElement {
             setActive(next);
             if (choices[next]) hover(choices[next]!);
           } else if (event.key === "Tab") {
-            if (dirty.current) void apply(text);
+            // The command may briefly disable both fields and focus the editor.
+            // Complete the Tab transfer after its selection has been restored.
+            const target = event.shiftKey ? props.previousField : props.nextField;
+            if (dirty.current && target?.current) {
+              event.preventDefault();
+              transfer.current = target.current;
+              void apply(text);
+            } else if (dirty.current) void apply(text);
             close();
           } else if (event.key === "Enter") {
             event.preventDefault();

@@ -1,5 +1,7 @@
 # macOS Office 1:1 专题 → v3
 
+**`c66fc581` 后的修复**已在[复核清单](v3-office-parity-checklist.md)中逐项记录。清单从 126 条扩至 146 条。重点补齐按格重放、建议和撤销、实际 PDF 检查，Word 域和剪贴结构，以及 PowerPoint 排印、输入冲突和全屏。下面的原验收数据保留各自的源码范围。当前版本的 Mac 原生复验和 M5 性能验收仍待执行。
+
 **后续复核已扩展到 11 月 24～27 日。** 在 `fa4aa385` 之后补齐了 Excel 桌面重存、合并删除、数字格式及缩放，Word 的分页、只读导航、段落和绘图操作，PowerPoint 隐藏页放映以及三种格式工作台与文件重开。当前结果及留给 Mac 的验证步骤见[逐项核对表](v3-office-parity-checklist.md)。下文保留首轮的范围与原始结果。
 
 2026-12-12 用户授权。冻结来源：`a0573aacf72074ed021a24d457335e855fabadb9`；实施起点：`f118c561`，分支 `feat/v3-react-workbench-v1-style`。

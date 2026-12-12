@@ -1,3 +1,4 @@
+import { bindWordMargin, wordMarginPage } from "./line-selection.js";
 import { wordParagraphContentEnd } from "@doffi/core";
 import { parseWordV3Clipboard, wordV3ClipboardContent, wordV3ClipboardHtml } from "./clipboard.js";
 import type { WordV3PasteData } from "./clipboard.js";
@@ -44,6 +45,7 @@ export class WordV3Input {
     listen(stage, "compositionend", () => this.endComposition());
     listen(stage, "keydown", event => this.keydown(event as KeyboardEvent));
     listen(stage, "pointerup", () => { if(host.editable && !this.composing && host.commands.formatPainterMode!=="off") {this.capture();void host.commands.applyFormatPainter().then(()=>host.changedSelection(),error=>host.error(error));} });
+    this.unsubs.push(bindWordMargin(stage, host.selection, () => !this.composing, () => { this.restore(); host.changedSelection(); }, error => host.error(error)));
     listen(stage, "pointerdown", event => this.pointerdown(event as PointerEvent));
     listen(stage, "focusout", event => { if (!stage.contains((event as FocusEvent).relatedTarget as Node | null)) host.pins.release("focus"); });
     listen(doc, "selectionchange", () => { if (!this.composing && this.capture()) host.changedSelection(); });
@@ -225,6 +227,7 @@ export class WordV3Input {
     else if (this.host.editable && (event.key === "Backspace" || event.key === "Delete")) { event.preventDefault(); this.capture(); this.execute(() => this.remove(event.key === "Backspace")); }
   }
   private pointerdown(event: PointerEvent): void {
+    if (wordMarginPage(event)) return;
     this.host.clearTypingFormat?.();
     const target = (event.composedPath()[0] as Node), native = wordV3NativeSelection(this.host.canvas.stage);
     if (!this.host.canvas.stage.contains(target)) return;

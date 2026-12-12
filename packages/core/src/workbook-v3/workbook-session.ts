@@ -32,7 +32,9 @@ import { createWorkbookWorkerSession } from "./worker.js";
 import type { WorkbookWorkerClientOptions } from "./worker.js";
 import { ColumnarWorkbookStore } from "./columnar-store.js";
 import { WorkbookFormulaBridge } from "./formula-bridge.js";
-import { decodeTileFrame, decodeWorkbookTile, encodeWorkbookTile } from "./codec.js";
+import { prepareWorkbookTileReplay, winsCell } from "./tile-replay.js";
+import type { WorkbookV3CellOperationValue } from "./cell-operations.js";
+import { encodeWorkbookTile } from "./codec.js";
 import { OpEnvelopeSchema } from "../chunk-package/schema.js";
 import { invalid, validateKernelValue } from "../chunk-package/kernel-value.js";
 import { decodeChunkManifest, encodeChunkManifest, decodeOpLogFrame, encodeOpLogFrame } from "../chunk-package/codec.js";
@@ -59,11 +61,6 @@ function waitForPreviewRead<T>(work: Promise<T>, signal?: KernelAbortSignal): Pr
         work.then(value => { signal.removeEventListener("abort", cancel); resolve(value); }, error => { signal.removeEventListener("abort", cancel); reject(error); });
         if (signal.aborted) cancel();
     });
-}
-function winsCell(op: OpEnvelope, prior: { clock: number; actor: string; seq: number }): boolean {
-    if (op.clock !== prior.clock) return op.clock > prior.clock;
-    if (op.opId.actor !== prior.actor) return op.opId.actor > prior.actor;
-    return op.opId.seq > prior.seq;
 }
 const cellKey = (sheetId: string, row: number, column: number): string => `${sheetId}\0${row}\0${column}`;
 const sameWorkbookCell = (a: WorkbookV3Cell, b: WorkbookV3Cell): boolean => a.value === b.value && a.formula === b.formula && a.styleId === b.styleId && a.error === b.error;
@@ -108,6 +105,8 @@ export class WorkbookKernelSession {
     private filterState!: WorkbookFilterState;
     private visualRules!: WorkbookV3VisualRules;
     private sequence = 0;
+    // Allocations made while preparing a batch are tentative until apply().
+    private publishedSequence = 0;
     private clock = 0;
     private disposed = false;
     private readonly loads = new Map<string, Promise<void>>();
@@ -127,7 +126,11 @@ export class WorkbookKernelSession {
     private matchesStamp(current: ItemId, expected: ItemId): boolean { return this.canonicalStamp(current) === this.canonicalStamp(expected); }
     private canonicalCellStamp(id: ItemId | undefined, at: { sheetId: string; row: number; column: number }): string { let current = id, key = current ? this.stampKey(current) : ""; const seen = new Set<string>(); while (current && !seen.has(key)) { seen.add(key); const local = key + cellKey(at.sheetId, at.row, at.column); if (this.restoredCellIdentities.has(local)) current = this.restoredCellIdentities.get(local); else if (this.restoredIdentities.has(key)) current = this.restoredIdentities.get(key); else break; key = current ? this.stampKey(current) : ""; } return key; }
     private writeQueue: Promise<void> = Promise.resolve();
-    private mutate<T>(work: () => Promise<T>): Promise<T> { const pending = this.writeQueue.then(() => { this.check(); return work(); }); this.writeQueue = pending.then(() => {}, () => {}); return pending; }
+    private mutate<T>(work: () => Promise<T>): Promise<T> { const pending = this.writeQueue.then(async () => {
+        this.check();
+        try { return await work(); }
+        finally { this.sequence = this.publishedSequence; }
+    }); this.writeQueue = pending.then(() => {}, () => {}); return pending; }
     private readonly listeners = new Set<(ids: readonly string[]) => void>();
     private readonly presenceListeners = new Set<(presence: ActorPresence) => void>();
     private readonly disconnectors: (() => void)[] = [];
@@ -159,7 +162,7 @@ export class WorkbookKernelSession {
         this.filterState = new WorkbookFilterState(this.engine, this.formulas);
         this.visualRules = new WorkbookV3VisualRules(this.engine, this.formulas, areas => this.loadAreas(areas), (sheetId, coordinates) => this.readConditionalRules(sheetId, coordinates));
         this.history.seed(this.manifest.versionVector);
-        this.sequence = this.manifest.allocationHighWater?.actors[this.options.actorId] ?? this.manifest.versionVector[this.options.actorId] ?? 0;
+        this.publishedSequence = this.sequence = this.manifest.allocationHighWater?.actors[this.options.actorId] ?? this.manifest.versionVector[this.options.actorId] ?? 0;
         this.clock = this.manifest.allocationHighWater?.clock ?? 0;
         const first = shared.sheets[0];
         if (firstViewport)
@@ -200,81 +203,27 @@ export class WorkbookKernelSession {
         this.check();
         if (!source.snapshot)
             throw new Error("Missing tile snapshot.");
-        const styleCount = this.engine.styles.size, catalogClock = this.sharedStyles.catalogStamp?.clock;
-        const pools = { strings: this.engine.strings.size, styles: styleCount };
-        let retiredOffsets: Set<number> | undefined;
-        // A base tile without a delta cannot contain a compensated write.
-        const tile = !source.opLog || catalogClock === undefined
-            ? decodeWorkbookTile(source.snapshot, pools)
-            : decodeTileFrame(source.snapshot, pools, (offset, clock) => {
-                if (clock >= catalogClock) throw new Error("Invalid tile plane value.");
-                (retiredOffsets ??= new Set()).add(offset);
-            });
+        const styleCount = this.engine.styles.size, operations = source.opLog ? decodeOpLogFrame(source.opLog) : [];
+        const { tile, cells, retired } = prepareWorkbookTileReplay(source.snapshot, id, operations, {
+            strings: this.engine.strings.size, styles: styleCount, hasCatalog: !!this.sharedStyles.catalogStamp,
+        });
         const sheet = this.sharedStyles.sheets.find(sheet => sheet.tileIds.includes(id));
         if (!sheet || workbookTileId(sheet.sheetId, tile.tileRow, tile.tileCol) !== id)
             throw new Error("Tile identity mismatch.");
-        const operations = source.opLog ? decodeOpLogFrame(source.opLog) : [];
-        let retiredStyles = !!retiredOffsets;
-        const checkStyle = (op: OpEnvelope, cell: WorkbookV3Cell): void => {
-            if ((cell.styleId ?? 0) < styleCount) return;
-            // Undo may shrink the catalog while older writes remain in the log.
-            // Only an overwritten main-cell write may refer to a retired index.
-            if (op.branchId !== "main" || catalogClock === undefined || op.clock >= catalogClock)
-                throw new Error("Unknown style ID.");
-            retiredStyles = true;
-        };
         for (const op of operations) {
-            if (op.chunkId !== id)
-                throw new Error("Tile delta identity mismatch.");
-            if (op.payload.kind === "suggestion-status")
-                continue;
-            if (op.payload.kind === "map-set" && op.payload.key === "catalog") { this.validateCatalogOperation(op); continue; }
-            if (op.payload.kind === "map-set" && op.payload.key === "axis") { this.validateAxisOperation(op); continue; }
-            if (op.payload.kind === "map-set" && op.payload.key === "cells") {
-                for (const value of unpackWorkbookCellOperation(op)) checkStyle(op, value.cell);
-                continue;
-            }
-            if (op.payload.kind === "map-set" && op.payload.key === "filter") {
-                this.validateFilterOperation(op);
-                continue;
-            }
-            if (op.payload.kind !== "map-set" || op.payload.key !== "cell")
-                throw new Error("Invalid persisted workbook operation.");
-            const value = op.payload.value as unknown as {
-                sheetId: string;
-                row: number;
-                column: number;
-                cell: WorkbookV3Cell;
-            };
-            if (!value || Object.keys(value).sort().join() !== "cell,column,row,sheetId" || this.engine.tileId(value.sheetId, value.row, value.column) !== id)
-                throw new Error("Invalid persisted cell coordinate.");
-            checkWorkbookCell(value.cell); checkStyle(op, value.cell);
-            if (value.cell.formula)
-                parseFormula(value.cell.formula, { row: value.row, column: value.column });
-        }
-        if (retiredStyles) {
-            // Use the same per-coordinate winner as apply(), including packed
-            // writes and compacted stamps. Preflight before publishing the tile.
-            const winners = new Map(tile.clocks);
-            const invalid = new Set(retiredOffsets);
-            for (const op of operations) if (op.branchId === "main") {
-                for (const { row, column, cell } of unpackWorkbookCellOperation(op)) {
-                    const at = tileOffset(row, column), old = winners.get(at);
-                    if (old && !winsCell(op, old)) continue;
-                    winners.set(at, { clock: op.clock, ...op.opId });
-                    if ((cell.styleId ?? 0) >= styleCount) invalid.add(at);
-                    else invalid.delete(at);
-                }
-            }
-            if (invalid.size) throw new Error("Unknown style ID.");
-            // Only superseded, stamped positions reach this point. Keep their
-            // value and clock until the winning cell is applied below.
-            if (retiredOffsets) for (const offset of retiredOffsets) tile.styleIds[offset] = 0;
+            if (cells.has(op) || op.payload.kind === "suggestion-status") continue;
+            if (op.payload.kind !== "map-set") throw new Error("Invalid persisted workbook operation.");
+            if (op.payload.key === "catalog") this.validateCatalogOperation(op);
+            else if (op.payload.key === "axis") this.validateAxisOperation(op);
+            else if (op.payload.key === "filter") this.validateFilterOperation(op);
+            else throw new Error("Invalid persisted workbook operation.");
         }
         for (const stamp of tile.clocks.values()) {
             this.clock = Math.max(this.clock, stamp.clock);
-            if (stamp.actor === this.options.actorId)
-                this.sequence = Math.max(this.sequence, stamp.seq);
+            if (stamp.actor === this.options.actorId) {
+                this.publishedSequence = Math.max(this.publishedSequence, stamp.seq);
+                this.sequence = Math.max(this.sequence, this.publishedSequence);
+            }
         }
         this.engine.tiles.set(id, tile);
         this.formulas.registerTile(sheet.sheetId, id);
@@ -297,8 +246,8 @@ export class WorkbookKernelSession {
                 column: number;
                 cell: WorkbookV3Cell;
             } : undefined, before = value ? this.engine.getCell(value.sheetId, value.row, value.column) : undefined;
-            this.apply(op, retiredStyles ? styleCount : undefined);
-            for (const cell of op.payload.kind === "map-set" && op.payload.key === "cells" ? unpackWorkbookCellOperation(op) : []) changed.set(`${cell.row}.${cell.column}`, cell);
+            this.apply(op, cells.get(op), retired ? styleCount : undefined);
+            if (!value) for (const cell of cells.get(op) ?? []) changed.set(`${cell.row}.${cell.column}`, cell);
             if (value) {
                 changed.set(`${value.row}.${value.column}`, value);
                 if (before && op.agentRunId) {
@@ -873,10 +822,12 @@ export class WorkbookKernelSession {
         if (!this.engine.tiles.has(id) && !this.manifest.chunkIndex[id] && this.engine.shared.sheets.some(sheet => workbookTileId(sheet.sheetId, 0, 0) === id)) this.engine.tiles.set(id, createColumnarTile(0, 0));
     }
 
-    private apply(op: OpEnvelope, replayStyleCount?: number): void {
+    private apply(op: OpEnvelope, writes?: readonly WorkbookV3CellOperationValue[], replayStyleCount?: number): void {
         this.clock = Math.max(this.clock, op.clock);
-        if (op.opId.actor === this.options.actorId)
-            this.sequence = Math.max(this.sequence, op.opId.seq);
+        if (op.opId.actor === this.options.actorId) {
+            this.publishedSequence = Math.max(this.publishedSequence, op.opId.seq);
+            this.sequence = Math.max(this.sequence, this.publishedSequence);
+        }
         if (op.payload.kind === "suggestion-status") {
             for (const hunk of op.payload.hunkIds)
                 this.reviewed.set(hunk, op.payload.status);
@@ -923,20 +874,10 @@ export class WorkbookKernelSession {
             this.ensureMetadataTile(op.chunkId);
             return;
         }
-        if (op.payload.kind === "map-set" && op.payload.key === "cells") { for (const value of unpackWorkbookCellOperation(op)) this.apply({ ...op, payload: { kind: "map-set", nodeId: `${value.row}.${value.column}`, key: "cell", value: value as unknown as KernelValue } }, replayStyleCount); return; }
-        if (op.payload.kind !== "map-set" || op.payload.key !== "cell")
-            throw new Error("Unsupported workbook operation.");
-        const value = op.payload.value as unknown as {
-            sheetId: string;
-            row: number;
-            column: number;
-            cell: WorkbookV3Cell;
-        };
-        if (!value || typeof value.sheetId !== "string" || Object.keys(value).sort().join() !== "cell,column,row,sheetId")
-            throw new Error("Invalid cell operation.");
-        checkWorkbookCell(value.cell);
-        if (this.engine.tileId(value.sheetId, value.row, value.column) !== op.chunkId)
-            throw new Error("Cell operation chunk mismatch.");
+        if (!writes) throw new Error("Unsupported workbook operation.");
+        for (const value of writes) this.applyCell(op, value, replayStyleCount);
+    }
+    private applyCell(op: OpEnvelope, value: WorkbookV3CellOperationValue, replayStyleCount?: number): void {
         const at = tileOffset(value.row, value.column), tile = this.engine.tiles.get(op.chunkId), old = tile?.clocks.get(at);
         if (old && !winsCell(op, old)) return;
         if (replayStyleCount !== undefined && (value.cell.styleId ?? 0) >= replayStyleCount) return;
@@ -945,86 +886,129 @@ export class WorkbookKernelSession {
         this.formulas.register({ sheetId: value.sheetId, row: value.row, column: value.column }, value.cell.formula);
     }
     async applyRemoteOps(ops: readonly OpEnvelope[]): Promise<void> { const owned = ops.map(op => ownOperation(op)); await this.mutate(() => this.acceptOperations(owned, false)); }
+    /** Preflight each catalog together with its following writes before exposing
+     * any changes. A reused index must not silently recolor an independent cell. */
+    private checkStyleRetirements(ops: readonly OpEnvelope[], changes: Map<number, WorkbookV3Catalog>,
+        writes: Map<OpEnvelope, readonly WorkbookV3CellOperationValue[]>, minimum: number, local: boolean): void {
+        const refs = new Map<string, { sheetId: string; style: number }>();
+        const suggestions = new Map<string, number>();
+        const winners = new Map<string, OpEnvelope>();
+        for (const [id, tile] of this.engine.tiles) {
+            const sheetId = id.slice(0, id.lastIndexOf(".t"));
+            // Local undo only retires post-open allocations. Every such write
+            // has a stamp. Remote undo can retire an imported, unclocked cell.
+            for (const at of local ? tile.clocks.keys() : tile.styleIds.keys()) {
+                const style = tile.styleIds[at]!;
+                if (style >= minimum) refs.set(cellKey(sheetId, tile.tileRow * 256 + at % 256, tile.tileCol * 32 + Math.floor(at / 256)), { sheetId, style });
+            }
+        }
+        const remember = (op: OpEnvelope): void => {
+            if (op.payload.kind !== "map-set" || op.payload.key !== "cell") return;
+            const style = (op.payload.value as unknown as WorkbookV3CellOperationValue).cell.styleId ?? 0;
+            if (style >= minimum) suggestions.set(op.opId.actor + ":" + op.opId.seq, style);
+        };
+        for (const branch of this.overlays.values()) for (const op of branch) remember(op);
+        let limit = this.engine.styles.size, sheets = this.engine.shared.sheets;
+        const verify = (): void => {
+            for (const { sheetId, style } of refs.values()) if (style >= limit && sheets.some(sheet => sheet.sheetId === sheetId))
+                throw new DocumentError("RevisionConflict", "撤销会移除其他编辑仍在使用的样式索引；整批操作未应用，请重新读取文档后提交。");
+            for (const style of suggestions.values()) if (style >= limit)
+                throw new DocumentError("RevisionConflict", "请先处理引用该样式的待审建议。");
+        };
+        for (const [index, op] of ops.entries()) {
+            const next = changes.get(index);
+            if (next) {
+                verify();
+                limit = next.styles?.length ?? limit;
+                sheets = next.sheets;
+            }
+            if (op.payload.kind === "suggestion-status") {
+                for (const id of op.payload.hunkIds) suggestions.delete(id);
+            } else if (op.branchId !== "main") {
+                if (!this.reviewed.has(op.opId.actor + ":" + op.opId.seq)) remember(op);
+            } else for (const { sheetId, row, column, cell } of writes.get(op) ?? []) {
+                const key = cellKey(sheetId, row, column), previous = winners.get(key);
+                const stamp = previous ? { clock: previous.clock, ...previous.opId } : this.engine.tiles.get(op.chunkId)?.clocks.get(tileOffset(row, column));
+                if (stamp && !winsCell(op, stamp)) continue;
+                winners.set(key, op);
+                if ((cell.styleId ?? 0) >= minimum) refs.set(key, { sheetId, style: cell.styleId! });
+                else refs.delete(key);
+            }
+        }
+        verify();
+    }
     private async acceptOperations(ops: readonly OpEnvelope[], send = true, validatedCatalog?: OpEnvelope): Promise<void> {
         // Preflight the complete batch before any kernel mutation.
         validateKernelValue(ops);
         if (!OpEnvelopeSchema.array().max(1_000_000).safeParse(ops).success) invalid("Chunk data violates its strict contract.");
-        const catalogOp = ops.find(op => op.payload.kind === "map-set" && op.payload.key === "catalog"), stamp = this.sharedStyles.catalogStamp; let shrinkingStyles: number | undefined;
-        const catalogWins = catalogOp && (!stamp || catalogOp.clock > stamp.clock || catalogOp.clock === stamp.clock && (catalogOp.opId.actor > stamp.opId.actor || catalogOp.opId.actor === stamp.opId.actor && catalogOp.opId.seq > stamp.opId.seq));
-        if (catalogOp?.payload.kind === "map-set") {
-            const catalog = catalogOp.payload.value as unknown as WorkbookV3Catalog, incoming = catalog.styles;
-            if (incoming) {
-                const local = this.engine.styles.snapshot(), conflict = (): never => { throw new DocumentError("RevisionConflict", "并发格式目录分配了冲突的样式索引；整批操作未应用，请重新读取文档后提交。"); };
-                // Only a serialized owner compensation may shorten its own
-                // catalog. Verify every affected coordinate, including cold
-                // tiles, after complete syntactic preflight below.
-                if (catalogWins && incoming.length < local.length) {
-                    if (!send && catalogOp.opId.actor !== stamp?.opId.actor) conflict();
-                    shrinkingStyles = incoming.length;
+        const changes = new Map<number, WorkbookV3Catalog>();
+        let stamp = this.sharedStyles.catalogStamp, styles: readonly KernelValue[] | undefined;
+        let minimum = Infinity;
+        // A catch-up frame may contain several edits, undos and index reuses.
+        for (const [index, op] of ops.entries()) {
+            if (op.payload.kind !== "map-set" || op.payload.key !== "catalog") continue;
+            const next = op === validatedCatalog ? op.payload.value as unknown as WorkbookV3Catalog : this.validateCatalogOperation(op);
+            if (this.history.contains(op)) continue;
+            const wins = !stamp || winsCell(op, { clock: stamp.clock, ...stamp.opId });
+            if (next.styles) {
+                const local = styles ?? this.engine.styles.snapshot(), incoming = next.styles;
+                const conflict = (): never => { throw new DocumentError("RevisionConflict", "并发格式目录分配了冲突的样式索引；整批操作未应用，请重新读取文档后提交。"); };
+                if (wins && incoming.length < local.length) {
+                    if (!send && op.opId.actor !== stamp?.opId.actor) conflict();
+                    minimum = Math.min(minimum, incoming.length);
                 }
-                for (let index = 0; index < Math.min(local.length, incoming.length); index++) {
-                    const a = workbookStyleRecord(local[index]!), b = workbookStyleRecord(incoming[index]!);
-                    const named = (b.cssClass ?? "").split(/\s+/).some(token => catalog.cellStyles?.bindings.some(binding => binding.cssClass === token) || catalog.cellStyles?.definitions.some(definition => definition.cssClass === token));
-                    if (a.cssClass !== b.cssClass || a.css !== b.css || !send && a.numberFormatId !== b.numberFormatId && !named) conflict();
+                for (let i = 0; i < Math.min(local.length, incoming.length); i++) {
+                    const a = workbookStyleRecord(local[i]!), b = workbookStyleRecord(incoming[i]!);
+                    if (a.cssClass !== b.cssClass || a.css !== b.css) conflict();
+                    if (!send && a.numberFormatId !== b.numberFormatId && !(b.cssClass ?? "").split(/\s+/).some(token =>
+                        next.cellStyles?.bindings.some(binding => binding.cssClass === token) || next.cellStyles?.definitions.some(definition => definition.cssClass === token))) conflict();
                 }
+                if (wins) styles = incoming;
+            }
+            if (wins) {
+                changes.set(index, next);
+                stamp = { clock: op.clock, opId: op.opId };
             }
         }
-        const batchSheets = catalogWins && catalogOp?.payload.kind === "map-set" ? (catalogOp.payload.value as unknown as WorkbookV3Catalog).sheets : this.engine.shared.sheets;
-        for (const op of ops) {
-            if (op.payload.kind === "suggestion-status")
-                continue;
-            if (op.actorKind === "agent" && op.branchId === "main" && (!this.options.allowDirectCommit || !op.agentRunId))
-                throw new Error("Unauthorized agent direct commit.");
-            if (op.payload.kind === "map-set" && op.payload.key === "catalog") { if (op !== validatedCatalog) this.validateCatalogOperation(op); continue; }
-            if (op.payload.kind === "map-set" && op.payload.key === "axis") { this.validateAxisOperation(op); continue; }
-            if (op.payload.kind === "map-set" && op.payload.key === "filter") {
-                this.validateFilterOperation(op);
-                continue;
-            }
-            if (op.payload.kind === "map-set" && op.payload.key === "cells") {
-                const batchStyles = catalogWins && catalogOp?.payload.kind === "map-set" ? (catalogOp.payload.value as unknown as WorkbookV3Catalog).styles : undefined;
-                for (const value of unpackWorkbookCellOperation(op)) { checkWorkbookCoordinate(value.row, value.column); if (!batchSheets.some(sheet => sheet.sheetId === value.sheetId)) throw new Error("Unknown packed cell worksheet."); if (batchStyles) { if ((value.cell.styleId ?? 0) >= batchStyles.length) throw new Error("Unknown batch style ID."); } else this.engine.styles.get(value.cell.styleId ?? 0); if (value.cell.formula) parseFormula(value.cell.formula, value); }
-                continue;
-            }
-            if (op.payload.kind !== "map-set" || op.payload.key !== "cell")
-                throw new Error("Unsupported workbook operation.");
-            const value = op.payload.value as unknown as {
-                sheetId: string;
-                row: number;
-                column: number;
-                cell: WorkbookV3Cell;
-            };
-            if (!value || typeof value.sheetId !== "string" || Object.keys(value).sort().join() !== "cell,column,row,sheetId")
-                throw new Error("Invalid cell operation.");
-            checkWorkbookCell(value.cell); const batchStyles = catalogWins && catalogOp?.payload.kind === "map-set" ? (catalogOp.payload.value as unknown as WorkbookV3Catalog).styles : undefined; if (batchStyles) { if ((value.cell.styleId ?? 0) >= batchStyles.length) throw new Error("Unknown batch style ID."); } else this.engine.styles.get(value.cell.styleId ?? 0);
-            if (value.cell.formula)
-                parseFormula(value.cell.formula, { row: value.row, column: value.column });
-            checkWorkbookCoordinate(value.row, value.column);
-            if (!batchSheets.some(sheet => sheet.sheetId === value.sheetId) || workbookTileId(value.sheetId, value.row >>> 8, value.column >>> 5) !== op.chunkId)
-                throw new Error("Cell operation chunk mismatch.");
-            if (op.actorKind === "agent" && op.branchId === "main" && (!this.options.allowDirectCommit || !op.agentRunId))
-                throw new Error("Unauthorized agent direct commit.");
-        }
+        const hasCatalog = changes.size > 0;
+        let catalog: WorkbookV3Catalog | undefined, styleCount = this.engine.styles.size;
         if (send) ops = ops.map(op => ownOperation(op, false));
-        const ids = [...new Set(ops.filter(op => this.manifest.chunkIndex[op.chunkId] && !(op.payload.kind === "map-set" && op.payload.key === "catalog")).map(op => op.chunkId))];
-        const hasCatalog = !!catalogOp;
-        await this.ensureChunksLoaded(hasCatalog ? ids.filter(id => this.engine.shared.sheets.some(sheet => sheet.tileIds.includes(id))) : ids);
-        if (shrinkingStyles !== undefined) {
-            // Local allocations only exist in tiles touched since open. Remote
-            // catalogs may retire styles already present in the persisted base.
-            if (!send) await this.ensureChunksLoaded(this.engine.shared.sheets.flatMap(sheet => sheet.tileIds).filter(id => !!this.manifest.chunkIndex[id]));
-            const replacements = new Map<string, OpEnvelope>();
-            for (const op of ops) if (op.branchId === "main") for (const value of unpackWorkbookCellOperation(op)) { const key = cellKey(value.sheetId, value.row, value.column), prior = replacements.get(key); if (!prior || winsCell(op, { clock: prior.clock, actor: prior.opId.actor, seq: prior.opId.seq })) replacements.set(key, op); }
-            for (const [id, tile] of this.engine.tiles) {
-                const sheetId = id.slice(0, id.lastIndexOf(".t")); if (!batchSheets.some(sheet => sheet.sheetId === sheetId)) continue;
-                for (let offset = 0; offset < tile.styleIds.length; offset++) if (tile.styleIds[offset]! >= shrinkingStyles) {
-                    const replacement = replacements.get(cellKey(sheetId, tile.tileRow * 256 + offset % 256, tile.tileCol * 32 + Math.floor(offset / 256))), prior = tile.clocks.get(offset);
-                    if (!replacement || prior && !winsCell(replacement, prior)) throw new DocumentError("RevisionConflict", "撤销会移除其他编辑仍在使用的样式索引；整批操作未应用，请重新读取文档后提交。");
+        const writes = new Map<OpEnvelope, readonly WorkbookV3CellOperationValue[]>();
+        const candidateCells: WorkbookV3CellOperationValue[] = [];
+        for (const [index, op] of ops.entries()) {
+            if (op.payload.kind === "suggestion-status" || this.history.contains(op)) continue;
+            if (op.actorKind === "agent" && op.branchId === "main" && (!this.options.allowDirectCommit || !op.agentRunId))
+                throw new Error("Unauthorized agent direct commit.");
+            if (op.payload.kind !== "map-set") throw new Error("Unsupported workbook operation.");
+            if (op.payload.key === "catalog") {
+                catalog = changes.get(index) ?? catalog;
+                styleCount = catalog?.styles?.length ?? styleCount;
+                continue;
+            }
+            if (op.payload.key === "axis") { this.validateAxisOperation(op); continue; }
+            if (op.payload.key === "filter") { this.validateFilterOperation(op); continue; }
+            if (op.payload.key !== "cell" && op.payload.key !== "cells") throw new Error("Unsupported workbook operation.");
+            const values = unpackWorkbookCellOperation(op);
+            writes.set(op, values);
+            for (const value of values) {
+                if (op.payload.key === "cell") {
+                    if (!value || typeof value.sheetId !== "string" || Object.keys(value).sort().join() !== "cell,column,row,sheetId") throw new Error("Invalid cell operation.");
+                    checkWorkbookCell(value.cell);
                 }
+                if ((value.cell.styleId ?? 0) >= styleCount) throw new Error("Unknown style ID.");
+                if (value.cell.formula) parseFormula(value.cell.formula, value);
+                checkWorkbookCoordinate(value.row, value.column);
+                if (!(catalog?.sheets ?? this.engine.shared.sheets).some(sheet => sheet.sheetId === value.sheetId) ||
+                    workbookTileId(value.sheetId, value.row >>> 8, value.column >>> 5) !== op.chunkId) throw new Error("Cell operation chunk mismatch.");
+                if (op.branchId === "main") candidateCells.push(value);
             }
         }
-        const candidateCells = ops.flatMap(op => op.branchId === "main" ? unpackWorkbookCellOperation(op) : []);
-        const catalog = catalogOp?.payload.kind === "map-set" ? catalogOp.payload.value as unknown as WorkbookV3Catalog : undefined;
+        const ids = [...new Set(ops.filter(op => this.manifest.chunkIndex[op.chunkId] && !(op.payload.kind === "map-set" && op.payload.key === "catalog")).map(op => op.chunkId))];
+        await this.ensureChunksLoaded(hasCatalog ? ids.filter(id => this.engine.shared.sheets.some(sheet => sheet.tileIds.includes(id))) : ids);
+        if (minimum !== Infinity) {
+            if (!send) await this.ensureChunksLoaded(this.engine.shared.sheets.flatMap(sheet => sheet.tileIds).filter(id => !!this.manifest.chunkIndex[id]));
+            this.checkStyleRetirements(ops, changes, writes, minimum, send);
+        }
         const priorAxes = this.engine.shared.axisEdits ?? [];
         const sameCoordinates = catalog && catalog.axisEdits.length === priorAxes.length && catalog.axisEdits.every((edit, i) => { const prior = priorAxes[i]!; return edit.sheetId === prior.sheetId && edit.axis === prior.axis && edit.action === prior.action && edit.index === prior.index && edit.count === prior.count; }) && catalog.sheets.length === this.engine.shared.sheets.length && catalog.sheets.every((sheet, i) => { const prior = this.engine.shared.sheets[i]!; return sheet.sheetId === prior.sheetId && sheet.name === prior.name && sheet.rowCount === prior.rowCount && sheet.columnCount === prior.columnCount; });
         if (candidateCells.length && (!hasCatalog || sameCoordinates)) await this.loadAreas(this.formulas.candidateAreas(candidateCells));
@@ -1055,8 +1039,8 @@ export class WorkbookKernelSession {
                 state: WorkbookV3FilterState;
             } : undefined, beforeFilter = filterValue ? this.filterState.effective(filterValue.sheetId) : undefined;
             const previous = value && op.branchId === "main" ? this.engine.getCell(value.sheetId, value.row, value.column) : undefined;
-            this.apply(op);
-            if (op.payload.kind === "map-set" && op.payload.key === "cells") for (const at of unpackWorkbookCellOperation(op)) locations.push({ sheetId: at.sheetId, row: at.row, column: at.column });
+            this.apply(op, writes.get(op));
+            if (op.payload.kind === "map-set" && op.payload.key === "cells") for (const at of writes.get(op)!) locations.push({ sheetId: at.sheetId, row: at.row, column: at.column });
             if (value && op.branchId === "main")
                 locations.push({ sheetId: value.sheetId, row: value.row, column: value.column });
             if (value && previous && op.agentRunId && op.branchId === "main") {
