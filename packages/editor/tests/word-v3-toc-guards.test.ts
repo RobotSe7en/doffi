@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { InMemoryChunkStore } from "@doffi/core";
-import { importDocxToChunkedPackage } from "@doffi/office";
+import { writeOpcZip } from "../../office/src/document-zip.js";
+import { importDocxToChunkedPackage, readDocumentZip } from "@doffi/office";
 import { completeDocxV3Fixture } from "../../office/tests/docx-v3-complete-fixture.js";
 import { createWordV3AcceptanceBrowser } from "../../../scripts/phase2-4-word-acceptance.mjs";
 import { wordStoreData } from "../../../scripts/word-v3-browser-harness.mjs";
@@ -67,7 +68,7 @@ it("repaginates unchanged TOC body units at a new inset with the same fragments 
       const canvas = editor.canvas;
       await canvas.measureAll();
       const live = canvas.measurePool, ids: string[] = canvas.layout.chunkIds;
-      const id = ids.find((id, index) => index > 0 && live.reflowUnits.get(session.getChunk(id))?.size);
+      const id = ids.find((id, index) => index > 0 && live.reflowStats(id).units);
       if (!id) throw new Error("No body measurement was captured");
       const previous = ids[ids.indexOf(id) - 1]!, baseline = live.get(id);
       const measure = async (seed: boolean) => {
@@ -77,24 +78,134 @@ it("repaginates unchanged TOC body units at a new inset with the same fragments 
           layout.updateChunkMetrics(key, key === previous ? { ...metrics, heightPx: metrics.heightPx + 37 } : metrics);
         }
         const pool = new w.wordV3.OffscreenMeasurePool(canvas.element.shadowRoot, session, layout, {
-          fonts: canvas.options.fonts, captureTocLabels: ["toc"], reuseUnchangedSuffix: true,
+          fonts: canvas.options.fonts, reuseReflowUnits: true, interactiveSweep: true, reuseUnchangedSuffix: true,
         });
         try {
           if (seed) pool.seedMeasuredChunk(baseline, live);
           const measured = await pool.request(id, "viewport");
-          const copied = !!pool.reflowUnits.get(session.getChunk(id))?.size;
+          const { hits, units, bytes } = pool.reflowStats(id);
           pool.invalidate([id]);
-          return { measured, copied, invalidated: !pool.reflowUnits.has(session.getChunk(id)) };
+          return { measured, hits, copied: units > 0 && bytes > 0, invalidated: pool.reflowStats().bytes === 0 && pool.reflowStats(id).units === 0 };
         } finally { pool.dispose(); }
       };
       const reused = await measure(true), cold = await measure(false);
       return {
         changed: reused.measured.metrics.startInsetPx !== baseline.metrics.startInsetPx,
-        copied: reused.copied, invalidated: reused.invalidated, coldCopied: cold.copied,
+        hit: reused.hits > 0, copied: reused.copied, invalidated: reused.invalidated, coldCopied: cold.copied,
         actual: reused.measured, expected: cold.measured,
       };
     } finally { await editor.dispose(); await session.dispose(); }
   }, data);
-  expect(result).toMatchObject({ changed: true, copied: true, invalidated: true, coldCopied: false });
+  expect(result).toMatchObject({ changed: true, hit: true, copied: true, invalidated: true, coldCopied: false });
   expect(result.actual).toEqual(result.expected);
+});
+
+async function reflowFixture() {
+  const files = new Map(readDocumentZip(completeDocxV3Fixture({ headings: 1, tableRows: 1 })));
+  const paragraph = (text: string, properties = "", run = "") =>
+    `<w:p><w:pPr>${properties}</w:pPr><w:r><w:rPr>${run}</w:rPr><w:t>${text}</w:t></w:r></w:p>`;
+  const body = '<w:p><w:fldSimple w:instr=" TOC "><w:r><w:t>目录</w:t></w:r></w:fldSimple></w:p>' + paragraph("前言") +
+    paragraph("先命中的正文") + paragraph("普通段落") +
+    paragraph("Scaled 中文 ".repeat(40), "", '<w:w w:val="75"/>') + paragraph("字宽之后") +
+    paragraph("随表标题", "<w:keepNext/>") +
+    '<w:tbl><w:tblPr><w:tblW w:w="3000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid>' +
+    '<w:tr><w:trPr><w:trHeight w:hRule="exact" w:val="180"/></w:trPr><w:tc>' + paragraph("固定行高裁切文字".repeat(4)) +
+    '</w:tc></w:tr></w:tbl>' + paragraph("最后一块") + paragraph("结束") +
+    '<w:sectPr><w:pgSz w:w="4800" w:h="4800"/><w:pgMar w:top="480" w:right="480" w:bottom="480" w:left="480" w:header="0" w:footer="0" w:gutter="0"/></w:sectPr>';
+  const xml = new TextDecoder().decode(files.get("word/document.xml"));
+  files.set("word/document.xml", new TextEncoder().encode(xml.replace(/<w:body>[\s\S]*<\/w:body>/, "<w:body>" + body + "</w:body>")));
+  const store = new InMemoryChunkStore({ formatVersion: 2, documentId: "reflow", kind: "document", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
+  await importDocxToChunkedPackage(writeOpcZip(files), store, { documentId: "reflow", blocksPerChunk: 2 });
+  return wordStoreData(store);
+}
+
+it("restores scaled runs across pages, then cold measures a keep-next exact table in the same scope", async () => {
+  const result = await harness.page.evaluate(async data => {
+    const w = window as unknown as Record<string, any>, api = w.wordV3;
+    const session = api.createWordKernelSession({ actorId: "reflow", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } });
+    await session.open();
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = host.attachShadow({ mode: "open" });
+    const layout = new api.WordLayoutIndex(session.getStyles().word);
+    const options = { fonts: w.wordV3Fonts, interactiveSweep: true, reuseUnchangedSuffix: true };
+    const live = new api.OffscreenMeasurePool(root, session, layout, { ...options, onMeasured: (r: any) => layout.updateChunkMetrics(r.chunkId, r.metrics) });
+    try {
+      await live.measureAll();
+      const [lead, plain, scaled, table, last] = layout.chunkIds;
+      const compare = async (seed: boolean) => {
+        const index = new api.WordLayoutIndex(session.getStyles().word);
+        for (const id of layout.chunkIds) {
+          const metrics = layout.getChunk(id);
+          index.updateChunkMetrics(id, id === lead ? { ...metrics, heightPx: metrics.heightPx + 37 } : metrics);
+        }
+        const pool = new api.OffscreenMeasurePool(root, session, index, { ...options, reuseReflowUnits: true });
+        try {
+          const measured = [], hits = [];
+          for (const id of [plain, scaled, table]) {
+            if (seed) pool.seedMeasuredChunk(live.get(id), live);
+            measured.push(await pool.request(id, "viewport"));
+            hits.push(pool.reflowStats().hits);
+          }
+          pool.invalidate([scaled]);
+          return { measured, hits, remaining: pool.reflowStats().bytes };
+        } finally { pool.dispose(); }
+      };
+      const reused = await compare(true), cold = await compare(false);
+      const bytes = (id?: string) => live.reflowStats(id).bytes;
+      const initial = bytes(), first = bytes(plain), second = bytes(scaled), tail = bytes(last), probe = bytes(table);
+      live.clearStyleCaches([plain]);
+      const partial = { total: bytes(), first: bytes(plain), second: bytes(scaled) };
+      live.invalidate([scaled]);
+      const invalidated = bytes();
+      // Remove suffix history as well so both calls reach DOM composition.
+      live.clearStyleCaches([last]);
+      live.invalidate([plain, last]);
+      Object.defineProperty(document.fonts, "status", { configurable: true, value: "loading" });
+      try { await live.request(last, "viewport"); } finally { Reflect.deleteProperty(document.fonts, "status"); }
+      const loading = bytes(last);
+      live.clearStyleCaches([last]);
+      live.invalidate([last]);
+      await live.request(last, "viewport");
+      const loaded = bytes(last);
+      live.clearStyleCaches();
+      return { reused, cold, initial, first, second, tail, probe, partial, invalidated, loading, loaded, cleared: bytes() };
+    } finally { live.dispose(); host.remove(); await session.dispose(); }
+  }, await reflowFixture());
+  expect(result.reused.hits).toEqual([1, 2, 2]);
+  expect(result.cold.hits).toEqual([0, 0, 0]);
+  expect(result.reused.measured).toEqual(result.cold.measured);
+  const [, scaled, table] = result.reused.measured;
+  expect(scaled.metrics.blocks[0].endPage).toBeGreaterThan(scaled.metrics.blocks[0].startPage);
+  expect(JSON.stringify(scaled.fragments)).toContain("sdk-word-run-width");
+  expect(JSON.stringify(table.fragments)).toContain("sdk-word-row-clip");
+  expect(result.probe).toBe(0);
+  expect(result.reused.remaining).toBe(result.first);
+  expect(result.first).toBeGreaterThan(0);
+  expect(result.second).toBeGreaterThan(0);
+  expect(result.partial).toEqual({ total: result.initial - result.first, first: 0, second: result.second });
+  expect(result.invalidated).toBe(result.initial - result.first - result.second);
+  expect(result.loading).toBe(0);
+  expect(result.loaded).toBeGreaterThan(0);
+  expect(result.loaded).toBe(result.tail);
+  expect(result.cleared).toBe(0);
+}, 20000);
+
+it("uses the current scope theme even when the first document proxy had none", async () => {
+  const result = await harness.page.evaluate(() => {
+    const api = (window as any).wordV3, host = document.createElement("div");
+    const scoped = api.scopedWordDocument(document, host);
+    const read = () => [scoped.head, scoped].map(node => [
+      node.querySelector("style")?.id, [...node.querySelectorAll("style")].map(style => style.id),
+    ]);
+    try {
+      const first = document.createElement("style"), second = document.createElement("style");
+      first.id = "first"; second.id = "second";
+      api.scopedWordDocument(document, host, first);
+      const a = read();
+      api.scopedWordDocument(document, host, second);
+      return [a, read()];
+    } finally { api.releaseWordChunkScope(host); }
+  });
+  expect(result).toEqual(["first", "second"].map(id => [[id, [id]], [id, [id]]]));
 });

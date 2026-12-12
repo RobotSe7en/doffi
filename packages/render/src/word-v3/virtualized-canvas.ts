@@ -291,6 +291,11 @@ export class VirtualizedWordCanvas {
   async syncViewport(): Promise<void> {
     if (this.disposed) return;
     if (this.rendering) { this.rerender = true; return; }
+    // An explicit sync also covers work already queued for the next frame.
+    if (this.scheduled !== undefined) {
+      this.element.ownerDocument.defaultView!.cancelAnimationFrame(this.scheduled);
+      this.scheduled = undefined;
+    }
     this.rendering = true;
     const version = this.paintVersion;
     try {

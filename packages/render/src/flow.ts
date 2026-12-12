@@ -286,6 +286,9 @@ export function pageFlow(
     if (lo && /[\udc00-\udfff]/.test(node.data[lo] ?? "")) lo--;
     return lo;
   }
+  function sameVisualLine(a: DOMRect, b: DOMRect): boolean {
+    return Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > Math.min(a.height, b.height) / 2;
+  }
   function visualLines(element: HTMLElement, resolveOffsets = false): Line[] {
     const result: Line[] = [],
       walker = document.createTreeWalker(element, 5);
@@ -321,12 +324,7 @@ export function pageFlow(
         if (!wordRowVisibleRect(owner, rect)) continue;
         if (rect.width < 0.01 || rect.height < 0.1) continue;
         const previous = result.at(-1);
-        if (
-          previous &&
-          Math.min(previous.rect.bottom, rect.bottom) - Math.max(previous.rect.top, rect.top) >
-            Math.min(previous.rect.height, rect.height) / 2
-        )
-          continue;
+        if (previous && sameVisualLine(previous.rect, rect)) continue;
         result.push({
           node: node as Text | HTMLElement,
           rect,
@@ -593,15 +591,19 @@ export function pageFlow(
         line;
         line = overflow(element, inset, exactHeight, fragmentGaps)
       ) {
+      let effectiveTop = line.rect.top;
       if (
         !splitRow &&
         line.targetPage === undefined &&
         !(line.node.nodeType === 1 && (line.node as Element).matches("br[data-word-break]"))
       ) {
         const lines = visualLines(element),
-          ordinal = lines.findIndex((item) => Math.abs(item.rect.top - line!.rect.top) < 0.5);
+          ordinal = lines.findIndex((item) => sameVisualLine(item.rect, line!.rect));
         if (ordinal >= 0) {
-          const fragmentPage = page(line.rect.top + line.rect.height / 2),
+          // Runs on one line can have their midpoints on opposite sides of a
+          // column boundary. Use the same representative for both lookups.
+          const representative = lines[ordinal]!.rect,
+            fragmentPage = page(representative.top + representative.height / 2),
             fragmentStart = lines.findIndex(
               (item) => page(item.rect.top + item.rect.height / 2) === fragmentPage,
             );
@@ -618,8 +620,10 @@ export function pageFlow(
               parseFloat(style.marginTop) === 0 ? element.getBoundingClientRect().top : undefined);
             continue;
           }
-          if (cut > fragmentStart) {
+          if (cut >= fragmentStart && (cut > fragmentStart || lines[cut]!.node !== line.node || (line.offset ?? 0) > 0)) {
             const chosen = lines[cut]!;
+            // Preserve the overflowing glyph's ink top at a repeated header.
+            effectiveTop = cut === ordinal ? Math.min(line.rect.top, chosen.rect.top) : chosen.rect.top;
             line =
               chosen.node.nodeType === 3 && chosen.offset === undefined
                 ? { ...chosen, offset: resolveLineOffset(chosen.node as Text, chosen.rect.top) }
@@ -643,7 +647,7 @@ export function pageFlow(
         line.targetPage ??
         (hard && (line.node as HTMLElement).dataset.wordBreak === "page"
           ? nextPhysical(currentPage)
-          : line.rect.top < start(currentPage) + inset - 5
+          : effectiveTop < start(currentPage) + inset - 5
             ? currentPage
             : currentPage + 1);
       ensure(next);

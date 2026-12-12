@@ -2,7 +2,9 @@
 
 2026-12-12，基于主线 `798acae8`（#50），在 `feat/v3-pre-stage4-mac-acceptance` 上验收，交付分支为 `feat/v3-pre-stage4-office-fixes`。本次复核覆盖[迁移核对表](v3-office-parity-checklist.md#macos-后续验收)中的 M5 性能、本机 Office、三款工作台和此次暴露的回归。未启动阶段 4。保留 [11 月原始记录](native-office-macos-acceptance.md)和所有既有机器的失败结果。
 
-**结论**　四项性能基准三项通过。Word 目录更新从 2183.2 ms 降至 708.8 ms，最后一轮原文件段落样式为 64.8 ms，超过 50 ms 门槛。现代线程在 Excel 中仍不可见，Word 两组混排样例分页存在偏差。保留这些未通过项和未覆盖的桌面操作。
+**最新复测**　[基于 `050235e1` 的修复](#050235e1-后的阶段-4-前修复与复测)通过四项 M5 基准和 520 行表格原测试。Word 原件段落样式 30.0 ms，661 项目录变体刷新 711.7 ms。本轮覆盖自动化验收，桌面应用差异仍按下文记录。
+
+**修复前结论**　四项性能基准三项通过。Word 目录更新从 2183.2 ms 降至 708.8 ms，最后一轮原文件段落样式为 64.8 ms，超过 50 ms 门槛。现代线程在 Excel 中仍不可见，Word 两组混排样例分页存在偏差。保留这些未通过项和未覆盖的桌面操作。
 
 ## 方法与范围
 
@@ -88,3 +90,46 @@
 三组编辑的错误列表均为空。各基准记录的热路径资源摘要调用均为零。未选择不同批次中的最低耗时拼成一次通过。
 
 当前环境缺少项目 Playwright 自带浏览器，[仓库解析器](../scripts/playwright.mjs)会回退到系统 Chrome。最后一次原版 Word 基准的启动日志显示各自独立的临时资料目录和三个正常退出的进程。同机日常浏览器启动曾受影响，原因未确定。已停止浏览器自动化并确认没有残留进程。后续交互仅使用内置浏览器，自动化验收需使用独立测试浏览器。
+
+## 050235e1 后的阶段 4 前修复与复测
+
+2026-12-12，`feat/v3-pre-stage4-office-fixes`，基线 `050235e1` 加本轮工作区改动。本轮复测使用 Apple M5、Node 24.16.0、pnpm 10.28.2 和独立的 Playwright Chromium 156.0.8078.4。上文的 Chrome 158 结果按当时环境保留。外部 `stress-600p.docx` 由 `DOFFI_STRESS_DOCX` 原位读取，用户确认可用本机找到的同名文件。原件有 661 条大纲，目录变体仅在内存中生成。本轮日志和报告在本机 `.cache/pre4-fixes/`，命令、原始退出码和 real / user / sys 计时见 `commands.jsonl`。前次结果仍在 `.cache/pre4/`。
+
+### 修复与诊断
+
+- [Word 离屏组版](../packages/render/src/word-v3/chunk-dom.ts)每次进入作用域都更新主题。字体加载期间、带表格或域的预读探针、故事标签等均不进入快照。单次遍历保留 `remove`、`unwrap` 前序索引和普通属性对象，超出剩余预算立即停止。[测量池](../packages/render/src/word-v3/measure-pool.ts)按块和不可变视图核对、按实际估算字节增减，重排单元总预算仍是 32 MiB。TOC 和其他目录候选只读借用快照，独立控制交互调度和页码采集。[回归](../packages/editor/tests/word-v3-toc-guards.test.ts)将不同起始高度的复用结果与全冷测逐项比较，覆盖同池先命中再冷测、75% 字宽跨页、随表标题与固定行高裁切、字体状态及局部清理。首次开发验算 `dev-toc.log` 中字体就绪后仍走了完整后缀复用，测试改为在两次测量前都清除该块的后缀记录，确保真正进入组版。
+- [分页器](../packages/render/src/flow.ts)按字形垂直重叠匹配视觉行，以该行首个矩形定位片段，保留分栏单行守卫和重复表头区高字形的原始顶部。[浏览器回归](../packages/render/tests/word-v3-browser.test.ts)在 300 × 120 pt 版面检查行内无分页空隙、两段文字同栏同页、垂直重叠和页数。`dev-flow2.log` 的 24 px 行高、30 px 中文样例中，原分页器把末行拉丁文留在左栏或第一页。修复后两段文字同在右栏或第二页。`dev-header3.log` 中 165 px 前段、30 px 中文样例去掉顶部修正时为 3 页，保留修正时为 2 页。
+- [PPTX 残余回放](../packages/office/src/pptx-v3/native-residual.ts)按备注母版关系找到拆分主题，每份原生片段解析一次，在各主题的独立副本上合并格式和对象默认值。每个表面只偏移一次，覆盖 `p:bgRef`，保留无填充索引 1000。[两轮兼容导入和校验重开](../packages/office/tests/macos-pptx-parity.test.ts)均为两个主题部件，幻灯片母版、布局、幻灯片、备注母版和备注页的线条、填充、效果与背景引用逐项检查。原生格式列表前缀保留，每次导出仍会追加当前生成的列表项。
+- 原件的分段计时见 `profile-base.log`、`profile-keys.log`、`profile-resets.log`、`profile-live.log`。基线一次样式命令 33.1 ms，其中分块失效和视口同步共 29.5 ms，随后 `idle()` 0.1 ms。另一次确认首块描述符没有变化，正文样式已定义，没有全局样式清空。共享域和书签均为空，域索引更新一次，未调用 `readOutline()`，8 次页面域处理共约 0.7 ms。没有复现历史的 64.8 ms，不能将该次超时归因于单一操作。
+- 实测发现加载各块时，仅制表位变化就清空了 302 次语言缓存。语言预处理改为核对实际依赖的样式、结构和计算 CSS，制表位仍由后续布局计算。后缀复用保留各段实际起始编号，不再受输出计数变换和分块提示影响。修复后同一诊断中清空 0 次，首块 20 段驻留，改样式后复用 19 段。编辑器和视口显式刷新合并已经排队的帧，后续新变化仍可调度。开发测量 `dev-measure.log` 中原件与目录变体样式为 28.4、45.0 ms，目录为 706.5 ms。正式判定单独使用下方完整脚本报告。
+
+### 串行验收
+
+项目的 Playwright 浏览器原先缺失，本轮安装到 Git 忽略的 `.playwright/`。首次定向检查在 Playground 连续等待，131.75 s 时中止，退出 130，见 `checks-target.log`。对同一 Vite 测试地址，Headless Shell 返回 HTTP 502，Chrome for Testing 返回 HTTP 200，见 `lan-diagnose.log`。后续通过 `DOFFI_BROWSER_EXECUTABLE` 指定独立 Chrome for Testing，无需日常浏览器配置。基线和开发阶段的 Word 分段诊断使用 Headless Shell 和本地回环地址。
+
+| 检查 | 结果 | 实耗（秒） | 本地记录 |
+| --- | --- | ---: | --- |
+| 构建、边界、兼容、完整类型 | 均退出 0，构建保留 Vite 产物体积提示 | 9.95 / 0.78 / 1.37 / 10.28 | `checks-build`、`checks-boundary`、`checks-compat`、`checks-types` |
+| Word TOC、Word 浏览器、macOS PPTX、PPTX 分块往返、Playground 工作台 | 5 文件，109/109，退出 0 | 48.67 | `cft-target.log` |
+| 首次全仓 | 190 文件，2106/2109，退出 1。三项均为 `macos-office-output.test.ts` 调用 `pdftotext` 时返回 `ENOENT` | 409.93 | `cft-full.log` |
+| Core CRDT fuzz、LAN HTTP Smoke | 7/7，三格式均打开、保持同一画布并可下载，非安全 HTTP 环境使用 classic Worker，两项均退出 0 | 1.15 / 4.37 | `cft-fuzz.log`、`cft-lan.json` |
+| 全仓复测 | 仅将本机已有的 Poppler 26.11.0 加入进程 `PATH`，原命令 `pnpm exec vitest run --maxWorkers=1` 通过 190 文件、2109/2109，退出 0 | 401.17 | `final-full.log` |
+| `phase2-4` Word | 同一次运行完成三组完整流程与编辑检查，退出 0，分项见下表 | 83.45 | `final-word.json` |
+| `phase3-2` Workbook | 冷开 103.6 ms，编辑 3.1 ms，切换模式 0.5 ms，视口绘制最大 4.9 ms，峰值 DOM 15，退出 0 | 8.35 | `final-workbook.json` |
+| `phase4-2` Presentation | 冷开 95.1 ms，第 150 页冷切换 3.9 ms，帧间隔 P95 为 16.7 ms，丢帧 0，挂载 1 页，退出 0 | 4.54 | `final-presentation.json` |
+| `phase5-1` Node | 文档、演示、工作簿大纲分别为 1.88、1.97、4.03 ms，读取块数均为 0。DOCX、XLSX、PPTX 三条完整流程分别为 691.3、649.9、753.0 ms，退出 0 | 6.99 | `final-node.json` |
+| 单独运行 520 行原测试 | `measureMs < 400` 及后续七项断言全部通过，退出 0。Vitest 未输出内部测量值，右列为命令实耗 | 2.10 | `final-table.log` |
+
+### Word 三组原始门槛
+
+`final-word.json` 记录 `realOriginalMeasured: true`。下表时间单位为 ms，峰值 DOM 分列完整流程与编辑流程。两类流程的错误列表均为空，三组的锚点、样式恢复、合并文本恢复和修订处理均通过。
+
+| 输入 | 冷开 <1500 | 目录 <1000 | 样式 <50 | 合并 <50 | 修订 <300 | 完整 DOM <8000 | 编辑 DOM <8000 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1760 页合成源 | 167.3 | 442.0 | 16.1 | 14.2 | 13.5 | 6406 | 2181 |
+| 外部 `stress-600p.docx` 原件 | 129.1 | 无目录域 | 30.0 | 28.3 | 136.6 | 3394 | 5600 |
+| 661 项目录内存变体 | 115.9 | 711.7 | 37.1 | 32.5 | 159.7 | 7968 | 6100 |
+
+目录变体的完整流程峰值距 8000 上限仅 32 个节点。原件报告为 `tocApplicable: false`、`tocMs: null`。四份正式 JSON 的 15 个热路径摘要计数全部为 0，包含 Word 三组各 3 项、Workbook 1 项、Presentation 2 项和 Node 3 项，复核见 `review.log`。与 `050235e1` 比较，`scripts/` 的 16 个文件均未改动，保留原工作量、门槛和断言，未设置 `DOFFI_UPDATE_ACCEPTANCE`。
+
+本轮未重跑桌面 Office。Word 两组网格样例的原生 PDF 对照、Excel 现代线程和其他未覆盖的原生操作仍待复核。

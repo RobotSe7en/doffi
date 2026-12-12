@@ -7,12 +7,12 @@ import { readDocumentZip, importDocxToChunkedPackage } from "@doffi/office";
 import { createWordV3Browser, wordStoreData, startWordV3MeasureTrace } from "../../../scripts/word-v3-browser-harness.mjs";
 vi.setConfig({ testTimeout: 5000 });
 const enc = new TextEncoder(), dec = new TextDecoder();
-function plan(html: string, capacity = 20, columns = 1): WordChunkPlan {
+function plan(html: string, capacity = 20, columns = 1, shortPage = false): WordChunkPlan {
   const files = new Map(createWordDocument({ documentId: "v3-browser" }));
   files.set("content.html", enc.encode(dec.decode(files.get("content.html")!).replace(/<p data-node-id="paragraph-1"[^>]*><\/p>/, html)));
-  if (columns > 1) {
+  if (columns > 1 || shortPage) {
     const metadata = JSON.parse(dec.decode(files.get("metadata.json")!)) as WordDocumentMetadata;
-    metadata.sections[0]!.columns = { count: columns, gap: 12 };
+    if (columns > 1) metadata.sections[0]!.columns = { count: columns, gap: 12 };
     metadata.pageSetup = { unit: "pt", width: 300, height: 120, margins: { top: 12, right: 12, bottom: 12, left: 12 } };
     files.set("metadata.json", enc.encode(JSON.stringify(metadata)));
   }
@@ -68,6 +68,40 @@ describe("Word v3 actual Chromium", () => {
       }finally{fresh?.dispose();pool.dispose();await session.dispose();host.replaceChildren();}
     })()`);
     expect(result.restored).toBeGreaterThanOrEqual(7); expect(result.fragments).toBe(true); expect(result.metrics).toBe(true); expect(result.digest).toBe(0);
+  });
+
+  it("keeps language projections for unchanged siblings when another chunk materializes tab stops", async () => {
+    await install(await store(plan('<p data-node-id="p0">标题</p><p data-node-id="p1">中文 ABC</p><p data-node-id="p2">其他段落</p>', 2)));
+    const result = await harness.page.evaluate(async () => {
+      const w = window as unknown as Record<string, any>, api = w.wordV3;
+      const session = api.createWordKernelSession({ actorId: "tab-projection", store: w.testStore, clientOptions: { inlineFallback: true } });
+      await session.open();
+      const create = () => {
+        const index = new api.WordLayoutIndex(session.getStyles().word);
+        return new api.OffscreenMeasurePool(document.getElementById("host"), session, index, {
+          fonts: w.wordV3Fonts, onMeasured: (r: any) => index.updateChunkMetrics(r.chunkId, r.metrics),
+        });
+      };
+      const pool = create();
+      let cold;
+      try {
+        await pool.measureAll();
+        const before = pool.languageCache.stats.restoredBlocks, tabs = session.getStyles().word.metadata.word.tabs;
+        await session.setParagraphTabStops("p2", { defaultInterval: 40, stops: [{ position: 60, alignment: "left", leader: "dot" }] });
+        await session.formatText("p0", 0, 1, { bold: true });
+        pool.invalidate(["s0.c0", "s0.c1"]);
+        const actual = await pool.request("s0.c0", "viewport");
+        cold = create();
+        return {
+          changed: tabs !== session.getStyles().word.metadata.word.tabs,
+          restored: pool.languageCache.stats.restoredBlocks - before,
+          actual, expected: await cold.request("s0.c0", "viewport"),
+        };
+      } finally { cold?.dispose(); pool.dispose(); await session.dispose(); }
+    });
+    expect(result.changed).toBe(true);
+    expect(result.restored).toBe(1);
+    expect(result.actual).toEqual(result.expected);
   });
 
   it("reuses captured font requests on exact source hits and refreshes changed font roles", async () => {
@@ -223,6 +257,53 @@ describe("Word v3 actual Chromium", () => {
     })()`);
     expect(result.pages).toBe(2); expect(result.right).toBeGreaterThan(result.left + 100);
     expect(result.splitLines).toBe(0);
+  });
+  it.each(["column", "page", "header"] as const)("keeps one mixed-size visual line together at a %s boundary", async boundary => {
+    const table = boundary === "header", columns = boundary === "column" ? 2 : 1;
+    const prefix = table ? "" : "abc<br/>".repeat(4);
+    const mixed = '<p data-node-id="mix" style="margin:0;line-height:24px;font-size:12px;widows:1;orphans:1">' + prefix +
+      '<span data-node-id="latin" style="font-size:10px;line-height:10px">LATIN</span>' +
+      '<span data-node-id="cjk" style="font-size:30px;line-height:30px">中文</span></p>';
+    // The small run clears the repeated header while the taller run starts
+    // inside its reserved area. Both must stay on the second page.
+    const body = table ? '<table data-node-id="tab" style="border-collapse:collapse;width:300px">' +
+      '<thead data-node-id="thead"><tr data-node-id="head" data-word-repeat-header="true"><td data-node-id="cellH">' +
+      '<p data-node-id="label" style="margin:0;line-height:22px">标题</p></td></tr></thead>' +
+      '<tbody data-node-id="body"><tr data-node-id="row" style="break-inside:avoid"><td data-node-id="cell" style="vertical-align:top">' +
+      '<p data-node-id="first" style="height:165px;line-height:20px">first</p>' + mixed + '</td></tr></tbody></table>' : mixed;
+    await install(await store(plan(body, 20, columns, true)));
+    const result = await harness.page.evaluate(async () => {
+      const w = window as unknown as Record<string, any>;
+      const session = w.wordV3.createWordKernelSession({ actorId: "mixed-flow", store: w.testStore, clientOptions: { inlineFallback: true } });
+      await session.open();
+      const canvas = new w.wordV3.VirtualizedWordCanvas(document.getElementById("host"), session, { fonts: w.wordV3Fonts, background: false });
+      try {
+        await canvas.ready; await canvas.measureAll(); await canvas.syncViewport();
+        const pages = [...(canvas.stage as HTMLElement).querySelectorAll(".word-v3-page")];
+        const run = (id: string) => {
+          const item = pages.flatMap(page => [...page.querySelectorAll('[data-node-id="' + id + '"]')]).find(n => n.textContent)!;
+          const page = item.closest(".word-v3-page")!, text = document.createTreeWalker(item, NodeFilter.SHOW_TEXT).nextNode()!;
+          const range = document.createRange(); range.selectNodeContents(text);
+          const rect = range.getBoundingClientRect();
+          return { page: pages.indexOf(page), left: rect.left - page.getBoundingClientRect().left, top: rect.top, bottom: rect.bottom, text };
+        };
+        const latin = run("latin"), cjk = run("cjk"), between = document.createRange();
+        between.setStartAfter(latin.text); between.setEndBefore(cjk.text);
+        return {
+          pages: canvas.layout.pageCount(), positions: [latin.page, cjk.page], left: latin.left, right: cjk.left,
+          overlap: Math.min(latin.bottom, cjk.bottom) - Math.max(latin.top, cjk.top),
+          split: !!between.cloneContents().querySelector(".sdk-page-gap"),
+          text: pages.map(page => page.querySelector('[data-node-id="mix"]')?.textContent ?? ""),
+        };
+      } finally { canvas.dispose(); await session.dispose(); }
+    });
+    expect(result.pages).toBe(columns === 2 ? 1 : 2);
+    expect(result.positions).toEqual(columns === 2 ? [0, 0] : [1, 1]);
+    expect(result.text).toEqual(columns === 2 ? ["abcabcabcabcLATIN中文"] : [table ? "" : "abcabcabcabc", "LATIN中文"]);
+    if (columns === 2) expect(result.left).toBeGreaterThan(200);
+    expect(result.right).toBeGreaterThan(result.left);
+    expect(result.overlap).toBeGreaterThan(0);
+    expect(result.split).toBe(false);
   });
   it("joins cross-chunk logical paragraphs without a second visual paragraph", async () => {
     await install(await store(plan('<p class="word-normal" data-node-id="p0">甲乙</p><p class="word-normal" data-node-id="p1">丙丁</p>', 1)));
