@@ -98,3 +98,44 @@ it("refreshes paragraph order after structural edits replace a chunk view", asyn
     await session.undo(); await session.redo(); expect(selection.compare(first, second)).toBeLessThan(0);
   } finally { await session.dispose(); }
 });
+
+it("protects just the unmounted anchor and focus through batched projection eviction", async () => {
+  const { session } = await setup(100), selection = new WordV3Selection(session);
+  const ids = Array.from({ length: 99 }, (_, i) => "s0.c" + (i + 1));
+  await session.ensureChunksLoaded(ids);
+  const collect = vi.fn(() => new Set(["s0.c10"])), off = session.protectReadChunks(collect);
+  try {
+    const point = (i: number) => ({ chunkId: "s0.c" + i, nodeId: "p" + i, offset: 2 });
+    selection.set(point(98), point(3));
+    const released = await session.releaseReadChunks(ids);
+    expect(collect).toHaveBeenCalledTimes(1);
+    expect(released).toHaveLength(96);
+    expect(session.loadedChunkIds).toEqual(["s0.c0", "s0.c3", "s0.c10", "s0.c98"]);
+    expect(selection.ordered()).toMatchObject([point(3), point(98)]);
+    await session.insertText("p3", 0, "前");
+    expect(selection.range?.focus.offset).toBe(3);
+    selection.clear();
+    expect(await session.releaseReadChunks(ids)).toEqual(["s0.c98"]);
+  } finally { off(); await session.dispose(); }
+});
+
+it("restores the worker before committing to a caret claimed during a release", async () => {
+  const { session } = await setup(3), selection = new WordV3Selection(session);
+  try {
+    await session.ensureChunksLoaded(["s0.c1", "s0.c2"]);
+    const release = session.client.releaseChunk.bind(session.client);
+    vi.spyOn(session.client, "releaseChunk").mockImplementationOnce(async id => {
+      const dropped = await release(id);
+      expect(dropped).toBe(true);
+      selection.set({ chunkId: id, nodeId: "p1", offset: 0 });
+      await session.ensureChunksLoaded(["s0.c2"]);
+      return dropped;
+    });
+    expect(await session.releaseReadChunks(["s0.c1", "s0.c2"])).toEqual([]);
+    await selection.replace("新");
+    expect((await session.readParagraph("p1")).text).toBe("新中文𠀀-1");
+    expect(session.getChunk("s0.c2")).toBeDefined();
+    expect(await session.undo()).toBe(true);
+    expect((await session.readParagraph("p1")).text).toBe("中文𠀀-1");
+  } finally { await session.dispose(); }
+});

@@ -311,24 +311,34 @@ export class OffscreenMeasurePool {
    * physical source through request(), which reconstructs its paint tree. */
   releasePaintCache(retained: ReadonlySet<string>, limit = 32): string[] {
     if (this.results.size <= limit) return [];
-    const ids: string[] = [];
+    const held = this.dependents.size
+      ? this.withInputs(new Set([...retained, ...this.jobs.keys(), ...this.sweepLeases.keys()])) : retained;
+    const evicted = new Set<string>();
     for (const id of this.results.keys()) {
       if (this.results.size <= limit) break;
-      if (retained.has(id) || this.jobs.has(id) || this.sweepLeases.has(id)) continue;
+      if (held.has(id) || this.jobs.has(id) || this.sweepLeases.has(id)) continue;
       this.dropReflow(id);
       this.measuredSources.delete(id);
       this.results.delete(id);
       this.floatingTableContexts.delete(id);
-      for (const [key, proof] of this.tocLabels) if (proof.chunkId === id) this.tocLabels.delete(key);
-      ids.push(id);
+      evicted.add(id);
     }
-    return ids;
+    for (const [key, proof] of this.tocLabels) if (evicted.has(proof.chunkId)) this.tocLabels.delete(key);
+    // Previously protected continuation/story inputs can cool down with
+    // their last owner. The session still checks every live viewport.
+    return [...this.withInputs(evicted)];
+  }
+  private withInputs(owners: Set<string>): Set<string> {
+    // A measurement job records all of its direct and nested inputs using
+    // its body ID, including continuations, text-box stories and table carriers.
+    for (const [source, jobs] of this.dependents) {
+      if (owners.has(source)) continue;
+      for (const owner of jobs) if (owners.has(owner)) { owners.add(source); break; }
+    }
+    return owners;
   }
   protectedSources(): Set<string> {
-    const ids = new Set([...this.jobs.keys(), ...this.sweepLeases.keys(), ...this.results.keys()]);
-    for (const [id, dependents] of this.dependents)
-      if ([...dependents].some(owner => ids.has(owner))) ids.add(id);
-    return ids;
+    return this.withInputs(new Set([...this.jobs.keys(), ...this.sweepLeases.keys(), ...this.results.keys()]));
   }
   get measuredChunkIds(): readonly string[] { return [...this.results.keys()]; }
   get(chunkId: string): WordMeasuredChunk | undefined { return this.results.get(chunkId); }
@@ -554,7 +564,7 @@ export class OffscreenMeasurePool {
       const tableContexts = await this.precedingTableContexts(job, view); if (job.cancelled || this.disposed) return undefined;
       if (tableContexts.length) this.floatingTableContexts.set(job.id, tableContexts); else this.floatingTableContexts.delete(job.id);
       const numbering = wordChunkNumberingStarts(view, currentStyles, this.index.descriptor(job.id));
-      const context = tableContexts.length || currentStyles.word.sectionStarts ? undefined : this.reuseContext(view, numbering);
+      const context = tableContexts.length || this.index.sectionBoundaries(job.id)?.size ? undefined : this.reuseContext(view, numbering);
       const prior = this.measuredSources.get(job.id);
       const previous = context && prior && prior.metadata === context.metadata && prior.themeCss === context.themeCss && prior.key === context.key && prior.signatures.length === context.signatures.length ? prior : undefined;
       const floatingDrawingIds = new Set(view.records.flatMap(record => {
@@ -937,7 +947,15 @@ export class OffscreenMeasurePool {
     }
   }
   private reuseContext(view: WordChunkView, numbering: Progress["numbering"]): ReuseContext | undefined {
-    if (!this.options.reuseUnchangedSuffix || view.blocks.length > 64 || hasWordSequenceFields(view) || view.records.some(record => ["noteReferences", "drawings", "nativeFragments", "section-review"].includes(record.field))) return undefined;
+    if (!this.options.reuseUnchangedSuffix || view.blocks.length > 64 || hasWordSequenceFields(view)) return undefined;
+    for (const record of view.records) {
+      if (record.field === "drawings") {
+        // An inline picture is an atomic run with no wrap or story
+        // dependencies. Full drawing data participates in the key below.
+        const drawing = record.value as unknown as NonNullable<WordMetadata["drawings"]>[number];
+        if (drawing.kind !== "image" || drawing.layout.mode !== "inline") return undefined;
+      } else if (["noteReferences", "nativeFragments", "section-review"].includes(record.field)) return undefined;
+    }
     const styles = this.session.getStyles(), descriptor = this.index.descriptor(view.chunkId), section = styles.word.metadata.sections[descriptor.sectionIndex ?? 0];
     if ((section?.columns?.count ?? 1) !== 1) return undefined;
     if (view.blocks.some(node => floatingTableSource(node, styles)) || styles.themeCss.includes("--word-table-floating") && view.blocks.some(node => node.tagName === "table")) return undefined;

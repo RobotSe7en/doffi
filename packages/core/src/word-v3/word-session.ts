@@ -330,6 +330,7 @@ export class WordKernelSession {
   private readonly definitionRecords = new Map<string, readonly WordRecord[]>();
   private readonly readPins = new Set<() => ReadonlySet<string>>();
   private readonly releasing = new Map<string, Promise<boolean>>();
+  private releaseCandidates: Set<string> | undefined;
   private readonly pendingLoads = new Map<string, Promise<WordChunkView>>();
   private manifest!: ChunkManifest;
   private styles!: WordStyles;
@@ -459,6 +460,7 @@ export class WordKernelSession {
       fail("The Word session is not open.");
   }
   loadedChunk(chunkId: string): Loaded {
+    this.releaseCandidates?.delete(chunkId);
     const value = this.loaded.get(chunkId);
     return value ?? fail("The Word chunk has not been loaded.");
   }
@@ -513,22 +515,36 @@ export class WordKernelSession {
     return this.enqueue(async () => {
       if (this.disposed || !this.client.releaseChunk || !ids.length) return [];
       const released: string[] = [], definition = this.definitionChunk();
-      for (const id of ids) {
-        if (id === definition || !this.loaded.has(id) || this.pendingLoads.has(id) ||
-          this.definitionRecords.has(id) || [...this.readPins].some(collect => collect().has(id))) continue;
-        const release = this.client.releaseChunk(id);
-        this.releasing.set(id, release);
-        try {
-          if (await release) {
+      // One viewport and dependency snapshot per batch. New reads after
+      // the snapshot cancel their own candidate, even across worker awaits.
+      const held = Array.from(this.readPins, collect => collect());
+      const candidates = this.releaseCandidates = new Set(ids);
+      try {
+        for (const id of candidates) {
+          if (id === definition || !this.loaded.has(id) || this.pendingLoads.has(id) ||
+            this.definitionRecords.has(id) || held.some(set => set.has(id))) continue;
+          const release = this.client.releaseChunk(id).then(async dropped => {
+            if (!dropped) return false;
+            if (!candidates.has(id) || held.some(set => set.has(id))) {
+              // A synchronous caret capture may take ownership while the
+              // worker is returning the lease. Keep its projection visible
+              // until the clean source is back in the worker.
+              await this.hydrate(id);
+              return false;
+            }
             this.loaded.delete(id);
-            released.push(id);
-          }
-        } finally { this.releasing.delete(id); }
-      }
+            return true;
+          });
+          this.releasing.set(id, release);
+          try { if (await release) released.push(id); }
+          finally { this.releasing.delete(id); }
+        }
+      } finally { this.releaseCandidates = undefined; }
       return released;
     });
   }
   private async ensure(chunkId: string): Promise<WordChunkView> {
+    this.releaseCandidates?.delete(chunkId);
     const releasing = this.releasing.get(chunkId);
     if (releasing) await releasing;
     const existing = this.loaded.get(chunkId);
@@ -539,6 +555,9 @@ export class WordKernelSession {
       return pending;
     if (!Object.prototype.hasOwnProperty.call(this.manifest.chunkIndex, chunkId))
       fail("The requested Word chunk is not indexed.");
+    return this.hydrate(chunkId);
+  }
+  private async hydrate(chunkId: string): Promise<WordChunkView> {
     const promise = (async () => {
       const bytes = await this.store.readChunk(chunkId);
       const tail = bytes.opLog?.length ? decodeOpLogFrame(bytes.opLog) : [];
