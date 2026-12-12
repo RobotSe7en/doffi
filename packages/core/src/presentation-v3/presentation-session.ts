@@ -1,3 +1,5 @@
+import { applyDefinition, definitionAffects, definitionPrefix, parseDefinition, projectDefinitions } from "./definitions.js";
+import type { PresentationDefinitionEdit } from "./definitions.js";
 import { ReviewIndex } from "../kernel/review-index.js";
 import { compareOperations, itemKey } from "../kernel/fugue-text.js";
 import { createDocumentKernel } from "../kernel/document-kernel.js";
@@ -22,7 +24,7 @@ import type { KernelClient, KernelClientOptions } from "../worker/kernel-worker-
 import type { ActorPresence, BranchId, ChunkProjectionSnapshot, ItemId, ItemRangeAnchor, ItemSpan, KernelActorOptions, KernelApplyResult, KernelMarkKey, KernelOpOptions, KernelOpPayload, KernelValue, OpEnvelope, SyncTransport } from "../kernel/types.js";
 import type { PresentationMetadata, PresentationObject } from "../contracts/presentation.js";
 import { presentationPositionBetween, presentationPositionValid, validatePresentationSharedData } from "./schema.js";
-import { presentationStore, readPresentationStyles, setPresentationStyles } from "./storage.js";
+import { presentationStore, readPresentationBase, setPresentationStyles } from "./storage.js";
 import { projectSlideChunk, SlideTextIndex, slideMarkStyle, slideMarksStyle } from "./slide-projection.js";
 import { PRESENTATION_TEXT_START, PRESENTATION_TEXT_END, presentationItem, presentationValue } from "./types.js";
 import type { PresentationCasReference, PresentationV3ObjectInput, PresentationPackageStore, PresentationStyles, SlideAnnotation, SlideChunkDescriptor, SlideChunkView, SlideNodeView } from "./types.js";
@@ -161,6 +163,8 @@ export class PresentationKernelSession {
     private readonly store: PresentationPackageStore;
     private manifest!: ChunkManifest;
     private styles!: PresentationStyles;
+    private baseStyles!: PresentationStyles;
+    private readonly definitionListeners = new Set<(affects: (chunkId: string) => boolean) => void>();
     private readonly loaded = new Map<string, Loaded>();
     private readonly pending = new Map<string, Promise<SlideChunkView>>();
     private readonly catalogClocks = new Map<string, OpEnvelope>();
@@ -205,7 +209,8 @@ export class PresentationKernelSession {
         if (this.manifest.kind !== "presentation")
             fail("A presentation package is required.");
         const shared = await this.store.readStyles();
-        this.styles = readPresentationStyles(shared.tokens, shared.themeCss);
+        this.baseStyles = readPresentationBase(shared.tokens, shared.themeCss);
+        this.styles = projectDefinitions(this.baseStyles);
         for (const descriptor of this.styles.presentation.slides)
             if (!this.manifest.chunkIndex[descriptor.chunkId])
                 fail("The slide index references a missing chunk.");
@@ -288,6 +293,22 @@ export class PresentationKernelSession {
     private async refresh(ids: readonly string[]): Promise<void> { const loaded = ids.filter(id => this.loaded.has(id)); if (loaded.length)
         for (const projection of (await this.client.querySemanticSlice({ chunkIds: loaded, branchId: this.branch() })).chunks)
             this.cache(projection); }
+    onDefinitionsChange(listener: (affects: (chunkId: string) => boolean) => void): () => void {
+        this.definitionListeners.add(listener);
+        return () => { this.definitionListeners.delete(listener); };
+    }
+    definitionImpact(change: PresentationDefinitionEdit): readonly string[] {
+        const edit = parseDefinition(change);
+        return this.getSlides().filter(s => definitionAffects(edit, this.styles, s)).map(s => s.chunkId);
+    }
+    editDefinition(chunkId: string, change: PresentationDefinitionEdit, options: KernelOpOptions = {}): Promise<void> {
+        return this.edit(async tx => {
+            const edit = parseDefinition(change);
+            applyDefinition(this.styles, edit);
+            const view = await this.ensure(chunkId);
+            tx.set(chunkId, view.descriptor.rootNodeId, definitionPrefix + this.id("def"), presentationValue(edit));
+        }, options);
+    }
     private async persist(operations: readonly OpEnvelope[]): Promise<void> {
         const chunks = new Map<string, OpEnvelope[]>();
         for (const op of operations) {
@@ -299,6 +320,17 @@ export class PresentationKernelSession {
         for (const [id, batch] of chunks)
             await this.store.writeChunkDelta(id, encodeOpLogFrame(batch));
         let changed = false;
+        const definitions: PresentationDefinitionEdit[] = [];
+        for (const op of operations) {
+            const p = op.payload;
+            if (op.branchId !== "main" || (p.kind !== "map-set" && p.kind !== "map-delete") || !p.key.startsWith(definitionPrefix)) continue;
+            const id = op.chunkId + ":" + p.key, prior = this.catalogClocks.get(id);
+            if (prior && compareOperations(prior, op) >= 0) continue;
+            if (prior?.payload.kind === "map-set") definitions.push(parseDefinition(prior.payload.value));
+            if (p.kind === "map-set") definitions.push(parseDefinition(p.value));
+            this.catalogClocks.set(id, op);
+            changed = true;
+        }
         const changesCatalog = operations.some(({ branchId, payload: p }) => branchId === "main"
             && (p.kind === "tree-delete" || p.kind === "tree-create" || p.kind === "map-set" && p.key === "slidePosition"));
         const slides = !changesCatalog ? this.styles.presentation.slides : this.styles.presentation.slides.map(slide => {
@@ -323,9 +355,17 @@ export class PresentationKernelSession {
         });
         if (changed || this.collaborationDirty) {
             const collaboration = { ...this.styles.presentation.collaboration, branchChunks: Object.fromEntries([...this.branches].map(([id, ids]) => [id, [...ids]])), agentRunChunks: Object.fromEntries([...this.runs].map(([id, ids]) => [id, [...ids]])) };
-            this.styles = setPresentationStyles(this.styles.tokens, this.styles.themeCss, { ...this.styles.presentation, slides, collaboration, catalogOperations: Object.fromEntries(this.catalogClocks) });
-            await this.store.writeStyles(this.styles.tokens, this.styles.themeCss);
+            this.baseStyles = setPresentationStyles(this.baseStyles.tokens, this.baseStyles.themeCss, { ...this.baseStyles.presentation, slides, collaboration, catalogOperations: Object.fromEntries(this.catalogClocks) });
+            this.styles = projectDefinitions(this.baseStyles);
+            await this.store.writeStyles(this.baseStyles.tokens, this.baseStyles.themeCss);
             this.collaborationDirty = false;
+            if (definitions.length) {
+                const affects = (id: string): boolean => {
+                    const slide = this.loaded.get(id)?.view.descriptor ?? slides.find(s => s.chunkId === id);
+                    return !!slide && definitions.some(edit => definitionAffects(edit, this.styles, slide));
+                };
+                for (const listener of this.definitionListeners) listener(affects);
+            }
         }
     }
     private async finish(result: KernelApplyResult, broadcast = true): Promise<void> { this.observe(result.operations); await this.persist(result.operations); await this.refresh(result.changedChunkIds); if (broadcast && this.connected)
@@ -1149,11 +1189,12 @@ export class PresentationKernelSession {
         fail("Media range is outside the resource."); return this.store.readRange(ref.sha256, offset, length); }
     async resolvePlayableUrl(ref: PresentationCasReference): Promise<string | undefined> { this.ready(); return this.store.resolvePlayableUrl?.(ref.sha256, ref.mimeType); }
     private async register(descriptor: SlideChunkDescriptor, load = true): Promise<void> {
-        this.styles = setPresentationStyles(this.styles.tokens, this.styles.themeCss, { ...this.styles.presentation, slides: [...this.styles.presentation.slides.filter(s => s.chunkId !== descriptor.chunkId), descriptor] });
+        this.baseStyles = setPresentationStyles(this.baseStyles.tokens, this.baseStyles.themeCss, { ...this.baseStyles.presentation, slides: [...this.styles.presentation.slides.filter(s => s.chunkId !== descriptor.chunkId), descriptor] });
         const latest = decodeChunkManifest(await this.store.readManifest());
         this.manifest = { ...latest, chunkIndex: { ...latest.chunkIndex, [descriptor.chunkId]: { snapshotPath: `chunks/${descriptor.chunkId}.snap.bin`, opLogPath: `chunks/${descriptor.chunkId}.oplog.bin` } }, allocationHighWater: { actors: { ...latest.allocationHighWater?.actors, [this.options.actorId]: this.sequence }, clock: this.clock } };
         await this.store.writeManifest(encodeChunkManifest(this.manifest));
-        await this.store.writeStyles(this.styles.tokens, this.styles.themeCss);
+        this.styles = projectDefinitions(this.baseStyles);
+            await this.store.writeStyles(this.baseStyles.tokens, this.baseStyles.themeCss);
         await this.client.registerChunk(descriptor.chunkId);
         if (load)
             await this.ensure(descriptor.chunkId);
@@ -1379,6 +1420,10 @@ export class PresentationKernelSession {
                 fail("Invalid remote fractional order.");
             if (p.kind === "mark")
                 normalizeCss(slideMarkStyle(p.key, p.value), "declarationList", DEFAULT_DOCUMENT_READ_LIMITS, { nodes: 0 });
+            if ((p.kind === "map-set" || p.kind === "map-delete") && p.key.startsWith(definitionPrefix)) {
+                if (p.nodeId !== this.styles.presentation.slides.find(s => s.chunkId === op.chunkId)?.rootNodeId) fail("Invalid definition owner.");
+                if (p.kind === "map-set") parseDefinition(p.value);
+            }
             if (p.kind === "map-set" && p.key.startsWith("attr:")) {
                 const field = p.key.slice(5);
                 if (field === "style")
@@ -1436,8 +1481,9 @@ export class PresentationKernelSession {
                         const ref = node.properties.asset as unknown as PresentationCasReference;
                         assets[ref.path] = ref;
                     }
-            this.styles = setPresentationStyles(this.styles.tokens, this.styles.themeCss, { ...this.styles.presentation, slides, assets, collaboration: { pendingHunks: this.reviews.directory(), branchChunks: Object.fromEntries([...this.branches].map(([id, chunks]) => [id, [...chunks]])), agentRunChunks: Object.fromEntries([...this.runs].map(([id, chunks]) => [id, [...chunks]])) } });
-            await this.store.writeStyles(this.styles.tokens, this.styles.themeCss);
+            this.baseStyles = setPresentationStyles(this.baseStyles.tokens, this.baseStyles.themeCss, { ...this.baseStyles.presentation, slides, assets, collaboration: { pendingHunks: this.reviews.directory(), branchChunks: Object.fromEntries([...this.branches].map(([id, chunks]) => [id, [...chunks]])), agentRunChunks: Object.fromEntries([...this.runs].map(([id, chunks]) => [id, [...chunks]])) } });
+            this.styles = projectDefinitions(this.baseStyles);
+            await this.store.writeStyles(this.baseStyles.tokens, this.baseStyles.themeCss);
             this.collaborationDirty = false;
             const latest = decodeChunkManifest(await this.store.readManifest());
             await this.store.writeManifest(encodeChunkManifest({ ...latest, outline: this.getSlides().map((s, i) => ({ nodeId: s.rootNodeId, chunkId: s.chunkId, title: s.slide.name ?? `Slide ${i + 1}`, level: 0 })) }));
@@ -1471,7 +1517,7 @@ export class PresentationKernelSession {
     }
     catch (error) {
         failure ??= error;
-    } this.loaded.clear(); this.pending.clear(); this.history.clear(); this.branches.clear(); this.runs.clear(); this.reviews.clear(); this.peers.clear(); this.catalogClocks.clear(); this.listeners.clear(); this.undoStack.length = 0; this.redoStack.length = 0; this.unsubs.length = 0; this.disposed = true; if (failure !== undefined)
+    } this.loaded.clear(); this.pending.clear(); this.history.clear(); this.branches.clear(); this.runs.clear(); this.reviews.clear(); this.peers.clear(); this.definitionListeners.clear(); this.catalogClocks.clear(); this.listeners.clear(); this.undoStack.length = 0; this.redoStack.length = 0; this.unsubs.length = 0; this.disposed = true; if (failure !== undefined)
         throw failure; }
 }
 /** Validate containers before CAS upload, without hash calls or browser codecs. */

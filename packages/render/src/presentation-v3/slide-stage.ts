@@ -130,8 +130,7 @@ export class PresentationV3Stage {
       this.viewport.append(this.documentPlane); planeObserver.observe(this.documentPlane);
     }
     this.observers.push(() => planeObserver.disconnect());
-    this.observers.push(
-      session.onChange((ids) => {
+    const changed = (ids: readonly string[]): void => {
         for (const id of ids) this.reviews.delete(id);
         // Another page's catalog move can change this page's derived number.
         // Ordinary current-page input keeps its existing short circuit.
@@ -174,8 +173,10 @@ export class PresentationV3Stage {
               .catch((error) => options.onError?.(error));
           }
         }
-      }),
-    );
+    };
+    this.observers.push(session.onChange(changed), session.onDefinitionsChange(affects => {
+      if (this.requestedId && affects(this.requestedId)) changed([this.requestedId]);
+    }));
     this.ready = this.showSlide(options.initialSlide ?? 0);
   }
   get fonts(): readonly FontResolution[] {

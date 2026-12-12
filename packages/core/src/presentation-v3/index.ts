@@ -6,3 +6,4 @@ export { projectSlideChunk, slideMarkStyle, slideMarksStyle, slideNodeHtml, slid
 export { assemblePresentationPackage } from "./package-assembly.js";
 export { PresentationKernelSession, createPresentationKernelSession, validatePresentationMedia } from "./presentation-session.js";
 export type { PresentationKernelSessionOptions, PresentationNodeTarget, PresentationTextFormat, PresentationAtomicEdit, PresentationAtomicEditOptions, PresentationParagraphProperties, PresentationTextBoxProperties } from "./presentation-session.js";
+export type { PresentationDefinitionEdit } from "./definitions.js";

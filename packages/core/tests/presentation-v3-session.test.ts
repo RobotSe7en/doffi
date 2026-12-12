@@ -22,6 +22,36 @@ async function store(source = plan()): Promise<InMemoryChunkStore> { const resul
     await result.commitChunkSnapshot(snapshot.chunkId, encodeChunkSnapshot(snapshot), Math.max(0, ...snapshot.operations.map(op => op.clock))); return result; }
 const session = (target: InMemoryChunkStore, actorId = "human") => createPresentationKernelSession({ actorId, store: target, clientOptions: { inlineFallback: true } });
 describe("presentation v3 independent slide state", () => {
+    it("publishes definition impact from the catalog without reading cold slides, including history and reopen", async () => {
+        const target = await store(plan(500)), read = vi.spyOn(target, "readChunk"), s = session(target);
+        await s.open();
+        await s.loadSlide(231);
+        const hits: boolean[][] = [];
+        s.onDefinitionsChange(affects => hits.push([affects("slide.0"), affects("slide.231"), affects("slide.499")]));
+        const size = { unit: "pt", width: 720, height: 540 } as const;
+        const original = s.getStyles().presentation.metadata.presentation.size;
+        await s.editDefinition("slide.231", { kind: "size", size });
+        expect(s.getStyles().presentation.metadata.presentation.size).toEqual(size);
+        await s.undo();
+        expect(s.getStyles().presentation.metadata.presentation.size).toEqual(original);
+        await s.redo();
+        expect(hits).toEqual(Array.from({length: 3}, () => [true, true, true]));
+        const theme = { kind: "theme", themeId: "theme-default", colors: { accent1: "#cffede" }, fonts: { "major-ascii": "Georgia" } } as const;
+        expect(s.definitionImpact(theme)).toHaveLength(500);
+        await s.editDefinition("slide.231", theme);
+        expect(s.getStyles().themeCss).toContain("--office-theme-accent1:#cffede");
+        await expect(s.editDefinition("slide.231", { ...theme, colors: { accent1: "url(evil)" } })).rejects.toThrow();
+        expect(read.mock.calls.map(call => call[0])).toEqual(["slide.0", "slide.231"]);
+        await s.flush();
+        await s.dispose();
+        read.mockClear();
+        const reopened = session(target, "reopened");
+        await reopened.open();
+        expect(reopened.getStyles().presentation.metadata.presentation.size).toEqual(size);
+        expect(reopened.getStyles().themeCss.match(/--office-theme-accent1:#cffede/g)).toHaveLength(1);
+        expect(read.mock.calls.map(call => call[0])).toEqual(["slide.0"]);
+        await reopened.dispose();
+    });
     it("opens only manifest/styles/slide zero and sends original cold snapshot bytes to the client", async () => {
         const target = await store(), read = vi.spyOn(target, "readChunk"), media = vi.spyOn(target, "readRange"), s = session(target), load = vi.spyOn(s.client, "loadChunk"), sha = vi.spyOn(digest, "assetDigest");
         await s.open();

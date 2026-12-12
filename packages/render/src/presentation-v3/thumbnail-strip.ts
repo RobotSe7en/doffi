@@ -26,6 +26,7 @@ export class PresentationThumbnailCache {
   }
   get maxBytes(): number { return this.byteBudget; }
   setBudget(bytes: number): void { if (!Number.isSafeInteger(bytes) || bytes < 1) throw new DocumentError("ResourceLimitExceeded", "Visible thumbnails exceed their pixel budget."); this.byteBudget = bytes; while (this.bytes > bytes) this.delete(this.entries.keys().next().value!); }
+  ids(): IterableIterator<string> { return this.entries.keys(); }
   get size(): number { return this.entries.size; }
   get residentBytes(): number { return this.bytes; }
   get(id: string): Thumbnail | undefined { const entry = this.entries.get(id); if (entry) { this.entries.delete(id); this.entries.set(id, entry); } return entry; }
@@ -101,6 +102,19 @@ export class PresentationThumbnailStrip {
     const schedule = (): void => { if (!this.frame && !this.disposed) this.frame = document.defaultView!.requestAnimationFrame(() => { this.frame = 0; void this.refresh().catch(error => options.onError?.(error)); }); };
     this.element.addEventListener("scroll", schedule, { passive: true }); this.disposers.push(() => this.element.removeEventListener("scroll", schedule));
     this.disposers.push(session.onChange(ids => { ids.forEach(id => this.invalidateChunk(id)); schedule(); }));
+    this.disposers.push(session.onDefinitionsChange(affects => {
+      const size = session.getStyles().presentation.metadata.presentation.size;
+      const height = Math.max(1, Math.round(this.width * size.height / size.width));
+      if (height !== this.height) {
+        const width = Math.min(this.width, Math.floor(2000 * size.width / size.height));
+        void this.setViewport(width, Math.round(width * size.height / size.width) + this.pitch - this.height).catch(error => options.onError?.(error));
+        return;
+      }
+      // Never walk the deck or materialize a page to invalidate a definition.
+      const local = new Set([...this.cache.ids(), ...this.pending.keys(), ...this.slots.keys()]);
+      for (const id of local) if (affects(id)) this.invalidateChunk(id);
+      schedule();
+    }));
     const observer = new document.defaultView!.ResizeObserver(schedule); observer.observe(this.element); this.disposers.push(() => observer.disconnect()); this.ready = this.refresh();
   }
   get mountedCount(): number { return this.slots.size; }
@@ -109,7 +123,7 @@ export class PresentationThumbnailStrip {
     const size = this.session.getStyles().presentation.metadata.presentation.size, height = Math.max(1, Math.round(width * size.height / size.width));
     if (!Number.isFinite(width) || width < 16 || width > 1024 || !Number.isFinite(pitch) || pitch < height || pitch > 2048)
       throw new DocumentError("InvalidOperation", "Invalid thumbnail viewport.");
-    if (width === this.width && pitch === this.pitch)
+    if (width === this.width && pitch === this.pitch && height === this.height)
       return;
     for (const id of this.pending.keys())
       this.invalidations.set(id, this.chunkVersion(id) + 1);
