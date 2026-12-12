@@ -1,7 +1,7 @@
 import { readWorkbookV3SelectionFormat } from "./format-state.js";
 import type { WorkbookV3SelectionFormat } from "./format-state.js";
-import { workbookSeriesUnit, DocumentError, workbookTileId } from "@doffi/core";
-import type { ActorPresence, BranchId, WorkbookKernelSession, WorkbookClearOptions, WorkbookPasteOptions, WorkbookCellValue, WorkbookV3Cell, WorkbookV3Range } from "@doffi/core";
+import { workbookLinkAt, workbookLinkTarget, workbookSeriesUnit, DocumentError, workbookTileId } from "@doffi/core";
+import type { ActorPresence, BranchId, WorkbookKernelSession, WorkbookClearOptions, WorkbookPasteOptions, WorkbookLink, WorkbookCellValue, WorkbookV3Cell, WorkbookV3Range } from "@doffi/core";
 import { CanvasWorkbookSurface, DecodedWorkbookViewport } from "@doffi/render";
 import type { CanvasWorkbookSurfaceOptions, WorkbookCanvasHit, WorkbookCanvasSelection } from "@doffi/render";
 import { encodeWorkbookHTML, parseWorkbookHTML, encodeWorkbookTSVCell, parseWorkbookTSV } from "./clipboard.js";
@@ -35,7 +35,10 @@ export interface WorkbookV3UISession extends WorkbookKernelSession {
 }
 export interface WorkbookV3EditorOptions extends CanvasWorkbookSurfaceOptions {
   readonly defaultFillFormat?: "source" | "preserve" | "formatsOnly"; readonly chrome?: WorkbookV3ChromeOptions; readonly mode?: "readonly" | "edit"; readonly disposeSession?: boolean; readonly maxClipboardCells?: number;
-  readonly onRequest?: (request: "find" | "print" | "format-cells") => void;
+  /** External navigation is performed only by the host. Returning true for an
+   * internal link authorizes the editor to reveal the resolved target. */
+  readonly onOpenHyperlink?: (link: WorkbookLink, sheetId: string) => boolean | Promise<boolean>;
+  readonly onRequest?: (request: "find" | "print" | "format-cells" | "hyperlinks") => void;
   readonly onSelectionChange?: (selection: WorkbookCanvasSelection) => void;
 }
 const ordered = (selection: WorkbookCanvasSelection): WorkbookCanvasSelection => ({ from: { row: Math.min(selection.from.row, selection.to.row), column: Math.min(selection.from.column, selection.to.column) }, to: { row: Math.max(selection.from.row, selection.to.row), column: Math.max(selection.from.column, selection.to.column) } });
@@ -283,6 +286,7 @@ export class WorkbookV3Editor {
     if (inputTarget(event.target) || this.floating?.isComposing || event.isComposing) return;
     const command = event.ctrlKey || event.metaKey, key = event.key.toLowerCase();
     if (command && !event.altKey && !event.shiftKey && (key === "f" || key === "p")) { event.preventDefault(); this.options.onRequest?.(key === "f" ? "find" : "print"); return; }
+    if (command && !event.altKey && key === "k" && this.options.onRequest) { event.preventDefault(); this.options.onRequest("hyperlinks"); return; }
     if (command && !event.altKey && key === "1" && this.mode === "edit") { event.preventDefault(); this.options.onRequest?.("format-cells"); return; }
     if (command && ["c", "x", "v"].includes(key)) return;
     if (command && ["z", "y"].includes(key)) { if (this.mode === "edit") { event.preventDefault(); run(() => key === "y" || event.shiftKey ? this.session.redo() : this.session.undo()); } return; }
@@ -405,6 +409,21 @@ export class WorkbookV3Editor {
     return rows.join("\n");
   }
   async clipboardReady(): Promise<string> { return this.selectionRead; }
+  async followHyperlink(nodeId?: string): Promise<void> {
+    const sheetId = this.surface.sheetId, shared = this.session.getStyles().workbook;
+    const link = workbookLinkAt(shared, sheetId, nodeId ? { nodeId } : ordered(this.selection).from);
+    if (!link) throw new DocumentError("InvalidOperation", "此位置没有超链接。");
+    const location = link.url ? undefined : link.location;
+    if (!await this.options.onOpenHyperlink?.(link, sheetId))
+      throw new DocumentError("InvalidOperation", "宿主未授权打开该链接。");
+    if (this.disposed || !location) return;
+    const current = this.session.getStyles().workbook;
+    const target = workbookLinkTarget(current, sheetId, location);
+    if (!target) throw new DocumentError("InvalidOperation", "超链接目标已失效。");
+    if (target.sheetId !== this.surface.sheetId) await this.setSheet(target.sheetId);
+    this.select({ from: target.from, to: target.to });
+    await this.surface.scrollToCell(target.from.row, target.from.column);
+  }
   async paste(text: string, options: WorkbookPasteOptions = {}, html?: string): Promise<void> {
     if (this.mode !== "edit") return;
     const sheetId = this.surface.sheetId, at = ordered(this.selection).from, target = { sheetId, row: at.row, column: at.column };

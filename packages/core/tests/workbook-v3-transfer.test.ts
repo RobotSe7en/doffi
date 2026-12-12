@@ -112,3 +112,21 @@ it("subtracts partial regions, clears only selected categories and restores whol
     expect(read().conditionalRules?.[0]?.ranges).toEqual([region(0, 0, 2, 2)]);
     await s.dispose();
 });
+
+it("rebases link suggestions and rejects unsafe or conflicting destinations", async () => {
+    const { s } = await fixture();
+    const read = () => workbookV3SheetMetadata(s.getStyles().workbook.sheets[1]!).hyperlinks;
+    await expect(s.editHyperlink("b", { kind: "cell", range: region(4, 0), link: { url: "javascript:alert(1)" } })).rejects.toThrow();
+    await s.proposeStructure({ kind: "hyperlink", sheetId: "b", edit: {
+        kind: "cell", range: region(4, 0), previous: null, link: { location: "Alpha!B2" },
+    } }, { branchId: "sug:links", agentRunId: "links" });
+    await s.insertRows("b", 2, 3);
+    await s.acceptBranch("sug:links");
+    expect(read()).toEqual([{ range: region(7, 0), location: "Alpha!B2" }]);
+    await expect(s.editHyperlink("b", { kind: "cell", range: region(7, 0), previous: null, link: { location: "Alpha!B1" } })).rejects.toThrow();
+    await s.insertColumns("a", 0);
+    expect(read()?.[0]?.location).toBe("'Alpha'!C2");
+    await s.undo();
+    expect(read()?.[0]?.location).toBe("Alpha!B2");
+    await s.dispose();
+});

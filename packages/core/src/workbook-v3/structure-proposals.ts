@@ -1,3 +1,4 @@
+import { hyperlinkEditSchema } from "./hyperlinks.js";
 import { shiftWorkbookPrint } from "./print.js";
 import { WorkbookPrintSchema } from "../contracts/workbook.js";
 import { commentEditSchema } from "./comments.js";
@@ -15,6 +16,7 @@ import { workbookTileId } from "./types.js";
 const sheetId = z.string().min(1), index = z.number().int().min(0).max(1048576);
 const newSheetId = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,239}$/);
 const schema = z.discriminatedUnion("kind", [
+    z.strictObject({kind:z.literal("hyperlink"), sheetId, edit:hyperlinkEditSchema}),
     z.strictObject({kind:z.literal("print"), sheetId, print:WorkbookPrintSchema, version:z.string().nullable()}),
     z.strictObject({kind: z.literal("comment"), sheetId, edit:commentEditSchema}),
     z.strictObject({ kind: z.literal("axis"), sheetId, axis: z.enum(["row", "column"]), action: z.enum(["insert", "delete"]),
@@ -103,6 +105,10 @@ export function rebaseSuggestion(op: OpEnvelope, origin: WorkbookProposalOrigin,
                 command = { ...command, indices };
             } else if (command.kind === "print") {
                 command={...command,print:shiftWorkbookPrint(command.print,edit)};
+            } else if (command.kind === "hyperlink" && command.edit.kind === "cell") {
+                const range = workbookV3ShiftRange(command.edit.range,edit);
+                if (!range) return lost;
+                command = {...command,edit:{...command.edit,range}};
             } else if (command.kind === "comment" && "range" in command.edit) {
                 const range = workbookV3ShiftRange(command.edit.range,edit);
                 if (!range) return lost;

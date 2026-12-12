@@ -87,6 +87,9 @@ export function projectWorkbookV3Preview(shared: WorkbookV3SharedData, documentI
     for (const edit of shared.axisEdits ?? []) if (edit.sheetId === object.sheetId) anchor = shiftWorkbookV3DrawingAnchor(anchor, edit, "object:" + object.nodeId);
     return { ...object, anchor } as WorkbookObject;
   });
+  const objectOverrides = new Map(shared.sheets.filter(sheet => sheet.objectHyperlinks).map(sheet => [sheet.sheetId, sheet.objectHyperlinks!]));
+  const replaced = new Set(objects.filter(item => objectOverrides.has(item.sheetId)).map(item => item.nodeId));
+  const objectHyperlinks = [...(native?.objectHyperlinks ?? []).filter(item => !replaced.has(item.nodeId)), ...[...objectOverrides.values()].flat()];
   const charts = (native?.charts ?? []).map(chart => {
     const owner = objects.find(object => object.kind === "chart" && object.chartId === chart.chartId)?.sheetId ?? shared.sheets[0]!.sheetId;
     const visit = (value: unknown): unknown => {
@@ -128,7 +131,7 @@ export function projectWorkbookV3Preview(shared: WorkbookV3SharedData, documentI
   }
   return {
     manifest: { format: "doffi", formatVersion: 1, kind: "workbook", documentId, revision, chunks: [], styles: ["styles/theme.css"], metadata: "metadata.json", annotations: "annotations.json", assets: Object.entries(shared.assets ?? {}).map(([path, asset]) => ({ path, sha256: asset.sha256, mimeType: asset.mimeType })), ...(shared.auxiliaryContent ? { content: "content.html" } : {}) },
-    metadata: { ...(shared.locale ? { locale: shared.locale } : {}), workbook: { calculationMode: "auto", activeSheetId: shared.sheets[0]!.sheetId, ...metadata, dateSystem: shared.dateSystem, ...(shared.cellStyles ? { cellStyles: shared.cellStyles } : {}), numberFormats: (shared.numberFormats ?? []) as unknown as WorkbookMetadata["numberFormats"], names: (shared.definedNames ?? []) as unknown as WorkbookMetadata["names"], sheets, objects, charts, comments } },
+    metadata: { ...(shared.locale ? { locale: shared.locale } : {}), workbook: { calculationMode: "auto", activeSheetId: shared.sheets[0]!.sheetId, ...metadata, dateSystem: shared.dateSystem, ...(shared.cellStyles ? { cellStyles: shared.cellStyles } : {}), numberFormats: (shared.numberFormats ?? []) as unknown as WorkbookMetadata["numberFormats"], names: (shared.definedNames ?? []) as unknown as WorkbookMetadata["names"], sheets, objects, objectHyperlinks, charts, comments } },
     styles: [{ path: "styles/theme.css", css: themeCss }], annotations,
     ...(shared.auxiliaryContent ? { content: { path: "content.html", html: shared.auxiliaryContent } } : {}),
   };

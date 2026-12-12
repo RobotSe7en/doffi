@@ -1,3 +1,5 @@
+import { WorkbookObjectHyperlinkSchema } from "../contracts/workbook.js";
+import { validateWorkbookHyperlink } from "../workbook/hyperlinks.js";
 import { shiftWorkbookPrint } from "./print.js";
 import { threadSchema } from "./comments.js";
 import { WorkbookCellStylesSchema } from "../contracts/workbook-cell-styles.js";
@@ -60,6 +62,8 @@ export function validateWorkbookV3Catalog(value: CatalogChange, shared: Workbook
   const ids = new Set<string>(), names = new Set<string>();
   for (const sheet of value.sheets) {
     const metadata = WorkbookSheetSchema.parse(workbookV3SheetMetadata(sheet));
+    for (const link of metadata.hyperlinks ?? []) validateWorkbookHyperlink(link);
+    for (const link of sheet.objectHyperlinks ?? []) validateWorkbookHyperlink(WorkbookObjectHyperlinkSchema.parse(link));
     if (sheet.commentThreads !== undefined) {
       const existing = shared.sheets.find(s=>s.sheetId===sheet.sheetId);
       if (sheet.commentThreads !== existing?.commentThreads) {
@@ -144,6 +148,10 @@ export function workbookV3ShiftMetadata(value: KernelValue, edit: WorkbookV3Axis
   if (ownOrigin && typeof ownOrigin.row === "number" && typeof ownOrigin.column === "number") origin = ownOrigin;
   const result: Record<string, KernelValue> = {};
   for (const [key, item] of Object.entries(object)) {
+    if (key === "location" && typeof item === "string" && !object.url && rewrite) {
+      result.location = rewrite("=" + item, origin, origin).slice(1);
+      continue;
+    }
     if (edit && key === "print" && item) {
       result.print = shiftWorkbookPrint(item as unknown as import("../contracts/workbook.js").WorkbookPrint,edit) as unknown as KernelValue;
       continue;

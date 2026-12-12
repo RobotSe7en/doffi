@@ -115,6 +115,8 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
   printDialog = false;
   zoomDialog = false;
   seriesDialog = false;
+  linkDialog: { nodeId?: string } | undefined;
+  selectedObject: string | undefined;
   transferDialog: "paste" | "clear" | undefined;
   rulesDialog: "conditional" | "validation" | undefined;
   formulaDialog: "insert" | "names" | "define" | "use" | undefined;
@@ -194,6 +196,7 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
       mode: this.mode,
       chrome: { footer: false, review: false },
       disposeSession: false,
+      onOpenHyperlink: (link, sheetId) => this.config().onOpenHyperlink?.(link, sheetId) ?? false,
       onRequest: (request) => {
         if (this.disposed) return;
         this.config().onRequest?.(request);
@@ -201,7 +204,7 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
         else
           void this.registry
             .executeCommand(
-              request === "format-cells" ? "format-cells" : "print",
+              request === "hyperlinks" ? "hyperlinks" : request === "format-cells" ? "format-cells" : "print",
             )
             .catch(this.report);
       },
@@ -796,6 +799,8 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
       () => editor.sortSelection(true),
       () => state().selection.from.row !== state().selection.to.row,
     );
+    add("hyperlinks", "链接", () => { this.linkDialog = this.selectedObject ? { nodeId: this.selectedObject } : {}; this.notify(); }, false);
+    add("open-hyperlink", "打开链接", () => editor.followHyperlink(this.selectedObject), false, () => !!this.config().onOpenHyperlink);
     whole("insert-function", "插入函数", () => { this.formulaDialog = "insert"; this.notify(); });
     whole("auto-sum", "自动求和", () => autoSum(this));
     whole("names", "名称管理器", () => { this.formulaDialog = "names"; this.notify(); });

@@ -1,3 +1,4 @@
+import { writeCellLinks, writeObjectLinks } from "./hyperlink-patch.js";
 import { builtInPrintNames,writePrintProperties,writePrintOptions } from "./print-patch.js";
 import { patchWorksheetAxisSizes } from "./axis-patch.js";
 import { DocumentError, rewriteWorkbookFormula, projectWorkbookV3Preview, workbookV3SheetMetadata, excelColumnWidthPixels } from "@doffi/core";
@@ -160,7 +161,7 @@ function refreshCounts(source: string, limits: DocumentReadLimits): string {
 }
 
 const worksheetOrder = ["sheetPr", "dimension", "sheetViews", "sheetFormatPr", "cols", "sheetData", "sheetCalcPr", "sheetProtection", "protectedRanges", "scenarios", "autoFilter", "sortState", "dataConsolidate", "customSheetViews", "mergeCells", "phoneticPr", "conditionalFormatting", "dataValidations", "hyperlinks", "printOptions", "pageMargins", "pageSetup", "headerFooter", "rowBreaks", "colBreaks", "customProperties", "cellWatches", "ignoredErrors", "smartTags", "drawing", "legacyDrawing", "legacyDrawingHF", "picture", "oleObjects", "controls", "webPublishItems", "tableParts", "extLst"];
-function patchWorksheetMetadata(source: string, sheet: WorkbookV3Sheet, limits: DocumentReadLimits, axisChanged=false): string {
+function patchWorksheetMetadata(source: string, sheet: WorkbookV3Sheet, limits: DocumentReadLimits, axisChanged=false, hyperlinks?: string): string {
   const metadata = sheet.metadata as unknown as WorkbookSheet | undefined; if (!metadata) return source;
   const stream = parser(source, limits), slots: { name: string; start: number; end: number }[] = [];
   let depth = 0, prefix = "", rootHead = "", rootEnd = -1, slot: typeof slots[number] | undefined;
@@ -179,6 +180,7 @@ function patchWorksheetMetadata(source: string, sheet: WorkbookV3Sheet, limits: 
   replace("autoFilter", metadata.autoFilter ? autoFilter(metadata.autoFilter).replace(/<(\/?)([A-Za-z][\w.-]*)/g, (_all, slash: string, name: string) => `<${slash}${prefix}${name}`) : "");
   replace("mergeCells", metadata.merges.length ? `<${prefix}mergeCells count="${metadata.merges.length}">${metadata.merges.map(range => `<${prefix}mergeCell ref="${rangeRef(range)}"/>`).join("")}</${prefix}mergeCells>` : "");
   const old = slots.find(slot => slot.name === "sheetViews");
+  if (hyperlinks !== undefined) replace("hyperlinks", hyperlinks);
   const wrapped = xml(encodeUtf8(rootHead + (old ? source.slice(old.start, old.end) : "") + `</${prefix}worksheet>`), "worksheet-views.xml", limits, { nodes: 0 });
   let views = child(wrapped, "sheetViews", S); if (!views) { views = node("sheetViews", S, wrapped, {}); wrapped.content.push(views); }
   let view = child(views, "sheetView", S); if (!view) { view = node("sheetView", S, views, { workbookViewId: "0" }); views.content.push(view); }
@@ -388,10 +390,18 @@ export function patchWorkbookStructure(files: Map<string, Uint8Array>, value: Wo
     if (removed.size) {
       const relPath = relationshipPartPath(sheet.nativePart), rels = opc.read(relPath); rels.content.splice(0, rels.content.length, ...rels.content.filter(item => typeof item === "string" || !removed.has(attr(item, "Id", "") ?? ""))); files.set(relPath, encodeUtf8(serializeXml(rels))); source = removeTableReferences(source, removed, limits);
     }
+    const links = (sheet.metadata as unknown as WorkbookSheet | undefined)?.hyperlinks ?? [];
+    const writeLinks = sheet.hyperlinksChanged || (edits.length || renames.length) && links.some(link => link.location !== undefined);
+    const linkXml = writeLinks ? writeCellLinks(files, sheet.nativePart, links, limits) : undefined;
+    if (sheet.objectHyperlinks) {
+      const objects = (shared.nativeMetadata as unknown as { objects?: import("@doffi/core").WorkbookObject[] })?.objects ?? [];
+      for (const relation of opc.relationships(sheet.nativePart).values()) if (!relation.external && relation.type === R + "/drawing")
+        writeObjectLinks(files, relation.target, objects.filter(item => item.sheetId === sheet.sheetId), sheet.objectHyperlinks, limits);
+    }
     const inserted = insertedAxisDimensions(sheet,shared.axisEdits ?? []);
     const streamed = "nativeRows" in sheet && !!sheet.nativeRows && !sheet.sourceNativePart;
     if (streamed) insertedRows.set(sheet.nativePart, inserted.filter(size=>size.axis==="row"));
-    files.set(sheet.nativePart, encodeUtf8(patchWorksheetAxisSizes(patchWorksheetMetadata(source, sheet, limits, edits.some(edit=>edit.sheetId===sheet.sheetId)), streamed ? inserted.filter(size=>size.axis==="column") : inserted)));
+    files.set(sheet.nativePart, encodeUtf8(patchWorksheetAxisSizes(patchWorksheetMetadata(source, sheet, limits, edits.some(edit=>edit.sheetId===sheet.sheetId), linkXml), streamed ? inserted.filter(size=>size.axis==="column") : inserted)));
   }
   files.set("[Content_Types].xml", encodeUtf8(serializeXml(types)));
   const reachable = reachableParts(files, limits);

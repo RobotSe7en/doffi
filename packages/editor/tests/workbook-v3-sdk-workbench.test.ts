@@ -461,3 +461,30 @@ it("round-trips safe HTML, skips blanks, and clears selected categories through 
     expect(h.errors).toEqual([]);
   } finally { await h.close(); }
 });
+
+it("edits hyperlinks and delegates navigation to the latest host grant", async () => {
+  const h = await createWorkbenchV3Browser({ entry });
+  try {
+    await h.page.evaluate(async () => {
+      const w = window as unknown as Record<string, any>, { wb } = w.book = await w.createBook();
+      await wb.executeCommand("hyperlinks");
+    });
+    const dialog = h.page.getByRole("dialog", { name: "超链接" });
+    await dialog.getByRole("textbox", { name: "目标位置" }).fill("Sheet2!B7");
+    await dialog.getByRole("button", { name: "保存链接" }).click();
+    await dialog.waitFor({ state: "detached" });
+    const result = await h.page.evaluate(async () => {
+      const { wb, session } = (window as unknown as Record<string, any>).book;
+      let rejected = false, calls = 0;
+      try { await wb.editor.followHyperlink(); } catch { rejected = true; }
+      const before = wb.editor.surface.sheetId;
+      wb.update({ onOpenHyperlink: (link: { location?: string }) => { calls++; return link.location === "Sheet2!B7"; } });
+      await wb.executeCommand("open-hyperlink");
+      const after = wb.editor.surface.sheetId, current = wb.editor.selection.from;
+      await wb.dispose(); await session.dispose();
+      return { rejected, calls, before, after, current };
+    });
+    expect(result).toEqual({ rejected: true, calls: 1, before: "s1", after: "s2", current: { row: 6, column: 1 } });
+    expect(h.errors).toEqual([]);
+  } finally { await h.close(); }
+});

@@ -1,3 +1,4 @@
+import { editWorkbookLink, hyperlinkEditSchema, type WorkbookHyperlinkEdit } from "./hyperlinks.js";
 import { clearContent, planContentTransfer, destinationArea, containsPoint, encloses, overlap } from "./range-content.js";
 import type { WorkbookClearOptions, WorkbookGridPaste, WorkbookPasteOptions, WorkbookPasteTarget } from "./range-content.js";
 import { ownWorkbookRecord, areaKey } from "./owned-record.js";
@@ -2165,6 +2166,11 @@ export class WorkbookKernelSession {
         const mapped = this.projectProposal(op);
         return { ...mapped, operation: ownOperation(mapped.operation) };
     }
+    editHyperlink(sheetId: string, input: WorkbookHyperlinkEdit): Promise<void> {
+        const edit = hyperlinkEditSchema.parse(input);
+        if (this.options.actorKind === "agent") return this.proposeStructure({ kind: "hyperlink", sheetId, edit });
+        return this.mutate(() => this.structuralEdit(catalog => editWorkbookLink(catalog, this.engine.shared, sheetId, edit)));
+    }
     editComment(sheetId:string, input:WorkbookV3CommentEdit):Promise<void> {
         const command = {kind:"comment",sheetId,edit:commentEditSchema.parse(input)} as const;
         if (this.options.actorKind === "agent") return this.proposeStructure(command);
@@ -2185,6 +2191,7 @@ export class WorkbookKernelSession {
      * supplies a trusted catalog, source part, or executable transaction. */
     private async collectStructure(command: WorkbookStructureCommand): Promise<void> {
         switch (command.kind) {
+            case "hyperlink": return this.structuralEdit(catalog => editWorkbookLink(catalog, this.engine.shared, command.sheetId, command.edit));
             case "print":return this.structuralEdit(catalog=>changePrint(catalog,command.sheetId,command.print,command.version));
             case "comment": return this.structuralEdit(catalog=>editWorkbookComments(catalog,command));
             case "axis": return this.changeAxisNow(command.sheetId, command.axis, command.action, command.index, command.count, command.formatSource);

@@ -47,3 +47,34 @@ it("persists a sheet-local name and its recalculated formula after native reopen
     expect(cell.value).toBe(12);
     await reopened.session.dispose();
 });
+
+it("persists cell and drawing destinations independently, including edits and deletion", async () => {
+    const book = await open("08-images-shapes");
+    const links = async (target: Awaited<ReturnType<typeof open>>) => {
+        const { workbookLinkAt } = await import("@doffi/core");
+        const shared = target.session.getStyles().workbook;
+        const { objects } = shared.nativeMetadata as unknown as import("@doffi/core").WorkbookMetadata;
+        const nodeId = objects!.find(item => item.sheetId === target.sheetId)!.nodeId;
+        return { nodeId, cell: workbookLinkAt(shared, target.sheetId, { row: 0, column: 0 }),
+            object: workbookLinkAt(shared, target.sheetId, { nodeId }) };
+    };
+    const range = { from: { row: 0, column: 0 }, to: { row: 0, column: 0 } };
+    const { nodeId } = await links(book);
+    await book.session.editHyperlink(book.sheetId, { kind: "cell", range, link: {
+        url: "https://example.org/?a=5&b=10", tooltip: "Sales & accounting", display: "Budget",
+    } });
+    await book.session.editHyperlink(book.sheetId, { kind: "object", nodeId, link: { location: "A1", tooltip: "Header" } });
+    const reopened = await open(await book.save());
+    const first = await links(reopened);
+    expect(first.cell).toMatchObject({ url: "https://example.org/?a=5&b=10", tooltip: "Sales & accounting", display: "Budget" });
+    expect(first.object).toMatchObject({ location: "A1", tooltip: "Header" });
+    await reopened.session.editHyperlink(reopened.sheetId, { kind: "cell", range, link: { location: "B2" } });
+    await reopened.session.editHyperlink(reopened.sheetId, { kind: "object", nodeId: first.nodeId });
+    const edited = await open(await reopened.save());
+    expect((await links(edited)).cell).toMatchObject({ location: "B2" });
+    expect((await links(edited)).object).toBeUndefined();
+    await edited.session.clearRanges([{ ...range, sheetId: edited.sheetId }], { hyperlinks: true });
+    const cleared = await open(await edited.save());
+    expect((await links(cleared)).cell).toBeUndefined();
+    await cleared.session.dispose();
+});
