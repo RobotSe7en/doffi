@@ -1,6 +1,6 @@
 import { wordPageSetup } from "../word-grid.js";
-import { DocumentError, encodeThemeCss, isDocumentTextBoundary, wordNodeHtml } from "@doffi/core";
-import type { WordKernelSession, WordNodeView, WordChunkView, WordMetadata, WordSourceNode, WordStyles } from "@doffi/core";
+import { DocumentError, encodeThemeCss, isDocumentTextBoundary } from "@doffi/core";
+import type { WordChunkDescriptor, WordKernelSession, WordNodeView, WordChunkView, WordMetadata, WordSourceNode, WordStyles } from "@doffi/core";
 import { abortableWordRead, wordMeasureCancelled } from "./cancel.js";
 import { pageFlow } from "../flow.js";
 import { columnFlow } from "../column-flow.js";
@@ -38,13 +38,18 @@ export interface WordMeasurePoolOptions {
   readonly captureTocLabels?: readonly string[];
 }
 interface Job { controller: AbortController; id: string; priority: WordMeasurePriority; sequence: number; cancelled: boolean; resolve(result: WordMeasuredChunk): void; reject(error: unknown): void; promise: Promise<WordMeasuredChunk> }
-interface ReuseContext { readonly metadata: unknown; readonly themeCss: string; readonly key: string; readonly signatures: readonly string[]; readonly boundaries: readonly string[] }
+interface ReuseContext {
+  readonly metadata: unknown;
+  readonly themeCss: string;
+  readonly descriptor: WordChunkDescriptor;
+  readonly versions: readonly symbol[];
+}
 interface MeasuredSource extends ReuseContext { readonly result: WordMeasuredChunk; readonly advances: ReadonlyMap<number, number>; readonly fonts: readonly { from: number; to: number; values: readonly FontResolution[] }[] }
 interface FloatingTableContext {
   readonly ownerChunkId: string; readonly node: WordNodeView; readonly record?: WordChunkView["records"][number];
   readonly leftPx: number; readonly topPx: number; readonly widthPx: number; readonly heightPx: number; readonly bottomDistancePx: number; readonly remainingChunks: number;
 }
-interface Progress { sectionIndex?: number; hasHiddenText: boolean; floatingDrawingIds: Set<string>; context?: ReuseContext; previous?: MeasuredSource; advances: Map<number, number>; fontSamples: { from: number; to: number; values: readonly FontResolution[] }[]; nodes: readonly WordNodeView[]; cursor: number; row: number; rowBatchLimit: number; rowHeightPx?: number; advance: number; initialInset: number; fragments: WordPageFragment[]; blocks: WordBlockMetrics[]; numbering: ReturnType<typeof wordChunkNumberingStarts>; fonts: Map<string, FontResolution> }
+interface Progress { reuseFrom: number; sectionIndex?: number; hasHiddenText: boolean; floatingDrawingIds: Set<string>; context?: ReuseContext; previous?: MeasuredSource; advances: Map<number, number>; fontSamples: { from: number; to: number; values: readonly FontResolution[] }[]; nodes: readonly WordNodeView[]; cursor: number; row: number; rowBatchLimit: number; rowHeightPx?: number; advance: number; initialInset: number; fragments: WordPageFragment[]; blocks: WordBlockMetrics[]; numbering: ReturnType<typeof wordChunkNumberingStarts>; fonts: Map<string, FontResolution> }
 const cancelled = wordMeasureCancelled;
 
 /** Capture only the intersecting text/rows. No full-table clone is attached to
@@ -564,15 +569,21 @@ export class OffscreenMeasurePool {
       const tableContexts = await this.precedingTableContexts(job, view); if (job.cancelled || this.disposed) return undefined;
       if (tableContexts.length) this.floatingTableContexts.set(job.id, tableContexts); else this.floatingTableContexts.delete(job.id);
       const numbering = wordChunkNumberingStarts(view, currentStyles, this.index.descriptor(job.id));
-      const context = tableContexts.length || this.index.sectionBoundaries(job.id)?.size ? undefined : this.reuseContext(view, numbering);
+      const context = tableContexts.length || this.index.sectionBoundaries(job.id)?.size ? undefined : this.reuseContext(view);
       const prior = this.measuredSources.get(job.id);
-      const previous = context && prior && prior.metadata === context.metadata && prior.themeCss === context.themeCss && prior.key === context.key && prior.signatures.length === context.signatures.length ? prior : undefined;
+      const previous = context && prior && prior.metadata === context.metadata && prior.themeCss === context.themeCss &&
+        prior.descriptor === context.descriptor && prior.versions.length === context.versions.length ? prior : undefined;
+      // Compute the stable suffix once per measurement. The version of a
+      // preceding block may change for pure text only. Changes to paragraph
+      // boundary formatting or records retire the entire source context.
+      let reuseFrom = view.blocks.length;
+      if (previous && context) while (reuseFrom && previous.versions[reuseFrom - 1] === context.versions[reuseFrom - 1]) reuseFrom--;
       const floatingDrawingIds = new Set(view.records.flatMap(record => {
         if (record.field !== "drawings") return [];
         const drawing = record.value as unknown as NonNullable<WordMetadata["drawings"]>[number];
         return drawing.layout.mode === "floating" && drawing.layout.wrap !== "none" ? [drawing.nodeId] : [];
       }));
-      progress = { hasHiddenText: false, floatingDrawingIds, ...(context ? { context } : {}), ...(previous ? { previous } : {}), advances: new Map([[0, 0]]), fontSamples: [], nodes: view.blocks, cursor: 0, row: 0, rowBatchLimit: MAX_TABLE_UNIT_ROWS, advance: 0, initialInset: this.index.chunkStartInset(job.id), fragments: [], blocks: [], numbering, fonts: new Map() };
+      progress = { reuseFrom, hasHiddenText: false, floatingDrawingIds, ...(context ? { context } : {}), ...(previous ? { previous } : {}), advances: new Map([[0, 0]]), fontSamples: [], nodes: view.blocks, cursor: 0, row: 0, rowBatchLimit: MAX_TABLE_UNIT_ROWS, advance: 0, initialInset: this.index.chunkStartInset(job.id), fragments: [], blocks: [], numbering, fonts: new Map() };
       this.progress.set(job.id, progress);
     }
     if (this.reuseSuffix(progress)) return this.completed(job.id, progress);
@@ -946,12 +957,12 @@ export class OffscreenMeasurePool {
       if (id === last) break;
     }
   }
-  private reuseContext(view: WordChunkView, numbering: Progress["numbering"]): ReuseContext | undefined {
+  private reuseContext(view: WordChunkView): ReuseContext | undefined {
     if (!this.options.reuseUnchangedSuffix || view.blocks.length > 64 || hasWordSequenceFields(view)) return undefined;
     for (const record of view.records) {
       if (record.field === "drawings") {
         // An inline picture is an atomic run with no wrap or story
-        // dependencies. Full drawing data participates in the key below.
+        // dependencies. Any drawing-register mutation retires the source.
         const drawing = record.value as unknown as NonNullable<WordMetadata["drawings"]>[number];
         if (drawing.kind !== "image" || drawing.layout.mode !== "inline") return undefined;
       } else if (["noteReferences", "nativeFragments", "section-review"].includes(record.field)) return undefined;
@@ -961,22 +972,16 @@ export class OffscreenMeasurePool {
     if (view.blocks.some(node => floatingTableSource(node, styles)) || styles.themeCss.includes("--word-table-floating") && view.blocks.some(node => node.tagName === "table")) return undefined;
     const stack = [...view.blocks]; let cost = 0, units = 0;
     while (stack.length) { const node = stack.pop()!; cost += 1 + (node.runs?.length ?? 0); units += node.text?.length ?? 0; if (cost > 4000 || units > 100000 || node.properties.continuationOf || node.properties.continuationNext) return undefined; stack.push(...node.children); }
-    // Use actual paragraph counter inputs, not the outgoing transforms or
-    // cold-chunk hints. Legacy global sequence fields can still read seqStart.
-    const key = JSON.stringify([descriptor.sectionIndex, descriptor.rootNodeId, descriptor.ownerNodeId, descriptor.tableRows,
-      descriptor.seqStart, view.records, [...numbering], view.nodes.get(descriptor.rootNodeId)?.properties.styleAncestry]);
-    return { metadata: styles.word.metadata, themeCss: styles.themeCss, key, signatures: view.blocks.map(node => wordNodeHtml(node)),
-      boundaries: view.blocks.map(node => JSON.stringify([node.nodeId, node.kind, node.tagName, node.attributes])) };
+    return { metadata: styles.word.metadata, themeCss: styles.themeCss, descriptor,
+      versions: this.session.layoutBlockVersions(view) };
   }
   private reuseSuffix(progress: Progress): boolean {
-    const old = progress.previous, context = progress.context, cursor = progress.cursor;
-    if (!old || !context || progress.row || cursor >= progress.nodes.length) return false;
+    const old = progress.previous, cursor = progress.cursor;
+    if (!old || progress.row || cursor < progress.reuseFrom || cursor >= progress.nodes.length) return false;
     const advance = old.advances.get(cursor); if (advance === undefined) return false;
     const pitch = this.index.pitchForChunk(old.result.chunkId), delta = progress.advance - advance;
     const absoluteDelta = progress.initialInset + delta - (old.result.metrics.startInsetPx ?? 0), pages = Math.round(absoluteDelta / pitch);
     if (Math.abs(absoluteDelta - pages * pitch) >= 0.000001) return false;
-    if (cursor && context.boundaries[cursor - 1] !== old.boundaries[cursor - 1]) return false;
-    for (let i = cursor; i < context.signatures.length; i++) if (context.signatures[i] !== old.signatures[i]) return false;
     const ids = new Set(progress.nodes.slice(cursor).map(node => node.nodeId));
     progress.blocks.push(...old.result.metrics.blocks.filter(block => ids.has(block.blockId)).map(block => !delta && !pages ? block : { ...block, startPage: block.startPage + pages, endPage: block.endPage + pages, relTopPx: block.relTopPx + delta }));
     progress.fragments.push(...old.result.fragments.filter(fragment => ids.has(fragment.blockId)).map(fragment => !delta && !pages ? fragment : { ...fragment, page: fragment.page + pages, ...(fragment.tableOffsetPx === undefined ? {} : { tableOffsetPx: fragment.tableOffsetPx + delta }), ...(fragment.tableEndPx === undefined ? {} : { tableEndPx: fragment.tableEndPx + delta }) }));

@@ -50,6 +50,7 @@ import { reviewWordTableStructures } from "./table-review.js";
 import { wordTableLayout } from "./table-layout.js";
 import { wordCssProperties, wordSequenceEffect } from "./chunk-model.js";
 import { projectWordChunk, WordTextIndex } from "./block-projection.js";
+import { WordLayoutVersions } from "./layout-versions.js";
 import { readWordStyles, setWordStyles, wordStore, wordValue } from "./storage.js";
 import { cleanWordClipboardText, wordParagraphContentEnd, WORD_V3_OBJECT, WORD_V3_SEPARATOR } from "./types.js";
 import type { WordParagraphItemRange, WordRecord, WordChunkDescriptor, WordClipboardContent, WordClipboardParagraph, WordClipboardRange, WordClipboardRun, WordPasteMode, WordAnnotation, WordAnnotationView, WordChunkView, WordEmbed, WordInlineOrigin, WordNodeView, WordPackageStore, WordSourceElement, WordStyles } from "./types.js";
@@ -332,6 +333,7 @@ export class WordKernelSession {
   private readonly loaded = new Map<string, Loaded>();
   private readonly chunkOrder = new Map<string, number>();
   private readonly definitionRecords = new Map<string, readonly WordRecord[]>();
+  private readonly layoutVersions = new WordLayoutVersions();
   private readonly readPins = new Set<() => ReadonlySet<string>>();
   private readonly reviewSources = new Set<string>();
   private readonly releasing = new Map<string, Promise<boolean>>();
@@ -451,6 +453,10 @@ export class WordKernelSession {
   getStyles(): WordStyles {
     this.ready();
     return this.styles;
+  }
+  /** Session-local identities for measured top-level blocks. */
+  layoutBlockVersions(view: WordChunkView): readonly symbol[] {
+    return this.layoutVersions.forView(view);
   }
   getChunk(chunkId: string): WordChunkView | undefined {
     return this.loaded.get(chunkId)?.view;
@@ -591,11 +597,13 @@ export class WordKernelSession {
       this.pendingLoads.delete(chunkId);
     }
   }
-  private cache(projection: ChunkProjectionSnapshot, inspectTables = true, inspectDefinitions = true): Loaded {
+  private cache(projection: ChunkProjectionSnapshot, inspectTables = true, inspectDefinitions = true, operations?: readonly OpEnvelope[]): Loaded {
     const index = new WordTextIndex(projection), value = { projection, view: projectWordChunk(projection, this.styles, index), index };
     const assets = wordChunkAssetReferences(value.view).filter(ref => !this.styles.word.assets[ref.path]);
     if (assets.length)
       this.styles = setWordStyles(this.styles.tokens, this.styles.themeCss, { ...this.styles.word, assets: { ...this.styles.word.assets, ...Object.fromEntries(assets.map(ref => [ref.path, ref])) } });
+    const previous = this.loaded.get(projection.chunkId);
+    if (previous && operations && this.ownBranch() === "main") this.layoutVersions.advance(previous, value, operations);
     this.loaded.set(projection.chunkId, value);
     if (this.reviewSources.has(projection.chunkId) && !value.view.records.some(record => record.field === "revisions"))
       this.reviewSources.delete(projection.chunkId);
@@ -705,13 +713,18 @@ export class WordKernelSession {
   private ownBranch(): BranchId {
     return this.options.actorKind === "agent" && this.options.collaborationMode !== "direct_commit" ? `sug:${this.options.agentRunId ?? this.options.actorId}` : "main";
   }
-  private async refresh(chunkIds: readonly string[], inspectTables: boolean, inspectDefinitions: boolean): Promise<void> {
-    for (const chunkId of chunkIds)
-      if (this.loaded.has(chunkId))
-        for (const chunk of (await this.client.querySemanticSlice({ chunkIds: [chunkId], branchId: this.ownBranch() })).chunks)
-          this.cache(chunk, inspectTables, inspectDefinitions);
+  private async refresh(chunkIds: readonly string[], inspectTables: boolean, inspectDefinitions: boolean,
+    changes: ReadonlyMap<string, readonly OpEnvelope[]>, local: boolean): Promise<void> {
+    for (const chunkId of chunkIds) if (this.loaded.has(chunkId)) {
+      const operations = changes.get(chunkId);
+      // A remote main frame can resolve deferred operations or a competing
+      // review decision. Its effect need not be limited to the incoming IDs.
+      const safe = local || operations?.every(op => op.branchId !== "main");
+      for (const chunk of (await this.client.querySemanticSlice({ chunkIds: [chunkId], branchId: this.ownBranch() })).chunks)
+        this.cache(chunk, inspectTables, inspectDefinitions, safe ? operations : undefined);
+    }
   }
-  private async persist(operations: readonly OpEnvelope[]): Promise<void> {
+  private async persist(operations: readonly OpEnvelope[]): Promise<ReadonlyMap<string, readonly OpEnvelope[]>> {
     const chunks = new Map<string, OpEnvelope[]>();
     for (const op of operations) {
       this.syncHistory.observe(op);
@@ -744,6 +757,7 @@ export class WordKernelSession {
       await this.store.writeChunkDelta(id, encodeOpLogFrame(ops));
     for (const op of operations) if (op.payload.kind === "suggestion-status")
       for (const id of op.payload.hunkIds) this.pendingOperations.delete(id);
+    return chunks;
   }
   private operationMayIntroduceTable(operation: OpEnvelope): boolean {
     const payload = operation.payload;
@@ -769,14 +783,18 @@ export class WordKernelSession {
   }
   private async finish(result: KernelApplyResult, broadcast = true): Promise<void> {
     this.observe(result.operations);
-    await this.persist(result.operations);
+    const changes = await this.persist(result.operations);
     const inspectTables = result.operations.some(({ payload }) =>
       payload.kind === "tree-create" || payload.kind === "tree-move" || payload.kind === "tree-delete" ||
       payload.kind === "suggestion-status" || (payload.kind === "map-set" || payload.kind === "map-delete") &&
       (payload.key === "tagName" || payload.key === "opaque" || payload.key === "embeds"));
     const inspectDefinitions = result.operations.some(({ payload }) =>
       payload.kind === "suggestion-status" || (payload.kind === "map-set" || payload.kind === "map-delete") && payload.key.startsWith("record:"));
-    await this.refresh(result.changedChunkIds, inspectTables, inspectDefinitions);
+    await this.refresh(result.changedChunkIds, inspectTables, inspectDefinitions, changes, broadcast);
+    for (const id of this.derivedChangedChunks) {
+      const view = this.loaded.get(id)?.view;
+      if (view) this.layoutVersions.invalidate(view);
+    }
     if (result.changedChunkIds.length || this.derivedChangedChunks.size) {
       const ids = Object.freeze([...new Set([...result.changedChunkIds, ...this.derivedChangedChunks])]); this.derivedChangedChunks.clear();
       for (const listener of this.changeListeners) listener(ids);

@@ -183,17 +183,30 @@ it("reuses an unchanged suffix during review with an inline picture and rejects 
       const agent = w.wordV3.createWordKernelSession({...shared,actorKind:"agent",actorId:"agent",agentRunId:"probe",transport:relay.createTransport()});
       await agent.open();
       try {
-        const tail = ()=>e.canvas.measurePool.get("s0.c0").fragments.find((f:any)=>f.blockId==="p17");
-        const original = tail(), picture = session.getDrawings()[0];
-        await agent.insertText("p0",0,"建议");await e.idle();
-        await e.collaboration.acceptBranch("sug:probe");
-        const accepted = (await session.readParagraph("p0")).text.startsWith("建议");
+        const fragment = (id:string)=>e.canvas.measurePool.get("s0.c0").fragments.find((f:any)=>f.blockId===id);
+        const tail = ()=>fragment("p17");
+        const original = tail(), picture = session.getDrawings()[0], retained = [];
+        for (const [i,method] of ["acceptHunk","rejectBranch","rejectHunk","acceptBranch"].entries()) {
+          await agent.insertText("p0",0,"建议"+i);await e.idle();
+          const hunk = session.getChunk("s0.c0").suggestions.find((h:any)=>h.status==="pending");
+          await e.collaboration[method](hunk.branchId,hunk.hunkId);
+          retained.push(!!original && tail()===original);
+        }
+        const text = (await session.readParagraph("p0")).text;
+        const accepted = text.startsWith("建议") && text.includes("建议0") && text.includes("建议3") && !text.includes("建议1") && !text.includes("建议2");
+        const prior = fragment("p13");
+        await e.run(async()=>{
+          await session.insertText("p13",0,"远");
+          await session.insertText("p0",0,"近");
+        });
+        await e.idle();
+        const coalesced = !!prior && !!fragment("p13") && fragment("p13")!==prior;
         const reused = !!original && tail()===original;
         await session.updateDrawing(picture.nodeId,{geometry:{...picture.geometry,width:75,height:62}});
         await e.idle();
-        return {accepted,reused,remeasured:!!tail() && tail()!==original};
+        return {accepted,retained,coalesced,reused,remeasured:!!tail() && tail()!==original};
       } finally {await agent.dispose();await e.dispose();await session.dispose();}
     },await wordStoreData(await syntheticWordV3EditorStore(46)));
-    expect(result).toEqual({accepted:true,reused:true,remeasured:true});
+    expect(result).toEqual({accepted:true,retained:[true,true,true,true],coalesced:true,reused:true,remeasured:true});
   } finally {await harness.close();}
 },20000);
