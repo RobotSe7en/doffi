@@ -205,6 +205,10 @@ it("keeps table options, diagonal borders, row/column dimensions and native char
       maximum: 10,
     });
     await expect(s.setChartAppearance(chunkId, chart, { minimum: 99 })).rejects.toThrow();
+    await s.setChartData(chunkId, chart, {
+      categories: ["first", "second"],
+      series: [{seriesId:"s1",name:"Revised sales",values:[4,7]}],
+    }, { expectedDataVersion: null });
     await s.flush();
     let current = store;
     for (let i = 0; i < 2; i++) {
@@ -221,6 +225,8 @@ it("keeps table options, diagonal borders, row/column dimensions and native char
       ])
         expect(xml("slides/slide1")).toContain(token);
       expect(xml("charts/chart1")).toContain("Trend");
+      expect(xml("charts/chart1")).toContain("Revised sales");
+      expect(xml("charts/chart1")).toContain("<c:v>7</c:v>");
       expect(xml("charts/chart1")).toContain("<c:majorGridlines");
       expect(xml("charts/chart1")).toContain("<c:lineChart>");
       current = target;

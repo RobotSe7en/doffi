@@ -63,7 +63,7 @@ export class PresentationV3Editor {
   private drag: Drag | undefined;
   private dragFrame = 0;
   private input: PresentationV3TextInput | undefined;
-  private fontAuditSource: { readonly chunkId: string; readonly styles: ReturnType<PresentationKernelSession["getStyles"]>; readonly declarations: ReadonlySet<string> } | undefined;
+  private fontAuditSource: { readonly chunkId: string; readonly styles: ReturnType<PresentationKernelSession["getStyles"]>; readonly formatRevision: number } | undefined;
   private readonly previewStyles = new Map<HTMLElement, string | null>();
   private queue: Promise<unknown> = Promise.resolve();
   private disposed = false;
@@ -394,22 +394,16 @@ export class PresentationV3Editor {
   select(nodeIds: readonly string[]): void { this.previewTextFormat(null); const available = new Set((this.stage.activeChunkId ? this.session.getSlide(this.stage.activeChunkId)?.objects : [])?.map(object => object.nodeId) ?? []); this.selected.clear(); nodeIds.forEach(id => { if (available.has(id)) this.selected.add(id); }); if (!this.activeTableCell || !this.selected.has(this.activeTableCell.tableNodeId)) this.activeTableCell = null; this.options.onSelectionChange?.(this.selectedNodeIds); this.decorate(); this.emit(); const id = this.selectedNodeIds[0]; if (id) this.session.sendPresence({ chunkId: this.stage.activeChunkId!, anchor: { kind: "node-item", nodeId: id }, status: "idle" }); }
   private onSlide(view: SlideChunkView): void {
     this.highlightComment(view);
-    if (this.stage.scene?.view === view) this.fontAuditSource = {chunkId:view.chunkId,styles:this.session.getStyles(),declarations:this.fontDeclarations(view)};
+    if (this.stage.scene?.view === view) this.fontAuditSource = {chunkId:view.chunkId,styles:this.session.getStyles(),formatRevision:this.session.loadedChunk(view.chunkId).formatRevision};
     else this.auditSourceFonts(view);
     this.thumbnails?.setActive(view.chunkId); const stories = view.records.stories as unknown as readonly { kind: string; rootNodeId: string; bodyNodeId?: string }[] | undefined, notes = stories?.find(s => s.kind === "notes");
     if (this.notes && this.element.ownerDocument.activeElement !== this.notes) this.notes.value = notes ? view.nodes.get(notes.bodyNodeId ?? notes.rootNodeId)?.text ?? "" : "";
     for (const id of this.selected) if (!view.nodes.has(id)) this.selected.delete(id); this.refreshTableCell(); this.decorate(); this.renderCollaboration(); this.emit();
   }
-  private fontDeclarations(view: SlideChunkView): Set<string> {
-    const declarations = new Set<string>();
-    for (const node of view.nodes.values()) declarations.add(JSON.stringify([node.tagName, node.attributes.class ?? "", node.attributes.style ?? ""]));
-    for (const mark of view.projection.marks) if (mark.value !== null) declarations.add(JSON.stringify([mark.key, mark.value]));
-    return declarations;
-  }
   private auditSourceFonts(view: SlideChunkView, force = false): void {
-    const styles = this.session.getStyles(), declarations = this.fontDeclarations(view);
-    const prior = this.fontAuditSource, changed = !prior || prior.chunkId !== view.chunkId || prior.styles !== styles || prior.declarations.size !== declarations.size || [...declarations].some(value => !prior.declarations.has(value));
-    this.fontAuditSource = { chunkId: view.chunkId, styles, declarations };
+    const styles = this.session.getStyles(), formatRevision = this.session.loadedChunk(view.chunkId).formatRevision;
+    const prior = this.fontAuditSource, changed = !prior || prior.chunkId !== view.chunkId || prior.styles !== styles || prior.formatRevision !== formatRevision;
+    this.fontAuditSource = { chunkId: view.chunkId, styles, formatRevision };
     // Text offsets and character contents may move during native typing without
     // changing any font/style declaration. Explicit formatting still forces an
     // audit, while a different slide, stylesheet or declaration is never skipped.

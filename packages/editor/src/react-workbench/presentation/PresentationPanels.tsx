@@ -358,7 +358,7 @@ export function PresentationPanels({ runtime, children }: PresentationPanelsProp
           onSubmit={() => chartSubmit.current?.() ?? Promise.resolve()}
         >
           <ChartForm
-            current={chartRequest}
+            current={chart?.chunkId === chartRequest.chunkId && chart.chart.chartId === chartRequest.chart.chartId ? chart : chartRequest}
             runtime={runtime}
             disabled={false}
             includeApply={false}

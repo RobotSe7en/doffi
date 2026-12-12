@@ -25,7 +25,7 @@ import type { ChunkManifest } from "../chunk-package/schema.js";
 import { createKernelClient } from "../worker/kernel-worker-client.js";
 import type { KernelClient, KernelClientOptions } from "../worker/kernel-worker-client.js";
 import type { ActorPresence, BranchId, ChunkProjectionSnapshot, ItemId, ItemRangeAnchor, ItemSpan, KernelActorOptions, KernelApplyResult, KernelMarkKey, KernelOpOptions, KernelOpPayload, KernelValue, OpEnvelope, SyncTransport, SuggestionHunk } from "../kernel/types.js";
-import type { PresentationMetadata, PresentationObject } from "../contracts/presentation.js";
+import { PresentationDataSetSchema, type PresentationMetadata, type PresentationObject } from "../contracts/presentation.js";
 import { presentationPositionBetween, presentationPositionValid, validatePresentationSharedData } from "./schema.js";
 import { presentationStore, readPresentationBase, setPresentationStyles } from "./storage.js";
 import { projectSlideChunk, SlideTextIndex, slideMarkStyle, slideMarksStyle } from "./slide-projection.js";
@@ -98,6 +98,8 @@ export interface PresentationTextBoxProperties {
     readonly anchor?: "t" | "ctr" | "b" | null;
 }
 interface Loaded {
+    /** Stays unchanged for plain native typing. */
+    formatRevision: number;
     readonly projection: ChunkProjectionSnapshot;
     readonly index: SlideTextIndex;
     readonly view: SlideChunkView;
@@ -130,6 +132,9 @@ function validatePresentationTextFormat(format: PresentationTextFormat): void {
 }
 const imported = (op: OpEnvelope): boolean => op.actorKind === "system" && op.opId.actor.startsWith("presentation-import:");
 const key = itemKey;
+function nodeKey(chunkId: string, nodeId: string): string {
+    return chunkId.length + ":" + chunkId + nodeId.length + ":" + nodeId;
+}
 class SlideTransaction {
     readonly operations: OpEnvelope[] = [];
     readonly inverse: Inverse[] = [];
@@ -139,16 +144,16 @@ class SlideTransaction {
     constructor(readonly session: PresentationKernelSession, readonly options: KernelOpOptions = {}) { }
     op(chunkId: string, payload: KernelOpPayload, inverse?: KernelOpPayload): OpEnvelope { const op = this.session.allocate(chunkId, payload, this.options); this.operations.push(op); if (inverse)
         this.inverse.unshift({ chunkId, payload: inverse }); return op; }
-    set(chunkId: string, nodeId: string, field: string, value: KernelValue): void { const id = JSON.stringify([chunkId, nodeId, field]), previous = this.registers.has(id) ? this.registers.get(id) : this.session.loadedChunk(chunkId).projection.properties[nodeId]?.[field]; this.registers.set(id, value); this.op(chunkId, { kind: "map-set", nodeId, key: field, value }, previous === undefined ? { kind: "map-delete", nodeId, key: field } : { kind: "map-set", nodeId, key: field, value: previous }); }
+    set(chunkId: string, nodeId: string, field: string, value: KernelValue): void { const id = nodeKey(chunkId, nodeId) + field, previous = this.registers.has(id) ? this.registers.get(id) : this.session.loadedChunk(chunkId).projection.properties[nodeId]?.[field]; this.registers.set(id, value); this.op(chunkId, { kind: "map-set", nodeId, key: field, value }, previous === undefined ? { kind: "map-delete", nodeId, key: field } : { kind: "map-set", nodeId, key: field, value: previous }); }
     remove(chunkId: string, nodeId: string, field: string): void {
-        const id = JSON.stringify([chunkId, nodeId, field]), previous = this.registers.has(id) ? this.registers.get(id) : this.session.loadedChunk(chunkId).projection.properties[nodeId]?.[field];
+        const id = nodeKey(chunkId, nodeId) + field, previous = this.registers.has(id) ? this.registers.get(id) : this.session.loadedChunk(chunkId).projection.properties[nodeId]?.[field];
         this.registers.set(id, undefined);
         if (previous !== undefined) this.op(chunkId, { kind: "map-delete", nodeId, key: field }, { kind: "map-set", nodeId, key: field, value: previous });
     }
-    create(chunkId: string, nodeId: string, parentId: string | null, position: string, tagName: string): void { this.locations.set(JSON.stringify([chunkId, nodeId]), { parentId, position }); this.op(chunkId, { kind: "tree-create", nodeId, parentId, position, nodeKind: tagName === "#text" ? "text" : "element" }, { kind: "tree-delete", nodeId, deleted: true }); this.set(chunkId, nodeId, "tagName", tagName); this.set(chunkId, nodeId, "sourceIdentity", tagName !== "#text"); if (tagName !== "#text")
+    create(chunkId: string, nodeId: string, parentId: string | null, position: string, tagName: string): void { this.locations.set(nodeKey(chunkId, nodeId), { parentId, position }); this.op(chunkId, { kind: "tree-create", nodeId, parentId, position, nodeKind: tagName === "#text" ? "text" : "element" }, { kind: "tree-delete", nodeId, deleted: true }); this.set(chunkId, nodeId, "tagName", tagName); this.set(chunkId, nodeId, "sourceIdentity", tagName !== "#text"); if (tagName !== "#text")
         this.set(chunkId, nodeId, "attr:data-node-id", nodeId); }
     deleted(chunkId: string, nodeId: string, deleted: boolean): void { const old = this.session.loadedChunk(chunkId).projection.nodes.find(n => n.nodeId === nodeId)?.deleted ?? false; this.op(chunkId, { kind: "tree-delete", nodeId, deleted }, { kind: "tree-delete", nodeId, deleted: old }); }
-    move(chunkId: string, nodeId: string, parentId: string | null, position: string): void { const id = JSON.stringify([chunkId, nodeId]), old = this.locations.get(id) ?? this.session.loadedChunk(chunkId).projection.nodes.find(n => n.nodeId === nodeId) ?? fail("Unknown object."); this.locations.set(id, { parentId, position }); this.op(chunkId, { kind: "tree-move", nodeId, parentId, position }, { kind: "tree-move", nodeId, parentId: old.parentId, position: old.position }); }
+    move(chunkId: string, nodeId: string, parentId: string | null, position: string): void { const id = nodeKey(chunkId, nodeId), old = this.locations.get(id) ?? this.session.loadedChunk(chunkId).projection.nodes.find(n => n.nodeId === nodeId) ?? fail("Unknown object."); this.locations.set(id, { parentId, position }); this.op(chunkId, { kind: "tree-move", nodeId, parentId, position }, { kind: "tree-move", nodeId, parentId: old.parentId, position: old.position }); }
     insert(chunkId: string, from: number, text: string): OpEnvelope {
         const index = this.session.loadedChunk(chunkId).index, previous = this.insertions.get(`${chunkId}:${from}`);
         const op = this.op(chunkId, { kind: "text-insert", left: previous ? presentationItem(previous.opId, (previous.payload as { text: string }).text.length - 1) : from > 0 ? index.itemAt(from - 1) : null, right: from < index.length ? index.itemAt(from) : null, text });
@@ -251,6 +256,13 @@ export class PresentationKernelSession {
     private observe(operations: readonly OpEnvelope[]): void { for (const op of operations) {
         this.reviews.observe(op);
         this.observeDefinition(op);
+        const { payload } = op;
+        if (payload.kind === "mark" || payload.kind === "tree-delete" || payload.kind === "tree-move" ||
+            ((payload.kind === "map-set" || payload.kind === "map-delete") &&
+                (payload.key === "attr:class" || payload.key === "attr:style" || payload.key === "tagName"))) {
+            const active = this.loaded.get(op.chunkId);
+            if (active) active.formatRevision++;
+        }
         this.clock = Math.max(this.clock, op.clock);
         if (op.opId.actor === this.options.actorId)
             this.sequence = Math.max(this.sequence, opEnd(op));
@@ -265,7 +277,7 @@ export class PresentationKernelSession {
             this.runs.set(op.agentRunId, chunks);
         }
     } }
-    private cache(projection: ChunkProjectionSnapshot): Loaded { for (const mark of projection.marks) slideMarkStyle(mark.key, mark.value); for (const hunk of projection.suggestions) if (hunk.operation.payload.kind === "mark") slideMarkStyle(hunk.operation.payload.key, hunk.operation.payload.value); const index = new SlideTextIndex(projection), projected = projectSlideChunk(projection, this.styles, index), value = { projection, index, view: { ...projected, descriptor: { ...projected.descriptor, commentCount: projected.annotations.length } } }; this.loaded.set(projection.chunkId, value); return value; }
+    private cache(projection: ChunkProjectionSnapshot): Loaded { for (const mark of projection.marks) slideMarkStyle(mark.key, mark.value); for (const hunk of projection.suggestions) if (hunk.operation.payload.kind === "mark") slideMarkStyle(hunk.operation.payload.key, hunk.operation.payload.value); const index = new SlideTextIndex(projection), projected = projectSlideChunk(projection, this.styles, index), value = { projection, index, formatRevision: this.loaded.get(projection.chunkId)?.formatRevision ?? 0, view: { ...projected, descriptor: { ...projected.descriptor, commentCount: projected.annotations.length } } }; this.loaded.set(projection.chunkId, value); return value; }
     private async ensure(chunkId: string): Promise<SlideChunkView> {
         this.ready();
         const loaded = this.loaded.get(chunkId);
@@ -487,7 +499,7 @@ export class PresentationKernelSession {
                 else if (command.kind === "reorderObject") await this.writeObjectOrder(tx, command.target, command.beforeNodeId);
                 else if (command.kind === "ungroupObject") await this.writeUngroup(tx, command.target);
                 else if (command.kind === "replaceText") {
-                    const id = JSON.stringify([command.target.chunkId, command.target.nodeId]), ranges = replaced.get(id) ?? [];
+                    const id = nodeKey(command.target.chunkId, command.target.nodeId), ranges = replaced.get(id) ?? [];
                     if (ranges.some(range => command.from < range.to && command.to > range.from)) fail("Atomic text replacements must not overlap.");
                     ranges.push({ from: command.from, to: command.to }); replaced.set(id, ranges);
                     await this.writeText(tx, command.target, command.from, command.to, command.text, command.format, command.paragraphNodeId, command.runs);
@@ -1222,7 +1234,7 @@ export class PresentationKernelSession {
         yield* this.walk(child); }
     insertChart(chunkId: string, kind: "column" | "line" | "pie", data: Omit<PresentationMetadata["dataSets"][number], "dataSetId">, geometry: NonNullable<PresentationV3ObjectInput["geometry"]>, options?: KernelOpOptions): Promise<string> {
         return this.edit(async (tx) => { const view = await this.ensure(chunkId); if (!data.series.length || data.series.some(series => series.values.length !== data.categories.length || series.values.some(value => value !== null && (!Number.isFinite(value) || kind === "pie" && value < 0))) || kind === "pie" && data.series.length !== 1)
-            fail("Invalid chart constants."); const chartId = this.id("chart"), dataSetId = this.id("chart-data"), nodeId = this.insert(tx, chunkId, { object: { kind: "chart", nodeId: this.id("chart-object"), chartId }, geometry }); tx.set(chunkId, view.descriptor.rootNodeId, "record:charts", presentationValue([...(view.records.charts ?? []) as unknown as PresentationMetadata["charts"], { chartId, nodeId, dataSetId, kind, legend: "right", showLabels: false }])); tx.set(chunkId, view.descriptor.rootNodeId, "record:dataSets", presentationValue([...(view.records.dataSets ?? []) as unknown as PresentationMetadata["dataSets"], { ...data, dataSetId }])); return chartId; }, options);
+            fail("Invalid chart constants."); const chartId = this.id("chart"), dataSetId = this.id("chart-data"), nodeId = this.insert(tx, chunkId, { object: { kind: "chart", nodeId: this.id("chart-object"), chartId }, geometry }); tx.set(chunkId, view.descriptor.rootNodeId, "record:charts", presentationValue([...(view.records.charts ?? []) as unknown as PresentationMetadata["charts"], { chartId, nodeId, dataSetId, kind, legend: "right", showLabels: false }])); tx.set(chunkId, view.descriptor.rootNodeId, "record:dataSets", presentationValue([...(view.projection.properties[view.descriptor.rootNodeId]?.["record:dataSets"] ?? []) as unknown as PresentationMetadata["dataSets"], { ...data, dataSetId }])); return chartId; }, options);
     }
     unbindConnector(target: PresentationNodeTarget, endpoint: "start" | "end" | "both", options?: KernelOpOptions): Promise<void> {
         return this.edit(async tx => {
@@ -1346,8 +1358,25 @@ export class PresentationKernelSession {
             tx.set(chunkId, view.descriptor.rootNodeId, "record:charts", presentationValue(charts.map(c => c === current ? next : c)));
         }, options);
     }
-    setChartData(chunkId: string, chartId: string, data: Omit<PresentationMetadata["dataSets"][number], "dataSetId">, options?: KernelOpOptions): Promise<void> { return this.edit(async (tx) => { const view = await this.ensure(chunkId), charts = (view.records.charts ?? []) as unknown as PresentationMetadata["charts"], chart = charts.find(c => c.chartId === chartId) ?? fail("Unknown slide chart."); if (!data.series.length || data.series.some(s => s.values.length !== data.categories.length || s.values.some(v => v !== null && !Number.isFinite(v))))
-        fail("Invalid chart constants."); const sets = (view.records.dataSets ?? []) as unknown as PresentationMetadata["dataSets"]; tx.set(chunkId, view.descriptor.rootNodeId, "record:dataSets", presentationValue(sets.map(s => s.dataSetId === chart.dataSetId ? { ...data, dataSetId: chart.dataSetId } : s))); }, options); }
+    setChartData(chunkId: string, chartId: string, data: Omit<PresentationMetadata["dataSets"][number], "dataSetId">,
+        options?: KernelOpOptions & { readonly expectedDataVersion?: string | null }): Promise<void> {
+        return this.edit(async tx => {
+            const view = await this.ensure(chunkId);
+            const charts = (view.records.charts ?? []) as unknown as PresentationMetadata["charts"];
+            const chart = charts.find(c => c.chartId === chartId) ?? fail("Unknown slide chart.");
+            if (!view.nodes.has(chart.nodeId)) fail("The chart has been removed.");
+            const { dataSetId } = chart;
+            if (options?.expectedDataVersion !== undefined && options.expectedDataVersion !== (view.chartDataVersions?.get(dataSetId) ?? null))
+                throw new DocumentError("RevisionConflict", "图表数据已更新，请先载入最新数据。");
+            if (!data.series.length || (chart.kind === "pie" && data.series.length !== 1) ||
+                data.series.some(s => s.values.length !== data.categories.length || s.values.some(v => v !== null && (!Number.isFinite(v) || chart.kind === "pie" && v < 0))))
+                fail("Invalid chart constants.");
+            // One CRDT register per dataset. Its revision is the writing operation
+            // identity, stable through Worker projection, approval and undo/redo.
+            const version = itemKey({ actor: this.options.actorId, seq: this.sequence + 1 });
+            tx.set(chunkId, view.descriptor.rootNodeId, "chart-data:" + dataSetId, presentationValue({ version, data: { ...data, dataSetId } }));
+        }, options);
+    }
     createTextAnchor(target: PresentationNodeTarget, from: number, to: number): Promise<ItemRangeAnchor> { return this.enqueue(async () => { const node = await this.target(target), ranges = this.ranges(node, from, to); if (!ranges.length || to <= from)
         fail("A text anchor requires a nonempty range."); const index = this.loadedChunk(target.chunkId).index, a = ranges[0]!.from, b = ranges[ranges.length - 1]!.to; return { kind: "item-range", chunkId: target.chunkId, start: index.itemAt(a), end: index.itemAt(b - 1), bias: "after", quoteFallback: (node.text ?? "").slice(from, to), originalSpans: ranges.flatMap(r => index.spans(r.from, r.to)) }; }); }
     addAnnotation(chunkId: string, anchor: SlideAnnotation["anchor"], body: string, format: "classic" | "modern" = "modern", options?: KernelOpOptions): Promise<string> { return this.edit(async (tx) => { const view = await this.ensure(chunkId); if (!body || anchor.kind === "item-range" && anchor.chunkId !== chunkId || anchor.kind === "node-item" && !view.nodes.has(anchor.nodeId))
@@ -1493,7 +1522,7 @@ export class PresentationKernelSession {
                 const id = remap.get(node.nodeId)!;
                 tx.create(targetChunkId, id, parentId, position, node.tagName);
                 for (const [field, value] of Object.entries(transferred?.properties.get(node.nodeId) ?? node.properties)) {
-                    if (["tagName", "sourceIdentity", "textStart", "textEnd", "attr:data-node-id", "slide", "slidePosition"].includes(field) || field.startsWith("record:") || field.startsWith("annotation:") || field.startsWith("nativeAnnotation:") || field.startsWith(definitionPrefix) || field.startsWith("reply:")) continue;
+                    if (["tagName", "sourceIdentity", "textStart", "textEnd", "attr:data-node-id", "slide", "slidePosition"].includes(field) || field.startsWith("record:") || field.startsWith("annotation:") || field.startsWith("nativeAnnotation:") || field.startsWith(definitionPrefix) || field.startsWith("chart-data:") || field.startsWith("reply:")) continue;
                     if (field === "object") {
                         const object = value as unknown as PresentationObject;
                         const copied = { ...object, nodeId: id };
@@ -1530,7 +1559,7 @@ export class PresentationKernelSession {
                 const geometry = snapshot?.geometries.get(root.nodeId) ?? transforms!.geometry(root.nodeId), id = remap.get(root.nodeId)!;
                 for (const [field, value] of Object.entries({ ...geometry, x: geometry.x + offset.x, y: geometry.y + offset.y })) tx.set(targetChunkId, id, field, value);
             }
-            const record = (field: string, values: unknown[]): void => { if (values.length) tx.set(targetChunkId, target.descriptor.rootNodeId, "record:" + field, presentationValue([...(target.records[field] as unknown as unknown[] ?? []), ...values])); };
+            const record = (field: string, values: unknown[]): void => { if (values.length) tx.set(targetChunkId, target.descriptor.rootNodeId, "record:" + field, presentationValue([...(target.projection.properties[target.descriptor.rootNodeId]?.["record:" + field] as unknown as unknown[] ?? []), ...values])); };
             record("charts", charts.map(c => ({ ...c, nodeId: remap.get(c.nodeId)!, chartId: remap.get(c.chartId)!, dataSetId: remap.get(c.dataSetId)!, ...(c.titleNodeId ? { titleNodeId: remap.get(c.titleNodeId) } : {}) })));
             const dataIds = new Set(charts.map(c => c.dataSetId));
             record("dataSets", ((source.records.dataSets ?? []) as unknown as PresentationMetadata["dataSets"]).filter(d => dataIds.has(d.dataSetId)).map(d => ({ ...d, dataSetId: remap.get(d.dataSetId)! })));
@@ -1554,7 +1583,7 @@ export class PresentationKernelSession {
                 if (field === "record:charts")
                     return presentationValue((value as unknown as PresentationMetadata["charts"]).map(chart => ({ ...chart, nodeId: remap.get(chart.nodeId)!, chartId: remap.get(chart.chartId)!, dataSetId: remap.get(chart.dataSetId)!, ...(chart.titleNodeId ? { titleNodeId: remap.get(chart.titleNodeId)! } : {}) })));
                 if (field === "record:dataSets")
-                    return presentationValue((value as unknown as PresentationMetadata["dataSets"]).map(data => ({ ...data, dataSetId: remap.get(data.dataSetId) ?? data.dataSetId })));
+                    return presentationValue((source.records.dataSets as unknown as PresentationMetadata["dataSets"]).map(data => ({ ...data, dataSetId: remap.get(data.dataSetId) ?? data.dataSetId })));
                 if (field === "record:stories")
                     return presentationValue((value as unknown as PresentationMetadata["stories"]).filter(story => story.kind !== "comment").map(story => ({ ...story, storyId: remap.get(story.storyId)!, rootNodeId: remap.get(story.rootNodeId)!, slideId: id, ...(story.kind === "notes" && story.bodyNodeId ? { bodyNodeId: remap.get(story.bodyNodeId)! } : {}) })));
                 if (field === "record:comments")
@@ -1567,7 +1596,7 @@ export class PresentationKernelSession {
                 return value;
             };
             const copy = (node: SlideNodeView, parentId: string | null): void => { const nodeId = remap.get(node.nodeId)!; tx.create(nextId, nodeId, parentId, source.projection.nodes.find(n => n.nodeId === node.nodeId)!.position, node.tagName); for (const [field, value] of Object.entries(node.properties)) {
-                if (["tagName", "sourceIdentity", "textStart", "textEnd", "slide", "slidePosition"].includes(field) || field.startsWith("annotation:") || field.startsWith("nativeAnnotation:") || field.startsWith(definitionPrefix) || field.startsWith("reply:"))
+                if (["tagName", "sourceIdentity", "textStart", "textEnd", "slide", "slidePosition"].includes(field) || field.startsWith("annotation:") || field.startsWith("nativeAnnotation:") || field.startsWith(definitionPrefix) || field.startsWith("chart-data:") || field.startsWith("reply:"))
                     continue;
                 if (field === "attr:data-node-id")
                     tx.set(nextId, nodeId, field, nodeId);
@@ -1771,6 +1800,12 @@ export class PresentationKernelSession {
             }
             if (p.kind === "map-set" && p.key === "tagName" && (typeof p.value !== "string" || !["div", "p", "li", "ul", "ol", "h1", "h2", "h3", "h4", "h5", "h6", "span", "section", "table", "tbody", "thead", "tfoot", "tr", "td", "th", "img", "br", "col", "colgroup", "#text"].includes(p.value)))
                 fail("Unsafe remote element name.");
+            if (p.kind === "map-set" && p.key.startsWith("chart-data:")) {
+                const value = p.value as unknown as { version: string; data: PresentationMetadata["dataSets"][number] };
+                if (!value || typeof value.version !== "string" || !value.version || value.data?.dataSetId !== p.key.slice("chart-data:".length) ||
+                    !PresentationDataSetSchema.safeParse(value.data).success || value.data.series.some(series => series.values.length !== value.data.categories.length))
+                    fail("Invalid remote chart data.");
+            }
             if (p.kind === "map-set" && p.key === "slidePosition" && !presentationPositionValid(p.value))
                 fail("Invalid remote slide order.");
         }

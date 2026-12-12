@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState, type ReactElement } from "react";
+import { memo, useEffect, useRef, useState, type ReactElement, type NamedExoticComponent } from "react";
 import { createOpaqueId, DocumentError, PresentationDataSetSchema, type PresentationMetadata } from "@doffi/core";
 import type { PresentationV3Editor, PresentationV3EditorState } from "../../presentation-v3/index.js";
 import type { PresentationRuntime } from "./presentation-runtime.js";
 type ChartData = Omit<PresentationMetadata["dataSets"][number], "dataSetId">;
 export interface ChartSource {
+  readonly version: string | null;
   readonly chunkId: string;
   readonly chart: PresentationMetadata["charts"][number];
   readonly data: PresentationMetadata["dataSets"][number];
@@ -21,7 +22,9 @@ export function source(
     data = (view.records.dataSets as unknown as PresentationMetadata["dataSets"] | undefined)?.find(
       (item) => item.dataSetId === chart?.dataSetId,
     );
-  return chart && data ? { chunkId, chart, data } : undefined;
+  return chart && data
+    ? { chunkId, chart, data, version: view.chartDataVersions?.get(data.dataSetId) ?? null }
+    : undefined;
 }
 function validateChart(raw: unknown, current: ChartSource): ChartData {
   if (!raw || typeof raw !== "object" || Array.isArray(raw))
@@ -61,59 +64,100 @@ interface ChartFormProps {
   readonly includeApply: boolean;
   readonly submitRef?: { current: (() => Promise<void>) | null };
 }
-export function ChartForm(props: ChartFormProps): ReactElement {
-  const draft = useRef(cloneData(props.current.data)),
+// Worker projections may return fresh objects after an unrelated edit. Only
+// the selected chart's data register or editing context can change this grid.
+export const ChartForm: NamedExoticComponent<ChartFormProps> = memo(
+  ChartDataForm,
+  (a, b) =>
+    a.current.chunkId === b.current.chunkId &&
+    a.current.chart.chartId === b.current.chart.chartId &&
+    a.current.chart.kind === b.current.chart.kind &&
+    a.current.data.dataSetId === b.current.data.dataSetId &&
+    a.current.version === b.current.version &&
+    a.runtime === b.runtime &&
+    a.submitRef === b.submitRef &&
+    a.disabled === b.disabled &&
+    a.includeApply === b.includeApply,
+);
+function ChartDataForm(props: ChartFormProps): ReactElement {
+  const [draft] = useState(() => ({ current: cloneData(props.current.data) })),
     dirty = useRef(false),
-    signature = useRef(JSON.stringify(props.current.data)),
-    json = useRef<HTMLTextAreaElement | null>(null),
+    changes = useRef(0),
+    base = useRef(props.current.version),
+    advanced = useRef<HTMLDetailsElement>(null),
+    json = useRef<HTMLTextAreaElement>(null),
+    jsonEdited = useRef(false),
+    jsonStale = useRef(true),
     [, redraw] = useState(0),
+    [conflict, setConflict] = useState(false),
     [gridVersion, setGridVersion] = useState(0),
     latest = useRef(props);
   latest.current = props;
   const syncJSON = (): void => {
-    if (json.current)
-      json.current.value = JSON.stringify(
-        { categories: draft.current.categories, series: draft.current.series },
-        null,
-        2,
-      );
+    if (!advanced.current?.open || !json.current || !jsonStale.current || jsonEdited.current) return;
+    json.current.value = JSON.stringify(draft.current, null, 2);
+    jsonStale.current = false;
+  };
+  const load = (current: ChartSource): void => {
+    base.current = current.version;
+    dirty.current = false;
+    jsonEdited.current = false;
+    jsonStale.current = true;
+    draft.current = cloneData(current.data);
+    syncJSON();
+    setConflict(false);
+    setGridVersion((value) => value + 1);
   };
   useEffect(() => {
-    const next = JSON.stringify(props.current.data);
-    if (!dirty.current && signature.current !== next) {
-      signature.current = next;
-      draft.current = cloneData(props.current.data);
-      syncJSON();
-      setGridVersion((value) => value + 1);
-    }
-  }, [props.current.data]);
+    if (base.current === props.current.version) setConflict(false);
+    else if (dirty.current) setConflict(true);
+    else load(props.current);
+  }, [props.current.version]);
   const submit = async (): Promise<void> => {
     const config = latest.current;
     if (config.disabled) throw new DocumentError("InvalidOperation", "当前不能修改图表数据。");
-    const data = validateChart(JSON.parse(json.current!.value), config.current);
+    const version = base.current,
+      submitted = changes.current;
+    const data = validateChart(
+      jsonEdited.current ? JSON.parse(json.current!.value) : draft.current,
+      config.current,
+    );
     await config.runtime.run(async () => {
       const current = source(config.runtime.editor);
       if (
         !current ||
         current.chunkId !== config.current.chunkId ||
-        current.chart.chartId !== config.current.chart.chartId
+        current.chart.chartId !== config.current.chart.chartId ||
+        current.data.dataSetId !== config.current.data.dataSetId
       )
         throw new DocumentError("RevisionConflict", "图表数据编辑期间选区已改变。");
-      await config.runtime.editor.session.setChartData(config.current.chunkId, config.current.chart.chartId, data);
-    });
-    dirty.current = false;
-    signature.current = JSON.stringify({
-      ...data,
-      dataSetId: config.current.data.dataSetId,
+      await config.runtime.editor.session.setChartData(current.chunkId, current.chart.chartId, data, {
+        expectedDataVersion: version,
+      });
+      const view = config.runtime.editor.session.getSlide(current.chunkId);
+      base.current = view?.chartDataVersions?.get(current.data.dataSetId) ?? null;
+      setConflict(false);
+      if (changes.current === submitted) {
+        dirty.current = false;
+        if (jsonEdited.current) {
+          draft.current = data;
+          jsonEdited.current = false;
+          setGridVersion((value) => value + 1);
+        }
+      }
     });
   };
   if (props.submitRef) props.submitRef.current = submit;
+  const editedGrid = (): void => {
+    changes.current++;
+    dirty.current = true;
+    jsonEdited.current = false;
+    jsonStale.current = true;
+  };
   const edit = (change: (next: ChartData) => void): void => {
     if (props.disabled) return;
-    const next = cloneData(draft.current);
-    change(next);
-    draft.current = next;
-    dirty.current = true;
+    change(draft.current);
+    editedGrid();
     syncJSON();
     redraw((value) => value + 1);
   };
@@ -125,14 +169,22 @@ export function ChartForm(props: ChartFormProps): ReactElement {
       disabled={props.disabled}
       onInput={(event) => {
         change(event.currentTarget.value);
-        dirty.current = true;
-        syncJSON();
+        editedGrid();
       }}
+      onBlur={syncJSON}
     />
   );
   return (
     <section data-doffi-chart-data="">
       <h2>图表数据</h2>
+      {conflict && (
+        <div role="status" data-chart-conflict="">
+          图表数据已更新。已保留本地草稿，重新载入将丢弃草稿。
+          <button type="button" onClick={() => load(props.current)}>
+            重新载入图表数据
+          </button>
+        </div>
+      )}
       <div className="wb-ppt-chart-grid">
         <table key={gridVersion}>
           <thead>
@@ -245,29 +297,27 @@ export function ChartForm(props: ChartFormProps): ReactElement {
           应用图表数据
         </button>
       )}
-      <details>
+      <details ref={advanced} onToggle={syncJSON}>
         <summary>高级数据 JSON</summary>
         <textarea
           ref={json}
           className="wb-ppt-chart-json"
           aria-label="图表数据 JSON"
           maxLength={100000}
-          defaultValue={JSON.stringify(
-            {
-              categories: draft.current.categories,
-              series: draft.current.series,
-            },
-            null,
-            2,
-          )}
           disabled={props.disabled}
-          onInput={(event) => {
+          onFocus={syncJSON}
+          onInput={() => {
+            changes.current++;
             dirty.current = true;
+            jsonEdited.current = true;
+          }}
+          onBlur={(event) => {
+            if (!jsonEdited.current) return;
             try {
-              draft.current = cloneData(validateChart(JSON.parse(event.currentTarget.value), props.current));
+              draft.current = validateChart(JSON.parse(event.currentTarget.value), props.current);
               setGridVersion((value) => value + 1);
             } catch {
-              /*Keep incomplete JSON editable until submit.*/
+              /* Keep incomplete JSON editable until explicit submission. */
             }
           }}
         />

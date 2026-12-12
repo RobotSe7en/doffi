@@ -727,3 +727,51 @@ it("pastes same-window Doffi objects across documents and confines external HTML
   })()`);
   expect(result).toEqual({enabled:true,copied:"Captured 😀",count:2,safe:"安全😀",marks:[["bold",2],["italic",2]],afterUndo:2,executed:false,failures:[]});
 });
+it("keeps chart drafts isolated from remote changes, detects same-data conflicts and serializes only explicit JSON output", async () => {
+  const result=await harness.page.evaluate<Record<string,unknown>>(String.raw`(async()=>{
+    const core=window.presentationWorkbenchAPI, {instance:w,session:s,store,relay,failures}=await window.createPresentationWorkbench(),e=w.editor;
+    const first=await e.insertChart("column"),second=await e.insertChart("column"), chunk=e.stage.activeChunkId;
+    const charts=s.getSlide(chunk).records.charts;
+    const edited=charts.find(c=>c.nodeId===second),other=charts.find(c=>c.nodeId===first);
+    const read=()=>s.getSlide(chunk).records.dataSets.find(d=>d.dataSetId===edited.dataSetId).series[0].values[0];
+    const constants=value=>({categories:["A","B"],series:[{seriesId:"series-1",name:"项目",values:[value,3]}]});
+    await e.idle();await s.flush();
+    const peer=core.createPresentationKernelSession({actorId:"peer",store,transport:relay.createTransport(),clientOptions:{inlineFallback:true}});
+    await peer.open();
+    const settle=async()=>{await peer.idle();await new Promise(r=>setTimeout(r,0));await s.idle();await e.idle();await w.settled();await new Promise(requestAnimationFrame);};
+    await settle();
+    const stringify=JSON.stringify;
+    let conversions=0;
+    JSON.stringify=function(value,...args){
+      if(value && Array.isArray(value.categories)&&Array.isArray(value.series))conversions++;
+      return stringify.call(this,value,...args);
+    };
+    try{
+      await w.executeCommand("chart-data");await settle();
+      const dialog=w.element.querySelector("dialog"), field=()=>dialog.querySelector('[aria-label="图表系列 1 数值 1"]');
+      const original=field();
+      window.setReactControlValue(original,"91");
+      await peer.setChartData(chunk,other.chartId,constants(222));await settle();
+      await peer.insertTextBox(chunk,"无关文字",{x:45,y:100,width:82,height:49});await settle();
+      const unrelated=field()===original&&field().value==="91"&&!dialog.querySelector("[data-chart-conflict]");
+      await peer.setChartData(chunk,edited.chartId,constants(47));await settle();
+      const retained=field()===original&&field().value==="91"&&!!dialog.querySelector("[data-chart-conflict]");
+      window.flushReact(()=>dialog.querySelector("button.primary").click());await settle();
+      const conflict=dialog.open&&read()===47&&field().value==="91"&&!dialog.querySelector("[role=alert]").hidden;
+      window.flushReact(()=>dialog.querySelector("[data-chart-conflict] button").click());await settle();
+      const reloaded=field().value==="47";
+      await peer.setChartData(chunk,edited.chartId,constants(52));await settle();
+      const refreshed=field().value==="52"&&!dialog.querySelector("[data-chart-conflict]");
+      window.setReactControlValue(field(),"72");
+      const beforeAdvanced=conversions;
+      const detail=dialog.querySelector("details");detail.open=true;await settle();
+      const advanced=JSON.parse(detail.querySelector("textarea").value).series[0].values[0];
+      window.flushReact(()=>dialog.querySelector("button.primary").click());await settle();
+      return {unrelated,retained,conflict,reloaded,refreshed,beforeAdvanced,advanced,saved:read(),failures};
+    }finally{
+      JSON.stringify=stringify;
+      await peer.dispose();await w.dispose();await s.dispose();
+    }
+  })()`);
+  expect(result).toEqual({unrelated:true,retained:true,conflict:true,reloaded:true,refreshed:true,beforeAdvanced:0,advanced:72,saved:72,failures:[]});
+});

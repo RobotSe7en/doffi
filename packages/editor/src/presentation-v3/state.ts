@@ -2,6 +2,11 @@ import { wordScriptRole } from "@doffi/core";
 import type { PresentationV3Scene } from "@doffi/render";
 import type { PresentationGeometry, PresentationObject, SlideAnnotation, SlideChunkView, SlideNodeView } from "@doffi/core";
 
+/** CSS quoted-string escaping for font declarations, independent of JSON. */
+export function quotePresentationFont(value: string): string {
+  return '"' + value.replace(/[\\"]/g, "\\$&").replace(/[\r\n\f]/g, " ") + '"';
+}
+
 export interface PresentationV3ChromeOptions {
   readonly toolbar?: boolean;
   readonly notes?: boolean;
@@ -63,7 +68,10 @@ export interface PresentationV3TextFormatState extends PresentationV3TextFormatV
   readonly mixed?: Readonly<Partial<Record<keyof PresentationV3TextFormatValues, boolean>>>;
 }
 export const presentationV3FormatFields: readonly (keyof PresentationV3TextFormatValues)[] = ["bold", "italic", "underline", "strike", "underlineStyle", "fontFamily", "ascii", "hAnsi", "eastAsia", "cs", "fontSize", "color", "verticalAlign", "fontVariant", "textTransform", "letterSpacing", "textAlign", "lineHeight", "spaceBefore", "spaceAfter", "listKind", "listLevel", "autoFit", "wrap", "textAnchor", "themeColors"];
-const unquote = (value: string): string => { try { return value.startsWith('"') ? JSON.parse(value) as string : value.replace(/^'|'$/g, ""); } catch { return value; } };
+const unquote = (value: string): string => {
+  const match = /^"((?:[^"\\]|\\.)*)"$/.exec(value);
+  return match ? match[1]!.replace(/\\(["\\])/g, "$1") : value.replace(/^'|'$/g, "");
+};
 const points = (raw: string, fallback = 0): number => { const value = parseFloat(raw); return Number.isFinite(value) ? value * (/px$/.test(raw) ? .75 : 1) : fallback; };
 export function presentationV3FormatFromCss(css: Readonly<Record<string, string>>, node?: SlideNodeView): PresentationV3TextFormatState {
   const text = node?.properties.object as unknown as Extract<PresentationObject, { kind: "text" | "geometry" }> | undefined, decoration = css["text-decoration-line"] ?? css["text-decoration"] ?? "", underline = css["--office-underline"], strike = css["--office-strike"], size = css["font-size"] ?? "18pt";

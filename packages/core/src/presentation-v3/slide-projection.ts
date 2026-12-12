@@ -108,9 +108,26 @@ export function projectSlideChunk(projection: ChunkProjectionSnapshot, styles: P
         return view;
     };
     const roots = (byParent.get(null) ?? []).map(build), records: Record<string, KernelValue> = Object.create(null) as Record<string, KernelValue>, rootProps = properties[descriptor.rootNodeId] ?? {};
-    for (const [key, value] of Object.entries(rootProps))
-        if (key.startsWith("record:"))
-            records[key.slice(7)] = value;
+    let hasChartUpdates = false;
+    for (const [key, value] of Object.entries(rootProps)) {
+        if (key.startsWith("record:")) records[key.slice(7)] = value;
+        else if (key.startsWith("chart-data:")) hasChartUpdates = true;
+    }
+    let chartDataVersions: Map<string, string> | undefined;
+    if (hasChartUpdates && Array.isArray(records.dataSets)) {
+        let projected: KernelValue[] | undefined;
+        const sets = records.dataSets as readonly { readonly dataSetId: string }[];
+        for (let i = 0; i < sets.length; i++) {
+            const id = sets[i]!.dataSetId;
+            const update = rootProps["chart-data:" + id] as { readonly version: string; readonly data: KernelValue & { readonly dataSetId: string } } | undefined;
+            if (!update) continue;
+            if (typeof update.version !== "string" || update.data?.dataSetId !== id)
+                throw new DocumentError("InvalidDocument", "Invalid slide chart data revision.");
+            (chartDataVersions ??= new Map()).set(id, update.version);
+            (projected ??= records.dataSets.slice())[i] = update.data;
+        }
+        if (projected) records.dataSets = projected;
+    }
     const annotations: SlideAnnotation[] = [];
     const textLeaves = (node: SlideNodeView): SlideNodeView[] => node.from !== undefined ? [node] : node.children.flatMap(textLeaves);
     const locateAnchor = (anchor: import("../kernel/types.js").ItemRangeAnchor, preferred?: string): SlideAnnotation["range"] => {
@@ -165,7 +182,7 @@ export function projectSlideChunk(projection: ChunkProjectionSnapshot, styles: P
                 annotations.push({ ...annotation, ...(!nodes.has(annotation.anchor.nodeId) ? { status: "needs_reanchor" } : {}) });
         }
     const slide = rootProps.slide as unknown as SlideChunkDescriptor | undefined;
-    return { ...(chartCss?{chartCss}:{}), chunkId: projection.chunkId, descriptor: { ...descriptor, ...slide, position: String(rootProps.slidePosition ?? descriptor.position), deleted: projection.nodes.find(n => n.nodeId === descriptor.rootNodeId)?.deleted ?? true }, roots, nodes, records, objects: [...nodes.values()].flatMap(n => n.properties.object ? [n.properties.object as unknown as SlideChunkView["objects"][number]] : []), annotations, suggestions: projection.suggestions, projection };
+    return { ...(chartCss ? { chartCss } : {}), ...(chartDataVersions ? { chartDataVersions } : {}), chunkId: projection.chunkId, descriptor: { ...descriptor, ...slide, position: String(rootProps.slidePosition ?? descriptor.position), deleted: projection.nodes.find(n => n.nodeId === descriptor.rootNodeId)?.deleted ?? true }, roots, nodes, records, objects: [...nodes.values()].flatMap(n => n.properties.object ? [n.properties.object as unknown as SlideChunkView["objects"][number]] : []), annotations, suggestions: projection.suggestions, projection };
 }
 const presentationEnumMarks: Readonly<Record<string, readonly string[]>> = {
     underlineStyle: ["none", "solid", "double", "dotted", "dashed", "wavy"], verticalAlign: ["baseline", "super", "sub"], fontVariant: ["normal", "small-caps"], textTransform: ["none", "uppercase"],
