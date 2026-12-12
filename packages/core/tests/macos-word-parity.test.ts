@@ -92,3 +92,65 @@ it("MAC-WORD-POINT preserves insertion bias, deletion, empty paragraphs, one-ste
   await session.insertText("p1",0,"空段输入");expect(offset(e)).toEqual({nodeId:"p1",from:4,to:4});await session.undo();expect(offset(e)).toEqual({nodeId:"p1",from:0,to:0});await session.flush();const fresh=createWordKernelSession({store,actorId:"point-reopen",clientOptions:{inlineFallback:true}});await fresh.open();try{expect(fresh.getAnnotations().find(annotation=>annotation.annotationId===a)!.range).toEqual({nodeId:"p0",from:0,to:0});expect(fresh.getAnnotations().find(annotation=>annotation.annotationId===e)!.range).toEqual({nodeId:"p1",from:0,to:0});expect(fresh.getAnnotations().filter(annotation=>annotation.status==="needs_reanchor")).toHaveLength(0);}finally{await fresh.dispose();}
  }finally{await session.dispose();}
 });
+
+it("copies each selected drawing after its own anchor across chunks and rejects a missing destination atomically", async () => {
+  const { session } = await dailyWord('<p data-node-id="p0">abc</p><p data-node-id="p1">def</p>');
+  try {
+    const input = {
+      geometry: { x: 20, y: 30, width: 80, height: 50, rotation: 0, flipH: false, flipV: false },
+      layout: { mode: "floating", wrap: "none" }, object: { kind: "shape", preset: "rect" },
+    } as const;
+    const a = await session.insertWordDrawing("p0", 1, input);
+    const b = await session.insertWordDrawing("p0", 3, input);
+    const c = await session.insertWordDrawing("p1", 2, input);
+    const body = () => [0, 1].map(i => session.getChunk("s0.c" + i)!.nodes.get("p" + i)?.text);
+    const original = body();
+    await expect(session.groupDrawings([a, c])).rejects.toThrow("同一段落");
+    await expect(session.copyDrawings([a, "missing"])).rejects.toThrow("顶层绘图对象");
+    const paste = await session.copyDrawings([c, a, b]);
+    const ids = await paste();
+    expect(new Set(ids).size).toBe(3);
+    expect(body()).toEqual(["a\ufffc\ufffcb\ufffc\ufffcc", "de\ufffc\ufffcf"]);
+    for (const id of ids) expect(session.getDrawings().find(d => d.nodeId === id)?.geometry).toEqual({ ...input.geometry, x: 32, y: 42 });
+    await session.undo();
+    expect(body()).toEqual(original);
+    await session.redo();
+    expect(session.getDrawings()).toHaveLength(6);
+    await session.undo();
+    await session.removeNode("p1");
+    const version = session.getVersionVector();
+    await expect(paste()).rejects.toThrow("所在段落已删除");
+    expect(session.getVersionVector()).toEqual(version);
+    expect(body()).toEqual([original[0], undefined]);
+    await session.undo();
+    expect(body()).toEqual(original);
+    await session.removeDrawings([a, b, c]);
+    await paste();
+    expect(body()).toEqual(original);
+    await session.undo();
+    expect(body()).toEqual(["abc", "def"]);
+  } finally { await session.dispose(); }
+});
+
+it("rejects stale measured drawing geometry and leaves the shape and its text story unchanged", async () => {
+  const { session } = await dailyWord();
+  try {
+    const geometry = { x: 0, y: 0, width: 60, height: 50, rotation: 0, flipH: false, flipV: false };
+    const input = { geometry, layout: { mode: "floating", relativeWidth: { relativeFrom: "page", percent: 25 } },
+      object: { kind: "shape", preset: "rect" } } as const;
+    const a = await session.insertWordDrawing("p0", 0, input);
+    const b = await session.insertWordDrawing("p0", 1, input);
+    const boxes = new Map([[a, { ...geometry, width: 140 }], [b, { ...geometry, width: 140, x: 160 }]]);
+    const stale = session.getVersionVector();
+    await session.ensureDrawingText(a);
+    const expectedVersionVector = session.getVersionVector(), before = session.getDrawings();
+    await session.ensureDrawingText(a);
+    await expect(session.groupDrawings([a, b], { boxes, expectedVersionVector: stale })).rejects.toMatchObject({ code: "RevisionConflict" });
+    await expect(session.groupDrawings([a, b])).rejects.toThrow("显示范围");
+    await expect(session.groupDrawings([a, b], { boxes: new Map([[a, geometry]]), expectedVersionVector })).rejects.toThrow("缺少");
+    expect(session.getVersionVector()).toEqual(expectedVersionVector);
+    expect(session.getDrawings()).toEqual(before);
+    await session.undo();
+    expect(session.getDrawings().find(d => d.nodeId === a)).not.toHaveProperty("textStoryId");
+  } finally { await session.dispose(); }
+});

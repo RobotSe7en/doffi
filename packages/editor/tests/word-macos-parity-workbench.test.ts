@@ -683,3 +683,213 @@ it("MAC-ISOLATION keeps Word font commands, preview, tab navigation and color po
     expect(h.errors).toEqual([]);
   } finally {await h.close();}
 });
+
+it("MAC-SHAPE-TEXT creates an empty shape's first editable paragraph from Shape Format and preserves it through DOCX", async () => {
+  const h = await openMacParityWorkbench(macosWordDocx(wordParagraph(wordRun("Body")))), page = h.page;
+  try {
+    const id = await page.evaluate(async () => {
+      const { session, adapter, select } = (window as any).mac;
+      const id = await session.insertWordDrawing(select(), 0, {
+        geometry: { x: 0, y: 36, width: 140, height: 60, rotation: 0, flipH: false, flipV: false },
+        layout: { mode: "floating", wrap: "none" }, object: { kind: "shape", preset: "rect" },
+      });
+      await adapter.handle.editor.idle();
+      return id as string;
+    });
+    const frame = page.locator('.word-v3-front [data-sdk-word-object="' + id + '"]').first();
+    const story = frame.locator('.sdk-word-drawing-text[contenteditable="true"]');
+    const command = (name: string) => page.evaluate(name => (window as any).mac.adapter.handle.executeCommand(name), name);
+    const snapshot = () => page.evaluate(async () => {
+      const { session, adapter } = (window as any).mac;
+      await adapter.handle.editor.idle();
+      const [drawing] = session.getDrawings();
+      const stories = session.getStyles().word.metadata.word.stories.filter((s: any) => s.kind === "textBox");
+      return { storyId: drawing.textStoryId ?? null, count: stories.length, geometry: drawing.geometry };
+    });
+    const before = await snapshot();
+    expect(before).toMatchObject({ storyId: null, count: 0 });
+    await frame.click({ timeout: 3000 });
+    const tab = page.getByRole("tabpanel", { name: "形状格式", exact: true });
+    await tab.getByRole("button", { name: "编辑文字", exact: true }).click({ timeout: 3000 });
+    await story.waitFor({ timeout: 3000 });
+    const created = await snapshot();
+    expect(created).toEqual({ ...before, storyId: expect.any(String), count: 1 });
+    await page.keyboard.insertText("新文字");
+    await expect.poll(() => story.textContent({ timeout: 2000 })).toContain("新文字");
+    const bytes = new Uint8Array(await page.evaluate(() => (window as any).mac.exportBytes()));
+    const document = new TextDecoder().decode(new Map(readDocumentZip(bytes)).get("word/document.xml")!);
+    expect(document).toMatch(/<w:txbxContent>[^]*新文字[^]*<\/w:txbxContent>/);
+    expect(await page.evaluate(() => (window as any).mac.reopen())).toMatchObject([{ kind: "shape", textStoryId: expect.any(String) }]);
+    await page.keyboard.press("Escape");
+    await frame.dblclick();
+    await story.waitFor({ timeout: 3000 });
+    expect(await snapshot()).toEqual(created);
+    await command("undo");
+    expect(await snapshot()).toEqual(created);
+    expect(await story.textContent()).not.toContain("新文字");
+    await command("undo");
+    expect(await snapshot()).toEqual(before);
+    await command("redo");
+    await command("redo");
+    expect(await snapshot()).toEqual(created);
+    expect(await frame.textContent()).toContain("新文字");
+    expect(await page.evaluate(() => (window as any).mac.errors)).toEqual([]);
+    expect(h.errors).toEqual([]);
+  } finally { await h.close(); }
+});
+
+it("MAC-COPY-PARAGRAPHS duplicates selected shapes in their respective paragraphs and undoes both at once", async () => {
+  const h = await openMacParityWorkbench(macosWordDocx(wordParagraph(wordRun("AB")) + wordParagraph(wordRun("CD")))), page = h.page;
+  try {
+    await page.evaluate(async () => {
+      const { session, adapter, select } = (window as any).mac;
+      const { chunkId } = select();
+      const paragraphs = [...session.getChunk(chunkId).nodes.values()].filter((p: any) => ["AB", "CD"].includes(p.text));
+      for (const [index, p] of paragraphs.entries()) {
+        await session.insertWordDrawing({ chunkId, nodeId: p.nodeId }, 1, {
+          geometry: { x: index * 140, y: 40, width: 100, height: 50, rotation: 0, flipH: false, flipV: false },
+          layout: { mode: "floating", wrap: "none" }, object: { kind: "shape", preset: "rect", text: index ? "第二" : "第一" },
+        });
+      }
+      await adapter.handle.editor.idle();
+      await adapter.handle.executeCommand("selection-pane");
+    });
+    const pane = page.getByRole("region", { name: "选择窗格", exact: true }), options = pane.getByRole("option");
+    await options.first().click();
+    await options.nth(1).click({ modifiers: ["Shift"] });
+    await pane.getByRole("button", { name: "复制对象", exact: true }).click();
+    await expect.poll(() => options.count()).toBe(4);
+    const read = () => page.evaluate(async () => {
+      const { adapter, session } = (window as any).mac;
+      await adapter.handle.editor.idle();
+      const objects = session.getDrawings();
+      const paragraphs = session.getChunk(session.getStyles().word.chunks[0].chunkId).blocks;
+      return {
+        anchors: paragraphs.map((p: any) => p.text),
+        positions: objects.map((d: any) => [d.geometry.x, d.geometry.y]).sort((a: number[], b: number[]) => a[0]! - b[0]!),
+        texts: [...adapter.handle.editor.canvas.stage.querySelectorAll(".word-v3-front .sdk-word-drawing-text")]
+          .map((node: HTMLElement) => node.textContent).sort(),
+      };
+    });
+    expect(await read()).toEqual({
+      anchors: ["A\ufffc\ufffcB", "C\ufffc\ufffcD"], positions: [[0,40],[12,52],[140,40],[152,52]],
+      texts: ["第一","第一","第二","第二"],
+    });
+    const copies = await page.evaluate(() => (window as any).mac.reopen());
+    expect(new Set(copies.map((d: any) => d.textStoryId)).size).toBe(4);
+    await page.evaluate(() => (window as any).mac.adapter.handle.executeCommand("undo"));
+    expect(await read()).toEqual({ anchors: ["A\ufffcB", "C\ufffcD"], positions: [[0,40],[140,40]], texts: ["第一","第二"] });
+    expect(await page.evaluate(() => (window as any).mac.errors)).toEqual([]);
+  } finally { await h.close(); }
+});
+
+it("MAC-RELATIVE-GROUP fixes the displayed canvas in points when grouping and ungrouping and restores percentages in one undo", async () => {
+  const h = await openMacParityWorkbench(macosWordDocx(wordParagraph(wordRun("AB")))), page = h.page;
+  try {
+    const initial = await page.evaluate(async () => {
+      const { session, adapter, select } = (window as any).mac, wb = adapter.handle;
+      const target = select(1), ids = [];
+      for (const x of [90, 120]) ids.push(await session.insertWordDrawing(target, 1, {
+        geometry: { x, y: 110, width: 60, height: 50, rotation: 0, flipH: false, flipV: false },
+        layout: { mode: "floating", horizontal: "page", vertical: "page", wrap: "none",
+          ...(x === 120 ? { alignH: "center", relativeWidth: { relativeFrom: "page", percent: 25 } } : {}) },
+        object: { kind: "shape", preset: "rect" },
+      }));
+      await wb.editor.setZoom(1.25);
+      await wb.editor.idle();
+      wb.drawing.select(ids);
+      return session.getDrawings();
+    });
+    const boxes = () => page.evaluate(async () => {
+      const { editor } = (window as any).mac.adapter.handle;
+      await editor.idle();
+      const layer = editor.canvas.stage.querySelector(".word-v3-front");
+      const origin = layer.getBoundingClientRect();
+      const pt = .75 / editor.canvas.zoom;
+      return [...layer.querySelectorAll('[data-word-drawing="shape"]')].map((node: HTMLElement) => {
+        const rect = node.getBoundingClientRect();
+        return [(rect.x - origin.x) * pt, (rect.y - origin.y) * pt, rect.width * pt, rect.height * pt];
+      }).sort((a: number[], b: number[]) => a[0]! - b[0]!);
+    });
+    const compare = (actual: number[][], expected: number[][]) => {
+      expect(actual).toHaveLength(expected.length);
+      for (const [i, row] of expected.entries()) for (const [j, v] of row.entries())
+        expect(actual[i]![j]!).toBeCloseTo(v, 1);
+    };
+    const command = (id: string) => page.evaluate(id => (window as any).mac.adapter.handle.executeCommand(id), id);
+    const drawings = () => page.evaluate(() => (window as any).mac.session.getDrawings());
+    const before = await boxes();
+    expect(before).toHaveLength(2);
+    expect(before[1]![2]).toBeCloseTo(595.3 * .25, 1);
+    await command("group-drawings");
+    const grouped = await drawings();
+    const group = grouped.find((d: any) => d.kind === "group");
+    expect(group.geometry.width).toBeCloseTo(595.3 * .625 - 90, 1);
+    expect(grouped.every((d: any) => !d.layout.relativeWidth && !d.layout.alignH)).toBe(true);
+    compare(await boxes(), before);
+    await command("undo");
+    expect(await drawings()).toEqual(initial);
+    compare(await boxes(), before);
+    await command("redo");
+    await page.evaluate(async id => {
+      const { session, adapter } = (window as any).mac, wb = adapter.handle;
+      await session.updateDrawing(id, { layout: {
+        relativeHeight: { relativeFrom: "page", percent: 107 / 841.9 * 100 },
+        relativeWidth: { relativeFrom: "page", percent: 50 },
+      } });
+      await wb.editor.idle();
+      wb.drawing.select([id]);
+    }, group.nodeId);
+    const relative = await drawings(), resized = await boxes();
+    expect(resized[0]![3]).toBeCloseTo(107, 1);
+    await command("ungroup-drawing");
+    const ungrouped = await drawings();
+    expect(ungrouped).toHaveLength(2);
+    for (const d of ungrouped) {
+      expect(d.layout.relativeWidth).toBeUndefined();
+      expect(d.layout.relativeHeight).toBeUndefined();
+      expect(d.geometry.height).toBeCloseTo(107, 1);
+    }
+    compare(await boxes(), resized);
+    const reopened = await page.evaluate(() => (window as any).mac.reopen());
+    expect(reopened).toHaveLength(2);
+    for (const d of reopened) expect(d.geometry.height).toBeCloseTo(107, 1);
+    await command("undo");
+    expect(await drawings()).toEqual(relative);
+    compare(await boxes(), resized);
+    await page.evaluate(() => (window as any).mac.adapter.handle.setMode("readonly"));
+    compare(await boxes(), resized);
+    expect(await page.evaluate(() => (window as any).mac.errors)).toEqual([]);
+    expect(h.errors).toEqual([]);
+  } finally { await h.close(); }
+});
+
+it("MAC-SHAPE-RIBBON edits an imported text box in place from its contextual tab without changing history", async () => {
+  const h = await openMacParityWorkbench(wordProducerDrawingFixture({ scale: 90 })), page = h.page;
+  try {
+    const tab = page.getByRole("tab", { name: "形状格式", exact: true });
+    const frame = page.locator('.word-v3-front [data-word-drawing="textBox"]').first();
+    await frame.waitFor({ timeout: 3000 });
+    expect(await tab.count()).toBe(0);
+    await frame.click({ position: { x: 15, y: 15 } });
+    await tab.click({ timeout: 3000 });
+    const panel = page.getByRole("tabpanel", { name: "形状格式", exact: true });
+    const paper = page.locator(".word-v3-page").first(), top = (await paper.boundingBox())!.y;
+    await panel.getByRole("button", { name: "布局和属性", exact: true }).click({ timeout: 3000 });
+    const dialog = page.getByRole("dialog", { name: "对象布局与属性", exact: true });
+    await dialog.waitFor({ timeout: 3000 });
+    expect((await paper.boundingBox())!.y).toBeCloseTo(top, 1);
+    await dialog.getByRole("button", { name: "取消", exact: true }).click({ timeout: 3000 });
+    await panel.getByRole("button", { name: "编辑文字", exact: true }).click({ timeout: 3000 });
+    const text = frame.locator('.sdk-word-drawing-text[contenteditable="true"]');
+    await text.waitFor({ timeout: 3000 });
+    expect(await text.textContent()).toContain("合成文本框");
+    expect(await tab.isVisible()).toBe(true);
+    expect((await paper.boundingBox())!.y).toBeCloseTo(top, 1);
+    await text.press("Escape");
+    await tab.waitFor({ state: "hidden", timeout: 3000 });
+    expect(await page.getByRole("tab", { name: "开始", exact: true }).getAttribute("aria-selected")).toBe("true");
+    expect(await page.evaluate(() => (window as any).mac.session.canUndo)).toBe(false);
+    expect(await page.evaluate(() => (window as any).mac.errors)).toEqual([]);
+  } finally { await h.close(); }
+});

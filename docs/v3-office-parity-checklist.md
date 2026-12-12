@@ -2,22 +2,45 @@
 
 2026-12-12，在 `feat/v3-react-workbench-v1-style` 上从 `fa4aa385` 继续复核。以冻结的 V1 `a0573aacf72074ed021a24d457335e855fabadb9`、[11 月 24～27 日桌面验收原始记录](native-office-macos-acceptance.md)、[三款应用操作对照](playground-office-behavior-audit.md#2026-11-24-macos-桌面界面对照)和[首轮迁移记录](v3-office-parity-migration.md)为准。只对照 Mac 版 Microsoft Word、Excel、PowerPoint。沿用现有 Kernel、渲染器、React 工作台和原生文件编解码入口。
 
-**本机已核对 120／120 条来源映射，41 个相关文件共 435 项测试通过。** 全仓仍有一项 i3 耗时失败。原生 macOS 复验、完整像素对照和 M5 性能验收留待后续。
+**本次在 `60aa901a` 上补齐 6 项已复现的功能差异。** 原有 120 条映射和 435 项通过记录保留在下文。新增 6 条来源映射，覆盖 4 项 Word 操作和 2 项 PowerPoint 放映行为。Excel 有两处断言仍待补强。macOS 原生 Office、完整像素对照和 M5 性能仍待复验。
 
-## 本轮补齐内容
+## 追加核对的六项功能
+
+- [x] Word 的空白形状可创建首个文字段落。创建和首次输入可分别撤销，重新进入不会重复创建。已核对 DOCX 文字内容与 SDK 重开。
+- [x] Word 形状格式选项卡提供“编辑文字”。导入文本框在原处进入编辑，关闭属性窗口和退出文字编辑不移动纸张。
+- [x] Word 可跨段落和分块多选复制。各副本跟随各自原对象，横纵各偏移 12pt，使用独立文字内容。一次撤销恢复全部段落，任一目标段落失效时整批不写入。
+- [x] Word 组合和解组按渲染器提供的原生点数处理相对尺寸与对齐位置。操作前的百分比和对齐方式可一次撤销恢复。已核对缩放、只读与编辑几何、原生导出重开和过期版本拒绝。
+- [x] PowerPoint 放映忽略带修饰键的导航。Chromium 验证 Meta+右箭头、Alt+PageDown、Ctrl+Home 均未翻页或拦截默认操作。Mac 实际键盘留待实机确认。
+- [x] PowerPoint 放映标题栏显示当前序号、可播放总数及页名。普通放映跳过隐藏页，显式从隐藏页开始时计入该页，退出移除标题栏并返回原编辑页。
+
+两项 Excel 测试缺口单独保留。缩放测试需覆盖 V1 原样例的 Ctrl+Enter 以及缩回后仍选中 B1，数字格式撤销测试需补齐全包可比状态校验。本轮未改动 Excel。
+
+本轮在 Ubuntu i3 上核对 126 条映射的 V1 路径和 V3 测试入口。新增 6 条映射逐一匹配本轮实跑结果，两项放映行为共用同一条浏览器测试。另有两条 [Kernel 回归](../packages/core/tests/macos-word-parity.test.ts)覆盖跨分块复制、目标失效零写入、重复进入文字编辑和过期几何拒绝。
+
+| 检查 | 结果 | 本机记录（`.cache/mac-parity-fixes/`） |
+| --- | --- | --- |
+| 构建、边界、兼容性、完整类型 | 通过，保留 Vite 大块提示 | `10-build.log` |
+| 相关测试串行执行 | 14 文件，281／281 通过，无跳过。含三格式公开样例往返、工作台、绘图、放映和清单检查 | `11-final.json`、`11-final.log` |
+| LAN HTTP 冒烟 | 三种工作台均能打开、保留画布和下载，浏览器未报错 | `12-lan.log` |
+
+本轮未重跑全仓或调整性能门槛。下方全仓结果和 520 行表格的 i3 计时失败属于前一批次。
+
+## `60aa901a` 验证记录
+
+### 原有核对内容
 
 | 范围 | 检查方法与通过标准 |
 | --- | --- |
 | Word 纸张与分页 | 预览和编辑分别跳到分节样例的第二页与长文档第三页。长文档的 40 段在两个模式和打印中按序各出现一次，手动分页前后文字落在不同页。 |
 | Word 阅读与输入 | 只读状态可查找上一处和下一处、定位标题、统计全篇，核对包含汉字、代理对、跨格式文字的 UTF-16 范围。切换连续、草稿、纸张视图不写入历史。跨页输入法提交、打印和原生文件均保留源文字。 |
 | Word 窗口 | 段落窗口宽 580px，按当前字号核对 1.5 字符和 1.2 行，支持取消和一次撤销。字体窗口拒绝 601%，由 125% 改为 75%，双下划线颜色写入 DOCX 并重开核对。 |
-| Word 对象 | 选择窗格按故事、层级和前后顺序列出，核对 Shift 多选、方向键、父子去重、12px 复制偏移、删除、撤销、解组、图片裁剪与图表标题。对象菜单使用当前编辑会话的剪贴板。 |
+| Word 对象 | 选择窗格按故事、层级和前后顺序列出，核对 Shift 多选、方向键、父子去重、12pt 复制偏移、删除、撤销、解组、图片裁剪与图表标题。对象菜单使用当前编辑会话的剪贴板。 |
 | PowerPoint | 普通编辑可到隐藏页。用 13-multi-slide 从头和当前页放映，验证按键、前后按钮、焦点、退出回到原页和历史不变。单独检查显式从隐藏页启动。 |
 | Excel | 125% 时点击 B1 输入 `=2*9` 得 18，缩回核对选格。12 种数字格式逐项写入、重开、撤销。验证桌面重存元数据、五组非法输入和合并区域首行／列删除。路径提示不得进入新存储或旧残留的输出。 |
 | 共享工作台 | 1920×1080 下标题栏、选项卡、功能区分别为 40、32、74px，粘贴图标 32px。Word 字体组 375px、段落组 338px，窗口缩到 1100px 时折叠样式库。 |
 | 原生编解码 | 公开的 9 个 DOCX、16 个 PPTX、16 个 XLSX 均走独立输入、原生导出和 SDK 重开。另核对 Word 分页符、Excel 线程与人员部件。 |
 
-## 本机验证及限制
+### 原有本机验证及限制
 
 Ubuntu x86_64、Intel Core i3 虚拟机、Node 24.13.0、Chromium。下表中的日志名均相对于本机的 `.cache/macos-office-completion/`。保留此前 `.cache/macos-parity/` 和 `.cache/macos-office-audit-fa4aa385/` 的原始记录。测试通过情况以代码与实际执行结果交叉核对，不根据文件名推断功能完成。
 
@@ -31,7 +54,7 @@ Ubuntu x86_64、Intel Core i3 虚拟机、Node 24.13.0、Chromium。下表中的
 | 本地复验包 | `macOS-Office-v3-checks.zip` 收录 41 个公开样例的 V3 输出及 7 个合成文件，另附说明与 SHA-256。均由当前 SDK 重开，未加入私有文档或本地字体。该包及原始日志只放在本机忽略目录。压缩包 SHA-256 为 `f8ab498d8c835ddcccd93d0dda6f2a379f2f3dbf99cae98532490747f304da98`。 |
 | 补充 XML 检查 | 对上述 48 份导出件中识别出的 WML、PML、SML、DrawingML、图表和表格绘图共 245 个 XML 部件执行官方 Transitional XSD 校验，分别涉及 Word 60、PowerPoint 105、Excel 80 个部件。首次通用检查 24 个 Excel 部件因 `xml:space` 报错。按冻结 V1 的 `scripts/check-xlsx-output.py` 单独核验文本节点、空格属性、批注 UID 与兼容声明后，仅从验证副本中移除这些属性。其余格式按兼容声明处理可忽略项和回退内容。245 个验证副本均通过。保留 `schema-4.log` 和 `schema-5.log`，未修改源文件或 XSD。此检查不覆盖所有包关系、专有扩展或桌面应用行为。 |
 
-绘图组合限定在同一段落、同一坐标系的固定尺寸浮动对象。对象剪贴板仅在当前会话内使用，复制文本框支持普通段落，含嵌套对象或原生链接的复杂内容会被拒绝。字数统计按正文逻辑段落计算。上述检查未运行 macOS Office 或四项 M5 基准，不构成所有状态逐像素一致的证明。
+上述版本的绘图组合仅支持固定尺寸。追加修复后，组合仍要求同段落、同一坐标系的浮动对象，相对尺寸或对齐位置需有当前页面的测量结果。跨段落复制独立于组合。对象剪贴板仅在当前会话内使用，复制文本框支持普通段落，含嵌套对象或原生链接的复杂内容会被拒绝。字数统计按正文逻辑段落计算。上述检查未运行 macOS Office 或四项 M5 基准，不构成所有状态逐像素一致的证明。
 
 ### 本轮命令记录
 
@@ -76,8 +99,8 @@ JS
 - [ ] Word 打开导出的 `02-table-merges.docx`，插入文字并保存。SDK 重开核对文字、三行合并表格和一页 A4 行高。
 - [ ] Word 打开 `08-comments-revisions.docx`，检查有无恢复提示、范围与点批注、回复、已解决标签、修订、编辑保存和 SDK 再打开。
 - [ ] Word 比较分页符、分节、标题导航、字体缩放和表格几何。核对 14／15 兼容模式缩进、默认表样式、行高、浮动文字边距、网格、居中绕排与字体回退。
-- [ ] Word 对照两轮功能样例的原生显示、编辑、重存与导出 PDF。检查组合及隐藏对象、批注、引文域、主题、模板、艺术字、图文集、目录、保护、字符特性及输入法。
-- [ ] PowerPoint 打开 `01-rich-text.pptx` 加字重存并由 SDK 重开。在 `12-modern-comments.pptx` 查看线程和回复，另测编辑重存。在 `13-multi-slide.pptx` 试从头和当前页放映、跳过隐藏页和退出。
+- [ ] Word 对照两轮功能样例的原生显示、编辑、重存与导出 PDF。检查形状首次输入、跨段落复制、相对尺寸组合与解组、隐藏对象、批注、引文域、主题、模板、艺术字、图文集、目录、保护、字符特性及输入法。
+- [ ] PowerPoint 打开 `01-rich-text.pptx` 加字重存并由 SDK 重开。在 `12-modern-comments.pptx` 查看线程和回复，另测编辑重存。在 `13-multi-slide.pptx` 试从头和当前页放映、跳过隐藏页、标题栏计数、带修饰键导航和退出。
 - [ ] PowerPoint 使用授权的 11 页源件逐页比较 1280×721 导出图、字体、行框、项目符号、组合和细线。补测 Apple Color Emoji，分开记录幻灯片原尺寸与打印纸张尺寸。
 - [ ] Excel 打开 `04-formulas-names.xlsx`，录入 D50 为 123、E50 为 `=D50*2`，原生保存并由 SDK 核对公式与缓存 246。复测 B2:D4 删除首行或首列的内容、公式和范围。
 - [ ] Excel 在源件和导出的 `10-modern-threads.xlsx` 打开评论面板，检查线程可见性、修改及重存后的部件。V1 记录中两者都未显示，SDK 部件存在不能证明 Excel 已显示。
@@ -211,3 +234,9 @@ JS
 | [MAC-OFFICE-REOPEN](../tests/office-parity-v3/manifest.ts#L942) | 9 DOCX、16 PPTX、16 XLSX 公开样例往返 | [macos-office-roundtrip](../packages/node/tests/macos-office-roundtrip.test.ts) | 通过 |
 | [MAC-ISOLATION](../tests/office-parity-v3/manifest.ts#L950) | 独立宿主的字体、视图、选项卡、色板定位和双实例隔离 | [word-macos-parity-workbench](../packages/editor/tests/word-macos-parity-workbench.test.ts) | 通过 |
 | [MAC-XLSX-DIALOG](../tests/office-parity-v3/manifest.ts#L958) | 格式弹窗层级、货币和公式栏确认／取消共用撤销历史 | [workbook-v3-daily-workbench](../packages/editor/tests/workbook-v3-daily-workbench.test.ts) | 通过 |
+| [MAC-SHAPE-TEXT](../tests/office-parity-v3/manifest.ts#L966) | 空白形状首次输入、DOCX 导出重开、撤销和重做 | [word-macos-parity-workbench](../packages/editor/tests/word-macos-parity-workbench.test.ts) | 通过 |
+| [MAC-SHAPE-RIBBON](../tests/office-parity-v3/manifest.ts#L974) | 导入文本框，从形状格式进入编辑文字，纸张位置和历史不变，Esc 恢复开始选项卡 | [word-macos-parity-workbench](../packages/editor/tests/word-macos-parity-workbench.test.ts) | 通过 |
+| [MAC-COPY-PARAGRAPHS](../tests/office-parity-v3/manifest.ts#L982) | 跨段落复制，每个副本留在各自的原段落，文字独立，整批一次撤销 | [word-macos-parity-workbench](../packages/editor/tests/word-macos-parity-workbench.test.ts) | 通过 |
+| [MAC-RELATIVE-GROUP](../tests/office-parity-v3/manifest.ts#L990) | 按显示位置及尺寸组合和解组，验证 125% 缩放、107pt 高度、导出重开和撤销 | [word-macos-parity-workbench](../packages/editor/tests/word-macos-parity-workbench.test.ts) | 通过 |
+| [MAC-PPT-SHOW-KEYS](../tests/office-parity-v3/manifest.ts#L998) | 放映时带 Meta、Ctrl、Alt 的导航键不翻页，保留默认行为 | [macos-presentation-parity](../packages/editor/tests/macos-presentation-parity.test.ts) | 通过 |
+| [MAC-PPT-SHOW-LABEL](../tests/office-parity-v3/manifest.ts#L1006) | 放映标题栏显示当前序号、可播放总数和页名，包含显式选中的隐藏页 | [macos-presentation-parity](../packages/editor/tests/macos-presentation-parity.test.ts) | 通过 |

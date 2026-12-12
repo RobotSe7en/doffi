@@ -1535,7 +1535,10 @@ export function WordWorkbench(props: WordWorkbenchProps): ReactElement {
               id, label, contextual:true,
               isVisible:()=>!!runtime && drawingTab(runtime)===id,
               render:()=> <>
-                <RibbonGroup title={label}>{tool("drawing-properties",action)}</RibbonGroup>
+                <RibbonGroup title={label}>
+                  {tool("drawing-properties",action)}
+                  {id==="drawing-format" && tool("edit-drawing-text")}
+                </RibbonGroup>
                 <RibbonGroup title="排列">{tool("selection-pane")}{tool("drawing-forward")}{tool("drawing-backward")}</RibbonGroup>
                 <RibbonGroup title="组合">{tool("group-drawings")}{tool("ungroup-drawing")}</RibbonGroup>
               </>,

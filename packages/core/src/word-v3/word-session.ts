@@ -1,4 +1,5 @@
-import { drawingGroup, groupSource, ungroupedGeometry } from "./drawing-groups.js";
+import { drawingGroup, fixedDrawing, groupSource, ungroupedGeometry } from "./drawing-groups.js";
+import type { WordDrawingMeasurements } from "./drawing-groups.js";
 import { diffWordText } from "./parity-diff.js";
 import { wordTablePresence } from "./table-presence.js";
 import type { z } from "zod";
@@ -115,6 +116,10 @@ interface Loaded {
   readonly projection: ChunkProjectionSnapshot;
   readonly view: WordChunkView;
   readonly index: WordTextIndex;
+}
+interface DrawingDefinition {
+  readonly key: string;
+  readonly record: { field: "drawings"; index: number; value: WordDrawing };
 }
 interface History {
   readonly branchId: BranchId;
@@ -1666,14 +1671,54 @@ export class WordKernelSession {
     return result;
   }
   async readDrawings(): Promise<readonly DeepReadonly<WordDrawing>[]> {await this.ensureChunksLoaded(this.styles.word.chunks.map(chunk=>chunk.chunkId));return this.getDrawings();}
+  private createDrawingStory(tx: WordTransaction, chunkId: string, content: string | readonly WordNodeView[]): string {
+    const root = this.root(chunkId), storyId = this.newId("textBox"), rootNodeId = this.newId("story");
+    tx.create(chunkId, rootNodeId, root, "z" + storyId, "story", "div");
+    tx.set(chunkId, rootNodeId, "attr:data-office-story", "textBox");
+    tx.set(chunkId, rootNodeId, "attr:data-story-id", storyId);
+    let paragraphId: string | undefined;
+    if (typeof content === "string") paragraphId = this.textParagraph(tx, chunkId, rootNodeId, "0", content);
+    else for (const [index, p] of content.entries()) {
+      const id = this.textParagraph(tx, chunkId, rootNodeId, String(index).padStart(8, "0"), p.text ?? "");
+      paragraphId ??= id;
+      for (const [key, value] of Object.entries(p.properties))
+        if (key.startsWith("css:") || (key.startsWith("attr:") && key !== "attr:data-node-id")) tx.set(chunkId, id, key, value);
+      const { start } = tx.value(chunkId, id, "textRange") as unknown as { start: ItemId };
+      for (const run of p.runs ?? []) if (run.to > run.from)
+        for (const [key, value] of Object.entries(run.marks)) tx.op(chunkId, {
+          kind: "mark", start: { actor: start.actor, seq: start.seq + 1 + run.from },
+          end: { actor: start.actor, seq: start.seq + run.to }, key: key as KernelMarkKey, value, expand: "none", context: [],
+        });
+    }
+    if (!paragraphId) fail("Missing text box paragraph.");
+    tx.set(chunkId, root, "record:storyDefinitions:" + storyId, {
+      field: "storyDefinitions", index: 1000000 + this.serial,
+      value: { chunkId, story: { storyId, rootNodeId, kind: "textBox" }, source: { kind: "chunks", chunkIds: [chunkId], nodeId: rootNodeId }, paragraphId },
+    });
+    return storyId;
+  }
+  /** Attach the first editable paragraph to the existing shape in one undo step. */
+  ensureDrawingText(nodeId: string): Promise<void> {
+    return this.edit(async tx => {
+      const drawing = this.getDrawings().find(d => d.nodeId === nodeId)
+        ?? (await this.readDrawings()).find(d => d.nodeId === nodeId);
+      if (!drawing || (drawing.kind !== "shape" && drawing.kind !== "textBox")) return fail("请选择一个形状或文本框。");
+      if (drawing.textStoryId) return;
+      for (const chunkId of this.loaded.keys()) {
+        const entry = this.drawingDefinitions(chunkId).get(nodeId);
+        if (!entry) continue;
+        const textStoryId = this.createDrawingStory(tx, chunkId, "");
+        tx.set(chunkId, this.root(chunkId), entry.key, { ...entry.record, value: WordDrawingSchema.parse({ ...drawing, textStoryId }) });
+        return;
+      }
+      fail("Missing drawing definition.");
+    });
+  }
   insertWordDrawing(target:WordNodeTarget,offset:number,input:{readonly geometry:WordDrawing["geometry"];readonly layout:WordDrawingLayout;readonly object:z.infer<typeof WordDrawingInputSchema>;readonly properties?:Readonly<Record<string,string>>}):Promise<string>{
     return this.edit(async tx=>{const geometry=DrawingGeometrySchema.parse(input.geometry),layout=WordDrawingLayoutSchema.parse(input.layout),object=WordDrawingInputSchema.parse(input.object),properties=input.properties??{};validateWordProperties(properties);const part=(await this.textParts(target,offset))[0]!,{chunkId,node}=part,id=this.newId("drawing");
       if(!["shape","textBox","connector"].includes(object.kind))fail("Use authorized image/chart commands for this object.");
-      let storyId:string|undefined;
-      if((object.kind==="shape"&&object.text!==undefined)||object.kind==="textBox"){
-        storyId=this.newId("textBox");const rootNodeId=this.newId("story"),paragraphId=this.textParagraph(tx,chunkId,rootNodeId,"0",object.text??"");tx.create(chunkId,rootNodeId,this.root(chunkId),"z"+storyId,"story","div");tx.set(chunkId,rootNodeId,"attr:data-office-story","textBox");tx.set(chunkId,rootNodeId,"attr:data-story-id",storyId);
-        tx.set(chunkId,this.root(chunkId),`record:storyDefinitions:${storyId}`,{field:"storyDefinitions",index:1000000,value:{chunkId,story:{storyId,rootNodeId,kind:"textBox"},source:{kind:"chunks",chunkIds:[chunkId],nodeId:rootNodeId},paragraphId}});
-      }
+      const storyId = object.kind === "textBox" || (object.kind === "shape" && object.text !== undefined)
+        ? this.createDrawingStory(tx, chunkId, object.text ?? "") : undefined;
       const definition=WordDrawingSchema.parse({nodeId:id,geometry,layout,...(object.kind==="shape"?{kind:"shape",preset:object.preset,...storyId?{textStoryId:storyId}:{}}:object.kind==="textBox"?{kind:"textBox",textStoryId:storyId}:{kind:"connector",connector:object.kind==="connector"?object.connector:{routing:"straight"}})});
       const op=tx.insert(chunkId,node.from!+part.from,WORD_V3_OBJECT),source:WordSourceElement={kind:"element",tagName:"span",attributes:{"data-node-id":id,"data-word-drawing":definition.kind,...Object.keys(properties).length?{style:Object.entries(properties).map(([k,v])=>k+":"+v).join(";")}:{}},children:[{kind:"text",text:WORD_V3_OBJECT}]};tx.set(chunkId,node.nodeId,"embeds",[...(tx.value(chunkId,node.nodeId,"embeds") as unknown as WordEmbed[]??[]),{itemId:op.opId,kind:"drawing",source,path:[]}]);tx.set(chunkId,this.root(chunkId),`record:drawings:${id}`,{field:"drawings",index:1000000+this.serial,value:definition});return id;
     });
@@ -1723,24 +1768,33 @@ export class WordKernelSession {
     }
     return parents;
   }
+  private drawingDefinitions(chunkId: string) {
+    const records = new Map<string, DrawingDefinition>();
+    for (const [key, data] of Object.entries(this.loadedChunk(chunkId).projection.properties[this.root(chunkId)] ?? {})) {
+      const record = data as unknown as DrawingDefinition["record"];
+      if (key.startsWith("record:") && record.field === "drawings") records.set(record.value.nodeId, { key, record });
+    }
+    return records;
+  }
+  private *drawingAnchors(ids: ReadonlySet<string>) {
+    for (const [chunkId, loaded] of this.loaded) {
+      let records: Map<string, DrawingDefinition> | undefined;
+      for (const node of loaded.view.nodes.values()) {
+        const embeds = node.properties.embeds as unknown as WordEmbed[] | undefined;
+        if (!embeds) continue;
+        const selected = embeds.filter(({ source }) => source.attributes["data-word-drawing"] && ids.has(source.attributes["data-node-id"]!));
+        if (!selected.length) continue;
+        const offset = (embed: WordEmbed): number => loaded.index.locate(embed.itemId)?.offset ?? fail("Missing drawing anchor.");
+        selected.sort((a, b) => offset(a) - offset(b));
+        const definitions = records ??= this.drawingDefinitions(chunkId);
+        const lookup = (id: string) => definitions.get(id) ?? fail("Missing drawing definition.");
+        yield { chunkId, root: this.root(chunkId), node, selected, embeds, lookup, offset, at: offset(selected[0]!) };
+      }
+    }
+  }
   private async drawingAnchor(ids: ReadonlySet<string>) {
     await this.readDrawings();
-    for (const [chunkId, loaded] of this.loaded) for (const node of loaded.view.nodes.values()) {
-      const embeds = node.properties.embeds as unknown as WordEmbed[] | undefined;
-      if (!embeds) continue;
-      const selected = embeds.filter(embed => ids.has(embed.source.attributes["data-node-id"]!));
-      if (selected.length !== ids.size) continue;
-      const offset = (embed: WordEmbed): number => loaded.index.locate(embed.itemId)?.offset ?? fail("Missing drawing anchor.");
-      selected.sort((a, b) => offset(a) - offset(b));
-      const root = this.root(chunkId);
-      const records = new Map<string, { key: string; record: { field: string; index: number; value: WordDrawing } }>();
-      for (const [key, data] of Object.entries(loaded.projection.properties[root] ?? {})) {
-        const record = data as unknown as { field: string; index: number; value: WordDrawing };
-        if (key.startsWith("record:") && record.field === "drawings") records.set(record.value.nodeId, { key, record });
-      }
-      const lookup = (id: string) => records.get(id) ?? fail("Missing drawing definition.");
-      return { chunkId, root, node, selected, embeds, lookup, at: offset(selected[0]!) };
-    }
+    for (const anchor of this.drawingAnchors(ids)) if (anchor.selected.length === ids.size) return anchor;
     return fail("请选择同一段落中的顶层绘图对象。");
   }
   /** A session-local clipboard. Capture immutable source values before a cut.
@@ -1748,39 +1802,64 @@ export class WordKernelSession {
   async copyDrawings(nodeIds: readonly string[]): Promise<() => Promise<readonly string[]>> {
     if (!nodeIds.length || nodeIds.length > 10000) fail("Invalid drawing selection.");
     const ids = new Set(nodeIds);
-    const { chunkId, root, node, selected, lookup, at } = await this.drawingAnchor(ids);
-    const offset = at - node.from!;
-    const definitions = new Map<string, WordDrawing>();
+    await this.readDrawings();
+    const placements: { chunkId: string; nodeId: string; items: { embed: WordEmbed; offset: number }[] }[] = [];
+    const definitions = new Map<string, { chunkId: string; original: WordDrawing }>();
     const stories = new Map<string, readonly WordNodeView[]>();
-    const capture = (source: WordSourceElement): void => {
-      if (source.attributes["data-word-drawing"]) {
-        const id = source.attributes["data-node-id"]!, value = lookup(id).record.value;
-        definitions.set(id, value);
-        if ("textStoryId" in value && value.textStoryId) {
-          const story = this.styles.word.metadata.word?.stories.find(s => s.storyId === value.textStoryId);
-          const paragraphs = story && [...this.loaded.values()].find(c => c.view.nodes.has(story.rootNodeId))?.view.nodes.get(story.rootNodeId)?.children;
-          if (!paragraphs?.length || paragraphs.some(p => p.kind !== "paragraph" || p.runs?.some(run => run.embed || run.sourceHyperlinkNodeId)))
-            fail("复制对象仅支持含普通段落的文本框。");
-          stories.set(id, paragraphs);
+    for (const { chunkId, node, selected, lookup, offset } of this.drawingAnchors(ids)) {
+      const capture = (source: WordSourceElement): void => {
+        if (source.attributes["data-word-drawing"]) {
+          const id = source.attributes["data-node-id"]!, value = lookup(id).record.value;
+          definitions.set(id, { chunkId, original: value });
+          if ("textStoryId" in value && value.textStoryId) {
+            const story = this.styles.word.metadata.word?.stories.find(s => s.storyId === value.textStoryId);
+            const paragraphs = story && [...this.loaded.values()].find(c => c.view.nodes.has(story.rootNodeId))?.view.nodes.get(story.rootNodeId)?.children;
+            if (!paragraphs?.length || paragraphs.some(p => p.kind !== "paragraph" || p.runs?.some(run => run.embed || run.sourceHyperlinkNodeId)))
+              fail("复制对象仅支持含普通段落的文本框。");
+            stories.set(id, paragraphs);
+          }
         }
-      }
-      for (const child of source.children) if (child.kind === "element") capture(child);
-    };
-    selected.forEach(embed => capture(embed.source));
+        for (const child of source.children) if (child.kind === "element") capture(child);
+      };
+      placements.push({ chunkId, nodeId: node.nodeId, items: selected.map(embed => {
+        capture(embed.source);
+        return { embed, offset: offset(embed) - node.from! };
+      }) });
+    }
+    if (ids.size !== nodeIds.length || placements.reduce((n, p) => n + p.items.length, 0) !== ids.size)
+      fail("请选择顶层绘图对象。");
     return () => this.edit(async tx => {
-      const current = (await this.ensure(chunkId)).nodes.get(node.nodeId);
-      if (current?.from === undefined || current.text === undefined) fail("绘图对象所在段落已删除。");
       const aliases = new Map([...definitions.keys()].map(id => [id, this.newId("drawing")]));
       const clone = (source: WordSourceElement): WordSourceElement => {
         const id = source.attributes["data-node-id"];
         return { ...source, attributes: id ? { ...source.attributes, "data-node-id": aliases.get(id) ?? this.newId("inline") } : source.attributes,
           children: source.children.map(child => child.kind === "element" ? clone(child) : child) };
       };
-      const insertion = current.from + Math.min(current.text.length, offset + (current.text[offset] === WORD_V3_OBJECT ? 1 : 0));
-      const op = tx.insert(chunkId, insertion, WORD_V3_OBJECT.repeat(selected.length));
-      const embeds = selected.map((embed, index) => ({ ...embed, itemId: item(op, index), source: clone(embed.source), path: [] }));
-      tx.set(chunkId, current.nodeId, "embeds", [...(current.properties.embeds as unknown as WordEmbed[] ?? []), ...embeds]);
-      for (const [oldId, original] of definitions) {
+      // Each copy follows its own anchor, even across paragraphs and chunks.
+      // After a cut, the original item is gone, so use its captured text offset.
+      for (const { chunkId, nodeId, items } of placements) {
+        const current = (await this.ensure(chunkId)).nodes.get(nodeId);
+        if (current?.from === undefined || current.text === undefined) fail("绘图对象所在段落已删除。");
+        const existing = current.properties.embeds as unknown as WordEmbed[] ?? [];
+        const live = new Set(existing.map(embed => itemKey(embed.itemId)));
+        const copies: WordEmbed[] = [];
+        let removed = 0;
+        for (const { embed, offset } of items) {
+          const anchor = live.has(itemKey(embed.itemId)) ? this.loadedChunk(chunkId).index.locate(embed.itemId) : undefined;
+          let insertion: number;
+          if (anchor && !anchor.deleted) insertion = anchor.offset + 1 - current.from;
+          else {
+            insertion = Math.min(current.text.length, offset - removed);
+            removed++;
+          }
+          this.textRange(current, insertion);
+          const op = tx.insert(chunkId, current.from + insertion, WORD_V3_OBJECT);
+          copies.push({ ...embed, itemId: op.opId, source: clone(embed.source), path: [] });
+        }
+        tx.set(chunkId, nodeId, "embeds", [...existing, ...copies]);
+      }
+      for (const [oldId, { chunkId, original }] of definitions) {
+        const root = this.root(chunkId);
         const nodeId = aliases.get(oldId)!, drawing = { ...original, nodeId };
         if (ids.has(oldId)) drawing.geometry = { ...original.geometry, x: original.geometry.x + 12, y: original.geometry.y + 12 };
         if (drawing.kind === "connector") {
@@ -1791,41 +1870,22 @@ export class WordKernelSession {
           }
         }
         const paragraphs = stories.get(oldId);
-        if (paragraphs && "textStoryId" in drawing) {
-          const storyId = this.newId("textBox"), rootNodeId = this.newId("story");
-          drawing.textStoryId = storyId;
-          tx.create(chunkId, rootNodeId, root, "z" + storyId, "story", "div");
-          tx.set(chunkId, rootNodeId, "attr:data-office-story", "textBox");
-          tx.set(chunkId, rootNodeId, "attr:data-story-id", storyId);
-          const [paragraphId] = paragraphs.map((p, index) => {
-            const id = this.textParagraph(tx, chunkId, rootNodeId, String(index).padStart(8, "0"), p.text ?? "");
-            for (const [key, value] of Object.entries(p.properties))
-              if (key.startsWith("css:") || (key.startsWith("attr:") && key !== "attr:data-node-id")) tx.set(chunkId, id, key, value);
-            const { start } = tx.value(chunkId, id, "textRange") as unknown as { start: ItemId };
-            for (const run of p.runs ?? []) if (run.to > run.from)
-              for (const [key, value] of Object.entries(run.marks)) tx.op(chunkId, {
-                kind: "mark", start: { actor: start.actor, seq: start.seq + 1 + run.from },
-                end: { actor: start.actor, seq: start.seq + run.to }, key: key as KernelMarkKey, value, expand: "none", context: [],
-              });
-            return id;
-          });
-          tx.set(chunkId, root, "record:storyDefinitions:" + storyId, { field: "storyDefinitions", index: 1000000 + this.serial,
-            value: { chunkId, story: { storyId, rootNodeId, kind: "textBox" }, source: { kind: "chunks", chunkIds: [chunkId], nodeId: rootNodeId }, paragraphId: paragraphId! } });
-        }
+        if (paragraphs && "textStoryId" in drawing) drawing.textStoryId = this.createDrawingStory(tx, chunkId, paragraphs);
         tx.set(chunkId, root, "record:drawings:" + nodeId, { field: "drawings", index: 1000000 + this.serial, value: WordDrawingSchema.parse(drawing) });
       }
-      return selected.map(embed => aliases.get(embed.source.attributes["data-node-id"]!)!);
+      return Array.from(ids, id => aliases.get(id)!);
     });
   }
-  groupDrawings(nodeIds: readonly string[]): Promise<string> {
+  groupDrawings(nodeIds: readonly string[], measurements?: WordDrawingMeasurements): Promise<string> {
     return this.edit(async tx => {
       const ids = new Set(nodeIds);
       if (ids.size < 2 || ids.size > 10000 || ids.size !== nodeIds.length) fail("请选择至少两个不同的对象。");
       const { chunkId, root, node, selected, embeds, lookup } = await this.drawingAnchor(ids);
       const id = this.newId("drawing");
-      const group = drawingGroup(id, nodeIds.map(child => lookup(child).record.value));
-      for (const child of nodeIds) {
-        const { key, record } = lookup(child), g = record.value.geometry;
+      const children = nodeIds.map(child => fixedDrawing(lookup(child).record.value, measurements));
+      const group = drawingGroup(id, children);
+      for (const child of children) {
+        const { key, record } = lookup(child.nodeId), g = child.geometry;
         const geometry = { ...g, x: g.x - group.geometry.x, y: g.y - group.geometry.y };
         tx.set(chunkId, root, key, { ...record, value: { ...record.value, geometry, layout: { mode: "inline" } } });
       }
@@ -1835,13 +1895,13 @@ export class WordKernelSession {
       tx.set(chunkId, node.nodeId, "embeds", [...embeds.filter(e => !ids.has(e.source.attributes["data-node-id"]!)), { ...first, kind: "drawing", source }]);
       tx.set(chunkId, root, "record:drawings:" + id, { field: "drawings", index: 1000000 + this.serial, value: WordDrawingSchema.parse(group) });
       return id;
-    });
+    }, measurements ? { expectedVersionVector: measurements.expectedVersionVector } : {});
   }
-  ungroupDrawing(nodeId: string): Promise<readonly string[]> {
+  ungroupDrawing(nodeId: string, measurements?: WordDrawingMeasurements): Promise<readonly string[]> {
     return this.edit(async tx => {
       const { chunkId, root, node, selected, embeds, lookup, at } = await this.drawingAnchor(new Set([nodeId]));
-      const { key, record } = lookup(nodeId), group = record.value;
-      if (group.kind !== "group" || group.layout.relativeHeight || group.layout.relativeWidth) return fail("请选择固定大小的组合。");
+      const { key, record } = lookup(nodeId), group = fixedDrawing(record.value, measurements);
+      if (group.kind !== "group") return fail("请选择一个组合。");
       const first = selected[0]!, children = first.source.children.filter((child): child is WordSourceElement => child.kind === "element");
       if (!children.length || children.length > 10000) fail("Invalid group size.");
       const insertion = children.length > 1 ? tx.insert(chunkId, at + 1, WORD_V3_OBJECT.repeat(children.length - 1)) : undefined;
@@ -1860,7 +1920,7 @@ export class WordKernelSession {
       tx.removeKey(chunkId, root, key);
       tx.set(chunkId, node.nodeId, "embeds", [...embeds.filter(e => e !== first), ...sources]);
       return sources.map(embed => embed.source.attributes["data-node-id"]!);
-    });
+    }, measurements ? { expectedVersionVector: measurements.expectedVersionVector } : {});
   }
   removeDrawing(nodeId:string):Promise<void>{return this.removeDrawings([nodeId]);}
   removeDrawings(nodeIds:readonly string[]):Promise<void>{return this.edit(async tx=>{

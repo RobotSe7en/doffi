@@ -138,3 +138,41 @@ it("MAC-PPT-SHOW skips hidden slides unless explicitly started there and restore
     expect(result).toEqual({ current: [1,1,1,1,1], beginning: [0,1,0,1], focus: true, editing: 2, hidden: [2,1,2,2], restart: [0,1,2], history:false, errors:[] });
   } finally { await close(); }
 });
+
+it("MAC-PPT-SHOW-LABEL reports the playable index and name and leaves modified navigation to the host", async () => {
+  await fixture("13-multi-slide", () => {});
+  try {
+    const result = await browser.page.evaluate<Record<string, any>>(`(async()=>{
+      Object.defineProperty(e.element, "requestFullscreen", { value: undefined });
+      const status = () => e.element.querySelector('[aria-label="幻灯片放映"] [role="status"]');
+      const press = async (key, modifiers = {}) => {
+        const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...modifiers });
+        e.element.dispatchEvent(event);
+        await e.idle();
+        return [e.getState().activeSlideIndex, event.defaultPrevented, status()?.textContent ?? null];
+      };
+      await e.showSlide(2);
+      await e.startSlideShow(false);
+      const visible = status().getBoundingClientRect().height > 0;
+      const states = [
+        await press("ArrowRight", { metaKey: true }),
+        await press("PageDown", { altKey: true }),
+        await press("PageDown"),
+        await press("Home", { ctrlKey: true }),
+        await press("Escape")
+      ];
+      await e.startSlideShow(true);
+      const hidden = [status().textContent, await press("ArrowLeft"), await press("Escape")];
+      return { visible, states, hidden, history:s.canUndo, errors };
+    })()`);
+    expect(result).toEqual({
+      visible: true,
+      states: [
+        [0, false, "1 / 2 · Slide 1"], [0, false, "1 / 2 · Slide 1"],
+        [1, true, "2 / 2 · Slide 2"], [1, false, "2 / 2 · Slide 2"], [2, true, null],
+      ],
+      hidden: ["3 / 3 · Slide 3", [1, true, "2 / 3 · Slide 2"], [2, true, null]],
+      history: false, errors: [],
+    });
+  } finally { await close(); }
+});

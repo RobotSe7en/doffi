@@ -1,4 +1,5 @@
-import type { DeepReadonly, WordDrawing, WordDrawingChanges } from "@doffi/core";
+import { DocumentError } from "@doffi/core";
+import type { DeepReadonly, WordDrawing, WordDrawingChanges, WordDrawingMeasurements } from "@doffi/core";
 import type { WordV3Editor } from "./editor.js";
 import { wordV3DomPoint } from "./selection.js";
 
@@ -46,17 +47,25 @@ export class WordV3DrawingInteraction {
   };
   private doubleClick=(event:MouseEvent):void=>{
     const target=event.composedPath()[0] as Element,frame=target.closest?.<HTMLElement>("[data-sdk-word-object]");
-    if (frame) this.editText(frame.dataset.sdkWordObject!, event);
+    if (frame) void this.editText(frame.dataset.sdkWordObject!, event).catch(error => this.editor.error(error));
   };
-  editText(nodeId: string, event?: MouseEvent): void {
-    const frame = this.frame(nodeId);
+  async editText(nodeId: string, event?: MouseEvent): Promise<void> {
+    let frame = this.frame(nodeId);
     if(!frame||!this.editor.editable)return;
+    const drawing = this.editor.session.getDrawings().find(d => d.nodeId === nodeId);
+    if (!drawing || (drawing.kind !== "shape" && drawing.kind !== "textBox")) return;
+    event?.preventDefault();event?.stopImmediatePropagation();this.cancelGesture?.();this.endText();
+    if (!drawing.textStoryId) {
+      await this.editor.run(() => this.editor.session.ensureDrawingText(nodeId));
+      if (this.disposed || !this.editor.editable || !this.selected.includes(nodeId)) return;
+      frame = this.frame(nodeId);
+      if (!frame) return;
+    }
     const root=frame.querySelector<HTMLElement>(".sdk-word-drawing-text");if(!root)return;
     const span=root.querySelector<HTMLElement>("[data-word-source-node]");
     if(!span)return;
     const id=span.dataset.wordSourceNode!,session=this.editor.session,chunkId=session.loadedChunkIds.find(chunk=>session.getChunk(chunk)?.nodes.has(id));
     if(!chunkId)return;
-    event?.preventDefault();event?.stopImmediatePropagation();this.cancelGesture?.();this.endText();
     root.dataset.wordChunkId=chunkId;root.contentEditable="true";this.textRoot=root;this.textObject=frame.dataset.sdkWordObject;
     const document=root.ownerDocument as Document&{caretRangeFromPoint?(x:number,y:number):Range|null},hit=event && document.caretRangeFromPoint?.(event.clientX,event.clientY),point=hit&&root.contains(hit.startContainer)?wordV3DomPoint(this.editor.canvas.stage,hit.startContainer,hit.startOffset):undefined;
     this.editor.selection.set(point??{chunkId,nodeId:id,offset:Number(span.dataset.wordFrom??0)});this.editor.canvas.stage.focus({preventScroll:true});this.editor.input.restore();this.editor.changedSelection();this.paint();
@@ -73,6 +82,36 @@ export class WordV3DrawingInteraction {
   };
   selectedRoots(): readonly string[] {
     return this.selected.length < 2 ? this.selected : this.topLevel().map(drawing => drawing.nodeId);
+  }
+  async changeGrouping(action: "group" | "ungroup"): Promise<void> {
+    const selected = this.selected;
+    await this.editor.idle();
+    if (this.disposed || !this.editor.editable || selected !== this.selected)
+      throw new DocumentError("InvalidOperation", "绘图选区已改变。");
+    const drawings = this.topLevel(), ids = drawings.map(d => d.nodeId);
+    const measurements = this.groupMeasurements(drawings);
+    if (action === "group") this.select([await this.editor.session.groupDrawings(ids, measurements)]);
+    else {
+      if (ids.length !== 1) throw new DocumentError("InvalidOperation", "请选择一个组合。");
+      this.select(await this.editor.session.ungroupDrawing(ids[0]!, measurements));
+    }
+  }
+  /** Use native point measurements, never the rotated or zoomed screen rectangle. */
+  private groupMeasurements(drawings: readonly DeepReadonly<WordDrawing>[]): WordDrawingMeasurements | undefined {
+    if (!drawings.some(d => d.layout.relativeWidth || d.layout.relativeHeight)) return;
+    const boxes = new Map(drawings.map(({ nodeId, geometry, layout }) => {
+      const data = this.frame(nodeId)?.dataset;
+      if ((layout.relativeWidth && data?.sdkWordWidth === undefined) ||
+          (layout.relativeHeight && data?.sdkWordHeight === undefined) ||
+          (layout.alignH && data?.sdkWordPositionX === undefined) ||
+          (layout.alignV && data?.sdkWordPositionY === undefined))
+        throw new DocumentError("InvalidOperation", "请先将相对尺寸或对齐的绘图对象显示在页面上。");
+      return [nodeId, {
+        x: Number(data?.sdkWordPositionX ?? geometry.x), y: Number(data?.sdkWordPositionY ?? geometry.y),
+        width: Number(data?.sdkWordWidth ?? geometry.width), height: Number(data?.sdkWordHeight ?? geometry.height),
+      }] as const;
+    }));
+    return { boxes, expectedVersionVector: this.editor.session.getVersionVector() };
   }
   private topLevel(): readonly DeepReadonly<WordDrawing>[] {
     const parents = this.editor.session.drawingParents(), selected = new Set(this.selected);
@@ -110,7 +149,9 @@ export class WordV3DrawingInteraction {
         // Loading an imported story can replace its floating projection. Keep
         // the active editor attached to that current source projection.
         const root=this.frame(this.textObject)?.querySelector<HTMLElement>(".sdk-word-drawing-text");
-        if(root){
+        if (!root && !this.editor.session.getDrawings().some(d => d.nodeId === this.textObject && "textStoryId" in d && d.textStoryId))
+          this.endText();
+        if (root) {
           const nodeId=root.querySelector<HTMLElement>("[data-word-source-node]")?.dataset.wordSourceNode;
           const chunkId=nodeId&&this.editor.session.loadedChunkIds.find(id=>this.editor.session.getChunk(id)?.nodes.has(nodeId));
           if(chunkId&&(root!==this.textRoot||root.dataset.wordChunkId!==chunkId)){if(this.textRoot&&root!==this.textRoot)this.textRoot.contentEditable="false";root.dataset.wordChunkId=chunkId;root.contentEditable="true";this.textRoot=root;this.editor.input.restore();}

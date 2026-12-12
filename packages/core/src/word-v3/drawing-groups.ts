@@ -1,9 +1,30 @@
 import { DocumentError } from "../errors.js";
+import { DrawingGeometrySchema } from "../contracts/drawing.js";
 import { local, multiply, point } from "../presentation-v3/geometry-transforms.js";
 import type { WordDrawing } from "../contracts/word-drawing.js";
 import type { WordSourceElement } from "./types.js";
 
 type Group = Extract<WordDrawing, { kind: "group" }>;
+
+/** Unscaled points from the renderer, relative to the native positioning box. */
+export interface WordDrawingMeasurements {
+  readonly boxes: ReadonlyMap<string, Pick<WordDrawing["geometry"], "x" | "y" | "width" | "height">>;
+  readonly expectedVersionVector: Readonly<Record<string, number>>;
+}
+
+export function fixedDrawing(drawing: WordDrawing, measurements?: WordDrawingMeasurements): WordDrawing {
+  if (!measurements) {
+    if (drawing.layout.relativeWidth || drawing.layout.relativeHeight)
+      throw new DocumentError("InvalidOperation", "请先测量相对尺寸对象的显示范围。");
+    return drawing;
+  }
+  const box = measurements.boxes.get(drawing.nodeId);
+  if (!box) throw new DocumentError("InvalidOperation", "缺少所选绘图对象的显示范围。");
+  const { x, y, width, height } = box;
+  const geometry = DrawingGeometrySchema.parse({ ...drawing.geometry, x, y, width, height });
+  const { alignH, alignV, relativeWidth, relativeHeight, ...layout } = drawing.layout;
+  return { ...drawing, geometry, layout };
+}
 
 export function groupSource(nodeId: string, children: readonly WordSourceElement[]): WordSourceElement {
   return { kind: "element", tagName: "span", attributes: { "data-node-id": nodeId, "data-word-drawing": "group" }, children };
@@ -11,9 +32,9 @@ export function groupSource(nodeId: string, children: readonly WordSourceElement
 
 export function drawingGroup(nodeId: string, drawings: readonly WordDrawing[]): Group {
   const layout = drawings[0]!.layout;
-  if (drawings.some(({ layout: item }) => item.mode !== "floating" || item.relativeWidth || item.relativeHeight ||
+  if (drawings.some(({ layout: item }) => item.mode !== "floating" ||
       item.horizontal !== layout.horizontal || item.vertical !== layout.vertical)) {
-    throw new DocumentError("InvalidOperation", "请选择同一坐标系内固定大小的浮动对象。");
+    throw new DocumentError("InvalidOperation", "请选择同一坐标系内的浮动对象。");
   }
   const x = Math.min(...drawings.map(d => d.geometry.x)), y = Math.min(...drawings.map(d => d.geometry.y));
   const width = Math.max(.01, ...drawings.map(d => d.geometry.x + d.geometry.width - x));

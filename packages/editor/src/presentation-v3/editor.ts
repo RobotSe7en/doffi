@@ -508,7 +508,12 @@ export class PresentationV3Editor {
       const doc = this.element.ownerDocument, controls = doc.createElement("div");
       controls.setAttribute("role", "toolbar");
       controls.setAttribute("aria-label", "幻灯片放映");
-      controls.style.cssText = "position:absolute;left:16px;bottom:16px;z-index:10;display:flex;gap:6px;background:#202020d9;border-radius:6px;padding:5px";
+      controls.style.cssText = "display:flex;align-items:center;gap:6px;background:#202020;color:white;padding:5px 12px";
+      const status = doc.createElement("span");
+      status.setAttribute("role", "status");
+      status.setAttribute("aria-live", "polite");
+      status.style.cssText = "flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis";
+      controls.append(status);
       for (const [label, key] of [["上一张","pageup"],["下一张","pagedown"],["退出放映","escape"]] as const) {
         const button = doc.createElement("button");
         button.type = "button"; button.textContent = label;
@@ -519,10 +524,14 @@ export class PresentationV3Editor {
         };
         controls.append(button);
       }
-      this.stage.element.parentElement!.append(controls);
+      // Reserve space above the canvas so the title never obscures the slide.
+      this.stage.element.parentElement!.before(controls);
       this.showControls = controls;
     }
     const slides = this.playableSlides(), at = slides.findIndex(item => item.chunkId === this.stage.activeChunkId);
+    const status = this.showControls.querySelector('[role="status"]')!;
+    const label = at < 0 ? "" : `${at + 1} / ${slides.length} · ${slides[at]!.slide.name ?? "幻灯片"}`;
+    if (status.textContent !== label) status.textContent = label;
     const buttons = this.showControls.querySelectorAll("button");
     buttons[0]!.disabled = at <= 0;
     buttons[1]!.disabled = at < 0 || at >= slides.length - 1;
@@ -584,6 +593,7 @@ export class PresentationV3Editor {
     }
     const target = event.composedPath()[0] as HTMLElement; if (target.tagName === "TEXTAREA" || target.tagName === "INPUT" || target.isContentEditable) return;
     const ctrl = event.ctrlKey || event.metaKey, key = event.key.toLowerCase();
+    if (this.presentationMode && (ctrl || event.altKey)) return;
     if (key === "escape") { if (this.presentationMode) void this.setPresentationMode(false); this.select([]); return; }
     if (key === "f5") { event.preventDefault(); void this.startSlideShow(event.shiftKey).catch(error => this.report(error)); return; }
     if (key === " " && this.showControls?.contains(target)) return;

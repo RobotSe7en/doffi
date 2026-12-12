@@ -961,5 +961,53 @@ export const macosParityCases = [
     "newPath": "packages/editor/tests/workbook-v3-daily-workbench.test.ts",
     "variants": 1,
     "newCase": "MAC-XLSX-DIALOG"
+  },
+  {
+    "id": "MAC-SHAPE-TEXT",
+    "oldPath": "packages/editor/src/word-drawing-controls.ts",
+    "oldCase": "editSelectedText creates missing shape text with setWordDrawingText",
+    "newPath": "packages/editor/tests/word-macos-parity-workbench.test.ts",
+    "variants": 1,
+    "newCase": "MAC-SHAPE-TEXT"
+  },
+  {
+    "id": "MAC-SHAPE-RIBBON",
+    "oldPath": "tests/browser/workspace.spec.ts",
+    "oldCase": "Word shape selection exposes its contextual format tab and edits text on the page",
+    "newPath": "packages/editor/tests/word-macos-parity-workbench.test.ts",
+    "variants": 1,
+    "newCase": "MAC-SHAPE-RIBBON"
+  },
+  {
+    "id": "MAC-COPY-PARAGRAPHS",
+    "oldPath": "packages/editor/src/word-drawing-controls.ts",
+    "oldCase": "Copy each selected root with copyWordDrawing at its original parent",
+    "newPath": "packages/editor/tests/word-macos-parity-workbench.test.ts",
+    "variants": 1,
+    "newCase": "MAC-COPY-PARAGRAPHS"
+  },
+  {
+    "id": "MAC-RELATIVE-GROUP",
+    "oldPath": "tests/browser/word-drawing-size-cases.ts",
+    "oldCase": "R17 ungrouping a relative canvas materializes the displayed extent with one undo",
+    "newPath": "packages/editor/tests/word-macos-parity-workbench.test.ts",
+    "variants": 1,
+    "newCase": "MAC-RELATIVE-GROUP"
+  },
+  {
+    "id": "MAC-PPT-SHOW-KEYS",
+    "oldPath": "apps/playground/src/SlideShow.tsx",
+    "oldCase": "Ignore metaKey, ctrlKey and altKey when navigating slides",
+    "newPath": "packages/editor/tests/macos-presentation-parity.test.ts",
+    "variants": 1,
+    "newCase": "MAC-PPT-SHOW-LABEL"
+  },
+  {
+    "id": "MAC-PPT-SHOW-LABEL",
+    "oldPath": "apps/playground/src/SlideShow.tsx",
+    "oldCase": "Show the playable slide index, count and slide name in the live header",
+    "newPath": "packages/editor/tests/macos-presentation-parity.test.ts",
+    "variants": 1,
+    "newCase": "MAC-PPT-SHOW-LABEL"
   }
 ] as const;
