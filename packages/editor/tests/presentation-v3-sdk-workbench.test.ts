@@ -605,3 +605,173 @@ it("changes the selected text box glyphs with the font field and restores them o
     await page.evaluate(async () => { const { instance, session } = (window as any).glyph; await instance.dispose(); await session.dispose(); });
   }
 });
+it("uses the inspector for nested selection, connector bindings, advanced paint and column edits", async () => {
+  const result = await harness.page.evaluate<Record<string, unknown>>(String.raw`(async()=>{
+    const {instance:w,session:s,failures}=await window.createPresentationWorkbench();
+    const e=w.editor, chunk=s.loadedChunkIds[0], root=w.element;
+    const click=async label=>{const button=[...root.querySelectorAll('.wb-ppt-inspector button')].find(n=>n.textContent===label);if(!button) throw new Error(label);button.click();await w.settled();};
+    const field=(name,value)=>{root.querySelector('.wb-ppt-inspector [name="'+name+'"]').value=value;};
+    const a=await e.insertShape("rect"),b=await e.insertShape("ellipse");await e.idle();
+    e.select([a,b]);await e.groupSelection();await e.idle();
+    const options=[...root.querySelectorAll('[aria-label=选择对象] option')].map(n=>n.value);
+    e.select([a]);await e.idle();field("paint","渐变");field("angle","37");await click("应用填充");
+    const paint=s.getSlide(chunk).nodes.get(a).attributes.style;
+    await w.executeCommand("insert-connector");await e.idle();const line=e.selectedNodeIds[0];
+    field("start",a);await click("更新起点");
+    const before=s.getSlide(chunk).nodes.get(line).properties.object.startNodeId;
+    await click("解绑两端");const after=s.getSlide(chunk).nodes.get(line).properties.object.startNodeId;
+    const text=await e.insertTextBox("正文");await e.idle();field("columns","3");field("gap","11");await click("应用文本布局");
+    const layout=s.getSlide(chunk).nodes.get(text).properties.object.text;
+    await w.executeCommand("undo");await e.idle();const undone=s.getSlide(chunk).nodes.get(text).properties.object.text?.columns;
+    await w.dispose();await s.dispose();return {children:options.includes(a)&&options.includes(b),gradient:paint.includes("--office-fill-angle:37"),bound:before===a,unbound:!after,layout,undo:!undone,failures};
+  })()`);
+  expect(result).toMatchObject({children:true,gradient:true,bound:true,unbound:true,layout:{columns:3,columnSpacing:11},undo:true,failures:[]});
+});
+it("retains the captured object, sanitized rich text and one undo per clipboard operation",async()=>{
+  const result=await harness.page.evaluate<Record<string,unknown>>(String.raw`(async()=>{
+    const {instance:w,session:s,failures}=await window.createPresentationWorkbench(), e=w.editor;
+    const chunk=e.stage.activeChunkId, id=await e.insertTextBox("Original");await e.idle();
+    const objectData=new DataTransfer();
+    const dispatch=(root,type,clipboardData)=>root.dispatchEvent(new ClipboardEvent(type,{bubbles:true,cancelable:true,clipboardData}));
+    dispatch(e.element,"copy",objectData);
+    await s.replaceText({chunkId:chunk,nodeId:id},0,8,"Changed");await e.idle();
+    dispatch(e.element,"paste",objectData);await e.idle();
+    const copiedId=e.selectedNodeIds[0], copied=s.getSlide(chunk).nodes.get(copiedId).text;
+    await s.undo();await e.idle();
+    const afterUndo=s.getSlide(chunk).objects.length;
+    await e.beginTextEdit(id);await e.idle();
+    const root=e.stage.slide.querySelector('[contenteditable=true]'), text=new DataTransfer();
+    root.dispatchEvent(new KeyboardEvent("keydown",{key:"a",ctrlKey:true,bubbles:true,cancelable:true}));
+    text.setData("text/plain","Ab😀");
+    text.setData("text/html",'<b>A</b><span style="font-style:italic;color:#dd3322">b😀</span><img src="https://never.invalid" onerror="window.bad=true"><script>window.bad=true</script>');
+    dispatch(root,"paste",text);await e.idle();
+    const current=s.getSlide(chunk), edited=current.nodes.get(id).text, marks=current.projection.marks;
+    await e.finishTextEdit();await s.undo();await e.idle();
+    const undoPaste=s.getSlide(chunk).nodes.get(id).text;
+    await w.dispose();await s.dispose();return {object:objectData.getData("text/plain"),copied,afterUndo,edited,undoPaste,
+      bold:marks.some(m=>m.key==="bold"&&m.value===true&&m.to-m.from===1),italic:marks.some(m=>m.key==="italic"&&m.value===true&&m.to-m.from===3),
+      color:marks.some(m=>m.key==="color"&&m.value==="#dd3322"),bad:!!window.bad,failures};
+  })()`);
+  expect(result).toMatchObject({object:"Original",copied:"Original",afterUndo:1,edited:"Ab😀",undoPaste:"Changed",bold:true,italic:true,color:true,bad:false,failures:[]});
+});
+
+it("respects definition authority, requests a scoped host proposal and navigates UTF-16 anchors",async()=>{
+  const result=await harness.page.evaluate<Record<string,unknown>>(String.raw`(async()=>{
+    const requests=[];
+    const {instance:w,session:s,failures}=await window.createPresentationWorkbench(undefined,{hostActions:{
+      canEditPresentationDefinitions:false,onRequestPresentationProposal:async request=>requests.push(request)}});
+    const e=w.editor,id=await e.insertTextBox("A😀B"),chunkId=e.stage.activeChunkId;await e.idle();
+    const anchor=await s.createTextAnchor({chunkId,nodeId:id},1,3), comment=await s.addAnnotation(chunkId,anchor,"Hello");
+    await e.idle(); await w.executeCommand("next-comment");await e.idle();
+    const highlighted=e.stage.slide.querySelectorAll("[data-comment-highlight]").length;
+    await w.executeCommand("proposal");await w.settled();
+    const el=w.element, prompt=el.querySelector('[aria-label=提案要求]');
+    window.setReactControlValue(prompt,"备注 讲稿内容");await w.settled();
+    const submit=[...el.querySelectorAll("button")].find(b=>b.textContent==="请求提案");submit.click();await w.settled();
+    const disabled=w.commands().filter(c=>["definitions","slide-size","slide-background"].includes(c.id)).every(c=>!c.enabled);
+    await w.executeCommand("delete-comment");await e.idle();
+    const deleted=!s.getSlide(chunkId).annotations.some(c=>c.annotationId===comment);
+    await w.dispose();await s.dispose();
+    return {highlighted,requested:requests.length===1&&requests[0].scope==="slide"&&requests[0].chunkId===chunkId&&requests[0].nodeIds[0]===id,disabled,deleted,failures};
+  })()`);
+  expect(result).toMatchObject({requested:true,disabled:true,deleted:true,failures:[]});
+  expect(Number(result.highlighted)).toBeGreaterThan(0);
+});
+it("paints an edited image background on the stage and the visible strip without loading other pages", async () => {
+  const result=await harness.page.evaluate<Record<string,unknown>>(String.raw`(async()=>{
+    const {instance:w,session:s,failures}=await window.createPresentationWorkbench(),e=w.editor;
+    const canvas=document.createElement("canvas");canvas.width=4;canvas.height=4;
+    const draw=canvas.getContext("2d");draw.fillStyle="#ddeebb";draw.fillRect(0,0,4,4);
+    const bytes=new Uint8Array(await (await new Promise(resolve=>canvas.toBlob(resolve))).arrayBuffer());
+    const slide=e.stage.activeChunkId;
+    await s.setSlideImageBackground(slide,bytes,"image/png",true);await e.idle();await e.stage.settled();
+    const thumb=w.element.querySelector("[data-slide-chunk-id] canvas");
+    const read=()=>Array.from(thumb.getContext("2d").getImageData(8,8,1,1).data);
+    for(let i=0;i<30&&read()[0]!==221;i++)await new Promise(requestAnimationFrame);
+    const color=read(),image=e.stage.slide.querySelector("[data-presentation-background]");
+    const photo=image?.complete&&image.naturalWidth===4;
+    await s.undo();await e.idle();await e.stage.settled();
+    const undone=!e.stage.slide.querySelector("[data-presentation-background]");
+    await w.dispose();await s.dispose();return {photo,color,undone,failures};
+  })()`);
+  expect(result).toEqual({photo:true,color:[221,238,187,255],undone:true,failures:[]});
+});
+it("pastes same-window Doffi objects across documents and confines external HTML to marked text",async()=>{
+  const result=await harness.page.evaluate<Record<string,unknown>>(String.raw`(async()=>{
+    const first=await window.createPresentationWorkbench();
+    const dispatch=(node,type,clipboardData)=>node.dispatchEvent(new ClipboardEvent(type,{bubbles:true,cancelable:true,clipboardData}));
+    await first.instance.editor.insertTextBox("Captured 😀");
+    await first.instance.editor.idle();
+    const data=new DataTransfer();
+    dispatch(first.instance.editor.element,"copy",data);
+    const htmlOnly=new DataTransfer();
+    htmlOnly.setData("text/html",data.getData("text/html"));
+    await first.instance.dispose();await first.session.dispose();
+    const second=await window.createPresentationWorkbench(),s=second.session,w=second.instance,e=w.editor;
+    const view=()=>s.getSlide(e.stage.activeChunkId);
+    const enabled=w.commands().find(c=>c.id==="paste").enabled;
+    dispatch(e.element,"paste",htmlOnly);await e.idle();
+    const copied=view().nodes.get(e.selectedNodeIds[0])?.text;
+    await w.executeCommand("paste");await e.idle();
+    const count=view().objects.length;
+    const foreign=new DataTransfer();
+    foreign.setData("application/x-doffi-presentation","forged");
+    foreign.setData("text/html",'<span data-doffi-presentation="forged" onclick="window.executed=1"><b>安全</b><script>window.executed=1</script><img src="file:///not-allowed" onerror="window.executed=1"><i>😀</i></span>');
+    dispatch(e.element,"paste",foreign);await e.idle();
+    const safe=view().nodes.get(e.selectedNodeIds[0])?.text;
+    const marks=view().projection.marks.filter(m=>m.value===true).map(m=>[m.key,m.to-m.from]).sort();
+    await w.executeCommand("undo");await e.idle();
+    const afterUndo=view().objects.length;
+    await w.dispose();await s.dispose();
+    return {enabled,copied,count,safe,marks,afterUndo,executed:!!window.executed,failures:[...first.failures,...second.failures]};
+  })()`);
+  expect(result).toEqual({enabled:true,copied:"Captured 😀",count:2,safe:"安全😀",marks:[["bold",2],["italic",2]],afterUndo:2,executed:false,failures:[]});
+});
+it("keeps chart drafts isolated from remote changes, detects same-data conflicts and serializes only explicit JSON output", async () => {
+  const result=await harness.page.evaluate<Record<string,unknown>>(String.raw`(async()=>{
+    const core=window.presentationWorkbenchAPI, {instance:w,session:s,store,relay,failures}=await window.createPresentationWorkbench(),e=w.editor;
+    const first=await e.insertChart("column"),second=await e.insertChart("column"), chunk=e.stage.activeChunkId;
+    const charts=s.getSlide(chunk).records.charts;
+    const edited=charts.find(c=>c.nodeId===second),other=charts.find(c=>c.nodeId===first);
+    const read=()=>s.getSlide(chunk).records.dataSets.find(d=>d.dataSetId===edited.dataSetId).series[0].values[0];
+    const constants=value=>({categories:["A","B"],series:[{seriesId:"series-1",name:"项目",values:[value,3]}]});
+    await e.idle();await s.flush();
+    const peer=core.createPresentationKernelSession({actorId:"peer",store,transport:relay.createTransport(),clientOptions:{inlineFallback:true}});
+    await peer.open();
+    const settle=async()=>{await peer.idle();await new Promise(r=>setTimeout(r,0));await s.idle();await e.idle();await w.settled();await new Promise(requestAnimationFrame);};
+    await settle();
+    const stringify=JSON.stringify;
+    let conversions=0;
+    JSON.stringify=function(value,...args){
+      if(value && Array.isArray(value.categories)&&Array.isArray(value.series))conversions++;
+      return stringify.call(this,value,...args);
+    };
+    try{
+      await w.executeCommand("chart-data");await settle();
+      const dialog=w.element.querySelector("dialog"), field=()=>dialog.querySelector('[aria-label="图表系列 1 数值 1"]');
+      const original=field();
+      window.setReactControlValue(original,"91");
+      await peer.setChartData(chunk,other.chartId,constants(222));await settle();
+      await peer.insertTextBox(chunk,"无关文字",{x:45,y:100,width:82,height:49});await settle();
+      const unrelated=field()===original&&field().value==="91"&&!dialog.querySelector("[data-chart-conflict]");
+      await peer.setChartData(chunk,edited.chartId,constants(47));await settle();
+      const retained=field()===original&&field().value==="91"&&!!dialog.querySelector("[data-chart-conflict]");
+      window.flushReact(()=>dialog.querySelector("button.primary").click());await settle();
+      const conflict=dialog.open&&read()===47&&field().value==="91"&&!dialog.querySelector("[role=alert]").hidden;
+      window.flushReact(()=>dialog.querySelector("[data-chart-conflict] button").click());await settle();
+      const reloaded=field().value==="47";
+      await peer.setChartData(chunk,edited.chartId,constants(52));await settle();
+      const refreshed=field().value==="52"&&!dialog.querySelector("[data-chart-conflict]");
+      window.setReactControlValue(field(),"72");
+      const beforeAdvanced=conversions;
+      const detail=dialog.querySelector("details");detail.open=true;await settle();
+      const advanced=JSON.parse(detail.querySelector("textarea").value).series[0].values[0];
+      window.flushReact(()=>dialog.querySelector("button.primary").click());await settle();
+      return {unrelated,retained,conflict,reloaded,refreshed,beforeAdvanced,advanced,saved:read(),failures};
+    }finally{
+      JSON.stringify=stringify;
+      await peer.dispose();await w.dispose();await s.dispose();
+    }
+  })()`);
+  expect(result).toEqual({unrelated:true,retained:true,conflict:true,reloaded:true,refreshed:true,beforeAdvanced:0,advanced:72,saved:72,failures:[]});
+});

@@ -1,3 +1,4 @@
+import { presentationClipboardRuns, type PresentationTextRun } from "@doffi/core";
 import { PresentationV3SceneBuilder, renderPresentationV3TextContent, isPresentationV3GeneratedNode, presentationV3FieldSourceText } from "@doffi/render";
 import { DocumentError, SlideTextIndex, isDocumentTextBoundary } from "@doffi/core";
 import type { ItemId, PresentationAtomicEdit, PresentationKernelSession, PresentationNodeTarget, PresentationTextFormat, SlideChunkView, SlideNodeView } from "@doffi/core";
@@ -79,7 +80,47 @@ export class PresentationV3TextInput {
       if (event.key === "Backspace") { const selected = this.selection(), paragraph = this.paragraphAtSelection(); if (selected.from === selected.to && paragraph.index > 0 && selected.from === paragraph.start) { event.preventDefault(); void this.editParagraph(true).catch(error => this.options.onError?.(error)); } }
     };
     const beforeinput = (event: InputEvent): void => { if (!this.composing && !event.isComposing && event.inputType === "insertParagraph") { event.preventDefault(); void this.editParagraph(false).catch(error => this.options.onError?.(error)); } };
-    const paste = (event: ClipboardEvent): void => { const text = event.clipboardData?.getData("text/plain"); if (text === undefined) return; event.preventDefault(); const selection = this.selection(); this.replaceNative(selection, text); this.capture(true); };
+    const copy = (event: ClipboardEvent): void => {
+      if (this.composing || !event.clipboardData) return;
+      const selection = this.selection(), native = this.nativeSelection();
+      if (selection.from === selection.to || !native?.rangeCount) return;
+      event.preventDefault(); event.stopPropagation();
+      const text = contentText(this.element).slice(selection.from, selection.to);
+      event.clipboardData.setData("text/plain",text);
+      const box = this.element.ownerDocument.createElement("div");
+      const root = native.getRangeAt(0).commonAncestorContainer;
+      const styled = box.ownerDocument.createElement("span");
+      const css = box.ownerDocument.defaultView!.getComputedStyle((root.nodeType === 1 ? root : root.parentElement) as Element);
+      for (const key of ["font-family","font-size","color","font-weight","font-style","text-decoration-line"]) styled.style.setProperty(key,css.getPropertyValue(key));
+      styled.append(native.getRangeAt(0).cloneContents());
+      box.append(styled);
+      const runs = presentationClipboardRuns(box.innerHTML);
+      const safe = this.element.ownerDocument.createElement("div");
+      for (const run of runs) {
+        const span = this.element.ownerDocument.createElement("span"), f = run.format;
+        if (f.bold !== undefined) span.style.fontWeight = f.bold ? "bold" : "normal";
+        if (f.italic !== undefined) span.style.fontStyle = f.italic ? "italic" : "normal";
+        if (f.color) span.style.color = f.color;
+        if (f.fontSize) span.style.fontSize = f.fontSize+"pt";
+        if (f.ascii) span.style.fontFamily = f.ascii;
+        span.style.textDecorationLine = [f.underline ? "underline" : "", f.strike ? "line-through" : ""].join(" ").trim();
+        span.textContent = run.text; safe.append(span);
+      }
+      event.clipboardData.setData("text/html",safe.innerHTML);
+      if (event.type === "cut") { this.replaceNative(selection,""); this.capture(true); }
+    };
+    const paste = (event: ClipboardEvent): void => {
+      if (!event.clipboardData) return;
+      event.preventDefault(); event.stopPropagation();
+      if (this.composing) return;
+      const runs = presentationClipboardRuns(event.clipboardData.getData("text/html"));
+      const text = runs.length ? runs.map(r=>r.text).join("") : event.clipboardData.getData("text/plain");
+      if (!text) return;
+      const selection = this.selection();
+      this.replaceNative(selection,text);
+      this.capture(true,runs.length ? {...selection, text, runs} : undefined);
+    };
+    this.listen("copy",copy); this.listen("cut",copy);
     this.listen("beforeinput", beforeinput); this.listen("compositionstart", start); this.listen("compositionend", end); this.listen("input", input); this.listen("keydown", keydown); this.listen("paste", paste);
     const selectionChanged = (): void => { if (!this.closed) { const selected = this.selection(); if (!this.composing && this.lastSelection && (selected.from !== this.lastSelection.from || selected.to !== this.lastSelection.to)) this.typingFormat = {}; this.lastSelection = selected; this.options.onSelectionChange?.(); } };
     element.ownerDocument.addEventListener("selectionchange", selectionChanged);
@@ -110,17 +151,18 @@ export class PresentationV3TextInput {
     }
     throw new DocumentError("RevisionConflict", "Text projection kept changing during the bounded input retries.");
   }
-  private capture(native = false): void {
+  private capture(native = false, pasted?: PresentationTextSelection & {text:string; runs: readonly PresentationTextRun[]}): void {
     if (this.closed || this.composing) return;
     if (native) this.bufferEpoch++;
     const after = contentText(this.element), epoch = this.bufferEpoch, capturedFormat = Object.keys(this.typingFormat).length ? { ...this.typingFormat } : undefined, paragraphNodeId = this.nativeParagraphNodeId();
     const anchor = this.nativeSelection()?.anchorNode, role = (anchor?.nodeType === 1 ? anchor as Element : anchor?.parentElement)?.closest<HTMLElement>("[data-office-font-role]")?.dataset.officeFontRole;
-    if (after === this.observedBuffer && (!native || !this.pendingHistory && !this.needsReconcile)) return;
+    if (!pasted && after === this.observedBuffer && (!native || !this.pendingHistory && !this.needsReconcile)) return;
     this.observedBuffer = after;
     this.queue = this.queue.catch(() => {}).then(async () => {
       if (this.closed) return;
-      if (after === this.base) { if (this.needsReconcile) this.reconcile(epoch); return; }
-      const patch = diff(this.base, after), previous = this.items, format = capturedFormat;
+      if (!pasted && after === this.base) { if (this.needsReconcile) this.reconcile(epoch); return; }
+      const rich = pasted && this.base.slice(0,pasted.from)+pasted.text+this.base.slice(pasted.to) === after ? pasted : undefined;
+      const patch = rich ?? diff(this.base, after), previous = this.items, format = rich ? undefined : capturedFormat;
       const committed = await this.applyMapped((_view, current) => {
         const positions = new Map(current.map((id, i) => [key(id), i])), left = previous.slice(0, patch.from).reverse().find(id => positions.has(key(id))), right = previous.slice(patch.to).find(id => positions.has(key(id))), selected = previous.slice(patch.from, patch.to).map(id => positions.get(key(id))).filter((n): n is number => n !== undefined);
         // Preserve safely mappable concurrent changes. If the entire source
@@ -130,7 +172,7 @@ export class PresentationV3TextInput {
         const from = selected.length ? Math.min(...selected) : left && positions.has(key(left)) ? positions.get(key(left))! + 1 : right && positions.has(key(right)) ? positions.get(key(right))! : 0;
         const ranges: { from: number; to: number }[] = [];
         for (const at of selected.sort((a, b) => a - b)) { const last = ranges[ranges.length - 1]; if (last?.to === at) last.to++; else ranges.push({ from: at, to: at + 1 }); }
-        return ranges.length <= 1 ? [{ kind: "replaceText", target: this.target, from, to: ranges[0]?.to ?? from, text: patch.text, ...(format ? { format } : {}), ...(paragraphNodeId ? { paragraphNodeId } : {}) }] : [...ranges.slice().reverse().map(range => ({ kind: "replaceText" as const, target: this.target, ...range, text: "" })), ...(patch.text ? [{ kind: "replaceText" as const, target: this.target, from, to: from, text: patch.text, ...(format ? { format } : {}), ...(paragraphNodeId ? { paragraphNodeId } : {}) }] : [])];
+        return ranges.length <= 1 ? [{ kind: "replaceText", target: this.target, from, to: ranges[0]?.to ?? from, text: patch.text, ...(rich ? {runs:rich.runs} : {}), ...(format ? { format } : {}), ...(paragraphNodeId ? { paragraphNodeId } : {}) }] : [...ranges.slice().reverse().map(range => ({ kind: "replaceText" as const, target: this.target, ...range, text: "" })), ...(patch.text ? [{ kind: "replaceText" as const, target: this.target, from, to: from, text: patch.text, ...(rich ? {runs:rich.runs} : {}), ...(format ? { format } : {}), ...(paragraphNodeId ? { paragraphNodeId } : {}) }] : [])];
       });
       const currentIds = new Set(committed.before.map(key)), inserted = committed.after.filter(id => id.actor === this.session.options.actorId && !currentIds.has(key(id)));
       const sameScript = role === "ascii" && !/[^\u0000-\u007f]/u.test(patch.text + this.base.slice(Math.max(0, patch.from - 1), Math.min(this.base.length, patch.to + 1)));
@@ -138,7 +180,7 @@ export class PresentationV3TextInput {
       // Preserve the native caret only when the source and editable DOM remain
       // equivalent. Other scripts conservatively rebuild their font-role spans.
       const autoFit = this.element.dataset.presentationTextAutoFit;
-      const equivalent = !capturedFormat && !this.needsReconcile && autoFit !== "normal" && autoFit !== "shape" && sameScript && !this.element.querySelector("div:not([data-node-id]),br:not([data-node-id])") && committed.after.length === this.items.length && committed.after.every((id, index) => key(id) === key(this.items[index]!));
+      const equivalent = !rich && !capturedFormat && !this.needsReconcile && autoFit !== "normal" && autoFit !== "shape" && sameScript && !this.element.querySelector("div:not([data-node-id]),br:not([data-node-id])") && committed.after.length === this.items.length && committed.after.every((id, index) => key(id) === key(this.items[index]!));
       this.needsReconcile = !equivalent; if (!equivalent) this.reconcile(epoch); this.options.onCommit?.(!!capturedFormat);
     }).catch(error => {
       this.observedBuffer = this.base;

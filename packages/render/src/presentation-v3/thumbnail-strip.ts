@@ -26,6 +26,7 @@ export class PresentationThumbnailCache {
   }
   get maxBytes(): number { return this.byteBudget; }
   setBudget(bytes: number): void { if (!Number.isSafeInteger(bytes) || bytes < 1) throw new DocumentError("ResourceLimitExceeded", "Visible thumbnails exceed their pixel budget."); this.byteBudget = bytes; while (this.bytes > bytes) this.delete(this.entries.keys().next().value!); }
+  ids(): IterableIterator<string> { return this.entries.keys(); }
   get size(): number { return this.entries.size; }
   get residentBytes(): number { return this.bytes; }
   get(id: string): Thumbnail | undefined { const entry = this.entries.get(id); if (entry) { this.entries.delete(id); this.entries.set(id, entry); } return entry; }
@@ -44,7 +45,22 @@ function release(source: HTMLCanvasElement | ImageBitmap): void { if ("close" in
 export function paintPresentationV3Thumbnail(canvas: HTMLCanvasElement, scene: PresentationV3Scene, imageSource?: PresentationThumbnailStripOptions["imageSource"]): void {
   const context = canvas.getContext("2d"); if (!context) throw new DocumentError("UnsupportedFeature", "A standard 2D canvas is required.");
   context.clearRect(0, 0, canvas.width, canvas.height); context.save(); context.scale(canvas.width / scene.width, canvas.height / scene.height);
-  const background = scene.resolver.get(scene.source); context.fillStyle = background["--office-fill-color"] ?? "white"; context.fillRect(0, 0, scene.width, scene.height);
+  const background = scene.resolver.get(scene.source);
+  context.fillStyle = background["--office-fill-color"] ?? "white";
+  if (background["--office-fill-kind"] === "linear") {
+    const angle = Number(background["--office-fill-angle"] ?? 0) * Math.PI / 180;
+    const x = scene.width / 2, y = scene.height / 2, length = Math.abs(Math.cos(angle) * x) + Math.abs(Math.sin(angle) * y);
+    const dx = Math.cos(angle) * length, dy = Math.sin(angle) * length;
+    const gradient = context.createLinearGradient(x - dx, y - dy, x + dx, y + dy);
+    for (let i = 0; i < Math.min(1024, Number(background["--office-fill-stop-count"])); i++) {
+      const prefix = "--office-fill-stop-" + i;
+      gradient.addColorStop(Math.min(1, Math.max(0, Number(background[prefix + "-position"]) || 0)), background[prefix + "-color"] ?? "white");
+    }
+    context.fillStyle = gradient;
+  }
+  context.fillRect(0, 0, scene.width, scene.height);
+  const picture = scene.background && imageSource?.(scene.background.sha256);
+  if (picture) context.drawImage(picture, 0, 0, scene.width, scene.height);
   const paint = (object: PresentationV3SceneObject): void => {
     const { geometry: g, definition, node } = object, style = scene.resolver.get(object.source);
     if (node.attributes["data-office-hidden"] === "true") return;
@@ -82,6 +98,9 @@ export class PresentationThumbnailStrip {
   private readonly slots = new Map<string, { button: HTMLButtonElement; canvas: HTMLCanvasElement }>();
   private readonly pending = new Map<string, { readonly version: number; readonly promise: Promise<void> }>();
   private readonly invalidations = new Map<string, number>();
+  // One downsampled background, shared by the visible window and released
+  // together with the other bitmap surfaces on resize or disposal.
+  private background: { key: string; image: ImageBitmap } | undefined;
   private paintQueue: Promise<void> = Promise.resolve();
   private readonly disposers: (() => void)[] = [];
   private frame = 0;
@@ -101,20 +120,34 @@ export class PresentationThumbnailStrip {
     const schedule = (): void => { if (!this.frame && !this.disposed) this.frame = document.defaultView!.requestAnimationFrame(() => { this.frame = 0; void this.refresh().catch(error => options.onError?.(error)); }); };
     this.element.addEventListener("scroll", schedule, { passive: true }); this.disposers.push(() => this.element.removeEventListener("scroll", schedule));
     this.disposers.push(session.onChange(ids => { ids.forEach(id => this.invalidateChunk(id)); schedule(); }));
+    this.disposers.push(session.onDefinitionsChange(affects => {
+      const size = session.getStyles().presentation.metadata.presentation.size;
+      const height = Math.max(1, Math.round(this.width * size.height / size.width));
+      if (height !== this.height) {
+        const width = Math.min(this.width, Math.floor(2000 * size.width / size.height));
+        void this.setViewport(width, Math.round(width * size.height / size.width) + this.pitch - this.height).catch(error => options.onError?.(error));
+        return;
+      }
+      // Never walk the deck or materialize a page to invalidate a definition.
+      const local = new Set([...this.cache.ids(), ...this.pending.keys(), ...this.slots.keys()]);
+      for (const id of local) if (affects(id)) this.invalidateChunk(id);
+      schedule();
+    }));
     const observer = new document.defaultView!.ResizeObserver(schedule); observer.observe(this.element); this.disposers.push(() => observer.disconnect()); this.ready = this.refresh();
   }
   get mountedCount(): number { return this.slots.size; }
-  get residentBytes(): number { return this.cache.residentBytes + this.slots.size * this.width * this.height * 4; }
+  get residentBytes(): number { return this.cache.residentBytes + (this.slots.size + (this.background ? 1 : 0)) * this.width * this.height * 4; }
   async setViewport(width: number, pitch: number): Promise<void> {
     const size = this.session.getStyles().presentation.metadata.presentation.size, height = Math.max(1, Math.round(width * size.height / size.width));
     if (!Number.isFinite(width) || width < 16 || width > 1024 || !Number.isFinite(pitch) || pitch < height || pitch > 2048)
       throw new DocumentError("InvalidOperation", "Invalid thumbnail viewport.");
-    if (width === this.width && pitch === this.pitch)
+    if (width === this.width && pitch === this.pitch && height === this.height)
       return;
     for (const id of this.pending.keys())
       this.invalidations.set(id, this.chunkVersion(id) + 1);
     this.pending.clear();
     this.cache.dispose();
+    this.background?.image.close(); this.background = undefined;
     for (const slot of this.slots.values()) {
       slot.canvas.width = 0;
       slot.canvas.height = 0;
@@ -135,9 +168,9 @@ export class PresentationThumbnailStrip {
     if (this.disposed) return; const generation = ++this.generation, slides = this.session.getSlides(); this.track.style.height = slides.length * this.pitch + "px";
     const overscan = this.options.overscan ?? 2, start = Math.max(0, Math.floor(this.element.scrollTop / this.pitch) - overscan), end = Math.min(slides.length, Math.ceil((this.element.scrollTop + (this.element.clientHeight || 600)) / this.pitch) + overscan), visible = new Set(slides.slice(start, end).map(s => s.chunkId));
     const rasterBytes = this.width * this.height * 4;
-    // Account visible backing stores plus one transient canvas/bitmap conversion.
-    if ((end - start + 2) * rasterBytes >= this.maxBytes) throw new DocumentError("ResourceLimitExceeded", "The thumbnail viewport exceeds its total pixel budget.");
-    this.cache.setBudget(this.maxBytes - (end - start + 2) * rasterBytes);
+    // Visible backings, one downsampled background and the transient canvas/bitmap pair.
+    if ((end - start + 3) * rasterBytes >= this.maxBytes) throw new DocumentError("ResourceLimitExceeded", "The thumbnail viewport exceeds its total pixel budget.");
+    this.cache.setBudget(this.maxBytes - (end - start + 3) * rasterBytes);
     for (const [id, slot] of this.slots) if (!visible.has(id)) { slot.canvas.width = 0; slot.canvas.height = 0; slot.button.remove(); this.slots.delete(id); }
     const jobs: Promise<void>[] = [];
     for (let i = start; i < end; i++) {
@@ -156,7 +189,18 @@ export class PresentationThumbnailStrip {
             const view = await this.session.loadSlide(id); if (this.disposed || !this.slots.has(id) || this.chunkVersion(id) !== expectedVersion) return;
             const paint = this.paintQueue.catch(() => {}).then(async () => {
               if (this.disposed || !this.slots.has(id) || this.chunkVersion(id) !== expectedVersion) return;
-              const canvas = this.element.ownerDocument.createElement("canvas"); canvas.width = this.width; canvas.height = this.height; paintPresentationV3Thumbnail(canvas, this.builder.build(view, this.session.getStyles()), this.options.imageSource);
+              const scene = this.builder.build(view, this.session.getStyles()), bg = scene.background;
+              const create = this.element.ownerDocument.defaultView?.createImageBitmap;
+              if (bg && create && !this.options.imageSource?.(bg.sha256) && this.background?.key !== bg.sha256) {
+                const asset = await this.session.loadAsset(bg);
+                if (this.disposed || !this.slots.has(id) || this.chunkVersion(id) !== expectedVersion) return;
+                const image = await create(new Blob([asset.bytes.slice()], { type: asset.mimeType }), { resizeWidth: this.width, resizeHeight: this.height });
+                if (this.disposed || !this.slots.has(id) || this.chunkVersion(id) !== expectedVersion) { image.close(); return; }
+                this.background?.image.close();
+                this.background = { key: bg.sha256, image };
+              }
+              const canvas = this.element.ownerDocument.createElement("canvas"); canvas.width = this.width; canvas.height = this.height;
+              paintPresentationV3Thumbnail(canvas, scene, sha => this.options.imageSource?.(sha) ?? (sha === this.background?.key ? this.background.image : undefined));
               let source: HTMLCanvasElement | ImageBitmap = canvas;
               const createBitmap = this.element.ownerDocument.defaultView!.createImageBitmap;
               if (typeof createBitmap === "function") { try { source = await createBitmap(canvas); canvas.width = 0; canvas.height = 0; } catch { source = canvas; } }
@@ -175,5 +219,5 @@ export class PresentationThumbnailStrip {
     }
     this.setActive(this.active ?? slides[0]?.chunkId ?? ""); await Promise.all(jobs);
   }
-  dispose(): void { if (this.disposed) return; this.disposed = true; this.generation++; for (const off of this.disposers.splice(0)) off(); if (this.frame) this.element.ownerDocument.defaultView!.cancelAnimationFrame(this.frame); this.frame = 0; for (const slot of this.slots.values()) { slot.canvas.width = 0; slot.canvas.height = 0; } this.slots.clear(); this.cache.dispose(); this.element.replaceChildren(); this.element.remove(); }
+  dispose(): void { if (this.disposed) return; this.disposed = true; this.background?.image.close(); this.background = undefined; this.generation++; for (const off of this.disposers.splice(0)) off(); if (this.frame) this.element.ownerDocument.defaultView!.cancelAnimationFrame(this.frame); this.frame = 0; for (const slot of this.slots.values()) { slot.canvas.width = 0; slot.canvas.height = 0; } this.slots.clear(); this.cache.dispose(); this.element.replaceChildren(); this.element.remove(); }
 }

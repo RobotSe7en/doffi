@@ -1,3 +1,4 @@
+import { quotePresentationFont } from "../../presentation-v3/state.js";
 import { OfficeRibbonMenu } from "../OfficeRibbonMenu.js";
 import { useRef, useState } from "react";
 import type { ReactElement } from "react";
@@ -165,9 +166,9 @@ export function PresentationHomeTab({
             commit={async (value) => {
               if (!value) return "请输入字体名称。";
               await runtime.format({
-                ascii: JSON.stringify(value),
-                eastAsia: JSON.stringify(value),
-                cs: JSON.stringify(value),
+                ascii: quotePresentationFont(value),
+                eastAsia: quotePresentationFont(value),
+                cs: quotePresentationFont(value),
               });
               runtime.editor.focusTextSelection();
               return undefined;
@@ -177,9 +178,9 @@ export function PresentationHomeTab({
                 value === null
                   ? null
                   : {
-                      ascii: JSON.stringify(value),
-                      eastAsia: JSON.stringify(value),
-                      cs: JSON.stringify(value),
+                      ascii: quotePresentationFont(value),
+                      eastAsia: quotePresentationFont(value),
+                      cs: quotePresentationFont(value),
                     },
               )
             }

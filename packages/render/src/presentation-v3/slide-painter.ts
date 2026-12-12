@@ -46,6 +46,11 @@ class SlidePainter {
   constructor(private readonly page: HTMLElement, private readonly options: PresentationV3SlidePaintOptions) { this.prefix = options.svgPrefix ?? "v3-"; }
   paint(scene: PresentationV3Scene): void {
     const page = this.page, generation = this.options.generation;
+    if (scene.view.chartCss) {
+      const rules=page.ownerDocument.createElement("style");
+      rules.textContent=scene.view.chartCss;
+      page.insertBefore(rules, this.options.insertBefore ?? null);
+    }
     this.applyStyle(page, scene.source, scene);
     // Transparent source defaults reveal a white slide sheet, not the host desk.
     if (!page.style.backgroundColor || page.style.backgroundColor === "transparent" || /^rgba\([^)]*,\s*0(?:\.0+)?\)$/.test(page.style.backgroundColor)) page.style.backgroundColor = "white";
@@ -96,7 +101,13 @@ class SlidePainter {
       const ref = mediaRef ?? asset ?? this.options.assets[object.node.attributes.src ?? imageNode?.attributes.src ?? ""];
       if (!ref) { node.dataset.mediaError = "true"; return; }
       if (ref.mimeType.startsWith("video/") || ref.mimeType.startsWith("audio/")) { const media = document.createElement(ref.mimeType.startsWith("video/") ? "video" : "audio"); media.style.cssText = "width:100%;height:100%;object-fit:contain"; node.append(media); this.options.observeMedia(this.options.media.attachMedia(media, { ...ref, ...(asset?.posterSha256 ? { posterSha256: asset.posterSha256 } : {}) }, generation, imageNode?.properties.asset as unknown as PresentationCasReference | undefined), media); }
-      else { const image = document.createElement("img"); image.style.cssText = "width:100%;height:100%;object-fit:fill"; image.alt = definition.name ?? ""; image.dataset.assetSha256 = ref.sha256; node.append(image); this.options.observeMedia(this.options.media.attachImage(image, ref, generation), image); }
+      else { const image = document.createElement("img"); const crop = (side: string) => Number(object.node.attributes["data-office-crop-" + side] ?? 0);
+        const left = crop("left"), top = crop("top"), width = 1 - left - crop("right"), height = 1 - top - crop("bottom");
+        if (width <= 0 || height <= 0) throw new DocumentError("InvalidDocument", "Invalid image crop.");
+        node.style.overflow = "hidden";
+        Object.assign(image.style, { position: "absolute", left: -100 * left / width + "%", top: -100 * top / height + "%",
+          width: 100 / width + "%", height: 100 / height + "%", maxWidth: "none", maxHeight: "none", objectFit: "fill" });
+        image.alt = definition.name ?? ""; image.dataset.assetSha256 = ref.sha256; node.append(image); this.options.observeMedia(this.options.media.attachImage(image, ref, generation), image); }
       return;
     }
     if (definition.kind === "chart") {
@@ -107,7 +118,10 @@ class SlidePainter {
       // The native title is a real text subtree. Keep its source runs and
       // reserve the same plot and legend space as the shared PPT renderer.
       for (const child of object.node.children) node.append(this.sourceNode(child, scene));
-      const chartScene = renderChart(node, chart, data, g.width, g.height, this.prefix + "chart-" + ++this.svgSerial,
+      const chartStyle = chart.showMajorGridlines === undefined ? chart : {
+        ...chart, gridCssClass: chart.showMajorGridlines ? chart.gridCssClass ?? "presentation-grid" : "",
+      };
+      const chartScene = renderChart(node, chartStyle, data, g.width, g.height, this.prefix + "chart-" + ++this.svgSerial,
         () => {}, { rotationDegrees: g.rotation, flipH: g.flipH, flipV: g.flipV });
       node.append(chartScene.svg);
       return;
@@ -115,8 +129,28 @@ class SlidePainter {
     if (definition.kind === "table") {
       const table = document.createElement("table"); table.style.cssText = "width:100%;height:100%;border-collapse:collapse;table-layout:fixed";
       const group = document.createElement("colgroup"); for (const width of definition.grid) { const col = document.createElement("col"); col.style.width = width + "pt"; group.append(col); } table.append(group);
-      for (const child of object.node.children) table.append(this.sourceNode(child, scene));
-      node.append(table); for (const cell of table.querySelectorAll<HTMLElement>("td,th")) { if (!cell.style.border) cell.style.border = "1px solid #888"; cell.dataset.presentationTableCell = "true"; } this.decorateText(table); return;
+      const source = object.node.children.find(n => n.tagName === "table");
+      if (source && scene.sources.has(source.nodeId)) this.applyStyle(table, scene.sources.get(source.nodeId)!, scene);
+      for (const child of source?.children ?? object.node.children) table.append(this.sourceNode(child, scene));
+      const flag = (key: string) => object.node.attributes["data-office-table-" + key] === "true";
+      for (const row of table.rows) for (const cell of row.cells) {
+        const emphasis = flag("firstrow") && row.rowIndex === 0 || flag("lastrow") && row.rowIndex === table.rows.length - 1 ||
+          flag("firstcol") && cell.cellIndex === 0 || flag("lastcol") && cell.cellIndex === row.cells.length - 1;
+        if (emphasis) cell.style.fontWeight = "bold";
+        if (!cell.style.backgroundColor && (flag("bandrow") && row.rowIndex % 2 || flag("bandcol") && cell.cellIndex % 2)) cell.style.backgroundColor = "#e7effa";
+        const direction = cell.style.getPropertyValue("--office-text-direction").trim();
+        if (["eaVert", "vert", "vert270"].includes(direction)) cell.style.writingMode = direction === "vert270" ? "sideways-lr" : "vertical-rl";
+        const diagonals: string[] = [];
+        for (const side of ["up", "down"]) {
+          const prefix = "--office-cell-border-" + side;
+          if (cell.style.getPropertyValue(prefix + "-kind").trim() !== "solid") continue;
+          const width = cell.style.getPropertyValue(prefix + "-width") || "1pt", color = cell.style.getPropertyValue(prefix + "-color") || "#000000";
+          const line = "calc(" + width + " / 2)";
+          diagonals.push("linear-gradient(to " + (side === "up" ? "bottom" : "top") + " right,transparent calc(50% - " + line + ")," + color + " 50%,transparent calc(50% + " + line + "))");
+        }
+        if (diagonals.length) cell.style.backgroundImage = diagonals.join(",");
+      }
+      node.append(table); for (const cell of table.querySelectorAll<HTMLElement>("td,th")) { if (!["top","right","bottom","left"].some(side => cell.style.getPropertyValue("border-" + side + "-style"))) cell.style.border = "1px solid #888"; cell.dataset.presentationTableCell = "true"; } this.decorateText(table); return;
     }
     const { preset, adjustments, geometry } = textGeometry(object);
     const computed = document.defaultView!.getComputedStyle(node);
@@ -237,7 +271,15 @@ function layoutTextBox(node: HTMLElement, content: HTMLElement, object: Presenta
   const place = (rect: { x: number; y: number; width: number; height: number }): void => {
     content.style.cssText = "position:absolute;" + textTransform(node, rect) + `;padding:${insets.join(" ")};justify-content:${anchor === "ctr" ? "center" : anchor === "b" ? "flex-end" : "flex-start"};white-space:${textProperties.wrap === false ? "pre" : "pre-wrap"}`;
     if (outline) content.style.outline = outline;
-    if (computed.getPropertyValue("--office-text-direction").trim() === "eaVert") { content.style.writingMode = "vertical-rl"; content.style.textOrientation = "mixed"; }
+    const direction = computed.getPropertyValue("--office-text-direction").trim();
+    if (direction === "eaVert" || direction === "vert" || textProperties.direction === "vertical") {
+      content.style.writingMode = "vertical-rl"; content.style.textOrientation = direction === "vert" ? "sideways" : "mixed";
+    } else if (direction === "vert270" || textProperties.direction === "vertical270") content.style.writingMode = "sideways-lr";
+    if ((textProperties.columns ?? 1) > 1) {
+      content.style.display = "block";
+      content.style.columnCount = String(textProperties.columns);
+      content.style.columnGap = (textProperties.columnSpacing ?? 0) + "pt";
+    }
   };
   const resize = (width: number, height: number): void => {
     const custom = definition.kind === "geometry" ? definition.customGeometry : object.inheritedShape?.customGeometry;

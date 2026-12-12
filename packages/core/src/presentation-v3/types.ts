@@ -28,6 +28,7 @@ export type PresentationSourceNode = {
 };
 export interface SlideChunkDescriptor {
     readonly commentCount?: number;
+    readonly notesMasterId?: string;
     readonly chunkId: string;
     readonly slideId: string;
     readonly rootNodeId: string;
@@ -58,6 +59,7 @@ export interface PresentationSharedData {
     };
 }
 export interface PresentationStyles {
+    readonly backgrounds?: ReadonlyMap<string, import("./definitions.js").PresentationBackground>;
     readonly tokens: ChunkStyleTokens;
     readonly themeCss: string;
     readonly presentation: PresentationSharedData;
@@ -75,6 +77,7 @@ export interface SlideNodeView {
     readonly to?: number;
 }
 export interface SlideAnnotation {
+    readonly replies?: readonly DeepReadonly<import("../contracts/annotations.js").AnnotationReply>[];
     readonly annotationId: string;
     readonly anchor: ItemRangeAnchor | {
         readonly kind: "node-item";
@@ -98,6 +101,8 @@ export interface SlideAnnotation {
     };
 }
 export interface SlideChunkView {
+    readonly chartCss?: string;
+    readonly chartDataVersions?: ReadonlyMap<string, string>;
     readonly chunkId: string;
     readonly descriptor: SlideChunkDescriptor;
     readonly roots: readonly SlideNodeView[];

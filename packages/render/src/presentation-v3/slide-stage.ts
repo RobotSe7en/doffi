@@ -130,8 +130,7 @@ export class PresentationV3Stage {
       this.viewport.append(this.documentPlane); planeObserver.observe(this.documentPlane);
     }
     this.observers.push(() => planeObserver.disconnect());
-    this.observers.push(
-      session.onChange((ids) => {
+    const changed = (ids: readonly string[]): void => {
         for (const id of ids) this.reviews.delete(id);
         // Another page's catalog move can change this page's derived number.
         // Ordinary current-page input keeps its existing short circuit.
@@ -174,8 +173,10 @@ export class PresentationV3Stage {
               .catch((error) => options.onError?.(error));
           }
         }
-      }),
-    );
+    };
+    this.observers.push(session.onChange(changed), session.onDefinitionsChange(affects => {
+      if (this.requestedId && affects(this.requestedId)) changed([this.requestedId]);
+    }));
     this.ready = this.showSlide(options.initialSlide ?? 0);
   }
   get fonts(): readonly FontResolution[] {
@@ -276,7 +277,7 @@ export class PresentationV3Stage {
         assets: styles.presentation.assets,
         media: this.media,
         generation: mediaGeneration,
-        observeMedia: (work, element) => this.observeMedia(work, element),
+        observeMedia: (work, element) => this.observeMedia(work, element, mediaGeneration),
         insertBefore: this.interactionLayer,
       });
       if (this.documentPlane) {
@@ -426,9 +427,10 @@ export class PresentationV3Stage {
     this.work = operation;
     await operation;
   }
-  private observeMedia(work: Promise<unknown>, element: HTMLElement): void {
+  private observeMedia(work: Promise<unknown>, element: HTMLElement, generation: number): void {
     const safe = work.catch((error) => {
-      if (!this.disposed && element.isConnected) {
+      // An old page can remain mounted while its replacement is loading fonts.
+      if (!this.disposed && generation === this.media.activeGeneration && element.isConnected) {
         element.dataset.mediaError = "true";
         element.setAttribute("aria-label", "媒体不可用");
         this.options.onError?.(error);

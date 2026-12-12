@@ -4,6 +4,7 @@ import type { PresentationKernelSession } from "@doffi/core";
 import type { PresentationV3WorkbenchInstance } from "@doffi/editor/react";
 import { PresentationWorkbench } from "@doffi/editor/react";
 import { importPptxToChunkedPackage, exportChunkedPackageToPptx } from "@doffi/office";
+import { proposePresentationEdit } from "./presentation-proposal.js";
 import { downloadBytes } from "./download.js";
 import { renderV3Output } from "./v3-output.js";
 import { wordWebFonts } from "./word-web-fonts.js";
@@ -59,7 +60,14 @@ export function PresentationV3Playground({ initialFile, onBack }: { readonly ini
   }
   const callbacksRef = useRef({ open, save, output, onBack }); callbacksRef.current = { open, save, output, onBack };
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const hostActions = useMemo(() => ({ onNew: () => callbacksRef.current.open(), onOpen: () => fileInputRef.current?.click(), onOpenFile: (file: File) => callbacksRef.current.open(file),
+  const hostActions = useMemo(() => ({
+    canEditPresentationDefinitions: true,
+    onRequestPresentationProposal: async (request:Parameters<typeof proposePresentationEdit>[1]) => {
+      const current = active.current;
+      if (!current || current.workbench?.editor.stage.activeChunkId !== request.chunkId) throw new Error("当前页已变化，请重新提交。");
+      await proposePresentationEdit(current.session,request);
+    },
+    onNew: () => callbacksRef.current.open(), onOpen: () => fileInputRef.current?.click(), onOpenFile: (file: File) => callbacksRef.current.open(file),
     onExportNative: () => callbacksRef.current.save(), onExportPdf: () => callbacksRef.current.output("pdf"), onExportPng: () => callbacksRef.current.output("png"), onPrint: () => callbacksRef.current.output("pdf", true), onBack: () => callbacksRef.current.onBack(), headerExtras: <V3HostControls fileInputRef={fileInputRef} kind="Presentation" extension="pptx" exampleLabel="Presentation 示例文稿" examples={examples} busy={busy}
       onFile={file => { void callbacksRef.current.open(file); }} onExample={path => { void callbacksRef.current.open(undefined, path); }} />,
   }), [busy]);

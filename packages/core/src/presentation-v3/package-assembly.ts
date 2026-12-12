@@ -1,3 +1,4 @@
+import { presentationSlideSurface } from "./definitions.js";
 import { DocumentError } from "../errors.js";
 import { encode } from "../document/package.js";
 import { escapeHtmlWithCr as escapeHtml } from "../internal/html-utils.js";
@@ -26,7 +27,7 @@ export function assemblePresentationPackage(documentId: string, styles: Presenta
             while (parent && !parent.sourceIdentity && parent.parentId)
                 parent = view.nodes.get(parent.parentId);
             const anchor: DeepReadonly<Annotation["anchor"]> = annotation.ranges && annotation.ranges.length > 1 ? { kind: "text-set", ranges: annotation.ranges.map(r => ({ ...r, quote: view.nodes.get(r.nodeId)?.text?.slice(r.from, r.to) ?? "" })) } : annotation.anchor.kind === "node-item" ? (!annotation.reanchored ? original?.anchor : undefined) ?? { kind: "node", nodeId: annotation.anchor.nodeId } : range && parent ? { kind: "text", nodeId: parent.nodeId, from: range.from, to: range.to, quote: parent.text?.slice(range.from, range.to) ?? annotation.anchor.quoteFallback } : original?.anchor ?? { kind: "node", nodeId: view.descriptor.rootNodeId };
-            annotations.push({ ...original, annotationId: annotation.annotationId, documentId, baseRevision: 0, status: annotation.status, anchor, ...(original?.bodyNodeId ? {} : { instruction: annotation.body || "Comment" }) } as Annotation);
+            annotations.push({ ...original, ...(annotation.replies ? { replies: annotation.replies } : {}), annotationId: annotation.annotationId, documentId, baseRevision: 0, status: annotation.status, anchor, ...(original?.bodyNodeId ? {} : { instruction: annotation.body || "Comment" }) } as Annotation);
         }
     }
     const comments = [...array<PresentationMetadata["comments"][number]>("comments"), ...ordered.flatMap(v => v.annotations.filter(a => !array<PresentationMetadata["comments"][number]>("comments").some(c => c.annotationId === a.annotationId)).map(a => ({ annotationId: a.annotationId, format: a.format })))].filter(c => annotations.some(a => a.annotationId === c.annotationId));
@@ -39,7 +40,7 @@ export function assemblePresentationPackage(documentId: string, styles: Presenta
             if (inserted)
                 return "";
             inserted = true;
-            return ordered.flatMap(v => v.roots.map(n => slideNodeHtml(n, v.projection))).join("");
+            return ordered.flatMap(v => v.roots.map(n => slideNodeHtml(presentationSlideSurface(styles, v.chunkId, n), v.projection))).join("");
         }
         const attributes = Object.entries(node.attributes).map(([k, v]) => ` ${k}="${escapeHtml(v)}"`).join("");
         return `<${node.tagName}${attributes}>` + (["br", "img", "hr", "meta", "link", "wbr"].includes(node.tagName) ? "" : node.children.map(source).join("") + `</${node.tagName}>`);
@@ -51,7 +52,7 @@ export function assemblePresentationPackage(documentId: string, styles: Presenta
     const files = new Map<string, Uint8Array>([...assets].filter(([path]) => required.has(path))), paths = styles.presentation.stylePaths.length ? styles.presentation.stylePaths : ["styles.css"];
     const parts = styles.themeCss.split(/\/\*doffi-presentation-style:[^*]+\*\/\n/).slice(1);
     for (const [index, path] of paths.entries())
-        files.set(path, encode(parts[index] ?? (index === 0 ? styles.themeCss : "")));
+        files.set(path, encode((parts[index] ?? (index === 0 ? styles.themeCss : "")) + (index === 0 ? ordered.map(view=>view.chartCss??"").join("") : "")));
     files.set("content.html", encode(html));
     files.set("metadata.json", encode(JSON.stringify(metadata)));
     files.set("annotations.json", encode(JSON.stringify(annotations)));

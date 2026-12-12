@@ -1,3 +1,4 @@
+import { quotePresentationFont } from "../../presentation-v3/state.js";
 import { useEffect, useRef, useState } from "react";
 import type { ReactElement, ReactNode } from "react";
 import { DocumentError } from "@doffi/core";
@@ -326,8 +327,8 @@ function FontDialog({
               delete draft.current.ascii;
               delete draft.current.hAnsi;
             } else {
-              draft.current.ascii = JSON.stringify(value);
-              draft.current.hAnsi = JSON.stringify(value);
+              draft.current.ascii = quotePresentationFont(value);
+              draft.current.hAnsi = quotePresentationFont(value);
             }
             preview();
           },
@@ -339,7 +340,7 @@ function FontDialog({
           (value) => {
             setCjk(value);
             if (!value.trim()) delete draft.current.eastAsia;
-            else draft.current.eastAsia = JSON.stringify(value);
+            else draft.current.eastAsia = quotePresentationFont(value);
             preview();
           },
           state.mixed?.eastAsia || state.mixed?.fontFamily,
