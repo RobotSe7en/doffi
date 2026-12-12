@@ -1481,3 +1481,171 @@ it("stage 7 Word: whole-word wildcards, special characters, Go To and sidebar th
     expect(await page.evaluate(()=>(window as any).mac.errors)).toEqual([]);expect(h.errors).toEqual([]);
   }finally{await h.close();}
 },30000);
+
+it("stage 7 Word: academic catalogs keep five source styles, all sixteen authority categories, XE and field switches",async()=>{
+  const h=await openMacParityWorkbench(macosWordDocx(wordParagraph(wordRun("武汉大学法律评论")))),page=h.page;
+  const button=(name:string)=>page.getByRole("button",{name,exact:true});
+  const dialog=(name:string)=>page.getByRole("dialog",{name,exact:true});
+  const submit=async(name:string,label="确定")=>{await dialog(name).getByRole("button",{name:label,exact:true}).click();await dialog(name).waitFor({state:"hidden"});};
+  try{
+    await page.getByRole("tab",{name:"引用",exact:true}).click();
+    await button("引文").click();
+    const sources=dialog("管理源（引文管理器）");
+    const choices=await sources.getByLabel("书目样式",{exact:true}).locator("option").evaluateAll(options=>options.map(o=>(o as HTMLOptionElement).value));
+    expect(choices).toEqual(["APA","MLA","GB7714","Chicago","IEEE"]);
+    await sources.getByLabel("引文标记",{exact:true}).fill("Law2026");
+    await sources.getByLabel("文献标题",{exact:true}).fill("法律评论");
+    await sources.getByLabel("作者",{exact:true}).fill("张三；Doe, Jane; Sam Lin");
+    await sources.getByRole("button",{name:"保存引文源",exact:true}).click();
+    await submit("管理源（引文管理器）","应用到文档");
+    expect(await page.evaluate(()=>(window as any).mac.session.getStyles().word.metadata.word.bibliography.sources[0].authors)).toEqual([{last:"张三"},{last:"Doe",first:"Jane"},{last:"Lin",first:"Sam"}]);
+    await page.evaluate(()=>(window as any).mac.select(0,4));
+    await button("标记条目").click();
+    const index=dialog("标记索引项 (XE)");
+    expect(await index.getByLabel("主索引项",{exact:true}).inputValue()).toBe("武汉大学");
+    await index.getByLabel("次索引项",{exact:true}).fill("法律评论");
+    await index.getByLabel("页码加粗",{exact:true}).check();
+    await submit("标记索引项 (XE)","标记");
+    await button("插入索引").click();await submit("索引");
+    await button("标记引文").click();
+    const mark=dialog("标记引文目录条目 (TA)");
+    await mark.getByLabel("完整引文",{exact:true}).fill("法律评论");
+    await mark.getByLabel("引文类别",{exact:true}).selectOption("16");
+    await submit("标记引文目录条目 (TA)","标记");
+    await button("插入引文目录").click();
+    const table=dialog("引文目录");await table.waitFor();
+    expect(await table.getByLabel("引文目录类别",{exact:true}).locator("option").count()).toBe(17);
+    await table.getByLabel("显示类别标题",{exact:true}).uncheck();
+    await submit("引文目录");
+    await page.getByRole("tab",{name:"插入",exact:true}).click();
+    await button("域").click();const field=dialog("域");await field.waitFor();
+    expect(await field.getByLabel("域名",{exact:true}).locator("option").count()).toBe(37);
+    await field.getByLabel("域类别",{exact:true}).selectOption("文档信息");
+    await field.getByLabel("域名",{exact:true}).selectOption("DOCPROPERTY");
+    await field.getByLabel("域格式开关",{exact:true}).selectOption(" \\* Upper");
+    expect(await field.getByLabel("域代码",{exact:true}).inputValue()).toBe('DOCPROPERTY "Author" \\* Upper');
+    await field.getByLabel("域缓存结果",{exact:true}).fill("PENDING");
+    await submit("域","插入");
+    const fields=await page.evaluate(()=>{const s=(window as any).mac.session;return s.loadedChunkIds.flatMap((id:string)=>s.getChunk(id).records.filter((r:any)=>r.field==="fields").map((r:any)=>r.value.instruction.trim()));});
+    expect(fields).toEqual(expect.arrayContaining(['XE "武汉大学:法律评论" \\b','INDEX \\c "2" \\h "A"','TA \\l "法律评论" \\c 16','TOA \\p','DOCPROPERTY "Author" \\* Upper']));
+    expect(await page.evaluate(()=>(window as any).mac.errors)).toEqual([]);expect(h.errors).toEqual([]);
+  }finally{await h.close();}
+},30000);
+
+it("stage 7 Word: edits existing ruby at a caret, removes it, switches symbols and applies a margin drop cap",async()=>{
+  const h=await openMacParityWorkbench(macosWordDocx(wordParagraph(wordRun("长江大桥")))),page=h.page;
+  const dialog=(name:string)=>page.getByRole("dialog",{name,exact:true});
+  const submit=async(name:string,label="确定")=>{await dialog(name).getByRole("button",{name:label,exact:true}).click();await dialog(name).waitFor({state:"hidden"});};
+  const command=(id:string)=>page.evaluate(id=>(window as any).mac.adapter.handle.executeCommand(id),id);
+  try{
+    await page.evaluate(()=>(window as any).mac.select(0,2));
+    await command("ruby");
+    const ruby=dialog("拼音指南");
+    await ruby.getByLabel("拼音文字",{exact:true}).fill("chang jiang");
+    await ruby.getByLabel("拼音字号",{exact:true}).fill("8");
+    await ruby.getByLabel("拼音对齐方式",{exact:true}).selectOption("center");
+    await submit("拼音指南");
+    await page.evaluate(()=>(window as any).mac.select(1,1));
+    await command("ruby");
+    expect(await ruby.getByLabel("基准文字",{exact:true}).inputValue()).toBe("长江");
+    expect(await ruby.getByLabel("拼音文字",{exact:true}).inputValue()).toBe("chang jiang");
+    expect(await ruby.getByLabel("拼音字号",{exact:true}).inputValue()).toBe("8");
+    await ruby.getByLabel("拼音文字",{exact:true}).fill("cháng jiāng");
+    await submit("拼音指南");
+    await command("ruby");
+    expect(await ruby.getByLabel("拼音文字",{exact:true}).inputValue()).toBe("cháng jiāng");
+    await ruby.getByLabel("移除拼音",{exact:true}).check();await submit("拼音指南");
+    await command("drop-cap");
+    await dialog("首字下沉").getByLabel("首字下沉设置",{exact:true}).selectOption("margin");
+    await submit("首字下沉");
+    const state=await page.evaluate(async()=>{const m=(window as any).mac,p=await m.session.readParagraph(m.select(2,2));return {cap:p.properties["css:--word-drop-cap"],ruby:p.runs.some((run:any)=>run.path.some((source:any)=>source.attributes["data-word-ruby"]))};});
+    expect(state).toEqual({cap:"margin",ruby:false});
+    await command("symbols");
+    const symbols=dialog("符号");await symbols.waitFor();
+    expect(await symbols.getByLabel("符号子集",{exact:true}).locator("option").count()).toBe(6);
+    await symbols.getByLabel("符号子集",{exact:true}).selectOption("数学符号");
+    await symbols.getByRole("button",{name:"符号 ∑",exact:true}).click();
+    expect(await symbols.innerText()).toContain("U+2211");
+    await submit("符号","插入");
+    expect(await page.evaluate(async()=>{const m=(window as any).mac;return (await m.session.readParagraph(m.select())).text;})).toContain("∑");
+    expect(await page.evaluate(()=>(window as any).mac.errors)).toEqual([]);expect(h.errors).toEqual([]);
+  }finally{await h.close();}
+},30000);
+
+it("stage 7 Word: outline levels, hidden TOC pages and caption leaders stay distinct on refresh and removal",async()=>{
+  const h=await openMacParityWorkbench(macosWordDocx(wordParagraph(wordRun("前言"))+wordParagraph(wordRun("核心章节标题")))),page=h.page;
+  page.setDefaultTimeout(5000);
+  const button=(name:string)=>page.getByRole("button",{name,exact:true});
+  const dialog=(name:string)=>page.getByRole("dialog",{name,exact:true});
+  const apply=async(name:string)=>{
+    await dialog(name).getByRole("button",{name:"确定",exact:true}).click();
+    await dialog(name).waitFor({state:"hidden"});
+  };
+  const lines=()=>page.evaluate(()=>{
+    const m=(window as any).mac,s=m.session;
+    return s.loadedChunkIds.flatMap((chunk:string)=>[...s.getChunk(chunk).nodes.values()].flatMap((node:any)=>
+      (node.runs??[]).flatMap((run:any)=>run.embed?.source?.children.filter((line:any)=>line.attributes?.class==="sdk-field-line")
+        .map((line:any)=>({title:line.children[0].children[0].text,page:line.children[2]?.children[0].text??"",leader:line.children[1]?.attributes?.style??""}))??[])));
+  });
+  try{
+    await page.getByRole("tab",{name:"引用",exact:true}).click();
+    await page.evaluate(()=>(window as any).mac.select(4,4));
+    await button("添加文字").click();
+    await dialog("添加文字").getByLabel("目录级别",{exact:true}).selectOption("2");
+    await apply("添加文字");
+    await button("插入题注").click();
+    await dialog("插入题注").getByLabel("题注文字",{exact:true}).fill("同比增长");
+    await apply("插入题注");
+    await page.evaluate(()=>(window as any).mac.select(0,0));
+    await button("目录").click();await button("自定义目录").click();
+    await dialog("自定义目录").getByLabel("显示级别",{exact:true}).fill("2");
+    await dialog("自定义目录").getByLabel("显示页码",{exact:true}).uncheck();
+    await apply("自定义目录");
+    expect(await lines()).toEqual([{title:"核心章节标题",page:"",leader:""}]);
+    await button("插入表目录").click();
+    await dialog("插入表目录").getByLabel("制表符前导符",{exact:true}).selectOption("dashes");
+    await apply("插入表目录");
+    const expected={title:"图 1 同比增长",page:"1",leader:expect.stringContaining("dashed")};
+    expect(await lines()).toContainEqual(expected);
+    await button("目录").click();
+    const select=page.getByLabel("文档目录",{exact:true});
+    await select.selectOption({label:"图表目录 2"});
+    await page.getByRole("menu",{name:"目录",exact:true}).getByRole("button",{name:"更新目录",exact:true}).click();
+    await page.evaluate(()=>(window as any).mac.adapter.handle.editor.idle());
+    expect(await lines()).toContainEqual(expected);
+    await button("目录").click();await button("删除目录").click();
+    await expect.poll(lines).toEqual([{title:"核心章节标题",page:"",leader:""}]);
+    await page.evaluate(async()=>{const m=(window as any).mac;await m.session.undo();await m.adapter.handle.editor.idle();});
+    expect(await lines()).toContainEqual(expected);
+    expect(await page.evaluate(()=>(window as any).mac.errors)).toEqual([]);expect(h.errors).toEqual([]);
+  }finally{await h.close();}
+},30000);
+
+it("stage 7 Word: the Ribbon switches review projections and decides exactly one revision at a time",async()=>{
+  const h=await openMacParityWorkbench(macosWordDocx(wordParagraph(wordRun("原始文字")))),page=h.page;
+  page.setDefaultTimeout(5000);
+  const button=(name:string)=>page.getByRole("button",{name,exact:true});
+  const count=()=>page.evaluate(()=>(window as any).mac.adapter.handle.editor.getState().counts.revisions);
+  try{
+    await page.getByRole("tab",{name:"审阅",exact:true}).click();
+    await button("修订").click();
+    await page.waitForFunction(()=>(window as any).mac.session.getStyles().word.metadata.word.trackChanges===true);
+    await page.evaluate(async()=>{
+      const m=(window as any).mac,s=m.session,p=m.select(0,0);
+      await s.insertText(p,0,"新增");await s.deleteText(p,4,6);await m.adapter.handle.editor.idle();
+    });
+    expect(await count()).toBe(2);
+    for(const [label,mode] of [["原始状态","original"],["无标记","none"],["简单标记","simple"],["所有标记","all"]] as const){
+      await button("审阅").click();await button(label).click();
+      await expect.poll(()=>page.evaluate(()=>(window as any).mac.adapter.handle.editor.canvas.revisionDisplay)).toBe(mode);
+    }
+    await button("上一条修订").click();
+    await button("拒绝").click();await button("拒绝此修订").click();
+    await expect.poll(count).toBe(1);
+    await button("下一条修订").click();
+    await button("接受").click();await button("接受此修订").click();
+    await expect.poll(count).toBe(0);
+    expect(await page.evaluate(async()=>{const m=(window as any).mac;return (await m.session.readParagraph(m.select())).text;})).toBe("新增原始文字");
+    expect(await page.evaluate(()=>(window as any).mac.errors)).toEqual([]);expect(h.errors).toEqual([]);
+  }finally{await h.close();}
+},30000);

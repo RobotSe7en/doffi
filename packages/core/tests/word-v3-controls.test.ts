@@ -26,6 +26,7 @@ it("keeps native content control properties and atomic source in one undoable tr
     await expect(session.setControlValue(plain, "改写")).rejects.toThrow();
     await expect(session.removeControl(plain)).rejects.toThrow();
     await expect(session.deleteText("p0", 0, 6)).rejects.toThrow();
+    await expect(session.removeNode("p0")).rejects.toThrow();
     await expect(session.setControlValue(date, "2023-02-29")).rejects.toThrow();
     await expect(session.setControlValue(drop, "other")).rejects.toThrow();
     await expect(session.setControlValue(check, "true")).rejects.toThrow();

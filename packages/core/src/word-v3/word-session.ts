@@ -51,11 +51,12 @@ import type { WordMetadata } from "../contracts/word.js";
 import type { WordRevision } from "../contracts/word-revision.js";
 import { reviewWordTableStructures } from "./table-review.js";
 import { wordTableLayout } from "./table-layout.js";
-import { wordCssProperties, wordSequenceEffect } from "./chunk-model.js";
+import { isWordDirectoryField, wordCssProperties, wordSequenceEffect } from "./chunk-model.js";
 import { projectWordChunk, wordNativeText, wordNativeOffset, WordTextIndex } from "./block-projection.js";
 import { WordLayoutVersions } from "./layout-versions.js";
 import { readWordStyles, setWordStyles, wordStore, wordValue } from "./storage.js";
-import { cleanWordClipboardText, wordParagraphContentEnd, WORD_V3_OBJECT, WORD_V3_SEPARATOR } from "./types.js";
+import { isTextBoundary } from "../document/text.js";
+import { cleanWordClipboardText, portableWordField, wordClipboardRunText, wordParagraphContentEnd, WORD_V3_OBJECT, WORD_V3_SEPARATOR } from "./types.js";
 import type { WordParagraphItemRange, WordRecord, WordChunkDescriptor, WordClipboardContent, WordClipboardParagraph, WordClipboardRange, WordClipboardRun, WordPasteMode, WordAnnotation, WordAnnotationView, WordChunkView, WordEmbed, WordInlineOrigin, WordNodeView, WordPackageStore, WordSourceElement, WordStyles } from "./types.js";
 export type WordNodeTarget = string | {
   readonly chunkId: string;
@@ -164,17 +165,22 @@ const finite = (n: number): void => {
   if (!Number.isFinite(n) || n <= 0)
     fail("Word dimensions must be positive finite numbers.");
 };
+const clipboardSource = (run: WordClipboardRun):string => run.text === undefined ? WORD_V3_OBJECT : cleanWordClipboardText(run.text);
 /** One bounded validator is shared by native clipboard parsing and the kernel command. */
 export function validateWordClipboardContent(value: unknown): asserts value is WordClipboardContent {
-  let characters = 0, media = 0, blocks = 0, runs = 0;
+  let characters = 0, media = 0, blocks = 0, runs = 0, comments = 0;
   const object = (v: unknown, keys: readonly string[]): Record<string, any> => {
     if (!v || typeof v !== "object" || Array.isArray(v) || Object.keys(v).some(k => !keys.includes(k))) fail("Invalid Word clipboard object.");
     return v as Record<string, any>;
   };
   const string = (v: unknown): void => { if (typeof v !== "string" || v.length > 2000000) fail("Invalid Word clipboard text."); characters += v.length; };
+  const contentText=(value:string):void=>{
+    string(value);
+    if(value.length>65536||/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ud800-\udfff\ufffc]/u.test(value))fail("Invalid clipboard object text.");
+  };
   const paragraph = (v: unknown): void => {
     if (++blocks > 10000) fail("Word clipboard exceeds its block budget.");
-    const p = object(v, ["kind", "runs", "styleId", "properties", "numberingId", "level", "tabs", "paragraphMark"]);
+    const p = object(v, ["kind", "runs", "styleId", "properties", "numberingId", "level", "tabs", "paragraphMark","comments"]);
     if (p.kind !== "paragraph" || !Array.isArray(p.runs)) fail("Invalid Word clipboard paragraph.");
     for (const key of ["styleId", "numberingId"]) if (p[key] !== undefined) string(p[key]);
     if (p.level !== undefined && (!Number.isInteger(p.level) || p.level < 0 || p.level > 8)) fail("Invalid clipboard list level.");
@@ -189,9 +195,34 @@ export function validateWordClipboardContent(value: unknown): asserts value is W
     if (p.tabs !== undefined) { const tabs = object(p.tabs, ["defaultInterval", "stops"]); if (!Number.isFinite(tabs.defaultInterval) || tabs.defaultInterval < 6 || tabs.defaultInterval > 400 || !Array.isArray(tabs.stops) || tabs.stops.length > 1000) fail("Invalid clipboard tab stops."); for (const entry of tabs.stops) { const stop = object(entry,["position","alignment","leader"]); if (!Number.isFinite(stop.position) || stop.position < 0 || stop.position > 1000 || !["left","center","right","decimal","clear"].includes(stop.alignment) || !["none","dot","hyphen","underscore","heavy","middleDot"].includes(stop.leader)) fail("Invalid clipboard tab stop."); } }
     for (const entry of p.runs) {
       if (++runs > 100000) fail("Word clipboard exceeds its run budget.");
-      const run = object(entry, ["text", "marks", "image", "styleId"]);
+      const run = object(entry, ["text", "marks", "image", "styleId","imagePlacement","field","note","drawing"]);
       if (run.styleId !== undefined) string(run.styleId);
-      if ((run.text === undefined) === (run.image === undefined)) fail("A clipboard run needs text or one image.");
+      if(["text","image","field","note","drawing"].filter(key=>run[key]!==undefined).length!==1)fail("A clipboard run needs one text or object value.");
+      if(run.field!==undefined){
+        const field=object(run.field,["instruction","result"]);
+        contentText(field.instruction);contentText(field.result);
+        if(!portableWordField(field.instruction))fail("Unsupported or external clipboard field.");
+      }
+      if(run.note!==undefined){
+        const note=object(run.note,["kind","text","customMark"]);
+        if(note.kind!=="footnote"&&note.kind!=="endnote")fail("Unsupported clipboard note.");
+        contentText(note.text);if(note.customMark!==undefined)contentText(note.customMark);
+      }
+      if(run.imagePlacement!==undefined){
+        if(!run.image)fail("Clipboard image placement needs an authorized image.");
+        const placement=object(run.imagePlacement,["geometry","layout","crop"]);
+        WordDrawingSchema.parse({...placement,kind:"image",nodeId:"clipboard"});
+      }
+      if(run.drawing!==undefined){
+        const drawing=object(run.drawing,["layout","geometry","object","properties"]);
+        const geometry=DrawingGeometrySchema.parse(drawing.geometry);
+        finite(geometry.width);finite(geometry.height);
+        WordDrawingLayoutSchema.parse(drawing.layout);
+        const value=WordDrawingInputSchema.parse(drawing.object);
+        if(value.kind!=="shape"&&value.kind!=="textBox")fail("Unsupported clipboard drawing.");
+        if(value.text!==undefined)contentText(value.text);
+        if(drawing.properties!==undefined)validateWordProperties(drawing.properties);
+      }
       if (run.text !== undefined) string(run.text);
       if (run.marks !== undefined) {
         const marks = object(run.marks, wordStage3MarkKeys);
@@ -205,6 +236,21 @@ export function validateWordClipboardContent(value: unknown): asserts value is W
         for (const key of ["path", "sha256", "alt"]) if (image[key] !== undefined) string(image[key]);
         if (image.bytes !== undefined) { if (!(image.bytes instanceof Uint8Array)) fail("Invalid clipboard image bytes."); media += image.bytes.byteLength; }
         else if (typeof image.path !== "string" || !/^[a-f0-9]{64}$/.test(image.sha256 ?? "")) fail("A clipboard image needs authorized bytes or a local asset reference.");
+      }
+    }
+    if (p.comments!==undefined){
+      if(!Array.isArray(p.comments)||(comments+=p.comments.length)>10000)fail("Clipboard comments exceed the budget.");
+      const text=p.runs.map(clipboardSource).join("");
+      for(const entry of p.comments){
+        const comment=object(entry,["body","from","to","resolved","replies"]);
+        contentText(comment.body);
+        const {from,to}=comment;
+        if(!comment.body.trim()||!Number.isInteger(from)||!Number.isInteger(to)||from<0||to<=from||to>text.length||
+          !isTextBoundary(text,from)||!isTextBoundary(text,to)||comment.resolved!==undefined&&typeof comment.resolved!=="boolean")fail("Invalid clipboard annotation.");
+        if(comment.replies!==undefined){
+          if(!Array.isArray(comment.replies)||(comments+=comment.replies.length)>10000)fail("Clipboard replies exceed the budget.");
+          for(const reply of comment.replies){contentText(reply);if(!reply.trim())fail("Empty clipboard reply.");}
+        }
       }
     }
   };
@@ -451,6 +497,13 @@ export class WordKernelSession {
   }
   get loadedChunkIds(): readonly string[] {
     return [...this.loaded.keys()];
+  }
+  /** Re-read only directory owners. SEQ, XE/TA entries and unrelated stories
+   * remain cold until an explicit content or pagination operation needs them. */
+  async loadDirectoryFields(): Promise<void> {
+    this.ready();
+    const owners = this.styles.word.chunks.filter(c => c.hasDirectoryFields && !this.loaded.has(c.chunkId));
+    if (owners.length) await this.ensureChunksLoaded(owners.map(c => c.chunkId));
   }
   readOutline(): ChunkManifest["outline"] {
     this.ready();
@@ -730,10 +783,16 @@ export class WordKernelSession {
     if (definitions.size || descriptor.numberingEffects) for(const node of view.nodes.values()) { if(node.text===undefined||node.attributes["data-word-numbering-off"]==="true")continue;const linked=styleLinks.get(node.attributes["data-word-style"]??""),id=node.attributes["data-word-numbering"]??linked?.id,level=Number(node.attributes["data-word-level"]??linked?.level??0),definition=id?definitions.get(id):undefined;if(!id||!definition)continue;const list=effects[id]??=Array.from({length:9},()=>({increment:0}));list[level]!.increment++;for(const deeper of definition.levels)if(deeper.level>level&&deeper.restart!==0&&(deeper.restart===undefined||deeper.restart-1>=level))list[deeper.level]={reset:deeper.start-1,increment:0}; }
     const sameEffects=(a:WordChunkDescriptor["numberingEffects"],b:WordChunkDescriptor["numberingEffects"]):boolean=>Object.keys(a??{}).length===Object.keys(b??{}).length&&Object.entries(a??{}).every(([id,values])=>b?.[id]?.length===values.length&&values.every((value,index)=>value.increment===b[id]![index]?.increment&&value.reset===b[id]![index]?.reset));
     if(!sameEffects(descriptor.numberingEffects,effects)) {const next=[...chunks],at=this.chunkOrder.get(view.chunkId)!;next[at]={...next[at]!,numberingEffects:effects};const state:Record<string,number[]> = Object.fromEntries(Object.entries(descriptor.numberingStart).map(([id,values])=>[id,[...values]]));for(let index=at;index<next.length;index++){const chunk=next[index]!;if(index>at&&(Object.keys(state).length!==Object.keys(chunk.numberingStart).length||Object.entries(state).some(([id,values])=>values.length!==chunk.numberingStart[id]?.length||values.some((value,index)=>value!==chunk.numberingStart[id]?.[index])))){next[index]={...chunk,numberingStart:Object.fromEntries(Object.entries(state).map(([id,values])=>[id,[...values]]))};this.derivedChangedChunks.add(chunk.chunkId);}for(const[id,changes]of Object.entries(chunk.numberingEffects??{})){const counters=state[id]??=Array.from({length:9},(_,level)=>(definitions.get(id)?.levels.find(l=>l.level===level)?.start??1)-1);changes.forEach((change,level)=>counters[level]=(change.reset??counters[level]??0)+change.increment);}}chunks=next;}
-    const hasDirectoryEntries = [...fields.values()].some(field => !removedFields.has(field.nodeId) && /^\s*(XE|TA)\s/i.test(field.instruction));
-    if (hasDirectoryEntries !== (descriptor.hasDirectoryEntries ?? false)) {
+    let hasDirectoryEntries = false, hasDirectoryFields = false;
+    for (const field of fields.values()) {
+      if (removedFields.has(field.nodeId)) continue;
+      hasDirectoryEntries ||= /^\s*(XE|TA)\s/i.test(field.instruction);
+      hasDirectoryFields ||= isWordDirectoryField(field.instruction);
+      if (hasDirectoryFields && hasDirectoryEntries) break;
+    }
+    if (hasDirectoryEntries !== (descriptor.hasDirectoryEntries ?? false) || hasDirectoryFields !== (descriptor.hasDirectoryFields ?? false)) {
       const next = [...chunks], at = this.chunkOrder.get(view.chunkId)!;
-      next[at] = { ...next[at]!, hasDirectoryEntries };
+      next[at] = { ...next[at]!, hasDirectoryEntries, hasDirectoryFields };
       chunks = next;
     }
     if (noteTargets !== shared.noteTargets || bookmarkTargets !== shared.bookmarkTargets || chunks !== shared.chunks) this.styles = setWordStyles(this.styles.tokens, this.styles.themeCss, { ...shared, chunks, ...(noteTargets?{noteTargets}:{}), ...(bookmarkTargets ? { bookmarkTargets } : {}) });
@@ -1025,9 +1084,13 @@ export class WordKernelSession {
     validateWordClipboardContent(content);
     const mode = options.mode ?? "keepSource";
     if (!["keepSource", "mergeFormat", "plainText"].includes(mode)) fail("Unknown Word paste mode.");
-    if (mode === "plainText") content = { version: 1, blocks: content.blocks.flatMap(block => block.kind === "paragraph" ? [{ kind: "paragraph" as const, runs: [{ text: block.runs.map(run => run.text ?? run.image?.alt ?? "").join("") }] }] : block.rows.map(row => ({ kind: "paragraph" as const, runs: [{ text: row.map(cell => cell.paragraphs.map(p => p.runs.map(r => r.text ?? r.image?.alt ?? "").join("")).join("\n")).join("\t") }] }))) };
+    if (mode === "plainText") content = { version: 1, blocks: content.blocks.flatMap(block => block.kind === "paragraph" ? [{ kind: "paragraph" as const, runs: [{ text: block.runs.map(wordClipboardRunText).join("") }] }] : block.rows.map(row => ({ kind: "paragraph" as const, runs: [{ text: row.map(cell => cell.paragraphs.map(p => p.runs.map(wordClipboardRunText).join("")).join("\n")).join("\t") }] }))) };
     else {
-      const copyParagraph = (p: WordClipboardParagraph): WordClipboardParagraph => ({ ...p, ...(p.tabs ? { tabs: { defaultInterval: p.tabs.defaultInterval, stops: p.tabs.stops.map(stop => ({...stop})) } } : {}), ...(p.paragraphMark ? { paragraphMark: {...p.paragraphMark} } : {}), ...(p.properties ? { properties: { ...p.properties } } : {}), runs: p.runs.map(run => ({ ...run, ...(run.marks ? { marks: { ...run.marks } } : {}), ...(run.image ? { image: { ...run.image, ...(run.image.bytes ? { bytes: new Uint8Array(run.image.bytes) } : {}) } } : {}) })) });
+      const copyParagraph = (p: WordClipboardParagraph): WordClipboardParagraph => ({ ...p, ...(p.comments?{comments:p.comments.map(c=>({...c,...(c.replies?{replies:[...c.replies]}:{})}))}:{}), ...(p.tabs ? { tabs: { defaultInterval: p.tabs.defaultInterval, stops: p.tabs.stops.map(stop => ({...stop})) } } : {}), ...(p.paragraphMark ? { paragraphMark: {...p.paragraphMark} } : {}), ...(p.properties ? { properties: { ...p.properties } } : {}), runs: p.runs.map(run => ({ ...run,
+        ...(run.field?{field:{...run.field}}:{}),...(run.note?{note:{...run.note}}:{}),
+        ...(run.imagePlacement?{imagePlacement:{geometry:{...run.imagePlacement.geometry},layout:WordDrawingLayoutSchema.parse(run.imagePlacement.layout),...(run.imagePlacement.crop?{crop:{...run.imagePlacement.crop}}:{})}}:{}),
+        ...(run.drawing?{drawing:{geometry:{...run.drawing.geometry},layout:WordDrawingLayoutSchema.parse(run.drawing.layout),object:{...run.drawing.object},...(run.drawing.properties?{properties:{...run.drawing.properties}}:{})}}:{}),
+        ...(run.marks ? { marks: { ...run.marks } } : {}), ...(run.image ? { image: { ...run.image, ...(run.image.bytes ? { bytes: new Uint8Array(run.image.bytes) } : {}) } } : {}) })) });
       content = { ...content, blocks: content.blocks.map(block => block.kind === "paragraph" ? copyParagraph(block) : { ...block, ...(block.widths ? { widths: [...block.widths] } : {}), rows: block.rows.map(row => row.map(cell => ({ ...cell, paragraphs: cell.paragraphs.map(copyParagraph) }))) }) };
     }
     return this.edit(async tx => {
@@ -1094,6 +1157,7 @@ export class WordKernelSession {
         if (this.styles.word.assets[run.image.path!]?.sha256 !== run.image.sha256) fail("Clipboard asset reference is not authorized by this document.");
       }
       for (const paragraph of paragraphs) for (const run of paragraph.runs) if (run.image?.bytes) validateAssetFormat({ path: "assets/pending", mimeType: run.image.mimeType, sha256: "" }, run.image.bytes);
+      if(paragraphs.some(p=>p.runs.some(run=>run.note)))await this.ensure(this.definitionChunk());
       const images = new Map<WordClipboardRun, { source: WordSourceElement; sha256: string; mimeType: string; byteLength: number }>();
       const assets = { ...this.styles.word.assets }, assetIndex = { ...this.manifest.assetIndex }, addedAssets: Record<string, { mimeType: string; byteLength: number }> = {};
       let assetsChanged = false;
@@ -1104,16 +1168,16 @@ export class WordKernelSession {
           const path = `assets/${stored.sha256}.${ext}`; ref = { ...stored, mimeType: image.mimeType, path }; assets[path] = ref;
           assetIndex[stored.sha256] = addedAssets[stored.sha256] = { mimeType: image.mimeType, byteLength: stored.byteLength }; assetsChanged = true;
         }
-        images.set(run, { source: this.imageDrawing(tx,chunkId,{ kind: "element", tagName: "img", attributes: { "data-node-id": this.newId("image"), src: ref!.path, width: String(image.width), height: String(image.height), alt: cleanWordClipboardText(image.alt ?? "") }, children: [] }), sha256: ref!.sha256, mimeType: ref!.mimeType, byteLength: ref!.byteLength });
+        images.set(run, { source: this.imageDrawing(tx,chunkId,{ kind: "element", tagName: "img", attributes: { "data-node-id": this.newId("image"), src: ref!.path, width: String(image.width), height: String(image.height), alt: cleanWordClipboardText(image.alt ?? "") }, children: [] },run.imagePlacement), sha256: ref!.sha256, mimeType: ref!.mimeType, byteLength: ref!.byteLength });
       }
       const blocks = content.blocks;
       const defaults = mode === "mergeFormat" ? this.paragraphDefaults(chunkId, node) : {};
-      const inline = (p: WordClipboardParagraph, includeMark = true): string => p.runs.map(run => run.image && mode !== "plainText" ? WORD_V3_OBJECT : cleanWordClipboardText(run.text ?? "")).join("") + (includeMark && mode === "keepSource" && p.paragraphMark ? WORD_V3_OBJECT : "");
+      const inline = (p: WordClipboardParagraph, includeMark = true): string => p.runs.map(clipboardSource).join("") + (includeMark && mode === "keepSource" && p.paragraphMark ? WORD_V3_OBJECT : "");
       const applyRuns = (id: string, p: WordClipboardParagraph, op: OpEnvelope, base: number, isolateCut: boolean, includeMark = true): void => {
         const origins = [...((tx.value(chunkId, id, "origins") ?? []) as unknown as WordInlineOrigin[])];
         let offset = base; const embeds = [...((tx.value(chunkId, id, "embeds") ?? []) as unknown as WordEmbed[])];
         for (const run of p.runs) {
-          const text = run.image && mode !== "plainText" ? WORD_V3_OBJECT : cleanWordClipboardText(run.text ?? ""), from = offset; offset += text.length;
+          const text = clipboardSource(run), from = offset; offset += text.length;
           if (mode === "keepSource" && text.length) {
             let path: readonly WordSourceElement[] = [];
             if (run.styleId) {
@@ -1126,6 +1190,21 @@ export class WordKernelSession {
             // and the merge/plain modes retain their destination inheritance.
             origins.unshift({ start:item(op,from), end:item(op,offset-1), path });
           }
+          if(run.field){
+            const field=this.fieldEmbed(tx,chunkId,item(op,from),run.field.instruction,run.field.result);
+            embeds.push(field);
+          }else if(run.note){
+            const story=this.noteStory(tx,run.note.kind,run.note.text);
+            embeds.push(this.addNoteReference(tx,chunkId,item(op,from),run.note.kind,story.noteId,run.note.customMark));
+          }else if(run.drawing){
+            const {geometry,layout,object,properties}=run.drawing;
+            const nodeId=this.newId("drawing"),textStoryId=object.text===undefined?undefined:this.createDrawingStory(tx,chunkId,object.text);
+            const value=WordDrawingSchema.parse({nodeId,geometry,layout,kind:object.kind,...(object.kind==="shape"?{preset:object.preset}:{}),...(textStoryId?{textStoryId}:{})});
+            const style=Object.entries(properties??{}).map(([key,item])=>key+":"+item).join(";");
+            tx.set(chunkId,this.root(chunkId),"record:drawings:"+nodeId,{field:"drawings",index:1000000+this.serial,value});
+            embeds.push({itemId:item(op,from),kind:"drawing",path:[],source:{kind:"element",tagName:"span",
+              attributes:{"data-node-id":nodeId,"data-word-drawing":object.kind,...(style?{style}:{})},children:[{kind:"text",text:WORD_V3_OBJECT}]}});
+          }
           const asset = images.get(run); if (asset) embeds.push({ itemId: item(op, from), kind: "img", path: [], ...asset });
           const marks = mode === "plainText" ? {} : mode === "mergeFormat" ? { ...defaults, ...Object.fromEntries(Object.entries(run.marks??{}).filter(([key])=>!["ascii","hAnsi","eastAsia","cs","fontSize","csFontSize","color","background","runShading"].includes(key))) } : run.marks ?? {};
           if (isolateCut && text.length && mode !== "plainText") {
@@ -1137,6 +1216,19 @@ export class WordKernelSession {
             if (cutInOriginLink && !run.marks?.hyperlink) tx.op(chunkId, { kind: "mark", start: item(op, from), end: item(op, offset - 1), key: "hyperlink", value: { wordReset: true }, expand: "none", context: [] });
           }
           if (text.length) for (const [key, value] of Object.entries(marks)) if (value !== undefined && value !== null) tx.op(chunkId, { kind: "mark", start: item(op, from), end: item(op, offset - 1), key: key as KernelMarkKey, value, expand: "none", context: [] });
+        }
+        if(p.comments?.length){
+          const text=inline(p,false);
+          for(const comment of p.comments){
+            const start=item(op,base+comment.from),end=item(op,base+comment.to-1);
+            const anchor:ItemRangeAnchor={kind:"item-range",chunkId,start,end,bias:"after",quoteFallback:text.slice(comment.from,comment.to),originalSpans:[{start,length:comment.to-comment.from}]};
+            const add=(body:string,replyTo?:string)=>{
+              const annotationId=this.newId("comment");
+              tx.set(chunkId,"annotation:"+annotationId,"annotation",{annotationId,chunkId,body,anchor,status:comment.resolved?"resolved":"open",...(replyTo?{replyTo}:{})});
+              return annotationId;
+            };
+            const root=add(comment.body);for(const reply of comment.replies??[])add(reply,root);
+          }
         }
         if (includeMark && mode === "keepSource" && p.paragraphMark) embeds.push({ itemId: item(op,offset), kind:"paragraph-mark", path:[], source:{kind:"element",tagName:"span",attributes:{"data-node-id":this.newId("mark"),"data-word-paragraph-mark":"true",style:Object.entries(p.paragraphMark).map(([key,value])=>key+":"+value).join(";")},children:[]} });
         if (origins.length) tx.set(chunkId,id,"origins",origins);
@@ -2149,7 +2241,18 @@ export class WordKernelSession {
     const content=wordBuildingBlockContent(definition.html),part=await this.target(target);if(part.node.text===undefined)fail("Building blocks require a paragraph insertion point.");
     const point={chunkId:part.chunkId,nodeId:part.node.nodeId,offset:part.node.text.length};await this.pasteContent({anchor:point,focus:point},content);
   }
-  removeNode(target: WordNodeTarget): Promise<void> {return this.edit(async tx=>{const{chunkId,node}=await this.target(target);if(node.nodeId===this.root(chunkId))fail("Cannot remove a document chunk root.");tx.deleted(chunkId,node.nodeId);});}
+  private checkRemovalBoundaries(node:WordNodeView):void{
+    if(node.text!==undefined)protectInlineBoundaries(node,0,node.text.length);
+    for(const child of node.children)this.checkRemovalBoundaries(child);
+  }
+  removeNode(target:WordNodeTarget):Promise<void>{
+    return this.edit(async tx=>{
+      const {chunkId,node}=await this.target(target);
+      if(node.nodeId===this.root(chunkId))fail("Cannot remove a document chunk root.");
+      this.checkRemovalBoundaries(node);
+      tx.deleted(chunkId,node.nodeId);
+    });
+  }
   splitTable(target: WordNodeTarget, atRow: number): Promise<string> {
     return this.edit(async tx=>{const{chunkId,node}=await this.target(target),layout=wordTableLayout(node);if(!Number.isInteger(atRow)||atRow<1||atRow>=layout.rows.length)fail("Split row must be inside the table.");if(layout.cells.some(cell=>cell.row<atRow&&cell.row+cell.rowSpan>atRow))fail("A vertical merge crosses the split row.");const source=this.loadedChunk(chunkId).projection.nodes.find(n=>n.nodeId===node.nodeId)!,id=this.newId("table");tx.create(chunkId,id,source.parentId,this.positionAfter(chunkId,node.nodeId),"table","table");for(const[key,value]of Object.entries(node.properties))if(key.startsWith("css:")||key==="grid"||key.startsWith("attr:"))tx.set(chunkId,id,key,value);for(const row of layout.rows.slice(atRow)){const previous=this.loadedChunk(chunkId).projection.nodes.find(n=>n.nodeId===row.nodeId)!;tx.op(chunkId,{kind:"tree-move",nodeId:row.nodeId,parentId:id,position:previous.position},{kind:"tree-move",nodeId:row.nodeId,parentId:previous.parentId,position:previous.position});}return id;});
   }
@@ -2831,6 +2934,7 @@ export class WordKernelSession {
       const { chunkId, node } = await this.target(target), layout = wordTableLayout(node), row = layout.rows[index];
       if (!Number.isInteger(index) || !row || layout.rows.length <= 1)
         fail("A table must retain one row.");
+      this.checkRemovalBoundaries(row);
       if(this.tracking){
         if(this.loadedChunk(chunkId).view.records.some(r=>r.field==="revisions"&&(r.value as {nodeId:string}).nodeId===row.nodeId&&(r.value as {kind:string}).kind==="rowDelete"))fail("该行已标为删除。");
         this.structuralRevision(tx,chunkId,row.nodeId,"rowDelete");
@@ -2883,6 +2987,7 @@ export class WordKernelSession {
       const { chunkId, node } = await this.target(target), layout = wordTableLayout(node), grid = [...(node.properties.grid as number[] ?? [])];
       if (grid.length <= 1 || !Number.isInteger(index) || index < 0 || index >= grid.length)
         fail("A table must retain one column.");
+      for(const cell of layout.cells)if(cell.col===index&&cell.colSpan===1)this.checkRemovalBoundaries(cell.node);
       if(this.tracking){
         const groupId=this.newId("revision-group");
         const affected=layout.cells.filter(cell=>index>=cell.col&&index<cell.col+cell.colSpan);
@@ -3180,10 +3285,10 @@ export class WordKernelSession {
       tx.set(chunkId, node.nodeId, "embeds", [...(node.properties.embeds as unknown as WordEmbed[] ?? []), embed]);
     });
   }
-  private imageDrawing(tx:WordTransaction,chunkId:string,source:WordSourceElement):WordSourceElement{
+  private imageDrawing(tx:WordTransaction,chunkId:string,source:WordSourceElement,placement?:WordClipboardRun["imagePlacement"]):WordSourceElement{
     const a=source.attributes,id=a["data-node-id"]!;
     const geometry={x:0,y:0,width:Number(a.width)*.75,height:Number(a.height)*.75,rotation:0,flipH:false,flipV:false};
-    const drawing=WordDrawingSchema.parse({nodeId:id,kind:"image",geometry,layout:{mode:"inline"}});
+    const drawing=WordDrawingSchema.parse({nodeId:id,kind:"image",geometry,layout:{mode:"inline"},...placement});
     tx.set(chunkId,this.root(chunkId),"record:drawings:"+id,{field:"drawings",index:1000000+this.serial,value:drawing});
     return {...source,attributes:{...a,"data-word-drawing":"image"}};
   }
@@ -3301,13 +3406,18 @@ export class WordKernelSession {
       tx.removeKey(chunkId,root,key);
     });
   }
+  private fieldEmbed(tx:WordTransaction,chunkId:string,itemId:ItemId,instruction:string,result:string,
+    lines?:readonly WordTocEntry[]):WordEmbed{
+    const id=this.newId("field"),source:WordSourceElement={kind:"element",tagName:"span",attributes:{"data-node-id":id,"data-word-field":"simple",...(lines?{style:"white-space:pre-wrap"}:{})},children:[{kind:"text",text:result}]};
+    tx.set(chunkId,this.root(chunkId),"record:fields:"+id,{field:"fields",index:1000000+this.serial,value:{nodeId:id,instruction,resultState:"cached"}});
+    return {itemId,kind:"field",source:lines?createWordTocResult(source,lines):source,path:[]};
+  }
   private addField(tx:WordTransaction,chunkId:string,nodeId:string,itemId:ItemId,instruction:string,result:string,
     lines?:readonly WordTocEntry[]){
-    const id=this.newId("field"),source:WordSourceElement={kind:"element",tagName:"span",attributes:{"data-node-id":id,"data-word-field":"simple",...(lines?{style:"white-space:pre-wrap"}:{})},children:[{kind:"text",text:result}]};
     const embeds=(tx.value(chunkId,nodeId,"embeds")??[]) as unknown as WordEmbed[];
-    tx.set(chunkId,nodeId,"embeds",[...embeds,{itemId,kind:"field",source:lines?createWordTocResult(source,lines):source,path:[]}]);
-    tx.set(chunkId,this.root(chunkId),"record:fields:"+id,{field:"fields",index:1000000+this.serial,value:{nodeId:id,instruction,resultState:"cached"}});
-    return id;
+    const field=this.fieldEmbed(tx,chunkId,itemId,instruction,result,lines);
+    tx.set(chunkId,nodeId,"embeds",[...embeds,field]);
+    return field.source.attributes["data-node-id"]!;
   }
   insertCrossReference(target:WordNodeTarget,offset:number,bookmark:string,kind:"REF"|"PAGEREF"="REF",pageLabel="1"):Promise<string>{
     return this.edit(async tx=>{
