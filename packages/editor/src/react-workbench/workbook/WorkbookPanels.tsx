@@ -321,7 +321,7 @@ export function WorkbookFindPanel({
       hidden={!c.findOpen}
     >
       <div className="wb-book-find-heading">
-        <strong>查找工作表</strong>
+        <strong>查找和替换</strong>
         <button
           type="button"
           aria-label="关闭查找"
@@ -335,7 +335,25 @@ export function WorkbookFindPanel({
           ×
         </button>
       </div>
-      <p>仅检索当前工作表已加载的分片，最多显示 2000 项。</p>
+      <div className="wb-book-find-options">
+        <select aria-label="查找范围" value={c.searchScope} onChange={event => {
+          c.searchScope = event.currentTarget.value === "sheet" ? "sheet" : "workbook";
+          c.clearMatches(); c.notify();
+        }}>
+          <option value="sheet">当前工作表</option>
+          <option value="workbook">整个工作簿</option>
+        </select>
+        <select aria-label="查找位置" value={c.searchIn} onChange={event => {
+          c.searchIn = event.currentTarget.value === "values" ? "values" : "formulas";
+          c.clearMatches(); c.notify();
+        }}>
+          <option value="values">值</option>
+          <option value="formulas">公式</option>
+        </select>
+        <label><input type="checkbox" checked={c.wholeCell} onChange={event => {
+          c.wholeCell = event.currentTarget.checked; c.clearMatches(); c.notify();
+        }} />单元格匹配</label>
+      </div>
       <form
         onSubmit={(event) => {
           event.preventDefault();
@@ -353,7 +371,7 @@ export function WorkbookFindPanel({
           }}
         />
         <button type="submit" disabled={!c.query || c.searching}>
-          {c.searching ? "正在查找…" : "查找工作表"}
+          {c.searching ? "处理中…" : "查找"}
         </button>
       </form>
       <div className="wb-book-find-options">
@@ -399,6 +417,16 @@ export function WorkbookFindPanel({
           停止
         </button>
       </div>
+      {c.mode === "edit" && <>
+        <div className="wb-book-find-options">
+          <input aria-label="替换为" placeholder="替换为" value={c.replacement} onChange={event => {
+            c.replacement = event.currentTarget.value; c.replaced = undefined; c.notify();
+          }} />
+          <button type="button" disabled={!c.matches.length || c.searching || busy(c)} onClick={() => c.replace(false)}>替换</button>
+          <button type="button" disabled={!c.query || c.searching || busy(c)} onClick={() => c.replace(true)}>全部替换</button>
+        </div>
+        {c.replaced !== undefined && <p role="status">已替换 {c.replaced} 个单元格</p>}
+      </>}
       <div className="wb-book-find-results">
         {c.matches.slice(0, 8).map((match, index) => (
           <button
@@ -408,7 +436,7 @@ export function WorkbookFindPanel({
             disabled={busy(c)}
             onClick={() => c.goMatch(index)}
           >
-            <b>{match.address}</b>
+            <b>{c.searchScope === "workbook" ? (c.state.sheets.find(sheet => sheet.sheetId === match.sheetId)?.name ?? match.sheetId) + "!" : ""}{match.address}</b>
             <span>{match.text.slice(0, 60)}</span>
           </button>
         ))}

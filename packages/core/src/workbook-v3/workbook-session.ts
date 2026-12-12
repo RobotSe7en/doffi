@@ -1,9 +1,10 @@
-import { editWorkbookComments, commentEditSchema, type WorkbookV3CommentEdit } from "./comments.js";
+import { cloneWorkbookComments, editWorkbookComments, commentEditSchema, type WorkbookV3CommentEdit } from "./comments.js";
 import { structureCommand, structureProposal, rebaseSuggestion } from "./structure-proposals.js";
 import type { WorkbookStructureCommand, WorkbookStructureProposalOptions, WorkbookSuggestionAnchor, WorkbookProposalOrigin } from "./structure-proposals.js";
 import type { BitSet } from "./bitset.js";
 import type { WorkbookScaleStatistics } from "../workbook/rule-reader.js";
 import { rangeStatistics, rangeSize } from "./range-statistics.js";
+import { effectiveTiles, findScanner, replacementGroups } from "./find-scope.js";
 import { RangeTask, scanTiles, rowPermutation, checkRange, intersects } from "./range-task.js";
 import type { SortColumn, TileScanner } from "./range-task.js";
 import { prepareFill, scanMatches, sizeOf, encodeWords } from "./range-plan.js";
@@ -1024,11 +1025,28 @@ export class WorkbookKernelSession {
     private async setFreezeNow(sheetId: string, rows: number, columns: number): Promise<void> {
         const sheet = this.engine.sheet(sheetId); if (!Number.isSafeInteger(rows) || !Number.isSafeInteger(columns) || rows < 0 || columns < 0 || rows >= sheet.rowCount || columns >= sheet.columnCount) throw new Error("Invalid frozen pane."); await this.structuralEdit(catalog => ({ ...catalog, sheets: catalog.sheets.map(s => s.sheetId === sheetId ? { ...s, metadata: { ...workbookV3SheetMetadata(s), frozen: { rows, columns } } as unknown as KernelValue } : s) }));
     }
-    addSheet(name?: string, options: { beforeSheetId?: string } = {}): Promise<string> { return this.mutate(async () => {
-        let index = 1; while (this.engine.shared.sheets.some(s => s.name.toLowerCase() === `sheet${index}`.toLowerCase())) index++;
-        const sheetId = `sheet-${this.options.actorId.replace(/[^A-Za-z0-9_-]/g, "_")}-${this.sequence + 1}`, sheet = { sheetId, name: name ?? `Sheet${index}`, rowCount: 1000, columnCount: 26, tileIds: [] };
-        await this.structuralEdit(catalog => { const sheets = [...catalog.sheets], index = options.beforeSheetId === undefined ? sheets.length : sheets.findIndex(sheet => sheet.sheetId === options.beforeSheetId); if (index < 0) throw new DocumentError("InvalidOperation", "Unknown worksheet insertion target."); sheets.splice(index, 0, sheet); return { ...catalog, sheets }; }); return sheetId;
-    }); }
+    async addSheet(name?: string, options: { beforeSheetId?: string } = {}): Promise<string> {
+        const before = options.beforeSheetId;
+        if (this.options.actorKind === "agent") {
+            const newSheetId = this.appearanceId("sheet");
+            await this.proposeStructure({ kind: "addSheet", sheetId: this.engine.shared.sheets[0]!.sheetId, newSheetId,
+                ...(name === undefined ? {} : { name }), ...(before === undefined ? {} : { beforeSheetId: before }) });
+            return newSheetId;
+        }
+        return this.mutate(() => this.addSheetNow(`sheet-${this.options.actorId.replace(/[^A-Za-z0-9_-]/g, "_")}-${this.sequence + 1}`, name, before));
+    }
+    private async addSheetNow(sheetId: string, name?: string, beforeSheetId?: string): Promise<string> {
+        await this.structuralEdit(catalog => {
+            let number = 1;
+            while (catalog.sheets.some(sheet => sheet.name.toLowerCase() === "sheet" + number)) number++;
+            const sheet = { sheetId, name: name ?? "Sheet" + number, rowCount: 1000, columnCount: 26, tileIds: [] };
+            const sheets = [...catalog.sheets], index = beforeSheetId === undefined ? sheets.length : sheets.findIndex(item => item.sheetId === beforeSheetId);
+            if (index < 0) throw new DocumentError("InvalidOperation", "Unknown worksheet insertion target.");
+            sheets.splice(index, 0, sheet);
+            return { ...catalog, sheets };
+        });
+        return sheetId;
+    }
     moveSheet(sheetId: string, beforeSheetId?: string): Promise<void> {
         if (this.options.actorKind === "agent") return this.proposeStructure({ kind: "moveSheet", sheetId, ...(beforeSheetId ? { beforeSheetId } : {}) });
         return this.mutate(() => this.moveSheetNow(sheetId, beforeSheetId));
@@ -1043,24 +1061,51 @@ export class WorkbookKernelSession {
     private async setSheetVisibilityNow(sheetId: string, visibility: "visible" | "hidden" | "veryHidden"): Promise<void> {
         this.engine.sheet(sheetId); if (!["visible", "hidden", "veryHidden"].includes(visibility)) throw new DocumentError("InvalidOperation", "Invalid worksheet visibility."); await this.structuralEdit(catalog => ({ ...catalog, sheets: catalog.sheets.map(sheet => sheet.sheetId === sheetId ? { ...sheet, metadata: { ...workbookV3SheetMetadata(sheet), visibility } as unknown as KernelValue } : sheet) }));
     }
-    copySheet(sheetId: string, name: string, options: { beforeSheetId?: string; nameConflicts?: readonly { nameId: string; name: string }[] } = {}): Promise<string> { const config = { ...options, nameConflicts: options.nameConflicts?.map(choice => ({ ...choice })) }; return this.mutate(async () => {
+    async copySheet(sheetId: string, name: string, options: { beforeSheetId?: string; nameConflicts?: readonly { nameId: string; name: string }[] } = {}): Promise<string> {
+        const config = { ...(options.beforeSheetId !== undefined ? { beforeSheetId: options.beforeSheetId } : {}),
+            ...(options.nameConflicts ? { nameConflicts: options.nameConflicts.map(choice => ({ ...choice })) } : {}) };
+        if (this.options.actorKind === "agent") {
+            const newSheetId = this.appearanceId("sheet");
+            await this.proposeStructure({ kind: "copySheet", sheetId, newSheetId, name, ...config });
+            return newSheetId;
+        }
+        return this.mutate(() => this.copySheetNow(sheetId, name, this.appearanceId("sheet"), config));
+    }
+    private async copySheetNow(sheetId: string, name: string, addedId: string,
+        config: { beforeSheetId?: string | undefined; nameConflicts?: readonly { nameId: string; name: string }[] | undefined }): Promise<string> {
         const source = this.engine.sheet(sheetId); WorkbookSheetSchema.shape.name.parse(name); if (this.engine.shared.sheets.some(sheet => sheet.name.toUpperCase() === name.toUpperCase())) throw new DocumentError("InvalidOperation", "工作表名称已存在。"); if (config.beforeSheetId !== undefined) this.engine.sheet(config.beforeSheetId);
-        await this.ensureChunksLoaded(source.tileIds); const addedId = this.appearanceId("sheet"), catalog = this.catalog(), plan = prepareWorkbookSheetCopy(catalog.sheets.map(workbookV3SheetMetadata), catalog.definedNames as unknown as import("../contracts/workbook.js").WorkbookDefinedName[], workbookV3SheetMetadata(source), name, addedId, config.nameConflicts ?? [], () => this.appearanceId("sheet-copy"));
+        await this.ensureChunksLoaded(source.tileIds); const catalog = this.catalog(), plan = prepareWorkbookSheetCopy(catalog.sheets.map(workbookV3SheetMetadata), catalog.definedNames as unknown as import("../contracts/workbook.js").WorkbookDefinedName[], workbookV3SheetMetadata(source), name, addedId, config.nameConflicts ?? [], () => this.appearanceId("sheet-copy"));
         const cells: { sheetId: string; row: number; column: number; cell: WorkbookV3Cell }[] = [];
         for (const [id, tile] of this.engine.tiles) if (id.startsWith(sheetId + ".t")) for (let at = 0; at < tile.types.length; at++) if (tile.types[at] || tile.styleIds[at]) { const row = tile.tileRow * 256 + at % 256, column = tile.tileCol * 32 + Math.floor(at / 256), cell = this.engine.getCell(sheetId, row, column); cells.push({ sheetId: addedId, row, column, cell: cell.formula ? { ...cell, value: null, formula: plan.rewrite(cell.formula, { row, column }) } : { ...cell } }); if (cells.length >= 1000000) throw new DocumentError("ResourceLimitExceeded", "工作表复制超过单步操作预算。"); }
         const copiedTableSources = plan.tableSources.map(mapping => {
             const inherited = source.copiedTableSources?.find(previous => previous.tableId === mapping.sourceTableId);
             return inherited ? { ...mapping, sourceTableId: inherited.sourceTableId, columns: mapping.columns.map(column => ({ ...column, sourceColumnId: inherited.columns.find(previous => previous.columnId === column.sourceColumnId)?.sourceColumnId ?? column.sourceColumnId })) } : mapping;
         });
-        const { nativePart, sourceNativePart, ...base } = source, added = { ...base, sheetId: addedId, name, tileIds: [], ...((nativePart ?? sourceNativePart) ? { sourceNativePart: nativePart ?? sourceNativePart } : {}), metadata: plan.metadata as unknown as KernelValue, copiedTableSources };
+        const comments = cloneWorkbookComments(source, catalog.axisEdits);
+        const { nativePart, sourceNativePart, ...base } = source, added = { ...base, sheetId: addedId, name, tileIds: [],
+            ...(comments.length ? { commentThreads: comments, commentAxis: catalog.axisEdits.length, commentsChanged: true } : {}), ...((nativePart ?? sourceNativePart) ? { sourceNativePart: nativePart ?? sourceNativePart } : {}), metadata: plan.metadata as unknown as KernelValue, copiedTableSources };
         await this.structuralEdit(before => { const sheets = [...before.sheets], at = config.beforeSheetId === undefined ? sheets.length : sheets.findIndex(sheet => sheet.sheetId === config.beforeSheetId); sheets.splice(at, 0, added); return { ...before, sheets, definedNames: [...before.definedNames as unknown as KernelValue[], ...plan.names as unknown as KernelValue[]], axisSizes: [...before.axisSizes, ...before.axisSizes.filter(size => size.sheetId === sheetId).map(size => ({ ...size, sheetId: addedId }))], richTextCells: [...before.richTextCells, ...before.richTextCells.filter(cell => cell.sheetId === sheetId).map(cell => ({ ...cell, sheetId: addedId }))], ...(before.filterOverrides[sheetId] ? { filterOverrides: { ...before.filterOverrides, [addedId]: before.filterOverrides[sheetId]! } } : {}) }; }, undefined, undefined, () => cells); return addedId;
-    }); }
-    setAxisHidden(sheetId: string, axis: "row" | "column", indices: readonly number[], hidden: boolean): Promise<void> { const owned = [...new Set(indices)]; return this.mutate(async () => {
-        const sheet = this.engine.sheet(sheetId); if (!["row", "column"].includes(axis) || typeof hidden !== "boolean" || !owned.length || owned.length > 250000 || owned.some(index => !Number.isSafeInteger(index) || index < 0 || index >= (axis === "row" ? sheet.rowCount : sheet.columnCount))) throw new DocumentError("InvalidOperation", "行列隐藏操作超过有效范围或单步 250000 项预算。");
-        const catalog = this.catalog(), updates = new Map(catalog.axisSizes.map(size => [this.axisKey(size.sheetId, size.axis, size.index), size]));
-        for (const index of owned) { const key = this.axisKey(sheetId, axis, index), previous = updates.get(key); updates.set(key, { ...previous, sheetId, axis, index, pixels: previous?.pixels ?? null, hidden, opId: { actor: this.options.actorId, seq: this.sequence + 1 }, clock: this.clock + 1 }); }
-        await this.structuralEdit(before => ({ ...before, axisSizes: [...updates.values()] }));
-    }); }
+    }
+    setAxisHidden(sheetId: string, axis: "row" | "column", indices: readonly number[], hidden: boolean): Promise<void> {
+        const owned = [...new Set(indices)];
+        if (this.options.actorKind === "agent") return this.proposeStructure({ kind: "axisHidden", sheetId, axis, indices: owned, hidden });
+        return this.mutate(() => this.setAxisHiddenNow(sheetId, axis, owned, hidden));
+    }
+    private async setAxisHiddenNow(sheetId: string, axis: "row" | "column", indices: readonly number[], hidden: boolean): Promise<void> {
+        const sheet = this.engine.sheet(sheetId);
+        if (!["row", "column"].includes(axis) || typeof hidden !== "boolean" || !indices.length || indices.length > 250000 ||
+            indices.some(index => !Number.isSafeInteger(index) || index < 0 || index >= (axis === "row" ? sheet.rowCount : sheet.columnCount)))
+            throw new DocumentError("InvalidOperation", "行列隐藏操作超过有效范围或单步 250000 项预算。");
+        await this.structuralEdit(catalog => {
+            const updates = new Map(catalog.axisSizes.map(size => [this.axisKey(size.sheetId, size.axis, size.index), size]));
+            for (const index of indices) {
+                const key = this.axisKey(sheetId, axis, index), previous = updates.get(key);
+                updates.set(key, { ...previous, sheetId, axis, index, pixels: previous?.pixels ?? null, hidden,
+                    opId: { actor: this.options.actorId, seq: this.sequence + 1 }, clock: this.clock + 1 });
+            }
+            return { ...catalog, axisSizes: [...updates.values()] };
+        });
+    }
     updateSheet(sheetId: string, changes: { name?: string; visibility?: "visible" | "hidden" | "veryHidden" }): Promise<void> { return this.changeSheet(sheetId, changes.name ?? this.engine.sheet(sheetId).name, changes.visibility); }
     renameSheet(sheetId: string, name: string): Promise<void> { return this.changeSheet(sheetId, name); }
     deleteSheet(sheetId: string): Promise<void> { return this.changeSheet(sheetId); }
@@ -1160,6 +1205,7 @@ export class WorkbookKernelSession {
             if (!overlay.has(key)) {
                 overlay.set(key, op);
                 this.overlays.set(op.branchId, overlay);
+                if (op.payload.kind === "map-set" && op.payload.key === "structure") this.ensureMetadataTile(op.chunkId);
                 if (!this.origins.has(key)) this.origins.set(key, this.proposalOrigin());
                 this.suggestionChanged(this.projectProposal(op).operation);
             }
@@ -1267,7 +1313,7 @@ export class WorkbookKernelSession {
         }
         verify();
     }
-    private async acceptOperations(ops: readonly OpEnvelope[], send = true, validatedCatalog?: OpEnvelope, task?: RangeTask, filterBitmap?: BitSet, prepared?: { entry: RangeEntry; publication: RangePublication }): Promise<void> {
+    private async acceptOperations(ops: readonly OpEnvelope[], send = true, validatedCatalog?: OpEnvelope, task?: RangeTask, filterBitmap?: BitSet, prepared?: { entries: readonly RangeEntry[]; publication: RangePublication }): Promise<void> {
         // Preflight the complete batch before any kernel mutation.
         validateKernelValue(ops);
         if (!OpEnvelopeSchema.array().max(1_000_000).safeParse(ops).success) invalid("Chunk data violates its strict contract.");
@@ -1337,7 +1383,7 @@ export class WorkbookKernelSession {
                 this.engine.sheet(command.sheetId);
                 continue;
             }
-            if (isRange(op)) { rangeEntries.push(prepared?.entry ?? this.journal.prepare(this.engine, op)); continue; }
+            if (isRange(op)) { rangeEntries.push(prepared?.entries[index] ?? this.journal.prepare(this.engine, op)); continue; }
             if (op.payload.key === "axis") { this.validateAxisOperation(op); continue; }
             if (op.payload.key === "filter") { this.validateFilterOperation(op); continue; }
             if (op.payload.key !== "cell" && op.payload.key !== "cells") throw new Error("Unsupported workbook operation.");
@@ -1579,29 +1625,35 @@ export class WorkbookKernelSession {
         guard.guard();
         return { journal, ids, replacements, formulas, sourceClock };
     }
-    private rangeOperation(plan: RangePlan): OpEnvelope {
+    private rangeOperation(plan: RangePlan, index = 0): OpEnvelope {
         const { range } = plan;
-        return { opId: { actor: this.options.actorId, seq: this.publishedSequence + 1 }, clock: this.clock + 1,
+        return { opId: { actor: this.options.actorId, seq: this.publishedSequence + 1 + index }, clock: this.clock + 1 + index,
             chunkId: workbookTileId(range.sheetId, range.from.row >>> 8, range.from.column >>> 5),
             branchId: "main", actorKind: this.options.actorKind ?? "human",
             payload: { kind: "map-set", nodeId: range.sheetId, key: "range", value: plan as unknown as KernelValue } };
     }
-    private async commitRange(plan: RangePlan, task: RangeTask): Promise<void> {
+    private async commitRange(plan: RangePlan | readonly RangePlan[], task: RangeTask): Promise<void> {
+        const plans: readonly RangePlan[] = Array.isArray(plan) ? plan : [plan as RangePlan];
         for (;;) {
             task.guard();
-            const source = this.journal, tentative = this.rangeOperation(plan), entry = source.prepare(this.engine, tentative);
+            const source = this.journal, tentative = plans.map((item, index) => this.rangeOperation(item, index));
+            const entries = tentative.map(op => source.prepare(this.engine, op));
             await task.checkpoint();
-            const publication = await this.preparePublication([entry], [tentative], task);
+            const publication = await this.preparePublication(entries, tentative, task);
             const committed = await this.mutate(async () => {
                 task.guard();
                 // Another disjoint range committed during staging. Rebuild
                 // the projection on top of it without occupying the queue.
                 if (source !== this.journal) return false;
-                const op = this.rangeOperation(plan), { range } = plan;
-                publication.journal.finalize(entry, op);
-                await this.acceptOperations([op], true, undefined, task, undefined, { entry, publication });
-                this.undoSteps.push([{ sheetId: range.sheetId, ...range.from, before: { value: null }, after: { value: null },
-                    rangePlan: { range, target: op.opId.seq }, stamp: op }]);
+                const ops = plans.map((item, index) => this.rangeOperation(item, index));
+                // Assign from the end so a retimed actor sequence cannot
+                // overwrite another provisional identity in the same batch.
+                for (let i = ops.length - 1; i >= 0; i--) publication.journal.finalize(entries[i]!, ops[i]!);
+                await this.acceptOperations(ops, true, undefined, task, undefined, { entries, publication });
+                this.undoSteps.push(plans.map(({ range }, i) => ({
+                    sheetId: range.sheetId, ...range.from, before: { value: null }, after: { value: null },
+                    rangePlan: { range, target: ops[i]!.opId.seq }, stamp: ops[i]!,
+                })));
                 this.redoSteps.length = 0;
                 return true;
             });
@@ -1613,20 +1665,42 @@ export class WorkbookKernelSession {
         const area = checkRange(this.engine, { sheetId, from: { row: first, column }, to: { row: first + count - 1, column } });
         return this.background([area], signal, task => rowPermutation(this.engine, area, [{ column, descending }], 1, this.scan, task, this.options.hostLocale ?? this.engine.shared.locale ?? "zh-CN"));
     }
+    private searchableTiles(range: WorkbookV3Range) {
+        return effectiveTiles(range, this.engine.sheet(range.sheetId).tileIds, Object.keys(this.manifest.chunkIndex),
+            this.engine.tiles.keys(), this.journal.tileIds(), this.pending.keys());
+    }
+    private readonly readSearchTile = async (id: string): Promise<ColumnarTile> => {
+        const resident = this.engine.tiles.get(id);
+        if (resident) return resident;
+        const tile = await this.readRangeBase(id);
+        await this.journal.project(this.engine, id, tile);
+        return tile;
+    };
     async findCells(range: WorkbookV3Range, query: WorkbookFindQuery, options: WorkbookFindOptions = {}, signal?: KernelAbortSignal): Promise<WorkbookFindPage> {
         const area = checkRange(this.engine, range), input = { ...query }, config = { ...options };
         return this.background([area], signal, async task => {
-            const { page } = await scanMatches(this.engine, area, input, config, task, this.scan);
+            const scan = findScanner(this.searchableTiles(area), this.readSearchTile);
+            const { page } = await scanMatches(this.engine, area, input, config, task, scan);
             task.guard();
             return page;
         });
     }
-    async replaceAll(range: WorkbookV3Range, query: WorkbookFindQuery, replacement: string, signal?: KernelAbortSignal): Promise<number> {
-        const area = checkRange(this.engine, range), input = { ...query };
-        return this.background([area], signal, async task => {
-            const { plan, count } = await scanMatches(this.engine, area, input, {}, task, this.scan, replacement);
-            task.guard();
-            if (plan) await this.commitRange(plan, task);
+    async replaceAll(range: WorkbookV3Range | readonly WorkbookV3Range[], query: WorkbookFindQuery, replacement: string, signal?: KernelAbortSignal): Promise<number> {
+        const requested: readonly WorkbookV3Range[] = Array.isArray(range) ? range : [range as WorkbookV3Range];
+        const areas = requested.map(area => checkRange(this.engine, area)), input = { ...query };
+        if (areas.some((area, i) => areas.slice(0, i).some(other => intersects(area, other))))
+            throw new DocumentError("InvalidOperation", "Replacement areas cannot overlap.");
+        return this.background(areas, signal, async task => {
+            const plans: RangePlan[] = [];
+            let count = 0;
+            for (const area of areas) for (const group of replacementGroups(area, this.searchableTiles(area))) {
+                const scan = findScanner(group.tiles, this.readSearchTile);
+                const result = await scanMatches(this.engine, group.range, input, {}, task, scan, replacement);
+                task.guard();
+                if (result.plan) plans.push(result.plan);
+                count += result.count;
+            }
+            if (plans.length) await this.commitRange(plans, task);
             return count;
         });
     }
@@ -1808,8 +1882,9 @@ export class WorkbookKernelSession {
     private async compensateBatch(edits: readonly Edit[], redo: boolean): Promise<void> {
         const decision = edits[0];
         if (decision?.rangePlan) {
-            const { range, target } = decision.rangePlan;
-            await this.acceptOperations([this.rangeOperation({ kind: "toggle", range, target, active: redo })]);
+            await this.acceptOperations(edits.map((edit, index) => this.rangeOperation({
+                kind: "toggle", ...edit.rangePlan!, active: redo,
+            }, index)));
             return;
         }
         if (decision?.rejected) {
@@ -1900,6 +1975,9 @@ export class WorkbookKernelSession {
             case "freeze": return this.setFreezeNow(command.sheetId, command.rows, command.columns);
             case "rename": return this.changeSheetNow(command.sheetId, command.name, command.visibility);
             case "deleteSheet": return this.changeSheetNow(command.sheetId);
+            case "addSheet": await this.addSheetNow(command.newSheetId, command.name, command.beforeSheetId); return;
+            case "copySheet": await this.copySheetNow(command.sheetId, command.name, command.newSheetId, command); return;
+            case "axisHidden": return this.setAxisHiddenNow(command.sheetId, command.axis, command.indices, command.hidden);
             case "moveSheet": return this.moveSheetNow(command.sheetId, command.beforeSheetId);
             case "visibility": return this.setSheetVisibilityNow(command.sheetId, command.visibility);
         }

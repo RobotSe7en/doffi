@@ -294,3 +294,44 @@ it("checks host grants for cell groups, structural objects and task reversal at 
     expect(h.errors).toEqual([]);
   }finally{await h.close();}
 });
+it("finds and replaces matches on two sheets through the worker with a single undo", async () => {
+  const h = await createWorkbenchV3Browser({ entry });
+  try {
+    const result = await h.page.evaluate(async () => {
+      const win = window as unknown as Record<string, any>, { wb, session } = await win.createBook();
+      await session.setCells([
+        { sheetId: "s1", row: 905, column: 0, cell: { value: "apple" } },
+        { sheetId: "s2", row: 80, column: 4, cell: { value: "APPLE" } },
+      ]);
+      await wb.executeCommand("find");
+      const panel = wb.element.querySelector('[aria-label="工作表查找面板"]');
+      const field = (label: string) => panel.querySelector('[aria-label="' + label + '"]');
+      field("查找范围").value = "workbook";
+      field("查找范围").dispatchEvent(new Event("change", { bubbles: true }));
+      for (const [key, value] of [["工作表查找", "apple"], ["替换为", "lemon"]] as const) {
+        win.setReactControlValue(field(key), value);
+        field(key).dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      panel.querySelector("form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await wb.settled();
+      const results = panel.querySelectorAll(".wb-book-find-results button");
+      const labels = Array.from(results, (button: any) => button.textContent);
+      field("下一个匹配").click();
+      await wb.settled();
+      const next = wb.editor.getState().activeSheetId;
+      Array.from<HTMLElement>(panel.querySelectorAll("button")).find((button: any) => button.textContent === "全部替换")?.click();
+      await wb.settled();
+      const read = async () => [(await session.getCell("s1", 905, 0)).value, (await session.getCell("s2", 80, 4)).value];
+      const after = await read(), note = panel.querySelector('[role="status"]')?.textContent;
+      await session.undo();
+      const before = await read();
+      await wb.dispose(); await session.dispose();
+      return { labels, next, after, before, note };
+    });
+    expect(result).toEqual({
+      labels: ["Sheet1!A906apple", "Sheet2!E81APPLE"], next: "s2",
+      after: ["lemon", "lemon"], before: ["apple", "APPLE"], note: "已替换 2 个单元格",
+    });
+    expect(h.errors).toEqual([]);
+  } finally { await h.close(); }
+});

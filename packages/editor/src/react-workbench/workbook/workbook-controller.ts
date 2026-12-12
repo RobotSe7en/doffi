@@ -130,6 +130,13 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
   findOpen = false;
   query = "";
   caseSensitive = false;
+  wholeCell = false;
+  searchIn: "values" | "formulas" = "values";
+  searchScope: "sheet" | "workbook" = "sheet";
+  replacement = "";
+  replaced: number | undefined;
+  private replacing = false;
+  private searchWork: Promise<void> | undefined;
   matches: readonly WorkbookV3FindMatch[] = [];
   matchIndex = -1;
   searching = false;
@@ -243,7 +250,8 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
         if (this.disposed) return;
         this.sourceRevision++;
         this.previewMessages.clear();
-        this.clearMatches();
+        if (this.replacing) { this.matches = []; this.matchIndex = -1; }
+        else this.clearMatches();
         this.readActive();
         this.refresh();
       }),
@@ -404,6 +412,7 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
       if (!this.preparedHostDepth) await this.registry.queue.settled();
       await this.editor.settled();
       await this.editor.clipboardReady();
+      await this.searchWork;
       const reading = this.activeRead;
       await reading;
       await this.projection();
@@ -1334,7 +1343,7 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
     this.cell = undefined;
     this.formulaText = "";
     this.sheetName = "";
-    this.clearMatches();
+    if (this.searchScope !== "workbook") this.clearMatches();
     this.notify();
   }
   diagnostic(issue: { readonly reason: string }): void {
@@ -1397,6 +1406,7 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
   }
   stopSearch(): void {
     this.searchGeneration++;
+    this.replacing = false;
     this.searchController?.abort();
     this.searchController = undefined;
     this.searching = false;
@@ -1404,48 +1414,69 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
   clearMatches(): void {
     this.stopSearch();
     this.matches = [];
+    this.replaced = undefined;
     this.matchIndex = -1;
+  }
+  private searchOptions(signal: AbortSignal) {
+    return {
+      caseSensitive: this.caseSensitive, wholeCell: this.wholeCell,
+      in: this.searchIn, scope: this.searchScope, signal,
+    };
   }
   search(): void {
     if (!this.query || this.disposed) return;
-    this.stopSearch();
-    const generation = ++this.searchGeneration,
-      controller = new AbortController(),
-      sheetId = this.state.activeSheetId;
+    this.clearMatches();
+    this.replaced = undefined;
+    const generation = ++this.searchGeneration;
+    const controller = new AbortController();
     this.searchController = controller;
     this.searching = true;
     this.notify();
-    void this.run(async () => {
-      const found = await this.editor.findInActiveSheet(this.query, {
-        caseSensitive: this.caseSensitive,
-        maxMatches: 2000,
-        signal: controller.signal,
-      });
-      if (
-        !this.disposed &&
-        generation === this.searchGeneration &&
-        sheetId === this.editor.getState().activeSheetId &&
-        !controller.signal.aborted
-      ) {
-        this.matches = found;
-        this.matchIndex = found.length ? 0 : -1;
+    // Only commit the active input on the UI queue. The scan itself can
+    // yield to scrolling, new input, a new search, and cancellation.
+    this.searchWork = this.run(() => {}).then(async () => {
+      if (generation !== this.searchGeneration) return;
+      const options = { ...this.searchOptions(controller.signal), maxMatches: 2000 };
+      for await (const page of this.editor.findPages(this.query, options)) {
+        if (generation !== this.searchGeneration || this.disposed) return;
+        this.matches = this.matches.concat(page);
+        if (this.matchIndex < 0) this.matchIndex = 0;
         this.notify();
       }
-    })
-      .then(() => {
-        if (generation === this.searchGeneration && this.matches.length)
-          this.goMatch(0);
-      })
-      .catch((error) => {
-        if (!controller.signal.aborted && !this.disposed) this.report(error);
-      })
-      .finally(() => {
-        if (generation === this.searchGeneration) {
-          this.searchController = undefined;
-          this.searching = false;
-          this.notify();
-        }
-      });
+      if (generation === this.searchGeneration && this.matches.length) this.goMatch(0);
+    }).catch(error => {
+      if (!controller.signal.aborted && !this.disposed) this.report(error);
+    }).finally(() => {
+      if (generation === this.searchGeneration) {
+        this.searchController = undefined;
+        this.searching = false;
+        this.notify();
+      }
+    });
+  }
+  replace(all: boolean): void {
+    if (this.disposed || !this.query || this.searching || this.mode !== "edit") return;
+    const single = all ? undefined : this.matches[this.matchIndex];
+    if (!all && !single) return;
+    const controller = new AbortController();
+    const generation = ++this.searchGeneration;
+    this.searchController = controller;
+    this.searching = true;
+    this.replaced = undefined;
+    this.notify();
+    this.searchWork = this.run(() => {}).then(async () => {
+      if (generation !== this.searchGeneration || this.disposed) return;
+      this.replacing = true;
+      this.replaced = await this.editor.replaceMatches(this.query, this.replacement, this.searchOptions(controller.signal), single);
+      this.notify();
+    }).catch(error => {
+      if (!controller.signal.aborted && !this.disposed) this.report(error);
+    }).finally(() => {
+      if (generation === this.searchGeneration) {
+        this.stopSearch();
+        this.notify();
+      }
+    });
   }
   goMatch(index: number): void {
     const match = this.matches[index];
@@ -1454,10 +1485,7 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
     this.notify();
     void this.run(async () => {
       if (match.sheetId !== this.editor.getState().activeSheetId)
-        throw new DocumentError(
-          "RevisionConflict",
-          "查找结果所在工作表已切换。",
-        );
+        await this.editor.setSheet(match.sheetId);
       const point = { row: match.row, column: match.column };
       this.editor.select({ from: point, to: point });
       await this.editor.surface.scrollToCell(point.row, point.column);

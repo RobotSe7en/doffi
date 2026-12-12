@@ -232,3 +232,27 @@ it("requires human review for structural intent, commits a mixed branch once, co
     await expect(human.applyRemoteOps([{ ...batches[1]![0]!, opId: { actor: "rogue", seq: 1 } }])).rejects.toThrow(/withdraw/);
   } finally { await agent.dispose(); await human.dispose(); }
 });
+
+it("previews sheet creation, copies and visibility through review and rebases hidden rows before acceptance", async () => {
+  const batches: import("../src/kernel/types.js").OpEnvelope[][] = [];
+  const agent = createWorkbookKernelSession({ store: await fixture(), actorId: "robot", actorKind: "agent", clientOptions: { inlineFallback: true },
+    onLocalOperations: ops => batches.push([...ops]) });
+  const human = createWorkbookKernelSession({ store: await fixture(), actorId: "owner", clientOptions: { inlineFallback: true } });
+  try {
+    await agent.open(); await human.open();
+    const created = await agent.addSheet("New");
+    const copied = await agent.copySheet("s2", "Duplicate");
+    await agent.setAxisHidden("s1", "row", [2], true);
+    expect(agent.getStyles().workbook.sheets).toHaveLength(2);
+    await human.applyRemoteOps(batches.flat());
+    await human.insertRows("s1", 0);
+    expect(human.suggestions("sug:robot")[2]).toMatchObject({ payload: { value: { kind: "axisHidden", indices: [3] } } });
+    await human.acceptBranch("sug:robot");
+    expect(human.getStyles().workbook.sheets.map(sheet => sheet.sheetId)).toEqual(["s1", "s2", created, copied]);
+    expect((await human.getCell(copied, 300, 0)).value).toBe("cold ordinary");
+    expect((await human.queryAxisPosition("s1", 3, 0)).height).toBe(0);
+    await human.undo();
+    expect(human.getStyles().workbook.sheets).toHaveLength(2);
+    expect((await human.queryAxisPosition("s1", 3, 0)).height).toBe(20);
+  } finally { await agent.dispose(); await human.dispose(); }
+});
