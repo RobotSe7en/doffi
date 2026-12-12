@@ -1,5 +1,5 @@
 import * as paint from "./object-editing.js";
-import { applyDefinition, definitionAffects, definitionPrefix, parseDefinition, projectDefinitions } from "./definitions.js";
+import { checkDefinitionVersion, definitionKey, presentationDefinitionVersion, applyDefinition, definitionAffects, definitionPrefix, parseDefinition, projectDefinitions } from "./definitions.js";
 import type { PresentationDefinitionEdit } from "./definitions.js";
 import { ReviewIndex } from "../kernel/review-index.js";
 import { compareOperations, itemKey } from "../kernel/fugue-text.js";
@@ -22,7 +22,7 @@ import { decodeSyncFrame, encodeSyncFrame } from "../chunk-package/sync-codec.js
 import type { ChunkManifest } from "../chunk-package/schema.js";
 import { createKernelClient } from "../worker/kernel-worker-client.js";
 import type { KernelClient, KernelClientOptions } from "../worker/kernel-worker-client.js";
-import type { ActorPresence, BranchId, ChunkProjectionSnapshot, ItemId, ItemRangeAnchor, ItemSpan, KernelActorOptions, KernelApplyResult, KernelMarkKey, KernelOpOptions, KernelOpPayload, KernelValue, OpEnvelope, SyncTransport } from "../kernel/types.js";
+import type { ActorPresence, BranchId, ChunkProjectionSnapshot, ItemId, ItemRangeAnchor, ItemSpan, KernelActorOptions, KernelApplyResult, KernelMarkKey, KernelOpOptions, KernelOpPayload, KernelValue, OpEnvelope, SyncTransport, SuggestionHunk } from "../kernel/types.js";
 import type { PresentationMetadata, PresentationObject } from "../contracts/presentation.js";
 import { presentationPositionBetween, presentationPositionValid, validatePresentationSharedData } from "./schema.js";
 import { presentationStore, readPresentationBase, setPresentationStyles } from "./storage.js";
@@ -37,6 +37,7 @@ export interface PresentationKernelSessionOptions extends KernelActorOptions {
     readonly transport?: SyncTransport;
     readonly collaborationMode?: "suggestion_overlay" | "direct_commit";
     readonly agentRunId?: string;
+    readonly allowDefinitionEdits?: boolean;
 }
 export type PresentationNodeTarget = {
     readonly chunkId: string;
@@ -306,6 +307,7 @@ export class PresentationKernelSession {
         return this.getSlides().filter(s => definitionAffects(edit, this.styles, s)).map(s => s.chunkId);
     }
     async setSlideImageBackground(chunkId: string, bytes: Uint8Array, mimeType: string, all = false, options: KernelOpOptions = {}): Promise<void> {
+        this.assertDefinitionsAllowed();
         if (!mimeType.startsWith("image/")) fail("A background requires an image.");
         validatePresentationMedia(bytes, mimeType);
         const stored = await this.store.putAsset(bytes, mimeType);
@@ -314,7 +316,7 @@ export class PresentationKernelSession {
             const view = await this.ensure(chunkId), shared = this.baseStyles.presentation;
             this.baseStyles = { ...this.baseStyles, presentation: { ...shared, assets: { ...shared.assets, [path]: { ...stored, path, mimeType } } } };
             const edit = parseDefinition({ kind: "background", ...(!all ? { chunkId } : {}), background: { kind: "image", path } });
-            tx.set(chunkId, view.descriptor.rootNodeId, definitionPrefix + this.id("def"), presentationValue(edit));
+            tx.set(chunkId, view.descriptor.rootNodeId, definitionKey(this.styles, edit, this.id("def")), presentationValue(edit));
         }, options);
     }
     setNotesPlacement(chunkId: string, changes: { readonly notesMasterId?: string | null; readonly geometry?: Pick<PresentationGeometry, "x" | "y" | "width" | "height"> }, options: KernelOpOptions = {}): Promise<void> {
@@ -354,12 +356,15 @@ export class PresentationKernelSession {
             tx.set(chunkId, descriptor.rootNodeId, "slide", presentationValue({ ...descriptor, slide: { ...descriptor.slide, ...changes } }));
         }, options);
     }
-    editDefinition(chunkId: string, change: PresentationDefinitionEdit, options: KernelOpOptions = {}): Promise<void> {
+    editDefinition(chunkId: string, change: PresentationDefinitionEdit, options: KernelOpOptions & { readonly expectedDefinitionVersion?: string | null } = {}): Promise<void> {
         return this.edit(async tx => {
+            this.assertDefinitionsAllowed();
             const edit = parseDefinition(change);
+            if (options.expectedDefinitionVersion !== undefined && options.expectedDefinitionVersion !== presentationDefinitionVersion(this.styles, edit))
+                throw new DocumentError("RevisionConflict", "The presentation definition has changed.");
             applyDefinition(this.styles, edit);
             const view = await this.ensure(chunkId);
-            tx.set(chunkId, view.descriptor.rootNodeId, definitionPrefix + this.id("def"), presentationValue(edit));
+            tx.set(chunkId, view.descriptor.rootNodeId, definitionKey(this.styles, edit, this.id("def")), presentationValue(edit));
         }, options);
     }
     private async persist(operations: readonly OpEnvelope[]): Promise<void> {
@@ -1302,11 +1307,32 @@ export class PresentationKernelSession {
         fail("A text anchor requires a nonempty range."); const index = this.loadedChunk(target.chunkId).index, a = ranges[0]!.from, b = ranges[ranges.length - 1]!.to; return { kind: "item-range", chunkId: target.chunkId, start: index.itemAt(a), end: index.itemAt(b - 1), bias: "after", quoteFallback: (node.text ?? "").slice(from, to), originalSpans: ranges.flatMap(r => index.spans(r.from, r.to)) }; }); }
     addAnnotation(chunkId: string, anchor: SlideAnnotation["anchor"], body: string, format: "classic" | "modern" = "modern", options?: KernelOpOptions): Promise<string> { return this.edit(async (tx) => { const view = await this.ensure(chunkId); if (!body || anchor.kind === "item-range" && anchor.chunkId !== chunkId || anchor.kind === "node-item" && !view.nodes.has(anchor.nodeId))
         fail("Invalid annotation target or body."); const id = this.id("comment"); tx.set(chunkId, view.descriptor.rootNodeId, `annotation:${id}`, presentationValue({ annotationId: id, anchor, body, status: "open", format })); return id; }, options); }
+    replyToAnnotation(chunkId: string, annotationId: string, body: string, options?: KernelOpOptions): Promise<string> {
+        return this.edit(async tx => {
+            validText(body);
+            if (!body.trim() || body.length > 32767) fail("Invalid reply.");
+            const view = await this.ensure(chunkId), annotation = view.annotations.find(a => a.annotationId === annotationId) ?? fail("Unknown annotation.");
+            const id = this.id("reply");
+            tx.set(chunkId, view.descriptor.rootNodeId, "reply:" + id, presentationValue({ annotationId: annotation.annotationId, replyId: id, instruction: body }));
+            return id;
+        }, options);
+    }
+    reviewDefinition(hunk: SuggestionHunk): { readonly edit: PresentationDefinitionEdit; readonly affectedPages: readonly number[]; readonly allowed: boolean; readonly stale: boolean } | undefined {
+        const p = hunk.operation.payload;
+        if (p.kind !== "map-set" || !p.key.startsWith(definitionPrefix)) return;
+        const edit = parseDefinition(p.value);
+        return { edit, affectedPages: this.getSlides().flatMap((slide, i) => definitionAffects(edit, this.styles, slide) ? [i + 1] : []), allowed: this.canEditDefinitions, stale: !checkDefinitionVersion(this.styles, p.key, edit) };
+    }
+    get canEditDefinitions(): boolean { return this.options.allowDefinitionEdits ?? this.options.actorKind !== "agent"; }
+    private assertDefinitionsAllowed(): void {
+        if (!this.canEditDefinitions) fail("Presentation definition edits require explicit host permission.");
+    }
     updateAnnotation(chunkId: string, annotationId: string, changes: Partial<Pick<SlideAnnotation, "body" | "status"> & {
         readonly anchor: SlideAnnotation["anchor"];
     }>, options?: KernelOpOptions): Promise<void> {
         return this.edit(async (tx) => {
             const view = await this.ensure(chunkId), annotation = view.annotations.find(a => a.annotationId === annotationId) ?? fail("Unknown annotation.");
+            if (changes.anchor && (changes.anchor.kind === "item-range" ? changes.anchor.chunkId !== chunkId : !view.nodes.has(changes.anchor.nodeId))) fail("Invalid reanchor target.");
             if (changes.body !== undefined) {
                 validText(changes.body);
                 if (!changes.body)
@@ -1536,6 +1562,18 @@ export class PresentationKernelSession {
               ? [...known] : this.reviews.chunks(branchId, known));
             if (!chunks.length) return;
             await this.ensureChunksLoaded(chunks);
+            if (accept) for (const id of chunks) for (const hunk of this.loadedChunk(id).view.suggestions) {
+                if (hunk.branchId !== branchId || hunk.status !== "pending" || selection && !selection.hunkIds.includes(hunk.hunkId)) continue;
+                const payload = hunk.operation.payload;
+                if ((payload.kind === "map-set" || payload.kind === "map-delete") && payload.key.startsWith(definitionPrefix)) {
+                    this.assertDefinitionsAllowed();
+                    if (payload.kind === "map-set") {
+                        const edit = parseDefinition(payload.value);
+                        if (!checkDefinitionVersion(this.styles, payload.key, edit)) throw new DocumentError("RevisionConflict", "The presentation definition changed after the suggestion was created.");
+                        applyDefinition(this.styles, edit);
+                    }
+                }
+            }
             const itemAliases = { prefix: "presentation" as const, roots: Object.fromEntries(chunks.map(id => [id, this.loadedChunk(id).view.descriptor.rootNodeId])) };
             const result = await this.client.manageSuggestionBranch(selection
                 ? { kind: accept ? "acceptHunk" : "rejectHunk", branchId, hunkIds: selection.hunkIds, itemAliases }

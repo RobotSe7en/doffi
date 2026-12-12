@@ -3,7 +3,7 @@ import { z } from "zod";
 import { IdentifierSchema } from "../contracts/primitives.js";
 import { PresentationSizeSchema } from "../contracts/presentation.js";
 import { DocumentError } from "../errors.js";
-import { compareOperations } from "../kernel/fugue-text.js";
+import { compareOperations, itemKey } from "../kernel/fugue-text.js";
 import type { OpEnvelope } from "../kernel/types.js";
 import type { PresentationStyles, SlideChunkDescriptor, SlideNodeView } from "./types.js";
 
@@ -132,4 +132,48 @@ export function presentationSlideSurface(styles: PresentationStyles, chunkId: st
         css.push("--office-fill-kind:solid", "--office-fill-color:" + color, "background-color:" + color);
     }
     return { ...node, children, attributes: { ...node.attributes, style: css.filter(Boolean).join(";") } };
+}
+// A transaction's target and observed version are attached to its immutable
+// register name so compensating map-delete operations advance that target too.
+export function presentationDefinitionScope(edit: PresentationDefinitionEdit): string {
+    switch (edit.kind) {
+        case "size": return "size";
+        case "background": return "background:" + (edit.chunkId ?? "*");
+        case "theme": return "theme:" + edit.themeId;
+        case "layoutMaster": return "layout:" + edit.layoutId;
+        case "masterTheme": return "master:" + edit.masterId;
+        case "notesTheme": return "notes-master:" + edit.notesMasterId;
+        case "placeholder": case "template": return edit.surface + ":" + edit.id;
+    }
+}
+const versions = new WeakMap<PresentationStyles, Map<string, OpEnvelope>>();
+function latest(a: OpEnvelope | undefined, b: OpEnvelope | undefined): OpEnvelope | undefined {
+    return a && b ? compareOperations(a,b) > 0 ? a : b : a ?? b;
+}
+export function presentationDefinitionVersion(styles: PresentationStyles, edit: string | PresentationDefinitionEdit): string | null {
+    const scope = typeof edit === "string" ? edit : presentationDefinitionScope(edit);
+    let index = versions.get(styles);
+    if (!index) {
+        index = new Map();
+        for (const op of Object.values(styles.presentation.catalogOperations ?? {})) {
+            const p = op.payload;
+            if ((p.kind !== "map-set" && p.kind !== "map-delete") || !p.key.startsWith(definitionPrefix)) continue;
+            const scope = p.key.slice(definitionPrefix.length).split("|", 1)[0]!;
+            index.set(scope, latest(index.get(scope), op)!);
+            if (scope.startsWith("background:")) index.set("all-backgrounds", latest(index.get("all-backgrounds"), op)!);
+        }
+        versions.set(styles, index);
+    }
+    const op = !scope.startsWith("background:") ? index.get(scope) :
+        scope === "background:*" ? index.get("all-backgrounds") : latest(index.get(scope), index.get("background:*"));
+    return op ? itemKey(op.opId) : null;
+}
+export function definitionKey(styles: PresentationStyles, edit: PresentationDefinitionEdit, id: string): string {
+    const scope = presentationDefinitionScope(edit);
+    if (scope.includes("|")) throw new DocumentError("InvalidOperation", "Invalid definition identifier.");
+    return definitionPrefix + scope + "|" + encodeURIComponent(presentationDefinitionVersion(styles, edit) ?? "") + "|" + id;
+}
+export function checkDefinitionVersion(styles: PresentationStyles, key: string, edit: PresentationDefinitionEdit): boolean {
+    const expected = definitionKey(styles, edit, "");
+    return key.startsWith(expected) && key.length > expected.length;
 }

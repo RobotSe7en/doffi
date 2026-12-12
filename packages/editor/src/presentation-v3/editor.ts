@@ -1,5 +1,5 @@
 import { createOpaqueId, DocumentError, DrawingPresetSchema, readPresentationGeometry, slideMarksStyle } from "@doffi/core";
-import type { ActorPresence, PresentationAtomicEdit, PresentationGeometry, PresentationKernelSession, PresentationNodeTarget, PresentationTextFormat, PresentationMetadata, PresentationObject, PresentationParagraphProperties, PresentationTextBoxProperties, SlideNodeView, SlideChunkView, SuggestionHunk } from "@doffi/core";
+import type { ActorPresence, PresentationAtomicEdit, PresentationGeometry, PresentationKernelSession, PresentationNodeTarget, PresentationTextFormat, PresentationMetadata, PresentationObject, PresentationParagraphProperties, PresentationTextBoxProperties, SlideAnnotation, SlideNodeView, SlideChunkView, SuggestionHunk } from "@doffi/core";
 import { PresentationV3Stage, PresentationThumbnailStrip } from "@doffi/render";
 import type { PresentationV3SceneObject, PresentationV3StageOptions } from "@doffi/render";
 import { PresentationV3TextInput } from "./text-input.js";
@@ -347,6 +347,7 @@ export class PresentationV3Editor {
   async showSlide(indexOrId: number | string): Promise<void> { if (this.input?.isComposing || this.notesComposing) throw new DocumentError("InvalidOperation", "Finish the active IME composition before switching slides."); await this.finishTextEdit(); if (this.input?.isComposing || this.notesComposing) throw new DocumentError("InvalidOperation", "Finish the active IME composition before switching slides."); this.cancelDrag(); this.selected.clear(); this.activeTableCell = null; await this.stage.showSlide(indexOrId); }
   select(nodeIds: readonly string[]): void { this.previewTextFormat(null); const available = new Set((this.stage.activeChunkId ? this.session.getSlide(this.stage.activeChunkId)?.objects : [])?.map(object => object.nodeId) ?? []); this.selected.clear(); nodeIds.forEach(id => { if (available.has(id)) this.selected.add(id); }); if (!this.activeTableCell || !this.selected.has(this.activeTableCell.tableNodeId)) this.activeTableCell = null; this.options.onSelectionChange?.(this.selectedNodeIds); this.decorate(); this.emit(); const id = this.selectedNodeIds[0]; if (id) this.session.sendPresence({ chunkId: this.stage.activeChunkId!, anchor: { kind: "node-item", nodeId: id }, status: "idle" }); }
   private onSlide(view: SlideChunkView): void {
+    this.highlightComment(view);
     if (this.stage.scene?.view === view) this.fontAuditSource = {chunkId:view.chunkId,styles:this.session.getStyles(),declarations:this.fontDeclarations(view)};
     else this.auditSourceFonts(view);
     this.thumbnails?.setActive(view.chunkId); const stories = view.records.stories as unknown as readonly { kind: string; rootNodeId: string; bodyNodeId?: string }[] | undefined, notes = stories?.find(s => s.kind === "notes");
@@ -487,6 +488,74 @@ export class PresentationV3Editor {
   focusTextSelection(): void { if (this.input) this.input.focusSelection(); else this.element.focus({ preventScroll: true }); }
   async moveSelection(dx: number, dy: number): Promise<void> { await this.session.applyAtomicEdits(this.objects().filter(o => this.selected.has(o.node.nodeId)).map(object => ({ kind: "setObjectProperties", target: this.target(object.node.nodeId), properties: { x: this.geometry(object).x + dx, y: this.geometry(object).y + dy } }))); }
   async alignSelection(axis: "left" | "center" | "right" | "top" | "middle" | "bottom"): Promise<void> { const objects = this.objects().filter(o => this.selected.has(o.node.nodeId)); if (!objects.length) return; const horizontal = ["left", "center", "right"].includes(axis), from = Math.min(...objects.map(o => horizontal ? this.geometry(o).x : this.geometry(o).y)), to = Math.max(...objects.map(o => horizontal ? this.geometry(o).x + this.geometry(o).width : this.geometry(o).y + this.geometry(o).height)); await this.session.applyAtomicEdits(objects.map(object => { const g = this.geometry(object), size = horizontal ? g.width : g.height, value = axis === "left" || axis === "top" ? from : axis === "right" || axis === "bottom" ? to - size : (from + to - size) / 2; return { kind: "setObjectProperties", target: this.target(object.node.nodeId), properties: { x: horizontal ? value : g.x, y: horizontal ? g.y : value } }; })); }
+  private activeAnnotation: string | undefined;
+  get currentCommentId(): string | undefined { return this.activeAnnotation; }
+  async commentAnchor(): Promise<SlideAnnotation["anchor"]> {
+    const chunkId = this.activeChunk(), view = this.session.getSlide(chunkId)!;
+    const range = this.input?.selection();
+    if (this.input && range && range.to > range.from)
+      return this.session.createTextAnchor(this.input.target, range.from, range.to);
+    return { kind: "node-item", nodeId: this.selectedNodeIds[0] ?? view.descriptor.rootNodeId };
+  }
+  async stepComment(delta: -1 | 1): Promise<void> {
+    const state = this.getState(), index = state.comments.findIndex(c => c.annotationId === this.activeAnnotation);
+    let next = state.comments[index < 0 ? delta > 0 ? 0 : state.comments.length-1 : index+delta];
+    for (let i = 1; !next && i <= state.slideCount; i++) {
+      const slide = state.slides[(state.activeSlideIndex + delta*i + state.slideCount) % state.slideCount]!;
+      if (!slide.commentCount) continue;
+      const view = await this.session.loadSlide(slide.chunkId);
+      if (!view.annotations.length) continue;
+      if (slide.chunkId !== this.stage.activeChunkId) await this.showSlide(slide.chunkId);
+      next = view.annotations[delta > 0 ? 0 : view.annotations.length - 1];
+    }
+    if (next) this.focusComment(next.annotationId);
+  }
+  focusComment(id: string): void {
+    const view = this.session.getSlide(this.activeChunk())!, annotation = view.annotations.find(a => a.annotationId === id);
+    if (!annotation) return;
+    this.activeAnnotation = id;
+    if (!this.input) {
+      let node = view.nodes.get(annotation.range?.nodeId ?? (annotation.anchor.kind === "node-item" ? annotation.anchor.nodeId : ""));
+      while (node && !node.properties.object && node.parentId) node = view.nodes.get(node.parentId);
+      if (node?.properties.object) this.select([node.nodeId]);
+    }
+    this.highlightComment(view); this.emit();
+  }
+  private highlightComment(view: SlideChunkView): void {
+    const slide = this.stage.slide;
+    if (!slide) return;
+    for (const node of slide.querySelectorAll("[data-comment-highlight]")) node.remove();
+    const annotation = view.annotations.find(a => a.annotationId === this.activeAnnotation);
+    if (!annotation) return;
+    const frame = slide.getBoundingClientRect(), scale = this.stage.scale;
+    const highlight = (rect: DOMRect, text: boolean) => {
+      const node = slide.ownerDocument.createElement("div");
+      node.dataset.commentHighlight = annotation.annotationId;
+      Object.assign(node.style, { pointerEvents: "none", position: "absolute", left: (rect.left-frame.left)/scale+"px", top: (rect.top-frame.top)/scale+"px",
+        width: rect.width/scale+"px", height: rect.height/scale+"px", background: text ? "rgba(255,201,50,.36)" : "transparent",
+        outline: text ? "1px solid #ca8a04" : "2px solid #ca8a04" });
+      slide.append(node);
+    };
+    const source = (id: string) => [...slide.querySelectorAll<HTMLElement>("[data-node-id]")].find(el => el.dataset.nodeId === id);
+    if (annotation.anchor.kind === "node-item") {
+      const element = source(annotation.anchor.nodeId) ?? (annotation.anchor.nodeId === view.descriptor.rootNodeId ? slide : null);
+      if (element) highlight(element.getBoundingClientRect(), false);
+    }
+    for (const r of annotation.ranges ?? (annotation.range ? [annotation.range] : [])) {
+      const element = source(r.nodeId);
+      if (!element) continue;
+      const walker = element.ownerDocument.createTreeWalker(element, 4);
+      let offset = 0;
+      for (let leaf = walker.nextNode(); leaf; leaf = walker.nextNode()) {
+        const length = leaf.textContent?.length ?? 0, start = Math.max(0, r.from-offset), end = Math.min(length, r.to-offset);
+        if (start < end) {
+          const range = element.ownerDocument.createRange(); range.setStart(leaf,start); range.setEnd(leaf,end);
+          for (const rect of range.getClientRects()) highlight(rect, true);
+        }
+        offset += length;
+      }
+    }
+  }
   async groupSelection(): Promise<void> { const id = await this.session.groupObjects(this.stage.activeChunkId!, this.selectedNodeIds); this.select([id]); }
   async ungroupSelection(): Promise<void> {
     const view = this.stage.activeChunkId ? this.session.getSlide(this.stage.activeChunkId) : undefined, groups = new Set(this.selectedNodeIds.filter(id => view?.objects.find(object => object.nodeId === id)?.kind === "group"));

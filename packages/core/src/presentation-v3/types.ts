@@ -77,6 +77,7 @@ export interface SlideNodeView {
     readonly to?: number;
 }
 export interface SlideAnnotation {
+    readonly replies?: readonly DeepReadonly<import("../contracts/annotations.js").AnnotationReply>[];
     readonly annotationId: string;
     readonly anchor: ItemRangeAnchor | {
         readonly kind: "node-item";

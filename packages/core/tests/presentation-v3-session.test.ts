@@ -348,3 +348,61 @@ it("Wave 0 adds a slide without reloading previous slides and reviews a cold obj
     expect(human.getSlide("slide.0")!.nodes.has(first)).toBe(false);
     await human.dispose();
 });
+it("requires definition authority and projects an accepted global edit only after review and reopen", async () => {
+    const data = await store(), size = { unit: "pt", width: 810, height: 600 } as const;
+    const agent = (actorId: string, allowDefinitionEdits: boolean, direct = false) => createPresentationKernelSession({
+        actorId, actorKind: "agent", agentRunId: actorId, allowDefinitionEdits, store: data, clientOptions: { inlineFallback: true },
+        ...(direct ? { allowDirectCommit: true, collaborationMode: "direct_commit" as const } : {}),
+    });
+    const local = agent("local",false);
+    await local.open();
+    await expect(local.editDefinition("slide.0", { kind:"size", size })).rejects.toThrow(/permission/);
+    await local.dispose();
+    const a = agent("global",true);
+    await a.open();
+    await a.editDefinition("slide.0", { kind:"size", size });
+    expect(a.getStyles().presentation.metadata.presentation.size).not.toEqual(size);
+    const hunk = a.getSlide("slide.0")!.suggestions.find(h => a.reviewDefinition(h));
+    expect(a.reviewDefinition(hunk!)!.affectedPages).toEqual([1,2,3]);
+    await a.dispose();
+    const blocked = createPresentationKernelSession({ actorId:"restricted", store:data, allowDefinitionEdits:false, clientOptions:{inlineFallback:true} });
+    await blocked.open();
+    await expect(blocked.acceptBranch("sug:global")).rejects.toThrow(/permission/);
+    await blocked.dispose();
+    const human = session(data);
+    await human.open();
+    await human.acceptHunk("sug:global",hunk!.hunkId);
+    expect(human.getStyles().presentation.metadata.presentation.size).toEqual(size);
+    await human.flush(); await human.dispose();
+    const direct = agent("direct",true,true);
+    await direct.open();
+    expect(direct.getStyles().presentation.metadata.presentation.size).toEqual(size);
+    await direct.editDefinition("slide.0", { kind:"size",size:{...size,width:1234} });
+    expect(direct.getStyles().presentation.metadata.presentation.size.width).toEqual(1234);
+    await direct.dispose();
+    const reviewer = createPresentationKernelSession({ actorId:"reviewer", allowDirectCommit:true, store:data, clientOptions:{inlineFallback:true} });
+    await reviewer.open();
+    await reviewer.revertAgentRun("direct");
+    expect(reviewer.getStyles().presentation.metadata.presentation.size).toEqual(size);
+    await reviewer.dispose();
+});
+it("rejects stale edits only within their affected definition and preserves unrelated human edits", async () => {
+    const target = await store();
+    const agent = createPresentationKernelSession({ actorId:"assistant", actorKind:"agent", agentRunId:"scope", allowDefinitionEdits:true, store:target,clientOptions:{inlineFallback:true} });
+    await agent.open();
+    const size = { kind:"size",size:{width:810,height:540,unit:"pt"} } as const;
+    const theme = { kind:"theme",themeId:"theme-default", colors:{ accent1:"#fedcba" } } as const;
+    await agent.editDefinition("slide.0",size);
+    await agent.editDefinition("slide.0",theme);
+    const [resize, scheme] = [size, theme].map(edit => agent.getSlide("slide.0")!.suggestions.find(h => agent.reviewDefinition(h)?.edit.kind === edit.kind)!);
+    await agent.dispose();
+    const human = session(target);
+    await human.open();
+    await human.editDefinition("slide.2",{...size,size:{...size.size,width:710}}, {expectedDefinitionVersion:null});
+    await expect(human.editDefinition("slide.0",size,{expectedDefinitionVersion:null})).rejects.toMatchObject({code:"RevisionConflict"});
+    await expect(human.acceptHunk("sug:scope",resize!.hunkId)).rejects.toMatchObject({code:"RevisionConflict"});
+    await human.acceptHunk("sug:scope",scheme!.hunkId);
+    expect(human.getStyles().presentation.metadata.presentation.size.width).toBe(710);
+    expect(human.getStyles().themeCss).toContain("#fedcba");
+    await human.dispose();
+});

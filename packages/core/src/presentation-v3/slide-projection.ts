@@ -125,9 +125,20 @@ export function projectSlideChunk(projection: ChunkProjectionSnapshot, styles: P
         }
         return { nodeId: owner.nodeId, from: logicalStart, to: logicalEnd };
     };
+    const replies = new Map<string, { replyId: string; instruction: string }[]>();
+    for (const [key, value] of Object.entries(rootProps)) {
+        if (key.startsWith("reply:") && value !== null) {
+            const { annotationId, replyId, instruction } = value as unknown as { annotationId: string; replyId: string; instruction: string };
+            const thread = replies.get(annotationId) ?? [];
+            thread.push({ replyId, instruction });
+            replies.set(annotationId, thread);
+        }
+    }
     for (const [key, value] of Object.entries(rootProps))
         if (key.startsWith("annotation:") && value !== null) {
-            const annotation = value as unknown as SlideAnnotation;
+            const base = value as unknown as SlideAnnotation;
+            const thread = [...base.original?.replies ?? [], ...replies.get(base.annotationId) ?? []];
+            const annotation = thread.length ? { ...base, replies: thread } : base;
             if (annotation.anchor.kind === "item-range") {
                 const original = annotation.original?.anchor, preferred = original?.kind === "text" ? [original.nodeId] : original?.kind === "text-set" ? original.ranges.map(r => r.nodeId) : [];
                 const anchors = annotation.anchors ?? [annotation.anchor], ranges = anchors.flatMap((a, i) => { const range = locateAnchor(a, preferred[i]); return range ? [range] : []; });

@@ -91,3 +91,34 @@ it("keeps table options, diagonal borders, row/column dimensions and native char
     }
   } finally { await s.dispose(); }
 });
+it("keeps precise modern comment threads and classic bodies across edit, reanchor, delete and native reopen", async () => {
+  const { session: s, store, chunkId } = await create();
+  try {
+    const nodeId = await s.insertTextBox(chunkId, "a😀BC", { x: 5, y: 5, width: 200, height: 80 });
+    const anchor = await s.createTextAnchor({ chunkId, nodeId }, 1, 3);
+    const modern = await s.addAnnotation(chunkId, anchor, "Original");
+    await s.updateAnnotation(chunkId, modern, { body: "Updated" });
+    await s.replyToAnnotation(chunkId, modern, "Reply");
+    const classic = await s.addAnnotation(chunkId, { kind: "node-item", nodeId }, "Legacy", "classic");
+    await s.removeAnnotation(chunkId, classic);
+    expect(s.getSlide(chunkId)!.annotations).toHaveLength(1);
+    await s.undo();
+    await s.flush();
+    const { target, xml } = await reopen(store);
+    expect(xml("comments/modern2")).toContain("Reply");
+    const again = createPresentationKernelSession({ store: target, actorId: "again", clientOptions: { inlineFallback: true } });
+    await again.open();
+    try {
+      const view = again.getSlide(again.loadedChunkIds[0]!)!;
+      expect(view.annotations.find(a => a.format === "classic")?.body).toBe("Legacy");
+      const thread = view.annotations.find(a => a.format === "modern")!;
+      expect(thread.body).toBe("Updated");
+      expect(thread.original?.replies).toHaveLength(1);
+      expect(thread.anchor.kind === "item-range" && thread.anchor.quoteFallback).toBe("😀");
+      await again.updateAnnotation(view.chunkId, thread.annotationId, { anchor: { kind:"node-item", nodeId:view.descriptor.rootNodeId }, body:"Moved" });
+      await again.flush();
+      const second = await reopen(target);
+      expect(second.xml("comments/modern2")).toContain("Moved");
+    } finally { await again.dispose(); }
+  } finally { await s.dispose(); }
+});
