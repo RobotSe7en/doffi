@@ -42,8 +42,8 @@ export class WorkbookFormulaBridge {
     private dirtyFilterDependencies = false;
     readonly model: WorkbookModel;
     private metadata!: WorkbookMetadata;
-    constructor(readonly store: ColumnarWorkbookStore, hostLocale?: string, names = store.shared.definedNames) {
-        const metadata: WorkbookMetadata = { dateSystem: store.shared.dateSystem, calculationMode: "auto", activeSheetId: store.shared.sheets[0]?.sheetId ?? "sheet-1", numberFormats: (store.shared.numberFormats ?? []) as WorkbookMetadata["numberFormats"], ...(names ? { names: names as WorkbookMetadata["names"] } : {}), sheets: store.shared.sheets.map(sheet => ({ sheetId: sheet.sheetId, name: sheet.name, visibility: "visible", defaultRowHeightPt: (sheet.defaultRowHeight ?? 20) * .75, defaultColumnWidth: 8.43, defaultCssClass: "cell-default", rowDimensions: [], columnDimensions: [], merges: [], frozen: { rows: 0, columns: 0 }, showGridLines: true, rightToLeft: false, ...(sheet.metadata ?? {}) as Partial<WorkbookSheet> })) };
+    constructor(readonly store: ColumnarWorkbookStore, hostLocale?: string, names = store.shared.definedNames, sheets = store.shared.sheets) {
+        const metadata: WorkbookMetadata = { dateSystem: store.shared.dateSystem, calculationMode: "auto", activeSheetId: store.shared.sheets[0]?.sheetId ?? "sheet-1", numberFormats: (store.shared.numberFormats ?? []) as WorkbookMetadata["numberFormats"], ...(names ? { names: names as WorkbookMetadata["names"] } : {}), sheets: sheets.map(sheet => ({ sheetId: sheet.sheetId, name: sheet.name, visibility: "visible", defaultRowHeightPt: (sheet.defaultRowHeight ?? 20) * .75, defaultColumnWidth: 8.43, defaultCssClass: "cell-default", rowDimensions: [], columnDimensions: [], merges: [], frozen: { rows: 0, columns: 0 }, showGridLines: true, rightToLeft: false, ...(sheet.metadata ?? {}) as Partial<WorkbookSheet> })) };
         this.metadata = metadata;
         let cachedSnapshot: WorkbookSnapshot | undefined, cachedRevision = -1, cachedTiles = -1, cachedEvictions = -1;
         // Scalar source metadata changes with the revision, but loaded Tile identities

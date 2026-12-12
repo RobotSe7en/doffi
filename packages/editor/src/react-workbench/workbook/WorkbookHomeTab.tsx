@@ -459,18 +459,16 @@ export function WorkbookHomeTab({
       </RibbonGroup>
       <RibbonGroup title="样式" className="workbook-styles-group">
         <RibbonTool
-          commandId="deferred:conditional-format"
+          commandId="conditional" target={c} onError={c.report}
           label="条件格式"
           icon="conditionalFormat"
           large
-          disabled
         />
         <RibbonTool
-          commandId="deferred:table-format"
+          commandId="tables" target={c} onError={c.report}
           label="套用表格格式"
           icon="tableFormat"
           large
-          disabled
         />
         <MenuTool
           controller={c}

@@ -24,7 +24,7 @@ export interface WorkbookNameContext { readonly inName?: boolean; readonly unbou
 const error = (code: Extract<WorkbookReferenceResult, { kind: "error" }>["code"]): WorkbookReferenceResult => ({ kind: "error", code });
 const unresolved = (reason: Extract<WorkbookReferenceResult, { kind: "unresolved" }>["reason"]): WorkbookReferenceResult => ({ kind: "unresolved", reason });
 const inside = (cell: WorkbookCoordinate, range: DeepReadonly<WorkbookRange>): boolean => range.from.row <= cell.row && cell.row <= range.to.row && range.from.column <= cell.column && cell.column <= range.to.column;
-const key = (scope: string | undefined, name: string): string => JSON.stringify([scope ?? null, name.toUpperCase()]);
+const key = (scope: string | undefined, name: string): string => (scope ?? "") + "\0" + name.toUpperCase();
 const ranges = (areas: readonly DeepReadonly<WorkbookReferenceArea>[]): WorkbookReferenceResult => { checkLimit(areas.length, 4096); return { kind: "ranges", areas }; };
 
 /** One immutable workbook owns its indexes and lazy parsed-name cache. Nothing

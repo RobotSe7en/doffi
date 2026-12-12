@@ -78,3 +78,26 @@ it("persists cell and drawing destinations independently, including edits and de
     expect((await links(cleared)).cell).toBeUndefined();
     await cleared.session.dispose();
 });
+
+it("adds, styles, renames and removes a native intelligent table and its calculated column", async () => {
+    const source = await open("01-values-text");
+    const { sheetId, session } = source;
+    const range = { from: { row: 0, column: 0 }, to: { row: 3, column: 1 } };
+    await session.setCells([1, 2].map(row => ({ sheetId, row, column: 0, cell: { value: row * 3 } })));
+    await session.editTable(sheetId, { kind: "create", name: "Sales", range, totals: true,
+        columns: [{ index: 0, name: "Income" }, { index: 1, name: "Double", calculatedFormula: "=[@Income]*2", totalFunction: "sum" }],
+        style: { kind: "builtin", name: "TableStyleDark5" }, rowStripes: false, showFirstColumn: true });
+    const reopened = await open(await source.save());
+    const table = reopened.metadata().tables![0]!;
+    expect(table).toMatchObject({ name: "Sales", range, totals: true, showFirstColumn: true, rowStripes: false, style: { name: "TableStyleDark5" } });
+    expect(table.columns[1]?.calculatedFormula).toContain("Income");
+    expect((await reopened.session.getCell(reopened.sheetId, 3, 1)).value).toBe(18);
+    await reopened.session.editTable(reopened.sheetId, { kind: "update", tableId: table.tableId, name: "NetSales", columnStripes: true });
+    const updated = await open(await reopened.save());
+    expect(updated.metadata().tables![0]).toMatchObject({ name: "NetSales", columnStripes: true });
+    await updated.session.clearRanges([{ sheetId: updated.sheetId, ...range }], { tables: true });
+    const final = await open(await updated.save());
+    expect(final.metadata().tables).toHaveLength(0);
+    expect((await final.session.getCell(final.sheetId, 2, 1)).value).toBe(12);
+    await final.session.dispose();
+});

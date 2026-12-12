@@ -13,7 +13,7 @@ export function workbookExpressionDependencies(model: WorkbookModel, expression:
   const workbook = model.snapshot().metadata.workbook, sheets = workbook.sheets, references = workbookReferences(workbook);
   const seen = new Set<string>();
   const emit = (area: DeepReadonly<WorkbookReferenceArea>): void => {
-    const identity = JSON.stringify([area.sheetId, area.from.row, area.from.column, area.to.row, area.to.column]);
+    const identity = [area.sheetId, area.from.row, area.from.column, area.to.row, area.to.column].join(".");
     if (!seen.has(identity)) { seen.add(identity); add(area); }
   };
   const pending: { ast: FormulaExpression; at: WorkbookReferenceLocation; names: readonly string[]; context: WorkbookNameContext }[] = [{ ast: expression, at: origin, names: [], context: options.context ?? {} }];

@@ -118,6 +118,7 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
   linkDialog: { nodeId?: string } | undefined;
   selectedObject: string | undefined;
   transferDialog: "paste" | "clear" | undefined;
+  tableDialog = false;
   rulesDialog: "conditional" | "validation" | undefined;
   formulaDialog: "insert" | "names" | "define" | "use" | undefined;
   dataDialog: "sort" | "filter" | undefined;
@@ -801,6 +802,10 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
     );
     add("hyperlinks", "链接", () => { this.linkDialog = this.selectedObject ? { nodeId: this.selectedObject } : {}; this.notify(); }, false);
     add("open-hyperlink", "打开链接", () => editor.followHyperlink(this.selectedObject), false, () => !!this.config().onOpenHyperlink);
+    whole("tables", "表格", () => { this.tableDialog = true; this.notify(); });
+    whole("rules", "数据验证", () => { this.rulesDialog = "validation"; this.notify(); });
+    whole("validation", "管理数据验证", () => { this.rulesDialog = "validation"; this.notify(); });
+    whole("conditional", "条件格式", () => { this.rulesDialog = "conditional"; this.notify(); });
     whole("insert-function", "插入函数", () => { this.formulaDialog = "insert"; this.notify(); });
     whole("auto-sum", "自动求和", () => autoSum(this));
     whole("names", "名称管理器", () => { this.formulaDialog = "names"; this.notify(); });

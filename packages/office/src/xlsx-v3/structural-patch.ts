@@ -161,7 +161,7 @@ function refreshCounts(source: string, limits: DocumentReadLimits): string {
 }
 
 const worksheetOrder = ["sheetPr", "dimension", "sheetViews", "sheetFormatPr", "cols", "sheetData", "sheetCalcPr", "sheetProtection", "protectedRanges", "scenarios", "autoFilter", "sortState", "dataConsolidate", "customSheetViews", "mergeCells", "phoneticPr", "conditionalFormatting", "dataValidations", "hyperlinks", "printOptions", "pageMargins", "pageSetup", "headerFooter", "rowBreaks", "colBreaks", "customProperties", "cellWatches", "ignoredErrors", "smartTags", "drawing", "legacyDrawing", "legacyDrawingHF", "picture", "oleObjects", "controls", "webPublishItems", "tableParts", "extLst"];
-function patchWorksheetMetadata(source: string, sheet: WorkbookV3Sheet, limits: DocumentReadLimits, axisChanged=false, hyperlinks?: string): string {
+function patchWorksheetMetadata(source: string, sheet: WorkbookV3Sheet, limits: DocumentReadLimits, axisChanged=false, hyperlinks?: string, tableParts?: string): string {
   const metadata = sheet.metadata as unknown as WorkbookSheet | undefined; if (!metadata) return source;
   const stream = parser(source, limits), slots: { name: string; start: number; end: number }[] = [];
   let depth = 0, prefix = "", rootHead = "", rootEnd = -1, slot: typeof slots[number] | undefined;
@@ -193,6 +193,7 @@ function patchWorksheetMetadata(source: string, sheet: WorkbookV3Sheet, limits: 
   } else for (const selection of elements(view, "selection", S)) deleteXmlAttr(selection, " pane");
   replace("sheetViews", serializeXml(views, undefined, S));
   if ((sheet.printVersion || axisChanged && (metadata.print?.rowBreaks.length || metadata.print?.columnBreaks.length || slots.some(s=>s.name==="rowBreaks" || s.name==="colBreaks"))) && metadata.print) writePrintOptions(metadata.print,prefix,replace);
+  if (tableParts !== undefined) replace("tableParts", tableParts);
   patches.sort((a,b)=>a.start-b.start || (a.end-a.start)-(b.end-b.start));
   return applyPatches(source, patches);
 }
@@ -202,13 +203,20 @@ function replaceChild(parent: XmlNode, name: string, next: XmlNode | undefined):
   if (index >= 0) parent.content.splice(index, 1, ...(next ? [next] : []));
   else if (next) parent.content.push(next);
 }
-function patchTable(source: Uint8Array, table: WorkbookTable, limits: DocumentReadLimits): Uint8Array {
+function patchTable(source: Uint8Array, table: WorkbookTable, limits: DocumentReadLimits, custom?: ReadonlyMap<string, string>): Uint8Array {
   if (table.columns.length !== table.range.to.column - table.range.from.column + 1) invalid("Current native table columns disagree with its range.");
   const root = xml(source, "native-table.xml", limits, { nodes: 0 }), columns = child(root, "tableColumns", S); if (!columns) invalid("Native table columns are missing.");
   const originals = new Map(elements(columns, "tableColumn", S).map(column => ["column-" + attr(column, "id", ""), column]));
   let maximum = Math.max(0, ...[...originals.values()].map(column => Number(attr(column, "id", ""))));
   setXmlAttr(root, " ref", rangeRef(table.range)); setXmlAttr(root, " displayName", xstring(table.name)); setXmlAttr(root, " name", xstring(table.objectName ?? table.name));
   setXmlAttr(root, " headerRowCount", table.header ? "1" : "0"); setXmlAttr(root, " totalsRowCount", table.totals ? "1" : "0");
+  setXmlAttr(root, " totalsRowShown", table.totalsPreviouslyShown ? "1" : "0");
+  const style = child(root, "tableStyleInfo", S) ?? node("tableStyleInfo", S, root, {});
+  const styleName = table.style?.kind === "builtin" ? table.style.name : table.style && custom?.get(table.style.styleId);
+  if (styleName !== undefined) setXmlAttr(style, " name", styleName);
+  for (const [key, enabled] of Object.entries({ showFirstColumn: table.showFirstColumn, showLastColumn: table.showLastColumn,
+      showRowStripes: table.rowStripes, showColumnStripes: table.columnStripes })) setXmlAttr(style, " " + key, enabled ? "1" : "0");
+  if (table.style || child(root, "tableStyleInfo", S)) replaceChild(root, "tableStyleInfo", style);
   columns.content.splice(0, columns.content.length, ...table.columns.map(column => {
     const original = originals.get(column.columnId), next = original ?? node("tableColumn", S, columns, { id: String(++maximum) });
     setXmlAttr(next, " name", xstring(column.name)); setXmlAttr(next, " totalsRowFunction", column.totalFunction);
@@ -218,6 +226,9 @@ function patchTable(source: Uint8Array, table: WorkbookTable, limits: DocumentRe
     return next;
   })); setXmlAttr(columns, " count", String(table.columns.length));
   replaceChild(root, "autoFilter", table.autoFilter ? xml(encodeUtf8(autoFilter(table.autoFilter).replace("<autoFilter", `<autoFilter xmlns="${S}"`)), "table-filter.xml", limits, { nodes: 0 }) : undefined);
+  const order = ["autoFilter", "sortState", "tableColumns", "tableStyleInfo", "extLst"];
+  const rank = (item: XmlNode | string) => typeof item === "string" ? -1 : order.indexOf(item.name);
+  root.content.sort((a, b) => rank(a) - rank(b));
   return encodeUtf8(serializeXml(root));
 }
 function removeTableReferences(source: string, removed: ReadonlySet<string>, limits: DocumentReadLimits): string {
@@ -379,16 +390,49 @@ export function patchWorkbookStructure(files: Map<string, Uint8Array>, value: Wo
     files.set(part, encodeUtf8(preview && drawingParts.has(part) ? patchNativeDrawingAnchors(patched, sheetId, preview.metadata.workbook, preview.annotations, limits) : patched));
   }
   const insertedRows = new Map<string, WorkbookV3AxisSize[]>();
+  const customStyles = new Map((shared.nativeMetadata as unknown as import("@doffi/core").WorkbookMetadata)?.tableStyles?.map(style => [style.styleId, style.name]));
+  let nextTable = 0;
   for (const { sheet } of sheets) {
     let source = decodeUtf8(files.get(sheet.nativePart)!);
-    const removed = new Set<string>();
+    const removed = new Set<string>(), retained = new Map<string, string>();
     for (const relation of opc.relationships(sheet.nativePart).values()) if (!relation.external && relation.type === R + "/table") {
       const raw = files.get(relation.target); if (!raw) invalid("Missing native table.");
       const original = opc.read(relation.target), id = "table-" + attr(original, "id", ""), table = (sheet.metadata as unknown as WorkbookSheet | undefined)?.tables?.find(table => table.tableId === id);
-      if (table) files.set(relation.target, patchTable(raw, table, limits)); else { removed.add(relation.id); collect(relation.target); }
+      if (table) {
+        files.set(relation.target, patchTable(raw, table, limits, customStyles));
+        retained.set(table.tableId, relation.id);
+      } else { removed.add(relation.id); collect(relation.target); }
     }
     if (removed.size) {
       const relPath = relationshipPartPath(sheet.nativePart), rels = opc.read(relPath); rels.content.splice(0, rels.content.length, ...rels.content.filter(item => typeof item === "string" || !removed.has(attr(item, "Id", "") ?? ""))); files.set(relPath, encodeUtf8(serializeXml(rels))); source = removeTableReferences(source, removed, limits);
+    }
+    const currentTables = (sheet.metadata as unknown as WorkbookSheet | undefined)?.tables ?? [];
+    const added = currentTables.filter(table => !retained.has(table.tableId));
+    let tableParts: string | undefined;
+    if (added.length) {
+      if (!nextTable) for (const file of elements(types, "Override", CT)) {
+        if (attr(file, "ContentType", "") !== "application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml") continue;
+        const path = attr(file, "PartName", "")!.replace(/^\//, ""), part = files.get(path);
+        if (part) nextTable = Math.max(nextTable, Number(attr(xml(part, path, limits, { nodes: 0 }), "id", "")) || 0);
+      }
+      const path = relationshipPartPath(sheet.nativePart);
+      const rels = xml(files.get(path) ?? encodeUtf8('<Relationships xmlns="' + PKG + '"/>'), path, limits, { nodes: 0 });
+      const ids = new Set(elements(rels, "Relationship", PKG).map(item => attr(item, "Id", "")));
+      let n = 0;
+      for (const table of added) {
+        let id: string, part: string;
+        do { id = "rIdDoffiTable" + ++n; } while (ids.has(id));
+        do { part = native.part.split("/").slice(0, -1).concat("tables", "doffi-table-" + ++nextTable + ".xml").join("/"); } while (files.has(part));
+        const source = encodeUtf8('<table xmlns="' + S + '" id="' + nextTable + '"><tableColumns/></table>');
+        files.set(part, patchTable(source, table, limits, customStyles));
+        types.content.push(node("Override", CT, types, { PartName: "/" + part,
+          ContentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml" }));
+        rels.content.push(node("Relationship", PKG, rels, { Id: id, Type: R + "/table", Target: relativePart(sheet.nativePart, part) }));
+        retained.set(table.tableId, id);
+      }
+      files.set(path, encodeUtf8(serializeXml(rels, undefined, PKG)));
+      tableParts = '<tableParts xmlns="' + S + '" xmlns:r="' + R + '" count="' + currentTables.length + '">' +
+        currentTables.map(table => '<tablePart r:id="' + escapeXmlAttr(retained.get(table.tableId)!) + '"/>').join("") + '</tableParts>';
     }
     const links = (sheet.metadata as unknown as WorkbookSheet | undefined)?.hyperlinks ?? [];
     const writeLinks = sheet.hyperlinksChanged || (edits.length || renames.length) && links.some(link => link.location !== undefined);
@@ -401,7 +445,7 @@ export function patchWorkbookStructure(files: Map<string, Uint8Array>, value: Wo
     const inserted = insertedAxisDimensions(sheet,shared.axisEdits ?? []);
     const streamed = "nativeRows" in sheet && !!sheet.nativeRows && !sheet.sourceNativePart;
     if (streamed) insertedRows.set(sheet.nativePart, inserted.filter(size=>size.axis==="row"));
-    files.set(sheet.nativePart, encodeUtf8(patchWorksheetAxisSizes(patchWorksheetMetadata(source, sheet, limits, edits.some(edit=>edit.sheetId===sheet.sheetId), linkXml), streamed ? inserted.filter(size=>size.axis==="column") : inserted)));
+    files.set(sheet.nativePart, encodeUtf8(patchWorksheetAxisSizes(patchWorksheetMetadata(source, sheet, limits, edits.some(edit=>edit.sheetId===sheet.sheetId), linkXml, tableParts), streamed ? inserted.filter(size=>size.axis==="column") : inserted)));
   }
   files.set("[Content_Types].xml", encodeUtf8(serializeXml(types)));
   const reachable = reachableParts(files, limits);
