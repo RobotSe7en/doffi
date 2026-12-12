@@ -3,7 +3,7 @@ import { DrawingPropertiesDialog, SelectionPane, changeDrawingOrder } from "./Wo
 import { useEffect, useRef, useState } from "react";
 import type { ReactElement } from "react";
 import { saveWordV3DefaultTemplate, resetWordV3DefaultTemplate } from "../../word-v3/default-template.js";
-import { wordV3TableCells } from "../../word-v3/state.js";
+import { TablePropertiesDialog, TableFormulaDialog, wordTableSpecs } from "./WordAdvancedTable.js";
 import { DocumentError, wordCssMarks } from "@doffi/core";
 import type { WordFormat, WordNodeView } from "@doffi/core";
 import { mountVirtualizedWordCanvas, formatWordDatePicture } from "@doffi/render";
@@ -94,12 +94,7 @@ export function wordParitySpecs(r: WordWorkbenchRuntime): readonly WorkbenchComm
     {id:"drawing-properties",label:"对象布局",editing:true,enabled:()=>r.selectedDrawingIds.length>0,run:()=>r.openDialog("drawing-properties")},
     {id:"text-to-table",label:"将文字转换成表格…",editing:true,enabled:selected,run:()=>r.openDialog("text-to-table")},
     {id:"table-to-text-dialog",label:"转换为文本",editing:true,enabled:()=>!!r.state.inTable,run:()=>r.openDialog("table-to-text")},
-    {id:"draw-table",label:"绘制表格",editing:true,enabled:selected,active:()=>r.drawTableActive,run:()=>{r.drawTableActive=!r.drawTableActive;if(r.drawTableActive)e.canvas.stage.focus({preventScroll:true});r.refresh();}},
-    {id:"table-properties",label:"属性",editing:true,enabled:()=>!!r.state.inTable,run:()=>r.openDialog("table-properties")},
-    {id:"table-sort",label:"排序",editing:true,enabled:()=>!!r.state.inTable,run:()=>r.openDialog("table-sort")},
-    {id:"table-autofit",label:"自动调整",editing:true,enabled:()=>!!r.state.inTable,run:()=>r.openDialog("table-properties")},
-    {id:"table-formula",label:"公式",editing:true,enabled:()=>!!r.state.inTable,run:()=>r.openDialog("insert-field")},
-    ...(["delete","split-table","distribute-rows","distribute-columns","to-text","repeat-header"] as const).map((action,index)=>({id:"table-"+action,label:["删除表格","拆分表格","分布行","分布列","转换为文本","重复标题行"][index]!,editing:true,enabled:()=>!!r.state.inTable,run:()=>e.run(async()=>{const cell=r.state.inTable;if(!cell)throw new DocumentError("InvalidOperation","请先选择表格单元格。");const target={chunkId:cell.chunkId,nodeId:cell.tableId};if(action==="delete")await e.session.removeNode(target);else if(action==="split-table")await e.session.splitTable(target,cell.row);else if(action==="distribute-rows")await e.session.distributeTableRows(target);else if(action==="distribute-columns")await e.session.distributeTableColumns(target);else if(action==="to-text")await e.session.tableToText(target);else{const table=e.session.getChunk(cell.chunkId)!.nodes.get(cell.tableId)!,row=wordV3TableCells(table).rows[cell.row]!;await e.session.formatNode({chunkId:cell.chunkId,nodeId:row.nodeId},{"--word-row-repeat-header":"1"});}})})),
+    ...wordTableSpecs(r),
     ...WORD_STYLE_SETS.map(preset => ({id:"word-style-set:"+preset.id,label:preset.label,editing:true,run:()=>e.run(()=>e.session.applyStyleSet({styles:[{styleId:"Normal",kind:"paragraph",name:"正文",default:true,font:{"font-family":preset.bodyFont},paragraph:{"line-height":preset.lineHeight,"margin-bottom":preset.spaceAfter}},...[1,2,3,4,5,6].map(level=>({styleId:"Heading"+level,kind:"paragraph" as const,name:"标题 "+level,outlineLevel:level-1,font:{"font-family":preset.headingFont,color:preset.headingColor,...(preset.headingItalic?{"font-style":"italic"}:{}),...(preset.headingUppercase?{"text-transform":"uppercase"}:{})},paragraph:{"margin-bottom":preset.spaceAfter}}))]}))})),
     ...[["text-effects", "文本效果"], ["enclosed", "带圈字符"], ["east-asian", "中文版式"], ["theme", "主题"], ["theme-colors", "主题颜色"], ["theme-fonts", "主题字体"], ["paragraph-spacing", "段落间距"], ["page-borders", "页面边框"], ["page-color", "页面颜色"], ["page-settings", "页面设置"], ["symbols", "高级符号"], ["ruby", "拼音指南"], ["drop-cap", "首字下沉"], ["word-art", "艺术字"], ["insert-field", "插入域"], ["document-properties", "文档属性"], ["citations", "引文"], ["insert-citation", "插入引文"], ["bibliography-style", "书目样式"], ["mark-index", "标记条目"], ["mark-toa", "标记引文"], ["template-settings", "文档模板"], ["cover-page", "封面"], ["quick-parts", "文档部件"]].map(([id,label]) => dialog(id!,label!)),
     {id:"word-breaks",label:"分隔符",editing:true,enabled:selected,run:()=>e.commands.insertPageBreak()},
@@ -144,6 +139,7 @@ export function WordParityDialogs({ runtime: r }: { readonly runtime: WordWorkbe
     case "shape-gallery": return <ShapeGalleryDialog runtime={r} />;
     case "drawing-properties": return <DrawingPropertiesDialog runtime={r} />;
     case "text-to-table": case "table-to-text": return <TableConversionDialog key={r.dialog} runtime={r} toTable={r.dialog === "text-to-table"} />;
+    case "table-formula": return <TableFormulaDialog runtime={r} />;
     case "table-properties": return <TablePropertiesDialog runtime={r} />;
     case "table-sort": return <TableSortDialog runtime={r} />;
     case "cover-page": return <CoverPageDialog runtime={r} />;
@@ -241,16 +237,6 @@ function CoverPageDialog({runtime:r}:{readonly runtime:WordWorkbenchRuntime}):Re
  return <WordDialogFrame runtime={r} slot="cover-page" title="内置封面页库" submitLabel="插入封面" onSubmit={()=>r.editor.session.insertCoverPage({title,subtitle,author,date,style})} extraFooterButtons={[{label:"删除当前封面",run:async()=>{await r.run(()=>r.editor.session.removeCoverPage());r.closeDialog("cover-page");}}]}><WordField label="封面样式" value={style} onChange={value=>setStyle(value as typeof style)}>{wordOptions([["austin","奥斯汀"],["banded","带状"],["facet","运动型"],["grid","网格"],["integral","积分"],["slice","切片"]])}</WordField><WordField label="封面文档标题" value={title} onChange={setTitle} required/><WordField label="封面副标题" value={subtitle} onChange={setSubtitle}/><WordField label="封面作者" value={author} onChange={setAuthor}/><WordField label="封面日期" value={date} onChange={setDate}/></WordDialogFrame>;
 }
 
-function TablePropertiesDialog({runtime:r}:{readonly runtime:WordWorkbenchRuntime}):ReactElement {
- const cell=r.state.inTable!,view=r.editor.session.getChunk(cell.chunkId)!,table=view.nodes.get(cell.tableId)!,node=view.nodes.get(cell.cellNodeId)!,grid=wordV3TableCells(table),row=grid.rows[cell.row]!,properties=(n:typeof node,key:string,fallback:string):string=>String(n.properties["css:"+key]??fallback);
- const [layout,setLayout]=useState(properties(table,"table-layout","fixed")),[width,setWidth]=useState(properties(table,"width","100%")),[align,setAlign]=useState(properties(node,"vertical-align","top")),[direction,setDirection]=useState(String(node.attributes["data-word-text-direction"]??properties(node,"--word-cell-text-direction","lrTb"))),[height,setHeight]=useState(properties(row,"height","")),[tab,setTab]=useState(0);
- return <WordDialogFrame runtime={r} slot="table-properties" title="表格属性" activeTab={tab} onTabChange={setTab} onSubmit={async()=>{const session=r.editor.session;await session.formatNodes([{target:{chunkId:cell.chunkId,nodeId:table.nodeId},properties:{"table-layout":layout,width}},{target:{chunkId:cell.chunkId,nodeId:node.nodeId},properties:{"vertical-align":align,"--word-cell-text-direction":direction}},{target:{chunkId:cell.chunkId,nodeId:row.nodeId},properties:{height:height||null}}]);}} tabs={[
- {label:"表格",content:<div role="region" aria-label="表格设置"><WordField label="表格布局算法" value={layout} onChange={setLayout}>{wordOptions([["fixed","固定列宽"],["auto","根据内容自动调整"]])}</WordField><WordField label="表格宽度" value={width} onChange={setWidth}/></div>},
- {label:"行",content:<WordField label="行高" value={height} onChange={setHeight}/>},
- {label:"列",content:<p>选中列数：{grid.columns}。使用“分布列”将当前表格的列调整为等宽。</p>},
- {label:"单元格",content:<div role="region" aria-label="表格设置"><WordField label="单元格垂直对齐" value={align} onChange={setAlign}>{wordOptions([["top","顶端"],["middle","居中"],["bottom","底端"]])}</WordField><WordField label="单元格文字方向" value={direction} onChange={setDirection}>{wordOptions([["lrTb","横排"],["tbRl","垂直从右到左"],["btLr","垂直从左到右"]])}</WordField><div role="group" aria-label="单元格九宫格对齐">{["top","middle","bottom"].flatMap(vertical=>["left","center","right"].map(horizontal=><button key={vertical+horizontal} type="button" aria-label={vertical+" "+horizontal} onClick={()=>void r.run(()=>r.editor.session.formatNode({chunkId:cell.chunkId,nodeId:cell.cellNodeId},{"vertical-align":vertical,"text-align":horizontal})).catch(error=>r.report(error))}>{vertical+" "+horizontal}</button>))}</div></div>},
- ]}/>;
-}
 function TableSortDialog({runtime:r}:{readonly runtime:WordWorkbenchRuntime}):ReactElement {
  const [column,setColumn]=useState("1"),[descending,setDescending]=useState(false),[numeric,setNumeric]=useState(false),[header,setHeader]=useState(true),cell=r.state.inTable!;
  return <WordDialogFrame runtime={r} slot="table-sort" title="排序" onSubmit={()=>r.editor.session.sortTable({chunkId:cell.chunkId,nodeId:cell.tableId},Number(column)-1,{descending,numeric,header})}><WordField label="排序列" type="number" min={1} value={column} onChange={setColumn}/><WordFlag label="降序" checked={descending} onChange={setDescending}/><WordFlag label="按数字排序" checked={numeric} onChange={setNumeric}/><WordFlag label="包含标题行" checked={header} onChange={setHeader}/></WordDialogFrame>;

@@ -1140,3 +1140,87 @@ it("W09 edits text and image watermarks behind the page without retaining empty 
    expect(h.errors).toEqual([]);
  } finally {await h.close();}
 });
+
+const stage4Table = () => macosWordDocx(wordParagraph(wordRun("表格")) +
+  '<w:tbl><w:tblPr><w:tblW w:type="dxa" w:w="4000"/></w:tblPr><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid>' +
+  [["12","8"],["23",""]].map(row => "<w:tr>"+row.map(t=>'<w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr>'+wordParagraph(t?wordRun(t):"")+'</w:tc>').join("")+"</w:tr>").join("") +
+  '</w:tbl>'+wordParagraph(""));
+it("W11 commits grid, row and cell properties together and writes both header states and a calculated formula",async()=>{
+  const h=await openMacParityWorkbench(stage4Table()),page=h.page;
+  try {
+    const cells=page.locator(".word-v3-body table td");
+    const tab=(name:string)=>page.getByRole("tab",{name,exact:true}).click({timeout:3000});
+    const button=(name:string)=>page.getByRole("button",{name,exact:true}).click({timeout:3000});
+    const xml=async()=>new TextDecoder().decode(readDocumentZip(new Uint8Array(await page.evaluate(()=>(window as any).mac.exportBytes()))).get("word/document.xml"));
+    await cells.last().click();
+    await tab("表格布局");
+    await button("公式");
+    const formula=page.getByRole("dialog",{name:"表格公式"});
+    await formula.getByLabel("公式",{exact:true}).fill("=SUM(A1:A2)");
+    expect(await formula.getByLabel("计算结果").textContent()).toBe("35");
+    await formula.getByRole("button",{name:"确定",exact:true}).click();
+    await formula.waitFor({state:"hidden",timeout:3000});
+    expect(await xml()).toContain("SUM(A1:A2)");
+    await cells.first().click();
+    await tab("表格布局");
+    const header=page.getByRole("button",{name:"重复标题行",exact:true});
+    await header.click();
+    await expect.poll(()=>header.getAttribute("aria-pressed")).toBe("true");
+    expect(await xml()).toContain("<w:tblHeader");
+    await header.click();
+    await expect.poll(()=>header.getAttribute("aria-pressed")).toBe("false");
+    expect(await xml()).toMatch(/<w:tblHeader w:val="(?:false|0)"/);
+    await button("属性");
+    const props=page.getByRole("dialog",{name:"表格属性"}),field=(name:string)=>props.getByLabel(name,{exact:true});
+    await field("表格对齐").selectOption("center");
+    await field("文字环绕").selectOption("1");
+    await tab("行");
+    await field("行高").fill("32pt");
+    await field("行高值是").selectOption("exact");
+    await field("禁止跨页断行").check();
+    await tab("列");
+    await field("第 1 列宽度 (pt)").fill("96");
+    await tab("单元格");
+    await field("单元格右边距").fill("8pt");
+    await tab("边框和底纹");
+    await field("右上至左下斜线").check();
+    await field("单元格底纹").fill("#22ccdd");
+    await props.getByRole("button",{name:"确定",exact:true}).click();
+    await props.waitFor({state:"hidden",timeout:3000});
+    const output=await xml();
+    for(const part of ['<w:tblpPr','<w:jc w:val="center"', '<w:trHeight','w:hRule="exact"','<w:cantSplit','<w:gridCol w:w="1920"','<w:tcMar','w:w="160"','<w:tr2bl','22CCDD']) expect(output.toUpperCase()).toContain(part.toUpperCase());
+    await page.evaluate(()=>(window as any).mac.reopen());
+    await page.getByRole("button",{name:"撤销",exact:true}).first().click();
+    await expect.poll(xml).not.toContain("<w:tr2bl");
+    expect(await xml()).not.toContain('w:hRule="exact"');
+    expect(await page.evaluate(()=>(window as any).mac.errors)).toEqual([]);
+    expect(h.errors).toEqual([]);
+  } finally {await h.close();}
+});
+
+it("W11 erases an interior border with Shift, merges on a normal click and exits via Escape",async()=>{
+  const h=await openMacParityWorkbench(stage4Table()),page=h.page;
+  try {
+    const cells=page.locator(".word-v3-body table td");
+    await cells.first().click();
+    await page.getByRole("tab",{name:"表格布局",exact:true}).click();
+    const eraser=page.getByRole("button",{name:"擦除",exact:true});
+    await eraser.click();
+    const edge=async(only:boolean)=>{
+      const box=(await cells.first().boundingBox())!;
+      if(only)await page.keyboard.down("Shift");
+      await page.mouse.click(box.x+box.width-2,box.y+box.height/2);
+      if(only)await page.keyboard.up("Shift");
+    };
+    await edge(true);
+    await expect.poll(()=>cells.first().evaluate(node=>(node as HTMLElement).style.borderRightStyle)).toBe("none");
+    expect(await cells.count()).toBe(4);
+    await edge(false);
+    await expect.poll(()=>cells.count()).toBe(3);
+    await page.keyboard.press("Escape");
+    expect(await eraser.getAttribute("aria-pressed")).toBe("false");
+    expect(await cells.first().textContent()).toContain("128");
+    expect(await page.evaluate(()=>(window as any).mac.errors)).toEqual([]);
+    expect(h.errors).toEqual([]);
+  } finally {await h.close();}
+});

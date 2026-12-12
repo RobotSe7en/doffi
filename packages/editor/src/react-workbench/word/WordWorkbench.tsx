@@ -1,3 +1,4 @@
+import { installTableEraser } from "./WordAdvancedTable.js";
 import { WordWatermarkDialog } from "./WordWatermarkDialog.js";
 import { PageNumberDialog, StoryControls, type StoryVariant } from "./WordStoryControls.js";
 import { drawingTab } from "./WordDrawingPanel.js";
@@ -77,6 +78,7 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
   immersiveVisible = false;
   splitVisible = false;
   drawTableActive = false;
+  tableEraserActive = false;
   selectionPaneVisible = false;
   selectedDrawingIds: readonly string[] = [];
   pasteDrawings?: () => Promise<readonly string[]>;
@@ -206,12 +208,14 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
     const escape = (event: KeyboardEvent): void => {
       if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || this.dialog ||
           event.composedPath().some(node => node instanceof Element && node.matches('[role="dialog"],[role="menu"],[role="listbox"]'))) return;
-      if (this.drawTableActive) this.drawTableActive = false;
+      if (this.tableEraserActive) this.tableEraserActive = false;
+      else if (this.drawTableActive) this.drawTableActive = false;
       else if (this.activeStoryKind) { this.closeStory(); return; }
       else if (this.focusMode) this.focusMode = false;
       else return;
       this.refresh();
     };
+    this.offs.push(installTableEraser(this));
     workbench.addEventListener("keydown", escape, true);
     const story = (event: MouseEvent): void => {
       const node = (event.target as Element).closest<HTMLElement>(".sdk-page-story");

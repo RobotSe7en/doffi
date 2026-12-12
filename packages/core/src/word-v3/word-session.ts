@@ -1609,12 +1609,44 @@ export class WordKernelSession {
     },{permission:"settings"});
   }
   formatNode(target:WordNodeTarget|readonly WordNodeTarget[],properties:Readonly<Record<string,string|null>>):Promise<void>{return this.formatNodes((Array.isArray(target)?target:[target as WordNodeTarget]).map(target=>({target,properties})));}
-  formatNodes(edits:readonly {readonly target:WordNodeTarget;readonly properties:Readonly<Record<string,string|null>>}[]):Promise<void>{
-    const owned=edits.map(edit=>({target:typeof edit.target==="string"?edit.target:{...edit.target},properties:{...edit.properties}}));
-    return this.edit(async tx=>{
-      if(owned.length>10000)fail("Node formatting exceeds its budget.");for(const edit of owned)validateWordProperties(edit.properties);
-      const targets=[];for(const edit of owned){const target=await this.target(edit.target);if(Object.hasOwn(edit.properties,"--word-cell-text-direction")&&(target.node.kind!=="cell"||edit.properties["--word-cell-text-direction"]!==null&&!["lrTb","tbRl","btLr","lrTbV","tbRlV","tbLrV"].includes(edit.properties["--word-cell-text-direction"]!)))fail("Invalid table cell text direction.");targets.push({...target,properties:edit.properties});}
-      for(const{chunkId,node,properties}of targets){if(Object.hasOwn(properties,"--word-cell-text-direction"))tx.removeKey(chunkId,node.nodeId,"attr:data-word-text-direction");for(const[key,value]of Object.entries(properties))value===null?tx.removeKey(chunkId,node.nodeId,"css:"+key):tx.set(chunkId,node.nodeId,"css:"+key,value);}
+  /** Table grid changes and CSS must be committed as one history item. */
+  formatNodes(edits: readonly {
+    readonly target: WordNodeTarget;
+    readonly properties: Readonly<Record<string, string | null>>;
+    readonly columnWidths?: readonly number[];
+  }[]): Promise<void> {
+    const owned = edits.map(edit => ({
+      target: typeof edit.target === "string" ? edit.target : { ...edit.target },
+      properties: { ...edit.properties },
+      columnWidths: edit.columnWidths?.slice(),
+    }));
+    return this.edit(async tx => {
+      if (owned.length > 10000) fail("Node formatting exceeds its budget.");
+      for (const {target, properties, columnWidths} of owned) {
+        validateWordProperties(properties);
+        const {chunkId, node} = await this.target(target);
+        const direction = properties["--word-cell-text-direction"];
+        if (direction !== undefined) {
+          if (node.kind !== "cell" || (direction !== null && !["lrTb","tbRl","btLr","lrTbV","tbRlV","tbLrV"].includes(direction)))
+            fail("Invalid table cell text direction.");
+          tx.removeKey(chunkId, node.nodeId, "attr:data-word-text-direction");
+        }
+        const header = properties["--word-row-repeat-header"];
+        if (header !== undefined) {
+          if (node.kind !== "row" || (header !== null && header !== "0" && header !== "1")) fail("Invalid table row header.");
+          if (header === null) tx.removeKey(chunkId, node.nodeId, "attr:data-word-repeat-header");
+          else tx.set(chunkId, node.nodeId, "attr:data-word-repeat-header", header === "1" ? "true" : "false");
+          tx.removeKey(chunkId, node.nodeId, "attr:data-word-tbl-header");
+        }
+        if (columnWidths) {
+          if (node.kind !== "table" || !columnWidths.length || (node.properties.grid as number[]|undefined)?.length !== columnWidths.length)
+            fail("Table widths must match its grid.");
+          for (const width of columnWidths) finite(width);
+          tx.set(chunkId, node.nodeId, "grid", columnWidths);
+        }
+        for (const [key, value] of Object.entries(properties))
+          value === null ? tx.removeKey(chunkId, node.nodeId, "css:" + key) : tx.set(chunkId, node.nodeId, "css:" + key, value);
+      }
     });
   }
   insertRuby(target: WordNodeTarget, from: number, to: number, rubyText: string, options:{readonly align?:"center"|"distributeLetter"|"distributeSpace"|"left"|"right"|"rightVertical";readonly fontSize?:number;readonly raise?:number;readonly languageId?:string}={}): Promise<void> {
