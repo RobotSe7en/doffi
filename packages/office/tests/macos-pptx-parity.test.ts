@@ -17,6 +17,24 @@ async function session(bytes: Uint8Array) {
 }
 
 describe("macOS PowerPoint parity through the current v3 Kernel and codec", () => {
+  it.each(["10-notes", "13-multi-slide"])("gives the notes master an independent theme part across two exports of %s", async name => {
+    let bytes: Uint8Array = await readFile(new URL("../../../examples/pptx/" + name + ".pptx", import.meta.url));
+    for (let pass = 0; pass < 2; pass++) {
+      const store = empty();
+      await importPptxToChunkedPackage(bytes, store, { documentId: "mac-ppt" });
+      bytes = (await exportChunkedPackageToPptx(store, { verifyReopen: true })).bytes;
+      const parts = unzipSync(bytes);
+      const theme = (path: string) => strFromU8(parts[path]!).match(/Target="\.\.\/(theme\/theme\d+\.xml)"/)?.[1];
+      const slide = theme("ppt/slideMasters/_rels/slideMaster1.xml.rels");
+      const notes = theme("ppt/notesMasters/_rels/notesMaster1.xml.rels");
+      expect(slide).toBeDefined();
+      expect(notes).toBeDefined();
+      expect(notes).not.toBe(slide);
+      expect(Object.keys(parts).filter(key => /^ppt\/theme\/theme\d+\.xml$/.test(key))).toHaveLength(2);
+      expect(strFromU8(parts["ppt/" + notes]!)).toBe(strFromU8(parts["ppt/" + slide]!));
+      expect(parts["ppt/notesSlides/notesSlide1.xml"]).toBeDefined();
+    }
+  });
   it.each([0, 7, 9999])("MAC-PPT-NUM preserves firstSlideNum=%i across live editing, undo and two native reopens", async first => {
     const parts = unzipSync(await original());
     parts["ppt/presentation.xml"] = strToU8(strFromU8(parts["ppt/presentation.xml"]!).replace("<p:presentation ", `<p:presentation firstSlideNum="${first}" `));

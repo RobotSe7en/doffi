@@ -527,9 +527,13 @@ export function pageFlow(
     if (!splitRow && !exactHeight && directoryLines(element, inset, marginBottom)) return;
     if (
       !splitRow &&
-      (style.breakInside.startsWith("avoid") || style.pageBreakInside === "avoid") &&
       box.height <= area - inset &&
-      box.bottom > start(current) + available(current) + 0.5
+      box.bottom > start(current) + available(current) + 0.5 &&
+      (style.breakInside.startsWith("avoid") || style.pageBreakInside === "avoid" ||
+        // A column has no inter-page gap. Mixed-script runs on one line can
+        // straddle the boundary with different ink tops. Move the line as a
+        // unit before overflow() can insert a gap between its runs.
+        (pageStride > 1 && !hasBreaks(element) && visualLines(element).length === 1))
     ) {
       let target = current + 1;
       while (target < limits.maxPages && box.height > available(target) - inset) target++;

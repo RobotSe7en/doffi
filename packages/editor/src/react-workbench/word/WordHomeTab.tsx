@@ -223,7 +223,8 @@ export function WordHomeTab({ runtime: r }: WordHomeTabProps): ReactElement {
         ] = item.css[key]!;
     const raw = parseFloat(item.css["font-size"] ?? "12"),
       points = /pt$/.test(item.css["font-size"] ?? "") ? (raw * 4) / 3 : raw;
-    preview.fontSize = Math.max(11, Math.min(14, points));
+    // Leave room for the bold Latin sample in the 68px gallery content box.
+    preview.fontSize = Math.max(11, Math.min(13, points));
     return (
       <button
         key={item.id}

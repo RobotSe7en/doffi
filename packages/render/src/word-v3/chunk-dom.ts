@@ -189,7 +189,51 @@ function restoreLanguageProjection(document: Document, projection: LanguageProje
     for (const name of owner.attrs) ownViewAttribute(item, name);
   }) as HTMLElement;
 }
-export interface WordChunkDomOptions { readonly rowOffset?: number; readonly totalRows?: number; readonly blocks?: readonly WordNodeView[]; readonly lookahead?: () => WordNodeView | undefined; readonly fonts?: readonly WordWebFont[]; readonly limits: Readonly<RenderLimits>; readonly scope?: HTMLDivElement; readonly sharedThemeStyle?: HTMLStyleElement; readonly fontState?: WordChunkFontState; readonly checkpoint?: () => Promise<void>; readonly storyViews?: readonly WordChunkView[]; readonly flowWidthPx?: number; readonly signal?: AbortSignal; readonly languageCache?: WordLanguageProjectionCache; readonly cacheLanguageBlock?: (node: WordNodeView) => boolean }
+/** An isolated field refresh can change the starting height of an otherwise
+ * identical measurement unit. Retain inert typeset data only. The candidate
+ * still creates its own DOM and runs the full paginator at the new inset. */
+export interface WordReflowUnit {
+  readonly viewport: readonly number[];
+  readonly blocks: readonly WordDomData[];
+  readonly data: WordDomData;
+  readonly nodes: number;
+  readonly bytes: number;
+  readonly fonts: WordChunkDom["fonts"];
+  readonly removed: readonly number[];
+}
+function currentViewport(document: Document): readonly number[] {
+  const view = document.defaultView!;
+  return [view.innerWidth, view.innerHeight, view.devicePixelRatio];
+}
+function captureReflowUnit(scope: HTMLElement, flow: HTMLElement, fonts: WordChunkDom["fonts"]): WordReflowUnit {
+  let nodes = 0, bytes = 0;
+  const removed: number[] = [];
+  const blocks: WordDomData[] = [];
+  const visit = (node: Node): WordDomData | string => {
+    if (viewNodeRole(node) === "remove" && !isMeasuredViewContent(node)) removed.push(nodes);
+    nodes++;
+    bytes += 64;
+    if (node.nodeType === 3) { const text = (node as Text).data; bytes += text.length * 2; return text; }
+    const element = node as Element, attrs: Record<string, string> = Object.create(null), children: (WordDomData | string)[] = [];
+    for (const attr of element.attributes) {
+      bytes += (attr.name.length + attr.value.length) * 2;
+      if (attr.name !== "src") attrs[attr.name] = attr.value;
+    }
+    for (let child = node.firstChild; child; child = child.nextSibling) {
+      if (child.nodeType !== 1 && child.nodeType !== 3) continue;
+      const value = visit(child);
+      if (element === flow && typeof value !== "string") blocks.push(value);
+      children.push(value);
+    }
+    return { tag: element.localName, attrs, children };
+  };
+  const data = visit(scope) as WordDomData;
+  return { viewport: currentViewport(scope.ownerDocument), data, blocks, nodes, bytes, fonts, removed };
+}
+
+export interface WordChunkDomOptions {
+  readonly captureReflow?: (unit: WordReflowUnit) => void;
+  readonly rowOffset?: number; readonly totalRows?: number; readonly blocks?: readonly WordNodeView[]; readonly lookahead?: () => WordNodeView | undefined; readonly fonts?: readonly WordWebFont[]; readonly limits: Readonly<RenderLimits>; readonly scope?: HTMLDivElement; readonly sharedThemeStyle?: HTMLStyleElement; readonly fontState?: WordChunkFontState; readonly checkpoint?: () => Promise<void>; readonly storyViews?: readonly WordChunkView[]; readonly flowWidthPx?: number; readonly signal?: AbortSignal; readonly languageCache?: WordLanguageProjectionCache; readonly cacheLanguageBlock?: (node: WordNodeView) => boolean }
 export interface WordChunkDom {
   readonly hasHiddenText: boolean;
   readonly scope: HTMLElement;
@@ -609,6 +653,10 @@ export async function createWordChunkDom(document: Document, parent: HTMLElement
     const grid = applyWordGrid(scoped, flow, bridge.metadata.sections[0]!, limits, word);
     widths.measure(flow); tabs.measure(flow); punctuation.measure(flow); grid?.measure();
     const notes = (present(word?.noteReferences) || word?.noteReferences?.some(reference => word.notes?.some(note => note.kind === "endnote" && note.noteId === reference.noteId))) ? composeWordNotes(scoped, bridge.model, source, limits) : emptyNotes;
+    if (options.captureReflow && !hasHiddenText && !continuation && !drawings.active && !floatingTables.active &&
+      notes === emptyNotes && !scope.querySelector("img,svg,math,style,[src],[data-word-tab],[data-word-field],[data-word-native-object],.sdk-field-display")) {
+      options.captureReflow(captureReflowUnit(scope, flow, fonts));
+    }
     return { hasHiddenText, scope, article, flow, document: scoped, source, metadata: bridge.metadata, fonts, notes, drawings, floatingTables, centeredWrap, continuationCells, punctuation, widths, tabs, measureDrawingText() {
       for (const text of flow.querySelectorAll<HTMLElement>(".sdk-word-drawing-text")) {
         const localGrid = applyWordGrid(scoped, text, bridge.metadata.sections[0]!, limits, word, undefined, false);
@@ -623,6 +671,29 @@ const emptyCenteredWrap: ReturnType<typeof wordCenterWrap> = { active: false, ch
 const emptyTabs: ReturnType<typeof wordTabLayout> = { measure() {} };
 const emptyDrawings: ReturnType<typeof composeWordDrawings> = { active: false, changed: false, diagnostics: [], reset() {}, measure() { return undefined; } };
 const emptyNotes: ReturnType<typeof composeWordNotes> = { changed: false, requiredPages: 0, attachSections() {}, reserved() { return 0; }, minimumPage() { return undefined; }, measure(pages) { return pages; }, dispose() {} };
+/** This path is restricted to a seeded single-column unit. It has no
+ * dynamic stories, drawing passes, note layout or source projection. */
+export function restoreWordReflowUnit(host: HTMLElement, unit: WordReflowUnit, maxNodes: number, section: WordChunkDom["metadata"]["sections"][number]):
+  (Omit<WordChunkDom, "article" | "source" | "punctuation" | "widths" | "tabs" | "metadata"> &
+    { readonly source?: undefined; readonly metadata: Pick<WordChunkDom["metadata"], "sections"> }) | undefined {
+  const document = host.ownerDocument;
+  if (unit.nodes > maxNodes || document.fonts.status !== "loaded" ||
+      currentViewport(document).some((value, index) => value !== unit.viewport[index])) return;
+  let index = 0, cursor = 0;
+  const scope = instantiateWordDomData(document, unit.data, node => {
+    if (index++ === unit.removed[cursor]) { markViewNode(node); cursor++; }
+  }) as HTMLElement;
+  const flow = scope.querySelector<HTMLElement>(".sdk-page-flow")!;
+  host.append(scope);
+  return {
+    scope, flow, document: scopedWordDocument(document, host, undefined, scope),
+    hasHiddenText: false, metadata: { sections: [section] }, fonts: unit.fonts, notes: emptyNotes,
+    drawings: emptyDrawings, floatingTables: emptyFloatingTables, centeredWrap: emptyCenteredWrap,
+    continuationCells: emptyNoop, measureDrawingText: emptyNoop,
+    dispose() { scope.remove(); scopedRoots.delete(host); },
+  };
+}
+
 /** Snapshots contain inert data, not retained offscreen or detached DOM trees. */
 export function wordDomData(node: Element): WordDomData {
   const attrs = Object.fromEntries([...node.attributes].filter(a => a.name !== "src").map(a => [a.name, a.value]));

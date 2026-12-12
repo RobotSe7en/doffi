@@ -122,7 +122,7 @@ it("macOS parity: dedicated page borders, symbols, track changes and reversible 
     await page.getByRole("tab",{name:"审阅",exact:true}).click();
     await page.getByRole("button",{name:"修订",exact:true}).click();
     await page.waitForFunction(() => (window as any).mac.session.getStyles().word.metadata.word.trackChanges === true);
-    expect(await page.getByRole("button",{name:"修订",exact:true}).getAttribute("aria-pressed")).toBe("true");
+    await expect.poll(()=>page.getByRole("button",{name:"修订",exact:true}).getAttribute("aria-pressed")).toBe("true");
     await page.getByRole("button",{name:"保护",exact:true}).click();
     const protection=page.getByRole("dialog",{name:"限制编辑 / 文档保护",exact:true});await protection.getByLabel("编辑限制",{exact:true}).selectOption("readOnly");await protection.getByLabel("启动强制保护",{exact:true}).check();await protection.getByRole("button",{name:"确定",exact:true}).click();await protection.waitFor({state:"hidden"});
     expect(await page.evaluate(()=>(window as any).mac.adapter.handle.editor.editable)).toBe(false);
@@ -476,7 +476,11 @@ it("MAC-GROUP moves and deletes selected group ancestors only once and restores 
       await adapter.handle.editor.idle(); await adapter.handle.executeCommand("selection-pane");
     });
     const geometry = () => page.evaluate(() => (window as any).mac.session.getDrawings().map((d:any)=>[d.kind,d.geometry.x]).sort((a:any,b:any)=>b[0].localeCompare(a[0])||a[1]-b[1]));
-    const command = (id:string) => page.evaluate(id=>(window as any).mac.adapter.handle.executeCommand(id),id);
+    const command = (id:string) => page.evaluate(async id=>{
+      const handle=(window as any).mac.adapter.handle;
+      await handle.registry.queue.settled();
+      await handle.executeCommand(id);
+    },id);
     await options.first().click();
     await options.nth(1).click({modifiers:["Shift"]});
     expect(await pane.locator('[aria-selected=true]').count()).toBe(2);

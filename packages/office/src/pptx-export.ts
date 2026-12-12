@@ -60,6 +60,14 @@ export function exportPptx(document: ContentDocumentModel, options: PptxExportOp
             notesSurfaceByStoryId.set(surface.definitionId, surface);
         }
     }
+    // PowerPoint repairs files where slide and notes masters target the
+    // same theme part. Keep their logical theme shared until serialization.
+    const slideThemes = new Set(masters.map(master => master.themeId));
+    const notesThemes = new Map<string, string>();
+    for (const { themeId } of notesMasters) {
+        if (slideThemes.has(themeId) && !notesThemes.has(themeId))
+            notesThemes.set(themeId, "ppt/theme/theme" + (ctx.p.themes.length + notesThemes.size + 1) + ".xml");
+    }
     const slidesById = new Map(ctx.p.slides.map(slide => [slide.slideId, slide]));
     const storiesById = new Map(ctx.p.stories.map(story => [story.storyId, story]));
     const layoutIndexById = new Map(ctx.p.layouts.map((layout, idx) => [layout.layoutId, idx]));
@@ -105,7 +113,7 @@ export function exportPptx(document: ContentDocumentModel, options: PptxExportOp
                 ctx.opc.relate(surface.part, "notesSlide", relativePart(surface.part, notes.part));
         }
         else if (surface.kind === "notes-master")
-            ctx.opc.relate(surface.part, "theme", relativePart(surface.part, ctx.themePart(surface.themeId)));
+            ctx.opc.relate(surface.part, "theme", relativePart(surface.part, notesThemes.get(surface.themeId) ?? ctx.themePart(surface.themeId)));
         else if (story?.kind === "notes") {
             const owner = slideSurfaceById.get(story.slideId)!;
             ctx.opc.relate(surface.part, "slide", relativePart(surface.part, owner.part));
@@ -148,7 +156,7 @@ export function exportPptx(document: ContentDocumentModel, options: PptxExportOp
         main.add(empty("p:sldId", { id: slide.nativeSlideId!, "r:id": ctx.opc.relate(mainPart, "slide", relativePart(mainPart, slide.part)) }));
     main.add("</p:sldIdLst>" + empty("p:sldSz", { cx: emu(ctx.p.size.width, 914400, 51206400), cy: emu(ctx.p.size.height, 914400, 51206400) }) + empty("p:notesSz", { cx: emu((ctx.p.notesSize ?? ctx.p.size).width, 1), cy: emu((ctx.p.notesSize ?? ctx.p.size).height, 1) }) + "</p:presentation>");
     main.finish();
-    writeThemes(ctx);
+    writeThemes(ctx, notesThemes);
     const core = ctx.opc.part("docProps/core.xml", "application/vnd.openxmlformats-package.core-properties+xml");
     core.add(declaration + '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>' + escapeXml(ctx.snapshot.metadata.title ?? "") + "</dc:title><dc:language>" + escapeXml(ctx.snapshot.metadata.locale ?? "") + "</dc:language></cp:coreProperties>");
     core.finish();

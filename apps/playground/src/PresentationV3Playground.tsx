@@ -27,7 +27,8 @@ export function PresentationV3Playground({ initialFile, onBack }: { readonly ini
       if (file || example) {
         const response = example ? await fetch("pptx/" + example, { signal: controller.signal }) : undefined;
         if (response && !response.ok) throw new Error("示例文档加载失败。");
-        await importPptxToChunkedPackage(new Uint8Array(file ? await file.arrayBuffer() : await response!.arrayBuffer()), store, { documentId });
+        // Keep validated Office-only parts (e.g. a handout master) for native export.
+        await importPptxToChunkedPackage(new Uint8Array(file ? await file.arrayBuffer() : await response!.arrayBuffer()), store, { documentId, mode: "compatible" });
       } else {
         const plan = createPresentationChunkPlan(openDocument(createPresentation({ documentId }), { kind: "presentation" })); await store.writeManifest(encodeChunkManifest(plan.manifest)); await store.writeStyles(plan.styles.tokens, plan.styles.themeCss);
         for (const snapshot of plan.snapshots) await store.commitChunkSnapshot(snapshot.chunkId, encodeChunkSnapshot(snapshot), Math.max(0, ...snapshot.operations.map(op => op.clock)));

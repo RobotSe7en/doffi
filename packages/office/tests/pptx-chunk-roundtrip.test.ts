@@ -116,6 +116,22 @@ it("exports all four font roles into DrawingML and restores the role CSS on v3 r
     expect(styles).toContain('--office-font-complex-script:"Arial Unicode MS"');
     await again.dispose();
 });
+it("accepts PowerPoint's local namespace on modern comment monikers but rejects payload attributes", async () => {
+    const { unzipSync, zipSync, strFromU8, strToU8 } = await import("fflate");
+    const source = unzipSync(readFileSync(new URL("12-modern-comments.pptx", directory)));
+    const path = Object.keys(source).find(key => key.startsWith("ppt/comments/") && strFromU8(source[key]!).includes("<ac:txMkLst"))!;
+    const local = strFromU8(source[path]!).replace("<pc:docMk/>", '<pc:docMk xmlns:pc="http://schemas.microsoft.com/office/powerpoint/2013/main/command"/>');
+    source[path] = strToU8(local);
+    const target = empty();
+    await importPptxToChunkedPackage(zipSync(source), target, { documentId: "pptx-v3" });
+    const result = await exportChunkedPackageToPptx(target);
+    const annotations = openDocument(importPptx(result.bytes, { documentId: "review" }), { kind: "presentation" }).snapshot().annotations;
+    expect(annotations).toHaveLength(3);
+    expect(annotations.every(a => a.replies?.length === 1)).toBe(true);
+    expect(annotations.some(a => a.anchor.kind === "text" && a.anchor.quote === "𠀀😀")).toBe(true);
+    source[path] = strToU8(local.replace("<pc:docMk ", '<pc:docMk other="1" '));
+    await expect(importPptxToChunkedPackage(zipSync(source), empty(), { documentId: "pptx-v3" })).rejects.toThrow(/attribute/);
+});
 it("remaps an imported permanent UTF-16 comment after text insertion and native reopening", async () => {
     const target = empty();
     await importPptxToChunkedPackage(new Uint8Array(readFileSync(new URL("12-modern-comments.pptx", directory))), target, { documentId: "pptx-v3" });

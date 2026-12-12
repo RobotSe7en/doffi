@@ -537,7 +537,8 @@ it("keeps an unmappable real IME conflict visible after thumbnails refresh and r
     await instance.editor.idle(); return session.getSlide(target.chunkId).nodes.get(target.nodeId).text;
   });
   try {
-    await page.keyboard.press("End");
+    // macOS End scrolls the document. Command+Right moves the insertion point.
+    await page.keyboard.press(process.platform === "darwin" ? "Meta+ArrowRight" : "End");
     await cdp.send("Input.imeSetComposition", { text: "中", selectionStart: 1, selectionEnd: 1 });
     expect(await source()).toBe("AB");
     await cdp.send("Input.insertText", { text: "中文" });

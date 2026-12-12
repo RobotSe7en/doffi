@@ -53,3 +53,48 @@ it.each(["source", "styles", "allocation"])("cleans a rejected %s candidate and 
   else expect(result.code).toBe("RevisionConflict");
   expect(result.exact).toBe(true); expect(result.preserved).toBe(true); expect(result.entries).toBe(result.outline);
 }, 20000);
+
+it("repaginates unchanged TOC body units at a new inset with the same fragments as a cold measurement", async () => {
+  const result = await harness.page.evaluate(async data => {
+    const w = window as unknown as Record<string, any>;
+    const session = w.wordV3.createWordKernelSession({ actorId: "toc-reflow", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } });
+    await session.open();
+    const editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), {
+      session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts },
+    });
+    try {
+      await editor.ready;
+      const canvas = editor.canvas;
+      await canvas.measureAll();
+      const live = canvas.measurePool, ids: string[] = canvas.layout.chunkIds;
+      const id = ids.find((id, index) => index > 0 && live.reflowUnits.get(session.getChunk(id))?.size);
+      if (!id) throw new Error("No body measurement was captured");
+      const previous = ids[ids.indexOf(id) - 1]!, baseline = live.get(id);
+      const measure = async (seed: boolean) => {
+        const layout = new w.wordV3.WordLayoutIndex(session.getStyles().word);
+        for (const key of ids) {
+          const metrics = canvas.layout.getChunk(key);
+          layout.updateChunkMetrics(key, key === previous ? { ...metrics, heightPx: metrics.heightPx + 37 } : metrics);
+        }
+        const pool = new w.wordV3.OffscreenMeasurePool(canvas.element.shadowRoot, session, layout, {
+          fonts: canvas.options.fonts, captureTocLabels: ["toc"], reuseUnchangedSuffix: true,
+        });
+        try {
+          if (seed) pool.seedMeasuredChunk(baseline, live);
+          const measured = await pool.request(id, "viewport");
+          const copied = !!pool.reflowUnits.get(session.getChunk(id))?.size;
+          pool.invalidate([id]);
+          return { measured, copied, invalidated: !pool.reflowUnits.has(session.getChunk(id)) };
+        } finally { pool.dispose(); }
+      };
+      const reused = await measure(true), cold = await measure(false);
+      return {
+        changed: reused.measured.metrics.startInsetPx !== baseline.metrics.startInsetPx,
+        copied: reused.copied, invalidated: reused.invalidated, coldCopied: cold.copied,
+        actual: reused.measured, expected: cold.measured,
+      };
+    } finally { await editor.dispose(); await session.dispose(); }
+  }, data);
+  expect(result).toMatchObject({ changed: true, copied: true, invalidated: true, coldCopied: false });
+  expect(result.actual).toEqual(result.expected);
+});

@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createPresentationV3Browser, presentationV3Fixture, presentationV3Video, capturePresentationV3BrowserStore } from "./presentation-v3-harness.mjs";
 import { InMemoryChunkStore, createPresentationKernelSession, readPresentationGeometry } from "@doffi/core";
@@ -55,9 +56,22 @@ describe("presentation v3 real Chromium UI", () => {
   });
 
   it("renders first-party charts, groups, connectors and four font roles from current CRDT source", async () => {
-    await install(); await mount();
-    const result = await browser.page.evaluate<Record<string, any>>(`(async()=>{const chartId=await session.insertChart('slide.0','column',{categories:['甲','乙'],series:[{seriesId:'s',name:'数值',values:[10,20]}]},{x:540,y:300,width:300,height:200});const id=session.getSlide('slide.0').records.charts.find(c=>c.chartId===chartId).nodeId;const target={chunkId:'slide.0',nodeId:'text-0'};await session.insertText(target,0,'Aé中ع');const text=session.getSlide('slide.0').nodes.get('text-0').text;await session.formatText(target,0,text.length,{ascii:'"Arial"',hAnsi:'"Arial"',eastAsia:'"宋体"',cs:'"Times New Roman"'});await editor.stage.refresh();const chart=editor.stage.objectElement(id).querySelector('svg');const fonts=[...editor.stage.objectElement('text-0').querySelectorAll('[data-office-font-role]')].map(e=>({role:e.dataset.officeFontRole,family:getComputedStyle(e).fontFamily}));editor.select(['shape-0',id]);await editor.groupSelection();const group=editor.selectedNodeIds[0];await session.rotateObject({chunkId:'slide.0',nodeId:group},30);await editor.stage.refresh();const grouped=editor.stage.objectElement(group).querySelectorAll('[data-presentation-object]').length;await editor.ungroupSelection();await editor.stage.refresh();return {chart:!!chart,paths:chart.querySelectorAll('path,rect,line').length,fonts,grouped,sha:window.__presentationV3DigestCalls}})()`);
-    expect(result.chart).toBe(true); expect(result.paths).toBeGreaterThan(1); expect(result.grouped).toBe(2); expect(result.fonts).toEqual(expect.arrayContaining([expect.objectContaining({ role: "ascii", family: "Arial" }), expect.objectContaining({ role: "h-ansi", family: "Arial" }), expect.objectContaining({ role: "east-asia", family: "宋体" }), expect.objectContaining({ role: "complex-script", family: '"Times New Roman"' })])); expect(result.sha).toBe(0); await cleanup();
+    // Supply the requested face deterministically. A Mac without SimSun
+    // otherwise correctly falls back to Songti SC before CSS is inspected.
+    const serif = await readFile(new URL("../../../apps/playground/src/assets/word-fonts/serif-regular.woff2", import.meta.url));
+    const testFace = await browser.page.evaluateHandle(async data => {
+      const face = new FontFace("宋体", Uint8Array.from(atob(data), c => c.charCodeAt(0)));
+      document.fonts.add(await face.load());
+      return face;
+    }, serif.toString("base64"));
+    try {
+      await install(); await mount();
+      const result = await browser.page.evaluate<Record<string, any>>(`(async()=>{const chartId=await session.insertChart('slide.0','column',{categories:['甲','乙'],series:[{seriesId:'s',name:'数值',values:[10,20]}]},{x:540,y:300,width:300,height:200});const id=session.getSlide('slide.0').records.charts.find(c=>c.chartId===chartId).nodeId;const target={chunkId:'slide.0',nodeId:'text-0'};await session.insertText(target,0,'Aé中ع');const text=session.getSlide('slide.0').nodes.get('text-0').text;await session.formatText(target,0,text.length,{ascii:'"Arial"',hAnsi:'"Arial"',eastAsia:'"宋体"',cs:'"Times New Roman"'});await editor.stage.refresh();const chart=editor.stage.objectElement(id).querySelector('svg');const fonts=[...editor.stage.objectElement('text-0').querySelectorAll('[data-office-font-role]')].map(e=>({role:e.dataset.officeFontRole,family:getComputedStyle(e).fontFamily}));editor.select(['shape-0',id]);await editor.groupSelection();const group=editor.selectedNodeIds[0];await session.rotateObject({chunkId:'slide.0',nodeId:group},30);await editor.stage.refresh();const grouped=editor.stage.objectElement(group).querySelectorAll('[data-presentation-object]').length;await editor.ungroupSelection();await editor.stage.refresh();return {chart:!!chart,paths:chart.querySelectorAll('path,rect,line').length,fonts,grouped,sha:window.__presentationV3DigestCalls}})()`);
+      expect(result.chart).toBe(true); expect(result.paths).toBeGreaterThan(1); expect(result.grouped).toBe(2); expect(result.fonts).toEqual(expect.arrayContaining([expect.objectContaining({ role: "ascii", family: "Arial" }), expect.objectContaining({ role: "h-ansi", family: "Arial" }), expect.objectContaining({ role: "east-asia", family: "宋体" }), expect.objectContaining({ role: "complex-script", family: '"Times New Roman"' })])); expect(result.sha).toBe(0); await cleanup();
+    } finally {
+      await testFace.evaluate(face => document.fonts.delete(face));
+      await testFace.dispose();
+    }
   });
 
   it("exports the actual UI-edited package to editable PPTX and reopens the current text, geometry and notes", async () => {

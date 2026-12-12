@@ -214,14 +214,15 @@ describe("Word v3 actual Chromium", () => {
   });
   it("uses the shared column flow and carries a partially filled column across chunks", async () => {
     await install(await store(plan(Array.from({ length: 20 }, (_, i) => `<p class="word-normal" data-node-id="p${i}">段 ${i}</p>`).join(""), 4, 2)));
-    const result = await harness.page.evaluate<{ pages: number; left: number; right: number }>(`(async()=>{
+    const result = await harness.page.evaluate<{ pages: number; left: number; right: number; splitLines: number }>(`(async()=>{
       const {createWordKernelSession,mountVirtualizedWordCanvas}=window.wordV3;
       const session=createWordKernelSession({actorId:'columns',store:window.testStore,clientOptions:{inlineFallback:true}});await session.open();
       const canvas=mountVirtualizedWordCanvas(document.getElementById('host'),session,{fonts:window.wordV3Fonts,background:false});await canvas.ready;await canvas.measureAll();await canvas.jumpToPage(0);await canvas.syncViewport();
       const textRect=id=>{const node=canvas.stage.querySelector('[data-node-id="'+id+'"]'),walker=document.createTreeWalker(node,4),range=document.createRange();range.selectNodeContents(walker.nextNode());return range.getBoundingClientRect()};
-      const result={pages:canvas.layout.pageCount(),left:textRect('p0').left,right:textRect('p5').left};canvas.dispose();await session.dispose();return result;
+      const result={pages:canvas.layout.pageCount(),left:textRect('p0').left,right:textRect('p5').left,splitLines:canvas.stage.querySelectorAll('p .sdk-page-gap').length};canvas.dispose();await session.dispose();return result;
     })()`);
     expect(result.pages).toBe(2); expect(result.right).toBeGreaterThan(result.left + 100);
+    expect(result.splitLines).toBe(0);
   });
   it("joins cross-chunk logical paragraphs without a second visual paragraph", async () => {
     await install(await store(plan('<p class="word-normal" data-node-id="p0">甲乙</p><p class="word-normal" data-node-id="p1">丙丁</p>', 1)));
