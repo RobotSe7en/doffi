@@ -1,3 +1,4 @@
+import { ownWorkbookRecord } from "./owned-record.js";
 import type { TileScanner, RangeTask } from "./range-task.js";
 import { BitSet } from "./bitset.js";
 import { select } from "./range-statistics.js";
@@ -57,8 +58,12 @@ export function validateV3FilterState(state: unknown): asserts state is Workbook
         const f = value.fast.filter;
         if (!Number.isInteger(value.fast.column) || value.fast.column < 0 || value.fast.column >= 16384 || !f || !Object.prototype.hasOwnProperty.call(operators, f.operator) || f.value === undefined || !(f.value === null || typeof f.value === "string" && f.value.length <= 32767 || typeof f.value === "number" && Number.isFinite(f.value) || typeof f.value === "boolean"))
             throw new Error("Invalid typed filter.");
-        const criterion: WorkbookFilterCriterion = f.value === null && f.operator === "eq" ? { kind: "values", blank: true, values: [], dates: [] } : { kind: "custom", and: false, tests: [{ operator: operators[f.operator], value: valueText(f) }] };
-        if (!value.autoFilter || value.autoFilter.columns.length !== 1 || value.autoFilter.columns[0]!.column !== value.fast.column || JSON.stringify(WorkbookAutoFilterSchema.parse(value.autoFilter).columns[0]!.criterion) !== JSON.stringify(criterion))
+        const column = value.autoFilter?.columns[0], criterion = column?.criterion;
+        const matches = f.value === null && f.operator === "eq"
+            ? criterion?.kind === "values" && criterion.blank && !criterion.values.length && !criterion.dates.length
+            : criterion?.kind === "custom" && !criterion.and && criterion.tests.length === 1 &&
+                criterion.tests[0]!.operator === operators[f.operator] && criterion.tests[0]!.value === valueText(f);
+        if (value.autoFilter?.columns.length !== 1 || column?.column !== value.fast.column || !matches)
             throw new Error("Fast filter and native criterion disagree.");
     }
     if (value.autoFilter) {
@@ -89,7 +94,7 @@ export class WorkbookFilterState {
             const sheet = store.sheet(sheetId);
             validateV3FilterState(record.state);
             if (sheet.filteredRowMask !== undefined) this.publish(sheetId, decodeFilterRows(sheet.filteredRowMask, sheet.rowCount));
-            this.records.set(sheetId, JSON.parse(JSON.stringify(record)) as WorkbookV3FilterRecord);
+            this.records.set(sheetId, ownWorkbookRecord(record));
             this.formulas.updateAutoFilter(sheetId, record.state.autoFilter);
         }
     }
@@ -97,13 +102,13 @@ export class WorkbookFilterState {
         return this.records.has(sheet.sheetId) ? { ...sheet, filteredRowMask: encodeFilterRows(this.store.filteredRows.get(sheet.sheetId)!) } : sheet;
     }
     effective(sheetId: string): WorkbookV3FilterState { const source = this.store.sheet(sheetId).metadata as unknown as WorkbookSheet | undefined; return this.records.get(sheetId)?.state ?? { autoFilter: source?.autoFilter ?? null }; }
-    record(sheetId: string): WorkbookV3FilterRecord | undefined { const value = this.records.get(sheetId); return value ? JSON.parse(JSON.stringify(value)) as WorkbookV3FilterRecord : undefined; }
-    snapshot(): Readonly<Record<string, WorkbookV3FilterRecord>> { return Object.fromEntries([...this.records].map(([id, value]) => [id, JSON.parse(JSON.stringify(value)) as WorkbookV3FilterRecord])); }
+    record(sheetId: string): WorkbookV3FilterRecord | undefined { const value = this.records.get(sheetId); return value ? ownWorkbookRecord(value) : undefined; }
+    snapshot(): Readonly<Record<string, WorkbookV3FilterRecord>> { return Object.fromEntries([...this.records].map(([id, value]) => [id, ownWorkbookRecord(value)])); }
     apply(sheetId: string, state: WorkbookV3FilterState, op: OpEnvelope): void {
         const old = this.records.get(sheetId);
         if (old?.opId && old.clock !== undefined && (old.clock > op.clock || old.clock === op.clock && (old.opId.actor > op.opId.actor || old.opId.actor === op.opId.actor && old.opId.seq >= op.opId.seq)))
             return;
-        this.records.set(sheetId, { state: JSON.parse(JSON.stringify(state)) as WorkbookV3FilterState, opId: { ...op.opId }, clock: op.clock });
+        this.records.set(sheetId, { state: ownWorkbookRecord(state), opId: { ...op.opId }, clock: op.clock });
         this.formulas.updateAutoFilter(sheetId, state.autoFilter);
         this.store.revision++;
     }

@@ -31,3 +31,19 @@ it("round trips table criteria on the table part and leaves the totals row visib
     expect(heights).toEqual([true, false, true, false, true]);
     await reopened.session.dispose();
 });
+it("persists a sheet-local name and its recalculated formula after native reopen", async () => {
+    const book = await open("04-formulas-names");
+    const point = { row: 1, column: 1 }, { sheetId } = book;
+    const nameId = await book.session.editDefinedName({ kind: "define", definition: {
+        name: "LocalPrice", sheetId, expression: "=2", origin: point,
+    } });
+    await book.session.setCell(sheetId, point.row, point.column, { formula: "=LocalPrice+4", value: null });
+    await book.session.editDefinedName({ kind: "define", definition: {
+        nameId: nameId!, name: "CurrentPrice", sheetId, expression: "=8", origin: point,
+    } });
+    const reopened = await open(await book.save());
+    const cell = await reopened.session.getCell(reopened.sheetId, point.row, point.column);
+    expect(cell.formula).toContain("CurrentPrice");
+    expect(cell.value).toBe(12);
+    await reopened.session.dispose();
+});

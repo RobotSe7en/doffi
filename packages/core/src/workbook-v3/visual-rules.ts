@@ -1,3 +1,4 @@
+import { areaKey } from "./owned-record.js";
 import type { WorkbookScaleStatistics } from "../workbook/rule-reader.js";
 import type { RangeTask } from "./range-task.js";
 import { copyFormula } from "../workbook/formula-rewrite.js";
@@ -132,7 +133,7 @@ export class WorkbookV3VisualRules implements WorkbookV3VisualRuleReader {
     if (rule.activeFormula) for (const coordinate of coordinates) add(rule.activeFormula, coordinate);
     const formulaCells = this.formulas.formulaLocations(areas);
     areas.push(...this.formulas.requiredAreas(formulaCells));
-    const unique = new Map(areas.map(area => [JSON.stringify(area), area])); let cells = 0;
+    const unique = new Map(areas.map(area => [areaKey(area), area])); let cells = 0;
     for (const area of unique.values()) { cells += (area.to.row - area.from.row + 1) * (area.to.column - area.from.column + 1); if (cells > DEFAULT_WORKBOOK_RULE_LIMITS.maxValues) throw new DocumentError("ResourceLimitExceeded", "Visual rule sampling exceeds the complete range budget."); }
     await this.loadAreas([...unique.values()]);
   }

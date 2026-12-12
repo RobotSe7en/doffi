@@ -87,9 +87,9 @@ export const excel: Readonly<Record<string, readonly RibbonCatalogSection[]>> = 
       "定义的名称",
       ["名称管理器", "bookmark", "names"],
       stack(
-        ["定义名称", "bookmark", "names"],
-        ["在公式中使用", "bookmark", "names"],
-        ["根据所选内容创建", "bookmark", "names"],
+        ["定义名称", "bookmark", "defineName"],
+        ["在公式中使用", "bookmark", "useName"],
+        ["根据所选内容创建", "bookmark", "defineName"],
       ),
     ],
     [
@@ -110,7 +110,7 @@ export const excel: Readonly<Record<string, readonly RibbonCatalogSection[]>> = 
       ["计算选项", "file"],
       stack(
         ["立即计算", "refresh", "recalculate"],
-        ["计算工作表", "refresh", "recalculate"],
+        ["计算工作表", "refresh", "recalculateSheet"],
       ),
     ],
   ],

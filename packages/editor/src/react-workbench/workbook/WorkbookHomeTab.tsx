@@ -188,7 +188,8 @@ export function WorkbookHomeTab({
   return (
     <>
       <RibbonGroup title="剪贴板" className="clipboard-group">
-        <RibbonTool commandId="paste" target={c} large onError={c.report} />
+        <RibbonSplitButton commandId="paste" target={c} large onError={c.report}
+          items={() => c.items(["paste", "paste-values", "paste-formats", "paste-special"])} />
         <RibbonStack>
           {button("cut")}
           {button("copy")}
@@ -620,12 +621,7 @@ export function WorkbookHomeTab({
       </RibbonGroup>
       <RibbonGroup title="编辑" className="workbook-edit">
         <RibbonStack>
-          <RibbonTool
-            commandId="deferred:auto-sum"
-            label="自动求和"
-            glyph="Σ"
-            disabled
-          />
+          {button("auto-sum", "自动求和", "Σ")}
           <MenuTool
             controller={c}
             label="填充"
@@ -658,7 +654,7 @@ export function WorkbookHomeTab({
           />
           {menu(
             "清除",
-            ["clear-all", "clear-contents", "clear-formats"],
+            ["clear-all", "clear-contents", "clear-formats", "clear-comments", "clear-special"],
             "clear-contents",
           )}
         </RibbonStack>

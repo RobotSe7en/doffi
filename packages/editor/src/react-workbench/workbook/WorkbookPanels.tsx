@@ -5,6 +5,8 @@ import { DocumentError } from "@doffi/core";
 import { OfficeMenu } from "../OfficeMenu.js";
 import { OfficeIcon } from "../icons.js";
 import { OfficeDialog } from "../OfficeDialog.js";
+import { WorkbookTransferDialog } from "./WorkbookTransferDialog.js";
+import { WorkbookFormulaDialog } from "./WorkbookFormulaDialog.js";
 import { WorkbookDataDialog } from "./WorkbookDataDialog.js";
 import { WorkbookFormatDialog } from "./WorkbookFormatDialog.js";
 import { WorkbookStyleDialog } from "./WorkbookStyleDialog.js";
@@ -82,9 +84,8 @@ export function WorkbookFormulaBar({
       >
         ✓
       </button>
-      <span className="wb-book-fx" aria-hidden="true">
-        ƒx
-      </span>
+      <button type="button" className="wb-book-fx" aria-label="插入函数" disabled={disabled || c.composing}
+        onClick={() => execute(c, "insert-function")}>ƒx</button>
       <input
         className="wb-book-input"
         aria-label="公式栏"
@@ -585,6 +586,8 @@ export function WorkbookDialogs({
           c.notify();
         }}
       />
+      {c.transferDialog && <WorkbookTransferDialog controller={c} />}
+      {c.formulaDialog && <WorkbookFormulaDialog controller={c} />}
       {c.dataDialog && <WorkbookDataDialog controller={c} />}
       {c.zoomDialog && <ZoomDialog controller={c} />}
       {c.axisDialog && <AxisDialog controller={c} />}

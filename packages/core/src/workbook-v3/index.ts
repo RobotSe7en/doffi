@@ -28,4 +28,7 @@ export { workbookAxisTransition } from "./structure-proposals.js";
 export type { WorkbookStructureCommand, WorkbookStructureProposalOptions, WorkbookSuggestionAnchor } from "./structure-proposals.js";
 export { workbookCommentThreads } from "./comments.js";
 export type { WorkbookV3CommentThread, WorkbookV3CommentEdit } from "./comments.js";
+
+export type { WorkbookNameEdit } from "./names.js";
 export { defaultWorkbookPrint } from "./print.js";
+export type { WorkbookClearOptions, WorkbookGridPaste, WorkbookPasteOptions, WorkbookPasteTarget } from "./range-content.js";

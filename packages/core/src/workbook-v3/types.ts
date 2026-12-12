@@ -37,6 +37,8 @@ export interface ColumnarTile {
     }>;
 }
 export interface WorkbookV3Sheet {
+    readonly rulesChanged?: boolean;
+    readonly hyperlinksChanged?: boolean;
     readonly commentThreads?: readonly import("./comments.js").WorkbookV3CommentThread[];
     readonly commentAxis?: number;
     readonly commentsChanged?: boolean;
@@ -94,6 +96,7 @@ export interface WorkbookV3SharedData {
     readonly auxiliaryContent?: string;
     readonly definedNames?: KernelValue;
     readonly numberFormats?: KernelValue;
+    readonly calculatedResults?: readonly import("./formula-bridge.js").RangeFormulaUpdate[];
     readonly formulaIndex?: readonly {
         readonly sheetId: string;
         readonly row: number;

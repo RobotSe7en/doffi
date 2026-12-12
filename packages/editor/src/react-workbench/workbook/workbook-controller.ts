@@ -1,4 +1,5 @@
 import { workbookCommentThreads, type WorkbookV3CommentThread, type WorkbookV3Sheet, type WorkbookV3SharedData } from "@doffi/core";
+import { autoSum } from "./WorkbookFormulaDialog.js";
 import { parseRange } from "./workbook-ranges.js";
 import {
   workbookV3SheetMetadata,
@@ -8,6 +9,7 @@ import {
 } from "@doffi/core";
 import type {
   WorkbookKernelSession,
+  WorkbookPasteOptions,
   WorkbookV3FillOptions,
   KernelValue,
 } from "@doffi/core";
@@ -113,6 +115,9 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
   printDialog = false;
   zoomDialog = false;
   seriesDialog = false;
+  transferDialog: "paste" | "clear" | undefined;
+  rulesDialog: "conditional" | "validation" | undefined;
+  formulaDialog: "insert" | "names" | "define" | "use" | undefined;
   dataDialog: "sort" | "filter" | undefined;
   worksheetFilter: import("@doffi/core").WorkbookAutoFilter | null = null;
   axisDialog: WorkbookAxisSnapshot | null = null;
@@ -278,7 +283,8 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
       if (text === undefined) return;
       event.preventDefault();
       event.stopPropagation();
-      void this.run(() => this.editor.paste(text)).catch(this.report);
+      const html = event.clipboardData?.getData("text/html");
+      void this.run(() => this.editor.paste(text, {}, html)).catch(this.report);
     };
     const copied = (event: ClipboardEvent): void => {
       if (event.defaultPrevented && event.clipboardData) {
@@ -543,6 +549,28 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
       run: () => this.executeCommand(id),
     }));
   }
+  async paste(options: WorkbookPasteOptions = {}): Promise<void> {
+    const clipboard = this.host.ownerDocument.defaultView?.navigator.clipboard;
+    let text: string | undefined, html: string | undefined;
+    if (clipboard?.read) {
+      try {
+        const items = await clipboard.read();
+        const item = items.find(entry => entry.types.includes("text/plain") || entry.types.includes("text/html"));
+        if (item?.types.includes("text/plain")) text = await (await item.getType("text/plain")).text();
+        if (item?.types.includes("text/html")) html = await (await item.getType("text/html")).text();
+      } catch { /* The browser may only allow plain-text reads. */ }
+    }
+    if (text === undefined && !html) {
+      try { text = await clipboard?.readText(); } catch { /* Bounded local fallback on LAN. */ }
+    }
+    if (this.disposed) throw new DocumentError("InvalidOperation", "工作台已卸载。");
+    if (!html && (text === undefined || text === "" && this.buffer !== undefined)) text = this.buffer;
+    if (text === undefined && !html) throw new DocumentError("UnsupportedFeature", "浏览器不允许读取系统剪贴板，请使用 Ctrl/⌘+V。");
+    const limit = 64 * 1024 * 1024;
+    if (text && (text.length > limit || text.length * 3 > limit && new TextEncoder().encode(text).byteLength > limit))
+      throw new DocumentError("ResourceLimitExceeded", "剪贴板内容超过 64 MiB。");
+    await this.editor.paste(text ?? "", options, html);
+  }
   private commandSpecs(): WorkbenchCommandSpec[] {
     const editor = this.editor,
       session = this.session,
@@ -654,6 +682,16 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
     );
     const writeClipboard = async (text: string): Promise<void> => {
       if (this.disposed) return;
+      const view = document.defaultView;
+      if (view?.navigator.clipboard?.write && view.ClipboardItem && editor.clipboardHTML) {
+        try {
+          await view.navigator.clipboard.write([new view.ClipboardItem({
+            "text/plain": new view.Blob([text], { type: "text/plain" }),
+            "text/html": new view.Blob([editor.clipboardHTML], { type: "text/html" }),
+          })]);
+          return;
+        } catch { /* Restricted browsers may only permit plain text. */ }
+      }
       try {
         if (document.defaultView?.navigator.clipboard?.writeText) {
           await document.defaultView.navigator.clipboard.writeText(text);
@@ -691,43 +729,13 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
       this.buffer = await editor.cutSelection();
       await writeClipboard(this.buffer);
     });
-    add(
-      "paste",
-      "粘贴",
-      async () => {
-        let text: string | undefined;
-        try {
-          text = await document.defaultView?.navigator.clipboard?.readText();
-        } catch {
-          /* local fallback */
-        }
-        if (this.disposed)
-          throw new DocumentError("InvalidOperation", "工作台已卸载。");
-        if (text === undefined || (text === "" && this.buffer !== undefined))
-          text = this.buffer;
-        if (text === undefined)
-          throw new DocumentError(
-            "UnsupportedFeature",
-            "浏览器不允许读取系统剪贴板，请使用 Ctrl/⌘+V。",
-          );
-        const limit = 64 * 1024 * 1024;
-        if (
-          text.length > limit ||
-          (text.length * 3 > limit &&
-            new TextEncoder().encode(text).byteLength > limit)
-        )
-          throw new DocumentError(
-            "ResourceLimitExceeded",
-            "剪贴板内容超过 64 MiB。",
-          );
-        await editor.paste(text);
-      },
-      true,
-      () =>
-        this.buffer !== undefined ||
-        !!document.defaultView?.navigator.clipboard?.readText,
-      () => "请先复制单元格，或使用 Ctrl/⌘+V 粘贴外部内容",
-    );
+    const canPaste = () => this.buffer !== undefined || !!document.defaultView?.navigator.clipboard?.readText;
+    add("paste", "粘贴", () => this.paste(), true, canPaste, () => "请先复制单元格，或使用 Ctrl/⌘+V 粘贴外部内容");
+    add("paste-values", "粘贴值", () => this.paste({ mode: "values" }), true, canPaste);
+    add("paste-formats", "粘贴格式", () => this.paste({ mode: "formats" }), true, canPaste);
+    add("paste-special", "选择性粘贴…", () => { this.transferDialog = "paste"; this.notify(); }, true, canPaste);
+    whole("clear-special", "清除选项…", () => { this.transferDialog = "clear"; this.notify(); });
+    whole("clear-comments", "清除批注和备注", () => editor.clearSelection({ comments: true }));
     whole(
       "apply-style",
       "应用样式",
@@ -788,6 +796,13 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
       () => editor.sortSelection(true),
       () => state().selection.from.row !== state().selection.to.row,
     );
+    whole("insert-function", "插入函数", () => { this.formulaDialog = "insert"; this.notify(); });
+    whole("auto-sum", "自动求和", () => autoSum(this));
+    whole("names", "名称管理器", () => { this.formulaDialog = "names"; this.notify(); });
+    whole("define-name", "定义名称", () => { this.formulaDialog = "define"; this.notify(); });
+    whole("use-name", "在公式中使用", () => { this.formulaDialog = "use"; this.notify(); });
+    whole("recalculate", "立即计算", () => session.recalculate());
+    whole("recalculate-sheet", "计算工作表", () => session.recalculate(state().activeSheetId));
     whole("sort-settings", "自定义排序…", () => { this.dataDialog = "sort"; this.notify(); });
     whole("filter-settings", "条件筛选…", async () => {
       const sheet = state().sheets.find(item => item.sheetId === state().activeSheetId)!;
