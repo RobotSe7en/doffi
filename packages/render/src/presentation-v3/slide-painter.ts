@@ -113,7 +113,10 @@ class SlidePainter {
       // The native title is a real text subtree. Keep its source runs and
       // reserve the same plot and legend space as the shared PPT renderer.
       for (const child of object.node.children) node.append(this.sourceNode(child, scene));
-      const chartScene = renderChart(node, chart, data, g.width, g.height, this.prefix + "chart-" + ++this.svgSerial,
+      const chartStyle = chart.showMajorGridlines === undefined ? chart : {
+        ...chart, gridCssClass: chart.showMajorGridlines ? chart.gridCssClass ?? "presentation-grid" : "",
+      };
+      const chartScene = renderChart(node, chartStyle, data, g.width, g.height, this.prefix + "chart-" + ++this.svgSerial,
         () => {}, { rotationDegrees: g.rotation, flipH: g.flipH, flipV: g.flipV });
       node.append(chartScene.svg);
       return;
@@ -142,7 +145,7 @@ class SlidePainter {
         }
         if (diagonals.length) cell.style.backgroundImage = diagonals.join(",");
       }
-      node.append(table); for (const cell of table.querySelectorAll<HTMLElement>("td,th")) { if (!cell.style.border) cell.style.border = "1px solid #888"; cell.dataset.presentationTableCell = "true"; } this.decorateText(table); return;
+      node.append(table); for (const cell of table.querySelectorAll<HTMLElement>("td,th")) { if (!["top","right","bottom","left"].some(side => cell.style.getPropertyValue("border-" + side + "-style"))) cell.style.border = "1px solid #888"; cell.dataset.presentationTableCell = "true"; } this.decorateText(table); return;
     }
     const { preset, adjustments, geometry } = textGeometry(object);
     const computed = document.defaultView!.getComputedStyle(node);

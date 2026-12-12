@@ -677,3 +677,22 @@ it("respects definition authority, requests a scoped host proposal and navigates
   expect(result).toMatchObject({requested:true,disabled:true,deleted:true,failures:[]});
   expect(Number(result.highlighted)).toBeGreaterThan(0);
 });
+it("paints an edited image background on the stage and the visible strip without loading other pages", async () => {
+  const result=await harness.page.evaluate<Record<string,unknown>>(String.raw`(async()=>{
+    const {instance:w,session:s,failures}=await window.createPresentationWorkbench(),e=w.editor;
+    const canvas=document.createElement("canvas");canvas.width=4;canvas.height=4;
+    const draw=canvas.getContext("2d");draw.fillStyle="#ddeebb";draw.fillRect(0,0,4,4);
+    const bytes=new Uint8Array(await (await new Promise(resolve=>canvas.toBlob(resolve))).arrayBuffer());
+    const slide=e.stage.activeChunkId;
+    await s.setSlideImageBackground(slide,bytes,"image/png",true);await e.idle();await e.stage.settled();
+    const thumb=w.element.querySelector("[data-slide-chunk-id] canvas");
+    const read=()=>Array.from(thumb.getContext("2d").getImageData(8,8,1,1).data);
+    for(let i=0;i<30&&read()[0]!==221;i++)await new Promise(requestAnimationFrame);
+    const color=read(),image=e.stage.slide.querySelector("[data-presentation-background]");
+    const photo=image?.complete&&image.naturalWidth===4;
+    await s.undo();await e.idle();await e.stage.settled();
+    const undone=!e.stage.slide.querySelector("[data-presentation-background]");
+    await w.dispose();await s.dispose();return {photo,color,undone,failures};
+  })()`);
+  expect(result).toEqual({photo:true,color:[221,238,187,255],undone:true,failures:[]});
+});

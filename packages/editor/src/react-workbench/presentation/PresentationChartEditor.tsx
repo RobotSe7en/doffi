@@ -15,24 +15,17 @@ export function source(
   const chunkId = state.slides[state.activeSlideIndex]?.chunkId,
     view = chunkId ? editor.session.getSlide(chunkId) : undefined;
   if (!chunkId || !view || state.selectedObjects.length !== 1) return;
-  const chart = (
-      view.records.charts as unknown as
-        | PresentationMetadata["charts"]
-        | undefined
-    )?.find((item) => item.nodeId === state.selectedObjects[0]?.nodeId),
-    data = (
-      view.records.dataSets as unknown as
-        | PresentationMetadata["dataSets"]
-        | undefined
-    )?.find((item) => item.dataSetId === chart?.dataSetId);
+  const chart = (view.records.charts as unknown as PresentationMetadata["charts"] | undefined)?.find(
+      (item) => item.nodeId === state.selectedObjects[0]?.nodeId,
+    ),
+    data = (view.records.dataSets as unknown as PresentationMetadata["dataSets"] | undefined)?.find(
+      (item) => item.dataSetId === chart?.dataSetId,
+    );
   return chart && data ? { chunkId, chart, data } : undefined;
 }
 function validateChart(raw: unknown, current: ChartSource): ChartData {
   if (!raw || typeof raw !== "object" || Array.isArray(raw))
-    throw new DocumentError(
-      "InvalidOperation",
-      "图表数据应为 categories 与 series 对象。",
-    );
+    throw new DocumentError("InvalidOperation", "图表数据应为 categories 与 series 对象。");
   const parsed = PresentationDataSetSchema.parse({
     ...raw,
     dataSetId: current.data.dataSetId,
@@ -42,23 +35,12 @@ function validateChart(raw: unknown, current: ChartSource): ChartData {
     !parsed.series.length ||
     parsed.categories.length * parsed.series.length > 10000
   )
-    throw new DocumentError(
-      "ResourceLimitExceeded",
-      "图表数据需包含分类和系列，且不超过 10000 个数值。",
-    );
-  if (
-    parsed.series.some(
-      (series) => series.values.length !== parsed.categories.length,
-    )
-  )
-    throw new DocumentError(
-      "InvalidOperation",
-      "每个系列的数值个数必须与分类一致。",
-    );
+    throw new DocumentError("ResourceLimitExceeded", "图表数据需包含分类和系列，且不超过 10000 个数值。");
+  if (parsed.series.some((series) => series.values.length !== parsed.categories.length))
+    throw new DocumentError("InvalidOperation", "每个系列的数值个数必须与分类一致。");
   if (
     current.chart.kind === "pie" &&
-    (parsed.series.length !== 1 ||
-      parsed.series[0]!.values.some((value) => value !== null && value < 0))
+    (parsed.series.length !== 1 || parsed.series[0]!.values.some((value) => value !== null && value < 0))
   )
     throw new DocumentError("InvalidOperation", "饼图须为单系列非负数值。");
   return { categories: parsed.categories, series: parsed.series };
@@ -107,8 +89,7 @@ export function ChartForm(props: ChartFormProps): ReactElement {
   }, [props.current.data]);
   const submit = async (): Promise<void> => {
     const config = latest.current;
-    if (config.disabled)
-      throw new DocumentError("InvalidOperation", "当前不能修改图表数据。");
+    if (config.disabled) throw new DocumentError("InvalidOperation", "当前不能修改图表数据。");
     const data = validateChart(JSON.parse(json.current!.value), config.current);
     await config.runtime.run(async () => {
       const current = source(config.runtime.editor);
@@ -117,15 +98,8 @@ export function ChartForm(props: ChartFormProps): ReactElement {
         current.chunkId !== config.current.chunkId ||
         current.chart.chartId !== config.current.chart.chartId
       )
-        throw new DocumentError(
-          "RevisionConflict",
-          "图表数据编辑期间选区已改变。",
-        );
-      await config.runtime.editor.session.setChartData(
-        config.current.chunkId,
-        config.current.chart.chartId,
-        data,
-      );
+        throw new DocumentError("RevisionConflict", "图表数据编辑期间选区已改变。");
+      await config.runtime.editor.session.setChartData(config.current.chunkId, config.current.chart.chartId, data);
     });
     dirty.current = false;
     signature.current = JSON.stringify({
@@ -143,12 +117,7 @@ export function ChartForm(props: ChartFormProps): ReactElement {
     syncJSON();
     redraw((value) => value + 1);
   };
-  const field = (
-    label: string,
-    value: string,
-    change: (value: string) => void,
-    type = "text",
-  ): ReactElement => (
+  const field = (label: string, value: string, change: (value: string) => void, type = "text"): ReactElement => (
     <input
       aria-label={label}
       type={type}
@@ -190,13 +159,11 @@ export function ChartForm(props: ChartFormProps): ReactElement {
                   <td key={series.seriesId}>
                     {field(
                       `图表系列 ${column + 1} 数值 ${row + 1}`,
-                      series.values[row] === null ||
-                        series.values[row] === undefined
+                      series.values[row] === null || series.values[row] === undefined
                         ? ""
                         : String(series.values[row]),
                       (next) => {
-                        draft.current.series[column]!.values[row] =
-                          next === "" ? null : Number(next);
+                        draft.current.series[column]!.values[row] = next === "" ? null : Number(next);
                       },
                       "number",
                     )}
@@ -206,11 +173,8 @@ export function ChartForm(props: ChartFormProps): ReactElement {
             ))}
           </tbody>
         </table>
-        {(draft.current.categories.length > 80 ||
-          draft.current.series.length > 8) && (
-          <p className="wb-ppt-muted">
-            表格显示前 80 项分类与 8 个系列；完整数据可在高级编辑中修改。
-          </p>
+        {(draft.current.categories.length > 80 || draft.current.series.length > 8) && (
+          <p className="wb-ppt-muted">表格显示前 80 项分类与 8 个系列；完整数据可在高级编辑中修改。</p>
         )}
       </div>
       <div className="wb-ppt-chart-tools">
@@ -219,8 +183,7 @@ export function ChartForm(props: ChartFormProps): ReactElement {
           disabled={props.disabled}
           onClick={() =>
             edit((next) => {
-              if ((next.categories.length + 1) * next.series.length > 10000)
-                return;
+              if ((next.categories.length + 1) * next.series.length > 10000) return;
               next.categories.push("分类 " + (next.categories.length + 1));
               next.series.forEach((series) => series.values.push(null));
             })
@@ -245,9 +208,7 @@ export function ChartForm(props: ChartFormProps): ReactElement {
           disabled={
             props.disabled ||
             props.current.chart.kind === "pie" ||
-            draft.current.categories.length *
-              (draft.current.series.length + 1) >
-              10000
+            draft.current.categories.length * (draft.current.series.length + 1) > 10000
           }
           onClick={() =>
             edit((next) => {
@@ -303,12 +264,7 @@ export function ChartForm(props: ChartFormProps): ReactElement {
           onInput={(event) => {
             dirty.current = true;
             try {
-              draft.current = cloneData(
-                validateChart(
-                  JSON.parse(event.currentTarget.value),
-                  props.current,
-                ),
-              );
+              draft.current = cloneData(validateChart(JSON.parse(event.currentTarget.value), props.current));
               setGridVersion((value) => value + 1);
             } catch {
               /*Keep incomplete JSON editable until submit.*/

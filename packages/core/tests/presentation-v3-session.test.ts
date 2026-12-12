@@ -384,6 +384,12 @@ it("requires definition authority and projects an accepted global edit only afte
     await direct.editDefinition("slide.0", { kind:"size",size:{...size,width:1234} });
     expect(direct.getStyles().presentation.metadata.presentation.size.width).toEqual(1234);
     await direct.dispose();
+    const denied = createPresentationKernelSession({ actorId:"limited", allowDirectCommit:true, allowDefinitionEdits:false, store:data, clientOptions:{inlineFallback:true} });
+    await denied.open();
+    expect(denied.runAffectsDefinitions("direct")).toBe(true);
+    await expect(denied.revertAgentRun("direct")).rejects.toThrow(/permission/);
+    expect(denied.getStyles().presentation.metadata.presentation.size.width).toBe(1234);
+    await denied.dispose();
     const reviewer = createPresentationKernelSession({ actorId:"reviewer", allowDirectCommit:true, store:data, clientOptions:{inlineFallback:true} });
     await reviewer.open();
     await reviewer.revertAgentRun("direct");

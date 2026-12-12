@@ -1308,6 +1308,7 @@ export class PresentationKernelSession {
                 const data = ((view.records.dataSets ?? []) as unknown as PresentationMetadata["dataSets"]).find(d => d.dataSetId === next.dataSetId);
                 if (data?.series.length !== 1 || data.series[0]!.values.some(n => n !== null && n < 0)) fail("A pie chart requires one nonnegative series.");
             }
+            if (edit.numberFormat !== undefined && edit.numberFormat !== "General" && !edit.numberFormat.split(";").every(section => !section || /^\(?[#,0]+(?:\.[0#]{1,20})?%?\)?$/.test(section))) fail("Unsupported chart number format.");
             if (edit.title !== undefined) {
                 validText(edit.title);
                 if (current.titleNodeId) tx.deleted(chunkId, current.titleNodeId, true);
@@ -1672,7 +1673,17 @@ export class PresentationKernelSession {
     rejectBranch(branchId: `sug:${string}`): Promise<void> { return this.manage("rejectBranch", branchId); }
     acceptHunk(branchId: `sug:${string}`, hunkId: string): Promise<void> { return this.manage("acceptHunk", branchId, hunkId); }
     rejectHunk(branchId: `sug:${string}`, hunkId: string): Promise<void> { return this.manage("rejectHunk", branchId, hunkId); }
-    revertAgentRun(agentRunId: string): Promise<void> { return this.enqueue(async () => { await this.ensureChunksLoaded([...(this.runs.get(agentRunId) ?? [])]); await this.finish(await this.client.revertAgentRun(agentRunId)); }); }
+    runAffectsDefinitions(agentRunId: string): boolean {
+        return Object.values(this.styles.presentation.catalogOperations ?? {}).some(op => op.agentRunId === agentRunId &&
+            (op.payload.kind === "map-set" || op.payload.kind === "map-delete") && op.payload.key.startsWith(definitionPrefix));
+    }
+    revertAgentRun(agentRunId: string): Promise<void> {
+        return this.enqueue(async () => {
+            if (this.runAffectsDefinitions(agentRunId)) this.assertDefinitionsAllowed();
+            await this.ensureChunksLoaded([...(this.runs.get(agentRunId) ?? [])]);
+            await this.finish(await this.client.revertAgentRun(agentRunId));
+        });
+    }
     async connect(): Promise<void> { this.ready(); if (!this.options.transport || this.connected)
         return; await this.options.transport.connect(this.manifest.documentId); this.connected = true; this.options.transport.sendSyncFrame(encodeSyncFrame({ kind: "stateVector", versionVector: this.history.vector() })); }
     disconnect(): void { this.connected = false; this.options.transport?.disconnect(); }

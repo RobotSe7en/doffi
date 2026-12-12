@@ -27,18 +27,14 @@ export interface PresentationPanelsProps {
   readonly runtime: PresentationRuntime | null;
   readonly children?: ReactNode;
 }
-const useSafeLayoutEffect =
-  typeof document === "undefined" ? useEffect : useLayoutEffect;
+const useSafeLayoutEffect = typeof document === "undefined" ? useEffect : useLayoutEffect;
 interface TableRequest {
   readonly selection: string;
   readonly chunkId: string | undefined;
   readonly id: number;
 }
 let nextDialog = 0;
-export function PresentationPanels({
-  runtime,
-  children,
-}: PresentationPanelsProps): ReactElement {
+export function PresentationPanels({ runtime, children }: PresentationPanelsProps): ReactElement {
   const rail = useRef<HTMLDivElement | null>(null),
     notes = useRef<HTMLTextAreaElement | null>(null),
     inspector = useRef<HTMLElement | null>(null),
@@ -87,8 +83,7 @@ export function PresentationPanels({
     try {
       await task;
     } catch (error) {
-      if (noteOwner.current === owner && notes.current?.value === text)
-        noteDirty.current = true;
+      if (noteOwner.current === owner && notes.current?.value === text) noteDirty.current = true;
       throw error;
     }
   };
@@ -106,7 +101,7 @@ export function PresentationPanels({
     setChartRequest(null);
     const pitch = (small: boolean): number => {
       const size = runtime.editor.session.getStyles().presentation.metadata.presentation.size;
-      return Math.max(small ? 80 : 100, Math.round((small ? 68 : 102) * size.height / size.width) + 23);
+      return Math.max(small ? 80 : 100, Math.round(((small ? 68 : 102) * size.height) / size.width) + 23);
     };
     const r = runtime,
       document = rail.current.ownerDocument,
@@ -126,29 +121,20 @@ export function PresentationPanels({
         },
         imageSource: (sha) =>
           Array.from(
-            r.editor.stage.slide?.querySelectorAll<HTMLImageElement>(
-              "img[data-asset-sha256]",
-            ) ?? [],
-          ).find(
-            (image) =>
-              image.dataset.assetSha256 === sha &&
-              image.complete &&
-              image.naturalWidth > 0,
-          ),
+            r.editor.stage.slide?.querySelectorAll<HTMLImageElement>("img[data-asset-sha256]") ?? [],
+          ).find((image) => image.dataset.assetSha256 === sha && image.complete && image.naturalWidth > 0),
         onError: r.report,
       });
     const decorate = (): void => {
       const state = r.state,
         active = state?.slides[state.activeSlideIndex]?.chunkId;
       if (active) strip.setActive(active);
-      const positions = new Map(state?.slides.map((slide,index)=>[slide.chunkId,{slide,index}]));
-      const catalog = new Map(r.editor.session.getSlides().map(slide=>[slide.chunkId,slide.slide]));
-      for (const item of strip.element.querySelectorAll<HTMLButtonElement>(
-        "[data-slide-chunk-id]",
-      )) {
+      const positions = new Map(state?.slides.map((slide, index) => [slide.chunkId, { slide, index }]));
+      const catalog = new Map(r.editor.session.getSlides().map((slide) => [slide.chunkId, slide.slide]));
+      for (const item of strip.element.querySelectorAll<HTMLButtonElement>("[data-slide-chunk-id]")) {
         const entry = positions.get(item.dataset.slideChunkId!);
         if (!entry) continue;
-        const {slide,index} = entry;
+        const { slide, index } = entry;
         const caption = item.lastElementChild,
           title =
             String(index + 1) +
@@ -159,18 +145,19 @@ export function PresentationPanels({
                 ? (source.name ?? slide.title) + (source.hidden ? "（隐藏）" : "")
                 : slide.title || "幻灯片";
             })();
-        if (caption && caption.textContent !== title)
-          caption.textContent = title;
-        item.title =
-          slide.title +
-          (slide.commentCount ? ` · ${slide.commentCount} 条批注` : "");
-        if (slide.commentCount)
-          item.dataset.commentCount = String(slide.commentCount);
+        if (caption && caption.textContent !== title) caption.textContent = title;
+        item.title = slide.title + (slide.commentCount ? ` · ${slide.commentCount} 条批注` : "");
+        if (slide.commentCount) item.dataset.commentCount = String(slide.commentCount);
         else delete item.dataset.commentCount;
       }
     };
-    const resizeStrip = (): void => { void strip.setViewport(narrow.matches ? 68 : 102,pitch(narrow.matches)).then(decorate).catch(r.report); };
-    narrow.addEventListener("change",resizeStrip);
+    const resizeStrip = (): void => {
+      void strip
+        .setViewport(narrow.matches ? 68 : 102, pitch(narrow.matches))
+        .then(decorate)
+        .catch(r.report);
+    };
+    narrow.addEventListener("change", resizeStrip);
     const observer = new document.defaultView!.MutationObserver(decorate);
     observer.observe(strip.element, { childList: true, subtree: true });
     const off = r.editor.subscribe(decorate);
@@ -181,7 +168,7 @@ export function PresentationPanels({
       disposed.current = true;
       off();
       observer.disconnect();
-      narrow.removeEventListener("change",resizeStrip);
+      narrow.removeEventListener("change", resizeStrip);
       strip.dispose();
       noteComposing.current = false;
     };
@@ -220,18 +207,14 @@ export function PresentationPanels({
       },
       openTableDialog(): void {
         setTableRequest({
-          selection:
-            r.state?.selectedObjects
-              .map((object) => object.nodeId)
-              .join("\u0000") ?? "",
+          selection: r.state?.selectedObjects.map((object) => object.nodeId).join("\u0000") ?? "",
           chunkId: r.editor.stage.activeChunkId,
           id: ++nextDialog,
         });
       },
       openChartDialog(): void {
         const current = source(r.editor);
-        if (!current)
-          throw new DocumentError("InvalidOperation", "请选择一个图表。");
+        if (!current) throw new DocumentError("InvalidOperation", "请选择一个图表。");
         setChartRequest(current);
       },
       dispose,
@@ -248,8 +231,7 @@ export function PresentationPanels({
     } else if (
       !noteDirty.current &&
       !noteComposing.current &&
-      notes.current !==
-        (notes.current.getRootNode() as Document | ShadowRoot).activeElement
+      notes.current !== (notes.current.getRootNode() as Document | ShadowRoot).activeElement
     )
       notes.current.value = state.notes;
   }, [state, chunkId]);
@@ -259,39 +241,21 @@ export function PresentationPanels({
   const chart = runtime && state ? source(runtime.editor, state) : undefined;
   return (
     <>
-      <aside
-        className="wb-ppt-rail"
-        aria-label="幻灯片导航"
-        hidden={state?.presenting}
-      >
+      <aside className="wb-ppt-rail" aria-label="幻灯片导航" hidden={state?.presenting}>
         <div className="wb-ppt-rail-heading">
           幻灯片<span>{state?.slideCount ?? 0}</span>
         </div>
         <div className="wb-ppt-rail-actions">
           {runtime &&
-            [
-              "add-slide",
-              "duplicate-slide",
-              "delete-slide",
-              "slide-up",
-              "slide-down",
-            ].map((id) => (
-              <RibbonTool
-                key={id}
-                commandId={id}
-                target={runtime.registry}
-                onError={runtime.report}
-              />
+            ["add-slide", "duplicate-slide", "delete-slide", "slide-up", "slide-down"].map((id) => (
+              <RibbonTool key={id} commandId={id} target={runtime.registry} onError={runtime.report} />
             ))}
         </div>
         <div ref={rail} className="wb-ppt-thumbnails" />
       </aside>
       <div className="wb-ppt-center">
         {children}
-        <section
-          className="wb-ppt-notes"
-          hidden={state?.presenting || !notesOpen}
-        >
+        <section className="wb-ppt-notes" hidden={state?.presenting || !notesOpen}>
           <div className="wb-ppt-notes-header">
             演讲者备注<span>离开输入框后保存到当前页</span>
           </div>
@@ -301,9 +265,7 @@ export function PresentationPanels({
             placeholder="添加演讲者备注…"
             readOnly={state?.mode !== "edit" || state?.presenting}
             disabled={
-              (!!runtime?.unavailable() && !noteComposing.current) ||
-              !!state?.textEditing?.composing ||
-              !chunkId
+              (!!runtime?.unavailable() && !noteComposing.current) || !!state?.textEditing?.composing || !chunkId
             }
             onInput={() => {
               noteDirty.current = true;
@@ -361,9 +323,21 @@ export function PresentationPanels({
             />
           )}
         </div>
-        <PresentationComments key={chunkId} runtime={runtime} unavailable={unavailable} commentsOpen={commentsOpen} />
+        <PresentationComments
+          key={chunkId}
+          runtime={runtime}
+          unavailable={unavailable}
+          commentsOpen={commentsOpen}
+        />
       </aside>
-      {runtime && settings && <PresentationDefinitionEditor initial={settings.page} runtime={runtime} chunkId={settings.chunkId} close={() => setSettings(null)} />}
+      {runtime && settings && (
+        <PresentationDefinitionEditor
+          initial={settings.page}
+          runtime={runtime}
+          chunkId={settings.chunkId}
+          close={() => setSettings(null)}
+        />
+      )}
       {runtime && tableRequest && (
         <TableDialog
           key={tableRequest.id}
@@ -379,8 +353,7 @@ export function PresentationPanels({
           onClose={() => setChartRequest(null)}
           selectionKey={() => runtime.key()}
           restoreFocus={(_submitted, changed) => {
-            if (!changed && !runtime.disposed)
-              runtime.editor.element.focus({ preventScroll: true });
+            if (!changed && !runtime.disposed) runtime.editor.element.focus({ preventScroll: true });
           }}
           onSubmit={() => chartSubmit.current?.() ?? Promise.resolve()}
         >
@@ -401,11 +374,7 @@ interface TableDialogProps {
   readonly request: TableRequest;
   readonly onClose: () => void;
 }
-function TableDialog({
-  runtime,
-  request,
-  onClose,
-}: TableDialogProps): ReactElement {
+function TableDialog({ runtime, request, onClose }: TableDialogProps): ReactElement {
   const rows = useRef<HTMLInputElement | null>(null),
     columns = useRef<HTMLInputElement | null>(null),
     inserted = useRef<string | undefined>(undefined);
@@ -414,19 +383,10 @@ function TableDialog({
       open
       title="插入表格"
       onClose={onClose}
-      selectionKey={() =>
-        runtime.state?.selectedObjects
-          .map((object) => object.nodeId)
-          .join("\u0000")
-      }
+      selectionKey={() => runtime.state?.selectedObjects.map((object) => object.nodeId).join("\u0000")}
       restoreFocus={(submitted, changed) => {
-        const selection = runtime.state?.selectedObjects
-          .map((object) => object.nodeId)
-          .join("\u0000");
-        if (
-          (!changed || (submitted && selection === inserted.current)) &&
-          !runtime.disposed
-        )
+        const selection = runtime.state?.selectedObjects.map((object) => object.nodeId).join("\u0000");
+        if ((!changed || (submitted && selection === inserted.current)) && !runtime.disposed)
           runtime.editor.element.focus({ preventScroll: true });
       }}
       onSubmit={async () => {
@@ -440,49 +400,24 @@ function TableDialog({
           column < 1 ||
           column > 100
         )
-          throw new DocumentError(
-            "InvalidOperation",
-            "行列数须为 1～100 的整数。",
-          );
+          throw new DocumentError("InvalidOperation", "行列数须为 1～100 的整数。");
         await runtime.run(async () => {
           if (
-            request.selection !==
-              runtime.state?.selectedObjects
-                .map((object) => object.nodeId)
-                .join("\u0000") ||
+            request.selection !== runtime.state?.selectedObjects.map((object) => object.nodeId).join("\u0000") ||
             request.chunkId !== runtime.editor.stage.activeChunkId
           )
-            throw new DocumentError(
-              "RevisionConflict",
-              "插入表格期间选区已改变。",
-            );
+            throw new DocumentError("RevisionConflict", "插入表格期间选区已改变。");
           inserted.current = await runtime.editor.insertTable(row, column);
         });
       }}
     >
       <label>
         表格行数
-        <input
-          ref={rows}
-          type="number"
-          aria-label="表格行数"
-          min={1}
-          max={100}
-          required
-          defaultValue="2"
-        />
+        <input ref={rows} type="number" aria-label="表格行数" min={1} max={100} required defaultValue="2" />
       </label>
       <label>
         表格列数
-        <input
-          ref={columns}
-          type="number"
-          aria-label="表格列数"
-          min={1}
-          max={100}
-          required
-          defaultValue="2"
-        />
+        <input ref={columns} type="number" aria-label="表格列数" min={1} max={100} required defaultValue="2" />
       </label>
     </OfficeDialog>
   );

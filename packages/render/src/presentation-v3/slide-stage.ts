@@ -277,7 +277,7 @@ export class PresentationV3Stage {
         assets: styles.presentation.assets,
         media: this.media,
         generation: mediaGeneration,
-        observeMedia: (work, element) => this.observeMedia(work, element),
+        observeMedia: (work, element) => this.observeMedia(work, element, mediaGeneration),
         insertBefore: this.interactionLayer,
       });
       if (this.documentPlane) {
@@ -427,9 +427,10 @@ export class PresentationV3Stage {
     this.work = operation;
     await operation;
   }
-  private observeMedia(work: Promise<unknown>, element: HTMLElement): void {
+  private observeMedia(work: Promise<unknown>, element: HTMLElement, generation: number): void {
     const safe = work.catch((error) => {
-      if (!this.disposed && element.isConnected) {
+      // An old page can remain mounted while its replacement is loading fonts.
+      if (!this.disposed && generation === this.media.activeGeneration && element.isConnected) {
         element.dataset.mediaError = "true";
         element.setAttribute("aria-label", "媒体不可用");
         this.options.onError?.(error);
