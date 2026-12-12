@@ -1,4 +1,5 @@
-import { editWorkbookDrawing, drawingEditSchema, rewriteDrawingSeries, type WorkbookDrawingEdit } from "./drawings.js";
+import { transferDrawings, drawingSources, type DrawingTransfer } from "./drawing-transfer.js";
+import { applyChartEdit, editWorkbookDrawing, drawingEditSchema, rewriteDrawingSeries, type WorkbookDrawingEdit } from "./drawings.js";
 import { planTable, tableEditSchema, tableReferences, type WorkbookTableEdit } from "./tables.js";
 import { editWorkbookLink, hyperlinkEditSchema, type WorkbookHyperlinkEdit } from "./hyperlinks.js";
 import { clearContent, planContentTransfer, destinationArea, containsPoint, encloses, overlap } from "./range-content.js";
@@ -537,6 +538,38 @@ export class WorkbookKernelSession {
         };
         let budget = 25000;
         for (const t of targets) {
+            if (t.kind === "object") {
+                const shared = this.engine.shared;
+                const native = shared.nativeMetadata as unknown as import("../contracts/workbook.js").WorkbookMetadata;
+                const sources = drawingSources(native, shared.sheets);
+                const object = sources.objects.find(o => o.nodeId === t.nodeId);
+                if (!object) throw new DocumentError("InvalidOperation", "Unknown drawing object.");
+                const sheet = this.engine.sheet(object.sheetId);
+                const change = sheet.drawingChanges?.find(d => d.nodeId === object.nodeId);
+                let anchor = change?.anchor ?? object.anchor;
+                for (const edit of shared.axisEdits?.slice(change?.anchor ? change.axis : 0) ?? [])
+                    if (edit.sheetId === object.sheetId) anchor = shiftWorkbookV3DrawingAnchor(anchor, edit, "object:" + object.nodeId);
+                const at = anchor.kind === "absolute" ? { row: 0, column: 0 } : anchor.from;
+                if (t.chunkId !== workbookTileId(object.sheetId, at.row >>> 8, at.column >>> 5))
+                    throw new DocumentError("InvalidOperation", "Drawing target does not match the anchor tile.");
+                const record: Record<string, KernelValue> = {
+                    object: ownWorkbookRecord({ ...object, anchor } as unknown as KernelValue),
+                    changes: change ? ownWorkbookRecord(change as unknown as KernelValue) : null,
+                };
+                const chart = sources.charts.find(c => c.nodeId === object.nodeId);
+                if (chart) {
+                    const model = change?.chart ? applyChartEdit(chart, change.chart) : chart;
+                    const vector = (v: import("../contracts/workbook.js").WorkbookChartVector) => "expression" in v ?
+                        { expression: v.expression, valueType: v.valueType } : { kind: "literal", count: v.count, valueType: v.valueType };
+                    if ((budget -= model.series.length) < 0) throw new DocumentError("ResourceLimitExceeded", "Too many chart series.");
+                    record.chart = ownWorkbookRecord({ chartId: model.chartId, kind: model.kind, title: model.title ?? "",
+                        ...(model.categories ? { categories: vector(model.categories) } : {}),
+                        series: model.series.map(s => ({ seriesId: s.seriesId, values: vector(s.values) })),
+                    } as unknown as KernelValue);
+                }
+                group(t.chunkId)[t.nodeId] = record;
+                continue;
+            }
             if (t.kind === "definition") {
                 const value = workbookSemanticDefinition(this.sharedStyles, t.definition, t.id, t.sheetId);
                 if (value === undefined) throw new DocumentError("InvalidOperation", "Unknown workbook definition.");
@@ -1200,9 +1233,12 @@ export class WorkbookKernelSession {
             return inherited ? { ...mapping, sourceTableId: inherited.sourceTableId, columns: mapping.columns.map(column => ({ ...column, sourceColumnId: inherited.columns.find(previous => previous.columnId === column.sourceColumnId)?.sourceColumnId ?? column.sourceColumnId })) } : mapping;
         });
         const comments = cloneWorkbookComments(source, catalog.axisEdits);
-        const { nativePart, sourceNativePart, ...base } = source, added = { ...base, sheetId: addedId, name, tileIds: [],
+        const { nativePart, sourceNativePart, drawingChanges: _edits, drawingCopies: _copies, drawingOrder: _order,
+            drawingRemovals: _removed, objectHyperlinks: _links, ...base } = source, added = { ...base, sheetId: addedId, name, tileIds: [],
             ...(comments.length ? { commentThreads: comments, commentAxis: catalog.axisEdits.length, commentsChanged: true } : {}), ...((nativePart ?? sourceNativePart) ? { sourceNativePart: nativePart ?? sourceNativePart } : {}), metadata: plan.metadata as unknown as KernelValue, copiedTableSources };
-        await this.structuralEdit(before => { const sheets = [...before.sheets], at = config.beforeSheetId === undefined ? sheets.length : sheets.findIndex(sheet => sheet.sheetId === config.beforeSheetId); sheets.splice(at, 0, added); return { ...before, sheets, definedNames: [...before.definedNames as unknown as KernelValue[], ...plan.names as unknown as KernelValue[]], axisSizes: [...before.axisSizes, ...before.axisSizes.filter(size => size.sheetId === sheetId).map(size => ({ ...size, sheetId: addedId }))], richTextCells: [...before.richTextCells, ...before.richTextCells.filter(cell => cell.sheetId === sheetId).map(cell => ({ ...cell, sheetId: addedId }))], ...(before.filterOverrides[sheetId] ? { filterOverrides: { ...before.filterOverrides, [addedId]: before.filterOverrides[sheetId]! } } : {}) }; }, undefined, undefined, () => cells); return addedId;
+        await this.structuralEdit(before => { const sheets = [...before.sheets], at = config.beforeSheetId === undefined ? sheets.length : sheets.findIndex(sheet => sheet.sheetId === config.beforeSheetId); sheets.splice(at, 0, added); return this.withTransferredDrawings({ ...before, sheets, definedNames: [...before.definedNames as unknown as KernelValue[], ...plan.names as unknown as KernelValue[]], axisSizes: [...before.axisSizes, ...before.axisSizes.filter(size => size.sheetId === sheetId).map(size => ({ ...size, sheetId: addedId }))], richTextCells: [...before.richTextCells, ...before.richTextCells.filter(cell => cell.sheetId === sheetId).map(cell => ({ ...cell, sheetId: addedId }))], ...(before.filterOverrides[sheetId] ? { filterOverrides: { ...before.filterOverrides, [addedId]: before.filterOverrides[sheetId]! } } : {}) },
+            sheetId, { source: "", target: { sheetId: addedId, row: 0, column: 0 }, cut: false, copySheet: true,
+                rewrite: expression => plan.rewrite(expression, { row: 0, column: 0 }) }); }, undefined, undefined, () => cells); return addedId;
     }
     setAxisHidden(sheetId: string, axis: "row" | "column", indices: readonly number[], hidden: boolean): Promise<void> {
         const owned = [...new Set(indices)];
@@ -2212,7 +2248,9 @@ export class WorkbookKernelSession {
                 put({ sheetId: formula.sheetId, row: formula.row, column: formula.column, cell: { ...cell, formula: expression } });
             }
         }
-        if (plan.catalog !== before) await this.structuralEdit(() => plan.catalog, undefined, undefined, () => [...edits.values()]);
+        const catalog = mode === "all" && options.drawings !== false ?
+            this.withTransferredDrawings(plan.catalog, source.sheetId, { source, target, cut }) : plan.catalog;
+        if (catalog !== before) await this.structuralEdit(() => catalog, undefined, undefined, () => [...edits.values()]);
         else if (edits.size) await this.applyCellEdits([...edits.values()], {}, 250000);
     }
     async undo(): Promise<void> { return this.mutate(() => this.undoNow()); }
@@ -2306,6 +2344,23 @@ export class WorkbookKernelSession {
         const mapped = this.projectProposal(op);
         return { ...mapped, operation: ownOperation(mapped.operation) };
     }
+    private withTransferredDrawings(catalog: WorkbookV3Catalog, sourceId: string, command: DrawingTransfer): WorkbookV3Catalog {
+        const data = this.engine.shared;
+        const native = data.nativeMetadata as unknown as import("../contracts/workbook.js").WorkbookMetadata;
+        if (typeof command.source !== "string" && !native?.objects?.length) return catalog;
+        const projected = projectWorkbookV3Preview(data, this.manifest.documentId, this.viewRevision, this.themeCss);
+        return transferDrawings(catalog, this.engine, projected.metadata.workbook as import("../contracts/workbook.js").WorkbookMetadata,
+            sourceId, command, () => this.appearanceId("drawing"));
+    }
+    transferDrawing(sheetId: string, nodeId: string, target: WorkbookPasteTarget, cut = false): Promise<void> {
+        const command = { kind: "transferDrawing", sheetId, nodeId, target: { ...target }, cut } as const;
+        if (this.options.actorKind === "agent") return this.proposeStructure(command);
+        return this.mutate(() => this.transferDrawingNow(sheetId, nodeId, command.target, cut));
+    }
+    private transferDrawingNow(sheetId: string, source: string, target: WorkbookPasteTarget, cut: boolean): Promise<void> {
+        this.engine.queryAxisPosition(target.sheetId, target.row, target.column);
+        return this.structuralEdit(catalog => this.withTransferredDrawings(catalog, sheetId, { source, target, cut }));
+    }
     editDrawing(sheetId: string, input: WorkbookDrawingEdit): Promise<void> {
         const edit = drawingEditSchema.parse(input);
         if (this.options.actorKind === "agent") return this.proposeStructure({ kind: "drawing", sheetId, edit });
@@ -2352,6 +2407,7 @@ export class WorkbookKernelSession {
                 return;
             }
             case "table": await this.editTableNow(command.sheetId, command.edit); return;
+            case "transferDrawing": return this.transferDrawingNow(command.sheetId, command.nodeId, command.target, command.cut);
             case "drawing": return this.editDrawingNow(command.sheetId, command.edit);
             case "hyperlink": return this.structuralEdit(catalog => editWorkbookLink(catalog, this.engine.shared, command.sheetId, command.edit));
             case "rules":return this.structuralEdit(catalog=>changeRule(catalog,command.sheetId,command.edit));

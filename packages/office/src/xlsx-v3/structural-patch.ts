@@ -1,4 +1,5 @@
 import { nativeFormula } from "./patch.js";
+import { copyWorkbookObjects } from "./drawing-copy.js";
 import { patchWorkbookObjects } from "./object-patch.js";
 import { writeCellLinks, writeObjectLinks } from "./hyperlink-patch.js";
 import { builtInPrintNames,writePrintProperties,writePrintOptions } from "./print-patch.js";
@@ -163,8 +164,8 @@ function refreshCounts(source: string, limits: DocumentReadLimits): string {
 }
 
 const worksheetOrder = ["sheetPr", "dimension", "sheetViews", "sheetFormatPr", "cols", "sheetData", "sheetCalcPr", "sheetProtection", "protectedRanges", "scenarios", "autoFilter", "sortState", "dataConsolidate", "customSheetViews", "mergeCells", "phoneticPr", "conditionalFormatting", "dataValidations", "hyperlinks", "printOptions", "pageMargins", "pageSetup", "headerFooter", "rowBreaks", "colBreaks", "customProperties", "cellWatches", "ignoredErrors", "smartTags", "drawing", "legacyDrawing", "legacyDrawingHF", "picture", "oleObjects", "controls", "webPublishItems", "tableParts", "extLst"];
-function patchWorksheetMetadata(source: string, sheet: WorkbookV3Sheet, limits: DocumentReadLimits, axisChanged=false, hyperlinks?: string, tableParts?: string, rules?:import("./rules-patch.js").WorkbookRuleWriter): string {
-  const metadata = sheet.metadata as unknown as WorkbookSheet | undefined; if (!metadata) return source;
+function patchWorksheetMetadata(source: string, sheet: WorkbookV3Sheet, limits: DocumentReadLimits, axisChanged=false, hyperlinks?: string, tableParts?: string, rules?:import("./rules-patch.js").WorkbookRuleWriter, drawingId?: string): string {
+  const metadata = workbookV3SheetMetadata(sheet);
   const stream = parser(source, limits), slots: { name: string; start: number; end: number }[] = [];
   let depth = 0, prefix = "", rootHead = "", rootEnd = -1, slot: typeof slots[number] | undefined;
   stream.on("opentag", tag => { depth++; const start = source.lastIndexOf("<", stream.position - 1); if (depth === 1) { prefix = tag.prefix ? tag.prefix + ":" : ""; rootHead = source.slice(start, stream.position); } if (depth === 2) { slot = { name: tag.local, start, end: stream.position }; slots.push(slot); } });
@@ -204,6 +205,7 @@ function patchWorksheetMetadata(source: string, sheet: WorkbookV3Sheet, limits: 
   } else for (const selection of elements(view, "selection", S)) deleteXmlAttr(selection, " pane");
   replace("sheetViews", serializeXml(views, undefined, S));
   if ((sheet.printVersion || axisChanged && (metadata.print?.rowBreaks.length || metadata.print?.columnBreaks.length || slots.some(s=>s.name==="rowBreaks" || s.name==="colBreaks"))) && metadata.print) writePrintOptions(metadata.print,prefix,replace);
+  if (drawingId !== undefined) replace("drawing", '<drawing xmlns="' + S + '" xmlns:r="' + R + '" r:id="' + escapeXmlAttr(drawingId) + '"/>');
   if (tableParts !== undefined) replace("tableParts", tableParts);
   patches.sort((a,b)=>a.start-b.start || (a.end-a.start)-(b.end-b.start));
   return applyPatches(source, patches);
@@ -393,13 +395,17 @@ export function patchWorkbookStructure(files: Map<string, Uint8Array>, value: Wo
     }
   };
   native.sheets.forEach(sheet => { if (currentParts.has(sheet.part)) assign(sheet.part, sheet); });
-  const preview = (edits.length || shared.sheets.some(s => s.drawingChanges?.length)) && drawingParts.size ? projectWorkbookV3Preview(shared, "native-export", 0, "") : undefined;
+  const copyObjects = shared.sheets.some(s => s.drawingCopies?.length || s.drawingRemovals?.length);
+  const preview = copyObjects || (edits.length || shared.sheets.some(s => s.drawingChanges?.length)) && drawingParts.size ? projectWorkbookV3Preview(shared, "native-export", 0, "") : undefined;
   for (const [part, owner] of owners) {
     const source = files.get(part); if (!source) continue;
     const patched = patchCoordinates(decodeUtf8(source), owner, edits, renames, limits);
     const sheetId = shared.sheets.find(sheet => sheet.nativePart === owner.part)?.sheetId ?? owner.sheetId;
     files.set(part, encodeUtf8(preview && drawingParts.has(part) ? patchNativeDrawingAnchors(patched, sheetId, preview.metadata.workbook, preview.annotations, limits) : patched));
   }
+  const copyContext = copyObjects ? { files, source: new Map(files), opc, types, collect, limits,
+    workbook: shared.nativeMetadata as unknown as import("@doffi/core").WorkbookMetadata,
+    sheetParts: new Map(native.sheets.map(s => [s.sheetId, s.part])) } : undefined;
   const insertedRows = new Map<string, WorkbookV3AxisSize[]>();
   const customStyles = new Map((shared.nativeMetadata as unknown as import("@doffi/core").WorkbookMetadata)?.tableStyles?.map(style => [style.styleId, style.name]));
   let nextTable = 0;
@@ -448,24 +454,29 @@ export function patchWorkbookStructure(files: Map<string, Uint8Array>, value: Wo
     const links = (sheet.metadata as unknown as WorkbookSheet | undefined)?.hyperlinks ?? [];
     const writeLinks = sheet.hyperlinksChanged || (edits.length || renames.length) && links.some(link => link.location !== undefined);
     const linkXml = writeLinks ? writeCellLinks(files, sheet.nativePart, links, limits) : undefined;
-    if (sheet.drawingChanges && preview) {
-      for (const relation of opc.relationships(sheet.nativePart).values()) if (!relation.external && relation.type === R + "/drawing") {
-        const relations = opc.relationships(relation.target);
-        patchWorkbookObjects(files, relation.target, id => {
+    const copied = copyContext && (sheet.drawingCopies?.length || sheet.drawingRemovals?.length) ?
+      copyWorkbookObjects(sheet, copyContext) : undefined;
+    if (sheet.drawingChanges || sheet.objectHyperlinks) {
+      const drawing = copied?.part ?? opc.related(sheet.nativePart, "drawing");
+      if (drawing && preview && sheet.drawingChanges) {
+        const relations = opc.relationships(drawing);
+        patchWorkbookObjects(files, drawing, id => {
+          const target = copied?.charts.get(id);
+          if (target) return target;
           const item = relations.get(id);
           return item && !item.external && item.type === R + "/chart" ? item.target : undefined;
         }, sheet, preview.metadata.workbook, limits);
       }
-    }
-    if (sheet.objectHyperlinks) {
-      const objects = (shared.nativeMetadata as unknown as { objects?: import("@doffi/core").WorkbookObject[] })?.objects ?? [];
-      for (const relation of opc.relationships(sheet.nativePart).values()) if (!relation.external && relation.type === R + "/drawing")
-        writeObjectLinks(files, relation.target, objects.filter(item => item.sheetId === sheet.sheetId), sheet.objectHyperlinks, limits);
+      if (drawing && sheet.objectHyperlinks) {
+        const objects = (preview?.metadata.workbook.objects ?? (shared.nativeMetadata as unknown as import("@doffi/core").WorkbookMetadata)?.objects ?? [])
+          .filter(o => o.sheetId === sheet.sheetId);
+        writeObjectLinks(files, drawing, objects, sheet.objectHyperlinks, limits);
+      }
     }
     const inserted = insertedAxisDimensions(sheet,shared.axisEdits ?? []);
     const streamed = "nativeRows" in sheet && !!sheet.nativeRows && !sheet.sourceNativePart;
     if (streamed) insertedRows.set(sheet.nativePart, inserted.filter(size=>size.axis==="row"));
-    files.set(sheet.nativePart, encodeUtf8(patchWorksheetAxisSizes(patchWorksheetMetadata(source, sheet, limits, edits.some(edit=>edit.sheetId===sheet.sheetId), linkXml, tableParts, rules), streamed ? inserted.filter(size=>size.axis==="column") : inserted)));
+    files.set(sheet.nativePart, encodeUtf8(patchWorksheetAxisSizes(patchWorksheetMetadata(source, sheet, limits, edits.some(edit=>edit.sheetId===sheet.sheetId), linkXml, tableParts, rules, copied?.relationship), streamed ? inserted.filter(size=>size.axis==="column") : inserted)));
   }
   files.set("[Content_Types].xml", encodeUtf8(serializeXml(types)));
   const reachable = reachableParts(files, limits);

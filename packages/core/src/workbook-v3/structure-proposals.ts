@@ -19,6 +19,8 @@ import { workbookTileId } from "./types.js";
 const sheetId = z.string().min(1), index = z.number().int().min(0).max(1048576);
 const newSheetId = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,239}$/);
 const schema = z.discriminatedUnion("kind", [
+    z.strictObject({kind:z.literal("transferDrawing"), sheetId, nodeId: z.string().min(1), cut: z.boolean(),
+        target: z.strictObject({ sheetId, row: index, column: z.number().int().min(0).lt(16384) })}),
     z.strictObject({kind:z.literal("drawing"), sheetId, edit:drawingEditSchema}),
     z.strictObject({kind:z.literal("table"), sheetId, edit:tableEditSchema}),
     z.strictObject({kind:z.literal("definedName"), sheetId, edit:z.discriminatedUnion("kind", [
@@ -99,7 +101,22 @@ export function rebaseSuggestion(op: OpEnvelope, origin: WorkbookProposalOrigin,
     const payload = op.payload, transition = workbookAxisTransition(origin.axes, current.axisEdits ?? []);
     if (payload.key === "structure") {
         let command = structureProposal(op);
+        if (command.kind === "drawing" || command.kind === "transferDrawing" ||
+            command.kind === "hyperlink" && command.edit.kind === "object") {
+            const nodeId = command.kind === "transferDrawing" ? command.nodeId : "nodeId" in command.edit ? command.edit.nodeId : "";
+            const moved = current.sheets.find(s => s.drawingCopies?.some(copy => copy.nodeId === nodeId));
+            if (moved) command = { ...command, sheetId: moved.sheetId };
+        }
         if (!current.sheets.some(sheet => sheet.sheetId === command.sheetId)) return lost;
+        if (command.kind === "transferDrawing") {
+            const target = command.target;
+            if (!current.sheets.some(s => s.sheetId === target.sheetId)) return lost;
+            for (const edit of transition) if (edit.sheetId === target.sheetId) {
+                const at = workbookV3ShiftIndex(command.target[edit.axis], edit);
+                if (at === undefined) return lost;
+                command = { ...command, target: { ...command.target, [edit.axis]: at } };
+            }
+        }
         const beforeSheetId = "beforeSheetId" in command ? command.beforeSheetId : undefined;
         if (beforeSheetId !== undefined && !current.sheets.some(sheet => sheet.sheetId === beforeSheetId)) return lost;
         for (const edit of transition) {

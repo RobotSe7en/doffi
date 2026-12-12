@@ -7,7 +7,7 @@ import type { ColumnarWorkbookStore } from "./columnar-store.js";
 import type { WorkbookV3Catalog } from "./structure.js";
 
 const color = z.union([z.string().regex(/^#[a-f\d]{6}$/i), z.literal("none")]);
-const fraction = z.number().min(0).lt(1);
+const fraction = z.number().min(0).lt(1).transform(value => Math.round(value * 100000) / 100000);
 const expression = z.string().startsWith("=").min(2).max(8192);
 const text = z.string().max(32767).refine(v => !/[\0-\x08\x0b\x0c\x0e-\x1f]/.test(v));
 const chartEdit = z.strictObject({
@@ -40,8 +40,8 @@ export const drawingChangeSchema = z.strictObject({
 });
 export type WorkbookDrawingChange = z.infer<typeof drawingChangeSchema>;
 
-function motion(store: ColumnarWorkbookStore, sheetId: string, anchor: WorkbookDrawingAnchor,
-    { dxPt = 0, dyPt = 0, dwPt = 0, dhPt = 0 }: NonNullable<WorkbookDrawingEdit["motion"]>, preserveAspect: boolean): WorkbookDrawingAnchor {
+export function moveDrawingAnchor(store: ColumnarWorkbookStore, sheetId: string, anchor: WorkbookDrawingAnchor,
+    { dxPt = 0, dyPt = 0, dwPt = 0, dhPt = 0 }: NonNullable<WorkbookDrawingEdit["motion"]>, preserveAspect: boolean, targetSheetId = sheetId): WorkbookDrawingAnchor {
     const positions = (at: WorkbookDrawingMarker) => {
         const cell = store.queryDrawingPositions(sheetId, [at])[0]!;
         return { x: cell.left * .75 + at.offsetXPt, y: cell.top * .75 + at.offsetYPt };
@@ -58,13 +58,13 @@ function motion(store: ColumnarWorkbookStore, sheetId: string, anchor: WorkbookD
     if (widthPt < 0 || heightPt < 0 || (!widthPt && dwPt) || (!heightPt && dhPt)) throw new DocumentError("InvalidOperation", "绘图尺寸必须大于零。");
     if (anchor.kind === "absolute") return { kind: "absolute", xPt: x, yPt: y, widthPt, heightPt };
     const index = (pixels: number, row: boolean) => {
-        const tree = (row ? store.rowHeights : store.columnWidths).get(sheetId)!;
+        const tree = (row ? store.rowHeights : store.columnWidths).get(targetSheetId)!;
         if (pixels < tree.prefix(tree.length)) return tree.indexAt(pixels);
         // Anchors beyond used cells still have native worksheet coordinates.
         let lo = tree.length - 1, hi = row ? 1048576 : 16384;
         while (lo + 1 < hi) {
             const mid = Math.floor((lo + hi) / 2);
-            const pos = store.queryDrawingPositions(sheetId, [{ row: row ? mid : 0, column: row ? 0 : mid }])[0]!;
+            const pos = store.queryDrawingPositions(targetSheetId, [{ row: row ? mid : 0, column: row ? 0 : mid }])[0]!;
             if ((row ? pos.top : pos.left) > pixels) hi = mid;
             else lo = mid;
         }
@@ -72,7 +72,7 @@ function motion(store: ColumnarWorkbookStore, sheetId: string, anchor: WorkbookD
     };
     const marker = (left: number, top: number) => {
         const row = index(top / .75, true), column = index(left / .75, false);
-        const cell = store.queryDrawingPositions(sheetId, [{ row, column }])[0]!;
+        const cell = store.queryDrawingPositions(targetSheetId, [{ row, column }])[0]!;
         return { row, column, offsetXPt: left - cell.left * .75, offsetYPt: top - cell.top * .75 };
     };
     const from = marker(x, y);
@@ -126,8 +126,10 @@ export function editWorkbookDrawing(catalog: WorkbookV3Catalog, store: ColumnarW
         || (locks?.noRot && style.rotation !== undefined) || (locks?.noCrop && style.crop))
         throw new DocumentError("InvalidOperation", "绘图受保护，无法执行此修改。");
     if ((style.crop && object.kind !== "image") || (chart && object.kind !== "chart")) throw new DocumentError("InvalidOperation", "绘图类型不匹配。");
+    if (chart && chart.title !== undefined && locks?.noTextEdit)
+        throw new DocumentError("InvalidOperation", "图表标题已锁定。");
     const change: WorkbookDrawingChange = { ...prior, ...style, version, axis: catalog.axisEdits.length };
-    if (delta || prior?.anchor) change.anchor = delta ? motion(store, sheetId, object.anchor, delta, !!locks?.noChangeAspect) : object.anchor;
+    if (delta || prior?.anchor) change.anchor = delta ? moveDrawingAnchor(store, sheetId, object.anchor, delta, !!locks?.noChangeAspect) : object.anchor;
     if (chart && object.kind === "chart") {
         const source = workbook.charts?.find(c => c.chartId === object.chartId);
         if (!source) throw new DocumentError("RevisionConflict", "图表已删除。");
@@ -204,8 +206,31 @@ function segments(source: string): Segment[] {
 }
 
 export function projectDrawingContent(source: string | undefined, sheets: WorkbookV3Catalog["sheets"],
-    changes: ReadonlyMap<string, WorkbookDrawingChange>, nativeCharts: WorkbookChart[] = []): string | undefined {
-    if (!source || !changes.size && !sheets.some(s => s.drawingOrder)) return source;
+    changes: ReadonlyMap<string, WorkbookDrawingChange>, nativeCharts: WorkbookChart[] = [], deleted: string[] = []): string | undefined {
+    if (!source || !changes.size && !deleted.length && !sheets.some(s => s.drawingOrder)) return source;
+    const copies = sheets.flatMap(s => s.drawingCopies ?? []);
+    if (copies.length || deleted.length || sheets.some(s => s.drawingRemovals?.length)) {
+        const original = segments(source);
+        const roots = new Map(original.map(s => [s.id, s]));
+        const removed = new Set([...deleted, ...sheets.flatMap(s => s.drawingRemovals ?? [])]);
+        const additions: string[] = [];
+        for (const copy of copies) {
+            const segment = roots.get(copy.sourceNodeId);
+            if (!segment) throw new DocumentError("InvalidDocument", "复制的绘图缺少源节点。");
+            const html = source.slice(segment.start, segment.end);
+            additions.push(copy.sourceNodeId === copy.nodeId ? html :
+                html.replace(/ data-node-id="([^"]+)"/g, (_, id: string) => ' data-node-id="' +
+                    escapeText(copy.nodeId) + (id === copy.sourceNodeId ? "" : "-" + id) + '"'));
+        }
+        const parts: string[] = [];
+        let start = 0;
+        for (const root of original) {
+            parts.push(source.slice(start, root.start));
+            if (!removed.has(root.id)) parts.push(source.slice(root.start, root.end));
+            start = root.end;
+        }
+        source = parts.join("") + additions.join("") + source.slice(start);
+    }
     const roots = segments(source);
     const replacements = new Map<string, string>();
     const order = new Map<string, string>();
