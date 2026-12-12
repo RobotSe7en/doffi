@@ -155,3 +155,80 @@ it("materializes the surviving empty sheet catalog tile before flush", async () 
   const next = createWorkbookKernelSession({ store, actorId: "next", clientOptions: { inlineFallback: true } }); await next.open();
   await next.ensureChunksLoaded([added + ".t0.0"]); expect((await next.readFilterState(added))!.state.autoFilter).toBeNull(); expect(next.getStyles().workbook.sheets[0]!.tileIds).toEqual(["s2.t0.0"]); await next.dispose();
 });
+
+it("rebases cold suggestions across tiles, preserves unrelated branches and restores anchors after undo and reopen", async () => {
+  const store = await fixture();
+  const session = createWorkbookKernelSession({ store, actorId: "human", clientOptions: { inlineFallback: true } });
+  const branch = "sug:remap", unrelated = "sug:other";
+  await session.open();
+  await session.setCell("s1", 255, 0, { value: null, formula: "=A1+1" }, { branchId: branch });
+  await session.setCell("s2", 300, 1, { value: 55 }, { branchId: unrelated });
+  const hunk = "human:1";
+  await session.insertRows("s1", 0, 2);
+  expect(session.suggestions(branch)[0]).toMatchObject({ chunkId: "s1.t1.0", payload: { value: { row: 257, cell: { formula: "=(A3+1)" } } } });
+  expect(session.suggestions(unrelated)[0]).toMatchObject({ chunkId: "s2.t1.0", payload: { value: { row: 300 } } });
+  await session.deleteRows("s1", 257);
+  expect((await session.readSuggestionAnchor(branch, hunk))?.state).toBe("needs_reanchor");
+  await expect(session.acceptBranch(branch)).rejects.toMatchObject({ code: "RevisionConflict" });
+  await session.undo();
+  expect((await session.readSuggestionAnchor(branch, hunk))?.state).toBe("ready");
+  await session.flush(); await session.dispose();
+  const next = createWorkbookKernelSession({ store, actorId: "next", clientOptions: { inlineFallback: true } });
+  try {
+    await next.open();
+    expect(next.suggestions(branch)[0]).toMatchObject({ chunkId: "s1.t1.0", payload: { value: { row: 257 } } });
+    await next.acceptHunk(branch, hunk);
+    expect((await next.getCell("s1", 257, 0)).value).toBe(3);
+    expect(next.suggestions(branch)).toHaveLength(0);
+    expect(next.suggestions(unrelated)).toHaveLength(1);
+    await next.rejectBranch(unrelated);
+    await next.flush();
+  } finally { await next.dispose(); }
+  const last = createWorkbookKernelSession({ store, actorId: "last", clientOptions: { inlineFallback: true } });
+  try {
+    await last.open();
+    await last.ensureChunksLoaded(["s1.t0.0", "s1.t1.0", "s2.t1.0"]);
+    expect(last.suggestions()).toHaveLength(0);
+    expect((await last.getCell("s1", 257, 0)).value).toBe(3);
+  } finally { await last.dispose(); }
+});
+
+it("requires human review for structural intent, commits a mixed branch once, compensates the run and permits owner withdrawal", async () => {
+  const batches: import("../src/kernel/types.js").OpEnvelope[][] = [];
+  const agent = createWorkbookKernelSession({ store: await fixture(), actorId: "agent", actorKind: "agent", clientOptions: { inlineFallback: true },
+    onLocalOperations: ops => batches.push([...ops]) });
+  const human = createWorkbookKernelSession({ store: await fixture(), actorId: "human", clientOptions: { inlineFallback: true } });
+  try {
+    await agent.open(); await human.open();
+    await agent.insertRows("s1", 0);
+    expect((await agent.getCell("s1", 0, 0)).value).toBe(2);
+    expect(agent.suggestions("sug:agent")).toHaveLength(1);
+    await expect(agent.acceptBranch("sug:agent")).rejects.toMatchObject({ code: "InvalidOperation" });
+    await agent.rejectBranch("sug:agent");
+    expect(agent.suggestions()).toHaveLength(0);
+    await human.applyRemoteOps(batches.flat());
+    expect(human.suggestions()).toHaveLength(0);
+    const seq = batches.length;
+    await agent.proposeStructure({ kind: "axis", sheetId: "s1", axis: "row", action: "insert", count: 2, index: 0 }, { agentRunId: "batch" });
+    await agent.proposeStructure({ kind: "freeze", sheetId: "s1", rows: 1, columns: 1 }, { agentRunId: "batch" });
+    await agent.setCell("s1", 300, 0, { value: 44 }, { agentRunId: "batch" });
+    await human.applyRemoteOps(batches.slice(seq).flat());
+    expect(human.suggestions("sug:batch")).toHaveLength(3);
+    const changes = vi.fn(); human.onChange(changes);
+    await human.acceptBranch("sug:batch");
+    expect(changes).toHaveBeenCalledTimes(1);
+    expect(human.suggestions()).toHaveLength(0);
+    expect((await human.getCell("s1", 302, 0)).value).toBe(44);
+    expect((await human.querySheetAxisMetrics("s1")).frozenColumns).toBe(1);
+    await human.undo();
+    expect((await human.getCell("s1", 300, 0)).value).toBe(4);
+    expect(human.canUndo).toBe(false);
+    await human.redo();
+    expect((await human.getCell("s1", 302, 0)).value).toBe(44);
+    await human.revertAgentRun("batch");
+    expect((await human.getCell("s1", 300, 0)).value).toBe(4);
+    expect((await human.querySheetAxisMetrics("s1")).frozenColumns).toBe(0);
+    await expect(human.applyRemoteOps([{ ...batches[seq]![0]!, opId: { actor: "rogue", seq: 1 }, branchId: "main" }])).rejects.toThrow();
+    await expect(human.applyRemoteOps([{ ...batches[1]![0]!, opId: { actor: "rogue", seq: 1 } }])).rejects.toThrow(/withdraw/);
+  } finally { await agent.dispose(); await human.dispose(); }
+});

@@ -63,6 +63,11 @@ export interface WorkbookV3Asset {
 export interface WorkbookV3SharedData {
     /** Only the operation-log owners, never the permutation or cell data. */
     readonly rangeChunks?: readonly string[];
+    /** Original identities remain stable even when a proposal crosses a tile. */
+    readonly pendingStructure?: {
+        readonly origins: readonly import("./structure-proposals.js").WorkbookProposalOrigin[];
+        readonly records: readonly import("./structure-proposals.js").WorkbookProposalRecord[];
+    };
     /** Immutable native sheet names used to project references after catalog edits. */
     readonly sourceSheets?: readonly { readonly sheetId: string; readonly name: string }[];
     /** Still-active direct writes whose previous style has been retired. */
