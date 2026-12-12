@@ -40,6 +40,7 @@ export interface WorkbookV3Sheet {
     readonly commentThreads?: readonly import("./comments.js").WorkbookV3CommentThread[];
     readonly commentAxis?: number;
     readonly commentsChanged?: boolean;
+    readonly printVersion?: string;
     readonly sheetId: string;
     readonly name: string;
     readonly rowCount: number;

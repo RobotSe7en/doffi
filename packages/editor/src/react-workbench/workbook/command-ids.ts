@@ -2,6 +2,9 @@ import type { RibbonBindings } from "../ribbon-structure.js";
 
 export const workbookBindings: RibbonBindings = {
   commands: {
+    printSettings:"print-settings",pageBreaks:"print-settings",printGridlines:"print-settings",printHeadings:"print-settings",
+    scaleWidth:"print-settings",scaleHeight:"print-settings",preview:"preview",
+    comments:"comments",newComment:"newComment",newNote:"newNote",deleteComment:"deleteComment",prevComment:"prevComment",nextComment:"nextComment",
     zoom: "zoom", zoom100: "zoom100",
     sortSettings: "sort-settings",
     filters: "filter-settings",

@@ -159,6 +159,7 @@ export type WorkbookWorkbenchProps = Omit<
 > &
   WorkbenchOptions & {
     readonly session: WorkbookKernelSession;
+    readonly commentAuthor?: string;
     readonly styleLabels?: readonly string[];
     readonly agentRunIds?: readonly string[];
     readonly onWorkbenchChange?: (

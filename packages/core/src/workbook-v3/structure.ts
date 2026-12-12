@@ -1,3 +1,4 @@
+import { shiftWorkbookPrint } from "./print.js";
 import { threadSchema } from "./comments.js";
 import { WorkbookCellStylesSchema } from "../contracts/workbook-cell-styles.js";
 import { encodeThemeCss } from "../chunk-package/codec.js";
@@ -143,6 +144,10 @@ export function workbookV3ShiftMetadata(value: KernelValue, edit: WorkbookV3Axis
   if (ownOrigin && typeof ownOrigin.row === "number" && typeof ownOrigin.column === "number") origin = ownOrigin;
   const result: Record<string, KernelValue> = {};
   for (const [key, item] of Object.entries(object)) {
+    if (edit && key === "print" && item) {
+      result.print = shiftWorkbookPrint(item as unknown as import("../contracts/workbook.js").WorkbookPrint,edit) as unknown as KernelValue;
+      continue;
+    }
     if (edit && key === "frozen" && item && typeof item === "object" && !Array.isArray(item)) {
       const frozen = item as { rows: number; columns: number }, key = edit.axis === "row" ? "rows" : "columns", boundary = frozen[key];
       const shift = edit.index < boundary ? edit.action === "insert" ? edit.count : -Math.min(edit.count, boundary - edit.index) : 0;

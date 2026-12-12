@@ -1,3 +1,4 @@
+import { WorkbookComments } from "./WorkbookComments.js";
 import { OfficeRibbonCatalog } from "../OfficeRibbonCatalog.js";
 import { OfficeRibbonMenu } from "../OfficeRibbonMenu.js";
 import { completeRibbonTabs } from "../ribbon-tabs.js";
@@ -269,6 +270,7 @@ export function WorkbookWorkbench(props: WorkbookWorkbenchProps): ReactElement {
             aria-label="Workbook v3 文档画布"
           />
           {c && <WorkbookFindPanel controller={c} />}
+          {c && <WorkbookComments controller={c} />}
         </div>
         {c && (
           <>

@@ -80,3 +80,24 @@ describe("Node v3 managed Chromium whole-document rendering", () => {
         expect(events).toEqual(["browser-open", "context-open", "context-close", "browser-close"]);
     });
 });
+
+it("uses the same edited landscape paper in the PDF media box and PNG pixels",async()=>{
+    const {createWorkbookKernelSession,defaultWorkbookPrint}=await import("@doffi/core");
+    const store=await nativeStore("xlsx","xlsx/01-values-text.xlsx");
+    const session=createWorkbookKernelSession({store,actorId:"page-settings",clientOptions:{inlineFallback:true}});
+    try {
+        await session.open();
+        const id=session.getStyles().workbook.sheets[0]!.sheetId;
+        await session.setPrintSettings(id,{...defaultWorkbookPrint(),paper:{widthPt:612,heightPt:792},
+            orientation:"landscape",headings:true,gridLines:true,areas:[{from:{row:0,column:0},to:{row:4,column:3}}],
+            scale:{kind:"fit",width:1,height:1}});
+        await session.flush();
+    } finally {await session.dispose();}
+    const pdf=await renderToPdfPng(store,settings);
+    expect(pdf.report.pages).toHaveLength(1);
+    expect(pdf.report.pages[0]!.setup).toMatchObject({width:792,height:612});
+    expect(Buffer.from(pdf.bytes).toString("latin1")).toMatch(/\/MediaBox\s*\[0 0 792 612\]/);
+    const png=await renderToPdfPng(store,{...settings,format:"png",pageIndex:0});
+    const data=new DataView(png.bytes.buffer,png.bytes.byteOffset,png.bytes.length);
+    expect([data.getUint32(16),data.getUint32(20)]).toEqual([1056,816]);
+},60000);
