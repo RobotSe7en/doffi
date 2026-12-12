@@ -42,7 +42,10 @@ export function drawingEntries(view: WordChunkView): readonly DrawingEntry[] {
     for (const run of node.runs ?? []) if (run.embed) source(run.embed.source, storyRootId);
     for (const child of node.children) visit(child, storyRootId);
   };
-  if (definitions.size) for (const block of view.blocks) visit(block);
+  if (definitions.size) {
+    for (const block of view.blocks) visit(block);
+    for (const node of view.nodes.values()) if (node.kind === "story" && !view.blocks.includes(node)) visit(node);
+  }
   summaries.set(view, entries);
   return entries;
 }

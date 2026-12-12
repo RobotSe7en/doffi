@@ -85,6 +85,12 @@ export function overlayWordParity(base: WordStyles, current: WordStyles, records
       if (word[key] !== undefined && equalDefinition(prior[key], word[key]))
         (word as unknown as Record<string,unknown>)[key] = prior[key];
   }
+  // Keep referential identity for untouched sections so a header change in
+  // one section cannot trigger a geometry reset in every following section.
+  for (const [index, section] of sections.entries()) {
+    const priorSection = current.word.metadata.sections[index];
+    if (priorSection && equalDefinition(priorSection, section)) sections[index] = priorSection as DocumentSection;
+  }
   const metadata = { ...current.word.metadata, sections: equalDefinition(current.word.metadata.sections, sections)
     ? current.word.metadata.sections : sections, word };
   // Optional source metadata stays absent. An own undefined value is invalid

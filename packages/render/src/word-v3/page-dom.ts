@@ -218,7 +218,7 @@ export class WordPagePainter {
         view, descriptor: descriptors[index]!,
         blocks: story ? [view.nodes.get(story.rootNodeId)].filter((node): node is WordNodeView => !!node) : view.blocks,
       }));
-      stories.push({ kind, id, parts });
+      if (parts.some(part => part.blocks.length)) stories.push({ kind, id, parts });
       values.push(kind, id, story?.rootNodeId, ...views);
     }
     return { styles, section, stories, signature: values };

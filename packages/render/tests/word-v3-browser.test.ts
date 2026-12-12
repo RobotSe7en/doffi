@@ -33,6 +33,30 @@ async function install(source: InMemoryChunkStore): Promise<void> {
   }, await wordStoreData(source));
 }
 describe("Word v3 actual Chromium", () => {
+  it("bounds background paint fragments and clean projections and rehydrates a revisit", async () => {
+    await install(await store(plan(Array.from({length: 64}, (_,i) => `<p data-node-id="p${i}" style="break-before:page">cold page ${i}</p>`).join(""),1,1,true)));
+    const result = await harness.page.evaluate<Record<string, number>>(`(async()=>{
+      const api=window.wordV3,session=api.createWordKernelSession({actorId:"eviction",store:window.testStore,clientOptions:{inlineFallback:true}});
+      await session.open();
+      const host=document.getElementById("host"),canvas=new api.VirtualizedWordCanvas(host,session,{fonts:window.wordV3Fonts,background:false});
+      try {
+        await canvas.ready;
+        for(const id of canvas.layout.chunkIds) await canvas.measurePool.request(id,"background");
+        await session.idle();
+        const loaded=session.loadedChunkIds.length, paint=canvas.measurePool.measuredChunkIds.length;
+        const id=canvas.layout.chunkIds.find(id=>!session.getChunk(id));
+        if(!id) throw new Error("No cold chunk left");
+        await canvas.jumpToPage(canvas.layout.firstPageForChunk(id)); await canvas.syncViewport();
+        return { loaded,paint,revisited:Number(!!session.getChunk(id)),nodes:canvas.stage.getRootNode().querySelectorAll("*").length, stories:canvas.stage.querySelectorAll(".sdk-page-story").length };
+      }finally{canvas.dispose();await session.dispose();host.replaceChildren()}
+    })()`);
+    expect(result.loaded).toBeLessThan(48);
+    expect(result.paint).toBeLessThanOrEqual(32);
+    expect(result.revisited).toBe(1);
+    expect(result.nodes).toBeLessThan(8000);
+    expect(result.stories).toBe(0);
+  }, 30000);
+
   it("composes words-only underline through section flows before and after an edit", async () => {
     const files = new Map(readDocumentZip(new Uint8Array(await readFile(new URL("../../../examples/docx/01-text-numbering.docx", import.meta.url)))));
     files.set("word/document.xml", enc.encode(dec.decode(files.get("word/document.xml")!).replace(/<w:body>[\s\S]*<\/w:body>/, '<w:body><w:p><w:r><w:rPr><w:u w:val="words"/></w:rPr><w:t>Alpha Beta</w:t></w:r></w:p></w:body>')));

@@ -78,7 +78,10 @@ export class WordLayoutIndex {
   private readonly sectionGroups = new Map<number, number>();
   private readonly bookmarkBlocks = new Map<string, { readonly chunkId: string; readonly blockId: string }>();
   get draft(): boolean { return this.view.draftWidthPx !== undefined || !!this.view.continuous; }
-  constructor(readonly shared: WordSharedData, readonly view: WordLayoutViewOptions = {}) {
+  private source: WordSharedData;
+  get shared(): WordSharedData { return this.source; }
+  constructor(shared: WordSharedData, readonly view: WordLayoutViewOptions = {}) {
+    this.source = shared;
     if (view.draftWidthPx !== undefined && (!Number.isFinite(view.draftWidthPx) || view.draftWidthPx <= 0)) throw new DocumentError("InvalidOperation", "Invalid draft width.");
     for (const descriptor of shared.chunks) {
       if (descriptor.sectionIndex === undefined) continue;
@@ -108,6 +111,31 @@ export class WordLayoutIndex {
     this.groupHeights = new Fenwick(this.groups.map((g, i) => this.groupPages.values[i]! * g.pitch));
     this.chunkIds = [...this.entries.keys()];
     for (const target of Object.values(shared.bookmarkTargets ?? {})) this.bookmarkBlocks.set(target.startNodeId, { chunkId: target.chunkId, blockId: target.blockNodeId });
+  }
+  /** Update only changed physical section groups. Prefix trees preserve the
+   * measured height and exact source/block offsets of every other group.
+   * A structural remap or one shared draft flow needs a new index. */
+  updateSections(shared: WordSharedData): readonly string[] | undefined {
+    const previous = this.source.metadata, next = shared.metadata;
+    if (this.draft || previous.sections.length !== next.sections.length ||
+        previous.sections.some((section, i) => section.sectionId !== next.sections[i]?.sectionId)) return;
+    const affected: string[] = [];
+    for (const [index, group] of this.groups.entries()) {
+      const before = previous.sections[group.sectionIndex]!, section = next.sections[group.sectionIndex]!;
+      if (before === section && previous.pageSetup === next.pageSetup) continue;
+      group.setup = wordPageSetup(section, next.pageSetup);
+      group.pitch = wordPx(group.setup.height) + WORD_V3_PAGE_GAP;
+      const pages = Math.max(1, Math.ceil((group.heights.total() - .001) / group.pitch));
+      this.groupPages.set(index, pages);
+      this.groupHeights.set(index, pages * group.pitch);
+      for (const entry of group.entries) {
+        entry.metrics = { ...entry.metrics, estimated: true };
+        affected.push(entry.descriptor.chunkId);
+      }
+    }
+    this.source = shared;
+    if (affected.length) this.metricsVersion++;
+    return affected;
   }
   private entry(id: string): Entry { const value = this.entries.get(id); if (!value) throw new DocumentError("InvalidOperation", "Unknown body chunk."); return value; }
   hasChunk(id: string): boolean { return this.entries.has(id); }

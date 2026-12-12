@@ -67,3 +67,20 @@ it("keeps terminal zero-height field anchors on their own section's last physica
   expect(layout.pageCount()).toBe(2);expect(layout.firstPageForChunk("field")).toBe(0);expect(wordV3NodePage(layout,"field","xe")).toBe(0);expect(layout.firstPageForChunk("next")).toBe(1);
   layout.updateChunkMetrics("body",exact(pitch*2,2));expect(wordV3NodePage(layout,"field","xe")).toBe(1);expect(layout.firstPageForChunk("next")).toBe(2);
 });
+
+it("retains measured source and block metrics outside an edited physical section", () => {
+  const source = index(1).shared, section = source.metadata.sections[0]!;
+  const second = { ...section, sectionId: "second", rootNodeId: "second-root" };
+  const shared = { ...source, metadata:{ ...source.metadata, sections:[section, second] }, chunks:[
+    { ...source.chunks[0]!, chunkId:"body", sectionIndex:0 }, { ...source.chunks[0]!,chunkId:"other", sectionIndex:1 },
+  ] };
+  const layout = new WordLayoutIndex(shared);
+  for (const id of layout.chunkIds) layout.updateChunkMetrics(id, exact(layout.pitchForChunk(id),1));
+  const retained = layout.getChunk("body");
+  const changed = { ...second, pageSetup: { ...shared.metadata.pageSetup, height: 470 }, headers:{default:"h"} };
+  expect(layout.updateSections({...shared,metadata:{...shared.metadata,sections:[section,changed]}})).toEqual(["other"]);
+  expect(layout.getChunk("body")).toBe(retained);
+  expect(layout.setupForChunk("other").height).toBe(470);
+  expect(layout.page(1).hasHeader).toBe(true);
+  expect(layout.getChunk("other").estimated).toBe(true);
+});

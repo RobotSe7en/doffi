@@ -306,6 +306,29 @@ export class OffscreenMeasurePool {
     return [...ids];
   }
   get pendingCount(): number { return this.jobs.size; }
+  /** LayoutIndex keeps lightweight page/line offsets. Revisit an evicted
+   * physical source through request(), which reconstructs its paint tree. */
+  releasePaintCache(retained: ReadonlySet<string>, limit = 32): string[] {
+    if (this.results.size <= limit) return [];
+    const ids: string[] = [];
+    for (const id of this.results.keys()) {
+      if (this.results.size <= limit) break;
+      if (retained.has(id) || this.jobs.has(id) || this.sweepLeases.has(id)) continue;
+      this.dropReflow(id);
+      this.measuredSources.delete(id);
+      this.results.delete(id);
+      this.floatingTableContexts.delete(id);
+      for (const [key, proof] of this.tocLabels) if (proof.chunkId === id) this.tocLabels.delete(key);
+      ids.push(id);
+    }
+    return ids;
+  }
+  protectedSources(): Set<string> {
+    const ids = new Set([...this.jobs.keys(), ...this.sweepLeases.keys(), ...this.results.keys()]);
+    for (const [id, dependents] of this.dependents)
+      if ([...dependents].some(owner => ids.has(owner))) ids.add(id);
+    return ids;
+  }
   get measuredChunkIds(): readonly string[] { return [...this.results.keys()]; }
   get(chunkId: string): WordMeasuredChunk | undefined { return this.results.get(chunkId); }
   tryPatchTocLabels(fieldId: string, labels: ReadonlyMap<string, string>): boolean {

@@ -316,6 +316,8 @@ export class WordKernelSession {
   private readonly loaded = new Map<string, Loaded>();
   private readonly chunkOrder = new Map<string, number>();
   private readonly definitionRecords = new Map<string, readonly WordRecord[]>();
+  private readonly readPins = new Set<() => ReadonlySet<string>>();
+  private readonly releasing = new Map<string, Promise<boolean>>();
   private readonly pendingLoads = new Map<string, Promise<WordChunkView>>();
   private manifest!: ChunkManifest;
   private styles!: WordStyles;
@@ -486,7 +488,37 @@ export class WordKernelSession {
       result.push(await this.ensure(id));
     return result;
   }
+  /** Viewports and editors own their live endpoints. A concurrent scan never
+   * releases an input surface or an in-flight measurement. */
+  protectReadChunks(collect: () => ReadonlySet<string>): () => void {
+    this.readPins.add(collect);
+    return () => { this.readPins.delete(collect); };
+  }
+  /** Drop only unchanged snapshots. Kernel owns the authoritative dirty,
+   * branch and unresolved-operation checks. Releases serialize with edits.
+   * A subsequent read waits for the matching worker release and rehydrates. */
+  releaseReadChunks(ids: readonly string[]): Promise<readonly string[]> {
+    return this.enqueue(async () => {
+      if (this.disposed || !this.client.releaseChunk || !ids.length) return [];
+      const released: string[] = [], definition = this.definitionChunk();
+      for (const id of ids) {
+        if (id === definition || !this.loaded.has(id) || this.pendingLoads.has(id) ||
+          this.definitionRecords.has(id) || [...this.readPins].some(collect => collect().has(id))) continue;
+        const release = this.client.releaseChunk(id);
+        this.releasing.set(id, release);
+        try {
+          if (await release) {
+            this.loaded.delete(id);
+            released.push(id);
+          }
+        } finally { this.releasing.delete(id); }
+      }
+      return released;
+    });
+  }
   private async ensure(chunkId: string): Promise<WordChunkView> {
+    const releasing = this.releasing.get(chunkId);
+    if (releasing) await releasing;
     const existing = this.loaded.get(chunkId);
     if (existing)
       return existing.view;
@@ -3010,6 +3042,7 @@ export class WordKernelSession {
     await this.client.dispose();
     this.assetCache.dispose();
     this.loaded.clear();
+    this.readPins.clear();
     this.definitionRecords.clear();
     this.chunkOrder.clear();
     this.pendingLoads.clear();
