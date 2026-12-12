@@ -889,6 +889,7 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
         id: "comment",
         label: "新建批注",
         enabled: () => {
+          if(this.selectedDrawingIds.length)return editor.canComment&&this.selectedDrawingIds.length===1;
           const range = editor.selection.range;
           return (
             editor.canComment && selected() &&
@@ -899,7 +900,7 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
         run: () => {
           this.commentsVisible = true;
           editor.annotations.element.style.display = "";
-          editor.annotations.openComposer();
+          editor.annotations.openComposer(this.selectedDrawingIds[0]??this.inlineImageId());
           this.refresh();
         },
       },
@@ -1036,7 +1037,8 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
     ];
     return commands;
   }
-  inlineImageSelected(): boolean {
+  inlineImageSelected(): boolean { return !!this.inlineImageId(); }
+  inlineImageId(): string | undefined {
     const range = this.editor.selection.range;
     if (
       !range ||
@@ -1044,15 +1046,15 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
       range.anchor.nodeId !== range.focus.nodeId ||
       Math.abs(range.anchor.offset - range.focus.offset) !== 1
     )
-      return false;
+      return undefined;
     const node = this.editor.session
       .getChunk(range.focus.chunkId)
       ?.nodes.get(range.focus.nodeId);
-    return !!node?.runs?.some(
+    return node?.runs?.find(
       (run) =>
         run.embed?.kind === "img" &&
         run.from === Math.min(range.anchor.offset, range.focus.offset),
-    );
+    )?.embed?.source.attributes["data-node-id"];
   }
   canMerge(): boolean {
     const range = this.editor.selection.range,

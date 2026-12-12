@@ -1,3 +1,4 @@
+import { itemKey } from "../kernel/fugue-text.js";
 import { drawingEntry } from "./drawing-directory.js";
 import { wordCssMarks, wordNativeMarkProperties } from "./mark-css.js";
 import { parse, type DefaultTreeAdapterTypes as Tree } from "parse5";
@@ -249,6 +250,7 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
     return { kind: "text", text: "value" in node ? String(node.value) : "" };
   };
   const htmlRoot = tree.childNodes.find(n => element(n) && n.tagName === "html")!;
+  const drawingItems = new Map<string,string>();
   const shell = sourceNode(htmlRoot), kernels = new Map<string, ReturnType<typeof createDocumentKernel>>(), originsByNode = new Map<string, {
     chunkId: string;
     paragraphId: string;
@@ -338,6 +340,8 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
         for (const piece of flattened) {
           if (piece.embed && piece.node) {
             const source = sourceNode(piece.node, descriptor.chunkId) as WordSourceElement, asset = options.assets?.[source.attributes.src ?? ""];
+            if(snapshot.annotations.length && (piece.embed==="img"||piece.embed==="drawing") && source.attributes["data-node-id"])
+              drawingItems.set(itemKey(at(cursor)),source.attributes["data-node-id"]);
             embeds.push({ itemId: at(cursor), kind: piece.embed, source, path: piece.path, ...(asset ? { sha256: asset.sha256, mimeType: asset.mimeType, byteLength: asset.byteLength } : {}) });
           }
           const sourceMarks: Record<string, KernelValue> = {}; let hyperlinkNodeId: string | undefined;
@@ -578,9 +582,13 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
         if(position&&range){const from=text.positions(range.start,range.start)!.to+position.from;resolved.push({from,to:from});}
       }
       const valid = resolved.filter(range => range.to > range.from && range.to <= text.length), anchor: import("../kernel/types.js").ItemRangeAnchor | import("../kernel/types.js").MovableContainerAnchor = resolved.length===1&&resolved[0]!.from===resolved[0]!.to?{kind:"item-range",chunkId,start:text.itemAt(resolved[0]!.from-1),end:text.itemAt(resolved[0]!.from),bias:"after",quoteFallback:"",collapsed:true}:valid.length ? { kind: "item-range", chunkId, start: text.itemAt(valid[0]!.from), end: text.itemAt(valid[valid.length - 1]!.to - 1), bias: "after", quoteFallback: ranges.map(r => r.quote).join(""), originalSpans: valid.flatMap(range => text.deletePayload(range.from, range.to).spans) } : { kind: "node-item", nodeId: ranges[0]?.nodeId ?? nodeId! };
+      // DOCX writes an object comment as the exact atomic range of
+      // its drawing. Recover the movable target instead of a text range.
+      const objectId=anchor.kind==="item-range" && !anchor.collapsed && valid.length===1 && valid[0]!.to===valid[0]!.from+1
+        ? drawingItems.get(itemKey(anchor.start)) : undefined;
       annotationChunks[annotation.annotationId] ??= chunkId;
       (annotationFragments[annotation.annotationId] ??= []).push(chunkId);
-      const value = { annotationId: annotation.annotationId, chunkId, anchor, body: "instruction" in annotation ? annotation.instruction ?? "" : "", status: annotation.status, original: annotation };
+      const value = { annotationId: annotation.annotationId, chunkId, anchor:objectId?{kind:"node-item",nodeId:objectId}:anchor, body: "instruction" in annotation ? annotation.instruction ?? "" : "", status: annotation.status, original: annotation };
       queue(chunkId, { kind: "map-set", nodeId: `annotation:${annotation.annotationId}`, key: "annotation", value: wordValue(value) });
     }
   }

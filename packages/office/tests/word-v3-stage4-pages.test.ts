@@ -243,3 +243,67 @@ it("W09 clones text watermark stories when unlinking sections, then relinks with
     await session.dispose();
   }
 });
+
+it("W14 connects floating objects, reroutes on move, and keeps object comments independent from text", async () => {
+  const { session, store } = await dailyWord(source);
+  try {
+    const geometry = { x: 20, y: 20, width: 90, height: 40, rotation: 0, flipH: false, flipV: false };
+    const layout = { mode: "floating", horizontal: "column", vertical: "paragraph", wrap: "none" } as const;
+    const left = await session.insertWordDrawing("p0", 0, {
+      geometry,
+      layout,
+      object: { kind: "shape", preset: "rect" },
+    });
+    const right = await session.insertWordDrawing("p0", 1, {
+      geometry: { ...geometry, x: 240 },
+      layout,
+      object: { kind: "textBox", text: "右侧" },
+    });
+    const connector = { routing: "straight", startNodeId: left, endNodeId: right, startSite: 3, endSite: 1 } as const;
+    const id = await session.insertWordDrawing("p0", 2, { geometry, layout, object: { kind: "connector", connector } });
+    const line = () => session.getDrawings().find((d) => d.nodeId === id)!;
+    const initial = line();
+    await session.updateDrawings([
+      { nodeId: right, changes: { geometry: { ...geometry, x: 325 } } },
+      { nodeId: id, changes: { connector: { ...connector, routing: "elbow" } } },
+    ]);
+    expect(line().geometry.width).toBeCloseTo(initial.geometry.width + 85);
+    await session.undo();
+    expect(line()).toEqual(initial);
+    await session.redo();
+    await expect(
+      session.insertWordDrawing("p1", 0, { geometry, layout, object: { kind: "connector", connector } }),
+    ).rejects.toThrow(/同一段落/);
+    const comment = await session.addAnnotation({ kind: "node-item", nodeId: left }, "请移动此形状");
+    expect(session.getAnnotations().find((a) => a.annotationId === comment)).toMatchObject({
+      anchor: { kind: "node-item", nodeId: left },
+      status: "open",
+    });
+    await session.flush();
+    const bytes = (await exportChunkedPackageToDocx(store)).bytes;
+    const xml = strFromU8(unzipSync(bytes)["word/document.xml"]!);
+    expect(xml).toContain("<a:stCxn");
+    expect(xml).toContain("commentRangeStart");
+    const reopened = await reopenPages(bytes);
+    try {
+      const drawings = await reopened.readDrawings();
+      expect(reopened.getAnnotations()[0]?.anchor).toEqual({
+        kind: "node-item",
+        nodeId: drawings.find((d) => d.kind === "shape")!.nodeId,
+      });
+      expect(drawings.find((d) => d.kind === "connector")).toMatchObject({
+        connector: { routing: "elbow", startNodeId: expect.any(String), endNodeId: expect.any(String) },
+      });
+    } finally {
+      await reopened.dispose();
+    }
+    await session.removeDrawing(left);
+    expect(line()).not.toHaveProperty("connector.startNodeId");
+    expect(session.getAnnotations().find((a) => a.annotationId === comment)?.status).toBe("needs_reanchor");
+    await session.undo();
+    expect(line()).toMatchObject({ connector: { startNodeId: left } });
+    expect(session.getAnnotations().find((a) => a.annotationId === comment)?.status).toBe("open");
+  } finally {
+    await session.dispose();
+  }
+});

@@ -43,6 +43,7 @@ export function WordContextMenu({
           const objectId = target.closest<HTMLElement>("[data-sdk-word-object]")?.dataset.sdkWordObject;
           const drawing = objectId && e.session.getDrawings().find(d => d.nodeId === objectId);
           if (drawing) {
+            if (img && !native && drawing.kind==="image" && drawing.layout.mode==="inline") e.selectInlineImage(img);
             if (!r.selectedDrawingIds.includes(drawing.nodeId)) r.drawing.select([drawing.nodeId]);
           } else if (img && !native) e.selectInlineImage(img);
           else if (target.closest("td,th")) {
@@ -78,7 +79,7 @@ export function WordContextMenu({
             epoch: ++contextEpoch.current,
             target,
             image: !!img && !native,
-            drawing: drawing ? drawing.kind : undefined,
+            drawing: drawing && !(img && drawing.kind==="image" && drawing.layout.mode==="inline") ? drawing.kind : undefined,
             native,
             x: event.clientX,
             y: event.clientY,
@@ -109,7 +110,7 @@ export function WordContextMenu({
   };
   const items: WorkbenchContextMenuItem[] = hit.drawing
     ? [
-        item("cut-drawings"), item("copy-drawings"), item("paste-drawings"), item("delete-drawings"),
+        item("cut-drawings"), item("copy-drawings"), item("paste-drawings"), item("delete-drawings"), item("comment"),
         { separator: true },
         ...(hit.drawing === "chart" ? [{ ...item("drawing-properties"), label:"编辑图表…" }] : []),
         ...(["shape","textBox"].includes(hit.drawing) ? [item("edit-drawing-text")] : []),
@@ -117,7 +118,7 @@ export function WordContextMenu({
         { ...item("drawing-properties"), label:"设置对象格式…" }, item("selection-pane"),
       ]
     : hit.image
-    ? [item("cut"), item("copy"), item("delete-image")]
+    ? [item("cut"), item("copy"), item("delete-image"),item("comment"), item("drawing-properties")]
     : [
         item("cut"),
         item("copy"),
