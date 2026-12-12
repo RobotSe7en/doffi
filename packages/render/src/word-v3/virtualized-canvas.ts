@@ -195,11 +195,29 @@ export class VirtualizedWordCanvas {
       if (this.layoutHeld) { this.layoutDirty = true; return; }
       const visible = this.layout.page(this.layout.pageAtScrollY(this.element.scrollTop / this.scale)), anchor = visible.chunkSlices[0]?.chunkId;
       this.navigationSequence++; this.navigationChunks.clear(); this.invalidatingChunks.clear(); this.adoptedSources.clear(); this.pins.clear();
+      // An inserted or removed section changes physical group membership.
+      // Retain unrelated measured sources across the index replacement.
+      const shared = this.session.getStyles().word, previous = this.layout.shared;
+      const reusable: WordMeasuredChunk[] = [];
+      if (this.mode === "pages" && !this.layout.draft && previous.metadata.sections !== shared.metadata.sections &&
+          previous.metadata.pageSetup === shared.metadata.pageSetup) {
+        const boundaries = new Set([...(previous.sectionStarts ?? []), ...(shared.sectionStarts ?? [])].map(start=>start.chunkId));
+        for (const descriptor of shared.chunks) {
+          if (descriptor.sectionIndex === undefined || boundaries.has(descriptor.chunkId) || !this.layout.hasChunk(descriptor.chunkId)) continue;
+          const old = this.layout.descriptor(descriptor.chunkId), result = this.measurePool.get(descriptor.chunkId);
+          if (result && !result.metrics.estimated && previous.metadata.sections[old.sectionIndex!] === shared.metadata.sections[descriptor.sectionIndex])
+            reusable.push(result);
+        }
+      }
       this.measurePool.dispose(); this.painter.dispose(); for (const index of this.mounted.keys()) this.unmount(index);
-      const shared = this.session.getStyles().word; this.metadataLayout = shared.metadata;
+      this.metadataLayout = shared.metadata;
       this.currentLayout = new WordLayoutIndex(shared, this.mode === "draft" ? { draftWidthPx: this.draftWidth() } : { continuous: this.mode === "continuous" });
       this.stage.dataset.wordLayoutMode = this.mode;
       this.currentPool = this.createMeasurePool(); this.painter = new WordPagePainter(this.session, this.layout, this.measurePool, this.options.fonts);
+      for (const result of reusable) {
+        this.layout.updateChunkMetrics(result.chunkId,result.metrics);
+        this.measurePool.seedMeasuredChunk(result);
+      }
       this.backgroundCursor = 0; this.extent();
       if (anchor && this.layout.chunkIds.includes(anchor)) { await this.measurePool.request(anchor, "viewport"); this.element.scrollTop = this.layout.chunkTop(anchor) * this.scale; }
       await this.syncViewport(); this.background(); this.options.onLayoutChange?.();

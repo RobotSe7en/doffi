@@ -24,6 +24,7 @@ export const WordSharedDataSchema: z.ZodType<WordSharedData> = z.strictObject({
   chunks: z.array(z.strictObject({ chunkId: chunk, rootNodeId: id, ownerNodeId: id, sectionIndex: natural.optional(), storyIds: z.array(id), topNodeIds: z.array(id), mayHaveTables: z.boolean().optional(), hasDirectoryEntries: z.boolean().optional(), tableRows: z.strictObject({ tableId: id, from: natural, to: natural, total: natural }).optional(), numberingStart: z.record(id, z.array(z.number().int().safe())), numberingEffects:z.record(id,z.array(z.strictObject({increment:natural,reset:z.number().int().safe().optional()})).max(9)).optional(), seqStart: z.record(id, z.number().int().safe()).optional(), seqEffects: z.record(id, z.strictObject({ reset: z.number().int().safe().optional(), increment: natural })).optional() })),
   collaboration: z.strictObject({ pendingHunks: ReviewDirectorySchema.optional(), agentRunChunks: z.record(id, z.array(chunk)), branchChunks: z.record(SuggestionBranchIdSchema, z.array(chunk)) }).optional(),
   bookmarkTargets: z.custom<WordSharedData["bookmarkTargets"]>().optional(),
+  sectionStarts: z.array(z.strictObject({chunkId:chunk,nodeId:id.optional(),position:z.string().min(1).optional()})).optional(),
   drawingDirectory: z.array(z.strictObject({
     nodeId: id, chunkId: chunk, kind: z.enum(["shape","textBox","image","connector","group","chart"]),
     name: z.string().optional(), parentId: id.optional(), storyRootId: id.optional(),
@@ -33,6 +34,8 @@ export const WordSharedDataSchema: z.ZodType<WordSharedData> = z.strictObject({
   nodeChunks: z.custom<WordSharedData["nodeChunks"]>(), assets: z.record(PackagePathSchema, z.strictObject({ path: PackagePathSchema, sha256: z.string().regex(/^[a-f0-9]{64}$/), mimeType: id, byteLength: natural })), stylePaths: z.array(PackagePathSchema), revisionChunks: z.custom<WordSharedData["revisionChunks"]>(), annotationChunks: z.custom<WordSharedData["annotationChunks"]>(), annotationFragments: z.custom<WordSharedData["annotationFragments"]>().optional(), blocksPerChunk: natural.min(1),
 }).superRefine((data, ctx) => {
   const chunks = new Set(data.chunks.map(descriptor => descriptor.chunkId));
+  if (data.sectionStarts && (data.sectionStarts.length !== data.metadata.sections.length || data.sectionStarts.some(start => !chunks.has(start.chunkId))))
+    ctx.addIssue({code:"custom",message:"Invalid Word section index."});
   if (data.drawingDirectory?.some(entry => !chunks.has(entry.chunkId)) || data.drawingDeltaChunks?.some(id => !chunks.has(id)))
     ctx.addIssue({ code: "custom", message: "Unknown drawing chunk." });
   const record = (value: unknown, multiple: boolean): boolean => {

@@ -1,3 +1,4 @@
+import { sectionIndexAt } from "./section-runs.js";
 import { drawingEntries, type DrawingEntry } from "./drawing-directory.js";
 import { ReviewIndex } from "../kernel/review-index.js";
 import { drawingGroup, fixedDrawing, groupSource, ungroupedGeometry } from "./drawing-groups.js";
@@ -1204,7 +1205,9 @@ export class WordKernelSession {
   }
 
   splitParagraph(target: WordNodeTarget, offset: number): Promise<string> {
-    return this.edit(async (tx) => {
+    return this.edit(tx => this.splitParagraphIn(tx, target, offset));
+  }
+  private async splitParagraphIn(tx: WordTransaction, target: WordNodeTarget, offset: number): Promise<string> {
       const part = (await this.textParts(target, offset))[0]!, { chunkId, node } = part;
       offset = part.from;
       this.textRange(node, offset);
@@ -1282,6 +1285,59 @@ export class WordKernelSession {
         tx.set(next.chunkId, next.nodeId, "continuationOf", { chunkId, nodeId });
       }
       return nodeId;
+  }
+  sectionAt(chunkId: string, nodeId: string): DeepReadonly<DocumentSection> {
+    const view = this.getChunk(chunkId);
+    const index = view ? sectionIndexAt(this.styles.word, view, nodeId) :
+      this.styles.word.chunks[this.chunkOrder.get(chunkId)!]?.sectionIndex ?? 0;
+    return this.styles.word.metadata.sections[index]!;
+  }
+  insertSectionBreak(target: WordNodeTarget, offset: number, kind: "continuous" | "nextPage" | "evenPage" | "oddPage"): Promise<{chunkId:string;nodeId:string;sectionId:string}> {
+    return this.edit(async tx => {
+      const { chunkId, node } = (await this.textParts(target, offset))[0]!;
+      const view = this.loadedChunk(chunkId).view;
+      if (!view.blocks.includes(node) || this.styles.word.chunks[this.chunkOrder.get(chunkId)!]?.sectionIndex === undefined)
+        fail("分节符只能插入正文顶层段落。");
+      const current = this.sectionAt(chunkId, node.nodeId), sectionId = this.newId("section");
+      const section = DocumentSectionSchema.parse({...current, sectionId, rootNodeId:this.newId("section-root"),breakType:kind});
+      const position = this.positionAfter(chunkId,node.nodeId);
+      const nodeId = await this.splitParagraphIn(tx,target,offset);
+      const owner = this.definitionChunk(); await this.ensure(owner);
+      tx.set(owner,this.root(owner),"record:sectionStarts:"+sectionId,{
+        field:"sectionStarts",index:1000000+this.serial,value:{sectionId,section,start:{chunkId,nodeId,position}},
+      });
+      return {chunkId,nodeId,sectionId};
+    },{permission:"settings"});
+  }
+  removeSectionBreak(sectionId: string): Promise<void> {
+    return this.edit(async tx => {
+      const section = this.styles.word.metadata.sections.findIndex(value=>value.sectionId===sectionId);
+      if (section < 1) fail("请选择分节符之后的一节。");
+      const start = this.styles.word.sectionStarts?.[section];
+      if (start?.nodeId) {
+        const view = await this.ensure(start.chunkId), index = view.blocks.findIndex(node=>node.nodeId===start.nodeId);
+        const previous = view.blocks[index-1], current = view.blocks[index];
+        if (previous?.text !== undefined && current?.text !== undefined)
+          await this.joinParagraphs(tx,[{chunkId:start.chunkId,nodeId:previous.nodeId},{chunkId:start.chunkId,nodeId:current.nodeId}]);
+      }
+      const owner = this.definitionChunk(); await this.ensure(owner);
+      tx.set(owner,this.root(owner),"record:sectionStarts:"+sectionId,{field:"sectionStarts",index:1000000,value:{sectionId,removed:true}});
+    },{permission:"settings"});
+  }
+  insertWordBreak(target: WordNodeTarget, offset: number, kind: "page" | "column" | "textWrapping"): Promise<void> {
+    if (kind === "page") return this.insertPageBreak(target,offset);
+    if (kind !== "column" && kind !== "textWrapping") fail("Invalid Word break.");
+    return this.embed(target,offset,"br",{kind:"element",tagName:"br",attributes:{"data-node-id":this.newId("break"),
+      ...(kind==="column"?{"data-word-break":"column"}:{})},children:[]});
+  }
+  removeWordBreak(target: WordNodeTarget, offset: number): Promise<void> {
+    return this.edit(async tx => {
+      const {chunkId,node,from} = (await this.textParts(target,offset))[0]!;
+      const embeds = (node.properties.embeds ?? []) as unknown as WordEmbed[], loaded = this.loadedChunk(chunkId);
+      const match = [from, from-1].map(at => embeds.find(e=>e.kind==="br" && loaded.index.locate(e.itemId)?.offset === node.from! + at)).find(Boolean);
+      if (!match) return fail("请把光标放在分隔符旁。");
+      tx.delete(chunkId,[{start:match.itemId,length:1}]);
+      tx.set(chunkId,node.nodeId,"embeds",embeds.filter(e=>e!==match));
     });
   }
   /** Merge an ordered adjacent paragraph chain using permanent item streams. */

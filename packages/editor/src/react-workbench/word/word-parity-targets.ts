@@ -11,6 +11,5 @@ export function wordParityPoint(r: WordWorkbenchRuntime): WordV3Point {
 }
 export function wordParitySection(r: WordWorkbenchRuntime): DeepReadonly<DocumentSection> {
   const shared = r.editor.session.getStyles().word, point = r.editor.selection.range?.focus;
-  const descriptor = shared.chunks.find(chunk => chunk.chunkId === point?.chunkId);
-  return shared.metadata.sections[descriptor?.sectionIndex ?? 0]!;
+  return point ? r.editor.session.sectionAt(point.chunkId,point.nodeId) : shared.metadata.sections[0]!;
 }
