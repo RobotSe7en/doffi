@@ -17,6 +17,8 @@ const key = (at: WorkbookReferenceLocation): string => `${at.sheetId}\0${at.row}
  * read through a columnar model adapter. No HTML package/cell tree is built. */
 export class WorkbookFormulaBridge {
     private readonly changed = new Map<string, WorkbookReferenceLocation>();
+    private readonly changesByTile = new Map<string, Set<number>>();
+    tileChanges(id: string): ReadonlySet<number> | undefined { return this.changesByTile.get(id); }
     readonly templates = createFormulaTemplatePool();
     readonly formatter: ReturnType<typeof createWorkbookNumberFormatter>;
     private readonly formulas = new Map<string, {
@@ -35,7 +37,7 @@ export class WorkbookFormulaBridge {
     constructor(readonly store: ColumnarWorkbookStore, hostLocale?: string) {
         const metadata: WorkbookMetadata = { dateSystem: store.shared.dateSystem, calculationMode: "auto", activeSheetId: store.shared.sheets[0]?.sheetId ?? "sheet-1", numberFormats: (store.shared.numberFormats ?? []) as WorkbookMetadata["numberFormats"], ...(store.shared.definedNames ? { names: store.shared.definedNames as WorkbookMetadata["names"] } : {}), sheets: store.shared.sheets.map(sheet => ({ sheetId: sheet.sheetId, name: sheet.name, visibility: "visible", defaultRowHeightPt: (sheet.defaultRowHeight ?? 20) * .75, defaultColumnWidth: 8.43, defaultCssClass: "cell-default", rowDimensions: [], columnDimensions: [], merges: [], frozen: { rows: 0, columns: 0 }, showGridLines: true, rightToLeft: false, ...(sheet.metadata ?? {}) as Partial<WorkbookSheet> })) };
         this.metadata = metadata;
-        let cachedSnapshot: WorkbookSnapshot | undefined, cachedRevision = -1, cachedTiles = -1;
+        let cachedSnapshot: WorkbookSnapshot | undefined, cachedRevision = -1, cachedTiles = -1, cachedEvictions = -1;
         // Scalar source metadata changes with the revision, but loaded Tile identities
         // do not. Keep their descriptors instead of rebuilding this object graph on
         // every cell edit or visibility change.
@@ -43,10 +45,11 @@ export class WorkbookFormulaBridge {
         const descriptorById = new Map<string, WorkbookSnapshot["manifest"]["chunks"][number]>();
         const sourceDigest = "0".repeat(64);
         const snapshot = (): WorkbookSnapshot => {
-            if (cachedSnapshot && cachedRevision === store.revision && cachedTiles === store.tiles.size)
+            if (cachedSnapshot && cachedRevision === store.revision && cachedTiles === store.tiles.size && cachedEvictions === store.evictionVersion)
                 return cachedSnapshot;
             cachedRevision = store.revision;
-            if (cachedTiles !== store.tiles.size) {
+            if (cachedTiles !== store.tiles.size || cachedEvictions !== store.evictionVersion) {
+                cachedEvictions = store.evictionVersion;
                 const next: WorkbookSnapshot["manifest"]["chunks"][number][] = [];
                 for (const [id, tile] of store.tiles) {
                     let descriptor = descriptorById.get(id);
@@ -252,6 +255,10 @@ export class WorkbookFormulaBridge {
                     continue;
                 calculated.set(id, evaluated.value);
                 this.changed.set(id, { ...formula.at });
+                const tileId = this.store.tileId(formula.at.sheetId, formula.at.row, formula.at.column);
+                let offsets = this.changesByTile.get(tileId);
+                if (!offsets) this.changesByTile.set(tileId, offsets = new Set());
+                offsets.add(tileOffset(formula.at.row, formula.at.column));
                 const value = evaluated.value.type === "blank" ? null : evaluated.value.value, tile = this.store.tiles.get(this.store.tileId(formula.at.sheetId, formula.at.row, formula.at.column));
                 if (!tile)
                     continue;
