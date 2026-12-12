@@ -7,6 +7,10 @@ import { VML, VML_EXCEL, VML_OFFICE, vmlAttributes, vmlBoolean, vmlStyle } from 
 import type { NativeVmlNote } from "./vml-notes.js";
 
 function color(source: string, node: XmlNode): string {
+  // Excel for Mac persists the system info-background and info-text palette
+  // indexes on note shapes. Accept only the observed index syntax here.
+  if (/^none \[81\]$/i.test(source)) return "none";
+  source = source.replace(/^(#[a-f0-9]{6}) \[(?:80|81)\]$/i, "$1");
   if (!/^(?:#[\da-f]{3}|#[\da-f]{6}|[a-z]+)$/i.test(source) || lexer.matchProperty("color", source).error
     || /^(?:inherit|initial|unset|revert|currentcolor|transparent)$/i.test(source)) unsupported(node, "This VML note color is outside the solid color boundary.");
   return source.toLowerCase();

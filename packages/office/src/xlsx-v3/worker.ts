@@ -97,7 +97,7 @@ function run(endpoint: KernelMessageEndpoint, store: WorkbookV3PackageStore, req
 export function importXlsxInWorker(worker: KernelMessageEndpoint, bytes: Uint8Array, store: WorkbookV3PackageStore, options: Options & {documentId: string}): Promise<XlsxChunkImportResult> {
   return run(worker, store, {kind:"import",bytes:buffers(bytes).length ? bytes : new Uint8Array(bytes),options}, options) as Promise<XlsxChunkImportResult>;
 }
-export function exportXlsxInWorker(worker: KernelMessageEndpoint, store: WorkbookV3PackageStore, options: Options = {}): Promise<Output> {
+export function exportXlsxInWorker(worker: KernelMessageEndpoint, store: WorkbookV3PackageStore, options: Options & {repairThreadPlaceholders?: boolean} = {}): Promise<Output> {
   return run(worker, store, {kind:"export",options}, options) as Promise<Output>;
 }
 

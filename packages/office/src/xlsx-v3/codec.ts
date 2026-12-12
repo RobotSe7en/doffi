@@ -1,3 +1,4 @@
+import { nativeCommentThreads, patchWorkbookComments } from "./comments-patch.js";
 import { patchWorkbookStyles } from "./styles-patch.js";
 import { patchWorkbookStructure, pruneUnchangedStructuralCells, readStructuralSharedStrings, refreshStructuralSharedStringCount } from "./structural-patch.js";
 import { readNativeVisualRules } from "./visual-rules.js";
@@ -285,6 +286,11 @@ export async function importWithScratch(bytes: Uint8Array, store: WorkbookV3Pack
     for (const record of sheetRecords)
         drawings.sheet(record.source.sheetId, record.root);
     auditXlsxPartCoverage({ opc, native, sheets: sheetRecords, limits }, drawings);
+    const commentIndex=nativeCommentThreads(notes,threads,comments);
+    for (const [index,sheet] of sheetPlans.entries()) {
+        const commentThreads=commentIndex.get(sheet.sheetId);
+        if (commentThreads) sheetPlans[index]={...sheet,commentThreads};
+    }
     const nativeMetadata = JSON.parse(JSON.stringify({ themeCssClass: "xlsx-theme", calculationMode: native.calculationMode, activeSheetId: native.activeSheetId, dateSystem: native.dateSystem, names: native.names, cellStyles: styles.cellStyles(), numberFormats: styles.numberFormats(), columnWidthFontCssClass: styles.columnWidthFontCssClass(), objects: drawings.objects, objectHyperlinks: drawings.hyperlinks, charts: drawings.charts.definitions, tableStyles: tableStyles.definitions, defaultTableStyle: tableStyles.defaultStyle, stories: content.stories, comments: comments.comments, commentAuthors: comments.authors, annotations: comments.annotations })) as KernelValue;
     // Strip local save locations before the first content-addressed write.
     const filteredWorkbook = native.filteredRoot && encodeUtf8(serializeXml(native.filteredRoot, undefined, S));
@@ -331,7 +337,11 @@ export async function importWithScratch(bytes: Uint8Array, store: WorkbookV3Pack
     return { manifest: decodeChunkManifest(await store.readManifest()), chunkIds, cells, formulas: formulaCount };
 }
 function validateRaster(bytes: Uint8Array, mimeType: string): void { validateWorkbookV3AssetFormat({ path: "assets/native", sha256: "0".repeat(64), mimeType }, bytes); }
-export async function exportChunkedPackageToXlsx(store: WorkbookV3PackageStore, options: XlsxReadOptions = {}): Promise<{
+export interface XlsxChunkExportOptions extends XlsxReadOptions {
+    /** Also rebuild missing Excel fallback parts on a lossless, unedited source. */
+    readonly repairThreadPlaceholders?: boolean;
+}
+export async function exportChunkedPackageToXlsx(store: WorkbookV3PackageStore, options: XlsxChunkExportOptions = {}): Promise<{
     readonly bytes: Uint8Array;
     readonly report: {
         readonly editedCells: number;
@@ -384,6 +394,7 @@ export async function exportChunkedPackageToXlsx(store: WorkbookV3PackageStore, 
         }
         const stylesChanged = patchWorkbookStyles(files, shared, session.getStyles().themeCss, limits.xml);
         const changed = streamedChanges || stylesChanged || structure.changed || priorCalculated.length > 0 || filterStates.size > 0 || [...session.store.tiles.values()].some(tile => tile.clocks.size > 0);
+        if (changed || options.repairThreadPlaceholders) patchWorkbookComments(files,shared,limits.xml);
         const chartUpdates = changed ? await refreshNativeChartCaches(files, shared, session, filterStates, limits) : { references: 0, points: 0, calculatedCells: [] };
         const calculated = [...priorCalculated, ...chartUpdates.calculatedCells];
         if (touched) for (const cell of calculated) touched.add(session.store.tileId(cell.sheetId, cell.row, cell.column));

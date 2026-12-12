@@ -123,7 +123,7 @@ export async function exportChunkedPackageToOffice(store: ChunkPackageStore, opt
     const manifest = decodeChunkManifest(await store.readManifest()), kind = kindMap[manifest.kind as DocumentKind];
     let result: OfficeChunkExportResult;
     if (kind === "docx") result = { kind, ...await exportChunkedPackageToDocx(store, options.docx) };
-    else if (kind === "xlsx") result = { kind, ...await exportChunkedPackageToXlsx(store, options.xlsx) };
+    else if (kind === "xlsx") result = { kind, ...await exportChunkedPackageToXlsx(store, {repairThreadPlaceholders:true,...options.xlsx}) };
     else result = { kind, ...await exportChunkedPackageToPptx(store, { ...options.pptx, verifyReopen: false }) };
     if (result.bytes.length > quota(options.maxOutputBytes ?? 64 * 1024 * 1024))
         throw new DocumentError("ResourceLimitExceeded", "Office output exceeds its byte quota.");

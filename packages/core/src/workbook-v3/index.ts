@@ -26,3 +26,5 @@ export type { WorkbookFindQuery, WorkbookFindOptions, WorkbookFindPage } from ".
 export type { SortColumn as WorkbookSortColumn } from "./range-task.js";
 export { workbookAxisTransition } from "./structure-proposals.js";
 export type { WorkbookStructureCommand, WorkbookStructureProposalOptions, WorkbookSuggestionAnchor } from "./structure-proposals.js";
+export { workbookCommentThreads } from "./comments.js";
+export type { WorkbookV3CommentThread, WorkbookV3CommentEdit } from "./comments.js";
