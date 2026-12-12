@@ -7,6 +7,7 @@ import type { WordV3FindMatch, WordV3FindOptions, WordV3FindResult } from "./fin
 import { WordV3StateReader } from "./state.js";
 import type { WordV3EditorState } from "./state.js";
 import type { WordV3Point } from "./selection.js";
+import { prepareWordClipboardStories } from "./clipboard-semantics.js";
 import { wordV3ClipboardContent, wordV3ClipboardHtml, authorizeWordV3ClipboardImages } from "./clipboard.js";
 import type { WordV3PasteData } from "./clipboard.js";
 import { reconcileWordV3Fragments } from "./dom.js";
@@ -366,15 +367,21 @@ export class WordV3Editor {
   }
   paste(data: WordV3PasteData | WordClipboardContent | string, mode: WordPasteMode = "keepSource"): Promise<void> { return this.run(() => this.input.paste(data, mode)); }
   private clipboardGuard(): () => void {
-    const selection = JSON.stringify(this.selection.range); let changed = false;
+    const selection = this.selection.range;
+    const same=(a?:WordV3Point,b?:WordV3Point):boolean=>a?.nodeId===b?.nodeId&&a?.chunkId===b?.chunkId&&a?.offset===b?.offset&&a?.side===b?.side&&a?.item?.actor===b?.item?.actor&&a?.item?.seq===b?.item?.seq;
+    let changed = false;
     const off = this.session.subscribe(() => { changed = true; }); let active = true;
     const release = (): void => { if (!active) return; active = false; off(); this.clipboardGuards.delete(release); }; this.clipboardGuards.add(release);
-    return () => { release(); if (this.disposed || changed || selection !== JSON.stringify(this.selection.range)) throw new DocumentError("RevisionConflict", "剪贴板操作期间文档或选区已改变。"); };
+    return () => { release(); const current=this.disposed?undefined:this.selection.range; if (this.disposed || changed || !same(selection?.anchor,current?.anchor)||!same(selection?.focus,current?.focus)) throw new DocumentError("RevisionConflict", "剪贴板操作期间文档或选区已改变。"); };
   }
   private async copyToClipboard(): Promise<void> {
     if (this.disposed || this.input.composing || !this.selection.range) throw new DocumentError("InvalidOperation", "请选择可复制的内容并完成组合输入。");
     const check = this.clipboardGuard(); let text: string;
-    try { text = await this.selection.text(); } catch (error) { check(); throw error; } check();
+    try {
+      const parts=await this.selection.parts();
+      text=parts.map((part,i)=>(i&&!part.node.properties.continuationOf?"\n":"")+part.node.text!.slice(part.from,part.to)).join("");
+      await prepareWordClipboardStories(this.session,parts);
+    } catch (error) { check(); throw error; } check();
     if (text.length > 32 * 1024 * 1024) throw new DocumentError("ResourceLimitExceeded", "剪贴板内容超过 64 MiB。");
     let content = wordV3ClipboardContent(this.session, this.selection); if (content) { const mediaGuard = this.clipboardGuard(); try { content = await authorizeWordV3ClipboardImages(this.session, content); } finally { mediaGuard(); } } this.localClipboard = { text, ...(content ? { content } : {}) };
     const document = this.canvas.element.ownerDocument, view = document.defaultView!, clipboard = view.navigator.clipboard;
