@@ -297,10 +297,8 @@ export class OffscreenMeasurePool {
   }
   request(chunkId: string, priority: WordMeasurePriority = "background"): Promise<WordMeasuredChunk> {
     if (this.disposed) return Promise.reject(cancelled());
-    const cached = this.results.get(chunkId);
-    // A subpixel prefix change still changes the continuation's local origin;
-    // use the same precision required when reusing an unchanged suffix.
-    if (cached && !cached.metrics.estimated && Math.abs((cached.metrics.startInsetPx ?? 0) - this.index.chunkStartInset(chunkId)) < 0.000001) return Promise.resolve(cached);
+    const cached = this.currentMeasurement(chunkId);
+    if (cached) return Promise.resolve(cached);
     const existing = this.jobs.get(chunkId);
     if (existing) { if (rank[priority] < rank[existing.priority]) existing.priority = priority; return existing.promise; }
     let resolve!: Job["resolve"], reject!: Job["reject"];
@@ -590,7 +588,7 @@ export class OffscreenMeasurePool {
       const latestDescriptor = sequenceChunk ? this.session.getStyles().word.chunks.find(item => item.chunkId === job.id) ?? descriptor : descriptor;
       dom = await createWordChunkDom(this.element.ownerDocument, this.element, measurementView, this.session.getStyles(), { ...latestDescriptor, numberingStart: progress.numbering.get(node.nodeId) ?? descriptor.numberingStart }, { blocks: [...tableCarriers, ...batch], ...(rows ? { rowOffset: descriptor.tableRows!.from + progress.row, totalRows: descriptor.tableRows!.total } : {}), lookahead, sharedThemeStyle: this.theme, fontState: this.fontState, storyViews, languageCache: this.languageCache, cacheLanguageBlock: block => /^(p|h[1-6])$/.test(block.tagName) && plainWordSource(block), flowWidthPx: this.index.draft ? width : section.columns?.widths ? Math.max(...section.columns.widths.map(wordPx)) : (width - wordPx(section.columns?.gap ?? 0) * (columns - 1)) / columns, scope: this.element, signal: job.controller.signal, checkpoint, limits: this.limits, ...(this.options.fonts ? { fonts: this.options.fonts } : {}) });
       if (job.cancelled || this.disposed) return undefined;
-      progress.hasHiddenText ||= !!dom.scope.querySelector('[data-sdk-word-hidden="true"]');
+      progress.hasHiddenText ||= dom.hasHiddenText;
       progress.fontSamples.push({ from: progress.cursor, to: progress.cursor + batch.length, values: dom.fonts });
       for (const font of dom.fonts) {
         const key = font.requestedFamily + "\u0000" + font.selectedFamily, old = progress.fonts.get(key);
@@ -747,12 +745,25 @@ export class OffscreenMeasurePool {
       return undefined;
     } finally { dom?.dispose(); this.element.replaceChildren(); this.options.onSlice?.(performance.now() - start); }
   }
+  // A subpixel prefix change can move the origin of the continuation.
+  private currentMeasurement(chunkId: string): WordMeasuredChunk | undefined {
+    const cached = this.results.get(chunkId);
+    return cached && !cached.metrics.estimated && Math.abs((cached.metrics.startInsetPx ?? 0) - this.index.chunkStartInset(chunkId)) < 0.000001 ? cached : undefined;
+  }
   /** Ordered measurement is the authoritative full-document pagination boundary. */
   async measureAll(): Promise<void> {
+    return this.measureThrough(this.index.chunkIds.at(-1));
+  }
+  async measureThrough(last: string | undefined): Promise<void> {
     for (const id of this.index.chunkIds) {
+      if (this.currentMeasurement(id)) {
+        if (id === last) break;
+        continue;
+      }
       this.sweepLeases.set(id, (this.sweepLeases.get(id) ?? 0) + 1);
       try { await this.request(id, "background"); }
       finally { const count = (this.sweepLeases.get(id) ?? 1) - 1; if (count) this.sweepLeases.set(id, count); else this.sweepLeases.delete(id); }
+      if (id === last) break;
     }
   }
   private reuseContext(view: WordChunkView, numbering: Progress["numbering"]): ReuseContext | undefined {

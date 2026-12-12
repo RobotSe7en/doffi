@@ -1,3 +1,4 @@
+import { FontProbeCache } from "../font-probe-cache.js";
 import { detectUnitlessLineHeight } from "../typography-shared.js";
 import { SourceStyleResolver, DocumentError, evaluatePresentationCustomGeometry, evaluatePresentationPreset, slideMarksStyle } from "@doffi/core";
 import type { PresentationCasReference, PresentationGeometry, SlideNodeView, SlideChunkView, SourceStyleNode } from "@doffi/core";
@@ -250,6 +251,7 @@ function layoutTextBox(node: HTMLElement, content: HTMLElement, object: Presenta
 let nextInputShapeId = 0;
 /** Ownership is carried by the renderer's WeakMap, never copied source attributes. */
 export function isPresentationV3GeneratedNode(node: Node): boolean { return viewNodeRole(node) === "remove"; }
+const textProbes = new WeakMap<HTMLElement, FontProbeCache>();
 /** Reconcile one active input surface with the slide/print text and box layout. */
 export function renderPresentationV3TextContent(content: HTMLElement, scene: PresentationV3Scene, node: SlideNodeView): void {
   const find = (objects: readonly PresentationV3SceneObject[]): PresentationV3SceneObject | undefined => { for (const object of objects) { if (object.node.nodeId === node.nodeId) return object; const child = find(object.children); if (child) return child; } return undefined; };
@@ -265,7 +267,9 @@ export function renderPresentationV3TextContent(content: HTMLElement, scene: Pre
   content.replaceChildren(...node.children.map(child => presentationSourceNode(content.ownerDocument, child, scene))); decoratePresentationText(content);
   // Reconciliation replaced only this input subtree. Reapply role choices
   // without invalidating the entire slide or changing the authored fonts.
-  resolvePreviewFontsInScope(content.ownerDocument, content, "[data-office-font-role]");
+  let probes = textProbes.get(content);
+  if (!probes) textProbes.set(content, probes = new FontProbeCache());
+  resolvePreviewFontsInScope(content.ownerDocument, content, "[data-office-font-role]", probes);
   if (object && frame) { const { preset, adjustments, geometry } = textGeometry(object); layoutTextBox(frame, content, object, preset, adjustments, geometry, insets, () => "v3-input-shape-" + ++nextInputShapeId, resetGeometry); }
   decorateDrawingLists(content, () => {});
 }

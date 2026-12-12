@@ -22,3 +22,4 @@ export type { WordDocumentOptions } from "./parity-overlay.js";
 
 export type { WordDrawingChanges } from "./word-session.js";
 export type { WordDrawingMeasurements } from "./drawing-groups.js";
+export { countWordText, countWordBody } from "./text-counts.js";

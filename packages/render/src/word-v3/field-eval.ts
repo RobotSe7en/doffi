@@ -1,4 +1,4 @@
-import { DocumentError, wordSequenceInstruction } from "@doffi/core";
+import { countWordText, DocumentError, wordSequenceInstruction } from "@doffi/core";
 import type { DeepReadonly, WordChunkDescriptor, WordChunkView, WordDocumentMetadata, WordMetadata, WordNodeView, WordSourceNode, WordStyles } from "@doffi/core";
 import { applyWordFieldSwitches, evaluateBibliographyField, evaluateCitationField, evaluateIfOrCompare, evaluateSymbolField, formatIndexField, formatToaField, parseXeInstruction, parseTaInstruction, tokenizeWordFieldArgs } from "../word-fields-eval.js";
 import { evaluateWordExpression, evaluateWordTableFormula, evaluateWordTableFormulaFromNode, formatWordDatePicture } from "../word-table-formulas.js";
@@ -107,7 +107,10 @@ export function evaluateWordV3FieldInstruction(instruction: string, context: Wor
       }), resolved);
     } else if (kind === "FILENAME") value = (context.metadata?.title?.trim() || "文档") + ".docx";
     else if (kind === "TEMPLATE") value = word?.template?.name || word?.template?.target || "Normal.dotm";
-    else if ((kind === "NUMWORDS" || kind === "NUMCHARS") && context.documentText !== undefined) value = String(kind === "NUMCHARS" ? context.documentText.replace(/\s/g, "").length : (context.documentText.match(/[\p{Script=Han}]|[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*/gu) ?? []).length);
+    else if ((kind === "NUMWORDS" || kind === "NUMCHARS") && context.documentText !== undefined) {
+      const counts = countWordText(context.documentText);
+      value = String(kind === "NUMCHARS" ? counts.charactersWithoutSpaces : counts.words);
+    }
     else if (kind === "XE" || kind === "TA" || kind === "SET" || kind === "TC") return "";
     else value = context.resolve?.(kind, resolved, fieldId);
     return value === undefined ? undefined : applyWordFieldSwitches(value, resolved);

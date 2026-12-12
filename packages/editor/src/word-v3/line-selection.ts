@@ -7,8 +7,12 @@ const cursor = 'url("data:image/svg+xml,' + encodeURIComponent(arrow) + '") 18 2
 export function wordMarginPage(event: MouseEvent): HTMLElement | undefined {
   const target = event.target as HTMLElement;
   if (!target.classList.contains("word-v3-page")) return;
-  const body = target.querySelector(".word-v3-body")?.getBoundingClientRect();
-  if (body && event.clientX < body.left - 3 && event.clientY >= body.top && event.clientY < body.bottom) return target;
+  // offsetX/Y are in the target's local, unscaled coordinates. The page
+  // painter already publishes the body bounds in CSS pixels.
+  const style = target.querySelector<HTMLElement>(".word-v3-body")?.style;
+  if (!style || event.offsetX >= parseFloat(style.left) - 3) return;
+  const y = event.offsetY - parseFloat(style.top);
+  if (y >= 0 && y < parseFloat(style.height)) return target;
   return undefined;
 }
 
@@ -40,7 +44,14 @@ function hitLine(stage: HTMLElement, page: Element, y: number): WordV3Range | un
         const mid = (lo + hi) >>> 1;
         range.setStart(node!, offsets[mid]!);
         range.setEnd(node!, offsets[mid + 1]!);
-        const rect = range.getBoundingClientRect();
+        let rect = range.getBoundingClientRect();
+        if (!rect.height) {
+          // A collapsed trailing space belongs to the preceding painted line.
+          range.setStart(node!, 0);
+          const painted = [...range.getClientRects()].filter(r => r.height).at(-1);
+          if (!painted) { lo = mid + 1; continue; }
+          rect = painted;
+        }
         if (after ? rect.top < band.bottom - 1 : rect.bottom <= band.top + 1) lo = mid + 1;
         else hi = mid;
       }
@@ -80,21 +91,33 @@ export function bindWordMargin(stage: HTMLElement, selection: WordV3Selection, e
     paragraph = event.detail === 2;
     const unit = paragraph ? whole(line) : line, anchor = event.shiftKey && selection.range?.anchor;
     drag = anchor ? { anchor, focus: anchor } : unit;
+    stage.ownerDocument.addEventListener("mousemove", dragLine, options);
     extend(drag, unit);
   }, options);
   stage.addEventListener("mousemove", event => {
-    if (!event.buttons) drag = undefined;
     const page = enabled() ? wordMarginPage(event) : undefined;
     if (page !== hover) {
       clear();
       if (page) { hover = page; page.style.cursor = cursor; }
     }
+  }, options);
+  const dragLine = (event: MouseEvent): void => {
     if (!drag || !enabled()) return;
-    const paper = (event.target as Element).closest(".word-v3-page");
+    if (!event.buttons) { stop(); return; }
+    const target = event.composedPath()[0] as Element;
+    const paper = stage.contains(target) && target.closest(".word-v3-page") ||
+      [...stage.querySelectorAll(".word-v3-page")].find(page => {
+        const box = page.getBoundingClientRect();
+        return event.clientY >= box.top && event.clientY < box.bottom;
+      });
     const line = paper && hitLine(stage, paper, event.clientY);
     if (line) extend(drag, paragraph ? whole(line) : line);
-  }, options);
+  };
+  const stop = (): void => {
+    drag = undefined;
+    stage.ownerDocument.removeEventListener("mousemove", dragLine);
+  };
   stage.addEventListener("mouseleave", clear, options);
-  stage.ownerDocument.addEventListener("mouseup", () => { drag = undefined; }, options);
+  stage.ownerDocument.addEventListener("mouseup", stop, options);
   return () => { clear(); controller.abort(); };
 }

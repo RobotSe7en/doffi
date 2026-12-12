@@ -1,5 +1,6 @@
 import type { ChunkPackageStore } from "../chunk-package/store.js";
 import type { Annotation } from "../contracts/annotations.js";
+import type { WordMetadata, WordNativeContent } from "../contracts/word.js";
 import type { WordDocumentMetadata } from "../contracts/document.js";
 import type { DeepReadonly } from "../runtime.js";
 import type { ChunkManifest, ChunkStyleTokens } from "../chunk-package/schema.js";
@@ -79,6 +80,16 @@ export interface WordRecord {
 }
 export interface WordSharedData {
   readonly metadata: DeepReadonly<WordDocumentMetadata>;
+  /** Sparse source replaced by the materialized theme. A peer can remove the
+   * theme register after this package was saved and reopened. */
+  readonly themeSource?: DeepReadonly<{
+    theme?: WordMetadata["theme"];
+    relationships: { index: number; relation: WordNativeContent["relationships"][number] }[];
+    styles: WordMetadata["styles"];
+    created: string[];
+    rules: { offset: number; css: string }[];
+    overlayRules?: string;
+  }>;
   readonly shell: WordSourceNode;
   readonly chunks: readonly WordChunkDescriptor[];
   readonly nodeChunks: Readonly<Record<string, string>>;

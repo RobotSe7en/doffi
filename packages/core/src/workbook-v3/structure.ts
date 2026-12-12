@@ -30,14 +30,26 @@ export interface WorkbookV3Catalog {
   readonly visualRules: NonNullable<WorkbookV3SharedData["visualRules"]>;
   readonly axisEdits: readonly WorkbookV3AxisEdit[];
 }
-export interface WorkbookV3CatalogStamp { readonly opId: ItemId; readonly clock: number }
+export type CatalogPart = "appearance" | "structure";
+interface CatalogVersion { readonly opId: ItemId; readonly clock: number }
+export interface WorkbookV3CatalogStamp extends CatalogVersion {
+  readonly parts?: Partial<Record<CatalogPart, CatalogVersion>>;
+}
+export interface CatalogChange extends WorkbookV3Catalog {
+  readonly part?: CatalogPart;
+  /** Count of cell envelopes committed with this directory, after packing. */
+  readonly writeCount?: number;
+}
 export function workbookV3SheetMetadata(sheet: WorkbookV3Sheet): WorkbookSheet {
   const metadata: WorkbookSheet = { sheetId: sheet.sheetId, name: sheet.name, visibility: "visible", defaultRowHeightPt: (sheet.defaultRowHeight ?? 20) * .75, defaultColumnWidth: 8.43, defaultCssClass: "cell-default", rowDimensions: [], columnDimensions: [], merges: [], frozen: { rows: 0, columns: 0 }, showGridLines: true, rightToLeft: false, ...(sheet.metadata ?? {}) as Partial<WorkbookSheet> };
   return { ...metadata, columnDimensions: metadata.columnDimensions.map(run => ({ ...run, unit: run.unit ?? "characters" })) };
 }
-export function validateWorkbookV3Catalog(value: WorkbookV3Catalog, shared: WorkbookV3SharedData, sharedThemeCss?: string): void {
-  const keys = ["axisEdits", "axisSizes", "definedNames", "filterOverrides", "formulaIndex", "richTextCells", "sheets", "visualRules"], optional = ["styles", "numberFormats", "cellStyles", "themeCss"];
+export function validateWorkbookV3Catalog(value: CatalogChange, shared: WorkbookV3SharedData, sharedThemeCss?: string): void {
+  const keys = ["axisEdits", "axisSizes", "definedNames", "filterOverrides", "formulaIndex", "richTextCells", "sheets", "visualRules"], optional = ["styles", "numberFormats", "cellStyles", "themeCss", "part", "writeCount"];
   if (!value || keys.some(key => !Object.prototype.hasOwnProperty.call(value, key)) || Object.keys(value).some(key => !keys.includes(key) && !optional.includes(key))) throw new Error("Invalid workbook catalog.");
+  if (value.part !== undefined && value.part !== "appearance" && value.part !== "structure") throw new Error("Invalid workbook catalog part.");
+  if (value.part && ["styles", "numberFormats", "cellStyles", "themeCss"].some(key => Object.prototype.hasOwnProperty.call(value, key) !== (value.part === "appearance"))) throw new Error("Incomplete workbook catalog part.");
+  if (value.writeCount !== undefined && (!Number.isSafeInteger(value.writeCount) || value.writeCount < 0 || value.writeCount >= 100000)) throw new Error("Invalid workbook catalog write count.");
   if (value.styles !== undefined) { if (!Array.isArray(value.styles) || !value.styles.length) throw new Error("Invalid catalog styles."); new StyleTable(value.styles); for (const [index, style] of value.styles.entries()) if (style && typeof style === "object" && !Array.isArray(style)) { const entry = style as { css?: unknown; cssClass?: unknown }, previous = shared.styles[index] as { css?: unknown; cssClass?: unknown } | undefined; if (entry.css !== undefined) { if (typeof entry.css !== "string") throw new Error("Invalid inline cell style."); if (entry.css !== previous?.css || entry.cssClass !== previous?.cssClass) encodeThemeCss(".cell{" + entry.css + "}"); } if (entry.cssClass !== undefined && (typeof entry.cssClass !== "string" || entry.cssClass.split(/\s+/).filter(Boolean).some(token => !/^[A-Za-z_][A-Za-z0-9_-]*$/.test(token)))) throw new Error("Invalid cell style class."); } }
   if (value.numberFormats !== undefined) { if (!Array.isArray(value.numberFormats)) throw new Error("Invalid catalog number formats."); const ids = new Set<string>(); for (const format of value.numberFormats) { const parsed = WorkbookNumberFormatSchema.parse(format); if (ids.has(parsed.formatId)) throw new Error("Duplicate number format."); ids.add(parsed.formatId); } }
   if (value.cellStyles !== undefined) WorkbookCellStylesSchema.parse(value.cellStyles);

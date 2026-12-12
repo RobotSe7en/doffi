@@ -1,7 +1,7 @@
 import { drawingGroup, fixedDrawing, groupSource, ungroupedGeometry } from "./drawing-groups.js";
 import type { WordDrawingMeasurements } from "./drawing-groups.js";
 import { diffWordText } from "./parity-diff.js";
-import { wordTablePresence } from "./table-presence.js";
+import { wordSourceHasTable, wordTablePresence } from "./table-presence.js";
 import type { z } from "zod";
 import { WordDrawingSchema, WordDrawingInputSchema, WordDrawingLayoutSchema } from "../contracts/word-drawing.js";
 import type { WordDrawing, WordDrawingLayout } from "../contracts/word-drawing.js";
@@ -10,9 +10,9 @@ import { wordBuildingBlockContent } from "./parity-content.js";
 import { rebindWordNumbering, builtinWordStyle, compileWordStyle, compileWordNumbering, validateWordFormat, validateWordProperties } from "./daily-format.js";
 import { DocumentSectionSchema } from "../contracts/word-page.js";
 import type { DocumentSection } from "../contracts/word-page.js";
-import { validateWordDocumentOptions, wordThemeStyleInputs } from "./parity-overlay.js";
+import { equalDefinition, validateWordDocumentOptions, wordThemeStyleInputs } from "./parity-overlay.js";
 import type { WordDocumentOptions } from "./parity-overlay.js";
-import { overlayWordDefinitions } from "./definition-overlay.js";
+import { overlayWordDefinitions, wordDefinitionRecord } from "./definition-overlay.js";
 import { wordCssMarks, wordMarkCssEntries, wordStage3MarkKeys, wordMarkResetValue } from "./mark-css.js";
 import { planWordFieldRefresh, planWordTocRefresh } from "./toc-plan.js";
 import { createWordFieldLinesResult, createWordTocResult } from "./toc.js";
@@ -47,7 +47,7 @@ import { wordCssProperties, wordSequenceEffect } from "./chunk-model.js";
 import { projectWordChunk, WordTextIndex } from "./block-projection.js";
 import { readWordStyles, setWordStyles, wordStore, wordValue } from "./storage.js";
 import { cleanWordClipboardText, wordParagraphContentEnd, WORD_V3_OBJECT, WORD_V3_SEPARATOR } from "./types.js";
-import type { WordChunkDescriptor, WordClipboardContent, WordClipboardParagraph, WordClipboardRange, WordClipboardRun, WordPasteMode, WordAnnotation, WordAnnotationView, WordChunkView, WordEmbed, WordInlineOrigin, WordNodeView, WordPackageStore, WordSourceElement, WordStyles } from "./types.js";
+import type { WordRecord, WordChunkDescriptor, WordClipboardContent, WordClipboardParagraph, WordClipboardRange, WordClipboardRun, WordPasteMode, WordAnnotation, WordAnnotationView, WordChunkView, WordEmbed, WordInlineOrigin, WordNodeView, WordPackageStore, WordSourceElement, WordStyles } from "./types.js";
 export type WordNodeTarget = string | {
   readonly chunkId: string;
   readonly nodeId: string;
@@ -81,6 +81,14 @@ export interface WordFormat {
   readonly textOutlineEffect?:string|null; readonly textShadowEffect?:string|null; readonly textEmboss?:boolean|null; readonly textImprint?:boolean|null;
   readonly textOutline?: boolean | null; readonly textShadow?: boolean | null; readonly textGlow?: string | null; readonly textReflection?: boolean | null; readonly textFillGradient?: string | null; readonly textBevel?: string | null; readonly text3d?: string | null; readonly eastAsianCombine?: string | null; readonly eastAsianVertical?: boolean | "compress" | null; readonly fitText?: number | null;
   readonly langVal?: string | null; readonly langEastAsia?: string | null; readonly langBidi?: string | null;
+}
+/** An authored CSS shadow may omit the zero blur unit. Imported native
+ * records use a bare number for direction and bypass this input conversion. */
+function authoredShadow(format: WordFormat): WordFormat {
+  const shadow = format.textShadowEffect;
+  if (typeof shadow !== "string") return format;
+  const explicit = shadow.replace(/^(\s*\S+\s+\S+\s+)0(?=\s)/, (_, offsets: string) => offsets + "0pt");
+  return explicit === shadow ? format : { ...format, textShadowEffect: explicit };
 }
 /** Normalize underline toggles against each run, preserving explicit native styles. */
 function underlineFormat(values: WordFormat, effective: Readonly<Record<string, KernelValue>> = {}): WordFormat {
@@ -305,6 +313,8 @@ export class WordKernelSession {
   readonly assetCache: AssetCacheManager;
   private readonly store: WordPackageStore;
   private readonly loaded = new Map<string, Loaded>();
+  private readonly chunkOrder = new Map<string, number>();
+  private readonly definitionRecords = new Map<string, readonly WordRecord[]>();
   private readonly pendingLoads = new Map<string, Promise<WordChunkView>>();
   private manifest!: ChunkManifest;
   private styles!: WordStyles;
@@ -355,6 +365,7 @@ export class WordKernelSession {
     const styles = await this.store.readStyles();
     this.styles = readWordStyles(styles.tokens, styles.themeCss);
     this.baseStyles = this.styles;
+    this.styles.word.chunks.forEach((chunk, index) => this.chunkOrder.set(chunk.chunkId, index));
     for (const target of Object.values(this.styles.word.bookmarkTargets ?? {})) this.bookmarkTargetChunks.add(target.chunkId);
     for (const [id, chunks] of Object.entries(this.styles.word.collaboration?.agentRunChunks ?? {}))
       this.agentRunChunks.set(id, new Set(chunks));
@@ -499,28 +510,52 @@ export class WordKernelSession {
       this.pendingLoads.delete(chunkId);
     }
   }
-  private cache(projection: ChunkProjectionSnapshot): Loaded {
+  private cache(projection: ChunkProjectionSnapshot, inspectTables = true, inspectDefinitions = true): Loaded {
     const index = new WordTextIndex(projection), value = { projection, view: projectWordChunk(projection, this.styles, index), index };
     const assets = wordChunkAssetReferences(value.view).filter(ref => !this.styles.word.assets[ref.path]);
     if (assets.length)
       this.styles = setWordStyles(this.styles.tokens, this.styles.themeCss, { ...this.styles.word, assets: { ...this.styles.word.assets, ...Object.fromEntries(assets.map(ref => [ref.path, ref])) } });
     this.loaded.set(projection.chunkId, value);
-    const at = this.styles.word.chunks.findIndex(descriptor => descriptor.chunkId === projection.chunkId), descriptor = this.styles.word.chunks[at];
-    const mayHaveTables = wordTablePresence(value.view.blocks);
-    if (descriptor && descriptor.mayHaveTables !== mayHaveTables) {
-      const chunks = [...this.styles.word.chunks]; chunks[at] = { ...descriptor, mayHaveTables };
-      this.styles = setWordStyles(this.styles.tokens, this.styles.themeCss, { ...this.styles.word, chunks });
+    if (inspectTables) {
+      const at = this.chunkOrder.get(projection.chunkId)!, descriptor = this.styles.word.chunks[at]!;
+      const mayHaveTables = value.view.blocks.some(wordTablePresence);
+      if (descriptor.mayHaveTables !== mayHaveTables) {
+        const chunks = [...this.styles.word.chunks]; chunks[at] = { ...descriptor, mayHaveTables };
+        this.styles = setWordStyles(this.styles.tokens, this.styles.themeCss, { ...this.styles.word, chunks });
+      }
     }
-    this.styles = overlayWordDefinitions(this.baseStyles, this.styles, this.styles.word.chunks.flatMap(d => { const loaded = this.loaded.get(d.chunkId); if(!loaded)return[];if(this.ownBranch()==="main")return[loaded.view];const pending=new Set(loaded.projection.suggestions.filter(h=>h.branchId===this.ownBranch()&&h.status==="pending"&&(h.operation.payload.kind==="map-set"||h.operation.payload.kind==="map-delete")).map(h=>(h.operation.payload as {key:string}).key));const values=new Set(Object.entries(loaded.projection.properties[d.rootNodeId]??{}).filter(([key])=>pending.has(key)).map(([,value])=>value));return[{...loaded.view,records:loaded.view.records.filter(record=>!values.has(record as unknown as KernelValue))}]; }));
+    if (inspectDefinitions) this.updateDefinitions(value);
     this.updateOutline(projection.chunkId, value.view);
     this.updateFieldIndices(value.view);
     for (const op of projection.suggestions)
       this.observe([op.operation]);
     return value;
   }
+  /** Project definitions only when this chunk's effective registers changed.
+   * Normal typing must not rewalk other loaded chunks or rebuild the theme. */
+  private updateDefinitions({ view, projection }: Loaded): void {
+    const { chunkId } = view;
+    let records = view.records.filter(wordDefinitionRecord);
+    if (records.length && this.ownBranch() !== "main") {
+      const branch = this.ownBranch();
+      const pending = new Set(projection.suggestions.flatMap(hunk => {
+        const p = hunk.operation.payload;
+        return hunk.branchId === branch && hunk.status === "pending" && (p.kind === "map-set" || p.kind === "map-delete")
+          ? [projection.properties[this.root(chunkId)]?.[p.key]] : [];
+      }));
+      records = records.filter(record => !pending.has(wordValue(record)));
+    }
+    const previous = this.definitionRecords.get(chunkId);
+    if (previous ? equalDefinition(previous, records) : !records.length && !(this.baseStyles.word.themeSource && chunkId === this.definitionChunk())) return;
+    if (records.length || chunkId === this.definitionChunk()) this.definitionRecords.set(chunkId, records);
+    else this.definitionRecords.delete(chunkId);
+    const inputs = [...this.definitionRecords].sort(([a], [b]) => this.chunkOrder.get(a)! - this.chunkOrder.get(b)!)
+      .map(([id, values]) => ({ chunkId: id, records: values }));
+    this.styles = overlayWordDefinitions(this.baseStyles, this.styles, inputs);
+  }
   /** Maintain small derived indices from a changed local view; never warm another chunk. */
   private updateFieldIndices(view: WordChunkView): void {
-    const shared = this.styles.word, descriptor = shared.chunks.find(chunk => chunk.chunkId === view.chunkId)!;
+    const shared = this.styles.word, descriptor = shared.chunks[this.chunkOrder.get(view.chunkId)!]!;
     const fields = new Map((shared.metadata.word?.fields ?? []).filter(field => {
       const owner = Object.prototype.hasOwnProperty.call(shared.nodeChunks, field.nodeId) ? shared.nodeChunks[field.nodeId] : undefined;
       return !owner || owner === view.chunkId;
@@ -551,7 +586,7 @@ export class WordKernelSession {
       const visit = (node: WordNodeView): void => { const field = sequenceFields.get(node.nodeId); if (field && !seen.has(node.nodeId)) { seen.add(node.nodeId); wordSequenceEffect(effects, field.instruction); } for (const run of node.runs ?? []) if (run.embed) source(run.embed.source); node.children.forEach(visit); }; view.blocks.forEach(visit);
       const equalEffects = (a: WordChunkDescriptor["seqEffects"], b: WordChunkDescriptor["seqEffects"]): boolean => Object.keys(a ?? {}).length === Object.keys(b ?? {}).length && Object.entries(a ?? {}).every(([key, effect]) => !!b && Object.prototype.hasOwnProperty.call(b, key) && effect.reset === b[key]?.reset && effect.increment === b[key]?.increment);
       if (!equalEffects(descriptor.seqEffects, effects)) {
-        const next = [...chunks], at = next.findIndex(chunk => chunk.chunkId === view.chunkId); next[at] = { ...descriptor, seqEffects: effects };
+        const next = [...chunks], at = this.chunkOrder.get(view.chunkId)!; next[at] = { ...descriptor, seqEffects: effects };
         const state: Record<string, number> = Object.assign(Object.create(null), descriptor.seqStart);
         for (let index = at; index < next.length; index++) {
           const chunk = next[index]!;
@@ -569,10 +604,10 @@ export class WordKernelSession {
     for (const definition of definitions.values()) for (const level of definition.levels) if (level.pStyle && !styleLinks.has(level.pStyle)) styleLinks.set(level.pStyle, { id: definition.numberingId, level: level.level });
     if (definitions.size || descriptor.numberingEffects) for(const node of view.nodes.values()) { if(node.text===undefined||node.attributes["data-word-numbering-off"]==="true")continue;const linked=styleLinks.get(node.attributes["data-word-style"]??""),id=node.attributes["data-word-numbering"]??linked?.id,level=Number(node.attributes["data-word-level"]??linked?.level??0),definition=id?definitions.get(id):undefined;if(!id||!definition)continue;const list=effects[id]??=Array.from({length:9},()=>({increment:0}));list[level]!.increment++;for(const deeper of definition.levels)if(deeper.level>level&&deeper.restart!==0&&(deeper.restart===undefined||deeper.restart-1>=level))list[deeper.level]={reset:deeper.start-1,increment:0}; }
     const sameEffects=(a:WordChunkDescriptor["numberingEffects"],b:WordChunkDescriptor["numberingEffects"]):boolean=>Object.keys(a??{}).length===Object.keys(b??{}).length&&Object.entries(a??{}).every(([id,values])=>b?.[id]?.length===values.length&&values.every((value,index)=>value.increment===b[id]![index]?.increment&&value.reset===b[id]![index]?.reset));
-    if(!sameEffects(descriptor.numberingEffects,effects)) {const next=[...chunks],at=next.findIndex(d=>d.chunkId===view.chunkId);next[at]={...next[at]!,numberingEffects:effects};const state:Record<string,number[]> = Object.fromEntries(Object.entries(descriptor.numberingStart).map(([id,values])=>[id,[...values]]));for(let index=at;index<next.length;index++){const chunk=next[index]!;if(index>at&&(Object.keys(state).length!==Object.keys(chunk.numberingStart).length||Object.entries(state).some(([id,values])=>values.length!==chunk.numberingStart[id]?.length||values.some((value,index)=>value!==chunk.numberingStart[id]?.[index])))){next[index]={...chunk,numberingStart:Object.fromEntries(Object.entries(state).map(([id,values])=>[id,[...values]]))};this.derivedChangedChunks.add(chunk.chunkId);}for(const[id,changes]of Object.entries(chunk.numberingEffects??{})){const counters=state[id]??=Array.from({length:9},(_,level)=>(definitions.get(id)?.levels.find(l=>l.level===level)?.start??1)-1);changes.forEach((change,level)=>counters[level]=(change.reset??counters[level]??0)+change.increment);}}chunks=next;}
+    if(!sameEffects(descriptor.numberingEffects,effects)) {const next=[...chunks],at=this.chunkOrder.get(view.chunkId)!;next[at]={...next[at]!,numberingEffects:effects};const state:Record<string,number[]> = Object.fromEntries(Object.entries(descriptor.numberingStart).map(([id,values])=>[id,[...values]]));for(let index=at;index<next.length;index++){const chunk=next[index]!;if(index>at&&(Object.keys(state).length!==Object.keys(chunk.numberingStart).length||Object.entries(state).some(([id,values])=>values.length!==chunk.numberingStart[id]?.length||values.some((value,index)=>value!==chunk.numberingStart[id]?.[index])))){next[index]={...chunk,numberingStart:Object.fromEntries(Object.entries(state).map(([id,values])=>[id,[...values]]))};this.derivedChangedChunks.add(chunk.chunkId);}for(const[id,changes]of Object.entries(chunk.numberingEffects??{})){const counters=state[id]??=Array.from({length:9},(_,level)=>(definitions.get(id)?.levels.find(l=>l.level===level)?.start??1)-1);changes.forEach((change,level)=>counters[level]=(change.reset??counters[level]??0)+change.increment);}}chunks=next;}
     const hasDirectoryEntries = [...fields.values()].some(field => !removedFields.has(field.nodeId) && /^\s*(XE|TA)\s/i.test(field.instruction));
-    if (hasDirectoryEntries !== descriptor.hasDirectoryEntries) {
-      const next = [...chunks], at = next.findIndex(item => item.chunkId === view.chunkId);
+    if (hasDirectoryEntries !== (descriptor.hasDirectoryEntries ?? false)) {
+      const next = [...chunks], at = this.chunkOrder.get(view.chunkId)!;
       next[at] = { ...next[at]!, hasDirectoryEntries };
       chunks = next;
     }
@@ -582,17 +617,17 @@ export class WordKernelSession {
     const previous = this.chunkHeadings.get(chunkId) ?? this.outline.filter(entry => entry.chunkId === chunkId), next = view.headings;
     this.chunkHeadings.set(chunkId, next);
     if (previous.length === next.length && previous.every((entry, i) => entry.nodeId === next[i]!.nodeId && entry.level === next[i]!.level && entry.title === next[i]!.title)) return;
-    const order = new Map(this.styles.word.chunks.map((d, i) => [d.chunkId, i]));
+    const order = this.chunkOrder;
     this.outline = [...this.outline.filter(entry => entry.chunkId !== chunkId), ...view.headings].sort((a, b) => (order.get(a.chunkId) ?? 0) - (order.get(b.chunkId) ?? 0));
   }
   private ownBranch(): BranchId {
     return this.options.actorKind === "agent" && this.options.collaborationMode !== "direct_commit" ? `sug:${this.options.agentRunId ?? this.options.actorId}` : "main";
   }
-  private async refresh(chunkIds: readonly string[]): Promise<void> {
+  private async refresh(chunkIds: readonly string[], inspectTables: boolean, inspectDefinitions: boolean): Promise<void> {
     for (const chunkId of chunkIds)
       if (this.loaded.has(chunkId))
         for (const chunk of (await this.client.querySemanticSlice({ chunkIds: [chunkId], branchId: this.ownBranch() })).chunks)
-          this.cache(chunk);
+          this.cache(chunk, inspectTables, inspectDefinitions);
   }
   private async persist(operations: readonly OpEnvelope[]): Promise<void> {
     const chunks = new Map<string, OpEnvelope[]>();
@@ -607,7 +642,7 @@ export class WordKernelSession {
     // in front of a newly persisted table. Text and paragraph-only edits do
     // not write the shared style package or hash any source.
     const promoted = new Set<string>();
-    for (const [id, ops] of chunks) if (this.styles.word.chunks.find(descriptor => descriptor.chunkId === id)?.mayHaveTables !== true && ops.some(op => this.operationMayIntroduceTable(op))) promoted.add(id);
+    for (const [id, ops] of chunks) if (this.styles.word.chunks[this.chunkOrder.get(id)!]?.mayHaveTables !== true && ops.some(op => this.operationMayIntroduceTable(op))) promoted.add(id);
     if (promoted.size) {
       this.styles = setWordStyles(this.styles.tokens, this.styles.themeCss, { ...this.styles.word, chunks: this.styles.word.chunks.map(descriptor => promoted.has(descriptor.chunkId) ? { ...descriptor, mayHaveTables: true } : descriptor) });
       await this.store.writeStyles(this.styles.tokens, this.styles.themeCss);
@@ -619,7 +654,7 @@ export class WordKernelSession {
     const payload = operation.payload;
     if (payload.kind === "tree-create") return payload.nodeKind === "table";
     if (payload.kind === "map-set") return payload.key === "tagName" && typeof payload.value === "string" && payload.value.toLowerCase() === "table"
-      || payload.key === "opaque" || payload.key === "embeds" && wordTablePresence(payload.value);
+      || payload.key === "opaque" || payload.key === "embeds" && wordSourceHasTable(payload.value);
     if (payload.kind === "suggestion-status" && payload.status === "accepted") {
       const loaded = this.loaded.get(operation.chunkId); if (!loaded) return true;
       const ids = new Set(payload.hunkIds), suggestions = loaded.projection.suggestions.filter(hunk => ids.has(hunk.hunkId));
@@ -632,14 +667,20 @@ export class WordKernelSession {
     // keeps ordinary Enter/Redo on the same no-style-write hot path. Unknown
     // cold targets are conservative because they may restore a container.
     const node = loaded?.projection.nodes.find(node => node.nodeId === payload.nodeId), properties = loaded?.projection.properties[payload.nodeId];
-    if (node?.nodeKind === "paragraph") return wordTablePresence(properties?.embeds) || wordTablePresence(properties?.opaque)
+    if (node?.nodeKind === "paragraph") return wordSourceHasTable(properties?.embeds) || wordSourceHasTable(properties?.opaque)
       || !!loaded?.projection.nodes.some(child => child.parentId === node.nodeId && !child.deleted);
     return true;
   }
   private async finish(result: KernelApplyResult, broadcast = true): Promise<void> {
     this.observe(result.operations);
     await this.persist(result.operations);
-    await this.refresh(result.changedChunkIds);
+    const inspectTables = result.operations.some(({ payload }) =>
+      payload.kind === "tree-create" || payload.kind === "tree-move" || payload.kind === "tree-delete" ||
+      payload.kind === "suggestion-status" || (payload.kind === "map-set" || payload.kind === "map-delete") &&
+      (payload.key === "tagName" || payload.key === "opaque" || payload.key === "embeds"));
+    const inspectDefinitions = result.operations.some(({ payload }) =>
+      payload.kind === "suggestion-status" || (payload.kind === "map-set" || payload.kind === "map-delete") && payload.key.startsWith("record:"));
+    await this.refresh(result.changedChunkIds, inspectTables, inspectDefinitions);
     if (result.changedChunkIds.length || this.derivedChangedChunks.size) {
       const ids = Object.freeze([...new Set([...result.changedChunkIds, ...this.derivedChangedChunks])]); this.derivedChangedChunks.clear();
       for (const listener of this.changeListeners) listener(ids);
@@ -668,7 +709,7 @@ export class WordKernelSession {
       const tx = new WordTransaction(this, options), result = await work(tx);
       if (tx.operations.length) {
         if (tx.operations[0]!.branchId !== "main" && tx.operations.length > 1) {
-          const chunkId = tx.operations[0]!.chunkId, root = this.styles.word.chunks.find(d => d.chunkId === chunkId)!.rootNodeId;
+          const chunkId = tx.operations[0]!.chunkId, root = this.root(chunkId);
           tx.op(chunkId, { kind: "map-set", nodeId: root, key: `word-command:${itemKey(tx.operations[0]!.opId)}`, value: tx.operations.map(op => itemKey(op.opId)) });
         }
         await this.finish(await this.client.applyLocalOps(tx.operations));
@@ -768,7 +809,7 @@ export class WordKernelSession {
     }
     if (!format) return;
     const run = node.runs?.find(run => run.from <= at - node.from! && run.to >= at - node.from!);
-    format = underlineFormat(format, { ...run?.sourceMarks, ...run?.marks });
+    format = underlineFormat(authoredShadow(format), { ...run?.sourceMarks, ...run?.marks });
     validateWordFormat(format);
     const defaults = Object.values(format).some(value => value === null) ? this.paragraphDefaults(chunkId, node) : {};
     for (const [key, value] of Object.entries(format)) if (value !== undefined) tx.op(chunkId, { kind: "mark", start: item(op, 0), end: item(op, text.length - 1), key: key as KernelMarkKey, value: value === null ? defaults[key] ?? wordMarkResetValue(key) : value, expand: "after", context: [] });
@@ -1048,7 +1089,7 @@ export class WordKernelSession {
           initial[key] = value;
       this.formattingResolver = { theme: this.styles.themeCss, resolver: new SourceStyleResolver([this.styles.themeCss], DEFAULT_DOCUMENT_READ_LIMITS, new Set(), { initial }) };
     }
-    const loaded = this.loadedChunk(chunkId), root = this.styles.word.chunks.find(d => d.chunkId === chunkId)!.rootNodeId, ancestry = (loaded.projection.properties[root]?.styleAncestry ?? []) as unknown as WordSourceElement[];
+    const loaded = this.loadedChunk(chunkId), root = this.root(chunkId), ancestry = (loaded.projection.properties[root]?.styleAncestry ?? []) as unknown as WordSourceElement[];
     let parent: SourceStyleNode | undefined;
     for (const source of ancestry)
       parent = { tag: source.tagName, attrs: source.attributes, parent };
@@ -1078,7 +1119,7 @@ export class WordKernelSession {
       if (values.strike !== undefined && values.strike !== null && typeof values.strike !== "boolean") fail("Invalid strike mark.");
       if (values.background !== undefined && values.background !== null && (typeof values.background !== "string" || !isValidCssPropertyValue("background-color", values.background) || /[;{}!]|var\(/i.test(values.background))) fail("Invalid highlight color.");
       validateWordFormat(values);
-      const normalized = { ...values, ...(values.dstrike === true ? { strike: false } : {}), ...(values.strike === true ? { dstrike: false } : {}), ...(values.fontVariant === "small-caps" ? { textTransform: "none" } : {}), ...(values.textTransform === "uppercase" ? { fontVariant: "normal" } : {}) };
+      const normalized = { ...authoredShadow(values), ...(values.dstrike === true ? { strike: false } : {}), ...(values.strike === true ? { dstrike: false } : {}), ...(values.fontVariant === "small-caps" ? { textTransform: "none" } : {}), ...(values.textTransform === "uppercase" ? { fontVariant: "normal" } : {}) };
       const parts = [];
       for (const range of ranges) parts.push(...await this.textParts(range.target, range.from, range.to));
       for (const part of parts) {
@@ -1150,7 +1191,7 @@ export class WordKernelSession {
       tx.set(chunkId, nodeId, "origins", right.map(origin => ({ ...origin, path: reidentify(origin.path) })));
       tx.set(chunkId, node.nodeId, "embeds", leftEmbeds);
       tx.set(chunkId, nodeId, "embeds", rightEmbeds.map(embed => ({ ...embed, path: reidentify(embed.path) })));
-      const root = this.styles.word.chunks.find(d => d.chunkId === chunkId)!.rootNodeId;
+      const root = this.root(chunkId);
       for (const [key, value] of Object.entries(loaded.projection.properties[root] ?? {}))
         if (key.startsWith("record:")) {
           const record = value as unknown as {
@@ -1238,19 +1279,33 @@ export class WordKernelSession {
   mergeParagraphs(left: WordNodeTarget, right: WordNodeTarget): Promise<void> {
     return this.edit(tx => this.joinParagraphs(tx, [left, right]));
   }
+  private writeTheme(tx: WordTransaction, chunkId: string, theme: NonNullable<WordMetadata["theme"]>, styles: Iterable<string>): void {
+    const prior = this.styles.word.metadata.word?.theme, source = this.styles.word.themeSource;
+    const value = { ...prior, ...theme, ...(theme.colors && { colors: { ...prior?.colors, ...theme.colors } }) };
+    // Successive theme edits may update different styles before the next save.
+    const ids = new Set(source?.styles.map(style => style.styleId));
+    if (source) for (const id of source.created) ids.add(id);
+    for (const id of styles) ids.add(id);
+    tx.set(chunkId, this.root(chunkId), "record:documentOptions:theme", {
+      field: "documentOptions", index: 1000000, value: { key: "theme", value, ...(ids.size && { styleIds: [...ids] }) },
+    });
+  }
   /** Document-wide settings remain Kernel registers, never a mutable second model. */
-  private documentOptions(tx:WordTransaction,chunkId:string,options:WordDocumentOptions):void{
-    for(const[key,supplied]of Object.entries(options))if(supplied!==undefined){
-      let value=supplied;
-      if(key==="theme"){
-        const prior=this.styles.word.metadata.word?.theme,theme=options.theme!;
-        value={...prior,...theme,...theme.colors?{colors:{...prior?.colors,...theme.colors}}:{}};
-        for(const input of wordThemeStyleInputs(this.styles,theme)){
-          const definition=compileWordStyle(this.styles,input);
-          tx.set(chunkId,this.root(chunkId),`record:styleDefinitions:${input.styleId}`,{field:"styleDefinitions",versionClock:this.clock+1,versionActor:this.options.actorId,index:1000000,value:definition});
+  private documentOptions(tx: WordTransaction, chunkId: string, options: WordDocumentOptions): void {
+    for (const [key, supplied] of Object.entries(options)) if (supplied !== undefined) {
+      if (key === "theme") {
+        const inputs = wordThemeStyleInputs(this.styles, options.theme!);
+        for (const input of inputs) {
+          const definition = compileWordStyle(this.styles, input);
+          tx.set(chunkId, this.root(chunkId), `record:styleDefinitions:${input.styleId}`, {
+            field: "styleDefinitions", versionClock: this.clock + 1, versionActor: this.options.actorId, index: 1000000, value: definition,
+          });
         }
-      }else if(key==="properties")value={...this.styles.word.metadata.word?.properties,...options.properties};
-      tx.set(chunkId,this.root(chunkId),`record:documentOptions:${key}`,{field:"documentOptions",index:1000000,value:{key,value}});
+        this.writeTheme(tx, chunkId, options.theme!, inputs.map(input => input.styleId));
+      } else {
+        const value = key === "properties" ? { ...this.styles.word.metadata.word?.properties, ...options.properties } : supplied;
+        tx.set(chunkId, this.root(chunkId), `record:documentOptions:${key}`, { field: "documentOptions", index: 1000000, value: { key, value } });
+      }
     }
   }
   setWordOptions(input: WordDocumentOptions, layout:{readonly sections?:readonly {readonly sectionId:string;readonly changes:Partial<Omit<DocumentSection,"sectionId"|"rootNodeId">>}[]}={}): Promise<void> {
@@ -1298,9 +1353,31 @@ export class WordKernelSession {
     const{chunkId,node}=part,index=this.loadedChunk(chunkId).index,a=node.from!+part.from,b=node.from!+part.to,result:WordInlineOrigin[]=[];
     const origins=(tx.value(chunkId,node.nodeId,"origins")??node.properties.origins??[]) as unknown as readonly WordInlineOrigin[];
     const append=(origin:WordInlineOrigin,x:number,y:number,selected:boolean):void=>{if(y<=x)return;const path=selected&&removeRuby?origin.path.filter(p=>p.attributes["data-word-ruby"]!=="true"):origin.path;result.push({...origin,start:index.itemAt(x),end:index.itemAt(y-1),path:selected&&wrapper?[...path,wrapper]:path});};
-    let cursor=node.from!;
-    for(const origin of origins){const range=index.range(origin.start,origin.end);if(!range){result.push(origin);continue;}const x=Math.max(node.from!,range.from),y=Math.min(node.to!,range.to);if(x>cursor){const gap:WordInlineOrigin={start:index.itemAt(cursor),end:index.itemAt(x-1),path:[]};append(gap,cursor,Math.min(x,a),false);append(gap,Math.max(cursor,a),Math.min(x,b),true);append(gap,Math.max(cursor,b),x,false);}append(origin,x,Math.min(y,a),false);append(origin,Math.max(x,a),Math.min(y,b),true);append(origin,Math.max(x,b),y,false);cursor=y;}
-    if(cursor<node.to!){const gap:WordInlineOrigin={start:index.itemAt(cursor),end:index.itemAt(node.to!-1),path:[]};append(gap,cursor,Math.min(node.to!,a),false);append(gap,Math.max(cursor,a),Math.min(node.to!,b),true);append(gap,Math.max(cursor,b),node.to!,false);}
+    // Tracked inserts append and keep-source paste prepends. Follow the same
+    // stable order as paragraph projection, including overlapping older ranges.
+    const visible: { origin: WordInlineOrigin; from: number; to: number }[] = [];
+    for (const origin of origins) {
+      const range = index.range(origin.start, origin.end);
+      if (!range) result.push(origin); // pending inserts in this transaction
+      else visible.push({ origin, ...range });
+    }
+    visible.sort((left, right) => left.from - right.from);
+    const split = (from: number, to: number, original?: WordInlineOrigin) => {
+      if (to <= from) return;
+      const origin = original ?? { start: index.itemAt(from), end: index.itemAt(to - 1), path: [] };
+      append(origin, from, Math.min(to, a), false);
+      append(origin, Math.max(from, a), Math.min(to, b), true);
+      append(origin, Math.max(from, b), to, false);
+    };
+    let cursor = node.from!;
+    for (const range of visible) {
+      const from = Math.max(cursor, range.from), to = Math.min(node.to!, range.to);
+      if (to <= from) continue;
+      split(cursor, from);
+      split(from, to, range.origin);
+      cursor = to;
+    }
+    split(cursor, node.to!);
     tx.set(chunkId,node.nodeId,"origins",result);
   }
   private revision(tx:WordTransaction,chunkId:string,kind:"insert"|"delete"|"format",extra:Partial<WordRevision>={}):WordSourceElement{
@@ -1324,10 +1401,17 @@ export class WordKernelSession {
       const paragraphs:{chunkId:string;node:WordNodeView}[]=[];
       for(const descriptor of this.styles.word.chunks.filter(chunk=>chunk.sectionIndex!==undefined)){const view=await this.ensure(descriptor.chunkId);const visit=(node:WordNodeView):void=>{if(node.text!==undefined)paragraphs.push({chunkId:view.chunkId,node});else for(const child of node.children)visit(child);};for(const node of view.blocks)visit(node);}
       if(!paragraphs.length)fail("There are no paragraphs to compare.");const lines=revised.replace(/\r\n?/g,"\n").split("\n");
+      const tail = paragraphs.at(-1)!, lastBlock = this.loadedChunk(tail.chunkId).view.blocks.at(-1)!;
+      const appendPosition = lines.length > paragraphs.length ? this.positionAfter(tail.chunkId, lastBlock.nodeId) : "";
       for(let index=0;index<Math.max(paragraphs.length,lines.length);index++){
         const part=paragraphs[index],line=lines[index];
         if(part){let offset=0;for(const difference of diffWordText(part.node.text??"",line??"")){if(difference.kind==="delete"){this.wrapOrigin(tx,{...part,from:offset,to:offset+difference.text.length},this.revision(tx,part.chunkId,"delete",{author}));offset+=difference.text.length;}else if(difference.kind==="insert")this.insertFormatted(tx,part.chunkId,part.node,part.node.from!+offset,difference.text,undefined,author);else offset+=difference.text.length;}}
-        else if(line!==undefined){const previous=paragraphs[paragraphs.length-1]!,source=this.loadedChunk(previous.chunkId).projection.nodes.find(node=>node.nodeId===previous.node.nodeId)!,position=this.positionAfter(previous.chunkId,previous.node.nodeId)+String(index).padStart(8,"0"),id=this.textParagraph(tx,previous.chunkId,source.parentId,position,line),range=tx.value(previous.chunkId,id,"textRange") as unknown as {start:ItemId;end:ItemId};if(line)tx.set(previous.chunkId,id,"origins",[{start:{actor:range.start.actor,seq:range.start.seq+1},end:{actor:range.end.actor,seq:range.end.seq-1},path:[this.revision(tx,previous.chunkId,"insert",{author})]}]);}
+        else if (line !== undefined) {
+          const position = appendPosition + String(index).padStart(8, "0");
+          const id = this.textParagraph(tx, tail.chunkId, this.root(tail.chunkId), position, line);
+          const range = tx.value(tail.chunkId, id, "textRange") as unknown as { start: ItemId; end: ItemId };
+          if (line) tx.set(tail.chunkId, id, "origins", [{ start: { ...range.start, seq: range.start.seq + 1 }, end: { ...range.end, seq: range.end.seq - 1 }, path: [this.revision(tx, tail.chunkId, "insert", { author })] }]);
+        }
       }
       const owner=this.definitionChunk();await this.ensure(owner);this.documentOptions(tx,owner,documentOptions);
     },options);
@@ -1369,7 +1453,7 @@ export class WordKernelSession {
       this.assignList(tx, parts, numberingId, level); this.assignList(tx, following, numberingId);
     });
   }
-  private root(chunkId: string): string { return this.styles.word.chunks.find(d => d.chunkId === chunkId)!.rootNodeId; }
+  private root(chunkId: string): string { return this.styles.word.chunks[this.chunkOrder.get(chunkId)!]!.rootNodeId; }
   private definitionChunk(): string { return this.styles.word.chunks.find(d => d.sectionIndex !== undefined)?.chunkId ?? this.styles.word.chunks[0]!.chunkId; }
   private async paragraphTargets(targets: WordNodeTarget | readonly WordNodeTarget[]): Promise<{ chunkId: string; node: WordNodeView }[]> {
     const result: { chunkId: string; node: WordNodeView }[] = [], seen = new Set<string>();
@@ -1391,6 +1475,7 @@ export class WordKernelSession {
   formatParagraphMark(targets: WordNodeTarget | readonly WordNodeTarget[], format: WordFormat): Promise<void> {
     return this.edit(async tx => {
       validateWordFormat(format);
+      format = authoredShadow(format);
       for (const {chunkId,node} of await this.paragraphTargets(targets)) {
         const embeds = [...(node.properties.embeds ?? []) as unknown as WordEmbed[]], index = embeds.findIndex(e => e.kind === "paragraph-mark"), prior = embeds[index];
         const styles = { ...wordCssProperties(prior?.source.attributes.style ?? ""), ...Object.fromEntries(wordMarkCssEntries(format as Readonly<Record<string,KernelValue>>)) }, source: WordSourceElement = { kind:"element",tagName:"span",attributes:{ ...(prior?.source.attributes ?? {"data-node-id":this.newId("mark"),"data-word-paragraph-mark":"true"}), style:Object.entries(styles).map(([k,v]) => k+":"+v).join(";") },children:[] };
@@ -1450,7 +1535,7 @@ export class WordKernelSession {
       for(const style of input.styles){const prior=inputs.get(style.styleId);inputs.set(style.styleId,{...prior,...style,...prior?.font||style.font?{font:{...prior?.font,...style.font}}:{}});}
       const definitions=[...inputs.values()].map(style=>({style,definition:compileWordStyle(this.styles,style)}));
       for(const{style,definition}of definitions)tx.set(chunkId,this.root(chunkId),`record:styleDefinitions:${style.styleId}`,{field:"styleDefinitions",versionClock:this.clock+1,versionActor:this.options.actorId,index:1000000,value:definition});
-      if(theme){const old=this.styles.word.metadata.word?.theme;tx.set(chunkId,this.root(chunkId),"record:documentOptions:theme",{field:"documentOptions",index:1000000,value:{key:"theme",value:{...old,...theme,...theme.colors?{colors:{...old?.colors,...theme.colors}}:{}}}});}
+      if (theme) this.writeTheme(tx, chunkId, theme, inputs.keys());
     });
   }
   deleteWordStyle(styleId: string, replacementStyleId: string): Promise<void> {
@@ -1776,16 +1861,72 @@ export class WordKernelSession {
       const op=tx.insert(chunkId,node.from!+part.from,WORD_V3_OBJECT),source:WordSourceElement={kind:"element",tagName:"span",attributes:{"data-node-id":id,"data-word-drawing":definition.kind,...Object.keys(properties).length?{style:Object.entries(properties).map(([k,v])=>k+":"+v).join(";")}:{}},children:[{kind:"text",text:WORD_V3_OBJECT}]};tx.set(chunkId,node.nodeId,"embeds",[...(tx.value(chunkId,node.nodeId,"embeds") as unknown as WordEmbed[]??[]),{itemId:op.opId,kind:"drawing",source,path:[]}]);tx.set(chunkId,this.root(chunkId),`record:drawings:${id}`,{field:"drawings",index:1000000+this.serial,value:definition});return id;
     });
   }
-  private async updateDrawingTransaction(tx:WordTransaction,nodeId:string,changes:WordDrawingChanges):Promise<void>{
-    if(changes.name!==undefined&&(typeof changes.name!=="string"||changes.name.length>256))fail("Invalid drawing name.");if(changes.hidden!==undefined&&typeof changes.hidden!=="boolean")fail("Invalid drawing visibility.");const properties=changes.properties??{};validateWordProperties(properties);await this.ensureChunksLoaded(this.styles.word.chunks.map(chunk=>chunk.chunkId));let found=false;
-      for(const[chunkId,loaded]of this.loaded){const root=this.root(chunkId),recordEntry=Object.entries(loaded.projection.properties[root]??{}).find(([key,value])=>key.startsWith("record:")&&(value as unknown as {field:string;value:WordDrawing}).field==="drawings"&&(value as unknown as {value:WordDrawing}).value.nodeId===nodeId);if(!recordEntry)continue;const record=(tx.value(chunkId,root,recordEntry[0])??recordEntry[1]) as unknown as {field:string;index:number;value:WordDrawing},old=record.value,layout={...old.layout,...Object.fromEntries(Object.entries(changes.layout??{}).filter(([,value])=>value!==undefined)),...changes.hidden===undefined?{}:{hidden:changes.hidden},...changes.zOrder===undefined?{}:{zOrder:changes.zOrder}};for(const key of["alignH","alignV"]as const)if(layout[key]===null)delete layout[key];if (changes.crop && (old.kind !== "image" || changes.crop.left + changes.crop.right >= 1 || changes.crop.top + changes.crop.bottom >= 1)) fail("图片裁剪范围无效。");
-        if (changes.chart && old.kind !== "chart") fail("请选择图表。");
-        const next=WordDrawingSchema.parse({...old,
-          ...changes.crop ? { crop: changes.crop } : {},
-          ...changes.chart && old.kind === "chart" ? { chart: { ...old.chart, ...changes.chart } } : {},
-          ...changes.name!==undefined?{name:changes.name}:{},...changes.geometry?{geometry:changes.geometry}:{},layout});tx.set(chunkId,root,recordEntry[0],{...record,value:next});found=true;
-        if(Object.keys(properties).length){const map=(source:WordSourceElement):WordSourceElement=>{if(source.attributes["data-node-id"]===nodeId){const style=wordCssProperties(source.attributes.style??"");for(const[key,value]of Object.entries(properties))value===null?delete style[key]:style[key]=value;return{...source,attributes:{...source.attributes,style:Object.entries(style).map(([k,v])=>k+":"+v).join(";")}};}return{...source,children:source.children.map(child=>child.kind==="element"?map(child):child)};};for(const node of loaded.view.nodes.values()){if(node.properties.embeds)tx.set(chunkId,node.nodeId,"embeds",((tx.value(chunkId,node.nodeId,"embeds")??node.properties.embeds) as unknown as WordEmbed[]).map(embed=>({...embed,source:map(embed.source)})));if(node.properties.opaque)tx.set(chunkId,node.nodeId,"opaque",map((tx.value(chunkId,node.nodeId,"opaque")??node.properties.opaque) as unknown as WordSourceElement));}}
-      }if(!found)fail("Unknown Word drawing.");
+  private async drawingOwner(nodeId: string): Promise<string> {
+    const hasDrawing = (view: WordChunkView) => view.records.some(record =>
+      record.field === "drawings" && (record.value as unknown as WordDrawing).nodeId === nodeId);
+    const known = this.styles.word.nodeChunks[nodeId];
+    if (known && hasDrawing(await this.ensure(known))) return known;
+    for (const { view } of this.loaded.values()) if (hasDrawing(view)) return view.chunkId;
+    // A newly persisted delta can predate the next flush of the source index.
+    for (const { chunkId } of this.styles.word.chunks)
+      if (!this.loaded.has(chunkId) && hasDrawing(await this.ensure(chunkId))) return chunkId;
+    return fail("Unknown Word drawing.");
+  }
+  private async updateDrawingTransaction(tx: WordTransaction, nodeId: string, changes: WordDrawingChanges): Promise<void> {
+    if (changes.name !== undefined && (typeof changes.name !== "string" || changes.name.length > 256)) fail("Invalid drawing name.");
+    if (changes.hidden !== undefined && typeof changes.hidden !== "boolean") fail("Invalid drawing visibility.");
+    const properties = changes.properties ?? {};
+    validateWordProperties(properties);
+    const chunkId = await this.drawingOwner(nodeId), root = this.root(chunkId);
+    const { key, record } = this.drawingDefinitions(chunkId).get(nodeId)!;
+    const current = (tx.value(chunkId, root, key) as unknown as DrawingDefinition["record"]) ?? record;
+    const old = current.value, layout = { ...old.layout,
+      ...Object.fromEntries(Object.entries(changes.layout ?? {}).filter(([, value]) => value !== undefined)),
+      ...changes.hidden === undefined ? {} : { hidden: changes.hidden },
+      ...changes.zOrder === undefined ? {} : { zOrder: changes.zOrder } };
+    for (const field of ["alignH", "alignV"] as const) if (layout[field] === null) delete layout[field];
+    if (changes.crop && (old.kind !== "image" || changes.crop.left + changes.crop.right >= 1 || changes.crop.top + changes.crop.bottom >= 1)) fail("图片裁剪范围无效。");
+    if (changes.chart && old.kind !== "chart") fail("请选择图表。");
+    if (Object.keys(changes).some(field => field !== "properties")) {
+      const next = WordDrawingSchema.parse({ ...old,
+        ...changes.crop ? { crop: changes.crop } : {},
+        ...changes.chart && old.kind === "chart" ? { chart: { ...old.chart, ...changes.chart } } : {},
+        ...changes.name !== undefined ? { name: changes.name } : {},
+        ...changes.geometry ? { geometry: changes.geometry } : {}, layout });
+      tx.set(chunkId, root, key, { ...current, value: next });
+    }
+    if (!Object.keys(properties).length) return;
+    const update = (source: WordSourceElement): WordSourceElement => {
+      if (source.attributes["data-node-id"] === nodeId) {
+        const style = wordCssProperties(source.attributes.style ?? "");
+        for (const [name, value] of Object.entries(properties)) value === null ? delete style[name] : style[name] = value;
+        return { ...source, attributes: { ...source.attributes, style: Object.entries(style).map(([k, v]) => k + ":" + v).join(";") } };
+      }
+      for (const [i, child] of source.children.entries()) if (child.kind === "element") {
+        const next = update(child);
+        if (next !== child) {
+          const children = [...source.children]; children[i] = next;
+          return { ...source, children };
+        }
+      }
+      return source;
+    };
+    for (const node of this.loadedChunk(chunkId).view.nodes.values()) {
+      if ((node.properties.embeds as readonly KernelValue[] | undefined)?.length) {
+        const embeds = tx.value(chunkId, node.nodeId, "embeds") as unknown as readonly WordEmbed[];
+        for (const [i, embed] of embeds.entries()) {
+          const source = update(embed.source);
+          if (source === embed.source) continue;
+          const next = [...embeds]; next[i] = { ...embed, source };
+          tx.set(chunkId, node.nodeId, "embeds", next);
+          return;
+        }
+      }
+      if (node.properties.opaque) {
+        const source = tx.value(chunkId, node.nodeId, "opaque") as unknown as WordSourceElement, next = update(source);
+        if (next !== source) { tx.set(chunkId, node.nodeId, "opaque", next); return; }
+      }
+    }
   }
   updateDrawing(nodeId:string,changes:WordDrawingChanges):Promise<void>{return this.updateDrawings([{nodeId,changes}]);}
   updateDrawings(edits:readonly {readonly nodeId:string;readonly changes:WordDrawingChanges}[]):Promise<void>{return this.edit(async tx=>{if(edits.length>10000)fail("Drawing edit budget exceeded.");for(const edit of edits)await this.updateDrawingTransaction(tx,edit.nodeId,edit.changes);});}
@@ -1997,7 +2138,12 @@ export class WordKernelSession {
       if(!found)fail("Unknown Word drawing source.");
     }
     const removed = new Set(ids);
+    // drawingParents records the parent before its descendants.
     for (const [id, parent] of parents) if (parent && removed.has(parent)) removed.add(id);
+    for (const chunkId of this.loaded.keys()) {
+      for (const [id, definition] of this.drawingDefinitions(chunkId))
+        if (removed.has(id)) tx.removeKey(chunkId, this.root(chunkId), definition.key);
+    }
     for (const definition of this.getDrawings()) {
       if (!removed.has(definition.nodeId)) continue;
       if("textStoryId"in definition&&definition.textStoryId){const story=this.styles.word.metadata.word?.stories.find(story=>story.storyId===definition.textStoryId);if(story){const owner=this.definitionChunk();await this.ensure(owner);tx.set(owner,this.root(owner),`record:storyRemovals:${story.storyId}`,{field:"storyRemovals",index:1000000,value:{storyId:story.storyId}});const chunkId=this.styles.word.nodeChunks[story.rootNodeId]??[...this.loaded].find(([,loaded])=>loaded.view.nodes.has(story.rootNodeId))?.[0];if(chunkId)tx.deleted(chunkId,story.rootNodeId);}}
@@ -2292,7 +2438,7 @@ export class WordKernelSession {
       const chunkIds = [...new Set([...ids.flatMap(id => this.styles.word.revisionChunks[id] ?? []), ...[...this.loaded].filter(([, loaded]) => loaded.view.records.some(record => record.field === "revisions" && requested.has(String((record.value as Record<string, KernelValue>).revisionId ?? (record.value as Record<string, KernelValue>).nodeId)))).map(([id]) => id)])];
       await this.ensureChunksLoaded(chunkIds);
       const entries = chunkIds.flatMap(chunkId => {
-        const loaded = this.loadedChunk(chunkId), root = this.styles.word.chunks.find(d => d.chunkId === chunkId)!.rootNodeId;
+        const loaded = this.loadedChunk(chunkId), root = this.root(chunkId);
         return Object.entries(loaded.projection.properties[root] ?? {}).filter(([key, value]) => key.startsWith("record:revisions:") && (value as unknown as {
           field: string;
         }).field === "revisions").map(([key, value]) => ({ chunkId, root, key, revision: (value as unknown as {
@@ -2328,7 +2474,7 @@ export class WordKernelSession {
                 tx.removeKey(chunkId, node.nodeId, key);
           }
           tx.set(chunkId, result.tableId, "grid", result.table.grid);
-          const root = this.styles.word.chunks.find(d => d.chunkId === chunkId)!.rootNodeId;
+          const root = this.root(chunkId);
           for (const [key, value] of Object.entries(loaded.projection.properties[root] ?? {}))
             if (key.startsWith("record:tables:") && ((value as unknown as {
               value: {
@@ -2807,20 +2953,21 @@ export class WordKernelSession {
             (revisionChunks[id] ??= []).push(view.chunkId);
           }
       }
+      const mainById = new Map(main.map(view => [view.chunkId, view]));
       const chunks = this.styles.word.chunks.map(descriptor => {
         nodeChunks[descriptor.ownerNodeId] ??= descriptor.chunkId;
-        const view = main.find(v => v.chunkId === descriptor.chunkId);
+        const view = mainById.get(descriptor.chunkId);
         if (!view)
           return descriptor;
         const table = descriptor.tableRows ? view.nodes.get(descriptor.tableRows.tableId) : undefined;
-        return { ...descriptor, mayHaveTables: wordTablePresence(view.blocks), topNodeIds: view.blocks.map(n => n.nodeId), ...(table && descriptor.tableRows ? { tableRows: { ...descriptor.tableRows, to: wordTableLayout(table).rows.length, total: wordTableLayout(table).rows.length } } : {}) };
+        return { ...descriptor, mayHaveTables: view.blocks.some(wordTablePresence), topNodeIds: view.blocks.map(n => n.nodeId), ...(table && descriptor.tableRows ? { tableRows: { ...descriptor.tableRows, to: wordTableLayout(table).rows.length, total: wordTableLayout(table).rows.length } } : {}) };
       });
       this.styles = setWordStyles(this.styles.tokens, this.styles.themeCss, { ...this.styles.word, chunks, nodeChunks, annotationChunks, annotationFragments, revisionChunks, collaboration: { agentRunChunks: Object.fromEntries([...this.agentRunChunks].map(([id, chunks]) => [id, [...chunks]])), branchChunks: Object.fromEntries([...this.branchChunks].map(([id, chunks]) => [id, [...chunks]])) } });
       await this.store.writeStyles(this.styles.tokens, this.styles.themeCss);
       const latest = decodeChunkManifest(await this.store.readManifest()), headings = main.flatMap(v => v.headings);
-      const outline = [...latest.outline.filter(entry => !active.has(entry.chunkId)), ...headings].sort((a, b) => chunks.findIndex(c => c.chunkId === a.chunkId) - chunks.findIndex(c => c.chunkId === b.chunkId));
+      const outline = [...latest.outline.filter(entry => !active.has(entry.chunkId)), ...headings].sort((a, b) => this.chunkOrder.get(a.chunkId)! - this.chunkOrder.get(b.chunkId)!);
       for (const entry of outline) {
-        const node = main.find(v => v.chunkId === entry.chunkId)?.nodes.get(entry.nodeId);
+        const node = mainById.get(entry.chunkId)?.nodes.get(entry.nodeId);
         if (node?.properties.continuationNext) {
           const paragraph = await this.readParagraph({ chunkId: entry.chunkId, nodeId: entry.nodeId });
           (entry as {
@@ -2840,6 +2987,8 @@ export class WordKernelSession {
     await this.client.dispose();
     this.assetCache.dispose();
     this.loaded.clear();
+    this.definitionRecords.clear();
+    this.chunkOrder.clear();
     this.pendingLoads.clear();
     this.syncHistory.clear();
     this.chunkHeadings.clear();

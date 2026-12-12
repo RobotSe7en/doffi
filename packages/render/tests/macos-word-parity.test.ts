@@ -9,17 +9,25 @@ import { macosWordShowcase, macosWordWave2, macosWordTypography, macosWordDocx, 
 let harness: Awaited<ReturnType<typeof createMacosWordBrowser>>;
 beforeAll(async () => { harness = await createMacosWordBrowser(); }, 120000);
 afterAll(async () => { await harness?.close(); });
-async function open(bytes: Uint8Array, blocksPerChunk = 64): Promise<void> {
+async function open(bytes: Uint8Array, blocksPerChunk = 64, measureAll = true, paintDirectoryPrefix = false): Promise<void> {
   const store = new InMemoryChunkStore({ formatVersion: 2, documentId: "macos-parity", kind: "document", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
   await importDocxToChunkedPackage(bytes, store, { documentId: "macos-parity", blocksPerChunk });
-  await harness.page.evaluate(async data => {
+  await harness.page.evaluate(async ({data, measureAll, paintDirectoryPrefix}) => {
     const w = window as unknown as Record<string, any>;
     await w.macosParity?.editor.dispose(); await w.macosParity?.session.dispose();
     const session = w.wordV3.createWordKernelSession({ actorId: "macos-parity", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } }); await session.open();
     const errors: string[] = [], editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), { session, mode: "readonly", canvas: { background: false, fonts: w.wordV3Fonts }, onError: (error: Error) => errors.push(error.message) });
-    await editor.ready; await editor.canvas.measureAll(); await editor.idle();
+    if (paintDirectoryPrefix) {
+      // Paint the first paragraph and INDEX while TOA is still being measured.
+      const canvas = editor.canvas, options = canvas.measurePool.options, original = options.onProgress;
+      options.onProgress = (part: any) => {
+        original(part);
+        if (part.fragments.length <= 2) void canvas.syncViewport();
+      };
+    }
+    await editor.ready; if (measureAll) await editor.canvas.measureAll(); await editor.idle();
     w.macosParity = { session, editor, errors };
-  }, await wordStoreData(store));
+  }, { data: await wordStoreData(store), measureAll, paintDirectoryPrefix });
 }
 async function reopened(bytes: Uint8Array): Promise<Uint8Array> {
   const store = new InMemoryChunkStore({ formatVersion: 2, documentId: "macos-reopen", kind: "document", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
@@ -71,7 +79,7 @@ describe("macOS Office 1:1 Word source assertions through the current v3 pipelin
   });
   it.each([64, 4, 2, 1])("MAC-WORD-14 resolves INDEX and TOA page labels from the current measured source (%i blocks per chunk)", async size => {
     const bytes = macosWordDocx(wordParagraph(wordRun("First") + wordField(' XE "Alpha" ', '') + wordField(' TA \\l "Alpha law" \\c 2 ', '')) + wordParagraph(wordField(' INDEX \\c "2" ')) + wordParagraph(wordField(' TOA \\h \\c 2 ')) + wordParagraph(wordRun("Page 2 Start"), '<w:pageBreakBefore/>') + wordParagraph(wordRun("Second") + wordField(' XE "Beta" ', '') + wordField(' TA \\l "Beta law" \\c 2 ', '')));
-    await open(bytes, size);
+    await open(bytes, size, true, size === 64);
     const result = await harness.page.evaluate(async () => {
       const w = window as unknown as Record<string, any>, { editor, session } = w.macosParity;
       const rows = () => [...editor.canvas.stage.querySelectorAll(".sdk-field-line")].map((node: Element) => node.textContent);
@@ -169,6 +177,13 @@ it("selects wrapped lines, paragraphs and the document from the paper margin in 
     await page.mouse.down(); await page.mouse.move(pt.x, pt.later, { steps: 4 }); await page.mouse.up();
     const drag = (await read()).logical;
     expect(drag).toContain(pt.expected); expect(drag.length).toBeGreaterThan(pt.expected.length); expect(drag.length).toBeLessThan(text.length);
+    // Continue the same gesture through the gray gutter outside the page.
+    if (pt.x > 20 * zoom) {
+      await page.mouse.move(pt.x, pt.y); await page.mouse.down();
+      await page.mouse.move(pt.x - 20 * zoom, pt.later);
+      await page.mouse.up();
+      expect((await read()).logical).toBe(drag);
+    }
     await page.mouse.dblclick(pt.x, pt.y);
     expect((await read()).logical).toBe(text);
     await page.mouse.click(pt.x, pt.y, { clickCount: 3 });
@@ -308,7 +323,7 @@ it("repeats the 48-row table header at the same height across both columns", asy
 it("evaluates body formulas, word and character counts and file name from source instead of stale fields", async () => {
   await open(macosWordDocx(wordParagraph(wordRun('A word count test 你好！'))+wordParagraph(wordField(' = 2026 \\* CHINESENUM3 ','0')+wordRun(' | ')+wordField(' SYMBOL 0x2605 \\u ','?')+wordRun(' | ')+wordField(' NUMWORDS ','words')+wordRun(' | ')+wordField(' NUMCHARS ','chars')+wordRun(' | ')+wordField(' QUOTE 2026 \\* CHINESENUM3 ','0')+wordRun(' | ')+wordField(' FILENAME ','name cache'))), 1);
   for (const text of await measureStates(`scope => scope.querySelectorAll(".word-v3-body p")[1].innerText`))
-    expect(text).toBe("二千〇二十六 | ★ | 12 | 22 | 二千〇二十六 | 文档.docx");
+    expect(text).toBe("二千〇二十六 | ★ | 6 | 22 | 二千〇二十六 | 文档.docx");
 });
 
 it("wraps outside both adjacent 72pt shapes at x=0 and x=84pt", async () => {
@@ -340,4 +355,104 @@ it("wraps outside both adjacent 72pt shapes at x=0 and x=84pt", async () => {
   }`)) {
     expect(state.positions).toEqual([0, 112]); expect(state.lines).toBeGreaterThanOrEqual(2); expect(state.overlap).toBe(false);
   }
+});
+
+it("resolves unsaved XE and TA markers on their physical page in preview, editing and print", async () => {
+  await open(macosWordDocx(wordParagraph(wordField("INDEX", "stale") + wordField("TOA", "stale")) +
+    wordParagraph(wordRun("Second page"), "<w:pageBreakBefore/>")), 1);
+  const owners = await harness.page.evaluate(async () => {
+    const { session, editor } = (window as any).macosParity;
+    const target = session.getChunk("s0.c1").blocks[0].nodeId;
+    await session.insertFields([{ target, offset: 0, instruction: 'XE "Beta"' },
+      { target, offset: 1, instruction: 'TA \\l "Beta case" \\s "Case" \\c 1' }]);
+    await editor.idle(); await editor.canvas.measureAll(); await editor.idle();
+    return session.getChunk("s0.c1").records.filter((r: any) => r.field === "fields")
+      .map((r: any) => session.getStyles().word.nodeChunks[r.value.nodeId] ?? null);
+  });
+  expect(owners).toEqual([null, null]);
+  for (const text of await measureStates("scope => scope.textContent")) {
+    expect(text).toContain("Beta, 2");
+    expect(text).toMatch(/Beta case\s*2/);
+  }
+});
+
+it("settles a cold directory prefix before reporting the page while leaving later body chunks cold", async () => {
+  await open(macosWordDocx(wordParagraph(wordField("INDEX", "stale")) + Array.from({ length: 30 }, (_, index) =>
+    wordParagraph(wordRun("P" + index) + (index === 15 ? wordField('XE "Beta"', "") : ""), "<w:pageBreakBefore/>")).join("")), 1, false);
+  const result = await harness.page.evaluate(() => {
+    const { editor, errors } = (window as any).macosParity;
+    return { text: editor.canvas.stage.querySelector(".word-v3-page").textContent,
+      measured: editor.canvas.measurePool.measuredChunkIds, errors };
+  });
+  expect(result.errors).toEqual([]);
+  expect(result.text).toContain("Beta, 17");
+  expect(result.measured).not.toContain("s0.c30");
+});
+
+it("invalidates only the edited chunk after a theme change on a measured document", async () => {
+  await open(macosWordDocx(Array.from({ length: 12 }, (_, i) =>
+    wordParagraph(wordRun("Body " + i), i ? "<w:pageBreakBefore/>" : "")).join("")), 1);
+  const result = await harness.page.evaluate(async () => {
+    const { session, editor, errors } = (window as any).macosParity;
+    await session.setWordOptions({theme:{colors:{accent1:"112233"},minorLatin:"Arial"}});
+    await editor.idle(); await editor.canvas.measureAll(); await editor.idle();
+    const pool = editor.canvas.measurePool, tail = pool.get("s0.c11");
+    const views = session.getStyles().word.metadata.word;
+    const preserved = [];
+    for (let i = 0; i < 3; i++) {
+      await session.insertText(session.getChunk("s0.c0").blocks[0].nodeId, 0, "x");
+      await editor.idle();
+      preserved.push(tail && pool.get("s0.c11") === tail && views === session.getStyles().word.metadata.word);
+    }
+    return { preserved, errors };
+  });
+  expect(result).toEqual({ preserved: [true,true,true], errors: [] });
+});
+
+it("resolves the same Unicode counts as the panel across cold chunks on screen and in print", async () => {
+  await open(macosWordDocx(wordParagraph(wordRun("a-b - -")) + wordParagraph(wordRun("𠮷𠮷 A好 don’t")) +
+    wordParagraph(wordField("NUMWORDS", "stale") + wordRun(" ") + wordField("NUMCHARS", "stale"))), 1);
+  for (const text of await measureStates(`scope => scope.querySelectorAll(".word-v3-body p")[2].innerText`))
+    expect(text.trim()).toBe("6 14");
+});
+
+it("locates imported and unsaved XE markers on the final fragment of a multipage paragraph", async () => {
+  await open(macosWordDocx(wordParagraph(wordField("INDEX", "stale")) +
+    wordParagraph(wordRun("word ".repeat(1700) + "PHYSICALEND") + wordField('XE "Beta"', ""))), 1);
+  const value = await harness.page.evaluate(async () => {
+    const { session, editor, errors } = (window as any).macosParity;
+    const paragraph = session.getChunk("s0.c1").blocks[0];
+    await session.insertField(paragraph.nodeId, paragraph.text.length, 'XE "Gamma"');
+    await editor.idle();
+    const print = await (window as any).wordV3.renderWordV3Print(session, { fonts: (window as any).wordV3Fonts });
+    const page = print.pages.findIndex((item: HTMLElement) => item.textContent?.includes("PHYSICALEND")) + 1;
+    const text = print.pages[0].textContent;
+    print.dispose();
+    return { page, text, errors };
+  });
+  expect(value.errors).toEqual([]);
+  expect(value.page).toBeGreaterThan(1);
+  expect(value.text).toContain("Beta, " + value.page);
+  expect(value.text).toContain("Gamma, " + value.page);
+});
+
+it.each(["NUMWORDS", "INDEX"])("resolves %s inserted into a pinned page while the body is cold", async instruction => {
+  await open(macosWordDocx(Array.from({ length: 42 }, (_, i) => wordParagraph(
+    wordRun("abc") + (i === 35 ? wordField('XE "Omega"', "") : ""), i ? "<w:pageBreakBefore/>" : "")).join("")), 1, false);
+  const value = await harness.page.evaluate(async instruction => {
+    const { session, editor, errors } = (window as any).macosParity;
+    editor.setMode("edit");
+    await editor.idle();
+    const pin = editor.canvas.pinPageRange(0, 0);
+    const cold = !session.getChunk("s0.c35");
+    await session.insertField(session.getChunk("s0.c0").blocks[0].nodeId, 0, instruction, "stale");
+    await editor.idle();
+    const text = editor.canvas.stage.querySelector(".word-v3-page").innerText;
+    editor.canvas.unpin(pin);
+    return { cold, errors, text };
+  }, instruction);
+  expect(value.cold).toBe(true);
+  expect(value.errors).toEqual([]);
+  expect(value.text).toContain(instruction === "NUMWORDS" ? "42" : "Omega, 36");
+  expect(value.text).not.toContain("stale");
 });

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import type { ReactElement } from "react";
 import { createOpaqueId, DocumentError } from "@doffi/core";
 import type { WordBuildingBlock } from "@doffi/core";
@@ -49,7 +49,8 @@ export function WordQuickPartsDialog({runtime:r}:{readonly runtime:WordWorkbench
   const storage=():Storage=>{const view=r.hostElement.ownerDocument.defaultView;if(!view)throw new DocumentError("InvalidOperation","无法访问本地自动图文集。");return view.localStorage;};
   const [initial]=useState(()=>{try{return {entries:loadWordV3AutoText(storage()),error:""};}catch(failure){return {entries:[] as readonly WordV3AutoTextEntry[],error:failure instanceof Error?failure.message:String(failure)};}});
   const [local,setLocal]=useState(initial.entries),[error,setError]=useState(initial.error),[invalidLocal,setInvalidLocal]=useState(!!initial.error),[id,setId]=useState(BUILTIN_QUICK_PARTS[0]!.id),[name,setName]=useState("");
-  const blocks=[...new Map([...BUILTIN_QUICK_PARTS,...local.map(wordV3AutoTextBuildingBlock),...r.editor.session.getStyles().word.metadata.word?.buildingBlocks??[]].map(block=>[block.id,block])).values()],selected=blocks.find(block=>block.id===id),builtin=new Set(BUILTIN_QUICK_PARTS.map(block=>block.id));
+  const localBlocks = useMemo(() => local.map(wordV3AutoTextBuildingBlock), [local]);
+  const blocks=[...new Map([...BUILTIN_QUICK_PARTS,...localBlocks,...r.editor.session.getStyles().word.metadata.word?.buildingBlocks??[]].map(block=>[block.id,block])).values()],selected=blocks.find(block=>block.id===id),builtin=new Set(BUILTIN_QUICK_PARTS.map(block=>block.id));
   const assertEditing=():void=>{if(r.disposed||!r.editor.editable||r.config.busy||r.state.composing)throw new DocumentError("InvalidOperation","当前不能保存或删除自动图文集。");};
   const act=(work:()=>Promise<void>):void=>{void r.run(work,true,false).then(()=>setError("")).catch(failure=>setError(failure instanceof Error?failure.message:String(failure)));};
   const update=async(next:readonly WordV3AutoTextEntry[],doc:readonly WordBuildingBlock[],changeDocument:boolean):Promise<void>=>{

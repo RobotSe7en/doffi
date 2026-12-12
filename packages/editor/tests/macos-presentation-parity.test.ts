@@ -295,6 +295,13 @@ it.each([false, true])("tracks real fullscreen and restores slide 2 on exit (sha
       { fullscreen: true, rootMatches: true, presenting: true, current: 0, controls: true, errors: [] },
       { fullscreen: false, rootMatches: false, presenting: false, current: 1, controls: false, errors: [] },
     ]);
+    expect(await browser.page.evaluate(`(async () => {
+      const button = e.element.parentElement.appendChild(document.createElement("button"));
+      button.focus();
+      await e.setPresentationMode(true, false);
+      await e.setPresentationMode(false);
+      return e.element.getRootNode().activeElement === button;
+    })()`)).toBe(true);
   } finally {
     await browser.page.evaluate(`(async () => {
       if (document.fullscreenElement) await document.exitFullscreen();

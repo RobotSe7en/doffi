@@ -16,7 +16,16 @@ export function expandWordV3FindSpecials(text: string): string {
 function tokens(query: string, sensitive: boolean): readonly Token[] {
   if (query.length > 4096) throw new DocumentError("ResourceLimitExceeded", "Word wildcard query exceeds its token budget.");
   const result: Token[] = [], flags = sensitive ? "u" : "iu";
-  const literal = (value: string): void => { const pattern = new RegExp("^" + escape(value) + "$", flags); result.push({ kind: "character", test: character => pattern.test(character) }); };
+  const literals = new Map<string, Token>();
+  const literal = (value: string): void => {
+    let token = literals.get(value);
+    if (!token) {
+      const pattern = sensitive ? undefined : new RegExp("^" + escape(value) + "$", flags);
+      token = { kind: "character", test: pattern ? char => pattern.test(char) : char => char === value };
+      literals.set(value, token);
+    }
+    result.push(token);
+  };
   for (let at = 0; at < query.length;) {
     const character = after(query, at); at += character.length;
     if (character === "\\" && at < query.length) { const next = after(query, at); at += next.length; if (next === "<" || next === ">") result.push({ kind: next === "<" ? "start" : "end" }); else literal(next); }
@@ -50,12 +59,18 @@ export function compileWordV3FindPattern(query: string, options: { readonly wild
   let work = 0;
   return { async *matches(text: string, signal?: AbortSignal): AsyncGenerator<Match, void, unknown> {
     let active = new Int32Array(program.length + 1).fill(-1), next = new Int32Array(active.length), at = 0, best: Match | undefined;
-    const checkpoint = async (): Promise<void> => { if (++work > 8_000_000) throw new DocumentError("ResourceLimitExceeded", "Word wildcard search exceeds its bounded work budget."); if (work % 8192 === 0) { cancel(signal); await new Promise<void>(resolve => setTimeout(resolve, 0)); cancel(signal); } };
+    const checkpoint = async (): Promise<void> => {
+      cancel(signal);
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+      cancel(signal);
+    };
     const put = (states: Int32Array, index: number, start: number): void => { if (states[index] === -1 || states[index]! > start) states[index] = start; };
     while (at <= text.length) {
       cancel(signal); put(active, 0, at);
       for (let index = 0; index < program.length; index++) {
-        await checkpoint(); const start = active[index]!, token = program[index]!; if (start < 0) continue;
+        if (++work > 8_000_000) throw new DocumentError("ResourceLimitExceeded", "Word wildcard search exceeds its bounded work budget.");
+        if (work % 8192 === 0) await checkpoint();
+        const start = active[index]!, token = program[index]!; if (start < 0) continue;
         if (token.kind === "star" || token.kind === "start" && !word(before(text, at)) && word(after(text, at)) || token.kind === "end" && word(before(text, at)) && !word(after(text, at))) put(active, index + 1, start);
       }
       const accepted = active[program.length]!;
@@ -66,7 +81,9 @@ export function compileWordV3FindPattern(query: string, options: { readonly wild
       if (at === text.length) return;
       const character = after(text, at); next.fill(-1);
       for (let index = 0; index < program.length; index++) {
-        await checkpoint(); const start = active[index]!, token = program[index]!; if (start < 0) continue;
+        if (++work > 8_000_000) throw new DocumentError("ResourceLimitExceeded", "Word wildcard search exceeds its bounded work budget.");
+        if (work % 8192 === 0) await checkpoint();
+        const start = active[index]!, token = program[index]!; if (start < 0) continue;
         if (token.kind === "star" ? any(character) : token.kind === "character" && token.test(character)) put(next, token.kind === "star" ? index : index + 1, start);
       }
       const previous = active; active = next; next = previous; at += character.length;

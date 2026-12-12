@@ -4,7 +4,7 @@ import { WordMetadataSchema } from "../contracts/word.js";
 import type { WordMetadata } from "../contracts/word.js";
 import { DocumentSectionSchema } from "../contracts/word-page.js";
 import type { DocumentSection } from "../contracts/word-page.js";
-import type { WordChunkView, WordRecord, WordStyles, WordSourceNode } from "./types.js";
+import type { WordRecord, WordStyles, WordSourceNode, WordSharedData } from "./types.js";
 import { setWordStyles } from "./storage.js";
 
 export const wordDocumentOptionKeys = ["pageBackground", "protection", "theme", "properties", "bibliography", "template", "buildingBlocks", "trackChanges", "trackingAuthor", "mirrorMargins", "evenAndOddHeaders", "automaticHyphenation", "bordersDoNotSurroundHeader", "bordersDoNotSurroundFooter"] as const;
@@ -17,15 +17,20 @@ export function validateWordDocumentOptions(value: WordDocumentOptions): WordDoc
   return clean(result) as WordDocumentOptions;
 }
 export const wordParityRecord = (record: WordRecord): boolean => ["documentOptions", "sectionProperties", "storyDefinitions", "storyRemovals"].includes(record.field);
-const touched = new WeakSet<WordStyles>();
+export function equalDefinition(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object" || Array.isArray(a) !== Array.isArray(b)) return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every(key => Object.hasOwn(b, key) &&
+    equalDefinition((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]));
+}
+
 /** The settings and story shell are derived from current Kernel registers. */
-export function overlayWordParity(base: WordStyles, current: WordStyles, views: readonly WordChunkView[]): WordStyles {
-  const records = views.flatMap(view => view.records.filter(wordParityRecord));
-  if (!records.length && !touched.has(base)) return current;
-  touched.add(base);
-  const original = base.word.metadata.word; if (!original) return current;
+export function overlayWordParity(base: WordStyles, current: WordStyles, records: readonly WordRecord[],
+  original: NonNullable<WordSharedData["metadata"]["word"]>, themeSource: WordSharedData["themeSource"]): WordStyles {
+  if (!records.length && !base.word.themeSource && current.word.metadata.word === original) return current;
   const options = Object.fromEntries(wordDocumentOptionKeys.flatMap(key => original[key] === undefined ? [] : [[key, original[key]]])) as Record<string, unknown>;
-  const sections = base.word.metadata.sections.map(section => ({...section})) as DocumentSection[];
+  const sections = [...base.word.metadata.sections] as DocumentSection[];
   let title = base.word.metadata.title;
   let shell: WordSourceNode = base.word.shell;
   const removedStories=new Set(records.filter(record=>record.field==="storyRemovals").map(record=>String((record.value as unknown as {storyId:string}).storyId)));
@@ -33,7 +38,11 @@ export function overlayWordParity(base: WordStyles, current: WordStyles, views: 
   const strip=(node:WordSourceNode):WordSourceNode=>node.kind!=="element"?node:{...node,children:node.children.filter(child=>child.kind==="element"?!removedRoots.has(child.attributes["data-node-id"]??""):child.kind!=="chunks"||!removedRoots.has(child.nodeId??"")).map(strip)};
   if(removedRoots.size)shell=strip(shell);
   const stories = original.stories.filter(story=>!removedStories.has(story.storyId));
-  const descriptors = current.word.chunks.map(chunk => ({...chunk, storyIds:[...(base.word.chunks.find(item=>item.chunkId===chunk.chunkId)?.storyIds ?? chunk.storyIds)].filter(id=>!removedStories.has(id))}));
+  // Descriptors are ordered by the fixed package chunk index. Only story
+  // membership is derived here. Keep live numbering and table hints intact.
+  const storyIds = new Map<string, string[]>();
+  for (const chunk of base.word.chunks) if (chunk.storyIds.length)
+    storyIds.set(chunk.chunkId, chunk.storyIds.filter(id => !removedStories.has(id)));
   for (const record of records) {
     const value = record.value as unknown as Record<string, unknown>;
     if (record.field === "documentOptions") {
@@ -44,30 +53,46 @@ export function overlayWordParity(base: WordStyles, current: WordStyles, views: 
       if (index < 0) throw new Error("Unknown Word section record.");
       sections[index] = DocumentSectionSchema.parse({...sections[index], [String(value.key)]:value.value});
     } else if (record.field === "storyDefinitions") {
-      const story = value.story as WordMetadata["stories"][number], chunkId = String(value.chunkId), descriptor = descriptors.find(chunk=>chunk.chunkId===chunkId);
+      const story = value.story as WordMetadata["stories"][number], chunkId = String(value.chunkId), descriptor = base.word.chunks.find(chunk=>chunk.chunkId===chunkId);
       if(story && removedStories.has(story.storyId))continue;
       if (!story || !descriptor || !["header","footer","textBox"].includes(story.kind)) throw new Error("Invalid Word story record.");
       const existing = stories.findIndex(item=>item.storyId===story.storyId); if (existing < 0) stories.push(story); else stories[existing] = story;
-      if (!descriptor.storyIds.includes(story.storyId)) descriptor.storyIds.push(story.storyId);
+      const ids = storyIds.get(chunkId) ?? [];
+      if (!ids.includes(story.storyId)) ids.push(story.storyId);
+      storyIds.set(chunkId, ids);
       const source = value.source as WordSourceNode;
       if (shell.kind !== "element") throw new Error("A Word story requires a source shell.");
       const append = (node: WordSourceNode): WordSourceNode => node.kind !== "element" ? node : node.tagName === "article" && node.attributes["data-office-kind"] === "document" ? {...node, children:[...node.children.filter(item=>item.kind==="element" ? item.attributes["data-node-id"]!==story.rootNodeId : item.kind!=="chunks" || item.nodeId!==story.rootNodeId),source]} : {...node,children:node.children.map(append)};
       shell = append(shell);
     }
   }
+  let descriptors = current.word.chunks;
+  for (const [index, chunk] of current.word.chunks.entries()) {
+    const ids = storyIds.get(chunk.chunkId) ?? [];
+    if (equalDefinition(chunk.storyIds, ids)) continue;
+    if (descriptors === current.word.chunks) descriptors = [...descriptors];
+    (descriptors as typeof chunk[])[index] = { ...chunk, storyIds: ids };
+  }
   const word = {...current.word.metadata.word} as WordMetadata;
   for (const key of wordDocumentOptionKeys) { delete (word as unknown as Record<string,unknown>)[key]; if (options[key] !== undefined) (word as unknown as Record<string,unknown>)[key] = options[key]; }
   word.stories = stories;
-  if(original.nativeContent&&word.nativeContent){const themeChanged=records.some(record=>record.field==="documentOptions"&&(record.value as unknown as {key:string}).key==="theme");word.nativeContent={...word.nativeContent,relationships:original.nativeContent.relationships.filter(relation=>!themeChanged||!relation.root||!relation.type.endsWith("/theme"))};}
-  const metadata = {...current.word.metadata,sections,word};
+  const themeChanged = records.some(record => record.field === "documentOptions" && (record.value as {key:string}).key === "theme");
+  if (original.nativeContent && word.nativeContent) word.nativeContent = { ...word.nativeContent,
+    relationships: original.nativeContent.relationships.filter(relation => !themeChanged || !relation.root || !relation.type.endsWith("/theme")) };
+  const prior = current.word.metadata.word;
+  if (prior) {
+    for (const key of [...wordDocumentOptionKeys, "stories", "nativeContent"] as const)
+      if (word[key] !== undefined && equalDefinition(prior[key], word[key]))
+        (word as unknown as Record<string,unknown>)[key] = prior[key];
+  }
+  const metadata = { ...current.word.metadata, sections: equalDefinition(current.word.metadata.sections, sections)
+    ? current.word.metadata.sections : sections, word };
   // Optional source metadata stays absent. An own undefined value is invalid
   // Kernel data even though JSON.stringify would silently omit that property.
   if (title === undefined) delete metadata.title;
   else metadata.title = title;
   let themeCss=current.themeCss;
-  const themeChanged=records.some(record=>record.field==="documentOptions"&&(record.value as unknown as {key:string}).key==="theme");
   if(themeChanged){
-    themeCss=themeCss.replace(/\n?\/\*doffi-word-parity-theme\*\/[\s\S]*?\/\*doffi-word-parity-theme:end\*\//g,"");
     const values:Record<string,string>={};
     for(const[role,color]of Object.entries(word.theme?.colors??{}))if(color)values["--office-theme-"+role]="#"+color;
     for(const[alias,role]of Object.entries({tx1:"dk1",bg1:"lt1",tx2:"dk2",bg2:"lt2"}))if(values["--office-theme-"+role])values["--office-theme-"+alias]=values["--office-theme-"+role]!;
@@ -78,9 +103,14 @@ export function overlayWordParity(base: WordStyles, current: WordStyles, views: 
     themeCss+='\n/*doffi-word-parity-theme*/\n'+rule(':root,[data-office-kind="document"]',values)+rule('[data-office-kind="document"],[data-office-story="main"]',fonts)+'\n/*doffi-word-parity-theme:end*/';
   }
 
-  const same = (a:unknown,b:unknown):boolean => a===b || JSON.stringify(a)===JSON.stringify(b);
-  if (current.themeCss===themeCss && same(current.word.metadata.sections,sections) && current.word.metadata.title===title && wordDocumentOptionKeys.every(key=>same(current.word.metadata.word?.[key],word[key])) && same(current.word.metadata.word?.stories,stories) && same(current.word.metadata.word?.nativeContent,word.nativeContent) && same(current.word.chunks,descriptors) && same(current.word.shell,shell)) return current;
-  return setWordStyles(current.tokens,themeCss,{...current.word,metadata,shell,chunks:descriptors});
+  if (current.themeCss === themeCss && current.word.metadata.sections === metadata.sections &&
+    current.word.metadata.title === metadata.title && equalDefinition(prior, word) &&
+    current.word.chunks === descriptors && equalDefinition(current.word.shell, shell) &&
+    equalDefinition(current.word.themeSource, themeSource)) return current;
+  const next = { ...current.word, metadata, shell, chunks: descriptors };
+  if (themeSource) next.themeSource = themeSource;
+  else delete next.themeSource;
+  return setWordStyles(current.tokens, themeCss, next);
 }
 
 /** Theme fonts update the same source style definitions used by all surfaces. */

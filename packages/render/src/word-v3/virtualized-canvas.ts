@@ -94,11 +94,11 @@ export class VirtualizedWordCanvas {
     if (element.style.transform !== transform) { element.style.transform = transform; element.style.transformOrigin = this.magnification === 1 ? "" : "top left"; }
   }
   /** Reconcile retained input trees before repainting their derived labels. */
-  refreshFieldsForPages(pages: ReadonlySet<HTMLElement>): void {
+  async refreshFieldsForPages(pages: ReadonlySet<HTMLElement>): Promise<void> {
     if (this.disposed) return;
     // Reconciliation can retain an old input surface until its replacement is
     // painted. A shrinking layout has no field context for that former page.
-    for (const [index, mounted] of this.mounted) if (index < this.layout.pageCount() && pages.has(mounted.page.element)) this.painter.fields(mounted.page.element, this.layout.page(index));
+    for (const [index, mounted] of this.mounted) if (index < this.layout.pageCount() && pages.has(mounted.page.element)) await this.painter.fields(mounted.page.element, this.layout.page(index));
   }
   private resolveReady!: () => void;
   private rejectReady!: (error: unknown) => void;
@@ -174,12 +174,15 @@ export class VirtualizedWordCanvas {
     this.layoutWork = work().finally(() => { this.layoutWork = undefined; });
     return this.layoutWork;
   }
+  private async waitForPaint(): Promise<void> {
+    while (this.rendering) await new Promise<void>(yes => this.element.ownerDocument.defaultView!.requestAnimationFrame(() => yes()));
+  }
   private async rebuildLayoutOnce(): Promise<void> {
     if (this.disposed) return;
     this.changingLayout = true;
     this.paintVersion++;
     try {
-      while (this.rendering) await new Promise<void>(yes => this.element.ownerDocument.defaultView!.requestAnimationFrame(() => yes()));
+      if (this.rendering) await this.waitForPaint();
       if (this.layoutHeld) { this.layoutDirty = true; return; }
       const visible = this.layout.page(this.layout.pageAtScrollY(this.element.scrollTop / this.scale)), anchor = visible.chunkSlices[0]?.chunkId;
       this.navigationSequence++; this.navigationChunks.clear(); this.invalidatingChunks.clear(); this.adoptedSources.clear(); this.pins.clear();
@@ -323,23 +326,25 @@ export class VirtualizedWordCanvas {
         const signature = band.sectionIndex + ":" + band.rect.y + ":" + band.chunkSlices.map(s => s.chunkId + ":" + s.offsetPx + (this.layout.descriptor(s.chunkId).tableRows ? ":" + this.layout.getChunk(s.chunkId).heightPx : "")).join("|");
         const protectedMount = this.mounted.get(i);
         if (protectedMount && this.protectedPage(i, protectedMount)) {
+          // Native editing can change a pinned surface between paints.
+          // Reuse its remaining capacity across suffix, story and field work.
+          const surface = protectedMount.page.element;
+          const remaining = 7999 - this.root.querySelectorAll("*").length;
+          let pageNodes = surface.querySelectorAll("*").length;
+          const maxPageNodes = Math.max(0, remaining + pageNodes);
           if (fragments.length > protectedMount.fragments.length && protectedMount.fragments.every((f, j) => f === fragments[j])) {
-            const available = Math.min(this.reservedStageNodes - this.mountedNodeCount, 7999 - this.root.querySelectorAll("*").length);
+            const available = Math.min(this.reservedStageNodes - this.mountedNodeCount, remaining);
             if (this.painter.appendFragments(protectedMount.page, band, fragments.slice(protectedMount.fragments.length), available)) {
               protectedMount.fragments = fragments;
+              pageNodes = surface.querySelectorAll("*").length;
               void protectedMount.page.activate().catch(error => this.error(error));
             }
           }
           protectedMount.page.element.style.top = this.pagePhysicalTop(band.rect.y) + "px";
-          if (!this.layoutHeld) {
-            const oldStoryNodes = [...protectedMount.page.element.querySelectorAll(":scope > .sdk-page-story")].reduce((count, node) => count + node.querySelectorAll("*").length + 1, 0);
-            const storyBudget = Math.max(0, 7999 - this.root.querySelectorAll("*").length + oldStoryNodes);
-            await this.painter.refreshStories(protectedMount.page.element, band, storyBudget);
-          }
+          if (!this.layoutHeld) await this.painter.refreshStories(surface, band, maxPageNodes - pageNodes);
           if (version !== this.paintVersion) { this.rerender = true; break; }
-          const pageNodes = protectedMount.page.element.querySelectorAll("*").length + 1;
-          this.painter.fields(protectedMount.page.element, band, Math.max(0, 7999 - this.root.querySelectorAll("*").length + pageNodes - 1));
-          const nodeCount = protectedMount.page.element.querySelectorAll("*").length + 1;
+          await this.painter.fields(surface, band, maxPageNodes);
+          const nodeCount = surface.querySelectorAll("*").length + 1;
           this.mountedNodeCount += nodeCount - protectedMount.nodeCount; protectedMount.nodeCount = nodeCount;
           continue;
         }
@@ -369,9 +374,8 @@ export class VirtualizedWordCanvas {
           this.scalePage(page.element); this.mountedNodeCount += nodeCount;
           mounted = { page, fragments, signature, nodeCount }; this.mounted.set(i, mounted);
           void page.activate().catch(error => this.error(error));
-        }
+        } else await this.painter.fields(mounted.page.element, band);
         mounted.page.element.style.top = this.pagePhysicalTop(band.rect.y) + "px";
-        this.painter.fields(mounted.page.element, band);
       }
       this.formattingMarks.paint();
       const visible = this.layout.pageAtScrollY(this.element.scrollTop / this.scale), current = this.mounted.get(visible);
@@ -508,6 +512,9 @@ export class VirtualizedWordCanvas {
         this.sweepScrollDelta = 0; this.extent(); this.element.scrollTop = top * this.scale;
       }
     }
+    // A directory on a partial page may itself be awaiting the sweep.
+    // Let that paint finish before publishing the complete fragments.
+    if (this.rendering) await this.waitForPaint();
     await this.syncViewport();
   }
   dispose(): void {

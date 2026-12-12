@@ -171,9 +171,10 @@ function ParagraphDialog({
     changed = useRef(new Set<string>());
   const [unitPt] = useState(() => {
     const paragraph = r.editor.canvas.stage.querySelector<HTMLElement>('[data-node-id="' + CSS.escape(current.paragraphId) + '"]');
-    if (paragraph) return parseFloat(getComputedStyle(paragraph).fontSize) * .75;
-    const size = String(current.fontSize ?? "");
-    return (parseFloat(size) || 12) * (size.endsWith("px") ? .75 : 1);
+    const pixels = paragraph && parseFloat(getComputedStyle(paragraph).fontSize);
+    if (pixels && pixels > 0 && Number.isFinite(pixels)) return pixels * .75;
+    const size = String(current.fontSize ?? ""), amount = parseFloat(size);
+    return amount > 0 && Number.isFinite(amount) ? amount * (size.endsWith("px") ? .75 : 1) : 12;
   });
   const initial: Record<string, string> = {
     ...Object.fromEntries(

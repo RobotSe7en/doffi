@@ -1,6 +1,5 @@
 import { wordCssMarks, wordNativeMarkProperties } from "./mark-css.js";
 import { parse, type DefaultTreeAdapterTypes as Tree } from "parse5";
-import { wordTablePresence } from "./table-presence.js";
 import { parse as parseCss, generate } from "css-tree";
 import { createDocumentKernel } from "../kernel/document-kernel.js";
 import type { ItemId, KernelChunkSnapshot, KernelMarkKey, KernelValue, OpEnvelope } from "../kernel/types.js";
@@ -37,6 +36,9 @@ function attrs(node: Tree.Element): Record<string, string> {
 }
 function id(node: Tree.Element): string | undefined {
   return node.attrs.find(a => a.name === "data-node-id")?.value;
+}
+function containsTable(node: Tree.Node): boolean {
+  return element(node) && (node.tagName === "table" || node.childNodes.some(containsTable));
 }
 function element(node: Tree.Node): node is Tree.Element {
   return "tagName" in node;
@@ -169,7 +171,7 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
   };
   const add = (chunkId: string, ownerNodeId: string, roots: Tree.Element[], sectionIndex: number | undefined, storyIds: readonly string[], tableRows?: WordChunkDescriptor["tableRows"]): void => {
     const seqStart = { ...sequence }; sequenceEffects = Object.create(null); numberingEffects=Object.create(null);
-    const descriptor: WordChunkDescriptor = { chunkId, rootNodeId: `word-chunk-${chunkId}`, ownerNodeId, topNodeIds: roots.map(root => id(root) ?? ""), mayHaveTables: wordTablePresence(roots), storyIds, numberingStart: snapshotNumbers(), numberingEffects, ...(Object.keys(seqStart).length ? { seqStart } : {}), seqEffects: sequenceEffects, ...(sectionIndex === undefined ? {} : { sectionIndex }), ...(tableRows ? { tableRows } : {}) };
+    const descriptor: WordChunkDescriptor = { chunkId, rootNodeId: `word-chunk-${chunkId}`, ownerNodeId, topNodeIds: roots.map(root => id(root) ?? ""), mayHaveTables: roots.some(containsTable), storyIds, numberingStart: snapshotNumbers(), numberingEffects, ...(Object.keys(seqStart).length ? { seqStart } : {}), seqEffects: sequenceEffects, ...(sectionIndex === undefined ? {} : { sectionIndex }), ...(tableRows ? { tableRows } : {}) };
     descriptors.push(descriptor);
     nodeChunks[ownerNodeId] ??= chunkId;
     work.set(chunkId, roots);

@@ -285,7 +285,7 @@ export class WordV3Editor {
           // retain the input buffer and require reconciliation from the pool.
           const retainedPages = new Set([...previousContents].filter(([page, content]) => page.firstElementChild === content).map(([page]) => page));
           reconcileWordV3Fragments(this.canvas, projectedIds, retainedPages, this.selection.range?.focus);
-          this.canvas.refreshFieldsForPages(retainedPages);
+          await this.canvas.refreshFieldsForPages(retainedPages);
           await this.activatePatchedMedia();
           this.structureDirty = true; this.decorate(); decorated = true; this.input.restore();
           const active = (this.canvas.stage.getRootNode() as ShadowRoot).activeElement;

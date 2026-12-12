@@ -191,6 +191,7 @@ function restoreLanguageProjection(document: Document, projection: LanguageProje
 }
 export interface WordChunkDomOptions { readonly rowOffset?: number; readonly totalRows?: number; readonly blocks?: readonly WordNodeView[]; readonly lookahead?: () => WordNodeView | undefined; readonly fonts?: readonly WordWebFont[]; readonly limits: Readonly<RenderLimits>; readonly scope?: HTMLDivElement; readonly sharedThemeStyle?: HTMLStyleElement; readonly fontState?: WordChunkFontState; readonly checkpoint?: () => Promise<void>; readonly storyViews?: readonly WordChunkView[]; readonly flowWidthPx?: number; readonly signal?: AbortSignal; readonly languageCache?: WordLanguageProjectionCache; readonly cacheLanguageBlock?: (node: WordNodeView) => boolean }
 export interface WordChunkDom {
+  readonly hasHiddenText: boolean;
   readonly scope: HTMLElement;
   readonly article: HTMLElement;
   readonly flow: HTMLElement;
@@ -567,7 +568,7 @@ export async function createWordChunkDom(document: Document, parent: HTMLElement
         if (item && !restoredRoots.has(item)) options.languageCache.capture(block, item, languageContext(), requested);
       }
     }
-    composeWordRunDecorations(scoped, bridge.model, limits); await checkpoint();
+    const hasHiddenText = composeWordRunDecorations(scoped, bridge.model, limits); await checkpoint();
     composeWordContextualSpacing(scoped, bridge.model); await checkpoint();
     const textFonts = resolvePreviewFontsInScope(scoped, scope, "[data-node-id],[data-sdk-word-script-view]", probes, hosted); await checkpoint();
     composeWordTypography(scoped, bridge.model, limits, flow); await checkpoint();
@@ -608,7 +609,7 @@ export async function createWordChunkDom(document: Document, parent: HTMLElement
     const grid = applyWordGrid(scoped, flow, bridge.metadata.sections[0]!, limits, word);
     widths.measure(flow); tabs.measure(flow); punctuation.measure(flow); grid?.measure();
     const notes = (present(word?.noteReferences) || word?.noteReferences?.some(reference => word.notes?.some(note => note.kind === "endnote" && note.noteId === reference.noteId))) ? composeWordNotes(scoped, bridge.model, source, limits) : emptyNotes;
-    return { scope, article, flow, document: scoped, source, metadata: bridge.metadata, fonts, notes, drawings, floatingTables, centeredWrap, continuationCells, punctuation, widths, tabs, measureDrawingText() {
+    return { hasHiddenText, scope, article, flow, document: scoped, source, metadata: bridge.metadata, fonts, notes, drawings, floatingTables, centeredWrap, continuationCells, punctuation, widths, tabs, measureDrawingText() {
       for (const text of flow.querySelectorAll<HTMLElement>(".sdk-word-drawing-text")) {
         const localGrid = applyWordGrid(scoped, text, bridge.metadata.sections[0]!, limits, word, undefined, false);
         localGrid?.measure(); localGrid?.dispose(); widths.measure(text);

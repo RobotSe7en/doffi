@@ -110,6 +110,9 @@ export class WordLayoutIndex {
     for (const target of Object.values(shared.bookmarkTargets ?? {})) this.bookmarkBlocks.set(target.startNodeId, { chunkId: target.chunkId, blockId: target.blockNodeId });
   }
   private entry(id: string): Entry { const value = this.entries.get(id); if (!value) throw new DocumentError("InvalidOperation", "Unknown body chunk."); return value; }
+  hasChunk(id: string): boolean { return this.entries.has(id); }
+  private metricsVersion = 0;
+  get version(): number { return this.metricsVersion; }
   getChunk(id: string): WordChunkLayout { return this.entry(id).metrics; }
   descriptor(id: string): WordChunkDescriptor { return this.entry(id).descriptor; }
   setupForChunk(id: string): DeepReadonly<PageSetup> { return this.groups[this.entry(id).group]!.setup; }
@@ -171,6 +174,7 @@ export class WordLayoutIndex {
     // the exact content advance, including partial pages.
     const anchor = viewportTopPx === undefined ? undefined : this.anchorAt(viewportTopPx);
     const oldAnchorTop = anchor ? this.chunkTop(anchor.id) : 0;
+    this.metricsVersion++;
     entry.metrics = { ...metrics, chunkId, sectionIndex: entry.descriptor.sectionIndex! };
     entry.blocks = new Map(metrics.blocks.map(b => [b.blockId, b]));
     group.heights.set(entry.local, metrics.heightPx);

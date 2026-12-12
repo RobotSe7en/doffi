@@ -40,7 +40,7 @@ export function decodeWorkbookTile(input: Uint8Array, pools?: TilePools): Column
 }
 
 /** Internal replay can defer a retired style check until its winning delta is known. */
-export function decodeTileFrame(input: Uint8Array, pools?: TilePools, retired?: (offset: number, clock: number) => void): ColumnarTile {
+export function decodeTileFrame(input: Uint8Array, pools?: TilePools, retired?: (offset: number) => void): ColumnarTile {
     if (!(input instanceof Uint8Array) || input.length < 32 || MAGIC.some((v, i) => input[i] !== v))
         throw new Error("Invalid tile frame.");
     // Native storage RPC already transferred the complete frame into this
@@ -93,7 +93,7 @@ export function decodeTileFrame(input: Uint8Array, pools?: TilePools, retired?: 
     validateTile(tile, pools, retired);
     return tile;
 }
-function validateTile(tile: ColumnarTile, pools?: TilePools, retired?: (offset: number, clock: number) => void): void {
+function validateTile(tile: ColumnarTile, pools?: TilePools, retired?: (offset: number) => void): void {
     if (!Number.isInteger(tile.tileRow) || tile.tileRow < 0 || tile.tileRow > 4095 || !Number.isInteger(tile.tileCol) || tile.tileCol < 0 || tile.tileCol > 511 || !(tile.types instanceof Uint8Array) || !(tile.numbers instanceof Float64Array) || !(tile.stringIds instanceof Uint32Array) || !(tile.styleIds instanceof Uint32Array))
         throw new Error("Invalid tile planes.");
     if (tile.types.length !== TILE_CELLS || tile.numbers.length !== TILE_CELLS || tile.stringIds.length !== TILE_CELLS || tile.styleIds.length !== TILE_CELLS || tile.formulaAstIds && tile.formulaAstIds.length !== TILE_CELLS)
@@ -102,7 +102,7 @@ function validateTile(tile: ColumnarTile, pools?: TilePools, retired?: (offset: 
         if (pools && tile.styleIds[i]! >= pools.styles) {
             const stamp = tile.clocks.get(i);
             if (!retired || !stamp) throw new Error("Invalid tile plane value.");
-            retired(i, stamp.clock);
+            retired(i);
         }
         if (pools && (tile.stringIds[i]! >= pools.strings || tile.formulaAstIds && tile.formulaAstIds[i]! >= pools.strings) || tile.types[i]! > CellValueType.Formula || !Number.isFinite(tile.numbers[i]) || tile.types[i] === CellValueType.Formula && (!tile.formulaAstIds || !tile.formulaAstIds[i]))
             throw new Error("Invalid tile plane value.");

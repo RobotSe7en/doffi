@@ -574,7 +574,7 @@ export class PresentationV3Editor {
     const exited = (): boolean => this.disposed || !!fullscreen && (!this.ownedFullscreen || this.presentationRoot.fullscreenElement !== this.element);
     const restore = async (): Promise<void> => {
       if (this.disposed) return;
-      const at = this.returnSlideIndex; this.presentationMode = false; this.ownedFullscreen = false; this.updateChromeVisibility();
+      const at = this.returnSlideIndex; this.showStartId = undefined; this.presentationMode = false; this.ownedFullscreen = false; this.updateChromeVisibility();
       if (at !== undefined && this.getState().activeSlideIndex !== at) await this.showSlide(at);
       const focus = this.returnTrigger; this.returnSlideIndex = undefined; this.returnTrigger = null;
       if (!this.disposed) { (focus?.isConnected ? focus : this.element).focus({ preventScroll: true }); this.stage.resize(); this.emit(); }
@@ -585,11 +585,11 @@ export class PresentationV3Editor {
       if (exited()) { await restore(); return; }
       this.showStartId = start; this.presentationMode = true; this.updateChromeVisibility(); this.element.focus({ preventScroll: true }); this.stage.resize(); this.emit();
     }
-    catch (error) { this.ownedFullscreen = false; this.presentationMode = false; if (this.presentationRoot.fullscreenElement === this.element) await this.element.ownerDocument.exitFullscreen(); this.updateChromeVisibility(); this.emit(); throw error; }
+    catch (error) { this.showStartId = undefined; this.ownedFullscreen = false; this.presentationMode = false; if (this.presentationRoot.fullscreenElement === this.element) await this.element.ownerDocument.exitFullscreen(); this.updateChromeVisibility(); this.emit(); throw error; }
   }
   async setPresentationMode(enabled: boolean, fullscreen = false): Promise<void> {
     if (enabled && fullscreen) return this.startSlideShow(true);
-    if (enabled) { if (this.input?.isComposing || this.notesComposing) throw new DocumentError("InvalidOperation", "Finish IME composition before presenting."); await this.finishTextEdit(); this.commitNotes(); this.returnSlideIndex = this.getState().activeSlideIndex; this.returnTrigger = this.element.ownerDocument.activeElement as HTMLElement | null; }
+    if (enabled) { if (this.input?.isComposing || this.notesComposing) throw new DocumentError("InvalidOperation", "Finish IME composition before presenting."); await this.finishTextEdit(); this.commitNotes(); this.returnSlideIndex = this.getState().activeSlideIndex; this.returnTrigger = this.presentationRoot.activeElement as HTMLElement | null; }
     this.showStartId = enabled ? this.stage.activeChunkId : undefined;
     const wasPresenting = this.presentationMode; this.presentationMode = enabled; this.updateChromeVisibility(); this.emit();
     if (!enabled) {

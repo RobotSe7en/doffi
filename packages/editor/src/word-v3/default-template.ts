@@ -19,8 +19,7 @@ function validated(input: unknown): WordV3DefaultTemplate {
   const page = PageSetupSchema.safeParse(value.pageSetup);
   const theme = value.theme === undefined ? undefined : WordThemeSchema.safeParse(value.theme);
   if (!page.success || theme && !theme.success) invalid();
-  // Clone only schema-approved values; never retain a caller's document object.
-  return JSON.parse(JSON.stringify({ pageSetup: page.data, ...(theme?.success ? { theme: theme.data } : {}) })) as WordV3DefaultTemplate;
+  return { pageSetup: page.data, ...(theme?.success ? { theme: theme.data } : {}) };
 }
 /** Hosts choose their own preference storage. No document/session or React state is retained. */
 export function loadWordV3DefaultTemplate(storage: Pick<WordV3TemplateStorage, "getItem">): WordV3DefaultTemplate | undefined {

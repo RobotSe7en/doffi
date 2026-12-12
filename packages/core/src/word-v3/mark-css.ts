@@ -38,7 +38,7 @@ export function wordMarkCssEntries(marks: Readonly<Record<string, KernelValue>>,
             css.push([ordinary[key]!, value === null ? reset : typeof value === "number" && ["fontSize", "letterSpacing"].includes(key) ? value + "pt" : String(value)]);
         }
         else if (wordNativeMarkProperties[key]) {
-            const text = value === null ? resets[key] ?? "initial" : key==="eastAsianVertical"&&value==="compress" ? "compress" : booleanKeys.has(key) ? value === true || value === "1" ? "1" : "0" : key.startsWith("lang") ? JSON.stringify(value) : typeof value === "number" && ["kerning", "csFontSize", "fitText", "textOutlineEffect", "textShadowEffect", "textEmboss", "textImprint"].includes(key) ? value + "pt" : String(value);
+            const text = value === null ? resets[key] ?? "initial" : key==="eastAsianVertical"&&value==="compress" ? "compress" : booleanKeys.has(key) ? value === true || value === "1" ? "1" : "0" : key.startsWith("lang") ? JSON.stringify(value) : typeof value === "number" && ["kerning", "csFontSize", "fitText"].includes(key) ? value + "pt" : String(value);
             css.push([wordNativeMarkProperties[key]!, text]);
             if (key === "underlineStyle")
                 css.push(["text-decoration-style", /double/i.test(text) ? "double" : /^dotted/i.test(text) ? "dotted" : /dash/i.test(text) ? "dashed" : /wav/i.test(text) ? "wavy" : "solid"]);
@@ -79,7 +79,13 @@ export function wordCssMarks(css: Readonly<Record<string, string>>): Readonly<Re
                 marks[key] = value.replace(/^["']|["']$/g, "");
             }
         }
-        else if (key === "fitText") marks[key] = value === "none" ? null : parseFloat(value) * (/px$/.test(value) ? .75 : 1);
+        else if (key === "fitText") {
+            if (value === "none") marks[key] = null;
+            else {
+                const width = Number(value.replace(/(?:px|pt)$/, "")) * (value.endsWith("px") ? .75 : 1);
+                if (Number.isFinite(width) && width > 0) marks[key] = width;
+            }
+        }
         else if (["charScale", "charPosition"].includes(key))
             marks[key] = Number(value);
         else

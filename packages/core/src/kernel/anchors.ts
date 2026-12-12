@@ -12,7 +12,13 @@ export function utf16RangeToItemAnchor(block: KernelTextBlock, from: number, to:
 }
 export function itemAnchorToUtf16Range(block: KernelTextBlock, anchor: ItemRangeAnchor): ItemAnchorProjection {
   const found = !(block instanceof FugueText) && block.chunkId !== anchor.chunkId ? undefined : sequence(block).positions(anchor.start, anchor.end);
-  if(anchor.collapsed){const text=sequence(block),left=text.positions(anchor.start,anchor.start),right=text.positions(anchor.end,anchor.end);if(!found||!left||!right||left.to>right.from)return{status:"needs_reanchor",quoteFallback:anchor.quoteFallback};const offset=anchor.bias==="after"?right.from:left.to;return{status:"ok",from:offset,to:offset};}
+  if (!found) return { status: "needs_reanchor", quoteFallback: anchor.quoteFallback };
+  if (anchor.collapsed) {
+    const text = sequence(block), left = text.positions(anchor.start, anchor.start), right = text.positions(anchor.end, anchor.end);
+    if (!left || !right || left.to > right.from) return { status: "needs_reanchor", quoteFallback: anchor.quoteFallback };
+    const offset = anchor.bias === "after" ? right.from : left.to;
+    return { status: "ok", from: offset, to: offset };
+  }
   const originalAlive = !anchor.originalSpans || anchor.originalSpans.some(span => sequence(block).isSpanVisible(span));
-  return found && found.live > 0 && originalAlive ? { status: "ok", from: found.from, to: found.to } : { status: "needs_reanchor", quoteFallback: anchor.quoteFallback };
+  return found.live > 0 && originalAlive ? { status: "ok", from: found.from, to: found.to } : { status: "needs_reanchor", quoteFallback: anchor.quoteFallback };
 }

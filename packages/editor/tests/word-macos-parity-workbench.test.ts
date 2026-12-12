@@ -91,7 +91,11 @@ it("macOS UI-02/wave 2: sort, text/table conversion, table property tabs, contex
     await page.getByRole("tab",{name:"插入",exact:true}).click();await page.getByRole("button",{name:"表格",exact:true}).click();await page.getByRole("menuitem",{name:"将文字转换成表格…",exact:true}).click();const convert=page.getByRole("dialog",{name:"将文字转换成表格",exact:true});await convert.getByRole("button",{name:"确定",exact:true}).click();await convert.waitFor({state:"hidden"});
     await page.locator(".word-v3-body table td").first().click();expect(await page.locator(".word-v3-body table tr").count()).toBe(3);
     await page.getByRole("tab",{name:"表格设计",exact:true}).waitFor();await page.getByRole("tab",{name:"表格布局",exact:true}).click();
-    await page.getByRole("button",{name:"绘制表格",exact:true}).click();expect(await page.getByRole("button",{name:"绘制表格",exact:true}).getAttribute("aria-pressed")).toBe("true");await page.locator(".word-v3-body table td").first().press("Escape");expect(await page.getByRole("button",{name:"绘制表格",exact:true}).getAttribute("aria-pressed")).toBe("false");
+    await page.getByRole("button",{name:"绘制表格",exact:true}).click();expect(await page.getByRole("button",{name:"绘制表格",exact:true}).getAttribute("aria-pressed")).toBe("true");
+    // A table cell is not focusable. Locator.press on it blurs the editor and sends Escape to document.body.
+    expect(await page.locator(".word-v3-stage").evaluate(stage => stage.matches(":focus"))).toBe(true);
+    await page.keyboard.press("Escape");
+    expect(await page.getByRole("button",{name:"绘制表格",exact:true}).getAttribute("aria-pressed")).toBe("false");
     await page.getByRole("button",{name:"属性",exact:true}).click();const properties=page.getByRole("dialog",{name:"表格属性",exact:true});await properties.getByRole("tab",{name:"单元格",exact:true}).click();expect(await properties.getByLabel("单元格垂直对齐",{exact:true}).isVisible()).toBe(true);expect(await properties.getByLabel("表格布局算法",{exact:true}).isVisible()).toBe(false);await properties.getByLabel("单元格垂直对齐",{exact:true}).selectOption("middle");await properties.getByRole("button",{name:"确定",exact:true}).click();await properties.waitFor({state:"hidden"});
     await page.locator(".word-v3-body table td").first().click({button:"right"});const menu=page.getByRole("menu",{name:"Word 上下文菜单",exact:true});await menu.getByRole("menuitem",{name:"在下方插入行",exact:true}).click();
     await page.waitForFunction(()=>(window as any).mac.adapter.handle.editor.canvas.stage.querySelectorAll(".word-v3-body table tr").length===4);
@@ -992,3 +996,79 @@ it("keeps the narrow font picker in view, rejects fractional Word sizes and pres
     expect(after.vector).not.toEqual(before.vector);
   } finally { await h.close(); }
 }, 90000);
+
+it("keeps Escape inside the active Word instance and dialog, and preserves co-authors when a tag is padded", async () => {
+  const h = await openMacParityWorkbench(), { page } = h;
+  try {
+    await page.evaluate(async () => {
+      const m = (window as any).mac;
+      await m.session.setWordOptions({ bibliography: { style: "APA", sources: [
+        { tag: "Ref", title: "Original", sourceType: "Book", authors: [{ last: "Lin" }, { last: "Wu" }], guid: "keep" },
+      ] } });
+      await m.adapter.handle.executeCommand("focus-mode");
+      const other = document.body.appendChild(document.createElement("button"));
+      other.id = "outside-word";
+      other.focus();
+    });
+    const exit = page.getByRole("button", { name: "退出专注模式 (Esc)", exact: true });
+    await exit.waitFor();
+    await page.locator("#outside-word").press("Escape");
+    expect(await exit.isVisible()).toBe(true);
+    await page.evaluate(() => (window as any).mac.adapter.handle.executeCommand("citations"));
+    const dialog = page.getByRole("dialog", { name: "管理源（引文管理器）" });
+    await dialog.waitFor();
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+    expect(await exit.isVisible()).toBe(true);
+    await exit.click();
+    await page.evaluate(() => (window as any).mac.adapter.handle.executeCommand("citations"));
+    await dialog.getByRole("button", { name: /Ref.*Original/ }).click();
+    await dialog.getByLabel("引文标记", { exact:true }).fill(" Ref ");
+    await dialog.getByLabel("文献标题", { exact:true }).fill("Changed");
+    await dialog.getByRole("button", { name:"保存引文源" }).click();
+    await dialog.getByRole("button", { name:"应用到文档" }).click();
+    await dialog.waitFor({ state: "hidden" });
+    expect(await page.evaluate(() => (window as any).mac.session.getStyles().word.metadata.word.bibliography.sources))
+      .toMatchObject([{ tag:"Ref", title:"Changed", authors:[{last:"Lin"},{last:"Wu"}], guid:"keep" }]);
+  } finally { await h.close(); }
+});
+
+it("previews a rotated Word resize around the opposite corner without publishing an intermediate edit", async () => {
+  const h = await openMacParityWorkbench(macosWordDocx(wordParagraph(wordRun("Resize")))), { page } = h;
+  try {
+    const id = await page.evaluate(async () => {
+      const { session, adapter } = (window as any).mac;
+      const target = session.getChunk("s0.c0").blocks[0].nodeId;
+      const id = await session.insertWordDrawing(target, 0, {
+        geometry: { x: 150, y: 120, width: 120, height: 60, rotation: 90, flipH: false, flipV: false },
+        layout: { mode: "floating", wrap: "none" }, object: { kind: "shape", preset: "rect" },
+      });
+      await adapter.handle.editor.idle();
+      return id;
+    });
+    const frame = page.locator('.word-v3-front [data-sdk-word-object="' + id + '"]').first();
+    await frame.click();
+    const corner = page.getByRole("button", { name: "缩放对象 nw" });
+    await corner.waitFor({state:"visible",timeout:2500});
+    const handle = (await corner.boundingBox())!;
+    const before = (await frame.boundingBox())!;
+    await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
+    await page.mouse.down(); await page.mouse.move(handle.x + handle.width / 2 + 16, handle.y + handle.height / 2 - 32);
+    await page.evaluate(() => new Promise(resolve=>requestAnimationFrame(resolve)));
+    const preview = (await frame.boundingBox())!;
+    expect(preview.x).toBeCloseTo(before.x, 0);
+    expect(preview.y + preview.height).toBeCloseTo(before.y + before.height, 0);
+    expect(preview.width - before.width).toBeCloseTo(16, 0);
+    expect(preview.height - before.height).toBeCloseTo(32, 0);
+    expect(await page.evaluate(() => (window as any).mac.session.getDrawings()[0].geometry.width)).toBe(120);
+    await page.mouse.up();
+    await page.waitForFunction(() => (window as any).mac.session.getDrawings()[0].geometry.width === 144);
+    const geometry = await page.evaluate(() => (window as any).mac.session.getDrawings()[0].geometry);
+    expect(geometry.height).toBeCloseTo(72);
+    expect(geometry.x).toBeCloseTo(144);
+    expect(geometry.y).toBeCloseTo(102);
+    await page.evaluate(() => (window as any).mac.session.undo());
+    expect(await page.evaluate(() => (window as any).mac.session.getDrawings()[0].geometry))
+      .toMatchObject({x:150,y:120,width:120,height:60});
+  } finally { await h.close(); }
+});

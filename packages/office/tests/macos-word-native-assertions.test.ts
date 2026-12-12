@@ -309,3 +309,23 @@ it("MAC-COMP-01 retains emoji range, rich reply paragraphs, authors, UTC dates a
     }
   } finally { await session.dispose(); }
 });
+
+it("distinguishes authored zero blur from native zero angle through DOCX reopen and wraps negative directions", async () => {
+  const {session, store} = await dailyWord('<p data-node-id="p0">abc</p>');
+  try {
+    await session.formatText("p0",0,1,{textShadowEffect:"1pt 1pt 0 #112233"});
+    await session.formatText("p0",1,2,{textShadowEffect:"2pt 3pt -45 #112233"});
+    await session.flush();
+    const bytes = (await exportChunkedPackageToDocx(store)).bytes;
+    const xml = nativeText(bytes);
+    expect(xml).toContain('w14:blurRad="0" w14:dist="17961" w14:dir="2700000"');
+    expect(xml).toContain('w14:blurRad="25400" w14:dist="38100" w14:dir="18900000"');
+    const parts = unzipSync(bytes);
+    parts["word/document.xml"] = strToU8(xml.replace('w14:dir="18900000"', 'w14:dir="0"'));
+    const next = await reopen(zipSync(parts), "shadow-angle");
+    try {
+      const again = (await exportChunkedPackageToDocx(next.store)).bytes;
+      expect(nativeText(again)).toContain('w14:blurRad="25400" w14:dist="38100" w14:dir="0"');
+    } finally { await next.session.dispose(); }
+  } finally { await session.dispose(); }
+});

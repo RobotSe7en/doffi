@@ -1,4 +1,5 @@
 // macOS 2026-11-27 academic/field parity: original pure assertions, current first-party evaluator.
+import { evaluateWordV3FieldInstruction } from "../src/word-v3/field-eval.js";
 import { expect, test } from "vitest";
 import {
   applyWordFieldSwitches,
@@ -88,4 +89,10 @@ test("MAC-WORD-18 TA/TOA groups legal authorities by category and collapses 5+ p
   expect(toa).toContain("法规");
   expect(toa).toContain("中华人民共和国民法典 第577条");
   expect(toa).toContain("passim");
+});
+
+test("uses the same logical word and code point counts for document text as the Word panel", () => {
+  const documentText = "a-b - -\n𠮷𠮷 A好 don’t";
+  expect(evaluateWordV3FieldInstruction("NUMWORDS", {documentText})).toBe("6");
+  expect(evaluateWordV3FieldInstruction("NUMCHARS", {documentText})).toBe("14");
 });

@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { dailyWord } from "../../core/tests/word-v3-parity-fixture.js";
+import { wordStatistics } from "../src/word-v3/statistics.js";
 import { WordV3Find } from "../src/word-v3/find.js";
 
 it("MAC-WORD-FIND retains the original wildcard and special-character matches, exact replacement and one-step Undo through the current Kernel", async () => {
@@ -51,5 +52,18 @@ it("MAC-WORD-FIND scans repeated wildcard alternatives without backtracking and 
     expect((await finder.find("*a".repeat(20) + "z", { wildcards: true })).matches).toEqual([]);
     const abort = new AbortController(), task = finder.find("*a".repeat(30) + "z", { wildcards: true, signal: abort.signal }); setTimeout(() => abort.abort(), 0);
     await expect(task).rejects.toMatchObject({ code: "OperationCancelled" }); expect(session.canUndo).toBe(false);
+  } finally { await session.dispose(); }
+});
+
+it("counts Unicode body text consistently across loaded and cold chunks, without standalone punctuation", async () => {
+  const { session } = await dailyWord('<p data-node-id="p0">a-b - -</p><p data-node-id="p1">𠮷𠮷 A好 don’t</p>');
+  try {
+    const signal = new AbortController();
+    const counts = await wordStatistics(session, signal.signal);
+    expect(counts).toEqual({ words: 6, characters: 18, charactersWithoutSpaces: 14, paragraphs: 2 });
+    await session.insertText("p1", 0, "test ");
+    expect((await wordStatistics(session, signal.signal))?.words).toBe(7);
+    signal.abort();
+    expect(await wordStatistics(session, signal.signal)).toBeUndefined();
   } finally { await session.dispose(); }
 });

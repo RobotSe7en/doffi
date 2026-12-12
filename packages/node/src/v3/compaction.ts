@@ -40,6 +40,7 @@ function unique(ops: readonly OpEnvelope[], baseline: readonly OpEnvelope[] = []
 }
 function isTile(bytes: Uint8Array): boolean { return bytes.length >= 4 && bytes[0] === 68 && bytes[1] === 87 && bytes[2] === 84 && bytes[3] === 50; }
 interface WorkbookCompactionContext {
+    readonly retiredAgentStyles?: ReadonlySet<string>;
     readonly shared: WorkbookV3SharedData;
     readonly strings: StringInternPool;
     readonly styles: StyleTable;
@@ -49,6 +50,7 @@ interface WorkbookCompactionContext {
 function createWorkbookCompactionContext(shared: WorkbookV3SharedData): WorkbookCompactionContext {
     return {
         shared,
+        ...(shared.retiredAgentStyles ? { retiredAgentStyles: new Set(shared.retiredAgentStyles) } : {}),
         strings: new StringInternPool(shared.strings),
         styles: new StyleTable(shared.styles),
         formulaIndex: new Map((shared.formulaIndex ?? []).map(formula => [`${formula.sheetId}\0${formula.row}\0${formula.column}`, formula])),
@@ -77,7 +79,10 @@ function mergeTileWithContext(snapshotBytes: Uint8Array, decodedOps: readonly Op
         history.observe({ opId: { actor: stamp.actor, seq: stamp.seq }, clock: stamp.clock, chunkId, branchId: "main", actorKind: "system", payload: { kind: "map-set", nodeId: "receipt", key: "receipt", value: null } });
     for (const op of decodedOps) {
         const writes = cells.get(op);
-        if (confirmation && !confirmed(op, confirmation) || op.branchId !== "main" || !writes) {
+        // Keep the predecessor in the tile and its reversible replacement in
+        // the tail until the direct edit is reverted or superseded.
+        const reversible = op.agentRunId && ctx.retiredAgentStyles?.has(op.opId.actor + ":" + op.opId.seq);
+        if (confirmation && (reversible || !confirmed(op, confirmation)) || op.branchId !== "main" || !writes) {
             retained.push(op);
             if (!confirmation || confirmed(op, confirmation)) history.observe(op);
             continue;

@@ -183,11 +183,6 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
         this.epoch++;
       },
       key = (event: KeyboardEvent): void => {
-        if (event.key === "Escape") {
-          if (this.drawTableActive) { this.drawTableActive = false; this.refresh(); }
-          if (this.activeStoryKind) this.closeStory();
-          if (this.focusMode) { this.focusMode = false; this.refresh(); }
-        }
         if (
           [
             "ArrowLeft",
@@ -203,8 +198,17 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
         )
           this.epoch++;
       };
-    const globalEscape=(event:KeyboardEvent):void=>{if(event.key === "Escape"){if(this.activeStoryKind)this.closeStory();if(this.focusMode||this.drawTableActive){this.focusMode=false;this.drawTableActive=false;this.refresh();}}};
-    hostElement.ownerDocument.addEventListener("keydown",globalEscape,true);
+    const workbench = this.root()!;
+    const escape = (event: KeyboardEvent): void => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || this.dialog ||
+          event.composedPath().some(node => node instanceof Element && node.matches('[role="dialog"],[role="menu"],[role="listbox"]'))) return;
+      if (this.drawTableActive) this.drawTableActive = false;
+      else if (this.activeStoryKind) { this.closeStory(); return; }
+      else if (this.focusMode) this.focusMode = false;
+      else return;
+      this.refresh();
+    };
+    workbench.addEventListener("keydown", escape, true);
     const story = (event: MouseEvent): void => {
       const node = (event.target as Element).closest<HTMLElement>(".sdk-page-story");
       const kind = node?.dataset.officeStory;
@@ -215,7 +219,7 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
     this.editor.canvas.stage.addEventListener("pointerdown", pointer);
     this.editor.canvas.stage.addEventListener("keydown", key);
     this.offs.push(() => {
-      hostElement.ownerDocument.removeEventListener("keydown",globalEscape,true);
+      workbench.removeEventListener("keydown", escape, true);
       this.editor.canvas.stage.removeEventListener("dblclick", story);
       this.editor.canvas.stage.removeEventListener("pointerdown", pointer);
       this.editor.canvas.stage.removeEventListener("keydown", key);
@@ -397,6 +401,7 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
     if (storyId) {
       const story = shared.metadata.word?.stories.find(value => value.storyId === storyId);
       if (story) for (const descriptor of shared.chunks) {
+        if (shared.nodeChunks[story.rootNodeId] !== descriptor.chunkId && !descriptor.storyIds.includes(storyId)) continue;
         await e.session.ensureChunksLoaded([descriptor.chunkId]);
         const root = e.session.getChunk(descriptor.chunkId)?.nodes.get(story.rootNodeId);
         const paragraph = root && firstWordWorkbenchParagraph(root);

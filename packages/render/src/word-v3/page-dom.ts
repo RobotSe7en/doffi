@@ -1,4 +1,4 @@
-import { DocumentError, wordNodeHtml } from "@doffi/core";
+import { countWordBody, DocumentError } from "@doffi/core";
 import type { WordChunkDescriptor, WordChunkView, WordKernelSession, WordNodeView, WordSourceNode, WordStyles } from "@doffi/core";
 import type { WordWebFont } from "../fonts.js";
 import { composeWordPageBorders } from "../word-page-borders.js";
@@ -12,7 +12,7 @@ import type { WordDomData } from "./chunk-dom.js";
 import type { WordPageBand } from "./layout-index.js";
 import { wordPx } from "./layout-index.js";
 import type { WordLayoutIndex } from "./layout-index.js";
-import type { OffscreenMeasurePool, WordPageFragment } from "./measure-pool.js";
+import type { OffscreenMeasurePool, WordMeasuredChunk, WordPageFragment } from "./measure-pool.js";
 
 // Layout-only spaces and word joiners must never contribute to source UTF-16
 // offsets, native selection/IME reconciliation, clipboard or printed text.
@@ -36,7 +36,7 @@ export class WordPagePainter {
   private readonly media = new Map<string, Media>();
   private readonly pending = new Map<string, Promise<void>>();
   private disposed = false;
-  private readonly storySignatures = new WeakMap<HTMLElement, { readonly theme: string; readonly value: string }>();
+  private readonly storySignatures = new WeakMap<HTMLElement, readonly unknown[]>();
   constructor(readonly session: WordKernelSession, readonly index: WordLayoutIndex, readonly pool: OffscreenMeasurePool, readonly fonts: readonly WordWebFont[] | undefined = undefined) {}
   private paintFragments(band: WordPageBand, layers: Record<"body" | "behind" | "front", HTMLElement>, only?: ReadonlySet<WordPageFragment>): void {
     const { body, behind, front } = layers, document = body.ownerDocument;
@@ -92,7 +92,7 @@ export class WordPagePainter {
     page.append(behind, body, front);
     this.paintFragments(band, { body, behind, front });
     if (!this.index.draft) await this.stories(page, band);
-    await this.preparePageFields(page, band);
+    await this.fields(page, band);
     const metadata = this.session.getStyles().word.metadata, section = metadata.sections[band.sectionIndex]!;
     if (!this.index.draft && metadata.word?.pageBackground?.color) page.style.backgroundColor = "#" + metadata.word.pageBackground.color;
     const verticalInset = this.index.draft ? 0 : this.verticalInset(band);
@@ -152,16 +152,28 @@ export class WordPagePainter {
     const bottom = Math.max(0, ...this.pageFragments(band).map(fragment => fragment.topPx + (fragment.heightPx ?? 0)));
     return Math.max(0, area - bottom) / (align === "center" ? 2 : 1);
   }
+  private linePrefix = [0];
+  private lineVersion = -1;
+  private lineSections?: WordStyles["word"]["metadata"]["sections"];
   private lineNumbers(page: HTMLElement, band: WordPageBand, verticalInset: number): void {
     const section = this.session.getStyles().word.metadata.sections[band.sectionIndex]!, settings = section.lineNumbers;
     if (!settings) return;
     let ordinal = settings.start ?? 1;
     if (settings.restart !== "newPage" && settings.restart !== undefined) {
-      for (let index = 0; index < band.pageIndex; index++) {
-        const previous = this.index.page(index);
-        if (settings.restart === "newSection" && previous.sectionIndex !== band.sectionIndex) continue;
-        if (this.session.getStyles().word.metadata.sections[previous.sectionIndex]?.lineNumbers) ordinal += this.pageFragments(previous).reduce((count, fragment) => count + (fragment.lineBands?.length ?? 0), 0);
+      const sections = this.session.getStyles().word.metadata.sections;
+      if (this.lineVersion !== this.index.version || this.lineSections !== sections) {
+        this.linePrefix.length = 1;
+        this.lineVersion = this.index.version;
+        this.lineSections = sections;
       }
+      while (this.linePrefix.length <= band.pageIndex) {
+        const i = this.linePrefix.length - 1, previous = this.index.page(i);
+        const count = sections[previous.sectionIndex]?.lineNumbers
+          ? this.pageFragments(previous).reduce((sum, fragment) => sum + (fragment.lineBands?.length ?? 0), 0) : 0;
+        this.linePrefix.push(this.linePrefix[i]! + count);
+      }
+      const start = settings.restart === "newSection" ? band.pageIndex - band.sectionPageIndex : 0;
+      ordinal += this.linePrefix[band.pageIndex]! - this.linePrefix[start]!;
     }
     const container = page.ownerDocument.createElement("div"); container.className = "sdk-line-numbers"; container.setAttribute("aria-hidden", "true");
     container.style.width = wordPx(Math.max(8, band.setup.margins.left - (settings.distance ?? 18))) + "px";
@@ -175,16 +187,19 @@ export class WordPagePainter {
   }
   private release(sha: string, entry: Media): void { if (entry.owned) URL.revokeObjectURL(entry.url); entry.release(); this.media.delete(sha); }
   /** Refresh only changed auxiliary source while an input pin retains body DOM.
-   * The signature is source HTML comparison, not a digest, and never loads body
+   * Compare immutable story views and layout inputs without serializing HTML. Never load body
    * chunks outside the referenced stories. The canvas defers this during IME. */
   async refreshStories(page: HTMLElement, band: WordPageBand, maxStoryNodes: number = this.pool.limits.maxNodes): Promise<void> {
     if (this.index.draft) return;
     const snapshot = await this.storySnapshot(band), { signature } = snapshot, old = this.storySignatures.get(page);
-    if (old?.theme === signature.theme && old.value === signature.value) return;
+    if (old && old.length === signature.length && old.every((item, i) => item === signature[i])) return;
+    // Only a changed story needs its own node budget. The remaining page
+    // allowance already excludes every existing descendant of this surface.
+    for (const root of page.querySelectorAll(":scope > .sdk-page-story")) maxStoryNodes += root.querySelectorAll("*").length + 1;
     const candidate = page.ownerDocument.createElement("div");
     await this.stories(candidate, band, snapshot);
     if (candidate.querySelectorAll("*").length > maxStoryNodes) throw new DocumentError("ResourceLimitExceeded", "Word page stories exceed the mounted node budget.");
-    await this.preparePageFields(candidate, band, maxStoryNodes);
+    await this.fields(candidate, band, maxStoryNodes);
     if (candidate.querySelectorAll("*").length > maxStoryNodes) throw new DocumentError("ResourceLimitExceeded", "Word page stories exceed the mounted node budget.");
     for (const root of page.querySelectorAll(":scope > .sdk-page-story")) root.remove();
     page.append(...candidate.childNodes);
@@ -192,7 +207,7 @@ export class WordPagePainter {
   }
   private async storySnapshot(band: WordPageBand) {
     const stories: { kind: "header" | "footer"; id: string; parts: { descriptor: WordChunkDescriptor; view: WordChunkView; blocks: readonly WordNodeView[] }[] }[] = [];
-    const styles = this.session.getStyles(), section = styles.word.metadata.sections[band.sectionIndex]!, values: unknown[] = [band.setup.width, band.setup.margins.left, band.setup.margins.right, section.headerDistance, section.footerDistance];
+    const styles = this.session.getStyles(), section = styles.word.metadata.sections[band.sectionIndex]!, values: unknown[] = [styles.themeCss, styles.word.assets, band.setup.width, band.setup.margins.left, band.setup.margins.right, section.headerDistance, section.footerDistance];
     for (const kind of ["header", "footer"] as const) {
       const refs = kind === "header" ? section.headers : section.footers;
       const id = section.differentFirstPage && band.sectionPageIndex === 0 && refs?.first ? refs.first : (band.pageIndex % 2 === 1 ? refs?.even : undefined) ?? refs?.default;
@@ -204,12 +219,13 @@ export class WordPagePainter {
         blocks: story ? [view.nodes.get(story.rootNodeId)].filter((node): node is WordNodeView => !!node) : view.blocks,
       }));
       stories.push({ kind, id, parts });
-      values.push(kind, id, parts.map(({ view, blocks }) => [view.chunkId, blocks.map(node => wordNodeHtml(node))]));
+      values.push(kind, id, story?.rootNodeId, ...views);
     }
-    return { styles, section, stories, signature: { theme: styles.themeCss, value: JSON.stringify(values) } };
+    return { styles, section, stories, signature: values };
   }
   private async stories(page: HTMLElement, band: WordPageBand, prepared?: Awaited<ReturnType<WordPagePainter["storySnapshot"]>>): Promise<void> {
     const { styles, section, stories, signature } = prepared ?? await this.storySnapshot(band);
+    if (!stories.length) { this.storySignatures.set(page, signature); return; }
     const assets = new Map(Object.values(styles.word.assets).map(a => [a.path, a.sha256]));
     for (const { kind, id, parts } of stories) {
       const root = page.ownerDocument.createElement("div"); root.className = "sdk-page-story"; root.dataset.officeStory = kind;
@@ -230,42 +246,45 @@ export class WordPagePainter {
     for (const story of page.querySelectorAll<HTMLElement>("[data-word-story-chunks]")) for (const id of story.dataset.wordStoryChunks!.split(" ")) chunks.add(id);
     return wordV3FieldsFromRecords(this.session.getStyles().word.metadata.word?.fields ?? [], [...chunks].flatMap(id => this.session.getChunk(id)?.records ?? []));
   }
-  private async preparePageFields(page: HTMLElement, band: WordPageBand, maxNodes?: number): Promise<void> {
+  // Multi-page paragraphs and tables can put a marker far beyond their
+  // first page. Cache local offsets so an earlier page shift stays cheap.
+  private readonly markers = new WeakMap<WordMeasuredChunk, Map<string, number>>();
+  private markerOffsets(chunk: WordMeasuredChunk, owners: ReadonlyMap<string, string>): Map<string, number> {
+    const cached = this.markers.get(chunk);
+    if (cached) return cached;
+    const offsets = new Map<string, number>();
+    const collect = (data: WordDomData, page: number): void => {
+      const id = data.attrs["data-node-id"];
+      if (id && owners.has(id) && !offsets.has(id)) offsets.set(id, page);
+      for (const child of data.children) if (typeof child !== "string") collect(child, page);
+    };
+    for (const fragment of chunk.fragments) collect(fragment.data, fragment.page);
+    this.markers.set(chunk, offsets);
+    return offsets;
+  }
+  async fields(page: HTMLElement, band: WordPageBand, maxNodes: number = this.pool.limits.maxNodes): Promise<void> {
     if (this.index.draft) return;
-    const fields = this.localFields(page, band);
-    const counts = fields.some(field => /\bNUM(?:WORDS|CHARS)\b/i.test(field.instruction));
-    const directory = fields.some(field => /^\s*(INDEX|TOA)\b/i.test(field.instruction));
-    if (counts || directory) {
+    const local = this.localFields(page, band);
+    const needsCount = local.some(field => /\bNUM(?:WORDS|CHARS)\b/i.test(field.instruction));
+    const directory = local.some(field => !field.locked && /^\s*(INDEX|TOA)\b/i.test(field.instruction) &&
+      (field.resultNodeIds?.length ? field.resultNodeIds : [field.nodeId]).some(id =>
+        page.querySelector('[data-node-id="' + CSS.escape(id) + '"]')));
+    if (needsCount || directory) {
       const needed = this.session.getStyles().word.chunks.filter(chunk =>
-        (counts && chunk.sectionIndex !== undefined || directory && chunk.hasDirectoryEntries !== false) && !this.session.getChunk(chunk.chunkId));
+        chunk.sectionIndex !== undefined && (needsCount || chunk.hasDirectoryEntries !== false) && !this.session.getChunk(chunk.chunkId));
       if (needed.length) await this.session.ensureChunksLoaded(needed.map(chunk => chunk.chunkId));
     }
-    this.fields(page, band, maxNodes, fields);
-  }
-  private readonly counts = new WeakMap<WordChunkView, { words: number; chars: number }>();
-  private documentCounts(): { words: number; chars: number } {
-    let words = 0, chars = 0;
-    for (const id of this.index.chunkIds) {
-      const view = this.session.getChunk(id);
-      if (!view) continue;
-      let counts = this.counts.get(view);
-      if (!counts) {
-        counts = { words: 0, chars: 0 };
-        for (const node of view.nodes.values()) if (node.kind === "paragraph" && node.text) {
-          const text = node.text.replace(/\ufffc/g, " ");
-          const latin = text.replace(/[\u3400-\u9fff\uf900-\ufaff]/g, " ");
-          counts.words += (text.match(/[\u3400-\u9fff\uf900-\ufaff]/g) ?? []).length + (latin.match(/\S+/g) ?? []).length;
-          counts.chars += text.replace(/\s/g, "").length;
-        }
-        this.counts.set(view, counts);
+    if (directory) {
+      // A marker's page depends on the measured advance of the body before
+      // it. Stop at the last marker, leaving unrelated later chunks cold.
+      const chunks = this.session.getStyles().word.chunks;
+      for (let i = chunks.length - 1; i >= 0; i--) {
+        const chunk = chunks[i]!;
+        if (chunk.sectionIndex === undefined || !chunk.hasDirectoryEntries) continue;
+        await this.pool.measureThrough(chunk.chunkId);
+        break;
       }
-      words += counts.words;
-      chars += counts.chars;
     }
-    return { words, chars };
-  }
-  fields(page: HTMLElement, band: WordPageBand, maxNodes: number = this.pool.limits.maxNodes, prepared?: ReturnType<typeof wordV3FieldsFromRecords>): void {
-    if (this.index.draft) return;
     const metadata = this.session.getStyles().word.metadata, section = metadata.sections[band.sectionIndex]!;
     for (const label of page.querySelectorAll<HTMLElement>(".sdk-field-page[data-word-toc-target],[data-word-toc-target] .sdk-field-page,[data-word-toc-target] .sdk-field-line-page")) {
       const target = label.dataset.wordTocTarget ?? label.closest<HTMLElement>("[data-word-toc-target]")?.dataset.wordTocTarget;
@@ -275,26 +294,41 @@ export class WordPagePainter {
         label.textContent = wordV3PageLabel(this.session, this.index, wordV3NodePage(this.index, chunkId, target, block?.nodeId));
       }
     }
-    const local = prepared ?? this.localFields(page, band);
-    const directory = local.some(field => /^\s*(INDEX|TOA)\b/i.test(field.instruction));
-    const fields = directory ? wordV3FieldsFromRecords(local, this.session.getStyles().word.chunks.flatMap(chunk =>
-      chunk.hasDirectoryEntries === false ? [] : this.session.getChunk(chunk.chunkId)?.records ?? [])) : local;
+    // Recently inserted fields already belong to the live view even when
+    // the persisted node-to-chunk index still describes the previous save.
+    const owners = directory ? new Map<string, string>() : undefined;
+    const fields = owners ? wordV3FieldsFromRecords(local, this.session.getStyles().word.chunks.flatMap(chunk => {
+      if (chunk.hasDirectoryEntries === false || chunk.sectionIndex === undefined) return [];
+      const records = this.session.getChunk(chunk.chunkId)?.records ?? [];
+      for (const record of records) if (record.field === "fields")
+        owners.set((record.value as unknown as { nodeId: string }).nodeId, chunk.chunkId);
+      return records;
+    })) : local;
+    if (!fields.length) return;
     const fieldMap = new Map(fields.map(field => [field.nodeId, field]));
     const instructionOnly = new Set(fields.flatMap(field => field.instructionFields?.map(item => item.fieldNodeId) ?? []));
     const presentIds = new Set([...page.querySelectorAll<HTMLElement>("[data-node-id]")].map(node => node.dataset.nodeId!));
     let citationOrder: ReturnType<typeof buildWordV3CitationOrder> | undefined;
     const pageForField = (fieldId: string): { number: number; label: string } => {
-      const chunkId = this.session.getStyles().word.nodeChunks[fieldId];
-      if (!chunkId || !this.index.chunkIds.includes(chunkId)) return { number: band.pageIndex + 1, label: wordV3PageLabel(this.session, this.index, band.pageIndex) };
+      const chunkId = owners?.get(fieldId) ?? this.session.getStyles().word.nodeChunks[fieldId];
+      if (!chunkId || !this.index.hasChunk(chunkId)) return { number: band.pageIndex + 1, label: wordV3PageLabel(this.session, this.index, band.pageIndex) };
+      const measured = this.pool.get(chunkId);
+      if (owners && measured && measured.metrics.pageCount > 1) {
+        const offset = this.markerOffsets(measured, owners).get(fieldId);
+        if (offset !== undefined) {
+          const number = this.index.pageForChunkOffset(chunkId, offset);
+          return { number: number + 1, label: wordV3PageLabel(this.session, this.index, number) };
+        }
+      }
       const view = this.session.getChunk(chunkId), block = view?.blocks.find(node => containsSourceNode(node, fieldId));
       const index = wordV3NodePage(this.index, chunkId, fieldId, block?.nodeId);
       return { number: index + 1, label: wordV3PageLabel(this.session, this.index, index) };
     };
-    let counts: { words: number; chars: number } | undefined;
+    let counts: ReturnType<typeof countWordBody> | undefined;
     const resolve = (kind: string, instruction: string): string | undefined => {
       if (kind === "NUMWORDS" || kind === "NUMCHARS") {
-        counts ??= this.documentCounts();
-        return String(kind === "NUMWORDS" ? counts.words : counts.chars);
+        counts ??= countWordBody(this.index.chunkIds.map(id => this.session.getChunk(id)!));
+        return String(kind === "NUMWORDS" ? counts.words : counts.charactersWithoutSpaces);
       }
       if (kind === "PAGE") return pageLabel((section.pageNumberStart ?? (band.pageIndex - band.sectionPageIndex + 1)) + band.sectionPageIndex, section.pageNumberFormat ?? "decimal");
       if (kind === "NUMPAGES") return String(this.index.pageCount());

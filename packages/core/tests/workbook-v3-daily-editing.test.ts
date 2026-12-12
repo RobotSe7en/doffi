@@ -4,7 +4,7 @@ import { SourceStyleResolver } from "../src/document/source-css.js";
 import { DEFAULT_DOCUMENT_READ_LIMITS } from "../src/document/validation.js";
 import type { WorkbookV3SharedData, WorkbookKernelSession } from "../src/workbook-v3/index.js";
 import { decodeOpLogFrame, encodeOpLogFrame } from "../src/chunk-package/codec.js";
-import { decodeSyncFrame } from "../src/chunk-package/sync-codec.js";
+import { decodeSyncFrame, encodeSyncFrame } from "../src/chunk-package/sync-codec.js";
 const range = (row: number, column: number, endRow = row, endColumn = column) => ({ sheetId: "s", from: { row, column }, to: { row: endRow, column: endColumn } });
 async function fixture(extra: Partial<WorkbookV3SharedData> = {}) {
   const shared: WorkbookV3SharedData = { sheets: [{ sheetId: "s", name: "Sheet1", rowCount: 1000, columnCount: 20, tileIds: ["s.t0.0", "s.t1.0"] }, { sheetId: "t", name: "Sheet2", rowCount: 1000, columnCount: 20, tileIds: [] }], styles: [null], strings: [""], dateSystem: "1900", numberFormats: [{ formatId: "num-0", builtinId: 0 }], ...extra }, engine = new ColumnarWorkbookStore(shared);
@@ -290,17 +290,7 @@ it("protects pending suggestion styles and replays closed suggestions after undo
 });
 
 async function stylePeers() {
-  const a = await fixture(), b = await fixture(), frames: Uint8Array[] = [];
-  await a.session.dispose();
-  const left = createWorkbookKernelSession({ actorId: "a", store: a.store, clientOptions: { inlineFallback: true }, transport: {
-    connect: async () => {}, disconnect() {}, sendSyncFrame: frame => frames.push(frame), sendPresence() {},
-    onSyncFrame: () => () => {}, onPresence: () => () => {},
-  } });
-  const drain = () => frames.splice(0).flatMap(frame => {
-    const message = decodeSyncFrame(frame);
-    return message.kind === "opBatch" ? [...message.operations] : [];
-  });
-  await left.open();
+  const { session: left, drain } = await catalogPeer("a"), b = await fixture();
   await left.formatRanges([range(0, 0)], { color: "#123456" });
   await b.session.applyRemoteOps(drain());
   const styleId = (await b.session.getCell("s", 0, 0)).styleId!;
@@ -337,4 +327,155 @@ it.each([false, true])("reopens a peer write superseded after an equal-clock cat
   await next.open();
   expect(await next.getCell("s", 300, 0)).toEqual({ value: "second" });
   await next.dispose();
+});
+
+async function catalogPeer(actorId: string, store?: InMemoryWorkbookChunkStore) {
+  if (!store) {
+    const initial = await fixture();
+    await initial.session.dispose();
+    store = initial.store;
+  }
+  const frames: Uint8Array[] = [];
+  let receive!: (bytes: Uint8Array) => void;
+  const session = createWorkbookKernelSession({ actorId, store, clientOptions: { inlineFallback: true }, transport: {
+    connect: async () => {}, disconnect() {}, sendSyncFrame: frame => frames.push(frame), sendPresence() {},
+    onSyncFrame: listener => { receive = listener; return () => {}; }, onPresence: () => () => {},
+  } });
+  await session.open();
+  const drain = () => frames.splice(0).flatMap(bytes => {
+    const message = decodeSyncFrame(bytes);
+    return message.kind === "opBatch" ? [...message.operations] : [];
+  });
+  return { session, store, frames, receive, drain };
+}
+
+it.each(["live", "reopen", "reuse"])("restores the pre-agent value after its style was retired (%s)", async mode => {
+  const reopen = mode !== "live";
+  const a = await catalogPeer("a"), { session: b, store } = await fixture();
+  await a.session.formatRanges([range(0, 0)], { color: "#123456" });
+  await b.applyRemoteOps(a.drain());
+  await b.setCell("s", 1, 0, { value: 100, styleId: 1 });
+  await b.flush(); await b.dispose();
+  const agent = createWorkbookKernelSession({ store, actorId: "robot", actorKind: "agent", allowDirectCommit: true, clientOptions: { inlineFallback: true } });
+  await agent.open();
+  await agent.setCell("s", 1, 0, { value: 200 }, { branchId: "main", agentRunId: "run" });
+  await a.session.undo();
+  await agent.applyRemoteOps(a.drain());
+  if (mode === "reuse") {
+    await a.session.formatRanges([range(2, 0)], { color: "#654321" });
+    await agent.applyRemoteOps(a.drain());
+  }
+  await a.session.dispose();
+  const reader = reopen ? createWorkbookKernelSession({ store, actorId: "reader", clientOptions: { inlineFallback: true } }) : agent;
+  if (reopen) { await agent.flush(); await agent.dispose(); await reader.open(); }
+  expect(await reader.getCell("s", 1, 0)).toEqual({ value: 200 });
+  await reader.revertAgentRun("run");
+  expect(await reader.getCell("s", 1, 0)).toEqual({ value: 100 });
+  expect(reader.getStyles().workbook.styles).toHaveLength(mode === "reuse" ? 2 : 1);
+  if (mode === "reuse") expect((await css(reader, 2, 0)).color).toBe("#654321");
+  await reader.dispose();
+});
+
+it.each(["before", "after"])("allows a reviewed suggestion arriving after its status and %s style retirement", async order => {
+  const a = await catalogPeer("a"), { session: b, store } = await fixture();
+  await a.session.formatRanges([range(0, 0)], { color: "#123456" });
+  await b.applyRemoteOps(a.drain());
+  await a.session.setCell("s", 4, 0, { value: "proposal", styleId: 1 }, { branchId: "sug:p" });
+  await a.session.rejectBranch("sug:p");
+  await a.session.undo();
+  const [write, decision, ...undo] = a.drain();
+  if (decision?.payload.kind !== "suggestion-status") throw new Error("Missing review decision");
+  const otherBranch = { ...decision, payload: { ...decision.payload, branchId: "sug:unrelated" as const } };
+  await expect(b.applyRemoteOps([otherBranch, write!, ...undo])).rejects.toMatchObject({ code: "RevisionConflict" });
+  await expect(b.applyRemoteOps([{ ...decision, chunkId: "s.t1.0" }, ...undo, write!])).rejects.toThrow("Unknown style ID");
+  await b.applyRemoteOps(order === "before" ? [decision!, write!, ...undo] : [decision!, ...undo, write!]);
+  expect(b.suggestions()).toEqual([]);
+  expect(b.getStyles().workbook.styles).toEqual([null]);
+  expect(await b.getCell("s", 4, 0)).toEqual({ value: null });
+  await b.flush();
+  await a.session.dispose(); await b.dispose();
+  const reader = createWorkbookKernelSession({ store, actorId: "reader", clientOptions: { inlineFallback: true } });
+  await reader.open();
+  expect(await reader.getCell("s", 4, 0)).toEqual({ value: null });
+  expect(reader.suggestions()).toEqual([]);
+  await reader.dispose();
+});
+
+it.each(["rename", "freeze"])("converges a remote %s and a concurrent format undo in both directions across reopen", async kind => {
+  const a = await catalogPeer("a"), b = await catalogPeer("b");
+  await a.session.formatRanges([range(0, 0)], { color: "#123456" });
+  await b.session.applyRemoteOps(a.drain());
+  if (kind === "rename") await b.session.renameSheet("t", "renamed");
+  else await b.session.setFreeze("s", 2, 1);
+  await b.session.flush(); await b.session.dispose();
+  const edited = await catalogPeer("b", b.store);
+  await a.session.setCell("s", 3, 0, { value: 17 }); await a.session.undo();
+  await a.session.undo();
+  await a.session.applyRemoteOps(b.drain());
+  await edited.session.applyRemoteOps(a.drain());
+  const verify = (session: WorkbookKernelSession) => {
+    const { sheets, styles } = session.getStyles().workbook;
+    if (kind === "rename") expect(sheets[1]!.name).toBe("renamed");
+    else expect(sheets[0]!.metadata).toMatchObject({ frozen: { rows: 2, columns: 1 } });
+    expect(styles).toEqual([null]);
+  };
+  verify(a.session); verify(edited.session);
+  expect(await edited.session.getCell("s", 0, 0)).toEqual({ value: 2 });
+  await a.session.redo(); await edited.session.applyRemoteOps(a.drain());
+  expect((await css(edited.session, 0, 0)).color).toBe("#123456");
+  await a.session.undo(); await edited.session.applyRemoteOps(a.drain());
+  verify(a.session); verify(edited.session);
+  await a.session.dispose(); await edited.session.dispose();
+});
+
+it.each([
+  { prefix: 253, size: 1, legacy: false }, { prefix: 253, size: 1, legacy: true },
+  { prefix: 0, size: 300, legacy: false }, { prefix: 1021, size: 1, legacy: false },
+])("keeps the catalog and compensating writes together during catch-up ($prefix prior, $size cells, legacy $legacy)", async ({ prefix, size, legacy }) => {
+  const a = await catalogPeer("a"), { session: b } = await fixture();
+  if (prefix) await a.session.setCells(Array.from({ length: prefix }, (_, i) => ({ sheetId: "s", row: i % 1000, column: 3 + Math.floor(i / 1000), cell: { value: i } })));
+  await a.session.formatRanges([range(0, 0, size - 1, 0)], { color: "#123456" });
+  await a.session.undo();
+  await a.session.flush(); await a.session.dispose();
+  if (legacy) {
+    const read = a.store.readChunk.bind(a.store);
+    a.store.readChunk = async id => {
+      const chunk = await read(id);
+      if (!chunk.opLog) return chunk;
+      const ops = decodeOpLogFrame(chunk.opLog);
+      for (const op of ops) if (op.payload.kind === "map-set" && op.payload.key === "catalog") {
+        const catalog = op.payload.value as { writeCount?: number; part?: string };
+        delete catalog.writeCount; delete catalog.part;
+      }
+      return { ...chunk, opLog: encodeOpLogFrame(ops) };
+    };
+  }
+  const sender = await catalogPeer("a", a.store);
+  sender.frames.length = 0;
+  sender.receive(encodeSyncFrame({ kind: "stateVector", versionVector: {} }));
+  await sender.session.flush();
+  for (const frame of sender.frames) {
+    const message = decodeSyncFrame(frame);
+    if (message.kind === "opBatch") await b.applyRemoteOps(message.operations);
+  }
+  await b.flush();
+  expect(b.getManifest().versionVector.a).toBe(prefix + 2 * (size + 1));
+  expect(await b.getCell("s", 0, 0)).toEqual({ value: 2 });
+  expect(b.getStyles().workbook.styles).toEqual([null]);
+  await sender.session.dispose(); await b.dispose();
+});
+
+it("keeps undo for sequence 3 on sheet 0s distinct from sequence 30 on sheet s", async () => {
+  const { session } = await fixture({ sheets: [
+    { sheetId: "s", name: "Sheet1", rowCount: 1000, columnCount: 20, tileIds: ["s.t0.0", "s.t1.0"] },
+    { sheetId: "0s", name: "Sheet2", rowCount: 1000, columnCount: 20, tileIds: [] },
+  ] });
+  await session.setCell("0s", 5, 0, { value: 100 });
+  await session.setCell("0s", 5, 0, { value: 200 });
+  await session.undo();
+  expect(await session.getCell("0s", 5, 0)).toEqual({ value: 100 });
+  for (let i = 0; i < 14; i++) await session.setCell("s", 4 + i, 0, { value: 500 + i });
+  for (let i = 0; i < 15; i++) await session.undo();
+  expect(await session.getCell("0s", 5, 0)).toEqual({ value: null });
+  await session.dispose();
 });

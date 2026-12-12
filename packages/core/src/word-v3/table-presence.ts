@@ -1,10 +1,16 @@
-/** A structural source hint, never a floating/layout decision. False excludes
- * tables; a conservative true may survive until the next durable snapshot. */
-export function wordTablePresence(value: unknown): boolean {
+import type { WordNodeView } from "./types.js";
+
+/** Inspect only the source-bearing parts of embeds and opaque records. */
+export function wordSourceHasTable(value: unknown): boolean {
   if (!value || typeof value !== "object") return false;
-  if (Array.isArray(value)) return value.some(wordTablePresence);
-  const node = value as { readonly tagName?: unknown; readonly kind?: unknown; readonly children?: unknown; readonly childNodes?: unknown; readonly runs?: unknown; readonly embed?: unknown; readonly source?: unknown; readonly properties?: { readonly opaque?: unknown } };
-  return typeof node.tagName === "string" && node.tagName.toLowerCase() === "table" || node.kind === "table"
-    || wordTablePresence(node.children) || wordTablePresence(node.childNodes) || wordTablePresence(node.runs)
-    || wordTablePresence(node.embed) || wordTablePresence(node.source) || wordTablePresence(node.properties?.opaque);
+  if (Array.isArray(value)) return value.some(wordSourceHasTable);
+  const node = value as { tagName?: string; children?: unknown; source?: unknown };
+  return node.tagName?.toLowerCase() === "table" || wordSourceHasTable(node.children ?? node.source);
+}
+
+/** A structural hint, independent of positioning and wrapping. */
+export function wordTablePresence(node: WordNodeView): boolean {
+  return node.kind === "table" || node.tagName.toLowerCase() === "table" || node.children.some(wordTablePresence)
+    || !!node.runs?.some(run => run.embed && wordSourceHasTable(run.embed.source))
+    || wordSourceHasTable(node.properties.opaque);
 }
