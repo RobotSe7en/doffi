@@ -967,11 +967,7 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
         id: "directory-scan",
         label: "扫描目录",
         run: async () => {
-          await editor.session.ensureChunksLoaded(
-            editor.session
-              .getStyles()
-              .word.chunks.map((chunk) => chunk.chunkId),
-          );
+          await editor.session.loadDirectoryFields();
           await editor.refresh();
         },
       },
@@ -1363,9 +1359,7 @@ export function WordWorkbench(props: WordWorkbenchProps): ReactElement {
                     <option value="">未发现目录</option>
                   )}
                 </select>
-                <RibbonStack>
-                  {["insert-toc","directory-scan", "directory-update","remove-toc"].map((id) => tool(id))}
-                </RibbonStack>
+                {["insert-toc","directory-scan","directory-update","remove-toc"].map((id) => tool(id))}
               </OfficeRibbonMenu>
             ) : runtime ? wordParityCatalogControl(runtime,id,"","list",true) : undefined
           }
@@ -1387,8 +1381,8 @@ export function WordWorkbench(props: WordWorkbenchProps): ReactElement {
             if(!accept&&!reject&&id!=="wordReviewDisplayMenu")return;
             const action = accept ? "review-accept" : "review-reject";
             return <OfficeRibbonMenu label={label} icon={icon} large disabled={disabled}>
-              <RibbonStack>{(accept||reject?[action+"-current",action]:
-                ["review-display-simple","review-display-all","review-display-none","review-display-original","review"]).map(command=>tool(command))}</RibbonStack>
+              {(accept||reject?[action+"-current",action]:
+                ["review-display-simple","review-display-all","review-display-none","review-display-original","review"]).map(command=>tool(command))}
             </OfficeRibbonMenu>;
           }}
         />

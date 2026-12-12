@@ -60,6 +60,8 @@ export interface WordChunkDescriptor {
   readonly mayHaveTables?: boolean;
   /** Unknown on older packages. New packages can read just XE/TA owners for directories. */
   readonly hasDirectoryEntries?: boolean;
+  /** Directory field owners are separate from the XE/TA entry owners. */
+  readonly hasDirectoryFields?: boolean;
   readonly tableRows?: {
     readonly tableId: string;
     readonly from: number;

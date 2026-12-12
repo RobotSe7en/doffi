@@ -51,7 +51,7 @@ import type { WordMetadata } from "../contracts/word.js";
 import type { WordRevision } from "../contracts/word-revision.js";
 import { reviewWordTableStructures } from "./table-review.js";
 import { wordTableLayout } from "./table-layout.js";
-import { wordCssProperties, wordSequenceEffect } from "./chunk-model.js";
+import { isWordDirectoryField, wordCssProperties, wordSequenceEffect } from "./chunk-model.js";
 import { projectWordChunk, wordNativeText, wordNativeOffset, WordTextIndex } from "./block-projection.js";
 import { WordLayoutVersions } from "./layout-versions.js";
 import { readWordStyles, setWordStyles, wordStore, wordValue } from "./storage.js";
@@ -498,6 +498,13 @@ export class WordKernelSession {
   get loadedChunkIds(): readonly string[] {
     return [...this.loaded.keys()];
   }
+  /** Re-read only directory owners. SEQ, XE/TA entries and unrelated stories
+   * remain cold until an explicit content or pagination operation needs them. */
+  async loadDirectoryFields(): Promise<void> {
+    this.ready();
+    const owners = this.styles.word.chunks.filter(c => c.hasDirectoryFields && !this.loaded.has(c.chunkId));
+    if (owners.length) await this.ensureChunksLoaded(owners.map(c => c.chunkId));
+  }
   readOutline(): ChunkManifest["outline"] {
     this.ready();
     return this.outline;
@@ -776,10 +783,16 @@ export class WordKernelSession {
     if (definitions.size || descriptor.numberingEffects) for(const node of view.nodes.values()) { if(node.text===undefined||node.attributes["data-word-numbering-off"]==="true")continue;const linked=styleLinks.get(node.attributes["data-word-style"]??""),id=node.attributes["data-word-numbering"]??linked?.id,level=Number(node.attributes["data-word-level"]??linked?.level??0),definition=id?definitions.get(id):undefined;if(!id||!definition)continue;const list=effects[id]??=Array.from({length:9},()=>({increment:0}));list[level]!.increment++;for(const deeper of definition.levels)if(deeper.level>level&&deeper.restart!==0&&(deeper.restart===undefined||deeper.restart-1>=level))list[deeper.level]={reset:deeper.start-1,increment:0}; }
     const sameEffects=(a:WordChunkDescriptor["numberingEffects"],b:WordChunkDescriptor["numberingEffects"]):boolean=>Object.keys(a??{}).length===Object.keys(b??{}).length&&Object.entries(a??{}).every(([id,values])=>b?.[id]?.length===values.length&&values.every((value,index)=>value.increment===b[id]![index]?.increment&&value.reset===b[id]![index]?.reset));
     if(!sameEffects(descriptor.numberingEffects,effects)) {const next=[...chunks],at=this.chunkOrder.get(view.chunkId)!;next[at]={...next[at]!,numberingEffects:effects};const state:Record<string,number[]> = Object.fromEntries(Object.entries(descriptor.numberingStart).map(([id,values])=>[id,[...values]]));for(let index=at;index<next.length;index++){const chunk=next[index]!;if(index>at&&(Object.keys(state).length!==Object.keys(chunk.numberingStart).length||Object.entries(state).some(([id,values])=>values.length!==chunk.numberingStart[id]?.length||values.some((value,index)=>value!==chunk.numberingStart[id]?.[index])))){next[index]={...chunk,numberingStart:Object.fromEntries(Object.entries(state).map(([id,values])=>[id,[...values]]))};this.derivedChangedChunks.add(chunk.chunkId);}for(const[id,changes]of Object.entries(chunk.numberingEffects??{})){const counters=state[id]??=Array.from({length:9},(_,level)=>(definitions.get(id)?.levels.find(l=>l.level===level)?.start??1)-1);changes.forEach((change,level)=>counters[level]=(change.reset??counters[level]??0)+change.increment);}}chunks=next;}
-    const hasDirectoryEntries = [...fields.values()].some(field => !removedFields.has(field.nodeId) && /^\s*(XE|TA)\s/i.test(field.instruction));
-    if (hasDirectoryEntries !== (descriptor.hasDirectoryEntries ?? false)) {
+    let hasDirectoryEntries = false, hasDirectoryFields = false;
+    for (const field of fields.values()) {
+      if (removedFields.has(field.nodeId)) continue;
+      hasDirectoryEntries ||= /^\s*(XE|TA)\s/i.test(field.instruction);
+      hasDirectoryFields ||= isWordDirectoryField(field.instruction);
+      if (hasDirectoryFields && hasDirectoryEntries) break;
+    }
+    if (hasDirectoryEntries !== (descriptor.hasDirectoryEntries ?? false) || hasDirectoryFields !== (descriptor.hasDirectoryFields ?? false)) {
       const next = [...chunks], at = this.chunkOrder.get(view.chunkId)!;
-      next[at] = { ...next[at]!, hasDirectoryEntries };
+      next[at] = { ...next[at]!, hasDirectoryEntries, hasDirectoryFields };
       chunks = next;
     }
     if (noteTargets !== shared.noteTargets || bookmarkTargets !== shared.bookmarkTargets || chunks !== shared.chunks) this.styles = setWordStyles(this.styles.tokens, this.styles.themeCss, { ...shared, chunks, ...(noteTargets?{noteTargets}:{}), ...(bookmarkTargets ? { bookmarkTargets } : {}) });

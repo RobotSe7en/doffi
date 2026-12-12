@@ -97,6 +97,7 @@ it("binds bookmark ranges, native cross-references, captions and TOC preferences
     const leader=line.kind==="element"&&line.children[1];
     expect(leader&&leader.kind==="element"&&leader.attributes.style).toContain("dashed currentColor");
     expect(html).toContain("Title");
+    expect(session.getStyles().word.chunks.filter(c=>c.hasDirectoryFields).map(c=>c.chunkId)).toEqual(["s0.c2"]);
     await session.removeToc(toc);
     expect(wordNodeHtml(await session.readParagraph("p2"))).not.toContain('data-node-id="' + toc + '"');
     await session.undo();
@@ -106,8 +107,15 @@ it("binds bookmark ranges, native cross-references, captions and TOC preferences
       xml = strFromU8(unzipSync(bytes)["word/document.xml"]!);
     for (const token of ["bookmarkStart", "bookmarkEnd", "小节", "PAGEREF", "SEQ", "TOC", "测试"])
       expect(xml).toContain(token);
-    const { session: next } = await reopen(bytes);
+    const { session: next, store: reopened } = await reopen(bytes);
     try {
+      const read = vi.spyOn(reopened, "readChunk");
+      await next.loadDirectoryFields();
+      const docs = next.getStyles().word.chunks.filter(c=>c.hasDirectoryFields).map(c=>c.chunkId);
+      expect(docs).toHaveLength(1);
+      expect(read.mock.calls.map(([id]) => id)).toEqual(docs);
+      const directories=next.getChunk(docs[0]!)!.records.filter(r=>r.field==="fields" && /^TOC/.test((r.value as {instruction:string}).instruction));
+      expect(directories).toHaveLength(2);
       expect(next.getStyles().word.bookmarkTargets?.["小节"]).toBeTruthy();
       await next.removeBookmark("小节");
       expect(next.getStyles().word.bookmarkTargets?.["小节"]).toBeUndefined();

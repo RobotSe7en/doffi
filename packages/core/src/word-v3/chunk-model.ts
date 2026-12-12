@@ -14,6 +14,8 @@ import { DocumentError } from "../errors.js";
 import { setWordStyles, wordValue } from "./storage.js";
 import { DEFAULT_WORD_BLOCKS_PER_CHUNK, WORD_V3_OBJECT, WORD_V3_SEPARATOR } from "./types.js";
 import type { WordChunkDescriptor, WordChunkModelOptions, WordChunkPlan, WordEmbed, WordInlineOrigin, WordRecord, WordSharedData, WordSourceElement, WordSourceNode, WordParagraphItemRange } from "./types.js";
+export const isWordDirectoryField = (instruction: string): boolean =>
+  /^\s*(TOC|INDEX|TOA|BIBLIOGRAPHY)(?:\s|$)/i.test(instruction);
 export const WORD_SCOPED_FIELDS = ["conditionalFormats", "comments", "moves", "controls", "equations", "notes", "noteReferences", "drawings", "hyperlinks", "bookmarks", "fields", "tabs", "revisions", "tables"] as const;
 const paragraphTags = new Set(["p", "h1", "h2", "h3", "h4", "h5", "h6", "li"]);
 export const wordParagraphTag = (tag: string): boolean => paragraphTags.has(tag);
@@ -607,7 +609,11 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
     const chunkId = nodeChunks[ref.nodeId]; return chunkId ? [{...ref,chunkId}]:[];
   });
   const directoryChunks = new Set((metadata.word?.fields ?? []).filter(field => /^\s*(XE|TA)\s/i.test(field.instruction)).map(field => nodeChunks[field.nodeId]));
-  const chunks = descriptors.map(descriptor => ({ ...descriptor, hasDirectoryEntries: directoryChunks.has(descriptor.chunkId) }));
+  const directoryOwners = new Set((metadata.word?.fields ?? []).filter(field => isWordDirectoryField(field.instruction)).map(field => nodeChunks[field.nodeId]));
+  const chunks = descriptors.map(descriptor => ({
+    ...descriptor, hasDirectoryEntries: directoryChunks.has(descriptor.chunkId),
+    ...(directoryOwners.has(descriptor.chunkId) ? { hasDirectoryFields: true } : {}),
+  }));
   const word: WordSharedData = { metadata: sharedMetadata, shell, chunks, nodeChunks, drawingDirectory, ...(noteTargets.length ? {noteTargets}:{}), ...(Object.keys(bookmarkTargets).length ? { bookmarkTargets } : {}), assets: options.assets ?? {}, stylePaths: snapshot.styles.map(s => s.path), revisionChunks, annotationChunks, annotationFragments, blocksPerChunk };
   const themeCss = snapshot.styles.map((style, index) => `/*doffi-style:${index}*/\n${style.css}`).join("\n"), styles = setWordStyles({ colors: {}, fonts: {}, styles: {}, numbering: {} }, themeCss, word);
   return { styles, snapshots, manifest: { formatVersion: 2, documentId: snapshot.manifest.documentId, kind: "document", outline, chunkIndex: Object.fromEntries(descriptors.map(d => [d.chunkId, { snapshotPath: `chunks/${d.chunkId}.snap.bin`, opLogPath: `chunks/${d.chunkId}.oplog.bin` }])), assetIndex: Object.fromEntries(Object.values(options.assets ?? {}).map(a => [a.sha256, { mimeType: a.mimeType, byteLength: a.byteLength }])), versionVector: {} } };
