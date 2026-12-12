@@ -70,7 +70,11 @@ export interface NativeRowStream extends RowIndex {
   method: number;
   crc: number;
 }
-export interface StreamingSheet extends WorkbookV3Sheet { readonly nativeRows?: NativeRowStream }
+export interface StreamingSheet extends WorkbookV3Sheet {
+  readonly nativeRows?: NativeRowStream;
+  /** Packed 20-bit row / 14-bit column addresses, only for native shared groups. */
+  readonly sharedFormulaGroups?: readonly (readonly number[])[];
+}
 
 /** SAX positions refer to decoded UTF-16 units. Keep only the worksheet
  * header, trailer and one end offset per group of 256 rows. */

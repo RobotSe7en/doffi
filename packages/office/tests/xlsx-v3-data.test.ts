@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { it, expect } from "vitest";
-import { InMemoryWorkbookChunkStore, createWorkbookKernelSession, workbookV3SheetMetadata } from "@doffi/core";
+import { InMemoryWorkbookChunkStore, createWorkbookKernelSession, projectWorkbookV3Preview, workbookV3SheetMetadata } from "@doffi/core";
 import { importXlsxToChunkedPackage, exportChunkedPackageToXlsx } from "../src/xlsx-v3/codec.js";
 
 async function open(input: string | Uint8Array) {
@@ -100,4 +100,77 @@ it("adds, styles, renames and removes a native intelligent table and its calcula
     expect(final.metadata().tables).toHaveLength(0);
     expect((await final.session.getCell(final.sheetId, 2, 1)).value).toBe(12);
     await final.session.dispose();
+});
+
+function view(book: Awaited<ReturnType<typeof open>>) {
+    const { workbook, themeCss } = book.session.getStyles();
+    const snapshot = projectWorkbookV3Preview(workbook, "workbook-v3", 0, themeCss);
+    return { objects: snapshot.metadata.workbook.objects!, charts: snapshot.metadata.workbook.charts!,
+        html: snapshot.content!.html, sheet: workbook.sheets[0]! };
+}
+it("preserves all native drawing anchor types across edits, approval, history and axis insertion", async () => {
+    const book = await open("08-images-shapes"), { session, sheetId } = book;
+    const [image, shape, absolute] = view(book).objects;
+    if (image?.anchor.kind !== "one-cell" || shape?.anchor.kind !== "two-cell" || absolute?.anchor.kind !== "absolute") throw new Error("Fixture changed");
+    await session.editDrawing(sheetId, { nodeId: image.nodeId, layer: "front", rotation: -50, motion: { dxPt: 20, dyPt: 30, dwPt: 10, dhPt: 5 },
+        crop: { top: .1, left: .2, right: .3, bottom: .4 } });
+    const next = view(book), anchor = next.objects[0]!.anchor;
+    expect(anchor).toMatchObject({ widthPt: image.anchor.widthPt + 10, heightPt: image.anchor.heightPt + 5 });
+    expect(next.html.indexOf(image.nodeId + '"')).toBeGreaterThan(next.html.indexOf(absolute.nodeId + '"'));
+    await session.undo();
+    expect(view(book).objects[0]!.anchor).toEqual(image.anchor);
+    await session.redo();
+    await expect(session.editDrawing(sheetId, { nodeId: image.nodeId, previous: null, rotation: 12 })).rejects.toThrow();
+    await session.editDrawing(sheetId, { nodeId: absolute.nodeId, motion: { dxPt: 12, dhPt: 20 } });
+    await session.proposeStructure({ kind: "drawing", sheetId, edit: { nodeId: shape.nodeId, motion: { dyPt: 20 },
+        fill: "#123456", line: "#abcdef", lineWidth: 3 } }, { branchId: "sug:shape", agentRunId: "shape" });
+    await session.insertRows(sheetId, 1, 1);
+    await session.acceptBranch("sug:shape");
+    const anchors = new Map(view(book).objects.map(o => [o.nativeId, o.anchor]));
+    expect(view(book).html).toContain("--office-fill-color:#123456");
+    const reopened = await open(await book.save());
+    const { objects, html } = view(reopened);
+    expect(objects.map(o => o.nativeId)).toEqual(["2", "3", "1"]);
+    expect(html).toContain('data-office-rotation="-50"');
+    expect(html).toContain('data-office-crop-bottom="0.4"');
+    for (const o of objects) expect(o.anchor).toEqual(anchors.get(o.nativeId));
+    expect(reopened.session.getStyles().themeCss.toLowerCase()).toContain("#123456");
+    await reopened.session.dispose();
+});
+it("writes changed chart data, title, axes, labels and type and refreshes its native data", async () => {
+    const book = await open("07-three-charts"), { session, sheetId } = book;
+    const nodeId = view(book).charts[0]!.nodeId;
+    const title = "Home <Sales> & Growth";
+    await session.editDrawing(sheetId, { nodeId, chart: { kind: "line", title,
+        legend: "bottom", showLabels: true, maximum: 2500, minimum: -100, majorUnit: 500,
+        showCategoryAxis: false, showValueAxis: true, categories: "=Data!$A$2:$A$3",
+        series: [{ index: 0, label: "Cost", expression: "=Data!$C$2:$C$3" }, { index: 1, expression: "=Data!$B$2:$B$3" }] } });
+    expect(view(book).html).toContain("Home &lt;Sales&gt; &amp; Growth");
+    await session.insertRows(sheetId, 1);
+    expect(view(book).charts[0]!.categories).toMatchObject({ expression: "='Data'!$A$3:$A$4" });
+    const reopened = await open(await book.save());
+    const { charts, html } = view(reopened);
+    expect(html).toContain("Home &lt;Sales&gt; &amp; Growth");
+    expect(charts[0]).toMatchObject({ kind: "line", titleVisible: true, legend: "bottom", showLabels: true,
+        maximum: 2500, minimum: -100, majorUnit: 500, showValueAxis: true, showCategoryAxis: false,
+        categories: { expression: "='Data'!$A$3:$A$4" } });
+    expect(charts[0]!.series[0]).toMatchObject({ name: { kind: "text", text: "Cost" },
+        values: { expression: "='Data'!$C$3:$C$4", cache: { count: 2 } } });
+    await reopened.session.editDrawing(reopened.sheetId, { nodeId: charts[2]!.nodeId, chart: { kind: "column", title: "", legend: "none" } });
+    const updated = await open(await reopened.save());
+    expect(view(updated).charts[2]).toMatchObject({ kind: "column", legend: "none" });
+    await updated.session.dispose();
+});
+it("expands only edited native shared groups when an origin is cleared or removed", async () => {
+    const book = await open("04-formulas-names"), { session, sheetId } = book;
+    const previous = await session.getCell(sheetId, 2, 1);
+    await session.setCell(sheetId, 1, 1, { value: 50 });
+    const edited = await open(await book.save());
+    expect(await edited.session.getCell(edited.sheetId, 2, 1)).toMatchObject({ formula: previous.formula, value: previous.value });
+    await edited.session.dispose();
+    const second = await open("04-formulas-names");
+    await second.session.deleteRows(second.sheetId, 1, 1);
+    const deleted = await open(await second.save());
+    expect((await deleted.session.getCell(deleted.sheetId, 1, 1)).formula).toContain("A2");
+    await deleted.session.dispose();
 });

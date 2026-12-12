@@ -9,7 +9,7 @@ import { refreshNativeChartCaches } from "./chart-cache.js";
 import { readWorkbookProperties } from "../xlsx/properties.js";
 import { patchWorksheetFilter, patchWorkbookFilterNames } from "./filter-patch.js";
 import type { WorkbookV3FilterState, WorkbookV3RichTextCell, WorkbookV3NativeVisualRule } from "@doffi/core";
-import { CellValueType, createColumnarTile, ColumnarWorkbookStore, createSharedWorkbookFormulas, decodeChunkManifest, encodeChunkManifest, createWorkbookKernelSession, PackagePathSchema, validateWorkbookV3AssetFormat, DocumentError } from "@doffi/core";
+import { workbookV3ShiftIndex, CellValueType, createColumnarTile, ColumnarWorkbookStore, createSharedWorkbookFormulas, decodeChunkManifest, encodeChunkManifest, createWorkbookKernelSession, PackagePathSchema, validateWorkbookV3AssetFormat, DocumentError } from "@doffi/core";
 import type { ChunkManifest, ChunkStyleTokens, KernelValue, WorkbookV3SharedData, WorkbookV3Cell, WorkbookV3PackageStore, WorkbookV3Asset, WorkbookSheet } from "@doffi/core";
 import { TileWriter, localScratch, streamPatchedSheet, WorksheetWindows, type StreamingSheet, type TileScratch } from "./stream-sheet.js";
 import { inflatePart, type DeferredZipPart, readDocumentZipAsync, writeOpcZipAsync } from "../document-zip.js";
@@ -146,6 +146,7 @@ export async function importWithScratch(bytes: Uint8Array, store: WorkbookV3Pack
             from: number;
             to: number;
         }[] = [];
+        const sharedGroups = new Map<string, number[]>();
         const sharedFormulas = createSharedWorkbookFormulas(limits.workbook.maxFormulas), defined = new Set<number>(), rows: WorkbookSheet["rowDimensions"] = [];
         const unresolved = new Map<string, {node: XmlNode; at: {row:number;column:number}}[]>();
         let maxRow = -1, maxCol = -1;
@@ -156,7 +157,14 @@ export async function importWithScratch(bytes: Uint8Array, store: WorkbookV3Pack
             if (!second) {
                 writer.visit(at.row);
                 if (++cells > limits.workbook.maxCells) throw new Error("Cell budget exceeded.");
-                if (child(node, "f", S) && ++formulaCount > limits.workbook.maxFormulas) throw new Error("Formula budget exceeded.");
+                const f = child(node, "f", S);
+                if (f && value(f, "t") === "shared") {
+                    const key = value(f, "si")!;
+                    const members = sharedGroups.get(key) ?? [];
+                    members.push(at.row * 16384 + at.column);
+                    sharedGroups.set(key, members);
+                }
+                if (f && ++formulaCount > limits.workbook.maxFormulas) throw new Error("Formula budget exceeded.");
             }
             const raw = child(node, "v", S), inline = child(node, "is", S), kind = value(node, "t") ?? "n", rawValue = text(raw), formula = second ? { expression: cellFormula(node, at, sharedFormulas, 1), needsSecondPass: false } : cellFormulaSinglePass(node, at, sharedFormulas, defined);
             if (!second && kind === "s")
@@ -278,7 +286,7 @@ export async function importWithScratch(bytes: Uint8Array, store: WorkbookV3Pack
         const tileIds = [...writer.ids];
         chunkIds.push(...tileIds);
         for (const merge of metadata.merges) { maxRow = Math.max(maxRow, merge.to.row); maxCol = Math.max(maxCol, merge.to.column); }
-        sheetPlans[index] = { sheetId: sheet.sheetId, name: sheet.name, rowCount: Math.max(maxRow + 1, 1), columnCount: Math.max(maxCol + 1, 1), tileIds, nativePart: sheet.part, filteredRowRanges, defaultRowHeight: metadata.defaultRowHeightPt / .75, metadata: metadata as unknown as KernelValue };
+        sheetPlans[index] = { ...(sharedGroups.size ? { sharedFormulaGroups: [...sharedGroups.values()] } : {}), sheetId: sheet.sheetId, name: sheet.name, rowCount: Math.max(maxRow + 1, 1), columnCount: Math.max(maxCol + 1, 1), tileIds, nativePart: sheet.part, filteredRowRanges, defaultRowHeight: metadata.defaultRowHeightPt / .75, metadata: metadata as unknown as KernelValue };
     }
     if (declaredReferences !== undefined && sharedReferences !== declaredReferences)
         throw new DocumentError("InvalidDocument", "Shared string reference count is inconsistent.");
@@ -376,17 +384,42 @@ export async function exportChunkedPackageToXlsx(store: WorkbookV3PackageStore, 
         let editedCells = 0;
         const changedIds = await store.changedChunkIds?.(), touchedIds = changedIds && new Set(changedIds), touched = touchedIds && new Set(touchedIds);
         const rangeTiles = new Set(session.changedRangeTileIds());
+        const changedShared = new Set<readonly number[]>();
+        const indexedGroups = new Map<string, Map<number, readonly number[]>>();
+        const trackShared = (ids: readonly string[]) => {
+            for (const id of ids) {
+                const group = indexedGroups.get(id);
+                if (!group) continue;
+                for (const offset of session.changedTileCells(id)) {
+                    const members = group.get(offset);
+                    if (members) changedShared.add(members);
+                }
+            }
+        };
         if (touched) for (const id of rangeTiles) touched.add(id);
         let streamedChanges = rangeTiles.size > 0;
         for (const sheet of shared.sheets) {
+            const groups = (sheet as StreamingSheet).sharedFormulaGroups;
+            if (groups) for (const members of groups) {
+                if (shared.axisEdits?.some(edit => edit.sheetId === sheet.sheetId)) { changedShared.add(members); continue; }
+                for (const at of members) {
+                    const row = Math.floor(at / 16384), column = at % 16384;
+                    const id = session.store.tileId(sheet.sheetId, row, column);
+                    const group = indexedGroups.get(id) ?? new Map<number, readonly number[]>();
+                    group.set((row % 256) + (column % 32) * 256, members);
+                    indexedGroups.set(id, group);
+                }
+            }
             if (!(sheet as StreamingSheet).nativeRows || sheet.sourceNativePart) {
                 await session.ensureChunksLoaded(sheet.tileIds);
+                if (groups) trackShared(sheet.tileIds);
                 continue;
             }
             const candidates = touchedIds ? sheet.tileIds.filter(id => touchedIds.has(id)) : sheet.tileIds;
             for (let offset = 0; offset < candidates.length; offset += 8) {
                 const ids = candidates.slice(offset, offset + 8);
                 await session.ensureChunksLoaded(ids);
+                if (groups) trackShared(ids);
                 if (ids.some(id => !session.changedTileCells(id)[Symbol.iterator]().next().done)) streamedChanges = true;
                 session.releaseCleanTiles();
             }
@@ -402,6 +435,29 @@ export async function exportChunkedPackageToXlsx(store: WorkbookV3PackageStore, 
         if (changed || options.repairThreadPlaceholders) patchWorkbookComments(files,shared,limits.xml);
         const chartUpdates = changed ? await refreshNativeChartCaches(files, shared, session, filterStates, limits) : { references: 0, points: 0, calculatedCells: [] };
         const calculated = [...priorCalculated, ...chartUpdates.calculatedCells];
+        // Replacing a shared origin leaves empty <f si="..."/> followers dangling.
+        // Emit only the affected groups as independent live formulas, including
+        // followers in later stream windows, even after an origin is deleted.
+        if (indexedGroups.size) for (const { sheetId, row, column } of calculated) {
+            const group = indexedGroups.get(session.store.tileId(sheetId, row, column))?.get((row % 256) + (column % 32) * 256);
+            if (group) changedShared.add(group);
+        }
+        if (changedShared.size) for (const sheet of shared.sheets as readonly StreamingSheet[]) {
+            const edits = shared.axisEdits?.filter(edit => edit.sheetId === sheet.sheetId) ?? [];
+            for (const members of sheet.sharedFormulaGroups ?? []) {
+                if (!changedShared.has(members)) continue;
+                for (const address of members) {
+                    const point = { sheetId: sheet.sheetId, row: Math.floor(address / 16384), column: address % 16384 };
+                    let removed = false;
+                    for (const edit of edits) {
+                        const index = workbookV3ShiftIndex(point[edit.axis], edit);
+                        if (index === undefined) { removed = true; break; }
+                        point[edit.axis] = index;
+                    }
+                    if (!removed) calculated.push(point);
+                }
+            }
+        }
         if (touched) for (const cell of calculated) touched.add(session.store.tileId(cell.sheetId, cell.row, cell.column));
         let structuralStrings: readonly string[] | undefined;
         for (const sheet of shared.sheets) {

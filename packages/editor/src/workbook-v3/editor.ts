@@ -39,6 +39,8 @@ export interface WorkbookV3EditorOptions extends CanvasWorkbookSurfaceOptions {
   /** External navigation is performed only by the host. Returning true for an
    * internal link authorizes the editor to reveal the resolved target. */
   readonly onOpenHyperlink?: (link: WorkbookLink, sheetId: string) => boolean | Promise<boolean>;
+  readonly onDrawingSelection?: (nodeId: string | undefined) => void;
+  readonly onDrawingProperties?: (nodeId: string) => void;
   readonly onRequest?: (request: "find" | "print" | "format-cells" | "hyperlinks") => void;
   readonly onSelectionChange?: (selection: WorkbookCanvasSelection) => void;
 }
@@ -50,6 +52,7 @@ export class WorkbookV3Editor {
   readonly element: HTMLDivElement; readonly surface: CanvasWorkbookSurface; readonly ready: Promise<void>;
   private readonly session: WorkbookV3UISession; private readonly view: HTMLDivElement; private readonly sheetTabs: HTMLSelectElement | undefined; private readonly review: HTMLDivElement | undefined;
   private readonly cleanup: (() => void)[] = []; private readonly peers = new Map<string, ActorPresence>();
+  private selectedDrawingId: string | undefined;
   private mode: "readonly" | "edit"; private floating: FloatingWorkbookEditor | undefined; private editGeneration = 0; private disposed = false;
   private format: WorkbookV3SelectionFormat = { properties: {}, mixed: [] };
   private clipboardError: unknown;
@@ -80,7 +83,25 @@ export class WorkbookV3Editor {
     if (options.chrome?.review !== false) {
       this.review = doc.createElement("div"); this.review.dataset.workbookReview = ""; this.review.style.cssText = "position:absolute;right:18px;top:4px;z-index:3;display:flex;gap:4px;font:12px sans-serif";
     }
-    this.surface = new CanvasWorkbookSurface(this.view, session, options);
+    this.surface = new CanvasWorkbookSurface(this.view, session, { ...options, drawingInteraction: {
+      editable: () => !this.disposed && this.mode === "edit" && !this.floating?.isComposing,
+      select: nodeId => {
+        if (this.floating?.isComposing) return;
+        this.surface.element.focus({ preventScroll: true });
+        this.selectDrawing(nodeId);
+      },
+      open: nodeId => options.onDrawingProperties?.(nodeId),
+      follow: nodeId => {
+        if (workbookLinkAt(session.getStyles().workbook, this.surface.sheetId, { nodeId }))
+          run(() => this.followHyperlink(nodeId));
+      },
+      edit: input => {
+        const sheetId = this.surface.sheetId;
+        const previous = session.getStyles().workbook.sheets.find(s => s.sheetId === sheetId)
+          ?.drawingChanges?.find(c => c.nodeId === input.nodeId)?.version ?? null;
+        run(() => this.change(() => session.editDrawing(sheetId, { ...input, previous })));
+      },
+    } });
     if (this.review) this.surface.element.append(this.review);
     if (this.sheetTabs) this.sheetTabs.value = options.sheetId ?? session.getStyles().workbook.sheets[0]!.sheetId;
     this.surface.element.setAttribute("aria-readonly", String(this.mode === "readonly"));
@@ -296,13 +317,20 @@ export class WorkbookV3Editor {
   async renameSheet(name: string, sheetId: string = this.surface.sheetId): Promise<void> { await this.change(() => this.session.renameSheet(sheetId, name)); }
   get currentMode(): "readonly" | "edit" { return this.mode; }
   get floatingEditor(): FloatingWorkbookEditor | undefined { return this.floating; }
+  get selectedDrawing(): string | undefined { return this.selectedDrawingId; }
+  selectDrawing(nodeId: string | undefined): void {
+    if (this.selectedDrawingId === nodeId) return;
+    this.selectedDrawingId = nodeId;
+    this.surface.selectDrawing(nodeId);
+    this.options.onDrawingSelection?.(nodeId);
+  }
   get selection(): WorkbookCanvasSelection { return this.surface.currentSelection; }
-  setMode(mode: "readonly" | "edit"): void { if (mode !== "readonly" && mode !== "edit") throw new Error("Invalid editor mode."); if (mode === "readonly") this.cancelEdit(); this.mode = mode; this.showValidationPrompt(); this.surface.element.setAttribute("aria-readonly", String(mode === "readonly")); this.renderReview(); this.emit(); }
+  setMode(mode: "readonly" | "edit"): void { if (mode !== "readonly" && mode !== "edit") throw new Error("Invalid editor mode."); if (mode === "readonly") this.cancelEdit(); this.mode = mode; this.surface.selectDrawing(this.selectedDrawingId); this.showValidationPrompt(); this.surface.element.setAttribute("aria-readonly", String(mode === "readonly")); this.renderReview(); this.emit(); }
   private hit(event: MouseEvent): WorkbookCanvasHit | undefined { const box = this.surface.element.getBoundingClientRect(); return this.surface.hitTest((event.clientX - box.left) / this.surface.zoom, (event.clientY - box.top) / this.surface.zoom); }
   select(selection: WorkbookCanvasSelection, options: { readonly deferPrefetch?: boolean } = {}): void {
     const metrics = this.surface.axisMetrics;
     if (!metrics || ![selection.from, selection.to].every(at => Number.isSafeInteger(at.row) && at.row >= 0 && at.row < metrics.rowCount && Number.isSafeInteger(at.column) && at.column >= 0 && at.column < metrics.columnCount)) throw new DocumentError("InvalidOperation", "Selection lies outside the worksheet.");
-    this.surface.setSelection(selection); this.showValidationPrompt(); this.options.onSelectionChange?.(selection);
+    this.selectDrawing(undefined); this.surface.setSelection(selection); this.showValidationPrompt(); this.options.onSelectionChange?.(selection);
     if (!options.deferPrefetch) this.prepareClipboard();
     this.renderReview(); this.emit();
     if (this.presenceTimer === undefined && !this.disposed) {
@@ -313,11 +341,11 @@ export class WorkbookV3Editor {
       }, 40);
     }
   }
-  async setSheet(sheetId: string): Promise<void> { this.cancelEdit(); await this.surface.setSheet(sheetId); this.showValidationPrompt(); if (this.sheetTabs) this.sheetTabs.value = sheetId; this.renderReview(); this.prepareClipboard(); this.emit(); }
+  async setSheet(sheetId: string): Promise<void> { this.selectDrawing(undefined); this.cancelEdit(); await this.surface.setSheet(sheetId); this.showValidationPrompt(); if (this.sheetTabs) this.sheetTabs.value = sheetId; this.renderReview(); this.prepareClipboard(); this.emit(); }
   async beginEdit(row: number = this.selection.to.row, column: number = this.selection.to.column, initial?: string): Promise<void> {
-    if (this.disposed || this.mode !== "edit") return; this.cancelEdit(); const generation = ++this.editGeneration, sheetId = this.surface.sheetId, cell = await this.session.getCell(sheetId, row, column);
+    if (this.disposed || this.mode !== "edit") return; this.selectDrawing(undefined); this.cancelEdit(); const generation = ++this.editGeneration, sheetId = this.surface.sheetId, cell = await this.session.getCell(sheetId, row, column);
     await this.surface.scrollToCell(row, column); if (this.disposed || generation !== this.editGeneration) return;
-    this.floating = new FloatingWorkbookEditor(this.surface.element, { origin: { row, column }, value: initial ?? cell.formula ?? String(cell.value ?? ""), rect: () => this.surface.cellRect(row, column), onCommit: (value, movement, reverse) => {
+    this.floating = new FloatingWorkbookEditor(this.surface.element, { origin: { row, column }, value: initial ?? cell.formula ?? String(cell.value ?? ""), rect: () => this.surface.editingRect(row, column), onCommit: (value, movement, reverse) => {
       const selected = this.selection;
       return this.trackInputCommit(async () => { const next = cellInput(value); await this.writeInput(sheetId, row, column, { ...next, ...(cell.styleId === undefined ? {} : { styleId: cell.styleId }) });
       if (this.disposed) return;
@@ -332,11 +360,26 @@ export class WorkbookV3Editor {
     const command = event.ctrlKey || event.metaKey, key = event.key.toLowerCase();
     if (command && !event.altKey && !event.shiftKey && (key === "f" || key === "p")) { event.preventDefault(); this.options.onRequest?.(key === "f" ? "find" : "print"); return; }
     if (command && !event.altKey && key === "k" && this.options.onRequest) { event.preventDefault(); this.options.onRequest("hyperlinks"); return; }
+    const nodeId = this.selectedDrawingId;
+    if (nodeId && (event.key === "Escape" || event.key === "Enter" || command && key === "1")) {
+      event.preventDefault();
+      if (event.key === "Escape") this.selectDrawing(undefined);
+      else if (this.mode === "edit") this.options.onDrawingProperties?.(nodeId);
+      else run(() => this.followHyperlink(nodeId));
+      return;
+    }
     if (command && !event.altKey && key === "1" && this.mode === "edit") { event.preventDefault(); this.options.onRequest?.("format-cells"); return; }
     if (command && ["c", "x", "v"].includes(key)) return;
     if (command && ["z", "y"].includes(key)) { if (this.mode === "edit") { event.preventDefault(); run(() => key === "y" || event.shiftKey ? this.session.redo() : this.session.undo()); } return; }
     if (command && key === "a") { event.preventDefault(); this.select({ from: { row: 0, column: 0 }, to: { row: this.surface.axisMetrics.rowCount - 1, column: this.surface.axisMetrics.columnCount - 1 } }); return; }
     const direction = ({ ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] } as Record<string, readonly number[]>)[event.key];
+    if (direction && nodeId) {
+      event.preventDefault();
+      const step = event.shiftKey ? 7.5 : .75, sheetId = this.surface.sheetId;
+      run(() => this.change(() => this.session.editDrawing(sheetId, { nodeId,
+        motion: { dxPt: direction[1]! * step, dyPt: direction[0]! * step } })));
+      return;
+    }
     if (direction) { event.preventDefault(); run(() => this.navigate(direction[0]!, direction[1]!, event.shiftKey, command)); return; }
     if (event.key === "PageUp" || event.key === "PageDown") { event.preventDefault(); const count = Math.max(1, Math.floor(this.surface.viewportSize.height / this.surface.axisMetrics.defaultRowHeight)); run(() => this.navigate((event.key === "PageUp" ? -1 : 1) * count, 0, event.shiftKey)); return; }
     if (event.key === "Home" || event.key === "End") { event.preventDefault(); const at = this.selection.to; const row = command ? event.key === "End" ? this.surface.axisMetrics.rowCount - 1 : 0 : at.row, column = event.key === "End" ? this.surface.axisMetrics.columnCount - 1 : 0; run(async () => { this.select({ from: event.shiftKey ? this.selection.from : { row, column }, to: { row, column } }); await this.surface.scrollToCell(row, column); }); return; }

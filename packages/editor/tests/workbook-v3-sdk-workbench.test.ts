@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 import { createWorkbenchV3Browser, workbenchRepository, reactWorkbenchTestHelpers } from "./workbench-v3-harness.js";
 
@@ -577,6 +578,114 @@ it("edits validation and conditional rules in the workbench and guards real form
       return { text, expression: rule.expression, stop: rule.stopIfTrue, remaining };
     });
     expect(result).toEqual({ text: "整数 1 至 8", expression: "=A1>3", stop: true, remaining: 0 });
+    expect(h.errors).toEqual([]);
+  } finally { await h.close(); }
+});
+
+const objectsEntry = entry + `
+import { importXlsxToChunkedPackage } from "${workbenchRepository}/packages/office/src/xlsx-v3/codec.ts";
+window.openObjectWorkbook = async (bytes, freeze) => {
+ const store = new core.InMemoryWorkbookChunkStore();
+ await importXlsxToChunkedPackage(Uint8Array.from(bytes),store,{documentId:"workbook-v3"});
+ // The source examples have only 1×1 and 4×3 used cells. Provide empty scroll
+ // room around the untouched native anchors and chart cells for this viewport.
+ const {tokens,themeCss}=await store.readStyles();
+ const sheet=tokens.workbook.data.sheets[0]; sheet.rowCount=1000;sheet.columnCount=100;
+ await store.writeStyles(tokens,themeCss);
+ const session=core.createWorkbookKernelSession({actorId:"host",store,clientOptions:{workerUrl:"/workbook-worker.js"}}); await session.open();
+ if(freeze)await session.setFreeze(sheet.sheetId,5,2);
+ const host=document.createElement("div"); host.style.cssText="height:720px;flex:1;min-width:0;min-height:0";
+ document.getElementById("host").append(host);
+ const wb=mountWorkbookWorkbench(host,session,{mode:"edit"});await wb.ready;await wb.settled();
+ const editor=wb.editor;editor.surface.setZoom(freeze?1.5:1);await wb.settled();
+ const snapshot=()=>core.projectWorkbookV3Preview(session.getStyles().workbook,"workbook-v3",session.previewRevision,themeCss);
+ window.nativeBook={session,wb,editor,sheet,snapshot};
+ return snapshot().metadata.workbook.objects[0].nodeId;
+};`;
+
+it("moves a native picture across four frozen fragments at 150% and keeps the active input aligned", async () => {
+  const h = await createWorkbenchV3Browser({ entry: objectsEntry });
+  try {
+    const images = [...readFileSync(new URL("../../../examples/xlsx/08-images-shapes.xlsx", import.meta.url))];
+    const nodeId = await h.page.evaluate(bytes => (window as any).openObjectWorkbook(bytes, true), images);
+    const roots = h.page.locator('[data-office-view="workbook-drawing"][data-source-node-id="' + nodeId + '"]');
+    expect(await roots.evaluateAll(nodes => nodes.map(node => node.getAttribute("data-pane")).sort()))
+      .toEqual(["body", "corner", "frozenColumns", "frozenRows"]);
+    const corner = roots.and(h.page.locator('[data-pane="corner"]'));
+    const box = (await corner.boundingBox())!;
+    const x = box.x + box.width * .7, y = box.y + box.height * .7;
+    await h.page.mouse.move(x, y); await h.page.mouse.down();
+    await h.page.mouse.move(x + 36, y + 18, { steps: 3 }); await h.page.mouse.up();
+    const moved = await h.page.evaluate(async () => {
+      const { wb, snapshot, editor } = (window as any).nativeBook;
+      await wb.settled();
+      const object = snapshot().metadata.workbook.objects[0];
+      return { from: object.anchor.from, node: editor.selectedDrawing };
+    });
+    expect(moved.node).toBe(nodeId);
+    expect(moved.from).toEqual({ row: 2, column: 1, offsetXPt: 18, offsetYPt: 9 });
+    await h.page.getByRole("toolbar", { name: "绘图工具" }).getByRole("button", { name: "设置对象格式" }).click();
+    const dialog = h.page.getByRole("dialog", { name: "设置对象格式" });
+    await dialog.getByLabel("旋转角度").fill("0");
+    await dialog.getByLabel("右侧裁剪 (%)").fill("25");
+    await dialog.getByRole("button", { name: "确定" }).click();
+    await dialog.waitFor({ state: "hidden" });
+    const body = roots.and(h.page.locator('[data-pane="body"]'));
+    const handle = (await body.locator('[data-drawing-handle="resize"]').boundingBox())!;
+    await h.page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
+    await h.page.mouse.down(); await h.page.mouse.move(handle.x + handle.width / 2 + 30, handle.y + handle.height / 2 + 12);
+    await h.page.mouse.up();
+    const state = await h.page.evaluate(async () => {
+      const { wb, snapshot, editor, session } = (window as any).nativeBook;
+      await wb.settled();
+      const image = snapshot().metadata.workbook.objects[0];
+      const crop = snapshot().content.html.includes('data-office-crop-right="0.25"');
+      await wb.executeCommand("undo"); await wb.settled();
+      const width = snapshot().metadata.workbook.objects[0].anchor.widthPt;
+      await editor.beginEdit(6, 2, "draft");
+      const field = editor.floatingEditor.element;
+      field.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+      const offsets = [];
+      for (const scale of [.75, 2]) {
+        editor.surface.setZoom(scale); await editor.settled();
+        const parent = editor.surface.element.getBoundingClientRect(), input = field.getBoundingClientRect();
+        const box = editor.surface.cellRect(6, 2);
+        offsets.push(Math.max(Math.abs(input.x - parent.x - box.x * scale), Math.abs(input.y - parent.y - box.y * scale)));
+      }
+      const stable = field === editor.floatingEditor.element && editor.floatingEditor.isComposing;
+      field.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+      editor.cancelEdit(); await wb.dispose(); await session.dispose();
+      return { width, crop, stable, offsets, newWidth: image.anchor.widthPt, newHeight: image.anchor.heightPt };
+    });
+    expect(state).toMatchObject({ width: 160, newWidth: 175, newHeight: 126, crop: true, stable: true });
+    expect(Math.max(...state.offsets)).toBeLessThan(.1);
+    expect(h.errors).toEqual([]);
+  } finally { await h.close(); }
+});
+
+it("edits a native chart through its actual drawing frame and updates the Worker source", async () => {
+  const h = await createWorkbenchV3Browser({ entry: objectsEntry });
+  try {
+    const charts = [...readFileSync(new URL("../../../examples/xlsx/07-three-charts.xlsx", import.meta.url))];
+    const nodeId = await h.page.evaluate(bytes => (window as any).openObjectWorkbook(bytes, false), charts);
+    await h.page.locator('[data-source-node-id="' + nodeId + '"] [data-office-view="workbook-drawing-body"]').first().dblclick();
+    const dialog = h.page.getByRole("dialog", { name: "设置图表格式" });
+    await dialog.getByLabel("图表标题").fill("净收入");
+    await dialog.getByLabel("图表类型").selectOption("line");
+    await dialog.getByLabel("系列值区域").fill("Data!$C$2:$C$4");
+    await dialog.getByLabel("纵轴最大值").fill("500");
+    await dialog.getByRole("button", { name: "确定" }).click();
+    await dialog.waitFor({ state: "hidden" });
+    const result = await h.page.evaluate(async () => {
+      const { wb, snapshot, session, editor } = (window as any).nativeBook;
+      await wb.settled();
+      const chart = snapshot().metadata.workbook.charts[0];
+      const root = editor.element.querySelector("[data-workbook-v3-drawings]").shadowRoot;
+      const visible = root.textContent.includes("净收入");
+      await wb.dispose(); await session.dispose();
+      return { kind: chart.kind, maximum: chart.maximum, expression: chart.series[0].values.expression, visible };
+    });
+    expect(result).toEqual({ kind: "line", maximum: 500, expression: "=Data!$C$2:$C$4", visible: true });
     expect(h.errors).toEqual([]);
   } finally { await h.close(); }
 });

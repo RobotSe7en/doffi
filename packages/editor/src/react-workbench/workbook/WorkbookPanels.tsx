@@ -1,3 +1,4 @@
+import { WorkbookDrawingDialog } from "./WorkbookDrawingDialog.js";
 import { WorkbookPrintDialog } from "./WorkbookPrintDialog.js";
 import { useState } from "react";
 import type { ReactElement } from "react";
@@ -589,6 +590,7 @@ export function WorkbookDialogs({
           c.notify();
         }}
       />
+      {c.drawingDialog && <WorkbookDrawingDialog key={c.drawingDialog} controller={c} />}
       {c.linkDialog && <WorkbookHyperlinkDialog controller={c} />}
       {c.tableDialog && <WorkbookTableDialog controller={c} />}
       {c.rulesDialog && <WorkbookRulesDialog controller={c} />}

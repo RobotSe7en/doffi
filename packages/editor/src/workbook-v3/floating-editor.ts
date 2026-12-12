@@ -33,7 +33,7 @@ export class FloatingWorkbookEditor {
   }
   reposition(): void {
     if (this.disposed) return; const rect = this.options.rect(); this.element.style.visibility = rect ? "visible" : "hidden";
-    if (rect) { this.element.style.left = rect.x + "px"; this.element.style.top = rect.y + "px"; this.element.style.width = Math.max(30, rect.width) + "px"; this.element.style.height = Math.max(22, rect.height) + "px"; }
+    if (rect) { this.element.style.left = rect.x + "px"; this.element.style.top = rect.y + "px"; this.element.style.width = rect.width + "px"; this.element.style.height = rect.height + "px"; }
   }
   private references(): void {
     const ranges: WorkbookRange[] = [];

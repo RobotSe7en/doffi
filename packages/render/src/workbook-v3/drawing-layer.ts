@@ -1,3 +1,4 @@
+import { WorkbookDrawingControls, type WorkbookDrawingInteraction } from "./drawing-controls.js";
 import { createWorkbookNumberFormatter, DocumentError, projectWorkbookV3Preview } from "@doffi/core";
 import type { WorkbookAxisPosition, WorkbookAxisWindow, WorkbookDrawingAnchor, WorkbookKernelSession, WorkbookSheetAxisMetrics, WorkbookSnapshot } from "@doffi/core";
 import { WorkbookContentSources } from "../workbook/content-source.js";
@@ -38,7 +39,9 @@ export class WorkbookV3DrawingLayer {
   private geometryGeneration = 0;
   private extent = { width: 0, height: 0 };
   private disposed = false;
-  constructor(container: HTMLElement, private readonly session: WorkbookKernelSession, private readonly hostLocale?: string, private readonly diagnostic?: (issue: WorkbookDrawingDiagnostic) => void, private readonly fontDiagnostics?: (fonts: readonly FontResolution[]) => void) {
+  private readonly controls: WorkbookDrawingControls | undefined;
+  select(nodeId: string | undefined): void { this.controls?.select(nodeId); }
+  constructor(container: HTMLElement, private readonly session: WorkbookKernelSession, private readonly hostLocale?: string, private readonly diagnostic?: (issue: WorkbookDrawingDiagnostic) => void, private readonly fontDiagnostics?: (fonts: readonly FontResolution[]) => void, interaction?: WorkbookDrawingInteraction) {
     const document = container.ownerDocument;
     this.element = document.createElement("div"); this.element.dataset.workbookV3Drawings = "";
     this.element.style.cssText = "position:absolute;left:48px;top:24px;overflow:hidden;pointer-events:none";
@@ -46,6 +49,7 @@ export class WorkbookV3DrawingLayer {
     measurement.style.cssText = "position:absolute;left:0;top:0;width:0;height:0;overflow:hidden;visibility:hidden;pointer-events:none;contain:layout";
     const measureRoot = measurement.attachShadow({ mode: "open" });
     this.style = document.createElement("style"); this.style.dataset.officeSourceStyles = ""; this.source = document.createElement("div"); this.view = document.createElement("div");
+    if (interaction) this.controls = new WorkbookDrawingControls(this.view, interaction);
     measureRoot.append(this.style, this.source); root.append(measurement, this.view); container.append(this.element);
   }
   cancel(): void { this.geometryGeneration++; this.controller?.abort(); }
@@ -61,7 +65,7 @@ export class WorkbookV3DrawingLayer {
     }
     return this.contentSheets.has(sheetId);
   }
-  clearView(): void { this.cancel(); this.cache.clear(); this.active?.dispose(); this.active = undefined; this.view.replaceChildren(); this.extent = { width: 0, height: 0 }; this.geometryKey = undefined; }
+  clearView(): void { this.cancel(); this.controls?.clear(); this.cache.clear(); this.active?.dispose(); this.active = undefined; this.view.replaceChildren(); this.extent = { width: 0, height: 0 }; this.geometryKey = undefined; }
   invalidateFonts(): void { this.cache.clear(); this.probes.clear(); }
   get hasView(): boolean { return this.view.hasChildNodes(); }
   get contentExtent(): { width: number; height: number } { return this.extent; }
@@ -130,6 +134,7 @@ export class WorkbookV3DrawingLayer {
         if (this.disposed || controller.signal.aborted || this.snapshot !== snapshot) { candidate.dispose(); return; }
         candidate.element.style.pointerEvents = "none";
         for (const fragment of candidate.element.querySelectorAll<HTMLElement>('[style*="pointer-events"]')) fragment.style.pointerEvents = "none";
+        this.controls?.attach(candidate.element, snapshot, sheetId);
         const previous = this.active; this.view.replaceChildren(candidate.element); this.active = candidate; previous?.dispose();
         this.extent = { width: candidate.extent.widthPt / .75, height: candidate.extent.heightPt / .75 };
         for (const issue of candidate.diagnostics) this.diagnostic?.(issue);
@@ -141,5 +146,5 @@ export class WorkbookV3DrawingLayer {
     });
     this.queue = pending; return pending;
   }
-  dispose(): void { if (this.disposed) return; this.disposed = true; this.cancel(); this.active?.dispose(); this.sources?.dispose(); this.assets.dispose(); this.cache.clear(); this.formatter?.dispose(); this.probes.clear(); this.element.remove(); this.source.replaceChildren(); this.view.replaceChildren(); }
+  dispose(): void { if (this.disposed) return; this.disposed = true; this.cancel(); this.controls?.clear(); this.active?.dispose(); this.sources?.dispose(); this.assets.dispose(); this.cache.clear(); this.formatter?.dispose(); this.probes.clear(); this.element.remove(); this.source.replaceChildren(); this.view.replaceChildren(); }
 }
