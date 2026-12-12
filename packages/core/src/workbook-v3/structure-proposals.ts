@@ -1,3 +1,4 @@
+import { commentEditSchema } from "./comments.js";
 import { z } from "zod";
 import { DocumentError } from "../errors.js";
 import { WorkbookRangeSchema, WorkbookSheetSchema } from "../contracts/workbook.js";
@@ -12,6 +13,7 @@ import { workbookTileId } from "./types.js";
 const sheetId = z.string().min(1), index = z.number().int().min(0).max(1048576);
 const newSheetId = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,239}$/);
 const schema = z.discriminatedUnion("kind", [
+    z.strictObject({kind: z.literal("comment"), sheetId, edit:commentEditSchema}),
     z.strictObject({ kind: z.literal("axis"), sheetId, axis: z.enum(["row", "column"]), action: z.enum(["insert", "delete"]),
         index, count: z.number().int().min(1).max(1048576), formatSource: z.enum(["before", "after", "none"]).optional() }),
     z.strictObject({ kind: z.literal("merge"), sheetId, range: WorkbookRangeSchema, merge: z.boolean(),
@@ -96,6 +98,10 @@ export function rebaseSuggestion(op: OpEnvelope, origin: WorkbookProposalOrigin,
                 const indices = command.indices.flatMap(index => workbookV3ShiftIndex(index, edit) ?? []);
                 if (indices.length !== command.indices.length) return lost;
                 command = { ...command, indices };
+            } else if (command.kind === "comment" && "range" in command.edit) {
+                const range = workbookV3ShiftRange(command.edit.range,edit);
+                if (!range) return lost;
+                command = {...command,edit:{...command.edit,range}};
             } else if (command.kind === "merge") {
                 const range = workbookV3ShiftRange(command.range, edit);
                 if (!range) return lost;

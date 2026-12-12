@@ -1,3 +1,4 @@
+import { threadSchema } from "./comments.js";
 import { WorkbookCellStylesSchema } from "../contracts/workbook-cell-styles.js";
 import { encodeThemeCss } from "../chunk-package/codec.js";
 import { StyleTable } from "./string-pool.js";
@@ -58,6 +59,19 @@ export function validateWorkbookV3Catalog(value: CatalogChange, shared: Workbook
   const ids = new Set<string>(), names = new Set<string>();
   for (const sheet of value.sheets) {
     const metadata = WorkbookSheetSchema.parse(workbookV3SheetMetadata(sheet));
+    if (sheet.commentThreads !== undefined) {
+      const existing = shared.sheets.find(s=>s.sheetId===sheet.sheetId);
+      if (sheet.commentThreads !== existing?.commentThreads) {
+        if (!Array.isArray(sheet.commentThreads)) throw new Error("Invalid comment directory.");
+        const ids=new Set<string>();
+        for (const item of sheet.commentThreads) {
+          const t=threadSchema.parse(item);
+          if (ids.has(t.id) || !t.range && t.status!=="needs_reanchor" || t.format==="classic" && t.replies.length)
+              throw new Error("Invalid comment thread.");
+          ids.add(t.id);
+        }
+      }
+    }
     for (const table of metadata.tables ?? []) if (table.columns.length !== table.range.to.column - table.range.from.column + 1 || new Set(table.columns.map(column => column.name.toLowerCase())).size !== table.columns.length) throw new Error("Invalid table columns after structural edit.");
     if (ids.has(sheet.sheetId) || names.has(sheet.name.toLowerCase())) throw new Error("Duplicate workbook sheet.");
     ids.add(sheet.sheetId); names.add(sheet.name.toLowerCase());

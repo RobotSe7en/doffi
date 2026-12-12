@@ -1,3 +1,4 @@
+import { editWorkbookComments, commentEditSchema, type WorkbookV3CommentEdit } from "./comments.js";
 import { structureCommand, structureProposal, rebaseSuggestion } from "./structure-proposals.js";
 import type { WorkbookStructureCommand, WorkbookStructureProposalOptions, WorkbookSuggestionAnchor, WorkbookProposalOrigin } from "./structure-proposals.js";
 import type { BitSet } from "./bitset.js";
@@ -1946,6 +1947,11 @@ export class WorkbookKernelSession {
         const mapped = this.projectProposal(op);
         return { ...mapped, operation: ownOperation(mapped.operation) };
     }
+    editComment(sheetId:string, input:WorkbookV3CommentEdit):Promise<void> {
+        const command = {kind:"comment",sheetId,edit:commentEditSchema.parse(input)} as const;
+        if (this.options.actorKind === "agent") return this.proposeStructure(command);
+        return this.mutate(()=>this.structuralEdit(catalog=>editWorkbookComments(catalog,command)));
+    }
     proposeStructure(input: WorkbookStructureCommand, options: WorkbookStructureProposalOptions = {}): Promise<void> {
         const command = structureCommand(input), run = options.agentRunId ?? this.options.actorId;
         const branchId = options.branchId ?? `sug:${run}`;
@@ -1961,6 +1967,7 @@ export class WorkbookKernelSession {
      * supplies a trusted catalog, source part, or executable transaction. */
     private async collectStructure(command: WorkbookStructureCommand): Promise<void> {
         switch (command.kind) {
+            case "comment": return this.structuralEdit(catalog=>editWorkbookComments(catalog,command));
             case "axis": return this.changeAxisNow(command.sheetId, command.axis, command.action, command.index, command.count, command.formatSource);
             case "merge": return this.changeMergeNow({ sheetId: command.sheetId, ...command.range }, command.merge, command.coveredContent, command.center);
             case "freeze": return this.setFreezeNow(command.sheetId, command.rows, command.columns);

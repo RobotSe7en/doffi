@@ -43,7 +43,7 @@ export function WorkbookV3Playground({ initialFile, onBack }: { readonly initial
   useEffect(() => { void open(initialFile); return () => { generation.current++; abort.current?.abort(); const value = active.current; active.current = undefined; void release(value).catch(() => {}); }; }, []);
   async function save(): Promise<void> {
     const value = active.current; if (!value) return; setBusy(true); setError("");
-    try { await value.workbench?.editor.settled(); await value.session.flush(); const result = await exportXlsxInWorker(codecWorker(), value.store, abort.current ? {signal:abort.current.signal} : {}); if (active.current === value) downloadBytes(result.bytes, name.replace(/\.xlsx$/i, "") + ".xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"); }
+    try { await value.workbench?.editor.settled(); await value.session.flush(); const result = await exportXlsxInWorker(codecWorker(), value.store, {repairThreadPlaceholders:true,...(abort.current ? {signal:abort.current.signal} : {})}); if (active.current === value) downloadBytes(result.bytes, name.replace(/\.xlsx$/i, "") + ".xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"); }
     catch (failure) { if (active.current === value) report(failure); } finally { if (active.current === value) setBusy(false); }
   }
   async function output(format: "pdf" | "png", print = false): Promise<void> {
