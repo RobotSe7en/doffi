@@ -2,7 +2,7 @@ import { changePrint } from "./print.js";
 import { cloneWorkbookComments, editWorkbookComments, commentEditSchema, type WorkbookV3CommentEdit } from "./comments.js";
 import { structureCommand, structureProposal, rebaseSuggestion } from "./structure-proposals.js";
 import type { WorkbookStructureCommand, WorkbookStructureProposalOptions, WorkbookSuggestionAnchor, WorkbookProposalOrigin } from "./structure-proposals.js";
-import type { BitSet } from "./bitset.js";
+import { BitSet } from "./bitset.js";
 import type { WorkbookScaleStatistics } from "../workbook/rule-reader.js";
 import { rangeStatistics, rangeSize } from "./range-statistics.js";
 import { effectiveTiles, findScanner, replacementGroups } from "./find-scope.js";
@@ -16,7 +16,8 @@ import type { ColumnarTile } from "./types.js";
 import { readTileCell, writeTileCell } from "./tile.js";
 import { semanticSelection } from "../kernel/semantic-slice.js";
 import type { SemanticDefinitionKind, SemanticSliceQuery, SemanticSliceResult } from "../kernel/types.js";
-import type { WorkbookDefinedName, WorkbookSheet } from "../contracts/workbook.js";
+import { WorkbookAutoFilterSchema } from "../contracts/workbook-tables.js";
+import type { WorkbookAutoFilter, WorkbookTable, WorkbookDefinedName, WorkbookSheet } from "../contracts/workbook.js";
 import { SourceStyleResolver } from "../document/source-css.js";
 import { DEFAULT_DOCUMENT_READ_LIMITS } from "../document/validation.js";
 import { workbookV3StyleKey } from "./string-pool.js";
@@ -42,7 +43,7 @@ import { DEFAULT_WORKBOOK_RULE_LIMITS, readWorkbookRules } from "../workbook/rul
 import type { WorkbookRuleReadResponse } from "../workbook/rule-reader.js";
 import { workbookExpressionDependencies } from "../workbook/expression-dependencies.js";
 import { copyFormula } from "../workbook/formula-rewrite.js";
-import { WorkbookFilterState, createV3FilterState, validateV3FilterState } from "./filter-state.js";
+import { encodeFilterRows, WorkbookFilterState, createV3FilterState, validateV3FilterState } from "./filter-state.js";
 import type { WorkbookV3FilterState, WorkbookV3FilterRecord } from "./filter-state.js";
 import { parseFormula } from "../workbook/formula.js";
 import { rewriteFormula } from "../workbook/formula-rewrite.js";
@@ -755,7 +756,7 @@ export class WorkbookKernelSession {
         });
     }
     private catalog(): WorkbookV3Catalog {
-        return { styles: this.engine.styles.snapshot(), numberFormats: this.engine.shared.numberFormats ?? [], cellStyles: this.engine.shared.cellStyles ?? (this.engine.shared.nativeMetadata as unknown as { cellStyles?: WorkbookCellStyles })?.cellStyles ?? { definitions: [], names: [], bindings: [] }, themeCss: this.themeCss, sheets: this.engine.shared.sheets, axisSizes: [...this.axisSizes.values()], filterOverrides: this.filterState.snapshot(), formulaIndex: this.formulas.formulaIndex(), definedNames: this.engine.shared.definedNames ?? [], richTextCells: this.engine.shared.richTextCells ?? [], visualRules: this.engine.shared.visualRules ?? [], axisEdits: this.engine.shared.axisEdits ?? [] };
+        return { styles: this.engine.styles.snapshot(), numberFormats: this.engine.shared.numberFormats ?? [], cellStyles: this.engine.shared.cellStyles ?? (this.engine.shared.nativeMetadata as unknown as { cellStyles?: WorkbookCellStyles })?.cellStyles ?? { definitions: [], names: [], bindings: [] }, themeCss: this.themeCss, sheets: this.engine.shared.sheets.map(sheet => this.filterState.snapshotSheet(sheet)), axisSizes: [...this.axisSizes.values()], filterOverrides: this.filterState.snapshot(), formulaIndex: this.formulas.formulaIndex(), definedNames: this.engine.shared.definedNames ?? [], richTextCells: this.engine.shared.richTextCells ?? [], visualRules: this.engine.shared.visualRules ?? [], axisEdits: this.engine.shared.axisEdits ?? [] };
     }
     private validateCatalogOperation(op: OpEnvelope): CatalogChange {
         if (op.payload.kind !== "map-set" || op.payload.key !== "catalog" || op.branchId !== "main" || op.actorKind === "agent" || op.payload.nodeId !== "workbook-catalog") throw new Error("Invalid catalog operation scope.");
@@ -966,7 +967,18 @@ export class WorkbookKernelSession {
                     return { ...table, columns };
                 });
                 if (metadata.tables === undefined) delete metadata.tables;
-                return { ...s, [axis === "row" ? "rowCount" : "columnCount"]: size + (action === "insert" ? count : -count), metadata: metadata as unknown as KernelValue };
+                const length = size + (action === "insert" ? count : -count);
+                let filteredRowMask = s.filteredRowMask;
+                if (axis === "row" && filteredRowMask !== undefined) {
+                    const shifted = new BitSet(length);
+                    for (const row of this.engine.filteredRows.get(sheetId)!.indices()) {
+                        const next = workbookV3ShiftIndex(row, edit);
+                        if (next !== undefined) shifted.set(next);
+                    }
+                    filteredRowMask = encodeFilterRows(shifted);
+                }
+                return { ...s, [axis === "row" ? "rowCount" : "columnCount"]: length,
+                    ...(filteredRowMask !== undefined ? { filteredRowMask } : {}), metadata: metadata as unknown as KernelValue };
             }), axisSizes: catalog.axisSizes.flatMap(size => { if (size.sheetId !== sheetId || size.axis !== axis) return [size]; const next = workbookV3ShiftIndex(size.index, edit); return next === undefined ? [] : [{ ...size, index: next }]; }), filterOverrides: Object.fromEntries(Object.entries(catalog.filterOverrides).map(([id, value]) => [id, id === sheetId ? { ...value, state: { autoFilter: (workbookV3ShiftMetadata(value.state.autoFilter as unknown as KernelValue, edit) ?? null) as unknown as WorkbookV3FilterState["autoFilter"] } } : value])), definedNames: (catalog.definedNames as unknown as { expression: string; sheetId?: string; origin: { row: number; column: number } }[]).map(name => { const scope = name.sheetId ?? this.engine.shared.sheets[0]!.sheetId, from = { sheetId: scope, ...name.origin }, to = scope === sheetId ? { ...from, [axis]: workbookV3ShiftIndex(from[axis], edit) ?? index } : from; return { ...name, origin: { row: to.row, column: to.column }, expression: rewrite(name.expression, from, to) }; }) as unknown as KernelValue, richTextCells: catalog.richTextCells.flatMap(cell => { if (cell.sheetId !== sheetId) return [cell]; const next = workbookV3ShiftIndex(cell[axis], edit); return next === undefined ? [] : [{ ...cell, [axis]: next }]; }), visualRules: catalog.visualRules.map(rule => rule.sheetId === sheetId ? workbookV3ShiftMetadata(rule as unknown as KernelValue, edit, (expression, from, to) => rewrite(expression, { sheetId, ...from }, { sheetId, ...to })) as unknown as typeof rule : rule).filter(Boolean) }; return { ...next, axisEdits: [...catalog.axisEdits, this.drawingAxisEdit(edit, next)] }; }, at => {
                 const next = at.sheetId === sheetId ? workbookV3ShiftIndex(at[axis], edit) : at[axis]; if (next === undefined) return undefined;
                 const location = { ...at, [axis]: next }; return { ...location, cell: at.cell.formula ? { ...at.cell, formula: rewrite(at.cell.formula, at, location) } : at.cell };
@@ -1712,16 +1724,53 @@ export class WorkbookKernelSession {
         });
     }
     async filterRows(sheetId: string, column: number, filter: WorkbookV3Filter, signal?: KernelAbortSignal): Promise<Uint32Array> {
-        const sheet = this.engine.sheet(sheetId), config = { ...filter };
-        const area = { sheetId, from: { row: 0, column }, to: { row: sheet.rowCount - 1, column } };
-        return this.background([area], signal, async task => {
-            const before = this.filterState.effective(sheetId), state = createV3FilterState(this.engine, sheetId, column, config, before.autoFilter);
-            const current = this.filterState.record(sheetId)?.opId, bitmap = await this.filterState.prepare(sheetId, state, this.scan, task);
+        await this.writeQueue;
+        const before = this.filterState.effective(sheetId);
+        return this.runFilter(sheetId, createV3FilterState(this.engine, sheetId, column, { ...filter }, before.autoFilter), signal);
+    }
+    async applyFilter(sheetId: string, filter: WorkbookAutoFilter | null, tableId?: string, signal?: KernelAbortSignal): Promise<Uint32Array> {
+        const autoFilter = filter === null ? null : WorkbookAutoFilterSchema.parse(filter);
+        validateV3FilterState({ autoFilter });
+        await this.writeQueue;
+        const sheet = this.engine.sheet(sheetId);
+        if (autoFilter) checkRange(this.engine, { sheetId, ...autoFilter.range });
+        if (tableId === undefined) return this.runFilter(sheetId, { autoFilter }, signal);
+        const source = workbookV3SheetMetadata(sheet), table = source.tables?.find(candidate => candidate.tableId === tableId);
+        if (!table?.header) throw new DocumentError("InvalidOperation", "Only tables with a header can use filters.");
+        const { autoFilter: _, ...rest } = table;
+        const expected = { from: table.range.from, to: { ...table.range.to, row: table.range.to.row - Number(table.totals) } };
+        if (autoFilter && !sameCatalogValue(autoFilter.range, expected)) throw new Error("Table filter must cover the header and data rows.");
+        const tables = source.tables!.map(item => item === table ? { ...rest, autoFilter: autoFilter ?? { range: expected, columns: [] } } : item);
+        return this.runFilter(sheetId, this.filterState.effective(sheetId), signal, tables);
+    }
+    async reapplyFilter(sheetId: string, signal?: KernelAbortSignal): Promise<Uint32Array> {
+        await this.writeQueue;
+        return this.runFilter(sheetId, this.filterState.effective(sheetId), signal);
+    }
+    private async runFilter(sheetId: string, state: WorkbookV3FilterState, signal?: KernelAbortSignal, tables?: WorkbookTable[]): Promise<Uint32Array> {
+        const sheet = this.engine.sheet(sheetId), metadata = workbookV3SheetMetadata(sheet);
+        const filters = [state.autoFilter, ...(tables ?? metadata.tables ?? []).map(table => table.autoFilter)];
+        const areas = filters.flatMap(filter => filter?.columns.map(({ column }) => ({
+            sheetId, from: { row: filter.range.from.row, column }, to: { row: filter.range.to.row, column },
+        })) ?? []);
+        const current = this.filterState.record(sheetId)?.opId;
+        return this.background(areas, signal, async task => {
+            const bitmap = await this.filterState.prepare(sheetId, state, this.scan, task, tables);
+            const mask = tables ? encodeFilterRows(bitmap) : undefined;
             return this.mutate(async () => {
                 task.guard();
                 const latest = this.filterState.record(sheetId)?.opId;
-                if (current?.actor !== latest?.actor || current?.seq !== latest?.seq) throw new DocumentError("RevisionConflict", "Filter changed while reading the column.");
-                await this.setFilterState(sheetId, state, bitmap, task);
+                if (this.engine.sheet(sheetId) !== sheet || current?.actor !== latest?.actor || current?.seq !== latest?.seq)
+                    throw new DocumentError("RevisionConflict", "Filter changed while reading the column.");
+                if (tables && mask !== undefined) {
+                    await this.structuralEdit(catalog => ({
+                        ...catalog,
+                        filterOverrides: { ...catalog.filterOverrides, [sheetId]: catalog.filterOverrides[sheetId] ?? { state } },
+                        sheets: catalog.sheets.map(item => item.sheetId !== sheetId ? item : {
+                            ...item, filteredRowMask: mask, metadata: { ...metadata, tables } as unknown as KernelValue,
+                        }),
+                    }));
+                } else await this.setFilterState(sheetId, state, bitmap, task);
                 return this.engine.filteredRows.get(sheetId)!.words.slice();
             });
         });
@@ -1797,7 +1846,7 @@ export class WorkbookKernelSession {
         });
     }
     async readCalculatedCells(): Promise<readonly import("../workbook/reference.js").WorkbookReferenceLocation[]> { return this.formulas.changedCells(); }
-    async clearFilter(sheetId: string): Promise<void> { await this.mutate(() => this.setFilterState(sheetId, { autoFilter: null })); }
+    async clearFilter(sheetId: string): Promise<void> { await this.applyFilter(sheetId, null); }
     async readFilterState(sheetId: string): Promise<WorkbookV3FilterRecord | undefined> { return this.filterState.record(sheetId); }
     private filterOperation(sheetId: string, state: WorkbookV3FilterState): OpEnvelope {
         const sheet = this.engine.sheet(sheetId), chunkId = sheet.tileIds[0] ?? workbookTileId(sheetId, 0, 0);
@@ -2129,7 +2178,7 @@ export class WorkbookKernelSession {
             this.pending.delete(id);
         }
         const rangeChunks = this.journal.chunks;
-        const workbook = { ...this.engine.shared, ...(rangeChunks.length ? { rangeChunks } : {}), axisSizes: [...this.axisSizes.values()], sheets: this.engine.shared.sheets.map(sheet => ({ ...sheet, tileIds: [...new Set([...sheet.tileIds, ...[...this.engine.tiles].filter(([id, tile]) => workbookTileId(sheet.sheetId, tile.tileRow, tile.tileCol) === id).map(([id]) => id)].filter(id => id.startsWith(sheet.sheetId + ".t")))] })), strings: this.engine.strings.snapshot(), styles: this.engine.styles.snapshot(), formulaIndex: this.formulas.formulaIndex(), filterOverrides: this.filterState.snapshot() };
+        const workbook = { ...this.engine.shared, ...(rangeChunks.length ? { rangeChunks } : {}), axisSizes: [...this.axisSizes.values()], sheets: this.engine.shared.sheets.map(sheet => ({ ...this.filterState.snapshotSheet(sheet), tileIds: [...new Set([...sheet.tileIds, ...[...this.engine.tiles].filter(([id, tile]) => workbookTileId(sheet.sheetId, tile.tileRow, tile.tileCol) === id).map(([id]) => id)].filter(id => id.startsWith(sheet.sheetId + ".t")))] })), strings: this.engine.strings.snapshot(), styles: this.engine.styles.snapshot(), formulaIndex: this.formulas.formulaIndex(), filterOverrides: this.filterState.snapshot() };
         if (this.overlays.size) {
             const origins: WorkbookProposalOrigin[] = [], indexes = new Map<WorkbookProposalOrigin, number>();
             const records: { hunkId: string; chunkId: string; origin: number }[] = [];

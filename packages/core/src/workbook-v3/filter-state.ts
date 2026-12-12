@@ -1,5 +1,10 @@
 import type { TileScanner, RangeTask } from "./range-task.js";
 import { BitSet } from "./bitset.js";
+import { select } from "./range-statistics.js";
+import { encodeWords, decodeWords } from "./range-plan.js";
+import { workbookTileId } from "./types.js";
+import type { WorkbookTable, WorkbookNumberFormat } from "../contracts/workbook.js";
+import type { WorkbookV3Sheet } from "./types.js";
 import { tileOffset } from "./tile.js";
 import { CellValueType } from "./types.js";
 import { WorkbookAutoFilterSchema } from "../contracts/workbook-tables.js";
@@ -11,6 +16,23 @@ import type { OpEnvelope, ItemId } from "../kernel/types.js";
 import type { ColumnarWorkbookStore } from "./columnar-store.js";
 import type { WorkbookV3Filter, WorkbookCellValue } from "./types.js";
 import type { WorkbookFormulaBridge } from "./formula-bridge.js";
+export function encodeFilterRows(rows: BitSet): string {
+    const data = new Uint32Array(Math.ceil(rows.length / 24));
+    for (const row of rows.indices()) data[Math.floor(row / 24)]! |= 1 << (row % 24);
+    return encodeWords(data);
+}
+export function decodeFilterRows(text: string, rows: number): BitSet {
+    const data = decodeWords(text, Math.ceil(rows / 24)), result = new BitSet(rows);
+    for (let i = 0; i < data.length; i++) {
+        let word = data[i]!;
+        while (word) {
+            const bit = word & -word;
+            result.set(24 * i + 31 - Math.clz32(bit));
+            word ^= bit;
+        }
+    }
+    return result;
+}
 export interface WorkbookV3FilterState {
     readonly autoFilter: WorkbookAutoFilter | null;
     readonly fast?: {
@@ -64,11 +86,15 @@ export class WorkbookFilterState {
     private readonly records = new Map<string, WorkbookV3FilterRecord>();
     constructor(private readonly store: ColumnarWorkbookStore, private readonly formulas: WorkbookFormulaBridge) {
         for (const [sheetId, record] of Object.entries(store.shared.filterOverrides ?? {})) {
-            store.sheet(sheetId);
+            const sheet = store.sheet(sheetId);
             validateV3FilterState(record.state);
+            if (sheet.filteredRowMask !== undefined) this.publish(sheetId, decodeFilterRows(sheet.filteredRowMask, sheet.rowCount));
             this.records.set(sheetId, JSON.parse(JSON.stringify(record)) as WorkbookV3FilterRecord);
             this.formulas.updateAutoFilter(sheetId, record.state.autoFilter);
         }
+    }
+    snapshotSheet(sheet: WorkbookV3Sheet): WorkbookV3Sheet {
+        return this.records.has(sheet.sheetId) ? { ...sheet, filteredRowMask: encodeFilterRows(this.store.filteredRows.get(sheet.sheetId)!) } : sheet;
     }
     effective(sheetId: string): WorkbookV3FilterState { const source = this.store.sheet(sheetId).metadata as unknown as WorkbookSheet | undefined; return this.records.get(sheetId)?.state ?? { autoFilter: source?.autoFilter ?? null }; }
     record(sheetId: string): WorkbookV3FilterRecord | undefined { const value = this.records.get(sheetId); return value ? JSON.parse(JSON.stringify(value)) as WorkbookV3FilterRecord : undefined; }
@@ -81,7 +107,7 @@ export class WorkbookFilterState {
         this.formulas.updateAutoFilter(sheetId, state.autoFilter);
         this.store.revision++;
     }
-    private predicate(sheetId: string, state = this.effective(sheetId)): (row: number, value?: WorkbookCellValue) => boolean {
+    private predicate(sheetId: string, state = this.effective(sheetId), single = false): (row: number, value?: WorkbookCellValue) => boolean {
         const sheet = this.store.sheet(sheetId), source = sheet.metadata as unknown as WorkbookSheet | undefined, filter = state.autoFilter, fast = state.fast, hasTables = source?.tables?.some(table => table.autoFilter?.columns.some(column => column.criterion));
         if (fast && !hasTables && filter) {
             const descriptor = fast.filter, target = scalarToNumber({ type: "text", value: valueText(descriptor) }), operator = descriptor.operator, criterion = { type: "text" as const, value: ({ eq: "=", ne: "<>", gt: ">", gte: ">=", lt: "<", lte: "<=", contains: "=" }[operator]) + valueText(descriptor) };
@@ -101,12 +127,15 @@ export class WorkbookFilterState {
         }).autoFilter;
         if (filter)
             metadata.autoFilter = filter;
+        if (single) delete metadata.tables;
+        const formats = new Map(((this.store.shared.numberFormats ?? []) as unknown as WorkbookNumberFormat[]).map(format => [format.formatId, format]));
         const rowFilter = createWorkbookRowFilter(metadata, { dateSystem: this.store.shared.dateSystem, read: at => { const value = this.store.getCell(at.sheetId, at.row, at.column); return scalar(value.value, value.error); }, display: (_at, value) => {
                 if (value.type === "blank")
                     return "";
                 if (value.type === "boolean" || value.type === "error")
                     return String(value.value);
-                const display = this.formulas.formatter.format(value.value);
+                const style = this.store.styles.get(this.store.getCell(_at.sheetId, _at.row, _at.column).styleId ?? 0) as { numberFormatId?: string } | null;
+                const display = this.formulas.formatter.format(value.value, formats.get(style?.numberFormatId ?? ""));
                 return display.kind === "parts" ? display.parts.map(part => "text" in part ? part.text : "").join("") : undefined;
             }, stored: function* (area) {
                 for (let row = area.from.row; row <= area.to.row; row++)
@@ -120,21 +149,52 @@ export class WorkbookFilterState {
             return !hidden;
         };
     }
-    async prepare(sheetId: string, state: WorkbookV3FilterState, scan: TileScanner, task: RangeTask): Promise<BitSet | undefined> {
+    private async threshold(sheetId: string, filter: WorkbookAutoFilter, column: number, rule: WorkbookFilterCriterion,
+        scan: TileScanner, task: RangeTask): Promise<((value: WorkbookCellValue) => boolean) | undefined> {
+        if (rule.kind !== "top" && !(rule.kind === "dynamic" && (rule.type === "aboveAverage" || rule.type === "belowAverage"))) return undefined;
+        const area = { sheetId, from: { row: filter.range.from.row + 1, column }, to: { row: filter.range.to.row, column } };
+        if (area.from.row > area.to.row) return () => false;
+        const values = new Float64Array(area.to.row - area.from.row + 1);
+        let count = 0, maximum = 0;
+        for await (const { tile, row, endRow } of scan(area, task)) for (let i = row; tile && i < endRow; i++) {
+            const at = tileOffset(i, column), type = tile.types[at];
+            const value = type === CellValueType.Number ? tile.numbers[at] : type === CellValueType.Formula ? tile.cachedValues?.get(at) : undefined;
+            if (typeof value === "number") { values[count++] = value; maximum = Math.max(maximum, Math.abs(value)); }
+        }
+        if (!count) return () => false;
+        if (rule.kind === "top") {
+            const n = Math.min(count, Math.max(1, rule.percent ? Math.ceil(count * rule.count / 100) : Math.floor(rule.count)));
+            const bound = await select(values, count, rule.top ? count - n : n - 1, task);
+            return value => typeof value === "number" && (rule.top ? value >= bound : value <= bound);
+        }
+        let total = 0;
+        for (let i = 0; maximum && i < count; i++) {
+            total += values[i]! / maximum / count;
+            if (i % 16384 === 0) await task.checkpoint();
+        }
+        const mean = maximum * total;
+        return value => typeof value === "number" && (rule.type === "aboveAverage" ? value > mean : value < mean);
+    }
+    async prepare(sheetId: string, state: WorkbookV3FilterState, scan: TileScanner, task: RangeTask, tables?: readonly WorkbookTable[]): Promise<BitSet> {
         const sheet = this.store.sheet(sheetId), source = sheet.metadata as unknown as WorkbookSheet | undefined;
-        if (source?.tables?.some(table => table.autoFilter?.columns.some(column => column.criterion))) return undefined;
         const bitmap = new BitSet(sheet.rowCount);
-        if (!state.autoFilter?.columns.length) return bitmap;
-        if (!state.fast) return undefined;
-        const column = state.fast.column, matches = this.predicate(sheetId, state);
-        const area = { sheetId, from: { row: 0, column }, to: { row: sheet.rowCount - 1, column } };
-        for await (const { tile, row, endRow } of scan(area, task)) {
-            for (let r = row; r < endRow; r++) {
-                const at = tileOffset(r, column), type = tile?.types[at];
-                const value = !tile || !type ? null : type === CellValueType.Number ? tile.numbers[at]! :
-                    type === CellValueType.Boolean ? !!tile.numbers[at] : type === CellValueType.Formula ?
-                    tile.cachedValues?.get(at) ?? null : this.store.strings.get(tile.stringIds[at]!);
-                if (!matches(r, value)) bitmap.set(r);
+        const filters = [state.autoFilter, ...(tables ?? source?.tables ?? []).map(table => table.autoFilter)].filter((item): item is WorkbookAutoFilter => !!item);
+        for (const filter of filters) for (const entry of filter.columns) {
+            const { column, criterion } = entry;
+            if (!criterion || filter.range.to.row <= filter.range.from.row) continue;
+            const area = { sheetId, from: { row: filter.range.from.row + 1, column }, to: { row: Math.min(sheet.rowCount - 1, filter.range.to.row), column } };
+            if (area.from.row > area.to.row) continue;
+            const fast = state.fast && filters.length === 1;
+            const bound = fast ? undefined : await this.threshold(sheetId, filter, column, criterion, scan, task);
+            const matches = fast ? this.predicate(sheetId, state) : this.predicate(sheetId, { autoFilter: { ...filter, columns: [entry] } }, true);
+            for await (const { tile, row, endRow } of scan(area, task)) {
+                for (let r = row; r < endRow; r++) {
+                    const at = tileOffset(r, column), type = tile?.types[at];
+                    const value = !tile || !type ? null : type === CellValueType.Number ? tile.numbers[at]! :
+                        type === CellValueType.Boolean ? !!tile.numbers[at] : type === CellValueType.Formula ?
+                        tile.cachedValues?.get(at) ?? null : this.store.strings.get(tile.stringIds[at]!);
+                    if (!(bound ? bound(value) : matches(r, value))) bitmap.set(r);
+                }
             }
         }
         return bitmap;
@@ -151,19 +211,27 @@ export class WorkbookFilterState {
         }
     }
     updateAll(sheetId: string): Uint32Array { const state = this.effective(sheetId), column = state.fast?.column ?? state.autoFilter?.columns[0]?.column ?? 0, predicate = this.predicate(sheetId); this.store.filterRows(sheetId, column, (value, row) => predicate(row, value)); return this.store.filteredRows.get(sheetId)!.words.slice(); }
+    private canRefresh(sheetId: string, tileRow: number): boolean {
+        if (!this.records.has(sheetId)) return false;
+        const metadata = this.store.sheet(sheetId).metadata as unknown as WorkbookSheet | undefined;
+        const filters = [this.effective(sheetId).autoFilter, ...(metadata?.tables ?? []).map(table => table.autoFilter)];
+        // Never treat an evicted filter key as an empty cell. Aggregate
+        // criteria require an explicit reapply across their complete scope.
+        return filters.every(filter => !filter || filter.columns.every(({ column, criterion }) =>
+            !criterion || ((criterion.kind !== "top" && criterion.kind !== "dynamic") &&
+                this.store.tiles.has(workbookTileId(sheetId, tileRow, column >>> 5)))));
+    }
     updateTile(sheetId: string, tileRow: number): void {
-        if (!this.records.has(sheetId))
-            return;
+        if (!this.canRefresh(sheetId, tileRow)) return;
         const predicate = this.predicate(sheetId);
         for (let row = tileRow * 256; row < Math.min((tileRow + 1) * 256, this.store.sheet(sheetId).rowCount); row++)
             this.store.setRowFiltered(sheetId, row, !predicate(row));
     }
     updateRows(sheetId: string, rows: readonly number[]): void {
-        if (!this.records.has(sheetId))
-            return;
+        if (!this.records.has(sheetId)) return;
         const predicate = this.predicate(sheetId);
         for (const row of rows)
-            if (row < this.store.sheet(sheetId).rowCount)
+            if (row < this.store.sheet(sheetId).rowCount && this.canRefresh(sheetId, row >>> 8))
                 this.store.setRowFiltered(sheetId, row, !predicate(row));
     }
 }
