@@ -139,7 +139,7 @@ it("keeps review selection on chrome updates and allows an export callback to fl
     const result = await h.page.evaluate(async () => {
       const w = window as unknown as Record<string, any>, book = await w.createBook(), { wb, session } = book;
       await session.applyRemoteOps([1, 2].map(seq => ({ opId: { actor: "reviewer", seq }, clock: 600 + seq, chunkId: "s1.t0.0", branchId: "sug:branch" + seq, actorKind: "agent", payload: { kind: "map-set", nodeId: "0." + seq, key: "cell", value: { sheetId: "s1", row: seq, column: 0, cell: { value: seq } } } }))); await wb.settled();
-      wb.setAgentRuns(["run-a", "run-b"]); const picker = wb.element.querySelector('[aria-label="建议分支"]') as HTMLSelectElement; picker.value = "sug:branch2"; wb.setAgentRuns(["run-a", "run-b"]); wb.update({ title: "Updated" }); const preserved = wb.element.querySelector('[aria-label="建议分支"]').value === "sug:branch2";
+      wb.setAgentRuns(["run-a", "run-b"]); const picker = wb.element.querySelector('[aria-label="建议分支"]') as HTMLSelectElement; picker.value = "sug:branch2"; picker.dispatchEvent(new Event("change", { bubbles: true })); wb.setAgentRuns(["run-a", "run-b"]); wb.update({ title: "Updated" }); const preserved = wb.element.querySelector('[aria-label="建议分支"]').value === "sug:branch2";
       let exports = 0; wb.update({ hostActions: { onExportNative: async () => { await wb.flush(); await wb.settled(); exports++; } } }); await wb.executeCommand("export-native");
       await wb.dispose(); await session.dispose(); return { preserved, exports };
     });

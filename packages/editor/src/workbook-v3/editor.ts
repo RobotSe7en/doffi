@@ -345,8 +345,19 @@ export class WorkbookV3Editor {
   }
   private async readCells(sheetId: string, range: WorkbookCanvasSelection): Promise<readonly { row: number; column: number; cell: WorkbookV3Cell }[]> {
     const width = range.to.column - range.from.column + 1;
-    const cells = await this.session.copyRangeCells({ sheetId, ...range });
-    return cells.map((cell, index) => ({ row: range.from.row + Math.floor(index / width), column: range.from.column + index % width, cell }));
+    if (this.selectionCellCount(range) > MAX_PREFETCH_CELLS) {
+      const cells = await this.session.copyRangeCells({ sheetId, ...range });
+      return cells.map((cell, index) => ({ row: range.from.row + Math.floor(index / width), column: range.from.column + index % width, cell }));
+    }
+    const coordinates: { row: number; column: number }[] = [];
+    for (let row = range.from.row; row <= range.to.row; row++) for (let column = range.from.column; column <= range.to.column; column++) coordinates.push({ row, column });
+    const cells: { row: number; column: number; cell: WorkbookV3Cell }[] = [];
+    for (let start = 0; start < coordinates.length; start += 16) {
+      if (this.disposed) throw new Error("Workbook editor disposed.");
+      const batch = coordinates.slice(start, start + 16), values = await Promise.all(batch.map(at => this.session.getCell(sheetId, at.row, at.column)));
+      for (let i = 0; i < batch.length; i++) cells.push({ ...batch[i]!, cell: { ...values[i]! } });
+    }
+    return cells;
   }
   private async readRangeFrames(sheetId: string, range: WorkbookCanvasSelection, valid: () => boolean = () => !this.disposed): Promise<DecodedWorkbookViewport[] | undefined> {
     const frames: DecodedWorkbookViewport[] = [];

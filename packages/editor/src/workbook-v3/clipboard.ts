@@ -45,7 +45,7 @@ function htmlStyle(cell: HTMLTableCellElement): Properties {
   const color = normalizedColor(style.color), background = normalizedColor(style.backgroundColor);
   if (color) props.color = color;
   if (background) props["background-color"] = background;
-  if (weight === "bold" || Number(weight) >= 600 || cell.matches("th") || cell.querySelector("b,strong")) props["font-weight"] = "bold";
+  if (weight === "bold" || Number(weight) >= 600 || cell.localName === "th" || cell.querySelector("b,strong")) props["font-weight"] = "bold";
   if (style.fontStyle === "italic" || cell.querySelector("i,em")) props["font-style"] = "italic";
   if (size) {
     const pt = Math.round(Number(size[1]) * (size[2] === "px" ? .75 : 1) * 2) / 2;

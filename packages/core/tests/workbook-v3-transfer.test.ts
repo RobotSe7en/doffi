@@ -53,14 +53,14 @@ it("moves all selected parts as a single action and reopens independent clipboar
     const info = workbookV3SheetMetadata(sheet());
     expect(info.tables?.[0]?.range).toEqual(region(512, 32, 515, 33));
     expect(info.tables?.[0]?.name).toBe("Costs_2");
-    expect(info.conditionalRules?.[0]).toMatchObject({ expression: "=AG513>1" });
-    expect(info.dataValidations?.[0]).toMatchObject({ expression: "=AG514>0" });
+    expect(info.conditionalRules?.[0]).toMatchObject({ expression: "=(AG513>1)" });
+    expect(info.dataValidations?.[0]).toMatchObject({ expression: "=(AG514>0)" });
     expect(info.hyperlinks?.[0]?.range).toEqual(region(512, 34));
     expect(info.merges).toEqual([region(515, 34, 515, 35)]);
     expect(sheet().commentThreads?.[0]?.id).not.toBe(original.commentThreads?.[0]?.id);
     expect(sheet().commentThreads?.[0]?.range).toEqual(region(514, 33));
-    expect(await s.getCell("b", 513, 33)).toMatchObject({ formula: "=AG514*2", value: 10 });
-    expect(await s.getCell("b", 513, 34)).toMatchObject({ formula: "=Amount_2*10", value: 50 });
+    expect(await s.getCell("b", 513, 33)).toMatchObject({ formula: "=(AG514*2)", value: 10 });
+    expect(await s.getCell("b", 513, 34)).toMatchObject({ formula: "=(Amount_2*10)", value: 50 });
     await s.undo();
     expect((await s.getCell("b", 513, 33)).value).toBeNull();
     expect(sheet().commentThreads?.length ?? 0).toBe(0);
@@ -85,7 +85,7 @@ it("supports values, formats, skip blank and moved external references with one 
     expect(await s.getCell("b", 4, 0)).toMatchObject({ value: 5, styleId: 1 });
     await s.setCell("a", 810, 31, { value: null, formula: "=$A$2+1" });
     await s.cutRange(source, { sheetId: "a", ...point(6, 4) });
-    expect(await s.getCell("a", 810, 31)).toMatchObject({ formula: "=$E$7+1", value: 6 });
+    expect(await s.getCell("a", 810, 31)).toMatchObject({ formula: "=($E$7+1)", value: 6 });
     expect((await s.getCell("a", 1, 0)).value).toBeNull();
     await s.undo();
     expect((await s.getCell("a", 810, 31)).formula).toBe("=$A$2+1");
