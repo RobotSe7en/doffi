@@ -532,7 +532,15 @@ export class VirtualizedWordCanvas {
     const metadata = styles.word.metadata, previousMetadata = this.metadataLayout;
     if (metadata.sections !== previousMetadata.sections || metadata.pageSetup !== previousMetadata.pageSetup) {
       this.metadataLayout = metadata;
-      const affected = this.layout.updateSections(styles.word);
+      // A change to the physical dimensions of the entire document replaces
+      // the page coordinate system. Coalesce any follow-up resize while that
+      // pool measures its first viewport. Header-only changes and edits to
+      // individual sections continue to use the local invalidation path.
+      const before = previousMetadata.sections[0]?.pageSetup ?? previousMetadata.pageSetup;
+      const after = metadata.sections[0]?.pageSetup ?? metadata.pageSetup;
+      const resized = metadata.sections.length === 1 && previousMetadata.sections.length === 1 &&
+        (before.width !== after.width || before.height !== after.height);
+      const affected = resized || this.layoutWork ? undefined : this.layout.updateSections(styles.word);
       if (!affected) { await this.rebuildLayout(); return [...new Set([...chunkIds, ...this.layout.chunkIds])]; }
       chunkIds = [...new Set([...chunkIds, ...affected])];
       this.extent();

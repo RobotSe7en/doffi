@@ -2375,9 +2375,29 @@ export class WordKernelSession {
     }
     return records;
   }
-  private async drawingOwners(ids: ReadonlySet<string>): Promise<Map<string, string>> {
+  private async drawingOwners(ids: ReadonlySet<string>, missing = "Unknown Word drawing."): Promise<Map<string, string>> {
     const owners = new Map<string, string>();
-    for (const id of ids) owners.set(id, await this.drawingOwner(id));
+    const collect = (view: WordChunkView): void => {
+      for (const record of view.records) if (record.field === "drawings") {
+        const id = (record.value as unknown as WordDrawing).nodeId;
+        if (ids.has(id)) owners.set(id, view.chunkId);
+      }
+    };
+    const {nodeChunks, drawingDeltaChunks} = this.styles.word;
+    const known = new Set<string>();
+    for (const id of ids) if (nodeChunks[id]) known.add(nodeChunks[id]!);
+    for (const chunkId of known) collect(await this.ensure(chunkId));
+    // Unflushed objects can exist only in resident projections or journal
+    // owners. Inspect each such chunk at most once for the entire selection.
+    if (owners.size !== ids.size) for (const {view} of this.loaded.values()) {
+      if (!known.has(view.chunkId)) collect(view);
+      if (owners.size === ids.size) break;
+    }
+    if (owners.size !== ids.size) for (const chunkId of drawingDeltaChunks ?? []) {
+      if (!this.loaded.has(chunkId)) collect(await this.ensure(chunkId));
+      if (owners.size === ids.size) break;
+    }
+    if (owners.size !== ids.size) fail(missing);
     return owners;
   }
   private *drawingAnchors(owners: ReadonlyMap<string, string>) {
@@ -2406,7 +2426,7 @@ export class WordKernelSession {
   async copyDrawings(nodeIds: readonly string[]): Promise<() => Promise<readonly string[]>> {
     if (!nodeIds.length || nodeIds.length > 10000) fail("Invalid drawing selection.");
     const ids = new Set(nodeIds);
-    const owners = await this.drawingOwners(ids);
+    const owners = await this.drawingOwners(ids, "请选择顶层绘图对象。");
     const placements: { chunkId: string; nodeId: string; items: { embed: WordEmbed; offset: number }[] }[] = [];
     const definitions = new Map<string, { chunkId: string; original: WordDrawing }>();
     const stories = new Map<string, DrawingStoryCopy>();
