@@ -117,7 +117,7 @@ interface Edit {
     readonly column: number;
     readonly before: WorkbookV3Cell;
     readonly after: WorkbookV3Cell;
-    readonly catalogChange?: { readonly before: WorkbookV3Catalog; readonly after: WorkbookV3Catalog; readonly part?: CatalogPart };
+    readonly catalogChange?: { readonly before: WorkbookV3Catalog; readonly after: WorkbookV3Catalog; readonly part?: CatalogPart; readonly axisOnly?: boolean };
     readonly filterChange?: {
         readonly before: WorkbookV3FilterState;
         readonly after: WorkbookV3FilterState;
@@ -698,10 +698,13 @@ export class WorkbookKernelSession {
     }
     private appearanceSerial = 0;
     private appearanceId(prefix: string): string { return prefix + "-" + Array.from(this.options.actorId).map(char => char.codePointAt(0)!.toString(16)).join("") + "-" + this.sequence + "-" + ++this.appearanceSerial; }
-    private async rangeCells(ranges: readonly WorkbookV3Range[], maxCells: number): Promise<{ sheetId: string; row: number; column: number; cell: WorkbookV3Cell }[]> {
+    private async rangeCells(ranges: readonly WorkbookV3Range[], maxCells: number, allowExtended = false): Promise<{ sheetId: string; row: number; column: number; cell: WorkbookV3Cell }[]> {
         if (!Array.isArray(ranges) || !ranges.length || !Number.isSafeInteger(maxCells) || maxCells < 1 || maxCells > 250000) throw new DocumentError("InvalidOperation", "Invalid formatting ranges or budget.");
         let total = 0;
-        for (const range of ranges) { const sheet = this.engine.sheet(range.sheetId); checkWorkbookCoordinate(range.from.row, range.from.column); checkWorkbookCoordinate(range.to.row, range.to.column); if (range.from.row > range.to.row || range.from.column > range.to.column || range.to.row >= sheet.rowCount || range.to.column >= sheet.columnCount) throw new DocumentError("InvalidOperation", "Invalid workbook range."); total += (range.to.row - range.from.row + 1) * (range.to.column - range.from.column + 1); }
+        for (const range of ranges) {
+            checkRange(this.engine, range, allowExtended);
+            total += sizeOf(range);
+        }
         if (total > maxCells) throw new DocumentError("ResourceLimitExceeded", `选区共 ${total} 格，本操作最多同步处理 ${maxCells} 格，请缩小选区。`);
         const result = new Map<string, { sheetId: string; row: number; column: number; cell: WorkbookV3Cell }>();
         for (const range of ranges) { await this.ensureViewport({ sheetId: range.sheetId, row: range.from.row, column: range.from.column, rows: range.to.row - range.from.row + 1, columns: range.to.column - range.from.column + 1 }); for (let row = range.from.row; row <= range.to.row; row++) for (let column = range.from.column; column <= range.to.column; column++) result.set(cellKey(range.sheetId, row, column), { sheetId: range.sheetId, row, column, cell: this.engine.getCell(range.sheetId, row, column) }); }
@@ -864,8 +867,9 @@ export class WorkbookKernelSession {
         validateWorkbookV3Catalog(value, this.engine.shared, this.themeCss);
         return value;
     }
-    private catalogOperation(value: WorkbookV3Catalog, part?: CatalogPart): OpEnvelope {
-        const change = { ...value, ...(part ? { part } : {}) };
+    private catalogOperation(value: WorkbookV3Catalog, part?: CatalogPart, axisOnly = false): OpEnvelope {
+        const change = { ...value, ...(part ? { part } : {}),
+            ...(axisOnly ? { axisBase: partStamp(this.sharedStyles.catalogStamp, "structure")?.opId ?? null } : {}) };
         if (part === "structure") {
             delete change.styles; delete change.numberFormats; delete change.cellStyles; delete change.themeCss;
         }
@@ -874,7 +878,9 @@ export class WorkbookKernelSession {
         this.validateCatalogOperation(op); this.sequence++; this.clock++; return op;
     }
     private rebuildCatalog(change: CatalogChange, stamp: NonNullable<WorkbookV3SharedData["catalogStamp"]>): void {
-        const previous = this.catalog(), catalog = composeCatalog(previous, change);
+        const base = partStamp(this.sharedStyles.catalogStamp, "structure")?.opId;
+        const axisOnly = change.axisBase !== undefined && change.axisBase?.actor === base?.actor && change.axisBase?.seq === base?.seq;
+        const previous = this.catalog(), catalog = axisOnly ? { ...previous, axisSizes: change.axisSizes } : composeCatalog(previous, change);
         // An active direct edit can hide a reference to a retired style.
         // Track just its ID, so later index reuse cannot recolor its preimage.
         if (change.styles && change.styles.length < this.engine.styles.size) {
@@ -886,7 +892,7 @@ export class WorkbookKernelSession {
             }
         }
         const old = this.engine, shared: WorkbookV3SharedData = { ...old.shared, ...catalog, catalogStamp: stamp, sourceSheets: old.shared.sourceSheets ?? old.shared.sheets.map(sheet => ({ sheetId: sheet.sheetId, name: sheet.name })), strings: old.strings.snapshot(), styles: catalog.styles ?? old.styles.snapshot() };
-        const appearanceOnly = change.part === "appearance";
+        const appearanceOnly = change.part === "appearance" || axisOnly;
         if (catalog.themeCss !== undefined) this.themeCss = catalog.themeCss;
         if (appearanceOnly) {
             old.updateAppearance(shared); this.formulas.updateNumberFormats(shared.numberFormats); this.sharedStyles = shared;
@@ -966,8 +972,10 @@ export class WorkbookKernelSession {
         const after = { ...changedCatalog, sheets: changedCatalog.sheets.map(sheet => ({ ...sheet, tileIds: [...new Set([...sheet.tileIds, ...[...afterCells.values()].filter(at => at.sheetId === sheet.sheetId).map(at => workbookTileId(at.sheetId, at.row >>> 8, at.column >>> 5))])] })), formulaIndex: [...formulaIndex.values()].filter(at => changedCatalog.sheets.some(sheet => sheet.sheetId === at.sheetId)) };
         const ids = new Set(after.sheets.map(sheet => sheet.sheetId)), ops: OpEnvelope[] = [], edits: Edit[] = [];
         const part = catalogPart(before, changedCatalog), priorCatalog = partStamp(this.sharedStyles.catalogStamp, part);
-        const catalogOp = this.catalogOperation(after, part);
-        ops.push(catalogOp); edits.push({ sheetId: before.sheets[0]!.sheetId, row: 0, column: 0, before: { value: null }, after: { value: null }, catalogChange: { before, after, ...(part ? { part } : {}) }, stamp: catalogOp, ...(priorCatalog ? { beforeStamp: priorCatalog.opId } : {}) });
+        const axisOnly = part === "structure" && before.axisSizes !== changedCatalog.axisSizes &&
+            (Object.keys(before) as (keyof WorkbookV3Catalog)[]).every(key => key === "axisSizes" || before[key] === changedCatalog[key]);
+        const catalogOp = this.catalogOperation(after, part, axisOnly);
+        ops.push(catalogOp); edits.push({ sheetId: before.sheets[0]!.sheetId, row: 0, column: 0, before: { value: null }, after: { value: null }, catalogChange: { before, after, ...(part ? { part } : {}), ...(axisOnly ? { axisOnly } : {}) }, stamp: catalogOp, ...(priorCatalog ? { beforeStamp: priorCatalog.opId } : {}) });
         for (const id of new Set([...cells.keys(), ...afterCells.keys()])) {
             const prior = cells.get(id), next = afterCells.get(id), at = next ?? prior!;
             if (sameWorkbookCell(prior?.cell ?? { value: null }, next?.cell ?? { value: null })) continue;
@@ -1674,7 +1682,7 @@ export class WorkbookKernelSession {
             changed.push(op.chunkId);
         }
         for (const at of locations) for (const active of this.tasks) active.invalidate({ sheetId: at.sheetId, from: at, to: at });
-        for (const at of locations.length || rebound.length ? this.formulas.recalculate(locations.concat(rebound)) : []) {
+        for (const at of this.formulas.recalculate(rebound.length ? locations.concat(rebound) : locations)) {
             for (const active of this.tasks) active.invalidate({ sheetId: at.sheetId, from: at, to: at });
             changed.push(this.engine.tileId(at.sheetId, at.row, at.column));
             this.filterState.updateRows(at.sheetId, [at.row]);
@@ -2221,8 +2229,8 @@ export class WorkbookKernelSession {
         const edits = new Map<string, WorkbookV3CellOperationValue>();
         const put = (at: WorkbookV3CellOperationValue) => edits.set(cellKey(at.sheetId, at.row, at.column), at);
         if (!["comments", "validations", "rules"].includes(mode)) {
-            const cells = snapshot ?? (await this.rangeCells([source], 100000)).map(item => item.cell);
-            const previous = await this.rangeCells([destination], 100000);
+            const cells = snapshot ?? (await this.rangeCells([source], 100000, true)).map(item => item.cell);
+            const previous = await this.rangeCells([destination], 100000, true);
             const width = source.to.column - source.from.column + 1;
             if (cut) for (let row = source.from.row; row <= source.to.row; row++) for (let column = source.from.column; column <= source.to.column; column++)
                 put({ sheetId: source.sheetId, row, column, cell: { value: null } });
@@ -2308,7 +2316,7 @@ export class WorkbookKernelSession {
             this.sequence = op.opId.seq; this.clock = op.clock;
             return op;
         }
-        if (edit.catalogChange) return this.catalogOperation(cell === edit.before ? edit.catalogChange.before : edit.catalogChange.after, edit.catalogChange.part);
+        if (edit.catalogChange) return this.catalogOperation(cell === edit.before ? edit.catalogChange.before : edit.catalogChange.after, edit.catalogChange.part, edit.catalogChange.axisOnly);
         if (edit.axisChange) {
             const size = edit.axisChange, current = this.axisSizes.get(this.axisKey(edit.sheetId, size.axis, size.index));
             if (edit.stamp && current && !this.matchesStamp(current.opId, edit.stamp.opId)) return;

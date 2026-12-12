@@ -339,6 +339,8 @@ export class WorkbookFormulaBridge {
     }
     formulaIndex() { return [...this.formulas.values()].map(({ at, expression }) => ({ ...at, expression })); }
     recalculate(changes: readonly WorkbookReferenceLocation[]): readonly WorkbookReferenceLocation[] {
+        // A decision-only batch has no cell dependencies to discover.
+        if (!changes.length) return [];
         this.ensureIndex();
         const affected = new Set<string>(), queue = [...changes];
         for (let i = 0; i < queue.length; i++) {

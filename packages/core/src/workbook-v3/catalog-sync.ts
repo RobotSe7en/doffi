@@ -29,7 +29,7 @@ export function advanceCatalog(stamp: WorkbookV3CatalogStamp | undefined, op: Op
 
 export function composeCatalog(current: WorkbookV3Catalog, change: CatalogChange): WorkbookV3Catalog {
     const appearance = change.part === "appearance";
-    const { part: _, writeCount: __, ...result }: CatalogChange = appearance ? current : change;
+    const { part: _, writeCount: __, axisBase: ___, ...result }: CatalogChange = appearance ? current : change;
     if (!change.part) return result;
     const other = appearance ? change : current;
     result.styles = other.styles!; result.numberFormats = other.numberFormats!;
