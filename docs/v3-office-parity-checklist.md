@@ -1,5 +1,7 @@
 # V3 对照 macOS Microsoft Office 的迁移核对表
 
+2026-12-13，[Wave 0 协作基础](v3-stage4-8-wave0.md)和[阶段 4 页面及对象](v3-stage4-word.md)已在本地集成分支完成阶段验收。实现 `c0542b6e` 全仓 198 个文件、2175 项通过，M5 三个 Word 样本及 3000 页长会话通过。合并表格行距已接近此前 Microsoft Word 输出，两份网格样本均为 6 页。实机复测另列，保留早期失败和字体缺字记录。
+
 2026-12-12，在 `feat/v3-react-workbench-v1-style` 上从 `fa4aa385` 继续复核。以冻结的 V1 `a0573aacf72074ed021a24d457335e855fabadb9`、[11 月 24～27 日桌面验收原始记录](native-office-macos-acceptance.md)、[三款应用操作对照](playground-office-behavior-audit.md#2026-11-24-macos-桌面界面对照)和[首轮迁移记录](v3-office-parity-migration.md)为准。只对照 Mac 版 Microsoft Word、Excel、PowerPoint。沿用现有 Kernel、渲染器、React 工作台和原生文件编解码入口。
 
 2026-12-12 补记。主线 `798acae8` 之后的 [Mac 实机验收](v3-pre-stage4-mac-acceptance.md)覆盖 M5、原生编辑与重开、三款工作台及新增回归。下方各批历史数字按当时源码保留。
