@@ -1,10 +1,11 @@
+import { ownWorkbookRecord as copy } from "./owned-record.js";
 import { DocumentError } from "../errors.js";
 import { parseFormula } from "../workbook/formula.js";
 import type { FormulaExpression } from "../workbook/formula.js";
 import { rewriteFormula } from "../workbook/formula-rewrite.js";
 import type { WorkbookDefinedName, WorkbookSheet } from "../contracts/workbook.js";
 export function prepareWorkbookSheetCopy(sheets: readonly WorkbookSheet[], definitions: readonly WorkbookDefinedName[], source: WorkbookSheet, name: string, sheetId: string, choices: readonly { nameId: string; name: string }[], allocate: () => string) {
-  const upper = (value: string): string => value.toUpperCase(), copy = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
+  const upper = (value: string): string => value.toUpperCase();
   const scopes = new Map<string | undefined, Map<string, WorkbookDefinedName>>(), sheetIds = new Map(sheets.map(sheet => [upper(sheet.name), sheet.sheetId]));
   for (const definition of definitions) { const scope = scopes.get(definition.sheetId) ?? new Map<string, WorkbookDefinedName>(); scope.set(upper(definition.name), definition); scopes.set(definition.sheetId, scope); }
   const globals = scopes.get(undefined), locals = scopes.get(source.sheetId), tableSheets = new Map(sheets.flatMap(sheet => (sheet.tables ?? []).map(table => [upper(table.name), sheet.sheetId] as const)));

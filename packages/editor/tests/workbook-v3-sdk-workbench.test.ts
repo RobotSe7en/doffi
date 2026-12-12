@@ -409,3 +409,55 @@ it("creates and uses a name, inserts a function and sums from the formula comman
     expect(h.errors).toEqual([]);
   } finally { await h.close(); }
 });
+
+it("round-trips safe HTML, skips blanks, and clears selected categories through a Worker in one undo", async () => {
+  const h = await createWorkbenchV3Browser({ entry });
+  try {
+    const initial = await h.page.evaluate(async () => {
+      const w = window as unknown as Record<string, any>, { wb, session } = w.book = await w.createBook();
+      let tsv = "";
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+        writeText: async (text: string) => { tsv = text; }, readText: async () => tsv,
+      } });
+      const e = wb.editor;
+      await e.paste("external", {}, '<table><tr><td style="font-weight:bold;background-color:#ffeecc">42</td><td></td></tr>' +
+        '<tr><td colspan="2">=1+1<script>window.invalidPaste=true</script><img src="/should-not-load" onerror="window.invalidPaste=true"/></td></tr></table>');
+      const original = await session.getCell("s1", 0, 0);
+      const text = await session.getCell("s1", 1, 0);
+      e.select({ from: { row: 0, column: 0 }, to: { row: 1, column: 1 } });
+      await wb.executeCommand("copy");
+      const html: string = e.clipboardHTML;
+      e.select({ from: { row: 5, column: 0 }, to: { row: 5, column: 0 } });
+      await wb.executeCommand("paste-special");
+      return { value: original.value, styled: original.styleId > 1, literal: text.value, invalid: !!w.invalidPaste,
+        span: html.includes('colspan="2"'), safe: !/img|script|onerror/.test(html) };
+    });
+    expect(initial).toEqual({ value: 42, styled: true, literal: "=1+1", invalid: false, span: true, safe: true });
+    const dialog = h.page.getByRole("dialog", { name: "选择性粘贴" });
+    await dialog.getByRole("radio", { name: "值", exact: true }).check();
+    await dialog.getByRole("checkbox", { name: "跳过空单元格" }).check();
+    await dialog.getByRole("button", { name: "粘贴" }).click();
+    await dialog.waitFor({ state: "detached" });
+    const pasted = await h.page.evaluate(async () => {
+      const { wb, session } = (window as unknown as Record<string, any>).book;
+      const values = [(await session.getCell("s1", 5, 0)).value, (await session.getCell("s1", 5, 1)).value];
+      await wb.executeCommand("clear-special");
+      return values;
+    });
+    expect(pasted).toEqual([42, 101]);
+    const clear = h.page.getByRole("dialog", { name: "清除选项" });
+    await clear.getByRole("checkbox", { name: "单元格格式" }).check();
+    await clear.getByRole("button", { name: "清除" }).click();
+    await clear.waitFor({ state: "detached" });
+    const restored = await h.page.evaluate(async () => {
+      const { wb, session } = (window as unknown as Record<string, any>).book;
+      const read = async () => (await session.getCell("s1", 5, 0)).value;
+      const cleared = await read(); await wb.executeCommand("undo"); const after = await read();
+      await wb.executeCommand("undo"); const before = await read();
+      await wb.dispose(); await session.dispose();
+      return { cleared, after, before };
+    });
+    expect(restored).toEqual({ cleared: null, after: 42, before: 100 });
+    expect(h.errors).toEqual([]);
+  } finally { await h.close(); }
+});

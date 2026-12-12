@@ -1,10 +1,10 @@
 import { readWorkbookV3SelectionFormat } from "./format-state.js";
 import type { WorkbookV3SelectionFormat } from "./format-state.js";
-import { workbookSeriesUnit, copyWorkbookFormula, DocumentError, workbookTileId } from "@doffi/core";
-import type { ActorPresence, BranchId, WorkbookKernelSession, WorkbookCellValue, WorkbookV3Cell, WorkbookV3Range } from "@doffi/core";
+import { workbookSeriesUnit, DocumentError, workbookTileId } from "@doffi/core";
+import type { ActorPresence, BranchId, WorkbookKernelSession, WorkbookClearOptions, WorkbookPasteOptions, WorkbookCellValue, WorkbookV3Cell, WorkbookV3Range } from "@doffi/core";
 import { CanvasWorkbookSurface, DecodedWorkbookViewport } from "@doffi/render";
 import type { CanvasWorkbookSurfaceOptions, WorkbookCanvasHit, WorkbookCanvasSelection } from "@doffi/render";
-import { encodeWorkbookTSVCell, parseWorkbookTSV } from "./clipboard.js";
+import { encodeWorkbookHTML, parseWorkbookHTML, encodeWorkbookTSVCell, parseWorkbookTSV } from "./clipboard.js";
 import { FloatingWorkbookEditor } from "./floating-editor.js";
 import { WorkbookV3CellAddress } from "./state.js";
 import type { WorkbookV3ActiveCellSnapshot, WorkbookV3ChromeOptions, WorkbookV3EditorState, WorkbookV3FindMatch, WorkbookV3FindOptions, WorkbookV3SelectionSummary } from "./state.js";
@@ -50,9 +50,11 @@ export class WorkbookV3Editor {
   private format: WorkbookV3SelectionFormat = { properties: {}, mixed: [] };
   private clipboardError: unknown;
   private clipboard = ""; private clipboardToken = 0; private selectionRead: Promise<string> = Promise.resolve(""); private cutRange: WorkbookV3Range | undefined;
-  private reviewSignature = ""; private sheetTabsSnapshot: readonly { sheetId: string; name: string }[] = [];
+  private lastReview: { mode: string; branches: readonly BranchId[]; hunkId: string; sheetId: string } | undefined; private sheetTabsSnapshot: readonly { sheetId: string; name: string }[] = [];
   private readonly listeners = new Set<(state: WorkbookV3EditorState) => void>();
   private summary: WorkbookV3SelectionSummary = { totalCells: 1, truncated: false, count: 0, numericCount: 0, sum: 0 };
+  private selectedFrames: readonly DecodedWorkbookViewport[] = [];
+  private copiedHTML = "";
   private copied: WorkbookV3ClipboardSnapshot | undefined; private cutText: string | undefined;
   private presenceTimer: number | undefined;
   private gesture: { hit: WorkbookCanvasHit; startX: number; startY: number; selection: WorkbookCanvasSelection; pointerId: number; size?: number; deferred?: boolean } | undefined;
@@ -108,9 +110,9 @@ export class WorkbookV3Editor {
       else if (gesture.hit.region === "fillHandle") run(() => this.fill(gesture.selection, this.surface.currentSelection, {format:this.defaultFillFormat}));
     });
     listen(this.surface.interactionCanvas, "pointercancel", () => { this.gesture = undefined; });
-    listen(this.surface.element, "copy", event => { if (this.floating || inputTarget(event.target)) return; event.preventDefault(); if (this.clipboardError) { this.options.onError?.(this.clipboardError); return; } event.clipboardData?.setData("text/plain", this.clipboard); this.captureClipboard(this.clipboard, false); });
-    listen(this.surface.element, "cut", event => { if (this.floating || inputTarget(event.target) || this.mode !== "edit") return; event.preventDefault(); if (this.clipboardError) { this.options.onError?.(this.clipboardError); return; } event.clipboardData?.setData("text/plain", this.clipboard); this.captureClipboard(this.clipboard, true); });
-    listen(this.surface.element, "paste", event => { if (this.floating || inputTarget(event.target) || this.mode !== "edit") return; const text = event.clipboardData?.getData("text/plain"); if (text === undefined) return; event.preventDefault(); run(() => this.paste(text)); });
+    listen(this.surface.element, "copy", event => { if (this.floating || inputTarget(event.target)) return; event.preventDefault(); if (this.clipboardError) { this.options.onError?.(this.clipboardError); return; } event.clipboardData?.setData("text/plain", this.clipboard); this.captureClipboard(this.clipboard, false); if (this.copiedHTML) event.clipboardData?.setData("text/html", this.copiedHTML); });
+    listen(this.surface.element, "cut", event => { if (this.floating || inputTarget(event.target) || this.mode !== "edit") return; event.preventDefault(); if (this.clipboardError) { this.options.onError?.(this.clipboardError); return; } event.clipboardData?.setData("text/plain", this.clipboard); this.captureClipboard(this.clipboard, true); if (this.copiedHTML) event.clipboardData?.setData("text/html", this.copiedHTML); });
+    listen(this.surface.element, "paste", event => { if (this.floating || inputTarget(event.target) || this.mode !== "edit") return; const text = event.clipboardData?.getData("text/plain"); if (text === undefined) return; event.preventDefault(); const html = event.clipboardData?.getData("text/html"); run(() => this.paste(text, {}, html)); });
     const frame = (): void => { this.floating?.reposition(); }; this.surface.element.addEventListener("workbook-v3-frame", frame); this.cleanup.push(() => this.surface.element.removeEventListener("workbook-v3-frame", frame));
     this.cleanup.push(session.onPresence(presence => { this.peers.set(presence.actorId, presence); this.surface.setPresence([...this.peers.values()]); }), session.onChange(() => { this.refreshSheetTabs(); this.renderReview(); this.prepareClipboard(); this.emit(); }));
     this.ready = this.surface.ready.then(() => { this.renderReview(); this.prepareClipboard(); this.emit(); });
@@ -213,7 +215,7 @@ export class WorkbookV3Editor {
   async formatSelection(properties: Readonly<Record<string, string>>, options?: import("@doffi/core").WorkbookV3FormatOptions): Promise<void> { this.surface.setFormatPreview(undefined); await this.change(() => this.session.formatRanges(this.selectionRanges(), properties, options)); }
   async adjustDecimals(delta: 1 | -1): Promise<void> { await this.change(() => this.session.adjustDecimals(this.selectionRanges(), delta)); }
   async applyNamedCellStyle(styleId: string): Promise<void> { await this.change(() => this.session.applyNamedCellStyle(this.selectionRanges(), styleId)); }
-  async clearSelection(mode: "all" | "contents" | "formats"): Promise<void> { await this.change(() => this.session.clearRanges(this.selectionRanges(), mode)); }
+  async clearSelection(mode: "all" | "contents" | "formats" | WorkbookClearOptions): Promise<void> { await this.change(() => this.session.clearRanges(this.selectionRanges(), mode)); }
   async setSelectedAxisHidden(axis: "row" | "column", hidden: boolean): Promise<void> { const range = ordered(this.selection), from = range.from[axis], to = range.to[axis]; if (to - from >= 250000) throw new DocumentError("ResourceLimitExceeded", "行列隐藏超过单步 250000 项预算。"); await this.change(() => this.session.setAxisHidden(this.surface.sheetId, axis, Array.from({ length: to - from + 1 }, (_, index) => from + index), hidden)); }
   previewFormat(properties: Readonly<Record<string, string>> | undefined): void { if (!this.disposed) this.surface.setFormatPreview(properties); }
   async sortSelection(descending = false, column: number = this.selection.to.column): Promise<void> {
@@ -309,7 +311,7 @@ export class WorkbookV3Editor {
     const token = ++this.clipboardToken; this.clipboardError = undefined;
     const range = ordered(this.selection), sheetId = this.surface.sheetId, count = this.selectionCellCount(range);
     this.summary = count > MAX_PREFETCH_CELLS ? { truncated: true, totalCells: count } : { truncated: false, totalCells: count };
-    this.clipboard = ""; this.format = { properties: {}, mixed: [], ...(count > MAX_PREFETCH_CELLS ? { truncated: true } : {}) };
+    this.clipboard = ""; this.selectedFrames = []; this.format = { properties: {}, mixed: [], ...(count > MAX_PREFETCH_CELLS ? { truncated: true } : {}) };
     if (count > (this.options.maxClipboardCells ?? 100000)) { this.clipboardError = new Error("The selection exceeds the explicit clipboard/edit cell budget."); this.selectionRead = Promise.resolve(""); this.emit(); return; }
     if (count > MAX_PREFETCH_CELLS) { this.selectionRead = Promise.resolve(""); this.emit(); return; }
     this.selectionRead = Promise.resolve().then(() => this.readSelection(range, () => token === this.clipboardToken && !this.disposed, summary => { this.summary = summary; this.emit(); }, sheetId)).then(text => { if (token === this.clipboardToken && !this.disposed) this.clipboard = text; return text; }).catch(error => { if (token === this.clipboardToken) { this.clipboard = ""; this.clipboardError = error; } return ""; });
@@ -318,14 +320,20 @@ export class WorkbookV3Editor {
   private captureClipboard(text: string, cut: boolean, selection = ordered(this.selection), sheetId = this.surface.sheetId): void {
     const range = { from: { ...selection.from }, to: { ...selection.to } };
     this.cutRange = cut ? { sheetId, ...range } : undefined; this.cutText = cut ? text : undefined;
-    this.copied = undefined;
-    if (this.selectionCellCount(range) <= MAX_PREFETCH_CELLS) {
-      const cells = this.readCells(sheetId, range);
-      // Native copy is synchronous; retain the Promise and surface a failure at paste.
-      void cells.catch(() => {});
-      this.copied = { sheetId, ...range, text, cells };
-    }
+    const cells = this.readCells(sheetId, range);
+    // Native copy is synchronous. Surface any read failure on paste.
+    void cells.catch(() => {});
+    this.copied = { sheetId, ...range, text, cells };
+    const frames = this.selectedFrames;
+    const sheet = this.session.getStyles().workbook.sheets.find(item => item.sheetId === sheetId);
+    const merges = (sheet?.metadata as unknown as { merges?: readonly WorkbookCanvasSelection[] })?.merges ?? [];
+    this.copiedHTML = frames.length ? encodeWorkbookHTML(range, merges, (row, column) => {
+      const item = this.lookupFrame(frames, row, column);
+      return { value: item?.value, style: this.surface.readCellStyle(item?.styleId ?? 0) };
+    }) : "";
+    if (this.selectionCellCount(range) > MAX_PREFETCH_CELLS) this.selectedFrames = [];
   }
+  get clipboardHTML(): string { return this.copiedHTML; }
   async copySelection(): Promise<string> {
     const sheetId = this.surface.sheetId, range = this.bounded(), text = await this.readSelection(range, () => !this.disposed, undefined, sheetId);
     this.captureClipboard(text, false, range, sheetId); return text;
@@ -336,15 +344,9 @@ export class WorkbookV3Editor {
     this.captureClipboard(text, true, range, sheetId); return text;
   }
   private async readCells(sheetId: string, range: WorkbookCanvasSelection): Promise<readonly { row: number; column: number; cell: WorkbookV3Cell }[]> {
-    const coordinates: { row: number; column: number }[] = [];
-    for (let row = range.from.row; row <= range.to.row; row++) for (let column = range.from.column; column <= range.to.column; column++) coordinates.push({ row, column });
-    const cells: { row: number; column: number; cell: WorkbookV3Cell }[] = [];
-    for (let start = 0; start < coordinates.length; start += 16) {
-      if (this.disposed) throw new Error("Workbook editor disposed.");
-      const batch = coordinates.slice(start, start + 16), values = await Promise.all(batch.map(at => this.session.getCell(sheetId, at.row, at.column)));
-      for (let i = 0; i < batch.length; i++) cells.push({ ...batch[i]!, cell: { ...values[i]! } });
-    }
-    return cells;
+    const width = range.to.column - range.from.column + 1;
+    const cells = await this.session.copyRangeCells({ sheetId, ...range });
+    return cells.map((cell, index) => ({ row: range.from.row + Math.floor(index / width), column: range.from.column + index % width, cell }));
   }
   private async readRangeFrames(sheetId: string, range: WorkbookCanvasSelection, valid: () => boolean = () => !this.disposed): Promise<DecodedWorkbookViewport[] | undefined> {
     const frames: DecodedWorkbookViewport[] = [];
@@ -377,6 +379,7 @@ export class WorkbookV3Editor {
   private async readSelection(selection: WorkbookCanvasSelection, valid: () => boolean, onSummary?: (summary: WorkbookV3SelectionSummary) => void, sheetId = this.surface.sheetId): Promise<string> {
     const range = this.bounded(selection), frames = await this.readRangeFrames(sheetId, range, valid);
     if (!frames || !valid()) return "";
+    this.selectedFrames = frames;
     if (this.selectionCellCount(range) <= MAX_PREFETCH_CELLS) {
       const cells = []; for (let row = range.from.row; row <= range.to.row; row++) for (let column = range.from.column; column <= range.to.column; column++) { const cell = this.lookupFrame(frames, row, column); cells.push({ styleId: cell?.styleId ?? 0, value: cell?.value ?? null, style: this.surface.readCellStyle(cell?.styleId ?? 0) }); }
       this.format = readWorkbookV3SelectionFormat(cells, this.session.getStyles().workbook, this.options.hostLocale);
@@ -391,21 +394,21 @@ export class WorkbookV3Editor {
     return rows.join("\n");
   }
   async clipboardReady(): Promise<string> { return this.selectionRead; }
-  async paste(text: string): Promise<void> {
+  async paste(text: string, options: WorkbookPasteOptions = {}, html?: string): Promise<void> {
     if (this.mode !== "edit") return;
-    const sheetId = this.surface.sheetId, at = ordered(this.selection).from;
-    if (this.cutRange && text === this.cutText) { const range = this.cutRange; this.cutRange = undefined; this.cutText = undefined; this.copied = undefined; await this.session.cutRange(range, { sheetId, row: at.row, column: at.column }); }
-    else if (this.copied && text === this.copied.text) {
-      const source = this.copied, cells = await source.cells, edits: WorkbookV3CellEdit[] = [];
-      for (const item of cells) {
-        const row = at.row + item.row - source.from.row, column = at.column + item.column - source.from.column;
-        if (row >= this.surface.axisMetrics.rowCount || column >= this.surface.axisMetrics.columnCount) throw new DocumentError("InvalidOperation", "Clipboard lies outside the worksheet.");
-        const cell: WorkbookV3Cell = item.cell.formula ? { ...item.cell, value: null, formula: copyWorkbookFormula(item.cell.formula, { row: item.row, column: item.column }, { row, column }) } : { ...item.cell };
-        edits.push({ sheetId, row, column, cell });
-      }
-      await this.session.setCells(edits);
-    }
+    const sheetId = this.surface.sheetId, at = ordered(this.selection).from, target = { sheetId, row: at.row, column: at.column };
+    const internal = this.copied && text === this.copied.text ? this.copied : undefined;
+    const grid = html && !internal ? parseWorkbookHTML(this.element.ownerDocument, html, this.options.maxClipboardCells ?? 100000) : undefined;
+    if (this.cutRange && text === this.cutText) {
+      if (options.mode && options.mode !== "all" || options.skipBlanks) throw new DocumentError("InvalidOperation", "剪切区域只能整体移动。");
+      await this.session.cutRange(this.cutRange, target);
+      this.cutRange = undefined; this.cutText = undefined; this.copied = undefined;
+    } else if (internal) {
+      const cells = await internal.cells;
+      await this.session.pasteRange({ sheetId: internal.sheetId, from: internal.from, to: internal.to }, target, options, cells.map(item => item.cell));
+    } else if (grid) await this.session.pasteGrid(target, grid, options);
     else {
+      if (options.mode && !["all", "values", "formulas"].includes(options.mode)) throw new DocumentError("InvalidOperation", "纯文本剪贴板中没有格式、批注或规则。");
       const lines = parseWorkbookTSV(text, this.options.maxClipboardCells ?? 100000), edits: WorkbookV3CellEdit[] = [];
       if (lines.reduce((count, line) => count + line.length, 0) > (this.options.maxClipboardCells ?? 100000)) throw new Error("Clipboard exceeds its explicit cell budget.");
       let maxCol = 0;
@@ -415,8 +418,13 @@ export class WorkbookV3Editor {
         for (let c = 0; c < line.length; c++) if (at.column + c >= this.surface.axisMetrics.columnCount) throw new Error("Clipboard lies outside the worksheet.");
       }
       const frames = lines.length && maxCol ? await this.readRangeFrames(sheetId, { from: at, to: { row: at.row + lines.length - 1, column: at.column + maxCol - 1 } }) ?? [] : [];
-      for (const [r, line] of lines.entries()) for (const [c, value] of line.entries()) { const row = at.row + r, column = at.column + c, styleId = this.lookupFrame(frames, row, column)?.styleId ?? 0; edits.push({ sheetId, row, column, cell: { ...cellInput(value), ...(styleId ? { styleId } : {}) } }); }
-      await this.session.setCells(edits);
+      for (const [r, line] of lines.entries()) for (const [c, value] of line.entries()) {
+        if (!value && options.skipBlanks) continue;
+        const row = at.row + r, column = at.column + c, styleId = this.lookupFrame(frames, row, column)?.styleId ?? 0;
+        const input = options.mode === "values" && value.startsWith("=") ? { value } : cellInput(value);
+        edits.push({ sheetId, row, column, cell: { ...input, ...(styleId ? { styleId } : {}) } });
+      }
+      if (edits.length) await this.session.setCells(edits);
     }
     this.surface.invalidate(); await this.surface.settled(); this.prepareClipboard();
   }
@@ -439,9 +447,11 @@ export class WorkbookV3Editor {
     const selected = ordered(this.selection), hunk = branches.length ? ops.find(op => { if (op.payload.kind !== "map-set" || op.payload.key !== "cell") return false; const value = op.payload.value as unknown as { sheetId: string; row: number; column: number }; return value.sheetId === this.surface.sheetId && value.row >= selected.from.row && value.row <= selected.to.row && value.column >= selected.from.column && value.column <= selected.to.column; }) : undefined;
     const hunkId = hunk ? `${hunk.opId.actor}:${hunk.opId.seq}` : "";
     this.surface.setSuggestions(ops);
-    const signature = JSON.stringify([this.mode, branches, hunkId, this.surface.sheetId]);
-    if (!this.review || signature === this.reviewSignature) return;
-    this.reviewSignature = signature;
+    const previous = this.lastReview;
+    if (!this.review || previous && previous.mode === this.mode && previous.hunkId === hunkId &&
+      previous.sheetId === this.surface.sheetId && previous.branches.length === branches.length &&
+      previous.branches.every((id, index) => id === branches[index])) return;
+    this.lastReview = { mode: this.mode, hunkId, branches, sheetId: this.surface.sheetId };
     const oldBranch = this.review.querySelector<HTMLInputElement>("[data-workbook-branch]")?.value, oldRun = this.review.querySelector<HTMLInputElement>("[data-workbook-run]")?.value ?? "";
     this.review.replaceChildren();
     const button = (label: string, action: () => Promise<void>): void => { const element = doc.createElement("button"); element.textContent = label; element.disabled = this.mode !== "edit"; element.onclick = () => { void action().catch(error => this.options.onError?.(error)); }; this.review?.append(element); };

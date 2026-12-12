@@ -188,7 +188,8 @@ export function WorkbookHomeTab({
   return (
     <>
       <RibbonGroup title="剪贴板" className="clipboard-group">
-        <RibbonTool commandId="paste" target={c} large onError={c.report} />
+        <RibbonSplitButton commandId="paste" target={c} large onError={c.report}
+          items={() => c.items(["paste", "paste-values", "paste-formats", "paste-special"])} />
         <RibbonStack>
           {button("cut")}
           {button("copy")}
@@ -653,7 +654,7 @@ export function WorkbookHomeTab({
           />
           {menu(
             "清除",
-            ["clear-all", "clear-contents", "clear-formats"],
+            ["clear-all", "clear-contents", "clear-formats", "clear-comments", "clear-special"],
             "clear-contents",
           )}
         </RibbonStack>

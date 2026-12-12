@@ -37,6 +37,8 @@ export interface ColumnarTile {
     }>;
 }
 export interface WorkbookV3Sheet {
+    readonly rulesChanged?: boolean;
+    readonly hyperlinksChanged?: boolean;
     readonly commentThreads?: readonly import("./comments.js").WorkbookV3CommentThread[];
     readonly commentAxis?: number;
     readonly commentsChanged?: boolean;

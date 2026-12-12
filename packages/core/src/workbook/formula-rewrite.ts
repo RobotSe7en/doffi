@@ -220,6 +220,11 @@ export function rewriteFormula(source: string, from: FormulaLocation, to: Formul
         if (table !== undefined) return { ...node, name: table };
       }
       if (change.kind === "copy") {
+        if (bindings.copiedNames?.size) {
+          const id = bindings.resolveName?.(node.name, node.sheet || from.sheet, node.sheet !== undefined, node.workbook, node.sheet === "");
+          const name = id !== undefined && bindings.copiedNames.get(id);
+          if (name) return { ...node, name, ...(node.sheet ? { sheet: to.sheet } : {}) };
+        }
         const copiedTable = node.sheet === undefined && bindings.isTableName?.(node.name, from.sheet, node.workbook) ? bindings.copiedTables?.get(node.name.toUpperCase()) : undefined;
         if (copiedTable !== undefined) return { ...node, name: copiedTable };
         if (node.workbook === 0 || node.sheet !== undefined) return node;
