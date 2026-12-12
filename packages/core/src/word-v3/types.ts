@@ -92,6 +92,8 @@ export interface WordSharedData {
   }>;
   readonly shell: WordSourceNode;
   readonly chunks: readonly WordChunkDescriptor[];
+  readonly drawingDirectory?: readonly import("./drawing-directory.js").DrawingEntry[];
+  readonly drawingDeltaChunks?: readonly string[];
   readonly nodeChunks: Readonly<Record<string, string>>;
   readonly bookmarkTargets?: Readonly<Record<string, { readonly startNodeId: string; readonly blockNodeId: string; readonly chunkId: string }>>;
   readonly assets: Readonly<Record<string, WordCasReference>>;

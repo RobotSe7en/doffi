@@ -1,3 +1,4 @@
+import { drawingEntries, type DrawingEntry } from "./drawing-directory.js";
 import { ReviewIndex } from "../kernel/review-index.js";
 import { drawingGroup, fixedDrawing, groupSource, ungroupedGeometry } from "./drawing-groups.js";
 import type { WordDrawingMeasurements } from "./drawing-groups.js";
@@ -648,7 +649,18 @@ export class WordKernelSession {
     // not write the shared style package or hash any source.
     const promoted = new Set<string>();
     for (const [id, ops] of chunks) if (this.styles.word.chunks[this.chunkOrder.get(id)!]?.mayHaveTables !== true && ops.some(op => this.operationMayIntroduceTable(op))) promoted.add(id);
-    if (promoted.size) {
+    // Durable hints cover a reopen before flush. Never persist suggestion
+    // values in the main selection pane. A hinted owner is projected first.
+    const drawingDeltaChunks = new Set(this.styles.word.drawingDeltaChunks);
+    const previousSize = drawingDeltaChunks.size;
+    for (const [id, ops] of chunks) if (ops.some(({payload}) =>
+      (payload.kind === "map-set" || payload.kind === "map-delete") &&
+      (payload.key.startsWith("record:drawings:") || payload.key.startsWith("record:") &&
+        payload.kind === "map-set" && (payload.value as { field?: string } | null)?.field === "drawings")))
+      drawingDeltaChunks.add(id);
+    if (previousSize !== drawingDeltaChunks.size)
+      this.styles = setWordStyles(this.styles.tokens, this.styles.themeCss, { ...this.styles.word, drawingDeltaChunks: [...drawingDeltaChunks] });
+    if (promoted.size || previousSize !== drawingDeltaChunks.size) {
       this.styles = setWordStyles(this.styles.tokens, this.styles.themeCss, { ...this.styles.word, chunks: this.styles.word.chunks.map(descriptor => promoted.has(descriptor.chunkId) ? { ...descriptor, mayHaveTables: true } : descriptor) });
       await this.store.writeStyles(this.styles.tokens, this.styles.themeCss);
     }
@@ -1774,7 +1786,21 @@ export class WordKernelSession {
     for(const loaded of this.loaded.values()){const view=loaded.view;let records=this.drawingRecords.get(view);if(!records){const ids=new Set(view.nodes.keys()),source=(node:import("./types.js").WordSourceNode):void=>{if(node.kind!=="element")return;if(node.attributes["data-node-id"])ids.add(node.attributes["data-node-id"]);for(const child of node.children)source(child);};for(const node of view.nodes.values()){if(node.properties.opaque)source(node.properties.opaque as unknown as WordSourceElement);for(const run of node.runs??[]){for(const path of run.path)source(path);if(run.embed)source(run.embed.source);}}records=view.records.filter(record=>record.field==="drawings"&&ids.has((record.value as unknown as WordDrawing).nodeId)).map(record=>record.value as unknown as WordDrawing);this.drawingRecords.set(view,records);}result.push(...records);}
     return result;
   }
-  async readDrawings(): Promise<readonly DeepReadonly<WordDrawing>[]> {await this.ensureChunksLoaded(this.styles.word.chunks.map(chunk=>chunk.chunkId));return this.getDrawings();}
+  /** No page reads for a saved document, even if thousands of objects exist. */
+  getDrawingDirectory(story?: "main" | { rootNodeId: string }): readonly DrawingEntry[] {
+    const entries = (this.styles.word.drawingDirectory ?? []).filter(entry => !this.loaded.has(entry.chunkId));
+    for (const { view } of this.loaded.values()) entries.push(...drawingEntries(view));
+    return story ? entries.filter(entry => entry.storyRootId === (story === "main" ? undefined : story.rootNodeId)) : entries;
+  }
+  async prepareDrawingDirectory(): Promise<void> {
+    await this.ensureChunksLoaded(this.styles.word.drawingDeltaChunks ?? []);
+  }
+  async readDrawings(): Promise<readonly DeepReadonly<WordDrawing>[]> {
+    await this.prepareDrawingDirectory();
+    const owners = new Set(this.getDrawingDirectory().map(entry => entry.chunkId));
+    await this.ensureChunksLoaded([...owners]);
+    return this.getDrawings();
+  }
   private createDrawingStory(tx: WordTransaction, chunkId: string, content: string | DrawingStoryCopy): string {
     const root = this.root(chunkId), storyId = this.newId("textBox"), rootNodeId = this.newId("story");
     tx.create(chunkId, rootNodeId, root, "z" + storyId, "story", "div");
@@ -1846,18 +1872,12 @@ export class WordKernelSession {
   /** Attach the first editable paragraph to the existing shape in one undo step. */
   ensureDrawingText(nodeId: string): Promise<void> {
     return this.edit(async tx => {
-      const drawing = this.getDrawings().find(d => d.nodeId === nodeId)
-        ?? (await this.readDrawings()).find(d => d.nodeId === nodeId);
-      if (!drawing || (drawing.kind !== "shape" && drawing.kind !== "textBox")) return fail("请选择一个形状或文本框。");
+      const chunkId = await this.drawingOwner(nodeId);
+      const entry = this.drawingDefinitions(chunkId).get(nodeId)!, drawing = entry.record.value;
+      if (drawing.kind !== "shape" && drawing.kind !== "textBox") return fail("请选择一个形状或文本框。");
       if (drawing.textStoryId) return;
-      for (const chunkId of this.loaded.keys()) {
-        const entry = this.drawingDefinitions(chunkId).get(nodeId);
-        if (!entry) continue;
-        const textStoryId = this.createDrawingStory(tx, chunkId, "");
-        tx.set(chunkId, this.root(chunkId), entry.key, { ...entry.record, value: WordDrawingSchema.parse({ ...drawing, textStoryId }) });
-        return;
-      }
-      fail("Missing drawing definition.");
+      const textStoryId = this.createDrawingStory(tx, chunkId, "");
+      tx.set(chunkId, this.root(chunkId), entry.key, { ...entry.record, value: WordDrawingSchema.parse({ ...drawing, textStoryId }) });
     });
   }
   insertWordDrawing(target:WordNodeTarget,offset:number,input:{readonly geometry:WordDrawing["geometry"];readonly layout:WordDrawingLayout;readonly object:z.infer<typeof WordDrawingInputSchema>;readonly properties?:Readonly<Record<string,string>>}):Promise<string>{
@@ -1875,8 +1895,7 @@ export class WordKernelSession {
     const known = this.styles.word.nodeChunks[nodeId];
     if (known && hasDrawing(await this.ensure(known))) return known;
     for (const { view } of this.loaded.values()) if (hasDrawing(view)) return view.chunkId;
-    // A newly persisted delta can predate the next flush of the source index.
-    for (const { chunkId } of this.styles.word.chunks)
+    for (const chunkId of this.styles.word.drawingDeltaChunks ?? [])
       if (!this.loaded.has(chunkId) && hasDrawing(await this.ensure(chunkId))) return chunkId;
     return fail("Unknown Word drawing.");
   }
@@ -1978,13 +1997,19 @@ export class WordKernelSession {
     }
     return records;
   }
-  private *drawingAnchors(ids: ReadonlySet<string>) {
-    for (const [chunkId, loaded] of this.loaded) {
+  private async drawingOwners(ids: ReadonlySet<string>): Promise<Map<string, string>> {
+    const owners = new Map<string, string>();
+    for (const id of ids) owners.set(id, await this.drawingOwner(id));
+    return owners;
+  }
+  private *drawingAnchors(owners: ReadonlyMap<string, string>) {
+    for (const chunkId of new Set(owners.values())) {
+      const loaded = this.loadedChunk(chunkId);
       let records: Map<string, DrawingDefinition> | undefined;
       for (const node of loaded.view.nodes.values()) {
         const embeds = node.properties.embeds as unknown as WordEmbed[] | undefined;
         if (!embeds) continue;
-        const selected = embeds.filter(({ source }) => source.attributes["data-word-drawing"] && ids.has(source.attributes["data-node-id"]!));
+        const selected = embeds.filter(({ source }) => source.attributes["data-word-drawing"] && owners.has(source.attributes["data-node-id"]!));
         if (!selected.length) continue;
         const offset = (embed: WordEmbed): number => loaded.index.locate(embed.itemId)?.offset ?? fail("Missing drawing anchor.");
         selected.sort((a, b) => offset(a) - offset(b));
@@ -1995,8 +2020,7 @@ export class WordKernelSession {
     }
   }
   private async drawingAnchor(ids: ReadonlySet<string>) {
-    await this.readDrawings();
-    for (const anchor of this.drawingAnchors(ids)) if (anchor.selected.length === ids.size) return anchor;
+    for (const anchor of this.drawingAnchors(await this.drawingOwners(ids))) if (anchor.selected.length === ids.size) return anchor;
     return fail("请选择同一段落中的顶层绘图对象。");
   }
   /** A session-local clipboard. Capture immutable source values before a cut.
@@ -2004,12 +2028,25 @@ export class WordKernelSession {
   async copyDrawings(nodeIds: readonly string[]): Promise<() => Promise<readonly string[]>> {
     if (!nodeIds.length || nodeIds.length > 10000) fail("Invalid drawing selection.");
     const ids = new Set(nodeIds);
-    await this.readDrawings();
+    const owners = await this.drawingOwners(ids);
     const placements: { chunkId: string; nodeId: string; items: { embed: WordEmbed; offset: number }[] }[] = [];
     const definitions = new Map<string, { chunkId: string; original: WordDrawing }>();
     const stories = new Map<string, DrawingStoryCopy>();
     let storyRoots: Map<string, string> | undefined;
-    for (const { chunkId, node, selected, lookup, offset } of this.drawingAnchors(ids)) {
+    for (const { chunkId, node, selected, lookup, offset } of this.drawingAnchors(owners)) {
+      const preload = async (source: WordSourceElement): Promise<void> => {
+        const id = source.attributes["data-node-id"];
+        if (id && source.attributes["data-word-drawing"]) {
+          const drawing = lookup(id).record.value;
+          if ("textStoryId" in drawing && drawing.textStoryId) {
+            storyRoots ??= new Map(this.styles.word.metadata.word?.stories.map(s => [s.storyId, s.rootNodeId]));
+            const root = storyRoots.get(drawing.textStoryId), owner = root && this.styles.word.nodeChunks[root];
+            if (owner) await this.ensure(owner);
+          }
+        }
+        for (const child of source.children) if (child.kind === "element") await preload(child);
+      };
+      for (const embed of selected) await preload(embed.source);
       const capture = (source: WordSourceElement): void => {
         if (source.attributes["data-word-drawing"]) {
           const id = source.attributes["data-node-id"]!, value = lookup(id).record.value;
@@ -2135,11 +2172,13 @@ export class WordKernelSession {
   }
   removeDrawing(nodeId:string):Promise<void>{return this.removeDrawings([nodeId]);}
   removeDrawings(nodeIds:readonly string[]):Promise<void>{return this.edit(async tx=>{
-    if(nodeIds.length>10000)fail("Drawing deletion budget exceeded.");await this.ensureChunksLoaded(this.styles.word.chunks.map(chunk=>chunk.chunkId));const selected=new Set(nodeIds),parents=this.drawingParents();
+    if(nodeIds.length>10000)fail("Drawing deletion budget exceeded.");
+    const selected=new Set(nodeIds), owners=await this.drawingOwners(selected), chunks=new Set(owners.values());
+    const parents = new Map([...chunks].flatMap(chunk => drawingEntries(this.loadedChunk(chunk).view).map(entry => [entry.nodeId, entry.parentId] as const)));
     const ids=[...selected].filter(id=>{let parent=parents.get(id);while(parent){if(selected.has(parent))return false;parent=parents.get(parent);}return true;});
-    for(const nodeId of ids){const definition=this.getDrawings().find(d=>d.nodeId===nodeId);if(!definition)fail("Unknown Word drawing.");let found=false;
+    for(const nodeId of ids){const chunkId=owners.get(nodeId)!;let found=false;
       const prune=(source:WordSourceElement):WordSourceElement=>({...source,children:source.children.flatMap<import("./types.js").WordSourceNode>(child=>{if(child.kind!=="element")return[child];if(child.attributes["data-node-id"]===nodeId){found=true;return[];}return[prune(child)];})});
-      for(const[chunkId,loaded]of this.loaded)for(const node of loaded.view.nodes.values()){
+      for(const node of this.loadedChunk(chunkId).view.nodes.values()){
         const embeds=tx.value(chunkId,node.nodeId,"embeds") as unknown as WordEmbed[]|undefined;if(embeds){let changed=false;const next=embeds.flatMap(embed=>{if(embed.source.attributes["data-node-id"]===nodeId){tx.delete(chunkId,[{start:embed.itemId,length:1}]);found=true;changed=true;return[];}const before:boolean=found,source=prune(embed.source);if(found!==before)changed=true;return[{...embed,source}];});if(changed)tx.set(chunkId,node.nodeId,"embeds",next);}
         if(node.properties.opaque){const before:boolean=found,source=prune((tx.value(chunkId,node.nodeId,"opaque")??node.properties.opaque) as unknown as WordSourceElement);if(found!==before)tx.set(chunkId,node.nodeId,"opaque",source);}
       }
@@ -2148,13 +2187,19 @@ export class WordKernelSession {
     const removed = new Set(ids);
     // drawingParents records the parent before its descendants.
     for (const [id, parent] of parents) if (parent && removed.has(parent)) removed.add(id);
-    for (const chunkId of this.loaded.keys()) {
-      for (const [id, definition] of this.drawingDefinitions(chunkId))
-        if (removed.has(id)) tx.removeKey(chunkId, this.root(chunkId), definition.key);
-    }
-    for (const definition of this.getDrawings()) {
-      if (!removed.has(definition.nodeId)) continue;
-      if("textStoryId"in definition&&definition.textStoryId){const story=this.styles.word.metadata.word?.stories.find(story=>story.storyId===definition.textStoryId);if(story){const owner=this.definitionChunk();await this.ensure(owner);tx.set(owner,this.root(owner),`record:storyRemovals:${story.storyId}`,{field:"storyRemovals",index:1000000,value:{storyId:story.storyId}});const chunkId=this.styles.word.nodeChunks[story.rootNodeId]??[...this.loaded].find(([,loaded])=>loaded.view.nodes.has(story.rootNodeId))?.[0];if(chunkId)tx.deleted(chunkId,story.rootNodeId);}}
+    for (const chunkId of chunks) {
+      for (const [id, { key, record: { value } }] of this.drawingDefinitions(chunkId)) {
+        if (!removed.has(id)) continue;
+        tx.removeKey(chunkId, this.root(chunkId), key);
+        if (!("textStoryId" in value) || !value.textStoryId) continue;
+        const story = this.styles.word.metadata.word?.stories.find(story => story.storyId === value.textStoryId);
+        if (!story) continue;
+        const owner = this.definitionChunk(), storyOwner = this.styles.word.nodeChunks[story.rootNodeId] ?? chunkId;
+        await this.ensure(owner);
+        await this.ensure(storyOwner);
+        tx.set(owner,this.root(owner),`record:storyRemovals:${story.storyId}`,{field:"storyRemovals",index:1000000,value:{storyId:story.storyId}});
+        tx.deleted(storyOwner,story.rootNodeId);
+      }
     }
   });}
   private rows(table: WordNodeView): WordNodeView[] {
@@ -2911,6 +2956,7 @@ export class WordKernelSession {
       for (const view of main) {
         for (const node of view.nodes.values()) {
           nodeChunks[node.nodeId] = view.chunkId;
+          if (node.properties.opaque) sourceIds(node.properties.opaque as unknown as WordSourceElement, view.chunkId);
           for (const run of node.runs ?? []) {
             for (const path of run.path)
               sourceIds(path, view.chunkId);
@@ -2937,7 +2983,9 @@ export class WordKernelSession {
         const table = descriptor.tableRows ? view.nodes.get(descriptor.tableRows.tableId) : undefined;
         return { ...descriptor, mayHaveTables: view.blocks.some(wordTablePresence), topNodeIds: view.blocks.map(n => n.nodeId), ...(table && descriptor.tableRows ? { tableRows: { ...descriptor.tableRows, to: wordTableLayout(table).rows.length, total: wordTableLayout(table).rows.length } } : {}) };
       });
-      this.styles = setWordStyles(this.styles.tokens, this.styles.themeCss, { ...this.styles.word, chunks, nodeChunks, annotationChunks, annotationFragments, revisionChunks, collaboration: { pendingHunks: this.reviews.directory(), agentRunChunks: Object.fromEntries([...this.agentRunChunks].map(([id, chunks]) => [id, [...chunks]])), branchChunks: Object.fromEntries([...this.branchChunks].map(([id, chunks]) => [id, [...chunks]])) } });
+      const drawingDirectory = [...(this.styles.word.drawingDirectory ?? []).filter(entry => !active.has(entry.chunkId)), ...main.flatMap(drawingEntries)];
+      const drawingDeltaChunks = this.styles.word.drawingDeltaChunks?.filter(id => !active.has(id)) ?? [];
+      this.styles = setWordStyles(this.styles.tokens, this.styles.themeCss, { ...this.styles.word, chunks, nodeChunks, drawingDirectory, drawingDeltaChunks, annotationChunks, annotationFragments, revisionChunks, collaboration: { pendingHunks: this.reviews.directory(), agentRunChunks: Object.fromEntries([...this.agentRunChunks].map(([id, chunks]) => [id, [...chunks]])), branchChunks: Object.fromEntries([...this.branchChunks].map(([id, chunks]) => [id, [...chunks]])) } });
       await this.store.writeStyles(this.styles.tokens, this.styles.themeCss);
       const latest = decodeChunkManifest(await this.store.readManifest()), headings = main.flatMap(v => v.headings);
       const outline = [...latest.outline.filter(entry => !active.has(entry.chunkId)), ...headings].sort((a, b) => this.chunkOrder.get(a.chunkId)! - this.chunkOrder.get(b.chunkId)!);

@@ -63,7 +63,7 @@ export function wordParitySpecs(r: WordWorkbenchRuntime): readonly WorkbenchComm
     ...(["resolve","delete"] as const).map((action,index)=>({id:action+"-comment",label:index?"删除":"解决",enabled:()=>e.canComment&&r.state.counts.annotations>0,run:()=>e.run(async()=>{const id=e.annotations.selectedAnnotationId??e.session.getAnnotations()[0]?.annotationId;if(!id)throw new DocumentError("InvalidOperation","请选择批注。");if(action==="resolve")await e.session.resolveAnnotation(id);else await e.session.removeAnnotation(id);})})),
     {id:"paragraph-sort",label:"排序",editing:true,enabled:selected,run:()=>r.openDialog("paragraph-sort")},
     {id:"compare-documents",label:"比较",editing:true,run:()=>r.openDialog("compare-documents")},
-    {id:"selection-pane",label:"选择窗格",active:()=>r.selectionPaneVisible,run:async()=>{await e.session.readDrawings();r.selectionPaneVisible=!r.selectionPaneVisible;r.refresh();}},
+    {id:"selection-pane",label:"选择窗格",active:()=>r.selectionPaneVisible,run:async()=>{await e.session.prepareDrawingDirectory();r.selectionPaneVisible=!r.selectionPaneVisible;r.refresh();}},
     {id:"shape-gallery",label:"形状",editing:true,enabled:selected,run:()=>r.openDialog("shape-gallery")},
     { id:"duplicate-drawings", label:"复制对象", editing:true, enabled:()=>r.selectedDrawingIds.length>0,
       run:async()=>{ const paste = await e.session.copyDrawings(r.drawing.selectedRoots()); r.drawing.select(await paste()); } },

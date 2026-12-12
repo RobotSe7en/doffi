@@ -1,3 +1,4 @@
+import { drawingEntry } from "./drawing-directory.js";
 import { wordCssMarks, wordNativeMarkProperties } from "./mark-css.js";
 import { parse, type DefaultTreeAdapterTypes as Tree } from "parse5";
 import { parse as parseCss, generate } from "css-tree";
@@ -432,6 +433,25 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
     }
     set(descriptor.rootNodeId, "styleAncestry", ancestry);
   }
+  // Nested group children share the outer embed's owner. Walk only drawing
+  // ancestors here, while the import tree is still available.
+  const drawingDirectory = [];
+  for (const drawing of metadata.word?.drawings ?? []) {
+    let source = nodes.get(drawing.nodeId), chunkId: string | undefined, parentId: string | undefined, storyRootId: string | undefined;
+    while (source) {
+      const nodeId = id(source);
+      if (nodeId) {
+        chunkId ??= nodeChunks[nodeId];
+        if (storyRoots.has(nodeId)) { storyRootId = nodeId; break; }
+        if (nodeId !== drawing.nodeId && attrs(source)["data-word-drawing"]) parentId ??= nodeId;
+      }
+      source = source.parentNode && element(source.parentNode) ? source.parentNode : undefined;
+    }
+    if (chunkId) {
+      nodeChunks[drawing.nodeId] = chunkId;
+      drawingDirectory.push(drawingEntry(drawing, chunkId, parentId, storyRootId));
+    }
+  }
   const sourceAnnotations = new Map(snapshot.annotations.map(a => [a.annotationId, a]));
   const sharedMetadata = { ...metadata, ...(metadata.word ? { word: { ...metadata.word } } : {}) } as unknown as WordDocumentMetadata;
   if (sharedMetadata.word) {
@@ -575,7 +595,7 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
   }));
   const directoryChunks = new Set((metadata.word?.fields ?? []).filter(field => /^\s*(XE|TA)\s/i.test(field.instruction)).map(field => nodeChunks[field.nodeId]));
   const chunks = descriptors.map(descriptor => ({ ...descriptor, hasDirectoryEntries: directoryChunks.has(descriptor.chunkId) }));
-  const word: WordSharedData = { metadata: sharedMetadata, shell, chunks, nodeChunks, ...(Object.keys(bookmarkTargets).length ? { bookmarkTargets } : {}), assets: options.assets ?? {}, stylePaths: snapshot.styles.map(s => s.path), revisionChunks, annotationChunks, annotationFragments, blocksPerChunk };
+  const word: WordSharedData = { metadata: sharedMetadata, shell, chunks, nodeChunks, drawingDirectory, ...(Object.keys(bookmarkTargets).length ? { bookmarkTargets } : {}), assets: options.assets ?? {}, stylePaths: snapshot.styles.map(s => s.path), revisionChunks, annotationChunks, annotationFragments, blocksPerChunk };
   const themeCss = snapshot.styles.map((style, index) => `/*doffi-style:${index}*/\n${style.css}`).join("\n"), styles = setWordStyles({ colors: {}, fonts: {}, styles: {}, numbering: {} }, themeCss, word);
   return { styles, snapshots, manifest: { formatVersion: 2, documentId: snapshot.manifest.documentId, kind: "document", outline, chunkIndex: Object.fromEntries(descriptors.map(d => [d.chunkId, { snapshotPath: `chunks/${d.chunkId}.snap.bin`, opLogPath: `chunks/${d.chunkId}.oplog.bin` }])), assetIndex: Object.fromEntries(Object.values(options.assets ?? {}).map(a => [a.sha256, { mimeType: a.mimeType, byteLength: a.byteLength }])), versionVector: {} } };
 }

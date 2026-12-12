@@ -22,8 +22,9 @@ function orderedDrawings(r: WordWorkbenchRuntime) {
   const view = focus && r.editor.session.getChunk(focus.chunkId);
   const contains = (node: WordNodeView): boolean => node.nodeId === focus?.nodeId || node.children.some(contains);
   const story = view && [...view.nodes.values()].find(node => node.kind === "story" && contains(node));
-  const parents = r.editor.session.drawingParents(story ? { rootNodeId:story.nodeId } : "main");
-  const objects = [...r.editor.session.getDrawings()].sort((a,b) => (b.layout.zOrder ?? 0) - (a.layout.zOrder ?? 0) || a.nodeId.localeCompare(b.nodeId));
+  const directory = r.editor.session.getDrawingDirectory(story ? { rootNodeId:story.nodeId } : "main");
+  const parents = new Map(directory.map(entry => [entry.nodeId, entry.parentId]));
+  const objects = [...directory].sort((a,b) => (b.layout.zOrder ?? 0) - (a.layout.zOrder ?? 0) || a.nodeId.localeCompare(b.nodeId));
   const byParent = new Map<string | undefined, typeof objects>();
   for (const item of objects) {
     if (!parents.has(item.nodeId)) continue;
@@ -54,7 +55,7 @@ export function SelectionPane({runtime:r}: Props): ReactElement {
   const [name,setName] = useState<string>();
   const { byParent } = orderedDrawings(r);
   const session = r.editor.session, ids = r.selectedDrawingIds, editable = r.editor.editable;
-  const rows: { item: ReturnType<typeof session.getDrawings>[number]; depth: number }[] = [];
+  const rows: { item: ReturnType<typeof session.getDrawingDirectory>[number]; depth: number }[] = [];
   const append = (parent: string | undefined, depth: number): void => {
     for (const item of byParent.get(parent) ?? []) {
       rows.push({item,depth});
@@ -66,7 +67,11 @@ export function SelectionPane({runtime:r}: Props): ReactElement {
   const action = (work:()=>Promise<unknown>):void => { void r.run(work).catch(error=>r.report(error)); };
   const choose = (id:string, multiple:boolean):void => {
     setName(undefined);
-    r.drawing.select(multiple ? ids.includes(id) ? ids.filter(value=>value!==id) : [...ids,id] : [id]);
+    const owner = rows.find(({item}) => item.nodeId === id)?.item.chunkId;
+    if (!owner) return;
+    const select = (): void => r.drawing.select(multiple ? ids.includes(id) ? ids.filter(value=>value!==id) : [...ids,id] : [id]);
+    if (session.getChunk(owner)) select();
+    else action(async () => { await session.ensureChunksLoaded([owner]); select(); });
   };
   const remove = ():void => action(async () => { await session.removeDrawings(ids); r.drawing.select([]); });
   const toggleAll = (hidden:boolean):void => action(()=>session.updateDrawings(rows.flatMap(({item}) =>
