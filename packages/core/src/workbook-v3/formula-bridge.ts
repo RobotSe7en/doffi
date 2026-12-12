@@ -1,3 +1,5 @@
+import type { ColumnarTile, WorkbookV3Cell, WorkbookCellValue } from "./types.js";
+import type { RangeTask } from "./range-task.js";
 import { createWorkbookScalarKernel } from "../workbook/scalar.js";
 import { createFormulaTemplatePool, parseFormula } from "../workbook/formula.js";
 import { WorkbookDependencyIndex } from "../workbook/dependency-index.js";
@@ -11,7 +13,12 @@ import type { WorkbookMetadata, WorkbookSheet, WorkbookValue } from "../contract
 import type { ColumnarWorkbookStore } from "./columnar-store.js";
 import { CellValueType, workbookTileId } from "./types.js";
 import type { WorkbookV3SharedData } from "./types.js";
-import { tileOffset } from "./tile.js";
+import { readTileCell, tileOffset } from "./tile.js";
+export interface RangeFormulaUpdate {
+    readonly at: WorkbookReferenceLocation;
+    readonly expression?: string;
+    readonly result?: { readonly value: WorkbookCellValue; readonly error: boolean };
+}
 const key = (at: WorkbookReferenceLocation): string => `${at.sheetId}\0${at.row}\0${at.column}`;
 /** The existing scalar grammar/functions, dependency rectangles, date and locale rules
  * read through a columnar model adapter. No HTML package/cell tree is built. */
@@ -65,14 +72,8 @@ export class WorkbookFormulaBridge {
             }
             return cachedSnapshot = ({ manifest: { format: "doffi", formatVersion: 1, documentId: "columnar-formula", kind: "workbook", revision: store.revision, chunks, styles: [], metadata: "metadata.json", annotations: "annotations.json", assets: [] }, styles: [], annotations: [], metadata: { ...(store.shared.locale ? { locale: store.shared.locale } : {}), workbook: metadata } });
         };
-        const getCell = (sheetId: string, row: number, column: number): WorkbookCell | undefined => {
-            const cell = store.getCell(sheetId, row, column);
-            if (cell.value === null && cell.formula === undefined)
-                return undefined;
-            const value: WorkbookValue = cell.value === null ? { type: "blank" } : cell.error ? { type: "error", value: cell.value as "#REF!" } : typeof cell.value === "number" ? { type: "number", value: cell.value } : typeof cell.value === "boolean" ? { type: "boolean", value: cell.value } : { type: "text", value: cell.value };
-            const style = store.styles.get(cell.styleId ?? 0) as { cssClass?: string; numberFormatId?: string } | null;
-            return { sheetId, row, column, value, html: "", text: cell.value === null ? "" : String(cell.value), ...(cell.formula ? { formula: { expression: cell.formula, cacheState: "stale" } } : {}), ...(style?.cssClass ? { cssClass: style.cssClass } : {}), ...(style?.numberFormatId ? { formatId: style.numberFormatId } : {}) };
-        };
+        const getCell = (sheetId: string, row: number, column: number): WorkbookCell | undefined =>
+            this.scalarCell(sheetId, row, column, store.getCell(sheetId, row, column));
         this.model = { kind: "workbook", snapshot, getNode: () => undefined, getAsset: () => undefined, getCell, readWindow: query => {
                 const result: WorkbookCell[] = [];
                 for (let row = query.row; row < query.row + query.rows; row++)
@@ -87,6 +88,80 @@ export class WorkbookFormulaBridge {
             this.register({ sheetId: formula.sheetId, row: formula.row, column: formula.column }, formula.expression);
         this.ensureIndex();
         this.formatter = createWorkbookNumberFormatter({ dateSystem: store.shared.dateSystem, ...(hostLocale ? { hostLocale } : {}), ...(store.shared.locale ? { documentLocale: store.shared.locale } : {}) });
+    }
+    private scalarCell(sheetId: string, row: number, column: number, cell: WorkbookV3Cell): WorkbookCell | undefined {
+            if (cell.value === null && cell.formula === undefined)
+                return undefined;
+            const value: WorkbookValue = cell.value === null ? { type: "blank" } : cell.error ? { type: "error", value: cell.value as "#REF!" } : typeof cell.value === "number" ? { type: "number", value: cell.value } : typeof cell.value === "boolean" ? { type: "boolean", value: cell.value } : { type: "text", value: cell.value };
+            const style = this.store.styles.get(cell.styleId ?? 0) as { cssClass?: string; numberFormatId?: string } | null;
+            return { sheetId, row, column, value, html: "", text: cell.value === null ? "" : String(cell.value), ...(cell.formula ? { formula: { expression: cell.formula, cacheState: "stale" } } : {}), ...(style?.cssClass ? { cssClass: style.cssClass } : {}), ...(style?.numberFormatId ? { formatId: style.numberFormatId } : {}) };
+    }
+    /** Evaluate a range transaction against its private tile projection. A
+     * shared parsed template can be used at every relative origin. Cached
+     * results enter the live tiles only in publishRange, after conflict checks. */
+    async prepareRange(tiles: ReadonlyMap<string, ColumnarTile>, locations: readonly WorkbookReferenceLocation[],
+        task: RangeTask): Promise<RangeFormulaUpdate[]> {
+        const updates: RangeFormulaUpdate[] = [];
+        if (!locations.length) return updates;
+        const snapshot = this.model.snapshot(), chunks = snapshot.manifest.chunks.slice();
+        const known = new Set(chunks.map(chunk => workbookTileId(chunk.sheetId, chunk.row >>> 8, chunk.column >>> 5)));
+        for (const [id, tile] of tiles) if (!known.has(id)) {
+            chunks.push({ sheetId: id.slice(0, id.lastIndexOf(".t")), row: tile.tileRow * 256, column: tile.tileCol * 32,
+                path: "chunks/" + id + ".html", sha256: "0".repeat(64) });
+        }
+        const getCell = (sheetId: string, row: number, column: number) => {
+            const tile = tiles.get(workbookTileId(sheetId, row >>> 8, column >>> 5));
+            return tile ? this.scalarCell(sheetId, row, column, readTileCell(tile, tileOffset(row, column), this.store.strings))
+                : this.model.getCell(sheetId, row, column);
+        };
+        const model: WorkbookModel = {
+            ...this.model, snapshot: () => ({ ...snapshot, manifest: { ...snapshot.manifest, chunks } }), getCell,
+            readWindow: query => {
+                const cells = [];
+                for (let row = query.row; row < query.row + query.rows; row++)
+                    for (let column = query.column; column < query.column + query.columns; column++) {
+                        const cell = getCell(query.sheetId, row, column);
+                        if (cell) cells.push(cell);
+                    }
+                return cells;
+            },
+        };
+        const calculated = new Map<string, import("../workbook/scalar.js").ScalarResolved>();
+        const evaluator = createWorkbookScalarKernel(model, {}, {}, { cachedCell: at => calculated.get(key(at)) });
+        const seen = new Set<string>();
+        try {
+            for (const at of locations) {
+                const id = key(at);
+                if (seen.has(id)) continue;
+                seen.add(id);
+                if (seen.size % 128 === 0) await task.checkpoint();
+                const formula = this.formulas.get(id), expression = getCell(at.sheetId, at.row, at.column)?.formula?.expression;
+                if (!expression) { updates.push({ at }); continue; }
+                const ast = formula?.expression === expression ? this.templates.get(formula.templateId)! : parseFormula(expression, at);
+                const evaluated = evaluator.evaluateExpression(ast, at, {}, expression.length);
+                if (evaluated.kind !== "value") { updates.push({ at, expression }); continue; }
+                calculated.set(id, evaluated.value);
+                updates.push({ at, expression, result: { value: evaluated.value.type === "blank" ? 0 : evaluated.value.value,
+                    error: evaluated.value.type === "error" } });
+            }
+        } finally { evaluator.dispose(); }
+        return updates;
+    }
+    publishRange(updates: readonly RangeFormulaUpdate[]): void {
+        for (const { at, expression, result } of updates) {
+            this.register(at, expression);
+            if (!result) continue;
+            const id = workbookTileId(at.sheetId, at.row >>> 8, at.column >>> 5), tile = this.store.tiles.get(id);
+            if (!tile?.cachedValues) continue;
+            const offset = tileOffset(at.row, at.column);
+            tile.cachedValues.set(offset, result.value);
+            if (result.error) (tile.cachedErrors ??= new Set()).add(offset);
+            else tile.cachedErrors?.delete(offset);
+            this.changed.set(key(at), at);
+            let offsets = this.changesByTile.get(id);
+            if (!offsets) this.changesByTile.set(id, offsets = new Set());
+            offsets.add(offset);
+        }
     }
     updateNumberFormats(numberFormats: WorkbookV3SharedData["numberFormats"]): void {
         this.metadata.numberFormats = (numberFormats ?? []) as WorkbookMetadata["numberFormats"];

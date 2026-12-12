@@ -275,3 +275,33 @@ it("keeps Worker viewport and input responsive during half-million-row operation
         expect(peak).toBeLessThan(350_000_000);
     } finally { await session.dispose(); }
 }, 120000);
+
+it("prepares dependent formulas outside the write queue and retains a newer foreground edit in the staged tile", async () => {
+    const source = await sheets(8192);
+    const session = createWorkbookKernelSession({ store: source.store, actorId: "concurrent", maxResidentTiles: 4, clientOptions: inline });
+    let release!: () => void;
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    try {
+        await session.open();
+        await session.setCell("s", 5, 19, { value: null, formula: "=A6+1" });
+        const read = source.store.readChunk.bind(source.store);
+        let arrived!: () => void;
+        const entered = new Promise<void>(resolve => { arrived = resolve; });
+        source.store.readChunk = async id => {
+            if (id === "s.t0.0") { arrived(); await hold; }
+            return read(id);
+        };
+        const work = session.sortRange(block(8192, 19), 0, true);
+        await Promise.race([entered, work.then(() => { throw new Error("Expected a cold formula projection."); })]);
+        expect((await session.getCell("s", 5, 19)).value).toBe(101);
+        await session.setCell("s", 99, 19, { value: "outside" });
+        expect((await session.getCell("s", 99, 19)).value).toBe("outside");
+        release();
+        await work;
+        expect((await session.getCell("s", 99, 19)).value).toBe("outside");
+        expect((await session.getCell("s", 5, 19)).value).toBe((8191 - 5) * 20 + 1);
+        await session.undo();
+        expect((await session.getCell("s", 5, 19)).value).toBe(101);
+        expect((await session.getCell("s", 99, 19)).value).toBe("outside");
+    } finally { release(); await session.dispose(); }
+});

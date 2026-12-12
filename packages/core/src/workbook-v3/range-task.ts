@@ -33,10 +33,12 @@ export function checkRange(store: ColumnarWorkbookStore, input: WorkbookV3Range,
 export class RangeTask {
     private deadline = now() + 5;
     private invalidated = false;
+    private watched: readonly WorkbookV3Range[] = [];
+    watch(areas: readonly WorkbookV3Range[]): void { this.watched = areas; }
     constructor(readonly areas: readonly WorkbookV3Range[], private readonly signal: KernelAbortSignal | undefined,
         private readonly check: () => void) {}
     invalidate(area?: WorkbookV3Range): void {
-        if (!area || this.areas.some(input => intersects(input, area))) this.invalidated = true;
+        if (!area || this.areas.some(input => intersects(input, area)) || this.watched.some(input => intersects(input, area))) this.invalidated = true;
     }
     guard(): void {
         this.check();

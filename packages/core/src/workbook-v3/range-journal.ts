@@ -9,7 +9,7 @@ import type { ColumnarTile, WorkbookV3Range } from "./types.js";
 import { CellValueType, workbookTileId } from "./types.js";
 
 export interface Entry extends DecodedPlan {
-    readonly op: OpEnvelope;
+    op: OpEnvelope;
     readonly replace?: ReturnType<typeof matcher>["replace"];
 }
 const compare = (a: OpEnvelope, b: OpEnvelope) => a.clock - b.clock ||
@@ -114,6 +114,17 @@ export class WorkbookRangeJournal {
         const ids = new Set<string>();
         for (const entry of entries) for (const id of journal.append(entry)) ids.add(id);
         return { journal, ids };
+    }
+    /** Finalize the provisional identity after intervening foreground writes.
+     * This entry belongs only to the isolated draft, never to a live journal. */
+    finalize(entry: Entry, op: OpEnvelope): void {
+        const old = key(entry.op.opId.actor, entry.op.opId.seq);
+        if (this.entries.get(old) !== entry) throw new Error("Stale workbook range plan.");
+        this.entries.delete(old);
+        entry.op = op;
+        this.entries.set(key(op.opId.actor, op.opId.seq), entry);
+        this.cache.clear();
+        this.bytes = 0;
     }
     append(entry: Entry): readonly string[] {
         const { op, data } = entry, identity = key(op.opId.actor, op.opId.seq);

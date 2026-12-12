@@ -90,7 +90,11 @@ export async function readWorkbookRules(model: WorkbookModel, input: WorkbookRul
   const snapshot = model.snapshot(), sheet = snapshot.metadata.workbook.sheets.find(sheet => sheet.sheetId === input.sheetId);
   if (input.documentId !== snapshot.manifest.documentId || input.revision !== snapshot.manifest.revision) throw new DocumentError("RevisionConflict", "Workbook rules belong to another source revision.");
   if (!sheet || input.includeCurrent !== undefined && typeof input.includeCurrent !== "boolean" || Object.keys(input).some(key => !["documentId", "revision", "sheetId", "coordinates", "includeCurrent", ...Object.keys(DEFAULT_WORKBOOK_RULE_LIMITS)].includes(key))
-    || Object.keys(options).some(key => !["signal", "yield", "calculation", "cachedValues"].includes(key))
+    || Object.keys(options).some(key => !["signal", "yield", "calculation", "cachedValues", "scaleStatistics"].includes(key))
+    || options.scaleStatistics !== undefined && (!(options.scaleStatistics instanceof Map) ||
+       [...options.scaleStatistics].some(([id, stats]) => typeof id !== "string" || !stats || !Number.isSafeInteger(stats.count) || stats.count < 0 ||
+         stats.count && (!Number.isFinite(stats.minimum) || !Number.isFinite(stats.maximum) || stats.minimum > stats.maximum) ||
+         !(stats.percentiles instanceof Map) || [...stats.percentiles].some(([p, v]) => !Number.isFinite(p) || p < 0 || p > 100 || !Number.isFinite(v))))
     || options.calculation !== undefined && options.cachedValues !== undefined) throw new DocumentError("InvalidOperation", "Invalid workbook rule query.");
   const limits = Object.fromEntries(Object.keys(DEFAULT_WORKBOOK_RULE_LIMITS).map(key => [key, input[key as keyof WorkbookRuleReadLimits]])) as unknown as WorkbookRuleReadLimits;
   if (!Object.values(limits).every(value => Number.isSafeInteger(value) && value > 0) || !Array.isArray(input.coordinates)) throw new DocumentError("InvalidOperation", "Workbook rule queries require coordinates and positive safe-integer budgets.");
