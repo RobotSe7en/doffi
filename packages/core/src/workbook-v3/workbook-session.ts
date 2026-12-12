@@ -10,7 +10,7 @@ import type { RangePlan, WorkbookFindOptions, WorkbookFindPage, WorkbookFindQuer
 import { WorkbookRangeJournal, isRange } from "./range-journal.js";
 import type { Entry as RangeEntry } from "./range-journal.js";
 import type { ColumnarTile } from "./types.js";
-import { writeTileCell } from "./tile.js";
+import { readTileCell, writeTileCell } from "./tile.js";
 import { semanticSelection } from "../kernel/semantic-slice.js";
 import type { SemanticDefinitionKind, SemanticSliceQuery, SemanticSliceResult } from "../kernel/types.js";
 import type { WorkbookDefinedName, WorkbookSheet } from "../contracts/workbook.js";
@@ -92,7 +92,8 @@ interface RangePublication {
     readonly journal: WorkbookRangeJournal;
     readonly ids: Set<string>;
     readonly replacements: Map<string, ColumnarTile>;
-    readonly formulas: readonly { sheetId: string; row: number; column: number }[];
+    readonly formulas: readonly import("./formula-bridge.js").RangeFormulaUpdate[];
+    readonly sourceClock: number;
 }
 interface Edit {
     readonly rangePlan?: { readonly range: WorkbookV3Range; readonly target: number };
@@ -1265,7 +1266,7 @@ export class WorkbookKernelSession {
         }
         verify();
     }
-    private async acceptOperations(ops: readonly OpEnvelope[], send = true, validatedCatalog?: OpEnvelope, task?: RangeTask, filterBitmap?: BitSet): Promise<void> {
+    private async acceptOperations(ops: readonly OpEnvelope[], send = true, validatedCatalog?: OpEnvelope, task?: RangeTask, filterBitmap?: BitSet, prepared?: { entry: RangeEntry; publication: RangePublication }): Promise<void> {
         // Preflight the complete batch before any kernel mutation.
         validateKernelValue(ops);
         if (!OpEnvelopeSchema.array().max(1_000_000).safeParse(ops).success) invalid("Chunk data violates its strict contract.");
@@ -1335,7 +1336,7 @@ export class WorkbookKernelSession {
                 this.engine.sheet(command.sheetId);
                 continue;
             }
-            if (isRange(op)) { rangeEntries.push(this.journal.prepare(this.engine, op)); continue; }
+            if (isRange(op)) { rangeEntries.push(prepared?.entry ?? this.journal.prepare(this.engine, op)); continue; }
             if (op.payload.key === "axis") { this.validateAxisOperation(op); continue; }
             if (op.payload.key === "filter") { this.validateFilterOperation(op); continue; }
             if (op.payload.key !== "cell" && op.payload.key !== "cells") throw new Error("Unsupported workbook operation.");
@@ -1380,7 +1381,7 @@ export class WorkbookKernelSession {
                 if (!filterBitmap) await this.ensureChunksLoaded(this.engine.sheet(value.sheetId).tileIds);
             }
         this.check();
-        const publication = rangeEntries.length ? await this.preparePublication(rangeEntries, ops) : undefined;
+        const publication = prepared?.publication ?? (rangeEntries.length ? await this.preparePublication(rangeEntries, ops, task) : undefined);
         task?.guard();
         // Check the wire budget before publishing any write in this transaction.
         const frames = send && this.options.transport
@@ -1397,18 +1398,28 @@ export class WorkbookKernelSession {
                 changed.push(id);
                 const projected = publication.replacements.get(id);
                 if (projected) {
+                    // An unrelated foreground write can share the tile with
+                    // this plan. Preserve its newer physical value and stamp.
+                    const live = this.engine.tiles.get(id);
+                    if (live) for (const [offset, stamp] of live.clocks) {
+                        if (stamp.clock <= publication.sourceClock) continue;
+                        writeTileCell(projected, offset, readTileCell(live, offset, this.engine.strings), this.engine.strings);
+                        projected.clocks.set(offset, stamp);
+                    }
                     this.engine.tiles.set(id, projected);
-                    this.formulas.registerTile(id.slice(0, id.lastIndexOf(".t")), id);
+                    if (!projected.clocks.size) this.clean.add(id);
                 } else if (this.engine.tiles.delete(id)) {
                     this.clean.delete(id);
                     this.engine.evictionVersion++;
                 }
             }
-            for (const at of publication.formulas) {
-                this.formulas.register(at, this.engine.getCell(at.sheetId, at.row, at.column).formula);
-                locations.push(at);
+            this.formulas.publishRange(publication.formulas);
+            for (const { at } of publication.formulas) {
+                const id = workbookTileId(at.sheetId, at.row >>> 8, at.column >>> 5);
+                if (!publication.ids.has(id)) changed.push(id);
+                for (const active of this.tasks) if (active !== task) active.invalidate({ sheetId: at.sheetId, from: at, to: at });
             }
-            for (const item of rangeEntries) for (const active of this.tasks) active.invalidate(item.data.range);
+            for (const item of rangeEntries) for (const active of this.tasks) if (active !== task) active.invalidate(item.data.range);
         }
         for (const op of ops) {
             if (this.history.contains(op))
@@ -1450,7 +1461,7 @@ export class WorkbookKernelSession {
             changed.push(op.chunkId);
         }
         for (const at of locations) for (const active of this.tasks) active.invalidate({ sheetId: at.sheetId, from: at, to: at });
-        for (const at of this.formulas.recalculate(locations)) {
+        for (const at of locations.length ? this.formulas.recalculate(locations) : []) {
             for (const active of this.tasks) active.invalidate({ sheetId: at.sheetId, from: at, to: at });
             changed.push(this.engine.tileId(at.sheetId, at.row, at.column));
             this.filterState.updateRows(at.sheetId, [at.row]);
@@ -1533,43 +1544,68 @@ export class WorkbookKernelSession {
         try { task.guard(); return await run(task); }
         finally { this.tasks.delete(task); }
     }
-    private async preparePublication(entries: readonly RangeEntry[], ops: readonly OpEnvelope[]): Promise<RangePublication> {
-        const { journal, ids } = this.journal.stage(entries), areas = entries.map(item => item.data.range);
-        const formulas = [...this.formulas.dependentLocations(areas), ...this.formulas.formulaLocations(areas)];
-        if (formulas.length) await this.loadAreas(this.formulas.requiredAreas(formulas));
+    private async preparePublication(entries: readonly RangeEntry[], ops: readonly OpEnvelope[], task?: RangeTask): Promise<RangePublication> {
+        const sourceClock = this.clock, { journal, ids } = this.journal.stage(entries), areas = entries.map(item => item.data.range);
+        const guard = task ?? new RangeTask(areas, undefined, () => this.check());
+        await guard.checkpoint();
+        const targets = [...this.formulas.dependentLocations(areas), ...this.formulas.formulaLocations(areas)];
+        const dependencies = this.formulas.requiredAreas(targets);
+        guard.watch(dependencies);
+        await guard.checkpoint();
         const replacements = new Map<string, ColumnarTile>();
-        const required = new Set<string>(formulas.map(at => this.engine.tileId(at.sheetId, at.row, at.column)));
-        for (const [id, tile] of this.engine.tiles) if (ids.has(id) && (tile.clocks.size || tile.cachedValues?.size || this.pending.has(id))) required.add(id);
-        for (const area of this.formulas.requiredAreas(formulas)) {
+        const required = new Set<string>(targets.map(at => workbookTileId(at.sheetId, at.row >>> 8, at.column >>> 5)));
+        for (const area of dependencies) {
             for (let r = area.from.row >>> 8; r <= area.to.row >>> 8; r++)
                 for (let c = area.from.column >>> 5; c <= area.to.column >>> 5; c++)
                     required.add(workbookTileId(area.sheetId, r, c));
         }
-        for (const id of required) if (ids.has(id)) {
-            const tile = await this.readRangeBase(id, undefined, ops);
-            await journal.project(this.engine, id, tile);
-            replacements.set(id, tile);
-            for (const at of tile.cachedValues?.keys() ?? [])
-                formulas.push({ sheetId: id.slice(0, id.lastIndexOf(".t")), row: tile.tileRow * 256 + at % 256, column: tile.tileCol * 32 + (at >>> 8) });
+        // Physical clocks and pending cell writes can be replayed lazily.
+        // Only the formula dependency closure needs an unpublished tile.
+        const outside = [...required].filter(id => !ids.has(id) && (this.manifest.chunkIndex[id] || this.journal.has(id)));
+        if (outside.length) await this.ensureChunksLoaded(outside);
+        const inside = [...required].filter(id => ids.has(id));
+        for (let start = 0; start < inside.length; start += 8) {
+            await guard.checkpoint();
+            await Promise.all(inside.slice(start, start + 8).map(async id => {
+                const tile = await this.readRangeBase(id, undefined, ops);
+                await journal.project(this.engine, id, tile);
+                replacements.set(id, tile);
+                for (const at of tile.cachedValues?.keys() ?? [])
+                    targets.push({ sheetId: id.slice(0, id.lastIndexOf(".t")), row: tile.tileRow * 256 + at % 256, column: tile.tileCol * 32 + (at >>> 8) });
+            }));
         }
-        return { journal, ids, replacements, formulas };
+        const formulas = await this.formulas.prepareRange(replacements, targets, guard);
+        guard.guard();
+        return { journal, ids, replacements, formulas, sourceClock };
     }
     private rangeOperation(plan: RangePlan): OpEnvelope {
         const { range } = plan;
-        return { opId: { actor: this.options.actorId, seq: ++this.sequence }, clock: ++this.clock,
+        return { opId: { actor: this.options.actorId, seq: this.publishedSequence + 1 }, clock: this.clock + 1,
             chunkId: workbookTileId(range.sheetId, range.from.row >>> 8, range.from.column >>> 5),
             branchId: "main", actorKind: this.options.actorKind ?? "human",
             payload: { kind: "map-set", nodeId: range.sheetId, key: "range", value: plan as unknown as KernelValue } };
     }
-    private commitRange(plan: RangePlan, task: RangeTask): Promise<void> {
-        return this.mutate(async () => {
+    private async commitRange(plan: RangePlan, task: RangeTask): Promise<void> {
+        for (;;) {
             task.guard();
-            const op = this.rangeOperation(plan), { range } = plan;
-            await this.acceptOperations([op], true, undefined, task);
-            this.undoSteps.push([{ sheetId: range.sheetId, ...range.from, before: { value: null }, after: { value: null },
-                rangePlan: { range, target: op.opId.seq }, stamp: op }]);
-            this.redoSteps.length = 0;
-        });
+            const source = this.journal, tentative = this.rangeOperation(plan), entry = source.prepare(this.engine, tentative);
+            await task.checkpoint();
+            const publication = await this.preparePublication([entry], [tentative], task);
+            const committed = await this.mutate(async () => {
+                task.guard();
+                // Another disjoint range committed during staging. Rebuild
+                // the projection on top of it without occupying the queue.
+                if (source !== this.journal) return false;
+                const op = this.rangeOperation(plan), { range } = plan;
+                publication.journal.finalize(entry, op);
+                await this.acceptOperations([op], true, undefined, task, undefined, { entry, publication });
+                this.undoSteps.push([{ sheetId: range.sheetId, ...range.from, before: { value: null }, after: { value: null },
+                    rangePlan: { range, target: op.opId.seq }, stamp: op }]);
+                this.redoSteps.length = 0;
+                return true;
+            });
+            if (committed) return;
+        }
     }
     async sortRows(sheetId: string, column: number, first = 0, count = this.engine.sheet(sheetId).rowCount - first, descending = false, signal?: KernelAbortSignal): Promise<Uint32Array> {
         if (count === 0 && first >= 0 && first <= this.engine.sheet(sheetId).rowCount) return new Uint32Array();
