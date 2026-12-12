@@ -6,6 +6,8 @@ export const workbookBindings: RibbonBindings = {
     scaleWidth:"print-settings",scaleHeight:"print-settings",preview:"preview",
     comments:"comments",newComment:"newComment",newNote:"newNote",deleteComment:"deleteComment",prevComment:"prevComment",nextComment:"nextComment",
     zoom: "zoom", zoom100: "zoom100",
+    autoSum: "auto-sum", insertFunction: "insert-function", recalculate: "recalculate",
+    names: "names", defineName: "define-name", useName: "use-name", recalculateSheet: "recalculate-sheet",
     sortSettings: "sort-settings",
     filters: "filter-settings",
     clearFilter: "clear-filter",

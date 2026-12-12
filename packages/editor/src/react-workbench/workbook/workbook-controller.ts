@@ -1,4 +1,5 @@
 import { workbookCommentThreads, type WorkbookV3CommentThread, type WorkbookV3Sheet, type WorkbookV3SharedData } from "@doffi/core";
+import { autoSum } from "./WorkbookFormulaDialog.js";
 import { parseRange } from "./workbook-ranges.js";
 import {
   workbookV3SheetMetadata,
@@ -113,6 +114,7 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
   printDialog = false;
   zoomDialog = false;
   seriesDialog = false;
+  formulaDialog: "insert" | "names" | "define" | "use" | undefined;
   dataDialog: "sort" | "filter" | undefined;
   worksheetFilter: import("@doffi/core").WorkbookAutoFilter | null = null;
   axisDialog: WorkbookAxisSnapshot | null = null;
@@ -788,6 +790,13 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
       () => editor.sortSelection(true),
       () => state().selection.from.row !== state().selection.to.row,
     );
+    whole("insert-function", "插入函数", () => { this.formulaDialog = "insert"; this.notify(); });
+    whole("auto-sum", "自动求和", () => autoSum(this));
+    whole("names", "名称管理器", () => { this.formulaDialog = "names"; this.notify(); });
+    whole("define-name", "定义名称", () => { this.formulaDialog = "define"; this.notify(); });
+    whole("use-name", "在公式中使用", () => { this.formulaDialog = "use"; this.notify(); });
+    whole("recalculate", "立即计算", () => session.recalculate());
+    whole("recalculate-sheet", "计算工作表", () => session.recalculate(state().activeSheetId));
     whole("sort-settings", "自定义排序…", () => { this.dataDialog = "sort"; this.notify(); });
     whole("filter-settings", "条件筛选…", async () => {
       const sheet = state().sheets.find(item => item.sheetId === state().activeSheetId)!;

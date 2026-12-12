@@ -375,3 +375,37 @@ it("submits two sort keys and a displayed-value filter using the Data ribbon wit
     expect(h.errors).toEqual([]);
   } finally { await h.close(); }
 });
+
+it("creates and uses a name, inserts a function and sums from the formula commands", async () => {
+  const h = await createWorkbenchV3Browser({ entry });
+  try {
+    await h.page.evaluate(async () => {
+      const w = window as unknown as Record<string, any>, { wb } = w.book = await w.createBook();
+      wb.editor.select({ from: { row: 30, column: 0 }, to: { row: 30, column: 0 } });
+      await wb.executeCommand("auto-sum");
+      await wb.executeCommand("define-name");
+    });
+    const manager = h.page.getByRole("dialog", { name: "名称管理器" });
+    await manager.getByRole("textbox", { name: "名称", exact: true }).fill("YearlyTotal");
+    await manager.getByRole("button", { name: "确定" }).click();
+    await manager.waitFor({ state: "detached" });
+    await h.page.evaluate(async () => {
+      const { wb } = (window as unknown as Record<string, any>).book;
+      wb.editor.select({ from: { row: 30, column: 2 }, to: { row: 30, column: 2 } });
+      await wb.executeCommand("insert-function");
+    });
+    const functions = h.page.getByRole("dialog", { name: "插入函数" });
+    await functions.getByRole("textbox", { name: "函数参数" }).fill("YearlyTotal,2");
+    await functions.getByRole("button", { name: "确定" }).click();
+    await functions.waitFor({ state: "detached" });
+    const values = await h.page.evaluate(async () => {
+      const { wb, session } = (window as unknown as Record<string, any>).book;
+      await wb.executeCommand("recalculate-sheet"); await wb.executeCommand("recalculate");
+      const cells = [(await session.getCell("s1", 30, 0)).value, (await session.getCell("s1", 30, 2)).value];
+      await wb.dispose(); await session.dispose();
+      return cells;
+    });
+    expect(values).toEqual([8700, 8702]);
+    expect(h.errors).toEqual([]);
+  } finally { await h.close(); }
+});
