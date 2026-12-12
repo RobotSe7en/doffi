@@ -38,3 +38,5 @@ export { workbookLinkAt, workbookObjectLinks, workbookLinkTarget } from "./hyper
 export type { WorkbookHyperlinkEdit, WorkbookLink } from "./hyperlinks.js";
 export type { WorkbookDrawingEdit, WorkbookDrawingChange, WorkbookChartEdit } from "./drawings.js";
 export type { WorkbookTableEdit } from "./tables.js";
+
+export { workbookV3ShiftIndex } from "./structure.js";
