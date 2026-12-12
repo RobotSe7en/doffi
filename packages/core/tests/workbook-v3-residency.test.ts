@@ -1,3 +1,5 @@
+import { Worker } from "node:worker_threads";
+import type { KernelMessageEndpoint } from "../src/worker/protocol.js";
 import { decodeSyncFrame, encodeSyncFrame } from "../src/chunk-package/sync-codec.js";
 import type { OpEnvelope } from "../src/kernel/types.js";
 import { expect, it } from "vitest";
@@ -187,3 +189,89 @@ it("allows independent foreground input, rejects interfering writes and cancels 
         }
     } finally { await human.dispose(); }
 }, 30000);
+
+it("keeps Worker viewport and input responsive during half-million-row operations and bounds Worker allocations", async () => {
+    const { store } = await sheets(500000);
+    const styles = await store.readStyles(), workbook = styles.tokens.workbook!;
+    const selection = block(500000, 19);
+    const rule = {
+        ruleId: "bar", sheetId: "s", ranges: [{ from: selection.from, to: selection.to }], origin: selection.from,
+        priority: 2, showValue: true, stopIfTrue: false, dialect: "legacy", kind: "dataBar", minLength: 10, maxLength: 90,
+        fillClass: "fill", gradient: false, border: false, direction: "context", axisPosition: "none",
+        negativeBarColorSameAsPositive: true, negativeBarBorderColorSameAsPositive: true,
+        thresholds: [{ gte: true, type: "min" }, { gte: true, type: "percentile", value: 50 }],
+    };
+    await store.writeStyles({ ...styles.tokens, workbook: { ...workbook, data: { ...workbook.data as object, visualRules: [rule] } } }, styles.themeCss);
+    const script = [
+        "const {parentPort}=require('node:worker_threads');",
+        "let peak=0; setInterval(()=>{const {heapUsed,external}=process.memoryUsage();",
+        "if(heapUsed+external>peak){peak=heapUsed+external;parentPort.postMessage({peak});}},5);",
+        "import(" + JSON.stringify(new URL("../dist/workbook-v3/worker.js", import.meta.url).href) + ").then(({createWorkbookSessionWorkerServer})=>{",
+        "const listeners=new Map();createWorkbookSessionWorkerServer({postMessage:(m,t)=>parentPort.postMessage(m,t),",
+        "addEventListener:(_,fn)=>{const f=data=>fn({data});listeners.set(fn,f);parentPort.on('message',f);},",
+        "removeEventListener:(_,fn)=>parentPort.off('message',listeners.get(fn))});});",
+    ].join("");
+    const worker = new Worker(script, { eval: true }), listeners = new Map<Function, (data: unknown) => void>();
+    let peak = 0;
+    const endpoint: KernelMessageEndpoint = {
+        postMessage: (message, transfer) => worker.postMessage(message, transfer as ArrayBuffer[]),
+        addEventListener(_, listener) {
+            const fn = (data: unknown) => {
+                const { peak: measurement } = data as { peak?: number };
+                if (measurement) peak = measurement;
+                else listener({ data });
+            };
+            listeners.set(listener, fn);
+            worker.on("message", fn);
+        },
+        removeEventListener(_, listener) { const fn = listeners.get(listener); if (fn) worker.off("message", fn); },
+        terminate() { void worker.terminate(); },
+    };
+    const session = createWorkbookKernelSession({ store, actorId: "human", maxResidentTiles: 12, clientOptions: { createWorker: () => endpoint, requestTimeoutMs: 60000 } });
+    const observations: { name: string; foreground: number; duration: number; peak: number; responses: number }[] = [];
+    try {
+        await session.open();
+        let cursor = 0;
+        const run = async <T>(name: string, start: () => Promise<T>): Promise<T> => {
+            let finished = false, foreground = 0, responses = 0;
+            const before = performance.now();
+            const background = start().finally(() => { finished = true; });
+            do {
+                const row = (cursor++ * 4913) % 499960, t = performance.now();
+                const frame = await session.projectViewport({ sheetId: "s", row, rows: 25, column: 0, columns: 20 });
+                expect(frame.frame.byteLength).toBeGreaterThan(0);
+                const value = name + "." + cursor;
+                await session.setCell("s", 99, 19, { value });
+                expect((await session.getCell("s", 99, 19)).value).toBe(value);
+                if (!finished) responses++;
+                foreground = Math.max(foreground, performance.now() - t);
+                await new Promise(resolve => setTimeout(resolve, 16));
+            } while (!finished);
+            const result = await background;
+            observations.push({ name, foreground, duration: performance.now() - before, peak, responses });
+            expect(responses).toBeGreaterThan(0);
+            expect(session.loadedChunkIds.length).toBeLessThanOrEqual(13);
+            return result;
+        };
+        const visual = await run("rules", () => session.readVisualRules("s", [{ row: 0, column: 0 }]));
+        expect(visual.rules[0]).toMatchObject({ minimum: 0, maximum: 4999999 });
+        const page = await run("find", () => session.findCells(selection, { text: "9999998", wholeCell: true }));
+        expect([...page.coordinates]).toEqual([499999, 18]);
+        expect(await run("replace", () => session.replaceAll(selection, { text: "9999998", wholeCell: true }, "123"))).toBe(1);
+        expect((await session.getCell("s", 499999, 18)).value).toBe(123);
+        const hidden = await run("filter", () => session.filterRows("s", 0, { operator: "gt", value: 25 }));
+        expect(hidden[0]! & 2).toBe(2);
+        await session.clearFilter("s");
+        await run("sort", () => session.sortRange(selection, [{ column: 0, descending: true }, { column: 1 }]));
+        expect((await session.getCell("s", 0, 18)).value).toBe(123);
+        const controller = new AbortController(), revision = session.previewRevision;
+        const cancelled = session.replaceAll(selection, { text: "9" }, "8", controller.signal);
+        setTimeout(() => controller.abort(), 10);
+        await expect(cancelled).rejects.toMatchObject({ code: "OperationCancelled" });
+        await session.getCell("s", 0, 0);
+        expect(session.previewRevision).toBe(revision);
+        console.info("Workbook Worker 500000 × 20, 5 ms heapUsed + external (bytes)", observations);
+        expect(peak).toBeGreaterThan(0);
+        expect(peak).toBeLessThan(350_000_000);
+    } finally { await session.dispose(); }
+}, 120000);

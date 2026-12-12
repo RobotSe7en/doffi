@@ -1,3 +1,6 @@
+import type { BitSet } from "./bitset.js";
+import type { WorkbookScaleStatistics } from "../workbook/rule-reader.js";
+import { rangeStatistics, rangeSize } from "./range-statistics.js";
 import { RangeTask, scanTiles, rowPermutation, checkRange, intersects } from "./range-task.js";
 import type { SortColumn, TileScanner } from "./range-task.js";
 import { prepareFill, scanMatches, sizeOf, encodeWords } from "./range-plan.js";
@@ -145,6 +148,7 @@ export class WorkbookKernelSession {
     private disposed = false;
     private journal = new WorkbookRangeJournal((id, before) => this.readRangeBase(id, before));
     private readonly tasks = new Set<RangeTask>();
+    private readonly ruleStats = new Map<string, { revision: number; stats: WorkbookScaleStatistics }>();
     private readonly clean = new Set<string>();
     private writing = false;
     private readonly loads = new Map<string, Promise<void>>();
@@ -469,7 +473,12 @@ export class WorkbookKernelSession {
         const result = await source.read(request, signal ?? { aborted: false }); guard(); return result;
     }
     async resolveAxisWindow(sheetId: string, scrollTopPx: number, scrollLeftPx: number, viewportWidthPx: number, viewportHeightPx: number): Promise<WorkbookAxisWindow> { this.check(); return this.engine.resolveAxisWindow(sheetId, scrollTopPx, scrollLeftPx, viewportWidthPx, viewportHeightPx); }
-    async projectViewport(query: WorkbookViewport): Promise<WorkbookViewportFrame> { await this.ensureViewport(query); return this.engine.projectViewport(query); }
+    async projectViewport(query: WorkbookViewport, signal?: KernelAbortSignal): Promise<WorkbookViewportFrame> {
+        if (signal?.aborted) throw new DocumentError("OperationCancelled", "Viewport superseded.");
+        await this.ensureViewport(query);
+        if (signal?.aborted) throw new DocumentError("OperationCancelled", "Viewport superseded.");
+        return this.engine.projectViewport(query);
+    }
     /** Read columnar bases and formula results, including cells without an LWW edit. */
     async querySemanticSlice(query: Extract<SemanticSliceQuery, { targets: unknown }>): Promise<SemanticSliceResult> {
         this.check();
@@ -1149,7 +1158,7 @@ export class WorkbookKernelSession {
         }
         verify();
     }
-    private async acceptOperations(ops: readonly OpEnvelope[], send = true, validatedCatalog?: OpEnvelope, task?: RangeTask): Promise<void> {
+    private async acceptOperations(ops: readonly OpEnvelope[], send = true, validatedCatalog?: OpEnvelope, task?: RangeTask, filterBitmap?: BitSet): Promise<void> {
         // Preflight the complete batch before any kernel mutation.
         validateKernelValue(ops);
         if (!OpEnvelopeSchema.array().max(1_000_000).safeParse(ops).success) invalid("Chunk data violates its strict contract.");
@@ -1250,7 +1259,10 @@ export class WorkbookKernelSession {
                 const value = op.payload.value as unknown as {
                     sheetId: string;
                 };
-                await this.ensureChunksLoaded(this.engine.sheet(value.sheetId).tileIds);
+                if (!filterBitmap && ops.length === 1)
+                    filterBitmap = await this.filterState.prepare(value.sheetId, (op.payload.value as unknown as { state: WorkbookV3FilterState }).state,
+                        this.scan, task ?? new RangeTask([], undefined, () => this.check()));
+                if (!filterBitmap) await this.ensureChunksLoaded(this.engine.sheet(value.sheetId).tileIds);
             }
         this.check();
         const publication = rangeEntries.length ? await this.preparePublication(rangeEntries, ops) : undefined;
@@ -1336,8 +1348,11 @@ export class WorkbookKernelSession {
                 filteredSheets.add((op.payload.value as unknown as {
                     sheetId: string;
                 }).sheetId);
-        for (const sheetId of filteredSheets)
-            this.filterState.updateAll(sheetId);
+        for (const sheetId of filteredSheets) {
+            if (filterBitmap && ops.length === 1 && this.filterState.record(sheetId)?.opId?.actor === ops[0]!.opId.actor &&
+                this.filterState.record(sheetId)?.opId?.seq === ops[0]!.opId.seq) this.filterState.publish(sheetId, filterBitmap);
+            else this.filterState.updateAll(sheetId);
+        }
         if (filteredSheets.size)
             for (const at of this.formulas.recalculateFilterChanges())
                 changed.push(this.engine.tileId(at.sheetId, at.row, at.column));
@@ -1463,21 +1478,68 @@ export class WorkbookKernelSession {
             return count;
         });
     }
-    async filterRows(sheetId: string, column: number, filter: WorkbookV3Filter): Promise<Uint32Array> { return this.mutate(async () => this.filterRowsNow(sheetId, column, filter)); }
-    private async filterRowsNow(sheetId: string, column: number, filter: WorkbookV3Filter): Promise<Uint32Array> { const before = this.filterState.effective(sheetId), state = createV3FilterState(this.engine, sheetId, column, filter, before.autoFilter); await this.setFilterState(sheetId, state); return this.engine.filteredRows.get(sheetId)!.words.slice(); }
-    async readVisualRules(sheetId: string, coordinates: readonly { readonly row: number; readonly column: number }[]): Promise<WorkbookV3VisualRuleReadResponse> { this.check(); return this.visualRules.readVisualRules(sheetId, coordinates); }
-    async readConditionalRules(sheetId: string, coordinates: readonly { readonly row: number; readonly column: number }[]): Promise<WorkbookRuleReadResponse> {
+    async filterRows(sheetId: string, column: number, filter: WorkbookV3Filter, signal?: KernelAbortSignal): Promise<Uint32Array> {
+        const sheet = this.engine.sheet(sheetId), config = { ...filter };
+        const area = { sheetId, from: { row: 0, column }, to: { row: sheet.rowCount - 1, column } };
+        return this.background([area], signal, async task => {
+            const before = this.filterState.effective(sheetId), state = createV3FilterState(this.engine, sheetId, column, config, before.autoFilter);
+            const current = this.filterState.record(sheetId)?.opId, bitmap = await this.filterState.prepare(sheetId, state, this.scan, task);
+            return this.mutate(async () => {
+                task.guard();
+                const latest = this.filterState.record(sheetId)?.opId;
+                if (current?.actor !== latest?.actor || current?.seq !== latest?.seq) throw new DocumentError("RevisionConflict", "Filter changed while reading the column.");
+                await this.setFilterState(sheetId, state, bitmap, task);
+                return this.engine.filteredRows.get(sheetId)!.words.slice();
+            });
+        });
+    }
+    private async streamedScale(sheetId: string, id: string, ranges: readonly import("../contracts/workbook.js").WorkbookRange[],
+        percentiles: readonly number[], task: RangeTask): Promise<WorkbookScaleStatistics> {
+        const key = sheetId + "\0" + id, previous = this.ruleStats.get(key);
+        if (previous && previous.revision === this.viewRevision) return previous.stats;
+        const stats = await rangeStatistics(sheetId, ranges, percentiles, task, this.scan);
+        this.ruleStats.set(key, { revision: this.viewRevision, stats });
+        return stats;
+    }
+    async readVisualRules(sheetId: string, coordinates: readonly { readonly row: number; readonly column: number }[], signal?: KernelAbortSignal): Promise<WorkbookV3VisualRuleReadResponse> {
+        if (!Array.isArray(coordinates) || coordinates.length > DEFAULT_WORKBOOK_RULE_LIMITS.maxCells)
+            throw new DocumentError("ResourceLimitExceeded", "Visual viewport exceeds its coordinate budget.");
+        const points = coordinates.map(point => ({ ...point }));
+        const rules = (this.sharedStyles.visualRules ?? []).filter(rule => rule.sheetId === sheetId &&
+            rule.ranges.some(range => points.some(at => at.row >= range.from.row && at.row <= range.to.row && at.column >= range.from.column && at.column <= range.to.column)));
+        const areas = rules.flatMap(rule => rule.ranges.map(range => ({ sheetId, ...range })));
+        return this.background(areas, signal, async task => {
+            const samples = new Map<string, WorkbookScaleStatistics>();
+            for (const rule of rules) if (rangeSize(rule.ranges) > 32768)
+                samples.set(rule.ruleId, await this.streamedScale(sheetId, "visual:" + rule.ruleId, rule.ranges,
+                    rule.thresholds.flatMap(source => source.type === "percentile" ? [source.value] : []), task));
+            if (samples.size) await this.loadAreas(points.map(at => ({ sheetId, from: at, to: at })));
+            task.guard();
+            const result = await this.visualRules.readVisualRules(sheetId, points, task, samples);
+            task.guard();
+            return result;
+        });
+    }
+    async readConditionalRules(sheetId: string, coordinates: readonly { readonly row: number; readonly column: number }[], signal?: KernelAbortSignal): Promise<WorkbookRuleReadResponse> {
         this.check(); this.engine.sheet(sheetId);
         if (!Array.isArray(coordinates) || coordinates.length > DEFAULT_WORKBOOK_RULE_LIMITS.maxCells) throw new Error("Rule viewport exceeds its cell budget.");
         for (const coordinate of coordinates) this.engine.tileId(sheetId, coordinate.row, coordinate.column);
         const model = this.formulas.model, snapshot = model.snapshot(), sheet = snapshot.metadata.workbook.sheets.find(sheet => sheet.sheetId === sheetId)!;
+        const sampled = new Map<string, WorkbookScaleStatistics>();
+        const watch = [...sheet.conditionalRules ?? [], ...sheet.dataValidations ?? []].flatMap(rule => rule.ranges.map(range => ({ sheetId, ...range })));
+        return this.background(watch, signal, async task => {
         const areas: import("../workbook/reference.js").WorkbookReferenceArea[] = coordinates.map(coordinate => ({ sheetId, from: coordinate, to: coordinate }));
         const intersects = (rule: { readonly ranges: readonly import("../runtime.js").DeepReadonly<import("../contracts/workbook.js").WorkbookRange>[] }, coordinate: { readonly row: number; readonly column: number }): boolean => rule.ranges.some(range => coordinate.row >= range.from.row && coordinate.row <= range.to.row && coordinate.column >= range.from.column && coordinate.column <= range.to.column);
         let steps = 0;
         for (const rule of [...sheet.conditionalRules ?? [], ...sheet.dataValidations ?? []]) {
             const matched = coordinates.filter(coordinate => intersects(rule, coordinate));
             if (!matched.length) continue;
-            if (rule.kind === "colorScale") for (const range of rule.ranges) areas.push({ sheetId, from: range.from, to: range.to });
+            if (rule.kind === "colorScale") {
+                if (rangeSize(rule.ranges) > 32768)
+                    sampled.set(rule.ruleId, await this.streamedScale(sheetId, "color:" + rule.ruleId, rule.ranges,
+                        rule.stops.flatMap(stop => stop.kind === "percentile" ? [stop.value] : []), task));
+                else for (const range of rule.ranges) areas.push({ sheetId, from: range.from, to: range.to });
+            }
             const expressions = "expression" in rule ? [rule.expression] : "formulas" in rule ? rule.formulas : rule.kind === "colorScale" ? rule.stops.flatMap(stop => stop.kind === "formula" ? [stop.expression] : []) : [];
             for (const coordinate of matched) for (const expression of expressions) {
                 const relocated = copyFormula(expression, rule.origin, coordinate);
@@ -1494,7 +1556,12 @@ export class WorkbookKernelSession {
         }
         await this.loadAreas([...unique.values()]);
         const current = model.snapshot();
-        return readWorkbookRules(model, { ...DEFAULT_WORKBOOK_RULE_LIMITS, documentId: current.manifest.documentId, revision: current.manifest.revision, sheetId, coordinates, includeCurrent: true });
+        task.guard();
+        const result = await readWorkbookRules(model, { ...DEFAULT_WORKBOOK_RULE_LIMITS, documentId: current.manifest.documentId, revision: current.manifest.revision, sheetId, coordinates, includeCurrent: true },
+            { yield: () => task.checkpoint(), scaleStatistics: sampled, ...(signal ? { signal } : {}) });
+        task.guard();
+        return result;
+        });
     }
     async readCalculatedCells(): Promise<readonly import("../workbook/reference.js").WorkbookReferenceLocation[]> { return this.formulas.changedCells(); }
     async clearFilter(sheetId: string): Promise<void> { await this.mutate(() => this.setFilterState(sheetId, { autoFilter: null })); }
@@ -1503,7 +1570,7 @@ export class WorkbookKernelSession {
         const sheet = this.engine.sheet(sheetId), chunkId = sheet.tileIds[0] ?? workbookTileId(sheetId, 0, 0);
         return { opId: { actor: this.options.actorId, seq: ++this.sequence }, clock: ++this.clock, chunkId, branchId: "main", actorKind: this.options.actorKind ?? "human", payload: { kind: "map-set", nodeId: sheetId, key: "filter", value: { sheetId, state: state as unknown as KernelValue } } };
     }
-    private async setFilterState(sheetId: string, state: WorkbookV3FilterState): Promise<void> { validateV3FilterState(state); const previous = this.filterState.record(sheetId)?.opId, before = this.filterState.effective(sheetId), op = this.filterOperation(sheetId, state); await this.acceptOperations([op]); this.undoSteps.push([{ sheetId, row: 0, column: 0, before: { value: null }, after: { value: null }, filterChange: { before, after: state }, stamp: op, ...(previous ? { beforeStamp: previous } : {}) }]); this.redoSteps.length = 0; }
+    private async setFilterState(sheetId: string, state: WorkbookV3FilterState, bitmap?: BitSet, task?: RangeTask): Promise<void> { validateV3FilterState(state); const previous = this.filterState.record(sheetId)?.opId, before = this.filterState.effective(sheetId), op = this.filterOperation(sheetId, state); await this.acceptOperations([op], true, undefined, task, bitmap); this.undoSteps.push([{ sheetId, row: 0, column: 0, before: { value: null }, after: { value: null }, filterChange: { before, after: state }, stamp: op, ...(previous ? { beforeStamp: previous } : {}) }]); this.redoSteps.length = 0; }
     private validateFilterOperation(op: OpEnvelope): void {
         if (op.payload.kind !== "map-set")
             throw new Error("Invalid filter operation.");
@@ -1765,6 +1832,7 @@ export class WorkbookKernelSession {
         this.engine?.tiles.clear();
         this.clean.clear();
         this.journal.dispose();
+        this.ruleStats.clear();
     }
     private check(): void {
         if (this.disposed)

@@ -1,3 +1,7 @@
+import type { TileScanner, RangeTask } from "./range-task.js";
+import { BitSet } from "./bitset.js";
+import { tileOffset } from "./tile.js";
+import { CellValueType } from "./types.js";
 import { WorkbookAutoFilterSchema } from "../contracts/workbook-tables.js";
 import type { WorkbookAutoFilter, WorkbookFilterCriterion, WorkbookSheet, WorkbookValue } from "../contracts/workbook.js";
 import { createWorkbookRowFilter } from "../workbook/filters.js";
@@ -77,8 +81,8 @@ export class WorkbookFilterState {
         this.formulas.updateAutoFilter(sheetId, state.autoFilter);
         this.store.revision++;
     }
-    private predicate(sheetId: string): (row: number, value?: WorkbookCellValue) => boolean {
-        const state = this.effective(sheetId), sheet = this.store.sheet(sheetId), source = sheet.metadata as unknown as WorkbookSheet | undefined, filter = state.autoFilter, fast = state.fast, hasTables = source?.tables?.some(table => table.autoFilter?.columns.some(column => column.criterion));
+    private predicate(sheetId: string, state = this.effective(sheetId)): (row: number, value?: WorkbookCellValue) => boolean {
+        const sheet = this.store.sheet(sheetId), source = sheet.metadata as unknown as WorkbookSheet | undefined, filter = state.autoFilter, fast = state.fast, hasTables = source?.tables?.some(table => table.autoFilter?.columns.some(column => column.criterion));
         if (fast && !hasTables && filter) {
             const descriptor = fast.filter, target = scalarToNumber({ type: "text", value: valueText(descriptor) }), operator = descriptor.operator, criterion = { type: "text" as const, value: ({ eq: "=", ne: "<>", gt: ">", gte: ">=", lt: "<", lte: "<=", contains: "=" }[operator]) + valueText(descriptor) };
             return (row, value) => {
@@ -115,6 +119,36 @@ export class WorkbookFilterState {
                 return !this.store.filteredRows.get(sheetId)!.get(row);
             return !hidden;
         };
+    }
+    async prepare(sheetId: string, state: WorkbookV3FilterState, scan: TileScanner, task: RangeTask): Promise<BitSet | undefined> {
+        const sheet = this.store.sheet(sheetId), source = sheet.metadata as unknown as WorkbookSheet | undefined;
+        if (source?.tables?.some(table => table.autoFilter?.columns.some(column => column.criterion))) return undefined;
+        const bitmap = new BitSet(sheet.rowCount);
+        if (!state.autoFilter?.columns.length) return bitmap;
+        if (!state.fast) return undefined;
+        const column = state.fast.column, matches = this.predicate(sheetId, state);
+        const area = { sheetId, from: { row: 0, column }, to: { row: sheet.rowCount - 1, column } };
+        for await (const { tile, row, endRow } of scan(area, task)) {
+            for (let r = row; r < endRow; r++) {
+                const at = tileOffset(r, column), type = tile?.types[at];
+                const value = !tile || !type ? null : type === CellValueType.Number ? tile.numbers[at]! :
+                    type === CellValueType.Boolean ? !!tile.numbers[at] : type === CellValueType.Formula ?
+                    tile.cachedValues?.get(at) ?? null : this.store.strings.get(tile.stringIds[at]!);
+                if (!matches(r, value)) bitmap.set(r);
+            }
+        }
+        return bitmap;
+    }
+    publish(sheetId: string, bitmap: BitSet): void {
+        const old = this.store.filteredRows.get(sheetId)!;
+        for (let i = 0; i < bitmap.words.length; i++) {
+            let changed = old.words[i]! ^ bitmap.words[i]!;
+            while (changed) {
+                const bit = changed & -changed, row = i * 32 + 31 - Math.clz32(bit);
+                this.store.setRowFiltered(sheetId, row, bitmap.get(row));
+                changed &= changed - 1;
+            }
+        }
     }
     updateAll(sheetId: string): Uint32Array { const state = this.effective(sheetId), column = state.fast?.column ?? state.autoFilter?.columns[0]?.column ?? 0, predicate = this.predicate(sheetId); this.store.filterRows(sheetId, column, (value, row) => predicate(row, value)); return this.store.filteredRows.get(sheetId)!.words.slice(); }
     updateTile(sheetId: string, tileRow: number): void {
