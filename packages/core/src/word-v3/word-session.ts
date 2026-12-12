@@ -149,7 +149,7 @@ interface DrawingDefinition {
   readonly record: { field: "drawings"; index: number; value: WordDrawing };
 }
 interface History {
-  readonly permission?: "form" | "comment";
+  readonly permission?: "form" | "comment" | "protection";
   readonly branchId: BranchId;
   readonly chunks: readonly string[];
   readonly payloads: readonly {
@@ -915,7 +915,7 @@ export class WordKernelSession {
       const protection=this.styles.word.metadata.word?.protection;
       if (protection?.enforcement && permission !== "protection" && (protection.edit === "readOnly" ||
           protection.edit === "forms" && permission !== "form" || protection.edit === "comments" && permission !== "comment"))
-        fail("文档受保护，不允许此操作。");
+        fail("Document protection does not allow this edit.");
       const tx = new WordTransaction(this, options), result = await work(tx);
       for(const chunkId of tx.rerouteChunks)this.routeConnectors(tx,chunkId);
       if (tx.operations.length) {
@@ -924,7 +924,7 @@ export class WordKernelSession {
           tx.op(chunkId, { kind: "map-set", nodeId: root, key: `word-command:${itemKey(tx.operations[0]!.opId)}`, value: tx.operations.map(op => itemKey(op.opId)) });
         }
         await this.finish(await this.client.applyLocalOps(tx.operations));
-        this.undoStack.push({ ...(permission && permission !== "protection" ? {permission}:{}), branchId: tx.operations[0]!.branchId, chunks: [...new Set(tx.operations.map(op => op.chunkId))], payloads: tx.inverse });
+        this.undoStack.push({ ...(permission ? {permission}:{}), branchId: tx.operations[0]!.branchId, chunks: [...new Set(tx.operations.map(op => op.chunkId))], payloads: tx.inverse });
         this.redoStack.length = 0;
       }
       return result;
@@ -1612,13 +1612,14 @@ export class WordKernelSession {
     if(options.footnoteOptions?.position && !["pageBottom","beneathText"].includes(options.footnoteOptions.position) ||
        options.endnoteOptions?.position && !["sectEnd","docEnd"].includes(options.endnoteOptions.position))
       return Promise.reject(new DocumentError("InvalidOperation","注释位置与类型不匹配。"));
-    const protectionOnly = !!options.protection && !sections.length && Object.keys(options).length === 1;
+    const protectionOnly = options.protection !== undefined && !sections.length &&
+      Object.keys(options).every(key => key === "protection" || key === "trackChanges");
     return this.edit(async tx=>{
       const current = this.styles.word.metadata.word?.protection;
-      const next = options.protection ?? current;
+      const next = options.protection === undefined ? current : options.protection;
       if (next?.enforcement && next.edit==="trackedChanges") {
         if (options.trackChanges===false) fail("强制修订保护下无法关闭修订。");
-        options.trackChanges=true;
+        if (options.protection) options.trackChanges=true;
       }
       const resolved=sections.map(change=>({...change,section:this.styles.word.metadata.sections.find(section=>section.sectionId===change.sectionId||section.rootNodeId===change.sectionId)??fail("Unknown Word section.")}));
       const chunkId=this.definitionChunk();await this.ensure(chunkId);
@@ -3894,11 +3895,13 @@ export class WordKernelSession {
   private history(source: History[], destination: History[]): Promise<boolean> {
     return this.enqueue(async () => {
       const protection = this.styles.word.metadata.word?.protection;
+      // A standalone lock cannot be undone. Keep a combined page setup
+      // command atomic, including the settings it originally applied.
+      const permission = source[source.length-1]?.permission;
       if (protection?.enforcement && (protection.edit==="readOnly" ||
-          protection.edit==="forms" && source[source.length-1]?.permission!=="form" ||
-          protection.edit==="comments" && source[source.length-1]?.permission!=="comment" ||
-          protection.edit==="trackedChanges" && source[source.length-1]?.payloads.some(({payload})=>
-            (payload.kind==="map-set"||payload.kind==="map-delete") && ["record:documentOptions:protection","record:documentOptions:trackChanges"].includes(payload.key)))) return false;
+          protection.edit==="forms" && permission!=="form" ||
+          protection.edit==="comments" && permission!=="comment" ||
+          protection.edit==="trackedChanges" && permission==="protection")) return false;
       const history = source.pop();
       if (!history)
         return false;

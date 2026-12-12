@@ -63,6 +63,10 @@ it("permits form fills only, and keeps forced change tracking enabled until prot
     expect(await session.redo()).toBe(true);
     await session.setWordOptions({ protection: { edit: "trackedChanges", enforcement: true } });
     expect(session.getStyles().word.metadata.word?.trackChanges).toBe(true);
+    expect(await session.undo()).toBe(false);
+    await session.setWordOptions({ title: "待审文档" });
+    expect(await session.undo()).toBe(true);
+    expect(session.getStyles().word.metadata.word?.trackChanges).toBe(true);
     await expect(session.setWordOptions({ trackChanges: false })).rejects.toThrow();
     await session.insertText("p0", 1, "审");
     expect(session.getChunk("s0.c0")!.records.some((r) => r.field === "revisions")).toBe(true);
