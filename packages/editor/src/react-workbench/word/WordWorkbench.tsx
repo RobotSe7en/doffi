@@ -83,6 +83,7 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
   splitVisible = false;
   drawTableActive = false;
   tableEraserActive = false;
+  controlId:string|undefined;
   equationId:string|undefined;
   selectionPaneVisible = false;
   selectedDrawingIds: readonly string[] = [];
@@ -224,6 +225,12 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
     this.offs.push(installTableEraser(this));
     workbench.addEventListener("keydown", escape, true);
     const story = (event: MouseEvent): void => {
+      const control=(event.target as Element).closest<HTMLElement>("[data-word-content-control]");
+      const policy=this.editor.session.getStyles().word.metadata.word?.protection;
+      if(control?.dataset.nodeId && this.editor.mode==="edit" && !this.editor.input.composing &&
+        (this.editor.editable||policy?.edit==="forms") && this.editor.session.getControls().some(item=>item.nodeId===control.dataset.nodeId&&item.level==="inline")){
+        event.preventDefault();this.controlId=control.dataset.nodeId;this.openDialog("content-control");return;
+      }
       const equation=(event.target as Element).closest<HTMLElement>("[data-word-equation]");
       if(equation?.dataset.nodeId && this.editor.editable && !this.editor.input.composing) {
         event.preventDefault();this.equationId=equation.dataset.nodeId;this.openDialog("edit-equation");return;
@@ -901,6 +908,7 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
         id: "comment",
         label: "新建批注",
         enabled: () => {
+          if(this.drawing.tools.region)return editor.canComment;
           if(this.selectedDrawingIds.length)return editor.canComment&&this.selectedDrawingIds.length===1;
           const range = editor.selection.range;
           return (
@@ -912,7 +920,7 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
         run: () => {
           this.commentsVisible = true;
           editor.annotations.element.style.display = "";
-          editor.annotations.openComposer(this.selectedDrawingIds[0]??this.inlineImageId());
+          editor.annotations.openComposer(this.selectedDrawingIds[0]??this.inlineImageId(),this.drawing.tools.region);
           this.refresh();
         },
       },
@@ -945,13 +953,13 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
         "review-accept",
         "接受全部修订",
         () => editor.review.review("all", "accept"),
-        () => this.state.counts.revisions > 0,
+        () => editor.review.canReview && this.state.counts.revisions > 0,
       ),
       edit(
         "review-reject",
         "拒绝全部修订",
         () => editor.review.review("all", "reject"),
-        () => this.state.counts.revisions > 0,
+        () => editor.review.canReview && this.state.counts.revisions > 0,
       ),
       {
         id: "outline",
@@ -1360,7 +1368,7 @@ export function WordWorkbench(props: WordWorkbenchProps): ReactElement {
                   )}
                 </select>
                 <RibbonStack>
-                  {["directory-scan", "directory-update"].map((id) => tool(id))}
+                  {["insert-toc","directory-scan", "directory-update","remove-toc"].map((id) => tool(id))}
                 </RibbonStack>
               </OfficeRibbonMenu>
             ) : runtime ? wordParityCatalogControl(runtime,id,"","list",true) : undefined
@@ -1378,15 +1386,15 @@ export function WordWorkbench(props: WordWorkbenchProps): ReactElement {
           tab="审阅"
           {...(runtime ? { target: runtime } : {})}
           onError={(error) => runtime?.report(error)}
-          renderCommand={(id) =>
-            id === "wordAcceptMenu"
-              ? tool("review-accept")
-              : id === "wordRejectMenu"
-                ? tool("review-reject")
-                : id === "wordReviewDisplayMenu"
-                  ? tool("review")
-                  : undefined
-          }
+          renderCommand={(id,label,icon) => {
+            const accept = id === "wordAcceptMenu", reject = id === "wordRejectMenu";
+            if(!accept&&!reject&&id!=="wordReviewDisplayMenu")return;
+            const action = accept ? "review-accept" : "review-reject";
+            return <OfficeRibbonMenu label={label} icon={icon} large disabled={disabled}>
+              <RibbonStack>{(accept||reject?[action+"-current",action]:
+                ["review-display-simple","review-display-all","review-display-none","review-display-original","review"]).map(command=>tool(command))}</RibbonStack>
+            </OfficeRibbonMenu>;
+          }}
         />
       ),
     },

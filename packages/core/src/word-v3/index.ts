@@ -7,8 +7,8 @@ export { createWordKernelSession, WordKernelSession, validateWordClipboardConten
 export type { WordKernelSessionOptions, WordNodeTarget, WordFormat, WordParagraphProperties, WordTextRangeEdit } from "./word-session.js";
 export { wordChunkAssetReferences } from "./asset-references.js";
 
-export { createWordFieldLinesResult, createWordTocResult } from "./toc.js";
-export type { WordDirectoryLine, WordTocEntry } from "./toc.js";
+export { tocOptions, tocInstruction, createWordFieldLinesResult, createWordTocResult } from "./toc.js";
+export type { WordDirectoryLine, WordTocEntry, WordTocOptions } from "./toc.js";
 
 export { planWordFieldRefresh, planWordTocRefresh } from "./toc-plan.js";
 export type { WordTocPlan, WordTocField, WordTocNodeChange } from "./toc-plan.js";
@@ -25,3 +25,6 @@ export type { WordDrawingMeasurements } from "./drawing-groups.js";
 export { countWordText, countWordBody } from "./text-counts.js";
 
 export type { EquationInput, WordEquationValue, EditableChart } from "./rich-objects.js";
+
+export type { WordControlInput, WordControlChanges } from "./controls.js";
+export {projectWordRevisionView, type WordRevisionDisplay} from "./revision-view.js";

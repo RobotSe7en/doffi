@@ -1,3 +1,5 @@
+import {referenceBindings, wordReferenceSpecs, WordReferenceDialog} from "./WordReferenceDialogs.js";
+import { WordControlDialog, canFill } from "./WordControlDialog.js";
 import {DrawingAlignMenu,DrawingRotateMenu} from "./WordDrawingActions.js";
 import { WordBreaksMenu, PageSettingsDialog } from "./WordPageSetup.js";
 import { DrawingPropertiesDialog, SelectionPane, changeDrawingOrder } from "./WordDrawingPanel.js";
@@ -35,6 +37,8 @@ async function insertField(r: WordWorkbenchRuntime, instruction: string, result 
 }
 export const wordParityCommandIds: Readonly<Record<string, string>> = {
   proposal: "word-proposal",
+  ...referenceBindings,
+  wordControlMenu:"content-control",
   wordThemeMenu: "theme", wordColorSchemeMenu: "theme-colors", wordFontSchemeMenu: "theme-fonts", wordParaSpacingMenu: "paragraph-spacing",
   "w:groupDrawings":"group-drawings", "w:bringForward":"drawing-forward", "w:sendBackward":"drawing-backward",
   wordWrapMenu:"drawing-properties", wordRotateMenu:"drawing-rotate",wordAlignMenu:"drawing-align",
@@ -50,6 +54,7 @@ export const wordParityCommandIds: Readonly<Record<string, string>> = {
   prevComment:"previous-comment",nextComment:"next-comment",resolveComment:"resolve-comment",deleteComment:"delete-comment",
   "w:wordCount":"word-count",
   "w:insertBlankPage":"blank-page",
+  "w:prevRevision":"previous-revision", "w:nextRevision":"next-revision",
   "w:toggleTrackChanges": "track-changes", "w:protection": "protection", "w:compare": "compare-documents", compareDocx: "compare-documents",
   gridlines: "gridlines", focusMode: "focus-mode", immersiveReader: "immersive-reader", splitWindow: "split-window", "w:outlineView": "outline-arrange",
   zoom100: "zoom100", "zoom:singlePage": "zoom-single", "zoom:multiplePages": "zoom-multiple", "zoom:pageWidth": "zoom-width", "view:pages": "view-pages", "view:continuous": "view-continuous", "view:draft": "view-draft",
@@ -62,6 +67,8 @@ export function wordParitySpecs(r: WordWorkbenchRuntime): readonly WorkbenchComm
     { id: "word-proposal", label: "载入固定示例提案", editing: true,
       enabled: () => selected() && !!r.host().onRequestWordProposal,
       run: async () => { await r.host().onRequestWordProposal?.(wordParityPoint(r)); } },
+    ...wordReferenceSpecs(r),
+    { id: "content-control", label: "内容控件", enabled:()=>canFill(r)&&(!e.editable||selected()),run:()=>{r.controlId=undefined;r.openDialog("content-control");} },
     { id: "word-count", label: "字数统计", active: () => r.statisticsVisible, run: () => {
       r.statisticsVisible = !r.statisticsVisible; r.findVisible = false; r.outlineVisible = false; r.refresh();
     } },
@@ -109,7 +116,17 @@ export function wordParitySpecs(r: WordWorkbenchRuntime): readonly WorkbenchComm
     {id:"insert-date-time",label:"日期和时间",editing:true,enabled:selected,run:()=>r.openDialog("date-time")},
     {id:"blank-page",label:"空白页",editing:true,enabled:selected,run:()=>e.run(()=>{const point=wordParityPoint(r);return e.session.insertBlankPage(point,point.offset);})},
     dialog("insert-bibliography", "插入书目"), dialog("insert-index", "插入索引"), dialog("insert-toa", "插入引文目录"),
-    { id: "track-changes", label: "修订", editing: true, active: () => !!e.session.getStyles().word.metadata.word?.trackChanges, run: () => e.run(() => e.session.setWordOptions({ trackChanges: !e.session.getStyles().word.metadata.word?.trackChanges })) },
+    ...(["simple","all","none","original"] as const).map((mode,index)=>({
+      id:"review-display-"+mode,label:["简单标记","所有标记","无标记","原始状态"][index]!,
+      active:()=>e.canvas.revisionDisplay===mode,run:async()=>{await e.setRevisionDisplay(mode);r.refresh();}
+    })),
+    ...([-1,1] as const).map(step=>({id:step===-1?"previous-revision":"next-revision",label:step===-1?"上一条修订":"下一条修订",
+      enabled:()=>r.state.counts.revisions>0,run:()=>e.review.navigate(step)})),
+    ...(["accept","reject"] as const).map(action=>({id:"review-"+action+"-current",label:action==="accept"?"接受此修订":"拒绝此修订",editing:true,
+      enabled:()=>e.review.canReview&&r.state.counts.revisions>0,run:()=>e.review.current(action)})),
+    { id: "track-changes", label: "修订", editing: true,
+      enabled: () => { const p=e.session.getStyles().word.metadata.word?.protection;return !p?.enforcement||p.edit!=="trackedChanges"; },
+      active: () => { const w=e.session.getStyles().word.metadata.word;return !!w?.trackChanges||!!w?.protection?.enforcement&&w.protection.edit==="trackedChanges"; }, run: () => e.run(() => e.session.setWordOptions({ trackChanges: !e.session.getStyles().word.metadata.word?.trackChanges })) },
     { id: "protection", label: "保护", enabled: () => r.state.mode === "edit", active: () => !!e.session.getStyles().word.metadata.word?.protection?.enforcement, run: () => r.openDialog("protection") },
     { id: "save-default-template", label: "设为默认值", run: () => saveDefaultTemplate(r) },
     view("gridlines", "网格线", "gridlines"), view("focus-mode", "专注", "focusMode"), {id:"outline-arrange",label:"大纲",active:()=>r.outlineArrange,run:()=>{r.outlineArrange=!r.outlineArrange;r.refresh();}}, view("split-window", "拆分", "splitVisible"),
@@ -127,6 +144,7 @@ export function saveDefaultTemplate(r: WordWorkbenchRuntime): void {
 }
 export function WordParityDialogs({ runtime: r }: { readonly runtime: WordWorkbenchRuntime }): ReactElement {
   switch (r.dialog) {
+    case "content-control": return <WordControlDialog runtime={r}/>;
     case "theme": case "theme-colors": case "theme-fonts": return <ThemeDialog key={r.dialog} runtime={r} kind={r.dialog} />;
     case "paragraph-spacing": return <ParagraphSpacingDialog runtime={r} />;
     case "page-borders": return <PageBordersDialog runtime={r} />;
@@ -153,7 +171,7 @@ export function WordParityDialogs({ runtime: r }: { readonly runtime: WordWorkbe
     case "template-settings": return <TemplateDialog runtime={r} />;
     case "document-properties": return <PropertiesDialog runtime={r} />;
     case "protection": return <ProtectionDialog runtime={r} />;
-    default: return <></>;
+    default: return <WordReferenceDialog key={r.dialog} runtime={r}/>;
   }
 }
 function PageBordersDialog({ runtime: r }: { readonly runtime: WordWorkbenchRuntime }): ReactElement {
@@ -175,16 +193,24 @@ function SymbolDialog({ runtime:r }: {readonly runtime:WordWorkbenchRuntime}):Re
   return <WordDialogFrame runtime={r} slot="symbols" title="符号" submitLabel="插入" onSubmit={()=>insertText(r,value)}><div role="group" aria-label="符号库">{["★","☆","✓","×","©","®","™","§","¶","±","÷","∞","α","β","γ","Ω","→","←","↑","↓","℃","€","£","¥"].map(symbol=><button key={symbol} type="button" aria-label={"符号 "+symbol} aria-pressed={value===symbol} onClick={()=>setValue(symbol)}>{symbol}</button>)}</div><WordField label="符号字符" value={value} onChange={setValue}/></WordDialogFrame>;
 }
 function TypographyDialog({ runtime:r,kind }: {readonly runtime:WordWorkbenchRuntime;readonly kind:"ruby"|"drop-cap"|"word-art"}):ReactElement {
-  const [text,setText] = useState(kind==="word-art"?"艺术字":""),[lines,setLines] = useState("3"),[space,setSpace] = useState("6"),[effect,setEffect] = useState(kind==="word-art"?WORDART_PRESETS[0]!.id:"drop");
+  const point=r.editor.selection.ordered()?.[0];
+  const selected=point?r.editor.session.getChunk(point.chunkId)?.nodes.get(point.nodeId):undefined;
+  const previous=selected?.runs?.find(run=>run.from<=point!.offset&&run.to>point!.offset)?.path.find(element=>element.attributes["data-word-ruby"]);
+  const [remove,setRemove]=useState(false);
+  const [text,setText] = useState(kind==="word-art"?"艺术字":previous?.attributes["data-word-ruby-text"]??"");
+  const [lines,setLines] = useState(String(selected?.properties["css:--word-drop-cap-lines"]??3));
+  const [space,setSpace] = useState(String(parseFloat(String(selected?.properties["css:--word-drop-cap-space"]??"6pt"))));
+  const [effect,setEffect] = useState(kind==="word-art"?WORDART_PRESETS[0]!.id:String(selected?.properties["css:--word-drop-cap"]??"drop"));
   const title = kind==="ruby"?"拼音指南":kind==="drop-cap"?"首字下沉":"插入艺术字 (WordArt)";
   return <WordDialogFrame runtime={r} slot={kind} title={title} onSubmit={async()=>{
     const e=r.editor,point=wordParityPoint(r),range=e.selection.ordered();
-    if(kind==="ruby") { if(!range||range[0].chunkId!==range[1].chunkId||range[0].nodeId!==range[1].nodeId||range[0].offset===range[1].offset)throw new DocumentError("InvalidOperation","请选择同一段落中的拼音基文。"); await e.session.insertRuby(range[0],range[0].offset,range[1].offset,text); }
-    else if(kind==="drop-cap")await e.session.formatNode(point,{"--word-drop-cap":effect==="none"?"none":"drop","--word-drop-cap-lines":lines,"--word-drop-cap-space":space+"pt"});
+    if(kind==="ruby") { if(!range||range[0].chunkId!==range[1].chunkId||range[0].nodeId!==range[1].nodeId||range[0].offset===range[1].offset)throw new DocumentError("InvalidOperation","请选择同一段落中的拼音基文。"); if(remove)await e.session.removeRuby(range[0],range[0].offset,range[1].offset);else await e.session.insertRuby(range[0],range[0].offset,range[1].offset,text); }
+    else if(kind==="drop-cap")await e.session.formatNode(point,{"--word-drop-cap":effect,"--word-drop-cap-lines":lines,"--word-drop-cap-space":space+"pt"});
     else {const format:WordFormat=wordCssMarks(WORDART_PRESETS.find(preset=>preset.id===effect)!.properties) as WordFormat;const end=await e.session.pasteContent({anchor:point,focus:point},{version:1,blocks:[{kind:"paragraph",runs:[{text,marks:format}]}]});e.selection.set(point,end);}
   }}>
-    {kind!=="drop-cap"&&<WordField label={kind==="ruby"?"拼音文字":"艺术字文本"} value={text} onChange={setText} required/>}
-    {kind==="drop-cap"?<><WordField label="首字下沉行数" type="number" min={2} max={10} value={lines} onChange={setLines}/><WordField label="距正文 (pt)" type="number" min={0} value={space} onChange={setSpace}/><WordField label="首字下沉设置" value={effect} onChange={setEffect}>{wordOptions([["drop","下沉"],["none","无"]])}</WordField></>:kind==="word-art"?<WordField label="艺术字样式" value={effect} onChange={setEffect}>{wordOptions(WORDART_PRESETS.map(preset=>[preset.id,preset.label]))}</WordField>:null}
+    {kind==="ruby"&&<WordFlag label="移除拼音" checked={remove} onChange={setRemove}/>}
+    {kind!=="drop-cap"&&<WordField label={kind==="ruby"?"拼音文字":"艺术字文本"} value={text} onChange={setText} required={!remove} disabled={remove}/>}
+    {kind==="drop-cap"?<><WordField label="首字下沉行数" type="number" min={2} max={10} value={lines} onChange={setLines}/><WordField label="距正文 (pt)" type="number" min={0} value={space} onChange={setSpace}/><WordField label="首字下沉设置" value={effect} onChange={setEffect}>{wordOptions([["drop","下沉"],["margin","悬挂于边距"],["none","无"]])}</WordField></>:kind==="word-art"?<WordField label="艺术字样式" value={effect} onChange={setEffect}>{wordOptions(WORDART_PRESETS.map(preset=>[preset.id,preset.label]))}</WordField>:null}
   </WordDialogFrame>;
 }
 function TemplateDialog({runtime:r}:{readonly runtime:WordWorkbenchRuntime}):ReactElement {
@@ -293,6 +319,32 @@ function DateTimeDialog({runtime:r}:{readonly runtime:WordWorkbenchRuntime}):Rea
  const [pattern,setPattern]=useState("yyyy-MM-dd"),[automatic,setAutomatic]=useState(true);return <WordDialogFrame runtime={r} slot="date-time" title="日期和时间" onSubmit={()=>automatic?insertField(r,' DATE \\@ "'+pattern+'" '):insertText(r,formatWordDatePicture(new Date(),'DATE \\@ "'+pattern+'"',false))}><WordField label="可用日期格式" value={pattern} onChange={setPattern}>{wordOptions([["yyyy-MM-dd","2026-11-27"],["yyyy年M月d日","2026年11月27日"],["HH:mm:ss","14:30:00"]])}</WordField><WordFlag label="自动更新" checked={automatic} onChange={setAutomatic}/></WordDialogFrame>;
 }
 function CommentNavigationPane({runtime:r}:{readonly runtime:WordWorkbenchRuntime}):ReactElement {
- const roots=r.editor.session.getAnnotations().filter(annotation=>!annotation.replyTo);
- return <aside className="wb-word-comments-pane" role="region" aria-label="文档批注"><header>{roots.length} 条批注<button type="button" onClick={()=>{r.commentsVisible=false;r.editor.annotations.element.style.display="none";r.refresh();}}>关闭批注</button></header>{roots.map(annotation=><button key={annotation.annotationId} type="button" aria-pressed={annotation.annotationId===r.editor.annotations.selectedAnnotationId} onClick={()=>void r.editor.annotations.open(annotation.annotationId).then(()=>r.refresh()).catch(error=>r.report(error))}>{annotation.body}{annotation.status==="resolved"?"（已处理）":""}</button>)}</aside>;
+ const {annotations:threads,session}=r.editor;
+ const [editing,setEditing]=useState<string>(),[body,setBody]=useState("");
+ const roots=session.getAnnotations().filter(annotation=>!annotation.replyTo&&annotation.status!=="closed");
+ const selected=roots.find(item=>item.annotationId===threads.selectedAnnotationId);
+ const center=selected?roots.indexOf(selected):0,first=Math.max(0,Math.min(center-12,roots.length-24));
+ const run=(operation:Promise<unknown>):void=>{void operation.then(()=>{setEditing(undefined);setBody("");r.refresh();}).catch(error=>r.report(error));};
+ return <aside className="wb-word-comments-pane" role="region" aria-label="文档批注">
+    <header>{roots.length} 条批注<button type="button" onClick={()=>{r.commentsVisible=false;threads.element.style.display="none";r.refresh();}}>关闭批注</button></header>
+    {roots.slice(first,first+24).map(annotation=>{
+      const id=annotation.annotationId,active=id===selected?.annotationId;
+      const messages=active?threads.threadMessages(id):[];
+      return <section key={id}><button type="button" aria-pressed={active}
+        onClick={()=>run(threads.open(id))}>{annotation.body||messages[0]?.body||"查看批注"}{annotation.status==="resolved"?"（已处理）":annotation.status==="needs_reanchor"?"（需要重新定位）":""}</button>
+        {active&&<>
+        {messages.map(item=><div key={item.id}>
+          {item.reply&&<p>{"回复："+item.body}</p>}
+          {item.editable&&r.editor.canComment&&<button type="button" onClick={()=>{setEditing(item.id);setBody(item.body);}}>{item.reply?"编辑回复":"编辑批注"}</button>}
+        </div>)}
+        {r.editor.canComment&&<>
+         {annotation.status==="needs_reanchor"&&<button type="button" onClick={()=>run(threads.reanchor(id,r.selectedDrawingIds[0]??r.inlineImageId(),r.drawing.tools.region))}>重新定位到所选内容</button>}
+         <textarea aria-label={editing?"编辑批注内容":"回复批注"} value={body} onChange={event=>setBody(event.currentTarget.value)}/>
+         <button type="button" disabled={!body.trim()} onClick={()=>run(editing?threads.editBody(editing,body):threads.reply(id,body))}>{editing?"保存批注":"发送回复"}</button>
+         {editing&&<button type="button" onClick={()=>{setEditing(undefined);setBody("");}}>取消编辑</button>}
+        </>}
+        </>}
+      </section>;
+    })}
+  </aside>;
 }

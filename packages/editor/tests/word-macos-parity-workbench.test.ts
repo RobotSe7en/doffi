@@ -97,7 +97,9 @@ it("macOS UI-02/wave 2: sort, text/table conversion, table property tabs, contex
     await page.keyboard.press("Escape");
     expect(await page.getByRole("button",{name:"绘制表格",exact:true}).getAttribute("aria-pressed")).toBe("false");
     await page.getByRole("button",{name:"属性",exact:true}).click();const properties=page.getByRole("dialog",{name:"表格属性",exact:true});await properties.getByRole("tab",{name:"单元格",exact:true}).click();expect(await properties.getByLabel("单元格垂直对齐",{exact:true}).isVisible()).toBe(true);expect(await properties.getByLabel("表格布局算法",{exact:true}).isVisible()).toBe(false);await properties.getByLabel("单元格垂直对齐",{exact:true}).selectOption("middle");await properties.getByRole("button",{name:"确定",exact:true}).click();await properties.waitFor({state:"hidden"});
-    await page.locator(".word-v3-body table td").first().click({button:"right"});const menu=page.getByRole("menu",{name:"Word 上下文菜单",exact:true});await menu.getByRole("menuitem",{name:"在下方插入行",exact:true}).click();
+    await page.locator(".word-v3-body table td").first().click({button:"right"});const menu=page.getByRole("menu",{name:"Word 上下文菜单",exact:true});
+    for(const name of ["拆分表格","插入公式…","表格转换成文本…","表格属性…"])expect(await menu.getByRole("menuitem",{name,exact:true}).isEnabled()).toBe(true);
+    await menu.getByRole("menuitem",{name:"在下方插入行",exact:true}).click();
     await page.waitForFunction(()=>(window as any).mac.adapter.handle.editor.canvas.stage.querySelectorAll(".word-v3-body table tr").length===4);
     await page.getByRole("tab",{name:"表格布局",exact:true}).click();await page.getByRole("button",{name:"转换为文本",exact:true}).click();const text=page.getByRole("dialog",{name:"表格转换成文本",exact:true});await text.getByRole("button",{name:"确定",exact:true}).click();await text.waitFor({state:"hidden"});
     await page.waitForFunction(()=>(window as any).mac.adapter.handle.editor.canvas.stage.querySelectorAll(".word-v3-body table").length===0);expect(await page.evaluate(()=>(window as any).mac.errors),await page.evaluate(()=>(window as any).macErrorStacks??[])).toEqual([]);expect(h.errors).toEqual([]);
@@ -1404,3 +1406,78 @@ it("W15 previews math, inserts native OMML, edits the tree by double click and r
    expect(h.errors).toEqual([]);
  }finally{await h.close();}
 });
+
+it("stage 7 Word: notes, bookmarks, captions and content controls use live Ribbon actions and preserve editable stories",async()=>{
+  const h=await openMacParityWorkbench(macosWordDocx(wordParagraph(wordRun("Alpha Beta"))+wordParagraph(wordRun("正文")))),page=h.page;
+  const button=(name:string)=>page.getByRole("button",{name,exact:true});
+  const dialog=(name:string)=>page.getByRole("dialog",{name,exact:true});
+  const confirm=async(name:string)=>{await dialog(name).getByRole("button",{name:"确定",exact:true}).click();await dialog(name).waitFor({state:"hidden"});};
+  try{
+    await page.evaluate(()=>(window as any).mac.select(0,5));
+    await page.getByRole("tab",{name:"插入",exact:true}).click();
+    await button("书签").click();await dialog("书签").getByLabel("书签名",{exact:true}).fill("第一节");await confirm("书签");
+    expect(await page.evaluate(()=>Object.keys((window as any).mac.session.getStyles().word.bookmarkTargets))).toContain("第一节");
+    await page.evaluate(()=>(window as any).mac.select(9));
+    await button("交叉引用").click();await confirm("交叉引用");
+    await button("内容控件").click();
+    const control=dialog("内容控件");
+    expect(await control.getByLabel("控件类型",{exact:true}).locator("option").allTextContents()).toEqual(["纯文本","富文本","复选框","下拉列表","日期"]);
+    await control.getByLabel("控件标题",{exact:true}).fill("收件人");
+    await control.getByLabel("控件值",{exact:true}).fill("李明");
+    await confirm("内容控件");
+    expect(await page.evaluate(()=>(window as any).mac.session.getControls()[0].alias)).toBe("收件人");
+    await page.getByRole("tab",{name:"引用",exact:true}).click();
+    await button("插入脚注").click();
+    await dialog("插入脚注").getByLabel("注释文字",{exact:true}).fill("脚注文字");await confirm("插入脚注");
+    await button("显示备注").click();
+    const text=dialog("显示备注").getByLabel("注释文字",{exact:true});
+    await expect.poll(()=>text.inputValue()).toBe("脚注文字");
+    await text.fill("已修改的脚注");await confirm("显示备注");
+    await button("下一条脚注").click();
+    await expect.poll(()=>page.evaluate(async()=>{const m=(window as any).mac,n=m.session.getNotes()[0];return (await m.session.readNote(n.noteId)).text;})).toBe("已修改的脚注");
+    await button("插入题注").click();
+    await dialog("插入题注").getByLabel("题注文字",{exact:true}).fill("季度对比");await confirm("插入题注");
+    await expect.poll(()=>page.evaluate(()=>(window as any).mac.adapter.handle.editor.canvas.stage.textContent)).toContain("季度对比");
+    const fields=await page.evaluate(()=>{const s=(window as any).mac.session;return s.loadedChunkIds.flatMap((id:string)=>s.getChunk(id).records.filter((r:any)=>r.field==="fields").map((r:any)=>r.value.instruction));});
+    expect(fields.some((name:string)=>/^REF /.test(name))).toBe(true);
+    expect(fields.some((name:string)=>/^SEQ /.test(name))).toBe(true);
+    expect(await page.evaluate(()=>(window as any).mac.errors)).toEqual([]);expect(h.errors).toEqual([]);
+  }finally{await h.close();}
+},30000);
+
+it("stage 7 Word: whole-word wildcards, special characters, Go To and sidebar thread edits preserve source offsets",async()=>{
+  const h=await openMacParityWorkbench(macosWordDocx(wordParagraph(wordRun("alpha alphabet beta")))),page=h.page;
+  try{
+    await page.evaluate(()=>(window as any).mac.adapter.handle.executeCommand("find"));
+    const query=page.getByLabel("Word 查找内容",{exact:true}),pane=page.locator("[data-doffi-word-find]");
+    await query.fill("alpha");
+    await page.getByLabel("全字匹配",{exact:true}).check();
+    await page.getByLabel("下一个匹配").click();
+    await expect.poll(()=>pane.innerText()).toContain("1 / 1 项");
+    await page.getByLabel("使用通配符",{exact:true}).check();
+    await query.fill("a?pha");
+    await page.getByLabel("下一个匹配").click();
+    await expect.poll(()=>pane.innerText()).toContain("1 / 1 项");
+    await query.fill("");await page.getByLabel("特殊字符",{exact:true}).selectOption("^t");
+    expect(await query.inputValue()).toBe("^t");
+    expect(await page.getByLabel("识别特殊字符",{exact:true}).isChecked()).toBe(true);
+    await page.getByRole("tab",{name:"定位",exact:true}).click();
+    await page.getByLabel("定位内容",{exact:true}).fill("1");
+    await page.getByRole("button",{name:"转到",exact:true}).click();
+    await page.getByRole("button",{name:"关闭查找",exact:true}).click();
+    await page.evaluate(async()=>{const m=(window as any).mac,s=m.session,p=m.select(0,5);await s.addAnnotation(await s.createTextAnchor(p,0,5),"原始批注");await m.adapter.handle.editor.idle();});
+    await page.getByRole("tab",{name:"审阅",exact:true}).click();
+    const comments=page.getByRole("region",{name:"文档批注",exact:true});
+    await comments.getByRole("button",{name:"原始批注",exact:true}).click();
+    await comments.getByRole("button",{name:"编辑批注",exact:true}).click();
+    await comments.getByLabel("编辑批注内容",{exact:true}).fill("新批注");
+    await comments.getByRole("button",{name:"保存批注",exact:true}).click();
+    await comments.getByLabel("回复批注",{exact:true}).fill("回复正文");
+    await comments.getByRole("button",{name:"发送回复",exact:true}).click();
+    await expect.poll(()=>comments.innerText()).toContain("回复正文");
+    await page.evaluate(async()=>{const m=(window as any).mac,p=m.select();await m.session.deleteText(p,0,5);await m.adapter.handle.editor.idle();m.select(1,4);});
+    await comments.getByRole("button",{name:"重新定位到所选内容",exact:true}).click();
+    await expect.poll(()=>page.evaluate(()=>(window as any).mac.session.getAnnotations().map((a:any)=>[a.body,a.status,a.range?.from,a.range?.to]))).toEqual([["新批注","open",1,4],["回复正文","open",1,4]]);
+    expect(await page.evaluate(()=>(window as any).mac.errors)).toEqual([]);expect(h.errors).toEqual([]);
+  }finally{await h.close();}
+},30000);

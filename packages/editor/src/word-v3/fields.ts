@@ -1,4 +1,4 @@
-import { DocumentError, planWordFieldRefresh, wordChunkHtml } from "@doffi/core";
+import { DocumentError, planWordFieldRefresh, tocOptions } from "@doffi/core";
 import type { WordChunkView, WordDirectoryLine, WordKernelSession, WordNodeView, WordSourceElement, WordSourceNode, WordStyles } from "@doffi/core";
 import { OffscreenMeasurePool, WordLayoutIndex, wordV3NodePage, wordV3PageLabel, parseXeInstruction, formatIndexField, parseTaInstruction, formatToaField, evaluateBibliographyField, tokenizeWordFieldArgs } from "@doffi/render";
 import type { VirtualizedWordCanvas, WordDomData } from "@doffi/render";
@@ -36,12 +36,12 @@ export class WordV3Fields {
    * changes source until directory text and page labels have converged. */
   async refreshDirectoryField(fieldNodeId: string): Promise<readonly WordDirectoryLine[]> {
     await this.canvas.measureAll();
-    await this.session.ensureChunksLoaded(this.session.getStyles().word.chunks.map(chunk => chunk.chunkId));
     const styles = this.session.getStyles(), views = this.canvas.layout.chunkIds.map(id => this.session.getChunk(id)!);
     const records = this.session.loadedChunkIds.flatMap(id => this.session.getChunk(id)!.records), removed = new Set(records.filter(record => record.field === "fieldRemovals").flatMap(record => record.value as readonly string[]));
     const definitions = new Map<string, WordV3TocField>([...(styles.word.metadata.word?.fields ?? []), ...records.filter(record => record.field === "fields").map(record => record.value as unknown as WordV3TocField)].filter(field => !removed.has(field.nodeId)).map(field => [field.nodeId, field]));
     const field = definitions.get(fieldNodeId), tokens = tokenizeWordFieldArgs(field?.instruction ?? ""), kind = tokens[0]?.toUpperCase(), captionAt = tokens.findIndex(token => token.toLowerCase() === "\\c"), caption = kind === "TOC" && captionAt >= 0 ? tokens[captionAt + 1] : undefined;
     if (!field || !caption && !["INDEX", "TOA", "BIBLIOGRAPHY"].includes(kind ?? "")) throw new DocumentError("InvalidOperation", "The target is not a figure, index, authorities or bibliography directory field.");
+    const display=tocOptions(field.instruction);
     const locations = new Map<string, { chunkId: string; blockId: string; node: WordNodeView; order: number }>();
     let order = 0;
     for (const view of views) for (const block of view.blocks) {
@@ -71,7 +71,7 @@ export class WordV3Fields {
           const args = tokenizeWordFieldArgs(value.instruction), target = locations.get(value.nodeId);
           if (args[0]?.toUpperCase() !== "SEQ" || args[1]?.toLowerCase() !== caption.toLowerCase() || !target?.node.runs || seen.has(target.node.nodeId)) continue;
           seen.add(target.node.nodeId);
-          lines.push({ targetNodeId: target.node.nodeId, text: (paintedText(pool, target.chunkId, target.node.nodeId) ?? nodeText(target.node)).replace(/\ufffc/g, "").trim(), level: 1, pageLabel: page(value.nodeId).pageLabel });
+          lines.push({ targetNodeId: target.node.nodeId, text: (paintedText(pool, target.chunkId, target.node.nodeId) ?? nodeText(target.node)).replace(/\ufffc/g, "").trim(), level: 1, leader:display.leader, ...(display.showPageNumbers?{pageLabel:page(value.nodeId).pageLabel}:{}) });
         }
         return lines;
       }
@@ -89,7 +89,7 @@ export class WordV3Fields {
     return this.runIsolatedRefresh({ styles, views, proposed, plan,
       entries, createPlan: lines => planWordFieldRefresh(views, field, lines),
       candidateStyles: current => ({ ...styles, word: { ...styles.word, metadata: { ...styles.word.metadata, word: { ...styles.word.metadata.word!, fields: [...definitions.values()].filter(value => value.nodeId !== fieldNodeId && !current.removedFieldIds.includes(value.nodeId)).concat(current.field) } } } }),
-      converged: (final, previous) => JSON.stringify(final) === JSON.stringify(previous),
+      converged: (final, previous) => final.length === previous.length && final.every((line,i)=>line.text===previous[i]!.text&&line.pageLabel===previous[i]!.pageLabel),
       commit: lines => this.session.refreshDirectoryField(fieldNodeId, lines), name: "Directory",
     });
   }
@@ -102,9 +102,10 @@ export class WordV3Fields {
     const field = definitions.get(fieldNodeId);
     if (!field || !/^\s*TOC(?:\s|$)/i.test(field.instruction)) throw new DocumentError("InvalidOperation", "The target is not a TOC field.");
     const outlineRange = /\\o\s+(?:"(\d+)-(\d+)"|(\d+)-(\d+))/i.exec(field.instruction), firstLevel = Number(outlineRange?.[1] ?? outlineRange?.[3] ?? 1), lastLevel = Number(outlineRange?.[2] ?? outlineRange?.[4] ?? 9);
+    const display=tocOptions(field.instruction);
     const headings = this.session.readOutline().filter(entry => entry.level >= firstLevel && entry.level <= lastLevel);
     const entries = (layout: WordLayoutIndex): WordV3TocEntry[] => headings.map(entry => ({ targetNodeId: entry.nodeId, text: entry.title, level: entry.level,
-      pageLabel: wordV3PageLabel(this.session, layout, wordV3NodePage(layout, entry.chunkId, entry.nodeId)) }));
+      leader:display.leader, pageLabel: display.showPageNumbers ? wordV3PageLabel(this.session, layout, wordV3NodePage(layout, entry.chunkId, entry.nodeId)) : "" }));
     let proposed = entries(this.canvas.layout), plan = planWordV3TocRefresh(views, field, proposed);
     return this.runIsolatedRefresh({ styles, views, proposed, plan,
       entries: layout => entries(layout), createPlan: lines => planWordV3TocRefresh(views, field, lines),
@@ -129,7 +130,14 @@ export class WordV3Fields {
     let proposed = options.proposed, projectedStyles = options.candidateStyles(options.plan), concurrentChange = false, committing = false;
     let reservation: ReturnType<VirtualizedWordCanvas["reserveMeasurementSpace"]> | undefined, host: HTMLElement | undefined, pool: OffscreenMeasurePool | undefined;
     const conflict = (): DocumentError => new DocumentError("RevisionConflict", `The document changed while the ${options.name === "TOC" ? "TOC" : "directory"} candidate was measured.`);
-    const offChange = this.session.subscribe(() => { concurrentChange = true; if (!committing) { pool?.dispose(); host?.remove(); reservation?.release(); } });
+    let committed=0;
+    const offChange = this.session.subscribe(changed => { if (committing) {
+      // The candidate and command both consume the same immutable source plan.
+      // Only one matching notification may hand its measured pages to the canvas.
+      committed++; if(changed.some(id=>!patched.has(id)))concurrentChange=true;
+      return;
+    }
+    concurrentChange = true; if (!committing) { pool?.dispose(); host?.remove(); reservation?.release(); } });
     const candidate = new Proxy(this.session, { get(target, key) {
       if (key === "getStyles") return () => projectedStyles;
       if (key === "getChunk") return (id: string) => patched.get(id) ?? target.getChunk(id);
@@ -153,11 +161,10 @@ export class WordV3Fields {
         if (options.converged(final, proposed)) {
           // Release the candidate reservation before committed pages can grow.
           reservation.release(); committing = true;
-          const expected = new Map([...patched].map(([id, view]) => [id, wordChunkHtml(view)]));
           await this.run(async () => {
             if (concurrentChange) throw conflict();
             await options.commit(final);
-            if (this.session.getStyles() === styles && layout.chunkIds.every(id => { const view = this.session.getChunk(id); return !!view && (patched.has(id) ? wordChunkHtml(view) === expected.get(id) : view === originals.get(id)); }))
+            if (!concurrentChange && committed===1 && this.session.getStyles() === styles && layout.chunkIds.every(id => { const view = this.session.getChunk(id); return !!view && (patched.has(id) ? view!==originals.get(id) : view === originals.get(id)); }))
               this.canvas.adoptMeasurements(layout.chunkIds.map(id => measuredPool.get(id)!), [...patched.keys()], measuredPool);
           });
           return final;

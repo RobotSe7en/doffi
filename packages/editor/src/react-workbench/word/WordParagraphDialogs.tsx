@@ -40,7 +40,11 @@ export function WordDialogFrame(props: WordDialogFrameProps): ReactElement {
       title={props.title}
       width={props.width ?? "650px"}
       onClose={() => r.closeDialog(props.slot)}
-      selectionKey={() => JSON.stringify(e.selection.range)}
+      selectionKey={() => {
+        const current=e.selection.range;
+        const identity=(p:NonNullable<typeof current>["anchor"])=>p.chunkId.length+"-"+p.chunkId+p.nodeId.length+"-"+p.nodeId+"-"+p.offset;
+        return current?identity(current.anchor)+"/"+identity(current.focus):"";
+      }}
       restoreFocus={(accepted, changed) => {
         if (changed || r.disposed) return;
         const resume = e.input.suspendSelection();

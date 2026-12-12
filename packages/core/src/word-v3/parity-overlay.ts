@@ -8,9 +8,9 @@ import type { DocumentSection } from "../contracts/word-page.js";
 import type { WordRecord, WordStyles, WordSourceNode, WordSharedData } from "./types.js";
 import { setWordStyles } from "./storage.js";
 
-export const wordDocumentOptionKeys = ["pageBackground", "protection", "theme", "properties", "bibliography", "template", "buildingBlocks", "trackChanges", "trackingAuthor", "mirrorMargins", "evenAndOddHeaders", "automaticHyphenation", "bordersDoNotSurroundHeader", "bordersDoNotSurroundFooter"] as const;
+export const wordDocumentOptionKeys = ["footnoteOptions","endnoteOptions","pageBackground", "protection", "theme", "properties", "bibliography", "template", "buildingBlocks", "trackChanges", "trackingAuthor", "mirrorMargins", "evenAndOddHeaders", "automaticHyphenation", "bordersDoNotSurroundHeader", "bordersDoNotSurroundFooter"] as const;
 export type WordDocumentOptions = Partial<Pick<WordMetadata, typeof wordDocumentOptionKeys[number]>> & { readonly title?: string };
-const schema = WordMetadataSchema.pick({ pageBackground:true, protection:true, theme:true, properties:true, bibliography:true, template:true, buildingBlocks:true, trackChanges:true, trackingAuthor:true, mirrorMargins:true, evenAndOddHeaders:true, automaticHyphenation:true, bordersDoNotSurroundHeader:true, bordersDoNotSurroundFooter:true }).extend({title:z.string().max(1024).optional()});
+const schema = WordMetadataSchema.pick({ footnoteOptions:true,endnoteOptions:true, pageBackground:true, protection:true, theme:true, properties:true, bibliography:true, template:true, buildingBlocks:true, trackChanges:true, trackingAuthor:true, mirrorMargins:true, evenAndOddHeaders:true, automaticHyphenation:true, bordersDoNotSurroundHeader:true, bordersDoNotSurroundFooter:true }).extend({title:z.string().max(1024).optional()});
 export function validateWordDocumentOptions(value: WordDocumentOptions): WordDocumentOptions {
   const result = schema.parse(value);
   if (result.template?.target && !/^(?:https?:\/\/[^\s]+|[A-Za-z0-9_][A-Za-z0-9_. -]*\.dotx?)$/i.test(result.template.target)) throw new DocumentError("InvalidOperation","Unsafe document template target.");
@@ -39,6 +39,7 @@ export function overlayWordParity(base: WordStyles, current: WordStyles, records
   const removedRoots=new Set(original.stories.filter(story=>removedStories.has(story.storyId)).map(story=>story.rootNodeId));
   const strip=(node:WordSourceNode):WordSourceNode=>node.kind!=="element"?node:{...node,children:node.children.filter(child=>child.kind==="element"?!removedRoots.has(child.attributes["data-node-id"]??""):child.kind!=="chunks"||!removedRoots.has(child.nodeId??"")).map(strip)};
   if(removedRoots.size)shell=strip(shell);
+  const notes = new Map((original.notes??[]).filter(note=>!removedStories.has(note.storyId)).map(note=>[note.storyId,note]));
   const stories = original.stories.filter(story=>!removedStories.has(story.storyId));
   // Descriptors are ordered by the fixed package chunk index. Only story
   // membership is derived here. Keep live numbering and table hints intact.
@@ -61,7 +62,12 @@ export function overlayWordParity(base: WordStyles, current: WordStyles, records
     } else if (record.field === "storyDefinitions") {
       const story = value.story as WordMetadata["stories"][number], chunkId = String(value.chunkId), descriptor = base.word.chunks.find(chunk=>chunk.chunkId===chunkId);
       if(story && removedStories.has(story.storyId))continue;
-      if (!story || !descriptor || !["header","footer","textBox"].includes(story.kind)) throw new Error("Invalid Word story record.");
+      if (!story || !descriptor || !["header","footer","textBox","footnote","endnote"].includes(story.kind)) throw new Error("Invalid Word story record.");
+      if (value.note) {
+        const note = WordMetadataSchema.shape.notes.unwrap().element.parse(value.note);
+        if (note.kind!==story.kind||note.storyId!==story.storyId) throw new DocumentError("InvalidOperation","脚注或尾注与故事不匹配。");
+        notes.set(note.storyId,note);
+      }
       const existing = stories.findIndex(item=>item.storyId===story.storyId); if (existing < 0) stories.push(story); else stories[existing] = story;
       const ids = storyIds.get(chunkId) ?? [];
       if (!ids.includes(story.storyId)) ids.push(story.storyId);
@@ -83,6 +89,8 @@ export function overlayWordParity(base: WordStyles, current: WordStyles, records
   const word = {...current.word.metadata.word} as WordMetadata;
   for (const key of wordDocumentOptionKeys) { delete (word as unknown as Record<string,unknown>)[key]; if (options[key] !== undefined) (word as unknown as Record<string,unknown>)[key] = options[key]; }
   word.stories = stories;
+  if (notes.size || original.notes) word.notes = [...notes.values()];
+  else delete word.notes;
   const themeChanged = records.some(record => record.field === "documentOptions" && (record.value as {key:string}).key === "theme");
   if (original.nativeContent && word.nativeContent) word.nativeContent = { ...word.nativeContent,
     relationships: original.nativeContent.relationships.filter(relation => !themeChanged || !relation.root || !relation.type.endsWith("/theme")) };
