@@ -104,7 +104,7 @@ function validatePatchOperation(change: AgentPatchOperation): void {
     if (!change || typeof change !== "object")
         fail("A patch operation must be structured data.");
     const allowed: Record<string, readonly string[]> = {
-        wordComment: ["op","nodeId","from","to","body"], wordDrawing: ["op","chunkId","nodeId","changes"],
+        wordControl: ["op","chunkId","nodeId","value"], wordComment: ["op","nodeId","from","to","body"], wordDrawing: ["op","chunkId","nodeId","changes"],
         replaceText: ["op", "nodeId", "chunkId", "from", "to", "text"], formatText: ["op", "nodeId", "chunkId", "from", "to", "format"], paragraph: ["op", "nodeId", "properties"], style: ["op", "nodeId", "styleId"], structure: ["op", "command"], cell: ["op", "sheetId", "row", "column", "cell"], object: ["op", "chunkId", "nodeId", "properties"], notes: ["op", "chunkId", "text"] };
     if (!allowed[change.op])
         fail("Unknown Agent patch command.");
@@ -333,27 +333,47 @@ export async function readSemanticChunk(store: ChunkPackageStore, selector: Sema
         const node = (value: WordNodeView | SlideNodeView): SemanticNode => ({ nodeId: value.nodeId, ...(value.text === undefined ? {} : { text: value.text, itemIds: sliceRuns(projection.runs, value.from ?? 0, value.to ?? 0) }), attributes: { ...value.attributes }, properties: value.properties, ...(value.from === undefined || value.to === undefined ? {} : { marks: projection.marks.filter(mark => mark.from < value.to! && mark.to > value.from!).map(mark => ({ ...mark, from: Math.max(mark.from, value.from!) - value.from!, to: Math.min(mark.to, value.to!) - value.from! })) }), ...("runs" in value && value.runs ? { runs: value.runs } : {}), children: value.children.map(node) });
         if (wordStyles) {
             const view = projectWordChunk(projection, wordStyles);
-            const selected = "nodeIds" in selector ? selector.nodeIds.flatMap(id => {
-                const value = view.nodes.get(id);
-                return value ? [node(value)] : [];
-            }) : "objects" in selector ? selector.objects.nodeIds.map(nodeId => {
-                const value = view.nodes.get(nodeId);
-                if (value) return node(value);
-                // Embedded drawings live in the owning root's record map.
+            let selected: SemanticNode[];
+            if ("objects" in selector) {
+                // Inline controls and drawings have stable IDs but are stored
+                // on their owning root, outside the paragraph tree.
                 const root = wordStyles.word.chunks.find(chunk => chunk.chunkId === id)!.rootNodeId;
-                const records = projection.properties[root] ?? {};
-                for (const [key, raw] of Object.entries(records)) {
-                    if (!key.startsWith("record:drawings:")) continue;
-                    const drawing = (raw as {value: {nodeId:string}}).value;
-                    if (drawing.nodeId !== nodeId) continue;
-                    if (scope) {
-                        const stamp = kernel.registerVersions(id, root)[key];
-                        targets.push({chunkId:id, nodeId, text:[], registers: stamp ? {[key]:stamp} : {}});
-                    }
-                    return {nodeId, attributes:{}, properties:{drawing}, children:[]};
+                const records = new Map<string, SemanticNode>();
+                const wanted = new Set(selector.objects.nodeIds);
+                const versions = scope && kernel.registerVersions(id, root);
+                for (const [key, raw] of Object.entries(projection.properties[root] ?? {})) {
+                    if (!key.startsWith("record:drawings:") && !key.startsWith("record:controls:")) continue;
+                    const record = raw as {field:string;value:{nodeId:string}};
+                    const nodeId = record.value.nodeId;
+                    if (!wanted.has(nodeId)) continue;
+                    const properties: Record<string,KernelValue> = {};
+                    const registers: Record<string,ItemId> = {};
+                    if (versions?.[key]) registers[key] = versions[key]!;
+                    if (record.field === "controls") {
+                        properties.control = record.value;
+                        for (const owner of view.nodes.values()) {
+                            const embed = owner.runs?.find(r => r.embed?.source.attributes["data-node-id"] === nodeId)?.embed;
+                            if (!embed) continue;
+                            properties.content = embed.source as unknown as KernelValue;
+                            const stamp = scope && kernel.registerVersions(id, owner.nodeId).embeds;
+                            if (stamp) registers.embeds = stamp;
+                            break;
+                        }
+                    } else properties.drawing = record.value;
+                    if (scope) targets.push({chunkId:id, nodeId, text:[], registers});
+                    records.set(nodeId, {nodeId, attributes:{}, properties, children:[]});
                 }
-                return fail("Unknown Word object.");
-            }) : view.blocks.map(node);
+                selected = selector.objects.nodeIds.map(nodeId => {
+                    const record = records.get(nodeId);
+                    if (record) return record;
+                    return node(view.nodes.get(nodeId) ?? fail("Unknown Word object."));
+                });
+            } else if ("nodeIds" in selector) {
+                selected = selector.nodeIds.flatMap(id => {
+                    const value = view.nodes.get(id);
+                    return value ? [node(value)] : [];
+                });
+            } else selected = view.blocks.map(node);
             chunks.push({ chunkId: id, nodes: selected, annotations: view.annotations });
         }
         else {
@@ -363,12 +383,17 @@ export async function readSemanticChunk(store: ChunkPackageStore, selector: Sema
         }
         if (scope) {
             const nodes = chunks[chunks.length - 1]!.nodes;
-            nodeTargets(kernel, id, wordStyles && "objects" in selector ? nodes.filter(n => !n.properties.drawing) : nodes, targets);
+            nodeTargets(kernel, id, wordStyles && "objects" in selector ? nodes.filter(n => !n.properties.drawing && !n.properties.control) : nodes, targets);
         }
     }
     return { ...common, chunks };
 }
 export type AgentPatchOperation = {
+    readonly op: "wordControl";
+    readonly chunkId: string;
+    readonly nodeId: string;
+    readonly value: string | boolean;
+} | {
     readonly op: "wordComment";
     readonly nodeId: string;
     readonly from: number;
@@ -517,11 +542,13 @@ export async function buildOpsFromAgentPatch(store: ChunkPackageStore, patch: Ag
                     await word.formatText(change.nodeId, change.from, change.to, change.format as WordFormat);
                 else if (change.op === "wordComment")
                     await word.addAnnotation(await word.createTextAnchor(change.nodeId, change.from, change.to), change.body);
-                else if (change.op === "wordDrawing") {
+                else if (change.op === "wordDrawing" || change.op === "wordControl") {
+                    const field = change.op === "wordDrawing" ? "drawings" : "controls";
                     await word.ensureChunksLoaded([change.chunkId]);
-                    if (!word.getChunk(change.chunkId)!.records.some(r => r.field === "drawings" && (r.value as {nodeId:string}).nodeId === change.nodeId))
-                        fail("Unknown Word drawing in the selected chunk.");
-                    await word.updateDrawing(change.nodeId, change.changes);
+                    if (!word.getChunk(change.chunkId)!.records.some(r => r.field === field && (r.value as {nodeId:string}).nodeId === change.nodeId))
+                        fail("Unknown Word object in the selected chunk.");
+                    if (change.op === "wordControl") await word.setControlValue(change.nodeId, change.value);
+                    else await word.updateDrawing(change.nodeId, change.changes);
                 }
                 else if (change.op === "paragraph")
                     await word.setParagraphProperties(change.nodeId, change.properties);

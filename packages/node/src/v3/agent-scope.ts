@@ -142,7 +142,7 @@ export function attachConditions(scope: AgentReadScope, operations: readonly OpE
         const node = "nodeId" in source ? targets.get(key(op.chunkId, source.nodeId)) : undefined;
         const owner = node ? { nodeId: node.nodeId } : {};
         if (p.kind === "map-set" || p.kind === "map-delete") {
-            const target = source.op === "wordDrawing" && node?.registers[p.key] ? node : targets.get(key(op.chunkId, p.nodeId));
+            const target = (source.op === "wordDrawing" || source.op === "wordControl") && node?.registers[p.key] ? node : targets.get(key(op.chunkId, p.nodeId));
             if (target) return { ...op, condition: { nodeId: p.nodeId, previous: target.registers[p.key] ?? null } };
         }
         if (p.kind === "text-delete") return { ...op, condition: { ...owner, spans: p.spans } };

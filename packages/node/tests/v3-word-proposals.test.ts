@@ -114,3 +114,62 @@ it("anchors a reviewed Word comment to the original characters after concurrent 
   ]);
   await reviewer.dispose();
 });
+
+it("authorizes an inline Word control by its permanent ID and accepts both value and display in one review", async () => {
+  const store = await syntheticWordV3EditorStore(4),
+    clientOptions = { inlineFallback: true };
+  const author = createWordKernelSession({
+    store,
+    actorId: "human",
+    clientOptions,
+  });
+  await author.open();
+  const chunkId = "s0.c0",
+    nodeId = await author.insertControl("p0", 0, {
+      kind: "checkBox",
+      alias: "确认",
+    });
+  await author.flush();
+  await author.dispose();
+  const read = await readSemanticChunk(
+    store,
+    { objects: { chunkId, nodeIds: [nodeId] } },
+    { concurrency: "scoped" },
+  );
+  expect(read.chunks[0]!.nodes[0]!.properties.control).toMatchObject({
+    checked: false,
+  });
+  const result = await buildOpsFromAgentPatch(
+    store,
+    {
+      documentId: read.documentId,
+      versionVector: read.versionVector,
+      operations: [{ op: "wordControl", chunkId, nodeId, value: true }],
+    },
+    {
+      actorId: "bot",
+      agentRunId: "fill",
+      concurrency: "scoped",
+      scope: read.scope,
+    },
+  );
+  expect(result.operations).toHaveLength(3);
+  expect(result.operations.slice(0,2).every(op => !!op.condition?.previous)).toBe(true);
+  expect(result.operations[2]?.payload).toMatchObject({kind:"map-set",key:expect.stringMatching(/^word-command:/)});
+  await appendOps(store, result.operations);
+  const reviewer = createWordKernelSession({
+    store,
+    actorId: "reviewer",
+    clientOptions,
+  });
+  await reviewer.open();
+  expect(reviewer.getControls()[0]?.checked).toBe(false);
+  await reviewer.acceptBranch("sug:fill");
+  expect(reviewer.getControls()[0]?.checked).toBe(true);
+  const text = reviewer
+    .getChunk(chunkId)!
+    .nodes.get("p0")!
+    .runs?.find((r) => r.embed)?.embed?.source.children;
+  expect(text).toEqual([{ kind: "text", text: "☒" }]);
+  await reviewer.dispose();
+});
