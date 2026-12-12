@@ -722,3 +722,33 @@ it("edits modern threads and classic notes through the Excel ribbon and reopens 
     expect(errors).toEqual([]);
   }finally{await page.close();}
 },90000);
+
+it("writes page setup from the Workbook dialog through the real XLSX Worker",async()=>{
+  const {page,errors}=await open("Excel");
+  try{
+    await workbookAddress(page,"B2:F30");
+    await workbenchTab(page,"页面布局");
+    await page.getByRole("button",{name:"打印区域",exact:true}).click();
+    const panel=page.getByRole("dialog",{name:"页面设置"});
+    await panel.getByLabel("纸张大小").selectOption("Letter");
+    await panel.getByLabel("打印方向").selectOption("landscape");
+    await panel.getByRole("button",{name:"使用当前选区"}).click();
+    await panel.getByLabel("顶端标题行").fill("1:2");
+    await panel.getByLabel("左端标题列").fill("A:B");
+    await panel.getByLabel("分页前行号").fill("21");
+    await panel.getByLabel("打印网格线").check();
+    await panel.getByLabel("调整为指定页数").check();
+    await panel.getByRole("button",{name:"确定",exact:true}).click();
+    await panel.waitFor({state:"hidden"});
+    const bytes=await download(page,"XLSX"), store=new InMemoryWorkbookChunkStore();
+    await importXlsxToChunkedPackage(bytes,store,{documentId:"workbook-v3"});
+    const s=createWorkbookKernelSession({store,actorId:"reader",clientOptions:{inlineFallback:true}});
+    try{
+      await s.open();
+      expect(s.getStyles().workbook.sheets[0]!.metadata).toMatchObject({print:{
+        orientation:"landscape",gridLines:true,scale:{kind:"fit",width:1,height:0},paper:{widthPt:612,heightPt:792},
+        areas:[{from:{row:1,column:1},to:{row:29,column:5}}],repeatRows:{from:0,to:1},repeatColumns:{from:0,to:1},rowBreaks:[{before:20}]}});
+    }finally{await s.dispose();}
+    expect(errors).toEqual([]);
+  }finally{await page.close();}
+},90000);

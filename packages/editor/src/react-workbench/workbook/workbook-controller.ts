@@ -108,6 +108,7 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
       await this.editor.surface.scrollToCell(target.range.from.row,target.range.from.column);
     }
   }
+  printDialog = false;
   zoomDialog = false;
   seriesDialog = false;
   axisDialog: WorkbookAxisSnapshot | null = null;
@@ -817,6 +818,15 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
       () => state().sheets.length > 1,
     );
     add("zoom", "缩放", () => { this.zoomDialog = true; this.notify(); }, false);
+    whole("print-settings","页面设置",()=>{this.printDialog=true;this.notify();});
+    add("preview","普通",async()=>{
+      this.commentPanel=null;
+      this.findOpen=false;
+      this.editor.previewFormat(undefined);
+      const {row,column}=this.state.selection.to;
+      await this.editor.surface.scrollToCell(row,column);
+      this.focusGrid();
+    },false);
     add("zoom100", "100%", () => { editor.surface.setZoom(1); this.notify(); }, false);
     add("comments","显示批注",()=>{
       const current=this.commentAt() ?? this.comments()[0];

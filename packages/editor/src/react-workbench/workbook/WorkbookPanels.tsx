@@ -1,3 +1,4 @@
+import { WorkbookPrintDialog } from "./WorkbookPrintDialog.js";
 import { useState } from "react";
 import type { ReactElement } from "react";
 import { DocumentError } from "@doffi/core";
@@ -561,6 +562,7 @@ export function WorkbookDialogs({
           c.notify();
         }}
       />
+      {c.printDialog && <WorkbookPrintDialog controller={c}/>}
       <WorkbookSheetDialog
         open={c.sheetDialog}
         session={c.session}

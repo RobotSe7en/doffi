@@ -1,3 +1,4 @@
+import { builtInPrintNames,writePrintProperties,writePrintOptions } from "./print-patch.js";
 import { patchWorksheetAxisSizes } from "./axis-patch.js";
 import { DocumentError, rewriteWorkbookFormula, projectWorkbookV3Preview, workbookV3SheetMetadata, excelColumnWidthPixels } from "@doffi/core";
 import type { DocumentReadLimits, WorkbookCoordinate, WorkbookDefinedName, WorkbookSheet, WorkbookTable, WorkbookV3Cell, WorkbookV3SharedData, WorkbookV3Sheet, WorkbookV3AxisSize } from "@doffi/core";
@@ -45,7 +46,7 @@ function movedRange(source: string, edit: AxisEdit): string | undefined {
   const one = address({ ...from, [edit.axis]: first }), two = address({ ...to, [edit.axis]: last }); return one === two ? one : one + ":" + two;
 }
 function applyPatches(source: string, patches: readonly Patch[]): string {
-  const sorted = [...patches].sort((one, two) => one.start - two.start || two.end - one.end), accepted: Patch[] = [];
+  const sorted = [...patches].sort((one, two) => one.start - two.start || Number(one.start !== one.end)-Number(two.start !== two.end) || two.end - one.end), accepted: Patch[] = [];
   for (const patch of sorted) {
     const previous = accepted[accepted.length - 1];
     if (previous && patch.start < previous.end) { if (patch.end <= previous.end) continue; invalid("Overlapping native structural patches."); }
@@ -159,7 +160,7 @@ function refreshCounts(source: string, limits: DocumentReadLimits): string {
 }
 
 const worksheetOrder = ["sheetPr", "dimension", "sheetViews", "sheetFormatPr", "cols", "sheetData", "sheetCalcPr", "sheetProtection", "protectedRanges", "scenarios", "autoFilter", "sortState", "dataConsolidate", "customSheetViews", "mergeCells", "phoneticPr", "conditionalFormatting", "dataValidations", "hyperlinks", "printOptions", "pageMargins", "pageSetup", "headerFooter", "rowBreaks", "colBreaks", "customProperties", "cellWatches", "ignoredErrors", "smartTags", "drawing", "legacyDrawing", "legacyDrawingHF", "picture", "oleObjects", "controls", "webPublishItems", "tableParts", "extLst"];
-function patchWorksheetMetadata(source: string, sheet: WorkbookV3Sheet, limits: DocumentReadLimits): string {
+function patchWorksheetMetadata(source: string, sheet: WorkbookV3Sheet, limits: DocumentReadLimits, axisChanged=false): string {
   const metadata = sheet.metadata as unknown as WorkbookSheet | undefined; if (!metadata) return source;
   const stream = parser(source, limits), slots: { name: string; start: number; end: number }[] = [];
   let depth = 0, prefix = "", rootHead = "", rootEnd = -1, slot: typeof slots[number] | undefined;
@@ -170,6 +171,11 @@ function patchWorksheetMetadata(source: string, sheet: WorkbookV3Sheet, limits: 
     const at = slots.find(slot => worksheetOrder.indexOf(slot.name) > worksheetOrder.indexOf(name))?.start ?? rootEnd;
     patches.push({ start: old?.start ?? at, end: old?.end ?? at, text: written });
   };
+  if (sheet.printVersion && metadata.print) {
+    const prior=slots.find(s=>s.name==="sheetPr");
+    const container=xml(encodeUtf8(rootHead+(prior?source.slice(prior.start,prior.end):"<"+prefix+"sheetPr/>")+"</"+prefix+"worksheet>"),"worksheet-properties.xml",limits,{nodes:0});
+    replace("sheetPr",writePrintProperties(child(container,"sheetPr",S)!,metadata.print));
+  }
   replace("autoFilter", metadata.autoFilter ? autoFilter(metadata.autoFilter).replace(/<(\/?)([A-Za-z][\w.-]*)/g, (_all, slash: string, name: string) => `<${slash}${prefix}${name}`) : "");
   replace("mergeCells", metadata.merges.length ? `<${prefix}mergeCells count="${metadata.merges.length}">${metadata.merges.map(range => `<${prefix}mergeCell ref="${rangeRef(range)}"/>`).join("")}</${prefix}mergeCells>` : "");
   const old = slots.find(slot => slot.name === "sheetViews");
@@ -184,6 +190,8 @@ function patchWorksheetMetadata(source: string, sheet: WorkbookV3Sheet, limits: 
     for (const selection of elements(view, "selection", S)) setXmlAttr(selection, " pane", activePane);
   } else for (const selection of elements(view, "selection", S)) deleteXmlAttr(selection, " pane");
   replace("sheetViews", serializeXml(views, undefined, S));
+  if ((sheet.printVersion || axisChanged && (metadata.print?.rowBreaks.length || metadata.print?.columnBreaks.length || slots.some(s=>s.name==="rowBreaks" || s.name==="colBreaks"))) && metadata.print) writePrintOptions(metadata.print,prefix,replace);
+  patches.sort((a,b)=>a.start-b.start || (a.end-a.start)-(b.end-b.start));
   return applyPatches(source, patches);
 }
 
@@ -337,7 +345,16 @@ export function patchWorkbookStructure(files: Map<string, Uint8Array>, value: Wo
   }
   let defined = definitions;
   const currentNames = shared.definedNames as unknown as readonly WorkbookDefinedName[] | undefined;
-  if (currentNames?.length && !defined) { defined = node("definedNames", S, root, {}); const at = root.content.findIndex(item => typeof item !== "string" && item.name === "calcPr" && item.uri === S); root.content.splice(at < 0 ? root.content.length : at, 0, defined); }
+  const printNames=sheets.flatMap(({sheet},index)=>{
+    if (!sheet.printVersion) return [];
+    const print=workbookV3SheetMetadata(sheet).print;
+    if (!print) return [];
+    if (defined) defined.content.splice(0,defined.content.length,...defined.content.filter(n=>typeof n==="string" ||
+      attr(n,"localSheetId","")!==String(index) || !["_xlnm.Print_Area","_xlnm.Print_Titles"].includes(attr(n,"name","")??"")));
+    return builtInPrintNames(sheet.name,print).flatMap(([name,value])=>value?[{index,name,value}]:[]);
+  });
+  if ((currentNames?.length || printNames.length) && !defined) { defined = node("definedNames", S, root, {}); const at = root.content.findIndex(item => typeof item !== "string" && item.name === "calcPr" && item.uri === S); root.content.splice(at < 0 ? root.content.length : at, 0, defined); }
+  for (const {index,name,value} of printNames) defined!.content.push(node("definedName",S,defined!,{name,localSheetId:String(index)},[value]));
   for (const name of currentNames ?? []) {
     const scope = name.sheetId === undefined ? undefined : sheets.findIndex(item => item.sheet.sheetId === name.sheetId); if (scope === -1) continue;
     defined!.content.push(node("definedName", S, defined!, { name: xstring(name.name), ...(scope !== undefined ? { localSheetId: String(scope) } : {}), ...(name.hidden ? { hidden: "1" } : {}), ...(name.description ? { comment: xstring(name.description) } : {}) }, [name.expression.replace(/^=/, "")]));
@@ -374,7 +391,7 @@ export function patchWorkbookStructure(files: Map<string, Uint8Array>, value: Wo
     const inserted = insertedAxisDimensions(sheet,shared.axisEdits ?? []);
     const streamed = "nativeRows" in sheet && !!sheet.nativeRows && !sheet.sourceNativePart;
     if (streamed) insertedRows.set(sheet.nativePart, inserted.filter(size=>size.axis==="row"));
-    files.set(sheet.nativePart, encodeUtf8(patchWorksheetAxisSizes(patchWorksheetMetadata(source, sheet, limits), streamed ? inserted.filter(size=>size.axis==="column") : inserted)));
+    files.set(sheet.nativePart, encodeUtf8(patchWorksheetAxisSizes(patchWorksheetMetadata(source, sheet, limits, edits.some(edit=>edit.sheetId===sheet.sheetId)), streamed ? inserted.filter(size=>size.axis==="column") : inserted)));
   }
   files.set("[Content_Types].xml", encodeUtf8(serializeXml(types)));
   const reachable = reachableParts(files, limits);

@@ -1,3 +1,4 @@
+import { changePrint } from "./print.js";
 import { cloneWorkbookComments, editWorkbookComments, commentEditSchema, type WorkbookV3CommentEdit } from "./comments.js";
 import { structureCommand, structureProposal, rebaseSuggestion } from "./structure-proposals.js";
 import type { WorkbookStructureCommand, WorkbookStructureProposalOptions, WorkbookSuggestionAnchor, WorkbookProposalOrigin } from "./structure-proposals.js";
@@ -1018,6 +1019,12 @@ export class WorkbookKernelSession {
         const overlaps = (r: typeof range): boolean => r.from.row <= to.row && r.to.row >= from.row && r.from.column <= to.column && r.to.column >= from.column;
         await this.structuralEdit(catalog => ({ ...catalog, ...(centerStyles ? { styles: centerStyles } : {}), ...(centerModel ? { cellStyles: centerModel, themeCss: centerTheme! } : {}), sheets: catalog.sheets.map(s => { if (s.sheetId !== range.sheetId) return s; const metadata = workbookV3SheetMetadata(s), merges = metadata.merges.filter(r => !overlaps({ ...r, sheetId: s.sheetId })); for (const prior of metadata.merges.filter(r => overlaps({ ...r, sheetId: s.sheetId }))) if (merge && (prior.from.row < from.row || prior.from.column < from.column || prior.to.row > to.row || prior.to.column > to.column)) throw new Error("A merge cannot partially overlap another merge."); return { ...s, metadata: { ...metadata, merges: merge ? [...merges, { from, to }] : merges } as unknown as KernelValue }; }) }), at => merge && at.sheetId === range.sheetId && at.row >= from.row && at.row <= to.row && at.column >= from.column && at.column <= to.column && (at.row !== from.row || at.column !== from.column) ? { ...at, cell: { value: null, ...(at.cell.styleId !== undefined ? { styleId: at.cell.styleId } : {}) } } : at, { kind: "scope", range }, () => centerCell ? [centerCell] : []);
     }
+    setPrintSettings(sheetId:string,print:import("../contracts/workbook.js").WorkbookPrint,version:string|null=this.engine.sheet(sheetId).printVersion??null):Promise<void> {
+        const command=structureCommand({kind:"print",sheetId,print,version});
+        if (this.options.actorKind==="agent") return this.proposeStructure(command);
+        if (command.kind!=="print") throw new Error("Invalid print command.");
+        return this.mutate(()=>this.structuralEdit(catalog=>changePrint(catalog,sheetId,command.print,version)));
+    }
     setFreeze(sheetId: string, rows: number, columns: number): Promise<void> {
         if (this.options.actorKind === "agent") return this.proposeStructure({ kind: "freeze", sheetId, rows, columns });
         return this.mutate(() => this.setFreezeNow(sheetId, rows, columns));
@@ -1969,6 +1976,7 @@ export class WorkbookKernelSession {
      * supplies a trusted catalog, source part, or executable transaction. */
     private async collectStructure(command: WorkbookStructureCommand): Promise<void> {
         switch (command.kind) {
+            case "print":return this.structuralEdit(catalog=>changePrint(catalog,command.sheetId,command.print,command.version));
             case "comment": return this.structuralEdit(catalog=>editWorkbookComments(catalog,command));
             case "axis": return this.changeAxisNow(command.sheetId, command.axis, command.action, command.index, command.count, command.formatSource);
             case "merge": return this.changeMergeNow({ sheetId: command.sheetId, ...command.range }, command.merge, command.coveredContent, command.center);

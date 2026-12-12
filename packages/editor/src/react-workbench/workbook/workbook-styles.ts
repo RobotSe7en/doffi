@@ -13,6 +13,10 @@ export const workbookWorkbenchStyles: string = `
 .doffi-wb-root .wb-comments button[type=submit]:enabled { color:white; background:#107c41 }
 .doffi-wb-root .wb-comments p { white-space:pre-wrap; user-select:text }
 .doffi-wb-root .wb-comment-tip { position:absolute; max-height:120px; width:236px; overflow:hidden; overflow-wrap:anywhere; z-index:6; box-shadow:0 4px 12px #0002; pointer-events:none }
+.doffi-wb-root .wb-book-print fieldset { display:flex; flex-wrap:wrap; gap:10px 16px; border:1px solid #ddd; padding:12px; margin:0 0 10px; }
+.doffi-wb-root .wb-book-print label { display:flex; align-items:center; gap:6px }
+.doffi-wb-root .wb-book-print input[type=number] { width:64px }
+.doffi-wb-root .wb-book-print input:not([type]) { width:136px }
 .doffi-wb-root .wb-book-layout {
   display: flex;
   flex: 1;
