@@ -8,6 +8,17 @@ export class BitSet {
     get(index: number): boolean { this.check(index); return !!(this.words[index >>> 5]! & 1 << (index & 31)); }
     set(index: number, value = true): void { this.check(index); const offset = index >>> 5, mask = 1 << (index & 31); this.words[offset] = value ? this.words[offset]! | mask : this.words[offset]! & ~mask; }
     clear(): void { this.words.fill(0); }
+    *indices(): IterableIterator<number> {
+        for (let word = 0; word < this.words.length; word++) {
+            let bits = this.words[word]!;
+            while (bits) {
+                const bit = 31 - Math.clz32(bits & -bits), index = word * 32 + bit;
+                if (index < this.length)
+                    yield index;
+                bits = (bits & (bits - 1)) >>> 0;
+            }
+        }
+    }
     private check(i: number): void {
         if (!Number.isInteger(i) || i < 0 || i >= this.length)
             throw new Error("Bitset index out of range.");

@@ -20,25 +20,24 @@ export class ColumnarWorkbookStore {
     readonly columnWidths = new Map<string, FenwickTree>();
     private readonly baseRowHeights = new Map<string, Map<number, number>>();
     private readonly measuredRows = new Map<string, Map<number, number>>();
+    private readonly columnSizes = new Map<string, Map<number, number>>();
     revision = 0;
-    constructor(public shared: WorkbookV3SharedData, readonly maximumDigitWidthPx = 7) {
+    constructor(public shared: WorkbookV3SharedData, public maximumDigitWidthPx = 7, public minimumRowHeightPx = 0) {
         this.strings = new StringInternPool(shared.strings);
         this.styles = new StyleTable(shared.styles);
         for (const sheet of shared.sheets) {
             const baseHeights = new Map<number, number>();
             this.baseRowHeights.set(sheet.sheetId, baseHeights);
             this.measuredRows.set(sheet.sheetId, new Map());
+            this.columnSizes.set(sheet.sheetId, new Map());
             this.hiddenRows.set(sheet.sheetId, new BitSet(sheet.rowCount));
             this.filteredRows.set(sheet.sheetId, new BitSet(sheet.rowCount));
-            this.rowHeights.set(sheet.sheetId, new FenwickTree(sheet.rowCount, sheet.defaultRowHeight ?? 20));
-            this.columnWidths.set(sheet.sheetId, new FenwickTree(sheet.columnCount, sheet.defaultColumnWidth ?? 64));
+            this.rowHeights.set(sheet.sheetId, new FenwickTree(sheet.rowCount, this.defaultRowHeight(sheet)));
             const metadata = sheet.metadata as unknown as import("../contracts/workbook.js").WorkbookSheet | undefined, hiddenColumns = new BitSet(sheet.columnCount), measured = new FenwickTree(sheet.columnCount, sheet.defaultColumnWidth ?? (metadata ? excelColumnWidthPixels(metadata.defaultColumnWidth, maximumDigitWidthPx, metadata.defaultColumnWidthUnit) : 64));
+            this.columnWidths.set(sheet.sheetId, new FenwickTree(sheet.columnCount, measured.defaultSize));
             this.hiddenColumns.set(sheet.sheetId, hiddenColumns);
             this.measurementColumnWidths.set(sheet.sheetId, measured);
             if (metadata) {
-                if (sheet.defaultColumnWidth === undefined)
-                    for (let column = 0; column < sheet.columnCount; column++)
-                        this.columnWidths.get(sheet.sheetId)!.set(column, measured.defaultSize);
                 const rows = this.rowHeights.get(sheet.sheetId)!, columns = this.columnWidths.get(sheet.sheetId)!;
                 if (metadata.defaultRowsHidden)
                     for (let row = 0; row < sheet.rowCount; row++) {
@@ -50,7 +49,7 @@ export class ColumnarWorkbookStore {
                         if (run.heightPt !== undefined) baseHeights.set(row, run.heightPt / .75);
                         const hidden = run.hidden ?? metadata.defaultRowsHidden ?? false;
                         this.hiddenRows.get(sheet.sheetId)!.set(row, hidden);
-                        rows.set(row, hidden ? 0 : run.heightPt !== undefined ? run.heightPt / .75 : sheet.defaultRowHeight ?? 20);
+                        rows.set(row, hidden ? 0 : run.heightPt !== undefined ? run.heightPt / .75 : this.defaultRowHeight(sheet));
                     }
                 for (const run of metadata.columnDimensions ?? [])
                     for (let column = run.from; column <= Math.min(run.to, sheet.columnCount - 1); column++) {
@@ -68,6 +67,50 @@ export class ColumnarWorkbookStore {
         }
         for (const size of shared.axisSizes ?? []) { if (size.pixels === null) this.resetAxisSize(size.sheetId, size.axis, size.index); else this.setAxisSize(size.sheetId, size.axis, size.index, size.pixels); if (size.hidden !== undefined) this.setAxisHidden(size.sheetId, size.axis, size.index, size.hidden); }
     }
+    private defaultRowHeight(
+      sheet: WorkbookV3SharedData["sheets"][number],
+    ): number {
+      const metadata = sheet.metadata as unknown as
+        | { defaultRowHeightCustom?: boolean }
+        | undefined;
+      return Math.max(
+        sheet.defaultRowHeight ?? 20,
+        metadata?.defaultRowHeightCustom ? 0 : this.minimumRowHeightPx,
+      );
+    }
+    /** Transient font measurements change projection axes, never persisted cells or history. */
+    setLayoutMetrics(maximumDigitWidthPx: number, minimumRowHeightPx: number): void {
+        const columnMetricsChanged = this.maximumDigitWidthPx !== maximumDigitWidthPx;
+        this.maximumDigitWidthPx = maximumDigitWidthPx;
+        this.minimumRowHeightPx = minimumRowHeightPx;
+        for (const sheet of this.shared.sheets) {
+            const id = sheet.sheetId, rows = this.rowHeights.get(id)!, bases = this.baseRowHeights.get(id)!, measured = this.measuredRows.get(id)!;
+            const rowHeight = this.defaultRowHeight(sheet);
+            if (rows.defaultSize !== rowHeight) {
+                const fixed = new Set([...bases.keys(), ...measured.keys(), ...this.hiddenRows.get(id)!.indices(), ...this.filteredRows.get(id)!.indices()]);
+                rows.setDefaultSize(rowHeight, fixed);
+                for (const [row, height] of measured)
+                    this.setMeasuredRowHeight(id, row, height);
+            }
+            if (!columnMetricsChanged) continue;
+            const metadata = sheet.metadata as unknown as import("../contracts/workbook.js").WorkbookSheet | undefined;
+            const widths = this.measurementColumnWidths.get(id)!, columns = this.columnWidths.get(id)!, sizes = this.columnSizes.get(id)!, nativeWidths = new Map<number, number>();
+            const defaultWidth = sheet.defaultColumnWidth ?? (metadata ? excelColumnWidthPixels(metadata.defaultColumnWidth, maximumDigitWidthPx, metadata.defaultColumnWidthUnit) : 64);
+            for (const run of metadata?.columnDimensions ?? [])
+                if (run.width !== undefined)
+                    for (let column = run.from; column <= Math.min(run.to, sheet.columnCount - 1); column++)
+                        nativeWidths.set(column, excelColumnWidthPixels(run.width, maximumDigitWidthPx));
+            const fixed = new Set([...nativeWidths.keys(), ...sizes.keys(), ...this.hiddenColumns.get(id)!.indices()]);
+            widths.setDefaultSize(defaultWidth, fixed);
+            columns.setDefaultSize(defaultWidth, fixed);
+            for (const column of fixed) {
+                const width = sizes.get(column) ?? nativeWidths.get(column) ?? defaultWidth;
+                widths.set(column, width);
+                columns.set(column, this.hiddenColumns.get(id)!.get(column) ? 0 : width);
+            }
+        }
+        this.revision++;
+    }
     updateAppearance(shared: WorkbookV3SharedData): void {
         this.shared = shared;
         this.styles = new StyleTable(shared.styles);
@@ -80,15 +123,16 @@ export class ColumnarWorkbookStore {
             const run = metadata?.rowDimensions.find(run => run.from <= index && run.to >= index), hidden = run?.hidden ?? metadata?.defaultRowsHidden ?? false;
             const bases = this.baseRowHeights.get(sheetId)!; if (run?.heightPt === undefined) bases.delete(index); else bases.set(index, run.heightPt / .75);
             this.hiddenRows.get(sheetId)!.set(index, hidden);
-            this.rowHeights.get(sheetId)!.set(index, hidden || this.filteredRows.get(sheetId)!.get(index) ? 0 : run?.heightPt !== undefined ? run.heightPt / .75 : Math.max(sheet.defaultRowHeight ?? 20, this.measuredRows.get(sheetId)!.get(index) ?? 0));
+            this.rowHeights.get(sheetId)!.set(index, hidden || this.filteredRows.get(sheetId)!.get(index) ? 0 : run?.heightPt !== undefined ? run.heightPt / .75 : Math.max(this.defaultRowHeight(sheet), this.measuredRows.get(sheetId)!.get(index) ?? 0));
         } else {
+            this.columnSizes.get(sheetId)!.delete(index);
             const run = metadata?.columnDimensions.find(run => run.from <= index && run.to >= index), widths = this.measurementColumnWidths.get(sheetId)!, width = run?.width === undefined ? widths.defaultSize : excelColumnWidthPixels(run.width, this.maximumDigitWidthPx);
             widths.set(index, width); this.hiddenColumns.get(sheetId)!.set(index, !!run?.hidden); this.columnWidths.get(sheetId)!.set(index, run?.hidden ? 0 : width);
         }
         this.revision++;
     }
     setAxisSize(sheetId: string, axis: "row" | "column", index: number, pixels: number): void {
-        const sheet = this.sheet(sheetId), maximum = axis === "row" ? 409 / .75 : excelColumnWidthPixels(255, this.maximumDigitWidthPx);
+        const sheet = this.sheet(sheetId), maximum = axis === "row" ? 409 / .75 : 1785;
         if (!["row", "column"].includes(axis) || !Number.isInteger(index) || index < 0 || index >= (axis === "row" ? sheet.rowCount : sheet.columnCount) || !Number.isFinite(pixels) || pixels < 0 || pixels > maximum) throw new Error("Invalid workbook axis size.");
         if (axis === "row") {
             this.baseRowHeights.get(sheetId)!.set(index, pixels);
@@ -96,7 +140,7 @@ export class ColumnarWorkbookStore {
             this.rowHeights.get(sheetId)!.set(index, this.filteredRows.get(sheetId)!.get(index) ? 0 : pixels);
         } else {
             this.hiddenColumns.get(sheetId)!.set(index, pixels === 0);
-            if (pixels > 0) this.measurementColumnWidths.get(sheetId)!.set(index, pixels);
+            if (pixels > 0) { this.columnSizes.get(sheetId)!.set(index, pixels); this.measurementColumnWidths.get(sheetId)!.set(index, pixels); }
             this.columnWidths.get(sheetId)!.set(index, pixels);
         }
         this.revision++;
@@ -122,7 +166,7 @@ export class ColumnarWorkbookStore {
             return;
         this.measuredRows.get(sheetId)!.set(row, pixels);
         if (!this.filteredRows.get(sheetId)!.get(row))
-            this.rowHeights.get(sheetId)!.set(row, Math.max(sheet.defaultRowHeight ?? 20, pixels));
+            this.rowHeights.get(sheetId)!.set(row, Math.max(this.defaultRowHeight(sheet), pixels));
     }
     sheet(id: string) {
         const result = this.shared.sheets.find(sheet => sheet.sheetId === id);
@@ -214,7 +258,7 @@ export class ColumnarWorkbookStore {
         let metadata: ReturnType<typeof workbookV3SheetMetadata> | undefined, tailRows: AxisDimensions | undefined, tailCols: AxisDimensions | undefined;
         const tail = (axis: "row" | "column"): AxisDimensions => {
             metadata ??= workbookV3SheetMetadata(sheet);
-            if (axis === "row") return tailRows ??= new AxisDimensions(1048576, metadata.defaultRowsHidden ? 0 : sheet.defaultRowHeight ?? 20, metadata.rowDimensions.map(run => ({ from: run.from, to: run.to, sizePt: (run.hidden ?? metadata!.defaultRowsHidden) ? 0 : run.heightPt === undefined ? sheet.defaultRowHeight ?? 20 : run.heightPt / .75 })));
+            if (axis === "row") return tailRows ??= new AxisDimensions(1048576, metadata.defaultRowsHidden ? 0 : this.defaultRowHeight(sheet), metadata.rowDimensions.map(run => ({ from: run.from, to: run.to, sizePt: (run.hidden ?? metadata!.defaultRowsHidden) ? 0 : run.heightPt === undefined ? this.defaultRowHeight(sheet) : run.heightPt / .75 })));
             const width = sheet.defaultColumnWidth ?? excelColumnWidthPixels(metadata.defaultColumnWidth, this.maximumDigitWidthPx, metadata.defaultColumnWidthUnit);
             return tailCols ??= new AxisDimensions(16384, width, metadata.columnDimensions.map(run => ({ from: run.from, to: run.to, sizePt: run.hidden ? 0 : run.width === undefined ? width : excelColumnWidthPixels(run.width, this.maximumDigitWidthPx) })));
         };

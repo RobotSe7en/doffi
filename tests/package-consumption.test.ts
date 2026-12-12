@@ -80,7 +80,7 @@ test("all five tarballs carry canonical licenses and exclude retired files and p
   const retired: Record<string, string[]> = {
     core: ["dist/session/", "dist/document-session.", "dist/contracts/interaction.", "dist/document/edit."],
     render: ["dist/preview.", "dist/preview-host.", "dist/pagination.", "dist/print.", "dist/workbook/preview.", "dist/presentation/preview."],
-    editor: ["dist/workbench.", "dist/interaction.", "dist/workbook/", "dist/presentation/", "dist/rich-text/", "dist/react-office/"],
+    editor: ["dist/workbench-v3/", "dist/react-v3/", "dist/workbench.", "dist/interaction.", "dist/workbook/", "dist/presentation/", "dist/rich-text/", "dist/react-office/"],
     office: ["dist/xlsx-import.", "dist/xlsx-export.js", "dist/xlsx/read."], node: ["dist/protocol."],
   };
   for (const name of modules) {
@@ -163,8 +163,8 @@ test("independent Vite 8 JavaScript host builds core/render/editor without React
   buildHost(consumer, `
 import { createWordKernelSession, createWorkbookKernelSession, createPresentationKernelSession, InMemoryChunkStore } from "@doffi/core";
 import { mountVirtualizedWordCanvas, CanvasWorkbookSurface, PresentationV3Stage } from "@doffi/render";
-import { mountWordV3Editor, mountWorkbookV3Editor, mountPresentationV3Editor, mountWordV3Workbench, mountWorkbookV3Workbench, mountPresentationV3Workbench, createWorkbenchComboBox, createWorkbenchColorMenu, createWorkbenchDockedPane, parseOfficeFontSize } from "@doffi/editor";
-window.consumerApi = { createWordKernelSession, createWorkbookKernelSession, createPresentationKernelSession, InMemoryChunkStore, mountVirtualizedWordCanvas, CanvasWorkbookSurface, PresentationV3Stage, mountWordV3Editor, mountWorkbookV3Editor, mountPresentationV3Editor, mountWordV3Workbench, mountWorkbookV3Workbench, mountPresentationV3Workbench, createWorkbenchComboBox, createWorkbenchColorMenu, createWorkbenchDockedPane, parseOfficeFontSize };
+import { mountWordV3Editor, mountWorkbookV3Editor, mountPresentationV3Editor } from "@doffi/editor";
+window.consumerApi = { createWordKernelSession, createWorkbookKernelSession, createPresentationKernelSession, InMemoryChunkStore, mountVirtualizedWordCanvas, CanvasWorkbookSurface, PresentationV3Stage, mountWordV3Editor, mountWorkbookV3Editor, mountPresentationV3Editor };
 `);
   expect(existsSync(join(consumer, "node_modules/react"))).toBe(false);
 });
@@ -174,7 +174,8 @@ test("independent React 19 host builds all three thin wrappers and checks public
   buildHost(reactConsumer, `
 import { createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { WordEditor, WorkbookEditor, PresentationEditor, WordWorkbench, WorkbookWorkbench, PresentationWorkbench } from "@doffi/editor/react";
+import { WordEditor, WorkbookEditor, PresentationEditor, WordWorkbench, WorkbookWorkbench, PresentationWorkbench, parseOfficeFontSize, OfficeIcon } from "@doffi/editor/react";
+void [parseOfficeFontSize("document", "小五"), OfficeIcon];
 window.mountEditors = sessions => {
  const root = createRoot(document.getElementById("host"));
  root.render(createElement("div", null, createElement(WordEditor, {session:sessions.word}), createElement(WorkbookEditor, {session:sessions.workbook}), createElement(PresentationEditor, {session:sessions.presentation}), createElement(WordWorkbench, {session:sessions.word}), createElement(WorkbookWorkbench, {session:sessions.workbook}), createElement(PresentationWorkbench, {session:sessions.presentation})));
@@ -183,7 +184,7 @@ window.mountEditors = sessions => {
 `);
   writeFileSync(join(reactConsumer, "contract.ts"), `
 import { createElement } from "react";
-import { WordEditor, WorkbookEditor, PresentationEditor, WordWorkbench, WorkbookWorkbench, PresentationWorkbench } from "@doffi/editor/react";
+import { WordEditor, WorkbookEditor, PresentationEditor, WordWorkbench, WorkbookWorkbench, PresentationWorkbench, parseOfficeFontSize, OfficeIcon } from "@doffi/editor/react";
 import type { WordKernelSession, WorkbookKernelSession, PresentationKernelSession } from "@doffi/core";
 import type { WordWebFont } from "@doffi/render";
 import { importDocxToChunkedPackage, exportChunkedPackageToDocx, importPptxToChunkedPackage, exportChunkedPackageToPptx, importXlsxToChunkedPackage, exportChunkedPackageToXlsx } from "@doffi/office";
@@ -195,6 +196,16 @@ createElement(PresentationEditor, {session:presentation, mode:"edit", onEditorCh
 createElement(WordWorkbench, {session:word, fonts, missingFonts:["Uninstalled source font"], mode:"edit", title:"Word", onWorkbenchChange(workbench) { workbench?.commands(); }});
 createElement(WorkbookWorkbench, {session:workbook, fonts, missingFonts:["Uninstalled source font"], mode:"edit", title:"Workbook", onWorkbenchChange(workbench) { workbench?.setAgentRuns([]); }});
 createElement(PresentationWorkbench, {session:presentation, fonts, missingFonts:["Uninstalled source font"], mode:"edit", title:"Slides", onWorkbenchChange(workbench) { void workbench?.flush(); }});
+createElement(OfficeIcon, {name:"paste"});
+parseOfficeFontSize("document", "小五");
+// @ts-expect-error Plain JS workbenches were retired.
+import { mountWordV3Workbench } from "@doffi/editor";
+// @ts-expect-error Plain JS workbenches were retired.
+import { mountWorkbookV3Workbench } from "@doffi/editor";
+// @ts-expect-error Plain JS workbenches were retired.
+import { mountPresentationV3Workbench } from "@doffi/editor";
+// @ts-expect-error DOM control factories were retired.
+import { createWorkbenchComboBox } from "@doffi/editor";
 void [importDocxToChunkedPackage,exportChunkedPackageToDocx,importPptxToChunkedPackage,exportChunkedPackageToPptx,importXlsxToChunkedPackage,exportChunkedPackageToXlsx];
 // @ts-expect-error Retired monolithic import result is not public.
 import type { DocxImportResult } from "@doffi/office";

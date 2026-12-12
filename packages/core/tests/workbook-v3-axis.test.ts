@@ -1,9 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ColumnarWorkbookStore } from "../src/workbook-v3/columnar-store.js";
 import type { WorkbookV3SharedData } from "../src/workbook-v3/types.js";
 
 function store(rows = 1048576): ColumnarWorkbookStore {
-  return new ColumnarWorkbookStore({ sheets: [{ sheetId: "s", name: "S", rowCount: rows, columnCount: 16384, tileIds: [], defaultRowHeight: 20, defaultColumnWidth: 64, metadata: { frozen: { rows: 2, columns: 1 } } }], strings: [""], styles: [null], dateSystem: "1900" } as WorkbookV3SharedData);
+  return new ColumnarWorkbookStore({ sheets: [{ sheetId: "s", name: "S", rowCount: rows, columnCount: 16384, tileIds: [], defaultRowHeight: 20, defaultColumnWidth: 64, metadata: { frozen: { rows: 2, columns: 1 }, rowDimensions: [], columnDimensions: [] } }], strings: [""], styles: [null], dateSystem: "1900" } as WorkbookV3SharedData);
 }
 describe("Worker-owned axis projections", () => {
   it("reaches the last millionth row without transferring full axis arrays", () => {
@@ -33,4 +33,80 @@ describe("Worker-owned axis projections", () => {
     expect(() => engine.querySheetAxisMetrics("missing")).toThrow();
     expect(() => engine.queryAxisPosition("s", 3, 0)).toThrow();
   });
+});
+
+it("updates implicit axes in place while retaining live sizes, zero widths, measured rows and filters", () => {
+  const engine = store(500000), rows = engine.rowHeights.get("s")!, columns = engine.columnWidths.get("s")!, strings = engine.strings, styles = engine.styles;
+  engine.setAxisSize("s", "row", 2, 45);
+  engine.setAxisSize("s", "column", 2, 120);
+  engine.setAxisSize("s", "column", 3, 0);
+  engine.setMeasuredRowHeight("s", 4, 30);
+  engine.setAxisHidden("s", "row", 5, true);
+  engine.setRowFiltered("s", 6, true);
+  const visibilityReads = vi.spyOn(engine.hiddenRows.get("s")!, "get");
+  engine.setLayoutMetrics(8, 24);
+  expect(engine.rowHeights.get("s")).toBe(rows); expect(engine.columnWidths.get("s")).toBe(columns);
+  expect(engine.strings).toBe(strings); expect(engine.styles).toBe(styles);
+  expect(visibilityReads.mock.calls.length).toBeLessThan(20);
+  expect(engine.queryAxisPosition("s", 0, 0)).toMatchObject({height:24,width:64});
+  expect(engine.queryAxisPosition("s", 2, 2)).toMatchObject({height:45,width:120});
+  expect(engine.queryAxisPosition("s", 4, 3)).toMatchObject({height:30,width:0});
+  expect(engine.hiddenColumns.get("s")!.get(3)).toBe(true);
+  expect(engine.queryAxisPosition("s", 5, 0).height).toBe(0); expect(engine.queryAxisPosition("s", 6, 0).height).toBe(0);
+  engine.setLayoutMetrics(6, 18);
+  engine.setAxisSize("s", "column", 7, 1785);
+  expect(engine.queryAxisPosition("s", 2, 7)).toMatchObject({height:45,width:1785});
+  engine.setAxisHidden("s", "column", 3, false);
+  expect(engine.queryAxisPosition("s", 0, 3).width).toBe(64);
+  engine.resetAxisSize("s", "row", 2); engine.resetAxisSize("s", "column", 2);
+  expect(engine.queryAxisPosition("s", 2, 2)).toMatchObject({height:20,width:64});
+});
+
+it("preserves edited dimensions across measurement, history, flush and reopen", async () => {
+  const {InMemoryWorkbookChunkStore,createWorkbookKernelSession} = await import("../src/workbook-v3/index.js");
+  const shared = {sheets:[{sheetId:"s",name:"S",rowCount:10,columnCount:10,tileIds:[],defaultRowHeight:20,defaultColumnWidth:64}],strings:[""],styles:[null],dateSystem:"1900" as const};
+  const host = new InMemoryWorkbookChunkStore({formatVersion:2,documentId:"live-axes",kind:"workbook",outline:[],chunkIndex:{},assetIndex:{},versionVector:{}});
+  await host.writeStyles({colors:{},fonts:{},styles:{},numbering:{},workbook:{format:"doffi-workbook-chunks",version:1,data:shared}},"");
+  const session = createWorkbookKernelSession({actorId:"axes",store:host,clientOptions:{inlineFallback:true}});
+  await session.open();
+  await session.setAxisSize("s","row",0,45); await session.setAxisSize("s","column",0,120); await session.setAxisSize("s","column",1,0);
+  await session.flush(); await session.setLayoutMetrics(8,24);
+  expect(await session.queryAxisPosition("s",0,0)).toMatchObject({height:45,width:120});
+  expect((await session.queryAxisPosition("s",0,1)).width).toBe(0);
+  await session.undo(); expect((await session.queryAxisPosition("s",0,1)).width).toBe(64);
+  await session.redo(); await session.setLayoutMetrics(6,18);
+  expect((await session.queryAxisPosition("s",0,1)).width).toBe(0);
+  await session.setAxisSize("s","column",2,1785); await session.flush();
+  const reopened = createWorkbookKernelSession({actorId:"reopen",store:host,clientOptions:{inlineFallback:true}}); await reopened.open();
+  expect(await reopened.queryAxisPosition("s",0,0)).toMatchObject({height:45,width:120});
+  expect((await reopened.queryAxisPosition("s",0,1)).width).toBe(0);
+  expect((await reopened.queryAxisPosition("s",0,2)).width).toBe(1785);
+  await reopened.dispose(); await session.dispose();
+});
+
+it("reprojects measured font axes without touching tiles, explicit sizes, hidden axes or filters",()=>{
+ const shared:WorkbookV3SharedData={sheets:[{sheetId:"s",name:"S",rowCount:5,columnCount:4,tileIds:[],defaultRowHeight:20,metadata:{defaultColumnWidth:12,defaultColumnWidthUnit:"characters",defaultRowsHidden:false,rowDimensions:[{from:1,to:1,hidden:true},{from:2,to:2,heightPt:30}],columnDimensions:[{from:1,to:1,hidden:true}],frozen:{rows:0,columns:0}}}],strings:[""],styles:[null],dateSystem:"1900",axisSizes:[{sheetId:"s",axis:"column",index:2,pixels:111,opId:{actor:"view",seq:1},clock:1}]};
+ const engine=new ColumnarWorkbookStore(shared),tiles=engine.tiles;
+ engine.setLayoutMetrics(8.7,24);
+ expect(engine.queryAxisPosition("s",0,0)).toEqual({top:0,left:0,width:104,height:24});
+ expect(engine.queryAxisPosition("s",1,1)).toMatchObject({height:0,width:0});
+ expect(engine.queryAxisPosition("s",2,2)).toMatchObject({top:24,left:104,height:40,width:111});
+ expect(engine.tiles).toBe(tiles);expect(engine.shared).toBe(shared);
+});
+
+it("skips native column projection when only row metrics change and reprojects once digit width changes", () => {
+  let nativeReads=0;
+  const shared:WorkbookV3SharedData={sheets:[{sheetId:"s",name:"S",rowCount:5,columnCount:4,tileIds:[],defaultRowHeight:20,metadata:{defaultColumnWidth:12,defaultColumnWidthUnit:"characters",rowDimensions:[],get columnDimensions(){nativeReads++;return [{from:1,to:1,width:10},{from:3,to:3,width:9,hidden:true}];}}}],strings:[""],styles:[null],dateSystem:"1900"};
+  const engine=new ColumnarWorkbookStore(shared),widths=engine.measurementColumnWidths.get("s")!,columns=engine.columnWidths.get("s")!;
+  engine.setAxisSize("s","column",2,111);
+  const project=vi.spyOn(widths,"setDefaultSize"),write=vi.spyOn(columns,"set");nativeReads=0;
+  engine.setLayoutMetrics(7,24);engine.setLayoutMetrics(7,24);
+  expect(nativeReads).toBe(0);expect(project).not.toHaveBeenCalled();expect(write).not.toHaveBeenCalled();
+  expect(engine.queryAxisPosition("s",0,0)).toMatchObject({width:84,height:24});
+  engine.setLayoutMetrics(8,24);
+  expect(nativeReads).toBe(1);expect(project).toHaveBeenCalledTimes(1);
+  expect(engine.queryAxisPosition("s",0,0)).toMatchObject({width:96,height:24});
+  expect(engine.queryAxisPosition("s",0,1).width).toBe(80);
+  expect(engine.queryAxisPosition("s",0,2).width).toBe(111);
+  expect(engine.queryAxisPosition("s",0,3).width).toBe(0);expect(widths.get(3)).toBe(72);
 });

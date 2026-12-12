@@ -375,6 +375,57 @@ export function resolvePreviewFonts(
 ): readonly FontResolution[] {
   return resolvePreviewFontsInScope(document, document, selector, probes, hosted);
 }
+/** Canvas font selection uses the same availability and hosted aliases as DOM preview. */
+export function resolvePreviewFontFamily(document: Document, stack: string, probes: FontProbeCache): {
+  readonly stack: string;
+  readonly resolution: FontResolution;
+} {
+  probes.watch(document.fonts);
+  const context = (): CanvasRenderingContext2D => probes.canvas(() => document.createElement("canvas").getContext("2d", { willReadFrequently: true })!);
+  const choice = choosePreviewFontFamily(stack, family => previewFontAvailable(family, context, probes), loadedAliases.get(document));
+  return { stack: choice.family, resolution: { requestedFamily: choice.first, selectedFamily: choice.rendered, substituted: choice.rendered !== choice.first && !choice.preferred?.equivalentAliases, missingCharacters: [], glyphAuditComplete: false } };
+}
+function previewFontAvailable(family: string, context: () => CanvasRenderingContext2D, probes?: FontProbeCache): boolean {
+  if (generic.has(family.toLowerCase()))
+    return true;
+  const measure = (): boolean => {
+    const ctx = context(), quoted = JSON.stringify(family), sample = "汉字中文，。AaWim0123";
+    for (const base of ["monospace", "serif", "sans-serif"]) {
+      ctx.font = "72px " + base;
+      const fallback = ctx.measureText(sample).width;
+      ctx.font = "72px " + quoted + "," + base;
+      if (Math.abs(ctx.measureText(sample).width - fallback) > 0.01)
+        return true;
+    }
+    return false;
+  };
+  return probes ? probes.available(family, measure) : measure();
+}
+function choosePreviewFontFamily(source: string, available: (family: string) => boolean, hosted?: HostedWordFonts, latin = false): {
+  first: string;
+  rendered: string;
+  preferred: HostedWordFont | undefined;
+  family: string;
+} {
+  const requested = families(source), first = requested[0] ?? "sans-serif", candidate = hosted?.get(first.toLowerCase());
+  const configured = typeof candidate === "string" ? { family: candidate } : candidate;
+  const preferred = configured?.fallbackOnly && available(first) ? undefined : configured;
+  let rendered = preferred?.family ?? requested.find(available);
+  if (!rendered) {
+    const category = classifyCjkFontCategory(first) ?? "sans";
+    const names = category === "fangsong" ? ["FangSong"] : category === "kai" ? ["KaiTi"] : category === "serif" ? ["SimSun"] : latin ? ["Calibri", "Aptos", "Arial", "Microsoft YaHei", "DengXian"] : ["Microsoft YaHei", "DengXian"];
+    for (const name of names) {
+      const entry = hosted?.get(name.toLowerCase()), font = typeof entry === "string" ? { family: entry } : entry;
+      if (font && !font.fallbackOnly) {
+        rendered = font.family;
+        break;
+      }
+    }
+    rendered ??= CJK_SYSTEM_CANDIDATES[category].find(available)!;
+  }
+  const family = rendered === first ? source : (generic.has(rendered.toLowerCase()) ? rendered : JSON.stringify(rendered)) + (preferred ? "," + source : "");
+  return { first, rendered, preferred, family };
+}
 /** Limit private probes/window diagnostics to their owning surface. A selector
  * in another mounted document must not participate in font substitution. */
 export function resolvePreviewFontsInScope(document: Document, scope: ParentNode, selector: string, probes?: FontProbeCache, hosted?: HostedWordFonts): readonly FontResolution[] {
@@ -406,17 +457,7 @@ export function resolvePreviewFontsInScope(document: Document, scope: ParentNode
     if (generic.has(family.toLowerCase())) return true;
     const known = cache.get(family);
     if (known !== undefined) return known;
-    const measure = (): boolean => {
-      const context = probe();
-      const quoted = JSON.stringify(family), sample = "汉字中文，。AaWim0123"; let found = false;
-      for (const base of ["monospace", "serif", "sans-serif"]) {
-        context.font = "72px " + base; const fallback = context.measureText(sample).width;
-        context.font = "72px " + quoted + "," + base;
-        if (Math.abs(context.measureText(sample).width - fallback) > 0.01) found = true;
-      }
-      return found;
-    };
-    const found = probes ? probes.available(family, measure) : measure();
+    const found = previewFontAvailable(family, probe, probes);
     cache.set(family, found);
     return found;
   };
@@ -425,15 +466,6 @@ export function resolvePreviewFontsInScope(document: Document, scope: ParentNode
     ...(scope instanceof view.HTMLElement && scope.matches(selector) ? [scope] : []),
     ...scope.querySelectorAll<HTMLElement>(selector),
   ];
-  const hostedFallback = (names: readonly string[]): string | undefined => {
-    if (!hosted) return undefined;
-    for (const name of names) {
-      const entry = hosted.get(name.toLowerCase());
-      const item = typeof entry === "string" ? { family: entry } : entry;
-      if (item && !item.fallbackOnly) return item.family;
-    }
-    return undefined;
-  };
   // Phase 1 (READ ONLY): Read every node's computed fontFamily before mutating
   // any inline style so large documents trigger one browser style calculation
   // instead of O(N) interleaved style recalculations.
@@ -461,32 +493,8 @@ export function resolvePreviewFontsInScope(document: Document, scope: ParentNode
     const sourceFamily = view.getComputedStyle(node).fontFamily;
     const requested = parsedFamilies(sourceFamily);
     if (!requested.length) continue;
-    const first = requested[0]!;
-    const candidate = hosted?.get(first.toLowerCase());
-    const configured = typeof candidate === "string" ? { family: candidate } : candidate;
-    const preferred = configured?.fallbackOnly && available(first) ? undefined : configured;
-    let rendered = preferred?.family ?? requested.find(available);
-    if (!rendered) {
-      const category = classifyCjkFontCategory(first) ?? "sans",
-        isLatinScript = (node.dataset.officeScript === "ascii"
-          || node.dataset.officeScript === "h-ansi"
-          || node.dataset.wordScript === "ascii"
-          || node.dataset.wordScript === "hAnsi")
-          && !hasEastAsiaSibling(node.parentElement);
-      const candidates = CJK_SYSTEM_CANDIDATES[category];
-      rendered =
-        hostedFallback(
-          category === "fangsong"
-            ? ["FangSong"]
-            : category === "kai"
-              ? ["KaiTi"]
-              : category === "serif"
-                ? ["SimSun"]
-                : isLatinScript
-                  ? ["Calibri", "Aptos", "Arial", "Microsoft YaHei", "DengXian"]
-                  : ["Microsoft YaHei", "DengXian"],
-        ) ?? candidates.find(available)!;
-    }
+    const latin = (node.dataset.officeScript === "ascii" || node.dataset.officeScript === "h-ansi" || node.dataset.wordScript === "ascii" || node.dataset.wordScript === "hAnsi") && !hasEastAsiaSibling(node.parentElement);
+    const { first, rendered, preferred } = choosePreviewFontFamily(sourceFamily, available, hosted, latin);
     let effectiveFamily = sourceFamily;
     if (rendered !== first) {
       const cssFamily = generic.has(rendered.toLowerCase()) ? rendered : JSON.stringify(rendered);

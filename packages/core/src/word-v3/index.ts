@@ -1,6 +1,6 @@
 export * from "./types.js";
 export { createWordChunkPlan, wordCssProperties, wordSequenceInstruction } from "./chunk-model.js";
-export { projectWordChunk, wordChunkHtml, wordNodeHtml, wordSourceHtml, WordTextIndex } from "./block-projection.js";
+export { projectWordChunk, wordChunkHtml, wordNodeHtml, wordSourceHtml, wordNativeText, WordTextIndex } from "./block-projection.js";
 export { assembleWordPackage } from "./package-assembly.js";
 export { readWordStyles, setWordStyles } from "./storage.js";
 export { createWordKernelSession, WordKernelSession, validateWordClipboardContent } from "./word-session.js";
@@ -17,3 +17,9 @@ export { wordMarkCssEntries, wordDecorationRun, wordHasDecorationOverride, wordC
 
 export type { WordTabStops, WordStyleInput, WordNumberingInput } from "./word-session.js";
 export { builtinWordStyle } from "./daily-format.js";
+
+export type { WordDocumentOptions } from "./parity-overlay.js";
+
+export type { WordDrawingChanges } from "./word-session.js";
+export type { WordDrawingMeasurements } from "./drawing-groups.js";
+export { countWordText, countWordBody } from "./text-counts.js";

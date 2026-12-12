@@ -1,9 +1,10 @@
 import { expect, it } from "vitest";
-import { ColumnarWorkbookStore, createWorkbookKernelSession, InMemoryWorkbookChunkStore, encodeWorkbookTile, adjustWorkbookDecimalCode, workbookFillSeedCount } from "../src/workbook-v3/index.js";
+import { ColumnarWorkbookStore, createWorkbookKernelSession, InMemoryWorkbookChunkStore, decodeWorkbookTile, encodeWorkbookTile, adjustWorkbookDecimalCode, workbookFillSeedCount } from "../src/workbook-v3/index.js";
 import { SourceStyleResolver } from "../src/document/source-css.js";
 import { DEFAULT_DOCUMENT_READ_LIMITS } from "../src/document/validation.js";
 import type { WorkbookV3SharedData, WorkbookKernelSession } from "../src/workbook-v3/index.js";
-import { decodeSyncFrame } from "../src/chunk-package/sync-codec.js";
+import { decodeOpLogFrame, encodeOpLogFrame } from "../src/chunk-package/codec.js";
+import { decodeSyncFrame, encodeSyncFrame } from "../src/chunk-package/sync-codec.js";
 const range = (row: number, column: number, endRow = row, endColumn = column) => ({ sheetId: "s", from: { row, column }, to: { row: endRow, column: endColumn } });
 async function fixture(extra: Partial<WorkbookV3SharedData> = {}) {
   const shared: WorkbookV3SharedData = { sheets: [{ sheetId: "s", name: "Sheet1", rowCount: 1000, columnCount: 20, tileIds: ["s.t0.0", "s.t1.0"] }, { sheetId: "t", name: "Sheet2", rowCount: 1000, columnCount: 20, tileIds: [] }], styles: [null], strings: [""], dateSystem: "1900", numberFormats: [{ formatId: "num-0", builtinId: 0 }], ...extra }, engine = new ColumnarWorkbookStore(shared);
@@ -20,6 +21,91 @@ it("registers and applies appearance plus number formats in one atomic batch and
   const painted = await css(s, 0, 0); expect(painted["--office-cell-foreground-color"]).toBe("#123456"); expect(painted["--office-cell-foreground-tint"]).toBe("0"); expect(painted["--office-cell-fill-kind"]).toBe("solid"); for (const role of ["ascii", "h-ansi", "east-asia", "complex-script"]) expect(painted["--office-font-" + role]).toBe('"New Face"');
   expect((await s.getCell("s", 0, 0)).styleId).toBe((await s.getCell("s", 1, 0)).styleId); await s.undo(); expect((await s.getCell("s", 0, 0)).value).toBe(2); expect((await s.getCell("s", 0, 0)).styleId).toBeUndefined(); expect(s.canUndo).toBe(false); await s.redo(); await s.flush(); await s.dispose();
   const next = createWorkbookKernelSession({ store, actorId: "next", clientOptions: { inlineFallback: true } }); await next.open(); expect((await css(next, 0, 0))["--office-font-strike"]).toBe("true"); expect((await next.getCell("s", 300, 0)).value).toBe("cold"); await next.dispose();
+});
+it.each([false, true])("replays retired styles only when superseded on the same cold cell and preserves redo (packed %s)", async packed => {
+  const { session, store } = await fixture();
+  const reopen = async () => {
+    const next = createWorkbookKernelSession({ store, actorId: "reader", clientOptions: { inlineFallback: true } });
+    await next.open();
+    return next;
+  };
+  await session.formatRanges([packed ? range(300, 0, 363, 15) : range(300, 0)], {}, { numberFormatCode: "0.000" });
+  const formatted = await session.getCell("s", 300, 0);
+  expect(formatted.styleId).toBeGreaterThan(0);
+  await session.flush();
+  await session.undo();
+  await session.flush();
+  const log = decodeOpLogFrame((await store.readChunk("s.t1.0")).opLog!);
+  expect(session.getManifest().versionVector.human).toBe(4);
+  expect(session.getManifest().allocationHighWater!.actors.human).toBe(4);
+  expect(log.some(op => op.payload.kind === "map-set" && op.payload.key === "cells")).toBe(packed);
+  const restored = await reopen();
+  expect((await restored.getCell("s", 300, 0)).styleId).toBeUndefined();
+  if (packed) expect((await restored.getCell("s", 363, 15)).styleId ?? 0).toBe(0);
+  expect(restored.getStyles().workbook.styles).toEqual([null]);
+  await restored.dispose();
+
+  // Simulate a truncated log. Never publish the tile if the retired style wins.
+  const read = store.readChunk.bind(store);
+  store.readChunk = async id => {
+    const chunk = await read(id);
+    if (id !== "s.t1.0") return chunk;
+    const ops = decodeOpLogFrame(chunk.opLog!);
+    return { ...chunk, opLog: encodeOpLogFrame(ops.slice(0, -1)) };
+  };
+  const damaged = await reopen();
+  await expect(damaged.getCell("s", 300, 0)).rejects.toThrow("Unknown style ID");
+  expect(damaged.store.tiles.has("s.t1.0")).toBe(false);
+  await damaged.dispose();
+  store.readChunk = read;
+  await session.redo();
+  await session.flush();
+  await session.dispose();
+  const redone = await reopen();
+  expect(await redone.getCell("s", 300, 0)).toEqual(formatted);
+  if (packed) expect((await redone.getCell("s", 363, 15)).styleId).toBe(formatted.styleId);
+  await redone.dispose();
+});
+it("reopens a compacted format followed by undo without allowing a stale or missing compensation", async () => {
+  const { session, store } = await fixture();
+  const id = "s.t1.0";
+  await session.formatRanges([range(300, 0)], {}, { numberFormatCode: "0.000" });
+  await session.flush();
+  const tile = session.store.tiles.get(id)!;
+  const stamp = tile.clocks.get(300 - 256)!;
+  await store.commitChunkSnapshot(id, encodeWorkbookTile(tile), stamp.clock);
+  await session.undo();
+  await session.flush();
+  const pools = { strings: session.store.strings.size, styles: session.store.styles.size };
+  await session.dispose();
+  const read = store.readChunk.bind(store);
+  const data = await read(id);
+  // A standalone snapshot cannot borrow the session's compensation proof.
+  expect(() => decodeWorkbookTile(data.snapshot!, pools)).toThrow("Invalid tile plane value");
+  const compensation = decodeOpLogFrame(data.opLog!);
+  expect(compensation).toHaveLength(1);
+  for (const ops of [compensation, [], [{ ...compensation[0]!, clock: stamp.clock, opId: { actor: stamp.actor, seq: stamp.seq } }]]) {
+    store.readChunk = async key => key === id ? { ...data, opLog: encodeOpLogFrame(ops) } : read(key);
+    const next = createWorkbookKernelSession({ store, actorId: "reader", clientOptions: { inlineFallback: true } });
+    await next.open();
+    if (ops === compensation) expect(await next.getCell("s", 300, 0)).toEqual({ value: "cold" });
+    else {
+      await expect(next.getCell("s", 300, 0)).rejects.toThrow();
+      expect(next.store.tiles.has(id)).toBe(false);
+    }
+    await next.dispose();
+  }
+});
+it("blocks local format undo when a remote cell still uses the new style", async () => {
+  const { session } = await fixture();
+  await session.formatRanges([range(0, 0)], { color: "#123456" });
+  const styleId = (await session.getCell("s", 0, 0)).styleId!;
+  await session.applyRemoteOps([{ opId: { actor: "peer", seq: 1 }, clock: 100, chunkId: "s.t1.0", branchId: "main", actorKind: "human",
+    payload: { kind: "map-set", nodeId: "300.0", key: "cell", value: { sheetId: "s", row: 300, column: 0, cell: { value: "peer", styleId } } } }]);
+  await expect(session.undo()).rejects.toMatchObject({ code: "RevisionConflict" });
+  expect(session.canUndo).toBe(true);
+  for (const row of [0, 300]) expect((await css(session, row, 0)).color).toBe("#123456");
+  await session.dispose();
 });
 it("rejects oversized formatting and invalid native values without allocating styles or history", async () => {
   const { session: s } = await fixture(), before = s.getStyles().workbook;
@@ -176,4 +262,220 @@ it("replays remote visibility catalogs and their undo/redo without replacing the
   await a.session.dispose(); const left = createWorkbookKernelSession({ actorId: "remote-axis", store: a.store, clientOptions: { inlineFallback: true }, transport }), right = b.session; await left.open();
   const engine = right.store, rows = engine.rowHeights.get("s"), bridge = (right as any).formulas, sync = async () => { for (const bytes of frames.splice(0)) { const message = decodeSyncFrame(bytes); if (message.kind === "opBatch") await right.applyRemoteOps(message.operations); } expect(right.store).toBe(engine); expect(engine.rowHeights.get("s")).toBe(rows); expect((right as any).formulas).toBe(bridge); };
   await left.setAxisSizes("s", "row", [3], 41); await sync(); await left.setAxisHidden("s", "row", [3], true); await sync(); expect(rows!.get(3)).toBe(0); await left.undo(); await sync(); expect(rows!.get(3)).toBe(41); await left.redo(); await sync(); expect(rows!.get(3)).toBe(0); await left.undo(); await sync(); await left.undo(); await sync(); expect(rows!.get(3)).toBe(20); await left.dispose(); await right.dispose();
+});
+
+it("protects pending suggestion styles and replays closed suggestions after undo without losing sequence numbers", async () => {
+  for (const decision of ["rejected", "accepted"]) {
+    const { session, store } = await fixture();
+    await session.formatRanges([range(0, 0)], { color: "#123456" });
+    const styleId = (await session.getCell("s", 0, 0)).styleId!;
+    await session.setCell("s", 4, 0, { value: "proposal", styleId }, { branchId: "sug:p" });
+    await expect(session.undo()).rejects.toMatchObject({ code: "RevisionConflict" });
+    expect(session.suggestions()).toHaveLength(1);
+    if (decision === "accepted") { await session.acceptBranch("sug:p"); await session.undo(); }
+    else await session.rejectBranch("sug:p");
+    await session.undo();
+    await session.setCell("s", 3, 0, { value: 77 });
+    await session.flush();
+    const manifest = session.getManifest();
+    expect(manifest.versionVector.human).toBe(manifest.allocationHighWater!.actors.human);
+    await session.dispose();
+    const next = createWorkbookKernelSession({ store, actorId: "reader", clientOptions: { inlineFallback: true } });
+    await next.open();
+    expect(next.suggestions()).toHaveLength(0);
+    expect(await next.getCell("s", 3, 0)).toEqual({ value: 77 });
+    expect(next.getStyles().workbook.styles).toEqual([null]);
+    await next.dispose();
+  }
+});
+
+async function stylePeers() {
+  const { session: left, drain } = await catalogPeer("a"), b = await fixture();
+  await left.formatRanges([range(0, 0)], { color: "#123456" });
+  await b.session.applyRemoteOps(drain());
+  const styleId = (await b.session.getCell("s", 0, 0)).styleId!;
+  await b.session.setCell("s", 300, 0, { value: "peer", styleId });
+  return { left, right: b.session, store: b.store, drain };
+}
+it.each([false, true])("preflights every catalog before applying a catch-up frame (index reused %s)", async reuse => {
+  const { left, right, drain } = await stylePeers();
+  await left.formatRanges([range(1, 0)], { color: "#abcdef" });
+  await left.undo(); await left.undo();
+  if (reuse) await left.formatRanges([range(2, 0)], { color: "#654321" });
+  const ops = drain(), before = right.getStyles().workbook;
+  await expect(right.applyRemoteOps(ops)).rejects.toMatchObject({ code: "RevisionConflict" });
+  expect(right.getStyles().workbook).toBe(before);
+  expect((await css(right, 300, 0)).color).toBe("#123456");
+  await right.setCell("s", 300, 0, { value: "cleared" });
+  await right.applyRemoteOps(ops);
+  expect((await right.getCell("s", 300, 0)).styleId).toBeUndefined();
+  expect(right.getStyles().workbook.styles.length).toBe(reuse ? 2 : 1);
+  await left.dispose(); await right.dispose();
+});
+it.each([false, true])("reopens a peer write superseded after an equal-clock catalog undo (snapshot %s)", async compact => {
+  const { left, right, store, drain } = await stylePeers();
+  const id = "s.t1.0";
+  if (compact) {
+    await right.flush();
+    const tile = right.store.tiles.get(id)!;
+    await store.commitChunkSnapshot(id, encodeWorkbookTile(tile), tile.clocks.get(44)!.clock);
+  }
+  await right.setCell("s", 300, 0, { value: "second" });
+  await left.undo(); await right.applyRemoteOps(drain()); await right.flush();
+  await left.dispose(); await right.dispose();
+  const next = createWorkbookKernelSession({ store, actorId: "reader", clientOptions: { inlineFallback: true } });
+  await next.open();
+  expect(await next.getCell("s", 300, 0)).toEqual({ value: "second" });
+  await next.dispose();
+});
+
+async function catalogPeer(actorId: string, store?: InMemoryWorkbookChunkStore) {
+  if (!store) {
+    const initial = await fixture();
+    await initial.session.dispose();
+    store = initial.store;
+  }
+  const frames: Uint8Array[] = [];
+  let receive!: (bytes: Uint8Array) => void;
+  const session = createWorkbookKernelSession({ actorId, store, clientOptions: { inlineFallback: true }, transport: {
+    connect: async () => {}, disconnect() {}, sendSyncFrame: frame => frames.push(frame), sendPresence() {},
+    onSyncFrame: listener => { receive = listener; return () => {}; }, onPresence: () => () => {},
+  } });
+  await session.open();
+  const drain = () => frames.splice(0).flatMap(bytes => {
+    const message = decodeSyncFrame(bytes);
+    return message.kind === "opBatch" ? [...message.operations] : [];
+  });
+  return { session, store, frames, receive, drain };
+}
+
+it.each(["live", "reopen", "reuse"])("restores the pre-agent value after its style was retired (%s)", async mode => {
+  const reopen = mode !== "live";
+  const a = await catalogPeer("a"), { session: b, store } = await fixture();
+  await a.session.formatRanges([range(0, 0)], { color: "#123456" });
+  await b.applyRemoteOps(a.drain());
+  await b.setCell("s", 1, 0, { value: 100, styleId: 1 });
+  await b.flush(); await b.dispose();
+  const agent = createWorkbookKernelSession({ store, actorId: "robot", actorKind: "agent", allowDirectCommit: true, clientOptions: { inlineFallback: true } });
+  await agent.open();
+  await agent.setCell("s", 1, 0, { value: 200 }, { branchId: "main", agentRunId: "run" });
+  await a.session.undo();
+  await agent.applyRemoteOps(a.drain());
+  if (mode === "reuse") {
+    await a.session.formatRanges([range(2, 0)], { color: "#654321" });
+    await agent.applyRemoteOps(a.drain());
+  }
+  await a.session.dispose();
+  const reader = reopen ? createWorkbookKernelSession({ store, actorId: "reader", clientOptions: { inlineFallback: true } }) : agent;
+  if (reopen) { await agent.flush(); await agent.dispose(); await reader.open(); }
+  expect(await reader.getCell("s", 1, 0)).toEqual({ value: 200 });
+  await reader.revertAgentRun("run");
+  expect(await reader.getCell("s", 1, 0)).toEqual({ value: 100 });
+  expect(reader.getStyles().workbook.styles).toHaveLength(mode === "reuse" ? 2 : 1);
+  if (mode === "reuse") expect((await css(reader, 2, 0)).color).toBe("#654321");
+  await reader.dispose();
+});
+
+it.each(["before", "after"])("allows a reviewed suggestion arriving after its status and %s style retirement", async order => {
+  const a = await catalogPeer("a"), { session: b, store } = await fixture();
+  await a.session.formatRanges([range(0, 0)], { color: "#123456" });
+  await b.applyRemoteOps(a.drain());
+  await a.session.setCell("s", 4, 0, { value: "proposal", styleId: 1 }, { branchId: "sug:p" });
+  await a.session.rejectBranch("sug:p");
+  await a.session.undo();
+  const [write, decision, ...undo] = a.drain();
+  if (decision?.payload.kind !== "suggestion-status") throw new Error("Missing review decision");
+  const otherBranch = { ...decision, payload: { ...decision.payload, branchId: "sug:unrelated" as const } };
+  await expect(b.applyRemoteOps([otherBranch, write!, ...undo])).rejects.toMatchObject({ code: "RevisionConflict" });
+  await expect(b.applyRemoteOps([{ ...decision, chunkId: "s.t1.0" }, ...undo, write!])).rejects.toThrow("Unknown style ID");
+  await b.applyRemoteOps(order === "before" ? [decision!, write!, ...undo] : [decision!, ...undo, write!]);
+  expect(b.suggestions()).toEqual([]);
+  expect(b.getStyles().workbook.styles).toEqual([null]);
+  expect(await b.getCell("s", 4, 0)).toEqual({ value: null });
+  await b.flush();
+  await a.session.dispose(); await b.dispose();
+  const reader = createWorkbookKernelSession({ store, actorId: "reader", clientOptions: { inlineFallback: true } });
+  await reader.open();
+  expect(await reader.getCell("s", 4, 0)).toEqual({ value: null });
+  expect(reader.suggestions()).toEqual([]);
+  await reader.dispose();
+});
+
+it.each(["rename", "freeze"])("converges a remote %s and a concurrent format undo in both directions across reopen", async kind => {
+  const a = await catalogPeer("a"), b = await catalogPeer("b");
+  await a.session.formatRanges([range(0, 0)], { color: "#123456" });
+  await b.session.applyRemoteOps(a.drain());
+  if (kind === "rename") await b.session.renameSheet("t", "renamed");
+  else await b.session.setFreeze("s", 2, 1);
+  await b.session.flush(); await b.session.dispose();
+  const edited = await catalogPeer("b", b.store);
+  await a.session.setCell("s", 3, 0, { value: 17 }); await a.session.undo();
+  await a.session.undo();
+  await a.session.applyRemoteOps(b.drain());
+  await edited.session.applyRemoteOps(a.drain());
+  const verify = (session: WorkbookKernelSession) => {
+    const { sheets, styles } = session.getStyles().workbook;
+    if (kind === "rename") expect(sheets[1]!.name).toBe("renamed");
+    else expect(sheets[0]!.metadata).toMatchObject({ frozen: { rows: 2, columns: 1 } });
+    expect(styles).toEqual([null]);
+  };
+  verify(a.session); verify(edited.session);
+  expect(await edited.session.getCell("s", 0, 0)).toEqual({ value: 2 });
+  await a.session.redo(); await edited.session.applyRemoteOps(a.drain());
+  expect((await css(edited.session, 0, 0)).color).toBe("#123456");
+  await a.session.undo(); await edited.session.applyRemoteOps(a.drain());
+  verify(a.session); verify(edited.session);
+  await a.session.dispose(); await edited.session.dispose();
+});
+
+it.each([
+  { prefix: 253, size: 1, legacy: false }, { prefix: 253, size: 1, legacy: true },
+  { prefix: 0, size: 300, legacy: false }, { prefix: 1021, size: 1, legacy: false },
+])("keeps the catalog and compensating writes together during catch-up ($prefix prior, $size cells, legacy $legacy)", async ({ prefix, size, legacy }) => {
+  const a = await catalogPeer("a"), { session: b } = await fixture();
+  if (prefix) await a.session.setCells(Array.from({ length: prefix }, (_, i) => ({ sheetId: "s", row: i % 1000, column: 3 + Math.floor(i / 1000), cell: { value: i } })));
+  await a.session.formatRanges([range(0, 0, size - 1, 0)], { color: "#123456" });
+  await a.session.undo();
+  await a.session.flush(); await a.session.dispose();
+  if (legacy) {
+    const read = a.store.readChunk.bind(a.store);
+    a.store.readChunk = async id => {
+      const chunk = await read(id);
+      if (!chunk.opLog) return chunk;
+      const ops = decodeOpLogFrame(chunk.opLog);
+      for (const op of ops) if (op.payload.kind === "map-set" && op.payload.key === "catalog") {
+        const catalog = op.payload.value as { writeCount?: number; part?: string };
+        delete catalog.writeCount; delete catalog.part;
+      }
+      return { ...chunk, opLog: encodeOpLogFrame(ops) };
+    };
+  }
+  const sender = await catalogPeer("a", a.store);
+  sender.frames.length = 0;
+  sender.receive(encodeSyncFrame({ kind: "stateVector", versionVector: {} }));
+  await sender.session.flush();
+  for (const frame of sender.frames) {
+    const message = decodeSyncFrame(frame);
+    if (message.kind === "opBatch") await b.applyRemoteOps(message.operations);
+  }
+  await b.flush();
+  expect(b.getManifest().versionVector.a).toBe(prefix + 2 * (size + 1));
+  expect(await b.getCell("s", 0, 0)).toEqual({ value: 2 });
+  expect(b.getStyles().workbook.styles).toEqual([null]);
+  await sender.session.dispose(); await b.dispose();
+});
+
+it("keeps undo for sequence 3 on sheet 0s distinct from sequence 30 on sheet s", async () => {
+  const { session } = await fixture({ sheets: [
+    { sheetId: "s", name: "Sheet1", rowCount: 1000, columnCount: 20, tileIds: ["s.t0.0", "s.t1.0"] },
+    { sheetId: "0s", name: "Sheet2", rowCount: 1000, columnCount: 20, tileIds: [] },
+  ] });
+  await session.setCell("0s", 5, 0, { value: 100 });
+  await session.setCell("0s", 5, 0, { value: 200 });
+  await session.undo();
+  expect(await session.getCell("0s", 5, 0)).toEqual({ value: 100 });
+  for (let i = 0; i < 14; i++) await session.setCell("s", 4 + i, 0, { value: 500 + i });
+  for (let i = 0; i < 15; i++) await session.undo();
+  expect(await session.getCell("0s", 5, 0)).toEqual({ value: null });
+  await session.dispose();
 });

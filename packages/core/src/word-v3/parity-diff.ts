@@ -1,0 +1,8 @@
+export interface WordTextDifference {readonly kind:"equal"|"insert"|"delete";readonly text:string}
+/** Bounded token LCS; shared prefixes and suffixes avoid a quadratic large-input path. */
+export function diffWordText(before:string,after:string):readonly WordTextDifference[]{
+ const tokenize=(text:string):string[]=>text.match(/\p{Script=Han}|[A-Za-z0-9_]+|\s+|[^\s]/gu)??[],a=tokenize(before),b=tokenize(after);let start=0;while(start<a.length&&start<b.length&&a[start]===b[start])start++;let endA=a.length,endB=b.length;while(endA>start&&endB>start&&a[endA-1]===b[endB-1]){endA--;endB--;}
+ const result:WordTextDifference[]=[],emit=(kind:WordTextDifference["kind"],text:string):void=>{if(!text)return;const old=result[result.length-1];if(old?.kind===kind)result[result.length-1]={kind,text:old.text+text};else result.push({kind,text});};emit("equal",a.slice(0,start).join(""));
+ const left=a.slice(start,endA),right=b.slice(start,endB);if(left.length*right.length>400000){emit("delete",left.join(""));emit("insert",right.join(""));}else{const cols=right.length+1,dp=new Uint32Array((left.length+1)*cols);for(let i=left.length-1;i>=0;i--)for(let j=right.length-1;j>=0;j--)dp[i*cols+j]=left[i]===right[j]?dp[(i+1)*cols+j+1]!+1:Math.max(dp[(i+1)*cols+j]!,dp[i*cols+j+1]!);let i=0,j=0;while(i<left.length&&j<right.length){if(left[i]===right[j]){emit("equal",left[i++]!);j++;}else if(dp[(i+1)*cols+j]!>=dp[i*cols+j+1]!)emit("delete",left[i++]!);else emit("insert",right[j++]!);}emit("delete",left.slice(i).join(""));emit("insert",right.slice(j).join(""));}
+ emit("equal",a.slice(endA).join(""));return result;
+}

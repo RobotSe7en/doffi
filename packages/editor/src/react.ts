@@ -3,8 +3,8 @@ import type { ReactElement } from "react";
 import { mountWordV3Editor } from "./word-v3/index.js";
 import { mountWorkbookV3Editor } from "./workbook-v3/index.js";
 import { mountPresentationV3Editor } from "./presentation-v3/index.js";
-import type { WordEditorProps, WorkbookEditorProps, PresentationEditorProps } from "./react-v3/contracts.js";
-export type { WordEditorProps, WorkbookEditorProps, PresentationEditorProps } from "./react-v3/contracts.js";
+import type { WordEditorProps, WorkbookEditorProps, PresentationEditorProps } from "./react-workbench/contracts.js";
+export type { WordEditorProps, WorkbookEditorProps, PresentationEditorProps } from "./react-workbench/contracts.js";
 
 /** React owns the container; the editor owns listeners, rendering and cleanup. */
 export function WordEditor(props: WordEditorProps): ReactElement {
@@ -17,7 +17,7 @@ export function WordEditor(props: WordEditorProps): ReactElement {
     void editor.ready.catch(error => latest.current.onError?.(error));
     try { latest.current.onEditorChange?.(editor); } catch (error) { dispose(); throw error; }
     return () => { dispose(); latest.current.onEditorChange?.(undefined); };
-  }, [props.session, props.mode, props.canvas, props.disposeSession]);
+  }, [props.session, props.mode, props.canvas, props.chrome?.newAnnotationButton, props.disposeSession]);
   return createElement("div", { ref: container, className: props.className });
 }
 
@@ -54,5 +54,4 @@ export function PresentationEditor(props: PresentationEditorProps): ReactElement
   return createElement("div", { ref: container, className: props.className });
 }
 
-export { WordWorkbench, WorkbookWorkbench, PresentationWorkbench } from "./react-v3/workbenches.js";
-export type { WordWorkbenchProps, WorkbookWorkbenchProps, PresentationWorkbenchProps } from "./react-v3/contracts.js";
+export * from "./react-workbench/index.js";

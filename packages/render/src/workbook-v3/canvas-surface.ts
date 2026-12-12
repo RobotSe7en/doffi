@@ -1,3 +1,7 @@
+import { collectDocumentFontNames, loadWordWebFonts } from "../fonts.js";
+import type { WordWebFont } from "../fonts.js";
+import { WORKBOOK_GRID_PAINT } from "../workbook/grid-projection.js";
+import { FontProbeCache } from "../font-probe-cache.js";
 import type { ActorPresence, OpEnvelope, SourceStyleMap, WorkbookRuleReadResponse, WorkbookAxisWindow, WorkbookKernelSession, WorkbookRange, WorkbookSheet, WorkbookSheetAxisMetrics, WorkbookV3Sheet } from "@doffi/core";
 import { WorkbookCanvasCellPainter, inWorkbookRange } from "./cell-painter.js";
 import type { WorkbookCanvasRect, WorkbookV3VisualRule } from "./cell-painter.js";
@@ -13,6 +17,7 @@ export interface WorkbookCanvasSelection { readonly from: { readonly row: number
 export type WorkbookCanvasHitRegion = "cell" | "rowHeader" | "colHeader" | "fillHandle" | "filterButton" | "corner";
 export interface WorkbookCanvasHit { readonly row: number; readonly column: number; readonly region: WorkbookCanvasHitRegion; readonly resize?: "row" | "column" }
 export interface CanvasWorkbookSurfaceOptions {
+  readonly fonts?: readonly WordWebFont[];
   readonly sheetId?: string; readonly hostLocale?: string; readonly inertia?: boolean; readonly visualRules?: readonly WorkbookV3VisualRule[];
   readonly onFrame?: (info: { readonly durationMs: number; readonly cells: number; readonly dropped: number }) => void;
   readonly onDiagnostic?: (issue: { readonly ruleId: string; readonly reason: string; readonly row?: number; readonly column?: number }) => void;
@@ -48,6 +53,10 @@ export class CanvasWorkbookSurface {
   private selection: WorkbookCanvasSelection = { from: { row: 0, column: 0 }, to: { row: 0, column: 0 } };
   private presence: readonly ActorPresence[] = []; private suggestions: readonly OpEnvelope[] = []; private references: readonly WorkbookRange[] = [];
   private width = 1; private height = 1; private dpr = 1; private disposed = false; private scheduled = 0; private generation = 0; private dropped = 0;
+  private fontMetricsDirty = true;
+  private readonly fontProbes = new FontProbeCache();
+  private layoutFontKey = "";
+  private layoutMetrics: { maximumDigitWidthPx: number; minimumRowHeightPx: number } | undefined;
   private metricsVersion = 0; private fetchedMetricsVersion = -1;
   private sheetGeneration = 0;
   private presenceFrame = 0;
@@ -61,7 +70,7 @@ export class CanvasWorkbookSurface {
     this.gridCanvas = doc.createElement("canvas"); this.interactionCanvas = doc.createElement("canvas");
     for (const [canvas, name] of [[this.gridCanvas, "grid"], [this.interactionCanvas, "interaction"]] as const) { canvas.dataset.workbookLayer = name; canvas.style.cssText = "position:absolute;left:0;top:0;width:100%;height:100%"; canvas.setAttribute("aria-hidden", "true"); this.element.append(canvas); }
     const grid = this.gridCanvas.getContext("2d"), overlay = this.interactionCanvas.getContext("2d"); if (!grid || !overlay) throw new Error("Workbook v3 needs standard Canvas 2D."); this.grid = grid; this.overlay = overlay;
-    container.append(this.element); this.scroller = new LogicalWorkbookScroller(this.element, { onScroll: () => this.invalidate(), ...(options.inertia === undefined ? {} : { inertia: options.inertia }) });
+    container.append(this.element); this.scroller = new LogicalWorkbookScroller(this.element, { zoom: () => this.zoom, onScroll: () => this.invalidate(), ...(options.inertia === undefined ? {} : { inertia: options.inertia }) });
     const native = session.getStyles().workbook.nativeMetadata as unknown as { objects?: readonly unknown[]; comments?: readonly { format: string; box?: { visible?: boolean } }[] } | undefined;
     if (native?.objects?.length || native?.comments?.some(comment => comment.format === "classic" && comment.box?.visible)) this.drawings = new WorkbookV3DrawingLayer(this.element, session, options.hostLocale, issue => options.onDiagnostic?.({ ruleId: "chartId" in issue ? issue.chartId : issue.nodeId, reason: issue.code }), fonts => options.onFontDiagnostics?.(fonts));
     const win = doc.defaultView!;
@@ -70,7 +79,7 @@ export class CanvasWorkbookSurface {
     if (typeof win.ResizeObserver === "function") { this.resizeObserver = new win.ResizeObserver(resize); this.resizeObserver.observe(this.element); }
     win.addEventListener("resize", resize); this.cleanup.push(() => win.removeEventListener("resize", resize));
     this.cleanup.push(session.onChange(() => { this.metricsVersion++; this.refreshSheetCatalog(); this.suggestions = session.suggestions(); this.invalidate(); }));
-    const fontsChanged = (): void => { this.painter?.clearTextCache(); this.drawings?.invalidateFonts(); this.invalidate(); }; doc.fonts?.addEventListener("loadingdone", fontsChanged); this.cleanup.push(() => doc.fonts?.removeEventListener("loadingdone", fontsChanged));
+    const fontsChanged = (): void => { this.fontProbes.clear(); this.fontMetricsDirty = true; this.painter?.clearTextCache(); this.drawings?.invalidateFonts(); this.invalidate(); }; doc.fonts?.addEventListener("loadingdone", fontsChanged); this.cleanup.push(() => doc.fonts?.removeEventListener("loadingdone", fontsChanged));
     this.ready = this.setSheet(options.sheetId ?? session.getStyles().workbook.sheets[0]!.sheetId);
   }
   get sheetId(): string { return this.sheet.sheetId; }
@@ -94,7 +103,19 @@ export class CanvasWorkbookSurface {
     this.drawings?.clearView(); this.drawingExtent = { width: 0, height: 0 };
     this.generation++; this.metricsVersion++; this.sheet = sheet; this.refreshSheetCatalog(); this.mergeBoxes.clear();
     this.options.onSheetChange?.(sheetId);
-    this.painter?.dispose(); const styles = this.session.getStyles(); this.painter = new WorkbookCanvasCellPainter(this.element.ownerDocument, styles.workbook, styles.themeCss, this.options.hostLocale); this.painterThemeCss = styles.themeCss;
+    const styles = this.session.getStyles();
+    if (!this.painter && this.options.fonts?.length) {
+      const sheets = [{ css: styles.themeCss }];
+      for (const entry of styles.workbook.styles)
+        if (entry && typeof entry === "object" && "css" in entry && typeof entry.css === "string") sheets.push({ css: entry.css });
+      const requested = collectDocumentFontNames({ html: "", styles: sheets });
+      if (requested.size) await loadWordWebFonts(this.element.ownerDocument, this.options.fonts, requested);
+      if (this.disposed || generation !== this.sheetGeneration) return;
+    }
+    this.painter?.dispose(); this.painter = new WorkbookCanvasCellPainter(this.element.ownerDocument, styles.workbook, styles.themeCss, this.options.hostLocale, this.fontProbes); this.painterThemeCss = styles.themeCss;
+    this.layoutFontKey = this.painter.layoutFontKey(this.metadata.defaultCssClass ?? "");
+    this.fontMetricsDirty = true;
+    await this.updateLayoutMetrics();
     const targetMetricsVersion = this.metricsVersion;
     const metrics = await this.session.querySheetAxisMetrics(sheetId); if (this.disposed || generation !== this.sheetGeneration) return; this.metrics = metrics;
     this.fetchedMetricsVersion = targetMetricsVersion;
@@ -102,8 +123,30 @@ export class CanvasWorkbookSurface {
     this.resize(); this.scroller.scrollTo(0, 0, false); this.setSelection({ from: { row: 0, column: 0 }, to: { row: 0, column: 0 } }); await this.refresh();
     if (!this.disposed && generation === this.sheetGeneration) await this.finishPaint();
   }
+  private scale = 1;
+  get zoom(): number { return this.scale; }
+  /** Keep axis geometry and scroll offsets in worksheet pixels. The canvases,
+   * drawings and floating input share a single transform and physical viewport. */
+  setZoom(scale: number): void {
+    if (!Number.isFinite(scale) || scale < 0.25 || scale > 4) throw new RangeError("Workbook zoom must be between 25% and 400%.");
+    if (this.disposed || this.scale === scale) return;
+    this.scale = scale;
+    const style = this.element.style;
+    style.transformOrigin = "top left";
+    style.transform = scale === 1 ? "" : "scale(" + scale + ")";
+    style.width = style.height = 100 / scale + "%";
+    style.minHeight = 100 / scale + "px";
+    this.resize();
+    this.invalidate();
+  }
   resize(): void {
-    if (this.disposed) return; const rect = this.element.getBoundingClientRect(); this.width = Math.max(1, rect.width); this.height = Math.max(1, rect.height); const dpr = Math.max(1, this.element.ownerDocument.defaultView!.devicePixelRatio || 1); if (this.dpr !== dpr) this.drawings?.invalidateFonts(); this.dpr = dpr;
+    if (this.disposed) return;
+    const rect = this.element.getBoundingClientRect();
+    this.width = Math.max(1, rect.width / this.scale);
+    this.height = Math.max(1, rect.height / this.scale);
+    const dpr = Math.max(1, this.element.ownerDocument.defaultView!.devicePixelRatio || 1) * this.scale;
+    if (this.dpr !== dpr) this.drawings?.invalidateFonts();
+    this.dpr = dpr;
     for (const canvas of [this.gridCanvas, this.interactionCanvas]) {
       const width = Math.round(this.width * this.dpr), height = Math.round(this.height * this.dpr);
       if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
@@ -128,10 +171,34 @@ export class CanvasWorkbookSurface {
   }
   setFormatPreview(properties: Readonly<Record<string, string>> | undefined): void { if (!properties && !this.previewProperties) return; this.previewProperties = properties; this.invalidate(); }
   readCellStyle(styleId: number): SourceStyleMap { this.ensurePainter(); return this.painter.style(styleId, this.metadata.defaultCssClass); }
-  private ensurePainter(): void { const styles = this.session.getStyles(); if (this.painter && styles.workbook === this.painter.shared && styles.themeCss === this.painterThemeCss) return; this.painter?.dispose(); this.painter = new WorkbookCanvasCellPainter(this.element.ownerDocument, styles.workbook, styles.themeCss, this.options.hostLocale); this.painterThemeCss = styles.themeCss; this.cellCache.clear(); }
+  private ensurePainter(): void {
+    const styles = this.session.getStyles();
+    if (this.painter && styles.workbook === this.painter.shared && styles.themeCss === this.painterThemeCss) return;
+    this.painter?.dispose();
+    this.painter = new WorkbookCanvasCellPainter(this.element.ownerDocument, styles.workbook, styles.themeCss, this.options.hostLocale, this.fontProbes);
+    this.painterThemeCss = styles.themeCss;
+    this.cellCache.clear();
+    const key = this.painter.layoutFontKey(this.metadata.defaultCssClass ?? "");
+    this.fontMetricsDirty ||= key !== this.layoutFontKey;
+    this.layoutFontKey = key;
+  }
+  resolveCellFont(family: string): readonly FontResolution[] {
+    this.ensurePainter();
+    return this.painter.resolveFont(family);
+  }
+  private async updateLayoutMetrics(): Promise<void> {
+    this.fontMetricsDirty = false;
+    const next = this.painter.layoutMetrics(this.metadata.defaultCssClass ?? ""), prior = this.layoutMetrics;
+    if (prior?.maximumDigitWidthPx === next.maximumDigitWidthPx && prior.minimumRowHeightPx === next.minimumRowHeightPx)
+      return;
+    await this.session.setLayoutMetrics(next.maximumDigitWidthPx, next.minimumRowHeightPx);
+    this.layoutMetrics = next;
+    this.metricsVersion++;
+  }
   private async refresh(): Promise<void> {
     this.ensurePainter();
     if (this.disposed || !this.metrics) return;
+    if (this.fontMetricsDirty) { await this.updateLayoutMetrics(); if (this.disposed) return; }
     const request = ++this.generation, sheetId = this.sheetId, size = this.viewportSize, targetVersion = this.metricsVersion, fetchMetrics = this.fetchedMetricsVersion !== targetVersion;
     let metrics = fetchMetrics ? await this.session.querySheetAxisMetrics(sheetId) : this.metrics;
     if (this.disposed || request !== this.generation) { this.dropped++; return; }
@@ -253,7 +320,7 @@ export class CanvasWorkbookSurface {
           cells.push({ row: range.from.row, column: range.from.column, cell, box, style: this.styleFor(range.from.row, range.from.column, cell.styleId) });
         }
       }
-      for (const item of cells) { this.painter.fill(ctx, item.box, item.style); if (this.metadata.showGridLines !== false) { ctx.strokeStyle = "#e1e4e8"; ctx.lineWidth = 1; ctx.strokeRect(item.box.x + .5, item.box.y + .5, item.box.width, item.box.height); } }
+      for (const item of cells) { this.painter.fill(ctx, item.box, item.style); if (this.metadata.showGridLines !== false) { ctx.strokeStyle = WORKBOOK_GRID_PAINT.color; ctx.lineWidth = WORKBOOK_GRID_PAINT.widthPt / .75; ctx.strokeRect(item.box.x, item.box.y, item.box.width, item.box.height); } }
       this.painter.paintTextBatch(ctx, () => {
       for (const item of cells) {
         const style = item.style; let showText = true, textBox = item.box;
@@ -304,7 +371,39 @@ export class CanvasWorkbookSurface {
     ctx.fillStyle = "#f3f5f7"; ctx.fillRect(0, 0, this.width - SCROLLBAR, HEADER_HEIGHT); ctx.fillRect(0, 0, HEADER_WIDTH, this.height - SCROLLBAR); ctx.fillStyle = "#57616e"; ctx.font = "12px sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
     for (const row of this.rows) if (row.index < this.metrics.frozenRows || row.screen >= HEADER_HEIGHT + this.metrics.frozenHeight) ctx.fillText(String(row.index + 1), HEADER_WIDTH / 2, row.screen + row.size / 2);
     for (const col of this.cols) if (col.index < this.metrics.frozenColumns || col.screen >= HEADER_WIDTH + this.metrics.frozenWidth) ctx.fillText(columnName(col.index), col.screen + col.size / 2, HEADER_HEIGHT / 2);
+    this.paintEmptyGrid(ctx);
     ctx.strokeStyle = "#9aa4b0"; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(HEADER_WIDTH + this.metrics.frozenWidth, HEADER_HEIGHT); ctx.lineTo(HEADER_WIDTH + this.metrics.frozenWidth, this.height - SCROLLBAR); ctx.moveTo(HEADER_WIDTH, HEADER_HEIGHT + this.metrics.frozenHeight); ctx.lineTo(this.width - SCROLLBAR, HEADER_HEIGHT + this.metrics.frozenHeight); ctx.stroke(); this.paintOverlay();
+  }
+  /** Extend the visible grid beyond a bounded sheet without allocating
+   * cells, changing its print area or exposing invalid selection targets. */
+  private paintEmptyGrid(ctx: CanvasRenderingContext2D): void {
+    const m = this.metrics, pos = this.scroller.position;
+    const right = this.width - SCROLLBAR, bottom = this.height - SCROLLBAR;
+    const endX = HEADER_WIDTH + Math.max(m.frozenWidth, m.totalWidth - pos.left);
+    const endY = HEADER_HEIGHT + Math.max(m.frozenHeight, m.totalHeight - pos.top);
+    if (endX >= right && endY >= bottom) return;
+    ctx.save();
+    ctx.beginPath(); ctx.rect(0, 0, right, bottom); ctx.clip();
+    ctx.beginPath(); ctx.lineWidth = WORKBOOK_GRID_PAINT.widthPt / .75; ctx.strokeStyle = WORKBOOK_GRID_PAINT.color;
+    const vertical = (x: number, y: number) => { ctx.moveTo(x, y); ctx.lineTo(x, bottom); };
+    const horizontal = (y: number, x: number) => { ctx.moveTo(x, y); ctx.lineTo(right, y); };
+    if (endY < bottom) for (const column of this.cols) {
+      if (column.index < m.frozenColumns || column.screen >= HEADER_WIDTH + m.frozenWidth) vertical(column.screen, endY);
+    }
+    if (endX < right) for (const row of this.rows) {
+      if (row.index < m.frozenRows || row.screen >= HEADER_HEIGHT + m.frozenHeight) horizontal(row.screen, endX);
+    }
+    const width = Math.max(1, m.defaultColumnWidth), height = Math.max(1, m.defaultRowHeight);
+    for (let x = endX, c = m.columnCount; x < right && c < 16384; x += width, c++) {
+      vertical(x, HEADER_HEIGHT);
+      if (width >= 12) ctx.fillText(columnName(c), x + width / 2, HEADER_HEIGHT / 2);
+    }
+    for (let y = endY, r = m.rowCount; y < bottom && r < 1048576; y += height, r++) {
+      horizontal(y, HEADER_WIDTH);
+      if (height >= 12) ctx.fillText(String(r + 1), HEADER_WIDTH / 2, y + height / 2);
+    }
+    if (this.metadata.showGridLines !== false) ctx.stroke();
+    ctx.restore();
   }
   setSelection(selection: WorkbookCanvasSelection): void { this.selection = { from: { ...selection.from }, to: { ...selection.to } }; this.paintOverlay(); }
   setPresence(presence: readonly ActorPresence[]): void {
@@ -365,6 +464,6 @@ export class CanvasWorkbookSurface {
     if (row >= this.metrics.frozenRows) { if (align === "start" || box.top < top + this.metrics.frozenHeight) top = box.top - this.metrics.frozenHeight; else if (box.top + box.height > top + size.height) top = box.top + box.height - size.height; }
     this.scroller.scrollTo(left, top); await this.refresh();
   }
-  dispose(): void { if (this.disposed) return; this.disposed = true; this.drawings?.dispose(); this.generation++; if (this.scheduled) this.element.ownerDocument.defaultView!.cancelAnimationFrame(this.scheduled); this.scheduled = 0; if (this.presenceFrame) this.element.ownerDocument.defaultView!.cancelAnimationFrame(this.presenceFrame); this.presenceFrame = 0; this.resizeObserver?.disconnect(); this.cleanup.splice(0).forEach(fn => fn()); this.scroller.dispose(); this.painter?.dispose(); this.frames = []; this.richText.clear(); this.sheetAnnotations = []; this.nativeRules.clear(); this.nativeCells.clear(); this.cellCache.clear(); this.rows = []; this.cols = []; this.mergeBoxes.clear(); this.gridCanvas.width = this.gridCanvas.height = this.interactionCanvas.width = this.interactionCanvas.height = 0; this.element.replaceChildren(); this.element.remove(); }
+  dispose(): void { if (this.disposed) return; this.disposed = true; this.drawings?.dispose(); this.generation++; if (this.scheduled) this.element.ownerDocument.defaultView!.cancelAnimationFrame(this.scheduled); this.scheduled = 0; if (this.presenceFrame) this.element.ownerDocument.defaultView!.cancelAnimationFrame(this.presenceFrame); this.presenceFrame = 0; this.resizeObserver?.disconnect(); this.cleanup.splice(0).forEach(fn => fn()); this.scroller.dispose(); this.painter?.dispose(); this.fontProbes.clear(); this.frames = []; this.richText.clear(); this.sheetAnnotations = []; this.nativeRules.clear(); this.nativeCells.clear(); this.cellCache.clear(); this.rows = []; this.cols = []; this.mergeBoxes.clear(); this.gridCanvas.width = this.gridCanvas.height = this.interactionCanvas.width = this.interactionCanvas.height = 0; this.element.replaceChildren(); this.element.remove(); }
 }
 export function mountCanvasWorkbookSurface(container: HTMLElement, session: WorkbookKernelSession, options?: CanvasWorkbookSurfaceOptions): CanvasWorkbookSurface { return new CanvasWorkbookSurface(container, session, options); }

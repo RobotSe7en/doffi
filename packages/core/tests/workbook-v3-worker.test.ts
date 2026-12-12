@@ -69,6 +69,14 @@ it("runs actual tile edits, typed filter/sort and transferable viewport on a Wor
         expect(session.getManifest()).not.toBe(manifest);
         expect(session.getStyles()).not.toBe(styles);
         expect(session.loadedChunkIds).toBe(loaded);
+        const persisted = await store.readStyles(), beforeUndo=session.canUndo;
+        await session.setLayoutMetrics(8.7,24);
+        expect((await session.queryAxisPosition("s1",9,19)).height).toBe(24);
+        expect(session.canUndo).toBe(beforeUndo);expect(await store.readStyles()).toEqual(persisted);
+        await expect(session.setLayoutMetrics(Number.NaN,24)).rejects.toThrow("Nonfinite Workbook RPC scalar");
+        await expect(session.setLayoutMetrics(-1,24)).rejects.toThrow("Invalid workbook font metrics");
+        await session.setLayoutMetrics(7,0);
+        expect((await session.queryAxisPosition("s1",9,19)).height).toBe(20);
     }
     finally {
         await session.dispose();

@@ -15,6 +15,25 @@ export async function dailyWord(html = '<p data-node-id="p0">ab𠀀 CD. next wor
     return { session, store, plan };
 }
 export const advancedWordFormat: WordFormat = { dstrike: true, underline: true, underlineStyle: "dashDotDotHeavy", underlineColor: "#226699", verticalAlign: "super", fontVariant: "small-caps", letterSpacing: 1.5, charScale: 120, charPosition: -7, vanish: true, emphasis: "underDot", charBorder: "0.5pt solid #112233", runShading: "#ddeeff", kerning: 12, snapToGrid: false, openTypeLigatures: "standardContextual", openTypeNumSpacing: "tabular", openTypeNumForm: "oldStyle", openTypeStylisticSet: "1,20", openTypeContextualAlternates: true, csFontSize: 14.5, csBold: true, csItalic: true, langVal: "en-US", langEastAsia: "zh-CN", langBidi: "ar-SA" };
+it("matches reprojected tab definitions in linear work and reuses unchanged snapshots", async () => {
+    const {setWordStyles}=await import("../src/word-v3/storage.js"),{session,plan}=await dailyWord();
+    try {
+        let reads=0;
+        const tabs=Array.from({length:200},(_,i)=>({get paragraphNodeId(){reads++;return "p"+i;},defaultInterval:36,stops:[]}));
+        const current=setWordStyles(plan.styles.tokens,plan.styles.themeCss,{...plan.styles.word,metadata:{...plan.styles.word.metadata,word:{...plan.styles.word.metadata.word!,tabs}}});
+        const records=tabs.map((tab,index)=>({field:"tabs",index,value:{paragraphNodeId:tab.paragraphNodeId,defaultInterval:36,stops:[]}}));
+        const view=session.getChunk("s0.c0")!;reads=0;
+        expect(overlayWordDefinitions(plan.styles,current,[{...view,records}])).toBe(current);
+        expect(reads).toBeLessThan(1000);
+        reads=0;
+        expect(overlayWordDefinitions(plan.styles,current,[{...view,records:records.map(record=>({...record,value:{...record.value}}))}])).toBe(current);
+        expect(reads).toBe(0);
+        records[100]!.value.defaultInterval=48;reads=0;
+        const changed=overlayWordDefinitions(plan.styles,current,[{...view,records:records.map(record=>({...record,value:{...record.value}}))}]);
+        expect(changed.word.metadata.word!.tabs[100]!.defaultInterval).toBe(48);
+        expect(changed.word.metadata.word!.tabs[99]).toBe(tabs[99]);expect(reads).toBeLessThan(1000);
+    } finally {await session.dispose();}
+});
 describe("Word v3 daily editing transactions", () => {
     it("projects all advanced marks identically, clears inherited flags, validates primitive values and undoes atomically", async () => { const { session } = await dailyWord(); try {
         await session.formatText("p0", 0, 2, advancedWordFormat);

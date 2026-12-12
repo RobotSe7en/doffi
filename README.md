@@ -59,7 +59,7 @@ SDK 管理分块文档、选区、批注、建议覆层和 OpLog。宿主提供�
 
 | 格式 | 读取与预览 | 编辑与协作 | 原生输出与独立闭环 |
 | --- | --- | --- | --- |
-| Word / DOCX | 段落、样式、表格、图片、字段、经典批注与文字修订 | 基础文字、列表、表格、批注与修订审阅；高级排版、对象及引用工具待迁移 | DOCX、PDF/PNG、JS/React/Node 打包与重开链路已接通 |
+| Word / DOCX | 段落、样式、表格、图片、字段、经典批注与文字修订 | 基础文字、列表、表格、批注与修订审阅；[macOS 1:1 专题](docs/v3-office-parity-migration.md)恢复页面、对象、引用与视图子集，其余高级流程见迁移清单 | DOCX、PDF/PNG、JS/React/Node 打包与重开链路已接通 |
 | PPT / PPTX | 主题、母版、布局、对象、三类基础图表、备注与两类批注 | 基础对象、文字、表格、图表数据、备注与批注；主题、母版等高级入口待迁移 | PPTX、PDF/PNG 与独立打包链路已接通；历史外部编辑证据另见验收文档 |
 | Excel / XLSX | Canvas 网格、样式、公式源与规则；图表、图片、形状、文本框及可见经典备注框预览已恢复 | 单元格、行列、合并、基础排序筛选；高级数据、对象与批注编辑入口待迁移 | Playground 可下载可编辑 XLSX、文档包及 PDF/PNG；CLI 支持工作簿打印；独立打包已接入检查 |
 
@@ -105,7 +105,7 @@ await writeFile("output.docx", bytes);
 
 浏览器公开 `mountWordV3Editor`、`mountWorkbookV3Editor`、`mountPresentationV3Editor`；可选的 `@doffi/editor/react` 提供 `WordEditor`、`WorkbookEditor`、`PresentationEditor` 三个薄封装，接收宿主拥有的对应 Kernel 会话。普通 JavaScript 宿主无需 React。
 
-完整 SDK 工作台另提供 `mountWordV3Workbench`、`mountWorkbookV3Workbench`、`mountPresentationV3Workbench`；可选 React 入口提供 `WordWorkbench`、`WorkbookWorkbench`、`PresentationWorkbench`。三格式共用 DOM 工作台、命令状态、Office 选项卡和原生对话框；宿主只需提供会话与文件回调。React 的标题、模式、忙碌状态和回调更新保留同一画布，外部会话由宿主释放，详见[接入说明](docs/workbench.md#v3-sdk-公共工作台)。原生来源保留在 [DOCX](examples/docx/)、[PPTX](examples/pptx/) 与 [XLSX](examples/xlsx/)。
+完整 Office 工作台统一从 `@doffi/editor/react` 导入 `WordWorkbench`、`WorkbookWorkbench`、`PresentationWorkbench`，使用原生 React 控件和恢复的 V1 紧凑 macOS Office 操作样式。阶段 4～8 的常规功能区界面已提前展示；未迁移的操作灰色禁用，不表示底层功能已经完成。Plain JS 工作台及 DOM 控件工厂已移除；普通 JS 宿主继续使用零 React 核心编辑器 `mount*V3Editor`。标题、模式、忙碌状态、字体和宿主回调更新保留同一画布，外部会话由宿主释放。React 18/19、Node SSR、ShadowRoot 和 LAN HTTP 接入详见[接入说明](docs/workbench.md#v3-sdk-公共工作台)。原生来源保留在 [DOCX](examples/docx/)、[PPTX](examples/pptx/) 与 [XLSX](examples/xlsx/)。
 
 ### 开发与验证
 
@@ -141,7 +141,7 @@ flowchart TD
 packages/
   core/             文档模型、严格契约、事务、公式、锚点与历史
   render/           共享预览、字体、分页与源投影
-  editor/           普通 JS 工作台、输入适配及可选 React 包装
+  editor/           零 React 核心编辑器、输入适配及 React 工作台
   office/           ZIP/XML 适配、原生 Office 导入导出
   node/             无状态 API、CLI、受管理的 Chromium 与 PDF/PNG
 apps/playground/    独立 React + Vite 演示宿主
@@ -151,7 +151,7 @@ scripts/            构建、打包、原生参考与验收工具
 tests/              边界、兼容门禁及独立打包消费检查
 ```
 
-各包通过公开入口消费能力。`core` 与 `office` 可用于浏览器及 Node，普通 JavaScript 工作台不要求 React；React 包装位于可选的 `@doffi/editor/react` 入口。
+各包通过公开入口消费能力。`core` 与 `office` 可用于浏览器及 Node；`@doffi/editor` 主入口提供零 React 核心编辑器，完整 React 工作台和共享控件位于可选的 `@doffi/editor/react` 入口。
 
 ## 文档
 

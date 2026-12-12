@@ -506,13 +506,16 @@ export function runProperties(css: Css, inherited: Css = emptyCss, style = false
   }
   const textShadow = css["--word-text-shadow"];
   if (textShadow && textShadow.trim() !== "none") {
-    // CSS normalization may omit the separator between a number and a hash token.
-    const m = /^(\S+)\s+(\S+)\s+(-?\d+(?:\.\d+)?)\s*(.+)$/.exec(textShadow.trim());
-    if (m) {
-      const blur = Math.max(0, Math.round(points(m[1]!, css) * 12700));
-      const dist = Math.max(0, Math.round(points(m[2]!, css) * 12700));
-      const dir = Math.max(0, Math.round(Number(m[3]) * 60000));
-      const hex = (color(m[4]!, css.color) ?? "000000").toUpperCase();
+    // Authored CSS offsets coexist with the native blur/distance/direction form.
+    const authored=/^(\S+)\s+(\S+)\s+(-?\d+(?:\.\d+)?(?:pt|px|in|cm|mm|pc))\s*(.+)$/.exec(textShadow.trim());
+    const native=/^(\S+)\s+(\S+)\s+(-?\d+(?:\.\d+)?)\s*(.+)$/.exec(textShadow.trim());
+    if(authored||native){
+      const match=authored??native!,x=authored?points(match[1]!,css):0,y=authored?points(match[2]!,css):0;
+      const blur=Math.max(0,Math.round(points(authored?match[3]!:match[1]!,css)*12700));
+      const dist=Math.max(0,Math.round((authored?Math.hypot(x,y):points(match[2]!,css))*12700));
+      const degrees = authored ? Math.atan2(y, x) * 180 / Math.PI : Number(match[3]);
+      const dir = (Math.round((degrees % 360) * 60000) + 21600000) % 21600000;
+      const hex=(color(match[4]!,css.color)??"000000").toUpperCase();
       out += `<w14:shadow w14:blurRad="${blur}" w14:dist="${dist}" w14:dir="${dir}" w14:sx="100000" w14:sy="100000" w14:kx="0" w14:ky="0" w14:algn="tl"><w14:srgbClr w14:val="${hex}"><w14:alpha w14:val="40000"/></w14:srgbClr></w14:shadow>`;
     }
   }

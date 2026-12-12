@@ -15,6 +15,7 @@ export interface WorkbenchBrowserOptions {
   readonly viewport?: { readonly width: number; readonly height: number };
   readonly plugins?: readonly Plugin[];
   readonly hostname?: "127.0.0.1" | "doffi.lan";
+  readonly reactMode?: "production" | "development";
 }
 export interface WorkbenchBrowser {
   readonly page: Page;
@@ -31,10 +32,15 @@ export async function createWorkbenchV3Browser(options: WorkbenchBrowserOptions)
   const cleanup = async (): Promise<void> => { await browser?.close(); if (server.listening) await new Promise<void>(yes => server.close(() => yes())); await rm(directory, { recursive: true, force: true }); };
   try {
     await writeFile(entry, options.entry);
-    await build({ configFile: false, logLevel: "error", define: { "process.env.NODE_ENV": JSON.stringify("production") }, plugins: options.plugins ? Array.from(options.plugins) : [], resolve: { alias: {
-      "@doffi/core": resolve(workbenchRepository, "packages/core/src/index.ts"),
-      "@doffi/render": resolve(workbenchRepository, "packages/render/src/index.ts"),
-    } }, build: { target: "es2019", minify: false, outDir: resolve(directory, "dist"), lib: { entry, formats: ["iife"], name: "WorkbenchV3Test", fileName: () => "runtime.js" } } });
+    await build({ configFile: false, logLevel: "error", oxc: { jsx: { development: false } }, define: { "process.env.NODE_ENV": JSON.stringify(options.reactMode ?? "production") }, plugins: options.plugins ? Array.from(options.plugins) : [], resolve: { alias: [
+      { find: /^react$/, replacement: resolve(workbenchRepository, "apps/playground/node_modules/react/index.js") },
+      { find: /^react\/jsx-runtime$/, replacement: resolve(workbenchRepository, "apps/playground/node_modules/react/jsx-runtime.js") },
+      { find: /^react\/jsx-dev-runtime$/, replacement: resolve(workbenchRepository, "apps/playground/node_modules/react/jsx-dev-runtime.js") },
+      { find: /^react-dom\/client$/, replacement: resolve(workbenchRepository, "apps/playground/node_modules/react-dom/client.js") },
+      { find: /^react-dom$/, replacement: resolve(workbenchRepository, "apps/playground/node_modules/react-dom/index.js") },
+      { find: "@doffi/core", replacement: resolve(workbenchRepository, "packages/core/src/index.ts") },
+      { find: "@doffi/render", replacement: resolve(workbenchRepository, "packages/render/src/index.ts") },
+    ] }, build: { target: "es2019", minify: false, outDir: resolve(directory, "dist"), lib: { entry, formats: ["iife"], name: "WorkbenchV3Test", fileName: () => "runtime.js" } } });
     const script = await readFile(resolve(directory, "dist/runtime.js"));
     server.on("request", (request, response) => {
       void (async () => {
@@ -53,3 +59,21 @@ export async function createWorkbenchV3Browser(options: WorkbenchBrowserOptions)
     return { page, browser, errors, url, close: cleanup };
   } catch (error) { await cleanup(); throw error; }
 }
+
+/** Inject this module source into a browser entry to adapt imperative SDK tests. */
+export const reactWorkbenchTestHelpers: string = `
+import { createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { flushSync } from "react-dom";
+function mountReactWorkbench(container, Component, initialProps) {
+  const root = createRoot(container); let props = initialProps, handle;
+  const render = () => flushSync(() => root.render(createElement(Component, { ...props, onWorkbenchChange: value => { handle = value; props.onWorkbenchChange?.(value); } })));
+  render();
+  return { get handle() { return handle; }, update(partialProps) { props = { ...props, ...partialProps }; render(); }, async dispose() { await handle?.dispose(); flushSync(() => root.unmount()); }, unmount() { flushSync(() => root.unmount()); } };
+}
+function setReactControlValue(element, value) {
+  const view = element.ownerDocument.defaultView, prototype = element.tagName === "SELECT" ? view.HTMLSelectElement.prototype : element.tagName === "TEXTAREA" ? view.HTMLTextAreaElement.prototype : view.HTMLInputElement.prototype;
+  Object.getOwnPropertyDescriptor(prototype, "value").set.call(element, value);
+  element.dispatchEvent(new view.Event("input", { bubbles: true })); element.dispatchEvent(new view.Event("change", { bubbles: true }));
+}
+`;

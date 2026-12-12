@@ -1,0 +1,335 @@
+import { readFile } from "node:fs/promises";
+import { afterAll, beforeAll, expect, it } from "vitest";
+import { readDocumentZip, writeOpcZip } from "../../office/src/document-zip.js";
+import { InMemoryChunkStore } from "@doffi/core";
+import { importPptxToChunkedPackage } from "@doffi/office";
+import { createPresentationV3Browser, presentationV3Fixture } from "./presentation-v3-harness.mjs";
+
+let browser: Awaited<ReturnType<typeof createPresentationV3Browser>>;
+const strFromU8 = (bytes: Uint8Array): string => new TextDecoder().decode(bytes);
+const strToU8 = (text: string): Uint8Array => new TextEncoder().encode(text);
+beforeAll(async () => { browser = await createPresentationV3Browser(); });
+afterAll(async () => { await browser?.close(); });
+async function fixture(name: string, change: (parts: Record<string, Uint8Array>) => void): Promise<void> {
+  const parts = Object.fromEntries(readDocumentZip(new Uint8Array(await readFile(new URL("../../../examples/pptx/" + name + ".pptx", import.meta.url)))));
+  change(parts);
+  const store = new InMemoryChunkStore({ formatVersion: 2, documentId: "mac-ppt-browser", kind: "presentation", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
+  await importPptxToChunkedPackage(writeOpcZip(new Map(Object.entries(parts))), store, { documentId: "mac-ppt-browser" });
+  await browser.install(store);
+  await browser.page.evaluate(`(async()=>{
+    window.errors=[];window.s=presentationV3.createPresentationKernelSession({actorId:'mac-ppt',store:testStore,clientOptions:{inlineFallback:true}});await s.open();
+    window.e=presentationV3.mountPresentationV3Editor(document.getElementById('host'),s,{mode:'readonly',thumbnails:false,onError:error=>errors.push(String(error))});await e.ready;await e.idle();
+  })()`);
+}
+async function close(): Promise<void> { await browser.page.evaluate(`(async()=>{await e.dispose();await s.dispose()})()`); }
+
+it("MAC-PPT-STRUT keeps 10pt runs below inherited 36pt paragraph struts in preview, editing, undo and print", async () => {
+  await fixture("01-rich-text", parts => {
+    const key = "ppt/slides/slide1.xml", xml = strFromU8(parts[key]!);
+    const paragraph = '<a:p><a:pPr><a:lnSpc><a:spcPct val="100000"/></a:lnSpc><a:defRPr sz="3600"/></a:pPr><a:r><a:rPr sz="1000"><a:latin typeface="Arial"/></a:rPr><a:t>Small text</a:t></a:r></a:p>';
+    parts[key] = strToU8(xml.replace(/<a:p>[\s\S]*<\/a:p>/, paragraph.repeat(3)));
+  });
+  try {
+    const result = await browser.page.evaluate<Record<string, any>>(`(async()=>{
+      const view=s.getSlide(s.loadedChunkIds[0]),id=view.objects.find(o=>o.kind==='text').nodeId,target={chunkId:view.chunkId,nodeId:id},before=view.nodes.get(id).text;
+      const measure=()=>[...e.stage.objectElement(id).querySelectorAll('p')].map(node=>({size:parseFloat(getComputedStyle(node).fontSize),height:node.getBoundingClientRect().height/e.stage.scale,run:parseFloat(getComputedStyle(node.querySelector('[data-office-font-role]')).fontSize)}));
+      const preview=measure(),sameView=view===s.getSlide(view.chunkId)&&!s.canUndo;
+      e.setMode('edit');await e.idle();await e.beginTextEdit(id);const editing=measure();await e.finishTextEdit();
+      await s.insertText(target,0,'New ');await e.idle();const edited=s.getSlide(view.chunkId).nodes.get(id).text;await s.undo();await e.idle();
+      const undone=s.getSlide(view.chunkId).nodes.get(id).text,printed=await presentationV3.renderPresentationV3Print(s),print=[...printed.pages[0].querySelectorAll('[data-presentation-text-object="'+id+'"] p')].map(p=>({size:parseFloat(getComputedStyle(p).fontSize),text:p.textContent}));printed.dispose();
+      return{preview,editing,sameView,edited,undone,before,print,errors};
+    })()`);
+    expect(result.sameView).toBe(true);
+    for (const surface of [result.preview, result.editing]) { expect(surface).toHaveLength(3); for (const line of surface) { expect(line.size).toBeCloseTo(40 / 3, 2); expect(line.run).toBeCloseTo(40 / 3, 2); expect(line.height).toBeLessThan(22); } }
+    expect(result.edited).toBe("New " + result.before); expect(result.undone).toBe(result.before);
+    expect(result.print).toHaveLength(3); for (const line of result.print) { expect(line.size).toBeCloseTo(40 / 3, 2); expect(line.text).toBe("Small text"); }
+    expect(result.errors).toEqual([]);
+  } finally { await close(); }
+});
+
+it.each([0, 7])("MAC-PPT-FIELD displays firstSlideNum=%i in preview, editing and print without rewriting the cached 999", async first => {
+  await fixture("01-rich-text", parts => {
+    const key = "ppt/slides/slide1.xml";
+    parts["ppt/presentation.xml"] = strToU8(strFromU8(parts["ppt/presentation.xml"]!).replace("<p:presentation ", `<p:presentation firstSlideNum="${first}" `));
+    parts[key] = strToU8(strFromU8(parts[key]!).replace(/<a:r>[\s\S]*?<\/a:r>/, '<a:fld id="{00000000-0000-0000-0000-000000000001}" type="slidenum"><a:rPr sz="1000"/><a:t>999</a:t></a:fld>'));
+  });
+  try {
+    const result = await browser.page.evaluate<Record<string, any>>(`(async()=>{
+      const view=s.getSlide(s.loadedChunkIds[0]),field=()=>e.stage.slide.querySelector('[data-office-field="slidenum"]')?.textContent,preview=field();e.setMode('edit');await e.idle();const edit=field(),unchanged=view===s.getSlide(view.chunkId)&&!s.canUndo;
+      const printed=await presentationV3.renderPresentationV3Print(s),print=printed.pages[0].querySelector('[data-office-field="slidenum"]')?.textContent;printed.dispose();
+      const object=view.objects.find(o=>o.kind==='text'),before=view.nodes.get(object.nodeId).text;await e.beginTextEdit(object.nodeId);const surface=e.stage.objectElement(object.nodeId).querySelector('[contenteditable=true]'),last=[...surface.querySelectorAll('p')].at(-1),input=document.createTextNode('邻文');last.append(input);const caret=document.createRange();caret.setStart(input,input.length);caret.collapse(true);const selection=e.stage.root.getSelection?.()??document.getSelection();selection.removeAllRanges();selection.addRange(caret);surface.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:'邻文'}));await e.idle();const typed=s.getSlide(view.chunkId).nodes.get(object.nodeId).text;await s.undo();await e.idle();await e.finishTextEdit();
+      return{preview,edit,print,unchanged,cached:[...s.getSlide(view.chunkId).nodes.values()].find(n=>n.attributes['data-office-field']==='slidenum')?.text,typedCorrect:typed===before+'邻文',undoCorrect:s.getSlide(view.chunkId).nodes.get(object.nodeId).text===before&&!s.canUndo,errors};
+    })()`);
+    expect(result).toEqual({ preview: String(first), edit: String(first), print: String(first), unchanged: true, cached: "999", typedCorrect: true, undoCorrect: true, errors: [] });
+  } finally { await close(); }
+});
+
+it("MAC-PPT-BULLET keeps the PowerPoint square glyph and authored color without mutating source or history", async () => {
+  await fixture("01-rich-text", parts => {
+    const key = "ppt/slides/slide1.xml", xml = strFromU8(parts[key]!);
+    expect(xml).toContain('<a:buChar char="•"/>');
+    parts[key] = strToU8(xml.replace('<a:buChar char="•"/>', '<a:buClr><a:srgbClr val="BA1B20"/></a:buClr><a:buFont typeface="Arial"/><a:buChar char="▪"/>'));
+  });
+  try {
+    const result = await browser.page.evaluate<Record<string, any>>(`(async()=>{
+      const before=s.getSlide(s.loadedChunkIds[0]),read=()=>{const marker=[...e.stage.slide.querySelectorAll('.sdk-ppt-marker')].find(node=>node.textContent==='▪');return{glyph:marker?.textContent,font:marker?getComputedStyle(marker).fontFamily:'',color:marker?getComputedStyle(marker).color:''}};
+      const preview=read();e.setMode('edit');await e.idle();return{preview,edit:read(),same:before===s.getSlide(before.chunkId)&&!s.canUndo,errors};
+    })()`);
+    for (const value of [result.preview, result.edit]) { expect(value.glyph).toBe("▪"); expect(value.color).toBe("rgb(186, 27, 32)"); if (process.platform === "darwin") expect(value.font).toContain("Apple Color Emoji"); }
+    expect(result.same).toBe(true); expect(result.errors).toEqual([]);
+  } finally { await close(); }
+});
+
+it("MAC-PPT-TINY keeps subpixel native group text, images and zero-height rules visible while pointer edits retain native units", async () => {
+  await fixture("07-images", parts => {
+    const key = "ppt/slides/slide1.xml", xml = strFromU8(parts[key]!), pic = xml.match(/<p:pic>[\s\S]*?<\/p:pic>/)![0].replace(/<a:xfrm[^>]*>[\s\S]*?<\/a:xfrm>/, '<a:xfrm><a:off x="0" y="0"/><a:ext cx="2540" cy="762"/></a:xfrm>');
+    const text = '<p:sp><p:nvSpPr><p:cNvPr id="901" name="Tiny text"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="3175" y="0"/><a:ext cx="4445" cy="762"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/><a:ln><a:noFill/></a:ln></p:spPr><p:txBody><a:bodyPr lIns="0" tIns="0" rIns="0" bIns="0"><a:spAutoFit/></a:bodyPr><a:lstStyle/><a:p><a:r><a:rPr sz="2000"/><a:t>Grouped text</a:t></a:r></a:p></p:txBody></p:sp>';
+    const group = '<p:grpSp><p:nvGrpSpPr><p:cNvPr id="900" name="Tiny group"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="254000" y="508000"/><a:ext cx="7620000" cy="762000"/><a:chOff x="0" y="0"/><a:chExt cx="7620" cy="762"/></a:xfrm></p:grpSpPr>' + pic + text + '</p:grpSp>';
+    const line = '<p:sp><p:nvSpPr><p:cNvPr id="902" name="Flat line"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="254000" y="1651000"/><a:ext cx="7620000" cy="0"/></a:xfrm><a:prstGeom prst="line"><a:avLst/></a:prstGeom><a:noFill/><a:ln w="6350"><a:solidFill><a:srgbClr val="BA1B20"/></a:solidFill></a:ln></p:spPr></p:sp>';
+    parts[key] = strToU8(xml.replace(/<p:sp>[\s\S]*<\/p:spTree>/, group + line + '</p:spTree>'));
+  });
+  try {
+    const setup = await browser.page.evaluate<Record<string, any>>(`(async()=>{
+      const v=s.getSlide(s.loadedChunkIds[0]),group=v.objects.find(o=>o.kind==='group'),text=v.objects.find(o=>o.kind==='text'),image=v.objects.find(o=>o.kind==='image'),line=v.objects.find(o=>o.kind==='geometry'),g=e.stage.objectElement(group.nodeId),t=e.stage.objectElement(text.nodeId),img=e.stage.objectElement(image.nodeId).querySelector('img');await img.decode();
+      const rect=t.getBoundingClientRect(),grect=g.getBoundingClientRect(),a=v.nodes.get(text.nodeId).attributes;window.tiny={id:text.nodeId,attrs:a,left:rect.left,top:rect.top};e.setMode('edit');e.select([text.nodeId]);await e.idle();
+      return{id:text.nodeId,x:Number(a['data-office-x']),y:Number(a['data-office-y']),width:Number(a['data-office-width']),height:Number(a['data-office-height']),imageWidth:img.clientWidth,imageHeight:img.clientHeight,complete:img.complete,textTop:(rect.top-grect.top)/e.stage.scale,textHeight:rect.height/e.stage.scale,groupHeight:grect.height/e.stage.scale,runSize:parseFloat(getComputedStyle(t.querySelector('[data-office-font-role]')).fontSize),lineHeight:e.stage.objectElement(line.nodeId).querySelector('svg').getBoundingClientRect().height/e.stage.scale,point:{x:rect.x+rect.width/2,y:rect.y+rect.height/2},scale:e.stage.scale};
+    })()`);
+    expect(setup.complete).toBe(true); expect(setup.imageWidth).toBeGreaterThan(200); expect(setup.imageHeight).toBeGreaterThan(50);
+    expect(setup.textTop).toBeGreaterThanOrEqual(-1); expect(setup.textHeight).toBeLessThanOrEqual(setup.groupHeight + 1); expect(setup.runSize).toBeCloseTo(80 / 3, 2); expect(setup.lineHeight).toBeGreaterThan(1);
+    await browser.page.mouse.move(setup.point.x, setup.point.y); await browser.page.mouse.down(); await browser.page.mouse.move(setup.point.x + 40 * setup.scale, setup.point.y + 20 * setup.scale, { steps: 5 }); await browser.page.mouse.up();
+    const moved = await browser.page.evaluate<Record<string, any>>(`(async()=>{await e.idle();const a=s.getSlide(s.loadedChunkIds[0]).nodes.get(tiny.id).attributes,r=e.stage.objectElement(tiny.id).getBoundingClientRect();return{dx:(r.left-tiny.left)/e.stage.scale,dy:(r.top-tiny.top)/e.stage.scale,x:Number(a['data-office-x']),y:Number(a['data-office-y'])}})()`);
+    expect(moved.dx).toBeCloseTo(40, 0); expect(moved.dy).toBeCloseTo(20, 0);
+    expect(moved.x).toBeCloseTo(setup.x + .03, 5); expect(moved.y).toBeCloseTo(setup.y + .015, 5);
+    const handle = await browser.page.evaluate<Record<string, number>>(`(()=>{const r=e.stage.interactionLayer.querySelector('[data-node-id="'+tiny.id+'"][data-presentation-decoration]')?.querySelector('[data-presentation-handle="se"]')?.getBoundingClientRect()??e.stage.interactionLayer.querySelector('[data-presentation-handle="se"][data-node-id="'+tiny.id+'"]').getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()`);
+    await browser.page.mouse.move(handle.x!, handle.y!); await browser.page.mouse.down(); await browser.page.mouse.move(handle.x! + 20 * setup.scale, handle.y! + 10 * setup.scale, { steps: 4 }); await browser.page.mouse.up();
+    const resized = await browser.page.evaluate<Record<string, any>>(`(async()=>{await e.idle();const a=s.getSlide(s.loadedChunkIds[0]).nodes.get(tiny.id).attributes;return{width:Number(a['data-office-width']),height:Number(a['data-office-height'])}})()`);
+    expect(resized.width).toBeCloseTo(setup.width + .015, 5); expect(resized.height).toBeCloseTo(setup.height + .0075, 5);
+    await browser.page.evaluate(`(async()=>{await s.undo();await s.undo();await e.idle()})()`);
+    expect(await browser.page.evaluate(`s.getSlide(s.loadedChunkIds[0]).nodes.get(tiny.id).attributes`)).toEqual(await browser.page.evaluate(`tiny.attrs`));
+    expect(await browser.page.evaluate(`errors`)).toEqual([]);
+  } finally { await close(); }
+});
+
+it("MAC-PPT-SHOW skips hidden slides unless explicitly started there and restores focus and the editing slide", async () => {
+  await fixture("13-multi-slide", () => {});
+  try {
+    const result = await browser.page.evaluate<Record<string, any>>(`(async()=>{
+      const trigger = document.body.appendChild(document.createElement("button"));
+      Object.defineProperty(e.element, "requestFullscreen", { value: undefined });
+      const at = () => e.getState().activeSlideIndex;
+      const key = async key => {
+        e.element.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+        await e.idle();
+        return at();
+      };
+      await e.showSlide(1);
+      await e.startSlideShow(true, trigger);
+      const current = [at(), await key("PageDown"), await key("ArrowRight"), await key(" "), await key("Escape")];
+      await e.startSlideShow(false, trigger);
+      const beginning = [at(), await key("End"), await key("Home"), await key("Escape")];
+      const focus = document.activeElement === trigger;
+      const editing = await key("End");
+      await e.startSlideShow(true, trigger);
+      const hidden = [at(), await key("PageUp"), await key("End"), await key("Escape")];
+      await e.startSlideShow(false, trigger);
+      const restart = [at(), await key("End"), await key("Escape")];
+      trigger.remove();
+      return { current, beginning, focus, editing, hidden, restart, history: s.canUndo, errors };
+    })()`);
+    expect(result).toEqual({ current: [1,1,1,1,1], beginning: [0,1,0,1], focus: true, editing: 2, hidden: [2,1,2,2], restart: [0,1,2], history:false, errors:[] });
+  } finally { await close(); }
+});
+
+it("MAC-PPT-SHOW-LABEL reports the playable index and name and leaves modified navigation to the host", async () => {
+  await fixture("13-multi-slide", () => {});
+  try {
+    const result = await browser.page.evaluate<Record<string, any>>(`(async()=>{
+      Object.defineProperty(e.element, "requestFullscreen", { value: undefined });
+      const status = () => e.element.querySelector('[aria-label="幻灯片放映"] [role="status"]');
+      const press = async (key, modifiers = {}) => {
+        const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...modifiers });
+        e.element.dispatchEvent(event);
+        await e.idle();
+        return [e.getState().activeSlideIndex, event.defaultPrevented, status()?.textContent ?? null];
+      };
+      await e.showSlide(2);
+      await e.startSlideShow(false);
+      const visible = status().getBoundingClientRect().height > 0;
+      const states = [
+        await press("ArrowRight", { metaKey: true }),
+        await press("PageDown", { altKey: true }),
+        await press("PageDown"),
+        await press("Home", { ctrlKey: true }),
+        await press("Escape")
+      ];
+      await e.startSlideShow(true);
+      const hidden = [status().textContent, await press("ArrowLeft"), await press("Escape")];
+      return { visible, states, hidden, history:s.canUndo, errors };
+    })()`);
+    expect(result).toEqual({
+      visible: true,
+      states: [
+        [0, false, "1 / 2 · Slide 1"], [0, false, "1 / 2 · Slide 1"],
+        [1, true, "2 / 2 · Slide 2"], [1, false, "2 / 2 · Slide 2"], [2, true, null],
+      ],
+      hidden: ["3 / 3 · Slide 3", [1, true, "2 / 3 · Slide 2"], [2, true, null]],
+      history: false, errors: [],
+    });
+  } finally { await close(); }
+});
+
+it.each([false, true])("inherits a rounded placeholder and preserves bottom anchoring, font and paragraph spacing (tight=%s)", async tight => {
+  const source = new Map(readDocumentZip(await readFile(new URL("../../../examples/pptx/02-theme-placeholders.pptx", import.meta.url)))), decoder = new TextDecoder(), encoder = new TextEncoder();
+  const layoutPart = "ppt/slideLayouts/slideLayout2.xml", slidePart = "ppt/slides/slide1.xml";
+  // Give the layout title placeholder a roundRect preset, bottom anchor, and normAutofit; strip explicit prstGeom on the slide placeholder so it inherits roundRect.
+  source.set(layoutPart, encoder.encode(decoder.decode(source.get(layoutPart)).replace(/<p:sp>[\s\S]*?<\/p:sp>/, shape => shape
+    .replace('cy="1270000"', 'cy="1143000"')
+    .replace('<a:prstGeom prst="rect">', '<a:prstGeom prst="roundRect">')
+    .replace(/<a:bodyPr[^>]*>[\s\S]*?<\/a:bodyPr>|<a:bodyPr[^>]*\/>/, '<a:bodyPr lIns="0" tIns="0" rIns="0" bIns="0" anchor="b"><a:normAutofit/></a:bodyPr>'))));
+  source.set(slidePart, encoder.encode(decoder.decode(source.get(slidePart)).replace(/<p:sp>[\s\S]*?<\/p:sp>/, shape => shape
+    .replace(/<a:prstGeom[^>]*>[\s\S]*?<\/a:prstGeom>/, "")
+    .replace(/<a:bodyPr[^>]*>[\s\S]*?<\/a:bodyPr>|<a:bodyPr[^>]*\/>/, "<a:bodyPr/>")
+    .replace("<a:pPr></a:pPr>", '<a:pPr><a:lnSpc><a:spcPct val="150000"/></a:lnSpc><a:spcBef><a:spcPts val="2000"/></a:spcBef><a:spcAft><a:spcPts val="1200"/></a:spcAft></a:pPr>')
+    .replaceAll('sz="2400"', 'sz="3600"'))));
+if(tight) {
+  source.set(layoutPart, encoder.encode(decoder.decode(source.get(layoutPart)).replace('cy="1143000"', 'cy="1016000"')));
+  source.set(slidePart, encoder.encode(decoder.decode(source.get(slidePart)).replace('val="150000"', 'val="100000"')
+    .replaceAll('sz="3600"', 'sz="5400"').replace('</a:pPr>', '<a:defRPr sz="5400"/></a:pPr>')));
+}
+  const store = new InMemoryChunkStore({ formatVersion: 2, documentId: "mac-ppt", kind: "presentation", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
+await importPptxToChunkedPackage(writeOpcZip(source),store, { documentId: "mac-ppt" });
+await browser.install(store);
+const result=await browser.page.evaluate<Record<string, any>>(`(async ()=>{
+ const s=presentationV3.createPresentationKernelSession({actorId:'review',store:testStore,clientOptions:{inlineFallback:true}});await s.open();const errors=[];
+ const e=presentationV3.mountPresentationV3Editor(document.getElementById('host'),s,{stage:{layout:'document'},mode:'edit',thumbnails:false,onError:error=>errors.push(String(error))});await e.ready;await e.idle();
+ const read=root=>{const obj=root.querySelector('[data-office-kind="text"]'),p=obj.querySelector('.presentation-v3-text p'),ss=getComputedStyle(p.querySelector('span')),ps=getComputedStyle(p);return {svg:obj.querySelector("svg>path")?.getAttribute("d"),size:ss.fontSize,leading:ss.lineHeight,marginTop:ps.marginTop,marginBottom:ps.marginBottom,rule:ps.getPropertyValue("--office-line-spacing-rule"),anchor:getComputedStyle(p.parentElement).justifyContent}};
+ const before=read(e.stage.slide),print=await presentationV3.renderPresentationV3Print(s),printed=read(print.pages[0]);print.dispose();await e.dispose();
+ await s.dispose();return {errors,before,printed};
+
+  })()`);
+  expect(result.errors).toEqual([]);
+  for (const shape of [result.before, result.printed]) {
+    expect(shape.svg).toMatch(/ A[0-9]/);
+    expect(shape).toMatchObject({ size: tight ? "72px" : "48px", leading: "86.4px", rule: "proportional",
+      marginTop: "0px", marginBottom: "0px", anchor: "flex-end" });
+  }
+});
+
+it("applies the V1 top/bottom line trim, Latin/CJK fallback and synthetic bold to preview, active input and print", async () => {
+  const shapes = [
+    // Shape 1: anchor="t" with 150% proportional leading (shifts downward relative to CSS half-leading)
+    '<p:sp><p:nvSpPr><p:cNvPr id="101" name="Top150"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="457200" y="457200"/><a:ext cx="4572000" cy="1143000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr anchor="t" tIns="0" bIns="0"/><a:lstStyle/><a:p><a:pPr><a:lnSpc><a:spcPct val="150000"/></a:lnSpc></a:pPr><a:r><a:rPr sz="2400"><a:latin typeface="Microsoft YaHei"/><a:ea typeface="Microsoft YaHei"/></a:rPr><a:t>一点五倍行距</a:t></a:r></a:p></p:txBody></p:sp>',
+    // Shape 2: anchor="b" with 90% proportional leading (shifts upward to cancel negative half-leading overhang)
+    '<p:sp><p:nvSpPr><p:cNvPr id="102" name="Bot90"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="457200" y="1828800"/><a:ext cx="4572000" cy="914400"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr anchor="b" tIns="0" bIns="0"/><a:lstStyle/><a:p><a:pPr><a:lnSpc><a:spcPct val="90000"/></a:lnSpc></a:pPr><a:r><a:rPr sz="3200" b="1"><a:latin typeface="Microsoft YaHei"/><a:ea typeface="Microsoft YaHei"/></a:rPr><a:t>紧行距底对齐</a:t></a:r></a:p></p:txBody></p:sp>',
+    // Shape 3: uninstalled font pure ASCII vs mixed CJK+ASCII runs, plus bold single-weight SimSun vs dual-weight Microsoft YaHei
+    '<p:sp><p:nvSpPr><p:cNvPr id="103" name="Fonts"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="457200" y="2971800"/><a:ext cx="6858000" cy="1828800"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr anchor="t"/><a:lstStyle/>' +
+      '<a:p><a:r><a:rPr sz="2400"><a:latin typeface="Missing Custom Display 999"/><a:ea typeface="Missing Custom Display 999"/></a:rPr><a:t>2026</a:t></a:r></a:p>' +
+      '<a:p><a:r><a:rPr sz="2400"><a:latin typeface="Missing Custom Display 999"/><a:ea typeface="Missing Custom Display 999"/></a:rPr><a:t>中文　2026</a:t></a:r></a:p>' +
+      '<a:p><a:r><a:rPr sz="2400" b="1"><a:latin typeface="SimSun"/><a:ea typeface="SimSun"/></a:rPr><a:t>加粗宋体</a:t></a:r><a:r><a:rPr sz="2400" b="1"><a:latin typeface="Microsoft YaHei"/><a:ea typeface="Microsoft YaHei"/></a:rPr><a:t>加粗雅黑</a:t></a:r></a:p>' +
+    '</p:txBody></p:sp>',
+  ].join("");
+  const parts = new Map(readDocumentZip(await readFile(new URL("../../../examples/pptx/01-rich-text.pptx", import.meta.url))));
+  const slide = "ppt/slides/slide1.xml";
+  parts.set(slide, strToU8(strFromU8(parts.get(slide)!).replace(/<p:sp>[\s\S]*<\/p:sp>/, shapes)));
+  const store = new InMemoryChunkStore({ formatVersion: 2, documentId: "mac-ppt", kind: "presentation", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
+await importPptxToChunkedPackage(writeOpcZip(parts),store, { documentId: "mac-ppt" });
+
+  await browser.install(store);
+  const font = (name: string) => readFile(new URL("../../../apps/playground/src/assets/word-fonts/" + name + "-regular.woff2", import.meta.url), "base64");
+  const result = await browser.page.evaluate<Record<string, any>>(`(async () => {
+    const serif = ${JSON.stringify(await font("serif"))}, sans = ${JSON.stringify(await font("sans"))};
+ const fonts=[["SimSun",['宋体'],'400',serif],["Microsoft YaHei",['微软雅黑'],'400',sans],["Microsoft YaHei",['微软雅黑'],'700',sans],["Calibri",[],'400',sans],["Calibri",[],'700',sans]].map(([family,aliases,weight,data])=>({family,aliases,weight,equivalentAliases:true,load:async()=>Uint8Array.from(atob(data),c=>c.charCodeAt(0)).buffer}));
+ const s=presentationV3.createPresentationKernelSession({actorId:'review',store:testStore,clientOptions:{inlineFallback:true}});await s.open();const errors=[],results=[];
+ for(const layout of ['fit','document']) {
+ const e=presentationV3.mountPresentationV3Editor(document.getElementById('host'),s,{stage:{layout,fonts},mode:'edit',thumbnails:false,onError:error=>errors.push(String(error))});await e.ready;await e.idle();
+ const read=root=>[...root.querySelectorAll('.presentation-v3-text')].map(x=>({margin:getComputedStyle(x).marginTop,spans:[...x.querySelectorAll('[data-office-script]')].map(n=>[n.textContent,getComputedStyle(n).fontFamily,n.dataset.sdkSyntheticBold??'',getComputedStyle(n).textShadow])}));
+ const before=read(e.stage.slide),diagnostics=e.stage.fonts.map(f=>[f.requestedFamily,f.selectedFamily]);
+ const id=Array.from(e.stage.slide.querySelectorAll('.presentation-v3-text')).at(-1).parentElement.dataset.nodeId;
+ await e.beginTextEdit(id);const surface=e.stage.objectElement(id).querySelector('[contenteditable=true]'),p=surface.querySelector('p'),input=document.createTextNode("输入");p.append(input);const range=document.createRange();range.setStart(input,input.length);range.collapse(true);const selection=e.stage.root.getSelection?.()??document.getSelection();selection.removeAllRanges();selection.addRange(range);surface.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:'输入'}));await e.idle();const editing=read(e.stage.slide);await e.finishTextEdit();await s.undo();await e.idle();
+ const print=await presentationV3.renderPresentationV3Print(s,{fonts});results.push({layout,before,diagnostics,editing,print:read(print.pages[0])});print.dispose();await e.dispose();
+ }
+ await s.dispose();return {errors,results};
+
+  })()`);
+  expect(result.errors).toEqual([]);
+  expect(result.results.map((r: any) => r.layout)).toEqual(["fit", "document"]);
+  for (const r of result.results) {
+    expect(r.diagnostics).toContainEqual(["Missing Custom Display 999", "Calibri"]);
+    for (const state of [r.before, r.editing, r.print]) {
+      expect(parseFloat(state[0].margin)).toBeGreaterThan(0);
+      expect(parseFloat(state[1].margin)).toBeLessThan(0);
+      const spans = state[2].spans;
+      expect(spans[0][1]).toContain(state === r.editing ? "Microsoft YaHei" : "Calibri");
+      expect(spans.at(-3)[1]).toContain("Microsoft YaHei");
+      expect(spans.at(-2)).toEqual(["加粗宋体", "SimSun", "true", expect.stringContaining("rgb")]);
+      expect(spans.at(-1)).toEqual(["加粗雅黑", expect.stringContaining("Microsoft YaHei"), "", "none"]);
+    }
+    expect(r.editing[2].spans.find((span: string[]) => span[0] === "输入")[1]).toContain("Microsoft YaHei");
+  }
+});
+
+it.each([false, true])("tracks real fullscreen and restores slide 2 on exit (shadow=%s)", async shadow => {
+  const { store } = await presentationV3Fixture(3);
+  await browser.install(store);
+  await browser.page.evaluate(`(async shadow => {
+ const outer=document.getElementById('host');
+ const mount=outer.appendChild(document.createElement('div'));
+ const root=shadow?mount.attachShadow({mode:'open'}):mount;
+ const node=root.appendChild(document.createElement("div"));
+ node.style.cssText='height:600px;width:1000px';
+ window.s=presentationV3.createPresentationKernelSession({actorId:'audit',store:testStore,clientOptions:{inlineFallback:true}});await s.open();
+ window.errors=[];window.e=presentationV3.mountPresentationV3Editor(node,s,{mode:'edit',thumbnails:false,onError:error=>errors.push(String(error))});await e.ready;await e.idle();await e.showSlide(1);
+ const btn=document.body.appendChild(document.createElement('button'));btn.textContent='Start';btn.id='audit';btn.style.cssText='position:fixed;z-index:500;top:0;left:0';btn.onclick=()=>{window.start=e.startSlideShow(false,btn)};
+
+  })(${shadow})`);
+  try {
+    await browser.page.locator("#audit").click();
+    const states = await browser.page.evaluate<Record<string, any>[]>(`(async () => {
+      await window.start; await e.idle();
+      const view = () => ({ fullscreen: !!document.fullscreenElement, rootMatches: e.element === e.element.getRootNode().fullscreenElement,
+        presenting: e.getState().presenting, current: e.getState().activeSlideIndex,
+        controls: !!e.element.querySelector('[aria-label="幻灯片放映"]'), errors });
+      const state = view(); await e.setPresentationMode(false); return [state, view()];
+    })()`);
+    expect(states).toEqual([
+      { fullscreen: true, rootMatches: true, presenting: true, current: 0, controls: true, errors: [] },
+      { fullscreen: false, rootMatches: false, presenting: false, current: 1, controls: false, errors: [] },
+    ]);
+    expect(await browser.page.evaluate(`(async () => {
+      const button = e.element.parentElement.appendChild(document.createElement("button"));
+      button.focus();
+      await e.setPresentationMode(true, false);
+      await e.setPresentationMode(false);
+      return e.element.getRootNode().activeElement === button;
+    })()`)).toBe(true);
+  } finally {
+    await browser.page.evaluate(`(async () => {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      await e.dispose(); await s.dispose(); document.getElementById("host").replaceChildren(); document.getElementById("audit").remove();
+    })()`);
+  }
+});
+
+it("uses native slide 2 chart title, legend and value-axis font sizes in preview and print", async () => {
+  await fixture("13-multi-slide", () => {});
+  try {
+    const states = await browser.page.evaluate<Record<string, any>[]>(`(async () => {
+      await e.showSlide(1); await e.idle();
+      const read = root => {
+        const chart = root.querySelector('[data-presentation-object="chart"]');
+        const title = chart.querySelector("[data-sdk-chart-title]");
+        const labels = [...chart.querySelectorAll("svg text")];
+        return { title: title?.textContent, titleHeight: title?.getBoundingClientRect().height,
+          values: labels.map(n => [n.textContent, n.getAttribute("font-size")]), errors };
+      };
+      const print = await presentationV3.renderPresentationV3Print(s);
+      try { return [read(e.stage.slide), read(print.pages[1])]; } finally { print.dispose(); }
+    })()`);
+    for (const state of states) {
+      expect(state.title).toBe("图表 column"); expect(state.titleHeight).toBeGreaterThan(0);
+      const sizes = new Map<string, string>(state.values);
+      for (const label of ["交付", "9", "第一季度"]) expect(Number(sizes.get(label))).toBeCloseTo(10, 3);
+      expect(state.errors).toEqual([]);
+    }
+  } finally { await close(); }
+});

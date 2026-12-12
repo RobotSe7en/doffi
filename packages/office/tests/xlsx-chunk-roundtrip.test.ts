@@ -16,6 +16,27 @@ async function reopenWorkbook(bytes: Uint8Array, documentId: string): Promise<Wo
 const nativeMetadata = (session: WorkbookKernelSession): WorkbookMetadata => session.getStyles().workbook.nativeMetadata as unknown as WorkbookMetadata;
 const source = async (name: string) => new Uint8Array(await readFile(new URL(`../../../examples/xlsx/${name}.xlsx`, import.meta.url)));
 describe("native SAX XLSX Tile roundtrip", () => {
+    it("exports after rejecting a proposed style and undoing its allocation", async () => {
+        const store = new InMemoryWorkbookChunkStore();
+        await importXlsxToChunkedPackage(await source("02-styles-dates"), store, { documentId: "workbook-v3" });
+        const session = createWorkbookKernelSession({ actorId: "writer", store, clientOptions: { inlineFallback: true } });
+        reopenedSessions.push(session);
+        await session.open();
+        const { sheetId } = session.getStyles().workbook.sheets[0]!, at = { row: 0, column: 0 };
+        const before = await session.getCell(sheetId, 0, 0), other = await session.getCell(sheetId, 2, 0);
+        await session.formatRanges([{ sheetId, from: at, to: at }], {}, { numberFormatCode: "0.000" });
+        const styleId = (await session.getCell(sheetId, 0, 0)).styleId!;
+        expect(styleId).toBeGreaterThan(before.styleId!);
+        await session.setCell(sheetId, 2, 0, { value: 4, styleId }, { branchId: "sug:format" });
+        await session.rejectBranch("sug:format");
+        await session.undo();
+        await session.flush();
+        expect(session.getStyles().workbook.styles).toHaveLength(styleId);
+        const { bytes } = await exportChunkedPackageToXlsx(store);
+        const reopened = await reopenWorkbook(bytes, "style-reopen");
+        expect(await reopened.getCell(sheetId, 0, 0)).toEqual(before);
+        expect(await reopened.getCell(sheetId, 2, 0)).toEqual(other);
+    });
     for (const name of ["01-values-text", "02-styles-dates", "03-structure", "04-formulas-names", "05-native-table", "06-rules-validation", "07-three-charts", "08-images-shapes", "09-classic-notes", "10-modern-threads", "13-date-1904"]) {
         it(`preserves all native parts for ${name}`, async () => {
             const bytes = await source(name), store = new InMemoryWorkbookChunkStore({ formatVersion: 2, documentId: name, kind: "workbook", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} }), result = await importXlsxToChunkedPackage(bytes, store, { documentId: name });

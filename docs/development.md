@@ -6,6 +6,8 @@
 
 开发基线为 Node.js 24 和 pnpm 10.28.2，当前验证环境为 Node.js 24.13.0。`.node-version` 和 `packageManager` 记录开发版本，`pnpm-lock.yaml` 固定依赖解析结果。
 
+完整测试通过 Poppler 的 `pdfinfo` 和 `pdftotext` 检查实际 PDF。Ubuntu 可安装 `poppler-utils`，macOS 可安装 `poppler`。
+
 ```bash
 pnpm install --frozen-lockfile
 pnpm dev

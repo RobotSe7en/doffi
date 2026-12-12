@@ -1,6 +1,12 @@
 # V1 → v3 用户功能迁移清单
 
+2026-12-12 后续复核已将 macOS Microsoft Office 对照范围扩展至 11 月 24～27 日。最新实现、对应回归、Ubuntu 计时失败和待实机复验项见[Word、Excel、PowerPoint 逐项核对表](v3-office-parity-checklist.md)。下文的首轮结果仍按当时范围保留。
+
+2026-12-12 追加授权：优先完成 [macOS Office 1:1 专题迁移](v3-office-parity-migration.md)，不再以原阶段顺序阻塞其相关能力；仅覆盖此前集中进行的 macOS Microsoft Office 还原及配套有效回归，不整体恢复全部 V1 或 LibreOffice 专项。必须重写到当前 Kernel、渲染器、工作台，保留有效断言；不恢复旧 Session／旧文档模型，不以选择器替换代替迁移。用户允许本任务并行使用子智能体；当前源码原生 macOS 复验留到专题全部迁移完成后。
+
 核对日期：2026-12-11。冻结对照：清理前主线 `a0573aacf72074ed021a24d457335e855fabadb9`；阶段 0／1 起点 `f0fb57bd`（#46），历史分支 `feat/v3-migration-excel-preview`；阶段 2 基于 main `b13f8bd9`，实施分支 `feat/v3-migration-workbench`。阶段 3 基于 main `f1cd5b63`，本地分支 `feat/v3-migration-daily-editing`，当前最终收口源码 `6ecc529c`（上一轮 100% 收口 `1b7957e1`；review 修复 `a02c561d`；初始阶段 3 实现 `9883f7ff`）；实现与验证见文末阶段 3 记录。以当前 v3 为唯一实现主线，历史版本仅用于核对真实行为与迁移有效测试，不恢复旧 Session、单 HTML 持久化包或全量单元格 DOM。
+
+本轮 React 工作台与 V1 操作样式恢复基于 main `9d90b0e1`，实施分支 `feat/v3-react-workbench-v1-style`；本轮实现、完整验收及开发期失败另见文末，既有阶段 2／3 与 M5 历史证据保持原样。
 
 本清单登记已有用户功能的迁移工作，不替换 R1／R2／R3 编号、放宽既有性能门槛或重写历史验收。旧 [Office 覆盖表](office-feature-coverage.md)及[功能缺口](office-feature-gaps.md)记录的是 V1 阶段；其中的“已完成”和指向已删除代码的引用不能作为 v3 完成证明。
 
@@ -17,6 +23,8 @@
 
 阶段：0 清单；1 Excel 对象预览；2 SDK 公共工作台；3 三格式日常编辑；4 Word 页面/对象；5 Excel 完整流程；6 PPT 高级编辑；7 Word 引用/审阅/高级阅读；8 三格式整体验收。阶段 0／1 的历史记录保留；阶段 2 的公共工作台已交付；本轮交付阶段 3 的日常编辑范围，阶段 4～8 及本表明确保留的后续范围继续开放。
 
+2026-12-11 追加授权：阶段 4～8 的功能区界面和样式提前恢复，按冻结 V1 基线进行 1:1 对照；底层未迁移的功能显示为灰色、不可点击。此授权只提前界面，不关闭 W/X/P 功能项、开启对应编辑逻辑或替代各阶段功能／性能验收。当前执行与验收计划见文末“审查修复与 V1 界面恢复计划”。
+
 性能验收环境决定（2026-12-09）：用户明确当前 i3 运行在虚拟机中，性能不足，后续性能门槛由 MacBook Air M5 验证。保留既有阈值、负载、断言和本机测量记录；当前源的 M5 性能验收待执行。继续迁移及必要的功能、正确性验证，不再把当前 i3 虚拟机的时延超限作为继续实施的阻塞项。
 
 ## 公共界面与接入
@@ -24,17 +32,17 @@
 | 清单项 | 当前状态 | 剩余工作与验收点 | 阶段 |
 | --- | --- | --- | --- |
 | C01 普通 JS / React 编辑器挂载 | 已有 | 保持宿主 Session 所有权、卸载释放、实例隔离；持续独立包消费检查 | 8 |
-| C02 SDK 可复用完整工作台 | 阶段 2 完成 | 三格式 Plain JS 工作台、薄 React 包装、SSR、独立打包消费及 Playground 薄宿主已交付；当前源 M5 性能另列待复测 | 2 |
-| C03 Office 选项卡和上下文选项卡 | 阶段 2 完成 | 真实可执行选项卡、只读折叠／回退与选区驱动上下文工具已交付；后续能力未放置占位选项卡 | 2 |
+| C02 SDK 可复用完整工作台 | 阶段 2 完成 | 完整工作台已迁为原生 React，统一从 @doffi/editor/react 提供；主入口保持零 React 核心编辑器。Plain JS 工作台已退役，V1 紧凑样式已恢复；本批源码 `ed0fac32` 的 M5 原门槛验收已通过，见文末 | 2 |
+| C03 Office 选项卡和上下文选项卡 | 阶段 2 完成 | 真实可执行选项卡、只读折叠／回退与选区驱动上下文工具已交付；按 2026-12-11 追加授权提前恢复阶段 4～8 界面，未迁移命令灰色禁用，底层能力继续开放 | 2 |
 | C04 命令状态、混合格式和异步可用性 | 阶段 3 已交付；后续开放 | 三格式本阶段完整命令、混合态与选区／只读／IME／在途门控，含 Word 高级格式、Excel 单元格与 PPT 整框／多对象文字回显；阶段 4～7 新命令随各阶段接入 | 2、3、4～7 |
 | C05 菜单、属性对话框和焦点恢复 | 阶段 3 已交付；后续开放 | 本阶段原生属性窗口与停靠窗格、动态禁用／隐藏页签校验切页、键盘焦点恢复和单步撤销已交付；页面／绘图／高级表格／数据规则／母版窗口保留后续阶段 | 2、3、4～7 |
-| C06 字体/字号与主题色菜单 | 阶段 3 完成 | 分组／最近／中文／系统字体、输入筛选与按需本机枚举，宿主字体增量更新、缺字体提示；中文号字与各格式精确范围／步长；动态 10×6 主题色、标准色、15 色突出显示、自定义／自动／无色及可逆悬停，零源修改／零 Undo；M5 性能另列待复测 | 3 |
+| C06 字体/字号与主题色菜单 | 阶段 3 完成 | 分组／最近／中文／系统字体、输入筛选与按需本机枚举，宿主字体增量更新、缺字体提示；中文号字与各格式精确范围／步长；动态 10×6 主题色、标准色、15 色突出显示、自定义／自动／无色及可逆悬停，零源修改／零 Undo；本批 M5 原门槛验收通过，范围及数据见文末 | 3 |
 | C07 右键菜单与快捷键 | 部分；阶段 2 已交付 | Word 正文／表格／行内图片右键、隔离的 1～2 字符 Alt Key Tips、已有真实命令快捷键已迁回；阶段 7 高级阅读／引用范围仍开放，不宣称完整 PPT／Excel 右键 | 2、7 |
 | C08 文件/打印入口与宿主回调 | 部分；阶段 2 已交付 | 三格式宿主文件回调、Word 系统打印／预览、输出前草稿提交及 64 MiB 消息预算已交付；阶段 8 输出组合、跨环境和 M5 性能闭环仍开放 | 2、8 |
 | C09 批注、建议覆层和宿主协作 | 部分 | 保持 v3 永久锚点与建议分支；核对勾选、上下文、资源、接受/拒绝及单次 Agent 撤回的产品入口 | 5～8 |
 | C10 只读/编辑切换及资源释放 | 已有 | 保留同画布、只读保护、取消、Worker/监听器/URL 释放及来源不变测试 | 8 |
 
-当前 SDK 依据：[Plain JS 公共入口](../packages/editor/src/workbench-v3/index.ts)、[React 包装](../packages/editor/src/react-v3/workbenches.ts)、[Word 工作台](../packages/editor/src/workbench-v3/word-workbench.ts)、[Excel 工作台](../packages/editor/src/workbench-v3/workbook-workbench.ts)、[PPT 工作台](../packages/editor/src/workbench-v3/presentation-workbench.ts)。Playground 三格式页面仅作薄宿主接入示例。V1 依据为冻结版本的 [`react-office`](https://github.com/RobotSe7en/doffi/tree/a0573aacf72074ed021a24d457335e855fabadb9/packages/editor/src/react-office) 和 [`workbench.ts`](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/packages/editor/src/workbench.ts)。
+当前 SDK 依据：[零 React 核心编辑器入口](../packages/editor/src/index.ts)、[React 工作台入口](../packages/editor/src/react-workbench/index.ts)、[Word 工作台](../packages/editor/src/react-workbench/word/WordWorkbench.tsx)、[Excel 工作台](../packages/editor/src/react-workbench/workbook/WorkbookWorkbench.tsx)、[PPT 工作台](../packages/editor/src/react-workbench/presentation/PresentationWorkbench.tsx)。Playground 三格式页面仅作薄宿主接入示例。V1 依据为冻结版本的 [`react-office`](https://github.com/RobotSe7en/doffi/tree/a0573aacf72074ed021a24d457335e855fabadb9/packages/editor/src/react-office) 和 [`workbench.ts`](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/packages/editor/src/workbench.ts)。
 
 ## Word
 
@@ -74,7 +82,7 @@
 | W32 内容控件 | 缺入口/缺实现 | 恢复已声明控件的创建、属性设置和填写，保留控件边界、选择和原生重开；不扩展任意表单运行时 | 7 |
 | W33 文字/对象/区域选择 | 部分 | 核对左侧行选择、对象和矩形区域选择、V1 已有的多选子集及相应批注行为；完整非连续文字编辑原本未验收 | 4、7 |
 
-当前依据：[v3 命令](../packages/editor/src/word-v3/commands.ts)、[输入](../packages/editor/src/word-v3/input.ts)、[功能区](../packages/editor/src/workbench-v3/word-workbench.ts)、[修订](../packages/editor/src/word-v3/review.ts)。V1 依据：冻结版本的 [`word-command-types.ts`](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/packages/editor/src/rich-text/word-command-types.ts) 与对应 router、controls、`tests/browser/word-parity-*.spec.ts`；历史原生证据见 [Word 实机记录](native-office-macos-acceptance.md)。
+当前依据：[v3 命令](../packages/editor/src/word-v3/commands.ts)、[输入](../packages/editor/src/word-v3/input.ts)、[功能区](../packages/editor/src/react-workbench/word/WordWorkbench.tsx)、[修订](../packages/editor/src/word-v3/review.ts)。V1 依据：冻结版本的 [`word-command-types.ts`](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/packages/editor/src/rich-text/word-command-types.ts) 与对应 router、controls、`tests/browser/word-parity-*.spec.ts`；历史原生证据见 [Word 实机记录](native-office-macos-acceptance.md)。
 
 ## Excel
 
@@ -103,7 +111,7 @@
 | X21 单元格/绘图超链接 | 缺入口/部分实现 | 保留原生链接不等于能够查看/创建/修改/移除；恢复授权导航和相应选区交互 | 5 |
 | X22 填充与清除 | 阶段 3 已交付；后续开放 | 四方向填充与填充柄、等差数列、合并逻辑种子和禁止截断、公式引用重写、source／preserve／formatsOnly 三模式及 all／contents／formats 清除与重算、单步历史；清批注及规则／表深层组合留阶段 5；快速填充模式识别原本未实现 | 3、5 |
 
-当前依据：[Canvas](../packages/render/src/workbook-v3/canvas-surface.ts)、[编辑器](../packages/editor/src/workbook-v3/editor.ts)、[功能区](../packages/editor/src/workbench-v3/workbook-workbench.ts)。V1 依据：[编辑验收矩阵](workbook-editing-acceptance.md)、冻结版本的 [`workbook`](https://github.com/RobotSe7en/doffi/tree/a0573aacf72074ed021a24d457335e855fabadb9/packages/editor/src/workbook) 及相应浏览器/原生组合测试。历史阶段验收不能直接关闭这些迁移项。
+当前依据：[Canvas](../packages/render/src/workbook-v3/canvas-surface.ts)、[编辑器](../packages/editor/src/workbook-v3/editor.ts)、[功能区](../packages/editor/src/react-workbench/workbook/WorkbookWorkbench.tsx)。V1 依据：[编辑验收矩阵](workbook-editing-acceptance.md)、冻结版本的 [`workbook`](https://github.com/RobotSe7en/doffi/tree/a0573aacf72074ed021a24d457335e855fabadb9/packages/editor/src/workbook) 及相应浏览器/原生组合测试。历史阶段验收不能直接关闭这些迁移项。
 
 ## PowerPoint
 
@@ -126,7 +134,7 @@
 | P15 协作建议与定义作用域 | 部分 | 保持分支覆层；补页面/全局宿主入口、定义权限、间接影响和差异审查 | 6、8 |
 | P16 文稿尺寸与幻灯片背景 | 缺入口/部分实现 | 恢复当前文稿尺寸、页面背景及主题继承的设置和预览/输出一致性 | 6 |
 
-当前依据：[编辑器](../packages/editor/src/presentation-v3/editor.ts)、[功能区](../packages/editor/src/workbench-v3/presentation-workbench.ts)、[属性面板](../packages/editor/src/workbench-v3/presentation-panels.ts)。V1 依据：冻结版本的 [`presentation-editor.ts`](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/packages/editor/src/presentation-editor.ts) 及 `presentation/*-controls.ts`；旧宿主协议示例要随对应阶段改写，不能继续调用已退役 API。
+当前依据：[编辑器](../packages/editor/src/presentation-v3/editor.ts)、[功能区](../packages/editor/src/react-workbench/presentation/PresentationWorkbench.tsx)、[属性面板](../packages/editor/src/react-workbench/presentation/PresentationPanels.tsx)。V1 依据：冻结版本的 [`presentation-editor.ts`](https://github.com/RobotSe7en/doffi/blob/a0573aacf72074ed021a24d457335e855fabadb9/packages/editor/src/presentation-editor.ts) 及 `presentation/*-controls.ts`；旧宿主协议示例要随对应阶段改写，不能继续调用已退役 API。
 
 ## 不作为 V1 恢复项
 
@@ -2516,3 +2524,338 @@ Core CRDT fuzz 原始输出：五副本 10,024 操作 1849.99ms（生成 262.06m
 
 - 上表 Ubuntu Core i3 历史失败证据与 `realOriginalMeasured: true` 记录原样保留；本机 `phase2-4` 仅测量 `synthetic-complex-1760-pages`（`realOriginalMeasured: false`，外部 `stress-600p.docx` 不在本机且未复制进仓库）。
 - 精确 Chrome 109 / Firefox 115 ESR、真实系统 OS IME、原生 Microsoft Office / WPS 运行时以及阶段 4～8 预留项仍保持既有边界。
+
+## 原生 React 工作台与 V1 macOS Office 操作样式恢复（2026-12-11）
+
+本轮基于 main `9d90b0e1d1d5535070b58eb18039de71d4dc286f`，本地分支 `feat/v3-react-workbench-v1-style`。阶段 2／3 的工作台功能迁为原生 React；阶段 4 未开启，未推送、发布或合并 main。历史 i3 失败与 M5 验收记录保留，不能代替本次源码的性能验收。
+
+### 交付与合并顺序
+
+- Wave 0：`53a9de01f1ebe27aeb74deb585a96dae4877d3a8` 冻结 React 契约、命令队列、共享控件、V1 样式与浏览器 harness；构建、边界、兼容和 built 类型门禁通过。后续共享修订按精确 SHA 同步，轨道没有直接修改共享文件。
+- Word：实现 `069d6d12`，会话替换修订 `ebbb47b6`；共享修订后的轨道功能验证源 `c5a8d7dd`，57/57 通过。
+- Workbook：实现 `b044d42a`，共享修订后的轨道验证源 `16add1fe`，25/25 通过，包含在途字体加载结束后不再写入已释放工作台的回归。
+- Presentation：实现验证源 `c263b5da`，32/32 通过，包含版本化 React 投影确认和已释放会话替换回归。
+- QAT 紧凑图标修订 `440a13cc` 单独提交并同步到三轨；随后严格按 Word `a2cecde3` → Workbook `a1d84441` → Presentation `fd6e0e17` 合并，三个本轮临时 worktree 与轨道分支已清理。既有其他 worktree 未更改。
+
+`@doffi/editor` 主入口只导出三格式零 React 核心编辑器。完整工作台、共享 React 控件、纯逻辑辅助函数和类型统一由 `@doffi/editor/react` 提供。删除原 `workbench-v3/` 36 个文件、`react-v3/` 2 个文件与 Playground 的旧 DOM 宿主控件；删除前先执行 tsc clean 并清除两个旧 dist 目录，独立 tarball 验收检查无残留。React peer 及其 optional 配置保持不变，SDK 没有引入 react-dom，锁文件和 scripts 未修改。
+
+功能保留阶段 2／3 的命令与混合态、可逆预览、属性窗口／嵌套窗口、停靠窗格、Word Key Tips 与右键菜单、Workbook 串行输入／公式／建议审阅、Presentation 虚拟缩略图／备注／检查器／放映及输出前草稿提交。React props 增量更新保留画布，外部会话由宿主拥有，SSR 和真实 development React 19 StrictMode 双挂载均有自动化覆盖。Word 的重复浮动批注按钮通过最小 `WordV3ChromeOptions` 扩展隐藏，独立编辑器默认行为保留。
+
+样式对照冻结 V1 `a0573aac`：三格式 1440px 实测标题栏／选项卡／功能区／状态栏为 **40／32／74／25px**；Ribbon 没有 fieldset，快速访问保留精确 ARIA 名称并隐藏文字；嵌套字体工具同样采用紧凑图标。Word 样式卡片宽度和样本文字边界有自动化断言，390px 页面滚动宽度为 **390px**，`data-compact="true"`。截图和实测数据保存在 `.cache/v3-react-workbench/screenshots/`，首轮视觉检查保留在 `initial-visual/`。
+
+### 开发期失败与修正
+
+完整原始 stdout/stderr、退出码和 real/user/sys 在 `.cache/v3-react-workbench/development-results.json`、三轨 `results.json`、对应日志与 SHA256SUMS 中。没有把开发期失败改记为首轮全绿：
+
+- Wave 0 首次构建因未使用类型导入退出 2；共享修订曾有一次 JSX 编辑语法错误，修正后构建通过。动态页签“全部禁用后重新启用”、外部组合框值投影、列表滚动与关闭重开焦点均补齐回归。
+- Vitest 的 NODE_ENV=test 使 Vite 8 默认生成 jsxDEV，而 harness 使用 production React；通过显式 production JSX 转换修复。X/P 首轮因此失败的所有用例、原始日志和退出码保留。
+- 三轨开发期的 React 提交时序、表单事件、选择恢复、在途队列、备注与格式窗口投影问题均保留原失败；没有调整底层性能、阈值、负载或断言。
+- Wave 2 首次 built 类型检查因测试元组索引退出 2，修正为精确元组。新增字体／Quote 检查补上了合法格式选区，Workbook 命令清单按其实际 `format-cells` 入口核对。
+- 集成发现共享分组把属性启动器排在菜单后，首个 font-dialog／paragraph-dialog 控件会误开菜单；恢复启动器原有 DOM 顺序，补入 Word SDK 回归。一次窄测仍消费未重建的 Playground dist，其失败也保留；重建后公共三文件 19/19 通过。
+- 最终视觉复查补齐嵌套字体菜单文字隐藏；格式刷十字光标需在正文自身 ShadowRoot 内注入 Word 样式，修复前 computed cursor 为 auto，修复后及 Esc 恢复均有窄回归，原失败保留在 `track-word-integration/`。
+- 服务重启中断了 `development-wave2-build-1` 的退出码捕获；日志保留 real 68.22／user 96.73／sys 3.25，原退出码记为未知，没有从输出推断为 0。后续独立构建／类型检查通过，最终源码仍按下表重新做干净构建。
+
+### 最终源码严格串行验收
+
+<!-- react-workbench-acceptance:start -->
+
+最终实现／测试源码为 **`6d9ddfadfd30cb81cff57ab228e70f2bbc5544c4`**（主体集成 `28d8b7d3`，随后仅修正 Word 样式文件末尾空行）。首次整分支 diff 检查在 `28d8b7d3` 因该空行退出 **2**，原日志保留在 `final-attempt1-01-diff-check.log`；没有覆盖或改记。以下为修正后的最终源码顺序账本。
+
+环境：`Linux-6.17.0-22-generic-x86_64-with-glibc2.42`，`Intel(R) Core(TM) i3-10100 CPU @ 3.60GHz`，Node `v24.13.0`，pnpm `10.28.2`，Chromium `156.0.8078.4`。所有列出的测试／基准命令严格串行，以 `/usr/bin/time -p` 捕获完整 stdout/stderr、real/user/sys 和原始退出码。
+
+| 顺序 | 实际命令 | real / user / sys 秒 | 原始退出码 | 结果与边界 |
+| --- | --- | ---: | ---: | --- |
+| 01-diff-check | `git diff --check main...HEAD` | 0.02 / 0.02 / 0.00 | 0 | 通过 |
+| 02-scripts | `test "$(ls -1 scripts \| wc -l)" -eq 16 && test -z "$(git diff main -- scripts)"` | 0.00 / 0.00 / 0.00 | 0 | 16 个，main 零差异 |
+| 03-build | `pnpm exec tsc --build --clean && pnpm run build` | 72.89 / 105.85 / 4.34 | 0 | 干净构建及 Playground 打包通过 |
+| 04-boundaries | `pnpm run check:boundaries` | 2.15 / 3.36 / 0.18 | 0 | 通过 |
+| 05-compat | `pnpm run check:compat` | 4.05 / 5.66 / 0.25 | 0 | ES2019／Chrome109／Firefox115 ESR／LAN 静态门禁通过 |
+| 06-typecheck | `pnpm run typecheck:built` | 36.85 / 56.81 / 2.27 | 0 | 通过 |
+| 07-full-suite | `pnpm exec vitest run --maxWorkers=1` | 552.57 / 590.23 / 66.10 | 1 | 150/151 文件、1688/1689 用例通过；唯一失败 412.10000002384186ms / <400ms，见下文 |
+| 08-package-consumption | `pnpm exec vitest run --maxWorkers=1 tests/package-consumption.test.ts` | 33.07 / 43.81 / 3.16 | 0 | 4/4；零 React 主入口、React19、Node、声明与退役文件检查 |
+| 09-playground-output | `pnpm exec vitest run --maxWorkers=1 tests/playground-v3-output.test.ts` | 1.87 / 2.00 / 0.36 | 0 | 3/3；原生输出与重开 |
+| 10-workbench-1 | `pnpm exec vitest run --maxWorkers=1 tests/playground-v3-workbench.test.ts` | 43.62 / 25.70 / 6.20 | 0 | 8/8；连续三轮中的第 1 轮 |
+| 10-workbench-2 | `pnpm exec vitest run --maxWorkers=1 tests/playground-v3-workbench.test.ts` | 42.56 / 24.71 / 6.00 | 0 | 8/8；连续三轮中的第 2 轮 |
+| 10-workbench-3 | `pnpm exec vitest run --maxWorkers=1 tests/playground-v3-workbench.test.ts` | 41.75 / 25.03 / 5.92 | 0 | 8/8；连续三轮中的第 3 轮 |
+| 11-foundation-1 | `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/workbench-v3-foundation.test.ts` | 6.10 / 6.74 / 1.03 | 0 | 7/7；连续三轮中的第 1 轮 |
+| 11-foundation-2 | `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/workbench-v3-foundation.test.ts` | 7.67 / 6.99 / 1.07 | 0 | 7/7；连续三轮中的第 2 轮 |
+| 11-foundation-3 | `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/workbench-v3-foundation.test.ts` | 6.19 / 6.58 / 1.07 | 0 | 7/7；连续三轮中的第 3 轮 |
+| 12-presentation-1 | `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/presentation-v3-sdk-workbench.test.ts` | 12.61 / 5.57 / 0.96 | 0 | 24/24；连续三轮中的第 1 轮 |
+| 12-presentation-2 | `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/presentation-v3-sdk-workbench.test.ts` | 12.69 / 5.39 / 0.93 | 0 | 24/24；连续三轮中的第 2 轮 |
+| 12-presentation-3 | `pnpm exec vitest run --maxWorkers=1 packages/editor/tests/presentation-v3-sdk-workbench.test.ts` | 12.54 / 5.47 / 0.91 | 0 | 24/24；连续三轮中的第 3 轮 |
+| 13-node-render | `(cd packages/node && pnpm exec vitest run tests/render-service.test.ts)` | 6.50 / 4.25 / 0.79 | 0 | 1/1 |
+| 14-lan-smoke | `node scripts/v3-wave-b-smoke.mjs` | 8.46 / 7.19 / 1.37 | 0 | passed=true；三格式 sameCanvas；2 classic Worker；打印1页；errors=[] |
+| 15-core-crdt | `pnpm exec vitest run --maxWorkers=1 --silent=false packages/core/tests/kernel-crdt-fuzz.test.ts` | 3.38 / 4.20 / 0.29 | 0 | 单次7/7；日志 243.38ms / <250ms |
+| 16-benchmark-word | `env DOFFI_STRESS_DOCX=/home/danny/stress-600p.docx node scripts/phase2-4-word-acceptance.mjs` | 299.67 / 60.56 / 5.69 | 1 | 单次；realOriginalMeasured=true；保留 i3 耗时失败 |
+| 17-benchmark-workbook | `node scripts/phase3-2-workbook-ui-benchmark.mjs` | 12.87 / 11.95 / 3.19 | 0 | 单次通过；peakDom15；paint最大13ms |
+| 18-benchmark-presentation | `node scripts/phase4-2-presentation-ui-benchmark.mjs` | 7.64 / 5.06 / 0.56 | 未知 | 单次报告 passed=true；原退出码未知（捕获会话143），未重跑 |
+| 19-benchmark-node | `node scripts/phase5-1-node-benchmark.mjs` | 13.93 / 17.34 / 0.80 | 1 | 单次；Workbook大纲10.900523ms / <10ms；pipelines=[] |
+
+**全仓验收没有全绿。** `packages/render/tests/word-v3-browser.test.ts:127` 的未改动 520 行表格用例在首个耗时断言测得 **412.10000002384186ms / 原 <400ms**，全仓原退出码为 **1**；该用例后续断言因首个时间断言失败没有执行，不能声称它们已通过。没有修改阈值、负载或断言，没有调优底层或重跑求绿；依照既定 i3 性能口径，保留失败后继续其余验收。全部其余已执行用例通过。
+
+独立 CRDT 按要求只运行一次，7/7 通过：五副本 10,024 操作日志 1947.59ms，10,100 次顺序／中间编辑 48.83ms，5,000 次中间编辑加 200 marks 为 243.38ms，擦除 51,200 字节后快照 51,763 → 830 字节。
+
+**Presentation 原始退出码未捕获，不能记为 0。** 执行会话在完整 JSON 和 `/usr/bin/time -p` 输出生成后以 **143** 中断，Python 捕获账本没有收到该子命令的原始退出码；原日志、fresh JSON、7.64／5.06／0.56 秒和捕获中断记录均保留。JSON `passed: true`、`error: null`、`pageErrors: []` 是报告内容，不替代未知退出码。没有重新执行该基准。后续尚未运行的 Node 基准单独继续一次，源码未改变。
+
+### 四项基准及 fresh 报告
+
+运行 Word 基准前一次性备份四项旧报告为 `previous-benchmark-*.json`，保留各自 SHA-256 和原 mtime；四项本次报告 mtime 均晚于其命令启动时间，逐字节复制为 `fresh-benchmark-*.json`。`official-single-runs.json` 记录独立 CRDT 和四项基准各一次；没有以重复运行取得绿色结果。
+
+| fresh 报告 | SHA-256 | JSON passed |
+| --- | --- | --- |
+| `fresh-benchmark-word.json` | `7740e80a7f33f3d41ccdefa4b7657130b6e4b058f0ed602524627c260c619b24` | `false` |
+| `fresh-benchmark-workbook.json` | `210e958c9e7479e5bdf1acf56cf88d49a250a71d5c9a14b9caa99920467f43ce` | `true` |
+| `fresh-benchmark-presentation.json` | `aac6d54c7f5ed588b770564fb6f8851989f38abeb2d4f6586217618b8d7d8005` | `true` |
+| `fresh-benchmark-node.json` | `66f725389efc506ef790e9a7a82eba5e3a833741a92dc9201989b18bd1346a9c` | `false` |
+
+- **Word**：`realOriginalMeasured: true`，`stagedCore: false`。测量 synthetic-complex-1760-pages、外部原稿以及脚本既有的内存 TOC 变体；原稿未修改、未复制入库。三个样本的已报告非时延功能布尔量均满足，`errors: []`、原修订记录清至 0、完整阅读 DOM 峰值分别为 6398／1901／7255（原 <8000）。保留所有时延超限：合成样本 TOC 2294.7999999523163ms、样式102.19999992847443ms、合并71.20000004768372ms；原稿样式212.5ms、合并103ms、修订1588.3999999761581ms、输入最大104.70000004768372ms、审阅最大65.60000002384186ms；内存变体 TOC2387.0999999046326ms、样式224.19999992847443ms、合并157.19999992847443ms、修订1745.7000000476837ms。完整原始样本与原阈值均在 fresh JSON。
+- **Workbook**：单次 `passed: true`，500,000 行／10,000,000 实际格／5,000 公式；cold 308.7000000476837ms、edit 15.800000071525574ms、mode 0.5ms，120 次 paint 最大 13ms（原 <16ms），frame p95 16.700000000000728ms，peakDom 15（原 <100），零单元格 DOM 约束通过，`errors: []`、`pageErrors: []`、摘要0。
+- **Presentation**：报告 `passed: true`，原始退出码未知，保留捕获143边界。200页，cold 174.69999992847443ms、冷跳第150页 13.5ms、切页最大 14.899999976158142ms、frame p95 16.700000000000728ms；峰值 42211674B，最多64缓存缩略图／12挂载缩略图／1个舞台；释放后 DOM、缩略图和媒体字节均为0，`pageErrors: []`。
+- **Node**：三大纲已测，document 8.19938500000012ms、presentation 5.587195000000065ms、workbook **10.900523000000248ms / 原 <10ms**；三者 `readChunk: 0`、`assetDigest: 0`。最后一项时间断言提前停止，所以 **`pipelines: []`，三格式性能流水线均未测**，不能用独立 Node 功能测试代替该性能覆盖。
+
+本轮 **15 个实际采样的热路径摘要计数均为 0**；另有2个阈值常量0单独登记，不计入实际采样。完整 JSON 路径见 `final-constraints.json`。没有放宽任何 scripts 中的阈值、负载、断言或删减工作量。
+
+### 约束与证据归档
+
+scripts 仍为 **16 个**，逐文件 SHA-256 与 main `9d90b0e1d1d5535070b58eb18039de71d4dc286f` 相同；`git diff main -- scripts`、锁文件与 editor package.json 差异均为空，React peer `>=18.2.0 <20` 且 optional=true，没有 react-dom runtime／peer 依赖。源码和新 tarball 中两个退役目录均不存在，旧 DOM 宿主文件已删除。`fonts/local/` 没有跟踪文件，未自动下载字体。
+
+外部 `/home/danny/stress-600p.docx` 首尾 SHA-256 均为 **`74c6f8467971c7c6ab192ca89b089ad8eab1344fe8a519d377820334628de6df`**，大小 84899B，Git 未跟踪该原稿；没有设置 `DOFFI_UPDATE_ACCEPTANCE=1`。
+
+本地证据目录为 `.cache/v3-react-workbench/`：完整 `results.json`、`environment.json`、`final-constraints.json`、`SHA256SUMS`；原始失败账本 `final-attempt1-results.json`、`development-results.json`、三轨账本及 `track-word-integration/`；捕获中断单列 `capture-interruption.json`，全仓时间失败单列 `full-suite-timing-exception.json`。日志不截断，旧报告、首次失败和原退出码均保留。
+
+本轮未增加原生 Office／WPS、真实 OS IME、精确 Chrome109／Firefox115 ESR 实机或当前源码 Apple M5 性能证据。没有开启阶段4、推送、发布或合并 main。当前分支保留供用户审阅与 M5 复测。
+
+<!-- react-workbench-acceptance:end -->
+
+**当前源码 Apple M5 性能验收：待复测**。
+
+## 审查修复与 V1 界面恢复（2026-12-11）
+
+用户在当前 `feat/v3-react-workbench-v1-style` 分支授权修复全部十项审查问题、提交并推送；追加要求启动两个服务，用内置浏览器与冻结 V1 `a0573aacf72074ed021a24d457335e855fabadb9` 按相同字体、文档和窗口尺寸对照，实现界面与样式 1:1 还原。随后明确允许阶段 4～8 的功能区界面提前交付，未实现的底层功能必须灰色不可点击。不得据此宣称阶段 4～8 功能完成，不恢复旧 Session、旧文档源或全量单元格 DOM。
+
+| 顺序 | 工作 | 状态及完成条件 |
+| --- | --- | --- |
+| 1 | 审查修复 | 已完成：按钮宽度、菜单／窗口样式隔离、可辨识图标、Word props 同步、窄屏样式组、格式图标、样式去重、代码格式、组合框缓存和窗口挂载生命周期；补交互／几何回归 |
+| 2 | 共享 V1 样式 | 已完成：标题栏、快速访问、模式／文件操作、菜单、字体／属性窗口、功能区、状态栏；比对并修正位置、字号、间距和图标 |
+| 3 | Word 阶段 4／7／8 界面 | 已完成界面：绘图、设计、布局、邮件及插入／引用／审阅／视图的 V1 分组和控件，补表格设计和布局外观。未迁移命令置灰；已有日常编辑继续走当前命令边界 |
+| 4 | Workbook 阶段 5／8 界面 | 已完成界面：插入、绘图、页面布局、公式、数据、审阅、视图、自动化的 V1 分组与画廊；名称、表、规则、对象、批注、打印设置等未迁移入口置灰；保留当前 Canvas 和真实操作 |
+| 5 | Presentation 阶段 6／8 界面 | 已完成常规界面和紧凑上下文布局：设计、切换、动画、幻灯片放映、录制、审阅、视图及插入／绘图。主题／母版／高级外观等未迁移入口置灰；已有放映和编辑保持可用 |
+| 6 | 两服务内置浏览器对照 | 已执行并修正：当前源码 `127.0.0.1:5178`，冻结 V1 `127.0.0.1:5179`；三格式开始页、Word 插入／设计／布局及字体窗口、Excel 数据页、菜单与 960／390px 窄屏；其余声明入口有遍历回归 |
+| 7 | 验证与分支交付 | 验证通过：构建、边界、兼容、built 类型、交互回归、独立包消费、Playground 原生输出重开；原始失败保留，按用户要求提交推送本分支，具体提交及远端以 Git 记录为准。未合并 main 或发布 |
+
+本轮新增灰色入口只表示界面已恢复。不存在真实命令的控件不得调用通用或名称相近的编辑 API，不增加 Undo、修改源或启动宿主操作；可切换的选项卡只展示其功能区。命令是否启用由当前格式的明确映射和真实可用状态决定，不能用 V1 的旧命令 ID 猜测转发。
+
+当前源码 M5 性能验收继续标为待执行；本轮不通过修改阈值／负载／断言或重复基准刷绿关闭既有失败。历史日志和原始退出码保持原样；开发期新增失败与修正另行追加。
+
+### 实施与验证记录
+
+采用冻结 V1 的第一方彩色 SVG 和功能区声明数据；恢复 Word 9 个、Workbook 9 个、PPT 10 个常规页签。文件操作和宿主额外入口收纳到文件菜单，保留显式 setTab("file")。只有明确等价的当前命令参与执行；未知旧 ID 不会按名称近似转发。
+
+Word 开始前五组宽度为 91／375／338／278／71px，布局三组为 346／250／259px；Workbook 开始组为 81／307／274／177／216／76／233／61px；PPT 开始前四组为 81／137／285.625／226px，绘图为 268px。尺寸来自同视口 V1 的实际 DOM 测量，有自动几何回归。字体窗口恢复宽色框、两列效果和灰色默认按钮；390px 字体字段重新排布。PPT 默认收起备注及检查器、缩略栏恢复 134px，并保留可展开的真实编辑入口。
+
+字体名称、混合状态和命令可用性仍取自当前会话，不以假值替换。本轮界面比对不新增文档渲染、原生 Office／WPS 或所有交互状态的整页像素一致性认证；阶段 4～8 底层功能门禁继续开放。
+
+原始命令、退出码、时间、截图与日志保存在本地 .cache/react-workbench-review-fixes/，没有覆盖既有证据：
+
+| 检查 | 结果 |
+| --- | --- |
+| 完整构建 | 41-build：SDK 和 Playground 通过 |
+| 边界／兼容／built 类型 | 36-boundaries、37-compat、38-typecheck 通过；兼容规则检查不等于精确旧浏览器实机认证 |
+| 完整相关交互及集成 | 39-integration：10 文件、152/152 通过；含 React SSR／生命周期、受控模式／IME／队列、菜单／窗口／画廊、编辑／撤销、Playground 实际操作、三格式原生导出重开及独立包消费 |
+| 窄屏宿主菜单补充 | 40-responsive-followup：11/11；新增 390px 宿主菜单入口回归，共 153 个不同用例通过 |
+| 格式化核对 | format-audit.json：20 个既有 React 源文件仅格式化，22 个有明确界面／交互改动；另有 5 个内部 UI 源文件。无新增依赖或脚本 |
+| 截图 | word-font-1440.jpg、word-font-390.jpg、窗口裁图 word-font-dialog.jpg；覆盖字体字段、色框和窄屏边界 |
+
+开发期失败均保留：修正 Chromium 的 flow-start 序列化断言、字体目录重复求值、React 投影就绪屏障、自定义样式 ID 回退、菜单迁移后的定位及颜色内层元素断言、Key Tips、旧标题栏首按钮假设和灰色默认按钮定位。22-integration 原为 145/150，26-final-integration 为 149/150，32-integration 为 150/151；最终 39-integration 为 152/152。33-fullscreen-diagnostic 保留连续放映失败，其焦点在工作台根节点而不是备注框；34-fullscreen-focus 使用真实点击并确认焦点后通过，最终完整集成也通过。未删除输出／撤销／冲突断言或放宽性能门槛。
+
+当前源码 M5 性能没有重跑，仍待执行；既有 i3／M5 历史证据、16 个脚本及阈值、负载、断言不变。分支按用户要求交付；未合并 main、发布 npm 或启动全量远端 CI。
+
+
+### 整页视觉修复第一批（2026-12-11）
+
+用户追加要求继续用内置浏览器与冻结 V1 做整页视觉对照；本批修复过程中再次明确“做完这部分先提交推送”。本批交付当前已对照部分，后续整页 1:1 验收继续开放，不以本批提交宣称所有文件、尺寸及交互状态已像素一致。
+
+| 对照面 | 本批修复 | 验收范围 |
+| --- | --- | --- |
+| 首页 | 恢复 V1 的顶部、三格式预览插画、样例卡片、上传区和页脚；三条 v3 试用入口直接打开当前工作台；协作旧样例置灰 | 768px 内置浏览器整页；未实现的 ZIP 打开不伪装为已支持 |
+| Word | 纸张滚动容器内保留 24px 留白，恢复背景、状态栏及默认编辑入口；共享 renderer 补齐段落默认 reset，去掉碎片坐标已包含的重复水平 margin | 同一 `01-text-numbering.docx`：首段距纸张左／上各 96px、一级／二级列表横坐标距纸张 144／168px、段间 8px；预览、编辑、打印共享回归，粗斜体保留 |
+| Workbook | 公式栏恢复名称框／取消／确认／fx／公式顺序和 28px 高度；工作表命令移到右键菜单；状态栏恢复紧凑外观；Normal 字体的实际数字宽度与默认行高进入 Canvas 坐标投影 | 宿主字体度量只影响临时投影，不写样式、单元格、原生尺寸或 Undo；保留显式尺寸、隐藏行列和筛选；Worker 调用与源不变断言 |
+| Presentation | 恢复纸张缩放、43px 底部留白、响应式缩略栏、状态栏及文件菜单中的模式切换；只读备注、文档批注和回复使用当前分块来源与共享文字投影 | 仍只挂载一个幻灯片；文档批注只补读具有批注计数的页；默认底层舞台 fit 路径不变，Office 文档平面是工作台选项；源和编辑事务不变 |
+
+两个服务保持 `127.0.0.1:5178`（当前）与 `127.0.0.1:5179`（冻结 V1 `a0573aacf72074ed021a24d457335e855fabadb9`）。三份样例的 SHA-256 均确认与冻结 V1 相同。内置浏览器在相同 768×960 视口对照首页及三格式，逐轮检查正文、列表、网格、纸张、缩略栏、备注／批注与状态栏。最后一次连接超时没有作为最终截图成功记录；已完成对照及后续自动回归分别保留。
+
+本地 `.cache/v1-full-page/` 按命令保存原始退出码、real/user/sys 时间与完整日志；不覆盖上一轮证据。开发失败包括缺失图标导入、类型字段修正、首次打印测试参数、字体替代诊断被覆盖、首页临时右键入口不稳定（已移除，使用可见的 Workbook v3 入口）、颜色条选区反馈回归（已恢复）及模式入口迁移后的测试路径。所有失败原样保留，最终检查结果以本目录账本为准。
+
+当前源码性能门禁没有重跑；16 个脚本、阈值、负载、断言与既有 i3／M5 历史证据不变。阶段 4～8 尚未迁移的功能仍灰色禁用；没有合并 main、发布包或启动全量远端 CI。
+
+
+本批最终检查：
+
+| 检查 | 结果及证据 |
+| --- | --- |
+| 构建 | `14-build` 完整 SDK／Playground 通过；最终修正后的 `19-build` SDK 通过；`23-final-build` 最终 SDK／Playground 构建通过 |
+| 边界／兼容／类型 | `17-boundaries`、`18-compat`、`21-typecheck` 均通过；精确旧浏览器实机及 M5 性能不在本批新增认证中 |
+| 相关交互、输出与独立包 | `16-final-integration` 的 13 文件原始结果为 160/162；仅新增的 PPT 批注平面默认 CSS 和 Worker 非有限数错误消息用例需要修正，后续 `20-layout-recheck` 两者均通过；此前全部 160 个通过用例保留其结果 |
+| 直接渲染及最终复查 | `20-layout-recheck` 为 81/82，覆盖 Word 完整排版、Office 排版、chunk DOM、打印限制、Workbook Canvas、PPT 日常及审查回归；唯一旧冻结窗格断言写死 20px 行高，已改为独立内核坐标给出的实际字体行高并保持隐藏、滚动和命中断言，`22-grid-recheck` 10/10 通过 |
+| 新增固定字体用例 | 同一合成 DOCX 的预览／编辑／打印坐标、8px 段距、144／168px 列表位置及粗斜体；PPT 的 50% 640×360 纸张、12px 备注间距、单舞台、原生经典／现代批注及回复、真实滑块缩放均通过 |
+| Worker 坐标 | 实际 Worker 验证临时字体度量不改变源样式或 Undo，非法数值在 RPC／方法边界拒绝，恢复原度量通过 |
+| 约束 | `git diff --check` 通过；scripts 与锁文件差异为空；无新增依赖、专有字体、发布或 main 提交 |
+
+截图 `.cache/v1-full-page/word-layout.jpg` 是自动回归的固定字体工作台画面；内置浏览器对照记录与自动回归证据区分保存。最终分支提交／远端以 Git 记录为准。后续继续整页 1:1 对照，包括更多文件、宽度及交互状态；本批没有关闭该门禁。
+
+## Neon 审查确认项修复与 M5 复验（2026-12-11，基于 `a33e14a8`）
+
+本轮授权覆盖确认缺陷、渲染性能隐患、自动回归、迁移清单和按原门槛的 Apple M5 验收；完成后提交推送当前 `feat/v3-react-workbench-v1-style`。不使用子代理，不合并 main、发布或推进阶段 4～8 的底层能力。整页／全状态 1:1 视觉门禁和历史失败继续保留。
+
+| 修复面 | 最终行为及回归 |
+| --- | --- |
+| 文件打开／首页 | 三格式文件 input 常驻宿主，标题栏及会关闭的文件菜单都能真正载入文件；首页导航进入 header 布局，1440／1140／768／390px GitHub 可点击；错误只渲染一次并带 alert |
+| Workbook 投影 | 原地调整 Fenwick 默认值和受影响尺寸，不克隆字符串池、样式表或整库，不逐行扫描 50 万行；保留实时显式尺寸、零宽列、隐藏／筛选／测量高度，覆盖 Undo／Redo、flush／重开及窄字体下合法 1785px 输入 |
+| Workbook 绘制 | Canvas 字体选择复用 DOM 的既有字体规则和视图级 FontProbeCache，绘制与列宽度量不插 DOM、不强制布局；Normal 字体未变的格式更新和相同字体事件不重发度量 RPC；默认行高与独立 DOM 参考一致 |
+| PPT 文档平面 | 先挂载再投影字体角色／颜色；每批最多新增 4 个批注页，通过“更多批注”继续；缓存已有投影，只重建变动页；共用 theme resolver，不为批注构造完整幻灯片场景或逐故事解析 CSS；每次切页只审计一次活跃页字体，普通输入不重复审计，外部格式更新与退出输入仍审计 |
+| PPT 边界／响应式 | 超节点预算清空整张文档平面；文档高度由 ResizeObserver 提供；缩略图的位图、虚拟步距和 CSS 随 1100px 断点一起更新；装饰回调用索引表查找 |
+| Ribbon／共享控件 | 仅挂载当前 Tab，命令通过同一工作台 Context 分发，控件不独立订阅同一目标；Combo getter 持续更新且不在 render 中 setState；Dialog 每次生命周期只 cleanup 一次；移除 3 个确认未使用的 CSS 类，保留实际使用的 v3-host-open |
+| 菜单／Word | 工作表命令及格式菜单内按钮执行后关闭菜单；Word 默认选区限定正文；原生背景文本框补读当前测量单元依赖的 story，合成 DOCX 覆盖预览／编辑／打印；自动回归不再写固定仓库截图 |
+| 追加发现 | 原生 XLSX 合并区域可超出非空单元格范围，导入范围现包含被覆盖的空白单元格；03-structure.xlsx 覆盖真正文件打开、编辑、原生导出及两次重开，保留其原生隐藏列 |
+
+原始命令、退出码、real／user／sys 和开发期失败保存在 `.cache/neon-a33-review/`；不覆盖历史账本。最终验收结果在下文追加。
+
+### 最终源码与验收记录
+
+SDK、Playground 及回归测试源码为 **`ed0fac32`**。本轮新增 11 项回归，最终 **153 文件／1715 用例全部通过**，含独立 JS／React／Node 包消费、原生输出重开、Node 渲染服务、事务与 Undo／Redo、实际浏览器输入和资源释放。文档及 LAN Smoke 选择器的后续提交不改变该 SDK／Playground 源码。批注换序现释放离开当前批次的缓存；回归先记录 16 项未释放的失败，再验证固定为当前 8 项。
+
+实测环境为 **Apple M5、Darwin 27.2.0 arm64、Node v24.16.0、pnpm 10.28.2、Chromium 158.0.8127.108**。命令均串行执行；`environment.json`、`commands.json`、`reports/`、`benchmark-results-final.json`、`final-constraints.json` 和源码快照位于 `.cache/neon-a33-review/`。
+
+| 验收 | 日志 | real / user / sys 秒 | 退出码／结果 |
+| --- | --- | --- | --- |
+| 完整 SDK／Playground 构建 | `39-cache-build` | 6.84 / 11.57 / 1.02 | 0 |
+| Playground／工具类型 | `40-cache-types` | 9.63 / 17.08 / 0.73 | 0 |
+| 合成 DOCX／PPT 文档平面、换序与预算 | `41-cache-regressions` | 3.37 / 4.84 / 1.61 | 0，3／3 |
+| 全仓功能验收 | `42-cache-suite` | 267.50 / 369.49 / 92.90 | 0，153 文件／1715 用例 |
+| 架构边界 | `43-cache-boundaries` | 0.77 / 1.21 / 0.06 | 0 |
+| 兼容规则 | `44-cache-compat` | 1.36 / 1.98 / 0.08 | 0 |
+| Core CRDT fuzz | `33-core-fuzz`，最终全仓亦覆盖 | 1.13 / 1.48 / 0.08 | 0，7／7；该 Core 源码此后未变 |
+| 官方 Word 基准 | `45-word-final` | 11.74 / 14.83 / 1.37 | 0，`passed: true` |
+| 官方 Workbook 基准 | `46-workbook-final` | 8.20 / 6.56 / 1.97 | 0，`passed: true` |
+| 官方 Presentation 基准 | `47-presentation-final` | 4.50 / 3.63 / 0.90 | 0，`passed: true` |
+| 官方 Node 基准 | `48-node-final` | 7.23 / 9.06 / 1.77 | 0，`passed: true` |
+| LAN HTTP Smoke | `52-lan-final` | 4.27 / 5.44 / 1.54 | 0，三格式真实读写、同画布、2 个 classic Workbook Worker、Word 打印 1 页、`errors: []` |
+
+四项最终基准均保存了新生成的 JSON（`reports/45-word-final.json` 至 `48-node-final.json`），关键指标如下；精确浮点值及全部断言仍保留在原报告中。
+
+| 基准 | 最终实测与原门槛 |
+| --- | --- |
+| Word | `synthetic-complex-1760-pages`，实际 1804 页，662 个 TOC 项、220 条修订；冷开 164.5ms（<1500）、TOC 510.4ms（<1000）、样式 14.6ms／合并 13.2ms（均 <50）、修订 14.8ms（<300）；模式最大 0.9ms、输入最大 8ms（均 <50）、审阅最大 9.2ms（<30）；完整文档 DOM 峰值 6398（<8000） |
+| Workbook | 500,000 行／10,000,000 实际格／5,000 公式；冷开 110.9ms（<2000）、编辑 3.1ms／模式 0.2ms（均 <50）；120 次绘制 p95 3.7ms、最大 4.2ms（每次 <16）；帧间隔 p95 16.8ms、掉帧 0、DOM 峰值 15 |
+| Presentation | 200 页及原 4K／音视频／图表负载；冷开 90.4ms（<1000）、冷跳第 150 页 3.5ms（<30）、切页最大 2.7ms（<30）、帧间隔 p95 16.8ms（<25）；42,211,674 字节峰值、64 缩略图缓存、12 缩略图 DOM、单页挂载，释放计数全为 0 |
+| Node | document／presentation／workbook 大纲分别 1.893／1.958／4.423ms（均 <10），`readChunk` 与 `assetDigest` 全为 0；DOCX／XLSX／PPTX 三条原生编辑导出＋PDF 流水线均完整执行，分别 688.2／647.5／817.2ms，生命周期完整关闭 |
+
+Core fuzz 的 5 副本／10,024 ops 为 543.44ms（<2000）；10,100 顺序／中间编辑为 11.92ms；5,000 中间编辑＋200 marks 为 58.80ms（<250）。四项报告的 **9 个实际已测热路径摘要计数均为 0**；未新增业务摘要调用。16 个脚本的数量保持不变，四项官方性能基准脚本、阈值、负载和断言与 `a33e14a8` 字节一致；LAN Smoke 仅更新到当前可见入口、菜单角色、就绪条件和“视图→备注”，保留原有文件、画布、DOM、Worker 和打印断言。未设置 `DOFFI_UPDATE_ACCEPTANCE=1`。
+
+### 开发失败、复验原因与覆盖边界
+
+首次构建／类型错误、测试夹具缺少行维度、Worker Proxy 计数方式、合并范围漏掉空白列、背景文本框 story 缺失、字体审计基线与外部格式更新修正均保留在 `01`～`23` 日志。全仓首次 `21-full-suite` 为 1712／1715：两处测试写死 20px 行高，已改为精确恢复实际初始值和精确拖动增量，并用独立 DOM 参考验证字体行高；另一处 fit 舞台字体角色投影已恢复原始家族。没有放宽性能断言。
+
+`28-final-suite` 保留 1714／1715 及既有无头 Chromium F5 超时；测试补齐退出放映的就绪屏障、真实文字点击和焦点断言后，`29-fullscreen-focus` 为 25／25，`32-source-suite` 与最终 `42-cache-suite` 都为 1715／1715。`33`～`37` 首轮 M5 全绿也保留；之后 `38-review-cache-bound` 证明换序后缓存 16 项未释放，修正后仅保留当前 8 项，因此 `39`～`48` 对新源码重新验收，不用旧结果代替新源码。
+
+原 LAN Smoke 的 `49`～`51` 选择器／菜单角色／备注页签失败完整保留；`52` 在真实私网 HTTP、`isSecureContext: false` 下通过。Smoke 的维护没有修改四项性能基准。
+
+上一轮未定位外部原始 `stress-600p.docx`，因此该次报告为 **`realOriginalMeasured: false`**；不应据此认定文件在本机不存在。后续已在 `~/.gemini` 找到原稿并补测，见下一节。没有复制外部原稿或提交／分发 `fonts/local/`。历史原始文件、i3 失败和较早 M5 记录继续保留。此验收不替代整页／全状态 1:1 视觉门禁、真实 OS IME、精确旧浏览器、原生 Office／WPS 或阶段 4～8 后续能力；未合并 main、发布包或启动全量远端 CI。
+
+## Neon 轻量冗余与当前页批注窗口修复（2026-12-11，基于 `03f08b95`）
+
+本轮按用户授权收口复审的第 1～3 项：Ribbon 命令共享、Workbook 字体／列宽度量、PPT 当前页批注首屏。CSS 重复选择器不改；不使用子代理，不增加运行时哈希校验，不改变原性能阈值、负载或断言，不合并 main、发布或推进阶段 4～8 后端。整页／全状态 1:1 视觉门禁继续开放。
+
+| 修复面 | 行为及自动回归 |
+| --- | --- |
+| Ribbon | 命中共享 Context 的工具不再初始化独立命令快照；Provider 按 target／commands 稳定引用。覆盖 12 个工具挂载和切 Tab 仅一次快照读取、单一订阅及释放；文件菜单／Alt 状态不通知稳定的 Context 消费者，真正命令与 target 更新仍传播。该优化减少 Context 通知，不宣称阻止所有正常父子渲染 |
+| Workbook 字体 | 字体家族解析缓存与字号解耦，字体失效仍清缓存；原生列宽字体与默认单元格字体先选其一，再测一次 0～9。覆盖三个字号保留实际绘制字号且仅解析一次、清缓存后重解析，以及两条字体分支均只测 10 个数字并与独立 Canvas 参考吻合，行高度量一致 |
+| Workbook 轴 | 数字最大宽度不变时跳过原生列维度枚举与列轴重投影，仍更新行高度量；覆盖只变行高、重复相同度量、随后改变数字宽度，并验证原生／显式／隐藏列宽。此短路同时适用于 SDK 直接调用和 Canvas 仅行高度量变化 |
+| PPT 批注 | 当前批注页超出前四页时，占用现有首批窗口的最后一席；其余按文稿顺序，保持四页上限，不另加第五页。覆盖直接跳后部批注页、“更多批注”扩至八页、已缓存节点复用、当前页已在窗口内时去重、无批注当前页不占名额及离窗缓存释放；保留换序、字体投影和总节点预算回归 |
+
+原始命令、退出码、real／user／sys、基准 JSON 与开发失败保存在 `.cache/neon-followup/`。修复前的 `02-red-browser` 确认 5 处断言失败：命令读取为 17／29 次、Context 消费者因局部状态额外通知、同一家族跨字号解析 4 次、仅行高度量仍枚举列维度、当前页批注被排除。`01` 的本机监听权限／新夹具维度失败及 `03` 的探针初始化、模拟视图引用修正也保留，不作为性能失败。修正测试夹具后，`04-fixture-regressions` 为 4 文件／25 用例通过。
+
+### 本轮最终验收
+
+本节所在提交的最终 SDK／Playground 和测试源码完成验收：新增 5 项测试，并扩展已有 Ribbon／批注回归；全仓 **153 文件／1720 用例全部通过**，包含独立 JS／React／Node 包消费、原生输出重开、Node 渲染、事务／Undo／Redo 和浏览器资源释放。`09` 的 1718 项通过仅证明追加 Word 修复之前的源码，不代替最终 `28` 的 1720 项。验收后仅补录文档，无 SDK／测试源码改动。
+
+实测环境为 Apple M5、Darwin 27.2.0 arm64、Node v24.16.0、pnpm 10.28.2、Chromium 158.0.8127.108。四项官方基准依次独占执行；新报告保存在 `.cache/neon-followup/reports/29-word-m5-final.json` 至 `32-node-m5-final.json`，命令和原始退出码见 `commands.json`，完整精确值见 `final-results.json`。
+
+| 最终验收 | 日志 | real / user / sys 秒 | 退出码／结果 |
+| --- | --- | --- | --- |
+| SDK／Playground 构建 | `26-cache-build` | 6.60 / 11.40 / 0.87 | 0 |
+| Playground／工具类型 | `27-cache-types` | 9.97 / 17.31 / 0.73 | 0 |
+| 全仓功能 | `28-final-suite` | 269.07 / 375.98 / 94.99 | 0，153／1720 |
+| Word 官方基准 | `29-word-m5-final` | 75.92 / 87.66 / 6.81 | 0，三种来源全部通过，`realOriginalMeasured: true` |
+| Workbook 官方基准 | `30-workbook-m5-final` | 8.36 / 6.76 / 1.98 | 0 |
+| Presentation 官方基准 | `31-presentation-m5-final` | 4.58 / 3.60 / 0.88 | 0 |
+| Node 官方基准 | `32-node-m5-final` | 7.41 / 9.13 / 1.78 | 0，三格式大纲及完整流水线全部执行 |
+| Core CRDT fuzz | `33-core-fuzz-final` | 1.21 / 1.53 / 0.10 | 0，7／7 |
+| LAN HTTP Smoke | `34-lan-smoke-final` | 4.19 / 5.94 / 1.55 | 0，三格式读写／同画布、2 个 classic Worker、Word 打印 1 页、`errors: []` |
+| 架构边界 | `35-boundaries-final` | 0.84 / 1.18 / 0.07 | 0 |
+| 兼容规则 | `36-compat-final` | 1.33 / 1.92 / 0.08 | 0 |
+
+| 最终基准来源 | 关键实测（原阈值不变） |
+| --- | --- |
+| Word 合成 1760 页 | 实际 1804 页，冷开 182.5ms（<1500）、TOC 513.5ms（<1000）、样式 15.4ms／合并 12.6ms（均 <50）、修订 15.2ms（<300）；输入最大 12.3ms（<50）、审阅最大 9.7ms（<30）、完整文档 DOM 峰值 6398（<8000） |
+| 未修改 `stress-600p.docx` | 实际 542 页，冷开 119.3ms、无原生 TOC；样式 46.4ms（<50）、合并 26.5ms（<50）、修订 166.2ms（<300）；输入最大 21ms（<50）、审阅最大 15.4ms（<30），锚点、线程和 Undo／Redo 均通过 |
+| 原稿的内存 TOC 变体 | 661 项目录，完整文档实际 558 页；TOC 306.2ms（<1000）、样式 34.2ms／合并 22.2ms（均 <50）、修订 150.4ms（<300）；审阅最大 14ms（<30）、完整文档 DOM 峰值 7531（<8000）；原文件未改 |
+| Workbook | 500,000 行／10,000,000 实际格／5,000 公式；冷开 108.9ms（<2000）、编辑 3.8ms／模式 0.4ms（均 <50）；120 次绘制 p95 4.1ms、最大 4.6ms（每次 <16），帧间隔 p95 16.8ms、掉帧 0、DOM 峰值 15 |
+| Presentation | 原 200 页／4K 图表／音视频负载；冷开 89.7ms（<1000）、冷跳第 150 页 3.7ms（<30），所有切页满足原 <30ms；帧间隔 p95 16.8ms（<25），42,211,674 字节峰值，64 缩略图缓存／12 缩略图 DOM／单页挂载，释放检查通过 |
+| Node | document／presentation／workbook 大纲为 2.770／1.941／4.069ms（均 <10），readChunk／assetDigest 全为 0；DOCX／XLSX／PPTX 原生编辑导出和 PDF 完整流水线为 797.3／627.4／834.7ms，浏览器和上下文全部关闭 |
+
+所有已测热路径摘要计数为 0，未新增业务哈希调用或 npm scripts；四项官方脚本及其性能断言与 `03f08b95` 字节一致，CSS 文件未改。未设置 `DOFFI_UPDATE_ACCEPTANCE=1`，未复制外部原稿或提交本地字体。保留全部初次失败；本轮原稿通过不改写之前 `realOriginalMeasured: false` 的历史报告，也不宣称整页／全状态 1:1 视觉、OS IME、精确旧浏览器或原生 Office／WPS 完整验收。未合并 main、发布包或启动全量远端 CI。
+
+### 外部原稿补测与追加代码修复
+
+用户补充原稿位置后，在 `/Users/danny/.gemini/antigravity/brain/4a4512f0-8dc4-43b2-be06-f095a3903f0e/scratch/stress-600p.docx` 定位文件；通过既有 `DOFFI_STRESS_DOCX` 参数直接读取原路径，没有复制进仓库或修改原稿。首次 `11-word-m5` 的合成文档通过报告单独保留；新增外部覆盖的 `13-word-original-m5` 退出 1：原稿样式操作 91.3ms（<50ms）、修订操作 589.9ms（<300ms），TOC 内存变体另有 `Invalid pinned block fragment page`。这是代码性能及功能问题，不能用合成来源通过代替原稿通过。
+
+`14`／`15` 的方法诊断定位到 1540 条段落制表位定义的平方级旧条目查找、局部制表位变化引起的全局度量失效，以及刷新时给未挂载的逻辑选区端点创建 DOM pin。修复将 styles／numbering／tabs 的旧条目匹配改为一次建立 Map 后查找；制表位仅使所属脏段落失效，其他全局元数据／主题更新仍全局失效；刷新仅为实际挂载的输入边界创建对应页的 focus pin，保留冷选区与既有 IME／拖动保护。不增加哈希或异常吞掉逻辑。
+
+追加回归先在 `16-word-red` 证明 200 条定义需 20,300 次键访问、局部 tab 更新触发全局清缓存和未挂载端点被 pin；修复后按线性工作量断言，合成 DOCX 的编辑／只读布局与独立新建预览一致，并覆盖逻辑选区端点仍保留、现有片段／IME／拖动 pin 契约。`17` 保留浏览器仍使用旧 Core dist 的局部失败；`18` 重建、`19` 定位检查和最终 `21-word-regressions`（3 文件／50 用例）通过，`20-final-types` 通过。四项官方基准的脚本、阈值、负载和断言均未修改。
+
+`22-word-original-final` 原稿已通过（样式 34.8ms、修订 174.9ms），TOC 变体的完整文档亦通过（TOC 301.8ms、样式 30.6ms、修订 166.7ms），但该变体第一次采纳建议 127.8ms 超过 <30ms，整轮仍退出 1；未把它记为验收通过。`23` 使用基准既有诊断选项记录正常审阅 15.2／10.4／9.6／13.4ms，仅作为定位证据。随后进一步消除 Worker 重新投影产生相同定义值、新对象引用时的缓存重建：复用已有定义值比较，命中后更新缓存的记录引用；不重建未变定义及 CSS，不新增哈希。`24-definition-cache-red` 保留 200 条未变定义仍访问旧索引 400 次的失败，修复后为 0，并继续验证真正修改会失效、未变条目保留引用；`25` 的 41 项定义／日常编辑回归全部通过。最终门禁在这次源码变化后重新执行。
+
+
+## 2026-12-12 macOS Microsoft Office 1:1 专题迁移
+
+本次按用户追加授权，先迁移冻结 V1 在 macOS 集中比较产生的有效回归与对应能力。使用当前 Kernel、OpLog、分块源、渲染器和 React 工作台；逐旧断言与当前入口、开发失败和最终检查见 [专题记录](v3-office-parity-migration.md)及 [机器映射](../tests/office-parity-v3/manifest.ts)。以下增量覆盖前表对应子集；整项和阶段 4～8 的其他流程仍开放。
+
+| 关联清单 | 本轮承接的 macOS 专题子集 | 继续保留的范围 |
+| --- | --- | --- |
+| W03／W07～09／W22 | ruby／带圈字／首字下沉／字效、页面与节设置、页眉页脚故事输入、页面颜色／普通与艺术边框、符号／属性／日期和高级域 | 任意分节分栏／页码创建／水印、全部高级排版及域的产品流程；原生 macOS 当前源复验 |
+| W11／W13／W14 | 表格属性／行例外／精确行高键盘、排序／拆表／分布／文本互转、选择窗格、绘图拖动缩放／层次／外观、独立文本框原位输入 | 任意复杂表格组合、跨 chunk 段落排序、完整裁剪／组合／端点绑定等未列专题 |
+| W21／W23 | 五类书目、CITATION／BIBLIOGRAPHY／XE／INDEX／TA／TOA、模板／默认模板管理／封面元数据／部件／本地自动图文集／艺术字 | 外部模板服务、任意三维材质及未列高级引用流程 |
+| W16／W24／W26／W27 | 有界通配符与特殊字符查找、批注导航／解决／删除、原生文字／格式修订录入、文本与授权 DOCX 正文比较、限制编辑及仅批注门控 | 完整文档合并、对象结构比较／结构修订录入矩阵、任意表单运行时与既有后续范围 |
+| W29～31 | 真实连续草稿、专注／网格／大纲导航／拆分／阅读工具、25%～400% 与页面适配；表格／浮动／网格／字体／字符／目录的精确断言 | 完整全状态逐像素认证、全部大纲编排和跨环境功能／性能验收 |
+| PPT／C06 | 小字号行框、原生起始页码／缓存身份、极小组合坐标与真实指针、重复格式原负载、字体迟到与诊断 | PowerPoint 当前源实机重存／视觉复验、M5 原门槛和其他 PPT 高级编辑范围 |
+
+实现完成后的统一本地检查与原生延期项以专题记录为准。LibreOffice 专项、历史原生证据和固定性能门槛保持原记录。用户随后追加授权将本批迁移提交并推送到 `feat/v3-react-workbench-v1-style`；实现提交基于 `f118c561`，不合并 main 或发布包。
+
+最终本地结果：构建／边界／兼容性／完整类型及 LAN HTTP Smoke 通过；31 个专题及架构入口共 223 项全部通过。全仓 184 文件、1943／1944 通过，唯一失败为原 520 行表格测量 513ms／<400ms 的 i3 VM 时限，保留原始退出 1，不调整门槛或单独重跑求绿。Core CRDT fuzz 7／7、独立 JS／React 19／Node 消费与原生输出／重开通过；全仓 Word synthetic wrapper 的两个 digest 计数均为 0。首轮 173 文件／1915 项的 9 项失败、633.6ms／<400ms 和 36.39999997615814ms／<30ms 等首错仍在专题记录与 `.cache/macos-parity/`。当前源码 macOS Microsoft Office 实机及四项官方 M5 性能验收待统一复验；不据本批宣称完整全状态逐像素认证或阶段 4～8 整体完成。
+
+## 2026-12-12 · Mac 版 Microsoft Office 扩展复核
+
+基于 `fa4aa385` 在当前分支补齐 Word 分页、连续视图、只读导航与统计、段落／字体、组合及上下文，Excel 重存元数据、合并删除、数字格式、弹窗／公式栏和缩放，PowerPoint 隐藏页与放映，以及三格式工作台和 41 个公开文件的原生导出重开。V1 与当前断言的 120 条映射、各次失败、支持边界和 Mac 实机步骤见[专题核对表](v3-office-parity-checklist.md)。
+
+Ubuntu 合计核对 41 个相关测试文件，435 项通过。全仓复跑为 187 文件、2,008／2,009 通过，唯一失败是 520 行表格 465.59999990463257ms，原门槛低于 400ms。其后补齐两条独立工作台场景并修复色板 Esc，相关 6 文件 83 项、构建、完整类型、边界、兼容性与 LAN HTTP Smoke 均通过。保留首次 502.39999997615814ms 以及此前全部记录。本轮无原生 macOS 或 M5 验收。
+
+## 2026-12-12 · Word 绘图与 PowerPoint 放映的六项差异
+
+在 `60aa901a` 上继续复核冻结 V1，恢复空白形状首次文字编辑、形状格式选项卡的编辑文字入口、跨段落复制以及相对尺寸的组合和解组。复制与组合分别保留各自的段落约束。PowerPoint 放映时保留带 Meta、Ctrl、Alt 的导航按键给宿主，按实际放映顺序显示当前序号、总数及名称。参见[六项逐条核对](v3-office-parity-checklist.md#追加核对的六项功能)。
+
+本轮只补已复现的功能差异。该批次留出的 Excel 缩放后 Ctrl+Enter 选区和数字格式撤销后的完整状态已在下一批补齐。原生 macOS Microsoft Office、逐像素对照及 M5 验收仍待执行，保留上述 i3 计时失败记录。
+
+## 2026-12-12 · 从 `1644dae2` 复核 macOS Microsoft Office 断言
+
+已逐项核对 [126 条映射、V1 原始行与实际断言](v3-office-parity-checklist.md#逐项追溯)。Excel 两处缺口都已补齐，修复了撤销样式后普通日志和压缩快照无法重开或导出、协作者仍使用新样式时本地撤销可能留下无效引用的问题。Word 补齐只读和编辑切换、富文本批注与持久 ID，修复固定宽度居中对象的组合位置。PowerPoint 修复放映按钮低对比度和上下布局。
+
+[本机视觉对照和验证记录](v3-office-parity-checklist.md#视觉对照)包含两种视口的 49 组样例。连续视图、工作表空白网格、审阅区、图表等仍有可见差异。未改变原性能门槛，当前源码的原生 macOS Office 和 M5 性能验收仍待执行。
+
+最终构建、边界、兼容性、类型与 LAN HTTP 通过。清单的 36 个目标文件 434 项全部通过。全仓 187 文件、2,025／2,026 通过，无跳过，仅 Word 520 行表格 437.6999999284744ms 超过原 400ms 门槛。另采集同场景七项功能条件均满足，仍保留计时失败。首次全仓中断、后续冷加载检查失败与修复证据见[本机回归记录](v3-office-parity-checklist.md#本机回归记录)。
+
+## 2026-12-12 · `c66fc581` 审查修复
+
+[macOS Microsoft Office 核对表](v3-office-parity-checklist.md)在原 126 条上追加 20 条可追溯记录，逐项列出数据完整性、渲染、输入、输出和开销检查。保留 V3 Kernel 与分块存储、现有渲染器、React 工作台和 C09 协作边界。V1 只用于对照样例与行为。没有引入旧 Session、请求／提案模型或新的热路径摘要。没有调整 i3 的计时门槛。原生 Word、Excel、PowerPoint 及本版 Apple M5 性能仍由 Mac 复验。
+
+[本机验证](v3-office-parity-checklist.md#本轮本机验证)记录了 146 条映射、38 个目标文件 460／460 项通过的结果。全仓串行 2,058／2,059 通过，随后专项 82／82、XLSX 往返 27／27 通过。保留 Word 520 行表格 511.6ms 超过 400ms 门槛的失败及其后七项功能的独立验证。14 组截图包含 Excel 放大后像素差异增加的结果。

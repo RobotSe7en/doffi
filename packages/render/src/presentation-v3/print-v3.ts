@@ -1,7 +1,7 @@
 import { DocumentError, encodeThemeCss } from "@doffi/core";
 import type { PresentationKernelSession } from "@doffi/core";
 import { renderLimits } from "../contracts.js";
-import type { FontResolution, RenderedSlide, RenderLimits } from "../contracts.js";
+import type { FontResolution, RenderedSlide, LayoutFieldResult, RenderLimits } from "../contracts.js";
 import { resolvePreviewFontsInScope } from "../fonts.js";
 import type { WordWebFont } from "../fonts.js";
 import { FontProbeCache } from "../font-probe-cache.js";
@@ -20,7 +20,8 @@ export interface PresentationV3PrintOptions {
 export interface PresentationV3PrintDocument {
   readonly element: HTMLElement;
   readonly pages: readonly HTMLElement[];
-  readonly slides: readonly RenderedSlide[];
+  readonly slides: readonly (RenderedSlide & { readonly number: number })[];
+  readonly fields: readonly LayoutFieldResult[];
   readonly nodePages: Readonly<Record<string, readonly string[]>>;
   readonly fonts: readonly FontResolution[];
   dispose(): void;
@@ -39,7 +40,7 @@ export async function renderPresentationV3Print(session: PresentationKernelSessi
   theme.dataset.sdkSourceStyles = ""; theme.textContent = styles.themeCss;
   root.append(style, theme); (options.container ?? document.body).append(element);
   const media = new PresentationMediaScheduler(session, options.mediaOptions), generation = media.beginSlide(), probes = new FontProbeCache();
-  const pages: HTMLElement[] = [], slides: RenderedSlide[] = [], nodePages: Record<string, string[]> = Object.create(null) as Record<string, string[]>, fonts: FontResolution[] = [];
+  const pages: HTMLElement[] = [], slides: (RenderedSlide & { number: number })[] = [], fields: LayoutFieldResult[] = [], nodePages: Record<string, string[]> = Object.create(null) as Record<string, string[]>, fonts: FontResolution[] = [];
   let disposed = false;
   const dispose = (): void => { if (disposed) return; disposed = true; media.dispose(); probes.clear(); root.replaceChildren(); element.remove(); };
   try {
@@ -61,13 +62,15 @@ export async function renderPresentationV3Print(session: PresentationKernelSessi
       fonts.push(...resolvePreviewFontsInScope(document, page, "[data-office-font-role]", probes));
       const rect = { x: 0, y: top, width: scene.width, height: scene.height };
       top += scene.height;
-      slides.push({ slideId: descriptor.slideId, rootNodeId: descriptor.rootNodeId, index, hidden: descriptor.slide.hidden ?? false, rect });
+      slides.push({ number: scene.slideNumber ?? index + 1, slideId: descriptor.slideId, rootNodeId: descriptor.rootNodeId, index, hidden: descriptor.slide.hidden ?? false, rect });
       for (const node of [page, ...page.querySelectorAll<HTMLElement>("[data-node-id]")]) {
         const id = node.dataset.nodeId; if (!id) continue;
+        if (node.dataset.officeField === "slidenum" && node.classList.contains("sdk-field-display"))
+          fields.push({ fieldNodeId: id, resultNodeIds: [id], value: node.textContent ?? "", kind: "PAGE" });
         const entries = nodePages[id] ??= []; if (!entries.includes(pageId)) entries.push(pageId);
       }
       pages.push(page);
     }
-    return { element, pages, slides, nodePages, fonts, dispose };
+    return { element, pages, slides, fields, nodePages, fonts, dispose };
   } catch (error) { dispose(); throw error; }
 }

@@ -1,18 +1,21 @@
 import { expect as browserExpect } from "@playwright/test";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { createWorkbenchV3Browser, workbenchRepository } from "./workbench-v3-harness.js";
+import { createWorkbenchV3Browser, workbenchRepository, reactWorkbenchTestHelpers } from "./workbench-v3-harness.js";
 import type { WorkbenchBrowser } from "./workbench-v3-harness.js";
 
 let harness: WorkbenchBrowser;
 beforeAll(async () => {
   harness = await createWorkbenchV3Browser({ hostname: "doffi.lan", entry: `
+${reactWorkbenchTestHelpers}
+
 import * as core from ${JSON.stringify(workbenchRepository + "/packages/core/src/index.ts")};
-import { mountWordV3Workbench } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/workbench-v3/word-workbench.ts")};
+import { WordWorkbench } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/react-workbench/word/WordWorkbench.tsx")};
 import { wordV3SelectionFormat } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/word-v3/state.ts")};
-import { createWordFontControls } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/workbench-v3/word-font-dialog.ts")};
+
 import { parseWordV3Clipboard, wordV3ClipboardContent } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/word-v3/clipboard.ts")};
-import { printWordV3Session } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/workbench-v3/word-print.ts")};
-window.wordSDK = { ...core, mountWordV3Workbench, printWordV3Session, wordV3SelectionFormat, parseWordV3Clipboard, wordV3ClipboardContent, createWordFontControls };
+import { printWordV3Session } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/react-workbench/word-print.ts")};
+window.wordSDK = { ...core, WordWorkbench, printWordV3Session, wordV3SelectionFormat, parseWordV3Clipboard, wordV3ClipboardContent };
+window.flushSync = flushSync; window.setReactControlValue = setReactControlValue;
 window.wordMounts = [];
 window.openWordWorkbench = async (options = {}) => {
  const a = window.wordSDK, id = 'word-sdk-' + window.wordMounts.length, enc = new TextEncoder(), dec = new TextDecoder(), files = new Map(a.createWordDocument({documentId:id}));
@@ -22,9 +25,10 @@ window.openWordWorkbench = async (options = {}) => {
  await store.writeStyles(plan.styles.tokens,plan.styles.themeCss);for(const snap of plan.snapshots)await store.commitChunkSnapshot(snap.chunkId,a.encodeChunkSnapshot(snap),Math.max(0,...snap.operations.map(op=>op.clock)));
  const session=a.createWordKernelSession({actorId:id,store,clientOptions:{inlineFallback:true}});await session.open();
  const host=options.container??document.createElement('div');if(!options.container){host.style.cssText='height:800px;width:100%;min-width:0';document.getElementById('host').append(host);}
- const errors=[],wb=a.mountWordV3Workbench(host,{session,mode:options.mode??'edit',title:'Word SDK',onError:error=>errors.push(error.message),...(options.workbench??{})});await wb.ready;
+ const errors=[],adapter=mountReactWorkbench(host,a.WordWorkbench,{session,mode:options.mode??'edit',title:'Word SDK',onError:error=>errors.push(error.message),...(options.workbench??{})}),handle=adapter.handle;
+ const wb=new Proxy(handle,{get(target,key){if(key==='update')return partial=>adapter.update(partial);if(key==='dispose')return()=>adapter.dispose();const value=target[key];if(key==='executeCommand')return async(...args)=>{const result=await value.apply(target,args);adapter.update({});return result;};if(key==='setMode'||key==='setTab')return(...args)=>{let result;flushSync(()=>result=value.apply(target,args));return result;};return typeof value==='function'?value.bind(target):value;}});await wb.ready;
  const e=wb.editor;e.selection.set({chunkId:'s0.c0',nodeId:'p0',offset:0},{chunkId:'s0.c0',nodeId:'p0',offset:4});e.changedSelection();await e.idle();
- const mounted={wb,e,session,store,errors,host};window.wordMounts.push(mounted);window.currentWord=mounted;return mounted;
+ const mounted={wb,e,session,store,errors,host,adapter};window.wordMounts.push(mounted);window.currentWord=mounted;return mounted;
 };` });
 });
 afterAll(async () => { await harness?.close(); });
@@ -55,9 +59,9 @@ describe("Word v3 public SDK workbench", () => {
   });
   it("scopes Alt key tips to the focused workbench and suppresses them for dialogs and composition", async () => {
     await open(); await harness.page.evaluate(async () => { const w = window as unknown as Record<string, any>; const first = w.currentWord; await w.openWordWorkbench(); first.e.canvas.stage.focus(); w.currentWord = first; });
-    await harness.page.keyboard.press("Alt"); expect(await harness.page.locator(".office-keytip").count()).toBe(6); await harness.page.keyboard.press("n"); expect(await harness.page.getByRole("tab", { name: "插入", exact: true }).first().getAttribute("aria-selected")).toBe("true");
+    await harness.page.keyboard.press("Alt"); expect(await harness.page.locator(".office-keytip").count()).toBe(9); await harness.page.keyboard.press("n"); expect(await harness.page.getByRole("tab", { name: "插入", exact: true }).first().getAttribute("aria-selected")).toBe("true");
     await command("link"); await harness.page.keyboard.press("Alt"); expect(await harness.page.locator(".office-keytip").count()).toBe(0); await harness.page.keyboard.press("Escape");
-    await harness.page.evaluate(() => { const e = (window as unknown as Record<string, any>).currentWord.e; e.canvas.stage.focus(); e.input.restore(); e.canvas.stage.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true })); });
+    await harness.page.evaluate(() => { const e = (window as unknown as Record<string, any>).currentWord.e; e.canvas.stage.focus(); e.input.restore(); (window as any).flushSync(()=>e.canvas.stage.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }))); });
     await harness.page.keyboard.press("Alt"); expect(await harness.page.locator(".office-keytip").count()).toBe(0); expect(await harness.page.getByRole("button", { name: "切换查看", exact: true }).first().isDisabled()).toBe(true);
     await harness.page.evaluate(async () => { const e = (window as unknown as Record<string, any>).currentWord.e; e.canvas.stage.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true })); await e.idle(); });
   });
@@ -164,18 +168,21 @@ it("ignores cold non-body stories, preserves external strike/highlight and gates
     const data = new DataTransfer(); data.setData("text/html", '<p><s style="background-color:#ffff00">paste</s></p>'); data.setData("text/plain", "paste"); m.e.canvas.stage.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data })); await m.e.idle();
     const pasted = m.session.getChunk("s0.c0").nodes.get("p0").runs.find((run: any) => run.text.includes("paste"));
     const single = m.wb.element.querySelector('[aria-label="目标页码"]').disabled && m.wb.element.querySelector('form[aria-label="转到页面"] button').disabled;
-    await m.e.setZoom(.25); const min = m.wb.element.querySelector('[aria-label="缩小"]').disabled; await m.e.setZoom(3); const max = m.wb.element.querySelector('[aria-label="放大"]').disabled;
-    m.wb.setTab("view"); m.wb.update({ busy: true }); const busy = ["Word 缩放", "文档缩放百分比", "缩小", "放大"].every(label => m.wb.element.querySelector('[aria-label="' + label + '"]').disabled);
-    return { mixed: format.mixed, unchanged: before.join() === m.session.loadedChunkIds.join(), strike, highlight, clear, pasted: pasted?.marks, single, min, max, busy };
+    return { mixed: format.mixed, unchanged: before.join() === m.session.loadedChunkIds.join(), strike, highlight, clear, pasted: pasted?.marks, single };
   });
-  expect(result).toMatchObject({ mixed: {}, unchanged: true, strike: true, highlight: "rgb(255, 255, 0)", clear: true, pasted: { strike: true, background: "rgb(255, 255, 0)" }, single: true, min: true, max: true, busy: true });
+  await harness.page.evaluate(async()=>{await(window as any).currentWord.e.setZoom(.25);});await browserExpect(harness.page.getByRole("button",{name:"缩小",exact:true})).toBeDisabled();
+  await harness.page.evaluate(async()=>{await(window as any).currentWord.e.setZoom(3);});await browserExpect(harness.page.getByRole("button",{name:"放大",exact:true})).toBeEnabled();
+  await harness.page.evaluate(async()=>{await(window as any).currentWord.e.setZoom(4);});await browserExpect(harness.page.getByRole("button",{name:"放大",exact:true})).toBeDisabled();
+  await harness.page.evaluate(()=>{const m=(window as any).currentWord;m.wb.setTab("view");m.wb.update({busy:true});});
+  await expect.poll(()=>harness.page.evaluate(()=>{const m=(window as any).currentWord;return ["Word 缩放","缩放","缩小","放大"].every(label=>m.wb.element.querySelector('button[aria-label="'+label+'"],input[aria-label="'+label+'"]').disabled);})).toBe(true);
+  expect(result).toMatchObject({ mixed: {}, unchanged: true, strike: true, highlight: "rgb(255, 255, 0)", clear: true, pasted: { strike: true, background: "rgb(255, 255, 0)" }, single: true });
 });
 
 it("keeps body Alt tips accessible and counts ShadowRoot instances while leaving native menus gated", async () => {
   await open(); await harness.page.evaluate(() => { (document.activeElement as HTMLElement)?.blur(); });
   await harness.page.keyboard.press("Alt");
   expect(await harness.page.getByRole("tab", { name: "开始", exact: true }).count()).toBe(1);
-  expect(await harness.page.locator('.office-keytip[aria-hidden="true"]').count()).toBe(6);
+  expect(await harness.page.locator('.office-keytip[aria-hidden="true"]').count()).toBe(9);
   await harness.page.keyboard.press("Escape");
   const result = await harness.page.evaluate(async () => {
     const w = window as unknown as Record<string, any>, m = w.currentWord;
@@ -190,7 +197,7 @@ it("keeps body Alt tips accessible and counts ShadowRoot instances while leaving
     const cellHit = !!table && m.e.getState().inTable?.cellNodeId === table.getAttribute("data-node-id") && m.e.selection.range.focus.offset === 0;
     const shadowHost = document.createElement("div"); document.body.append(shadowHost); const shadow = shadowHost.attachShadow({ mode: "open" }), container = document.createElement("div"); container.style.height = "600px"; shadow.append(container); await w.openWordWorkbench({ container });
     (document.activeElement as HTMLElement)?.blur(); document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Alt", bubbles: true })); document.body.dispatchEvent(new KeyboardEvent("keyup", { key: "Alt", bubbles: true }));
-    return { menuDisabled, cellHit, multiTips: document.querySelectorAll(".office-keytip").length + shadow.querySelectorAll(".office-keytip").length, icons: Array.from(m.wb.element.querySelectorAll("svg")).every((icon: any) => icon.getAttribute("aria-hidden") === "true" && icon.textContent === "") };
+    return { menuDisabled, cellHit, multiTips: document.querySelectorAll(".office-keytip").length + shadow.querySelectorAll(".office-keytip").length, icons: Array.from(m.wb.element.querySelectorAll("svg")).every((icon: any) => icon.getAttribute("aria-hidden") === "true" && !icon.querySelector("title,desc")) };
   });
   expect(result).toMatchObject({ menuDisabled: true, cellHit: true, multiTips: 0, icons: true });
 });
@@ -199,7 +206,7 @@ it("labels TOC caption directories and updates their disabled state without rebu
   const result = await harness.page.evaluate(async () => {
     const w = window as unknown as Record<string, any>, m = await w.openWordWorkbench(), styles = m.session.getStyles();
     const original = m.session.getStyles.bind(m.session), modified = { ...styles, word: { ...styles.word, metadata: { ...styles.word.metadata, word: { ...styles.word.metadata.word, fields: [{ nodeId: "caption-toc", instruction: 'TOC \\c "Figure"' }] } } } };
-    m.session.getStyles = () => modified; m.wb.setTab("references"); const select = m.wb.element.querySelector('[aria-label="文档目录"]'), option = select.firstElementChild;
+    m.session.getStyles = () => modified; m.wb.setTab("references"); (window as any).flushSync(()=>m.wb.element.querySelector('button[aria-label="目录"]').click()); const select = m.wb.element.querySelector('[aria-label="文档目录"]'), option = select.firstElementChild;
     const label = option.textContent; m.wb.update({ busy: true }); const disabled = select.disabled; m.wb.update({ busy: false }); const enabled = !select.disabled, stable = option === select.firstElementChild; m.session.getStyles = original;
     return { label, disabled, enabled, stable };
   });
@@ -218,7 +225,7 @@ it("edits 1.15 line spacing, negative indent, tabs and paragraph marks through n
  await command("tabs-dialog");const tabs=harness.page.getByRole("dialog",{name:"制表位",exact:true});await tabs.getByLabel("制表位位置（磅）",{exact:true}).fill("72");await tabs.getByRole("button",{name:"设置",exact:true}).click();await tabs.getByRole("button",{name:"确定",exact:true}).click();await tabs.waitFor({state:"detached"});await harness.page.evaluate(()=>{const m=(window as any).currentWord;m.e.selection.set({chunkId:"s0.c0",nodeId:"p0",offset:2});m.e.changedSelection();m.e.canvas.stage.focus();m.e.input.restore();});await harness.page.keyboard.press("Tab");await expect.poll(()=>harness.page.evaluate(()=>(window as any).currentWord.session.getChunk("s0.c0").nodes.get("p0").runs.some((r:any)=>r.embed?.kind==="tab"))).toBe(true);
 });
 it("keeps hover and formatting marks out of source/history and preserves real typing",async()=>{
- await open();const result=await harness.page.evaluate(async()=>{const m=(window as any).currentWord,e=m.e,source=m.session.getChunk("s0.c0"),undo=m.session.canUndo,reads=m.session.loadedChunkIds.join(),before=e.canvas.stage.textContent;let children=0;const observer=new MutationObserver(records=>children+=records.filter(r=>r.type==="childList").length);observer.observe(e.canvas.stage,{childList:true,subtree:true});e.livePreview.format({color:"#ff0000",fontSize:18});const span=e.canvas.stage.querySelector('[data-word-source-node="p0"]'),changed=getComputedStyle(span).color==="rgb(255, 0, 0)";e.livePreview.clear();e.canvas.setShowFormattingMarks(true);e.canvas.setShowFormattingMarks(false);await Promise.resolve();observer.disconnect();return{sameSource:source===m.session.getChunk("s0.c0"),sameUndo:undo===m.session.canUndo,reads:reads===m.session.loadedChunkIds.join(),sameText:before===e.canvas.stage.textContent,children,changed,restored:!span.style.color};});expect(result).toEqual({sameSource:true,sameUndo:true,reads:true,sameText:true,children:0,changed:true,restored:true});await harness.page.evaluate(()=>{const e=(window as any).currentWord.e;e.selection.set({chunkId:"s0.c0",nodeId:"p0",offset:0});e.changedSelection();e.canvas.stage.focus();e.input.restore();});await harness.page.keyboard.type("X");await expect.poll(()=>harness.page.evaluate(()=>(window as any).currentWord.session.getChunk("s0.c0").nodes.get("p0").text)).toBe("XABCD");
+ await open();const result=await harness.page.evaluate(async()=>{const m=(window as any).currentWord,e=m.e,source=m.session.getChunk("s0.c0"),undo=m.session.canUndo,reads=m.session.loadedChunkIds.join(),before=e.canvas.stage.textContent;let children=0;const observer=new MutationObserver(records=>children+=records.filter(r=>r.type==="childList").length);observer.observe(e.canvas.stage,{childList:true,subtree:true});e.livePreview.format({color:"#ff0000",fontSize:18});const span=e.canvas.stage.querySelector('[data-word-source-node="p0"]'),changed=getComputedStyle(span).color==="rgb(255, 0, 0)";e.livePreview.clear();await e.setShowFormattingMarks(true);await e.setShowFormattingMarks(false);await Promise.resolve();observer.disconnect();return{sameSource:source===m.session.getChunk("s0.c0"),sameUndo:undo===m.session.canUndo,reads:reads===m.session.loadedChunkIds.join(),sameText:before===e.canvas.stage.textContent,children,changed,restored:!span.style.color};});expect(result).toEqual({sameSource:true,sameUndo:true,reads:true,sameText:true,children:0,changed:true,restored:true});await harness.page.evaluate(()=>{const e=(window as any).currentWord.e;e.selection.set({chunkId:"s0.c0",nodeId:"p0",offset:0});e.changedSelection();e.canvas.stage.focus();e.input.restore();});await harness.page.keyboard.type("X");await expect.poll(()=>harness.page.evaluate(()=>(window as any).currentWord.session.getChunk("s0.c0").nodes.get("p0").text)).toBe("XABCD");
 });
 it("cancels imported ancestor decorations only on selected text and clears all advanced direct properties",async()=>{
  await harness.page.evaluate(async()=>{await(window as any).openWordWorkbench({paragraphs:['<span data-node-id="decoration" style="text-decoration-line:underline line-through;--word-run-native-w:125;--word-run-native-vanish:0">ABCD</span>']});const m=(window as any).currentWord;m.e.selection.set({chunkId:"s0.c0",nodeId:"p0",offset:1},{chunkId:"s0.c0",nodeId:"p0",offset:3});m.e.changedSelection();await m.e.commands.format({underline:false,strike:false});});
@@ -228,7 +235,18 @@ it("refreshes visible source CSS on style edits/undo and exposes locked and sing
  await open();const result=await harness.page.evaluate(async()=>{const m=(window as any).currentWord,e=m.e;await m.session.defineWordStyle({styleId:"Daily",kind:"paragraph",basedOn:"Normal",font:{color:"#123456"}});await e.commands.applyStyle("Daily");await e.idle();const theme=e.canvas.element.shadowRoot.querySelector('style[data-sdk-source-styles]'),before=theme.textContent;await m.session.defineWordStyle({styleId:"Daily",kind:"paragraph",font:{color:"#654321"}});await e.idle();const updated=theme.textContent===m.session.getStyles().themeCss&&theme.textContent!==before;await e.commands.undo();await e.idle();const restored=theme.textContent===before;e.commands.setFormatPainter("once");e.selection.set({chunkId:"s0.c1",nodeId:"p1",offset:0},{chunkId:"s0.c1",nodeId:"p1",offset:3});e.changedSelection();await e.commands.applyFormatPainter();const once=e.commands.formatPainterMode;e.commands.setFormatPainter("sticky");await e.commands.applyFormatPainter();const sticky=e.commands.formatPainterMode;e.canvas.stage.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}));return{updated,restored,once,sticky,off:e.commands.formatPainterMode,errors:m.errors};});expect(result).toEqual({updated:true,restored:true,once:"off",sticky:"sticky",off:"off",errors:[]});
 });
 it("reports a genuinely missing selected source font without changing its authored family",async()=>{await open();await harness.page.evaluate(async()=>{const m=(window as any).currentWord;await m.e.commands.setFontFamily("Doffi Missing Daily Font");await m.e.idle();});await harness.page.getByRole("combobox",{name:"字体",exact:true}).press("ArrowDown");await expect.poll(()=>harness.page.getByRole("option",{name:"Doffi Missing Daily Font（字体缺失）",exact:true}).count()).toBe(1);await harness.page.keyboard.press("Escape");expect(await harness.page.evaluate(()=>(window as any).currentWord.e.getState().selection.fontFamily)).toContain("Doffi Missing Daily Font");});
-it("locks the format painter with a real double click and releases it with Escape",async()=>{await open();await harness.page.getByRole("button",{name:"格式刷",exact:true}).dblclick();expect(await harness.page.evaluate(()=>(window as any).currentWord.e.commands.formatPainterMode)).toBe("sticky");await harness.page.evaluate(()=>(window as any).currentWord.e.canvas.stage.focus());await harness.page.keyboard.press("Escape");expect(await harness.page.evaluate(()=>(window as any).currentWord.e.commands.formatPainterMode)).toBe("off");expect(await harness.page.getByRole("button",{name:"格式刷",exact:true}).getAttribute("aria-pressed")).toBe("false");});
+it("locks the format painter with a real double click and releases it with Escape",async()=>{
+ await open(); await harness.page.getByRole("button",{name:"格式刷",exact:true}).dblclick();
+ expect(await harness.page.evaluate(()=>(window as any).currentWord.e.commands.formatPainterMode)).toBe("sticky");
+ const stickyCursor=await harness.page.evaluate(()=>{const stage=(window as any).currentWord.e.canvas.stage as HTMLElement,descendant=stage.querySelector("[data-word-source-node]") as HTMLElement;return{stage:getComputedStyle(stage).cursor,descendant:getComputedStyle(descendant).cursor};});
+ expect(stickyCursor).toEqual({stage:"crosshair",descendant:"crosshair"});
+ await harness.page.evaluate(()=>(window as any).currentWord.e.canvas.stage.focus()); await harness.page.keyboard.press("Escape");
+ expect(await harness.page.evaluate(()=>(window as any).currentWord.e.commands.formatPainterMode)).toBe("off");
+ expect(await harness.page.getByRole("button",{name:"格式刷",exact:true}).getAttribute("aria-pressed")).toBe("false");
+ const restoredCursor=await harness.page.evaluate(()=>{const stage=(window as any).currentWord.e.canvas.stage as HTMLElement,descendant=stage.querySelector("[data-word-source-node]") as HTMLElement;return{stage:getComputedStyle(stage).cursor,descendant:getComputedStyle(descendant).cursor};});
+ expect(restoredCursor.stage).not.toBe("crosshair");expect(restoredCursor.descendant).not.toBe("crosshair");
+});
+
 it("shrinks an imported ancestor font strut after direct font-size edits and clear formatting",async()=>{const result=await harness.page.evaluate(async()=>{const m=await(window as any).openWordWorkbench({paragraphs:['<span data-node-id="large" style="font-size:48pt">ABCD</span>']}),e=m.e;const height=()=>e.canvas.stage.querySelector('[data-node-id="p0"]').getBoundingClientRect().height,before=height();await e.commands.setFontSize(12);await e.idle();const edited=height();await e.commands.clearFormatting();await e.idle();return{before,edited,cleared:height()};});expect(result.edited).toBeLessThan(30);expect(result.edited).toBeLessThan(result.before*.5);expect(result.cleared).toBeLessThan(30);});
 
 
@@ -245,7 +263,7 @@ it("creates a quick style from the selected formatting through a native dialog i
 
 it("opens real choosers for every parameter command and gates all of them during readonly and IME", async () => {
  await open(); const ids = ["font-family", "font-size", "text-color", "highlight", "line-height", "paragraph-style"];
- for (const id of ids) { await command(id); const opened = await harness.page.evaluate(id => { const m = (window as any).currentWord, root = m.wb.element; return id === "font-family" || id === "font-size" ? root.querySelector('[data-command-id="' + id + '"][role="combobox"]')?.getAttribute("aria-expanded") === "true" : id === "text-color" || id === "highlight" ? !!root.querySelector('[role="menu"]:not([hidden])') : id === "line-height" ? !!root.querySelector('dialog[open]') : !!root.querySelector('.wb-dock-pane[aria-label="样式管理"]'); }, id); expect(opened, id).toBe(true); await harness.page.keyboard.press("Escape"); }
+ for (const id of ids) { await command(id); await expect.poll(() => harness.page.evaluate(id => { const m = (window as any).currentWord, root = m.wb.element; return id === "font-family" || id === "font-size" ? root.querySelector('[data-command-id="' + id + '"][role="combobox"]')?.getAttribute("aria-expanded") === "true" : id === "text-color" || id === "highlight" ? !!root.querySelector('[role="menu"]:not([hidden])') : id === "line-height" ? !!root.querySelector('dialog[open]') : !!root.querySelector('.wb-dock-pane[aria-label="样式管理"]'); }, id), { message: id }).toBe(true); await harness.page.keyboard.press("Escape"); }
  const result = await harness.page.evaluate(async ids => { const m = (window as any).currentWord, blocked: string[] = []; m.wb.setMode("readonly"); for (const id of ids) { if (m.wb.commands().find((command: any) => command.id === id).enabled) throw new Error("readonly enabled " + id); try { await m.wb.executeCommand(id); } catch { blocked.push("readonly:" + id); } } m.wb.setMode("edit"); m.e.canvas.stage.focus(); m.e.input.restore(); m.e.canvas.stage.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true })); for (const id of ids) { if (m.wb.commands().find((command: any) => command.id === id).enabled) throw new Error("IME enabled " + id); try { await m.wb.executeCommand(id); } catch { blocked.push("IME:" + id); } } m.e.canvas.stage.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true })); await m.e.idle(); return { blocked, noUndo: !m.session.canUndo, errors: m.errors }; }, ids); expect(result.blocked).toHaveLength(ids.length * 2); expect(result.noUndo).toBe(true); expect(result.errors).toEqual([]); expect(harness.errors).toEqual([]);
 });
 it("uses real gated split controls for paste, underline, bullets and numbering", async () => { await open(); for (const [id, label] of [["paste", "粘贴选项"], ["underline", "下划线线型"], ["list-bullet", "项目符号选项"], ["list-decimal", "编号选项"]]) { expect(await harness.page.evaluate(id => { const button = (window as any).currentWord.wb.element.querySelector('.wb-split-button > button[data-command-id="' + id + '"]'); return !!button && button.parentElement.children[1].dataset.commandId === id && button.parentElement.children[1].getAttribute("aria-haspopup") === "menu"; }, id)).toBe(true); await harness.page.getByRole("button", { name: label!, exact: true }).click(); await expect.poll(() => harness.page.getByRole("menu", { name: label!, exact: true }).count()).toBe(1); await harness.page.keyboard.press("Escape"); } await command("underline"); expect(await harness.page.evaluate(()=>(window as any).currentWord.e.getState().selection.underline)).toBe(true); await command("undo"); expect(await harness.page.evaluate(()=>(window as any).currentWord.session.canUndo)).toBe(false); });
@@ -290,7 +308,7 @@ it("initializes paragraph/border defaults and submits only the changed border or
 it("keeps gallery selection pressed after shell tracking, hides qFormat false and previews character formatting", async () => {
  await open();
  const result=await harness.page.evaluate(async()=>{const m=(window as any).currentWord,e=m.e; await m.session.defineWordStyle({styleId:"Quote",kind:"paragraph",qFormat:false});await m.session.defineWordStyle({styleId:"CharacterPreview",kind:"character",qFormat:true,font:{"font-weight":"bold","font-style":"italic","text-decoration-line":"underline","--word-font-ascii":'"Arial"'}});await e.commands.applyStyle("Heading1");await e.idle();m.wb.update({busy:false});
- const root=m.wb.element,pressed=root.querySelector('[data-word-style="Heading1"]').getAttribute("aria-pressed"),hidden=!root.querySelector('[data-word-style="Quote"]');let format:any,paragraph=false;const original=e.livePreview.format.bind(e.livePreview),prior=e.livePreview.paragraph.bind(e.livePreview);e.livePreview.format=(value:any)=>{format=value;original(value);};e.livePreview.paragraph=(value:any)=>{paragraph=true;prior(value);};root.querySelector('[data-word-style="CharacterPreview"]').dispatchEvent(new PointerEvent("pointerenter"));e.livePreview.clear();e.livePreview.format=original;e.livePreview.paragraph=prior;return{pressed,hidden,format,paragraph,errors:m.errors};});
+ const root=m.wb.element,pressed=root.querySelector('[data-word-style="Heading1"]').getAttribute("aria-pressed"),hidden=!root.querySelector('[data-word-style="Quote"]');let format:any,paragraph=false;const original=e.livePreview.format.bind(e.livePreview),prior=e.livePreview.paragraph.bind(e.livePreview);e.livePreview.format=(value:any)=>{format=value;original(value);};e.livePreview.paragraph=(value:any)=>{paragraph=true;prior(value);};root.querySelector('[data-word-style="CharacterPreview"]').dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));e.livePreview.clear();e.livePreview.format=original;e.livePreview.paragraph=prior;return{pressed,hidden,format,paragraph,errors:m.errors};});
  expect(result).toMatchObject({pressed:"true",hidden:true,format:{bold:true,italic:true,underline:true,ascii:'"Arial"'},paragraph:false,errors:[]});expect(harness.errors).toEqual([]);
 });
 
@@ -304,7 +322,7 @@ it("draws whitespace and paragraph marks from contents runs, last wrapped line a
  await harness.page.evaluate(async()=>{const {e}=await(window as any).openWordWorkbench({paragraphs:['<span data-node-id="contents-run">one two three four five six seven eight nine ten eleven twelve</span>','']});await e.canvas.measureAll();await e.idle();});
  await expect.poll(()=>harness.page.evaluate(()=>{const e=(window as any).currentWord.e;return["p0","p1"].every(id=>{const paragraph=e.canvas.stage.querySelector('[data-node-id="'+id+'"]');return paragraph&&paragraph.getBoundingClientRect().height>0;});})).toBe(true);
  const results=await harness.page.evaluate(async()=>{const e=(window as any).currentWord.e,original=CanvasRenderingContext2D.prototype.fillText,results:any[]=[];let labels:any[]=[];CanvasRenderingContext2D.prototype.fillText=function(text:string,x:number,y:number,...rest:any[]){if(this.canvas.dataset.wordV3FormattingMarks!==undefined)labels.push({text,x,y});return original.call(this,text,x,y,...rest as []);};
- try{for(const zoom of[1,.75,1.5]){await e.canvas.setZoom(zoom);await new Promise<void>(yes=>requestAnimationFrame(()=>requestAnimationFrame(()=>yes())));const p=e.canvas.stage.querySelector('[data-node-id="p0"]');p.style.width="180px";const span=p.querySelector('[data-word-source-node="p0"]');span.style.display="contents";const text=(()=>{const w=document.createTreeWalker(span,NodeFilter.SHOW_TEXT);let last:Text;for(let n=w.nextNode();n;n=w.nextNode())last=n as Text;return last!;})();const range=document.createRange();range.setStart(text,text.length-1);range.setEnd(text,text.length);const last=Array.from(range.getClientRects()).pop()!;labels=[];e.canvas.setShowFormattingMarks(true);const canvas=e.canvas.stage.querySelector('[data-word-v3-formatting-marks]'),box=canvas.getBoundingClientRect(),pilcrow=labels.filter(l=>l.text==="¶")[0];results.push({zoom,whitespace:labels.some(l=>l.text==="·"),paragraphs:labels.filter(l=>l.text==="¶").length,endError:Math.abs(pilcrow.x-(last.right-box.left)),lineError:Math.abs(pilcrow.y-(last.bottom-box.top-2)),wrapped:last.top>p.getBoundingClientRect().top+10*zoom});e.canvas.setShowFormattingMarks(false);}}finally{CanvasRenderingContext2D.prototype.fillText=original;}return results;});
+ try{for(const zoom of[1,.75,1.5]){await e.canvas.setZoom(zoom);await e.setShowFormattingMarks(true);await new Promise<void>(yes=>requestAnimationFrame(()=>requestAnimationFrame(()=>yes())));const p=e.canvas.stage.querySelector('[data-node-id="p0"]');p.style.width="180px";const span=p.querySelector('[data-word-source-node="p0"]');span.style.display="contents";const text=(()=>{const w=document.createTreeWalker(span,NodeFilter.SHOW_TEXT);let last:Text;for(let n=w.nextNode();n;n=w.nextNode())last=n as Text;return last!;})();const range=document.createRange();range.setStart(text,text.length-1);range.setEnd(text,text.length);const last=Array.from(range.getClientRects()).pop()!;labels=[];await e.canvas.syncViewport();const canvas=e.canvas.stage.querySelector('[data-word-v3-formatting-marks]'),box=canvas.getBoundingClientRect(),pilcrow=labels.filter(l=>l.text==="¶")[0];results.push({zoom,whitespace:labels.some(l=>l.text==="·"),paragraphs:labels.filter(l=>l.text==="¶").length,endError:Math.abs(pilcrow.x-(last.right-box.left)),lineError:Math.abs(pilcrow.y-(last.bottom-box.top-2)),wrapped:last.top>p.getBoundingClientRect().top+10*zoom});await e.setShowFormattingMarks(false);}}finally{CanvasRenderingContext2D.prototype.fillText=original;}return results;});
  for(const result of results){expect(result.whitespace).toBe(true);expect(result.paragraphs).toBe(2);expect(result.wrapped).toBe(true);expect(result.endError).toBeLessThan(2);expect(result.lineError).toBeLessThan(2);}expect(harness.errors).toEqual([]);
 });
 
@@ -409,11 +427,13 @@ it("includes empty paragraphs in paragraph and outline mixed state", async () =>
 
 it("keeps a reopened font dialog active after the previous native close event", async () => {
   await open(); const result = await harness.page.evaluate(async () => {
-    const m = (window as any).currentWord, create = (window as any).wordSDK.createWordFontControls; let applied: any;
-    const controls = create(m.wb.element, m.wb.element.firstElementChild, () => m.e.getState().selection, async (props: Map<string, string>) => { applied = Object.fromEntries(props); }, () => {});
-    controls.open(); const old = m.wb.element.querySelector("dialog"); old.querySelector(".wb-dialog-footer button").click(); controls.open(); const current = m.wb.element.querySelector("dialog"), sameTask = old !== current && !old.isConnected;
-    await new Promise(yes => setTimeout(yes, 40)); const input = current.querySelector('[aria-label="字符颜色"]'); input.value = "#123456"; input.dispatchEvent(new Event("input", { bubbles: true })); current.querySelector("button.primary").click();
-    await new Promise(yes => setTimeout(yes, 40)); const removed = !current.isConnected; controls.dispose(); return { sameTask, applied, removed };
+    const m = (window as any).currentWord;
+    (window as any).flushSync(() => { void m.wb.executeCommand("font-dialog"); }); await Promise.resolve(); await new Promise(yes => setTimeout(yes, 0));
+    const old = m.wb.element.querySelector("dialog"); (window as any).flushSync(() => old.querySelector(".wb-dialog-footer button:not(:disabled)").click());
+    await m.wb.executeCommand("font-dialog"); await new Promise(yes => setTimeout(yes, 0));
+    const current = m.wb.element.querySelector("dialog"), sameTask = old !== current && !old.isConnected;
+    await new Promise(yes => setTimeout(yes, 40)); const input = current.querySelector('[aria-label="字符颜色"]'); (window as any).setReactControlValue(input, "#123456"); current.querySelector("button.primary").click();
+    await new Promise(yes => setTimeout(yes, 40)); const removed = !current.isConnected; const applied = { color: m.e.getState().selection.color }; return { sameTask, applied, removed };
   }); expect(result).toMatchObject({ sameTask: true, applied: { color: "#123456" }, removed: true }); expect(harness.errors).toEqual([]);
 });
 
@@ -429,4 +449,263 @@ it("copies five-role table styles without defaults or false conflicts within the
     return { input, count, countAfter, table: resolver.specifiedClass(style.components.table), cell: resolver.specifiedClass(style.components.cell), conditional: resolver.specifiedClass(style.conditions[0].components.cell), errors: [...m.errors, ...target.errors] };
   });
   expect(result.countAfter).toBe(result.count); expect(result.input.paragraph).toEqual({ "margin-top": "2pt" }); expect(result.input.conditions[0].properties).toBeUndefined(); expect(result.table).toMatchObject({ "border-top-width": "3pt" }); expect(result.cell).toMatchObject({ "border-top-width": "1pt", "padding-top": "4pt" }); expect(result.conditional).toMatchObject({ "padding-top": "6pt", "background-color": "#ddeeff" }); expect(result.conditional["font-size"]).toBeUndefined(); expect(result.errors).toEqual([]); expect(harness.errors).toEqual([]);
+});
+
+
+it("restores the compact V1 ribbon geometry and hides the canvas annotation action", async () => {
+ await open(); const result = await harness.page.evaluate(() => { const m=(window as any).currentWord,root=m.wb.element,ribbon=root.querySelector(".wb-ribbon"),cards=Array.from(root.querySelectorAll(".wb-style-gallery > button")) as HTMLElement[];return {height:ribbon.getBoundingClientRect().height,fieldsets:ribbon.querySelectorAll("fieldset").length,noOverlap:cards.every(card=>{const sample=card.querySelector(".wb-style-sample") as HTMLElement;return sample.clientWidth<=card.clientWidth&&getComputedStyle(sample).overflow==="hidden";}),annotationHidden:m.e.canvas.element.shadowRoot.querySelector("[data-word-v3-new-annotation]").hidden}; });
+ expect(result.height).toBeLessThanOrEqual(90);expect(result.fieldsets).toBe(0);expect(result.noOverlap).toBe(true);expect(result.annotationHidden).toBe(true);
+});
+
+it("keeps a paragraph draft mounted beneath its independent tab-stop dialog", async () => {
+ await open(); await command("paragraph-dialog"); const paragraph=harness.page.getByRole("dialog",{name:"段落",exact:true});
+ await paragraph.getByLabel("段后（磅）",{exact:true}).fill("8"); await paragraph.getByRole("button",{name:"制表位…",exact:true}).click();
+ const tabs=harness.page.getByRole("dialog",{name:"制表位",exact:true}); await browserExpect(tabs).toBeVisible(); expect(await harness.page.getByRole("dialog").count()).toBe(2);
+ await tabs.getByRole("button",{name:"取消",exact:true}).click(); await tabs.waitFor({state:"detached"}); await browserExpect(paragraph.getByLabel("段后（磅）",{exact:true})).toHaveValue("8");
+ await paragraph.getByRole("button",{name:"确定",exact:true}).click(); await paragraph.waitFor({state:"detached"}); expect(await harness.page.evaluate(()=>(window as any).currentWord.session.getChunk("s0.c0").nodes.get("p0").properties["css:margin-bottom"])).toBe("8pt");
+ await command("undo"); expect(await harness.page.evaluate(()=>(window as any).currentWord.session.canUndo)).toBe(false); expect(harness.errors).toEqual([]);
+});
+
+it("replaces a disposed external Word session before rendering its eager tab panels", async () => {
+ await open(); const result=await harness.page.evaluate(async()=>{const w=window as any,first=w.currentWord,second=await w.openWordWorkbench(); await second.adapter.handle.dispose(); second.adapter.unmount(); const canvas=first.e.canvas.element; await first.adapter.handle.dispose(); await first.session.dispose(); let replacement:any; first.adapter.update({session:second.session,onWorkbenchChange:(value:any)=>{replacement=value;}}); await replacement.ready; await replacement.editor.idle(); const value={newCanvas:replacement.editor.canvas.element!==canvas,oldRemoved:!canvas.isConnected,body:!!replacement.editor.canvas.stage.querySelector('[data-node-id="p0"]'),errors:first.errors}; await first.adapter.dispose(); await second.session.dispose(); w.wordMounts=[]; return value;});
+ expect(result).toEqual({newCanvas:true,oldRemoved:true,body:true,errors:[]}); expect(harness.errors).toEqual([]);
+});
+
+it("keeps native property launchers first among their visible command controls", async () => {
+ await open();
+ for (const [commandId,title] of [["font-dialog","字体"],["paragraph-dialog","段落"]] as const) {
+  await harness.page.locator('button[data-command-id="'+commandId+'"]:visible').first().click();
+  const dialog=harness.page.getByRole("dialog",{name:title,exact:true}); await browserExpect(dialog).toBeVisible();
+  await dialog.getByRole("button",{name:"取消",exact:true}).click(); await dialog.waitFor({state:"detached"});
+ }
+ expect(harness.errors).toEqual([]);
+});
+
+it("defers controlled modes through pending commands and IME without replaying unchanged props", async () => {
+  const result = await harness.page.evaluate(async () => {
+    const w = window as any,
+      changes: string[] = [],
+      m = await w.openWordWorkbench({
+        workbench: {
+          mode: "edit",
+          onModeChange: (mode: string) => changes.push(mode),
+        },
+      }),
+      canvas = m.e.canvas.element;
+    const tick = () => new Promise((yes) => setTimeout(yes, 40));
+    let release: (() => void) | undefined;
+    const work = m.wb.registry.queue.run(
+      () =>
+        new Promise<void>((yes) => {
+          release = yes;
+        }),
+    );
+    await Promise.resolve();
+    m.adapter.update({ mode: "readonly" });
+    await tick();
+    const pendingMode = m.e.mode;
+    release!();
+    await work;
+    await tick();
+    const settledMode = m.e.mode;
+    m.wb.setMode("edit");
+    m.adapter.update({ title: "Title only", busy: false });
+    await tick();
+    const unchangedMode = m.e.mode;
+    m.adapter.update({ mode: "edit" });
+    await tick();
+    m.e.canvas.stage.focus();
+    m.e.input.restore();
+    w.flushSync(() =>
+      m.e.canvas.stage.dispatchEvent(
+        new CompositionEvent("compositionstart", { bubbles: true }),
+      ),
+    );
+    m.adapter.update({ mode: "readonly" });
+    await tick();
+    const composingMode = m.e.mode,
+      composing = m.e.getState().composing;
+    w.flushSync(() =>
+      m.e.canvas.stage.dispatchEvent(
+        new CompositionEvent("compositionend", { bubbles: true }),
+      ),
+    );
+    await m.e.idle();
+    await tick();
+    return {
+      pendingMode,
+      settledMode,
+      unchangedMode,
+      composingMode,
+      composing,
+      finalMode: m.e.mode,
+      sameCanvas: canvas === m.e.canvas.element,
+      changes,
+      errors: m.errors,
+    };
+  });
+  expect(result).toEqual({
+    pendingMode: "edit",
+    settledMode: "readonly",
+    unchangedMode: "edit",
+    composingMode: "edit",
+    composing: true,
+    finalMode: "readonly",
+    sameCanvas: true,
+    changes: [],
+    errors: [],
+  });
+  expect(harness.errors).toEqual([]);
+});
+
+it("preserves the user tab on unrelated props and applies only the latest deferred mode", async () => {
+  const result = await harness.page.evaluate(async () => {
+    const w = window as any,
+      m = await w.openWordWorkbench({ workbench: { activeTab: "home" } }),
+      root = m.wb.element,
+      tick = () => new Promise((yes) => setTimeout(yes, 30));
+    m.wb.setTab("review");
+    m.adapter.update({
+      title: "Changed",
+      busy: true,
+      hostActions: {},
+      fonts: [],
+      missingFonts: [],
+      className: "host-theme",
+    });
+    await tick();
+    const selected = root.querySelector(
+      '[role="tab"][aria-selected="true"]',
+    ).textContent;
+    m.adapter.update({ busy: false, activeTab: "insert" });
+    await tick();
+    const requested = root.querySelector(
+      '[role="tab"][aria-selected="true"]',
+    ).textContent;
+    let release: (() => void) | undefined;
+    const work = m.wb.registry.queue.run(
+      () =>
+        new Promise<void>((yes) => {
+          release = yes;
+        }),
+    );
+    await Promise.resolve();
+    m.adapter.update({ mode: "readonly" });
+    await tick();
+    m.adapter.update({ mode: "edit" });
+    release!();
+    await work;
+    await tick();
+    return { selected, requested, mode: m.e.mode, errors: m.errors };
+  });
+  expect(result).toEqual({
+    selected: "审阅",
+    requested: "插入",
+    mode: "edit",
+    errors: [],
+  });
+  expect(harness.errors).toEqual([]);
+});
+
+it("renders distinct paragraph commands, an insert-table icon and readable review labels", async () => {
+  await open();
+  const result = await harness.page.evaluate(() => {
+    const w = window as any,
+      m = w.currentWord,
+      root = m.wb.element;
+    const paths = ["多级列表", "行距", "段落边框"].map((label) =>
+      root
+        .querySelector('button[aria-label="' + label + '"] path')
+        .getAttribute("d"),
+    );
+    m.wb.setTab("insert");
+    const tableIcon = !!root.querySelector(
+      'button[aria-label="表格"] svg[height="32"]',
+    );
+    m.wb.setTab("review");
+    const labels = ["comment", "comments"].map((id) => {
+      const b = root.querySelector(
+        '.wb-ribbon button[data-command-id="' + id + '"]',
+      );
+      return {
+        visible: getComputedStyle(b.lastElementChild).display !== "none",
+        path: b.querySelector("svg").innerHTML,
+      };
+    });
+    return {
+      distinct: new Set(paths).size,
+      tableIcon,
+      labels,
+      errors: m.errors,
+    };
+  });
+  expect(result.distinct).toBe(3);
+  expect(result.tableIcon).toBe(true);
+  expect(result.labels.every((item) => item.visible)).toBe(true);
+  expect(result.labels[0]!.path).not.toBe(result.labels[1]!.path);
+  expect(result.errors).toEqual([]);
+});
+
+it("keeps the compact styles menu fully inside its group and opens style management", async () => {
+  await open();
+  try {
+    for (const width of [960, 900, 390]) {
+      await harness.page.setViewportSize({ width, height: 900 });
+      await browserExpect(
+        harness.page.locator(".doffi-wb-root"),
+      ).toHaveAttribute("data-compact", "true");
+      const more = harness.page.getByRole("button", {
+        name: "更多样式",
+        exact: true,
+      });
+      await more.scrollIntoViewIfNeeded();
+      const bounds = await more.evaluate((button) => {
+        const b = button.getBoundingClientRect(),
+          g = button.closest(".styles-group")!.getBoundingClientRect();
+        return {
+          left: b.left - g.left,
+          right: b.right - g.left,
+          width: g.width,
+        };
+      });
+      expect(bounds.left).toBeGreaterThanOrEqual(0);
+      expect(bounds.right).toBeLessThanOrEqual(bounds.width);
+      await more.click();
+      await harness.page
+        .getByRole("menuitem", { name: "管理样式…", exact: true })
+        .click();
+      await browserExpect(
+        harness.page.getByLabel("样式管理", { exact: true }),
+      ).toBeVisible();
+      await harness.page
+        .getByRole("button", { name: "关闭样式", exact: true })
+        .click();
+    }
+    expect(harness.errors).toEqual([]);
+  } finally {
+    await harness.page.setViewportSize({ width: 1280, height: 900 });
+  }
+});
+
+
+it("keeps every font control inside the dialog on desktop and 390px screens",async()=>{
+ await open();
+ for(const [width,height]of [[1440,1000],[390,844]]){
+  await harness.page.setViewportSize({width:width!,height:height!});await command("font-dialog");
+  const ui=harness.page.getByRole("dialog",{name:"字体",exact:true});
+  const result=await ui.evaluate(dialog=>{const bounds=dialog.getBoundingClientRect(),controls=Array.from(dialog.querySelectorAll("input,select,[role=combobox]")).map(node=>node.getBoundingClientRect()).filter(box=>box.width&&box.height);return {left:bounds.left,right:bounds.right,overflow:controls.filter(box=>box.left<bounds.left||box.right>bounds.right).length,scroll:document.documentElement.scrollWidth};});
+  expect(result.left).toBeGreaterThanOrEqual(0);expect(result.right).toBeLessThanOrEqual(width!);expect(result.overflow).toBe(0);expect(result.scroll).toBe(width);
+  await harness.page.screenshot({path:".cache/react-workbench-review-fixes/word-font-"+width+".jpg",type:"jpeg",quality:90});
+  await ui.getByRole("button",{name:"取消",exact:true}).click();
+ }
+ expect(harness.errors).toEqual([]);
+});
+
+
+it("matches V1 layout groups, opens migrated launchers and keeps unsupported commands disabled",async()=>{
+ await open();
+ const result=await harness.page.evaluate(()=>{const m=(window as any).currentWord;m.wb.setTab("layout");const panel=m.wb.element.querySelector('[id$="-panel-layout"]');return {widths:Array.from(panel.querySelectorAll('.ribbon-group')).map((node:any)=>node.getBoundingClientRect().width),launchers:Array.from(panel.querySelectorAll('.ribbon-dialog-launcher')).map((button:any)=>button.disabled)};});
+ expect(result.widths).toEqual([346,250,259]);expect(result.launchers).toEqual([false,false]);
+ for(const [launcher,title]of [["页面设置对话框","页面设置"],["段落对话框","段落"]] as const){await harness.page.getByRole("button",{name:launcher,exact:true}).click();const dialog=harness.page.getByRole("dialog",{name:title,exact:true});await dialog.waitFor();await dialog.getByRole("button",{name:"取消",exact:true}).click();await dialog.waitFor({state:"detached"});}
+ for(const label of ["自动换行","组合","旋转"])expect(await harness.page.getByRole("button",{name:label,exact:true}).isDisabled()).toBe(true);expect(harness.errors).toEqual([]);
 });

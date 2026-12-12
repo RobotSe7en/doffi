@@ -191,6 +191,7 @@ function restoreLanguageProjection(document: Document, projection: LanguageProje
 }
 export interface WordChunkDomOptions { readonly rowOffset?: number; readonly totalRows?: number; readonly blocks?: readonly WordNodeView[]; readonly lookahead?: () => WordNodeView | undefined; readonly fonts?: readonly WordWebFont[]; readonly limits: Readonly<RenderLimits>; readonly scope?: HTMLDivElement; readonly sharedThemeStyle?: HTMLStyleElement; readonly fontState?: WordChunkFontState; readonly checkpoint?: () => Promise<void>; readonly storyViews?: readonly WordChunkView[]; readonly flowWidthPx?: number; readonly signal?: AbortSignal; readonly languageCache?: WordLanguageProjectionCache; readonly cacheLanguageBlock?: (node: WordNodeView) => boolean }
 export interface WordChunkDom {
+  readonly hasHiddenText: boolean;
   readonly scope: HTMLElement;
   readonly article: HTMLElement;
   readonly flow: HTMLElement;
@@ -206,6 +207,7 @@ export interface WordChunkDom {
   readonly punctuation: ReturnType<typeof wordPunctuationLayout>;
   readonly widths: ReturnType<typeof wordRunWidthLayout>;
   readonly tabs: ReturnType<typeof wordTabLayout>;
+  measureDrawingText(): void;
   dispose(): void;
 }
 /** A deliberately restricted legacy-layout capability. All selector, element
@@ -282,6 +284,10 @@ export function instantiateWordNode(document: Document, node: WordNodeView, asse
       parents[parents.length - 1]!.append(span); path = run.path;
     }
   } else for (const child of node.children) element.append(instantiateWordNode(document, child, assets));
+  if (node.text === "" && !element.querySelector("[data-word-source-node]")) {
+    const endpoint = document.createElement("span"); endpoint.dataset.wordSourceNode = node.nodeId; endpoint.dataset.wordFrom = "0"; endpoint.dataset.wordTo = "0";
+    endpoint.append(document.createTextNode("")); element.append(endpoint, markViewNode(document.createElement("br")));
+  }
   if (node.properties.continuationOf) { element.dataset.wordContinuation = "true"; element.style.marginTop = "0"; element.style.textIndent = "0"; }
   if (node.properties.continuationNext) { element.dataset.wordContinuationNext = "true"; element.style.marginBottom = "0"; }
   return element;
@@ -351,8 +357,26 @@ function layoutModel(styles: WordStyles, view: WordChunkView, descriptor: WordCh
     const values = fields[record.field] as unknown[] | undefined;
     if (values) values.push(record.value); else fields[record.field] = [...((metadata.word as unknown as Record<string, unknown[]> | undefined)?.[record.field] ?? []), record.value];
   }
+  if (metadata.word) {
+    // Grid and table-format edits live in the current Kernel tree. Preserve
+    // imported native properties while deriving these current values and the
+    // minimal record for a newly created table, just as native assembly does.
+    const current = new Map([view, ...storyViews].flatMap(part => [...part.nodes.values()].filter(node => node.kind === "table").map(node => [node.nodeId, node] as const)));
+    // A neighboring floating-table obstacle is a rowless source projection
+    // supplied in this unit's roots, never a new node in the owning chunk.
+    for (const node of blocks) if (node.kind === "table") current.set(node.nodeId, node);
+    if (current.size) {
+      const properties = (node: WordNodeView): Record<string, unknown> => Object.fromEntries(["grid", "lookMask", "rowBandSize", "columnBandSize"].flatMap(key => node.properties[key] === undefined ? [] : [[key, node.properties[key]]]));
+      const tables = [...(fields.tables ?? metadata.word.tables) as readonly DeepReadonly<WordMetadata["tables"][number]>[]].map(table => {
+        const node = current.get(table.nodeId); if (!node) return table; current.delete(table.nodeId);
+        return { ...table, ...properties(node) };
+      });
+      for (const node of current.values()) tables.push({ nodeId: node.nodeId, grid: [], ...properties(node) });
+      fields.tables = tables;
+    }
+  }
   if (metadata.word) fields.fields = wordV3FieldsFromRecords(metadata.word.fields, records);
-  const availableStories = new Set(storyViews.flatMap(v => v.blocks.map(b => b.nodeId)));
+  const availableStories = new Set([view, ...storyViews].flatMap(part => [...part.nodes.keys()]));
   const word = metadata.word ? { ...metadata.word, ...fields, stories: metadata.word.stories.filter(story => story.kind === "main" || availableStories.has(story.rootNodeId)),
     ...(metadata.word.nativeContent ? { nativeContent: { ...metadata.word.nativeContent, fragments: [...metadata.word.nativeContent.fragments, ...records.filter(r => r.field === "nativeFragments").map(r => r.value)] } } : {}),
   } as DeepReadonly<WordMetadata> : undefined;
@@ -387,6 +411,10 @@ function layoutModel(styles: WordStyles, view: WordChunkView, descriptor: WordCh
     for (const root of roots) structuralNode(root, parent);
   };
   addView(view, blocks, descriptor);
+  for (const story of metadata.word?.stories ?? []) {
+    if (story.kind === "main") continue;
+    const root = view.nodes.get(story.rootNodeId); if (root && !allNodes.has(root.nodeId)) structuralNode(root);
+  }
   for (const part of storyViews) { const definition = styles.word.chunks.find(d => d.chunkId === part.chunkId); if (definition) addView(part, part.blocks, definition); }
 
   const model = { snapshot: () => snapshot, getNode: (id: string) => allNodes.get(id) } as unknown as ContentDocumentModel;
@@ -425,9 +453,13 @@ export async function createWordChunkDom(document: Document, parent: HTMLElement
     if (projection) restoredRoots.add(root);
     flow.append(root);
   }
-  if (options.storyViews?.length) {
+  const localStories = (word?.stories ?? []).filter(story => story.kind !== "main").flatMap(story => {
+    const root = view.nodes.get(story.rootNodeId); return root && !view.blocks.some(block => block.nodeId === root.nodeId) ? [root] : [];
+  });
+  if (options.storyViews?.length || localStories.length) {
     const templates = document.createElement("div"); templates.style.display = "none";
-    for (const story of options.storyViews) for (const block of story.blocks) templates.append(instantiateWordNode(document, block, assets));
+    for (const root of localStories) templates.append(instantiateWordNode(document, root, assets));
+    for (const story of options.storyViews ?? []) for (const block of story.blocks) templates.append(instantiateWordNode(document, block, assets));
     article.append(templates);
   }
     const last = flow.lastElementChild;
@@ -449,7 +481,7 @@ export async function createWordChunkDom(document: Document, parent: HTMLElement
     const scoped = scopedWordDocument(document, owner, options.sharedThemeStyle, scope), limits = options.limits;
     const presentIds = new Set([...scope.querySelectorAll<HTMLElement>("[data-node-id]")].map(e => e.dataset.nodeId));
     const present = (items: readonly { readonly nodeId?: string | undefined }[] | undefined): boolean => Boolean(items?.some(item => item.nodeId && presentIds.has(item.nodeId)));
-    if (present(word?.fields) || scope.querySelector("[data-word-field]")) composeWordV3ChunkFields(scoped, scope, view, styles, descriptor);
+    if (present(word?.fields) || scope.querySelector("[data-word-field]")) composeWordV3ChunkFields(scoped, scope, view, styles, descriptor, options.limits.maxNodes);
     let probes = scopeFontProbes.get(owner); if (!probes) { probes = new FontProbeCache(); scopeFontProbes.set(owner, probes); }
     await options.checkpoint?.();
     // Request the current unit's effective faces. Unused theme definitions do
@@ -536,7 +568,7 @@ export async function createWordChunkDom(document: Document, parent: HTMLElement
         if (item && !restoredRoots.has(item)) options.languageCache.capture(block, item, languageContext(), requested);
       }
     }
-    composeWordRunDecorations(scoped, bridge.model, limits); await checkpoint();
+    const hasHiddenText = composeWordRunDecorations(scoped, bridge.model, limits); await checkpoint();
     composeWordContextualSpacing(scoped, bridge.model); await checkpoint();
     const textFonts = resolvePreviewFontsInScope(scoped, scope, "[data-node-id],[data-sdk-word-script-view]", probes, hosted); await checkpoint();
     composeWordTypography(scoped, bridge.model, limits, flow); await checkpoint();
@@ -573,14 +605,16 @@ export async function createWordChunkDom(document: Document, parent: HTMLElement
       || ((styles.themeCss.includes("--word-row-") || flow.querySelector('[style*="--word-row-"]')) && flow.querySelector('td[rowspan],th[rowspan]')));
     const continuationCells = continuation ? composeWordContinuationCells(scoped, bridge.model, limits, rowSpacing, options.rowOffset ?? 0, options.totalRows) : emptyNoop;
     const centeredWrap = drawings.active || floatingTables.active ? wordCenterWrap(scoped, bridge.model, limits) : emptyCenteredWrap;
-    // The pool is offscreen and hidden, while exclusion geometry deliberately
-    // ignores authored invisible text. Override only the affected unit.
-    if (centeredWrap.active) flow.style.visibility = "visible";
     const punctuation = wordPunctuationLayout(scoped, word, new Set(), limits, true), widths = wordRunWidthLayout(scoped, limits), tabs = scope.querySelector("[data-word-tab]") ? wordTabLayout(scoped, word ?? { tabs: [] } as unknown as WordMetadata) : emptyTabs;
     const grid = applyWordGrid(scoped, flow, bridge.metadata.sections[0]!, limits, word);
     widths.measure(flow); tabs.measure(flow); punctuation.measure(flow); grid?.measure();
     const notes = (present(word?.noteReferences) || word?.noteReferences?.some(reference => word.notes?.some(note => note.kind === "endnote" && note.noteId === reference.noteId))) ? composeWordNotes(scoped, bridge.model, source, limits) : emptyNotes;
-    return { scope, article, flow, document: scoped, source, metadata: bridge.metadata, fonts, notes, drawings, floatingTables, centeredWrap, continuationCells, punctuation, widths, tabs, dispose() { notes.dispose(); drawings.reset(); floatingTables.reset(); centeredWrap.reset(); punctuation.reset(); widths.reset(); grid?.dispose(); scope.remove(); scopedRoots.delete(owner); if (!options.scope) releaseWordChunkScope(scope); } };
+    return { hasHiddenText, scope, article, flow, document: scoped, source, metadata: bridge.metadata, fonts, notes, drawings, floatingTables, centeredWrap, continuationCells, punctuation, widths, tabs, measureDrawingText() {
+      for (const text of flow.querySelectorAll<HTMLElement>(".sdk-word-drawing-text")) {
+        const localGrid = applyWordGrid(scoped, text, bridge.metadata.sections[0]!, limits, word, undefined, false);
+        localGrid?.measure(); localGrid?.dispose(); widths.measure(text);
+      }
+    }, dispose() { notes.dispose(); drawings.reset(); floatingTables.reset(); centeredWrap.reset(); punctuation.reset(); widths.reset(); grid?.dispose(); scope.remove(); scopedRoots.delete(owner); if (!options.scope) releaseWordChunkScope(scope); } };
   } catch (error) { scope.remove(); scopedRoots.delete(owner); if (!options.scope) releaseWordChunkScope(scope); throw error; }
 }
 const emptyNoop = (): void => {};

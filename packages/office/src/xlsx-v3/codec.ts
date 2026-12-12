@@ -14,6 +14,7 @@ import { openOpcFiles } from "../ooxml/package.js";
 import { text, child, elements, S, validateXml } from "../ooxml/xml.js";
 import type { XmlNode } from "../ooxml/xml.js";
 import { streamXml } from "../ooxml/xml-stream.js";
+import { serializeXml } from "../ooxml/serialize.js";
 import { readWorkbook } from "../xlsx/workbook.js";
 import { XlsxStyles } from "../xlsx/styles.js";
 import { scanWorksheet } from "../xlsx/scan.js";
@@ -208,6 +209,7 @@ export async function importXlsxToChunkedPackage(bytes: Uint8Array, store: Workb
             metadata.autoFilter = autoFilter;
         sheetRecords.push({ source: sheet, root });
         const tileIds = [...engine.tiles.keys()].filter(id => id.startsWith(sheet.sheetId + ".t"));
+        for (const merge of metadata.merges) { maxRow = Math.max(maxRow, merge.to.row); maxCol = Math.max(maxCol, merge.to.column); }
         sheetPlans[index] = { sheetId: sheet.sheetId, name: sheet.name, rowCount: Math.max(maxRow + 1, 1), columnCount: Math.max(maxCol + 1, 1), tileIds, nativePart: sheet.part, filteredRowRanges, defaultRowHeight: metadata.defaultRowHeightPt / .75, metadata: metadata as unknown as KernelValue };
     }
     if (declaredReferences !== undefined && sharedReferences !== declaredReferences)
@@ -218,6 +220,8 @@ export async function importXlsxToChunkedPackage(bytes: Uint8Array, store: Workb
         drawings.sheet(record.source.sheetId, record.root);
     auditXlsxPartCoverage({ opc, native, sheets: sheetRecords, limits }, drawings);
     const nativeMetadata = JSON.parse(JSON.stringify({ themeCssClass: "xlsx-theme", calculationMode: native.calculationMode, activeSheetId: native.activeSheetId, dateSystem: native.dateSystem, names: native.names, cellStyles: styles.cellStyles(), numberFormats: styles.numberFormats(), columnWidthFontCssClass: styles.columnWidthFontCssClass(), objects: drawings.objects, objectHyperlinks: drawings.hyperlinks, charts: drawings.charts.definitions, tableStyles: tableStyles.definitions, defaultTableStyle: tableStyles.defaultStyle, stories: content.stories, comments: comments.comments, commentAuthors: comments.authors, annotations: comments.annotations })) as KernelValue;
+    // Strip local save locations before the first content-addressed write.
+    const filteredWorkbook = native.filteredRoot && encodeUtf8(serializeXml(native.filteredRoot, undefined, S));
     // Validate all retained XML before storing bytes. Native residuals preserve every
     // table/rule/chart/vector/drawing/comment and unmodeled extension verbatim.
     const nativeParts: Record<string, WorkbookV3Asset> = Object.create(null) as Record<string, WorkbookV3Asset>, assetIndex: ChunkManifest["assetIndex"] = {};
@@ -230,7 +234,7 @@ export async function importXlsxToChunkedPackage(bytes: Uint8Array, store: Workb
     }
     for (const [path, data] of files) {
         const mimeType = opc.contentType(path) ?? "application/octet-stream";
-        const asset = await store.putAsset(data, mimeType);
+        const asset = await store.putAsset(path === native.part && filteredWorkbook ? filteredWorkbook : data, mimeType);
         nativeParts[path] = { ...asset, mimeType };
         assetIndex[asset.sha256] = { mimeType, byteLength: asset.byteLength };
     }

@@ -19,6 +19,18 @@ async function twice(initial: Awaited<ReturnType<typeof opened>>, check: (sessio
   await current.session.dispose();
 }
 describe("XLSX v3 current structural source and native reopens", () => {
+  it("includes empty covered cells in imported merge bounds and keeps them editable after native reopen", async () => {
+    const target=await opened(source("03-structure"));
+    const check=async(session:WorkbookKernelSession):Promise<void>=>{
+      const sheet=session.getStyles().workbook.sheets[0]!;
+      expect(sheet.columnCount).toBeGreaterThanOrEqual(4);
+      expect((await session.queryAxisPosition(sheet.sheetId,1,3)).width).toBe(0); // Native D is hidden, but remains an addressable covered cell.
+      expect((sheet.metadata as unknown as WorkbookSheet).merges).toContainEqual({from:{row:1,column:1},to:{row:1,column:3}});
+    };
+    await check(target.session);
+    await target.session.setCell(target.session.getStyles().workbook.sheets[0]!.sheetId,2,3,{value:"merge extent"});
+    await twice(target,async(session)=>{await check(session);expect((await session.getCell(session.getStyles().workbook.sheets[0]!.sheetId,2,3)).value).toBe("merge extent");});
+  });
   it("creates native sheet parts, relationships and names with editable cells/formulas/styles", async () => {
     const target = await opened(), s = target.session, first = s.getStyles().workbook.sheets[0]!;
     await s.setCell(first.sheetId, 0, 0, { value: 7 });

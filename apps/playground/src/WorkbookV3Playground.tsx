@@ -1,14 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createOpaqueId, createWorkbookKernelSession, InMemoryWorkbookChunkStore } from "@doffi/core";
 import type { WorkbookKernelSession } from "@doffi/core";
-import type { WorkbookV3WorkbenchInstance } from "@doffi/editor";
+import type { WorkbookV3WorkbenchInstance } from "@doffi/editor/react";
 import { WorkbookWorkbench } from "@doffi/editor/react";
 import { importXlsxToChunkedPackage, exportChunkedPackageToXlsx } from "@doffi/office";
 import { downloadBytes } from "./download.js";
 import { renderV3Output } from "./v3-output.js";
 import { wordWebFonts } from "./word-web-fonts.js";
-import { createV3HostControls } from "./v3-host-controls.js";
-import { loadWordWebFonts } from "@doffi/render";
+import { V3HostControls, V3HostFileInput } from "./V3HostControls.js";
 import { blankWorkbookStyleLabels, initializeBlankWorkbook } from "./workbook/blank-xlsx.js";
 interface OpenedWorkbook { readonly store: InMemoryWorkbookChunkStore; readonly session: WorkbookKernelSession; workbench?: WorkbookV3WorkbenchInstance }
 const examples = [["01-values-text.xlsx", "数值与文本"], ["02-styles-dates.xlsx", "样式与日期"], ["03-structure.xlsx", "行列与合并"], ["04-formulas-names.xlsx", "公式与名称"], ["05-native-table.xlsx", "原生表格"], ["06-rules-validation.xlsx", "条件格式与验证"], ["07-three-charts.xlsx", "基础图表"], ["08-images-shapes.xlsx", "图片与形状"], ["09-classic-notes.xlsx", "经典批注"], ["10-modern-threads.xlsx", "现代批注"], ["11-print-layout.xlsx", "打印布局"], ["12-multi-sheet-filter.xlsx", "多表筛选"], ["13-date-1904.xlsx", "1904 日期"], ["14-preserved-formulas.xlsx", "公式保真"], ["15-ten-thousand-rows.xlsx", "一万行数据"], ["16-sparse-far-cell.xlsx", "稀疏远端单元格"]] as const;
@@ -21,7 +20,7 @@ export function WorkbookV3Playground({ initialFile, onBack }: { readonly initial
   async function open(file?: File, example?: string): Promise<void> {
     if (file && file.size > 64 * 1024 * 1024) { report(new Error("文件不得超过 64 MiB。")); return; }
     const token = ++generation.current; abort.current?.abort(); const controller = new AbortController(); abort.current = controller;
-    setBusy(true); setError(""); setMode("readonly"); setOpened(undefined); const previous = active.current; active.current = undefined; let next: OpenedWorkbook | undefined;
+    setBusy(true); setError(""); setMode("edit"); setOpened(undefined); const previous = active.current; active.current = undefined; let next: OpenedWorkbook | undefined;
     try {
       await release(previous); const documentId = createOpaqueId(), store = new InMemoryWorkbookChunkStore({ formatVersion: 2, documentId, kind: "workbook", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
       if (file || example) {
@@ -33,8 +32,6 @@ export function WorkbookV3Playground({ initialFile, onBack }: { readonly initial
       }
       if (token !== generation.current) return;
       next = { store, session: createWorkbookKernelSession({ actorId: "playground-human", store, clientOptions: {} }) }; await next.session.open();
-      if (token !== generation.current) { await release(next); return; }
-      if (file || example) { const css = next.session.getStyles().themeCss.toLowerCase(), requested = new Set(wordWebFonts.flatMap(font => [font.family, ...font.aliases].filter(family => css.includes(family.toLowerCase())))); await loadWordWebFonts(document, wordWebFonts, requested); }
       if (token !== generation.current) { await release(next); return; }
       setBlank(!file && !example); active.current = next; setName(file?.name ?? example ?? "新建工作簿.xlsx"); setOpened(next);
     } catch (failure) { if (active.current === next) active.current = undefined; await release(next).catch(() => {}); if (token === generation.current) { report(failure); setBusy(false); } }
@@ -58,14 +55,13 @@ export function WorkbookV3Playground({ initialFile, onBack }: { readonly initial
     } catch (failure) { popup?.close(); if (active.current === value) report(failure); } finally { if (active.current === value) setBusy(false); }
   }
   const callbacksRef = useRef({ open, save, output, onBack }); callbacksRef.current = { open, save, output, onBack };
-  const controls = useMemo(() => createV3HostControls({ kind: "Workbook", extension: "xlsx", exampleLabel: "工作簿示例", examples, busy,
-    onFile: file => { void callbacksRef.current.open(file); }, onExample: path => { void callbacksRef.current.open(undefined, path); },
-  }), []);
-  const hostActions = useMemo(() => ({ onNew: () => callbacksRef.current.open(), onOpen: () => controls.input.click(), onOpenFile: (file: File) => callbacksRef.current.open(file),
-    onExportNative: () => callbacksRef.current.save(), onExportPdf: () => callbacksRef.current.output("pdf"), onExportPng: () => callbacksRef.current.output("png"), onPrint: () => callbacksRef.current.output("pdf", true), onBack: () => callbacksRef.current.onBack(), headerExtras: controls.element,
-  }), [controls]);
-  useEffect(() => controls.setBusy(busy), [controls, busy]);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const hostActions = useMemo(() => ({ onNew: () => callbacksRef.current.open(), onOpen: () => fileInputRef.current?.click(), onOpenFile: (file: File) => callbacksRef.current.open(file),
+    onExportNative: () => callbacksRef.current.save(), onExportPdf: () => callbacksRef.current.output("pdf"), onExportPng: () => callbacksRef.current.output("png"), onPrint: () => callbacksRef.current.output("pdf", true), onBack: () => callbacksRef.current.onBack(), headerExtras: <V3HostControls fileInputRef={fileInputRef} kind="Workbook" extension="xlsx" exampleLabel="工作簿示例" examples={examples} busy={busy}
+      onFile={file => { void callbacksRef.current.open(file); }} onExample={path => { void callbacksRef.current.open(undefined, path); }} />,
+  }), [busy]);
   return <main className="v3-workbench" style={{ height: "100dvh", minHeight: 0, position: "relative" }}>
+    <V3HostFileInput fileInputRef={fileInputRef} kind="Workbook" extension="xlsx" busy={busy} onFile={file => { void callbacksRef.current.open(file); }} />
     {opened && <WorkbookWorkbench fonts={wordWebFonts} session={opened.session} title={name} mode={mode} busy={busy} {...(blank ? { styleLabels: blankWorkbookStyleLabels } : {})} onModeChange={setMode} onError={report}
       onWorkbenchChange={workbench => { if (!workbench) return; opened.workbench = workbench; void workbench.ready.then(() => { if (active.current === opened && opened.workbench === workbench) setBusy(false); }, failure => { if (active.current === opened && opened.workbench === workbench) { report(failure); setBusy(false); } }); }}
       hostActions={hostActions} />}

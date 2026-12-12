@@ -123,6 +123,11 @@ function formatNumberPicture(value: number, picture?: string): string {
   return `${sign}${prefix}${grouped}${fracPart !== undefined && decimals > 0 ? "." + fracPart : ""}${isPercent ? "%" : ""}${suffix}`;
 }
 
+/** Standalone expressions use the same numeric parser, switches and budgets. */
+export function evaluateWordExpression(instruction: string): string {
+  return evaluateMatrix(instruction, [], undefined, () => undefined);
+}
+
 /** Evaluate a Word table formula against the currently composed DOM. */
 export function evaluateWordTableFormula(instruction: string, fieldElement: HTMLElement): string {
   const cell = fieldElement.closest<HTMLElement>("td,th"), table = cell?.closest<HTMLTableElement>("table");

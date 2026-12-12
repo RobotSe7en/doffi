@@ -15,7 +15,7 @@ import { declaration, escapeXml } from "./export/xml.js";
 
 export const BIB = "http://schemas.openxmlformats.org/officeDocument/2006/bibliography";
 const CUSTOM_XML_PROPS = "http://schemas.openxmlformats.org/officeDocument/2006/customXml";
-const BIB_STORE_ITEM_ID = "{B5A2C9D4-7B8F-4E2A-9D1E-4C3B2A1F0E9D}";
+export const BIB_STORE_ITEM_ID = "{B5A2C9D4-7B8F-4E2A-9D1E-4C3B2A1F0E9D}";
 
 const styleToXsl: Record<WordBibliographyStyle, string> = {
   APA: "\\APASixthEditionOfficeOnline.xsl",

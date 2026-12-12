@@ -7,9 +7,11 @@ export type KernelValue = null | boolean | number | string | readonly KernelValu
 export interface ItemSpan { readonly start: ItemId; readonly length: number }
 export interface ItemRangeAnchor {
   readonly kind: "item-range"; readonly chunkId: string;
-  /** Both endpoint items are inclusive; UTF-16 projection uses a half-open range. */
+  /** Inclusive range endpoints; collapsed anchors instead retain the two
+   * surrounding gap items. Bias chooses the side of text inserted at the gap. */
   readonly start: ItemId; readonly end: ItemId;
   readonly bias: "after" | "before"; readonly quoteFallback: string;
+  readonly collapsed?: true;
   /** Original membership distinguishes deleted targets from later replacement text. */
   readonly originalSpans?: readonly ItemSpan[];
 }
@@ -17,7 +19,7 @@ export interface MovableContainerAnchor { readonly kind: "node-item"; readonly n
 export interface CellCoordinateAnchor { readonly kind: "cell-coord"; readonly sheetId: string; readonly row: number; readonly col: number }
 export type KernelAnchor = ItemRangeAnchor | MovableContainerAnchor | CellCoordinateAnchor;
 export type KernelMarkKey = "bold" | "italic" | "underline" | "strike" | "background" | "color" | "fontSize" | "ascii" | "hAnsi" | "eastAsia" | "cs" | "hyperlink" | "revision"
-  | "dstrike" | "underlineStyle" | "underlineColor" | "verticalAlign" | "fontVariant" | "textTransform" | "letterSpacing" | "charScale" | "charPosition" | "vanish" | "emphasis" | "charBorder" | "runShading" | "kerning" | "snapToGrid" | "openTypeLigatures" | "openTypeNumSpacing" | "openTypeNumForm" | "openTypeStylisticSet" | "openTypeContextualAlternates" | "csFontSize" | "csBold" | "csItalic" | "langVal" | "langEastAsia" | "langBidi";
+  | "dstrike" | "underlineStyle" | "underlineColor" | "verticalAlign" | "fontVariant" | "textTransform" | "letterSpacing" | "charScale" | "charPosition" | "vanish" | "emphasis" | "charBorder" | "runShading" | "kerning" | "snapToGrid" | "openTypeLigatures" | "openTypeNumSpacing" | "openTypeNumForm" | "openTypeStylisticSet" | "openTypeContextualAlternates" | "csFontSize" | "csBold" | "csItalic" | "langVal" | "langEastAsia" | "langBidi" | "textOutline" | "textShadow" | "textGlow" | "textReflection" | "textFillGradient" | "textBevel" | "text3d" | "eastAsianCombine" | "eastAsianVertical" | "fitText" | "textOutlineEffect" | "textShadowEffect" | "textEmboss" | "textImprint" ;
 export type KernelOpPayload =
   | { readonly kind: "text-insert"; readonly left: ItemId | null; readonly right: ItemId | null; readonly text: string }
   | { readonly kind: "text-delete"; readonly spans: readonly ItemSpan[] }

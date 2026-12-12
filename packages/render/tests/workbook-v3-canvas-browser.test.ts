@@ -11,6 +11,62 @@ const nativeVisualWorksheet = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalo
 
 // Every test launches actual Chromium; no jsdom canvas/IME substitutes.
 describe("Workbook v3 Canvas browser", () => {
+  it("resolves new Canvas fonts without DOM probes and skips unchanged layout RPCs", async () => {
+    const harness = await createWorkbookUIBrowser({ rows: 100, columns: 20, formulas: 20 });
+    try {
+      const result = await harness.page.evaluate(async () => {
+        await window.openWorkbook();
+        const s=window.workbookSession,surface=window.__workbookUIEditor.surface,v=window.workbookV3;
+        const painter=new v.WorkbookCanvasCellPainter(document,s.getStyles().workbook,s.getStyles().themeCss),canvas=document.createElement("canvas"),ctx=canvas.getContext("2d")!;
+        const append=document.body.append,rect=Element.prototype.getBoundingClientRect;
+        let inserts=0,layouts=0,minimum=0,face="";
+        document.body.append=function(...nodes){inserts++;return append.apply(this,nodes);};
+        Element.prototype.getBoundingClientRect=function(){layouts++;return rect.call(this);};
+        try {
+          minimum=painter.layoutMetrics("").minimumRowHeightPx;face=painter.textStyle(painter.style(0)).ascii;
+          for(const size of [11,13,17])painter.text(ctx,{x:0,y:0,width:180,height:40},{type:1,flags:0,styleId:0,value:123},{...painter.style(0),"font-family":'"Uninstalled Probe Font"',"--office-font-ascii":'"Uninstalled Probe Font"',"font-size":size+"pt"});
+        } finally {document.body.append=append;Element.prototype.getBoundingClientRect=rect;}
+        const reference=document.createElement("span");reference.style.cssText="position:absolute;visibility:hidden;font:"+face;reference.textContent="M";document.body.append(reference);const referenceMinimum=Math.ceil(reference.getBoundingClientRect().height+2);reference.remove();painter.dispose();
+        let metricsCalls=0,axisCalls=0;
+        surface.session=new Proxy(s,{get(target,key){const value=target[key];if(typeof value!=="function")return value;return (...args: any[])=>{if(key==="setLayoutMetrics")metricsCalls++;if(key==="querySheetAxisMetrics")axisCalls++;return value.apply(target,args);};}});
+        await s.formatRanges([{sheetId:"s1",from:{row:0,column:0},to:{row:0,column:0}}],{"background-color":"#ccddff"});await surface.settled();
+        const afterFormat=axisCalls;document.fonts.dispatchEvent(new Event("loadingdone"));await surface.settled();
+        const afterFonts=axisCalls;surface.session=s;await window.__workbookUIEditor.dispose();await s.dispose();
+        return {inserts,layouts,metricsCalls,afterFormat,afterFonts,minimum,referenceMinimum};
+      });
+      expect(result).toMatchObject({inserts:0,layouts:0,metricsCalls:0,afterFormat:1,afterFonts:1});expect(result.minimum).toBe(result.referenceMinimum);expect(harness.errors).toEqual([]);
+    } finally {await harness.close();}
+  });
+  it("shares family resolution across sizes and measures only the chosen column font", async () => {
+    const harness=await createWorkbookUIBrowser({rows:100,columns:20,formulas:20});
+    try {
+      const result=await harness.page.evaluate(async()=>{
+        await window.openWorkbook();const s=window.workbookSession,v=window.workbookV3,shared=s.getStyles().workbook;
+        const painter=new v.WorkbookCanvasCellPainter(document,shared,"");
+        const watch=painter.fontProbes.watch.bind(painter.fontProbes);let resolutions=0;
+        painter.fontProbes.watch=(fonts:any)=>{resolutions++;return watch(fonts);};
+        const canvas=document.createElement("canvas"),ctx=canvas.getContext("2d")!,fonts:string[]=[],fill=ctx.fillText;
+        ctx.fillText=function(...args:Parameters<typeof fill>){fonts.push(this.font);return fill.apply(this,args);};
+        painter.resolveFont("Uninstalled Size Probe");
+        for(const size of [11,13,17])painter.text(ctx,{x:0,y:0,width:180,height:40},{type:1,flags:0,styleId:0,value:123},{"font-family":'"Uninstalled Size Probe"',"--office-font-ascii":'"Uninstalled Size Probe"',"--office-font-east-asia":'"Uninstalled Size Probe"',"font-size":size+"px"});
+        const acrossSizes=resolutions;painter.clearTextCache();painter.resolveFont("Uninstalled Size Probe");const afterClear=resolutions;painter.dispose();
+        const measure=(native:boolean)=>{
+          const data={...shared,nativeMetadata:native?{columnWidthFontCssClass:"width-font",themeCssClass:"xlsx-theme"}:{}};
+          const p=new v.WorkbookCanvasCellPainter(document,data,'.sheet{font-family:serif;font-size:30px}.width-font{font-family:monospace;font-size:18px}');
+          p.fontProbes.watch(document.fonts);
+          const probe=p.fontProbes.canvas(()=>document.createElement("canvas").getContext("2d")),read=probe.measureText;let digits=0;
+          probe.measureText=function(value:string){if(/^[0-9]$/.test(value))digits++;return read.call(this,value);};
+          const metrics=p.layoutMetrics("sheet"),reference=document.createElement("canvas").getContext("2d")!;reference.font=native?"18px monospace":"30px serif";
+          const expected=Math.max(...[..."0123456789"].map(value=>reference.measureText(value).width));p.dispose();return {digits,width:metrics.maximumDigitWidthPx,expected,height:metrics.minimumRowHeightPx};
+        };
+        const native=measure(true),fallback=measure(false);await window.__workbookUIEditor.dispose();await s.dispose();
+        return {acrossSizes,afterClear,fontSizes:fonts.map(font=>parseFloat(font)),native,fallback};
+      });
+      expect(result.acrossSizes).toBe(1);expect(result.afterClear).toBe(2);expect(result.fontSizes).toEqual([11,13,17]);
+      for(const metrics of [result.native,result.fallback]){expect(metrics.digits).toBe(10);expect(metrics.width).toBeCloseTo(metrics.expected,5);}
+      expect(result.native.height).toBe(result.fallback.height);expect(harness.errors).toEqual([]);
+    } finally {await harness.close();}
+  });
   it("paints two canvases, frozen panes and merged geometry with constant DOM; reaches the final row", async () => {
     const harness = await createWorkbookUIBrowser({ rows: 100, columns: 20, formulas: 20 });
     try {
@@ -128,9 +184,9 @@ describe("Workbook v3 Canvas browser", () => {
     const harness = await createWorkbookUIBrowser({ rows: 100, columns: 20, formulas: 20, freezeRows: 6, freezeColumns: 7 });
     try {
       const result = await harness.page.evaluate(`(async()=>{
-        await window.openWorkbook();const e=window.__workbookUIEditor,s=e.surface,before=s.cellRect(4,5),hidden=[s.cellRect(5,0),s.cellRect(0,6)],edge=s.cellRect(6,7);s.scroller.scrollBy(72,20);await s.settled();const after=s.cellRect(4,5),hit=s.hitTest(edge.x+4,edge.y+4),frozen=s.hitTest(before.x+4,before.y+4);await e.dispose();await window.workbookSession.dispose();return {before,after,hidden,edge,hit,frozen};
-      })()`) as { before: unknown; after: unknown; hidden: unknown[]; edge: { x: number; y: number }; hit: { row: number; column: number }; frozen: { row: number; column: number } };
-      expect(result.hidden).toEqual([undefined, undefined]); expect(result.after).toEqual(result.before); expect(result.edge).toMatchObject({ x: 480, y: 124 }); expect(result.hit).toMatchObject({ row: 7, column: 8 }); expect(result.frozen).toMatchObject({ row: 4, column: 5 });
+        await window.openWorkbook();const e=window.__workbookUIEditor,s=e.surface,rowHeight=(await window.workbookSession.queryAxisPosition("s1",0,0)).height,before=s.cellRect(4,5),hidden=[s.cellRect(5,0),s.cellRect(0,6)],edge=s.cellRect(6,7);s.scroller.scrollBy(72,rowHeight);await s.settled();const after=s.cellRect(4,5),hit=s.hitTest(edge.x+4,edge.y+4),frozen=s.hitTest(before.x+4,before.y+4);await e.dispose();await window.workbookSession.dispose();return {before,after,hidden,edge,hit,frozen,rowHeight};
+      })()`) as { rowHeight: number; before: unknown; after: unknown; hidden: unknown[]; edge: { x: number; y: number }; hit: { row: number; column: number }; frozen: { row: number; column: number } };
+      expect(result.hidden).toEqual([undefined, undefined]); expect(result.after).toEqual(result.before); expect(result.edge).toMatchObject({ x: 480, y: 24 + result.rowHeight * 5 }); expect(result.hit).toMatchObject({ row: 7, column: 8 }); expect(result.frozen).toMatchObject({ row: 4, column: 5 });
     } finally { await harness.close(); }
   });
   it("imports legacy and x14 native XML into the real Worker, paints signed/custom rules, edits and exports native rules losslessly", async () => {

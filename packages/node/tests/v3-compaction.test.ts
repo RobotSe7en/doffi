@@ -94,3 +94,59 @@ describe("Node v3 pure merge and confirmed compaction", () => {
         }
     });
 });
+
+it.each([false, true])("merges compensated Excel styles across a confirmed frontier (snapshot %s)", async precompact => {
+    const store = await nativeStore("xlsx", "xlsx/02-styles-dates.xlsx");
+    const session = createWorkbookKernelSession({ actorId: "writer", store, clientOptions: { inlineFallback: true } });
+    await session.open();
+    const sheet = session.getStyles().workbook.sheets[0]!, id = sheet.tileIds[0]!, at = { row: 0, column: 0 };
+    const before = await session.getCell(sheet.sheetId, 0, 0);
+    await session.formatRanges([{ sheetId: sheet.sheetId, from: at, to: at }], { color: "#123456" });
+    await session.flush();
+    const confirmed = session.getManifest().versionVector;
+    if (precompact) await compactChunkSnapshot(store, confirmed);
+    await session.undo(); await session.flush();
+    const data = await store.readChunk(id);
+    const merged = mergeOpLogs(data.snapshot!, [data.opLog!], { workbook: session.getStyles().workbook, chunkId: id, confirmedVector: confirmed });
+    expect(merged.retainedOperations.some(op => op.payload.kind === "map-set" && op.payload.key === "cell" && op.opId.seq > confirmed.writer!)).toBe(true);
+    await compactChunkSnapshot(store, confirmed);
+    await compactChunkSnapshot(store, session.getManifest().versionVector);
+    await session.dispose();
+    const next = createWorkbookKernelSession({ actorId: "reader", store, clientOptions: { inlineFallback: true } });
+    await next.open();
+    expect(await next.getCell(sheet.sheetId, 0, 0)).toEqual(before);
+    await next.dispose();
+});
+
+it("preserves the pre-agent value through confirmed compaction after its style is retired", async () => {
+    const source = await nativeStore("xlsx"), store = await nativeStore("xlsx");
+    const clientOptions = { inlineFallback: true };
+    const author = createWorkbookKernelSession({ actorId: "writer", store: source, clientOptions });
+    const editor = createWorkbookKernelSession({ actorId: "editor", store, clientOptions });
+    await author.open(); await editor.open();
+    const sheet = author.getStyles().workbook.sheets[0]!, sheetId = sheet.sheetId, id = sheet.tileIds[0]!;
+    const at = { row: 0, column: 0 };
+    await author.formatRanges([{ sheetId, from: at, to: at }], { color: "#123456" });
+    await author.flush();
+    const styleId = (await author.getCell(sheetId, 0, 0)).styleId!;
+    await editor.applyRemoteOps(decodeOpLogFrame((await source.readChunk(id)).opLog!));
+    await editor.setCell(sheetId, 1, 0, { value: 100, styleId });
+    await editor.flush(); await editor.dispose();
+    const agent = createWorkbookKernelSession({ actorId: "robot", actorKind: "agent", allowDirectCommit: true, store, clientOptions });
+    await agent.open();
+    await agent.setCell(sheetId, 1, 0, { value: 200 }, { branchId: "main", agentRunId: "update" });
+    await author.undo(); await author.flush(); await author.dispose();
+    await agent.applyRemoteOps(decodeOpLogFrame((await source.readChunk(id)).opLog!));
+    await agent.flush();
+    const confirmed = agent.getManifest().versionVector;
+    await agent.dispose();
+    await compactChunkSnapshot(store, confirmed);
+    const reader = createWorkbookKernelSession({ actorId: "reader", store, clientOptions });
+    await reader.open();
+    expect(await reader.getCell(sheetId, 1, 0)).toEqual({ value: 200 });
+    await reader.revertAgentRun("update");
+    expect(await reader.getCell(sheetId, 1, 0)).toEqual({ value: 100 });
+    await reader.flush();
+    expect(reader.getStyles().workbook.retiredAgentStyles).toBeUndefined();
+    await reader.dispose();
+});

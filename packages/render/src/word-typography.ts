@@ -267,7 +267,6 @@ export function composeWordTypography(
         "font-size:0;line-height:0;letter-spacing:0;white-space:normal;word-spacing:" +
         boundary.size / 8 +
         "px";
-      space.textContent = " ";
       after.before(space);
     }
   }

@@ -130,6 +130,8 @@ export interface ItemRangeAnchor {
   readonly chunkId: string;
   readonly start: ItemId;      // 包含起点的永久 ItemID
   readonly end: ItemId;        // 包含终点的永久 ItemID
+  /** 为 true 时，两端改为插点左右相邻的永久边界；范围始终投射为 from===to。 */
+  readonly collapsed?: true;
   readonly bias: "after" | "before";
   readonly quoteFallback: string;
 }
@@ -139,6 +141,8 @@ export interface MovableContainerAnchor {
   readonly nodeId: string;     // 创建期分配且全局唯一的不变节点 ID
 }
 ```
+
+2026-12-12 的 macOS 批注回归补充了点锚点：`collapsed: true` 使用同一 Kernel 锚点与 OpLog，`start`／`end` 保存插点左右的永久 ItemId；`before`／`after` 决定并发插入文字前后的投射。Word 段首、段尾和空段使用既有永久段落哨兵，导入与导出均保持原生零长度文字范围；压缩保留两侧身份。普通范围仍为包含两端的 ItemId 区间，整体目标被删除时继续保留原有 `needs_reanchor` 语义。该表示不保存可漂移的静态 offset。
 
 #### 核心 CRDT 子结构设计
 1. **FugueMax 文本序列 + Peritext 内联标记（DOCX 正文、表格单元格与 PPT 文本框共用）**：

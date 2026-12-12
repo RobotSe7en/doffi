@@ -88,9 +88,9 @@ export function composeWordRunDecorations(
   document: Document,
   model: ContentDocumentModel,
   limits: Readonly<RenderLimits>,
-): void {
+): boolean {
   const snapshot = model.snapshot();
-  if (!snapshot.metadata.word) return;
+  if (!snapshot.metadata.word) return false;
   const word = snapshot.metadata.word;
   const hasToken = (tokens: readonly string[]): boolean =>
     tokens.some(
@@ -102,7 +102,7 @@ export function composeWordRunDecorations(
   const hasRuby = hasToken(rubyTokens);
   const hasDiagonalBorder = hasToken(diagonalBorderTokens);
   const hasRunLevel = hasToken(runTriggerTokens);
-  if (!hasEnclosedField && !hasDropCap && !hasRuby && !hasDiagonalBorder && !hasRunLevel) return;
+  if (!hasEnclosedField && !hasDropCap && !hasRuby && !hasDiagonalBorder && !hasRunLevel) return false;
   const view = document.defaultView!;
   const skipSelector =
     "math,[data-word-native-object]:not([data-word-native-boundary]),[data-word-note-reference],[data-word-note-number],[data-word-note-separator],[data-word-equation],[data-word-tab],.sdk-number-marker,.sdk-story-label,.sdk-word-ruby-rt";
@@ -340,7 +340,7 @@ export function composeWordRunDecorations(
   }
 
   // 5. Run-level decorations, text effects, East Asian layout, and Fit Text
-  if (!hasRunLevel) return;
+  if (!hasRunLevel) return false;
   interface RunDecorationStyle {
     vanish: boolean;
     dstrike: boolean;
@@ -386,6 +386,11 @@ export function composeWordRunDecorations(
         continue;
       }
       const computed = view.getComputedStyle(parent);
+      // Script-role wrappers do not inherit CSS text-decoration properties.
+      // Their containing measured text run owns the effective decoration.
+      const owner = computed.textDecorationLine === "none" && parent.hasAttribute("data-sdk-word-script-view")
+        ? parent.parentElement?.closest<HTMLElement>(".sdk-word-text-run") : undefined;
+      const decoration = owner ? view.getComputedStyle(owner) : computed;
       const vanish = computed.getPropertyValue("--word-run-native-vanish").trim() === "1";
       const dstrike = computed.getPropertyValue("--word-dstrike").trim() === "1";
       const rawPosition = computed.getPropertyValue("--word-run-native-position").trim();
@@ -412,7 +417,7 @@ export function composeWordRunDecorations(
       const hasBorder = Boolean(border && border !== "none");
       const hasHeavyUnderline = heavyUnderlines.has(underlineStyle);
       const isWordsUnderline =
-        underlineStyle === "words" && computed.textDecorationLine.includes("underline");
+        underlineStyle === "words" && decoration.textDecorationLine.includes("underline");
       const hasEffects =
         outline ||
         shadow ||
@@ -463,9 +468,9 @@ export function composeWordRunDecorations(
           eaVert: eaVert !== "0" ? eaVert : "",
           fitText: fitText !== "none" ? fitText : "",
           underlineStyle,
-          hasUnderline: computed.textDecorationLine.includes("underline"),
-          underlineColor: computed.textDecorationColor || "currentColor",
-          hasStrike: computed.textDecorationLine.includes("line-through"),
+          hasUnderline: decoration.textDecorationLine.includes("underline"),
+          underlineColor: computed.getPropertyValue("--word-underline-color").trim() || decoration.textDecorationColor || "currentColor",
+          hasStrike: decoration.textDecorationLine.includes("line-through"),
           border: hasBorder ? border : "",
           features,
           superSub: computed.verticalAlign === "super" || computed.verticalAlign === "sub",
@@ -475,7 +480,7 @@ export function composeWordRunDecorations(
     }
     if (parsed) items.push({ text, ...parsed });
   }
-  if (!items.length) return;
+  if (!items.length) return false;
 
   const wrapText = (text: Text): HTMLElement => {
     const parent = text.parentElement!;
@@ -499,13 +504,17 @@ export function composeWordRunDecorations(
     return wrapper;
   };
 
+  let hasHiddenText = false;
   for (const item of items) {
     if (!item.text.isConnected) continue;
+    hasHiddenText ||= item.vanish;
     if (item.underlineStyle === "words" && item.hasUnderline) {
       const parent = item.text.parentElement!;
       if (parent.classList.contains("sdk-word-text-run") || parent.hasAttribute("data-sdk-word-script-view")) {
         ownViewStyle(parent, "text-decoration-line");
         parent.style.textDecorationLine = item.hasStrike ? "line-through" : "none";
+        const owner = parent.closest<HTMLElement>(".sdk-word-text-run");
+        if (owner && owner !== parent) { ownViewStyle(owner, "text-decoration-line"); owner.style.textDecorationLine = item.hasStrike ? "line-through" : "none"; }
       }
       const parts = item.text.data.split(/(\s+)/).filter(Boolean);
       const fragment = document.createDocumentFragment();
@@ -535,6 +544,7 @@ export function composeWordRunDecorations(
     target.classList.add("sdk-word-run-decoration");
     applyVisuals(target, item);
   }
+  return hasHiddenText;
 }
 
 function applyVisuals(
@@ -560,12 +570,14 @@ function applyVisuals(
     fitText: string;
     underlineStyle: string;
     hasUnderline: boolean;
+    underlineColor: string;
     border: string;
     features: string;
     superSub: boolean;
   },
 ): void {
   if (item.vanish) target.dataset.sdkWordHidden = "true";
+  if (item.hasUnderline) { ownViewStyle(target, "text-decoration-color"); target.style.textDecorationColor = item.underlineColor; }
   if (item.dstrike) {
     ownViewStyle(target, "background-image", "background-repeat");
     target.style.backgroundImage = doubleStrikeGradient;
@@ -636,6 +648,20 @@ function applyVisuals(
       target.style.setProperty("-webkit-text-fill-color", "transparent");
     }
   }
+  // Authored offsets have a length for blur. Imported shadows store
+  // blur/distance/angle instead, including a valid zero-degree direction.
+  let shadow: string | undefined;
+  if (item.textShadow) {
+    const parts = /^(\S+)\s+(\S+)\s+(\S+)\s+(.+)$/.exec(item.textShadow);
+    if (parts) {
+      const [, first, second, third, color] = parts;
+      const angle = Number(third);
+      if (Number.isFinite(angle)) {
+        const distance = parseFloat(second!), rad = angle * Math.PI / 180;
+        shadow = `${(Math.cos(rad) * distance).toFixed(2)}pt ${(Math.sin(rad) * distance).toFixed(2)}pt ${first} ${color}`;
+      } else shadow = item.textShadow;
+    }
+  }
   if (appliedGradient) {
     // CSS text-shadow paints above background-clip:text when text-fill-color is transparent,
     // muting gradient fills. Use filter: drop-shadow(...) so effects composite behind the gradient.
@@ -644,17 +670,7 @@ function applyVisuals(
       const m = /^(\S+)\s+(.+)$/.exec(item.textGlow);
       if (m) dropFilters.push(`drop-shadow(0 0 ${m[1]} ${m[2]})`);
     }
-    if (item.textShadow) {
-      const m = /^(\S+)\s+(\S+)\s+(\S+)\s+(.+)$/.exec(item.textShadow);
-      if (m) {
-        const blur = m[1]!;
-        const dist = parseFloat(m[2]!) || 2;
-        const rad = ((Number(m[3]) || 45) * Math.PI) / 180;
-        const dx = (Math.cos(rad) * dist).toFixed(2) + "pt";
-        const dy = (Math.sin(rad) * dist).toFixed(2) + "pt";
-        dropFilters.push(`drop-shadow(${dx} ${dy} ${blur} ${m[4]})`);
-      }
-    } else if (item.shadow) {
+    if (shadow) dropFilters.push(`drop-shadow(${shadow})`); else if (item.shadow) {
       dropFilters.push("drop-shadow(1pt 1.2pt 1.4pt rgba(0,0,0,0.35))");
     }
     if (item.text3d || item.textBevel) {
@@ -673,17 +689,7 @@ function applyVisuals(
       const m = /^(\S+)\s+(.+)$/.exec(item.textGlow);
       if (m) shadows.push(`0 0 ${m[1]} ${m[2]}, 0 0 ${m[1]} ${m[2]}`);
     }
-    if (item.textShadow) {
-      const m = /^(\S+)\s+(\S+)\s+(\S+)\s+(.+)$/.exec(item.textShadow);
-      if (m) {
-        const blur = m[1]!;
-        const dist = parseFloat(m[2]!) || 2;
-        const rad = ((Number(m[3]) || 45) * Math.PI) / 180;
-        const dx = (Math.cos(rad) * dist).toFixed(2) + "pt";
-        const dy = (Math.sin(rad) * dist).toFixed(2) + "pt";
-        shadows.push(`${dx} ${dy} ${blur} ${m[4]}`);
-      }
-    }
+    if (shadow) shadows.push(shadow);
     if (item.textBevel) {
       shadows.push(
         "-0.7pt -0.7pt 0.4pt rgba(255,255,255,0.75)",

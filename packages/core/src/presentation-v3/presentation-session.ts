@@ -497,6 +497,12 @@ export class PresentationKernelSession {
         previous = presentationPositionBetween(previous);
         tx.move(chunkId, node.nodeId, id, previous);
     } return id; }, options); }
+    /** Derived inverse of the object's parent space; callers retain no source mutation. */
+    slideToObjectParentTransform(target: PresentationNodeTarget): readonly [number, number, number, number, number, number] {
+        const view = this.loadedChunk(target.chunkId).view;
+        if (!view.objects.some(object => object.nodeId === target.nodeId)) fail("The geometry target is not an object.");
+        return inverse(this.transforms(target.chunkId).parent(target.nodeId));
+    }
     private transforms(chunkId: string, changes: readonly OpEnvelope[] = []): ReturnType<typeof presentationTransforms> {
         const view = this.loadedChunk(chunkId).view, nodes = new Map<string, DocumentNode>();
         const addShared = (node: import("./types.js").PresentationSourceNode, parentNodeId: string | null): void => {

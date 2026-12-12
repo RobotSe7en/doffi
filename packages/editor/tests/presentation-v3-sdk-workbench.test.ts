@@ -1,23 +1,37 @@
+import { checkMacOfficeChrome } from "../../../tests/office-parity-v3/workbench-chrome.js";
 import { presentationV3ReadTextFormat } from "../src/presentation-v3/state.js";
 import { readFile } from "node:fs/promises";
 import { readDocumentZip, writeDocumentZip } from "../../office/src/document-zip.js";
 import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
-import { createWorkbenchV3Browser, workbenchRepository } from "./workbench-v3-harness.js";
+import { createWorkbenchV3Browser, workbenchRepository, reactWorkbenchTestHelpers } from "./workbench-v3-harness.js";
 import type { WorkbenchBrowser } from "./workbench-v3-harness.js";
+declare global { interface Window { setReactControlValue(element:HTMLInputElement|HTMLTextAreaElement|HTMLSelectElement,value:string):void; flushReact(work:()=>void):void; } }
 let harness: WorkbenchBrowser;
 beforeAll(async () => {
   harness = await createWorkbenchV3Browser({ entry: `
 import * as core from ${JSON.stringify(workbenchRepository + "/packages/core/src/index.ts")};
-import * as workbench from ${JSON.stringify(workbenchRepository + "/packages/editor/src/workbench-v3/presentation-workbench.ts")};
+import { PresentationWorkbench } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/react-workbench/presentation/PresentationWorkbench.tsx")};
+${reactWorkbenchTestHelpers}
+function mountPresentationWorkbench(host, session, options) {
+ const adapter=mountReactWorkbench(host,PresentationWorkbench,{session,...options}),handle=adapter.handle;
+ const tick=()=>new Promise(resolve=>setTimeout(resolve,0));
+ const projectedEditor=new Proxy(handle.editor,{get(target,key){if(key==="idle")return async()=>{await target.idle();await handle.settled();};const value=Reflect.get(target,key,target);return typeof value==="function"?value.bind(target):value;}});
+ return {...handle,element:handle.element,editor:projectedEditor,ready:handle.ready,
+ executeCommand:async id=>{await handle.executeCommand(id);await tick();},setMode:async mode=>{await handle.setMode(mode);await tick();},setTab:id=>flushSync(()=>handle.setTab(id)),update:adapter.update,
+ settled:async()=>{await handle.settled();await tick();},flush:async()=>{await handle.flush();await tick();},dispose:adapter.dispose};
+}
+window.setReactControlValue=(element,value)=>flushSync(()=>setReactControlValue(element,value));
+window.flushReact=flushSync;
 import * as native from ${JSON.stringify(workbenchRepository + "/packages/office/src/pptx-chunk-codec.ts")};
 window.presentationWorkbenchOffice = native;
-window.presentationWorkbenchAPI = { ...core, ...workbench };
+window.presentationWorkbenchAPI = { ...core, createElement };
 window.createPresentationWorkbench = async (host = document.getElementById("host"), options = {}) => {
  const documentId = core.createOpaqueId(), plan = core.createPresentationChunkPlan(core.openDocument(core.createPresentation({documentId}), {kind:"presentation"})), store = options.sourceStore ?? new core.InMemoryChunkStore(plan.manifest);
  if (!options.sourceStore) { await store.writeStyles(plan.styles.tokens, plan.styles.themeCss);
  for(const snapshot of plan.snapshots) await store.commitChunkSnapshot(snapshot.chunkId,core.encodeChunkSnapshot(snapshot),Math.max(0,...snapshot.operations.map(op=>op.clock))); }
  const relay = new core.InMemorySyncRelay(), session = core.createPresentationKernelSession({actorId:"browser-human",store,transport:relay.createTransport(),clientOptions:{inlineFallback:true}});await session.open();
- const failures=[], instance = workbench.mountPresentationV3Workbench(host,session,{mode:"edit",...options,onError:error=>failures.push(error.message)});await instance.ready;
+ const failures=[], instance = mountPresentationWorkbench(host,session,{mode:"edit",onError:error=>failures.push(error.message),...options});await instance.ready;
+ await instance.executeCommand("notes");
  return {instance,session,store,failures,relay};
 };` });
 });
@@ -27,13 +41,14 @@ afterAll(async () => { await harness?.close(); });
 it("shows real contextual tabs and preserves one stage and slide across readonly/edit modes", async () => {
   const result = await harness.page.evaluate<Record<string, any>>(String.raw`(async()=>{
  let openedName='';
- const {instance:w,session:s,failures}=await window.createPresentationWorkbench(document.getElementById('host'),{hostActions:{onOpenFile:file=>{openedName=file.name},headerExtras:()=>{const input=document.createElement('input');input.type='file';input.setAttribute('aria-label','Presentation v3 打开 PPTX');return input}}}), e=w.editor;
+ const {instance:w,session:s,failures}=await window.createPresentationWorkbench(document.getElementById('host'),{hostActions:{onOpenFile:file=>{openedName=file.name},headerExtras:window.presentationWorkbenchAPI.createElement('input',{type:'file','aria-label':'Presentation v3 打开 PPTX'})}}), e=w.editor;
+ window.flushReact(()=>w.element.querySelector('[aria-label="文件菜单"]').click());
  const hostFileCount=w.element.querySelectorAll('[aria-label="Presentation v3 打开 PPTX"]').length, sdkFile=w.element.querySelector('[aria-label="打开 PPTX 文件"]');
- const files=new DataTransfer();files.items.add(new File(['authorized'],'host.pptx'));sdkFile.files=files.files;sdkFile.dispatchEvent(new Event('change'));await w.settled();
+ const files=new DataTransfer();files.items.add(new File(['authorized'],'host.pptx'));sdkFile.files=files.files;window.flushReact(()=>sdkFile.dispatchEvent(new Event('change',{bubbles:true})));await w.settled();
  const stage=e.stage.element, slide=e.stage.slide;
  const shape=await e.insertShape('rect');await e.idle();
  const shapeTab=!!w.element.querySelector('[role=tab][id$="object-format"]:not([hidden])');
- w.setTab('object-format');e.select([]);const fallback=w.element.querySelector('[role=tab][aria-selected=true]').textContent;
+ w.setTab('object-format');window.flushReact(()=>e.select([]));const fallback=w.element.querySelector('[role=tab][aria-selected=true]').textContent;
  const table=await e.insertTable(2,2);await e.idle();const tableTab=!!w.element.querySelector('[role=tab][id$="table-layout"]:not([hidden])');
  const chart=await e.insertChart('column');await e.idle();const chartTab=!!w.element.querySelector('[role=tab][id$="chart-design"]:not([hidden])');
  w.setTab('chart-design');await w.setMode('readonly');const readonly={tab:w.element.querySelector('[role=tab][aria-selected=true]').textContent,collapsed:w.element.querySelector('.wb-ribbon').dataset.collapsed,hidden:w.element.querySelector('[role=tab][id$="chart-design"]').hidden,insert:w.element.querySelector('[role=tab][id$="insert"]').disabled};
@@ -50,12 +65,12 @@ it("reports object text and property mixed values without writing untouched fiel
   const result = await harness.page.evaluate<Record<string, any>>(String.raw`(async()=>{
  const {instance:w,session:s,failures}=await window.createPresentationWorkbench(), e=w.editor;
  const a=await e.insertTextBox('first');await e.toggleFormat('bold');await e.setSelectionGeometry({x:20});
- const b=await e.insertTextBox('second');await e.setSelectionGeometry({x:100});e.select([a,b]);await e.idle();
+ const b=await e.insertTextBox('second');await e.setSelectionGeometry({x:100});window.flushReact(()=>e.select([a,b]));await e.idle();
  const mixed=w.element.querySelector('[data-command-id=bold]').getAttribute('aria-pressed'),field=w.element.querySelector('input[aria-label="对象 X"]');
  const property={value:field.value,placeholder:field.placeholder,mixed:field.dataset.mixed};const prior=s.getSlide(e.stage.activeChunkId);
  field.focus();field.blur();await w.settled();const untouched=prior===s.getSlide(e.stage.activeChunkId);
  await w.executeCommand('bold');const active=e.getState().selectionTextFormat;
- await s.undo();await e.idle();e.select([a,b]);field.value='55';field.dispatchEvent(new Event('input',{bubbles:true}));field.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));await w.settled();
+ await s.undo();await e.idle();window.flushReact(()=>e.select([a,b]));window.setReactControlValue(field, '55');window.flushReact(()=>field.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true})));await w.settled();
  const geometry=e.getState().selectedObjects.map(object=>object.x);await w.dispose();await s.dispose();return {mixed,property,untouched,active,geometry,failures};
 })()`);
   expect(result).toMatchObject({ mixed: "mixed", property: { value: "", placeholder: "混合", mixed: "true" }, untouched: true, active: { bold: true }, geometry: [55, 55], failures: [] });
@@ -64,12 +79,12 @@ it("reports object text and property mixed values without writing untouched fiel
 it("uses modal Enter/Escape validation and atomic table/chart transactions with focus restoration", async () => {
   const result = await harness.page.evaluate<Record<string, any>>(String.raw`(async()=>{
  const {instance:w,session:s,failures}=await window.createPresentationWorkbench(), e=w.editor;const chunk=e.stage.activeChunkId;
- await w.executeCommand('insert-table-dialog');let d=w.element.querySelector('dialog');const rows=d.querySelector('[aria-label="表格行数"]');rows.value='0';rows.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));await new Promise(r=>setTimeout(r,0));const invalid=d.open&&s.getSlide(chunk).objects.length===0;
- rows.value='3';rows.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));await new Promise(r=>setTimeout(r,30));await w.settled();const inserted=s.getSlide(chunk).objects.filter(o=>o.kind==='table').length,focused=document.activeElement===e.element;
+ await w.executeCommand('insert-table-dialog');let d=w.element.querySelector('dialog');const rows=d.querySelector('[aria-label="表格行数"]');rows.value='0';window.flushReact(()=>rows.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true})));await new Promise(r=>setTimeout(r,0));const invalid=d.open&&s.getSlide(chunk).objects.length===0;
+ rows.value='3';window.flushReact(()=>rows.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true})));await new Promise(r=>setTimeout(r,30));await w.settled();const inserted=s.getSlide(chunk).objects.filter(o=>o.kind==='table').length,focused=document.activeElement===e.element;
  await s.undo();await e.idle();const undone=s.getSlide(chunk).objects.filter(o=>o.kind==='table').length;
- await w.executeCommand('insert-table-dialog');d=w.element.querySelector('dialog');const prior=s.getSlide(chunk);d.dispatchEvent(new Event('cancel',{cancelable:true}));await new Promise(r=>setTimeout(r,10));const cancelled=prior===s.getSlide(chunk)&&!d.isConnected;
- const id=await e.insertChart('column');await e.idle();await w.executeCommand('chart-data');d=w.element.querySelector('dialog');const json=d.querySelector('[aria-label="图表数据 JSON"]');json.value='{';json.dispatchEvent(new Event('input',{bubbles:true}));d.querySelector('button.primary').click();await new Promise(r=>setTimeout(r,0));const badJSON=d.open&&!d.querySelector('[role=alert]').hidden;
- json.value=JSON.stringify({categories:['A','B'],series:[{seriesId:'series-1',name:'data',values:[7,9]}]});json.dispatchEvent(new Event('input',{bubbles:true}));d.querySelector('button.primary').click();await new Promise(r=>setTimeout(r,30));await w.settled();
+ await w.executeCommand('insert-table-dialog');d=w.element.querySelector('dialog');const prior=s.getSlide(chunk);window.flushReact(()=>d.dispatchEvent(new Event('cancel',{cancelable:true})));await new Promise(r=>setTimeout(r,10));const cancelled=prior===s.getSlide(chunk)&&!d.isConnected;
+ const id=await e.insertChart('column');await e.idle();await w.executeCommand('chart-data');d=w.element.querySelector('dialog');const json=d.querySelector('[aria-label="图表数据 JSON"]');window.setReactControlValue(json, '{');window.flushReact(()=>d.querySelector('button.primary').click());await new Promise(r=>setTimeout(r,0));await w.settled();const badJSON=d.open&&!d.querySelector('[role=alert]').hidden;
+ window.setReactControlValue(json, JSON.stringify({categories:['A','B'],series:[{seriesId:'series-1',name:'data',values:[7,9]}]}));window.flushReact(()=>d.querySelector('button.primary').click());await new Promise(r=>setTimeout(r,30));await w.settled();
  const chart=s.getSlide(chunk).records.dataSets[0].series[0].values;await s.undo();await e.idle();const chartUndo=s.getSlide(chunk).records.dataSets[0].series[0].values;
  await w.dispose();await s.dispose();return{invalid,inserted,focused,undone,cancelled,badJSON,chart,chartUndo,failures,id};
 })()`);
@@ -79,9 +94,9 @@ it("uses modal Enter/Escape validation and atomic table/chart transactions with 
 it("keeps notes drafts bound to their slide and blocks commands during external IME composition", async () => {
   const result = await harness.page.evaluate<Record<string, any>>(String.raw`(async()=>{
  const {instance:w,session:s,failures}=await window.createPresentationWorkbench(),e=w.editor,notes=w.element.querySelector('[aria-label="演讲者备注"]');
- const first=e.stage.activeChunkId;notes.focus();notes.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}));notes.value='中文𠀀';notes.dispatchEvent(new InputEvent('input',{bubbles:true,isComposing:true}));
+ const first=e.stage.activeChunkId;notes.focus();window.flushReact(()=>notes.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true})));window.setReactControlValue(notes, '中文𠀀');
  const composing=e.getState().notesComposing,disabled=w.commands().every(c=>!c.enabled);let rejectMode=false,rejectSlide=false;try{await w.setMode('readonly')}catch(error){rejectMode=error.code==='InvalidOperation'}try{await e.showSlide(0)}catch(error){rejectSlide=error.code==='InvalidOperation'}
- notes.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true}));notes.blur();await w.settled();await w.executeCommand('add-slide');const second=e.stage.activeChunkId,empty=w.element.querySelector('[aria-label="演讲者备注"]').value;await e.showSlide(first);await e.idle();const restored=w.element.querySelector('[aria-label="演讲者备注"]').value;
+ window.flushReact(()=>notes.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true})));notes.blur();await w.settled();await w.executeCommand('add-slide');const second=e.stage.activeChunkId,empty=w.element.querySelector('[aria-label="演讲者备注"]').value;await e.showSlide(first);await e.idle();const restored=w.element.querySelector('[aria-label="演讲者备注"]').value;
  await w.dispose();await s.dispose();return{composing,disabled,rejectMode,rejectSlide,different:first!==second,empty,restored,failures};
 })()`);
   expect(result).toMatchObject({ composing: true, disabled: true, rejectMode: true, rejectSlide: true, different: true, empty: "", restored: "中文𠀀", failures: [] });
@@ -89,7 +104,7 @@ it("keeps notes drafts bound to their slide and blocks commands during external 
 
 it("captures F5 and Shift+F5 in notes/text, navigates all arrow directions and restores origin and focus", async () => {
   const page = harness.page;
-  await page.evaluate(String.raw`(async()=>{window.current=await window.createPresentationWorkbench();const{instance:w}=window.current;await w.executeCommand('add-slide');await w.executeCommand('add-slide');await w.editor.showSlide(1);await w.editor.idle();})()`);
+  await page.evaluate(String.raw`(async()=>{window.current=await window.createPresentationWorkbench();const{instance:w}=window.current;await w.executeCommand('add-slide');await w.executeCommand('add-slide');await w.editor.showSlide(1);await w.editor.idle();await w.settled();})()`);
   const notes = page.getByRole("textbox", { name: "演讲者备注", exact: true }); await notes.fill("放映前备注𠀀"); await notes.focus(); await page.keyboard.press("F5");
   await page.waitForFunction(() => !!document.fullscreenElement);
   expect(await page.evaluate(() => (window as unknown as Record<string, any>).current.instance.editor.getState().activeSlideIndex)).toBe(0);
@@ -97,12 +112,17 @@ it("captures F5 and Shift+F5 in notes/text, navigates all arrow directions and r
   await page.keyboard.press("ArrowUp"); await page.waitForFunction(() => (window as unknown as Record<string, any>).current.instance.editor.getState().activeSlideIndex === 0);
   await page.keyboard.press("Escape"); await page.waitForFunction(() => !document.fullscreenElement);
   await page.waitForFunction(() => (window as unknown as Record<string, any>).current.instance.editor.getState().activeSlideIndex === 1);
+  await page.evaluate(()=>(window as any).current.instance.settled());
   expect(await notes.evaluate(element => element === element.ownerDocument.activeElement)).toBe(true);
   expect(await notes.inputValue()).toBe("放映前备注𠀀");
   await notes.focus(); await page.keyboard.press("Shift+F5"); await page.waitForFunction(() => !!document.fullscreenElement);
   expect(await page.evaluate(() => (window as unknown as Record<string, any>).current.instance.editor.getState().activeSlideIndex)).toBe(1);
   await page.keyboard.press("Escape"); await page.waitForFunction(() => !document.fullscreenElement);
+  await page.evaluate(() => (window as any).current.instance.settled());
   await page.evaluate(String.raw`(async()=>{const w=window.current.instance;const id=await w.editor.insertTextBox('text');await w.editor.beginTextEdit(id);})()`);
+  const textSurface = page.locator('[contenteditable="true"]');
+  await textSurface.click();
+  expect(await textSurface.evaluate(element => (element.getRootNode() as ShadowRoot).activeElement === element)).toBe(true);
   await page.keyboard.press("F5"); await page.waitForFunction(() => !!document.fullscreenElement); await page.keyboard.press("Escape"); await page.waitForFunction(() => !document.fullscreenElement);
   expect(await page.locator(".presentation-v3-editor [role=toolbar]").count()).toBe(0);
   expect(await page.evaluate(() => (window as unknown as Record<string, any>).current.failures)).toEqual([]);
@@ -118,7 +138,7 @@ it("isolates ShadowRoot instances, host styles and narrow chrome while retaining
  const e=a.instance.editor,canvas=document.createElement('canvas');canvas.width=2;canvas.height=2;const png=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
  await e.insertImageFile(new File([png],'tiny.png',{type:'image/png'}));await e.idle();const original=a.session.getSlide(e.stage.activeChunkId).objects.filter(o=>o.kind==='image').length;
  await a.instance.executeCommand('clone');const cloned=a.session.getSlide(e.stage.activeChunkId).objects.filter(o=>o.kind==='image').length;await a.instance.executeCommand('undo');const undone=a.session.getSlide(e.stage.activeChunkId).objects.filter(o=>o.kind==='image').length;
- await a.instance.executeCommand('insert-table-dialog');const d=a.instance.element.querySelector('dialog'),rect=d.getBoundingClientRect(),fits=rect.left>=0&&rect.right<=390;d.dispatchEvent(new Event('cancel',{cancelable:true}));
+ await a.instance.executeCommand('insert-table-dialog');const d=a.instance.element.querySelector('dialog'),rect=d.getBoundingClientRect(),fits=rect.left>=0&&rect.right<=390;window.flushReact(()=>d.dispatchEvent(new Event('cancel',{cancelable:true})));
  await a.instance.dispose();await b.instance.dispose();await a.session.dispose();await b.session.dispose();return{scrollWidth:document.documentElement.scrollWidth,isolated,styleCount,hostUnchanged,original,cloned,undone,fits,failures:[...a.failures,...b.failures]};
 })()`);
   expect(result).toMatchObject({ scrollWidth: 390, isolated: true, styleCount: 1, hostUnchanged: true, original: 1, cloned: 2, undone: 1, fits: true, failures: [] });
@@ -127,10 +147,10 @@ it("isolates ShadowRoot instances, host styles and narrow chrome while retaining
 it("uses the editor clipboard after keyboard copy and routes print from external notes and native text", async () => {
   const result = await harness.page.evaluate<Record<string, any>>(String.raw`(async()=>{
     let prints=0;const requests=[];const {instance:w,session:s,failures}=await window.createPresentationWorkbench(undefined,{hostActions:{onPrint:()=>{prints++}},onRequest:kind=>requests.push(kind)}),e=w.editor;
-    const id=await e.insertTextBox('clipboard');await e.idle();e.element.dispatchEvent(new KeyboardEvent('keydown',{key:'c',ctrlKey:true,bubbles:true,composed:true,cancelable:true}));await e.idle();await w.settled();
+    const id=await e.insertTextBox('clipboard');await e.idle();window.flushReact(()=>e.element.dispatchEvent(new KeyboardEvent('keydown',{key:'c',ctrlKey:true,bubbles:true,composed:true,cancelable:true})));await e.idle();await w.settled();
     const pasteEnabled=w.commands().find(command=>command.id==='paste').enabled;await w.executeCommand('paste');const objects=s.getSlide(e.stage.activeChunkId).objects.length;
-    const notes=w.element.querySelector('[aria-label="演讲者备注"]');notes.focus();const key=new KeyboardEvent('keydown',{key:'p',ctrlKey:true,bubbles:true,composed:true,cancelable:true});notes.dispatchEvent(key);await w.settled();
-    await e.beginTextEdit(id);const text=e.stage.root.querySelector('[data-presentation-editing]');text.dispatchEvent(new KeyboardEvent('keydown',{key:'p',ctrlKey:true,bubbles:true,composed:true,cancelable:true}));await w.settled();
+    const notes=w.element.querySelector('[aria-label="演讲者备注"]');notes.focus();const key=new KeyboardEvent('keydown',{key:'p',ctrlKey:true,bubbles:true,composed:true,cancelable:true});window.flushReact(()=>notes.dispatchEvent(key));await w.settled();
+    await e.beginTextEdit(id);const text=e.stage.root.querySelector('[data-presentation-editing]');window.flushReact(()=>text.dispatchEvent(new KeyboardEvent('keydown',{key:'p',ctrlKey:true,bubbles:true,composed:true,cancelable:true})));await w.settled();
     w.update({mode:'readonly'});w.update({mode:'edit'});await w.settled();const lastMode=e.editingMode;
     await w.dispose();await s.dispose();return{pasteEnabled,objects,prints,requests,prevented:key.defaultPrevented,lastMode,failures};
   })()`);
@@ -143,8 +163,8 @@ it("preserves file gestures and lets invalid merge endpoints recover while gatin
     const open = wb.element.querySelector('[aria-label="打开 PPTX 文件"]'), image = wb.element.querySelector('[aria-label="插入图片文件"]'); let opened = 0, images = 0; open.click = () => { opened++; }; image.click = () => { images++; };
     const first = wb.executeCommand("open"), openSync = opened === 1; await first; const second = wb.executeCommand("insert-image"), imageSync = images === 1; await second;
     await e.insertTable(2, 2); await e.idle(); wb.setTab("table-layout"); const row = wb.element.querySelector('[aria-label="合并到行"]'), col = wb.element.querySelector('[aria-label="合并到列"]');
-    row.value = "999"; row.dispatchEvent(new Event("input")); const invalid = !row.disabled && !col.disabled && !wb.commands().find((c: any) => c.id === "table-merge").enabled;
-    row.value = "1"; row.dispatchEvent(new Event("input")); const recovered = !row.disabled && !col.disabled && wb.commands().find((c: any) => c.id === "table-merge").enabled;
+    window.setReactControlValue(row, "999"); const invalid = !row.disabled && !col.disabled && !wb.commands().find((c: any) => c.id === "table-merge").enabled;
+    window.setReactControlValue(row, "1"); const recovered = !row.disabled && !col.disabled && wb.commands().find((c: any) => c.id === "table-merge").enabled;
     const rail = wb.element.querySelector(".wb-ppt-rail-actions"); await wb.setMode("readonly"); const readonly = Array.from(rail.querySelectorAll("button")).every((b: any) => b.disabled) && image.disabled;
     wb.update({ busy: true }); const busy = Array.from(wb.element.querySelectorAll('.wb-status [data-command-id],.wb-ppt-rail-actions [data-command-id]')).every((b: any) => b.disabled);
     wb.update({ busy: false }); await wb.setMode("edit"); const enabled = !rail.querySelector('[data-command-id="add-slide"]').disabled && !image.disabled;
@@ -164,7 +184,7 @@ it("aborts fullscreen startup after an early exit during text flush or first-sli
       Object.defineProperty(document, "fullscreenElement", { configurable: true, get: () => full }); e.element.requestFullscreen = () => { full = e.element; return Promise.resolve(); };
       const original = e[phase].bind(e); let held = false; e[phase] = async (...args: any[]) => { if (!held) { held = true; entered(); await gate; } return original(...args); };
       try {
-        const pending = e.startSlideShow(false, notes); await started; full = null; document.dispatchEvent(new Event("fullscreenchange")); release(); await pending; e[phase] = original;
+        const pending = e.startSlideShow(false, notes); await started; full = null; window.flushReact(()=>document.dispatchEvent(new Event("fullscreenchange"))); release(); await pending; e[phase] = original;
         results.push({ phase, presenting: e.getState().presenting, index: e.getState().activeSlideIndex, notes: !notes.closest("section").hidden, focused: document.activeElement === notes, failures });
       } finally { if (descriptor) Object.defineProperty(document, "fullscreenElement", descriptor); else delete (document as unknown as Record<string, unknown>).fullscreenElement; await wb.dispose(); await session.dispose(); }
     }
@@ -193,18 +213,18 @@ it("opens complete daily dialogs over LAN HTTP without UUID/clipboard, validates
   const result = await harness.page.evaluate(async () => {
     const global = window as unknown as Record<string, any>; Object.defineProperty(crypto, "randomUUID", { configurable: true, value: undefined }); Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
     const { instance: wb, session: s, failures } = await global.createPresentationWorkbench(), e = wb.editor;
-    const a = await e.insertTextBox("First中文"), b = await e.insertTextBox("Second中文"); e.select([a, b]); await e.idle(); const chunk = e.stage.activeChunkId, before = s.getSlide(chunk), original = s.client.applyLocalOps.bind(s.client); let calls = 0; s.client.applyLocalOps = (...args: any[]) => { calls++; return original(...args); };
+    const a = await e.insertTextBox("First中文"), b = await e.insertTextBox("Second中文"); window.flushReact(()=>e.select([a, b])); await e.idle(); const chunk = e.stage.activeChunkId, before = s.getSlide(chunk), original = s.client.applyLocalOps.bind(s.client); let calls = 0; s.client.applyLocalOps = (...args: any[]) => { calls++; return original(...args); };
     await wb.executeCommand("font-dialog"); const dialog = wb.element.querySelector('dialog') as HTMLDialogElement;
-    const set = (label: string, value: string) => { const field = dialog.querySelector('[aria-label="' + label + '"]') as HTMLInputElement; field.value = value; field.dispatchEvent(new Event("input", { bubbles: true })); return field; };
-    const size = set("字号（磅）", "3999.9"), interval = set("间距（磅）", "-1001"); dialog.querySelector<HTMLButtonElement>('button.primary')!.click(); await new Promise(resolve => setTimeout(resolve, 0));
+    const set = (label: string, value: string) => { const field = dialog.querySelector('[aria-label="' + label + '"]') as HTMLInputElement; window.setReactControlValue(field, value); return field; };
+    const size = set("字号（磅）", "3999.9"), interval = set("间距（磅）", "-1001"); window.flushReact(()=>dialog.querySelector<HTMLButtonElement>('button.primary')!.click()); await new Promise(resolve => setTimeout(resolve, 0));
     const hiddenValidation = dialog.open && dialog.querySelector('[role=tab][aria-selected=true]')?.textContent === "字符间距", noPreviewMutation = before === s.getSlide(chunk) && calls === 0;
     set("间距（磅）", "-2.1"); set("西文字体", "Liberation Serif"); set("中文字体", "Noto Serif CJK SC"); set("字体颜色", "#123456");
-    const underline = dialog.querySelector<HTMLSelectElement>('[aria-label="下划线样式"]')!; underline.value = "dotted"; underline.dispatchEvent(new Event("change")); const strike = dialog.querySelector<HTMLInputElement>('[aria-label="删除线"]')!; strike.checked = true; strike.dispatchEvent(new Event("change"));
-    dialog.querySelector<HTMLButtonElement>('button.primary')!.click(); await new Promise(resolve => setTimeout(resolve, 0)); await wb.settled(); await e.idle(); const fontCalls = calls, formatted = e.getState().selectionTextFormat;
+    const underline = dialog.querySelector<HTMLSelectElement>('[aria-label="下划线样式"]')!; underline.value = "dotted"; window.flushReact(()=>underline.dispatchEvent(new Event("change",{bubbles:true}))); const strike = dialog.querySelector<HTMLInputElement>('[aria-label="删除线"]')!; if (!strike.checked || strike.indeterminate) window.flushReact(()=>strike.click());
+    window.flushReact(()=>dialog.querySelector<HTMLButtonElement>('button.primary')!.click()); await new Promise(resolve => setTimeout(resolve, 0)); await wb.settled(); await e.idle(); const fontCalls = calls, formatted = e.getState().selectionTextFormat;
     await wb.executeCommand("undo"); await e.idle(); const undone = e.getState().selectionTextFormat.fontSize; await wb.executeCommand("redo"); await e.idle();
     calls = 0; await wb.executeCommand("paragraph-dialog"); const layout = wb.element.querySelector('dialog') as HTMLDialogElement;
-    const change = (label: string, value: string, type = "change") => { const field = layout.querySelector('[aria-label="' + label + '"]') as HTMLInputElement; field.value = value; field.dispatchEvent(new Event(type, { bubbles: true })); };
-    change("水平对齐", "justify"); change("列表类型", "number"); change("行距倍数", "1.5", "input"); change("段前间距（磅）", "6", "input"); change("段后间距（磅）", "8", "input"); change("文本自适应", "normal"); change("文本换行", "false"); change("垂直对齐", "ctr"); layout.querySelector<HTMLButtonElement>('button.primary')!.click(); await new Promise(resolve => setTimeout(resolve, 0)); await wb.settled(); await e.idle();
+    const change = (label: string, value: string, type = "change") => { const field = layout.querySelector('[aria-label="' + label + '"]') as HTMLInputElement; field.value = value; window.flushReact(()=>field.dispatchEvent(new Event(type, { bubbles: true }))); };
+    change("水平对齐", "justify"); change("列表类型", "number"); change("行距倍数", "1.5", "input"); change("段前间距（磅）", "6", "input"); change("段后间距（磅）", "8", "input"); change("文本自适应", "normal"); change("文本换行", "false"); change("垂直对齐", "ctr"); window.flushReact(()=>layout.querySelector<HTMLButtonElement>('button.primary')!.click()); await new Promise(resolve => setTimeout(resolve, 0)); await wb.settled(); await e.idle();
     const layoutCalls = calls, state = e.getState().selectionTextFormat, html = global.presentationWorkbenchAPI.slideNodeHtml(s.getSlide(chunk).roots[0], s.getSlide(chunk).projection);
     await wb.executeCommand("undo"); await e.idle(); const noList = !global.presentationWorkbenchAPI.slideNodeHtml(s.getSlide(chunk).roots[0], s.getSlide(chunk).projection).includes("<ol");
     await wb.dispose(); await s.dispose(); return { hiddenValidation, noPreviewMutation, max: size.max, step: size.step, spacingMin: interval.min, fontCalls, formatted, undone, layoutCalls, state, noList, html, failures };
@@ -225,12 +245,12 @@ it("keeps paragraph/list structure during Enter, Backspace, typing format and un
   await harness.page.waitForFunction(() => { const { instance: wb, session: s, id } = (window as unknown as Record<string, any>).dailyPpt; return s.getSlide(wb.editor.stage.activeChunkId).nodes.get(id).children.length === 1; });
   await harness.page.keyboard.press("Control+z");
   await harness.page.waitForFunction(() => { const { instance: wb, session: s, id } = (window as unknown as Record<string, any>).dailyPpt; return s.getSlide(wb.editor.stage.activeChunkId).nodes.get(id).children.length === 2; });
-  await harness.page.evaluate(() => { const e = (window as unknown as Record<string, any>).dailyPpt.instance.editor, p = e.stage.slide.querySelector('[contenteditable=true]').querySelectorAll('p')[1], text = p.querySelector('[data-office-font-role]').firstChild, range = document.createRange(); range.setStart(text, 1); range.collapse(true); const selection = e.stage.root.getSelection?.() ?? document.getSelection(); selection.removeAllRanges(); selection.addRange(range); });
+  await harness.page.evaluate(async () => { const e = (window as unknown as Record<string, any>).dailyPpt.instance.editor, p = e.stage.slide.querySelector('[contenteditable=true]').querySelectorAll('p')[1], text = p.querySelector('[data-office-font-role]').firstChild, range = document.createRange(); range.setStart(text, 1); range.collapse(true); const selection = e.stage.root.getSelection?.() ?? document.getSelection(); selection.removeAllRanges(); selection.addRange(range); window.flushReact(()=>document.dispatchEvent(new Event("selectionchange"))); await e.idle(); });
   const result = await harness.page.evaluate(async () => {
     const { instance: wb, session: s, id, failures } = (window as unknown as Record<string, any>).dailyPpt, e = wb.editor, chunk = e.stage.activeChunkId;
     await e.formatSelection({ bold: true, color: "#aabbcc" }); const beforeTyping = s.getSlide(chunk), root = e.stage.slide.querySelector('[contenteditable=true]');
-    root.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true })); const disabled = wb.commands().every((command: any) => !command.enabled); root.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true })); await e.idle();
-    root.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: (() => { const data = new DataTransfer(); data.setData("text/plain", "字"); return data; })() })); await e.idle();
+    window.flushReact(()=>root.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }))); const disabled = wb.commands().every((command: any) => !command.enabled); window.flushReact(()=>root.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }))); await e.idle();
+    window.flushReact(()=>root.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: (() => { const data = new DataTransfer(); data.setData("text/plain", "字"); return data; })() }))); await e.idle();
     const written = [...root.querySelectorAll("[data-office-font-role]")].find((node: Element) => node.textContent === "字"), typedStyle = written ? { bold: getComputedStyle(written).fontWeight, color: getComputedStyle(written).color } : null; const typed = s.getSlide(chunk).nodes.get(id).text, html = (window as unknown as Record<string, any>).presentationWorkbenchAPI.slideNodeHtml(s.getSlide(chunk).nodes.get(id), s.getSlide(chunk).projection), noTypingHistory = beforeTyping !== s.getSlide(chunk);
     await e.finishTextEdit(); await wb.executeCommand("undo"); await e.idle(); const undone = s.getSlide(chunk).nodes.get(id).text; await wb.dispose(); await s.dispose(); return { disabled, typed, html, undone, noTypingHistory, typedStyle, failures };
   });
@@ -239,13 +259,13 @@ it("keeps paragraph/list structure during Enter, Backspace, typing format and un
 
 it("previews C06 fonts/colors without source or history and restores exact mounted styles on close, IME and disposal", async () => {
   const result = await harness.page.evaluate(async () => {
-    const { instance: wb, session: s, failures } = await (window as unknown as Record<string, any>).createPresentationWorkbench(), e = wb.editor, id = await e.insertTextBox("Preview中文"); await e.idle(); e.select([id]);
+    const { instance: wb, session: s, failures } = await (window as unknown as Record<string, any>).createPresentationWorkbench(), e = wb.editor, id = await e.insertTextBox("Preview中文"); await e.idle(); window.flushReact(()=>e.select([id]));
     const before = s.getSlide(e.stage.activeChunkId), prior = [...(e.stage.slide as HTMLElement).querySelectorAll<HTMLElement>("[data-office-font-role]")].map(node => node.getAttribute("style"));
-    const toggle = (wb.element as HTMLElement).querySelector<HTMLButtonElement>('[aria-label="展开字体"]')!; toggle.click(); const option = [...(wb.element as HTMLElement).querySelectorAll<HTMLElement>('[role=option]')].find(node => node.textContent === "Liberation Serif")!; option.dispatchEvent(new PointerEvent("pointerenter")); const previewed = (e.stage.slide as HTMLElement).querySelector<HTMLElement>('[data-office-font-role]')!.style.fontFamily.includes("Liberation Serif"), untouched = before === s.getSlide(e.stage.activeChunkId);
-    toggle.click(); const restored = prior.every((style, i) => (e.stage.slide as HTMLElement).querySelectorAll<HTMLElement>('[data-office-font-role]')[i]!.getAttribute("style") === style);
-    const colors = (wb.element as HTMLElement).querySelector<HTMLButtonElement>('[aria-label="展开字体颜色"]')!; colors.click(); const swatch = (wb.element as HTMLElement).querySelector<HTMLElement>('[data-color="#4472c4"]')!; swatch.dispatchEvent(new PointerEvent("pointerenter")); const painted = (e.stage.slide as HTMLElement).querySelector<HTMLElement>('[data-office-font-role]')!.style.color;
-    e.element.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true })); const imeRestored = prior.every((style, i) => (e.stage.slide as HTMLElement).querySelectorAll<HTMLElement>('[data-office-font-role]')[i]!.getAttribute("style") === style);
-    colors.click(); await wb.dispose(); const clean = !wb.element.isConnected; await s.dispose(); return { previewed, untouched, restored, painted, imeRestored, clean, failures };
+    const toggle = (wb.element as HTMLElement).querySelector<HTMLButtonElement>('[aria-label="展开字体"]')!; window.flushReact(()=>toggle.click()); const option = [...(wb.element as HTMLElement).querySelectorAll<HTMLElement>('[role=option]')].find(node => node.textContent === "Liberation Serif")!; window.flushReact(()=>option.dispatchEvent(new PointerEvent("pointerover",{bubbles:true}))); const previewed = (e.stage.slide as HTMLElement).querySelector<HTMLElement>('[data-office-font-role]')!.style.fontFamily.includes("Liberation Serif"), untouched = before === s.getSlide(e.stage.activeChunkId);
+    window.flushReact(()=>toggle.click()); const restored = prior.every((style, i) => (e.stage.slide as HTMLElement).querySelectorAll<HTMLElement>('[data-office-font-role]')[i]!.getAttribute("style") === style);
+    const colors = (wb.element as HTMLElement).querySelector<HTMLButtonElement>('[aria-label="展开字体颜色"]')!; window.flushReact(()=>colors.click()); const swatch = (wb.element as HTMLElement).querySelector<HTMLElement>('[data-color="#4472c4"]')!; window.flushReact(()=>swatch.dispatchEvent(new PointerEvent("pointerover",{bubbles:true}))); const painted = (e.stage.slide as HTMLElement).querySelector<HTMLElement>('[data-office-font-role]')!.style.color;
+    window.flushReact(()=>e.element.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }))); const imeRestored = prior.every((style, i) => (e.stage.slide as HTMLElement).querySelectorAll<HTMLElement>('[data-office-font-role]')[i]!.getAttribute("style") === style);
+    window.flushReact(()=>colors.click()); await wb.dispose(); const clean = !wb.element.isConnected; await s.dispose(); return { previewed, untouched, restored, painted, imeRestored, clean, failures };
   });
   expect(result).toMatchObject({ previewed: true, untouched: true, restored: true, painted: "rgb(68, 114, 196)", imeRestored: true, clean: true, failures: [] });
 });
@@ -255,12 +275,12 @@ it("reads effective imported theme fonts/colors before text editing, reports rea
   const result = await harness.page.evaluate(async source => {
     const global = window as unknown as Record<string, any>, api = global.presentationWorkbenchAPI, office = global.presentationWorkbenchOffice;
     const store = new api.InMemoryChunkStore({ formatVersion: 2, documentId: "imported-theme", kind: "presentation", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} }); await office.importPptxToChunkedPackage(Uint8Array.from(source), store, { documentId: "imported-theme" });
-    const { instance: wb, session: s, failures } = await global.createPresentationWorkbench(undefined, { sourceStore: store }), e = wb.editor, chunk = e.stage.activeChunkId, id = s.getSlide(chunk).objects.find((o: any) => o.kind === "text").nodeId; e.select([id]); await e.idle();
+    const { instance: wb, session: s, failures } = await global.createPresentationWorkbench(undefined, { sourceStore: store }), e = wb.editor, chunk = e.stage.activeChunkId, id = s.getSlide(chunk).objects.find((o: any) => o.kind === "text").nodeId; window.flushReact(()=>e.select([id])); await e.idle();
     const inherited = e.getState().selectionTextFormat, notEditing = !e.getState().textEditing;
     await e.formatSelection({ ascii: '"Doffi Missing Font 29"', eastAsia: '"Doffi Missing Font 29"' }); await e.idle(); const missingSource = e.getState().selectionTextFormat.fontFamily, missing = e.stage.fonts.some((font: any) => font.requestedFamily === "Doffi Missing Font 29" && font.substituted);
-    (wb.element as HTMLElement).querySelector<HTMLButtonElement>('[aria-label="展开字体"]')!.click(); const missingBadge = [...(wb.element as HTMLElement).querySelectorAll<HTMLElement>('[role=option]')].some(node => node.textContent?.includes("Doffi Missing Font 29") && node.textContent.includes("缺失")); (wb.element as HTMLElement).querySelector<HTMLButtonElement>('[aria-label="展开字体"]')!.click(); await wb.executeCommand("undo"); await e.idle();
-    const other = await e.insertTextBox("Other中文"); await e.formatSelection({ fontSize: 18, ascii: '"Liberation Serif"', color: "#aabbcc" }); e.select([id, other]); await e.idle(); const mixed = e.getState().selectionTextFormat.mixed;
-    await wb.executeCommand("font-dialog"); const dialog = (wb.element as HTMLElement).querySelector<HTMLDialogElement>('dialog')!; for (const [label, value] of [["西文字体", "Liberation Serif"], ["中文字体", "Noto Serif CJK SC"], ["字号（磅）", "22.5"], ["字体颜色", "#123456"]]) { const input = dialog.querySelector<HTMLInputElement>('[aria-label="' + label + '"]')!; input.value = value!; input.dispatchEvent(new Event("input", { bubbles: true })); } dialog.querySelector<HTMLButtonElement>('button.primary')!.click(); await new Promise(resolve => setTimeout(resolve, 0)); await wb.settled(); await e.idle(); await wb.flush();
+    window.flushReact(()=>(wb.element as HTMLElement).querySelector<HTMLButtonElement>('[aria-label="展开字体"]')!.click()); const missingBadge = [...(wb.element as HTMLElement).querySelectorAll<HTMLElement>('[role=option]')].some(node => node.textContent?.includes("Doffi Missing Font 29") && node.textContent.includes("缺失")); window.flushReact(()=>(wb.element as HTMLElement).querySelector<HTMLButtonElement>('[aria-label="展开字体"]')!.click()); await wb.executeCommand("undo"); await e.idle();
+    const other = await e.insertTextBox("Other中文"); await e.formatSelection({ fontSize: 18, ascii: '"Liberation Serif"', color: "#aabbcc" }); window.flushReact(()=>e.select([id, other])); await e.idle(); const mixed = e.getState().selectionTextFormat.mixed;
+    await wb.executeCommand("font-dialog"); const dialog = (wb.element as HTMLElement).querySelector<HTMLDialogElement>('dialog')!; for (const [label, value] of [["西文字体", "Liberation Serif"], ["中文字体", "Noto Serif CJK SC"], ["字号（磅）", "22.5"], ["字体颜色", "#123456"]]) { const input = dialog.querySelector<HTMLInputElement>('[aria-label="' + label + '"]')!; window.setReactControlValue(input, value!); } window.flushReact(()=>dialog.querySelector<HTMLButtonElement>('button.primary')!.click()); await new Promise(resolve => setTimeout(resolve, 0)); await wb.settled(); await e.idle(); await wb.flush();
     const output = await office.exportChunkedPackageToPptx(store), reopened = new api.InMemoryChunkStore({ formatVersion: 2, documentId: "ui-native", kind: "presentation", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} }); await office.importPptxToChunkedPackage(output.bytes, reopened, { documentId: "ui-native" }); const again = api.createPresentationKernelSession({ actorId: "ui-native", store: reopened, clientOptions: { inlineFallback: true } }); await again.open(); const view = again.getSlide(again.loadedChunkIds[0]), html = view.roots.map((node: any) => api.slideNodeHtml(node, view.projection)).join(""); await again.dispose();
     await wb.dispose(); await s.dispose(); return { inherited, notEditing, missingSource, missing, missingBadge, mixed, html, bytes: Array.from(output.bytes) as number[], failures };
   }, native);
@@ -274,8 +294,8 @@ it("preserves 1.15 paragraph spacing when the dialog changes only alignment and 
   fixture.set("ppt/slides/slide1.xml", new TextEncoder().encode(xml.replace('<a:pPr>', '<a:pPr><a:lnSpc><a:spcPct val="115000"/></a:lnSpc>').replace('<a:noAutofit/>', '<a:normAutofit fontScale="50000" lnSpcReduction="25000"/>')));
   const result = await harness.page.evaluate(async source => {
     const global = window as unknown as Record<string, any>, api = global.presentationWorkbenchAPI, store = new api.InMemoryChunkStore({ formatVersion: 2, documentId: "native-spacing", kind: "presentation", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} }); await global.presentationWorkbenchOffice.importPptxToChunkedPackage(Uint8Array.from(source), store, { documentId: "native-spacing" });
-    const { instance: wb, session: s, failures } = await global.createPresentationWorkbench(undefined, { sourceStore: store }), e = wb.editor, chunk = e.stage.activeChunkId, id = s.getSlide(chunk).objects.find((object: any) => object.kind === "text").nodeId; e.select([id]); await e.idle(); await e.beginTextEdit(id); const surface = e.stage.slide.querySelector('[contenteditable=true]'), selected = document.createRange(); selected.selectNodeContents(surface); const nativeSelection = e.stage.root.getSelection?.() ?? document.getSelection(); nativeSelection.removeAllRanges(); nativeSelection.addRange(selected); await e.formatSelection({ fontSize: 30 }); await e.idle(); const scaledFont = parseFloat(getComputedStyle(surface.querySelector('[data-office-font-role]')).fontSize);
-    await wb.executeCommand("paragraph-dialog"); const dialog = (wb.element as HTMLElement).querySelector<HTMLDialogElement>('dialog')!, field = dialog.querySelector<HTMLInputElement>('[aria-label="行距倍数"]')!, before = field.value, alignment = dialog.querySelector<HTMLSelectElement>('[aria-label="水平对齐"]')!; alignment.value = "right"; alignment.dispatchEvent(new Event("change")); dialog.querySelector<HTMLButtonElement>('button.primary')!.click(); await new Promise(resolve => setTimeout(resolve, 0)); await wb.settled(); await e.idle();
+    const { instance: wb, session: s, failures } = await global.createPresentationWorkbench(undefined, { sourceStore: store }), e = wb.editor, chunk = e.stage.activeChunkId, id = s.getSlide(chunk).objects.find((object: any) => object.kind === "text").nodeId; window.flushReact(()=>e.select([id])); await e.idle(); await e.beginTextEdit(id); const surface = e.stage.slide.querySelector('[contenteditable=true]'), selected = document.createRange(); selected.selectNodeContents(surface); const nativeSelection = e.stage.root.getSelection?.() ?? document.getSelection(); nativeSelection.removeAllRanges(); nativeSelection.addRange(selected); await e.formatSelection({ fontSize: 30 }); await e.idle(); const scaledFont = parseFloat(getComputedStyle(surface.querySelector('[data-office-font-role]')).fontSize);
+    await wb.executeCommand("paragraph-dialog"); const dialog = (wb.element as HTMLElement).querySelector<HTMLDialogElement>('dialog')!, field = dialog.querySelector<HTMLInputElement>('[aria-label="行距倍数"]')!, before = field.value, alignment = dialog.querySelector<HTMLSelectElement>('[aria-label="水平对齐"]')!; alignment.value = "right"; window.flushReact(()=>alignment.dispatchEvent(new Event("change",{bubbles:true}))); window.flushReact(()=>dialog.querySelector<HTMLButtonElement>('button.primary')!.click()); await new Promise(resolve => setTimeout(resolve, 0)); await wb.settled(); await e.idle();
     const accepted = !dialog.isConnected, paragraph = e.getState().selectionTextFormat, priorObject = s.getSlide(chunk).nodes.get(id).properties.object;
     await e.setParagraphAndTextLayout({ textBox: { autoFit: "none", wrap: false, anchor: "b" } }); await e.idle(); const liveLayout = { sameInput: surface === e.stage.slide.querySelector('[contenteditable=true]'), anchor: surface.style.justifyContent, wrap: surface.style.whiteSpace, font: parseFloat(getComputedStyle(surface.querySelector('[data-office-font-role]')).fontSize) }; const cleared = s.getSlide(chunk).nodes.get(id).properties.object.text, scale = Number(e.stage.objectElement(id).querySelector('[data-presentation-text-object]').dataset.presentationFontScale); await wb.executeCommand("undo"); await e.idle(); const restored = s.getSlide(chunk).nodes.get(id).properties.object.text; await wb.dispose(); await s.dispose(); return { before, accepted, paragraph, priorObject, cleared, scale, restored, scaledFont, liveLayout, failures };
   }, Array.from(writeDocumentZip(fixture, { container: "opc" })));
@@ -321,10 +341,10 @@ it("loads late authorized fonts before direct combo and dialog commits while pre
  const input=e.stage.slide.querySelector('[contenteditable=true]'),stage=e.stage.element;let first=0,second=0;const bytes=await fetch('/fonts/sans-regular.woff2').then(r=>r.arrayBuffer());
  const fonts=[{family:'P05 Late Combo',aliases:[],load:async()=>{first++;return bytes}},{family:'P05 Late Dialog',aliases:[],load:async()=>{second++;return bytes}}];
  w.update({fonts});await w.settled();const before={first,second};
- const range=document.createRange();range.selectNodeContents(input);document.getSelection().removeAllRanges();document.getSelection().addRange(range);input.dispatchEvent(new Event('selectionchange',{bubbles:true}));document.dispatchEvent(new Event('selectionchange'));
- const combo=w.element.querySelector('input[aria-label="字体"]');combo.value='P05 Late Combo';combo.dispatchEvent(new Event('input',{bubbles:true}));combo.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));await w.settled();
+ const range=document.createRange();range.selectNodeContents(input);document.getSelection().removeAllRanges();document.getSelection().addRange(range);window.flushReact(()=>input.dispatchEvent(new Event('selectionchange',{bubbles:true})));window.flushReact(()=>document.dispatchEvent(new Event('selectionchange')));
+ const combo=w.element.querySelector('input[aria-label="字体"]');window.setReactControlValue(combo, 'P05 Late Combo');window.flushReact(()=>combo.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true})));await w.settled();
  const afterCombo={first,second,loaded:document.fonts.check('18pt "P05 Late Combo"'),family:e.getState().textEditing.ascii,same:input===e.stage.slide.querySelector('[contenteditable=true]')};
- await w.executeCommand('font-dialog');const dialog=w.element.querySelector('dialog'),field=dialog.querySelector('[aria-label="西文字体"]');field.value='P05 Late Dialog';field.dispatchEvent(new Event('input',{bubbles:true}));dialog.querySelector('.wb-dialog-footer button:last-child').click();await new Promise(r=>setTimeout(r,0));await w.settled();
+ await w.executeCommand('font-dialog');const dialog=w.element.querySelector('dialog'),field=dialog.querySelector('[aria-label="西文字体"]');window.setReactControlValue(field, 'P05 Late Dialog');window.flushReact(()=>dialog.querySelector('.wb-dialog-footer button:last-child').click());await new Promise(r=>setTimeout(r,0));await w.settled();
  const afterDialog={first,second,loaded:document.fonts.check('18pt "P05 Late Dialog"'),family:e.getState().textEditing.ascii,same:input===e.stage.slide.querySelector('[contenteditable=true]')&&stage===e.stage.element};await w.dispose();await s.dispose();return {before,afterCombo,afterDialog,failures};
 })()`);
   expect(result).toMatchObject({ before: { first: 0, second: 0 }, afterCombo: { first: 1, second: 0, loaded: true, family: "P05 Late Combo", same: true }, afterDialog: { first: 1, second: 1, loaded: true, family: "P05 Late Dialog", same: true }, failures: [] });
@@ -332,26 +352,255 @@ it("loads late authorized fonts before direct combo and dialog commits while pre
 
 it("rejects a pending font command when its selected object changes during authorized font loading", async () => {
   const result = await harness.page.evaluate<Record<string, any>>(String.raw`(async()=>{
- const {instance:w,session:s,failures}=await window.createPresentationWorkbench(),e=w.editor,a=await e.insertTextBox('first'),b=await e.insertTextBox('second');await e.idle();e.select([a]);
+ const {instance:w,session:s,failures}=await window.createPresentationWorkbench(),e=w.editor,a=await e.insertTextBox('first'),b=await e.insertTextBox('second');await e.idle();window.flushReact(()=>e.select([a]));
  const bytes=await fetch('/fonts/sans-regular.woff2').then(r=>r.arrayBuffer());let loaded,release;const waiting=new Promise(r=>loaded=r),gate=new Promise(r=>release=r);
  w.update({fonts:[{family:'P05 Delayed Font',aliases:[],load:async()=>{loaded();await gate;return bytes}}]});await w.settled();const prior=s.getSlide(e.stage.activeChunkId);
- const pending=e.formatSelection({ascii:'"P05 Delayed Font"'}).then(()=>'',error=>error.code);await waiting;e.select([b]);release();const code=await pending;await e.idle();const unchanged=s.getSlide(e.stage.activeChunkId)===prior;await w.dispose();await s.dispose();return {code,unchanged,failures};
+ const pending=e.formatSelection({ascii:'"P05 Delayed Font"'}).then(()=>'',error=>error.code);await waiting;window.flushReact(()=>e.select([b]));release();const code=await pending;await e.idle();const unchanged=s.getSlide(e.stage.activeChunkId)===prior;await w.dispose();await s.dispose();return {code,unchanged,failures};
 })()`);
   expect(result).toEqual({ code: "RevisionConflict", unchanged: true, failures: [] });
 });
 
 
 it("provides sub/superscript and split underlines with V1 large size steps and PPTX reopen",async()=>{
- const result=await harness.page.evaluate(async()=>{const global=window as any,{instance:w,session:s,store,failures}=await global.createPresentationWorkbench(),e=w.editor,id=await e.insertTextBox("V1 format");e.select([id]);await e.formatSelection({fontSize:105});await w.executeCommand("increase-font-size");const grown=e.getState().selectionTextFormat.fontSize;await w.executeCommand("decrease-font-size");const shrunk=e.getState().selectionTextFormat.fontSize;await w.executeCommand("text-sub");const sub=w.commands().find((c:any)=>c.id==="text-sub").active;await w.executeCommand("text-super");const superState=w.commands().find((c:any)=>c.id==="text-super").active,subCleared=!w.commands().find((c:any)=>c.id==="text-sub").active;await w.executeCommand("underline-double");const underline=w.commands().find((c:any)=>c.id==="underline-double").active;w.element.querySelector('[aria-label="下划线线型"]').click();const labels=[...w.element.querySelector('[role="menu"][aria-label="下划线线型"]').querySelectorAll("button")].map((b:any)=>b.textContent);w.element.querySelector('[aria-label="下划线线型"]').click();await w.flush();const office=global.presentationWorkbenchOffice,output=await office.exportChunkedPackageToPptx(store),reopened=new global.presentationWorkbenchAPI.InMemoryChunkStore({formatVersion:2,documentId:"ribbon-v1-reopen",kind:"presentation",outline:[],chunkIndex:{},assetIndex:{},versionVector:{}});await office.importPptxToChunkedPackage(output.bytes,reopened,{documentId:"ribbon-v1-reopen"});const again=global.presentationWorkbenchAPI.createPresentationKernelSession({actorId:"read-v1",store:reopened,clientOptions:{inlineFallback:true}});await again.open();const view=again.getSlide(again.loadedChunkIds[0]),html=view.roots.map((node:any)=>global.presentationWorkbenchAPI.slideNodeHtml(node,view.projection)).join("");const textId=view.objects.find((o:any)=>o.kind==="text").nodeId;await again.dispose();await w.dispose();await s.dispose();const mounted=await global.createPresentationWorkbench(undefined,{sourceStore:reopened});mounted.instance.editor.select([textId]);await mounted.instance.editor.idle();const reopenedActive=mounted.instance.commands().find((c:any)=>c.id==="text-super").active;await mounted.instance.dispose();await mounted.session.dispose();return{grown,shrunk,sub,superState,subCleared,underline,labels,html,reopenedActive,failures};});
+ const result=await harness.page.evaluate(async()=>{const global=window as any,{instance:w,session:s,store,failures}=await global.createPresentationWorkbench(),e=w.editor,id=await e.insertTextBox("V1 format");window.flushReact(()=>e.select([id]));await e.formatSelection({fontSize:105});await w.executeCommand("increase-font-size");const grown=e.getState().selectionTextFormat.fontSize;await w.executeCommand("decrease-font-size");const shrunk=e.getState().selectionTextFormat.fontSize;await w.executeCommand("text-sub");const sub=w.commands().find((c:any)=>c.id==="text-sub").active;await w.executeCommand("text-super");const superState=w.commands().find((c:any)=>c.id==="text-super").active,subCleared=!w.commands().find((c:any)=>c.id==="text-sub").active;await w.executeCommand("underline-double");const underline=w.commands().find((c:any)=>c.id==="underline-double").active;window.flushReact(()=>w.element.querySelector('[aria-label="下划线线型"]').click());const labels=[...w.element.querySelector('[role="menu"][aria-label="下划线线型"]').querySelectorAll("button")].map((b:any)=>b.textContent);window.flushReact(()=>w.element.querySelector('[aria-label="下划线线型"]').click());await w.flush();const office=global.presentationWorkbenchOffice,output=await office.exportChunkedPackageToPptx(store),reopened=new global.presentationWorkbenchAPI.InMemoryChunkStore({formatVersion:2,documentId:"ribbon-v1-reopen",kind:"presentation",outline:[],chunkIndex:{},assetIndex:{},versionVector:{}});await office.importPptxToChunkedPackage(output.bytes,reopened,{documentId:"ribbon-v1-reopen"});const again=global.presentationWorkbenchAPI.createPresentationKernelSession({actorId:"read-v1",store:reopened,clientOptions:{inlineFallback:true}});await again.open();const view=again.getSlide(again.loadedChunkIds[0]),html=view.roots.map((node:any)=>global.presentationWorkbenchAPI.slideNodeHtml(node,view.projection)).join("");const textId=view.objects.find((o:any)=>o.kind==="text").nodeId;await again.dispose();await w.dispose();await s.dispose();const mounted=await global.createPresentationWorkbench(undefined,{sourceStore:reopened});window.flushReact(()=>mounted.instance.editor.select([textId]));await mounted.instance.editor.idle();const reopenedActive=mounted.instance.commands().find((c:any)=>c.id==="text-super").active;await mounted.instance.dispose();await mounted.session.dispose();return{grown,shrunk,sub,superState,subCleared,underline,labels,html,reopenedActive,failures};});
  expect(result).toMatchObject({grown:110,shrunk:100,sub:true,superState:true,subCleared:true,underline:true,reopenedActive:true,failures:[]});for(const label of ["单线","双线","点线","虚线","无","其他下划线…"])expect(result.labels.some(value=>value.includes(label))).toBe(true);expect(result.html).toContain("vertical-align:30%");expect(result.html).toContain("text-decoration-style:double");expect(harness.errors).toEqual([]);
 });
 
-it("keeps new dialog previews after an old queued close and leaves mixed spacing menus inactive", async () => {
+it("keeps new dialog previews after an old queued close and leaves mixed spacing fields untouched", async () => {
   const result = await harness.page.evaluate(async () => {
     const { instance: wb, session: s, failures } = await (window as any).createPresentationWorkbench(), e = wb.editor;
-    const a = await e.insertTextBox("preview"); await e.formatSelection({ letterSpacing: 0 }); const b = await e.insertTextBox("other"); await e.formatSelection({ letterSpacing: 3 }); e.select([a, b]); await e.idle();
-    wb.element.querySelector('[aria-label="字符间距"]').click(); const inactive = !wb.element.querySelector('[role=menu] [aria-checked="true"]'); e.element.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
-    e.select([a]); await e.idle(); await wb.executeCommand("font-dialog"); const first = wb.element.querySelector("dialog"); first.dispatchEvent(new Event("cancel", { cancelable: true })); await wb.executeCommand("font-dialog"); const next = wb.element.querySelector("dialog"), size = next.querySelector('[aria-label="字号（磅）"]'); size.value = "26"; size.dispatchEvent(new Event("input", { bubbles: true }));
-    const leaf = e.stage.slide.querySelector('[data-office-font-role]'), preview = leaf.style.fontSize; await new Promise(yes => setTimeout(yes, 40)); const retained = leaf.style.fontSize === preview, newDialog = !first.isConnected && next.open; next.dispatchEvent(new Event("cancel", { cancelable: true })); await wb.dispose(); await s.dispose(); return { inactive, retained, newDialog, preview, failures };
+    const a = await e.insertTextBox("preview"); await e.formatSelection({ letterSpacing: 0 }); const b = await e.insertTextBox("other"); await e.formatSelection({ letterSpacing: 3 }); window.flushReact(()=>e.select([a, b])); await e.idle();
+    await wb.executeCommand("font-dialog"); const mixedDialog=wb.element.querySelector("dialog"),spacing=mixedDialog.querySelector('[aria-label="间距（磅）"]'),inactive=spacing.value===""&&spacing.dataset.mixed==="true"; window.flushReact(()=>mixedDialog.dispatchEvent(new Event("cancel",{cancelable:true})));
+    window.flushReact(()=>e.select([a])); await e.idle(); await wb.executeCommand("font-dialog"); const first = wb.element.querySelector("dialog"); window.flushReact(()=>first.dispatchEvent(new Event("cancel", { cancelable: true }))); await wb.executeCommand("font-dialog"); const next = wb.element.querySelector("dialog"), size = next.querySelector('[aria-label="字号（磅）"]'); window.setReactControlValue(size, "26");
+    const leaf = e.stage.slide.querySelector('[data-office-font-role]'), preview = leaf.style.fontSize; await new Promise(yes => setTimeout(yes, 40)); const retained = leaf.style.fontSize === preview, newDialog = !first.isConnected && next.open; window.flushReact(()=>next.dispatchEvent(new Event("cancel", { cancelable: true }))); await wb.dispose(); await s.dispose(); return { inactive, retained, newDialog, preview, failures };
   }); expect(result).toMatchObject({ inactive: true, retained: true, newDialog: true, preview: "26pt", failures: [] }); expect(harness.errors).toEqual([]);
+});
+
+it("restores the compact V1 ribbon geometry without clipping contextual controls", async () => {
+  const result = await harness.page.evaluate(async () => {
+    const { instance: wb, session, failures } = await (window as any).createPresentationWorkbench(), editor = wb.editor;
+    const height = wb.element.querySelector(".wb-ribbon").getBoundingClientRect().height;
+    const fieldsets = wb.element.querySelectorAll(".wb-ribbon fieldset").length;
+    await editor.insertTable(2, 2); await editor.idle(); await wb.settled(); wb.setTab("table-layout");
+    const panel = wb.element.querySelector('[role="tabpanel"]:not([hidden])'), bounds = wb.element.querySelector(".wb-ribbon").getBoundingClientRect();
+    const clipped = Array.from(panel.querySelectorAll("button,input,select")).filter((node: any) => { const rect = node.getBoundingClientRect(); return rect.height > 0 && (rect.top < bounds.top || rect.bottom > bounds.bottom); }).length;
+    const tableVisible = !wb.element.querySelector('[role="tab"][id$="table-layout"]').hidden;
+    window.flushReact(()=>editor.select([])); await wb.settled(); const tableHidden = wb.element.querySelector('[role="tab"][id$="table-layout"]').hidden;
+    await wb.dispose(); await session.dispose(); return { height, fieldsets, clipped, tableVisible, tableHidden, failures };
+  });
+  expect(result.height).toBeLessThanOrEqual(90); expect(result).toMatchObject({ fieldsets: 0, clipped: 0, tableVisible: true, tableHidden: true, failures: [] }); expect(harness.errors).toEqual([]);
+});
+
+it("replaces a disposed host session without reading it during React render", async () => {
+  const result = await harness.page.evaluate(async () => {
+    const global = window as any,
+      first = await global.createPresentationWorkbench(),
+      secondHost = document.createElement("div");
+    secondHost.style.cssText = "width:800px;height:600px";
+    document.body.append(secondHost);
+    const second = await global.createPresentationWorkbench(secondHost);
+    await second.instance.dispose();
+    const oldEditor = first.instance.editor;
+    await first.session.dispose();
+    let staleReads = 0,
+      next: any;
+    first.session.getStyles = () => {
+      staleReads++;
+      throw new Error("Disposed session read from render");
+    };
+    first.session.getSlide = () => {
+      staleReads++;
+      throw new Error("Disposed session slide read from render");
+    };
+    first.instance.update({
+      session: second.session,
+      onWorkbenchChange: (handle: any) => {
+        if (handle) next = handle;
+      },
+    });
+    await next.ready;
+    const replaced =
+      next.editor !== oldEditor && next.editor.session === second.session;
+    await first.instance.dispose();
+    await second.session.dispose();
+    secondHost.remove();
+    return {
+      replaced,
+      staleReads,
+      failures: [...first.failures, ...second.failures],
+    };
+  });
+  expect(result).toEqual({ replaced: true, staleReads: 0, failures: [] });
+  expect(harness.errors).toEqual([]);
+});
+
+it("distinguishes slide and arrangement actions, maps table deletes and stacks file rows", async () => {
+  const result = await harness.page.evaluate(async () => {
+    const {
+        instance: wb,
+        session,
+        failures,
+      } = await (window as any).createPresentationWorkbench(),
+      root = wb.element;
+    const paths = (ids: string[]) =>
+      ids.map((id) =>
+        root
+          .querySelector('button[data-command-id="' + id + '"] path')
+          ?.getAttribute("d"),
+      );
+    const slides = paths(["slide-up", "slide-down"]);
+    (root.querySelector('button[aria-label="排列"]') as HTMLButtonElement).click();
+    await wb.settled();
+    const arrange = paths([
+        "front",
+        "back",
+        "forward",
+        "backward",
+        "group",
+        "ungroup",
+      ]);
+    wb.setTab("file");
+    await wb.settled();
+    const rows = [
+        ...root.querySelectorAll('[id$="panel-file"] .ribbon-icon-row'),
+      ].map((row: any) => row.getBoundingClientRect().top),
+      labels = [
+        ...root.querySelectorAll(
+          '[id$="panel-file"] .ribbon-tool > span:last-child',
+        ),
+      ].every((node: any) => getComputedStyle(node).display !== "none");
+    await wb.editor.insertTable(2, 2);
+    await wb.editor.idle();
+    await wb.settled();
+    wb.setTab("table-layout");
+    const deletes = paths(["table-delete-row", "table-delete-column"]);
+    await wb.dispose();
+    await session.dispose();
+    return { slides, arrange, rows, labels, deletes, failures };
+  });
+  for (const paths of [result.slides, result.arrange, result.deletes]) {
+    expect(paths.every(Boolean)).toBe(true);
+    expect(new Set(paths).size).toBe(paths.length);
+  }
+  expect(result.rows).toHaveLength(2);
+  expect(result.rows[1]).toBeGreaterThan(result.rows[0]!);
+  expect(result.labels).toBe(true);
+  expect(result.failures).toEqual([]);
+  expect(harness.errors).toEqual([]);
+});
+
+it("MAC-CHROME-PPT keeps native Home dimensions, fits the slide and exits via the show controls", async () => {
+  const page=harness.page;
+  await page.evaluate(async () => {
+    const w=window as any;
+    w.current=await w.createPresentationWorkbench();
+    w.current.instance.editor.stage.setZoom(2);
+  });
+  await checkMacOfficeChrome(page);
+  await page.getByRole("button",{name:"幻灯片适应窗口",exact:true}).click();
+  await expect.poll(()=>page.evaluate(()=>(window as any).current.instance.editor.stage.scale)).not.toBe(2);
+  await page.getByRole("button",{name:"从当前幻灯片放映",exact:true}).click();
+  const toolbar=page.getByRole("toolbar",{name:"幻灯片放映",exact:true});
+  await toolbar.waitFor({timeout:3000});
+  expect(await toolbar.getByRole("button",{name:"下一张"}).isDisabled()).toBe(true);
+  const layout = await toolbar.evaluate(element => {
+    const buttons = [...element.querySelectorAll("button")];
+    const exit = buttons.find(b => b.textContent === "退出放映")!;
+    const style = getComputedStyle(exit);
+    const stage = (window as any).current.instance.editor.stage.element.getBoundingClientRect();
+    return {
+      color: style.color, background: style.backgroundColor,
+      above: exit.getBoundingClientRect().bottom <= stage.top,
+      below: buttons.filter(b => b !== exit).every(b => b.getBoundingClientRect().top >= stage.bottom),
+      width: stage.width, height: stage.height,
+    };
+  });
+  expect(layout).toMatchObject({ color: "rgb(255, 255, 255)", background: "rgb(38, 57, 84)", above: true, below: true });
+  expect(layout.width).toBeGreaterThan(0);
+  expect(layout.height).toBeGreaterThan(0);
+  await toolbar.getByRole("button",{name:"退出放映"}).click();
+  await page.waitForFunction(()=>!document.fullscreenElement);
+  expect(await page.evaluate(()=>(window as any).current.instance.editor.getState().presenting)).toBe(false);
+});
+
+it("keeps an unmappable real IME conflict visible after thumbnails refresh and rejects the stale composition", async () => {
+  const { page } = harness;
+  await page.evaluate(async () => {
+    const w = window as any, current = w.ime = await w.createPresentationWorkbench(undefined, { onError: undefined });
+    const e = current.instance.editor, nodeId = await e.insertTextBox("AB");
+    current.target = { chunkId: e.stage.activeChunkId, nodeId };
+    await e.beginTextEdit(nodeId);
+  });
+  const cdp = await page.context().newCDPSession(page);
+  const source = () => page.evaluate(async () => {
+    const { session, target, instance } = (window as any).ime;
+    await instance.editor.idle(); return session.getSlide(target.chunkId).nodes.get(target.nodeId).text;
+  });
+  try {
+    await page.keyboard.press("End");
+    await cdp.send("Input.imeSetComposition", { text: "中", selectionStart: 1, selectionEnd: 1 });
+    expect(await source()).toBe("AB");
+    await cdp.send("Input.insertText", { text: "中文" });
+    expect(await source()).toBe("AB中文");
+    await cdp.send("Input.imeSetComposition", { text: "迟到", selectionStart: 2, selectionEnd: 2 });
+    await page.evaluate(async () => {
+      const { target, session } = (window as any).ime;
+      const canvas = document.querySelector<HTMLCanvasElement>(".presentation-v3-thumbnails canvas")!;
+      const context = canvas.getContext("2d")!, draw = context.drawImage.bind(context);
+      context.drawImage = ((...args: Parameters<typeof draw>) => {
+        draw(...args); canvas.dataset.refreshed = "true";
+      }) as typeof draw;
+      await session.replaceText(target, 0, 4, "已替换");
+    });
+    await cdp.send("Input.insertText", { text: "迟到" });
+    expect(await source()).toBe("已替换");
+    await page.evaluate(async () => {
+      const { instance } = (window as any).ime;
+      await instance.settled();
+    });
+    await page.locator(".presentation-v3-thumbnails canvas[data-refreshed]").first().waitFor({ state: "visible", timeout: 5000 });
+    await expect.poll(() => page.getByRole("alert").allTextContents()).toEqual([expect.stringContaining("输入期间文档已变化")]);
+    await page.evaluate(() => (window as any).ime.instance.editor.finishTextEdit());
+    expect(await source()).toBe("已替换");
+  } finally {
+    await cdp.detach();
+    await page.evaluate(async () => { const { instance, session } = (window as any).ime; await instance.dispose(); await session.dispose(); });
+  }
+});
+
+it("changes the selected text box glyphs with the font field and restores them on Undo and Redo", async () => {
+  const { page } = harness;
+  await page.evaluate(async () => {
+    const w = window as any;
+    const fonts = [{ family: "FandolKai", aliases: [], load: async () => (await fetch("/fonts/serif-regular.woff2")).arrayBuffer() }];
+    const current = w.glyph = await w.createPresentationWorkbench(undefined, { fonts, stage: { fonts } });
+    const e = current.instance.editor;
+    current.id = await e.insertTextBox("项目进展");
+    await e.idle();
+  });
+  const shot = async () => {
+    const box = await page.evaluate(async () => {
+      const { instance, id } = (window as any).glyph;
+      await instance.editor.idle(); await document.fonts.ready;
+      const node = instance.editor.stage.objectElement(id).querySelector(".presentation-v3-text");
+      const { x, y, width, height } = node.getBoundingClientRect();
+      return { clip: { x, y, width, height }, text: node.textContent };
+    });
+    expect(box.text).toBe("项目进展");
+    return page.screenshot({ clip: box.clip });
+  };
+  try {
+    const font = page.getByRole("combobox", { name: "字体", exact: true });
+    const before = await shot();
+    await font.fill("FandolKai", { timeout: 5000 }); await font.press("Enter");
+    await expect.poll(() => font.inputValue()).toBe("FandolKai");
+    const formatted = await shot(); expect(formatted.equals(before)).toBe(false);
+    await page.evaluate(() => (window as any).glyph.instance.executeCommand("undo"));
+    expect((await shot()).equals(before)).toBe(true);
+    await page.evaluate(() => (window as any).glyph.instance.executeCommand("redo"));
+    expect((await shot()).equals(formatted)).toBe(true);
+    expect(await font.inputValue()).toBe("FandolKai");
+  } finally {
+    await page.evaluate(async () => { const { instance, session } = (window as any).glyph; await instance.dispose(); await session.dispose(); });
+  }
 });

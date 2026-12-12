@@ -3,6 +3,7 @@ import type { DeepReadonly, PresentationCasReference, PresentationGeometry, Pres
 
 export interface PresentationV3SceneObject {
   readonly definition: DeepReadonly<PresentationObject>;
+  readonly inheritedShape?: Extract<DeepReadonly<PresentationObject>, { kind: "geometry" }>;
   readonly node: SlideNodeView;
   readonly geometry: PresentationGeometry;
   readonly source: SourceStyleNode;
@@ -13,6 +14,7 @@ export interface PresentationV3Scene {
   readonly view: SlideChunkView;
   readonly width: number;
   readonly height: number;
+  readonly slideNumber?: number;
   readonly objects: readonly PresentationV3SceneObject[];
   readonly source: SourceStyleNode;
   readonly background?: PresentationCasReference;
@@ -91,7 +93,9 @@ export class PresentationV3SceneBuilder {
       };
       node.children.forEach(child => addSources(child, source));
       const children = definition.kind === "group" ? node.children.filter(c => objects.has(c.nodeId)).map(child => build(child, inherited, source)) : [];
-      return { definition, node, source, geometry, inherited, children };
+      const inheritedShape = definition.kind === "text" && definition.placeholder
+        ? [...chain].reverse().map(proto => objects.get(proto.nodeId)).find(item => item?.kind === "geometry") : undefined;
+      return { definition, node, source, geometry, inherited, children, ...(inheritedShape?.kind === "geometry" ? { inheritedShape } : {}) };
     };
     const inherited: PresentationV3SceneObject[] = [];
     if (view.descriptor.slide.showMasterShapes !== false) {
@@ -113,7 +117,9 @@ export class PresentationV3SceneBuilder {
     const background = backgroundNode ? backgroundNode.properties.asset as unknown as PresentationCasReference | undefined ?? this.currentStyles.presentation.assets[backgroundNode.attributes.src ?? ""] : undefined;
     const own = surface(slideNode).map(node => { const definition = objects.get(node.nodeId)!; return build(node, false, rootSource,
       [prototype(masterNode, definition, "master"), prototype(layoutNode, definition, "layout")].filter((n): n is SlideNodeView => !!n)); });
-    return { view, width: metadata.size.width, height: metadata.size.height, objects: [...inherited, ...own], source: rootSource, ...(background ? { background } : {}), resolver: this.resolver, sources,
+    const ordered = this.currentStyles.presentation.slides.filter(slide => !slide.deleted).slice().sort((a, b) => a.position < b.position ? -1 : a.position > b.position ? 1 : a.chunkId.localeCompare(b.chunkId));
+    const slideNumber = (metadata.firstSlideNumber ?? 1) + ordered.findIndex(slide => slide.chunkId === view.chunkId);
+    return { view, width: metadata.size.width, height: metadata.size.height, slideNumber, objects: [...inherited, ...own], source: rootSource, ...(background ? { background } : {}), resolver: this.resolver, sources,
       charts: [...metadata.charts, ...(view.records.charts as unknown as PresentationMetadata["charts"] ?? [])], dataSets: [...metadata.dataSets, ...(view.records.dataSets as unknown as PresentationMetadata["dataSets"] ?? [])] };
   }
 }

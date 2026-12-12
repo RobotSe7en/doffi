@@ -130,7 +130,6 @@ export function wordRunWidthLayout(document: Document, limits: Readonly<RenderLi
             boundary.className = "sdk-word-kinsoku-boundary";
             boundary.contentEditable = "false";
             boundary.style.cssText = "font-size:0;line-height:0;letter-spacing:0";
-            boundary.textContent = "\u2060";
             target.parentNode!.insertBefore(boundary, target);
           }
         }

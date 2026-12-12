@@ -30,7 +30,7 @@ export class WordV3Annotations {
   private readonly bodyChunks = new Map<string, string>();
   private hadHighlights = false;
   constructor(readonly session: WordKernelSession, readonly canvas: VirtualizedWordCanvas, readonly selection: WordV3Selection,
-    private readonly run: <T>(work: () => Promise<T>) => Promise<T>, private readonly editable: () => boolean, private readonly error: (error: unknown) => void) {
+    private readonly run: <T>(work: () => Promise<T>) => Promise<T>, private readonly editable: () => boolean, private readonly error: (error: unknown) => void, private readonly showNewAnnotationButton: boolean = true) {
     const document = canvas.element.ownerDocument;
     this.element = document.createElement("div"); this.element.dataset.wordV3Annotations = "";
     this.element.contentEditable = "false"; this.element.style.cssText = "position:absolute;inset:0;pointer-events:none;z-index:7";
@@ -38,10 +38,11 @@ export class WordV3Annotations {
     this.highlights.style.cssText = "position:absolute;left:0;top:0;pointer-events:none";
     this.markers = document.createElement("div");
     this.toolbar = document.createElement("button"); this.toolbar.type = "button"; this.toolbar.textContent = "新建批注"; this.toolbar.dataset.wordV3NewAnnotation = "";
+    this.toolbar.hidden = !this.showNewAnnotationButton || !this.editable();
     this.toolbar.style.cssText = "position:absolute;right:16px;pointer-events:auto";
     this.toolbar.addEventListener("pointerdown", event => event.preventDefault()); this.toolbar.addEventListener("click", () => this.openComposer());
     this.thread = document.createElement("aside"); this.thread.dataset.wordV3AnnotationThread = ""; this.thread.setAttribute("aria-label", "批注线程");
-    this.thread.style.cssText = "position:absolute;right:16px;width:260px;max-height:360px;overflow:auto;padding:10px;background:white;border:1px solid #b6bac6;box-shadow:0 3px 12px #0002;pointer-events:auto;font:13px sans-serif";
+    this.thread.style.cssText = "position:absolute;right:calc(16px + var(--doffi-word-thread-offset,0px));width:260px;max-height:360px;overflow:auto;padding:10px;background:white;border:1px solid #b6bac6;box-shadow:0 3px 12px #0002;pointer-events:auto;font:13px sans-serif";
     this.messages = document.createElement("div"); this.messages.style.cssText = "white-space:pre-wrap;overflow-wrap:break-word";
     this.composer = document.createElement("textarea"); this.composer.dataset.wordV3AnnotationReply = ""; this.composer.setAttribute("aria-label", "批注内容或回复"); this.composer.style.cssText = "box-sizing:border-box;width:100%;min-height:60px";
     this.submit = document.createElement("button"); this.submit.type = "button"; this.submit.textContent = "发送";
@@ -51,6 +52,12 @@ export class WordV3Annotations {
     const close = document.createElement("button"); close.type = "button"; close.textContent = "关闭"; close.addEventListener("click", () => this.close());
     this.thread.append(this.messages, this.composer, this.submit, this.resolve, close);
     this.thread.hidden = true; this.element.append(this.highlights, this.markers, this.toolbar, this.thread); canvas.element.shadowRoot!.append(this.element);
+  }
+  get selectedAnnotationId(): string | undefined { return this.selected; }
+  async navigate(direction: -1 | 1): Promise<void> {
+    const shared=this.session.getStyles().word; await this.session.ensureChunksLoaded([...new Set(Object.values(shared.annotationChunks))]);
+    const order=new Map(shared.chunks.map((chunk,index)=>[chunk.chunkId,index])),roots=this.annotations().filter(annotation=>!annotation.replyTo&&annotation.status!=="closed").sort((a,b)=>(order.get(a.chunkId)??0)-(order.get(b.chunkId)??0)||(a.range?.from??0)-(b.range?.from??0)||a.annotationId.localeCompare(b.annotationId));
+    if(!roots.length)return;const at=roots.findIndex(annotation=>annotation.annotationId===this.selected),next=at<0?direction>0?0:roots.length-1:(at+direction+roots.length)%roots.length;await this.open(roots[next]!.annotationId);
   }
   private annotations(): readonly ThreadAnnotation[] { return this.session.getAnnotations() as readonly ThreadAnnotation[]; }
   private current(): ThreadAnnotation | undefined { return this.annotations().find(annotation => annotation.annotationId === this.selected); }
@@ -62,8 +69,10 @@ export class WordV3Annotations {
   async create(body: string): Promise<string> {
     if (!this.editable()) throw new DocumentError("InvalidOperation", "Comments need edit mode.");
     return this.run(async () => {
-      const parts = (await this.selection.parts()).filter(part => part.to > part.from);
-      if (parts.length !== 1) throw new DocumentError("InvalidOperation", "Select text in one paragraph to create a comment.");
+      const range = this.selection.ordered();
+      if (!range || range[0].chunkId !== range[1].chunkId || range[0].nodeId !== range[1].nodeId) throw new DocumentError("InvalidOperation", "Select a caret or text in one paragraph to create a comment.");
+      const parts = await this.selection.parts();
+      if (parts.length !== 1) throw new DocumentError("InvalidOperation", "Select a caret or text in one paragraph to create a comment.");
       const part = parts[0]!, anchor = await this.session.createTextAnchor({ chunkId: part.chunkId, nodeId: part.node.nodeId }, part.from, part.to);
       return this.session.addAnnotation(anchor, body);
     });
@@ -123,7 +132,7 @@ export class WordV3Annotations {
   }
   renderStructure(): void {
     if (this.disposed) return;
-    this.markerEntries.splice(0); this.markers.replaceChildren(); this.toolbar.hidden = !this.editable();
+    this.markerEntries.splice(0); this.markers.replaceChildren(); this.toolbar.hidden = !this.showNewAnnotationButton || !this.editable();
     for (const annotation of this.annotations()) {
       if (annotation.replyTo || annotation.status === "closed") continue;
       const nodeId = annotation.range?.nodeId ?? annotation.ranges?.[0]?.nodeId ?? (annotation.anchor.kind === "node-item" ? annotation.anchor.nodeId : undefined);
@@ -158,7 +167,12 @@ export class WordV3Annotations {
         if (!start || !end) continue;
         const range = element.ownerDocument.createRange(); range.setStart(start.node, start.offset); range.setEnd(end.node, end.offset);
         context.fillStyle = annotation.status === "resolved" ? "rgba(170,180,190,.12)" : "rgba(255,205,30,.24)";
-        for (const rect of range.getClientRects()) { if (rect.bottom <= bounds.top || rect.top >= bounds.bottom) continue; first ??= rect; context.fillRect(rect.left - bounds.left, rect.top - bounds.top, rect.width, rect.height); }
+        for (const rect of range.getClientRects()) { if (!rect.height || rect.bottom <= bounds.top || rect.top >= bounds.bottom) continue; first ??= rect; context.fillRect(rect.left - bounds.left, rect.top - bounds.top, rect.width, rect.height); }
+        if (!first && part.from === part.to) {
+          const node = start.node.nodeType === 1 ? start.node as Element : start.node.parentElement;
+          const paragraph = node?.closest<HTMLElement>("p,h1,h2,h3,h4,h5,h6,li,blockquote"), rect = paragraph?.getBoundingClientRect();
+          if (rect?.height) first = new (element.ownerDocument.defaultView!.DOMRect)(rect.left, rect.top, 0, rect.height);
+        }
       }
       if (!first && annotation.anchor.kind === "node-item") first = this.canvas.stage.querySelector<HTMLElement>('[data-node-id="' + CSS.escape(annotation.anchor.nodeId) + '"]')?.getBoundingClientRect();
       button.hidden = !first || first.bottom <= bounds.top || first.top >= bounds.bottom;

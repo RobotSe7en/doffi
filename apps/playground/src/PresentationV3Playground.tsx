@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createOpaqueId, createPresentationKernelSession, InMemoryChunkStore, createPresentation, createPresentationChunkPlan, openDocument, encodeChunkManifest, encodeChunkSnapshot } from "@doffi/core";
 import type { PresentationKernelSession } from "@doffi/core";
-import type { PresentationV3WorkbenchInstance } from "@doffi/editor";
+import type { PresentationV3WorkbenchInstance } from "@doffi/editor/react";
 import { PresentationWorkbench } from "@doffi/editor/react";
 import { importPptxToChunkedPackage, exportChunkedPackageToPptx } from "@doffi/office";
 import { downloadBytes } from "./download.js";
 import { renderV3Output } from "./v3-output.js";
 import { wordWebFonts } from "./word-web-fonts.js";
-import { createV3HostControls } from "./v3-host-controls.js";
+import { V3HostControls, V3HostFileInput } from "./V3HostControls.js";
 interface OpenedPresentation { readonly store: InMemoryChunkStore; readonly session: PresentationKernelSession; workbench?: PresentationV3WorkbenchInstance }
 const examples = [
   ["01-rich-text.pptx", "富文本与字体"], ["02-theme-placeholders.pptx", "主题与占位符"], ["03-masters-layouts.pptx", "母版与版式"], ["04-shapes.pptx", "预设形状"], ["05-groups.pptx", "组合对象"], ["06-connectors.pptx", "连接线"], ["07-images.pptx", "图片"], ["08-table-merges.pptx", "表格与合并"], ["09-charts.pptx", "三类图表"], ["10-notes.pptx", "演讲者备注"], ["11-classic-comments.pptx", "经典批注"], ["12-modern-comments.pptx", "现代批注"], ["13-multi-slide.pptx", "多页演示文稿"],
@@ -21,7 +21,7 @@ export function PresentationV3Playground({ initialFile, onBack }: { readonly ini
   async function open(file?: File, example?: string): Promise<void> {
     if (file && file.size > 64 * 1024 * 1024) { report(new Error("文件不得超过 64 MiB。")); return; }
     const token = ++generation.current; abort.current?.abort(); const controller = new AbortController(); abort.current = controller;
-    setBusy(true); setError(""); setMode("readonly"); setOpened(undefined); const previous = active.current; active.current = undefined; let next: OpenedPresentation | undefined;
+    setBusy(true); setError(""); setMode("edit"); setOpened(undefined); const previous = active.current; active.current = undefined; let next: OpenedPresentation | undefined;
     try {
       await release(previous); const documentId = createOpaqueId(), store = new InMemoryChunkStore({ formatVersion: 2, documentId, kind: "presentation", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
       if (file || example) {
@@ -57,14 +57,13 @@ export function PresentationV3Playground({ initialFile, onBack }: { readonly ini
     } catch (failure) { popup?.close(); if (active.current === value) report(failure); } finally { if (active.current === value) setBusy(false); }
   }
   const callbacksRef = useRef({ open, save, output, onBack }); callbacksRef.current = { open, save, output, onBack };
-  const controls = useMemo(() => createV3HostControls({ kind: "Presentation", extension: "pptx", exampleLabel: "Presentation 示例文稿", examples, busy,
-    onFile: file => { void callbacksRef.current.open(file); }, onExample: path => { void callbacksRef.current.open(undefined, path); },
-  }), []);
-  const hostActions = useMemo(() => ({ onNew: () => callbacksRef.current.open(), onOpen: () => controls.input.click(), onOpenFile: (file: File) => callbacksRef.current.open(file),
-    onExportNative: () => callbacksRef.current.save(), onExportPdf: () => callbacksRef.current.output("pdf"), onExportPng: () => callbacksRef.current.output("png"), onPrint: () => callbacksRef.current.output("pdf", true), onBack: () => callbacksRef.current.onBack(), headerExtras: controls.element,
-  }), [controls]);
-  useEffect(() => controls.setBusy(busy), [controls, busy]);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const hostActions = useMemo(() => ({ onNew: () => callbacksRef.current.open(), onOpen: () => fileInputRef.current?.click(), onOpenFile: (file: File) => callbacksRef.current.open(file),
+    onExportNative: () => callbacksRef.current.save(), onExportPdf: () => callbacksRef.current.output("pdf"), onExportPng: () => callbacksRef.current.output("png"), onPrint: () => callbacksRef.current.output("pdf", true), onBack: () => callbacksRef.current.onBack(), headerExtras: <V3HostControls fileInputRef={fileInputRef} kind="Presentation" extension="pptx" exampleLabel="Presentation 示例文稿" examples={examples} busy={busy}
+      onFile={file => { void callbacksRef.current.open(file); }} onExample={path => { void callbacksRef.current.open(undefined, path); }} />,
+  }), [busy]);
   return <main className="v3-workbench" style={{ height: "100dvh", minHeight: 0, position: "relative" }}>
+    <V3HostFileInput fileInputRef={fileInputRef} kind="Presentation" extension="pptx" busy={busy} onFile={file => { void callbacksRef.current.open(file); }} />
     {opened && <PresentationWorkbench fonts={wordWebFonts} session={opened.session} title={name} mode={mode} busy={busy} stage={{ fonts: wordWebFonts }} onModeChange={setMode} onError={report}
       onWorkbenchChange={workbench => { if (!workbench) return; opened.workbench = workbench; void workbench.ready.then(() => { if (active.current === opened && opened.workbench === workbench) setBusy(false); }, failure => { if (active.current === opened && opened.workbench === workbench) { report(failure); setBusy(false); } }); }}
       hostActions={hostActions} />}

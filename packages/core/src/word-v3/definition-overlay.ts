@@ -1,14 +1,12 @@
+import { equalDefinition, overlayWordParity, wordParityRecord } from "./parity-overlay.js";
 import { DocumentError } from "../errors.js";
 import { SourceStyleResolver } from "../document/source-css.js";
 import { DEFAULT_DOCUMENT_READ_LIMITS } from "../document/validation.js";
 import { applyWordStyleRun } from "../word-style-context.js";
 import { setWordStyles } from "./storage.js";
-import type { WordChunkView, WordRecord, WordStyles } from "./types.js";
+import type { WordChunkView, WordRecord, WordStyles, WordSharedData } from "./types.js";
 import type { WordMetadata } from "../contracts/word.js";
 const nativeDefinitions = new WeakMap<object, WordMetadata["numbering"][number]>();
-const equalDefinition = (a: unknown, b: unknown): boolean => { if (a === b)
-    return true; if (!a || !b || typeof a !== "object" || typeof b !== "object" || Array.isArray(a) !== Array.isArray(b))
-    return false; const left = Object.entries(a), right = Object.keys(b); return left.length === right.length && left.every(([key, value]) => Object.prototype.hasOwnProperty.call(b, key) && equalDefinition(value, (b as Record<string, unknown>)[key])); };
 interface DefinitionOverlay {
     readonly themeCss: string;
     readonly styles: NonNullable<WordStyles["word"]["metadata"]["word"]>["styles"];
@@ -16,7 +14,9 @@ interface DefinitionOverlay {
     readonly tabs: NonNullable<WordStyles["word"]["metadata"]["word"]>["tabs"];
     readonly overlayAssets: WordStyles["word"]["assets"];
 }
-const overlays = new WeakMap<WordStyles, { records: readonly WordRecord[]; value: DefinitionOverlay }>();
+const overlays = new WeakMap<WordStyles, {
+    records: readonly WordRecord[]; value: DefinitionOverlay; metadata: WordSharedData["metadata"]; ownerLoaded: boolean;
+}>();
 function persistedCss(themeCss: string): { baseline: string; styles: string; numbering: Map<string, string> } {
     const numbering = new Map<string, string>();
     let styles = "";
@@ -37,22 +37,89 @@ function mergeOverlay(current: WordStyles, overlay: DefinitionOverlay): WordStyl
     if (assets === current.word.assets && current.themeCss === overlay.themeCss && same(old.styles, overlay.styles) && same(old.numbering, overlay.numbering) && same(old.tabs, overlay.tabs)) return current;
     return setWordStyles(current.tokens, overlay.themeCss, { ...current.word, assets, metadata: { ...current.word.metadata, word: { ...old, styles: overlay.styles, numbering: overlay.numbering, tabs: overlay.tabs } } });
 }
-/** Cache only pure derived definitions; current chunk indices and resource additions always win. */
-export function overlayWordDefinitions(base: WordStyles, current: WordStyles, views: readonly WordChunkView[]): WordStyles {
+type ResolvedWord = NonNullable<WordSharedData["metadata"]["word"]>;
+type Source = NonNullable<WordSharedData["themeSource"]>;
+function styleClasses(names: Set<string>, style?: ResolvedWord["styles"][number]): void {
+    if (style) for (const name of [style.cssClass, style.runCssClass, ...Object.values(style.components ?? {}),
+        ...(style.conditions ?? []).flatMap(c => [c.cssClass, ...Object.values(c.components ?? {})])]) if (name) names.add(name);
+}
+const classRule = /([^{}]+)\{([^{}]*)\}/g;
+const selected = (selector: string, names: Set<string>) => [...selector.matchAll(/\.([A-Za-z0-9_-]+)/g)].some(match => names.has(match[1]!));
+
+/** Recover only declarations hidden by the theme. The materialized projection
+ * remains authoritative when the definition chunk has not been loaded. */
+function themeBase(word: ResolvedWord, css: ReturnType<typeof persistedCss>, source: Source): ResolvedWord {
+    const styles = new Map(word.styles.map(style => [style.styleId, style])), names = new Set<string>();
+    for (const id of source.created) { styleClasses(names, styles.get(id)); styles.delete(id); }
+    for (const style of source.styles) { styleClasses(names, styles.get(style.styleId)); styles.set(style.styleId, style); }
+    if (names.size) {
+        let pos = 0, result = "";
+        for (const { offset, css: rule } of source.rules) {
+            result += css.baseline.slice(pos, offset) + rule;
+            pos = offset;
+        }
+        css.baseline = result + css.baseline.slice(pos);
+        css.styles = source.overlayRules === undefined ? "" :
+            css.styles.replace(classRule, (rule, selector: string) => selected(selector, names) ? "" : rule) + source.overlayRules;
+    }
+    const restored = { ...word, styles: [...styles.values()] };
+    if (source.theme) restored.theme = source.theme;
+    else delete restored.theme;
+    if (word.nativeContent && source.relationships.length) {
+        const relationships = [...word.nativeContent.relationships];
+        for (const { index, relation } of source.relationships) relationships.splice(index, 0, relation);
+        restored.nativeContent = { ...word.nativeContent, relationships };
+    }
+    return restored;
+}
+
+export function overlayWordDefinitions(base: WordStyles, current: WordStyles, views: readonly Pick<WordChunkView, "chunkId" | "records">[]): WordStyles {
     const records = views.flatMap(view => view.records.filter(wordDefinitionRecord)).sort((a,b)=>(a.versionClock??0)-(b.versionClock??0)||((a.versionActor??"")<(b.versionActor??"")?-1:(a.versionActor??"")>(b.versionActor??"")?1:0)||a.index-b.index);
+    const owner = base.word.chunks.find(chunk => chunk.sectionIndex !== undefined) ?? base.word.chunks[0];
+    const ownerLoaded = views.some(view => view.chunkId === owner?.chunkId);
     const cached = overlays.get(base);
-    if (cached && cached.records.length === records.length && records.every((record, i) => record === cached.records[i])) return mergeOverlay(current, cached.value);
+    if (cached && cached.ownerLoaded === ownerLoaded && cached.metadata === current.word.metadata && equalDefinition(records, cached.records)) {
+        cached.records = records;
+        return mergeOverlay(current, cached.value);
+    }
     let assets: WordStyles["word"]["assets"] = {};
-    const initial = base.word.metadata.word;
-    if (!initial)
-        return current;
+    const saved = base.word.metadata.word;
+    if (!saved) return current;
+    const theme = records.find(record => record.field === "documentOptions" && (record.value as { key: string }).key === "theme");
+    const persisted = persistedCss(ownerLoaded ? base.themeCss.replace(/\n?\/\*doffi-word-parity-theme\*\/[\s\S]*?\/\*doffi-word-parity-theme:end\*\//g, "") : base.themeCss);
+    const initial = ownerLoaded && base.word.themeSource ? themeBase(saved, persisted, base.word.themeSource) : saved;
     const styles = new Map(initial.styles.map(s => [s.styleId, s])), numbering = new Map(initial.numbering.map(n => [n.numberingId, n])), tabs = new Map(initial.tabs.map(t => [t.paragraphNodeId, t])), css = new Map<string, string>();
-    const persisted = persistedCss(base.themeCss);
-    const overwritten = new Set<string>();
-    const classes = (style: NonNullable<WordStyles["word"]["metadata"]["word"]>["styles"][number] | undefined): void => { if (style) for (const name of [style.cssClass, style.runCssClass, ...Object.values(style.components ?? {}), ...(style.conditions ?? []).flatMap(c => [c.cssClass, ...Object.values(c.components ?? {})])]) if (name) overwritten.add(name); };
-    for (const record of records) if (record.field === "styleDefinitions") { const value = record.value as unknown as { styleId?: string; style?: WordMetadata["styles"][number] }; classes(initial.styles.find(s => s.styleId === (value.style?.styleId ?? value.styleId))); classes(value.style); }
-    const strip = (source: string): string => source.replace(/([^{}]+)\{([^{}]*)\}/g, (rule, selector: string) => [...selector.matchAll(/\.([A-Za-z0-9_-]+)/g)].some(match => overwritten.has(match[1]!)) ? "" : rule);
-    if (overwritten.size) { persisted.baseline = strip(persisted.baseline); persisted.styles = strip(persisted.styles); }
+    const overwritten = new Set<string>(), themeClasses = new Set<string>();
+    const themeIds = new Set((theme?.value as { styleIds?: string[] } | undefined)?.styleIds);
+    for (const record of records) if (record.field === "styleDefinitions") {
+        const value = record.value as unknown as { styleId?: string; style?: WordMetadata["styles"][number] };
+        const id = value.style?.styleId ?? value.styleId!;
+        styleClasses(overwritten, styles.get(id)); styleClasses(overwritten, value.style);
+        if (themeIds.has(id)) { styleClasses(themeClasses, styles.get(id)); styleClasses(themeClasses, value.style); }
+    }
+    const rules: { offset: number; css: string }[] = [];
+    let overlayRules = "", removed = 0;
+    const hasOverlay = !!persisted.styles;
+    if (overwritten.size) {
+        persisted.baseline = persisted.baseline.replace(classRule, (rule, selector: string, _body, offset: number) => {
+            if (!selected(selector, overwritten)) return rule;
+            if (themeClasses.size && selected(selector, themeClasses)) rules.push({ offset: offset - removed, css: rule });
+            removed += rule.length;
+            return "";
+        });
+        persisted.styles = persisted.styles.replace(classRule, (rule, selector: string) => {
+            if (!selected(selector, overwritten)) return rule;
+            if (themeClasses.size && selected(selector, themeClasses)) overlayRules += rule;
+            return "";
+        });
+    }
+    const themeSource: Source | undefined = !ownerLoaded ? base.word.themeSource : theme ? {
+        ...(initial.theme ? { theme: initial.theme } : {}),
+        relationships: initial.nativeContent?.relationships.flatMap((relation, index) =>
+            relation.root && relation.type.endsWith("/theme") ? [{ index, relation }] : []) ?? [],
+        styles: initial.styles.filter(style => themeIds.has(style.styleId)),
+        created: [...themeIds].filter(id => !styles.has(id)), rules, ...(hasOverlay ? { overlayRules } : {}),
+    } : undefined;
     let stylesChanged = false;
     for (const record of records) {
             if(record.versionClock!==undefined&&(!Number.isSafeInteger(record.versionClock)||record.versionClock<0)||record.versionActor!==undefined&&typeof record.versionActor!=="string")throw new DocumentError("InvalidDocument","Invalid Word definition version.");
@@ -133,25 +200,29 @@ export function overlayWordDefinitions(base: WordStyles, current: WordStyles, vi
         persisted.styles = flattened.join("\n");
     }
     const previous = current.word.metadata.word;
+    const priorStyles = new Map(previous?.styles.map(style => [style.styleId, style]));
+    const priorNumbering = new Map(previous?.numbering.map(definition => [definition.numberingId, definition]));
+    const priorTabs = new Map(previous?.tabs.map(tab => [tab.paragraphNodeId, tab]));
     for (const [id, value] of styles) {
-        const prior = previous?.styles.find(style => style.styleId === id);
+        const prior = priorStyles.get(id);
         if (prior && equalDefinition(prior, value))
             styles.set(id, prior);
     }
     for (const [id, value] of numbering) {
-        const prior = previous?.numbering.find(definition => definition.numberingId === id);
+        const prior = priorNumbering.get(id);
         if (prior && equalDefinition(prior, value))
             numbering.set(id, prior);
     }
     for (const [id, value] of tabs) {
-        const prior = previous?.tabs.find(tab => tab.paragraphNodeId === id);
+        const prior = priorTabs.get(id);
         if (prior && equalDefinition(prior, value))
             tabs.set(id, prior);
     }
     const themeCss = baseline + (persisted.styles ? "\n/*doffi-word-overlay:styles*/\n" + persisted.styles + "\n/*doffi-word-overlay:styles:end*/" : "") + [...persisted.numbering].map(([id, css]) => `\n/*doffi-word-overlay:numbering:${id}*/\n${css}\n/*doffi-word-overlay:numbering:${id}:end*/`).join("");
     const reuse = <T>(values: readonly T[], original: readonly T[]): readonly T[] => values.length === original.length && values.every((value, i) => value === original[i]) ? original : values;
     const value: DefinitionOverlay = { themeCss, styles: reuse([...styles.values()], initial.styles), numbering: reuse([...numbering.values()], initial.numbering), tabs: reuse([...tabs.values()], initial.tabs), overlayAssets: assets };
-    overlays.set(base, { records, value });
-    return mergeOverlay(current, value);
+    const result = overlayWordParity(base, mergeOverlay(current, value), records.filter(wordParityRecord), initial, themeSource);
+    overlays.set(base, { records, value: { ...value, themeCss: result.themeCss }, ownerLoaded, metadata: result.word.metadata });
+    return result;
 }
-export function wordDefinitionRecord(record: WordRecord): boolean { return ["styleDefinitions", "numberingDefinitions", "tabs"].includes(record.field); }
+export function wordDefinitionRecord(record: WordRecord): boolean { return wordParityRecord(record) || ["styleDefinitions", "numberingDefinitions", "tabs"].includes(record.field); }

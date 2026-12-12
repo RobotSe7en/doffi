@@ -65,7 +65,7 @@ export class WorkbookV3Editor {
   constructor(readonly container: HTMLElement, session: WorkbookKernelSession, readonly options: WorkbookV3EditorOptions = {}) {
     this.defaultFillFormat=options.defaultFillFormat??"source"; this.session = session as WorkbookV3UISession; this.mode = options.mode ?? "edit"; const doc = container.ownerDocument;
     this.element = doc.createElement("div"); this.element.dataset.workbookV3Editor = ""; this.element.style.cssText = "position:relative;display:flex;flex-direction:column;width:100%;height:100%;min-height:150px";
-    this.view = doc.createElement("div"); this.view.style.cssText = "position:relative;flex:1;min-height:100px";
+    this.view = doc.createElement("div"); this.view.style.cssText = "position:relative;flex:1;min-height:100px;overflow:hidden";
     this.element.append(this.view); container.append(this.element);
     if (options.chrome?.footer !== false) {
       const footer = doc.createElement("div"); footer.style.cssText = "display:flex;height:28px;align-items:center;gap:8px;background:#f2f4f6;font:12px sans-serif";
@@ -104,7 +104,7 @@ export class WorkbookV3Editor {
       const gesture = this.gesture; this.gesture = undefined; if (!gesture || gesture.pointerId !== event.pointerId) return;
       if (gesture.deferred) this.prepareClipboard();
       if (this.mode !== "edit") return;
-      if (gesture.hit.resize && gesture.size !== undefined) { const size = Math.max(0, gesture.size + (gesture.hit.resize === "row" ? event.clientY - gesture.startY : event.clientX - gesture.startX)); run(() => this.session.setAxisSize(this.surface.sheetId, gesture.hit.resize!, gesture.hit.resize === "row" ? gesture.hit.row : gesture.hit.column, size)); }
+      if (gesture.hit.resize && gesture.size !== undefined) { const size = Math.max(0, gesture.size + (gesture.hit.resize === "row" ? event.clientY - gesture.startY : event.clientX - gesture.startX) / this.surface.zoom); run(() => this.session.setAxisSize(this.surface.sheetId, gesture.hit.resize!, gesture.hit.resize === "row" ? gesture.hit.row : gesture.hit.column, size)); }
       else if (gesture.hit.region === "fillHandle") run(() => this.fill(gesture.selection, this.surface.currentSelection, {format:this.defaultFillFormat}));
     });
     listen(this.surface.interactionCanvas, "pointercancel", () => { this.gesture = undefined; });
@@ -229,7 +229,7 @@ export class WorkbookV3Editor {
   get floatingEditor(): FloatingWorkbookEditor | undefined { return this.floating; }
   get selection(): WorkbookCanvasSelection { return this.surface.currentSelection; }
   setMode(mode: "readonly" | "edit"): void { if (mode !== "readonly" && mode !== "edit") throw new Error("Invalid editor mode."); if (mode === "readonly") this.cancelEdit(); this.mode = mode; this.surface.element.setAttribute("aria-readonly", String(mode === "readonly")); this.renderReview(); this.emit(); }
-  private hit(event: MouseEvent): WorkbookCanvasHit | undefined { const box = this.surface.element.getBoundingClientRect(); return this.surface.hitTest(event.clientX - box.left, event.clientY - box.top); }
+  private hit(event: MouseEvent): WorkbookCanvasHit | undefined { const box = this.surface.element.getBoundingClientRect(); return this.surface.hitTest((event.clientX - box.left) / this.surface.zoom, (event.clientY - box.top) / this.surface.zoom); }
   select(selection: WorkbookCanvasSelection, options: { readonly deferPrefetch?: boolean } = {}): void {
     const metrics = this.surface.axisMetrics;
     if (!metrics || ![selection.from, selection.to].every(at => Number.isSafeInteger(at.row) && at.row >= 0 && at.row < metrics.rowCount && Number.isSafeInteger(at.column) && at.column >= 0 && at.column < metrics.columnCount)) throw new DocumentError("InvalidOperation", "Selection lies outside the worksheet.");

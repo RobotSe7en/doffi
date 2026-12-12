@@ -248,11 +248,15 @@ function patchInsertedAxisDimensions(source: string, sheet: WorkbookV3Sheet, edi
 
 /** Returns export-local native paths; source catalog/bytes are never rewritten. */
 export function patchWorkbookStructure(files: Map<string, Uint8Array>, value: WorkbookV3SharedData, limits: DocumentReadLimits): { readonly workbook: WorkbookV3SharedData; readonly changed: boolean; readonly sheetOrAxisChanged: boolean } {
-  const shared = value as StructuralShared, opc = openOpcFiles(files, { limits }, { nodes: 0 }), native = readWorkbook(opc), root = opc.read(native.part), list = child(root, "sheets", S)!;
+  const shared = value as StructuralShared, opc = openOpcFiles(files, { limits }, { nodes: 0 }), native = readWorkbook(opc), root = native.filteredRoot ?? opc.read(native.part), list = child(root, "sheets", S)!;
   const originalByPart = new Map(native.sheets.map(sheet => [sheet.part, sheet])), originals = elements(list, "sheet", S), oldRelationIds = new Set(originals.map(sheet => attr(sheet, "id", R)!));
   const changed = !!shared.catalogStamp || !!shared.axisEdits?.length || shared.sheets.length !== native.sheets.length || shared.sheets.some((sheet, index) => sheet.nativePart !== native.sheets[index]?.part || sheet.name !== native.sheets[index]?.name);
   const sheetOrAxisChanged = !!shared.axisEdits?.length || shared.sheets.length !== native.sheets.length || shared.sheets.some(sheet => !sheet.nativePart || !originalByPart.has(sheet.nativePart));
-  if (!changed) return { workbook: value, changed: false, sheetOrAxisChanged };
+  if (!changed) {
+    // A package created by an older importer can still carry the original workbook bytes.
+    if (native.filteredRoot) files.set(native.part, encodeUtf8(serializeXml(root, undefined, S)));
+    return { workbook: value, changed: false, sheetOrAxisChanged };
+  }
   const relationshipPath = relationshipPartPath(native.part), relationships = opc.read(relationshipPath), types = opc.read("[Content_Types].xml"), gcCandidates = new Set<string>();
   const collect = (part: string): void => { if (gcCandidates.has(part)) return; gcCandidates.add(part); const rels = relationshipPartPath(part); if (files.has(rels)) gcCandidates.add(rels); for (const relation of opc.relationships(part).values()) if (!relation.external) collect(relation.target); };
   const currentParts = new Set(shared.sheets.flatMap(sheet => sheet.nativePart ? [sheet.nativePart] : []));

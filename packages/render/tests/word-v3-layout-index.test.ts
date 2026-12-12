@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createWordChunkPlan, createWordDocument, openDocument } from "@doffi/core";
+import { wordV3NodePage } from "../src/word-v3/page-projection.js";
 import { WordLayoutIndex } from "../src/word-v3/layout-index.js";
 
 function index(count = 100): WordLayoutIndex {
@@ -54,4 +55,15 @@ describe("Word v3 prefix layout", () => {
     expect(() => layout.updateChunkMetrics("c0", exact(NaN, 1))).toThrow();
     expect(() => layout.scrollTopForPage(999)).toThrow();
   });
+});
+
+
+it("keeps terminal zero-height field anchors on their own section's last physical page",()=>{
+  const source=index(1).shared,section=source.metadata.sections[0]!;
+  const layout=new WordLayoutIndex({...source,metadata:{...source.metadata,sections:[section,{...section,sectionId:"next",rootNodeId:"next-root"}]},chunks:[
+    {...source.chunks[0]!,chunkId:"body",sectionIndex:0},{...source.chunks[0]!,chunkId:"field",sectionIndex:0},{...source.chunks[0]!,chunkId:"next",sectionIndex:1},
+  ]});
+  const pitch=layout.pitchForChunk("body");layout.updateChunkMetrics("body",exact(pitch,1));layout.updateChunkMetrics("field",{...exact(0,1),blocks:[{blockId:"xe",relTopPx:0,heightPx:0,startPage:0,endPage:0,splitOffsets:[]}]});layout.updateChunkMetrics("next",exact(pitch,1));
+  expect(layout.pageCount()).toBe(2);expect(layout.firstPageForChunk("field")).toBe(0);expect(wordV3NodePage(layout,"field","xe")).toBe(0);expect(layout.firstPageForChunk("next")).toBe(1);
+  layout.updateChunkMetrics("body",exact(pitch*2,2));expect(wordV3NodePage(layout,"field","xe")).toBe(1);expect(layout.firstPageForChunk("next")).toBe(2);
 });

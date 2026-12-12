@@ -15,7 +15,7 @@ export interface PresentationV3EditorOptions {
   readonly onError?: (error: unknown) => void;
   readonly onSelectionChange?: (nodeIds: readonly string[]) => void;
 }
-interface Drag { readonly pointerId: number; readonly kind: "move" | "resize" | "rotate" | "marquee"; readonly handle?: string; readonly startX: number; readonly startY: number; readonly original: ReadonlyMap<string, PresentationGeometry>; x: number; y: number; target: HTMLElement }
+interface Drag { readonly pointerId: number; readonly kind: "move" | "resize" | "rotate" | "marquee"; readonly handle?: string; readonly startX: number; readonly startY: number; readonly original: ReadonlyMap<string, PresentationGeometry>; readonly parents: ReadonlyMap<string, readonly [number, number, number, number, number, number]>; x: number; y: number; target: HTMLElement }
 const handles = ["nw", "n", "ne", "e", "se", "s", "sw", "w"] as const;
 /** Read inert inline custom properties without allocating an offscreen CSSOM node. */
 function officeInlineProperties(style: string): Readonly<Record<string, string>> {
@@ -68,10 +68,14 @@ export class PresentationV3Editor {
   private queue: Promise<unknown> = Promise.resolve();
   private disposed = false;
   private presentationMode = false;
+  private showControls: {
+    element: HTMLElement; status: HTMLElement; previous: HTMLButtonElement; next: HTMLButtonElement;
+  } | undefined;
   private ownedFullscreen = false;
   private modeRequest = 0;
   private pendingMode: { readonly mode: "readonly" | "edit"; readonly request: number } | undefined;
   private notesComposing = false;
+  private showStartId: string | undefined;
   private returnSlideIndex: number | undefined;
   private returnTrigger: HTMLElement | null = null;
   constructor(container: HTMLElement, readonly session: PresentationKernelSession, readonly options: PresentationV3EditorOptions = {}) {
@@ -124,7 +128,9 @@ export class PresentationV3Editor {
     this.listeners.add(listener); listener(this.getState()); return () => this.listeners.delete(listener);
   }
   private emit(): void {
-    if (this.disposed || !this.listeners.size) return;
+    if (this.disposed) return;
+    if (this.presentationMode) this.syncShowControls();
+    if (!this.listeners.size) return;
     const state = this.getState();
     for (const listener of this.listeners) { try { listener(state); } catch (error) { this.report(error); } }
   }
@@ -332,15 +338,20 @@ export class PresentationV3Editor {
   async showSlide(indexOrId: number | string): Promise<void> { if (this.input?.isComposing || this.notesComposing) throw new DocumentError("InvalidOperation", "Finish the active IME composition before switching slides."); await this.finishTextEdit(); if (this.input?.isComposing || this.notesComposing) throw new DocumentError("InvalidOperation", "Finish the active IME composition before switching slides."); this.cancelDrag(); this.selected.clear(); this.activeTableCell = null; await this.stage.showSlide(indexOrId); }
   select(nodeIds: readonly string[]): void { this.previewTextFormat(null); const available = new Set((this.stage.activeChunkId ? this.session.getSlide(this.stage.activeChunkId)?.objects : [])?.map(object => object.nodeId) ?? []); this.selected.clear(); nodeIds.forEach(id => { if (available.has(id)) this.selected.add(id); }); if (!this.activeTableCell || !this.selected.has(this.activeTableCell.tableNodeId)) this.activeTableCell = null; this.options.onSelectionChange?.(this.selectedNodeIds); this.decorate(); this.emit(); const id = this.selectedNodeIds[0]; if (id) this.session.sendPresence({ chunkId: this.stage.activeChunkId!, anchor: { kind: "node-item", nodeId: id }, status: "idle" }); }
   private onSlide(view: SlideChunkView): void {
-    this.auditSourceFonts(view);
+    if (this.stage.scene?.view === view) this.fontAuditSource = {chunkId:view.chunkId,styles:this.session.getStyles(),declarations:this.fontDeclarations(view)};
+    else this.auditSourceFonts(view);
     this.thumbnails?.setActive(view.chunkId); const stories = view.records.stories as unknown as readonly { kind: string; rootNodeId: string; bodyNodeId?: string }[] | undefined, notes = stories?.find(s => s.kind === "notes");
     if (this.notes && this.element.ownerDocument.activeElement !== this.notes) this.notes.value = notes ? view.nodes.get(notes.bodyNodeId ?? notes.rootNodeId)?.text ?? "" : "";
     for (const id of this.selected) if (!view.nodes.has(id)) this.selected.delete(id); this.refreshTableCell(); this.decorate(); this.renderCollaboration(); this.emit();
   }
-  private auditSourceFonts(view: SlideChunkView, force = false): void {
-    const styles = this.session.getStyles(), declarations = new Set<string>();
+  private fontDeclarations(view: SlideChunkView): Set<string> {
+    const declarations = new Set<string>();
     for (const node of view.nodes.values()) declarations.add(JSON.stringify([node.tagName, node.attributes.class ?? "", node.attributes.style ?? ""]));
     for (const mark of view.projection.marks) if (mark.value !== null) declarations.add(JSON.stringify([mark.key, mark.value]));
+    return declarations;
+  }
+  private auditSourceFonts(view: SlideChunkView, force = false): void {
+    const styles = this.session.getStyles(), declarations = this.fontDeclarations(view);
     const prior = this.fontAuditSource, changed = !prior || prior.chunkId !== view.chunkId || prior.styles !== styles || prior.declarations.size !== declarations.size || [...declarations].some(value => !prior.declarations.has(value));
     this.fontAuditSource = { chunkId: view.chunkId, styles, declarations };
     // Text offsets and character contents may move during native typing without
@@ -383,28 +394,31 @@ export class PresentationV3Editor {
     if (object?.dataset.nodeId && cell?.dataset.nodeId) this.trackTableCell(object.dataset.nodeId, cell.dataset.nodeId);
     const at = this.point(event), original = new Map(this.objects().filter(o => this.selected.has(o.node.nodeId)).map(o => [o.node.nodeId, o.geometry]));
     const target = handle ?? object ?? this.stage.slide;
-    this.drag = { pointerId: event.pointerId, kind: handle ? handle.dataset.presentationHandle === "rotate" ? "rotate" : "resize" : object ? "move" : "marquee", ...(handle ? { handle: handle.dataset.presentationHandle! } : {}), startX: at.x, startY: at.y, x: at.x, y: at.y, original, target };
+    const parents = new Map([...original.keys()].map(id => [id, this.session.slideToObjectParentTransform(this.target(id))]));
+    this.drag = { pointerId: event.pointerId, kind: handle ? handle.dataset.presentationHandle === "rotate" ? "rotate" : "resize" : object ? "move" : "marquee", ...(handle ? { handle: handle.dataset.presentationHandle! } : {}), startX: at.x, startY: at.y, x: at.x, y: at.y, original, parents, target };
     this.stage.holdRendering(true); target.setPointerCapture(event.pointerId); event.preventDefault(); this.element.focus();
   }
   private pointerMove(event: PointerEvent): void { const drag = this.drag; if (!drag || drag.pointerId !== event.pointerId) return; const at = this.point(event); drag.x = at.x; drag.y = at.y; if (!this.dragFrame) this.dragFrame = this.element.ownerDocument.defaultView!.requestAnimationFrame(() => { this.dragFrame = 0; this.paintDrag(); }); }
-  private changedGeometry(drag: Drag, g: PresentationGeometry): PresentationGeometry {
-    const dx = drag.x - drag.startX, dy = drag.y - drag.startY;
+  private changedGeometry(drag: Drag, g: PresentationGeometry, id: string): PresentationGeometry {
+    const m = drag.parents.get(id) ?? [1, 0, 0, 1, 0, 0] as const, startX = m[0] * drag.startX + m[2] * drag.startY + m[4], startY = m[1] * drag.startX + m[3] * drag.startY + m[5], endX = m[0] * drag.x + m[2] * drag.y + m[4], endY = m[1] * drag.x + m[3] * drag.y + m[5];
+    const dx = endX - startX, dy = endY - startY;
     if (drag.kind === "move") return { ...g, x: g.x + dx, y: g.y + dy };
-    if (drag.kind === "rotate") { const cx = g.x + g.width / 2, cy = g.y + g.height / 2, start = Math.atan2(drag.startY - cy, drag.startX - cx), end = Math.atan2(drag.y - cy, drag.x - cx); return { ...g, rotation: g.rotation + (end - start) * 180 / Math.PI }; }
-    const handle = drag.handle ?? "se", left = handle.includes("w") ? Math.min(g.x + dx, g.x + g.width - 1) : g.x, top = handle.includes("n") ? Math.min(g.y + dy, g.y + g.height - 1) : g.y;
-    return { ...g, x: left, y: top, width: Math.max(1, handle.includes("e") ? g.width + dx : handle.includes("w") ? g.width + g.x - left : g.width), height: Math.max(1, handle.includes("s") ? g.height + dy : handle.includes("n") ? g.height + g.y - top : g.height) };
+    if (drag.kind === "rotate") { const cx = g.x + g.width / 2, cy = g.y + g.height / 2, start = Math.atan2(startY - cy, startX - cx), end = Math.atan2(endY - cy, endX - cx); return { ...g, rotation: g.rotation + (end - start) * 180 / Math.PI }; }
+    const minimumWidth = Math.hypot(m[0], m[1]), minimumHeight = Math.hypot(m[2], m[3]);
+    const handle = drag.handle ?? "se", left = handle.includes("w") ? Math.min(g.x + dx, g.x + g.width - minimumWidth) : g.x, top = handle.includes("n") ? Math.min(g.y + dy, g.y + g.height - minimumHeight) : g.y;
+    return { ...g, x: left, y: top, width: Math.max(minimumWidth, handle.includes("e") ? g.width + dx : handle.includes("w") ? g.width + g.x - left : g.width), height: Math.max(minimumHeight, handle.includes("s") ? g.height + dy : handle.includes("n") ? g.height + g.y - top : g.height) };
   }
   private paintDrag(): void {
     const drag = this.drag; if (!drag) return;
     if (drag.kind === "marquee") { const layer = this.stage.interactionLayer; layer.querySelector('[data-presentation-decoration="marquee"]')?.remove(); const box = layer.ownerDocument.createElement("div"); box.dataset.presentationDecoration = "marquee"; box.style.cssText = `position:absolute;left:${Math.min(drag.startX, drag.x) * 4 / 3}px;top:${Math.min(drag.startY, drag.y) * 4 / 3}px;width:${Math.abs(drag.x - drag.startX) * 4 / 3}px;height:${Math.abs(drag.y - drag.startY) * 4 / 3}px;background:#2563eb22;border:1px solid #2563eb`; layer.append(box); return; }
-    for (const [id, original] of drag.original) { const element = this.stage.objectElement(id); if (!element) continue; const g = this.changedGeometry(drag, original); element.style.left = g.x + "pt"; element.style.top = g.y + "pt"; element.style.width = g.width + "pt"; element.style.height = g.height + "pt"; element.style.transform = `rotate(${g.rotation}deg) scale(${g.flipH ? -1 : 1},${g.flipV ? -1 : 1})`; }
+    for (const [id, original] of drag.original) { const element = this.stage.objectElement(id); if (!element) continue; const g = this.changedGeometry(drag, original, id), units = Number(element.dataset.presentationCoordinateScale ?? 1); element.style.left = g.x * units + "pt"; element.style.top = g.y * units + "pt"; element.style.width = g.width * units + "pt"; element.style.height = g.height * units + "pt"; element.style.transform = `rotate(${g.rotation}deg) scale(${g.flipH ? -1 : 1},${g.flipV ? -1 : 1})`; }
   }
   private pointerUp(event: PointerEvent): void {
     const drag = this.drag; if (!drag || drag.pointerId !== event.pointerId) return; const at = this.point(event); drag.x = at.x; drag.y = at.y; this.drag = undefined; if (drag.target.hasPointerCapture(event.pointerId)) drag.target.releasePointerCapture(event.pointerId);
     if (this.dragFrame) this.element.ownerDocument.defaultView!.cancelAnimationFrame(this.dragFrame); this.dragFrame = 0;
     if (drag.kind === "marquee") { this.select(this.objects().filter(o => !o.inherited && o.geometry.x >= Math.min(drag.startX, drag.x) && o.geometry.y >= Math.min(drag.startY, drag.y) && o.geometry.x + o.geometry.width <= Math.max(drag.startX, drag.x) && o.geometry.y + o.geometry.height <= Math.max(drag.startY, drag.y)).map(o => o.node.nodeId)); this.stage.holdRendering(false); return; }
     if (Math.abs(drag.x - drag.startX) + Math.abs(drag.y - drag.startY) < .1) { this.stage.holdRendering(false); return; }
-    const commands: PresentationAtomicEdit[] = [...drag.original].map(([id, original]) => { const g = this.changedGeometry(drag, original); return { kind: "setObjectProperties", target: this.target(id), properties: { x: g.x, y: g.y, width: g.width, height: g.height, rotation: g.rotation } }; });
+    const commands: PresentationAtomicEdit[] = [...drag.original].map(([id, original]) => { const g = this.changedGeometry(drag, original, id); return { kind: "setObjectProperties", target: this.target(id), properties: { x: g.x, y: g.y, width: g.width, height: g.height, rotation: g.rotation } }; });
     this.run(async () => { try { await this.session.applyAtomicEdits(commands); } finally { this.stage.holdRendering(false); } });
   }
   private cancelDrag(): void { const drag = this.drag; this.drag = undefined; if (drag?.target.hasPointerCapture(drag.pointerId)) drag.target.releasePointerCapture(drag.pointerId); if (this.dragFrame) this.element.ownerDocument.defaultView!.cancelAnimationFrame(this.dragFrame); this.dragFrame = 0; if (drag && !this.disposed) { this.stage.holdRendering(false); void this.stage.refresh().catch(error => this.report(error)); } }
@@ -481,41 +495,105 @@ export class PresentationV3Editor {
   async acceptHunk(hunk: SuggestionHunk): Promise<void> { await this.session.acceptHunk(hunk.branchId, hunk.hunkId); }
   async rejectHunk(hunk: SuggestionHunk): Promise<void> { await this.session.rejectHunk(hunk.branchId, hunk.hunkId); }
   async revertAgentRun(runId: string): Promise<void> { await this.session.revertAgentRun(runId); }
+  private playableSlides() {
+    return this.session.getSlides().filter(item => !item.slide.hidden || item.chunkId === this.showStartId);
+  }
+  private navigateSlides(key: string): void {
+    const slides = this.presentationMode ? this.playableSlides() : this.session.getSlides();
+    const at = slides.findIndex(item => item.chunkId === this.stage.activeChunkId);
+    const next = key === "home" ? 0 : key === "end" ? slides.length - 1 : at + (["pageup", "arrowleft", "arrowup"].includes(key) ? -1 : 1);
+    const target = slides[next];
+    if (target && next !== at) this.run(() => this.showSlide(target.chunkId));
+  }
+  private syncShowControls(): void {
+    if (!this.showControls) {
+      const doc = this.element.ownerDocument, controls = doc.createElement("div");
+      controls.setAttribute("role", "toolbar");
+      controls.setAttribute("aria-label", "幻灯片放映");
+      controls.style.cssText = "position:absolute;inset:clamp(10px, 2vw, 24px);display:flex;flex-direction:column;justify-content:space-between;pointer-events:none;color:#e9f0fb;font:14px sans-serif";
+      const header = doc.createElement("div"), footer = doc.createElement("div");
+      header.style.cssText = "display:flex;align-items:center;gap:10px";
+      footer.style.cssText = "display:flex;justify-content:center;gap:10px";
+      const status = doc.createElement("span");
+      status.setAttribute("role", "status");
+      status.setAttribute("aria-live", "polite");
+      status.style.cssText = "flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis";
+      const makeButton = (label: string, key: string) => {
+        const button = doc.createElement("button");
+        button.type = "button"; button.textContent = label;
+        button.style.cssText = "pointer-events:auto;cursor:pointer;font:14px/18px sans-serif;height:36px;box-sizing:border-box;padding:7px 13px;border:1px solid #506485;border-radius:6px;background:#263954;color:#fff";
+        button.onclick = () => {
+          if (key === "escape") void this.setPresentationMode(false).catch(error => this.report(error));
+          else { this.element.focus({ preventScroll:true }); this.navigateSlides(key); }
+        };
+        return button;
+      };
+      const previous = makeButton("上一张", "pageup"), next = makeButton("下一张", "pagedown");
+      header.append(status, makeButton("退出放映", "escape"));
+      footer.append(previous, next);
+      controls.append(header, footer);
+      this.stage.element.parentElement!.before(controls);
+      this.showControls = { element: controls, status, previous, next };
+    }
+    const slides = this.playableSlides(), at = slides.findIndex(item => item.chunkId === this.stage.activeChunkId);
+    const { status, previous, next } = this.showControls;
+    const label = at < 0 ? "" : `${at + 1} / ${slides.length} · ${slides[at]!.slide.name ?? "幻灯片"}`;
+    if (status.textContent !== label) status.textContent = label;
+    previous.disabled = at <= 0;
+    next.disabled = at < 0 || at >= slides.length - 1;
+    for (const button of [previous, next]) button.style.opacity = button.disabled ? ".42" : "1";
+  }
   private updateChromeVisibility(): void {
+    const host = this.stage.element.parentElement!, center = host.parentElement!;
+    // Reserve both toolbars and the 14px gaps outside the fitted slide.
+    const inset = "clamp(10px, 2vw, 24px)";
+    center.style.position = this.presentationMode ? "relative" : "";
+    center.style.background = this.presentationMode ? "#132033" : "";
+    host.style.margin = this.presentationMode ? `calc(${inset} + 50px) ${inset}` : "";
+    host.style.minHeight = this.presentationMode ? "0" : "240px";
+    this.stage.setPresenting(this.presentationMode);
+    if (!this.presentationMode) { this.showControls?.element.remove(); this.showControls = undefined; }
     if (this.toolbar) this.toolbar.style.display = this.presentationMode || !this.chrome.toolbar ? "none" : "flex";
     if (this.collaboration) this.collaboration.style.display = this.presentationMode || !this.chrome.collaboration ? "none" : "block";
     if (this.thumbnails) this.thumbnails.element.style.display = this.presentationMode ? "none" : "block";
     if (this.notes?.parentElement) this.notes.parentElement.style.display = this.presentationMode || !this.chrome.notes ? "none" : "flex";
   }
+  private get presentationRoot(): Document | ShadowRoot {
+    const root = this.element.getRootNode();
+    return "fullscreenElement" in root ? root as Document | ShadowRoot : this.element.ownerDocument;
+  }
   async startSlideShow(fromCurrent: boolean, trigger: HTMLElement | null = null): Promise<void> {
     if (this.disposed || this.input?.isComposing || this.notesComposing) throw new DocumentError("InvalidOperation", "Finish IME composition before presenting.");
     if (this.presentationMode) return;
-    this.returnSlideIndex = this.getState().activeSlideIndex; this.returnTrigger = trigger ?? this.element.ownerDocument.activeElement as HTMLElement | null;
+    const start = fromCurrent ? this.stage.activeChunkId : this.session.getSlides().find(item => !item.slide.hidden)?.chunkId;
+    if (!start) return;
+    this.returnSlideIndex = this.getState().activeSlideIndex; this.returnTrigger = trigger ?? this.presentationRoot.activeElement as HTMLElement | null;
     // Request fullscreen before the first await; cold first slides must not consume activation.
     let fullscreen: Promise<void> | undefined;
     if (this.element.requestFullscreen) { this.ownedFullscreen = true; try { fullscreen = this.element.requestFullscreen(); } catch (error) { this.ownedFullscreen = false; throw error; } }
-    const exited = (): boolean => this.disposed || !!fullscreen && (!this.ownedFullscreen || this.element.ownerDocument.fullscreenElement !== this.element);
+    const exited = (): boolean => this.disposed || !!fullscreen && (!this.ownedFullscreen || this.presentationRoot.fullscreenElement !== this.element);
     const restore = async (): Promise<void> => {
       if (this.disposed) return;
-      const at = this.returnSlideIndex; this.presentationMode = false; this.ownedFullscreen = false; this.updateChromeVisibility();
+      const at = this.returnSlideIndex; this.showStartId = undefined; this.presentationMode = false; this.ownedFullscreen = false; this.updateChromeVisibility();
       if (at !== undefined && this.getState().activeSlideIndex !== at) await this.showSlide(at);
       const focus = this.returnTrigger; this.returnSlideIndex = undefined; this.returnTrigger = null;
       if (!this.disposed) { (focus?.isConnected ? focus : this.element).focus({ preventScroll: true }); this.stage.resize(); this.emit(); }
     };
     try {
       if (fullscreen) await fullscreen; await this.finishTextEdit(); if (exited()) { await restore(); return; }
-      this.commitNotes(); if (!fromCurrent && this.getState().activeSlideIndex !== 0) await this.showSlide(0);
+      this.commitNotes(); if (this.stage.activeChunkId !== start) await this.showSlide(start);
       if (exited()) { await restore(); return; }
-      this.presentationMode = true; this.updateChromeVisibility(); this.element.focus({ preventScroll: true }); this.stage.resize(); this.emit();
+      this.showStartId = start; this.presentationMode = true; this.updateChromeVisibility(); this.element.focus({ preventScroll: true }); this.stage.resize(); this.emit();
     }
-    catch (error) { this.ownedFullscreen = false; this.presentationMode = false; if (this.element.ownerDocument.fullscreenElement === this.element) await this.element.ownerDocument.exitFullscreen(); this.updateChromeVisibility(); this.emit(); throw error; }
+    catch (error) { this.showStartId = undefined; this.ownedFullscreen = false; this.presentationMode = false; if (this.presentationRoot.fullscreenElement === this.element) await this.element.ownerDocument.exitFullscreen(); this.updateChromeVisibility(); this.emit(); throw error; }
   }
   async setPresentationMode(enabled: boolean, fullscreen = false): Promise<void> {
     if (enabled && fullscreen) return this.startSlideShow(true);
-    if (enabled) { if (this.input?.isComposing || this.notesComposing) throw new DocumentError("InvalidOperation", "Finish IME composition before presenting."); await this.finishTextEdit(); this.commitNotes(); this.returnSlideIndex = this.getState().activeSlideIndex; this.returnTrigger = this.element.ownerDocument.activeElement as HTMLElement | null; }
+    if (enabled) { if (this.input?.isComposing || this.notesComposing) throw new DocumentError("InvalidOperation", "Finish IME composition before presenting."); await this.finishTextEdit(); this.commitNotes(); this.returnSlideIndex = this.getState().activeSlideIndex; this.returnTrigger = this.presentationRoot.activeElement as HTMLElement | null; }
+    this.showStartId = enabled ? this.stage.activeChunkId : undefined;
     const wasPresenting = this.presentationMode; this.presentationMode = enabled; this.updateChromeVisibility(); this.emit();
     if (!enabled) {
-      this.ownedFullscreen = false; if (this.element.ownerDocument.fullscreenElement === this.element) await this.element.ownerDocument.exitFullscreen();
+      this.ownedFullscreen = false; if (this.presentationRoot.fullscreenElement === this.element) await this.element.ownerDocument.exitFullscreen();
       const at = this.returnSlideIndex, trigger = this.returnTrigger; this.returnSlideIndex = undefined; this.returnTrigger = null;
       if (wasPresenting && at !== undefined && at >= 0 && !this.disposed && this.getState().activeSlideIndex !== Math.min(at, this.session.getSlides().length - 1)) await this.showSlide(Math.min(at, this.session.getSlides().length - 1));
       if (!this.disposed) (trigger?.isConnected ? trigger : this.element).focus({ preventScroll: true });
@@ -528,15 +606,20 @@ export class PresentationV3Editor {
     if (event.key === "Escape" && (this.presentationMode || this.ownedFullscreen)) {
       event.preventDefault();
       if (this.presentationMode) void this.setPresentationMode(false);
-      else if (this.element.ownerDocument.fullscreenElement === this.element) void this.element.ownerDocument.exitFullscreen().catch(() => {});
+      else if (this.presentationRoot.fullscreenElement === this.element) void this.element.ownerDocument.exitFullscreen().catch(() => {});
       return;
     }
     const target = event.composedPath()[0] as HTMLElement; if (target.tagName === "TEXTAREA" || target.tagName === "INPUT" || target.isContentEditable) return;
     const ctrl = event.ctrlKey || event.metaKey, key = event.key.toLowerCase();
+    if (this.presentationMode && (ctrl || event.altKey)) return;
     if (key === "escape") { if (this.presentationMode) void this.setPresentationMode(false); this.select([]); return; }
     if (key === "f5") { event.preventDefault(); void this.startSlideShow(event.shiftKey).catch(error => this.report(error)); return; }
-    const slides = this.session.getSlides(), at = slides.findIndex(s => s.chunkId === this.stage.activeChunkId);
-    if (["pageup", "pagedown", "home", "end"].includes(key) || this.presentationMode && ["arrowleft", "arrowright", "arrowup", "arrowdown", " "].includes(key)) { event.preventDefault(); const next = key === "home" ? 0 : key === "end" ? slides.length - 1 : at + (["pageup", "arrowleft", "arrowup"].includes(key) ? -1 : 1); if (next >= 0 && next < slides.length) this.run(() => this.showSlide(next)); return; }
+    if (key === " " && this.showControls?.element.contains(target)) return;
+    if (["pageup", "pagedown", "home", "end"].includes(key) || this.presentationMode && ["arrowleft", "arrowright", "arrowup", "arrowdown", " "].includes(key)) {
+      event.preventDefault();
+      this.navigateSlides(key);
+      return;
+    }
     if (this.mode === "readonly" || this.presentationMode) return;
     if (ctrl && key === "a") { event.preventDefault(); this.select(this.stage.scene?.objects.filter(o => !o.inherited).map(o => o.node.nodeId) ?? []); }
     else if (ctrl && key === "z") { event.preventDefault(); this.run(() => event.shiftKey ? this.session.redo() : this.session.undo()); }

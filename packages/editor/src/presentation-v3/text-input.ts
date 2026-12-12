@@ -1,4 +1,4 @@
-import { PresentationV3SceneBuilder, renderPresentationV3TextContent, isPresentationV3GeneratedNode } from "@doffi/render";
+import { PresentationV3SceneBuilder, renderPresentationV3TextContent, isPresentationV3GeneratedNode, presentationV3FieldSourceText } from "@doffi/render";
 import { DocumentError, SlideTextIndex, isDocumentTextBoundary } from "@doffi/core";
 import type { ItemId, PresentationAtomicEdit, PresentationKernelSession, PresentationNodeTarget, PresentationTextFormat, SlideChunkView, SlideNodeView } from "@doffi/core";
 import { presentationV3ReadTextFormat, presentationV3FormatFromScene } from "./state.js";
@@ -9,6 +9,7 @@ const emptyCaretNodes = new WeakSet<Node>();
 function contentText(root: HTMLElement): string {
   const read = (node: Node): string => {
     if (isPresentationV3GeneratedNode(node) || emptyCaretNodes.has(node)) return "";
+    const field = presentationV3FieldSourceText(node); if (field !== undefined) return field;
     if (node.nodeType === 3) return node.textContent ?? "";
     if (node.nodeType !== 1) return "";
     const element = node as HTMLElement;
@@ -22,6 +23,8 @@ function contentOffset(root: HTMLElement, target: Node, offset: number): number 
   const visit = (node: Node): void => {
     if (found !== undefined) return;
     if (isPresentationV3GeneratedNode(node) || emptyCaretNodes.has(node)) { if (node === target || node.contains(target)) found = at; return; }
+    const field = presentationV3FieldSourceText(node);
+    if (field !== undefined) { if (node === target || node.contains(target)) found = at + (offset ? field.length : 0); else at += field.length; return; }
     if (node === target) { found = at + (node.nodeType === 3 ? offset : [...node.childNodes].slice(0, offset).reduce((sum, child) => sum + contentTextNode(child), 0)); return; }
     if (node.nodeType === 3) { at += node.textContent?.length ?? 0; return; }
     if (node.nodeType !== 1) return;
@@ -29,7 +32,7 @@ function contentOffset(root: HTMLElement, target: Node, offset: number): number 
     for (const child of [...node.childNodes]) visit(child);
     const element = node as HTMLElement; if (element.tagName === "DIV" && element !== root && !element.dataset.nodeId && element.nextSibling) at++;
   };
-  const contentTextNode = (node: Node): number => isPresentationV3GeneratedNode(node) || emptyCaretNodes.has(node) ? 0 : node.nodeType === 3 ? node.textContent?.length ?? 0 : node.nodeType === 1 && (node as Element).tagName === "BR" ? 1 : [...node.childNodes].reduce((sum, child) => sum + contentTextNode(child), 0);
+  const contentTextNode = (node: Node): number => isPresentationV3GeneratedNode(node) || emptyCaretNodes.has(node) ? 0 : presentationV3FieldSourceText(node)?.length ?? (node.nodeType === 3 ? node.textContent?.length ?? 0 : node.nodeType === 1 && (node as Element).tagName === "BR" ? 1 : [...node.childNodes].reduce((sum, child) => sum + contentTextNode(child), 0));
   visit(root); return found ?? at;
 }
 function diff(before: string, after: string): { from: number; to: number; text: string } {
@@ -120,6 +123,10 @@ export class PresentationV3TextInput {
       const patch = diff(this.base, after), previous = this.items, format = capturedFormat;
       const committed = await this.applyMapped((_view, current) => {
         const positions = new Map(current.map((id, i) => [key(id), i])), left = previous.slice(0, patch.from).reverse().find(id => positions.has(key(id))), right = previous.slice(patch.to).find(id => positions.has(key(id))), selected = previous.slice(patch.from, patch.to).map(id => positions.get(key(id))).filter((n): n is number => n !== undefined);
+        // Preserve safely mappable concurrent changes. If the entire source
+        // was replaced, offset zero would attach stale input to unrelated text.
+        if (!left && !right && !selected.length && (previous.length || current.length) && patch.text)
+          throw new DocumentError("RevisionConflict", "输入期间文档已变化，无法定位原选区，请重新输入。");
         const from = selected.length ? Math.min(...selected) : left && positions.has(key(left)) ? positions.get(key(left))! + 1 : right && positions.has(key(right)) ? positions.get(key(right))! : 0;
         const ranges: { from: number; to: number }[] = [];
         for (const at of selected.sort((a, b) => a - b)) { const last = ranges[ranges.length - 1]; if (last?.to === at) last.to++; else ranges.push({ from: at, to: at + 1 }); }
@@ -135,6 +142,8 @@ export class PresentationV3TextInput {
       this.needsReconcile = !equivalent; if (!equivalent) this.reconcile(epoch); this.options.onCommit?.(!!capturedFormat);
     }).catch(error => {
       this.observedBuffer = this.base;
+      if (error instanceof DocumentError && error.code === "RevisionConflict" &&
+          this.session.getSlide(this.target.chunkId)?.nodes.has(this.target.nodeId)) this.reconcile(epoch);
       this.options.onError?.(error);
     });
   }
@@ -168,8 +177,17 @@ export class PresentationV3TextInput {
     return { from, to: contentOffset(this.element, range.endContainer, range.endOffset) };
   }
   private caret(at: number, root: HTMLElement = this.element): { node: Node; offset: number } {
-    const walker = this.element.ownerDocument.createTreeWalker(root, 1 | 4, { acceptNode: node => isPresentationV3GeneratedNode(node) || emptyCaretNodes.has(node) ? 2 : 1 }); let last: Text | undefined;
+    const walker = this.element.ownerDocument.createTreeWalker(root, 1 | 4, { acceptNode: node => {
+      if (isPresentationV3GeneratedNode(node) || emptyCaretNodes.has(node)) return 2;
+      for (let parent = node.parentNode; parent && parent !== root; parent = parent.parentNode) if (presentationV3FieldSourceText(parent) !== undefined) return 2;
+      return 1;
+    } }); let last: Text | undefined;
     for (let current = walker.nextNode(); current; current = walker.nextNode()) {
+      const field = presentationV3FieldSourceText(current);
+      if (field !== undefined) {
+        if (at <= field.length) return { node: current.parentNode!, offset: [...current.parentNode!.childNodes].indexOf(current as ChildNode) + (at > 0 ? 1 : 0) };
+        at -= field.length; continue;
+      }
       if (current.nodeType === 3) { const text = current as Text; if (at <= text.length) return { node: text, offset: Math.max(0, at) }; at -= text.length; last = text; }
       else if ((current as Element).tagName === "BR") { if (at <= 1) return { node: current.parentNode!, offset: [...current.parentNode!.childNodes].findIndex(child => child === current) + (at ? 1 : 0) }; at--; }
     }

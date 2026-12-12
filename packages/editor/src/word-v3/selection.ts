@@ -4,11 +4,21 @@ import type { ItemId, WordChunkView, WordKernelSession, WordNodeView } from "@do
 export interface WordV3Point { readonly chunkId: string; readonly nodeId: string; readonly offset: number; readonly item?: ItemId; readonly side?: "before" | "after" }
 export interface WordV3Range { readonly anchor: WordV3Point; readonly focus: WordV3Point }
 export interface WordV3TextPart { readonly chunkId: string; readonly node: WordNodeView; readonly from: number; readonly to: number }
-const paragraphs = (view: WordChunkView): WordNodeView[] => {
+export const wordV3Paragraphs = (view: WordChunkView, activeNodeId?: string): WordNodeView[] => {
   const result: WordNodeView[] = [];
-  const visit = (node: WordNodeView): void => { if (node.text !== undefined) result.push(node); else node.children.forEach(visit); };
-  view.blocks.forEach(visit); return result;
+  const seen = new Set<string>();
+  const visit = (node: WordNodeView): void => { if (seen.has(node.nodeId)) return; seen.add(node.nodeId); if (node.text !== undefined) result.push(node); else node.children.forEach(visit); };
+  view.blocks.forEach(visit);
+  if (!activeNodeId || result.some(node => node.nodeId === activeNodeId)) return result;
+  const contains = (node: WordNodeView): boolean => node.nodeId === activeNodeId || node.children.some(contains);
+  const stories = [...view.nodes.values()].filter(node => node.kind === "story");
+  if (activeNodeId !== "*") {
+    const story = stories.find(contains), node = story ?? view.nodes.get(activeNodeId);
+    if (node) { result.length = 0; seen.clear(); visit(node); }
+  } else stories.forEach(visit);
+  return result;
 };
+const paragraphs = wordV3Paragraphs;
 /** Kernel coordinates remain authoritative even when neither endpoint has DOM. */
 export class WordV3Selection {
   private value: WordV3Range | undefined;
@@ -28,7 +38,7 @@ export class WordV3Selection {
     let node = loaded.view.nodes.get(point.nodeId);
     if (node?.textRange && point.item && point.item.actor === node.textRange.start.actor && point.item.seq === node.textRange.start.seq) return { ...point, offset: 0 };
     if (location && (!node || node.from !== undefined && node.to !== undefined && (location.offset < node.from || location.offset > node.to))) {
-      const nodes = paragraphs(loaded.view);
+      const nodes = paragraphs(loaded.view, point.nodeId);
       node = nodes.find(n => n.from !== undefined && n.to !== undefined && n.from <= location.offset && n.to >= location.offset) ?? [...nodes].reverse().find(n => (n.from ?? Infinity) <= location.offset) ?? nodes[0];
     }
     return location && node?.from !== undefined ? { ...point, nodeId: node.nodeId, offset: Math.max(0, Math.min(node.text?.length ?? 0, location.offset - node.from + (point.side === "after" && !location.deleted ? 1 : 0))) } : point;
@@ -42,11 +52,20 @@ export class WordV3Selection {
     if (chunk) return chunk;
     const view = this.session.getChunk(a.chunkId)!;
     let indices = this.paragraphOrder.get(view);
-    if (!indices) { indices = new Map(paragraphs(view).map((node, i) => [node.nodeId, i])); this.paragraphOrder.set(view, indices); }
+    if (!indices) { indices = new Map(paragraphs(view, "*").map((node, i) => [node.nodeId, i])); this.paragraphOrder.set(view, indices); }
     return (indices.get(a.nodeId) ?? -1) - (indices.get(b.nodeId) ?? -1) || a.offset - b.offset;
   }
   ordered(): readonly [WordV3Point, WordV3Point] | undefined { const range = this.range; return range ? this.compare(range.anchor, range.focus) <= 0 ? [range.anchor, range.focus] : [range.focus, range.anchor] : undefined; }
   async selectAll(): Promise<void> {
+    const active = this.range?.focus, view = active && this.session.getChunk(active.chunkId);
+    if (active && view) {
+      const descriptor = this.session.getStyles().word.chunks.find(chunk => chunk.chunkId === active.chunkId);
+      const body = paragraphs(view);
+      if (descriptor?.sectionIndex === undefined || !body.some(node => node.nodeId === active.nodeId)) {
+        const story = paragraphs(view, active.nodeId), first = story[0], last = story[story.length - 1];
+        if (first && last) { this.set({ chunkId: active.chunkId, nodeId: first.nodeId, offset: 0 }, { chunkId: active.chunkId, nodeId: last.nodeId, offset: last.text!.length }); return; }
+      }
+    }
     const ids = this.session.getStyles().word.chunks.filter(d => d.sectionIndex !== undefined).map(d => d.chunkId);
     let first: WordV3Point | undefined, last: WordV3Point | undefined;
     for (const id of ids) { await this.session.ensureChunksLoaded([id]); const node = paragraphs(this.session.getChunk(id)!)[0]; if (node) { first = { chunkId: id, nodeId: node.nodeId, offset: 0 }; break; } }
@@ -58,7 +77,7 @@ export class WordV3Selection {
     const selected = this.value, ordered = this.ordered(); if (!ordered) return;
     const descriptors = this.session.getStyles().word.chunks, ids: string[] = [];
     for (let i = this.order.get(ordered[0].chunkId)!; i <= this.order.get(ordered[1].chunkId)!; i++) {
-      if (descriptors[i]!.sectionIndex !== undefined) ids.push(descriptors[i]!.chunkId);
+      if (descriptors[i]!.sectionIndex !== undefined || ordered[0].chunkId === ordered[1].chunkId) ids.push(descriptors[i]!.chunkId);
       if (ids.length > maxChunks) return;
     }
     for (const id of ids) { if (cancelled() || this.value !== selected) return; await this.session.ensureChunksLoaded([id]); }
@@ -67,9 +86,9 @@ export class WordV3Selection {
     const ordered = this.ordered(); if (!ordered) return [];
     const [start, end] = ordered, parts: WordV3TextPart[] = [], ids = this.session.getStyles().word.chunks;
     for (let i = this.order.get(start.chunkId)!; i <= this.order.get(end.chunkId)!; i++) {
-      if (ids[i]!.sectionIndex === undefined) continue;
+      if (ids[i]!.sectionIndex === undefined && start.chunkId !== end.chunkId) continue;
       const id = ids[i]!.chunkId; await this.session.ensureChunksLoaded([id]);
-      for (const node of paragraphs(this.session.getChunk(id)!)) {
+      for (const node of paragraphs(this.session.getChunk(id)!, id === start.chunkId ? start.nodeId : undefined)) {
         const point = { chunkId: id, nodeId: node.nodeId, offset: 0 };
         if (this.compare({ ...point, offset: node.text!.length }, start) < 0 || this.compare(point, end) > 0) continue;
         parts.push({ chunkId: id, node, from: node.nodeId === start.nodeId && id === start.chunkId ? start.offset : 0, to: node.nodeId === end.nodeId && id === end.chunkId ? end.offset : node.text!.length });
@@ -86,9 +105,9 @@ export class WordV3Selection {
     const ordered = this.ordered(); if (!ordered) return "";
     const [start, end] = ordered, ids = this.session.getStyles().word.chunks, values: string[] = [];
     for (let i = this.order.get(start.chunkId)!; i <= this.order.get(end.chunkId)!; i++) {
-      if (ids[i]!.sectionIndex === undefined) continue;
+      if (ids[i]!.sectionIndex === undefined && start.chunkId !== end.chunkId) continue;
       const id = ids[i]!.chunkId, view = this.session.getChunk(id); if (!view) return undefined;
-      for (const node of paragraphs(view)) {
+      for (const node of paragraphs(view, id === start.chunkId ? start.nodeId : undefined)) {
         const point = { chunkId: id, nodeId: node.nodeId, offset: 0 };
         if (this.compare({ ...point, offset: node.text!.length }, start) < 0 || this.compare(point, end) > 0) continue;
         const from = id === start.chunkId && node.nodeId === start.nodeId ? start.offset : 0, to = id === end.chunkId && node.nodeId === end.nodeId ? end.offset : node.text!.length;
@@ -153,8 +172,11 @@ export function wordV3DomBoundary(stage: HTMLElement, point: WordV3Point, pageIn
     const from = Number(span.dataset.wordFrom), to = Number(span.dataset.wordTo);
     if (point.offset < from || point.offset > to) continue;
     let remaining = point.offset - from; const walker = stage.ownerDocument.createTreeWalker(span, 4);
-    for (let text = walker.nextNode(); text; text = walker.nextNode()) { if (remaining <= text.textContent!.length) return { node: text, offset: remaining }; remaining -= text.textContent!.length; }
-    return { node: span, offset: span.childNodes.length };
+    let characters = 0;
+    for (let text = walker.nextNode(); text; text = walker.nextNode()) { if (remaining <= text.textContent!.length) return { node: text, offset: remaining }; remaining -= text.textContent!.length; characters += text.textContent!.length; }
+    if (!characters && to - from <= 1) return { node: span, offset: point.offset === from ? 0 : span.childNodes.length };
+    // A clipped envelope can cover more source than the text in this fragment.
+    // Another mounted fragment owns that offset; never clamp it to this tail.
   }
   if (point.offset === 0) {
     const elements = [...stage.querySelectorAll<HTMLElement>('[data-node-id="' + CSS.escape(point.nodeId) + '"]')];

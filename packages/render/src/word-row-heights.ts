@@ -1,11 +1,17 @@
 import { resolveSourceCssLength } from "@doffi/core";
 import type { ContentDocumentModel } from "@doffi/core";
 import { createModelNodeProjector, createModelSourceStyleResolver } from "./source-style-probe.js";
-import { ownViewStyle } from "./view-nodes.js";
+import { ownViewAttribute, ownViewStyle } from "./view-nodes.js";
 const rowInsets = new WeakMap<HTMLTableRowElement, number>();
 /** Physical points added to the editable native height on this composed row. */
 export function getWordRowHeightInset(row: HTMLTableRowElement): number {
   return rowInsets.get(row) ?? 0;
+}
+/** Exact native heights add the bottom cell margin. The view attribute carries
+ * that measured inset through v3 fragment cloning without changing source. */
+export function getWordExactRowHeightInset(row: HTMLTableRowElement): number {
+  const value = Number(row.dataset.sdkWordRowExactInset ?? 0);
+  return Number.isFinite(value) && value >= 0 ? value : 0;
 }
 
 /** Native trHeight is not a CSS border-box height. Word adds the largest
@@ -78,6 +84,7 @@ export function composeWordRowHeights(document: Document, model: ContentDocument
         : ownStrokes[index]!.top + ownStrokes[index]!.bottom;
       const inset = rule === "exact" ? bottom[index]! : top[index]! + bottom[index]! + stroke;
       rowInsets.set(row, inset * 0.75);
+      ownViewAttribute(row, "data-sdk-word-row-exact-inset"); row.dataset.sdkWordRowExactInset = String(bottom[index]! * 0.75);
       if (rule === "auto") {
         ownViewStyle(row, "height"); row.style.height = "auto";
       } else if ((rule === "atLeast" || rule === "exact") && values.height && !/^(?:auto|initial)$/.test(values.height)) {
