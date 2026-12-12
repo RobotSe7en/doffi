@@ -1,3 +1,4 @@
+import { decodeText } from "../document/package.js";
 import { z } from "zod";
 import { DocumentError } from "../errors.js";
 import { parseFormula } from "../workbook/formula.js";
@@ -15,16 +16,14 @@ const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789
 const reverse = new Int16Array(128).fill(-1);
 for (let i = 0; i < alphabet.length; i++) reverse[alphabet.charCodeAt(i)] = i;
 export function encodeWords(values: Uint32Array): string {
-    const parts: string[] = [], codes = new Uint8Array(8192);
-    for (let start = 0; start < values.length; start += 2048) {
-        const n = Math.min(2048, values.length - start);
-        for (let i = 0; i < n; i++) {
-            const v = values[start + i]!;
-            for (let k = 0; k < 4; k++) codes[4 * i + k] = alphabet.charCodeAt(v >>> (k * 6) & 63);
-        }
-        parts.push(String.fromCharCode(...codes.subarray(0, n * 4)));
+    // The alphabet is ASCII. Decode once instead of spreading thousands
+    // of typed arrays into temporary argument lists on the input thread.
+    const codes = new Uint8Array(values.length * 4);
+    for (let i = 0; i < values.length; i++) {
+        const v = values[i]!;
+        for (let k = 0; k < 4; k++) codes[4 * i + k] = alphabet.charCodeAt(v >>> (k * 6) & 63);
     }
-    return parts.join("");
+    return decodeText(codes);
 }
 function decodeWords(value: string, n: number): Uint32Array {
     if (value.length !== n * 4) throw new Error("Invalid workbook batch length.");

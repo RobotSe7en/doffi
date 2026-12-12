@@ -103,7 +103,7 @@ function exactKeys(value: object, allowed: readonly string[]): void {
 function validatePatchOperation(change: AgentPatchOperation): void {
     if (!change || typeof change !== "object")
         fail("A patch operation must be structured data.");
-    const allowed: Record<string, readonly string[]> = { replaceText: ["op", "nodeId", "chunkId", "from", "to", "text"], formatText: ["op", "nodeId", "chunkId", "from", "to", "format"], paragraph: ["op", "nodeId", "properties"], style: ["op", "nodeId", "styleId"], cell: ["op", "sheetId", "row", "column", "cell"], object: ["op", "chunkId", "nodeId", "properties"], notes: ["op", "chunkId", "text"] };
+    const allowed: Record<string, readonly string[]> = { replaceText: ["op", "nodeId", "chunkId", "from", "to", "text"], formatText: ["op", "nodeId", "chunkId", "from", "to", "format"], paragraph: ["op", "nodeId", "properties"], style: ["op", "nodeId", "styleId"], structure: ["op", "command"], cell: ["op", "sheetId", "row", "column", "cell"], object: ["op", "chunkId", "nodeId", "properties"], notes: ["op", "chunkId", "text"] };
     if (!allowed[change.op])
         fail("Unknown Agent patch command.");
     exactKeys(change, allowed[change.op]!);
@@ -365,6 +365,9 @@ export type AgentPatchOperation = {
     readonly nodeId: string;
     readonly styleId: string;
 } | {
+    readonly op: "structure";
+    readonly command: import("@doffi/core").WorkbookStructureCommand;
+} | {
     readonly op: "cell";
     readonly sheetId: string;
     readonly row: number;
@@ -390,6 +393,8 @@ export interface AgentPatchOptions {
     readonly agentRunId: string;
     readonly mode?: "suggestion_overlay" | "direct_commit";
     readonly allowDirectCommit?: boolean;
+    /** Separate host grant. Structural operations always require human review. */
+    readonly allowStructureProposals?: boolean;
     readonly maxOperations?: number;
     readonly concurrency?: "strict" | "scoped";
     /** Supplied by the authorized host, never taken from a model command. */
@@ -411,7 +416,9 @@ export type AgentPatchFrames<F extends AgentPatchOptions["frames"]> =
 
 /** Recheck inside the host's authorized transaction before appending. No
  * mutable store capability, model command or principal is granted by a scope. */
-export async function validateAgentPatchForCommit(store: ChunkPackageStore, patch: AgentPatch, options: Pick<AgentPatchOptions, "scope" | "concurrency"> = {}): Promise<void> {
+export async function validateAgentPatchForCommit(store: ChunkPackageStore, patch: AgentPatch, options: Pick<AgentPatchOptions, "scope" | "concurrency" | "allowStructureProposals"> = {}): Promise<void> {
+    if (options.allowStructureProposals !== true && patch.operations.some(change => change.op === "structure"))
+        fail("Workbook structure proposals require host authorization.");
     if (options.concurrency !== "scoped") return assertPackageVersion(store, patch.documentId, patch.versionVector);
     await resolveScope(store, patch, options.scope);
 }
@@ -433,7 +440,7 @@ export async function buildOpsFromAgentPatch(store: ChunkPackageStore, patch: Ag
     if (!patch || !Array.isArray(patch.operations) || patch.operations.length > (options.maxOperations ?? 10000))
         fail("Agent patch exceeds its operation budget.");
     exactKeys(patch, ["documentId", "versionVector", "operations"]);
-    exactKeys(options, ["actorId", "agentRunId", "mode", "allowDirectCommit", "maxOperations", "frames", "concurrency", "scope"]);
+    exactKeys(options, ["actorId", "agentRunId", "mode", "allowDirectCommit", "allowStructureProposals", "maxOperations", "frames", "concurrency", "scope"]);
     if (!["strict", "scoped"].includes(options.concurrency ?? "strict") || !["both", "opLog", "sync", "none"].includes(options.frames ?? "both"))
         fail("Unknown concurrency or frame selection.");
     for (const change of patch.operations)
@@ -445,6 +452,9 @@ export async function buildOpsFromAgentPatch(store: ChunkPackageStore, patch: Ag
     const mode = options.mode ?? "suggestion_overlay", branchId = mode === "direct_commit" ? "main" : `sug:${options.agentRunId}` as const;
     if (!["suggestion_overlay", "direct_commit"].includes(mode) || mode === "direct_commit" && options.allowDirectCommit !== true)
         fail("Agent direct commit requires explicit host authorization.");
+    if (patch.operations.some(change => change.op === "structure") &&
+        (manifest.kind !== "workbook" || options.allowStructureProposals !== true || mode !== "suggestion_overlay"))
+        fail("Workbook structure changes require a host-authorized proposal.");
     const scoped = options.concurrency === "scoped" ? await resolveScope(detached, patch, options.scope) : undefined;
     const changes = scoped?.changes ?? patch.operations;
     const captured: OpEnvelope[] = [];
@@ -487,6 +497,10 @@ export async function buildOpsFromAgentPatch(store: ChunkPackageStore, patch: Ag
                     await ppt.setNotes(change.chunkId, change.text);
                 else
                     fail("The patch command is invalid for Presentation.");
+            }
+            else if (change.op === "structure") {
+                if (branchId === "main") throw new DocumentError("InvalidOperation", "A structure proposal cannot bypass review.");
+                await (session as ReturnType<typeof createWorkbookKernelSession>).proposeStructure(change.command, {branchId, agentRunId:options.agentRunId});
             }
             else if (change.op === "cell") {
                 if (change.cell.formula)

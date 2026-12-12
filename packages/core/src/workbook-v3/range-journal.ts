@@ -29,6 +29,18 @@ const within = (item: Entry, row: number, column: number): boolean => {
     return data.kind === "fill" && !covers(data.source, row, column);
 };
 
+// Test a half-open bit interval without visiting every candidate cell.
+function hasMatch(words: Uint32Array, from: number, to: number): boolean {
+    let i = Math.floor(from / 24);
+    const last = Math.floor((to - 1) / 24);
+    const head = words[i]! & (0xffffff << (from % 24));
+    const tail = (1 << ((to - 1) % 24 + 1)) - 1;
+    if (i === last) return !!(head & tail);
+    if (head || words[last]! & tail) return true;
+    while (++i < last) if (words[i]) return true;
+    return false;
+}
+
 function* affected(entry: Entry): Generator<string> {
     const { data, matches, order } = entry, { range } = data;
     for (let r = range.from.row >>> 8; r <= range.to.row >>> 8; r++) {
@@ -37,10 +49,13 @@ function* affected(entry: Entry): Generator<string> {
         for (let c = range.from.column >>> 5; c <= range.to.column >>> 5; c++) {
             const column0 = Math.max(range.from.column, c * 32), endColumn = Math.min(range.to.column + 1, c * 32 + 32);
             if (matches) {
+                const width = endColumn - column0;
                 let changed = false;
-                for (let row = row0; !changed && row < endRow; row++) {
-                    const from = indexOf(range, row, column0), to = from + endColumn - column0;
-                    for (let i = from; i < to; i++) if (matches[Math.floor(i / 24)]! & (1 << (i % 24))) { changed = true; break; }
+                if (width === widthOf(range)) {
+                    changed = hasMatch(matches, indexOf(range, row0, column0), indexOf(range, endRow, column0));
+                } else for (let row = row0; !changed && row < endRow; row++) {
+                    const from = indexOf(range, row, column0);
+                    changed = hasMatch(matches, from, from + width);
                 }
                 if (!changed) continue;
             }

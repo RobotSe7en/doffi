@@ -90,6 +90,13 @@ export function rebaseChanges(scope: AgentReadScope, current: AgentReadScope, ch
     const owners = new Map(scope.targets.map(t => [t.nodeId, t.chunkId]));
     const editing = new Set<string>(), fields = new Map<string, Set<string>>();
     const result = changes.map(change => {
+        if (change.op === "structure") {
+            // The scope establishes the source sheet and its structure clock.
+            // Structural authority is independently granted by the host.
+            if (!("cells" in scope.selector) || scope.selector.cells.sheetId !== change.command?.sheetId || !scope.targets.length)
+                conflict();
+            return change;
+        }
         if (change.op === "notes") {
             if ("objects" in scope.selector || !scope.targets.some(t => t.chunkId === change.chunkId)) conflict();
             return change;
