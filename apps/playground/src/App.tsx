@@ -39,8 +39,8 @@ export function App() {
         : /\.pptx$/i.test(file.name)
           ? "Presentation"
           : undefined;
-    if (!kind || file.size > 64 * 1024 * 1024) {
-      setError("请选择不超过 64 MiB 的 DOCX、XLSX 或 PPTX 文件。");
+    if (!kind || file.size > (kind === "Workbook" ? 128 : 64) * 1024 * 1024) {
+      setError("DOCX、PPTX 最大 64 MiB，XLSX 最大 128 MiB。");
       return;
     }
     setError("");

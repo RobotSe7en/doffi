@@ -36,7 +36,7 @@ function preserveCellResidual(original: string, replacement: string): string {
 }
 /** Patch only changed cell records. Native row attributes, namespaces, rich strings,
  * tables, rules, extensions and drawing/comment links remain byte-for-byte. */
-export function patchWorksheetCells(source: string, edits: ReadonlyMap<string, WorkbookV3Cell>): string {
+export function patchWorksheetCells(source: string, edits: ReadonlyMap<string, WorkbookV3Cell>, firstRow = 0): string {
     const byRow = new Map<number, Map<number, WorkbookV3Cell>>();
     for (const [id, cell] of edits) {
         const [r, c] = id.split(".").map(Number), row = byRow.get(r!) ?? new Map();
@@ -63,7 +63,7 @@ export function patchWorksheetCells(source: string, edits: ReadonlyMap<string, W
         prefix: string;
         selfClosing: boolean;
     }[] = [];
-    let rowNumber = -1, current: typeof rows[number] | undefined, cellStart = 0, cellColumn = -1, dataEnd = -1, dataPrefix = "", dataSelfClosing = false, dataStart = 0, dataOpenEnd = 0;
+    let rowNumber = firstRow - 1, current: typeof rows[number] | undefined, cellStart = 0, cellColumn = -1, dataEnd = -1, dataPrefix = "", dataSelfClosing = false, dataStart = 0, dataOpenEnd = 0;
     parser.on("doctype", () => { throw new Error("DTD forbidden."); });
     parser.on("error", error => { throw error; });
     parser.on("opentag", tag => {
@@ -150,8 +150,16 @@ export function patchWorksheetCells(source: string, edits: ReadonlyMap<string, W
             patches.push({ start: pos, end: pos, text: `<${dataPrefix}row r="${row + 1}">${[...cells].sort(([a], [b]) => a - b).map(([column, cell]) => cellXml(row, column, cell, dataPrefix)).join("")}</${dataPrefix}row>` });
         }
     patches.sort((a, b) => b.start - a.start || b.end - a.end);
-    let output = source;
-    for (const patch of patches)
-        output = output.slice(0, patch.start) + patch.text + output.slice(patch.end);
-    return output;
+    // Repeated slicing of the progressively patched worksheet is quadratic
+    // for a whole range. Preserve same-position insertion order in one pass.
+    const parts: string[] = [];
+    let offset = 0;
+    for (let i = patches.length - 1; i >= 0; i--) {
+        const patch = patches[i]!;
+        if (patch.start < offset) throw new Error("Overlapping cell patches.");
+        parts.push(source.slice(offset, patch.start), patch.text);
+        offset = patch.end;
+    }
+    parts.push(source.slice(offset));
+    return parts.join("");
 }

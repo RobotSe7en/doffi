@@ -64,13 +64,13 @@ function node(name: string, uri: string, parent: XmlNode, attrs: Readonly<Record
 }
 /** Rewrite native coordinates without reserializing text, appearance, extensions
  * or relationship payloads. Formula grammar/references remain first-party. */
-function patchCoordinates(source: string, owner: NativeSheet | undefined, edits: readonly AxisEdit[], names: readonly { from: string; to?: string }[], limits: DocumentReadLimits): string {
+function patchCoordinates(source: string, owner: NativeSheet | undefined, edits: readonly AxisEdit[], names: readonly { from: string; to?: string }[], limits: DocumentReadLimits, firstRow = 0): string {
   let output = source, ownerName = owner?.name ?? names[0]?.from ?? "Sheet1";
   const changes: (AxisEdit | { readonly from: string; readonly to?: string })[] = [...edits, ...names];
   for (const change of changes) {
     const axis = "axis" in change ? change : undefined, rename = "from" in change ? change : undefined, local = axis?.sheetId === owner?.sheetId, patches: Patch[] = [];
     const stream = parser(output, limits), stack: { local: string; uri: string; start: number; openEnd: number; self: boolean; drop: boolean; text: string; origin: WorkbookCoordinate; attributes: Record<string, string> }[] = [];
-    let row = -1, column = -1, nodes = 0;
+    let row = firstRow - 1, column = -1, nodes = 0;
     const rewrite = (expression: string, origin: WorkbookCoordinate): string => {
       const from = { ...origin, sheet: ownerName }, to = local && axis ? { ...from, [axis.axis]: shifted(from[axis.axis], axis, true)! } : from;
       const raw = expression.startsWith("=") ? expression : "=" + expression;
@@ -230,7 +230,7 @@ function reachableParts(files: ReadonlyMap<string, Uint8Array>, limits: Document
 
 /** New axis positions have no native row/col element to move. Materialize
  * only authored inherited dimensions there, leaving all other native runs intact. */
-function patchInsertedAxisDimensions(source: string, sheet: WorkbookV3Sheet, edits: readonly AxisEdit[]): string {
+function insertedAxisDimensions(sheet: WorkbookV3Sheet, edits: readonly AxisEdit[]): WorkbookV3AxisSize[] {
   const metadata = workbookV3SheetMetadata(sheet), sizes = new Map<string, WorkbookV3AxisSize>();
   for (let index = 0; index < edits.length; index++) {
     const edit = edits[index]!; if (edit.sheetId !== sheet.sheetId || edit.action !== "insert") continue;
@@ -243,11 +243,14 @@ function patchInsertedAxisDimensions(source: string, sheet: WorkbookV3Sheet, edi
     if (edit.axis === "row") for (const run of metadata.rowDimensions) { const from = Math.max(first, run.from), to = Math.min(last, run.to); if (run.heightPt === undefined && run.hidden === undefined) continue; for (let at = from; at <= to; at++) sizes.set("row:" + at, { sheetId: sheet.sheetId, axis: "row", index: at, pixels: run.heightPt === undefined ? null : run.heightPt / .75, ...(run.hidden === undefined ? {} : { hidden: run.hidden }), opId: { actor: "native-insert", seq: 1 }, clock: 0 }); }
     else for (const run of metadata.columnDimensions) { const from = Math.max(first, run.from), to = Math.min(last, run.to); if (run.width === undefined && run.hidden === undefined) continue; for (let at = from; at <= to; at++) sizes.set("column:" + at, { sheetId: sheet.sheetId, axis: "column", index: at, pixels: run.width === undefined ? null : excelColumnWidthPixels(run.width), ...(run.hidden === undefined ? {} : { hidden: run.hidden }), opId: { actor: "native-insert", seq: 1 }, clock: 0 }); }
   }
-  return sizes.size ? patchWorksheetAxisSizes(source, [...sizes.values()]) : source;
+  return [...sizes.values()];
 }
 
 /** Returns export-local native paths; source catalog/bytes are never rewritten. */
-export function patchWorkbookStructure(files: Map<string, Uint8Array>, value: WorkbookV3SharedData, limits: DocumentReadLimits): { readonly workbook: WorkbookV3SharedData; readonly changed: boolean; readonly sheetOrAxisChanged: boolean } {
+export function patchWorkbookStructure(files: Map<string, Uint8Array>, value: WorkbookV3SharedData, limits: DocumentReadLimits): { readonly workbook: WorkbookV3SharedData; readonly changed: boolean; readonly sheetOrAxisChanged: boolean;
+  readonly insertedRows?: ReadonlyMap<string, WorkbookV3AxisSize[]>;
+  readonly rewriteRows?: (part:string,xml:string,first:number) => string;
+} {
   const shared = value as StructuralShared, opc = openOpcFiles(files, { limits }, { nodes: 0 }), native = readWorkbook(opc), root = native.filteredRoot ?? opc.read(native.part), list = child(root, "sheets", S)!;
   const originalByPart = new Map(native.sheets.map(sheet => [sheet.part, sheet])), originals = elements(list, "sheet", S), oldRelationIds = new Set(originals.map(sheet => attr(sheet, "id", R)!));
   const changed = !!shared.catalogStamp || !!shared.axisEdits?.length || shared.sheets.length !== native.sheets.length || shared.sheets.some((sheet, index) => sheet.nativePart !== native.sheets[index]?.part || sheet.name !== native.sheets[index]?.name);
@@ -356,6 +359,7 @@ export function patchWorkbookStructure(files: Map<string, Uint8Array>, value: Wo
     const sheetId = shared.sheets.find(sheet => sheet.nativePart === owner.part)?.sheetId ?? owner.sheetId;
     files.set(part, encodeUtf8(preview && drawingParts.has(part) ? patchNativeDrawingAnchors(patched, sheetId, preview.metadata.workbook, preview.annotations, limits) : patched));
   }
+  const insertedRows = new Map<string, WorkbookV3AxisSize[]>();
   for (const { sheet } of sheets) {
     let source = decodeUtf8(files.get(sheet.nativePart)!);
     const removed = new Set<string>();
@@ -367,14 +371,19 @@ export function patchWorkbookStructure(files: Map<string, Uint8Array>, value: Wo
     if (removed.size) {
       const relPath = relationshipPartPath(sheet.nativePart), rels = opc.read(relPath); rels.content.splice(0, rels.content.length, ...rels.content.filter(item => typeof item === "string" || !removed.has(attr(item, "Id", "") ?? ""))); files.set(relPath, encodeUtf8(serializeXml(rels))); source = removeTableReferences(source, removed, limits);
     }
-    files.set(sheet.nativePart, encodeUtf8(patchInsertedAxisDimensions(patchWorksheetMetadata(source, sheet, limits), sheet, shared.axisEdits ?? [])));
+    const inserted = insertedAxisDimensions(sheet,shared.axisEdits ?? []);
+    const streamed = "nativeRows" in sheet && !!sheet.nativeRows && !sheet.sourceNativePart;
+    if (streamed) insertedRows.set(sheet.nativePart, inserted.filter(size=>size.axis==="row"));
+    files.set(sheet.nativePart, encodeUtf8(patchWorksheetAxisSizes(patchWorksheetMetadata(source, sheet, limits), streamed ? inserted.filter(size=>size.axis==="column") : inserted)));
   }
   files.set("[Content_Types].xml", encodeUtf8(serializeXml(types)));
   const reachable = reachableParts(files, limits);
   for (const part of gcCandidates) if (!reachable.has(part)) files.delete(part);
   types.content.splice(0, types.content.length, ...types.content.filter(item => typeof item === "string" || item.name !== "Override" || files.has((attr(item, "PartName", "") ?? "").replace(/^\//, ""))));
   files.set("[Content_Types].xml", encodeUtf8(serializeXml(types)));
-  return { workbook: { ...value, sheets: sheets.map(item => item.sheet) }, changed: true, sheetOrAxisChanged };
+  const rewriteRows = (part:string, xml:string, first:number) => patchCoordinates(xml,originalByPart.get(part),edits,renames,limits,first);
+  return { workbook: { ...value, sheets: sheets.map(item => item.sheet) }, changed: true, sheetOrAxisChanged, insertedRows,
+    ...(edits.length || renames.length ? {rewriteRows} : {}) };
 }
 
 /** Parse native shared strings once per structural export, only when cell pruning needs them. */
@@ -411,10 +420,10 @@ export function pruneUnchangedStructuralCells(source: string, edits: Map<string,
   }); stream.write(source).close();
   for (const [key, cell] of edits) { const [row, column] = key.split(".").map(Number); if (cell.value === null && !cell.formula && !cell.styleId && (row! >= sheet.rowCount || column! >= sheet.columnCount)) edits.delete(key); }
 }
-export function refreshStructuralSharedStringCount(files: Map<string, Uint8Array>, shared: WorkbookV3SharedData, limits: DocumentReadLimits): void {
+export function refreshStructuralSharedStringCount(files: Map<string, Uint8Array>, shared: WorkbookV3SharedData, limits: DocumentReadLimits, omitCount = false): void {
   const opc = openOpcFiles(files, { limits }, { nodes: 0 }), part = opc.related(shared.nativeWorkbookPart ?? opc.related("", "officeDocument")!, "sharedStrings"); if (!part) return;
   let count = 0;
-  for (const sheet of shared.sheets) { const bytes = sheet.nativePart ? files.get(sheet.nativePart) : undefined; if (!bytes) continue; const source = decodeUtf8(bytes), stream = parser(source, limits); stream.on("opentag", tag => { if (tag.uri === S && tag.local === "c" && tag.attributes.t?.value === "s") count++; }); stream.write(source).close(); }
+  if (!omitCount) for (const sheet of shared.sheets) { const bytes = sheet.nativePart ? files.get(sheet.nativePart) : undefined; if (!bytes) continue; const source = decodeUtf8(bytes), stream = parser(source, limits); stream.on("opentag", tag => { if (tag.uri === S && tag.local === "c" && tag.attributes.t?.value === "s") count++; }); stream.write(source).close(); }
   const source = decodeUtf8(files.get(part)!); let end = -1; const stream = parser(source, limits); stream.on("opentag", () => { if (end < 0) end = stream.position; }); stream.write(source).close();
-  files.set(part, encodeUtf8(setAttribute(source.slice(0, end), "count", String(count)) + source.slice(end)));
+  files.set(part, encodeUtf8(setAttribute(source.slice(0, end), "count", omitCount ? undefined : String(count)) + source.slice(end)));
 }
