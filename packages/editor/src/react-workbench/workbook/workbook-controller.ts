@@ -117,6 +117,7 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
   seriesDialog = false;
   linkDialog: { nodeId?: string } | undefined;
   selectedObject: string | undefined;
+  drawingDialog: string | undefined;
   transferDialog: "paste" | "clear" | undefined;
   tableDialog = false;
   rulesDialog: "conditional" | "validation" | undefined;
@@ -198,6 +199,17 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
       chrome: { footer: false, review: false },
       disposeSession: false,
       onOpenHyperlink: (link, sheetId) => this.config().onOpenHyperlink?.(link, sheetId) ?? false,
+      onDrawingSelection: nodeId => {
+        if (this.disposed) return;
+        this.selectedObject = nodeId;
+        this.config().onDrawingSelection?.(nodeId);
+        this.notify();
+      },
+      onDrawingProperties: nodeId => {
+        if (this.disposed) return;
+        this.config().onDrawingProperties?.(nodeId);
+        void this.registry.executeCommand("drawing-properties").catch(this.report);
+      },
       onRequest: (request) => {
         if (this.disposed) return;
         this.config().onRequest?.(request);
@@ -800,6 +812,9 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
       () => editor.sortSelection(true),
       () => state().selection.from.row !== state().selection.to.row,
     );
+    whole("drawing-properties", "设置对象格式", () => { this.drawingDialog = this.selectedObject; this.notify(); }, () => !!this.selectedObject);
+    for (const [layer, label] of [["front", "置于顶层"], ["back", "置于底层"], ["forward", "上移一层"], ["backward", "下移一层"]] as const)
+      whole("drawing-" + layer, label, () => this.session.editDrawing(this.state.activeSheetId, { nodeId: this.selectedObject!, layer }), () => !!this.selectedObject);
     add("hyperlinks", "链接", () => { this.linkDialog = this.selectedObject ? { nodeId: this.selectedObject } : {}; this.notify(); }, false);
     add("open-hyperlink", "打开链接", () => editor.followHyperlink(this.selectedObject), false, () => !!this.config().onOpenHyperlink);
     whole("tables", "表格", () => { this.tableDialog = true; this.notify(); });

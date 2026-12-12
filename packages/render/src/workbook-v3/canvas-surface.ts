@@ -19,6 +19,7 @@ export interface WorkbookCanvasHit { readonly row: number; readonly column: numb
 export interface CanvasWorkbookSurfaceOptions {
   readonly fonts?: readonly WordWebFont[];
   readonly sheetId?: string; readonly hostLocale?: string; readonly inertia?: boolean; readonly visualRules?: readonly WorkbookV3VisualRule[];
+  readonly drawingInteraction?: import("./drawing-controls.js").WorkbookDrawingInteraction;
   readonly onFrame?: (info: { readonly durationMs: number; readonly cells: number; readonly dropped: number }) => void;
   readonly onDiagnostic?: (issue: { readonly ruleId: string; readonly reason: string; readonly row?: number; readonly column?: number }) => void;
   readonly onFontDiagnostics?: (fonts: readonly FontResolution[]) => void;
@@ -73,7 +74,7 @@ export class CanvasWorkbookSurface {
     const grid = this.gridCanvas.getContext("2d"), overlay = this.interactionCanvas.getContext("2d"); if (!grid || !overlay) throw new Error("Workbook v3 needs standard Canvas 2D."); this.grid = grid; this.overlay = overlay;
     container.append(this.element); this.scroller = new LogicalWorkbookScroller(this.element, { zoom: () => this.zoom, onScroll: () => this.invalidate(), ...(options.inertia === undefined ? {} : { inertia: options.inertia }) });
     const native = session.getStyles().workbook.nativeMetadata as unknown as { objects?: readonly unknown[]; comments?: readonly { format: string; box?: { visible?: boolean } }[] } | undefined;
-    if (native?.objects?.length || native?.comments?.some(comment => comment.format === "classic" && comment.box?.visible)) this.drawings = new WorkbookV3DrawingLayer(this.element, session, options.hostLocale, issue => options.onDiagnostic?.({ ruleId: "chartId" in issue ? issue.chartId : issue.nodeId, reason: issue.code }), fonts => options.onFontDiagnostics?.(fonts));
+    if (native?.objects?.length || native?.comments?.some(comment => comment.format === "classic" && comment.box?.visible)) this.drawings = new WorkbookV3DrawingLayer(this.element, session, options.hostLocale, issue => options.onDiagnostic?.({ ruleId: "chartId" in issue ? issue.chartId : issue.nodeId, reason: issue.code }), fonts => options.onFontDiagnostics?.(fonts), options.drawingInteraction);
     const win = doc.defaultView!;
     this.resize();
     const resize = (): void => { const width = this.width, height = this.height, dpr = this.dpr; this.resize(); if (this.width !== width || this.height !== height || this.dpr !== dpr) this.invalidate(); };
@@ -123,6 +124,18 @@ export class CanvasWorkbookSurface {
     this.element.setAttribute("aria-rowcount", String(this.metrics.rowCount)); this.element.setAttribute("aria-colcount", String(this.metrics.columnCount));
     this.resize(); this.scroller.scrollTo(0, 0, false); this.setSelection({ from: { row: 0, column: 0 }, to: { row: 0, column: 0 } }); await this.refresh();
     if (!this.disposed && generation === this.sheetGeneration) await this.finishPaint();
+  }
+  selectDrawing(nodeId: string | undefined): void { this.drawings?.select(nodeId); }
+  /** Clip floating controls to the same frozen pane used by the Canvas. */
+  editingRect(row: number, column: number): WorkbookCanvasRect | undefined {
+    const rect = this.cellRect(row, column);
+    if (!rect) return;
+    const pane = this.panes().find(p => p.frozenRow === (row < this.metrics.frozenRows) && p.frozenColumn === (column < this.metrics.frozenColumns));
+    if (!pane || rect.x + rect.width <= pane.x || rect.y + rect.height <= pane.y) return;
+    const x = Math.max(pane.x, rect.x), y = Math.max(pane.y, rect.y);
+    const width = Math.min(pane.x + pane.width, rect.x + Math.max(30, rect.width)) - x;
+    const height = Math.min(pane.y + pane.height, rect.y + Math.max(22, rect.height)) - y;
+    return width > 0 && height > 0 ? { x, y, width, height } : undefined;
   }
   private scale = 1;
   get zoom(): number { return this.scale; }
