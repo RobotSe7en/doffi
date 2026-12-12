@@ -15,7 +15,7 @@ export interface PresentationV3EditorOptions {
   readonly onError?: (error: unknown) => void;
   readonly onSelectionChange?: (nodeIds: readonly string[]) => void;
 }
-interface Drag { readonly pointerId: number; readonly kind: "move" | "resize" | "rotate" | "marquee"; readonly handle?: string; readonly startX: number; readonly startY: number; readonly original: ReadonlyMap<string, PresentationGeometry>; x: number; y: number; target: HTMLElement }
+interface Drag { readonly pointerId: number; readonly kind: "move" | "resize" | "rotate" | "marquee"; readonly handle?: string; readonly startX: number; readonly startY: number; readonly original: ReadonlyMap<string, PresentationGeometry>; readonly parents: ReadonlyMap<string, readonly [number, number, number, number, number, number]>; x: number; y: number; target: HTMLElement }
 const handles = ["nw", "n", "ne", "e", "se", "s", "sw", "w"] as const;
 /** Read inert inline custom properties without allocating an offscreen CSSOM node. */
 function officeInlineProperties(style: string): Readonly<Record<string, string>> {
@@ -388,28 +388,31 @@ export class PresentationV3Editor {
     if (object?.dataset.nodeId && cell?.dataset.nodeId) this.trackTableCell(object.dataset.nodeId, cell.dataset.nodeId);
     const at = this.point(event), original = new Map(this.objects().filter(o => this.selected.has(o.node.nodeId)).map(o => [o.node.nodeId, o.geometry]));
     const target = handle ?? object ?? this.stage.slide;
-    this.drag = { pointerId: event.pointerId, kind: handle ? handle.dataset.presentationHandle === "rotate" ? "rotate" : "resize" : object ? "move" : "marquee", ...(handle ? { handle: handle.dataset.presentationHandle! } : {}), startX: at.x, startY: at.y, x: at.x, y: at.y, original, target };
+    const parents = new Map([...original.keys()].map(id => [id, this.session.slideToObjectParentTransform(this.target(id))]));
+    this.drag = { pointerId: event.pointerId, kind: handle ? handle.dataset.presentationHandle === "rotate" ? "rotate" : "resize" : object ? "move" : "marquee", ...(handle ? { handle: handle.dataset.presentationHandle! } : {}), startX: at.x, startY: at.y, x: at.x, y: at.y, original, parents, target };
     this.stage.holdRendering(true); target.setPointerCapture(event.pointerId); event.preventDefault(); this.element.focus();
   }
   private pointerMove(event: PointerEvent): void { const drag = this.drag; if (!drag || drag.pointerId !== event.pointerId) return; const at = this.point(event); drag.x = at.x; drag.y = at.y; if (!this.dragFrame) this.dragFrame = this.element.ownerDocument.defaultView!.requestAnimationFrame(() => { this.dragFrame = 0; this.paintDrag(); }); }
-  private changedGeometry(drag: Drag, g: PresentationGeometry): PresentationGeometry {
-    const dx = drag.x - drag.startX, dy = drag.y - drag.startY;
+  private changedGeometry(drag: Drag, g: PresentationGeometry, id: string): PresentationGeometry {
+    const m = drag.parents.get(id) ?? [1, 0, 0, 1, 0, 0] as const, startX = m[0] * drag.startX + m[2] * drag.startY + m[4], startY = m[1] * drag.startX + m[3] * drag.startY + m[5], endX = m[0] * drag.x + m[2] * drag.y + m[4], endY = m[1] * drag.x + m[3] * drag.y + m[5];
+    const dx = endX - startX, dy = endY - startY;
     if (drag.kind === "move") return { ...g, x: g.x + dx, y: g.y + dy };
-    if (drag.kind === "rotate") { const cx = g.x + g.width / 2, cy = g.y + g.height / 2, start = Math.atan2(drag.startY - cy, drag.startX - cx), end = Math.atan2(drag.y - cy, drag.x - cx); return { ...g, rotation: g.rotation + (end - start) * 180 / Math.PI }; }
-    const handle = drag.handle ?? "se", left = handle.includes("w") ? Math.min(g.x + dx, g.x + g.width - 1) : g.x, top = handle.includes("n") ? Math.min(g.y + dy, g.y + g.height - 1) : g.y;
-    return { ...g, x: left, y: top, width: Math.max(1, handle.includes("e") ? g.width + dx : handle.includes("w") ? g.width + g.x - left : g.width), height: Math.max(1, handle.includes("s") ? g.height + dy : handle.includes("n") ? g.height + g.y - top : g.height) };
+    if (drag.kind === "rotate") { const cx = g.x + g.width / 2, cy = g.y + g.height / 2, start = Math.atan2(startY - cy, startX - cx), end = Math.atan2(endY - cy, endX - cx); return { ...g, rotation: g.rotation + (end - start) * 180 / Math.PI }; }
+    const minimumWidth = Math.hypot(m[0], m[1]), minimumHeight = Math.hypot(m[2], m[3]);
+    const handle = drag.handle ?? "se", left = handle.includes("w") ? Math.min(g.x + dx, g.x + g.width - minimumWidth) : g.x, top = handle.includes("n") ? Math.min(g.y + dy, g.y + g.height - minimumHeight) : g.y;
+    return { ...g, x: left, y: top, width: Math.max(minimumWidth, handle.includes("e") ? g.width + dx : handle.includes("w") ? g.width + g.x - left : g.width), height: Math.max(minimumHeight, handle.includes("s") ? g.height + dy : handle.includes("n") ? g.height + g.y - top : g.height) };
   }
   private paintDrag(): void {
     const drag = this.drag; if (!drag) return;
     if (drag.kind === "marquee") { const layer = this.stage.interactionLayer; layer.querySelector('[data-presentation-decoration="marquee"]')?.remove(); const box = layer.ownerDocument.createElement("div"); box.dataset.presentationDecoration = "marquee"; box.style.cssText = `position:absolute;left:${Math.min(drag.startX, drag.x) * 4 / 3}px;top:${Math.min(drag.startY, drag.y) * 4 / 3}px;width:${Math.abs(drag.x - drag.startX) * 4 / 3}px;height:${Math.abs(drag.y - drag.startY) * 4 / 3}px;background:#2563eb22;border:1px solid #2563eb`; layer.append(box); return; }
-    for (const [id, original] of drag.original) { const element = this.stage.objectElement(id); if (!element) continue; const g = this.changedGeometry(drag, original); element.style.left = g.x + "pt"; element.style.top = g.y + "pt"; element.style.width = g.width + "pt"; element.style.height = g.height + "pt"; element.style.transform = `rotate(${g.rotation}deg) scale(${g.flipH ? -1 : 1},${g.flipV ? -1 : 1})`; }
+    for (const [id, original] of drag.original) { const element = this.stage.objectElement(id); if (!element) continue; const g = this.changedGeometry(drag, original, id), units = Number(element.dataset.presentationCoordinateScale ?? 1); element.style.left = g.x * units + "pt"; element.style.top = g.y * units + "pt"; element.style.width = g.width * units + "pt"; element.style.height = g.height * units + "pt"; element.style.transform = `rotate(${g.rotation}deg) scale(${g.flipH ? -1 : 1},${g.flipV ? -1 : 1})`; }
   }
   private pointerUp(event: PointerEvent): void {
     const drag = this.drag; if (!drag || drag.pointerId !== event.pointerId) return; const at = this.point(event); drag.x = at.x; drag.y = at.y; this.drag = undefined; if (drag.target.hasPointerCapture(event.pointerId)) drag.target.releasePointerCapture(event.pointerId);
     if (this.dragFrame) this.element.ownerDocument.defaultView!.cancelAnimationFrame(this.dragFrame); this.dragFrame = 0;
     if (drag.kind === "marquee") { this.select(this.objects().filter(o => !o.inherited && o.geometry.x >= Math.min(drag.startX, drag.x) && o.geometry.y >= Math.min(drag.startY, drag.y) && o.geometry.x + o.geometry.width <= Math.max(drag.startX, drag.x) && o.geometry.y + o.geometry.height <= Math.max(drag.startY, drag.y)).map(o => o.node.nodeId)); this.stage.holdRendering(false); return; }
     if (Math.abs(drag.x - drag.startX) + Math.abs(drag.y - drag.startY) < .1) { this.stage.holdRendering(false); return; }
-    const commands: PresentationAtomicEdit[] = [...drag.original].map(([id, original]) => { const g = this.changedGeometry(drag, original); return { kind: "setObjectProperties", target: this.target(id), properties: { x: g.x, y: g.y, width: g.width, height: g.height, rotation: g.rotation } }; });
+    const commands: PresentationAtomicEdit[] = [...drag.original].map(([id, original]) => { const g = this.changedGeometry(drag, original, id); return { kind: "setObjectProperties", target: this.target(id), properties: { x: g.x, y: g.y, width: g.width, height: g.height, rotation: g.rotation } }; });
     this.run(async () => { try { await this.session.applyAtomicEdits(commands); } finally { this.stage.holdRendering(false); } });
   }
   private cancelDrag(): void { const drag = this.drag; this.drag = undefined; if (drag?.target.hasPointerCapture(drag.pointerId)) drag.target.releasePointerCapture(drag.pointerId); if (this.dragFrame) this.element.ownerDocument.defaultView!.cancelAnimationFrame(this.dragFrame); this.dragFrame = 0; if (drag && !this.disposed) { this.stage.holdRendering(false); void this.stage.refresh().catch(error => this.report(error)); } }

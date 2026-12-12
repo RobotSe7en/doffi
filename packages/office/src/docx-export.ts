@@ -493,7 +493,7 @@ class Exporter {
             "Fixed dimensions on this HTML element have no supported native DOCX representation.",
           );
       for (const side of ["top", "right", "bottom", "left"])
-        if (css["padding-" + side] && points(css["padding-" + side]!, css, this.width) !== 0)
+        if (node.attrs["data-word-cover-page"]!=="true" && css["padding-" + side] && points(css["padding-" + side]!, css, this.width) !== 0)
           unsupported("Padding on this HTML element has no supported native DOCX representation.");
     }
     if (
@@ -1694,7 +1694,7 @@ class Exporter {
       }
       : context;
     props += paragraphProperties(
-      this.paragraphDifference(css, expectedParagraph, suppressDropCapProps),
+      this.paragraphDifference(node.attrs["data-word-cover-page"]==="true"?{...css,...Object.fromEntries(["top","right","bottom","left"].filter(side=>css["padding-"+side]).map(side=>["margin-"+side,(points(css["margin-"+side]??"0",css,this.width)+points(css["padding-"+side]!,css,this.width))+"pt"]))}:css, expectedParagraph, suppressDropCapProps),
       this.width,
     );
     const tabs = this.tabsByParagraph.get(id);

@@ -71,20 +71,23 @@ class SlidePainter {
     }
   }
   private sourceNode(node: SlideNodeView, scene: PresentationV3Scene): Node { return presentationSourceNode(this.page.ownerDocument, node, scene); }
-  private paintObject(parent: HTMLElement, object: PresentationV3SceneObject, scene: PresentationV3Scene, generation: number): void {
+  private paintObject(parent: HTMLElement, object: PresentationV3SceneObject, scene: PresentationV3Scene, generation: number, coordinateScale = 1): void {
+    if (coordinateScale !== 1) object = { ...object, geometry: { ...object.geometry, x: object.geometry.x * coordinateScale, y: object.geometry.y * coordinateScale, width: object.geometry.width * coordinateScale, height: object.geometry.height * coordinateScale } };
     const document = parent.ownerDocument, node = document.createElement("div"), { geometry: g, definition } = object;
     this.applyStyle(node, object.source, scene);
     const insets = [node.style.paddingTop || "0", node.style.paddingRight || "0", node.style.paddingBottom || "0", node.style.paddingLeft || "0"];
     for (const [name, value] of Object.entries(object.node.attributes)) if (name.startsWith("data-office-")) node.setAttribute(name, value);
     node.dataset.nodeId = object.node.nodeId; node.dataset.presentationObject = definition.kind; if (object.inherited) node.dataset.presentationInherited = "true";
+    node.dataset.presentationCoordinateScale = String(coordinateScale);
     node.classList.add("presentation-v3-object"); setObjectFrame(node, g);
     if (object.node.attributes["data-office-hidden"] === "true") node.style.visibility = "hidden";
     parent.insertBefore(node, parent === this.page ? this.options.insertBefore ?? null : null);
     if (definition.kind === "group") {
       const x = Number(object.node.attributes["data-office-child-x"] ?? 0), y = Number(object.node.attributes["data-office-child-y"] ?? 0), width = Number(object.node.attributes["data-office-child-width"] ?? g.width), height = Number(object.node.attributes["data-office-child-height"] ?? g.height);
       if (width <= 0 || height <= 0) throw new DocumentError("InvalidDocument", "Group child geometry is singular.");
-      const child = document.createElement("div"); child.style.cssText = `position:absolute;left:0;top:0;width:${width}pt;height:${height}pt;transform-origin:0 0;transform:scale(${g.width / width},${g.height / height}) translate(${-x}pt,${-y}pt)`; node.append(child);
-      object.children.forEach(object => this.paintObject(child, object, scene, generation)); return;
+      const scale = Math.max(g.width / width, g.height / height), units = scale > 16 ? scale : 1;
+      const child = document.createElement("div"); child.style.cssText = `position:absolute;left:0;top:0;width:${width * units}pt;height:${height * units}pt;transform-origin:0 0;transform:scale(${g.width / (width * units)},${g.height / (height * units)}) translate(${-x * units}pt,${-y * units}pt)`; node.append(child);
+      object.children.forEach(object => this.paintObject(child, object, scene, generation, units)); return;
     }
     const imageNode = (function findImage(node: SlideNodeView): SlideNodeView | undefined { return node.tagName === "img" ? node : node.children.map(findImage).find(Boolean); })(object.node);
     const mediaRef = object.node.properties.media as unknown as PresentationCasReference | undefined, asset = (object.node.properties.asset ?? imageNode?.properties.asset) as unknown as PresentationCasReference | undefined;
@@ -133,7 +136,10 @@ class SlidePainter {
   }
 }
 
-function presentationSourceNode(document: Document, node: SlideNodeView, scene: Pick<PresentationV3Scene, "view" | "sources" | "resolver">): Node {
+const fieldSourceText = new WeakMap<Node, string>();
+/** Derived field display retains its exact cached source for native input. */
+export function presentationV3FieldSourceText(node: Node): string | undefined { return fieldSourceText.get(node); }
+function presentationSourceNode(document: Document, node: SlideNodeView, scene: Pick<PresentationV3Scene, "view" | "sources" | "resolver" | "slideNumber">): Node {
     if (node.tagName === "#text") {
       const fragment = document.createDocumentFragment(), from = node.from, to = node.to;
       const marks = from === undefined || to === undefined ? [] : scene.view.projection.marks.filter(m => m.from < to && m.to > from);
@@ -151,6 +157,11 @@ function presentationSourceNode(document: Document, node: SlideNodeView, scene: 
     for (const [name, value] of Object.entries(node.attributes)) if (!/^on/i.test(name) && !["src", "srcset", "href", "style", "id"].includes(name)) element.setAttribute(name, value);
     const source = scene.sources.get(node.nodeId); if (source) { for (const [key, value] of Object.entries(scene.resolver.get(source))) element.style.setProperty(key, value); }
     element.dataset.nodeId = node.nodeId;
+    if (node.attributes["data-office-field"] === "slidenum" && scene.slideNumber !== undefined) {
+      fieldSourceText.set(element, node.text ?? "");
+      element.classList.add("sdk-field-display"); element.contentEditable = "false"; element.textContent = String(scene.slideNumber);
+      return element;
+    }
     for (const child of node.children) element.append(presentationSourceNode(document, child, scene));
     return element;
   }
@@ -183,7 +194,7 @@ function decoratePresentationText(content: HTMLElement, typographyEnabled = true
     for (let node = walker.nextNode(); node; node = walker.nextNode()) if (node.textContent) texts.push(node as Text);
     for (const text of texts) {
       const parent = text.parentElement!, computed = view.getComputedStyle(parent), fragment = document.createDocumentFragment();
-      for (const segment of officeFontSegments(text.data)) { const span = document.createElement("span"); span.dataset.officeFontRole = segment.role; span.textContent = segment.text; if (computed.getPropertyValue("--office-text-color").trim()) span.style.color = resolvedColor(document, computed, "--office-text"); const family = computed.getPropertyValue("--office-font-" + segment.role).trim(); if (family) span.style.fontFamily = family; fragment.append(span); } text.replaceWith(fragment);
+      for (const segment of officeFontSegments(text.data)) { const span = document.createElement("span"); span.dataset.officeFontRole = segment.role; span.dataset.officeScript = segment.role; span.textContent = segment.text; if (computed.getPropertyValue("--office-text-color").trim()) span.style.color = resolvedColor(document, computed, "--office-text"); const family = computed.getPropertyValue("--office-font-" + segment.role).trim(); if (family) span.style.fontFamily = family; fragment.append(span); } text.replaceWith(fragment);
     }
     if (!typographyEnabled) return;
     const typography = new PresentationTypography(); for (const p of content.querySelectorAll<HTMLElement>("p,li")) typography.prepareParagraph(p);
@@ -220,7 +231,8 @@ export function isPresentationV3GeneratedNode(node: Node): boolean { return view
 /** Reconcile one active input surface with the slide/print text and box layout. */
 export function renderPresentationV3TextContent(content: HTMLElement, scene: PresentationV3Scene, node: SlideNodeView): void {
   const find = (objects: readonly PresentationV3SceneObject[]): PresentationV3SceneObject | undefined => { for (const object of objects) { if (object.node.nodeId === node.nodeId) return object; const child = find(object.children); if (child) return child; } return undefined; };
-  const object = find(scene.objects), frame = object ? content.closest<HTMLElement>("[data-presentation-object]") : null;
+  const rawObject = find(scene.objects), frame = rawObject ? content.closest<HTMLElement>("[data-presentation-object]") : null, units = Number(frame?.dataset.presentationCoordinateScale ?? 1);
+  const object = rawObject && units !== 1 ? { ...rawObject, geometry: { ...rawObject.geometry, x: rawObject.geometry.x * units, y: rawObject.geometry.y * units, width: rawObject.geometry.width * units, height: rawObject.geometry.height * units } } : rawObject;
   let insets: string[] = [], resetGeometry = false;
   if (object && frame) {
     resetGeometry = parseFloat(frame.style.width) !== object.geometry.width || parseFloat(frame.style.height) !== object.geometry.height;

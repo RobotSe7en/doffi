@@ -2,7 +2,7 @@ import type { WordKernelSession, WordNodeTarget } from "@doffi/core";
 import type { VirtualizedWordCanvas, WordCanvasPin, WordDomData } from "@doffi/render";
 import type { WordV3Point } from "./selection.js";
 
-interface PinLease { readonly handles: readonly WordCanvasPin[]; readonly chunkId: string; readonly nodeId: string; readonly page: number; readonly start: number; readonly end: number }
+interface PinLease { readonly layout: VirtualizedWordCanvas["layout"]; readonly handles: readonly WordCanvasPin[]; readonly chunkId: string; readonly nodeId: string; readonly page: number; readonly start: number; readonly end: number }
 /** Independent leases prevent blur from releasing an active IME or drag pin. */
 export class WordV3Pins {
   private readonly leases = new Map<string, PinLease>();
@@ -33,13 +33,15 @@ export class WordV3Pins {
   pin(reason: string, point: WordV3Point, pageIndex?: number): void {
     const previous = this.leases.get(reason), page = pageIndex ?? this.pageForPoint(point, previous?.page);
     const start = Math.max(0, page - 2), end = Math.min(this.canvas.layout.pageCount() - 1, page + 2);
-    if (previous && previous.chunkId === point.chunkId && previous.nodeId === point.nodeId && previous.page === page && previous.start === start && previous.end === end) return;
+    if (previous && previous.layout === this.canvas.layout && previous.chunkId === point.chunkId && previous.nodeId === point.nodeId && previous.page === page && previous.start === start && previous.end === end) return;
     this.release(reason);
     const handles: WordCanvasPin[] = [];
     try {
-      handles.push(this.canvas.pinBlock(point.chunkId, point.nodeId, page));
+      // Auxiliary header/text-box chunks project into a physical body page;
+      // they do not own a measured body band. Keep that mounted page leased.
+      if (this.canvas.layout.chunkIds.includes(point.chunkId)) handles.push(this.canvas.pinBlock(point.chunkId, point.nodeId, page));
       handles.push(this.canvas.pinPageRange(start, end));
-      this.leases.set(reason, { handles, chunkId: point.chunkId, nodeId: point.nodeId, page, start, end });
+      this.leases.set(reason, { layout: this.canvas.layout, handles, chunkId: point.chunkId, nodeId: point.nodeId, page, start, end });
     } catch (error) { handles.forEach(handle => this.canvas.unpin(handle)); throw error; }
   }
   release(reason: string): void { for (const pin of this.leases.get(reason)?.handles ?? []) this.canvas.unpin(pin); this.leases.delete(reason); }

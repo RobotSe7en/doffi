@@ -8,6 +8,7 @@ import type { ReactElement } from "react";
 import { DocumentError } from "@doffi/core";
 import type { WordChunkView } from "@doffi/core";
 import { tokenizeWordFieldArgs } from "@doffi/render";
+import { WordV3DrawingInteraction } from "../../word-v3/drawing-interaction.js";
 import { mountWordV3Editor } from "../../word-v3/editor.js";
 import type { WordV3Editor } from "../../word-v3/editor.js";
 import { wordV3TableCells, wordV3TableContext } from "../../word-v3/state.js";
@@ -37,6 +38,7 @@ import {
   RibbonRow,
   RibbonStack,
 } from "../RibbonPrimitives.js";
+import { WordParityDialogs, WordParityViews, wordParitySpecs, wordParitySection, wordParityCatalogControl } from "./WordParity.js";
 import { WordHomeTab } from "./WordHomeTab.js";
 import { WordPanels, firstWordWorkbenchParagraph } from "./WordPanels.js";
 import { WordContextMenu } from "./WordContextMenu.js";
@@ -52,6 +54,7 @@ export type {
 export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
   readonly editor: WordV3Editor;
   readonly ready: Promise<void>;
+  readonly drawing: WordV3DrawingInteraction;
   readonly registry: WorkbenchCommandRegistry;
   state: WordV3EditorState;
   loaded = false;
@@ -63,6 +66,18 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
   outlineVisible = false;
   findVisible = false;
   replacing = false;
+  gridlines = false;
+  layoutMode: "pages" | "draft" = "pages";
+  focusMode = false;
+  outlineArrange = false;
+  immersiveVisible = false;
+  splitVisible = false;
+  drawTableActive = false;
+  selectionPaneVisible = false;
+  selectedDrawingIds: readonly string[] = [];
+  zoomFit: "single" | "multiple" | "width" | null = null;
+  activeStoryKind: "header" | "footer" | null = null;
+  private bodyRange: typeof this.editor.selection.range;
   dialog: string | null = null;
   tabsDialog = false;
   pane: "styles" | "lists" | null = null;
@@ -120,6 +135,7 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
           ).catch((e) => this.report(e));
       },
     });
+    this.drawing = new WordV3DrawingInteraction(this.editor, ids => { this.selectedDrawingIds=ids;if(ids.length)this.activeTab="drawing-format";this.refresh(); });
     this.editor.canvas.stage.style.outline = "none";
     ensureWorkbenchStyle(
       this.editor.canvas.stage,
@@ -129,7 +145,7 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
     this.state = this.editor.getState();
     this.editor.review.element.style.display = "none";
     this.registry = createWorkbenchCommandRegistry(this.specs(), () => ({
-      mode: this.editor.mode,
+      mode: this.editor.editable ? this.editor.mode : "readonly",
       composing: this.state.composing,
       selection: !!this.state.selection,
       busy: !this.loaded || !!this.getOptions().busy,
@@ -160,6 +176,11 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
         this.epoch++;
       },
       key = (event: KeyboardEvent): void => {
+        if (event.key === "Escape") {
+          if (this.drawTableActive) { this.drawTableActive = false; this.refresh(); }
+          if (this.activeStoryKind) this.closeStory();
+          if (this.focusMode) { this.focusMode = false; this.refresh(); }
+        }
         if (
           [
             "ArrowLeft",
@@ -175,9 +196,20 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
         )
           this.epoch++;
       };
+    const globalEscape=(event:KeyboardEvent):void=>{if(event.key === "Escape"){if(this.activeStoryKind)this.closeStory();if(this.focusMode||this.drawTableActive){this.focusMode=false;this.drawTableActive=false;this.refresh();}}};
+    hostElement.ownerDocument.addEventListener("keydown",globalEscape,true);
+    const story = (event: MouseEvent): void => {
+      const node = (event.target as Element).closest<HTMLElement>(".sdk-page-story");
+      const kind = node?.dataset.officeStory;
+      if (kind !== "header" && kind !== "footer") return;
+      this.activeStoryKind = kind; this.activeTab = "header-footer"; this.refresh();
+    };
+    this.editor.canvas.stage.addEventListener("dblclick", story);
     this.editor.canvas.stage.addEventListener("pointerdown", pointer);
     this.editor.canvas.stage.addEventListener("keydown", key);
     this.offs.push(() => {
+      hostElement.ownerDocument.removeEventListener("keydown",globalEscape,true);
+      this.editor.canvas.stage.removeEventListener("dblclick", story);
       this.editor.canvas.stage.removeEventListener("pointerdown", pointer);
       this.editor.canvas.stage.removeEventListener("keydown", key);
       this.imageInput.removeEventListener("change", image);
@@ -342,11 +374,41 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
     this.refresh();
   }
   setZoom(value: number): void {
+    this.zoomFit = null;
     void this.run(
-      () => this.editor.setZoom(Math.min(3, Math.max(0.25, value))),
+      () => this.editor.setZoom(Math.min(4, Math.max(0.25, value))),
       false,
       false,
     ).catch((e) => this.report(e));
+  }
+  async openStory(kind: "header" | "footer"): Promise<void> {
+    const e = this.editor, section = wordParitySection(this), shared = e.session.getStyles().word;
+    e.tableResize.cancel(); e.pins.release("focus");
+    if (!this.activeStoryKind) this.bodyRange = e.selection.range;
+    const storyId = (kind === "header" ? section.headers : section.footers)?.default;
+    let point: {chunkId:string;nodeId:string;offset:number} | undefined;
+    if (storyId) {
+      const story = shared.metadata.word?.stories.find(value => value.storyId === storyId);
+      if (story) for (const descriptor of shared.chunks) {
+        await e.session.ensureChunksLoaded([descriptor.chunkId]);
+        const root = e.session.getChunk(descriptor.chunkId)?.nodes.get(story.rootNodeId);
+        const paragraph = root && firstWordWorkbenchParagraph(root);
+        if (paragraph) { point = {chunkId:descriptor.chunkId,nodeId:paragraph.nodeId,offset:0}; break; }
+      }
+    }
+    if (!point) { const inserted = await e.session.insertWordStory(section.sectionId,kind,"default",""); point = {...inserted,offset:0}; }
+    await e.refresh(); this.activeStoryKind=kind;this.activeTab="header-footer";e.selection.set(point);e.changedSelection();e.canvas.stage.focus({preventScroll:true});e.input.restore();this.refresh();
+  }
+  closeStory(): void {
+    this.activeStoryKind = null; this.activeTab = "insert";
+    if (this.bodyRange) this.editor.selection.set(this.bodyRange.anchor,this.bodyRange.focus);
+    else { const shared=this.editor.session.getStyles().word,descriptor=shared.chunks.find(value=>value.sectionIndex!==undefined),view=descriptor&&this.editor.session.getChunk(descriptor.chunkId),node=view&&view.blocks.flatMap(block=>firstWordWorkbenchParagraph(block)??[])[0];if(node&&descriptor)this.editor.selection.set({chunkId:descriptor.chunkId,nodeId:node.nodeId,offset:0}); }
+    this.bodyRange=undefined;this.editor.changedSelection();this.editor.input.restore();this.refresh();
+  }
+  async fitPages(fit: "single" | "multiple" | "width"): Promise<void> {
+    const canvas = this.editor.canvas, page = canvas.layout.page(this.state.pageIndex), width = Math.max(1, canvas.element.clientWidth - 32), height = Math.max(1, canvas.element.clientHeight - 32);
+    const single = Math.min(width / page.rect.width, height / page.rect.height), value = fit === "width" ? width / page.rect.width : fit === "multiple" ? Math.min(single * .85, (width - 24) / (page.rect.width * 2), height / (page.rect.height * 2 + 24)) : single;
+    this.zoomFit = fit; await this.editor.setZoom(Math.max(.25, Math.min(4, value))); this.refresh();
   }
   commands(): readonly WorkbenchCommandState[] {
     return this.registry.commands();
@@ -524,7 +586,7 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
         label: "显示编辑标记 ¶",
         active: () => e.canvas.showFormattingMarks,
         run: () =>
-          e.canvas.setShowFormattingMarks(!e.canvas.showFormattingMarks),
+          e.setShowFormattingMarks(!e.canvas.showFormattingMarks),
       },
       edit(
         "align-distributed",
@@ -557,6 +619,7 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
     this.registry.dispose();
     this.offs.splice(0).forEach((off) => off());
     this.editor.livePreview.clear();
+    this.drawing.dispose();
     await this.editor.dispose();
   }
   specs(): readonly WorkbenchCommandSpec[] {
@@ -614,7 +677,7 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
           ? !!(this.host().onOpen || this.host().onOpenFile)
           : !!this.host()[key],
       reason: () => "宿主未配置此文件操作",
-      immediate: key === "onOpen",
+      immediate: key === "onOpen" || key === "onNew",
       run: async () => {
         if (key === "onOpen" && !this.host().onOpen && this.host().onOpenFile) {
           this.fileInput.click();
@@ -790,11 +853,10 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
       {
         id: "comment",
         label: "新建批注",
-        editing: true,
         enabled: () => {
           const range = editor.selection.range;
           return (
-            text() &&
+            editor.canComment && selected() &&
             range?.anchor.chunkId === range?.focus.chunkId &&
             range?.anchor.nodeId === range?.focus.nodeId
           );
@@ -930,6 +992,10 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
         () => this.inlineImageSelected(),
       ),
       ...this.dailySpecs(),
+      ...wordParitySpecs(this),
+      {id:"edit-header",label:"页眉",editing:true,run:()=>this.openStory("header")},
+      {id:"edit-footer",label:"页脚",editing:true,run:()=>this.openStory("footer")},
+      {id:"close-story",label:"关闭页眉和页脚",run:()=>this.closeStory()},
     ];
     return commands;
   }
@@ -1198,6 +1264,7 @@ export function WordWorkbench(props: WordWorkbenchProps): ReactElement {
       render: () =>
         runtime ? <WordPanels runtime={runtime} surface="insert" /> : null,
     },
+    ...([ ["design","设计","G"], ["layout","布局","P"] ] as const).map(([id,label,keyTip])=>({id,label,keyTip,editOnly:true,render:()=> <OfficeRibbonCatalog kind="document" tab={label} {...(runtime?{target:runtime}:{})} onError={error=>runtime?.report(error)} renderCommand={(command,name,icon,large)=>runtime?wordParityCatalogControl(runtime,command,name,icon,large):undefined}/> })),
     {
       id: "references",
       label: "引用",
@@ -1242,7 +1309,7 @@ export function WordWorkbench(props: WordWorkbenchProps): ReactElement {
                   {["directory-scan", "directory-update"].map((id) => tool(id))}
                 </RibbonStack>
               </OfficeRibbonMenu>
-            ) : undefined
+            ) : runtime ? wordParityCatalogControl(runtime,id,"","list",true) : undefined
           }
         />
       ),
@@ -1293,7 +1360,7 @@ export function WordWorkbench(props: WordWorkbenchProps): ReactElement {
                     type="number"
                     aria-label="文档缩放百分比"
                     min={25}
-                    max={300}
+                    max={400}
                     value={Math.round((state?.zoom ?? 1) * 100)}
                     onChange={(event) =>
                       runtime?.setZoom(Number(event.currentTarget.value) / 100)
@@ -1318,10 +1385,10 @@ export function WordWorkbench(props: WordWorkbenchProps): ReactElement {
   const status = (
     <>
       <span className="wb-word-status-part wb-status-summary">
-        <span>{`共 ${state?.pageCount ?? 0} 页`}</span>
+        <span>{runtime?.layoutMode === "draft" ? "草稿视图" : `共 ${state?.pageCount ?? 0} 页`}</span>
         <span>简体中文(中国大陆)</span>
         <span className="wb-visually-hidden">
-          {`第 ${(state?.pageIndex ?? 0) + 1} / ${state?.pageCount ?? 0} 页 · ${e?.mode === "edit" ? "编辑" : "查看"} · 修订 ${state?.counts.revisions ?? 0} · 批注 ${state?.counts.annotations ?? 0}`}
+          {`${runtime?.layoutMode === "draft" ? "草稿" : `第 ${(state?.pageIndex ?? 0) + 1} / ${state?.pageCount ?? 0} 页`} · ${e?.mode === "edit" ? "编辑" : "查看"} · 修订 ${state?.counts.revisions ?? 0} · 批注 ${state?.counts.annotations ?? 0}`}
           {state?.inTable
             ? ` · 表格 · 第 ${state.inTable.row + 1} 行，第 ${state.inTable.col + 1} 列`
             : ""}
@@ -1332,9 +1399,9 @@ export function WordWorkbench(props: WordWorkbenchProps): ReactElement {
           type="button"
           title="页面视图"
           aria-label="页面视图"
-          aria-pressed="true"
+          aria-pressed={runtime?.layoutMode === "pages"}
           disabled={disabled}
-          onClick={() => runtime?.setZoom(state?.zoom ?? 1)}
+          onClick={() => void runtime?.executeCommand("view-pages").catch(error=>runtime?.report(error))}
         >
           <OfficeIcon name="file" size={14} />
         </button>
@@ -1374,11 +1441,11 @@ export function WordWorkbench(props: WordWorkbenchProps): ReactElement {
             min={1}
             max={state?.pageCount ?? 1}
             defaultValue="1"
-            disabled={disabled || (state?.pageCount ?? 0) <= 1}
+            disabled={disabled || runtime?.layoutMode === "draft" || (state?.pageCount ?? 0) <= 1}
           />
           <button
             type="submit"
-            disabled={disabled || (state?.pageCount ?? 0) <= 1}
+            disabled={disabled || runtime?.layoutMode === "draft" || (state?.pageCount ?? 0) <= 1}
           >
             转到
           </button>
@@ -1395,7 +1462,7 @@ export function WordWorkbench(props: WordWorkbenchProps): ReactElement {
           type="range"
           aria-label="Word 缩放"
           min={25}
-          max={300}
+          max={400}
           step={1}
           value={Math.round((state?.zoom ?? 1) * 100)}
           disabled={disabled}
@@ -1406,7 +1473,7 @@ export function WordWorkbench(props: WordWorkbenchProps): ReactElement {
         <button
           type="button"
           aria-label="放大"
-          disabled={disabled || (state?.zoom ?? 1) >= 3}
+          disabled={disabled || (state?.zoom ?? 1) >= 4}
           onClick={() => runtime?.setZoom((state?.zoom ?? 1) + 0.25)}
         >
           ＋
@@ -1448,9 +1515,11 @@ export function WordWorkbench(props: WordWorkbenchProps): ReactElement {
             label: "表格设计",
             contextual: true,
             isVisible: () => !!state?.inTable && e?.mode === "edit",
-            render: () => <WordTableDesign />,
+            render: () => <WordTableDesign runtime={runtime} />,
           },
           table,
+          {id:"drawing-format",label:"形状格式",contextual:true,isVisible:()=>!!runtime?.selectedDrawingIds.length,render:()=> <RibbonGroup title="形状">{tool("drawing-properties","布局和属性")}{tool("selection-pane")}</RibbonGroup>},
+          { id:"header-footer", label:"页眉和页脚", contextual:true, isVisible:()=>!!runtime?.activeStoryKind,render:()=> <RibbonGroup title="页眉和页脚">{tool("edit-header")}{tool("edit-footer")}{tool("close-story")}</RibbonGroup> },
           ...(props.contextualTabExtensions ?? []),
         ],
         runtime,
@@ -1461,11 +1530,10 @@ export function WordWorkbench(props: WordWorkbenchProps): ReactElement {
     >
       <div className="wb-word-body">
         {runtime && <WordPanels runtime={runtime} surface="panels" />}
-        <div
-          ref={host}
-          className="wb-editor-host"
-          data-doffi-word-editor-host=""
-        />
+        <div className="wb-word-view-stack">
+          <div ref={host} className="wb-editor-host" data-doffi-word-editor-host="" />
+          {runtime && <WordParityViews runtime={runtime} />}
+        </div>
         {runtime && runtime.pane === "styles" && (
           <WordStylesPane key={runtime.paneKey} runtime={runtime} />
         )}
@@ -1491,6 +1559,7 @@ export function WordWorkbench(props: WordWorkbenchProps): ReactElement {
         <>
           <WordContextMenu runtime={runtime} />
           <WordParagraphDialogs runtime={runtime} />
+          <WordParityDialogs runtime={runtime} />
           {runtime.dialog === "font" && <WordFontDialog runtime={runtime} />}
         </>
       )}

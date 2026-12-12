@@ -5,7 +5,7 @@ import type { WordLayoutIndex } from "./layout-index.js";
 /** Physical page lookup uses measured block indexes, never mounted DOM. */
 export function wordV3NodePage(layout: WordLayoutIndex, chunkId: string, nodeId: string, blockId?: string): number {
   const chunk = layout.getChunk(chunkId), outer = blockId ?? layout.blockIdForNode(chunkId, nodeId) ?? nodeId, block = chunk.blocks.find(value => value.blockId === outer);
-  return layout.firstPageForChunk(chunkId) + (block?.startPage ?? 0);
+  return layout.pageForChunkOffset(chunkId, block?.startPage ?? 0);
 }
 export function wordV3PageLabel(session: WordKernelSession, layout: WordLayoutIndex, index: number): string {
   const band = layout.page(index), section = session.getStyles().word.metadata.sections[band.sectionIndex]!;

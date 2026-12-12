@@ -2,14 +2,16 @@ import { wordScriptRole } from "../word-script.js";
 import type { KernelValue } from "../kernel/types.js";
 import type { WordSourceElement } from "./types.js";
 /** The sole character-format projection shared by native assembly and live pages. */
-export const wordStage3MarkKeys = ["bold", "italic", "underline", "strike", "background", "color", "fontSize", "ascii", "hAnsi", "eastAsia", "cs", "hyperlink", "dstrike", "underlineStyle", "underlineColor", "verticalAlign", "fontVariant", "textTransform", "letterSpacing", "charScale", "charPosition", "vanish", "emphasis", "charBorder", "runShading", "kerning", "snapToGrid", "openTypeLigatures", "openTypeNumSpacing", "openTypeNumForm", "openTypeStylisticSet", "openTypeContextualAlternates", "csFontSize", "csBold", "csItalic", "langVal", "langEastAsia", "langBidi"] as const;
+export const wordStage3MarkKeys = ["bold", "italic", "underline", "strike", "background", "color", "fontSize", "ascii", "hAnsi", "eastAsia", "cs", "hyperlink", "dstrike", "underlineStyle", "underlineColor", "verticalAlign", "fontVariant", "textTransform", "letterSpacing", "charScale", "charPosition", "vanish", "emphasis", "charBorder", "runShading", "kerning", "snapToGrid", "openTypeLigatures", "openTypeNumSpacing", "openTypeNumForm", "openTypeStylisticSet", "openTypeContextualAlternates", "csFontSize", "csBold", "csItalic", "langVal", "langEastAsia", "langBidi", "textOutline", "textShadow", "textGlow", "textReflection", "textFillGradient", "textBevel", "text3d", "eastAsianCombine", "eastAsianVertical", "fitText", "textOutlineEffect", "textShadowEffect", "textEmboss", "textImprint"] as const;
 export const wordUnderlineStyles = ["none", "single", "words", "double", "thick", "dotted", "dottedHeavy", "dash", "dashedHeavy", "dashLong", "dashLongHeavy", "dotDash", "dashDotHeavy", "dotDotDash", "dashDotDotHeavy", "wave", "wavyHeavy", "wavyDouble"] as const;
 export const wordNativeMarkProperties: Readonly<Record<string, string>> = {
+    textOutlineEffect:"--word-text-outline",textShadowEffect:"--word-text-shadow",textEmboss:"--word-run-native-emboss",textImprint:"--word-run-native-imprint",
+    textOutline: "--word-run-native-outline", textShadow: "--word-run-native-shadow", textGlow: "--word-text-glow", textReflection: "--word-text-reflection", textFillGradient: "--word-text-fill-gradient", textBevel: "--word-text-bevel", text3d: "--word-text-3d", eastAsianCombine: "--word-ea-combine", eastAsianVertical: "--word-ea-vert", fitText: "--word-fit-text",
     dstrike: "--word-dstrike", underlineStyle: "--word-underline-style", charScale: "--word-run-native-w", charPosition: "--word-run-native-position", vanish: "--word-run-native-vanish", emphasis: "--word-run-native-em", charBorder: "--word-run-border", runShading: "--word-run-shading", kerning: "--word-kerning-threshold", snapToGrid: "--word-run-snap-to-grid", openTypeLigatures: "--word-opentype-ligatures", openTypeNumSpacing: "--word-opentype-num-spacing", openTypeNumForm: "--word-opentype-num-form", openTypeStylisticSet: "--word-opentype-stylistic-set", openTypeContextualAlternates: "--word-opentype-contextual-alternates", csFontSize: "--word-font-size-cs", csBold: "--word-bold-cs", csItalic: "--word-italic-cs", langVal: "--word-language-val", langEastAsia: "--word-language-eastAsia", langBidi: "--word-language-bidi",
 };
 const ordinary: Readonly<Record<string, string>> = { background: "background-color", color: "color", fontSize: "font-size", underlineColor: "text-decoration-color", verticalAlign: "vertical-align", fontVariant: "font-variant", textTransform: "text-transform", letterSpacing: "letter-spacing" };
-const booleanKeys = new Set(["dstrike", "vanish", "snapToGrid", "openTypeContextualAlternates", "csBold", "csItalic"]);
-const resets: Readonly<Record<string, string>> = { dstrike: "0", underlineStyle: "none", underlineColor: "currentColor", verticalAlign: "baseline", fontVariant: "normal", textTransform: "none", letterSpacing: "0pt", charScale: "100", charPosition: "0", vanish: "0", emphasis: "none", charBorder: "none", runShading: "transparent", kerning: "0pt", snapToGrid: "0", openTypeLigatures: "none", openTypeNumSpacing: "default", openTypeNumForm: "default", openTypeStylisticSet: "none", openTypeContextualAlternates: "0", csFontSize: "12pt", csBold: "0", csItalic: "0", langVal: '"und"', langEastAsia: '"und"', langBidi: '"und"' };
+const booleanKeys = new Set(["textEmboss","textImprint","textOutline", "textShadow", "textReflection", "eastAsianVertical", "dstrike", "vanish", "snapToGrid", "openTypeContextualAlternates", "csBold", "csItalic"]);
+const resets: Readonly<Record<string, string>> = { textOutlineEffect:"none",textShadowEffect:"none",textEmboss:"0",textImprint:"0",textOutline:"0",textShadow:"0",textGlow:"none",textReflection:"0",textFillGradient:"none",textBevel:"none",text3d:"none",eastAsianCombine:"none",eastAsianVertical:"0",fitText:"none", dstrike: "0", underlineStyle: "none", underlineColor: "currentColor", verticalAlign: "baseline", fontVariant: "normal", textTransform: "none", letterSpacing: "0pt", charScale: "100", charPosition: "0", vanish: "0", emphasis: "none", charBorder: "none", runShading: "transparent", kerning: "0pt", snapToGrid: "0", openTypeLigatures: "none", openTypeNumSpacing: "default", openTypeNumForm: "default", openTypeStylisticSet: "none", openTypeContextualAlternates: "0", csFontSize: "12pt", csBold: "0", csItalic: "0", langVal: '"und"', langEastAsia: '"und"', langBidi: '"und"' };
 export function wordMarkCssEntries(marks: Readonly<Record<string, KernelValue>>, sourceMarks: Readonly<Record<string, KernelValue>> = {}, runText = "", runPath: readonly WordSourceElement[] = []): readonly (readonly [
     string,
     string
@@ -36,7 +38,7 @@ export function wordMarkCssEntries(marks: Readonly<Record<string, KernelValue>>,
             css.push([ordinary[key]!, value === null ? reset : typeof value === "number" && ["fontSize", "letterSpacing"].includes(key) ? value + "pt" : String(value)]);
         }
         else if (wordNativeMarkProperties[key]) {
-            const text = value === null ? resets[key] ?? "initial" : booleanKeys.has(key) ? value === true || value === "1" ? "1" : "0" : key.startsWith("lang") ? JSON.stringify(value) : typeof value === "number" && ["kerning", "csFontSize"].includes(key) ? value + "pt" : String(value);
+            const text = value === null ? resets[key] ?? "initial" : key==="eastAsianVertical"&&value==="compress" ? "compress" : booleanKeys.has(key) ? value === true || value === "1" ? "1" : "0" : key.startsWith("lang") ? JSON.stringify(value) : typeof value === "number" && ["kerning", "csFontSize", "fitText", "textOutlineEffect", "textShadowEffect", "textEmboss", "textImprint"].includes(key) ? value + "pt" : String(value);
             css.push([wordNativeMarkProperties[key]!, text]);
             if (key === "underlineStyle")
                 css.push(["text-decoration-style", /double/i.test(text) ? "double" : /^dotted/i.test(text) ? "dotted" : /dash/i.test(text) ? "dashed" : /wav/i.test(text) ? "wavy" : "solid"]);
@@ -66,7 +68,8 @@ export function wordCssMarks(css: Readonly<Record<string, string>>): Readonly<Re
         const value = css[property];
         if (value === undefined)
             continue;
-        if (booleanKeys.has(key))
+        if(key==="eastAsianVertical"&&value==="compress")marks[key]="compress";
+        else if (booleanKeys.has(key))
             marks[key] = value === "1";
         else if (key.startsWith("lang")) {
             try {
@@ -76,6 +79,7 @@ export function wordCssMarks(css: Readonly<Record<string, string>>): Readonly<Re
                 marks[key] = value.replace(/^["']|["']$/g, "");
             }
         }
+        else if (key === "fitText") marks[key] = value === "none" ? null : parseFloat(value) * (/px$/.test(value) ? .75 : 1);
         else if (["charScale", "charPosition"].includes(key))
             marks[key] = Number(value);
         else

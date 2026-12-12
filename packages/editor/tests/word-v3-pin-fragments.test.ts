@@ -10,7 +10,7 @@ afterEach(() => vi.unstubAllGlobals());
 it("pins a mounted semantic offset's fragment and its buffer rather than the long block", () => {
   vi.stubGlobal("CSS", { escape: (value: string) => value });
   const fragment = { dataset: { wordSourceNode: "long", wordFrom: "500", wordTo: "600" }, closest: (selector: string) => selector === "[data-word-chunk-id]" ? { dataset: { wordChunkId: "one" } } : { dataset: { wordPageIndex: "100" } }, getBoundingClientRect: () => ({ top: 0, bottom: 100 }) };
-  const block = vi.fn(() => ({ id: 1 })), pages = vi.fn(() => ({ id: 2 })), unpin = vi.fn(), canvas = { stage: { querySelectorAll: () => [fragment] }, element: { getBoundingClientRect: () => ({ top: 0, bottom: 700 }) }, layout: { pageCount: () => 250 }, pinBlock: block, pinPageRange: pages, unpin } as unknown as VirtualizedWordCanvas;
+  const block = vi.fn(() => ({ id: 1 })), pages = vi.fn(() => ({ id: 2 })), unpin = vi.fn(), canvas = { stage: { querySelectorAll: () => [fragment] }, element: { getBoundingClientRect: () => ({ top: 0, bottom: 700 }) }, layout: { chunkIds: ["one"], pageCount: () => 250 }, pinBlock: block, pinPageRange: pages, unpin } as unknown as VirtualizedWordCanvas;
   const pins = new WordV3Pins(canvas); pins.pin("focus", { chunkId: "one", nodeId: "long", offset: 550 });
   expect(block).toHaveBeenCalledWith("one", "long", 100); expect(pages).toHaveBeenCalledWith(98, 102);
   const viewport = vi.spyOn(canvas.element, "getBoundingClientRect"), geometry = vi.spyOn(fragment, "getBoundingClientRect");
@@ -24,7 +24,7 @@ it("pins a mounted semantic offset's fragment and its buffer rather than the lon
 it("renews a fragment lease when a changed page count changes its pinned buffer", () => {
   let pageCount = 3, sequence = 0;
   const block = vi.fn(() => ({ id: ++sequence })), pages = vi.fn(() => ({ id: ++sequence })), unpin = vi.fn();
-  const canvas = { layout: { pageCount: () => pageCount }, pinBlock: block, pinPageRange: pages, unpin } as unknown as VirtualizedWordCanvas;
+  const canvas = { layout: { chunkIds: ["one"], pageCount: () => pageCount }, pinBlock: block, pinPageRange: pages, unpin } as unknown as VirtualizedWordCanvas;
   const pins = new WordV3Pins(canvas), point = { chunkId: "one", nodeId: "long", offset: 0 };
   pins.pin("focus", point, 1); pins.pin("focus", point, 1); expect(pages.mock.calls).toEqual([[0, 2]]);
   pageCount = 4; pins.pin("focus", point, 1); expect(pages.mock.calls).toEqual([[0, 2], [0, 3]]); expect(unpin).toHaveBeenCalledTimes(2);

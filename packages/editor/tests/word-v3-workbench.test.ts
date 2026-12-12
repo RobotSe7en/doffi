@@ -32,7 +32,7 @@ it("reports mixed marks and applies true to a mixed selection without loading in
   await session.ensureChunksLoaded(["s0.c2"]); const reads = vi.spyOn(store, "readChunk");
   c.selection.set({ chunkId: "s0.c0", nodeId: "p0", offset: 0 }, { chunkId: "s0.c2", nodeId: "p2", offset: 4 });
   const state = wordV3SelectionFormat(session, c.selection.range);
-  expect(state?.bold).toBe(false); expect(Object.values(state!.mixed).every(Boolean)).toBe(true); expect(Object.keys(state!.mixed)).toHaveLength(43); expect(reads).not.toHaveBeenCalled();
+  expect(state?.bold).toBe(false); expect(Object.values(state!.mixed).every(Boolean)).toBe(true); expect(Object.keys(state!.mixed).sort()).toEqual(["bold", "italic", "underline", "strike", "background", "color", "fontSize", "ascii", "hAnsi", "eastAsia", "cs", "hyperlink", "dstrike", "underlineStyle", "underlineColor", "verticalAlign", "fontVariant", "textTransform", "letterSpacing", "charScale", "charPosition", "vanish", "emphasis", "charBorder", "runShading", "kerning", "snapToGrid", "openTypeLigatures", "openTypeNumSpacing", "openTypeNumForm", "openTypeStylisticSet", "openTypeContextualAlternates", "csFontSize", "csBold", "csItalic", "langVal", "langEastAsia", "langBidi", "outlineLevel", "fontFamily", "align", "styleId", "numberingId", "textOutline", "textShadow", "textGlow", "textReflection", "textFillGradient", "textBevel", "text3d", "eastAsianCombine", "eastAsianVertical", "fitText", "textOutlineEffect", "textShadowEffect", "textEmboss", "textImprint"].sort()); expect(reads).not.toHaveBeenCalled();
   await session.dispose();
 });
 

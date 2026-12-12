@@ -4,7 +4,7 @@ import { DocumentError } from "../errors.js";
 import { SourceStyleResolver, expandSourceCssProperty } from "../document/source-css.js";
 import { isValidCssPropertyValue } from "../document/css.js";
 import { DEFAULT_DOCUMENT_READ_LIMITS } from "../document/validation.js";
-import { WordNumberLevelSchema, WordStyleSchema } from "../contracts/word.js";
+import { WordNumberLevelSchema, WordMetadataSchema, WordStyleSchema } from "../contracts/word.js";
 import { wordMarkCssEntries, wordStage3MarkKeys, wordUnderlineStyles } from "./mark-css.js";
 import type { WordFormat, WordStyleInput, WordNumberingInput } from "./word-session.js";
 import type { WordStyles } from "./types.js";
@@ -17,7 +17,7 @@ export function validateWordProperties(properties: Readonly<Record<string, strin
     encodeThemeCss("p{" + Object.entries(properties).filter(([, value]) => value !== null).map(([key, value]) => key + ":" + value).join(";") + "}");
 }
 export function validateWordFormat(format: WordFormat): void {
-    const bool = ["bold", "italic", "underline", "strike", "dstrike", "vanish", "snapToGrid", "csBold", "csItalic", "openTypeContextualAlternates"];
+    const bool = ["textEmboss", "textImprint", "textOutline", "textShadow", "textReflection", "bold", "italic", "underline", "strike", "dstrike", "vanish", "snapToGrid", "csBold", "csItalic", "openTypeContextualAlternates"];
     for (const [key, value] of Object.entries(format)) {
         if (key === "revision")
             continue;
@@ -37,6 +37,9 @@ export function validateWordFormat(format: WordFormat): void {
             fail("Character shading requires a valid color.");
         if (key === "charBorder" && (typeof value !== "string" || !isValidCssPropertyValue("border", value) || /var\(/i.test(value)))
             fail("A character border requires a valid line and color.");
+        if(key==="eastAsianVertical"&&typeof value!=="boolean"&&value!=="compress")fail("Invalid East Asian vertical layout.");
+        if (key === "fitText" && (typeof value !== "number" || value <= 0 || value > 15840)) fail("Fit text width must be positive points.");
+        if (key === "eastAsianCombine" && !["none","round","square","angle","curly"].includes(String(value))) fail("Invalid East Asian bracket style.");
         if (key === "charScale" && (!Number.isInteger(value) || Number(value) < 1 || Number(value) > 600))
             fail("Character scale must be an integer from 1 to 600.");
         if (key === "charPosition" && (!Number.isInteger(value) || Math.abs(Number(value)) > 3170))
@@ -170,9 +173,11 @@ export function compileWordNumbering(input: WordNumberingInput, image?: {
         fail("A list needs 1–9 distinct levels.");
     const css: string[] = [], explicitPictures = definitions.some(level => level.pictureBullet !== undefined);
     const levels = definitions.map(level => { if(level.text.length>4096||/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ud800-\udfff\ufffe\uffff]/u.test(level.text))fail("Invalid numbering text.");
-        const { font, indent, hanging, pictureBullet, ...native } = level; const selectedImage = imagesByLevel?.get(level.level) ?? image; if(pictureBullet===false || level.format!=="bullet")for(const key of ["pictureBulletAssetPath","pictureBulletWidthPt","pictureBulletHeightPt"] as const)delete native[key]; const properties = { ...(font ? { "font-family": JSON.stringify(font) } : {}), ...(indent !== undefined ? { "margin-left": indent + "pt" } : {}), ...(hanging !== undefined ? { "text-indent": -hanging + "pt" } : {}) }; validateWordProperties(properties); const value = { ...native, cssClass: input.numberingId + "-" + level.level, ...(level.format === "bullet" && selectedImage && (explicitPictures ? pictureBullet === true : imagesByLevel?.has(level.level) || image?.level === level.level) ? { pictureBulletAssetPath: selectedImage.path, pictureBulletWidthPt: selectedImage.width, pictureBulletHeightPt: selectedImage.height } : {}) }; const parsed = WordNumberLevelSchema.safeParse(value); if (!parsed.success)
+        const { font, indent, hanging, pictureBullet, ...native } = level; const selectedImage = imagesByLevel?.get(level.level) ?? image; if(pictureBullet===false || level.format!=="bullet")for(const key of ["pictureBulletAssetPath","pictureBulletWidthPt","pictureBulletHeightPt"] as const)delete native[key]; const properties = { ...(font ? { "font-family": JSON.stringify(font) } : {}), ...(indent !== undefined ? { "margin-left": indent + "pt" } : {}), ...(hanging !== undefined ? { "text-indent": -hanging + "pt" } : {}) }; validateWordProperties(properties); const value = { ...native, cssClass: (/^[A-Za-z_]/.test(input.numberingId)?input.numberingId:"wl-"+input.numberingId) + "-" + level.level, ...(level.format === "bullet" && selectedImage && (explicitPictures ? pictureBullet === true : imagesByLevel?.has(level.level) || image?.level === level.level) ? { pictureBulletAssetPath: selectedImage.path, pictureBulletWidthPt: level.pictureBulletWidthPt??selectedImage.width, pictureBulletHeightPt: level.pictureBulletHeightPt??selectedImage.height } : {}) }; const parsed = WordNumberLevelSchema.safeParse(value); if (!parsed.success)
         fail("Invalid list level."); css.push(`.${value.cssClass}{${cssText(properties)}}`); css.push(`[data-word-numbering="${input.numberingId}"][data-word-level="${level.level}"]{${cssText(Object.fromEntries(Object.entries(properties).filter(([key]) => key !== "font-family")))}}`); return parsed.data!; });
-    return { numberingId: input.numberingId, multiLevelType: "multilevel", levels, css: css.join("\n") };
+    const parsed=WordMetadataSchema.shape.numbering.element.safeParse({numberingId:input.numberingId,multiLevelType:input.multiLevelType??"multilevel",...input.name!==undefined?{name:input.name}:{},...input.styleLink!==undefined?{styleLink:input.styleLink}:{},...input.numStyleLink!==undefined?{numStyleLink:input.numStyleLink}:{},levels});
+    if(!parsed.success)fail("Invalid numbering definition.");
+    return {...parsed.data!,css:css.join("\n")};
 }
 
 /** Rebind every level and its authored CSS when a list receives a new identity. */
@@ -181,7 +186,7 @@ export function rebindWordNumbering(definition: NonNullable<WordStyles["word"]["
     const resolver = new SourceStyleResolver([sourceCss], DEFAULT_DOCUMENT_READ_LIMITS), css: string[] = [];
     const levels = definition.levels.map(level => {
         if (!level || typeof level !== "object" || Array.isArray(level)) fail("Invalid list level.");
-        const props = resolver.specifiedClass(level.cssClass), cssClass = numberingId + "-" + level.level;
+        const props = resolver.specifiedClass(level.cssClass), cssClass = (/^[A-Za-z_]/.test(numberingId)?numberingId:"wl-"+numberingId) + "-" + level.level;
         validateWordProperties(props);
         const parsed = WordNumberLevelSchema.safeParse({ ...level, cssClass });
         if (!parsed.success) fail("Invalid list level.");

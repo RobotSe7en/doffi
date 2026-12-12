@@ -456,10 +456,10 @@ export function WordHomeTab({ runtime: r }: WordHomeTabProps): ReactElement {
           />
           {tool("clear-format")}
           <RibbonTool
-            commandId="deferred:pinyin"
+            commandId="ruby"
             label="拼音指南"
             icon="pinyin"
-            disabled
+            target={r}
           />
           {tool("char-border")}
         </RibbonRow>
@@ -523,11 +523,11 @@ export function WordHomeTab({ runtime: r }: WordHomeTabProps): ReactElement {
             </>,
           )}
           <RibbonTool
-            commandId="deferred:text-effects"
+            commandId="text-effects"
             label="文本效果"
             className="wb-ribbon-menu-tool"
             icon="textEffects"
-            disabled
+            target={r}
           />
           <RibbonDivider />
           <OfficeColorMenu
@@ -624,18 +624,16 @@ export function WordHomeTab({ runtime: r }: WordHomeTabProps): ReactElement {
           />
           {tool("indent-less")}
           {tool("indent-more")}
+          <WordMenuButton commandId="east-asian" label="中文版式" icon="textDirection" runtime={r} items={() => [
+            {label:"拼音指南…",run:()=>r.openDialog("ruby")},
+            {label:"带圈字符…",run:()=>r.openDialog("enclosed")},
+            {label:"双行合一／纵横混排…",run:()=>r.openDialog("east-asian")},
+          ]} />
           <RibbonTool
-            commandId="deferred:chinese-typography"
-            label="中文版式"
-            icon="textDirection"
-            className="wb-ribbon-menu-tool"
-            disabled
-          />
-          <RibbonTool
-            commandId="deferred:sort-paragraphs"
+            commandId="paragraph-sort"
             label="排序"
             icon="sort"
-            disabled
+            target={r}
           />
           {tool("format-marks", "¶")}
         </RibbonRow>

@@ -21,6 +21,8 @@ export interface VirtualizedWordCanvasOptions {
   readonly onUnitStart?: (chunkId: string) => void;
   readonly onUnitEnd?: (chunkId: string) => void;
   readonly onError?: (error: unknown) => void;
+  /** A view-only layout change invalidates DOM endpoints, never source anchors. */
+  readonly onLayoutChange?: () => void;
   readonly background?: boolean;
 }
 interface Mounted { page: WordPaintedPage; fragments: readonly WordPageFragment[]; signature: string; nodeCount: number }
@@ -31,8 +33,10 @@ interface Pin { readonly chunkId?: string; readonly nodeId?: string; readonly pa
 export class VirtualizedWordCanvas {
   readonly element: HTMLElement;
   readonly stage: HTMLElement;
-  readonly layout: WordLayoutIndex;
-  readonly measurePool: OffscreenMeasurePool;
+  private currentLayout: WordLayoutIndex;
+  private currentPool: OffscreenMeasurePool;
+  get layout(): WordLayoutIndex { return this.currentLayout; }
+  get measurePool(): OffscreenMeasurePool { return this.currentPool; }
   readonly ready: Promise<void>;
   readonly overscan: number;
   private readonly root: ShadowRoot;
@@ -40,8 +44,23 @@ export class VirtualizedWordCanvas {
   private styleWord: unknown;
   private readonly formattingMarks: WordFormattingMarks;
   get showFormattingMarks(): boolean { return this.formattingMarks.visible; }
-  setShowFormattingMarks(visible: boolean): void { this.formattingMarks.setVisible(visible); }
-  private readonly painter: WordPagePainter;
+  async setShowFormattingMarks(visible: boolean): Promise<void> {
+    if (visible === this.showFormattingMarks) return;
+    this.element.toggleAttribute("data-doffi-show-marks", visible); this.formattingMarks.setVisible(visible);
+    const affected = this.measurePool.hiddenTextChunkIds;
+    if (affected.length) { this.measurePool.clearStyleCaches(affected); await this.invalidateChunks(affected); }
+  }
+  private painter: WordPagePainter;
+  private readonly measureHost: HTMLElement;
+  private mode: "pages" | "draft" = "pages";
+  get layoutMode(): "pages" | "draft" { return this.mode; }
+  private changingLayout = false;
+  private layoutDirty = false;
+  private layoutWork: Promise<void> | undefined;
+  private layoutHeld = false;
+  private layoutRequest: number | undefined;
+  holdLayoutChanges(held: boolean): void { this.layoutHeld = held; if (!held && (this.layoutDirty || this.mode === "draft")) this.scheduleLayoutRebuild(); }
+  private metadataLayout: ReturnType<WordKernelSession["getStyles"]>["word"]["metadata"];
   private readonly mounted = new Map<number, Mounted>();
   private mountedNodeCount = 0;
   private readonly invalidatingChunks = new Map<string, number>();
@@ -55,15 +74,17 @@ export class VirtualizedWordCanvas {
   private scheduled: number | undefined;
   private rendering = false;
   private rerender = false;
+  private paintVersion = 0;
   private navigationSequence = 0;
   private scale = 1;
   private magnification = 1;
   get zoom(): number { return this.magnification; }
   async setZoom(zoom: number): Promise<void> {
-    if (!Number.isFinite(zoom) || zoom < .25 || zoom > 3) throw new DocumentError("InvalidOperation", "Word zoom must be between .25 and 3.");
+    if (!Number.isFinite(zoom) || zoom < .25 || zoom > 4) throw new DocumentError("InvalidOperation", "Word zoom must be between .25 and 4.");
     if (zoom === this.magnification) return;
     const top = this.element.scrollTop / this.scale;
     this.magnification = zoom; this.extent(); this.element.scrollTop = top * this.scale;
+    if (this.mode === "draft") { await this.rebuildLayout(); return; }
     for (const mounted of this.mounted.values()) this.scalePage(mounted.page.element);
     await this.syncViewport();
   }
@@ -74,7 +95,9 @@ export class VirtualizedWordCanvas {
   /** Reconcile retained input trees before repainting their derived labels. */
   refreshFieldsForPages(pages: ReadonlySet<HTMLElement>): void {
     if (this.disposed) return;
-    for (const [index, mounted] of this.mounted) if (pages.has(mounted.page.element)) this.painter.fields(mounted.page.element, this.layout.page(index));
+    // Reconciliation can retain an old input surface until its replacement is
+    // painted. A shrinking layout has no field context for that former page.
+    for (const [index, mounted] of this.mounted) if (index < this.layout.pageCount() && pages.has(mounted.page.element)) this.painter.fields(mounted.page.element, this.layout.page(index));
   }
   private resolveReady!: () => void;
   private rejectReady!: (error: unknown) => void;
@@ -97,21 +120,77 @@ export class VirtualizedWordCanvas {
     this.root.append(sheet, theme, this.stage); host.append(this.element);
     this.styleWord = session.getStyles().word.metadata.word;
     this.formattingMarks = new WordFormattingMarks(this.stage);
-    this.layout = new WordLayoutIndex(session.getStyles().word);
+    this.currentLayout = new WordLayoutIndex(session.getStyles().word);
+    this.metadataLayout = session.getStyles().word.metadata;
     this.ready = new Promise<void>((resolve, reject) => { this.resolveReady = resolve; this.rejectReady = reject; });
     // A separate host within the same shadow tree shares exactly the same CSS.
-    const measureHost = document.createElement("div"); measureHost.style.position = "absolute"; this.root.append(measureHost);
-    this.measurePool = new OffscreenMeasurePool(measureHost, session, this.layout, {
-      ...(options.reuseUnchangedSuffix === undefined ? {} : { reuseUnchangedSuffix: options.reuseUnchangedSuffix }),
-      ...(options.fonts ? { fonts: options.fonts } : {}), ...(options.sliceBudgetMs ? { sliceBudgetMs: options.sliceBudgetMs } : {}), ...(options.onSlice ? { onSlice: options.onSlice } : {}),
-      ...(options.onUnitStart ? { onUnitStart: options.onUnitStart } : {}), ...(options.onUnitEnd ? { onUnitEnd: options.onUnitEnd } : {}),
-      onProgress: result => { if (!this.invalidatingChunks.has(result.chunkId)) this.schedule(); }, onMeasured: result => this.measured(result),
-    });
+    this.measureHost = document.createElement("div"); this.measureHost.style.position = "absolute"; this.root.append(this.measureHost);
+    this.currentPool = this.createMeasurePool();
     this.painter = new WordPagePainter(session, this.layout, this.measurePool, options.fonts);
     this.element.addEventListener("scroll", this.onScroll, { passive: true });
     const Resize = document.defaultView!.ResizeObserver;
-    if (Resize) { this.observer = new Resize(() => this.schedule()); this.observer.observe(this.element); }
+    if (Resize) { this.observer = new Resize(() => {
+      if (this.mode === "draft" && Math.abs((this.layout.view.draftWidthPx ?? 0) - this.draftWidth()) > .5) this.scheduleLayoutRebuild();
+      else this.schedule();
+    }); this.observer.observe(this.element); }
     this.extent(); this.schedule();
+  }
+  private createMeasurePool(): OffscreenMeasurePool {
+    const options = this.options;
+    const pool = new OffscreenMeasurePool(this.measureHost, this.session, this.layout, {
+      ...(options.reuseUnchangedSuffix === undefined ? {} : { reuseUnchangedSuffix: options.reuseUnchangedSuffix }),
+      ...(options.fonts ? { fonts: options.fonts } : {}), ...(options.sliceBudgetMs ? { sliceBudgetMs: options.sliceBudgetMs } : {}), ...(options.onSlice ? { onSlice: options.onSlice } : {}),
+      ...(options.onUnitStart ? { onUnitStart: options.onUnitStart } : {}), ...(options.onUnitEnd ? { onUnitEnd: options.onUnitEnd } : {}),
+      onProgress: result => { if (this.currentPool === pool && !this.invalidatingChunks.has(result.chunkId)) this.schedule(); }, onMeasured: result => { if (this.currentPool === pool) this.measured(result); },
+    });
+    return pool;
+  }
+  private draftWidth(): number { return Math.max(1, this.element.clientWidth / this.magnification); }
+  private scheduleLayoutRebuild(): void {
+    if (this.disposed || this.layoutHeld || this.layoutRequest !== undefined) return;
+    this.layoutRequest = this.element.ownerDocument.defaultView!.requestAnimationFrame(() => {
+      this.layoutRequest = undefined;
+      if (this.disposed || this.layoutHeld || !this.layoutDirty && (this.mode !== "draft" || Math.abs((this.layout.view.draftWidthPx ?? 0) - this.draftWidth()) <= .5)) return;
+      if (this.changingLayout || this.invalidatingChunks.size || this.measureReservations || this.measuringAll) { this.scheduleLayoutRebuild(); return; }
+      void this.rebuildLayout().catch(error => this.error(error));
+    });
+  }
+  async setLayoutMode(mode: "pages" | "draft"): Promise<void> {
+    if (mode !== "pages" && mode !== "draft") throw new DocumentError("InvalidOperation", "Unknown Word layout mode.");
+    if (this.disposed) throw new DocumentError("OperationCancelled", "Canvas disposed.");
+    if (this.mode === mode) return;
+    if (this.measureReservations || this.measuringAll || this.changingLayout || this.invalidatingChunks.size) throw new DocumentError("InvalidOperation", "Finish the current Word measurement before switching layout.");
+    this.mode = mode; await this.rebuildLayout();
+  }
+  private rebuildLayout(): Promise<void> {
+    if (this.disposed) return Promise.resolve();
+    this.layoutDirty = true;
+    if (this.layoutHeld) return Promise.resolve();
+    if (this.layoutWork) return this.layoutWork;
+    const work = async (): Promise<void> => {
+      do { this.layoutDirty = false; await this.rebuildLayoutOnce(); } while (this.layoutDirty && !this.disposed && !this.layoutHeld);
+    };
+    this.layoutWork = work().finally(() => { this.layoutWork = undefined; });
+    return this.layoutWork;
+  }
+  private async rebuildLayoutOnce(): Promise<void> {
+    if (this.disposed) return;
+    this.changingLayout = true;
+    this.paintVersion++;
+    try {
+      while (this.rendering) await new Promise<void>(yes => this.element.ownerDocument.defaultView!.requestAnimationFrame(() => yes()));
+      if (this.layoutHeld) { this.layoutDirty = true; return; }
+      const visible = this.layout.page(this.layout.pageAtScrollY(this.element.scrollTop / this.scale)), anchor = visible.chunkSlices[0]?.chunkId;
+      this.navigationSequence++; this.navigationChunks.clear(); this.invalidatingChunks.clear(); this.adoptedSources.clear(); this.pins.clear();
+      this.measurePool.dispose(); this.painter.dispose(); for (const index of this.mounted.keys()) this.unmount(index);
+      const shared = this.session.getStyles().word; this.metadataLayout = shared.metadata;
+      this.currentLayout = new WordLayoutIndex(shared, this.mode === "draft" ? { draftWidthPx: this.draftWidth() } : {});
+      this.stage.dataset.wordLayoutMode = this.mode;
+      this.currentPool = this.createMeasurePool(); this.painter = new WordPagePainter(this.session, this.layout, this.measurePool, this.options.fonts);
+      this.backgroundCursor = 0; this.extent();
+      if (anchor && this.layout.chunkIds.includes(anchor)) { await this.measurePool.request(anchor, "viewport"); this.element.scrollTop = this.layout.chunkTop(anchor) * this.scale; }
+      await this.syncViewport(); this.background(); this.options.onLayoutChange?.();
+    } finally { this.changingLayout = false; }
   }
   private onScroll = (): void => { this.sweepScrollDelta = 0; this.schedule(); };
   private measured(result: WordMeasuredChunk): void {
@@ -131,7 +210,7 @@ export class VirtualizedWordCanvas {
     if (!(cap > 0 && Number.isFinite(cap))) throw new DocumentError("InvalidOperation", "Invalid maximum scroll height.");
     this.scale = height * this.magnification > cap ? cap / height : this.magnification;
     this.stage.style.height = Math.min(cap, height * this.magnification) + "px";
-    this.stage.style.width = Math.max(1, ...this.session.getStyles().word.metadata.sections.map(s => (s.pageSetup ?? this.session.getStyles().word.metadata.pageSetup).width * 4 / 3)) * this.magnification + "px";
+    this.stage.style.width = (this.mode === "draft" ? this.layout.view.draftWidthPx! : Math.max(1, ...this.session.getStyles().word.metadata.sections.map(s => (s.pageSetup ?? this.session.getStyles().word.metadata.pageSetup).width * 4 / 3))) * this.magnification + "px";
   }
   private schedule(): void {
     if (this.disposed) return;
@@ -196,6 +275,7 @@ export class VirtualizedWordCanvas {
     if (this.disposed) return;
     if (this.rendering) { this.rerender = true; return; }
     this.rendering = true;
+    const version = this.paintVersion;
     try {
       const wanted = this.wanted(), required = this.requiredPages(), skipped = new Set<number>();
       const start = this.layout.pageAtScrollY(this.element.scrollTop / this.scale), end = this.layout.pageAtScrollY(this.element.scrollTop / this.scale + this.element.clientHeight / this.magnification);
@@ -228,7 +308,16 @@ export class VirtualizedWordCanvas {
         const protectedMount = this.mounted.get(i);
         if (protectedMount && this.protectedPage(i, protectedMount)) {
           protectedMount.page.element.style.top = this.pagePhysicalTop(band.rect.y) + "px";
-          this.painter.fields(protectedMount.page.element, band);
+          if (!this.layoutHeld) {
+            const oldStoryNodes = [...protectedMount.page.element.querySelectorAll(":scope > .sdk-page-story")].reduce((count, node) => count + node.querySelectorAll("*").length + 1, 0);
+            const storyBudget = Math.max(0, 7999 - this.root.querySelectorAll("*").length + oldStoryNodes);
+            await this.painter.refreshStories(protectedMount.page.element, band, storyBudget);
+          }
+          if (version !== this.paintVersion) { this.rerender = true; break; }
+          const pageNodes = protectedMount.page.element.querySelectorAll("*").length + 1;
+          this.painter.fields(protectedMount.page.element, band, Math.max(0, 7999 - this.root.querySelectorAll("*").length + pageNodes - 1));
+          const nodeCount = protectedMount.page.element.querySelectorAll("*").length + 1;
+          this.mountedNodeCount += nodeCount - protectedMount.nodeCount; protectedMount.nodeCount = nodeCount;
           continue;
         }
         const fragments = band.chunkSlices.flatMap(slice => this.measurePool.get(slice.chunkId)?.fragments.filter(f => f.page === i - this.layout.firstPageForChunk(slice.chunkId)) ?? []);
@@ -236,6 +325,7 @@ export class VirtualizedWordCanvas {
         let mounted = this.mounted.get(i);
         if (!mounted || signature !== mounted.signature || mounted.fragments.length !== fragments.length || fragments.some((f, j) => f !== mounted!.fragments[j])) {
           const page = await this.painter.page(this.element.ownerDocument, band);
+          if (version !== this.paintVersion) { page.dispose(); this.rerender = true; break; }
           if (this.disposed || !this.wanted().has(i)) { page.dispose(); continue; }
           const liveRequired = this.requiredPages();
           const nodeCount = page.element.querySelectorAll("*").length + 1, oldNodes = mounted?.nodeCount ?? 0;
@@ -266,6 +356,12 @@ export class VirtualizedWordCanvas {
       const visible = this.layout.pageAtScrollY(this.element.scrollTop / this.scale), current = this.mounted.get(visible);
       const blankResolved = this.layout.page(visible).chunkSlices.every(slice => this.measurePool.get(slice.chunkId)?.metrics.estimated === false);
       if (!this.readyDone && current && (current.fragments.length || blankResolved)) { this.readyDone = true; this.resolveReady(); this.background(); }
+    } catch (error) {
+      // An edit/navigation can replace the measurement awaited by this paint.
+      // Only that obsolete paint is retried; public measurement/navigation
+      // requests keep their cancellation, and current failures still surface.
+      if (error instanceof DocumentError && error.code === "OperationCancelled" && version !== this.paintVersion) this.rerender = true;
+      else throw error;
     } finally { this.rendering = false; if (this.rerender) { this.rerender = false; this.schedule(); } }
   }
   private pagePhysicalTop(logicalY: number): number {
@@ -282,7 +378,7 @@ export class VirtualizedWordCanvas {
   }
   async jumpToPage(pageIndex: number): Promise<void> {
     if (this.disposed) throw new DocumentError("OperationCancelled", "Canvas disposed.");
-    const band = this.layout.page(pageIndex), navigation = ++this.navigationSequence;
+    const band = this.layout.page(pageIndex), navigation = ++this.navigationSequence; this.paintVersion++;
     this.navigationChunks.clear(); this.measurePool.preempt(true);
     for (const slice of band.chunkSlices) this.navigationChunks.add(slice.chunkId);
     try { await Promise.all(band.chunkSlices.map(slice => this.measurePool.request(slice.chunkId, "viewport"))); }
@@ -294,7 +390,7 @@ export class VirtualizedWordCanvas {
   async jumpToNode(nodeId: string, chunkId: string | undefined = this.session.getStyles().word.nodeChunks[nodeId]): Promise<void> {
     if (!chunkId) throw new DocumentError("AnchorNotFound", "Unknown Word node.");
     if (this.disposed) throw new DocumentError("OperationCancelled", "Canvas disposed.");
-    const navigation = ++this.navigationSequence;
+    const navigation = ++this.navigationSequence; this.paintVersion++;
     this.navigationChunks.clear(); this.measurePool.preempt(true); this.navigationChunks.add(chunkId);
     try { await this.measurePool.request(chunkId, "viewport"); }
     finally { if (navigation === this.navigationSequence) this.navigationChunks.clear(); }
@@ -335,6 +431,7 @@ export class VirtualizedWordCanvas {
   /** Install an exactly measured committed candidate before the editor consumes
    * its dirty notification. Source identity prevents reuse after another edit. */
   adoptMeasurements(measurements: readonly WordMeasuredChunk[], changedChunks: readonly string[], source?: OffscreenMeasurePool): void {
+    if (this.mode === "draft") return; // Directory candidates retain physical print pagination.
     const top = this.element.scrollTop / this.scale; let delta = 0;
     for (const measured of measurements) delta += this.layout.updateChunkMetrics(measured.chunkId, measured.metrics, top + delta).scrollDeltaPx;
     for (const measured of measurements) this.measurePool.seedMeasuredChunk(measured);
@@ -342,8 +439,15 @@ export class VirtualizedWordCanvas {
     for (const id of changedChunks) { const view = this.session.getChunk(id); if (view) this.adoptedSources.set(id, view); }
     this.extent(); if (delta) this.element.scrollTop = (top + delta) * this.scale;
   }
-  async invalidateChunks(chunkIds: readonly string[]): Promise<void> {
+  async invalidateChunks(chunkIds: readonly string[]): Promise<readonly string[]> {
+    this.paintVersion++;
     const styles = this.session.getStyles();
+    const metadata = styles.word.metadata, previousMetadata = this.metadataLayout;
+    if (metadata.sections !== previousMetadata.sections || metadata.pageSetup !== previousMetadata.pageSetup) {
+      this.metadataLayout = metadata;
+      const geometry = (value: typeof metadata): string => JSON.stringify([value.pageSetup, value.sections.map(section => [section.sectionId, section.pageSetup, section.columns, section.breakType])]);
+      if (geometry(metadata) !== geometry(previousMetadata)) { await this.rebuildLayout(); return [...new Set([...chunkIds, ...this.layout.chunkIds])]; }
+    }
     const previous = this.styleWord as Record<string, unknown> | undefined, word = styles.word.metadata.word;
     // Tab stops belong to their dirty paragraph chunks, including newly loaded
     // records. Only global metadata changes invalidate every measured chunk.
@@ -365,9 +469,12 @@ export class VirtualizedWordCanvas {
     try { await Promise.all(affected.filter(id => active.has(id)).map(id => this.measurePool.request(id, "viewport"))); }
     finally { for (const id of affected) { const count = (this.invalidatingChunks.get(id) ?? 1) - 1; if (count) this.invalidatingChunks.set(id, count); else this.invalidatingChunks.delete(id); } }
     await this.syncViewport();
+    return [...new Set([...chunkIds, ...affected])];
   }
   fontResolutions(): readonly FontResolution[] { return this.measurePool.measuredChunkIds.flatMap(id => this.measurePool.get(id)?.fonts ?? []); }
   async measureAll(): Promise<void> {
+    if (this.mode === "draft" && !this.layoutHeld && Math.abs((this.layout.view.draftWidthPx ?? 0) - this.draftWidth()) > .5) await this.rebuildLayout();
+    if (this.layoutWork) await this.layoutWork;
     this.measuringAll++;
     try { await this.measurePool.measureAll(); }
     finally {
@@ -383,6 +490,7 @@ export class VirtualizedWordCanvas {
     const view = this.element.ownerDocument.defaultView!;
     if (this.scheduled !== undefined) view.cancelAnimationFrame(this.scheduled);
     if (this.backgroundTimer !== undefined) view.clearTimeout(this.backgroundTimer);
+    if (this.layoutRequest !== undefined) view.cancelAnimationFrame(this.layoutRequest);
     this.observer?.disconnect(); this.element.removeEventListener("scroll", this.onScroll);
     this.formattingMarks.dispose(); this.measurePool.dispose(); for (const i of this.mounted.keys()) this.unmount(i); this.pins.clear(); this.adoptedSources.clear(); this.painter.dispose(); this.root.replaceChildren(); this.element.remove();
     if (!this.readyDone) { this.readyDone = true; this.rejectReady(new DocumentError("OperationCancelled", "Canvas disposed before first paint.")); }

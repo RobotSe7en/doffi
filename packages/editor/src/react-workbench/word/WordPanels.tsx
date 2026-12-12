@@ -5,6 +5,7 @@ import type { WordNodeView } from "@doffi/core";
 import type { WordV3FindResult } from "../../word-v3/find.js";
 import { OfficeMenu } from "../OfficeMenu.js";
 import { OfficeIcon } from "../icons.js";
+import { wordParityCatalogControl } from "./WordParity.js";
 import type { WordWorkbenchRuntime } from "./WordWorkbench.js";
 export function firstWordWorkbenchParagraph(
   node: WordNodeView,
@@ -73,6 +74,7 @@ function WordTableMenu({
               enabled,
               run: () => r.executeCommand("table-dialog"),
             },
+            {id:"text-to-table",label:"将文字转换成表格…",enabled,run:()=>r.executeCommand("text-to-table")},
           ]}
         >
           <div className="wb-word-grid-caption">
@@ -129,8 +131,8 @@ function InsertPanel({
       tab="插入"
       target={runtime}
       onError={(error) => runtime.report(error)}
-      renderCommand={(id) =>
-        id === "wordTableMenu" ? <WordTableMenu runtime={runtime} /> : undefined
+      renderCommand={(id,label,icon,large) =>
+        id === "wordTableMenu" ? <WordTableMenu runtime={runtime} /> : wordParityCatalogControl(runtime,id,label,icon,large)
       }
     />
   );

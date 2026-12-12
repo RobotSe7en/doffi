@@ -13,9 +13,11 @@ function morph(current: Node, next: Node, protectedNodes: ReadonlySet<Node>): vo
   if (current.nodeType !== 1 || next.nodeType !== 1) return;
   const old = current as HTMLElement, fresh = next as HTMLElement;
   const keepImageUrl = old.localName === "img" && old.dataset.wordAssetSha256 === fresh.dataset.wordAssetSha256 ? old.getAttribute("src") : null;
+  const storyChunk = old.matches('.sdk-word-drawing-text[contenteditable="true"]') ? old.dataset.wordChunkId : undefined;
   for (const attr of [...old.attributes]) if (!fresh.hasAttribute(attr.name) && attr.name !== "contenteditable") old.removeAttribute(attr.name);
   for (const attr of [...fresh.attributes]) if (old.getAttribute(attr.name) !== attr.value) old.setAttribute(attr.name, attr.value);
   if (keepImageUrl) old.setAttribute("src", keepImageUrl);
+  if (storyChunk) old.dataset.wordChunkId = storyChunk;
   const available = [...old.childNodes], keyed = new Map(available.map(child => [key(child), child]).filter((entry): entry is [string, ChildNode] => entry[0] !== undefined));
   const used = new Set<Node>(), desired: Node[] = [];
   for (let i = 0; i < fresh.childNodes.length; i++) {
@@ -45,6 +47,9 @@ export function reconcileWordV3Fragments(canvas: VirtualizedWordCanvas, chunkIds
     for (let node: Node | null = block; node && node !== canvas.stage; node = node.parentNode) protectedNodes.add(node);
   }
   for (const chunk of canvas.stage.querySelectorAll<HTMLElement>('[data-word-chunk-id][data-word-layer="body"]')) {
+    // Header/footer projections can share the body owner's chunk. Their
+    // dedicated painter owns this subtree; body fragments must never morph it.
+    if (chunk.dataset.wordStoryId || chunk.closest(".sdk-page-story")) continue;
     const id = chunk.dataset.wordChunkId!; if (!changed.has(id)) continue;
     const page = chunk.closest<HTMLElement>("[data-word-page-index]"), flow = chunk.querySelector<HTMLElement>("article>[data-office-story]>section");
     // Fresh pages were already instantiated from these measurements by the

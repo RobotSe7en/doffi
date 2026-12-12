@@ -74,7 +74,11 @@ export class WordV3Input {
     const range = this.host.selection.range; if (!range || this.composing) return;
     const anchor = wordV3DomBoundary(this.host.canvas.stage, range.anchor, this.host.pins.pageForPoint(range.anchor)), focus = wordV3DomBoundary(this.host.canvas.stage, range.focus, this.host.pins.pageForPoint(range.focus));
     const native = wordV3NativeSelection(this.host.canvas.stage);
-    if (anchor && focus && native) native.setBaseAndExtent(anchor.node, anchor.offset, focus.node, focus.offset);
+    if (!native) return;
+    if (anchor && focus) native.setBaseAndExtent(anchor.node, anchor.offset, focus.node, focus.offset);
+    // A virtual range may span an unmounted endpoint. An older native caret is
+    // not its DOM projection and must not overwrite it on selectionchange.
+    else native.removeAllRanges();
   }
   private nativeSegment(): NativeSegment | undefined {
     this.capture(); const point = this.host.selection.range?.focus; if (!point) return undefined;

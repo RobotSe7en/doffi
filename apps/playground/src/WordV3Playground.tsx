@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createOpaqueId, createWordDocument, createWordChunkPlan, createWordKernelSession, encodeChunkManifest, encodeChunkSnapshot, InMemoryChunkStore, openDocument } from "@doffi/core";
 import type { WordKernelSession } from "@doffi/core";
+import { loadWordV3DefaultTemplate } from "@doffi/editor";
 import type { WordV3WorkbenchInstance } from "@doffi/editor/react";
 import { WordWorkbench } from "@doffi/editor/react";
 import { exportChunkedPackageToDocx, importDocxToChunkedPackage } from "@doffi/office";
@@ -8,6 +9,7 @@ import { downloadBytes } from "./download.js";
 import { renderV3Output } from "./v3-output.js";
 import { wordWebFonts } from "./word-web-fonts.js";
 import { V3HostControls, V3HostFileInput } from "./V3HostControls.js";
+import { readWordV3ComparisonDocument } from "./word-v3-comparison.js";
 interface OpenedWord { readonly store: InMemoryChunkStore; readonly session: WordKernelSession; workbench?: WordV3WorkbenchInstance }
 const examples = [
   ["01-text-numbering.docx", "文字与编号"], ["02-table-merges.docx", "表格与合并"], ["03-images.docx", "图片"],
@@ -31,8 +33,15 @@ export function WordV3Playground({ initialFile, onBack }: { readonly initialFile
         if (response && !response.ok) throw new Error("示例文档加载失败。");
         await importDocxToChunkedPackage(new Uint8Array(file ? await file.arrayBuffer() : await response!.arrayBuffer()), store, { documentId });
       } else {
-        const plan = createWordChunkPlan(openDocument(createWordDocument({ documentId }), { kind: "document" })); await store.writeManifest(encodeChunkManifest(plan.manifest)); await store.writeStyles(plan.styles.tokens, plan.styles.themeCss);
+        let defaults: ReturnType<typeof loadWordV3DefaultTemplate>;
+        try { defaults = loadWordV3DefaultTemplate(window.localStorage); } catch (failure) { if (token === generation.current) report(failure); }
+        const plan = createWordChunkPlan(openDocument(createWordDocument({ documentId, ...(defaults ? {pageSetup: defaults.pageSetup} : {}) }), { kind: "document" })); await store.writeManifest(encodeChunkManifest(plan.manifest)); await store.writeStyles(plan.styles.tokens, plan.styles.themeCss);
         for (const snapshot of plan.snapshots) await store.commitChunkSnapshot(snapshot.chunkId, encodeChunkSnapshot(snapshot), Math.max(0, ...snapshot.operations.map(op => op.clock), snapshot.textCheckpoint?.clock ?? 0));
+        if (defaults?.theme) {
+          const initializer = createWordKernelSession({actorId:"playground-default-template",store,clientOptions:{inlineFallback:true}});
+          try { await initializer.open(); await initializer.setWordOptions({theme: defaults.theme}); await initializer.flush(); }
+          finally { await initializer.dispose(); }
+        }
       }
       if (token !== generation.current) return;
       next = { store, session: createWordKernelSession({ actorId: "playground-human", store, clientOptions: { inlineFallback: true } }) }; await next.session.open();
@@ -61,7 +70,7 @@ export function WordV3Playground({ initialFile, onBack }: { readonly initialFile
     <V3HostFileInput fileInputRef={fileInputRef} kind="Word" extension="docx" busy={busy} onFile={file => { void callbacksRef.current.open(file); }} />
     {opened && <WordWorkbench fonts={wordWebFonts} session={opened.session} title={name} mode={mode} busy={busy} canvas={{ fonts: wordWebFonts }} onModeChange={setMode} onError={report}
       onWorkbenchChange={workbench => { if (!workbench) return; opened.workbench = workbench; void workbench.ready.then(() => { if (active.current === opened && opened.workbench === workbench) setBusy(false); }, failure => { if (active.current === opened && opened.workbench === workbench) { report(failure); setBusy(false); } }); }}
-      hostActions={hostActions} />}
+      onReadComparisonDocument={readWordV3ComparisonDocument} hostActions={hostActions} />}
     {!opened && <div role="status">正在准备文档…<button onClick={onBack}>返回首页</button><button onClick={() => void open()}>新建文档</button></div>}
     {error && <div role="alert" style={{ position: "absolute", bottom: 32, left: 8, right: 8, zIndex: 20, background: "#fff0f0", color: "#9b1c1c", padding: 8 }}>{error}<button aria-label="关闭错误提示" onClick={() => setError("")}>×</button></div>}
   </main>;

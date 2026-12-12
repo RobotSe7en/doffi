@@ -2,6 +2,7 @@ import { DEFAULT_DOCUMENT_READ_LIMITS, SourceStyleResolver, wordCssMarks, wordSt
 import type { WordFormat, WordTabStops, KernelValue, SourceStyleNode, WordChunkView, WordKernelSession, WordNodeView, WordSourceElement } from "@doffi/core";
 import type { VirtualizedWordCanvas } from "@doffi/render";
 import type { WordV3EditorMode } from "./editor.js";
+import { wordV3Paragraphs } from "./selection.js";
 import type { WordV3Point, WordV3Range } from "./selection.js";
 
 export interface WordV3TableCellContext {
@@ -46,6 +47,7 @@ export function wordV3NodePath(view: WordChunkView, nodeId: string): readonly Wo
     return undefined;
   };
   for (const node of view.blocks) { const found = visit(node, []); if (found) return found; }
+  for (const node of view.nodes.values()) if (node.kind === "story") { const found = visit(node, []); if (found) return found; }
   return [];
 }
 export function wordV3TableCells(table: WordNodeView): { readonly rows: readonly WordNodeView[]; readonly cells: readonly { readonly node: WordNodeView; readonly row: number; readonly col: number; readonly rowSpan: number; readonly colSpan: number }[]; readonly columns: number } {
@@ -91,11 +93,7 @@ function paragraphCss(session: WordKernelSession, chunkId: string, node: WordNod
   const style = styles.word.metadata.word?.styles.find(value => value.styleId === node.attributes["data-word-style"]);
   return { pCss: resolver.get(parent!), rCss: resolver.get({ tag: "span", attrs: { class: [style?.runCssClass, style?.components?.r].filter(Boolean).join(" ") }, parent }) };
 }
-function collectParagraphs(view: WordChunkView): WordNodeView[] {
-  const nodes: WordNodeView[] = [];
-  const collect = (node: WordNodeView): void => { if (node.text !== undefined) nodes.push(node); node.children.forEach(collect); };
-  view.blocks.forEach(collect); return nodes;
-}
+const collectParagraphs = wordV3Paragraphs;
 function paragraphHead(session: WordKernelSession, node: WordNodeView, chunkId: string): { node: WordNodeView; chunkId: string } {
   const visited = new Map<string, Set<string>>();
   while (node.properties.continuationOf) {
@@ -138,7 +136,7 @@ function wordV3PointFormat(session: WordKernelSession, range: WordV3Range | unde
   const point = range.focus, view = session.getChunk(point.chunkId), node = view?.nodes.get(point.nodeId); if (!node || !view) return null;
   const base = readParagraphFormat(cache, session, range, node, point.chunkId, resolver ?? formattingResolver(session)); if (!includeMarks) return base.format;
   const chunks = session.getStyles().word.chunks, anchorChunk = chunks.findIndex(value => value.chunkId === range.anchor.chunkId), focusChunk = chunks.findIndex(value => value.chunkId === point.chunkId);
-  const nodes = anchorChunk === focusChunk ? collectParagraphs(view) : [];
+  const nodes = anchorChunk === focusChunk ? collectParagraphs(view, point.nodeId) : [];
   const forward = anchorChunk < focusChunk || anchorChunk === focusChunk && (range.anchor.nodeId === point.nodeId ? range.anchor.offset < point.offset : nodes.findIndex(node => node.nodeId === range.anchor.nodeId) < nodes.findIndex(node => node.nodeId === point.nodeId));
   const offset = !base.format.collapsed && forward && point.offset > 0 ? point.offset - 1 : point.offset;
   return runFormat(base, node.runs?.find(value => value.from <= offset && value.to > offset) ?? node.runs?.[node.runs.length - 1]);
@@ -151,7 +149,7 @@ export function wordV3SelectionFormat(session: WordKernelSession, range: WordV3R
   const sharedResolver = resolver ?? formattingResolver(session), paragraphs: ParagraphFormats = new Map(), base = wordV3PointFormat(session, range, sharedResolver, includeMarks, paragraphs);
   if (!base || base.collapsed || !includeMarks) return base;
   const descriptors = session.getStyles().word.chunks, index = (point: WordV3Point): number => descriptors.findIndex(chunk => chunk.chunkId === point.chunkId);
-  const order = (point: WordV3Point): number => { const view = session.getChunk(point.chunkId); return view ? collectParagraphs(view).findIndex(node => node.nodeId === point.nodeId) : -1; };
+  const order = (point: WordV3Point): number => { const view = session.getChunk(point.chunkId); return view ? collectParagraphs(view, point.nodeId).findIndex(node => node.nodeId === point.nodeId) : -1; };
   let from = range.anchor, to = range.focus;
   if (index(from) > index(to) || index(from) === index(to) && (order(from) > order(to) || from.nodeId === to.nodeId && from.offset > to.offset)) [from, to] = [to, from];
   const mixedParagraphProperties: Partial<Record<string,boolean>> = {}, mixed: Partial<Record<WordV3MixedFormatKey, boolean>> = {}, first = index(from), last = index(to);
@@ -160,7 +158,7 @@ export function wordV3SelectionFormat(session: WordKernelSession, range: WordV3R
   for (let i = first; i <= last; i++) {
     const descriptor = descriptors[i]!; if (body && descriptor.sectionIndex === undefined) continue;
     const view = session.getChunk(descriptor.chunkId); if (!view) { for (const key of mixedKeys) mixed[key] = true; for (const key of [...Object.keys(base.paragraphProperties), "background-color", "margin-left", "margin-right", "margin-top", "margin-bottom", "text-indent", "line-height", "--word-line-rule", "text-align", "break-before", "break-after", "break-inside", "widows", "orphans", "--word-paragraph-snap-to-grid", "--word-contextual-spacing", "--word-kinsoku", "--word-word-wrap", "--word-overflow-punctuation", "--word-top-line-punctuation", "--word-auto-space-de", "--word-auto-space-dn"]) mixedParagraphProperties[key] = true; break; }
-    const nodes = collectParagraphs(view), a = i === first ? nodes.findIndex(node => node.nodeId === from.nodeId) : 0, b = i === last ? nodes.findIndex(node => node.nodeId === to.nodeId) : nodes.length - 1;
+    const nodes = collectParagraphs(view, i === first ? from.nodeId : undefined), a = i === first ? nodes.findIndex(node => node.nodeId === from.nodeId) : 0, b = i === last ? nodes.findIndex(node => node.nodeId === to.nodeId) : nodes.length - 1;
     if (a < 0 || b < 0) continue;
     for (let at = a; at <= b; at++) {
       const node = nodes[at]!, start = i === first && node.nodeId === from.nodeId ? from.offset : 0, end = i === last && node.nodeId === to.nodeId ? to.offset : node.text!.length;

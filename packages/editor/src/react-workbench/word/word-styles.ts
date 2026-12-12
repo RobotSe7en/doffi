@@ -1,4 +1,20 @@
 export const wordWorkbenchStyles: string = `
+.doffi-wb-root[data-kind="document"] .wb-word-comments-pane{position:absolute;right:0;top:0;bottom:0;z-index:22;width:240px;padding:10px;background:#fff;border-left:1px solid #ddd;overflow:auto}
+.doffi-wb-root[data-kind="document"] .wb-word-comments-pane>button{display:block;width:100%;text-align:left;padding:8px;border:0;background:#f5f6f8;margin-top:6px}
+
+.doffi-wb-root[data-kind="document"] .wb-word-page-color-menu .wb-color-picker>.ribbon-tool,.doffi-wb-root[data-kind="document"] .wb-word-table-shading .wb-color-picker>.ribbon-tool{height:62px;min-width:52px;display:flex;flex-direction:column;justify-content:center}
+.doffi-wb-root[data-kind="document"] .wb-word-cell-align-grid{display:grid;grid-template-columns:repeat(3,23px);grid-template-rows:repeat(3,20px);gap:1px}
+.doffi-wb-root[data-kind="document"] .wb-word-shape-gallery{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+
+.doffi-wb-root[data-kind="document"] .wb-word-view-stack{display:flex;flex-direction:column;flex:1;min-width:0;min-height:0;position:relative}
+.doffi-wb-root[data-kind="document"] .wb-word-view-stack>.wb-editor-host{flex:1;min-height:0}
+.doffi-wb-root[data-kind="document"] .wb-word-split{height:50%;min-height:120px;flex:0 0 50%;border-top:4px solid #bdc5d0;overflow:hidden}
+.doffi-wb-root[data-kind="document"] .wb-word-split header{height:28px;display:flex;align-items:center;justify-content:space-between;padding:0 8px;background:#f4f5f7}
+.doffi-wb-root[data-kind="document"] .wb-word-immersive{font-size:20px;line-height:1.8;max-height:70vh;overflow:auto;white-space:pre-wrap}
+.doffi-wb-root[data-kind="document"][data-word-focus]>.wb-ribbon,[data-word-focus]>.wb-tabs,[data-word-focus]>.wb-titlebar{display:none}
+.doffi-wb-root[data-kind="document"] .wb-word-focus-exit{position:absolute;right:16px;top:8px;z-index:40}
+.doffi-wb-root[data-kind="document"] .wb-word-view-stack>.wb-word-outline{position:absolute;left:0;top:0;bottom:0;z-index:25}
+
 .doffi-wb-root[data-kind="document"] .wb-word-body {
   display: flex;
   flex: 1;

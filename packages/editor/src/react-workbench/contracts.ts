@@ -129,6 +129,9 @@ export type PresentationEditorProps = PresentationV3EditorOptions & {
 };
 export type WordWorkbenchProps = Omit<WordV3EditorOptions, "disposeSession"> &
   WorkbenchOptions & {
+    /** The host imports authorized DOCX bytes into an isolated current Kernel
+     * and returns its ordered body text. No Office codec is bundled in editor. */
+    readonly onReadComparisonDocument?: (file: File, signal: AbortSignal) => Promise<string>;
     readonly onWorkbenchChange?: (
       workbench: WordV3WorkbenchInstance | undefined,
     ) => void;

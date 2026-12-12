@@ -243,7 +243,7 @@ export function projectWordChunk(snapshot: ChunkProjectionSnapshot, _styles: Wor
     nodes.set(projected.nodeId, projected);
     return projected;
   };
-  const roots = (byParent.get(null) ?? []).map(build), blocks = roots.flatMap(root => root.kind === "section-slice" ? root.children : [root]), records: WordRecord[] = [];
+  const roots = (byParent.get(null) ?? []).map(build), blocks = roots.flatMap(root => root.kind === "section-slice" ? root.children.filter(node=>node.kind!=="story") : [root]), records: WordRecord[] = [];
   for (const root of roots)
     for (const [key, value] of Object.entries(root.properties))
       if (key.startsWith("record:"))
@@ -257,6 +257,11 @@ export function projectWordChunk(snapshot: ChunkProjectionSnapshot, _styles: Wor
         const node = nodes.get(anchor.nodeId) ?? [...nodes.values()].find(node => (node.runs ?? []).some(run => run.path.some(p => p.attributes["data-node-id"] === anchor.nodeId) || run.embed?.source.attributes["data-node-id"] === anchor.nodeId));
         annotations.push({ ...annotation, ...(!node ? { status: "needs_reanchor" as const } : {}) });
         continue;
+      }
+      if(anchor.collapsed){
+        const left=index.locate(anchor.start),right=index.locate(anchor.end),offset=left&&right?(anchor.bias==="after"?right.offset:left.offset+(left.deleted?0:1)):undefined;
+        const node=offset!==undefined&&left&&right&&left.offset+(left.deleted?0:1)<=right.offset?[...nodes.values()].find(node=>node.from!==undefined&&node.to!==undefined&&offset>=node.from&&offset<=node.to):undefined;
+        annotations.push({...annotation,...node?{range:{nodeId:node.nodeId,from:offset!-node.from!,to:offset!-node.from!}}:{status:"needs_reanchor" as const,quoteFallback:anchor.quoteFallback}});continue;
       }
       const range = index.range(anchor.start, anchor.end), exists = anchor.originalSpans ? index.surviving(anchor.originalSpans) : range && range.to > range.from;
       const paragraphs = exists && range ? [...nodes.values()].filter(node => node.from !== undefined && node.to !== undefined && range.from < node.to && range.to > node.from).map(node => ({ nodeId: node.nodeId, from: Math.max(0, range.from - node.from!), to: Math.min(node.text!.length, range.to - node.from!) })) : [];
@@ -326,7 +331,7 @@ function markHtml(run: WordInlineRun, content: string, identity: string, ids: Se
   return html;
 }
 const pathKey = (node: WordSourceElement): string => node.tagName + "\u0000" + JSON.stringify(node.attributes);
-export function wordNodeHtml(node: WordNodeView, resolve: (chunkIds: readonly string[], nodeId?: string) => string = () => "", reservedIds?: Set<string>, links?: WordHyperlinkSink): string {
+export function wordNodeHtml(node: WordNodeView, resolve: (chunkIds: readonly string[], nodeId?: string) => string = () => "", reservedIds?: Set<string>, links?: WordHyperlinkSink, aliases?: (original:string,alias:string)=>void): string {
   const ids = reservedIds ?? new Set<string>(); if (!reservedIds) reserveNodeIds(node, ids);
   if (node.properties.opaque)
     return wordSourceHtml(node.properties.opaque as unknown as WordSourceElement, resolve, undefined, ids);
@@ -345,7 +350,7 @@ export function wordNodeHtml(node: WordNodeView, resolve: (chunkIds: readonly st
         body += `</${path[i]!.tagName}>`;
       for (let i = shared; i < run.path.length; i++)
         { const source=run.path[i]!, id=source.attributes["data-node-id"];let current=source;
-          if(id&&seenPathIds.has(id)){let alias=id+"-v3-path-"+run.from+"-"+i;while(ids.has(alias))alias+="_";ids.add(alias);current={...source,attributes:{...source.attributes,"data-node-id":alias}};}
+          if(id&&seenPathIds.has(id)){let alias=id+"-v3-path-"+run.from+"-"+i;while(ids.has(alias))alias+="_";ids.add(alias);current={...source,attributes:{...source.attributes,"data-node-id":alias}};if(source.attributes["data-word-revision"])aliases?.(id,alias);}
           if(id)seenPathIds.add(id);body += open(current);
         }
       body += markHtml(run, run.embed ? wordSourceHtml(run.embed.source, resolve, undefined, ids) : escapeHtml(run.text), `${node.nodeId}-v3-${run.from}`, ids, links);
@@ -355,7 +360,7 @@ export function wordNodeHtml(node: WordNodeView, resolve: (chunkIds: readonly st
       body += `</${path[i]!.tagName}>`;
   }
   else
-    body = node.children.map(child => wordNodeHtml(child, resolve, ids, links)).join("");
+    body = node.children.map(child => wordNodeHtml(child, resolve, ids, links, aliases)).join("");
   return open(node) + (voidTags.has(node.tagName) ? "" : body + `</${node.tagName}>`);
 }
 export function wordChunkHtml(view: WordChunkView, resolve?: (chunkIds: readonly string[], nodeId?: string) => string, reservedIds?: Set<string>, links?: WordHyperlinkSink): string {

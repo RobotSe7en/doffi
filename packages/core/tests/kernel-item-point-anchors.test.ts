@@ -1,0 +1,11 @@
+import { expect,it } from "vitest";
+import { createDocumentKernel,encodeChunkSnapshot,decodeChunkSnapshot,itemAnchorToUtf16Range } from "../src/index.js";
+import type { ItemRangeAnchor } from "../src/index.js";
+import { ItemRangeAnchorSchema } from "../src/chunk-package/schema.js";
+
+it("protects both permanent gap items through deletion, compaction and checkpoint reopen while preserving ordinary inclusive ranges",()=>{
+ const kernel=createDocumentKernel({actorId:"point-source"});kernel.insertText("c",0,"|甲乙|");const text=kernel.text("c"),point:ItemRangeAnchor={kind:"item-range",chunkId:"c",start:text.itemAt(1),end:text.itemAt(2),bias:"after",quoteFallback:"",collapsed:true},range:ItemRangeAnchor={kind:"item-range",chunkId:"c",start:text.itemAt(1),end:text.itemAt(2),bias:"after",quoteFallback:"甲乙",originalSpans:text.deletePayload(1,3).spans};
+ expect(itemAnchorToUtf16Range({chunkId:"c",text},point)).toEqual({status:"ok",from:2,to:2});expect(itemAnchorToUtf16Range({chunkId:"c",text},range)).toEqual({status:"ok",from:1,to:3});kernel.insertText("c",2,"插");expect(itemAnchorToUtf16Range({chunkId:"c",text},point)).toEqual({status:"ok",from:3,to:3});expect(itemAnchorToUtf16Range({chunkId:"c",text},{...point,bias:"before"})).toEqual({status:"ok",from:2,to:2});kernel.deleteText("c",1,4);
+ expect(itemAnchorToUtf16Range({chunkId:"c",text},point)).toEqual({status:"ok",from:1,to:1});expect(itemAnchorToUtf16Range({chunkId:"c",text},range)).toEqual({status:"needs_reanchor",quoteFallback:"甲乙"});kernel.compact({confirmedVector:kernel.versionVector(),activeAnchors:[point]});
+ const snapshot=decodeChunkSnapshot(encodeChunkSnapshot(kernel.exportChunk("c"))),clone=createDocumentKernel({actorId:"point-reader"});clone.loadChunk(snapshot);expect(itemAnchorToUtf16Range({chunkId:"c",text:clone.text("c")},point)).toEqual({status:"ok",from:1,to:1});expect(itemAnchorToUtf16Range({chunkId:"elsewhere",text:clone.text("c")},point)).toEqual({status:"needs_reanchor",quoteFallback:""});expect(ItemRangeAnchorSchema.parse(point)).toEqual(point);expect(()=>ItemRangeAnchorSchema.parse({...point,quoteFallback:"not a point"})).toThrow();expect(()=>ItemRangeAnchorSchema.parse({...point,originalSpans:[{start:point.start,length:1}]})).toThrow();
+});

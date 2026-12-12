@@ -1,0 +1,317 @@
+import { readFile } from "node:fs/promises";
+import { expect, it } from "vitest";
+import { readDocumentZip, writeOpcZip } from "../../office/src/document-zip.js";
+import { wordProducerDrawingFixture } from "../../../tests/office-parity-v3/word-producer-drawing-fixture.js";
+import { macosWordDocx, macosWordTypography, wordParagraph, wordRun } from "../../../tests/office-parity-v3/word-showcase-fixture.js";
+import { createWorkbenchV3Browser, reactWorkbenchTestHelpers, workbenchRepository } from "./workbench-v3-harness.js";
+
+/** These cases retain the user assertions from the macOS 2026-11-26/27
+ * word-gap-closure / word-parity-1to1 / word-parity-wave2 UI cases. The input is
+ * independent native OOXML; every change goes through today's Kernel session. */
+async function openMacParityWorkbench(input?: Uint8Array) {
+  const bytes = Buffer.from(input ?? await readFile(workbenchRepository + "/examples/docx/01-text-numbering.docx"));
+  const h = await createWorkbenchV3Browser({ viewport: { width: 1440, height: 1000 }, entry: `
+${reactWorkbenchTestHelpers}
+import {InMemoryChunkStore,createWordKernelSession} from "@doffi/core";
+import {importDocxToChunkedPackage} from ${JSON.stringify(workbenchRepository + "/packages/office/src/docx-chunk-codec.ts")};
+import {WordWorkbench} from ${JSON.stringify(workbenchRepository + "/packages/editor/src/react-workbench/word/WordWorkbench.tsx")};
+window.start=async()=>{
+ const store=new InMemoryChunkStore({formatVersion:2,documentId:"macos-parity-ui",kind:"document",outline:[],chunkIndex:{},assetIndex:{},versionVector:{}});
+ await importDocxToChunkedPackage(Uint8Array.from(atob(${JSON.stringify(bytes.toString("base64"))}),c=>c.charCodeAt(0)),store,{documentId:"macos-parity-ui"});
+ const session=createWordKernelSession({store,actorId:"macos-parity",clientOptions:{inlineFallback:true}});await session.open();
+ const fonts=[{family:"Doffi Sans SC",aliases:["Noto Sans CJK SC"],fallbackOnly:true,load:()=>fetch("/fonts/sans-regular.woff2").then(r=>r.arrayBuffer())}];
+ const errors=[],adapter=mountReactWorkbench(document.getElementById("host"),WordWorkbench,{session,mode:"edit",fonts,onError:error=>{errors.push(String(error));(window.macErrorStacks??=[]).push(error.stack)}});await adapter.handle.ready;
+ window.mac={adapter,session,store,errors,select:(from=0,to=0)=>{const e=adapter.handle.editor,chunk=session.getStyles().word.chunks.find(c=>c.sectionIndex===0),view=session.getChunk(chunk.chunkId),node=[...view.nodes.values()].find(n=>n.text!==undefined&&n.text.length>=Math.max(1,to));const point={chunkId:chunk.chunkId,nodeId:node.nodeId,offset:from};e.selection.set(point,{...point,offset:to});e.changedSelection();e.input.restore();return point;}};
+ window.mac.select();
+};` });
+  await h.page.evaluate(async () => { await (window as any).start(); });
+  return h;
+}
+
+it("macOS parity: gridlines, outline, immersive reading, split and page-fit stay on current source and reach 400%", async () => {
+  const h = await openMacParityWorkbench();
+  try {
+    const before = await h.page.evaluate(() => { const {session}=(window as any).mac;return {styles:JSON.stringify(session.getStyles()),undo:session.canUndo}; });
+    const page=h.page;
+    await page.getByRole("tab",{name:"视图",exact:true}).click();
+    expect(await page.getByLabel("Word 缩放",{exact:true}).getAttribute("max")).toBe("400");
+    await page.getByRole("button",{name:"网格线",exact:true}).click();
+    await page.waitForFunction(() => !!(window as any).mac.adapter.handle.editor.canvas.stage.querySelector('[data-sdk-gridlines="true"]'));
+    await page.getByRole("button",{name:"大纲",exact:true}).click();
+    expect(await page.getByRole("region",{name:"大纲编排视图",exact:true}).isVisible()).toBe(true);
+    await page.getByRole("button",{name:"关闭大纲视图",exact:true}).click();
+    await page.getByRole("button",{name:"沉浸式阅读器",exact:true}).click();
+    expect(await page.getByRole("dialog",{name:"沉浸式阅读器",exact:true}).isVisible()).toBe(true);
+    expect(await page.getByRole("dialog",{name:"沉浸式阅读器",exact:true}).innerText()).toContain("实施报告");
+    await page.getByRole("button",{name:"关闭沉浸式阅读器",exact:true}).click();
+    await page.getByRole("button",{name:"拆分",exact:true}).click();
+    await page.getByRole("region",{name:"拆分窗口",exact:true}).locator("[data-word-v3-canvas]").waitFor();
+    expect(await page.locator("[data-word-v3-canvas]").count()).toBe(2);
+    await page.getByRole("button",{name:"取消拆分",exact:true}).click();
+    expect(await page.locator("[data-word-v3-canvas]").count()).toBe(1);
+    const widthFit=page.getByRole("button",{name:"页宽",exact:true}),singleFit=page.getByRole("button",{name:"单页",exact:true}),multipleFit=page.getByRole("button",{name:"多页",exact:true});
+    await widthFit.click();const widthZoom=await page.evaluate(()=>(window as any).mac.adapter.handle.editor.canvas.zoom);expect(await widthFit.getAttribute("aria-pressed")).toBe("true");expect(await singleFit.getAttribute("aria-pressed")).toBe("false");expect(await multipleFit.getAttribute("aria-pressed")).toBe("false");
+    await singleFit.click();expect(await singleFit.getAttribute("aria-pressed")).toBe("true");expect(await widthFit.getAttribute("aria-pressed")).toBe("false");
+    const single=await page.evaluate(()=>(window as any).mac.adapter.handle.editor.canvas.zoom);
+    await page.getByRole("button",{name:"多页",exact:true}).click();
+    const multiple=await page.evaluate(()=>(window as any).mac.adapter.handle.editor.canvas.zoom);
+    expect(multiple).toBeLessThan(single);expect(single).toBeLessThan(widthZoom);expect(await multipleFit.getAttribute("aria-pressed")).toBe("true");expect(await singleFit.getAttribute("aria-pressed")).toBe("false");
+    await page.getByRole("button",{name:"草稿",exact:true}).click();await page.waitForFunction(()=>(window as any).mac.adapter.handle.editor.canvas.layoutMode==="draft"&&document.querySelector('[data-command-id="view-draft"]')?.getAttribute("aria-pressed")==="true");expect(await page.getByRole("button",{name:"草稿",exact:true}).getAttribute("aria-pressed")).toBe("true");expect(await page.locator(".office-ribbon-panel").getByRole("button",{name:"页面视图",exact:true}).getAttribute("aria-pressed")).toBe("false");await page.locator(".office-ribbon-panel").getByRole("button",{name:"页面视图",exact:true}).click();await page.waitForFunction(()=>(window as any).mac.adapter.handle.editor.canvas.layoutMode==="pages");
+    await page.getByRole("button",{name:"专注",exact:true}).click();const exitFocus=page.getByRole("button",{name:"退出专注模式 (Esc)",exact:true});await exitFocus.waitFor();expect(await page.locator(".wb-ribbon").isVisible()).toBe(false);await page.keyboard.press("Escape");await exitFocus.waitFor({state:"hidden"});expect(await page.locator(".wb-ribbon").isVisible()).toBe(true);
+    await page.evaluate(async()=>{const r=(window as any).mac.adapter.handle;await r.editor.setZoom(4);});
+    expect(await page.evaluate(()=>(window as any).mac.adapter.handle.editor.canvas.zoom)).toBe(4);
+    const after=await page.evaluate(()=>{const {session,errors}=(window as any).mac;return {styles:JSON.stringify(session.getStyles()),undo:session.canUndo,errors};});
+    expect(after).toEqual({...before,errors:[]});expect(h.errors).toEqual([]);
+  } finally {await h.close();}
+});
+
+it("macOS UI-02/wave 2: sort, text/table conversion, table property tabs, context commands and draw-table mode use current source", async () => {
+  const entries=new Map(readDocumentZip(new Uint8Array(await readFile(workbenchRepository+"/examples/docx/01-text-numbering.docx")))),xml=new TextDecoder().decode(entries.get("word/document.xml")!),section=xml.match(/<w:sectPr[\s\S]*?<\/w:sectPr>/)![0];
+  const body=["香蕉,30","苹果,10","樱桃,20"].map(text=>'<w:p><w:r><w:t>'+text+'</w:t></w:r></w:p>').join("");
+  entries.set("word/document.xml",new TextEncoder().encode(xml.replace(/<w:body>[\s\S]*<\/w:body>/,"<w:body>"+body+section+"</w:body>")));
+  const h=await openMacParityWorkbench(writeOpcZip(entries)),page=h.page;
+  try {
+    await page.getByRole("button",{name:"排序",exact:true}).click();const sort=page.getByRole("dialog",{name:"排序",exact:true});await sort.getByRole("button",{name:"确定",exact:true}).click();await sort.waitFor({state:"hidden"});
+    await page.waitForFunction(()=>{const e=(window as any).mac.adapter.handle.editor;return e.canvas.stage.querySelector(".word-v3-body p")?.textContent.includes("苹果,10");});
+    await page.evaluate(()=>{const e=(window as any).mac.adapter.handle.editor,s=e.session,descriptor=s.getStyles().word.chunks[0],nodes=[...s.getChunk(descriptor.chunkId).nodes.values()].filter((node:any)=>node.text!==undefined);e.selection.set({chunkId:descriptor.chunkId,nodeId:(nodes[0] as any).nodeId,offset:0},{chunkId:descriptor.chunkId,nodeId:(nodes[2] as any).nodeId,offset:(nodes[2] as any).text.length});e.changedSelection();});
+    await page.getByRole("tab",{name:"插入",exact:true}).click();await page.getByRole("button",{name:"表格",exact:true}).click();await page.getByRole("menuitem",{name:"将文字转换成表格…",exact:true}).click();const convert=page.getByRole("dialog",{name:"将文字转换成表格",exact:true});await convert.getByRole("button",{name:"确定",exact:true}).click();await convert.waitFor({state:"hidden"});
+    await page.locator(".word-v3-body table td").first().click();expect(await page.locator(".word-v3-body table tr").count()).toBe(3);
+    await page.getByRole("tab",{name:"表格设计",exact:true}).waitFor();await page.getByRole("tab",{name:"表格布局",exact:true}).click();
+    await page.getByRole("button",{name:"绘制表格",exact:true}).click();expect(await page.getByRole("button",{name:"绘制表格",exact:true}).getAttribute("aria-pressed")).toBe("true");await page.locator(".word-v3-body table td").first().press("Escape");expect(await page.getByRole("button",{name:"绘制表格",exact:true}).getAttribute("aria-pressed")).toBe("false");
+    await page.getByRole("button",{name:"属性",exact:true}).click();const properties=page.getByRole("dialog",{name:"表格属性",exact:true});await properties.getByRole("tab",{name:"单元格",exact:true}).click();expect(await properties.getByLabel("单元格垂直对齐",{exact:true}).isVisible()).toBe(true);expect(await properties.getByLabel("表格布局算法",{exact:true}).isVisible()).toBe(false);await properties.getByLabel("单元格垂直对齐",{exact:true}).selectOption("middle");await properties.getByRole("button",{name:"确定",exact:true}).click();await properties.waitFor({state:"hidden"});
+    await page.locator(".word-v3-body table td").first().click({button:"right"});const menu=page.getByRole("menu",{name:"Word 上下文菜单",exact:true});await menu.getByRole("menuitem",{name:"在下方插入行",exact:true}).click();
+    await page.waitForFunction(()=>(window as any).mac.adapter.handle.editor.canvas.stage.querySelectorAll(".word-v3-body table tr").length===4);
+    await page.getByRole("tab",{name:"表格布局",exact:true}).click();await page.getByRole("button",{name:"转换为文本",exact:true}).click();const text=page.getByRole("dialog",{name:"表格转换成文本",exact:true});await text.getByRole("button",{name:"确定",exact:true}).click();await text.waitFor({state:"hidden"});
+    await page.waitForFunction(()=>(window as any).mac.adapter.handle.editor.canvas.stage.querySelectorAll(".word-v3-body table").length===0);expect(await page.evaluate(()=>(window as any).mac.errors),await page.evaluate(()=>(window as any).macErrorStacks??[])).toEqual([]);expect(h.errors).toEqual([]);
+  } finally {await h.close();}
+});
+
+it("macOS parity: dedicated page borders, symbols, track changes and reversible protection use current Kernel commands", async () => {
+  const h=await openMacParityWorkbench(),page=h.page;
+  try {
+    await page.getByRole("tab",{name:"设计",exact:true}).click();
+    await page.getByRole("button",{name:"页面边框",exact:true}).click();
+    const border=page.getByRole("dialog",{name:"页面边框",exact:true});await border.waitFor();
+    await border.getByLabel("页面边框设置",{exact:true}).selectOption("box");
+    await border.getByLabel("页面边框样式",{exact:true}).selectOption("stars");
+    await border.getByLabel("页面边框宽度 (pt)",{exact:true}).fill("18");
+    await border.getByRole("button",{name:"确定",exact:true}).click();await border.waitFor({state:"hidden"});
+    expect(await page.evaluate(()=>(window as any).mac.session.getStyles().word.metadata.sections[0].pageBorders.top)).toMatchObject({style:"stars",width:18});
+    await page.getByRole("tab",{name:"插入",exact:true}).click();
+    await page.getByRole("button",{name:"高级符号",exact:true}).click();
+    const symbol=page.getByRole("dialog",{name:"符号",exact:true});await symbol.getByRole("button",{name:"符号 ★",exact:true}).click();await symbol.getByRole("button",{name:"插入",exact:true}).click();await symbol.waitFor({state:"hidden"});
+    expect(await page.evaluate(()=>{const e=(window as any).mac.adapter.handle.editor;return e.canvas.stage.textContent;})).toContain("★");
+    await page.getByRole("tab",{name:"审阅",exact:true}).click();
+    await page.getByRole("button",{name:"修订",exact:true}).click();
+    await page.waitForFunction(() => (window as any).mac.session.getStyles().word.metadata.word.trackChanges === true);
+    expect(await page.getByRole("button",{name:"修订",exact:true}).getAttribute("aria-pressed")).toBe("true");
+    await page.getByRole("button",{name:"保护",exact:true}).click();
+    const protection=page.getByRole("dialog",{name:"限制编辑 / 文档保护",exact:true});await protection.getByLabel("编辑限制",{exact:true}).selectOption("readOnly");await protection.getByLabel("启动强制保护",{exact:true}).check();await protection.getByRole("button",{name:"确定",exact:true}).click();await protection.waitFor({state:"hidden"});
+    expect(await page.evaluate(()=>(window as any).mac.adapter.handle.editor.editable)).toBe(false);
+    await page.getByRole("button",{name:"保护",exact:true}).click();
+    await protection.getByLabel("编辑限制",{exact:true}).selectOption("none");await protection.getByRole("button",{name:"确定",exact:true}).click();await protection.waitFor({state:"hidden"});
+    expect(await page.evaluate(()=>(window as any).mac.adapter.handle.editor.editable)).toBe(true);
+    await page.getByRole("button",{name:"保护",exact:true}).click();await protection.getByLabel("编辑限制",{exact:true}).selectOption("comments");await protection.getByLabel("启动强制保护",{exact:true}).check();await protection.getByRole("button",{name:"确定",exact:true}).click();await protection.waitFor({state:"hidden"});
+    expect(await page.evaluate(()=>{const e=(window as any).mac.adapter.handle.editor;return {editable:e.editable,canComment:e.canComment};})).toEqual({editable:false,canComment:true});await page.evaluate(()=>(window as any).mac.select(0,4));const protectedText=await page.evaluate(()=>{const s=(window as any).mac.session;return s.loadedChunkIds.flatMap((id:string)=>[...s.getChunk(id).nodes.values()].filter((node:any)=>node.text!==undefined).map((node:any)=>node.text));});
+    await page.getByRole("button",{name:"新建批注",exact:true}).click();const thread=page.getByRole("complementary",{name:"批注线程",exact:true});await thread.getByLabel("批注内容或回复",{exact:true}).fill("保护文档允许的批注");await thread.getByRole("button",{name:"发送",exact:true}).click();await page.waitForFunction(()=>(window as any).mac.session.getAnnotations().some((annotation:any)=>annotation.body==="保护文档允许的批注"));await page.getByRole("button",{name:"下一条批注",exact:true}).click();await page.locator(".office-ribbon-panel").getByRole("button",{name:"解决",exact:true}).click();await page.waitForFunction(()=>(window as any).mac.session.getAnnotations().some((annotation:any)=>annotation.status==="resolved"));await thread.getByRole("button",{name:"关闭",exact:true}).click();
+    expect(await page.evaluate(()=>{const s=(window as any).mac.session;return s.loadedChunkIds.flatMap((id:string)=>[...s.getChunk(id).nodes.values()].filter((node:any)=>node.text!==undefined).map((node:any)=>node.text));})).toEqual(protectedText);
+    await page.getByRole("button",{name:"保护",exact:true}).click();await protection.getByLabel("编辑限制",{exact:true}).selectOption("none");await protection.getByRole("button",{name:"确定",exact:true}).click();await protection.waitFor({state:"hidden"});
+    expect(await page.evaluate(()=>(window as any).mac.errors),await page.evaluate(()=>(window as any).macErrorStacks??[])).toEqual([]);expect(h.errors).toEqual([]);
+  } finally {await h.close();}
+});
+
+it("macOS parity: academic sources and template dialogs persist through the current source without old Session access", async () => {
+  const h=await openMacParityWorkbench(),page=h.page;
+  try {
+    await page.getByRole("tab",{name:"引用",exact:true}).click();await page.getByRole("button",{name:"引文",exact:true}).click();
+    const sources=page.getByRole("dialog",{name:"管理源（引文管理器）",exact:true});await sources.getByLabel("引文标记",{exact:true}).fill("Lin2026");await sources.getByLabel("文献标题",{exact:true}).fill("现代办公软件架构");await sources.getByLabel("作者",{exact:true}).fill("林");await sources.getByLabel("年份",{exact:true}).fill("2026");await sources.getByRole("button",{name:"保存引文源",exact:true}).click();await sources.getByLabel("书目样式",{exact:true}).selectOption("GB7714");await sources.getByRole("button",{name:"应用到文档",exact:true}).click();await sources.waitFor({state:"hidden"});
+    expect(await page.evaluate(()=>(window as any).mac.session.getStyles().word.metadata.word.bibliography)).toMatchObject({style:"GB7714",sources:[{tag:"Lin2026",title:"现代办公软件架构"}]});
+    await page.getByRole("button",{name:"插入引文",exact:true}).click();const citation=page.getByRole("dialog",{name:"插入引文",exact:true});await citation.getByRole("button",{name:"插入",exact:true}).click();await citation.waitFor({state:"hidden"});
+    expect(await page.evaluate(()=>{const s=(window as any).mac.session;return s.loadedChunkIds.flatMap((id:string)=>s.getChunk(id).records.filter((record:any)=>record.field==="fields").map((record:any)=>record.value.instruction));})).toContain("CITATION Lin2026");
+    await page.getByRole("tab",{name:"设计",exact:true}).click();await page.getByRole("button",{name:"文档模板",exact:true}).click();const template=page.getByRole("dialog",{name:"文档模板和加载项",exact:true});await template.getByLabel("模板名称",{exact:true}).fill("Corporate.dotx");await template.getByLabel("模板地址",{exact:true}).fill("Corporate.dotx");await template.getByRole("button",{name:"将当前主题与页面设为默认模板",exact:true}).click();await template.getByRole("button",{name:"确定",exact:true}).click();await template.waitFor({state:"hidden"});
+    const result=await page.evaluate(()=>{const m=(window as any).mac;return {template:m.session.getStyles().word.metadata.word.template,preference:JSON.parse(localStorage.getItem("doffi.word.defaultTemplate.v3")!),errors:m.errors};});
+    expect(result.template).toMatchObject({name:"Corporate.dotx",target:"Corporate.dotx"});expect(result.preference.pageSetup.width).toBeGreaterThan(0);expect(result.preference).not.toHaveProperty("text");expect(result.errors).toEqual([]);expect(h.errors).toEqual([]);
+  } finally {await h.close();}
+});
+
+it("macOS wave 2: cover insert/remove/undo, Quick Parts, WordArt and enabled style sets use current typed transactions", async () => {
+  const h=await openMacParityWorkbench(),page=h.page;
+  try {
+    await page.getByRole("tab",{name:"插入",exact:true}).click();await page.getByRole("button",{name:"封面",exact:true}).click();
+    const cover=page.getByRole("dialog",{name:"内置封面页库",exact:true});await cover.getByLabel("封面文档标题",{exact:true}).fill("2026 年度技术报告");await cover.getByLabel("封面作者",{exact:true}).fill("林作者");await cover.getByLabel("封面日期",{exact:true}).fill("2026年12月12日");await cover.getByRole("button",{name:"插入封面",exact:true}).click();await cover.waitFor({state:"hidden"});
+    await page.waitForFunction(()=>(window as any).mac.adapter.handle.editor.canvas.stage.textContent.includes("2026 年度技术报告"));
+    expect(await page.evaluate(()=>{const m=(window as any).mac.session.getStyles().word.metadata;return {title:m.title,creator:m.word.properties.creator};})).toEqual({title:"2026 年度技术报告",creator:"林作者"});expect(await page.locator(".word-v3-body").allTextContents()).toEqual(expect.arrayContaining([expect.stringContaining("2026年12月12日")]));
+    await page.getByRole("button",{name:"封面",exact:true}).click();expect(await cover.getByLabel("封面文档标题",{exact:true}).inputValue()).toBe("2026 年度技术报告");expect(await cover.getByLabel("封面作者",{exact:true}).inputValue()).toBe("林作者");await cover.getByRole("button",{name:"删除当前封面",exact:true}).click();await cover.waitFor({state:"hidden"});
+    await page.waitForFunction(()=>!(window as any).mac.adapter.handle.editor.canvas.stage.textContent.includes("2026 年度技术报告"));
+    await page.getByRole("button",{name:"撤销",exact:true}).first().click();
+    await page.waitForFunction(()=>(window as any).mac.adapter.handle.editor.canvas.stage.textContent.includes("2026 年度技术报告"));
+    await page.evaluate(()=>(window as any).mac.select());
+    await page.getByRole("button",{name:"文档部件",exact:true}).click();const parts=page.getByRole("dialog",{name:"文档部件与自动图文集",exact:true});await parts.getByRole("button",{name:"插入所选部件",exact:true}).click();await parts.waitFor({state:"hidden"});
+    await page.waitForFunction(()=>(window as any).mac.adapter.handle.editor.canvas.stage.textContent.includes("敬礼"));
+    await page.evaluate(()=>(window as any).mac.select());await page.getByRole("button",{name:"文档部件",exact:true}).click();await parts.getByRole("button",{name:"标题",exact:true}).click();await parts.waitFor({state:"hidden"});expect(await page.evaluate(()=>{const s=(window as any).mac.session;return s.loadedChunkIds.flatMap((id:string)=>s.getChunk(id).records.filter((record:any)=>record.field==="fields").map((record:any)=>record.value.instruction.trim()));})).toContain("TITLE");
+    await page.evaluate(()=>(window as any).mac.select());
+    await page.getByRole("button",{name:"艺术字",exact:true}).click();const art=page.getByRole("dialog",{name:"插入艺术字 (WordArt)",exact:true});await art.getByLabel("艺术字文本",{exact:true}).fill("全新艺术字");await art.getByRole("button",{name:"确定",exact:true}).click();await art.waitFor({state:"hidden"});
+    await page.waitForFunction(()=>(window as any).mac.adapter.handle.editor.canvas.stage.textContent.includes("全新艺术字"));await page.getByRole("button",{name:"撤销",exact:true}).first().click();await page.waitForFunction(()=>!(window as any).mac.adapter.handle.editor.canvas.stage.textContent.includes("全新艺术字"));await page.getByRole("button",{name:"重做",exact:true}).first().click();await page.waitForFunction(()=>(window as any).mac.adapter.handle.editor.canvas.stage.textContent.includes("全新艺术字"));
+    await page.getByRole("tab",{name:"设计",exact:true}).click();expect(await page.getByRole("button",{name:"正式",exact:true}).isEnabled()).toBe(true);await page.getByRole("button",{name:"正式",exact:true}).click();
+    await page.waitForFunction(()=>{const s=(window as any).mac.session;return s.getStyles().word.metadata.word.styles.some((style:any)=>style.styleId==="Normal"&&style.name==="正文");});
+    expect(await page.evaluate(()=>(window as any).mac.errors),await page.evaluate(()=>(window as any).macErrorStacks??[])).toEqual([]);expect(h.errors).toEqual([]);
+  } finally {await h.close();}
+});
+
+it("macOS parity: header editing and double-click context stay in the current page and return to the body", async () => {
+  const h=await openMacParityWorkbench(),page=h.page;
+  try {
+    await page.getByRole("tab",{name:"插入",exact:true}).click();await page.getByRole("button",{name:"页眉",exact:true}).click();
+    await page.getByRole("tab",{name:"页眉和页脚",exact:true}).waitFor();
+    await page.keyboard.type("当前页眉文字");
+    await page.waitForFunction(()=>(window as any).mac.adapter.handle.editor.canvas.stage.querySelector('.sdk-page-story[data-office-story="header"]')?.textContent.includes("当前页眉文字"));
+    await page.getByRole("button",{name:"关闭页眉和页脚",exact:true}).click();
+    await page.getByRole("tab",{name:"页眉和页脚",exact:true}).waitFor({state:"hidden"});expect(await page.getByRole("tab",{name:"页眉和页脚",exact:true}).count()).toBe(0);
+    await page.locator('.sdk-page-story[data-office-story="header"]').first().dblclick({force:true});
+    await page.getByRole("tab",{name:"页眉和页脚",exact:true}).waitFor();
+    await page.keyboard.press("Escape");
+    await page.getByRole("tab",{name:"页眉和页脚",exact:true}).waitFor({state:"hidden"});expect(await page.getByRole("tab",{name:"页眉和页脚",exact:true}).count()).toBe(0);
+    expect(await page.evaluate(()=>(window as any).mac.errors),await page.evaluate(()=>(window as any).macErrorStacks??[])).toEqual([]);expect(h.errors).toEqual([]);
+  } finally {await h.close();}
+});
+
+it("macOS UI-02: selection pane renames, hides, reveals and reorders live Kernel drawing objects", async () => {
+  const h=await openMacParityWorkbench(),page=h.page;
+  try {
+    await page.getByRole("tab",{name:"插入",exact:true}).click();
+    for(const [preset,text]of [["rect","矩形甲"],["ellipse","椭圆乙"]]){
+      await page.getByRole("tab",{name:"插入",exact:true}).click();
+      await page.getByRole("button",{name:"形状",exact:true}).click();const gallery=page.getByRole("dialog",{name:"插入形状",exact:true});expect(await gallery.getByRole("group",{name:"形状库",exact:true}).getByRole("button").count()).toBe(16);await gallery.getByRole("button",{name:preset!,exact:true}).click();await gallery.getByLabel("形状文字",{exact:true}).fill(text!);await gallery.getByRole("button",{name:"确定",exact:true}).click();await gallery.waitFor({state:"hidden"});
+    }
+    await page.getByRole("tab",{name:"布局",exact:true}).click();await page.getByRole("button",{name:"选择窗格",exact:true}).click();const pane=page.getByRole("region",{name:"选择窗格",exact:true});expect(await pane.getByRole("option").count()).toBe(2);
+    await pane.getByRole("option").first().click();await pane.getByRole("button",{name:"重命名",exact:true}).click();await pane.getByLabel("对象名称",{exact:true}).fill("顶部徽标");await pane.getByLabel("对象名称",{exact:true}).press("Enter");
+    await page.waitForFunction(()=>(window as any).mac.session.getDrawings().some((drawing:any)=>drawing.name==="顶部徽标"));
+    await pane.getByRole("button",{name:"隐藏 顶部徽标",exact:true}).click();await page.waitForFunction(()=>(window as any).mac.session.getDrawings().some((drawing:any)=>drawing.name==="顶部徽标"&&drawing.layout.hidden));
+    expect(await pane.getByRole("option").count()).toBe(2);await page.waitForFunction(()=>document.querySelector('[aria-label="选择窗格"] [role="option"]')?.textContent?.includes("顶部徽标（已隐藏）"));expect(await pane.getByRole("option").first().innerText()).toContain("顶部徽标（已隐藏）");
+    await pane.getByRole("button",{name:"全部显示",exact:true}).click();await page.waitForFunction(()=>(window as any).mac.session.getDrawings().every((drawing:any)=>!drawing.layout.hidden));
+    await pane.getByRole("button",{name:"下移一层",exact:true}).click();await page.waitForFunction(()=>{const r=(window as any).mac.adapter.handle;return [...r.editor.session.getDrawings()].sort((a:any,b:any)=>(b.layout.zOrder??0)-(a.layout.zOrder??0))[1]?.name==="顶部徽标";});
+    await page.waitForFunction(()=>document.querySelectorAll('[aria-label="选择窗格"] [role="option"]')[1]?.textContent?.includes("顶部徽标"));expect(await pane.getByRole("option").nth(1).innerText()).toContain("顶部徽标");expect(await page.evaluate(()=>(window as any).mac.errors),await page.evaluate(()=>(window as any).macErrorStacks??[])).toEqual([]);expect(h.errors).toEqual([]);
+  } finally {await h.close();}
+});
+
+it("macOS floating-text parity: pointer movement/resize commits once, cancel preserves source, and text-story input never moves the object", async () => {
+  const h=await openMacParityWorkbench(wordProducerDrawingFixture({scale:90})),page=h.page;
+  try {
+    await page.evaluate(async()=>{const e=(window as any).mac.adapter.handle.editor;await e.canvas.measureAll();await e.idle();});
+    const original=await page.evaluate(()=>{const m=(window as any).mac,s=m.session,d=s.getDrawings()[0],stage=m.adapter.handle.editor.canvas.stage,front=stage.querySelector('.word-v3-front [data-sdk-word-object="'+d.nodeId+'"]');return {id:d.nodeId,geometry:d.geometry,layout:d.layout,moveX:(d.layout.alignH?Number(front.dataset.sdkWordPositionX):d.geometry.x)+3,moveY:(d.layout.alignV?Number(front.dataset.sdkWordPositionY):d.geometry.y)+15};});
+    const frame=page.locator('.word-v3-front [data-sdk-word-object="'+original.id+'"]').first();await frame.waitFor();await frame.click();await page.getByRole("tab",{name:"形状格式",exact:true}).waitFor();
+    const box=(await frame.boundingBox())!;await page.mouse.move(box.x+8,box.y+8);await page.mouse.down();await page.mouse.move(box.x+12,box.y+28,{steps:4});await page.mouse.up();
+    await page.waitForFunction(({id,x,y})=>{const d=(window as any).mac.session.getDrawings().find((value:any)=>value.nodeId===id);return Math.abs(d.geometry.x-x)<.01&&Math.abs(d.geometry.y-y)<.01;},{id:original.id,x:original.moveX,y:original.moveY});await page.evaluate(async()=>{await (window as any).mac.adapter.handle.editor.idle();});await frame.waitFor({state:"visible"});const movedBox=(await frame.boundingBox())!;expect(movedBox.x-box.x).toBeCloseTo(4,1);expect(movedBox.y-box.y).toBeCloseTo(20,1);expect(await page.evaluate((id)=>(window as any).mac.session.getDrawings().find((value:any)=>value.nodeId===id).layout.alignH,original.id)).toBeUndefined();
+    await page.getByRole("button",{name:"撤销",exact:true}).first().click();await page.waitForFunction(({id,x,y})=>{const d=(window as any).mac.session.getDrawings().find((value:any)=>value.nodeId===id);return d.geometry.x===x&&d.geometry.y===y;},{id:original.id,x:original.geometry.x,y:original.geometry.y});
+    const restored=await page.evaluate((id)=>{const s=(window as any).mac.session;return s.getDrawings().find((value:any)=>value.nodeId===id).geometry;},original.id);expect(restored).toEqual(original.geometry);expect(await page.evaluate((id)=>(window as any).mac.session.getDrawings().find((value:any)=>value.nodeId===id).layout,original.id)).toEqual(original.layout);
+    await frame.click();const resize=page.getByRole("button",{name:"缩放对象 se",exact:true}),handle=(await resize.boundingBox())!;await page.mouse.move(handle.x+handle.width/2,handle.y+handle.height/2);await page.mouse.down();await page.mouse.move(handle.x+handle.width/2+20,handle.y+handle.height/2+24,{steps:4});await page.mouse.up();
+    await page.waitForFunction(({id,width,height})=>{const d=(window as any).mac.session.getDrawings().find((value:any)=>value.nodeId===id);return Math.abs(d.geometry.width-width)<.01&&Math.abs(d.geometry.height-height)<.01;},{id:original.id,width:original.geometry.width+15,height:original.geometry.height+18});
+    await page.getByRole("button",{name:"撤销",exact:true}).first().click();await page.waitForFunction(({id,width})=>(window as any).mac.session.getDrawings().find((value:any)=>value.nodeId===id).geometry.width===width,{id:original.id,width:original.geometry.width});
+    await frame.click();const beforeCancel=await page.evaluate((id)=>JSON.stringify((window as any).mac.session.getDrawings().find((value:any)=>value.nodeId===id)),original.id),cancelBox=(await frame.boundingBox())!;await page.mouse.move(cancelBox.x+8,cancelBox.y+8);await page.mouse.down();await page.mouse.move(cancelBox.x+28,cancelBox.y+18,{steps:2});await page.keyboard.press("Escape");await page.mouse.up();expect(await page.evaluate((id)=>JSON.stringify((window as any).mac.session.getDrawings().find((value:any)=>value.nodeId===id)),original.id)).toBe(beforeCancel);
+    const textRoot=frame.locator(".sdk-word-drawing-text"),paperY=(await page.locator(".word-v3-page").first().boundingBox())!.y,objectY=(await frame.boundingBox())!.y;
+    expect(await page.getByRole("dialog",{name:"对象布局",exact:true}).count()).toBe(0);await textRoot.evaluate(root=>Object.defineProperty(root.ownerDocument,"caretRangeFromPoint",{value:undefined,configurable:true}));await textRoot.dblclick({force:true});await page.evaluate(async()=>{const e=(window as any).mac.adapter.handle.editor;await e.idle();await new Promise(requestAnimationFrame);});await frame.waitFor({state:"visible"});expect((await frame.boundingBox())!.y).toBeCloseTo(objectY,1);expect((await page.locator(".word-v3-page").first().boundingBox())!.y).toBe(paperY);await page.keyboard.press("ArrowLeft");
+    expect(await page.evaluate((id)=>(window as any).mac.session.getDrawings().find((value:any)=>value.nodeId===id).geometry,original.id)).toEqual(original.geometry);
+    const points=await textRoot.evaluate(root=>{const document=root.ownerDocument,walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT),points:{x:number;y:number;prefix:string}[]=[];let prefix="";for(let text=walker.nextNode();text&&points.length<3;text=walker.nextNode()){if(!text.textContent||text.parentElement?.classList.contains("sdk-word-kinsoku-boundary"))continue;for(let offset=0;offset<text.textContent.length&&points.length<3;offset++){const character=text.textContent[offset]!;if(!/[\p{Script=Han}]/u.test(character))continue;prefix+=character;const range=document.createRange();range.setStart(text,offset);range.setEnd(text,offset+1);const box=range.getBoundingClientRect();points.push({x:box.right-1,y:(box.top+box.bottom)/2,prefix});}}return points;});expect(points.map(point=>point.prefix)).toEqual(["合","合成","合成文"]);
+    for(const point of points){await page.mouse.click(point.x,point.y);expect(await textRoot.evaluate(root=>{const document=root.ownerDocument,scope=root.getRootNode() as ShadowRoot & {getSelection?():Selection|null},selection=scope.getSelection?.()??document.getSelection()!,prefix=document.createRange();prefix.selectNodeContents(root);prefix.setEnd(selection!.focusNode!,selection!.focusOffset);return {collapsed:selection!.isCollapsed,prefix:prefix.toString().replace(/[\u2060\u200b]/g,"")};})).toEqual({collapsed:true,prefix:point.prefix});}
+    await page.evaluate(()=>{const m=(window as any).mac;m.staleVersion=m.session.getVersionVector();});await page.mouse.click(points[0]!.x,points[0]!.y);await page.keyboard.insertText("点");await page.evaluate(async()=>{await (window as any).mac.adapter.handle.editor.idle();});expect(await page.evaluate(()=>{const m=(window as any).mac,e=m.adapter.handle.editor,p=e.selection.range?.focus;return {source:p&&m.session.getChunk(p.chunkId).nodes.get(p.nodeId)?.text,undo:m.session.canUndo,errors:m.errors};})).toMatchObject({source:expect.stringContaining("合点"),undo:true});await page.waitForFunction((id)=>(window as any).mac.adapter.handle.editor.canvas.stage.querySelector('.word-v3-front [data-sdk-word-object="'+id+'"] .sdk-word-drawing-text')?.textContent?.includes("合点"),original.id);await page.getByRole("button",{name:"撤销",exact:true}).first().click();await page.waitForFunction((id)=>(window as any).mac.adapter.handle.editor.canvas.stage.querySelector('.word-v3-front [data-sdk-word-object="'+id+'"] .sdk-word-drawing-text')?.textContent?.includes("合成文本框"),original.id);
+    await textRoot.press("Control+a");await page.evaluate(async()=>{await (window as any).mac.adapter.handle.editor.idle();});expect(await page.evaluate(async()=>{const e=(window as any).mac.adapter.handle.editor;return {text:await e.selection.text(),clipboard:e.selection.clipboardText()};})).toEqual({text:"合成文本框 Synthetic text",clipboard:"合成文本框 Synthetic text"});await textRoot.press("Control+b");await page.evaluate(async()=>{await (window as any).mac.adapter.handle.editor.idle();});await page.waitForFunction(()=>{const m=(window as any).mac,p=m.adapter.handle.editor.selection.range.focus;return m.session.getChunk(p.chunkId).nodes.get(p.nodeId).runs.some((run:any)=>run.marks.bold===true);});await page.getByRole("button",{name:"撤销",exact:true}).first().click();await page.waitForFunction(()=>{const m=(window as any).mac,p=m.adapter.handle.editor.selection.range.focus;return !m.session.getChunk(p.chunkId).nodes.get(p.nodeId).runs.some((run:any)=>run.marks.bold===true);});
+    await textRoot.evaluate(root=>{root.focus({preventScroll:true});const document=root.ownerDocument,range=document.createRange(),scope=root.getRootNode() as ShadowRoot&{getSelection?():Selection|null},selection=scope.getSelection?.()??document.getSelection()!;range.selectNodeContents(root.querySelector("p")!);range.collapse(false);selection!.removeAllRanges();selection!.addRange(range);document.dispatchEvent(new Event("selectionchange"));});await page.keyboard.insertText("原位EDIT😀");await page.waitForFunction((id)=>(window as any).mac.adapter.handle.editor.canvas.stage.querySelector('.word-v3-front [data-sdk-word-object="'+id+'"] .sdk-word-drawing-text')?.textContent?.includes("原位EDIT😀"),original.id);expect(await page.evaluate(async()=>{const m=(window as any).mac,e=m.adapter.handle.editor,p=e.selection.range.focus,before=m.session.getChunk(p.chunkId).nodes.get(p.nodeId).text;let code="committed";try{await m.session.insertText(p,p.offset,"STALE",{expectedVersionVector:m.staleVersion});}catch(error){code=(error as {code:string}).code;}return {code,same:m.session.getChunk(p.chunkId).nodes.get(p.nodeId).text===before};})).toEqual({code:"RevisionConflict",same:true});
+    await page.getByRole("button",{name:"撤销",exact:true}).first().click();await page.waitForFunction((id)=>!(window as any).mac.adapter.handle.editor.canvas.stage.querySelector('.word-v3-front [data-sdk-word-object="'+id+'"] .sdk-word-drawing-text')?.textContent?.includes("原位EDIT😀"),original.id);await page.getByRole("button",{name:"重做",exact:true}).first().click();await page.waitForFunction((id)=>(window as any).mac.adapter.handle.editor.canvas.stage.querySelector('.word-v3-front [data-sdk-word-object="'+id+'"] .sdk-word-drawing-text')?.textContent?.includes("原位EDIT😀"),original.id);const beforeEscape=(await frame.boundingBox())!.y;await textRoot.press("Escape");await page.evaluate(async()=>{const e=(window as any).mac.adapter.handle.editor;await e.idle();await new Promise(requestAnimationFrame);});await frame.waitFor({state:"visible"});expect((await frame.boundingBox())!.y).toBeCloseTo(beforeEscape,1);expect(await frame.locator(".sdk-word-run-width .sdk-word-run-width").count()).toBe(0);expect(await page.getByRole("dialog",{name:"对象布局",exact:true}).count()).toBe(0);
+    expect(await page.evaluate((id)=>(window as any).mac.session.getDrawings().find((value:any)=>value.nodeId===id).geometry,original.id)).toEqual(original.geometry);expect(await page.evaluate(()=>(window as any).mac.errors),await page.evaluate(()=>(window as any).macErrorStacks??[])).toEqual([]);expect(h.errors).toEqual([]);
+  } finally {await h.close();}
+});
+
+it("macOS review tools: paste choices, automatic date field, blank page and comment navigation/resolve/delete use current transactions", async () => {
+  const h=await openMacParityWorkbench(),page=h.page;
+  try {
+    await page.getByRole("button",{name:"粘贴选项",exact:true}).click();
+    for(const label of["保留源格式","合并格式","仅保留文本"])expect(await page.getByRole("menuitem",{name:label,exact:true}).isVisible()).toBe(true);
+    await page.keyboard.press("Escape");await page.getByRole("tab",{name:"插入",exact:true}).click();await page.getByRole("button",{name:"日期和时间",exact:true}).click();const date=page.getByRole("dialog",{name:"日期和时间",exact:true});await date.getByLabel("自动更新",{exact:true}).check();await date.getByRole("button",{name:"确定",exact:true}).click();await date.waitFor({state:"hidden"});
+    expect(await page.evaluate(()=>{const s=(window as any).mac.session;return s.loadedChunkIds.flatMap((id:string)=>s.getChunk(id).records.filter((record:any)=>record.field==="fields").map((record:any)=>record.value.instruction)).filter((value:string)=>/^\s*DATE\s/.test(value)).length;})).toBe(1);
+    await page.getByRole("button",{name:"空白页",exact:true}).click();
+    await page.waitForFunction(()=>{const s=(window as any).mac.session;return s.loadedChunkIds.flatMap((id:string)=>[...s.getChunk(id).nodes.values()]).flatMap((node:any)=>node.runs??[]).filter((run:any)=>run.embed?.source.attributes["data-word-break"]==="page").length===2;});
+    await page.evaluate(async()=>{const m=(window as any).mac,e=m.adapter.handle.editor,s=m.session,descriptor=s.getStyles().word.chunks.find((chunk:any)=>chunk.sectionIndex!==undefined),nodes=[...s.getChunk(descriptor.chunkId).nodes.values()].filter((node:any)=>node.text?.length>=4);for(let index=0;index<2;index++){const node=nodes[index] as any,anchor=await s.createTextAnchor({chunkId:descriptor.chunkId,nodeId:node.nodeId},0,2);await s.addAnnotation(anchor,index?"第二条批注内容":"第一条批注内容");}await e.idle();});
+    await page.getByRole("tab",{name:"审阅",exact:true}).click();const show=page.getByRole("button",{name:"显示批注",exact:true});if(await show.getAttribute("aria-pressed")!=="true")await show.click();
+    const comments=page.getByRole("region",{name:"文档批注",exact:true});await comments.waitFor();expect(await comments.innerText()).toContain("2 条批注");
+    await page.getByRole("button",{name:"下一条批注",exact:true}).click();await page.locator(".office-ribbon-panel").getByRole("button",{name:"解决",exact:true}).click();await page.waitForFunction(()=>(window as any).mac.session.getAnnotations().some((annotation:any)=>annotation.status==="resolved"));
+    await page.waitForFunction(()=>document.querySelector('[aria-label="文档批注"]')?.textContent?.includes("已处理"));expect(await comments.innerText()).toContain("已处理");await page.getByRole("button",{name:"下一条批注",exact:true}).click();await page.getByRole("button",{name:"上一条批注",exact:true}).click();await page.locator(".office-ribbon-panel").getByRole("button",{name:"删除",exact:true}).click();await page.waitForFunction(()=>(window as any).mac.session.getAnnotations().filter((annotation:any)=>!annotation.replyTo).length===1);
+    await page.waitForFunction(()=>document.querySelector('[aria-label="文档批注"]')?.textContent?.includes("1 条批注"));expect(await comments.innerText()).toContain("1 条批注");expect(await page.evaluate(()=>(window as any).mac.errors),await page.evaluate(()=>(window as any).macErrorStacks??[])).toEqual([]);expect(h.errors).toEqual([]);
+  } finally {await h.close();}
+});
+
+it("macOS Ribbon/wave 2: font hover is reversible, panes stay docked, table grid and layout controls preserve the original user assertions", async () => {
+  const h=await openMacParityWorkbench(),page=h.page;
+  try {
+    await page.getByRole("tab",{name:"设计",exact:true}).click();await page.getByRole("button",{name:"字体",exact:true}).click();const fontTheme=page.getByRole("dialog",{name:"主题字体",exact:true});await fontTheme.getByRole("button",{name:"确定",exact:true}).click();await fontTheme.waitFor({state:"hidden"});await page.getByRole("tab",{name:"开始",exact:true}).click();
+    const source=await page.evaluate(()=>JSON.stringify((window as any).mac.session.getStyles()));
+    await page.getByLabel("展开字体",{exact:true}).click();expect(await page.getByText("主题字体",{exact:true}).isVisible()).toBe(true);expect(await page.getByText("常用中文字体",{exact:true}).isVisible()).toBe(true);await page.getByRole("option",{name:"楷体",exact:true}).hover();expect(await page.evaluate(()=>JSON.stringify((window as any).mac.session.getStyles()))).toBe(source);await page.keyboard.press("Escape");expect(await page.evaluate(()=>JSON.stringify((window as any).mac.session.getStyles()))).toBe(source);
+    expect(await page.locator(".wb-style-gallery-menu .gallery-chevron").isVisible()).toBe(true);const clipped=await page.locator(".wb-style-gallery > button > span").evaluateAll(spans=>spans.slice(0,3).some(element=>element.scrollWidth>element.clientWidth+1));expect(clipped).toBe(false);await page.locator(".wb-style-gallery > button").nth(2).hover();expect(await page.evaluate(()=>JSON.stringify((window as any).mac.session.getStyles()))).toBe(source);
+    const y=await page.evaluate(()=>(window as any).mac.adapter.handle.editor.canvas.stage.getBoundingClientRect().y);await page.getByRole("button",{name:"更多样式",exact:true}).click();await page.getByRole("menuitem",{name:"管理样式…",exact:true}).click();const stylePane=page.getByLabel("样式管理",{exact:true});await stylePane.waitFor();expect(await stylePane.getAttribute("data-dock")).toBe("right");expect(await stylePane.getByRole("option").count()).toBeGreaterThanOrEqual(10);expect(Math.abs((await page.evaluate(()=>(window as any).mac.adapter.handle.editor.canvas.stage.getBoundingClientRect().y))-y)).toBeLessThanOrEqual(2);await page.getByRole("button",{name:"关闭样式",exact:true}).click();
+    await page.getByRole("button",{name:"粘贴选项",exact:true}).click();await page.getByRole("menuitem",{name:"选择性粘贴…",exact:true}).click();const paste=page.getByRole("dialog",{name:"选择性粘贴",exact:true});await paste.getByRole("button",{name:"取消",exact:true}).click();await paste.waitFor({state:"hidden"});
+    await page.getByRole("button",{name:"段落…",exact:true}).click();const paragraph=page.getByRole("dialog",{name:"段落",exact:true});await paragraph.getByRole("button",{name:"制表位…",exact:true}).click();const tabs=page.getByRole("dialog",{name:"制表位",exact:true});await tabs.getByRole("button",{name:"取消",exact:true}).click();await paragraph.getByRole("button",{name:"取消",exact:true}).click();
+    await page.getByRole("tab",{name:"插入",exact:true}).click();await page.getByRole("button",{name:"表格",exact:true}).click();const cell=page.getByRole("menuitem",{name:"3 行 4 列",exact:true});expect(await cell.evaluate(element=>getComputedStyle(element).borderTopWidth)).toBe("1px");await cell.hover();expect(await page.locator(".wb-word-grid-caption").innerText()).toBe("3 × 4 表格");await cell.click();await page.evaluate(async()=>{const r=(window as any).mac.adapter.handle;await r.registry.queue.settled();await r.editor.idle();});expect(await page.evaluate(()=>(window as any).mac.errors),await page.evaluate(()=>(window as any).macErrorStacks??[])).toEqual([]);await page.locator(".word-v3-body table td").first().click();expect(await page.locator(".word-v3-body table tr").count()).toBe(3);expect(await page.locator(".word-v3-body table tr").first().locator("td").count()).toBe(4);
+    await page.getByRole("tab",{name:"表格设计",exact:true}).click();expect(await page.getByRole("button",{name:"蓝色表头",exact:true}).isVisible()).toBe(true);expect(await page.getByRole("button",{name:"单元格底纹",exact:true}).evaluate(element=>getComputedStyle(element).height)).toBe("62px");await page.getByRole("tab",{name:"表格布局",exact:true}).click();expect(await page.getByRole("group",{name:"单元格九宫格对齐",exact:true}).getByRole("button").count()).toBe(9);
+    await page.getByRole("tab",{name:"设计",exact:true}).click();expect(await page.getByRole("button",{name:"页面颜色",exact:true}).evaluate(element=>getComputedStyle(element).height)).toBe("62px");await page.getByRole("button",{name:"段落间距",exact:true}).click();expect(await page.getByRole("menuitem",{name:"宽松",exact:true}).isVisible()).toBe(true);await page.keyboard.press("Escape");
+    await page.getByRole("tab",{name:"布局",exact:true}).click();const after=(await page.getByLabel("段后",{exact:true}).boundingBox())!,launcher=(await page.getByRole("button",{name:"段落对话框",exact:true}).boundingBox())!;expect(launcher.x).toBeGreaterThanOrEqual(after.x+after.width);await page.getByRole("button",{name:"页边距",exact:true}).click();expect(await page.getByRole("menuitem",{name:"窄",exact:true}).isVisible()).toBe(true);await page.keyboard.press("Escape");
+    await page.getByRole("tab",{name:"开始",exact:true}).click();await page.keyboard.press("Alt");expect(await page.locator(".office-keytip").count()).toBeGreaterThan(0);await page.keyboard.press("n");expect(await page.getByRole("tab",{name:"插入",exact:true}).getAttribute("aria-selected")).toBe("true");expect(await page.locator(".office-keytip").count()).toBe(0);expect(await page.evaluate(()=>(window as any).mac.errors),await page.evaluate(()=>(window as any).macErrorStacks??[])).toEqual([]);expect(h.errors).toEqual([]);
+  } finally {await h.close();}
+});
+
+
+it("macOS WORD-03: font dialog, hidden marks, character border, case changes and live theme palette use current input and undo", async () => {
+  const entries=new Map(readDocumentZip(macosWordTypography())),xml=new TextDecoder().decode(entries.get("word/document.xml")!);
+  entries.set("word/document.xml",new TextEncoder().encode(xml.replace("<w:sectPr>",wordParagraph(wordRun("hello world. second sentence!"))+"<w:sectPr>")));
+  const h=await openMacParityWorkbench(writeOpcZip(entries)),page=h.page;
+  try {
+    const hidden=page.locator('.word-v3-body [data-sdk-word-hidden="true"]').first();expect(await hidden.evaluate(element=>getComputedStyle(element).display)).toBe("none");
+    await page.getByRole("button",{name:"显示编辑标记 ¶",exact:true}).click();await page.waitForFunction(()=>{const e=(window as any).mac.adapter.handle.editor.canvas.stage.querySelector('[data-sdk-word-hidden="true"]');return e&&getComputedStyle(e).display==="inline";});expect(await hidden.evaluate(element=>getComputedStyle(element).display)).toBe("inline");
+    await page.getByRole("button",{name:"显示编辑标记 ¶",exact:true}).click();await page.waitForFunction(()=>{const e=(window as any).mac.adapter.handle.editor.canvas.stage.querySelector('[data-sdk-word-hidden="true"]');return e&&getComputedStyle(e).display==="none";});
+    await page.evaluate(async()=>{const m=(window as any).mac;await m.session.setWordOptions({theme:{colors:{accent1:"123456"}}});await m.adapter.handle.editor.idle();});
+    await page.getByRole("button",{name:"展开文字颜色",exact:true}).click();expect(await page.getByRole("menuitem",{name:"#123456",exact:true}).isVisible()).toBe(true);await page.keyboard.press("Escape");
+    const paragraph=page.locator(".word-v3-body p").nth(1),select=async()=>{await paragraph.evaluate(element=>{const range=element.ownerDocument.createRange();range.selectNodeContents(element);const selection=element.ownerDocument.getSelection()!;selection.removeAllRanges();selection.addRange(range);element.ownerDocument.dispatchEvent(new Event("selectionchange"));});};
+    for(const [mode,value] of [["每个单词首字母大写","Hello World. Second Sentence!"],["句首字母大写","Hello world. Second sentence!"],["全部大写","HELLO WORLD. SECOND SENTENCE!"],["全部小写","hello world. second sentence!"],["切换大小写","HELLO WORLD. SECOND SENTENCE!"]] as const){await select();await page.getByRole("button",{name:"更改大小写",exact:true}).click();await page.getByRole("menuitem",{name:mode,exact:true}).click();await page.waitForFunction(text=>(window as any).mac.adapter.handle.editor.canvas.stage.querySelectorAll(".word-v3-body p")[1]?.textContent===text,value);expect(await paragraph.textContent()).toBe(value);}
+    await select();await page.getByRole("button",{name:"字符边框",exact:true}).click();await page.waitForFunction(()=>{const e=(window as any).mac.adapter.handle.editor.canvas.stage.querySelectorAll(".word-v3-body p")[1]?.querySelector(".sdk-word-run-decoration");return e&&getComputedStyle(e).borderTopStyle==="solid";});
+    await page.getByRole("button",{name:"字体…",exact:true}).click();const dialog=page.getByRole("dialog",{name:"字体",exact:true});expect(await dialog.getByLabel("双删除线",{exact:true}).isEnabled()).toBe(true);await dialog.getByLabel("双删除线",{exact:true}).check();await dialog.getByLabel("着重号",{exact:true}).selectOption("comma");await dialog.getByRole("tab",{name:"高级",exact:true}).click();await dialog.getByLabel("字符位置偏移",{exact:true}).selectOption("raised");await dialog.getByLabel("位置磅值",{exact:true}).fill("4");await dialog.getByLabel("连字",{exact:true}).selectOption("standard");await dialog.getByLabel("数字间距",{exact:true}).selectOption("tabular");await dialog.getByRole("button",{name:"确定",exact:true}).click();await dialog.waitFor({state:"hidden"});
+    const applied=await paragraph.locator(".sdk-word-run-decoration").first().evaluate(element=>{const css=getComputedStyle(element);return {bg:css.backgroundImage,em:css.getPropertyValue("text-emphasis-style")||css.getPropertyValue("-webkit-text-emphasis-style"),va:css.verticalAlign,ot:css.fontFeatureSettings};});expect(applied.bg).toContain("linear-gradient");expect(applied.em).toContain("sesame");expect(applied.va).not.toBe("baseline");expect(applied.ot).toContain("liga");expect(applied.ot).toContain("tnum");
+    await page.getByRole("button",{name:"撤销",exact:true}).first().click();await page.waitForFunction(()=>{const e=(window as any).mac.adapter.handle.editor.canvas.stage.querySelectorAll(".word-v3-body p")[1]?.querySelector(".sdk-word-run-decoration");return e&&!getComputedStyle(e).backgroundImage.includes("linear-gradient");});expect(await page.evaluate(()=>(window as any).mac.errors),await page.evaluate(()=>(window as any).macErrorStacks??[])).toEqual([]);expect(h.errors).toEqual([]);
+  } finally {await h.close();}
+});
+
+
+it("macOS COMP-01: caret and empty-paragraph point comments keep body source unchanged through reply, resolve and undo", async () => {
+  const bytes=macosWordDocx(wordParagraph(wordRun("点批注正文内容，保持不变。"))+wordParagraph("")+wordParagraph(wordRun("末段保持不变。")));
+  const h=await openMacParityWorkbench(bytes),page=h.page;
+  try {
+    const before=await page.evaluate(()=>{const s=(window as any).mac.session;return JSON.stringify(s.getStyles().word.chunks.filter((chunk:any)=>chunk.sectionIndex!==undefined).flatMap((chunk:any)=>s.getChunk(chunk.chunkId).blocks));});
+    for(const [paragraphIndex,offset]of [[0,4],[1,0]] as const){
+      const paragraph=page.locator(".word-v3-body p").nth(paragraphIndex);
+      if(offset){const caret=await paragraph.evaluate((element,at)=>{const walker=element.ownerDocument.createTreeWalker(element,NodeFilter.SHOW_TEXT),text=walker.nextNode()!,range=element.ownerDocument.createRange();range.setStart(text,at-1);range.setEnd(text,at);const rect=range.getBoundingClientRect();return{x:rect.right-.5,y:(rect.top+rect.bottom)/2};},offset);await page.mouse.click(caret.x,caret.y);}else await paragraph.click({position:{x:5,y:5}});
+      await page.waitForFunction(expected=>{const e=(window as any).mac.adapter.handle.editor,range=e.selection.range;return range&&range.anchor.nodeId===range.focus.nodeId&&range.anchor.offset===expected&&range.focus.offset===expected;},offset);
+      await page.getByRole("tab",{name:"审阅",exact:true}).click();await page.getByRole("button",{name:"新建批注",exact:true}).click();const thread=page.getByRole("complementary",{name:"批注线程",exact:true});await thread.getByLabel("批注内容或回复",{exact:true}).fill("当前位置的点批注");await thread.getByRole("button",{name:"发送",exact:true}).click();
+      await page.waitForFunction(()=>{const a=(window as any).mac.session.getAnnotations();return a.length===1&&a[0].body==="当前位置的点批注";});
+      const point=await page.evaluate(()=>{const a=(window as any).mac.session.getAnnotations()[0];return{id:a.annotationId,range:a.range,collapsed:a.anchor.collapsed};});expect(point.range).toMatchObject({from:offset,to:offset});expect(point.collapsed).toBe(true);await page.locator('[data-word-v3-annotation="'+point.id+'"]').waitFor({state:"visible"});
+      await thread.getByLabel("批注内容或回复",{exact:true}).fill("点批注的回复");await thread.getByRole("button",{name:"发送",exact:true}).click();await page.waitForFunction(()=>(window as any).mac.session.getAnnotations().some((a:any)=>a.replyTo&&a.body==="点批注的回复"));
+      await thread.getByRole("button",{name:"解决",exact:true}).click();await page.waitForFunction(()=>(window as any).mac.session.getAnnotations().find((a:any)=>!a.replyTo)?.status==="resolved");
+      expect(await page.evaluate(()=>{const s=(window as any).mac.session;return JSON.stringify(s.getStyles().word.chunks.filter((chunk:any)=>chunk.sectionIndex!==undefined).flatMap((chunk:any)=>s.getChunk(chunk.chunkId).blocks));})).toBe(before);
+      await page.getByRole("button",{name:"撤销",exact:true}).first().click();await page.waitForFunction(()=>(window as any).mac.session.getAnnotations().find((a:any)=>!a.replyTo)?.status==="open");
+      await page.getByRole("button",{name:"撤销",exact:true}).first().click();await page.waitForFunction(()=>(window as any).mac.session.getAnnotations().length===1);
+      await page.getByRole("button",{name:"撤销",exact:true}).first().click();await page.waitForFunction(()=>(window as any).mac.session.getAnnotations().length===0);await thread.getByRole("button",{name:"关闭",exact:true}).click();
+      expect(await page.evaluate(()=>{const s=(window as any).mac.session;return{body:JSON.stringify(s.getStyles().word.chunks.filter((chunk:any)=>chunk.sectionIndex!==undefined).flatMap((chunk:any)=>s.getChunk(chunk.chunkId).blocks)),undo:s.canUndo};})).toEqual({body:before,undo:false});
+    }
+    expect(await page.evaluate(async()=>{const m=(window as any).mac,e=m.adapter.handle.editor,chunk=m.session.getStyles().word.chunks.find((value:any)=>value.sectionIndex!==undefined),nodes=[...m.session.getChunk(chunk.chunkId).nodes.values()].filter((node:any)=>node.text!==undefined) as any[];e.selection.set({chunkId:chunk.chunkId,nodeId:nodes[0].nodeId,offset:nodes[0].text.length},{chunkId:chunk.chunkId,nodeId:nodes[1].nodeId,offset:0});e.changedSelection();e.input.restore();let code="accepted";try{await e.annotations.create("跨段不应接受");}catch(error){code=(error as {code:string}).code;}return{code,count:m.session.getAnnotations().length,undo:m.session.canUndo};})).toEqual({code:"InvalidOperation",count:0,undo:false});await page.waitForFunction(()=>document.querySelector<HTMLButtonElement>('[data-command-id="comment"]')?.disabled);expect(await page.getByRole("button",{name:"新建批注",exact:true}).isDisabled()).toBe(true);
+    expect(await page.evaluate(()=>(window as any).mac.errors),await page.evaluate(()=>(window as any).macErrorStacks??[])).toEqual([]);expect(h.errors).toEqual([]);
+  } finally {await h.close();}
+});
+
+it("macOS protection: host readonly blocks commands and stale dialog submits while host edit can unlock source protection", async () => {
+  const h=await openMacParityWorkbench(),page=h.page;
+  try {
+    const before=await page.evaluate(()=>{const s=(window as any).mac.session;return {styles:JSON.stringify(s.getStyles()),vector:s.getVersionVector(),undo:s.canUndo};});
+    await page.evaluate(()=>(window as any).mac.adapter.handle.setMode("readonly"));await page.getByRole("tab",{name:"审阅",exact:true}).click();expect(await page.getByRole("button",{name:"保护",exact:true}).isDisabled()).toBe(true);
+    expect(await page.evaluate(async()=>{try{await(window as any).mac.adapter.handle.executeCommand("protection");return "accepted";}catch(error){return(error as {code:string}).code;}})).toBe("InvalidOperation");
+    await page.evaluate(()=>(window as any).mac.adapter.handle.setMode("edit"));await page.getByRole("button",{name:"保护",exact:true}).click();const dialog=page.getByRole("dialog",{name:"限制编辑 / 文档保护",exact:true});await dialog.getByLabel("编辑限制",{exact:true}).selectOption("readOnly");await dialog.getByLabel("启动强制保护",{exact:true}).check();await page.evaluate(()=>(window as any).mac.adapter.handle.setMode("readonly"));await dialog.getByRole("button",{name:"确定",exact:true}).click();await dialog.getByRole("alert").waitFor();expect(await dialog.getByRole("alert").innerText()).toContain("宿主查看模式");
+    expect(await page.evaluate(()=>{const s=(window as any).mac.session;return {styles:JSON.stringify(s.getStyles()),vector:s.getVersionVector(),undo:s.canUndo};})).toEqual(before);await dialog.getByRole("button",{name:"取消",exact:true}).click();
+    await page.evaluate(()=>(window as any).mac.adapter.handle.setMode("edit"));await page.getByRole("button",{name:"保护",exact:true}).click();await dialog.getByLabel("编辑限制",{exact:true}).selectOption("readOnly");await dialog.getByLabel("启动强制保护",{exact:true}).check();await dialog.getByRole("button",{name:"确定",exact:true}).click();await dialog.waitFor({state:"hidden"});expect(await page.evaluate(()=>{const e=(window as any).mac.adapter.handle.editor;return {mode:e.mode,editable:e.editable};})).toEqual({mode:"edit",editable:false});expect(await page.getByRole("button",{name:"保护",exact:true}).isEnabled()).toBe(true);
+    await page.getByRole("button",{name:"保护",exact:true}).click();await dialog.getByLabel("编辑限制",{exact:true}).selectOption("none");await dialog.getByRole("button",{name:"确定",exact:true}).click();await dialog.waitFor({state:"hidden"});expect(await page.evaluate(()=>(window as any).mac.adapter.handle.editor.editable)).toBe(true);expect(await page.evaluate(()=>(window as any).mac.errors)).toEqual([]);expect(h.errors).toEqual([]);
+  } finally {await h.close();}
+});

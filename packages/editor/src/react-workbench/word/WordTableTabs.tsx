@@ -1,11 +1,13 @@
 import type { ReactElement } from "react";
 import { RibbonGroup, RibbonStack, RibbonTool } from "../RibbonPrimitives.js";
+import { wordV3TableCells } from "../../word-v3/state.js";
+import { OfficeColorMenu } from "../OfficeColorMenu.js";
 import { OfficeRibbonCatalog } from "../OfficeRibbonCatalog.js";
 import type { RibbonCatalogSection } from "../ribbon-catalog.js";
 import type { WordWorkbenchRuntime } from "./WordWorkbench.js";
 const layout: readonly RibbonCatalogSection[] = [
-  ["表", ["属性", "table"], ["删除表格", "close"]],
-  ["绘制", ["绘制表格", "pen"], ["擦除", "eraser"]],
+  ["表", ["属性", "table", "table-properties"], ["删除表格", "close", "table-delete"]],
+  ["绘制", ["绘制表格", "pen", "draw-table"], ["擦除", "eraser"]],
   [
     "行和列",
     {
@@ -27,25 +29,25 @@ const layout: readonly RibbonCatalogSection[] = [
     "合并",
     ["合并单元格", "merge", "table-merge"],
     ["拆分单元格", "splitCells", "table-split"],
-    ["拆分表格", "columns"],
+    ["拆分表格", "columns", "table-split-table"],
   ],
   [
     "单元格大小",
     {
       stack: [
-        ["分布行", "lineSpacing"],
-        ["分布列", "columns"],
-        ["自动调整", "table"],
+        ["分布行", "lineSpacing", "table-distribute-rows"],
+        ["分布列", "columns", "table-distribute-columns"],
+        ["自动调整", "table", "table-autofit"],
       ],
     },
   ],
-  ["对齐方式", ["单元格对齐", "left"], ["文字方向", "textDirection"]],
+  ["对齐方式", ["单元格对齐", "left", "table-properties"], ["文字方向", "textDirection", "table-properties"]],
   [
     "数据",
-    ["排序", "sort"],
-    ["重复标题行", "table"],
-    ["转换为文本", "textBox"],
-    ["公式", "numbering"],
+    ["排序", "sort", "table-sort"],
+    ["重复标题行", "table", "table-repeat-header"],
+    ["转换为文本", "textBox", "table-to-text-dialog"],
+    ["公式", "numbering", "table-formula"],
   ],
 ];
 export function WordTableLayout({
@@ -58,7 +60,7 @@ export function WordTableLayout({
       kind="document"
       tab="表格布局"
       sections={layout}
-      renderCommand={(id, label, icon, large) => (
+      renderCommand={(id, label, icon, large) => label === "单元格对齐" ? <div role="group" aria-label="单元格九宫格对齐" className="wb-word-cell-align-grid">{["top","middle","bottom"].flatMap(vertical=>["left","center","right"].map(horizontal=><button key={vertical+horizontal} type="button" aria-label={vertical+" "+horizontal} disabled={!runtime?.editor.editable||!runtime?.state.inTable} onClick={()=>{const cell=runtime?.state.inTable;if(runtime&&cell)void runtime.run(()=>runtime.editor.session.formatNode({chunkId:cell.chunkId,nodeId:cell.cellNodeId},{"vertical-align":vertical,"text-align":horizontal})).catch(error=>runtime.report(error));}}>{horizontal==="left"?"▤":horizontal==="center"?"≡":"▥"}</button>))}</div> : (
         <RibbonTool
           commandId={id}
           label={label}
@@ -75,7 +77,9 @@ export function WordTableLayout({
     />
   );
 }
-export function WordTableDesign(): ReactElement {
+export function WordTableDesign({runtime}:{readonly runtime:WordWorkbenchRuntime|null}): ReactElement {
+  const current=runtime?.state.inTable,table=current&&runtime?.editor.session.getChunk(current.chunkId)?.nodes.get(current.tableId),mask=Number(table?.properties.lookMask??0x4a0);
+  const flagKeys=["firstRow","lastRow","bandedRows","firstColumn","lastColumn","bandedCols"] as const,bits=[0x20,0x40,0x200,0x80,0x100,0x400];
   return (
     <>
       <RibbonGroup title="表格样式选项">
@@ -84,13 +88,13 @@ export function WordTableDesign(): ReactElement {
           ["第一列", "最后一列", "镶边列"],
         ].map((labels, i) => (
           <RibbonStack key={i}>
-            {labels.map((label) => (
+            {labels.map((label,col) => (
               <label key={label}>
                 <input
                   type="checkbox"
-                  disabled
-                  checked={label === "标题行" || label === "镶边行"}
-                  readOnly
+                  disabled={!runtime?.editor.editable || !current}
+                  checked={flagKeys[i*3+col]!.startsWith("banded") ? !(mask&bits[i*3+col]!) : !!(mask&bits[i*3+col]!)}
+                  onChange={event=>{const checked=event.currentTarget.checked;if(runtime&&current)void runtime.run(()=>runtime.editor.session.setTableStyleOptions({chunkId:current.chunkId,nodeId:current.tableId},{[flagKeys[i*3+col]!]:checked})).catch(error=>runtime.report(error));}}
                 />
                 {label}
               </label>
@@ -110,8 +114,9 @@ export function WordTableDesign(): ReactElement {
               key={label}
               type="button"
               aria-label={label}
-              title="暂不可用"
-              disabled
+              title={label}
+              disabled={!runtime?.editor.editable || !current}
+              onClick={()=>{if(!runtime||!current||!table)return;const cells=wordV3TableCells(table).cells;void runtime.run(()=>runtime.editor.session.formatNodes(cells.map(cell=>({target:{chunkId:current.chunkId,nodeId:cell.node.nodeId},properties:{"background-color":cell.row===0?header!:cell.row%2?alternate!:"#ffffff",color:cell.row===0&&header!=="#fff"?"#ffffff":"#000000",border:"0.5pt solid "+(inner==="transparent"?"transparent":stroke)}})))).catch(error=>runtime.report(error));}}
             >
               <svg
                 width="46"
@@ -153,28 +158,17 @@ export function WordTableDesign(): ReactElement {
           ))}
         </div>
         <RibbonTool
-          commandId="deferred:table-properties"
+          commandId="table-properties"
           label="表格属性"
           icon="table"
           large
-          disabled
+          {...(runtime?{target:runtime,onError:(error:unknown)=>runtime.report(error)}:{disabled:true})}
         />
       </RibbonGroup>
       <RibbonGroup title="边框与底纹">
-        {[
-          ["单元格底纹", "fill"],
-          ["斜线表头", "table"],
-          ["边框和底纹", "table"],
-        ].map(([label, icon]) => (
-          <RibbonTool
-            key={label}
-            commandId={"deferred:" + label}
-            label={label!}
-            icon={icon as "fill" | "table"}
-            large
-            disabled
-          />
-        ))}
+        <span className="wb-word-table-shading"><OfficeColorMenu label="单元格底纹" fill disabled={!runtime?.editor.editable||!current} themeColors={runtime?.state.selection?.themeColors??[]} apply={color=>{if(runtime&&current)return runtime.run(()=>runtime.editor.session.formatNode({chunkId:current.chunkId,nodeId:current.cellNodeId},{"background-color":color==="none"?"transparent":color}));return undefined;}} onError={error=>runtime?.report(error)}/></span>
+        <button type="button" className="ribbon-tool large" disabled={!runtime?.editor.editable||!current} onClick={()=>{if(runtime&&current)void runtime.run(()=>runtime.editor.session.formatNode({chunkId:current.chunkId,nodeId:current.cellNodeId},{"--word-border-tl2br":"1pt solid #000000"})).catch(error=>runtime.report(error));}}>斜线表头</button>
+        <RibbonTool commandId="table-properties" label="边框和底纹" icon="table" large {...(runtime?{target:runtime}:{disabled:true})}/>
       </RibbonGroup>
     </>
   );

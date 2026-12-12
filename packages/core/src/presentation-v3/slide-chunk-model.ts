@@ -7,12 +7,15 @@ import { DocumentError } from "../errors.js";
 import { setPresentationStyles } from "./storage.js";
 import { projectSlideChunk, SlideTextIndex } from "./slide-projection.js";
 import type { SlideAnnotation, SlideNodeView } from "./types.js";
-import { presentationPositionBetween } from "./schema.js";
 import { PRESENTATION_TEXT_START, PRESENTATION_TEXT_END, presentationItem, presentationValue } from "./types.js";
 import type { PresentationCasReference, PresentationChunkPlan, PresentationSourceNode, SlideChunkDescriptor } from "./types.js";
 const element = (node: Tree.Node): node is Tree.Element => "tagName" in node;
 const attrs = (node: Tree.Element): Record<string, string> => Object.fromEntries(node.attrs.map(a => [a.prefix ? `${a.prefix}:${a.name}` : a.name, a.value]));
 const nodeId = (node: Tree.Element): string | undefined => node.attrs.find(a => a.name === "data-node-id")?.value;
+// Initial siblings are known together. Repeated append-between would grow a
+// 6,000-run paragraph's keys quadratically and exceed the unchanged RPC budget.
+// A fixed-width ordinal leaves the same dense key space for later live edits.
+const importPosition = (index: number): string => index.toString(36).padStart(8, "0") + "P";
 /** Partition a validated native model once. No media bytes enter a slide snapshot. */
 export function createPresentationChunkPlan(model: ContentDocumentModel, options: {
     readonly assets?: Readonly<Record<string, PresentationCasReference>>;
@@ -31,8 +34,7 @@ export function createPresentationChunkPlan(model: ContentDocumentModel, options
         for (const child of node.childNodes)
             visit(child); };
     visit(tree);
-    let position: string | undefined;
-    const slides: SlideChunkDescriptor[] = p.slides.map((slide, i) => ({ chunkId: `slide.${i}`, slideId: slide.slideId, rootNodeId: slide.rootNodeId, slide, position: position = presentationPositionBetween(position) }));
+    const slides: SlideChunkDescriptor[] = p.slides.map((slide, i) => ({ chunkId: `slide.${i}`, slideId: slide.slideId, rootNodeId: slide.rootNodeId, slide, position: importPosition(i) }));
     const owners = new Map<string, string>(), work = new Map<string, Tree.Element[]>(), scoped = new Set<string>(), allPageNodes = new Set<string>();
     const collect = (node: Tree.Node, ids: Set<string>): void => { if (element(node) && nodeId(node))
         ids.add(nodeId(node)!); if ("childNodes" in node)
@@ -81,11 +83,7 @@ export function createPresentationChunkPlan(model: ContentDocumentModel, options
                     set(id, `attr:${key}`, value);
                 if (node.tagName === "img" && assets[attrs(node).src ?? ""])
                     set(id, "asset", assets[attrs(node).src!]!);
-                let sibling: string | undefined;
-                for (const child of node.childNodes) {
-                    sibling = presentationPositionBetween(sibling);
-                    encode(child, id, sibling);
-                }
+                node.childNodes.forEach((child, index) => encode(child, id, importPosition(index)));
                 if (node.tagName === "br") {
                     const inserted = op({ kind: "text-insert", left: tail, right: null, text: PRESENTATION_TEXT_START + "\n" + PRESENTATION_TEXT_END });
                     set(id, "textStart", inserted.opId);
@@ -100,11 +98,7 @@ export function createPresentationChunkPlan(model: ContentDocumentModel, options
                 set(id, "textEnd", tail);
             }
         };
-        let rootPosition: string | undefined;
-        for (const root of roots) {
-            rootPosition = presentationPositionBetween(rootPosition);
-            encode(root, null, rootPosition);
-        }
+        roots.forEach((root, index) => encode(root, null, importPosition(index)));
         set(descriptor.rootNodeId, "slide", descriptor);
         set(descriptor.rootNodeId, "slidePosition", descriptor.position);
         const objects = p.objects.filter(o => ids.has(o.nodeId));

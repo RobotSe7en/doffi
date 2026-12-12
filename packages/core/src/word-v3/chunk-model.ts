@@ -1,5 +1,6 @@
 import { wordCssMarks, wordNativeMarkProperties } from "./mark-css.js";
 import { parse, type DefaultTreeAdapterTypes as Tree } from "parse5";
+import { wordTablePresence } from "./table-presence.js";
 import { parse as parseCss, generate } from "css-tree";
 import { createDocumentKernel } from "../kernel/document-kernel.js";
 import type { ItemId, KernelChunkSnapshot, KernelMarkKey, KernelValue, OpEnvelope } from "../kernel/types.js";
@@ -168,7 +169,7 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
   };
   const add = (chunkId: string, ownerNodeId: string, roots: Tree.Element[], sectionIndex: number | undefined, storyIds: readonly string[], tableRows?: WordChunkDescriptor["tableRows"]): void => {
     const seqStart = { ...sequence }; sequenceEffects = Object.create(null); numberingEffects=Object.create(null);
-    const descriptor: WordChunkDescriptor = { chunkId, rootNodeId: `word-chunk-${chunkId}`, ownerNodeId, topNodeIds: roots.map(root => id(root) ?? ""), storyIds, numberingStart: snapshotNumbers(), numberingEffects, ...(Object.keys(seqStart).length ? { seqStart } : {}), seqEffects: sequenceEffects, ...(sectionIndex === undefined ? {} : { sectionIndex }), ...(tableRows ? { tableRows } : {}) };
+    const descriptor: WordChunkDescriptor = { chunkId, rootNodeId: `word-chunk-${chunkId}`, ownerNodeId, topNodeIds: roots.map(root => id(root) ?? ""), mayHaveTables: wordTablePresence(roots), storyIds, numberingStart: snapshotNumbers(), numberingEffects, ...(Object.keys(seqStart).length ? { seqStart } : {}), seqEffects: sequenceEffects, ...(sectionIndex === undefined ? {} : { sectionIndex }), ...(tableRows ? { tableRows } : {}) };
     descriptors.push(descriptor);
     nodeChunks[ownerNodeId] ??= chunkId;
     work.set(chunkId, roots);
@@ -507,6 +508,7 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
   applyBatches();
   const projections = new Map<string, ReturnType<ReturnType<typeof createDocumentKernel>["projectChunk"]>>();
   const annotationFragments: Record<string, string[]> = {};
+  const nativeCommentPoints=new Map((metadata.word?.comments??[]).map(comment=>[comment.annotationId,comment.referenceNodeId]));
   for (const annotation of snapshot.annotations) {
     const sourceRanges = annotation.anchor.kind === "text" ? [annotation.anchor] : annotation.anchor.kind === "text-set" ? annotation.anchor.ranges : [], groups = new Map<string, (typeof sourceRanges)[number][]>();
     for (const range of sourceRanges) {
@@ -527,25 +529,33 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
       }[] = [];
       projections.set(chunkId, projection);
       for (const target of ranges) {
-        const positions = (originsByNode.get(target.nodeId) ?? []).filter(p => p.chunkId === chunkId), paragraphId = positions[0]?.paragraphId, range = paragraphId ? projection.properties[paragraphId]?.textRange as unknown as WordParagraphItemRange | undefined : undefined;
-        if (!range || !positions.length || target.to <= target.from)
+        const positions = (originsByNode.get(target.nodeId) ?? []).filter(p => p.chunkId === chunkId), paragraphId = positions[0]?.paragraphId??(projection.properties[target.nodeId]?.textRange?target.nodeId:undefined), range = paragraphId ? projection.properties[paragraphId]?.textRange as unknown as WordParagraphItemRange | undefined : undefined;
+        if (!range || target.to < target.from)
           continue;
-        const base = text.positions(range.start, range.start)!.to, sourceBase = Math.min(...positions.map(p => p.sourceFrom));
+        const base = text.positions(range.start, range.start)!.to, sourceBase = positions.length?Math.min(...positions.map(p => p.sourceFrom)):0;
         const boundary = (offset: number, end: boolean): number => {
           const absolute = sourceBase + offset;
           for (const position of positions) {
-            if (position.sourceFrom === position.sourceTo)
+            if (position.sourceFrom === position.sourceTo) {
+              if(target.from===target.to&&absolute<=position.sourceFrom)return position.from;
               continue;
+            }
             if (absolute <= position.sourceFrom)
               return position.from;
             if (absolute <= position.sourceTo)
               return position.to - position.from === position.sourceTo - position.sourceFrom ? position.from + absolute - position.sourceFrom : end ? position.to : position.from;
           }
-          return positions[positions.length - 1]!.to;
+          return positions[positions.length - 1]?.to??0;
         };
-        resolved.push({ from: base + boundary(target.from, false), to: base + boundary(target.to, true) });
+        const from=base+boundary(target.from,false);resolved.push({from,to:target.from===target.to?from:base+boundary(target.to,true)});
       }
-      const valid = resolved.filter(range => range.to > range.from && range.to <= text.length), anchor: import("../kernel/types.js").ItemRangeAnchor | import("../kernel/types.js").MovableContainerAnchor = valid.length ? { kind: "item-range", chunkId, start: text.itemAt(valid[0]!.from), end: text.itemAt(valid[valid.length - 1]!.to - 1), bias: "after", quoteFallback: ranges.map(r => r.quote).join(""), originalSpans: valid.flatMap(range => text.deletePayload(range.from, range.to).spans) } : { kind: "node-item", nodeId: ranges[0]?.nodeId ?? nodeId! };
+      // A native point comment owns an exact empty reference marker. Preserve
+      // its gap identity rather than degrading it to a whole-node annotation.
+      if(!ranges.length&&nodeId&&nativeCommentPoints.get(annotation.annotationId)===nodeId&&nodes.get(nodeId)?.tagName==="span"&&nodes.get(nodeId)!.childNodes.length===0){
+        const position=originsByNode.get(nodeId)?.find(position=>position.chunkId===chunkId),range=position?projection.properties[position.paragraphId]?.textRange as unknown as WordParagraphItemRange|undefined:undefined;
+        if(position&&range){const from=text.positions(range.start,range.start)!.to+position.from;resolved.push({from,to:from});}
+      }
+      const valid = resolved.filter(range => range.to > range.from && range.to <= text.length), anchor: import("../kernel/types.js").ItemRangeAnchor | import("../kernel/types.js").MovableContainerAnchor = resolved.length===1&&resolved[0]!.from===resolved[0]!.to?{kind:"item-range",chunkId,start:text.itemAt(resolved[0]!.from-1),end:text.itemAt(resolved[0]!.from),bias:"after",quoteFallback:"",collapsed:true}:valid.length ? { kind: "item-range", chunkId, start: text.itemAt(valid[0]!.from), end: text.itemAt(valid[valid.length - 1]!.to - 1), bias: "after", quoteFallback: ranges.map(r => r.quote).join(""), originalSpans: valid.flatMap(range => text.deletePayload(range.from, range.to).spans) } : { kind: "node-item", nodeId: ranges[0]?.nodeId ?? nodeId! };
       annotationChunks[annotation.annotationId] ??= chunkId;
       (annotationFragments[annotation.annotationId] ??= []).push(chunkId);
       const value = { annotationId: annotation.annotationId, chunkId, anchor, body: "instruction" in annotation ? annotation.instruction ?? "" : "", status: annotation.status, original: annotation };

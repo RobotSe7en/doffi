@@ -386,6 +386,10 @@ export function composeWordRunDecorations(
         continue;
       }
       const computed = view.getComputedStyle(parent);
+      // Script-role wrappers do not inherit CSS text-decoration properties.
+      // Their containing measured text run owns the effective decoration.
+      const decorationOwner = parent.closest<HTMLElement>(".sdk-word-text-run");
+      const decoration = computed.textDecorationLine === "none" && decorationOwner ? view.getComputedStyle(decorationOwner) : computed;
       const vanish = computed.getPropertyValue("--word-run-native-vanish").trim() === "1";
       const dstrike = computed.getPropertyValue("--word-dstrike").trim() === "1";
       const rawPosition = computed.getPropertyValue("--word-run-native-position").trim();
@@ -412,7 +416,7 @@ export function composeWordRunDecorations(
       const hasBorder = Boolean(border && border !== "none");
       const hasHeavyUnderline = heavyUnderlines.has(underlineStyle);
       const isWordsUnderline =
-        underlineStyle === "words" && computed.textDecorationLine.includes("underline");
+        underlineStyle === "words" && decoration.textDecorationLine.includes("underline");
       const hasEffects =
         outline ||
         shadow ||
@@ -463,9 +467,9 @@ export function composeWordRunDecorations(
           eaVert: eaVert !== "0" ? eaVert : "",
           fitText: fitText !== "none" ? fitText : "",
           underlineStyle,
-          hasUnderline: computed.textDecorationLine.includes("underline"),
-          underlineColor: computed.textDecorationColor || "currentColor",
-          hasStrike: computed.textDecorationLine.includes("line-through"),
+          hasUnderline: decoration.textDecorationLine.includes("underline"),
+          underlineColor: computed.getPropertyValue("--word-underline-color").trim() || decoration.textDecorationColor || "currentColor",
+          hasStrike: decoration.textDecorationLine.includes("line-through"),
           border: hasBorder ? border : "",
           features,
           superSub: computed.verticalAlign === "super" || computed.verticalAlign === "sub",
@@ -506,6 +510,8 @@ export function composeWordRunDecorations(
       if (parent.classList.contains("sdk-word-text-run") || parent.hasAttribute("data-sdk-word-script-view")) {
         ownViewStyle(parent, "text-decoration-line");
         parent.style.textDecorationLine = item.hasStrike ? "line-through" : "none";
+        const owner = parent.closest<HTMLElement>(".sdk-word-text-run");
+        if (owner && owner !== parent) { ownViewStyle(owner, "text-decoration-line"); owner.style.textDecorationLine = item.hasStrike ? "line-through" : "none"; }
       }
       const parts = item.text.data.split(/(\s+)/).filter(Boolean);
       const fragment = document.createDocumentFragment();
@@ -560,12 +566,14 @@ function applyVisuals(
     fitText: string;
     underlineStyle: string;
     hasUnderline: boolean;
+    underlineColor: string;
     border: string;
     features: string;
     superSub: boolean;
   },
 ): void {
   if (item.vanish) target.dataset.sdkWordHidden = "true";
+  if (item.hasUnderline) { ownViewStyle(target, "text-decoration-color"); target.style.textDecorationColor = item.underlineColor; }
   if (item.dstrike) {
     ownViewStyle(target, "background-image", "background-repeat");
     target.style.backgroundImage = doubleStrikeGradient;

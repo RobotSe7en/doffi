@@ -8,6 +8,7 @@ import {
 } from "./RibbonPrimitives.js";
 import { OfficeIcon } from "./icons.js";
 import type { OfficeIconName } from "./icons.js";
+import { wordParityCommandIds } from "./word/WordParity.js";
 import { ribbonCatalog } from "./ribbon-catalog.js";
 import type {
   RibbonCatalogItem,
@@ -19,6 +20,7 @@ const commandIds: Readonly<
   Record<WorkbenchKind, Readonly<Record<string, string>>>
 > = {
   document: {
+    ...wordParityCommandIds,
     "w:pageBreak": "page-break",
     "w:insertImage": "image",
     "w:insertLink": "link",
@@ -205,10 +207,11 @@ export function OfficeRibbonCatalog(
             ["页面设置", "缩进和间距"].includes(title)
               ? {
                   launcher: {
-                    id: "deferred:" + title,
+                    id: title === "页面设置" ? "page-settings" : "paragraph-dialog",
                     label:
                       title === "页面设置" ? "页面设置对话框" : "段落对话框",
-                    disabled: true,
+                    ...(props.target ? {target:props.target} : {}),
+                    disabled: !commands.find(command => command.id === (title === "页面设置" ? "page-settings" : "paragraph-dialog"))?.enabled,
                   },
                 }
               : {})}
@@ -234,8 +237,9 @@ export function OfficeRibbonCatalog(
                         key={label}
                         type="button"
                         aria-label={label}
-                        title={label + "（暂不可用）"}
-                        disabled
+                        title={commands.find(command => command.id === "word-style-set:" + label)?.enabled ? label : label + "（暂不可用）"}
+                        disabled={!commands.find(command => command.id === "word-style-set:" + label)?.enabled}
+                        onClick={() => { if (props.target) void props.target.executeCommand("word-style-set:" + label).catch(error => props.onError?.(error)); }}
                       >
                         <span
                           style={{
@@ -297,7 +301,7 @@ export function OfficeRibbonCatalog(
                   </div>
                 );
               if ("wordIndentSpacing" in column)
-                return (
+                return props.renderCommand?.("wordIndentSpacing", "缩进和间距", "lineSpacing", false) ?? (
                   <div key={index} className="wb-ribbon-spacing">
                     {[
                       ["左缩进", "右缩进"],

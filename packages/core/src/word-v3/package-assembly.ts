@@ -49,6 +49,7 @@ function joinWordViews(views: readonly WordChunkView[]): readonly WordChunkView[
     };
     for (const block of blocks)
       add(block);
+    for (const node of view.nodes.values()) if (node.kind === "story") add(rewrite(node));
     const range = (value: {
       nodeId: string;
       from: number;
@@ -91,6 +92,7 @@ export function assembleWordPackage(documentId: string, styles: WordStyles, view
   for (const view of views)
     for (const node of view.blocks)
       nodeIds(node);
+  for (const view of views) for (const node of view.nodes.values()) if (node.kind === "story") nodeIds(node);
   const reservedIds = new Set(live);
   const reserveSource = (source: import("./types.js").WordSourceNode): void => { if (source.kind !== "element") return; if (source.attributes["data-node-id"]) reservedIds.add(source.attributes["data-node-id"]); for (const child of source.children) reserveSource(child); };
   reserveSource(styles.word.shell);
@@ -110,13 +112,15 @@ export function assembleWordPackage(documentId: string, styles: WordStyles, view
     ...(node.properties.opaque ? { properties: { ...node.properties, opaque: source(node.properties.opaque as unknown as WordSourceElement) as unknown as import("../kernel/types.js").KernelValue } } : {}),
     ...(node.runs ? { runs: node.runs.map(run => ({ ...run, path: run.path.map(value => source(value) as WordSourceElement), ...(run.embed ? { embed: { ...run.embed, source: source(run.embed.source) as WordSourceElement } } : {}) })) } : {}),
   };
+  const revisionAliases = new Map<string,string>();
+  const alias = (original:string,id:string):void=>{revisionAliases.set(id,original);};
   const compiledLinks: WordMetadata["hyperlinks"] = [];
   const link = (nodeId: string, target: string): void => { compiledLinks.push({ nodeId, target }); };
   const resolve = (ids: readonly string[], nodeId?: string): string => ids.map(id => {
     const view = chunks.get(id);
     if (!view)
       throw new DocumentError("InvalidDocument", "A native export requires each referenced Word chunk.");
-    return nodeId && view.nodes.has(nodeId) ? wordNodeHtml(serializeNode(view.nodes.get(nodeId)!), resolve, reservedIds, link) : view.blocks.map(node => wordNodeHtml(serializeNode(node), resolve, reservedIds, link)).join("");
+    return nodeId && view.nodes.has(nodeId) ? wordNodeHtml(serializeNode(view.nodes.get(nodeId)!), resolve, reservedIds, link, alias) : view.blocks.map(node => wordNodeHtml(serializeNode(node), resolve, reservedIds, link, alias)).join("");
   }).join("");
   const metadata = JSON.parse(JSON.stringify(styles.word.metadata)) as WordDocumentMetadata;
   const annotations: Annotation[] = [], styleDefinitions: string[] = [];
@@ -175,7 +179,7 @@ export function assembleWordPackage(documentId: string, styles: WordStyles, view
     for (const view of views)
       for (const node of view.nodes.values())
         if (node.kind === "table" && !tables.some(t => t.nodeId === node.nodeId))
-          tables.push({ nodeId: node.nodeId, grid: [...(node.properties.grid as number[] ?? [])] });
+          tables.push({ nodeId: node.nodeId, grid: [...(node.properties.grid as number[] ?? [])], ...Object.fromEntries(["lookMask","rowBandSize","columnBandSize"].flatMap(key=>node.properties[key]===undefined?[]:[[key,node.properties[key]]])) });
     const native = metadata.word.nativeContent;
     if (native?.identities)
       native.identities = native.identities.filter(identity => live.has(identity.nodeId));
@@ -269,6 +273,7 @@ export function assembleWordPackage(documentId: string, styles: WordStyles, view
   const html = "<!doctype html>" + wordSourceHtml(styles.word.shell, resolve, undefined, reservedIds);
   if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ud800-\udfff\ufffe\uffff]/u.test(html))
     throw new DocumentError("InvalidDocument", "Native Word text cannot contain incomplete UTF-16 or control separators.");
+  if(metadata.word && revisionAliases.size){const revisions=new Map(metadata.word.revisions.map(revision=>[revision.nodeId,revision]));for(const[id,original]of revisionAliases){const revision=revisions.get(original);if(revision)metadata.word.revisions.push({...revision,nodeId:id,revisionId:id,groupId:revision.groupId??revision.revisionId??original});}}
   if (metadata.word) {
     // Rebuild projected external links from effective run marks. This also
     // removes/changes imported links without retaining nested stale ranges.

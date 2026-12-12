@@ -1,4 +1,4 @@
-import { DocumentError } from "@doffi/core";
+import { DocumentError, wordNodeHtml } from "@doffi/core";
 import type { WordChunkDescriptor, WordChunkView, WordKernelSession, WordNodeView, WordSourceNode, WordStyles } from "@doffi/core";
 import type { WordWebFont } from "../fonts.js";
 import { composeWordPageBorders } from "../word-page-borders.js";
@@ -14,7 +14,10 @@ import { wordPx } from "./layout-index.js";
 import type { WordLayoutIndex } from "./layout-index.js";
 import type { OffscreenMeasurePool, WordPageFragment } from "./measure-pool.js";
 
-export const WORD_V3_CSS = `[data-word-source-node][style*="--word-run-shading"]{background-color:var(--word-run-shading)}:host{display:block;font-family:serif;font-size:12pt}*{box-sizing:border-box}p,h1,h2,h3,h4,h5,h6{margin:0;font-size:inherit;font-weight:inherit;line-height:normal}td,th{padding:0;font-weight:inherit;text-align:inherit;vertical-align:top}p{min-height:1em}.word-v3-stage{position:relative;margin:0 auto}.word-v3-page{position:absolute;isolation:isolate;overflow:hidden;background:white;box-shadow:0 1px 5px #0003}.word-v3-body{position:absolute;overflow:hidden;z-index:0}.word-v3-behind{position:absolute;inset:0;z-index:-1;pointer-events:none}.word-v3-front{position:absolute;inset:0;z-index:2;pointer-events:none}.word-v3-front [data-node-id],.word-v3-behind [data-node-id]{pointer-events:auto}.word-v3-fragment{position:absolute;display:flow-root}.word-v3-fragment>*:not(.sdk-word-floating-table){margin-top:0!important;margin-bottom:0!important;margin-left:0!important;margin-right:0!important}.sdk-story-label{display:none}.sdk-auxiliary{display:block}.sdk-page-gap{visibility:hidden}.sdk-field-display.sdk-field-lines{display:block;width:100%}.sdk-field-line{display:flex;align-items:baseline;box-sizing:border-box}.sdk-field-line-leader{flex:1;opacity:.75;overflow:hidden}.sdk-page-story{position:absolute;overflow:hidden}.word-v3-fragment img{max-width:100%}.word-v3-page [data-word-break]{display:none}`;
+export const WORD_V3_CSS = `[data-word-source-node][style*="--word-run-shading"]{background-color:var(--word-run-shading)}:host{display:block;font-family:serif;font-size:12pt}*{box-sizing:border-box}p,h1,h2,h3,h4,h5,h6{margin:0;font-size:inherit;font-weight:inherit;line-height:normal}td,th{padding:0;font-weight:inherit;text-align:inherit;vertical-align:top}p{min-height:1em}.word-v3-stage{position:relative;margin:0 auto}.word-v3-page{position:absolute;isolation:isolate;overflow:hidden;background:white;box-shadow:0 1px 5px #0003}.word-v3-body{position:absolute;overflow:hidden;z-index:0}.word-v3-behind{position:absolute;inset:0;z-index:-1;pointer-events:none}.word-v3-front{position:absolute;inset:0;z-index:2;pointer-events:none}.word-v3-front [data-node-id],.word-v3-behind [data-node-id]{pointer-events:auto}.word-v3-fragment{position:absolute;display:flow-root}.word-v3-fragment>*:not(.sdk-word-floating-table){margin-top:0!important;margin-bottom:0!important;margin-left:0!important;margin-right:0!important}.sdk-story-label{display:none}.sdk-auxiliary{display:block}.sdk-page-gap{visibility:hidden}.sdk-field-display.sdk-field-lines{display:block;width:100%}.sdk-field-line{display:flex;align-items:baseline;box-sizing:border-box}.sdk-field-line-leader{flex:1;opacity:.75;overflow:hidden}.sdk-page-story{position:absolute;overflow:hidden}.sdk-line-numbers{position:absolute;left:0;top:0;pointer-events:none;font-size:10pt;line-height:1;color:#555;z-index:3}.sdk-line-number{position:absolute;right:0;text-align:right}.word-v3-fragment img{max-width:100%}.word-v3-page [data-word-break]{display:none}
+[data-sdk-word-hidden="true"]{display:none}:host([data-doffi-show-marks]) [data-sdk-word-hidden="true"]{display:inline;text-decoration-line:underline;text-decoration-style:dotted;text-decoration-color:#666}
+[data-word-layout-mode="draft"] .word-v3-page{box-shadow:none;background:white}[data-word-layout-mode="draft"] .sdk-auxiliary,[data-word-layout-mode="draft"] .sdk-page-story{display:none!important}
+[data-word-draft-break]::before{content:"···分页符···";color:#777;font:11px sans-serif}[data-word-draft-break="column"]::before{content:"···分栏符···"}`;
 export function createWordV3ChunkLayer(document: Document, chunkId: string, layer: "body" | "behind" | "front", view: WordChunkView | undefined, descriptor: WordChunkDescriptor, styles: WordStyles): { chunk: HTMLElement; flow: HTMLElement } {
   const chunk = document.createElement("div"), article = document.createElement("article"), main = document.createElement("div"), flow = document.createElement("section");
   chunk.dataset.wordChunkId = chunkId; chunk.dataset.wordLayer = layer;
@@ -30,6 +33,7 @@ export class WordPagePainter {
   private readonly media = new Map<string, Media>();
   private readonly pending = new Map<string, Promise<void>>();
   private disposed = false;
+  private readonly storySignatures = new WeakMap<HTMLElement, { readonly theme: string; readonly value: string }>();
   constructor(readonly session: WordKernelSession, readonly index: WordLayoutIndex, readonly pool: OffscreenMeasurePool, readonly fonts: readonly WordWebFont[] | undefined = undefined) {}
   async page(document: Document, band: WordPageBand): Promise<WordPaintedPage> {
     let page: HTMLElement = document.createElement("div");
@@ -59,10 +63,16 @@ export class WordPagePainter {
         }
       }
     }
-    await this.stories(page, band);
+    if (!this.index.draft) await this.stories(page, band);
     this.fields(page, band);
     const metadata = this.session.getStyles().word.metadata, section = metadata.sections[band.sectionIndex]!;
-    composeWordPageBorders(document, page, page, front, { pageId: "word-v3-" + band.pageIndex, index: band.pageIndex, sectionId: section.sectionId, number: band.pageIndex + 1, label: String(band.pageIndex + 1), rect: { x: 0, y: 0, width: band.setup.width, height: band.setup.height }, setup: band.setup, blank: false }, section.pageBorders, band.sectionPageIndex === 0, metadata.word);
+    if (!this.index.draft && metadata.word?.pageBackground?.color) page.style.backgroundColor = "#" + metadata.word.pageBackground.color;
+    const verticalInset = this.index.draft ? 0 : this.verticalInset(band);
+    if (verticalInset) body.style.top = wordPx(band.setup.margins.top) + verticalInset + "px";
+    if (!this.index.draft) {
+      this.lineNumbers(page, band, verticalInset);
+      composeWordPageBorders(document, page, page, front, { pageId: "word-v3-" + band.pageIndex, index: band.pageIndex, sectionId: section.sectionId, number: band.pageIndex + 1, label: String(band.pageIndex + 1), rect: { x: 0, y: 0, width: band.setup.width, height: band.setup.height }, setup: band.setup, blank: false }, section.pageBorders, band.sectionPageIndex === 0, metadata.word);
+    }
     const releases: (() => void)[] = []; let dead = false;
     return { get element(): HTMLElement { return page; }, reuseSurface: (surface: HTMLElement): void => {
       if (surface === page) return;
@@ -71,7 +81,9 @@ export class WordPagePainter {
       // measured dimensions instead of reparsing rounded CSS text, which can
       // shift paper edges and bottom-anchored stories by a layout quantum.
       surface.style.width = band.rect.width + "px"; surface.style.height = band.rect.height + "px";
-      surface.replaceChildren(...page.childNodes); page = surface;
+      surface.replaceChildren(...page.childNodes);
+      const storySignature = this.storySignatures.get(page); if (storySignature) this.storySignatures.set(surface, storySignature);
+      page = surface;
     }, dispose: (removeElement = true) => { if (dead) return; dead = true; for (const release of releases) release(); if (removeElement) page.remove(); }, ...{
       // The canvas explicitly starts media after committing a page to the stage.
       activate: async () => {
@@ -100,7 +112,66 @@ export class WordPagePainter {
       },
     } };
   }
+  private pageFragments(band: WordPageBand): readonly WordPageFragment[] {
+    return band.chunkSlices.flatMap(slice => this.pool.get(slice.chunkId)?.fragments.filter(fragment => fragment.page === band.pageIndex - this.index.firstPageForChunk(slice.chunkId) && (!fragment.layer || fragment.layer === "body")) ?? []);
+  }
+  private verticalInset(band: WordPageBand): number {
+    const align = this.session.getStyles().word.metadata.sections[band.sectionIndex]?.verticalAlign;
+    if (align !== "center" && align !== "bottom") return 0;
+    const area = wordPx(band.setup.height - band.setup.margins.top - band.setup.margins.bottom);
+    const bottom = Math.max(0, ...this.pageFragments(band).map(fragment => fragment.topPx + (fragment.heightPx ?? 0)));
+    return Math.max(0, area - bottom) / (align === "center" ? 2 : 1);
+  }
+  private lineNumbers(page: HTMLElement, band: WordPageBand, verticalInset: number): void {
+    const section = this.session.getStyles().word.metadata.sections[band.sectionIndex]!, settings = section.lineNumbers;
+    if (!settings) return;
+    let ordinal = settings.start ?? 1;
+    if (settings.restart !== "newPage" && settings.restart !== undefined) {
+      for (let index = 0; index < band.pageIndex; index++) {
+        const previous = this.index.page(index);
+        if (settings.restart === "newSection" && previous.sectionIndex !== band.sectionIndex) continue;
+        if (this.session.getStyles().word.metadata.sections[previous.sectionIndex]?.lineNumbers) ordinal += this.pageFragments(previous).reduce((count, fragment) => count + (fragment.lineBands?.length ?? 0), 0);
+      }
+    }
+    const container = page.ownerDocument.createElement("div"); container.className = "sdk-line-numbers"; container.setAttribute("aria-hidden", "true");
+    container.style.width = wordPx(Math.max(8, band.setup.margins.left - (settings.distance ?? 18))) + "px";
+    const bands = this.pageFragments(band).flatMap(fragment => fragment.lineBands ?? []).sort((a, b) => a.top - b.top);
+    for (const line of bands) {
+      const value = ordinal++; if (value % Math.max(1, settings.countBy ?? 1)) continue;
+      const label = page.ownerDocument.createElement("span"); label.className = "sdk-line-number"; label.textContent = String(value);
+      label.style.top = wordPx(band.setup.margins.top) + verticalInset + (line.top + line.bottom) / 2 - wordPx(5) + "px"; container.append(label);
+    }
+    if (container.childElementCount) page.append(container);
+  }
   private release(sha: string, entry: Media): void { if (entry.owned) URL.revokeObjectURL(entry.url); entry.release(); this.media.delete(sha); }
+  /** Refresh only changed auxiliary source while an input pin retains body DOM.
+   * The signature is source HTML comparison, not a digest, and never loads body
+   * chunks outside the referenced stories. The canvas defers this during IME. */
+  async refreshStories(page: HTMLElement, band: WordPageBand, maxStoryNodes: number = this.pool.limits.maxNodes): Promise<void> {
+    if (this.index.draft) return;
+    const signature = await this.storySignature(band), old = this.storySignatures.get(page);
+    if (old?.theme === signature.theme && old.value === signature.value) return;
+    const candidate = page.ownerDocument.createElement("div");
+    await this.stories(candidate, band);
+    if (candidate.querySelectorAll("*").length > maxStoryNodes) throw new DocumentError("ResourceLimitExceeded", "Word page stories exceed the mounted node budget.");
+    this.fields(candidate, band, maxStoryNodes);
+    if (candidate.querySelectorAll("*").length > maxStoryNodes) throw new DocumentError("ResourceLimitExceeded", "Word page stories exceed the mounted node budget.");
+    for (const root of page.querySelectorAll(":scope > .sdk-page-story")) root.remove();
+    page.append(...candidate.childNodes);
+    const next = this.storySignatures.get(candidate); if (next) this.storySignatures.set(page, next);
+  }
+  private async storySignature(band: WordPageBand): Promise<{ theme: string; value: string }> {
+    const styles = this.session.getStyles(), section = styles.word.metadata.sections[band.sectionIndex]!, values: unknown[] = [band.setup.width, band.setup.margins.left, band.setup.margins.right, section.headerDistance, section.footerDistance];
+    for (const kind of ["header", "footer"] as const) {
+      const refs = kind === "header" ? section.headers : section.footers;
+      const id = section.differentFirstPage && band.sectionPageIndex === 0 && refs?.first ? refs.first : (band.pageIndex % 2 === 1 ? refs?.even : undefined) ?? refs?.default;
+      if (!id) { values.push(kind, null); continue; }
+      const story = styles.word.metadata.word?.stories.find(item => item.storyId === id), descriptors = styles.word.chunks.filter(item => item.storyIds.includes(id));
+      const views = await this.session.ensureChunksLoaded(descriptors.map(item => item.chunkId));
+      values.push(kind, id, views.map(view => [view.chunkId, (story ? [view.nodes.get(story.rootNodeId)].filter((node): node is WordNodeView => !!node) : view.blocks).map(node => wordNodeHtml(node))]));
+    }
+    return { theme: styles.themeCss, value: JSON.stringify(values) };
+  }
   private async stories(page: HTMLElement, band: WordPageBand): Promise<void> {
     const styles = this.session.getStyles(), section = styles.word.metadata.sections[band.sectionIndex]!;
     const assets = new Map(Object.values(styles.word.assets).map(a => [a.path, a.sha256]));
@@ -113,12 +184,21 @@ export class WordPagePainter {
       const root = page.ownerDocument.createElement("div"); root.className = "sdk-page-story"; root.dataset.officeStory = kind;
       root.style.cssText = `left:${wordPx(band.setup.margins.left)}px;width:${wordPx(band.setup.width - band.setup.margins.left - band.setup.margins.right)}px;${kind === "header" ? "top" : "bottom"}:${wordPx((kind === "header" ? section.headerDistance : section.footerDistance) ?? 36)}px`;
       const story = styles.word.metadata.word?.stories.find(s => s.storyId === id);
-      for (const view of views) for (const block of view.blocks) if (!story || block.nodeId === story.rootNodeId) root.append(instantiateWordNode(page.ownerDocument, block, assets));
+      for (const view of views) {
+        const blocks = story ? [view.nodes.get(story.rootNodeId)].filter((node): node is WordNodeView => !!node) : view.blocks;
+        const descriptor = descriptors.find(item => item.chunkId === view.chunkId)!;
+        const { chunk, flow } = createWordV3ChunkLayer(page.ownerDocument, view.chunkId, "body", view, descriptor, styles);
+        chunk.dataset.wordStoryId = id;
+        for (const block of blocks) flow.append(instantiateWordNode(page.ownerDocument, block, assets));
+        root.append(chunk);
+      }
       root.dataset.wordStoryChunks = descriptors.map(d => d.chunkId).join(" ");
       page.append(root);
     }
+    this.storySignatures.set(page, await this.storySignature(band));
   }
-  fields(page: HTMLElement, band: WordPageBand): void {
+  fields(page: HTMLElement, band: WordPageBand, maxNodes: number = this.pool.limits.maxNodes): void {
+    if (this.index.draft) return;
     const metadata = this.session.getStyles().word.metadata, section = metadata.sections[band.sectionIndex]!;
     for (const label of page.querySelectorAll<HTMLElement>(".sdk-field-page[data-word-toc-target],[data-word-toc-target] .sdk-field-page,[data-word-toc-target] .sdk-field-line-page")) {
       const target = label.dataset.wordTocTarget ?? label.closest<HTMLElement>("[data-word-toc-target]")?.dataset.wordTocTarget;
@@ -135,6 +215,13 @@ export class WordPagePainter {
     const instructionOnly = new Set(fields.flatMap(field => field.instructionFields?.map(item => item.fieldNodeId) ?? []));
     const presentIds = new Set([...page.querySelectorAll<HTMLElement>("[data-node-id]")].map(node => node.dataset.nodeId!));
     let citationOrder: ReturnType<typeof buildWordV3CitationOrder> | undefined;
+    const pageForField = (fieldId: string): { number: number; label: string } => {
+      const chunkId = this.session.getStyles().word.nodeChunks[fieldId];
+      if (!chunkId || !this.index.chunkIds.includes(chunkId)) return { number: band.pageIndex + 1, label: wordV3PageLabel(this.session, this.index, band.pageIndex) };
+      const view = this.session.getChunk(chunkId), block = view?.blocks.find(node => containsSourceNode(node, fieldId));
+      const index = wordV3NodePage(this.index, chunkId, fieldId, block?.nodeId);
+      return { number: index + 1, label: wordV3PageLabel(this.session, this.index, index) };
+    };
     const resolve = (kind: string, instruction: string): string | undefined => {
       if (kind === "PAGE") return pageLabel((section.pageNumberStart ?? (band.pageIndex - band.sectionPageIndex + 1)) + band.sectionPageIndex, section.pageNumberFormat ?? "decimal");
       if (kind === "NUMPAGES") return String(this.index.pageCount());
@@ -154,12 +241,12 @@ export class WordPagePainter {
     for (const field of fields) {
       const ids = field.resultNodeIds?.length ? field.resultNodeIds : [field.nodeId];
       if (!ids.some(id => presentIds.has(id))) continue;
-      if (instructionOnly.has(field.nodeId)) { paintWordV3FieldResult(page, field, ""); continue; }
+      if (instructionOnly.has(field.nodeId)) { paintWordV3FieldResult(page, field, "", maxNodes); continue; }
       if (field.locked) continue;
       // Page/story evaluation also resolves nested PAGE/NUMPAGES instructions.
       // A table formula has already used its complete source matrix in the pool.
-      const value = evaluateWordV3FieldInstruction(field.instruction, { metadata, ...(metadata.word ? { word: metadata.word } : {}), fields, fieldMap, get citationOrder() { return citationOrder ?? (citationOrder = buildWordV3CitationOrder(fields)); }, fieldId: field.nodeId, resolve });
-      if (value !== undefined) paintWordV3FieldResult(page, field, value);
+      const value = evaluateWordV3FieldInstruction(field.instruction, { metadata, ...(metadata.word ? { word: metadata.word } : {}), fields, fieldMap, get citationOrder() { return citationOrder ?? (citationOrder = buildWordV3CitationOrder(fields)); }, fieldId: field.nodeId, pageForField, resolve });
+      if (value !== undefined) paintWordV3FieldResult(page, field, value, maxNodes);
     }
   }
   private styleReference(page: HTMLElement, band: WordPageBand, instruction: string): string | undefined {

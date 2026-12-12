@@ -1,8 +1,10 @@
 import { DocumentError } from "@doffi/core";
 import type { WordKernelSession, WordNodeView } from "@doffi/core";
+import { compileWordV3FindPattern } from "./find-pattern.js";
 
 export interface WordV3FindOptions {
   readonly caseSensitive?: boolean; readonly wholeWord?: boolean; readonly loadColdChunks?: boolean;
+  readonly wildcards?: boolean; readonly specialChars?: boolean;
   readonly maxMatches?: number; readonly signal?: AbortSignal;
 }
 export interface WordV3FindMatch { readonly chunkId: string; readonly nodeId: string; readonly from: number; readonly to: number; readonly text: string }
@@ -12,15 +14,15 @@ const boundary = (text: string, offset: number): boolean => !(offset > 0 && offs
 const word = (text: string): boolean => /[\p{L}\p{N}_]/u.test(text);
 const previousCharacter = (text: string, from: number): string => text.slice(Math.max(0, from - (/[\udc00-\udfff]/.test(text[from - 1] ?? "") ? 2 : 1)), from);
 
-/** Literal search reports logical paragraph coordinates, never continuation-local offsets. */
+/** Search reports logical paragraph coordinates, never continuation-local offsets. */
 export class WordV3Find {
-  constructor(readonly session: WordKernelSession) {}
+  constructor(readonly session: Pick<WordKernelSession, "getStyles" | "getChunk" | "ensureChunksLoaded">) {}
   async find(query: string, options: WordV3FindOptions = {}): Promise<WordV3FindResult> {
     const max = options.maxMatches ?? 2000;
     if (!Number.isSafeInteger(max) || max < 1 || max > 100000) throw new DocumentError("InvalidOperation", "Find maxMatches must be between 1 and 100000.");
     cancelled(options.signal);
     if (!query || query.includes("\ufffc")) return { matches: [], truncated: false, scannedChunks: 0, skippedIncompleteParagraphs: 0 };
-    const pattern = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), options.caseSensitive ? "gu" : "giu"), matches: WordV3FindMatch[] = [], scanned = new Set<string>();
+    const pattern = compileWordV3FindPattern(query, options), matches: WordV3FindMatch[] = [], scanned = new Set<string>();
     let skippedIncompleteParagraphs = 0;
     for (const descriptor of this.session.getStyles().word.chunks) {
       cancelled(options.signal);
@@ -42,12 +44,11 @@ export class WordV3Find {
           current = next; fragments.push(next);
         }
         if (!complete) { skippedIncompleteParagraphs++; continue; }
-        const text = fragments.map(fragment => fragment.text ?? "").join(""); pattern.lastIndex = 0;
-        for (let match = pattern.exec(text); match; match = pattern.exec(text)) {
-          const from = match.index, to = from + match[0].length;
-          if (!boundary(text, from) || !boundary(text, to) || match[0].includes("\ufffc")) continue;
+        const text = fragments.map(fragment => fragment.text ?? "").join("");
+        for await (const { from, to } of pattern.matches(text, options.signal)) {
+          if (!boundary(text, from) || !boundary(text, to) || text.slice(from, to).includes("\ufffc")) continue;
           if (options.wholeWord && (from > 0 && word(previousCharacter(text, from)) || to < text.length && word(String.fromCodePoint(text.codePointAt(to)!)))) continue;
-          matches.push({ chunkId: view.chunkId, nodeId: node.nodeId, from, to, text: match[0] });
+          matches.push({ chunkId: view.chunkId, nodeId: node.nodeId, from, to, text: text.slice(from, to) });
           if (matches.length === max) return { matches, truncated: true, scannedChunks: scanned.size, skippedIncompleteParagraphs };
         }
       }

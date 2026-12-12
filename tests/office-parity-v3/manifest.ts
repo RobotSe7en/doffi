@@ -1,0 +1,789 @@
+/** Only Microsoft Office macOS 1:1 observations from 2026-11-25–27.
+ * V1 is provenance, never a runtime dependency or an Office image oracle. */
+export const macosParityBaseline = "a0573aacf72074ed021a24d457335e855fabadb9";
+export const macosParityCases = [
+  {
+    "id": "MAC-WORD-01",
+    "oldPath": "tests/browser/word-parity-1to1.spec.ts",
+    "oldCase": "1:1 Word parity rendering",
+    "newPath": "packages/render/tests/macos-word-parity.test.ts",
+    "variants": 1,
+    "newCase": "MAC-WORD-01"
+  },
+  {
+    "id": "MAC-WORD-02",
+    "oldPath": "tests/browser/word-parity-wave2.spec.ts",
+    "oldCase": "Wave 2 rendering",
+    "newPath": "packages/render/tests/macos-word-parity.test.ts",
+    "variants": 1,
+    "newCase": "MAC-WORD-02"
+  },
+  {
+    "id": "MAC-WORD-03",
+    "oldPath": "tests/browser/word-table-indent-cases.ts",
+    "oldCase": "native table indentation resolves compatibility, inherited styles and leading-cell overrides",
+    "newPath": "packages/render/tests/macos-word-layout.test.ts",
+    "variants": 8,
+    "newCase": "MAC-WORD-03"
+  },
+  {
+    "id": "MAC-WORD-04",
+    "oldPath": "tests/browser/word-table-default-cases.ts",
+    "oldCase": "native stock table defaults differ from custom and absent styles",
+    "newPath": "packages/render/tests/macos-word-layout.test.ts",
+    "variants": 20,
+    "newCase": "MAC-WORD-04"
+  },
+  {
+    "id": "MAC-WORD-05",
+    "oldPath": "tests/browser/pagination.spec.ts",
+    "oldCase": "Word exact row heights add the largest bottom margin and minimum heights reserve margins and collapsed borders",
+    "newPath": "packages/render/tests/macos-word-layout.test.ts",
+    "variants": 4,
+    "newCase": "MAC-WORD-05"
+  },
+  {
+    "id": "MAC-WORD-06",
+    "oldPath": "tests/browser/word-row-exception-scope-cases.ts",
+    "oldCase": "Word row exception scopes retain one grid",
+    "newPath": "packages/render/tests/macos-word-layout.test.ts",
+    "variants": 34,
+    "newCase": "MAC-WORD-06"
+  },
+  {
+    "id": "MAC-WORD-07",
+    "oldPath": "tests/browser/word-floating-compatibility-cases.ts",
+    "oldCase": "native floating cell scope and physical table origin",
+    "newPath": "packages/render/tests/macos-word-layout.test.ts",
+    "variants": 12,
+    "newCase": "MAC-WORD-07"
+  },
+  {
+    "id": "MAC-WORD-08",
+    "oldPath": "tests/browser/word-floating-compatibility-cases.ts",
+    "oldCase": "native shape text margins retain their defaults and explicit zero",
+    "newPath": "packages/render/tests/macos-word-layout.test.ts",
+    "variants": 2,
+    "newCase": "MAC-WORD-08"
+  },
+  {
+    "id": "MAC-WORD-09",
+    "oldPath": "tests/browser/word-floating-compatibility-cases.ts",
+    "oldCase": "producer floating text stays editable with script fonts, scale, locks, hidden objects and table story isolation",
+    "newPath": "packages/render/tests/macos-word-layout.test.ts",
+    "variants": 5,
+    "newCase": "MAC-WORD-09"
+  },
+  {
+    "id": "MAC-WORD-10",
+    "oldPath": "tests/browser/pagination.spec.ts",
+    "oldCase": "omitted native single spacing matches explicit automatic spacing in table text and floating text",
+    "newPath": "packages/render/tests/macos-word-layout.test.ts",
+    "variants": 1,
+    "newCase": "MAC-WORD-10"
+  },
+  {
+    "id": "MAC-WORD-11",
+    "oldPath": "tests/browser/pagination.spec.ts + word-parity-wave2.spec.ts",
+    "oldCase": "centered wrapping composes with paragraph alignment and character grids; long unspaced Latin; multi-float wrap",
+    "newPath": "packages/render/tests/macos-word-layout.test.ts",
+    "variants": 6,
+    "newCase": "MAC-WORD-11"
+  },
+  {
+    "id": "MAC-WORD-12",
+    "oldPath": "tests/browser/pagination.spec.ts",
+    "oldCase": "floating text inherits its physical section line grid while exact spacing and snap-off stay independent",
+    "newPath": "packages/render/tests/macos-word-layout.test.ts",
+    "variants": 1,
+    "newCase": "MAC-WORD-12"
+  },
+  {
+    "id": "MAC-WORD-13",
+    "oldPath": "tests/browser/word-gap-closure.spec.ts",
+    "oldCase": "WORD-03 renders double-strike+underline, hidden text, position, emphasis, character border, words-underline, and OpenType",
+    "newPath": "packages/render/tests/macos-word-parity.test.ts",
+    "variants": 1,
+    "newCase": "MAC-WORD-13"
+  },
+  {
+    "id": "MAC-WORD-14",
+    "oldPath": "tests/browser/word-parity-wave2.spec.ts",
+    "oldCase": "INDEX/TOA source geometry extended to two current measured pages",
+    "newPath": "packages/render/tests/macos-word-parity.test.ts",
+    "variants": 1,
+    "newCase": "MAC-WORD-14"
+  },
+  {
+    "id": "MAC-WORD-15",
+    "oldPath": "packages/render/tests/word-fields-wave2.test.ts",
+    "oldCase": "Word field switches format numbers, Chinese numerals, Roman numerals, case and ordinal text",
+    "newPath": "packages/render/tests/macos-word-fields.test.ts",
+    "variants": 1,
+    "newCase": "MAC-WORD-15"
+  },
+  {
+    "id": "MAC-WORD-16",
+    "oldPath": "packages/render/tests/word-fields-wave2.test.ts",
+    "oldCase": "IF, COMPARE and SYMBOL fields evaluate Word conditions, wildcards and codepoints",
+    "newPath": "packages/render/tests/macos-word-fields.test.ts",
+    "variants": 1,
+    "newCase": "MAC-WORD-16"
+  },
+  {
+    "id": "MAC-WORD-17",
+    "oldPath": "packages/render/tests/word-fields-wave2.test.ts",
+    "oldCase": "XE/INDEX parses multi-level entries, compresses page ranges and emits alpha headings",
+    "newPath": "packages/render/tests/macos-word-fields.test.ts",
+    "variants": 1,
+    "newCase": "MAC-WORD-17"
+  },
+  {
+    "id": "MAC-WORD-18",
+    "oldPath": "packages/render/tests/word-fields-wave2.test.ts",
+    "oldCase": "TA/TOA groups legal authorities by category and collapses 5+ pages into passim",
+    "newPath": "packages/render/tests/macos-word-fields.test.ts",
+    "variants": 1,
+    "newCase": "MAC-WORD-18"
+  },
+  {
+    "id": "MAC-WORD-19",
+    "oldPath": "tests/browser/pagination.spec.ts",
+    "oldCase": "native automatic row height follows a CJK face for Latin too, with proportional metrics across sizes and clean input undo",
+    "newPath": "packages/render/tests/macos-word-layout.test.ts",
+    "variants": 2,
+    "newCase": "MAC-WORD-19"
+  },
+  {
+    "id": "MAC-WORD-20",
+    "oldPath": "tests/browser/word-table-indent-cases.ts",
+    "oldCase": "physical CSS table margins survive legacy DOCX export and input undo without acquiring a second inset",
+    "newPath": "packages/render/tests/macos-word-layout.test.ts",
+    "variants": 1,
+    "newCase": "MAC-WORD-20"
+  },
+  {
+    "id": "MAC-UI-01",
+    "oldPath": "tests/browser/word-parity-1to1.spec.ts + word-parity-wave2.spec.ts + word-gap-closure.spec.ts",
+    "oldCase": "Word UI fixes, dialogs, contextual header/footer & table tabs, protection, outline, gridlines, immersive reader, split window and 400% zoom; UI-01 and WORD-02 single/multiple/page-width zoom modes are mutually exclusive, and draft/focus views work cleanly",
+    "newPath": "packages/editor/tests/word-macos-parity-workbench.test.ts",
+    "newCase": "macOS parity: gridlines, outline, immersive reading, split and page-fit stay on current source and reach 400%",
+    "variants": 1
+  },
+  {
+    "id": "MAC-UI-02",
+    "oldPath": "tests/browser/word-parity-1to1.spec.ts + word-parity-wave2.spec.ts + word-gap-closure.spec.ts",
+    "oldCase": "UI-02 Selection Pane rename/hide/show/reorder, contextual Table tabs, context menu, sort, and text<->table work end-to-end; Wave 2 editing workflows: grouped font menu, reversible live hover preview, Paste Special, Cover Page, Quick Parts, WordArt, Academic dialogs, Templates, Tabbed dialogs, Draw Table and Alt Key Tips",
+    "newPath": "packages/editor/tests/word-macos-parity-workbench.test.ts",
+    "newCase": "macOS UI-02/wave 2: sort, text/table conversion, table property tabs, context commands and draw-table mode use current source",
+    "variants": 1
+  },
+  {
+    "id": "MAC-UI-03",
+    "oldPath": "tests/browser/word-parity-1to1.spec.ts + word-parity-wave2.spec.ts + word-gap-closure.spec.ts",
+    "oldCase": "Word UI fixes, dialogs, contextual header/footer & table tabs, protection, outline, gridlines, immersive reader, split window and 400% zoom; Word paste modes menu, Insert blank page & date/time field, and Review comment prev/next/resolve/delete work end-to-end",
+    "newPath": "packages/editor/tests/word-macos-parity-workbench.test.ts",
+    "newCase": "macOS parity: dedicated page borders, symbols, track changes and reversible protection use current Kernel commands",
+    "variants": 1
+  },
+  {
+    "id": "MAC-UI-04",
+    "oldPath": "tests/browser/word-parity-1to1.spec.ts + word-parity-wave2.spec.ts + word-gap-closure.spec.ts",
+    "oldCase": "Wave 2 editing workflows: grouped font menu, reversible live hover preview, Paste Special, Cover Page, Quick Parts, WordArt, Academic dialogs, Templates, Tabbed dialogs, Draw Table and Alt Key Tips",
+    "newPath": "packages/editor/tests/word-macos-parity-workbench.test.ts",
+    "newCase": "macOS parity: academic sources and template dialogs persist through the current source without old Session access",
+    "variants": 1
+  },
+  {
+    "id": "MAC-UI-05",
+    "oldPath": "tests/browser/word-parity-1to1.spec.ts + word-parity-wave2.spec.ts + word-gap-closure.spec.ts",
+    "oldCase": "Wave 2 editing workflows: grouped font menu, reversible live hover preview, Paste Special, Cover Page, Quick Parts, WordArt, Academic dialogs, Templates, Tabbed dialogs, Draw Table and Alt Key Tips",
+    "newPath": "packages/editor/tests/word-macos-parity-workbench.test.ts",
+    "newCase": "macOS wave 2: cover insert/remove/undo, Quick Parts, WordArt and enabled style sets use current typed transactions",
+    "variants": 1
+  },
+  {
+    "id": "MAC-UI-06",
+    "oldPath": "tests/browser/word-parity-1to1.spec.ts + word-parity-wave2.spec.ts + word-gap-closure.spec.ts",
+    "oldCase": "Word UI fixes, dialogs, contextual header/footer & table tabs, protection, outline, gridlines, immersive reader, split window and 400% zoom",
+    "newPath": "packages/editor/tests/word-macos-parity-workbench.test.ts",
+    "newCase": "macOS parity: header editing and double-click context stay in the current page and return to the body",
+    "variants": 1
+  },
+  {
+    "id": "MAC-UI-07",
+    "oldPath": "tests/browser/word-parity-1to1.spec.ts + word-parity-wave2.spec.ts + word-gap-closure.spec.ts",
+    "oldCase": "UI-02 Selection Pane rename/hide/show/reorder, contextual Table tabs, context menu, sort, and text<->table work end-to-end",
+    "newPath": "packages/editor/tests/word-macos-parity-workbench.test.ts",
+    "newCase": "macOS UI-02: selection pane renames, hides, reveals and reorders live Kernel drawing objects",
+    "variants": 1
+  },
+  {
+    "id": "MAC-UI-08",
+    "oldPath": "tests/browser/word-parity-1to1.spec.ts + word-parity-wave2.spec.ts + word-gap-closure.spec.ts",
+    "oldCase": "Single-click object selection, drag/resize and double-click floating text editing (2026-11-26 native Office record)",
+    "newPath": "packages/editor/tests/word-macos-parity-workbench.test.ts",
+    "newCase": "macOS floating-text parity: pointer movement/resize commits once, cancel preserves source, and text-story input never moves the object",
+    "variants": 1
+  },
+  {
+    "id": "MAC-UI-09",
+    "oldPath": "tests/browser/word-parity-1to1.spec.ts + word-parity-wave2.spec.ts + word-gap-closure.spec.ts",
+    "oldCase": "Word paste modes menu, Insert blank page & date/time field, and Review comment prev/next/resolve/delete work end-to-end",
+    "newPath": "packages/editor/tests/word-macos-parity-workbench.test.ts",
+    "newCase": "macOS review tools: paste choices, automatic date field, blank page and comment navigation/resolve/delete use current transactions",
+    "variants": 1
+  },
+  {
+    "id": "MAC-UI-10",
+    "oldPath": "tests/browser/word-parity-1to1.spec.ts + word-parity-wave2.spec.ts + word-gap-closure.spec.ts",
+    "oldCase": "Wave 2 editing workflows: grouped font menu, reversible live hover preview, Paste Special, Cover Page, Quick Parts, WordArt, Academic dialogs, Templates, Tabbed dialogs, Draw Table and Alt Key Tips; Word Ribbon 1:1 galleries, docked side panes, table grid, shapes, layout menus, and contextual tabs",
+    "newPath": "packages/editor/tests/word-macos-parity-workbench.test.ts",
+    "newCase": "macOS Ribbon/wave 2: font hover is reversible, panes stay docked, table grid and layout controls preserve the original user assertions",
+    "variants": 1
+  },
+  {
+    "id": "MAC-UI-11",
+    "oldPath": "tests/browser/word-gap-closure.spec.ts",
+    "oldCase": "WORD-03 Font dialog, hidden marks toggle, character border, changeCase, and dynamic theme palette work end-to-end",
+    "newPath": "packages/editor/tests/word-macos-parity-workbench.test.ts",
+    "newCase": "macOS WORD-03: font dialog, hidden marks, character border, case changes and live theme palette use current input and undo",
+    "variants": 1
+  },
+  {
+    "id": "MAC-PPT-NUM",
+    "oldPath": "tests/browser/presentation.spec.ts + presentation-editor.spec.ts + pagination.spec.ts + packages/office/tests/pptx-import.test.ts",
+    "oldCase": "preserves native firstSlideNum and rejects invalid numbers",
+    "newPath": "packages/office/tests/macos-pptx-parity.test.ts",
+    "newCase": "MAC-PPT-NUM",
+    "variants": 6
+  },
+  {
+    "id": "MAC-PPT-FONT",
+    "oldPath": "tests/browser/presentation.spec.ts + presentation-editor.spec.ts + pagination.spec.ts + packages/office/tests/pptx-import.test.ts",
+    "oldCase": "retains an out-of-order east-Asian font as inactive",
+    "newPath": "packages/office/tests/macos-pptx-parity.test.ts",
+    "newCase": "MAC-PPT-FONT",
+    "variants": 1
+  },
+  {
+    "id": "MAC-PPT-CSS",
+    "oldPath": "tests/browser/presentation.spec.ts + presentation-editor.spec.ts + pagination.spec.ts + packages/office/tests/pptx-import.test.ts",
+    "oldCase": "imports 6000 repeated native runs through editing and native reopening",
+    "newPath": "packages/office/tests/macos-pptx-parity.test.ts",
+    "newCase": "MAC-PPT-CSS",
+    "variants": 1
+  },
+  {
+    "id": "MAC-PPT-STRUT",
+    "oldPath": "tests/browser/presentation.spec.ts + presentation-editor.spec.ts + pagination.spec.ts + packages/office/tests/pptx-import.test.ts",
+    "oldCase": "small DrawingML runs set paragraph line boxes through preview, editing, undo and print",
+    "newPath": "packages/editor/tests/macos-presentation-parity.test.ts",
+    "newCase": "MAC-PPT-STRUT",
+    "variants": 1
+  },
+  {
+    "id": "MAC-PPT-FIELD",
+    "oldPath": "tests/browser/presentation.spec.ts + presentation-editor.spec.ts + pagination.spec.ts + packages/office/tests/pptx-import.test.ts",
+    "oldCase": "slide fields and printed page labels respect firstSlideNum without rewriting caches",
+    "newPath": "packages/editor/tests/macos-presentation-parity.test.ts",
+    "newCase": "MAC-PPT-FIELD",
+    "variants": 2
+  },
+  {
+    "id": "MAC-PPT-TINY",
+    "oldPath": "tests/browser/presentation.spec.ts + presentation-editor.spec.ts + pagination.spec.ts + packages/office/tests/pptx-import.test.ts",
+    "oldCase": "tiny group coordinates remain visible; conditioned pointer movement and resize retain source units",
+    "newPath": "packages/editor/tests/macos-presentation-parity.test.ts",
+    "newCase": "MAC-PPT-TINY",
+    "variants": 1
+  },
+  {
+    "id": "MAC-PPT-BULLET",
+    "oldPath": "tests/browser/presentation.spec.ts + presentation-editor.spec.ts + pagination.spec.ts + packages/office/tests/pptx-import.test.ts",
+    "oldCase": "custom square bullets retain authored color and native glyph fallback",
+    "newPath": "packages/editor/tests/macos-presentation-parity.test.ts",
+    "newCase": "MAC-PPT-BULLET",
+    "variants": 1
+  },
+  {
+    "id": "MAC-FONT-LATE",
+    "oldPath": "tests/browser/presentation.spec.ts + presentation-editor.spec.ts + pagination.spec.ts + packages/office/tests/pptx-import.test.ts",
+    "oldCase": "delayed hosted fonts preserve composition, selection and subsequent input",
+    "newPath": "packages/editor/tests/macos-font-parity.test.ts",
+    "newCase": "MAC-FONT-LATE",
+    "variants": 1
+  },
+  {
+    "id": "MAC-WORD-DRAFT",
+    "oldPath": "tests/browser/presentation.spec.ts + presentation-editor.spec.ts + pagination.spec.ts + packages/office/tests/pptx-import.test.ts",
+    "oldCase": "draft uses continuous viewport-width layout while physical print remains unchanged",
+    "newPath": "packages/render/tests/macos-word-draft.test.ts",
+    "newCase": "MAC-WORD-DRAFT",
+    "variants": 1
+  },
+  {
+    "id": "MAC-CORE-GUARD-01",
+    "oldPath": "packages/office/tests/docx-word-parity-1to1.test.ts + docx-word-wave2-parity.test.ts + docx-word-gap-closure.test.ts",
+    "oldCase": "Native semantic counterpart of keeps native page, section, bibliography, template and protection settings in reversible Kernel records",
+    "newPath": "packages/core/tests/macos-word-parity.test.ts",
+    "newCase": "MAC-WORD-OPTIONS keeps native page, section, bibliography, template and protection settings in reversible Kernel records",
+    "variants": 1
+  },
+  {
+    "id": "MAC-CORE-GUARD-02",
+    "oldPath": "packages/office/tests/docx-word-parity-1to1.test.ts + docx-word-wave2-parity.test.ts + docx-word-gap-closure.test.ts",
+    "oldCase": "Native semantic counterpart of preserves UTF-16 source text and reversible ruby origins across existing formatting",
+    "newPath": "packages/core/tests/macos-word-parity.test.ts",
+    "newCase": "MAC-WORD-RUBY preserves UTF-16 source text and reversible ruby origins across existing formatting",
+    "variants": 1
+  },
+  {
+    "id": "MAC-CORE-GUARD-03",
+    "oldPath": "packages/office/tests/docx-word-parity-1to1.test.ts + docx-word-wave2-parity.test.ts + docx-word-gap-closure.test.ts",
+    "oldCase": "Native semantic counterpart of inserts editable header/footer stories atomically and preserves them across package reopen",
+    "newPath": "packages/core/tests/macos-word-parity.test.ts",
+    "newCase": "MAC-WORD-STORY inserts editable header/footer stories atomically and preserves them across package reopen",
+    "variants": 1
+  },
+  {
+    "id": "MAC-CORE-GUARD-04",
+    "oldPath": "packages/office/tests/docx-word-parity-1to1.test.ts + docx-word-wave2-parity.test.ts + docx-word-gap-closure.test.ts",
+    "oldCase": "Native semantic counterpart of creates reversible native insert/delete/format records and enforces document protection",
+    "newPath": "packages/core/tests/macos-word-parity.test.ts",
+    "newCase": "MAC-WORD-TRACK creates reversible native insert/delete/format records and enforces document protection",
+    "variants": 1
+  },
+  {
+    "id": "MAC-CORE-GUARD-05",
+    "oldPath": "packages/office/tests/docx-word-parity-1to1.test.ts + docx-word-wave2-parity.test.ts + docx-word-gap-closure.test.ts",
+    "oldCase": "Native semantic counterpart of creates bounded CJK/word native revisions through the current Kernel in one history step",
+    "newPath": "packages/core/tests/macos-word-parity.test.ts",
+    "newCase": "MAC-WORD-COMPARE creates bounded CJK/word native revisions through the current Kernel in one history step",
+    "variants": 1
+  },
+  {
+    "id": "MAC-CORE-GUARD-06",
+    "oldPath": "packages/office/tests/docx-word-parity-1to1.test.ts + docx-word-wave2-parity.test.ts + docx-word-gap-closure.test.ts",
+    "oldCase": "Native semantic counterpart of sorts, distributes, splits and converts current table structures with exact Undo",
+    "newPath": "packages/core/tests/macos-word-parity.test.ts",
+    "newCase": "MAC-WORD-TABLE sorts, distributes, splits and converts current table structures with exact Undo",
+    "variants": 1
+  },
+  {
+    "id": "MAC-CORE-GUARD-07",
+    "oldPath": "packages/office/tests/docx-word-parity-1to1.test.ts + docx-word-wave2-parity.test.ts + docx-word-gap-closure.test.ts",
+    "oldCase": "Native semantic counterpart of inserts editable source objects and updates appearance, visibility, names and layers atomically",
+    "newPath": "packages/core/tests/macos-word-parity.test.ts",
+    "newCase": "MAC-WORD-DRAWING inserts editable source objects and updates appearance, visibility, names and layers atomically",
+    "variants": 1
+  },
+  {
+    "id": "MAC-CORE-GUARD-08",
+    "oldPath": "packages/office/tests/docx-word-parity-1to1.test.ts + docx-word-wave2-parity.test.ts + docx-word-gap-closure.test.ts",
+    "oldCase": "Native semantic counterpart of preserves six native-themed cover presets, editable Quick Parts and an atomic style set",
+    "newPath": "packages/core/tests/macos-word-parity.test.ts",
+    "newCase": "MAC-WORD-COVER preserves six native-themed cover presets, editable Quick Parts and an atomic style set",
+    "variants": 1
+  },
+  {
+    "id": "MAC-CORE-GUARD-09",
+    "oldPath": "packages/office/tests/docx-word-parity-1to1.test.ts + docx-word-wave2-parity.test.ts + docx-word-gap-closure.test.ts",
+    "oldCase": "Native semantic counterpart of inserts two real page breaks as one history step and respects comment-only protection",
+    "newPath": "packages/core/tests/macos-word-parity.test.ts",
+    "newCase": "MAC-WORD-BLANK inserts two real page breaks as one history step and respects comment-only protection",
+    "variants": 1
+  },
+  {
+    "id": "MAC-CORE-GUARD-10",
+    "oldPath": "packages/office/tests/docx-word-parity-1to1.test.ts + docx-word-wave2-parity.test.ts + docx-word-gap-closure.test.ts",
+    "oldCase": "Native semantic counterpart of preserves distinct appearances and removes multiple objects in a single undo step",
+    "newPath": "packages/core/tests/macos-word-parity.test.ts",
+    "newCase": "MAC-WORD-DRAWING-BATCH preserves distinct appearances and removes multiple objects in a single undo step",
+    "variants": 1
+  },
+  {
+    "id": "MAC-CORE-GUARD-11",
+    "oldPath": "packages/office/tests/docx-word-parity-1to1.test.ts + docx-word-wave2-parity.test.ts + docx-word-gap-closure.test.ts",
+    "oldCase": "Native semantic counterpart of transfers native objects and permanent text anchors through sort and both table conversions",
+    "newPath": "packages/core/tests/macos-word-parity.test.ts",
+    "newCase": "MAC-WORD-CSV transfers native objects and permanent text anchors through sort and both table conversions",
+    "variants": 1
+  },
+  {
+    "id": "MAC-CORE-GUARD-12",
+    "oldPath": "packages/office/tests/docx-word-parity-1to1.test.ts + docx-word-wave2-parity.test.ts + docx-word-gap-closure.test.ts",
+    "oldCase": "Native semantic counterpart of batches native mark-all and document options atomically, with zero partial changes on invalid input",
+    "newPath": "packages/core/tests/macos-word-parity.test.ts",
+    "newCase": "MAC-WORD-FIELDS batches native mark-all and document options atomically, with zero partial changes on invalid input",
+    "variants": 1
+  },
+  {
+    "id": "MAC-NATIVE-GUARD-01",
+    "oldPath": "packages/office/tests/docx-word-parity-1to1.test.ts + docx-word-wave2-parity.test.ts + docx-word-gap-closure.test.ts",
+    "oldCase": "Native semantic counterpart of exports current Kernel ruby, art borders, bibliography, template and page/story settings and reopens twice",
+    "newPath": "packages/office/tests/macos-word-kernel-parity.test.ts",
+    "newCase": "MAC-NATIVE-WORD exports current Kernel ruby, art borders, bibliography, template and page/story settings and reopens twice",
+    "variants": 1
+  },
+  {
+    "id": "MAC-NATIVE-GUARD-02",
+    "oldPath": "packages/office/tests/docx-word-parity-1to1.test.ts + docx-word-wave2-parity.test.ts + docx-word-gap-closure.test.ts",
+    "oldCase": "Native semantic counterpart of preserves native tracking, compare and protection from current Kernel transactions",
+    "newPath": "packages/office/tests/macos-word-kernel-parity.test.ts",
+    "newCase": "MAC-NATIVE-WORD preserves native tracking, compare and protection from current Kernel transactions",
+    "variants": 1
+  },
+  {
+    "id": "MAC-NATIVE-EXACT-01",
+    "oldPath": "packages/office/tests/docx-word-wave2-parity.test.ts",
+    "oldCase": "bibliography sources, 5 citation styles and native customXml roundtrip strictly twice with undo",
+    "newPath": "packages/office/tests/macos-word-native-assertions.test.ts",
+    "newCase": "MAC-WAVE2 bibliography retains both sources, all five precise styles, native customXml relationships and atomic Undo across two strict reopens",
+    "variants": 1
+  },
+  {
+    "id": "MAC-NATIVE-EXACT-02",
+    "oldPath": "packages/office/tests/docx-word-wave2-parity.test.ts",
+    "oldCase": "XE/INDEX, TA/TOA and advanced nested Word fields roundtrip strictly twice",
+    "newPath": "packages/office/tests/macos-word-native-assertions.test.ts",
+    "newCase": "MAC-WAVE2 XE/INDEX, TA/TOA, IF and CHINESENUM3 retain every instruction through two strict native reopens",
+    "variants": 1
+  },
+  {
+    "id": "MAC-NATIVE-EXACT-03",
+    "oldPath": "packages/office/tests/docx-word-wave2-parity.test.ts",
+    "oldCase": "picture bullets (drawing export + VML pict import) and numbering style links roundtrip strictly twice with undo",
+    "newPath": "packages/office/tests/macos-word-native-assertions.test.ts",
+    "newCase": "MAC-WAVE2 picture bullets retain original numbering links, pStyle/isLgl, DrawingML/VML and Undo through two strict reopens",
+    "variants": 1
+  },
+  {
+    "id": "MAC-NATIVE-EXACT-04",
+    "oldPath": "packages/office/tests/docx-word-wave2-parity.test.ts",
+    "oldCase": "attached template, art page borders up to 31pt, WordArt gradient/3D and cover page roundtrip strictly twice",
+    "newPath": "packages/office/tests/macos-word-native-assertions.test.ts",
+    "newCase": "MAC-WAVE2 template links, four 31pt art borders and gradient/bevel/3D WordArt survive two strict native reopens, unsafe URI rejection and cover removal Undo",
+    "variants": 1
+  },
+  {
+    "id": "MAC-NATIVE-EXACT-05",
+    "oldPath": "packages/office/tests/docx-word-parity-1to1.test.ts",
+    "oldCase": "page background, vertical alignment, line numbers, theme, document properties and protection roundtrip strictly twice with undo",
+    "newPath": "packages/office/tests/macos-word-native-assertions.test.ts",
+    "newCase": "MAC-1TO1 page background, section line numbers, complete document properties, theme and protection strictly reopen twice and undo together",
+    "variants": 1
+  },
+  {
+    "id": "MAC-NATIVE-EXACT-06",
+    "oldPath": "packages/office/tests/docx-word-parity-1to1.test.ts",
+    "oldCase": "ruby phonetic guide, drop cap, classic and w14 text effects, East Asian layout and fit text roundtrip strictly twice",
+    "newPath": "packages/office/tests/macos-word-native-assertions.test.ts",
+    "newCase": "MAC-1TO1 ruby options, exact drop-cap dimensions, native/w14 effects, East Asian compression and fitText preserve pure UTF-16 through two strict reopens",
+    "variants": 1
+  },
+  {
+    "id": "MAC-NATIVE-EXACT-07",
+    "oldPath": "packages/office/tests/docx-word-parity-1to1.test.ts",
+    "oldCase": "table diagonal borders, splitWordTable, rowspan split rejection and undo roundtrip strictly",
+    "newPath": "packages/office/tests/macos-word-native-assertions.test.ts",
+    "newCase": "MAC-1TO1 two diagonal cell borders and independent split-table grids strictly reopen; vertical merges reject split and sort atomically",
+    "variants": 1
+  },
+  {
+    "id": "MAC-NATIVE-EXACT-08",
+    "oldPath": "packages/office/tests/docx-word-gap-closure.test.ts",
+    "oldCase": "selection pane rename, hide/show, and z-order reorder roundtrip cleanly to DOCX and undo",
+    "newPath": "packages/office/tests/macos-word-native-assertions.test.ts",
+    "newCase": "MAC-GAP selection names, hidden visibility and relativeHeight survive native reopen and restore both original layer values on Undo",
+    "variants": 1
+  },
+  {
+    "id": "MAC-NATIVE-EXACT-09",
+    "oldPath": "packages/office/tests/docx-word-gap-closure.test.ts",
+    "oldCase": "reorderWordNodes sorts paragraphs and table rows atomically, rejects merged rows, and text<->table roundtrips cleanly",
+    "newPath": "packages/office/tests/macos-word-native-assertions.test.ts",
+    "newCase": "MAC-GAP sorted paragraphs, native table row order and text conversion preserve original Undo and strict reopen assertions",
+    "variants": 1
+  },
+  {
+    "id": "MAC-NATIVE-EXACT-10",
+    "oldPath": "packages/office/tests/docx-word-gap-closure.test.ts",
+    "oldCase": "resolved and reopened Word comment threads roundtrip cleanly with w15:done flags",
+    "newPath": "packages/office/tests/macos-word-native-assertions.test.ts",
+    "newCase": "MAC-GAP current Kernel comments create a reply, resolve to done=1, strictly reopen, reopen to done=0 and retain the reply",
+    "variants": 1
+  },
+  {
+    "id": "MAC-NATIVE-EXACT-11",
+    "oldPath": "packages/office/tests/docx-word-parity-1to1.test.ts",
+    "oldCase": "compareWordDocuments generates validated native tracked revisions that export and strictly reopen",
+    "newPath": "packages/office/tests/macos-word-native-assertions.test.ts",
+    "newCase": "MAC-1TO1 comparison preserves title, tracked revisions and the author through a strict native reopen and a single Undo",
+    "variants": 1
+  },
+  {
+    "id": "MAC-NATIVE-EXACT-12",
+    "oldPath": "packages/office/tests/docx-word-gap-closure.test.ts",
+    "oldCase": "double strikethrough, extended underlines, hidden text, position, emphasis, character borders, and OpenType w14 features survive strict import, edits, undo and two native reopens",
+    "newPath": "packages/office/tests/macos-word-native-assertions.test.ts",
+    "newCase": "MAC-GAP advanced character properties retain every exact original XML assertion after a current Kernel prefix edit, two strict reopens and Undo",
+    "variants": 1
+  },
+  {
+    "id": "MAC-NATIVE-EXACT-13",
+    "oldPath": "packages/office/tests/docx-word-gap-closure.test.ts",
+    "oldCase": "invalid character position fails with InvalidDocument and unknown w14 element preserves natively in compatible mode",
+    "newPath": "packages/office/tests/macos-word-native-assertions.test.ts",
+    "newCase": "MAC-GAP invalid native position is rejected, while mixed unknown w14 content rejects strictly and preserves compatible native effects",
+    "variants": 1
+  },
+  {
+    "id": "MAC-NATIVE-EXACT-14",
+    "oldPath": "tests/browser/word-floating-compatibility-cases.ts",
+    "oldCase": "floating text edits in place without an automatic settings form, with clean source, undo and editable native reopen",
+    "newPath": "packages/office/tests/macos-word-native-assertions.test.ts",
+    "newCase": "MAC-FLOATING-TEXT current textbox stories remain editable at both Unicode ends through two strict native reopens and serialize clean source",
+    "variants": 1
+  },
+  {
+    "id": "MAC-FIND-EXACT",
+    "oldPath": "packages/office/tests/docx-word-parity-1to1.test.ts",
+    "oldCase": "wildcard and special-character findWordText and replacements work accurately",
+    "newPath": "packages/editor/tests/macos-word-find-parity.test.ts",
+    "newCase": "MAC-WORD-FIND retains the original wildcard",
+    "variants": 1
+  },
+  {
+    "id": "MAC-DATE-EXISTING",
+    "oldPath": "packages/office/tests/docx-word-parity-1to1.test.ts",
+    "oldCase": "formatWordDatePicture formats Chinese and ISO DATE/TIME field switches accurately",
+    "newPath": "packages/render/tests/word-v3-fields-eval.test.ts",
+    "newCase": "formats Chinese and ISO DATE/TIME without depending on the machine locale",
+    "variants": 1
+  },
+  {
+    "id": "MAC-THEME-PAINT",
+    "oldPath": "packages/office/tests/docx-word-parity-1to1.test.ts",
+    "oldCase": "page background, vertical alignment, line numbers, theme, document properties and protection roundtrip strictly twice with undo",
+    "newPath": "packages/render/tests/macos-word-theme-parity.test.ts",
+    "newCase": "macOS Word theme changes repaint bound text",
+    "variants": 1
+  },
+  {
+    "id": "MAC-WRAP-CLOSURE",
+    "oldPath": "tests/browser/pagination.spec.ts",
+    "oldCase": "centered floating objects exclude each line on both sides without changing source table/drawing/image pages/continuous",
+    "newPath": "packages/render/tests/macos-word-wrap-parity.test.ts",
+    "newCase": "MAC-WORD-WRAP current",
+    "variants": 6
+  },
+  {
+    "id": "MAC-COMP-MIME",
+    "oldPath": "packages/office/tests/docx-comments.test.ts",
+    "oldCase": "modern Word threads retain precise anchors, rich replies, authors, UTC dates and durable identities across edits and two native reopens (macOS MIME and reference assertions added in a7d363b3)",
+    "newPath": "packages/office/tests/macos-word-native-assertions.test.ts",
+    "newCase": "MAC-COMP-01 emits the four exact Word extension MIME types",
+    "variants": 1
+  },
+  {
+    "id": "MAC-COMP-POINT",
+    "oldPath": "packages/office/tests/docx-comments.test.ts",
+    "oldCase": "every message in multiple ranged and point threads gets one reference without duplicating the root range",
+    "newPath": "packages/office/tests/macos-word-native-assertions.test.ts",
+    "newCase": "MAC-COMP-01 emits the four exact Word extension MIME types",
+    "variants": 1
+  },
+  {
+    "id": "MAC-UI-12",
+    "oldPath": "tests/browser/word-gap-closure.spec.ts + packages/office/tests/docx-comments.test.ts",
+    "oldCase": "point comment editing counterpart of the macOS per-message native reference regression",
+    "newPath": "packages/editor/tests/word-macos-parity-workbench.test.ts",
+    "newCase": "macOS COMP-01: caret and empty-paragraph point comments keep body source unchanged through reply, resolve and undo",
+    "variants": 1
+  },
+  {
+    "id": "MAC-PPT-GLYPH",
+    "oldPath": "tests/browser/presentation.spec.ts",
+    "oldCase": "macOS font diagnostics exclude fullwidth whitespace and preserve actual source font roles",
+    "newPath": "packages/editor/tests/macos-presentation-fonts.test.ts",
+    "newCase": "MAC-PPT-FONT audits real CJK glyphs",
+    "variants": 1
+  },
+  {
+    "id": "MAC-PPT-DEFAULT-FONT",
+    "oldPath": "docs/native-office-macos-acceptance.md",
+    "oldCase": "2026-11-25: SDK defaults are not reported as document-requested font substitutions",
+    "newPath": "packages/editor/tests/macos-presentation-fonts.test.ts",
+    "newCase": "MAC-PPT-FONT keeps SDK defaults",
+    "variants": 1
+  },
+  {
+    "id": "MAC-POINT-KERNEL",
+    "oldPath": "packages/office/tests/docx-comments.test.ts",
+    "oldCase": "permanent gap counterpart of the macOS ranged and point thread regression",
+    "newPath": "packages/core/tests/kernel-item-point-anchors.test.ts",
+    "newCase": "protects both permanent gap items",
+    "variants": 1
+  },
+  {
+    "id": "MAC-POINT-NATIVE",
+    "oldPath": "packages/office/tests/docx-comments.test.ts",
+    "oldCase": "native point threads retain their exact gap after import, editing, undo and reopening",
+    "newPath": "packages/office/tests/macos-word-native-assertions.test.ts",
+    "newCase": "MAC-COMP-01 imported text and empty-paragraph points remain permanent gaps that follow current edits and native reopens",
+    "variants": 1
+  },
+  {
+    "id": "MAC-QUICKPARTS-KERNEL",
+    "oldPath": "tests/browser/word-parity-wave2.spec.ts",
+    "oldCase": "Quick Parts migration follow-up: merged cells, named styles, paragraph/run semantics and atomic invalid-content rejection",
+    "newPath": "packages/core/tests/macos-word-building-blocks.test.ts",
+    "newCase": "MAC-QUICKPARTS",
+    "variants": 4
+  },
+  {
+    "id": "MAC-QUICKPARTS-NATIVE",
+    "oldPath": "tests/browser/word-parity-wave2.spec.ts",
+    "oldCase": "Quick Parts migration follow-up: native source assertions after two strict reopens and Undo",
+    "newPath": "packages/office/tests/macos-word-building-blocks.test.ts",
+    "newCase": "MAC-QUICKPARTS native",
+    "variants": 1
+  },
+  {
+    "id": "MAC-FLOAT-COLD-HINTS",
+    "oldPath": "tests/browser/word-floating-compatibility-cases.ts",
+    "oldCase": "floating-table migration follow-up: durable negative hints preserve bounded cold reads through local/remote edits, resurrection and history",
+    "newPath": "packages/core/tests/macos-word-table-hints.test.ts",
+    "newCase": "MAC-WORD-HINT",
+    "variants": 4
+  },
+  {
+    "id": "MAC-UI-PROTECTION",
+    "oldPath": "tests/browser/word-parity-1to1.spec.ts",
+    "oldCase": "protection migration follow-up: host readonly and stale dialog submissions retain the current host permission boundary",
+    "newPath": "packages/editor/tests/word-macos-parity-workbench.test.ts",
+    "newCase": "macOS protection: host readonly",
+    "variants": 1
+  },
+  {
+    "id": "MAC-UI-DEFAULT-TEMPLATE",
+    "oldPath": "tests/browser/word-parity-wave2.spec.ts",
+    "oldCase": "default-template migration follow-up: saved settings apply to new Playground documents, reset cleanly and leave imports unchanged",
+    "newPath": "packages/editor/tests/word-v3-default-template.test.ts",
+    "newCase": "macOS default template",
+    "variants": 2
+  },
+  {
+    "id": "MAC-SHARED-SIZES-EXISTING",
+    "oldPath": "tests/browser/workspace.spec.ts",
+    "oldCase": "macOS Word labels and application-specific size ranges already retained by the current shared workbench",
+    "newPath": "packages/editor/tests/workbench-v3-foundation.test.ts",
+    "newCase": "keeps native size ranges and primitive advanced marks backward compatible",
+    "variants": 1
+  },
+  {
+    "id": "MAC-SHARED-CHROME-EXISTING",
+    "oldPath": "tests/browser/workspace.spec.ts",
+    "oldCase": "independent SDK host, ShadowRoot native menus/dialogs and keyboard behavior already retained by current React chrome",
+    "newPath": "packages/editor/tests/workbench-v3-foundation.test.ts",
+    "newCase": "shares React chrome in ShadowRoots with native dialog/menu keyboard behavior over LAN HTTP",
+    "variants": 1
+  },
+  {
+    "id": "MAC-WORKBOOK-FONTS-EXISTING",
+    "oldPath": "tests/browser/workspace.spec.ts",
+    "oldCase": "macOS shared font-menu/dialog topic already retained by current Workbook: hosted loading, reversible hover and distinct font roles",
+    "newPath": "packages/editor/tests/workbook-v3-daily-workbench.test.ts",
+    "newCase": "uses grouped C06 font input, loads committed hosted fonts, restores hover without source history",
+    "variants": 1
+  },
+  {
+    "id": "MAC-PPT-FONTS-EXISTING",
+    "oldPath": "tests/browser/workspace.spec.ts",
+    "oldCase": "macOS shared font-menu/dialog topic already retained by current Presentation: late authorized fonts before direct combo/dialog commits",
+    "newPath": "packages/editor/tests/presentation-v3-sdk-workbench.test.ts",
+    "newCase": "loads late authorized fonts before direct combo and dialog commits while preserving the active input",
+    "variants": 1
+  },
+  {
+    "id": "MAC-HIDDEN-REFLOW",
+    "oldPath": "tests/browser/word-gap-closure.spec.ts",
+    "oldCase": "hidden-text migration follow-up: active and measured offscreen geometry changes only in the marked view; physical print remains hidden",
+    "newPath": "packages/render/tests/macos-word-view-review.test.ts",
+    "newCase": "MAC-WORD-VIEW reflows visible and measured offscreen hidden text",
+    "variants": 1
+  },
+  {
+    "id": "MAC-MARKS-ZERO-DOM-EXISTING",
+    "oldPath": "tests/browser/word-gap-closure.spec.ts",
+    "oldCase": "ordinary mark overlays retain the current zero-body-DOM/source/history/cold-read assertions with awaited asynchronous completion",
+    "newPath": "packages/editor/tests/word-v3-sdk-workbench.test.ts",
+    "newCase": "keeps hover and formatting marks out of source/history and preserves real typing",
+    "variants": 1
+  },
+  {
+    "id": "MAC-HIDDEN-ACTIVE",
+    "oldPath": "tests/browser/word-gap-closure.spec.ts",
+    "oldCase": "hidden-text migration follow-up: an in-flight unit cannot publish geometry from before the view toggle",
+    "newPath": "packages/render/tests/macos-word-view-review.test.ts",
+    "newCase": "MAC-WORD-VIEW invalidates a live hidden-text unit",
+    "variants": 1
+  },
+  {
+    "id": "MAC-THEME-PERSISTENCE",
+    "oldPath": "tests/browser/word-parity-wave2.spec.ts",
+    "oldCase": "theme-fonts and cover migration follow-up: optional title absence, subsequent table persistence, atomic title/creator and Undo",
+    "newPath": "packages/core/tests/macos-word-theme-persistence.test.ts",
+    "newCase": "MAC-",
+    "variants": 2
+  },
+  {
+    "id": "MAC-COVER-PROPERTIES-NATIVE",
+    "oldPath": "tests/browser/word-parity-wave2.spec.ts",
+    "oldCase": "cover-page metadata remains in the same transaction as its editable content, through two strict native reopens and Undo",
+    "newPath": "packages/office/tests/macos-word-cover-properties.test.ts",
+    "newCase": "MAC-",
+    "variants": 1
+  },
+  {
+    "id": "MAC-AUTOTEXT-STORAGE",
+    "oldPath": "packages/editor/src/word-template-controls.ts",
+    "oldCase": "COMMON-02/03/05 saved AutoText library: validated plain-text preferences, escaped paragraph content and storage failure handling",
+    "newPath": "packages/editor/tests/word-v3-auto-text.test.ts",
+    "newCase": "macOS AutoText",
+    "variants": 2
+  },
+  {
+    "id": "MAC-AUTOTEXT-WORKBENCH",
+    "oldPath": "packages/editor/src/word-template-controls.ts",
+    "oldCase": "saved selection AutoText, new-document reuse, native reopening, deletion and invalid-storage rejection through current workbench",
+    "newPath": "packages/editor/tests/word-v3-auto-text-browser.test.ts",
+    "newCase": "macOS AutoText",
+    "variants": 3
+  },
+  {
+    "id": "MAC-DOCX-COMPARISON",
+    "oldPath": "apps/playground/src/WordParityOverlays.tsx",
+    "oldCase": "WordCompareDialog selects a revised DOCX, imports it and produces a titled native comparison; current host handles file authorization and codecs",
+    "newPath": "packages/editor/tests/word-v3-compare-document.test.ts",
+    "newCase": "macOS comparison reads a real revised DOCX",
+    "variants": 1
+  },
+  {
+    "id": "MAC-DOCX-COMPARISON-KERNEL",
+    "oldPath": "packages/office/tests/docx-word-parity-1to1.test.ts",
+    "oldCase": "comparison migration follow-up: revision-vector rejection and titled tracked changes use one current atomic history step",
+    "newPath": "packages/core/tests/macos-word-comparison.test.ts",
+    "newCase": "MAC-WORD-COMPARE refuses a stale comparison",
+    "variants": 1
+  },
+  {
+    "id": "MAC-DOCX-COMPARISON-READER",
+    "oldPath": "apps/playground/src/WordParityOverlays.tsx",
+    "oldCase": "comparison migration follow-up: host file budgets/cancellation and ordered body text use isolated current Kernel source, excluding auxiliary stories",
+    "newPath": "packages/office/tests/macos-word-comparison-reader.test.ts",
+    "newCase": "MAC-",
+    "variants": 2
+  }
+] as const;

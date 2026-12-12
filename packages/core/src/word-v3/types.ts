@@ -54,6 +54,8 @@ export interface WordChunkDescriptor {
   readonly sectionIndex?: number;
   readonly storyIds: readonly string[];
   readonly topNodeIds: readonly string[];
+  /** False is a proven table-free source. Missing is unknown for older packages. */
+  readonly mayHaveTables?: boolean;
   readonly tableRows?: {
     readonly tableId: string;
     readonly from: number;

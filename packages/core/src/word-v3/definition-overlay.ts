@@ -1,3 +1,4 @@
+import { overlayWordParity, wordParityRecord } from "./parity-overlay.js";
 import { DocumentError } from "../errors.js";
 import { SourceStyleResolver } from "../document/source-css.js";
 import { DEFAULT_DOCUMENT_READ_LIMITS } from "../document/validation.js";
@@ -43,7 +44,7 @@ export function overlayWordDefinitions(base: WordStyles, current: WordStyles, vi
     const cached = overlays.get(base);
     if (cached && cached.records.length === records.length && records.every((record, i) => equalDefinition(record, cached.records[i]))) {
         cached.records = records;
-        return mergeOverlay(current, cached.value);
+        return overlayWordParity(base, mergeOverlay(current, cached.value), views);
     }
     let assets: WordStyles["word"]["assets"] = {};
     const initial = base.word.metadata.word;
@@ -158,6 +159,6 @@ export function overlayWordDefinitions(base: WordStyles, current: WordStyles, vi
     const reuse = <T>(values: readonly T[], original: readonly T[]): readonly T[] => values.length === original.length && values.every((value, i) => value === original[i]) ? original : values;
     const value: DefinitionOverlay = { themeCss, styles: reuse([...styles.values()], initial.styles), numbering: reuse([...numbering.values()], initial.numbering), tabs: reuse([...tabs.values()], initial.tabs), overlayAssets: assets };
     overlays.set(base, { records, value });
-    return mergeOverlay(current, value);
+    return overlayWordParity(base, mergeOverlay(current, value), views);
 }
-export function wordDefinitionRecord(record: WordRecord): boolean { return ["styleDefinitions", "numberingDefinitions", "tabs"].includes(record.field); }
+export function wordDefinitionRecord(record: WordRecord): boolean { return wordParityRecord(record) || ["styleDefinitions", "numberingDefinitions", "tabs"].includes(record.field); }

@@ -1,3 +1,4 @@
+import { BIB, BIB_STORE_ITEM_ID } from "./docx-bibliography.js";
 import { nativeRangeControl, visitNativeRanges } from "./docx-native-ranges.js";
 import { NativeWordComments } from "./docx-native-comments.js";
 import type { NativeCommentBinding } from "./docx-native-comments.js";
@@ -270,6 +271,21 @@ export function restoreDocxNative(
     people: "people",
   };
   const partMap = new Map<string, string>([[native.mainPart, "word/document.xml"]]);
+  // The first-party bibliography compiler owns this datastore identity. Reuse
+  // its current part instead of retaining a second stale copy on every reopen.
+  const compiledBibliographyParts = new Set<string>();
+  if (word?.bibliography) {
+    const generatedItem = [...parsed].find(([,root])=>root.uri===BIB&&root.name==="Sources")?.[0];
+    const generatedProps = [...parsed].find(([,root])=>root.uri===CUSTOM_XML&&root.name==="datastoreItem"&&bindingKey(root.attrs.get(CUSTOM_XML+" itemID")??"")===bindingKey(BIB_STORE_ITEM_ID))?.[0];
+    if(generatedItem&&generatedProps) for(const part of native.parts){
+      if(!part.customXml||bindingKey(part.customXml.storeItemId)!==bindingKey(BIB_STORE_ITEM_ID))continue;
+      const bytes=sourceFiles.get(part.assetPath);if(!bytes)continue;const root=read(bytes,part.sourcePart);
+      if(root.uri!==BIB||root.name!=="Sources")continue;
+      partMap.set(part.sourcePart,generatedItem);compiledBibliographyParts.add(part.sourcePart);
+      if(part.customXml.propertiesPart){partMap.set(part.customXml.propertiesPart,generatedProps);compiledBibliographyParts.add(part.customXml.propertiesPart);}
+    }
+  }
+
   for (const fragment of native.fragments) {
     const locations = fragment.nodeId ? nodeParts.get(fragment.nodeId) : undefined;
     const mapped =
@@ -312,7 +328,7 @@ export function restoreDocxNative(
     }
   };
   for (const relation of native.relationships)
-    if (relation.root) requireRelation(relation.sourcePart, relation.id);
+    if (relation.root && !compiledBibliographyParts.has(relation.target)) requireRelation(relation.sourcePart, relation.id);
   for (const fragment of native.fragments) {
     for (const part of fragment.dependencyParts ?? []) requirePart(part);
     const root = readFragment(fragment);
@@ -353,6 +369,7 @@ export function restoreDocxNative(
     return root;
   };
   for (const rel of native.relationships) {
+    if (compiledBibliographyParts.has(rel.sourcePart) || compiledBibliographyParts.has(rel.target)) continue;
     if (!requiredRelations.has(rel.sourcePart + "\n" + rel.id)) continue;
     const outputPart = partMap.get(rel.sourcePart);
     if (!outputPart) continue;

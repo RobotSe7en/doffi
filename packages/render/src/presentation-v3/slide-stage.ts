@@ -126,9 +126,14 @@ export class PresentationV3Stage {
     this.observers.push(
       session.onChange((ids) => {
         for (const id of ids) this.reviews.delete(id);
+        // Another page's catalog move can change this page's derived number.
+        // Ordinary current-page input keeps its existing short circuit.
+        const sequenceChanged = this.requestedId && !ids.includes(this.requestedId) && this.currentScene && this.activePage?.querySelector('[data-office-field="slidenum"]')
+          ? this.currentScene.slideNumber !== (session.getStyles().presentation.metadata.presentation.firstSlideNumber ?? 1) + session.getSlides().findIndex(slide => slide.chunkId === this.requestedId)
+          : false;
         if (
           this.requestedId &&
-          (ids.includes(this.requestedId) ||
+          (ids.includes(this.requestedId) || sequenceChanged ||
             (this.options.layout === "document" &&
               ids.some((id) =>
                 this.session

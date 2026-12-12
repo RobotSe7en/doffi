@@ -14,7 +14,7 @@ import * as render from "@doffi/render";
 import { WordV3Fields } from "../../editor/src/word-v3/fields.js";
 import { WordLayoutIndex } from "../src/word-v3/layout-index.js";
 import { wordV3NodePage } from "../src/word-v3/page-projection.js";
-import { createWordV3EditorBrowser } from "../../../scripts/phase2-3-word-editor-benchmark.mjs";
+import { createMacosWordBrowser } from "../../../tests/office-parity-v3/word-browser.js";
 import { wordStoreData } from "../../../scripts/word-v3-browser-harness.mjs";
 const W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main", R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const enc = new TextEncoder(), dec = new TextDecoder();
@@ -130,9 +130,9 @@ describe("Word v3 bounded pure field evaluation", () => {
 });
 
 describe("Word v3 measured field integration", () => {
-let harness: Awaited<ReturnType<typeof createWordV3EditorBrowser>>;
+let harness: Awaited<ReturnType<typeof createMacosWordBrowser>>;
 beforeAll(async () => {
-  harness = await createWordV3EditorBrowser();
+  harness = await createMacosWordBrowser();
   const built = await build({ configFile: false, logLevel: "error", build: { write: false, target: "es2019", minify: false, lib: { entry: resolve("packages/render/src/word-v3/page-dom.ts"), name: "FieldPages", formats: ["iife"] } } });
   const result = Array.isArray(built) ? built[0]! : built; if (!("output" in result)) throw new Error("Unexpected fields test watcher."); const bundle = result.output.find(item => item.type === "chunk"); if (!bundle || bundle.type !== "chunk") throw new Error("Missing fields browser bundle."); await harness.page.addScriptTag({ content: bundle.code });
 });
