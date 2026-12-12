@@ -23,6 +23,13 @@ export const wordWorkbenchStyles: string = `
   position: relative;
   overflow: hidden;
 }
+.doffi-wb-root .wb-word-nav-tabs {display:flex;gap:8px;border-bottom:1px solid #e1e5eb;margin:4px 0 8px;}
+.doffi-wb-root .wb-word-nav-tabs button{background:none;border:0;border-bottom:2px solid transparent;padding:6px 9px;font:inherit;}
+.doffi-wb-root .wb-word-nav-tabs button[aria-selected=true]{color:#1757a3;border-color:currentColor;font-weight:600;}
+.doffi-wb-root .wb-word-pages{height:calc(100% - 78px);overflow:auto;background:#f4f6f9;}
+.doffi-wb-root .wb-word-page-preview{position:absolute;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:4px;background:none;border:0;width:100%;font-size:12px;}
+.doffi-wb-root .wb-word-page-preview canvas{background:white;box-shadow:0 0 0 1px #c4cbd3;}
+.doffi-wb-root .wb-word-page-preview[aria-current] canvas,.doffi-wb-root .wb-word-page-preview:hover canvas{box-shadow:0 0 0 2px #2562b7;}
 .doffi-wb-root[data-kind="document"] .wb-word-outline {
   width: 210px;
   flex: 0 0 210px;

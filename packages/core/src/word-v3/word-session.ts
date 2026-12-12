@@ -1802,7 +1802,10 @@ export class WordKernelSession {
       if(properties.outlineLevel!==undefined && properties.outlineLevel!==null && (!Number.isInteger(properties.outlineLevel)||properties.outlineLevel<0||properties.outlineLevel>8))fail("Outline level must be 0–8 or body text.");
       for(const {chunkId,node} of await this.paragraphTargets(target)) {
         for(const [key,value] of Object.entries(css))value===null?tx.removeKey(chunkId,node.nodeId,`css:${key}`):tx.set(chunkId,node.nodeId,`css:${key}`,value);
-        if(properties.outlineLevel!==undefined) { tx.set(chunkId,node.nodeId,"attr:data-word-outline-level",properties.outlineLevel===null?"9":String(properties.outlineLevel));tx.set(chunkId,node.nodeId,"tagName",properties.outlineLevel!==null&&properties.outlineLevel<6?"h"+(properties.outlineLevel+1):"p"); }
+        if(properties.outlineLevel!==undefined) {
+          if(properties.outlineLevel!==null && node.attributes["data-word-numbering"])
+            tx.set(chunkId,node.nodeId,"attr:data-word-level",String(properties.outlineLevel));
+          tx.set(chunkId,node.nodeId,"attr:data-word-outline-level",properties.outlineLevel===null?"9":String(properties.outlineLevel));tx.set(chunkId,node.nodeId,"tagName",properties.outlineLevel!==null&&properties.outlineLevel<6?"h"+(properties.outlineLevel+1):"p"); }
       }
     });
   }
@@ -2388,8 +2391,51 @@ export class WordKernelSession {
   sortParagraphs(targets:readonly WordNodeTarget[],options:{readonly numeric?:boolean;readonly descending?:boolean;readonly separator?:string;readonly column?:number}={}):Promise<void>{
     return this.edit(async tx=>{const parts=await this.paragraphTargets(targets);if(!parts.length)return;if(new Set(parts.map(part=>part.chunkId)).size!==1)fail("Paragraph sorting requires one source chunk.");const chunkId=parts[0]!.chunkId,source=this.loadedChunk(chunkId).projection.nodes,parents=new Set(parts.map(part=>source.find(node=>node.nodeId===part.node.nodeId)!.parentId));if(parents.size!==1)fail("Paragraph sorting requires sibling paragraphs.");const positions=parts.map(part=>source.find(node=>node.nodeId===part.node.nodeId)!.position).sort(),column=options.column??0;if(!Number.isInteger(column)||column<0)fail("Invalid sort column.");const sorted=parts.map((part,index)=>({...part,index,value:(part.node.text??"").split(options.separator??"\t")[column]??""})).sort((a,b)=>{const compared=options.numeric?Number(a.value)-Number(b.value):a.value.localeCompare(b.value,"zh-CN");return(options.descending?-1:1)*(Number.isNaN(compared)?0:compared)||a.index-b.index;});for(const[index,part]of sorted.entries()){const old=source.find(node=>node.nodeId===part.node.nodeId)!;tx.op(chunkId,{kind:"tree-move",nodeId:old.nodeId,parentId:old.parentId,position:positions[index]!},{kind:"tree-move",nodeId:old.nodeId,parentId:old.parentId,position:old.position});}});
   }
-  moveOutlineHeading(target:WordNodeTarget,direction:"up"|"down"):Promise<void>{
-    return this.edit(async tx=>{if(!["up","down"].includes(direction))fail("Unknown outline movement.");const{chunkId,node}=await this.target(target),level=Number(node.attributes["data-word-outline-level"]??(/^h[1-6]$/.test(node.tagName)?Number(node.tagName[1])-1:9));const source=this.loadedChunk(chunkId).projection.nodes,owner=source.find(n=>n.nodeId===node.nodeId)!,siblings=source.filter(n=>n.parentId===owner.parentId&&!n.deleted).sort((a,b)=>a.position<b.position?-1:1),at=siblings.findIndex(n=>n.nodeId===node.nodeId),heading=(id:string):number=>{const n=this.loadedChunk(chunkId).view.nodes.get(id)!;return Number(n.attributes["data-word-outline-level"]??(/^h[1-6]$/.test(n.tagName)?Number(n.tagName[1])-1:9));};let end=at+1;if(level<9)while(end<siblings.length&&heading(siblings[end]!.nodeId)>level)end++;const group=siblings.slice(at,end),rest=siblings.filter(n=>!group.includes(n));let insertion:number;if(direction==="up"){insertion=at-1;while(insertion>=0&&heading(siblings[insertion]!.nodeId)>level)insertion--;if(insertion<0)return;}else{let following=end;if(following>=siblings.length)return;following++;while(following<siblings.length&&heading(siblings[following]!.nodeId)>level)following++;insertion=following-group.length;}rest.splice(insertion,0,...group);for(const[index,n]of rest.entries()){const position=String(index).padStart(8,"0");if(n.position!==position)tx.op(chunkId,{kind:"tree-move",nodeId:n.nodeId,parentId:n.parentId,position},{kind:"tree-move",nodeId:n.nodeId,parentId:n.parentId,position:n.position});}});
+  moveOutlineHeading(target: WordNodeTarget, direction: "up" | "down" | { readonly to: WordNodeTarget }): Promise<void> {
+    return this.edit(async tx => {
+      const { chunkId, node } = await this.target(target);
+      const { projection, view } = this.loadedChunk(chunkId);
+      const owner = projection.nodes.find(n => n.nodeId === node.nodeId)!;
+      const siblings = projection.nodes.filter(n => n.parentId === owner.parentId && !n.deleted).sort((a, b) => a.position < b.position ? -1 : 1);
+      const at = siblings.indexOf(owner);
+      const heading = (index: number): number => {
+        const n = view.nodes.get(siblings[index]!.nodeId)!;
+        return Number(n.attributes["data-word-outline-level"] ?? (/^h[1-6]$/.test(n.tagName) ? Number(n.tagName[1]) - 1 : 9));
+      };
+      const level = heading(at);
+      const after = (index: number): number => {
+        let end = index + 1;
+        while (end < siblings.length && heading(end) > level) end++;
+        return end;
+      };
+      const end = after(at);
+      let insertion: number;
+      if (direction === "up") {
+        insertion = at - 1;
+        while (insertion >= 0 && heading(insertion) > level) insertion--;
+        if (insertion < 0) return;
+      } else if (direction === "down") {
+        if (end === siblings.length) return;
+        insertion = after(end);
+      } else {
+        if (typeof direction !== "object") fail("Unknown outline movement.");
+        const dest = await this.target(direction.to);
+        const index = siblings.findIndex(n => n.nodeId === dest.node.nodeId);
+        if (dest.chunkId !== chunkId || index < 0 || heading(index) !== level) fail("Choose a sibling heading in the same chunk.");
+        if (index === at) return;
+        insertion = index < at ? index : after(index);
+      }
+      // Reuse the existing positions in the moved interval, preserving all
+      // unrelated sibling positions as well as the subtree identities.
+      const positions = siblings.slice(Math.min(at, insertion), Math.max(end, insertion));
+      const group = siblings.splice(at, end - at);
+      siblings.splice(insertion < at ? insertion : insertion - group.length, 0, ...group);
+      for (const [offset, old] of positions.entries()) {
+        const item = siblings[Math.min(at, insertion) + offset]!;
+        const move = { kind: "tree-move" as const, nodeId: item.nodeId, parentId: item.parentId };
+        tx.op(chunkId, { ...move, position: old.position }, { ...move, position: item.position });
+      }
+    });
   }
   /** Source ownership is available even for hidden and virtualized objects. */
   drawingParents(story?: "main" | { rootNodeId: string }): ReadonlyMap<string, string | undefined> {

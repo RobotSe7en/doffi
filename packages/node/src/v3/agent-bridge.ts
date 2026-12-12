@@ -103,10 +103,14 @@ function exactKeys(value: object, allowed: readonly string[]): void {
 function validatePatchOperation(change: AgentPatchOperation): void {
     if (!change || typeof change !== "object")
         fail("A patch operation must be structured data.");
-    const allowed: Record<string, readonly string[]> = { replaceText: ["op", "nodeId", "chunkId", "from", "to", "text"], formatText: ["op", "nodeId", "chunkId", "from", "to", "format"], paragraph: ["op", "nodeId", "properties"], style: ["op", "nodeId", "styleId"], structure: ["op", "command"], cell: ["op", "sheetId", "row", "column", "cell"], object: ["op", "chunkId", "nodeId", "properties"], notes: ["op", "chunkId", "text"] };
+    const allowed: Record<string, readonly string[]> = {
+        wordComment: ["op","nodeId","from","to","body"], wordDrawing: ["op","chunkId","nodeId","changes"],
+        replaceText: ["op", "nodeId", "chunkId", "from", "to", "text"], formatText: ["op", "nodeId", "chunkId", "from", "to", "format"], paragraph: ["op", "nodeId", "properties"], style: ["op", "nodeId", "styleId"], structure: ["op", "command"], cell: ["op", "sheetId", "row", "column", "cell"], object: ["op", "chunkId", "nodeId", "properties"], notes: ["op", "chunkId", "text"] };
     if (!allowed[change.op])
         fail("Unknown Agent patch command.");
     exactKeys(change, allowed[change.op]!);
+    if (change.op === "wordDrawing")
+        exactKeys(change.changes, ["name","geometry","layout","chart","crop","hidden","zOrder"]);
     if (change.op === "formatText")
         exactKeys(change.format, ["bold", "italic", "underline", "color", "fontSize", "ascii", "hAnsi", "eastAsia", "cs", "hyperlink", "revision"]);
 }
@@ -329,20 +333,53 @@ export async function readSemanticChunk(store: ChunkPackageStore, selector: Sema
         const node = (value: WordNodeView | SlideNodeView): SemanticNode => ({ nodeId: value.nodeId, ...(value.text === undefined ? {} : { text: value.text, itemIds: sliceRuns(projection.runs, value.from ?? 0, value.to ?? 0) }), attributes: { ...value.attributes }, properties: value.properties, ...(value.from === undefined || value.to === undefined ? {} : { marks: projection.marks.filter(mark => mark.from < value.to! && mark.to > value.from!).map(mark => ({ ...mark, from: Math.max(mark.from, value.from!) - value.from!, to: Math.min(mark.to, value.to!) - value.from! })) }), ...("runs" in value && value.runs ? { runs: value.runs } : {}), children: value.children.map(node) });
         if (wordStyles) {
             const view = projectWordChunk(projection, wordStyles);
-            const selected = "nodeIds" in selector ? selector.nodeIds.map(id => view.nodes.get(id)).filter((v): v is WordNodeView => !!v)
-                : "objects" in selector ? selector.objects.nodeIds.map(nodeId => view.nodes.get(nodeId) ?? fail("Unknown Word object.")) : view.blocks;
-            chunks.push({ chunkId: id, nodes: selected.map(node), annotations: view.annotations });
+            const selected = "nodeIds" in selector ? selector.nodeIds.flatMap(id => {
+                const value = view.nodes.get(id);
+                return value ? [node(value)] : [];
+            }) : "objects" in selector ? selector.objects.nodeIds.map(nodeId => {
+                const value = view.nodes.get(nodeId);
+                if (value) return node(value);
+                // Embedded drawings live in the owning root's record map.
+                const root = wordStyles.word.chunks.find(chunk => chunk.chunkId === id)!.rootNodeId;
+                const records = projection.properties[root] ?? {};
+                for (const [key, raw] of Object.entries(records)) {
+                    if (!key.startsWith("record:drawings:")) continue;
+                    const drawing = (raw as {value: {nodeId:string}}).value;
+                    if (drawing.nodeId !== nodeId) continue;
+                    if (scope) {
+                        const stamp = kernel.registerVersions(id, root)[key];
+                        targets.push({chunkId:id, nodeId, text:[], registers: stamp ? {[key]:stamp} : {}});
+                    }
+                    return {nodeId, attributes:{}, properties:{drawing}, children:[]};
+                }
+                return fail("Unknown Word object.");
+            }) : view.blocks.map(node);
+            chunks.push({ chunkId: id, nodes: selected, annotations: view.annotations });
         }
         else {
             const view = projectSlideChunk(projection, presentationStyles!);
             const selected = "objects" in selector ? selector.objects.nodeIds.map(nodeId => view.nodes.get(nodeId) ?? fail("Unknown slide object.")) : view.roots;
             chunks.push({ chunkId: id, nodes: selected.map(node), annotations: view.annotations });
         }
-        if (scope) nodeTargets(kernel, id, chunks[chunks.length - 1]!.nodes, targets);
+        if (scope) {
+            const nodes = chunks[chunks.length - 1]!.nodes;
+            nodeTargets(kernel, id, wordStyles && "objects" in selector ? nodes.filter(n => !n.properties.drawing) : nodes, targets);
+        }
     }
     return { ...common, chunks };
 }
 export type AgentPatchOperation = {
+    readonly op: "wordComment";
+    readonly nodeId: string;
+    readonly from: number;
+    readonly to: number;
+    readonly body: string;
+} | {
+    readonly op: "wordDrawing";
+    readonly chunkId: string;
+    readonly nodeId: string;
+    readonly changes: Pick<import("@doffi/core").WordDrawingChanges, "name" | "geometry" | "layout" | "chart" | "crop" | "hidden" | "zOrder">;
+} | {
     readonly op: "replaceText";
     readonly nodeId: string;
     readonly chunkId?: string;
@@ -478,6 +515,14 @@ export async function buildOpsFromAgentPatch(store: ChunkPackageStore, patch: Ag
                     await word.replaceTextRanges([{ target: change.nodeId, from: change.from, to: change.to, text: change.text }]);
                 else if (change.op === "formatText")
                     await word.formatText(change.nodeId, change.from, change.to, change.format as WordFormat);
+                else if (change.op === "wordComment")
+                    await word.addAnnotation(await word.createTextAnchor(change.nodeId, change.from, change.to), change.body);
+                else if (change.op === "wordDrawing") {
+                    await word.ensureChunksLoaded([change.chunkId]);
+                    if (!word.getChunk(change.chunkId)!.records.some(r => r.field === "drawings" && (r.value as {nodeId:string}).nodeId === change.nodeId))
+                        fail("Unknown Word drawing in the selected chunk.");
+                    await word.updateDrawing(change.nodeId, change.changes);
+                }
                 else if (change.op === "paragraph")
                     await word.setParagraphProperties(change.nodeId, change.properties);
                 else if (change.op === "style")

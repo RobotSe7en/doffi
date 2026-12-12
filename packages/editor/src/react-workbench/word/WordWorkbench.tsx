@@ -71,6 +71,7 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
   commentsVisible = true;
   reviewVisible = false;
   outlineVisible = false;
+  navigationTab:"标题"|"页面"="标题";
   findVisible = false;
   statisticsVisible = false;
   replacing = false;
@@ -148,6 +149,7 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
           ).catch((e) => this.report(e));
       },
     });
+    this.editor.collaboration.canReview = () => this.editor.editable && !this.editor.input.composing && !this.config.busy && !this.host().collaboration;
     this.drawing = new WordV3DrawingInteraction(this.editor, ids => { this.selectedDrawingIds = ids;
       const tab = drawingTab(this);
       if (tab) this.activeTab = tab;
@@ -446,9 +448,9 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
     this.bodyRange=undefined;this.editor.changedSelection();this.editor.input.restore();this.refresh();
   }
   async fitPages(fit: "single" | "multiple" | "width"): Promise<void> {
-    const canvas = this.editor.canvas, page = canvas.layout.page(this.state.pageIndex), width = Math.max(1, canvas.element.clientWidth - 32), height = Math.max(1, canvas.element.clientHeight - 32);
+    const canvas = this.editor.canvas, page = canvas.layout.page(this.state.pageIndex), width = Math.max(240, canvas.element.clientWidth - 48), height = Math.max(200, canvas.element.clientHeight - 36);
     const single = Math.min(width / page.rect.width, height / page.rect.height), value = fit === "width" ? width / page.rect.width : fit === "multiple" ? Math.min(single * .85, (width - 24) / (page.rect.width * 2), height / (page.rect.height * 2 + 24)) : single;
-    this.zoomFit = fit; await this.editor.setZoom(Math.max(.25, Math.min(4, value))); this.refresh();
+    this.zoomFit = fit; await this.editor.setZoom(Math.max(.25, Math.min(2, Math.floor(value*100)/100))); this.refresh();
   }
   commands(): readonly WorkbenchCommandState[] {
     return this.registry.commands();
@@ -483,12 +485,14 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
   }
   showFind(replacing: boolean): void {
     this.statisticsVisible = false;
+    this.outlineVisible = false;
     this.findVisible = true;
     this.replacing = replacing;
     this.refresh();
   }
   toggleOutline(): void {
     this.statisticsVisible = false;
+    this.findVisible = false;
     this.outlineVisible = !this.outlineVisible;
     this.refresh();
   }

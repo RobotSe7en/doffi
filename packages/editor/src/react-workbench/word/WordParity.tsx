@@ -6,7 +6,8 @@ import type { ReactElement } from "react";
 import { saveWordV3DefaultTemplate, resetWordV3DefaultTemplate } from "../../word-v3/default-template.js";
 import { TablePropertiesDialog, TableFormulaDialog, wordTableSpecs } from "./WordAdvancedTable.js";
 import { DocumentError, wordCssMarks } from "@doffi/core";
-import type { WordFormat, WordNodeView } from "@doffi/core";
+import { OutlineArranger } from "./WordOutlineArranger.js";
+import type { WordFormat } from "@doffi/core";
 import { mountVirtualizedWordCanvas, formatWordDatePicture } from "@doffi/render";
 import type { WorkbenchCommandSpec } from "../command-registry.js";
 import { OfficeDialog } from "../OfficeDialog.js";
@@ -33,6 +34,7 @@ async function insertField(r: WordWorkbenchRuntime, instruction: string, result 
   await r.editor.session.insertField(point, point.offset, instruction, result);
 }
 export const wordParityCommandIds: Readonly<Record<string, string>> = {
+  proposal: "word-proposal",
   wordThemeMenu: "theme", wordColorSchemeMenu: "theme-colors", wordFontSchemeMenu: "theme-fonts", wordParaSpacingMenu: "paragraph-spacing",
   "w:groupDrawings":"group-drawings", "w:bringForward":"drawing-forward", "w:sendBackward":"drawing-backward",
   wordWrapMenu:"drawing-properties", wordRotateMenu:"drawing-rotate",wordAlignMenu:"drawing-align",
@@ -57,6 +59,9 @@ export function wordParitySpecs(r: WordWorkbenchRuntime): readonly WorkbenchComm
   const dialog = (id: string, label: string, slot = id, requiresSelection = true): WorkbenchCommandSpec => ({ id, label, editing: true, enabled: requiresSelection ? selected : () => true, run: () => r.openDialog(id==="insert-citation"&&!e.session.getStyles().word.metadata.word?.bibliography?.sources.length?"citations":slot) });
   const view = (id: string, label: string, key: "gridlines" | "focusMode" | "outlineArrange" | "splitVisible"): WorkbenchCommandSpec => ({ id, label, active: () => r[key], run: () => { r[key] = !r[key]; if (key === "focusMode" && r.focusMode) e.canvas.stage.focus({preventScroll:true}); r.refresh(); } });
   return [
+    { id: "word-proposal", label: "载入固定示例提案", editing: true,
+      enabled: () => selected() && !!r.host().onRequestWordProposal,
+      run: async () => { await r.host().onRequestWordProposal?.(wordParityPoint(r)); } },
     { id: "word-count", label: "字数统计", active: () => r.statisticsVisible, run: () => {
       r.statisticsVisible = !r.statisticsVisible; r.findVisible = false; r.outlineVisible = false; r.refresh();
     } },
@@ -107,7 +112,7 @@ export function wordParitySpecs(r: WordWorkbenchRuntime): readonly WorkbenchComm
     { id: "track-changes", label: "修订", editing: true, active: () => !!e.session.getStyles().word.metadata.word?.trackChanges, run: () => e.run(() => e.session.setWordOptions({ trackChanges: !e.session.getStyles().word.metadata.word?.trackChanges })) },
     { id: "protection", label: "保护", enabled: () => r.state.mode === "edit", active: () => !!e.session.getStyles().word.metadata.word?.protection?.enforcement, run: () => r.openDialog("protection") },
     { id: "save-default-template", label: "设为默认值", run: () => saveDefaultTemplate(r) },
-    view("gridlines", "网格线", "gridlines"), view("focus-mode", "专注", "focusMode"), {id:"outline-arrange",label:"大纲",active:()=>r.outlineArrange,run:async()=>{if(!r.outlineArrange)await e.session.ensureChunksLoaded(e.session.getStyles().word.chunks.filter(chunk=>chunk.sectionIndex!==undefined).map(chunk=>chunk.chunkId));r.outlineArrange=!r.outlineArrange;r.refresh();}}, view("split-window", "拆分", "splitVisible"),
+    view("gridlines", "网格线", "gridlines"), view("focus-mode", "专注", "focusMode"), {id:"outline-arrange",label:"大纲",active:()=>r.outlineArrange,run:()=>{r.outlineArrange=!r.outlineArrange;r.refresh();}}, view("split-window", "拆分", "splitVisible"),
     { id: "immersive-reader", label: "沉浸式阅读器", run: async () => { await e.session.ensureChunksLoaded(e.session.getStyles().word.chunks.filter(chunk => chunk.sectionIndex !== undefined).map(chunk => chunk.chunkId)); r.immersiveVisible = true; r.refresh(); } },
     { id:"zoom100", label:"100%", run:()=>r.setZoom(1) },
     ...(["single", "multiple", "width"] as const).map((fit, index) => ({ id: "zoom-" + fit, label: ["单页", "多页", "页宽"][index]!, active: () => r.zoomFit === fit, run: () => r.fitPages(fit) })),
@@ -282,17 +287,6 @@ function TextEffectsDialog({runtime:r}:{readonly runtime:WordWorkbenchRuntime}):
 function EastAsianDialog({runtime:r,kind}:{readonly runtime:WordWorkbenchRuntime;readonly kind:"enclosed"|"east-asian"}):ReactElement {
  const [shape,setShape]=useState<"circle"|"square"|"triangle"|"diamond">("circle"),[combine,setCombine]=useState("none"),[vertical,setVertical]=useState(false),[fitText,setFitText]=useState("");
  return <WordDialogFrame runtime={r} slot={kind} title={kind==="enclosed"?"带圈字符":"中文版式"} onSubmit={async()=>{if(kind==="enclosed"){const range=r.editor.selection.ordered();if(!range||range[0].nodeId!==range[1].nodeId||range[0].chunkId!==range[1].chunkId||range[0].offset===range[1].offset)throw new DocumentError("InvalidOperation","请选择同一段落中的字符。");await r.editor.session.insertEnclosed(range[0],range[0].offset,range[1].offset,shape);}else await r.editor.commands.format({eastAsianCombine:combine==="none"?null:combine,eastAsianVertical:vertical,fitText:fitText?Number(fitText):null});}}>{kind==="enclosed"?<WordField label="圈号" value={shape} onChange={value=>setShape(value as typeof shape)}>{wordOptions([["circle","圆形"],["square","方形"],["triangle","三角"],["diamond","菱形"]])}</WordField>:<><WordField label="双行合一" value={combine} onChange={setCombine}>{wordOptions([["none","无"],["round","圆括号"],["square","方括号"],["angle","尖括号"]])}</WordField><WordFlag label="纵横混排旋转" checked={vertical} onChange={setVertical}/><WordField label="调整宽度 (pt)" type="number" min={0} value={fitText} onChange={setFitText}/></>}</WordDialogFrame>;
-}
-
-function OutlineArranger({runtime:r}:{readonly runtime:WordWorkbenchRuntime}):ReactElement {
- const [collapsed,setCollapsed]=useState<ReadonlySet<string>>(()=>new Set()),[limit,setLimit]=useState(200),entries:{chunkId:string;node:WordNodeView;level:number|null}[]=[];
- for(const chunk of r.editor.session.getStyles().word.chunks.filter(chunk=>chunk.sectionIndex!==undefined)){
-  const visit=(node:WordNodeView):void=>{if(node.attributes["data-office-story"]&&node.attributes["data-office-story"]!=="main")return;if(node.text!==undefined){const explicit=node.attributes["data-word-outline-level"],level=explicit===undefined?/^h[1-6]$/.test(node.tagName)?Number(node.tagName[1]):null:Number(explicit)+1;entries.push({chunkId:chunk.chunkId,node,level});}else if(node.kind!=="table")node.children.forEach(visit);};r.editor.session.getChunk(chunk.chunkId)?.blocks.forEach(visit);
- }
- let hiddenBelow:number|undefined;
- const visible=entries.filter(entry=>{if(hiddenBelow!==undefined){if(entry.level!==null&&entry.level<=hiddenBelow)hiddenBelow=undefined;else return false;}if(entry.level!==null&&collapsed.has(entry.node.nodeId))hiddenBelow=entry.level;return true;});
- const run=(work:()=>Promise<unknown>):void=>{void r.run(work).catch(error=>r.report(error));};
- return <aside className="wb-word-outline" role="region" aria-label="大纲编排视图"><div className="wb-word-panel-heading"><h2>大纲视图</h2><button type="button" onClick={()=>{r.outlineArrange=false;r.refresh();}}>关闭大纲视图</button></div>{visible.slice(0,limit).map(entry=>{const {chunkId,node,level}=entry,at=entries.indexOf(entry),next=entries[at+1],children=level!==null&&next&&(next.level===null||next.level>level),target={chunkId,nodeId:node.nodeId};return <div key={chunkId+":"+node.nodeId} data-outline-node={node.nodeId} style={{paddingLeft:(level===null?18:(level-1)*12)}}><button type="button" aria-label={collapsed.has(node.nodeId)?"展开章节":"折叠章节"} disabled={!children} onClick={()=>setCollapsed(old=>{const next=new Set(old);if(next.has(node.nodeId))next.delete(node.nodeId);else next.add(node.nodeId);return next;})}>{children?collapsed.has(node.nodeId)?"▸":"▾":"•"}</button><button type="button" onClick={()=>void r.editor.canvas.jumpToNode(node.nodeId,chunkId)}>{(level===null?"[正文] ":"[H"+level+"] ")+(node.text?.slice(0,60)||"（空段落）")}</button><button type="button" aria-label="升级" disabled={!r.editor.editable||level===1} onClick={()=>run(()=>r.editor.session.setParagraphProperties(target,{outlineLevel:level===null?0:Math.max(0,level-2)}))}>←</button><button type="button" aria-label="降级" disabled={!r.editor.editable||level===9} onClick={()=>run(()=>r.editor.session.setParagraphProperties(target,{outlineLevel:level===null?0:Math.min(8,level)}))}>→</button><button type="button" aria-label="降为正文" disabled={!r.editor.editable||level===null} onClick={()=>run(()=>r.editor.session.setParagraphProperties(target,{outlineLevel:null}))}>正文</button><button type="button" aria-label="上移" disabled={!r.editor.editable||at===0} onClick={()=>run(()=>r.editor.session.moveOutlineHeading(target,"up"))}>↑</button><button type="button" aria-label="下移" disabled={!r.editor.editable||at===entries.length-1} onClick={()=>run(()=>r.editor.session.moveOutlineHeading(target,"down"))}>↓</button></div>;})}{visible.length>limit&&<button type="button" onClick={()=>setLimit(limit+200)}>更多条目</button>}</aside>;
 }
 
 function DateTimeDialog({runtime:r}:{readonly runtime:WordWorkbenchRuntime}):ReactElement {

@@ -2,10 +2,11 @@ import { expect, it } from "vitest";
 import { wordStoreData } from "../../../scripts/word-v3-browser-harness.mjs";
 import { createWordV3EditorBrowser, syntheticWordV3EditorStore } from "../../../scripts/phase2-3-word-editor-benchmark.mjs";
 
-it("Wave 0 preserves input, focus, IME and selection across two concurrent agents on a 2000-page document", async () => {
-  const data = await wordStoreData(await syntheticWordV3EditorStore(2000)), h = await createWordV3EditorBrowser();
+it.each([2000, 3000])("Wave 0 preserves input, focus, IME and selection across two concurrent agents on a %i-page document", async pages => {
+  const iterations = pages === 3000 ? 120 : 48;
+  const data = await wordStoreData(await syntheticWordV3EditorStore(pages)), h = await createWordV3EditorBrowser();
   try {
-    const measurement = await h.page.evaluate(async source => {
+    const measurement = await h.page.evaluate(async ({source, iterations}) => {
       const w = window as any, relay = new w.wordV3.InMemorySyncRelay(), errors: string[] = [];
       const create = async (actorId: string, mode?: string) => {
         const store = await w.wordV3Store(source);
@@ -55,7 +56,7 @@ it("Wave 0 preserves input, focus, IME and selection across two concurrent agent
       const p95 = (list: number[]) => [...list].sort((a, b) => a - b)[Math.ceil(.95 * list.length) - 1]!;
       const stats = (list: number[]) => ({ first16: p95(list.slice(0, 16)), last16: p95(list.slice(-16)), all: p95(list) });
       let peakHeapBytes = 0;
-      for (let i = 0; i < 48; i++) {
+      for (let i = 0; i < iterations; i++) {
         const run = "round-" + i;
         await Promise.all([first.formatText("p199", 0, 1, { bold: !(i % 2) }), second.insertText("p999", 0, "改", { agentRunId: run })]);
         await settle();
@@ -82,14 +83,14 @@ it("Wave 0 preserves input, focus, IME and selection across two concurrent agent
       await editor.dispose();
       for (const session of sessions) await session.dispose();
       return result;
-    }, data);
-    console.log("Wave 0 Chromium", measurement);
+    }, {source:data, iterations});
+    console.log("Word collaboration Chromium", pages, measurement);
     expect(measurement).toMatchObject({ errors: [], cold: true, composing: true, focused: true, stable: true,
       focusAfter: true, selectionAfter: { nodeId: "p0", offset: 2 }, assetDigest: 0 });
     expect(measurement.texts[0]).toEqual(["甲乙中文 ABC𠀀 第 1 页", "建议中文 ABC𠀀 第 200 页", "中文 ABC𠀀 第 1000 页"]);
     expect(measurement.texts).toEqual(Array(3).fill(measurement.texts[0]));
-    expect(measurement.final).toEqual(Array(3).fill(["甲乙" + "a".repeat(48) + "中文 ABC𠀀 第 1 页", "中文 ABC𠀀 第 1000 页"]));
-    expect(measurement.finalSelection).toMatchObject({ nodeId: "p0", offset: 50 });
+    expect(measurement.final).toEqual(Array(3).fill(["甲乙" + "a".repeat(iterations) + "中文 ABC𠀀 第 1 页", "中文 ABC𠀀 第 1000 页"]));
+    expect(measurement.finalSelection).toMatchObject({ nodeId: "p0", offset: 2 + iterations });
     expect(measurement.rounds.input.all).toBeLessThan(50);
     expect(measurement.rounds.input.last16).toBeLessThan(measurement.rounds.input.first16 + 10);
     expect(measurement.rounds.review.all).toBeLessThan(30);

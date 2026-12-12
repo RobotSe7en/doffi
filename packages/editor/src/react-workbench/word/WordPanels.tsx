@@ -1,3 +1,4 @@
+import { WordNavigationTabs, WordPageList } from "./WordNavigation.js";
 import { OfficeRibbonCatalog } from "../OfficeRibbonCatalog.js";
 import { useEffect, useRef, useState } from "react";
 import type { ReactElement } from "react";
@@ -327,7 +328,8 @@ function SupportingPanels({
             ‹
           </button>
         </div>
-        <nav aria-label="标题导航">
+        {r.outlineVisible && <WordNavigationTabs runtime={r}/>}
+        {r.outlineVisible && (r.navigationTab==="页面" ? <WordPageList runtime={r}/> : <nav aria-label="标题导航">
           <ol>
             {r.state.outline.length
               ? r.state.outline.map((item) => (
@@ -360,7 +362,7 @@ function SupportingPanels({
                 ))
               : "应用标题样式后，这里会显示文档大纲。"}
           </ol>
-        </nav>
+        </nav>)}
       </aside>
       <section
         className="wb-word-find"
@@ -384,6 +386,7 @@ function SupportingPanels({
             ×
           </button>
         </div>
+        {r.findVisible && <WordNavigationTabs runtime={r}/>}
         <form
           onSubmit={(event) => {
             event.preventDefault();
