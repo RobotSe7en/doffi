@@ -5,7 +5,7 @@ import { readDocumentZip, writeOpcZip } from "../document-zip.js";
 import type { PptxExportOptions } from "../pptx-export.js";
 import { A, P, R, PKG, attr, child, elements, setXmlAttr, xml } from "../ooxml/xml.js";
 import type { XmlNode } from "../ooxml/xml.js";
-import { relationshipPartPath, resolveResourcePath } from "../ooxml/opc-paths.js";
+import { masterThemeCopies } from "../pptx-export/themes.js";
 import { serializeXml } from "../ooxml/serialize.js";
 import { escapeXmlAttr } from "../ooxml/xml-escape.js";
 const CT = "http://schemas.openxmlformats.org/package/2006/content-types";
@@ -70,6 +70,8 @@ export function replayPptxNativeResiduals(bytes: Uint8Array, model: ContentDocum
     for (const story of p.stories)
         if (story.kind === "notes")
             surface(story.rootNodeId, story.storyId, `ppt/notesSlides/notesSlide${++notes}.xml`, p.notesMasters.find(m => story.kind === "notes" && m.notesMasterId === story.notesMasterId)?.themeId ?? definitions.get(story.slideId)!.themeId);
+    const implicitNotes = !p.notesMasters.length ? p.stories.find(story => story.kind === "notes") : undefined;
+    const { copies } = masterThemeCopies(p, implicitNotes && definitions.get(implicitNotes.storyId)!.themeId);
     const find = (root: XmlNode, predicate: (n: XmlNode) => boolean): XmlNode | undefined => { if (predicate(root))
         return root; for (const item of root.content)
         if (typeof item !== "string") {
@@ -133,15 +135,9 @@ export function replayPptxNativeResiduals(bytes: Uint8Array, model: ContentDocum
             if (index < 0)
                 return unsupported("A residual theme no longer exists.");
             const parts = new Set([`ppt/theme/theme${index + 1}.xml`]);
-            for (const [j, master] of p.notesMasters.entries()) {
-                if (master.themeId !== fragment.ownerId) continue;
-                const part = `ppt/notesMasters/notesMaster${j + 1}.xml`;
-                const rels = read(relationshipPartPath(part));
-                const theme = elements(rels, "Relationship", PKG).find(rel => attr(rel, "Type", "") === R + "/theme");
-                const target = attr(theme, "Target", "");
-                if (!target) return unsupported("A notes master theme relationship is missing.");
-                parts.add(resolveResourcePath(target, part));
-            }
+            for (const [themeId, part] of copies)
+                if (themeId === fragment.ownerId)
+                    parts.add(part);
             const offsets = new Map<string, number>();
             for (const part of parts) {
                 // Parse and charge the native fragment once. Each exported part
@@ -165,7 +161,7 @@ export function replayPptxNativeResiduals(bytes: Uint8Array, model: ContentDocum
             }
             if (fragment.feature === "theme-defaults") continue;
             // Each surface references one logical theme even when PowerPoint
-            // requires that theme to be serialized into two independent parts.
+            // requires that theme to be serialized into multiple independent parts.
             const rewrite = (n: XmlNode): void => {
                 const background = n.uri === P && n.name === "bgRef";
                 if (background || n.uri === A && offsets.has(n.name)) {
