@@ -64,6 +64,23 @@ export class WorkbookRuleWriter {
         return rule.kind==="dataBar"?'><dataBar minLength="'+rule.minLength+'" maxLength="'+rule.maxLength+'" showValue="'+flag(rule.showValue)+'">'+values+this.color(rule.fillClass)+"</dataBar>":
             '><iconSet iconSet="'+esc(rule.iconSet)+'" showValue="'+flag(rule.showValue)+'" percent="'+flag(rule.percent)+'" reverse="'+flag(rule.reverse)+'">'+values+"</iconSet>";
     }
+    private patchVisual(node:XmlNode, rule:WorkbookV3NativeVisualRule):XmlNode {
+        const target=child(node,rule.kind,node.uri);
+        if (!target) return node;
+        const attrs=new Map(target.attrs);
+        attrs.set(" showValue",flag(rule.showValue));
+        if (rule.kind==="iconSet") attrs.set(" reverse",flag(rule.reverse));
+        const color=rule.kind==="dataBar" && /^v3-rule-scale-([a-f0-9]{6})$/i.exec(rule.fillClass);
+        if (color) {
+            const name=node.uri===x14?"fillColor":"color";
+            const paint=child(target,name,node.uri);
+            const next={...target,name,content:[],attrs:new Map([[" rgb","FF"+color[1]]])};
+            if(paint) target.content[target.content.indexOf(paint)]=next;
+            else target.content.splice(target.content.indexOf(elements(target,"cfvo",node.uri).at(-1)!)+1,0,next);
+        }
+        node.content[node.content.indexOf(target)]={...target,attrs};
+        return node;
+    }
     write(sheet:WorkbookSheet, root:XmlNode):{conditional:string;validations:string;extension?:string} {
         const visual=this.shared.visualRules?.filter(r=>r.sheetId===sheet.sheetId)??[];
         const extensions=new Map(visual.filter(r=>r.dialect==="x14").map(r=>[r.ruleId,r]));
@@ -84,7 +101,7 @@ export class WorkbookRuleWriter {
             const r=extensions.get(id);
             if (r) {
                 const attrs=new Map(item.attrs);attrs.set(" priority",String(r.priority));
-                conditional.push(wrap(ref(r),serializeXml({...item,attrs},undefined,S)));
+                conditional.push(wrap(ref(r),serializeXml(this.patchVisual({...item,attrs},r),undefined,S)));
             }
         }
         let changedExt=false;
@@ -98,6 +115,7 @@ export class WorkbookRuleWriter {
                 const rule=extensions.get(id);
                 changedExt=true;
                 if(!rule){list.content.splice(list.content.indexOf(block),1);continue;}
+                this.patchVisual(item,rule);
                 const sqref=child(block,"sqref",xm)!;
                 sqref.content.splice(0,Infinity,ref(rule));
                 if(attr(item,"priority","")!==undefined){

@@ -256,3 +256,36 @@ it("previews sheet creation, copies and visibility through review and rebases hi
     expect((await human.queryAxisPosition("s1", 3, 0)).height).toBe(20);
   } finally { await agent.dispose(); await human.dispose(); }
 });
+
+it("rebases a suggested validation and its relative formula, refusing a competing rule on the same target", async () => {
+  const ops: import("../src/kernel/types.js").OpEnvelope[] = [];
+  const agent = createWorkbookKernelSession({ store: await fixture(), actorId: "author", actorKind: "agent",
+    clientOptions: { inlineFallback: true }, onLocalOperations: batch => ops.push(...batch) });
+  const human = createWorkbookKernelSession({ store: await fixture(), actorId: "user", clientOptions: { inlineFallback: true } });
+  const origin = { row: 3, column: 2 };
+  const rule = { kind: "custom" as const, ruleId: "custom", origin, ranges: [{ from: origin, to: origin }], expression: "=B4>1",
+    allowBlank: true, showErrorMessage: true, showInputMessage: true, errorStyle: "stop" as const, errorTitle:"",error:"",promptTitle:"",prompt:"" };
+  const command = { kind: "rules" as const, sheetId: "s1", edit: { kind: "validation" as const, version: null, rule } };
+  const read = () => (human.getStyles().workbook.sheets[0]!.metadata as { dataValidations?: unknown[] } | undefined)?.dataValidations ?? [];
+  try {
+    await agent.open();
+    await human.open();
+    for (const agentRunId of ["first", "competing"]) await agent.proposeStructure(command, { agentRunId });
+    await human.applyRemoteOps(ops);
+    await human.insertRows("s1", 0, 2);
+    await human.setCell("s2", 4, 7, { value: "independent" });
+    expect(read()).toEqual([]);
+    await human.acceptBranch("sug:first");
+    expect(read()).toMatchObject([{ ruleId: rule.ruleId, expression: "=(B6>1)", origin: { row: 5, column: 2 },
+      ranges: [{ from: { row: 5 }, to: { row: 5 } }] }]);
+    await expect(human.acceptBranch("sug:competing")).rejects.toMatchObject({ code: "RevisionConflict" });
+    expect(read()).toHaveLength(1);
+    await human.undo();
+    expect(read()).toEqual([]);
+    await human.redo();
+    expect(read()).toHaveLength(1);
+    await human.revertAgentRun("first");
+    expect(read()).toEqual([]);
+    expect((await human.getCell("s2", 4, 7)).value).toBe("independent");
+  } finally { await agent.dispose(); await human.dispose(); }
+});

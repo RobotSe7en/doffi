@@ -17,7 +17,7 @@ export const ruleEditSchema = z.discriminatedUnion("kind", [
     z.strictObject({kind:z.literal("conditional"),version,rule:WorkbookConditionalRuleSchema,colors:z.array(color).min(1).max(3).optional()}),
     z.strictObject({kind:z.literal("validation"),version,rule:WorkbookDataValidationSchema}),
     z.strictObject({kind:z.literal("visual"),version,ruleId,type:z.enum(["dataBar","iconSet"]),ranges:z.array(WorkbookRangeSchema).min(1),
-        color,showValue:z.boolean(),reverse:z.boolean(),priority:z.number().int().min(1)}),
+        color:color.optional(),showValue:z.boolean(),reverse:z.boolean(),priority:z.number().int().min(1)}),
     z.strictObject({kind:z.literal("remove"),version,ruleId}),
     z.strictObject({kind:z.literal("move"),version,ruleId,offset:z.union([z.literal(-1),z.literal(1)])}),
 ]);
@@ -95,8 +95,13 @@ export function changeRule(catalog:WorkbookV3Catalog,sheetId:string,edit:Workboo
         } else {
             const common={ruleId:id,sheetId,ranges:edit.ranges,origin:edit.ranges[0]!.from,priority:edit.priority,
                 dialect:"legacy" as const,showValue:edit.showValue,stopIfTrue:false};
-            rule=edit.type==="dataBar"?{...common,kind:"dataBar",minLength:10,maxLength:90,
-                fillClass:style(edit.color,true),gradient:true,border:false,direction:"context",axisPosition:"none",
+            if (prior && "dialect" in prior && prior.kind === edit.type) {
+                const target={ranges:edit.ranges,origin:common.origin,priority:edit.priority,showValue:edit.showValue};
+                rule=prior.kind==="dataBar"
+                    ? {...prior,...target,fillClass:edit.color?style(edit.color,true):prior.fillClass}
+                    : {...prior,...target,reverse:edit.reverse};
+            } else rule=edit.type==="dataBar"?{...common,kind:"dataBar",minLength:10,maxLength:90,
+                fillClass:style(edit.color??"#0088cc",true),gradient:true,border:false,direction:"context",axisPosition:"none",
                 negativeBarColorSameAsPositive:true,negativeBarBorderColorSameAsPositive:true,
                 thresholds:[{type:"min",gte:true},{type:"max",gte:true}]}:
                 {...common,kind:"iconSet",iconSet:"3Arrows",percent:true,reverse:edit.reverse,

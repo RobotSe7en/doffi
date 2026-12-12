@@ -79,7 +79,8 @@ export function WorkbookRulesDialog({controller:c}:WorkbookPanelProps):ReactElem
     }
     const priority=Number(value("priority"));
     if (kind==="dataBar"||kind==="iconSet") {
-      await send({kind:"visual",ruleId,version,type:kind,ranges,priority,color:kind==="dataBar"?value("fill"):"#0088cc",
+      await send({kind:"visual",ruleId,version,type:kind,ranges,priority,
+        ...kind==="dataBar" && (changedColor||priorVisual?.kind!=="dataBar")?{color:value("fill")}:{},
         showValue:flag("show"),reverse:kind==="iconSet" && flag("reverse")});
       return;
     }
