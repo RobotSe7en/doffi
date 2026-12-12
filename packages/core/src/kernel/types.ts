@@ -138,6 +138,7 @@ export interface KernelCompactionOptions { readonly confirmedVector: VersionVect
 /** Synchronous pure document state; no transport, storage, agent loop or global room state. */
 export interface DocumentKernel {
   registerChunk(chunkId: string): void;
+  releaseChunk(chunkId: string): boolean;
   createLocalOp(chunkId: string, payload: KernelOpPayload, options?: KernelOpOptions): OpEnvelope;
   applyLocalOps(operations: readonly OpEnvelope[]): KernelApplyResult;
   applyRemoteOps(operations: readonly OpEnvelope[]): KernelApplyResult;
@@ -156,6 +157,8 @@ export interface KernelEngine {
   readonly codecKind: KernelCodecKind;
   openPackage(manifestBytes: Uint8Array): Promise<OpenKernelSummary>;
   registerChunk(chunkId: string): Promise<void>;
+  /** Evict an unmodified, replayable base and retain its registered identity. */
+  releaseChunk(chunkId: string): Promise<boolean>;
   loadChunk(chunkId: string, bytes: Uint8Array): Promise<ChunkProjectionSnapshot>;
   readOutline(): Promise<DocumentOutline>;
   querySemanticSlice(query: SemanticSliceQuery): Promise<SemanticSliceResult>;

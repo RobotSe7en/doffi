@@ -13,11 +13,11 @@ import { protectedKernelItems } from "./compaction.js";
 
 class SeenIntervals {
   private readonly actors = new Map<string, [number, number][]>();
-  contains(id: ItemId): boolean {
+  contains(id: ItemId, length = 1): boolean {
     const ranges = this.actors.get(id.actor); if (!ranges) return false;
     let lo = 0, hi = ranges.length;
     while (lo < hi) { const mid = lo + (hi - lo >> 1); if (ranges[mid]![0] <= id.seq) lo = mid + 1; else hi = mid; }
-    return lo > 0 && ranges[lo - 1]![1] >= id.seq;
+    return lo > 0 && ranges[lo - 1]![1] >= id.seq + length - 1;
   }
   add(id: ItemId, length: number): void {
     let ranges = this.actors.get(id.actor); if (!ranges) { ranges = []; this.actors.set(id.actor, ranges); }
@@ -36,6 +36,7 @@ class SeenIntervals {
   vector(): VersionVector { const result: Record<string, number> = Object.create(null) as Record<string, number>; for (const actor of [...this.actors.keys()].sort()) { const first = this.actors.get(actor)![0]; if (first?.[0] === 1) result[actor] = first[1]; } return result; }
 }
 interface ChunkState {
+  baseSize?: number;
   history: AgentHistory; text: FugueText; marks: KernelPeritext; tree: KernelMovableTree; map: KernelLwwMap;
   seen: SeenIntervals; textSeen: SeenIntervals; operations: Map<string, OpEnvelope>; compactedSeen: SeenIntervals; checkpoint: KernelTextCheckpoint | undefined;
 }
@@ -62,6 +63,9 @@ function ownEnvelope(op: OpEnvelope): OpEnvelope {
 }
 export class DocumentKernelState implements DocumentKernel {
   private readonly chunks = new Map<string, ChunkState>();
+  // Only compressed identity intervals survive eviction. Received/vector
+  // membership is global and must remain monotonic across a second load.
+  private readonly released = new Map<string, SeenIntervals>();
   private readonly received = new SeenIntervals();
   private readonly overlay = new KernelSuggestionOverlay();
   private readonly statusOperations = new Map<string, OpEnvelope>();
@@ -77,13 +81,21 @@ export class DocumentKernelState implements DocumentKernel {
   }
   private chunk(id: string): ChunkState {
     let chunk = this.chunks.get(id);
+    if (!chunk && this.released.has(id)) invalid("Load the released chunk before accessing its contents.");
     if (!chunk) { chunk = { history: new AgentHistory(), text: new FugueText(), marks: new KernelPeritext(), tree: new KernelMovableTree(), map: new KernelLwwMap(), seen: new SeenIntervals(), textSeen: new SeenIntervals(), operations: new Map(), compactedSeen: new SeenIntervals(), checkpoint: undefined }; this.chunks.set(id, chunk); }
     return chunk;
   }
   registerChunk(chunkId: string): void {
     ChunkIdSchema.parse(chunkId);
-    if (this.chunks.has(chunkId)) invalid("Chunk already registered.");
+    if (this.chunks.has(chunkId) || this.released.has(chunkId)) invalid("Chunk already registered.");
     this.chunk(chunkId);
+  }
+  releaseChunk(chunkId: string): boolean {
+    const state = this.chunks.get(chunkId);
+    if (!state || state.baseSize !== state.operations.size || state.text.pendingCount) return false;
+    this.released.set(chunkId, state.seen);
+    this.chunks.delete(chunkId);
+    return true;
   }
   private markContext(chunkId: string): readonly ItemSpan[] {
     const state = this.chunk(chunkId);
@@ -108,15 +120,18 @@ export class DocumentKernelState implements DocumentKernel {
   applyRemoteOps(operations: readonly OpEnvelope[]): KernelApplyResult { return this.apply(operations.map(op => ownEnvelope(OpEnvelopeSchema.parse(op))), false); }
   /** Internal boundary: the binary codec already checked these envelopes once. */
   applyDecodedRemoteOps(operations: readonly OpEnvelope[]): KernelApplyResult { return this.apply(operations, false); }
-  private apply(input: readonly OpEnvelope[], local: boolean): KernelApplyResult {
+  private apply(input: readonly OpEnvelope[], local: boolean, replay?: SeenIntervals): KernelApplyResult {
     // Minted local operations are already typed SDK-owned values. External local
     // batches are parsed once; remote/decoded batches arrive validated above.
     const operations = local ? input.map(op => this.localOperations.has(op) ? op : ownEnvelope(OpEnvelopeSchema.parse(op))) : input;
-    for (const op of operations) { this.authorize(op); if (local && op.opId.actor !== this.actor.actorId) invalid("Local operations must belong to this kernel actor."); }
+    for (const op of operations) {
+      if (this.released.has(op.chunkId)) invalid("Load the released chunk before applying operations.");
+      this.authorize(op); if (local && op.opId.actor !== this.actor.actorId) invalid("Local operations must belong to this kernel actor."); }
     const changed = new Set<string>(), applied: OpEnvelope[] = [];
     for (const op of operations) {
       const state = this.chunk(op.chunkId), key = itemKey(op.opId);
-      if (this.received.contains(op.opId)) continue;
+      if (this.received.contains(op.opId) && (!replay?.contains(op.opId, operationWidth(op)) || state.seen.contains(op.opId))) continue;
+      if (state.baseSize !== undefined) delete state.baseSize;
       state.operations.set(key, op); state.seen.add(op.opId, operationWidth(op));
       // Peritext expansion tests only text identities. Mark/map/delete op IDs
       // cannot become adjacent characters and do not belong in its context.
@@ -259,9 +274,24 @@ export class DocumentKernelState implements DocumentKernel {
   /** Internal codec boundary; callers of loadChunk still get strict validation. */
   loadDecodedChunk(snapshot: KernelChunkSnapshot): void {
     if (this.chunks.has(snapshot.chunkId)) invalid("Loading a snapshot over an existing chunk is not allowed.");
-    for (const op of snapshot.operations) this.authorize(op);
+    const replay = this.released.get(snapshot.chunkId);
+    const covered = replay && new SeenIntervals();
+    let clean = true;
+    for (const op of snapshot.operations) {
+      this.authorize(op);
+      if (op.chunkId !== snapshot.chunkId) invalid("Chunk contains operations from another source.");
+      if (op.actorKind === "agent" || op.branchId !== "main" || op.payload.kind === "suggestion-status") clean = false;
+      covered?.add(op.opId, operationWidth(op));
+    }
+    if (replay && covered) {
+      for (const span of snapshot.textCheckpoint?.seen ?? []) covered.add(span.start, span.length);
+      for (const run of snapshot.textCheckpoint?.runs ?? []) covered.add(run.start, run.length ?? run.text.length);
+      if (replay.spans().some(span => !covered.contains(span.start, span.length)))
+        invalid("A stale snapshot cannot restore a released chunk.");
+    }
     const preparedText = new FugueText();
     if (snapshot.textCheckpoint) preparedText.loadCheckpoint(snapshot.textCheckpoint);
+    if (replay) this.released.delete(snapshot.chunkId);
     const state = this.chunk(snapshot.chunkId); state.text = preparedText;
     this.sequence = Math.max(this.sequence, snapshot.versionVector[this.actor.actorId] ?? 0);
     if (snapshot.textCheckpoint) {
@@ -270,7 +300,8 @@ export class DocumentKernelState implements DocumentKernel {
       for (const run of snapshot.textCheckpoint.runs) { const length = run.length ?? run.text.length; state.textSeen.add(run.start, length); state.seen.add(run.start, length); }
       for (const span of snapshot.textCheckpoint.seen) { state.compactedSeen.add(span.start, span.length); state.seen.add(span.start, span.length); this.received.add(span.start, span.length); if (span.start.actor === this.actor.actorId) this.sequence = Math.max(this.sequence, span.start.seq + span.length - 1); }
     }
-    this.applyDecodedRemoteOps(snapshot.operations);
+    this.apply(snapshot.operations, false, replay);
+    if (clean) state.baseSize = state.operations.size;
   }
   manageSuggestionBranch(command: SuggestionBranchCommand): KernelApplyResult {
     if (this.actor.actorKind === "agent") invalid("Only a human/system actor can decide suggestions.");

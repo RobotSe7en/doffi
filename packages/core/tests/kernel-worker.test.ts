@@ -255,3 +255,28 @@ it("Wave 0 scopes Worker object subtrees, exact cells and five definition kinds 
     expect(load).not.toHaveBeenCalled();
   } finally { await client.dispose(); server.dispose(); }
 });
+
+it("evicts only clean bases, keeps received identities and rehydrates exactly once over RPC", async () => {
+  const [a, b] = channel(), engine = createKernelEngine({ actorId: "reader" }), server = createKernelWorkerServer(b, engine);
+  const client = createKernelClient({ actorId: "reader", createWorker: () => a });
+  try {
+    await client.openPackage(manifest());
+    const base = createDocumentKernel({ actorId: "source" });
+    base.insertText("one", 0, "甲乙");
+    base.insertText("two", 0, "丙");
+    const bytes = () => encodeChunkSnapshot(base.exportChunk("one"));
+    await client.loadChunk("one", bytes());
+    await client.loadChunk("two", encodeChunkSnapshot(base.exportChunk("two")));
+    const save = vi.spyOn(engine, "exportChunkSnapshot");
+    expect(await client.releaseChunk("one")).toBe(true);
+    expect(await client.releaseChunk("one")).toBe(false);
+    expect((await client.applyLocalOps([])).versionVector).toEqual({ source: 3 });
+    await expect(client.querySemanticSlice({ chunkIds: ["one"] })).rejects.toThrow();
+    await expect(client.loadChunk("one", encodeChunkSnapshot({ formatVersion: 2, chunkId: "one", operations: [], versionVector: {} }))).rejects.toThrow();
+    expect((await client.loadChunk("one", bytes())).text).toBe("甲乙");
+    expect(save).not.toHaveBeenCalled();
+    await client.applyRemoteFrame(encodeSyncFrame({ kind: "opBatch", operations: [base.insertText("one", 1, "编")] }));
+    expect(await client.releaseChunk("one")).toBe(false);
+    expect((await client.querySemanticSlice({ chunkIds: ["one", "two"] })).chunks.map(c => c.text)).toEqual(["甲编乙", "丙"]);
+  } finally { await client.dispose(); server.dispose(); }
+});

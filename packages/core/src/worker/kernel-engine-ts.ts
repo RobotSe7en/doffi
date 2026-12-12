@@ -50,6 +50,12 @@ class TypeScriptKernelEngine implements KernelEngine {
     if (!this.summary || this.registered.has(chunkId)) throw new DocumentError("InvalidOperation", "Open a package and register a new chunk identity.");
     this.registered.add(chunkId);
   }
+  async releaseChunk(chunkId: string): Promise<boolean> {
+    this.ready();
+    if (!this.loaded.has(chunkId) || !this.kernel.releaseChunk(chunkId)) return false;
+    this.loaded.delete(chunkId);
+    return true;
+  }
   async loadChunk(chunkId: string, bytes: Uint8Array): Promise<ChunkProjectionSnapshot> {
     this.ready(); const snapshot = decodeChunkSnapshot(bytes);
     if (snapshot.chunkId !== chunkId || this.summary && !this.registered.has(chunkId)) throw new DocumentError("InvalidDocument", "Chunk does not match the requested package entry.");
