@@ -3,6 +3,14 @@ import type { RibbonBindings } from "../ribbon-structure.js";
 export const presentationBindings: RibbonBindings = {
   commands: {
     newSlide: "add-slide",
+    slideSize: "slide-size",
+    slideBackground: "slide-background",
+    slideLayout: "slide-layout",
+    definitions: "definitions",
+    insertDateTime: "definitions",
+    zoom: "zoom",
+    preview: "preview",
+    insertChart: "insert-chart",
     insertTable: "insert-table-dialog",
     insertImage: "insert-image",
     insertTextBox: "insert-text",

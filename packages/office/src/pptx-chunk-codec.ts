@@ -1,7 +1,7 @@
 import { attachPptxMedia, detachPptxMedia, mediaOwner } from "./pptx-v3/media-codec.js";
 import { encodeUtf8, decodeUtf8 } from "./ooxml/codecs.js";
 import { replayPptxNativeResiduals } from "./pptx-v3/native-residual.js";
-import { assemblePresentationPackage, createDocumentKernel, createPresentationChunkPlan, decodeChunkManifest, encodeChunkManifest, encodeChunkSnapshot, openDocument, presentationStore, projectSlideChunk, readChunkPackage, readIndexedChunk, readPresentationStyles, setPresentationStyles, slideChunkAssetReferences, DocumentError } from "@doffi/core";
+import { assemblePresentationPackage, createDocumentKernel, createPresentationChunkPlan, decodeChunkManifest, encodeChunkManifest, encodeChunkSnapshot, openDocument, presentationStore, projectSlideChunk, readChunkPackage, readIndexedChunk, readPresentationStyles, slideChunkAssetReferences, DocumentError } from "@doffi/core";
 import type { AssetStreamProvider, ChunkManifest, ChunkStore, PresentationCasReference, PresentationNativeResidual, SlideChunkView } from "@doffi/core";
 import { importPptx } from "./pptx-import.js";
 import type { PptxImportOptions } from "./pptx-import.js";
@@ -73,7 +73,7 @@ export async function exportChunkedPackageToPptx(store: ChunkStore & AssetStream
         kernel.loadChunk(snapshot);
         views.push(projectSlideChunk(kernel.projectChunk(descriptor.chunkId), sourceStyles));
     }
-    const styles = setPresentationStyles(sourceStyles.tokens, sourceStyles.themeCss, { ...sourceStyles.presentation, assets: { ...sourceStyles.presentation.assets, ...Object.fromEntries(views.flatMap(slideChunkAssetReferences).map(ref => [ref.path, ref])) } }), files = new Map(assemblePresentationPackage(manifest.documentId, styles, views)), declared = JSON.parse(decodeUtf8(files.get("manifest.json")!)) as {
+    const styles = { ...sourceStyles, presentation: { ...sourceStyles.presentation, assets: { ...sourceStyles.presentation.assets, ...Object.fromEntries(views.flatMap(slideChunkAssetReferences).map(ref => [ref.path, ref])) } } }, files = new Map(assemblePresentationPackage(manifest.documentId, styles, views)), declared = JSON.parse(decodeUtf8(files.get("manifest.json")!)) as {
         assets: {
             path: string;
         }[];

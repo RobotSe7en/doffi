@@ -28,6 +28,7 @@ export type PresentationSourceNode = {
 };
 export interface SlideChunkDescriptor {
     readonly commentCount?: number;
+    readonly notesMasterId?: string;
     readonly chunkId: string;
     readonly slideId: string;
     readonly rootNodeId: string;
@@ -58,6 +59,7 @@ export interface PresentationSharedData {
     };
 }
 export interface PresentationStyles {
+    readonly backgrounds?: ReadonlyMap<string, import("./definitions.js").PresentationBackground>;
     readonly tokens: ChunkStyleTokens;
     readonly themeCss: string;
     readonly presentation: PresentationSharedData;

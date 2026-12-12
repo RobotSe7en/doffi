@@ -45,7 +45,22 @@ function release(source: HTMLCanvasElement | ImageBitmap): void { if ("close" in
 export function paintPresentationV3Thumbnail(canvas: HTMLCanvasElement, scene: PresentationV3Scene, imageSource?: PresentationThumbnailStripOptions["imageSource"]): void {
   const context = canvas.getContext("2d"); if (!context) throw new DocumentError("UnsupportedFeature", "A standard 2D canvas is required.");
   context.clearRect(0, 0, canvas.width, canvas.height); context.save(); context.scale(canvas.width / scene.width, canvas.height / scene.height);
-  const background = scene.resolver.get(scene.source); context.fillStyle = background["--office-fill-color"] ?? "white"; context.fillRect(0, 0, scene.width, scene.height);
+  const background = scene.resolver.get(scene.source);
+  context.fillStyle = background["--office-fill-color"] ?? "white";
+  if (background["--office-fill-kind"] === "linear") {
+    const angle = Number(background["--office-fill-angle"] ?? 0) * Math.PI / 180;
+    const x = scene.width / 2, y = scene.height / 2, length = Math.abs(Math.cos(angle) * x) + Math.abs(Math.sin(angle) * y);
+    const dx = Math.cos(angle) * length, dy = Math.sin(angle) * length;
+    const gradient = context.createLinearGradient(x - dx, y - dy, x + dx, y + dy);
+    for (let i = 0; i < Math.min(1024, Number(background["--office-fill-stop-count"])); i++) {
+      const prefix = "--office-fill-stop-" + i;
+      gradient.addColorStop(Math.min(1, Math.max(0, Number(background[prefix + "-position"]) || 0)), background[prefix + "-color"] ?? "white");
+    }
+    context.fillStyle = gradient;
+  }
+  context.fillRect(0, 0, scene.width, scene.height);
+  const picture = scene.background && imageSource?.(scene.background.sha256);
+  if (picture) context.drawImage(picture, 0, 0, scene.width, scene.height);
   const paint = (object: PresentationV3SceneObject): void => {
     const { geometry: g, definition, node } = object, style = scene.resolver.get(object.source);
     if (node.attributes["data-office-hidden"] === "true") return;

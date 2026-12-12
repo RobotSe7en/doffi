@@ -301,6 +301,55 @@ export class PresentationKernelSession {
         const edit = parseDefinition(change);
         return this.getSlides().filter(s => definitionAffects(edit, this.styles, s)).map(s => s.chunkId);
     }
+    async setSlideImageBackground(chunkId: string, bytes: Uint8Array, mimeType: string, all = false, options: KernelOpOptions = {}): Promise<void> {
+        if (!mimeType.startsWith("image/")) fail("A background requires an image.");
+        validatePresentationMedia(bytes, mimeType);
+        const stored = await this.store.putAsset(bytes, mimeType);
+        const path = "assets/" + stored.sha256 + "." + (mimeType === "image/jpeg" ? "jpg" : mimeType.slice(6));
+        await this.edit(async tx => {
+            const view = await this.ensure(chunkId), shared = this.baseStyles.presentation;
+            this.baseStyles = { ...this.baseStyles, presentation: { ...shared, assets: { ...shared.assets, [path]: { ...stored, path, mimeType } } } };
+            const edit = parseDefinition({ kind: "background", ...(!all ? { chunkId } : {}), background: { kind: "image", path } });
+            tx.set(chunkId, view.descriptor.rootNodeId, definitionPrefix + this.id("def"), presentationValue(edit));
+        }, options);
+    }
+    setNotesPlacement(chunkId: string, changes: { readonly notesMasterId?: string | null; readonly geometry?: Pick<PresentationGeometry, "x" | "y" | "width" | "height"> }, options: KernelOpOptions = {}): Promise<void> {
+        return this.edit(async tx => {
+            const view = await this.ensure(chunkId), stories = (view.records.stories ?? []) as unknown as PresentationMetadata["stories"];
+            const notes = stories.find(s => s.kind === "notes");
+            if (!notes || notes.kind !== "notes" || !notes.bodyNodeId) throw new DocumentError("InvalidOperation", "Add notes before changing their placement.");
+            if (changes.notesMasterId !== undefined) {
+                const next = { ...notes };
+                if (changes.notesMasterId === null) delete next.notesMasterId;
+                else {
+                    if (!this.styles.presentation.metadata.presentation.notesMasters.some(n => n.notesMasterId === changes.notesMasterId)) fail("Unknown notes master.");
+                    next.notesMasterId = changes.notesMasterId;
+                }
+                tx.set(chunkId, view.descriptor.rootNodeId, "record:stories", presentationValue(stories.map(story => story === notes ? next : story)));
+                const descriptor = { ...view.descriptor };
+                if (changes.notesMasterId === null) delete descriptor.notesMasterId;
+                else descriptor.notesMasterId = changes.notesMasterId;
+                tx.set(chunkId, descriptor.rootNodeId, "slide", presentationValue(descriptor));
+            }
+            for (const [key, value] of Object.entries(changes.geometry ?? {})) {
+                if (!["x", "y", "width", "height"].includes(key) || !Number.isFinite(value) || (["width", "height"].includes(key) && value <= 0)) fail("Invalid notes placement.");
+                tx.set(chunkId, notes.bodyNodeId, key, value);
+            }
+        }, options);
+    }
+    setSlideOptions(chunkId: string, changes: Pick<Partial<SlideChunkDescriptor["slide"]>, "layoutId" | "hidden" | "showMasterShapes" | "name">, options: KernelOpOptions = {}): Promise<void> {
+        return this.edit(async tx => {
+            if (!changes || !Object.keys(changes).length) fail("Missing slide settings.");
+            for (const [key, value] of Object.entries(changes)) {
+                if (key === "layoutId") {
+                    if (!this.styles.presentation.metadata.presentation.layouts.some(l => l.layoutId === value)) fail("Unknown slide layout.");
+                } else if (key === "name" && typeof value === "string") validText(value);
+                else if (!["hidden", "showMasterShapes"].includes(key) || typeof value !== "boolean") fail("Invalid slide setting.");
+            }
+            const { descriptor } = await this.ensure(chunkId);
+            tx.set(chunkId, descriptor.rootNodeId, "slide", presentationValue({ ...descriptor, slide: { ...descriptor.slide, ...changes } }));
+        }, options);
+    }
     editDefinition(chunkId: string, change: PresentationDefinitionEdit, options: KernelOpOptions = {}): Promise<void> {
         return this.edit(async tx => {
             const edit = parseDefinition(change);
@@ -332,19 +381,19 @@ export class PresentationKernelSession {
             changed = true;
         }
         const changesCatalog = operations.some(({ branchId, payload: p }) => branchId === "main"
-            && (p.kind === "tree-delete" || p.kind === "tree-create" || p.kind === "map-set" && p.key === "slidePosition"));
+            && (p.kind === "tree-delete" || p.kind === "tree-create" || p.kind === "map-set" && (p.key === "slidePosition" || p.key === "slide")));
         const slides = !changesCatalog ? this.styles.presentation.slides : this.styles.presentation.slides.map(slide => {
             let next = slide;
             for (const op of chunks.get(slide.chunkId) ?? [])
                 if (op.branchId === "main") {
-                    const p = op.payload, field = p.kind === "map-set" && p.nodeId === slide.rootNodeId && p.key === "slidePosition" ? "position" : (p.kind === "tree-delete" || p.kind === "tree-create") && p.nodeId === slide.rootNodeId ? "deleted" : undefined;
+                    const p = op.payload, field = p.kind === "map-set" && p.nodeId === slide.rootNodeId && p.key === "slide" ? "slide" : p.kind === "map-set" && p.nodeId === slide.rootNodeId && p.key === "slidePosition" ? "position" : (p.kind === "tree-delete" || p.kind === "tree-create") && p.nodeId === slide.rootNodeId ? "deleted" : undefined;
                     if (!field)
                         continue;
                     const id = `${slide.chunkId}:${field}`, prior = this.catalogClocks.get(id);
                     if (prior && compareOperations(prior, op) >= 0)
                         continue;
                     this.catalogClocks.set(id, op);
-                    next = field === "position" ? { ...next, position: String((p as {
+                    next = field === "slide" && p.kind === "map-set" ? { ...next, ...(p.value as unknown as SlideChunkDescriptor), position: next.position, ...(next.deleted !== undefined ? { deleted: next.deleted } : {}) } : field === "position" ? { ...next, position: String((p as {
                             value: KernelValue;
                         }).value) } : { ...next, deleted: p.kind === "tree-create" ? false : (p as {
                             deleted: boolean;
@@ -1474,7 +1523,7 @@ export class PresentationKernelSession {
                 const bytes = await this.client.exportChunkSnapshot(id);
                 await this.store.commitChunkSnapshot(id, bytes, this.clock);
             }
-            const slides = this.styles.presentation.slides.map(s => this.loaded.get(s.chunkId)?.view.descriptor ?? s), assets = { ...this.styles.presentation.assets };
+            const slides = this.styles.presentation.slides.map(s => this.loaded.get(s.chunkId)?.view.descriptor ?? s), assets = { ...this.baseStyles.presentation.assets };
             for (const { view } of this.loaded.values())
                 for (const node of view.nodes.values())
                     if (node.properties.asset) {

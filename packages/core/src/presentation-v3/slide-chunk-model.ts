@@ -34,7 +34,8 @@ export function createPresentationChunkPlan(model: ContentDocumentModel, options
         for (const child of node.childNodes)
             visit(child); };
     visit(tree);
-    const slides: SlideChunkDescriptor[] = p.slides.map((slide, i) => ({ chunkId: `slide.${i}`, slideId: slide.slideId, rootNodeId: slide.rootNodeId, slide, position: importPosition(i) }));
+    const notesMasters = new Map(p.stories.flatMap(s => s.kind === "notes" && s.notesMasterId ? [[s.slideId, s.notesMasterId] as const] : []));
+    const slides: SlideChunkDescriptor[] = p.slides.map((slide, i) => ({ chunkId: `slide.${i}`, slideId: slide.slideId, rootNodeId: slide.rootNodeId, slide, ...(notesMasters.has(slide.slideId) ? { notesMasterId: notesMasters.get(slide.slideId)! } : {}), position: importPosition(i) }));
     const owners = new Map<string, string>(), work = new Map<string, Tree.Element[]>(), scoped = new Set<string>(), allPageNodes = new Set<string>();
     const collect = (node: Tree.Node, ids: Set<string>): void => { if (element(node) && nodeId(node))
         ids.add(nodeId(node)!); if ("childNodes" in node)

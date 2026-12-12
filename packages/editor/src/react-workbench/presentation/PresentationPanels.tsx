@@ -1,3 +1,4 @@
+import { PresentationDefinitionEditor, type DefinitionPage } from "./PresentationDefinitionEditor.js";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactElement, ReactNode } from "react";
 import { DocumentError } from "@doffi/core";
@@ -17,6 +18,7 @@ export interface PresentationPanelHandle {
   toggleComments(force?: boolean): void;
   focusInspector(): void;
   focusChartData(): void;
+  openSettings(page: DefinitionPage): void;
   openTableDialog(): void;
   openChartDialog(): void;
   dispose(): void;
@@ -53,6 +55,7 @@ export function PresentationPanels({
     [mobileOpen, setMobileOpen] = useState(false),
     [notesOpen, setNotesOpen] = useState(false),
     notesVisible = useRef(false),
+    [settings, setSettings] = useState<{ page: DefinitionPage; chunkId: string } | null>(null),
     [tableRequest, setTableRequest] = useState<TableRequest | null>(null),
     [chartRequest, setChartRequest] = useState<ChartSource | null>(null),
     chartSubmit = useRef<(() => Promise<void>) | null>(null);
@@ -101,12 +104,16 @@ export function PresentationPanels({
     setMobileOpen(false);
     setTableRequest(null);
     setChartRequest(null);
+    const pitch = (small: boolean): number => {
+      const size = runtime.editor.session.getStyles().presentation.metadata.presentation.size;
+      return Math.max(small ? 80 : 100, Math.round((small ? 68 : 102) * size.height / size.width) + 23);
+    };
     const r = runtime,
       document = rail.current.ownerDocument,
       narrow = document.defaultView!.matchMedia("(max-width: 1100px)"),
       strip = new PresentationThumbnailStrip(rail.current, r.editor.session, {
         width: narrow.matches ? 68 : 102,
-        pitch: narrow.matches ? 80 : 100,
+        pitch: pitch(narrow.matches),
         maxEntries: 64,
         maxBytes: 24000000,
         onSelect: (id) => {
@@ -149,7 +156,7 @@ export function PresentationPanels({
             (() => {
               const source = catalog.get(slide.chunkId);
               return source
-                ? source.name + (source.hidden ? "（隐藏）" : "")
+                ? (source.name ?? slide.title) + (source.hidden ? "（隐藏）" : "")
                 : slide.title || "幻灯片";
             })();
         if (caption && caption.textContent !== title)
@@ -162,7 +169,7 @@ export function PresentationPanels({
         else delete item.dataset.commentCount;
       }
     };
-    const resizeStrip = (): void => { void strip.setViewport(narrow.matches ? 68 : 102,narrow.matches ? 80 : 100).then(decorate).catch(r.report); };
+    const resizeStrip = (): void => { void strip.setViewport(narrow.matches ? 68 : 102,pitch(narrow.matches)).then(decorate).catch(r.report); };
     narrow.addEventListener("change",resizeStrip);
     const observer = new document.defaultView!.MutationObserver(decorate);
     observer.observe(strip.element, { childList: true, subtree: true });
@@ -180,6 +187,10 @@ export function PresentationPanels({
     };
     const handle: PresentationPanelHandle = {
       ready: strip.ready.then(decorate),
+      openSettings(page) {
+        const chunkId = r.editor.stage.activeChunkId;
+        if (chunkId) setSettings({ page, chunkId });
+      },
       get commentsVisible() {
         return commentsVisible.current;
       },
@@ -352,6 +363,7 @@ export function PresentationPanels({
         </div>
         <PresentationComments key={chunkId} runtime={runtime} unavailable={unavailable} commentsOpen={commentsOpen} />
       </aside>
+      {runtime && settings && <PresentationDefinitionEditor initial={settings.page} runtime={runtime} chunkId={settings.chunkId} close={() => setSettings(null)} />}
       {runtime && tableRequest && (
         <TableDialog
           key={tableRequest.id}

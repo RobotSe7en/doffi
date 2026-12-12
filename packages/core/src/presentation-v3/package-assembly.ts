@@ -1,3 +1,4 @@
+import { presentationSlideSurface } from "./definitions.js";
 import { DocumentError } from "../errors.js";
 import { encode } from "../document/package.js";
 import { escapeHtmlWithCr as escapeHtml } from "../internal/html-utils.js";
@@ -39,7 +40,7 @@ export function assemblePresentationPackage(documentId: string, styles: Presenta
             if (inserted)
                 return "";
             inserted = true;
-            return ordered.flatMap(v => v.roots.map(n => slideNodeHtml(n, v.projection))).join("");
+            return ordered.flatMap(v => v.roots.map(n => slideNodeHtml(presentationSlideSurface(styles, v.chunkId, n), v.projection))).join("");
         }
         const attributes = Object.entries(node.attributes).map(([k, v]) => ` ${k}="${escapeHtml(v)}"`).join("");
         return `<${node.tagName}${attributes}>` + (["br", "img", "hr", "meta", "link", "wbr"].includes(node.tagName) ? "" : node.children.map(source).join("") + `</${node.tagName}>`);

@@ -1,3 +1,4 @@
+import { presentationSlideSurface } from "@doffi/core";
 import { DocumentError, SourceStyleResolver, DEFAULT_DOCUMENT_READ_LIMITS, readPresentationGeometry, matchPresentationPlaceholder } from "@doffi/core";
 import type { DeepReadonly, PresentationCasReference, PresentationGeometry, PresentationMetadata, PresentationObject, PresentationStyles, PresentationSourceNode, SlideChunkView, SlideNodeView, SourceStyleNode } from "@doffi/core";
 
@@ -63,7 +64,7 @@ export class PresentationV3SceneBuilder {
     }
     const metadata = this.currentStyles.presentation.metadata.presentation, layout = metadata.layouts.find(l => l.layoutId === view.descriptor.slide.layoutId), master = metadata.masters.find(m => m.masterId === layout?.masterId);
     if (!layout || !master) throw new DocumentError("InvalidDocument", "The slide layout or master is missing.");
-    const theme = metadata.themes.find(t => t.themeId === master.themeId), masterNode = this.templates.get(master.rootNodeId), layoutNode = this.templates.get(layout.rootNodeId), slideNode = view.nodes.get(view.descriptor.rootNodeId);
+    const theme = metadata.themes.find(t => t.themeId === master.themeId), masterNode = this.templates.get(master.rootNodeId), layoutNode = this.templates.get(layout.rootNodeId), rawSlide = view.nodes.get(view.descriptor.rootNodeId), slideNode = rawSlide && presentationSlideSurface(styles, view.chunkId, rawSlide);
     if (!masterNode || !layoutNode || !slideNode) throw new DocumentError("InvalidDocument", "The slide source definitions are missing.");
     const objects = new Map([...metadata.objects, ...view.objects].map(o => [o.nodeId, o])), sources = new Map<string, SourceStyleNode>();
     const withTheme = (node: SlideNodeView): Readonly<Record<string, string>> => ({ ...node.attributes, class: [node.attributes.class, theme?.cssClass].filter(Boolean).join(" ") });
@@ -118,7 +119,8 @@ export class PresentationV3SceneBuilder {
         inherited.push(build(node, true, rootSource, node.parentId === layout.rootNodeId ? [prototype(masterNode, definition, "master")].filter((n): n is SlideNodeView => !!n) : []));
       }
     }
-    const backgroundNode = [slideNode, layoutNode, masterNode].map(surface => surface.children.find(child => child.tagName === "img" && child.attributes["data-office-background-image"] === "true")).find((node): node is SlideNodeView => !!node);
+    const explicit = styles.backgrounds?.has(view.chunkId) || styles.backgrounds?.has("*");
+    const backgroundNode = (explicit ? [slideNode] : [slideNode, layoutNode, masterNode]).map(surface => surface.children.find(child => child.tagName === "img" && child.attributes["data-office-background-image"] === "true")).find((node): node is SlideNodeView => !!node);
     const background = backgroundNode ? backgroundNode.properties.asset as unknown as PresentationCasReference | undefined ?? this.currentStyles.presentation.assets[backgroundNode.attributes.src ?? ""] : undefined;
     const own = surface(slideNode).map(node => { const definition = objects.get(node.nodeId)!; return build(node, false, rootSource,
       [prototype(masterNode, definition, "master"), prototype(layoutNode, definition, "layout")].filter((n): n is SlideNodeView => !!n)); });

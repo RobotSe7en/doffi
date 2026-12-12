@@ -767,6 +767,23 @@ export function createPresentationRuntime(
       enabled: () => !state?.presenting,
       run: () => startSlideShow(true),
     },
+    command("slide-size", "幻灯片大小", () => panels?.openSettings("size")),
+    command("slide-background", "设置背景格式", () => panels?.openSettings("background")),
+    command("slide-layout", "幻灯片版式", () => panels?.openSettings("layout")),
+    command("definitions", "母版和占位符", () => panels?.openSettings("template")),
+    command("zoom", "缩放", () => panels?.openSettings("zoom"), false),
+    command("preview", "普通视图", async () => { await current().finishTextEdit(); current().select([]); current().stage.setZoom(); panels?.toggleComments(false); }, false),
+    ...["Office 主题","Helena","拱道","Modulo","社论","红利","障子","沙丘"].map((name, index) =>
+      command("presentation-theme:" + name, name, async () => {
+        const chunkId = current().stage.activeChunkId!;
+        const p = session.getStyles().presentation.metadata.presentation;
+        const layout = p.layouts.find(l => l.layoutId === session.getSlide(chunkId)?.descriptor.slide.layoutId);
+        const themeId = p.masters.find(m => m.masterId === layout?.masterId)!.themeId;
+        const accent1 = ["#4472c4","#17736e","#245a85","#ad3873","#334155","#ae4149","#50513f","#b5783a"][index]!;
+        const accent2 = ["#ed7d31","#e3ad42","#c95e34","#824b99","#0f766e","#a67853","#b56756","#4f766b"][index]!;
+        await session.editDefinition(chunkId, { kind: "theme", themeId, colors: { accent1, accent2 },
+          fonts: { "major-ascii": index % 2 ? "Georgia" : "Aptos Display", "minor-ascii": index % 2 ? "Arial" : "Aptos" } });
+      })),
     command("fit", "幻灯片适应窗口", () => current().stage.setZoom(), false),
   ];
 
