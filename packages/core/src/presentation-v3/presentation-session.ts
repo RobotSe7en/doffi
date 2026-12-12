@@ -523,7 +523,10 @@ export class PresentationKernelSession {
             nodes.set(node.nodeId, { nodeId: node.nodeId, tagName: node.tagName, parentNodeId: node.parentId, attributes, childNodeIds: node.children.map(c => c.nodeId), text: node.text ?? "", html: "" });
         }
         const p = this.styles.presentation.metadata.presentation;
-        return presentationTransforms({ ...p, slides: this.getSlides().map(s => s.slide), objects: [...p.objects, ...view.objects.map(object => { const edits = changes.filter(op => op.payload.kind === "map-set" && op.payload.nodeId === object.nodeId && op.payload.key === "object"); const last = edits[edits.length - 1]; return last?.payload.kind === "map-set" ? last.payload.value as unknown as typeof object : object; })] }, { peekNode: id => nodes.get(id) });
+        // The active chunk owns its notes placeholders and their story roots.
+        // Geometry resolution indexes every placeholder, even on a body drag.
+        const stories = (view.records.stories ?? []) as unknown as PresentationMetadata["stories"];
+        return presentationTransforms({ ...p, slides: this.getSlides().map(s => s.slide), stories: [...p.stories, ...stories], objects: [...p.objects, ...view.objects.map(object => { const edits = changes.filter(op => op.payload.kind === "map-set" && op.payload.nodeId === object.nodeId && op.payload.key === "object"); const last = edits[edits.length - 1]; return last?.payload.kind === "map-set" ? last.payload.value as unknown as typeof object : object; })] }, { peekNode: id => nodes.get(id) });
     }
     private updateConnectors(tx: SlideTransaction, chunkId: string, changedId: string): void {
         const view = this.loadedChunk(chunkId).view, transforms = this.transforms(chunkId, tx.operations);

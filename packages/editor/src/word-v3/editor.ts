@@ -274,6 +274,12 @@ export class WordV3Editor {
     const task = this.refreshQueue.then(async () => {
       if (this.disposed) return;
       if (this.input.composing || this.editing || this.pins.has("table-drag")) { this.paint(); return; }
+      // A committed command consumes the change notification immediately.
+      // Later mutations can still schedule their own frame during measurement.
+      if (this.scheduled !== undefined) {
+        this.canvas.element.ownerDocument.defaultView!.cancelAnimationFrame(this.scheduled);
+        this.scheduled = undefined;
+      }
       const ids = [...this.dirty]; this.dirty.clear();
       let decorated = false;
       if (ids.length) {

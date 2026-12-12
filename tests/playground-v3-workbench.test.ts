@@ -9,6 +9,7 @@ import { resolve } from "node:path";
 import { resolveLocalBrowserExecutable } from "../scripts/playwright.mjs";
 import { InMemoryChunkStore, InMemoryWorkbookChunkStore, createWordKernelSession, createWorkbookKernelSession, createPresentationKernelSession } from "@doffi/core";
 import { importDocxToChunkedPackage, importXlsxToChunkedPackage, importPptxToChunkedPackage } from "@doffi/office";
+import { readDocumentZip, writeOpcZip } from "../packages/office/src/document-zip.js";
 import { tinyPng } from "./tiny-png.js";
 
 const repository = fileURLToPath(new URL("../", import.meta.url));
@@ -48,6 +49,83 @@ it.each([
     await expect.poll(async()=>({enabled:await page.locator(".wb-open").isEnabled(),alerts:await page.getByRole("alert").allTextContents(),errors}),{timeout:10000}).toEqual({enabled:true,alerts:[],errors:[]});
     expect(errors).toEqual([]);
   } finally {await page.close();}
+});
+
+it("keeps the first two thumbnails clickable while the slide actions are visible", async () => {
+  const { page, errors } = await open("PPT");
+  try {
+    const nav = page.locator(".presentation-v3-thumbnails");
+    await page.getByLabel("Presentation v3 打开 PPTX", { exact: true }).setInputFiles(resolve(repository, "examples/pptx/13-multi-slide.pptx"));
+    await expect.poll(() => page.locator(".wb-title-heading h1").textContent()).toBe("13-multi-slide.pptx");
+    const actions = page.locator(".wb-ppt-rail-actions");
+    for (const index of [2, 1]) {
+      const button = nav.getByRole("button", { name: "幻灯片 " + index, exact: true });
+      await button.hover();
+      await expect.poll(() => actions.evaluate(element => getComputedStyle(element).opacity)).toBe("1");
+      await button.click({ timeout: 3000 });
+      await expect.poll(() => button.getAttribute("aria-current")).toBe("true");
+    }
+    expect(errors).toEqual([]);
+  } finally { await page.close(); }
+});
+
+it("drags and undoes a slide object when its imported notes also contain placeholders", async () => {
+  const { page, errors } = await open("PPT");
+  try {
+    await page.getByLabel("Presentation v3 打开 PPTX", { exact: true }).setInputFiles(resolve(repository, "examples/pptx/13-multi-slide.pptx"));
+    await expect.poll(() => page.locator(".wb-title-heading h1").textContent()).toBe("13-multi-slide.pptx");
+    await page.locator(".wb-open:enabled").waitFor({ timeout: 10000 });
+    const body = page.locator(".presentation-v3-slide .presentation-v3-text").first();
+    await body.waitFor();
+    const start = await body.boundingBox();
+    if (!start) throw new Error("The body text object is not visible");
+    const x = start.x + start.width / 2, y = start.y + start.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 24, y + 12, { steps: 4 });
+    await page.mouse.up();
+    const undo = quickAction(page, "撤销");
+    await expect.poll(() => undo.isEnabled()).toBe(true);
+    const offset = () => body.evaluate((element, left) => element.getBoundingClientRect().left - left, start.x);
+    await expect.poll(offset).toBeCloseTo(24, 0);
+    await undo.click();
+    await expect.poll(offset).toBeCloseTo(0, 0);
+    expect(await page.getByRole("alert").allTextContents()).toEqual([]);
+    expect(errors).toEqual([]);
+  } finally { await page.close(); }
+});
+
+it("opens a PPTX with a handout master in the Playground and preserves it on download", async () => {
+  const parts = new Map(readDocumentZip(await readFile(resolve(repository, "examples/pptx/01-rich-text.pptx"))));
+  const encoder = new TextEncoder(), decoder = new TextDecoder();
+  const relationships = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+  const insert = (path: string, before: string, xml: string) => {
+    const source = decoder.decode(parts.get(path));
+    expect(source).toContain(before);
+    parts.set(path, encoder.encode(source.replace(before, xml + before)));
+  };
+  insert("ppt/presentation.xml", "<p:sldIdLst>", '<p:handoutMasterIdLst><p:handoutMasterId r:id="print"/></p:handoutMasterIdLst>');
+  insert("ppt/_rels/presentation.xml.rels", "</Relationships>", `<Relationship Id="print" Type="${relationships}/handoutMaster" Target="print/print.xml"/>`);
+  insert("[Content_Types].xml", "</Types>", '<Override PartName="/ppt/print/print.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.handoutMaster+xml"/>');
+  parts.set("ppt/print/print.xml", encoder.encode('<p:handoutMaster xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree/></p:cSld></p:handoutMaster>'));
+  parts.set("ppt/print/_rels/print.xml.rels", encoder.encode(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="theme" Type="${relationships}/theme" Target="../theme/theme1.xml"/></Relationships>`));
+  const buffer = Buffer.from(writeOpcZip(parts));
+  const empty = () => new InMemoryChunkStore({ formatVersion: 2, documentId: "handout", kind: "presentation", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
+  await expect(importPptxToChunkedPackage(buffer, empty(), { documentId: "handout" })).rejects.toThrow(/handout/i);
+  const { page, errors } = await open("PPT");
+  try {
+    await page.getByLabel("Presentation v3 打开 PPTX", { exact: true }).setInputFiles({ name: "handout.pptx", mimeType: "application/octet-stream", buffer });
+    await expect.poll(() => page.locator(".wb-title-heading h1").textContent()).toBe("handout.pptx");
+    await page.locator(".wb-open:enabled").waitFor({ timeout: 10000 });
+    await page.locator(".presentation-v3-slide .presentation-v3-text").first().waitFor();
+    const bytes = await download(page, "PPTX");
+    await importPptxToChunkedPackage(bytes, empty(), { documentId: "handout", mode: "compatible" });
+    const saved = readDocumentZip(bytes);
+    expect(decoder.decode(saved.get("ppt/_rels/presentation.xml.rels"))).toContain(relationships + "/handoutMaster");
+    expect([...saved.values()].some(part => decoder.decode(part).includes("<p:handoutMaster "))).toBe(true);
+    expect(await page.getByRole("alert").allTextContents()).toEqual([]);
+    expect(errors).toEqual([]);
+  } finally { await page.close(); }
 });
 
 it("keeps homepage navigation and GitHub clickable and announces one file error",async()=>{

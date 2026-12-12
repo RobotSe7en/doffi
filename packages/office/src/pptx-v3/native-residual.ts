@@ -5,6 +5,7 @@ import { readDocumentZip, writeOpcZip } from "../document-zip.js";
 import type { PptxExportOptions } from "../pptx-export.js";
 import { A, P, R, PKG, attr, child, elements, setXmlAttr, xml } from "../ooxml/xml.js";
 import type { XmlNode } from "../ooxml/xml.js";
+import { relationshipPartPath, resolveResourcePath } from "../ooxml/opc-paths.js";
 import { serializeXml } from "../ooxml/serialize.js";
 import { escapeXmlAttr } from "../ooxml/xml-escape.js";
 const CT = "http://schemas.openxmlformats.org/package/2006/content-types";
@@ -18,6 +19,12 @@ interface Surface {
     readonly objects: ReadonlyMap<string, number>;
 }
 const unsupported = (message: string): never => { throw new DocumentError("UnsupportedFeature", message); };
+function cloneXmlNode(node: XmlNode): XmlNode {
+    return {
+        ...node, attrs: new Map(node.attrs), namespaces: { ...node.namespaces },
+        content: node.content.map(item => typeof item === "string" ? item : cloneXmlNode(item)),
+    };
+}
 /** Replays validated, relationship-free native fragments after the single native
  * mapper. The temporary export model omits those fragments, never their bytes. */
 export function replayPptxNativeResiduals(bytes: Uint8Array, model: ContentDocumentModel, fragments: readonly Fragment[], options: PptxExportOptions): Uint8Array {
@@ -125,34 +132,54 @@ export function replayPptxNativeResiduals(bytes: Uint8Array, model: ContentDocum
             const index = p.themes.findIndex(t => t.themeId === fragment.ownerId);
             if (index < 0)
                 return unsupported("A residual theme no longer exists.");
-            const root = read(`ppt/theme/theme${index + 1}.xml`);
-            if (fragment.feature === "theme-defaults") {
-                replace(root, detached);
-                continue;
+            const parts = new Set([`ppt/theme/theme${index + 1}.xml`]);
+            for (const [j, master] of p.notesMasters.entries()) {
+                if (master.themeId !== fragment.ownerId) continue;
+                const part = `ppt/notesMasters/notesMaster${j + 1}.xml`;
+                const rels = read(relationshipPartPath(part));
+                const theme = elements(rels, "Relationship", PKG).find(rel => attr(rel, "Type", "") === R + "/theme");
+                const target = attr(theme, "Target", "");
+                if (!target) return unsupported("A notes master theme relationship is missing.");
+                parts.add(resolveResourcePath(target, part));
             }
-            const current = child(child(root, "themeElements", A), "fmtScheme", A);
-            if (!current || detached.name !== "fmtScheme")
-                return unsupported("A theme format residual has an invalid root.");
             const offsets = new Map<string, number>();
-            for (const [kind, listName] of [["fillRef", "fillStyleLst"], ["lnRef", "lnStyleLst"], ["effectRef", "effectStyleLst"], ["background", "bgFillStyleLst"]]) {
-                const native = child(detached, listName!, A), generated = child(current, listName!, A);
-                if (!native || !generated)
-                    return unsupported("A theme format list is incomplete.");
-                offsets.set(kind!, elements(native, undefined, A).length);
-                native.content.push(...generated.content);
-            }
-            replace(child(root, "themeElements", A)!, detached);
-            for (const surface of new Set(owners.values()))
-                if (surface.themeId === fragment.ownerId) {
-                    const rewrite = (n: XmlNode): void => { if (n.uri === A && offsets.has(n.name)) {
-                        const value = Number(attr(n, "idx", ""));
-                        if (Number.isFinite(value) && value > 0)
-                            setXmlAttr(n, " idx", String(value + (n.name === "fillRef" && value >= 1000 ? offsets.get("background")! : offsets.get(n.name)!)));
-                    } for (const c of n.content)
-                        if (typeof c !== "string")
-                            rewrite(c); };
-                    rewrite(read(surface.part));
+            for (const part of parts) {
+                // Parse and charge the native fragment once. Each exported part
+                // appends its own generated lists to a fresh copy.
+                const root = read(part), copy = cloneXmlNode(detached);
+                if (fragment.feature === "theme-defaults") {
+                    replace(root, copy);
+                    continue;
                 }
+                const theme = child(root, "themeElements", A), current = child(theme, "fmtScheme", A);
+                if (!theme || !current || copy.name !== "fmtScheme")
+                    return unsupported("A theme format residual has an invalid root.");
+                for (const [kind, listName] of [["fillRef", "fillStyleLst"], ["lnRef", "lnStyleLst"], ["effectRef", "effectStyleLst"], ["background", "bgFillStyleLst"]] as const) {
+                    const native = child(copy, listName, A), generated = child(current, listName, A);
+                    if (!native || !generated)
+                        return unsupported("A theme format list is incomplete.");
+                    offsets.set(kind, elements(native, undefined, A).length);
+                    native.content.push(...generated.content);
+                }
+                replace(theme, copy);
+            }
+            if (fragment.feature === "theme-defaults") continue;
+            // Each surface references one logical theme even when PowerPoint
+            // requires that theme to be serialized into two independent parts.
+            const rewrite = (n: XmlNode): void => {
+                const background = n.uri === P && n.name === "bgRef";
+                if (background || n.uri === A && offsets.has(n.name)) {
+                    const value = Number(attr(n, "idx", ""));
+                    const fill = background || n.name === "fillRef";
+                    if (Number.isFinite(value) && value > 0 && !(fill && value === 1000)) {
+                        const kind = fill && value > 1000 ? "background" : background ? "fillRef" : n.name;
+                        setXmlAttr(n, " idx", String(value + offsets.get(kind)!));
+                    }
+                }
+                for (const c of n.content) if (typeof c !== "string") rewrite(c);
+            };
+            for (const surface of new Set(owners.values()))
+                if (surface.themeId === fragment.ownerId) rewrite(read(surface.part));
             continue;
         }
         if (fragment.feature === "handout-master" || fragment.feature === "handout-theme") {

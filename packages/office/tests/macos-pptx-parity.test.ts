@@ -1,7 +1,9 @@
 import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
-import { createPresentationKernelSession, InMemoryChunkStore } from "@doffi/core";
+import { A, P, R, PKG, attr, child, elements, xml } from "../src/ooxml/xml.js";
+import { relationshipPartPath, resolveResourcePath } from "../src/ooxml/opc-paths.js";
+import { DEFAULT_DOCUMENT_READ_LIMITS, createPresentationKernelSession, InMemoryChunkStore } from "@doffi/core";
 import { exportChunkedPackageToPptx, importPptxToChunkedPackage } from "../src/pptx-chunk-codec.js";
 
 // Microsoft PowerPoint 16.114.1 observations, 2026-11-25, 0c96afe3.
@@ -17,6 +19,82 @@ async function session(bytes: Uint8Array) {
 }
 
 describe("macOS PowerPoint parity through the current v3 Kernel and codec", () => {
+  it.each(["10-notes", "13-multi-slide"])("gives the notes master an independent theme part across two exports of %s", async name => {
+    let bytes: Uint8Array = await readFile(new URL("../../../examples/pptx/" + name + ".pptx", import.meta.url));
+    for (let pass = 0; pass < 2; pass++) {
+      const store = empty();
+      await importPptxToChunkedPackage(bytes, store, { documentId: "mac-ppt" });
+      bytes = (await exportChunkedPackageToPptx(store, { verifyReopen: true })).bytes;
+      const parts = unzipSync(bytes);
+      const theme = (path: string) => strFromU8(parts[path]!).match(/Target="\.\.\/(theme\/theme\d+\.xml)"/)?.[1];
+      const slide = theme("ppt/slideMasters/_rels/slideMaster1.xml.rels");
+      const notes = theme("ppt/notesMasters/_rels/notesMaster1.xml.rels");
+      expect(slide).toBeDefined();
+      expect(notes).toBeDefined();
+      expect(notes).not.toBe(slide);
+      expect(Object.keys(parts).filter(key => /^ppt\/theme\/theme\d+\.xml$/.test(key))).toHaveLength(2);
+      expect(strFromU8(parts["ppt/" + notes]!)).toBe(strFromU8(parts["ppt/" + slide]!));
+      expect(parts["ppt/notesSlides/notesSlide1.xml"]).toBeDefined();
+    }
+  });
+  it("replays native formats and defaults on both themes and shifts each surface reference once", async () => {
+    const parts = unzipSync(await readFile(new URL("../../../examples/pptx/10-notes.pptx", import.meta.url)));
+    const theme = "ppt/theme/theme1.xml";
+    const gradient = '<a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="000000"/></a:gs><a:gs pos="100000"><a:srgbClr val="FFFFFF"/></a:gs></a:gsLst><a:path path="circle"><a:fillToRect l="50000" t="50000" r="50000" b="50000"/></a:path></a:gradFill>';
+    const defaults = '<a:objectDefaults><a:spDef><a:spPr><a:solidFill><a:srgbClr val="00FF00"/></a:solidFill></a:spPr><a:bodyPr/><a:lstStyle/></a:spDef></a:objectDefaults>';
+    parts[theme] = strToU8(strFromU8(parts[theme]!)
+      .replace("<a:bgFillStyleLst>", "<a:bgFillStyleLst>" + gradient)
+      .replace("</a:theme>", defaults + "</a:theme>"));
+    const surfaces = ["slideMasters/slideMaster1", "slideLayouts/slideLayout1", "slides/slide1", "notesMasters/notesMaster1", "notesSlides/notesSlide1"];
+    const style = '<p:style><a:lnRef idx="2"><a:schemeClr val="accent1"/></a:lnRef><a:fillRef idx="1"><a:schemeClr val="accent2"/></a:fillRef><a:effectRef idx="0"><a:schemeClr val="accent3"/></a:effectRef><a:fontRef idx="minor"><a:schemeClr val="tx1"/></a:fontRef></p:style>';
+    const shape = '<p:sp><p:nvSpPr><p:cNvPr id="99" name="Theme shape"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>' + style + '</p:sp>';
+    for (const surface of surfaces) {
+      const key = "ppt/" + surface + ".xml";
+      parts[key] = strToU8(strFromU8(parts[key]!)
+        .replace("<p:spTree>", '<p:bg><p:bgRef idx="1002"><a:schemeClr val="accent4"/></p:bgRef></p:bg><p:spTree>')
+        .replace("</p:spTree>", shape + "</p:spTree>"));
+    }
+    let bytes: Uint8Array = zipSync(parts);
+    for (let pass = 0; pass < 2; pass++) {
+      const store = empty();
+      await importPptxToChunkedPackage(bytes, store, { documentId: "mac-ppt", mode: "compatible" });
+      bytes = (await exportChunkedPackageToPptx(store, { verifyReopen: true })).bytes;
+      const output = unzipSync(bytes);
+      const read = (part: string) => xml(output[part]!, part, DEFAULT_DOCUMENT_READ_LIMITS, { nodes: 0 });
+      const target = (part: string) => {
+        const rel = elements(read(relationshipPartPath(part)), "Relationship", PKG).find(n => attr(n, "Type", "") === R + "/theme");
+        return resolveResourcePath(attr(rel, "Target", "")!, part);
+      };
+      const main = target("ppt/slideMasters/slideMaster1.xml"), notes = target("ppt/notesMasters/notesMaster1.xml");
+      expect(main).not.toBe(notes);
+      expect(Object.keys(output).filter(part => /^ppt\/theme\/theme\d+\.xml$/.test(part)).sort()).toEqual([main, notes].sort());
+      const offset = 3 * (pass + 1);
+      for (const path of [main, notes]) {
+        const root = read(path), format = child(child(root, "themeElements", A), "fmtScheme", A)!;
+        const props = child(child(child(root, "objectDefaults", A), "spDef", A), "spPr", A);
+        expect(attr(child(child(props, "solidFill", A), "srgbClr", A), "val", "")).toBe("00FF00");
+        const list = (name: string) => elements(child(format, name, A)!, undefined, A);
+        for (const name of ["fillStyleLst", "lnStyleLst", "effectStyleLst"]) expect(list(name)).toHaveLength(offset + 3);
+        const backgrounds = list("bgFillStyleLst");
+        expect(backgrounds).toHaveLength(offset + 4);
+        expect(attr(child(backgrounds[0], "path", A), "path", "")).toBe("circle");
+        expect(attr(list("lnStyleLst")[2], "w", "")).toBe("38100");
+        for (const surface of surfaces.filter(name => name.startsWith("notes") === (path === notes))) {
+          const content = child(read("ppt/" + surface + ".xml"), "cSld", P);
+          const bg = child(child(content, "bg", P), "bgRef", P);
+          const index = Number(attr(bg, "idx", ""));
+          expect(index, surface).toBe(1000 + offset + 2);
+          expect(attr(child(backgrounds[index - 1001], "schemeClr", A), "val", "")).toBe("phClr");
+          const shape = elements(child(content, "spTree", P)!, "sp", P).at(-1);
+          const refs = child(shape, "style", P);
+          const ref = (name: string) => Number(attr(child(refs, name, A), "idx", ""));
+          expect([ref("lnRef"), ref("fillRef"), ref("effectRef")], surface).toEqual([offset + 1, offset + 1, 0]);
+          expect(attr(list("lnStyleLst")[ref("lnRef") - 1], "w", "")).toBe("25400");
+          expect(attr(child(list("fillStyleLst")[ref("fillRef") - 1], "schemeClr", A), "val", "")).toBe("phClr");
+        }
+      }
+    }
+  });
   it.each([0, 7, 9999])("MAC-PPT-NUM preserves firstSlideNum=%i across live editing, undo and two native reopens", async first => {
     const parts = unzipSync(await original());
     parts["ppt/presentation.xml"] = strToU8(strFromU8(parts["ppt/presentation.xml"]!).replace("<p:presentation ", `<p:presentation firstSlideNum="${first}" `));

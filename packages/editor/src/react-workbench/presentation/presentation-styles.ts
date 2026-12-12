@@ -22,13 +22,12 @@ export const presentationWorkbenchStyles: string = `
 .doffi-wb-root[data-kind="presentation"] .wb-ppt-rail-actions {
   display: flex;
   position: absolute;
-  top: 38px;
-  left: 6px;
-  right: 6px;
+  top: 5px;
+  left: 2px;
+  right: 2px;
   z-index: 10;
-  flex-wrap: wrap;
-  gap: 3px;
-  padding: 4px;
+  gap: 1px;
+  padding: 2px;
   background: white;
   border: 1px solid #ddd;
   border-radius: 4px;
@@ -36,8 +35,14 @@ export const presentationWorkbenchStyles: string = `
   pointer-events: none;
 }
 .doffi-wb-root[data-kind="presentation"] .wb-ppt-rail-actions button {
-  font-size: 11px;
-  padding: 3px;
+  flex: 1 1 0;
+  min-width: 0;
+  height: 24px;
+  padding: 0;
+  justify-content: center;
+}
+.doffi-wb-root[data-kind="presentation"] .wb-ppt-rail-actions .wb-ribbon-label {
+  display: none;
 }
 .doffi-wb-root[data-kind="presentation"] .wb-ppt-thumbnails {
   flex: 1;

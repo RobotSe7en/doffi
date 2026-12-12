@@ -138,7 +138,14 @@ export class WordV3Fields {
     } });
     try {
       reservation = this.canvas.reserveMeasurementSpace(); host = this.canvas.element.ownerDocument.createElement("div"); this.canvas.element.shadowRoot!.append(host);
-      const measuredPool = new OffscreenMeasurePool(host, candidate, layout, { reuseUnchangedSuffix: true, ...(options.fieldNodeId ? { captureTocLabels: [options.fieldNodeId] } : {}), limits: { maxNodes: reservation.maxNodes }, ...(this.canvas.options.fonts ? { fonts: this.canvas.options.fonts } : {}), onMeasured: result => layout.updateChunkMetrics(result.chunkId, result.metrics) }); pool = measuredPool;
+      const measuredPool = new OffscreenMeasurePool(host, candidate, layout, {
+        reuseUnchangedSuffix: true, interactiveSweep: true, reuseReflowUnits: true,
+        ...(options.fieldNodeId ? { captureTocLabels: [options.fieldNodeId] } : {}),
+        limits: { maxNodes: reservation.maxNodes },
+        ...(this.canvas.options.fonts ? { fonts: this.canvas.options.fonts } : {}),
+        onMeasured: result => layout.updateChunkMetrics(result.chunkId, result.metrics),
+      });
+      pool = measuredPool;
       for (const id of layout.chunkIds) { const measured = this.canvas.measurePool.get(id); if (measured && !patched.has(id)) measuredPool.seedMeasuredChunk(measured, this.canvas.measurePool); }
       for (let pass = 0; pass < 6; pass++) {
         await measuredPool.measureAll();

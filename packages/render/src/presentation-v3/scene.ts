@@ -25,6 +25,11 @@ export interface PresentationV3Scene {
 }
 export function presentationV3Geometry(node: SlideNodeView): PresentationGeometry | undefined { return readPresentationGeometry(node.attributes); }
 export function presentationV3Text(node: SlideNodeView): string { return node.text ?? node.children.map(presentationV3Text).join(""); }
+function slideStyles(css: string): SourceStyleResolver {
+  // An unspecified face must not report the shared resolver's Noto default
+  // as a missing document font on hosts that use another system font.
+  return new SourceStyleResolver([css], DEFAULT_DOCUMENT_READ_LIMITS, new Set(), { initial: { "font-family": "sans-serif" } });
+}
 /** A small view model built only from one slide plus immutable shared definitions.
  * It never assembles a document package or creates an alternative editing model. */
 export class PresentationV3SceneBuilder {
@@ -34,7 +39,7 @@ export class PresentationV3SceneBuilder {
   private currentStyles: PresentationStyles;
   constructor(readonly styles: PresentationStyles) {
     this.currentStyles = styles;
-    this.resolver = new SourceStyleResolver([styles.themeCss], DEFAULT_DOCUMENT_READ_LIMITS);
+    this.resolver = slideStyles(styles.themeCss);
     this.rebuildTemplates(styles);
   }
   private rebuildTemplates(styles: PresentationStyles): void {
@@ -52,7 +57,7 @@ export class PresentationV3SceneBuilder {
   }
   build(view: SlideChunkView, styles: PresentationStyles = this.currentStyles): PresentationV3Scene {
     if (styles !== this.currentStyles) {
-      if (styles.themeCss !== this.currentStyles.themeCss) this.resolver = new SourceStyleResolver([styles.themeCss], DEFAULT_DOCUMENT_READ_LIMITS);
+      if (styles.themeCss !== this.currentStyles.themeCss) this.resolver = slideStyles(styles.themeCss);
       if (styles.presentation.shell !== this.currentStyles.presentation.shell) this.rebuildTemplates(styles);
       this.currentStyles = styles;
     }

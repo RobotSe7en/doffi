@@ -202,7 +202,12 @@ await browser.install(store);
 const result=await browser.page.evaluate<Record<string, any>>(`(async ()=>{
  const s=presentationV3.createPresentationKernelSession({actorId:'review',store:testStore,clientOptions:{inlineFallback:true}});await s.open();const errors=[];
  const e=presentationV3.mountPresentationV3Editor(document.getElementById('host'),s,{stage:{layout:'document'},mode:'edit',thumbnails:false,onError:error=>errors.push(String(error))});await e.ready;await e.idle();
- const read=root=>{const obj=root.querySelector('[data-office-kind="text"]'),p=obj.querySelector('.presentation-v3-text p'),ss=getComputedStyle(p.querySelector('span')),ps=getComputedStyle(p);return {svg:obj.querySelector("svg>path")?.getAttribute("d"),size:ss.fontSize,leading:ss.lineHeight,marginTop:ps.marginTop,marginBottom:ps.marginBottom,rule:ps.getPropertyValue("--office-line-spacing-rule"),anchor:getComputedStyle(p.parentElement).justifyContent}};
+ // Chromium serializes flex-end as flow-end in newer computed styles.
+ const reference=document.createElement("div");
+ reference.style.cssText="display:flex;flex-direction:column;justify-content:flex-end";
+ document.body.append(reference);
+ const end=getComputedStyle(reference).justifyContent;reference.remove();
+ const read=root=>{const obj=root.querySelector('[data-office-kind="text"]'),p=obj.querySelector('.presentation-v3-text p'),ss=getComputedStyle(p.querySelector('span')),ps=getComputedStyle(p);return {svg:obj.querySelector("svg>path")?.getAttribute("d"),size:ss.fontSize,leading:ss.lineHeight,marginTop:ps.marginTop,marginBottom:ps.marginBottom,rule:ps.getPropertyValue("--office-line-spacing-rule"),anchor:p.parentElement.style.justifyContent,aligned:getComputedStyle(p.parentElement).justifyContent===end}};
  const before=read(e.stage.slide),print=await presentationV3.renderPresentationV3Print(s),printed=read(print.pages[0]);print.dispose();await e.dispose();
  await s.dispose();return {errors,before,printed};
 
@@ -211,7 +216,7 @@ const result=await browser.page.evaluate<Record<string, any>>(`(async ()=>{
   for (const shape of [result.before, result.printed]) {
     expect(shape.svg).toMatch(/ A[0-9]/);
     expect(shape).toMatchObject({ size: tight ? "72px" : "48px", leading: "86.4px", rule: "proportional",
-      marginTop: "0px", marginBottom: "0px", anchor: "flex-end" });
+      marginTop: "0px", marginBottom: "0px", anchor: "flex-end", aligned: true });
   }
 });
 

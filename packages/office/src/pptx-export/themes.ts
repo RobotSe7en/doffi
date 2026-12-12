@@ -45,9 +45,10 @@ export function textStyle(ctx: PresentationExportContext, surface: NativeSurface
     }
     return result + "</" + tag + ">";
 }
-export function writeThemes(ctx: PresentationExportContext): void {
-    for (const theme of ctx.p.themes) {
-        const css = ctx.styles.theme(theme.themeId), part = ctx.opc.part(ctx.themePart(theme.themeId), "application/vnd.openxmlformats-officedocument.theme+xml");
+export function writeThemes(ctx: PresentationExportContext, notesThemes: ReadonlyMap<string, string>): void {
+    const parts = ctx.p.themes.map(({ themeId }) => [themeId, ctx.themePart(themeId)] as const);
+    for (const [themeId, path] of [...parts, ...notesThemes]) {
+        const css = ctx.styles.theme(themeId), part = ctx.opc.part(path, "application/vnd.openxmlformats-officedocument.theme+xml");
         part.add(declaration + '<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Office"><a:themeElements><a:clrScheme name="Office">');
         for (const role of palette) {
             const value = css["--office-palette-" + role] ?? css["--office-theme-" + role];
@@ -73,7 +74,7 @@ export function writeThemes(ctx: PresentationExportContext): void {
         part.add('</a:fontScheme><a:fmtScheme name="Office">');
         for (const [kind, tag, fallback] of [["fill", "fillStyleLst", '<a:solidFill><a:schemeClr val="phClr"/></a:solidFill>'], ["line", "lnStyleLst", '<a:ln w="12700"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:prstDash val="solid"/></a:ln>'], ["effect", "effectStyleLst", "<a:effectStyle><a:effectLst/></a:effectStyle>"], ["background", "bgFillStyleLst", '<a:solidFill><a:schemeClr val="phClr"/></a:solidFill>']] as const) {
             part.add("<a:" + tag + ">");
-            const values = [...ctx.formatValues(theme.themeId, kind)];
+            const values = [...ctx.formatValues(themeId, kind)];
             while (values.length < 3)
                 values.push(fallback);
             values.forEach(value => part.add(value));

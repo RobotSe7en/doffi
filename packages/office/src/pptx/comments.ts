@@ -1,5 +1,5 @@
 import type { Anchor, Annotation, AnnotationReply, PresentationMetadata, PresentationObject, TextRange } from "@doffi/core";
-import { attr, check, child, elements, fail, P, R, text, unsupported } from "../ooxml/xml.js";
+import { attr, check, checkAttributes, child, elements, fail, P, R, text, unsupported } from "../ooxml/xml.js";
 import type { XmlNode } from "../ooxml/xml.js";
 import { Context, integer, points, rootName, unsigned, value } from "./context.js";
 import type { Html, Surface } from "./context.js";
@@ -168,7 +168,9 @@ export class Comments {
     for (const list of lists) {
       const contents = list.content.filter((n): n is XmlNode => typeof n !== "string");
       const document = contents.shift(), page = contents.shift();
-      if (!document || document.uri !== PC || document.name !== "docMk" || document.attrs.size || document.content.length) unsupported(list, "This document moniker is not supported.");
+      if (!document || document.uri !== PC || document.name !== "docMk" || document.content.length) unsupported(list, "This document moniker is not supported.");
+      // PowerPoint declares the command namespace directly on each moniker.
+      checkAttributes(document, []);
       if (!page || page.uri !== PC || page.name !== "sldMk" || "slide-" + unsigned(page, "sldId", 256, 2147483647) !== slide.id) fail(list, "A modern anchor refers to a different or missing slide.");
       if (list.name === "sldMkLst") { if (contents.length) unsupported(list); nodes.push(slide.root.attrs["data-node-id"]!); continue; }
       let target: string | undefined, lastGroup: string | undefined, textMoniker: XmlNode | undefined;
