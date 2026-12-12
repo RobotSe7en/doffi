@@ -61,6 +61,8 @@ export interface WorkbookV3Asset {
     readonly mimeType: string;
 }
 export interface WorkbookV3SharedData {
+    /** Only the operation-log owners, never the permutation or cell data. */
+    readonly rangeChunks?: readonly string[];
     /** Immutable native sheet names used to project references after catalog edits. */
     readonly sourceSheets?: readonly { readonly sheetId: string; readonly name: string }[];
     /** Still-active direct writes whose previous style has been retired. */

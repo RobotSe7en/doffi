@@ -198,6 +198,12 @@ export class WorkbookFormulaBridge {
                 }
         return areas;
     }
+    dependentLocations(areas: readonly WorkbookReferenceArea[]): WorkbookReferenceLocation[] {
+        this.ensureIndex();
+        const owners = new Set<string>();
+        for (const area of areas) for (const owner of this.dependencies.query(area, () => {})) owners.add(owner);
+        return [...owners].map(owner => this.formulas.get(owner)!.at);
+    }
     formulaLocations(areas: readonly WorkbookReferenceArea[]): WorkbookReferenceLocation[] {
         this.ensureIndex();
         const owners = new Set<string>();
