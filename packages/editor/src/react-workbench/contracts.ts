@@ -42,6 +42,8 @@ export interface WorkbenchHostActions {
     readonly instruction: string;
   }) => Promise<void>;
   readonly collaboration?: WorkbenchCollaboration;
+  /** Capture a local target. The host decides whether to create a proposal. */
+  readonly onRequestWordProposal?: (target: {readonly chunkId: string; readonly nodeId: string; readonly offset: number}) => Promise<void>;
   readonly onNew?: WorkbenchHostAction;
   readonly onOpen?: WorkbenchHostAction;
   readonly onOpenFile?: (file: File) => void | Promise<unknown>;

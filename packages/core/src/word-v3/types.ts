@@ -1,4 +1,5 @@
 import type { ChunkPackageStore } from "../chunk-package/store.js";
+import type { WordDrawing } from "../contracts/word-drawing.js";
 import type { Annotation } from "../contracts/annotations.js";
 import type { WordMetadata, WordNativeContent } from "../contracts/word.js";
 import type { WordDocumentMetadata } from "../contracts/document.js";
@@ -59,6 +60,8 @@ export interface WordChunkDescriptor {
   readonly mayHaveTables?: boolean;
   /** Unknown on older packages. New packages can read just XE/TA owners for directories. */
   readonly hasDirectoryEntries?: boolean;
+  /** Directory field owners are separate from the XE/TA entry owners. */
+  readonly hasDirectoryFields?: boolean;
   readonly tableRows?: {
     readonly tableId: string;
     readonly from: number;
@@ -96,6 +99,8 @@ export interface WordSharedData {
   readonly drawingDirectory?: readonly import("./drawing-directory.js").DrawingEntry[];
   readonly drawingDeltaChunks?: readonly string[];
   readonly nodeChunks: Readonly<Record<string, string>>;
+  /** Sparse reference order, including the owner of references in cold chunks. */
+  readonly noteTargets?: readonly {readonly chunkId:string; readonly nodeId:string; readonly noteId:string; readonly customMark?:string|undefined}[];
   readonly bookmarkTargets?: Readonly<Record<string, { readonly startNodeId: string; readonly blockNodeId: string; readonly chunkId: string }>>;
   readonly assets: Readonly<Record<string, WordCasReference>>;
   readonly stylePaths: readonly string[];
@@ -124,6 +129,7 @@ export interface WordAnnotation {
   readonly body: string;
   readonly status: "open" | "resolved" | "closed" | "needs_reanchor";
   readonly replyTo?: string;
+  readonly region?: DeepReadonly<Extract<Annotation["anchor"],{kind:"region"}>>;
   readonly original?: DeepReadonly<Annotation>;
 }
 export interface WordAnnotationView extends WordAnnotation {
@@ -203,8 +209,32 @@ export interface WordClipboardRun {
   readonly text?: string;
   readonly marks?: Readonly<Omit<import("./word-session.js").WordFormat,"revision">>;
   readonly image?: WordClipboardImage;
+  readonly imagePlacement?:Pick<Extract<WordDrawing,{kind:"image"}>,"layout"|"geometry"|"crop">;
+  readonly field?:{readonly instruction:string;readonly result:string};
+  readonly note?:{readonly kind:"footnote"|"endnote";readonly text:string;readonly customMark?:string};
+  readonly drawing?:{
+    readonly geometry:WordDrawing["geometry"];
+    readonly layout:WordDrawing["layout"];
+    readonly object:{readonly kind:"textBox";readonly text:string}|{readonly kind:"shape";readonly preset:Extract<WordDrawing,{kind:"shape"}>["preset"];readonly text?:string};
+    readonly properties?:Readonly<Record<string,string>>;
+  };
+}
+export interface WordClipboardComment {
+  readonly body:string;
+  readonly from:number;
+  readonly to:number;
+  readonly resolved?:boolean;
+  readonly replies?:readonly string[];
+}
+/** A clipboard payload cannot authorize external resources, DDE or macros. */
+export function portableWordField(instruction:string):boolean{
+  return /^\s*(?:PAGE|NUMPAGES|SECTION|SECTIONPAGES|TITLE|AUTHOR|SUBJECT|KEYWORDS|COMMENTS|TEMPLATE|LASTSAVEDBY|REVNUM|QUOTE|COMPARE|SET|DATE|TIME|CREATEDATE|SAVEDATE|PRINTDATE|DOCPROPERTY|FILENAME|FILESIZE|NUMWORDS|NUMCHARS|REF|PAGEREF|NOTEREF|SEQ|SYMBOL|CITATION|BIBLIOGRAPHY|XE|INDEX|TA|TOA|TOC|STYLEREF|=)(?:\s|$)/i.test(instruction)&&!/[\u0013-\u0015]/.test(instruction);
+}
+export function wordClipboardRunText(run:WordClipboardRun):string{
+  return run.text??run.image?.alt??run.field?.result??run.note?.text??run.drawing?.object.text??"";
 }
 export interface WordClipboardParagraph {
+  readonly comments?:readonly WordClipboardComment[];
   readonly tabs?: import("./word-session.js").WordTabStops;
   readonly paragraphMark?: Readonly<Record<string,string>>;
   readonly kind: "paragraph";

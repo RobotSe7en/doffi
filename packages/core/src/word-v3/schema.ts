@@ -21,8 +21,9 @@ export const WordSharedDataSchema: z.ZodType<WordSharedData> = z.strictObject({
     rules: z.array(z.strictObject({ offset: natural, css: z.string() })),
     overlayRules: z.string().optional(),
   }).optional(),
-  chunks: z.array(z.strictObject({ chunkId: chunk, rootNodeId: id, ownerNodeId: id, sectionIndex: natural.optional(), storyIds: z.array(id), topNodeIds: z.array(id), mayHaveTables: z.boolean().optional(), hasDirectoryEntries: z.boolean().optional(), tableRows: z.strictObject({ tableId: id, from: natural, to: natural, total: natural }).optional(), numberingStart: z.record(id, z.array(z.number().int().safe())), numberingEffects:z.record(id,z.array(z.strictObject({increment:natural,reset:z.number().int().safe().optional()})).max(9)).optional(), seqStart: z.record(id, z.number().int().safe()).optional(), seqEffects: z.record(id, z.strictObject({ reset: z.number().int().safe().optional(), increment: natural })).optional() })),
+  chunks: z.array(z.strictObject({ chunkId: chunk, rootNodeId: id, ownerNodeId: id, sectionIndex: natural.optional(), storyIds: z.array(id), topNodeIds: z.array(id), mayHaveTables: z.boolean().optional(), hasDirectoryEntries: z.boolean().optional(), hasDirectoryFields: z.boolean().optional(), tableRows: z.strictObject({ tableId: id, from: natural, to: natural, total: natural }).optional(), numberingStart: z.record(id, z.array(z.number().int().safe())), numberingEffects:z.record(id,z.array(z.strictObject({increment:natural,reset:z.number().int().safe().optional()})).max(9)).optional(), seqStart: z.record(id, z.number().int().safe()).optional(), seqEffects: z.record(id, z.strictObject({ reset: z.number().int().safe().optional(), increment: natural })).optional() })),
   collaboration: z.strictObject({ pendingHunks: ReviewDirectorySchema.optional(), agentRunChunks: z.record(id, z.array(chunk)), branchChunks: z.record(SuggestionBranchIdSchema, z.array(chunk)) }).optional(),
+  noteTargets: z.array(z.strictObject({chunkId:chunk,nodeId:id,noteId:id,customMark:z.string().optional()})).optional(),
   bookmarkTargets: z.custom<WordSharedData["bookmarkTargets"]>().optional(),
   sectionStarts: z.array(z.strictObject({chunkId:chunk,nodeId:id.optional(),position:z.string().min(1).optional()})).optional(),
   drawingDirectory: z.array(z.strictObject({
@@ -52,6 +53,7 @@ export const WordSharedDataSchema: z.ZodType<WordSharedData> = z.strictObject({
     }
     return true;
   };
+  if (data.noteTargets?.some(ref=>!chunks.has(ref.chunkId))) ctx.addIssue({code:"custom",message:"Unknown Word note owner."});
   if (data.bookmarkTargets !== undefined) {
     const targets = data.bookmarkTargets, keys = ["startNodeId", "blockNodeId", "chunkId"] as const;
     const valid = targets && typeof targets === "object" && !Array.isArray(targets) && [Object.prototype, null].includes(Object.getPrototypeOf(targets))

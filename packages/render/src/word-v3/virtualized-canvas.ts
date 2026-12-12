@@ -1,6 +1,6 @@
 import { WordFormattingMarks } from "./formatting-marks.js";
 import { DocumentError, encodeThemeCss } from "@doffi/core";
-import type { WordChunkView, WordKernelSession } from "@doffi/core";
+import type { WordRevisionDisplay, WordChunkView, WordKernelSession } from "@doffi/core";
 import type { FontResolution } from "../contracts.js";
 import type { WordWebFont } from "../fonts.js";
 import { wordPageSetup } from "../word-grid.js";
@@ -50,6 +50,24 @@ export class VirtualizedWordCanvas {
     this.element.toggleAttribute("data-doffi-show-marks", visible); this.formattingMarks.setVisible(visible);
     const affected = this.measurePool.hiddenTextChunkIds;
     if (affected.length) { this.measurePool.clearStyleCaches(affected); await this.invalidateChunks(affected); }
+  }
+  private reviewMode: WordRevisionDisplay = "all";
+  get revisionDisplay():WordRevisionDisplay {return this.reviewMode;}
+  async setRevisionDisplay(mode: WordRevisionDisplay):Promise<void>{
+    if(!["all","none","original","simple"].includes(mode))throw new DocumentError("InvalidOperation","Unknown revision display.");
+    if(this.disposed)throw new DocumentError("OperationCancelled","Canvas disposed.");
+    if(mode===this.reviewMode)return;
+    this.reviewMode=mode;
+    this.stage.dataset.wordRevisionDisplay=mode;
+    const owners=new Set(Object.values(this.session.getStyles().word.revisionChunks).flat());
+    for(const id of this.session.loadedChunkIds){
+      if(this.session.getChunk(id)?.records.some(record=>record.field==="revisions"))owners.add(id);
+    }
+    if(!owners.size)return;
+    const affected=[...owners];
+    this.measurePool.clearStyleCaches(affected);
+    for(const id of affected)this.adoptedSources.delete(id);
+    await this.invalidateChunks(affected);
   }
   private painter: WordPagePainter;
   private readonly measureHost: HTMLElement;
@@ -148,6 +166,7 @@ export class VirtualizedWordCanvas {
   private createMeasurePool(): OffscreenMeasurePool {
     const options = this.options;
     const pool = new OffscreenMeasurePool(this.measureHost, this.session, this.layout, {
+      revisionDisplay:()=>this.reviewMode,
       ...(options.reuseUnchangedSuffix === undefined ? {} : { reuseUnchangedSuffix: options.reuseUnchangedSuffix }),
       ...(options.fonts ? { fonts: options.fonts } : {}), ...(options.sliceBudgetMs ? { sliceBudgetMs: options.sliceBudgetMs } : {}), ...(options.onSlice ? { onSlice: options.onSlice } : {}),
       ...(options.onUnitStart ? { onUnitStart: options.onUnitStart } : {}), ...(options.onUnitEnd ? { onUnitEnd: options.onUnitEnd } : {}),
@@ -518,7 +537,7 @@ export class VirtualizedWordCanvas {
   /** Install an exactly measured committed candidate before the editor consumes
    * its dirty notification. Source identity prevents reuse after another edit. */
   adoptMeasurements(measurements: readonly WordMeasuredChunk[], changedChunks: readonly string[], source?: OffscreenMeasurePool): void {
-    if (this.mode !== "pages") return; // Directory candidates retain physical print pagination.
+    if (this.mode !== "pages" || this.reviewMode!=="all") return; // Directory candidates retain physical print pagination.
     const top = this.element.scrollTop / this.scale; let delta = 0;
     for (const measured of measurements) delta += this.layout.updateChunkMetrics(measured.chunkId, measured.metrics, top + delta).scrollDeltaPx;
     for (const measured of measurements) this.measurePool.seedMeasuredChunk(measured);
@@ -548,7 +567,7 @@ export class VirtualizedWordCanvas {
     const previous = this.styleWord as Record<string, unknown> | undefined, word = styles.word.metadata.word;
     // Stories are projected by storySnapshot and references live on their
     // section. They do not change the metrics of unrelated body paragraphs.
-    const local = (key: string): boolean => key === "tabs" || key === "stories" || key === "evenAndOddHeaders";
+    const local = (key: string): boolean => key === "tabs" || key === "notes" || key === "footnoteOptions" || key === "endnoteOptions" || key === "stories" || key === "evenAndOddHeaders";
     const globalMetadataChanged = previous !== word && (!previous || !word ||
       Object.keys(previous).some(key => !local(key) && !(key in word)) ||
       Object.entries(word).some(([key, value]) => !local(key) && value !== previous[key]));

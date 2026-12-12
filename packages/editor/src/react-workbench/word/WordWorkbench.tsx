@@ -71,6 +71,7 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
   commentsVisible = true;
   reviewVisible = false;
   outlineVisible = false;
+  navigationTab:"标题"|"页面"="标题";
   findVisible = false;
   statisticsVisible = false;
   replacing = false;
@@ -82,6 +83,7 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
   splitVisible = false;
   drawTableActive = false;
   tableEraserActive = false;
+  controlId:string|undefined;
   equationId:string|undefined;
   selectionPaneVisible = false;
   selectedDrawingIds: readonly string[] = [];
@@ -148,6 +150,7 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
           ).catch((e) => this.report(e));
       },
     });
+    this.editor.collaboration.canReview = () => this.editor.editable && !this.editor.input.composing && !this.config.busy && !this.host().collaboration;
     this.drawing = new WordV3DrawingInteraction(this.editor, ids => { this.selectedDrawingIds = ids;
       const tab = drawingTab(this);
       if (tab) this.activeTab = tab;
@@ -222,6 +225,12 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
     this.offs.push(installTableEraser(this));
     workbench.addEventListener("keydown", escape, true);
     const story = (event: MouseEvent): void => {
+      const control=(event.target as Element).closest<HTMLElement>("[data-word-content-control]");
+      const policy=this.editor.session.getStyles().word.metadata.word?.protection;
+      if(control?.dataset.nodeId && this.editor.mode==="edit" && !this.editor.input.composing &&
+        (this.editor.editable||policy?.edit==="forms") && this.editor.session.getControls().some(item=>item.nodeId===control.dataset.nodeId&&item.level==="inline")){
+        event.preventDefault();this.controlId=control.dataset.nodeId;this.openDialog("content-control");return;
+      }
       const equation=(event.target as Element).closest<HTMLElement>("[data-word-equation]");
       if(equation?.dataset.nodeId && this.editor.editable && !this.editor.input.composing) {
         event.preventDefault();this.equationId=equation.dataset.nodeId;this.openDialog("edit-equation");return;
@@ -446,9 +455,9 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
     this.bodyRange=undefined;this.editor.changedSelection();this.editor.input.restore();this.refresh();
   }
   async fitPages(fit: "single" | "multiple" | "width"): Promise<void> {
-    const canvas = this.editor.canvas, page = canvas.layout.page(this.state.pageIndex), width = Math.max(1, canvas.element.clientWidth - 32), height = Math.max(1, canvas.element.clientHeight - 32);
+    const canvas = this.editor.canvas, page = canvas.layout.page(this.state.pageIndex), width = Math.max(240, canvas.element.clientWidth - 48), height = Math.max(200, canvas.element.clientHeight - 36);
     const single = Math.min(width / page.rect.width, height / page.rect.height), value = fit === "width" ? width / page.rect.width : fit === "multiple" ? Math.min(single * .85, (width - 24) / (page.rect.width * 2), height / (page.rect.height * 2 + 24)) : single;
-    this.zoomFit = fit; await this.editor.setZoom(Math.max(.25, Math.min(4, value))); this.refresh();
+    this.zoomFit = fit; await this.editor.setZoom(Math.max(.25, Math.min(2, Math.floor(value*100)/100))); this.refresh();
   }
   commands(): readonly WorkbenchCommandState[] {
     return this.registry.commands();
@@ -483,12 +492,14 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
   }
   showFind(replacing: boolean): void {
     this.statisticsVisible = false;
+    this.outlineVisible = false;
     this.findVisible = true;
     this.replacing = replacing;
     this.refresh();
   }
   toggleOutline(): void {
     this.statisticsVisible = false;
+    this.findVisible = false;
     this.outlineVisible = !this.outlineVisible;
     this.refresh();
   }
@@ -897,6 +908,7 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
         id: "comment",
         label: "新建批注",
         enabled: () => {
+          if(this.drawing.tools.region)return editor.canComment;
           if(this.selectedDrawingIds.length)return editor.canComment&&this.selectedDrawingIds.length===1;
           const range = editor.selection.range;
           return (
@@ -908,7 +920,7 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
         run: () => {
           this.commentsVisible = true;
           editor.annotations.element.style.display = "";
-          editor.annotations.openComposer(this.selectedDrawingIds[0]??this.inlineImageId());
+          editor.annotations.openComposer(this.selectedDrawingIds[0]??this.inlineImageId(),this.drawing.tools.region);
           this.refresh();
         },
       },
@@ -941,13 +953,13 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
         "review-accept",
         "接受全部修订",
         () => editor.review.review("all", "accept"),
-        () => this.state.counts.revisions > 0,
+        () => editor.review.canReview && this.state.counts.revisions > 0,
       ),
       edit(
         "review-reject",
         "拒绝全部修订",
         () => editor.review.review("all", "reject"),
-        () => this.state.counts.revisions > 0,
+        () => editor.review.canReview && this.state.counts.revisions > 0,
       ),
       {
         id: "outline",
@@ -959,11 +971,7 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
         id: "directory-scan",
         label: "扫描目录",
         run: async () => {
-          await editor.session.ensureChunksLoaded(
-            editor.session
-              .getStyles()
-              .word.chunks.map((chunk) => chunk.chunkId),
-          );
+          await editor.session.loadDirectoryFields();
           await editor.refresh();
         },
       },
@@ -1355,9 +1363,7 @@ export function WordWorkbench(props: WordWorkbenchProps): ReactElement {
                     <option value="">未发现目录</option>
                   )}
                 </select>
-                <RibbonStack>
-                  {["directory-scan", "directory-update"].map((id) => tool(id))}
-                </RibbonStack>
+                {["insert-toc","directory-scan","directory-update","remove-toc"].map((id) => tool(id))}
               </OfficeRibbonMenu>
             ) : runtime ? wordParityCatalogControl(runtime,id,"","list",true) : undefined
           }
@@ -1374,15 +1380,15 @@ export function WordWorkbench(props: WordWorkbenchProps): ReactElement {
           tab="审阅"
           {...(runtime ? { target: runtime } : {})}
           onError={(error) => runtime?.report(error)}
-          renderCommand={(id) =>
-            id === "wordAcceptMenu"
-              ? tool("review-accept")
-              : id === "wordRejectMenu"
-                ? tool("review-reject")
-                : id === "wordReviewDisplayMenu"
-                  ? tool("review")
-                  : undefined
-          }
+          renderCommand={(id,label,icon) => {
+            const accept = id === "wordAcceptMenu", reject = id === "wordRejectMenu";
+            if(!accept&&!reject&&id!=="wordReviewDisplayMenu")return;
+            const action = accept ? "review-accept" : "review-reject";
+            return <OfficeRibbonMenu label={label} icon={icon} large disabled={disabled}>
+              {(accept||reject?[action+"-current",action]:
+                ["review-display-simple","review-display-all","review-display-none","review-display-original","review"]).map(command=>tool(command))}
+            </OfficeRibbonMenu>;
+          }}
         />
       ),
     },

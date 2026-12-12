@@ -98,8 +98,9 @@ export function WordContextMenu({
     };
   }, [r]);
   if (!hit) return null;
+  const commands = new Map(r.commands().map(command=>[command.id,command]));
   const item = (id: string): WorkbenchContextMenuItem => {
-    const state = r.commands().find((c) => c.id === id);
+    const state = commands.get(id);
     return {
       id,
       label: state?.label ?? id,
@@ -114,11 +115,14 @@ export function WordContextMenu({
         { separator: true },
         ...(hit.drawing === "chart" ? [{ ...item("drawing-properties"), label:"编辑图表…" }] : []),
         ...(["shape","textBox"].includes(hit.drawing) ? [item("edit-drawing-text")] : []),
-        item("drawing-forward"), item("drawing-backward"), item("group-drawings"), item("ungroup-drawing"),
+        item("drawing-forward"), item("drawing-backward"), item("drawing-front"), item("drawing-back"),
+        item("group-drawings"), item("ungroup-drawing"),
+        ...(hit.drawing === "connector" ? [item("edit-connector")] : []),
+        ...(hit.drawing === "image" ? [item("drawing-crop")] : []),
         { ...item("drawing-properties"), label:"设置对象格式…" }, item("selection-pane"),
       ]
     : hit.image
-    ? [item("cut"), item("copy"), item("delete-image"),item("comment"), item("drawing-properties")]
+    ? [item("cut"), item("copy"), item("delete-image"),item("comment"), item("drawing-crop"), item("drawing-properties")]
     : [
         item("cut"),
         item("copy"),
@@ -148,7 +152,11 @@ export function WordContextMenu({
         "table-column-delete",
         "table-merge",
         "table-split",
+        "table-split-table",
       ].map(item),
+      { ...item("table-formula"), label:"插入公式…" },
+      { ...item("table-to-text-dialog"), label:"表格转换成文本…" },
+      { ...item("table-properties"), label:"表格属性…" },
     );
   for (const extension of r.config.contextMenuExtensions ?? [])
     items.push(

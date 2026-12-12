@@ -119,7 +119,7 @@ export function rebaseChanges(scope: AgentReadScope, current: AgentReadScope, ch
             for (const field of Object.keys(change.properties)) keys.add(["fillColor","strokeColor","fillOpacity","strokeWidth"].includes(field) ? "attr:style" : field);
             fields.set(id, keys);
         }
-        if (change.op !== "replaceText" && change.op !== "formatText") return change;
+        if (change.op !== "replaceText" && change.op !== "formatText" && change.op !== "wordComment") return change;
         const from = rebase(previous.text, latest.text, change.from, change.to);
         if (change.op === "formatText") for (const name of Object.keys(change.format)) {
             const old = markIds(previous, name, change.from, change.to);
@@ -150,7 +150,7 @@ export function attachConditions(scope: AgentReadScope, operations: readonly OpE
         const node = "nodeId" in source ? targets.get(key(op.chunkId, source.nodeId)) : undefined;
         const owner = node ? { nodeId: node.nodeId } : {};
         if (p.kind === "map-set" || p.kind === "map-delete") {
-            const target = targets.get(key(op.chunkId, p.nodeId));
+            const target = (source.op === "wordDrawing" || source.op === "wordControl") && node?.registers[p.key] ? node : targets.get(key(op.chunkId, p.nodeId));
             if (target) return { ...op, condition: { nodeId: p.nodeId, previous: target.registers[p.key] ?? null } };
         }
         if (p.kind === "text-delete") return { ...op, condition: { ...owner, spans: p.spans } };

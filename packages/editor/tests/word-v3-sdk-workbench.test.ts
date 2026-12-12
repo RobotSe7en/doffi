@@ -21,7 +21,7 @@ window.openWordWorkbench = async (options = {}) => {
  const a = window.wordSDK, id = 'word-sdk-' + window.wordMounts.length, enc = new TextEncoder(), dec = new TextDecoder(), files = new Map(a.createWordDocument({documentId:id}));
  const paragraphs = options.paragraphs ?? ['<span data-node-id="bold-run" style="font-weight:bold">AB</span>CD', 'second alpha', 'cold alpha'];
  files.set('content.html',enc.encode(dec.decode(files.get('content.html')).replace(/<p data-node-id="paragraph-1"[^>]*><\\/p>/,paragraphs.map((text,i)=>'<p data-node-id="p'+i+'">'+text+'</p>').join(''))));
- const plan = a.createWordChunkPlan(a.openDocument(files,{kind:'document'}),{blocksPerChunk:1}), store=new a.InMemoryChunkStore(plan.manifest);
+ const plan = a.createWordChunkPlan(a.openDocument(files,{kind:'document'}),{blocksPerChunk:options.blocksPerChunk??1}), store=new a.InMemoryChunkStore(plan.manifest);
  await store.writeStyles(plan.styles.tokens,plan.styles.themeCss);for(const snap of plan.snapshots)await store.commitChunkSnapshot(snap.chunkId,a.encodeChunkSnapshot(snap),Math.max(0,...snap.operations.map(op=>op.clock)));
  const session=a.createWordKernelSession({actorId:id,store,clientOptions:{inlineFallback:true}});await session.open();
  const host=options.container??document.createElement('div');if(!options.container){host.style.cssText='height:800px;width:100%;min-width:0';document.getElementById('host').append(host);}
@@ -708,4 +708,65 @@ it("matches V1 layout groups, opens migrated launchers and keeps unsupported com
  expect(result.widths).toEqual([346,250,259]);expect(result.launchers).toEqual([false,false]);
  for(const [launcher,title]of [["页面设置对话框","页面设置"],["段落对话框","段落"]] as const){await harness.page.getByRole("button",{name:launcher,exact:true}).click();const dialog=harness.page.getByRole("dialog",{name:title,exact:true});await dialog.waitFor();await dialog.getByRole("button",{name:"取消",exact:true}).click();await dialog.waitFor({state:"detached"});}
  for(const label of ["自动换行","组合","旋转"])expect(await harness.page.getByRole("button",{name:label,exact:true}).isDisabled()).toBe(true);expect(harness.errors).toEqual([]);
+});
+
+it("moves a resident outline subtree, links list levels, and undoes the drop as one command",async()=>{
+  const page=harness.page;
+  await page.evaluate(async()=>{
+    const m=await (window as any).openWordWorkbench({paragraphs:["Head","body","Second","body2","Last"],blocksPerChunk:5});
+    await m.session.setParagraphProperties(["p0","p2","p4"],{outlineLevel:0});
+    await m.session.setListNumbering("p2","doffi-decimal");
+    await m.e.idle();
+  });
+  await command("outline-arrange");
+  const row=(id:string)=>page.locator('[data-outline-node="'+id+'"]'), order=()=>page.locator("[data-outline-node]").evaluateAll(nodes=>nodes.map(n=>n.getAttribute("data-outline-node")));
+  await row("p2").getByLabel("降级",{exact:true}).click();
+  await expect.poll(()=>page.evaluate(()=>(window as any).currentWord.session.getChunk("s0.c0").nodes.get("p2").attributes["data-word-level"])).toBe("1");
+  await row("p2").getByLabel("升级",{exact:true}).click();
+  await browserExpect(row("p2")).toContainText("[H1]");
+  await row("p0").dragTo(row("p4"));
+  await expect.poll(order).toEqual(["p2","p3","p4","p0","p1"]);
+  await command("undo");
+  await expect.poll(order).toEqual(["p0","p1","p2","p3","p4"]);
+});
+
+it("bounds the shared page tab, switches back to search and uses V1 fit zoom",async()=>{
+ const page=harness.page;
+ await page.evaluate(async()=>{await (window as any).openWordWorkbench({paragraphs:Array.from({length:90},(_,i)=>("Paragraph "+i+" ").repeat(48)),blocksPerChunk:3});});
+ await command("outline");
+ const tabs=page.getByRole("tablist",{name:"导航窗格"});
+ await tabs.getByRole("tab",{name:"页面"}).click();
+ const list=page.getByRole("navigation",{name:"页面缩略图"});
+ await list.locator("canvas").first().waitFor();
+ const stats=await list.evaluate(el=>({count:el.querySelectorAll("canvas").length,limit:Math.ceil(el.clientHeight/172)+2,total:el.scrollHeight}));
+ expect(stats.count).toBeLessThanOrEqual(stats.limit);
+ expect(stats.total).toBeGreaterThan(stats.count*172);
+ await list.getByRole("button",{name:"转到第 2 页",exact:true}).click();
+ await expect.poll(()=>page.evaluate(()=>(window as any).currentWord.e.getState().pageIndex)).toBe(1);
+ await tabs.getByRole("tab",{name:"结果"}).click();
+ await browserExpect(page.getByLabel("Word 查找内容",{exact:true})).toBeVisible();
+ await tabs.getByRole("tab",{name:"标题"}).click();
+ expect(await list.count()).toBe(0);
+ await command("zoom-multiple");
+ const result=await page.evaluate(()=>{const {e,errors}=(window as any).currentWord,c=e.canvas,p=c.layout.page(e.getState().pageIndex).rect;
+   const w=Math.max(240,c.element.clientWidth-48),h=Math.max(200,c.element.clientHeight-36);
+   return {zoom:c.zoom,expected:Math.max(.25,Math.min(2,Math.floor(100*Math.min(.85*w/p.width,.85*h/p.height,(w-24)/(2*p.width),h/(2*p.height+24)))/100)),errors};});
+ expect(result.errors).toEqual([]);
+ expect(result.zoom).toBe(result.expected);
+});
+
+it("routes a Word proposal through the host while preserving inline and host review boundaries",async()=>{
+ const page=harness.page;
+ await page.evaluate(async()=>{const w=window as any;
+   await w.openWordWorkbench({workbench:{hostActions:{onRequestWordProposal:async (target:any)=>w.currentWord.session.insertText(target,target.offset,"建议",{branchId:"sug:demo"})}}});});
+ await command("word-proposal");
+ const hunk=page.locator("[data-word-v3-hunk]").first();
+ await browserExpect(hunk).toContainText("建议");
+ await hunk.getByRole("button",{name:"采纳",exact:true}).click();
+ await expect.poll(()=>page.evaluate(()=>(window as any).currentWord.session.getChunk("s0.c0").nodes.get("p0").text)).toBe("ABCD建议");
+ await page.evaluate(async()=>{const m=(window as any).currentWord;
+   m.wb.update({hostActions:{collaboration:{branches:[]}}});
+   await m.session.insertText("p0",0,"宿主审阅",{branchId:"sug:controlled"});await m.e.idle();});
+ await browserExpect(hunk).toContainText("宿主审阅");
+ expect(await hunk.getByRole("button").count()).toBe(0);
 });

@@ -1,3 +1,4 @@
+import { noteDirectory } from "./note-directory.js";
 import { wordMarkCssEntries, wordDecorationRun, wordHasDecorationOverride } from "@doffi/core";
 import { DocumentError, encodeThemeCss, wordChunkAssetReferences, WordMetadataSchema } from "@doffi/core";
 import type { ContentDocumentModel, DeepReadonly, WordChunkDescriptor, WordChunkView, WordInlineRun, WordMetadata, WordNodeView, WordSourceElement, WordSourceNode, WordStyles, WordRecord } from "@doffi/core";
@@ -680,7 +681,7 @@ export async function createWordChunkDom(document: Document, parent: HTMLElement
     const punctuation = wordPunctuationLayout(scoped, word, new Set(), limits, true), widths = wordRunWidthLayout(scoped, limits), tabs = scope.querySelector("[data-word-tab]") ? wordTabLayout(scoped, word ?? { tabs: [] } as unknown as WordMetadata) : emptyTabs;
     const grid = applyWordGrid(scoped, flow, bridge.metadata.sections[0]!, limits, word);
     widths.measure(flow); tabs.measure(flow); punctuation.measure(flow); grid?.measure();
-    const notes = (present(word?.noteReferences) || word?.noteReferences?.some(reference => word.notes?.some(note => note.kind === "endnote" && note.noteId === reference.noteId))) ? composeWordNotes(scoped, bridge.model, source, limits) : emptyNotes;
+    const notes = (present(word?.noteReferences) || word?.noteReferences?.some(reference => word.notes?.some(note => note.kind === "endnote" && note.noteId === reference.noteId))) ? composeWordNotes(scoped, bridge.model, source, limits, undefined, noteDirectory(styles)?.ordinals) : emptyNotes;
     if (captureReflow && !hasHiddenText && !continuation && !drawings.active && !floatingTables.active &&
         notes === emptyNotes && document.fonts.status === "loaded" && !options.signal?.aborted) {
       const unit = captureReflowUnit(scope, flow, fonts, captureReflow.remainingBytes);
