@@ -99,6 +99,8 @@ export interface WorkbookV3Plan {
     readonly tiles: ReadonlyMap<string, ColumnarTile>;
 }
 export interface WorkbookV3PackageStore extends ChunkPackageStore {
+    /** Optional complete set of tiles changed since native import. Omit to replay all. */
+    changedChunkIds?(): Promise<readonly string[] | undefined>;
 }
 export interface WorkbookViewport {
     readonly sheetId: string;

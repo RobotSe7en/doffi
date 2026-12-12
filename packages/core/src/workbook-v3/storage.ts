@@ -14,6 +14,9 @@ export class InMemoryWorkbookChunkStore implements WorkbookV3PackageStore {
         snapshot: Uint8Array;
         deltas: Uint8Array[];
     }>();
+    private readonly changed = new Set<string>();
+    /** Includes compacted stamps and pending deltas, independent of snapshot hashes. */
+    async changedChunkIds(): Promise<readonly string[]> { return [...this.changed]; }
     private readonly assets = new Map<string, Uint8Array>();
     private readonly overlays = new Map<string, Uint8Array>();
     private tokens = encodeStyleTokens({ colors: {}, fonts: {}, styles: {}, numbering: {} });
@@ -42,6 +45,7 @@ export class InMemoryWorkbookChunkStore implements WorkbookV3PackageStore {
         if (!value)
             throw new Error("Missing base tile.");
         value.deltas.push(bytes.slice());
+        this.changed.add(id);
     }
     async commitChunkSnapshot(id: string, bytes: Uint8Array, clock: number): Promise<void> {
         this.indexed(id);
@@ -64,6 +68,8 @@ export class InMemoryWorkbookChunkStore implements WorkbookV3PackageStore {
             if (tail.length) deltas.push(tail.length === operations.length ? frame : encodeOpLogFrame(tail));
         }
         this.chunks.set(id, { snapshot: bytes.slice(), deltas });
+        if (tile.clocks.size || deltas.length || clock) this.changed.add(id);
+        else this.changed.delete(id);
         this.manifestDirty = true;
         this.manifest = { ...this.manifest, chunkIndex: { ...this.manifest.chunkIndex, [id]: { ...this.manifest.chunkIndex[id]!, sha256, byteLength: bytes.length, compactedClock: clock } } };
     }
