@@ -1,3 +1,4 @@
+import { ruleEditSchema } from "./rules.js";
 import { shiftWorkbookPrint } from "./print.js";
 import { WorkbookPrintSchema } from "../contracts/workbook.js";
 import { commentEditSchema } from "./comments.js";
@@ -6,7 +7,7 @@ import { DocumentError } from "../errors.js";
 import { WorkbookRangeSchema, WorkbookSheetSchema } from "../contracts/workbook.js";
 import type { KernelValue, OpEnvelope } from "../kernel/types.js";
 import { rewriteFormula } from "../workbook/formula-rewrite.js";
-import { workbookV3ShiftIndex, workbookV3ShiftRange, workbookV3SheetMetadata } from "./structure.js";
+import { workbookV3ShiftMetadata, workbookV3ShiftIndex, workbookV3ShiftRange, workbookV3SheetMetadata } from "./structure.js";
 import type { WorkbookV3AxisEdit } from "./structure.js";
 import type { WorkbookV3SharedData } from "./types.js";
 import type { WorkbookV3CellOperationValue } from "./cell-operations.js";
@@ -15,6 +16,7 @@ import { workbookTileId } from "./types.js";
 const sheetId = z.string().min(1), index = z.number().int().min(0).max(1048576);
 const newSheetId = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,239}$/);
 const schema = z.discriminatedUnion("kind", [
+    z.strictObject({kind:z.literal("rules"),sheetId,edit:ruleEditSchema}),
     z.strictObject({kind:z.literal("print"), sheetId, print:WorkbookPrintSchema, version:z.string().nullable()}),
     z.strictObject({kind: z.literal("comment"), sheetId, edit:commentEditSchema}),
     z.strictObject({ kind: z.literal("axis"), sheetId, axis: z.enum(["row", "column"]), action: z.enum(["insert", "delete"]),
@@ -101,6 +103,13 @@ export function rebaseSuggestion(op: OpEnvelope, origin: WorkbookProposalOrigin,
                 const indices = command.indices.flatMap(index => workbookV3ShiftIndex(index, edit) ?? []);
                 if (indices.length !== command.indices.length) return lost;
                 command = { ...command, indices };
+            } else if (command.kind === "rules") {
+                const name=current.sheets.find(s=>s.sheetId===edit.sheetId)!.name;
+                const next=workbookV3ShiftMetadata(command.edit as unknown as KernelValue,edit,
+                    (formula,from,to)=>rewriteFormula(formula,{sheet:name,...from},{sheet:name,...to},{kind:"axis",sheet:name,...edit}));
+                const parsed=ruleEditSchema.safeParse(next);
+                if (!parsed.success) return lost;
+                command={...command,edit:parsed.data};
             } else if (command.kind === "print") {
                 command={...command,print:shiftWorkbookPrint(command.print,edit)};
             } else if (command.kind === "comment" && "range" in command.edit) {

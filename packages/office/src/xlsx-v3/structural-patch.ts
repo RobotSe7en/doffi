@@ -160,7 +160,7 @@ function refreshCounts(source: string, limits: DocumentReadLimits): string {
 }
 
 const worksheetOrder = ["sheetPr", "dimension", "sheetViews", "sheetFormatPr", "cols", "sheetData", "sheetCalcPr", "sheetProtection", "protectedRanges", "scenarios", "autoFilter", "sortState", "dataConsolidate", "customSheetViews", "mergeCells", "phoneticPr", "conditionalFormatting", "dataValidations", "hyperlinks", "printOptions", "pageMargins", "pageSetup", "headerFooter", "rowBreaks", "colBreaks", "customProperties", "cellWatches", "ignoredErrors", "smartTags", "drawing", "legacyDrawing", "legacyDrawingHF", "picture", "oleObjects", "controls", "webPublishItems", "tableParts", "extLst"];
-function patchWorksheetMetadata(source: string, sheet: WorkbookV3Sheet, limits: DocumentReadLimits, axisChanged=false): string {
+function patchWorksheetMetadata(source: string, sheet: WorkbookV3Sheet, limits: DocumentReadLimits, axisChanged=false, rules?:import("./rules-patch.js").WorkbookRuleWriter): string {
   const metadata = sheet.metadata as unknown as WorkbookSheet | undefined; if (!metadata) return source;
   const stream = parser(source, limits), slots: { name: string; start: number; end: number }[] = [];
   let depth = 0, prefix = "", rootHead = "", rootEnd = -1, slot: typeof slots[number] | undefined;
@@ -178,6 +178,15 @@ function patchWorksheetMetadata(source: string, sheet: WorkbookV3Sheet, limits: 
   }
   replace("autoFilter", metadata.autoFilter ? autoFilter(metadata.autoFilter).replace(/<(\/?)([A-Za-z][\w.-]*)/g, (_all, slash: string, name: string) => `<${slash}${prefix}${name}`) : "");
   replace("mergeCells", metadata.merges.length ? `<${prefix}mergeCells count="${metadata.merges.length}">${metadata.merges.map(range => `<${prefix}mergeCell ref="${rangeRef(range)}"/>`).join("")}</${prefix}mergeCells>` : "");
+  if (sheet.rulesChanged && rules) {
+    const sources=slots.filter(slot=>slot.name==="conditionalFormatting" || slot.name==="extLst");
+    const root=xml(encodeUtf8(rootHead+sources.map(slot=>source.slice(slot.start,slot.end)).join("")+"</"+prefix+"worksheet>"),"worksheet-rules.xml",limits,{nodes:0});
+    const written=rules.write(metadata,root);
+    replace("conditionalFormatting",written.conditional);
+    for(const slot of sources.filter(slot=>slot.name==="conditionalFormatting").slice(1))patches.push({...slot,text:""});
+    replace("dataValidations",written.validations);
+    if(written.extension!==undefined)replace("extLst",written.extension);
+  }
   const old = slots.find(slot => slot.name === "sheetViews");
   const wrapped = xml(encodeUtf8(rootHead + (old ? source.slice(old.start, old.end) : "") + `</${prefix}worksheet>`), "worksheet-views.xml", limits, { nodes: 0 });
   let views = child(wrapped, "sheetViews", S); if (!views) { views = node("sheetViews", S, wrapped, {}); wrapped.content.push(views); }
@@ -255,7 +264,7 @@ function insertedAxisDimensions(sheet: WorkbookV3Sheet, edits: readonly AxisEdit
 }
 
 /** Returns export-local native paths; source catalog/bytes are never rewritten. */
-export function patchWorkbookStructure(files: Map<string, Uint8Array>, value: WorkbookV3SharedData, limits: DocumentReadLimits): { readonly workbook: WorkbookV3SharedData; readonly changed: boolean; readonly sheetOrAxisChanged: boolean;
+export function patchWorkbookStructure(files: Map<string, Uint8Array>, value: WorkbookV3SharedData, limits: DocumentReadLimits, rules?:import("./rules-patch.js").WorkbookRuleWriter): { readonly workbook: WorkbookV3SharedData; readonly changed: boolean; readonly sheetOrAxisChanged: boolean;
   readonly insertedRows?: ReadonlyMap<string, WorkbookV3AxisSize[]>;
   readonly rewriteRows?: (part:string,xml:string,first:number) => string;
 } {
@@ -391,7 +400,7 @@ export function patchWorkbookStructure(files: Map<string, Uint8Array>, value: Wo
     const inserted = insertedAxisDimensions(sheet,shared.axisEdits ?? []);
     const streamed = "nativeRows" in sheet && !!sheet.nativeRows && !sheet.sourceNativePart;
     if (streamed) insertedRows.set(sheet.nativePart, inserted.filter(size=>size.axis==="row"));
-    files.set(sheet.nativePart, encodeUtf8(patchWorksheetAxisSizes(patchWorksheetMetadata(source, sheet, limits, edits.some(edit=>edit.sheetId===sheet.sheetId)), streamed ? inserted.filter(size=>size.axis==="column") : inserted)));
+    files.set(sheet.nativePart, encodeUtf8(patchWorksheetAxisSizes(patchWorksheetMetadata(source, sheet, limits, edits.some(edit=>edit.sheetId===sheet.sheetId),rules), streamed ? inserted.filter(size=>size.axis==="column") : inserted)));
   }
   files.set("[Content_Types].xml", encodeUtf8(serializeXml(types)));
   const reachable = reachableParts(files, limits);

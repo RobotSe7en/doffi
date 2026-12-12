@@ -1,6 +1,6 @@
 import { readWorkbookV3SelectionFormat } from "./format-state.js";
 import type { WorkbookV3SelectionFormat } from "./format-state.js";
-import { workbookSeriesUnit, DocumentError, workbookTileId } from "@doffi/core";
+import { containsValidation, workbookRuleVersion, workbookSeriesUnit, DocumentError, workbookTileId } from "@doffi/core";
 import type { ActorPresence, BranchId, WorkbookKernelSession, WorkbookClearOptions, WorkbookPasteOptions, WorkbookCellValue, WorkbookV3Cell, WorkbookV3Range } from "@doffi/core";
 import { CanvasWorkbookSurface, DecodedWorkbookViewport } from "@doffi/render";
 import type { CanvasWorkbookSurfaceOptions, WorkbookCanvasHit, WorkbookCanvasSelection } from "@doffi/render";
@@ -35,6 +35,7 @@ export interface WorkbookV3UISession extends WorkbookKernelSession {
 }
 export interface WorkbookV3EditorOptions extends CanvasWorkbookSurfaceOptions {
   readonly defaultFillFormat?: "source" | "preserve" | "formatsOnly"; readonly chrome?: WorkbookV3ChromeOptions; readonly mode?: "readonly" | "edit"; readonly disposeSession?: boolean; readonly maxClipboardCells?: number;
+  readonly confirmValidation?: (message:string, style:"warning"|"information")=>boolean|Promise<boolean>;
   readonly onRequest?: (request: "find" | "print" | "format-cells") => void;
   readonly onSelectionChange?: (selection: WorkbookCanvasSelection) => void;
 }
@@ -114,8 +115,8 @@ export class WorkbookV3Editor {
     listen(this.surface.element, "cut", event => { if (this.floating || inputTarget(event.target) || this.mode !== "edit") return; event.preventDefault(); if (this.clipboardError) { this.options.onError?.(this.clipboardError); return; } event.clipboardData?.setData("text/plain", this.clipboard); this.captureClipboard(this.clipboard, true); if (this.copiedHTML) event.clipboardData?.setData("text/html", this.copiedHTML); });
     listen(this.surface.element, "paste", event => { if (this.floating || inputTarget(event.target) || this.mode !== "edit") return; const text = event.clipboardData?.getData("text/plain"); if (text === undefined) return; event.preventDefault(); const html = event.clipboardData?.getData("text/html"); run(() => this.paste(text, {}, html)); });
     const frame = (): void => { this.floating?.reposition(); }; this.surface.element.addEventListener("workbook-v3-frame", frame); this.cleanup.push(() => this.surface.element.removeEventListener("workbook-v3-frame", frame));
-    this.cleanup.push(session.onPresence(presence => { this.peers.set(presence.actorId, presence); this.surface.setPresence([...this.peers.values()]); }), session.onChange(() => { this.refreshSheetTabs(); this.renderReview(); this.prepareClipboard(); this.emit(); }));
-    this.ready = this.surface.ready.then(() => { this.renderReview(); this.prepareClipboard(); this.emit(); });
+    this.cleanup.push(session.onPresence(presence => { this.peers.set(presence.actorId, presence); this.surface.setPresence([...this.peers.values()]); }), session.onChange(() => { this.refreshSheetTabs(); this.showValidationPrompt(); this.renderReview(); this.prepareClipboard(); this.emit(); }));
+    this.ready = this.surface.ready.then(() => { this.showValidationPrompt(); this.renderReview(); this.prepareClipboard(); this.emit(); });
   }
   getState(): WorkbookV3EditorState {
     const selection = this.selection, range = ordered(selection), first = WorkbookV3CellAddress(range.from.row, range.from.column), last = WorkbookV3CellAddress(range.to.row, range.to.column);
@@ -137,10 +138,55 @@ export class WorkbookV3Editor {
     const sheetId = this.surface.sheetId, { row, column } = this.selection.to, cell = await this.session.getCell(sheetId, row, column);
     return { ...cell, sheetId, row, column, address: WorkbookV3CellAddress(row, column) };
   }
+  private validationPrompt: HTMLElement|undefined;
+  private showValidationPrompt():void {
+    const sheet=this.session.getStyles().workbook.sheets.find(s=>s.sheetId===this.surface.sheetId);
+    const {row,column}=this.selection.to;
+    const rule=sheet && containsValidation(sheet,row,column);
+    const enabled=rule?.showInputMessage && !(sheet?.metadata as {disableValidationPrompts?:boolean}|undefined)?.disableValidationPrompts;
+    const message=enabled?[rule.promptTitle,rule.prompt].filter(Boolean).join(" · "):"";
+    if (!message || this.mode!=="edit") {
+      this.validationPrompt?.remove();
+      this.validationPrompt=undefined;
+      return;
+    }
+    if (!this.validationPrompt) {
+      const node=this.element.ownerDocument.createElement("div");
+      node.setAttribute("role","status");
+      node.setAttribute("aria-label","数据验证提示");
+      node.style.cssText="position:absolute;bottom:20px;right:20px;z-index:4;max-width:260px;padding:8px 12px;background:#fff5c6;color:#483e13;border:1px solid #b4a46a;pointer-events:none;white-space:pre-wrap;overflow-wrap:anywhere";
+      this.view.append(node);this.validationPrompt=node;
+    }
+    if(this.validationPrompt.textContent!==message)this.validationPrompt.textContent=message;
+  }
+  private async writeInput(sheetId:string,row:number,column:number,value:WorkbookV3Cell):Promise<void>{
+    const active=()=>this.session.getStyles().workbook.sheets.find(s=>s.sheetId===sheetId);
+    const sheet=active(), rule=sheet && containsValidation(sheet,row,column);
+    if(sheet && rule?.showErrorMessage && rule.kind!=="none"){
+      const result=await this.session.validateCellInput(sheetId,row,column,value);
+      if(!result || result.state==="unavailable")
+        throw new DocumentError("UnsupportedFeature","无法计算数据验证条件，已保留原值。"+(result?.issue?.reason??""));
+      if(result.state==="invalid"){
+        const message=[rule.errorTitle,rule.error||"输入值不符合数据验证条件。"].filter(Boolean).join("
+");
+        if(rule.errorStyle==="stop") throw new DocumentError("InvalidOperation",message);
+        const confirm=this.options.confirmValidation??((text:string)=>this.element.ownerDocument.defaultView!.confirm(text));
+        const prompt=(rule.errorStyle==="warning"?"警告":"信息")+"
+"+message+"
+仍要输入此值吗？";
+        if(!await confirm(prompt,rule.errorStyle))throw new DocumentError("OperationCancelled","已保留原值。");
+      }
+      const latest=active();
+      if(!latest || this.disposed || this.mode!=="edit" || this.surface.sheetId!==sheetId ||
+        containsValidation(latest,row,column)?.ruleId!==rule.ruleId || workbookRuleVersion(sheet,rule.ruleId)!==workbookRuleVersion(latest,rule.ruleId))
+        throw new DocumentError("RevisionConflict","验证规则或目标已经改变，请重新输入。");
+    }
+    await this.session.setCell(sheetId,row,column,value);
+  }
   async commitFormulaInput(rawText: string): Promise<void> {
     if (this.mode !== "edit" || this.floating?.isComposing) return;
     const sheetId = this.surface.sheetId, { row, column } = this.floating?.options.origin ?? this.selection.to, previous = await this.session.getCell(sheetId, row, column);
-    await this.session.setCell(sheetId, row, column, { ...cellInput(rawText), ...(previous.styleId === undefined ? {} : { styleId: previous.styleId }) });
+    await this.writeInput(sheetId, row, column, { ...cellInput(rawText), ...(previous.styleId === undefined ? {} : { styleId: previous.styleId }) });
     this.cancelEdit(); this.surface.invalidate(); await this.surface.settled(); this.prepareClipboard(); this.emit();
   }
   async applyStyleToSelection(styleId: number): Promise<void> {
@@ -249,12 +295,12 @@ export class WorkbookV3Editor {
   get currentMode(): "readonly" | "edit" { return this.mode; }
   get floatingEditor(): FloatingWorkbookEditor | undefined { return this.floating; }
   get selection(): WorkbookCanvasSelection { return this.surface.currentSelection; }
-  setMode(mode: "readonly" | "edit"): void { if (mode !== "readonly" && mode !== "edit") throw new Error("Invalid editor mode."); if (mode === "readonly") this.cancelEdit(); this.mode = mode; this.surface.element.setAttribute("aria-readonly", String(mode === "readonly")); this.renderReview(); this.emit(); }
+  setMode(mode: "readonly" | "edit"): void { if (mode !== "readonly" && mode !== "edit") throw new Error("Invalid editor mode."); if (mode === "readonly") this.cancelEdit(); this.mode = mode; this.showValidationPrompt(); this.surface.element.setAttribute("aria-readonly", String(mode === "readonly")); this.renderReview(); this.emit(); }
   private hit(event: MouseEvent): WorkbookCanvasHit | undefined { const box = this.surface.element.getBoundingClientRect(); return this.surface.hitTest((event.clientX - box.left) / this.surface.zoom, (event.clientY - box.top) / this.surface.zoom); }
   select(selection: WorkbookCanvasSelection, options: { readonly deferPrefetch?: boolean } = {}): void {
     const metrics = this.surface.axisMetrics;
     if (!metrics || ![selection.from, selection.to].every(at => Number.isSafeInteger(at.row) && at.row >= 0 && at.row < metrics.rowCount && Number.isSafeInteger(at.column) && at.column >= 0 && at.column < metrics.columnCount)) throw new DocumentError("InvalidOperation", "Selection lies outside the worksheet.");
-    this.surface.setSelection(selection); this.options.onSelectionChange?.(selection);
+    this.surface.setSelection(selection); this.showValidationPrompt(); this.options.onSelectionChange?.(selection);
     if (!options.deferPrefetch) this.prepareClipboard();
     this.renderReview(); this.emit();
     if (this.presenceTimer === undefined && !this.disposed) {
@@ -265,13 +311,13 @@ export class WorkbookV3Editor {
       }, 40);
     }
   }
-  async setSheet(sheetId: string): Promise<void> { this.cancelEdit(); await this.surface.setSheet(sheetId); if (this.sheetTabs) this.sheetTabs.value = sheetId; this.renderReview(); this.prepareClipboard(); this.emit(); }
+  async setSheet(sheetId: string): Promise<void> { this.cancelEdit(); await this.surface.setSheet(sheetId); this.showValidationPrompt(); if (this.sheetTabs) this.sheetTabs.value = sheetId; this.renderReview(); this.prepareClipboard(); this.emit(); }
   async beginEdit(row: number = this.selection.to.row, column: number = this.selection.to.column, initial?: string): Promise<void> {
     if (this.disposed || this.mode !== "edit") return; this.cancelEdit(); const generation = ++this.editGeneration, sheetId = this.surface.sheetId, cell = await this.session.getCell(sheetId, row, column);
     await this.surface.scrollToCell(row, column); if (this.disposed || generation !== this.editGeneration) return;
     this.floating = new FloatingWorkbookEditor(this.surface.element, { origin: { row, column }, value: initial ?? cell.formula ?? String(cell.value ?? ""), rect: () => this.surface.cellRect(row, column), onCommit: (value, movement, reverse) => {
       const selected = this.selection;
-      return this.trackInputCommit(async () => { const next = cellInput(value); await this.session.setCell(sheetId, row, column, { ...next, ...(cell.styleId === undefined ? {} : { styleId: cell.styleId }) });
+      return this.trackInputCommit(async () => { const next = cellInput(value); await this.writeInput(sheetId, row, column, { ...next, ...(cell.styleId === undefined ? {} : { styleId: cell.styleId }) });
       if (this.disposed) return;
       if (generation === this.editGeneration) this.cancelEdit(); this.surface.invalidate(); await this.surface.settled();
       if (!this.disposed && selected === this.selection && sheetId === this.surface.sheetId) { if (movement !== "none") await this.navigate(movement === "enter" ? reverse ? -1 : 1 : 0, movement === "tab" ? reverse ? -1 : 1 : 0, false); this.surface.element.focus(); }

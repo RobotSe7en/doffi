@@ -1,4 +1,5 @@
 import { nativeCommentThreads, patchWorkbookComments } from "./comments-patch.js";
+import { WorkbookRuleWriter } from "./rules-patch.js";
 import { patchWorkbookStyles } from "./styles-patch.js";
 import { patchWorkbookStructure, pruneUnchangedStructuralCells, readStructuralSharedStrings, refreshStructuralSharedStringCount } from "./structural-patch.js";
 import { readNativeVisualRules } from "./visual-rules.js";
@@ -366,7 +367,11 @@ export async function exportChunkedPackageToXlsx(store: WorkbookV3PackageStore, 
             files.set(path, bytes);
         }
         const control = new ImportControl(options), streams = new Map<string, AsyncIterable<Uint8Array>>();
-        const limits = chunkLimits(options), structure = patchWorkbookStructure(files, shared, limits.xml);
+        const limits = chunkLimits(options), ruleStyles=new Map<string,number>();
+        const changedRules=shared.sheets.some(s=>s.rulesChanged);
+        const patchedStyles=changedRules ? patchWorkbookStyles(files,shared,session.getStyles().themeCss,limits.xml,ruleStyles) : undefined;
+        const writer=changedRules?new WorkbookRuleWriter(shared,session.getStyles().themeCss,limits.xml,ruleStyles):undefined;
+        const structure = patchWorkbookStructure(files, shared, limits.xml,writer);
         shared = structure.workbook;
         let editedCells = 0;
         const changedIds = await store.changedChunkIds?.(), touchedIds = changedIds && new Set(changedIds), touched = touchedIds && new Set(touchedIds);
@@ -392,7 +397,7 @@ export async function exportChunkedPackageToXlsx(store: WorkbookV3PackageStore, 
             if (state)
                 filterStates.set(sheet.sheetId, state.state);
         }
-        const stylesChanged = patchWorkbookStyles(files, shared, session.getStyles().themeCss, limits.xml);
+        const stylesChanged = patchedStyles ?? patchWorkbookStyles(files, shared, session.getStyles().themeCss, limits.xml);
         const changed = streamedChanges || stylesChanged || structure.changed || priorCalculated.length > 0 || filterStates.size > 0 || [...session.store.tiles.values()].some(tile => tile.clocks.size > 0);
         if (changed || options.repairThreadPlaceholders) patchWorkbookComments(files,shared,limits.xml);
         const chartUpdates = changed ? await refreshNativeChartCaches(files, shared, session, filterStates, limits) : { references: 0, points: 0, calculatedCells: [] };
