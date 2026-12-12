@@ -1,3 +1,4 @@
+import {expandWordV3FindSpecials} from "../../word-v3/find-pattern.js";
 import { OfficeRibbonCatalog } from "../OfficeRibbonCatalog.js";
 import { useEffect, useRef, useState } from "react";
 import type { ReactElement } from "react";
@@ -182,6 +183,12 @@ function SupportingPanels({
     [replacement, setReplacement] = useState(""),
     [full, setFull] = useState(true),
     [sensitive, setSensitive] = useState(false),
+    [wholeWord, setWholeWord] = useState(false),
+    [wildcards, setWildcards] = useState(false),
+    [specialChars, setSpecialChars] = useState(false),
+    [goTo, setGoTo] = useState(false),
+    [targetKind,setTargetKind] = useState("page"),
+    [destination,setDestination] = useState("1"),
     [working, setWorking] = useState(false),
     [result, setResult] = useState<WordV3FindResult | null>(null),
     [active, setActive] = useState(0),
@@ -209,6 +216,7 @@ function SupportingPanels({
   }, []);
   useEffect(() => {
     if (r.findVisible) {
+      setGoTo(false);
       input.current?.focus();
       input.current?.select();
     }
@@ -226,7 +234,7 @@ function SupportingPanels({
         async () => {
           const found = await r.editor.find(query, {
             maxMatches: 2000,
-            caseSensitive: sensitive,
+            caseSensitive: sensitive, wholeWord, wildcards, specialChars,
             loadColdChunks: full,
             signal: c.signal,
           });
@@ -270,7 +278,7 @@ function SupportingPanels({
   };
   const replace = async (all: boolean): Promise<void> => {
     if (working || !r.editor.editable || !query) return;
-    const match = result?.matches[active];
+    const match = result?.matches[active], value = specialChars ? expandWordV3FindSpecials(replacement) : replacement;
     if (!all && !match) return;
     const at = ++generation.current,
       c = new AbortController();
@@ -281,13 +289,13 @@ function SupportingPanels({
       await r.run(
         async () => {
           const count = all
-            ? await r.editor.replaceAll(query, replacement, {
+            ? await r.editor.replaceAll(query, value, {
                 maxMatches: 2000,
-                caseSensitive: sensitive,
+                caseSensitive: sensitive, wholeWord, wildcards, specialChars,
                 loadColdChunks: full,
                 signal: c.signal,
               })
-            : (await r.editor.replaceMatch(match!, replacement), 1);
+            : (await r.editor.replaceMatch(match!, value), 1);
           if (!alive.current || at !== generation.current) return;
           setResult(null);
           setActive(0);
@@ -384,7 +392,37 @@ function SupportingPanels({
             ×
           </button>
         </div>
-        <form
+        <div role="tablist" aria-label="查找与定位" className="wb-word-find-row">
+          <button role="tab" aria-selected={!goTo&&!r.replacing} type="button" onClick={()=>{setGoTo(false);r.replacing=false;r.refresh();}}>查找</button>
+          {r.editor.editable&&<button role="tab" aria-selected={!goTo&&r.replacing} type="button" onClick={()=>{setGoTo(false);r.replacing=true;r.refresh();}}>替换</button>}
+          <button role="tab" aria-selected={goTo} type="button" onClick={()=>{clear();setGoTo(true);}}>定位</button>
+        </div>
+        {goTo?<form onSubmit={event=>{
+          event.preventDefault();
+          void r.run(async()=>{
+            const n=Number(destination);
+            if(targetKind==="bookmark"){
+              const targets=r.editor.session.getStyles().word.bookmarkTargets;
+              const target=targets&&Object.hasOwn(targets,destination)?targets[destination]:undefined;
+              if(!target)throw new Error("未找到该书签。");
+              await r.editor.canvas.jumpToNode(target.blockNodeId,target.chunkId);
+            } else if(targetKind==="heading"){
+              const heading=r.editor.session.readOutline()[n-1];if(!heading)throw new Error("标题序号超出范围。");
+              await r.editor.canvas.jumpToNode(heading.nodeId,heading.chunkId);
+            } else {
+              if(!Number.isInteger(n)||n<1||n>r.state.pageCount)throw new Error("页码超出文档范围。");
+              await r.editor.canvas.jumpToPage(n-1);
+            }
+          },false,false).catch(error=>r.report(error));
+        }}>
+          <div className="wb-word-find-row">
+            <select aria-label="定位目标" value={targetKind} onChange={event=>{setTargetKind(event.currentTarget.value);setDestination(event.currentTarget.value==="bookmark"?"":"1");}}>
+              <option value="page">页码</option><option value="heading">标题序号</option><option value="bookmark">书签名</option>
+            </select>
+            <input aria-label="定位内容" value={destination} type={targetKind==="bookmark"?"text":"number"} min={1} onChange={event=>setDestination(event.currentTarget.value)} />
+            <button type="submit" disabled={disabled||!destination}>转到</button>
+          </div>
+        </form>:<form
           onSubmit={(event) => {
             event.preventDefault();
             void search();
@@ -440,10 +478,23 @@ function SupportingPanels({
               {r.replacing ? "收起替换" : "展开替换"}
             </button>
           </div>
-          <p className="wb-word-muted">
-            默认仅检索已加载分片，每次最多匹配或替换 2000
-            项。全文检索会显式加载冷分片。
-          </p>
+          <div className="wb-word-find-row">
+            <label><input type="checkbox" checked={wholeWord} onChange={e=>{clear();setWholeWord(e.currentTarget.checked);}}/>全字匹配</label>
+            <label><input type="checkbox" checked={wildcards} onChange={e=>{clear();setWildcards(e.currentTarget.checked);}}/>使用通配符</label>
+            <label><input type="checkbox" checked={specialChars} onChange={e=>{clear();setSpecialChars(e.currentTarget.checked);}}/>识别特殊字符</label>
+          </div>
+          <div className="wb-word-find-row">
+            <select aria-label="特殊字符" value="" onChange={e=>{
+              const code=e.currentTarget.value,at=input.current?.selectionStart??query.length,end=input.current?.selectionEnd??at;
+              if(!code)return;
+              clear();setSpecialChars(true);setQuery(query.slice(0,at)+code+query.slice(end));
+              requestAnimationFrame(()=>{input.current?.focus();input.current?.setSelectionRange(at+code.length,at+code.length);});
+            }}>
+              <option value="">插入特殊字符</option><option value="^t">制表符</option><option value="^l">手动换行符</option>
+              <option value="^s">不间断空格</option><option value="^^">脱字符</option>
+            </select>
+          </div>
+          <p className="wb-word-muted">每次最多查找或替换 2000 项。{full?"全文检索会按需读取未打开的内容。":"仅查找已加载的内容。"}</p>
           <div className="wb-word-find-row" hidden={!r.replacing}>
             <input
               type="text"
@@ -506,7 +557,7 @@ function SupportingPanels({
                 onClick={()=>void navigate(index-active)}>{index+1} · {match.text.slice(0,100)}</button></li>;
             })}
           </ol>}
-        </form>
+        </form>}
       </section>
     </>
   );

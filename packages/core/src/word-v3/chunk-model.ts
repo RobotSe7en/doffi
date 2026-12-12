@@ -76,6 +76,8 @@ function embedKind(node: Tree.Element): WordEmbed["kind"] | undefined {
     return "br";
   if (a["data-word-tab"] !== undefined)
     return "tab";
+  if (["text", "richText", "checkBox", "date", "dropDown"].includes(a["data-word-content-control"] ?? ""))
+    return "native-inline";
   if (a["data-word-field"])
     return "field";
   if (a["data-word-note-reference"])
@@ -588,7 +590,7 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
         ? drawingItems.get(itemKey(anchor.start)) : undefined;
       annotationChunks[annotation.annotationId] ??= chunkId;
       (annotationFragments[annotation.annotationId] ??= []).push(chunkId);
-      const value = { annotationId: annotation.annotationId, chunkId, anchor:objectId?{kind:"node-item",nodeId:objectId}:anchor, body: "instruction" in annotation ? annotation.instruction ?? "" : "", status: annotation.status, original: annotation };
+      const value = { annotationId: annotation.annotationId, chunkId, anchor:objectId?{kind:"node-item",nodeId:objectId}:anchor, ...(annotation.anchor.kind==="region"?{region:annotation.anchor}:{}), body: "instruction" in annotation ? annotation.instruction ?? "" : "", status: annotation.status, original: annotation };
       queue(chunkId, { kind: "map-set", nodeId: `annotation:${annotation.annotationId}`, key: "annotation", value: wordValue(value) });
     }
   }
@@ -601,9 +603,12 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
     while (source) { const nodeId = id(source); if (nodeId && descriptor.topNodeIds.includes(nodeId)) { blockNodeId = nodeId; break; } source = source.parentNode && element(source.parentNode) ? source.parentNode : undefined; }
     return blockNodeId ? [[bookmark.name, { startNodeId: bookmark.startNodeId, blockNodeId, chunkId: descriptor.chunkId }]] : [];
   }));
+  const noteTargets = (metadata.word?.noteReferences??[]).flatMap(ref=>{
+    const chunkId = nodeChunks[ref.nodeId]; return chunkId ? [{...ref,chunkId}]:[];
+  });
   const directoryChunks = new Set((metadata.word?.fields ?? []).filter(field => /^\s*(XE|TA)\s/i.test(field.instruction)).map(field => nodeChunks[field.nodeId]));
   const chunks = descriptors.map(descriptor => ({ ...descriptor, hasDirectoryEntries: directoryChunks.has(descriptor.chunkId) }));
-  const word: WordSharedData = { metadata: sharedMetadata, shell, chunks, nodeChunks, drawingDirectory, ...(Object.keys(bookmarkTargets).length ? { bookmarkTargets } : {}), assets: options.assets ?? {}, stylePaths: snapshot.styles.map(s => s.path), revisionChunks, annotationChunks, annotationFragments, blocksPerChunk };
+  const word: WordSharedData = { metadata: sharedMetadata, shell, chunks, nodeChunks, drawingDirectory, ...(noteTargets.length ? {noteTargets}:{}), ...(Object.keys(bookmarkTargets).length ? { bookmarkTargets } : {}), assets: options.assets ?? {}, stylePaths: snapshot.styles.map(s => s.path), revisionChunks, annotationChunks, annotationFragments, blocksPerChunk };
   const themeCss = snapshot.styles.map((style, index) => `/*doffi-style:${index}*/\n${style.css}`).join("\n"), styles = setWordStyles({ colors: {}, fonts: {}, styles: {}, numbering: {} }, themeCss, word);
   return { styles, snapshots, manifest: { formatVersion: 2, documentId: snapshot.manifest.documentId, kind: "document", outline, chunkIndex: Object.fromEntries(descriptors.map(d => [d.chunkId, { snapshotPath: `chunks/${d.chunkId}.snap.bin`, opLogPath: `chunks/${d.chunkId}.oplog.bin` }])), assetIndex: Object.fromEntries(Object.values(options.assets ?? {}).map(a => [a.sha256, { mimeType: a.mimeType, byteLength: a.byteLength }])), versionVector: {} } };
 }

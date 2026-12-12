@@ -31,6 +31,7 @@ export function composeWordNotes(
   source: PreviewSource,
   limits: Readonly<RenderLimits>,
   contentBottom?: (index: number) => number | undefined,
+  sourceOrdinals?: ReadonlyMap<string, number>,
 ): WordNoteLayout {
   const word = model.snapshot().metadata.word,
     root = source.root,
@@ -106,7 +107,7 @@ export function composeWordNotes(
   for (const reference of ordered) {
     const note = definitions.get(reference.noteId)!,
       section = sectionByReference.get(reference.nodeId) ?? 0;
-    ordinals.set(note.noteId, nextNumber(initialCounts, note.kind, section, 0));
+    ordinals.set(note.noteId, sourceOrdinals?.get(note.noteId) ?? nextNumber(initialCounts, note.kind, section, 0));
   }
   const marker = (node: HTMLElement, value: string, sup: boolean): void => {
     ownViewAttribute(node, "contenteditable");
@@ -300,7 +301,7 @@ export function composeWordNotes(
         if (!element) continue;
         const page = pages[pageOf(element)]!,
           section = sectionByReference.get(reference.nodeId) ?? 0,
-          number = nextNumber(numbered, note.kind, section, page.index);
+          number = sourceOrdinals?.get(note.noteId) ?? nextNumber(numbered, note.kind, section, page.index);
         const value = reference.customMark ?? label(note.kind, number, section);
         for (const marker of [
           element,

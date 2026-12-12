@@ -96,6 +96,8 @@ export interface WordSharedData {
   readonly drawingDirectory?: readonly import("./drawing-directory.js").DrawingEntry[];
   readonly drawingDeltaChunks?: readonly string[];
   readonly nodeChunks: Readonly<Record<string, string>>;
+  /** Sparse reference order, including the owner of references in cold chunks. */
+  readonly noteTargets?: readonly {readonly chunkId:string; readonly nodeId:string; readonly noteId:string; readonly customMark?:string|undefined}[];
   readonly bookmarkTargets?: Readonly<Record<string, { readonly startNodeId: string; readonly blockNodeId: string; readonly chunkId: string }>>;
   readonly assets: Readonly<Record<string, WordCasReference>>;
   readonly stylePaths: readonly string[];
@@ -124,6 +126,7 @@ export interface WordAnnotation {
   readonly body: string;
   readonly status: "open" | "resolved" | "closed" | "needs_reanchor";
   readonly replyTo?: string;
+  readonly region?: DeepReadonly<Extract<Annotation["anchor"],{kind:"region"}>>;
   readonly original?: DeepReadonly<Annotation>;
 }
 export interface WordAnnotationView extends WordAnnotation {

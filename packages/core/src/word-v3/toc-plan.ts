@@ -1,3 +1,4 @@
+import { itemKey } from "../kernel/fugue-text.js";
 import { DocumentError } from "../errors.js";
 import type { DeepReadonly } from "../runtime.js";
 import type { WordMetadata } from "../contracts/word.js";
@@ -23,7 +24,7 @@ const sourceHas = (source: WordSourceNode, attribute: string, value: string): bo
  * of cached result IDs while preserving many unrelated permanent embeds. */
 const sourceHasResult = (source: WordSourceNode, ids: ReadonlySet<string>): boolean => ids.size > 0 && source.kind === "element" && ((source.attributes["data-node-id"] !== undefined && ids.has(source.attributes["data-node-id"]!)) || source.children.some(child => sourceHasResult(child, ids)));
 const sourceText = (source: WordSourceNode): string => source.kind === "text" ? source.text : source.kind === "chunks" ? "" : source.children.map(sourceText).join("");
-const key = (embed: WordEmbed): string => JSON.stringify(embed.itemId);
+const key = (embed: WordEmbed): string => itemKey(embed.itemId);
 /** A plan contains only source-coordinate deletions and inert projections. The
  * caller supplies body views in document order; no store, mutation or hashing. */
 export function planWordTocRefresh(views: readonly WordChunkView[], field: WordTocField, entries: readonly WordTocEntry[]): WordTocPlan {

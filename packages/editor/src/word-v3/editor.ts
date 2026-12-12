@@ -1,6 +1,6 @@
 import { clipboardRasterTypes } from "./clipboard-images.js";
 import { WordV3LivePreview } from "./live-preview.js";
-import { DocumentError } from "@doffi/core";
+import { DocumentError, projectWordRevisionView, type WordRevisionDisplay } from "@doffi/core";
 import type { WordFormat } from "@doffi/core";
 import { WordV3Find } from "./find.js";
 import type { WordV3FindMatch, WordV3FindOptions, WordV3FindResult } from "./find.js";
@@ -13,7 +13,7 @@ import { reconcileWordV3Fragments } from "./dom.js";
 import { mountVirtualizedWordCanvas, getWordExactRowHeightInset } from "@doffi/render";
 import type { VirtualizedWordCanvas, VirtualizedWordCanvasOptions } from "@doffi/render";
 import type { WordClipboardContent, WordPasteMode, WordKernelSession } from "@doffi/core";
-import { paintWordV3Selection, WordV3Selection, wordV3DomBoundary, wordV3DomPage } from "./selection.js";
+import { wordV3Paragraphs, paintWordV3Selection, WordV3Selection, wordV3DomBoundary, wordV3DomPage } from "./selection.js";
 import { WordV3Pins, WordV3TableResize } from "./table-resize.js";
 import { WordV3Input } from "./input.js";
 import { WordV3Commands } from "./commands.js";
@@ -84,7 +84,8 @@ export class WordV3Editor {
     this.resizeLayer.contentEditable = "false"; this.resizeLayer.style.cssText = "position:absolute;inset:0;pointer-events:none;z-index:6"; this.canvas.stage.append(this.resizeLayer);
     this.commands = new WordV3Commands(this.session, this.selection, work => { if (this.input?.composing) return Promise.reject(new Error("Finish IME composition before invoking an editing command.")); return this.run(work); }, () => this.fields);
     this.collaboration = new WordV3Collaboration(this.session, this.canvas, this.selection, work => this.run(work), error => this.error(error));
-    this.review = new WordV3Review(this.session, this.canvas, work => this.run(work), () => this.editable, error => this.error(error));
+    this.review = new WordV3Review(this.session, this.canvas, work => this.run(work), () => this.editable, error => this.error(error),
+      (a,b) => { this.selection.set(a,b);this.mapReviewSelection();this.input.restore();this.changedSelection(); });
     this.fields = new WordV3Fields(this.session, this.canvas, work => this.run(work));
     this.annotations = new WordV3Annotations(this.session, this.canvas, this.selection, work => this.run(work), () => this.canComment, error => this.error(error), options.chrome?.newAnnotationButton !== false);
     this.input = new WordV3Input(this);
@@ -120,6 +121,44 @@ export class WordV3Editor {
     await this.run(async () => {
       await this.refreshQueue;
       this.tableResize.cancel(); this.pins.dispose(); await this.canvas.setLayoutMode(mode); this.structureDirty = true; this.input.restore(); this.changedSelection();
+    });
+  }
+  private mapReviewSelection():void{
+    const range=this.selection.range,mode=this.canvas.revisionDisplay;
+    if(!range)return;
+    const map=(point:WordV3Point):WordV3Point|undefined=>{
+      const source=this.session.getChunk(point.chunkId);if(!source)return;
+      const view=projectWordRevisionView(source,mode);
+      const node=view.nodes.get(point.nodeId);
+      if(node?.text===undefined){
+        const sourceParagraphs=wordV3Paragraphs(source);
+        const at=sourceParagraphs.findIndex(item=>item.nodeId===point.nodeId);
+        const visible=sourceParagraphs.slice(Math.max(at,0)).find(item=>view.nodes.has(item.nodeId))??
+          wordV3Paragraphs(view).at(-1);
+        return visible&&{chunkId:point.chunkId,nodeId:visible.nodeId,offset:0};
+      }
+      if(!node.attributes["data-word-hidden-revisions"])return point;
+      let offset=0,distance=Infinity;
+      for(const run of node.runs??[]){
+        if(run.from<=point.offset&&point.offset<=run.to)return point;
+        for(const edge of [run.from,run.to]){
+          const diff=Math.abs(edge-point.offset);
+          if(diff<distance){distance=diff;offset=edge;}
+        }
+      }
+      return {chunkId:point.chunkId,nodeId:point.nodeId,offset};
+    };
+    const a=map(range.anchor),b=map(range.focus);
+    if(!a&&!b)this.selection.clear();
+    else if(a!==range.anchor||b!==range.focus)this.selection.set(a??b!,b??a!);
+  }
+  async setRevisionDisplay(mode:WordRevisionDisplay):Promise<void>{
+    if(this.input.composing)throw new DocumentError("InvalidOperation","请先完成组合输入。");
+    await this.run(async()=>{
+      await this.refreshQueue;
+      this.tableResize.cancel();this.pins.dispose();
+      await this.canvas.setRevisionDisplay(mode);
+      this.structureDirty=true;this.mapReviewSelection();this.input.restore();this.changedSelection();
     });
   }
   async setShowFormattingMarks(visible: boolean): Promise<void> {
@@ -295,6 +334,7 @@ export class WordV3Editor {
         try {
           const previousContents = new Map([...this.canvas.stage.querySelectorAll<HTMLElement>(".word-v3-page")].map(page => [page, page.firstElementChild]));
           const projectedIds = await this.canvas.invalidateChunks(ids);
+          this.mapReviewSelection();
           // Repainting may reuse the page surface. Only unchanged inner trees
           // retain the input buffer and require reconciliation from the pool.
           const retainedPages = new Set([...previousContents].filter(([page, content]) => page.firstElementChild === content).map(([page]) => page));
