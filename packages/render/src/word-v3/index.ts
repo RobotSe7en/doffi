@@ -20,3 +20,6 @@ export type { ParsedXeEntry, ParsedTaEntry } from "../word-fields-eval.js";
 export { evaluateWordV3FieldInstruction, composeWordV3ChunkFields, buildWordV3CitationOrder } from "./field-eval.js";
 export type { WordV3FieldContext } from "./field-eval.js";
 export { getWordExactRowHeightInset } from "../word-row-heights.js";
+
+export { previewWordEquation } from "../word-math.js";
+export { renderWordChart } from "../word-chart.js";

@@ -1331,3 +1331,76 @@ it("W14 creates a text box and a connected elbow, then sets reference boxes, fil
    expect(h.errors).toEqual([]);
  } finally {await h.close();}
 });
+
+it("W15 creates a combination chart and edits a secondary series into a scatter plot with native data",async()=>{
+ const h=await openMacParityWorkbench(macosWordDocx(wordParagraph(wordRun("Chart")))),page=h.page;
+ try{
+   const button=(name:string)=>page.getByRole("button",{name,exact:true}).click({timeout:3000});
+   const dialog=page.getByRole("dialog"),field=(name:string)=>dialog.getByLabel(name,{exact:true});
+   const submit=async()=>{await dialog.getByRole("button",{name:"确定",exact:true}).click({timeout:3000});await dialog.waitFor({state:"hidden",timeout:3000});};
+   await page.getByRole("tab",{name:"插入",exact:true}).click();
+   await button("图表");
+   await field("图表类型").selectOption("combo",{timeout:3000});
+   await field("图表标题").fill("需求与单价");
+   await button("添加系列");
+   await button("删除系列");
+   await button("添加分类");
+   await field("分类 4").fill("上海");
+   await field("选择系列").selectOption("1");
+   await field("系列名称").fill("单价");
+   await field("系列颜色").fill("#cc3300");
+   await field("数据标记").selectOption("square");
+   await field("数值 4").fill("102");
+   await field("编辑坐标轴").selectOption("secondaryValue");
+   await field("坐标轴标题").fill("价格");
+   await field("最大值").fill("300");
+   await field("最小值").fill("0");
+   expect(await dialog.locator("svg").count()).toBeGreaterThan(0);
+   await submit();
+   const first=(await page.evaluate(()=>(window as any).mac.reopen()))[0].chart;
+   expect(first).toMatchObject({kind:"combo",title:"需求与单价",secondaryMaximum:300,axes:{secondaryValue:{title:"价格"}}});
+   expect(first.categories.at(-1)).toBe("上海");
+   expect(first.series[1]).toMatchObject({name:"单价",marker:"square",axis:"secondary",kind:"line",values:[2,4,6,102]});
+   await button("编辑图表");
+   await field("选择系列").selectOption("1");
+   await field("系列类型").selectOption("scatter");
+   await field("X 值 1").fill("0.5");
+   await button("删除分类 2");
+   await submit();
+   const edited=(await page.evaluate(()=>(window as any).mac.reopen()))[0].chart;
+   expect(edited.series[1]).toMatchObject({kind:"scatter",axis:"secondary",xValues:[0.5,3,4],values:[2,6,102]});
+   expect(await page.evaluate(()=>(window as any).mac.errors)).toEqual([]);
+   expect(h.errors).toEqual([]);
+ }finally{await h.close();}
+});
+
+it("W15 previews math, inserts native OMML, edits the tree by double click and reopens the new equation",async()=>{
+ const h=await openMacParityWorkbench(macosWordDocx(wordParagraph(wordRun("Equation")))),page=h.page;
+ try{
+   const button=(name:string)=>page.getByRole("button",{name,exact:true}).click({timeout:3000});
+   const dialog=page.getByRole("dialog"),field=(name:string)=>dialog.getByLabel(name,{exact:true});
+   const submit=async()=>{await dialog.getByRole("button",{name:"确定",exact:true}).click({timeout:3000});await dialog.waitFor({state:"hidden",timeout:3000});};
+   await page.getByRole("tab",{name:"插入",exact:true}).click();
+   await button("公式");
+   await button("分数");
+   await dialog.locator("math mfrac").waitFor({timeout:3000});
+   await submit();
+   const math=page.locator(".word-v3-body .sdk-word-equation-view").first();
+   await math.dblclick({timeout:3000});
+   await field("公式文本 1").fill("z",{timeout:3000});
+   expect(await dialog.locator("math").textContent()).toContain("z");
+   await submit();
+   await expect.poll(()=>math.textContent()).toContain("z");
+   const bytes=new Uint8Array(await page.evaluate(()=>(window as any).mac.exportBytes()));
+   const xml=new TextDecoder().decode(readDocumentZip(bytes).get("word/document.xml"));
+   expect(xml).toContain("<m:f>");expect(xml).toContain(">z</m:t>");
+   const reopened=await openMacParityWorkbench(bytes);
+   try{
+    await reopened.page.locator(".sdk-word-equation-view mfrac").first().waitFor({timeout:3000});
+    expect(await reopened.page.locator(".sdk-word-equation-view").first().textContent()).toContain("z");
+    expect(reopened.errors).toEqual([]);
+   }finally{await reopened.close();}
+   expect(await page.evaluate(()=>(window as any).mac.errors)).toEqual([]);
+   expect(h.errors).toEqual([]);
+ }finally{await h.close();}
+});

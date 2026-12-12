@@ -1,3 +1,5 @@
+import { WordChartDialog } from "./WordChartDialog.js";
+import { WordEquationDialog } from "./WordEquationDialog.js";
 import { DrawingAlignMenu, DrawingRotateMenu, InsertTextBoxDialog, ConnectorDialog, wordDrawingActions } from "./WordDrawingActions.js";
 import { installTableEraser } from "./WordAdvancedTable.js";
 import { WordWatermarkDialog } from "./WordWatermarkDialog.js";
@@ -80,6 +82,7 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
   splitVisible = false;
   drawTableActive = false;
   tableEraserActive = false;
+  equationId:string|undefined;
   selectionPaneVisible = false;
   selectedDrawingIds: readonly string[] = [];
   pasteDrawings?: () => Promise<readonly string[]>;
@@ -219,6 +222,10 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
     this.offs.push(installTableEraser(this));
     workbench.addEventListener("keydown", escape, true);
     const story = (event: MouseEvent): void => {
+      const equation=(event.target as Element).closest<HTMLElement>("[data-word-equation]");
+      if(equation?.dataset.nodeId && this.editor.editable && !this.editor.input.composing) {
+        event.preventDefault();this.equationId=equation.dataset.nodeId;this.openDialog("edit-equation");return;
+      }
       const node = (event.target as Element).closest<HTMLElement>(".sdk-page-story");
       const kind = node?.dataset.officeStory;
       if (kind !== "header" && kind !== "footer") return;
@@ -1031,6 +1038,8 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
       ...this.dailySpecs(),
       ...wordParitySpecs(this),
       ...wordDrawingActions(this),
+      {id:"insert-chart",label:"图表",editing:true,enabled:selected,run:()=>this.openDialog("insert-chart")},
+      {id:"insert-equation",label:"公式",editing:true,enabled:selected,run:()=>{this.equationId=undefined;this.openDialog("insert-equation");}},
       {id:"word-watermark",label:"水印",editing:true,run:()=>this.openDialog("word-watermark")},
       {id:"word-page-number",label:"页码",editing:true,run:()=>this.openDialog("word-page-number")},
       {id:"edit-header",label:"页眉",editing:true,run:()=>this.openStory("header")},
@@ -1623,6 +1632,8 @@ export function WordWorkbench(props: WordWorkbenchProps): ReactElement {
           <WordContextMenu runtime={runtime} />
           <WordParagraphDialogs runtime={runtime} />
           <WordParityDialogs runtime={runtime} />
+          {runtime.dialog==="insert-chart"&&<WordChartDialog runtime={runtime}/>}
+          {(runtime.dialog==="insert-equation"||runtime.dialog==="edit-equation")&&<WordEquationDialog runtime={runtime}/>}
           {runtime.dialog==="insert-text-box"&&<InsertTextBoxDialog runtime={runtime}/>}
           {(runtime.dialog==="insert-connector"||runtime.dialog==="edit-connector")&&<ConnectorDialog runtime={runtime}/>}
           {runtime.dialog==="word-watermark" && <WordWatermarkDialog runtime={runtime}/>}

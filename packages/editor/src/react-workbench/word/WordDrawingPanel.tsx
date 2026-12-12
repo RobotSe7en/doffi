@@ -1,3 +1,4 @@
+import { WordChartFields, initialWordChart } from "./WordChartDialog.js";
 import { useState } from "react";
 import type { ReactElement } from "react";
 import { DocumentError } from "@doffi/core";
@@ -232,31 +233,7 @@ export function DrawingPropertiesDialog({ runtime: r }: Props): ReactElement {
   const [crop, setCrop] = useState(
     () => (drawing?.kind === "image" && drawing.crop) || { left: 0, right: 0, top: 0, bottom: 0 },
   );
-  const chart = drawing?.kind === "chart" ? drawing.chart : undefined;
-  const [title, setTitle] = useState(chart?.title ?? ""),
-    [legend, setLegend] = useState(chart?.legend ?? "none"),
-    [showLabels, setLabels] = useState(chart?.showLabels ?? false);
-  const [series, setSeries] = useState(
-    () =>
-      chart?.series.map((s) => ({ name: s.name, values: s.values.map((v) => (v === null ? "" : String(v))) })) ?? [],
-  );
-  const chartChanges = (): WordDrawingChanges["chart"] => {
-    if (!chart) return;
-    return {
-      title,
-      legend,
-      showLabels,
-      series: chart.series.map((original, i) => ({
-        ...original,
-        name: series[i]!.name,
-        values: series[i]!.values.map((value) => {
-          if (!value.trim()) return null;
-          if (!Number.isFinite(Number(value))) throw new DocumentError("InvalidOperation", "图表数据必须为数字。");
-          return Number(value);
-        }),
-      })),
-    };
-  };
+  const [chart, setChart] = useState(() => (drawing?.kind === "chart" ? initialWordChart(drawing.chart) : undefined));
   const positions = {
     x: "水平位置（磅）",
     y: "垂直位置（磅）",
@@ -325,51 +302,7 @@ export function DrawingPropertiesDialog({ runtime: r }: Props): ReactElement {
         </div>
       ),
     });
-  if (chart)
-    tabs.unshift({
-      label: "图表",
-      content: (
-        <>
-          <WordField label="图表标题" value={title} onChange={setTitle} />
-          <WordField label="图例位置" value={legend} onChange={(value) => setLegend(value as typeof legend)}>
-            {wordOptions([
-              ["none", "无"],
-              ["left", "左侧"],
-              ["right", "右侧"],
-              ["top", "顶部"],
-              ["bottom", "底部"],
-            ])}
-          </WordField>
-          <WordFlag label="显示数据标签" checked={showLabels} onChange={setLabels} />
-          {series.map((s, i) => (
-            <fieldset key={i}>
-              <legend>系列 {i + 1}</legend>
-              <WordField
-                label="系列名称"
-                value={s.name}
-                onChange={(name) => setSeries(series.map((row, j) => (j === i ? { ...row, name } : row)))}
-              />
-              {s.values.map((text, k) => (
-                <WordField
-                  key={k}
-                  label={chart.categories[k] ?? String(k + 1)}
-                  type="number"
-                  step="any"
-                  value={text}
-                  onChange={(value) =>
-                    setSeries(
-                      series.map((row, j) =>
-                        i === j ? { ...row, values: row.values.map((v, n) => (k === n ? value : v)) } : row,
-                      ),
-                    )
-                  }
-                />
-              ))}
-            </fieldset>
-          ))}
-        </>
-      ),
-    });
+  if (chart) tabs.unshift({ label: "图表", content: <WordChartFields chart={chart} onChange={setChart} /> });
   return (
     <WordDialogFrame
       runtime={r}
@@ -377,7 +310,6 @@ export function DrawingPropertiesDialog({ runtime: r }: Props): ReactElement {
       title="对象布局与属性"
       onSubmit={async () => {
         if (!drawing) throw new DocumentError("InvalidOperation", "请选择绘图对象。");
-        const data = chartChanges();
         await r.editor.session.updateDrawing(drawing.nodeId, {
           ...appearance.changes,
           geometry: {
@@ -396,7 +328,7 @@ export function DrawingPropertiesDialog({ runtime: r }: Props): ReactElement {
                   ...(Number(values.y) !== drawing.geometry.y ? { alignV: null } : {}),
                 },
           ...(drawing.kind === "image" ? { crop } : {}),
-          ...(data ? { chart: data } : {}),
+          ...(chart ? { replaceChart: chart } : {}),
         });
       }}
       tabs={tabs}

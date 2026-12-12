@@ -307,3 +307,106 @@ it("W14 connects floating objects, reroutes on move, and keeps object comments i
     await session.dispose();
   }
 });
+
+it.each(["column", "line", "pie", "bar", "area", "doughnut", "scatter", "combo"] as const)(
+  "W15 authors and edits a native %s chart and its embedded workbook",
+  async (kind) => {
+    const { session, store } = await dailyWord(source);
+    try {
+      const chart = {
+        kind,
+        title: "季度比较",
+        legend: "right" as const,
+        showLabels: true,
+        categories: ["甲", "乙", "丙"],
+        series: [
+          {
+            seriesId: "s1",
+            name: "销售额",
+            values: [1, 3, 6],
+            color: "#2266AA",
+            ...(kind === "combo" ? { kind: "column" as const } : {}),
+            ...(kind === "scatter" ? { xValues: [1, 2, 4] } : {}),
+          },
+          ...(kind === "combo"
+            ? [
+                {
+                  seriesId: "s2",
+                  name: "同比",
+                  values: [0.1, 0.2, 0.3],
+                  kind: "line" as const,
+                  axis: "secondary" as const,
+                  marker: "diamond" as const,
+                  color: "#bb2200",
+                },
+              ]
+            : []),
+        ],
+        ...(["pie", "doughnut"].includes(kind)
+          ? {}
+          : { axes: { value: { title: "销售", visible: true, majorGridlines: true } }, minimum: 0, maximum: 10 }),
+      };
+      const id = await session.insertWordDrawing("p0", 0, {
+        geometry: { x: 0, y: 0, width: 300, height: 180, rotation: 0, flipH: false, flipV: false },
+        layout: { mode: "inline" },
+        object: { kind: "chart", chart },
+      });
+      await session.updateDrawing(id, { chart: { title: "年度比较" } });
+      await expect(session.updateDrawing(id, { chart: { categories: ["甲"] } })).rejects.toThrow(/系列长度/);
+      await session.undo();
+      await session.redo();
+      await session.flush();
+      const bytes = (await exportChunkedPackageToDocx(store)).bytes;
+      const zip = unzipSync(bytes);
+      expect(Object.keys(zip).some((key) => /^word\/embeddings\/.*\.xlsx$/.test(key))).toBe(true);
+      const reopened = await reopenPages(bytes);
+      try {
+        const [drawing] = await reopened.readDrawings();
+        expect(drawing?.kind).toBe("chart");
+        if (drawing?.kind !== "chart") throw new Error("Missing chart");
+        expect(drawing.chart.kind).toBe(kind);
+        expect(drawing.chart.title).toBe("年度比较");
+        expect(drawing.chart.series[0]!.values).toEqual([1, 3, 6]);
+        if (kind === "scatter") expect(drawing.chart.series[0]!.xValues).toEqual([1, 2, 4]);
+        if (kind === "combo")
+          expect(drawing.chart.series[1]).toMatchObject({ axis: "secondary", kind: "line", marker: "diamond" });
+      } finally {
+        await reopened.dispose();
+      }
+    } finally {
+      await session.dispose();
+    }
+  },
+);
+
+it("W15 edits typed formulas atomically, validates linear input and reopens editable OMML", async () => {
+  const { session, store } = await dailyWord(source);
+  try {
+    const id = await session.insertWordEquation("p0", 2, { math: "\\frac{a}{b}+x^2" });
+    const original = session.getWordEquation(id)!;
+    expect(original.nodes.some((node) => node.kind === "fraction")).toBe(true);
+    await expect(session.setWordEquation(id, { math: "\\unknown{a}" })).rejects.toThrow();
+    expect(session.getWordEquation(id)).toEqual(original);
+    await session.setWordEquation(id, { math: "\\sqrt{x}+\\sum_{i=1}^{n}{i}", display: "block", alignment: "center" });
+    await session.undo();
+    expect(session.getWordEquation(id)).toEqual(original);
+    await session.redo();
+    await session.flush();
+    const bytes = (await exportChunkedPackageToDocx(store)).bytes;
+    const xml = strFromU8(unzipSync(bytes)["word/document.xml"]!);
+    expect(xml).toContain("<m:rad>");
+    expect(xml).toContain("<m:nary>");
+    const reopened = await reopenPages(bytes);
+    try {
+      const [view] = await reopened.ensureChunksLoaded([reopened.getStyles().word.chunks[0]!.chunkId]);
+      const eq = view!.records.find((record) => record.field === "equations")!.value as { nodeId: string };
+      const math = reopened.getWordEquation(eq.nodeId)!;
+      expect(math.display).toBe("block");
+      await reopened.setWordEquation(eq.nodeId, { math: { nodes: math.nodes, rootMathId: math.rootMathId } });
+    } finally {
+      await reopened.dispose();
+    }
+  } finally {
+    await session.dispose();
+  }
+});

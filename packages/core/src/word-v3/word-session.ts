@@ -1,3 +1,4 @@
+import { editedChart, equationValue, type EquationInput, type WordEquationValue, type EditableChart } from "./rich-objects.js";
 import { hasWordObject, routedConnections } from "./drawing-connections.js";
 import { type WordWatermark, watermarkFrame, storyEmbeds, firstStoryParagraph, resolveSection, storyUsers, type PageStoryOptions, type PageNumberOptions, type PageStory } from "./page-stories.js";
 import { sectionIndexAt } from "./section-runs.js";
@@ -119,7 +120,8 @@ export interface WordDrawingChanges {
   readonly strokeWidth?: number;
   readonly connector?:Extract<WordDrawing,{kind:"connector"}>["connector"];
   readonly crop?: NonNullable<Extract<WordDrawing, { kind: "image" }>["crop"]>;
-  readonly chart?: DeepReadonly<Partial<Pick<Extract<WordDrawing, { kind: "chart" }>["chart"], "title" | "legend" | "showLabels" | "series">>>;
+  readonly chart?:DeepReadonly<Partial<EditableChart>>;
+  readonly replaceChart?:DeepReadonly<EditableChart>;
   readonly name?:string;readonly hidden?:boolean;readonly zOrder?:number;readonly geometry?:WordDrawing["geometry"];readonly layout?:Partial<Omit<WordDrawingLayout,"alignH"|"alignV">>&{readonly alignH?:WordDrawingLayout["alignH"]|null;readonly alignV?:WordDrawingLayout["alignV"]|null};readonly properties?:Readonly<Record<string,string|null>>}
 export interface WordParagraphProperties {
   readonly align?: "left" | "right" | "center" | "justify" | "distributed";
@@ -2184,11 +2186,42 @@ export class WordKernelSession {
   insertWordDrawing(target:WordNodeTarget,offset:number,input:{readonly geometry:WordDrawing["geometry"];readonly layout:WordDrawingLayout;readonly object:z.infer<typeof WordDrawingInputSchema>;readonly properties?:Readonly<Record<string,string>>}):Promise<string>{
     return this.edit(async tx=>{const geometry=DrawingGeometrySchema.parse(input.geometry),layout=WordDrawingLayoutSchema.parse(input.layout),object=WordDrawingInputSchema.parse(input.object),properties=input.properties??{};validateWordProperties(properties);const part=(await this.textParts(target,offset))[0]!,{chunkId,node}=part,id=this.newId("drawing");
       if(object.kind==="connector"){tx.rerouteChunks.add(chunkId);tx.bindingChanges.add(id);}
-      if(!["shape","textBox","connector"].includes(object.kind))fail("Use authorized image/chart commands for this object.");
+      if(object.kind==="image")fail("Use authorized image commands for this object.");
+      if(object.kind!=="connector" && (!(geometry.width>0)||!(geometry.height>0)))fail("Word drawings need positive dimensions.");
       const storyId = object.kind === "textBox" || (object.kind === "shape" && object.text !== undefined)
         ? this.createDrawingStory(tx, chunkId, object.text ?? "") : undefined;
-      const definition=WordDrawingSchema.parse({nodeId:id,geometry,layout,...(object.kind==="shape"?{kind:"shape",preset:object.preset,...storyId?{textStoryId:storyId}:{}}:object.kind==="textBox"?{kind:"textBox",textStoryId:storyId}:{kind:"connector",connector:object.kind==="connector"?object.connector:{routing:"straight"}})});
+      const definition=WordDrawingSchema.parse({nodeId:id,geometry,layout,...(object.kind==="chart"?{kind:"chart",chart:editedChart(object.chart)}:object.kind==="shape"?{kind:"shape",preset:object.preset,...storyId?{textStoryId:storyId}:{}}:object.kind==="textBox"?{kind:"textBox",textStoryId:storyId}:{kind:"connector",connector:object.kind==="connector"?object.connector:{routing:"straight"}})});
       const op=tx.insert(chunkId,node.from!+part.from,WORD_V3_OBJECT),source:WordSourceElement={kind:"element",tagName:"span",attributes:{"data-node-id":id,"data-word-drawing":definition.kind,...Object.keys(properties).length?{style:Object.entries(properties).map(([k,v])=>k+":"+v).join(";")}:{}},children:[{kind:"text",text:WORD_V3_OBJECT}]};tx.set(chunkId,node.nodeId,"embeds",[...(tx.value(chunkId,node.nodeId,"embeds") as unknown as WordEmbed[]??[]),{itemId:op.opId,kind:"drawing",source,path:[]}]);tx.set(chunkId,this.root(chunkId),`record:drawings:${id}`,{field:"drawings",index:1000000+this.serial,value:definition});return id;
+    });
+  }
+  getWordEquation(nodeId:string):DeepReadonly<WordEquationValue>|undefined{
+    for(const {view} of this.loaded.values()) {
+      const record=view.records.find(record=>record.field==="equations"&&(record.value as {nodeId?:string}).nodeId===nodeId);
+      if(record && hasWordObject(view,nodeId)) return record.value as unknown as WordEquationValue;
+    }
+    return undefined;
+  }
+  insertWordEquation(target:WordNodeTarget,offset:number,input:EquationInput):Promise<string>{
+    const nodeId=this.newId("equation"),value=equationValue(nodeId,input);
+    return this.edit(async tx=>{
+      const {chunkId,node,from}=(await this.textParts(target,offset))[0]!;
+      const op=tx.insert(chunkId,node.from!+from,WORD_V3_OBJECT);
+      const source:WordSourceElement={kind:"element",tagName:"span",attributes:{"data-node-id":nodeId,"data-word-equation":"true"},children:[{kind:"text",text:WORD_V3_OBJECT}]};
+      const embeds=(node.properties.embeds??[]) as unknown as WordEmbed[];
+      tx.set(chunkId,node.nodeId,"embeds",[...embeds,{itemId:op.opId,kind:"equation",source,path:[]}]);
+      tx.set(chunkId,this.root(chunkId),"record:equations:"+nodeId,{field:"equations",index:1000000+this.serial,value});
+      return nodeId;
+    });
+  }
+  setWordEquation(nodeId:string,input:EquationInput):Promise<void>{
+    return this.edit(async tx=>{
+      const chunkId=await this.objectOwner(nodeId),root=this.root(chunkId);
+      const entry=Object.entries(this.loadedChunk(chunkId).projection.properties[root]??{}).find(([key,raw])=>{
+        const record=raw as unknown as WordRecord;
+        return key.startsWith("record:")&&record.field==="equations"&&(record.value as {nodeId?:string}).nodeId===nodeId;
+      })??fail("请选择有效的公式。");
+      const record=entry[1] as unknown as WordRecord;
+      tx.set(chunkId,root,entry[0],{...record,value:equationValue(nodeId,input,record.value as unknown as WordEquationValue)});
     });
   }
   private routeConnectors(tx:WordTransaction,chunkId:string):void {
@@ -2244,12 +2277,12 @@ export class WordKernelSession {
       tx.bindingChanges.add(nodeId);
     }
     if(changes.geometry||changes.connector||changes.layout) tx.rerouteChunks.add(chunkId);
-    if (changes.chart && old.kind !== "chart") fail("请选择图表。");
+    if ((changes.chart||changes.replaceChart) && old.kind !== "chart") fail("请选择图表。");
     if (Object.keys(changes).some(field => field !== "properties")) {
       const next = WordDrawingSchema.parse({ ...old,
         ...changes.crop ? { crop: changes.crop } : {},
         ...changes.connector ? { connector: changes.connector } : {},
-        ...changes.chart && old.kind === "chart" ? { chart: { ...old.chart, ...changes.chart } } : {},
+        ...(changes.replaceChart || changes.chart) && old.kind === "chart" ? {chart:editedChart(changes.replaceChart??changes.chart!,old.chart,!!changes.replaceChart)} : {},
         ...changes.name !== undefined ? { name: changes.name } : {},
         ...changes.geometry ? { geometry: changes.geometry } : {}, layout });
       tx.set(chunkId, root, key, { ...current, value: next });
