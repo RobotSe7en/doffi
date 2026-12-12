@@ -111,7 +111,9 @@ export function createWorkbookWorkerSession(options: WorkbookKernelSessionOption
     let next = 0, disposed = false;
     const summary: WorkbookWorkerSummary = {};
     const proposals = new Map<string, Map<string, OpEnvelope>>();
+    let suggestionVersion = 0;
     const project = (changes: readonly OpEnvelope[]): void => {
+        if (changes.length) suggestionVersion++;
         for (const op of changes) {
             const p = op.payload;
             if (p.kind === "suggestion-status") {
@@ -211,6 +213,7 @@ export function createWorkbookWorkerSession(options: WorkbookKernelSessionOption
                 return () => summary?.styles;
             if (key === "getManifest")
                 return () => summary?.manifest;
+            if (key === "suggestionVersion") return suggestionVersion;
             if (key === "suggestions")
                 return (branchId?: string) => branchId ? [...proposals.get(branchId)?.values() ?? []] : [...proposals.values()].flatMap(group => [...group.values()]);
             if (key === "onChange")

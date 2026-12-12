@@ -1,4 +1,4 @@
-import { useRef,useState } from "react";
+import { useMemo,useState } from "react";
 import type { ReactElement } from "react";
 import { DocumentError,workbookV3SheetMetadata } from "@doffi/core";
 import type { OpEnvelope,WorkbookRange,WorkbookStructureCommand } from "@doffi/core";
@@ -30,14 +30,15 @@ function description(op:OpEnvelope):string {
 }
 
 export function WorkbookReviewBar({controller:c}:WorkbookPanelProps): ReactElement {
-  const picker=useRef<HTMLSelectElement>(null), runsRef=useRef<HTMLSelectElement>(null);
   const [selected,select]=useState(""),[scope,setScope]=useState("region"),[chosen,setChosen]=useState(""),[run,setRun]=useState("");
   const host=c.config().hostActions?.collaboration;
-  const all=c.session.suggestions();
-  const branches=Array.from(new Set(all.map(op=>op.branchId as Branch)));
+  const {all,branches}=useMemo(()=>{
+    const all=c.session.suggestions();
+    return {all,branches:Array.from(new Set(all.map(op=>op.branchId as Branch)))};
+  },[c.session,c.session.suggestionVersion]);
   const runs=Array.from(new Set([...c.agentRuns,...all.flatMap(op=>op.agentRunId?[op.agentRunId]:[]),...(host?.runs?.map(r=>r.agentRunId)??[])]));
   const branch=branches.find(id=>id===selected) ?? branches[0];
-  const pending=branch ? all.filter(op=>op.branchId===branch):[];
+  const pending=useMemo(()=>branch ? all.filter(op=>op.branchId===branch):[],[all,branch]);
   const ready=c.initialized && !c.config().busy && !c.registry.queue.pending && !c.composing && !c.state.composing;
   const editable=ready && c.mode==="edit";
   const areas=c.editor.selectionRanges(), range=areas[0]!,sheetId=c.state.activeSheetId;
@@ -48,7 +49,9 @@ export function WorkbookReviewBar({controller:c}:WorkbookPanelProps): ReactEleme
     return !!at && at.sheetId===sheetId && (scope==="table" && table ? within(table.range,at.row,at.column):areas.some(a=>within(a,at.row,at.column)));
   };
   const visible=scope==="global"?pending:pending.filter(region);
-  const current=visible.find(op=>identity(op)===chosen)??visible[0];
+  const activeIndex=Math.max(0,visible.findIndex(op=>identity(op)===chosen));
+  const current=visible[activeIndex];
+  const pageSize=100, start=Math.floor(activeIndex/pageSize)*pageSize;
   const grant=host?.branches.find(b=>b.branchId===branch);
   const permissions=grant && new Map(grant.hunks.map(h=>[h.hunkId,h]));
   const canReview=(items:readonly OpEnvelope[])=>editable && items.length>0 && (!host || !!host.onReview && !!grant?.canReview &&
@@ -70,7 +73,7 @@ export function WorkbookReviewBar({controller:c}:WorkbookPanelProps): ReactEleme
   const label=scope==="global"?"当前对象":scope==="table"?"当前表项":"当前格";
   return <div className="wb-book-review" data-doffi-workbook-review="" aria-label="建议与 Agent 审阅" hidden={!branches.length && !runs.length}>
     {branch && <>
-      <select ref={picker} aria-label="建议分支" defaultValue={branch} disabled={!ready}
+      <select aria-label="建议分支" value={branch} disabled={!ready}
         onChange={e=>{select(e.currentTarget.value);setChosen("");}}>
         {branches.map(id=><option key={id} value={id}>{id}</option>)}
       </select>
@@ -80,8 +83,13 @@ export function WorkbookReviewBar({controller:c}:WorkbookPanelProps): ReactEleme
         <option value="global">工作簿全局</option>
       </select>
       {grant && <span>{grant.scope}</span>}
+      {visible.length>pageSize && <>
+        <button type="button" disabled={!ready || !start} onClick={()=>setChosen(identity(visible[start-pageSize]!))}>上一组建议</button>
+        <span>{start+1}–{Math.min(start+pageSize,visible.length)} / {visible.length}</span>
+        <button type="button" disabled={!ready || start+pageSize>=visible.length} onClick={()=>setChosen(identity(visible[start+pageSize]!))}>下一组建议</button>
+      </>}
       {!!visible.length && <select aria-label="审阅目标" disabled={!ready} value={identity(current!)} onChange={e=>setChosen(e.currentTarget.value)}>
-        {visible.slice(0,100).map(item=><option key={identity(item)} value={identity(item)}>{permissions?.get(identity(item))?.label ?? description(item)}</option>)}
+        {visible.slice(start,start+pageSize).map(item=><option key={identity(item)} value={identity(item)}>{permissions?.get(identity(item))?.label ?? description(item)}</option>)}
       </select>}
       <button type="button" disabled={!canReview(pending)} onClick={()=>review(pending,true)}>接受整支</button>
       <button type="button" disabled={!canReview(pending)} onClick={()=>review(pending,false)}>拒绝整支</button>
@@ -96,13 +104,13 @@ export function WorkbookReviewBar({controller:c}:WorkbookPanelProps): ReactEleme
       </>}
     </>}
     {!!runs.length && <>
-      <select ref={runsRef} aria-label="撤回 Agent 任务ID" defaultValue={runs[0]} onChange={e=>setRun(e.currentTarget.value)}>
+      <select aria-label="撤回 Agent 任务ID" value={activeRun} onChange={e=>setRun(e.currentTarget.value)}>
         {runs.map(id=><option key={id} value={id}>{id}</option>)}
       </select>
       <button type="button" disabled={!canRevert} onClick={()=>{
-        const id=runsRef.current!.value;
+        const id=activeRun!;
         void c.run(async()=>{
-          if (!canRevert || id!==activeRun || host!==c.config().hostActions?.collaboration || c.mode!=="edit")
+          if (!canRevert || c.composing || host!==c.config().hostActions?.collaboration || c.mode!=="edit")
             throw new DocumentError("RevisionConflict","撤回权限已变化。");
           if (host) await host.onRevertAgentRun!(id);
           else await c.editor.revertAgentRun(id);
