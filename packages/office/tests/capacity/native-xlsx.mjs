@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { Worker, parentPort, workerData } from "node:worker_threads";
-import { readFileSync, writeFileSync, existsSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
 import { InMemoryWorkbookChunkStore, createWorkbookKernelSession, createWorkbookSessionWorkerServer } from "@doffi/core";
 import { importXlsxInWorker, exportXlsxInWorker, startXlsxCodecWorker } from "../../dist/index.js";
 import { largeWorkbook } from "./large-xlsx.mjs";
@@ -43,6 +43,7 @@ if (parentPort) {
   else startXlsxCodecWorker(target);
   sample();
 } else {
+  mkdirSync(".cache/stage4-8",{recursive:true});
   const path = ".cache/stage4-8/native-"+rows+".xlsx";
   const input = existsSync(path) ? new Uint8Array(readFileSync(path)) : largeWorkbook(rows);
   if (!existsSync(path)) writeFileSync(path,input);
@@ -99,7 +100,45 @@ if (parentPort) {
       assert.equal((await verified.getCell("sheet-1",row,col)).value,value);
     }
     assert.equal((await verified.getCell("sheet-1",0,19)).formula,"=A1+1");
-    await verified.dispose();
+    if (process.argv[3] === "concurrent") {
+      try {
+        let inputPeak = 0;
+        const range={sheetId:"sheet-1",from:{row:0,column:0},to:{row:rows-1,column:18}};
+        const progress = async (label, command) => {
+          let finished=false, spins=0, longestViewport=0, longestInput=0, slowestCycle=0;
+          const start=performance.now();
+          const task=command().then(value=>({value}), error=>({error})).finally(()=>{finished=true;});
+          while (!finished) {
+            const cursor=performance.now(),row=(spins*12121)%(rows-26);
+            const view=await verified.projectViewport({sheetId:"sheet-1",row,column:0,rows:25,columns:20});
+            assert.ok(view.frame.byteLength>0);
+            const seen=performance.now();
+            longestViewport=Math.max(longestViewport,seen-cursor);
+            const value = label+"-"+spins;
+            await verified.setCell("sheet-1",rows-1,19,{value});
+            longestInput=Math.max(longestInput,performance.now()-seen);
+            assert.equal((await verified.getCell("sheet-1",rows-1,19)).value,value);
+            slowestCycle=Math.max(slowestCycle,performance.now()-cursor);
+            if (!finished) spins++;
+            await new Promise(done=>setTimeout(done,16));
+          }
+          const result=await task;
+          console.log({label,spins,longestViewport,longestInput,slowestCycle,elapsed:performance.now()-start,peak:workers.verify.peak,resident:verified.loadedChunkIds.length});
+          if ("error" in result) throw result.error;
+          inputPeak=Math.max(inputPeak,longestInput);
+          assert.ok(spins>0);
+          return result.value;
+        };
+        await progress("filter",()=>verified.filterRows("sheet-1",0,{operator:"gt",value:25}));
+        await verified.clearFilter("sheet-1");
+        await progress("find",()=>verified.findCells(range,{text:"500018",wholeCell:true}));
+        await progress("sort",()=>verified.sortRange(range,[{column:0,descending:true},{column:1}]));
+        assert.equal((await verified.getCell("sheet-1",0,0)).value,rows);
+        assert.equal((await verified.getCell("sheet-1",0,19)).value,rows+1);
+        await verified.flush();
+        assert.ok(inputPeak < 50,"unrelated foreground input reached "+inputPeak+"ms");
+      } finally { await verified.dispose(); }
+    } else await verified.dispose();
     const result = {rows,cells:reopened.cells,formulas:reopened.formulas,tiles:reopened.chunkIds.length,inputBytes,outputBytes,reads,times,workers,processRss:rss,hostMaxGap:maxGap,hostSamples:total};
     console.log(JSON.stringify(result));
     assert.equal(Object.keys(workers).length,5);
