@@ -1,3 +1,4 @@
+import { editWorkbookDrawing, drawingEditSchema, rewriteDrawingSeries, type WorkbookDrawingEdit } from "./drawings.js";
 import { planTable, tableEditSchema, tableReferences, type WorkbookTableEdit } from "./tables.js";
 import { editWorkbookLink, hyperlinkEditSchema, type WorkbookHyperlinkEdit } from "./hyperlinks.js";
 import { clearContent, planContentTransfer, destinationArea, containsPoint, encloses, overlap } from "./range-content.js";
@@ -1001,7 +1002,9 @@ export class WorkbookKernelSession {
                 }
             }
             await this.structuralEdit(catalog => { const next = { ...catalog, axisEdits: [...catalog.axisEdits, edit], sheets: catalog.sheets.map(s => {
-                if (s.sheetId !== sheetId) return { ...s, metadata: workbookV3ShiftMetadata(workbookV3SheetMetadata(s) as unknown as KernelValue, undefined, (expression, from, to) => rewrite(expression, { sheetId: s.sheetId, ...from }, { sheetId: s.sheetId, ...to })) };
+                const at = { sheetId: s.sheetId, row: 0, column: 0 };
+                const drawings = rewriteDrawingSeries(s, expression => rewrite(expression, at, at));
+                if (s.sheetId !== sheetId) return { ...s, ...drawings, metadata: workbookV3ShiftMetadata(workbookV3SheetMetadata(s) as unknown as KernelValue, undefined, (expression, from, to) => rewrite(expression, { sheetId: s.sheetId, ...from }, { sheetId: s.sheetId, ...to })) };
                 const metadata = workbookV3ShiftMetadata(workbookV3SheetMetadata(s) as unknown as KernelValue, edit, (expression, from, to) => rewrite(expression, { sheetId, ...from }, { sheetId, ...to })) as unknown as ReturnType<typeof workbookV3SheetMetadata>;
                 const dimensions = <T extends { from: number; to: number }>(runs: readonly T[]): T[] => runs.flatMap(run => {
                     if (action === "insert") { const parts: T[] = []; if (run.from < index) parts.push({ ...run, to: Math.min(run.to, index - 1) }); if (run.to >= index) parts.push({ ...run, from: Math.max(run.from, index) + count, to: run.to + count }); return parts; }
@@ -1050,7 +1053,7 @@ export class WorkbookKernelSession {
                     }
                     filteredRowMask = encodeFilterRows(shifted);
                 }
-                return { ...s, [axis === "row" ? "rowCount" : "columnCount"]: length,
+                return { ...s, ...drawings, [axis === "row" ? "rowCount" : "columnCount"]: length,
                     ...(filteredRowMask !== undefined ? { filteredRowMask } : {}), metadata: metadata as unknown as KernelValue };
             }), axisSizes: catalog.axisSizes.flatMap(size => { if (size.sheetId !== sheetId || size.axis !== axis) return [size]; const next = workbookV3ShiftIndex(size.index, edit); return next === undefined ? [] : [{ ...size, index: next }]; }), filterOverrides: Object.fromEntries(Object.entries(catalog.filterOverrides).map(([id, value]) => [id, id === sheetId ? { ...value, state: { autoFilter: (workbookV3ShiftMetadata(value.state.autoFilter as unknown as KernelValue, edit) ?? null) as unknown as WorkbookV3FilterState["autoFilter"] } } : value])), definedNames: (catalog.definedNames as unknown as { expression: string; sheetId?: string; origin: { row: number; column: number } }[]).map(name => { const scope = name.sheetId ?? this.engine.shared.sheets[0]!.sheetId, from = { sheetId: scope, ...name.origin }, to = scope === sheetId ? { ...from, [axis]: workbookV3ShiftIndex(from[axis], edit) ?? index } : from; return { ...name, origin: { row: to.row, column: to.column }, expression: rewrite(name.expression, from, to) }; }) as unknown as KernelValue, richTextCells: catalog.richTextCells.flatMap(cell => { if (cell.sheetId !== sheetId) return [cell]; const next = workbookV3ShiftIndex(cell[axis], edit); return next === undefined ? [] : [{ ...cell, [axis]: next }]; }), visualRules: catalog.visualRules.map(rule => rule.sheetId === sheetId ? workbookV3ShiftMetadata(rule as unknown as KernelValue, edit, (expression, from, to) => rewrite(expression, { sheetId, ...from }, { sheetId, ...to })) as unknown as typeof rule : rule).filter(Boolean) }; return { ...next, axisEdits: [...catalog.axisEdits, this.drawingAxisEdit(edit, next)] }; }, at => {
                 const next = at.sheetId === sheetId ? workbookV3ShiftIndex(at[axis], edit) : at[axis]; if (next === undefined) return undefined;
@@ -1229,7 +1232,7 @@ export class WorkbookKernelSession {
             sheets: catalog.sheets.filter(s => name !== undefined || s.sheetId !== sheetId).map(s => {
                 const nextName = s.sheetId === sheetId && name !== undefined ? name : s.name;
                 const metadata = workbookV3ShiftMetadata(workbookV3SheetMetadata(s) as unknown as KernelValue, undefined, (expression, from, to) => rewrite(expression, s.sheetId, from, to));
-                return { ...s, name: nextName, metadata: { ...metadata as object, name: nextName, ...(s.sheetId === sheetId && visibility !== undefined ? { visibility } : {}) } as KernelValue };
+                return { ...s, ...rewriteDrawingSeries(s, expression => rewrite(expression, s.sheetId, { row: 0, column: 0 })), name: nextName, metadata: { ...metadata as object, name: nextName, ...(s.sheetId === sheetId && visibility !== undefined ? { visibility } : {}) } as KernelValue };
             }),
             axisSizes: catalog.axisSizes.filter(size => name !== undefined || size.sheetId !== sheetId),
             filterOverrides: Object.fromEntries(Object.entries(catalog.filterOverrides).filter(([id]) => name !== undefined || id !== sheetId)),
@@ -2279,6 +2282,18 @@ export class WorkbookKernelSession {
         const mapped = this.projectProposal(op);
         return { ...mapped, operation: ownOperation(mapped.operation) };
     }
+    editDrawing(sheetId: string, input: WorkbookDrawingEdit): Promise<void> {
+        const edit = drawingEditSchema.parse(input);
+        if (this.options.actorKind === "agent") return this.proposeStructure({ kind: "drawing", sheetId, edit });
+        return this.mutate(() => this.editDrawingNow(sheetId, edit));
+    }
+    private editDrawingNow(sheetId: string, edit: WorkbookDrawingEdit): Promise<void> {
+        return this.structuralEdit(catalog => {
+            const snapshot = projectWorkbookV3Preview(this.sharedStyles, this.manifest.documentId, this.viewRevision, this.themeCss);
+            return editWorkbookDrawing(catalog, this.engine, snapshot.metadata.workbook as import("../contracts/workbook.js").WorkbookMetadata,
+                sheetId, edit, this.appearanceId("drawing"));
+        });
+    }
     editHyperlink(sheetId: string, input: WorkbookHyperlinkEdit): Promise<void> {
         const edit = hyperlinkEditSchema.parse(input);
         if (this.options.actorKind === "agent") return this.proposeStructure({ kind: "hyperlink", sheetId, edit });
@@ -2313,6 +2328,7 @@ export class WorkbookKernelSession {
                 return;
             }
             case "table": await this.editTableNow(command.sheetId, command.edit); return;
+            case "drawing": return this.editDrawingNow(command.sheetId, command.edit);
             case "hyperlink": return this.structuralEdit(catalog => editWorkbookLink(catalog, this.engine.shared, command.sheetId, command.edit));
             case "rules":return this.structuralEdit(catalog=>changeRule(catalog,command.sheetId,command.edit));
             case "print":return this.structuralEdit(catalog=>changePrint(catalog,command.sheetId,command.print,command.version));

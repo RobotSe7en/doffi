@@ -1,3 +1,4 @@
+import { projectDrawingContent, applyChartEdit } from "./drawings.js";
 import { projectCommentStories } from "./comment-projection.js";
 import type { WorkbookSnapshot } from "../runtime.js";
 import type { WorkbookMetadata, WorkbookObject, WorkbookDrawingMarker, WorkbookDrawingAnchor } from "../contracts/workbook.js";
@@ -83,9 +84,11 @@ export function projectWorkbookV3Preview(shared: WorkbookV3SharedData, documentI
     }
     return result;
   };
+  const changes = new Map(shared.sheets.flatMap(sheet => (sheet.drawingChanges ?? []).map(change => [change.nodeId, change] as const)));
   const objects = (native?.objects ?? []).map(object => {
-    let anchor = object.anchor;
-    for (const edit of shared.axisEdits ?? []) if (edit.sheetId === object.sheetId) anchor = shiftWorkbookV3DrawingAnchor(anchor, edit, "object:" + object.nodeId);
+    const changed = changes.get(object.nodeId);
+    let anchor = changed?.anchor ?? object.anchor;
+    for (const edit of shared.axisEdits?.slice(changed?.anchor ? changed.axis : 0) ?? []) if (edit.sheetId === object.sheetId) anchor = shiftWorkbookV3DrawingAnchor(anchor, edit, "object:" + object.nodeId);
     return { ...object, anchor } as WorkbookObject;
   });
   const objectOverrides = new Map(shared.sheets.filter(sheet => sheet.objectHyperlinks).map(sheet => [sheet.sheetId, sheet.objectHyperlinks!]));
@@ -99,7 +102,9 @@ export function projectWorkbookV3Preview(shared: WorkbookV3SharedData, documentI
       const entry = value as Record<string, unknown>;
       return Object.fromEntries(Object.entries(entry).map(([key, item]) => [key, key === "expression" && typeof item === "string" ? rewrite(item, typeof entry.originSheetId === "string" ? entry.originSheetId : owner) : visit(item)]));
     };
-    return visit(chart) as typeof chart;
+    const updated = visit(chart) as typeof chart;
+    const edit = changes.get(chart.nodeId)?.chart;
+    return edit ? applyChartEdit(updated, edit) : updated;
   });
   const { annotations: sourceAnnotations = [], ...metadata } = native ?? {};
   const annotations = sourceAnnotations.map(annotation => {
@@ -131,7 +136,7 @@ export function projectWorkbookV3Preview(shared: WorkbookV3SharedData, documentI
     if (filter) { if (filter.state.autoFilter) sheet.autoFilter = filter.state.autoFilter; else delete sheet.autoFilter; }
   }
   const current = projectCommentStories(shared, documentId, revision, annotations, comments, metadata);
-  const auxiliaryContent = current?.html ?? shared.auxiliaryContent;
+  const auxiliaryContent = projectDrawingContent(current?.html ?? shared.auxiliaryContent, shared.sheets, changes, native?.charts);
   return {
     manifest: { format: "doffi", formatVersion: 1, kind: "workbook", documentId, revision, chunks: [], styles: ["styles/theme.css"], metadata: "metadata.json", annotations: "annotations.json", assets: Object.entries(shared.assets ?? {}).map(([path, asset]) => ({ path, sha256: asset.sha256, mimeType: asset.mimeType })), ...(auxiliaryContent ? { content: "content.html" } : {}) },
     metadata: { ...(shared.locale ? { locale: shared.locale } : {}), workbook: { calculationMode: "auto", activeSheetId: shared.sheets[0]!.sheetId, ...metadata, dateSystem: shared.dateSystem, ...(shared.cellStyles ? { cellStyles: shared.cellStyles } : {}), numberFormats: (shared.numberFormats ?? []) as unknown as WorkbookMetadata["numberFormats"], names: (shared.definedNames ?? []) as unknown as WorkbookMetadata["names"], sheets, objects, objectHyperlinks, charts, comments: current?.comments ?? comments,

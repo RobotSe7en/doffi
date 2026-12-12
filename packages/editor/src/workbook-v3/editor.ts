@@ -170,13 +170,10 @@ export class WorkbookV3Editor {
       if(!result || result.state==="unavailable")
         throw new DocumentError("UnsupportedFeature","无法计算数据验证条件，已保留原值。"+(result?.issue?.reason??""));
       if(result.state==="invalid"){
-        const message=[rule.errorTitle,rule.error||"输入值不符合数据验证条件。"].filter(Boolean).join("
-");
+        const message=[rule.errorTitle,rule.error||"输入值不符合数据验证条件。"].filter(Boolean).join("\n");
         if(rule.errorStyle==="stop") throw new DocumentError("InvalidOperation",message);
         const confirm=this.options.confirmValidation??((text:string)=>this.element.ownerDocument.defaultView!.confirm(text));
-        const prompt=(rule.errorStyle==="warning"?"警告":"信息")+"
-"+message+"
-仍要输入此值吗？";
+        const prompt=(rule.errorStyle==="warning"?"警告":"信息")+"\n"+message+"\n仍要输入此值吗？";
         if(!await confirm(prompt,rule.errorStyle))throw new DocumentError("OperationCancelled","已保留原值。");
       }
       const latest=active();

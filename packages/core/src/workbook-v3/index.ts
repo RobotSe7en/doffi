@@ -36,4 +36,5 @@ export { defaultWorkbookPrint } from "./print.js";
 export type { WorkbookClearOptions, WorkbookGridPaste, WorkbookPasteOptions, WorkbookPasteTarget } from "./range-content.js";
 export { workbookLinkAt, workbookObjectLinks, workbookLinkTarget } from "./hyperlinks.js";
 export type { WorkbookHyperlinkEdit, WorkbookLink } from "./hyperlinks.js";
+export type { WorkbookDrawingEdit, WorkbookDrawingChange, WorkbookChartEdit } from "./drawings.js";
 export type { WorkbookTableEdit } from "./tables.js";

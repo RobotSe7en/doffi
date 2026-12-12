@@ -41,6 +41,8 @@ export interface WorkbookV3Sheet {
     readonly ruleVersions?: Readonly<Record<string,string>>;
     readonly hyperlinksChanged?: boolean;
     readonly tableVersions?: Readonly<Record<string, string>>;
+    readonly drawingChanges?: readonly import("./drawings.js").WorkbookDrawingChange[];
+    readonly drawingOrder?: readonly string[];
     readonly objectHyperlinks?: readonly import("../contracts/workbook.js").WorkbookObjectHyperlink[];
     readonly commentThreads?: readonly import("./comments.js").WorkbookV3CommentThread[];
     readonly commentAxis?: number;

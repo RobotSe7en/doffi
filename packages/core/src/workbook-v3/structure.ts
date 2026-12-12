@@ -1,3 +1,4 @@
+import { drawingChangeSchema } from "./drawings.js";
 import { WorkbookObjectHyperlinkSchema } from "../contracts/workbook.js";
 import { validateWorkbookHyperlink } from "../workbook/hyperlinks.js";
 import { shiftWorkbookPrint } from "./print.js";
@@ -64,6 +65,16 @@ export function validateWorkbookV3Catalog(value: CatalogChange, shared: Workbook
     const metadata = WorkbookSheetSchema.parse(workbookV3SheetMetadata(sheet));
     for (const link of metadata.hyperlinks ?? []) validateWorkbookHyperlink(link);
     for (const link of sheet.objectHyperlinks ?? []) validateWorkbookHyperlink(WorkbookObjectHyperlinkSchema.parse(link));
+    if (sheet.drawingChanges || sheet.drawingOrder) {
+      const changes = new Set<string>();
+      for (const item of sheet.drawingChanges ?? []) {
+        const entry = drawingChangeSchema.parse(item);
+        if (entry.axis > value.axisEdits.length || changes.has(entry.nodeId)) throw new Error("Invalid drawing change.");
+        changes.add(entry.nodeId);
+      }
+      if (sheet.drawingOrder && (!Array.isArray(sheet.drawingOrder) || sheet.drawingOrder.some((id: unknown) => !id || typeof id !== "string") ||
+          new Set(sheet.drawingOrder).size !== sheet.drawingOrder.length)) throw new Error("Invalid drawing order.");
+    }
     if (sheet.commentThreads !== undefined) {
       const existing = shared.sheets.find(s=>s.sheetId===sheet.sheetId);
       if (sheet.commentThreads !== existing?.commentThreads) {

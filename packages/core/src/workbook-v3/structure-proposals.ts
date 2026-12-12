@@ -1,3 +1,4 @@
+import { drawingEditSchema, rewriteChartEdit } from "./drawings.js";
 import { tableEditSchema } from "./tables.js";
 import { hyperlinkEditSchema } from "./hyperlinks.js";
 import { ruleEditSchema } from "./rules.js";
@@ -18,6 +19,7 @@ import { workbookTileId } from "./types.js";
 const sheetId = z.string().min(1), index = z.number().int().min(0).max(1048576);
 const newSheetId = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,239}$/);
 const schema = z.discriminatedUnion("kind", [
+    z.strictObject({kind:z.literal("drawing"), sheetId, edit:drawingEditSchema}),
     z.strictObject({kind:z.literal("table"), sheetId, edit:tableEditSchema}),
     z.strictObject({kind:z.literal("definedName"), sheetId, edit:z.discriminatedUnion("kind", [
         z.strictObject({kind:z.literal("define"), definition:WorkbookDefinedNameSchema.partial({nameId:true})}),
@@ -101,6 +103,14 @@ export function rebaseSuggestion(op: OpEnvelope, origin: WorkbookProposalOrigin,
         const beforeSheetId = "beforeSheetId" in command ? command.beforeSheetId : undefined;
         if (beforeSheetId !== undefined && !current.sheets.some(sheet => sheet.sheetId === beforeSheetId)) return lost;
         for (const edit of transition) {
+            if (command.kind === "drawing" && command.edit.chart) {
+                const sheet = current.sheets.find(s => s.sheetId === edit.sheetId)?.name;
+                const owner = current.sheets.find(s => s.sheetId === command.sheetId)?.name;
+                if (!sheet || !owner) return lost;
+                const origin = { sheet: owner, row: 0, column: 0 };
+                command = { ...command, edit: { ...command.edit, chart: rewriteChartEdit(command.edit.chart,
+                    expression => rewriteFormula(expression, origin, origin, { kind: "axis", sheet, ...edit })) } };
+            }
             if (edit.sheetId !== command.sheetId) continue;
             if (command.kind === "axis" && command.axis === edit.axis) {
                 const index = workbookV3ShiftIndex(command.index, edit);

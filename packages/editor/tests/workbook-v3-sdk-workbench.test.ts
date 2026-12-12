@@ -488,3 +488,95 @@ it("edits hyperlinks and delegates navigation to the latest host grant", async (
     expect(h.errors).toEqual([]);
   } finally { await h.close(); }
 });
+
+it("creates a calculated table from the ribbon and edits the style with one undo", async () => {
+  const h = await createWorkbenchV3Browser({ entry });
+  try {
+    await h.page.evaluate(async () => {
+      const w = window as unknown as Record<string, any>, { wb } = w.book = await w.createBook();
+      wb.editor.select({ from: { row: 0, column: 0 }, to: { row: 3, column: 1 } });
+      await wb.settled();
+    });
+    await h.page.getByRole("button", { name: "套用表格格式" }).click();
+    const table = h.page.getByRole("dialog", { name: "创建智能表" });
+    await table.getByRole("textbox", { name: "表名称" }).fill("RegionCosts");
+    await table.getByRole("textbox", { name: "列标题" }).fill("Key");
+    await table.getByRole("spinbutton", { name: "列序号" }).fill("2");
+    await table.getByRole("textbox", { name: "列标题" }).fill("Total");
+    await table.getByRole("textbox", { name: "计算列公式" }).fill("=[@Key]*2");
+    await table.getByRole("button", { name: "确定" }).click();
+    await table.waitFor({ state: "detached" });
+    await h.page.evaluate(async () => {
+      const { wb } = (window as unknown as Record<string, any>).book;
+      await wb.executeCommand("tables");
+    });
+    const manager = h.page.getByRole("dialog", { name: "管理智能表" });
+    await manager.getByLabel("表格样式").selectOption("TableStyleLight3");
+    await manager.getByLabel("镶边行").uncheck();
+    await manager.getByRole("button", { name: "确定" }).click();
+    await manager.waitFor({ state: "detached" });
+    const result = await h.page.evaluate(async () => {
+      const { wb, session } = (window as unknown as Record<string, any>).book;
+      const read = () => session.getStyles().workbook.sheets[0].metadata.tables[0];
+      const formula = (await session.getCell("s1", 2, 1)).value;
+      const style = read().style.name, stripes = read().rowStripes;
+      await wb.executeCommand("undo");
+      const restored = read().style.name;
+      await wb.dispose(); await session.dispose();
+      return { formula, style, stripes, restored };
+    });
+    expect(result).toEqual({ formula: 80, style: "TableStyleLight3", stripes: false, restored: "TableStyleMedium2" });
+    expect(h.errors).toEqual([]);
+  } finally { await h.close(); }
+});
+
+it("edits validation and conditional rules in the workbench and guards real formula-bar input", async () => {
+  const h = await createWorkbenchV3Browser({ entry });
+  try {
+    await h.page.evaluate(async () => {
+      const w = window as unknown as Record<string, any>, { wb } = w.book = await w.createBook();
+      wb.setTab("data"); await wb.settled();
+    });
+    await h.page.getByRole("button", { name: "数据验证", exact: true }).click();
+    const validation = h.page.getByRole("dialog", { name: "数据验证" });
+    await validation.getByLabel("规则类型").selectOption("whole");
+    await validation.getByLabel("应用于").fill("A1:A2");
+    await validation.getByLabel("最小值").fill("1");
+    await validation.getByLabel("最大值").fill("8");
+    await validation.getByLabel("提示内容").fill("整数 1 至 8");
+    await validation.getByLabel("警告样式").selectOption("stop");
+    await validation.getByLabel("警告内容").fill("超出上限");
+    await validation.getByRole("button", { name: "确定" }).click();
+    await validation.waitFor({ state: "detached" });
+    const input = await h.page.evaluate(async () => {
+      const { wb, session } = (window as unknown as Record<string, any>).book;
+      let error = "";
+      try { await wb.editor.commitFormulaInput("12"); } catch (reason) { error = (reason as Error).message; }
+      const rejected = (await session.getCell("s1", 0, 0)).value;
+      await wb.editor.commitFormulaInput("5");
+      const accepted = (await session.getCell("s1", 0, 0)).value;
+      wb.setTab("home"); await wb.settled();
+      return { error, rejected, accepted };
+    });
+    expect(input).toEqual({ error: "超出上限", rejected: 0, accepted: 5 });
+    await h.page.getByRole("button", { name: "条件格式", exact: true }).click();
+    const conditional = h.page.getByRole("dialog", { name: "条件格式规则管理器" });
+    await conditional.getByLabel("规则类型").selectOption("expression");
+    await conditional.getByLabel("应用于").fill("A1:A2");
+    await conditional.getByRole("textbox", { name: "公式", exact: true }).fill("=A1>3");
+    await conditional.getByLabel("为真则停止").check();
+    await conditional.getByRole("button", { name: "确定" }).click();
+    await conditional.waitFor({ state: "detached" });
+    const result = await h.page.evaluate(async () => {
+      const { wb, session } = (window as unknown as Record<string, any>).book;
+      const get = () => session.getStyles().workbook.sheets[0].metadata;
+      const text = get().dataValidations[0].prompt, rule = get().conditionalRules[0];
+      await wb.executeCommand("undo");
+      const remaining = get().conditionalRules?.length ?? 0;
+      await wb.dispose(); await session.dispose();
+      return { text, expression: rule.expression, stop: rule.stopIfTrue, remaining };
+    });
+    expect(result).toEqual({ text: "整数 1 至 8", expression: "=A1>3", stop: true, remaining: 0 });
+    expect(h.errors).toEqual([]);
+  } finally { await h.close(); }
+});

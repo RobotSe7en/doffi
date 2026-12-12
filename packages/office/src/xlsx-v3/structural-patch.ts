@@ -1,3 +1,4 @@
+import { patchWorkbookObjects } from "./object-patch.js";
 import { writeCellLinks, writeObjectLinks } from "./hyperlink-patch.js";
 import { builtInPrintNames,writePrintProperties,writePrintOptions } from "./print-patch.js";
 import { patchWorksheetAxisSizes } from "./axis-patch.js";
@@ -391,7 +392,7 @@ export function patchWorkbookStructure(files: Map<string, Uint8Array>, value: Wo
     }
   };
   native.sheets.forEach(sheet => { if (currentParts.has(sheet.part)) assign(sheet.part, sheet); });
-  const preview = edits.length && drawingParts.size ? projectWorkbookV3Preview(shared, "native-export", 0, "") : undefined;
+  const preview = (edits.length || shared.sheets.some(s => s.drawingChanges?.length)) && drawingParts.size ? projectWorkbookV3Preview(shared, "native-export", 0, "") : undefined;
   for (const [part, owner] of owners) {
     const source = files.get(part); if (!source) continue;
     const patched = patchCoordinates(decodeUtf8(source), owner, edits, renames, limits);
@@ -446,6 +447,15 @@ export function patchWorkbookStructure(files: Map<string, Uint8Array>, value: Wo
     const links = (sheet.metadata as unknown as WorkbookSheet | undefined)?.hyperlinks ?? [];
     const writeLinks = sheet.hyperlinksChanged || (edits.length || renames.length) && links.some(link => link.location !== undefined);
     const linkXml = writeLinks ? writeCellLinks(files, sheet.nativePart, links, limits) : undefined;
+    if (sheet.drawingChanges && preview) {
+      for (const relation of opc.relationships(sheet.nativePart).values()) if (!relation.external && relation.type === R + "/drawing") {
+        const relations = opc.relationships(relation.target);
+        patchWorkbookObjects(files, relation.target, id => {
+          const item = relations.get(id);
+          return item && !item.external && item.type === R + "/chart" ? item.target : undefined;
+        }, sheet, preview.metadata.workbook, limits);
+      }
+    }
     if (sheet.objectHyperlinks) {
       const objects = (shared.nativeMetadata as unknown as { objects?: import("@doffi/core").WorkbookObject[] })?.objects ?? [];
       for (const relation of opc.relationships(sheet.nativePart).values()) if (!relation.external && relation.type === R + "/drawing")
