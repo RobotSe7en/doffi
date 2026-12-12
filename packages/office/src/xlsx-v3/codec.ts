@@ -3,13 +3,14 @@ import { patchWorkbookStructure, pruneUnchangedStructuralCells, readStructuralSh
 import { readNativeVisualRules } from "./visual-rules.js";
 import { patchWorksheetAxisSizes } from "./axis-patch.js";
 import { richString, spreadsheetStringText } from "../xlsx/strings.js";
-import { refreshWorkbookChartCaches } from "./chart-cache.js";
+import { refreshNativeChartCaches } from "./chart-cache.js";
 import { readWorkbookProperties } from "../xlsx/properties.js";
 import { patchWorksheetFilter, patchWorkbookFilterNames } from "./filter-patch.js";
 import type { WorkbookV3FilterState, WorkbookV3RichTextCell, WorkbookV3NativeVisualRule } from "@doffi/core";
-import { ColumnarWorkbookStore, createSharedWorkbookFormulas, decodeChunkManifest, encodeChunkManifest, encodeWorkbookTile, createWorkbookKernelSession, PackagePathSchema, validateWorkbookV3AssetFormat, DocumentError } from "@doffi/core";
-import type { ChunkManifest, ChunkStyleTokens, KernelValue, WorkbookV3SharedData, WorkbookV3Sheet, WorkbookV3Cell, WorkbookV3PackageStore, WorkbookV3Asset, WorkbookSheet } from "@doffi/core";
-import { readDocumentZipAsync, writeOpcZipAsync } from "../document-zip.js";
+import { CellValueType, createColumnarTile, ColumnarWorkbookStore, createSharedWorkbookFormulas, decodeChunkManifest, encodeChunkManifest, createWorkbookKernelSession, PackagePathSchema, validateWorkbookV3AssetFormat, DocumentError } from "@doffi/core";
+import type { ChunkManifest, ChunkStyleTokens, KernelValue, WorkbookV3SharedData, WorkbookV3Cell, WorkbookV3PackageStore, WorkbookV3Asset, WorkbookSheet } from "@doffi/core";
+import { TileWriter, localScratch, streamPatchedSheet, WorksheetWindows, type StreamingSheet, type TileScratch } from "./stream-sheet.js";
+import { inflatePart, type DeferredZipPart, readDocumentZipAsync, writeOpcZipAsync } from "../document-zip.js";
 import { openOpcFiles } from "../ooxml/package.js";
 import { text, child, elements, S, validateXml } from "../ooxml/xml.js";
 import type { XmlNode } from "../ooxml/xml.js";
@@ -58,11 +59,34 @@ function richRuns(node: XmlNode, styles: XlsxStyles): WorkbookV3RichTextCell["ru
 function literal(node: XmlNode): string { return node.name === "t" ? spreadsheetText(text(node), node) : elements(node, undefined, S).map(literal).join(""); }
 /** SAX emits one cell record directly into a typed Tile. Existing native style,
  * coordinate, shared-formula, ZIP/XML and worksheet readers remain read-only reuse. */
+function chunkLimits(options: XlsxReadOptions) {
+    // Validate explicit options before applying the chunk codec defaults.
+    xlsxLimits(options);
+    return xlsxLimits({ ...options,
+        nativeLimits: { maxPartBytes: 512*1024*1024, maxPackageBytes: 768*1024*1024, maxXmlNodes: 64_000_000, ...options.nativeLimits },
+        workbookLimits: { maxCells: 12_000_000, maxFormulas: 500_000, ...options.workbookLimits }
+    });
+}
 export async function importXlsxToChunkedPackage(bytes: Uint8Array, store: WorkbookV3PackageStore, options: XlsxChunkImportOptions): Promise<XlsxChunkImportResult> {
+    return importWithScratch(bytes, store, options, localScratch(store));
+}
+export async function importWithScratch(bytes: Uint8Array, store: WorkbookV3PackageStore, options: XlsxChunkImportOptions, scratch: TileScratch, ownedInput = false): Promise<XlsxChunkImportResult> {
     if (!options || typeof options.documentId !== "string" || !options.documentId)
         throw new DocumentError("InvalidDocument", "XLSX chunk import requires host identity.");
-    const limits = xlsxLimits(options), control = new ImportControl(options), budget = { nodes: 0 };
-    const files = await readDocumentZipAsync(bytes, { limits: limits.xml, maxZipBytes: limits.native.maxZipBytes }, control), opc = openOpcFiles(files, { limits: { ...limits.xml, maxFileBytes: limits.native.maxMetadataBytes } }, budget, limits.native.maxRetainedNodes), native = readWorkbook(opc), styles = new XlsxStyles(opc, native.part, limits.native.maxCssCodeUnits);
+    const limits = chunkLimits(options), control = new ImportControl(options), budget = { nodes: 0 };
+    const deferred = new Map<string, DeferredZipPart>(), indexes = new Map<string, WorksheetWindows["index"]>();
+    const files = new Map(await readDocumentZipAsync(bytes, { limits: limits.xml, maxZipBytes: limits.native.maxZipBytes }, control, part => {
+        if (part.entry.size < 4*1024*1024) return false;
+        if (!/(?:^|\/)worksheets\/[^/]+\.xml$/i.test(part.entry.path)) {
+            if (!options.nativeLimits?.maxPartBytes && part.entry.size > 256*1024*1024)
+                throw new DocumentError("ResourceLimitExceeded","Non-worksheet parts exceed the native byte budget.");
+            return false;
+        }
+        deferred.set(part.entry.path, part);
+        return true;
+    }, ownedInput)), opc = openOpcFiles(files, { limits: { ...limits.xml, maxFileBytes: limits.native.maxMetadataBytes } }, budget, limits.native.maxRetainedNodes), native = readWorkbook(opc), styles = new XlsxStyles(opc, native.part, limits.native.maxCssCodeUnits);
+    for (const part of deferred.keys()) if (!native.sheets.some(sheet => sheet.part === part))
+        throw new DocumentError("InvalidDocument", "Unreferenced worksheet stream.");
     const properties = readWorkbookProperties(opc);
     auditXlsxPackage(opc);
     const tableStyles = readTableStyles(styles), calculationChain = new NativeCalculationChain(opc, native, limits.workbook.maxFormulas), sheetRecords: {
@@ -99,7 +123,7 @@ export async function importXlsxToChunkedPackage(bytes: Uint8Array, store: Workb
         if (value(stringRoot, "count") !== undefined)
             declaredReferences = integer(stringRoot, "count");
     }
-    const sheetPlans: WorkbookV3Sheet[] = native.sheets.map(s => ({ sheetId: s.sheetId, name: s.name, rowCount: 1048576, columnCount: 16384, tileIds: [], nativePart: s.part }));
+    const sheetPlans: StreamingSheet[] = native.sheets.map(s => ({ sheetId: s.sheetId, name: s.name, rowCount: 1048576, columnCount: 16384, tileIds: [], nativePart: s.part }));
     const shared: WorkbookV3SharedData = { sheets: sheetPlans, strings: [""], styles: styles.cellFormats.map((format, index) => ({ nativeStyleIndex: index, ...format }) as unknown as KernelValue), dateSystem: native.dateSystem, ...properties.locale ? { locale: properties.locale } : {}, definedNames: native.names as unknown as KernelValue, numberFormats: styles.numberFormats() as unknown as KernelValue };
     const engine = new ColumnarWorkbookStore(shared), formulaIndex = new Map<string, {
         sheetId: string;
@@ -109,8 +133,11 @@ export async function importXlsxToChunkedPackage(bytes: Uint8Array, store: Workb
     }>();
     const visualRules: WorkbookV3NativeVisualRule[] = [];
     let cells = 0, formulaCount = 0;
+    const chunkIds: string[] = [];
     for (const [index, sheet] of native.sheets.entries()) {
-        const source = files.get(sheet.part);
+        const writer = new TileWriter(engine, scratch), zip = deferred.get(sheet.part);
+        const windows = zip ? new WorksheetWindows(writer, limits.native.maxMetadataBytes) : undefined;
+        const source = zip ? {byteLength: zip.entry.size, chunks: () => inflatePart(zip, limits.xml)} : files.get(sheet.part);
         if (!source)
             throw new Error("Missing worksheet.");
         const filteredRowRanges: {
@@ -118,18 +145,26 @@ export async function importXlsxToChunkedPackage(bytes: Uint8Array, store: Workb
             to: number;
         }[] = [];
         const sharedFormulas = createSharedWorkbookFormulas(limits.workbook.maxFormulas), defined = new Set<number>(), rows: WorkbookSheet["rowDimensions"] = [];
-        let needsSecond = false, maxRow = -1, maxCol = -1;
+        const unresolved = new Map<string, {node: XmlNode; at: {row:number;column:number}}[]>();
+        let maxRow = -1, maxCol = -1;
         const consume = (node: XmlNode, at: {
             row: number;
             column: number;
         }, second: boolean): void => {
+            if (!second) {
+                writer.visit(at.row);
+                if (++cells > limits.workbook.maxCells) throw new Error("Cell budget exceeded.");
+                if (child(node, "f", S) && ++formulaCount > limits.workbook.maxFormulas) throw new Error("Formula budget exceeded.");
+            }
             const raw = child(node, "v", S), inline = child(node, "is", S), kind = value(node, "t") ?? "n", rawValue = text(raw), formula = second ? { expression: cellFormula(node, at, sharedFormulas, 1), needsSecondPass: false } : cellFormulaSinglePass(node, at, sharedFormulas, defined);
             if (!second && kind === "s")
                 sharedReferences++;
             if (child(node, "f", S) && !second)
                 calculationChain.formula(sheet.nativeId, at);
             if (formula.needsSecondPass) {
-                needsSecond = true;
+                const id = engine.tileId(sheet.sheetId, at.row, at.column);
+                if (!unresolved.has(id)) unresolved.set(id, []);
+                unresolved.get(id)!.push({node, at});
                 return;
             }
             let v: WorkbookV3Cell["value"] = null, error = false, rich: WorkbookV3RichTextCell["runs"] | undefined;
@@ -170,14 +205,35 @@ export async function importXlsxToChunkedPackage(bytes: Uint8Array, store: Workb
             engine.setCell(sheet.sheetId, at.row, at.column, { value: v, ...formula.expression ? { formula: formula.expression } : {}, ...error ? { error: true } : {}, styleId: nativeStyle });
             maxRow = Math.max(maxRow, at.row);
             maxCol = Math.max(maxCol, at.column);
-            if (!second) {
-                if (++cells > limits.workbook.maxCells)
-                    throw new Error("Cell budget exceeded.");
-                if (formula.expression && ++formulaCount > limits.workbook.maxFormulas)
-                    throw new Error("Formula budget exceeded.");
-            }
         };
-        const root = await scanWorksheet(source, sheet.part, { limits: limits.xml, budget, maxRetainedNodes: limits.native.maxRetainedNodes, control, sheetId: sheet.sheetId, pass: 0, cell: (node, at) => consume(node, at, false), row: (node, row, filterHidden) => {
+        const numericRow = (row: number, values: Float64Array, count: number, formula: string | undefined): void => {
+            writer.visit(row);
+            if ((cells += count) > limits.workbook.maxCells) throw new Error("Cell budget exceeded.");
+            const length = formula ? count - 1 : count;
+            for (let first = 0; first < length; first += 32) {
+                const id = engine.tileId(sheet.sheetId, row, first);
+                let tile = engine.tiles.get(id);
+                if (!tile) {
+                    tile = createColumnarTile(row >>> 8, first >>> 5);
+                    engine.tiles.set(id, tile);
+                }
+                const last = Math.min(first + 32, length);
+                for (let i = first, at = row % 256; i < last; i++, at += 256) {
+                    tile.types[at] = CellValueType.Number;
+                    tile.numbers[at] = values[i]!;
+                }
+            }
+            if (formula) {
+                if (++formulaCount > limits.workbook.maxFormulas) throw new Error("Formula budget exceeded.");
+                const column = count - 1;
+                calculationChain.formula(sheet.nativeId, {row,column});
+                formulaIndex.set(sheet.sheetId + "." + row + "." + column, {sheetId:sheet.sheetId,row,column,expression:formula});
+                engine.setCell(sheet.sheetId,row,column,{value:values[column]!,formula});
+            }
+            maxRow = row;
+            maxCol = Math.max(maxCol, count-1);
+        };
+        const root = await scanWorksheet(source, sheet.part, { limits: limits.xml, budget, maxRetainedNodes: limits.native.maxRetainedNodes, control, sheetId: sheet.sheetId, pass: 0, drain: () => windows ? windows.drain() : writer.drain(), ...(windows ? {windows, numericRow} : {}), cell: (node, at) => consume(node, at, false), row: (node, row, filterHidden) => {
                 if (filterHidden) {
                     const previous = filteredRowRanges[filteredRowRanges.length - 1];
                     if (previous && previous.to === row - 1)
@@ -192,11 +248,20 @@ export async function importXlsxToChunkedPackage(bytes: Uint8Array, store: Workb
                     rows.push(dimension);
                 }
             } });
-        if (needsSecond)
-            await scanWorksheet(source, sheet.part, { limits: limits.xml, budget, maxRetainedNodes: limits.native.maxRetainedNodes, control, sheetId: sheet.sheetId, pass: 1, cell: (node, at) => {
-                    if (child(node, "f", S))
-                        consume(node, at, true);
-                } });
+        writer.seal();
+        await writer.drain();
+        // Forward shared formulas require only their unresolved cells. Never
+        // decode all other rows a second time or count references twice.
+        for (const [id, records] of unresolved) {
+            await writer.restore(id);
+            for (const {node, at} of records) consume(node, at, true);
+            writer.seal();
+            await writer.drain();
+        }
+        if (windows) {
+            files.set(sheet.part, windows.skeleton());
+            if (windows.index.bands.length) indexes.set(sheet.part, windows.index);
+        }
         streamedParts.add(sheet.part);
         const metadata = readSheet(root, sheet, rows, opc, styles);
         const visuals = readNativeVisualRules(root, sheet.sheetId, styles);
@@ -208,7 +273,8 @@ export async function importXlsxToChunkedPackage(bytes: Uint8Array, store: Workb
         if (autoFilter)
             metadata.autoFilter = autoFilter;
         sheetRecords.push({ source: sheet, root });
-        const tileIds = [...engine.tiles.keys()].filter(id => id.startsWith(sheet.sheetId + ".t"));
+        const tileIds = [...writer.ids];
+        chunkIds.push(...tileIds);
         for (const merge of metadata.merges) { maxRow = Math.max(maxRow, merge.to.row); maxCol = Math.max(maxCol, merge.to.column); }
         sheetPlans[index] = { sheetId: sheet.sheetId, name: sheet.name, rowCount: Math.max(maxRow + 1, 1), columnCount: Math.max(maxCol + 1, 1), tileIds, nativePart: sheet.part, filteredRowRanges, defaultRowHeight: metadata.defaultRowHeightPt / .75, metadata: metadata as unknown as KernelValue };
     }
@@ -232,22 +298,37 @@ export async function importXlsxToChunkedPackage(bytes: Uint8Array, store: Workb
         if (mimeType.startsWith("image/"))
             validateRaster(data, mimeType);
     }
+    control.check();
     for (const [path, data] of files) {
         const mimeType = opc.contentType(path) ?? "application/octet-stream";
         const asset = await store.putAsset(path === native.part && filteredWorkbook ? filteredWorkbook : data, mimeType);
         nativeParts[path] = { ...asset, mimeType };
         assetIndex[asset.sha256] = { mimeType, byteLength: asset.byteLength };
     }
+    for (const [i, sheet] of sheetPlans.entries()) {
+        const index = indexes.get(sheet.nativePart!);
+        if (!index) continue;
+        const {compressed, entry} = deferred.get(sheet.nativePart!)!;
+        const mimeType = "application/octet-stream";
+        // Keep each host-side CAS admission short enough to yield to input.
+        const segments = [];
+        for (let start = 0; start < compressed.length; start += 1024 * 1024) {
+            control.check();
+            const asset = await store.putAsset(compressed.subarray(start, start + 1024 * 1024), mimeType);
+            assetIndex[asset.sha256] = {mimeType, byteLength: asset.byteLength};
+            segments.push(asset);
+        }
+        sheetPlans[i] = {...sheet, nativeRows: {...index, segments, byteLength: compressed.length, method: entry.method, size: entry.size, crc: entry.crc}};
+    }
     const workbook: WorkbookV3SharedData = { ...shared, cellStyles: styles.cellStyles(), ...(visualRules.length ? { visualRules } : {}), ...(richTextCells.length ? { richTextCells } : {}), sheets: sheetPlans, sourceSheets: native.sheets.map(sheet => ({ sheetId: sheet.sheetId, name: sheet.name })), strings: engine.strings.snapshot(), formulaIndex: [...formulaIndex.values()], nativeParts, nativeWorkbookPart: native.part, nativeMetadata, assets: Object.fromEntries(drawings.assets.map(asset => [asset.path, { sha256: asset.sha256, mimeType: asset.mimeType, byteLength: drawings.files.get(asset.path)!.length }])), ...content.html() ? { auxiliaryContent: content.html()! } : {} }, chunkIndex: ChunkManifest["chunkIndex"] = {};
-    for (const id of engine.tiles.keys())
+    for (const id of chunkIds)
         chunkIndex[id] = { snapshotPath: `chunks/${id}.snap.bin` };
     const manifest: ChunkManifest = { formatVersion: 2, documentId: options.documentId, kind: "workbook", outline: sheetPlans.filter(s => s.tileIds[0]).map(s => ({ nodeId: s.sheetId, chunkId: s.tileIds[0]!, title: s.name, level: 0 })), chunkIndex, assetIndex, versionVector: {} };
     const tokens: ChunkStyleTokens = { colors: {}, fonts: {}, styles: {}, numbering: {}, workbook: { format: "doffi-workbook-chunks", version: 1, data: workbook as unknown as KernelValue } };
     await store.writeManifest(encodeChunkManifest(manifest));
     await store.writeStyles(tokens, styles.stylesheet());
-    for (const [id, tile] of engine.tiles)
-        await store.commitChunkSnapshot(id, encodeWorkbookTile(tile), 0);
-    return { manifest: decodeChunkManifest(await store.readManifest()), chunkIds: [...engine.tiles.keys()], cells, formulas: formulaCount };
+    for (const id of chunkIds) await scratch.commit(id);
+    return { manifest: decodeChunkManifest(await store.readManifest()), chunkIds, cells, formulas: formulaCount };
 }
 function validateRaster(bytes: Uint8Array, mimeType: string): void { validateWorkbookV3AssetFormat({ path: "assets/native", sha256: "0".repeat(64), mimeType }, bytes); }
 export async function exportChunkedPackageToXlsx(store: WorkbookV3PackageStore, options: XlsxReadOptions = {}): Promise<{
@@ -274,11 +355,27 @@ export async function exportChunkedPackageToXlsx(store: WorkbookV3PackageStore, 
                 throw new Error("Incomplete native part.");
             files.set(path, bytes);
         }
-        const limits = xlsxLimits(options), structure = patchWorkbookStructure(files, shared, limits.xml);
+        const control = new ImportControl(options), streams = new Map<string, AsyncIterable<Uint8Array>>();
+        const limits = chunkLimits(options), structure = patchWorkbookStructure(files, shared, limits.xml);
         shared = structure.workbook;
         let editedCells = 0;
-        for (const sheet of shared.sheets)
-            await session.ensureChunksLoaded(sheet.tileIds);
+        const changedIds = await store.changedChunkIds?.(), touchedIds = changedIds && new Set(changedIds), touched = touchedIds && new Set(touchedIds);
+        const rangeTiles = new Set(session.changedRangeTileIds());
+        if (touched) for (const id of rangeTiles) touched.add(id);
+        let streamedChanges = rangeTiles.size > 0;
+        for (const sheet of shared.sheets) {
+            if (!(sheet as StreamingSheet).nativeRows || sheet.sourceNativePart) {
+                await session.ensureChunksLoaded(sheet.tileIds);
+                continue;
+            }
+            const candidates = touchedIds ? sheet.tileIds.filter(id => touchedIds.has(id)) : sheet.tileIds;
+            for (let offset = 0; offset < candidates.length; offset += 8) {
+                const ids = candidates.slice(offset, offset + 8);
+                await session.ensureChunksLoaded(ids);
+                if (ids.some(id => !session.changedTileCells(id)[Symbol.iterator]().next().done)) streamedChanges = true;
+                session.releaseCleanTiles();
+            }
+        }
         const priorCalculated = await session.readCalculatedCells(), filterStates = new Map<string, WorkbookV3FilterState>();
         for (const sheet of shared.sheets) {
             const state = await session.readFilterState(sheet.sheetId);
@@ -286,16 +383,28 @@ export async function exportChunkedPackageToXlsx(store: WorkbookV3PackageStore, 
                 filterStates.set(sheet.sheetId, state.state);
         }
         const stylesChanged = patchWorkbookStyles(files, shared, session.getStyles().themeCss, limits.xml);
-        const changed = stylesChanged || structure.changed || priorCalculated.length > 0 || filterStates.size > 0 || [...session.store.tiles.values()].some(tile => tile.clocks.size > 0);
-        const chartUpdates = changed ? refreshWorkbookChartCaches(files, shared, session.store, filterStates, limits) : { references: 0, points: 0, calculatedCells: [] };
+        const changed = streamedChanges || stylesChanged || structure.changed || priorCalculated.length > 0 || filterStates.size > 0 || [...session.store.tiles.values()].some(tile => tile.clocks.size > 0);
+        const chartUpdates = changed ? await refreshNativeChartCaches(files, shared, session, filterStates, limits) : { references: 0, points: 0, calculatedCells: [] };
         const calculated = [...priorCalculated, ...chartUpdates.calculatedCells];
+        if (touched) for (const cell of calculated) touched.add(session.store.tileId(cell.sheetId, cell.row, cell.column));
         let structuralStrings: readonly string[] | undefined;
         for (const sheet of shared.sheets) {
+            const index = (sheet as StreamingSheet).nativeRows;
+            const sizes = shared.axisSizes?.filter(size => size.sheetId === sheet.sheetId && (size.pixels !== null || size.hidden !== undefined)) ?? [];
+            if (index && sheet.nativePart && !sheet.sourceNativePart) {
+                const part = sheet.nativePart;
+                if (!files.has(part)) throw new Error("Missing native sheet.");
+                streams.set(part, streamPatchedSheet({store, touched, index, sheet, session, source: decodeUtf8(files.get(part)!), limits:limits.xml,
+                    maxZipBytes:limits.native.maxZipBytes, sizes:[...structure.insertedRows?.get(part) ?? [],...sizes],
+                    rewriteRows:structure.rewriteRows, calculated:calculated.filter(cell=>cell.sheetId===sheet.sheetId), filter:filterStates.get(sheet.sheetId),
+                    check: () => control.check(), onEdits: count => { editedCells += count; }}));
+                continue;
+            }
             await session.ensureChunksLoaded(sheet.tileIds);
             const edits = new Map<string, WorkbookV3Cell>();
             for (const id of sheet.tileIds) {
                 const tile = session.store.tiles.get(id)!;
-                for (const [index] of tile.clocks) {
+                for (const index of session.changedTileCells(id)) {
                     const row = tile.tileRow * 256 + index % 256, column = tile.tileCol * 32 + Math.floor(index / 256);
                     edits.set(`${row}.${column}`, session.store.getCell(sheet.sheetId, row, column));
                     editedCells++;
@@ -307,7 +416,6 @@ export async function exportChunkedPackageToXlsx(store: WorkbookV3PackageStore, 
             const filter = await session.readFilterState(sheet.sheetId);
             if (filter)
                 filterStates.set(sheet.sheetId, filter.state);
-            const sizes = shared.axisSizes?.filter(size => size.sheetId === sheet.sheetId && (size.pixels !== null || size.hidden !== undefined)) ?? [];
             if ((edits.size || filter || sizes.length) && sheet.nativePart) {
                 const source = files.get(sheet.nativePart);
                 if (!source)
@@ -323,10 +431,10 @@ export async function exportChunkedPackageToXlsx(store: WorkbookV3PackageStore, 
                 files.set(sheet.nativePart, encodeUtf8(xml));
             }
         }
-        if (structure.sheetOrAxisChanged || editedCells > 0) refreshStructuralSharedStringCount(files, shared, limits.xml);
-        const needsRecalculation = structure.changed || editedCells > 0 || filterStates.size > 0 || calculated.length > 0;
+        if (streamedChanges || structure.sheetOrAxisChanged || editedCells > 0) refreshStructuralSharedStringCount(files, shared, limits.xml, streams.size > 0);
+        const needsRecalculation = streamedChanges || structure.changed || editedCells > 0 || filterStates.size > 0 || calculated.length > 0;
         patchWorkbookFilterNames(files, shared, filterStates, limits.xml, needsRecalculation);
-        return { bytes: await writeOpcZipAsync(files, { limits: limits.xml, maxZipBytes: limits.native.maxZipBytes }, async () => { }), report: { editedCells, preservedNativeParts: files.size, chartCachesRequireRecalculation: false, updatedChartReferences: chartUpdates.references, updatedChartPoints: chartUpdates.points } };
+        return { bytes: await writeOpcZipAsync(files, { limits: limits.xml, maxZipBytes: limits.native.maxZipBytes }, async () => { control.check(); }, streams), report: { editedCells, preservedNativeParts: files.size, chartCachesRequireRecalculation: false, updatedChartReferences: chartUpdates.references, updatedChartPoints: chartUpdates.points } };
     }
     finally {
         await session.dispose();

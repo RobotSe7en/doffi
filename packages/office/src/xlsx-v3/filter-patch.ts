@@ -7,17 +7,17 @@ import { attr, child, S, setXmlAttr } from "../ooxml/xml.js";
 import type { XmlNode } from "../ooxml/xml.js";
 import { serializeXml } from "../ooxml/serialize.js";
 import { encodeUtf8 } from "../ooxml/codecs.js";
-export function patchWorksheetFilter(source: string, state: WorkbookV3FilterState, filtered: (row: number) => boolean, manual: (row: number) => boolean, rowCount: number): string {
+export function patchWorksheetFilter(source: string, state: WorkbookV3FilterState, filtered: (row: number) => boolean, manual: (row: number) => boolean, rowCount: number, startRow = 0, firstRow = 0): string {
     const parser = new SaxesParser({ xmlns: true, position: true }), patches: {
         start: number;
         end: number;
         text: string;
     }[] = [], hiddenIndices: number[] = [];
-    for (let i = 0; i < rowCount; i++)
+    for (let i = startRow; i < rowCount; i++)
         if (filtered(i))
             hiddenIndices.push(i);
     let hiddenCursor = 0, afterData = -1;
-    let depth = 0, prefix = "", autoStart = -1, autoEnd = -1, dataEnd = -1, row = -1, rowOpen = 0, rowSelf = false, rowPrefix = "", extStart = -1;
+    let depth = 0, prefix = "", autoStart = -1, autoEnd = -1, dataEnd = -1, row = firstRow - 1, rowOpen = 0, rowSelf = false, rowPrefix = "", extStart = -1;
     const q = (name: string) => prefix + name, marker = (p: string) => `<${p}extLst><${p}ext uri="${FILTER_HIDDEN_NAMESPACE}"><doffi:filterHidden xmlns:doffi="${FILTER_HIDDEN_NAMESPACE}"/></${p}ext></${p}extLst>`;
     parser.on("doctype", () => { throw new Error("DTD forbidden."); });
     parser.on("opentag", tag => {

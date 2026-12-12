@@ -24,11 +24,11 @@ export function createKernelWorkerServer(endpoint: KernelMessageEndpoint, suppli
     }
     if (!engine) engine = createKernelEngine();
     configured = true;
-    const counts: Record<string, readonly number[]> = { openPackage: [1], registerChunk: [1], loadChunk: [2], readOutline: [0], querySemanticSlice: [1], applyLocalOps: [1], applyRemoteFrame: [1], manageSuggestionBranch: [1], revertAgentRun: [1], projectViewport: [1], exportChunkSnapshot: [1], compact: [0, 1], dispose: [0] };
+    const counts: Record<string, readonly number[]> = { openPackage: [1], registerChunk: [1], releaseChunk: [1], loadChunk: [2], readOutline: [0], querySemanticSlice: [1], applyLocalOps: [1], applyRemoteFrame: [1], manageSuggestionBranch: [1], revertAgentRun: [1], projectViewport: [1], exportChunkSnapshot: [1], compact: [0, 1], dispose: [0] };
     if (!counts[request.method]!.includes(request.args.length)) invalidKernelMessage("Invalid kernel method argument count.");
     const binaryAt = request.method === "loadChunk" ? 1 : request.method === "openPackage" || request.method === "applyRemoteFrame" ? 0 : -1;
     if (binaryAt >= 0 && !(request.args[binaryAt] instanceof Uint8Array)) invalidKernelMessage("Kernel binary method requires Uint8Array.");
-    if ((request.method === "registerChunk" || request.method === "loadChunk" || request.method === "exportChunkSnapshot" || request.method === "revertAgentRun") && typeof request.args[0] !== "string") invalidKernelMessage("Kernel identity must be a string.");
+    if ((request.method === "registerChunk" || request.method === "releaseChunk" || request.method === "loadChunk" || request.method === "exportChunkSnapshot" || request.method === "revertAgentRun") && typeof request.args[0] !== "string") invalidKernelMessage("Kernel identity must be a string.");
     const callable = engine[request.method] as (...args: readonly unknown[]) => Promise<unknown>;
     if (request.method === "applyLocalOps" && engine.codecKind === "ts-pure") markKernelInputBudget(request.args[0]);
     try { return callable.call(engine, ...request.args); }

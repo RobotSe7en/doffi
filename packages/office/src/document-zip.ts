@@ -49,43 +49,47 @@ function zipOptions(options: DocumentZipOptions): { limits: DocumentReadLimits; 
   return { limits, maxZipBytes };
 }
 
+export interface DeferredZipPart {
+  readonly entry: ZipEntry;
+  readonly compressed: Uint8Array;
+}
+
+/** Shares the ZIP budget, exact length and CRC checks with ordinary reads. */
+export function* inflatePart({compressed, entry}: DeferredZipPart, limits: DocumentReadLimits): Generator<Uint8Array> {
+  let crc = 0xffffffff, written = 0;
+  zipLimit(entry.size, limits.maxFileBytes);
+  if (compressed.length !== entry.compressedSize || (entry.method !== 0 && entry.method !== 8)) invalidZip();
+  const pending: Uint8Array[] = [];
+  const accept = (chunk: Uint8Array): void => {
+    written += chunk.length;
+    if (written > entry.size) invalidZip();
+    crc = updateCrc32(chunk, crc);
+    if (chunk.length) pending.push(chunk);
+  };
+  const inflater = entry.method === 8 ? new Inflate(accept) : undefined;
+  if (inflater && !compressed.length) invalidZip();
+  for (let cursor = 0; cursor < compressed.length;) {
+    // At most 1032 output bytes per compressed byte.
+    const step = inflater ? Math.max(128, Math.min(4096, Math.floor((entry.size - written) / 1032))) : 65536;
+    const chunk = compressed.subarray(cursor, cursor + step);
+    cursor += chunk.length;
+    if (inflater) inflater.push(chunk, cursor === compressed.length);
+    else accept(chunk);
+    yield* pending;
+    pending.length = 0;
+  }
+  if (written !== entry.size || ((crc ^ 0xffffffff) >>> 0) !== entry.crc) invalidZip();
+}
+
 function* extractSteps(bytes: Uint8Array, entry: ZipEntry, limits: DocumentReadLimits): Generator<number, Uint8Array> {
   const compressed = bytes.subarray(entry.dataOffset, entry.dataOffset + entry.compressedSize);
-  let result: Uint8Array, crc = 0xffffffff;
-  if (entry.method === 0) {
-    if (entry.compressedSize !== entry.size) invalidZip();
-    result = new Uint8Array(entry.size);
-    for (let cursor = 0; cursor < compressed.length; cursor += 65536) {
-      const chunk = compressed.subarray(cursor, cursor + 65536);
-      result.set(chunk, cursor);
-      crc = updateCrc32(chunk, crc);
-      yield Math.min(cursor + 65536, compressed.length);
-    }
-  } else {
-    result = new Uint8Array(entry.size);
-    let written = 0;
-    const inflater = new Inflate((chunk) => {
-      written += chunk.length;
-      zipLimit(written, limits.maxFileBytes);
-      if (written > entry.size) invalidZip();
-      result.set(chunk, written - chunk.length);
-      crc = updateCrc32(chunk, crc);
-    });
-    // Feed bounded compressed chunks; worst-case DEFLATE ratio is 1032:1 so
-    // scaling down near maxFileBytes prevents unbounded full-inflate zip bombs
-    // while avoiding tens of thousands of tiny 128-byte pushes on normal files.
-    if (!compressed.length) invalidZip();
-    for (let cursor = 0; cursor < compressed.length; ) {
-      const remaining = Math.max(0, limits.maxFileBytes - written);
-      const step = Math.max(128, Math.min(16384, Math.floor(remaining / 1032)));
-      const next = Math.min(compressed.length, cursor + step);
-      inflater.push(compressed.subarray(cursor, next), next >= compressed.length);
-      cursor = next;
-      yield written;
-    }
-    if (written !== entry.size) invalidZip();
+  const result = new Uint8Array(entry.size);
+  let written = 0;
+  for (const chunk of inflatePart({compressed, entry}, limits)) {
+    result.set(chunk, written);
+    written += chunk.length;
+    yield written;
   }
-  if (((crc ^ 0xffffffff) >>> 0) !== entry.crc) invalidZip();
   return result;
 }
 
@@ -129,12 +133,14 @@ export async function readDocumentZipAsync(
   input: Uint8Array,
   options: DocumentZipOptions,
   control: ImportControl,
+  defer?: (part: DeferredZipPart) => boolean,
+  ownedInput = false,
 ): Promise<DocumentPackage> {
   const { limits, maxZipBytes } = zipOptions(options);
   control.check();
   if (!(input instanceof Uint8Array)) invalidZip();
   zipLimit(input.byteLength, maxZipBytes);
-  const bytes = new Uint8Array(input), files = new Map<string, Uint8Array>();
+  const bytes = ownedInput ? input : new Uint8Array(input), files = new Map<string, Uint8Array>();
   let entries: ZipEntry[];
   try {
     entries = inspectZip(bytes, limits);
@@ -147,6 +153,11 @@ export async function readDocumentZipAsync(
   await control.checkpoint({ phase: "zip", completed, total }, true);
   try {
     for (const entry of entries) {
+      if (!entry.directory && defer?.({entry, compressed: bytes.subarray(entry.dataOffset, entry.dataOffset + entry.compressedSize)})) {
+        files.set(entry.path, new Uint8Array(0));
+        completed += entry.size;
+        continue;
+      }
       const steps = extractSteps(bytes, entry, limits);
       let lastYield = 0, stepsSinceYield = 0;
       while (true) {
@@ -231,14 +242,16 @@ export function writeOpcZipAsync(
   input: DocumentPackage,
   options: DocumentZipOptions,
   checkpoint: () => Promise<void>,
+  streams?: ReadonlyMap<string, AsyncIterable<Uint8Array>>,
 ): Promise<Uint8Array> {
-  return compressZip(writeZipSteps(input, options, false, true), checkpoint);
+  return compressZip(writeZipSteps(input, options, false, true, streams), checkpoint);
 }
 
-async function compressZip(steps: Generator<void, Uint8Array>, checkpoint: () => Promise<void>): Promise<Uint8Array> {
+async function compressZip(steps: Generator<void | Promise<void>, Uint8Array>, checkpoint: () => Promise<void>): Promise<Uint8Array> {
   try {
     for (let next = steps.next(); ; next = steps.next()) {
       if (next.done) return next.value;
+      if (next.value) await next.value;
       await checkpoint();
     }
   } finally {
@@ -261,7 +274,8 @@ function* writeZipSteps(
   options: DocumentZipOptions,
   document: boolean,
   copyInput: boolean,
-): Generator<void, Uint8Array> {
+  streams?: ReadonlyMap<string, AsyncIterable<Uint8Array>>,
+): Generator<void | Promise<void>, Uint8Array> {
   const { limits, maxZipBytes } = zipOptions(options);
   const files = new Map<string, Uint8Array>();
   let inputSize = 0;
@@ -269,7 +283,7 @@ function* writeZipSteps(
     if (files.has(path) || !(bytes instanceof Uint8Array)) invalidZip();
     zipLimit(files.size + 1, limits.maxFiles);
     zipLimit(bytes.length, limits.maxFileBytes);
-    inputSize += bytes.length;
+    if (!streams?.has(path)) inputSize += bytes.length;
     zipLimit(inputSize, limits.maxPackageBytes);
     files.set(path, copyInput ? new Uint8Array(bytes) : bytes);
   }
@@ -300,6 +314,22 @@ function* writeZipSteps(
         : new ZipDeflate(path, { level: 6 });
       file.mtime = mtime;
       archive.add(file);
+      const stream = streams?.get(path);
+      if (stream) {
+        yield (async () => {
+          let size = 0;
+          for await (const chunk of stream) {
+            size += chunk.length;
+            inputSize += chunk.length;
+            zipLimit(size, limits.maxFileBytes);
+            zipLimit(inputSize, limits.maxPackageBytes);
+            for (let cursor = 0; cursor < chunk.length; cursor += 65536)
+              file.push(chunk.subarray(cursor, cursor + 65536), false);
+          }
+          file.push(new Uint8Array(0), true);
+        })();
+        continue;
+      }
       if (!bytes.length) file.push(bytes, true);
       for (let cursor = 0; cursor < bytes.length; cursor += 65536) {
         file.push(bytes.subarray(cursor, cursor + 65536), cursor + 65536 >= bytes.length);
