@@ -59,6 +59,7 @@ export class WorkbookV3DrawingLayer {
       this.contentSheets.clear(); this.contentShared = shared;
       const native = shared.nativeMetadata as unknown as Partial<WorkbookSnapshot["metadata"]["workbook"]> & { annotations?: WorkbookSnapshot["annotations"] } | undefined;
       for (const object of native?.objects ?? []) this.contentSheets.add(object.sheetId);
+      for (const sheet of shared.sheets) if (sheet.drawingCopies?.length) this.contentSheets.add(sheet.sheetId);
       const notes = new Set((native?.comments ?? []).filter(comment => comment.format === "classic" && comment.box?.visible).map(comment => comment.annotationId));
       const annotations = notes.size && shared.axisEdits?.length ? projectWorkbookV3Preview(shared, this.session.getManifest().documentId, this.session.previewRevision, this.session.getStyles().themeCss).annotations : native?.annotations ?? [];
       for (const annotation of annotations) if (notes.has(annotation.annotationId) && annotation.status !== "needs_reanchor" && annotation.anchor.kind === "cells") this.contentSheets.add(annotation.anchor.sheetId);
@@ -94,7 +95,10 @@ export class WorkbookV3DrawingLayer {
     const dimensions: WorkbookDrawingDimensions = { rows: { position: index => position(rows, index) }, columns: { position: index => position(columns, index) } };
     let width = 0, height = 0;
     for (const anchor of anchors) { const rect = workbookDrawingRect(anchor, dimensions); width = Math.max(width, (rect.x + rect.width) / .75); height = Math.max(height, (rect.y + rect.height) / .75); }
-    const sourceChanged = !this.sources || this.sourceHtml !== styles.workbook.auxiliaryContent || this.themeClass !== snapshot.metadata.workbook.themeCssClass;
+    const prior = this.snapshotShared?.catalogStamp, next = styles.workbook.catalogStamp;
+    const before = (prior?.parts?.structure ?? prior)?.opId, after = (next?.parts?.structure ?? next)?.opId;
+    const sourceChanged = !this.sources || this.sourceHtml !== styles.workbook.auxiliaryContent ||
+      before?.actor !== after?.actor || before?.seq !== after?.seq || this.themeClass !== snapshot.metadata.workbook.themeCssClass;
     if (sourceChanged) { this.sources?.dispose(); this.sources = new WorkbookContentSources(this.element.ownerDocument, snapshot); this.sourceHtml = styles.workbook.auxiliaryContent; this.themeClass = snapshot.metadata.workbook.themeCssClass; this.cache.clear(); }
     else this.sources!.setRevision(revision);
     if (this.themeCss !== styles.themeCss) { this.style.textContent = styles.themeCss; this.themeCss = styles.themeCss; this.cache.clear(); }

@@ -17,7 +17,7 @@ export function WorkbookTransferDialog({ controller: c }: WorkbookPanelProps): R
   const [clear] = useState(c.transferDialog === "clear");
   const [target] = useState(() => ({ sheetId: c.state.activeSheetId, address: c.state.address }));
   const [parts, setParts] = useState<WorkbookClearOptions>({ contents: true });
-  const [paste, setPaste] = useState<WorkbookPasteOptions>({ mode: "all", names: false, tables: true, comments: true });
+  const [paste, setPaste] = useState<WorkbookPasteOptions>({ mode: "all", names: false, tables: true, comments: true, drawings: true });
   const close = () => { c.transferDialog = undefined; c.notify(); };
   const submit = () => c.run(async () => {
     if (target.sheetId !== c.state.activeSheetId || target.address !== c.state.address)
@@ -40,7 +40,7 @@ export function WorkbookTransferDialog({ controller: c }: WorkbookPanelProps): R
           </div>
           {paste.mode === "all" && <fieldset style={{ display: "grid", gap: 7 }}>
             <legend>同一工作簿内同时复制</legend>
-            {([["names", "区域名称"], ["tables", "完整选中的智能表"], ["comments", "批注与备注"]] as const).map(([key, label]) =>
+            {([["names", "区域名称"], ["tables", "完整选中的智能表"], ["drawings", "锚定在选区内的绘图"], ["comments", "批注与备注"]] as const).map(([key, label]) =>
               <label key={key}><input type="checkbox" checked={!!paste[key]} onChange={e => setPaste({ ...paste, [key]: e.currentTarget.checked })} /> {label}</label>)}
           </fieldset>}
           <label><input type="checkbox" checked={!!paste.skipBlanks} onChange={e => setPaste({ ...paste, skipBlanks: e.currentTarget.checked })} /> 跳过空单元格</label>

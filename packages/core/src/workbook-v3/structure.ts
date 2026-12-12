@@ -1,3 +1,4 @@
+import { drawingCopySchema } from "./drawing-transfer.js";
 import { drawingChangeSchema } from "./drawings.js";
 import { WorkbookObjectHyperlinkSchema } from "../contracts/workbook.js";
 import { validateWorkbookHyperlink } from "../workbook/hyperlinks.js";
@@ -65,6 +66,16 @@ export function validateWorkbookV3Catalog(value: CatalogChange, shared: Workbook
     const metadata = WorkbookSheetSchema.parse(workbookV3SheetMetadata(sheet));
     for (const link of metadata.hyperlinks ?? []) validateWorkbookHyperlink(link);
     for (const link of sheet.objectHyperlinks ?? []) validateWorkbookHyperlink(WorkbookObjectHyperlinkSchema.parse(link));
+    if (sheet.drawingCopies) {
+      const copies = new Set<string>();
+      for (const item of sheet.drawingCopies) {
+        const copy = drawingCopySchema.parse(item);
+        if (copies.has(copy.nodeId)) throw new Error("Duplicate drawing.");
+        copies.add(copy.nodeId);
+      }
+    }
+    if (sheet.drawingRemovals && (!Array.isArray(sheet.drawingRemovals) || sheet.drawingRemovals.some((id: unknown) => typeof id !== "string" || !id)))
+      throw new Error("Invalid removed drawing identity.");
     if (sheet.drawingChanges || sheet.drawingOrder) {
       const changes = new Set<string>();
       for (const item of sheet.drawingChanges ?? []) {

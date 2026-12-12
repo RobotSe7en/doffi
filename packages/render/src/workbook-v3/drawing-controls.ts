@@ -112,8 +112,10 @@ export class WorkbookDrawingControls {
                     x = (transform.a * dw + transform.c * dh - dw) / 2;
                     y = (transform.b * dw + transform.d * dh - dh) / 2;
                 }
-                result = { nodeId: source.nodeId, motion: { dxPt: (direction > 0 ? x : -x - dw) * .75,
-                    dyPt: y * .75, dwPt: dw * .75, dhPt: dh * .75 } };
+                // Round subpixel DOM noise to the native DrawingML coordinate unit.
+                const pt = (pixels: number) => Math.round(pixels * 9525) / 12700;
+                result = { nodeId: source.nodeId, motion: { dxPt: pt(direction > 0 ? x : -x - dw),
+                    dyPt: pt(y), dwPt: pt(dw), dhPt: pt(dh) } };
             }
             Object.assign(ghost.style, { left: left + x + "px", top: top + y + "px", width: width + dw + "px", height: height + dh + "px" });
             if (!ghost.isConnected) this.view.append(ghost);

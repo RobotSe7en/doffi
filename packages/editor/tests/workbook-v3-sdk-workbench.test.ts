@@ -642,6 +642,10 @@ it("moves a native picture across four frozen fragments at 150% and keeps the ac
       const crop = snapshot().content.html.includes('data-office-crop-right="0.25"');
       await wb.executeCommand("undo"); await wb.settled();
       const width = snapshot().metadata.workbook.objects[0].anchor.widthPt;
+      const copied = await editor.copySelection();
+      editor.select({ from: { row: 12, column: 3 }, to: { row: 12, column: 3 } });
+      await editor.paste(copied); await wb.settled();
+      const pasted = snapshot().metadata.workbook.objects.at(-1).anchor.from;
       await editor.beginEdit(6, 2, "draft");
       const field = editor.floatingEditor.element;
       field.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
@@ -655,9 +659,9 @@ it("moves a native picture across four frozen fragments at 150% and keeps the ac
       const stable = field === editor.floatingEditor.element && editor.floatingEditor.isComposing;
       field.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
       editor.cancelEdit(); await wb.dispose(); await session.dispose();
-      return { width, crop, stable, offsets, newWidth: image.anchor.widthPt, newHeight: image.anchor.heightPt };
+      return { width, crop, stable, offsets, pasted, newWidth: image.anchor.widthPt, newHeight: image.anchor.heightPt };
     });
-    expect(state).toMatchObject({ width: 160, newWidth: 175, newHeight: 126, crop: true, stable: true });
+    expect(state).toMatchObject({ width: 160, newWidth: 175, newHeight: 126, crop: true, stable: true, pasted: { row: 12, column: 3 } });
     expect(Math.max(...state.offsets)).toBeLessThan(.1);
     expect(h.errors).toEqual([]);
   } finally { await h.close(); }

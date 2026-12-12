@@ -174,3 +174,71 @@ it("expands only edited native shared groups when an origin is cleared or remove
     expect((await deleted.session.getCell(deleted.sheetId, 1, 1)).formula).toContain("A2");
     await deleted.session.dispose();
 });
+
+it("duplicates pictures with independent anchors, links and styles without duplicating media", async () => {
+    const book = await open("08-images-shapes"), { session, sheetId } = book;
+    const { nodeId } = view(book).objects[0]!;
+    const source = await session.querySemanticSlice({ targets: [{ kind: "object", chunkId: sheetId + ".t0.0", nodeId }] });
+    expect(source.chunks[0]!.properties[nodeId]!.object).toMatchObject({ nodeId, kind: "image" });
+    await session.editHyperlink(sheetId, { kind: "object", nodeId, link: { url: "https://example.org/image" } });
+    await session.transferDrawing(sheetId, nodeId, { sheetId, row: 0, column: 0 });
+    const copy = view(book).objects[3]!;
+    expect(copy.nodeId).not.toBe(nodeId);
+    expect(copy.anchor).toMatchObject({ kind: "one-cell", from: { row: 0, column: 0 } });
+    await session.editDrawing(sheetId, { nodeId: copy.nodeId, rotation: 27 });
+    const reopened = await open(await book.save());
+    expect(view(reopened).objects).toHaveLength(4);
+    expect(view(reopened).html).toContain('data-office-rotation="27"');
+    const native = reopened.session.getStyles().workbook.nativeMetadata as unknown as import("@doffi/core").WorkbookMetadata;
+    expect(native.objectHyperlinks?.filter(l => l.url === "https://example.org/image")).toHaveLength(2);
+    expect(Object.keys(reopened.session.getStyles().workbook.assets!)).toHaveLength(1);
+    await reopened.session.dispose();
+});
+
+it("duplicates chart parts and transfers a drawing across worksheets in one reversible group", async () => {
+    const book = await open("07-three-charts");
+    const { sheetId, session } = book, source = view(book).charts[0]!;
+    const range = { sheetId, from: { row: 6, column: 0 }, to: { row: 6, column: 0 } };
+    await session.insertRows(sheetId, 4, 12);
+    const targetSheet = await session.addSheet("Target");
+    await session.transferDrawing(sheetId, source.nodeId, { sheetId: targetSheet, row: 2, column: 2 });
+    const copy = view(book).charts.at(-1)!;
+    expect(copy.chartId).not.toBe(source.chartId);
+    await session.editDrawing(targetSheet, { nodeId: copy.nodeId, chart: { title: "Detached", legend: "bottom" } });
+    await session.transferDrawing(sheetId, source.nodeId, { sheetId: targetSheet, ...range.from }, true);
+    expect(view(book).objects.filter(o => o.sheetId === sheetId)).toHaveLength(2);
+    await session.undo();
+    expect(view(book).objects.filter(o => o.sheetId === sheetId)).toHaveLength(3);
+    await session.redo();
+    const reopened = await open(await book.save());
+    const projected = view(reopened);
+    expect(projected.objects.filter(o => o.sheetId === projected.sheet.sheetId)).toHaveLength(2);
+    expect(projected.charts).toHaveLength(4);
+    expect(projected.html.match(/Detached/g)).toHaveLength(1);
+    await reopened.session.dispose();
+});
+
+it("copies objects anchored in the selected region and keeps the enclosing edit as a single undo step", async () => {
+    const book = await open("08-images-shapes");
+    const { sheetId, session } = book;
+    const copy = await session.copySheet(sheetId, "Images");
+    const pictures = () => view(book).objects.filter(o => o.kind === "image");
+    expect(pictures().map(o => o.sheetId)).toEqual([sheetId, copy]);
+    await session.editDrawing(sheetId, { nodeId: pictures()[0]!.nodeId, motion: { dxPt: -10000, dyPt: -10000 } });
+    const target = await session.addSheet("Pasted");
+    const source = { sheetId, from: { row: 0, column: 0 }, to: { row: 0, column: 0 } };
+    await session.pasteRange(source, { sheetId: target, row: 2, column: 2 }, { drawings: true });
+    expect(pictures()[2]!.anchor).toMatchObject({ from: { row: 2, column: 2 } });
+    const read = () => session.getCell(target, 2, 2).then(c => c.value);
+    const value = await read();
+    expect(value).not.toBeNull();
+    await session.undo();
+    expect(await read()).toBeNull();
+    expect(pictures()).toHaveLength(2);
+    await session.redo();
+    const reopened = await open(await book.save());
+    expect(view(reopened).objects.filter(o => o.kind === "image")).toHaveLength(3);
+    const id = reopened.session.getStyles().workbook.sheets.find(s => s.name === "Pasted")!.sheetId;
+    expect((await reopened.session.getCell(id, 2, 2)).value).toBe(value);
+    await reopened.session.dispose();
+});

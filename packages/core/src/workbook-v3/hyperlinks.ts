@@ -54,7 +54,7 @@ export function editWorkbookLink(catalog: WorkbookV3Catalog, shared: WorkbookV3S
     };
     if (edit.kind === "object") {
         const source = shared.nativeMetadata as unknown as Partial<WorkbookMetadata> | undefined;
-        if (!source?.objects?.some(item => item.sheetId === sheetId && item.nodeId === edit.nodeId))
+        if (!sheet.drawingCopies?.some(copy => copy.nodeId === edit.nodeId) && (sheet.drawingRemovals?.includes(edit.nodeId) || !source?.objects?.some(item => item.sheetId === sheetId && item.nodeId === edit.nodeId)))
             throw new DocumentError("RevisionConflict", "绘图已被删除。");
         const links = workbookObjectLinks(shared, sheet);
         check(links.find(entry => entry.nodeId === edit.nodeId));

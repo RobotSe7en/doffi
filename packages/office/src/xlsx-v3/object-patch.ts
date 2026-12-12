@@ -136,6 +136,18 @@ export function patchWorkbookObjects(files: Map<string, Uint8Array>, part: strin
         const change = changes.get(object.nodeId);
         if (!change) continue;
         const geometry = object.anchor;
+        if (change.anchor && geometry.kind !== "absolute") {
+            for (const key of ["from", "to"] as const) {
+                const marker = key === "from" ? geometry.from : geometry.kind === "two-cell" ? geometry.to : undefined;
+                if (!marker) continue;
+                const target = child(anchor, key, XDR)!;
+                for (const [name, value] of [["row", marker.row], ["col", marker.column],
+                    ["rowOff", Math.round(marker.offsetYPt * 12700)], ["colOff", Math.round(marker.offsetXPt * 12700)]] as const) {
+                    const n = child(target, name, XDR)!;
+                    n.content.splice(0, n.content.length, String(value));
+                }
+            }
+        }
         if (change.anchor && geometry.kind !== "two-cell") {
             const size = child(anchor, "ext", XDR)!;
             setXmlAttr(size, " cx", String(Math.round(geometry.widthPt * 12700)));

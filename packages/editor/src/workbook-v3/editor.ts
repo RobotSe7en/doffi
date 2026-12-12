@@ -62,6 +62,7 @@ export class WorkbookV3Editor {
   private summary: WorkbookV3SelectionSummary = { totalCells: 1, truncated: false, count: 0, numericCount: 0, sum: 0 };
   private selectedFrames: readonly DecodedWorkbookViewport[] = [];
   private copiedHTML = "";
+  private copiedObject: { nodeId: string; sheetId: string; cut: boolean; text: string } | undefined;
   private copied: WorkbookV3ClipboardSnapshot | undefined; private cutText: string | undefined;
   private presenceTimer: number | undefined;
   private gesture: { hit: WorkbookCanvasHit; startX: number; startY: number; selection: WorkbookCanvasSelection; pointerId: number; size?: number; deferred?: boolean } | undefined;
@@ -135,8 +136,8 @@ export class WorkbookV3Editor {
       else if (gesture.hit.region === "fillHandle") run(() => this.fill(gesture.selection, this.surface.currentSelection, {format:this.defaultFillFormat}));
     });
     listen(this.surface.interactionCanvas, "pointercancel", () => { this.gesture = undefined; });
-    listen(this.surface.element, "copy", event => { if (this.floating || inputTarget(event.target)) return; event.preventDefault(); if (this.clipboardError) { this.options.onError?.(this.clipboardError); return; } event.clipboardData?.setData("text/plain", this.clipboard); this.captureClipboard(this.clipboard, false); if (this.copiedHTML) event.clipboardData?.setData("text/html", this.copiedHTML); });
-    listen(this.surface.element, "cut", event => { if (this.floating || inputTarget(event.target) || this.mode !== "edit") return; event.preventDefault(); if (this.clipboardError) { this.options.onError?.(this.clipboardError); return; } event.clipboardData?.setData("text/plain", this.clipboard); this.captureClipboard(this.clipboard, true); if (this.copiedHTML) event.clipboardData?.setData("text/html", this.copiedHTML); });
+    listen(this.surface.element, "copy", event => { if (this.floating || inputTarget(event.target)) return; event.preventDefault(); if (this.selectedDrawingId) { event.clipboardData?.setData("text/plain", this.captureDrawing(false)); return; } if (this.clipboardError) { this.options.onError?.(this.clipboardError); return; } event.clipboardData?.setData("text/plain", this.clipboard); this.captureClipboard(this.clipboard, false); if (this.copiedHTML) event.clipboardData?.setData("text/html", this.copiedHTML); });
+    listen(this.surface.element, "cut", event => { if (this.floating || inputTarget(event.target) || this.mode !== "edit") return; event.preventDefault(); if (this.selectedDrawingId) { event.clipboardData?.setData("text/plain", this.captureDrawing(true)); return; } if (this.clipboardError) { this.options.onError?.(this.clipboardError); return; } event.clipboardData?.setData("text/plain", this.clipboard); this.captureClipboard(this.clipboard, true); if (this.copiedHTML) event.clipboardData?.setData("text/html", this.copiedHTML); });
     listen(this.surface.element, "paste", event => { if (this.floating || inputTarget(event.target) || this.mode !== "edit") return; const text = event.clipboardData?.getData("text/plain"); if (text === undefined) return; event.preventDefault(); const html = event.clipboardData?.getData("text/html"); run(() => this.paste(text, {}, html)); });
     const frame = (): void => { this.floating?.reposition(); }; this.surface.element.addEventListener("workbook-v3-frame", frame); this.cleanup.push(() => this.surface.element.removeEventListener("workbook-v3-frame", frame));
     this.cleanup.push(session.onPresence(presence => { this.peers.set(presence.actorId, presence); this.surface.setPresence([...this.peers.values()]); }), session.onChange(() => { this.refreshSheetTabs(); this.showValidationPrompt(); this.renderReview(); this.prepareClipboard(); this.emit(); }));
@@ -407,8 +408,18 @@ export class WorkbookV3Editor {
     this.selectionRead = Promise.resolve().then(() => this.readSelection(range, () => token === this.clipboardToken && !this.disposed, summary => { this.summary = summary; this.emit(); }, sheetId)).then(text => { if (token === this.clipboardToken && !this.disposed) this.clipboard = text; return text; }).catch(error => { if (token === this.clipboardToken) { this.clipboard = ""; this.clipboardError = error; } return ""; });
   }
   private selectionCellCount(range: WorkbookCanvasSelection): number { return (range.to.row - range.from.row + 1) * (range.to.column - range.from.column + 1); }
+  private captureDrawing(cut: boolean): string {
+    const nodeId = this.selectedDrawingId!, sheetId = this.surface.sheetId;
+    const native = this.session.getStyles().workbook.nativeMetadata as unknown as import("@doffi/core").WorkbookMetadata;
+    const label = native?.objects?.find(o => o.nodeId === nodeId)?.name ?? nodeId;
+    const text = "[绘图] " + label;
+    this.copiedObject = { nodeId, sheetId, text, cut };
+    this.copiedHTML = ""; this.cutRange = undefined; this.cutText = undefined; this.copied = undefined;
+    return text;
+  }
   private captureClipboard(text: string, cut: boolean, selection = ordered(this.selection), sheetId = this.surface.sheetId): void {
     const range = { from: { ...selection.from }, to: { ...selection.to } };
+    this.copiedObject = undefined;
     this.cutRange = cut ? { sheetId, ...range } : undefined; this.cutText = cut ? text : undefined;
     const cells = this.readCells(sheetId, range);
     // Native copy is synchronous. Surface any read failure on paste.
@@ -425,11 +436,13 @@ export class WorkbookV3Editor {
   }
   get clipboardHTML(): string { return this.copiedHTML; }
   async copySelection(): Promise<string> {
+    if (this.selectedDrawingId) return this.captureDrawing(false);
     const sheetId = this.surface.sheetId, range = this.bounded(), text = await this.readSelection(range, () => !this.disposed, undefined, sheetId);
     this.captureClipboard(text, false, range, sheetId); return text;
   }
   async cutSelection(): Promise<string> {
     if (this.mode !== "edit") return "";
+    if (this.selectedDrawingId) return this.captureDrawing(true);
     const sheetId = this.surface.sheetId, range = this.bounded(), text = await this.readSelection(range, () => !this.disposed, undefined, sheetId);
     this.captureClipboard(text, true, range, sheetId); return text;
   }
@@ -513,6 +526,15 @@ export class WorkbookV3Editor {
   async paste(text: string, options: WorkbookPasteOptions = {}, html?: string): Promise<void> {
     if (this.mode !== "edit") return;
     const sheetId = this.surface.sheetId, at = ordered(this.selection).from, target = { sheetId, row: at.row, column: at.column };
+    const drawing = this.copiedObject;
+    if (drawing && drawing.text === text) {
+      if (options.mode && options.mode !== "all" || options.drawings === false)
+        throw new DocumentError("InvalidOperation", "当前剪贴板只包含一个绘图。");
+      await this.session.transferDrawing(drawing.sheetId, drawing.nodeId, target, drawing.cut);
+      if (drawing.cut) this.copiedObject = undefined;
+      this.selectDrawing(undefined);
+      this.surface.invalidate(); await this.surface.settled(); return;
+    }
     const internal = this.copied && text === this.copied.text ? this.copied : undefined;
     const grid = html && !internal ? parseWorkbookHTML(this.element.ownerDocument, html, this.options.maxClipboardCells ?? 100000) : undefined;
     if (this.cutRange && text === this.cutText) {
@@ -587,6 +609,6 @@ export class WorkbookV3Editor {
     button("关闭", async () => {}); this.surface.element.append(popup); input.focus();
   }
   async settled(): Promise<void> { await this.ready; await this.queue; while (this.inputCommits.size) await Promise.all([...this.inputCommits]); await this.surface.settled(); }
-  async dispose(): Promise<void> { if (this.disposed) return; this.disposed = true; this.clipboardToken++; this.clipboard = ""; this.copied = undefined; this.cutRange = undefined; this.cutText = undefined; this.selectionRead = Promise.resolve(""); if (this.presenceTimer !== undefined) { this.element.ownerDocument.defaultView!.clearTimeout(this.presenceTimer); this.presenceTimer = undefined; } this.cancelEdit(); this.cleanup.splice(0).forEach(fn => fn()); this.peers.clear(); this.review?.replaceChildren(); this.listeners.clear(); this.surface.dispose(); this.element.replaceChildren(); this.element.remove(); if (this.options.disposeSession) await this.session.dispose(); }
+  async dispose(): Promise<void> { if (this.disposed) return; this.disposed = true; this.clipboardToken++; this.clipboard = ""; this.copied = undefined; this.copiedObject = undefined; this.cutRange = undefined; this.cutText = undefined; this.selectionRead = Promise.resolve(""); if (this.presenceTimer !== undefined) { this.element.ownerDocument.defaultView!.clearTimeout(this.presenceTimer); this.presenceTimer = undefined; } this.cancelEdit(); this.cleanup.splice(0).forEach(fn => fn()); this.peers.clear(); this.review?.replaceChildren(); this.listeners.clear(); this.surface.dispose(); this.element.replaceChildren(); this.element.remove(); if (this.options.disposeSession) await this.session.dispose(); }
 }
 export function mountWorkbookV3Editor(container: HTMLElement, session: WorkbookKernelSession, options?: WorkbookV3EditorOptions): WorkbookV3Editor { return new WorkbookV3Editor(container, session, options); }
