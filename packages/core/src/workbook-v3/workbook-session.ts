@@ -129,7 +129,7 @@ export function workbookSemanticDefinition(data: WorkbookV3SharedData, kind: Sem
     if (kind === "name") value = (data.definedNames as unknown as readonly WorkbookDefinedName[] | undefined)
         ?.find(name => name.nameId === id && (!sheetId || name.sheetId === sheetId));
     if (kind === "table") value = sheet?.tables?.find(table => table.tableId === id);
-    if (kind === "rule") value = sheet?.conditionalRules?.find(rule => rule.ruleId === id) ?? sheet?.dataValidations?.find(rule => rule.ruleId === id);
+    if (kind === "rule") value = sheet?.conditionalRules?.find(rule => rule.ruleId === id) ?? sheet?.dataValidations?.find(rule => rule.ruleId === id) ?? data.visualRules?.find(rule=>rule.sheetId===sheetId && rule.ruleId===id);
     return value === undefined ? undefined : ownWorkbookRecord(value as KernelValue);
 }
 export interface WorkbookKernelSessionOptions {
