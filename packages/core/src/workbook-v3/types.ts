@@ -93,6 +93,7 @@ export interface WorkbookV3SharedData {
     readonly auxiliaryContent?: string;
     readonly definedNames?: KernelValue;
     readonly numberFormats?: KernelValue;
+    readonly calculatedResults?: readonly import("./formula-bridge.js").RangeFormulaUpdate[];
     readonly formulaIndex?: readonly {
         readonly sheetId: string;
         readonly row: number;

@@ -1,3 +1,4 @@
+import { editName, type WorkbookNameEdit } from "./names.js";
 import { cloneWorkbookComments, editWorkbookComments, commentEditSchema, type WorkbookV3CommentEdit } from "./comments.js";
 import { structureCommand, structureProposal, rebaseSuggestion } from "./structure-proposals.js";
 import type { WorkbookStructureCommand, WorkbookStructureProposalOptions, WorkbookSuggestionAnchor, WorkbookProposalOrigin } from "./structure-proposals.js";
@@ -239,6 +240,7 @@ export class WorkbookKernelSession {
         this.engine = new ColumnarWorkbookStore(shared);
         for (const size of shared.axisSizes ?? []) this.axisSizes.set(this.axisKey(size.sheetId, size.axis, size.index), size);
         this.formulas = new WorkbookFormulaBridge(this.engine, this.options.hostLocale);
+        this.formulas.restoreResults(shared.calculatedResults ?? []);
         this.filterState = new WorkbookFilterState(this.engine, this.formulas);
         this.visualRules = new WorkbookV3VisualRules(this.engine, this.formulas, areas => this.loadAreas(areas), (sheetId, coordinates) => this.readConditionalRules(sheetId, coordinates));
         this.history.seed(this.manifest.versionVector);
@@ -807,6 +809,7 @@ export class WorkbookKernelSession {
         const engine = new ColumnarWorkbookStore(shared, old.maximumDigitWidthPx, old.minimumRowHeightPx), ids = new Set(catalog.sheets.map(sheet => sheet.sheetId));
         for (const [id, tile] of old.tiles) if ([...ids].some(sheetId => id.startsWith(sheetId + ".t"))) engine.tiles.set(id, tile);
         const formulas = new WorkbookFormulaBridge(engine, this.options.hostLocale);
+        formulas.restoreResults(this.formulas.results());
         for (const sheet of catalog.sheets) for (const [id] of engine.tiles) if (id.startsWith(sheet.sheetId + ".t")) formulas.registerTile(sheet.sheetId, id);
         const filterState = new WorkbookFilterState(engine, formulas);
         const visualRules = new WorkbookV3VisualRules(engine, formulas, areas => this.loadAreas(areas), (sheetId, coordinates) => this.readConditionalRules(sheetId, coordinates));
@@ -1428,6 +1431,15 @@ export class WorkbookKernelSession {
         }
         const priorAxes = this.engine.shared.axisEdits ?? [];
         const sameCoordinates = catalog && catalog.axisEdits.length === priorAxes.length && catalog.axisEdits.every((edit, i) => { const prior = priorAxes[i]!; return edit.sheetId === prior.sheetId && edit.axis === prior.axis && edit.action === prior.action && edit.index === prior.index && edit.count === prior.count; }) && catalog.sheets.length === this.engine.shared.sheets.length && catalog.sheets.every((sheet, i) => { const prior = this.engine.shared.sheets[i]!; return sheet.sheetId === prior.sheetId && sheet.name === prior.name && sheet.rowCount === prior.rowCount && sheet.columnCount === prior.columnCount; });
+        const rebound = catalog && sameCoordinates && !sameCatalogValue(catalog.definedNames, this.engine.shared.definedNames ?? [])
+            ? catalog.formulaIndex.map(({ sheetId, row, column }) => ({ sheetId, row, column })) : [];
+        if (rebound.length && catalog) {
+            const candidate = new WorkbookFormulaBridge(this.engine, this.options.hostLocale, catalog.definedNames);
+            try {
+                for (const { sheetId, row, column, expression } of catalog.formulaIndex) candidate.register({ sheetId, row, column }, expression);
+                await this.loadAreas(candidate.requiredAreas(rebound));
+            } finally { candidate.dispose(); }
+        }
         if (candidateCells.length && (!catalog || sameCoordinates)) await this.loadAreas(this.formulas.candidateAreas(candidateCells));
         for (const op of ops)
             if (op.branchId === "main" && op.payload.kind === "map-set" && op.payload.key === "filter") {
@@ -1520,7 +1532,7 @@ export class WorkbookKernelSession {
             changed.push(op.chunkId);
         }
         for (const at of locations) for (const active of this.tasks) active.invalidate({ sheetId: at.sheetId, from: at, to: at });
-        for (const at of locations.length ? this.formulas.recalculate(locations) : []) {
+        for (const at of locations.length || rebound.length ? this.formulas.recalculate(locations.concat(rebound)) : []) {
             for (const active of this.tasks) active.invalidate({ sheetId: at.sheetId, from: at, to: at });
             changed.push(this.engine.tileId(at.sheetId, at.row, at.column));
             this.filterState.updateRows(at.sheetId, [at.row]);
@@ -1686,6 +1698,7 @@ export class WorkbookKernelSession {
         if (resident) return resident;
         const tile = await this.readRangeBase(id);
         await this.journal.project(this.engine, id, tile);
+        this.formulas.projectResults(id, tile);
         return tile;
     };
     async findCells(range: WorkbookV3Range, query: WorkbookFindQuery, options: WorkbookFindOptions = {}, signal?: KernelAbortSignal): Promise<WorkbookFindPage> {
@@ -1836,6 +1849,45 @@ export class WorkbookKernelSession {
             { yield: () => task.checkpoint(), scaleStatistics: sampled, ...(signal ? { signal } : {}) });
         task.guard();
         return result;
+        });
+    }
+    editDefinedName(action: WorkbookNameEdit): Promise<string | undefined> {
+        const owned = JSON.parse(JSON.stringify(action)) as WorkbookNameEdit;
+        return this.mutate(async () => {
+            const plan = editName(this.catalog(), owned, () => this.appearanceId("defined-name"));
+            await this.structuralEdit(() => plan.catalog, at => at.cell.formula ? {
+                ...at, cell: { ...at.cell, formula: plan.rewrite(at.cell.formula, at.sheetId, at) },
+            } : at, { kind: "formulas" });
+            return plan.nameId;
+        });
+    }
+    async recalculate(sheetId?: string, signal?: KernelAbortSignal): Promise<number> {
+        if (sheetId !== undefined) this.engine.sheet(sheetId);
+        const areas = this.engine.shared.sheets.filter(sheet => sheetId === undefined || sheet.sheetId === sheetId)
+            .map(sheet => ({ sheetId: sheet.sheetId, from: { row: 0, column: 0 }, to: { row: sheet.rowCount - 1, column: sheet.columnCount - 1 } }));
+        return this.background(areas, signal, async task => {
+            const targets = this.formulas.formulaLocations(areas);
+            const dependencies = this.formulas.requiredAreas(targets, "upstream");
+            task.watch(dependencies);
+            const updates: import("./formula-bridge.js").RangeFormulaUpdate[] = [];
+            for (let i = 0; i < targets.length; i += 128) {
+                const batch = targets.slice(i, i + 128);
+                const required = this.formulas.requiredAreas(batch, "upstream");
+                await this.loadAreas(required);
+                await task.checkpoint();
+                updates.push(...await this.formulas.prepareRange(new Map(), batch, task));
+            }
+            return this.mutate(async () => {
+                task.guard();
+                this.formulas.publishRange(updates);
+                const ids = [...new Set(updates.map(({ at }) => workbookTileId(at.sheetId, at.row >>> 8, at.column >>> 5)))];
+                if (ids.length) {
+                    this.engine.revision++;
+                    this.viewRevision++;
+                    this.listeners.forEach(listener => listener(ids));
+                }
+                return updates.filter(item => item.result).length;
+            });
         });
     }
     async readCalculatedCells(): Promise<readonly import("../workbook/reference.js").WorkbookReferenceLocation[]> { return this.formulas.changedCells(); }
@@ -2170,7 +2222,7 @@ export class WorkbookKernelSession {
             this.pending.delete(id);
         }
         const rangeChunks = this.journal.chunks;
-        const workbook = { ...this.engine.shared, ...(rangeChunks.length ? { rangeChunks } : {}), axisSizes: [...this.axisSizes.values()], sheets: this.engine.shared.sheets.map(sheet => ({ ...this.filterState.snapshotSheet(sheet), tileIds: [...new Set([...sheet.tileIds, ...[...this.engine.tiles].filter(([id, tile]) => workbookTileId(sheet.sheetId, tile.tileRow, tile.tileCol) === id).map(([id]) => id)].filter(id => id.startsWith(sheet.sheetId + ".t")))] })), strings: this.engine.strings.snapshot(), styles: this.engine.styles.snapshot(), formulaIndex: this.formulas.formulaIndex(), filterOverrides: this.filterState.snapshot() };
+        const workbook = { ...this.engine.shared, calculatedResults: this.formulas.results(), ...(rangeChunks.length ? { rangeChunks } : {}), axisSizes: [...this.axisSizes.values()], sheets: this.engine.shared.sheets.map(sheet => ({ ...this.filterState.snapshotSheet(sheet), tileIds: [...new Set([...sheet.tileIds, ...[...this.engine.tiles].filter(([id, tile]) => workbookTileId(sheet.sheetId, tile.tileRow, tile.tileCol) === id).map(([id]) => id)].filter(id => id.startsWith(sheet.sheetId + ".t")))] })), strings: this.engine.strings.snapshot(), styles: this.engine.styles.snapshot(), formulaIndex: this.formulas.formulaIndex(), filterOverrides: this.filterState.snapshot() };
         if (this.overlays.size) {
             const origins: WorkbookProposalOrigin[] = [], indexes = new Map<WorkbookProposalOrigin, number>();
             const records: { hunkId: string; chunkId: string; origin: number }[] = [];
