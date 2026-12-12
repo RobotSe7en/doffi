@@ -164,3 +164,36 @@ it("returns clean projections from retired layout pools while keeping history fo
     expect(result).toMatchObject({released:true,preserved:true,undo:true,original:true});
   }finally{await harness.close();}
 },20000);
+
+it("reuses an unchanged suffix during review with an inline picture and rejects reuse after geometry changes", async () => {
+  const harness = await createWordV3EditorBrowser();
+  try {
+    const result = await harness.page.evaluate(async data => {
+      const w = window as any, store = await w.wordV3Store(data), relay = new w.wordV3.InMemorySyncRelay();
+      const shared = {store,clientOptions:{inlineFallback:true}};
+      const session = w.wordV3.createWordKernelSession({...shared,actorId:"human",transport:relay.createTransport()});
+      await session.open();
+      const e = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"),{session,mode:"edit",canvas:{background:false,fonts:w.wordV3Fonts}});
+      await e.ready;
+      const bytes = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="), c=>c.charCodeAt(0));
+      await e.commands.insertImage("p0",0,bytes,"image/png",{width:8,height:8});
+      await e.commands.insertField("p0",1,"PAGE","1");
+      await e.commands.insertTable("p0",2,2);
+      await e.idle();
+      const agent = w.wordV3.createWordKernelSession({...shared,actorKind:"agent",actorId:"agent",agentRunId:"probe",transport:relay.createTransport()});
+      await agent.open();
+      try {
+        const tail = ()=>e.canvas.measurePool.get("s0.c0").fragments.find((f:any)=>f.blockId==="p17");
+        const original = tail(), picture = session.getDrawings()[0];
+        await agent.insertText("p0",0,"建议");await e.idle();
+        await e.collaboration.acceptBranch("sug:probe");
+        const accepted = (await session.readParagraph("p0")).text.startsWith("建议");
+        const reused = !!original && tail()===original;
+        await session.updateDrawing(picture.nodeId,{geometry:{...picture.geometry,width:75,height:62}});
+        await e.idle();
+        return {accepted,reused,remeasured:!!tail() && tail()!==original};
+      } finally {await agent.dispose();await e.dispose();await session.dispose();}
+    },await wordStoreData(await syntheticWordV3EditorStore(46)));
+    expect(result).toEqual({accepted:true,reused:true,remeasured:true});
+  } finally {await harness.close();}
+},20000);

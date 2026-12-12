@@ -22,6 +22,10 @@ const paragraphs = wordV3Paragraphs;
 /** Kernel coordinates remain authoritative even when neither endpoint has DOM. */
 export class WordV3Selection {
   private value: WordV3Range | undefined;
+  // Logical endpoints can outlive their mounted pages. No intermediate
+  // source is required to resolve a permanent anchor or focus item.
+  private readonly endpoints = new Set<string>();
+  private releaseEndpoints: (() => void) | undefined;
   private readonly order: Map<string, number>;
   private readonly paragraphOrder = new WeakMap<WordChunkView, Map<string, number>>();
   constructor(readonly session: WordKernelSession) { this.order = new Map(session.getStyles().word.chunks.map((d, i) => [d.chunkId, i])); }
@@ -44,9 +48,20 @@ export class WordV3Selection {
     return location && node?.from !== undefined ? { ...point, nodeId: node.nodeId, offset: Math.max(0, Math.min(node.text?.length ?? 0, location.offset - node.from + (point.side === "after" && !location.deleted ? 1 : 0))) } : point;
   }
 
-  set(anchor: WordV3Point, focus: WordV3Point = anchor): void { this.value = { anchor: this.point(anchor), focus: this.point(focus) }; }
+  set(anchor: WordV3Point, focus: WordV3Point = anchor): void {
+    this.value = { anchor: this.point(anchor), focus: this.point(focus) };
+    this.endpoints.clear();
+    this.endpoints.add(anchor.chunkId);
+    this.endpoints.add(focus.chunkId);
+    this.releaseEndpoints ??= this.session.protectReadChunks?.(() => this.endpoints);
+  }
   extend(focus: WordV3Point): void { this.set(this.range?.anchor ?? focus, focus); }
-  clear(): void { this.value = undefined; }
+  clear(): void {
+    this.value = undefined;
+    this.endpoints.clear();
+    this.releaseEndpoints?.();
+    this.releaseEndpoints = undefined;
+  }
   compare(a: WordV3Point, b: WordV3Point): number {
     const chunk = (this.order.get(a.chunkId) ?? -1) - (this.order.get(b.chunkId) ?? -1);
     if (chunk) return chunk;
