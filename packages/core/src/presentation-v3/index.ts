@@ -9,3 +9,5 @@ export { PresentationKernelSession, createPresentationKernelSession, validatePre
 export type { PresentationKernelSessionOptions, PresentationNodeTarget, PresentationTextFormat, PresentationAtomicEdit, PresentationAtomicEditOptions, PresentationParagraphProperties, PresentationTextBoxProperties } from "./presentation-session.js";
 export { presentationSlideSurface, presentationDefinitionVersion, presentationDefinitionScope } from "./definitions.js";
 export type { PresentationDefinitionEdit, PresentationBackground } from "./definitions.js";
+export { presentationClipboardRuns } from "./clipboard.js";
+export type { PresentationTextRun } from "./clipboard.js";

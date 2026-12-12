@@ -175,7 +175,18 @@ export function createPresentationRuntime(
       dialog("font", tab),
     openParagraphDialog: (): void => dialog("paragraph"),
   };
+  const global = () => session.canEditDefinitions && config.hostActions?.canEditPresentationDefinitions !== false;
+  const currentComment = () => state?.comments.find(c=>c.annotationId===current().currentCommentId) ?? state?.comments[0];
   const specs: WorkbenchCommandSpec[] = [
+    command("comment", "新建批注", () => panels?.toggleComments(true)),
+    command("prev-comment", "上一条批注", async () => { panels?.toggleComments(true); await current().stepComment(-1); }, false),
+    command("next-comment", "下一条批注", async () => { panels?.toggleComments(true); await current().stepComment(1); }, false),
+    command("delete-comment", "删除批注", () => session.removeAnnotation(current().stage.activeChunkId!,currentComment()!.annotationId), true, { enabled: () => !!currentComment() }),
+    command("hide-slide", "隐藏幻灯片", () => {
+      const chunkId = current().stage.activeChunkId!;
+      return session.setSlideOptions(chunkId, { hidden: !session.getSlide(chunkId)?.descriptor.slide.hidden });
+    }),
+    command("proposal", "请求宿主提案", () => panels?.toggleComments(true), true, { enabled: () => !!config.hostActions?.onRequestPresentationProposal }),
     host("new", "新建演示文稿", "onNew"),
     {
       id: "open",
@@ -769,10 +780,10 @@ export function createPresentationRuntime(
       enabled: () => !state?.presenting,
       run: () => startSlideShow(true),
     },
-    command("slide-size", "幻灯片大小", () => panels?.openSettings("size")),
-    command("slide-background", "设置背景格式", () => panels?.openSettings("background")),
+    command("slide-size", "幻灯片大小", () => panels?.openSettings("size"), true, { enabled: global }),
+    command("slide-background", "设置背景格式", () => panels?.openSettings("background"), true, { enabled: global }),
     command("slide-layout", "幻灯片版式", () => panels?.openSettings("layout")),
-    command("definitions", "母版和占位符", () => panels?.openSettings("template")),
+    command("definitions", "母版和占位符", () => panels?.openSettings("template"), true, { enabled: global }),
     command("zoom", "缩放", () => panels?.openSettings("zoom"), false),
     command("preview", "普通视图", async () => { await current().finishTextEdit(); current().select([]); current().stage.setZoom(); panels?.toggleComments(false); }, false),
     ...["Office 主题","Helena","拱道","Modulo","社论","红利","障子","沙丘"].map((name, index) =>
@@ -785,7 +796,7 @@ export function createPresentationRuntime(
         const accent2 = ["#ed7d31","#e3ad42","#c95e34","#824b99","#0f766e","#a67853","#b56756","#4f766b"][index]!;
         await session.editDefinition(chunkId, { kind: "theme", themeId, colors: { accent1, accent2 },
           fonts: { "major-ascii": index % 2 ? "Georgia" : "Aptos Display", "minor-ascii": index % 2 ? "Arial" : "Aptos" } });
-      })),
+      }, true, { enabled: global })),
     command("fit", "幻灯片适应窗口", () => current().stage.setZoom(), false),
   ];
 

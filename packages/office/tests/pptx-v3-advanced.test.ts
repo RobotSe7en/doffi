@@ -122,3 +122,24 @@ it("keeps precise modern comment threads and classic bodies across edit, reancho
     } finally { await again.dispose(); }
   } finally { await s.dispose(); }
 });
+it("reuses one CAS image for background, cropped object and an atomic same-session snapshot paste", async () => {
+  const { session: s, store, chunkId } = await create();
+  try {
+    const bytes=Uint8Array.from(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+BlGkAAAAASUVORK5CYII=","base64"));
+    const id=await s.insertImage(chunkId,bytes,"image/png",{x:10,y:10,width:200,height:100});
+    const target={chunkId,nodeId:id};
+    await s.setAppearance(target,{crop:{left:.1,right:.2,top:.05,bottom:.25},scale:{x:.5,y:1.5}});
+    const snapshot=s.captureObjects(chunkId,[id]);
+    await s.resizeObject(target,300,300);
+    const [copy]=await s.cloneObjects(chunkId,[id],chunkId,{x:5,y:5},{snapshot});
+    const view=s.getSlide(chunkId)!;
+    expect(view.nodes.get(copy!)!.properties).toMatchObject({width:100,height:150,asset:view.nodes.get(id)!.properties.asset});
+    await s.setSlideImageBackground(chunkId,bytes,"image/png",true);
+    await s.flush();
+    const { xml, target: reopened }=await reopen(store);
+    expect(xml("slides/slide1")).toContain("<p:bg><p:bgPr><a:blipFill>");
+    expect(xml("slides/slide1")).toContain('l="10000"');
+    const second=await reopen(reopened);
+    expect(second.xml("slides/slide1")).toContain('r="20000"');
+  } finally {await s.dispose();}
+});

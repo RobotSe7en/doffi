@@ -627,3 +627,53 @@ it("uses the inspector for nested selection, connector bindings, advanced paint 
   })()`);
   expect(result).toMatchObject({children:true,gradient:true,bound:true,unbound:true,layout:{columns:3,columnSpacing:11},undo:true,failures:[]});
 });
+it("retains the captured object, sanitized rich text and one undo per clipboard operation",async()=>{
+  const result=await harness.page.evaluate<Record<string,unknown>>(String.raw`(async()=>{
+    const {instance:w,session:s,failures}=await window.createPresentationWorkbench(), e=w.editor;
+    const chunk=e.stage.activeChunkId, id=await e.insertTextBox("Original");await e.idle();
+    const objectData=new DataTransfer();
+    const dispatch=(root,type,clipboardData)=>root.dispatchEvent(new ClipboardEvent(type,{bubbles:true,cancelable:true,clipboardData}));
+    dispatch(e.element,"copy",objectData);
+    await s.replaceText({chunkId:chunk,nodeId:id},0,8,"Changed");await e.idle();
+    dispatch(e.element,"paste",objectData);await e.idle();
+    const copiedId=e.selectedNodeIds[0], copied=s.getSlide(chunk).nodes.get(copiedId).text;
+    await s.undo();await e.idle();
+    const afterUndo=s.getSlide(chunk).objects.length;
+    await e.beginTextEdit(id);await e.idle();
+    const root=e.stage.slide.querySelector('[contenteditable=true]'), text=new DataTransfer();
+    root.dispatchEvent(new KeyboardEvent("keydown",{key:"a",ctrlKey:true,bubbles:true,cancelable:true}));
+    text.setData("text/plain","Ab😀");
+    text.setData("text/html",'<b>A</b><span style="font-style:italic;color:#dd3322">b😀</span><img src="https://never.invalid" onerror="window.bad=true"><script>window.bad=true</script>');
+    dispatch(root,"paste",text);await e.idle();
+    const current=s.getSlide(chunk), edited=current.nodes.get(id).text, marks=current.projection.marks;
+    await e.finishTextEdit();await s.undo();await e.idle();
+    const undoPaste=s.getSlide(chunk).nodes.get(id).text;
+    await w.dispose();await s.dispose();return {object:objectData.getData("text/plain"),copied,afterUndo,edited,undoPaste,
+      bold:marks.some(m=>m.key==="bold"&&m.value===true&&m.to-m.from===1),italic:marks.some(m=>m.key==="italic"&&m.value===true&&m.to-m.from===3),
+      color:marks.some(m=>m.key==="color"&&m.value==="#dd3322"),bad:!!window.bad,failures};
+  })()`);
+  expect(result).toMatchObject({object:"Original",copied:"Original",afterUndo:1,edited:"Ab😀",undoPaste:"Changed",bold:true,italic:true,color:true,bad:false,failures:[]});
+});
+
+it("respects definition authority, requests a scoped host proposal and navigates UTF-16 anchors",async()=>{
+  const result=await harness.page.evaluate<Record<string,unknown>>(String.raw`(async()=>{
+    const requests=[];
+    const {instance:w,session:s,failures}=await window.createPresentationWorkbench(undefined,{hostActions:{
+      canEditPresentationDefinitions:false,onRequestPresentationProposal:async request=>requests.push(request)}});
+    const e=w.editor,id=await e.insertTextBox("A😀B"),chunkId=e.stage.activeChunkId;await e.idle();
+    const anchor=await s.createTextAnchor({chunkId,nodeId:id},1,3), comment=await s.addAnnotation(chunkId,anchor,"Hello");
+    await e.idle(); await w.executeCommand("next-comment");await e.idle();
+    const highlighted=e.stage.slide.querySelectorAll("[data-comment-highlight]").length;
+    await w.executeCommand("proposal");await w.settled();
+    const el=w.element, prompt=el.querySelector('[aria-label=提案要求]');
+    window.setReactControlValue(prompt,"备注 讲稿内容");await w.settled();
+    const submit=[...el.querySelectorAll("button")].find(b=>b.textContent==="请求提案");submit.click();await w.settled();
+    const disabled=w.commands().filter(c=>["definitions","slide-size","slide-background"].includes(c.id)).every(c=>!c.enabled);
+    await w.executeCommand("delete-comment");await e.idle();
+    const deleted=!s.getSlide(chunkId).annotations.some(c=>c.annotationId===comment);
+    await w.dispose();await s.dispose();
+    return {highlighted,requested:requests.length===1&&requests[0].scope==="slide"&&requests[0].chunkId===chunkId&&requests[0].nodeIds[0]===id,disabled,deleted,failures};
+  })()`);
+  expect(result).toMatchObject({requested:true,disabled:true,deleted:true,failures:[]});
+  expect(Number(result.highlighted)).toBeGreaterThan(0);
+});

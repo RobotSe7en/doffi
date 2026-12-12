@@ -1,3 +1,4 @@
+import { CommentActions, ProposalRequest, definitionReview } from "./PresentationReview.js";
 import { useRef, useState, type ReactElement } from "react";
 import type { SuggestionHunk } from "@doffi/core";
 import type { PresentationRuntime } from "./presentation-runtime.js";
@@ -5,18 +6,20 @@ export function PresentationComments({runtime,unavailable,commentsOpen}:{readonl
   const commentDraft = useRef<HTMLTextAreaElement | null>(null), [draftText,setDraftText]=useState("");
   const state = runtime?.state, chunkId = state?.slides[state.activeSlideIndex]?.chunkId,
     view = runtime && chunkId ? runtime.editor.session.getSlide(chunkId) : undefined;
+  const anchor = useRef<ReturnType<PresentationRuntime["editor"]["commentAnchor"]> | undefined>(undefined);
+  const hostReview = !!runtime?.props.hostActions?.collaboration;
   const run = (work: () => void | Promise<unknown>, editing = true): void => {
     if (runtime) void runtime.run(work, editing).catch(runtime.report);
   };
   const suggestions =
-      view?.suggestions.filter((hunk) => hunk.status === "pending") ?? [],
+      hostReview ? [] : view?.suggestions.filter((hunk) => hunk.status === "pending") ?? [],
     branches = new Map<string, SuggestionHunk[]>();
   for (const hunk of suggestions) {
     const values = branches.get(hunk.branchId) ?? [];
     values.push(hunk);
     branches.set(hunk.branchId, values);
   }
-  const runs = runtime
+  const runs = runtime && !hostReview
     ? Object.entries(
         runtime.editor.session.getStyles().presentation.collaboration
           ?.agentRunChunks ?? {},
@@ -29,6 +32,10 @@ return (
           hidden={!commentsOpen}
         >
           <h2>本页批注</h2>
+          {runtime && <div>
+            <button type="button" onClick={()=>run(()=>runtime.editor.stepComment(-1),false)}>上一条批注</button>
+            <button type="button" onClick={()=>run(()=>runtime.editor.stepComment(1),false)}>下一条批注</button>
+          </div>}
           {state?.comments.map((annotation) => (
             <article
               key={annotation.annotationId}
@@ -36,6 +43,7 @@ return (
               data-annotation-id={annotation.annotationId}
             >
               <p>{annotation.body}</p>
+              {runtime && view && <CommentActions runtime={runtime} view={view} comment={annotation} disabled={unavailable} />}
               <small>
                 {
                   {
@@ -73,6 +81,7 @@ return (
           {!state?.comments.length && <p>当前页没有批注。</p>}
           <textarea
             ref={commentDraft}
+            onMouseDown={()=>{if(runtime) anchor.current=runtime.editor.commentAnchor();}}
             aria-label="新批注"
             maxLength={32767}
             placeholder="对所选对象或当前页添加批注…"
@@ -91,16 +100,15 @@ return (
                     ? runtime.editor.session.getSlide(chunkId)
                     : undefined;
               if (!body || !chunkId || !view || !runtime) return;
-              const nodeId =
-                snapshot!.selectedObjects[0]?.nodeId ??
-                view.descriptor.rootNodeId;
+              const selected = anchor.current ?? runtime.editor.commentAnchor();
               run(async () => {
                 await runtime.editor.session.addAnnotation(
                   chunkId,
-                  { kind: "node-item", nodeId },
+                  await selected,
                   body,
                 );
                 if (commentDraft.current?.value.trim() === body) {
+                  anchor.current = undefined;
                   commentDraft.current.value = "";
                   setDraftText("");
                 }
@@ -110,6 +118,7 @@ return (
             添加批注
           </button>
           <h2>协作建议</h2>
+          {view && runtime && <ProposalRequest runtime={runtime} view={view} unavailable={unavailable} />}
           {Array.from(branches).map(([branch, hunks]) => (
             <article
               key={branch}
@@ -120,7 +129,7 @@ return (
               <button
                 type="button"
                 data-ppt-edit-control=""
-                disabled={unavailable}
+                disabled={unavailable || hunks.some(h=>definitionReview(runtime,h)?.blocked)}
                 onClick={() =>
                   run(() =>
                     runtime?.editor.acceptBranch(branch as `sug:${string}`),
@@ -143,11 +152,11 @@ return (
               </button>
               {hunks.map((hunk) => (
                 <div key={hunk.hunkId} data-hunk-id={hunk.hunkId}>
-                  文稿修改建议
+                  {definitionReview(runtime,hunk)?.label ?? "文稿修改建议"}
                   <button
                     type="button"
                     data-ppt-edit-control=""
-                    disabled={unavailable}
+                    disabled={unavailable || !!definitionReview(runtime,hunk)?.blocked}
                     onClick={() => run(() => runtime?.editor.acceptHunk(hunk))}
                   >
                     接受建议

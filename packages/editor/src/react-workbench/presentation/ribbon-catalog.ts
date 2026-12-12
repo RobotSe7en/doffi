@@ -134,7 +134,7 @@ export const ppt: Readonly<Record<string, readonly RibbonCatalogSection[]>> = {
     ],
     ["保护", ["始终以只读方式打开", "shield"], ["限制权限", "shield"]],
     ["墨迹", ["隐藏墨迹", "pen"]],
-    ["协作", ["载入固定示例提案", "sparkles", "proposal"]],
+    ["协作", ["请求宿主提案", "sparkles", "proposal"]],
   ],
   视图: [
     [

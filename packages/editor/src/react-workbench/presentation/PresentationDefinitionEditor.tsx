@@ -1,3 +1,4 @@
+import { proposalsAllowed } from "./PresentationReview.js";
 import { useRef, useState, type ReactElement } from "react";
 import { createOpaqueId, DocumentError } from "@doffi/core";
 import type { PresentationDefinitionEdit, PresentationMetadata } from "@doffi/core";
@@ -45,6 +46,8 @@ export function PresentationDefinitionEditor({ runtime, initial, chunkId, close 
     if (runtime.editor.stage.activeChunkId !== chunkId) throw new DocumentError("RevisionConflict", "当前页已切换，请重新打开设置。");
     if (page === "zoom") { runtime.editor.stage.setZoom(number("zoom") / 100); runtime.refresh(); return; }
     await runtime.run(async () => {
+      if (!proposalsAllowed(runtime) && page !== "layout" && page !== "notes")
+        throw new DocumentError("InvalidOperation", "没有全局定义编辑权限。");
       if (page === "size") return edit({ kind: "size", size: { ...size, unit: "pt" } });
       if (page === "background") {
         if (background === "image") {
@@ -82,7 +85,7 @@ export function PresentationDefinitionEditor({ runtime, initial, chunkId, close 
     restoreFocus={(_, changed) => { if (!changed && !runtime.disposed) runtime.editor.element.focus({ preventScroll: true }); }} onSubmit={submit}>
     <div className="wb-ppt-definition" ref={fields} style={{ display: "grid", gap: 10 }}>
       {initial !== "zoom" && <label>设置项目<select value={page} onChange={event => setPage(event.currentTarget.value as DefinitionPage)}>
-        {Object.entries(labels).filter(([key]) => key !== "zoom").map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+        {Object.entries(labels).filter(([key]) => key !== "zoom" && (proposalsAllowed(runtime) || key === "layout" || key === "notes")).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
       </select></label>}
       {page === "zoom" && <label>缩放比例 (%)<input name="zoom" type="number" min={25} max={400} defaultValue={Math.max(25, Math.round(runtime.editor.stage.scale * 100))} /></label>}
       {page === "size" && <>

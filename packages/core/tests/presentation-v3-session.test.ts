@@ -373,6 +373,10 @@ it("requires definition authority and projects an accepted global edit only afte
     await human.open();
     await human.acceptHunk("sug:global",hunk!.hunkId);
     expect(human.getStyles().presentation.metadata.presentation.size).toEqual(size);
+    await human.undo();
+    expect(human.getStyles().presentation.metadata.presentation.size).not.toEqual(size);
+    await human.redo();
+    expect(human.getStyles().presentation.metadata.presentation.size).toEqual(size);
     await human.flush(); await human.dispose();
     const direct = agent("direct",true,true);
     await direct.open();

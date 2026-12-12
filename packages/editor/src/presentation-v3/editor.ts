@@ -106,6 +106,19 @@ export class PresentationV3Editor {
     this.listen(this.stage.root, "pointerup", event => this.pointerUp(event as PointerEvent));
     this.listen(this.stage.root, "pointercancel", () => this.cancelDrag());
     this.listen(this.stage.root, "dblclick", event => { if (this.mode === "readonly" || this.presentationMode) return; const target = (event.target as Element).closest<HTMLElement>("[data-presentation-object]"); if (!target || target.dataset.presentationInherited) return; const cell = (event.target as Element).closest<HTMLElement>("[data-presentation-table-cell]"); void this.beginTextEdit(target.dataset.nodeId!, cell?.dataset.nodeId).catch(error => this.report(error)); });
+    for (const name of ["copy","cut","paste"]) this.listen(this.element, name, raw => {
+      const event = raw as ClipboardEvent;
+      if (this.input || this.notesComposing || this.presentationMode || event.defaultPrevented || !event.clipboardData ||
+          (event.target as HTMLElement).closest("textarea,input,[contenteditable=true]")) return;
+      if (name === "copy" || name === "cut" && this.mode === "edit") this.copyObjects(name === "cut",event);
+      else if (name === "paste" && this.mode === "edit") {
+        const token = this.clipboard.read()?.token;
+        if (token && (event.clipboardData.getData("application/x-doffi-presentation") === token ||
+            event.clipboardData.getData("text/html").includes('data-doffi-presentation="' + token + '"'))) {
+          event.preventDefault(); this.run(()=>this.pasteObjects());
+        }
+      }
+    });
     this.listen(this.element, "keydown", event => this.keydown(event as KeyboardEvent));
     this.listen(document, "fullscreenchange", () => { if (!document.fullscreenElement && this.ownedFullscreen) { this.ownedFullscreen = false; if (!this.presentationMode) return; void this.setPresentationMode(false).catch(error => this.report(error)); } });
     const cancelPreview = (): void => this.previewTextFormat(null), previewKey = (event: KeyboardEvent): void => { if (event.key === "Escape") cancelPreview(); };
@@ -242,20 +255,42 @@ export class PresentationV3Editor {
     await this.finishTextEdit(); const mimeType = extension === "jpg" || extension === "jpeg" ? "image/jpeg" : "image/" + extension;
     const id = await this.session.insertImage(this.activeChunk(), new Uint8Array(await file.arrayBuffer()), mimeType, { x: 90, y: 90, width: 240, height: 160 }); this.select([id]); return id;
   }
-  async copySelectedObjects(): Promise<void> {
-    await this.finishTextEdit(); const chunkId = this.activeChunk();
-    const view = this.session.getSlide(chunkId)!;
+  private copyObjects(cut: boolean, event?: ClipboardEvent): void {
+    const sourceChunkId = this.activeChunk(), view = this.session.getSlide(sourceChunkId)!;
     const ids = this.selectedNodeIds.filter(id => view.nodes.get(id)?.parentId === view.descriptor.rootNodeId);
-    this.clipboard.copy(chunkId, ids); this.emit();
+    if (!ids.length) return;
+    const token = createOpaqueId(), snapshot = this.session.captureObjects(sourceChunkId, ids);
+    this.clipboard.copy(sourceChunkId, ids, cut, snapshot, token);
+    const plain = ids.map(id => view.nodes.get(id)?.text || view.objects.find(o=>o.nodeId===id)?.name || "幻灯片对象").join("\n");
+    const span = this.element.ownerDocument.createElement("span");
+    span.dataset.doffiPresentation = token; span.textContent = plain;
+    if (event?.clipboardData) {
+      event.preventDefault();
+      event.clipboardData.setData("text/plain", plain);
+      event.clipboardData.setData("text/html", span.outerHTML);
+      event.clipboardData.setData("application/x-doffi-presentation",token);
+    } else {
+      // Clipboard privileges are optional on LAN/embedded hosts. The captured
+      // Kernel view remains available even if an OS write is denied.
+      const browser = this.element.ownerDocument.defaultView;
+      if (browser?.navigator.clipboard?.write && browser.ClipboardItem)
+        void browser.navigator.clipboard.write([new browser.ClipboardItem({
+          "text/plain": new Blob([plain], {type:"text/plain"}),
+          "text/html": new Blob([span.outerHTML], {type:"text/html"}),
+        })]).catch(()=>{});
+    }
+    this.emit();
+  }
+  async copySelectedObjects(): Promise<void> {
+    await this.finishTextEdit(); this.copyObjects(false);
   }
   async cutSelectedObjects(): Promise<void> {
-    this.assertEditable(); await this.copySelectedObjects(); const snapshot = this.clipboard.read();
-    if (snapshot) this.clipboard.copy(snapshot.sourceChunkId, snapshot.nodeIds, true);
+    this.assertEditable(); await this.finishTextEdit(); this.copyObjects(true);
   }
   async pasteObjects(): Promise<readonly string[]> {
     this.assertEditable(); await this.finishTextEdit(); const snapshot = this.clipboard.read(); if (!snapshot) return [];
     const chunkId = this.activeChunk(), distance = snapshot.cut ? 0 : (snapshot.pasteCount + 1) * 20;
-    const ids = await this.session.cloneObjects(snapshot.sourceChunkId, snapshot.nodeIds, chunkId, { x: distance, y: distance }, { removeSources: snapshot.cut });
+    const ids = await this.session.cloneObjects(snapshot.sourceChunkId, snapshot.nodeIds, chunkId, { x: distance, y: distance }, { removeSources: snapshot.cut, ...(snapshot.capture ? {snapshot:snapshot.capture} : {}) });
     this.clipboard.pasted(chunkId, ids); this.select(ids); return ids;
   }
   async duplicateSelectedObjects(): Promise<readonly string[]> {
