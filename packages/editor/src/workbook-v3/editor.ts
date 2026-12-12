@@ -151,35 +151,54 @@ export class WorkbookV3Editor {
     await this.session.setCells(cells.map(item => ({ sheetId, row: item.row, column: item.column, cell: { ...item.cell, styleId } })));
     this.surface.invalidate(); await this.surface.settled();
   }
-  async findInActiveSheet(query: string, options: WorkbookV3FindOptions = {}): Promise<readonly WorkbookV3FindMatch[]> {
-    const max = options.maxMatches ?? 2000;
-    if (!Number.isSafeInteger(max) || max < 1 || max > 100000) throw new DocumentError("InvalidOperation", "Invalid find match limit.");
+  private searchAreas(scope: WorkbookV3FindOptions["scope"]): WorkbookV3Range[] {
+    return this.session.getStyles().workbook.sheets.flatMap(sheet =>
+      (scope === "workbook" || sheet.sheetId === this.surface.sheetId) && sheet.rowCount && sheet.columnCount ?
+        [{ sheetId: sheet.sheetId, from: { row: 0, column: 0 }, to: { row: sheet.rowCount - 1, column: sheet.columnCount - 1 } }] : []);
+  }
+  private searchQuery(text: string, options: WorkbookV3FindOptions) {
+    return { text, in: options.in ?? "values", matchCase: !!options.caseSensitive, wholeCell: !!options.wholeCell };
+  }
+  async *findPages(query: string, options: WorkbookV3FindOptions = {}): AsyncGenerator<readonly WorkbookV3FindMatch[]> {
+    const max = options.maxMatches ?? Number.MAX_SAFE_INTEGER;
+    if (!Number.isSafeInteger(max) || max < 1) throw new DocumentError("InvalidOperation", "Invalid find match limit.");
     const aborted = (): void => { if (options.signal?.aborted) throw new DOMException("Find cancelled.", "AbortError"); };
-    aborted(); if (!query) return [];
-    const sheetId = this.surface.sheetId, sheet = this.session.getStyles().workbook.sheets.find(item => item.sheetId === sheetId)!, prefix = sheetId + ".t", matches: WorkbookV3FindMatch[] = [], needle = options.caseSensitive ? query : query.toLocaleLowerCase();
-    // Snapshot only current loaded tiles. Searching never walks the sheet's cold tile catalog.
-    const tiles = this.session.loadedChunkIds.filter(id => id.startsWith(prefix)).flatMap(id => {
-      const suffix = /^(\d+)\.(\d+)$/.exec(id.slice(prefix.length));
-      return suffix ? [{ tileRow: Number(suffix[1]), tileCol: Number(suffix[2]) }] : [];
-    }).sort((a, b) => a.tileRow - b.tileRow || a.tileCol - b.tileCol);
-    for (let start = 0; start < tiles.length;) {
-      const row = tiles[start]!.tileRow * 256, rows = Math.min(256, sheet.rowCount - row);
-      const frames: { column: number; columns: number; frame: DecodedWorkbookViewport }[] = [];
-      let end = start;
-      while (end < tiles.length && tiles[end]!.tileRow === tiles[start]!.tileRow) {
-        aborted(); const column = tiles[end++]!.tileCol * 32, columns = Math.min(32, sheet.columnCount - column);
-        if (rows > 0 && columns > 0) frames.push({ column, columns, frame: new DecodedWorkbookViewport((await this.session.projectViewport({ sheetId, row, column, rows, columns })).frame) });
+    aborted();
+    if (!query) return;
+    let remaining = max;
+    for (const area of this.searchAreas(options.scope)) {
+      let start: number | undefined = 0;
+      while (start !== undefined && remaining > 0) {
+        aborted();
+        const page: Awaited<ReturnType<WorkbookKernelSession["findCells"]>> = await this.session.findCells(area, this.searchQuery(query, options),
+          { start, limit: 256, includeValues: true }, options.signal).catch(error => { aborted(); throw error; });
+        aborted();
+        const matches = (page.values ?? []).map((value, i) => {
+          const row = page.coordinates[2 * i]!, column = page.coordinates[2 * i + 1]!;
+          return { sheetId: area.sheetId, row, column, address: WorkbookV3CellAddress(row, column), value, text: String(value ?? "") };
+        }).sort((a, b) => a.row - b.row || a.column - b.column);
+        if (matches.length) {
+          const batch = matches.slice(0, remaining);
+          remaining -= batch.length;
+          yield batch;
+        }
+        start = page.next;
       }
-      // Interleave column tiles per row so bounded results also follow reading order.
-      for (let r = row; r < row + rows; r++) { aborted(); for (const { column, columns, frame } of frames) for (let c = column; c < column + columns; c++) {
-        const value = frame.at(r, c)?.value; if (value === null || value === undefined) continue;
-        const text = String(value);
-        if ((options.caseSensitive ? text : text.toLocaleLowerCase()).includes(needle)) matches.push({ sheetId, row: r, column: c, address: WorkbookV3CellAddress(r, c), value, text });
-        if (matches.length >= max) return matches;
-      } }
-      start = end;
     }
-    return matches;
+  }
+  async findInActiveSheet(query: string, options: WorkbookV3FindOptions = {}): Promise<readonly WorkbookV3FindMatch[]> {
+    const maxMatches = options.maxMatches ?? 2000;
+    if (maxMatches > 100000) throw new DocumentError("InvalidOperation", "Invalid find match limit.");
+    const result: WorkbookV3FindMatch[] = [];
+    for await (const page of this.findPages(query, { ...options, scope: "sheet", maxMatches })) result.push(...page);
+    return result;
+  }
+  async replaceMatches(query: string, replacement: string, options: WorkbookV3FindOptions = {}, single?: WorkbookV3FindMatch): Promise<number> {
+    const point = single && { row: single.row, column: single.column };
+    const areas = single && point ? [{ sheetId: single.sheetId, from: point, to: point }] : this.searchAreas(options.scope);
+    let count = 0;
+    await this.change(async () => { count = await this.session.replaceAll(areas, this.searchQuery(query, options), replacement, options.signal); });
+    return count;
   }
   private async change(action: () => Promise<unknown>): Promise<void> { if (this.mode !== "edit") return; await action(); this.refreshSheetTabs(); this.surface.invalidate(); await this.surface.settled(); this.prepareClipboard(); this.emit(); }
   async undo(): Promise<void> { await this.change(() => this.session.undo()); }

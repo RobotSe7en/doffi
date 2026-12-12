@@ -3,6 +3,7 @@ import type { WorkbookStructureCommand, WorkbookStructureProposalOptions, Workbo
 import type { BitSet } from "./bitset.js";
 import type { WorkbookScaleStatistics } from "../workbook/rule-reader.js";
 import { rangeStatistics, rangeSize } from "./range-statistics.js";
+import { effectiveTiles, findScanner, replacementGroups } from "./find-scope.js";
 import { RangeTask, scanTiles, rowPermutation, checkRange, intersects } from "./range-task.js";
 import type { SortColumn, TileScanner } from "./range-task.js";
 import { prepareFill, scanMatches, sizeOf, encodeWords } from "./range-plan.js";
@@ -1309,7 +1310,7 @@ export class WorkbookKernelSession {
         }
         verify();
     }
-    private async acceptOperations(ops: readonly OpEnvelope[], send = true, validatedCatalog?: OpEnvelope, task?: RangeTask, filterBitmap?: BitSet, prepared?: { entry: RangeEntry; publication: RangePublication }): Promise<void> {
+    private async acceptOperations(ops: readonly OpEnvelope[], send = true, validatedCatalog?: OpEnvelope, task?: RangeTask, filterBitmap?: BitSet, prepared?: { entries: readonly RangeEntry[]; publication: RangePublication }): Promise<void> {
         // Preflight the complete batch before any kernel mutation.
         validateKernelValue(ops);
         if (!OpEnvelopeSchema.array().max(1_000_000).safeParse(ops).success) invalid("Chunk data violates its strict contract.");
@@ -1379,7 +1380,7 @@ export class WorkbookKernelSession {
                 this.engine.sheet(command.sheetId);
                 continue;
             }
-            if (isRange(op)) { rangeEntries.push(prepared?.entry ?? this.journal.prepare(this.engine, op)); continue; }
+            if (isRange(op)) { rangeEntries.push(prepared?.entries[index] ?? this.journal.prepare(this.engine, op)); continue; }
             if (op.payload.key === "axis") { this.validateAxisOperation(op); continue; }
             if (op.payload.key === "filter") { this.validateFilterOperation(op); continue; }
             if (op.payload.key !== "cell" && op.payload.key !== "cells") throw new Error("Unsupported workbook operation.");
@@ -1621,29 +1622,35 @@ export class WorkbookKernelSession {
         guard.guard();
         return { journal, ids, replacements, formulas, sourceClock };
     }
-    private rangeOperation(plan: RangePlan): OpEnvelope {
+    private rangeOperation(plan: RangePlan, index = 0): OpEnvelope {
         const { range } = plan;
-        return { opId: { actor: this.options.actorId, seq: this.publishedSequence + 1 }, clock: this.clock + 1,
+        return { opId: { actor: this.options.actorId, seq: this.publishedSequence + 1 + index }, clock: this.clock + 1 + index,
             chunkId: workbookTileId(range.sheetId, range.from.row >>> 8, range.from.column >>> 5),
             branchId: "main", actorKind: this.options.actorKind ?? "human",
             payload: { kind: "map-set", nodeId: range.sheetId, key: "range", value: plan as unknown as KernelValue } };
     }
-    private async commitRange(plan: RangePlan, task: RangeTask): Promise<void> {
+    private async commitRange(plan: RangePlan | readonly RangePlan[], task: RangeTask): Promise<void> {
+        const plans: readonly RangePlan[] = Array.isArray(plan) ? plan : [plan as RangePlan];
         for (;;) {
             task.guard();
-            const source = this.journal, tentative = this.rangeOperation(plan), entry = source.prepare(this.engine, tentative);
+            const source = this.journal, tentative = plans.map((item, index) => this.rangeOperation(item, index));
+            const entries = tentative.map(op => source.prepare(this.engine, op));
             await task.checkpoint();
-            const publication = await this.preparePublication([entry], [tentative], task);
+            const publication = await this.preparePublication(entries, tentative, task);
             const committed = await this.mutate(async () => {
                 task.guard();
                 // Another disjoint range committed during staging. Rebuild
                 // the projection on top of it without occupying the queue.
                 if (source !== this.journal) return false;
-                const op = this.rangeOperation(plan), { range } = plan;
-                publication.journal.finalize(entry, op);
-                await this.acceptOperations([op], true, undefined, task, undefined, { entry, publication });
-                this.undoSteps.push([{ sheetId: range.sheetId, ...range.from, before: { value: null }, after: { value: null },
-                    rangePlan: { range, target: op.opId.seq }, stamp: op }]);
+                const ops = plans.map((item, index) => this.rangeOperation(item, index));
+                // Assign from the end so a retimed actor sequence cannot
+                // overwrite another provisional identity in the same batch.
+                for (let i = ops.length - 1; i >= 0; i--) publication.journal.finalize(entries[i]!, ops[i]!);
+                await this.acceptOperations(ops, true, undefined, task, undefined, { entries, publication });
+                this.undoSteps.push(plans.map(({ range }, i) => ({
+                    sheetId: range.sheetId, ...range.from, before: { value: null }, after: { value: null },
+                    rangePlan: { range, target: ops[i]!.opId.seq }, stamp: ops[i]!,
+                })));
                 this.redoSteps.length = 0;
                 return true;
             });
@@ -1655,20 +1662,42 @@ export class WorkbookKernelSession {
         const area = checkRange(this.engine, { sheetId, from: { row: first, column }, to: { row: first + count - 1, column } });
         return this.background([area], signal, task => rowPermutation(this.engine, area, [{ column, descending }], 1, this.scan, task, this.options.hostLocale ?? this.engine.shared.locale ?? "zh-CN"));
     }
+    private searchableTiles(range: WorkbookV3Range) {
+        return effectiveTiles(range, this.engine.sheet(range.sheetId).tileIds, Object.keys(this.manifest.chunkIndex),
+            this.engine.tiles.keys(), this.journal.tileIds(), this.pending.keys());
+    }
+    private readonly readSearchTile = async (id: string): Promise<ColumnarTile> => {
+        const resident = this.engine.tiles.get(id);
+        if (resident) return resident;
+        const tile = await this.readRangeBase(id);
+        await this.journal.project(this.engine, id, tile);
+        return tile;
+    };
     async findCells(range: WorkbookV3Range, query: WorkbookFindQuery, options: WorkbookFindOptions = {}, signal?: KernelAbortSignal): Promise<WorkbookFindPage> {
         const area = checkRange(this.engine, range), input = { ...query }, config = { ...options };
         return this.background([area], signal, async task => {
-            const { page } = await scanMatches(this.engine, area, input, config, task, this.scan);
+            const scan = findScanner(this.searchableTiles(area), this.readSearchTile);
+            const { page } = await scanMatches(this.engine, area, input, config, task, scan);
             task.guard();
             return page;
         });
     }
-    async replaceAll(range: WorkbookV3Range, query: WorkbookFindQuery, replacement: string, signal?: KernelAbortSignal): Promise<number> {
-        const area = checkRange(this.engine, range), input = { ...query };
-        return this.background([area], signal, async task => {
-            const { plan, count } = await scanMatches(this.engine, area, input, {}, task, this.scan, replacement);
-            task.guard();
-            if (plan) await this.commitRange(plan, task);
+    async replaceAll(range: WorkbookV3Range | readonly WorkbookV3Range[], query: WorkbookFindQuery, replacement: string, signal?: KernelAbortSignal): Promise<number> {
+        const requested: readonly WorkbookV3Range[] = Array.isArray(range) ? range : [range as WorkbookV3Range];
+        const areas = requested.map(area => checkRange(this.engine, area)), input = { ...query };
+        if (areas.some((area, i) => areas.slice(0, i).some(other => intersects(area, other))))
+            throw new DocumentError("InvalidOperation", "Replacement areas cannot overlap.");
+        return this.background(areas, signal, async task => {
+            const plans: RangePlan[] = [];
+            let count = 0;
+            for (const area of areas) for (const group of replacementGroups(area, this.searchableTiles(area))) {
+                const scan = findScanner(group.tiles, this.readSearchTile);
+                const result = await scanMatches(this.engine, group.range, input, {}, task, scan, replacement);
+                task.guard();
+                if (result.plan) plans.push(result.plan);
+                count += result.count;
+            }
+            if (plans.length) await this.commitRange(plans, task);
             return count;
         });
     }
@@ -1850,8 +1879,9 @@ export class WorkbookKernelSession {
     private async compensateBatch(edits: readonly Edit[], redo: boolean): Promise<void> {
         const decision = edits[0];
         if (decision?.rangePlan) {
-            const { range, target } = decision.rangePlan;
-            await this.acceptOperations([this.rangeOperation({ kind: "toggle", range, target, active: redo })]);
+            await this.acceptOperations(edits.map((edit, index) => this.rangeOperation({
+                kind: "toggle", ...edit.rangePlan!, active: redo,
+            }, index)));
             return;
         }
         if (decision?.rejected) {

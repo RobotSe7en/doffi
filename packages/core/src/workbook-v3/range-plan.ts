@@ -51,8 +51,9 @@ export interface WorkbookFindPage {
     /** Pairs of zero-based row and column numbers in tile order. */
     readonly coordinates: Uint32Array;
     readonly next?: number;
+    readonly values?: readonly WorkbookV3Cell["value"][];
 }
-export interface WorkbookFindOptions { readonly start?: number; readonly limit?: number }
+export interface WorkbookFindOptions { readonly start?: number; readonly limit?: number; readonly includeValues?: boolean }
 const fillOptions = z.strictObject({ axis: z.enum(["row", "column"]), format: z.enum(["source", "preserve", "formatsOnly"]), mode: z.enum(["copy", "series"]) });
 const plan = z.discriminatedUnion("kind", [
     z.strictObject({ kind: z.literal("sort"), range, rows: z.string() }),
@@ -173,6 +174,8 @@ export async function scanMatches(store: ColumnarWorkbookStore, area: WorkbookV3
     if (replacing && sizeOf(area) > 100_000_000) throw new DocumentError("ResourceLimitExceeded", "Replacement mask exceeds its frame budget.");
     const words = replacing ? new Uint32Array(Math.ceil(sizeOf(area) / 24)) : undefined;
     const coordinates = new Uint32Array(replacing ? 0 : limit * 2);
+    const values = options.includeValues && !replacing ? new Array<WorkbookV3Cell["value"]>() : undefined;
+    let characters = 0;
     let count = 0, tileIndex = Math.floor(start / 8192);
     for await (const part of scan(area, task, tileIndex)) {
         const base = tileIndex++ * 8192, tile = part.tile;
@@ -194,14 +197,22 @@ export async function scanMatches(store: ColumnarWorkbookStore, area: WorkbookV3
                 } else {
                     coordinates[count * 2] = row;
                     coordinates[count * 2 + 1] = column;
+                    if (values) {
+                        const cell = readTileCell(tile, at, store.strings);
+                        const value = input.in === "formulas" ? cell.formula ?? null : cell.value;
+                        values.push(value);
+                        characters += typeof value === "string" ? value.length : 0;
+                    }
                 }
                 count++;
-                if (!replacing && count === limit) return { page: { coordinates, next: base + at + 1 }, count };
+                if (!replacing && (count === limit || characters >= 524288)) return { page: {
+                    coordinates: count === limit ? coordinates : coordinates.slice(0, count * 2),
+                    ...(values ? { values } : {}), next: base + at + 1 }, count };
             }
             await task.checkpoint();
         }
     }
-    const page = { coordinates: coordinates.slice(0, count * 2) };
+    const page = { coordinates: coordinates.slice(0, count * 2), ...(values ? { values } : {}) };
     if (!words || replacement === undefined || count === 0) return { page, count };
     return { page, count, plan: { kind: "replace", range: area, matches: encodeWords(words), query: input, replacement } };
 }
